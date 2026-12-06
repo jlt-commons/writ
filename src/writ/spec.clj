@@ -208,6 +208,9 @@
       {:requires (fn [lo hi x] (<= lo hi))
        :ensures  (fn [lo hi x r] (<= lo r hi))})
 
+  :decreases is a nonempty vector of integer expressions giving a recursive
+  fn its lexicographic termination measure. Every self-call must decrease it.
+
   :ensures is a law, `clamp:ensures`: on arguments of the parameter types
   that meet :requires, the result meets it.  It is tested, proved and
   cited like any law.  While the laws run, a call whose arguments break
@@ -220,8 +223,12 @@
          n (count (:params s))]
      (when-not (map? opts)
        (fail! where " takes an options map after the signature, had " (pr-str opts)))
-     (when-let [bad (seq (remove #{:requires :ensures} (keys opts)))]
-       (fail! where " has unknown options " (pr-str bad) "; it takes :requires and :ensures"))
+     (when-let [bad (seq (remove #{:requires :ensures :decreases} (keys opts)))]
+       (fail! where " has unknown options " (pr-str bad) "; it takes :requires, :ensures and :decreases"))
+     (when (and (contains? opts :decreases)
+                (not (and (vector? (:decreases opts)) (seq (:decreases opts)))))
+       (fail! where " :decreases must be a nonempty vector of integer expressions, had "
+              (pr-str (:decreases opts))))
      (when (contains? opts :requires)
        (contract-fn! where :requires (:requires opts) n (str "the fn's " n " argument(s)")))
      (when (contains? opts :ensures)
@@ -2410,7 +2417,9 @@
 (defn- annotate-defn
   "Put a spec signature on a plain defn: param types as :writ/type, the
   return type as the name's :tag -- where writ's checker reads them."
-  [f sig]
+  ([f sig] (annotate-defn f sig nil nil))
+  ([f sig decreases] (annotate-defn f sig decreases nil))
+  ([f sig decreases requires]
   (let [{:keys [head name doc attrs params body]} (defn-parts f)]
     (when-not (vector? params)
       (fail! "`" name "` is multi-arity; `ann` gives a single signature"))
@@ -2430,9 +2439,12 @@
                         (recur (rest ps) (rest ts)
                                (conj out (vary-meta (first ps) assoc :writ/type (first ts))))
                         :else (recur (rest ps) (rest ts) (conj out (first ps)))))]
-        (apply list (concat [head (vary-meta name assoc :tag (:ret sig))]
-                            (when doc [doc]) (when attrs [attrs])
-                            [params*] body))))))
+        (let [attrs (cond-> attrs
+                      decreases (assoc :writ/decreases decreases)
+                      (and decreases requires) (assoc :writ/requires requires))]
+          (apply list (concat [head (vary-meta name assoc :tag (:ret sig))]
+                              (when doc [doc]) (when attrs [attrs])
+                              [params*] body))))))))
 
 (declare erase erase-data refines-of)
 
@@ -2467,7 +2479,9 @@
                "` defines no fn `" (first missing) "`"))
       (let [forms* (mapv (fn [f]
                            (if (and (ck/defn-form? f) (contains? anns (second f)))
-                             (annotate-defn f (get anns (second f)))
+                             (annotate-defn f (get anns (second f))
+                                            (get-in e [:contracts (second f) :decreases])
+                                            (get-in e [:contracts (second f) :requires]))
                              f))
                          forms)
             [nsf others] [(filter #(head? % "ns") forms*) (remove #(head? % "ns") forms*)]]
@@ -3891,6 +3905,7 @@
                          (str "\n  " f "  " (sig-str sig)
                               (when-let [c (get-in e [:contracts f :requires])] (str "\n    requires: " (pr-str (nth c 2))))
                               (when-let [c (get-in e [:contracts f :ensures])] (str "\n    ensures: " (pr-str (nth c 2))))
+                              (when-let [d (get-in e [:contracts f :decreases])] (str "\n    decreases: " (pr-str d)))
                               (if (seq ls)
                                 (str "\n    laws: " (str/join ", " ls))
                                 "\n    laws: none")

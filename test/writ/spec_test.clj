@@ -166,6 +166,42 @@
     (is (not (:ok r)))
     (is (re-find #"`insert`" (:message r)))))
 
+;; --- explicit termination measures -----------------------------------------
+
+(deftest ann-registers-and-presents-decreases
+  (let [n 'writ.spec-demo.decreases-registration-spec]
+    (try
+      (create-ns n)
+      (binding [*ns* (the-ns n)]
+        (eval '(writ.spec/spec writ.spec-demo.decreases-target {:test false}))
+        (eval '(writ.spec/ann walk [Nat Nat -> Nat]
+                 {:requires (fn [n i] (<= i n))
+                  :ensures (fn [n i r] (nat-int? r))
+                  :decreases [(- n i)]})))
+      (let [e (get @spec/registry n)]
+        (is (= '[(- n i)] (get-in e [:contracts 'walk :decreases])))
+        (is (= '(fn [n i] (<= i n)) (get-in e [:contracts 'walk :requires])))
+        (is (= '(fn [n i r] (nat-int? r)) (get-in e [:contracts 'walk :ensures])))
+        (with-redefs [require (fn [_] nil)]
+          (is (str/includes? (spec/plan n) "decreases: [(- n i)]"))))
+      (finally
+        (swap! spec/registry dissoc n)
+        (remove-ns n)))))
+
+(deftest ann-validates-decreases-shape
+  (doseq [m [nil '(- n i) []]]
+    (is (thrown-with-msg?
+          Exception #":decreases must be a nonempty vector"
+          (macroexpand-1 (list 'writ.spec/ann 'f '[Nat Nat -> Nat] {:decreases m})))
+        (pr-str m))))
+
+(deftest annotate-defn-carries-decreases-without-replacing-attrs
+  (let [f (#'spec/annotate-defn
+            '(defn walk {:doc-attr true} [n i] (if (< i n) (walk n (inc i)) 0))
+            {:params '[Nat Nat] :ret 'Nat}
+            '[(- n i)])]
+    (is (= '{:doc-attr true :writ/decreases [(- n i)]} (nth f 2)))))
+
 ;; --- instrument: runtime checks from the same signatures ---------------
 
 (deftest instrument-checks-args-and-returns

@@ -9,7 +9,7 @@
   {:path "src/writ/canonical.clj"
    :sha256 "6684b25a21325bb61d0f65ac1078d55b6606626ec65a16106604b9e9dc2efb95"}
   {:path "src/writ/check.clj"
-   :sha256 "dd75eb1188c40fd7fe1822fbc6b4c6eb00c6c9d2ad8cfa90ff3add86f9908630"}
+   :sha256 "51aaa78faab711e9336fd8773b8fa3e8fac85bf0626c35f6a4d2695c9c400ce5"}
   {:path "src/writ/core.clj"
    :sha256 "24098709cebbb2860f65a60e82246ccf1943f6cbab2ca271e83b569574374ea2"}
   {:path "src/writ/data.clj"
@@ -26,6 +26,8 @@
    :sha256 "f21c2cbd642d01b6bbc45cae11e8561f08563ad998887e7d01f9c6a3bc056cf8"}
   {:path "src/writ/match.clj"
    :sha256 "3c98fe23649c46f4cce8e7a97f2c9728b5608f5f4af048d723a738ce79676148"}
+  {:path "src/writ/measure.clj"
+   :sha256 "324c7d83688d42a0b5c2c4dfc8b5452e8a8f2437a71869f3d765cf277666a489"}
   {:path "src/writ/norm.clj"
    :sha256 "9032cec4e3e3fa2c660e97734cda9702108904783a31482aed7b29200716b7b9"}
   {:path "src/writ/proposition.clj"
@@ -55,7 +57,7 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "75453d2933d987affea77a6aa875d18b78e71e5a636afae69264cc0f99dca232"}
   {:path "src/writ/spec.clj"
-   :sha256 "fa501303dafab2ade15787d19ab41a21b62747b7e6eeeaa12001d0c41169b5c1"}
+   :sha256 "6b1a8eca4d199c12d12081a342532d648e13d40d5383539437b122818f591ead"}
   {:path "src/writ/types.clj"
    :sha256 "e8e7171e911a90928cd04f53053118a40bad060a5ba4305b18e04b515745aa70"}
   {:path "src/writ/uses.clj"

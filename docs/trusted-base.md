@@ -13,8 +13,10 @@ sound, and they are not evidence that a law holds.
 The manifest covers these parts of an end-to-end code claim:
 
 - **Source and specification semantics:** lowering, static purity and
-  termination rules, types and data, quantities, annotations, matching, and the
-  specification/proposition forms in `writ.spec` and `writ.proposition`.
+  termination rules and measure translation, types and data, quantities,
+  annotations, matching, and the specification/proposition forms in `writ.spec`
+  and `writ.proposition`. Explicit termination search is untrusted; its solver
+  certificates must replay.
 - **Proof meaning and replay:** `writ.prove` and its term, translation, rewrite,
   induction-scheme, symbolic-evaluation, SMT, and replay namespaces. The search
   heuristics are untrusted, but the semantics they share with replay are not.

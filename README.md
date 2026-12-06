@@ -716,6 +716,43 @@ it returns:
 `clamp` requires (<= lo hi), but is called with [9 0 0]
 ```
 
+### Termination measures
+
+Recursive code normally needs no extra syntax: writ proves structural descent
+through parameters, guarded `dec`, `rest`, `next`, and their supported forms.
+When termination depends on a different order or a computed quantity, `ann`
+takes a Verus-style `:decreases` measure:
+
+```clojure
+(ann walk [Nat Nat -> Int]
+  {:requires (fn [n i] (<= (* 2 i) n))
+   :decreases [(- n (* 2 i))]})
+```
+
+Each self-call must make the measure smaller lexicographically. With
+`:decreases [m n]`, either `m` decreases and `n` may do anything, or `m` stays
+equal and `n` decreases. The decreasing value at the callee must also be
+nonnegative, so no call may take the measure below zero. The proof may use the
+call site's arithmetic guards and the caller's `:requires`. The recursive
+arguments must also satisfy the callee's `:requires`: a false precondition at
+the next entry cannot make termination vacuously true.
+
+A measure is a nonempty vector of integer expressions over the fn's parameters
+and their `let` aliases. It supports integer literals, `+`, unary and binary
+`-`, `inc`, `dec`, multiplication by an integer literal, and `quot`, `rem`, or
+`mod` by a nonzero integer literal. Other calls and collection measures are
+rejected rather than sampled or assumed. writ translates each recursive call to
+its solver and accepts the result only when the solver's certificate replays;
+an invalid call reports the substituted measure and a parameter counterexample
+when one is available, while an unknown or unverified result fails the static
+check.
+
+Explicit measures govern self-calls and a tail `recur` that rebinds the fn's own
+parameters. A nested `loop`/`recur` and a named local fn keep the structural
+rule. Mutual recursion remains outside writ's definition-order language.
+`plan` prints the measure with the signature. This evidence concerns
+termination only; behavioral laws still need their own tests or proofs.
+
 ### Refinements
 
 A refinement is a type and a predicate:

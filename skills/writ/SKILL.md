@@ -317,6 +317,55 @@ failures: a law over every input may already answer one.
 - `(flow f [param ...] [link link ...] ...)`: the path data takes through
   `f`. See [Flows](#flows).
 
+## Termination measures
+
+Use `:decreases` when recursion terminates by a computed quantity or an order
+other than the parameters' structural order. The implementation stays plain
+Clojure; the measure belongs to `ann`:
+
+```clojure
+(ann walk [Nat Nat -> Int]
+  {:requires (fn [total offset] (<= (* 2 offset) total))
+   :decreases [(- n (* 2 i))]})
+```
+
+The contract fn's names are positional, like every `:requires` and `:ensures`:
+`total` and `offset` here mean the implementation's `n` and `i`, whatever those
+parameters are called. A measure is a nonempty vector of integer expressions
+over the implementation's parameters and their `let` aliases. Supported forms
+are integer literals, `+`, unary and binary `-`, `inc`, `dec`, multiplication
+by an integer literal, and `quot`, `rem` or `mod` by a nonzero integer literal.
+Other calls and collection measures are rejected.
+
+The measure's arithmetic fragment does not change the implementation's types:
+`inc` preserves `Nat`; a `dec` or subtraction is `Int` unless a guard such as
+`pos?` proves the result nonnegative. Recursive arguments must independently
+fit the fn's `ann`, so upward recursion on a `Nat` can be the right shape even
+when the measure is the remaining distance.
+
+At every self-call, the measures must decrease lexicographically. With
+`:decreases [m n]`, either `m` decreases and `n` is unconstrained, or `m` stays
+equal and `n` decreases. The decreasing value at the callee must be nonnegative.
+The proof may use the caller's `:requires` and arithmetic guards on the path to
+the call. The recursive arguments must also satisfy the callee's `:requires`
+and keep every `Nat` parameter nonnegative; a false next-entry precondition
+must never make the proof vacuous.
+
+writ proves these obligations with its solver and replays every certificate.
+An invalid, unknown, unsupported or unverified result fails static checking;
+it is not sampled until it passes. An invalid call reports the substituted
+measure and, when available, a parameter counterexample.
+
+Without `:decreases`, structural descent is the default and is usually enough:
+destructure a value or use a guarded `dec`, `rest`, `next`, or another supported
+projection. Explicit measures govern self-calls and a tail `recur` that rebinds
+the fn's own parameters. Nested `loop`/`recur` and named local fns still use
+structural descent. Mutual recursion remains outside the definition-order
+language. Termination evidence does not replace behavioral laws.
+
+See `test/writ/spec_demo/measured_parity_spec.clj` for a complete public spec
+whose computed `n - 2i` measure is checked alongside a behavioral parity law.
+
 ## Building on another spec
 
 Build a larger workflow on a component that has a spec of its own:
