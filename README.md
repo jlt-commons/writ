@@ -1297,6 +1297,13 @@ attempt. The laws are tested, given more trials and proved over one thread
 a processor, and the stand-ins of the adequacy stage are judged the same
 way; `:parallel false` runs them one at a time.
 
+`{:profile true}` adds each symbolic law's quantified-instantiation profile and
+a bounded text summary: per-test counts, generation, a few keys, and whether
+work remained at the cap. Successive integer keys produce a matching-loop
+warning, not a verdict. Profiles are in-memory diagnostics only: they do not
+change formulas, proof outcomes, cache keys or bundles, and default reports
+leave them out.
+
 Proofs are cached in `.writ-cache/`, one file per spec. Each law's result
 is kept under a key of everything its proof can rest on: the law, its
 hint, the lemmas it may cite, the definitions it reaches (the fns it calls

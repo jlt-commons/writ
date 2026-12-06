@@ -8,6 +8,7 @@
             [writ.prove.symbolic :as sym]
             [writ.spec :as spec]
             [writ.work :as work]
+            [jolt.fs :as fs]
             [clojure.string :as str]))
 
 (require 'writ.spec-demo.shapes 'writ.spec-demo.signal 'writ.spec-demo.court 'writ.spec-demo.ledger-off)
@@ -278,3 +279,113 @@
     (is (sym/prove opts [] g))
     (is (nil? (binding [work/*left* (work/allowance 20)] (sym/prove opts [] g))))
     (is (sym/prove opts [] g) "a later evaluation has its own allowance")))
+
+
+;; --- quantifier profiling ---------------------------------------------------
+
+(defn- profile-fixture []
+  (let [reads (map (fn [i] [:call 'pos? [:call 'nth 'as [:lit i]]]) (range 4))
+        goal (reduce (fn [a b] [:if a b [:lit false]])
+                     [:call 'every? [:fn '[x] [:call 'every? [:fn '[y] [:call 'pos? 'y]] 'as]] 'as]
+                     reads)
+        opts {:types '{as (Vec Int)} :defs {} :tenv {}}]
+    [opts goal]))
+
+(deftest profiling-records-quantified-tests-without-changing-formulas
+  (let [[opts goal] (profile-fixture)
+        plain (sym/formula opts [] goal)
+        profiled (sym/formula (assoc opts :profile true) [] goal)
+        p (:profile profiled)]
+    (is (= (select-keys plain [:formula :decls])
+           (select-keys profiled [:formula :decls])))
+    (is (nil? (:profile plain)))
+    (is (map? p))
+    (is (pos? (:total p)))
+    (is (<= 1 (:rounds p)))
+    (is (:saturated p))
+    (is (seq (:quantifiers p)))
+    (doseq [q (:quantifiers p)]
+      (is (nat-int? (:count q)))
+      (is (<= 0 (count (:examples q)) 3))
+      (is (contains? q :view))
+      (is (contains? q :fn)))
+    (is (some #(= 1 (:generation %)) (:quantifiers p)))
+    (is (not-any? :numeric-loop-warning (:quantifiers p)))))
+
+(deftest profiling-saturation-requires-pending-work
+  (let [[opts goal] (profile-fixture)
+        p (with-redefs [sym/max-instances 2]
+            (:profile (sym/formula (assoc opts :profile true) [] goal)))]
+    (is (= 2 (:total p)))
+    (is (:saturated p))))
+
+
+(deftest check-exposes-quantifier-profile-only-on-request
+  (let [plain (spec/check 'writ.spec-demo.ledger-spec {:seed 1 :cache false})
+        profiled (spec/check 'writ.spec-demo.ledger-spec {:seed 1 :cache false :profile true})]
+    (is (every? (comp nil? :profile) (:laws plain)))
+    (is (some :profile (:laws profiled)))
+    (is (not (str/includes? (:message plain) "instantiation profile")))
+    (is (str/includes? (:message profiled) "instantiation profile"))
+    (is (str/includes? (:message profiled) "instantiations"))))
+
+
+(defn- instantiation-order-fixture []
+  (let [f [:fn '[x]
+           [:call 'pos?
+            [:call 'nth 'as [:call 'inc 'x]]]]
+        g [:fn '[x] [:call 'pos? 'x]]
+        goal [:if [:call 'every? f 'as]
+              [:if [:call 'every? g 'as]
+                  [:call 'pos? [:call 'nth 'as [:lit 0]]]
+                  [:lit false]]
+              [:lit false]]
+        opts {:types '{as (Vec Int)} :defs {} :tenv {}}]
+    [opts goal]))
+
+(deftest profiling-preserves-instantiation-order
+  (let [[opts goal] (instantiation-order-fixture)
+        plain (sym/formula opts [] goal)
+        profiled (sym/formula (assoc opts :profile true) [] goal)
+        counts (fn [result]
+                 (let [st @(:st result)]
+                   (mapv (fn [[i _]] (count (get-in st [:instanced i])))
+                         (map-indexed vector (:quants st)))))]
+    (is (= (select-keys plain [:formula :decls])
+           (select-keys profiled [:formula :decls])))
+    (is (= 41 (:instances @(:st plain))))
+    (is (= [19 22] (counts plain)))
+    (is (= 41 (get-in profiled [:profile :total])))
+    (is (= [19 22] (counts profiled)))))
+
+(deftest numeric-loop-warning-requires-a-cross-round-chain
+  (is (true? (#'sym/successive-integers? [{:round 0 :key 0} {:round 1 :key 1}])))
+  (is (false? (#'sym/successive-integers? [{:round 0 :key 0} {:round 0 :key 1}])))
+  (is (false? (#'sym/successive-integers? [{:round 0 :key 0} {:round 2 :key 1}]))))
+
+(deftest profiling-exact-instance-cap-is-not-saturated
+  (let [opts {:types '{as (Vec Int)} :defs {} :tenv {}}
+        goal [:call 'every? [:fn '[x] [:call 'pos? 'x]] 'as]
+        profile (with-redefs [sym/max-instances 1]
+                  (:profile (sym/formula (assoc opts :profile true) [] goal)))]
+    (is (= 1 (:total profile)))
+    (is (false? (:saturated profile)))))
+
+(deftest cached-profiles-are-preserved-or-omitted-not-fabricated-empty
+  (let [cache-dir ".superpowers/sdd/2026-12-06-quantifier-profiling/cache"
+        _ (when (fs/exists? cache-dir) (fs/delete-tree cache-dir))
+        opts {:seed 1 :profile true :cache-dir cache-dir}
+        first-report (spec/check 'writ.spec-demo.ledger-spec opts)
+        second-report (spec/check 'writ.spec-demo.ledger-spec opts)]
+    (is (some :profile (:laws first-report)))
+    (doseq [law (:laws second-report)]
+      (when (:profile law)
+        (is (pos? (get-in law [:profile :total])))))))
+
+(deftest profile-examples-are-bounded-in-text
+  (let [large-key (apply str (repeat 10000 "x"))
+        text (spec/quantifier-profile-text
+               'law
+               {:total 1 :rounds 1
+                :quantifiers [{:count 1 :generation 0 :view [] :fn 'f :examples [large-key]}]})]
+    (is (< (count text) 1000))))

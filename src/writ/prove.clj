@@ -753,6 +753,7 @@
           burned (atom 0)
           opts {:defs defs :tenv tenv :types (into {} (map (fn [[x ty]] [x (plain ty)])) bs)
                 :total total :vary (:vary hint) :recognizers recs
+                :profile (:profile args)
                 ;; the refinements' predicates, as hypotheses a proof may
                 ;; try without first
                 :guards (or guards #{})

@@ -56,6 +56,7 @@
             [writ.norm :as norm]
             [writ.types :as ty]
             [writ.prove :as prover]
+            [writ.prove.symbolic :as sym]
             [writ.prove.term :as pterm]
             [writ.proposition :as proposition]
             [writ.reuse :as reuse]
@@ -4767,6 +4768,25 @@
   "Fewer trials than this meeting a law's hypothesis is a thin test."
   50)
 
+(defn- abbreviated [x]
+  (let [s (pr-str x)]
+    (if (> (count s) 160) (str (subs s 0 157) "...") s)))
+
+(defn quantifier-profile-text [law p]
+  (let [qs (take 5 (reverse (sort-by :count (:quantifiers p))))]
+    (str "\n  law `" law "` instantiation profile: " (:total p 0) " instantiations in "
+         (:rounds p 0) " rounds"
+         (when (:saturated p)
+           "; stopped with instances pending at the cap: simplify the quantified test or its instantiation shape")
+         (apply str
+                (for [q qs]
+                  (str "\n    " (:count q) " instantiations, generation " (:generation q)
+                       ", view " (abbreviated (:view q)) ", fn " (abbreviated (:fn q))
+                       (when (seq (:examples q)) (str ", keys " (abbreviated (:examples q))))
+                       (when (:numeric-loop-warning q)
+                         "; successive integer keys: review the instantiation shape for a matching loop"
+                         " (a warning, not a verdict)")))))))
+
 (defn format-report
   "The report as text for an agent or a person: what failed and why."
   [{:keys [ok target spec static laws gaps unspecified rejected calls flows machines proof graphs graph-missing
@@ -4793,6 +4813,8 @@
                        (str "; tested (the spec asks for no proof): " (str/join ", " (map :law ts))))
                      (when-let [n (some->> (seq (keep #(or (:held %) (some-> (:trials %) (- (or (:discarded %) 0)))) ts)) (apply min))]
                        (str " (each on at least " n " inputs that met its hypothesis)"))))))
+       (apply str (for [{l :law p :profile} laws :when p]
+                    (quantifier-profile-text l p)))
        ;; what the spec's own laws leave untried: for whoever owns the spec
        (let [notes (str
        ;; a law that, on its own, tells no wrong answer from the right one
@@ -5506,7 +5528,8 @@
                           ;; solver's counterexample may refute
                           :refutes? (when (= :tested (:status r))
                                       #(some? (refuted ctx r %)))
-                          :counterexample-only (:counterexample-only r)}))
+                          :counterexample-only (:counterexample-only r)
+                          :profile (:profile opts)}))
             attempt** (fn [r lemmas replay & [hint]]
                         (try (prover/prove-law (law-args r lemmas replay hint))
                              (catch Throwable e
@@ -5556,10 +5579,13 @@
                                                                 (remove (set before) lemmas))
                                                            (try (law-args r lemmas nil)
                                                                 (catch Throwable _ nil)))))
-                                  pr (cond
-                                       cached-success? (assoc (attempt* r lemmas (get @@traces law-id)) :cached true)
-                                       same-search? prior
-                                       :else (attempt* r lemmas (get @@traces law-id)))]
+                                  profiles (when (:profile opts) (atom nil))
+                                  pr (binding [sym/*profile* profiles]
+                                       (cond
+                                         cached-success? (assoc (attempt* r lemmas (get @@traces law-id)) :cached true)
+                                         same-search? prior
+                                         :else (attempt* r lemmas (get @@traces law-id))))
+                                  pr (cond-> pr (and profiles @profiles) (assoc :profile @profiles))]
                               (when (and (not (:proved pr)) (:asked pr))
                                 (swap! searched assoc law-id {:lemmas lemmas :result pr}))
                               (swap! cached assoc-in [:laws k]
@@ -5658,6 +5684,7 @@
                          (let [same? #(alpha= (:prop %) (:prop r))
                                same (first (filter same? lemmas))
                                pr (attempt r (vec (remove same? lemmas)))
+                               r (cond-> r (:profile pr) (assoc :profile (:profile pr)))
                                pr (if (or (:proved pr) (not same))
                                     pr
                                     {:proved true
@@ -6993,7 +7020,8 @@
   rewrites the prover may make on one attempt, default 20000) and :require
   (:proved or :tested, in place of the spec's own), :prover (knobs of
   the prover over writ.prove/default-config, for a bench to try) and
-  :explain (true
+  :profile (true attaches each symbolic law's quantified-instantiation profile
+  and its bounded text summary), :explain (true
   gives each law the prover tried its :attempts, and the report the
   goals a tested law's proof got stuck on) and :parallel (false runs the
   laws one at a time, on the calling thread). :bundle is a path to write

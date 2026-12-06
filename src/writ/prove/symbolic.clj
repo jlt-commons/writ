@@ -80,6 +80,10 @@
   "When bound to an atom, collects why evaluations gave up, for debugging."
   nil)
 
+(def ^:dynamic *profile*
+  "When bound to an atom, collects quantified-instantiation profiles."
+  nil)
+
 (defn- give-up! [why]
   (throw (ex-info (str "outside symbolic evaluation: " why) {::outside why})))
 
@@ -1306,6 +1310,42 @@
   "The most instances of quantified facts one goal's formula is given."
   200)
 
+(defn- successive-integers? [events]
+  (let [xs (sort-by :round (filter (comp integer? :key) events))]
+    (boolean
+      (some (fn [[a b]]
+              (and (= (:round b) (inc (:round a)))
+                   (or (= (:key b) (inc (:key a)))
+                       (= (:key b) (dec (:key a))))))
+            (partition 2 1 xs)))))
+
+(defn- profile-of [st]
+  {:total (:instances @st 0)
+   :rounds (:instantiation-rounds @st 0)
+   :saturated (pos? (:pending-instances @st 0))
+   :quantifiers
+   (vec
+    (for [[i q] (map-indexed vector (:quants @st))
+          :let [events (get-in @st [:instance-rounds i] [])
+                ks (mapv :key events)
+                f (:f q)]]
+      {:view (or (view-sig (:view q)) (:view q))
+       :fn (or (fn-sig f) (:term f) (:named f) (:derived f) :unknown)
+       :count (count events)
+       :generation (:gen q)
+       :examples (vec (take 3 ks))
+       :numeric-loop-warning (successive-integers? events)}))})
+
+(defn- record-profile! [profile]
+  (when (and *profile* profile)
+    (swap! *profile*
+           (fn [p]
+             (-> p
+                 (update :total (fnil + 0) (:total profile))
+                 (update :rounds (fnil max 0) (:rounds profile))
+                 (update :saturated #(or % (:saturated profile)))
+                 (update :quantifiers (fnil into []) (:quantifiers profile)))))))
+
 (defn- instantiate!
   "Each quantified test's holding side, at each key the formula reads its
   map at, until no key is new: an instance can read the map at another
@@ -1316,6 +1356,7 @@
     (swap! st assoc :path [])
     (try
       (loop [round 0]
+        (swap! st update :instantiation-rounds (fnil inc 0))
         (let [todo (for [[i q] (map-indexed vector (:quants @st))
                          :when (<= (:gen q) max-gen)
                          :let [src (:src (:view (:view q)))
@@ -1343,9 +1384,13 @@
                    (swap! st update :defs conj [:=> in [:<= 1 c]]))
                  (catch clojure.lang.ExceptionInfo ex
                    (when-not (or (::outside (ex-data ex)) (::throws (ex-data ex))) (throw ex)))))
+          (when-not (and (seq todo) (< round 6) (< (:instances @st 0) max-instances))
+            (swap! st assoc :pending-instances (count todo)))
           (when (and (seq todo) (< round 6) (< (:instances @st 0) max-instances))
             (doseq [[i q x] todo :while (< (:instances @st 0) max-instances)]
-              (swap! st #(-> % (update-in [:instanced i] (fnil conj #{}) x) (update :instances (fnil inc 0))))
+              (swap! st #(-> % (update-in [:instanced i] (fnil conj #{}) x)
+                             (update-in [:instance-rounds i] (fnil conj []) {:round round :key x})
+                             (update :instances (fnil inc 0))))
               (swap! st assoc :gen (inc (:gen q)))
               (try
                 (let [[c e] (view-at st (:view q) x)
@@ -2575,7 +2620,7 @@
   "{:formula :decls} saying that under hyps, goal g is truthy, for every
   value of the typed variables -- and, when opts has :total, that its
   evaluation never throws; nil when some part is outside."
-  [{:keys [types defs tenv total lenient rets trusted-rets trusted-used requires]} hyps g]
+  [{:keys [types defs tenv total lenient rets trusted-rets trusted-used requires profile]} hyps g]
   (try
     (let [st (state)
           facts (atom [])
@@ -2609,7 +2654,8 @@
        :env env
        :codes (:codes @st)
        :throws throws
-       :st st})
+       :st st
+       :profile (when profile (profile-of st))})
     (catch clojure.lang.ExceptionInfo e
       (cond
         (::outside (ex-data e)) (do (when *why* (swap! *why* conj (ex-message e))) nil)
@@ -2781,9 +2827,10 @@
 
 (defn- prove-under
   [opts hyps g]
-  (when-let [{:keys [formula decls used]} (formula opts hyps g)]
+  (when-let [{:keys [formula decls used profile]} (formula opts hyps g)]
     (let [r (try (solve/valid? formula decls {:budget (or (:sym-budget opts) budget)})
                  (catch clojure.lang.ExceptionInfo _ nil))]
+      (record-profile! profile)
       (when (and *why* (not= :valid (:result r)))
         (swap! *why* conj (str "solver: " (:result r) " " (pr-str (select-keys r [:reason :model])))))
       (when (= :valid (:result r)) [(:certificate r) used]))))
