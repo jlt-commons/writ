@@ -3,7 +3,7 @@ name: writ
 description: >-
   Use when writing a writ spec -- the problem statement as a state graph
   and checkable laws about what code means and how it calls (writ.spec:
-  spec/graph/refine/invariant/question/ann/data/law/assume/calls/flow/
+  spec/graph/refine/invariant/question/ann/loop-spec/data/law/assume/calls/flow/
   machine/plan/elicit/obligations/attest) -- or its proof namespace
   (proof-of/lemma/hint), or the plain Clojure implementation it
   constrains, or when reading a writ.spec report or any
@@ -359,12 +359,64 @@ measure and, when available, a parameter counterexample.
 Without `:decreases`, structural descent is the default and is usually enough:
 destructure a value or use a guarded `dec`, `rest`, `next`, or another supported
 projection. Explicit measures govern self-calls and a tail `recur` that rebinds
-the fn's own parameters. Nested `loop`/`recur` and named local fns still use
-structural descent. Mutual recursion remains outside the definition-order
-language. Termination evidence does not replace behavioral laws.
+the fn's own parameters. A `loop`/`recur` uses structural descent unless it has
+a `loop-spec`; named local fns always use structural descent. Mutual recursion
+remains outside the definition-order language. Termination evidence does not
+replace behavioral laws.
 
 See `test/writ/spec_demo/measured_parity_spec.clj` for a complete public spec
 whose computed `n - 2i` measure is checked alongside a behavioral parity law.
+
+## Loop invariants and measures
+
+For an iterative loop, pair its `ann` with an external `loop-spec`:
+
+```clojure
+(ann count-to [Nat -> Nat]
+  {:ensures (fn [n r] (= r n))})
+
+(loop-spec count-to [i sum]
+  {:invariant (fn [i sum] (and (<= 0 i n) (= sum i)))
+   :decreases [(- n i)]})
+```
+
+The spec bindings are positional and need not match the implementation's names.
+The invariant and measure can use those bindings and the fn's parameters. The
+measure is lexicographic and uses the linear integer fragment above; invariants
+use that fragment with comparisons, booleans, `and`, `or`, `not`, `if`, and
+`let`.
+
+The supported shape is deliberately small: one tail `loop`, one `if` body, one
+tail `recur` as the continue branch, and a normal return expression as the other
+branch. Binding counts must match. Nested/multiple loops or `recur` forms,
+early exits, local fns, nonlinear measures, and custom termination lemmas are
+outside this version and must produce a clear error, not a skipped proof.
+
+Writ certifies entry, preservation, termination, and exit. The current invariant
+and guard must re-establish the invariant on the recurred values and keep every
+inferred `Nat` binding nonnegative. At normal exit, the invariant and negated
+guard must imply `ann :ensures` after substituting the return expression for
+the result. All successful obligations have replaying certificates; invalid,
+unknown, unsupported, or unverified results fail static checking.
+
+Diagnostics name the stage and include the obligation, counterexample when
+available, and fix guidance:
+
+- `loop invariant fails on entry`: inspect initial bindings and entry clauses.
+- `loop invariant is not preserved`: inspect `recur` arguments and the invariant.
+- `recur does not decrease the loop measure`: make the first changed component
+  nonnegative and strictly smaller, leaving earlier components equal.
+- `recur does not keep a Nat binding nonnegative`: fix the new value or prove a
+  bound from the guard/invariant.
+- `loop exit does not satisfy :ensures`: inspect the negated guard, invariant,
+  return expression, and postcondition without assuming one unique culprit.
+
+A valid exit proof marks `f:ensures` as `:proved`; runtime trials and impostor
+checks still run. Proof bundles include the source form, loop contract, and all
+stage certificates. Bundle replay derives contracts from the law proposition,
+regenerates every formula, and verifies certificates without search. `plan`
+prints `loop-spec`. See `test/writ/spec_demo/loop_count_spec.clj` and
+`test/writ/loop_test.clj` for complete passing and failing examples.
 
 ## Building on another spec
 
@@ -1290,6 +1342,7 @@ Model a new spec on those.
   to terms
 - `writ.book` runs every rule over a namespace's forms
 - `writ.check` quantities, termination, ordering, effects, arity
+- `writ.loop` loop invariants, termination measures, exit proofs and replay
 - `writ.types` types and tagged data, `writ.kind` well-kindedness
 - `writ.lower` the AST, `writ.uses` occurrence analysis
 - `writ.match` `w/match`, `writ.norm` conversion behind `refl`,

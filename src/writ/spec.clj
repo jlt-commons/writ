@@ -52,6 +52,7 @@
             [writ.solve :as solve]
             [writ.kind :as kind]
             [writ.law :as lw]
+            [writ.loop :as loop]
             [writ.lower :as l]
             [writ.norm :as norm]
             [writ.types :as ty]
@@ -123,6 +124,7 @@
                    :flow (update e :flows (fnil conj []) v)
                    :machine (update e :machines (fnil conj []) v)
                    :invariant (update e :invariants (fnil conj []) v)
+                   :loop-spec (update e :loop-specs (fnil conj []) v)
                    :question (update e :questions (fnil conj []) v)
                    :assume-fn (assoc-in e [:assumes (first v)] (second v))
                    :assume-law (update e :assumptions (fnil conj []) v)
@@ -444,6 +446,28 @@
   fails the check until it is answered and removed."
   ([id text] (question* id text {}))
   ([id text opts] (question* id text opts)))
+
+(defmacro loop-spec
+  "Specify the single loop in a target fn: positional loop bindings, an
+  invariant, and a lexicographic termination measure."
+  [f bindings opts]
+  (let [where (str "`loop-spec " f "`")]
+    (when-not (simple-sym? f)
+      (fail! where " needs a simple fn name, had: `" (pr-str f) "`"))
+    (when-not (and (vector? bindings) (every? simple-sym? bindings) (apply distinct? bindings))
+      (fail! where " needs distinct simple loop binding names, had: " (pr-str bindings)))
+    (when-not (map? opts)
+      (fail! where " takes an options map with :invariant and :decreases"))
+    (when-let [bad (seq (remove #{:invariant :decreases} (keys opts)))]
+      (fail! where " has unknown options " (pr-str bad) "; it takes :invariant and :decreases"))
+    (when-not (and (seq? (:invariant opts)) (= 'fn (first (:invariant opts)))
+                   (= 3 (count (:invariant opts)))
+                   (vector? (second (:invariant opts)))
+                   (= (count bindings) (count (second (:invariant opts)))))
+      (fail! where " needs :invariant as (fn [" (str/join " " bindings) "] test)"))
+    (when-not (and (vector? (:decreases opts)) (seq (:decreases opts)))
+      (fail! where " :decreases must be a nonempty vector of integer expressions"))
+    `(-register! '~(ns-name *ns*) :loop-spec '~{:fn f :bindings bindings :opts opts})))
 
 (def ^:private graph-keys #{:states :edges :start :never :before :final :tested :witnesses :runs :depth :actors
                              :model})
@@ -2451,6 +2475,46 @@
 
 (declare ns-names core-name?)
 
+(defn- loop-forms [form]
+  (filter #(and (seq? %) (= 'loop (first %))) (tree-seq coll? seq form)))
+
+(defn- recur-form? [x]
+  (and (seq? x) (= 'recur (first x))))
+
+(defn- validate-loop-specs! [target loop-specs forms]
+  (doseq [{:keys [fn bindings]} loop-specs]
+    (let [f (first (filter #(and (ck/defn-form? %) (= fn (second %))) forms))]
+      (when-not f
+        (fail! "`loop-spec " fn "` names no defn in " target))
+      (let [body (:body (defn-parts f))
+            loops (loop-forms body)]
+        (when (empty? loops)
+          (fail! "`loop-spec " fn "` names no loop in the implementation"))
+        (when (< 1 (count loops))
+          (fail! "`loop-spec " fn "` supports exactly one loop, found " (count loops)))
+        (when-not (and (= 1 (count body)) (= 'loop (ffirst body)))
+          (fail! "`loop-spec " fn "` needs the loop to be the fn's tail expression"))
+        (let [[_ test continue exit] (nth (first body) 2)]
+          (when-not (and (= 4 (count (nth (first body) 2))) (= 'if (first (nth (first body) 2))))
+            (fail! "`loop-spec " fn "` needs one `if` as the loop body, with the continue branch"
+                   " and a normal exit expression"))
+          (when-not (= (* 2 (count bindings)) (count (second (first body))))
+            (fail! "`loop-spec " fn "` has " (count bindings) " positional binding(s), but the loop has "
+                   (quot (count (second (first body))) 2)
+                   "; make the spec binding vector match the loop's binding order"))
+          (let [r1 (some recur-form? (tree-seq coll? seq continue))
+                r2 (some recur-form? (tree-seq coll? seq exit))]
+            (when (and r1 r2)
+              (fail! "`loop-spec " fn "` needs all `recur` forms in the continue branch,"
+                     " and a normal exit expression in the other"))
+            (when-not (or r1 r2)
+              (fail! "`loop-spec " fn "` needs a continue branch containing `recur`"
+                     " and a normal exit expression in the other branch"))
+            (when-not (recur-form? (if r1 continue exit))
+              (fail! "`loop-spec " fn "` currently needs the continue branch to be one tail `recur`;"
+                     " nested or multiple `recur` forms are not supported")))))))
+  nil)
+
 (defn- static-check
   "Run writ's rules over the target's source with the spec's types, each
   refinement read as its base type.  Returns {:ok true :defns {name
@@ -2478,6 +2542,7 @@
       (when (seq missing)
         (fail! "the spec gives `" (first missing) "` a signature, but `" target
                "` defines no fn `" (first missing) "`"))
+      (validate-loop-specs! target (:loop-specs e) forms)
       (let [forms* (mapv (fn [f]
                            (if (and (ck/defn-form? f) (contains? anns (second f)))
                              (annotate-defn f (get anns (second f))
@@ -2488,6 +2553,7 @@
             [nsf others] [(filter #(head? % "ns") forms*) (remove #(head? % "ns") forms*)]]
         (binding [ck/*affine* false
                   ck/*descend-all* true
+                  ck/*loop-spec-fns* (set (map :fn (:loop-specs e)))
                   ty/*tagged* true
                   book/*forms-accepted* spec-forms-accepted
                   ;; by the qualified name an alias resolves to, and by a
@@ -2503,8 +2569,13 @@
                                                         [(symbol (name q)) (sig-of q)]))
                                              (into {} (for [[r q] refers :when (contains? (:assumes e) q)]
                                                         [r (sig-of q)]))))]
-          (book/check-book (vec (concat nsf data others))))
-        {:ok true :defns defns}))
+          (book/check-book (vec (concat nsf data others)))
+        (let [proofs (loop/check-specs (:loop-specs e) anns (:contracts e) others)
+              evidence (into {}
+                             (for [spec (:loop-specs e)
+                                   :let [f (first (filter #(and (seq? %) (= (:fn spec) (second %))) others))]]
+                               [(:fn spec) {:target target :form f :spec spec :sig (get anns (:fn spec))}]))]
+          {:ok true :defns defns :loop-proofs proofs :loop-evidence evidence}))))
     (catch Throwable e
       {:ok false :error (or (ex-message e) (str e))})))
 
@@ -3907,6 +3978,11 @@
                               (when-let [c (get-in e [:contracts f :requires])] (str "\n    requires: " (pr-str (nth c 2))))
                               (when-let [c (get-in e [:contracts f :ensures])] (str "\n    ensures: " (pr-str (nth c 2))))
                               (when-let [d (get-in e [:contracts f :decreases])] (str "\n    decreases: " (pr-str d)))
+                              (apply str
+                                     (for [{:keys [bindings opts]} (filter #(= f (:fn %)) (:loop-specs e))]
+                                       (str "\n    loop-spec " f " " (pr-str bindings)
+                                            "\n      invariant: " (pr-str (nth (:invariant opts) 2))
+                                            "\n      decreases: " (pr-str (:decreases opts)))))
                               (if (seq ls)
                                 (str "\n    laws: " (str/join ", " ls))
                                 "\n    laws: none")
@@ -5423,6 +5499,11 @@
   (if (= false (:prove opts))
     {:results results :evidence nil}
     (let [proof-ns (::proof-ns opts)
+          loops (into {}
+                      (for [[f proofs] (::loop-proofs opts)
+                            :when (:exit proofs)]
+                        [(symbol (str f ":ensures"))
+                         {:proofs proofs :replay (get-in opts [::loop-evidence f])}]))
           ;; the target's dependencies, which a spec helper or a law may call
           ;; through the spec's own aliases
           assumed (::assumed opts)
@@ -5683,7 +5764,12 @@
                          ;; the search fails, that law is the proof
                          (let [same? #(alpha= (:prop %) (:prop r))
                                same (first (filter same? lemmas))
-                               pr (attempt r (vec (remove same? lemmas)))
+                               loop-proof (get loops (:law r))
+                               pr (if loop-proof
+                                    {:proved true :replayed true :assumptions-used []
+                                     :summary "by the loop's entry, termination, preservation, and exit certificates"
+                                     :loop-proof loop-proof}
+                                    (attempt r (vec (remove same? lemmas))))
                                r (cond-> r (:profile pr) (assoc :profile (:profile pr)))
                                pr (if (or (:proved pr) (not same))
                                     pr
@@ -5699,10 +5785,20 @@
                                                                     (filter #(contains? (set (:lemmas pr)) (:name %)) lemmas)))))))
                                _ (when (:proved pr)
                                    (swap! evidence conj
-                                          (if (and same (not (:trace pr)))
+                                          (cond
+                                            (:loop-proof pr)
+                                            {:law (:law r) :kind :loop
+                                             :args (proof-args r (vec (remove same? lemmas)))
+                                             :loop (:replay (:loop-proof pr))
+                                             :certificates (:proofs (:loop-proof pr))
+                                             :assumptions-used (:assumptions-used pr)}
+
+                                            (and same (not (:trace pr)))
                                             {:law (:law r) :kind :alias :of (:name same)
                                              :prop (erase-law (:prop r) refs spec-ns)
                                              :assumptions-used (:assumptions-used same)}
+
+                                            :else
                                             {:law (:law r) :kind :proof
                                              :args (proof-args r (vec (remove same? lemmas)))
                                              :trace (:trace pr)
@@ -5822,7 +5918,7 @@
                       (let [context-keys [:defs :tenv :own :sigs :contracts :rets
                                           :trusted-rets :component-requires :guards :target
                                           :spec-ns :assumption-contracts :assumption-lemmas]
-                            context (some-> (first (filter #(= :proof (:kind %)) @evidence))
+                            context (some-> (first (filter :args @evidence))
                                             :args (select-keys context-keys)
                                             (update :tenv dissoc ::refines))
                             laws (mapv (fn [entry]
@@ -7206,6 +7302,8 @@
              results (mapv #(cond-> % (contains? lemma-names (:law %)) (assoc :lemma true)) results)
              imports (imports-of spec-ns e opts)
              proof-run (timed :prover #(prove-laws results (assoc opts ::hints (:hints proof-e) ::proof-ns (:ns proof-e)
+                                                   ::loop-proofs (:loop-proofs static)
+                                                   ::loop-evidence (:loop-evidence static)
                                                    ::components (::components e)
                                                    ::uses (:uses e)
                                                    ::imports (:lemmas imports)
