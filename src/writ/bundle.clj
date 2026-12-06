@@ -2,6 +2,7 @@
   "Self-contained, replay-only Writ proof evidence."
   (:require [clojure.edn :as edn]
             [writ.canonical :as canonical]
+            [writ.loop :as loop]
             [writ.proposition :as proposition]
             [writ.prove :as prover]))
 
@@ -43,6 +44,7 @@
        (symbol? (:law entry))
        (case (:kind entry)
          :proof (and (map? (:args entry)) (some? (:trace entry)))
+         :loop (and (map? (:args entry)) (map? (:loop entry)) (map? (:certificates entry)))
          :alias (and (some? (:of entry)) (some? (:prop entry)))
          false)
        (vector? (:assumptions-used entry))))
@@ -92,6 +94,19 @@
                  (assoc verified (:law entry)
                         {:name (:law entry) :prop (:prop entry)
                          :assumptions-used (:assumptions-used earlier)}))))
+
+      :loop
+      (let [args (merge context (:args entry))]
+        (if-not (loop/replay (assoc (:loop entry)
+                                    :prop (:prop args)
+                                    :certificates (:certificates entry)))
+          (failure :law-rejected {:law (:law entry) :reason "loop certificate did not replay"})
+          (-> state
+              (update :laws conj {:law (:law entry) :status :replayed})
+              (assoc :verified
+                     (assoc verified (:law entry)
+                            {:name (:law entry) :prop (:prop args)
+                             :assumptions-used (:assumptions-used entry)})))))
 
       :proof
       (let [args (merge context (:args entry))

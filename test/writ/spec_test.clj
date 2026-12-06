@@ -774,3 +774,68 @@
 (deftest a-law-only-whitespace-breaks-is-caught
   (let [r (spec/check 'writ.spec-demo.slug-length-spec {:seed 42 :adequacy false})]
     (is (= :failed (:status (law-result r 'cleaning-keeps-the-length))) (:message r))))
+
+
+(deftest loop-spec-registers-and-prints-contract
+  (let [n 'writ.spec-demo.loop-contract-spec]
+    (try
+      (create-ns n)
+      (binding [*ns* (the-ns n)]
+        (eval '(writ.spec/spec writ.spec-demo.loop-shapes {:test false}))
+        (eval '(writ.spec/ann count-to [Nat -> Nat]
+                 {:ensures (fn [n r] (= r n))}))
+        (eval '(writ.spec/loop-spec count-to [i sum]
+                 {:invariant (fn [i sum] (and (<= 0 i n) (= sum i)))
+                  :decreases [(- n i)]})))
+      (is (= '[i sum]
+             (get-in @spec/registry [n :loop-specs 0 :bindings])))
+      (is (= '[(- n i)]
+             (get-in @spec/registry [n :loop-specs 0 :opts :decreases])))
+      (with-redefs [require (fn [_] nil)]
+        (is (str/includes? (spec/plan n) "loop-spec count-to [i sum]")))
+      (finally
+        (swap! spec/registry dissoc n)
+        (remove-ns n)))))
+
+(deftest loop-spec-validates-options
+  (is (thrown-with-msg? Exception #"invariant"
+        (macroexpand-1 '(writ.spec/loop-spec count-to [i sum]
+                         {:decreases [(- n i)]}))))
+  (is (thrown-with-msg? Exception #"unknown options"
+        (macroexpand-1 '(writ.spec/loop-spec count-to [i sum]
+                         {:invariant (fn [i sum] true)
+                          :decreases [(- n i)]
+                          :other true})))))
+
+(deftest loop-spec-checks-canonical-source-shape
+  (let [base {:target 'writ.spec-demo.loop-shapes :data []
+              :anns {'count-to {:params '[Nat] :ret 'Nat}}}]
+    (is (:ok (#'spec/static-check
+               (assoc base :loop-specs
+                      [{:fn 'count-to :bindings '[i sum]
+                        :opts {:invariant '(fn [i sum] (and (<= 0 i n) (= sum i)))
+                               :decreases '[(- n i)]}}]))))
+    (is (re-find #"no loop"
+                 (:error (#'spec/static-check
+                           (assoc base :target 'writ.spec-demo.no-loop
+                                  :anns {'no-loop {:params '[Nat] :ret 'Nat}}
+                                  :loop-specs
+                                  [{:fn 'no-loop :bindings '[i sum]
+                                    :opts {:invariant '(fn [i sum] true)
+                                           :decreases '[(- n i)]}}])))))
+    (is (re-find #"one loop"
+                 (:error (#'spec/static-check
+                           (assoc base :target 'writ.spec-demo.two-loops
+                                  :anns {'two-loops {:params '[Nat] :ret 'Nat}}
+                                  :loop-specs
+                                  [{:fn 'two-loops :bindings '[i sum]
+                                    :opts {:invariant '(fn [i sum] true)
+                                           :decreases '[(- n i)]}}])))))
+    (is (re-find #"tail.*if|one `if`|canonical"
+                 (:error (#'spec/static-check
+                           (assoc base :target 'writ.spec-demo.bad-loop
+                                  :anns {'bad-loop {:params '[Nat] :ret 'Nat}}
+                                  :loop-specs
+                                  [{:fn 'bad-loop :bindings '[i sum]
+                                    :opts {:invariant '(fn [i sum] true)
+                                           :decreases '[(- n i)]}}])))))))

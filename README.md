@@ -748,10 +748,65 @@ when one is available, while an unknown or unverified result fails the static
 check.
 
 Explicit measures govern self-calls and a tail `recur` that rebinds the fn's own
-parameters. A nested `loop`/`recur` and a named local fn keep the structural
-rule. Mutual recursion remains outside writ's definition-order language.
-`plan` prints the measure with the signature. This evidence concerns
-termination only; behavioral laws still need their own tests or proofs.
+parameters. A `loop`/`recur` keeps the structural rule unless it has the
+`loop-spec` proof below; a named local fn always keeps the structural rule.
+Mutual recursion remains outside writ's definition-order language. `plan`
+prints the measure with the signature. This evidence concerns termination
+only; behavioral laws still need their own tests or proofs.
+
+### Loop invariants and measures
+
+Use `loop-spec` when a loop needs an invariant and a computed termination
+measure. The implementation remains plain Clojure; the contract belongs beside
+the fn's `ann`:
+
+```clojure
+(ann count-to [Nat -> Nat]
+  {:ensures (fn [n r] (= r n))})
+
+(loop-spec count-to [i sum]
+  {:invariant (fn [i sum]
+                (and (<= 0 i n) (= sum i)))
+   :decreases [(- n i)]})
+```
+
+The binding vector is positional. Here `i` and `sum` mean the loop's first and
+second bindings even if the implementation calls them `x` and `acc`; the
+invariant and measure may also use the fn's parameters. Measures are
+lexicographic and use the same linear integer fragment as `ann :decreases`.
+Invariants support integer comparisons and arithmetic, booleans, `and`, `or`,
+`not`, `if`, and `let` in that fragment.
+
+The first version accepts one tail `loop` whose body is one `if`. The continue
+branch must be one tail `recur`, and the other branch must be the normal return
+expression. Nested or multiple loops, nested or multiple `recur` forms, local
+fns, early returns, nonlinear arithmetic, and custom termination lemmas are
+rejected explicitly rather than sampled or skipped.
+
+Writ proves four things with replaying solver certificates:
+
+- **Entry:** the initial bindings and the fn's `:requires` establish the
+  invariant.
+- **Preservation:** the current invariant and loop guard imply the invariant
+  on the recurred values. Every inferred `Nat` binding is separately proved to
+  stay nonnegative, so later iterations may rely on that fact.
+- **Termination:** the measure decreases lexicographically and its decreasing
+  component stays nonnegative.
+- **Exit:** the invariant and negated guard imply the fn's `:ensures`, with the
+  return expression substituted for its result.
+
+A failure names its stage, shows the obligation and solver counterexample when
+one exists, and says what to inspect. In particular, an exit counterexample
+does not uniquely blame the guard, invariant, return expression, or
+postcondition. Unsupported formulas and unknown solver results fail the static
+check; they are not treated as success.
+
+A valid exit certificate makes `f:ensures` **proved**, not merely tested, while
+its generated runtime tests and impostor checks still run. Bundles carry the
+loop source, contract, and every stage's certificate. Replay regenerates the
+obligations from the law proposition and implementation, then checks the
+certificates without proof search. `plan` prints the loop contract, and loops
+without a `loop-spec` retain the ordinary structural descent check.
 
 ### Refinements
 
@@ -2185,6 +2240,7 @@ of forms, and `writ.book/check-files` checks source files as one book.
   `writ.solve.cert` checks certificates without searching
 - `writ.book`: runs every rule over a namespace's forms
 - `writ.check`: quantities, termination, ordering, effects, arity
+- `writ.loop`: certified loop invariants, measures, exit proofs and replay
 - `writ.types`: type checking and tagged data
 - `writ.kind`: type well-formedness and the Data/Type lattice
 - `writ.lower`: macroexpanded forms to a small core AST

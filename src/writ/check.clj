@@ -11,8 +11,9 @@
 
   * termination -- recursion must be marked `^{:writ/descend true}`.  Every
     recursive call, including `recur`, must then descend structurally, or by
-    the explicit lexicographic integer measure in `:writ/decreases`. Nested
-    loops and named local fns always use structural descent.
+    the explicit lexicographic integer measure in `:writ/decreases`. A tail
+    loop with an external `loop-spec` uses its certified arithmetic obligations;
+    nested loops and named local fns always use structural descent.
 
   * ordering -- with `ok` (the set of names defined earlier in the book), a
     call to an unknown name is rejected: Bend's defs reference earlier names
@@ -43,6 +44,11 @@
   "When true, every defn is checked for descent as if it were marked
   ^{:writ/descend true}.  writ.spec checks plain Clojure with this on."
   false)
+
+(def ^:dynamic *loop-spec-fns*
+  "Functions whose tail loop termination is proved by writ.loop rather than
+  the structural descent checker."
+  #{})
 
 (def core-names
   "Names resolvable in clojure.core; invoking them is always in scope."
@@ -859,8 +865,14 @@
         (when (not= (count (:args ast)) slots)
           (fail! "`recur` in `" nm "` rebinds " slots " value(s) but is passed "
                  (count (:args ast))))
-        (if (and (:measures ctx) (:defn? fr))
+        (cond
+          (and (:measures ctx) (:defn? fr))
           (measure/check! nm (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx) true)
+
+          (:loop-spec? fr)
+          nil
+
+          :else
           (check-descent! nm (:args ast) names facts info
                           (if (and (seq names) (every? gensym? names))
                             (str "a macro's loop in `" nm "`, such as a `doseq`,")
@@ -879,7 +891,8 @@
           [ft fe] (when (= :if (:op ast)) (test-facts (:test ast) info stop))
           loops-t (case (:op ast)
                     :loop (conj loops (assoc (frame (map first (:bindings ast)))
-                                             :tries tries :loop? true))
+                                             :tries tries :loop? true
+                                             :loop-spec? (identical? ast (:loop-spec-ast ctx))))
                     :fn   (conj loops (assoc (frame (filter some? (:params ast)))
                                              :tries tries))
                     loops)
@@ -917,7 +930,8 @@
     ;; the defn's own params, so the loop stack is seeded with them
     (walk-term body-ast [(assoc (frame (filter some? params)) :tries 0 :defn? true)]
                {:nm nm :self nm :self-params params :marked? marked? :info info
-                :measures measures :requires requires :path []}
+                :measures measures :requires requires :path []
+                :loop-spec-ast (when (contains? *loop-spec-fns* nm) body-ast)}
                true 0 #{})
     ;; a named local fn owns its recursion the same way: BendTT 2.5 runs the
     ;; descent test at every self-reference, and an fn carries no marker to
