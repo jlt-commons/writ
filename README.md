@@ -716,6 +716,41 @@ it returns:
 `clamp` requires (<= lo hi), but is called with [9 0 0]
 ```
 
+### Helper recommendations
+
+A spec helper can return a value that is technically well typed but meaningless
+at a particular input. Declare the inputs that make its result meaningful with
+`recommends`:
+
+```clojure
+(defn drop-last* [xs]
+  (if (seq xs) (vec (butlast xs)) nil))
+
+(recommends drop-last* [xs]
+  (seq xs))
+```
+
+When a law, example, or instrumented call reaches `drop-last*` with `[]`, the
+check fails with a message like:
+
+```text
+recommends drop-last* (seq xs), but was called with [[]]
+```
+
+The report includes the law or example that reached the helper. A predicate
+that throws is also a failure and includes the helper arguments. Recommendations
+are checked only on calls reached by `check`, `check!`, `instrument`, or `vet`;
+an unused helper has no obligation. `unstrument` and every check's cleanup path
+restore the original helper, including nested checks and caller instrumentation.
+
+This is deliberately not a proof precondition. Recommendations generate no
+symbolic obligations, do not change target `:requires`, and do not treat the
+predicate as a lemma. `plan` displays them, and `vet` uses them to catch spec
+misuse before an implementation exists. Helpers must be defined in the spec
+namespace with one fixed arity; referred/core vars, target functions,
+multi-arity and variadic helpers, and automatic datatype accessors are outside
+this increment.
+
 ### Termination measures
 
 Recursive code normally needs no extra syntax: writ proves structural descent

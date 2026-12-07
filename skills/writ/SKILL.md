@@ -3,7 +3,7 @@ name: writ
 description: >-
   Use when writing a writ spec -- the problem statement as a state graph
   and checkable laws about what code means and how it calls (writ.spec:
-  spec/graph/refine/invariant/question/ann/loop-spec/data/law/assume/calls/flow/
+  spec/graph/refine/invariant/question/ann/loop-spec/recommends/data/law/assume/calls/flow/
   machine/plan/elicit/obligations/attest) -- or its proof namespace
   (proof-of/lemma/hint/decreases-via), or the plain Clojure implementation it
   constrains, or when reading a writ.spec report or any
@@ -316,6 +316,28 @@ failures: a law over every input may already answer one.
   and never reaches `h`. See [The call graph](#the-call-graph).
 - `(flow f [param ...] [link link ...] ...)`: the path data takes through
   `f`. See [Flows](#flows).
+
+## Helper recommendations
+
+Use `recommends` when a spec helper's result is meaningless at some inputs:
+
+```clojure
+(defn drop-last* [xs]
+  (if (seq xs) (vec (butlast xs)) nil))
+(recommends drop-last* [xs]
+  (seq xs))
+```
+
+A reached call with `[]` fails with `recommends drop-last* (seq xs), but was
+called with [[]]`, plus the law/example that reached it. Predicate exceptions
+also fail. `check`, `check!`, `instrument`, and `vet` enforce recommendations;
+unused helpers do nothing, and `unstrument`/nested checks restore original vars.
+
+Recommendations are execution-triggered only: no symbolic obligations, no new
+proof precondition, and no change to target `:requires`. `plan` displays them.
+Helpers must be defined in the spec namespace with one fixed arity;
+referred/core vars, target fns, multi-arity and variadic helpers, and automatic
+datatype accessors are outside this version.
 
 ## Termination measures
 

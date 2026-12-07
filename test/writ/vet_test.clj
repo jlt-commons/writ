@@ -25,3 +25,13 @@
   (let [r (spec/check 'writ.spec-demo.unwritten-unsigned-spec)]
     (is (:no-code r) (:message r))
     (is (has? r "example (bump 1): the spec gives `bump` no signature") (:message r))))
+
+
+(deftest vet-rejects-an-invalid-recommended-helper-call
+  (when (find-ns 'writ.spec-demo.recommend-vet)
+    (remove-ns 'writ.spec-demo.recommend-vet))
+  (let [r (spec/check 'writ.spec-demo.recommend-vet-spec)]
+    (is (:no-code r))
+    (is (not (:spec-ok r)))
+    (is (has? r "recommends drop-last*"))
+    (is (has? r "(seq xs)"))))

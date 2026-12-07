@@ -131,6 +131,10 @@
                    :invariant (update e :invariants (fnil conj []) v)
                    :loop-spec (update e :loop-specs (fnil conj []) v)
                    :question (update e :questions (fnil conj []) v)
+                   :recommends (let [[f opts] v]
+                                 (when (contains? (:recommends e) f)
+                                   (fail! "duplicate `recommends` declaration for `" f "`"))
+                                 (assoc-in e [:recommends f] opts))
                    :assume-fn (assoc-in e [:assumes (first v)] (second v))
                    :assume-law (update e :assumptions (fnil conj []) v)
                    :ann (assoc-in e [:anns (first v)] (second v))
@@ -453,6 +457,17 @@
   fails the check until it is answered and removed."
   ([id text] (question* id text {}))
   ([id text opts] (question* id text opts)))
+
+(defmacro recommends
+  "State which inputs make a spec helper's result meaningful. Checked on calls
+  reached while writ evaluates the spec, not as a proof precondition."
+  [f binders test]
+  (when-not (simple-sym? f)
+    (fail! "`recommends` needs a simple helper name, had: `" (pr-str f) "`"))
+  (when-not (and (vector? binders) (every? simple-sym? binders) (apply distinct? binders))
+    (fail! "`recommends " f "` needs a binding vector of distinct simple symbols, had: "
+           (pr-str binders)))
+  `(-register! '~(ns-name *ns*) :recommends '~[f {:params binders :test test}]))
 
 (defmacro loop-spec
   "Specify the single loop in a target fn: positional loop bindings, an
@@ -4029,6 +4044,11 @@
                                            (str "\n    flow: "
                                                 (str/join " -> " (map #(if (= :result %) "result" (str %)) c)))))
                               (when-let [gs (get calls f)] (calls-str gs)))))))
+         (when (seq (:recommends e))
+           (str "\n\nrecommends"
+                (apply str
+                       (for [[f {:keys [params test]}] (sort-by (comp str key) (:recommends e))]
+                         (str "\n  " f " " (pr-str params) " " (pr-str test))))))
          (let [outside (sort-by str (remove (set (keys (:anns e)))
                                             (distinct (concat (keys calls) (keys flows)))))]
            (when (seq outside)
@@ -4777,11 +4797,45 @@
   [q]
   (try (if (l/host-member? q) (eval q) (requiring-resolve q)) (catch Throwable _ nil)))
 
+(defn- recommended-vars [e]
+  (for [[nm {:keys [params test]}] (:recommends e)
+        :let [v (get (ns-interns (the-ns (::ns e))) nm)]]
+    (do
+      (when-not (and v (fn? @v))
+        (fail! "recommends " nm " names an unknown or non-function spec helper"))
+      (when-not (and (= 1 (count (:arglists (meta v))))
+                     (= (count params) (count (first (:arglists (meta v)))))
+                     (not-any? #{'&} (first (:arglists (meta v)))))
+        (fail! "recommends " nm " requires a helper with a single fixed arity of "
+               (count params) " argument(s)"))
+      (let [q (qualify (list 'fn params test) (set params) (set (keys (ns-publics (the-ns (:target e)))))
+                       (set (keys (ns-interns (the-ns (::ns e))))) (:target e) (::ns e))
+            pred (binding [*ns* (the-ns (::ns e))] (eval q))]
+        [v nm params test pred]))))
+
+(defn- recommended [nm params test pred f]
+  (fn [& args]
+    (when-not (= (count args) (count params))
+      (fail! "recommends " nm " expects " (count params) " argument(s), but was called with "
+             (pr-str (vec args))))
+    (let [r (apply f args)
+          ok (try
+               (apply pred args)
+               (catch Throwable e
+                 (throw (ex-info (str "recommends " nm " predicate " (pr-str test)
+                                      " threw for arguments " (pr-str (vec args))
+                                      ": " (ex-message e))
+                                 {:writ/error true :recommends nm :args (vec args) :predicate test}
+                                 e))))]
+      (when-not ok
+        (fail! "recommends " nm " " (pr-str test) ", but was called with " (pr-str (vec args))))
+      r)))
+
 (defn- wrap!
-  "Wrap the signed fns not already wrapped, and the fns the spec assumes
-  signatures for; returns the vars it wrapped."
+  "Wrap signed and recommended fns not already wrapped; returns newly wrapped vars."
   [{:keys [target anns assumes] :as e}]
-  (let [tenv (type-env-of e (::ns e))]
+  (let [tenv (type-env-of e (::ns e))
+        recs (vec (recommended-vars e))]
     (vec (concat
            (for [[nm sig] anns
                  :let [v (ns-resolve (the-ns target) nm)]
@@ -4810,6 +4864,12 @@
                (alter-var-root v (constantly (checked q f sig tenv (arg-names v (count (:params sig)))
                                                       {:assumed true
                                                        :requires (get-in e [::components q :requires])})))
+               v))
+           (for [[v nm params test pred] recs
+                 :when (not (contains? @originals v))]
+             (let [f @v]
+               (swap! originals assoc v f)
+               (alter-var-root v (constantly (recommended nm params test pred f)))
                v))))))
 
 (defn- unwrap! [vars]
@@ -4818,8 +4878,8 @@
     (swap! originals dissoc v)))
 
 (defn instrument
-  "Wrap every fn the spec signs with its runtime argument and return
-  checks.  Undo with `unstrument`."
+  "Wrap every fn the spec signs with runtime checks and every helper with a
+  recommendation. Undo with `unstrument`."
   ([spec-ns] (instrument spec-ns nil))
   ([spec-ns target]
    (let [e (entry spec-ns target)]
@@ -4830,8 +4890,10 @@
   "Restore the fns `instrument` wrapped."
   ([spec-ns] (unstrument spec-ns nil))
   ([spec-ns target]
-   (let [{:keys [target anns]} (entry spec-ns target)]
-     (unwrap! (keep #(ns-resolve (the-ns target) %) (keys anns)))
+   (let [{:keys [target anns] :as e} (entry spec-ns target)]
+     (unwrap! (concat
+                (keep #(ns-resolve (the-ns target) %) (keys anns))
+                (keep #(ns-resolve (the-ns (::ns e)) %) (keys (:recommends e)))))
      target)))
 
 ;; --- check ---------------------------------------------------------------------
@@ -6658,9 +6720,11 @@
         tables (into {} (for [[nm _] anns] [nm (atom {})]))
         _ (doseq [[nm table] tables
                   :when (or made? (not (ns-resolve tns nm)))]
-            (intern tns nm (stub-fn nm table)))]
+            (intern tns nm (stub-fn nm table)))
+        wrapped (atom [])]
     (try
-      (let [refs (refines-of e)
+      (let [_ (reset! wrapped (wrap! e))
+            refs (refines-of e)
             tenv (type-env-of e spec-ns)
             publics (set (keys (ns-publics tns)))
             interns (set (keys (ns-interns (the-ns spec-ns))))
@@ -6779,6 +6843,7 @@
                                target " next")
                           (str "\n\n" (str/join "\n\n" ps))))))))
       (finally
+        (unwrap! @wrapped)
         (when made? (remove-ns target))))))
 
 ;; --- which ways the code's tests went -------------------------------------------
