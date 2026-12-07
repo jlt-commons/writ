@@ -79,7 +79,7 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "358457fd0a1dcefabeff96b5b0ba47ee1b38532ac3d0e3161fde3b550af52745"}
   {:path "src/writ/spec.clj"
-   :sha256 "85b515dd35ed32e1832073303f0ee266eeeea0daa77427263bfcf7de32eee834"}
+   :sha256 "d048ee4799fd30c5fc2f9fa66682ecb2d3ce420b52f3ac1965f4fe36d3b423b1"}
   {:path "src/writ/termination.clj"
    :sha256 "964ad153745d7ac3ce20d35d2866e315a007b7a8feea0df9ba3a07a58e3b9cf3"}
   {:path "src/writ/types.clj"
