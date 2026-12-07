@@ -357,8 +357,10 @@
   [ctx self args recur?]
   (let [{:keys [measures self-params info path requires]} ctx]
     (if (:decreases-via? ctx)
-      (termination/defer! self measures self-params args info path
-                          requires recur? *decreases-obligations*)
+      (termination/defer! self {:measures measures :params self-params :args args
+                                :info info :path path :requires requires
+                                :preserve-nats? recur?}
+                          *decreases-obligations*)
       (measure/check! self measures self-params args info path requires
                       (if recur? true *inferring*)))))
 

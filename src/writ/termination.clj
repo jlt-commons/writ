@@ -150,9 +150,12 @@
     ast))
 
 (defn defer!
-  "Collect one recursive decrease and any companions the linear solver cannot read."
-  [nm measures params args info path requires preserve-nats? obligations]
-  (let [params (vec (remove #{'&} params))
+  "Collect one recursive decrease and any companions the linear solver cannot
+  read.  call holds :measures :params :args :info :path :requires and
+  :preserve-nats?, the call site as check.clj sees it."
+  [nm call obligations]
+  (let [{:keys [measures params args info path requires preserve-nats?]} call
+        params (vec (remove #{'&} params))
         binds (:binds info)
         aliases (into (sorted-map)
                       (for [[b init] binds
