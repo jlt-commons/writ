@@ -1102,6 +1102,56 @@
 
 (declare conformer)
 
+(defn- named-conformer
+  "The check of a type named by symbol t: a built-in, a data type, or
+  anything else passing."
+  [t tenv]
+  (case t
+    Nat nat-int?
+    Int int?
+    Bool boolean?
+    String string?
+    Char char?
+    Keyword keyword?
+    Symbol symbol?
+    (Float Double Float! Double!) number?
+    Unit nil?
+    (Any Any!) (constantly true)
+    (if-let [[d args] (data-decl t tenv)]
+      (fn [v] (conforms-data? d args v tenv))
+      (constantly true))))
+
+(defn- index-conformer
+  "The check of an index type t: a map of records of its record type,
+  each kept under its key, no two sharing a unique field."
+  [t c]
+  (let [{k :key r :of u :unique} (kind/index-parts t)
+        r? (c r)]
+    (fn [v] (and (map? v)
+                 (every? (fn [[i x]] (and (r? x) (= i (get x k)))) v)
+                 (every? #(unique-by? % (vals v)) u)))))
+
+(defn- compound-conformer
+  "The check of a type applied to arguments, (h a ...); c compiles a
+  type's check."
+  [t tenv c]
+  (let [[h & as] t
+        a? (delay (c (first as)))]
+    (case h
+      Opt (fn [v] (or (nil? v) (@a? v)))
+      List (fn [v] (and (or (nil? v) (sequential? v)) (every? @a? v)))
+      Vec (fn [v] (and (vector? v) (every? @a? v)))
+      Set (fn [v] (and (set? v) (every? @a? v)))
+      Map (let [b? (delay (c (second as)))]
+            (fn [v] (and (map? v) (every? (fn [[k x]] (and (@a? k) (@b? x))) v))))
+      (Tuple &) (let [cs (delay (mapv c as))]
+                  (fn [v] (and (vector? v) (= (count as) (count v))
+                               (every? true? (map #(%1 %2) @cs v)))))
+      -> ifn?
+      (if-let [[d args] (data-decl t tenv)]
+        (fn [v] (conforms-data? d args v tenv))
+        (constantly true)))))
+
 (defn- conformer*
   "Type t compiled to a predicate on values under tenv: what conforms?
   says of a value, the type read once."
@@ -1114,21 +1164,7 @@
             base? (c base)]
         (fn [v] (boolean (and (base? v) (pred v)))))
 
-      (symbol? t)
-      (case t
-        Nat nat-int?
-        Int int?
-        Bool boolean?
-        String string?
-        Char char?
-        Keyword keyword?
-        Symbol symbol?
-        (Float Double Float! Double!) number?
-        Unit nil?
-        (Any Any!) (constantly true)
-        (if-let [[d args] (data-decl t tenv)]
-          (fn [v] (conforms-data? d args v tenv))
-          (constantly true)))
+      (symbol? t) (named-conformer t tenv)
 
       ;; a record: each key of its own type; an (Opt T) key may be absent,
       ;; and keys it does not name may be there too
@@ -1137,31 +1173,8 @@
         (fn [v] (and (map? v)
                      (every? (fn [[k ok? opt]] (if (contains? v k) (ok? (get v k)) opt)) ks))))
 
-      (and (kind/index-type? t) (not (data-decl t tenv)))
-      (let [{k :key r :of u :unique} (kind/index-parts t)
-            r? (c r)]
-        (fn [v] (and (map? v)
-                     (every? (fn [[i x]] (and (r? x) (= i (get x k)))) v)
-                     (every? #(unique-by? % (vals v)) u))))
-
-      (seq? t)
-      (let [[h & as] t
-            a? (delay (c (first as)))]
-        (case h
-          Opt (fn [v] (or (nil? v) (@a? v)))
-          List (fn [v] (and (or (nil? v) (sequential? v)) (every? @a? v)))
-          Vec (fn [v] (and (vector? v) (every? @a? v)))
-          Set (fn [v] (and (set? v) (every? @a? v)))
-          Map (let [b? (delay (c (second as)))]
-                (fn [v] (and (map? v) (every? (fn [[k x]] (and (@a? k) (@b? x))) v))))
-          (Tuple &) (let [cs (delay (mapv c as))]
-                      (fn [v] (and (vector? v) (= (count as) (count v))
-                                   (every? true? (map #(%1 %2) @cs v)))))
-          -> ifn?
-          (if-let [[d args] (data-decl t tenv)]
-            (fn [v] (conforms-data? d args v tenv))
-            (constantly true))))
-
+      (and (kind/index-type? t) (not (data-decl t tenv))) (index-conformer t c)
+      (seq? t) (compound-conformer t tenv c)
       :else (constantly true))))
 
 (defn- conformer
@@ -1391,126 +1404,149 @@
               (keys-first (type->gen kt tenv) (element-gen r tenv) tenv))
     (capped-vector (element-gen r tenv) tenv nil)))
 
+(defn- refinement-gen
+  "The generator of refinement r's values."
+  [r tenv]
+  ;; the keywords only: a number inside a refined value is set to
+  ;; the code's own at its boundaries, and a filter fed the code's
+  ;; small numbers would pass on all-zero values rather than starve
+  (if-let [seeds (and (:gen-for r) (not-empty (into {} (filter (comp seq val)) (select-keys (::seeds tenv) ['Keyword ::fields]))))]
+    ((:gen-for r) seeds)
+    (:gen r)))
+
+(defn- seeded-gen
+  "A law's own values of named type t: now and then, one of the scalars
+  the target's code mentions, since the code branches on exactly those."
+  [t tenv]
+  (let [seeds (vec (get-in tenv [::seeds t]))
+        plain (type->gen t (update tenv ::seeds dissoc t))
+        tags (vec (filter keyword? seeds))]
+    (gen/frequency
+      (cond-> [[3 plain] [1 (seed-gen seeds)]]
+        ;; code that dispatches on a tag, (case (first ret) :reply ...),
+        ;; wants tagged vectors: one of its keywords, then a few values
+        (and (= 'Any t) (seq tags))
+        (conj [2 (gen/fmap (fn [[k xs]] (into [k] xs))
+                           (gen/tuple (gen/elements tags)
+                                      (gen/vector (gen/one-of [plain (seed-gen seeds)]) 0 3)))])))))
+
+(defn- named-type-gen
+  "The generator of a type named by symbol t: a built-in, or a data type."
+  [t tenv]
+  (case t
+    Nat gen/nat
+    Int gen/small-integer
+    Bool gen/boolean
+    Char gen/char-alpha
+    String any-string
+    Keyword gen/keyword
+    Symbol gen/symbol
+    (Float Double) finite-double
+    ;; a ! type's values take in NaN, alone and inside a vector
+    (Float! Double!) (gen/frequency [[4 finite-double] [1 (gen/return ##NaN)]])
+    Unit (gen/return nil)
+    Any (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
+                     (gen/vector gen/small-integer)])
+    Any! (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
+                      (gen/return ##NaN) finite-double
+                      (gen/vector (gen/one-of [gen/small-integer (gen/return ##NaN)]))])
+    (if-let [[d args] (data-decl t tenv)]
+      (data-gen d args t tenv)
+      (fail! "cannot generate values of type `" t "`: declare it with `data`"))))
+
+(defn- record-gen
+  "A record: a map with its keys, an (Opt T) key now absent, now nil,
+  now set."
+  [t tenv]
+  (let [ks (vec (sort-by str (keys t)))
+        key-gen (fn [k]
+                  (let [kt (get t k)]
+                    (if (opt-type? kt)
+                      (gen/frequency [[1 (gen/return ::absent)]
+                                      [1 (gen/return nil)]
+                                      [3 (type->gen (second kt) tenv)]])
+                      (let [g (type->gen kt tenv)
+                            fs (get-in tenv [::seeds ::fields k])]
+                        (if (and (seq fs) (= 'Keyword (plain kt)))
+                          (gen/frequency [[1 g] [3 (gen/elements (vec (sort fs)))]])
+                          g)))))]
+    (gen/fmap (fn [vs] (into {} (remove #(= ::absent (second %))) (map vector ks vs)))
+              (apply gen/tuple (map key-gen ks)))))
+
+(defn- index-gen
+  "An index: records, each kept under its key, and one that would share
+  a key or a unique field with one before it left out."
+  [t tenv]
+  (let [{k :key r :of u :unique} (kind/index-parts t)
+        g (gen/fmap (fn [rs]
+                      (reduce (fn [m x]
+                                (if (or (contains? m (get x k))
+                                        (some (fn [f] (some #(= (get x f) (get % f)) (vals m))) u))
+                                  m
+                                  (assoc m (get x k) x)))
+                              {} rs))
+                    (index-records r k tenv))]
+    ;; a unique field a twin would share is left out
+    (if (seq u) g (with-twins g))))
+
+(defn- list-gen
+  "A (List T) is any seq Clojure hands around: a list, a vector, a lazy
+  seq or nil.  Shrinking prefers the list."
+  [et tenv]
+  (let [g (element-gen et tenv)
+        v (capped-vector g tenv nil)
+        l (if (::nested tenv) (gen/fmap #(apply list %) v) (gen/list g))]
+    (gen/frequency [[3 l]
+                    [3 v]
+                    [2 (gen/fmap #(map identity %) l)]
+                    [1 (gen/return nil)]])))
+
+(defn- map-gen
+  "A (Map K V): keys first, when they have few values, so a map over
+  three keys never draws fifty values to keep three."
+  [kt vt tenv]
+  (let [kg (element-gen kt tenv)
+        vg (element-gen vt tenv)]
+    (cond (domain-size kt tenv) (gen/fmap #(into {} %) (keys-first kg vg tenv))
+          (::nested tenv) (gen/sized (fn [s] (gen/map kg vg {:max-elements (max-length tenv s nil)})))
+          :else (gen/map kg vg))))
+
+(defn- compound-gen
+  "The generator of a type applied to arguments, (h a ...)."
+  [t tenv]
+  (let [[h & as] t
+        el #(type->gen (nth as %) tenv)]
+    (case h
+      Opt (gen/frequency [[1 (gen/return nil)] [3 (el 0)]])
+      List (list-gen (nth as 0) tenv)
+      Vec (capped-vector (element-gen (nth as 0) tenv) tenv nil)
+      Set (let [g (element-gen (nth as 0) tenv)]
+            (if (::nested tenv)
+              (gen/sized (fn [s] (gen/set g {:max-elements (max-length tenv s nil)})))
+              (gen/set g)))
+      Map (map-gen (nth as 0) (nth as 1) tenv)
+      (Tuple &) (apply gen/tuple (map #(type->gen % tenv) as))
+      -> (fn-gen (type->gen (last t) tenv))
+      (if-let [[d args] (data-decl t tenv)]
+        (data-gen d args h tenv)
+        (fail! "cannot generate values of type `" (pr-str t) "`")))))
+
 (defn type->gen
   "The test.check generator for values of type `t`."
   [t tenv]
   (let [t (plain t)]
     (cond
-      (refinement t tenv)
-      (let [r (refinement t tenv)]
-        ;; the keywords only: a number inside a refined value is set to
-        ;; the code's own at its boundaries, and a filter fed the code's
-        ;; small numbers would pass on all-zero values rather than starve
-        (if-let [seeds (and (:gen-for r) (not-empty (into {} (filter (comp seq val)) (select-keys (::seeds tenv) ['Keyword ::fields]))))]
-          ((:gen-for r) seeds)
-          (:gen r)))
+      (refinement t tenv) (refinement-gen (refinement t tenv) tenv)
 
       (and (symbol? t) (seq (get-in tenv [::bias t])))
       (gen/frequency [[1 (type->gen t (update tenv ::bias dissoc t))]
                       [3 (gen/elements (vec (get-in tenv [::bias t])))]])
 
-      ;; a law's own values: now and then, one of the scalars the target's
-      ;; code mentions, since the code branches on exactly those
-      (and (symbol? t) (seq (get-in tenv [::seeds t])))
-      (let [seeds (vec (get-in tenv [::seeds t]))
-            plain (type->gen t (update tenv ::seeds dissoc t))
-            tags (vec (filter keyword? seeds))]
-        (gen/frequency
-          (cond-> [[3 plain] [1 (seed-gen seeds)]]
-            ;; code that dispatches on a tag, (case (first ret) :reply ...),
-            ;; wants tagged vectors: one of its keywords, then a few values
-            (and (= 'Any t) (seq tags))
-            (conj [2 (gen/fmap (fn [[k xs]] (into [k] xs))
-                               (gen/tuple (gen/elements tags)
-                                          (gen/vector (gen/one-of [plain (seed-gen seeds)]) 0 3)))]))))
-
-      (symbol? t)
-      (case t
-        Nat gen/nat
-        Int gen/small-integer
-        Bool gen/boolean
-        Char gen/char-alpha
-        String any-string
-        Keyword gen/keyword
-        Symbol gen/symbol
-        (Float Double) finite-double
-        ;; a ! type's values take in NaN, alone and inside a vector
-        (Float! Double!) (gen/frequency [[4 finite-double] [1 (gen/return ##NaN)]])
-        Unit (gen/return nil)
-        Any (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
-                         (gen/vector gen/small-integer)])
-        Any! (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
-                          (gen/return ##NaN) finite-double
-                          (gen/vector (gen/one-of [gen/small-integer (gen/return ##NaN)]))])
-        (if-let [[d args] (data-decl t tenv)]
-          (data-gen d args t tenv)
-          (fail! "cannot generate values of type `" t "`: declare it with `data`")))
-
-      ;; a record: a map with its keys, an (Opt T) key now absent, now nil,
-      ;; now set
-      (map? t)
-      (let [ks (vec (sort-by str (keys t)))
-            key-gen (fn [k]
-                      (let [kt (get t k)]
-                        (if (opt-type? kt)
-                          (gen/frequency [[1 (gen/return ::absent)]
-                                          [1 (gen/return nil)]
-                                          [3 (type->gen (second kt) tenv)]])
-                          (let [g (type->gen kt tenv)
-                                fs (get-in tenv [::seeds ::fields k])]
-                            (if (and (seq fs) (= 'Keyword (plain kt)))
-                              (gen/frequency [[1 g] [3 (gen/elements (vec (sort fs)))]])
-                              g)))))]
-        (gen/fmap (fn [vs] (into {} (remove #(= ::absent (second %))) (map vector ks vs)))
-                  (apply gen/tuple (map key-gen ks))))
-
-      ;; an index: records, each kept under its key, and one that would
-      ;; share a key or a unique field with one before it left out
-      (and (kind/index-type? t) (not (data-decl t tenv)))
-      (let [{k :key r :of u :unique} (kind/index-parts t)
-            g (gen/fmap (fn [rs]
-                          (reduce (fn [m x]
-                                    (if (or (contains? m (get x k))
-                                            (some (fn [f] (some #(= (get x f) (get % f)) (vals m))) u))
-                                      m
-                                      (assoc m (get x k) x)))
-                                  {} rs))
-                        (index-records r k tenv))]
-        ;; a unique field a twin would share is left out
-        (if (seq u) g (with-twins g)))
-
-      (seq? t)
-      (let [[h & as] t
-            el #(type->gen (nth as %) tenv)]
-        (case h
-          Opt (gen/frequency [[1 (gen/return nil)] [3 (el 0)]])
-          ;; a (List T) is any seq Clojure hands around: a list, a vector,
-          ;; a lazy seq or nil.  Shrinking prefers the list.
-          List (let [g (element-gen (nth as 0) tenv)
-                     v (capped-vector g tenv nil)
-                     l (if (::nested tenv) (gen/fmap #(apply list %) v) (gen/list g))]
-                 (gen/frequency [[3 l]
-                                 [3 v]
-                                 [2 (gen/fmap #(map identity %) l)]
-                                 [1 (gen/return nil)]]))
-          Vec (capped-vector (element-gen (nth as 0) tenv) tenv nil)
-          Set (let [g (element-gen (nth as 0) tenv)]
-                (if (::nested tenv)
-                  (gen/sized (fn [s] (gen/set g {:max-elements (max-length tenv s nil)})))
-                  (gen/set g)))
-          ;; keys first, when they have few values: a map over three
-          ;; keys never draws fifty values to keep three
-          Map (let [kg (element-gen (nth as 0) tenv)
-                    vg (element-gen (nth as 1) tenv)]
-                (cond (domain-size (nth as 0) tenv) (gen/fmap #(into {} %) (keys-first kg vg tenv))
-                      (::nested tenv) (gen/sized (fn [s] (gen/map kg vg {:max-elements (max-length tenv s nil)})))
-                      :else (gen/map kg vg)))
-          (Tuple &) (apply gen/tuple (map #(type->gen % tenv) as))
-          -> (fn-gen (type->gen (last t) tenv))
-          (if-let [[d args] (data-decl t tenv)]
-            (data-gen d args h tenv)
-            (fail! "cannot generate values of type `" (pr-str t) "`"))))
-
+      (and (symbol? t) (seq (get-in tenv [::seeds t]))) (seeded-gen t tenv)
+      (symbol? t) (named-type-gen t tenv)
+      (map? t) (record-gen t tenv)
+      (and (kind/index-type? t) (not (data-decl t tenv))) (index-gen t tenv)
+      (seq? t) (compound-gen t tenv)
       :else (fail! "cannot generate values of type `" (pr-str t) "`"))))
 
 (declare type-env)
