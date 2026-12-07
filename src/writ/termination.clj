@@ -7,7 +7,8 @@
 
 (defn form [ast]
   (case (:op ast)
-    :lit (:val ast)
+    ;; a quoted symbol or list must stay data, not become a name or a call
+    :lit (let [v (:val ast)] (if (or (symbol? v) (coll? v)) (list 'quote v) v))
     :ref (:name ast)
     :invoke (apply list (form (:fn ast)) (map form (:args ast)))
     :if (list 'if (form (:test ast)) (form (:then ast)) (form (:else ast)))

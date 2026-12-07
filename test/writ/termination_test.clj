@@ -307,3 +307,13 @@
                       {:seed 42 :proof 'writ.spec-demo.termination-count-hint-proof})]
     (is (:ok r) (:message r))
     (is (= :proved (:status (law-result r 'walk-list:decreases:1))))))
+
+;; --- quoted literals stay data ------------------------------------------------
+
+(deftest a-quoted-symbol-in-a-path-is-not-read-as-a-variable
+  ;; (= k 'xs) rendered as (= k xs) made the path a type contradiction, so
+  ;; the decrease law was proved vacuously for a fn that spins on 'xs
+  (is (= '(f (quote xs) (quote (1 2)) :k 3)
+         (t/form (l/lower '(f 'xs '(1 2) :k 3)))))
+  (let [r (spec/check 'writ.spec-demo.termination-quoted-spec {:seed 42})]
+    (is (not= :proved (:status (law-result r 'spin:decreases:1))))))
