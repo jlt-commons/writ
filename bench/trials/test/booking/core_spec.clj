@@ -31,17 +31,16 @@
 
 (ann overlaps? [Booking Booking -> Bool])
 (ann free?     [Calendar Room Nat Nat -> Bool])
-(ann book      [Calendar Booking -> Calendar])
-(ann cancel    [Calendar Nat -> Calendar])
+(ann book [Cal Booking -> Cal])
+(ann cancel [Cal Nat -> Cal])
 (ann schedule  [Calendar Room -> (Vec Booking)])
 
+(refine Cal Calendar)
+
 (graph calendar
-  {:start  [:cal {}]
-   :states {:cal Calendar}
-   :edges  {:cal {[book Booking] #{:cal}
-                  [cancel Nat]   #{:cal}}}
-   :final  [:cal]
-   :runs   30})
+  {:final [Cal]
+   :runs 30
+   :start [Cal {}]})
 
 (defn acceptable? [cal b]
   (and (< (:start b) (:end b))

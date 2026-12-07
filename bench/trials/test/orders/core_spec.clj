@@ -19,33 +19,33 @@
 (refine Delivered [o Order] (and (= :delivered (:status o)) (paid-in-full? o)))
 (refine Cancelled [o Order] (and (= :cancelled (:status o)) (= (:paid o) (:refunded o))))
 
-(ann place   [Order -> Order])
-(ann pay     [Order Nat -> Order])
-(ann ship    [Order -> Order])
-(ann deliver [Order -> Order])
-(ann cancel  [Order -> Order])
-(ann refund  [Order Nat -> Order])
+(ann place [Cart -> Placed]
+  {:changes [:status]
+   :when (fn [o] (pos? (:total o)))})
+(ann pay [Placed Nat -> Paid]
+  {:changes [:status :paid]
+   :when (fn [o amt] (= amt (:total o)))})
+(ann ship [Paid -> Shipped]
+  {:changes [:status]})
+(ann deliver [Shipped -> Delivered]
+  {:changes [:status]})
+(ann cancel [Cart -> Cancelled]
+  {:changes [:status]})
+
+(ann cancel [Placed -> Cancelled]
+  {:changes [:status]})
+
+(ann cancel [Paid -> Cancelled]
+  {:changes [:status :refunded]})
+(ann refund [Delivered Nat -> Delivered]
+  {:changes [:refunded]
+   :when (fn [o amt] (and (pos? amt) (<= (+ amt (:refunded o)) (:paid o))))})
 (ann balance [Order -> Int])
 
 (graph order
-  {:start  [:cart {:status :cart :total 30 :paid 0 :refunded 0}]
-   :states {:cart Cart, :placed Placed, :paid Paid, :shipped Shipped,
-            :delivered Delivered, :cancelled Cancelled}
-   :edges  {:cart      {[place]  {:to #{:placed} :when (fn [o] (pos? (:total o)))
-                                  :changes [:status]}
-                        [cancel] {:to #{:cancelled} :changes [:status]}}
-            :placed    {[pay Nat] {:to #{:paid} :when (fn [o amt] (= amt (:total o)))
-                                   :changes [:status :paid]}
-                        [cancel]  {:to #{:cancelled} :changes [:status]}}
-            :paid      {[ship]   {:to #{:shipped} :changes [:status]}
-                        [cancel] {:to #{:cancelled} :changes [:status :refunded]}}
-            :shipped   {[deliver] {:to #{:delivered} :changes [:status]}}
-            :delivered {[refund Nat] {:to #{:delivered}
-                                      :when (fn [o amt] (and (pos? amt)
-                                                             (<= (+ amt (:refunded o)) (:paid o))))
-                                      :changes [:refunded]}}}
-   :final  [:delivered :cancelled]
-   :never  [[:shipped :cancelled]]})
+  {:final [Delivered Cancelled]
+   :never [[Shipped Cancelled]]
+   :start [Cart {:status :cart, :total 30, :paid 0, :refunded 0}]})
 
 ;; a step taken from a state the graph gives it no edge from changes nothing
 

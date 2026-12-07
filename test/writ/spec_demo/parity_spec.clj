@@ -5,16 +5,16 @@
 
 (spec writ.spec-demo.parity)
 
-(ann bump [Int -> Int])
-(ann wrap [Int -> (Tuple Keyword Int)])
+(ann bump [N -> N])
+(ann wrap [N -> Up])
 
 (refine Up [c (Tuple Keyword Int)] (= :Up (first c)))
 
+(refine N Int)
+
 (graph parity
-  {:start  [:n 0]
-   :states {:n Int, :up Up}
-   :edges  {:n {[bump] #{:n}, [wrap] #{:up}}}
-   :final  [:up]})
+  {:final [Up]
+   :start [N 0]})
 
 (invariant parity :n [n] (even? n))
 (invariant parity :up [c] (even? (second c)))

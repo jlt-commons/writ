@@ -1,14 +1,16 @@
 (ns writ.spec-demo.nan-spec
   "Laws over values that may be NaN: with same, a NaN is the same as a
   NaN; with =, a law over them would be false."
-  (:require [writ.spec :refer [spec ann law graph same]]))
+  (:require [writ.spec :refer [spec ann law graph same refine]]))
 
 (spec writ.spec-demo.nan {:require :proved})
 
 (ann wrap [Any! -> (Vec Any!)])
 (ann tag [Keyword Any! -> (Vec Any!)])
 
-(graph passing {:states {:x Any!} :edges {}})
+(refine X Any!)
+
+(graph passing {})
 
 (law a-wrap-holds-its-value
   (forall [x Any!] (same (wrap x) [:v x])))

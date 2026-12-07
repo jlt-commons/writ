@@ -19,7 +19,7 @@
   A map literal is a record type: {:id Nat, :nick (Opt String)} is a map
   with those keys, each value of its type, and an (Opt T) key may be
   absent."
-  {"List" 1 "Vec" 1 "Set" 1 "Map" 2 "Tuple" :nary "&" :nary "Opt" 1})
+  {"List" 1 "Vec" 1 "Set" 1 "Map" 2 "Tuple" :nary "&" :nary "Opt" 1 "Or" :nary})
 
 (defn- builtin-arity [s] (get builtin-ctors (name s)))
 

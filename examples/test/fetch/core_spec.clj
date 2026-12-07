@@ -17,10 +17,10 @@
 (data Class Done Redirect Transient Failed)
 (data Action Finish (Wait Nat) GiveUp)
 
-(ann classify    [Nat -> Class])
-(ann backoff-ms  [Nat -> Nat])
-(ann repeatable? [Keyword Nat -> Bool])
-(ann next-action [Keyword Nat Nat -> Action])
+(ann classify [Status -> Class])
+(ann backoff-ms [Attempt -> Delay])
+(ann repeatable? [Method Nat -> Safe])
+(ann next-action [Method Nat Nat -> Action])
 
 ;; --- the flow of a request ---------------------------------------------------------
 
@@ -30,13 +30,11 @@
 ;; an HTTP status, or 0 when no response came back
 (refine Status [n Nat] (<= n 599))
 
-(graph retry
-  {:states {:status Status, :class Class, :attempt Nat, :delay Delay,
-            :method Keyword, :safe Bool, :action Action}
-   :edges  {:status  {[classify] #{:class}}
-            :attempt {[backoff-ms] #{:delay}}
-            :method  {[repeatable? Nat] #{:safe}
-                      [next-action Nat Nat] #{:action}}}})
+(refine Attempt Nat)
+(refine Method Keyword)
+(refine Safe Bool)
+
+(graph retry {})
 
 ;; next-action is the steps above put together: the status is classified,
 ;; a retry waits by the backoff for its attempt, and only a repeatable

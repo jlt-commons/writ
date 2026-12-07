@@ -10,8 +10,7 @@
 
 (ann overlaps? [Span Span -> Bool])
 
-(graph spans {:states {:span Span, :any Bool}
-              :edges {:span {[overlaps? Span] #{:any}}}})
+(graph spans {})
 
 (defn holds? [s t] (and (<= (:start s) t) (< t (:end s))))
 

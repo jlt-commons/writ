@@ -7,9 +7,11 @@
 
 (refine Lot [l {:id Nat, :sku Nat, :qty Nat, :expires Nat}] true)
 
-(ann next-lot [(Index :id Lot) Nat Nat -> (Opt Nat)])
+(ann next-lot [Lots Nat Nat -> (Opt Nat)])
 
-(graph g {:states {:lots (Index :id Lot), :lot (Opt Nat)} :edges {:lots {[next-lot Nat Nat] #{:lot}}}})
+(refine Lots (Index :id Lot))
+
+(graph g {})
 
 (defn live [lots sku now]
   (filter #(and (= sku (:sku %)) (pos? (:qty %)) (< now (:expires %))) (vals lots)))

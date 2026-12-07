@@ -234,6 +234,7 @@
   [spec-ns]
   (require spec-ns)
   (let [e (or (get @registry spec-ns) (fail! "`" spec-ns "` is not a spec namespace"))
+        _ (when-let [g (:graph-error e)] (throw (ex-info g {:writ/error true})))
         refs (refines-of e)
         flows (group-by first (:flows e))
         calls (into {} (:calls e))]

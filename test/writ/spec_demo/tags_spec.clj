@@ -7,9 +7,11 @@
 (refine Item [x {:w Nat}] true)
 (refine Tagged [x {:w Nat :k Nat}] true)
 
-(ann tag [(Vec Item) -> (Vec Tagged)])
+(ann tag [Items -> (Vec Tagged)])
 
-(graph tagging {:states {:items (Vec Item) :tagged (Vec Tagged)} :edges {:items {[tag] #{:tagged}}}})
+(refine Items (Vec Item))
+
+(graph tagging {})
 
 (law one-tag-per-item (forall [xs (Vec Item)] (= (count xs) (count (tag xs)))))
 

@@ -12,8 +12,7 @@
 
 (ann overlaps? [Span Span -> Bool])
 
-(graph spans {:states {:span Span, :any Bool}
-              :edges {:span {[overlaps? Span] #{:any}}}})
+(graph spans {})
 
 (defn units [s] (set (range (:start s) (:end s))))
 

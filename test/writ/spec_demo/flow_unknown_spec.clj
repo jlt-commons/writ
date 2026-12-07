@@ -6,11 +6,12 @@
 
 (ann normalize [String -> String])
 (ann respond   [String -> (Tuple Keyword String)])
-(ann handle    [String -> (Tuple Keyword String)])
+(ann handle [Raw -> Response])
 
-(graph request
-  {:states {:raw String, :response (Tuple Keyword String)}
-   :edges  {:raw {[handle] #{:response}}}})
+(refine Raw String)
+(refine Response (Tuple Keyword String))
+
+(graph request {})
 
 (flow handle [s] [s sanitize respond])
 (flow handle [s t] [s normalize])

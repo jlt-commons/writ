@@ -323,7 +323,8 @@
         [defs own] (prover/definitions [[target (writ.book/read-forms (#'writ.spec.surface/source-url target))]
                                         [spec-ns (writ.book/read-forms (#'writ.spec.surface/source-url spec-ns))]])
         [bs body] (writ.prove.scheme/split-foralls qp)
-        rets (into {} (for [[f sig] (:anns e)] [(symbol (str target) (str f)) (:ret sig)]))]
+        refs (writ.spec.static/refines-of e)
+        rets (into {} (for [[f sig] (:anns e)] [(symbol (str target) (str f)) (writ.spec.static/erase (:ret sig) refs)]))]
     {:law {:prop qp :defs defs :own own :target target :tenv (#'writ.spec.plan/tenv-of (:data e)) :rets rets}
      :opts {:defs defs :tenv (#'writ.spec.plan/tenv-of (:data e))
             :types (into {} (map (fn [[x ty]] [x (writ.prove.scheme/plain ty)])) bs)

@@ -1,12 +1,15 @@
 (ns writ.spec-demo.unwritten-unsigned-spec
   "An example of a fn the spec forgot to sign, before any code."
-  (:require [writ.spec :refer [spec ann law graph example]]))
+  (:require [writ.spec :refer [spec ann law graph example refine]]))
 
 (spec writ.spec-demo.unwritten-unsigned)
 
-(ann total [(Vec Nat) -> Nat])
+(ann total [Items -> Sum])
 
-(graph till {:states {:items (Vec Nat), :sum Nat} :edges {:items {[total] #{:sum}}}})
+(refine Items (Vec Nat))
+(refine Sum Nat)
+
+(graph till {})
 
 (example total [[1 2]] 3)
 (example bump [1] 2)

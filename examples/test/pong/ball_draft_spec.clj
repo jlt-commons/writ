@@ -5,17 +5,17 @@
   adequacy check tries exactly that stand-in and reports the gap.
   core_spec.clj closes it with `in-open-court-the-ball-travels-at-its-velocity`."
   (:require [pong.core :refer [W H PH LEFT-X]]
-            [writ.spec :refer [spec ann graph law]]))
+            [writ.spec :refer [spec ann graph law refine]]))
 
 ;; it is meant to fail, so a test runner does not check it
 (spec pong.core {:test false})
 
-(ann advance [(Tuple Int Int Int Int) Int Int -> (Tuple Int Int Int Int)])
+(ann advance [Ball Int Int -> Ball])
 
 ;; a draft: the ball goes on being a ball, and nothing more is said here
-(graph ball
-  {:states {:ball (Tuple Int Int Int Int)}
-   :edges  {:ball {[advance Int Int] #{:ball}}}})
+(refine Ball (Tuple Int Int Int Int))
+
+(graph ball {})
 
 (defn court-paddle [y] (mod y (inc (- H PH))))
 

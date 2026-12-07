@@ -4,14 +4,16 @@
   (:require [clojure.java.io :as io]
             [clojure.walk :as walk]
             [clojure.string :as str]
+            [writ.book :as book]
             [writ.lower :as l]
-            [writ.spec.surface :refer [fail! one-line-helpers proofs registry]]
-            [writ.spec.prop :refer [conformer conforms? plain refinement]]
+            [writ.spec.surface :refer [fail! one-line-helpers parse-sig proofs rederive registry source-url]]
+            [writ.spec.prop :refer [conformer conforms? head? plain refinement]]
             [writ.spec.laws :refer [*in-code* qualify]]
-            [writ.spec.static :refer [erase refines-of]]
+            [writ.spec.static :refer [erase ns-names refines-of]]
             [writ.spec.calls :refer [call-graph]]
             [writ.spec.graph :refer [arg-var]]
-            [writ.spec.fit :refer [type-env-of]]))
+            [writ.spec.fit :refer [type-env-of]]
+            [writ.spec.plan :refer [sig-str]]))
 
 (declare broken-rule)
 
@@ -144,24 +146,32 @@
 
 (defn- check-args!
   "Fail unless each of args meets its param type in sig, as conformers
-  oks check them, and the args together meet requires."
-  [nm sig oks argn requires args]
+  oks check them, fits one of a fn of several anns' clauses (fits, those
+  it does), and the args together meet requires."
+  [nm sig oks argn requires fits args]
   (doseq [[i t ok? a] (map vector (range) (:params sig) oks args)]
     (when-not (ok? a)
       (fail! "`" nm "` argument " (inc i) " (" (nth argn i (str "arg" i)) ") expects "
              (pr-str t) ", got " (pr-str a))))
+  (when (and (seq (:clauses sig)) (empty? fits))
+    (fail! "`" nm "` is called with " (pr-str (vec args)) ", which fit none of its anns: "
+           (str/join ", " (map sig-str (:clauses sig)))))
   (when (and requires (not ((:f requires) args)))
     (fail! "`" nm "` requires " (pr-str (:test requires)) ", but is called with " (pr-str (vec args)))))
 
 (defn- check-result!
   "Fail unless r, returned for args, meets sig's return type, as ret?
-  checks it, and ensures."
-  [nm sig tenv ret? ensures args r]
-  (when-not (ret? r)
-    (fail! "`" nm "` returns " (pr-str (:ret sig)) ", but returned " (pr-str r)
-           " for arguments " (pr-str (vec args))
-           (when-let [w (try (why-not (:ret sig) r tenv) (catch Throwable _ nil))]
-             (str ": " w))))
+  checks it, and ensures.  A fn of several anns' result fits one of the
+  clauses its args fit (fits); which state a step lands in is its edge
+  law's to say."
+  [nm sig tenv {:keys [ret? fits]} ensures args r]
+  (let [rts (if (seq fits) (distinct (map :ret fits)) [(:ret sig)])]
+    (when-not (if (seq fits) (some #((:ret? %) r) fits) (ret? r))
+      (let [rt (if (next rts) (apply list 'Or rts) (first rts))]
+        (fail! "`" nm "` returns " (pr-str rt) ", but returned " (pr-str r)
+               " for arguments " (pr-str (vec args))
+               (when-let [w (try (why-not rt r tenv) (catch Throwable _ nil))]
+                 (str ": " w))))))
   (when (and ensures (not ((:f ensures) (concat args [r]))))
     (fail! "`" nm "` returns " (pr-str r) " for arguments " (pr-str (vec args))
            ", which breaks its :ensures " (pr-str (:test ensures)))))
@@ -171,17 +181,22 @@
   ([nm f sig tenv argn {:keys [requires ensures assumed]}]
    (let [;; the signature's checks, compiled at the first call
          params? (delay (mapv #(conformer % tenv) (:params sig)))
-         ret? (delay (conformer (:ret sig) tenv))]
+         ret? (delay (conformer (:ret sig) tenv))
+         ;; a fn of several anns: each one's checks
+         clauses (delay (for [c (:clauses sig)]
+                          (assoc c :params? (mapv #(conformer % tenv) (:params c))
+                                   :ret? (conformer (:ret c) tenv))))]
    (fn [& args]
      (if (and assumed (not *in-code*))
        ;; writ's own call, or the dependency calling itself
        (apply f args)
-       (do
-         (check-args! nm sig @params? argn requires args)
+       (let [fits (when (seq (:clauses sig))
+                    (filter (fn [c] (every? true? (map #(%1 %2) (:params? c) args))) @clauses))]
+         (check-args! nm sig @params? argn requires fits args)
          ;; a target fn runs as code, whoever called it; an assumed fn
          ;; runs as the dependency's own
          (let [r (binding [*in-code* (not assumed)] (apply f args))]
-           (check-result! nm sig tenv @ret? ensures args r)
+           (check-result! nm sig tenv {:ret? @ret? :fits fits} ensures args r)
            r)))))))
 
 (defn- default-proof-ns [spec-ns]
@@ -269,8 +284,14 @@
   their refinements, read in their own namespaces, under its own."
   [e]
   (let [deps (keep #(do (require %) (when-let [de (get @registry %)] [% de])) (:uses e))
-        own (set (map :name (:refines e)))]
-    (cond-> e
+        own (set (map :name (:refines e)))
+        ;; the graph again, with the used specs' types among the states
+        done (fn [e]
+               (let [e (if (seq deps) (rederive e) e)]
+                 (when-let [g (:graph-error e)]
+                   (throw (ex-info g {:writ/error true})))
+                 e))]
+    (done (cond-> e
       (seq deps) (assoc :writ.spec/uses-refines (vec (for [[d de] deps, r (:refines de)
                                                  :when (not (contains? own (:name r)))]
                                              ;; read in its own spec: its predicate
@@ -282,7 +303,56 @@
                         :writ.spec/uses-tenv (reduce (fn [acc [d de]]
                                               (merge-with #(if (map? %1) (merge %1 %2) %2)
                                                           acc (type-env-of de d)))
-                                            {} deps)))))
+                                            {} deps))))))
+
+(def ^:private prelude-sigs
+  '{clojure.string/trim         [String -> String]
+    clojure.string/triml        [String -> String]
+    clojure.string/trimr        [String -> String]
+    clojure.string/trim-newline [String -> String]
+    clojure.string/lower-case   [String -> String]
+    clojure.string/upper-case   [String -> String]
+    clojure.string/capitalize   [String -> String]
+    clojure.string/reverse      [String -> String]
+    clojure.string/blank?       [String -> Bool]
+    clojure.string/starts-with? [String String -> Bool]
+    clojure.string/ends-with?   [String String -> Bool]
+    clojure.string/includes?    [String String -> Bool]
+    Math/sqrt   [Double -> Double]
+    Math/cbrt   [Double -> Double]
+    Math/exp    [Double -> Double]
+    Math/log    [Double -> Double]
+    Math/log10  [Double -> Double]
+    Math/sin    [Double -> Double]
+    Math/cos    [Double -> Double]
+    Math/tan    [Double -> Double]
+    Math/atan   [Double -> Double]
+    Math/floor  [Double -> Double]
+    Math/ceil   [Double -> Double]
+    Math/pow    [Double Double -> Double]
+    Math/hypot  [Double Double -> Double]
+    Math/atan2  [Double Double -> Double]})
+
+(defn- prelude-called
+  "The prelude's signatures of the fns the spec or its target calls, read
+  in their sources as their ns forms name them."
+  [spec-ns target]
+  (let [names (for [n [spec-ns target]
+                    :let [fs (try (book/read-forms (source-url n)) (catch Throwable _ nil))
+                          {:keys [aliases refers]} (ns-names (first (filter #(head? % "ns") fs)))]
+                    f (remove #(head? % "ns") fs)
+                    x (tree-seq coll? seq f)
+                    :when (symbol? x)]
+                (cond
+                  (nil? (namespace x)) (get refers x)
+                  (l/host-member? x) (l/host-name x)
+                  :else (if-let [lib (get aliases (symbol (namespace x)))]
+                          (symbol (str lib) (name x))
+                          x)))]
+    (into {} (for [q (distinct names)
+                   :let [sig (get prelude-sigs q)]
+                   :when sig]
+               [q (parse-sig (str "the prelude's " q) sig)]))))
 
 (defn entry
   ([spec-ns target] (entry spec-ns target nil))
@@ -300,8 +370,10 @@
        (let [cs (components-of e)
              e (cond-> (with-uses e)
                  (seq cs) (assoc :writ.spec/components cs
-                                 :assumes (merge (into {} (for [[q c] cs] [q (:sig c)])) (:assumes e))))]
-         (assoc e :writ.spec/proof (proof-entry spec-ns proof)))))))
+                                 :assumes (merge (into {} (for [[q c] cs] [q (:sig c)])) (:assumes e))))
+             pre (apply dissoc (prelude-called spec-ns (:target e)) (keys (:assumes e)))]
+         (cond-> (assoc e :writ.spec/proof (proof-entry spec-ns proof))
+           (seq pre) (assoc :assumes (merge pre (:assumes e)) :writ.spec/prelude (set (keys pre)))))))))
 
 (defn assumed-var
   "The var of an assumed fn, its namespace loaded, or nil.  A host member

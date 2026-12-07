@@ -383,10 +383,13 @@
   edge between them checks the type and nothing else, and the names say
   more than the graph does."
   [[gname m] refs]
-  (let [refined? #(let [t (plain %)] (and (symbol? t) (contains? refs t)))]
-    (for [[t ss] (group-by val (:states m))
+  (let [;; an alias, (refine Unsorted (List Nat)), is its base type
+        said (fn said [t] (let [t (plain t), r (when (symbol? t) (get refs t))]
+                            (if (and r (true? (:pred r)) (not (:brand r))) (said (:base r)) t)))
+        refined? #(let [t (said %)] (and (symbol? t) (contains? refs t)))]
+    (for [[t ss] (group-by (comp said val) (:states m))
           :when (and (next ss) (not (refined? t)))
-          :let [ss (map key ss)]]
+          :let [ss (sort (map key ss))]]
       (str "graph `" gname "`: " (str/join " and " (map pr-str ss)) " are both " (pr-str t)
            ", so nothing tells them apart and a step between them checks only the type;"
            " make each a refinement that says what sets it apart"))))
@@ -424,10 +427,11 @@
   params ps lead with the state's."
   [{:keys [refs base ty]} {:keys [from f args tos edge ps sig]}]
   (concat
-    (let [refined? #(let [t (plain (ty %))] (and (symbol? t) (contains? refs t)))]
+    (let [refined? #(let [t (plain (ty %)), r (when (symbol? t) (get refs t))]
+                      (and r (or (:brand r) (not (true? (:pred r))))))]
       (when (some refined? tos)
         (for [t tos :when (not (refined? t))]
-          (str edge " lands in " (pr-str t) ", a plain " (pr-str (ty t))
+          (str edge " lands in " (pr-str t) ", a plain " (pr-str (base (ty t)))
                ", beside refined states, so every result is in it and the edge"
                " says nothing about where `" f "` goes; make " (pr-str t)
                " a refinement"))))

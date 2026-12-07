@@ -16,9 +16,11 @@
 (refine Taken  [r Scan] (= :Take (first r)))
 (refine Missed [r Scan] (= :None (first r)))
 
-(graph receive
-  {:states {:mailbox (Vec Any), :taken Taken, :missed Missed}
-   :edges  {:mailbox {[scan (Vec Any) 'yes Nat] #{:taken :missed}}}})
+(refine Mailbox (Vec Any))
+
+(ann scan [Mailbox (Vec Any) 'yes Nat -> (Or Missed Taken)])
+
+(graph receive {})
 
 ;; no clauses: clause-of opens on its empty clause list, whatever the message
 (law nothing-matches

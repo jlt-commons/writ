@@ -14,7 +14,7 @@
             [writ.spec.gen :refer [*parallel* par-map type->gen]]
             [writ.spec.laws :refer [calls-target? evaluator leading-foralls proof-own qualify test-law]]
             [writ.spec.static :refer [erase-data refines-of static-check]]
-            [writ.spec.adequacy :refer [*target-originals* adequacy mutants]]
+            [writ.spec.adequacy :refer [*named-only* *target-originals* adequacy mutants named-wrong]]
             [writ.spec.calls :refer [check-calls check-flows check-machine machine-prop reachable]]
             [writ.spec.graph :refer [default-depth ensures-laws graph-edges graph-flow-errors
              graph-obligations graph-rule-errors graph-runs graph-start-errors guard-draws
@@ -452,29 +452,36 @@
   its source, on request, as they cost a static check each, and a sort's
   ties the other way round, where the laws saw ties: a tie-break they may
   not pin."
-  [{:keys [opts e target ctx seed]}]
+  [{:keys [opts e target ctx seed spec-ns]}]
   (let [mut? (= :mutants (:adequacy opts))
-        sorts (:writ.spec/tie-sorts opts)]
-    (when (or mut? (seq sorts))
+        sorts (:writ.spec/tie-sorts opts)
+        named (named-wrong e spec-ns)]
+    (when (or mut? (seq sorts) (seq named))
       (fn [nm sig]
         (concat (when mut? (mutants e target nm sig ctx (or seed 42) 12))
-                (when (seq sorts) (tie-flips target nm sig ctx (or seed 42) sorts)))))))
+                (when (seq sorts) (tie-flips target nm sig ctx (or seed 42) sorts))
+                (get named nm))))))
 
 (defn- with-adequacy
   "State st with whether its laws are sound and, when they are, what
   the stand-ins of each signed fn came to."
-  [{:keys [results opts timed ctx target publics anns trials seed] :as st}]
+  [{:keys [results opts timed ctx target publics anns trials seed e] :as st}]
   (let [sound? (not-any? #(contains? #{:failed :vacuous} (:status %)) results)
-        per-fn (if (and sound? (not= false (:adequacy opts)))
-                 (timed :adequacy #(adequacy ctx target
-                                             (sort (filter (fn [f] (contains? publics f)) (keys anns)))
+        ;; with the stand-ins off, the implementations the spec rejects
+        ;; are still judged: the spec said they are wrong
+        named-only? (= false (:adequacy opts))
+        per-fn (if (and sound? (or (not named-only?) (seq (:rejects e))))
+                 (timed :adequacy #(binding [*named-only* named-only?]
+                                     (adequacy ctx target
+                                             (sort (filter (fn [f] (contains? publics f))
+                                                           (if named-only? (distinct (map :fn (:rejects e))) (keys anns))))
                                              ;; a step's witness is found by search, so a stand-in
                                              ;; that misses it may only be unlucky: it pins nothing
                                              anns (adequacy-props st)
                                              {:trials trials :seed (or seed 42)}
-                                             (stand-in-maker st)))
+                                             (stand-in-maker st))))
                  [])]
-    (assoc st :sound? sound? :per-fn per-fn)))
+    (assoc st :sound? sound? :per-fn per-fn :named-only? named-only?)))
 
 (defn- law-contradictions
   "The laws that contradict one another, when any failed."
@@ -609,18 +616,22 @@
 (defn- silent-laws
   "A law of the spec's own that, on its own, tells no stand-in of any fn
   it calls from the real one."
-  [per-fn]
-  (let [with (filter #(pos? (or (:impostors %) 0)) per-fn)
-        credited (set (mapcat :credited with))]
+  [per-fn named-only? e]
+  ;; a family's law states the structure of an operation, not which
+  ;; result it gives, so a constant meeting it is no news
+  (let [with (if named-only? [] (filter #(pos? (or (:impostors %) 0)) per-fn))
+        credited (set (mapcat :credited with))
+        family (set (keep #(when (:family %) (:name %)) (:laws e)))]
     (vec (for [l (sort-by str (distinct (mapcat :about with)))
-               :when (not (contains? credited l))]
+               :when (not (contains? credited l))
+               :when (not (contains? family l))]
            {:law l :fns (vec (sort-by str (keep #(when (contains? (:about %) l) (:fn %))
                                                 with)))}))))
 
 (defn- check-ok?
-  "Did everything in state st hold, problems and graphless aside?"
+  "Did everything in state st hold, problems aside?"
   [{:keys [sound? gaps base results lemma-results call-results flow-results
-           machine-results graph-results e assumed]} problems graphless]
+           machine-results graph-results e assumed]} problems]
   (and sound? (empty? gaps) (empty? (:unspecified base))
        (not-any? #(= :unproved (:status %)) results)
        (every? #(= :proved (:status %)) lemma-results)
@@ -630,13 +641,12 @@
        (every? #(= :ok (:status %)) graph-results)
        (empty? problems)
        (not-any? :blocking (:questions e))
-       (every? #(= :held (:status %)) assumed)
-       (not graphless)))
+       (every? #(= :held (:status %)) assumed)))
 
 (defn- check-report
   "The report of state st, before its record."
   [{:keys [base results gaps call-results flow-results imports proved-props lemma-results
-           contras e assumed graph-results level machine-results per-fn publics anns] :as state}]
+           contras e assumed graph-results level machine-results per-fn publics anns named-only?] :as state}]
   (let [graphless (and (empty? (:graphs e)) (empty? (:machines e)))
         problems (into (vec (for [[g st] (:invariants e)
                                   :when (not-any? #(= g (first %)) (:graphs e))]
@@ -647,7 +657,6 @@
            ;; the proved laws, erased and qualified, for a spec that uses this one
            :writ.spec/proved-props proved-props
            :lemmas lemma-results
-           :graph-missing graphless
            :problems problems
            :contradictions (mapv #(dissoc % :call) contras)
            :writ.spec/contradictions contras
@@ -658,10 +667,13 @@
            :proof (proof-coverage results level)
            :machines (mapv #(dissoc % :shown :step) machine-results)
            :rejected (mapv #(select-keys % [:fn :laws :rejected]) per-fn)
-           :silent (silent-laws per-fn)
-           :off-graph (vec (sort-by str (remove (step-fns e)
-                                                (filter #(contains? publics %) (keys anns)))))
-           :ok (check-ok? state problems graphless))))
+           :silent (silent-laws per-fn named-only? e)
+           ;; with no graph or machine, no fn is off one
+           :off-graph (if graphless
+                        []
+                        (vec (sort-by str (remove (step-fns e)
+                                                  (filter #(contains? publics %) (keys anns))))))
+           :ok (check-ok? state problems))))
 
 (defn- with-record
   "Report r with the prover's reuse, the obligations, the record of the

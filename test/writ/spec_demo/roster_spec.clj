@@ -8,10 +8,12 @@
 
 (refine Restart [r Keyword] (contains? #{:permanent :transient :temporary} r))
 
-(ann index-of [(List Nat) Nat -> Any])
+(ann index-of [Ids Nat -> At])
 
-(graph roster {:states {:ids (List Nat) :at Any}
-               :edges {:ids {[index-of Nat] #{:at}}}})
+(refine At Any)
+(refine Ids (List Nat))
+
+(graph roster {})
 
 (law a-found-index-is-a-position
   (forall [ids (List Nat), id Nat]

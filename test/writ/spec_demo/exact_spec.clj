@@ -2,7 +2,7 @@
   "Laws that hold of every generated record, which carries only the keys
   the record names, but not of every record: a record is open, and a
   value may hold more keys.  No proof may claim them."
-  (:require [writ.spec :refer [spec ann graph law]]))
+  (:require [writ.spec :refer [spec ann graph law refine]]))
 
 (spec writ.spec-demo.member {:test false})
 
@@ -10,7 +10,9 @@
 (ann award    [{:id Nat, :email String, :points Nat, :nick (Opt String)} Nat -> {:id Nat, :email String, :points Nat, :nick (Opt String)}])
 (ann nickname [{:id Nat, :email String, :points Nat, :nick (Opt String)} -> String])
 
-(graph members {:states {:m {:id Nat, :email String, :points Nat, :nick (Opt String)}} :edges {}})
+(refine M {:id Nat, :email String, :points Nat, :nick (Opt String)})
+
+(graph members {})
 
 (law an-award-has-its-keys-and-no-more
   (forall [m {:id Nat, :email String, :points Nat, :nick (Opt String)}, n Nat] (<= 3 (count (award m n)) 4)))

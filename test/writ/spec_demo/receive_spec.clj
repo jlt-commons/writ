@@ -13,15 +13,15 @@
 
 (ann capture [Pattern Any -> Any])
 (ann clause-of [(Vec Pattern) Any -> Hit])
-(ann scan [(Vec Any) (Vec Pattern) Nat -> Scan])
+(ann scan [Mailbox (Vec Pattern) Nat -> (Or Missed Taken)])
 
 (refine Taken  [r Scan] (= :Take (first r)))
 (refine Missed [r Scan] (= :None (first r)))
 
+(refine Mailbox (Vec Any))
+
 (graph receive
-  {:states {:mailbox (Vec Any), :taken Taken, :missed Missed}
-   :edges  {:mailbox {[scan (Vec Pattern) Nat] #{:taken :missed}}}
-   :tested {:mailbox "capture recurses over a Pattern of any depth"}})
+  {:tested {Mailbox "capture recurses over a Pattern of any depth"}})
 
 (def p-a [:Cons [:Lit :a] [:Cons [:Bind 'x] [:Nil]]])
 (def p-b [:Cons [:Lit :b] [:Cons [:Bind 'y] [:Nil]]])

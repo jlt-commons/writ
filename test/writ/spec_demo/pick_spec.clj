@@ -1,10 +1,13 @@
 (ns writ.spec-demo.pick-spec
-  (:require [writ.spec :refer [spec ann graph law]]))
+  (:require [writ.spec :refer [spec ann graph law refine]]))
 
 (spec writ.spec-demo.pick {:test false})
 
-(ann pick [Bool -> String])
+(ann pick [B -> S])
 
-(graph picking {:states {:b Bool, :s String} :edges {:b {[pick] #{:s}}}})
+(refine B Bool)
+(refine S String)
+
+(graph picking {})
 
 (law true-picks-one (forall [b Bool] (=> b (= "one" (pick b)))))

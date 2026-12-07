@@ -20,7 +20,7 @@
 
 (ann add [Day Slot -> Day])
 
-(graph day {:states {:day Day} :edges {:day {[add Slot] #{:day}}}})
+(graph day {})
 
 (law a-free-slot-is-added
   (forall [d Day, s Slot]

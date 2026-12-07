@@ -55,11 +55,11 @@
             [clojure.string :as str]
             [clojure.test]
             [writ.data :as dt]
+            [writ.family :as fam]
             [writ.kind :as kind]
             [writ.lower :as l]
-            [writ.spec.surface :as surface :refer [by->when check-level! contract-fn! fail! graph-rules!
-             graph-shape! hint-opts! law-opts! name-edge-whens parse-sig resolve-callee
-             simple-sym?]]
+            [writ.spec.surface :as surface :refer [check-level! contract-fn! fail! hint-opts! law-opts!
+             parse-sig resolve-callee simple-sym?]]
             [writ.spec.prop :as prop]
             [writ.spec.gen :as gen :refer [*parallel*]]
             [writ.spec.laws :as laws :refer [*in-code*]]
@@ -129,6 +129,16 @@
 
 (carry-docs! (map #(symbol (str "writ.spec." %)) '[surface prop gen laws static adequacy calls graph plan fit instrument report prove obligations trials probe check]))
 
+(defn- default-target
+  "The namespace a spec namespace constrains when it names none: its own
+  name without -spec."
+  []
+  (let [n (name (ns-name *ns*))]
+    (if (str/ends-with? n "-spec")
+      (symbol (subs n 0 (- (count n) 5)))
+      (fail! "`(spec)` in `" n "`: a spec namespace not named for its target must name "
+             "the namespace it constrains, (spec my.ns)"))))
+
 (defmacro spec
   "Name the namespace this spec constrains.  Comes first.
 
@@ -148,8 +158,13 @@
   It also defines `writ-check`, a clojure.test test in the spec namespace
   that runs `check` on it, so a test runner that loads the spec checks it.
   {:test {:seed 42 :trials 200}} passes options to that check, and
-  {:test false} leaves the test out."
-  ([target] `(spec ~target {}))
+  {:test false} leaves the test out.
+
+  With no namespace, (spec) or (spec {:require :proved}), the target is
+  the spec namespace's own name without its -spec: my.sort-spec checks
+  my.sort."
+  ([] `(spec ~(default-target) {}))
+  ([target] (if (map? target) `(spec ~(default-target) ~target) `(spec ~target {})))
   ([target opts]
    (when-not (simple-sym? target)
      (fail! "`spec` names a namespace symbol, had: `" (pr-str target) "`"))
@@ -174,11 +189,55 @@
                   (clojure.test/is (:ok r#) (:message r#)))))))))
 
 (defmacro data
-  "Declare a datatype the target's values use, as writ.defn/data."
+  "Declare a datatype the target's values use, as writ.defn/data.
+
+  Each constructor of a type with no parameters is a type too, and so a
+  state: (data Door (Opened Nat) (Shut Nat)) makes Opened the Doors built
+  with Opened, so (ann close [Opened -> Shut]) is a step with no
+  refinement written.  A refinement of the spec's own of that name, or a
+  constructor named for its type, is left as it is."
   [& args]
-  (let [f (cons 'data args)]
-    (dt/parse f)
-    `(-register! '~(ns-name *ns*) :data '~f)))
+  (let [f (cons 'data args)
+        own (ns-name *ns*)]
+    `(do (-register! '~own :data '~f)
+         ~@(for [[c pred] (prop/ctor-refines f #{})
+                 :let [pred-name (symbol (str c "?"))]]
+             `(do (when-not (ns-resolve '~own '~pred-name)
+                    (intern '~own '~pred-name (fn [~'x] ~pred)))
+                  (-register! '~own :refine '~{:name c :var 'x :base (second f) :pred pred
+                                               :pred-name pred-name :ctor true}))))))
+
+(def ^:private contract-keys #{:requires :ensures :decreases})
+
+(def ^:private step-keys #{:when :else :changes :by :cases :tested})
+
+(defn- named-guard
+  "A :when that names a spec fn of one expression taking the step's n
+  arguments, as :when may-borrow?, as that fn's own (fn [params] body), so
+  the step and the laws share one guard and its clauses are each seen."
+  [where w n]
+  (if-not (symbol? w)
+    w
+    (let [[ps body] (get (surface/one-line-helpers (ns-name *ns*)) w)]
+      (cond
+        (and ps (= n (count ps))) (list 'fn ps body)
+        ps (fail! where ": :when " w " takes " (count ps) " argument(s); the fn takes " n)
+        :else w))))
+
+(defn- step-opts!
+  "Check an ann's step options: :else, :tested and :cases."
+  [where opts]
+  (when (and (contains? opts :else) (not (contains? opts :when)))
+    (fail! where ": :else says what a refused step does, so it needs :when"))
+  (when (and (contains? opts :tested) (not (and (string? (:tested opts)) (not (str/blank? (:tested opts))))))
+    (fail! where ": :tested is the reason the step cannot be proved yet, a string"))
+  (when (and (contains? opts :cases)
+             (not (and (vector? (:cases opts)) (seq (:cases opts))
+                       (every? #(and (map? %) (contains? % :when) (contains? % :to)
+                                     (every? #{:when :to :changes :by} (keys %)))
+                               (:cases opts)))))
+    (fail! where ": :cases is a vector of {:when f :to Type}, each with :changes or :by if it"
+           " needs them, had " (pr-str (:cases opts)))))
 
 (defmacro ann
   "Give a target fn its signature: (ann f [A B -> R]).  An options map may
@@ -187,6 +246,31 @@
     (ann clamp [Int Int Int -> Int]
       {:requires (fn [lo hi x] (<= lo hi))
        :ensures  (fn [lo hi x r] (<= lo r hi))})
+
+  An ann is also a step of the spec's state graph: from the state its
+  state parameter takes -- the first parameter of a declared type, a
+  refinement, brand or data type, else the first -- to the states its
+  result may be in, (Or A B) for more than one.  A fn that steps from
+  several states has an ann for each:
+
+    (ann withdraw [Open Nat -> Open]
+      {:when (fn [a amt] (<= amt (second a))) :else :keep})
+    (ann close [Open -> Closed])
+    (ann close [Frozen -> Closed])
+
+  Each step is checked and proved like a law: the fn takes every value of
+  its state, with any arguments of the other types, into one of the
+  states its result names, and never throws.  A step's options:
+
+  :when (fn [state arg ...] test), or the name of a spec fn of one
+  expression, is a guard: the step is taken where it holds; :else :keep
+  says that elsewhere the state is returned unchanged.
+  :cases [{:when f :to T} ...] are guards, each with its own targets; where
+  none holds the state is kept.
+  :changes [:k ...] says the step changes only those keys of a record
+  state, or the paths [:k (arg 1)] into it.
+  :by #{:role} says who may take it, with the graph's :actors.
+  :tested \"why\" lets the step off proof, with the reason.
 
   :decreases is a nonempty vector of expressions giving a recursive fn its
   lexicographic termination measure, for when structural descent and the
@@ -198,7 +282,8 @@
   that meet :requires, the result meets it.  It is tested, proved and
   cited like any law.  While the laws run, a call whose arguments break
   :requires fails at the call, and a result that breaks :ensures where it
-  returns."
+  returns.  A fn's :requires, :ensures and :decreases go on one of its
+  anns."
   ([nm sig] `(ann ~nm ~sig {}))
   ([nm sig opts]
    (let [s (parse-ann nm sig)
@@ -206,8 +291,9 @@
          n (count (:params s))]
      (when-not (map? opts)
        (fail! where " takes an options map after the signature, had " (pr-str opts)))
-     (when-let [bad (seq (remove #{:requires :ensures :decreases} (keys opts)))]
-       (fail! where " has unknown options " (pr-str bad) "; it takes :requires, :ensures and :decreases"))
+     (when-let [bad (seq (remove (into contract-keys step-keys) (keys opts)))]
+       (fail! where " has unknown options " (pr-str bad) "; it takes "
+              (str/join ", " (map str (sort (into contract-keys step-keys))))))
      (when (and (contains? opts :decreases)
                 (not (and (vector? (:decreases opts)) (seq (:decreases opts)))))
        (fail! where " :decreases must be a nonempty vector of integer expressions, had "
@@ -217,8 +303,12 @@
      (when (contains? opts :ensures)
        (contract-fn! where :ensures (:ensures opts) (inc n)
                      (str "the fn's " n " argument(s) and its result, " (inc n) " in all")))
-     `(do (-register! '~(ns-name *ns*) :ann '~[nm s])
-          ~(when (seq opts) `(-register! '~(ns-name *ns*) :contract '~[nm opts]))))))
+     (step-opts! where opts)
+     (let [edge (cond-> (select-keys opts step-keys)
+                  (contains? opts :when) (update :when #(named-guard where % n))
+                  (contains? opts :cases) (update :cases (fn [cs] (mapv #(update % :when (fn [w] (named-guard where w n))) cs))))
+           contract (select-keys opts contract-keys)]
+       `(-register! '~(ns-name *ns*) :clause '~[nm s edge contract])))))
 
 (defmacro calls
   "State how `f` calls:
@@ -276,6 +366,18 @@
     `(-register! '~(ns-name *ns*) :flow
                  '~[(resolve-callee f) params (mapv (fn [c] (mapv #(if (symbol? %) (resolve-callee %) %) c)) chains)])))
 
+;; Pure library fns whose signatures a spec need not write: a call the
+;; target or the spec makes to one is typed and checked as if the spec
+;; assumed it, and the report names it among the assumptions.  A spec's
+;; own assume of the same fn stands over it.  A fn with overloads of
+;; different types (Math/abs, Math/max) or regex arguments (str/split) is
+;; left out: no one signature says it.
+;; Pure library fns whose signatures a spec need not write: a call the
+;; target or the spec makes to one is typed and checked as if the spec
+;; assumed it, and the report names it among the assumptions.  A spec's
+;; own assume of the same fn stands over it.  A fn with overloads of
+;; different types (Math/abs, Math/max) or regex arguments (str/split) is
+;; left out: no one signature says it.
 (defmacro assume
   "Take as given what code writ does not check does: a library, another
   namespace, an effect shell.
@@ -336,6 +438,8 @@
     (fail! "`machine " nm "` has unknown keys: " (pr-str bad)))
   `(-register! '~(ns-name *ns*) :machine '~[nm m]))
 
+(declare refine*)
+
 (defmacro refine
   "A type whose values are a base type's values that satisfy a predicate:
 
@@ -351,13 +455,22 @@
   total is the sum of its items -- is built rather than filtered for:
   (refine Receipt [r ...] pred {:build settle}) generates base values and
   hands each to the spec's fn `settle`, which makes it one that meets pred."
-  [nm binder pred & [opts]]
+  [nm binder & [pred opts]]
+  (if-not (vector? binder)
+    ;; (refine Name Base) or (refine Name Base {:build f}): every value of Base
+    `(refine ~nm [~'x ~binder] true ~@(when pred [pred]))
+    (refine* nm binder pred opts)))
+
+(defn- refine*
+  [nm binder pred opts]
   (when-not (and (simple-sym? nm) (vector? binder) (= 2 (count binder)) (simple-sym? (first binder)))
     (fail! "`refine` is (refine Name [x BaseType] predicate), had: "
            (pr-str (list 'refine nm binder '...))))
   (when (and (some? opts) (not (and (map? opts) (= #{:build} (set (keys opts))) (symbol? (:build opts)))))
     (fail! "`refine " nm "` takes one option, {:build f}: f names the spec's fn that makes a base"
            " value one of the refinement, had: " (pr-str opts)))
+  (when (or (contains? kind/base-types nm) (contains? kind/builtin-ctors (name nm)))
+    (fail! "`refine " nm "`: " nm " is a built-in type; give the refinement a name of its own"))
   (let [[v base] binder
         pred-name (symbol (str nm "?"))
         ;; an Index's keys and unique fields are part of what a value of it
@@ -371,6 +484,26 @@
          (-register! '~(ns-name *ns*) :refine '~(cond-> {:name nm :var v :base base :pred pred
                                                          :pred-name pred-name}
                                                   opts (assoc :build (:build opts)))))))
+
+(defmacro brand
+  "A nominal type: the values of a base type, which no other brand stands
+  in for, as Effect's Brand.
+
+    (brand Cents Nat)
+    (brand Qty Nat)
+    (brand Percent [p Nat] (<= p 100))   ; a brand with a predicate
+
+  Generation and the laws see a refinement.  The static check also
+  follows each branded value -- a parameter, a local, a signed fn's
+  result, a record's field -- and fails where one of another brand goes:
+  a Qty passed where a Cents is expected, or returned as one.  A value of
+  no brand, a literal or a sum, may go anywhere."
+  ([nm base] `(brand ~nm [~'x ~base] true))
+  ([nm binder pred]
+   (when-not (simple-sym? nm)
+     (fail! "`brand` names a type with a simple symbol, had " (pr-str nm)))
+   `(do (refine ~nm ~binder ~pred)
+        (-register! '~(ns-name *ns*) :brand '~nm))))
 
 (defmacro invariant
   "State what always holds of a graph state's values, wherever they come
@@ -460,53 +593,50 @@
     `(-register! '~(ns-name *ns*) :loop-spec '~{:fn f :bindings bindings :opts opts})))
 
 (defmacro graph
-  "The problem's state graph.  Its states are types, most often
-  refinements; its edges are fns, each from a state to the states its
-  result may be in:
+  "The rules of the problem's state graph.  Its states are types, most
+  often refinements, and its steps are the `ann`s of the target's fns: a
+  step goes from the state its fn's state parameter takes -- the first
+  parameter of a declared type, else the first -- to the states its
+  result may be in.
+
+    (ann tick [Green -> (Or Green Yellow)])
+    (ann tick [Yellow -> (Or Yellow Red)])
+    (ann tick [Red -> (Or Red Green)])
 
     (graph signal
-      {:start  [:green [:Green 0]]
-       :states {:green Green, :yellow Yellow, :red Red}
-       :edges  {:green  {[tick] #{:green :yellow}}
-                :yellow {[tick] #{:yellow :red}}
-                :red    {[tick] #{:red :green}}}
-       :before [[:yellow :red]]})
+      {:start  [Green [:Green 0]]
+       :before [[Yellow Red]]})
 
-  An edge's key is the fn and the types of any arguments after the
-  state: [move Key] is (move state key) for every Key.  Each edge is an
-  obligation, checked and proved like a law: the fn takes every value of
-  its state to a value of one of the states named.  The fn's `ann` must
-  fit: it takes the state's base type, and returns the targets' base
-  type.  :start is a state, or [state value] with a value in it.
-  :never [a b], :before [a b] and :final are rules of the graph itself,
-  as for `machine`; with every edge proved they hold for every run.
+  Each step is an obligation, checked and proved like a law: the fn takes
+  every value of its state to a value of one of the states named.
+  :start is a state, or [state value] with a value in it.  :never [a b],
+  :before [a b] and :final are rules of the graph itself, as for
+  `machine`; with every step proved they hold for every run.
 
-  An edge on a record state may give :changes [:k ...], alone or beside
-  :when: the step changes only those keys, and keeps every other one.
+  :tested {State \"why\"} or {[State f] \"why\"} lets steps off proof, as a
+  law's {:require :tested :because \"why\"} does.
 
-  :tested {state \"why\"} lets the edges out of state off proof, as a law's
-  {:require :tested :because \"why\"} does: their obligations are tested,
-  and every report shows the reason.
-
-  :witnesses {[from to] [value arg ...]} gives the step from state from to
-  state to an example: a value of from and the edge fn's other arguments
-  that land in to.  The check tries it before any generated one, for a
-  step no generated value takes -- one whose arguments must agree with
-  each other, as a reply must carry the alias its request made.
+  :witnesses {[From To] [value arg ...]} gives the step from From to To an
+  example: a value of From and the step fn's other arguments that land
+  in To, tried before any generated one.
 
   :actors {:type User :role :role} names the argument that acts, by its
-  type, and the key of it that holds its role; an edge's :by #{:owner}
-  then says which roles may take the step.  :by is a guard: anyone else
-  is refused, and the state stays as it was."
-  [nm m0]
-  (let [where (str "`graph " nm "`")
-        m0 (name-edge-whens where m0)
-        m (if (and (map? m0) (map? (:edges m0)) (every? map? (vals (:edges m0))))
-            (by->when where m0)
-            m0)]
-    (graph-shape! where nm m)
-    (graph-rules! where m)
-    `(-register! '~(ns-name *ns*) :graph '~[nm m])))
+  type, and the key of it that holds its role; an ann's :by #{:owner}
+  then says which roles may take the step."
+  [nm rules]
+  (when-not (simple-sym? nm)
+    (fail! "a `graph` name must be a simple symbol: `" (pr-str nm) "`"))
+  (when-not (map? rules)
+    (fail! "`graph " nm "` takes a map of its rules, had " (pr-str rules)))
+  (when (or (contains? rules :states) (contains? rules :edges))
+    (fail! "`graph " nm "` lists :states and :edges, but a step is now the `ann` of its fn, from"
+           " the state its state parameter takes to the states its result may be in:"
+           " (ann close [Open -> Closed]), (ann tick [Green -> (Or Green Yellow)]), with :when,"
+           " :else, :changes and :by in the ann's options. The graph keeps its rules: "
+           (str/join ", " (map str (sort surface/rule-keys)))))
+  (when-let [bad (seq (remove surface/rule-keys (keys rules)))]
+    (fail! "`graph " nm "` has unknown keys: " (pr-str bad) "; it takes " (pr-str (sort surface/rule-keys))))
+  `(-register! '~(ns-name *ns*) :graph-rules '~[nm rules]))
 
 (defmacro proof-of
   "Name the spec this namespace proves.  A proof namespace holds what the
@@ -575,6 +705,84 @@
   `(try (let [v# ~expr] (walk/postwalk identity v#) false)
         (catch Throwable e#
           (if (:writ/error (ex-data e#)) (throw e#) true))))
+
+(defn- register-laws [spec-ns laws extra]
+  `(do ~@(for [lw laws]
+           `(-register! '~spec-ns :law '~(merge lw extra)))))
+
+(defmacro lawful
+  "State that fn f belongs to a family of operations, and so meets every
+  law of that family.  The types come from the fns' `ann`s.
+
+    (lawful by-age :order)          ; a comparator: reflexive, antisymmetric, transitive
+    (lawful same-key? :equivalence) ; reflexive, symmetric, transitive
+    (lawful merge-totals :semigroup); associative
+    (lawful merge-totals :monoid)   ; associative, with the empty value as identity
+    (lawful plus :monoid {:identity 0 :commutative true})
+    (lawful normalize :idempotent)  ; (f (f x)) is (f x)
+    (lawful [get-name set-name] :lens) ; get-put, put-get, put-put
+
+  Each law is named kind:f:law, as order:by-age:transitive.  A monoid on a
+  collection or string has the empty one as identity unless :identity
+  says otherwise."
+  ([fs kind] `(lawful ~fs ~kind {}))
+  ([fs kind opts]
+   (let [spec-ns (ns-name *ns*)]
+     (register-laws spec-ns (fam/lawful-laws (:anns (get @registry spec-ns)) fs kind opts)
+                    {:family kind}))))
+
+(defmacro inverse
+  "State that decode undoes encode: (decode (encode x)) is x for every x
+  encode's `ann` takes.  {:on T} narrows those x; {:both true} also asks
+  (encode (decode y)) to be y.  The law is named inverse:decode:encode."
+  ([decode encode] `(inverse ~decode ~encode {}))
+  ([decode encode opts]
+   (let [spec-ns (ns-name *ns*)]
+     (register-laws spec-ns (fam/inverse-laws (:anns (get @registry spec-ns)) decode encode opts)
+                    {:family :inverse}))))
+
+(defmacro rejects
+  "Name an implementation of fn f that is wrong: a plausible mistake the
+  spec must rule out.  Some law has to fail when f is replaced by it, or
+  the check fails, naming it as a gap in the spec.
+
+    (rejects isort (fn [xs] (sort (distinct xs))))   ; duplicates must stay
+
+  The fn is evaluated in the spec namespace, so it may use the spec's
+  helpers.  It joins the stand-ins writ makes itself, and is judged with
+  them."
+  [f impl]
+  (let [spec-ns (ns-name *ns*)
+        sig (get-in @registry [spec-ns :anns f])
+        n (count (:params sig))]
+    (when-not (simple-sym? f)
+      (fail! "`rejects` names a fn of the target, had " (pr-str f)))
+    (when-not sig
+      (fail! "`rejects " f "` needs (ann " f " [...]) before it, to judge the implementation it rejects"))
+    (when-not (and (seq? impl) (contains? '#{fn fn*} (first impl)) (vector? (second impl))
+                   (= n (count (second impl))))
+      (fail! "`rejects " f "` takes (fn [" (str/join " " (take n (map #(str (char (+ 120 %))) (range))))
+             "] ...), a fn of `" f "`'s " n " argument(s), had " (pr-str impl)))
+    `(-register! '~spec-ns :reject '~{:fn f :impl impl})))
+
+(defmacro fails
+  "Declare a way fn f fails: it returns the failure tagged `tag` exactly
+  when `pred`, over f's arguments, holds.
+
+    (fails withdraw :Zero (fn [bal amt] (zero? amt)))
+    (fails withdraw :Insufficient (fn [bal amt] (< bal amt)))
+
+  A failure is a value: the keyword, a vector headed by it ([:Zero]), or a
+  map with it at :error.  When several conditions hold, the one declared
+  first wins, so each later condition is read with the earlier ones
+  false.  Two laws come of each: f:fails:Tag, the iff, and
+  f:fails:Tag:reachable, that some input makes f return it."
+  [f tag pred]
+  (let [spec-ns (ns-name *ns*)
+        e (get @registry spec-ns)
+        earlier (distinct (keep #(when (= f (:fn (:fails %))) (:fails %)) (:laws e)))]
+    (register-laws spec-ns (fam/fails-laws (:anns e) (:data e) f tag pred earlier)
+                   {:fails {:fn f :tag tag :pred pred}})))
 
 (defmacro law
   "State a law about the target's behaviour.

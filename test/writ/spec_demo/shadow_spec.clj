@@ -2,14 +2,16 @@
   "A sort spec whose helper `ascending?` shares its name with a fn of the
   target.  A law must judge the code with the spec's helper, never the
   target's, so writ rejects the ambiguity instead of picking one."
-  (:require [writ.spec :refer [spec ann law graph]]))
+  (:require [writ.spec :refer [spec ann law graph refine]]))
 
 (spec writ.spec-demo.shadow)
 
-(graph sorting {:states {:unsorted (List Nat), :sorted (List Nat)}
-                :edges  {:unsorted {[isort] #{:sorted}}}})
+(refine Sorted (List Nat))
+(refine Unsorted (List Nat))
 
-(ann isort [(List Nat) -> (List Nat)])
+(graph sorting {})
+
+(ann isort [Unsorted -> Sorted])
 
 (defn ascending? [xs] (or (empty? xs) (apply <= xs)))
 (defn occurrences [x xs] (count (filter #(= x %) xs)))

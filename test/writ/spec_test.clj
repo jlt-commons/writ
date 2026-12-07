@@ -83,7 +83,7 @@
 
 (deftest check!-returns-the-report-or-throws
   (is (:ok (spec/check! spec-ns)))
-  (is (thrown-with-msg? Exception #"law `sorted`"
+  (is (thrown-with-msg? Exception #"`isort` returns Sorted, but returned"
         (spec/check! spec-ns {:target 'writ.spec-demo.sort-desc}))))
 
 ;; --- wrong behaviour: laws catch it, with a shrunk counterexample -------
@@ -124,8 +124,11 @@
     (is (not (:ok r)))
     (is (= :failed (:status l)))
     (is (= 2 (count (get (:counterexample l) 'xs))))
-    (testing "a predicate law shows the values its arguments took"
-      (is (re-find #"\(isort xs\) => \(1 0\)" (:message r))))))
+    (testing "the step that broke the result is named first, with the laws it breaks"
+      (is (re-find #"`isort` returns values outside Sorted: fix it first; laws that fail because of it: .*\bsorted\b"
+                   (:message r))
+          (:message r))
+      (is (re-find #"=> threw: Writ: `isort` returns Sorted, but returned" (:message r))))))
 
 (deftest a-total-well-typed-no-op-is-still-rejected
   (let [r (run 'writ.spec-demo.sort-identity)]
@@ -732,10 +735,10 @@
       (is (= [:pass] (map :type rs))))))
 
 (deftest a-failing-spec-fails-its-test-with-the-report
-  (require 'writ.spec-demo.no-graph-spec)
-  (let [rs (run-test-var (ns-resolve 'writ.spec-demo.no-graph-spec 'writ-check))]
+  (require 'writ.spec-demo.account-never-spec)
+  (let [rs (run-test-var (ns-resolve 'writ.spec-demo.account-never-spec 'writ-check))]
     (is (= [:fail] (map :type rs)))
-    (is (str/includes? (:message (first rs)) "graph"))))
+    (is (str/includes? (:message (first rs)) "never holds"))))
 
 (deftest the-spec-test-can-be-turned-off-or-given-check-options
   (let [x (macroexpand-1 '(writ.spec/spec my.ns {:test false}))]

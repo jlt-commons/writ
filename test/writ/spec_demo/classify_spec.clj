@@ -2,15 +2,16 @@
   "The contract for writ.spec-demo.classify. The sentinels are pinned by
   closed laws because a generated Int never reaches -127, and one
   quantified law says what every other count means."
-  (:require [writ.spec :refer [spec ann law graph]]))
+  (:require [writ.spec :refer [spec ann law graph refine]]))
 
 (spec writ.spec-demo.classify)
 
-(ann classify-read [Int Bool -> Keyword])
+(ann classify-read [Count Bool -> Status])
 
-(graph reading
-  {:states {:count Int, :status Keyword}
-   :edges  {:count {[classify-read Bool] #{:status}}}})
+(refine Count Int)
+(refine Status Keyword)
+
+(graph reading {})
 
 (law zero-is-decided-by-the-eof-flag
   (forall [e Bool] (= (classify-read 0 e) (if e :eof :idle))))

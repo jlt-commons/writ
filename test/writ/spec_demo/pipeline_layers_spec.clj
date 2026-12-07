@@ -3,18 +3,19 @@
   goes through `respond`, which decides validity, and nothing it reaches
   upper-cases a request."
   (:require [clojure.string :as str]
-            [writ.spec :refer [spec ann law calls graph]]))
+            [writ.spec :refer [spec ann law calls graph refine]]))
 
 (spec writ.spec-demo.pipeline)
 
 (ann normalize [String -> String])
 (ann valid?    [String -> Bool])
 (ann respond   [String -> (Tuple Keyword String)])
-(ann handle    [String -> (Tuple Keyword String)])
+(ann handle [Raw -> Response])
 
-(graph request
-  {:states {:raw String, :response (Tuple Keyword String)}
-   :edges  {:raw {[handle] #{:response}}}})
+(refine Raw String)
+(refine Response (Tuple Keyword String))
+
+(graph request {})
 
 (calls handle {:through [normalize respond valid?] :not [str/upper-case]})
 

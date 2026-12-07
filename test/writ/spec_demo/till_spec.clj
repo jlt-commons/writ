@@ -8,15 +8,14 @@
 (refine User [u {:id Nat, :role Role}] true)
 (refine Open [t (Tuple Keyword Nat)] (= :Open (first t)))
 
-(ann pay-in [(Tuple Keyword Nat) User Nat -> (Tuple Keyword Nat)])
+(ann pay-in [Open User Nat -> Open]
+  {:by #{:clerk :owner}
+   :when (fn [t u amt] (and (pos? amt) (<= amt 100)))})
 
 (graph till
-  {:start  [:open [:Open 0]]
-   :actors {:type User :role :role}
-   :states {:open Open}
-   :edges  {:open {[pay-in User Nat] {:to #{:open} :by #{:owner :clerk}
-                                      :when (fn [t u amt] (and (pos? amt) (<= amt 100)))}}}
-   :final  [:open]})
+  {:actors {:type User, :role :role}
+   :final [Open]
+   :start [Open [:Open 0]]})
 
 (law paying-in-adds-the-amount
   (forall [t Open, u User, n Nat]

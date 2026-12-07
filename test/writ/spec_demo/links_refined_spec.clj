@@ -8,13 +8,12 @@
 
 (refine Links [m (Map String String)] (every? #(not= "" %) (vals m)))
 
-(ann add [(Map String String) String -> (Tuple (Map String String) String)])
+(ann add [Links String -> Added])
 
-(graph store
-  {:states {:links Links, :added (Tuple (Map String String) String)}
-   :edges  {:links {[add String] #{:added}}
-            :added {[first] #{:links}}}})
+(refine Added (Tuple Links String))
+
+(graph store {})
 
 (law add-keeps-the-url
-  (forall [links (Map String String), url String]
+  (forall [links Links, url String]
     (let [[links2 code] (add links url)] (= url (get links2 code)))))

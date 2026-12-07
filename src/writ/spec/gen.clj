@@ -332,6 +332,7 @@
         el #(type->gen (nth as %) tenv)]
     (case h
       Opt (gen/frequency [[1 (gen/return nil)] [3 (el 0)]])
+      Or (gen/one-of (mapv #(type->gen % tenv) as))
       List (list-gen (nth as 0) tenv)
       Vec (capped-vector (element-gen (nth as 0) tenv) tenv nil)
       Set (let [g (element-gen (nth as 0) tenv)]

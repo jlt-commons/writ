@@ -109,13 +109,19 @@
   (consistent? l)
   {:build settle})
 
-(ann checkout     [Lib MemberId CopyId Nat -> Lib])
-(ann return-copy  [Lib CopyId Nat -> Lib])
-(ann renew        [Lib CopyId Nat -> Lib])
-(ann place-hold   [Lib MemberId Title -> Lib])
-(ann cancel-hold  [Lib MemberId Title -> Lib])
-(ann expire-holds [Lib Nat -> Lib])
-(ann pay          [Lib MemberId Nat -> Lib])
+(ann checkout [Lib MemberId CopyId Nat -> Lib]
+  {:changes [:copies :members]})
+(ann return-copy [Lib CopyId Nat -> Lib])
+(ann renew [Lib CopyId Nat -> Lib]
+  {:changes [:copies]})
+(ann place-hold [Lib MemberId Title -> Lib]
+  {:changes [:holds]})
+(ann cancel-hold [Lib MemberId Title -> Lib]
+  {:changes [:holds]})
+(ann expire-holds [Lib Nat -> Lib]
+  {:changes [:copies :holds]})
+(ann pay [Lib MemberId Nat -> Lib]
+  {:changes [:members]})
 
 ;; --- the steps: each keeps the library's rules, and touches only its part ---------
 
@@ -130,16 +136,8 @@
    :holds   {}})
 
 (graph lending
-  {:start  [:lib opening]
-   :states {:lib Lib}
-   :edges  {:lib {[checkout MemberId CopyId Nat]  {:to #{:lib} :changes [:copies :members]}
-                  [return-copy CopyId Nat]        #{:lib}
-                  [renew CopyId Nat]              {:to #{:lib} :changes [:copies]}
-                  [place-hold MemberId Title]     {:to #{:lib} :changes [:holds]}
-                  [cancel-hold MemberId Title]    {:to #{:lib} :changes [:holds]}
-                  [expire-holds Nat]              {:to #{:lib} :changes [:copies :holds]}
-                  [pay MemberId Nat]              {:to #{:lib} :changes [:members]}}}
-   :runs   40})
+  {:runs 40
+   :start [Lib opening]})
 
 ;; --- checkout ---------------------------------------------------------------------
 

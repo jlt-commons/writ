@@ -1,15 +1,16 @@
 (ns writ.spec-demo.total-spec
-  (:require [writ.spec :refer [spec ann law graph]]))
+  (:require [writ.spec :refer [spec ann law graph refine]]))
 
 (spec writ.spec-demo.total)
 
-(ann total           [(List Nat) -> Nat])
-(ann size            [(List Nat) -> Nat])
-(ann total-by-reduce [(List Nat) -> Nat])
+(ann total [Items -> Number])
+(ann size [Items -> Number])
+(ann total-by-reduce [Items -> Number])
 
-(graph summing
-  {:states {:items (List Nat), :number Nat}
-   :edges  {:items {[total] #{:number}, [total-by-reduce] #{:number}, [size] #{:number}}}})
+(refine Items (List Nat))
+(refine Number Nat)
+
+(graph summing {})
 
 (law total-of-two (forall [a Nat, b Nat] (= (+ a b) (total (list a b)))))
 (law total-sums (forall [xs (List Nat)] (= (total xs) (apply + xs))))

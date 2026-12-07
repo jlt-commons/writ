@@ -1,14 +1,16 @@
 (ns writ.spec-demo.shop-spec
   "The workflow's contract, built on the auth component's: what it pays
   follows from the component's proved laws, without its code."
-  (:require [writ.spec :refer [spec ann law graph]]))
+  (:require [writ.spec :refer [spec ann law graph refine]]))
 
 (spec writ.spec-demo.shop {:test false :uses [writ.spec-demo.auth-spec]})
 
-(ann checkout [(Map String String) String String Nat -> Nat])
+(ann checkout [Accounts String String Nat -> Paid])
 
-(graph shopping {:states {:accounts (Map String String) :paid Nat}
-                 :edges {:accounts {[checkout String String Nat] #{:paid}}}})
+(refine Accounts (Map String String))
+(refine Paid Nat)
+
+(graph shopping {})
 
 (law the-right-password-pays-the-total
   (forall [accounts (Map String String), user String, total Nat]

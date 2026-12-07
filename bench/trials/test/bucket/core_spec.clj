@@ -13,17 +13,15 @@
 
 (refine Bucket [b {:tokens Nat, :last Nat}] (<= (:tokens b) capacity))
 
-(ann refill   [Bucket Nat -> Bucket])
-(ann try-take [Bucket Nat Nat -> (Tuple Bool Bucket)])
+(ann refill [Bucket Nat -> Bucket])
+(ann try-take [Bucket Nat Nat -> Taken])
 (ann wait-ms  [Bucket Nat Nat -> (Opt Nat)])
 
+(refine Taken (Tuple Bool Bucket))
+
 (graph limiter
-  {:start  [:bucket {:tokens 10 :last 0}]
-   :states {:bucket Bucket, :taken (Tuple Bool Bucket)}
-   :edges  {:bucket {[refill Nat]       #{:bucket}
-                     [try-take Nat Nat] #{:taken}}
-            :taken  {[second] #{:bucket}}}
-   :runs   30})
+  {:runs 30
+   :start [Bucket {:tokens 10, :last 0}]})
 
 (defn after
   "d whole intervals and r ms after b's last refill."

@@ -1,5 +1,5 @@
 (ns writ.spec-demo.termination-square-spec
-  (:require [writ.spec :refer [spec ann graph assume]]))
+  (:require [writ.spec :refer [spec ann assume]]))
 
 (spec writ.spec-demo.termination-square {:test false})
 
@@ -12,6 +12,3 @@
     (=> (pos? n)
         (and (<= 0 (* 0 0)) (< (* 0 0) (* n n))))))
 
-(graph counting
-  {:states {:value Nat}
-   :edges {:value {[walk] #{:value}}}})
