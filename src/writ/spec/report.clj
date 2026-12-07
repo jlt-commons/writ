@@ -301,6 +301,15 @@
   [{:keys [problems]}]
   (apply str (map #(str "\n\n" %) problems)))
 
+(defn- report-unsaid
+  "Each constructor a fn returns that nothing in the spec names."
+  [{:keys [unsaid]}]
+  (apply str (for [{f :fn k :ctor args :args} unsaid]
+               (str "\n\n`" f "` returns " k " for some inputs, " (pr-str (list* f args))
+                    " among them, and nothing in the spec says when."
+                    "\n  Say it: (fails " f " " k " (fn [...] ...)) if it is a failure, or a law of"
+                    " when `" f "` returns it."))))
+
 (defn- report-contradictions
   "Each pair of laws no code can meet together."
   [{contras :writ.spec/contradictions}]
@@ -547,6 +556,7 @@
        (report-static-error report)
        (report-failed-assumptions report)
        (report-problems report)
+       (report-unsaid report)
        (report-contradictions report)
        (report-blocking-questions report)
        (report-ambiguous report)

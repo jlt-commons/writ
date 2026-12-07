@@ -770,7 +770,9 @@ of the algorithm (that is the code).
   (< bal amt)))`: `withdraw` returns that tag exactly when the condition
   holds (both ways), and some input reaches it. Declare them in the order
   they take precedence; the first that holds wins. With a `data` return
-  type the tag must be one of its constructors.
+  type the tag must be one of its constructors. Once a fn has one `fails`,
+  every constructor it returns must be named by a `fails`, a law calling
+  it or an ann of it; the check runs it and reports one that is not.
 - **Name the likely mistake.** `(rejects isort (fn [xs] (sort (distinct
   xs))))` makes the check fail unless some law tells that implementation
   apart. Use it for the nuance in the problem statement a quick reading

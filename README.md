@@ -809,6 +809,16 @@ the head of the value, and must be one of the type's constructors; a
 `Keyword` result is the tag itself; anything else is read as a keyword, a
 vector's head or a map's `:error`.
 
+Once a fn has a `fails`, its outcomes are its result type's constructors,
+and the check runs it on drawn arguments to see which it returns. One
+that no `fails`, no law calling the fn and no ann of it names fails the
+check, with an input that returns it:
+
+```
+`withdraw` returns :Frozen for some inputs, (withdraw 1 0 true) among them,
+and nothing in the spec says when.
+```
+
 ### Rejected implementations
 
 The stand-ins are generic. The person writing the spec often knows the
