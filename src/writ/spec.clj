@@ -106,9 +106,13 @@
 (defn -register-proof! [proof-ns k v]
   (swap! proofs update proof-ns
          (fn [e] (case k
-                   :proves {:proves v :lemmas [] :hints {}}
+                   :proves {:proves v :lemmas [] :hints {} :decreases-via {}}
                    :lemma (update e :lemmas conj v)
-                   :hint (assoc-in e [:hints (first v)] (second v)))))
+                   :hint (assoc-in e [:hints (first v)] (second v))
+                   :decreases-via (let [[f opts] v]
+                                    (when (contains? (:decreases-via e) f)
+                                      (fail! "duplicate `decreases-via` declaration for `" f "`"))
+                                    (assoc-in e [:decreases-via f] opts)))))
   nil)
 
 (defn -register! [spec-ns k v]
@@ -724,6 +728,25 @@
     (fail! "a `lemma` name must be a simple symbol: `" (pr-str nm) "`"))
   `(-register-proof! '~(ns-name *ns*) :lemma '~{:name nm :prop prop}))
 
+(defn- hint-opts! [where m]
+  (when-not (map? m)
+    (fail! where " takes a map: {:induct x :vary [y] :use [lemma ...] :strategy :symbolic :fuel n}"))
+  (when-let [bad (seq (remove #{:induct :vary :use :strategy :fuel} (keys m)))]
+    (fail! where " has unknown keys: " (pr-str bad) "; it takes :induct :vary :use :strategy :fuel"))
+  (when (and (contains? m :strategy) (not (contains? strategies (:strategy m))))
+    (fail! where ": :strategy must be one of " (pr-str (sort strategies)) ", had " (pr-str (:strategy m))))
+  (when (and (contains? m :induct) (not (simple-sym? (:induct m))))
+    (fail! where ": :induct names a variable of the law"))
+  (when (and (contains? m :vary) (not (and (vector? (:vary m)) (every? simple-sym? (:vary m)))))
+    (fail! where ": :vary is a vector of variables of the law"))
+  (when (and (contains? m :vary) (contains? (set (:vary m)) (:induct m)))
+    (fail! where ": the variable of the induction cannot vary in its own hypothesis"))
+  (when (and (contains? m :use) (not (and (vector? (:use m)) (every? simple-sym? (:use m)))))
+    (fail! where ": :use is a vector of lemma and law names"))
+  (when (and (contains? m :fuel) (not (pos-int? (:fuel m))))
+    (fail! where ": :fuel is a positive integer"))
+  m)
+
 (defmacro hint
   "Tell the prover how to prove one of the spec's laws (or a lemma):
 
@@ -740,23 +763,16 @@
   (let [where (str "`hint " law-name "`")]
     (when-not (simple-sym? law-name)
       (fail! "a `hint` names a law by its simple symbol, had: `" (pr-str law-name) "`"))
-    (when-not (map? m)
-      (fail! where " takes a map: {:induct x :vary [y] :use [lemma ...] :strategy :symbolic :fuel n}"))
-    (when-let [bad (seq (remove #{:induct :vary :use :strategy :fuel} (keys m)))]
-      (fail! where " has unknown keys: " (pr-str bad) "; it takes :induct :vary :use :strategy :fuel"))
-    (when (and (contains? m :strategy) (not (contains? strategies (:strategy m))))
-      (fail! where ": :strategy must be one of " (pr-str (sort strategies)) ", had " (pr-str (:strategy m))))
-    (when (and (contains? m :induct) (not (simple-sym? (:induct m))))
-      (fail! where ": :induct names a variable of the law"))
-    (when (and (contains? m :vary) (not (and (vector? (:vary m)) (every? simple-sym? (:vary m)))))
-      (fail! where ": :vary is a vector of variables of the law"))
-    (when (and (contains? m :vary) (contains? (set (:vary m)) (:induct m)))
-      (fail! where ": the variable of the induction cannot vary in its own hypothesis"))
-    (when (and (contains? m :use) (not (and (vector? (:use m)) (every? simple-sym? (:use m)))))
-      (fail! where ": :use is a vector of lemma and law names"))
-    (when (and (contains? m :fuel) (not (pos-int? (:fuel m))))
-      (fail! where ": :fuel is a positive integer"))
+    (hint-opts! where m)
     `(-register-proof! '~(ns-name *ns*) :hint '~[law-name m])))
+
+(defmacro decreases-via
+  "Prove a function's generated termination obligations with these proof hints."
+  [f m]
+  (when-not (simple-sym? f)
+    (fail! "`decreases-via` needs a simple fn name, had: `" (pr-str f) "`"))
+  (hint-opts! (str "`decreases-via " f "`") m)
+  `(-register-proof! '~(ns-name *ns*) :decreases-via '~[f m]))
 
 (defn- law-opts!
   "Check a law's options: :require sets the evidence it needs, and

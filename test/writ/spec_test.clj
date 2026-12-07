@@ -839,3 +839,38 @@
                                   [{:fn 'bad-loop :bindings '[i sum]
                                     :opts {:invariant '(fn [i sum] true)
                                            :decreases '[(- n i)]}}])))))))
+
+
+(deftest decreases-via-registers-proof-hints
+  (let [spec-ns 'writ.spec-demo.termination-hint-spec
+        proof-ns 'writ.spec-demo.termination-hint-proof]
+    (try
+      (require proof-ns :reload)
+      (is (= {:use '[square-step] :induct 'n}
+             (get-in @spec/proofs [proof-ns :decreases-via 'walk])))
+      (is (= {:use '[square-step] :induct 'n}
+             (get-in (#'spec/proof-entry spec-ns nil) [:decreases-via 'walk] {})))
+      (finally
+        (swap! spec/registry dissoc spec-ns)
+        (swap! spec/proofs dissoc proof-ns)))))
+
+(deftest decreases-via-validates-options
+  (is (thrown-with-msg? Exception #"decreases-via.*simple fn"
+        (macroexpand-1 '(writ.spec/decreases-via example/walk {}))))
+  (is (thrown-with-msg? Exception #"unknown keys.*:other"
+        (macroexpand-1 '(writ.spec/decreases-via walk {:other true}))))
+  (is (thrown-with-msg? Exception #"strategy.*:bogus"
+        (macroexpand-1 '(writ.spec/decreases-via walk {:strategy :bogus})))))
+
+(deftest decreases-via-rejects-duplicate-declarations
+  (let [n 'writ.spec-demo.duplicate-decreases-proof]
+    (try
+      (create-ns n)
+      (binding [*ns* (the-ns n)]
+        (eval '(writ.spec/proof-of writ.spec-demo.termination-hint-spec))
+        (eval '(writ.spec/decreases-via walk {}))
+        (is (thrown-with-msg? Exception #"duplicate.*walk"
+              (eval '(writ.spec/decreases-via walk {:induct n})))))
+      (finally
+        (swap! spec/proofs dissoc n)
+        (remove-ns n)))))
