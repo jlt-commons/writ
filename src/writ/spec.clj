@@ -4214,6 +4214,61 @@
 
 (declare lib-pairs)
 
+(defn- bare-keyword?
+  "x is a keyword with no namespace."
+  [x]
+  (and (keyword? x) (nil? (namespace x))))
+
+(defn- keyword-field-read
+  "The key form x reads, (:status j) or (get j :status), else nil."
+  [x]
+  (cond (and (seq? x) (bare-keyword? (first x)) (= 2 (count x))) (first x)
+        (and (seq? x) (= 'get (first x)) (= 3 (count x)) (bare-keyword? (nth x 2))) (nth x 2)))
+
+(defn- compared-keyword-pairs
+  "[key keyword] for each field read form f compares with a keyword:
+  (= :ready (:status j))."
+  [f]
+  (when (contains? '#{= not= identical?} (first f))
+    (let [xs (rest f)]
+      (for [a xs b xs :let [k (keyword-field-read a)] :when (and k (bare-keyword? b))] [k b]))))
+
+(defn- case-keyword-pairs
+  "[key keyword] for each keyword a case on a field read tests: (case
+  (:status j) :done ...)."
+  [f]
+  (when (= 'case (first f))
+    (when-let [k (keyword-field-read (second f))]
+      (for [c (take-nth 2 (drop 2 f)) v (if (seq? c) c [c]) :when (bare-keyword? v)] [k v]))))
+
+(defn- member-keyword-pairs
+  "[key keyword] for each keyword of a set form f tests a field read
+  against: (contains? #{:a :b} (:status j)), (#{:a :b} (:status j))."
+  [f]
+  (cond
+    (and (contains? '#{contains? get} (first f)) (set? (second f)) (keyword-field-read (nth f 2 nil)))
+    (for [v (second f) :when (bare-keyword? v)] [(keyword-field-read (nth f 2)) v])
+    (and (set? (first f)) (keyword-field-read (second f)))
+    (for [v (first f) :when (bare-keyword? v)] [(keyword-field-read (second f)) v])))
+
+(defn- assoc-keyword-pairs
+  "[key keyword] for each keyword an assoc form f sets a key to."
+  [f]
+  (when (= 'assoc (first f))
+    (for [[k v] (partition 2 (drop 2 f)) :when (and (bare-keyword? k) (bare-keyword? v))] [k v])))
+
+(defn- keyword-field-pairs
+  "[key keyword] for each keyword form f sets or tests a key's value
+  against.  The kinds of form are told apart by their heads, so at most
+  one of them gives pairs."
+  [f]
+  (cond
+    (map? f) (for [[k v] f :when (and (bare-keyword? k) (bare-keyword? v))] [k v])
+    (seq? f) (concat (compared-keyword-pairs f)
+                     (case-keyword-pairs f)
+                     (member-keyword-pairs f)
+                     (assoc-keyword-pairs f))))
+
 (defn- field-literals
   "Per map key, the keywords forms set or test that key's value against:
   (= :ready (:status j)), (case (:status j) :done ...), (assoc j :status
@@ -4221,28 +4276,9 @@
   these, so a job is now and then :ready rather than one of every keyword
   the code names."
   [forms]
-  (let [kw? #(and (keyword? %) (nil? (namespace %)))
-        field (fn [x] (cond (and (seq? x) (kw? (first x)) (= 2 (count x))) (first x)
-                            (and (seq? x) (= 'get (first x)) (= 3 (count x)) (kw? (nth x 2))) (nth x 2)))
-        pairs (fn [f]
-                (cond
-                  (map? f) (for [[k v] f :when (and (kw? k) (kw? v))] [k v])
-                  (not (seq? f)) nil
-                  (contains? '#{= not= identical?} (first f))
-                  (let [xs (rest f)]
-                    (for [a xs b xs :let [k (field a)] :when (and k (kw? b))] [k b]))
-                  (and (= 'case (first f)) (field (second f)))
-                  (let [k (field (second f))]
-                    (for [c (take-nth 2 (drop 2 f)) v (if (seq? c) c [c]) :when (kw? v)] [k v]))
-                  (and (contains? '#{contains? get} (first f)) (set? (second f)) (field (nth f 2 nil)))
-                  (for [v (second f) :when (kw? v)] [(field (nth f 2)) v])
-                  (and (set? (first f)) (field (second f)))
-                  (for [v (first f) :when (kw? v)] [(field (second f)) v])
-                  (= 'assoc (first f))
-                  (for [[k v] (partition 2 (drop 2 f)) :when (and (kw? k) (kw? v))] [k v])))]
-    (reduce (fn [m [k v]] (update m k (fnil conj #{}) v))
-            {}
-            (mapcat pairs (tree-seq coll? seq forms)))))
+  (reduce (fn [m [k v]] (update m k (fnil conj #{}) v))
+          {}
+          (mapcat keyword-field-pairs (tree-seq coll? seq forms))))
 
 (defn- compared-fields
   "Per name, the map keys forms compare it against: (< now (:expires l))
@@ -4340,6 +4376,66 @@
    ::name nm
    :ex-fn (fn [_] (starved-error nm "5000 candidates in a row"))})
 
+(defn- pred-conjuncts
+  "The conjuncts of predicate form f on var x, read through the spec's
+  one-line helpers, (unpaid? o) as its body, up to 4 deep."
+  [x helpers f depth]
+  (cond
+    (and (seq? f) (= 'and (first f))) (mapcat #(pred-conjuncts x helpers % depth) (rest f))
+    (and (seq? f) (symbol? (first f)) (= [x] (vec (rest f))) (< depth 4))
+    (if-let [[[p] body] (let [h (get helpers (symbol (name (first f))))]
+                          (when (= 1 (count (first h))) h))]
+      (pred-conjuncts x helpers (walk/postwalk-replace {p x} body) (inc depth))
+      [f])
+    :else [f]))
+
+(defn- pinned-place
+  "The place in var x's value form f reads: [:key k] for (:k x) or (get x
+  :k), [:pos i] for (first x), (second x) or (nth x i), else nil."
+  [x f]
+  (when (and (seq? f) (= x (second f)))
+    (let [[h _ b] f n (count f)]
+      (cond (and (keyword? h) (= 2 n)) [:key h]
+            (and (= 'get h) (keyword? b) (= 3 n)) [:key b]
+            (and (= 'first h) (= 2 n)) [:pos 0]
+            (and (= 'second h) (= 2 n)) [:pos 1]
+            (and (= 'nth h) (nat-int? b) (= 3 n)) [:pos b]))))
+
+(defn- pinnable-literal?
+  "v is a literal a conjunct can pin a place to."
+  [v]
+  (or (keyword? v) (number? v) (string? v) (nil? v) (boolean? v)))
+
+(defn- equality-pin
+  "What (= a b) pins, given the places pa and pb that a and b read."
+  [pa pb a b]
+  (cond
+    (and pa (pinnable-literal? b)) [:const pa b]
+    (and (pinnable-literal? a) pb) [:const pb a]
+    (and pa pb) [:copy pa pb]))
+
+(defn- conjunct-pin
+  "What conjunct f pins of var x's value: [:const place v] or [:copy to
+  from], else nil."
+  [x f]
+  (let [[h a b] f n (count f)]
+    (cond
+      (and (= '= h) (= 3 n)) (equality-pin (pinned-place x a) (pinned-place x b) a b)
+      (and (contains? '#{zero? nil? true? false?} h) (= 2 n) (pinned-place x a))
+      [:const (pinned-place x a) (case h zero? 0 nil? nil true? true false? false)])))
+
+(defn- place-get
+  "The value at place [kind k] of v."
+  [v [kind k]]
+  (if (= :key kind) (get v k) (nth v k nil)))
+
+(defn- place-put
+  "v with y at place [kind k], or v itself when it has no such place."
+  [v [kind k] y]
+  (cond (and (= :key kind) (map? v)) (assoc v k y)
+        (and (= :pos kind) (vector? v) (< k (count v))) (assoc v k y)
+        :else v))
+
 (defn- fitting
   "A fn that sets the fields of a refinement's value that its predicate
   pins, or nil when it pins none: a conjunct (= :placed (:status o)) sets
@@ -4352,50 +4448,19 @@
   [r tenv]
   (let [x (:var r)
         form (or (:pred-form r) (when-not (fn? (:pred r)) (:pred r)))
-        helpers (::helpers tenv {})
-        conjuncts (fn conjuncts [f depth]
-                    (cond
-                      (and (seq? f) (= 'and (first f))) (mapcat #(conjuncts % depth) (rest f))
-                      (and (seq? f) (symbol? (first f)) (= [x] (vec (rest f))) (< depth 4))
-                      (if-let [[[p] body] (let [h (get helpers (symbol (name (first f))))]
-                                            (when (= 1 (count (first h))) h))]
-                        (conjuncts (walk/postwalk-replace {p x} body) (inc depth))
-                        [f])
-                      :else [f]))
-        place (fn [f]
-                (when (and (seq? f) (= x (second f)))
-                  (let [[h _ b] f n (count f)]
-                    (cond (and (keyword? h) (= 2 n)) [:key h]
-                          (and (= 'get h) (keyword? b) (= 3 n)) [:key b]
-                          (and (= 'first h) (= 2 n)) [:pos 0]
-                          (and (= 'second h) (= 2 n)) [:pos 1]
-                          (and (= 'nth h) (nat-int? b) (= 3 n)) [:pos b]))))
-        lit? #(or (keyword? %) (number? %) (string? %) (nil? %) (boolean? %))
-        sets (for [f (conjuncts form 0)
+        sets (for [f (pred-conjuncts x (::helpers tenv {}) form 0)
                    :when (seq? f)
-                   :let [[h a b] f n (count f)
-                         s (cond
-                             (and (= '= h) (= 3 n) (place a) (lit? b)) [:const (place a) b]
-                             (and (= '= h) (= 3 n) (lit? a) (place b)) [:const (place b) a]
-                             (and (= '= h) (= 3 n) (place a) (place b)) [:copy (place a) (place b)]
-                             (and (= 'zero? h) (= 2 n) (place a)) [:const (place a) 0]
-                             (and (= 'nil? h) (= 2 n) (place a)) [:const (place a) nil]
-                             (and (= 'true? h) (= 2 n) (place a)) [:const (place a) true]
-                             (and (= 'false? h) (= 2 n) (place a)) [:const (place a) false])]
+                   :let [s (conjunct-pin x f)]
                    :when s]
                s)]
     (when (seq sets)
-      (let [at (fn [v [kind k]] (if (= :key kind) (get v k) (nth v k nil)))
-            put (fn [v [kind k] y] (cond (and (= :key kind) (map? v)) (assoc v k y)
-                                         (and (= :pos kind) (vector? v) (< k (count v))) (assoc v k y)
-                                         :else v))
-            ;; the constants first, then the copies, so a copy of a set
-            ;; field takes its set value
-            ordered (concat (filter #(= :const (first %)) sets) (filter #(= :copy (first %)) sets))]
+      ;; the constants first, then the copies, so a copy of a set
+      ;; field takes its set value
+      (let [ordered (concat (filter #(= :const (first %)) sets) (filter #(= :copy (first %)) sets))]
         (fn [v]
           (if (or (map? v) (vector? v))
             (reduce (fn [v [kind to from]]
-                      (put v to (if (= :const kind) from (at v from))))
+                      (place-put v to (if (= :const kind) from (place-get v from))))
                     v ordered)
             v))))))
 
@@ -4412,6 +4477,79 @@
   (when (and (seq ok) (not= (first ok) (- int-window)) (not= (peek ok) int-window))
     ok))
 
+(defn- window-anchor
+  "A value of integer base b meeting pred past the window: the spec's own
+  numbers first, where such a range starts, then powers of ten and two."
+  [b pred tenv]
+  (let [cands (concat (::spec-ints tenv)
+                      (for [k (range 3 19), sgn [1 -1], d [0 1 -1]] (+ d (* sgn (long (Math/pow 10 k)))))
+                      (for [k (range 11 62), sgn [1 -1]] (* sgn (bit-shift-left 1 k))))]
+    (first (filter #(try (and (conforms? b % tenv) (pred %)) (catch Throwable _ false)) cands))))
+
+(defn- beyond-window-gen
+  "Values of integer refinement nm with none near 0: a range past the
+  window, such as (<= 5000 q).  Its values are found from one that is in
+  it and drawn around it."
+  [nm b pred tenv]
+  (let [anchor (window-anchor b pred tenv)]
+    (if-not anchor
+      (fail! "refinement `" nm "` has no value between " (- int-window) " and " int-window
+             ", nor at any number the spec names or any power of ten or two")
+      (gen/frequency [[1 (gen/return anchor)]
+                      [3 (filtered #(try (and (conforms? b % tenv) (pred %)) (catch Throwable _ false))
+                                   (gen/fmap #(+ anchor %) gen/small-integer)
+                                   (such-that-opts nm))]]))))
+
+(defn- window-range-gen
+  "Values of an integer refinement whose values ok all lie inside the window."
+  [ok tenv]
+  (let [lo (first ok) hi (peek ok)
+        spread (if (= (count ok) (inc (- hi lo)))
+                 ;; near either bound first, as test.check's sizes
+                 ;; grow: the edges of a range are where code breaks
+                 (gen/sized (fn [size]
+                              (gen/one-of [(gen/choose lo (min hi (+ lo size)))
+                                           (gen/choose (max lo (- hi size)) hi)])))
+                 (gen/elements ok))
+        ;; the bounds, and the spec's own numbers, where the code
+        ;; decides things: a wall, a paddle's column, a cap
+        ok-set (set ok)
+        edges (vec (sort (filter ok-set (concat [(first ok) (peek ok)]
+                                                (get-in tenv [::spec-ints] [])))))]
+    (gen/frequency [[3 spread] [1 (gen/elements edges)]])))
+
+(defn- int-refine-gen
+  "Values of refinement r of integer base b: found once across a window
+  and generated in its range, so a narrow range is never starved."
+  [{:keys [name] :as r} b pred tenv]
+  (let [ok (or (::window r) (window-values b pred tenv))]
+    (cond
+      (empty? ok) (beyond-window-gen name b pred tenv)
+      (or (= (first ok) (- int-window)) (= (peek ok) int-window))
+      (filtered pred (type->gen b tenv) (such-that-opts name))
+      :else (window-range-gen ok tenv))))
+
+(defn- index-refine-gen
+  "Values of refinement nm of an index base, built a record at a time,
+  each kept only when the index with it still meets pred, so a rule
+  across the records -- no two bookings clash -- is met rather than
+  filtered for.  A predicate that dropping a record can break is still
+  filtered for, from what was built."
+  [nm base pred tenv]
+  (let [{k :key r :of u :unique} (kind/index-parts base)
+        ok? #(try (boolean (pred %)) (catch Throwable _ false))
+        built (gen/fmap (fn [rs]
+                          (reduce (fn [m x]
+                                    (let [m2 (assoc m (get x k) x)]
+                                      (if (or (contains? m (get x k))
+                                              (some (fn [f] (some #(= (get x f) (get % f)) (vals m))) u)
+                                              (not (ok? m2)))
+                                        m
+                                        m2)))
+                                  {} rs))
+                        (index-records r k tenv))]
+    (filtered ok? built (such-that-opts nm))))
+
 (defn- refine-gen
   "Values of a refinement.  An integer one is found once across a window
   and generated in its range, so a narrow range is never starved; any
@@ -4419,67 +4557,16 @@
   mentions, that satisfy the predicate."
   [{:keys [name base] :as r} pred tenv]
   (let [b (plain base)]
-    (if (contains? '#{Int Nat} b)
-      (let [ok (or (::window r) (window-values b pred tenv))]
-        (cond
-          (empty? ok)
-          ;; none near 0: a range past the window, such as (<= 5000 q).
-          ;; Its values are found from one that is in it -- the spec's own
-          ;; numbers first, where such a range starts, then powers of ten
-          ;; and two -- and drawn around it
-          (let [cands (concat (::spec-ints tenv)
-                              (for [k (range 3 19), sgn [1 -1], d [0 1 -1]] (+ d (* sgn (long (Math/pow 10 k)))))
-                              (for [k (range 11 62), sgn [1 -1]] (* sgn (bit-shift-left 1 k))))
-                anchor (first (filter #(try (and (conforms? b % tenv) (pred %)) (catch Throwable _ false)) cands))]
-            (if-not anchor
-              (fail! "refinement `" name "` has no value between " (- int-window) " and " int-window
-                     ", nor at any number the spec names or any power of ten or two")
-              (gen/frequency [[1 (gen/return anchor)]
-                              [3 (filtered #(try (and (conforms? b % tenv) (pred %)) (catch Throwable _ false))
-                                                (gen/fmap #(+ anchor %) gen/small-integer)
-                                                (such-that-opts name))]])))
-          (or (= (first ok) (- int-window)) (= (peek ok) int-window))
-          (filtered pred (type->gen b tenv) (such-that-opts name))
-          :else
-          (let [lo (first ok) hi (peek ok)
-                spread (if (= (count ok) (inc (- hi lo)))
-                         ;; near either bound first, as test.check's sizes
-                         ;; grow: the edges of a range are where code breaks
-                         (gen/sized (fn [size]
-                                      (gen/one-of [(gen/choose lo (min hi (+ lo size)))
-                                                   (gen/choose (max lo (- hi size)) hi)])))
-                         (gen/elements ok))
-                ;; the bounds, and the spec's own numbers, where the code
-                ;; decides things: a wall, a paddle's column, a cap
-                ok-set (set ok)
-                edges (vec (sort (filter ok-set (concat [(first ok) (peek ok)]
-                                                        (get-in tenv [::spec-ints] [])))))]
-            (gen/frequency [[3 spread] [1 (gen/elements edges)]]))))
-      (if (and (kind/index-type? base) (not (data-decl base tenv)))
-        ;; a refinement of an index is built a record at a time, each kept
-        ;; only when the index with it still meets the predicate, so a
-        ;; rule across the records -- no two bookings clash -- is met
-        ;; rather than filtered for.  A predicate that dropping a record
-        ;; can break is still filtered for, from what was built
-        (let [{k :key r :of u :unique} (kind/index-parts base)
-              ok? #(try (boolean (pred %)) (catch Throwable _ false))
-              built (gen/fmap (fn [rs]
-                                (reduce (fn [m x]
-                                          (let [m2 (assoc m (get x k) x)]
-                                            (if (or (contains? m (get x k))
-                                                    (some (fn [f] (some #(= (get x f) (get % f)) (vals m))) u)
-                                                    (not (ok? m2)))
-                                              m
-                                              m2)))
-                                        {} rs))
-                              (index-records r k tenv))]
-          (filtered ok? built (such-that-opts name)))
-        (let [g (type->gen base (assoc tenv ::bias (::bias-of-refine tenv)))]
-          (if-let [fit (fitting r tenv)]
-            ;; set as the predicate pins it, and still judged by it and
-            ;; by the base, whose own rule a set field may break
-            (filtered #(and (conforms? base % tenv) (pred %)) (gen/fmap fit g) (such-that-opts name))
-            (filtered pred g (such-that-opts name))))))))
+    (cond
+      (contains? '#{Int Nat} b) (int-refine-gen r b pred tenv)
+      (and (kind/index-type? base) (not (data-decl base tenv))) (index-refine-gen name base pred tenv)
+      :else
+      (let [g (type->gen base (assoc tenv ::bias (::bias-of-refine tenv)))]
+        (if-let [fit (fitting r tenv)]
+          ;; set as the predicate pins it, and still judged by it and
+          ;; by the base, whose own rule a set field may break
+          (filtered #(and (conforms? base % tenv) (pred %)) (gen/fmap fit g) (such-that-opts name))
+          (filtered pred g (such-that-opts name)))))))
 
 (defn- int-leaves
   "Paths to the integers inside v, through maps and vectors: their
