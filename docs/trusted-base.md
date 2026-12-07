@@ -16,8 +16,10 @@ The manifest covers these parts of an end-to-end code claim:
   termination rules, measure translation, loop obligation construction and
   replay in `writ.loop`, types and data, quantities, annotations, matching, and
   the specification/proposition forms in `writ.spec` and `writ.proposition`.
-  Explicit termination and loop proof search are untrusted; their solver
-  certificates must replay against the regenerated obligations.
+  Deferred recursive-call collection and proposition rendering live in
+  `writ.termination`; generated termination laws use the ordinary checked proof
+  and replay path. Explicit termination and loop proof search are untrusted;
+  their solver certificates must replay against the regenerated obligations.
 - **Proof meaning and replay:** `writ.prove` and its term, translation, rewrite,
   induction-scheme, symbolic-evaluation, SMT, and replay namespaces. The search
   heuristics are untrusted, but the semantics they share with replay are not.

@@ -5,7 +5,7 @@ description: >-
   and checkable laws about what code means and how it calls (writ.spec:
   spec/graph/refine/invariant/question/ann/loop-spec/data/law/assume/calls/flow/
   machine/plan/elicit/obligations/attest) -- or its proof namespace
-  (proof-of/lemma/hint), or the plain Clojure implementation it
+  (proof-of/lemma/hint/decreases-via), or the plain Clojure implementation it
   constrains, or when reading a writ.spec report or any
   "Writ:" error (purity, termination, ordering, arity, types, tagged data,
   failing, unproved, vacuous or gapped laws, graph rules, call graph
@@ -366,6 +366,43 @@ replace behavioral laws.
 
 See `test/writ/spec_demo/measured_parity_spec.clj` for a complete public spec
 whose computed `n - 2i` measure is checked alongside a behavioral parity law.
+
+## Termination lemmas
+
+For measures outside the linear solver fragment, keep `ann :decreases` and add
+`decreases-via` to the proof namespace:
+
+```clojure
+(ann walk-list [(List Nat) -> Nat]
+  {:decreases [(count xs)]})
+
+(proof-of my.walk-list-spec)
+(lemma count-rest
+  (forall [xs (List Nat)]
+    (=> (seq xs)
+        (and (<= 0 (count (rest xs)))
+             (< (count (rest xs)) (count xs))))))
+(decreases-via walk-list {:use [count-rest]})
+```
+
+The hint map has the same options as `hint`: `:use`, `:induct`, `:vary`,
+`:strategy`, and `:fuel`. Every self-call or function-tail `recur` generates a
+proof-required `f:decreases:N` law with the exact guard path, caller
+`:requires`, actual arguments, and lexicographic decrease. Missing proofs fail;
+`:prove false`, `:require :tested`, and runtime sampling cannot downgrade them.
+
+Next-entry `:requires` and `Nat` preservation remain mandatory, becoming
+proof-required companion laws when their linear translation is unsupported.
+Unreachable recursive branches need no runtime hypothesis witness, but concrete
+counterexamples still fail. Generated laws use ordinary proof traces, caches,
+assumption closure, and bundle replay, and are excluded from impostor adequacy.
+
+If the ordinary prover cannot establish a nonlinear fact, use an explicit
+`(assume name proposition)` and cite it in `:use`; `assumptions-used` exposes
+that trust. `decreases-via` cannot be combined with `loop-spec`, mutual
+recursion, or named local-function measures. See
+`test/writ/spec_demo/termination_count_spec.clj` and
+`test/writ/spec_demo/termination_square_spec.clj`.
 
 ## Loop invariants and measures
 

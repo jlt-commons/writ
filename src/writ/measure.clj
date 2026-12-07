@@ -28,8 +28,9 @@
   {:form form :decls @(:decls env)})
 
 (defn- unsupported [t]
-  (fail! "unsupported termination measure form: " (pr-str t)
-         "; use integer parameters and the documented arithmetic fragment"))
+  (throw (ex-info (str "Writ: unsupported termination measure form: " (pr-str t)
+                       "; use integer parameters and the documented arithmetic fragment")
+                  {:writ/error true :measure/unsupported true :form t})))
 
 (defn- aliased [env n]
   (get (:binds env) n))
@@ -213,6 +214,40 @@
       (fail! "recursive call to `" nm "` " what "; the termination solver could not prove it"
              (when-let [why (:reason r)] (str ": " why))))))
 
+(defn check-companions!
+  "Prove next-entry :requires and Nat preservation for one self-call."
+  ([nm params args info path requires preserve-nats?]
+   (check-companions! nm params args info path requires preserve-nats? :all))
+  ([nm params args info path requires preserve-nats? only]
+   (let [params (vec (remove #{'&} params))
+         _ (when-not (every? symbol? params)
+             (fail! "explicit termination measures need simple parameter names"))
+         requires-body (when requires (contract-body requires params))
+         requires-ast (when requires-body (lower-form requires-body (set params)))
+         env (measure-env params info)
+         nat-params (filterv #(= 'Nat (get (:param-types info) %)) params)
+         nat (map (fn [n] [:>= n 0]) nat-params)
+         old-requires (when requires-ast
+                        (try
+                          (formula* requires-ast env)
+                          (catch clojure.lang.ExceptionInfo e
+                            (if (and (= :nat only) (:measure/unsupported (ex-data e)))
+                              nil
+                              (throw e)))))
+         hyps (vec (concat nat (path-formulas path env) (when old-requires [old-requires])))
+         next-env (assoc env :subst (zipmap params args))]
+     (when (and requires-ast (not= :nat only))
+       (let [new-requires (formula* requires-ast next-env)]
+         (prove! nm (str "does not preserve its :requires " (pr-str (nth requires 2)))
+                 [:=> (and-form hyps) new-requires] @(:decls env) params)))
+     (when (and preserve-nats? (not= :requires only))
+       (doseq [p nat-params
+               :let [i (first (keep-indexed #(when (= p %2) %1) params))
+                     actual (term* (nth args i) env)]]
+         (prove! nm (str "does not keep Nat parameter `" p "` nonnegative")
+                 [:=> (and-form hyps) [:>= actual 0]] @(:decls env) params)))
+     nil)))
+
 (defn check!
   "Prove one explicit-measure self-call under its arithmetic path."
   [nm measures params args info path requires preserve-nats?]
@@ -235,16 +270,7 @@
                         (concat (map (fn [j] [:= (nth old j) (nth new j)]) (range k))
                                 [[:>= (nth new k) 0] [:< (nth new k) (nth old k)]])))
                     (range (count old)))]
-    (when requires-ast
-      (let [new-requires (formula* requires-ast next-env)]
-        (prove! nm (str "does not preserve its :requires " (pr-str (nth requires 2)))
-                [:=> (and-form hyps) new-requires] @(:decls env) params)))
-    (when preserve-nats?
-      (doseq [p nat-params
-              :let [i (first (keep-indexed #(when (= p %2) %1) params))
-                    actual (term* (nth args i) env)]]
-        (prove! nm (str "does not keep Nat parameter `" p "` nonnegative")
-                [:=> (and-form hyps) [:>= actual 0]] @(:decls env) params)))
+    (check-companions! nm params args info path requires preserve-nats?)
     (prove! nm (str "does not decrease " (pr-str measures)
                     "; substituted measure " (pr-str new))
             [:=> (and-form hyps) (if (= 1 (count cases)) (first cases) (into [:or] cases))]

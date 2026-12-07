@@ -740,9 +740,10 @@ the next entry cannot make termination vacuously true.
 A measure is a nonempty vector of integer expressions over the fn's parameters
 and their `let` aliases. It supports integer literals, `+`, unary and binary
 `-`, `inc`, `dec`, multiplication by an integer literal, and `quot`, `rem`, or
-`mod` by a nonzero integer literal. Other calls and collection measures are
-rejected rather than sampled or assumed. writ translates each recursive call to
-its solver and accepts the result only when the solver's certificate replays;
+`mod` by a nonzero integer literal. Without a termination lemma, other calls
+and collection measures are rejected rather than sampled or assumed. writ
+translates each recursive call to its solver and accepts the result only when
+the solver's certificate replays;
 an invalid call reports the substituted measure and a parameter counterexample
 when one is available, while an unknown or unverified result fails the static
 check.
@@ -753,6 +754,57 @@ parameters. A `loop`/`recur` keeps the structural rule unless it has the
 Mutual recursion remains outside writ's definition-order language. `plan`
 prints the measure with the signature. This evidence concerns termination
 only; behavioral laws still need their own tests or proofs.
+
+### Termination lemmas
+
+When a measure is outside the linear solver fragment, keep it in `ann` and put
+its proof instructions in the proof namespace with `decreases-via`:
+
+```clojure
+;; the spec
+(ann walk-list [(List Nat) -> Nat]
+  {:decreases [(count xs)]})
+
+;; the proof namespace
+(proof-of my.walk-list-spec)
+
+(lemma count-rest
+  (forall [xs (List Nat)]
+    (=> (seq xs)
+        (and (<= 0 (count (rest xs)))
+             (< (count (rest xs)) (count xs))))))
+
+(decreases-via walk-list {:use [count-rest]})
+```
+
+The hint map accepts the same `:use`, `:induct`, `:vary`, `:strategy`, and
+`:fuel` options as `hint`. Each named self-call or function-tail `recur`
+generates a law named `walk-list:decreases:1`, `walk-list:decreases:2`, and so
+on in source walk order. The law contains the call's exact path conditions,
+caller `:requires`, actual arguments, and lexicographic measure obligation.
+Every generated law **requires proof**, even under `{:prove false}` or
+`{:require :tested}`. A missing or unproved obligation fails the report with
+the call and substituted measure; there is no fallback to runtime sampling,
+structural descent, or the linear solver.
+
+Next-entry `:requires` and `Nat` preservation remain separate mandatory
+checks. If their linear translation is unsupported, they become proof-required
+companion laws too. An unreachable recursive branch may be proved without a
+runtime hypothesis witness, since it cannot affect termination; a concrete
+runtime counterexample still fails. Termination laws do not participate in
+impostor adequacy, but their ordinary runtime tests, proof traces, caches,
+assumption closure, and bundle replay remain in force.
+
+Some nonlinear facts may exceed the ordinary prover as well. State those as an
+explicit `(assume name proposition)` in the spec and name the assumption in
+`:use`; the report and bundle then show that external trust in
+`assumptions-used` rather than disguising it as a proof.
+
+This increment covers self-calls and function-tail `recur` only. Combining
+`decreases-via` with `loop-spec` is rejected explicitly; mutual recursion and
+named local-function measures remain unsupported. See
+`test/writ/spec_demo/termination_count_spec.clj` and
+`test/writ/spec_demo/termination_square_spec.clj` for complete examples.
 
 ### Loop invariants and measures
 

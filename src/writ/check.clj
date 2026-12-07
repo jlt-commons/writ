@@ -11,8 +11,9 @@
 
   * termination -- recursion must be marked `^{:writ/descend true}`.  Every
     recursive call, including `recur`, must then descend structurally, or by
-    the explicit lexicographic integer measure in `:writ/decreases`. A tail
-    loop with an external `loop-spec` uses its certified arithmetic obligations;
+    the explicit lexicographic integer measure in `:writ/decreases`, or later
+    proof-required laws selected by `decreases-via`. A tail loop with an
+    external `loop-spec` uses its certified arithmetic obligations;
     nested loops and named local fns always use structural descent.
 
   * ordering -- with `ok` (the set of names defined earlier in the book), a
@@ -25,6 +26,7 @@
             [writ.kind :as kind]
             [writ.lower :as l]
             [writ.measure :as measure]
+            [writ.termination :as termination]
             [writ.uses :as u]
             [writ.types :as ty]
             [clojure.string]))
@@ -49,6 +51,14 @@
   "Functions whose tail loop termination is proved by writ.loop rather than
   the structural descent checker."
   #{})
+
+(def ^:dynamic *decreases-via*
+  "Functions whose recursive termination is proved as later ordinary laws."
+  #{})
+
+(def ^:dynamic *decreases-obligations*
+  "Atom collecting deferred obligations in lowered walk order."
+  nil)
 
 (def core-names
   "Names resolvable in clojure.core; invoking them is always in scope."
@@ -786,6 +796,19 @@
 
 (declare walk-term)
 
+(defn- ast-call [h & args]
+  {:op :invoke :fn {:op :ref :name h} :args (vec args)})
+
+(defn- ast-not [ast]
+  (ast-call 'not ast))
+
+(defn- case-condition [scrut test]
+  (let [consts (if (seq? test) test [test])
+        comparisons (mapv #(ast-call '= scrut {:op :lit :val %}) consts)]
+    (if (= 1 (count comparisons))
+      (first comparisons)
+      (apply ast-call 'or comparisons))))
+
 (defn- ast-tail-bags
   "[non-tail-children tail-children] for each AST op.  A `recur` is legal
   only in a tail child (Clojure compiles only tail recursion); a recur in a
@@ -867,7 +890,10 @@
                  (count (:args ast))))
         (cond
           (and (:measures ctx) (:defn? fr))
-          (measure/check! nm (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx) true)
+          (if (:decreases-via? ctx)
+            (termination/defer! nm (:measures ctx) self-params (:args ast) info (:path ctx)
+                                (:requires ctx) true *decreases-obligations*)
+            (measure/check! nm (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx) true))
 
           (:loop-spec? fr)
           nil
@@ -883,7 +909,10 @@
         (fail! "`" self "` is recursive: mark it ^{:writ/descend true} so every "
                "call is checked to descend"))
       (if (:measures ctx)
-        (measure/check! self (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx) false)
+        (if (:decreases-via? ctx)
+          (termination/defer! self (:measures ctx) self-params (:args ast) info (:path ctx)
+                              (:requires ctx) false *decreases-obligations*)
+          (measure/check! self (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx) false))
         (check-descent! self (:args ast) (mapv qname-of (filter some? self-params))
                         facts info)))
     (let [stop (into (set (map qname-of (filter some? self-params)))
@@ -904,8 +933,14 @@
       (case (:op ast)
         :case (do (go (:scrut ast) loops false facts)
                   (doseq [cl (:clauses ast)]
-                    (go (:body cl) loops-t tail? (into facts (case-clause-facts ast cl info stop))))
-                  (go (:default ast) loops-t tail? facts))
+                    (go (:body cl) loops-t tail? (into facts (case-clause-facts ast cl info stop))
+                        (conj (:path ctx) [(case-condition (:scrut ast) (:test cl)) true])))
+                  (go (:default ast) loops-t tail? facts
+                      (conj (:path ctx)
+                            [(ast-not (case-condition (:scrut ast)
+                                                     (mapcat #(let [t (:test %)] (if (seq? t) t [t]))
+                                                             (:clauses ast))))
+                             true])))
         :if (do (go (:test ast) loops false facts)
                 (go (:then ast) loops-t tail? (into facts ft) (conj (:path ctx) [(:test ast) true]))
                 (go (:else ast) loops-t tail? (into facts fe) (conj (:path ctx) [(:test ast) false])))
@@ -923,14 +958,15 @@
   ([nm params body-ast marked? shadow tenv]
    (check-termination nm params body-ast marked? shadow tenv nil nil))
   ([nm params body-ast marked? shadow tenv measures requires]
-   (let [info (term-info params body-ast shadow tenv)]
-     (when measures
+   (let [info (term-info params body-ast shadow tenv)
+         via? (contains? *decreases-via* nm)]
+     (when (and measures (not via?))
        (measure/validate! measures (filter some? params) info))
     ;; the defn body is itself an implicit loop: a tail recur there rebinds
     ;; the defn's own params, so the loop stack is seeded with them
     (walk-term body-ast [(assoc (frame (filter some? params)) :tries 0 :defn? true)]
                {:nm nm :self nm :self-params params :marked? marked? :info info
-                :measures measures :requires requires :path []
+                :measures measures :requires requires :path [] :decreases-via? via?
                 :loop-spec-ast (when (contains? *loop-spec-fns* nm) body-ast)}
                true 0 #{})
     ;; a named local fn owns its recursion the same way: BendTT 2.5 runs the
