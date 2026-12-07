@@ -33,10 +33,64 @@
 
 (declare check-goal check-cases check-induction)
 
-(defn- check-goal
-  "Replay the proof of boolean goal g under hyps.  The goal is normalised
-  only for the steps that read it: a case split on data and a symbolic
-  leaf do not, and normalising a large goal is where time goes."
+(defn- check-split [opts g hyps p]
+  (let [c (:on p)]
+    (if-let [[x v] (and (= :ieq (head c)) (sc/solve-eq (second c)))]
+      (let [[o g* hs] (sc/subst-all opts g hyps {x v})]
+        (check-goal o g* hs (:then p)))
+      (check-goal opts g (conj hyps c) (:then p)))
+    (check-goal opts g (conj hyps [:call 'not c]) (:else p))))
+
+(defn- check-extensional
+  "cc is the goal's case context, [ctx vacuous? normalised-goal]."
+  [opts g hyps p cc]
+  (let [[ctx vacuous n] cc
+        i (:on p)
+        taken (into (set (keys (:types opts))) (mapcat t/vars (cons g hyps)))
+        _ (when-not (and (symbol? i) (not (contains? taken i)))
+            (reject! "the index `" i "` of an element-wise proof is not fresh"))
+        e (or (sc/extensional ctx n i)
+              (reject! "not an equality of two sequences: " (pr-str (t/show n))))
+        o (assoc-in opts [:types i] 'Nat)]
+    (when-not vacuous
+      (check-goal o (:count-goal e) hyps (:count p))
+      (check-goal o (:nth-goal e) (conj hyps (:nth-hyp e)) (:elements p)))))
+
+(defn- check-list-cases [opts g hyps p]
+  (let [v (:on p)]
+    (when-not (:writ/elems (get-in opts [:types v]))
+      (reject! "`" v "` is not a list of elements"))
+    (doseq [[[value types] sub] (map vector (sc/list-cases opts v) [(:empty p) (:cons p)])]
+      (let [[o g* hs] (sc/subst-all (update opts :types merge types) g hyps {v value})]
+        (check-goal o g* hs sub)))))
+
+(defn- check-enumeration [opts g hyps p]
+  (let [{v :on lo :from hi :to cs :cases} p
+        [ctx] (sc/case-context opts g hyps)
+        holds? #(= [:lit true] (rw/normalize ctx %))]
+    (when-not (and (symbol? v) (integer? lo) (integer? hi) (<= lo hi)
+                   (holds? [:call '<= [:lit lo] v]) (holds? [:call '<= v [:lit hi]]))
+      (reject! "the facts do not bound `" v "` to " lo ".." hi))
+    (when-not (= (count cs) (inc (- hi lo)))
+      (reject! "the cases on `" v "` are not one per value"))
+    (doseq [[k sub] (map vector (range lo (inc hi)) cs)]
+      (let [[o g* hs] (sc/subst-all opts g hyps {v [:lit k]})]
+        (check-goal o g* hs sub)))))
+
+(defn- check-data-cases [opts g hyps p]
+  (let [v (:on p)
+        cs (or (sc/data-cases opts v)
+               (reject! "`" v "` is not of a data type"))]
+    (when-not (= (count cs) (count (:cases p)))
+      (reject! "the cases on `" v "` are not one per constructor"))
+    (doseq [[[value types] sub] (map vector cs (:cases p))]
+      (let [[o g* hs] (sc/subst-all (update opts :types merge types) g hyps {v value})]
+        (check-goal o g* hs sub)))))
+
+(defn- check-leaf
+  "Check a step that closes goal g outright.  The goal is normalised only
+  for the steps that read it: a symbolic leaf does not, and normalising a
+  large goal is where time goes."
   [opts g hyps p]
   (let [cc (delay (sc/case-context opts g hyps))
         vacuous (delay (second @cc))
@@ -51,52 +105,28 @@
       :throws (when-not (or @vacuous (and (= [:bottom] @n) (not (:total opts))))
                 (reject! "the goal does not throw: " (pr-str (t/show @n))))
       :rewriting (when-not (or @vacuous (sc/truthy? @n) (true? (rw/truthiness (first @cc) @n)))
-                   (reject! "the goal does not rewrite to true: " (pr-str (t/show @n))))
-      ;; the induction hypotheses taken as facts: they hold in the case
-      :cross (do (when (:crossed opts) (reject! "the hypotheses are taken as facts twice"))
-                 (check-goal (assoc opts :crossed true :ih []) (sc/cross-fertilize opts @n) hyps (:then p)))
-      :split (let [c (:on p)]
-               (if-let [[x v] (and (= :ieq (head c)) (sc/solve-eq (second c)))]
-                 (let [[o g* hs] (sc/subst-all opts g hyps {x v})]
-                   (check-goal o g* hs (:then p)))
-                 (check-goal opts g (conj hyps c) (:then p)))
-               (check-goal opts g (conj hyps [:call 'not c]) (:else p)))
-      :extensional (let [i (:on p)
-                         taken (into (set (keys (:types opts))) (mapcat t/vars (cons g hyps)))
-                         _ (when-not (and (symbol? i) (not (contains? taken i)))
-                             (reject! "the index `" i "` of an element-wise proof is not fresh"))
-                         e (or (sc/extensional (first @cc) @n i)
-                               (reject! "not an equality of two sequences: " (pr-str (t/show @n))))
-                         o (assoc-in opts [:types i] 'Nat)]
-                     (when-not @vacuous
-                       (check-goal o (:count-goal e) hyps (:count p))
-                       (check-goal o (:nth-goal e) (conj hyps (:nth-hyp e)) (:elements p))))
-      :list-cases (let [v (:on p)]
-                    (when-not (:writ/elems (get-in opts [:types v]))
-                      (reject! "`" v "` is not a list of elements"))
-                    (doseq [[[value types] sub] (map vector (sc/list-cases opts v) [(:empty p) (:cons p)])]
-                      (let [[o g* hs] (sc/subst-all (update opts :types merge types) g hyps {v value})]
-                        (check-goal o g* hs sub))))
-      :enumeration (let [{v :on lo :from hi :to cs :cases} p
-                         [ctx] (sc/case-context opts g hyps)
-                         holds? #(= [:lit true] (rw/normalize ctx %))]
-                     (when-not (and (symbol? v) (integer? lo) (integer? hi) (<= lo hi)
-                                    (holds? [:call '<= [:lit lo] v]) (holds? [:call '<= v [:lit hi]]))
-                       (reject! "the facts do not bound `" v "` to " lo ".." hi))
-                     (when-not (= (count cs) (inc (- hi lo)))
-                       (reject! "the cases on `" v "` are not one per value"))
-                     (doseq [[k sub] (map vector (range lo (inc hi)) cs)]
-                       (let [[o g* hs] (sc/subst-all opts g hyps {v [:lit k]})]
-                         (check-goal o g* hs sub))))
-      :data-cases (let [v (:on p)
-                        cs (or (sc/data-cases opts v)
-                               (reject! "`" v "` is not of a data type"))]
-                    (when-not (= (count cs) (count (:cases p)))
-                      (reject! "the cases on `" v "` are not one per constructor"))
-                    (doseq [[[value types] sub] (map vector cs (:cases p))]
-                      (let [[o g* hs] (sc/subst-all (update opts :types merge types) g hyps {v value})]
-                        (check-goal o g* hs sub))))
-      (reject! "a goal cannot be proved " (pr-str (:by p))))))
+                   (reject! "the goal does not rewrite to true: " (pr-str (t/show @n)))))))
+
+;; the induction hypotheses taken as facts: they hold in the case
+(defn- check-cross [opts g hyps p]
+  (when (:crossed opts) (reject! "the hypotheses are taken as facts twice"))
+  (let [n (nth (sc/case-context opts g hyps) 2)]
+    (check-goal (assoc opts :crossed true :ih []) (sc/cross-fertilize opts n) hyps (:then p))))
+
+(defn- check-goal
+  "Replay the proof of boolean goal g under hyps.  The goal is normalised
+  only for the steps that read it: a case split on data and a symbolic
+  leaf do not, and normalising a large goal is where time goes."
+  [opts g hyps p]
+  (case (:by p)
+    (:hypothesis-false :symbolic :solver :throws :rewriting) (check-leaf opts g hyps p)
+    :cross (check-cross opts g hyps p)
+    :split (check-split opts g hyps p)
+    :extensional (check-extensional opts g hyps p (sc/case-context opts g hyps))
+    :list-cases (check-list-cases opts g hyps p)
+    :enumeration (check-enumeration opts g hyps p)
+    :data-cases (check-data-cases opts g hyps p)
+    (reject! "a goal cannot be proved " (pr-str (:by p)))))
 
 (defn- check-all
   "Replay one proof per goal: ps is what prove-all produced."
