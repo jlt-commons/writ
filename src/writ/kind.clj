@@ -61,6 +61,65 @@
           (fail! "`" (pr-str ty) "`: :unique names " u ", which the record does not have"))))
     true))
 
+(defn- qualified-elsewhere?
+  "Is s a symbol qualified by a namespace other than writ's own?"
+  [s]
+  (and (symbol? s) (namespace s) (not (contains? #{"writ.kind" "writ.core"} (namespace s)))))
+
+(defn- check-type-name [ty tenv allowed]
+  (cond
+    (base? ty) true
+    ;; a declared type shadows a built-in constructor of the same name
+    (and (contains? builtin-ctors (name ty)) (not (contains? tenv (plain ty))))
+    (let [a (builtin-arity ty)]
+      (fail! "`" ty "` is a type constructor; it needs "
+             (if (= a :nary) "one or more" a) " type argument(s)"))
+    (contains? allowed (plain ty)) true
+    (contains? tenv (plain ty))
+    (let [a (:arity (get tenv (plain ty)))]
+      (if (zero? a)
+        true
+        (fail! "`" ty "` is a type constructor; it needs " a " type argument(s)")))
+    :else (fail! "`" ty "` is not a type")))
+
+(defn- check-record-type [ty tenv allowed]
+  (when (empty? ty)
+    (fail! "`{}` is not a type; a record names at least one key"))
+  (doseq [[k v] ty]
+    (when-not (keyword? k)
+      (fail! "`" (pr-str ty) "` is not a type; a record's keys are keywords, had `"
+             (pr-str k) "`"))
+    (check-type v tenv allowed))
+  true)
+
+(defn- check-declared-app
+  "Check (h args...) where h names a type tenv may declare."
+  [ty h tenv allowed]
+  (let [info (get tenv (plain h))]
+    (cond
+      (nil? info) (fail! "`" h "` is not a declared type")
+      (not= (:arity info) (count (rest ty)))
+      (fail! "`" h "` takes " (:arity info) " type argument(s), got "
+             (count (rest ty)))
+      :else (do (doseq [a (rest ty)] (check-type a tenv allowed)) true))))
+
+(defn- check-type-app [ty tenv allowed]
+  (let [h (first ty)]
+    (cond
+      (qualified-elsewhere? h)
+      (fail! "`" h "` is not a type; a type name is unqualified (or writ.kind/...)")
+      (= '-> h) (do (when (empty? (rest ty))
+                      (fail! "`(->)` needs at least a result type"))
+                    (doseq [a (rest ty)] (check-type a tenv allowed)) true)
+      (and (symbol? h) (contains? builtin-ctors (name h))
+           (not (contains? tenv (plain h))))
+      (let [a (builtin-arity h) n (count (rest ty))]
+        (if (or (and (= a :nary) (pos? n)) (= a n))
+          (do (doseq [x (rest ty)] (check-type x tenv allowed)) true)
+          (fail! "`" h "` takes " (if (= a :nary) "one or more" a) " type argument(s), got " n)))
+      (symbol? h) (check-declared-app ty h tenv allowed)
+      :else (fail! "`" ty "` is not a type"))))
+
 (defn check-type
   "Check `ty` under `tenv` (name -> {:arity n}) with `allowed` names in scope.
   Returns true or throws."
@@ -69,59 +128,12 @@
     (and (index-type? ty) (not (contains? tenv 'Index)))
     (check-index ty tenv allowed)
 
-    (and (symbol? ty) (namespace ty) (not (contains? #{"writ.kind" "writ.core"} (namespace ty))))
+    (qualified-elsewhere? ty)
     (fail! "`" ty "` is not a type; a type name is unqualified (or writ.kind/...)")
 
-    (symbol? ty)
-    (cond
-      (base? ty) true
-      ;; a declared type shadows a built-in constructor of the same name
-      (and (contains? builtin-ctors (name ty)) (not (contains? tenv (plain ty))))
-      (let [a (builtin-arity ty)]
-        (fail! "`" ty "` is a type constructor; it needs "
-               (if (= a :nary) "one or more" a) " type argument(s)"))
-      (contains? allowed (plain ty)) true
-      (contains? tenv (plain ty))
-      (let [a (:arity (get tenv (plain ty)))]
-        (if (zero? a)
-          true
-          (fail! "`" ty "` is a type constructor; it needs " a " type argument(s)")))
-      :else (fail! "`" ty "` is not a type"))
-
-    (map? ty)
-    (do (when (empty? ty)
-          (fail! "`{}` is not a type; a record names at least one key"))
-        (doseq [[k v] ty]
-          (when-not (keyword? k)
-            (fail! "`" (pr-str ty) "` is not a type; a record's keys are keywords, had `"
-                   (pr-str k) "`"))
-          (check-type v tenv allowed))
-        true)
-
-    (seq? ty)
-    (let [h (first ty)]
-      (cond
-        (and (symbol? h) (namespace h) (not (contains? #{"writ.kind" "writ.core"} (namespace h))))
-        (fail! "`" h "` is not a type; a type name is unqualified (or writ.kind/...)")
-        (= '-> h) (do (when (empty? (rest ty))
-                        (fail! "`(->)` needs at least a result type"))
-                      (doseq [a (rest ty)] (check-type a tenv allowed)) true)
-        (and (symbol? h) (contains? builtin-ctors (name h))
-             (not (contains? tenv (plain h))))
-        (let [a (builtin-arity h) n (count (rest ty))]
-          (if (or (and (= a :nary) (pos? n)) (= a n))
-            (do (doseq [x (rest ty)] (check-type x tenv allowed)) true)
-            (fail! "`" h "` takes " (if (= a :nary) "one or more" a) " type argument(s), got " n)))
-        (symbol? h)
-        (let [info (get tenv (plain h))]
-          (cond
-            (nil? info) (fail! "`" h "` is not a declared type")
-            (not= (:arity info) (count (rest ty)))
-            (fail! "`" h "` takes " (:arity info) " type argument(s), got "
-                   (count (rest ty)))
-            :else (do (doseq [a (rest ty)] (check-type a tenv allowed)) true)))
-        :else (fail! "`" ty "` is not a type")))
-
+    (symbol? ty) (check-type-name ty tenv allowed)
+    (map? ty) (check-record-type ty tenv allowed)
+    (seq? ty) (check-type-app ty tenv allowed)
     :else (fail! "`" ty "` is not a type")))
 
 ;; --- kinds ---------------------------------------------------------------
@@ -153,6 +165,75 @@
     (seq? ty) (with-meta (apply list (map #(subst-param % sub) ty)) (meta ty))
     :else ty))
 
+(declare kind-of)
+
+(defn- ctor-kind [info seen tenv]
+  (if (some (fn [f] (= kind-Type (kind-of f seen tenv)))
+            (mapcat :fields (vals (:ctors info))))
+    kind-Type
+    kind-Data))
+
+(defn- name-kind [t seen tenv]
+  (let [nm (plain t)
+        info (get tenv nm)]
+    (cond
+      ;; a type variable is Data only when declared so
+      (:tvar info) (if (:data info) kind-Data kind-Type)
+      ;; only a declared ground type is provably Data; Any, a
+      ;; type parameter or a parameter used as a type is opaque
+      ;; (Bend: an opaque T: Type never licenses +)
+      (nil? info) (if (and (base? t) (not= 'Any (plain t)))
+                    kind-Data
+                    kind-Type)
+      (pos? (:arity info)) kind-Type
+      ;; cycle through a recursive datatype: innocent on this
+      ;; path; a fn field elsewhere is still visited separately
+      (contains? seen nm) kind-Data
+      :else (ctor-kind info (conj seen nm) tenv))))
+
+(defn- declared-app-kind
+  "Kind of (h args...) for a declared datatype h: its constructors' kinds
+  with the arguments put for its parameters."
+  [t info seen tenv]
+  (let [h (first t)
+        args (rest t)
+        sub (zipmap (map plain (:params info)) args)]
+    (if (not= (:arity info) (count args))
+      kind-Type
+      (ctor-kind (update info :ctors
+                         (fn [cs] (into {}
+                                        (map (fn [[cn c]]
+                                               [cn (update c :fields
+                                                           (fn [fs] (mapv #(subst-param % sub) fs)))]))
+                                        cs)))
+                 (conj seen (plain h))
+                 tenv))))
+
+(defn- app-kind [t seen tenv]
+  (let [h (first t)]
+    (cond
+      (and (symbol? h) (contains? builtin-ctors (name h))
+           (not (contains? tenv (plain h))))
+      (if (some #(= kind-Type (kind-of % seen tenv)) (rest t)) kind-Type kind-Data)
+      (symbol? h)
+      (let [info (get tenv (plain h))]
+        (cond
+          (nil? info) kind-Type
+          (contains? seen (plain h)) kind-Data
+          :else (declared-app-kind t info seen tenv)))
+      :else kind-Type)))
+
+(defn- kind-of [t seen tenv]
+  (cond
+    (function-type? t) kind-Type
+    ;; what inference knows only to be data
+    (= :writ/data t) kind-Data
+    (and (index-type? t) (not (contains? tenv 'Index))) (kind-of (:of (index-parts t)) seen tenv)
+    (map? t) (if (some #(= kind-Type (kind-of % seen tenv)) (vals t)) kind-Type kind-Data)
+    (symbol? t) (name-kind t seen tenv)
+    (seq? t) (app-kind t seen tenv)
+    :else kind-Type))
+
 (defn type-kind
   "Kind of a type expression, either :Data or :Type.
 
@@ -162,61 +243,7 @@
   kind of what instantiates it), or nested in another datatype.  A bare type
   constructor (`Box` with its argument missing) is :Type."
   [ty tenv]
-  (letfn [(k [t seen]
-            (cond
-              (function-type? t) kind-Type
-              ;; what inference knows only to be data
-              (= :writ/data t) kind-Data
-              (and (index-type? t) (not (contains? tenv 'Index))) (k (:of (index-parts t)) seen)
-              (map? t) (if (some #(= kind-Type (k % seen)) (vals t)) kind-Type kind-Data)
-              (symbol? t)
-              (let [nm (plain t)
-                    info (get tenv nm)]
-                (cond
-                  ;; a type variable is Data only when declared so
-                  (:tvar info) (if (:data info) kind-Data kind-Type)
-                  ;; only a declared ground type is provably Data; Any, a
-                  ;; type parameter or a parameter used as a type is opaque
-                  ;; (Bend: an opaque T: Type never licenses +)
-                  (nil? info) (if (and (base? t) (not= 'Any (plain t)))
-                                kind-Data
-                                kind-Type)
-                  (pos? (:arity info)) kind-Type
-                  ;; cycle through a recursive datatype: innocent on this
-                  ;; path; a fn field elsewhere is still visited separately
-                  (contains? seen nm) kind-Data
-                  :else (ctor-kind info (conj seen nm))))
-              (seq? t)
-              (let [h (first t)]
-                (cond
-                  (and (symbol? h) (contains? builtin-ctors (name h))
-                       (not (contains? tenv (plain h))))
-                  (if (some #(= kind-Type (k % seen)) (rest t)) kind-Type kind-Data)
-                  (symbol? h)
-                  (let [info (get tenv (plain h))]
-                    (cond
-                      (nil? info) kind-Type
-                      (contains? seen (plain h)) kind-Data
-                      :else
-                      (let [args (rest t)
-                            sub (zipmap (map plain (:params info)) args)]
-                        (if (not= (:arity info) (count args))
-                          kind-Type
-                          (ctor-kind (update info :ctors
-                                             (fn [cs] (into {}
-                                                            (map (fn [[cn c]]
-                                                                   [cn (update c :fields
-                                                                               (fn [fs] (mapv #(subst-param % sub) fs)))]))
-                                                            cs)))
-                                     (conj seen (plain h)))))))
-                  :else kind-Type))
-              :else kind-Type))
-        (ctor-kind [info seen]
-          (if (some (fn [f] (= kind-Type (k f seen)))
-                    (mapcat :fields (vals (:ctors info))))
-            kind-Type
-            kind-Data))]
-    (k ty #{})))
+  (kind-of ty #{} tenv))
 
 (defn check-binder-kind
   "A reusable (`^:many`) binder needs a type of kind :Data.  A function type is
