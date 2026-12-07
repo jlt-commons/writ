@@ -213,6 +213,343 @@
 
 (declare normalize)
 
+;; Each rule for a call of a core fn takes the context, the fn and the
+;; call's arguments, and gives a rewrite of the call or nil.
+
+(defn- sum-rule [ctx _ args]
+  (cond (all-num-lits? args) [:lit (apply + (map second args))]
+        (all-int? ctx args) (lin->term (reduce lin+ {:c 0 :m {}} (map #(lin-of ctx %) args)))
+        :else nil))
+
+(defn- difference-rule [ctx _ args]
+  (let [[a] args]
+    (cond (all-num-lits? args) [:lit (apply - (map second args))]
+          (and (pos? (count args)) (all-int? ctx args))
+          (lin->term (if (= 1 (count args))
+                       (lin* -1 (lin-of ctx a))
+                       (reduce lin+ (lin-of ctx a) (map #(lin* -1 (lin-of ctx %)) (rest args)))))
+          :else nil)))
+
+(defn- inc-dec-rule [ctx f [a :as args]]
+  (let [[op k] (if (= 'inc f) [inc 1] [dec -1])]
+    (cond (all-num-lits? args) [:lit (op (second a))]
+          (int-term? ctx a) (lin->term (lin+ (lin-of ctx a) {:c k :m {}}))
+          :else nil)))
+
+(defn- product-rule [ctx _ args]
+  (cond (all-num-lits? args) [:lit (apply * (map second args))]
+        (and (all-int? ctx args) (<= (count (remove t/int-lit? args)) 1))
+        (let [k (apply * (map second (filter t/int-lit? args)))
+              v (first (remove t/int-lit? args))]
+          (lin->term (if v (lin* k (lin-of ctx v)) {:c k :m {}})))
+        ;; a factor the facts pin, put in: (* n x) where n is 1
+        (and (all-int? ctx args) (some #(fixed-int ctx %) (remove t/int-lit? args)))
+        (into [:call '*] (map #(if-let [v (and (not (t/int-lit? %)) (fixed-int ctx %))] [:lit v] %) args))
+        :else nil))
+
+(defn- comparison-rule [ctx f [a b :as args]]
+  (when (= 2 (count args))
+    (cond (all-num-lits? args) [:lit ((resolve f) (second a) (second b))]
+          (all-int? ctx args) (case f
+                                <= (le ctx a b)
+                                < (lt ctx a b)
+                                >= (le ctx b a)
+                                > (lt ctx b a))
+          :else nil)))
+
+(defn- sign-rule [ctx f [a]]
+  (when (int-term? ctx a)
+    (case f
+      zero? [:ieq (lin-neg-canon (lin-of ctx a))]
+      pos? (lt ctx [:lit 0] a)
+      neg? (lt ctx a [:lit 0]))))
+
+(defn- equality-rule [ctx _ [a b :as args]]
+  (when (= 2 (count args)) (equality ctx a b)))
+
+(defn- same-rule
+  "writ's same is = with NaN the same as NaN: every value is the same as
+  itself, and values that hold no NaN are same when =."
+  [ctx _ [a b :as args]]
+  (when (= 2 (count args))
+    (let [ea (when (= :sq (head a)) (second a)) eb (when (= :sq (head b)) (second b))
+          va (closed-value a) vb (closed-value b)]
+      (cond
+        (= a b) [:lit true]
+        (and (not= ::none va) (not= ::none vb)) [:lit (t/same va vb)]
+        (and (float-free? ctx a) (float-free? ctx b)) [:call '= a b]
+        (and (= :econs (head ea)) (= :econs (head eb)))
+        [:if [:call 'writ.prove.term/same (nth ea 1) (nth eb 1)]
+         [:call 'writ.prove.term/same [:sq (nth ea 2)] [:sq (nth eb 2)]]
+         [:lit false]]
+        (and (= :enil (head ea)) (= :enil (head eb))) [:lit true]
+        (or (and (= :enil (head ea)) (= :econs (head eb))) (and (= :econs (head ea)) (= :enil (head eb))))
+        [:lit false]
+        :else nil))))
+
+(defn- extremum-rule
+  "max and min are comparisons on integers; with a NaN in, the answer is
+  NaN whichever way > goes, so only integers."
+  [ctx f [a b :as args]]
+  (when (and (= 2 (count args)) (int-term? ctx a) (int-term? ctx b))
+    [:if [:call (if (= 'max f) '> '<) a b] a b]))
+
+(defn- not-rule
+  "Whether some element is in a set does not depend on their order: a set
+  applied never throws, so some cannot stop short of a throw."
+  [ctx _ [a]]
+  (cond
+    (= :le (head a)) [:le (lin->term (lin+ (lin* -1 (lin-of ctx (second a))) {:c -1 :m {}}))]
+    (and (= :call (head a)) (= 'some (second a)) (= 4 (count a))
+         (= :call (head (nth a 2))) (= 'hash-set (second (nth a 2)))
+         (= :call (head (nth a 3))) (= 'reverse (second (nth a 3))) (= 3 (count (nth a 3))))
+    [:call 'not [:call 'some (nth a 2) (nth (nth a 3) 2)]]
+    :else (let [tr (truthiness ctx a)] (when (some? tr) [:lit (not tr)]))))
+
+(defn- keep-rule
+  "(keep (fn [x] (when p v)) xs), v never nil, keeps v for each x p
+  takes: the map of v over the filter of p, as a for with :when is."
+  [ctx _ args]
+  (when (= 2 (count args))
+    (let [[f xs] args]
+      (when (and (= :fn (head f)) (= 1 (count (second f))) (= :if (head (nth f 2))))
+        (let [[_ ps [_ p v w]] f]
+          (cond
+            (and (= t/tnil w) (true? (truthiness ctx v)))
+            [:call 'map [:fn ps v] [:call 'filter [:fn ps p] xs]]
+            (and (= t/tnil v) (true? (truthiness ctx w)))
+            [:call 'map [:fn ps w] [:call 'filter [:fn ps [:call 'not p]] xs]]
+            :else nil))))))
+
+(defn- fn?-rule
+  "A fn value is a fn; data is not."
+  [ctx _ [a :as args]]
+  (when (= 1 (count args))
+    (cond (contains? #{:fn :cfn :dfn} (head a)) [:lit true]
+          (or (int-term? ctx a) (contains? #{:lit :nil :sq} (head a))
+              (and (= :call (head a)) (contains? '#{hash-map hash-set assoc} (second a))))
+          [:lit false]
+          :else nil)))
+
+(defn- number?-rule
+  "An integer is a number, and a seq, nil or a fn is not."
+  [ctx _ [a :as args]]
+  (when (= 1 (count args))
+    (cond (int-term? ctx a) [:lit true]
+          (= :lit (head a)) [:lit (number? (second a))]
+          (contains? #{:sq :nil :fn :cfn :dfn} (head a)) [:lit false]
+          :else nil)))
+
+(defn- nil-test-rule
+  "A truthy value is not nil, and a value that is neither nil nor false is
+  truthy."
+  [ctx f [a :as args]]
+  (when (= 1 (count args))
+    (let [some?* (= 'some? f)]
+      (if (true? (truthiness ctx a))
+        [:lit some?*]
+        (when (= t/tnil a) [:lit (not some?*)])))))
+
+(defn- concat-rule [_ _ args]
+  (if (empty? args)
+    [:sq t/enil]
+    [:sq (reduce (fn [e v] [:eapp [:elems v] e])
+                 [:elems (last args)] (reverse (butlast args)))]))
+
+(defn- first-rule
+  "(first (rest x)), how a destructuring reads the second place of a
+  variable's data value, vector or list, is (nth x 1 nil): the same value
+  for each of them, a constructor of no fields too."
+  [ctx _ [a :as args]]
+  (when (and (= 1 (count args)) (= :call (head a)) (= 'rest (second a)) (= 3 (count a))
+             (let [x (nth a 2)
+                   ty (term-type ctx x)]
+               (or (and (seq? ty) (contains? '#{Vec List} (first ty)))
+                   (and (map? ty) (:writ/elems ty))
+                   ;; a data value: a variable of the type, or a call
+                   ;; a proved contract says makes one
+                   (some? (data-type-of-term ctx x ty)))))
+    [:call 'nth (nth a 2) [:lit 1] t/tnil]))
+
+(defn- shift-rule [_ f [a b :as args]]
+  (when (and (= 2 (count args)) (t/int-lit? a) (t/int-lit? b) (<= 0 (second b) 62))
+    [:lit ((case f bit-shift-left bit-shift-left bit-shift-right bit-shift-right)
+           (second a) (second b))]))
+
+(defn- division-rule [_ f [a b :as args]]
+  (when (and (= 2 (count args)) (all-num-lits? args) (integer? (second a))
+             (integer? (second b)) (not (zero? (second b))))
+    [:lit ((case f quot quot mod mod rem rem) (second a) (second b))]))
+
+(defn- integer?-rule [ctx _ [a :as args]]
+  (when (= 1 (count args))
+    (cond (int-term? ctx a) [:lit true]
+          (or (= :nil (head a)) (= :sq (head a))
+              (and (t/lit? a) (not (integer? (second a))))) [:lit false]
+          :else nil)))
+
+(defn- scalar-type-rule
+  "A variable typed Keyword is a keyword: a constructor's field in an
+  induction case, (keyword? x-var1)."
+  [ctx f [a :as args]]
+  (when (and (= 1 (count args))
+             (= ('{keyword? Keyword string? String boolean? Bool char? Char symbol? Symbol} f)
+                (or (when (symbol? a) (get-in ctx [:types a])) (tuple-part-type ctx a))))
+    [:lit true]))
+
+(defn- count-rule
+  "How many a pipeline gives, without running its steps: a map gives as
+  many as its shortest collection, a range its span, a repeat its count."
+  [ctx _ [a :as args]]
+  (when (= 1 (count args))
+    (let [[_ g & gs] (when (= :call (head a)) a)]
+      (cond
+        (and (= 'map g) (<= 2 (count gs) 4))
+        (reduce (fn [acc c] [:call 'min acc [:call 'count c]])
+                [:call 'count (second gs)] (drop 2 gs))
+        (and (= 'range g) (= 2 (count gs)) (every? #(int-term? ctx %) gs))
+        [:call 'max [:call '- (second gs) (first gs)] [:lit 0]]
+        (and (= 'repeat g) (= 2 (count gs)) (int-term? ctx (first gs)))
+        [:call 'max (first gs) [:lit 0]]
+        :else nil))))
+
+(defn- nth-of-pipeline
+  "nth of a map, a range or a repeat, and nil when a is none of them: an
+  element of a pipeline at any index is the step applied to the elements
+  there.  nth of a map, a set or a string throws or reads chars, so each
+  collection must be a sequence.  (range lo hi) at i is lo + i: where nth
+  returns, i is in range."
+  [ctx a b]
+  (cond
+    (and (= 'map (second a)) (<= 4 (count a) 6)
+         (every? #(sequential-term? ctx %) (drop 3 a)))
+    (into [:ap (nth a 2)] (map (fn [c] [:call 'nth c b]) (drop 3 a)))
+    (and (= 'range (second a)) (= 4 (count a))
+         (int-term? ctx b) (int-term? ctx (nth a 2)) (int-term? ctx (nth a 3)))
+    [:call '+ (nth a 2) b]
+    (and (= 'repeat (second a)) (= 4 (count a)) (int-term? ctx b))
+    (nth a 3)
+    :else nil))
+
+(defn- default-unread?
+  "Is the default of (nth a b d) never reached: the facts put literal
+  index b inside a, (nth s 1 nil) where (count s) is 2, or a is a data
+  value whose constructor has that field?"
+  [ctx a b]
+  (and (t/int-lit? b) (<= 0 (second b)) (not= :sq (head a)) (not= :nil (head a))
+       (or (true? (truthiness ctx (normalize ctx [:call '< b [:call 'count a]])))
+           (some? (data-field-type ctx a (second b) (term-type ctx a))))))
+
+(defn- nth-call-rule [ctx _ [a b :as args]]
+  (let [n (count args)]
+    (or
+     (when (and (= 2 n) (= :call (head a))) (nth-of-pipeline ctx a b))
+     (cond
+      (and (= 3 n) (default-unread? ctx a b))
+      [:call 'nth a b]
+      (and (<= 2 n 3) (t/int-lit? b))
+      (nth-rule a (second b) (if (= 3 n) (nth args 2) ::none))
+      ;; an integer index into a known head: the head at 0, else one less
+      ;; into the tail.  At a negative index nth throws, so the test can be
+      ;; (<= i 0), and the other case says i >= 1
+      (and (<= 2 n 3) (int-term? ctx b) (= :sq (head a)) (= :econs (head (second a))))
+      (let [[_ h e] (second a)]
+        [:if [:call '<= b [:lit 0]] h
+         (into [:call 'nth [:sq e] [:call 'dec b]] (drop 2 args))])
+      :else nil))))
+
+(defn- subvec-rule
+  "(subvec v i j) is j - i elements from i on, on integer indexes; it
+  throws where those would not fit, and a rule holds where its left side
+  returns."
+  [ctx _ [a b :as args]]
+  (when (and (every? #(int-term? ctx %) (rest args)) (<= 2 (count args) 3))
+    (if (= 2 (count args))
+      [:call 'drop b a]
+      [:call 'take [:call '- (nth args 2) b] [:call 'drop b a]])))
+
+(defn- range-rule
+  "(range a b) on integers, one element at a time, once the facts say
+  whether a < b: open, it stays, or it would unfold for ever."
+  [ctx _ [a b :as args]]
+  (cond
+    (and (= 1 (count args)) (int-term? ctx a)) [:call 'range [:lit 0] a]
+    (and (= 2 (count args)) (int-term? ctx a) (int-term? ctx b))
+    (case (decide ctx (lt ctx a b))
+      true [:sq [:econs a [:elems [:call 'range [:call 'inc a] b]]]]
+      false [:sq t/enil]
+      nil)
+    :else nil))
+
+(def ^:private call-rules
+  "The computed rule for a call of each core fn that has one."
+  {'+ sum-rule
+   '- difference-rule
+   'inc inc-dec-rule
+   'dec inc-dec-rule
+   '* product-rule
+   '< comparison-rule
+   '<= comparison-rule
+   '> comparison-rule
+   '>= comparison-rule
+   'zero? sign-rule
+   'pos? sign-rule
+   'neg? sign-rule
+   '= equality-rule
+   'writ.prove.term/same same-rule
+   'max extremum-rule
+   'min extremum-rule
+   'not not-rule
+   'keep keep-rule
+   'fn? fn?-rule
+   'number? number?-rule
+   'some? nil-test-rule
+   'nil? nil-test-rule
+   'list (fn [_ _ args] (t/seq-term args))
+   'vector (fn [_ _ args] (t/seq-term args))
+   'vec (fn [_ _ [a :as args]] (when (= 1 (count args)) [:sq [:elems a]]))
+   'concat concat-rule
+   'identity (fn [_ _ [a :as args]] (when (= 1 (count args)) a))
+   'first first-rule
+   'bit-shift-left shift-rule
+   'bit-shift-right shift-rule
+   'quot division-rule
+   'mod division-rule
+   'rem division-rule
+   'integer? integer?-rule
+   'keyword? scalar-type-rule
+   'string? scalar-type-rule
+   'boolean? scalar-type-rule
+   'char? scalar-type-rule
+   'symbol? scalar-type-rule
+   'reduce (fn [ctx _ [a b :as args]] (when (= 3 (count args)) (reduce-rule ctx a b (nth args 2))))
+   'sort (fn [ctx _ [a :as args]] (when (= 1 (count args)) (sort-model ctx a)))
+   'count count-rule
+   'map-indexed (fn [_ _ [a b :as args]]
+                  (when (= 2 (count args)) [:call 'map a [:call 'range [:lit 0] [:call 'count b]] b]))
+   'mapv (fn [_ _ args] (when (<= 3 (count args) 4) (into [:call 'map] args)))
+   'nth nth-call-rule
+   'subvec subvec-rule
+   'range range-rule})
+
+(defn- ap-rule
+  "A fn value applied: a fn literal's body, a call, a lookup by a keyword,
+  or the member of a set."
+  [[_ f & args]]
+  (cond
+    (and (= :fn (head f)) (= (count (second f)) (count args)))
+    (t/subst (nth f 2) (zipmap (second f) args))
+    ;; a core fn value applied is a call of it, and a defn's an app
+    (= :cfn (head f)) (into [:call (second f)] args)
+    (= :dfn (head f)) (into [:app (second f)] args)
+    ;; a keyword applied is a lookup, as (:k m) is
+    (and (= :lit (head f)) (keyword? (second f)) (<= 1 (count args) 2))
+    (into [:call 'get (first args) f] (rest args))
+    ;; a set applied is the member equal to its argument, or nil
+    (and (= :call (head f)) (= 'hash-set (second f)) (= 1 (count args)))
+    (reduce (fn [else e] [:if [:call '= (first args) e] e else]) t/tnil (reverse (drop 2 f)))
+    :else nil))
+
 (defn- computed
   "The computed rules: a rewrite of t, or nil."
   [ctx x]
@@ -221,229 +558,10 @@
     (or
      (when-not (= 'hash-set (second x)) (ground-call x))
      (map-rule ctx (second x) (drop 2 x))
-     (let [[_ f & args] x
-          n (count args)
-          [a b] args]
-      (case f
-        + (cond (all-num-lits? args) [:lit (apply + (map second args))]
-                (all-int? ctx args) (lin->term (reduce lin+ {:c 0 :m {}} (map #(lin-of ctx %) args)))
-                :else nil)
-        - (cond (all-num-lits? args) [:lit (apply - (map second args))]
-                (and (pos? n) (all-int? ctx args))
-                (lin->term (if (= 1 n)
-                             (lin* -1 (lin-of ctx a))
-                             (reduce lin+ (lin-of ctx a) (map #(lin* -1 (lin-of ctx %)) (rest args)))))
-                :else nil)
-        inc (cond (all-num-lits? args) [:lit (inc (second a))]
-                  (int-term? ctx a) (lin->term (lin+ (lin-of ctx a) {:c 1 :m {}}))
-                  :else nil)
-        dec (cond (all-num-lits? args) [:lit (dec (second a))]
-                  (int-term? ctx a) (lin->term (lin+ (lin-of ctx a) {:c -1 :m {}}))
-                  :else nil)
-        * (cond (all-num-lits? args) [:lit (apply * (map second args))]
-                (and (all-int? ctx args) (<= (count (remove t/int-lit? args)) 1))
-                (let [k (apply * (map second (filter t/int-lit? args)))
-                      v (first (remove t/int-lit? args))]
-                  (lin->term (if v (lin* k (lin-of ctx v)) {:c k :m {}})))
-                ;; a factor the facts pin, put in: (* n x) where n is 1
-                (and (all-int? ctx args) (some #(fixed-int ctx %) (remove t/int-lit? args)))
-                (into [:call '*] (map #(if-let [v (and (not (t/int-lit? %)) (fixed-int ctx %))] [:lit v] %) args))
-                :else nil)
-        (< <= > >=)
-        (when (= 2 n)
-          (cond (all-num-lits? args) [:lit ((resolve f) (second a) (second b))]
-                (all-int? ctx args) (case f
-                                      <= (le ctx a b)
-                                      < (lt ctx a b)
-                                      >= (le ctx b a)
-                                      > (lt ctx b a))
-                :else nil))
-        zero? (when (int-term? ctx a) [:ieq (lin-neg-canon (lin-of ctx a))])
-        pos? (when (int-term? ctx a) (lt ctx [:lit 0] a))
-        neg? (when (int-term? ctx a) (lt ctx a [:lit 0]))
-        = (when (= 2 n) (equality ctx a b))
-        ;; writ's same is = with NaN the same as NaN: every value is the
-        ;; same as itself, and values that hold no NaN are same when =
-        writ.prove.term/same
-        (when (= 2 n)
-          (let [ea (when (= :sq (head a)) (second a)) eb (when (= :sq (head b)) (second b))
-                va (closed-value a) vb (closed-value b)]
-            (cond
-              (= a b) [:lit true]
-              (and (not= ::none va) (not= ::none vb)) [:lit (t/same va vb)]
-              (and (float-free? ctx a) (float-free? ctx b)) [:call '= a b]
-              (and (= :econs (head ea)) (= :econs (head eb)))
-              [:if [:call 'writ.prove.term/same (nth ea 1) (nth eb 1)]
-               [:call 'writ.prove.term/same [:sq (nth ea 2)] [:sq (nth eb 2)]]
-               [:lit false]]
-              (and (= :enil (head ea)) (= :enil (head eb))) [:lit true]
-              (or (and (= :enil (head ea)) (= :econs (head eb))) (and (= :econs (head ea)) (= :enil (head eb))))
-              [:lit false]
-              :else nil)))
-        ;; max and min are comparisons on integers; with a NaN in, the
-        ;; answer is NaN whichever way > goes, so only integers
-        max (when (and (= 2 n) (int-term? ctx a) (int-term? ctx b)) [:if [:call '> a b] a b])
-        min (when (and (= 2 n) (int-term? ctx a) (int-term? ctx b)) [:if [:call '< a b] a b])
-        ;; whether some element is in a set does not depend on their order:
-        ;; a set applied never throws, so some cannot stop short of a throw
-        not (cond
-              (= :le (head a)) [:le (lin->term (lin+ (lin* -1 (lin-of ctx (second a))) {:c -1 :m {}}))]
-              (and (= :call (head a)) (= 'some (second a)) (= 4 (count a))
-                   (= :call (head (nth a 2))) (= 'hash-set (second (nth a 2)))
-                   (= :call (head (nth a 3))) (= 'reverse (second (nth a 3))) (= 3 (count (nth a 3))))
-              [:call 'not [:call 'some (nth a 2) (nth (nth a 3) 2)]]
-              :else (let [tr (truthiness ctx a)] (when (some? tr) [:lit (not tr)])))
-        ;; (keep (fn [x] (when p v)) xs), v never nil, keeps v for each x
-        ;; p takes: the map of v over the filter of p, as a for with :when is
-        keep (when (= 2 n)
-               (let [[f xs] args]
-                 (when (and (= :fn (head f)) (= 1 (count (second f))) (= :if (head (nth f 2))))
-                   (let [[_ ps [_ p v w]] f]
-                     (cond
-                       (and (= t/tnil w) (true? (truthiness ctx v)))
-                       [:call 'map [:fn ps v] [:call 'filter [:fn ps p] xs]]
-                       (and (= t/tnil v) (true? (truthiness ctx w)))
-                       [:call 'map [:fn ps w] [:call 'filter [:fn ps [:call 'not p]] xs]]
-                       :else nil)))))
-        ;; a fn value is a fn; data is not
-        fn? (when (= 1 n)
-              (cond (contains? #{:fn :cfn :dfn} (head a)) [:lit true]
-                    (or (int-term? ctx a) (contains? #{:lit :nil :sq} (head a))
-                        (and (= :call (head a)) (contains? '#{hash-map hash-set assoc} (second a))))
-                    [:lit false]
-                    :else nil))
-        ;; an integer is a number, and a seq, nil or a fn is not
-        number? (when (= 1 n)
-                  (cond (int-term? ctx a) [:lit true]
-                        (= :lit (head a)) [:lit (number? (second a))]
-                        (contains? #{:sq :nil :fn :cfn :dfn} (head a)) [:lit false]
-                        :else nil))
-        ;; a truthy value is not nil, and a value that is neither nil nor
-        ;; false is truthy
-        some? (when (= 1 n) (if (true? (truthiness ctx a)) [:lit true] (when (= t/tnil a) [:lit false])))
-        nil? (when (= 1 n) (if (true? (truthiness ctx a)) [:lit false] (when (= t/tnil a) [:lit true])))
-        list (t/seq-term args)
-        vector (t/seq-term args)
-        vec (when (= 1 n) [:sq [:elems a]])
-        concat (if (empty? args)
-                 [:sq t/enil]
-                 [:sq (reduce (fn [e v] [:eapp [:elems v] e])
-                              [:elems (last args)] (reverse (butlast args)))])
-        identity (when (= 1 n) a)
-        ;; (first (rest x)), how a destructuring reads the second place of a
-        ;; variable's data value, vector or list, is (nth x 1 nil): the
-        ;; same value for each of them, a constructor of no fields too
-        first (when (and (= 1 n) (= :call (head a)) (= 'rest (second a)) (= 3 (count a))
-                         (let [x (nth a 2)
-                               ty (term-type ctx x)]
-                           (or (and (seq? ty) (contains? '#{Vec List} (first ty)))
-                               (and (map? ty) (:writ/elems ty))
-                               ;; a data value: a variable of the type, or a call
-                               ;; a proved contract says makes one
-                               (some? (data-type-of-term ctx x ty)))))
-                [:call 'nth (nth a 2) [:lit 1] t/tnil])
-        (bit-shift-left bit-shift-right)
-        (when (and (= 2 n) (t/int-lit? a) (t/int-lit? b) (<= 0 (second b) 62))
-          [:lit ((case f bit-shift-left bit-shift-left bit-shift-right bit-shift-right)
-                 (second a) (second b))])
-        (quot mod rem) (when (and (= 2 n) (all-num-lits? args) (integer? (second a))
-                                  (integer? (second b)) (not (zero? (second b))))
-                         [:lit ((case f quot quot mod mod rem rem) (second a) (second b))])
-        integer? (when (= 1 n)
-                   (cond (int-term? ctx a) [:lit true]
-                         (or (= :nil (head a)) (= :sq (head a))
-                             (and (t/lit? a) (not (integer? (second a))))) [:lit false]
-                         :else nil))
-        ;; a variable typed Keyword is a keyword: a constructor's field
-        ;; in an induction case, (keyword? x-var1)
-        (keyword? string? boolean? char? symbol?)
-        (when (and (= 1 n)
-                   (= ('{keyword? Keyword string? String boolean? Bool char? Char symbol? Symbol} f)
-                      (or (when (symbol? a) (get-in ctx [:types a])) (tuple-part-type ctx a))))
-          [:lit true])
-        reduce (when (= 3 n) (reduce-rule ctx a b (nth args 2)))
-        sort (when (= 1 n) (sort-model ctx a))
-        ;; how many a pipeline gives, without running its steps: a map gives
-        ;; as many as its shortest collection, a range its span, a repeat
-        ;; its count
-        count (when (= 1 n)
-                (let [[_ g & gs] (when (= :call (head a)) a)]
-                  (cond
-                    (and (= 'map g) (<= 2 (count gs) 4))
-                    (reduce (fn [acc c] [:call 'min acc [:call 'count c]])
-                            [:call 'count (second gs)] (drop 2 gs))
-                    (and (= 'range g) (= 2 (count gs)) (every? #(int-term? ctx %) gs))
-                    [:call 'max [:call '- (second gs) (first gs)] [:lit 0]]
-                    (and (= 'repeat g) (= 2 (count gs)) (int-term? ctx (first gs)))
-                    [:call 'max (first gs) [:lit 0]]
-                    :else nil)))
-        map-indexed (when (= 2 n) [:call 'map a [:call 'range [:lit 0] [:call 'count b]] b])
-        mapv (when (<= 3 n 4) (into [:call 'map] args))
-        nth (cond
-              ;; an element of a pipeline at any index: the step applied to
-              ;; the elements there.  nth of a map, a set or a string throws
-              ;; or reads chars, so each collection must be a sequence
-              (and (= 2 n) (= :call (head a)) (= 'map (second a)) (<= 4 (count a) 6)
-                   (every? #(sequential-term? ctx %) (drop 3 a)))
-              (into [:ap (nth a 2)] (map (fn [c] [:call 'nth c b]) (drop 3 a)))
-              ;; (range lo hi) at i is lo + i: where nth returns, i is in range
-              (and (= 2 n) (= :call (head a)) (= 'range (second a)) (= 4 (count a))
-                   (int-term? ctx b) (int-term? ctx (nth a 2)) (int-term? ctx (nth a 3)))
-              [:call '+ (nth a 2) b]
-              (and (= 2 n) (= :call (head a)) (= 'repeat (second a)) (= 4 (count a))
-                   (int-term? ctx b))
-              (nth a 3)
-              ;; a default nth never reaches: the facts put i inside the
-              ;; value, (nth s 1 nil) where (count s) is 2
-              (and (= 3 n) (t/int-lit? b) (<= 0 (second b)) (not= :sq (head a)) (not= :nil (head a))
-                   (or (true? (truthiness ctx (normalize ctx [:call '< b [:call 'count a]])))
-                       ;; or a data value whose constructor has that field
-                       (some? (data-field-type ctx a (second b) (term-type ctx a)))))
-              [:call 'nth a b]
-              (and (<= 2 n 3) (t/int-lit? b))
-              (nth-rule a (second b) (if (= 3 n) (nth args 2) ::none))
-              ;; an integer index into a known head: the head at 0, else
-              ;; one less into the tail.  At a negative index nth throws,
-              ;; so the test can be (<= i 0), and the other case says i >= 1
-              (and (<= 2 n 3) (int-term? ctx b) (= :sq (head a)) (= :econs (head (second a))))
-              (let [[_ h e] (second a)]
-                [:if [:call '<= b [:lit 0]] h
-                 (into [:call 'nth [:sq e] [:call 'dec b]] (drop 2 args))])
-              :else nil)
-        ;; (subvec v i j) is j - i elements from i on, on integer indexes;
-        ;; it throws where those would not fit, and a rule holds where its
-        ;; left side returns
-        subvec (when (and (every? #(int-term? ctx %) (rest args)) (<= 2 n 3))
-                 (if (= 2 n)
-                   [:call 'drop b a]
-                   [:call 'take [:call '- (nth args 2) b] [:call 'drop b a]]))
-        ;; (range a b) on integers, one element at a time, once the facts
-        ;; say whether a < b: open, it stays, or it would unfold for ever
-        range (cond
-                (and (= 1 n) (int-term? ctx a)) [:call 'range [:lit 0] a]
-                (and (= 2 n) (int-term? ctx a) (int-term? ctx b))
-                (case (decide ctx (lt ctx a b))
-                  true [:sq [:econs a [:elems [:call 'range [:call 'inc a] b]]]]
-                  false [:sq t/enil]
-                  nil)
-                :else nil)
-        nil)))
-
-    :ap (let [[_ f & args] x]
-          (cond
-            (and (= :fn (head f)) (= (count (second f)) (count args)))
-            (t/subst (nth f 2) (zipmap (second f) args))
-            ;; a core fn value applied is a call of it, and a defn's an app
-            (= :cfn (head f)) (into [:call (second f)] args)
-            (= :dfn (head f)) (into [:app (second f)] args)
-            ;; a keyword applied is a lookup, as (:k m) is
-            (and (= :lit (head f)) (keyword? (second f)) (<= 1 (count args) 2))
-            (into [:call 'get (first args) f] (rest args))
-            ;; a set applied is the member equal to its argument, or nil
-            (and (= :call (head f)) (= 'hash-set (second f)) (= 1 (count args)))
-            (reduce (fn [else e] [:if [:call '= (first args) e] e else]) t/tnil (reverse (drop 2 f)))
-            :else nil))
-
+     (let [[_ f & args] x]
+       (when-let [rule (get call-rules f)]
+         (rule ctx f args))))
+    :ap (ap-rule x)
     :le (let [d (decide ctx x)] (when (some? d) [:lit d]))
     :ieq (let [d (decide ctx x)] (when (some? d) [:lit d]))
     ;; the elements of a value that is always a seq, as a seq, are it
@@ -542,6 +660,44 @@
                :when (not= a (nth ps j))]
            j))))
 
+(defn- unfold-recursive?
+  "Should recursive definition d, f, be unfolded at a call on args, its
+  body that call's?  When its guards are settled, or the call is on a
+  constructor literal."
+  [ctx d f args body]
+  (or (and (settled? ctx body)
+           ;; not on a part read off another value, (nth s 2): its
+           ;; parts would be read in turn, a level per split,
+           ;; without end -- a recursive definition opens on a
+           ;; constructor, not on a destructor.  Only a place
+           ;; the recursion moves counts: an argument passed on
+           ;; as it is, the id of (index-of (rest ids) id) or
+           ;; the message of (clause-of (next ps) msg), is never
+           ;; taken apart a level per call
+           (not-any? (fn [[j a]]
+                       (and (contains? (moving-places d f) j)
+                            (= :call (head a)) (contains? '#{nth first second rest next} (second a))
+                            (not (contains? #{:sq :nil} (head (nth a 2 nil))))))
+                     (map-indexed vector args)))
+      ;; on a constructor literal its case is decided, and the
+      ;; calls the branch makes are on the literal's fields:
+      ;; (simplified? [:add a b]) opens to what it says of a and b.
+      ;; Not beside a part of another value: (capture [:Cons ..]
+      ;; (nth msgs i)) would open on the message's shape, a
+      ;; split per level, where folded it is one condition
+      (and (some #(and (= :sq (head %)) (= :econs (head (second %)))
+                       (= :lit (head (nth (second %) 1))) (keyword? (second (nth (second %) 1))))
+                 args)
+           (every? #(or (symbol? %) (contains? #{:lit :nil :sq} (head %))) args))))
+
+(defn- hold-own-calls!
+  "Hold, in ctx, each call of f, normalised, in body."
+  [ctx f body]
+  (swap! (:held ctx) into
+         (for [y (t/subterms body)
+               :when (and (= :app (head y)) (= f (second y)))]
+           (into [:app f] (map #(normalize ctx %)) (drop 2 y)))))
+
 (defn- unfold
   "The body of definition call x, when it should be unfolded.  A recursive
   definition whose first guard is open is unfolded one level: each call
@@ -559,40 +715,13 @@
                               (nil? (truthiness ctx (normalize ctx (nth body 1))))))]
         (when-not (and (:recursive? d) (contains? @(:held ctx) x) @open?)
           (burn! ctx)
-          (if-not (:recursive? d)
-            (do (swap! (:unfolded ctx) conj f) body)
-            (if (or (and (settled? ctx body)
-                         ;; not on a part read off another value, (nth s 2): its
-                         ;; parts would be read in turn, a level per split,
-                         ;; without end -- a recursive definition opens on a
-                         ;; constructor, not on a destructor.  Only a place
-                         ;; the recursion moves counts: an argument passed on
-                         ;; as it is, the id of (index-of (rest ids) id) or
-                         ;; the message of (clause-of (next ps) msg), is never
-                         ;; taken apart a level per call
-                         (not-any? (fn [[j a]]
-                                     (and (contains? (moving-places d f) j)
-                                          (= :call (head a)) (contains? '#{nth first second rest next} (second a))
-                                          (not (contains? #{:sq :nil} (head (nth a 2 nil))))))
-                                   (map-indexed vector args)))
-                    ;; on a constructor literal its case is decided, and the
-                    ;; calls the branch makes are on the literal's fields:
-                    ;; (simplified? [:add a b]) opens to what it says of a and b.
-                    ;; Not beside a part of another value: (capture [:Cons ..]
-                    ;; (nth msgs i)) would open on the message's shape, a
-                    ;; split per level, where folded it is one condition
-                    (and (some #(and (= :sq (head %)) (= :econs (head (second %)))
-                                     (= :lit (head (nth (second %) 1))) (keyword? (second (nth (second %) 1))))
-                               args)
-                         (every? #(or (symbol? %) (contains? #{:lit :nil :sq} (head %))) args)))
-              (do (swap! (:unfolded ctx) conj f)
-                  (when @open?
-                    (swap! (:held ctx) into
-                           (for [y (t/subterms body)
-                                 :when (and (= :app (head y)) (= f (second y)))]
-                             (into [:app f] (map #(normalize ctx %)) (drop 2 y)))))
-                  body)
-              (do (swap! (:stuck ctx) conj x) nil))))))))
+          (cond
+            (not (:recursive? d)) (do (swap! (:unfolded ctx) conj f) body)
+            (unfold-recursive? ctx d f args body)
+            (do (swap! (:unfolded ctx) conj f)
+                (when @open? (hold-own-calls! ctx f body))
+                body)
+            :else (do (swap! (:stuck ctx) conj x) nil)))))))
 
 (defn hold-calls!
   "Hold, in ctx, each call of a recursive definition in t: normalised, it
@@ -744,69 +873,172 @@
            (burn! ctx)
            y))))))
 
+(defn- mapv->map
+  "(mapv f xs ...) as (map f xs ...), which has the same elements."
+  [m]
+  (if (and (= :call (head m)) (= 'mapv (second m))) (into [:call 'map] (drop 2 m)) m))
+
+(defn- unseq
+  "The seq of a map or a range is the map or the range: neither is nil."
+  [m]
+  (let [e (when (= :sq (head m)) (second m))
+        inner (when (= :elems (head e)) (second e))]
+    (if (and (= :call (head inner)) (contains? '#{map mapv range} (second inner)))
+      inner
+      m)))
+
+(defn- unvec
+  "vec of a sequence is that sequence, element for element."
+  [ctx m]
+  (if (and (= :call (head m)) (= 'vec (second m)) (= 3 (count m))
+           (sequential-term? ctx (nth m 2)))
+    (nth m 2)
+    m))
+
+(defn- prune-nth
+  "(nth m k2) of a map or a range, read without unrolling it."
+  [ctx m k2 more]
+  (when (and (nil? more) (= :call (head m)))
+    (cond
+      (and (= 'map (second m)) (<= 4 (count m) 6)
+           (every? #(sequential-term? ctx (mapv->map %)) (drop 3 m)))
+      (into [:ap (nth m 2)] (map (fn [c] [:call 'nth c k2]) (drop 3 m)))
+      (and (= 'range (second m)) (<= 3 (count m) 4) (int-ish? ctx k2)
+           (every? #(int-ish? ctx %) (drop 2 m)))
+      (if (= 3 (count m)) k2 [:call '+ (nth m 2) k2])
+      :else nil)))
+
+(defn- peel
+  "The map m read, its call or fn application opened up to a few levels
+  without normalising: a lookup in an element of a pipeline reaches the
+  assoc that builds it."
+  [ctx m]
+  (loop [m m, n 0]
+    (let [y (cond
+              (and (= :ap (head m)) (= :fn (head (second m)))
+                   (= (count (second (second m))) (count (drop 2 m))))
+              (t/subst (nth (second m) 2) (zipmap (second (second m)) (drop 2 m)))
+              (= :call (head m)) (prune ctx m)
+              :else nil)]
+      (if (and y (< n 6)) (recur y (inc n)) m))))
+
+(defn- prune-get
+  "(get m k2 & more) on an exact key, past an assoc or dissoc of other
+  literal keys."
+  [ctx m k2 more]
+  (when (and (<= 0 (count more) 1) (exact-key? k2))
+    (let [peeled (peel ctx m)
+          [_ g inner & kvs] (when (= :call (head peeled)) peeled)]
+      (cond
+        ;; an assoc of literal keys: the last value given k2, or past it
+        (and (= 'assoc g) (seq kvs) (even? (count kvs))
+             (every? exact-key? (take-nth 2 kvs)))
+        (if-let [[_ v] (last (filter #(= k2 (first %)) (partition 2 kvs)))]
+          v
+          (into [:call 'get inner k2] more))
+        (and (= 'dissoc g) (= 1 (count kvs)) (exact-key? (first kvs)) (not= (first kvs) k2))
+        (into [:call 'get inner k2] more)
+        (not= peeled m) (into [:call 'get peeled k2] more)
+        :else nil))))
+
+(defn- prune-count
+  "(count m) of a map or a range, counted without unrolling it."
+  [ctx m k2]
+  (when (and (nil? k2) (= :call (head m)))
+    (cond
+      (and (= 'map (second m)) (<= 4 (count m) 6))
+      (reduce (fn [acc c] [:call 'min acc [:call 'count c]])
+              [:call 'count (nth m 3)] (drop 4 m))
+      (and (= 'range (second m)) (= 3 (count m)) (int-ish? ctx (nth m 2)))
+      [:call 'max (nth m 2) [:lit 0]]
+      (and (= 'range (second m)) (= 4 (count m)) (int-ish? ctx (nth m 2)) (int-ish? ctx (nth m 3)))
+      [:call 'max [:call '- (nth m 3) (nth m 2)] [:lit 0]]
+      :else nil)))
+
 (defn- prune-direct
   "prune's rules on x as it stands."
   [ctx x]
   (when (= :call (head x))
     (let [[_ f m k2 & more] x
-          mapv->map (fn [m] (if (and (= :call (head m)) (= 'mapv (second m))) (into [:call 'map] (drop 2 m)) m))
-          ;; the seq of a map or a range is the map or the range: neither is nil
-          unseq (fn [m] (let [e (when (= :sq (head m)) (second m))
-                              inner (when (= :elems (head e)) (second e))]
-                          (if (and (= :call (head inner)) (contains? '#{map mapv range} (second inner)))
-                            inner
-                            m)))
-          ;; vec of a sequence is that sequence, element for element
-          unvec (fn [m] (if (and (= :call (head m)) (= 'vec (second m)) (= 3 (count m))
-                                 (sequential-term? ctx (nth m 2)))
-                          (nth m 2)
-                          m))
-          m (mapv->map (unseq (unvec m)))]
+          m (mapv->map (unseq (unvec ctx m)))]
       (case f
-        nth (when (and (nil? more) (= :call (head m)))
-              (cond
-                (and (= 'map (second m)) (<= 4 (count m) 6)
-                     (every? #(sequential-term? ctx (mapv->map %)) (drop 3 m)))
-                (into [:ap (nth m 2)] (map (fn [c] [:call 'nth c k2]) (drop 3 m)))
-                (and (= 'range (second m)) (<= 3 (count m) 4) (int-ish? ctx k2)
-                     (every? #(int-ish? ctx %) (drop 2 m)))
-                (if (= 3 (count m)) k2 [:call '+ (nth m 2) k2])
-                :else nil))
-        get (when (and (<= 0 (count more) 1) (exact-key? k2))
-              (let [;; the map read, its call or fn application opened up to a
-                    ;; few levels without normalising: a lookup in an element
-                    ;; of a pipeline reaches the assoc that builds it
-                    peeled (loop [m m, n 0]
-                             (let [y (cond
-                                       (and (= :ap (head m)) (= :fn (head (second m)))
-                                            (= (count (second (second m))) (count (drop 2 m))))
-                                       (t/subst (nth (second m) 2) (zipmap (second (second m)) (drop 2 m)))
-                                       (= :call (head m)) (prune ctx m)
-                                       :else nil)]
-                               (if (and y (< n 6)) (recur y (inc n)) m)))
-                    [_ g inner & kvs] (when (= :call (head peeled)) peeled)]
-                (cond
-                  ;; an assoc of literal keys: the last value given k2, or past it
-                  (and (= 'assoc g) (seq kvs) (even? (count kvs))
-                       (every? exact-key? (take-nth 2 kvs)))
-                  (if-let [[_ v] (last (filter #(= k2 (first %)) (partition 2 kvs)))]
-                    v
-                    (into [:call 'get inner k2] more))
-                  (and (= 'dissoc g) (= 1 (count kvs)) (exact-key? (first kvs)) (not= (first kvs) k2))
-                  (into [:call 'get inner k2] more)
-                  (not= peeled m) (into [:call 'get peeled k2] more)
-                  :else nil)))
-        count (when (and (nil? k2) (= :call (head m)))
-                (cond
-                  (and (= 'map (second m)) (<= 4 (count m) 6))
-                  (reduce (fn [acc c] [:call 'min acc [:call 'count c]])
-                          [:call 'count (nth m 3)] (drop 4 m))
-                  (and (= 'range (second m)) (= 3 (count m)) (int-ish? ctx (nth m 2)))
-                  [:call 'max (nth m 2) [:lit 0]]
-                  (and (= 'range (second m)) (= 4 (count m)) (int-ish? ctx (nth m 2)) (int-ish? ctx (nth m 3)))
-                  [:call 'max [:call '- (nth m 3) (nth m 2)] [:lit 0]]
-                  :else nil))
+        nth (prune-nth ctx m k2 more)
+        get (prune-get ctx m k2 more)
+        count (prune-count ctx m k2)
         nil))))
+
+(defn- normalize-if
+  "An if normalised: its test decided, or its branches normalised under the
+  test assumed true, and false."
+  [ctx x]
+  (let [c (normalize ctx (nth x 1))
+        tr (truthiness ctx c)]
+    (cond
+      (= [:bottom] c) c
+      (true? tr) (normalize ctx (nth x 2))
+      (false? tr) (normalize ctx (nth x 3))
+      (and (= :call (head c)) (= 'not (second c)))
+      (normalize ctx [:if (nth c 2) (nth x 3) (nth x 2)])
+      :else
+      (let [a (normalize (assume ctx c true) (nth x 2))
+            b (normalize (assume ctx c false) (nth x 3))]
+        (cond (= a b) a
+              ;; (if c true false) is c when c is a boolean
+              (and (= [:lit true] a) (= [:lit false] b) (boolean-term? c)) c
+              :else [:if c a b])))))
+
+(defn- normalize-lin
+  "A linear form with its atoms normalised, and folded back into one when
+  they are still integers."
+  [ctx x]
+  (let [[_ c pairs] x
+        atoms (map (fn [[a k]] [(normalize ctx a) k]) pairs)]
+    (if (every? #(int-term? ctx (first %)) atoms)
+      (lin->term (reduce lin+ {:c c :m {}}
+                         (map (fn [[a k]] (lin* k (lin-of ctx a))) atoms)))
+      [:lin c (vec atoms)])))
+
+(defn- normalize-fn
+  "A fn literal with canonical parameters and its body normalised."
+  [ctx x]
+  (let [[_ ps body] x
+        ps* (canonical-params ps body)
+        ;; a fact that names a parameter is about
+        ;; some other value of that name: the body
+        ;; must not read it as about its own
+        bound (set ps*)
+        ctx* (if (some bound (facts-vars ctx))
+               (assoc ctx :facts (into {} (remove #(some bound (t/vars (key %)))) (:facts ctx))
+                      :memo (atom {}) :stuck (atom #{}) :int-memo (atom {}))
+               ctx)]
+    [:fn ps* (normalize ctx* (t/subst body (zipmap ps ps*)))]))
+
+(defn- normalize-parts
+  "x with its parts normalised, before any rule is tried on the whole."
+  [ctx x]
+  (case (head x)
+    :if (normalize-if ctx x)
+    :lin (normalize-lin ctx x)
+    :fn (normalize-fn ctx x)
+    (if-let [y (prune ctx x)]
+      (normalize ctx y)
+      (into [(head x)] (map #(normalize ctx %)) (rest x)))))
+
+(defn- rewrite-whole
+  "x*, x with its parts normalised, rewritten as a whole and normalised
+  again, or x* when nothing rewrites it."
+  [ctx x x*]
+  (if (= :if (head x))
+    ;; a boolean law's left side is often an if: an induction
+    ;; hypothesis or a lemma may still rewrite the whole of one
+    (if-let [y (and (= :if (head x*))
+                    (or (ih-rewrite ctx x*) (lemma-rewrite ctx x*)))]
+      (do (burn! ctx) (normalize ctx y))
+      x*)
+    (do (burn! ctx x*)
+        (if-let [y (step ctx x*)]
+          (if (= y x*) x* (normalize ctx y))
+          x*))))
 
 (defn normalize
   "Rewrite t to normal form under ctx.  An if whose test is open gets its
@@ -818,54 +1050,7 @@
               (symbol? x) x
               (not (vector? x)) x
               (contains? #{:lit :nil :enil :bottom :cfn} (head x)) x
-              :else
-              (let [x* (case (head x)
-                         :if (let [c (normalize ctx (nth x 1))
-                                   tr (truthiness ctx c)]
-                               (cond
-                                 (= [:bottom] c) c
-                                 (true? tr) (normalize ctx (nth x 2))
-                                 (false? tr) (normalize ctx (nth x 3))
-                                 (and (= :call (head c)) (= 'not (second c)))
-                                 (normalize ctx [:if (nth c 2) (nth x 3) (nth x 2)])
-                                 :else
-                                 (let [a (normalize (assume ctx c true) (nth x 2))
-                                       b (normalize (assume ctx c false) (nth x 3))]
-                                   (cond (= a b) a
-                                         ;; (if c true false) is c when c is a boolean
-                                         (and (= [:lit true] a) (= [:lit false] b) (boolean-term? c)) c
-                                         :else [:if c a b]))))
-                         :lin (let [[_ c pairs] x
-                                    atoms (map (fn [[a k]] [(normalize ctx a) k]) pairs)]
-                                (if (every? #(int-term? ctx (first %)) atoms)
-                                  (lin->term (reduce lin+ {:c c :m {}}
-                                                     (map (fn [[a k]] (lin* k (lin-of ctx a))) atoms)))
-                                  [:lin c (vec atoms)]))
-                         :fn (let [[_ ps body] x
-                                   ps* (canonical-params ps body)
-                                   ;; a fact that names a parameter is about
-                                   ;; some other value of that name: the body
-                                   ;; must not read it as about its own
-                                   bound (set ps*)
-                                   ctx* (if (some bound (facts-vars ctx))
-                                          (assoc ctx :facts (into {} (remove #(some bound (t/vars (key %)))) (:facts ctx))
-                                                 :memo (atom {}) :stuck (atom #{}) :int-memo (atom {}))
-                                          ctx)]
-                               [:fn ps* (normalize ctx* (t/subst body (zipmap ps ps*)))])
-                         (if-let [y (prune ctx x)]
-                           (normalize ctx y)
-                           (into [(head x)] (map #(normalize ctx %)) (rest x))))]
-                (if (= :if (head x))
-                  ;; a boolean law's left side is often an if: an induction
-                  ;; hypothesis or a lemma may still rewrite the whole of one
-                  (if-let [y (and (= :if (head x*))
-                                  (or (ih-rewrite ctx x*) (lemma-rewrite ctx x*)))]
-                    (do (burn! ctx) (normalize ctx y))
-                    x*)
-                  (do (burn! ctx x*)
-                      (if-let [y (step ctx x*)]
-                        (if (= y x*) x* (normalize ctx y))
-                        x*)))))]
+              :else (rewrite-whole ctx x (normalize-parts ctx x)))]
       (when-not k/*provisional* (swap! (:memo ctx) assoc x r))
       r)))
 
