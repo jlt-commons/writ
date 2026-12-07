@@ -2337,137 +2337,191 @@
   each.  The impostors of every fn are judged at once, each on its own
   thread's view of the fns.  Returns, per fn, [{:fn f :laws n :rejected
   [impostor] :survivors [desc]}]: a survivor is a gap in the spec."
-  [ctx target fns anns props trials seed & [extra]]
+  [ctx target fns anns props {:keys [trials seed]} & [extra]]
   (let [vars (into {} (for [nm fns
                             :let [v (ns-resolve (the-ns target) nm)]
                             :when (and (var? v) (fn? @v))]
                         [nm [v @v (get *target-originals* v @v)]]))]
     (try
       (doseq [[_ [v current]] vars] (alter-var-root v (constantly (dispatching v current))))
-      (adequacy* ctx target fns anns props trials seed extra vars)
+      (adequacy* {:ctx ctx :target target :fns fns :anns anns :props props
+                  :trials trials :seed seed :extra extra :vars vars})
       (finally
         (doseq [[_ [v current]] vars] (alter-var-root v (constantly current)))))))
 
+(defn- standin-judges
+  "The laws that judge stand-in imp.  A stand-in off an example is judged
+  by the other laws: the example's own law rejects it, and says nothing
+  of them."
+  [props imp]
+  (if (= :off-example (:kind imp)) (remove #(::example (meta %)) props) props))
+
+(defn- standin-verdict
+  "Do the laws that judge stand-in imp all hold with s* in v's place:
+  sampled, and run at the arguments imp names, if any?"
+  [{:keys [ctx props trials seed]} v qnm imp s*]
+  (let [judges (standin-judges props imp)]
+    (binding [*stand-ins* {v s*}]
+      (and (every? #(holds-sampled? ctx % trials seed) judges)
+           (not (and (:args imp)
+                     (some #(rejects-at? ctx % qnm (:args imp) 10 seed) judges)))))))
+
+(defn- standin-survives?
+  "Does stand-in imp of fn entry f survive the laws, so that it shows a
+  gap in them?  A mutant is told apart at the input that shows it: when
+  the samples miss it, each law that calls the fn on its own variables
+  is run there, so a survivor is a gap in the laws, not in the data."
+  [job {:keys [v real baseline qnm]} imp]
+  (try
+    (let [s ((:make imp) (if (= :mutant (:kind imp)) real baseline))
+          calls (atom [])
+          s* (fn [& a]
+               (let [x (apply s a)]
+                 (swap! calls conj [a x])
+                 x))
+          verdict (standin-verdict job v qnm imp s*)
+          ;; compare after restoring ordinary dispatch, so a recursive
+          ;; baseline cannot re-enter the stand-in
+          differed (and verdict
+                        (some (fn [[a x]]
+                                (not= x (try (apply baseline a) (catch Throwable _ ::threw))))
+                              @calls))]
+      (and verdict
+           ;; one off the laws' pins differs where they do not
+           ;; look, and that is the gap it shows
+           ;; and one no law calls is a gap of the plainest kind
+           (or (some? (:args imp)) (contains? #{:off-pin :off-example} (:kind imp))
+               differed (empty? @calls))))
+    (catch Throwable _ false)))
+
+(defn- example-standin
+  "A stand-in for fn nm off example law p, written in namespace sns: it
+  agrees with the real fn except at the example's arguments, where it
+  returns (other out); nil when that is out itself or the example cannot
+  be read."
+  [nm other [p {forms :args sns :spec-ns}]]
+  ;; an example may name the spec's own values
+  ;; or call the target, (example f [(g sample)]
+  ;; ...): the stand-in is off at what they are,
+  ;; read from the law, whose names are qualified
+  (let [[_ call out] p
+        vs (try (binding [*ns* (the-ns sns)]
+                  (mapv eval (cons out (rest call))))
+                (catch Throwable _ nil))]
+    (when vs
+      (let [[out & args] vs, args (vec args), wrong (other out)]
+        (when (not= wrong out)
+          {:desc (str "agrees with the real fn except at " (pr-str (list* nm forms))
+                      ", where it returns " (pr-str wrong) " -- the example says "
+                      (pr-str out) ", and no other law says what `" nm "` returns there")
+           :kind :off-example
+           :args args
+           :make (fn [real] (fn [& a] (if (= (vec a) args) wrong (apply real a))))})))))
+
+(defn- off-example-standins
+  "A stand-in for fn nm, of signature sig, off each example law of it."
+  [{:keys [ctx props seed]} nm sig]
+  (let [ret (plain (:ret sig))
+        other (other-value ret (:tenv ctx) seed)]
+    (when other
+      (keep #(example-standin nm other %)
+            (keep #(let [x (::example (meta %))]
+                     (when (= nm (:fn x)) [% x]))
+                  props)))))
+
+(defn- standin-gap
+  "What surviving stand-in imp of fn nm says is missing from the laws."
+  [props nm qnm imp]
+  (if (and (:args imp) (not= :off-example (:kind imp)))
+    (str (:desc imp)
+         (if (some #(seq (pin-sites % qnm (count (:args imp)))) props)
+           ", and no law tells it apart, even run there"
+           (str ", and no law calls `" nm "` on its own variables, so none could be run there")))
+    (:desc imp)))
+
+(defn- fn-standins
+  "Signed fn nm, as adequacy judges it: its var, the real fn and the
+  baseline a stand-in is made from, its qualified name, and its
+  stand-ins."
+  [{:keys [ctx target anns props seed extra vars] :as job} nm]
+  (let [v (ns-resolve (the-ns target) nm)
+        real (or (second (get vars nm)) @v)
+        baseline (or (nth (get vars nm) 2) real)
+        sig (get anns nm)
+        argn (vec (take (count (:params sig)) (first (:arglists (meta v)))))
+        qnm (symbol (name target) (name nm))
+        pins (pinned-args props qnm (count (:params sig)))
+        off-examples (off-example-standins job nm sig)
+        imps (vec (concat (impostors nm sig argn (:tenv ctx) seed pins)
+                          off-examples
+                          (when extra (extra nm sig))))]
+    {:nm nm :v v :real real :baseline baseline :qnm qnm :imps imps}))
+
+(defn- warm-draws
+  "Draw the values every stand-in is judged on, first and at once: judged
+  at once, the stand-ins would all wait on the same draw."
+  [{:keys [ctx props trials seed]}]
+  (par-map (fn [[t size sd]] (try (draw ctx t size sd) (catch Throwable _ nil)))
+           (distinct (for [p props
+                           :let [[bs] (leading-foralls p)]
+                           i (range trials)
+                           [j [_ t]] (map-indexed vector bs)]
+                       [t (mod i 30) (+ seed i (* 7919 j))]))))
+
+(defn- verdicts-by-fn
+  "The flat verdicts, split into one vector per fn entry, by its count of
+  stand-ins."
+  [verdicts per-fn]
+  (loop [vs verdicts, fs per-fn, out []]
+    (if-let [f (first fs)]
+      (let [n (count (:imps f))]
+        (recur (drop n vs) (rest fs) (conj out (vec (take n vs)))))
+      out)))
+
+(defn- credit-standin
+  "done, with each law about fn v not credited yet that, on its own,
+  tells rejected stand-in imp apart; reduced once every law is."
+  [{:keys [ctx trials seed]} v real about done imp]
+  (let [open (remove #(or (nil? (::law (meta %))) (contains? done (::law (meta %))))
+                     about)]
+    (if (empty? open)
+      (reduced done)
+      (try
+        (binding [*stand-ins* {v ((:make imp) real)}]
+          (into done (keep #(when-not (holds-sampled? ctx % trials seed)
+                              (::law (meta %)))
+                           open)))
+        (catch Throwable _ done)))))
+
+(defn- adequacy-row
+  "Adequacy's report on fn entry f, whose stand-ins got verdicts vs."
+  [{:keys [props] :as job} {:keys [nm v real qnm imps]} vs]
+  (let [{survived true rejected false} (group-by first (map vector vs imps))
+        survived (map second survived)
+        rejected (map second rejected)
+        ;; which laws, each on its own, tell some stand-in apart: a
+        ;; law that tells none says no more than the types do
+        about (filter #(some #{qnm} (tree-seq coll? seq %)) props)
+        credited (reduce #(credit-standin job v real about %1 %2) #{} rejected)]
+    {:fn nm
+     :laws (count about)
+     :about (set (keep #(::law (meta %)) about))
+     :credited credited
+     :impostors (+ (count rejected) (count survived))
+     :rejected (mapv #(dissoc % :make :args) rejected)
+     :survivors (mapv #(standin-gap props nm qnm %) survived)}))
+
 (defn- adequacy*
-  [ctx target fns anns props trials seed extra vars]
-  (let [per-fn
-        (vec (for [nm fns
-             :let [v (ns-resolve (the-ns target) nm)
-                   real (or (second (get vars nm)) @v)
-                   baseline (or (nth (get vars nm) 2) real)
-                   sig (get anns nm)
-                   argn (vec (take (count (:params sig)) (first (:arglists (meta v)))))
-                   qnm (symbol (name target) (name nm))
-                   pins (pinned-args props qnm (count (:params sig)))
-                   ;; a mutant is told apart at the input that shows it: when
-                   ;; the samples miss it, each law that calls the fn on its
-                   ;; own variables is run there, so a survivor is a gap in
-                   ;; the laws, not in the data
-                   ;; a stand-in off an example is judged by the other laws:
-                   ;; the example's own law rejects it, and says nothing of them
-                   judges (fn [imp] (if (= :off-example (:kind imp)) (remove #(::example (meta %)) props) props))
-                   survives? (fn [imp]
-                               (try
-                                 (let [s ((:make imp) (if (= :mutant (:kind imp)) real baseline))
-                                       calls (atom [])
-                                       s* (fn [& a]
-                                            (let [x (apply s a)]
-                                              (swap! calls conj [a x])
-                                              x))
-                                       verdict (binding [*stand-ins* {v s*}]
-                                                 (and (every? #(holds-sampled? ctx % trials seed) (judges imp))
-                                                      (not (and (:args imp)
-                                                                (some #(rejects-at? ctx % qnm (:args imp) 10 seed) (judges imp))))))
-                                       ;; compare after restoring ordinary dispatch, so a recursive
-                                       ;; baseline cannot re-enter the stand-in
-                                       differed (and verdict
-                                                     (some (fn [[a x]]
-                                                             (not= x (try (apply baseline a) (catch Throwable _ ::threw))))
-                                                           @calls))]
-                                   (and verdict
-                                        ;; one off the laws' pins differs where they do not
-                                        ;; look, and that is the gap it shows
-                                        ;; and one no law calls is a gap of the plainest kind
-                                        (or (some? (:args imp)) (contains? #{:off-pin :off-example} (:kind imp))
-                                            differed (empty? @calls))))
-                                 (catch Throwable _ false)))
-                   off-examples (let [ret (plain (:ret sig))
-                                      other (other-value ret (:tenv ctx) seed)]
-                                  (when other
-                                    (for [[p {forms :args sns :spec-ns}]
-                                          (keep #(let [x (::example (meta %))]
-                                                   (when (= nm (:fn x)) [% x]))
-                                                props)
-                                          ;; an example may name the spec's own values
-                                          ;; or call the target, (example f [(g sample)]
-                                          ;; ...): the stand-in is off at what they are,
-                                          ;; read from the law, whose names are qualified
-                                          :let [[_ call out] p
-                                                vs (try (binding [*ns* (the-ns sns)]
-                                                          (mapv eval (cons out (rest call))))
-                                                        (catch Throwable _ nil))]
-                                          :when vs
-                                          :let [[out & args] vs, args (vec args), wrong (other out)]
-                                          :when (not= wrong out)]
-                                      {:desc (str "agrees with the real fn except at " (pr-str (list* nm forms))
-                                                  ", where it returns " (pr-str wrong) " -- the example says "
-                                                  (pr-str out) ", and no other law says what `" nm "` returns there")
-                                       :kind :off-example
-                                       :args args
-                                       :make (fn [real] (fn [& a] (if (= (vec a) args) wrong (apply real a))))})))
-                   gap-desc (fn [imp]
-                              (if (and (:args imp) (not= :off-example (:kind imp)))
-                                (str (:desc imp)
-                                     (if (some #(seq (pin-sites % qnm (count (:args imp)))) props)
-                                       ", and no law tells it apart, even run there"
-                                       (str ", and no law calls `" nm "` on its own variables, so none could be run there")))
-                                (:desc imp)))
-                   imps (vec (concat (impostors nm sig argn (:tenv ctx) seed pins)
-                                     off-examples
-                                     (when extra (extra nm sig))))]]
-           {:nm nm :v v :real real :qnm qnm :imps imps :survives? survives? :gap-desc gap-desc}))
-        ;; the values every stand-in is judged on, drawn first and at once:
-        ;; judged at once, the stand-ins would all wait on the same draw
-        _ (par-map (fn [[t size sd]] (try (draw ctx t size sd) (catch Throwable _ nil)))
-                   (distinct (for [p props
-                                   :let [[bs] (leading-foralls p)]
-                                   i (range trials)
-                                   [j [_ t]] (map-indexed vector bs)]
-                               [t (mod i 30) (+ seed i (* 7919 j))])))
+  "Adequacy over job, {:ctx :target :fns :anns :props :trials :seed :extra
+  :vars}, once each fn of vars dispatches to this thread's stand-in."
+  [{:keys [fns] :as job}]
+  (let [per-fn (mapv #(fn-standins job %) fns)
+        _ (warm-draws job)
         ;; every stand-in of every fn, judged at once
-        verdicts (par-map (fn [[i imp]] ((:survives? (nth per-fn i)) imp))
+        verdicts (par-map (fn [[i imp]] (standin-survives? job (nth per-fn i) imp))
                           (for [[i f] (map-indexed vector per-fn), imp (:imps f)] [i imp]))
-        verdicts (loop [vs verdicts, fs per-fn, out []]
-                   (if-let [f (first fs)]
-                     (let [n (count (:imps f))]
-                       (recur (drop n vs) (rest fs) (conj out (vec (take n vs)))))
-                     out))]
-    (vec (for [[{:keys [nm v real qnm imps gap-desc]} vs] (map vector per-fn verdicts)
-               :let [{survived true rejected false} (group-by first (map vector vs imps))
-                     survived (map second survived)
-                     rejected (map second rejected)
-                   ;; which laws, each on its own, tell some stand-in apart: a
-                   ;; law that tells none says no more than the types do
-                   about (filter #(some #{qnm} (tree-seq coll? seq %)) props)
-                   credited (reduce (fn [done imp]
-                                      (let [open (remove #(or (nil? (::law (meta %))) (contains? done (::law (meta %))))
-                                                         about)]
-                                        (if (empty? open)
-                                          (reduced done)
-                                          (try
-                                            (binding [*stand-ins* {v ((:make imp) real)}]
-                                              (into done (keep #(when-not (holds-sampled? ctx % trials seed)
-                                                                  (::law (meta %)))
-                                                               open)))
-                                            (catch Throwable _ done)))))
-                                    #{} rejected)]]
-         {:fn nm
-          :laws (count about)
-          :about (set (keep #(::law (meta %)) about))
-          :credited credited
-          :impostors (+ (count rejected) (count survived))
-          :rejected (mapv #(dissoc % :make :args) rejected)
-          :survivors (mapv gap-desc survived)}))))
+        verdicts (verdicts-by-fn verdicts per-fn)]
+    (mapv #(adequacy-row job %1 %2) per-fn verdicts)))
 
 ;; --- the target's source -----------------------------------------------------
 
@@ -7513,7 +7567,7 @@
                                              (for [m (:machines e)]
                                                (qualify (machine-prop m e) #{} publics interns
                                                         target spec-ns)))
-                                trials (or seed 42)
+                                {:trials trials :seed (or seed 42)}
                                 ;; mutants of the fn's source, on request: they cost
                                 ;; a static check each
                                 ;; and a sort's ties the other way round, where
