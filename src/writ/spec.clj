@@ -73,7 +73,8 @@
             [writ.spec.report :as report]
             [writ.spec.obligations :as obligations]
             [writ.spec.probe :as probe :refer [*flip-ties*]]
-            [writ.spec.check :as check]))
+            [writ.spec.check :as check]
+            [writ.spec.effects :as effects-ns]))
 
 ;; --- the public vars of the namespaces this one is split into ----------------
 
@@ -98,6 +99,7 @@
 (def impostors adequacy/impostors)
 (def flow-facts calls/flow-facts)
 (def call-graph calls/call-graph)
+(def effects-of effects-ns/effects-of)
 (def without graph/without)
 (def mermaid graph/mermaid)
 (def elicit plan/elicit)
@@ -783,6 +785,27 @@
         earlier (distinct (keep #(when (= f (:fn (:fails %))) (:fails %)) (:laws e)))]
     (register-laws spec-ns (fam/fails-laws (:anns e) (:data e) f tag pred earlier)
                    {:fails {:fn f :tag tag :pred pred}})))
+
+(defmacro effects
+  "Pin what fn f does beyond computing its result: a set of :io, :state,
+  :time, :random and :host (interop writ cannot place), #{} for none.
+
+    (effects shell/serve #{:io})
+    (effects shell/record! #{:io :state})
+    (effects handle #{})
+
+  writ reads the set from the effect primitives f's code names, println
+  and spit, swap! and reset!, System/currentTimeMillis, rand, and from
+  everything f calls across the project's namespaces.  The check fails
+  where they differ: a change that makes f do more, or less, must say so
+  here."
+  [f allowed]
+  (when-not (symbol? f)
+    (fail! "`effects` names a fn, had " (pr-str f)))
+  (when-not (and (set? allowed) (every? effects-ns/kinds allowed))
+    (fail! "`effects " f "` takes a set; effects are among " (pr-str (sort effects-ns/kinds))
+           ", had " (pr-str allowed)))
+  `(-register! '~(ns-name *ns*) :effects '~[(resolve-callee f) allowed]))
 
 (defmacro law
   "State a law about the target's behaviour.

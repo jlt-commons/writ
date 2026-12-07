@@ -301,6 +301,11 @@
   [{:keys [problems]}]
   (apply str (map #(str "\n\n" %) problems)))
 
+(defn- report-effects
+  "Each `effects` form a fn does not keep."
+  [{:keys [effects]}]
+  (apply str (for [{:keys [errors]} effects, e errors] (str "\n\n" e))))
+
 (defn- report-unsaid
   "Each constructor a fn returns that nothing in the spec names."
   [{:keys [unsaid]}]
@@ -557,6 +562,7 @@
        (report-failed-assumptions report)
        (report-problems report)
        (report-unsaid report)
+       (report-effects report)
        (report-contradictions report)
        (report-blocking-questions report)
        (report-ambiguous report)

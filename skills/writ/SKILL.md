@@ -719,6 +719,11 @@ or bypasses passes every law and still fails `calls`.
   definitions refer only to those above them, so there are no cycles but
   self-recursion, and `scan` reports every caller of a fn writ cannot
   check ("it uses `f`, which writ cannot check").
+- `(effects shell/serve #{:io})` pins what a fn does beyond its result:
+  `:io`, `:state`, `:time`, `:random`, `:host` (unplaced interop), `#{}`
+  for none. writ infers the set through everything the fn calls, and the
+  check fails when they differ either way. Pin each shell fn, and the
+  core's entry points as `#{}`. `(spec/effects-of 'ns/f)` shows the set.
 
 ## Flows
 

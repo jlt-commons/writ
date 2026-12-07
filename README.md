@@ -728,6 +728,35 @@ spec has `calls` forms:
   with "it uses `f`, which writ cannot check", so one effect deep in a
   call chain shows up at every caller above it.
 
+### Effect sets
+
+writ checks pure code. An effect shell around it is read, not checked,
+but a spec can still pin what each of its fns does beyond computing a
+result:
+
+```clojure
+(effects shell/serve #{:io})
+(effects shell/record! #{:io :state})
+(effects handle #{})
+```
+
+The effects are `:io` (`println`, `slurp`, `spit`, `clojure.java.io`,
+`System/getenv`), `:state` (`swap!`, `reset!`, `alter-var-root`), `:time`
+(`System/currentTimeMillis`, `Instant/now`, `Thread/sleep`), `:random`
+(`rand`, `shuffle`, `UUID/randomUUID`) and `:host`, interop writ cannot
+place. writ reads them from the fn's code and from everything it calls
+across the project's namespaces, and the check fails where they differ
+from the set, either way, naming how the fn reaches an effect it is not
+allowed:
+
+```
+`my.shell/serve-counted` does :state, which its effects do not allow: serve-counted -> swap!
+```
+
+`(spec/effects-of 'my.shell/serve)` shows the inferred set. A record
+keeps each set, so `attest` counts a pin dropped, or one that allows more
+than it did, as a weaker spec.
+
 ### Signatures that say more
 
 A type says what kind of value a fn returns, not how it relates to what
