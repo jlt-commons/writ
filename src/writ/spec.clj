@@ -6442,6 +6442,50 @@
 (defn- names-in [form]
   (set (filter symbol? (tree-seq coll? seq form))))
 
+(defn- graph-law-obligations
+  "The obligations of graph g that its laws and its edges set."
+  [e refs law-oids fns-of [gname :as g]]
+  (concat
+    (for [{:keys [name oid prop explain]} (graph-obligations g refs (:invariants e) (:contracts e))]
+      {:id oid :kind (keyword (first (str/split oid #"\."))) :of gname :law name
+       :fns (fns-of prop) :text explain})
+    ;; an edge into plain types has no law: it is data flow, checked
+    ;; against the signatures
+    (for [{:keys [from f]} (graph-edges g)
+          :let [id (str "edge." gname "." (name from) "." f)]
+          :when (not (contains? law-oids id))]
+      {:id id :kind :edge :of gname :fns (fns-of [f])
+       :text (str "a " f " from " (name from) " gives a value of its targets' type")})))
+
+(defn- graph-shape-obligations
+  "The obligations of graph g that its start, final states, orderings,
+  invariants and runs set."
+  [e [gname m :as g]]
+  (concat
+    (when (:start m)
+      [{:id (str "reach." gname) :kind :reach :of gname :fns #{}
+        :text "every state is reached from the start"}])
+    (when (vector? (:start m))
+      [{:id (str "start." gname) :kind :start :of gname :fns #{}
+        :text (str "the start " (pr-str (second (:start m))) " is in " (pr-str (first (:start m))))}])
+    (when (and (:start m) (seq (:final m)))
+      [{:id (str "final." gname) :kind :final :of gname :fns #{}
+        :text (str "a final state (" (str/join ", " (map pr-str (:final m)))
+                   ") is reached from every state, and every state it leaves is left")}])
+    (for [[a b] (:never m)]
+      {:id (str "never." gname "." (name a) "." (name b)) :kind :never :of gname :fns #{}
+       :text (str (pr-str a) " never leads to " (pr-str b))})
+    (for [[a b] (:before m)]
+      {:id (str "before." gname "." (name a) "." (name b)) :kind :before :of gname :fns #{}
+       :text (str (pr-str b) " is reached only through " (pr-str a))})
+    (for [[g' st _ pred] (:invariants e) :when (= g' gname)]
+      {:id (str "invariant." gname "." (name st)) :kind :invariant :of gname
+       :fns #{} :text (pr-str pred)})
+    (when (:runs m)
+      [{:id (str "runs." gname) :kind :runs :of gname
+        :fns (into (sorted-set) (map :f (graph-edges g)))
+        :text (str (:runs m) " runs from the start keep to the graph and reach every final state")}])))
+
 (defn- obligations*
   "Every obligation of a registry entry, each {:id :kind :of :fns :text},
   and :law for one a law of the check decides."
@@ -6458,41 +6502,9 @@
              {:id (str "signature." f) :kind :signature :of f :fns #{f} :text (sig-str sig)})
            (for [{:keys [name oid prop explain]} (ensures-laws e)]
              {:id oid :kind :ensures :of name :law name :fns (fns-of prop) :text explain})
-           (for [[gname m :as g] (:graphs e)
-                 o (concat
-                     (for [{:keys [name oid prop explain]} (graph-obligations g refs (:invariants e) (:contracts e))]
-                       {:id oid :kind (keyword (first (str/split oid #"\."))) :of gname :law name
-                        :fns (fns-of prop) :text explain})
-                     ;; an edge into plain types has no law: it is data flow, checked
-                     ;; against the signatures
-                     (for [{:keys [from f]} (graph-edges g)
-                           :let [id (str "edge." gname "." (name from) "." f)]
-                           :when (not (contains? law-oids id))]
-                       {:id id :kind :edge :of gname :fns (fns-of [f])
-                        :text (str "a " f " from " (name from) " gives a value of its targets' type")})
-                     (when (:start m)
-                       [{:id (str "reach." gname) :kind :reach :of gname :fns #{}
-                         :text "every state is reached from the start"}])
-                     (when (vector? (:start m))
-                       [{:id (str "start." gname) :kind :start :of gname :fns #{}
-                         :text (str "the start " (pr-str (second (:start m))) " is in " (pr-str (first (:start m))))}])
-                     (when (and (:start m) (seq (:final m)))
-                       [{:id (str "final." gname) :kind :final :of gname :fns #{}
-                         :text (str "a final state (" (str/join ", " (map pr-str (:final m)))
-                                    ") is reached from every state, and every state it leaves is left")}])
-                     (for [[a b] (:never m)]
-                       {:id (str "never." gname "." (name a) "." (name b)) :kind :never :of gname :fns #{}
-                        :text (str (pr-str a) " never leads to " (pr-str b))})
-                     (for [[a b] (:before m)]
-                       {:id (str "before." gname "." (name a) "." (name b)) :kind :before :of gname :fns #{}
-                        :text (str (pr-str b) " is reached only through " (pr-str a))})
-                     (for [[g' st _ pred] (:invariants e) :when (= g' gname)]
-                       {:id (str "invariant." gname "." (name st)) :kind :invariant :of gname
-                        :fns #{} :text (pr-str pred)})
-                     (when (:runs m)
-                       [{:id (str "runs." gname) :kind :runs :of gname
-                         :fns (into (sorted-set) (map :f (graph-edges g)))
-                         :text (str (:runs m) " runs from the start keep to the graph and reach every final state")}]))]
+           (for [g (:graphs e)
+                 o (concat (graph-law-obligations e refs law-oids fns-of g)
+                           (graph-shape-obligations e g))]
              o)
            (for [f (distinct (map first (:flows e)))]
              {:id (str "flow." f) :kind :flow :of f :fns #{f} :text (str "the path data takes through " f)})
