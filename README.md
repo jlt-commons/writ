@@ -2156,6 +2156,35 @@ spec with one is not finished. `(question id "text" {:blocking true})` is
 one the next piece of work depends on: the check fails until the answer
 is written into the spec and the question removed.
 
+### Explicit collection triggers
+
+Use `trigger` as the whole body of a collection predicate to select syntactic key
+shapes:
+
+```clojure
+(every? (fn [x]
+          (trigger [[(index-of x)] [(composite-key x)]]
+            (valid? x)))
+  xs)
+```
+
+Each inner vector is one alternative. A one-term vector is a single-key trigger;
+several terms form a multi-key tuple, and several vectors are alternatives.
+Pattern variables denote keys, not predicate elements. Compound patterns match
+normalized key syntax without evaluating or inverting functions. Repeated
+indices require solver-proved equality; undecided equality is not assumed.
+
+Nested quantifiers use path-specific tuples: an inner quantifier sees the outer
+instance that created it, never a global Cartesian product of unrelated keys.
+Every family level must occur in every alternative, and one family must use one
+identical tag. Tags inside helpers or branches are rejected.
+
+Malformed patterns fail immediately with the missing level, index, or unknown
+name. A valid pattern with no legal match is unproved after instantiation
+reaches a fixed point; hitting a cap first reports saturation instead. Optional
+profiles include trigger alternatives, selected tuples, and matching-loop
+warnings. Untriggered collection quantifiers retain their existing behavior.
+
 ### Obligations and records
 
 `(spec/obligations 'my.spec)` lists everything the spec obliges, from the

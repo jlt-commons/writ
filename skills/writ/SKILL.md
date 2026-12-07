@@ -3,7 +3,7 @@ name: writ
 description: >-
   Use when writing a writ spec -- the problem statement as a state graph
   and checkable laws about what code means and how it calls (writ.spec:
-  spec/graph/refine/invariant/question/ann/loop-spec/recommends/data/law/assume/calls/flow/
+  spec/graph/refine/invariant/question/ann/loop-spec/recommends/trigger/data/law/assume/calls/flow/
   machine/plan/elicit/obligations/attest) -- or its proof namespace
   (proof-of/lemma/hint/decreases-via), or the plain Clojure implementation it
   constrains, or when reading a writ.spec report or any
@@ -476,6 +476,27 @@ stage certificates. Bundle replay derives contracts from the law proposition,
 regenerates every formula, and verifies certificates without search. `plan`
 prints `loop-spec`. See `test/writ/spec_demo/loop_count_spec.clj` and
 `test/writ/loop_test.clj` for complete passing and failing examples.
+
+## Explicit collection triggers
+
+Use `trigger` as the entire collection-predicate body:
+
+```clojure
+(every? (fn [x]
+          (trigger [[(index-of x)] [(composite-key x)]]
+            (valid? x)))
+  xs)
+```
+
+Each inner vector is an alternative; one term is a single-key trigger, several
+terms are a tuple. Patterns denote keys and match normalized syntax only—never
+evaluate or invert functions. Repeated indices need solver-proved equality.
+Nested quantifiers use path-specific tuples, not a global Cartesian product.
+Every family level must be covered, with one identical tag per family.
+
+Malformed patterns fail immediately. A valid no-match is unproved after a fixed
+point; caps report saturation. Profiles show trigger shapes, selected tuples,
+and matching-loop warnings. Untriggered behavior is unchanged.
 
 ## Building on another spec
 
