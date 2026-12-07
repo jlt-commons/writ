@@ -131,6 +131,10 @@
                    :invariant (update e :invariants (fnil conj []) v)
                    :loop-spec (update e :loop-specs (fnil conj []) v)
                    :question (update e :questions (fnil conj []) v)
+                   :recommends (let [[f opts] v]
+                                 (when (contains? (:recommends e) f)
+                                   (fail! "duplicate `recommends` declaration for `" f "`"))
+                                 (assoc-in e [:recommends f] opts))
                    :assume-fn (assoc-in e [:assumes (first v)] (second v))
                    :assume-law (update e :assumptions (fnil conj []) v)
                    :ann (assoc-in e [:anns (first v)] (second v))
@@ -453,6 +457,17 @@
   fails the check until it is answered and removed."
   ([id text] (question* id text {}))
   ([id text opts] (question* id text opts)))
+
+(defmacro recommends
+  "State which inputs make a spec helper's result meaningful. Checked on calls
+  reached while writ evaluates the spec, not as a proof precondition."
+  [f binders test]
+  (when-not (simple-sym? f)
+    (fail! "`recommends` needs a simple helper name, had: `" (pr-str f) "`"))
+  (when-not (and (vector? binders) (every? simple-sym? binders) (apply distinct? binders))
+    (fail! "`recommends " f "` needs a binding vector of distinct simple symbols, had: "
+           (pr-str binders)))
+  `(-register! '~(ns-name *ns*) :recommends '~[f {:params binders :test test}]))
 
 (defmacro loop-spec
   "Specify the single loop in a target fn: positional loop bindings, an
@@ -4029,6 +4044,11 @@
                                            (str "\n    flow: "
                                                 (str/join " -> " (map #(if (= :result %) "result" (str %)) c)))))
                               (when-let [gs (get calls f)] (calls-str gs)))))))
+         (when (seq (:recommends e))
+           (str "\n\nrecommends"
+                (apply str
+                       (for [[f {:keys [params test]}] (sort-by (comp str key) (:recommends e))]
+                         (str "\n  " f " " (pr-str params) " " (pr-str test))))))
          (let [outside (sort-by str (remove (set (keys (:anns e)))
                                             (distinct (concat (keys calls) (keys flows)))))]
            (when (seq outside)

@@ -874,3 +874,35 @@
       (finally
         (swap! spec/proofs dissoc n)
         (remove-ns n)))))
+
+
+(deftest recommends-registers-and-prints-helper-contract
+  (let [n 'writ.spec-demo.recommend-shapes-spec]
+    (try
+      (require n :reload)
+      (is (= {:params '[xs] :test '(seq xs)}
+             (get-in @spec/registry [n :recommends 'drop-last*])))
+      (with-redefs [require (fn [_] nil)]
+        (is (str/includes? (spec/plan n) "recommends\n  drop-last* [xs] (seq xs)")))
+      (finally
+        (swap! spec/registry dissoc n)))))
+
+(deftest recommends-validates-declaration-shape
+  (is (thrown-with-msg? Exception #"recommends.*simple helper"
+        (macroexpand-1 '(writ.spec/recommends example/drop-last* [xs] (seq xs)))))
+  (is (thrown-with-msg? Exception #"distinct simple"
+        (macroexpand-1 '(writ.spec/recommends drop-last* [xs xs] (seq xs)))))
+  (is (thrown-with-msg? Exception #"binding vector"
+        (macroexpand-1 '(writ.spec/recommends drop-last* xs (seq xs))))))
+
+(deftest recommends-rejects-duplicate-declarations
+  (let [n 'writ.spec-demo.duplicate-recommends-spec]
+    (try
+      (create-ns n)
+      (binding [*ns* (the-ns n)]
+        (eval '(writ.spec/recommends drop-last* [xs] (seq xs)))
+        (is (thrown-with-msg? Exception #"duplicate.*drop-last\*"
+              (eval '(writ.spec/recommends drop-last* [xs] (seq xs))))))
+      (finally
+        (swap! spec/registry dissoc n)
+        (remove-ns n)))))
