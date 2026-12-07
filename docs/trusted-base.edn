@@ -25,7 +25,7 @@
   {:path "src/writ/loop.clj"
    :sha256 "ea21e3384defab945eccf68819fcdb3c298fb34e1bf8791264529db093b8095f"}
   {:path "src/writ/lower.clj"
-   :sha256 "f21c2cbd642d01b6bbc45cae11e8561f08563ad998887e7d01f9c6a3bc056cf8"}
+   :sha256 "9c44124fdd40309223fad48fe26e95453e28848a5a5844947f547ceb44d226f0"}
   {:path "src/writ/match.clj"
    :sha256 "3c98fe23649c46f4cce8e7a97f2c9728b5608f5f4af048d723a738ce79676148"}
   {:path "src/writ/measure.clj"
