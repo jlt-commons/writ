@@ -746,8 +746,10 @@ restore the original helper, including nested checks and caller instrumentation.
 This is deliberately not a proof precondition. Recommendations generate no
 symbolic obligations, do not change target `:requires`, and do not treat the
 predicate as a lemma. `plan` displays them, and `vet` uses them to catch spec
-misuse before an implementation exists. This increment covers explicit spec
-helpers only, not target functions or automatic datatype accessors.
+misuse before an implementation exists. Helpers must be defined in the spec
+namespace with one fixed arity; referred/core vars, target functions,
+multi-arity and variadic helpers, and automatic datatype accessors are outside
+this increment.
 
 ### Termination measures
 

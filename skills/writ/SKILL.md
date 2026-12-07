@@ -335,8 +335,9 @@ unused helpers do nothing, and `unstrument`/nested checks restore original vars.
 
 Recommendations are execution-triggered only: no symbolic obligations, no new
 proof precondition, and no change to target `:requires`. `plan` displays them.
-This version covers explicit spec helpers, not target fns or automatic datatype
-accessors.
+Helpers must be defined in the spec namespace with one fixed arity;
+referred/core vars, target fns, multi-arity and variadic helpers, and automatic
+datatype accessors are outside this version.
 
 ## Termination measures
 

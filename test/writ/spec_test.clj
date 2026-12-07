@@ -909,7 +909,9 @@
 
 
 (deftest recommends-checks-only-reached-helper-calls
-  (let [r (spec/check 'writ.spec-demo.recommend-drop-spec {:seed 42})]
+  (let [n 'writ.spec-demo.recommend-drop-spec
+        _ (require n :reload)
+        r (spec/check n {:seed 42})]
     (is (not (:ok r)))
     (is (not= :failed (:status (law-result r 'valid-drop))))
     (is (= :failed (:status (law-result r 'invalid-empty-recommendation))))
@@ -923,6 +925,7 @@
 
 (deftest recommends-validates-helper-existence-and-arity
   (let [n 'writ.spec-demo.recommend-drop-spec
+        _ (require n :reload)
         original (get @spec/registry n)]
     (try
       (swap! spec/registry assoc-in [n :recommends 'missing-helper]
@@ -938,6 +941,7 @@
 
 (deftest recommends-instrumentation-nests-and-restores-original-vars
   (let [n 'writ.spec-demo.recommend-drop-spec
+        _ (require n :reload)
         _ (spec/unstrument n)
         v (ns-resolve n 'drop-last*)
         original @v]
@@ -952,3 +956,49 @@
         (spec/unstrument n)))
     (is (= original @v))
     (is (nil? (v [])))))
+
+
+(deftest recommends-cannot-wrap-referred-or-core-vars
+  (let [n 'writ.spec-demo.recommend-drop-spec
+        _ (require n :reload)
+        original (get @spec/registry n)
+        core-seq @#'seq]
+    (try
+      (swap! spec/registry assoc-in [n :recommends 'seq]
+             {:params '[xs] :test '(some? xs)})
+      (is (thrown-with-msg? Exception #"unknown|non-function|spec helper"
+            (spec/check n)))
+      (is (= core-seq @#'seq))
+      (finally
+        (swap! spec/registry assoc n original)))))
+
+(deftest recommendation-setup-failures-restore-earlier-wrappers
+  (let [n 'writ.spec-demo.recommend-drop-spec
+        _ (require n :reload)
+        original (get @spec/registry n)
+        _ (spec/unstrument n)
+        v (ns-resolve 'writ.spec-demo.recommend-drop 'walk)
+        f @v]
+    (try
+      (swap! spec/registry assoc-in [n :recommends 'missing-helper]
+             {:params '[xs] :test '(seq xs)})
+      (is (thrown-with-msg? Exception #"missing-helper"
+            (spec/check n)))
+      (is (= f @v))
+      (is (not (contains? @(var-get #'spec/originals) v)))
+      (finally
+        (swap! spec/registry assoc n original)
+        (spec/unstrument n)))))
+
+(deftest recommends-requires-one-fixed-arity-helper
+  (is (thrown-with-msg? Exception #"multi-arity.*(single|fixed|arity)"
+        (spec/check 'writ.spec-demo.recommend-arities-spec)))
+  (let [n 'writ.spec-demo.recommend-arities-spec
+        original (get @spec/registry n)]
+    (try
+      (swap! spec/registry update n assoc :recommends
+             {'variadic {:params '[x] :test '(some? x)}})
+      (is (thrown-with-msg? Exception #"variadic.*(single|fixed|arity)"
+            (spec/check n)))
+      (finally
+        (swap! spec/registry assoc n original)))))

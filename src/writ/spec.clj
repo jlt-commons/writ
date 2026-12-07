@@ -4799,14 +4799,15 @@
 
 (defn- recommended-vars [e]
   (for [[nm {:keys [params test]}] (:recommends e)
-        :let [v (ns-resolve (the-ns (::ns e)) nm)]]
+        :let [v (get (ns-interns (the-ns (::ns e))) nm)]]
     (do
       (when-not (and v (fn? @v))
         (fail! "recommends " nm " names an unknown or non-function spec helper"))
-      (when-not (some #(= (count params) (count (take-while (fn [p] (not= '& p)) %)))
-                      (:arglists (meta v)))
-        (fail! "recommends " nm " declares " (count params)
-               " argument(s), which does not match the helper's arity"))
+      (when-not (and (= 1 (count (:arglists (meta v))))
+                     (= (count params) (count (first (:arglists (meta v)))))
+                     (not-any? #{'&} (first (:arglists (meta v)))))
+        (fail! "recommends " nm " requires a helper with a single fixed arity of "
+               (count params) " argument(s)"))
       (let [q (qualify (list 'fn params test) (set params) (set (keys (ns-publics (the-ns (:target e)))))
                        (set (keys (ns-interns (the-ns (::ns e))))) (:target e) (::ns e))
             pred (binding [*ns* (the-ns (::ns e))] (eval q))]
@@ -4833,7 +4834,8 @@
 (defn- wrap!
   "Wrap signed and recommended fns not already wrapped; returns newly wrapped vars."
   [{:keys [target anns assumes] :as e}]
-  (let [tenv (type-env-of e (::ns e))]
+  (let [tenv (type-env-of e (::ns e))
+        recs (vec (recommended-vars e))]
     (vec (concat
            (for [[nm sig] anns
                  :let [v (ns-resolve (the-ns target) nm)]
@@ -4863,7 +4865,7 @@
                                                       {:assumed true
                                                        :requires (get-in e [::components q :requires])})))
                v))
-           (for [[v nm params test pred] (recommended-vars e)
+           (for [[v nm params test pred] recs
                  :when (not (contains? @originals v))]
              (let [f @v]
                (swap! originals assoc v f)
