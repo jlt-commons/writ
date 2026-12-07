@@ -576,7 +576,11 @@
             (throw (ex-info "Writ: cond requires an even number of forms"
                             {:writ/error true})))
           (lower (macroexpand-1 form)))
-        (let [ex (macroexpand-1 form)]
+        ;; (.method x) stays whole so a rejection names the method; newer
+        ;; jolt expands it to (. x method)
+        (let [ex (if (and (symbol? h) (not= '. h) (= \. (first (name h))))
+                   form
+                   (macroexpand-1 form))]
           (if (identical? ex form)
             {:op :invoke :fn (lower h) :args (mapv lower (rest form))}
             (lower ex))))))
