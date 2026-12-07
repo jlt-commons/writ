@@ -3301,52 +3301,67 @@
                  (list '= (list step (list 'quote s) (list 'quote ev))
                        (list 'quote (get-in transitions [s ev] s)))))))
 
+(defn- machine-mismatches
+  "Each state and event where step fn f disagrees with the table: what
+  the table wants, what f gives, and whether the table lists it."
+  [f transitions states events]
+  (vec (for [s states, ev events
+             :let [listed? (contains? (get transitions s) ev)
+                   want (get-in transitions [s ev] s)
+                   got (try (f s ev) (catch Throwable t {:threw (ex-message t)}))]
+             :when (not= want got)]
+         (cond-> {:state s :event ev :expected want :actual got}
+           (not listed?) (assoc :unlisted true)))))
+
+(defn- machine-rule-errors
+  "The table against the machine's own constraints: every state reached
+  from the start, a final state from each, :never and :before."
+  [{:keys [start transitions final never before]} states]
+  (let [edges (table-edges transitions)
+        from-start (reachable edges start)]
+    (vec (concat
+           (for [s states :when (not (contains? from-start s))]
+             (str (pr-str s) " cannot be reached from the start " (pr-str start)))
+           (when (seq final)
+             (for [s states
+                   :when (and (contains? from-start s)
+                              (not-any? (reachable edges s) final))]
+               (no-final-error edges s)))
+           (for [[a b] never
+                 :let [p (find-path edges a b nil)]
+                 :when p]
+             (str (pr-str a) " must never lead to " (pr-str b) ", but it does: "
+                  (show-path p)))
+           (for [[a b] before
+                 :let [p (when (not= start a) (find-path edges start b a))]
+                 :when p]
+             (str (pr-str b) " must be reached only through " (pr-str a) ", but "
+                  (show-path p) " avoids it"))))))
+
+(defn- show-mismatch
+  "A mismatch of step fn `step` with the table, to read."
+  [step {:keys [state event expected actual unlisted]}]
+  (str "(" step " " (pr-str state) " " (pr-str event) ") is "
+       (if (and (map? actual) (:threw actual))
+         (str "a throw: " (:threw actual))
+         (pr-str actual))
+       ", but the table says " (pr-str expected)
+       (when unlisted " (no transition listed: the state stays)")))
+
 (defn- check-machine
   "Run the target's step fn over every state and event, against the table,
   then check the table against the machine's own constraints."
-  [[nm {:keys [step start transitions final never before]} :as m] e target]
+  [[nm {:keys [step transitions] :as spec} :as m] e target]
   (let [f (some-> (ns-resolve (the-ns target) step) deref)
         [states events] (machine-domain m e)
-        mismatches (vec (for [s states, ev events
-                              :let [listed? (contains? (get transitions s) ev)
-                                    want (get-in transitions [s ev] s)
-                                    got (try (f s ev) (catch Throwable t {:threw (ex-message t)}))]
-                              :when (not= want got)]
-                          (cond-> {:state s :event ev :expected want :actual got}
-                            (not listed?) (assoc :unlisted true))))
-        edges (table-edges transitions)
-        from-start (reachable edges start)
-        errors (vec (concat
-                      (for [s states :when (not (contains? from-start s))]
-                        (str (pr-str s) " cannot be reached from the start " (pr-str start)))
-                      (when (seq final)
-                        (for [s states
-                              :when (and (contains? from-start s)
-                                         (not-any? (reachable edges s) final))]
-                          (no-final-error edges s)))
-                      (for [[a b] never
-                            :let [p (find-path edges a b nil)]
-                            :when p]
-                        (str (pr-str a) " must never lead to " (pr-str b) ", but it does: "
-                             (show-path p)))
-                      (for [[a b] before
-                            :let [p (when (not= start a) (find-path edges start b a))]
-                            :when p]
-                        (str (pr-str b) " must be reached only through " (pr-str a) ", but "
-                             (show-path p) " avoids it"))))
+        mismatches (machine-mismatches f transitions states events)
+        errors (machine-rule-errors spec states)
         base {:machine nm :step step :states (count states) :events (count events)}]
     (if (and (empty? mismatches) (empty? errors))
       (assoc base :status :ok)
       (assoc base :status :failed
                   :mismatches (mapv #(dissoc % :unlisted) mismatches)
-                  :shown (mapv (fn [{:keys [state event expected actual unlisted]}]
-                                 (str "(" step " " (pr-str state) " " (pr-str event) ") is "
-                                      (if (and (map? actual) (:threw actual))
-                                        (str "a throw: " (:threw actual))
-                                        (pr-str actual))
-                                      ", but the table says " (pr-str expected)
-                                      (when unlisted " (no transition listed: the state stays)")))
-                               mismatches)
+                  :shown (mapv #(show-mismatch step %) mismatches)
                   :errors errors))))
 
 ;; --- graphs -----------------------------------------------------------------------
@@ -3416,6 +3431,265 @@
   (when (and (seq? test) (= 'and (first test)) (< 2 (count test)))
     (vec (rest test))))
 
+(defn- obligation-edges
+  "The edges of graph g a law is written for.  A [first] edge out of a
+  tuple state takes nothing a law can judge: it is read through the
+  edges into that state instead, each landing its projection where the
+  [first] edge leads."
+  [g]
+  (let [es (graph-edges g)
+        outs (group-by :from (filter #(contains? projections (:f %)) es))]
+    (mapcat (fn [e]
+              (if (contains? projections (:f e))
+                []
+                (cons e (for [p (:tos e), pe (get outs p)]
+                          (-> e
+                              (assoc :tos (:tos pe) :wrap (:f pe))
+                              (dissoc :changes :case :cases :else))))))
+            es)))
+
+(defn- says-more?
+  "Does refinement r say more than its base?  A refinement that only
+  names its base, (refine Member [m {...}] true), says no more than the
+  base does: an edge into it is data flow."
+  [refs r]
+  (and r (or (not (true? (:pred r)))
+             (let [b (plain (:base r))] (and (symbol? b) (says-more? refs (get refs b)))))))
+
+(defn- edge-landing
+  "Edge e of graph [gname m], with what its laws need of its states:
+  :ty and :ref-of of a state, :inv? when it has invariants, whether every
+  target is :refined?, whether the edge is a :landing? a law checks, and
+  its :model-step."
+  [[gname m] refs invs e]
+  (let [ty #(get (:states m) %)
+        ref-of #(let [t (plain (ty %))] (when (symbol? t) (let [r (get refs t)] (when (says-more? refs r) r))))
+        refined? (every? ref-of (:tos e))
+        ;; a landing in a state with invariants is checked even
+        ;; when the state is a plain type, since edges out of it
+        ;; assume them
+        inv? #(seq (invariants-of invs gname %))]
+    (assoc e :gname gname :m m :invs invs :ty ty :ref-of ref-of :inv? inv?
+           :refined? refined?
+           :landing? (or refined? (some inv? (:tos e)))
+           :model-step (get-in m [:model :steps (:f e)]))))
+
+(defn- edge-call
+  "The edge's law variables: :v for the state and :avs for its
+  arguments, their :binders, and :call, the edge's fn on :call-args."
+  [{:keys [from f args pos wrap ty ref-of] :as c}]
+  (let [v (or (:var (ref-of from)) 's)
+        avs (reduce (fn [acc [i t]]
+                      (conj acc (if (fixed-arg? t) (second t) (arg-var t i (set (conj acc v))))))
+                    [] (map-indexed vector args))
+        binders (vec (concat [v (ty from)]
+                             (mapcat (fn [a t] (when-not (fixed-arg? t) [a t])) avs args)))
+        call-args (insert-at avs pos v)]
+    (assoc c :v v :avs avs :binders binders :call-args call-args
+           :call (cond->> (apply list f call-args) wrap (list wrap)))))
+
+(defn- edge-landings
+  "Each target's predicate, of the edge's call: :in, and :in-held with
+  the target's invariants; :held-of, the targets that have some; and
+  :lands, of a set of targets."
+  [{:keys [gname invs tos call ref-of] :as c}]
+  (let [;; each target's predicate, of the call itself: the law
+        ;; reads as the spec would write it, (ascending? (isort xs)),
+        ;; the shape the prover takes apart
+        in (fn [t] (if-let [r (ref-of t)]
+                     (if-let [d (:spec-ns r)]
+                       (list (symbol (str d) (str (:pred-name r))) call)
+                       (subst-var (:pred r) (:var r) call))
+                     true))
+        ;; a landing in t holds t's invariants: (and (Hot? ..) (even? ..))
+        in-held (fn [t]
+                  (let [ps (for [[b pred] (invariants-of invs gname t)] (subst-var pred b call))]
+                    (if (seq ps) (list* 'and (in t) ps) (in t))))]
+    (assoc c :in in :in-held in-held
+           :held-of (filterv #(seq (invariants-of invs gname %)) tos)
+           :lands (fn [ts] (if (next ts) (cons 'or (map in-held ts)) (in-held (first ts)))))))
+
+(defn- edge-pre
+  "What the edge's laws hold under: :test, its guard of the call; :held,
+  the invariants of the state it leaves and what its fn requires; :pre,
+  both; and :under, a law put under :pre."
+  [{:keys [gname m invs from f v guard call-args] :as c} contracts]
+  (let [test (when guard (guard-of guard call-args))
+        ;; the invariants of the state the step leaves hold of it:
+        ;; a step keeps an invariant when it holds before it, and
+        ;; the start holds each, so every run holds them
+        ;; a [state value] start is checked against them; a
+        ;; start named by its state alone may be any value of it,
+        ;; and a graph with no start any value of any state
+        start (:start m)
+        entered? (or (vector? start) (and (keyword? start) (not= from start)))
+        held (let [hs (for [[b pred] (invariants-of invs gname from)] (subst-var pred b v))]
+               (when (and entered? (seq hs)) (if (next hs) (cons 'and hs) (first hs))))
+        ;; a step whose fn requires something is only ever taken
+        ;; where it holds: each law of the step is under it
+        rq (when-let [r (get-in contracts [f :requires])] (guard-of r call-args))
+        held (cond (and held rq) (list 'and held rq) rq rq :else held)
+        pre (cond (and held test) (list 'and held test) held held :else test)]
+    (assoc c :test test :held held :pre pre
+           :under (fn [p] (if pre (list '=> pre p) p)))))
+
+(defn- edge-law-names
+  "The edge's names: :step-name, :edge with its case, and :sfx; and
+  :off-proof, which marks a law of a step the graph says is :tested."
+  [{:keys [gname m from f wrap case] :as c}]
+  (let [step-name (str gname ":" (name from) ":" f (when wrap (str "." wrap)))
+        ;; every edge out of a state, or one step of it, [state fn]
+        tested (or (get-in m [:tested [from f]]) (get-in m [:tested from]))]
+    (assoc c :step-name step-name
+           :edge (str step-name (when case (str "#" case)))
+           :sfx (when case (str "#" case))
+           :off-proof #(cond-> % tested (assoc :opts {:require :tested :because tested})))))
+
+(defn- edge-landing-laws
+  "A landing edge's law that it lands in its targets, and, when they are
+  refinements, one per target that the step is taken."
+  [{:keys [gname m from f tos landing? refined? binders under lands in pre test held-of
+           edge sfx off-proof]}]
+  (when landing?
+    (cons (off-proof
+            {:name (symbol edge) :oid (str "edge." gname "." (name from) "." f sfx)
+             :prop (list 'forall binders (under (lands tos)))
+             :explain (str "a " f " from " (name from)
+                           (when test " that passes its guard")
+                           " must land in " (str/join " or " (map name tos))
+                           (when (seq held-of)
+                             (str ", holding the invariant of "
+                                  (str/join " and " (map #(str ":" (name %)) held-of)))))
+             :graph gname
+             :total true})
+          (for [t (when refined? tos)]
+            (cond-> {:name (symbol (str edge "->" (name t)))
+                     :oid (str "step." gname "." (name from) "." f "." (name t))
+                     :prop (list 'exists binders (if pre (list 'and pre (in t)) (in t)))
+                     :explain (str "the graph says a " f " can take " (name from) " to "
+                                   (name t) ", but no generated " (name from) " does")
+                     :step-of gname}
+              (get-in m [:witnesses [from t]])
+              (assoc :witness (get-in m [:witnesses [from t]])))))))
+
+(defn- edge-frame-laws
+  "A frame: the keys the step may change, and every other key, named by
+  the record or not, as it was."
+  [{:keys [gname from f changes avs binders under call v edge sfx off-proof]}]
+  (when (seq changes)
+    (let [;; (arg i), the step's i-th argument after the state
+          at (fn [x] (if (and (seq? x) (= 'arg (first x))) (nth avs (dec (second x))) x))
+          paths (mapv #(if (vector? %) (mapv at %) %) changes)]
+      [(off-proof
+         {:name (symbol (str edge ":frame"))
+          :oid (str "frame." gname "." (name from) "." f sfx)
+          :prop (list 'forall binders
+                      (under (if (every? keyword? paths)
+                               (list '= (list* 'dissoc call paths) (list* 'dissoc v paths))
+                               (list '= (list 'writ.spec/without call paths)
+                                     (list 'writ.spec/without v paths)))))
+          :explain (str "a " f " from " (name from) " may change only "
+                        (str/join ", " (map pr-str changes))
+                        ", and must keep everything else as it was")
+          :graph gname})])))
+
+(defn- edge-model-laws
+  "The step does to the model what the model's own step does."
+  [{:keys [gname m from f model-step avs binders under call v edge sfx off-proof]}]
+  (when model-step
+    (let [view (get-in m [:model :view])]
+      [(off-proof
+         {:name (symbol (str edge ":model"))
+          :oid (str "model." gname "." (name from) "." f sfx)
+          :prop (list 'forall binders
+                      (under (list '= (list view call) (list* model-step (list view v) avs))))
+          :explain (str "a " f " from " (name from) " must do to its " view " what "
+                        model-step " does")
+          :graph gname})])))
+
+(defn- edge-case-laws
+  "A step of cases: once, that where no case holds it is refused, and
+  that no two cases hold at once."
+  [{:keys [gname from f case cases call-args binders call v held step-name off-proof]}]
+  (when (= 1 case)
+    (let [tests (mapv #(guard-of (:guard %) call-args) cases)
+          pairs (for [i (range (count tests)) j (range (inc i) (count tests))] [i j])]
+      (cons (off-proof
+              {:name (symbol (str step-name ":refused"))
+               :oid (str "refused." gname "." (name from) "." f)
+               ;; some case holds, or the state is kept: an
+               ;; implication from "no case holds" starves
+               ;; when the cases cover every input
+               :prop (list 'forall binders
+                           (let [p (list 'or (cons 'or tests) (list '= call v))]
+                             (if held (list '=> held p) p)))
+               :explain (str "when none of its cases holds, a " f " from " (name from)
+                             " must leave it as it was")
+               :graph gname
+               :total true})
+            (for [[i j] pairs]
+              {:name (symbol (str step-name ":cases" (when (next pairs) (str "." (inc i) "." (inc j)))))
+               :oid (str "cases." gname "." (name from) "." f "." (inc i) "." (inc j))
+               :prop (list 'forall binders
+                           (let [p (list 'not (list 'and (nth tests i) (nth tests j)))]
+                             (if held (list '=> held p) p)))
+               :explain (str "cases " (inc i) " and " (inc j) " of " f " from " (name from)
+                             " both hold: a step is in one case at most, or which it takes is"
+                             " left to the code")
+               ;; about the spec's guards, not the code
+               :graph gname :guard-law true})))))
+
+(defn- edge-refused-laws
+  "A guarded edge's law that where its guard fails the state is kept or
+  lands in the :else state."
+  [{:keys [gname from f else by own-when case binders held test call v in-held ref-of inv?
+           edge off-proof]}]
+  (when (and (nil? case) (or (= :keep else) (ref-of else) (inv? else)))
+    [(off-proof
+       {:name (symbol (str edge ":refused"))
+        :oid (str "refused." gname "." (name from) "." f)
+        :prop (list 'forall binders
+                    (list '=> (if held (list 'and held (list 'not test)) (list 'not test))
+                          (if (= :keep else) (list '= call v) (in-held else))))
+        :explain (str (if by
+                        (str "taken by anyone but " (str/join " or " (sort-by str by))
+                             (when own-when ", or when its guard fails")
+                             ",")
+                        "when its guard fails,")
+                      " a " f " from " (name from)
+                      (if (= :keep else)
+                        " must leave it as it was"
+                        (str " must land in " (name else))))
+        :graph gname
+        :total true})]))
+
+(defn- edge-guard-laws
+  "A guarded edge's laws: the refusal, that some value passes the guard,
+  and, for a test that is an `and`, one per clause that it fails while
+  the others hold.  A projection's edge lands what its edge lands; the
+  guard is that edge's, and said there."
+  [{:keys [gname from f guard wrap binders test edge sfx] :as c}]
+  (when (and guard (not wrap))
+    (concat
+      (edge-refused-laws c)
+      [{:name (symbol (str edge ":when"))
+        :oid (str "guard." gname "." (name from) "." f sfx)
+        :prop (list 'exists binders test)
+        :explain (str "the guard of " f " from " (name from) " never holds: no generated "
+                      (name from) " and arguments pass it, so the step can never be taken")
+        :step-of gname :guard-law true}]
+      (let [cs (guard-clauses test)]
+        (for [[i c] (map-indexed vector cs)]
+          {:name (symbol (str edge ":when." (inc i)))
+           :oid (str "guard." gname "." (name from) "." f sfx "." (inc i))
+           :prop (list 'exists binders
+                       (list* 'and (list 'not c) (concat (take i cs) (drop (inc i) cs))))
+           :explain (str "clause " (pr-str (nth (guard-clauses (nth guard 2)) i))
+                         " of the guard of " f " from " (name from)
+                         " never fails on its own: whenever the other clauses hold,"
+                         " so does it, and it rules out nothing they do not")
+           :step-of gname :guard-law true})))))
+
 (defn- graph-obligations
   "Laws for each edge whose targets are refinements.  One says every value
   of its state goes, by the edge's fn, to a value of one of its targets,
@@ -3433,200 +3707,17 @@
   test that is an `and`, one per clause says it fails while the others
   hold, so each clause rules out something of its own."
   ([g refs invs] (graph-obligations g refs invs nil))
-  ([[gname m :as g] refs invs contracts]
-  (vec (for [{:keys [from f args tos pos guard else changes by own-when case cases wrap]}
-             ;; a [first] edge out of a tuple state takes nothing a law can
-             ;; judge: it is read through the edges into that state instead,
-             ;; each landing its projection where the [first] edge leads
-             (let [es (graph-edges g)
-                   outs (group-by :from (filter #(contains? projections (:f %)) es))]
-               (mapcat (fn [e]
-                         (if (contains? projections (:f e))
-                           []
-                           (cons e (for [p (:tos e), pe (get outs p)]
-                                     (-> e
-                                         (assoc :tos (:tos pe) :wrap (:f pe))
-                                         (dissoc :changes :case :cases :else))))))
-                       es))
-             :let [ty #(get (:states m) %)
-                   ;; a refinement that only names its base, (refine Member [m {...}] true),
-                   ;; says no more than the base does: an edge into it is data flow
-                   says? (fn says? [r] (and r (or (not (true? (:pred r)))
-                                                  (let [b (plain (:base r))] (and (symbol? b) (says? (get refs b)))))))
-                   ref-of #(let [t (plain (ty %))] (when (symbol? t) (let [r (get refs t)] (when (says? r) r))))
-                   refined? (every? ref-of tos)
-                   ;; a landing in a state with invariants is checked even
-                   ;; when the state is a plain type, since edges out of it
-                   ;; assume them
-                   inv? #(seq (invariants-of invs gname %))
-                   landing? (or refined? (some inv? tos))]
-             :let [model-step (get-in m [:model :steps f])]
-             :when (or landing? guard (seq changes) model-step)
-             :let [v (or (:var (ref-of from)) 's)
-                   avs (reduce (fn [acc [i t]]
-                                 (conj acc (if (fixed-arg? t) (second t) (arg-var t i (set (conj acc v))))))
-                               [] (map-indexed vector args))
-                   binders (vec (concat [v (ty from)]
-                                        (mapcat (fn [a t] (when-not (fixed-arg? t) [a t])) avs args)))
-                   call-args (insert-at avs pos v)
-                   call (cond->> (apply list f call-args) wrap (list wrap))
-                   ;; each target's predicate, of the call itself: the law
-                   ;; reads as the spec would write it, (ascending? (isort xs)),
-                   ;; the shape the prover takes apart
-                   in (fn [t] (if-let [r (ref-of t)]
-                                (if-let [d (:spec-ns r)]
-                                  (list (symbol (str d) (str (:pred-name r))) call)
-                                  (subst-var (:pred r) (:var r) call))
-                                true))
-                   ;; a landing in t holds t's invariants: (and (Hot? ..) (even? ..))
-                   in-held (fn [t]
-                             (let [ps (for [[b pred] (invariants-of invs gname t)] (subst-var pred b call))]
-                               (if (seq ps) (list* 'and (in t) ps) (in t))))
-                   held-of (filterv #(seq (invariants-of invs gname %)) tos)
-                   lands (fn [ts] (if (next ts) (cons 'or (map in-held ts)) (in-held (first ts))))
-                   test (when guard (guard-of guard call-args))
-                   ;; the invariants of the state the step leaves hold of it:
-                   ;; a step keeps an invariant when it holds before it, and
-                   ;; the start holds each, so every run holds them
-                   ;; a [state value] start is checked against them; a
-                   ;; start named by its state alone may be any value of it,
-                   ;; and a graph with no start any value of any state
-                   start (:start m)
-                   entered? (or (vector? start) (and (keyword? start) (not= from start)))
-                   held (let [hs (for [[b pred] (invariants-of invs gname from)] (subst-var pred b v))]
-                          (when (and entered? (seq hs)) (if (next hs) (cons 'and hs) (first hs))))
-                   ;; a step whose fn requires something is only ever taken
-                   ;; where it holds: each law of the step is under it
-                   rq (when-let [r (get-in contracts [f :requires])] (guard-of r call-args))
-                   held (cond (and held rq) (list 'and held rq) rq rq :else held)
-                   pre (cond (and held test) (list 'and held test) held held :else test)
-                   under (fn [p] (if pre (list '=> pre p) p))
-                   step-name (str gname ":" (name from) ":" f (when wrap (str "." wrap)))
-                   edge (str step-name (when case (str "#" case)))
-                   sfx (when case (str "#" case))
-                   ;; every edge out of a state, or one step of it, [state fn]
-                   tested (or (get-in m [:tested [from f]]) (get-in m [:tested from]))
-                   off-proof #(cond-> % tested (assoc :opts {:require :tested :because tested}))]
-             law (concat
-                   (when landing?
-                     (cons (off-proof
-                             {:name (symbol edge) :oid (str "edge." gname "." (name from) "." f sfx)
-                              :prop (list 'forall binders (under (lands tos)))
-                              :explain (str "a " f " from " (name from)
-                                            (when test " that passes its guard")
-                                            " must land in " (str/join " or " (map name tos))
-                                            (when (seq held-of)
-                                              (str ", holding the invariant of "
-                                                   (str/join " and " (map #(str ":" (name %)) held-of)))))
-                              :graph gname
-                              :total true})
-                           (for [t (when refined? tos)]
-                             (cond-> {:name (symbol (str edge "->" (name t)))
-                                      :oid (str "step." gname "." (name from) "." f "." (name t))
-                                      :prop (list 'exists binders (if pre (list 'and pre (in t)) (in t)))
-                                      :explain (str "the graph says a " f " can take " (name from) " to "
-                                                    (name t) ", but no generated " (name from) " does")
-                                      :step-of gname}
-                               (get-in m [:witnesses [from t]])
-                               (assoc :witness (get-in m [:witnesses [from t]]))))))
-                   ;; a frame: the keys the step may change, and every other
-                   ;; key, named by the record or not, as it was
-                   (when (seq changes)
-                     (let [;; (arg i), the step's i-th argument after the state
-                           at (fn [x] (if (and (seq? x) (= 'arg (first x))) (nth avs (dec (second x))) x))
-                           paths (mapv #(if (vector? %) (mapv at %) %) changes)]
-                       [(off-proof
-                          {:name (symbol (str edge ":frame"))
-                           :oid (str "frame." gname "." (name from) "." f sfx)
-                           :prop (list 'forall binders
-                                       (under (if (every? keyword? paths)
-                                                (list '= (list* 'dissoc call paths) (list* 'dissoc v paths))
-                                                (list '= (list 'writ.spec/without call paths)
-                                                      (list 'writ.spec/without v paths)))))
-                           :explain (str "a " f " from " (name from) " may change only "
-                                         (str/join ", " (map pr-str changes))
-                                         ", and must keep everything else as it was")
-                           :graph gname})]))
-                   ;; the step does to the model what the model's own step does
-                   (when model-step
-                     (let [view (get-in m [:model :view])]
-                       [(off-proof
-                          {:name (symbol (str edge ":model"))
-                           :oid (str "model." gname "." (name from) "." f sfx)
-                           :prop (list 'forall binders
-                                       (under (list '= (list view call) (list* model-step (list view v) avs))))
-                           :explain (str "a " f " from " (name from) " must do to its " view " what "
-                                         model-step " does")
-                           :graph gname})]))
-                   ;; a step of cases: once, that where no case holds it is
-                   ;; refused, and that no two cases hold at once
-                   (when (= 1 case)
-                     (let [tests (mapv #(guard-of (:guard %) call-args) cases)
-                           pairs (for [i (range (count tests)) j (range (inc i) (count tests))] [i j])]
-                       (cons (off-proof
-                               {:name (symbol (str step-name ":refused"))
-                                :oid (str "refused." gname "." (name from) "." f)
-                                ;; some case holds, or the state is kept: an
-                                ;; implication from "no case holds" starves
-                                ;; when the cases cover every input
-                                :prop (list 'forall binders
-                                            (let [p (list 'or (cons 'or tests) (list '= call v))]
-                                              (if held (list '=> held p) p)))
-                                :explain (str "when none of its cases holds, a " f " from " (name from)
-                                              " must leave it as it was")
-                                :graph gname
-                                :total true})
-                             (for [[i j] pairs]
-                               {:name (symbol (str step-name ":cases" (when (next pairs) (str "." (inc i) "." (inc j)))))
-                                :oid (str "cases." gname "." (name from) "." f "." (inc i) "." (inc j))
-                                :prop (list 'forall binders
-                                            (let [p (list 'not (list 'and (nth tests i) (nth tests j)))]
-                                              (if held (list '=> held p) p)))
-                                :explain (str "cases " (inc i) " and " (inc j) " of " f " from " (name from)
-                                              " both hold: a step is in one case at most, or which it takes is"
-                                              " left to the code")
-                                ;; about the spec's guards, not the code
-                                :graph gname :guard-law true}))))
-                   ;; a projection's edge lands what its edge lands; the guard is
-                   ;; that edge's, and said there
-                   (when (and guard (not wrap))
-                     (concat
-                       (when (and (nil? case) (or (= :keep else) (ref-of else) (inv? else)))
-                         [(off-proof
-                            {:name (symbol (str edge ":refused"))
-                             :oid (str "refused." gname "." (name from) "." f)
-                             :prop (list 'forall binders
-                                         (list '=> (if held (list 'and held (list 'not test)) (list 'not test))
-                                               (if (= :keep else) (list '= call v) (in-held else))))
-                             :explain (str (if by
-                                             (str "taken by anyone but " (str/join " or " (sort-by str by))
-                                                  (when own-when ", or when its guard fails")
-                                                  ",")
-                                             "when its guard fails,")
-                                           " a " f " from " (name from)
-                                           (if (= :keep else)
-                                             " must leave it as it was"
-                                             (str " must land in " (name else))))
-                             :graph gname
-                             :total true})])
-                       [{:name (symbol (str edge ":when"))
-                         :oid (str "guard." gname "." (name from) "." f sfx)
-                         :prop (list 'exists binders test)
-                         :explain (str "the guard of " f " from " (name from) " never holds: no generated "
-                                       (name from) " and arguments pass it, so the step can never be taken")
-                         :step-of gname :guard-law true}]
-                       (let [cs (guard-clauses test)]
-                         (for [[i c] (map-indexed vector cs)]
-                           {:name (symbol (str edge ":when." (inc i)))
-                            :oid (str "guard." gname "." (name from) "." f sfx "." (inc i))
-                            :prop (list 'exists binders
-                                        (list* 'and (list 'not c) (concat (take i cs) (drop (inc i) cs))))
-                            :explain (str "clause " (pr-str (nth (guard-clauses (nth guard 2)) i))
-                                          " of the guard of " f " from " (name from)
-                                          " never fails on its own: whenever the other clauses hold,"
-                                          " so does it, and it rules out nothing they do not")
-                            :step-of gname :guard-law true})))))]
-         law))))
+  ([g refs invs contracts]
+   (vec (for [e (obligation-edges g)
+              :let [c (edge-landing g refs invs e)]
+              :when (or (:landing? c) (:guard c) (seq (:changes c)) (:model-step c))
+              :let [c (-> c edge-call edge-landings (edge-pre contracts) edge-law-names)]
+              law (concat (edge-landing-laws c)
+                          (edge-frame-laws c)
+                          (edge-model-laws c)
+                          (edge-case-laws c)
+                          (edge-guard-laws c))]
+          law))))
 
 (defn- ensures-laws
   "A law per ann with :ensures, `f:ensures`: on arguments of f's parameter
@@ -3679,68 +3770,122 @@
               :else m))
           m paths))
 
+(defn- frame-key-errors
+  "Each :changes edge against its state: it needs a record, with every
+  key the frame names."
+  [[gname m :as g] base]
+  (for [{:keys [from key changes]} (graph-edges g)
+        :when (seq changes)
+        :let [t (base (get (:states m) from))
+              edge (str "graph `" gname "`: the edge " (pr-str from) " " (pr-str key))]
+        err (if (kind/record-type? t)
+              (for [c changes :let [k (if (vector? c) (first c) c)] :when (not (contains? t k))]
+                (str edge ": :changes names " k ", which the record of " (pr-str from)
+                     " does not have; name only its keys"))
+              [(str edge ": :changes needs a record state, but " (pr-str from) " is a " (pr-str t)
+                    "; a frame names the keys a step may change")])]
+    err))
+
+(defn- edge-fit-errors
+  "A signed edge's targets, state and arguments against its fn's ann, whose
+  params ps lead with the state's."
+  [{:keys [refs base ty]} {:keys [from f args tos edge ps sig]}]
+  (concat
+    (let [refined? #(let [t (plain (ty %))] (and (symbol? t) (contains? refs t)))]
+      (when (some refined? tos)
+        (for [t tos :when (not (refined? t))]
+          (str edge " lands in " (pr-str t) ", a plain " (pr-str (ty t))
+               ", beside refined states, so every result is in it and the edge"
+               " says nothing about where `" f "` goes; make " (pr-str t)
+               " a refinement"))))
+    (when-not (fits? (base (ty from)) (first ps))
+      [(str edge " passes `" f "` a " (pr-str (base (ty from)))
+            ", but its ann takes " (pr-str (first ps)))])
+    (for [[a p] (map vector args (rest ps))
+          :when (not (fixed-arg? a))
+          :let [a (base a)]
+          :when (not (fits? a p))]
+      (str edge " passes `" f "` a " (pr-str a) ", but its ann takes " (pr-str p)))
+    (for [t tos :when (not (fits? (base (:ret sig)) (base (ty t))))]
+      (str edge " " (pr-str t) " expects a " (pr-str (base (ty t)))
+           ", but `" f "` returns " (pr-str (base (:ret sig))) " by its ann"))))
+
+(defn- edge-type-errors
+  "One edge's fn against the types of its states: a projection of a
+  Tuple state, or a fn with an ann that takes the state and returns the
+  targets'."
+  [{:keys [anns base ty] :as tc} {:keys [from f args pos key else] tos :tos}]
+  (let [tos (cond-> tos (and else (not= :keep else) (not-any? #{else} tos)) (conj else))
+        proj (get projections f)
+        tup (let [t (base (ty from))] (when (and (seq? t) (= 'Tuple (first t))) (vec (rest t))))
+        sig (if proj
+              (when tup {:params [(base (ty from))] :ret (get tup (proj (count tup)))})
+              (get anns f))
+        edge (str "the edge " (pr-str from) " -" (pr-str key) "->")
+        ps (let [ps (mapv base (:params sig))]
+             (if (< pos (count ps))
+               (into [(nth ps pos)] (concat (take pos ps) (drop (inc pos) ps)))
+               ps))]
+    (cond
+      (and proj (nil? tup))
+      [(str edge " takes `" f "` of " (pr-str from) ", which is a " (pr-str (ty from))
+            ", not a Tuple")]
+      proj
+      (for [t tos :when (not (fits? (base (:ret sig)) (base (ty t))))]
+        (str edge " " (pr-str t) " expects a " (pr-str (base (ty t))) ", but `" f "` of "
+             (pr-str from) " gives a " (pr-str (base (:ret sig)))))
+      (nil? sig) [(str edge " uses `" f "`, which has no ann")]
+      (not= (count ps) (inc (count args)))
+      [(str edge " calls `" f "` with " (inc (count args)) " argument(s), but its ann takes "
+            (count ps))]
+      :else
+      (edge-fit-errors tc {:from from :f f :args args :tos tos :edge edge :ps ps :sig sig}))))
+
 (defn- graph-flow-errors
   "Each edge's fn must take its state's type, and return its targets'."
   [[gname m :as g] anns refs]
   (let [base #(plain (erase % refs))
-        ty #(get (:states m) %)]
+        ty #(get (:states m) %)
+        tc {:anns anns :refs refs :base base :ty ty}]
     (vec (concat (same-type-errors g refs)
-         (for [{:keys [from key changes]} (graph-edges g)
-               :when (seq changes)
-               :let [t (base (ty from))
-                     edge (str "graph `" gname "`: the edge " (pr-str from) " " (pr-str key))]
-               err (if (kind/record-type? t)
-                     (for [c changes :let [k (if (vector? c) (first c) c)] :when (not (contains? t k))]
-                       (str edge ": :changes names " k ", which the record of " (pr-str from)
-                            " does not have; name only its keys"))
-                     [(str edge ": :changes needs a record state, but " (pr-str from) " is a " (pr-str t)
-                           "; a frame names the keys a step may change")])]
-           err)
-         (for [{:keys [from f args pos key else] tos :tos} (graph-edges g)
-               :let [tos (cond-> tos (and else (not= :keep else) (not-any? #{else} tos)) (conj else))
-                     proj (get projections f)
-                     tup (let [t (base (ty from))] (when (and (seq? t) (= 'Tuple (first t))) (vec (rest t))))
-                     sig (if proj
-                           (when tup {:params [(base (ty from))] :ret (get tup (proj (count tup)))})
-                           (get anns f))
-                     edge (str "the edge " (pr-str from) " -" (pr-str key) "->")
-                     ps (let [ps (mapv base (:params sig))]
-                          (if (< pos (count ps))
-                            (into [(nth ps pos)] (concat (take pos ps) (drop (inc pos) ps)))
-                            ps))]
-               err (cond
-                     (and proj (nil? tup))
-                     [(str edge " takes `" f "` of " (pr-str from) ", which is a " (pr-str (ty from))
-                           ", not a Tuple")]
-                     proj
-                     (for [t tos :when (not (fits? (base (:ret sig)) (base (ty t))))]
-                       (str edge " " (pr-str t) " expects a " (pr-str (base (ty t))) ", but `" f "` of "
-                            (pr-str from) " gives a " (pr-str (base (:ret sig)))))
-                     (nil? sig) [(str edge " uses `" f "`, which has no ann")]
-                     (not= (count ps) (inc (count args)))
-                     [(str edge " calls `" f "` with " (inc (count args)) " argument(s), but its ann takes "
-                           (count ps))]
-                     :else
-                     (concat
-                       (let [refined? #(let [t (plain (ty %))] (and (symbol? t) (contains? refs t)))]
-                         (when (some refined? tos)
-                           (for [t tos :when (not (refined? t))]
-                             (str edge " lands in " (pr-str t) ", a plain " (pr-str (ty t))
-                                  ", beside refined states, so every result is in it and the edge"
-                                  " says nothing about where `" f "` goes; make " (pr-str t)
-                                  " a refinement"))))
-                       (when-not (fits? (base (ty from)) (first ps))
-                         [(str edge " passes `" f "` a " (pr-str (base (ty from)))
-                               ", but its ann takes " (pr-str (first ps)))])
-                       (for [[a p] (map vector args (rest ps))
-                             :when (not (fixed-arg? a))
-                             :let [a (base a)]
-                             :when (not (fits? a p))]
-                         (str edge " passes `" f "` a " (pr-str a) ", but its ann takes " (pr-str p)))
-                       (for [t tos :when (not (fits? (base (:ret sig)) (base (ty t))))]
-                         (str edge " " (pr-str t) " expects a " (pr-str (base (ty t)))
-                              ", but `" f "` returns " (pr-str (base (:ret sig))) " by its ann"))))]
-           (str "graph `" gname "`: " err))))))
+                 (frame-key-errors g base)
+                 (for [e (graph-edges g)
+                       err (edge-type-errors tc e)]
+                   (str "graph `" gname "`: " err))))))
+
+(defn- graph-reach-errors
+  "States the start cannot reach, and states it reaches from which no
+  :final state can be."
+  [m edges start from-start]
+  (concat
+    (when start
+      (for [s (keys (:states m)) :when (not (contains? from-start s))]
+        (str (pr-str s) " cannot be reached from the start " (pr-str start))))
+    (when (and start (seq (:final m)))
+      (for [s (keys (:states m))
+            :when (and (contains? from-start s) (not-any? (reachable edges s) (:final m)))]
+        (no-final-error edges s)))))
+
+(defn- graph-order-errors
+  "The graph's :never and :before rules, each broken by a path."
+  [m edges start]
+  (concat
+    (for [[a b] (:never m) :let [p (find-path edges a b nil)] :when p]
+      (str (pr-str a) " must never lead to " (pr-str b) ", but it does: " (show-path p)))
+    (for [[a b] (:before m)
+          :let [p (when (and start (not= start a)) (find-path edges start b a))]
+          :when p]
+      (str (pr-str b) " must be reached only through " (pr-str a) ", but "
+           (show-path p) " avoids it"))))
+
+(defn- graph-dead-end-errors
+  "States reached from the start that cannot be left and are not final."
+  [m edges from-start]
+  (let [finals (set (:final m))
+        out (fn [s] (some #(= s (nth % 0)) edges))]
+    (for [s (keys (:states m))
+          :when (and (contains? from-start s) (not (finals s)) (not (out s)))]
+      (str (pr-str s) " cannot be left and is not final"))))
 
 (defn- graph-rule-errors
   "The graph's own rules, over its edges: reachability from :start, a
@@ -3752,25 +3897,9 @@
         start (if (vector? st) (first st) st)
         from-start (when start (reachable edges start))]
     (vec (concat
-           (when start
-             (for [s (keys (:states m)) :when (not (contains? from-start s))]
-               (str (pr-str s) " cannot be reached from the start " (pr-str start))))
-           (when (and start (seq (:final m)))
-             (for [s (keys (:states m))
-                   :when (and (contains? from-start s) (not-any? (reachable edges s) (:final m)))]
-               (no-final-error edges s)))
-           (for [[a b] (:never m) :let [p (find-path edges a b nil)] :when p]
-             (str (pr-str a) " must never lead to " (pr-str b) ", but it does: " (show-path p)))
-           (for [[a b] (:before m)
-                 :let [p (when (and start (not= start a)) (find-path edges start b a))]
-                 :when p]
-             (str (pr-str b) " must be reached only through " (pr-str a) ", but "
-                  (show-path p) " avoids it"))
-           (let [finals (set (:final m))
-                 out (fn [s] (some #(= s (nth % 0)) edges))]
-             (for [s (keys (:states m))
-                   :when (and (contains? from-start s) (not (finals s)) (not (out s)))]
-               (str (pr-str s) " cannot be left and is not final")))))))
+           (graph-reach-errors m edges start from-start)
+           (graph-order-errors m edges start)
+           (graph-dead-end-errors m edges from-start)))))
 
 (defn- invariant-check
   "A fn of one value that returns the first invariant of state `s` it
@@ -3811,6 +3940,169 @@
   from the state's own integers; it makes twice as many of those."
   4)
 
+(defn- run-draw-arg
+  "One argument of type t for a run's step, drawn with seed sd: an edge's
+  fixed value as is, else a generated value, quoted.  From draw
+  guard-draws on, an integer is first sought in pool."
+  [tenv pool t sd i]
+  (if (fixed-arg? t)
+    (second t)
+    (list 'quote
+          (let [g (type->gen t tenv)
+                x (when (and (>= i guard-draws) (seq pool)
+                             (contains? '#{Nat Int} (plain t)))
+                    (gen/generate (gen/elements pool) 30 sd))]
+            (if (and (some? x) (conforms? t x tenv)) x (gen/generate g 30 sd))))))
+
+(defn- run-draw
+  "Draw i of the arguments args of a step from state value v, at seed r:
+  its pool is v's own integers and their neighbours."
+  [tenv v args r i]
+  (let [pool (vec (distinct (mapcat (fn [n] [n (inc n) (dec n)])
+                                    (filter integer? (tree-seq coll? seq v)))))]
+    (vec (map-indexed (fn [j t] (run-draw-arg tenv pool t (+ r j 1 (* 104729 i)) i))
+                      args))))
+
+(defn- run-eval
+  "form, evaluated in the spec's namespace."
+  [spec-ns form]
+  (binding [*ns* (the-ns spec-ns)] (eval form)))
+
+(defn- run-guard-holds?
+  "Does guard hold of a call with call-args?  A guard that throws does not."
+  [{:keys [spec-ns qualify-form]} guard call-args]
+  (try (boolean (run-eval spec-ns (qualify-form (guard-of guard call-args))))
+       (catch Throwable _ false)))
+
+(defn- run-call-edge
+  "Call edge e's fn on state value v with drawn arguments, at seed r:
+  {:v result}, with :passes on a guarded edge and :case-tos on a step of
+  cases, or {:thrown msg}.  A searching step looks for arguments its
+  guard takes."
+  [{:keys [spec-ns tenv qualify-form] :as rc} v {:keys [f args pos guard cases]} r search?]
+  (let [call-args (fn [avs] (insert-at avs pos (list 'quote v)))
+        passes? #(run-guard-holds? rc guard (call-args %))
+        ;; every other step takes its first draw, so a
+        ;; run still meets the guard's refusals
+        avs (if (and guard (or search? (odd? r)))
+              (let [tries (map #(run-draw tenv v args r %) (range (* 3 guard-draws)))]
+                (or (first (filter passes? tries)) (first tries)))
+              (run-draw tenv v args r 0))
+        call (qualify-form (apply list f (call-args avs)))]
+    (try (cond-> {:v (run-eval spec-ns call)}
+           guard (assoc :passes (passes? avs))
+           ;; a step of cases: the targets of whichever case holds
+           cases (assoc :case-tos
+                        (some (fn [c] (when (run-guard-holds? rc (:guard c) (call-args avs))
+                                        (:tos c)))
+                              cases)))
+         (catch Throwable ex {:thrown (ex-message ex)}))))
+
+(defn- run-steps-to
+  "A memoized fn of state s: how many steps each state is from s, by the
+  graph's edges, grouped by the state they leave."
+  [edges]
+  (let [preds (reduce (fn [m [from es]] (reduce #(update %1 %2 (fnil conj #{}) from) m (mapcat :tos es)))
+                      {} edges)]
+    (memoize
+      (fn [s]
+        (loop [d {s 0}, frontier [s], k 1]
+          (let [nxt (distinct (remove d (mapcat preds frontier)))]
+            (if (empty? nxt)
+              d
+              (recur (into d (map #(vector % k) nxt)) nxt (inc k)))))))))
+
+(defn- run-context
+  "What every run of graph g shares: its edges by the state they leave,
+  each state's invariant check, the start value (::none when it throws),
+  the count of each step's refusals, and the rest of graph-runs' args."
+  [[gname m :as g] spec-ns tenv invs qualify-form seed]
+  (let [depth (or (:depth m) default-depth)
+        edges (group-by :from (graph-edges g))
+        checks (into {} (for [s (keys (:states m))]
+                          [s (invariant-check invs gname s spec-ns qualify-form)]))
+        start-v (try (run-eval spec-ns (qualify-form (second (:start m))))
+                     (catch Throwable _ ::none))]
+    {:m m :st (:start m) :spec-ns spec-ns :tenv tenv :qualify-form qualify-form :seed seed
+     :depth depth :edges edges :checks checks :start-v start-v
+     ;; a guard compares an argument with the state, most often: a
+     ;; payment with the order's total.  On a searching step a draw it
+     ;; refuses is tried again, then with the state's own integers and
+     ;; their neighbours, so a run gets past a guard a random value
+     ;; rarely meets.  Each step's refusal is counted, by edge
+     :refusals (atom {})
+     ;; how many steps each state is from s, by the graph's edges
+     :steps-to (run-steps-to edges)}))
+
+(defn- run-edges
+  "The edges out of state a run may take: on a run toward a state, those
+  that bring it closer when there are any."
+  [{:keys [edges steps-to]} state toward]
+  (let [es (get edges state)]
+    (if-let [d (some-> toward steps-to)]
+      (or (seq (filter (fn [e] (some #(< (get d % ##Inf) (get d state ##Inf)) (:tos e))) es))
+          es)
+      es)))
+
+(defn- run-step
+  "A run's step from state, at value v, by edge e at seed r: {:land s :v
+  nv} to go on, or {:reason why} where the landing breaks the graph."
+  [{:keys [m tenv refusals checks] :as rc} state v e r toward]
+  (let [{:keys [tos guard else]} e
+        {nv :v thrown :thrown passes :passes case-tos :case-tos} (run-call-edge rc v e r (boolean toward))
+        ;; a case refused is no refusal when another case holds
+        refused (and guard (not passes) (not case-tos))
+        tos (if (and guard (not passes) case-tos) case-tos tos)
+        _ (when guard
+            (swap! refusals update [state (:f e)]
+                   (fnil #(update % (if refused :refused :passed) inc)
+                         {:refused 0 :passed 0})))
+        tos (if refused (if (= :keep else) [state] [else]) tos)
+        conforms (fn [s v] (try (conforms? (get (:states m) s) v tenv) (catch Throwable _ false)))
+        land (first (filter #(conforms % nv) tos))]
+    (cond
+      thrown {:reason (str "a " (:f e) " from " (pr-str state) " at " (pr-str v)
+                           " throws: " thrown)}
+      (and refused (= :keep else) (not= v nv))
+      {:reason (str "a " (:f e) " takes " (pr-str v) " to " (pr-str nv)
+                    ", though its guard fails there and it must leave it as it was")}
+      (nil? land)
+      {:reason (str "a " (:f e) " takes " (pr-str v) " to " (pr-str nv)
+                    ", which is in none of " (str/join ", " (map pr-str tos)))}
+      :else
+      (if-let [pred ((checks land) nv)]
+        {:reason (str "a " (:f e) " takes " (pr-str v) " to " (pr-str nv) ", which breaks"
+                      " the invariant of " (pr-str land) ": " (pr-str pred))}
+        {:land land :v nv}))))
+
+(defn- graph-run
+  "Run i through the graph from its start.  A run toward a state takes,
+  at each step, an edge that brings it closer when there is one, and
+  looks for arguments its guard takes.  {:path path}, or with :value
+  and :reason where it fails."
+  [{:keys [st start-v depth seed] :as rc} i toward]
+  (loop [state (first st), v start-v, path [(first st)], k 0]
+    (let [es (run-edges rc state toward)]
+      (if (or (empty? es) (= k depth) (and toward (= state toward)))
+        {:path path}
+        (let [r (+ (or seed 0) (* 7919 i) (* 31 k))
+              e (nth es (gen/generate (gen/choose 0 (dec (count es))) 30 r))
+              {:keys [land reason] nv :v} (run-step rc state v e r toward)]
+          (if reason
+            {:path path :value v :reason reason}
+            (recur land nv (conj path land) (inc k))))))))
+
+(defn- runs-toward-finals
+  "For each final state no run of rs reached, runs toward it, until one
+  gets there."
+  [rc n finals rs]
+  (let [missed (remove (set (mapcat :path rs)) finals)]
+    (doall (mapcat (fn [f]
+                     (let [ts (map #(graph-run rc (+ n %) f) (range n))]
+                       (concat (take-while #(not (some #{f} (:path %))) ts)
+                               (take 1 (drop-while #(not (some #{f} (:path %))) ts)))))
+                   missed))))
+
 (defn- graph-runs
   "Walk :runs runs through the graph's real steps.  Each starts at the
   :start value and takes up to :depth steps (default 20): at each, an
@@ -3821,122 +4113,18 @@
   carries the path walked, the value it was at and the reason."
   [[gname m :as g] spec-ns tenv invs qualify-form seed]
   (when-let [n (:runs m)]
-    (let [st (:start m)
-          _ (when-not (vector? st)
-              (fail! "graph `" gname "`: :runs needs a :start of [state value] to walk from"))
-          depth (or (:depth m) default-depth)
-          edges (group-by :from (graph-edges g))
-          checks (into {} (for [s (keys (:states m))]
-                            [s (invariant-check invs gname s spec-ns qualify-form)]))
-          start-v (try (binding [*ns* (the-ns spec-ns)] (eval (qualify-form (second st))))
-                       (catch Throwable _ ::none))
-          pick (fn [k r] (gen/generate (gen/choose 0 (dec k)) 30 r))
-          ;; a guard compares an argument with the state, most often: a
-          ;; payment with the order's total.  On a searching step a draw it
-          ;; refuses is tried again, then with the state's own integers and
-          ;; their neighbours, so a run gets past a guard a random value
-          ;; rarely meets.  Each step's refusal is counted, by edge
-          refusals (atom {})
-          draw (fn [v args r i]
-                 (let [pool (vec (distinct (mapcat (fn [n] [n (inc n) (dec n)])
-                                                   (filter integer? (tree-seq coll? seq v)))))]
-                   (vec (map-indexed
-                          (fn [j t]
-                            (if (fixed-arg? t)
-                              (second t)
-                              (list 'quote
-                                    (let [g (type->gen t tenv)
-                                          sd (+ r j 1 (* 104729 i))
-                                          x (when (and (>= i guard-draws) (seq pool)
-                                                       (contains? '#{Nat Int} (plain t)))
-                                              (gen/generate (gen/elements pool) 30 sd))]
-                                      (if (and (some? x) (conforms? t x tenv)) x (gen/generate g 30 sd))))))
-                          args))))
-          call-edge (fn [v {:keys [f args pos guard cases]} r search?]
-                      (let [ev #(binding [*ns* (the-ns spec-ns)] (eval %))
-                            call-args (fn [avs] (insert-at avs pos (list 'quote v)))
-                            passes? #(try (boolean (ev (qualify-form (guard-of guard (call-args %)))))
-                                          (catch Throwable _ false))
-                            ;; every other step takes its first draw, so a
-                            ;; run still meets the guard's refusals
-                            avs (if (and guard (or search? (odd? r)))
-                                  (let [tries (map #(draw v args r %) (range (* 3 guard-draws)))]
-                                    (or (first (filter passes? tries)) (first tries)))
-                                  (draw v args r 0))
-                            call (qualify-form (apply list f (call-args avs)))]
-                        (try (cond-> {:v (ev call)}
-                               guard (assoc :passes (passes? avs))
-                               ;; a step of cases: the targets of whichever case holds
-                               cases (assoc :case-tos
-                                            (some (fn [c] (when (try (boolean (ev (qualify-form (guard-of (:guard c) (call-args avs)))))
-                                                                     (catch Throwable _ false))
-                                                            (:tos c)))
-                                                  cases)))
-                             (catch Throwable ex {:thrown (ex-message ex)}))))
-          conforms (fn [s v] (try (conforms? (get (:states m) s) v tenv) (catch Throwable _ false)))
-          ;; how many steps each state is from s, by the graph's edges
-          preds (reduce (fn [m [from es]] (reduce #(update %1 %2 (fnil conj #{}) from) m (mapcat :tos es)))
-                        {} edges)
-          steps-to (memoize
-                     (fn [s]
-                       (loop [d {s 0}, frontier [s], k 1]
-                         (let [nxt (distinct (remove d (mapcat preds frontier)))]
-                           (if (empty? nxt)
-                             d
-                             (recur (into d (map #(vector % k) nxt)) nxt (inc k)))))))
-          ;; a run toward a state takes, at each step, an edge that brings it
-          ;; closer when there is one, and looks for arguments its guard takes
-          run (fn [i & [toward]]
-                (loop [state (first st), v start-v, path [(first st)], k 0]
-                  (let [es (get edges state)
-                        es (if-let [d (some-> toward steps-to)]
-                             (or (seq (filter (fn [e] (some #(< (get d % ##Inf) (get d state ##Inf)) (:tos e))) es))
-                                 es)
-                             es)]
-                    (if (or (empty? es) (= k depth) (and toward (= state toward)))
-                      {:path path}
-                      (let [r (+ (or seed 0) (* 7919 i) (* 31 k))
-                            {:keys [tos guard else] :as e} (nth es (pick (count es) r))
-                            {nv :v thrown :thrown passes :passes case-tos :case-tos} (call-edge v e r (boolean toward))
-                            ;; a case refused is no refusal when another case holds
-                            refused (and guard (not passes) (not case-tos))
-                            tos (if (and guard (not passes) case-tos) case-tos tos)
-                            _ (when guard
-                                (swap! refusals update [state (:f e)]
-                                       (fnil #(update % (if refused :refused :passed) inc)
-                                             {:refused 0 :passed 0})))
-                            tos (if refused (if (= :keep else) [state] [else]) tos)
-                            land (first (filter #(conforms % nv) tos))
-                            fail (fn [why] {:path path :value v :reason why})]
-                        (cond
-                          thrown (fail (str "a " (:f e) " from " (pr-str state) " at " (pr-str v)
-                                            " throws: " thrown))
-                          (and refused (= :keep else) (not= v nv))
-                          (fail (str "a " (:f e) " takes " (pr-str v) " to " (pr-str nv)
-                                     ", though its guard fails there and it must leave it as it was"))
-                          (nil? land)
-                          (fail (str "a " (:f e) " takes " (pr-str v) " to " (pr-str nv)
-                                     ", which is in none of " (str/join ", " (map pr-str tos))))
-                          :else
-                          (if-let [pred ((checks land) nv)]
-                            (fail (str "a " (:f e) " takes " (pr-str v) " to " (pr-str nv) ", which breaks"
-                                       " the invariant of " (pr-str land) ": " (pr-str pred)))
-                            (recur land nv (conj path land) (inc k)))))))))]
-      (if (= ::none start-v)
+    (when-not (vector? (:start m))
+      (fail! "graph `" gname "`: :runs needs a :start of [state value] to walk from"))
+    (let [rc (run-context g spec-ns tenv invs qualify-form seed)]
+      (if (= ::none (:start-v rc))
         {:failures [] :visited #{}}
-        (let [rs (doall (map run (range n)))
+        (let [rs (doall (map #(graph-run rc % nil) (range n)))
               ;; a final state no run happened to reach: runs toward it,
               ;; until one gets there
-              missed (remove (set (mapcat :path rs)) (:final m))
-              toward (doall (mapcat (fn [f]
-                                      (let [ts (map #(run (+ n %) f) (range n))]
-                                        (concat (take-while #(not (some #{f} (:path %))) ts)
-                                                (take 1 (drop-while #(not (some #{f} (:path %))) ts)))))
-                                    missed))
-              rs (concat rs toward)]
+              rs (concat rs (runs-toward-finals rc n (:final m) rs))]
           {:failures (vec (distinct (filter :reason rs)))
            :visited (set (mapcat :path rs))
-           :refusals @refusals})))))
+           :refusals @(:refusals rc)})))))
 
 (defn- vacuous-invariants
   "Invariants the state's own type already says: the prover shows them
