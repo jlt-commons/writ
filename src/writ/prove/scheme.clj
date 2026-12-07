@@ -41,6 +41,49 @@
                         (map? ty) (update-vals ty plain)
                         :else ty))
 
+(defn- seq-cases
+  "The cases of v of type (List el) or (Vec el): empty (and nil for a List),
+  or a head and a tail."
+  [v ty nm]
+  (let [el (second ty) h (nm "h") tl (nm "t")]
+    (cond-> []
+      (= 'List (first ty)) (conj {:desc (str v " = nil") :value t/tnil :types {} :smaller []})
+      true (conj {:desc (str v " = ()") :value [:sq t/enil] :types {} :smaller []})
+      true (conj {:desc (str v " = (" h " & " tl ")")
+                  :value [:sq [:econs h tl]]
+                  :types {h el tl {:writ/elems el}}
+                  :smaller (cond-> [[:sq tl] [:sq t/enil]]
+                             (= 'List (first ty)) (conj t/tnil))}))))
+
+(defn- nat-cases [v nm]
+  (let [p (nm "p")]
+    [{:desc (str v " = 0") :value [:lit 0] :types {} :smaller []}
+     {:desc (str v " = " p " + 1") :value [:lin 1 [[p 1]]] :types {p 'Nat} :smaller [p]}]))
+
+(defn- data-type?
+  "Is ty a data type tenv declares (not a type variable)?"
+  [ty tenv]
+  (let [h (if (seq? ty) (first ty) ty)]
+    (and (symbol? h) (get tenv h) (not (:tvar (get tenv h))))))
+
+(defn- ctor-cases
+  "One case per constructor of the data type ty, its fields as fresh
+  variables, those of type ty itself smaller."
+  [v ty tenv nm]
+  (let [[h args] (if (seq? ty) [(first ty) (vec (rest ty))] [ty []])
+        d (get tenv h)
+        sub (zipmap (:params d) args)
+        subst-ty (fn st [x] (cond (symbol? x) (get sub x x)
+                                  (seq? x) (apply list (map st x))
+                                  :else x))]
+    (vec (for [[c info] (sort-by (comp str key) (:ctors d))
+               :let [fs (mapv subst-ty (:fields info))
+                     vs (mapv #(nm (str (str/lower-case (str c)) (inc %))) (range (count fs)))]]
+           {:desc (str v " = [:" c (apply str (map #(str " " %) vs)) "]")
+            :value [:sq (t/elems-of (into [[:lit (keyword (str c))]] vs))]
+            :types (zipmap vs fs)
+            :smaller (vec (for [[x f] (map vector vs fs) :when (= (plain f) ty)] x))}))))
+
 (defn cases
   "The cases of variable v of type ty: [{:desc :value :types {var type}
   :smaller [term]}], or nil when ty is not inductive."
@@ -48,38 +91,9 @@
   (let [ty (plain ty)
         nm (fn [s] (symbol (str v "-" s)))]
     (cond
-      (and (seq? ty) (contains? '#{List Vec} (first ty)))
-      (let [el (second ty) h (nm "h") tl (nm "t")]
-        (cond-> []
-          (= 'List (first ty)) (conj {:desc (str v " = nil") :value t/tnil :types {} :smaller []})
-          true (conj {:desc (str v " = ()") :value [:sq t/enil] :types {} :smaller []})
-          true (conj {:desc (str v " = (" h " & " tl ")")
-                      :value [:sq [:econs h tl]]
-                      :types {h el tl {:writ/elems el}}
-                      :smaller (cond-> [[:sq tl] [:sq t/enil]]
-                                 (= 'List (first ty)) (conj t/tnil))})))
-
-      (= 'Nat ty)
-      (let [p (nm "p")]
-        [{:desc (str v " = 0") :value [:lit 0] :types {} :smaller []}
-         {:desc (str v " = " p " + 1") :value [:lin 1 [[p 1]]] :types {p 'Nat} :smaller [p]}])
-
-      (let [h (if (seq? ty) (first ty) ty)]
-        (and (symbol? h) (get tenv h) (not (:tvar (get tenv h)))))
-      (let [[h args] (if (seq? ty) [(first ty) (vec (rest ty))] [ty []])
-            d (get tenv h)
-            sub (zipmap (:params d) args)
-            subst-ty (fn st [x] (cond (symbol? x) (get sub x x)
-                                      (seq? x) (apply list (map st x))
-                                      :else x))]
-        (vec (for [[c info] (sort-by (comp str key) (:ctors d))
-                   :let [fs (mapv subst-ty (:fields info))
-                         vs (mapv #(nm (str (str/lower-case (str c)) (inc %))) (range (count fs)))]]
-               {:desc (str v " = [:" c (apply str (map #(str " " %) vs)) "]")
-                :value [:sq (t/elems-of (into [[:lit (keyword (str c))]] vs))]
-                :types (zipmap vs fs)
-                :smaller (vec (for [[x f] (map vector vs fs) :when (= (plain f) ty)] x))})))
-
+      (and (seq? ty) (contains? '#{List Vec} (first ty))) (seq-cases v ty nm)
+      (= 'Nat ty) (nat-cases v nm)
+      (data-type? ty tenv) (ctor-cases v ty tenv nm)
       :else nil)))
 
 (defn int-bound?
