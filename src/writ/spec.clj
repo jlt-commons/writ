@@ -2531,6 +2531,18 @@
                      " nested or multiple `recur` forms are not supported")))))))
   nil)
 
+(defn- validate-decreases-via! [e]
+  (let [via (get-in e [::proof :decreases-via])]
+    (doseq [[f _] via]
+      (when-not (contains? (:anns e) f)
+        (fail! "`decreases-via " f "` names no signed fn"))
+      (when-not (get-in e [:contracts f :decreases])
+        (fail! "`decreases-via " f "` needs an `ann " f "` :decreases measure"))
+      (when (some #(= f (:fn %)) (:loop-specs e))
+        (fail! "`decreases-via " f "` cannot be combined with `loop-spec " f
+               "`; loop termination lemmas are not supported in this increment"))))
+  nil)
+
 (defn- static-check
   "Run writ's rules over the target's source with the spec's types, each
   refinement read as its base type.  Returns {:ok true :defns {name
@@ -2558,6 +2570,7 @@
       (when (seq missing)
         (fail! "the spec gives `" (first missing) "` a signature, but `" target
                "` defines no fn `" (first missing) "`"))
+      (validate-decreases-via! e)
       (validate-loop-specs! target (:loop-specs e) forms)
       (let [forms* (mapv (fn [f]
                            (if (and (ck/defn-form? f) (contains? anns (second f)))
@@ -2570,6 +2583,8 @@
         (binding [ck/*affine* false
                   ck/*descend-all* true
                   ck/*loop-spec-fns* (set (map :fn (:loop-specs e)))
+                  ck/*decreases-via* (set (keys (get-in e [::proof :decreases-via])))
+                  ck/*decreases-obligations* (atom [])
                   ty/*tagged* true
                   book/*forms-accepted* spec-forms-accepted
                   ;; by the qualified name an alias resolves to, and by a
@@ -2586,12 +2601,17 @@
                                              (into {} (for [[r q] refers :when (contains? (:assumes e) q)]
                                                         [r (sig-of q)]))))]
           (book/check-book (vec (concat nsf data others)))
-        (let [proofs (loop/check-specs (:loop-specs e) anns (:contracts e) others)
+        (let [obligations @ck/*decreases-obligations*
+              _ (doseq [[f _] (get-in e [::proof :decreases-via])]
+                  (when-not (some #(and (= f (:fn %)) (= :decreases (:kind %))) obligations)
+                    (fail! "`decreases-via " f "` names a fn with no self-call or function-tail `recur`")))
+              proofs (loop/check-specs (:loop-specs e) anns (:contracts e) others)
               evidence (into {}
                              (for [spec (:loop-specs e)
                                    :let [f (first (filter #(and (seq? %) (= (:fn spec) (second %))) others))]]
                                [(:fn spec) {:target target :form f :spec spec :sig (get anns (:fn spec))}]))]
-          {:ok true :defns defns :loop-proofs proofs :loop-evidence evidence}))))
+          {:ok true :defns defns :loop-proofs proofs :loop-evidence evidence
+           :decreases-obligations obligations}))))
     (catch Throwable e
       {:ok false :error (or (ex-message e) (str e))})))
 

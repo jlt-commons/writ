@@ -1,6 +1,8 @@
 (ns writ.termination
   "Render deferred recursive termination obligations as ordinary law propositions."
-  (:require [writ.lower :as l]))
+  (:require [clojure.walk :as walk]
+            [writ.lower :as l]
+            [writ.measure :as measure]))
 
 (defn form [ast]
   (case (:op ast)
@@ -93,3 +95,40 @@
      :guard-law true
      :termination true
      :opts {:require :proved}}))
+
+
+(defn- resolve-aliases [ast binds]
+  (walk/postwalk
+    (fn [node]
+      (if (and (map? node) (= :ref (:op node)) (contains? binds (:name node)))
+        (resolve-aliases (get binds (:name node)) binds)
+        node))
+    ast))
+
+(defn defer!
+  "Collect one recursive decrease and any companions the linear solver cannot read."
+  [nm measures params args info path requires preserve-nats? obligations]
+  (let [params (vec (remove #{'&} params))
+        binds (:binds info)
+        args (mapv #(resolve-aliases % binds) args)
+        path (mapv (fn [[ast positive?]] [(resolve-aliases ast binds) positive?]) path)
+        ordinal (inc (count (filter #(and (= nm (:fn %)) (= :decreases (:kind %)))
+                                    @obligations)))
+        base {:fn nm :kind :decreases :ordinal ordinal :params params :args args
+              :path path :measures measures :requires requires}]
+    (swap! obligations conj base)
+    (when requires
+      (try
+        (measure/check-companions! nm params args info path requires false :requires)
+        (catch clojure.lang.ExceptionInfo e
+          (when-not (:measure/unsupported (ex-data e)) (throw e))
+          (swap! obligations conj (assoc base :kind :requires)))))
+    (when preserve-nats?
+      (try
+        (measure/check-companions! nm params args info path requires true :nat)
+        (catch clojure.lang.ExceptionInfo e
+          (when-not (:measure/unsupported (ex-data e)) (throw e))
+          (doseq [[i p] (map-indexed vector params)
+                  :when (= 'Nat (get (:param-types info) p))]
+            (swap! obligations conj (assoc base :kind :nat :nat-index i))))))
+    nil))

@@ -1,6 +1,7 @@
 (ns writ.termination-test
   (:require [clojure.test :refer [deftest is testing]]
             [writ.lower :as l]
+            [writ.spec :as spec]
             [writ.termination :as t]))
 
 (defn- lower [form locals]
@@ -88,3 +89,79 @@
                        (list '<= 0 (list '* (list 'dec p) (list 'dec p)))
                        (list '< (list '* (list 'dec p) (list 'dec p)) (list '* p p))))
            (:prop law)))))
+
+
+(defn- via-static [target contract]
+  (#'spec/static-check
+    {:target target
+     :data []
+     :anns {'walk {:params '[Nat] :ret 'Nat}}
+     :contracts {'walk contract}
+     :writ.spec/proof {:decreases-via {'walk {}}}}))
+
+(defn- path-form [path]
+  (mapv (fn [[ast positive?]] [(t/form ast) positive?]) path))
+
+(deftest collects-every-deferred-call-in-walk-order
+  (let [r (via-static 'writ.spec-demo.termination-collection
+                      {:requires '(fn [n] (<= 0 n))
+                       :decreases '[(* n n)]})
+        obligations (:decreases-obligations r)]
+    (is (:ok r) (:error r))
+    (is (= [1 2 3] (map :ordinal obligations)))
+    (is (= [:decreases :decreases :decreases] (map :kind obligations)))
+    (is (= '[[(pos? n) true]]
+           (path-form (:path (first obligations)))))
+    (is (= '[[(pos? n) false] [(neg? n) true]]
+           (path-form (:path (second obligations)))))
+    (is (= '[[(pos? n) false] [(neg? n) false]]
+           (path-form (:path (nth obligations 2)))))
+    (is (= '[(dec n) 0]
+           (take 2 (map (comp t/form first :args) obligations))))
+    (is (= 'n (last (t/form (first (:args (nth obligations 2)))))))
+    (is (every? #(= '[(* n n)] (:measures %)) obligations))))
+
+(deftest rejects-decreases-via-with-loop-spec
+  (let [r (#'spec/static-check
+            {:target 'writ.spec-demo.loop-count
+             :data []
+             :anns {'count-to {:params '[Nat] :ret 'Nat}}
+             :contracts {'count-to {:decreases '[(- n i)]}}
+             :loop-specs [{:fn 'count-to :bindings '[i sum]
+                           :opts {:invariant '(fn [i sum] (and (<= 0 i n) (= sum i)))
+                                  :decreases '[(- n i)]}}]
+             :writ.spec/proof {:decreases-via {'count-to {}}}})]
+    (is (not (:ok r)))
+    (is (re-find #"decreases-via" (:error r)))
+    (is (re-find #"loop-spec" (:error r)))))
+
+(deftest invalid-companions-fail-immediately
+  (let [requires (via-static 'writ.spec-demo.termination-bad-requires
+                             {:requires '(fn [n] (<= 0 n))
+                              :decreases '[(* n n)]})
+        nat (via-static 'writ.spec-demo.termination-bad-nat
+                        {:decreases '[(* n n)]})]
+    (is (re-find #"does not preserve its :requires" (:error requires)))
+    (is (re-find #"expects Nat|does not keep Nat" (:error nat)))))
+
+(deftest unsupported-companions-become-proof-obligations
+  (let [requires (via-static 'writ.spec-demo.termination-unsupported-requires
+                             {:requires '(fn [n] (= n (count [n])))
+                              :decreases '[(* n n)]})
+        nat (via-static 'writ.spec-demo.termination-unsupported-nat
+                        {:decreases '[(* n n)]})]
+    (is (:ok requires) (:error requires))
+    (is (= [:decreases :requires]
+           (map :kind (:decreases-obligations requires))))
+    (is (:ok nat) (:error nat))
+    (is (= [:decreases :nat]
+           (map :kind (:decreases-obligations nat))))
+    (is (= 0 (:nat-index (second (:decreases-obligations nat)))))))
+
+
+(deftest validates-deferred-declarations-against-the-contract-and-calls
+  (let [missing (via-static 'writ.spec-demo.termination-collection {})
+        no-calls (via-static 'writ.spec-demo.termination-nonrecursive
+                             {:decreases '[(* n n)]})]
+    (is (re-find #"needs an `ann walk` :decreases" (:error missing)))
+    (is (re-find #"no self-call" (:error no-calls)))))
