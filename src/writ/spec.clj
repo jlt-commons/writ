@@ -458,6 +458,19 @@
   ([id text] (question* id text {}))
   ([id text opts] (question* id text opts)))
 
+(defmacro trigger
+  "Attach single/multi-key syntactic trigger patterns to a collection predicate."
+  [patterns body]
+  (when-not (and (vector? patterns) (seq patterns))
+    (fail! "trigger has no alternatives"))
+  (doseq [p patterns]
+    (when-not (and (vector? p) (seq p))
+      (fail! "each trigger alternative must be a nonempty pattern vector, had: " (pr-str p))))
+  `(-trigger ~(pr-str patterns) ~body))
+
+(defn -trigger [_ body]
+  body)
+
 (defmacro recommends
   "State which inputs make a spec helper's result meaningful. Checked on calls
   reached while writ evaluates the spec, not as a proof precondition."

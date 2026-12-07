@@ -71,7 +71,8 @@
 
   `formula` is deterministic, so the proof checker rebuilds it and checks
   the solver's certificate for it."
-  (:require [writ.prove.term :as t :refer [head]]
+  (:require [clojure.edn :as edn]
+            [writ.prove.term :as t :refer [head]]
             [writ.kind :as kind]
             [writ.solve :as solve]
             [writ.work :as work]))
@@ -1125,12 +1126,22 @@
     (swap! st update :defs conj-all @facts)
     w))
 
+(defn- check-trigger-position [f]
+  (when-let [term (:term f)]
+    (let [body (nth term 2)
+          tagged? (fn [x] (and (vector? x) (= :call (first x)) (= '-trigger (second x))))]
+      (when (and (some tagged? (tree-seq coll? seq body))
+                 (not (tagged? body)))
+        (throw (ex-info "Writ: trigger must wrap the whole predicate body"
+                        {:trigger/error :position}))))))
+
 (defn- for-all!
   "The formula for 'f holds of every element of view v': a boolean with its
   failing side now, at a fresh witness key, and its holding side at each key
   the formula reads, when quantifiers are instantiated; and f at each
   element the view has that no key holds."
   [st v f]
+  (check-trigger-position f)
   (let [[base kt] (view-base v)]
     ;; where a throw must be ruled out: f run at a key of its own, apart
     ;; from the witness, on the path where the view has an element there,
@@ -1143,13 +1154,15 @@
           w (witness-key st kt)
           [c e] (view-at st v w)
           ;; evaluated before the swap below: evaluation swaps st itself
-          fails (conj-f c [:not (truth (apply-fn st f [e]))])
+          result (apply-fn st f [e])
+          fails (conj-f c [:not (truth result)])
           extra (reduce conj-f true (for [[c e] (view-extra st v)]
                                       [:or [:not c] (truth (apply-fn st f [e]))]))]
       (swap! st #(-> %
                      (update :defs conj [:=> [:not b] fails])
                      (cond-> (< (:gen % 0) max-gen) (update-in [:ground (:id base) (:args base)] (fnil conj []) w))
-                     (update :quants (fnil conj []) {:b b :view v :f f :gen (:gen % 0)})))
+                     (update :quants (fnil conj []) {:b b :view v :f f :gen (:gen % 0)
+                                                    :trigger (:trigger result)})))
       (conj-f b extra))))
 
 (defn- negated [st f]
@@ -1836,6 +1849,7 @@
                    :else {:bool (unknown! st f x :bool)}))
             a)
       identity a
+      -trigger (assoc b :trigger (edn/read-string (concrete st a)))
       hash-set (finite-set st (map (fn [x] [true x]) args) true)
       set (lift st (fn [x] (cond (:set x) {:set (assoc (:set x) :distinct true)}
                                  (as-view x)

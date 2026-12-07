@@ -45,7 +45,7 @@
   {:path "src/writ/prove/smt.clj"
    :sha256 "001a68b29fd630abc912beeb3413416736a7c9f25fce3fb35bfb4b436eef1393"}
   {:path "src/writ/prove/symbolic.clj"
-   :sha256 "273ceac4af8cdc1bb8c5f40bf912d8cdd34984d99db79099df7fa864a56a3d50"}
+   :sha256 "6a2e9054105f699aecbcf777a7b467636592e3e5d100de269baca949d7d16b16"}
   {:path "src/writ/prove/term.clj"
    :sha256 "a3b520e9909bc3cb01071a1480c9d983a23876be0e4e17771630cfac6ce829e6"}
   {:path "src/writ/prove/translate.clj"
@@ -59,7 +59,7 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "75453d2933d987affea77a6aa875d18b78e71e5a636afae69264cc0f99dca232"}
   {:path "src/writ/spec.clj"
-   :sha256 "443cf818604788495383eca13911a1d99c5c466357ef687d391a9b31ae65d4e3"}
+   :sha256 "e09999288f2a470e9ba9ad6c520622c0d87a7f1b9287b111dd35a4bebb892860"}
   {:path "src/writ/termination.clj"
    :sha256 "44b079de45cf4b22c27cb0c791605461eacd5a861191ceb42a8ffd0c10e9aacd"}
   {:path "src/writ/types.clj"
