@@ -4852,6 +4852,30 @@
                           (:arglists (meta v))))]
     (vec (or al (map #(symbol (str "arg" %)) (range n))))))
 
+(defn- check-args!
+  "Fail unless each of args meets its param type in sig, as conformers
+  oks check them, and the args together meet requires."
+  [nm sig oks argn requires args]
+  (doseq [[i t ok? a] (map vector (range) (:params sig) oks args)]
+    (when-not (ok? a)
+      (fail! "`" nm "` argument " (inc i) " (" (nth argn i (str "arg" i)) ") expects "
+             (pr-str t) ", got " (pr-str a))))
+  (when (and requires (not ((:f requires) args)))
+    (fail! "`" nm "` requires " (pr-str (:test requires)) ", but is called with " (pr-str (vec args)))))
+
+(defn- check-result!
+  "Fail unless r, returned for args, meets sig's return type, as ret?
+  checks it, and ensures."
+  [nm sig tenv ret? ensures args r]
+  (when-not (ret? r)
+    (fail! "`" nm "` returns " (pr-str (:ret sig)) ", but returned " (pr-str r)
+           " for arguments " (pr-str (vec args))
+           (when-let [w (try (why-not (:ret sig) r tenv) (catch Throwable _ nil))]
+             (str ": " w))))
+  (when (and ensures (not ((:f ensures) (concat args [r]))))
+    (fail! "`" nm "` returns " (pr-str r) " for arguments " (pr-str (vec args))
+           ", which breaks its :ensures " (pr-str (:test ensures)))))
+
 (defn- checked
   ([nm f sig tenv argn] (checked nm f sig tenv argn nil))
   ([nm f sig tenv argn {:keys [requires ensures assumed]}]
@@ -4863,23 +4887,11 @@
        ;; writ's own call, or the dependency calling itself
        (apply f args)
        (do
-         (doseq [[i t ok? a] (map vector (range) (:params sig) @params? args)]
-           (when-not (ok? a)
-             (fail! "`" nm "` argument " (inc i) " (" (nth argn i (str "arg" i)) ") expects "
-                    (pr-str t) ", got " (pr-str a))))
-         (when (and requires (not ((:f requires) args)))
-           (fail! "`" nm "` requires " (pr-str (:test requires)) ", but is called with " (pr-str (vec args))))
+         (check-args! nm sig @params? argn requires args)
          ;; a target fn runs as code, whoever called it; an assumed fn
          ;; runs as the dependency's own
          (let [r (binding [*in-code* (not assumed)] (apply f args))]
-           (when-not (@ret? r)
-             (fail! "`" nm "` returns " (pr-str (:ret sig)) ", but returned " (pr-str r)
-                    " for arguments " (pr-str (vec args))
-                    (when-let [w (try (why-not (:ret sig) r tenv) (catch Throwable _ nil))]
-                      (str ": " w))))
-           (when (and ensures (not ((:f ensures) (concat args [r]))))
-             (fail! "`" nm "` returns " (pr-str r) " for arguments " (pr-str (vec args))
-                    ", which breaks its :ensures " (pr-str (:test ensures))))
+           (check-result! nm sig tenv @ret? ensures args r)
            r)))))))
 
 (defn- default-proof-ns [spec-ns]
@@ -5890,6 +5902,48 @@
          (into {} (for [q assumed :when (l/host-member? q)]
                     [(symbol (str "java.lang." (namespace q)) (name q)) q]))))
 
+(defn- project-lib?
+  "lib is a project namespace, not clojure's or jolt's."
+  [lib]
+  (not (re-find #"^(clojure|jolt)\." (str lib))))
+
+(defn- defn-names-in
+  "The names lib's source defines with defn or defn-, empty when it has
+  no source on the classpath."
+  [lib]
+  (set (for [f (try (book/read-forms (source-url lib)) (catch Throwable _ nil))
+             :when (and (seq? f) (contains? '#{defn defn-} (first f)))]
+         (second f))))
+
+(defn- lib-ref-map
+  "Each alias-qualified or referred name a namespace with names uses, and
+  each name it may give an assumed fn, to the fn it names."
+  [{:keys [aliases refers] :as names} assumed]
+  (merge
+    (into {} (for [[a lib] aliases :when (project-lib? lib)
+                   f (defn-names-in lib)]
+               [(symbol (str a) (str f)) (symbol (str lib) (str f))]))
+    (into {} (for [[r q] refers :when (project-lib? (symbol (namespace q)))] [r q]))
+    (assumed-names names assumed)))
+
+(defn- ns-lib-pair
+  "{:pair [n forms refers] :deps [lib ...]} for namespace n, deps the
+  project namespaces it requires, or nil when n has no source with an ns
+  form."
+  [n assumed]
+  (let [forms (try (book/read-forms (source-url n)) (catch Throwable _ nil))
+        nsf (first (filter #(head? % "ns") forms))]
+    (when nsf
+      (let [{:keys [aliases refers] :as names} (ns-names nsf)
+            libs (distinct (concat (vals aliases) (map (comp symbol namespace) (vals refers))))]
+        ;; an assumed fn has no definition here, whatever its source
+        ;; says: a component is read through its spec, not its code
+        {:deps (filter project-lib? libs)
+         :pair [n (vec (remove #(and (seq? %) (contains? '#{defn defn-} (first %))
+                                     (contains? assumed (symbol (str n) (str (second %)))))
+                               forms))
+                (lib-ref-map names assumed)]}))))
+
 (defn- lib-pairs
   "The target and the project namespaces it requires, transitively, as
   prover pairs [ns forms refers]: refers maps each alias-qualified or
@@ -5902,32 +5956,10 @@
   ([target assumed]
   (loop [todo [target], seen #{}, out []]
     (if-let [n (first todo)]
-      (if (contains? seen n)
-        (recur (rest todo) seen out)
-        (let [forms (try (book/read-forms (source-url n)) (catch Throwable _ nil))
-              nsf (first (filter #(head? % "ns") forms))]
-          (if (nil? nsf)
-            (recur (rest todo) (conj seen n) out)
-            (let [{:keys [aliases refers] :as names} (ns-names nsf)
-                  libs (distinct (concat (vals aliases) (map (comp symbol namespace) (vals refers))))
-                  project? (fn [lib] (not (re-find #"^(clojure|jolt)\." (str lib))))
-                  deps (filter project? libs)
-                  defs-in (fn [lib] (set (for [f (try (book/read-forms (source-url lib)) (catch Throwable _ nil))
-                                               :when (and (seq? f) (contains? '#{defn defn-} (first f)))]
-                                           (second f))))
-                  ref-map (merge
-                            (into {} (for [[a lib] aliases :when (project? lib)
-                                           f (defs-in lib)]
-                                       [(symbol (str a) (str f)) (symbol (str lib) (str f))]))
-                            (into {} (for [[r q] refers :when (project? (symbol (namespace q)))] [r q]))
-                            (assumed-names names assumed))]
-              ;; an assumed fn has no definition here, whatever its source
-              ;; says: a component is read through its spec, not its code
-              (recur (concat (rest todo) deps) (conj seen n)
-                     (conj out [n (vec (remove #(and (seq? %) (contains? '#{defn defn-} (first %))
-                                                     (contains? assumed (symbol (str n) (str (second %)))))
-                                               forms))
-                                ref-map]))))))
+      (let [p (when-not (contains? seen n) (ns-lib-pair n assumed))]
+        (if p
+          (recur (concat (rest todo) (:deps p)) (conj seen n) (conj out (:pair p)))
+          (recur (rest todo) (conj seen n) out)))
       out))))
 
 (defn- hint-candidates
@@ -5943,6 +5975,30 @@
                    (for [v vs :when (< 2 (count vs))] {:induct v :vary (vec (remove #{v} vs))})
                    [{:strategy :symbolic} {:strategy :induction} {:strategy :rewriting}]
                    [{:fuel 80000}])))))
+
+(defn- candidate-lemma-form
+  "A lemma candidate as a forall form: its goal under its hypotheses."
+  [{:keys [bindings hyps goal]}]
+  (list 'forall (vec (mapcat identity bindings))
+        (if (seq hyps) (list '=> (if (next hyps) (cons 'and hyps) (first hyps)) goal) goal)))
+
+(defn- stuck-lemma
+  "A lemma for law r from raw, the goals its proof search got stuck on:
+  the first candidate that passes its tests, is proved, and proves r,
+  before spent? says the budget is gone.  prove counts each attempt."
+  [r lemmas raw ctx rets prove spent?]
+  (let [cands (take 8 (prover/lemma-candidates raw rets))
+        named (symbol (str (:law r) "-needs"))]
+    (first
+      (for [c cands
+            :while (not (spent?))
+            :let [form (candidate-lemma-form c)
+                  prop (desugar form)
+                  t (test-law ctx {:name named :prop prop} {:trials 100 :seed 1 :max-size 30})]
+            :when (contains? #{:tested :evaluated} (:status t))
+            :when (:proved (prove {:prop prop :lemma true :law named} lemmas nil))
+            :when (:proved (prove r (conj lemmas {:name named :prop prop}) nil))]
+        form))))
 
 (defn- suggest-proof
   "For a law that is tested and not proved, a hint that proves it, or a
@@ -5981,21 +6037,9 @@
         {:hint (list 'hint (:law r) h)
          :reuse-candidates (count ranked)})
       (let [raw (:stuck-raw (attempt** r lemmas nil))
-            cands (take 8 (prover/lemma-candidates raw rets))
-            named (symbol (str (:law r) "-needs"))
-            found (first
-                    (for [{:keys [bindings hyps goal]} cands
-                          :while (not (spent?))
-                          :let [form (list 'forall (vec (mapcat identity bindings))
-                                           (if (seq hyps) (list '=> (if (next hyps) (cons 'and hyps) (first hyps)) goal) goal))
-                                prop (desugar form)
-                                t (test-law ctx {:name named :prop prop} {:trials 100 :seed 1 :max-size 30})]
-                          :when (contains? #{:tested :evaluated} (:status t))
-                          :when (:proved (prove {:prop prop :lemma true :law named} lemmas nil))
-                          :when (:proved (prove r (conj lemmas {:name named :prop prop}) nil))]
-                      form))]
+            found (stuck-lemma r lemmas raw ctx rets prove spent?)]
         (if found
-          {:lemma (list 'lemma named found)
+          {:lemma (list 'lemma (symbol (str (:law r) "-needs")) found)
            :reuse-candidates (count ranked)}
           {:none (if (spent?) (str "none found within " budget " attempts") "none found")
            :reuse-candidates (count ranked)})))))
