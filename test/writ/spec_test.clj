@@ -906,3 +906,49 @@
       (finally
         (swap! spec/registry dissoc n)
         (remove-ns n)))))
+
+
+(deftest recommends-checks-only-reached-helper-calls
+  (let [r (spec/check 'writ.spec-demo.recommend-drop-spec {:seed 42})]
+    (is (not (:ok r)))
+    (is (not= :failed (:status (law-result r 'valid-drop))))
+    (is (= :failed (:status (law-result r 'invalid-empty-recommendation))))
+    (is (= :failed (:status (law-result r 'throwing-recommendation))))
+    (is (str/includes? (:message r) "recommends drop-last*"))
+    (is (str/includes? (:message r) "[]"))
+    (is (str/includes? (:message r) "(seq xs)"))
+    (is (str/includes? (:message r) "invalid-empty-recommendation"))
+    (is (str/includes? (:message r) "predicate boom"))
+    (is (not (str/includes? (:message r) "unused")))))
+
+(deftest recommends-validates-helper-existence-and-arity
+  (let [n 'writ.spec-demo.recommend-drop-spec
+        original (get @spec/registry n)]
+    (try
+      (swap! spec/registry assoc-in [n :recommends 'missing-helper]
+             {:params '[xs] :test '(seq xs)})
+      (is (thrown-with-msg? Exception #"missing-helper.*(unknown|no fn|does not exist)"
+            (spec/check n)))
+      (swap! spec/registry assoc-in [n :recommends 'drop-last*]
+             {:params '[xs extra] :test '(seq xs)})
+      (is (thrown-with-msg? Exception #"drop-last\*.*(arity|argument)"
+            (spec/check n)))
+      (finally
+        (swap! spec/registry assoc n original)))))
+
+(deftest recommends-instrumentation-nests-and-restores-original-vars
+  (let [n 'writ.spec-demo.recommend-drop-spec
+        _ (spec/unstrument n)
+        v (ns-resolve n 'drop-last*)
+        original @v]
+    (try
+      (spec/instrument n)
+      (let [wrapped @v]
+        (is (not= original wrapped))
+        (is (thrown-with-msg? Exception #"recommends drop-last*" (v [])))
+        (is (not (:ok (spec/check n {:seed 42}))))
+        (is (= wrapped @v) "a nested check restores the caller's instrument, not the raw fn"))
+      (finally
+        (spec/unstrument n)))
+    (is (= original @v))
+    (is (nil? (v [])))))
