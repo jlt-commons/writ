@@ -513,6 +513,35 @@ any generated one. A record's value may hold keys the record does not
 name, so a law that counts or lists all of its keys, or compares it with
 a map built afresh, is never proved, only tested.
 
+#### defrecord
+
+A `defrecord` of fields is a record type too. `record` gives its fields
+their types, in the defrecord's field order:
+
+```clojure
+;; the code
+(defrecord Point [x y])
+(defn shift [p dx] (assoc p :x (+ (:x p) dx)))
+
+;; the spec
+(record Point [x Int, y Int])
+(ann shift [Point Int -> Point])
+```
+
+`Point` is then the record type `{:x Int, :y Int}` whose values are Point
+records: they are built with the code's own `map->Point`, and a fn signed
+to return a `Point` must return one. A map with the same keys is not a
+Point; Clojure never finds the two equal, so a `shift` that builds
+`{:x .. :y ..}` afresh fails its signature where it returns. `->Point` and
+`map->Point` are signed from the fields, and no law is asked of them.
+
+The static check reads the defrecord as those two fns. The prover reads a
+`Point` as its fields but does not unfold the constructors: a law about
+`(:x (shift p d))` is proved, one about what `->Point` builds is tested.
+A defrecord with methods or protocols is refused, as is the record's
+class used by name, `(Point. 1 2)`, and a field read through interop,
+`(.x p)`.
+
 ### Laws
 
 A proposition is built from:

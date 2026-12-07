@@ -17,7 +17,9 @@
 (defn loud-classify [n]
   (shout (name (classify n))))
 
-(defrecord Conn [fd])
+(defrecord Conn [fd]
+  Object
+  (toString [_] (str "conn " fd)))
 
 (defn total [xs]
   (if (seq xs) (+ (first xs) (total (rest xs))) 0))

@@ -4,6 +4,7 @@
   (:require [clojure.walk :as walk]
             [clojure.string :as str]
             [writ.arity :as arity]
+            [writ.record :as record]
             [writ.book :as book]
             [writ.check :as ck]
             [writ.loop :as loop]
@@ -74,12 +75,26 @@
                "`; loop termination lemmas are not supported in this increment"))))
   nil)
 
+(defn- validate-records!
+  "Each record of the spec names a defrecord of target, with its fields
+  in its order."
+  [target recs]
+  (when (seq recs)
+    (let [defs (record/records (book/read-forms (source-url target)))]
+      (doseq [[r fields] recs
+              :let [real (get defs r)]]
+        (when-not real
+          (fail! "`record " r "` names no defrecord of " target))
+        (when (not= (vec fields) (vec real))
+          (fail! "`record " r "` gives fields " (pr-str (vec fields)) ", but the defrecord's are "
+                 (pr-str (vec real))))))))
+
 (defn- static-forms
   "The target's top-level forms, a multi-arity defn read as a defn per
   arity, and each defn a mutant stands in for read as the mutant's
   source."
   [{:keys [target] :as e}]
-  (cond->> (arity/split-forms (book/read-forms (source-url target)) target)
+  (cond->> (arity/split-forms (record/expand-forms (book/read-forms (source-url target))) target)
     ;; a mutant's source in place of the fn's own
     (:writ.spec/forms-override e)
     (mapv #(if (and (ck/defn-form? %) (contains? (:writ.spec/forms-override e) (second %)))
@@ -179,6 +194,7 @@
         (fail! "the spec gives `" (first missing) "` a signature, but `" target
                "` defines no fn `" (first missing) "`"))
       (validate-decreases-via! e)
+      (validate-records! target (:records e))
       (validate-loop-specs! target (:loop-specs e) forms)
       (let [forms* (annotate-signed e anns forms)
             [nsf others] [(filter #(head? % "ns") forms*) (remove #(head? % "ns") forms*)]]

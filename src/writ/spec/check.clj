@@ -3,6 +3,7 @@
   laws, proofs and adequacy to the report."
   (:require [clojure.edn :as edn]
             [writ.arity :as arity]
+            [writ.record :as record]
             [clojure.java.io :as io]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -461,15 +462,22 @@
         (concat (when mut? (mutants e target nm sig ctx (or seed 42) 12))
                 (when (seq sorts) (tie-flips target nm sig ctx (or seed 42) sorts)))))))
 
+(defn- record-ctors
+  "The constructors of the spec's records."
+  [e]
+  (set (mapcat record/constructor-names (keys (:records e)))))
+
 (defn- with-adequacy
   "State st with whether its laws are sound and, when they are, what
   the stand-ins of each signed fn came to."
-  [{:keys [results opts timed ctx target publics anns trials seed] :as st}]
+  [{:keys [results opts timed ctx target publics anns trials seed e] :as st}]
   (let [sound? (not-any? #(contains? #{:failed :vacuous} (:status %)) results)
         per-fn (if (and sound? (not= false (:adequacy opts)))
                  (timed :adequacy #(adequacy ctx target
                                              ;; an arity f%n of a public multi-arity f too
-                                             (sort (filter (fn [f] (contains? publics (or (first (arity/split-name f)) f)))
+                                             ;; a record's constructors are what its fields make them
+                                             (sort (filter (fn [f] (and (contains? publics (or (first (arity/split-name f)) f))
+                                                                        (not (contains? (record-ctors e) f))))
                                                            (keys anns)))
                                              ;; a step's witness is found by search, so a stand-in
                                              ;; that misses it may only be unlucky: it pins nothing
@@ -662,7 +670,7 @@
            :machines (mapv #(dissoc % :shown :step) machine-results)
            :rejected (mapv #(select-keys % [:fn :laws :rejected]) per-fn)
            :silent (silent-laws per-fn)
-           :off-graph (vec (sort-by str (remove (step-fns e)
+           :off-graph (vec (sort-by str (remove (some-fn (step-fns e) (record-ctors e))
                                                 (filter #(contains? publics %) (keys anns)))))
            :ok (check-ok? state problems graphless))))
 

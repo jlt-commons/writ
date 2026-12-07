@@ -864,8 +864,12 @@
       (and (symbol? t) (contains? refs t))
       (let [r (get refs t)
             g (guard (:base r) x refs spec-ns)
-            ;; a refinement that only names its base guards nothing of its own
-            p (when-not (true? (:pred r)) (list (symbol (str (or (:spec-ns r) spec-ns)) (str (:pred-name r))) x))]
+            ;; a refinement that only names its base guards nothing of its own;
+            ;; a record's, that the value is one, is the runtime's to check:
+            ;; the prover reads a record as its fields, and a law proved
+            ;; with no such hypothesis holds with it
+            p (when-not (or (true? (:pred r)) (:record r))
+                (list (symbol (str (or (:spec-ns r) spec-ns)) (str (:pred-name r))) x))]
         (cond (and g p) (list 'and g p) g g :else p))
       (and (seq? t) (= 'Tuple (first t)))
       (let [gs (vec (keep-indexed (fn [i ct] (guard ct (list 'nth x i) refs spec-ns)) (rest t)))]

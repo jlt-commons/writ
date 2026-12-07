@@ -10,6 +10,7 @@
   after its own proof, and a law name is declared once."
   (:require [clojure.java.io :as io]
             [writ.arity :as arity]
+            [writ.record :as record]
             [writ.check :as ck]
             [writ.lower :as l]
             [writ.data :as dt]
@@ -374,7 +375,7 @@
   ;; a host member the spec assumes a signature for is called like an
   ;; assumed fn
   (binding [l/*assumed-hosts* (into l/*assumed-hosts* (filter l/host-member?) (keys *extra-sigs*))]
-    (check-book* (arity/split-forms forms))))
+    (check-book* (arity/split-forms (record/expand-forms forms)))))
 
 (defn- check-unique-decls!
   "No data name is declared twice, and no two types declare a constructor

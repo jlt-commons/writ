@@ -88,6 +88,12 @@
                                    :refines [] :graphs []}
                                   (second v))
                    :refine (update e :refines (fnil conj []) v)
+                   ;; [R fields]: refinement R is defrecord R's type
+                   :record (let [[r fields] v]
+                             (-> e
+                                 (assoc-in [:records r] fields)
+                                 (update :refines (fn [rs] (mapv #(cond-> % (= r (:name %)) (assoc :record true))
+                                                                 rs)))))
                    :graph (update e :graphs (fnil conj []) v)
                    :data (update e :data conj v)
                    :calls (update e :calls (fnil conj []) v)

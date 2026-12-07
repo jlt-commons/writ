@@ -471,7 +471,9 @@
   "Values of refinement nm built by b, the spec's own fn or one of a spec
   it builds on, by alias, from values of its base, then checked by pred."
   [{nm :name b :build :as r} pred spec-ns tenv]
-  (let [build (some-> (ns-resolve (the-ns spec-ns) b) deref)]
+  (let [;; a record's is its target's map->R, loaded or not yet
+        _ (when-let [n (namespace b)] (try (require (symbol n)) (catch Throwable _ nil)))
+        build (some-> (ns-resolve (the-ns spec-ns) b) deref)]
     (when-not (fn? build)
       (fail! "refinement `" nm "` is built by `" b "`, which is not a fn of the spec"))
     (filtered #(try (boolean (pred %)) (catch Throwable _ false))
@@ -533,7 +535,12 @@
         ;; the numbers the code and the spec mention, with their neighbours
         boundary-nums (delay (vec (sort (into (set @spec-ints)
                                               (get (code-seeds (:target e)) 'Int)))))]
-    (reduce #(refinement-tenv spec-ns bodies spec-ints boundary-nums %1 %2)
+    (reduce #(refinement-tenv spec-ns bodies spec-ints boundary-nums %1
+                              ;; a record's values are built by the
+                              ;; target's own map->R
+                              (cond-> %2
+                                (and (:record %2) (not (:build %2)) (:target e))
+                                (assoc :build (symbol (str (:target e)) (str "map->" (:name %2))))))
             ;; the spec's one-line fns, which a refinement built to fit
             ;; reads its predicate through
             ;; the types of the specs it builds on, under its own

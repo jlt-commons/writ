@@ -784,12 +784,14 @@
                 '(defonce x 1)
                 '(defmulti mm :val)
                 '(defprotocol P (pm [x]))
-                '(defrecord R [a])
                 '(deftype T [a])]]
     (testing (str form)
       (let [m (book-err [form])]
         (is (some? m))
-        (is (re-find #"not supported in a book" m))))))
+        (is (re-find #"not supported in a book" m)))))
+  (testing "a defrecord is read as its constructors, but only one of fields"
+    (is (nil? (book-err ['(defrecord R [a])])))
+    (is (re-find #"fields only" (str (book-err ['(defrecord R [a] Object (toString [_] "r"))]))))))
 
 ;; --- G31: compiler gensyms from if-let/when-let are not the programmer's -----
 
