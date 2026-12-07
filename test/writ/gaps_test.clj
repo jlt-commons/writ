@@ -2119,8 +2119,11 @@
 ;; fix is to reorder, so the message says so.
 (deftest descent-order-error-names-the-reorder
   (is (re-find #"recursive call to `f` does not descend: argument 1 .*put `b` first in the parameters"
-               (err-msg '(defn f {:writ/descend true} [a ^:many ^Nat b]
-                           (if (zero? b) a (f (inc a) (dec b))))))))
+               (err-msg '(defn f {:writ/descend true} [a ^:many b]
+                           (if (zero? b) a (f (inc a) (dec b)))))))
+  (testing "on a Nat, the guard's measure `b` proves it as written"
+    (is (nil? (err-msg '(defn f {:writ/descend true} [a ^:many ^Nat b]
+                          (if (zero? b) a (f (inc a) (dec b)))))))))
 
 ;; --- G93: a shrink needs a guard on its column (Nat or pos?) ----------------
 ;;

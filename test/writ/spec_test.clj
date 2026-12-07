@@ -166,6 +166,42 @@
     (is (not (:ok r)))
     (is (re-find #"`insert`" (:message r)))))
 
+;; --- explicit termination measures -----------------------------------------
+
+(deftest ann-registers-and-presents-decreases
+  (let [n 'writ.spec-demo.decreases-registration-spec]
+    (try
+      (create-ns n)
+      (binding [*ns* (the-ns n)]
+        (eval '(writ.spec/spec writ.spec-demo.decreases-target {:test false}))
+        (eval '(writ.spec/ann walk [Nat Nat -> Nat]
+                 {:requires (fn [n i] (<= i n))
+                  :ensures (fn [n i r] (nat-int? r))
+                  :decreases [(- n i)]})))
+      (let [e (get @spec/registry n)]
+        (is (= '[(- n i)] (get-in e [:contracts 'walk :decreases])))
+        (is (= '(fn [n i] (<= i n)) (get-in e [:contracts 'walk :requires])))
+        (is (= '(fn [n i r] (nat-int? r)) (get-in e [:contracts 'walk :ensures])))
+        (with-redefs [require (fn [_] nil)]
+          (is (str/includes? (spec/plan n) "decreases: [(- n i)]"))))
+      (finally
+        (swap! spec/registry dissoc n)
+        (remove-ns n)))))
+
+(deftest ann-validates-decreases-shape
+  (doseq [m [nil '(- n i) []]]
+    (is (thrown-with-msg?
+          Exception #":decreases must be a nonempty vector"
+          (macroexpand-1 (list 'writ.spec/ann 'f '[Nat Nat -> Nat] {:decreases m})))
+        (pr-str m))))
+
+(deftest annotate-defn-carries-decreases-without-replacing-attrs
+  (let [f (#'spec/annotate-defn
+            '(defn walk {:doc-attr true} [n i] (if (< i n) (walk n (inc i)) 0))
+            {:params '[Nat Nat] :ret 'Nat}
+            '[(- n i)])]
+    (is (= '{:doc-attr true :writ/decreases [(- n i)]} (nth f 2)))))
+
 ;; --- instrument: runtime checks from the same signatures ---------------
 
 (deftest instrument-checks-args-and-returns
@@ -738,3 +774,234 @@
 (deftest a-law-only-whitespace-breaks-is-caught
   (let [r (spec/check 'writ.spec-demo.slug-length-spec {:seed 42 :adequacy false})]
     (is (= :failed (:status (law-result r 'cleaning-keeps-the-length))) (:message r))))
+
+
+(deftest loop-spec-registers-and-prints-contract
+  (let [n 'writ.spec-demo.loop-contract-spec]
+    (try
+      (create-ns n)
+      (binding [*ns* (the-ns n)]
+        (eval '(writ.spec/spec writ.spec-demo.loop-shapes {:test false}))
+        (eval '(writ.spec/ann count-to [Nat -> Nat]
+                 {:ensures (fn [n r] (= r n))}))
+        (eval '(writ.spec/loop-spec count-to [i sum]
+                 {:invariant (fn [i sum] (and (<= 0 i n) (= sum i)))
+                  :decreases [(- n i)]})))
+      (is (= '[i sum]
+             (get-in @spec/registry [n :loop-specs 0 :bindings])))
+      (is (= '[(- n i)]
+             (get-in @spec/registry [n :loop-specs 0 :opts :decreases])))
+      (with-redefs [require (fn [_] nil)]
+        (is (str/includes? (spec/plan n) "loop-spec count-to [i sum]")))
+      (finally
+        (swap! spec/registry dissoc n)
+        (remove-ns n)))))
+
+(deftest loop-spec-validates-options
+  (is (macroexpand-1 '(writ.spec/loop-spec count-to [i sum]
+                       {:decreases [(- n i)]}))
+      "the invariant is optional, and defaults to true")
+  (is (thrown-with-msg? Exception #"invariant"
+        (macroexpand-1 '(writ.spec/loop-spec count-to [i sum]
+                         {:invariant (fn [i] true)}))))
+  (is (thrown-with-msg? Exception #"unknown options"
+        (macroexpand-1 '(writ.spec/loop-spec count-to [i sum]
+                         {:invariant (fn [i sum] true)
+                          :decreases [(- n i)]
+                          :other true})))))
+
+(deftest loop-spec-checks-canonical-source-shape
+  (let [base {:target 'writ.spec-demo.loop-shapes :data []
+              :anns {'count-to {:params '[Nat] :ret 'Nat}}}]
+    (is (:ok (#'spec/static-check
+               (assoc base :loop-specs
+                      [{:fn 'count-to :bindings '[i sum]
+                        :opts {:invariant '(fn [i sum] (and (<= 0 i n) (= sum i)))
+                               :decreases '[(- n i)]}}]))))
+    (is (re-find #"no loop"
+                 (:error (#'spec/static-check
+                           (assoc base :target 'writ.spec-demo.no-loop
+                                  :anns {'no-loop {:params '[Nat] :ret 'Nat}}
+                                  :loop-specs
+                                  [{:fn 'no-loop :bindings '[i sum]
+                                    :opts {:invariant '(fn [i sum] true)
+                                           :decreases '[(- n i)]}}])))))
+    (is (re-find #"one loop"
+                 (:error (#'spec/static-check
+                           (assoc base :target 'writ.spec-demo.two-loops
+                                  :anns {'two-loops {:params '[Nat] :ret 'Nat}}
+                                  :loop-specs
+                                  [{:fn 'two-loops :bindings '[i sum]
+                                    :opts {:invariant '(fn [i sum] true)
+                                           :decreases '[(- n i)]}}])))))
+    (is (re-find #"tail.*if|one `if`|canonical"
+                 (:error (#'spec/static-check
+                           (assoc base :target 'writ.spec-demo.bad-loop
+                                  :anns {'bad-loop {:params '[Nat] :ret 'Nat}}
+                                  :loop-specs
+                                  [{:fn 'bad-loop :bindings '[i sum]
+                                    :opts {:invariant '(fn [i sum] true)
+                                           :decreases '[(- n i)]}}])))))))
+
+
+(deftest decreases-via-registers-proof-hints
+  (let [spec-ns 'writ.spec-demo.termination-hint-spec
+        proof-ns 'writ.spec-demo.termination-hint-proof]
+    (try
+      (require proof-ns :reload)
+      (is (= {:use '[square-step] :induct 'n}
+             (get-in @spec/proofs [proof-ns :decreases-via 'walk])))
+      (is (= {:use '[square-step] :induct 'n}
+             (get-in (#'spec/proof-entry spec-ns nil) [:decreases-via 'walk] {})))
+      (finally
+        (swap! spec/registry dissoc spec-ns)
+        (swap! spec/proofs dissoc proof-ns)))))
+
+(deftest decreases-via-validates-options
+  (is (thrown-with-msg? Exception #"decreases-via.*simple fn"
+        (macroexpand-1 '(writ.spec/decreases-via example/walk {}))))
+  (is (thrown-with-msg? Exception #"unknown keys.*:other"
+        (macroexpand-1 '(writ.spec/decreases-via walk {:other true}))))
+  (is (thrown-with-msg? Exception #"strategy.*:bogus"
+        (macroexpand-1 '(writ.spec/decreases-via walk {:strategy :bogus})))))
+
+(deftest decreases-via-rejects-duplicate-declarations
+  (let [n 'writ.spec-demo.duplicate-decreases-proof]
+    (try
+      (create-ns n)
+      (binding [*ns* (the-ns n)]
+        (eval '(writ.spec/proof-of writ.spec-demo.termination-hint-spec))
+        (eval '(writ.spec/decreases-via walk {}))
+        (is (thrown-with-msg? Exception #"duplicate.*walk"
+              (eval '(writ.spec/decreases-via walk {:induct n})))))
+      (finally
+        (swap! spec/proofs dissoc n)
+        (remove-ns n)))))
+
+
+(deftest recommends-registers-and-prints-helper-contract
+  (let [n 'writ.spec-demo.recommend-shapes-spec]
+    (try
+      (require n :reload)
+      (is (= {:params '[xs] :test '(seq xs)}
+             (get-in @spec/registry [n :recommends 'drop-last*])))
+      (with-redefs [require (fn [_] nil)]
+        (is (str/includes? (spec/plan n) "recommends\n  drop-last* [xs] (seq xs)")))
+      (finally
+        (swap! spec/registry dissoc n)))))
+
+(deftest recommends-validates-declaration-shape
+  (is (thrown-with-msg? Exception #"recommends.*simple helper"
+        (macroexpand-1 '(writ.spec/recommends example/drop-last* [xs] (seq xs)))))
+  (is (thrown-with-msg? Exception #"distinct simple"
+        (macroexpand-1 '(writ.spec/recommends drop-last* [xs xs] (seq xs)))))
+  (is (thrown-with-msg? Exception #"binding vector"
+        (macroexpand-1 '(writ.spec/recommends drop-last* xs (seq xs))))))
+
+(deftest recommends-rejects-duplicate-declarations
+  (let [n 'writ.spec-demo.duplicate-recommends-spec]
+    (try
+      (create-ns n)
+      (binding [*ns* (the-ns n)]
+        (eval '(writ.spec/recommends drop-last* [xs] (seq xs)))
+        (is (thrown-with-msg? Exception #"duplicate.*drop-last\*"
+              (eval '(writ.spec/recommends drop-last* [xs] (seq xs))))))
+      (finally
+        (swap! spec/registry dissoc n)
+        (remove-ns n)))))
+
+
+(deftest recommends-checks-only-reached-helper-calls
+  (let [n 'writ.spec-demo.recommend-drop-spec
+        _ (require n :reload)
+        r (spec/check n {:seed 42})]
+    (is (not (:ok r)))
+    (is (not= :failed (:status (law-result r 'valid-drop))))
+    (is (= :failed (:status (law-result r 'invalid-empty-recommendation))))
+    (is (= :failed (:status (law-result r 'throwing-recommendation))))
+    (is (str/includes? (:message r) "recommends drop-last*"))
+    (is (str/includes? (:message r) "[]"))
+    (is (str/includes? (:message r) "(seq xs)"))
+    (is (str/includes? (:message r) "invalid-empty-recommendation"))
+    (is (str/includes? (:message r) "predicate boom"))
+    (is (not (str/includes? (:message r) "unused")))))
+
+(deftest recommends-validates-helper-existence-and-arity
+  (let [n 'writ.spec-demo.recommend-drop-spec
+        _ (require n :reload)
+        original (get @spec/registry n)]
+    (try
+      (swap! spec/registry assoc-in [n :recommends 'missing-helper]
+             {:params '[xs] :test '(seq xs)})
+      (is (thrown-with-msg? Exception #"missing-helper.*(unknown|no fn|does not exist)"
+            (spec/check n)))
+      (swap! spec/registry assoc-in [n :recommends 'drop-last*]
+             {:params '[xs extra] :test '(seq xs)})
+      (is (thrown-with-msg? Exception #"drop-last\*.*(arity|argument)"
+            (spec/check n)))
+      (finally
+        (swap! spec/registry assoc n original)))))
+
+(deftest recommends-instrumentation-nests-and-restores-original-vars
+  (let [n 'writ.spec-demo.recommend-drop-spec
+        _ (require n :reload)
+        _ (spec/unstrument n)
+        v (ns-resolve n 'drop-last*)
+        original @v]
+    (try
+      (spec/instrument n)
+      (let [wrapped @v]
+        (is (not= original wrapped))
+        (is (thrown-with-msg? Exception #"recommends drop-last*" (v [])))
+        (is (not (:ok (spec/check n {:seed 42}))))
+        (is (= wrapped @v) "a nested check restores the caller's instrument, not the raw fn"))
+      (finally
+        (spec/unstrument n)))
+    (is (= original @v))
+    (is (nil? (v [])))))
+
+
+(deftest recommends-cannot-wrap-referred-or-core-vars
+  (let [n 'writ.spec-demo.recommend-drop-spec
+        _ (require n :reload)
+        original (get @spec/registry n)
+        core-seq @#'seq]
+    (try
+      (swap! spec/registry assoc-in [n :recommends 'seq]
+             {:params '[xs] :test '(some? xs)})
+      (is (thrown-with-msg? Exception #"unknown|non-function|spec helper"
+            (spec/check n)))
+      (is (= core-seq @#'seq))
+      (finally
+        (swap! spec/registry assoc n original)))))
+
+(deftest recommendation-setup-failures-restore-earlier-wrappers
+  (let [n 'writ.spec-demo.recommend-drop-spec
+        _ (require n :reload)
+        original (get @spec/registry n)
+        _ (spec/unstrument n)
+        v (ns-resolve 'writ.spec-demo.recommend-drop 'walk)
+        f @v]
+    (try
+      (swap! spec/registry assoc-in [n :recommends 'missing-helper]
+             {:params '[xs] :test '(seq xs)})
+      (is (thrown-with-msg? Exception #"missing-helper"
+            (spec/check n)))
+      (is (= f @v))
+      (is (not (contains? @(var-get #'spec/originals) v)))
+      (finally
+        (swap! spec/registry assoc n original)
+        (spec/unstrument n)))))
+
+(deftest recommends-requires-one-fixed-arity-helper
+  (is (thrown-with-msg? Exception #"multi-arity.*(single|fixed|arity)"
+        (spec/check 'writ.spec-demo.recommend-arities-spec)))
+  (let [n 'writ.spec-demo.recommend-arities-spec
+        original (get @spec/registry n)]
+    (try
+      (swap! spec/registry update n assoc :recommends
+             {'variadic {:params '[x] :test '(some? x)}})
+      (is (thrown-with-msg? Exception #"variadic.*(single|fixed|arity)"
+            (spec/check n)))
+      (finally
+        (swap! spec/registry assoc n original)))))

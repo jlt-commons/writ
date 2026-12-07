@@ -716,6 +716,222 @@ it returns:
 `clamp` requires (<= lo hi), but is called with [9 0 0]
 ```
 
+### Helper recommendations
+
+A spec helper can return a value that is technically well typed but meaningless
+at a particular input. Declare the inputs that make its result meaningful with
+`recommends`:
+
+```clojure
+(defn drop-last* [xs]
+  (if (seq xs) (vec (butlast xs)) nil))
+
+(recommends drop-last* [xs]
+  (seq xs))
+```
+
+When a law, example, or instrumented call reaches `drop-last*` with `[]`, the
+check fails with a message like:
+
+```text
+recommends drop-last* (seq xs), but was called with [[]]
+```
+
+The report includes the law or example that reached the helper. A predicate
+that throws is also a failure and includes the helper arguments. Recommendations
+are checked only on calls reached by `check`, `check!`, `instrument`, or `vet`;
+an unused helper has no obligation. `unstrument` and every check's cleanup path
+restore the original helper, including nested checks and caller instrumentation.
+
+This is deliberately not a proof precondition. Recommendations generate no
+symbolic obligations, do not change target `:requires`, and do not treat the
+predicate as a lemma. `plan` displays them, and `vet` uses them to catch spec
+misuse before an implementation exists. Helpers must be defined in the spec
+namespace with one fixed arity; referred/core vars, target functions,
+multi-arity and variadic helpers, and automatic datatype accessors are outside
+this increment.
+
+### Termination measures
+
+Recursive code normally needs no extra syntax. writ first tries structural
+descent: parameters destructured, or shrunk by a guarded `dec`, `rest`, `next`
+and their supported forms. When that fails and the parameters are integers
+(`Nat` or `Int`), it reads candidate measures off the fn's own `if` tests:
+`(< i n)` gives `(- n i)`. A candidate counts only when every self-call
+provably decreases it, with a solver certificate that replays. So this needs no
+annotation:
+
+```clojure
+(defn sum-evens-from [n i]
+  (if (< i n)
+    (+ i (sum-evens-from n (+ i 2)))
+    0))
+```
+
+When termination depends on a quantity no guard names, give `ann` a
+Verus-style `:decreases` measure:
+
+```clojure
+(ann walk [Nat Nat -> Int]
+  {:requires (fn [n i] (<= (* 2 i) n))
+   :decreases [(- n (* 2 i))]})
+```
+
+Each self-call must make the measure smaller lexicographically. With
+`:decreases [m n]`, either `m` decreases and `n` may do anything, or `m` stays
+equal and `n` decreases. The decreasing value at the callee must also be
+nonnegative, so no call may take the measure below zero. The proof may use the
+call site's arithmetic guards and the caller's `:requires`. The recursive
+arguments must also satisfy the callee's `:requires`: a false precondition at
+the next entry cannot make termination vacuously true.
+
+A measure is a nonempty vector of expressions over the fn's parameters and
+their `let` aliases. In the linear integer fragment (integer literals, `+`,
+unary and binary `-`, `inc`, `dec`, multiplication by an integer literal, and
+`quot`, `rem` or `mod` by a nonzero integer literal), writ proves each
+recursive call directly with its solver and accepts the result only when the
+certificate replays. An invalid call reports the substituted measure and a
+parameter counterexample when one is available. Any other measure, such as
+`(count xs)` or `(* n n)`, becomes proof-required laws, as described below.
+
+Like structural descent, a measure proves termination for arguments of the
+declared types. writ's types are gradual, so a value whose type is unknown
+statically, such as the ratio `(/ n 2)`, can reach an `Int` parameter.
+Instrumentation catches it at runtime; the static check does not.
+
+Explicit measures govern self-calls and a tail `recur` that rebinds the fn's own
+parameters. A `loop`/`recur` uses the loop rules below, and a named local fn
+always keeps the structural rule. Mutual recursion remains outside writ's
+definition-order language. `plan` prints the measure with the signature. This
+evidence concerns termination only; behavioral laws still need their own tests
+or proofs.
+
+### Termination laws
+
+A measure outside the linear fragment needs no extra declaration. Each named
+self-call or function-tail `recur` generates a law named `walk-list:decreases:1`,
+`walk-list:decreases:2`, and so on in source walk order. The law contains the
+call's exact path conditions, caller `:requires`, actual arguments, and
+lexicographic measure obligation, and the ordinary prover proves it:
+
+```clojure
+(ann walk-list [(List Nat) -> Nat]
+  {:decreases [(count xs)]})
+```
+
+Every generated law **requires proof**, even under `{:prove false}` or
+`{:require :tested}`. An unproved one fails the report with the call, the
+substituted measure and the goal the prover got stuck on. There is no fallback
+to runtime sampling, structural descent, or the linear solver.
+
+When the prover needs help, put a lemma in the proof namespace and cite it.
+`decreases-via` gives a hint to every termination law of one fn, while an
+ordinary `hint` on a generated name takes precedence for that call alone:
+
+```clojure
+(proof-of my.walk-list-spec)
+
+(lemma count-rest
+  (forall [xs (List Nat)]
+    (=> (seq xs)
+        (and (<= 0 (count (rest xs)))
+             (< (count (rest xs)) (count xs))))))
+
+(decreases-via walk-list {:use [count-rest]})       ; every call of walk-list
+(hint walk-list:decreases:1 {:use [count-rest]})    ; or just this one
+```
+
+The hint map accepts the same `:use`, `:induct`, `:vary`, `:strategy`, and
+`:fuel` options as `hint`. Next-entry `:requires` and `Nat` preservation remain
+separate mandatory checks. If their linear translation is unsupported, they
+become proof-required companion laws too. An unreachable recursive branch may
+be proved without a runtime hypothesis witness, since it cannot affect
+termination; a concrete runtime counterexample still fails. Termination laws do
+not participate in impostor adequacy, but their ordinary runtime tests, proof
+traces, caches, assumption closure, and bundle replay remain in force.
+
+Some nonlinear facts exceed the ordinary prover. State those as an explicit
+`(assume name proposition)` in the spec and name the assumption in `:use`. The
+report and bundle then show that external trust in `assumptions-used` rather
+than disguising it as a proof.
+
+This covers self-calls and function-tail `recur` only. Combining
+`decreases-via` with `loop-spec` is rejected explicitly; mutual recursion and
+named local-function measures remain unsupported. See
+`test/writ/spec_demo/termination_count_spec.clj` and
+`test/writ/spec_demo/termination_square_spec.clj` for complete examples.
+
+### Loops
+
+A `loop` terminates by structural descent, or, like a recursive fn, by a
+measure read off its guard and certified. This loop needs nothing:
+
+```clojure
+(defn sum-evens [n]
+  (loop [i 0 acc 0]
+    (if (< i n)
+      (recur (+ i 2) (+ acc i))
+      acc)))
+```
+
+Use `loop-spec` when a loop needs an invariant to prove the fn's `:ensures`, or
+a measure no guard names. The implementation remains plain Clojure; the
+contract belongs beside the fn's `ann`:
+
+```clojure
+(ann count-to [Nat -> Nat]
+  {:ensures (fn [n r] (= r n))})
+
+(loop-spec count-to [i sum]
+  {:invariant (fn [i sum]
+                (and (<= 0 i n) (= sum i)))})
+```
+
+The binding vector is positional. Here `i` and `sum` mean the loop's first and
+second bindings even if the implementation calls them `x` and `acc`; the
+invariant and measure may also use the fn's parameters. Both keys are optional.
+Without `:invariant` it is `true`. Without `:decreases` writ reads a measure off
+the guard, here `(- n i)`, and keeps it only if its certificate checks. Give
+`:decreases [(- n i)]` explicitly when no guard yields one. Measures are
+lexicographic and use the same linear integer fragment as `ann :decreases`.
+Invariants support integer comparisons and arithmetic, booleans, `and`, `or`,
+`not`, `if`, and `let` in that fragment.
+
+The supported shape is one tail `loop` whose body is one `if`. The continue
+branch must be one tail `recur`, and the other branch must be the normal return
+expression. This shape must hold after macroexpansion too: a `doseq` in the exit
+branch, or a macro that writes a `recur`, takes the loop outside it. A loop
+binding gets an integer measure only when its initial value is an integer
+literal, an integer parameter, or core integer arithmetic on those, never
+`/`, `double` or a user fn. Nested or multiple loops, nested or multiple `recur` forms, local
+fns, early returns, nonlinear arithmetic, and custom termination lemmas are
+rejected explicitly rather than sampled or skipped.
+
+Writ proves four things with replaying solver certificates:
+
+- **Entry:** the initial bindings and the fn's `:requires` establish the
+  invariant.
+- **Preservation:** the current invariant and loop guard imply the invariant
+  on the recurred values. Every inferred `Nat` binding is separately proved to
+  stay nonnegative, so later iterations may rely on that fact.
+- **Termination:** the measure decreases lexicographically and its decreasing
+  component stays nonnegative.
+- **Exit:** the invariant and negated guard imply the fn's `:ensures`, with the
+  return expression substituted for its result.
+
+A failure names its stage, shows the obligation and solver counterexample when
+one exists, and says what to inspect. In particular, an exit counterexample
+does not uniquely blame the guard, invariant, return expression, or
+postcondition. Unsupported formulas and unknown solver results fail the static
+check; they are not treated as success.
+
+A valid exit certificate makes `f:ensures` **proved**, not merely tested, while
+its generated runtime tests and impostor checks still run. Bundles carry the
+loop source, the contract (with any inferred measure), and every stage's
+certificate. Replay regenerates the obligations from the law proposition and
+implementation, then checks the certificates without proof search. `plan`
+prints the loop contract.
+
 ### Refinements
 
 A refinement is a type and a predicate:
@@ -1259,6 +1475,13 @@ needs, in place of the spec's own. `:proof` names the proof namespace
 attempt. The laws are tested, given more trials and proved over one thread
 a processor, and the stand-ins of the adequacy stage are judged the same
 way; `:parallel false` runs them one at a time.
+
+`{:profile true}` adds each symbolic law's quantified-instantiation profile and
+a bounded text summary: per-test counts, generation, a few keys, and whether
+work remained at the cap. Successive integer keys produce a matching-loop
+warning, not a verdict. Profiles are in-memory diagnostics only: they do not
+change formulas, proof outcomes, cache keys or bundles, and default reports
+leave them out.
 
 Proofs are cached in `.writ-cache/`, one file per spec. Each law's result
 is kept under a key of everything its proof can rest on: the law, its
@@ -2141,6 +2364,7 @@ of forms, and `writ.book/check-files` checks source files as one book.
   `writ.solve.cert` checks certificates without searching
 - `writ.book`: runs every rule over a namespace's forms
 - `writ.check`: quantities, termination, ordering, effects, arity
+- `writ.loop`: certified loop invariants, measures, exit proofs and replay
 - `writ.types`: type checking and tagged data
 - `writ.kind`: type well-formedness and the Data/Type lattice
 - `writ.lower`: macroexpanded forms to a small core AST

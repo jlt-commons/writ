@@ -3,9 +3,9 @@ name: writ
 description: >-
   Use when writing a writ spec -- the problem statement as a state graph
   and checkable laws about what code means and how it calls (writ.spec:
-  spec/graph/refine/invariant/question/ann/data/law/assume/calls/flow/
+  spec/graph/refine/invariant/question/ann/loop-spec/recommends/data/law/assume/calls/flow/
   machine/plan/elicit/obligations/attest) -- or its proof namespace
-  (proof-of/lemma/hint), or the plain Clojure implementation it
+  (proof-of/lemma/hint/decreases-via), or the plain Clojure implementation it
   constrains, or when reading a writ.spec report or any
   "Writ:" error (purity, termination, ordering, arity, types, tagged data,
   failing, unproved, vacuous or gapped laws, graph rules, call graph
@@ -316,6 +316,149 @@ failures: a law over every input may already answer one.
   and never reaches `h`. See [The call graph](#the-call-graph).
 - `(flow f [param ...] [link link ...] ...)`: the path data takes through
   `f`. See [Flows](#flows).
+
+## Helper recommendations
+
+Use `recommends` when a spec helper's result is meaningless at some inputs:
+
+```clojure
+(defn drop-last* [xs]
+  (if (seq xs) (vec (butlast xs)) nil))
+(recommends drop-last* [xs]
+  (seq xs))
+```
+
+A reached call with `[]` fails with `recommends drop-last* (seq xs), but was
+called with [[]]`, plus the law/example that reached it. Predicate exceptions
+also fail. `check`, `check!`, `instrument`, and `vet` enforce recommendations;
+unused helpers do nothing, and `unstrument`/nested checks restore original vars.
+
+Recommendations are execution-triggered only: no symbolic obligations, no new
+proof precondition, and no change to target `:requires`. `plan` displays them.
+Helpers must be defined in the spec namespace with one fixed arity;
+referred/core vars, target fns, multi-arity and variadic helpers, and automatic
+datatype accessors are outside this version.
+
+## Termination
+
+Most recursion and loops need **no termination annotation**. Escalate only
+as far as the checker asks:
+
+1. **Nothing.** Structural descent (destructure a value, or a guarded `dec`,
+   `rest`, `next`...) is tried first. With integer (`Nat`/`Int`) parameters
+   or loop bindings, writ then reads a measure off the code's own `if` tests,
+   so `(if (< i n) (recur (+ i 2)) ...)` gets `(- n i)`. It keeps a measure only
+   when one decreases at *every* self-call or `recur`, with a certificate that
+   replays.
+2. **`ann :decreases`** when no guard names the measure. It works for a
+   recursive fn and its function-tail `recur`.
+3. **A lemma** in the proof namespace when a generated termination law will
+   not prove. Cite it with `decreases-via` for all of a fn's calls, or with a
+   `hint` on one generated law name.
+4. **`loop-spec`** when a loop needs an invariant to prove `:ensures`, or a
+   measure no guard gives.
+
+When even step 1 fails, the error says `... does not descend ...; or give it a
+:decreases measure`.
+
+### `ann :decreases`
+
+```clojure
+(ann walk [Nat Nat -> Int]
+  {:requires (fn [total offset] (<= (* 2 offset) total))
+   :decreases [(- n (* 2 i))]})
+```
+
+The `:requires`/`:ensures` contract fns are positional, so `total`/`offset`
+are just names for the first and second arguments. The **measure**, however,
+uses the implementation's own parameter names (`n`, `i`) and their `let`
+aliases. A measure is a nonempty vector, compared lexicographically: with
+`[m n]`, either `m` decreases, or `m` stays equal and `n` decreases. The
+decreasing component must stay nonnegative at the callee. The proof may use
+path guards and the caller's `:requires`. Recursive arguments must also meet
+the callee's `:requires` and keep `Nat` parameters nonnegative, so the proof
+never becomes vacuous.
+
+- **Linear fragment** (integer literals, `+`, `-`, `inc`, `dec`, `*`/`quot`/
+  `mod`/`rem` by an integer literal): proved directly by the solver at static
+  check. An invalid call reports the substituted measure and a counterexample.
+- **Anything else** (`(count xs)`, `(* n n)`, ...): each self-call becomes a
+  proof-required law `f:decreases:1`, `f:decreases:2`, ... (walk order). The
+  law holds the call's guard path, `:requires`, arguments and lexicographic
+  decrease. `:prove false`, `:require :tested` and runtime sampling cannot
+  downgrade it. Unproved, the report shows the stuck goal and what to add:
+
+```clojure
+;; proof namespace
+(lemma count-rest
+  (forall [xs (List Nat)]
+    (=> (seq xs)
+        (and (<= 0 (count (rest xs))) (< (count (rest xs)) (count xs))))))
+(decreases-via walk-list {:use [count-rest]})      ; every call of walk-list
+(hint walk-list:decreases:1 {:use [count-rest]})   ; one call; wins over decreases-via
+```
+
+`decreases-via` takes `hint`'s options (`:use :induct :vary :strategy :fuel`)
+and needs an `ann :decreases`. For a nonlinear fact the prover cannot reach,
+`(assume name prop)` in the spec and cite it in `:use`; `assumptions-used`
+then shows the trust. Next-entry `:requires` and `Nat` preservation become
+companion laws when outside the linear fragment. Unreachable recursive
+branches need no runtime witness. Generated laws replay in bundles and are
+excluded from impostor adequacy.
+
+Termination, like the types, is proved for arguments of the declared types.
+An `Int` parameter handed a ratio (`(/ n 2)` is gradually typed) is caught by
+runtime instrumentation, not statically. `plan` prints the measure. Named
+local fns always use structural descent;
+mutual recursion is outside writ's definition-order language. `decreases-via`
+cannot be combined with `loop-spec`. Examples:
+`test/writ/spec_demo/measured_parity_spec.clj`,
+`termination_count_spec.clj`, `termination_square_spec.clj`.
+
+### `loop-spec`
+
+```clojure
+(ann count-to [Nat -> Nat]
+  {:ensures (fn [n r] (= r n))})
+
+(loop-spec count-to [i sum]
+  {:invariant (fn [i sum] (and (<= 0 i n) (= sum i)))})   ; :decreases read off (< i n)
+```
+
+Bindings are positional (they need not match the implementation's names), and
+the invariant and measure may use them and the fn's parameters. Both keys are
+optional, but at least one must be given. `:invariant` defaults to `true`.
+`:decreases` defaults to a guard-read measure, kept only if it certifies;
+otherwise the error asks for one. Measures use the linear fragment above.
+Invariants use it plus comparisons, `and`, `or`, `not`, `if` and `let`.
+
+Supported shape: one tail `loop`, an `if` body, one branch a single tail
+`recur`, and the other a recur-free return, both before and after
+macroexpansion. A `doseq` in the exit branch or a macro that writes `recur`
+breaks the shape. A binding gets an integer measure only when it starts at an
+integer literal, an integer parameter, or core integer arithmetic on those. Binding counts must match. Nested
+or multiple loops and `recur`s, early exits, local fns, nonlinear measures and
+termination lemmas produce a clear error, not a skipped proof.
+
+Writ certifies **entry**, **preservation** (including every inferred `Nat`
+binding staying nonnegative), **termination** and **exit** (the invariant plus
+the negated guard imply `:ensures`, with the return expression substituted for
+the result). Then `f:ensures` is `:proved`; runtime trials and impostors still
+run. Bundles carry the source form, the completed contract (including an
+inferred measure) and every certificate, and replay them without search.
+Diagnostics name the stage:
+
+- `loop invariant fails on entry`: initial bindings vs. invariant.
+- `loop invariant is not preserved`: the `recur` arguments vs. the invariant.
+- `recur does not decrease the loop measure`: the first changed component
+  must be nonnegative and smaller.
+- `recur does not keep a Nat binding nonnegative`: fix the value, or bound it
+  by the guard or invariant.
+- `loop exit does not satisfy :ensures`: the guard, invariant, return
+  expression or postcondition; the counterexample blames none uniquely.
+
+Examples: `test/writ/spec_demo/loop_count_spec.clj`,
+`loop_inferred_spec.clj`, `loop_stride_spec.clj`, and `test/writ/loop_test.clj`.
 
 ## Building on another spec
 
@@ -665,6 +808,10 @@ Plain Clojure, with no writ require and no annotations. writ rejects:
     reads above it
   - `[:Tag f1 f2]` rebuilt from a matched field's own fields, each at its
     own index, which is no larger than that field
+  - otherwise, on integer parameters or loop bindings, a measure writ reads
+    off the guards (`(< i n)` gives `(- n i)`) and proves at every call; or
+    one you give with `ann :decreases` / `loop-spec`. See
+    [Termination](#termination).
 
   A test inside `and` counts in the then branch, and each test of an `or`
   is false in its else branch. Recursion with no structural measure
@@ -1131,7 +1278,9 @@ confirm it, then without one.
 - ``does not descend: no argument is a structurally smaller part of its own
   parameter`` - recurse on a part destructured from that parameter, or on
   `dec`/`rest`/`next` of it. A computed value, the bare parameter, or a part
-  of a DIFFERENT parameter does not count.
+  of a DIFFERENT parameter does not count structurally; for integer
+  counters whose guard gives no usable measure, state one with
+  `ann :decreases` (or `loop-spec` for a `loop`).
 - ``shrinks `x` without a guard`` - test the column first: `(if (zero? x) ..)`
   on a Nat, `(pos? x)`, `(seq xs)`, `(empty? xs)`, or a truthiness test.
   ``must be a finite collection`` means `x` has no finite type: sign the fn
@@ -1241,6 +1390,7 @@ Model a new spec on those.
   to terms
 - `writ.book` runs every rule over a namespace's forms
 - `writ.check` quantities, termination, ordering, effects, arity
+- `writ.loop` loop invariants, termination measures, exit proofs and replay
 - `writ.types` types and tagged data, `writ.kind` well-kindedness
 - `writ.lower` the AST, `writ.uses` occurrence analysis
 - `writ.match` `w/match`, `writ.norm` conversion behind `refl`,

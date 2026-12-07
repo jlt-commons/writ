@@ -734,11 +734,12 @@
   rules prove-contracts gave for them; refutes?, when given, says whether
   a counterexample (values of the law's variables) is one running the code
   confirms; counterexample-only, true when only the solver's
-  counterexample is wanted, and no proof.
+  counterexample is wanted, and no proof. allow-vacuous permits a generated
+  termination obligation whose guard is unreachable; its proof is still checked.
   Returns {:proved true :trace :summary :lemmas} or {:proved false :reason
   :stuck}, and :attempts, what each strategy tried did: {:name :outcome
   :fuel :ms}, the outcome :proved, :failed, :fuel or :rejected."
-  [{:keys [prop defs tenv target spec-ns own fuel lemmas rets trusted-rets component-requires total hint lemma sigs contracts replay replay-only prover guards sym-budget refutes? counterexample-only assumption-contracts assumption-lemmas] :as args}]
+  [{:keys [prop defs tenv target spec-ns own fuel lemmas rets trusted-rets component-requires total hint lemma sigs contracts replay replay-only prover guards sym-budget refutes? counterexample-only assumption-contracts assumption-lemmas allow-vacuous] :as args}]
   (try
     (let [cfg (merge default-config prover)
           {:keys [bs0 bs g recs defs]} (law-setup args)
@@ -753,6 +754,7 @@
           burned (atom 0)
           opts {:defs defs :tenv tenv :types (into {} (map (fn [[x ty]] [x (plain ty)])) bs)
                 :total total :vary (:vary hint) :recognizers recs
+                :profile (:profile args)
                 ;; the refinements' predicates, as hypotheses a proof may
                 ;; try without first
                 :guards (or guards #{})
@@ -914,7 +916,7 @@
           target-used (concat (filter #(= (str target) (namespace %)) used)
                               (when trace (filter contract? @lemmas-used)))
           ;; every proof is replayed by the checker before it is reported
-          checked (when (and trace (or lemma (seq target-used)))
+          checked (when (and trace (or lemma (seq target-used) allow-vacuous))
                     (or replayed (check/check-proof (dissoc opts :lemmas-used :unfolded) g trace)))]
       (-> (cond
             (nil? trace) (cond-> {:proved false :reason (cond @out-of-steps "the search ran out of steps"
@@ -925,7 +927,7 @@
                                   :stuck-raw (vec (take 6 (stuck-ranked @stuck @attempts)))}
                            @cex (assoc :counterexample @cex)
                            true (assoc :asked {:terms @asked :no-recursion (false? @rules-read)}))
-            (and (empty? target-used) (not lemma)) {:proved false :reason "the proof does not use the code"}
+            (and (empty? target-used) (not lemma) (not allow-vacuous)) {:proved false :reason "the proof does not use the code"}
             (not (:ok checked)) (do (swap! attempts #(conj (pop %) (assoc (peek %) :outcome :rejected)))
                                     {:proved false
                                      :reason (str "the proof checker rejected the proof: " (:reason checked))})

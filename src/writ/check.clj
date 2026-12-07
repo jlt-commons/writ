@@ -10,10 +10,13 @@
     local may not shadow an earlier binder.
 
   * termination -- recursion must be marked `^{:writ/descend true}`.  Every
-    recursive call, including `recur`, must then descend: the arguments
-    before the shrinking one are passed unchanged, and the shrinking one is
-    structurally smaller -- a value destructured from a parameter, or a
-    projection (`dec`/`rest`/`nth`/...) of one.
+    recursive call, including `recur`, must then descend structurally; or
+    by an integer measure read off the fn's own guards, certified at every
+    call; or by the explicit lexicographic measure in `:writ/decreases` --
+    under writ.spec one outside the linear fragment becomes proof-required
+    laws. A tail loop with a `loop-spec`, or whose guard-read measure
+    certifies, uses writ.loop's arithmetic obligations; nested loops and
+    named local fns always use structural descent.
 
   * ordering -- with `ok` (the set of names defined earlier in the book), a
     call to an unknown name is rejected: Bend's defs reference earlier names
@@ -24,6 +27,8 @@
             [writ.ann :as ann]
             [writ.kind :as kind]
             [writ.lower :as l]
+            [writ.measure :as measure]
+            [writ.termination :as termination]
             [writ.uses :as u]
             [writ.types :as ty]
             [clojure.string]))
@@ -43,6 +48,25 @@
   "When true, every defn is checked for descent as if it were marked
   ^{:writ/descend true}.  writ.spec checks plain Clojure with this on."
   false)
+
+(def ^:dynamic *loop-spec-fns*
+  "Functions whose tail loop termination is proved by writ.loop rather than
+  the structural descent checker."
+  #{})
+
+(def ^:dynamic *decreases-via*
+  "Functions whose recursive termination is proved as later ordinary laws."
+  #{})
+
+(def ^:dynamic *inferring*
+  "True while a guard-read measure is tried: a self-call must then also
+  prove its Nat arguments nonnegative itself, as a recur does, rather than
+  leave them to the type checker, which a bare check-defn does not run."
+  false)
+
+(def ^:dynamic *decreases-obligations*
+  "Atom collecting deferred obligations in lowered walk order."
+  nil)
 
 (def core-names
   "Names resolvable in clojure.core; invoking them is always in scope."
@@ -768,6 +792,8 @@
     {:binds @binds
      :loops @loops
      :sources @sources
+     :param-types (into {} (map (fn [p] [(qname-of p) (ty/binder-type p tenv)])
+                                (remove #{'&} params)))
      :nat @nat
      :finite @finite
      :bound (into (set shadow) (comp (remove nil?) (map qname-of)) params)}))
@@ -777,6 +803,19 @@
          "head of a call, where its descent is checked"))
 
 (declare walk-term)
+
+(defn- ast-call [h & args]
+  {:op :invoke :fn {:op :ref :name h} :args (vec args)})
+
+(defn- ast-not [ast]
+  (ast-call 'not ast))
+
+(defn- case-condition [scrut test]
+  (let [consts (if (seq? test) test [test])
+        comparisons (mapv #(ast-call '= scrut {:op :lit :val %}) consts)]
+    (if (= 1 (count comparisons))
+      (first comparisons)
+      (apply ast-call 'or comparisons))))
 
 (defn- ast-tail-bags
   "[non-tail-children tail-children] for each AST op.  A `recur` is legal
@@ -857,36 +896,63 @@
         (when (not= (count (:args ast)) slots)
           (fail! "`recur` in `" nm "` rebinds " slots " value(s) but is passed "
                  (count (:args ast))))
-        (check-descent! nm (:args ast) names facts info
-                        (if (and (seq names) (every? gensym? names))
-                          (str "a macro's loop in `" nm "`, such as a `doseq`,")
-                          (str "`recur` in `" nm "`"))
-                        (if (:loop? fr) "`loop` bindings" "parameters"))))
+        (cond
+          (and (:measures ctx) (:defn? fr))
+          (if (:decreases-via? ctx)
+            (termination/defer! nm (:measures ctx) self-params (:args ast) info (:path ctx)
+                                (:requires ctx) true *decreases-obligations*)
+            (measure/check! nm (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx) true))
+
+          (:loop-spec? fr)
+          nil
+
+          :else
+          (check-descent! nm (:args ast) names facts info
+                          (if (and (seq names) (every? gensym? names))
+                            (str "a macro's loop in `" nm "`, such as a `doseq`,")
+                            (str "`recur` in `" nm "`"))
+                          (if (:loop? fr) "`loop` bindings" "parameters")))))
     (when (and (= :invoke (:op ast)) (self? (:fn ast)))
       (when-not marked?
         (fail! "`" self "` is recursive: mark it ^{:writ/descend true} so every "
                "call is checked to descend"))
-      (check-descent! self (:args ast) (mapv qname-of (filter some? self-params))
-                      facts info))
+      (if (:measures ctx)
+        (if (:decreases-via? ctx)
+          (termination/defer! self (:measures ctx) self-params (:args ast) info (:path ctx)
+                              (:requires ctx) false *decreases-obligations*)
+          (measure/check! self (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx)
+                          *inferring*))
+        (check-descent! self (:args ast) (mapv qname-of (filter some? self-params))
+                        facts info)))
     (let [stop (into (set (map qname-of (filter some? self-params)))
                      (mapcat :names) loops)
           [ft fe] (when (= :if (:op ast)) (test-facts (:test ast) info stop))
           loops-t (case (:op ast)
                     :loop (conj loops (assoc (frame (map first (:bindings ast)))
-                                             :tries tries :loop? true))
+                                             :tries tries :loop? true
+                                             :loop-spec? (identical? ast (:loop-spec-ast ctx))))
                     :fn   (conj loops (assoc (frame (filter some? (:params ast)))
                                              :tries tries))
                     loops)
           tries* (if (:writ/try? ast) (inc tries) tries)
-          go (fn [c ls tail? fs] (when (map? c) (walk-term c ls ctx tail? tries* fs)))]
+          go (fn go
+               ([c ls tail? fs] (go c ls tail? fs (:path ctx)))
+               ([c ls tail? fs path]
+                (when (map? c) (walk-term c ls (assoc ctx :path path) tail? tries* fs))))]
       (case (:op ast)
         :case (do (go (:scrut ast) loops false facts)
                   (doseq [cl (:clauses ast)]
-                    (go (:body cl) loops-t tail? (into facts (case-clause-facts ast cl info stop))))
-                  (go (:default ast) loops-t tail? facts))
+                    (go (:body cl) loops-t tail? (into facts (case-clause-facts ast cl info stop))
+                        (conj (:path ctx) [(case-condition (:scrut ast) (:test cl)) true])))
+                  (go (:default ast) loops-t tail? facts
+                      (conj (:path ctx)
+                            [(ast-not (case-condition (:scrut ast)
+                                                     (mapcat #(let [t (:test %)] (if (seq? t) t [t]))
+                                                             (:clauses ast))))
+                             true])))
         :if (do (go (:test ast) loops false facts)
-                (go (:then ast) loops-t tail? (into facts ft))
-                (go (:else ast) loops-t tail? (into facts fe)))
+                (go (:then ast) loops-t tail? (into facts ft) (conj (:path ctx) [(:test ast) true]))
+                (go (:else ast) loops-t tail? (into facts fe) (conj (:path ctx) [(:test ast) false])))
         ;; the head of a self-call is the call, not an escaping value
         :invoke (do (when-not (self? (:fn ast)) (go (:fn ast) loops false facts))
                     (doseq [a (:args ast)] (go a loops false facts)))
@@ -897,12 +963,60 @@
           (doseq [c (distinct (remove nil? t))]
             (go c loops-t (if (#{:fn :loop} (:op ast)) true tail?) facts)))))))
 
-(defn- check-termination [nm params body-ast marked? shadow tenv]
-  (let [info (term-info params body-ast shadow tenv)]
+(defn- linear-measures?
+  "Whether the measures read in the solver's linear integer fragment; any
+  other error in them is the user's to see."
+  [measures params info]
+  (try (measure/validate! measures params info) true
+       (catch clojure.lang.ExceptionInfo e
+         (if (:measure/unsupported (ex-data e)) false (throw e)))))
+
+(declare check-termination*)
+
+(defn- infer-measures
+  "The first guard-read measure under which every self-call of nm
+  provably decreases, or nil. Only the linear solver is consulted, so an
+  inferred measure is as certain as a declared one."
+  [nm params body-ast marked? shadow tenv requires]
+  (when (some #(#{'Nat 'Int} (ty/binder-type % tenv)) (remove #{'&} (filter some? params)))
+    (binding [*decreases-via* #{} *decreases-obligations* nil *inferring* true]
+      (some (fn [ms]
+              (try (check-termination* nm params body-ast marked? shadow tenv ms requires)
+                   ms
+                   (catch clojure.lang.ExceptionInfo _ nil)))
+            (termination/guard-measures body-ast)))))
+
+(defn- check-termination
+  ([nm params body-ast marked? shadow tenv]
+   (check-termination nm params body-ast marked? shadow tenv nil nil))
+  ([nm params body-ast marked? shadow tenv measures requires]
+   (if (nil? measures)
+     (try
+       (check-termination* nm params body-ast marked? shadow tenv nil requires)
+       (catch clojure.lang.ExceptionInfo e
+         (if (and (:writ/error (ex-data e)) (re-find #"does not descend" (ex-message e)))
+           (when-not (infer-measures nm params body-ast marked? shadow tenv requires)
+             (throw (ex-info (str (ex-message e) "; or give it a :decreases measure (in the fn's `ann`, or a `loop-spec` for a `loop`)")
+                             (ex-data e))))
+           (throw e))))
+     (check-termination* nm params body-ast marked? shadow tenv measures requires))))
+
+(defn- check-termination*
+  [nm params body-ast marked? shadow tenv measures requires]
+   (let [info (term-info params body-ast shadow tenv)
+         ;; a measure outside the linear fragment becomes proof-required
+         ;; laws when a spec is there to prove them
+         via? (or (contains? *decreases-via* nm)
+                  (and measures *decreases-obligations*
+                       (not (linear-measures? measures (filter some? params) info))))]
+     (when (and measures (not via?))
+       (measure/validate! measures (filter some? params) info))
     ;; the defn body is itself an implicit loop: a tail recur there rebinds
     ;; the defn's own params, so the loop stack is seeded with them
-    (walk-term body-ast [(assoc (frame (filter some? params)) :tries 0)]
-               {:nm nm :self nm :self-params params :marked? marked? :info info}
+    (walk-term body-ast [(assoc (frame (filter some? params)) :tries 0 :defn? true)]
+               {:nm nm :self nm :self-params params :marked? marked? :info info
+                :measures measures :requires requires :path [] :decreases-via? via?
+                :loop-spec-ast (when (contains? *loop-spec-fns* nm) body-ast)}
                true 0 #{})
     ;; a named local fn owns its recursion the same way: BendTT 2.5 runs the
     ;; descent test at every self-reference, and an fn carries no marker to
@@ -1489,7 +1603,8 @@
      (check-case-constants nm raw-ast)
      (check-lookup-calls nm raw-ast)
      (check-local-cycles nm raw-ast)
-     (check-termination nm params body-ast marked? shadow (:tenv ctx))
+     (check-termination nm params body-ast marked? shadow (:tenv ctx)
+                        (:writ/decreases attrs) (:writ/requires attrs))
      (check-local-arities nm raw-ast)
      (when *affine* (check-fn-reuse nm params body-ast))
      (check-names nm params body-ast ok shadow arities)

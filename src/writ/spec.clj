@@ -50,12 +50,15 @@
             [writ.data :as dt]
             [writ.hash :as hash]
             [writ.solve :as solve]
+            [writ.termination :as termination]
             [writ.kind :as kind]
             [writ.law :as lw]
+            [writ.loop :as loop]
             [writ.lower :as l]
             [writ.norm :as norm]
             [writ.types :as ty]
             [writ.prove :as prover]
+            [writ.prove.symbolic :as sym]
             [writ.prove.term :as pterm]
             [writ.proposition :as proposition]
             [writ.reuse :as reuse]
@@ -104,9 +107,13 @@
 (defn -register-proof! [proof-ns k v]
   (swap! proofs update proof-ns
          (fn [e] (case k
-                   :proves {:proves v :lemmas [] :hints {}}
+                   :proves {:proves v :lemmas [] :hints {} :decreases-via {}}
                    :lemma (update e :lemmas conj v)
-                   :hint (assoc-in e [:hints (first v)] (second v)))))
+                   :hint (assoc-in e [:hints (first v)] (second v))
+                   :decreases-via (let [[f opts] v]
+                                    (when (contains? (:decreases-via e) f)
+                                      (fail! "duplicate `decreases-via` declaration for `" f "`"))
+                                    (assoc-in e [:decreases-via f] opts)))))
   nil)
 
 (defn -register! [spec-ns k v]
@@ -122,7 +129,12 @@
                    :flow (update e :flows (fnil conj []) v)
                    :machine (update e :machines (fnil conj []) v)
                    :invariant (update e :invariants (fnil conj []) v)
+                   :loop-spec (update e :loop-specs (fnil conj []) v)
                    :question (update e :questions (fnil conj []) v)
+                   :recommends (let [[f opts] v]
+                                 (when (contains? (:recommends e) f)
+                                   (fail! "duplicate `recommends` declaration for `" f "`"))
+                                 (assoc-in e [:recommends f] opts))
                    :assume-fn (assoc-in e [:assumes (first v)] (second v))
                    :assume-law (update e :assumptions (fnil conj []) v)
                    :ann (assoc-in e [:anns (first v)] (second v))
@@ -208,6 +220,12 @@
       {:requires (fn [lo hi x] (<= lo hi))
        :ensures  (fn [lo hi x r] (<= lo r hi))})
 
+  :decreases is a nonempty vector of expressions giving a recursive fn its
+  lexicographic termination measure, for when structural descent and the
+  measures writ reads off the fn's guards do not do. Every self-call must
+  decrease it. A measure outside the linear integer fragment becomes laws
+  `f:decreases:N`, one per call, that always require ordinary proof.
+
   :ensures is a law, `clamp:ensures`: on arguments of the parameter types
   that meet :requires, the result meets it.  It is tested, proved and
   cited like any law.  While the laws run, a call whose arguments break
@@ -220,8 +238,12 @@
          n (count (:params s))]
      (when-not (map? opts)
        (fail! where " takes an options map after the signature, had " (pr-str opts)))
-     (when-let [bad (seq (remove #{:requires :ensures} (keys opts)))]
-       (fail! where " has unknown options " (pr-str bad) "; it takes :requires and :ensures"))
+     (when-let [bad (seq (remove #{:requires :ensures :decreases} (keys opts)))]
+       (fail! where " has unknown options " (pr-str bad) "; it takes :requires, :ensures and :decreases"))
+     (when (and (contains? opts :decreases)
+                (not (and (vector? (:decreases opts)) (seq (:decreases opts)))))
+       (fail! where " :decreases must be a nonempty vector of integer expressions, had "
+              (pr-str (:decreases opts))))
      (when (contains? opts :requires)
        (contract-fn! where :requires (:requires opts) n (str "the fn's " n " argument(s)")))
      (when (contains? opts :ensures)
@@ -436,6 +458,48 @@
   fails the check until it is answered and removed."
   ([id text] (question* id text {}))
   ([id text opts] (question* id text opts)))
+
+(defmacro recommends
+  "State which inputs make a spec helper's result meaningful. Checked on calls
+  reached while writ evaluates the spec, not as a proof precondition."
+  [f binders test]
+  (when-not (simple-sym? f)
+    (fail! "`recommends` needs a simple helper name, had: `" (pr-str f) "`"))
+  (when-not (and (vector? binders) (every? simple-sym? binders) (apply distinct? binders))
+    (fail! "`recommends " f "` needs a binding vector of distinct simple symbols, had: "
+           (pr-str binders)))
+  `(-register! '~(ns-name *ns*) :recommends '~[f {:params binders :test test}]))
+
+(defmacro loop-spec
+  "Specify the single tail loop in a target fn: positional loop bindings,
+  and an options map with an :invariant and a lexicographic :decreases
+  measure. Either may be left out: the invariant is then `true`, and the
+  measure is read off the loop's guard, kept only when its certificate
+  checks. A loop that needs neither -- one whose guard already gives its
+  measure -- needs no loop-spec at all."
+  [f bindings opts]
+  (let [where (str "`loop-spec " f "`")]
+    (when-not (simple-sym? f)
+      (fail! where " needs a simple fn name, had: `" (pr-str f) "`"))
+    (when-not (and (vector? bindings) (every? simple-sym? bindings) (apply distinct? bindings))
+      (fail! where " needs distinct simple loop binding names, had: " (pr-str bindings)))
+    (when-not (map? opts)
+      (fail! where " takes an options map with :invariant and/or :decreases"))
+    (when-let [bad (seq (remove #{:invariant :decreases} (keys opts)))]
+      (fail! where " has unknown options " (pr-str bad) "; it takes :invariant and :decreases"))
+    (when (empty? opts)
+      (fail! where " gives neither :invariant nor :decreases; a loop whose guard gives its"
+             " measure needs no loop-spec"))
+    (when (and (contains? opts :invariant)
+               (not (and (seq? (:invariant opts)) (= 'fn (first (:invariant opts)))
+                         (= 3 (count (:invariant opts)))
+                         (vector? (second (:invariant opts)))
+                         (= (count bindings) (count (second (:invariant opts)))))))
+      (fail! where " needs :invariant as (fn [" (str/join " " bindings) "] test)"))
+    (when (and (contains? opts :decreases)
+               (not (and (vector? (:decreases opts)) (seq (:decreases opts)))))
+      (fail! where " :decreases must be a nonempty vector of integer expressions"))
+    `(-register! '~(ns-name *ns*) :loop-spec '~{:fn f :bindings bindings :opts opts})))
 
 (def ^:private graph-keys #{:states :edges :start :never :before :final :tested :witnesses :runs :depth :actors
                              :model})
@@ -692,6 +756,25 @@
     (fail! "a `lemma` name must be a simple symbol: `" (pr-str nm) "`"))
   `(-register-proof! '~(ns-name *ns*) :lemma '~{:name nm :prop prop}))
 
+(defn- hint-opts! [where m]
+  (when-not (map? m)
+    (fail! where " takes a map: {:induct x :vary [y] :use [lemma ...] :strategy :symbolic :fuel n}"))
+  (when-let [bad (seq (remove #{:induct :vary :use :strategy :fuel} (keys m)))]
+    (fail! where " has unknown keys: " (pr-str bad) "; it takes :induct :vary :use :strategy :fuel"))
+  (when (and (contains? m :strategy) (not (contains? strategies (:strategy m))))
+    (fail! where ": :strategy must be one of " (pr-str (sort strategies)) ", had " (pr-str (:strategy m))))
+  (when (and (contains? m :induct) (not (simple-sym? (:induct m))))
+    (fail! where ": :induct names a variable of the law"))
+  (when (and (contains? m :vary) (not (and (vector? (:vary m)) (every? simple-sym? (:vary m)))))
+    (fail! where ": :vary is a vector of variables of the law"))
+  (when (and (contains? m :vary) (contains? (set (:vary m)) (:induct m)))
+    (fail! where ": the variable of the induction cannot vary in its own hypothesis"))
+  (when (and (contains? m :use) (not (and (vector? (:use m)) (every? simple-sym? (:use m)))))
+    (fail! where ": :use is a vector of lemma and law names"))
+  (when (and (contains? m :fuel) (not (pos-int? (:fuel m))))
+    (fail! where ": :fuel is a positive integer"))
+  m)
+
 (defmacro hint
   "Tell the prover how to prove one of the spec's laws (or a lemma):
 
@@ -708,23 +791,18 @@
   (let [where (str "`hint " law-name "`")]
     (when-not (simple-sym? law-name)
       (fail! "a `hint` names a law by its simple symbol, had: `" (pr-str law-name) "`"))
-    (when-not (map? m)
-      (fail! where " takes a map: {:induct x :vary [y] :use [lemma ...] :strategy :symbolic :fuel n}"))
-    (when-let [bad (seq (remove #{:induct :vary :use :strategy :fuel} (keys m)))]
-      (fail! where " has unknown keys: " (pr-str bad) "; it takes :induct :vary :use :strategy :fuel"))
-    (when (and (contains? m :strategy) (not (contains? strategies (:strategy m))))
-      (fail! where ": :strategy must be one of " (pr-str (sort strategies)) ", had " (pr-str (:strategy m))))
-    (when (and (contains? m :induct) (not (simple-sym? (:induct m))))
-      (fail! where ": :induct names a variable of the law"))
-    (when (and (contains? m :vary) (not (and (vector? (:vary m)) (every? simple-sym? (:vary m)))))
-      (fail! where ": :vary is a vector of variables of the law"))
-    (when (and (contains? m :vary) (contains? (set (:vary m)) (:induct m)))
-      (fail! where ": the variable of the induction cannot vary in its own hypothesis"))
-    (when (and (contains? m :use) (not (and (vector? (:use m)) (every? simple-sym? (:use m)))))
-      (fail! where ": :use is a vector of lemma and law names"))
-    (when (and (contains? m :fuel) (not (pos-int? (:fuel m))))
-      (fail! where ": :fuel is a positive integer"))
+    (hint-opts! where m)
     `(-register-proof! '~(ns-name *ns*) :hint '~[law-name m])))
+
+(defmacro decreases-via
+  "Hint every generated `f:decreases:N` law of fn f; a `hint` on one of
+  those names wins for that law. Needed only when the prover cannot prove
+  them unaided."
+  [f m]
+  (when-not (simple-sym? f)
+    (fail! "`decreases-via` needs a simple fn name, had: `" (pr-str f) "`"))
+  (hint-opts! (str "`decreases-via " f "`") m)
+  `(-register-proof! '~(ns-name *ns*) :decreases-via '~[f m]))
 
 (defn- law-opts!
   "Check a law's options: :require sets the evidence it needs, and
@@ -1841,12 +1919,12 @@
                     (apply gen/tuple (repeat (count bs) choice))))])))
 
 (defn- test-law
-  [ctx {:keys [name prop witness]} {:keys [trials seed max-size]}]
+  [ctx {:keys [name prop witness termination]} {:keys [trials seed max-size]}]
   (let [[bs body] (leading-foralls prop)
         qc (fn [p] (tc/quick-check trials p :seed seed :max-size max-size))]
     (cond
-      ;; closed: run it once
-      (and (empty? bs) (not (quant? body)))
+      ;; closed: run it once, except a termination law, which needs a proof
+      (and (empty? bs) (not (quant? body)) (not termination))
       (let [r (holds (assoc ctx :vars []) body {})]
         (if (= :pass (:result r))
           {:law name :status :evaluated}
@@ -2087,9 +2165,14 @@
     (when (and f (vector? params))
       (let [gens (try (mapv #(type->gen % (:tenv ctx)) (:params sig)) (catch Throwable _ nil))
             real @(ns-resolve (the-ns target) nm)
+            ;; a mutant whose termination rests on laws still to prove may
+            ;; not terminate, and running it could hang: only one the static
+            ;; check certifies outright is kept
             static-ok? (fn [body*]
-                         (let [f* (apply list (concat (take-while #(not= params %) f) [params] body*))]
-                           (:ok (static-check (assoc e ::forms-override {nm f*})))))
+                         (let [f* (apply list (concat (take-while #(not= params %) f) [params] body*))
+                               s (static-check (assoc e ::forms-override {nm f*}))]
+                           (and (:ok s)
+                                (not-any? #(= nm (:fn %)) (:decreases-obligations s)))))
             run (fn [g args] (try {:ok (apply g args)} (catch Throwable _ ::threw)))
             differ (fn [g]
                      (when gens
@@ -2410,7 +2493,9 @@
 (defn- annotate-defn
   "Put a spec signature on a plain defn: param types as :writ/type, the
   return type as the name's :tag -- where writ's checker reads them."
-  [f sig]
+  ([f sig] (annotate-defn f sig nil nil))
+  ([f sig decreases] (annotate-defn f sig decreases nil))
+  ([f sig decreases requires]
   (let [{:keys [head name doc attrs params body]} (defn-parts f)]
     (when-not (vector? params)
       (fail! "`" name "` is multi-arity; `ann` gives a single signature"))
@@ -2430,13 +2515,37 @@
                         (recur (rest ps) (rest ts)
                                (conj out (vary-meta (first ps) assoc :writ/type (first ts))))
                         :else (recur (rest ps) (rest ts) (conj out (first ps)))))]
-        (apply list (concat [head (vary-meta name assoc :tag (:ret sig))]
-                            (when doc [doc]) (when attrs [attrs])
-                            [params*] body))))))
+        (let [attrs (cond-> attrs
+                      decreases (assoc :writ/decreases decreases)
+                      requires (assoc :writ/requires requires))]
+          (apply list (concat [head (vary-meta name assoc :tag (:ret sig))]
+                              (when doc [doc]) (when attrs [attrs])
+                              [params*] body))))))))
 
 (declare erase erase-data refines-of)
 
 (declare ns-names core-name?)
+
+(defn- validate-loop-specs! [target loop-specs forms]
+  (doseq [{:keys [fn bindings]} loop-specs]
+    (let [f (first (filter #(and (ck/defn-form? %) (= fn (second %))) forms))]
+      (when-not f
+        (fail! "`loop-spec " fn "` names no defn in " target))
+      (when-let [why (loop/shape-problem f (count bindings))]
+        (fail! "`loop-spec " fn "` " why))))
+  nil)
+
+(defn- validate-decreases-via! [e]
+  (let [via (get-in e [::proof :decreases-via])]
+    (doseq [[f _] via]
+      (when-not (contains? (:anns e) f)
+        (fail! "`decreases-via " f "` names no signed fn"))
+      (when-not (get-in e [:contracts f :decreases])
+        (fail! "`decreases-via " f "` needs an `ann " f "` :decreases measure"))
+      (when (some #(= f (:fn %)) (:loop-specs e))
+        (fail! "`decreases-via " f "` cannot be combined with `loop-spec " f
+               "`; loop termination lemmas are not supported in this increment"))))
+  nil)
 
 (defn- static-check
   "Run writ's rules over the target's source with the spec's types, each
@@ -2465,14 +2574,30 @@
       (when (seq missing)
         (fail! "the spec gives `" (first missing) "` a signature, but `" target
                "` defines no fn `" (first missing) "`"))
+      (validate-decreases-via! e)
+      (validate-loop-specs! target (:loop-specs e) forms)
       (let [forms* (mapv (fn [f]
                            (if (and (ck/defn-form? f) (contains? anns (second f)))
-                             (annotate-defn f (get anns (second f)))
+                             (annotate-defn f (get anns (second f))
+                                            (get-in e [:contracts (second f) :decreases])
+                                            (get-in e [:contracts (second f) :requires]))
                              f))
                          forms)
             [nsf others] [(filter #(head? % "ns") forms*) (remove #(head? % "ns") forms*)]]
         (binding [ck/*affine* false
                   ck/*descend-all* true
+                  ;; a loop-spec's fn, and a fn whose tail loop terminates by
+                  ;; a measure read off its guard, certified with no spec
+                  ck/*loop-spec-fns* (into (set (map :fn (:loop-specs e)))
+                                           (for [f others
+                                                 :when (and (ck/defn-form? f)
+                                                            (contains? anns (second f))
+                                                            (not-any? #(= (second f) (:fn %)) (:loop-specs e))
+                                                            (binding [loop/*target* target]
+                                                              (loop/terminates? f (get anns (second f)))))]
+                                             (second f)))
+                  ck/*decreases-via* (set (keys (get-in e [::proof :decreases-via])))
+                  ck/*decreases-obligations* (atom [])
                   ty/*tagged* true
                   book/*forms-accepted* spec-forms-accepted
                   ;; by the qualified name an alias resolves to, and by a
@@ -2488,8 +2613,24 @@
                                                         [(symbol (name q)) (sig-of q)]))
                                              (into {} (for [[r q] refers :when (contains? (:assumes e) q)]
                                                         [r (sig-of q)]))))]
-          (book/check-book (vec (concat nsf data others))))
-        {:ok true :defns defns}))
+          (book/check-book (vec (concat nsf data others)))
+        (let [obligations @ck/*decreases-obligations*
+              _ (doseq [[f _] (get-in e [::proof :decreases-via])]
+                  (when-not (some #(and (= f (:fn %)) (= :decreases (:kind %))) obligations)
+                    (fail! "`decreases-via " f "` names a fn with no self-call or function-tail `recur`")))
+              specs (binding [loop/*target* target]
+                      (mapv (fn [spec]
+                            (loop/complete spec anns (:contracts e)
+                                           (first (filter #(and (seq? %) (= (:fn spec) (second %))) others))))
+                          (:loop-specs e)))
+              proofs (binding [loop/*target* target]
+                       (loop/check-specs specs anns (:contracts e) others))
+              evidence (into {}
+                             (for [spec specs
+                                   :let [f (first (filter #(and (seq? %) (= (:fn spec) (second %))) others))]]
+                               [(:fn spec) {:target target :form f :spec spec :sig (get anns (:fn spec))}]))]
+          {:ok true :defns defns :loop-proofs proofs :loop-evidence evidence
+           :decreases-obligations obligations}))))
     (catch Throwable e
       {:ok false :error (or (ex-message e) (str e))})))
 
@@ -3891,6 +4032,12 @@
                          (str "\n  " f "  " (sig-str sig)
                               (when-let [c (get-in e [:contracts f :requires])] (str "\n    requires: " (pr-str (nth c 2))))
                               (when-let [c (get-in e [:contracts f :ensures])] (str "\n    ensures: " (pr-str (nth c 2))))
+                              (when-let [d (get-in e [:contracts f :decreases])] (str "\n    decreases: " (pr-str d)))
+                              (apply str
+                                     (for [{:keys [bindings opts]} (filter #(= f (:fn %)) (:loop-specs e))]
+                                       (str "\n    loop-spec " f " " (pr-str bindings)
+                                            (when-let [i (:invariant opts)] (str "\n      invariant: " (pr-str (nth i 2))))
+                                            "\n      decreases: " (if-let [d (:decreases opts)] (pr-str d) "read off the loop guard"))))
                               (if (seq ls)
                                 (str "\n    laws: " (str/join ", " ls))
                                 "\n    laws: none")
@@ -3898,6 +4045,11 @@
                                            (str "\n    flow: "
                                                 (str/join " -> " (map #(if (= :result %) "result" (str %)) c)))))
                               (when-let [gs (get calls f)] (calls-str gs)))))))
+         (when (seq (:recommends e))
+           (str "\n\nrecommends"
+                (apply str
+                       (for [[f {:keys [params test]}] (sort-by (comp str key) (:recommends e))]
+                         (str "\n  " f " " (pr-str params) " " (pr-str test))))))
          (let [outside (sort-by str (remove (set (keys (:anns e)))
                                             (distinct (concat (keys calls) (keys flows)))))]
            (when (seq outside)
@@ -4646,11 +4798,45 @@
   [q]
   (try (if (l/host-member? q) (eval q) (requiring-resolve q)) (catch Throwable _ nil)))
 
+(defn- recommended-vars [e]
+  (for [[nm {:keys [params test]}] (:recommends e)
+        :let [v (get (ns-interns (the-ns (::ns e))) nm)]]
+    (do
+      (when-not (and v (fn? @v))
+        (fail! "recommends " nm " names an unknown or non-function spec helper"))
+      (when-not (and (= 1 (count (:arglists (meta v))))
+                     (= (count params) (count (first (:arglists (meta v)))))
+                     (not-any? #{'&} (first (:arglists (meta v)))))
+        (fail! "recommends " nm " requires a helper with a single fixed arity of "
+               (count params) " argument(s)"))
+      (let [q (qualify (list 'fn params test) (set params) (set (keys (ns-publics (the-ns (:target e)))))
+                       (set (keys (ns-interns (the-ns (::ns e))))) (:target e) (::ns e))
+            pred (binding [*ns* (the-ns (::ns e))] (eval q))]
+        [v nm params test pred]))))
+
+(defn- recommended [nm params test pred f]
+  (fn [& args]
+    (when-not (= (count args) (count params))
+      (fail! "recommends " nm " expects " (count params) " argument(s), but was called with "
+             (pr-str (vec args))))
+    (let [r (apply f args)
+          ok (try
+               (apply pred args)
+               (catch Throwable e
+                 (throw (ex-info (str "recommends " nm " predicate " (pr-str test)
+                                      " threw for arguments " (pr-str (vec args))
+                                      ": " (ex-message e))
+                                 {:writ/error true :recommends nm :args (vec args) :predicate test}
+                                 e))))]
+      (when-not ok
+        (fail! "recommends " nm " " (pr-str test) ", but was called with " (pr-str (vec args))))
+      r)))
+
 (defn- wrap!
-  "Wrap the signed fns not already wrapped, and the fns the spec assumes
-  signatures for; returns the vars it wrapped."
+  "Wrap signed and recommended fns not already wrapped; returns newly wrapped vars."
   [{:keys [target anns assumes] :as e}]
-  (let [tenv (type-env-of e (::ns e))]
+  (let [tenv (type-env-of e (::ns e))
+        recs (vec (recommended-vars e))]
     (vec (concat
            (for [[nm sig] anns
                  :let [v (ns-resolve (the-ns target) nm)]
@@ -4679,6 +4865,12 @@
                (alter-var-root v (constantly (checked q f sig tenv (arg-names v (count (:params sig)))
                                                       {:assumed true
                                                        :requires (get-in e [::components q :requires])})))
+               v))
+           (for [[v nm params test pred] recs
+                 :when (not (contains? @originals v))]
+             (let [f @v]
+               (swap! originals assoc v f)
+               (alter-var-root v (constantly (recommended nm params test pred f)))
                v))))))
 
 (defn- unwrap! [vars]
@@ -4687,8 +4879,8 @@
     (swap! originals dissoc v)))
 
 (defn instrument
-  "Wrap every fn the spec signs with its runtime argument and return
-  checks.  Undo with `unstrument`."
+  "Wrap every fn the spec signs with runtime checks and every helper with a
+  recommendation. Undo with `unstrument`."
   ([spec-ns] (instrument spec-ns nil))
   ([spec-ns target]
    (let [e (entry spec-ns target)]
@@ -4699,8 +4891,10 @@
   "Restore the fns `instrument` wrapped."
   ([spec-ns] (unstrument spec-ns nil))
   ([spec-ns target]
-   (let [{:keys [target anns]} (entry spec-ns target)]
-     (unwrap! (keep #(ns-resolve (the-ns target) %) (keys anns)))
+   (let [{:keys [target anns] :as e} (entry spec-ns target)]
+     (unwrap! (concat
+                (keep #(ns-resolve (the-ns target) %) (keys anns))
+                (keep #(ns-resolve (the-ns (::ns e)) %) (keys (:recommends e)))))
      target)))
 
 ;; --- check ---------------------------------------------------------------------
@@ -4752,6 +4946,25 @@
   "Fewer trials than this meeting a law's hypothesis is a thin test."
   50)
 
+(defn- abbreviated [x]
+  (let [s (pr-str x)]
+    (if (> (count s) 160) (str (subs s 0 157) "...") s)))
+
+(defn quantifier-profile-text [law p]
+  (let [qs (take 5 (reverse (sort-by :count (:quantifiers p))))]
+    (str "\n  law `" law "` instantiation profile: " (:total p 0) " instantiations in "
+         (:rounds p 0) " rounds"
+         (when (:saturated p)
+           "; stopped with instances pending at the cap: simplify the quantified test or its instantiation shape")
+         (apply str
+                (for [q qs]
+                  (str "\n    " (:count q) " instantiations, generation " (:generation q)
+                       ", view " (abbreviated (:view q)) ", fn " (abbreviated (:fn q))
+                       (when (seq (:examples q)) (str ", keys " (abbreviated (:examples q))))
+                       (when (:numeric-loop-warning q)
+                         (str "; successive integer keys: review the instantiation shape for a matching loop"
+                              " (a warning, not a verdict)"))))))))
+
 (defn format-report
   "The report as text for an agent or a person: what failed and why."
   [{:keys [ok target spec static laws gaps unspecified rejected calls flows machines proof graphs graph-missing
@@ -4778,6 +4991,8 @@
                        (str "; tested (the spec asks for no proof): " (str/join ", " (map :law ts))))
                      (when-let [n (some->> (seq (keep #(or (:held %) (some-> (:trials %) (- (or (:discarded %) 0)))) ts)) (apply min))]
                        (str " (each on at least " n " inputs that met its hypothesis)"))))))
+       (apply str (for [{l :law p :profile} laws :when p]
+                    (quantifier-profile-text l p)))
        ;; what the spec's own laws leave untried: for whoever owns the spec
        (let [notes (str
        ;; a law that, on its own, tells no wrong answer from the right one
@@ -4980,7 +5195,19 @@
                          "\n  the prover: " (or why "no proof found")
                          "\n  A lemma must be proved before a law may cite it: give it a hint,"
                          "\n  or a lemma of its own.")))
-       (apply str (for [{l :law why :unproved st :status need :require stuck :stuck g :graph} laws :when (= :unproved st)
+       (apply str (for [{l :law why :unproved st :status stuck :stuck term :termination} laws
+                        :when (and term (= :unproved st))
+                        :let [f (first (str/split (str l) #":"))]]
+                    (str "\n\nlaw `" l "` (termination) is not proved, and termination must be"
+                         "\n  proved; testing cannot stand in for it"
+                         "\n  the prover: " (or why "no proof found")
+                         (format-stuck stuck)
+                         "\n  State the fact it needs as a lemma in the proof namespace and cite it:"
+                         "\n  (decreases-via " f " {:use [the-lemma]})   ; every call of `" f "`"
+                         "\n  (hint " l " {:use [the-lemma]})   ; this call only"
+                         "\n  or choose a :decreases measure in the linear fragment the solver proves directly.")))
+       (apply str (for [{l :law why :unproved st :status need :require stuck :stuck g :graph term :termination} laws
+                        :when (and (= :unproved st) (not term))
                         ;; a graph's law is let off proof in the graph, by its state and step
                         :let [[_ state step] (when g (str/split (str l) #":"))
                               step (some-> step (str/replace #"[.#].*$" ""))]]
@@ -5386,6 +5613,11 @@
   (if (= false (:prove opts))
     {:results results :evidence nil}
     (let [proof-ns (::proof-ns opts)
+          loops (into {}
+                      (for [[f proofs] (::loop-proofs opts)
+                            :when (:exit proofs)]
+                        [(symbol (str f ":ensures"))
+                         {:proofs proofs :replay (get-in opts [::loop-evidence f])}]))
           ;; the target's dependencies, which a spec helper or a law may call
           ;; through the spec's own aliases
           assumed (::assumed opts)
@@ -5466,6 +5698,7 @@
                           :hint hint
                           :fuel (or (:fuel hint) (:fuel opts))
                           :total (:total r)
+                          :allow-vacuous (:termination r)
                           :lemma (:lemma r)
                           :sigs sigs :contracts (:rules @contracts)
                           :defs ds :tenv tenv
@@ -5491,7 +5724,8 @@
                           ;; solver's counterexample may refute
                           :refutes? (when (= :tested (:status r))
                                       #(some? (refuted ctx r %)))
-                          :counterexample-only (:counterexample-only r)}))
+                          :counterexample-only (:counterexample-only r)
+                          :profile (:profile opts)}))
             attempt** (fn [r lemmas replay & [hint]]
                         (try (prover/prove-law (law-args r lemmas replay hint))
                              (catch Throwable e
@@ -5518,7 +5752,7 @@
             proof-args (fn [r lemmas]
                          (select-keys (law-args r lemmas nil)
                                       [:prop :defs :tenv :own :sigs :contracts :lemmas :rets
-                                       :trusted-rets :component-requires :guards :hint :fuel :total :lemma :target
+                                       :trusted-rets :component-requires :guards :hint :fuel :total :allow-vacuous :lemma :target
                                        :spec-ns :assumption-contracts :assumption-lemmas]))
             evidence (atom [])
             attempt (fn [r lemmas]
@@ -5541,10 +5775,13 @@
                                                                 (remove (set before) lemmas))
                                                            (try (law-args r lemmas nil)
                                                                 (catch Throwable _ nil)))))
-                                  pr (cond
-                                       cached-success? (assoc (attempt* r lemmas (get @@traces law-id)) :cached true)
-                                       same-search? prior
-                                       :else (attempt* r lemmas (get @@traces law-id)))]
+                                  profiles (when (:profile opts) (atom nil))
+                                  pr (binding [sym/*profile* profiles]
+                                       (cond
+                                         cached-success? (assoc (attempt* r lemmas (get @@traces law-id)) :cached true)
+                                         same-search? prior
+                                         :else (attempt* r lemmas (get @@traces law-id))))
+                                  pr (cond-> pr (and profiles @profiles) (assoc :profile @profiles))]
                               (when (and (not (:proved pr)) (:asked pr))
                                 (swap! searched assoc law-id {:lemmas lemmas :result pr}))
                               (swap! cached assoc-in [:laws k]
@@ -5629,7 +5866,9 @@
                         bad (assoc bad :turned [a side])
                         w (recur more (update-in r [:coverage a side] (fnil inc 0)))
                         :else (recur more r)))))))
-            open? (fn [r] (and (:prop r) (contains? #{:tested :failed} (:status r))
+            open? (fn [r] (and (:prop r)
+                               (or (contains? #{:tested :failed} (:status r))
+                                   (and (:termination r) (= :evaluated (:status r))))
                                (not (:proof r)) (not (:unproved-final r))))
             ;; one law in a pass: its result, and the lemma it becomes
             ;; when it is proved.  It cites only the laws proved before the
@@ -5642,10 +5881,17 @@
                          ;; the search fails, that law is the proof
                          (let [same? #(alpha= (:prop %) (:prop r))
                                same (first (filter same? lemmas))
-                               pr (attempt r (vec (remove same? lemmas)))
+                               loop-proof (get loops (:law r))
+                               pr (if loop-proof
+                                    {:proved true :replayed true :assumptions-used []
+                                     :summary "by the loop's entry, termination, preservation, and exit certificates"
+                                     :loop-proof loop-proof}
+                                    (attempt r (vec (remove same? lemmas))))
+                               r (cond-> r (:profile pr) (assoc :profile (:profile pr)))
                                pr (if (or (:proved pr) (not same))
                                     pr
                                     {:proved true
+                                     :assumptions-used (:assumptions-used same)
                                      :summary (str "as law `" (:name same) "`, which says the same"
                                                    (when (:total r)
                                                      ", and it threw on no test (that it never throws is not proved)"))})
@@ -5657,14 +5903,25 @@
                                                                     (filter #(contains? (set (:lemmas pr)) (:name %)) lemmas)))))))
                                _ (when (:proved pr)
                                    (swap! evidence conj
-                                          (if (and same (not (:trace pr)))
-                                            {:law (:law r) :kind :alias :of (:name same)
-                                             :prop (erase-law (:prop r) refs spec-ns)
-                                             :assumptions-used (:assumptions-used same)}
-                                            {:law (:law r) :kind :proof
-                                             :args (proof-args r (vec (remove same? lemmas)))
-                                             :trace (:trace pr)
-                                             :assumptions-used (:assumptions-used pr)})))]
+                                          (cond-> (cond
+                                                    (:loop-proof pr)
+                                                    {:law (:law r) :kind :loop
+                                                     :args (proof-args r (vec (remove same? lemmas)))
+                                                     :loop (:replay (:loop-proof pr))
+                                                     :certificates (:proofs (:loop-proof pr))
+                                                     :assumptions-used (:assumptions-used pr)}
+
+                                                    (and same (not (:trace pr)))
+                                                    {:law (:law r) :kind :alias :of (:name same)
+                                                     :prop (erase-law (:prop r) refs spec-ns)
+                                                     :assumptions-used (:assumptions-used same)}
+
+                                                    :else
+                                                    {:law (:law r) :kind :proof
+                                                     :args (proof-args r (vec (remove same? lemmas)))
+                                                     :trace (:trace pr)
+                                                     :assumptions-used (:assumptions-used pr)})
+                                            (:termination r) (assoc :termination true))))]
                            (cond
                              (and (:proved pr) (= :tested (:status r)))
                              [(cond-> (-> r (dissoc :unproved :stuck)
@@ -5780,7 +6037,7 @@
                       (let [context-keys [:defs :tenv :own :sigs :contracts :rets
                                           :trusted-rets :component-requires :guards :target
                                           :spec-ns :assumption-contracts :assumption-lemmas]
-                            context (some-> (first (filter #(= :proof (:kind %)) @evidence))
+                            context (some-> (first (filter :args @evidence))
                                             :args (select-keys context-keys)
                                             (update :tenv dissoc ::refines))
                             laws (mapv (fn [entry]
@@ -5801,6 +6058,12 @@
                                            (select-keys r [:law :lemma :status :witness])))}}))))
               (recur [rs2 lemmas2] (count lemmas)))))))))
 
+(defn- validate-law-names! [laws]
+  (doseq [[name entries] (group-by :name laws)
+          :when (< 1 (count entries))]
+    (fail! "law `" name "` is defined more than once; user and generated law names must be unique"))
+  nil)
+
 (def ^:private evidence-of
   {:proved :proof, :evaluated :proof, :witnessed :proof, :tested :test})
 
@@ -5812,7 +6075,9 @@
     (mapv (fn [r]
             (let [o (get opts (:law r))
                   need (or (:require o) level)
-                  ev (evidence-of (:status r))
+                  ev (if (and (:termination r) (contains? #{:evaluated :witnessed} (:status r)))
+                       :test
+                       (evidence-of (:status r)))
                   r (cond-> (merge r (select-keys o [:require :because]))
                       ev (assoc :evidence ev))]
               (if (and (= :proved need) (= :test ev))
@@ -6468,9 +6733,11 @@
         tables (into {} (for [[nm _] anns] [nm (atom {})]))
         _ (doseq [[nm table] tables
                   :when (or made? (not (ns-resolve tns nm)))]
-            (intern tns nm (stub-fn nm table)))]
+            (intern tns nm (stub-fn nm table)))
+        wrapped (atom [])]
     (try
-      (let [refs (refines-of e)
+      (let [_ (reset! wrapped (wrap! e))
+            refs (refines-of e)
             tenv (type-env-of e spec-ns)
             publics (set (keys (ns-publics tns)))
             interns (set (keys (ns-interns (the-ns spec-ns))))
@@ -6589,6 +6856,7 @@
                                target " next")
                           (str "\n\n" (str/join "\n\n" ps))))))))
       (finally
+        (unwrap! @wrapped)
         (when made? (remove-ns target))))))
 
 ;; --- which ways the code's tests went -------------------------------------------
@@ -6978,7 +7246,8 @@
   rewrites the prover may make on one attempt, default 20000) and :require
   (:proved or :tested, in place of the spec's own), :prover (knobs of
   the prover over writ.prove/default-config, for a bench to try) and
-  :explain (true
+  :profile (true attaches each symbolic law's quantified-instantiation profile
+  and its bounded text summary), :explain (true
   gives each law the prover tried its :attempts, and the report the
   goals a tested law's proof got stuck on) and :parallel (false runs the
   laws one at a time, on the calling thread). :bundle is a path to write
@@ -7079,10 +7348,20 @@
        (let [refs (refines-of e)
              tenv (type-env-of e spec-ns)
              data-tenv (tenv-of data)
-             laws (-> (vec laws)
+             deferred (mapv #(termination/law % (get anns (:fn %)))
+                            (:decreases-obligations static))
+             ;; decreases-via's hint for each of its fn's laws; a law's own
+             ;; hint, by its generated name, wins
+             deferred-hints (into {} (for [{:keys [name fn]} deferred
+                                           :let [h (get-in proof-e [:decreases-via fn])]
+                                           :when h]
+                                       [name h]))
+             laws (-> (vec deferred)
+                      (into (vec laws))
                       (into (ensures-laws e))
                       (into (component-laws e))
                       (into (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e))))
+             _ (validate-law-names! laws)
              publics (set (keys (ns-publics (the-ns target))))
              interns (set (keys (ns-interns (the-ns spec-ns))))
              proof-own* (proof-own (:ns proof-e))
@@ -7118,7 +7397,7 @@
                                   (catch Throwable ex (unwrap! wrapped) (throw ex))))
              results (timed :tests #(try
                        (par-map
-                         (fn [{:keys [name prop explain graph total lemma step-of witness guard-law example]}]
+                         (fn [{:keys [name prop explain graph total lemma step-of witness guard-law example termination]}]
                             (let [p (eliminate-exists (desugar prop) helpers)]
                               (try
                                 (lw/check-prop-shape! p)
@@ -7140,13 +7419,19 @@
 
                                     :else
                                     (cond-> (let [t (System/nanoTime)
-                                                  r (test-law ctx {:name name :prop qp :witness witness}
-                                                              {:trials trials :seed seed :max-size max-size})]
+                                                  r (test-law ctx {:name name :prop qp :witness witness :termination termination}
+                                                              {:trials trials :seed seed :max-size max-size})
+                                                  r (if (and termination (:no-hypothesis r))
+                                                      (-> r
+                                                          (assoc :status :tested :held 0 :unreachable-path true)
+                                                          (dissoc :no-hypothesis :counterexample :detail :error))
+                                                      r)]
                                               (assoc r :prop qp :test-ms (quot (- (System/nanoTime) t) 1000000)))
                                       explain (assoc :explain explain)
                                       graph (assoc :graph graph)
                                       step-of (assoc :step-of step-of)
                                       guard-law (assoc :guard-law true)
+                                      termination (assoc :termination true)
                                       example (assoc :example example)
                                       total (assoc :total true)
                                       lemma (assoc :lemma true))))
@@ -7162,7 +7447,9 @@
              _ (check-level! "`check`" level)
              results (mapv #(cond-> % (contains? lemma-names (:law %)) (assoc :lemma true)) results)
              imports (imports-of spec-ns e opts)
-             proof-run (timed :prover #(prove-laws results (assoc opts ::hints (:hints proof-e) ::proof-ns (:ns proof-e)
+             proof-run (timed :prover #(prove-laws results (assoc opts ::hints (merge deferred-hints (:hints proof-e)) ::proof-ns (:ns proof-e)
+                                                   ::loop-proofs (:loop-proofs static)
+                                                   ::loop-evidence (:loop-evidence static)
                                                    ::components (::components e)
                                                    ::uses (:uses e)
                                                    ::imports (:lemmas imports)
@@ -7218,7 +7505,7 @@
                                                                          ::example (some-> (:example %) (assoc :spec-ns spec-ns)))
                                                         (:hypothesis-witness %)
                                                         (vary-meta assoc ::witness (:hypothesis-witness %))))
-                                                   (remove #(or (:lemma %) (:step-of %)) results))
+                                                   (remove #(or (:lemma %) (:step-of %) (:termination %)) results))
                                              (for [m (:machines e)]
                                                (qualify (machine-prop m e) #{} publics interns
                                                         target spec-ns)))
