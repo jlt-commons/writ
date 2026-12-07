@@ -519,6 +519,55 @@
     (fail! edge ": its :when takes the fn's " n " argument(s), in the fn's order, had "
            (pr-str (second w)))))
 
+(defn- by-acting-index
+  "The position of the argument of the graph's :actors type among edge
+  k's fn's parameters, the state first; fails, naming edge, when :by is
+  malformed or no argument can act."
+  [edge actors k by]
+  (when-not (map? actors)
+    (fail! edge ": :by needs the graph's :actors, {:type T :role :key},"
+           " to know which argument acts"))
+  (when-not (and (set? by) (seq by))
+    (fail! edge ": :by is a set of the roles that may take the step, had "
+           (pr-str by)))
+  (let [args (rest k)
+        order (if (some #{'_} args) (vec args) (into ['_] args))
+        i (first (keep-indexed #(when (= (:type actors) %2) %1) order))]
+    (when-not i
+      (fail! edge " takes no " (:type actors) ", so no one is there to act;"
+             " give it one, or drop :by"))
+    [order i]))
+
+(defn- by-edge-when
+  "Edge map tos, from state from keyed k, with its :by made a guard joined
+  by `and` with its own :when, kept as :own-when."
+  [where actors from k tos]
+  (let [edge (str where ": the edge " (pr-str from) " " (pr-str k))
+        by (:by tos)
+        [order i] (by-acting-index edge actors k by)
+        ps (vec (for [j (range (count order))] (symbol (str "by%" j))))
+        who (nth ps i)
+        test (list 'contains? by (if (:role actors) (list 'get who (:role actors)) who))
+        w (:when tos)
+        _ (when (contains? tos :when) (when-shape! edge w (count order)))
+        ;; the edge's own test, in the joined fn's
+        ;; names, its clauses kept as clauses
+        own (when w (guard-of w ps))
+        body (cond (nil? w) test
+                   (and (seq? own) (= 'and (first own))) (concat own [test])
+                   :else (list 'and own test))]
+    (cond-> (assoc tos :when (list 'fn ps body))
+      w (assoc :own-when w))))
+
+(defn- by-edge
+  "Edge from state from keyed k, its targets tos, or each of its cases,
+  with any :by made a guard."
+  [where actors from k tos]
+  (cond
+    (vector? tos) (mapv #(by-edge where actors from k %) tos)
+    (and (map? tos) (contains? tos :by)) (by-edge-when where actors from k tos)
+    :else tos))
+
 (defn- by->when
   "A graph's edges with each :by, the roles that may take the step, made
   a guard: the step is taken when the acting argument -- the one of the
@@ -527,44 +576,228 @@
   [where {:keys [actors edges] :as m}]
   (assoc m :edges
          (into {} (for [[from es] edges]
-                    [from (into {} (for [[k tos0] es]
-                                     [k (if (vector? tos0)
-                                          (mapv #(get-in (by->when where (assoc m :edges {from {k %}})) [:edges from k]) tos0)
-                                          (let [tos tos0]
-                                          (if-not (and (map? tos) (contains? tos :by))
-                                          tos
-                                          (let [edge (str where ": the edge " (pr-str from) " " (pr-str k))
-                                                by (:by tos)
-                                                _ (when-not (map? actors)
-                                                    (fail! edge ": :by needs the graph's :actors, {:type T :role :key},"
-                                                           " to know which argument acts"))
-                                                _ (when-not (and (set? by) (seq by))
-                                                    (fail! edge ": :by is a set of the roles that may take the step, had "
-                                                           (pr-str by)))
-                                                args (rest k)
-                                                order (if (some #{'_} args) (vec args) (into ['_] args))
-                                                i (first (keep-indexed #(when (= (:type actors) %2) %1) order))
-                                                _ (when-not i
-                                                    (fail! edge " takes no " (:type actors) ", so no one is there to act;"
-                                                           " give it one, or drop :by"))
-                                                ps (vec (for [j (range (count order))] (symbol (str "by%" j))))
-                                                who (nth ps i)
-                                                test (list 'contains? by (if (:role actors) (list 'get who (:role actors)) who))
-                                                w (:when tos)
-                                                _ (when (contains? tos :when) (when-shape! edge w (count order)))
-                                                ;; the edge's own test, in the joined fn's
-                                                ;; names, its clauses kept as clauses
-                                                own (when w (guard-of w ps))
-                                                body (cond (nil? w) test
-                                                           (and (seq? own) (= 'and (first own))) (concat own [test])
-                                                           :else (list 'and own test))]
-                                            (cond-> (assoc tos :when (list 'fn ps body))
-                                              w (assoc :own-when w))))))]))]))))
+                    [from (into {} (for [[k tos] es]
+                                     [k (by-edge where actors from k tos)]))]))))
 
 (def ^:private projections
   "clojure.core fns an edge may use to take a state out of a tuple state:
   the tuple element's position, from its arity."
   {'first (constantly 0), 'second (constantly 1), 'last dec})
+
+(defn- named-edge-when
+  "A :when w of edge k that names a spec fn of the edge fn's arguments, as
+  :when may-borrow?, made that fn's own (fn [params] body), so the graph
+  and the laws share one guard and its clauses are each seen.  Any
+  other w is kept."
+  [where k w]
+  (let [n (inc (count (remove #{'_} (rest k))))
+        [ps body] (get (one-line-helpers (ns-name *ns*)) w)]
+    (cond
+      (and ps (= n (count ps))) (list 'fn ps body)
+      ps (fail! where ": the edge " (pr-str k) " names :when " w ", which takes "
+                (count ps) " argument(s); the step's fn takes " n)
+      ;; not the spec's: the shape check says what a :when is
+      :else w)))
+
+(defn- name-case-when
+  "Edge map or case c of edge k with a :when that names a spec fn made
+  that fn; c as it is otherwise."
+  [where k c]
+  (if (and (map? c) (symbol? (:when c)))
+    (update c :when #(named-edge-when where k %))
+    c))
+
+(defn- name-state-whens
+  "The edges e out of one state, each :when that names a spec fn made
+  that fn, in an edge map and in each of an edge's cases."
+  [where e]
+  (into {} (for [[k tos] e]
+             [k (if (vector? tos)
+                  (mapv #(name-case-when where k %) tos)
+                  (name-case-when where k tos))])))
+
+(defn- name-edge-whens
+  "Graph map m0 with each edge's :when that names a spec fn made that
+  fn."
+  [where m0]
+  (if (and (map? m0) (map? (:edges m0)))
+    (update m0 :edges
+            (fn [es] (into {} (for [[from e] es]
+                                [from (if (map? e) (name-state-whens where e) e)]))))
+    m0))
+
+(defn- graph-actors!
+  "Fails unless a graph's :actors a, when given, is {:type T :role :key}."
+  [where a]
+  (when a
+    (when-not (and (map? a) (symbol? (:type a)) (every? #{:type :role} (keys a))
+                   (or (nil? (:role a)) (keyword? (:role a))))
+      (fail! where ": :actors is {:type T :role :key}: the type of the argument that acts, and the key"
+             " of it that holds the role (none when the value is the role), had " (pr-str a)))))
+
+(defn- graph-model!
+  "Fails unless a graph's :model md, when given, is {:view f :steps {step
+  model-step ...}}."
+  [where md]
+  (when md
+    (when-not (and (map? md) (simple-sym? (:view md)) (map? (:steps md))
+                   (every? (fn [[k v]] (and (simple-sym? k) (simple-sym? v))) (:steps md))
+                   (every? #{:view :steps} (keys md)))
+      (fail! where ": :model is {:view f :steps {step model-step ...}}: the spec's fn from a state to"
+             " its model, and for each step fn of the graph the spec's fn that does the same to the"
+             " model, taking the model and the step's other arguments; had " (pr-str md)))))
+
+(defn- graph-shape!
+  "Fails unless graph nm's map m has its name, keys, :actors, :model and
+  :runs in shape."
+  [where nm m]
+  (when-not (simple-sym? nm)
+    (fail! "a `graph` name must be a simple symbol: `" (pr-str nm) "`"))
+  (when-not (and (map? m) (map? (:states m)) (map? (:edges m)))
+    (fail! where " needs a map with :states (state -> type) and :edges"))
+  (when-let [bad (seq (remove graph-keys (keys m)))]
+    (fail! where " has unknown keys: " (pr-str bad) "; it takes " (pr-str (sort graph-keys))))
+  (graph-actors! where (:actors m))
+  (graph-model! where (:model m))
+  (when (and (contains? m :runs) (not (pos-int? (:runs m))))
+    (fail! where ": :runs is how many runs to walk from :start, a positive integer, had "
+           (pr-str (:runs m)))))
+
+(defn- graph-known!
+  "Fails unless s, which what names, is one of the graph's states."
+  [where states what s]
+  (when-not (contains? states s)
+    (fail! where ": " what " names " (pr-str s) ", which is not a state")))
+
+(defn- graph-witnesses!
+  "Fails unless a graph's :witnesses w, when given, maps [from to] of
+  states to [value arg ...]."
+  [where states w]
+  (when w
+    (when-not (map? w)
+      (fail! where ": :witnesses is {[from to] [value arg ...]}, had " (pr-str w)))
+    (doseq [[k v] w]
+      (when-not (and (vector? k) (= 2 (count k)) (vector? v))
+        (fail! where ": a witness is [from to] [value arg ...], had " (pr-str k) " " (pr-str v)))
+      (graph-known! where states ":witnesses" (first k))
+      (graph-known! where states ":witnesses" (second k)))))
+
+(defn- graph-tested!
+  "Fails unless a graph's :tested t, when given, maps states, or [state
+  f], to the reason they cannot be proved yet."
+  [where states t]
+  (when t
+    (when-not (map? t)
+      (fail! where ": :tested is {state \"why it cannot be proved yet\"}, or {[state f] \"why\"}, had " (pr-str t)))
+    (doseq [[st why] t]
+      (graph-known! where states ":tested" (if (vector? st) (first st) st))
+      (when-not (and (string? why) (not (str/blank? why)))
+        (fail! where ": :tested " (pr-str st) " needs the reason its edges cannot be proved yet")))))
+
+(defn- edge-cases-shape!
+  "Fails unless a step of cases tos0, a vector, is maps each with its own
+  :when and :to, and no :else."
+  [where from k tos0]
+  (when (vector? tos0)
+    (when-not (and (seq tos0)
+                   (every? #(and (map? %) (contains? % :when) (contains? % :to)
+                                 (not (contains? % :else)))
+                           tos0))
+      (fail! where ": the edge " (pr-str from) " " (pr-str k) " gives a vector of cases;"
+             " each is a map with its own :when and :to, and no :else -- where no case"
+             " holds the step is refused and keeps the state"))))
+
+(defn- edge-key-shape!
+  "Fails unless edge key k is [fn ArgType ...], marks the state with `_`
+  at most once, and gives a projection the state alone."
+  [where m from k]
+  (when-not (and (vector? k) (simple-sym? (first k)))
+    (fail! where ": an edge from " (pr-str from) " is keyed [fn ArgType ...], had " (pr-str k)))
+  (when (< 1 (count (filter #{'_} (rest k))))
+    (fail! where ": the edge " (pr-str from) " " (pr-str k) " marks the state with `_` more than once"))
+  (when (and (contains? projections (first k)) (next k))
+    (fail! where ": the edge " (pr-str from) " " (pr-str k) " -- `" (first k)
+           "` takes the state alone, a " (pr-str (get (:states m) from)))))
+
+(defn- change-path-step?
+  "Is x a step of a :changes path into the state: a key, an index, or
+  (arg i) for the step's i-th argument after the state, of n in all?"
+  [n x]
+  (or (keyword? x) (number? x) (string? x)
+      (and (seq? x) (= 'arg (first x)) (= 2 (count x))
+           (integer? (second x)) (<= 1 (second x) (dec n)))))
+
+(defn- edge-changes-ok?
+  "Is ch a nonempty vector of keys, or of paths into the state?"
+  [ch n]
+  (and (vector? ch) (seq ch)
+       (every? #(or (keyword? %)
+                    (and (vector? %) (keyword? (first %))
+                         (every? (fn [x] (change-path-step? n x)) (rest %))))
+               ch)))
+
+(defn- edge-map!
+  "Fails unless edge map tos, from state from keyed k, has known keys and
+  its :changes, :when and :else in shape."
+  [where states from k tos]
+  (let [edge (str where ": the edge " (pr-str from) " " (pr-str k))
+        {w :when el :else ch :changes} tos
+        n (inc (count (remove #{'_} (rest k))))]
+    (when-let [bad (seq (remove #{:to :when :else :changes :by :own-when} (keys tos)))]
+      (fail! edge " has unknown keys " (pr-str bad) "; an edge map takes :to, :when, :else, :changes and :by"))
+    (when (contains? tos :changes)
+      (when-not (edge-changes-ok? ch n)
+        (fail! edge ": :changes is a vector of the keys the step may change, or of paths into the"
+               " state such as [:copies (arg i)], where (arg i) is the step's i-th argument after the"
+               " state, 1 to " (dec n) "; had " (pr-str ch))))
+    (when (or (contains? tos :when) (not (contains? tos :changes)))
+      (when-shape! edge w n))
+    (when (and el (not (contains? tos :when)))
+      (fail! edge ": :else says what a refused step does, so it needs :when"))
+    (when-not (or (nil? el) (= :keep el) (contains? states el))
+      (fail! edge ": :else is :keep, the state unchanged when the guard fails, or a state, had "
+             (pr-str el)))))
+
+(defn- edge-targets!
+  "Fails unless edge tos, from state from keyed k, names a nonempty
+  collection of known target states."
+  [where states from k tos]
+  (when-not (let [tos (if (map? tos) (:to tos) tos)] (and (coll? tos) (not (map? tos)) (seq tos)))
+    (fail! where ": the edge " (pr-str from) " " (pr-str k) " needs a set of target states"))
+  (doseq [t (if (map? tos) (:to tos) tos)]
+    (when-not (contains? states t)
+      (fail! where ": the edge from " (pr-str from) " names " (pr-str t) ", which is not a state"))))
+
+(defn- graph-edges!
+  "Fails unless every edge of graph m is in shape and names its states."
+  [where states m]
+  (doseq [[from es] (:edges m)]
+    (graph-known! where states "an edge" from)
+    (when-not (map? es)
+      (fail! where ": the edges from " (pr-str from) " must be a map of [fn ArgType ...] to states"))
+    (doseq [[k tos0] es
+            ;; a step of cases, each a map with its own :when
+            :let [_ (edge-cases-shape! where from k tos0)]
+            tos (if (vector? tos0) tos0 [tos0])]
+      (edge-key-shape! where m from k)
+      (when (map? tos)
+        (edge-map! where states from k tos))
+      (edge-targets! where states from k tos))))
+
+(defn- graph-rules!
+  "Fails unless every state graph m's :witnesses, :tested, edges, :start
+  and rules name is one of its states, each in shape."
+  [where m]
+  (let [states (set (keys (:states m)))]
+    (graph-witnesses! where states (:witnesses m))
+    (graph-tested! where states (:tested m))
+    (graph-edges! where states m)
+    (when-let [st (:start m)]
+      (graph-known! where states ":start" (if (vector? st) (first st) st)))
+    (doseq [[a b] (concat (:never m) (:before m))]
+      (graph-known! where states "a rule" a)
+      (graph-known! where states "a rule" b))
+    (doseq [f (:final m)] (graph-known! where states ":final" f))))
 
 (defmacro graph
   "The problem's state graph.  Its states are types, most often
@@ -607,127 +840,12 @@
   is refused, and the state stays as it was."
   [nm m0]
   (let [where (str "`graph " nm "`")
-        ;; a :when that names a spec fn of the edge fn's arguments, as
-        ;; :when may-borrow?, is that fn's own (fn [params] body), so the
-        ;; graph and the laws share one guard and its clauses are each seen
-        named-when (fn [k w]
-                     (let [n (inc (count (remove #{'_} (rest k))))
-                           [ps body] (get (one-line-helpers (ns-name *ns*)) w)]
-                       (cond
-                         (and ps (= n (count ps))) (list 'fn ps body)
-                         ps (fail! where ": the edge " (pr-str k) " names :when " w ", which takes "
-                                   (count ps) " argument(s); the step's fn takes " n)
-                         ;; not the spec's: the shape check says what a :when is
-                         :else w)))
-        m0 (if (and (map? m0) (map? (:edges m0)))
-             (update m0 :edges
-                     (fn [es] (into {} (for [[from e] es]
-                                         [from (if (map? e)
-                                                 (into {} (for [[k tos] e
-                                                                :let [named (fn [c] (if (and (map? c) (symbol? (:when c)))
-                                                                                      (update c :when #(named-when k %))
-                                                                                      c))]]
-                                                            [k (if (vector? tos) (mapv named tos) (named tos))]))
-                                                 e)]))))
-             m0)
+        m0 (name-edge-whens where m0)
         m (if (and (map? m0) (map? (:edges m0)) (every? map? (vals (:edges m0))))
             (by->when where m0)
             m0)]
-    (when-not (simple-sym? nm)
-      (fail! "a `graph` name must be a simple symbol: `" (pr-str nm) "`"))
-    (when-not (and (map? m) (map? (:states m)) (map? (:edges m)))
-      (fail! where " needs a map with :states (state -> type) and :edges"))
-    (when-let [bad (seq (remove graph-keys (keys m)))]
-      (fail! where " has unknown keys: " (pr-str bad) "; it takes " (pr-str (sort graph-keys))))
-    (when-let [a (:actors m)]
-      (when-not (and (map? a) (symbol? (:type a)) (every? #{:type :role} (keys a))
-                     (or (nil? (:role a)) (keyword? (:role a))))
-        (fail! where ": :actors is {:type T :role :key}: the type of the argument that acts, and the key"
-               " of it that holds the role (none when the value is the role), had " (pr-str a))))
-    (when-let [md (:model m)]
-      (when-not (and (map? md) (simple-sym? (:view md)) (map? (:steps md))
-                     (every? (fn [[k v]] (and (simple-sym? k) (simple-sym? v))) (:steps md))
-                     (every? #{:view :steps} (keys md)))
-        (fail! where ": :model is {:view f :steps {step model-step ...}}: the spec's fn from a state to"
-               " its model, and for each step fn of the graph the spec's fn that does the same to the"
-               " model, taking the model and the step's other arguments; had " (pr-str md))))
-    (when (and (contains? m :runs) (not (pos-int? (:runs m))))
-      (fail! where ": :runs is how many runs to walk from :start, a positive integer, had "
-             (pr-str (:runs m))))
-    (let [states (set (keys (:states m)))
-          known! (fn [what s] (when-not (contains? states s)
-                                (fail! where ": " what " names " (pr-str s) ", which is not a state")))]
-      (when-let [w (:witnesses m)]
-        (when-not (map? w)
-          (fail! where ": :witnesses is {[from to] [value arg ...]}, had " (pr-str w)))
-        (doseq [[k v] w]
-          (when-not (and (vector? k) (= 2 (count k)) (vector? v))
-            (fail! where ": a witness is [from to] [value arg ...], had " (pr-str k) " " (pr-str v)))
-          (known! ":witnesses" (first k))
-          (known! ":witnesses" (second k))))
-      (when-let [t (:tested m)]
-        (when-not (map? t)
-          (fail! where ": :tested is {state \"why it cannot be proved yet\"}, or {[state f] \"why\"}, had " (pr-str t)))
-        (doseq [[st why] t]
-          (known! ":tested" (if (vector? st) (first st) st))
-          (when-not (and (string? why) (not (str/blank? why)))
-            (fail! where ": :tested " (pr-str st) " needs the reason its edges cannot be proved yet"))))
-      (doseq [[from es] (:edges m)]
-        (known! "an edge" from)
-        (when-not (map? es)
-          (fail! where ": the edges from " (pr-str from) " must be a map of [fn ArgType ...] to states"))
-        (doseq [[k tos0] es
-                ;; a step of cases, each a map with its own :when
-                :let [_ (when (vector? tos0)
-                          (when-not (and (seq tos0)
-                                         (every? #(and (map? %) (contains? % :when) (contains? % :to)
-                                                       (not (contains? % :else)))
-                                                 tos0))
-                            (fail! where ": the edge " (pr-str from) " " (pr-str k) " gives a vector of cases;"
-                                   " each is a map with its own :when and :to, and no :else -- where no case"
-                                   " holds the step is refused and keeps the state")))]
-                tos (if (vector? tos0) tos0 [tos0])]
-          (when-not (and (vector? k) (simple-sym? (first k)))
-            (fail! where ": an edge from " (pr-str from) " is keyed [fn ArgType ...], had " (pr-str k)))
-          (when (< 1 (count (filter #{'_} (rest k))))
-            (fail! where ": the edge " (pr-str from) " " (pr-str k) " marks the state with `_` more than once"))
-          (when (and (contains? projections (first k)) (next k))
-            (fail! where ": the edge " (pr-str from) " " (pr-str k) " -- `" (first k)
-                   "` takes the state alone, a " (pr-str (get (:states m) from))))
-          (when (map? tos)
-            (let [edge (str where ": the edge " (pr-str from) " " (pr-str k))
-                  {w :when el :else ch :changes} tos
-                  n (inc (count (remove #{'_} (rest k))))]
-              (when-let [bad (seq (remove #{:to :when :else :changes :by :own-when} (keys tos)))]
-                (fail! edge " has unknown keys " (pr-str bad) "; an edge map takes :to, :when, :else, :changes and :by"))
-              (when (contains? tos :changes)
-                (when-not (and (vector? ch) (seq ch)
-                               (every? #(or (keyword? %)
-                                            (and (vector? %) (keyword? (first %))
-                                                 (every? (fn [x] (or (keyword? x) (number? x) (string? x)
-                                                                     (and (seq? x) (= 'arg (first x)) (= 2 (count x))
-                                                                          (integer? (second x)) (<= 1 (second x) (dec n)))))
-                                                         (rest %))))
-                                       ch))
-                  (fail! edge ": :changes is a vector of the keys the step may change, or of paths into the"
-                         " state such as [:copies (arg i)], where (arg i) is the step's i-th argument after the"
-                         " state, 1 to " (dec n) "; had " (pr-str ch))))
-              (when (or (contains? tos :when) (not (contains? tos :changes)))
-                (when-shape! edge w n))
-              (when (and el (not (contains? tos :when)))
-                (fail! edge ": :else says what a refused step does, so it needs :when"))
-              (when-not (or (nil? el) (= :keep el) (contains? states el))
-                (fail! edge ": :else is :keep, the state unchanged when the guard fails, or a state, had "
-                       (pr-str el)))))
-          (when-not (let [tos (if (map? tos) (:to tos) tos)] (and (coll? tos) (not (map? tos)) (seq tos)))
-            (fail! where ": the edge " (pr-str from) " " (pr-str k) " needs a set of target states"))
-          (doseq [t (if (map? tos) (:to tos) tos)]
-            (when-not (contains? states t)
-              (fail! where ": the edge from " (pr-str from) " names " (pr-str t) ", which is not a state")))))
-      (when-let [st (:start m)]
-        (known! ":start" (if (vector? st) (first st) st)))
-      (doseq [[a b] (concat (:never m) (:before m))] (known! "a rule" a) (known! "a rule" b))
-      (doseq [f (:final m)] (known! ":final" f)))
+    (graph-shape! where nm m)
+    (graph-rules! where m)
     `(-register! '~(ns-name *ns*) :graph '~[nm m])))
 
 (def ^:private strategies #{:symbolic :induction :rewriting})
@@ -947,33 +1065,65 @@
                 :else f))]
       (inl form 4))))
 
+(defn- mentions-term?
+  "Does t appear anywhere in form f?"
+  [t f]
+  (some #{t} (tree-seq coll? seq f)))
+
+(defn- bound-pair
+  "The bounds one comparison (op l r) of < or <= puts on t, nil when t
+  appears some other way."
+  [t op l r]
+  (let [k (if (= '< op) 1 0)]
+    (cond
+      (not (or (mentions-term? t l) (mentions-term? t r))) [[:fact (list op l r)]]
+      (and (= t l) (not (mentions-term? t r))) [[:up r k]]
+      (and (= t r) (not (mentions-term? t l))) [[:lo l k]])))
+
+(defn- equal-bounds
+  "The bounds (= l r) puts on t: both of them at the other side."
+  [t xs]
+  (when (= 2 (count xs))
+    (let [[l r] xs]
+      (cond (and (= t l) (not (mentions-term? t r))) [[:lo r 0] [:up r 0]]
+            (and (= t r) (not (mentions-term? t l))) [[:lo l 0] [:up l 0]]))))
+
 (defn- bounds-of
   "An atom of an integer t's range as a vector of [:lo L k] (L + k <= t),
   [:up U k] (t + k <= U) and [:fact f] (a part without t); nil when t
   appears some other way."
   [a t]
-  (let [has-t? #(some #{t} (tree-seq coll? seq %))
-        pair (fn [op l r]
-               (let [k (if (= '< op) 1 0)]
-                 (cond
-                   (not (or (has-t? l) (has-t? r))) [[:fact (list op l r)]]
-                   (and (= t l) (not (has-t? r))) [[:up r k]]
-                   (and (= t r) (not (has-t? l))) [[:lo l k]])))]
-    (cond
-      (not (has-t? a)) [[:fact a]]
-      (not (and (seq? a) (symbol? (first a)))) nil
-      :else
-      (let [op (symbol (name (first a))), xs (vec (rest a))]
-        (case op
-          (< <=) (when (>= (count xs) 2)
-                   (let [ps (map #(pair op %1 %2) xs (rest xs))]
-                     (when (every? some? ps) (vec (apply concat ps)))))
-          (> >=) (bounds-of (apply list (if (= '> op) '< '<=) (rseq xs)) t)
-          = (when (= 2 (count xs))
-              (let [[l r] xs]
-                (cond (and (= t l) (not (has-t? r))) [[:lo r 0] [:up r 0]]
-                      (and (= t r) (not (has-t? l))) [[:lo l 0] [:up l 0]])))
-          nil)))))
+  (cond
+    (not (mentions-term? t a)) [[:fact a]]
+    (not (and (seq? a) (symbol? (first a)))) nil
+    :else
+    (let [op (symbol (name (first a))), xs (vec (rest a))]
+      (case op
+        (< <=) (when (>= (count xs) 2)
+                 (let [ps (map #(bound-pair t op %1 %2) xs (rest xs))]
+                   (when (every? some? ps) (vec (apply concat ps)))))
+        (> >=) (bounds-of (apply list (if (= '> op) '< '<=) (rseq xs)) t)
+        = (equal-bounds t xs)
+        nil))))
+
+(defn- bounds->formula
+  "The facts of parts, and each lower bound at most each upper one, as
+  one formula; a Nat's t is at least 0."
+  [parts tn]
+  (let [xs (apply concat parts)
+        facts (keep #(when (= :fact (first %)) (second %)) xs)
+        los (cond-> (filter #(= :lo (first %)) xs) (= 'Nat tn) (conj [:lo 0 0]))
+        ups (filter #(= :up (first %)) xs)
+        meets (for [[_ l k1] los, [_ u k2] ups
+                    :let [k (+ k1 k2)]]
+                (list '<= (if (zero? k) l (list '+ l k)) u))
+        cs (distinct (concat facts meets))]
+    (case (count cs) 0 true 1 (first cs) (cons 'and cs))))
+
+(defn- and-parts
+  "The conjuncts of f, nested ands flattened."
+  [f]
+  (if (head? f "and") (mapcat and-parts (rest f)) [f]))
 
 (defn- eliminate-exists
   "Each (exists [t Nat] P), or over Int, whose body -- its spec helpers
@@ -988,20 +1138,11 @@
     (let [[q [t ty] body] p
           body (eliminate-exists body helpers)
           tn (when (symbol? ty) (symbol (name ty)))
-          flat (fn flat [f] (if (head? f "and") (mapcat flat (rest f)) [f]))
           parts (when (contains? '#{Nat Int} tn)
-                  (map #(bounds-of % t) (flat (inline-helpers body helpers))))]
+                  (map #(bounds-of % t) (and-parts (inline-helpers body helpers))))]
       (if (or (nil? parts) (some nil? parts))
         (list q [t ty] body)
-        (let [xs (apply concat parts)
-              facts (keep #(when (= :fact (first %)) (second %)) xs)
-              los (cond-> (filter #(= :lo (first %)) xs) (= 'Nat tn) (conj [:lo 0 0]))
-              ups (filter #(= :up (first %)) xs)
-              meets (for [[_ l k1] los, [_ u k2] ups
-                          :let [k (+ k1 k2)]]
-                      (list '<= (if (zero? k) l (list '+ l k)) u))
-              cs (distinct (concat facts meets))]
-          (case (count cs) 0 true 1 (first cs) (cons 'and cs)))))
+        (bounds->formula parts tn)))
     (head? p "forall") (let [[q b body] p] (list q b (eliminate-exists body helpers)))
     (or (head? p "and") (head? p "=>")) (cons (first p) (map #(eliminate-exists % helpers) (rest p)))
     :else p))
@@ -1102,6 +1243,56 @@
 
 (declare conformer)
 
+(defn- named-conformer
+  "The check of a type named by symbol t: a built-in, a data type, or
+  anything else passing."
+  [t tenv]
+  (case t
+    Nat nat-int?
+    Int int?
+    Bool boolean?
+    String string?
+    Char char?
+    Keyword keyword?
+    Symbol symbol?
+    (Float Double Float! Double!) number?
+    Unit nil?
+    (Any Any!) (constantly true)
+    (if-let [[d args] (data-decl t tenv)]
+      (fn [v] (conforms-data? d args v tenv))
+      (constantly true))))
+
+(defn- index-conformer
+  "The check of an index type t: a map of records of its record type,
+  each kept under its key, no two sharing a unique field."
+  [t c]
+  (let [{k :key r :of u :unique} (kind/index-parts t)
+        r? (c r)]
+    (fn [v] (and (map? v)
+                 (every? (fn [[i x]] (and (r? x) (= i (get x k)))) v)
+                 (every? #(unique-by? % (vals v)) u)))))
+
+(defn- compound-conformer
+  "The check of a type applied to arguments, (h a ...); c compiles a
+  type's check."
+  [t tenv c]
+  (let [[h & as] t
+        a? (delay (c (first as)))]
+    (case h
+      Opt (fn [v] (or (nil? v) (@a? v)))
+      List (fn [v] (and (or (nil? v) (sequential? v)) (every? @a? v)))
+      Vec (fn [v] (and (vector? v) (every? @a? v)))
+      Set (fn [v] (and (set? v) (every? @a? v)))
+      Map (let [b? (delay (c (second as)))]
+            (fn [v] (and (map? v) (every? (fn [[k x]] (and (@a? k) (@b? x))) v))))
+      (Tuple &) (let [cs (delay (mapv c as))]
+                  (fn [v] (and (vector? v) (= (count as) (count v))
+                               (every? true? (map #(%1 %2) @cs v)))))
+      -> ifn?
+      (if-let [[d args] (data-decl t tenv)]
+        (fn [v] (conforms-data? d args v tenv))
+        (constantly true)))))
+
 (defn- conformer*
   "Type t compiled to a predicate on values under tenv: what conforms?
   says of a value, the type read once."
@@ -1114,21 +1305,7 @@
             base? (c base)]
         (fn [v] (boolean (and (base? v) (pred v)))))
 
-      (symbol? t)
-      (case t
-        Nat nat-int?
-        Int int?
-        Bool boolean?
-        String string?
-        Char char?
-        Keyword keyword?
-        Symbol symbol?
-        (Float Double Float! Double!) number?
-        Unit nil?
-        (Any Any!) (constantly true)
-        (if-let [[d args] (data-decl t tenv)]
-          (fn [v] (conforms-data? d args v tenv))
-          (constantly true)))
+      (symbol? t) (named-conformer t tenv)
 
       ;; a record: each key of its own type; an (Opt T) key may be absent,
       ;; and keys it does not name may be there too
@@ -1137,31 +1314,8 @@
         (fn [v] (and (map? v)
                      (every? (fn [[k ok? opt]] (if (contains? v k) (ok? (get v k)) opt)) ks))))
 
-      (and (kind/index-type? t) (not (data-decl t tenv)))
-      (let [{k :key r :of u :unique} (kind/index-parts t)
-            r? (c r)]
-        (fn [v] (and (map? v)
-                     (every? (fn [[i x]] (and (r? x) (= i (get x k)))) v)
-                     (every? #(unique-by? % (vals v)) u))))
-
-      (seq? t)
-      (let [[h & as] t
-            a? (delay (c (first as)))]
-        (case h
-          Opt (fn [v] (or (nil? v) (@a? v)))
-          List (fn [v] (and (or (nil? v) (sequential? v)) (every? @a? v)))
-          Vec (fn [v] (and (vector? v) (every? @a? v)))
-          Set (fn [v] (and (set? v) (every? @a? v)))
-          Map (let [b? (delay (c (second as)))]
-                (fn [v] (and (map? v) (every? (fn [[k x]] (and (@a? k) (@b? x))) v))))
-          (Tuple &) (let [cs (delay (mapv c as))]
-                      (fn [v] (and (vector? v) (= (count as) (count v))
-                                   (every? true? (map #(%1 %2) @cs v)))))
-          -> ifn?
-          (if-let [[d args] (data-decl t tenv)]
-            (fn [v] (conforms-data? d args v tenv))
-            (constantly true))))
-
+      (and (kind/index-type? t) (not (data-decl t tenv))) (index-conformer t c)
+      (seq? t) (compound-conformer t tenv c)
       :else (constantly true))))
 
 (defn- conformer
@@ -1391,126 +1545,149 @@
               (keys-first (type->gen kt tenv) (element-gen r tenv) tenv))
     (capped-vector (element-gen r tenv) tenv nil)))
 
+(defn- refinement-gen
+  "The generator of refinement r's values."
+  [r tenv]
+  ;; the keywords only: a number inside a refined value is set to
+  ;; the code's own at its boundaries, and a filter fed the code's
+  ;; small numbers would pass on all-zero values rather than starve
+  (if-let [seeds (and (:gen-for r) (not-empty (into {} (filter (comp seq val)) (select-keys (::seeds tenv) ['Keyword ::fields]))))]
+    ((:gen-for r) seeds)
+    (:gen r)))
+
+(defn- seeded-gen
+  "A law's own values of named type t: now and then, one of the scalars
+  the target's code mentions, since the code branches on exactly those."
+  [t tenv]
+  (let [seeds (vec (get-in tenv [::seeds t]))
+        plain (type->gen t (update tenv ::seeds dissoc t))
+        tags (vec (filter keyword? seeds))]
+    (gen/frequency
+      (cond-> [[3 plain] [1 (seed-gen seeds)]]
+        ;; code that dispatches on a tag, (case (first ret) :reply ...),
+        ;; wants tagged vectors: one of its keywords, then a few values
+        (and (= 'Any t) (seq tags))
+        (conj [2 (gen/fmap (fn [[k xs]] (into [k] xs))
+                           (gen/tuple (gen/elements tags)
+                                      (gen/vector (gen/one-of [plain (seed-gen seeds)]) 0 3)))])))))
+
+(defn- named-type-gen
+  "The generator of a type named by symbol t: a built-in, or a data type."
+  [t tenv]
+  (case t
+    Nat gen/nat
+    Int gen/small-integer
+    Bool gen/boolean
+    Char gen/char-alpha
+    String any-string
+    Keyword gen/keyword
+    Symbol gen/symbol
+    (Float Double) finite-double
+    ;; a ! type's values take in NaN, alone and inside a vector
+    (Float! Double!) (gen/frequency [[4 finite-double] [1 (gen/return ##NaN)]])
+    Unit (gen/return nil)
+    Any (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
+                     (gen/vector gen/small-integer)])
+    Any! (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
+                      (gen/return ##NaN) finite-double
+                      (gen/vector (gen/one-of [gen/small-integer (gen/return ##NaN)]))])
+    (if-let [[d args] (data-decl t tenv)]
+      (data-gen d args t tenv)
+      (fail! "cannot generate values of type `" t "`: declare it with `data`"))))
+
+(defn- record-gen
+  "A record: a map with its keys, an (Opt T) key now absent, now nil,
+  now set."
+  [t tenv]
+  (let [ks (vec (sort-by str (keys t)))
+        key-gen (fn [k]
+                  (let [kt (get t k)]
+                    (if (opt-type? kt)
+                      (gen/frequency [[1 (gen/return ::absent)]
+                                      [1 (gen/return nil)]
+                                      [3 (type->gen (second kt) tenv)]])
+                      (let [g (type->gen kt tenv)
+                            fs (get-in tenv [::seeds ::fields k])]
+                        (if (and (seq fs) (= 'Keyword (plain kt)))
+                          (gen/frequency [[1 g] [3 (gen/elements (vec (sort fs)))]])
+                          g)))))]
+    (gen/fmap (fn [vs] (into {} (remove #(= ::absent (second %))) (map vector ks vs)))
+              (apply gen/tuple (map key-gen ks)))))
+
+(defn- index-gen
+  "An index: records, each kept under its key, and one that would share
+  a key or a unique field with one before it left out."
+  [t tenv]
+  (let [{k :key r :of u :unique} (kind/index-parts t)
+        g (gen/fmap (fn [rs]
+                      (reduce (fn [m x]
+                                (if (or (contains? m (get x k))
+                                        (some (fn [f] (some #(= (get x f) (get % f)) (vals m))) u))
+                                  m
+                                  (assoc m (get x k) x)))
+                              {} rs))
+                    (index-records r k tenv))]
+    ;; a unique field a twin would share is left out
+    (if (seq u) g (with-twins g))))
+
+(defn- list-gen
+  "A (List T) is any seq Clojure hands around: a list, a vector, a lazy
+  seq or nil.  Shrinking prefers the list."
+  [et tenv]
+  (let [g (element-gen et tenv)
+        v (capped-vector g tenv nil)
+        l (if (::nested tenv) (gen/fmap #(apply list %) v) (gen/list g))]
+    (gen/frequency [[3 l]
+                    [3 v]
+                    [2 (gen/fmap #(map identity %) l)]
+                    [1 (gen/return nil)]])))
+
+(defn- map-gen
+  "A (Map K V): keys first, when they have few values, so a map over
+  three keys never draws fifty values to keep three."
+  [kt vt tenv]
+  (let [kg (element-gen kt tenv)
+        vg (element-gen vt tenv)]
+    (cond (domain-size kt tenv) (gen/fmap #(into {} %) (keys-first kg vg tenv))
+          (::nested tenv) (gen/sized (fn [s] (gen/map kg vg {:max-elements (max-length tenv s nil)})))
+          :else (gen/map kg vg))))
+
+(defn- compound-gen
+  "The generator of a type applied to arguments, (h a ...)."
+  [t tenv]
+  (let [[h & as] t
+        el #(type->gen (nth as %) tenv)]
+    (case h
+      Opt (gen/frequency [[1 (gen/return nil)] [3 (el 0)]])
+      List (list-gen (nth as 0) tenv)
+      Vec (capped-vector (element-gen (nth as 0) tenv) tenv nil)
+      Set (let [g (element-gen (nth as 0) tenv)]
+            (if (::nested tenv)
+              (gen/sized (fn [s] (gen/set g {:max-elements (max-length tenv s nil)})))
+              (gen/set g)))
+      Map (map-gen (nth as 0) (nth as 1) tenv)
+      (Tuple &) (apply gen/tuple (map #(type->gen % tenv) as))
+      -> (fn-gen (type->gen (last t) tenv))
+      (if-let [[d args] (data-decl t tenv)]
+        (data-gen d args h tenv)
+        (fail! "cannot generate values of type `" (pr-str t) "`")))))
+
 (defn type->gen
   "The test.check generator for values of type `t`."
   [t tenv]
   (let [t (plain t)]
     (cond
-      (refinement t tenv)
-      (let [r (refinement t tenv)]
-        ;; the keywords only: a number inside a refined value is set to
-        ;; the code's own at its boundaries, and a filter fed the code's
-        ;; small numbers would pass on all-zero values rather than starve
-        (if-let [seeds (and (:gen-for r) (not-empty (into {} (filter (comp seq val)) (select-keys (::seeds tenv) ['Keyword ::fields]))))]
-          ((:gen-for r) seeds)
-          (:gen r)))
+      (refinement t tenv) (refinement-gen (refinement t tenv) tenv)
 
       (and (symbol? t) (seq (get-in tenv [::bias t])))
       (gen/frequency [[1 (type->gen t (update tenv ::bias dissoc t))]
                       [3 (gen/elements (vec (get-in tenv [::bias t])))]])
 
-      ;; a law's own values: now and then, one of the scalars the target's
-      ;; code mentions, since the code branches on exactly those
-      (and (symbol? t) (seq (get-in tenv [::seeds t])))
-      (let [seeds (vec (get-in tenv [::seeds t]))
-            plain (type->gen t (update tenv ::seeds dissoc t))
-            tags (vec (filter keyword? seeds))]
-        (gen/frequency
-          (cond-> [[3 plain] [1 (seed-gen seeds)]]
-            ;; code that dispatches on a tag, (case (first ret) :reply ...),
-            ;; wants tagged vectors: one of its keywords, then a few values
-            (and (= 'Any t) (seq tags))
-            (conj [2 (gen/fmap (fn [[k xs]] (into [k] xs))
-                               (gen/tuple (gen/elements tags)
-                                          (gen/vector (gen/one-of [plain (seed-gen seeds)]) 0 3)))]))))
-
-      (symbol? t)
-      (case t
-        Nat gen/nat
-        Int gen/small-integer
-        Bool gen/boolean
-        Char gen/char-alpha
-        String any-string
-        Keyword gen/keyword
-        Symbol gen/symbol
-        (Float Double) finite-double
-        ;; a ! type's values take in NaN, alone and inside a vector
-        (Float! Double!) (gen/frequency [[4 finite-double] [1 (gen/return ##NaN)]])
-        Unit (gen/return nil)
-        Any (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
-                         (gen/vector gen/small-integer)])
-        Any! (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
-                          (gen/return ##NaN) finite-double
-                          (gen/vector (gen/one-of [gen/small-integer (gen/return ##NaN)]))])
-        (if-let [[d args] (data-decl t tenv)]
-          (data-gen d args t tenv)
-          (fail! "cannot generate values of type `" t "`: declare it with `data`")))
-
-      ;; a record: a map with its keys, an (Opt T) key now absent, now nil,
-      ;; now set
-      (map? t)
-      (let [ks (vec (sort-by str (keys t)))
-            key-gen (fn [k]
-                      (let [kt (get t k)]
-                        (if (opt-type? kt)
-                          (gen/frequency [[1 (gen/return ::absent)]
-                                          [1 (gen/return nil)]
-                                          [3 (type->gen (second kt) tenv)]])
-                          (let [g (type->gen kt tenv)
-                                fs (get-in tenv [::seeds ::fields k])]
-                            (if (and (seq fs) (= 'Keyword (plain kt)))
-                              (gen/frequency [[1 g] [3 (gen/elements (vec (sort fs)))]])
-                              g)))))]
-        (gen/fmap (fn [vs] (into {} (remove #(= ::absent (second %))) (map vector ks vs)))
-                  (apply gen/tuple (map key-gen ks))))
-
-      ;; an index: records, each kept under its key, and one that would
-      ;; share a key or a unique field with one before it left out
-      (and (kind/index-type? t) (not (data-decl t tenv)))
-      (let [{k :key r :of u :unique} (kind/index-parts t)
-            g (gen/fmap (fn [rs]
-                          (reduce (fn [m x]
-                                    (if (or (contains? m (get x k))
-                                            (some (fn [f] (some #(= (get x f) (get % f)) (vals m))) u))
-                                      m
-                                      (assoc m (get x k) x)))
-                                  {} rs))
-                        (index-records r k tenv))]
-        ;; a unique field a twin would share is left out
-        (if (seq u) g (with-twins g)))
-
-      (seq? t)
-      (let [[h & as] t
-            el #(type->gen (nth as %) tenv)]
-        (case h
-          Opt (gen/frequency [[1 (gen/return nil)] [3 (el 0)]])
-          ;; a (List T) is any seq Clojure hands around: a list, a vector,
-          ;; a lazy seq or nil.  Shrinking prefers the list.
-          List (let [g (element-gen (nth as 0) tenv)
-                     v (capped-vector g tenv nil)
-                     l (if (::nested tenv) (gen/fmap #(apply list %) v) (gen/list g))]
-                 (gen/frequency [[3 l]
-                                 [3 v]
-                                 [2 (gen/fmap #(map identity %) l)]
-                                 [1 (gen/return nil)]]))
-          Vec (capped-vector (element-gen (nth as 0) tenv) tenv nil)
-          Set (let [g (element-gen (nth as 0) tenv)]
-                (if (::nested tenv)
-                  (gen/sized (fn [s] (gen/set g {:max-elements (max-length tenv s nil)})))
-                  (gen/set g)))
-          ;; keys first, when they have few values: a map over three
-          ;; keys never draws fifty values to keep three
-          Map (let [kg (element-gen (nth as 0) tenv)
-                    vg (element-gen (nth as 1) tenv)]
-                (cond (domain-size (nth as 0) tenv) (gen/fmap #(into {} %) (keys-first kg vg tenv))
-                      (::nested tenv) (gen/sized (fn [s] (gen/map kg vg {:max-elements (max-length tenv s nil)})))
-                      :else (gen/map kg vg)))
-          (Tuple &) (apply gen/tuple (map #(type->gen % tenv) as))
-          -> (fn-gen (type->gen (last t) tenv))
-          (if-let [[d args] (data-decl t tenv)]
-            (data-gen d args h tenv)
-            (fail! "cannot generate values of type `" (pr-str t) "`"))))
-
+      (and (symbol? t) (seq (get-in tenv [::seeds t]))) (seeded-gen t tenv)
+      (symbol? t) (named-type-gen t tenv)
+      (map? t) (record-gen t tenv)
+      (and (kind/index-type? t) (not (data-decl t tenv))) (index-gen t tenv)
+      (seq? t) (compound-gen t tenv)
       :else (fail! "cannot generate values of type `" (pr-str t) "`"))))
 
 (declare type-env)
@@ -1670,23 +1847,54 @@
          (or (special-symbol? h)
              (boolean (some-> (ns-resolve (the-ns 'clojure.core) h) meta :macro))))))
 
+(defn- holds-equal
+  "An equality (= a b) under env: both sides run, and the same value."
+  [ctx p env]
+  (let [[_ a b] p
+        ra (run-term ctx a env)
+        rb (run-term ctx b env)
+        show (fn [r] (if (contains? r :ok) (pr-str (:ok r)) (str "threw: " (:thrown r))))]
+    (if (and (contains? ra :ok) (contains? rb :ok) (= (:ok ra) (:ok rb)))
+      {:result :pass}
+      {:result :fail
+       :detail (cond-> [[a (show ra)] [b (show rb)]]
+                 ;; they print alike: a NaN inside, which = says is not itself
+                 (and (contains? ra :ok) (contains? rb :ok) (pterm/same (:ok ra) (:ok rb)))
+                 (conj [(list '= a b) "false only because = says NaN is not NaN; compare with same, where a NaN is the same as a NaN"]))})))
+
+(defn- term-arg-values
+  "Each argument of a failing term p shown with its value under env, but
+  the literals, the names and the fn literals, whose values print as
+  objects."
+  [ctx p env]
+  (when (and (seq? p) (not (binding-form? p)))
+    (keep (fn [a]
+            (when-not (or (literal? a) (symbol? a)
+                          (and (seq? a) (contains? '#{fn fn*} (first a))))
+              (let [ra (run-term ctx a env)]
+                [a (if (contains? ra :ok) (pr-str (:ok ra))
+                       (str "threw: " (:thrown ra)))])))
+          (rest p))))
+
+(defn- holds-term
+  "A term p taken as a proposition under env: true when it runs to a
+  truthy value."
+  [ctx p env]
+  (let [r (run-term ctx p env)]
+    (cond
+      (:thrown r) {:result :fail :detail [[p (str "threw: " (:thrown r))]]}
+      (:ok r) {:result :pass}
+      :else
+      {:result :fail
+       :detail (into [[p (pr-str (:ok r))]]
+                     (term-arg-values ctx p env))})))
+
 (defn holds
   "Evaluate proposition `p` under env: {:result :pass|:fail|:discard
   :detail [[term value-or-note]]}."
   [ctx p env]
   (cond
-    (head? p "=")
-    (let [[_ a b] p
-          ra (run-term ctx a env)
-          rb (run-term ctx b env)
-          show (fn [r] (if (contains? r :ok) (pr-str (:ok r)) (str "threw: " (:thrown r))))]
-      (if (and (contains? ra :ok) (contains? rb :ok) (= (:ok ra) (:ok rb)))
-        {:result :pass}
-        {:result :fail
-         :detail (cond-> [[a (show ra)] [b (show rb)]]
-                   ;; they print alike: a NaN inside, which = says is not itself
-                   (and (contains? ra :ok) (contains? rb :ok) (pterm/same (:ok ra) (:ok rb)))
-                   (conj [(list '= a b) "false only because = says NaN is not NaN; compare with same, where a NaN is the same as a NaN"]))}))
+    (head? p "=") (holds-equal ctx p env)
 
     (head? p "and")
     (or (first (remove #(= :pass (:result %)) (map #(holds ctx % env) (rest p))))
@@ -1700,23 +1908,7 @@
 
     (quant? p) (sample-quant ctx p env)
 
-    :else
-    (let [r (run-term ctx p env)]
-      (cond
-        (:thrown r) {:result :fail :detail [[p (str "threw: " (:thrown r))]]}
-        (:ok r) {:result :pass}
-        :else
-        {:result :fail
-         :detail (into [[p (pr-str (:ok r))]]
-                       (when (and (seq? p) (not (binding-form? p)))
-                         (keep (fn [a]
-                                 ;; a fn literal's value prints as an object
-                                 (when-not (or (literal? a) (symbol? a)
-                                               (and (seq? a) (contains? '#{fn fn*} (first a))))
-                                   (let [ra (run-term ctx a env)]
-                                     [a (if (contains? ra :ok) (pr-str (:ok ra))
-                                            (str "threw: " (:thrown ra)))])))
-                               (rest p))))}))))
+    :else (holds-term ctx p env)))
 
 (defn- leading-foralls [p]
   (loop [p p, bs []]
@@ -1733,6 +1925,64 @@
 
 (def ^:private witness-trials 1000)
 
+(defn- comparison-form?
+  "Is f an order comparison, (< a b) and its kin?"
+  [f]
+  (and (seq? f) (contains? '#{< <= > >=} (first f))))
+
+(defn- let-head?
+  "Is f a let with its binding vector?"
+  [f]
+  (and (seq? f) (contains? '#{let clojure.core/let} (first f)) (vector? (second f))))
+
+(defn- let-bound-names
+  "The names a let's binding left-hand sides bind."
+  [lhs]
+  (set (filter #(and (symbol? %) (not= '& %)) (tree-seq coll? seq lhs))))
+
+(defn- under-lets
+  "f inside each binding vector of lets that binds a name it reads: a
+  comparison that reads a name a let around it binds is taken with that
+  let, so a test runs it where the name has its value."
+  [lets f]
+  (reduce (fn [f bv]
+            (if (some (let-bound-names (take-nth 2 bv)) (tree-seq coll? seq f))
+              (list 'let bv f)
+              f))
+          f (reverse lets)))
+
+(defn- atom-walk
+  "Each comparison inside f, under the lets around it, but not inside a
+  fn literal, whose locals a test cannot bind."
+  [f lets]
+  (cond
+    (and (seq? f) (contains? '#{fn fn* letfn} (first f))) []
+    (let-head? f) (let [bv (second f)]
+                    (concat (mapcat #(atom-walk % lets) (take-nth 2 (rest bv)))
+                            (mapcat #(atom-walk % (conj lets bv)) (drop 2 f))))
+    (seq? f) (concat (when (comparison-form? f) [(under-lets lets f)]) (mapcat #(atom-walk % lets) (rest f)))
+    (coll? f) (mapcat #(atom-walk % lets) f)
+    :else []))
+
+(defn- asserted-atoms
+  "The atoms of a law's conclusion f, without the comparisons it asserts,
+  alone or as a part of an `and`."
+  [f lets]
+  (cond (head? f "and") (mapcat #(asserted-atoms % lets) (rest f))
+        (let-head? f) (let [bv (second f)]
+                        (concat (mapcat #(atom-walk % lets) (take-nth 2 (rest bv)))
+                                (mapcat #(asserted-atoms % (conj lets bv)) (drop 2 f))))
+        (comparison-form? f) (mapcat #(atom-walk % lets) (rest f))
+        ;; each way an `or` can hold is a case of the law: one
+        ;; never true is a case no test reached, such as a tie
+        (head? f "or") (concat (map #(under-lets lets %) (rest f)) (mapcat #(atom-walk % lets) (rest f)))
+        :else (atom-walk f lets)))
+
+(defn- connective-parts
+  "The parts of f under its and, or and not, flattened."
+  [f]
+  (if (and (seq? f) (contains? '#{and or not} (first f))) (mapcat connective-parts (rest f)) [f]))
+
 (defn- law-atom-parts
   "The clauses of a law whose outcome a test should see both ways: each
   comparison in it, and each part of its hypotheses, that mentions one of
@@ -1743,43 +1993,12 @@
   [body vars]
   (let [vars (set vars)
         mentions? (fn [f] (some vars (tree-seq coll? seq f)))
-        cmp? (fn [f] (and (seq? f) (contains? '#{< <= > >=} (first f))))
-        let? (fn [f] (and (seq? f) (contains? '#{let clojure.core/let} (first f)) (vector? (second f))))
-        ;; a comparison that reads a name a let around it binds is taken
-        ;; with that let, so a test runs it where the name has its value
-        names (fn [lhs] (set (filter #(and (symbol? %) (not= '& %)) (tree-seq coll? seq lhs))))
-        under (fn [lets f]
-                (reduce (fn [f bv]
-                          (if (some (names (take-nth 2 bv)) (tree-seq coll? seq f))
-                            (list 'let bv f)
-                            f))
-                        f (reverse lets)))
-        walk (fn walk [f lets]
-               (cond
-                 (and (seq? f) (contains? '#{fn fn* letfn} (first f))) []
-                 (let? f) (let [bv (second f)]
-                            (concat (mapcat #(walk % lets) (take-nth 2 (rest bv)))
-                                    (mapcat #(walk % (conj lets bv)) (drop 2 f))))
-                 (seq? f) (concat (when (cmp? f) [(under lets f)]) (mapcat #(walk % lets) (rest f)))
-                 (coll? f) (mapcat #(walk % lets) f)
-                 :else []))
-        asserted (fn asserted [f lets]
-                   (cond (head? f "and") (mapcat #(asserted % lets) (rest f))
-                         (let? f) (let [bv (second f)]
-                                    (concat (mapcat #(walk % lets) (take-nth 2 (rest bv)))
-                                            (mapcat #(asserted % (conj lets bv)) (drop 2 f))))
-                         (cmp? f) (mapcat #(walk % lets) (rest f))
-                         ;; each way an `or` can hold is a case of the law: one
-                         ;; never true is a case no test reached, such as a tie
-                         (head? f "or") (concat (map #(under lets %) (rest f)) (mapcat #(walk % lets) (rest f)))
-                         :else (walk f lets)))
-        flat (fn flat [f] (if (and (seq? f) (contains? '#{and or not} (first f))) (mapcat flat (rest f)) [f]))
         [hyps concl] (loop [p body, hs []]
-                       (if (head? p "=>") (recur (nth p 2) (conj hs (nth p 1))) [hs p]))]
-    (let [keep* #(filter (fn [f] (and (seq? f) (mentions? f))) %)
-          hs (keep* (concat (mapcat flat hyps) (mapcat #(walk % []) hyps)))
-          all (vec (take 8 (distinct (concat hs (keep* (asserted concl []))))))]
-      {:atoms all :hyp-atoms (set hs)})))
+                       (if (head? p "=>") (recur (nth p 2) (conj hs (nth p 1))) [hs p]))
+        keep* #(filter (fn [f] (and (seq? f) (mentions? f))) %)
+        hs (keep* (concat (mapcat connective-parts hyps) (mapcat #(atom-walk % []) hyps)))
+        all (vec (take 8 (distinct (concat hs (keep* (asserted-atoms concl []))))))]
+    {:atoms all :hyp-atoms (set hs)}))
 
 (defn- law-atoms [body vars] (:atoms (law-atom-parts body vars)))
 
@@ -1830,6 +2049,104 @@
               :else []))]
     (vec (walk v [] nil))))
 
+(defn- scalar-kind
+  "The kind of scalar a law's variable of type t is, for related-gen:
+  :nat, :int or :kw, or nil for any other type."
+  [t tenv]
+  (let [t (plain t)]
+    (when (and (symbol? t) (not (refinement t tenv)))
+      ({'Nat :nat 'Int :int 'Keyword :kw} t))))
+
+(defn- fits-kind?
+  "Is x a value of scalar kind?"
+  [kind x]
+  (case kind
+    :nat (and (integer? x) (<= 0 x))
+    :int (integer? x)
+    :kw (keyword? x)))
+
+(defn- twinned-records
+  "The records of recs alike but for one field to another of them."
+  [recs]
+  (filterv (fn [r] (some (fn [o] (and (not (identical? r o)) (= (set (keys r)) (set (keys o)))
+                                      (>= 1 (count (filter #(not= (get r %) (get o %)) (keys r))))))
+                         recs))
+           recs))
+
+(defn- trial-focus
+  "What one related trial is about, from the law's values vs and their
+  kinds: the scalars inside its structured values, the point it asks
+  after, the record, and by-place, each scalar's position to the
+  point's key or value when the trial places them in order."
+  [vs kinds ri]
+  (let [structured (mapcat (fn [v kind] (when-not kind [v])) vs kinds)
+        inside (vec (mapcat scalars-inside structured))
+        points (vec (mapcat focus-points structured))
+        point (when (seq points) (nth points (mod (quot ri 2) (count points))))
+        recs (vec (mapcat records-inside structured))
+        ;; a record alike but for one field to another: where a
+        ;; tie-break decides, a trial is about it half the time
+        twinned (twinned-records recs)
+        ;; the record a trial is about: one with a twin half the
+        ;; time, else the one its point sits in
+        rec (if (and (seq twinned) (even? ri))
+              (nth twinned (mod (quot ri 2) (count twinned)))
+              (:rec point))
+        ;; half the time a point's keys and value go to the law's
+        ;; scalars in order, the last to its value: [t m] a line and a
+        ;; member of it
+        scalar-idx (vec (keep-indexed (fn [j k] (when k j)) kinds))
+        path (:vals point)
+        by-place (when (and point (odd? ri))
+                   (into {} (map vector (reverse scalar-idx) (reverse path))))]
+    {:inside inside :point point :rec rec :by-place by-place}))
+
+(defn- scalar-pool
+  "The [key value] pairs scalar variable nm, of kind, at place j, may take
+  its value from in a trial about focus, and whether the trial relates
+  it to its point: [pool related?]."
+  [{:keys [inside point rec by-place]} tenv nm kind j focus? i]
+  (let [own (keyword (clojure.core/name nm))
+        of-rec (when (and kind rec) (filterv #(fits-kind? kind (second %)) (seq rec)))
+        named (filterv #(= own (first %)) of-rec)
+        compared (get-in tenv [::seeds ::compares nm])
+        near (filterv #(contains? compared (first %)) of-rec)
+        ok (when kind (filterv #(fits-kind? kind (second %)) inside))
+        named-anywhere (filterv #(= own (first %)) ok)
+        ;; the record's own field of that name, or one the code
+        ;; compares it with; else a field of that name
+        ;; anywhere, else anything inside
+        at-rec (cond (seq named) named (seq near) near)
+        ;; the keys on the way to the point, and the point
+        on-path (when (and kind point)
+                  (not-empty (filterv #(fits-kind? kind (second %))
+                                      (map (fn [x] [nil x]) (:vals point)))))
+        placed (let [y (get by-place j ::none)]
+                 (when (and kind (not= ::none y) (fits-kind? kind y)) [[nil y]]))
+        pool (cond at-rec at-rec
+                   (and focus? placed) placed
+                   (and focus? on-path) on-path
+                   (and (seq named-anywhere) (even? i)) named-anywhere
+                   :else ok)]
+    [pool (and focus? (or at-rec on-path))]))
+
+(defn- related-value
+  "Variable nm's value x in a trial about focus: a scalar related to the
+  trial's point, or now and then to what is inside the other values;
+  else x as drawn."
+  [focus tenv focus? [x nm] kind [use? i off] j]
+  (let [[pool related?] (scalar-pool focus tenv nm kind j focus? i)]
+    ;; a trial about a point relates every scalar to it; the
+    ;; others, as any trial, now and then
+    (if (and kind (or related? use?) (seq pool))
+      (let [y (second (nth pool (mod (quot i 2) (count pool))))]
+        ;; an integer, or one either side of it: a `now` just
+        ;; before an `:expires`, at it, or just past it
+        (if (integer? y)
+          (let [z (+ y off)] (if (and (= :nat kind) (neg? z)) y z))
+          y))
+      x)))
+
 (defn- related-gen
   "Generators for a law's variables, drawn together: half the trials are
   about one record inside the law's other values, every scalar -- a Nat,
@@ -1842,14 +2159,7 @@
   shrink as they would apart and the choice toward none."
   [bs tenv]
   (let [gens (mapv #(type->gen (second %) tenv) bs)
-        kinds (mapv (fn [[_ t]] (let [t (plain t)]
-                                  (when (and (symbol? t) (not (refinement t tenv)))
-                                    ({'Nat :nat 'Int :int 'Keyword :kw} t))))
-                    bs)
-        fits? (fn [kind x] (case kind
-                             :nat (and (integer? x) (<= 0 x))
-                             :int (integer? x)
-                             :kw (keyword? x)))
+        kinds (mapv (fn [[_ t]] (scalar-kind t tenv)) bs)
         choice (gen/tuple (gen/frequency [[2 (gen/return false)] [1 (gen/return true)]])
                           gen/nat
                           (gen/elements [0 -1 1]))]
@@ -1857,154 +2167,130 @@
       gens
       [(gen/fmap
          (fn [[vs [focus? ri] choices]]
-           (let [structured (mapcat (fn [v kind] (when-not kind [v])) vs kinds)
-                 inside (vec (mapcat scalars-inside structured))
-                 points (vec (mapcat focus-points structured))
-                 point (when (seq points) (nth points (mod (quot ri 2) (count points))))
-                 recs (vec (mapcat records-inside structured))
-                 ;; a record alike but for one field to another: where a
-                 ;; tie-break decides, a trial is about it half the time
-                 twinned (filterv (fn [r] (some (fn [o] (and (not (identical? r o)) (= (set (keys r)) (set (keys o)))
-                                                            (>= 1 (count (filter #(not= (get r %) (get o %)) (keys r))))))
-                                                recs))
-                                  recs)
-                 ;; the record a trial is about: one with a twin half the
-                 ;; time, else the one its point sits in
-                 rec (if (and (seq twinned) (even? ri))
-                       (nth twinned (mod (quot ri 2) (count twinned)))
-                       (:rec point))]
-             ;; half the time a point's keys and value go to the law's
-             ;; scalars in order, the last to its value: [t m] a line and a
-             ;; member of it
-             (let [scalar-idx (vec (keep-indexed (fn [j k] (when k j)) kinds))
-                   path (:vals point)
-                   by-place (when (and point (odd? ri))
-                              (into {} (map vector (reverse scalar-idx) (reverse path))))]
-             (mapv (fn [[x nm] kind [use? i off] j]
-                     (let [own (keyword (clojure.core/name nm))
-                           of-rec (when (and kind rec) (filterv #(fits? kind (second %)) (seq rec)))
-                           named (filterv #(= own (first %)) of-rec)
-                           compared (get-in tenv [::seeds ::compares nm])
-                           near (filterv #(contains? compared (first %)) of-rec)
-                           ok (when kind (filterv #(fits? kind (second %)) inside))
-                           named-anywhere (filterv #(= own (first %)) ok)
-                           ;; the record's own field of that name, or one the code
-                           ;; compares it with; else a field of that name
-                           ;; anywhere, else anything inside
-                           at-rec (cond (seq named) named (seq near) near)
-                           ;; the keys on the way to the point, and the point
-                           on-path (when (and kind point)
-                                     (not-empty (filterv #(fits? kind (second %))
-                                                         (map (fn [x] [nil x]) (:vals point)))))
-                           placed (let [y (get by-place j ::none)]
-                                    (when (and kind (not= ::none y) (fits? kind y)) [[nil y]]))
-                           pool (cond at-rec at-rec
-                                      (and focus? placed) placed
-                                      (and focus? on-path) on-path
-                                      (and (seq named-anywhere) (even? i)) named-anywhere
-                                      :else ok)]
-                       ;; a trial about a point relates every scalar to it; the
-                       ;; others, as any trial, now and then
-                       (if (and kind (or (and focus? (or at-rec on-path)) use?) (seq pool))
-                         (let [y (second (nth pool (mod (quot i 2) (count pool))))]
-                           ;; an integer, or one either side of it: a `now` just
-                           ;; before an `:expires`, at it, or just past it
-                           (if (integer? y)
-                             (let [z (+ y off)] (if (and (= :nat kind) (neg? z)) y z))
-                             y))
-                         x)))
-                   (map vector vs (map first bs)) kinds choices (range)))))
+           (let [focus (trial-focus vs kinds ri)]
+             (mapv (fn [xn kind ch j] (related-value focus tenv focus? xn kind ch j))
+                   (map vector vs (map first bs)) kinds choices (range))))
          (gen/tuple (apply gen/tuple gens)
                     (gen/tuple (gen/frequency [[1 (gen/return false)] [1 (gen/return true)]]) gen/nat)
                     (apply gen/tuple (repeat (count bs) choice))))])))
 
+(defn- evaluate-closed-law
+  "A law with no variables, run once."
+  [ctx name body]
+  (let [r (holds (assoc ctx :vars []) body {})]
+    (if (= :pass (:result r))
+      {:law name :status :evaluated}
+      {:law name :status :failed :counterexample {}
+       :detail (or (:detail r) [[body "the hypothesis does not hold"]])})))
+
+(defn- given-witness-holds?
+  "Does the witness the spec gives an existential law take it?"
+  [ctx body witness]
+  (let [[ebs inner] (leading-exists body)
+        xs (mapv first ebs)]
+    (and (= (count xs) (count witness))
+         (= :pass (:result (holds (assoc ctx :vars xs) inner (zipmap xs witness)))))))
+
+(defn- search-witness
+  "An existential law, its witness searched for: a witness is a
+  counterexample to its negation, so test.check finds it and shrinks it
+  to the simplest one.  The search stops at the first, so a rare one -- a
+  pong game a point from won, with the ball past the paddle -- is looked
+  for harder than a law is tested: at least witness-trials values."
+  [ctx name body witness {:keys [trials seed max-size]}]
+  (let [[ebs inner] (leading-exists body)
+        xs (mapv first ebs)
+        ctx* (assoc ctx :vars xs)
+        res (tc/quick-check (max trials witness-trials)
+              (prop/for-all* (mapv #(type->gen (second %) (:tenv ctx)) ebs)
+                               (fn [& vs] (not= :pass (:result (holds ctx* inner (zipmap xs vs))))))
+              :seed seed :max-size max-size)]
+    (if (:pass? res)
+      {:law name :status :failed :counterexample {} :seed (:seed res)
+       :detail (cond-> [[(list 'exists (vec (apply concat ebs)) '...)
+                         (str "no witness among " (:num-tests res) " generated values")]]
+                 ;; one the spec gave and the law did not take: say so,
+                 ;; or a wrong one looks like none at all
+                 witness (conj [(list 'exists (vec (apply concat ebs)) '...)
+                                (str "the witness the graph gives, " (pr-str witness) ", is not one"
+                                     (when (not= (count xs) (count witness))
+                                       (str ": it has " (count witness) " values for "
+                                            (count xs) " variables")))]))}
+      {:law name :status :witnessed :seed (:seed res)
+       :witness (zipmap xs (get-in res [:shrunk :smallest]))})))
+
+(defn- trial-holds?
+  "Does a universal law's body hold on one trial's vals?  A passing trial
+  counts its atoms, and a discarded one its hypothesis atoms."
+  [ctx* body vars {:keys [atoms hyp-atoms counts discards]} vals]
+  (case (:result (holds ctx* body (zipmap vars vals)))
+    :pass (do (count-atoms! ctx* atoms counts (zipmap vars vals)) true)
+    ;; a trial its hypothesis refused still shows
+    ;; how the hypothesis came out, and only that:
+    ;; the conclusion's clauses were not in play
+    :discard (do (swap! discards inc)
+                 (count-atoms! ctx* (filter hyp-atoms atoms) counts (zipmap vars vals))
+                 true)
+    false))
+
+(defn- forall-outcome
+  "A universal law's result from test.check's res."
+  [ctx* name body vars res {:keys [counts discards unpack]}]
+  (cond
+    (not (:pass? res))
+    (let [small (zipmap vars (unpack (get-in res [:shrunk :smallest])))]
+      {:law name :status :failed
+       :counterexample small
+       :original (zipmap vars (unpack (:fail res)))
+       :trial (:num-tests res) :seed (:seed res)
+       :detail (:detail (holds ctx* body small))})
+
+    (= @discards (:num-tests res))
+    {:law name :status :failed :counterexample {} :seed (:seed res) :no-hypothesis true
+     :detail [[body (str "the hypothesis never held in " (:num-tests res) " trials")]]}
+
+    :else
+    {:law name :status :tested :trials (:num-tests res) :seed (:seed res)
+     :discarded @discards :coverage @counts}))
+
+(defn- test-forall-law
+  "A universal law, tested on generated values of its variables bs."
+  [ctx name bs body {:keys [trials seed max-size]}]
+  (let [vars (mapv first bs)
+        ctx* (assoc ctx :vars vars)
+        discards (atom 0)
+        {:keys [atoms hyp-atoms]} (law-atom-parts body vars)
+        counts (atom {})
+        gens (related-gen bs (:tenv ctx))
+        ;; drawn together, the values come as one vector
+        together? (not= (count gens) (count bs))
+        st {:atoms atoms :hyp-atoms hyp-atoms :counts counts :discards discards
+            :unpack #(if together? (first %) %)}
+        res (tc/quick-check trials
+                            (prop/for-all* gens
+                                           (fn [& vals]
+                                             (trial-holds? ctx* body vars st (if together? (first vals) vals))))
+                            :seed seed :max-size max-size)]
+    (forall-outcome ctx* name body vars res st)))
+
 (defn- test-law
-  [ctx {:keys [name prop witness termination]} {:keys [trials seed max-size]}]
-  (let [[bs body] (leading-foralls prop)
-        qc (fn [p] (tc/quick-check trials p :seed seed :max-size max-size))]
+  [ctx {:keys [name prop witness termination]} opts]
+  (let [[bs body] (leading-foralls prop)]
     (cond
       ;; closed: run it once, except a termination law, which needs a proof
       (and (empty? bs) (not (quant? body)) (not termination))
-      (let [r (holds (assoc ctx :vars []) body {})]
-        (if (= :pass (:result r))
-          {:law name :status :evaluated}
-          {:law name :status :failed :counterexample {}
-           :detail (or (:detail r) [[body "the hypothesis does not hold"]])}))
+      (evaluate-closed-law ctx name body)
 
-      ;; existential: a witness is a counterexample to its negation, so
-      ;; test.check finds it and shrinks it to the simplest one.  The search
-      ;; stops at the first, so a rare one -- a pong game a point from won,
-      ;; with the ball past the paddle -- is looked for harder than a law
-      ;; is tested: at least witness-trials values
       ;; an existential with a witness the spec gives: that one, first
-      (and (empty? bs) (head? body "exists") witness
-           (let [[ebs inner] (leading-exists body)
-                 xs (mapv first ebs)]
-             (and (= (count xs) (count witness))
-                  (= :pass (:result (holds (assoc ctx :vars xs) inner (zipmap xs witness)))))))
+      (and (empty? bs) (head? body "exists") witness (given-witness-holds? ctx body witness))
       (let [[ebs] (leading-exists body)]
         {:law name :status :witnessed :witness (zipmap (map first ebs) witness)})
 
       (and (empty? bs) (head? body "exists"))
-      (let [[ebs inner] (leading-exists body)
-            xs (mapv first ebs)
-            ctx* (assoc ctx :vars xs)
-            res (tc/quick-check (max trials witness-trials)
-                  (prop/for-all* (mapv #(type->gen (second %) (:tenv ctx)) ebs)
-                                   (fn [& vs] (not= :pass (:result (holds ctx* inner (zipmap xs vs))))))
-                  :seed seed :max-size max-size)]
-        (if (:pass? res)
-          {:law name :status :failed :counterexample {} :seed (:seed res)
-           :detail (cond-> [[(list 'exists (vec (apply concat ebs)) '...)
-                             (str "no witness among " (:num-tests res) " generated values")]]
-                     ;; one the spec gave and the law did not take: say so,
-                     ;; or a wrong one looks like none at all
-                     witness (conj [(list 'exists (vec (apply concat ebs)) '...)
-                                    (str "the witness the graph gives, " (pr-str witness) ", is not one"
-                                         (when (not= (count xs) (count witness))
-                                           (str ": it has " (count witness) " values for "
-                                                (count xs) " variables")))]))}
-          {:law name :status :witnessed :seed (:seed res)
-           :witness (zipmap xs (get-in res [:shrunk :smallest]))}))
+      (search-witness ctx name body witness opts)
 
       :else
-      (let [vars (mapv first bs)
-            ctx* (assoc ctx :vars vars)
-            discards (atom 0)
-            {:keys [atoms hyp-atoms]} (law-atom-parts body vars)
-            counts (atom {})
-            gens (related-gen bs (:tenv ctx))
-            ;; drawn together, the values come as one vector
-            together? (not= (count gens) (count bs))
-            res (qc (prop/for-all* gens
-                                   (fn [& vals]
-                                     (let [vals (if together? (first vals) vals)]
-                                       (case (:result (holds ctx* body (zipmap vars vals)))
-                                         :pass (do (count-atoms! ctx* atoms counts (zipmap vars vals)) true)
-                                         ;; a trial its hypothesis refused still shows
-                                         ;; how the hypothesis came out, and only that:
-                                         ;; the conclusion's clauses were not in play
-                                         :discard (do (swap! discards inc)
-                                                      (count-atoms! ctx* (filter hyp-atoms atoms) counts (zipmap vars vals))
-                                                      true)
-                                         false)))))
-            unpack #(if together? (first %) %)]
-        (cond
-          (not (:pass? res))
-          (let [small (zipmap vars (unpack (get-in res [:shrunk :smallest])))]
-            {:law name :status :failed
-             :counterexample small
-             :original (zipmap vars (unpack (:fail res)))
-             :trial (:num-tests res) :seed (:seed res)
-             :detail (:detail (holds ctx* body small))})
-
-          (= @discards (:num-tests res))
-          {:law name :status :failed :counterexample {} :seed (:seed res) :no-hypothesis true
-           :detail [[body (str "the hypothesis never held in " (:num-tests res) " trials")]]}
-
-          :else
-          {:law name :status :tested :trials (:num-tests res) :seed (:seed res)
-           :discarded @discards :coverage @counts})))))
+      (test-forall-law ctx name bs body opts))))
 
 ;; --- adequacy: does the spec pin the code down? ------------------------------
 
@@ -2040,6 +2326,73 @@
                      :when (every? #(and (not= ::none %) (lit? %)) as)]
                  [i (set as)])))))
 
+(defn- perturbed-impostor
+  "The impostor that returns the real result passed through f."
+  [desc f]
+  {:desc desc :kind :perturbed
+   :make (fn [real] (fn [& args] (f (apply real args))))})
+
+(defn- collection-perturbations
+  "The real result of collection head h changed a little: reversed, an
+  element dropped, or el added when there is one."
+  [h el]
+  (case h
+    List (cond-> [(perturbed-impostor "returns the real result reversed" reverse)
+                  (perturbed-impostor "returns the real result without its first element" rest)
+                  (perturbed-impostor "returns the real result without its last element" #(or (butlast %) ()))]
+           (some? el) (conj (perturbed-impostor (str "returns the real result with " (pr-str el) " added") #(cons el %))))
+    Vec (cond-> [(perturbed-impostor "returns the real result reversed" #(vec (reverse %)))
+                 (perturbed-impostor "returns the real result without its first element" #(vec (rest %)))
+                 (perturbed-impostor "returns the real result without its last element" #(vec (butlast %)))]
+          (some? el) (conj (perturbed-impostor (str "returns the real result with " (pr-str el) " added") #(conj (vec %) el))))
+    Set (cond-> [(perturbed-impostor "returns the real result without one of its elements" #(if (seq %) (disj % (first (sort-by pr-str %))) %))]
+          (some? el) (conj (perturbed-impostor (str "returns the real result with " (pr-str el) " added") #(conj (set %) el))))))
+
+(defn- result-perturbations
+  "The real result, changed a little: the mistakes that keep its type --
+  one off, an element dropped or added, a field changed."
+  [ret tenv seed other]
+  (let [h (if (seq? ret) (first ret) ret)
+        el (when (and (seq? ret) (contains? '#{List Vec Set} h))
+             (try (gen/generate (type->gen (second ret) tenv) 3 seed) (catch Throwable _ nil)))]
+    (case h
+      Nat [(perturbed-impostor "returns one more than the real result" inc)
+           (perturbed-impostor "returns one less than the real result (one more at 0)" #(if (pos? %) (dec %) 1))]
+      Int [(perturbed-impostor "returns one more than the real result" inc)
+           (perturbed-impostor "returns one less than the real result" dec)]
+      Bool [(perturbed-impostor "returns the opposite of the real result" not)]
+      String [(perturbed-impostor "returns the real result with a character appended" #(str % "x"))]
+      (List Vec Set) (collection-perturbations h el)
+      (if (and (map? ret) (seq ret) (every? keyword? (keys ret)))
+        ;; a record: each field, changed alone
+        (vec (for [[k kt] (sort-by (comp str key) ret)
+                   :let [o (other-value (plain kt) tenv seed)]
+                   :when o]
+               (perturbed-impostor (str "returns the real result with its " k " changed")
+                                   #(if (map? %) (update % k o) %))))
+        (when other [(perturbed-impostor "returns a different value than the real result" other)])))))
+
+(defn- off-pin-impostors
+  "For each argument pins fixes to a set of literals, the impostor that
+  returns the real result on those literals and other's change of it
+  everywhere else.  A Bool pinned to both its values is not pinned."
+  [sig pins other arg-name]
+  (for [[i vs] (sort-by key pins)
+        :when (not (and (= 'Bool (plain (nth (:params sig) i nil)))
+                        (= #{true false} vs)))
+        :let [shown (str/join ", " (map pr-str (sort-by (fn [v] [(if (number? v) 0 1)
+                                                                 (if (number? v) v 0)
+                                                                 (pr-str v)])
+                                                        vs)))
+              vs (vec vs)]]
+    {:desc (str "returns a different value whenever `" (arg-name i)
+                "` is not one of " shown)
+     :kind :off-pin
+     :make (fn [real]
+             (fn [& args]
+               (let [r (apply real args)]
+                 (if (some #(= % (nth args i)) vs) r (other r)))))}))
+
 (defn impostors
   "Well-typed stand-ins for fn `nm` with signature `sig`: {:desc :kind
   :make}, where (make real-fn) is the impostor.  Constants of the return
@@ -2052,9 +2405,7 @@
         g (type->gen ret tenv)
         consts (distinct [(gen/generate g 0 seed) (gen/generate g 5 (inc seed))])
         other (other-value ret tenv seed)
-        arg-name #(nth argn % (str "arg" %))
-        wrap (fn [desc f] {:desc desc :kind :perturbed
-                           :make (fn [real] (fn [& args] (f (apply real args))))})]
+        arg-name #(nth argn % (str "arg" %))]
     (concat
       (for [v consts]
         {:desc (str "always returns " (pr-str v)) :kind :constant :make (fn [_] (fn [& _] v))})
@@ -2064,52 +2415,9 @@
                          :kind :pass-through
                          :make (fn [_] (fn [& args] (nth args i)))}))
                     (:params sig))
-      ;; the real result, changed a little: the mistakes that keep its
-      ;; type -- one off, an element dropped or added, a field changed
-      (let [h (if (seq? ret) (first ret) ret)
-            el (when (and (seq? ret) (contains? '#{List Vec Set} h))
-                 (try (gen/generate (type->gen (second ret) tenv) 3 seed) (catch Throwable _ nil)))]
-        (case h
-          Nat [(wrap "returns one more than the real result" inc)
-               (wrap "returns one less than the real result (one more at 0)" #(if (pos? %) (dec %) 1))]
-          Int [(wrap "returns one more than the real result" inc)
-               (wrap "returns one less than the real result" dec)]
-          Bool [(wrap "returns the opposite of the real result" not)]
-          String [(wrap "returns the real result with a character appended" #(str % "x"))]
-          List (cond-> [(wrap "returns the real result reversed" reverse)
-                        (wrap "returns the real result without its first element" rest)
-                        (wrap "returns the real result without its last element" #(or (butlast %) ()))]
-                 (some? el) (conj (wrap (str "returns the real result with " (pr-str el) " added") #(cons el %))))
-          Vec (cond-> [(wrap "returns the real result reversed" #(vec (reverse %)))
-                       (wrap "returns the real result without its first element" #(vec (rest %)))
-                       (wrap "returns the real result without its last element" #(vec (butlast %)))]
-                (some? el) (conj (wrap (str "returns the real result with " (pr-str el) " added") #(conj (vec %) el))))
-          Set (cond-> [(wrap "returns the real result without one of its elements" #(if (seq %) (disj % (first (sort-by pr-str %))) %))]
-                (some? el) (conj (wrap (str "returns the real result with " (pr-str el) " added") #(conj (set %) el))))
-          (if (and (map? ret) (seq ret) (every? keyword? (keys ret)))
-            ;; a record: each field, changed alone
-            (vec (for [[k kt] (sort-by (comp str key) ret)
-                       :let [o (other-value (plain kt) tenv seed)]
-                       :when o]
-                   (wrap (str "returns the real result with its " k " changed")
-                         #(if (map? %) (update % k o) %))))
-            (when other [(wrap "returns a different value than the real result" other)]))))
+      (result-perturbations ret tenv seed other)
       (when other
-        (for [[i vs] (sort-by key pins)
-              :when (not (and (= 'Bool (plain (nth (:params sig) i nil)))
-                              (= #{true false} vs)))
-              :let [shown (str/join ", " (map pr-str (sort-by (fn [v] [(if (number? v) 0 1)
-                                                                       (if (number? v) v 0)
-                                                                       (pr-str v)])
-                                                              vs)))
-                    vs (vec vs)]]
-          {:desc (str "returns a different value whenever `" (arg-name i)
-                      "` is not one of " shown)
-           :kind :off-pin
-           :make (fn [real]
-                   (fn [& args]
-                     (let [r (apply real args)]
-                       (if (some #(= % (nth args i)) vs) r (other r)))))})))))
+        (off-pin-impostors sig pins other arg-name)))))
 
 (def ^:private swaps
   "What a mutant puts in place of an operator: the mistake a slip of the
@@ -2152,6 +2460,51 @@
 
 (declare static-check defn-parts source-url unbang)
 
+(defn- mutant-static-ok?
+  "Does writ's static check pass defn f of nm with its body body*, and
+  certify outright that it terminates?  A mutant whose termination rests
+  on laws still to prove may not terminate, and running it could hang."
+  [e f nm params body*]
+  (let [f* (apply list (concat (take-while #(not= params %) f) [params] body*))
+        s (static-check (assoc e ::forms-override {nm f*}))]
+    (and (:ok s)
+         (not-any? #(= nm (:fn %)) (:decreases-obligations s)))))
+
+(defn- run-caught
+  "{:ok result} of g on args, or ::threw."
+  [g args]
+  (try {:ok (apply g args)} (catch Throwable _ ::threw)))
+
+(defn- mutant-differs
+  "The first of 200 drawn inputs on which g and the real fn differ, as
+  {param value} with the arguments in order under ::args in its meta;
+  nil when none does, or when the params have no generators."
+  [ctx sig params seed gens real g]
+  (when gens
+    (first (for [i (range 200)
+                 :let [args (map-indexed (fn [j t] (draw ctx t (mod i 20) (+ seed i (* 31 j)))) (:params sig))]
+                 :when (not= (run-caught real args) (run-caught g args))]
+             (with-meta (zipmap (map-indexed (fn [i _] (nth params i (symbol (str "arg" i)))) (:params sig)) args)
+               {::args (vec args)})))))
+
+(defn- eval-mutant
+  "The fn nm of params with body body*, evaluated in target; nil when it
+  does not compile."
+  [target nm params body*]
+  (try (binding [*ns* (the-ns target)]
+         (eval (list* 'fn nm params body*)))
+       (catch Throwable _ nil)))
+
+(defn- mutant-impostor
+  "Mutant g as an impostor, when differ finds an input that tells it
+  from the real fn."
+  [g desc differ]
+  (when-let [d (differ g)]
+    {:desc (str desc ", and it differs from the real fn on " (pr-str d))
+     :kind :mutant
+     :args (::args (meta d))
+     :make (fn [_] g)}))
+
 (defn- mutants
   "Mutants of signed fn nm, as impostors: its source changed at one place,
   kept only when writ's static check still passes it -- so it is
@@ -2165,36 +2518,14 @@
     (when (and f (vector? params))
       (let [gens (try (mapv #(type->gen % (:tenv ctx)) (:params sig)) (catch Throwable _ nil))
             real @(ns-resolve (the-ns target) nm)
-            ;; a mutant whose termination rests on laws still to prove may
-            ;; not terminate, and running it could hang: only one the static
-            ;; check certifies outright is kept
-            static-ok? (fn [body*]
-                         (let [f* (apply list (concat (take-while #(not= params %) f) [params] body*))
-                               s (static-check (assoc e ::forms-override {nm f*}))]
-                           (and (:ok s)
-                                (not-any? #(= nm (:fn %)) (:decreases-obligations s)))))
-            run (fn [g args] (try {:ok (apply g args)} (catch Throwable _ ::threw)))
-            differ (fn [g]
-                     (when gens
-                       (first (for [i (range 200)
-                                    :let [args (map-indexed (fn [j t] (draw ctx t (mod i 20) (+ seed i (* 31 j)))) (:params sig))]
-                                    :when (not= (run real args) (run g args))]
-                                (with-meta (zipmap (map-indexed (fn [i _] (nth params i (symbol (str "arg" i)))) (:params sig)) args)
-                                  {::args (vec args)})))))]
+            differ #(mutant-differs ctx sig params seed gens real %)]
         (->> (mutation-sites (vec body))
              (take (* 4 budget))
              (keep (fn [[path x desc]]
                      (let [body* (seq (put-at (vec body) path x))]
-                       (when (static-ok? body*)
-                         (let [g (try (binding [*ns* (the-ns target)]
-                                        (eval (list* 'fn nm params body*)))
-                                      (catch Throwable _ nil))
-                               d (when g (differ g))]
-                           (when d
-                             {:desc (str desc ", and it differs from the real fn on " (pr-str d))
-                              :kind :mutant
-                              :args (::args (meta d))
-                              :make (fn [_] g)}))))))
+                       (when (mutant-static-ok? e f nm params body*)
+                         (some-> (eval-mutant target nm params body*)
+                                 (mutant-impostor desc differ))))))
              (take budget))))))
 
 (declare leading-foralls holds)
