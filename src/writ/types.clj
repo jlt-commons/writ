@@ -103,6 +103,45 @@
                      [k t (get act k)]))]
     (when (or (seq missing) (seq wrong)) {:missing missing :wrong wrong})))
 
+(defn- passes?
+  "The cases where any act may stand for exp: either is a type variable
+  or bare data, they are equal, or exp is a type writ does not know."
+  [exp act tenv]
+  (or (:tvar (get tenv exp)) (:tvar (get tenv act))
+      (= data exp) (= data act)
+      (= exp act)
+      (not (known? exp tenv))
+      (= 'Any exp)
+      ;; Any is also what inference writes for a return it could not work
+      ;; out (a local fn's), so as an actual it is unknown, and unknowns pass
+      (= 'Any act)))
+
+(defn- widens?
+  "Nat widens to Int, a String is a finite seq of chars, any number
+  widens to a float, and function types are not compared."
+  [exp act]
+  (or (and (= 'Int exp) (= 'Nat act))
+      (and (= '(List Char) exp) (= 'String act))
+      (and (contains? '#{Float Double} exp) (contains? '#{Nat Int Float Double} act))
+      (and (kind/function-type? exp) (kind/function-type? act))))
+
+(defn- empty-map-compat?
+  "Whether a record with every key dissociated, a map of no keys, fits exp."
+  [exp act tenv]
+  (or (and (kind/record-type? exp) (nil? (record-gaps exp act tenv)))
+      (and (seq? exp) (= 'Map (first exp)))
+      (and (kind/opt-type? exp) (compat? (second exp) act tenv))))
+
+(defn- opt-compat? [exp act tenv]
+  (or (= 'Unit act)
+      (if (kind/opt-type? act)
+        (compat? (second exp) (second act) tenv)
+        (compat? (second exp) act tenv))))
+
+(defn- same-shape? [exp act]
+  (and (seq? exp) (seq? act) (= (first exp) (first act))
+       (= (count exp) (count act))))
+
 (defn compat?
   "May a value of type `act` stand where `exp` is expected?  Unknowns
   pass; Nat widens to Int and any integer to a float.  A record fits one
@@ -112,34 +151,15 @@
     (or (nil? exp) (nil? act)) true
     ;; a lazy seq with no end is not a finite collection
     (= infinite act) (not (finite-coll? exp tenv))
-    ;; a type variable stands for any type
-    (or (:tvar (get tenv exp)) (:tvar (get tenv act))) true
-    (or (= data exp) (= data act)) true
-    (= exp act) true
-    (not (known? exp tenv)) true
-    (= 'Any exp) true
-    ;; Any is also what inference writes for a return it could not work
-    ;; out (a local fn's), so as an actual it is unknown, and unknowns pass
-    (= 'Any act) true
-    ;; a record with every key dissociated: a map of no keys
-    (= {} act) (or (and (kind/record-type? exp) (nil? (record-gaps exp act tenv)))
-                   (and (seq? exp) (= 'Map (first exp)))
-                   (and (kind/opt-type? exp) (compat? (second exp) act tenv)))
-    (kind/opt-type? exp) (or (= 'Unit act)
-                             (if (kind/opt-type? act)
-                               (compat? (second exp) (second act) tenv)
-                               (compat? (second exp) act tenv)))
+    (passes? exp act tenv) true
+    (= {} act) (empty-map-compat? exp act tenv)
+    (kind/opt-type? exp) (opt-compat? exp act tenv)
     (kind/record-type? exp) (and (kind/record-type? act) (nil? (record-gaps exp act tenv)))
     ;; a record is a map of keywords to its keys' values
     (and (seq? exp) (= 'Map (first exp)) (kind/record-type? act))
     (and (compat? (second exp) 'Keyword tenv) (every? #(compat? (nth exp 2) % tenv) (vals act)))
-    (and (= 'Int exp) (= 'Nat act)) true
-    ;; a String is a finite seq of chars
-    (and (= '(List Char) exp) (= 'String act)) true
-    (and (contains? '#{Float Double} exp) (contains? '#{Nat Int Float Double} act)) true
-    (and (kind/function-type? exp) (kind/function-type? act)) true
-    (and (seq? exp) (seq? act) (= (first exp) (first act))
-         (= (count exp) (count act)))
+    (widens? exp act) true
+    (same-shape? exp act)
     (every? true? (map #(compat? %1 %2 tenv) (rest exp) (rest act)))
     :else false))
 
@@ -178,44 +198,56 @@
      drop-while take-while take-nth seq concat interleave distinct dedupe
      partition partition-all reductions})
 
-(defn- core-ret [f args tenv]
+(defn- infinite-ret?
+  "Whether core fn f called on args of these types gives an endless seq."
+  [f args]
+  (or (and (= 'range f) (empty? args))
+      (and (= 'repeat f) (= 1 (count args)))
+      (and (= 'repeatedly f) (= 1 (count args)))
+      (contains? '#{iterate cycle} f)
+      (and (contains? lazy-transforms f) (some #(= infinite %) args))))
+
+(defn- numeric-ret [f args]
   (cond
-    (or (and (= 'range f) (empty? args))
-        (and (= 'repeat f) (= 1 (count args)))
-        (and (= 'repeatedly f) (= 1 (count args)))
-        (contains? '#{iterate cycle} f))
-    infinite
-    (and (contains? lazy-transforms f) (some #(= infinite %) args))
-    infinite
-    (and (= 'take f) (some #(= infinite %) args))
-    data
-    (contains? numeric f)
+    (some #(contains? '#{Float Double} %) args) 'Double
+    ;; integers are exact (they promote), so an integer's abs is a Nat
+    (and (= 'abs f) (= 1 (count args)) (contains? '#{Nat Int} (first args))) 'Nat
+    (and (contains? numeric-nat f) (seq args) (every? #(= 'Nat %) args)) 'Nat
+    (every? #(contains? '#{Nat Int} %) args) 'Int
+    ;; a number either way (or a throw): Data, width unknown
+    :else data))
+
+(defn- seq-ret [args tenv]
+  (let [c (first args)]
     (cond
-      (some #(contains? '#{Float Double} %) args) 'Double
-      ;; integers are exact (they promote), so an integer's abs is a Nat
-      (and (= 'abs f) (= 1 (count args)) (contains? '#{Nat Int} (first args))) 'Nat
-      (and (contains? numeric-nat f) (seq args) (every? #(= 'Nat %) args)) 'Nat
-      (every? #(contains? '#{Nat Int} %) args) 'Int
-      ;; a number either way (or a throw): Data, width unknown
-      :else data)
-    (contains? predicates f) 'Bool
-    (= 'count f) 'Nat
-    (contains? '#{str subs pr-str} f) 'String
-    (= 'keyword f) 'Keyword
+      (and (seq? c) (contains? '#{List Vec} (first c))) (list 'List (second c))
+      (= 'String c) '(List Char)
+      :else
+      (when (every? #(data? % tenv) args) data))))
+
+(defn- collection-ret
+  "What a core fn that builds, walks or reads a collection returns."
+  [f args tenv]
+  (cond
     (= 'range f) data
     (contains? collection-builders f)
     (when (every? #(data? % tenv) args) data)
-    (contains? '#{seq rest next} f)
-    (let [c (first args)]
-      (cond
-        (and (seq? c) (contains? '#{List Vec} (first c))) (list 'List (second c))
-        (= 'String c) '(List Char)
-        :else
-        (when (every? #(data? % tenv) args) data)))
+    (contains? '#{seq rest next} f) (seq-ret args tenv)
     (contains? element-readers f)
     (let [c (first args)]
       (when (and (seq? c) (= 'List (first c))) (second c)))
     :else nil))
+
+(defn- core-ret [f args tenv]
+  (cond
+    (infinite-ret? f args) infinite
+    (and (= 'take f) (some #(= infinite %) args)) data
+    (contains? numeric f) (numeric-ret f args)
+    (contains? predicates f) 'Bool
+    (= 'count f) 'Nat
+    (contains? '#{str subs pr-str} f) 'String
+    (= 'keyword f) 'Keyword
+    :else (collection-ret f args tenv)))
 
 ;; --- the walk ------------------------------------------------------------
 
@@ -266,6 +298,56 @@
   [e m]
   (if (and (map? e) (pos? m)) {e m} {}))
 
+(declare guard-bounds)
+
+(defn- junction-bounds
+  "The bounds of an `and` or `or`, which expand to (let [g x] (if g more
+  g)) and (let [g x] (if g g more)); nil for any other test."
+  [test]
+  (let [[g x body] (when (and (= :let (:op test)) (= 1 (count (:bindings test))))
+                     (let [[[g x]] (:bindings test)] [g x (:body test)]))
+        g-ref? (fn [e] (and (map? e) (= :ref (:op e)) (= g (:name e))))]
+    (when (and g (= :if (:op body)) (g-ref? (:test body)))
+      (cond
+        (g-ref? (:else body))
+        [(merge-with max (first (guard-bounds x)) (first (guard-bounds (:then body)))) {}]
+
+        (g-ref? (:then body))
+        [{} (merge-with max (second (guard-bounds x)) (second (guard-bounds (:else body))))]
+
+        :else nil))))
+
+(defn- unary-bounds [head a]
+  (case head
+    zero? [{} (at-least a 1)]
+    pos? [(at-least a 1) {}]
+    not (let [[t e] (guard-bounds a)] [e t])
+    [{} {}]))
+
+(defn- comparison-bounds
+  "The bounds a comparison with an integer literal on either side proves."
+  [head a b]
+  (let [ka (int-lit a)
+        kb (int-lit b)
+        none [{} {}]]
+    (case head
+      (= ==) (cond (= 0 kb) [{} (at-least a 1)]
+                   (= 0 ka) [{} (at-least b 1)]
+                   :else none)
+      < (cond kb [{} (at-least a kb)]
+              ka [(at-least b (inc ka)) {}]
+              :else none)
+      > (cond kb [(at-least a (inc kb)) {}]
+              ka [{} (at-least b ka)]
+              :else none)
+      <= (cond kb [{} (at-least a (inc kb))]
+               ka [(at-least b ka) {}]
+               :else none)
+      >= (cond kb [(at-least a kb) {}]
+               ka [{} (at-least b (inc ka))]
+               :else none)
+      none)))
+
 (defn- guard-bounds
   "Lower bounds a test proves: [then-branch else-branch], each {expr n},
   meaning expr >= n there.  (zero? x) and (= x 0) prove x >= 1 in the else
@@ -273,50 +355,13 @@
   literal proves the bound it implies on the branch where it does; `not`
   swaps them."
   [test]
-  (let [ref-name (fn [a] (when (and (map? a) (= :ref (:op a))) (:name a)))
-        head (when (and (= :invoke (:op test)) (= :ref (:op (:fn test))))
+  (let [head (when (and (= :invoke (:op test)) (= :ref (:op (:fn test))))
                (symbol (name (:name (:fn test)))))
-        [a b] (:args test)
-        ka (int-lit a)
-        kb (int-lit b)
-        ;; `and` and `or` expand to (let [g x] (if g more g)) and
-        ;; (let [g x] (if g g more))
-        [g x body] (when (and (= :let (:op test)) (= 1 (count (:bindings test))))
-                     (let [[[g x]] (:bindings test)] [g x (:body test)]))
-        g-ref? (fn [e] (= g (ref-name e)))
-        none [{} {}]]
-    (cond
-      (and g (= :if (:op body)) (g-ref? (:test body)) (g-ref? (:else body)))
-      [(merge-with max (first (guard-bounds x)) (first (guard-bounds (:then body)))) {}]
-
-      (and g (= :if (:op body)) (g-ref? (:test body)) (g-ref? (:then body)))
-      [{} (merge-with max (second (guard-bounds x)) (second (guard-bounds (:else body))))]
-
-      (not= 2 (count (:args test)))
-      (case head
-        zero? [{} (at-least a 1)]
-        pos? [(at-least a 1) {}]
-        not (let [[t e] (guard-bounds a)] [e t])
-        none)
-
-      :else
-      (case head
-        (= ==) (cond (= 0 kb) [{} (at-least a 1)]
-                     (= 0 ka) [{} (at-least b 1)]
-                     :else none)
-        < (cond kb [{} (at-least a kb)]
-                ka [(at-least b (inc ka)) {}]
-                :else none)
-        > (cond kb [(at-least a (inc kb)) {}]
-                ka [{} (at-least b ka)]
-                :else none)
-        <= (cond kb [{} (at-least a (inc kb))]
-                 ka [(at-least b ka) {}]
-                 :else none)
-        >= (cond kb [(at-least a kb) {}]
-                 ka [{} (at-least b (inc ka))]
-                 :else none)
-        none))))
+        [a b] (:args test)]
+    (or (junction-bounds test)
+        (if (not= 2 (count (:args test)))
+          (unary-bounds head a)
+          (comparison-bounds head a b)))))
 
 (defn- lower-bound
   "What the guards in scope prove `e` is at least: its own bound, or one
@@ -560,186 +605,259 @@
       (fail! "`" src "` in `" nm "` has data type " (show (:type refined (get env x)))
              "; take it apart with `(case (first " src ") ...)`, not `" f "`"))))
 
+;; walk dispatches on the node's :op to one fn per kind of node, each
+;; taking the walk's ctx (:nm, :tenv, :sigs, :shadow) and the env of
+;; local types.
+
+(defn- walk-ref [ctx env ast]
+  (or (get env (:name ast))
+      (when-let [s (and (not (contains? env (:name ast)))
+                        (get (:sigs ctx) (:name ast)))]
+        (apply list '-> (concat (map #(or % 'Any) (:params s))
+                                [(or (:ret s) 'Any)])))))
+
+(defn- vec-fits
+  "Of the types that share constructor k's name, the ones a literal with
+  field types ts fits: its field count, then its fields' types."
+  [ctx owners k ts]
+  (if (next owners)
+    (filterv #(try (built-type ctx % k (rest ts)) true
+                   (catch clojure.lang.ExceptionInfo _ false))
+             owners)
+    owners))
+
+(defn- walk-vec [ctx env ast]
+  (let [tenv (:tenv ctx)
+        items (:items ast)
+        ts (mapv #(walk ctx env %) items)
+        k (when (and *tagged* (= :lit (:op (first items))) (keyword? (:val (first items))))
+            (symbol (name (:val (first items)))))
+        owners (when k (ctor-owners tenv k))
+        fits (vec-fits ctx owners k ts)]
+    (cond
+      (= 1 (count fits)) (built-type ctx (first fits) k (rest ts))
+      (seq fits) (fail! "`" (:nm ctx) "`: " (pr-str (vec (cons (:val (first items)) (map (constantly '_) (rest items)))))
+                        " could be a value of " (clojure.string/join " or " fits)
+                        "; give their constructors different fields, or different names")
+      (seq owners) (built-type ctx (first owners) k (rest ts))
+      :else (when (every? #(data? % tenv) ts) data))))
+
+(defn- walk-set [ctx env ast]
+  (let [ts (mapv #(walk ctx env %) (:items ast))]
+    (when (every? #(data? % (:tenv ctx)) ts) data)))
+
+(defn- walk-map [ctx env ast]
+  (let [ts (mapv #(walk ctx env %) (concat (:keys ast) (:vals ast)))
+        ks (:keys ast)]
+    (if (and (seq ks) (every? #(and (= :lit (:op %)) (keyword? (:val %))) ks))
+      ;; keyword keys: a record, each key of its value's type
+      (zipmap (map :val ks) (map #(or % 'Any) (drop (count ks) ts)))
+      (when (every? #(data? % (:tenv ctx)) ts) data))))
+
+(defn- walk-if [ctx env ast]
+  (let [[pt pe] (guard-bounds (:test ast))
+        pos (fn [e bs] (update e ::lb #(merge-with max % bs)))]
+    (walk ctx env (:test ast))
+    (join (walk ctx (pos env pt) (:then ast)) (walk ctx (pos env pe) (:else ast)) (:tenv ctx))))
+
+(defn- walk-case [ctx env ast]
+  (let [x (and *tagged* (tag-scrut (:scrut ast)))]
+    (if (and x (data-type-of (get env x) (:tenv ctx)))
+      (walk-tag-case ctx env ast x (get env x))
+      (do (walk ctx env (:scrut ast))
+          (reduce (fn [acc b] (join acc (walk ctx env b) (:tenv ctx)))
+                  (map #(walk ctx env (:body %)) (cond-> (vec (:clauses ast))
+                                                   (:default ast) (conj {:body (:default ast)}))))))))
+
+(defn- init-type
+  "The type a let binding's init walks to; a map destructure's temp
+  takes its source's record type."
+  [ctx e init]
+  (let [it (walk ctx e init)
+        x (destructured init)]
+    (if (and x (kind/record-type? (get e x))) (get e x) it)))
+
+(defn- bind-local
+  "env with binder b bound to init: its declared type, which the init
+  must fit, or else the init's."
+  [ctx e [b init]]
+  (let [{:keys [nm tenv]} ctx
+        it (init-type ctx e init)
+        bt (binder-type b tenv)]
+    (when (and bt it (not (compat? bt it tenv)))
+      (fail! "`" (display b) "` in `" nm "` is declared "
+             (show bt) " but bound to " (show it)))
+    (let [t (or bt it)
+          src (when (= :ref (:op init)) (:name init))]
+      (check-reusable! nm b t tenv)
+      (cond-> (assoc e b t)
+        (:writ/temp (meta b)) (update ::temps (fnil conj #{}) b)
+        ;; a destructure temp aliases its source
+        (and src (get-in e [::ctor src]))
+        (assoc-in [::ctor b] (get-in e [::ctor src]))
+        src (assoc-in [::origin b] (get-in e [::origin src] src))))))
+
+(defn- walk-let [ctx env ast]
+  (walk ctx (reduce #(bind-local ctx %1 %2) env (:bindings ast)) (:body ast)))
+
+(defn- walk-fn [ctx env ast]
+  (let [{:keys [nm tenv]} ctx
+        ps (remove nil? (:params ast))
+        env* (into (cond-> env (:name ast) (assoc (:name ast) nil))
+                   (map (fn [p] [p (binder-type p tenv)])) ps)
+        _ (doseq [p ps]
+            (when-let [t (:writ/type (meta p))]
+              (kind/check-type t tenv #{}))
+            (check-reusable! nm p (binder-type p tenv) tenv))
+        rt (walk ctx env* (:body ast))]
+    (apply list '-> (concat (map #(or (binder-type % tenv) 'Any) ps)
+                            [(or rt 'Any)]))))
+
+;; --- invoking a named fn ---------------------------------------------------
+
+(defn- core-fn?
+  "Whether s names a clojure.core fn rather than one the book defines."
+  [ctx s]
+  (and (or (nil? (namespace s)) (= "clojure.core" (namespace s)))
+       (not (contains? (:shadow ctx) s))))
+
+(defn- data-type? [t tenv]
+  (or (and (contains? tenv t) (not (:tvar (get tenv t))))
+      (and (seq? t) (contains? tenv (first t)))))
+
+(defn- uncallable-local? [tenv lt]
+  (and lt (or (contains? not-callable lt) (data-type? lt tenv))))
+
+(defn- nat-subtraction?
+  "Under guards proving it big enough, dec of a Nat, or a literal
+  subtracted from one, stays Nat (Bend's 1n+p arm)."
+  [ctx env s ast ats]
+  (and (core-fn? ctx s)
+       (= 'Nat (first ats))
+       (let [[a b] (:args ast)
+             k (case (symbol (name s))
+                 dec (when (= 1 (count (:args ast))) 1)
+                 - (when (= 2 (count (:args ast))) (int-lit b))
+                 nil)]
+         (and k (<= 0 k) (<= k (or (lower-bound env a) 0))))))
+
+(defn- signature-call
+  "The return type of a call to a book fn, its args checked against its
+  parameter types."
+  [tenv s sig ats]
+  (let [{:keys [params ret]} sig]
+    (doseq [[i pt at] (map vector (range) params ats)]
+      (when-not (compat? pt at tenv)
+        (fail! "`" (if (namespace s) s (display s)) "` expects " (show pt) " for argument "
+               (inc i) " but is passed " (show at)
+               (when-let [why (why-not pt at tenv)] (str ": " why)))))
+    ret))
+
+(defn- tagged-seq-read? [ctx env s ast ats]
+  (and *tagged*
+       (contains? seq-readers (symbol (name s)))
+       (core-fn? ctx s)
+       (let [a (first (:args ast))]
+         (and (map? a) (= :ref (:op a))
+              (or (get-in env [::ctor (:name a)])
+                  (data-type-of (first ats) (:tenv ctx)))))))
+
+(defn- encoding-read?
+  "A positional core read of a data value outside the tagged encoding,
+  where its encoding is not its interface."
+  [ctx env s ast ats]
+  (and (contains? seq-readers (symbol (name s)))
+       (core-fn? ctx s)
+       (let [a (first (:args ast))]
+         (and (map? a) (= :ref (:op a))
+              (not (contains? (::temps env) (:name a)))
+              (data-type? (first ats) (:tenv ctx))))))
+
+(defn- tuple-read [ctx s ast ats]
+  (and (contains? '#{first second nth} (symbol (name s)))
+       (core-fn? ctx s)
+       (tuple-element (symbol (name s)) (first ats) (:args ast))))
+
+(defn- record-op?
+  "A record read by get, or changed by assoc or dissoc, on literal keys."
+  [ctx s ast ats]
+  (and (core-fn? ctx s)
+       (kind/record-type? (first ats))
+       (contains? '#{get assoc dissoc} (symbol (name s)))
+       (or (not= 'get (symbol (name s)))
+           (and (<= 2 (count ats) 3) (= :lit (:op (second (:args ast))))
+                (keyword? (:val (second (:args ast))))))))
+
+(defn- record-op [ctx s ast ats]
+  (if (= 'get (symbol (name s)))
+    (record-read ctx (first ats) (:val (second (:args ast))) (first (:args ast)) (nth ats 2 nil))
+    (record-update (symbol (name s)) (first ats) (:args ast) ats)))
+
+(defn- walk-named-call [ctx env ast ats]
+  (let [{:keys [tenv sigs]} ctx
+        s (:name (:fn ast))
+        local? (contains? env s)
+        lt (get env s)]
+    (cond
+      (and local? (uncallable-local? tenv lt))
+      (fail! "`" (display s) "` has type " (show lt) ", which is not a "
+             "function; it cannot be applied")
+
+      local? (when (kind/function-type? lt) (last lt))
+
+      (nat-subtraction? ctx env s ast ats) 'Nat
+
+      (get sigs s) (signature-call tenv s (get sigs s) ats)
+
+      (tagged-seq-read? ctx env s ast ats)
+      (tagged-read ctx env s (first (:args ast)) ast)
+
+      (encoding-read? ctx env s ast ats)
+      (fail! "`" (display (:name (first (:args ast)))) "` has data type "
+             (show (first ats)) "; take it apart with `match`, not `"
+             (symbol (name s)) "` (its encoding is not its interface)")
+
+      (tuple-read ctx s ast ats) (tuple-read ctx s ast ats)
+
+      (record-op? ctx s ast ats) (record-op ctx s ast ats)
+
+      (and (nil? (namespace s)) (not (contains? (:shadow ctx) s)))
+      (core-ret s ats tenv)
+
+      (= "clojure.core" (namespace s))
+      (core-ret (symbol (name s)) ats tenv)
+
+      :else nil)))
+
+(defn- walk-invoke [ctx env ast]
+  (let [f (:fn ast)
+        ats (mapv #(walk ctx env %) (:args ast))]
+    (cond
+      ;; (:k m) and (:k m default): a record's key
+      (and (map? f) (= :lit (:op f)) (keyword? (:val f)) (<= 1 (count ats) 2)
+           (kind/record-type? (first ats)))
+      (record-read ctx (first ats) (:val f) (first (:args ast)) (second ats))
+
+      (not (and (map? f) (= :ref (:op f))))
+      (do (walk ctx env f) nil)
+
+      :else (walk-named-call ctx env ast ats))))
+
 (defn- walk [ctx env ast]
-  (let [{:keys [nm tenv sigs]} ctx
-        w (fn [e a] (walk ctx e a))]
-    (case (:op ast)
-      :lit (lit-type (:val ast))
-      :ref (or (get env (:name ast))
-               (when-let [s (and (not (contains? env (:name ast)))
-                                 (get sigs (:name ast)))]
-                 (apply list '-> (concat (map #(or % 'Any) (:params s))
-                                         [(or (:ret s) 'Any)]))))
-      :vec (let [items (:items ast)
-                 ts (mapv #(w env %) items)
-                 k (when (and *tagged* (= :lit (:op (first items))) (keyword? (:val (first items))))
-                     (symbol (name (:val (first items)))))
-                 owners (when k (ctor-owners tenv k))
-                 ;; of types that share the name, the one the literal fits:
-                 ;; its field count, then its fields' types
-                 fits (if (next owners)
-                        (filterv #(try (built-type ctx % k (rest ts)) true
-                                       (catch clojure.lang.ExceptionInfo _ false))
-                                 owners)
-                        owners)]
-             (cond
-               (= 1 (count fits)) (built-type ctx (first fits) k (rest ts))
-               (seq fits) (fail! "`" (:nm ctx) "`: " (pr-str (vec (cons (:val (first items)) (map (constantly '_) (rest items)))))
-                                 " could be a value of " (clojure.string/join " or " fits)
-                                 "; give their constructors different fields, or different names")
-               (seq owners) (built-type ctx (first owners) k (rest ts))
-               :else (when (every? #(data? % tenv) ts) data)))
-      :set (let [ts (mapv #(w env %) (:items ast))]
-             (when (every? #(data? % tenv) ts) data))
-      :map (let [ts (mapv #(w env %) (concat (:keys ast) (:vals ast)))
-                 ks (:keys ast)]
-             (if (and (seq ks) (every? #(and (= :lit (:op %)) (keyword? (:val %))) ks))
-               ;; keyword keys: a record, each key of its value's type
-               (zipmap (map :val ks) (map #(or % 'Any) (drop (count ks) ts)))
-               (when (every? #(data? % tenv) ts) data)))
-      :do (do (doseq [s (:stmts ast)] (w env s)) (w env (:ret ast)))
-      :if (let [[pt pe] (guard-bounds (:test ast))
-                pos (fn [e bs] (update e ::lb #(merge-with max % bs)))]
-            (w env (:test ast))
-            (join (w (pos env pt) (:then ast)) (w (pos env pe) (:else ast)) tenv))
-      :case (if-let [x (and *tagged* (tag-scrut (:scrut ast)))]
-              (if (data-type-of (get env x) tenv)
-                (walk-tag-case ctx env ast x (get env x))
-                (do (w env (:scrut ast))
-                    (reduce (fn [acc b] (join acc (w env b) tenv))
-                            (map #(w env (:body %)) (cond-> (vec (:clauses ast))
-                                                      (:default ast) (conj {:body (:default ast)}))))))
-              (do (w env (:scrut ast))
-                (reduce (fn [acc b] (join acc (w env b) tenv))
-                        (map #(w env (:body %)) (cond-> (vec (:clauses ast))
-                                                  (:default ast) (conj {:body (:default ast)}))))))
-      (:let :loop)
-      (let [env* (reduce (fn [e [b init]]
-                           (let [it (w e init)
-                                 it (let [x (destructured init)]
-                                      (if (and x (kind/record-type? (get e x))) (get e x) it))
-                                 bt (binder-type b tenv)]
-                             (when (and bt it (not (compat? bt it tenv)))
-                               (fail! "`" (display b) "` in `" nm "` is declared "
-                                      (show bt) " but bound to " (show it)))
-                             (let [t (or bt it)
-                                   src (when (= :ref (:op init)) (:name init))]
-                               (check-reusable! nm b t tenv)
-                               (cond-> (assoc e b t)
-                                 (:writ/temp (meta b)) (update ::temps (fnil conj #{}) b)
-                                 ;; a destructure temp aliases its source
-                                 (and src (get-in e [::ctor src]))
-                                 (assoc-in [::ctor b] (get-in e [::ctor src]))
-                                 src (assoc-in [::origin b] (get-in e [::origin src] src))))))
-                         env (:bindings ast))]
-        (w env* (:body ast)))
-      :fn (let [ps (remove nil? (:params ast))
-                env* (into (cond-> env (:name ast) (assoc (:name ast) nil))
-                           (map (fn [p] [p (binder-type p tenv)])) ps)
-                _ (doseq [p ps]
-                    (when-let [t (:writ/type (meta p))]
-                      (kind/check-type t tenv #{}))
-                    (check-reusable! nm p (binder-type p tenv) tenv))
-                rt (w env* (:body ast))]
-            (apply list '-> (concat (map #(or (binder-type % tenv) 'Any) ps)
-                                    [(or rt 'Any)])))
-      :recur (do (doseq [a (:args ast)] (w env a)) nil)
-      :invoke
-      (let [f (:fn ast)
-            ats (mapv #(w env %) (:args ast))]
-        (cond
-          ;; (:k m) and (:k m default): a record's key
-          (and (map? f) (= :lit (:op f)) (keyword? (:val f)) (<= 1 (count ats) 2)
-               (kind/record-type? (first ats)))
-          (record-read ctx (first ats) (:val f) (first (:args ast)) (second ats))
-
-          (not (and (map? f) (= :ref (:op f))))
-          (do (w env f) nil)
-
-          :else
-          (let [s (:name f)
-                local? (contains? env s)
-                lt (get env s)]
-            (cond
-              (and local? lt (or (contains? not-callable lt)
-                                 (and (contains? tenv lt) (not (:tvar (get tenv lt))))
-                                 (and (seq? lt) (contains? tenv (first lt)))))
-              (fail! "`" (display s) "` has type " (show lt) ", which is not a "
-                     "function; it cannot be applied")
-
-              local? (when (kind/function-type? lt) (last lt))
-
-              ;; under guards proving it big enough, dec of a Nat, or a
-              ;; literal subtracted from one, stays Nat (Bend's 1n+p arm)
-              (and (not (contains? (:shadow ctx) s))
-                   (or (nil? (namespace s)) (= "clojure.core" (namespace s)))
-                   (= 'Nat (first ats))
-                   (let [[a b] (:args ast)
-                         k (case (symbol (name s))
-                             dec (when (= 1 (count (:args ast))) 1)
-                             - (when (= 2 (count (:args ast))) (int-lit b))
-                             nil)]
-                     (and k (<= 0 k) (<= k (or (lower-bound env a) 0)))))
-              'Nat
-
-              (get sigs s)
-              (let [{:keys [params ret]} (get sigs s)]
-                (doseq [[i pt at] (map vector (range) params ats)]
-                  (when-not (compat? pt at tenv)
-                    (fail! "`" (if (namespace s) s (display s)) "` expects " (show pt) " for argument "
-                           (inc i) " but is passed " (show at)
-                           (when-let [why (why-not pt at tenv)] (str ": " why)))))
-                ret)
-
-              (and *tagged*
-                   (contains? seq-readers (symbol (name s)))
-                   (or (nil? (namespace s)) (= "clojure.core" (namespace s)))
-                   (not (contains? (:shadow ctx) s))
-                   (let [a (first (:args ast))]
-                     (and (map? a) (= :ref (:op a))
-                          (or (get-in env [::ctor (:name a)])
-                              (data-type-of (first ats) tenv)))))
-              (tagged-read ctx env s (first (:args ast)) ast)
-
-              (and (contains? seq-readers (symbol (name s)))
-                   (or (nil? (namespace s)) (= "clojure.core" (namespace s)))
-                   (not (contains? (:shadow ctx) s))
-                   (let [a (first (:args ast)) t (first ats)]
-                     (and (map? a) (= :ref (:op a))
-                          (not (contains? (::temps env) (:name a)))
-                          (or (and (contains? tenv t) (not (:tvar (get tenv t))))
-                              (and (seq? t) (contains? tenv (first t)))))))
-              (fail! "`" (display (:name (first (:args ast)))) "` has data type "
-                     (show (first ats)) "; take it apart with `match`, not `"
-                     (symbol (name s)) "` (its encoding is not its interface)")
-
-              (and (contains? '#{first second nth} (symbol (name s)))
-                   (or (nil? (namespace s)) (= "clojure.core" (namespace s)))
-                   (not (contains? (:shadow ctx) s))
-                   (tuple-element (symbol (name s)) (first ats) (:args ast)))
-              (tuple-element (symbol (name s)) (first ats) (:args ast))
-
-              ;; a record read by get, or changed by assoc or dissoc, on
-              ;; literal keys
-              (and (or (nil? (namespace s)) (= "clojure.core" (namespace s)))
-                   (not (contains? (:shadow ctx) s))
-                   (kind/record-type? (first ats))
-                   (contains? '#{get assoc dissoc} (symbol (name s)))
-                   (or (not= 'get (symbol (name s)))
-                       (and (<= 2 (count ats) 3) (= :lit (:op (second (:args ast))))
-                            (keyword? (:val (second (:args ast)))))))
-              (if (= 'get (symbol (name s)))
-                (record-read ctx (first ats) (:val (second (:args ast))) (first (:args ast)) (nth ats 2 nil))
-                (record-update (symbol (name s)) (first ats) (:args ast) ats))
-
-              (and (nil? (namespace s)) (not (contains? (:shadow ctx) s)))
-              (core-ret s ats tenv)
-
-              (= "clojure.core" (namespace s))
-              (core-ret (symbol (name s)) ats tenv)
-
-              :else nil))))
-      nil)))
+  (case (:op ast)
+    :lit (lit-type (:val ast))
+    :ref (walk-ref ctx env ast)
+    :vec (walk-vec ctx env ast)
+    :set (walk-set ctx env ast)
+    :map (walk-map ctx env ast)
+    :do (do (doseq [s (:stmts ast)] (walk ctx env s)) (walk ctx env (:ret ast)))
+    :if (walk-if ctx env ast)
+    :case (walk-case ctx env ast)
+    (:let :loop) (walk-let ctx env ast)
+    :fn (walk-fn ctx env ast)
+    :recur (do (doseq [a (:args ast)] (walk ctx env a)) nil)
+    :invoke (walk-invoke ctx env ast)
+    nil))
 
 (defn check-types
   "Run the type checks over a uniquified defn body.  `ctx` carries :tenv
