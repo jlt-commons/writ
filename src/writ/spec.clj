@@ -5609,458 +5609,639 @@
             {:lemmas [] :tenv {} :evidence [] :report []}
             deps)))
 
-(defn- prove-laws
-  "Try to prove each law that ran.  A tested law the prover proves becomes
-  :proved; a law it cannot prove keeps :tested with the reason.  A law
-  that is proved yet refuted by a value (not a throw) is a writ bug."
-  [results opts target spec-ns tenv anns refs ctx]
-  (if (= false (:prove opts))
-    {:results results :evidence nil}
-    (let [proof-ns (::proof-ns opts)
-          loops (into {}
-                      (for [[f proofs] (::loop-proofs opts)
-                            :when (:exit proofs)]
-                        [(symbol (str f ":ensures"))
-                         {:proofs proofs :replay (get-in opts [::loop-evidence f])}]))
-          ;; the target's dependencies, which a spec helper or a law may call
-          ;; through the spec's own aliases
-          assumed (::assumed opts)
-          libs+refers (delay
-                        (let [libs (lib-pairs target (set (keys (:sigs assumed))))
-                              spec-forms (book/read-forms (source-url spec-ns))
-                              {:keys [aliases] :as names} (ns-names (first (filter #(head? % "ns") spec-forms)))
-                              ;; a spec built on: its refinements and helpers, its
-                              ;; target's fns named as the assumptions here name them
-                              used (vec (for [d (::uses opts)
-                                              :let [fs (try (book/read-forms (source-url d)) (catch Throwable _ nil))]
-                                              :when fs]
-                                          [d (mapv refine->defn fs)
-                                           (assumed-names (ns-names (first (filter #(head? % "ns") fs)))
-                                                          (set (keys (:sigs assumed))))]))
-                              libs (into libs used)]
-                          [libs spec-forms
-                           (merge
-                             (into {} (for [[a lib] aliases
-                                            [n fs] libs :when (= n lib)
-                                            f fs :when (and (seq? f) (contains? '#{defn defn-} (first f)))]
-                                        [(symbol (str a) (str (second f))) (symbol (str lib) (str (second f)))]))
-                             (assumed-names names (set (keys (:sigs assumed)))))]))
-          anns (into {} (map (fn [[k sig]] [k (erase sig refs)])) anns)
-          assumed-sigs (into {} (for [[q sig] (:sigs assumed)
-                                      :let [sig (erase sig refs)]]
-                                  [q {:params (mapv plain (:params sig)) :ret (plain (:ret sig))}]))
-          sigs (into assumed-sigs
-                     (for [[nm sig] anns]
-                       [(symbol (str target) (str nm)) {:params (mapv plain (:params sig)) :ret (plain (:ret sig))}]))
-          defs (delay (prover/definitions
-                        (cond-> (let [[libs spec-forms spec-refers] @libs+refers]
-                                  (conj libs [spec-ns (mapv refine->defn spec-forms) spec-refers]))
-                          ;; a proof namespace's own defns, reading the
-                          ;; target's fns it refers by their plain names --
-                          ;; the fns of the target checked, when a stand-in
-                          ;; is checked in place of the spec's own
-                          proof-ns (conj [proof-ns (book/read-forms (source-url proof-ns))
-                                          (into {} (for [[k v] (ns-refers (the-ns proof-ns))
-                                                         :when (contains? (set [target (:target (get @registry spec-ns))])
-                                                                          (ns-name (:ns (meta v))))]
-                                                     [k (symbol (name target) (name k))]))]))
-                        sigs))
-          ;; what each signed fn returns, proved from its code once: the
-          ;; laws' lemmas are instantiated only at terms of their types
-          cache-dir (when-not (= false (:cache opts)) (or (:cache-dir opts) ".writ-cache"))
-          contracts (delay (let [[ds] @defs
-                                 evidence (cached-contracts
-                                           cache-dir target
-                                           [@writ-version (book/read-forms (source-url target)) sigs tenv]
-                                           (fn [options]
-                                             (prover/prove-contracts
-                                              (merge {:defs ds :tenv tenv :sigs sigs} options))))]
-                             (update evidence :rules into
-                                     ;; an assumed signature is taken at its word
-                                     (prover/contract-rules tenv assumed-sigs))))
-          assumption-contracts (into {}
-                                     (for [[q sig] assumed-sigs
-                                           r (prover/contract-rules tenv {q sig})]
-                                       [(:name r) q]))
-          ;; a proof found before, from the same law, lemmas and the code it
-          ;; reaches, by the same writ, is the same proof
-          cached (atom (if cache-dir (load-proofs cache-dir [spec-ns target] @writ-version) {:laws {}}))
-          ;; traces are read for cached-success replay and cache misses
-          traces (delay (atom (if cache-dir (load-traces cache-dir [spec-ns target] @writ-version) {})))
-          fresh (atom false)]
-      ;; a law proved here is a lemma for any law proved after it; one that
-      ;; is only tested, or that a test refutes, never is.  Passes repeat
-      ;; while they prove something new, so a law may cite one that comes
-      ;; later in the spec, and no proof can lean on itself: each cites
-      ;; only laws whose proofs were finished before it began
-      (let [law-args (fn [r lemmas replay & [hint]]
-                       (let [[ds own] @defs
-                             hint (or hint (get (::hints opts) (:law r)))]
-                         {:prop (erase-law (:prop r) refs spec-ns)
-                          :replay replay
-                          :prover (:prover opts)
-                          :hint hint
-                          :fuel (or (:fuel hint) (:fuel opts))
-                          :total (:total r)
-                          :allow-vacuous (:termination r)
-                          :lemma (:lemma r)
-                          :sigs sigs :contracts (:rules @contracts)
-                          :defs ds :tenv tenv
-                          :target target :spec-ns spec-ns :own (merge own (nth @libs+refers 2))
-                          :assumption-contracts assumption-contracts
-                          :assumption-lemmas (set (map :name (:lemmas assumed)))
-                          ;; a lemma's types erased as the law's are, so a
-                          ;; refinement in both is the same base type
-                          :lemmas (mapv #(update % :prop erase-law refs spec-ns) lemmas)
-                          :rets (into {} (for [[f sig] sigs] [f (:ret sig)]))
-                          ;; what an assumed fn returns is taken at its word: a
-                          ;; component's by the spec that checks it
-                          :trusted-rets (into {} (for [[f sig] assumed-sigs] [f (:ret sig)]))
-                          :component-requires (into {} (for [[q c] (::components opts)
-                                                             :let [form (get-in c [:requires :form])]
-                                                             :when form]
-                                                         [q {:params (vec (second form)) :body (nth form 2)}]))
-                          :guards (set (for [[_ r] refs] (symbol (str spec-ns) (str (:pred-name r)))))
-                          ;; a law a test refuted is tried only to catch a
-                          ;; prover that would prove it: briefly
-                          :sym-budget (when (= :failed (:status r)) 500)
-                          ;; a law its tests passed, which the
-                          ;; solver's counterexample may refute
-                          :refutes? (when (= :tested (:status r))
-                                      #(some? (refuted ctx r %)))
-                          :counterexample-only (:counterexample-only r)
-                          :profile (:profile opts)}))
-            attempt** (fn [r lemmas replay & [hint]]
-                        (try (prover/prove-law (law-args r lemmas replay hint))
-                             (catch Throwable e
-                               {:proved false :reason (str "the prover failed: " (ex-message e))})))
-            ;; that a step never throws is proved only by running it
-            ;; symbolically, which a recursive fn defeats; its landing is
-            ;; then proved by any strategy, and the report says the rest
-            ;; was tested
-            attempt* (fn [r lemmas replay]
-                       (let [pr (attempt** r lemmas replay)]
-                         (if (or (:proved pr) (not (:total r)))
-                           pr
-                           (let [pr2 (attempt** (dissoc r :total) lemmas replay)]
-                             (if (:proved pr2)
-                               (update pr2 :summary str
-                                       ", and it threw on no test (that it never throws is not proved)")
-                               ;; what a lemma would need to change either search
-                               (assoc pr :asked (when (and (:asked pr) (:asked pr2))
-                                                  {:terms (into (:terms (:asked pr)) (:terms (:asked pr2)))
-                                                   :no-recursion (or (:no-recursion (:asked pr))
-                                                                     (:no-recursion (:asked pr2)))})))))))
-            ;; each law's last failed search, by law-id: {:lemmas :result}
-            searched (atom {})
-            proof-args (fn [r lemmas]
-                         (select-keys (law-args r lemmas nil)
-                                      [:prop :defs :tenv :own :sigs :contracts :lemmas :rets
-                                       :trusted-rets :component-requires :guards :hint :fuel :total :allow-vacuous :lemma :target
-                                       :spec-ns :assumption-contracts :assumption-lemmas]))
-            evidence (atom [])
-            attempt (fn [r lemmas]
-                      (let [law-id (pr-str [(:prop r) (get (::hints opts) (:law r)) (:total r)])
-                            k (pr-str [(:prop r) (get (::hints opts) (:law r)) (:total r) lemmas (:fuel opts) (:prover opts)
-                                       (reach (first @defs) (:prop r)) tenv sigs (:rules @contracts)])]
-                        (or (when-let [pr (get-in @cached [:laws k])]
-                              (when-not (:proved pr) (assoc pr :cached true)))
-                            ;; a search that failed is kept too: it can only
-                            ;; say "not proved", and a counterexample in it is
-                            ;; run on the code again before it is believed.
-                            ;; A cached success is only a trace candidate: the
-                            ;; checker must replay it on every check.
-                            (let [{before :lemmas prior :result} (get @searched law-id)
-                                  cached-success? (:proved (get-in @cached [:laws k]))
-                                  same-search? (and prior (every? (set lemmas) before)
-                                                    (not (prover/lemmas-matter?
-                                                           (:asked prior)
-                                                           (map #(update % :prop erase-law refs spec-ns)
-                                                                (remove (set before) lemmas))
-                                                           (try (law-args r lemmas nil)
-                                                                (catch Throwable _ nil)))))
-                                  profiles (when (:profile opts) (atom nil))
-                                  pr (binding [sym/*profile* profiles]
-                                       (cond
-                                         cached-success? (assoc (attempt* r lemmas (get @@traces law-id)) :cached true)
-                                         same-search? prior
-                                         :else (attempt* r lemmas (get @@traces law-id))))
-                                  pr (cond-> pr (and profiles @profiles) (assoc :profile @profiles))]
-                              (when (and (not (:proved pr)) (:asked pr))
-                                (swap! searched assoc law-id {:lemmas lemmas :result pr}))
-                              (swap! cached assoc-in [:laws k]
-                                     (select-keys pr [:proved :summary :lemmas :reason :counterexample :stuck]))
-                              (when (:trace pr) (swap! @traces assoc law-id (:trace pr)))
-                              (reset! fresh true)
-                              pr))))
-            ;; an input that meets a law's hypotheses, from the solver: a
-            ;; counterexample to their negation, run to confirm it
-            ;; an input of a law's bindings bs that meets h, from the solver:
-            ;; a counterexample to its negation, run to confirm it; one apart
-            ;; from each input in seen
-            meeting
-            (fn [r bs h seen]
-              (let [vars (mapv first bs)
-                    apart (for [w seen] (cons 'or (for [x vars] (list 'not= x (get w x)))))
-                    h* (if (seq apart) (list* 'and h apart) h)
-                    none (reduce (fn [p [x t]] (list 'forall [x t] p)) (list 'not h*) (reverse bs))
-                    cex (completed ctx bs (:counterexample (attempt** {:law (:law r) :prop none :counterexample-only true} [] nil)))]
-                (when (and cex (every? #(contains? cex %) vars)
-                           (every? (fn [[x t]] (conforms? t (get cex x) (:tenv ctx))) bs)
-                           (= :pass (:result (try (holds (assoc ctx :vars vars) h* cex)
-                                                  (catch Throwable _ nil)))))
-                  (select-keys cex vars))))
-            hyps-of (fn [body] (loop [p body, hs []]
-                                 (if (head? p "=>") (recur (nth p 2) (conj hs (nth p 1))) hs)))
-            hypothesis-witness
-            (fn [r]
-              (let [[bs body] (leading-foralls (:prop r))
-                    hyps (hyps-of body)
-                    h (if (= 1 (count hyps)) (first hyps) (cons 'and hyps))]
-                ;; one found input, and then others apart from it: a
-                ;; stand-in that agrees with the code at one input is told
-                ;; apart at another
-                (when (seq hyps)
-                  (loop [seen []]
-                    (let [w (when (< (count seen) 3) (meeting r bs h seen))]
-                      (if w (recur (conj seen w)) (not-empty seen)))))))
-            ;; a law only tested, run where a computed term it compares with
-            ;; a number is that number or one either side: the inputs that
-            ;; tell < from <=, which a generator reaches only by chance
-            at-the-boundary
-            (fn [r]
-              (let [[bs body] (leading-foralls (:prop r))
-                    vars (set (map first bs))
-                    hyps (hyps-of body)
-                    number (fn [x] (cond (integer? x) x
-                                         (and (symbol? x) (namespace x))
-                                         (let [v (try (some-> (resolve x) deref) (catch Throwable _ nil))]
-                                           (when (integer? v) v))))
-                    uses-var? (fn [x] (and (coll? x) (some vars (tree-seq coll? seq x))))
-                    atoms (->> (tree-seq coll? seq body)
-                               (keep (fn [f]
-                                       (when (and (seq? f) (contains? '#{< <= > >= =} (first f)) (= 3 (count f)))
-                                         (let [[_ a b] f]
-                                           (cond (and (number a) (uses-var? b)) [b (number a)]
-                                                 (and (number b) (uses-var? a)) [a (number b)])))))
-                               distinct (take 3))]
-                (first (for [[t c] atoms, n [(dec c) c (inc c)]
-                             :let [w (meeting r bs (cons 'and (conj (vec hyps) (list '= t n))) [])
-                                   bad (when w (refuted ctx r w))]
-                             :when bad]
-                         (assoc bad :boundary (list '= t n))))))
-            ;; a clause the trials saw come out only one way, turned the
-            ;; other by the solver: the law run there, and failing or not,
-            ;; the clause counted as seen both ways
-            turn-clauses
-            (fn [r]
-              (let [[bs body] (leading-foralls (:prop r))
-                    hyps (hyps-of body)
-                    cov (:coverage r)
-                    one-sided (for [a (law-atoms body (map first bs))
-                                    side [true false]
-                                    :when (zero? (get-in cov [a side] 0))]
-                                [a side])]
-                (loop [[[a side] & more] (take 4 one-sided), r r]
-                  (if-not a
-                    r
-                    (let [w (meeting r bs (cons 'and (conj (vec hyps) (if side a (list 'not a)))) [])
-                          bad (when w (refuted ctx r w))]
-                      (cond
-                        bad (assoc bad :turned [a side])
-                        w (recur more (update-in r [:coverage a side] (fnil inc 0)))
-                        :else (recur more r)))))))
-            open? (fn [r] (and (:prop r)
-                               (or (contains? #{:tested :failed} (:status r))
-                                   (and (:termination r) (= :evaluated (:status r))))
-                               (not (:proof r)) (not (:unproved-final r))))
-            ;; one law in a pass: its result, and the lemma it becomes
-            ;; when it is proved.  It cites only the laws proved before the
-            ;; pass began, so the laws of a pass are tried at once
-            step (fn [lemmas r]
-                       (if-not (open? r)
-                         [r nil]
-                         ;; a proved law that says the same is no proof of this one
-                         ;; from the code, so it is left out of the search; when
-                         ;; the search fails, that law is the proof
-                         (let [same? #(alpha= (:prop %) (:prop r))
-                               same (first (filter same? lemmas))
-                               loop-proof (get loops (:law r))
-                               pr (if loop-proof
-                                    {:proved true :replayed true :assumptions-used []
-                                     :summary "by the loop's entry, termination, preservation, and exit certificates"
-                                     :loop-proof loop-proof}
-                                    (attempt r (vec (remove same? lemmas))))
-                               r (cond-> r (:profile pr) (assoc :profile (:profile pr)))
-                               pr (if (or (:proved pr) (not same))
-                                    pr
-                                    {:proved true
-                                     :assumptions-used (:assumptions-used same)
-                                     :summary (str "as law `" (:name same) "`, which says the same"
-                                                   (when (:total r)
-                                                     ", and it threw on no test (that it never throws is not proved)"))})
-                               pr (cond-> pr
-                                    (:proved pr)
-                                    (assoc :assumptions-used
-                                           (vec (sort (into (set (:assumptions-used pr))
-                                                            (mapcat :assumptions-used
-                                                                    (filter #(contains? (set (:lemmas pr)) (:name %)) lemmas)))))))
-                               _ (when (:proved pr)
-                                   (swap! evidence conj
-                                          (cond-> (cond
-                                                    (:loop-proof pr)
-                                                    {:law (:law r) :kind :loop
-                                                     :args (proof-args r (vec (remove same? lemmas)))
-                                                     :loop (:replay (:loop-proof pr))
-                                                     :certificates (:proofs (:loop-proof pr))
-                                                     :assumptions-used (:assumptions-used pr)}
+(defn- proof-loops
+  "The laws a loop's certificates prove, by the ensures law each
+  answers: {law {:proofs :replay}}."
+  [opts]
+  (into {}
+        (for [[f proofs] (::loop-proofs opts)
+              :when (:exit proofs)]
+          [(symbol (str f ":ensures"))
+           {:proofs proofs :replay (get-in opts [::loop-evidence f])}])))
 
-                                                    (and same (not (:trace pr)))
-                                                    {:law (:law r) :kind :alias :of (:name same)
-                                                     :prop (erase-law (:prop r) refs spec-ns)
-                                                     :assumptions-used (:assumptions-used same)}
+(defn- proof-libs+refers
+  "The target's dependencies, which a spec helper or a law may call
+  through the spec's own aliases: [libs spec-forms refers]."
+  [opts target spec-ns assumed]
+  (let [libs (lib-pairs target (set (keys (:sigs assumed))))
+        spec-forms (book/read-forms (source-url spec-ns))
+        {:keys [aliases] :as names} (ns-names (first (filter #(head? % "ns") spec-forms)))
+        ;; a spec built on: its refinements and helpers, its
+        ;; target's fns named as the assumptions here name them
+        used (vec (for [d (::uses opts)
+                        :let [fs (try (book/read-forms (source-url d)) (catch Throwable _ nil))]
+                        :when fs]
+                    [d (mapv refine->defn fs)
+                     (assumed-names (ns-names (first (filter #(head? % "ns") fs)))
+                                    (set (keys (:sigs assumed))))]))
+        libs (into libs used)]
+    [libs spec-forms
+     (merge
+       (into {} (for [[a lib] aliases
+                      [n fs] libs :when (= n lib)
+                      f fs :when (and (seq? f) (contains? '#{defn defn-} (first f)))]
+                  [(symbol (str a) (str (second f))) (symbol (str lib) (str (second f)))]))
+       (assumed-names names (set (keys (:sigs assumed)))))]))
 
-                                                    :else
-                                                    {:law (:law r) :kind :proof
-                                                     :args (proof-args r (vec (remove same? lemmas)))
-                                                     :trace (:trace pr)
-                                                     :assumptions-used (:assumptions-used pr)})
-                                            (:termination r) (assoc :termination true))))]
-                           (cond
-                             (and (:proved pr) (= :tested (:status r)))
-                             [(cond-> (-> r (dissoc :unproved :stuck)
-                                                    (cond-> (and (:explain opts) (:attempts pr)) (assoc :attempts (:attempts pr)))
-                                                    (assoc :status :proved :proof (:summary pr)
-                                                           :assumptions-used (vec (:assumptions-used pr))))
-                                          (:cached pr) (assoc :cached true)
-                                          (:replayed pr) (assoc :replayed true)
-                                          (seq (:lemmas pr)) (assoc :lemmas (:lemmas pr)))
-                              {:name (:law r) :prop (:prop r)
-                               :assumptions-used (vec (:assumptions-used pr))}]
+(defn- plain-sig
+  "A signature with its params and ret as plain types."
+  [sig]
+  {:params (mapv plain (:params sig)) :ret (plain (:ret sig))})
 
-                             ;; a hypothesis no test met: where the solver
-                             ;; finds the law false, running it there says so
-                             (and (:no-hypothesis r) (not (:proved pr)) (refuted ctx r (:counterexample pr)))
-                             [(-> (refuted ctx r (:counterexample pr)) (dissoc :no-hypothesis) (assoc :unproved-final true)) nil]
+(defn- proof-definitions
+  "The definitions the prover reads: the target's dependencies', the
+  spec's, and a proof namespace's own."
+  [{:keys [target spec-ns proof-ns sigs]} [libs spec-forms spec-refers]]
+  (prover/definitions
+    (cond-> (conj libs [spec-ns (mapv refine->defn spec-forms) spec-refers])
+      ;; a proof namespace's own defns, reading the
+      ;; target's fns it refers by their plain names --
+      ;; the fns of the target checked, when a stand-in
+      ;; is checked in place of the spec's own
+      proof-ns (conj [proof-ns (book/read-forms (source-url proof-ns))
+                      (into {} (for [[k v] (ns-refers (the-ns proof-ns))
+                                     :when (contains? (set [target (:target (get @registry spec-ns))])
+                                                      (ns-name (:ns (meta v))))]
+                                 [k (symbol (name target) (name k))]))]))
+    sigs))
 
-                             ;; a law whose hypothesis never held would be
-                             ;; true of every input and test nothing; the
-                             ;; proof stands only when the solver finds an
-                             ;; input that meets the hypothesis
-                             (and (:proved pr) (:no-hypothesis r))
-                             (if-let [w (hypothesis-witness r)]
-                               [(cond-> (-> r (dissoc :counterexample :detail :no-hypothesis)
-                                                      (assoc :status :proved
-                                                             :hypothesis-witness w
-                                                             :proof (str (:summary pr) ", and its hypothesis held at "
-                                                                         (str/join " and " (map pr-str w))
-                                                                         ", which the solver found: no generated input met it")
-                                                             :assumptions-used (vec (:assumptions-used pr))))
-                                            (:cached pr) (assoc :cached true)
-                                            (seq (:lemmas pr)) (assoc :lemmas (:lemmas pr)))
-                                {:name (:law r) :prop (:prop r)
-                               :assumptions-used (vec (:assumptions-used pr))}]
-                               [r nil])
+(defn- proof-contracts
+  "What each signed fn returns, proved from its code once (or read from
+  the cache), with each assumed signature taken at its word."
+  [{:keys [cache-dir target sigs tenv assumed-sigs]} ds]
+  (let [evidence (cached-contracts
+                  cache-dir target
+                  [@writ-version (book/read-forms (source-url target)) sigs tenv]
+                  (fn [options]
+                    (prover/prove-contracts
+                     (merge {:defs ds :tenv tenv :sigs sigs} options))))]
+    (update evidence :rules into
+            ;; an assumed signature is taken at its word
+            (prover/contract-rules tenv assumed-sigs))))
 
-                             (and (:proved pr) (not (thrown? r)))
-                             [(assoc r :prover-bug true :proof (:summary pr)) nil]
-
-                             ;; refuted by the prover's own counterexample: no
-                             ;; later pass need try it again
-                             (and (= :tested (:status r)) (refuted ctx r (:counterexample pr)))
-                             [(assoc (refuted ctx r (:counterexample pr)) :unproved-final true) nil]
-
-                             (= :tested (:status r))
-                             [(cond-> (assoc r :unproved (:reason pr))
-                                          (seq (:stuck pr)) (assoc :stuck (:stuck pr))
-                                          (and (:explain opts) (:attempts pr)) (assoc :attempts (:attempts pr))
-                                          ;; outside the model: no lemma changes that
-                                          (str/starts-with? (str (:reason pr)) "outside")
-                                          (assoc :unproved-final true))
-                              nil]
-                             :else [(assoc r :unproved-final true) nil]))))
-            ;; the definitions a law or lemma reaches, by name
-            fns-of (memoize (fn [prop] (set (map first (first (reach (first @defs) prop))))))
-            ;; can one of the lemmas fresh help prove law r?  A lemma is a
-            ;; rewrite rule whose left side must match a term of the proof,
-            ;; so one that reaches none of the definitions r reaches never
-            ;; applies; one about clojure.core alone might
-            helps? (fn [fresh r]
-                     (let [mine (fns-of (:prop r))]
-                       (some (fn [l] (let [theirs (fns-of (:prop l))]
-                                       (or (empty? theirs) (some mine theirs))))
-                             fresh)))
-            ;; a later pass tries again only the laws a lemma proved in the
-            ;; pass before it might help: the rest would search as before
-            pass (fn [[rs lemmas] fresh]
-                   (let [steps (par-map #(if (and fresh (not (helps? fresh %))) [% nil] (step lemmas %)) rs)]
-                     [(mapv first steps) (into lemmas (keep second steps))]))
-            init (into (vec (::imports opts))
+(defn- proof-state
+  "What the passes of prove-laws share: their inputs, the signatures and
+  definitions the prover reads (each made when first needed), the proofs
+  cached before, and the atoms the passes fill."
+  [{:keys [opts target spec-ns tenv anns refs] :as in}]
+  (let [assumed (::assumed opts)
+        st (assoc in
+                  :proof-ns (::proof-ns opts)
+                  :loops (proof-loops opts)
+                  :assumed assumed
+                  :libs+refers (delay (proof-libs+refers opts target spec-ns assumed)))
+        anns (into {} (map (fn [[k sig]] [k (erase sig refs)])) anns)
+        assumed-sigs (into {} (for [[q sig] (:sigs assumed)]
+                                [q (plain-sig (erase sig refs))]))
+        st (assoc st
+                  :anns anns
+                  :assumed-sigs assumed-sigs
+                  :sigs (into assumed-sigs
+                              (for [[nm sig] anns]
+                                [(symbol (str target) (str nm)) (plain-sig sig)])))
+        st (assoc st :defs (delay (proof-definitions st @(:libs+refers st))))
+        ;; what each signed fn returns, proved from its code once: the
+        ;; laws' lemmas are instantiated only at terms of their types
+        cache-dir (when-not (= false (:cache opts)) (or (:cache-dir opts) ".writ-cache"))
+        st (assoc st :cache-dir cache-dir)
+        st (assoc st :contracts (delay (proof-contracts st (first @(:defs st)))))
+        assumption-contracts (into {}
+                                   (for [[q sig] assumed-sigs
+                                         r (prover/contract-rules tenv {q sig})]
+                                     [(:name r) q]))
+        ;; a proof found before, from the same law, lemmas and the code it
+        ;; reaches, by the same writ, is the same proof
+        cached (atom (if cache-dir (load-proofs cache-dir [spec-ns target] @writ-version) {:laws {}}))
+        ;; traces are read for cached-success replay and cache misses
+        traces (delay (atom (if cache-dir (load-traces cache-dir [spec-ns target] @writ-version) {})))
+        defs (:defs st)]
+    (assoc st
+           :assumption-contracts assumption-contracts
+           :cached cached
+           :traces traces
+           :fresh (atom false)
+           ;; each law's last failed search, by law-id: {:lemmas :result}
+           :searched (atom {})
+           :evidence (atom [])
+           ;; the definitions a law or lemma reaches, by name
+           :fns-of (memoize (fn [prop] (set (map first (first (reach (first @defs) prop))))))
+           :init (into (vec (::imports opts))
                        (map (fn [{:keys [name] :as lemma}]
                               (assoc lemma :assumptions-used
                                      [(str "assume." spec-ns "/" name)]))
-                            (:lemmas assumed)))]
-        ;; the proved laws of the specs this one uses come first
-        (loop [[rs lemmas] (pass [results init] nil), before (count init)]
-          (let [[rs2 lemmas2] (pass [rs lemmas] (subvec lemmas before))]
-            (if (= (count lemmas2) (count lemmas))
-              (do (when (and cache-dir @fresh) (save-proofs! cache-dir [spec-ns target] @writ-version @cached
-                                                            (when (realized? traces) @@traces)))
-                  (let [rs2 (mapv #(dissoc % :unproved-final) rs2)
-                        rs2 (if (false? (:prove opts))
-                              rs2
-                              (par-map #(or (when (and (= :tested (:status %)) (not (:lemma %)))
-                                           (or (try (at-the-boundary %) (catch Throwable _ nil))
-                                               (try (turn-clauses %) (catch Throwable _ nil))))
-                                         %)
-                                    rs2))]
-                    (let [suggest-options (if (map? (:suggest opts)) (:suggest opts) {})
-                          reuse-context {:defs (first @defs) :tenv tenv
-                                         :own (merge (second @defs) (nth @libs+refers 2))}
-                          reuse-index (when (and (:suggest opts)
-                                                 (not (false? (:reuse suggest-options))))
-                                        (reuse/index lemmas2 reuse-context))
-                          final (if (:suggest opts)
-                                  (mapv #(if (and (= :tested (:status %)) (:unproved %)
-                                                  (not (str/starts-with? (str (:unproved %)) "outside")))
-                                           (let [sg (suggest-proof % lemmas2 attempt** ctx
-                                                                   (into {} (for [[nm sig] anns]
-                                                                              [(symbol (str target) (str nm)) (plain (:ret sig))]))
-                                                                   (get (::hints opts) (:law %))
-                                                                   (assoc suggest-options :reuse-index reuse-index))]
-                                             (cond-> % sg (assoc :suggestion sg)))
-                                           %)
-                                        rs2)
-                                  rs2)
-                          suggestions (keep :suggestion final)
-                          reuse-summary (when (:suggest opts)
-                                          {:indexed (count (:entries reuse-index))
-                                           :lookups (count suggestions)
-                                           :candidates (reduce + 0 (map :reuse-candidates suggestions))
-                                           :quarantined (vec (:quarantined reuse-index))})]
-                      (let [context-keys [:defs :tenv :own :sigs :contracts :rets
-                                          :trusted-rets :component-requires :guards :target
-                                          :spec-ns :assumption-contracts :assumption-lemmas]
-                            context (some-> (first (filter :args @evidence))
-                                            :args (select-keys context-keys)
-                                            (update :tenv dissoc ::refines))
-                            laws (mapv (fn [entry]
-                                         (if (:args entry)
-                                           (update entry :args #(apply dissoc % context-keys))
-                                           entry))
-                                       @evidence)]
-                        {:results final
-                         :reuse reuse-summary
-                         :evidence {:context context
-                                    :contracts @contracts
-                                    :laws laws
-                                    :dependencies (vec (::import-evidence opts))
-                                    :assumptions assumed
-                                    :runtime-evidence
-                                    (vec (for [r final
-                                               :when (contains? #{:evaluated :witnessed} (:status r))]
-                                           (select-keys r [:law :lemma :status :witness])))}}))))
-              (recur [rs2 lemmas2] (count lemmas)))))))))
+                            (:lemmas assumed))))))
+
+(defn- law-prover-args
+  "What prover/prove-law is given to prove law r from lemmas, replaying
+  replay, steered by hint or else the law's own."
+  [{:keys [opts refs spec-ns sigs contracts defs tenv target libs+refers assumption-contracts
+           assumed assumed-sigs ctx]}
+   r lemmas replay hint]
+  (let [[ds own] @defs
+        hint (or hint (get (::hints opts) (:law r)))]
+    {:prop (erase-law (:prop r) refs spec-ns)
+     :replay replay
+     :prover (:prover opts)
+     :hint hint
+     :fuel (or (:fuel hint) (:fuel opts))
+     :total (:total r)
+     :allow-vacuous (:termination r)
+     :lemma (:lemma r)
+     :sigs sigs :contracts (:rules @contracts)
+     :defs ds :tenv tenv
+     :target target :spec-ns spec-ns :own (merge own (nth @libs+refers 2))
+     :assumption-contracts assumption-contracts
+     :assumption-lemmas (set (map :name (:lemmas assumed)))
+     ;; a lemma's types erased as the law's are, so a
+     ;; refinement in both is the same base type
+     :lemmas (mapv #(update % :prop erase-law refs spec-ns) lemmas)
+     :rets (into {} (for [[f sig] sigs] [f (:ret sig)]))
+     ;; what an assumed fn returns is taken at its word: a
+     ;; component's by the spec that checks it
+     :trusted-rets (into {} (for [[f sig] assumed-sigs] [f (:ret sig)]))
+     :component-requires (into {} (for [[q c] (::components opts)
+                                        :let [form (get-in c [:requires :form])]
+                                        :when form]
+                                    [q {:params (vec (second form)) :body (nth form 2)}]))
+     :guards (set (for [[_ r] refs] (symbol (str spec-ns) (str (:pred-name r)))))
+     ;; a law a test refuted is tried only to catch a
+     ;; prover that would prove it: briefly
+     :sym-budget (when (= :failed (:status r)) 500)
+     ;; a law its tests passed, which the
+     ;; solver's counterexample may refute
+     :refutes? (when (= :tested (:status r))
+                 #(some? (refuted ctx r %)))
+     :counterexample-only (:counterexample-only r)
+     :profile (:profile opts)}))
+
+(defn- attempt-law
+  "One search for a proof of law r; a prover that throws has not proved it."
+  [st r lemmas replay & [hint]]
+  (try (prover/prove-law (law-prover-args st r lemmas replay hint))
+       (catch Throwable e
+         {:proved false :reason (str "the prover failed: " (ex-message e))})))
+
+(defn- merged-asked
+  "What a lemma would need to change either of two failed searches."
+  [pr pr2]
+  (when (and (:asked pr) (:asked pr2))
+    {:terms (into (:terms (:asked pr)) (:terms (:asked pr2)))
+     :no-recursion (or (:no-recursion (:asked pr))
+                       (:no-recursion (:asked pr2)))}))
+
+(defn- attempt-law-total
+  "A search for a proof of law r, and when a total law is not proved, one
+  of its landing alone."
+  [st r lemmas replay]
+  ;; that a step never throws is proved only by running it
+  ;; symbolically, which a recursive fn defeats; its landing is
+  ;; then proved by any strategy, and the report says the rest
+  ;; was tested
+  (let [pr (attempt-law st r lemmas replay)]
+    (if (or (:proved pr) (not (:total r)))
+      pr
+      (let [pr2 (attempt-law st (dissoc r :total) lemmas replay)]
+        (if (:proved pr2)
+          (update pr2 :summary str
+                  ", and it threw on no test (that it never throws is not proved)")
+          (assoc pr :asked (merged-asked pr pr2)))))))
+
+(defn- law-proof-args
+  "The prover's arguments for law r that its proof's evidence records."
+  [st r lemmas]
+  (select-keys (law-prover-args st r lemmas nil nil)
+               [:prop :defs :tenv :own :sigs :contracts :lemmas :rets
+                :trusted-rets :component-requires :guards :hint :fuel :total :allow-vacuous :lemma :target
+                :spec-ns :assumption-contracts :assumption-lemmas]))
+
+(defn- search-repeats?
+  "Would law r, citing lemmas, search as its last failed search (prior,
+  citing before) did: no lemma dropped and none added that it asked for."
+  [{:keys [refs spec-ns] :as st} r lemmas before prior]
+  (and prior (every? (set lemmas) before)
+       (not (prover/lemmas-matter?
+              (:asked prior)
+              (map #(update % :prop erase-law refs spec-ns)
+                   (remove (set before) lemmas))
+              (try (law-prover-args st r lemmas nil nil)
+                   (catch Throwable _ nil))))))
+
+(defn- search-law
+  "Law r's result from a search, keyed k in the cache: a cached success
+  replayed, a failed search that would only repeat, or a new search."
+  [{:keys [opts searched cached traces] :as st} law-id r lemmas k]
+  (let [{before :lemmas prior :result} (get @searched law-id)
+        cached-success? (:proved (get-in @cached [:laws k]))
+        same-search? (search-repeats? st r lemmas before prior)
+        profiles (when (:profile opts) (atom nil))
+        pr (binding [sym/*profile* profiles]
+             (cond
+               cached-success? (assoc (attempt-law-total st r lemmas (get @@traces law-id)) :cached true)
+               same-search? prior
+               :else (attempt-law-total st r lemmas (get @@traces law-id))))]
+    (cond-> pr (and profiles @profiles) (assoc :profile @profiles))))
+
+(defn- attempt-law-cached
+  "Law r's proof result citing lemmas, from the cache when it holds a
+  failed search, and else searched and noted in the cache."
+  [{:keys [opts tenv sigs contracts defs cached traces searched fresh] :as st} r lemmas]
+  (let [law-id (pr-str [(:prop r) (get (::hints opts) (:law r)) (:total r)])
+        k (pr-str [(:prop r) (get (::hints opts) (:law r)) (:total r) lemmas (:fuel opts) (:prover opts)
+                   (reach (first @defs) (:prop r)) tenv sigs (:rules @contracts)])]
+    (or (when-let [pr (get-in @cached [:laws k])]
+          (when-not (:proved pr) (assoc pr :cached true)))
+        ;; a search that failed is kept too: it can only
+        ;; say "not proved", and a counterexample in it is
+        ;; run on the code again before it is believed.
+        ;; A cached success is only a trace candidate: the
+        ;; checker must replay it on every check.
+        (let [pr (search-law st law-id r lemmas k)]
+          (when (and (not (:proved pr)) (:asked pr))
+            (swap! searched assoc law-id {:lemmas lemmas :result pr}))
+          (swap! cached assoc-in [:laws k]
+                 (select-keys pr [:proved :summary :lemmas :reason :counterexample :stuck]))
+          (when (:trace pr) (swap! @traces assoc law-id (:trace pr)))
+          (reset! fresh true)
+          pr))))
+
+(defn- meeting-input
+  "An input of law r's bindings bs that meets h, from the solver: a
+  counterexample to its negation, run to confirm it; one apart from each
+  input in seen."
+  [{:keys [ctx] :as st} r bs h seen]
+  (let [vars (mapv first bs)
+        apart (for [w seen] (cons 'or (for [x vars] (list 'not= x (get w x)))))
+        h* (if (seq apart) (list* 'and h apart) h)
+        none (reduce (fn [p [x t]] (list 'forall [x t] p)) (list 'not h*) (reverse bs))
+        cex (completed ctx bs (:counterexample (attempt-law st {:law (:law r) :prop none :counterexample-only true} [] nil)))]
+    (when (and cex (every? #(contains? cex %) vars)
+               (every? (fn [[x t]] (conforms? t (get cex x) (:tenv ctx))) bs)
+               (= :pass (:result (try (holds (assoc ctx :vars vars) h* cex)
+                                      (catch Throwable _ nil)))))
+      (select-keys cex vars))))
+
+(defn- law-hyps
+  "The hypotheses of a law's body, outermost first."
+  [body]
+  (loop [p body, hs []]
+    (if (head? p "=>") (recur (nth p 2) (conj hs (nth p 1))) hs)))
+
+(defn- hypothesis-witness
+  "Inputs that meet law r's hypotheses, found by the solver: one, and then
+  others apart from it, so a stand-in that agrees with the code at one
+  input is told apart at another."
+  [st r]
+  (let [[bs body] (leading-foralls (:prop r))
+        hyps (law-hyps body)
+        h (if (= 1 (count hyps)) (first hyps) (cons 'and hyps))]
+    (when (seq hyps)
+      (loop [seen []]
+        (let [w (when (< (count seen) 3) (meeting-input st r bs h seen))]
+          (if w (recur (conj seen w)) (not-empty seen)))))))
+
+(defn- law-number
+  "x as an integer when it is one, or names a var holding one."
+  [x]
+  (cond (integer? x) x
+        (and (symbol? x) (namespace x))
+        (let [v (try (some-> (resolve x) deref) (catch Throwable _ nil))]
+          (when (integer? v) v))))
+
+(defn- boundary-atoms
+  "Up to three comparisons in body of a computed term over vars with a
+  number: [term number]."
+  [body vars]
+  (let [uses-var? (fn [x] (and (coll? x) (some vars (tree-seq coll? seq x))))]
+    (->> (tree-seq coll? seq body)
+         (keep (fn [f]
+                 (when (and (seq? f) (contains? '#{< <= > >= =} (first f)) (= 3 (count f)))
+                   (let [[_ a b] f]
+                     (cond (and (law-number a) (uses-var? b)) [b (law-number a)]
+                           (and (law-number b) (uses-var? a)) [a (law-number b)])))))
+         distinct (take 3))))
+
+(defn- boundary-refutation
+  "Law r, only tested, run where a computed term it compares with a
+  number is that number or one either side: the inputs that tell < from
+  <=, which a generator reaches only by chance.  Its refutation there."
+  [{:keys [ctx] :as st} r]
+  (let [[bs body] (leading-foralls (:prop r))
+        vars (set (map first bs))
+        hyps (law-hyps body)
+        atoms (boundary-atoms body vars)]
+    (first (for [[t c] atoms, n [(dec c) c (inc c)]
+                 :let [w (meeting-input st r bs (cons 'and (conj (vec hyps) (list '= t n))) [])
+                       bad (when w (refuted ctx r w))]
+                 :when bad]
+             (assoc bad :boundary (list '= t n))))))
+
+(defn- turned-clauses
+  "Law r with each clause the trials saw come out only one way turned the
+  other by the solver: the law run there, and failing or not, the clause
+  counted as seen both ways."
+  [{:keys [ctx] :as st} r]
+  (let [[bs body] (leading-foralls (:prop r))
+        hyps (law-hyps body)
+        cov (:coverage r)
+        one-sided (for [a (law-atoms body (map first bs))
+                        side [true false]
+                        :when (zero? (get-in cov [a side] 0))]
+                    [a side])]
+    (loop [[[a side] & more] (take 4 one-sided), r r]
+      (if-not a
+        r
+        (let [w (meeting-input st r bs (cons 'and (conj (vec hyps) (if side a (list 'not a)))) [])
+              bad (when w (refuted ctx r w))]
+          (cond
+            bad (assoc bad :turned [a side])
+            w (recur more (update-in r [:coverage a side] (fnil inc 0)))
+            :else (recur more r)))))))
+
+(defn- open-law?
+  "Is law r still to be tried by the prover?"
+  [r]
+  (and (:prop r)
+       (or (contains? #{:tested :failed} (:status r))
+           (and (:termination r) (= :evaluated (:status r))))
+       (not (:proof r)) (not (:unproved-final r))))
+
+(defn- step-search
+  "Law r's proof result from its loop's certificates, or else from a
+  search citing lemmas but those same? says say the same."
+  [{:keys [loops] :as st} lemmas r same?]
+  (if-let [loop-proof (get loops (:law r))]
+    {:proved true :replayed true :assumptions-used []
+     :summary "by the loop's entry, termination, preservation, and exit certificates"
+     :loop-proof loop-proof}
+    (attempt-law-cached st r (vec (remove same? lemmas)))))
+
+(defn- cited-proof
+  "Proof result pr of law r, or the proved law same says the same when
+  the search failed, with the assumptions of the lemmas it cites."
+  [lemmas r same pr]
+  (let [pr (if (or (:proved pr) (not same))
+             pr
+             {:proved true
+              :assumptions-used (:assumptions-used same)
+              :summary (str "as law `" (:name same) "`, which says the same"
+                            (when (:total r)
+                              ", and it threw on no test (that it never throws is not proved)"))})]
+    (cond-> pr
+      (:proved pr)
+      (assoc :assumptions-used
+             (vec (sort (into (set (:assumptions-used pr))
+                              (mapcat :assumptions-used
+                                      (filter #(contains? (set (:lemmas pr)) (:name %)) lemmas)))))))))
+
+(defn- record-proof-evidence!
+  "Note the evidence of law r's proof pr: its loop certificates, the law
+  that says the same, or its trace."
+  [{:keys [evidence refs spec-ns] :as st} lemmas r pr same? same]
+  (when (:proved pr)
+    (swap! evidence conj
+           (cond-> (cond
+                     (:loop-proof pr)
+                     {:law (:law r) :kind :loop
+                      :args (law-proof-args st r (vec (remove same? lemmas)))
+                      :loop (:replay (:loop-proof pr))
+                      :certificates (:proofs (:loop-proof pr))
+                      :assumptions-used (:assumptions-used pr)}
+
+                     (and same (not (:trace pr)))
+                     {:law (:law r) :kind :alias :of (:name same)
+                      :prop (erase-law (:prop r) refs spec-ns)
+                      :assumptions-used (:assumptions-used same)}
+
+                     :else
+                     {:law (:law r) :kind :proof
+                      :args (law-proof-args st r (vec (remove same? lemmas)))
+                      :trace (:trace pr)
+                      :assumptions-used (:assumptions-used pr)})
+             (:termination r) (assoc :termination true)))))
+
+(defn- proved-step
+  "A tested law r the prover proved, and the lemma it becomes."
+  [opts r pr]
+  [(cond-> (-> r (dissoc :unproved :stuck)
+               (cond-> (and (:explain opts) (:attempts pr)) (assoc :attempts (:attempts pr)))
+               (assoc :status :proved :proof (:summary pr)
+                      :assumptions-used (vec (:assumptions-used pr))))
+     (:cached pr) (assoc :cached true)
+     (:replayed pr) (assoc :replayed true)
+     (seq (:lemmas pr)) (assoc :lemmas (:lemmas pr)))
+   {:name (:law r) :prop (:prop r)
+    :assumptions-used (vec (:assumptions-used pr))}])
+
+(defn- witnessed-step
+  "A law r no test met the hypothesis of, proved: it stands, with the
+  lemma it becomes, only when the solver finds an input that meets it."
+  [st r pr]
+  (if-let [w (hypothesis-witness st r)]
+    [(cond-> (-> r (dissoc :counterexample :detail :no-hypothesis)
+                 (assoc :status :proved
+                        :hypothesis-witness w
+                        :proof (str (:summary pr) ", and its hypothesis held at "
+                                    (str/join " and " (map pr-str w))
+                                    ", which the solver found: no generated input met it")
+                        :assumptions-used (vec (:assumptions-used pr))))
+       (:cached pr) (assoc :cached true)
+       (seq (:lemmas pr)) (assoc :lemmas (:lemmas pr)))
+     {:name (:law r) :prop (:prop r)
+      :assumptions-used (vec (:assumptions-used pr))}]
+    [r nil]))
+
+(defn- unproved-step
+  "A tested law r the prover could not prove, with the reason."
+  [opts r pr]
+  [(cond-> (assoc r :unproved (:reason pr))
+     (seq (:stuck pr)) (assoc :stuck (:stuck pr))
+     (and (:explain opts) (:attempts pr)) (assoc :attempts (:attempts pr))
+     ;; outside the model: no lemma changes that
+     (str/starts-with? (str (:reason pr)) "outside")
+     (assoc :unproved-final true))
+   nil])
+
+(defn- step-outcome
+  "Law r after its proof result pr, and the lemma it becomes when proved."
+  [{:keys [opts ctx] :as st} r pr]
+  (cond
+    (and (:proved pr) (= :tested (:status r)))
+    (proved-step opts r pr)
+
+    ;; a hypothesis no test met: where the solver
+    ;; finds the law false, running it there says so
+    (and (:no-hypothesis r) (not (:proved pr)) (refuted ctx r (:counterexample pr)))
+    [(-> (refuted ctx r (:counterexample pr)) (dissoc :no-hypothesis) (assoc :unproved-final true)) nil]
+
+    ;; a law whose hypothesis never held would be
+    ;; true of every input and test nothing; the
+    ;; proof stands only when the solver finds an
+    ;; input that meets the hypothesis
+    (and (:proved pr) (:no-hypothesis r))
+    (witnessed-step st r pr)
+
+    (and (:proved pr) (not (thrown? r)))
+    [(assoc r :prover-bug true :proof (:summary pr)) nil]
+
+    ;; refuted by the prover's own counterexample: no
+    ;; later pass need try it again
+    (and (= :tested (:status r)) (refuted ctx r (:counterexample pr)))
+    [(assoc (refuted ctx r (:counterexample pr)) :unproved-final true) nil]
+
+    (= :tested (:status r))
+    (unproved-step opts r pr)
+
+    :else [(assoc r :unproved-final true) nil]))
+
+(defn- prove-step
+  "One law in a pass: its result, and the lemma it becomes when it is
+  proved.  It cites only the laws proved before the pass began, so the
+  laws of a pass are tried at once."
+  [st lemmas r]
+  (if-not (open-law? r)
+    [r nil]
+    ;; a proved law that says the same is no proof of this one
+    ;; from the code, so it is left out of the search; when
+    ;; the search fails, that law is the proof
+    (let [same? #(alpha= (:prop %) (:prop r))
+          same (first (filter same? lemmas))
+          pr (step-search st lemmas r same?)
+          r (cond-> r (:profile pr) (assoc :profile (:profile pr)))
+          pr (cited-proof lemmas r same pr)]
+      (record-proof-evidence! st lemmas r pr same? same)
+      (step-outcome st r pr))))
+
+(defn- lemma-helps?
+  "Can one of the lemmas fresh help prove law r?  A lemma is a rewrite
+  rule whose left side must match a term of the proof, so one that
+  reaches none of the definitions r reaches never applies; one about
+  clojure.core alone might."
+  [{:keys [fns-of]} fresh r]
+  (let [mine (fns-of (:prop r))]
+    (some (fn [l] (let [theirs (fns-of (:prop l))]
+                    (or (empty? theirs) (some mine theirs))))
+          fresh)))
+
+(defn- proof-pass
+  "One pass over the laws rs citing lemmas: the laws and the lemmas with
+  those it proved.  A later pass tries again only the laws a lemma proved
+  in the pass before it (fresh) might help: the rest would search as
+  before."
+  [st [rs lemmas] fresh]
+  (let [steps (par-map #(if (and fresh (not (lemma-helps? st fresh %))) [% nil] (prove-step st lemmas %)) rs)]
+    [(mapv first steps) (into lemmas (keep second steps))]))
+
+(defn- run-proof-passes
+  "The laws and lemmas once a pass proves nothing new.  A law proved here
+  is a lemma for any law proved after it; one that is only tested, or that
+  a test refutes, never is.  Passes repeat while they prove something
+  new, so a law may cite one that comes later in the spec, and no proof
+  can lean on itself: each cites only laws whose proofs were finished
+  before it began."
+  [{:keys [results init] :as st}]
+  ;; the proved laws of the specs this one uses come first
+  (loop [[rs lemmas] (proof-pass st [results init] nil), before (count init)]
+    (let [[rs2 lemmas2] (proof-pass st [rs lemmas] (subvec lemmas before))]
+      (if (= (count lemmas2) (count lemmas))
+        [rs2 lemmas2]
+        (recur [rs2 lemmas2] (count lemmas))))))
+
+(defn- probe-tested-laws
+  "Each law only tested, run at its boundaries and with its one-sided
+  clauses turned, refuted there or with its coverage counted."
+  [{:keys [opts] :as st} rs]
+  (if (false? (:prove opts))
+    rs
+    (par-map #(or (when (and (= :tested (:status %)) (not (:lemma %)))
+                    (or (try (boundary-refutation st %) (catch Throwable _ nil))
+                        (try (turned-clauses st %) (catch Throwable _ nil))))
+                  %)
+             rs)))
+
+(defn- suggest-for
+  "Law r with a suggested lemma or hint when it is tested, unproved and
+  not outside the model."
+  [{:keys [opts ctx anns target] :as st} lemmas suggest-options reuse-index r]
+  (if (and (= :tested (:status r)) (:unproved r)
+           (not (str/starts-with? (str (:unproved r)) "outside")))
+    (let [sg (suggest-proof r lemmas (partial attempt-law st) ctx
+                            (into {} (for [[nm sig] anns]
+                                       [(symbol (str target) (str nm)) (plain (:ret sig))]))
+                            (get (::hints opts) (:law r))
+                            (assoc suggest-options :reuse-index reuse-index))]
+      (cond-> r sg (assoc :suggestion sg)))
+    r))
+
+(defn- suggest-proofs
+  "The laws rs, each unproved one with a suggestion when :suggest is on,
+  and a summary of the lemmas reused: {:final :reuse}."
+  [{:keys [opts defs tenv libs+refers] :as st} rs lemmas]
+  (let [suggest-options (if (map? (:suggest opts)) (:suggest opts) {})
+        reuse-context {:defs (first @defs) :tenv tenv
+                       :own (merge (second @defs) (nth @libs+refers 2))}
+        reuse-index (when (and (:suggest opts)
+                               (not (false? (:reuse suggest-options))))
+                      (reuse/index lemmas reuse-context))
+        final (if (:suggest opts)
+                (mapv #(suggest-for st lemmas suggest-options reuse-index %) rs)
+                rs)
+        suggestions (keep :suggestion final)]
+    {:final final
+     :reuse (when (:suggest opts)
+              {:indexed (count (:entries reuse-index))
+               :lookups (count suggestions)
+               :candidates (reduce + 0 (map :reuse-candidates suggestions))
+               :quarantined (vec (:quarantined reuse-index))})}))
+
+(defn- proof-evidence
+  "The evidence of the proofs: the context they share, once, and each
+  law's own."
+  [{:keys [opts evidence contracts assumed]} final]
+  (let [context-keys [:defs :tenv :own :sigs :contracts :rets
+                      :trusted-rets :component-requires :guards :target
+                      :spec-ns :assumption-contracts :assumption-lemmas]
+        context (some-> (first (filter :args @evidence))
+                        :args (select-keys context-keys)
+                        (update :tenv dissoc ::refines))
+        laws (mapv (fn [entry]
+                     (if (:args entry)
+                       (update entry :args #(apply dissoc % context-keys))
+                       entry))
+                   @evidence)]
+    {:context context
+     :contracts @contracts
+     :laws laws
+     :dependencies (vec (::import-evidence opts))
+     :assumptions assumed
+     :runtime-evidence
+     (vec (for [r final
+                :when (contains? #{:evaluated :witnessed} (:status r))]
+            (select-keys r [:law :lemma :status :witness])))}))
+
+(defn- finish-proofs
+  "The report of the passes' laws rs and lemmas: the proofs saved to the
+  cache when any is new, the tested laws probed, suggestions made, and
+  the evidence."
+  [{:keys [cache-dir fresh cached traces spec-ns target] :as st} [rs lemmas]]
+  (when (and cache-dir @fresh)
+    (save-proofs! cache-dir [spec-ns target] @writ-version @cached
+                  (when (realized? traces) @@traces)))
+  (let [rs (probe-tested-laws st (mapv #(dissoc % :unproved-final) rs))
+        {:keys [final reuse]} (suggest-proofs st rs lemmas)]
+    {:results final
+     :reuse reuse
+     :evidence (proof-evidence st final)}))
+
+(defn- prove-laws
+  "Try to prove each law that ran.  A tested law the prover proves becomes
+  :proved; a law it cannot prove keeps :tested with the reason.  A law
+  that is proved yet refuted by a value (not a throw) is a writ bug.
+  Takes {:results :opts :target :spec-ns :tenv :anns :refs :ctx}."
+  [{:keys [results opts] :as in}]
+  (if (= false (:prove opts))
+    {:results results :evidence nil}
+    (let [st (proof-state in)]
+      (finish-proofs st (run-proof-passes st)))))
 
 (defn- validate-law-names! [laws]
   (doseq [[name entries] (group-by :name laws)
@@ -7451,7 +7632,7 @@
              _ (check-level! "`check`" level)
              results (mapv #(cond-> % (contains? lemma-names (:law %)) (assoc :lemma true)) results)
              imports (imports-of spec-ns e opts)
-             proof-run (timed :prover #(prove-laws results (assoc opts ::hints (merge deferred-hints (:hints proof-e)) ::proof-ns (:ns proof-e)
+             proof-run (timed :prover #(prove-laws {:results results :opts (assoc opts ::hints (merge deferred-hints (:hints proof-e)) ::proof-ns (:ns proof-e)
                                                    ::loop-proofs (:loop-proofs static)
                                                    ::loop-evidence (:loop-evidence static)
                                                    ::components (::components e)
@@ -7467,8 +7648,8 @@
                                                                              {:name a :prop p}))})
                                      ;; a refined field is read as its base type: the
                                      ;; prover knows no refinement by name
-                                     target spec-ns (merge (:tenv imports) (tenv-of (mapv #(erase-data % refs) data)))
-                                     anns refs ctx))
+                                     :target target :spec-ns spec-ns :tenv (merge (:tenv imports) (tenv-of (mapv #(erase-data % refs) data)))
+                                     :anns anns :refs refs :ctx ctx}))
              results (-> (:results proof-run)
                          ;; a law the prover could not prove rests on its
                          ;; tests alone, so it gets more of them
