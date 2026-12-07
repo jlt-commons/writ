@@ -5,6 +5,7 @@
             [clojure.java.io :as io]
             [clojure.walk :as walk]
             [clojure.string :as str]
+            [writ.arity :as arity]
             [writ.book :as book]
             [writ.prove :as prover]
             [writ.prove.symbolic :as sym]
@@ -430,8 +431,16 @@
            assumed assumed-sigs ctx]}
    r lemmas replay hint]
   (let [[ds own] @defs
-        hint (or hint (get (:writ.spec/hints opts) (:law r)))]
-    {:prop (erase-law (:prop r) refs spec-ns)
+        hint (or hint (get (:writ.spec/hints opts) (:law r)))
+        ;; a law's call of a multi-arity target fn is a call of the arity
+        ;; its argument count names, the defn the prover has for it
+        arities (reduce (fn [m q] (let [[b n] (arity/split-name q)]
+                                    (if (and b (= (namespace q) (str target)))
+                                      (update m (symbol (name b)) (fnil conj #{}) n)
+                                      m)))
+                        {} (keys ds))
+        by-arity #(arity/rewrite-calls arities target % false)]
+    {:prop (by-arity (erase-law (:prop r) refs spec-ns))
      :replay replay
      :prover (:prover opts)
      :hint hint
@@ -446,7 +455,7 @@
      :assumption-lemmas (set (map :name (:lemmas assumed)))
      ;; a lemma's types erased as the law's are, so a
      ;; refinement in both is the same base type
-     :lemmas (mapv #(update % :prop erase-law refs spec-ns) lemmas)
+     :lemmas (mapv #(update % :prop (comp by-arity erase-law) refs spec-ns) lemmas)
      :rets (into {} (for [[f sig] sigs] [f (:ret sig)]))
      ;; what an assumed fn returns is taken at its word: a
      ;; component's by the spec that checks it

@@ -9,6 +9,7 @@
   earlier (no mutual recursion), a law may be cited only by a proof that comes
   after its own proof, and a law name is declared once."
   (:require [clojure.java.io :as io]
+            [writ.arity :as arity]
             [writ.check :as ck]
             [writ.lower :as l]
             [writ.data :as dt]
@@ -373,7 +374,7 @@
   ;; a host member the spec assumes a signature for is called like an
   ;; assumed fn
   (binding [l/*assumed-hosts* (into l/*assumed-hosts* (filter l/host-member?) (keys *extra-sigs*))]
-    (check-book* forms)))
+    (check-book* (arity/split-forms forms))))
 
 (defn- check-unique-decls!
   "No data name is declared twice, and no two types declare a constructor

@@ -2266,7 +2266,16 @@ These rules apply to the plain implementation.
   be called; see [Assumptions](#assumptions).
 - **Top-level forms.** Only `ns`, `comment`, `def` and `defn`. A
   `defmulti`, `defrecord`, `defmacro` or bare expression is rejected
-  rather than skipped. Each fn has a single arity.
+  rather than skipped.
+- **Arities.** A fn of several fixed arities is read as a defn per arity,
+  `f%n`, and each call as a call of the arity its argument count names:
+  `(clamp x)` is `(clamp%1 x)`. Each arity is checked, typed and proved on
+  its own, and terminates on its own. Sign each with an `ann` of its own,
+  `(ann clamp [Int -> Int])` and `(ann clamp [Int Int Int -> Int])`; a
+  report writes `clamp%1` as `` `clamp` (arity 1) ``. Arities may call each
+  other one way, a short one filling in defaults for a long one; both ways
+  is mutual recursion. A multi-arity fn is read only where it is called:
+  passed as a value it is refused, and so is a variadic arity.
 - **Order.** A definition refers only to definitions above it, so there is
   no mutual recursion. There are no forward declarations.
 - **Termination.** Every recursive call, `recur` included, must pass a

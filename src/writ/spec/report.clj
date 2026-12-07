@@ -2,6 +2,7 @@
   "The text of a check's report."
   (:require [clojure.walk :as walk]
             [clojure.string :as str]
+            [writ.arity :as arity]
             [writ.spec.plan :refer [sig-str]]))
 
 ;; --- check ---------------------------------------------------------------------
@@ -537,8 +538,10 @@
                     " make it private with defn-."))))
 
 (defn format-report
-  "The report as text for an agent or a person: what failed and why."
+  "The report as text for an agent or a person: what failed and why.  An
+  arity of a multi-arity fn, f%n to the checker, is written `f` (arity n)."
   [report]
+  (arity/display
   (str (report-head report)
        (report-reuse report)
        (report-proof-count report)
@@ -574,4 +577,4 @@
        (report-vacuous report)
        (report-gaps report)
        (report-off-graph report)
-       (report-unspecified report)))
+       (report-unspecified report))))

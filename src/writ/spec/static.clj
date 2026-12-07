@@ -3,6 +3,7 @@
   signatures, writ's static check over it, and `scan`."
   (:require [clojure.walk :as walk]
             [clojure.string :as str]
+            [writ.arity :as arity]
             [writ.book :as book]
             [writ.check :as ck]
             [writ.loop :as loop]
@@ -74,10 +75,11 @@
   nil)
 
 (defn- static-forms
-  "The target's top-level forms, each defn a mutant stands in for read as
-  the mutant's source."
+  "The target's top-level forms, a multi-arity defn read as a defn per
+  arity, and each defn a mutant stands in for read as the mutant's
+  source."
   [{:keys [target] :as e}]
-  (cond->> (book/read-forms (source-url target))
+  (cond->> (arity/split-forms (book/read-forms (source-url target)) target)
     ;; a mutant's source in place of the fn's own
     (:writ.spec/forms-override e)
     (mapv #(if (and (ck/defn-form? %) (contains? (:writ.spec/forms-override e) (second %)))
@@ -191,7 +193,7 @@
           (book/check-book (vec (concat nsf data others)))
           (static-loop-results e defns anns others))))
     (catch Throwable e
-      {:ok false :error (or (ex-message e) (str e))})))
+      {:ok false :error (arity/display (or (ex-message e) (str e)))})))
 
 (defn- form-name [f]
   (when (and (seq? f) (symbol? (second f))) (second f)))
@@ -218,7 +220,7 @@
           (book/check-book (vec (concat nsf kept [f]))))
         [:ok nil]
         (catch Throwable e
-          (let [m (str/replace (or (ex-message e) (str e)) #"^Writ: " "")]
+          (let [m (arity/display (str/replace (or (ex-message e) (str e)) #"^Writ: " ""))]
             [(if (str/includes? m "must be a finite collection") :needs-ann :no)
              m]))))))
 

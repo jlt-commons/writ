@@ -3,6 +3,7 @@
   of specs and proofs, signatures, and the shape of a `graph`."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [writ.arity :as arity]
             [writ.book :as book]
             [writ.lower :as l]
             [writ.prove.term :as pterm]
@@ -55,6 +56,31 @@
                                     (assoc-in e [:decreases-via f] opts)))))
   nil)
 
+(defn- ann-key
+  "The key an ann of f with n params is kept under in entry e: f, or
+  f%n once f has anns of more than one arity."
+  [e f n]
+  (let [old (get-in e [:anns f])]
+    (if (or (and old (= n (count (:params old))))
+            (and (nil? old) (not-any? #(= f (first (arity/split-name %))) (keys (:anns e)))))
+      f
+      (arity/arity-name f n))))
+
+(defn- place-ann
+  "Entry e with ann sig of fn f.  A second ann of f with another number
+  of params signs another arity: each is then kept as f%n, the ann and
+  contract kept as f first moved there."
+  [e f sig]
+  (let [n (count (:params sig))
+        old (get-in e [:anns f])
+        e (if (and old (not= n (count (:params old))))
+            (let [k (arity/arity-name f (count (:params old)))]
+              (cond-> (-> e (update :anns dissoc f) (assoc-in [:anns k] old))
+                (contains? (:contracts e) f)
+                (-> (update :contracts dissoc f) (assoc-in [:contracts k] (get-in e [:contracts f])))))
+            e)]
+    (assoc-in e [:anns (ann-key e f n)] sig)))
+
 (defn -register! [spec-ns k v]
   (swap! registry update spec-ns
          (fn [e] (case k
@@ -76,8 +102,10 @@
                                  (assoc-in e [:recommends f] opts))
                    :assume-fn (assoc-in e [:assumes (first v)] (second v))
                    :assume-law (update e :assumptions (fnil conj []) v)
-                   :ann (assoc-in e [:anns (first v)] (second v))
-                   :contract (assoc-in e [:contracts (first v)] (second v))
+                   :ann (place-ann e (first v) (second v))
+                   ;; [f opts n]: under the key f's ann of n params went to
+                   :contract (assoc-in e [:contracts (if (= 3 (count v)) (ann-key e (first v) (nth v 2)) (first v))]
+                                       (second v))
                    :law (update e :laws conj v))))
   nil)
 

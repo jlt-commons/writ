@@ -3,6 +3,7 @@
   for impostors and mutants, and one that every law still accepts is a gap
   in the spec."
   (:require [clojure.string :as str]
+            [writ.arity :as arity]
             [writ.book :as book]
             [writ.check :as ck]
             [clojure.test.check.generators :as gen]
@@ -375,6 +376,39 @@
 
 (declare adequacy*)
 
+(defn- fn-var
+  "[var n] of signed fn nm of target: its var, and n nil -- or, for an
+  arity f%n of a multi-arity fn, f's var and n."
+  [target nm]
+  (let [v (ns-resolve (the-ns target) nm)]
+    (if (var? v)
+      [v nil]
+      (let [[b n] (arity/split-name nm)
+            bv (when b (ns-resolve (the-ns target) b))]
+        (when (var? bv) [bv n])))))
+
+(defn- through-var
+  "Multi-arity fn nm of target, rebuilt from its source as a fn with no
+  name of its own, so a call of one of its arities from another goes
+  through its var -- and so to a stand-in there -- as Clojure's defn
+  compiles it; nil when its source cannot be read so."
+  [target nm]
+  (try
+    (when-let [as (some #(when (and (ck/defn-form? %) (= nm (second %))) (arity/arities-of %))
+                        (book/read-forms (source-url target)))]
+      (binding [*ns* (the-ns target)]
+        (eval (cons 'fn (for [[ps body] as] (cons ps body))))))
+    (catch Throwable _ nil)))
+
+(defn- one-arity
+  "A stand-in's make, for arity n of a multi-arity fn: the stand-in
+  answers calls of n arguments, the fn it is made from the rest -- whose
+  code, calling arity n, calls the stand-in."
+  [make n]
+  (fn [base]
+    (let [s (make base)]
+      (fn [& a] (apply (if (= n (count a)) s base) a)))))
+
 (def ^:dynamic *target-originals*
   "Uninstrumented target fns available while adequacy judges stand-ins."
   {})
@@ -385,16 +419,20 @@
   thread's view of the fns.  Returns, per fn, [{:fn f :laws n :rejected
   [impostor] :survivors [desc]}]: a survivor is a gap in the spec."
   [ctx target fns anns props {:keys [trials seed]} & [extra]]
-  (let [vars (into {} (for [nm fns
-                            :let [v (ns-resolve (the-ns target) nm)]
-                            :when (and (var? v) (fn? @v))]
-                        [nm [v @v (get *target-originals* v @v)]]))]
+  (let [rebuilt (memoize #(through-var target %))
+        vars (into {} (for [nm fns
+                            :let [[v n] (fn-var target nm)]
+                            :when (and (var? v) (fn? @v))
+                            :let [own (when n (rebuilt (first (arity/split-name nm))))]]
+                        [nm [v (or own @v) (or own (get *target-originals* v @v))]]))
+        ;; the arities of one fn share its var: dispatched once
+        installs (distinct (for [[_ [v current]] vars] [v current]))]
     (try
-      (doseq [[_ [v current]] vars] (alter-var-root v (constantly (dispatching v current))))
+      (doseq [[v current] installs] (alter-var-root v (constantly (dispatching v current))))
       (adequacy* {:ctx ctx :target target :fns fns :anns anns :props props
                   :trials trials :seed seed :extra extra :vars vars})
       (finally
-        (doseq [[_ [v current]] vars] (alter-var-root v (constantly current)))))))
+        (doseq [[v current] installs] (alter-var-root v (constantly current)))))))
 
 (defn- standin-judges
   "The laws that judge stand-in imp.  A stand-in off an example is judged
@@ -491,17 +529,21 @@
   baseline a stand-in is made from, its qualified name, and its
   stand-ins."
   [{:keys [ctx target anns props seed extra vars] :as job} nm]
-  (let [v (ns-resolve (the-ns target) nm)
+  (let [[v n] (fn-var target nm)
         real (or (second (get vars nm)) @v)
         baseline (or (nth (get vars nm) 2) real)
         sig (get anns nm)
-        argn (vec (take (count (:params sig)) (first (:arglists (meta v)))))
-        qnm (symbol (name target) (name nm))
-        pins (pinned-args props qnm (count (:params sig)))
+        k (count (:params sig))
+        argn (vec (take k (or (first (filter #(= k (count %)) (:arglists (meta v))))
+                              (first (:arglists (meta v))))))
+        ;; the laws call an arity by its fn's name
+        qnm (symbol (name target) (name (if n (first (arity/split-name nm)) nm)))
+        pins (pinned-args props qnm k)
         off-examples (off-example-standins job nm sig)
         imps (vec (concat (impostors nm sig argn (:tenv ctx) seed pins)
                           off-examples
-                          (when extra (extra nm sig))))]
+                          (when extra (extra nm sig))))
+        imps (if n (mapv #(update % :make one-arity n) imps) imps)]
     {:nm nm :v v :real real :baseline baseline :qnm qnm :imps imps}))
 
 (defn- warm-draws

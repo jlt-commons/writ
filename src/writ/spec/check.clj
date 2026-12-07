@@ -2,6 +2,7 @@
   "`check`: a spec against its target, from the static rules through the
   laws, proofs and adequacy to the report."
   (:require [clojure.edn :as edn]
+            [writ.arity :as arity]
             [clojure.java.io :as io]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -467,7 +468,9 @@
   (let [sound? (not-any? #(contains? #{:failed :vacuous} (:status %)) results)
         per-fn (if (and sound? (not= false (:adequacy opts)))
                  (timed :adequacy #(adequacy ctx target
-                                             (sort (filter (fn [f] (contains? publics f)) (keys anns)))
+                                             ;; an arity f%n of a public multi-arity f too
+                                             (sort (filter (fn [f] (contains? publics (or (first (arity/split-name f)) f)))
+                                                           (keys anns)))
                                              ;; a step's witness is found by search, so a stand-in
                                              ;; that misses it may only be unlucky: it pins nothing
                                              anns (adequacy-props st)

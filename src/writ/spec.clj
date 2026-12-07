@@ -218,7 +218,7 @@
        (contract-fn! where :ensures (:ensures opts) (inc n)
                      (str "the fn's " n " argument(s) and its result, " (inc n) " in all")))
      `(do (-register! '~(ns-name *ns*) :ann '~[nm s])
-          ~(when (seq opts) `(-register! '~(ns-name *ns*) :contract '~[nm opts]))))))
+          ~(when (seq opts) `(-register! '~(ns-name *ns*) :contract '~[nm opts n]))))))
 
 (defmacro calls
   "State how `f` calls:

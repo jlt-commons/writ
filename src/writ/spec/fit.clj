@@ -3,6 +3,7 @@
   compares with, refinement generators, and the type environment a check
   draws from."
   (:require [clojure.walk :as walk]
+            [writ.arity :as arity]
             [writ.book :as book]
             [writ.kind :as kind]
             [writ.lower :as l]
@@ -610,6 +611,10 @@
   form."
   [n assumed]
   (let [forms (try (book/read-forms (source-url n)) (catch Throwable _ nil))
+        ;; a multi-arity defn read as a defn per arity, as the static
+        ;; check reads it; source it cannot split is read as it is, and
+        ;; its multi-arity fns stay outside
+        forms (try (arity/split-forms forms n) (catch Throwable _ forms))
         nsf (first (filter #(head? % "ns") forms))]
     (when nsf
       (let [{:keys [aliases refers] :as names} (ns-names nsf)
