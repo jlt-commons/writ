@@ -1670,23 +1670,54 @@
          (or (special-symbol? h)
              (boolean (some-> (ns-resolve (the-ns 'clojure.core) h) meta :macro))))))
 
+(defn- holds-equal
+  "An equality (= a b) under env: both sides run, and the same value."
+  [ctx p env]
+  (let [[_ a b] p
+        ra (run-term ctx a env)
+        rb (run-term ctx b env)
+        show (fn [r] (if (contains? r :ok) (pr-str (:ok r)) (str "threw: " (:thrown r))))]
+    (if (and (contains? ra :ok) (contains? rb :ok) (= (:ok ra) (:ok rb)))
+      {:result :pass}
+      {:result :fail
+       :detail (cond-> [[a (show ra)] [b (show rb)]]
+                 ;; they print alike: a NaN inside, which = says is not itself
+                 (and (contains? ra :ok) (contains? rb :ok) (pterm/same (:ok ra) (:ok rb)))
+                 (conj [(list '= a b) "false only because = says NaN is not NaN; compare with same, where a NaN is the same as a NaN"]))})))
+
+(defn- term-arg-values
+  "Each argument of a failing term p shown with its value under env, but
+  the literals, the names and the fn literals, whose values print as
+  objects."
+  [ctx p env]
+  (when (and (seq? p) (not (binding-form? p)))
+    (keep (fn [a]
+            (when-not (or (literal? a) (symbol? a)
+                          (and (seq? a) (contains? '#{fn fn*} (first a))))
+              (let [ra (run-term ctx a env)]
+                [a (if (contains? ra :ok) (pr-str (:ok ra))
+                       (str "threw: " (:thrown ra)))])))
+          (rest p))))
+
+(defn- holds-term
+  "A term p taken as a proposition under env: true when it runs to a
+  truthy value."
+  [ctx p env]
+  (let [r (run-term ctx p env)]
+    (cond
+      (:thrown r) {:result :fail :detail [[p (str "threw: " (:thrown r))]]}
+      (:ok r) {:result :pass}
+      :else
+      {:result :fail
+       :detail (into [[p (pr-str (:ok r))]]
+                     (term-arg-values ctx p env))})))
+
 (defn holds
   "Evaluate proposition `p` under env: {:result :pass|:fail|:discard
   :detail [[term value-or-note]]}."
   [ctx p env]
   (cond
-    (head? p "=")
-    (let [[_ a b] p
-          ra (run-term ctx a env)
-          rb (run-term ctx b env)
-          show (fn [r] (if (contains? r :ok) (pr-str (:ok r)) (str "threw: " (:thrown r))))]
-      (if (and (contains? ra :ok) (contains? rb :ok) (= (:ok ra) (:ok rb)))
-        {:result :pass}
-        {:result :fail
-         :detail (cond-> [[a (show ra)] [b (show rb)]]
-                   ;; they print alike: a NaN inside, which = says is not itself
-                   (and (contains? ra :ok) (contains? rb :ok) (pterm/same (:ok ra) (:ok rb)))
-                   (conj [(list '= a b) "false only because = says NaN is not NaN; compare with same, where a NaN is the same as a NaN"]))}))
+    (head? p "=") (holds-equal ctx p env)
 
     (head? p "and")
     (or (first (remove #(= :pass (:result %)) (map #(holds ctx % env) (rest p))))
@@ -1700,23 +1731,7 @@
 
     (quant? p) (sample-quant ctx p env)
 
-    :else
-    (let [r (run-term ctx p env)]
-      (cond
-        (:thrown r) {:result :fail :detail [[p (str "threw: " (:thrown r))]]}
-        (:ok r) {:result :pass}
-        :else
-        {:result :fail
-         :detail (into [[p (pr-str (:ok r))]]
-                       (when (and (seq? p) (not (binding-form? p)))
-                         (keep (fn [a]
-                                 ;; a fn literal's value prints as an object
-                                 (when-not (or (literal? a) (symbol? a)
-                                               (and (seq? a) (contains? '#{fn fn*} (first a))))
-                                   (let [ra (run-term ctx a env)]
-                                     [a (if (contains? ra :ok) (pr-str (:ok ra))
-                                            (str "threw: " (:thrown ra)))])))
-                               (rest p))))}))))
+    :else (holds-term ctx p env)))
 
 (defn- leading-foralls [p]
   (loop [p p, bs []]
@@ -1733,6 +1748,64 @@
 
 (def ^:private witness-trials 1000)
 
+(defn- comparison-form?
+  "Is f an order comparison, (< a b) and its kin?"
+  [f]
+  (and (seq? f) (contains? '#{< <= > >=} (first f))))
+
+(defn- let-head?
+  "Is f a let with its binding vector?"
+  [f]
+  (and (seq? f) (contains? '#{let clojure.core/let} (first f)) (vector? (second f))))
+
+(defn- let-bound-names
+  "The names a let's binding left-hand sides bind."
+  [lhs]
+  (set (filter #(and (symbol? %) (not= '& %)) (tree-seq coll? seq lhs))))
+
+(defn- under-lets
+  "f inside each binding vector of lets that binds a name it reads: a
+  comparison that reads a name a let around it binds is taken with that
+  let, so a test runs it where the name has its value."
+  [lets f]
+  (reduce (fn [f bv]
+            (if (some (let-bound-names (take-nth 2 bv)) (tree-seq coll? seq f))
+              (list 'let bv f)
+              f))
+          f (reverse lets)))
+
+(defn- atom-walk
+  "Each comparison inside f, under the lets around it, but not inside a
+  fn literal, whose locals a test cannot bind."
+  [f lets]
+  (cond
+    (and (seq? f) (contains? '#{fn fn* letfn} (first f))) []
+    (let-head? f) (let [bv (second f)]
+                    (concat (mapcat #(atom-walk % lets) (take-nth 2 (rest bv)))
+                            (mapcat #(atom-walk % (conj lets bv)) (drop 2 f))))
+    (seq? f) (concat (when (comparison-form? f) [(under-lets lets f)]) (mapcat #(atom-walk % lets) (rest f)))
+    (coll? f) (mapcat #(atom-walk % lets) f)
+    :else []))
+
+(defn- asserted-atoms
+  "The atoms of a law's conclusion f, without the comparisons it asserts,
+  alone or as a part of an `and`."
+  [f lets]
+  (cond (head? f "and") (mapcat #(asserted-atoms % lets) (rest f))
+        (let-head? f) (let [bv (second f)]
+                        (concat (mapcat #(atom-walk % lets) (take-nth 2 (rest bv)))
+                                (mapcat #(asserted-atoms % (conj lets bv)) (drop 2 f))))
+        (comparison-form? f) (mapcat #(atom-walk % lets) (rest f))
+        ;; each way an `or` can hold is a case of the law: one
+        ;; never true is a case no test reached, such as a tie
+        (head? f "or") (concat (map #(under-lets lets %) (rest f)) (mapcat #(atom-walk % lets) (rest f)))
+        :else (atom-walk f lets)))
+
+(defn- connective-parts
+  "The parts of f under its and, or and not, flattened."
+  [f]
+  (if (and (seq? f) (contains? '#{and or not} (first f))) (mapcat connective-parts (rest f)) [f]))
+
 (defn- law-atom-parts
   "The clauses of a law whose outcome a test should see both ways: each
   comparison in it, and each part of its hypotheses, that mentions one of
@@ -1743,43 +1816,12 @@
   [body vars]
   (let [vars (set vars)
         mentions? (fn [f] (some vars (tree-seq coll? seq f)))
-        cmp? (fn [f] (and (seq? f) (contains? '#{< <= > >=} (first f))))
-        let? (fn [f] (and (seq? f) (contains? '#{let clojure.core/let} (first f)) (vector? (second f))))
-        ;; a comparison that reads a name a let around it binds is taken
-        ;; with that let, so a test runs it where the name has its value
-        names (fn [lhs] (set (filter #(and (symbol? %) (not= '& %)) (tree-seq coll? seq lhs))))
-        under (fn [lets f]
-                (reduce (fn [f bv]
-                          (if (some (names (take-nth 2 bv)) (tree-seq coll? seq f))
-                            (list 'let bv f)
-                            f))
-                        f (reverse lets)))
-        walk (fn walk [f lets]
-               (cond
-                 (and (seq? f) (contains? '#{fn fn* letfn} (first f))) []
-                 (let? f) (let [bv (second f)]
-                            (concat (mapcat #(walk % lets) (take-nth 2 (rest bv)))
-                                    (mapcat #(walk % (conj lets bv)) (drop 2 f))))
-                 (seq? f) (concat (when (cmp? f) [(under lets f)]) (mapcat #(walk % lets) (rest f)))
-                 (coll? f) (mapcat #(walk % lets) f)
-                 :else []))
-        asserted (fn asserted [f lets]
-                   (cond (head? f "and") (mapcat #(asserted % lets) (rest f))
-                         (let? f) (let [bv (second f)]
-                                    (concat (mapcat #(walk % lets) (take-nth 2 (rest bv)))
-                                            (mapcat #(asserted % (conj lets bv)) (drop 2 f))))
-                         (cmp? f) (mapcat #(walk % lets) (rest f))
-                         ;; each way an `or` can hold is a case of the law: one
-                         ;; never true is a case no test reached, such as a tie
-                         (head? f "or") (concat (map #(under lets %) (rest f)) (mapcat #(walk % lets) (rest f)))
-                         :else (walk f lets)))
-        flat (fn flat [f] (if (and (seq? f) (contains? '#{and or not} (first f))) (mapcat flat (rest f)) [f]))
         [hyps concl] (loop [p body, hs []]
-                       (if (head? p "=>") (recur (nth p 2) (conj hs (nth p 1))) [hs p]))]
-    (let [keep* #(filter (fn [f] (and (seq? f) (mentions? f))) %)
-          hs (keep* (concat (mapcat flat hyps) (mapcat #(walk % []) hyps)))
-          all (vec (take 8 (distinct (concat hs (keep* (asserted concl []))))))]
-      {:atoms all :hyp-atoms (set hs)})))
+                       (if (head? p "=>") (recur (nth p 2) (conj hs (nth p 1))) [hs p]))
+        keep* #(filter (fn [f] (and (seq? f) (mentions? f))) %)
+        hs (keep* (concat (mapcat connective-parts hyps) (mapcat #(atom-walk % []) hyps)))
+        all (vec (take 8 (distinct (concat hs (keep* (asserted-atoms concl []))))))]
+    {:atoms all :hyp-atoms (set hs)}))
 
 (defn- law-atoms [body vars] (:atoms (law-atom-parts body vars)))
 
@@ -1830,6 +1872,104 @@
               :else []))]
     (vec (walk v [] nil))))
 
+(defn- scalar-kind
+  "The kind of scalar a law's variable of type t is, for related-gen:
+  :nat, :int or :kw, or nil for any other type."
+  [t tenv]
+  (let [t (plain t)]
+    (when (and (symbol? t) (not (refinement t tenv)))
+      ({'Nat :nat 'Int :int 'Keyword :kw} t))))
+
+(defn- fits-kind?
+  "Is x a value of scalar kind?"
+  [kind x]
+  (case kind
+    :nat (and (integer? x) (<= 0 x))
+    :int (integer? x)
+    :kw (keyword? x)))
+
+(defn- twinned-records
+  "The records of recs alike but for one field to another of them."
+  [recs]
+  (filterv (fn [r] (some (fn [o] (and (not (identical? r o)) (= (set (keys r)) (set (keys o)))
+                                      (>= 1 (count (filter #(not= (get r %) (get o %)) (keys r))))))
+                         recs))
+           recs))
+
+(defn- trial-focus
+  "What one related trial is about, from the law's values vs and their
+  kinds: the scalars inside its structured values, the point it asks
+  after, the record, and by-place, each scalar's position to the
+  point's key or value when the trial places them in order."
+  [vs kinds ri]
+  (let [structured (mapcat (fn [v kind] (when-not kind [v])) vs kinds)
+        inside (vec (mapcat scalars-inside structured))
+        points (vec (mapcat focus-points structured))
+        point (when (seq points) (nth points (mod (quot ri 2) (count points))))
+        recs (vec (mapcat records-inside structured))
+        ;; a record alike but for one field to another: where a
+        ;; tie-break decides, a trial is about it half the time
+        twinned (twinned-records recs)
+        ;; the record a trial is about: one with a twin half the
+        ;; time, else the one its point sits in
+        rec (if (and (seq twinned) (even? ri))
+              (nth twinned (mod (quot ri 2) (count twinned)))
+              (:rec point))
+        ;; half the time a point's keys and value go to the law's
+        ;; scalars in order, the last to its value: [t m] a line and a
+        ;; member of it
+        scalar-idx (vec (keep-indexed (fn [j k] (when k j)) kinds))
+        path (:vals point)
+        by-place (when (and point (odd? ri))
+                   (into {} (map vector (reverse scalar-idx) (reverse path))))]
+    {:inside inside :point point :rec rec :by-place by-place}))
+
+(defn- scalar-pool
+  "The [key value] pairs scalar variable nm, of kind, at place j, may take
+  its value from in a trial about focus, and whether the trial relates
+  it to its point: [pool related?]."
+  [{:keys [inside point rec by-place]} tenv nm kind j focus? i]
+  (let [own (keyword (clojure.core/name nm))
+        of-rec (when (and kind rec) (filterv #(fits-kind? kind (second %)) (seq rec)))
+        named (filterv #(= own (first %)) of-rec)
+        compared (get-in tenv [::seeds ::compares nm])
+        near (filterv #(contains? compared (first %)) of-rec)
+        ok (when kind (filterv #(fits-kind? kind (second %)) inside))
+        named-anywhere (filterv #(= own (first %)) ok)
+        ;; the record's own field of that name, or one the code
+        ;; compares it with; else a field of that name
+        ;; anywhere, else anything inside
+        at-rec (cond (seq named) named (seq near) near)
+        ;; the keys on the way to the point, and the point
+        on-path (when (and kind point)
+                  (not-empty (filterv #(fits-kind? kind (second %))
+                                      (map (fn [x] [nil x]) (:vals point)))))
+        placed (let [y (get by-place j ::none)]
+                 (when (and kind (not= ::none y) (fits-kind? kind y)) [[nil y]]))
+        pool (cond at-rec at-rec
+                   (and focus? placed) placed
+                   (and focus? on-path) on-path
+                   (and (seq named-anywhere) (even? i)) named-anywhere
+                   :else ok)]
+    [pool (and focus? (or at-rec on-path))]))
+
+(defn- related-value
+  "Variable nm's value x in a trial about focus: a scalar related to the
+  trial's point, or now and then to what is inside the other values;
+  else x as drawn."
+  [focus tenv focus? [x nm] kind [use? i off] j]
+  (let [[pool related?] (scalar-pool focus tenv nm kind j focus? i)]
+    ;; a trial about a point relates every scalar to it; the
+    ;; others, as any trial, now and then
+    (if (and kind (or related? use?) (seq pool))
+      (let [y (second (nth pool (mod (quot i 2) (count pool))))]
+        ;; an integer, or one either side of it: a `now` just
+        ;; before an `:expires`, at it, or just past it
+        (if (integer? y)
+          (let [z (+ y off)] (if (and (= :nat kind) (neg? z)) y z))
+          y))
+      x)))
+
 (defn- related-gen
   "Generators for a law's variables, drawn together: half the trials are
   about one record inside the law's other values, every scalar -- a Nat,
@@ -1842,14 +1982,7 @@
   shrink as they would apart and the choice toward none."
   [bs tenv]
   (let [gens (mapv #(type->gen (second %) tenv) bs)
-        kinds (mapv (fn [[_ t]] (let [t (plain t)]
-                                  (when (and (symbol? t) (not (refinement t tenv)))
-                                    ({'Nat :nat 'Int :int 'Keyword :kw} t))))
-                    bs)
-        fits? (fn [kind x] (case kind
-                             :nat (and (integer? x) (<= 0 x))
-                             :int (integer? x)
-                             :kw (keyword? x)))
+        kinds (mapv (fn [[_ t]] (scalar-kind t tenv)) bs)
         choice (gen/tuple (gen/frequency [[2 (gen/return false)] [1 (gen/return true)]])
                           gen/nat
                           (gen/elements [0 -1 1]))]
@@ -1857,154 +1990,130 @@
       gens
       [(gen/fmap
          (fn [[vs [focus? ri] choices]]
-           (let [structured (mapcat (fn [v kind] (when-not kind [v])) vs kinds)
-                 inside (vec (mapcat scalars-inside structured))
-                 points (vec (mapcat focus-points structured))
-                 point (when (seq points) (nth points (mod (quot ri 2) (count points))))
-                 recs (vec (mapcat records-inside structured))
-                 ;; a record alike but for one field to another: where a
-                 ;; tie-break decides, a trial is about it half the time
-                 twinned (filterv (fn [r] (some (fn [o] (and (not (identical? r o)) (= (set (keys r)) (set (keys o)))
-                                                            (>= 1 (count (filter #(not= (get r %) (get o %)) (keys r))))))
-                                                recs))
-                                  recs)
-                 ;; the record a trial is about: one with a twin half the
-                 ;; time, else the one its point sits in
-                 rec (if (and (seq twinned) (even? ri))
-                       (nth twinned (mod (quot ri 2) (count twinned)))
-                       (:rec point))]
-             ;; half the time a point's keys and value go to the law's
-             ;; scalars in order, the last to its value: [t m] a line and a
-             ;; member of it
-             (let [scalar-idx (vec (keep-indexed (fn [j k] (when k j)) kinds))
-                   path (:vals point)
-                   by-place (when (and point (odd? ri))
-                              (into {} (map vector (reverse scalar-idx) (reverse path))))]
-             (mapv (fn [[x nm] kind [use? i off] j]
-                     (let [own (keyword (clojure.core/name nm))
-                           of-rec (when (and kind rec) (filterv #(fits? kind (second %)) (seq rec)))
-                           named (filterv #(= own (first %)) of-rec)
-                           compared (get-in tenv [::seeds ::compares nm])
-                           near (filterv #(contains? compared (first %)) of-rec)
-                           ok (when kind (filterv #(fits? kind (second %)) inside))
-                           named-anywhere (filterv #(= own (first %)) ok)
-                           ;; the record's own field of that name, or one the code
-                           ;; compares it with; else a field of that name
-                           ;; anywhere, else anything inside
-                           at-rec (cond (seq named) named (seq near) near)
-                           ;; the keys on the way to the point, and the point
-                           on-path (when (and kind point)
-                                     (not-empty (filterv #(fits? kind (second %))
-                                                         (map (fn [x] [nil x]) (:vals point)))))
-                           placed (let [y (get by-place j ::none)]
-                                    (when (and kind (not= ::none y) (fits? kind y)) [[nil y]]))
-                           pool (cond at-rec at-rec
-                                      (and focus? placed) placed
-                                      (and focus? on-path) on-path
-                                      (and (seq named-anywhere) (even? i)) named-anywhere
-                                      :else ok)]
-                       ;; a trial about a point relates every scalar to it; the
-                       ;; others, as any trial, now and then
-                       (if (and kind (or (and focus? (or at-rec on-path)) use?) (seq pool))
-                         (let [y (second (nth pool (mod (quot i 2) (count pool))))]
-                           ;; an integer, or one either side of it: a `now` just
-                           ;; before an `:expires`, at it, or just past it
-                           (if (integer? y)
-                             (let [z (+ y off)] (if (and (= :nat kind) (neg? z)) y z))
-                             y))
-                         x)))
-                   (map vector vs (map first bs)) kinds choices (range)))))
+           (let [focus (trial-focus vs kinds ri)]
+             (mapv (fn [xn kind ch j] (related-value focus tenv focus? xn kind ch j))
+                   (map vector vs (map first bs)) kinds choices (range))))
          (gen/tuple (apply gen/tuple gens)
                     (gen/tuple (gen/frequency [[1 (gen/return false)] [1 (gen/return true)]]) gen/nat)
                     (apply gen/tuple (repeat (count bs) choice))))])))
 
+(defn- evaluate-closed-law
+  "A law with no variables, run once."
+  [ctx name body]
+  (let [r (holds (assoc ctx :vars []) body {})]
+    (if (= :pass (:result r))
+      {:law name :status :evaluated}
+      {:law name :status :failed :counterexample {}
+       :detail (or (:detail r) [[body "the hypothesis does not hold"]])})))
+
+(defn- given-witness-holds?
+  "Does the witness the spec gives an existential law take it?"
+  [ctx body witness]
+  (let [[ebs inner] (leading-exists body)
+        xs (mapv first ebs)]
+    (and (= (count xs) (count witness))
+         (= :pass (:result (holds (assoc ctx :vars xs) inner (zipmap xs witness)))))))
+
+(defn- search-witness
+  "An existential law, its witness searched for: a witness is a
+  counterexample to its negation, so test.check finds it and shrinks it
+  to the simplest one.  The search stops at the first, so a rare one -- a
+  pong game a point from won, with the ball past the paddle -- is looked
+  for harder than a law is tested: at least witness-trials values."
+  [ctx name body witness {:keys [trials seed max-size]}]
+  (let [[ebs inner] (leading-exists body)
+        xs (mapv first ebs)
+        ctx* (assoc ctx :vars xs)
+        res (tc/quick-check (max trials witness-trials)
+              (prop/for-all* (mapv #(type->gen (second %) (:tenv ctx)) ebs)
+                               (fn [& vs] (not= :pass (:result (holds ctx* inner (zipmap xs vs))))))
+              :seed seed :max-size max-size)]
+    (if (:pass? res)
+      {:law name :status :failed :counterexample {} :seed (:seed res)
+       :detail (cond-> [[(list 'exists (vec (apply concat ebs)) '...)
+                         (str "no witness among " (:num-tests res) " generated values")]]
+                 ;; one the spec gave and the law did not take: say so,
+                 ;; or a wrong one looks like none at all
+                 witness (conj [(list 'exists (vec (apply concat ebs)) '...)
+                                (str "the witness the graph gives, " (pr-str witness) ", is not one"
+                                     (when (not= (count xs) (count witness))
+                                       (str ": it has " (count witness) " values for "
+                                            (count xs) " variables")))]))}
+      {:law name :status :witnessed :seed (:seed res)
+       :witness (zipmap xs (get-in res [:shrunk :smallest]))})))
+
+(defn- trial-holds?
+  "Does a universal law's body hold on one trial's vals?  A passing trial
+  counts its atoms, and a discarded one its hypothesis atoms."
+  [ctx* body vars {:keys [atoms hyp-atoms counts discards]} vals]
+  (case (:result (holds ctx* body (zipmap vars vals)))
+    :pass (do (count-atoms! ctx* atoms counts (zipmap vars vals)) true)
+    ;; a trial its hypothesis refused still shows
+    ;; how the hypothesis came out, and only that:
+    ;; the conclusion's clauses were not in play
+    :discard (do (swap! discards inc)
+                 (count-atoms! ctx* (filter hyp-atoms atoms) counts (zipmap vars vals))
+                 true)
+    false))
+
+(defn- forall-outcome
+  "A universal law's result from test.check's res."
+  [ctx* name body vars res {:keys [counts discards unpack]}]
+  (cond
+    (not (:pass? res))
+    (let [small (zipmap vars (unpack (get-in res [:shrunk :smallest])))]
+      {:law name :status :failed
+       :counterexample small
+       :original (zipmap vars (unpack (:fail res)))
+       :trial (:num-tests res) :seed (:seed res)
+       :detail (:detail (holds ctx* body small))})
+
+    (= @discards (:num-tests res))
+    {:law name :status :failed :counterexample {} :seed (:seed res) :no-hypothesis true
+     :detail [[body (str "the hypothesis never held in " (:num-tests res) " trials")]]}
+
+    :else
+    {:law name :status :tested :trials (:num-tests res) :seed (:seed res)
+     :discarded @discards :coverage @counts}))
+
+(defn- test-forall-law
+  "A universal law, tested on generated values of its variables bs."
+  [ctx name bs body {:keys [trials seed max-size]}]
+  (let [vars (mapv first bs)
+        ctx* (assoc ctx :vars vars)
+        discards (atom 0)
+        {:keys [atoms hyp-atoms]} (law-atom-parts body vars)
+        counts (atom {})
+        gens (related-gen bs (:tenv ctx))
+        ;; drawn together, the values come as one vector
+        together? (not= (count gens) (count bs))
+        st {:atoms atoms :hyp-atoms hyp-atoms :counts counts :discards discards
+            :unpack #(if together? (first %) %)}
+        res (tc/quick-check trials
+                            (prop/for-all* gens
+                                           (fn [& vals]
+                                             (trial-holds? ctx* body vars st (if together? (first vals) vals))))
+                            :seed seed :max-size max-size)]
+    (forall-outcome ctx* name body vars res st)))
+
 (defn- test-law
-  [ctx {:keys [name prop witness termination]} {:keys [trials seed max-size]}]
-  (let [[bs body] (leading-foralls prop)
-        qc (fn [p] (tc/quick-check trials p :seed seed :max-size max-size))]
+  [ctx {:keys [name prop witness termination]} opts]
+  (let [[bs body] (leading-foralls prop)]
     (cond
       ;; closed: run it once, except a termination law, which needs a proof
       (and (empty? bs) (not (quant? body)) (not termination))
-      (let [r (holds (assoc ctx :vars []) body {})]
-        (if (= :pass (:result r))
-          {:law name :status :evaluated}
-          {:law name :status :failed :counterexample {}
-           :detail (or (:detail r) [[body "the hypothesis does not hold"]])}))
+      (evaluate-closed-law ctx name body)
 
-      ;; existential: a witness is a counterexample to its negation, so
-      ;; test.check finds it and shrinks it to the simplest one.  The search
-      ;; stops at the first, so a rare one -- a pong game a point from won,
-      ;; with the ball past the paddle -- is looked for harder than a law
-      ;; is tested: at least witness-trials values
       ;; an existential with a witness the spec gives: that one, first
-      (and (empty? bs) (head? body "exists") witness
-           (let [[ebs inner] (leading-exists body)
-                 xs (mapv first ebs)]
-             (and (= (count xs) (count witness))
-                  (= :pass (:result (holds (assoc ctx :vars xs) inner (zipmap xs witness)))))))
+      (and (empty? bs) (head? body "exists") witness (given-witness-holds? ctx body witness))
       (let [[ebs] (leading-exists body)]
         {:law name :status :witnessed :witness (zipmap (map first ebs) witness)})
 
       (and (empty? bs) (head? body "exists"))
-      (let [[ebs inner] (leading-exists body)
-            xs (mapv first ebs)
-            ctx* (assoc ctx :vars xs)
-            res (tc/quick-check (max trials witness-trials)
-                  (prop/for-all* (mapv #(type->gen (second %) (:tenv ctx)) ebs)
-                                   (fn [& vs] (not= :pass (:result (holds ctx* inner (zipmap xs vs))))))
-                  :seed seed :max-size max-size)]
-        (if (:pass? res)
-          {:law name :status :failed :counterexample {} :seed (:seed res)
-           :detail (cond-> [[(list 'exists (vec (apply concat ebs)) '...)
-                             (str "no witness among " (:num-tests res) " generated values")]]
-                     ;; one the spec gave and the law did not take: say so,
-                     ;; or a wrong one looks like none at all
-                     witness (conj [(list 'exists (vec (apply concat ebs)) '...)
-                                    (str "the witness the graph gives, " (pr-str witness) ", is not one"
-                                         (when (not= (count xs) (count witness))
-                                           (str ": it has " (count witness) " values for "
-                                                (count xs) " variables")))]))}
-          {:law name :status :witnessed :seed (:seed res)
-           :witness (zipmap xs (get-in res [:shrunk :smallest]))}))
+      (search-witness ctx name body witness opts)
 
       :else
-      (let [vars (mapv first bs)
-            ctx* (assoc ctx :vars vars)
-            discards (atom 0)
-            {:keys [atoms hyp-atoms]} (law-atom-parts body vars)
-            counts (atom {})
-            gens (related-gen bs (:tenv ctx))
-            ;; drawn together, the values come as one vector
-            together? (not= (count gens) (count bs))
-            res (qc (prop/for-all* gens
-                                   (fn [& vals]
-                                     (let [vals (if together? (first vals) vals)]
-                                       (case (:result (holds ctx* body (zipmap vars vals)))
-                                         :pass (do (count-atoms! ctx* atoms counts (zipmap vars vals)) true)
-                                         ;; a trial its hypothesis refused still shows
-                                         ;; how the hypothesis came out, and only that:
-                                         ;; the conclusion's clauses were not in play
-                                         :discard (do (swap! discards inc)
-                                                      (count-atoms! ctx* (filter hyp-atoms atoms) counts (zipmap vars vals))
-                                                      true)
-                                         false)))))
-            unpack #(if together? (first %) %)]
-        (cond
-          (not (:pass? res))
-          (let [small (zipmap vars (unpack (get-in res [:shrunk :smallest])))]
-            {:law name :status :failed
-             :counterexample small
-             :original (zipmap vars (unpack (:fail res)))
-             :trial (:num-tests res) :seed (:seed res)
-             :detail (:detail (holds ctx* body small))})
-
-          (= @discards (:num-tests res))
-          {:law name :status :failed :counterexample {} :seed (:seed res) :no-hypothesis true
-           :detail [[body (str "the hypothesis never held in " (:num-tests res) " trials")]]}
-
-          :else
-          {:law name :status :tested :trials (:num-tests res) :seed (:seed res)
-           :discarded @discards :coverage @counts})))))
+      (test-forall-law ctx name bs body opts))))
 
 ;; --- adequacy: does the spec pin the code down? ------------------------------
 
