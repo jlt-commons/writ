@@ -901,7 +901,9 @@
           (if (:decreases-via? ctx)
             (termination/defer! nm (:measures ctx) self-params (:args ast) info (:path ctx)
                                 (:requires ctx) true *decreases-obligations*)
-            (measure/check! nm (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx) true))
+            (measure/check! {:nm nm :measures (:measures ctx) :params self-params :args (:args ast)
+                             :info info :path (:path ctx) :requires (:requires ctx)}
+                            true))
 
           (:loop-spec? fr)
           nil
@@ -920,7 +922,8 @@
         (if (:decreases-via? ctx)
           (termination/defer! self (:measures ctx) self-params (:args ast) info (:path ctx)
                               (:requires ctx) false *decreases-obligations*)
-          (measure/check! self (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx)
+          (measure/check! {:nm self :measures (:measures ctx) :params self-params :args (:args ast)
+                           :info info :path (:path ctx) :requires (:requires ctx)}
                           *inferring*))
         (check-descent! self (:args ast) (mapv qname-of (filter some? self-params))
                         facts info)))
