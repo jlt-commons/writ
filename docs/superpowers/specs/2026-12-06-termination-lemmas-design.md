@@ -266,3 +266,15 @@ without separate authority.
 - The initial implementation may use a deliberately small AST renderer, but it
   must reject unsupported nodes explicitly and cover every node it accepts in
   tests.
+
+## Revision (2026-12-06): `decreases-via` is optional
+
+A measure outside the linear fragment now becomes proof-required
+`f:decreases:N` laws whenever a spec checks the fn; `decreases-via` is no
+longer what selects deferral. It only supplies a hint to all of a fn's
+generated laws, and an ordinary `hint` on one generated name takes
+precedence. Measures like `(count xs)` often prove with no proof namespace at
+all. An unproved termination law's report names the stuck goal and both ways
+to cite a lemma; it never suggests `:require :tested`, which cannot apply.
+Outside `writ.spec` (plain `writ.check`), unsupported measures are still
+rejected, since nothing would prove the deferred laws.

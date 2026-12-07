@@ -753,10 +753,23 @@ this increment.
 
 ### Termination measures
 
-Recursive code normally needs no extra syntax: writ proves structural descent
-through parameters, guarded `dec`, `rest`, `next`, and their supported forms.
-When termination depends on a different order or a computed quantity, `ann`
-takes a Verus-style `:decreases` measure:
+Recursive code normally needs no extra syntax. writ first tries structural
+descent: parameters destructured, or shrunk by a guarded `dec`, `rest`, `next`
+and their supported forms. When that fails and the parameters are integers
+(`Nat` or `Int`), it reads candidate measures off the fn's own `if` tests:
+`(< i n)` gives `(- n i)`. A candidate counts only when every self-call
+provably decreases it, with a solver certificate that replays. So this needs no
+annotation:
+
+```clojure
+(defn sum-evens-from [n i]
+  (if (< i n)
+    (+ i (sum-evens-from n (+ i 2)))
+    0))
+```
+
+When termination depends on a quantity no guard names, give `ann` a
+Verus-style `:decreases` measure:
 
 ```clojure
 (ann walk [Nat Nat -> Int]
@@ -772,35 +785,50 @@ call site's arithmetic guards and the caller's `:requires`. The recursive
 arguments must also satisfy the callee's `:requires`: a false precondition at
 the next entry cannot make termination vacuously true.
 
-A measure is a nonempty vector of integer expressions over the fn's parameters
-and their `let` aliases. It supports integer literals, `+`, unary and binary
-`-`, `inc`, `dec`, multiplication by an integer literal, and `quot`, `rem`, or
-`mod` by a nonzero integer literal. Without a termination lemma, other calls
-and collection measures are rejected rather than sampled or assumed. writ
-translates each recursive call to its solver and accepts the result only when
-the solver's certificate replays;
-an invalid call reports the substituted measure and a parameter counterexample
-when one is available, while an unknown or unverified result fails the static
-check.
+A measure is a nonempty vector of expressions over the fn's parameters and
+their `let` aliases. In the linear integer fragment (integer literals, `+`,
+unary and binary `-`, `inc`, `dec`, multiplication by an integer literal, and
+`quot`, `rem` or `mod` by a nonzero integer literal), writ proves each
+recursive call directly with its solver and accepts the result only when the
+certificate replays. An invalid call reports the substituted measure and a
+parameter counterexample when one is available. Any other measure, such as
+`(count xs)` or `(* n n)`, becomes proof-required laws, as described below.
+
+Like structural descent, a measure proves termination for arguments of the
+declared types. writ's types are gradual, so a value whose type is unknown
+statically, such as the ratio `(/ n 2)`, can reach an `Int` parameter.
+Instrumentation catches it at runtime; the static check does not.
 
 Explicit measures govern self-calls and a tail `recur` that rebinds the fn's own
-parameters. A `loop`/`recur` keeps the structural rule unless it has the
-`loop-spec` proof below; a named local fn always keeps the structural rule.
-Mutual recursion remains outside writ's definition-order language. `plan`
-prints the measure with the signature. This evidence concerns termination
-only; behavioral laws still need their own tests or proofs.
+parameters. A `loop`/`recur` uses the loop rules below, and a named local fn
+always keeps the structural rule. Mutual recursion remains outside writ's
+definition-order language. `plan` prints the measure with the signature. This
+evidence concerns termination only; behavioral laws still need their own tests
+or proofs.
 
-### Termination lemmas
+### Termination laws
 
-When a measure is outside the linear solver fragment, keep it in `ann` and put
-its proof instructions in the proof namespace with `decreases-via`:
+A measure outside the linear fragment needs no extra declaration. Each named
+self-call or function-tail `recur` generates a law named `walk-list:decreases:1`,
+`walk-list:decreases:2`, and so on in source walk order. The law contains the
+call's exact path conditions, caller `:requires`, actual arguments, and
+lexicographic measure obligation, and the ordinary prover proves it:
 
 ```clojure
-;; the spec
 (ann walk-list [(List Nat) -> Nat]
   {:decreases [(count xs)]})
+```
 
-;; the proof namespace
+Every generated law **requires proof**, even under `{:prove false}` or
+`{:require :tested}`. An unproved one fails the report with the call, the
+substituted measure and the goal the prover got stuck on. There is no fallback
+to runtime sampling, structural descent, or the linear solver.
+
+When the prover needs help, put a lemma in the proof namespace and cite it.
+`decreases-via` gives a hint to every termination law of one fn, while an
+ordinary `hint` on a generated name takes precedence for that call alone:
+
+```clojure
 (proof-of my.walk-list-spec)
 
 (lemma count-rest
@@ -809,43 +837,46 @@ its proof instructions in the proof namespace with `decreases-via`:
         (and (<= 0 (count (rest xs)))
              (< (count (rest xs)) (count xs))))))
 
-(decreases-via walk-list {:use [count-rest]})
+(decreases-via walk-list {:use [count-rest]})       ; every call of walk-list
+(hint walk-list:decreases:1 {:use [count-rest]})    ; or just this one
 ```
 
 The hint map accepts the same `:use`, `:induct`, `:vary`, `:strategy`, and
-`:fuel` options as `hint`. Each named self-call or function-tail `recur`
-generates a law named `walk-list:decreases:1`, `walk-list:decreases:2`, and so
-on in source walk order. The law contains the call's exact path conditions,
-caller `:requires`, actual arguments, and lexicographic measure obligation.
-Every generated law **requires proof**, even under `{:prove false}` or
-`{:require :tested}`. A missing or unproved obligation fails the report with
-the call and substituted measure; there is no fallback to runtime sampling,
-structural descent, or the linear solver.
+`:fuel` options as `hint`. Next-entry `:requires` and `Nat` preservation remain
+separate mandatory checks. If their linear translation is unsupported, they
+become proof-required companion laws too. An unreachable recursive branch may
+be proved without a runtime hypothesis witness, since it cannot affect
+termination; a concrete runtime counterexample still fails. Termination laws do
+not participate in impostor adequacy, but their ordinary runtime tests, proof
+traces, caches, assumption closure, and bundle replay remain in force.
 
-Next-entry `:requires` and `Nat` preservation remain separate mandatory
-checks. If their linear translation is unsupported, they become proof-required
-companion laws too. An unreachable recursive branch may be proved without a
-runtime hypothesis witness, since it cannot affect termination; a concrete
-runtime counterexample still fails. Termination laws do not participate in
-impostor adequacy, but their ordinary runtime tests, proof traces, caches,
-assumption closure, and bundle replay remain in force.
+Some nonlinear facts exceed the ordinary prover. State those as an explicit
+`(assume name proposition)` in the spec and name the assumption in `:use`. The
+report and bundle then show that external trust in `assumptions-used` rather
+than disguising it as a proof.
 
-Some nonlinear facts may exceed the ordinary prover as well. State those as an
-explicit `(assume name proposition)` in the spec and name the assumption in
-`:use`; the report and bundle then show that external trust in
-`assumptions-used` rather than disguising it as a proof.
-
-This increment covers self-calls and function-tail `recur` only. Combining
+This covers self-calls and function-tail `recur` only. Combining
 `decreases-via` with `loop-spec` is rejected explicitly; mutual recursion and
 named local-function measures remain unsupported. See
 `test/writ/spec_demo/termination_count_spec.clj` and
 `test/writ/spec_demo/termination_square_spec.clj` for complete examples.
 
-### Loop invariants and measures
+### Loops
 
-Use `loop-spec` when a loop needs an invariant and a computed termination
-measure. The implementation remains plain Clojure; the contract belongs beside
-the fn's `ann`:
+A `loop` terminates by structural descent, or, like a recursive fn, by a
+measure read off its guard and certified. This loop needs nothing:
+
+```clojure
+(defn sum-evens [n]
+  (loop [i 0 acc 0]
+    (if (< i n)
+      (recur (+ i 2) (+ acc i))
+      acc)))
+```
+
+Use `loop-spec` when a loop needs an invariant to prove the fn's `:ensures`, or
+a measure no guard names. The implementation remains plain Clojure; the
+contract belongs beside the fn's `ann`:
 
 ```clojure
 (ann count-to [Nat -> Nat]
@@ -853,20 +884,26 @@ the fn's `ann`:
 
 (loop-spec count-to [i sum]
   {:invariant (fn [i sum]
-                (and (<= 0 i n) (= sum i)))
-   :decreases [(- n i)]})
+                (and (<= 0 i n) (= sum i)))})
 ```
 
 The binding vector is positional. Here `i` and `sum` mean the loop's first and
 second bindings even if the implementation calls them `x` and `acc`; the
-invariant and measure may also use the fn's parameters. Measures are
+invariant and measure may also use the fn's parameters. Both keys are optional.
+Without `:invariant` it is `true`. Without `:decreases` writ reads a measure off
+the guard, here `(- n i)`, and keeps it only if its certificate checks. Give
+`:decreases [(- n i)]` explicitly when no guard yields one. Measures are
 lexicographic and use the same linear integer fragment as `ann :decreases`.
 Invariants support integer comparisons and arithmetic, booleans, `and`, `or`,
 `not`, `if`, and `let` in that fragment.
 
-The first version accepts one tail `loop` whose body is one `if`. The continue
+The supported shape is one tail `loop` whose body is one `if`. The continue
 branch must be one tail `recur`, and the other branch must be the normal return
-expression. Nested or multiple loops, nested or multiple `recur` forms, local
+expression. This shape must hold after macroexpansion too: a `doseq` in the exit
+branch, or a macro that writes a `recur`, takes the loop outside it. A loop
+binding gets an integer measure only when its initial value is an integer
+literal, an integer parameter, or core integer arithmetic on those, never
+`/`, `double` or a user fn. Nested or multiple loops, nested or multiple `recur` forms, local
 fns, early returns, nonlinear arithmetic, and custom termination lemmas are
 rejected explicitly rather than sampled or skipped.
 
@@ -890,10 +927,10 @@ check; they are not treated as success.
 
 A valid exit certificate makes `f:ensures` **proved**, not merely tested, while
 its generated runtime tests and impostor checks still run. Bundles carry the
-loop source, contract, and every stage's certificate. Replay regenerates the
-obligations from the law proposition and implementation, then checks the
-certificates without proof search. `plan` prints the loop contract, and loops
-without a `loop-spec` retain the ordinary structural descent check.
+loop source, the contract (with any inferred measure), and every stage's
+certificate. Replay regenerates the obligations from the law proposition and
+implementation, then checks the certificates without proof search. `plan`
+prints the loop contract.
 
 ### Refinements
 
@@ -2155,35 +2192,6 @@ Every report lists the open questions, and `plan` shows them, since a
 spec with one is not finished. `(question id "text" {:blocking true})` is
 one the next piece of work depends on: the check fails until the answer
 is written into the spec and the question removed.
-
-### Explicit collection triggers
-
-Use `trigger` as the whole body of a collection predicate to select syntactic key
-shapes:
-
-```clojure
-(every? (fn [x]
-          (trigger [[(index-of x)] [(composite-key x)]]
-            (valid? x)))
-  xs)
-```
-
-Each inner vector is one alternative. A one-term vector is a single-key trigger;
-several terms form a multi-key tuple, and several vectors are alternatives.
-Pattern variables denote keys, not predicate elements. Compound patterns match
-normalized key syntax without evaluating or inverting functions. Repeated
-indices require solver-proved equality; undecided equality is not assumed.
-
-Nested quantifiers use path-specific tuples: an inner quantifier sees the outer
-instance that created it, never a global Cartesian product of unrelated keys.
-Every family level must occur in every alternative, and one family must use one
-identical tag. Tags inside helpers or branches are rejected.
-
-Malformed patterns fail immediately with the missing level, index, or unknown
-name. A valid pattern with no legal match is unproved after instantiation
-reaches a fixed point; hitting a cap first reports saturation instead. Optional
-profiles include trigger alternatives, selected tuples, and matching-loop
-warnings. Untriggered collection quantifiers retain their existing behavior.
 
 ### Obligations and records
 

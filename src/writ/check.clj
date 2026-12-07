@@ -10,11 +10,13 @@
     local may not shadow an earlier binder.
 
   * termination -- recursion must be marked `^{:writ/descend true}`.  Every
-    recursive call, including `recur`, must then descend structurally, or by
-    the explicit lexicographic integer measure in `:writ/decreases`, or later
-    proof-required laws selected by `decreases-via`. A tail loop with an
-    external `loop-spec` uses its certified arithmetic obligations;
-    nested loops and named local fns always use structural descent.
+    recursive call, including `recur`, must then descend structurally; or
+    by an integer measure read off the fn's own guards, certified at every
+    call; or by the explicit lexicographic measure in `:writ/decreases` --
+    under writ.spec one outside the linear fragment becomes proof-required
+    laws. A tail loop with a `loop-spec`, or whose guard-read measure
+    certifies, uses writ.loop's arithmetic obligations; nested loops and
+    named local fns always use structural descent.
 
   * ordering -- with `ok` (the set of names defined earlier in the book), a
     call to an unknown name is rejected: Bend's defs reference earlier names
@@ -55,6 +57,12 @@
 (def ^:dynamic *decreases-via*
   "Functions whose recursive termination is proved as later ordinary laws."
   #{})
+
+(def ^:dynamic *inferring*
+  "True while a guard-read measure is tried: a self-call must then also
+  prove its Nat arguments nonnegative itself, as a recur does, rather than
+  leave them to the type checker, which a bare check-defn does not run."
+  false)
 
 (def ^:dynamic *decreases-obligations*
   "Atom collecting deferred obligations in lowered walk order."
@@ -912,7 +920,8 @@
         (if (:decreases-via? ctx)
           (termination/defer! self (:measures ctx) self-params (:args ast) info (:path ctx)
                               (:requires ctx) false *decreases-obligations*)
-          (measure/check! self (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx) false))
+          (measure/check! self (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx)
+                          *inferring*))
         (check-descent! self (:args ast) (mapv qname-of (filter some? self-params))
                         facts info)))
     (let [stop (into (set (map qname-of (filter some? self-params)))
@@ -954,12 +963,52 @@
           (doseq [c (distinct (remove nil? t))]
             (go c loops-t (if (#{:fn :loop} (:op ast)) true tail?) facts)))))))
 
+(defn- linear-measures?
+  "Whether the measures read in the solver's linear integer fragment; any
+  other error in them is the user's to see."
+  [measures params info]
+  (try (measure/validate! measures params info) true
+       (catch clojure.lang.ExceptionInfo e
+         (if (:measure/unsupported (ex-data e)) false (throw e)))))
+
+(declare check-termination*)
+
+(defn- infer-measures
+  "The first guard-read measure under which every self-call of nm
+  provably decreases, or nil. Only the linear solver is consulted, so an
+  inferred measure is as certain as a declared one."
+  [nm params body-ast marked? shadow tenv requires]
+  (when (some #(#{'Nat 'Int} (ty/binder-type % tenv)) (remove #{'&} (filter some? params)))
+    (binding [*decreases-via* #{} *decreases-obligations* nil *inferring* true]
+      (some (fn [ms]
+              (try (check-termination* nm params body-ast marked? shadow tenv ms requires)
+                   ms
+                   (catch clojure.lang.ExceptionInfo _ nil)))
+            (termination/guard-measures body-ast)))))
+
 (defn- check-termination
   ([nm params body-ast marked? shadow tenv]
    (check-termination nm params body-ast marked? shadow tenv nil nil))
   ([nm params body-ast marked? shadow tenv measures requires]
+   (if (nil? measures)
+     (try
+       (check-termination* nm params body-ast marked? shadow tenv nil requires)
+       (catch clojure.lang.ExceptionInfo e
+         (if (and (:writ/error (ex-data e)) (re-find #"does not descend" (ex-message e)))
+           (when-not (infer-measures nm params body-ast marked? shadow tenv requires)
+             (throw (ex-info (str (ex-message e) "; or give it a :decreases measure (in the fn's `ann`, or a `loop-spec` for a `loop`)")
+                             (ex-data e))))
+           (throw e))))
+     (check-termination* nm params body-ast marked? shadow tenv measures requires))))
+
+(defn- check-termination*
+  [nm params body-ast marked? shadow tenv measures requires]
    (let [info (term-info params body-ast shadow tenv)
-         via? (contains? *decreases-via* nm)]
+         ;; a measure outside the linear fragment becomes proof-required
+         ;; laws when a spec is there to prove them
+         via? (or (contains? *decreases-via* nm)
+                  (and measures *decreases-obligations*
+                       (not (linear-measures? measures (filter some? params) info))))]
      (when (and measures (not via?))
        (measure/validate! measures (filter some? params) info))
     ;; the defn body is itself an implicit loop: a tail recur there rebinds
@@ -977,7 +1026,7 @@
         (walk-term (:body f) [(assoc (frame (filter some? (:params f))) :tries 0)]
                    {:nm (qname-of (:name f)) :self (:name f) :self-params (:params f)
                     :marked? true :info finfo}
-                   true 0 #{}))))))
+                   true 0 #{})))))
 
 (defn- fn-node-entries
   "let/loop binders initialized to an fn, in a raw AST: [binder fn-node]."

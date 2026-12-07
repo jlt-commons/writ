@@ -71,11 +71,9 @@
 
   `formula` is deterministic, so the proof checker rebuilds it and checks
   the solver's certificate for it."
-  (:require [clojure.edn :as edn]
-            [writ.prove.term :as t :refer [head]]
+  (:require [writ.prove.term :as t :refer [head]]
             [writ.kind :as kind]
             [writ.solve :as solve]
-            [writ.trigger :as trigger]
             [writ.work :as work]))
 
 (def ^:dynamic *why*
@@ -1127,27 +1125,12 @@
     (swap! st update :defs conj-all @facts)
     w))
 
-(defn- check-trigger-position [f]
-  (when-let [term (:term f)]
-    (let [body (nth term 2)
-          tagged? (fn [x] (and (vector? x) (= :call (first x)) (= '-trigger (second x))))
-          outside? (fn outside? [x]
-                     (and (vector? x)
-                          (if (= :fn (first x))
-                            false
-                            (or (tagged? x) (some outside? (rest x))))))]
-      (when (and (outside? body)
-                 (not (tagged? body)))
-        (throw (ex-info "Writ: trigger must wrap the whole predicate body"
-                        {:trigger/error :position}))))))
-
 (defn- for-all!
   "The formula for 'f holds of every element of view v': a boolean with its
   failing side now, at a fresh witness key, and its holding side at each key
   the formula reads, when quantifiers are instantiated; and f at each
   element the view has that no key holds."
   [st v f]
-  (check-trigger-position f)
   (let [[base kt] (view-base v)]
     ;; where a throw must be ruled out: f run at a key of its own, apart
     ;; from the witness, on the path where the view has an element there,
@@ -1159,32 +1142,14 @@
     (let [b (fresh! st :bool)
           w (witness-key st kt)
           [c e] (view-at st v w)
-          outer-instance (:instance @st)
-          family-info {:family (or (:family outer-instance) [:root (count (:quants @st))])
-                       :level (if outer-instance (inc (:level outer-instance)) 0)
-                       :params (conj (vec (:params outer-instance))
-                                     (first (second (:term f))))
-                       :trigger (:trigger outer-instance)}
-          _ (swap! st assoc :instance family-info
-                   :family-tuples (assoc (:family-tuples @st) (:family family-info) [w]))
           ;; evaluated before the swap below: evaluation swaps st itself
-          result (apply-fn st f [e])
-          fails (conj-f c [:not (truth result)])
+          fails (conj-f c [:not (truth (apply-fn st f [e]))])
           extra (reduce conj-f true (for [[c e] (view-extra st v)]
-                                      [:or [:not c] (truth (apply-fn st f [e]))]))
-          _ (swap! st assoc :instance outer-instance)]
+                                      [:or [:not c] (truth (apply-fn st f [e]))]))]
       (swap! st #(-> %
                      (update :defs conj [:=> [:not b] fails])
                      (cond-> (< (:gen % 0) max-gen) (update-in [:ground (:id base) (:args base)] (fnil conj []) w))
-                     (update :quants (fnil conj [])
-                             (let [inherited (:trigger family-info)
-                                   own (:trigger result)]
-                               (when (and inherited own (not= inherited own))
-                                 (throw (ex-info "Writ: different trigger tags in one quantifier family"
-                                                 {:trigger/error :different-tags})))
-                               (assoc family-info
-                                 :b b :view v :f f :gen (:gen % 0)
-                                 :trigger (or inherited own))))))
+                     (update :quants (fnil conj []) {:b b :view v :f f :gen (:gen % 0)})))
       (conj-f b extra))))
 
 (defn- negated [st f]
@@ -1369,7 +1334,6 @@
        :count (count events)
        :generation (:gen q)
        :examples (vec (take 3 ks))
-       :trigger (:trigger q)
        :numeric-loop-warning (successive-integers? events)}))})
 
 (defn- record-profile! [profile]
@@ -1382,34 +1346,6 @@
                  (update :saturated #(or % (:saturated profile)))
                  (update :quantifiers (fnil into []) (:quantifiers profile)))))))
 
-(defn- trigger-vars [patterns]
-  (set (filter symbol? (tree-seq coll? seq patterns))))
-
-(defn- check-trigger-families! [st]
-  (doseq [[_ q] (map-indexed vector (:quants @st))
-          :when (:trigger q)]
-    (when-not (trigger/covered? (:trigger q) (:params q))
-      (throw (ex-info (str "Writ: trigger pattern does not cover every quantified index in family "
-                           (:family q) "; expected levels " (pr-str (:params q)))
-                      {:trigger/error :coverage :family (:family q)})))))
-
-(defn- trigger-match? [st q x]
-  (if-not (:trigger q)
-    true
-    (let [patterns (:trigger q)
-          tuple (conj (vec (if (pos? (:level q))
-                             (get-in @st [:family-tuples (:family q)] [])
-                             (get-in @st [:instance :tuple] [])))
-                      x)
-          known (into (set (map key (ns-publics 'clojure.core)))
-                      (concat (:params q) (keys (:env (:f q)))))]
-      (boolean
-        (some #(trigger/match-pattern % tuple
-                                      {:vars (trigger-vars patterns)
-                                       :known-pure known
-                                       :equal (fn [a b] (true? (equal st a b)))})
-              patterns)))))
-
 (defn- instantiate!
   "Each quantified test's holding side, at each key the formula reads its
   map at, until no key is new: an instance can read the map at another
@@ -1418,23 +1354,18 @@
   [st]
   (let [throws (:throws @st) path (:path @st)]
     (swap! st assoc :path [])
-    (check-trigger-families! st)
     (try
       (loop [round 0]
         (swap! st update :instantiation-rounds (fnil inc 0))
-        (let [todo (let [xs (for [[i q] (map-indexed vector (:quants @st))
-                                  :when (<= (:gen q) max-gen)
-                                  :let [src (:src (:view (:view q)))
-                                        [base] (view-base (:view q))
-                                        keys (distinct (concat (get-in @st [:ground (:id base) (:args base)])
-                                                               (when (:amap src) (map second (:stores (:amap src))))))]
-                                  x keys
-                                  :when (and (not (contains? (get-in @st [:instanced i]) x))
-                                             (trigger-match? st q x))]
-                              [i q x])]
-                     (if (some :trigger (:quants @st))
-                       (sort-by (comp :level second) xs)
-                       xs))]
+        (let [todo (for [[i q] (map-indexed vector (:quants @st))
+                         :when (<= (:gen q) max-gen)
+                         :let [src (:src (:view (:view q)))
+                               [base] (view-base (:view q))
+                               keys (distinct (concat (get-in @st [:ground (:id base) (:args base)])
+                                                      (when (:amap src) (map second (:stores (:amap src))))))]
+                         x keys
+                         :when (not (contains? (get-in @st [:instanced i]) x))]
+                     [i q x])]
           ;; a prefix aggregate's step at each index its vector is read at
           (doseq [[i {:keys [base fact]}] (map-indexed vector (:prefixes @st))
                   x (get-in @st [:ground (:id base) (:args base)])
@@ -1453,31 +1384,23 @@
                    (swap! st update :defs conj [:=> in [:<= 1 c]]))
                  (catch clojure.lang.ExceptionInfo ex
                    (when-not (or (::outside (ex-data ex)) (::throws (ex-data ex))) (throw ex)))))
-          (when-not (and (seq todo) (< round 6) (< (:instances @st 0) max-instances))
-            (swap! st assoc :pending-instances (count todo)))
-          (when (and (seq todo) (< round 6) (< (:instances @st 0) max-instances))
-            (doseq [[i q x] todo :while (< (:instances @st 0) max-instances)]
-              (swap! st #(-> % (update-in [:instanced i] (fnil conj #{}) x)
-                             (update-in [:instance-rounds i] (fnil conj []) {:round round :key x})
-                             (update :instances (fnil inc 0))))
-              (let [tuple (conj (vec (get-in @st [:family-tuples (:family q)]
-                                                   (get-in @st [:instance :tuple] [])))
-                                x)]
-                (swap! st assoc :gen (inc (:gen q))
-                       :instance {:family [(:family q) x] :level (:level q) :params (:params q)
-                                  :tuple tuple :trigger (:trigger q)}
-                       :family-tuples (assoc (:family-tuples @st) [(:family q) x] tuple)))
-              (try
-                (let [[c e] (view-at st (:view q) x)
-                      body (truth (apply-fn st (:f q) [e]))]
-                  (swap! st update :defs conj [:=> (:b q) [:=> c body]]))
-                (catch clojure.lang.ExceptionInfo ex
-                  (when-not (or (::outside (ex-data ex)) (::throws (ex-data ex))) (throw ex)))
-                (finally (swap! st assoc :gen 0 :instance nil))))
-            (recur (inc round)))))
-      (doseq [[i q] (map-indexed vector (:quants @st))
-              :when (and (:trigger q) (empty? (get-in @st [:instanced i])))]
-        (swap! st update :trigger-no-match (fnil conj []) i))
+          (if-not (and (seq todo) (< round 6) (< (:instances @st 0) max-instances))
+            ;; what is left undone at the cap, for a profile's saturation flag
+            (swap! st assoc :pending-instances (count todo))
+            (do
+             (doseq [[i q x] todo :while (< (:instances @st 0) max-instances)]
+               (swap! st #(-> % (update-in [:instanced i] (fnil conj #{}) x)
+                              (update-in [:instance-rounds i] (fnil conj []) {:round round :key x})
+                              (update :instances (fnil inc 0))))
+               (swap! st assoc :gen (inc (:gen q)))
+               (try
+                 (let [[c e] (view-at st (:view q) x)
+                       body (truth (apply-fn st (:f q) [e]))]
+                   (swap! st update :defs conj [:=> (:b q) [:=> c body]]))
+                 (catch clojure.lang.ExceptionInfo ex
+                   (when-not (or (::outside (ex-data ex)) (::throws (ex-data ex))) (throw ex)))
+                 (finally (swap! st assoc :gen 0))))
+             (recur (inc round))))))
       (finally (swap! st assoc :throws throws :path path)))))
 
 ;; --- evaluating terms -------------------------------------------------------------
@@ -1914,7 +1837,6 @@
                    :else {:bool (unknown! st f x :bool)}))
             a)
       identity a
-      -trigger (assoc b :trigger (edn/read-string (concrete st a)))
       hash-set (finite-set st (map (fn [x] [true x]) args) true)
       set (lift st (fn [x] (cond (:set x) {:set (assoc (:set x) :distinct true)}
                                  (as-view x)

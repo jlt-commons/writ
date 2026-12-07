@@ -90,3 +90,11 @@ and text report, not in proof caches or bundles. It does not affect cache keys.
 
 Explicit trigger annotations and alternative instantiation heuristics should
 be evaluated from real profiles, not added speculatively.
+
+## Revision (2026-12-06)
+
+Explicit syntactic triggers were dropped from this line of work. Instantiation
+keys are solver terms, so compound patterns could never match, and a bare
+index pattern selects every key, the same as no trigger. The engine already
+takes its instantiation keys from the reads in the formula. Profiling and its
+matching-loop warning remain the tool for diagnosing instantiation blow-ups.

@@ -287,3 +287,23 @@
                        :decreases '[(* n n)]})]
     (is (not (:ok r)))
     (is (re-find #"Nat" (:error r)))))
+
+
+;; --- no decreases-via needed -------------------------------------------------
+
+(deftest a-nonlinear-measure-becomes-laws-without-decreases-via
+  (let [r (spec/check 'writ.spec-demo.termination-count-spec {:seed 42 :proof false})]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status (law-result r 'walk-list:decreases:1)))))
+  (let [r (spec/check 'writ.spec-demo.termination-square-no-assumption-spec {:seed 42 :proof false})]
+    (is (not (:ok r)))
+    (is (= :unproved (:status (law-result r 'walk:decreases:1))))
+    (is (re-find #"\(termination\) is not proved" (:message r)))
+    (is (re-find #"\(decreases-via walk" (:message r)))
+    (is (not (re-find #"walk:decreases:1 \{:require :tested" (:message r))))))
+
+(deftest a-generated-law-takes-its-own-hint
+  (let [r (spec/check 'writ.spec-demo.termination-count-spec
+                      {:seed 42 :proof 'writ.spec-demo.termination-count-hint-proof})]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status (law-result r 'walk-list:decreases:1))))))

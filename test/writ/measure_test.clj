@@ -251,3 +251,27 @@
                       (if (pos? n)
                         (recur (dec n) -1)
                         (if (< m 0) (recur n m) 0))))))))
+
+
+;; --- measures read off guards ------------------------------------------------
+
+(deftest a-guard-read-measure-proves-recursion-with-no-annotation
+  (is (nil? (check-error
+              '(defn walk [^Nat n ^Nat i] (if (< i n) (walk n (+ i 2)) 0)))))
+  (is (nil? (check-error
+              '(defn walk [^Nat n ^Nat i] (if (<= (* 2 (inc i)) n) (walk n (inc i)) 0)))))
+  (is (nil? (check-error
+              '(defn walk [^Int lo ^Int hi] (if (< lo hi) (walk (inc lo) (dec hi)) lo))))))
+
+(deftest no-guard-read-measure-keeps-the-structural-error
+  (let [m (check-error '(defn walk [^Nat n ^Nat i] (if (< i n) (walk n i) 0)))]
+    (is (re-find #"does not descend" m))
+    (is (re-find #":decreases measure" m)))
+  (is (re-find #"does not descend"
+               (check-error '(defn walk [n i] (if (< i n) (walk n (+ i 2)) 0))))
+      "untyped parameters are not assumed to be integers"))
+
+(deftest an-inferred-measure-must-keep-nat-arguments-nonnegative
+  ;; (inc n) decreases here, but n = 1 calls f with -1, which never stops
+  (is (re-find #"does not descend"
+               (check-error '(defn f [^Nat n] (if (zero? n) 0 (f (dec (dec n)))))))))

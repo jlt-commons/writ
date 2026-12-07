@@ -158,3 +158,33 @@ remain necessary.
 Nested/multiple loops, early exits, collection measures, custom termination
 lemmas, and broader arithmetic can use the same obligation model after the
 single-loop proof path is established.
+
+## Revision (2026-12-06): inferred measures and optional keys
+
+- `loop-spec`'s `:invariant` (default `true`) and `:decreases` are each
+  optional; at least one must be given. An omitted measure is read off the
+  loop's `if` tests (`(< i n)` gives `(- n i)`, plus a few variants) and kept
+  only when its termination certificate checks. The completed contract,
+  including the inferred measure, is what bundles store and replay.
+- A signed fn whose tail loop fits the supported shape and has no
+  `loop-spec` has its termination certified the same way (invariant `true`,
+  guard-read measure, Nat preservation, and literal-initialised bindings typed
+  `Int`). When that succeeds, the structural check is skipped for that loop.
+- Recursive fns get the same guard-read inference in `writ.check` when
+  structural descent fails on integer parameters. One measure must certify
+  at every self-call.
+- The defn's docstring and attribute map are skipped when locating params
+  and the loop body, and the shape check now also rejects a `recur` in the
+  loop test or inside `recur` arguments.
+- Soundness fixes from the independent review of the above:
+  - Loop obligations are built in the target namespace (`writ.loop/*target*`),
+    so required macros expand.
+  - Branches are decided on the expanded AST, requiring exactly one `recur`
+    to this loop frame forming the whole continue branch. Before this, a
+    `doseq` in the exit branch could swap the branches, and a macro-written
+    `recur` could escape the obligations.
+  - Binding types come only from integer literals, integer parameters, and
+    unshadowed core integer arithmetic.
+  - Mutants whose termination rests on deferred laws are dropped, rather
+    than run without a proof that they stop.
+  - Fn-level inferred measures prove Nat arguments at self-calls themselves.

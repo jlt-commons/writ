@@ -798,9 +798,12 @@
         (remove-ns n)))))
 
 (deftest loop-spec-validates-options
+  (is (macroexpand-1 '(writ.spec/loop-spec count-to [i sum]
+                       {:decreases [(- n i)]}))
+      "the invariant is optional, and defaults to true")
   (is (thrown-with-msg? Exception #"invariant"
         (macroexpand-1 '(writ.spec/loop-spec count-to [i sum]
-                         {:decreases [(- n i)]}))))
+                         {:invariant (fn [i] true)}))))
   (is (thrown-with-msg? Exception #"unknown options"
         (macroexpand-1 '(writ.spec/loop-spec count-to [i sum]
                          {:invariant (fn [i sum] true)

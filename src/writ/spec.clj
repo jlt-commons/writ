@@ -220,10 +220,11 @@
       {:requires (fn [lo hi x] (<= lo hi))
        :ensures  (fn [lo hi x r] (<= lo r hi))})
 
-  :decreases is a nonempty vector of integer expressions giving a recursive
-  fn its lexicographic termination measure. Every self-call must decrease it.
-  A proof namespace's `decreases-via` handles measures outside the linear
-  solver fragment by generating laws that always require ordinary proof.
+  :decreases is a nonempty vector of expressions giving a recursive fn its
+  lexicographic termination measure, for when structural descent and the
+  measures writ reads off the fn's guards do not do. Every self-call must
+  decrease it. A measure outside the linear integer fragment becomes laws
+  `f:decreases:N`, one per call, that always require ordinary proof.
 
   :ensures is a law, `clamp:ensures`: on arguments of the parameter types
   that meet :requires, the result meets it.  It is tested, proved and
@@ -458,19 +459,6 @@
   ([id text] (question* id text {}))
   ([id text opts] (question* id text opts)))
 
-(defmacro trigger
-  "Attach single/multi-key syntactic trigger patterns to a collection predicate."
-  [patterns body]
-  (when-not (and (vector? patterns) (seq patterns))
-    (fail! "trigger has no alternatives"))
-  (doseq [p patterns]
-    (when-not (and (vector? p) (seq p))
-      (fail! "each trigger alternative must be a nonempty pattern vector, had: " (pr-str p))))
-  `(-trigger ~(pr-str patterns) ~body))
-
-(defn -trigger [_ body]
-  body)
-
 (defmacro recommends
   "State which inputs make a spec helper's result meaningful. Checked on calls
   reached while writ evaluates the spec, not as a proof precondition."
@@ -483,8 +471,12 @@
   `(-register! '~(ns-name *ns*) :recommends '~[f {:params binders :test test}]))
 
 (defmacro loop-spec
-  "Specify the single loop in a target fn: positional loop bindings, an
-  invariant, and a lexicographic termination measure."
+  "Specify the single tail loop in a target fn: positional loop bindings,
+  and an options map with an :invariant and a lexicographic :decreases
+  measure. Either may be left out: the invariant is then `true`, and the
+  measure is read off the loop's guard, kept only when its certificate
+  checks. A loop that needs neither -- one whose guard already gives its
+  measure -- needs no loop-spec at all."
   [f bindings opts]
   (let [where (str "`loop-spec " f "`")]
     (when-not (simple-sym? f)
@@ -492,15 +484,20 @@
     (when-not (and (vector? bindings) (every? simple-sym? bindings) (apply distinct? bindings))
       (fail! where " needs distinct simple loop binding names, had: " (pr-str bindings)))
     (when-not (map? opts)
-      (fail! where " takes an options map with :invariant and :decreases"))
+      (fail! where " takes an options map with :invariant and/or :decreases"))
     (when-let [bad (seq (remove #{:invariant :decreases} (keys opts)))]
       (fail! where " has unknown options " (pr-str bad) "; it takes :invariant and :decreases"))
-    (when-not (and (seq? (:invariant opts)) (= 'fn (first (:invariant opts)))
-                   (= 3 (count (:invariant opts)))
-                   (vector? (second (:invariant opts)))
-                   (= (count bindings) (count (second (:invariant opts)))))
+    (when (empty? opts)
+      (fail! where " gives neither :invariant nor :decreases; a loop whose guard gives its"
+             " measure needs no loop-spec"))
+    (when (and (contains? opts :invariant)
+               (not (and (seq? (:invariant opts)) (= 'fn (first (:invariant opts)))
+                         (= 3 (count (:invariant opts)))
+                         (vector? (second (:invariant opts)))
+                         (= (count bindings) (count (second (:invariant opts)))))))
       (fail! where " needs :invariant as (fn [" (str/join " " bindings) "] test)"))
-    (when-not (and (vector? (:decreases opts)) (seq (:decreases opts)))
+    (when (and (contains? opts :decreases)
+               (not (and (vector? (:decreases opts)) (seq (:decreases opts)))))
       (fail! where " :decreases must be a nonempty vector of integer expressions"))
     `(-register! '~(ns-name *ns*) :loop-spec '~{:fn f :bindings bindings :opts opts})))
 
@@ -798,7 +795,9 @@
     `(-register-proof! '~(ns-name *ns*) :hint '~[law-name m])))
 
 (defmacro decreases-via
-  "Prove a function's generated termination obligations with these proof hints."
+  "Hint every generated `f:decreases:N` law of fn f; a `hint` on one of
+  those names wins for that law. Needed only when the prover cannot prove
+  them unaided."
   [f m]
   (when-not (simple-sym? f)
     (fail! "`decreases-via` needs a simple fn name, had: `" (pr-str f) "`"))
@@ -2166,9 +2165,14 @@
     (when (and f (vector? params))
       (let [gens (try (mapv #(type->gen % (:tenv ctx)) (:params sig)) (catch Throwable _ nil))
             real @(ns-resolve (the-ns target) nm)
+            ;; a mutant whose termination rests on laws still to prove may
+            ;; not terminate, and running it could hang: only one the static
+            ;; check certifies outright is kept
             static-ok? (fn [body*]
-                         (let [f* (apply list (concat (take-while #(not= params %) f) [params] body*))]
-                           (:ok (static-check (assoc e ::forms-override {nm f*})))))
+                         (let [f* (apply list (concat (take-while #(not= params %) f) [params] body*))
+                               s (static-check (assoc e ::forms-override {nm f*}))]
+                           (and (:ok s)
+                                (not-any? #(= nm (:fn %)) (:decreases-obligations s)))))
             run (fn [g args] (try {:ok (apply g args)} (catch Throwable _ ::threw)))
             differ (fn [g]
                      (when gens
@@ -2513,7 +2517,7 @@
                         :else (recur (rest ps) (rest ts) (conj out (first ps)))))]
         (let [attrs (cond-> attrs
                       decreases (assoc :writ/decreases decreases)
-                      (and decreases requires) (assoc :writ/requires requires))]
+                      requires (assoc :writ/requires requires))]
           (apply list (concat [head (vary-meta name assoc :tag (:ret sig))]
                               (when doc [doc]) (when attrs [attrs])
                               [params*] body))))))))
@@ -2522,44 +2526,13 @@
 
 (declare ns-names core-name?)
 
-(defn- loop-forms [form]
-  (filter #(and (seq? %) (= 'loop (first %))) (tree-seq coll? seq form)))
-
-(defn- recur-form? [x]
-  (and (seq? x) (= 'recur (first x))))
-
 (defn- validate-loop-specs! [target loop-specs forms]
   (doseq [{:keys [fn bindings]} loop-specs]
     (let [f (first (filter #(and (ck/defn-form? %) (= fn (second %))) forms))]
       (when-not f
         (fail! "`loop-spec " fn "` names no defn in " target))
-      (let [body (:body (defn-parts f))
-            loops (loop-forms body)]
-        (when (empty? loops)
-          (fail! "`loop-spec " fn "` names no loop in the implementation"))
-        (when (< 1 (count loops))
-          (fail! "`loop-spec " fn "` supports exactly one loop, found " (count loops)))
-        (when-not (and (= 1 (count body)) (= 'loop (ffirst body)))
-          (fail! "`loop-spec " fn "` needs the loop to be the fn's tail expression"))
-        (let [[_ test continue exit] (nth (first body) 2)]
-          (when-not (and (= 4 (count (nth (first body) 2))) (= 'if (first (nth (first body) 2))))
-            (fail! "`loop-spec " fn "` needs one `if` as the loop body, with the continue branch"
-                   " and a normal exit expression"))
-          (when-not (= (* 2 (count bindings)) (count (second (first body))))
-            (fail! "`loop-spec " fn "` has " (count bindings) " positional binding(s), but the loop has "
-                   (quot (count (second (first body))) 2)
-                   "; make the spec binding vector match the loop's binding order"))
-          (let [r1 (some recur-form? (tree-seq coll? seq continue))
-                r2 (some recur-form? (tree-seq coll? seq exit))]
-            (when (and r1 r2)
-              (fail! "`loop-spec " fn "` needs all `recur` forms in the continue branch,"
-                     " and a normal exit expression in the other"))
-            (when-not (or r1 r2)
-              (fail! "`loop-spec " fn "` needs a continue branch containing `recur`"
-                     " and a normal exit expression in the other branch"))
-            (when-not (recur-form? (if r1 continue exit))
-              (fail! "`loop-spec " fn "` currently needs the continue branch to be one tail `recur`;"
-                     " nested or multiple `recur` forms are not supported")))))))
+      (when-let [why (loop/shape-problem f (count bindings))]
+        (fail! "`loop-spec " fn "` " why))))
   nil)
 
 (defn- validate-decreases-via! [e]
@@ -2613,7 +2586,16 @@
             [nsf others] [(filter #(head? % "ns") forms*) (remove #(head? % "ns") forms*)]]
         (binding [ck/*affine* false
                   ck/*descend-all* true
-                  ck/*loop-spec-fns* (set (map :fn (:loop-specs e)))
+                  ;; a loop-spec's fn, and a fn whose tail loop terminates by
+                  ;; a measure read off its guard, certified with no spec
+                  ck/*loop-spec-fns* (into (set (map :fn (:loop-specs e)))
+                                           (for [f others
+                                                 :when (and (ck/defn-form? f)
+                                                            (contains? anns (second f))
+                                                            (not-any? #(= (second f) (:fn %)) (:loop-specs e))
+                                                            (binding [loop/*target* target]
+                                                              (loop/terminates? f (get anns (second f)))))]
+                                             (second f)))
                   ck/*decreases-via* (set (keys (get-in e [::proof :decreases-via])))
                   ck/*decreases-obligations* (atom [])
                   ty/*tagged* true
@@ -2636,9 +2618,15 @@
               _ (doseq [[f _] (get-in e [::proof :decreases-via])]
                   (when-not (some #(and (= f (:fn %)) (= :decreases (:kind %))) obligations)
                     (fail! "`decreases-via " f "` names a fn with no self-call or function-tail `recur`")))
-              proofs (loop/check-specs (:loop-specs e) anns (:contracts e) others)
+              specs (binding [loop/*target* target]
+                      (mapv (fn [spec]
+                            (loop/complete spec anns (:contracts e)
+                                           (first (filter #(and (seq? %) (= (:fn spec) (second %))) others))))
+                          (:loop-specs e)))
+              proofs (binding [loop/*target* target]
+                       (loop/check-specs specs anns (:contracts e) others))
               evidence (into {}
-                             (for [spec (:loop-specs e)
+                             (for [spec specs
                                    :let [f (first (filter #(and (seq? %) (= (:fn spec) (second %))) others))]]
                                [(:fn spec) {:target target :form f :spec spec :sig (get anns (:fn spec))}]))]
           {:ok true :defns defns :loop-proofs proofs :loop-evidence evidence
@@ -4048,8 +4036,8 @@
                               (apply str
                                      (for [{:keys [bindings opts]} (filter #(= f (:fn %)) (:loop-specs e))]
                                        (str "\n    loop-spec " f " " (pr-str bindings)
-                                            "\n      invariant: " (pr-str (nth (:invariant opts) 2))
-                                            "\n      decreases: " (pr-str (:decreases opts)))))
+                                            (when-let [i (:invariant opts)] (str "\n      invariant: " (pr-str (nth i 2))))
+                                            "\n      decreases: " (if-let [d (:decreases opts)] (pr-str d) "read off the loop guard"))))
                               (if (seq ls)
                                 (str "\n    laws: " (str/join ", " ls))
                                 "\n    laws: none")
@@ -4974,8 +4962,8 @@
                        ", view " (abbreviated (:view q)) ", fn " (abbreviated (:fn q))
                        (when (seq (:examples q)) (str ", keys " (abbreviated (:examples q))))
                        (when (:numeric-loop-warning q)
-                         "; successive integer keys: review the instantiation shape for a matching loop"
-                         " (a warning, not a verdict)")))))))
+                         (str "; successive integer keys: review the instantiation shape for a matching loop"
+                              " (a warning, not a verdict)"))))))))
 
 (defn format-report
   "The report as text for an agent or a person: what failed and why."
@@ -5207,7 +5195,19 @@
                          "\n  the prover: " (or why "no proof found")
                          "\n  A lemma must be proved before a law may cite it: give it a hint,"
                          "\n  or a lemma of its own.")))
-       (apply str (for [{l :law why :unproved st :status need :require stuck :stuck g :graph} laws :when (= :unproved st)
+       (apply str (for [{l :law why :unproved st :status stuck :stuck term :termination} laws
+                        :when (and term (= :unproved st))
+                        :let [f (first (str/split (str l) #":"))]]
+                    (str "\n\nlaw `" l "` (termination) is not proved, and termination must be"
+                         "\n  proved; testing cannot stand in for it"
+                         "\n  the prover: " (or why "no proof found")
+                         (format-stuck stuck)
+                         "\n  State the fact it needs as a lemma in the proof namespace and cite it:"
+                         "\n  (decreases-via " f " {:use [the-lemma]})   ; every call of `" f "`"
+                         "\n  (hint " l " {:use [the-lemma]})   ; this call only"
+                         "\n  or choose a :decreases measure in the linear fragment the solver proves directly.")))
+       (apply str (for [{l :law why :unproved st :status need :require stuck :stuck g :graph term :termination} laws
+                        :when (and (= :unproved st) (not term))
                         ;; a graph's law is let off proof in the graph, by its state and step
                         :let [[_ state step] (when g (str/split (str l) #":"))
                               step (some-> step (str/replace #"[.#].*$" ""))]]
@@ -7350,8 +7350,12 @@
              data-tenv (tenv-of data)
              deferred (mapv #(termination/law % (get anns (:fn %)))
                             (:decreases-obligations static))
-             deferred-hints (into {} (for [{:keys [name fn]} deferred]
-                                       [name (get-in proof-e [:decreases-via fn])]))
+             ;; decreases-via's hint for each of its fn's laws; a law's own
+             ;; hint, by its generated name, wins
+             deferred-hints (into {} (for [{:keys [name fn]} deferred
+                                           :let [h (get-in proof-e [:decreases-via fn])]
+                                           :when h]
+                                       [name h]))
              laws (-> (vec deferred)
                       (into (vec laws))
                       (into (ensures-laws e))
@@ -7443,7 +7447,7 @@
              _ (check-level! "`check`" level)
              results (mapv #(cond-> % (contains? lemma-names (:law %)) (assoc :lemma true)) results)
              imports (imports-of spec-ns e opts)
-             proof-run (timed :prover #(prove-laws results (assoc opts ::hints (merge (:hints proof-e) deferred-hints) ::proof-ns (:ns proof-e)
+             proof-run (timed :prover #(prove-laws results (assoc opts ::hints (merge deferred-hints (:hints proof-e)) ::proof-ns (:ns proof-e)
                                                    ::loop-proofs (:loop-proofs static)
                                                    ::loop-evidence (:loop-evidence static)
                                                    ::components (::components e)

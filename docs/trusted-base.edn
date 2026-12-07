@@ -9,7 +9,7 @@
   {:path "src/writ/canonical.clj"
    :sha256 "6684b25a21325bb61d0f65ac1078d55b6606626ec65a16106604b9e9dc2efb95"}
   {:path "src/writ/check.clj"
-   :sha256 "2c4c1b713c940f3b78fa1fb644f5a05e724dc00772d4fcacd6d67d56879be91e"}
+   :sha256 "ab0bca3b8657e909c3b86f4aa91bcfd47973dc86622a14674c781235f01ac796"}
   {:path "src/writ/core.clj"
    :sha256 "24098709cebbb2860f65a60e82246ccf1943f6cbab2ca271e83b569574374ea2"}
   {:path "src/writ/data.clj"
@@ -23,7 +23,7 @@
   {:path "src/writ/law.clj"
    :sha256 "c488492722ea45740b602c6055ddb1a06f528d6b65eeb0c3d8a578b5379e5d8b"}
   {:path "src/writ/loop.clj"
-   :sha256 "8c44c88673e7d0589a156c2d72fc81bf92fef1bbcb00b974f8d455a29e26135e"}
+   :sha256 "ea21e3384defab945eccf68819fcdb3c298fb34e1bf8791264529db093b8095f"}
   {:path "src/writ/lower.clj"
    :sha256 "f21c2cbd642d01b6bbc45cae11e8561f08563ad998887e7d01f9c6a3bc056cf8"}
   {:path "src/writ/match.clj"
@@ -45,7 +45,7 @@
   {:path "src/writ/prove/smt.clj"
    :sha256 "001a68b29fd630abc912beeb3413416736a7c9f25fce3fb35bfb4b436eef1393"}
   {:path "src/writ/prove/symbolic.clj"
-   :sha256 "0785b9cbc5c352e22d5b8b3e99c7b5294ad33b6ff4f201aa6d9bc547a3829288"}
+   :sha256 "83f27af913c91a39c33eb2a41860bbc220642204283ff29ade3bfeb1938a8924"}
   {:path "src/writ/prove/term.clj"
    :sha256 "a3b520e9909bc3cb01071a1480c9d983a23876be0e4e17771630cfac6ce829e6"}
   {:path "src/writ/prove/translate.clj"
@@ -59,11 +59,9 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "75453d2933d987affea77a6aa875d18b78e71e5a636afae69264cc0f99dca232"}
   {:path "src/writ/spec.clj"
-   :sha256 "e09999288f2a470e9ba9ad6c520622c0d87a7f1b9287b111dd35a4bebb892860"}
+   :sha256 "4f9b952e3fcbe0fae5bd5a235ef733564ad35b103168108250c998a85213a4e8"}
   {:path "src/writ/termination.clj"
-   :sha256 "44b079de45cf4b22c27cb0c791605461eacd5a861191ceb42a8ffd0c10e9aacd"}
-  {:path "src/writ/trigger.clj"
-   :sha256 "c27a9fd81ab48349c3aa8703c288d1851ed29d5011c9dd0dcd82128d46fbb9b9"}
+   :sha256 "1fe6626b422fe3b77b73f0b8af93aaf1a53c3573d80dbe9a2a3043c412d16330"}
   {:path "src/writ/types.clj"
    :sha256 "e8e7171e911a90928cd04f53053118a40bad060a5ba4305b18e04b515745aa70"}
   {:path "src/writ/uses.clj"

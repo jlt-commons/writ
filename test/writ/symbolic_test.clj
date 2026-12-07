@@ -372,7 +372,7 @@
     (is (false? (:saturated profile)))))
 
 (deftest cached-profiles-are-preserved-or-omitted-not-fabricated-empty
-  (let [cache-dir ".superpowers/sdd/2026-12-06-quantifier-profiling/cache"
+  (let [cache-dir ".writ-cache/test-quantifier-profiling"
         _ (when (fs/exists? cache-dir) (fs/delete-tree cache-dir))
         opts {:seed 1 :profile true :cache-dir cache-dir}
         first-report (spec/check 'writ.spec-demo.ledger-spec opts)
@@ -389,3 +389,12 @@
                {:total 1 :rounds 1
                 :quantifiers [{:count 1 :generation 0 :view [] :fn 'f :examples [large-key]}]})]
     (is (< (count text) 1000))))
+
+(deftest profile-text-states-the-whole-matching-loop-warning
+  (let [text (spec/quantifier-profile-text
+               'law
+               {:total 2 :rounds 2
+                :quantifiers [{:count 2 :generation 0 :view [] :fn 'f :examples [0 1]
+                               :numeric-loop-warning true}]})]
+    (is (str/includes? text "successive integer keys"))
+    (is (str/includes? text "a warning, not a verdict"))))

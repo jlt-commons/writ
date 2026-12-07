@@ -137,3 +137,48 @@
                               '(forall [n Int] (= (writ.spec-demo.loop-count/count-to n) n)))
           broadened (assoc broadened :id (canonical/content-id (dissoc broadened :id)))]
       (is (not (:ok (bundle/verify broadened)))))))
+
+
+;; --- what a loop leaves out is inferred --------------------------------------
+
+(deftest an-omitted-loop-measure-is-read-off-the-guard
+  (let [r (spec/check 'writ.spec-demo.loop-inferred-spec {:seed 42})
+        evidence (:writ.spec/proof-evidence r)]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status (first (filter #(= 'count-to:ensures (:law %)) (:laws r))))))
+    (is (= '[(- n i)] (get-in evidence [:laws 0 :loop :spec :opts :decreases])))
+    (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))
+    (is (re-find #"decreases: read off the loop guard"
+                 (spec/plan 'writ.spec-demo.loop-inferred-spec)))))
+
+(deftest a-loop-with-no-spec-terminates-by-its-guard
+  (is (:ok (:static (spec/check 'writ.spec-demo.loop-stride-spec {:seed 42})))))
+
+(deftest a-loop-whose-guard-gives-no-measure-is-still-rejected
+  (let [r (spec/check 'writ.spec-demo.loop-stuck-spec {:seed 42})]
+    (is (not (:ok r)))
+    (is (re-find #"does not descend.*:decreases measure" (get-in r [:static :error])))))
+
+(deftest a-loop-spec-must-say-something
+  (is (thrown-with-msg? Exception #"neither :invariant nor :decreases"
+        (macroexpand-1 '(writ.spec/loop-spec f [i] {})))))
+
+
+;; --- loops that never stop are not certified ---------------------------------
+
+(deftest non-integer-loop-bindings-get-no-integer-measure
+  ;; (/ n 2) is a ratio and (double n) a double: (mod x 1) never reaches 0
+  (doseq [s '[writ.spec-demo.loop-ratio-spec writ.spec-demo.loop-double-spec]]
+    (require s)
+    (is (not (:ok (:static (spec/check s {:seed 42})))) (str s))))
+
+(deftest a-macro-loop-in-the-exit-branch-cannot-swap-the-branches
+  (doseq [s '[writ.spec-demo.loop-macro-exit-spec writ.spec-demo.loop-macro-exit-ls-spec]]
+    (require s)
+    (is (not (:ok (:static (spec/check s {:seed 42})))) (str s))))
+
+(deftest a-recur-written-by-a-macro-is-counted
+  (doseq [s '[writ.spec-demo.loop-recur-macro-spec writ.spec-demo.loop-recur-macro-ls-spec]]
+    (require s)
+    (let [r (spec/check s {:seed 42})]
+      (is (not (:ok (:static r))) (str s)))))

@@ -28,6 +28,40 @@
                      :termination/unsupported-node (:op ast)
                      :node ast}))))
 
+(defn guard-measures
+  "Candidate measures read off the body's `if` tests: for each integer
+  comparison, the distance left until it flips -- (< i n) gives (- n i) --
+  that distance from each name on the moving side, and each plus one, so
+  a step past the bound can still land at zero."
+  [body-ast]
+  (let [tests (->> body-ast
+                   (tree-seq (some-fn map? sequential?) #(if (map? %) (vals %) (seq %)))
+                   (filter #(and (map? %) (= :if (:op %))))
+                   (map :test))
+        gaps (fn [hi lo]
+               (cons (list '- hi lo)
+                     (for [x (distinct (filter symbol? (tree-seq seq? rest lo)))
+                           :when (not= x lo)]
+                       (list '- hi x))))]
+    (->> (for [t tests
+               :when (= :invoke (:op t))
+               :let [h (some-> (get-in t [:fn :name]) name symbol)
+                     args (try (mapv form (:args t)) (catch Exception _ nil))
+                     [a b] args]
+               :when args
+               d (case [h (count args)]
+                   [< 2] (gaps b a)
+                   [<= 2] (gaps b a)
+                   [> 2] (gaps a b)
+                   [>= 2] (gaps a b)
+                   ([pos? 1] [zero? 1]) [a]
+                   [neg? 1] [(list '- a)]
+                   [])
+               m [d (list 'inc d)]]
+           [m])
+         distinct
+         (take 16))))
+
 (defn- render [ast]
   (form ast))
 
