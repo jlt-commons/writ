@@ -2601,23 +2601,97 @@
                "`; loop termination lemmas are not supported in this increment"))))
   nil)
 
+(defn- static-forms
+  "The target's top-level forms, each defn a mutant stands in for read as
+  the mutant's source."
+  [{:keys [target] :as e}]
+  (cond->> (book/read-forms (source-url target))
+    ;; a mutant's source in place of the fn's own
+    (::forms-override e)
+    (mapv #(if (and (ck/defn-form? %) (contains? (::forms-override e) (second %)))
+             (get (::forms-override e) (second %))
+             %))))
+
+(defn- defn-privacy
+  "{name private?} for each defn among forms."
+  [forms]
+  (into {} (keep (fn [f] (when (ck/defn-form? f)
+                           (let [p (defn-parts f)]
+                             [(:name p) (or (= "defn-" (name (first f)))
+                                            (boolean (:private (meta (:name p)))))]))))
+        forms))
+
+(defn- static-loop-spec-fns
+  "A loop-spec's fn, and a fn whose tail loop terminates by a measure read
+  off its guard, certified with no spec."
+  [{:keys [target] :as e} anns others]
+  (into (set (map :fn (:loop-specs e)))
+        (for [f others
+              :when (and (ck/defn-form? f)
+                         (contains? anns (second f))
+                         (not-any? #(= (second f) (:fn %)) (:loop-specs e))
+                         (binding [loop/*target* target]
+                           (loop/terminates? f (get anns (second f)))))]
+          (second f))))
+
+(defn- static-extra-sigs
+  "The signatures the spec assumes, by the qualified name an alias
+  resolves to, and by a name the target refers."
+  [e nsf refs]
+  (let [sig-of #(unbang (erase (get (:assumes e) %) refs))
+        {:keys [refers] :as names} (some-> (first nsf) ns-names)]
+    (merge (into {} (for [q (keys (:assumes e))] [q (sig-of q)]))
+           ;; a core fn by its plain name, where the
+           ;; code reads that name as core's
+           (into {} (for [q (keys (:assumes e))
+                          :when (and (= "clojure.core" (namespace q))
+                                     (core-name? names (symbol (name q))))]
+                      [(symbol (name q)) (sig-of q)]))
+           (into {} (for [[r q] refers :when (contains? (:assumes e) q)]
+                      [r (sig-of q)])))))
+
+(defn- static-loop-results
+  "After the book is checked: each decreases-via fn must have its
+  obligation, and the loop-specs are completed and proved.  The result
+  of a static check that passes."
+  [{:keys [target] :as e} defns anns others]
+  (let [obligations @ck/*decreases-obligations*
+        _ (doseq [[f _] (get-in e [::proof :decreases-via])]
+            (when-not (some #(and (= f (:fn %)) (= :decreases (:kind %))) obligations)
+              (fail! "`decreases-via " f "` names a fn with no self-call or function-tail `recur`")))
+        specs (binding [loop/*target* target]
+                (mapv (fn [spec]
+                        (loop/complete spec anns (:contracts e)
+                                       (first (filter #(and (seq? %) (= (:fn spec) (second %))) others))))
+                      (:loop-specs e)))
+        proofs (binding [loop/*target* target]
+                 (loop/check-specs specs anns (:contracts e) others))
+        evidence (into {}
+                       (for [spec specs
+                             :let [f (first (filter #(and (seq? %) (= (:fn spec) (second %))) others))]]
+                         [(:fn spec) {:target target :form f :spec spec :sig (get anns (:fn spec))}]))]
+    {:ok true :defns defns :loop-proofs proofs :loop-evidence evidence
+     :decreases-obligations obligations}))
+
+(defn- annotate-signed
+  "forms, each defn the spec signs annotated with its type and contract."
+  [e anns forms]
+  (mapv (fn [f]
+          (if (and (ck/defn-form? f) (contains? anns (second f)))
+            (annotate-defn f (get anns (second f))
+                           (get-in e [:contracts (second f) :decreases])
+                           (get-in e [:contracts (second f) :requires]))
+            f))
+        forms))
+
 (defn- static-check
   "Run writ's rules over the target's source with the spec's types, each
   refinement read as its base type.  Returns {:ok true :defns {name
   private?}} or {:ok false :error msg}."
   [{:keys [target data anns] :as e}]
   (try
-    (let [forms (cond->> (book/read-forms (source-url target))
-                  ;; a mutant's source in place of the fn's own
-                  (::forms-override e)
-                  (mapv #(if (and (ck/defn-form? %) (contains? (::forms-override e) (second %)))
-                           (get (::forms-override e) (second %))
-                           %)))
-          defns (into {} (keep (fn [f] (when (ck/defn-form? f)
-                                         (let [p (defn-parts f)]
-                                           [(:name p) (or (= "defn-" (name (first f)))
-                                                          (boolean (:private (meta (:name p)))))]))))
-                      forms)
+    (let [forms (static-forms e)
+          defns (defn-privacy forms)
           missing (remove #(contains? defns %) (sort (keys anns)))
           refs (refines-of e)
           ;; to the type checker a ! type is its plain type: NaN is a Double
@@ -2630,66 +2704,92 @@
                "` defines no fn `" (first missing) "`"))
       (validate-decreases-via! e)
       (validate-loop-specs! target (:loop-specs e) forms)
-      (let [forms* (mapv (fn [f]
-                           (if (and (ck/defn-form? f) (contains? anns (second f)))
-                             (annotate-defn f (get anns (second f))
-                                            (get-in e [:contracts (second f) :decreases])
-                                            (get-in e [:contracts (second f) :requires]))
-                             f))
-                         forms)
+      (let [forms* (annotate-signed e anns forms)
             [nsf others] [(filter #(head? % "ns") forms*) (remove #(head? % "ns") forms*)]]
         (binding [ck/*affine* false
                   ck/*descend-all* true
-                  ;; a loop-spec's fn, and a fn whose tail loop terminates by
-                  ;; a measure read off its guard, certified with no spec
-                  ck/*loop-spec-fns* (into (set (map :fn (:loop-specs e)))
-                                           (for [f others
-                                                 :when (and (ck/defn-form? f)
-                                                            (contains? anns (second f))
-                                                            (not-any? #(= (second f) (:fn %)) (:loop-specs e))
-                                                            (binding [loop/*target* target]
-                                                              (loop/terminates? f (get anns (second f)))))]
-                                             (second f)))
+                  ck/*loop-spec-fns* (static-loop-spec-fns e anns others)
                   ck/*decreases-via* (set (keys (get-in e [::proof :decreases-via])))
                   ck/*decreases-obligations* (atom [])
                   ty/*tagged* true
                   book/*forms-accepted* spec-forms-accepted
-                  ;; by the qualified name an alias resolves to, and by a
-                  ;; name the target refers
-                  book/*extra-sigs* (let [sig-of #(unbang (erase (get (:assumes e) %) refs))
-                                          {:keys [refers] :as names} (some-> (first nsf) ns-names)]
-                                      (merge (into {} (for [q (keys (:assumes e))] [q (sig-of q)]))
-                                             ;; a core fn by its plain name, where the
-                                             ;; code reads that name as core's
-                                             (into {} (for [q (keys (:assumes e))
-                                                            :when (and (= "clojure.core" (namespace q))
-                                                                       (core-name? names (symbol (name q))))]
-                                                        [(symbol (name q)) (sig-of q)]))
-                                             (into {} (for [[r q] refers :when (contains? (:assumes e) q)]
-                                                        [r (sig-of q)]))))]
+                  book/*extra-sigs* (static-extra-sigs e nsf refs)]
           (book/check-book (vec (concat nsf data others)))
-        (let [obligations @ck/*decreases-obligations*
-              _ (doseq [[f _] (get-in e [::proof :decreases-via])]
-                  (when-not (some #(and (= f (:fn %)) (= :decreases (:kind %))) obligations)
-                    (fail! "`decreases-via " f "` names a fn with no self-call or function-tail `recur`")))
-              specs (binding [loop/*target* target]
-                      (mapv (fn [spec]
-                            (loop/complete spec anns (:contracts e)
-                                           (first (filter #(and (seq? %) (= (:fn spec) (second %))) others))))
-                          (:loop-specs e)))
-              proofs (binding [loop/*target* target]
-                       (loop/check-specs specs anns (:contracts e) others))
-              evidence (into {}
-                             (for [spec specs
-                                   :let [f (first (filter #(and (seq? %) (= (:fn spec) (second %))) others))]]
-                               [(:fn spec) {:target target :form f :spec spec :sig (get anns (:fn spec))}]))]
-          {:ok true :defns defns :loop-proofs proofs :loop-evidence evidence
-           :decreases-obligations obligations}))))
+          (static-loop-results e defns anns others))))
     (catch Throwable e
       {:ok false :error (or (ex-message e) (str e))})))
 
 (defn- form-name [f]
   (when (and (seq? f) (symbol? (second f))) (second f)))
+
+(defn- scan-form-status
+  "[status why] of form f, named nm: checked against the ns forms nsf and
+  the forms kept above it, or blocked by a name it uses that did not pass."
+  [nsf kept blocked nm f]
+  (let [dep (first (keep #(when (symbol? %)
+                            (let [s (symbol (name %))]
+                              (when (and (not= nm s) (contains? blocked s)) s)))
+                         (tree-seq coll? seq (rest f))))]
+    (if dep
+      [(get blocked dep)
+       (str "it uses `" dep "`, which "
+            (if (= :needs-ann (get blocked dep))
+              "needs an `ann` first"
+              "writ cannot check"))]
+      (try
+        (binding [ck/*affine* false
+                  ck/*descend-all* true
+                  ty/*tagged* true
+                  book/*forms-accepted* spec-forms-accepted]
+          (book/check-book (vec (concat nsf kept [f]))))
+        [:ok nil]
+        (catch Throwable e
+          (let [m (str/replace (or (ex-message e) (str e)) #"^Writ: " "")]
+            [(if (str/includes? m "must be a finite collection") :needs-ann :no)
+             m]))))))
+
+(defn- scan-rows
+  "A row per form of body, each checked in order against the ns forms nsf
+  and the forms above it that passed."
+  [nsf body]
+  (loop [fs body, kept [], blocked {}, out []]
+    (if-let [f (first fs)]
+      (let [nm (form-name f)
+            [status why] (scan-form-status nsf kept blocked nm f)]
+        (recur (rest fs)
+               (if (= :ok status) (conj kept f) kept)
+               (if (and nm (not= :ok status)) (assoc blocked nm status) blocked)
+               (conj out (cond-> {:name nm :head (first f) :status status
+                                  :private? (boolean (or (head? f "defn-")
+                                                         (and nm (:private (meta nm)))))}
+                           why (assoc :why why)))))
+      out)))
+
+(defn- scan-label
+  "A scanned form's name, with its head when it is no def or defn, and
+  whether it is private."
+  [{:keys [name head private?]}]
+  (str (or name head)
+       (when-not (contains? #{"defn" "defn-" "def"} (clojure.core/name head))
+         (str " (" head ")"))
+       (when private? " (private)")))
+
+(defn- scan-message
+  "The summary of a scan of target's rows, to read."
+  [target rows]
+  (let [group (fn [k title]
+                (when-let [rs (seq (filter #(= k (:status %)) rows))]
+                  (str "\n\n" title
+                       (apply str (for [r rs]
+                                    (str "\n  " (scan-label r)
+                                         (when (:why r) (str ": " (:why r)))))))))
+        n (fn [k] (count (filter #(= k (:status %)) rows)))]
+    (str "writ.spec/scan " target ": " (n :ok) " of " (count rows)
+         " forms can be checked"
+         (when (pos? (n :needs-ann)) (str ", " (n :needs-ann) " more once signed"))
+         (group :ok "can be checked:")
+         (group :needs-ann "can be checked once an `ann` types its collection:")
+         (group :no "cannot be checked:"))))
 
 (defn scan
   "Which of `target`'s top-level forms writ could check, before any spec is
@@ -2703,59 +2803,10 @@
   (let [forms (book/read-forms (source-url target))
         nsf (filterv #(head? % "ns") forms)
         body (remove #(or (head? % "ns") (head? % "comment")) forms)
-        rows (loop [fs body, kept [], blocked {}, out []]
-               (if-let [f (first fs)]
-                 (let [nm (form-name f)
-                       dep (first (keep #(when (symbol? %)
-                                           (let [s (symbol (name %))]
-                                             (when (and (not= nm s) (contains? blocked s)) s)))
-                                        (tree-seq coll? seq (rest f))))
-                       [status why]
-                       (if dep
-                         [(get blocked dep)
-                          (str "it uses `" dep "`, which "
-                               (if (= :needs-ann (get blocked dep))
-                                 "needs an `ann` first"
-                                 "writ cannot check"))]
-                         (try
-                           (binding [ck/*affine* false
-                                     ck/*descend-all* true
-                                     ty/*tagged* true
-                                     book/*forms-accepted* spec-forms-accepted]
-                             (book/check-book (vec (concat nsf kept [f]))))
-                           [:ok nil]
-                           (catch Throwable e
-                             (let [m (str/replace (or (ex-message e) (str e)) #"^Writ: " "")]
-                               [(if (str/includes? m "must be a finite collection") :needs-ann :no)
-                                m]))))]
-                   (recur (rest fs)
-                          (if (= :ok status) (conj kept f) kept)
-                          (if (and nm (not= :ok status)) (assoc blocked nm status) blocked)
-                          (conj out (cond-> {:name nm :head (first f) :status status
-                                             :private? (boolean (or (head? f "defn-")
-                                                                    (and nm (:private (meta nm)))))}
-                                      why (assoc :why why)))))
-                 out))
-        label (fn [{:keys [name head private?]}]
-                (str (or name head)
-                     (when-not (contains? #{"defn" "defn-" "def"} (clojure.core/name head))
-                       (str " (" head ")"))
-                     (when private? " (private)")))
-        group (fn [k title]
-                (when-let [rs (seq (filter #(= k (:status %)) rows))]
-                  (str "\n\n" title
-                       (apply str (for [r rs]
-                                    (str "\n  " (label r)
-                                         (when (:why r) (str ": " (:why r)))))))))
-        n (fn [k] (count (filter #(= k (:status %)) rows)))]
+        rows (scan-rows nsf body)]
     {:target target
      :forms rows
-     :message (str "writ.spec/scan " target ": " (n :ok) " of " (count rows)
-                   " forms can be checked"
-                   (when (pos? (n :needs-ann)) (str ", " (n :needs-ann) " more once signed"))
-                   (group :ok "can be checked:")
-                   (group :needs-ann "can be checked once an `ann` types its collection:")
-                   (group :no "cannot be checked:"))}))
+     :message (scan-message target rows)}))
 
 ;; --- the call graph --------------------------------------------------------------
 
@@ -2971,57 +3022,75 @@
   [ns-sym f]
   (flow-facts* (ns-context (book/read-forms (source-url ns-sym))) f))
 
+(defn- flow-link-error
+  "What is wrong with link a -> b of a flow chain of fn f, by its facts,
+  where pos gives each parameter's position; nil when nothing is."
+  [f facts pos a b]
+  (let [t (if (contains? pos a) [:param (pos a)] [:call a])
+        from (str "`" a "`")]
+    (cond
+      (= :result b)
+      (when-not (contains? (:result facts) t)
+        (str "what `" f "` returns does not come from " from))
+
+      (not-any? #(= b (:g %)) (:calls facts))
+      (str "`" f "` never calls `" b "`")
+
+      (not-any? #(and (= b (:g %)) (some (fn [x] (contains? x t)) (:args %)))
+                (:calls facts))
+      (str "`" b "` is never given anything that comes from " from))))
+
+(defn- flow-shape-errors
+  "The names in a flow of f that are neither its parameters ps nor fns of
+  target, and a parameter count f does not take."
+  [f target ps facts unknown]
+  (concat
+    (for [l unknown]
+      (str "the flow of `" f "` names `" l "`, which is neither a parameter of `" f
+           "` nor a fn of " target))
+    (when (not= (count ps) (:arity facts))
+      [(str "the flow of `" f "` names " (count ps) " parameter(s), but `" f "` takes "
+            (:arity facts))])))
+
+(defn- flow-form-errors
+  "What is wrong with a `flow` of fn f, whose facts were read from
+  target's source: an fn it cannot find or read, names it does not know,
+  or a link of a chain the data does not follow."
+  [{:keys [f target ps chains facts unknown]}]
+  (cond
+    (nil? facts)
+    [(str "the spec gives `" f "` a flow, but " target " defines no fn `" f "`")]
+
+    (:unreadable facts)
+    [(str "writ cannot follow the data through `" f "`: " (:unreadable facts))]
+
+    (or (seq unknown) (not= (count ps) (:arity facts)))
+    (flow-shape-errors f target ps facts unknown)
+
+    :else
+    (let [pos (zipmap ps (range))]
+      (distinct
+        (for [c chains, [a b] (partition 2 1 c)
+              err [(flow-link-error f facts pos a b)]
+              :when err]
+          err)))))
+
 (defn- check-flows
   "Each `flow` form against the source of the namespace its fn is in."
   [{:keys [target flows]} forms forms-of]
   (vec (for [[qf ps chains] flows]
            (let [[hns f] (home target qf)
                  ctx (ns-context (if (= hns target) forms (forms-of hns)))
-                 target hns
                  facts (try (flow-facts* ctx f)
                             (catch Throwable ex {:unreadable (or (ex-message ex) (str ex))}))
                  pos (zipmap ps (range))
-                 tok #(if (contains? pos %) [:param (pos %)] [:call %])
                  show #(if (= :result %) "result" (str %))
                  unknown (distinct (for [c chains, l c
                                          :when (and (symbol? l) (not (contains? pos l))
                                                     (nil? (namespace l)) (not (contains? (:own ctx) l)))]
                                      l))
-                 errors
-                 (cond
-                   (nil? facts)
-                   [(str "the spec gives `" f "` a flow, but " target " defines no fn `" f "`")]
-
-                   (:unreadable facts)
-                   [(str "writ cannot follow the data through `" f "`: " (:unreadable facts))]
-
-                   (or (seq unknown) (not= (count ps) (:arity facts)))
-                   (concat
-                     (for [l unknown]
-                       (str "the flow of `" f "` names `" l "`, which is neither a parameter of `" f
-                            "` nor a fn of " target))
-                     (when (not= (count ps) (:arity facts))
-                       [(str "the flow of `" f "` names " (count ps) " parameter(s), but `" f "` takes "
-                             (:arity facts))]))
-
-                   :else
-                   (distinct
-                     (for [c chains, [a b] (partition 2 1 c)
-                           :let [t (tok a)
-                                 from (if (contains? pos a) (str "`" a "`") (str "`" a "`"))]
-                           err [(cond
-                                  (= :result b)
-                                  (when-not (contains? (:result facts) t)
-                                    (str "what `" f "` returns does not come from " from))
-
-                                  (not-any? #(= b (:g %)) (:calls facts))
-                                  (str "`" f "` never calls `" b "`")
-
-                                  (not-any? #(and (= b (:g %)) (some (fn [x] (contains? x t)) (:args %)))
-                                            (:calls facts))
-                                  (str "`" b "` is never given anything that comes from " from))]
-                           :when err]
-                       err)))]
+                 errors (flow-form-errors {:f f :target hns :ps ps :chains chains
+                                           :facts facts :unknown unknown})]
              (cond-> {:fn qf :chains (mapv #(str/join " -> " (map show %)) chains)
                       :status (if (seq errors) :failed :ok)}
                (seq errors) (assoc :errors (vec errors)))))))
@@ -3047,6 +3116,27 @@
           (recur (concat (rest todo) (filter #(nil? (namespace %)) (get g x))) (conj seen x)))
         seen))))
 
+(defn- qualified-graph
+  "Call graph `local` of namespace n, every fn by its qualified name."
+  [n local]
+  (let [q (fn [x] (if (namespace x) x (symbol (str n) (str x))))]
+    (into {} (for [[f cs] local] [(q f) (set (map q cs))]))))
+
+(defn- called-libs
+  "The namespaces call graph `local` calls into that are not in seen,
+  leaving out clojure.* and jolt.*."
+  [local seen]
+  (distinct (for [cs (vals local), c cs
+                  :let [lib (some-> (namespace c) symbol)]
+                  :when (and lib (not (re-find #"^(clojure|jolt)\." (str lib)))
+                             (not (contains? seen lib)))]
+              lib)))
+
+(defn- lib-forms
+  "[lib forms] for each of libs whose source forms-of can read."
+  [forms-of libs]
+  (keep (fn [lib] (when-let [fs (try (forms-of lib) (catch Throwable _ nil))] [lib fs])) libs))
+
 (defn- wide-graph
   "The call graph across the project namespaces reachable from ns-sym,
   every fn by its qualified name, so a reach can go from a shell through
@@ -3058,16 +3148,34 @@
       (if (contains? seen n)
         (recur (rest todo) seen g)
         (let [local (graph-of fs)
-              q (fn [x] (if (namespace x) x (symbol (str n) (str x))))
-              g (into g (for [[f cs] local] [(q f) (set (map q cs))]))
-              libs (distinct (for [cs (vals local), c cs
-                                   :let [lib (some-> (namespace c) symbol)]
-                                   :when (and lib (not (re-find #"^(clojure|jolt)\." (str lib)))
-                                              (not (contains? seen lib)))]
-                               lib))
-              more (keep (fn [lib] (when-let [fs (try (forms-of lib) (catch Throwable _ nil))] [lib fs])) libs)]
-          (recur (concat (rest todo) more) (conj seen n) g)))
+              more (lib-forms forms-of (called-libs local seen))]
+          (recur (concat (rest todo) more) (conj seen n) (into g (qualified-graph n local)))))
       g)))
+
+(defn- calls-reach-result
+  "A `calls` form of reach, {:through [...] :not [...]}, against the
+  graph across namespaces wide: every :through reached from qf's fn f
+  in namespace hns, and no :not."
+  [qf gs hns f wide]
+  (let [q (fn [x] (if (namespace x) x (symbol (str hns) (str x))))
+        ;; a path names the shell's own fns simply, as the spec does
+        plain (fn [x] (if (= (namespace x) (str hns)) (symbol (name x)) x))
+        reach (fn [g] (some->> (reach-path wide (q f) (q g)) (mapv plain)))
+        missing (vec (remove reach (:through gs)))
+        reached (vec (keep reach (:not gs)))]
+    (if (and (empty? missing) (empty? reached))
+      {:fn qf :calls gs :status :ok}
+      {:fn qf :calls gs :status :failed :unreached missing :reached reached})))
+
+(defn- calls-set-result
+  "A `calls` form of a set against what fn qf calls: no more, no less."
+  [qf gs actual]
+  (let [declared (set gs)
+        missing (vec (sort-by str (remove actual declared)))
+        extra (vec (sort-by str (remove declared actual)))]
+    (if (and (empty? missing) (empty? extra))
+      {:fn qf :calls gs :status :ok}
+      {:fn qf :calls gs :status :failed :missing missing :extra extra})))
 
 (defn- check-calls
   "Each `calls` form against the call graph of the namespace its fn is in:
@@ -3096,24 +3204,11 @@
              (map? gs)
              ;; reach is read across namespaces: a shell reaches a helper
              ;; through the core it calls
-             (let [wide (wide-graph hns (if (= hns target) forms (forms-of hns)) forms-of)
-                   q (fn [x] (if (namespace x) x (symbol (str hns) (str x))))
-                   ;; a path names the shell's own fns simply, as the spec does
-                   plain (fn [x] (if (= (namespace x) (str hns)) (symbol (name x)) x))
-                   reach (fn [g] (some->> (reach-path wide (q f) (q g)) (mapv plain)))
-                   missing (vec (remove reach (:through gs)))
-                   reached (vec (keep reach (:not gs)))]
-               (if (and (empty? missing) (empty? reached))
-                 {:fn qf :calls gs :status :ok}
-                 {:fn qf :calls gs :status :failed :unreached missing :reached reached}))
+             (calls-reach-result qf gs hns f
+                                 (wide-graph hns (if (= hns target) forms (forms-of hns)) forms-of))
 
              :else
-             (let [declared (set gs)
-                   missing (vec (sort-by str (remove actual declared)))
-                   extra (vec (sort-by str (remove declared actual)))]
-               (if (and (empty? missing) (empty? extra))
-                 {:fn qf :calls gs :status :ok}
-                 {:fn qf :calls gs :status :failed :missing missing :extra extra})))))))
+             (calls-set-result qf gs actual))))))
 
 ;; --- machines ----------------------------------------------------------------------
 
