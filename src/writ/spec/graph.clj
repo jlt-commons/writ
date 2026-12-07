@@ -373,6 +373,55 @@
           :prop (list 'forall (vec (interleave avs params)) (if pre (list '=> pre post) post))
           :explain (str "what `" f "` returns must meet its :ensures, " (pr-str (nth ensures 2)))})))
 
+(defn- partial-fns
+  "The fns some law of e says throw, with throws? of a call of them: their
+  laws say where, so they are partial by design."
+  [e]
+  (set (for [{:keys [prop]} (:laws e)
+             x (tree-seq coll? seq prop)
+             :when (and (seq? x) (= 'throws? (first x)) (seq? (second x)))
+             :let [f (first (second x))]
+             :when (symbol? f)]
+         f)))
+
+(defn total-laws
+  "A law per signed fn of the target, `f:total`: on arguments of f's
+  parameter types that meet its :requires, f returns without throwing.
+  Proving a law proves its terms return only where they do, so this is
+  what says they do; a fn a law says throws is left out."
+  [e]
+  (let [partial (partial-fns e)]
+    (vec (for [[f {:keys [params]}] (sort-by (comp str key) (:anns e))
+               :when (and (symbol? f) (nil? (namespace f)) (vector? params)
+                          (not (contains? partial f))
+                          ;; a private helper is no law's to call: its
+                          ;; callers' totality covers what it is given
+                          (not (some-> (:target e) find-ns (ns-resolve f) meta :private)))
+               :let [;; the code's own names for its parameters, when it has
+                     ;; them and they are plain, so a counterexample reads as
+                     ;; the fn does
+                     own (some-> (:target e) find-ns (ns-resolve f) meta :arglists)
+                     own (when (= 1 (count own)) (first own))
+                     avs (if (and (vector? own) (= (count own) (count params))
+                                  (every? symbol? own) (not-any? #{'& '_} own)
+                                  (apply distinct? nil own)
+                                  (not-any? #(contains? (ns-publics 'clojure.core) %) own))
+                           own
+                           (reduce (fn [acc [i t]] (conj acc (arg-var t i (set acc))))
+                                   [] (map-indexed vector params)))
+                     call (apply list f avs)
+                     post (list 'or call true)
+                     pre (when-let [r (get-in e [:contracts f :requires])] (guard-of r avs))]]
+           {:name (symbol (str f ":total"))
+            :oid (str "total." f)
+            :fn f
+            :prop (if (seq avs)
+                    (list 'forall (vec (interleave avs params)) (if pre (list '=> pre post) post))
+                    post)
+            :explain (str "`" f "` must return, without throwing, on every input its ann admits")
+            :total true
+            :totality true}))))
+
 (defn- fits?
   "Does a value of type `a` fit where type `b` is expected?"
   [a b]

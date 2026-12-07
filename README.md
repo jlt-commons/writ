@@ -716,6 +716,56 @@ it returns:
 `clamp` requires (<= lo hi), but is called with [9 0 0]
 ```
 
+### Totality
+
+A proof holds for every input on which the law's terms return, so a law
+proved for every input says nothing about the inputs where the code
+throws. writ closes that gap with a law per signed fn of the target,
+`f:total`: on every input its ann admits, and its `:requires` holds of,
+`f` returns without throwing. A fn no law mentions is still run, and a
+fn whose laws are all proved can still fail here:
+
+```
+law `pair-at:total` fails for
+  i = 64
+  v = [0 0 0 ... 0]   (65 elements)
+  `pair-at` must return, without throwing, on every input its ann admits
+  (or (pair-at v i) true) => threw: java.lang.IndexOutOfBoundsException
+  (found by the solver, when no test did, and confirmed by running the code)
+```
+
+No trial built a vector that long; the solver found it while trying to
+prove the law, and running the code there confirmed it.
+
+The law is proved by running the fn on symbolic values with every throw
+noted: `nth` past the end, a field of nil, division by zero, a `:requires`
+broken. A call of a fn already proved total is taken at its totality: its
+arguments must be shown to fit its parameter types and meet its
+`:requires`, and its result is some value of its return type. Inside a
+recursive fn the recursive call is taken the same way, by induction on the
+measure the static check proved it descends by. A recursive call whose
+arguments may leave the fn's domain is not taken at its totality:
+
+```clojure
+(ann countdown [Nat Int -> Nat] {:requires (fn [n k] (<= n k))})
+
+(defn countdown [n k]
+  (if (pos? n) (countdown (dec n) (- k 2)) (nth [1 2 3] (min k 2))))
+```
+
+fails `countdown:total`. A fn that walks a collection of unknown length is
+beyond symbolic evaluation, so its totality stays tested.
+
+A fn a law says throws, with `(throws? (f ...))`, is partial by design, and
+gets no totality law. Narrow a fn's domain with `:requires` or a
+refinement instead of letting it throw where its ann says it returns.
+
+Totality is an obligation, `total.f`. Under `{:require :proved}` it only
+has to be tested, since collection walks would otherwise need proofs
+writ cannot give; `{:require :total}` asks for every law to be proved,
+each fn's totality included. `attest` counts going from `:total` to
+`:proved` as lowering what each totality law requires.
+
 ### Helper recommendations
 
 A spec helper can return a value that is technically well typed but meaningless
@@ -1607,6 +1657,9 @@ law `smallest-first` is tested, not proved, and the spec requires proof
   ...
 ```
 
+`{:require :total}` asks for that and more: every fn's totality must be
+proved too (see [Totality](#totality)), where `:proved` leaves it tested.
+
 A single law can ask for more or less than the spec. Letting a law off
 proof takes a reason, and every report shows it, so an unproved law can't
 go unnoticed:
@@ -2201,7 +2254,7 @@ spec alone, as data an agent can keep track of: each law, signature,
 run, flow, call set, machine, assumption and question, with an id (`law.permutation`,
 `edge.account.open.withdraw`, `guard.account.open.withdraw.2`,
 `frame.membership.fresh.award`, `ensures.clamp`,
-`invariant.gauge.hot`, `final.account`), its kind and the signed fns it
+`invariant.gauge.hot`, `final.account`, `total.clamp`), its kind and the signed fns it
 names. A check's report has `:obligations`, each id with its status:
 `:met`, `:failed`, `:unproved`, or `:open`/`:blocking` for a question.
 

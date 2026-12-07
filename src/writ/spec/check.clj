@@ -9,14 +9,14 @@
             [writ.bundle :as bundle]
             [writ.termination :as termination]
             [writ.law :as lw]
-            [writ.spec.surface :refer [check-level! defn-parts fail! registry source-url]]
+            [writ.spec.surface :refer [*unprobed* check-level! defn-parts fail! registry source-url]]
             [writ.spec.prop :refer [desugar eliminate-exists head? plain quant? try-prove]]
             [writ.spec.gen :refer [*parallel* par-map type->gen]]
             [writ.spec.laws :refer [calls-target? evaluator leading-foralls proof-own qualify test-law]]
             [writ.spec.static :refer [erase-data refines-of static-check]]
             [writ.spec.adequacy :refer [*target-originals* adequacy mutants]]
             [writ.spec.calls :refer [check-calls check-flows check-machine machine-prop reachable]]
-            [writ.spec.graph :refer [default-depth ensures-laws graph-edges graph-flow-errors
+            [writ.spec.graph :refer [default-depth ensures-laws total-laws graph-edges graph-flow-errors
              graph-obligations graph-rule-errors graph-runs graph-start-errors guard-draws
              invariant-errors vacuous-invariants]]
             [writ.spec.plan :refer [tenv-of]]
@@ -222,6 +222,7 @@
   (-> (vec deferred)
       (into (vec laws))
       (into (ensures-laws e))
+      (into (total-laws e))
       (into (component-laws e))
       (into (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))))
 
@@ -289,10 +290,11 @@
 (defn- law-tested
   "Law's trials, qp its proposition qualified, with its flags carried."
   [{:keys [ctx trials seed max-size]}
-   {:keys [name explain graph total lemma step-of witness guard-law example termination]} qp]
+   {:keys [name explain graph total totality lemma step-of witness guard-law example termination] f :fn} qp]
   (cond-> (let [t (System/nanoTime)
-                r (test-law ctx {:name name :prop qp :witness witness :termination termination}
-                            {:trials trials :seed seed :max-size max-size})
+                r (binding [*unprobed* (boolean totality)]
+                    (test-law ctx {:name name :prop qp :witness witness :termination termination}
+                            {:trials trials :seed seed :max-size max-size}))
                 r (if (and termination (:no-hypothesis r))
                     (-> r
                         (assoc :status :tested :held 0 :unreachable-path true)
@@ -306,13 +308,14 @@
     termination (assoc :termination true)
     example (assoc :example example)
     total (assoc :total true)
+    totality (assoc :totality true :fn f)
     lemma (assoc :lemma true)))
 
 (defn- checked-law
   "What law came to: vacuous when it calls no fn of the target or holds
   of any code, else its trials."
   [{:keys [helpers publics interns target spec-ns proof-own* data-tenv opaque numeric-fns] :as st}
-   {:keys [name prop lemma guard-law] :as law}]
+   {:keys [name prop lemma guard-law totality] :as law}]
   (let [p (eliminate-exists (desugar prop) helpers)]
     (try
       (lw/check-prop-shape! p)
@@ -323,11 +326,11 @@
         (cond
           ;; a guard's own laws are about the spec's
           ;; test, not the code: that some value passes it
-          (and (not lemma) (not guard-law) (not (calls-target? qp target)))
+          (and (not lemma) (not guard-law) (not totality) (not (calls-target? qp target)))
           {:law name :status :vacuous
            :why (str "it calls no fn of " target)}
 
-          (and (not lemma) (not guard-law) (try-prove p data-tenv opaque numeric-fns))
+          (and (not lemma) (not guard-law) (not totality) (try-prove p data-tenv opaque numeric-fns))
           {:law name :status :vacuous
            :why (str "writ.norm proves it without looking at the "
                      "implementation, so any code satisfies it")}
@@ -390,7 +393,12 @@
                                                ;; a refined field is read as its base type: the
                                                ;; prover knows no refinement by name
                                                :tenv (merge (:tenv imports) (tenv-of (mapv (fn [d] (erase-data d refs)) data)))
-                                               :anns anns :refs refs :ctx ctx}))]
+                                               :anns anns :refs refs :ctx ctx
+                                               ;; each signed fn's :requires, which a call
+                                               ;; taken at its totality must meet
+                                               :requires (into {} (for [[f c] (:contracts e)
+                                                                        :when (:requires c)]
+                                                                    [f (:requires c)]))}))]
     (assoc st :level level :results results :imports imports :proof-run proof-run)))
 
 (defn- unqualify-detail
@@ -442,7 +450,7 @@
                                       :writ.spec/example (some-> (:example %) (assoc :spec-ns spec-ns)))
                      (:hypothesis-witness %)
                      (vary-meta assoc :writ.spec/witness (:hypothesis-witness %))))
-                (remove #(or (:lemma %) (:step-of %) (:termination %)) results))
+                (remove #(or (:lemma %) (:step-of %) (:termination %) (:totality %)) results))
           (for [m (:machines e)]
             (qualify (machine-prop m e) #{} publics interns
                      target spec-ns))))

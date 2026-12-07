@@ -707,7 +707,7 @@
 (deftest a-law-over-nan-compares-with-same
   (let [r (spec/check 'writ.spec-demo.nan-spec {:seed 1 :cache false})]
     (is (:ok r) (:message r))
-    (is (every? #(contains? #{:proved :evaluated} (:status %)) (:laws r))))
+    (is (every? #(contains? #{:proved :evaluated} (:status %)) (remove :totality (:laws r)))))
   (testing "with =, a law over values that may be NaN fails at one, and the report says why"
     (let [r (spec/check 'writ.spec-demo.nan-eq-spec {:seed 1 :cache false})]
       (is (not (:ok r)))

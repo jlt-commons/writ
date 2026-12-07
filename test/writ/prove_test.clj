@@ -618,7 +618,7 @@
   (let [t0 (System/currentTimeMillis)
         r (spec/check 'writ.spec-demo.index-spec {:seed 3 :cache false})]
     (is (:ok r) (:message r))
-    (doseq [l (:laws r) :when (not= 'a-tally-counts-from-its-index (:law l))]
+    (doseq [l (:laws r) :when (and (not= 'a-tally-counts-from-its-index (:law l)) (not (:totality l)))]
       (is (= :proved (:status l)) (str (:law l) " " (:unproved l)))
       (is (re-find #"induction on \S+ up to \(count xs\)" (str (:proof l))) (str (:law l))))
     (is (< (- (System/currentTimeMillis) t0) 60000))))

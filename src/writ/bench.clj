@@ -48,7 +48,9 @@
   [s opts]
   (let [r (spec/check s (merge {:seed 1 :adequacy false} opts {:cache false :explain true}))]
     (vec (for [l (concat (:lemmas r) (:laws r))
-               :when (seq (:attempts l))
+               ;; the prover's corpus is the spec's own laws: a fn's
+               ;; totality is proved by symbolic evaluation alone
+               :when (and (seq (:attempts l)) (not (:totality l)))
                :let [result (row s (cond-> l (:lemma l) (assoc :law (:lemma l))))]]
            (cond-> result
              (:reuse r) (assoc :reuse (assoc (:reuse r) :spec s)))))))
