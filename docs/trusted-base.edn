@@ -62,6 +62,8 @@
    :sha256 "e09999288f2a470e9ba9ad6c520622c0d87a7f1b9287b111dd35a4bebb892860"}
   {:path "src/writ/termination.clj"
    :sha256 "44b079de45cf4b22c27cb0c791605461eacd5a861191ceb42a8ffd0c10e9aacd"}
+  {:path "src/writ/trigger.clj"
+   :sha256 "c27a9fd81ab48349c3aa8703c288d1851ed29d5011c9dd0dcd82128d46fbb9b9"}
   {:path "src/writ/types.clj"
    :sha256 "e8e7171e911a90928cd04f53053118a40bad060a5ba4305b18e04b515745aa70"}
   {:path "src/writ/uses.clj"
