@@ -796,6 +796,19 @@
 
 (declare walk-term)
 
+(defn- ast-call [h & args]
+  {:op :invoke :fn {:op :ref :name h} :args (vec args)})
+
+(defn- ast-not [ast]
+  (ast-call 'not ast))
+
+(defn- case-condition [scrut test]
+  (let [consts (if (seq? test) test [test])
+        comparisons (mapv #(ast-call '= scrut {:op :lit :val %}) consts)]
+    (if (= 1 (count comparisons))
+      (first comparisons)
+      (apply ast-call 'or comparisons))))
+
 (defn- ast-tail-bags
   "[non-tail-children tail-children] for each AST op.  A `recur` is legal
   only in a tail child (Clojure compiles only tail recursion); a recur in a
@@ -920,8 +933,14 @@
       (case (:op ast)
         :case (do (go (:scrut ast) loops false facts)
                   (doseq [cl (:clauses ast)]
-                    (go (:body cl) loops-t tail? (into facts (case-clause-facts ast cl info stop))))
-                  (go (:default ast) loops-t tail? facts))
+                    (go (:body cl) loops-t tail? (into facts (case-clause-facts ast cl info stop))
+                        (conj (:path ctx) [(case-condition (:scrut ast) (:test cl)) true])))
+                  (go (:default ast) loops-t tail? facts
+                      (conj (:path ctx)
+                            [(ast-not (case-condition (:scrut ast)
+                                                     (mapcat #(let [t (:test %)] (if (seq? t) t [t]))
+                                                             (:clauses ast))))
+                             true])))
         :if (do (go (:test ast) loops false facts)
                 (go (:then ast) loops-t tail? (into facts ft) (conj (:path ctx) [(:test ast) true]))
                 (go (:else ast) loops-t tail? (into facts fe) (conj (:path ctx) [(:test ast) false])))

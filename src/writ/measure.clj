@@ -227,7 +227,13 @@
          env (measure-env params info)
          nat-params (filterv #(= 'Nat (get (:param-types info) %)) params)
          nat (map (fn [n] [:>= n 0]) nat-params)
-         old-requires (when requires-ast (formula* requires-ast env))
+         old-requires (when requires-ast
+                        (try
+                          (formula* requires-ast env)
+                          (catch clojure.lang.ExceptionInfo e
+                            (if (and (= :nat only) (:measure/unsupported (ex-data e)))
+                              nil
+                              (throw e)))))
          hyps (vec (concat nat (path-formulas path env) (when old-requires [old-requires])))
          next-env (assoc env :subst (zipmap params args))]
      (when (and requires-ast (not= :nat only))

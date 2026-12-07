@@ -1892,12 +1892,12 @@
                     (apply gen/tuple (repeat (count bs) choice))))])))
 
 (defn- test-law
-  [ctx {:keys [name prop witness]} {:keys [trials seed max-size]}]
+  [ctx {:keys [name prop witness termination]} {:keys [trials seed max-size]}]
   (let [[bs body] (leading-foralls prop)
         qc (fn [p] (tc/quick-check trials p :seed seed :max-size max-size))]
     (cond
-      ;; closed: run it once
-      (and (empty? bs) (not (quant? body)))
+      ;; closed: run it once, except a termination law, which needs a proof
+      (and (empty? bs) (not (quant? body)) (not termination))
       (let [r (holds (assoc ctx :vars []) body {})]
         (if (= :pass (:result r))
           {:law name :status :evaluated}
@@ -5791,7 +5791,9 @@
                         bad (assoc bad :turned [a side])
                         w (recur more (update-in r [:coverage a side] (fnil inc 0)))
                         :else (recur more r)))))))
-            open? (fn [r] (and (:prop r) (contains? #{:tested :failed} (:status r))
+            open? (fn [r] (and (:prop r)
+                               (or (contains? #{:tested :failed} (:status r))
+                                   (and (:termination r) (= :evaluated (:status r))))
                                (not (:proof r)) (not (:unproved-final r))))
             ;; one law in a pass: its result, and the lemma it becomes
             ;; when it is proved.  It cites only the laws proved before the
@@ -5981,6 +5983,12 @@
                                            (select-keys r [:law :lemma :status :witness])))}}))))
               (recur [rs2 lemmas2] (count lemmas)))))))))
 
+(defn- validate-law-names! [laws]
+  (doseq [[name entries] (group-by :name laws)
+          :when (< 1 (count entries))]
+    (fail! "law `" name "` is defined more than once; user and generated law names must be unique"))
+  nil)
+
 (def ^:private evidence-of
   {:proved :proof, :evaluated :proof, :witnessed :proof, :tested :test})
 
@@ -5992,7 +6000,9 @@
     (mapv (fn [r]
             (let [o (get opts (:law r))
                   need (or (:require o) level)
-                  ev (evidence-of (:status r))
+                  ev (if (and (:termination r) (contains? #{:evaluated :witnessed} (:status r)))
+                       :test
+                       (evidence-of (:status r)))
                   r (cond-> (merge r (select-keys o [:require :because]))
                       ev (assoc :evidence ev))]
               (if (and (= :proved need) (= :test ev))
@@ -7269,6 +7279,7 @@
                       (into (ensures-laws e))
                       (into (component-laws e))
                       (into (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e))))
+             _ (validate-law-names! laws)
              publics (set (keys (ns-publics (the-ns target))))
              interns (set (keys (ns-interns (the-ns spec-ns))))
              proof-own* (proof-own (:ns proof-e))
@@ -7326,7 +7337,7 @@
 
                                     :else
                                     (cond-> (let [t (System/nanoTime)
-                                                  r (test-law ctx {:name name :prop qp :witness witness}
+                                                  r (test-law ctx {:name name :prop qp :witness witness :termination termination}
                                                               {:trials trials :seed seed :max-size max-size})
                                                   r (if (and termination (:no-hypothesis r))
                                                       (-> r

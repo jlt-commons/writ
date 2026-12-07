@@ -72,7 +72,7 @@
   (let [requires-law (t/law (assoc obligation :kind :requires) signature)
         nat-law (t/law (assoc obligation :kind :nat) signature)]
     (is (= 'f:requires:1 (:name requires-law)))
-    (is (= 'f:nat:1 (:name nat-law)))
+    (is (= 'f:nat:1:0 (:name nat-law)))
     (is (= '(forall [n Nat]
              (forall [m (List Nat)]
                (=> (and (pos? n) (<= 0 n)) (<= 0 (dec n)))))
@@ -234,3 +234,56 @@
                                    entries)))
           tampered (assoc tampered :id (canonical/content-id (dissoc tampered :id)))]
       (is (not (:ok (bundle/verify tampered)))))))
+
+
+(deftest substitution-alpha-renames-capturing-binders
+  (let [o {:fn 'f :kind :decreases :ordinal 1
+           :params '[n x]
+           :args [(lower 'x '[n x]) (lower 'x '[n x])]
+           :path []
+           :measures '[(let [x 0] (+ x n))]}
+        prop (:prop (t/law o {:params '[Nat Nat] :ret 'Nat}))
+        lets (filter #(and (seq? %) (= 'let (first %))) (tree-seq coll? seq prop))
+        new-let (first lets)
+        binder (first (second new-let))]
+    (is (not= 'x binder))
+    (is (some #{'x} (tree-seq coll? seq new-let)))))
+
+(deftest generated-law-names-cannot-collide-with-user-laws
+  (is (thrown-with-msg? Exception #"walk:decreases:1.*more than once"
+        (spec/check 'writ.spec-demo.termination-duplicate-spec {:seed 42}))))
+
+(deftest closed-termination-laws-still-require-an-ordinary-proof
+  (let [r (spec/check 'writ.spec-demo.termination-zero-spec {:seed 42 :prove false})
+        law (law-result r 'walk:decreases:1)]
+    (is (not (:ok r)))
+    (is (contains? #{:unproved :failed} (:status law)))
+    (is (not= :evaluated (:status law)))))
+
+(deftest multiple-nat-companions-have-unique-replayable-identities
+  (let [r (spec/check 'writ.spec-demo.termination-two-nat-spec {:seed 42})
+        names (set (map :law (:laws r)))
+        evidence (:writ.spec/proof-evidence r)]
+    (is (contains? names 'walk:nat:1:0))
+    (is (contains? names 'walk:nat:1:1))
+    (is (= 3 (count (distinct (map :law (:laws evidence))))))
+    (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))))
+
+(deftest case-default-path-includes-all-previous-clause-negations
+  (let [r (via-static 'writ.spec-demo.termination-case {:decreases '[(* n n)]})
+        obligation (first (:decreases-obligations r))]
+    (is (:ok r) (:error r))
+    (is (= '[[(not (= n 0)) true]] (path-form (:path obligation))))))
+
+(deftest target-let-aliases-are-resolved-in-measures
+  (let [r (via-static 'writ.spec-demo.termination-measure-alias {:decreases '[d]})
+        obligation (first (:decreases-obligations r))]
+    (is (:ok r) (:error r))
+    (is (= '[(* n n)] (:measures obligation)))))
+
+(deftest unsupported-requires-does-not-mask-an-invalid-nat
+  (let [r (via-static 'writ.spec-demo.termination-masked-nat
+                      {:requires '(fn [n] (= n (count [n])))
+                       :decreases '[(* n n)]})]
+    (is (not (:ok r)))
+    (is (re-find #"Nat" (:error r)))))

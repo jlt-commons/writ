@@ -1,6 +1,7 @@
 (ns writ.termination
   "Render deferred recursive termination obligations as ordinary law propositions."
-  (:require [clojure.walk :as walk]
+  (:require [clojure.string :as str]
+            [clojure.walk :as walk]
             [writ.lower :as l]
             [writ.measure :as measure]))
 
@@ -27,8 +28,14 @@
                      :termination/unsupported-node (:op ast)
                      :node ast}))))
 
+(defn- render [ast]
+  (form ast))
+
 (defn- substitute [form bindings actuals]
-  (let [temps (mapv #(gensym (str "termination-temp-" % "-")) (range (count bindings)))
+  (let [form (if (seq? form)
+               (render (l/uniquify (binding [l/*locals* (set bindings)] (l/lower form))))
+               form)
+        temps (mapv #(gensym (str "termination-temp-" % "-")) (range (count bindings)))
         form (reduce (fn [f [b tmp]] (l/subst-var f b tmp)) form (map vector bindings temps))]
     (reduce (fn [f [tmp actual]] (l/subst-var f tmp actual)) form (map vector temps actuals))))
 
@@ -83,7 +90,8 @@
                                        (second (:requires obligation)) actuals)}
           :nat {:goal (list '<= 0 (nth actuals (:nat-index obligation)))})
         body (if (seq hyps) (list '=> (and-form hyps) goal) goal)
-        name (symbol (str fn ":" (name kind) ":" ordinal))]
+        name (symbol (str fn ":" (name kind) ":" ordinal
+                          (when (= :nat kind) (str ":" (:nat-index obligation)))))]
     {:name name
      :fn fn :kind kind :ordinal ordinal
      :prop (foralls params (:params sig) body)
@@ -111,6 +119,13 @@
   [nm measures params args info path requires preserve-nats? obligations]
   (let [params (vec (remove #{'&} params))
         binds (:binds info)
+        aliases (into (sorted-map)
+                      (for [[b init] binds
+                            :let [source (get (:sources info) b
+                                              (symbol (str/replace (name b) #"__\d+$" "")))]
+                            :when (not (contains? (set params) source))]
+                        [source (form (resolve-aliases init binds))]))
+        measures (mapv #(substitute % (vec (keys aliases)) (vec (vals aliases))) measures)
         args (mapv #(resolve-aliases % binds) args)
         path (mapv (fn [[ast positive?]] [(resolve-aliases ast binds) positive?]) path)
         ordinal (inc (count (filter #(and (= nm (:fn %)) (= :decreases (:kind %)))
