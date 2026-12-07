@@ -414,6 +414,35 @@ writ checks this statically:
 - The value is read only through that `case`. `first`, `second` or `nth`
   anywhere else is rejected.
 
+#### Multimethods
+
+A multimethod whose methods are all in its namespace is read as one fn
+that dispatches with `case`, each method a branch:
+
+```clojure
+(defmulti area first)
+(defmethod area :square [[_ side]] (* side side))
+(defmethod area :rect [[_ w h]] (* w h))
+```
+
+is checked as `(defn area [arg0] (case (first arg0) :square ... :rect ...))`,
+and signed like any fn, `(ann area [Shape -> Nat])`. So the data rules
+above hold for it: a method for each constructor, or a `:default` method.
+A missing one is found before anything runs, where Clojure would throw on
+the first call:
+
+```
+`area`: the `case` on `arg0` (Shape) does not handle :rect; add a `defmethod area :rect`, or a :default method
+```
+
+A method that calls the multimethod is a recursive call, checked for
+descent, and the prover unfolds the multimethod as any fn, by induction
+too. Dispatch values must be literals (keywords, strings, numbers,
+booleans, nil, characters and vectors of them), for which dispatch is
+`=`. A class as a dispatch value, a `:hierarchy`, methods of different
+arities and variadic methods are refused. Methods added from another
+namespace are not seen.
+
 ### Collections of records
 
 A problem with many entities keeps them together, and its rules are about
@@ -2293,8 +2322,10 @@ These rules apply to the plain implementation.
   capitalised segment is taken to be a class. A static member the spec
   assumes a signature for, `(assume Math/sqrt [Double -> Double])`, may
   be called; see [Assumptions](#assumptions).
-- **Top-level forms.** Only `ns`, `comment`, `def` and `defn`. A
-  `defmulti`, `defrecord`, `defmacro` or bare expression is rejected
+- **Top-level forms.** Only `ns`, `comment`, `def`, `defn`, a
+  fields-only `defrecord` (see [defrecord](#defrecord)) and a closed
+  `defmulti` with its `defmethod`s (see [Multimethods](#multimethods)). A
+  `defprotocol`, `deftype`, `defmacro` or bare expression is rejected
   rather than skipped.
 - **Arities.** A fn of several fixed arities is read as a defn per arity,
   `f%n`, and each call as a call of the arity its argument count names:

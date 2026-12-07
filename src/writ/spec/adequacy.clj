@@ -422,7 +422,8 @@
   (let [rebuilt (memoize #(through-var target %))
         vars (into {} (for [nm fns
                             :let [[v n] (fn-var target nm)]
-                            :when (and (var? v) (fn? @v))
+                            ;; a multimethod is no fn?, but is called as one
+                            :when (and (var? v) (ifn? @v))
                             :let [own (when n (rebuilt (first (arity/split-name nm))))]]
                         [nm [v (or own @v) (or own (get *target-originals* v @v))]]))
         ;; the arities of one fn share its var: dispatched once

@@ -27,6 +27,9 @@ The manifest covers these parts of an end-to-end code claim:
   about the fn is about those defns, so that reading is trusted too.
   A fields-only defrecord is read by `writ.record` as its constructors
   `->R` and `map->R` for the static rules; the prover is not given them.
+  A closed multimethod is read by `writ.multi` as one defn dispatching
+  with `case`, by both the static rules and the prover; that rests on
+  dispatch values being literals, for which `isa?` is `=`.
 - **Proof meaning and replay:** `writ.prove` and its term, translation, rewrite,
   induction-scheme, symbolic-evaluation, SMT, and replay namespaces. The search
   heuristics are untrusted, but the semantics they share with replay are not.

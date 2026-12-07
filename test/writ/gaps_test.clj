@@ -782,7 +782,6 @@
 (deftest def-like-forms-are-rejected
   (doseq [form ['(declare later)
                 '(defonce x 1)
-                '(defmulti mm :val)
                 '(defprotocol P (pm [x]))
                 '(deftype T [a])]]
     (testing (str form)
@@ -791,7 +790,9 @@
         (is (re-find #"not supported in a book" m)))))
   (testing "a defrecord is read as its constructors, but only one of fields"
     (is (nil? (book-err ['(defrecord R [a])])))
-    (is (re-find #"fields only" (str (book-err ['(defrecord R [a] Object (toString [_] "r"))]))))))
+    (is (re-find #"fields only" (str (book-err ['(defrecord R [a] Object (toString [_] "r"))])))))
+  (testing "a defmulti is read with its methods, so one with none is refused"
+    (is (re-find #"has no methods" (str (book-err ['(defmulti mm :val)]))))))
 
 ;; --- G31: compiler gensyms from if-let/when-let are not the programmer's -----
 

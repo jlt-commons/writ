@@ -4,6 +4,7 @@
   (:require [clojure.walk :as walk]
             [clojure.string :as str]
             [writ.arity :as arity]
+            [writ.multi :as multi]
             [writ.record :as record]
             [writ.book :as book]
             [writ.check :as ck]
@@ -94,7 +95,8 @@
   arity, and each defn a mutant stands in for read as the mutant's
   source."
   [{:keys [target] :as e}]
-  (cond->> (arity/split-forms (record/expand-forms (book/read-forms (source-url target))) target)
+  (cond->> (arity/split-forms (multi/expand-forms (record/expand-forms (book/read-forms (source-url target))))
+                              target)
     ;; a mutant's source in place of the fn's own
     (:writ.spec/forms-override e)
     (mapv #(if (and (ck/defn-form? %) (contains? (:writ.spec/forms-override e) (second %)))
@@ -208,8 +210,11 @@
                   book/*extra-sigs* (static-extra-sigs e nsf refs)]
           (book/check-book (vec (concat nsf data others)))
           (static-loop-results e defns anns others))))
-    (catch Throwable e
-      {:ok false :error (arity/display (or (ex-message e) (str e)))})))
+    (catch Throwable ex
+      {:ok false :error (-> (or (ex-message ex) (str ex))
+                            arity/display
+                            (multi/explain (try (multi/multi-names (book/read-forms (source-url target)))
+                                                (catch Throwable _ #{}))))})))
 
 (defn- form-name [f]
   (when (and (seq? f) (symbol? (second f))) (second f)))
