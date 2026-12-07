@@ -50,6 +50,7 @@
             [writ.data :as dt]
             [writ.hash :as hash]
             [writ.solve :as solve]
+            [writ.termination :as termination]
             [writ.kind :as kind]
             [writ.law :as lw]
             [writ.loop :as loop]
@@ -5620,6 +5621,7 @@
                           :hint hint
                           :fuel (or (:fuel hint) (:fuel opts))
                           :total (:total r)
+                          :allow-vacuous (:termination r)
                           :lemma (:lemma r)
                           :sigs sigs :contracts (:rules @contracts)
                           :defs ds :tenv tenv
@@ -5673,7 +5675,7 @@
             proof-args (fn [r lemmas]
                          (select-keys (law-args r lemmas nil)
                                       [:prop :defs :tenv :own :sigs :contracts :lemmas :rets
-                                       :trusted-rets :component-requires :guards :hint :fuel :total :lemma :target
+                                       :trusted-rets :component-requires :guards :hint :fuel :total :allow-vacuous :lemma :target
                                        :spec-ns :assumption-contracts :assumption-lemmas]))
             evidence (atom [])
             attempt (fn [r lemmas]
@@ -5810,6 +5812,7 @@
                                pr (if (or (:proved pr) (not same))
                                     pr
                                     {:proved true
+                                     :assumptions-used (:assumptions-used same)
                                      :summary (str "as law `" (:name same) "`, which says the same"
                                                    (when (:total r)
                                                      ", and it threw on no test (that it never throws is not proved)"))})
@@ -5821,24 +5824,25 @@
                                                                     (filter #(contains? (set (:lemmas pr)) (:name %)) lemmas)))))))
                                _ (when (:proved pr)
                                    (swap! evidence conj
-                                          (cond
-                                            (:loop-proof pr)
-                                            {:law (:law r) :kind :loop
-                                             :args (proof-args r (vec (remove same? lemmas)))
-                                             :loop (:replay (:loop-proof pr))
-                                             :certificates (:proofs (:loop-proof pr))
-                                             :assumptions-used (:assumptions-used pr)}
+                                          (cond-> (cond
+                                                    (:loop-proof pr)
+                                                    {:law (:law r) :kind :loop
+                                                     :args (proof-args r (vec (remove same? lemmas)))
+                                                     :loop (:replay (:loop-proof pr))
+                                                     :certificates (:proofs (:loop-proof pr))
+                                                     :assumptions-used (:assumptions-used pr)}
 
-                                            (and same (not (:trace pr)))
-                                            {:law (:law r) :kind :alias :of (:name same)
-                                             :prop (erase-law (:prop r) refs spec-ns)
-                                             :assumptions-used (:assumptions-used same)}
+                                                    (and same (not (:trace pr)))
+                                                    {:law (:law r) :kind :alias :of (:name same)
+                                                     :prop (erase-law (:prop r) refs spec-ns)
+                                                     :assumptions-used (:assumptions-used same)}
 
-                                            :else
-                                            {:law (:law r) :kind :proof
-                                             :args (proof-args r (vec (remove same? lemmas)))
-                                             :trace (:trace pr)
-                                             :assumptions-used (:assumptions-used pr)})))]
+                                                    :else
+                                                    {:law (:law r) :kind :proof
+                                                     :args (proof-args r (vec (remove same? lemmas)))
+                                                     :trace (:trace pr)
+                                                     :assumptions-used (:assumptions-used pr)})
+                                            (:termination r) (assoc :termination true))))]
                            (cond
                              (and (:proved pr) (= :tested (:status r)))
                              [(cond-> (-> r (dissoc :unproved :stuck)
@@ -7254,7 +7258,12 @@
        (let [refs (refines-of e)
              tenv (type-env-of e spec-ns)
              data-tenv (tenv-of data)
-             laws (-> (vec laws)
+             deferred (mapv #(termination/law % (get anns (:fn %)))
+                            (:decreases-obligations static))
+             deferred-hints (into {} (for [{:keys [name fn]} deferred]
+                                       [name (get-in proof-e [:decreases-via fn])]))
+             laws (-> (vec deferred)
+                      (into (vec laws))
                       (into (ensures-laws e))
                       (into (component-laws e))
                       (into (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e))))
@@ -7293,7 +7302,7 @@
                                   (catch Throwable ex (unwrap! wrapped) (throw ex))))
              results (timed :tests #(try
                        (par-map
-                         (fn [{:keys [name prop explain graph total lemma step-of witness guard-law example]}]
+                         (fn [{:keys [name prop explain graph total lemma step-of witness guard-law example termination]}]
                             (let [p (eliminate-exists (desugar prop) helpers)]
                               (try
                                 (lw/check-prop-shape! p)
@@ -7316,12 +7325,18 @@
                                     :else
                                     (cond-> (let [t (System/nanoTime)
                                                   r (test-law ctx {:name name :prop qp :witness witness}
-                                                              {:trials trials :seed seed :max-size max-size})]
+                                                              {:trials trials :seed seed :max-size max-size})
+                                                  r (if (and termination (:no-hypothesis r))
+                                                      (-> r
+                                                          (assoc :status :tested :held 0 :unreachable-path true)
+                                                          (dissoc :no-hypothesis :counterexample :detail :error))
+                                                      r)]
                                               (assoc r :prop qp :test-ms (quot (- (System/nanoTime) t) 1000000)))
                                       explain (assoc :explain explain)
                                       graph (assoc :graph graph)
                                       step-of (assoc :step-of step-of)
                                       guard-law (assoc :guard-law true)
+                                      termination (assoc :termination true)
                                       example (assoc :example example)
                                       total (assoc :total true)
                                       lemma (assoc :lemma true))))
@@ -7337,7 +7352,7 @@
              _ (check-level! "`check`" level)
              results (mapv #(cond-> % (contains? lemma-names (:law %)) (assoc :lemma true)) results)
              imports (imports-of spec-ns e opts)
-             proof-run (timed :prover #(prove-laws results (assoc opts ::hints (:hints proof-e) ::proof-ns (:ns proof-e)
+             proof-run (timed :prover #(prove-laws results (assoc opts ::hints (merge (:hints proof-e) deferred-hints) ::proof-ns (:ns proof-e)
                                                    ::loop-proofs (:loop-proofs static)
                                                    ::loop-evidence (:loop-evidence static)
                                                    ::components (::components e)
@@ -7395,7 +7410,7 @@
                                                                          ::example (some-> (:example %) (assoc :spec-ns spec-ns)))
                                                         (:hypothesis-witness %)
                                                         (vary-meta assoc ::witness (:hypothesis-witness %))))
-                                                   (remove #(or (:lemma %) (:step-of %)) results))
+                                                   (remove #(or (:lemma %) (:step-of %) (:termination %)) results))
                                              (for [m (:machines e)]
                                                (qualify (machine-prop m e) #{} publics interns
                                                         target spec-ns)))

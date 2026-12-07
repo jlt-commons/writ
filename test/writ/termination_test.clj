@@ -1,6 +1,9 @@
 (ns writ.termination-test
   (:require [clojure.test :refer [deftest is testing]]
+            [writ.bundle :as bundle]
+            [writ.canonical :as canonical]
             [writ.lower :as l]
+            [writ.prove :as prover]
             [writ.spec :as spec]
             [writ.termination :as t]))
 
@@ -165,3 +168,69 @@
                              {:decreases '[(* n n)]})]
     (is (re-find #"needs an `ann walk` :decreases" (:error missing)))
     (is (re-find #"no self-call" (:error no-calls)))))
+
+
+(defn- law-result [report nm]
+  (first (filter #(= nm (:law %)) (:laws report))))
+
+(deftest nonlinear-and-collection-measures-are-proved-as-laws
+  (let [square (spec/check 'writ.spec-demo.termination-square-spec {:seed 42})
+        count-r (spec/check 'writ.spec-demo.termination-count-spec {:seed 42})]
+    (is (:ok square) (:message square))
+    (is (= :proved (:status (law-result square 'walk:decreases:1))))
+    (is (:ok count-r) (:message count-r))
+    (is (= :proved (:status (law-result count-r 'walk-list:decreases:1))))))
+
+(deftest deferred-termination-cannot-be-downgraded
+  (let [missing (spec/check 'writ.spec-demo.termination-square-no-assumption-spec
+                            {:seed 42 :proof 'writ.spec-demo.termination-missing-proof})
+        unproved (spec/check 'writ.spec-demo.termination-square-spec
+                             {:seed 42 :proof 'writ.spec-demo.termination-unproved-proof})
+        no-prover (spec/check 'writ.spec-demo.termination-square-spec {:seed 42 :prove false})
+        tested (spec/check 'writ.spec-demo.termination-square-no-assumption-spec
+                           {:seed 42 :require :tested :proof 'writ.spec-demo.termination-missing-proof})]
+    (is (not (:ok missing)))
+    (is (= :unproved (:status (law-result missing 'walk:decreases:1))))
+    (is (not (:ok unproved)))
+    (is (not (:ok no-prover)))
+    (is (= :unproved (:status (law-result no-prover 'walk:decreases:1))))
+    (is (not (:ok tested)))
+    (is (= :unproved (:status (law-result tested 'walk:decreases:1))))))
+
+(deftest an-unreachable-recursive-path-does-not-need-a-witness
+  (let [r (spec/check 'writ.spec-demo.termination-unreachable-spec {:seed 42})
+        law (law-result r 'walk:decreases:1)]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status law)))
+    (is (:unreachable-path law))))
+
+(deftest a-concrete-measure-counterexample-still-fails
+  (let [r (with-redefs [prover/prove-law (fn [_] {:proved true :summary "stubbed proof"})]
+            (spec/check 'writ.spec-demo.termination-false-spec {:seed 42}))]
+    (is (not (:ok r)))
+    (is (= :failed (:status (law-result r 'walk:decreases:1))))))
+
+
+(deftest termination-proofs-replay-caches-and-bundles-with-assumptions
+  (let [_ (spec/check 'writ.spec-demo.termination-square-spec {:seed 42})
+        r (spec/check 'writ.spec-demo.termination-square-spec {:seed 42})
+        law (law-result r 'walk:decreases:1)
+        evidence (:writ.spec/proof-evidence r)
+        entry (first (filter #(= 'walk:decreases:1 (:law %)) (:laws evidence)))]
+    (is (:ok r) (:message r))
+    (is (:cached (law-result r 'walk:ensures)))
+    (is (= ["assume.writ.spec-demo.termination-square-spec/square-step"]
+           (:assumptions-used law)))
+    (is (= (:assumptions-used law) (:assumptions-used entry)))
+    (is (:termination entry))
+    (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))
+    (is (= :alias (:kind entry)))
+    (is (= 'square-step (:of entry)))
+    (let [tampered (update evidence :laws
+                           (fn [entries]
+                             (mapv #(if (= 'walk:decreases:1 (:law %))
+                                      (assoc % :of 'unknown-lemma)
+                                      %)
+                                   entries)))
+          tampered (assoc tampered :id (canonical/content-id (dissoc tampered :id)))]
+      (is (not (:ok (bundle/verify tampered)))))))

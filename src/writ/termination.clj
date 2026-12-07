@@ -85,6 +85,7 @@
         body (if (seq hyps) (list '=> (and-form hyps) goal) goal)
         name (symbol (str fn ":" (name kind) ":" ordinal))]
     {:name name
+     :fn fn :kind kind :ordinal ordinal
      :prop (foralls params (:params sig) body)
      :explain (str "recursive call " (pr-str call)
                    (when (= :decreases kind)
