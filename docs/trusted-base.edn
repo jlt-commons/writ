@@ -45,7 +45,7 @@
   {:path "src/writ/prove/smt.clj"
    :sha256 "001a68b29fd630abc912beeb3413416736a7c9f25fce3fb35bfb4b436eef1393"}
   {:path "src/writ/prove/symbolic.clj"
-   :sha256 "6a2e9054105f699aecbcf777a7b467636592e3e5d100de269baca949d7d16b16"}
+   :sha256 "0785b9cbc5c352e22d5b8b3e99c7b5294ad33b6ff4f201aa6d9bc547a3829288"}
   {:path "src/writ/prove/term.clj"
    :sha256 "a3b520e9909bc3cb01071a1480c9d983a23876be0e4e17771630cfac6ce829e6"}
   {:path "src/writ/prove/translate.clj"

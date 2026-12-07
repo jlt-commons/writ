@@ -65,3 +65,39 @@
   (is (not (t/covered? '[[1]] '[x])))
   (is (thrown-with-msg? Exception #"unknown value `g`"
         (t/match-term '(g x) '(g 1) {:vars #{'x} :known-pure #{'f} :equal =}))))
+
+
+(deftest symbolic-profiles-include-trigger-patterns
+  (let [r (sym/formula {:types '{xs (Vec Nat)} :defs {} :tenv {} :profile true}
+                       []
+                       '[:call every? [:fn [x] [:call -trigger [:lit "[[x]]"] [:call pos? x]]] xs])]
+    (is (= '[[x]] (-> r :profile :quantifiers first :trigger)))))
+
+(deftest malformed-trigger-coverage-fails-before-proof-search
+  (is (thrown-with-msg? Exception #"quantified index|coverage|level"
+        (sym/formula {:types '{xs (Vec Nat)} :defs {} :tenv {}}
+                     []
+                     '[:call every? [:fn [x] [:call -trigger [:lit "[[1]]"] [:call pos? x]]] xs]))))
+
+(deftest valid-trigger-with-no-legal-match-is-dedicated-unproved
+  (let [r (sym/formula {:types '{xs (Vec Nat)} :defs {} :tenv {}}
+                       []
+                       '[:call every? [:fn [x] [:call -trigger [:lit "[[(pos? x)]]"] [:call pos? x]]] xs])]
+    (is (seq (:trigger-no-match @(:st r))))))
+
+
+(deftest nested-trigger-families-carry-the-outer-instance
+  (let [r (sym/formula {:types '{xs (Vec Nat) ys (Vec Nat)} :defs {} :tenv {} :profile true}
+                       []
+                       '[:call every?
+                         [:fn [x]
+                          [:call every?
+                           [:fn [y] [:call -trigger [:lit "[[x y]]"] [:call pos? y]]]
+                           ys]]
+                       xs])
+        qs (:quants @(:st r))]
+    (is (= [1 0 1] (map :level qs)))
+    (is (= (:family (first qs)) (:family (second qs))))
+    (is (= '[[x y]] (:trigger (first qs))))
+    (is (= '[[x y]] (:trigger (nth qs 2))))
+    (is (empty? (:trigger-no-match @(:st r))))))
