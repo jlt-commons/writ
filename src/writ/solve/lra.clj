@@ -222,6 +222,19 @@
               [(lit y (other side)) a]
               [(lit y side) (- a)])))))
 
+(defn- entering
+  "The least variable of basic x's row that can move x back within the
+  bound it breaks on side, or nil."
+  [st x side]
+  ;; below its lower bound it must rise, above its upper it must fall
+  (reduce-kv (fn [m y a]
+               (let [up (if (= side :lo) (pos? a) (neg? a))
+                     b (aget ^objects (part st (if up :hi :lo)) y)]
+                 (if (and (or (nil? b) (if up (< (value st y) b) (> (value st y) b)))
+                          (or (nil? m) (< y m)))
+                   y m)))
+             nil (row st x)))
+
 (defn check!
   "Bring every basic variable within its bounds.  nil when they all are,
   or the Farkas certificate [[literal multiplier] ...] of a conflict.
@@ -239,14 +252,7 @@
         (let [x (reduce min open)
               side (violation st x)
               target (aget ^objects (part st side) x)
-              ;; below its lower bound it must rise, above its upper it must fall
-              y (reduce-kv (fn [m y a]
-                             (let [up (if (= side :lo) (pos? a) (neg? a))
-                                   b (aget ^objects (part st (if up :hi :lo)) y)]
-                               (if (and (or (nil? b) (if up (< (value st y) b) (> (value st y) b)))
-                                        (or (nil? m) (< y m)))
-                                 y m)))
-                           nil (row st x))]
+              y (entering st x side)]
           (if y
             (do (pivot! st x y target) (recur (inc n)))
             (explain st x side)))))))
