@@ -166,37 +166,41 @@
     :elems (seq (evaluate (nth e 1) env))
     (if (symbol? e) (seq (get env e)) (throw (ex-info "not elements" {:term e})))))
 
+(defn- eval-node
+  "Run a term that is a node, not a symbol or a constant."
+  [t env res]
+  (let [ev #(evaluate % env res)]
+    (case (head t)
+      :nil nil
+      :lit (second t)
+      :sq (apply list (eval-elems (second t) env))
+      (:enil :econs :eapp :elems) (apply list (eval-elems t env))
+      ;; a qualified head is writ's own, same
+      :call (apply @(resolve (if (namespace (second t)) (second t) (symbol "clojure.core" (name (second t)))))
+                   (map ev (drop 2 t)))
+      :app (apply @(res (second t)) (map ev (drop 2 t)))
+      :fn (let [[_ ps body] t]
+            (fn [& args] (evaluate body (merge env (zipmap ps args)) res)))
+      :cfn @(resolve (symbol "clojure.core" (name (second t))))
+      :dfn @(res (second t))
+      :ap (apply (ev (second t)) (map ev (drop 2 t)))
+      :if (if (ev (nth t 1)) (ev (nth t 2)) (ev (nth t 3)))
+      :lin (reduce + (second t) (map (fn [[a k]] (* k (ev a))) (nth t 2)))
+      :le (<= 0 (ev (second t)))
+      :ieq (= 0 (ev (second t)))
+      :bottom (throw (ex-info "bottom" {}))
+      (throw (ex-info (str "unknown term " (pr-str t)) {})))))
+
 (defn evaluate
   "Run a term.  env is sym -> value; resolve turns an :app name into a fn."
   ([t] (evaluate t {}))
   ([t env] (evaluate t env resolve))
   ([t env res]
-   (let [ev #(evaluate % env res)]
-     (cond
-       (symbol? t) (if (contains? env t) (get env t)
-                       (throw (ex-info (str "unbound " t) {})))
-       (not (vector? t)) t
-       :else
-       (case (head t)
-         :nil nil
-         :lit (second t)
-         :sq (apply list (eval-elems (second t) env))
-         (:enil :econs :eapp :elems) (apply list (eval-elems t env))
-         ;; a qualified head is writ's own, same
-         :call (apply @(resolve (if (namespace (second t)) (second t) (symbol "clojure.core" (name (second t)))))
-                      (map ev (drop 2 t)))
-         :app (apply @(res (second t)) (map ev (drop 2 t)))
-         :fn (let [[_ ps body] t]
-               (fn [& args] (evaluate body (merge env (zipmap ps args)) res)))
-         :cfn @(resolve (symbol "clojure.core" (name (second t))))
-         :dfn @(res (second t))
-         :ap (apply (ev (second t)) (map ev (drop 2 t)))
-         :if (if (ev (nth t 1)) (ev (nth t 2)) (ev (nth t 3)))
-         :lin (reduce + (second t) (map (fn [[a k]] (* k (ev a))) (nth t 2)))
-         :le (<= 0 (ev (second t)))
-         :ieq (= 0 (ev (second t)))
-         :bottom (throw (ex-info "bottom" {}))
-         (throw (ex-info (str "unknown term " (pr-str t)) {})))))))
+   (cond
+     (symbol? t) (if (contains? env t) (get env t)
+                     (throw (ex-info (str "unbound " t) {})))
+     (not (vector? t)) t
+     :else (eval-node t env res))))
 
 ;; --- showing terms ---------------------------------------------------------
 
@@ -215,39 +219,50 @@
   form can be evaluated where they are not referred."
   false)
 
+(defn- show-sq
+  "A sequence term as a list, a concat when its tail is not empty."
+  [t]
+  (let [[xs tail] (loop [e (second t), xs []]
+                    (if (= :econs (head e)) (recur (nth e 2) (conj xs (show (nth e 1)))) [xs e]))
+        tail* (case (head tail)
+                :enil nil
+                :elems (show (second tail))
+                :eapp (list 'concat (show [:sq (nth tail 1)]) (show [:sq (nth tail 2)]))
+                tail)]
+    (cond (nil? tail*) (apply list 'list xs)
+          (empty? xs) tail*
+          :else (list 'concat (apply list 'list xs) tail*))))
+
+(defn- show-sides
+  "The positive and negative sides of a :le or :ieq term's difference."
+  [t]
+  (let [[_ c pairs] (let [d (second t)] (if (= :lin (head d)) d [:lin 0 [[d 1]]]))]
+    (show-lin c pairs)))
+
+(defn- show-node [t]
+  (case (head t)
+    :nil nil
+    :lit (second t)
+    :sq (show-sq t)
+    :call (apply list (second t) (map show (drop 2 t)))
+    :app (apply list (if *full-names* (second t) (symbol (name (second t)))) (map show (drop 2 t)))
+    :fn (list 'fn (nth t 1) (show (nth t 2)))
+    :cfn (second t)
+    :dfn (if *full-names* (second t) (symbol (name (second t))))
+    :ap (apply list (show (second t)) (map show (drop 2 t)))
+    :if (list 'if (show (nth t 1)) (show (nth t 2)) (show (nth t 3)))
+    :lin (let [[p n] (show-lin (second t) (nth t 2))]
+           (if (= 0 n) p (list '- p n)))
+    :le (let [[p n] (show-sides t)]
+          (list '<= n p))
+    :ieq (let [[p n] (show-sides t)]
+           (list '= p n))
+    t))
+
 (defn show
   "A term as the Clojure form it stands for, for reports."
   [t]
   (cond
     (symbol? t) t
     (not (vector? t)) t
-    :else
-    (case (head t)
-      :nil nil
-      :lit (second t)
-      :sq (let [[xs tail] (loop [e (second t), xs []]
-                            (if (= :econs (head e)) (recur (nth e 2) (conj xs (show (nth e 1)))) [xs e]))
-                tail* (case (head tail)
-                        :enil nil
-                        :elems (show (second tail))
-                        :eapp (list 'concat (show [:sq (nth tail 1)]) (show [:sq (nth tail 2)]))
-                        tail)]
-            (cond (nil? tail*) (apply list 'list xs)
-                  (empty? xs) tail*
-                  :else (list 'concat (apply list 'list xs) tail*)))
-      :call (apply list (second t) (map show (drop 2 t)))
-      :app (apply list (if *full-names* (second t) (symbol (name (second t)))) (map show (drop 2 t)))
-      :fn (list 'fn (nth t 1) (show (nth t 2)))
-      :cfn (second t)
-      :dfn (if *full-names* (second t) (symbol (name (second t))))
-      :ap (apply list (show (second t)) (map show (drop 2 t)))
-      :if (list 'if (show (nth t 1)) (show (nth t 2)) (show (nth t 3)))
-      :lin (let [[p n] (show-lin (second t) (nth t 2))]
-             (if (= 0 n) p (list '- p n)))
-      :le (let [[_ c pairs] (let [d (second t)] (if (= :lin (head d)) d [:lin 0 [[d 1]]]))
-                [p n] (show-lin c pairs)]
-            (list '<= n p))
-      :ieq (let [[_ c pairs] (let [d (second t)] (if (= :lin (head d)) d [:lin 0 [[d 1]]]))
-                 [p n] (show-lin c pairs)]
-             (list '= p n))
-      t)))
+    :else (show-node t)))
