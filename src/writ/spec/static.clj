@@ -6,6 +6,7 @@
             [writ.book :as book]
             [writ.brand :as brand]
             [writ.check :as ck]
+            [writ.kind :as kind]
             [writ.loop :as loop]
             [writ.types :as ty]
             [writ.spec.surface :refer [defn-parts fail! source-url subst-var]]
@@ -358,8 +359,13 @@
     (erase (:base (get refines (symbol (name t)))) refines)
     ;; one of several types: their base when they share one, else unknown
     (and (seq? t) (= 'Or (first t)))
-    (let [bs (distinct (map #(erase % refines) (rest t)))]
-      (if (= 1 (count bs)) (first bs) 'Any))
+    (let [bs (distinct (map #(erase % refines) (rest t)))
+          bases (distinct (map #(if (kind/literal-type? %) (kind/literal-base %) %) bs))]
+      (cond (= 1 (count bs)) (first bs)
+            ;; a choice of literals stays one, so a value outside it is caught
+            (every? kind/literal-type? bs) (apply list 'Or bs)
+            (= 1 (count bases)) (first bases)
+            :else 'Any))
     (seq? t) (apply list (map #(erase % refines) t))
     (vector? t) (mapv #(erase % refines) t)
     (map? t) (into {} (map (fn [[k v]] [k (erase v refines)])) t)

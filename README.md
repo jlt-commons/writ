@@ -367,6 +367,23 @@ Built in: `Nat Int Bool String Char Keyword Symbol Float Double Unit Any`,
 (see [Collections of records](#collections-of-records)), and function types
 `(-> A B R)`, of up to eight arguments. Declared types come from `data`.
 
+A keyword, string, integer or boolean is a type of that one value, and
+`(Or A B ...)` is a value of any one of its types, so a choice of
+keywords needs no predicate:
+
+```clojure
+(refine Status (Or :open :overdrawn))
+(refine Open [a {:status :open, :fee Nat}] (zero? (:fee a)))
+(ann status [Int -> Status])
+```
+
+A literal type generates its value and holds only it. The static check
+gives each keyword in the code its own type, so a misspelled one fails
+before any law runs: `status` returning `:opne` is rejected with
+"`:opne` is not one of (Or :open :overdrawn)", and `(assoc a :status
+:clsoed)` where the result's `:status` is `:closed` is rejected too. A
+keyword the code computes is a `Keyword`, which may be any of them.
+
 `Float`, `Double` and `Any` hold no NaN; `Float!`, `Double!` and `Any!`
 are the same with NaN among their values, and their generators produce
 it, alone and inside vectors. Clojure's `=` says NaN is not NaN, so a law

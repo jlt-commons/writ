@@ -272,6 +272,10 @@ failures: a law over every input may already answer one.
   most eight arguments.
   `(List T)` is any seq: list, vector, lazy seq or nil. `(Opt T)` is a T
   or nil.
+  A keyword, string, integer or boolean is a type of that one value:
+  `(refine Status (Or :open :overdrawn))`, `{:status :open, :fee Nat}`.
+  Write a choice of keywords this way, not as a predicate over `Keyword`:
+  the static check then rejects a misspelled keyword in the code.
   A generated `String` is mostly letters and digits, sometimes printable
   ASCII with whitespace. A generated `Int` stays within -50..50 and a `Nat` within 0..50 (the
   default `:max-size`), so a quantified law never reaches a value like
