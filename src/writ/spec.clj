@@ -4308,6 +4308,160 @@
   (require spec-ns)
   (elicit* (or (get @registry spec-ns) (fail! "`" spec-ns "` is not a spec namespace"))))
 
+(defn- plan-type
+  "Type t as the plan shows it: a refinement with its base and predicate."
+  [refs t]
+  (if-let [r (get refs (plain t))]
+    (str (pr-str t) ", a " (pr-str (:base r)) " where " (pr-str (:pred r)))
+    (pr-str t)))
+
+(defn- plan-step
+  "One step of a graph, as a line of the plan."
+  [{:keys [from key tos guard else by own-when]}]
+  (str "\n    " from " -" key "-> "
+       (str/join " or " (map str tos))
+       (when guard
+         (str (when by (str " by " (str/join " or " (sort-by str by))))
+              (when (or own-when (not by))
+                (str " when " (pr-str (or own-when guard))))
+              (if (= :keep else)
+                ", else it stays"
+                (str ", else to " else))))))
+
+(defn- plan-graph-orders
+  "Graph m's :never and :before orders, a line each."
+  [m]
+  (apply str (for [[k label] [[:never "never"] [:before "only through"]]
+                   [a b] (get m k)]
+               (if (= k :never)
+                 (str "\n  " a " never leads to " b)
+                 (str "\n  " b " is reached only through " a)))))
+
+(defn- plan-graph-roles
+  "Each role of graph m, and the steps it may take."
+  [m]
+  (let [steps (for [[from es] (:edges m), [[f] tos] es
+                    :when (and (map? tos) (:by tos))
+                    r (sort-by str (:by tos))]
+                [r (str f " from " (name from))])]
+    (when (seq steps)
+      (str "\n  who may do what"
+           (apply str (for [[r ss] (sort-by (comp str key) (group-by first steps))]
+                        (str "\n    " r "  " (str/join ", " (map second ss)))))))))
+
+(defn- plan-graph
+  "Graph g of the plan: its start, states, steps, orders, final states and roles."
+  [refs [gname m :as g]]
+  (let [w (+ 2 (apply max 0 (map (comp count str) (keys (:states m)))))]
+    (str "\n\ngraph `" gname "`"
+         (when-let [st (:start m)] (str "\n  start: " (pr-str st)))
+         "\n  states"
+         (apply str (for [[s t] (:states m)]
+                      (str "\n    " (format (str "%-" w "s") (str s)) (plan-type refs t))))
+         "\n  steps"
+         (apply str (map plan-step (graph-edges g)))
+         (plan-graph-orders m)
+         (when (seq (:final m))
+           (str "\n  final: " (str/join ", " (map str (:final m)))))
+         (plan-graph-roles m))))
+
+(defn- plan-flows
+  "The flows of fn f, a line each."
+  [flows f]
+  (apply str (for [[_ ps chains] (get flows f), c chains]
+               (str "\n    flow: "
+                    (str/join " -> " (map #(if (= :result %) "result" (str %)) c))))))
+
+(defn- plan-loop-specs
+  "The loop specs of fn f in spec e, with their invariants and measures."
+  [e f]
+  (apply str
+         (for [{:keys [bindings opts]} (filter #(= f (:fn %)) (:loop-specs e))]
+           (str "\n    loop-spec " f " " (pr-str bindings)
+                (when-let [i (:invariant opts)] (str "\n      invariant: " (pr-str (nth i 2))))
+                "\n      decreases: " (if-let [d (:decreases opts)] (pr-str d) "read off the loop guard")))))
+
+(defn- plan-fn
+  "Signed fn f of spec e: its signature, contract, loop specs, laws, flows and calls."
+  [e flows calls f sig]
+  (let [ls (for [{:keys [name prop]} (:laws e)
+                 :when (contains? (set (filter symbol? (tree-seq coll? seq prop))) f)]
+             name)]
+    (str "\n  " f "  " (sig-str sig)
+         (when-let [c (get-in e [:contracts f :requires])] (str "\n    requires: " (pr-str (nth c 2))))
+         (when-let [c (get-in e [:contracts f :ensures])] (str "\n    ensures: " (pr-str (nth c 2))))
+         (when-let [d (get-in e [:contracts f :decreases])] (str "\n    decreases: " (pr-str d)))
+         (plan-loop-specs e f)
+         (if (seq ls)
+           (str "\n    laws: " (str/join ", " ls))
+           "\n    laws: none")
+         (plan-flows flows f)
+         (when-let [gs (get calls f)] (calls-str gs)))))
+
+(defn- plan-fns
+  "The signed fns of spec e, sorted by name."
+  [e flows calls]
+  (when (seq (:anns e))
+    (str "\n\nfns"
+         (apply str
+                (for [[f sig] (sort-by (comp str key) (:anns e))]
+                  (plan-fn e flows calls f sig))))))
+
+(defn- plan-recommends
+  "The tests spec e recommends."
+  [e]
+  (when (seq (:recommends e))
+    (str "\n\nrecommends"
+         (apply str
+                (for [[f {:keys [params test]}] (sort-by (comp str key) (:recommends e))]
+                  (str "\n  " f " " (pr-str params) " " (pr-str test)))))))
+
+(defn- plan-outside-wiring
+  "The flows and calls spec e gives fns it does not sign."
+  [e flows calls]
+  (let [outside (sort-by str (remove (set (keys (:anns e)))
+                                     (distinct (concat (keys calls) (keys flows)))))]
+    (when (seq outside)
+      (str "\n\nwiring outside the signed fns"
+           (apply str (for [f outside]
+                        (str "\n  " f
+                             (plan-flows flows f)
+                             (when-let [gs (get calls f)] (calls-str gs)))))))))
+
+(defn- plan-assumes
+  "What spec e assumes of code writ does not check."
+  [e]
+  (when (or (seq (:assumes e)) (seq (:assumptions e)))
+    (str "\n\nassumes, of code writ does not check"
+         (apply str (for [[q sig] (sort-by (comp str key) (:assumes e))]
+                      (str "\n  " q "  " (sig-str sig))))
+         (apply str (for [{:keys [name prop]} (:assumptions e)]
+                      (str "\n  " name ": " (pr-str prop)))))))
+
+(defn- plan-questions
+  "Spec e's open questions."
+  [e]
+  (when (seq (:questions e))
+    (str "\n\nopen questions"
+         (apply str (for [{:keys [id text blocking]} (:questions e)]
+                      (str "\n  " id (when blocking " (blocking)") ": " text))))))
+
+(defn- plan-machines
+  "Each machine of spec e and its transitions."
+  [e]
+  (apply str (for [[mname m] (:machines e)]
+               (str "\n\nmachine `" mname "`: " (:step m) " steps it from " (pr-str (:start m))
+                    (apply str (for [[st evs] (:transitions m), [ev to] evs]
+                                 (str "\n  " (pr-str st) " -" (pr-str ev) "-> " (pr-str to))))))))
+
+(defn- plan-asks
+  "What to ask spec e's owner before the code decides."
+  [e]
+  (when-let [asks (seq (elicit* e))]
+    (str "\n\nask the spec's owner, before the code decides"
+         (apply str (for [{:keys [ask fns graphs]} asks]
+                      (str "\n  " ask "\n    " (str/join ", " (or fns graphs))))))))
+
 (defn plan
   "The spec as a plan a person can read and confirm, from the spec alone:
   each graph's states and steps, each signed fn with the laws that name
@@ -4317,104 +4471,18 @@
   (require spec-ns)
   (let [e (or (get @registry spec-ns) (fail! "`" spec-ns "` is not a spec namespace"))
         refs (refines-of e)
-        show-type (fn [t] (if-let [r (get refs (plain t))]
-                            (str (pr-str t) ", a " (pr-str (:base r)) " where " (pr-str (:pred r)))
-                            (pr-str t)))
-        names-in (fn [p] (set (filter symbol? (tree-seq coll? seq p))))
-        laws-of (fn [f] (for [{:keys [name prop]} (:laws e) :when (contains? (names-in prop) f)] name))
         flows (group-by first (:flows e))
         calls (into {} (:calls e))]
     (str "plan: " spec-ns " for " (:target e)
          (when (= :proved (:require e)) " (every law must be proved)")
-         (apply str
-                (for [[gname m :as g] (:graphs e)
-                      :let [w (+ 2 (apply max 0 (map (comp count str) (keys (:states m)))))]]
-                  (str "\n\ngraph `" gname "`"
-                       (when-let [st (:start m)] (str "\n  start: " (pr-str st)))
-                       "\n  states"
-                       (apply str (for [[s t] (:states m)]
-                                    (str "\n    " (format (str "%-" w "s") (str s)) (show-type t))))
-                       "\n  steps"
-                       (apply str (for [{:keys [from key tos guard else by own-when]} (graph-edges g)]
-                                    (str "\n    " from " -" key "-> "
-                                         (str/join " or " (map str tos))
-                                         (when guard
-                                           (str (when by (str " by " (str/join " or " (sort-by str by))))
-                                                (when (or own-when (not by))
-                                                  (str " when " (pr-str (or own-when guard))))
-                                                (if (= :keep else)
-                                                  ", else it stays"
-                                                  (str ", else to " else)))))))
-                       (apply str (for [[k label] [[:never "never"] [:before "only through"]]
-                                        [a b] (get m k)]
-                                    (if (= k :never)
-                                      (str "\n  " a " never leads to " b)
-                                      (str "\n  " b " is reached only through " a))))
-                       (when (seq (:final m))
-                         (str "\n  final: " (str/join ", " (map str (:final m)))))
-                       ;; each role, and the steps it may take
-                       (let [steps (for [[from es] (:edges m), [[f] tos] es
-                                         :when (and (map? tos) (:by tos))
-                                         r (sort-by str (:by tos))]
-                                     [r (str f " from " (name from))])]
-                         (when (seq steps)
-                           (str "\n  who may do what"
-                                (apply str (for [[r ss] (sort-by (comp str key) (group-by first steps))]
-                                             (str "\n    " r "  " (str/join ", " (map second ss)))))))))))
-         (when (seq (:anns e))
-           (str "\n\nfns"
-                (apply str
-                       (for [[f sig] (sort-by (comp str key) (:anns e))
-                             :let [ls (laws-of f)]]
-                         (str "\n  " f "  " (sig-str sig)
-                              (when-let [c (get-in e [:contracts f :requires])] (str "\n    requires: " (pr-str (nth c 2))))
-                              (when-let [c (get-in e [:contracts f :ensures])] (str "\n    ensures: " (pr-str (nth c 2))))
-                              (when-let [d (get-in e [:contracts f :decreases])] (str "\n    decreases: " (pr-str d)))
-                              (apply str
-                                     (for [{:keys [bindings opts]} (filter #(= f (:fn %)) (:loop-specs e))]
-                                       (str "\n    loop-spec " f " " (pr-str bindings)
-                                            (when-let [i (:invariant opts)] (str "\n      invariant: " (pr-str (nth i 2))))
-                                            "\n      decreases: " (if-let [d (:decreases opts)] (pr-str d) "read off the loop guard"))))
-                              (if (seq ls)
-                                (str "\n    laws: " (str/join ", " ls))
-                                "\n    laws: none")
-                              (apply str (for [[_ ps chains] (get flows f), c chains]
-                                           (str "\n    flow: "
-                                                (str/join " -> " (map #(if (= :result %) "result" (str %)) c)))))
-                              (when-let [gs (get calls f)] (calls-str gs)))))))
-         (when (seq (:recommends e))
-           (str "\n\nrecommends"
-                (apply str
-                       (for [[f {:keys [params test]}] (sort-by (comp str key) (:recommends e))]
-                         (str "\n  " f " " (pr-str params) " " (pr-str test))))))
-         (let [outside (sort-by str (remove (set (keys (:anns e)))
-                                            (distinct (concat (keys calls) (keys flows)))))]
-           (when (seq outside)
-             (str "\n\nwiring outside the signed fns"
-                  (apply str (for [f outside]
-                               (str "\n  " f
-                                    (apply str (for [[_ ps chains] (get flows f), c chains]
-                                                 (str "\n    flow: "
-                                                      (str/join " -> " (map #(if (= :result %) "result" (str %)) c)))))
-                                    (when-let [gs (get calls f)] (calls-str gs))))))))
-         (when (or (seq (:assumes e)) (seq (:assumptions e)))
-           (str "\n\nassumes, of code writ does not check"
-                (apply str (for [[q sig] (sort-by (comp str key) (:assumes e))]
-                             (str "\n  " q "  " (sig-str sig))))
-                (apply str (for [{:keys [name prop]} (:assumptions e)]
-                             (str "\n  " name ": " (pr-str prop))))))
-         (when (seq (:questions e))
-           (str "\n\nopen questions"
-                (apply str (for [{:keys [id text blocking]} (:questions e)]
-                             (str "\n  " id (when blocking " (blocking)") ": " text)))))
-         (apply str (for [[mname m] (:machines e)]
-                      (str "\n\nmachine `" mname "`: " (:step m) " steps it from " (pr-str (:start m))
-                           (apply str (for [[st evs] (:transitions m), [ev to] evs]
-                                        (str "\n  " (pr-str st) " -" (pr-str ev) "-> " (pr-str to)))))))
-         (when-let [asks (seq (elicit* e))]
-           (str "\n\nask the spec's owner, before the code decides"
-                (apply str (for [{:keys [ask fns graphs]} asks]
-                             (str "\n  " ask "\n    " (str/join ", " (or fns graphs))))))))))
+         (apply str (map #(plan-graph refs %) (:graphs e)))
+         (plan-fns e flows calls)
+         (plan-recommends e)
+         (plan-outside-wiring e flows calls)
+         (plan-assumes e)
+         (plan-questions e)
+         (plan-machines e)
+         (plan-asks e))))
 
 (defn- erase-data
   "A data form with refinements in its field types erased; the type's and
@@ -4483,6 +4551,61 @@
 
 (declare lib-pairs)
 
+(defn- bare-keyword?
+  "x is a keyword with no namespace."
+  [x]
+  (and (keyword? x) (nil? (namespace x))))
+
+(defn- keyword-field-read
+  "The key form x reads, (:status j) or (get j :status), else nil."
+  [x]
+  (cond (and (seq? x) (bare-keyword? (first x)) (= 2 (count x))) (first x)
+        (and (seq? x) (= 'get (first x)) (= 3 (count x)) (bare-keyword? (nth x 2))) (nth x 2)))
+
+(defn- compared-keyword-pairs
+  "[key keyword] for each field read form f compares with a keyword:
+  (= :ready (:status j))."
+  [f]
+  (when (contains? '#{= not= identical?} (first f))
+    (let [xs (rest f)]
+      (for [a xs b xs :let [k (keyword-field-read a)] :when (and k (bare-keyword? b))] [k b]))))
+
+(defn- case-keyword-pairs
+  "[key keyword] for each keyword a case on a field read tests: (case
+  (:status j) :done ...)."
+  [f]
+  (when (= 'case (first f))
+    (when-let [k (keyword-field-read (second f))]
+      (for [c (take-nth 2 (drop 2 f)) v (if (seq? c) c [c]) :when (bare-keyword? v)] [k v]))))
+
+(defn- member-keyword-pairs
+  "[key keyword] for each keyword of a set form f tests a field read
+  against: (contains? #{:a :b} (:status j)), (#{:a :b} (:status j))."
+  [f]
+  (cond
+    (and (contains? '#{contains? get} (first f)) (set? (second f)) (keyword-field-read (nth f 2 nil)))
+    (for [v (second f) :when (bare-keyword? v)] [(keyword-field-read (nth f 2)) v])
+    (and (set? (first f)) (keyword-field-read (second f)))
+    (for [v (first f) :when (bare-keyword? v)] [(keyword-field-read (second f)) v])))
+
+(defn- assoc-keyword-pairs
+  "[key keyword] for each keyword an assoc form f sets a key to."
+  [f]
+  (when (= 'assoc (first f))
+    (for [[k v] (partition 2 (drop 2 f)) :when (and (bare-keyword? k) (bare-keyword? v))] [k v])))
+
+(defn- keyword-field-pairs
+  "[key keyword] for each keyword form f sets or tests a key's value
+  against.  The kinds of form are told apart by their heads, so at most
+  one of them gives pairs."
+  [f]
+  (cond
+    (map? f) (for [[k v] f :when (and (bare-keyword? k) (bare-keyword? v))] [k v])
+    (seq? f) (concat (compared-keyword-pairs f)
+                     (case-keyword-pairs f)
+                     (member-keyword-pairs f)
+                     (assoc-keyword-pairs f))))
+
 (defn- field-literals
   "Per map key, the keywords forms set or test that key's value against:
   (= :ready (:status j)), (case (:status j) :done ...), (assoc j :status
@@ -4490,28 +4613,9 @@
   these, so a job is now and then :ready rather than one of every keyword
   the code names."
   [forms]
-  (let [kw? #(and (keyword? %) (nil? (namespace %)))
-        field (fn [x] (cond (and (seq? x) (kw? (first x)) (= 2 (count x))) (first x)
-                            (and (seq? x) (= 'get (first x)) (= 3 (count x)) (kw? (nth x 2))) (nth x 2)))
-        pairs (fn [f]
-                (cond
-                  (map? f) (for [[k v] f :when (and (kw? k) (kw? v))] [k v])
-                  (not (seq? f)) nil
-                  (contains? '#{= not= identical?} (first f))
-                  (let [xs (rest f)]
-                    (for [a xs b xs :let [k (field a)] :when (and k (kw? b))] [k b]))
-                  (and (= 'case (first f)) (field (second f)))
-                  (let [k (field (second f))]
-                    (for [c (take-nth 2 (drop 2 f)) v (if (seq? c) c [c]) :when (kw? v)] [k v]))
-                  (and (contains? '#{contains? get} (first f)) (set? (second f)) (field (nth f 2 nil)))
-                  (for [v (second f) :when (kw? v)] [(field (nth f 2)) v])
-                  (and (set? (first f)) (field (second f)))
-                  (for [v (first f) :when (kw? v)] [(field (second f)) v])
-                  (= 'assoc (first f))
-                  (for [[k v] (partition 2 (drop 2 f)) :when (and (kw? k) (kw? v))] [k v])))]
-    (reduce (fn [m [k v]] (update m k (fnil conj #{}) v))
-            {}
-            (mapcat pairs (tree-seq coll? seq forms)))))
+  (reduce (fn [m [k v]] (update m k (fnil conj #{}) v))
+          {}
+          (mapcat keyword-field-pairs (tree-seq coll? seq forms))))
 
 (defn- compared-fields
   "Per name, the map keys forms compare it against: (< now (:expires l))
@@ -4609,6 +4713,66 @@
    ::name nm
    :ex-fn (fn [_] (starved-error nm "5000 candidates in a row"))})
 
+(defn- pred-conjuncts
+  "The conjuncts of predicate form f on var x, read through the spec's
+  one-line helpers, (unpaid? o) as its body, up to 4 deep."
+  [x helpers f depth]
+  (cond
+    (and (seq? f) (= 'and (first f))) (mapcat #(pred-conjuncts x helpers % depth) (rest f))
+    (and (seq? f) (symbol? (first f)) (= [x] (vec (rest f))) (< depth 4))
+    (if-let [[[p] body] (let [h (get helpers (symbol (name (first f))))]
+                          (when (= 1 (count (first h))) h))]
+      (pred-conjuncts x helpers (walk/postwalk-replace {p x} body) (inc depth))
+      [f])
+    :else [f]))
+
+(defn- pinned-place
+  "The place in var x's value form f reads: [:key k] for (:k x) or (get x
+  :k), [:pos i] for (first x), (second x) or (nth x i), else nil."
+  [x f]
+  (when (and (seq? f) (= x (second f)))
+    (let [[h _ b] f n (count f)]
+      (cond (and (keyword? h) (= 2 n)) [:key h]
+            (and (= 'get h) (keyword? b) (= 3 n)) [:key b]
+            (and (= 'first h) (= 2 n)) [:pos 0]
+            (and (= 'second h) (= 2 n)) [:pos 1]
+            (and (= 'nth h) (nat-int? b) (= 3 n)) [:pos b]))))
+
+(defn- pinnable-literal?
+  "v is a literal a conjunct can pin a place to."
+  [v]
+  (or (keyword? v) (number? v) (string? v) (nil? v) (boolean? v)))
+
+(defn- equality-pin
+  "What (= a b) pins, given the places pa and pb that a and b read."
+  [pa pb a b]
+  (cond
+    (and pa (pinnable-literal? b)) [:const pa b]
+    (and (pinnable-literal? a) pb) [:const pb a]
+    (and pa pb) [:copy pa pb]))
+
+(defn- conjunct-pin
+  "What conjunct f pins of var x's value: [:const place v] or [:copy to
+  from], else nil."
+  [x f]
+  (let [[h a b] f n (count f)]
+    (cond
+      (and (= '= h) (= 3 n)) (equality-pin (pinned-place x a) (pinned-place x b) a b)
+      (and (contains? '#{zero? nil? true? false?} h) (= 2 n) (pinned-place x a))
+      [:const (pinned-place x a) (case h zero? 0 nil? nil true? true false? false)])))
+
+(defn- place-get
+  "The value at place [kind k] of v."
+  [v [kind k]]
+  (if (= :key kind) (get v k) (nth v k nil)))
+
+(defn- place-put
+  "v with y at place [kind k], or v itself when it has no such place."
+  [v [kind k] y]
+  (cond (and (= :key kind) (map? v)) (assoc v k y)
+        (and (= :pos kind) (vector? v) (< k (count v))) (assoc v k y)
+        :else v))
+
 (defn- fitting
   "A fn that sets the fields of a refinement's value that its predicate
   pins, or nil when it pins none: a conjunct (= :placed (:status o)) sets
@@ -4621,50 +4785,19 @@
   [r tenv]
   (let [x (:var r)
         form (or (:pred-form r) (when-not (fn? (:pred r)) (:pred r)))
-        helpers (::helpers tenv {})
-        conjuncts (fn conjuncts [f depth]
-                    (cond
-                      (and (seq? f) (= 'and (first f))) (mapcat #(conjuncts % depth) (rest f))
-                      (and (seq? f) (symbol? (first f)) (= [x] (vec (rest f))) (< depth 4))
-                      (if-let [[[p] body] (let [h (get helpers (symbol (name (first f))))]
-                                            (when (= 1 (count (first h))) h))]
-                        (conjuncts (walk/postwalk-replace {p x} body) (inc depth))
-                        [f])
-                      :else [f]))
-        place (fn [f]
-                (when (and (seq? f) (= x (second f)))
-                  (let [[h _ b] f n (count f)]
-                    (cond (and (keyword? h) (= 2 n)) [:key h]
-                          (and (= 'get h) (keyword? b) (= 3 n)) [:key b]
-                          (and (= 'first h) (= 2 n)) [:pos 0]
-                          (and (= 'second h) (= 2 n)) [:pos 1]
-                          (and (= 'nth h) (nat-int? b) (= 3 n)) [:pos b]))))
-        lit? #(or (keyword? %) (number? %) (string? %) (nil? %) (boolean? %))
-        sets (for [f (conjuncts form 0)
+        sets (for [f (pred-conjuncts x (::helpers tenv {}) form 0)
                    :when (seq? f)
-                   :let [[h a b] f n (count f)
-                         s (cond
-                             (and (= '= h) (= 3 n) (place a) (lit? b)) [:const (place a) b]
-                             (and (= '= h) (= 3 n) (lit? a) (place b)) [:const (place b) a]
-                             (and (= '= h) (= 3 n) (place a) (place b)) [:copy (place a) (place b)]
-                             (and (= 'zero? h) (= 2 n) (place a)) [:const (place a) 0]
-                             (and (= 'nil? h) (= 2 n) (place a)) [:const (place a) nil]
-                             (and (= 'true? h) (= 2 n) (place a)) [:const (place a) true]
-                             (and (= 'false? h) (= 2 n) (place a)) [:const (place a) false])]
+                   :let [s (conjunct-pin x f)]
                    :when s]
                s)]
     (when (seq sets)
-      (let [at (fn [v [kind k]] (if (= :key kind) (get v k) (nth v k nil)))
-            put (fn [v [kind k] y] (cond (and (= :key kind) (map? v)) (assoc v k y)
-                                         (and (= :pos kind) (vector? v) (< k (count v))) (assoc v k y)
-                                         :else v))
-            ;; the constants first, then the copies, so a copy of a set
-            ;; field takes its set value
-            ordered (concat (filter #(= :const (first %)) sets) (filter #(= :copy (first %)) sets))]
+      ;; the constants first, then the copies, so a copy of a set
+      ;; field takes its set value
+      (let [ordered (concat (filter #(= :const (first %)) sets) (filter #(= :copy (first %)) sets))]
         (fn [v]
           (if (or (map? v) (vector? v))
             (reduce (fn [v [kind to from]]
-                      (put v to (if (= :const kind) from (at v from))))
+                      (place-put v to (if (= :const kind) from (place-get v from))))
                     v ordered)
             v))))))
 
@@ -4681,6 +4814,79 @@
   (when (and (seq ok) (not= (first ok) (- int-window)) (not= (peek ok) int-window))
     ok))
 
+(defn- window-anchor
+  "A value of integer base b meeting pred past the window: the spec's own
+  numbers first, where such a range starts, then powers of ten and two."
+  [b pred tenv]
+  (let [cands (concat (::spec-ints tenv)
+                      (for [k (range 3 19), sgn [1 -1], d [0 1 -1]] (+ d (* sgn (long (Math/pow 10 k)))))
+                      (for [k (range 11 62), sgn [1 -1]] (* sgn (bit-shift-left 1 k))))]
+    (first (filter #(try (and (conforms? b % tenv) (pred %)) (catch Throwable _ false)) cands))))
+
+(defn- beyond-window-gen
+  "Values of integer refinement nm with none near 0: a range past the
+  window, such as (<= 5000 q).  Its values are found from one that is in
+  it and drawn around it."
+  [nm b pred tenv]
+  (let [anchor (window-anchor b pred tenv)]
+    (if-not anchor
+      (fail! "refinement `" nm "` has no value between " (- int-window) " and " int-window
+             ", nor at any number the spec names or any power of ten or two")
+      (gen/frequency [[1 (gen/return anchor)]
+                      [3 (filtered #(try (and (conforms? b % tenv) (pred %)) (catch Throwable _ false))
+                                   (gen/fmap #(+ anchor %) gen/small-integer)
+                                   (such-that-opts nm))]]))))
+
+(defn- window-range-gen
+  "Values of an integer refinement whose values ok all lie inside the window."
+  [ok tenv]
+  (let [lo (first ok) hi (peek ok)
+        spread (if (= (count ok) (inc (- hi lo)))
+                 ;; near either bound first, as test.check's sizes
+                 ;; grow: the edges of a range are where code breaks
+                 (gen/sized (fn [size]
+                              (gen/one-of [(gen/choose lo (min hi (+ lo size)))
+                                           (gen/choose (max lo (- hi size)) hi)])))
+                 (gen/elements ok))
+        ;; the bounds, and the spec's own numbers, where the code
+        ;; decides things: a wall, a paddle's column, a cap
+        ok-set (set ok)
+        edges (vec (sort (filter ok-set (concat [(first ok) (peek ok)]
+                                                (get-in tenv [::spec-ints] [])))))]
+    (gen/frequency [[3 spread] [1 (gen/elements edges)]])))
+
+(defn- int-refine-gen
+  "Values of refinement r of integer base b: found once across a window
+  and generated in its range, so a narrow range is never starved."
+  [{:keys [name] :as r} b pred tenv]
+  (let [ok (or (::window r) (window-values b pred tenv))]
+    (cond
+      (empty? ok) (beyond-window-gen name b pred tenv)
+      (or (= (first ok) (- int-window)) (= (peek ok) int-window))
+      (filtered pred (type->gen b tenv) (such-that-opts name))
+      :else (window-range-gen ok tenv))))
+
+(defn- index-refine-gen
+  "Values of refinement nm of an index base, built a record at a time,
+  each kept only when the index with it still meets pred, so a rule
+  across the records -- no two bookings clash -- is met rather than
+  filtered for.  A predicate that dropping a record can break is still
+  filtered for, from what was built."
+  [nm base pred tenv]
+  (let [{k :key r :of u :unique} (kind/index-parts base)
+        ok? #(try (boolean (pred %)) (catch Throwable _ false))
+        built (gen/fmap (fn [rs]
+                          (reduce (fn [m x]
+                                    (let [m2 (assoc m (get x k) x)]
+                                      (if (or (contains? m (get x k))
+                                              (some (fn [f] (some #(= (get x f) (get % f)) (vals m))) u)
+                                              (not (ok? m2)))
+                                        m
+                                        m2)))
+                                  {} rs))
+                        (index-records r k tenv))]
+    (filtered ok? built (such-that-opts nm))))
+
 (defn- refine-gen
   "Values of a refinement.  An integer one is found once across a window
   and generated in its range, so a narrow range is never starved; any
@@ -4688,67 +4894,16 @@
   mentions, that satisfy the predicate."
   [{:keys [name base] :as r} pred tenv]
   (let [b (plain base)]
-    (if (contains? '#{Int Nat} b)
-      (let [ok (or (::window r) (window-values b pred tenv))]
-        (cond
-          (empty? ok)
-          ;; none near 0: a range past the window, such as (<= 5000 q).
-          ;; Its values are found from one that is in it -- the spec's own
-          ;; numbers first, where such a range starts, then powers of ten
-          ;; and two -- and drawn around it
-          (let [cands (concat (::spec-ints tenv)
-                              (for [k (range 3 19), sgn [1 -1], d [0 1 -1]] (+ d (* sgn (long (Math/pow 10 k)))))
-                              (for [k (range 11 62), sgn [1 -1]] (* sgn (bit-shift-left 1 k))))
-                anchor (first (filter #(try (and (conforms? b % tenv) (pred %)) (catch Throwable _ false)) cands))]
-            (if-not anchor
-              (fail! "refinement `" name "` has no value between " (- int-window) " and " int-window
-                     ", nor at any number the spec names or any power of ten or two")
-              (gen/frequency [[1 (gen/return anchor)]
-                              [3 (filtered #(try (and (conforms? b % tenv) (pred %)) (catch Throwable _ false))
-                                                (gen/fmap #(+ anchor %) gen/small-integer)
-                                                (such-that-opts name))]])))
-          (or (= (first ok) (- int-window)) (= (peek ok) int-window))
-          (filtered pred (type->gen b tenv) (such-that-opts name))
-          :else
-          (let [lo (first ok) hi (peek ok)
-                spread (if (= (count ok) (inc (- hi lo)))
-                         ;; near either bound first, as test.check's sizes
-                         ;; grow: the edges of a range are where code breaks
-                         (gen/sized (fn [size]
-                                      (gen/one-of [(gen/choose lo (min hi (+ lo size)))
-                                                   (gen/choose (max lo (- hi size)) hi)])))
-                         (gen/elements ok))
-                ;; the bounds, and the spec's own numbers, where the code
-                ;; decides things: a wall, a paddle's column, a cap
-                ok-set (set ok)
-                edges (vec (sort (filter ok-set (concat [(first ok) (peek ok)]
-                                                        (get-in tenv [::spec-ints] [])))))]
-            (gen/frequency [[3 spread] [1 (gen/elements edges)]]))))
-      (if (and (kind/index-type? base) (not (data-decl base tenv)))
-        ;; a refinement of an index is built a record at a time, each kept
-        ;; only when the index with it still meets the predicate, so a
-        ;; rule across the records -- no two bookings clash -- is met
-        ;; rather than filtered for.  A predicate that dropping a record
-        ;; can break is still filtered for, from what was built
-        (let [{k :key r :of u :unique} (kind/index-parts base)
-              ok? #(try (boolean (pred %)) (catch Throwable _ false))
-              built (gen/fmap (fn [rs]
-                                (reduce (fn [m x]
-                                          (let [m2 (assoc m (get x k) x)]
-                                            (if (or (contains? m (get x k))
-                                                    (some (fn [f] (some #(= (get x f) (get % f)) (vals m))) u)
-                                                    (not (ok? m2)))
-                                              m
-                                              m2)))
-                                        {} rs))
-                              (index-records r k tenv))]
-          (filtered ok? built (such-that-opts name)))
-        (let [g (type->gen base (assoc tenv ::bias (::bias-of-refine tenv)))]
-          (if-let [fit (fitting r tenv)]
-            ;; set as the predicate pins it, and still judged by it and
-            ;; by the base, whose own rule a set field may break
-            (filtered #(and (conforms? base % tenv) (pred %)) (gen/fmap fit g) (such-that-opts name))
-            (filtered pred g (such-that-opts name))))))))
+    (cond
+      (contains? '#{Int Nat} b) (int-refine-gen r b pred tenv)
+      (and (kind/index-type? base) (not (data-decl base tenv))) (index-refine-gen name base pred tenv)
+      :else
+      (let [g (type->gen base (assoc tenv ::bias (::bias-of-refine tenv)))]
+        (if-let [fit (fitting r tenv)]
+          ;; set as the predicate pins it, and still judged by it and
+          ;; by the base, whose own rule a set field may break
+          (filtered #(and (conforms? base % tenv) (pred %)) (gen/fmap fit g) (such-that-opts name))
+          (filtered pred g (such-that-opts name)))))))
 
 (defn- int-leaves
   "Paths to the integers inside v, through maps and vectors: their
@@ -4810,6 +4965,58 @@
                  (when (:writ/error (ex-data e)) (reset! starved e))
                  (throw e))))))))
 
+(defn- built-refine-gen
+  "Values of refinement nm built by b, the spec's own fn or one of a spec
+  it builds on, by alias, from values of its base, then checked by pred."
+  [{nm :name b :build :as r} pred spec-ns tenv]
+  (let [build (some-> (ns-resolve (the-ns spec-ns) b) deref)]
+    (when-not (fn? build)
+      (fail! "refinement `" nm "` is built by `" b "`, which is not a fn of the spec"))
+    (filtered #(try (boolean (pred %)) (catch Throwable _ false))
+              (gen/fmap build (type->gen (:base r) tenv))
+              {:max-tries 100
+               :ex-fn (fn [_] (ex-info (str "the :build of refinement `" nm "`, `" b
+                                            "`, makes values its predicate rejects")
+                                       {:writ/error true}))})))
+
+(defn- refinement-tenv
+  "tenv with refinement r of spec-ns added, and its generators.  bodies,
+  spec-ints and boundary-nums are delays of what type-env-of finds once
+  for all the spec's refinements."
+  [spec-ns bodies spec-ints boundary-nums tenv {:keys [name pred-name] :as r}]
+  (let [pred (deref (ns-resolve (the-ns spec-ns) pred-name))
+        ;; an integer refinement's values near 0, found once:
+        ;; its generator draws from them, and when they are
+        ;; all of its values, a collection keyed by it is sized by them
+        window (when (contains? '#{Int Nat} (plain (:base r)))
+                 (window-values (plain (:base r)) pred tenv))
+        tenv (assoc-in tenv [::refines name] (cond-> (assoc r :pred pred :pred-form (:pred r)
+                                                            :spec-ns spec-ns)
+                                               window (assoc :window (finite-window window))))
+        bias (bias-of (literals (:pred r) spec-ns @bodies))
+        ;; a law's draws favour the literals of the code it
+        ;; runs, inside a refined value too: a job's :status
+        ;; is now and then the :ready the code tests for
+        gen-for (fn [seeds]
+                  (let [tenv (cond-> tenv (seq seeds) (assoc ::seeds seeds))
+                        ok? #(try (and (conforms? (:base r) % tenv) (boolean (pred %)))
+                                  (catch Throwable _ false))
+                        g (if (:build r)
+                            ;; built by the spec's own fn, then checked
+                            (built-refine-gen r pred spec-ns tenv)
+                            (refine-gen (cond-> r window (assoc ::window window))
+                                        pred (assoc tenv ::bias-of-refine bias ::spec-ints @spec-ints)))]
+                    (remembering-starved (at-boundaries g @boundary-nums ok?))))]
+    (let [g (gen-for nil)]
+      (update-in tenv [::refines name] assoc
+                 :gen g
+                 ;; one generator where seeds change nothing:
+                 ;; its count of refused candidates, which
+                 ;; tells a starved refinement, is kept whole
+                 :gen-for (if (holds-keywords? (:base r) tenv)
+                            (memoize gen-for)
+                            (constantly g))))))
+
 (defn- type-env-of
   "The data types and refinements of a spec entry.  Refinements sit under
   ::refines, apart from the data the prover and the static check read."
@@ -4824,48 +5031,7 @@
         ;; the numbers the code and the spec mention, with their neighbours
         boundary-nums (delay (vec (sort (into (set @spec-ints)
                                               (get (code-seeds (:target e)) 'Int)))))]
-    (reduce (fn [tenv {:keys [name pred-name] :as r}]
-              (let [pred (deref (ns-resolve (the-ns spec-ns) pred-name))
-                    ;; an integer refinement's values near 0, found once:
-                    ;; its generator draws from them, and when they are
-                    ;; all of its values, a collection keyed by it is sized by them
-                    window (when (contains? '#{Int Nat} (plain (:base r)))
-                             (window-values (plain (:base r)) pred tenv))
-                    tenv (assoc-in tenv [::refines name] (cond-> (assoc r :pred pred :pred-form (:pred r)
-                                                                        :spec-ns spec-ns)
-                                                           window (assoc :window (finite-window window))))
-                    bias (bias-of (literals (:pred r) spec-ns @bodies))
-                    ;; a law's draws favour the literals of the code it
-                    ;; runs, inside a refined value too: a job's :status
-                    ;; is now and then the :ready the code tests for
-                    gen-for (fn [seeds]
-                              (let [tenv (cond-> tenv (seq seeds) (assoc ::seeds seeds))
-                                    ok? #(try (and (conforms? (:base r) % tenv) (boolean (pred %)))
-                                              (catch Throwable _ false))
-                                    g (if-let [b (:build r)]
-                                        ;; built by the spec's own fn, then checked
-                                        ;; the spec's own fn, or one of a spec it builds on, by alias
-                                        (let [build (some-> (ns-resolve (the-ns spec-ns) b) deref)]
-                                          (when-not (fn? build)
-                                            (fail! "refinement `" name "` is built by `" b "`, which is not a fn of the spec"))
-                                          (filtered #(try (boolean (pred %)) (catch Throwable _ false))
-                                                    (gen/fmap build (type->gen (:base r) tenv))
-                                                    {:max-tries 100
-                                                     :ex-fn (fn [_] (ex-info (str "the :build of refinement `" name "`, `" b
-                                                                                  "`, makes values its predicate rejects")
-                                                                             {:writ/error true}))}))
-                                        (refine-gen (cond-> r window (assoc ::window window))
-                                                    pred (assoc tenv ::bias-of-refine bias ::spec-ints @spec-ints)))]
-                                (remembering-starved (at-boundaries g @boundary-nums ok?))))]
-                (let [g (gen-for nil)]
-                  (update-in tenv [::refines name] assoc
-                             :gen g
-                             ;; one generator where seeds change nothing:
-                             ;; its count of refused candidates, which
-                             ;; tells a starved refinement, is kept whole
-                             :gen-for (if (holds-keywords? (:base r) tenv)
-                                        (memoize gen-for)
-                                        (constantly g))))))
+    (reduce #(refinement-tenv spec-ns bodies spec-ints boundary-nums %1 %2)
             ;; the spec's one-line fns, which a refinement built to fit
             ;; reads its predicate through
             ;; the types of the specs it builds on, under its own
@@ -4894,6 +5060,64 @@
                [name [params (first body)]]))
     (catch Throwable _ {})))
 
+(declare broken-rule)
+
+(defn- run-rule
+  "Form f run in spec-ns with env binding its names: {:ok value}, or
+  {:thrown message}."
+  [spec-ns f env]
+  (try (let [ks (vec (keys env))]
+         {:ok (apply (binding [*ns* (the-ns spec-ns)] (eval (list 'fn ks f)))
+                     (map env ks))})
+       (catch Throwable e {:thrown (or (ex-message e) (str e))})))
+
+(defn- rule-holds?
+  "Form f runs in spec-ns, with env, to a truthy value."
+  [spec-ns f env]
+  (let [r (run-rule spec-ns f env)]
+    (and (contains? r :ok) (boolean (:ok r)))))
+
+(defn- single-arg-fn-body
+  "[param body] of a fn form of one param and one body expression, else nil."
+  [f]
+  (when (and (seq? f) (contains? '#{fn fn*} (first f)) (vector? (second f))
+             (= 1 (count (second f))) (= 3 (count f)))
+    [(first (second f)) (nth f 2)]))
+
+(defn- element-key
+  "The key x sits under in the map coll-form, or (vals m), runs to, else nil."
+  [spec-ns env coll-form x]
+  (let [c (:ok (run-rule spec-ns (if (and (seq? coll-form) (= 'vals (first coll-form))) (second coll-form) coll-form) env))]
+    (when (map? c) (first (keep (fn [[k v]] (when (or (= v x) (= [k v] x)) k)) c)))))
+
+(defn- first-breaking
+  "The first element of xs that breaks (every? pf xs), or that (not-any?
+  pf xs) finds, as h says.  A pf that throws breaks every?."
+  [h pf xs]
+  (first (filter #(let [b (try (boolean (pf %)) (catch Throwable _ (= 'every? h)))]
+                    (if (= 'every? h) (not b) b))
+                 (seq xs))))
+
+(defn- quantifier-breach
+  "Where (every? f coll) or (not-any? f coll), form, breaks: the element
+  that breaks it, then inside f's body for every?."
+  [spec-ns helpers form env depth]
+  (let [[h f coll] form
+        pf (:ok (run-rule spec-ns f env))
+        xs (:ok (run-rule spec-ns coll env))
+        bad (when (and (ifn? pf) (seqable? xs))
+              (first-breaking h pf xs))]
+    (when (some? bad)
+      (let [[y] (single-arg-fn-body f)
+            at {:at (if (and (seq? coll) (= 'vals (first coll))) (second coll) coll)
+                :key (element-key spec-ns env coll bad) :elem bad :as y}]
+        (if-let [[y body] (single-arg-fn-body f)]
+          (let [env2 (assoc env y bad)]
+            (if (= 'every? h)
+              (cons at (or (broken-rule spec-ns helpers body env2 (inc depth)) [{:rule body :env env2}]))
+              [at {:rule body :env env2 :holds true}]))
+          [at {:rule (list f bad) :env env :holds (= 'not-any? h)}])))))
+
 (defn- broken-rule
   "Where in predicate form, with env binding its names, the value breaks
   it: [{:rule form :at note} ...] from the outside in, ending at the
@@ -4901,49 +5125,48 @@
   `and` to the clause that fails, `every?` and `not-any?` to the element
   that breaks them.  nil when it holds or cannot be followed."
   [spec-ns helpers form env depth]
-  (let [run (fn [f] (try (let [ks (vec (keys env))]
-                           {:ok (apply (binding [*ns* (the-ns spec-ns)] (eval (list 'fn ks f)))
-                                       (map env ks))})
-                         (catch Throwable e {:thrown (or (ex-message e) (str e))})))
-        holds? (fn [f] (let [r (run f)] (and (contains? r :ok) (boolean (:ok r)))))
-        fn-body (fn [f] (when (and (seq? f) (contains? '#{fn fn*} (first f)) (vector? (second f))
-                                   (= 1 (count (second f))) (= 3 (count f)))
-                          [(first (second f)) (nth f 2)]))
-        key-of (fn [coll-form x]
-                 (let [c (:ok (run (if (and (seq? coll-form) (= 'vals (first coll-form))) (second coll-form) coll-form)))]
-                   (when (map? c) (first (keep (fn [[k v]] (when (or (= v x) (= [k v] x)) k)) c)))))]
-    (when (and (< depth 8) (seq? form))
-      (let [h (first form)]
-        (cond
-          (and (contains? helpers h) (= (count (first (get helpers h))) (count (rest form))))
-          (let [[params body] (get helpers h)]
-            (broken-rule spec-ns helpers (walk/postwalk-replace (zipmap params (rest form)) body) env (inc depth)))
+  (when (and (< depth 8) (seq? form))
+    (let [h (first form)]
+      (cond
+        (and (contains? helpers h) (= (count (first (get helpers h))) (count (rest form))))
+        (let [[params body] (get helpers h)]
+          (broken-rule spec-ns helpers (walk/postwalk-replace (zipmap params (rest form)) body) env (inc depth)))
 
-          (= 'and h)
-          (some (fn [c] (when-not (holds? c)
-                          (or (broken-rule spec-ns helpers c env (inc depth)) [{:rule c :env env}])))
-                (rest form))
+        (= 'and h)
+        (some (fn [c] (when-not (rule-holds? spec-ns c env)
+                        (or (broken-rule spec-ns helpers c env (inc depth)) [{:rule c :env env}])))
+              (rest form))
 
-          (and (contains? '#{every? not-any?} h) (= 3 (count form)))
-          (let [[_ f coll] form
-                pf (:ok (run f))
-                xs (:ok (run coll))
-                bad (when (and (ifn? pf) (seqable? xs))
-                      (first (filter #(let [b (try (boolean (pf %)) (catch Throwable _ (= 'every? h)))]
-                                        (if (= 'every? h) (not b) b))
-                                     (seq xs))))]
-            (when (some? bad)
-              (let [[y] (fn-body f)
-                    at {:at (if (and (seq? coll) (= 'vals (first coll))) (second coll) coll)
-                        :key (key-of coll bad) :elem bad :as y}]
-                (if-let [[y body] (fn-body f)]
-                  (let [env2 (assoc env y bad)]
-                    (if (= 'every? h)
-                      (cons at (or (broken-rule spec-ns helpers body env2 (inc depth)) [{:rule body :env env2}]))
-                      [at {:rule body :env env2 :holds true}]))
-                  [at {:rule (list f bad) :env env :holds (= 'not-any? h)}]))))
+        (and (contains? '#{every? not-any?} h) (= 3 (count form)))
+        (quantifier-breach spec-ns helpers form env depth)
 
-          :else nil)))))
+        :else nil))))
+
+(defn- shown-value
+  "x printed, cut to 160 characters."
+  [x]
+  (let [s (pr-str x)] (if (> (count s) 160) (str (subs s 0 157) "...") s)))
+
+(defn- rule-part-value
+  "Form f run in spec-ns with env, printed, or what it threw."
+  [spec-ns f env]
+  (try (let [ks (vec (keys env))]
+         (pr-str (apply (binding [*ns* (the-ns spec-ns)] (eval (list 'fn ks f)))
+                        (map env ks))))
+       (catch Throwable e (str "threw: " (ex-message e)))))
+
+(defn- broken-rule-text
+  "What broken-rule's steps say: the clause that is false, where in the
+  value, and what its parts are."
+  [spec-ns steps]
+  (let [{:keys [rule env holds]} (last steps)]
+    (str "it breaks " (pr-str rule) (when holds ", which must not hold")
+         (apply str (for [{:keys [at key elem as]} (butlast steps) :when at]
+                      (str ", at " (pr-str at) (when (some? key) (str " key " (pr-str key)))
+                           ", " (if as (str as " = ") "the element ") (shown-value elem))))
+         (apply str (for [a (rest rule)
+                          :when (and (seq? a) (not (contains? '#{fn fn*} (first a))))]
+                      (str ", " (pr-str a) " => " (rule-part-value spec-ns a env)))))))
 
 (defn- why-not
   "Which rule of its refinement v breaks, when t is one: the clause that
@@ -4955,19 +5178,7 @@
         (not (conforms? base v tenv)) (why-not base v tenv)
         (and pred-form spec-ns)
         (when-let [steps (seq (broken-rule spec-ns (one-line-helpers spec-ns) pred-form {var v} 0))]
-          (let [show (fn [x] (let [s (pr-str x)] (if (> (count s) 160) (str (subs s 0 157) "...") s)))
-                run (fn [f env] (try (let [ks (vec (keys env))]
-                                       (pr-str (apply (binding [*ns* (the-ns spec-ns)] (eval (list 'fn ks f)))
-                                                      (map env ks))))
-                                     (catch Throwable e (str "threw: " (ex-message e)))))
-                {:keys [rule env holds]} (last steps)]
-            (str "it breaks " (pr-str rule) (when holds ", which must not hold")
-                 (apply str (for [{:keys [at key elem as]} (butlast steps) :when at]
-                              (str ", at " (pr-str at) (when (some? key) (str " key " (pr-str key)))
-                                   ", " (if as (str as " = ") "the element ") (show elem))))
-                 (apply str (for [a (rest rule)
-                                  :when (and (seq? a) (not (contains? '#{fn fn*} (first a))))]
-                              (str ", " (pr-str a) " => " (run a env)))))))))))
+          (broken-rule-text spec-ns steps))))))
 
 ;; --- instrument --------------------------------------------------------------
 
@@ -4977,6 +5188,30 @@
   (let [al (first (filter #(= n (count (take-while (fn [p] (not= '& p)) %)))
                           (:arglists (meta v))))]
     (vec (or al (map #(symbol (str "arg" %)) (range n))))))
+
+(defn- check-args!
+  "Fail unless each of args meets its param type in sig, as conformers
+  oks check them, and the args together meet requires."
+  [nm sig oks argn requires args]
+  (doseq [[i t ok? a] (map vector (range) (:params sig) oks args)]
+    (when-not (ok? a)
+      (fail! "`" nm "` argument " (inc i) " (" (nth argn i (str "arg" i)) ") expects "
+             (pr-str t) ", got " (pr-str a))))
+  (when (and requires (not ((:f requires) args)))
+    (fail! "`" nm "` requires " (pr-str (:test requires)) ", but is called with " (pr-str (vec args)))))
+
+(defn- check-result!
+  "Fail unless r, returned for args, meets sig's return type, as ret?
+  checks it, and ensures."
+  [nm sig tenv ret? ensures args r]
+  (when-not (ret? r)
+    (fail! "`" nm "` returns " (pr-str (:ret sig)) ", but returned " (pr-str r)
+           " for arguments " (pr-str (vec args))
+           (when-let [w (try (why-not (:ret sig) r tenv) (catch Throwable _ nil))]
+             (str ": " w))))
+  (when (and ensures (not ((:f ensures) (concat args [r]))))
+    (fail! "`" nm "` returns " (pr-str r) " for arguments " (pr-str (vec args))
+           ", which breaks its :ensures " (pr-str (:test ensures)))))
 
 (defn- checked
   ([nm f sig tenv argn] (checked nm f sig tenv argn nil))
@@ -4989,23 +5224,11 @@
        ;; writ's own call, or the dependency calling itself
        (apply f args)
        (do
-         (doseq [[i t ok? a] (map vector (range) (:params sig) @params? args)]
-           (when-not (ok? a)
-             (fail! "`" nm "` argument " (inc i) " (" (nth argn i (str "arg" i)) ") expects "
-                    (pr-str t) ", got " (pr-str a))))
-         (when (and requires (not ((:f requires) args)))
-           (fail! "`" nm "` requires " (pr-str (:test requires)) ", but is called with " (pr-str (vec args))))
+         (check-args! nm sig @params? argn requires args)
          ;; a target fn runs as code, whoever called it; an assumed fn
          ;; runs as the dependency's own
          (let [r (binding [*in-code* (not assumed)] (apply f args))]
-           (when-not (@ret? r)
-             (fail! "`" nm "` returns " (pr-str (:ret sig)) ", but returned " (pr-str r)
-                    " for arguments " (pr-str (vec args))
-                    (when-let [w (try (why-not (:ret sig) r tenv) (catch Throwable _ nil))]
-                      (str ": " w))))
-           (when (and ensures (not ((:f ensures) (concat args [r]))))
-             (fail! "`" nm "` returns " (pr-str r) " for arguments " (pr-str (vec args))
-                    ", which breaks its :ensures " (pr-str (:test ensures))))
+           (check-result! nm sig tenv @ret? ensures args r)
            r)))))))
 
 (defn- default-proof-ns [spec-ns]
@@ -5302,287 +5525,509 @@
                          (str "; successive integer keys: review the instantiation shape for a matching loop"
                               " (a warning, not a verdict)"))))))))
 
-(defn format-report
-  "The report as text for an agent or a person: what failed and why."
-  [{:keys [ok target spec static laws gaps unspecified rejected calls flows machines proof graphs graph-missing
-           lemmas off-graph uses problems questions silent baseline-problems reuse]
-    contras ::contradictions assumed ::assumed
-    ambiguous ::ambiguous explain ::explain}]
+(defn- report-head
+  "The report's first line, and the problems the baseline already had."
+  [{:keys [ok target spec baseline-problems]}]
   (str "writ.spec: " spec " against " target (if ok ": ok" ": FAILED")
-       (when (seq baseline-problems) (str "\n\n" (str/join "\n" baseline-problems) "\n"))
-       (when reuse
-         (str "\n  lemma reuse: " (:indexed reuse) " indexed, " (:candidates reuse)
-              " candidates across " (:lookups reuse) " lookups"
-              (apply str (for [{:keys [name message]} (:quarantined reuse)]
-                           (str "\n  quarantined `" name "`: " message)))))
-       (when (and proof (pos? (:laws proof)))
-         (str "\n  " (:proved proof) " of " (:laws proof) " laws proved"
-              (when (and (:general proof) (pos? (:proved proof)))
-                (str " (" (:general proof) " for every input, "
-                     (- (:proved proof) (:general proof)) " on particular values)"))
-              (when (= :proved (:require proof)) " (the spec requires proof)")
-              (when-let [ts (seq (filter #(= :test (:evidence %)) laws))]
-                (str (if (= :proved (:require proof))
-                       (str "; tested, not proved: " (str/join ", " (map :law ts)))
-                       ;; proof not asked: tested is what the spec wants
-                       (str "; tested (the spec asks for no proof): " (str/join ", " (map :law ts))))
-                     (when-let [n (some->> (seq (keep #(or (:held %) (some-> (:trials %) (- (or (:discarded %) 0)))) ts)) (apply min))]
-                       (str " (each on at least " n " inputs that met its hypothesis)"))))))
-       (apply str (for [{l :law p :profile} laws :when p]
-                    (quantifier-profile-text l p)))
-       ;; what the spec's own laws leave untried: for whoever owns the spec
-       (let [notes (str
-       ;; a law that, on its own, tells no wrong answer from the right one
-       (apply str (for [{:keys [law fns]} silent]
-                    (str "\n  law `" law "` tells none of " (str/join ", " (map #(str "`" % "`'s") fns))
-                         " stand-ins from the real fn: on its own it holds of a constant or a"
-                         " truncated answer too. Say what the result must be")))
-       ;; a clause a test saw come out one way only tests one side of it
-       (apply str (for [{:keys [law one-sided trials evidence]} laws
-                        :when (= :test evidence)
-                        [a side] one-sided]
-                    (str "\n  law `" law "`: " (pr-str a) " was never " side " in " trials
-                         " trials, nor at an input the solver found. A clause that never turns"
-                         " tests one side only: build inputs that turn it, or drop it if it always holds")))
-       ;; a test of a law whose hypothesis seldom holds says little
-       (apply str (for [{:keys [law held trials evidence]} laws
-                        :when (and (= :test evidence) held trials (< held thin-tests))]
-                    (str "\n  law `" law "` is thinly tested: its hypothesis held in " held " of "
-                         trials " trials. Build inputs that meet it: a refinement, or values"
-                         " picked from the ones the law is about"))))]
-         (when (seq notes)
-           (str "\n  notes on the spec's laws, for whoever owns the spec (not failures of the code):"
-                notes)))
-       (apply str (for [{:keys [id text blocking]} questions :when (not blocking)]
-                    (str "\n  open question `" id "`: " text)))
-       ;; what every proof here rests on
-       (when-let [as (seq (remove :component assumed))]
-         (str "\n  assumes, tested but not proved: "
-              (str/join ", " (for [{f :fn sig :sig a :assumption} as]
-                               (if f (str f " " (sig-str sig)) (str a))))))
-       (apply str (for [{d :spec n :imported sk :skipped} uses
-                        :let [fs (keep #(when (= d (:component %)) (:fn %)) assumed)]]
-                    (str "\n  uses " d ": " n (if (= 1 n) " proved law" " proved laws") " to cite"
-                         (when (seq fs)
-                           (str "; its fns " (str/join ", " (map #(str "`" (name %) "`") fs))
-                                " are taken at that spec: typed, held to their :requires where the code"
-                                " calls them, and not unfolded in proofs here"))
-                         (apply str (for [[l why] sk]
-                                      (str "\n    law `" l "` of " d " is not imported, being unproved: " why))))))
-       (apply str (for [{l :lemma p :proof st :status} lemmas :when (= :proved st)]
+       (when (seq baseline-problems) (str "\n\n" (str/join "\n" baseline-problems) "\n"))))
+
+(defn- report-reuse
+  "How many proved lemmas were on hand to reuse, and which were quarantined."
+  [{:keys [reuse]}]
+  (when reuse
+    (str "\n  lemma reuse: " (:indexed reuse) " indexed, " (:candidates reuse)
+         " candidates across " (:lookups reuse) " lookups"
+         (apply str (for [{:keys [name message]} (:quarantined reuse)]
+                      (str "\n  quarantined `" name "`: " message))))))
+
+(defn- report-least-held
+  "The fewest inputs that met a hypothesis among tested laws ts, if known."
+  [ts]
+  (some->> (seq (keep #(or (:held %) (some-> (:trials %) (- (or (:discarded %) 0)))) ts)) (apply min)))
+
+(defn- report-tested-laws
+  "The laws that were tested and not proved, after the proof count."
+  [proof laws]
+  (when-let [ts (seq (filter #(= :test (:evidence %)) laws))]
+    (str (if (= :proved (:require proof))
+           (str "; tested, not proved: " (str/join ", " (map :law ts)))
+           ;; proof not asked: tested is what the spec wants
+           (str "; tested (the spec asks for no proof): " (str/join ", " (map :law ts))))
+         (when-let [n (report-least-held ts)]
+           (str " (each on at least " n " inputs that met its hypothesis)")))))
+
+(defn- report-proof-count
+  "How many laws were proved, and how many of those for every input."
+  [{:keys [proof laws]}]
+  (when (and proof (pos? (:laws proof)))
+    (str "\n  " (:proved proof) " of " (:laws proof) " laws proved"
+         (when (and (:general proof) (pos? (:proved proof)))
+           (str " (" (:general proof) " for every input, "
+                (- (:proved proof) (:general proof)) " on particular values)"))
+         (when (= :proved (:require proof)) " (the spec requires proof)")
+         (report-tested-laws proof laws))))
+
+(defn- report-profiles
+  "The quantifier instantiation profile of each law that has one."
+  [{:keys [laws]}]
+  (apply str (for [{l :law p :profile} laws :when p]
+               (quantifier-profile-text l p))))
+
+(defn- report-silent-laws
+  "Each law that, on its own, tells no wrong answer from the right one."
+  [silent]
+  (apply str (for [{:keys [law fns]} silent]
+               (str "\n  law `" law "` tells none of " (str/join ", " (map #(str "`" % "`'s") fns))
+                    " stand-ins from the real fn: on its own it holds of a constant or a"
+                    " truncated answer too. Say what the result must be"))))
+
+(defn- report-one-sided
+  "Each clause a test saw come out one way only, so it tests one side of it."
+  [laws]
+  (apply str (for [{:keys [law one-sided trials evidence]} laws
+                   :when (= :test evidence)
+                   [a side] one-sided]
+               (str "\n  law `" law "`: " (pr-str a) " was never " side " in " trials
+                    " trials, nor at an input the solver found. A clause that never turns"
+                    " tests one side only: build inputs that turn it, or drop it if it always holds"))))
+
+(defn- report-thin-tests
+  "Each tested law whose hypothesis seldom held, so its test says little."
+  [laws]
+  (apply str (for [{:keys [law held trials evidence]} laws
+                   :when (and (= :test evidence) held trials (< held thin-tests))]
+               (str "\n  law `" law "` is thinly tested: its hypothesis held in " held " of "
+                    trials " trials. Build inputs that meet it: a refinement, or values"
+                    " picked from the ones the law is about"))))
+
+(defn- report-law-notes
+  "What the spec's own laws leave untried: for whoever owns the spec."
+  [{:keys [laws silent]}]
+  (let [notes (str (report-silent-laws silent)
+                   (report-one-sided laws)
+                   (report-thin-tests laws))]
+    (when (seq notes)
+      (str "\n  notes on the spec's laws, for whoever owns the spec (not failures of the code):"
+           notes))))
+
+(defn- report-open-questions
+  "The spec's open questions that block nothing."
+  [{:keys [questions]}]
+  (apply str (for [{:keys [id text blocking]} questions :when (not blocking)]
+               (str "\n  open question `" id "`: " text))))
+
+(defn- report-assumes
+  "What every proof here rests on: the assumptions tested but not proved."
+  [{assumed ::assumed}]
+  (when-let [as (seq (remove :component assumed))]
+    (str "\n  assumes, tested but not proved: "
+         (str/join ", " (for [{f :fn sig :sig a :assumption} as]
+                          (if f (str f " " (sig-str sig)) (str a)))))))
+
+(defn- report-uses
+  "Each spec this one uses: the laws it cites from it and the ones it skips."
+  [{:keys [uses] assumed ::assumed}]
+  (apply str (for [{d :spec n :imported sk :skipped} uses
+                   :let [fs (keep #(when (= d (:component %)) (:fn %)) assumed)]]
+               (str "\n  uses " d ": " n (if (= 1 n) " proved law" " proved laws") " to cite"
+                    (when (seq fs)
+                      (str "; its fns " (str/join ", " (map #(str "`" (name %) "`") fs))
+                           " are taken at that spec: typed, held to their :requires where the code"
+                           " calls them, and not unfolded in proofs here"))
+                    (apply str (for [[l why] sk]
+                                 (str "\n    law `" l "` of " d " is not imported, being unproved: " why)))))))
+
+(defn- report-proved
+  "Each lemma and law proved, and how."
+  [{:keys [lemmas laws]}]
+  (str (apply str (for [{l :lemma p :proof st :status} lemmas :when (= :proved st)]
                     (str "\n  lemma `" l "` proved " p)))
        (apply str (for [{l :law p :proof st :status u :assumptions-used} laws :when (= :proved st)]
                     (str "\n  law `" l "` proved " p
-                         (when (seq u) (str "; assumes " (str/join ", " u))))))
-       (apply str (for [{l :law b :because st :status} laws :when b]
-                    (if (= :proved st)
-                      (str "\n  law `" l "` is marked {:require :tested}, but it is now proved;"
-                           " drop the marker so a regression is caught")
-                      (str "\n  law `" l "` is only tested: " b))))
-       (when explain
-         (apply str (for [{l :law st :status stuck :stuck} laws :when (and (= :tested st) (seq stuck))]
-                      (str "\n  law `" l "`'s proof search" (subs (format-stuck stuck) 2)))))
-       (when ok
-         (apply str (for [{f :fn n :laws imps :rejected} rejected]
-                      (str "\n  `" f "`: " n (if (= 1 n) " law, " " laws, ")
-                           (count imps) " impostors rejected ("
-                           (str/join ", " (for [[k c] (sort-by key (frequencies (map :kind imps)))]
-                                            (str c " " (name k))))
-                           ")"))))
-       (when ok
-         (apply str (for [{f :fn gs :calls} calls]
-                      (str "\n  `" f "` "
-                           (cond
-                             (map? gs) (str/join "; " (concat
-                                                        (when (seq (:through gs))
-                                                          [(str "goes through " (str/join ", " (:through gs)))])
-                                                        (when (seq (:not gs))
-                                                          [(str "never reaches " (str/join ", " (:not gs)))])))
-                             (seq gs) (str "calls exactly " (str/join ", " gs))
-                             :else "calls nothing outside clojure.core")))))
-       (when ok
-         (apply str (for [{f :fn cs :chains} flows, c cs]
-                      (str "\n  flow of `" f "`: " c))))
-       (when ok
-         (apply str (for [{m :machine n :states k :events} machines]
-                      (str "\n  machine `" m "`: " (* n k) " transitions checked"))))
-       (apply str (for [{g :graph n :edges st :status u ::unproved m ::obligations k ::steps run-n :runs held ::held} graphs
-                        :when (= :ok st)
-                        :let [m (or m 0) u (or u 0) k (or k 0)
-                              edges (fn [k] (str k (if (= 1 k) " edge" " edges")))
-                              flow (- n m)]]
-                    (str "\n  graph `" g "`: "
-                         (when run-n (str run-n " runs walked, "))
-                         (cond (zero? m) (str (edges n) ", data flow checked against the signatures")
-                               (zero? u) (str (edges m) " proved")
-                               :else (str (- m u) " of " (edges m) " proved"))
-                         (when (pos? k)
-                           (str ", each of " (if (= 1 m) "its " "their ") k (if (= 1 k) " step" " steps")
-                                " taken"))
-                         (when (and (pos? m) (pos? flow))
-                           (str ", " flow " more checked against the signatures"))
-                         (when (seq held)
-                           (str ", holding the invariant of " (str/join " and " (map pr-str held)))))))
-       (when-not (:ok static) (str "\n\n" (:error static)))
-       (apply str (for [{a :assumption why :why st :status :as r} assumed :when (= :failed st)]
-                    (str "\n\n"
-                         (or why
-                             (str/replace-first (format-failure (assoc r :law a))
-                                                (str "law `" a "` fails")
-                                                (str "assumption `" a "` does not hold of the code it is about")))
-                         (when-not why
-                           "\n  An assumption is a claim about code the spec does not check; fix the claim."))))
-       (apply str (map #(str "\n\n" %) problems))
-       (apply str (for [{[a b] :laws at :at c :call} contras]
-                    (str "\n\nlaws `" a "` and `" b "` cannot both hold: at "
-                         (str/join ", " (for [[x v] at] (str x " = " (pr-str v))))
-                         ", no value of " (pr-str (unqualify-form c)) " meets both, so no code passes them"
-                         " together (the solver shows it, and its certificate is checked)."
-                         "\n  Fixing the code cannot help; the spec's owner must say which law is meant.")))
-       (apply str (for [{:keys [id text blocking]} questions :when blocking]
-                    (str "\n\nthe spec is not finished: open question `" id "` blocks the next piece of work"
-                         "\n  " text
-                         "\n  Ask the spec's owner. Write the answer into the spec as laws or states,"
-                         " then remove the question.")))
-       (apply str (for [{n :name :keys [where whose]} ambiguous]
-                    (str "\n\n`" n "` is defined by " where " and by " target
-                         ", so a law cannot tell which one it means."
-                         "\n  A law judges the code with the spec's own helpers, never the code's:"
-                         "\n  rename " whose " `" n "`.")))
-       (when graph-missing
-         (str "\n\n`" spec "` declares no state graph. A spec starts from the problem's states"
-              " and the steps between them:"
-              "\n  (graph name {:states {state Type ...} :edges {state {[fn ArgType ...] #{state ...}}}})"
-              "\n  Its states are types, refinements most often; each edge is a fn, proved to take"
-              "\n  its state into one of the states it names. A transition table can be a"
-              "\n  `machine` instead."))
-       (apply str (for [{g :graph :keys [errors rules runs-failed]} graphs]
-                    (str (apply str (map #(str "\n\n" %) errors))
-                         (when (seq rules)
-                           (str "\n\ngraph `" g "` breaks its own rules"
-                                (apply str (map #(str "\n  " %) rules))))
-                         (when (seq runs-failed)
-                           (str "\n\ngraph `" g "` breaks on its runs"
-                                (apply str (for [rf runs-failed]
-                                             (str "\n  " (:reason rf)
-                                                  (when (:path rf)
-                                                    (str "\n    walked " (str/join " -> " (map pr-str (:path rf)))))
-                                                  "\n    (replay with {:seed " (:seed rf) "})"))))))))
-       (apply str (for [{m :machine st :status :keys [shown errors step]} machines
-                        :when (= :failed st)]
-                    (str (when (seq shown)
-                           (str "\n\nmachine `" m "`: `" step "` does not follow its table"
-                                (apply str (map #(str "\n  " %) shown))))
-                         (when (seq errors)
-                           (str "\n\nmachine `" m "`: the table breaks its own constraints"
-                                (apply str (map #(str "\n  " %) errors)))))))
-       (apply str (for [{f :fn gs :calls :keys [error missing extra unreached reached]} calls
-                        :when (or error (seq missing) (seq extra) (seq unreached) (seq reached))]
-                    (cond
-                      error
-                      (str "\n\n" error)
+                         (when (seq u) (str "; assumes " (str/join ", " u))))))))
 
-                      (map? gs)
-                      (str "\n\nthe call graph of `" f "` is not the one the spec gives"
-                           (apply str (for [g unreached]
-                                        (str "\n  `" f "` does not reach `" g "`, which the spec says it goes through")))
-                           (apply str (for [p reached]
-                                        (str "\n  `" f "` reaches `" (peek p) "`, which the spec says it never does: "
-                                             (str/join " -> " (cons f (rest p))))))
-                           "\n  Call through the layers the spec names instead of around them.")
+(defn- report-only-tested
+  "Each law the spec lets off proof, and why."
+  [{:keys [laws]}]
+  (apply str (for [{l :law b :because st :status} laws :when b]
+               (if (= :proved st)
+                 (str "\n  law `" l "` is marked {:require :tested}, but it is now proved;"
+                      " drop the marker so a regression is caught")
+                 (str "\n  law `" l "` is only tested: " b)))))
 
-                      :else
-                      (str "\n\nthe call graph of `" f "` is not the one the spec gives"
-                           (apply str (for [g missing]
-                                        (str "\n  `" f "` does not call `" g
-                                             "`, which the spec says it calls")))
-                           (apply str (for [g extra]
-                                        (str "\n  `" f "` calls `" g
-                                             "`, which the spec does not list")))
-                           "\n  the spec says `" f "` calls "
-                           (if (seq gs) (str "exactly " (str/join ", " gs)) "nothing outside clojure.core")
-                           ". Call through the layers the spec names instead of around them."))))
-       (apply str (for [{f :fn :keys [errors]} flows :when (seq errors)]
-                    (str "\n\nthe flow of `" f "` is not the one the spec gives"
-                         (apply str (map #(str "\n  " %) errors))
-                         "\n  Pass each step what the step before it returns; the spec names the path"
-                         " the data takes.")))
-       ;; a target fn that returned a value outside its type is the fault
-       ;; to fix first: every law that ran into it fails because of it, so
-       ;; it is said once, with one of them, and the rest named after it
-       (let [failed (filter #(= :failed (:status %)) laws)
-             breach (fn [r] (some (fn [[_ v]] (when (string? v)
-                                                (second (re-find #"Writ: `([^`]+)` returns ([^,]+), but returned" v))))
-                                  (:detail r)))
-             by-fn (group-by breach failed)]
-         (str (apply str (for [[f rs] (sort-by (comp str key) (dissoc by-fn nil))
-                               :let [ret (some (fn [r] (some (fn [[_ v]] (when (string? v)
-                                                                            (nth (re-find #"Writ: `([^`]+)` returns ([^,]+), but returned" v) 2)))
-                                                             (:detail r)))
-                                               rs)]]
-                           (str "\n\n`" f "` returns values outside " ret ": fix it first; laws that fail"
-                                " because of it: " (str/join ", " (sort (map (comp str :law) rs)))
-                                "\n" (format-failure (first (sort-by (comp count pr-str :counterexample) rs))))))
-              (apply str (map #(str "\n\n" (format-failure %)) (get by-fn nil)))))
-       (apply str (for [{l :lemma :as lr} lemmas :when (= :failed (:status lr))]
+(defn- report-explained-stuck
+  "Where each tested law's proof search got stuck, when asked to explain."
+  [{:keys [laws] explain ::explain}]
+  (when explain
+    (apply str (for [{l :law st :status stuck :stuck} laws :when (and (= :tested st) (seq stuck))]
+                 (str "\n  law `" l "`'s proof search" (subs (format-stuck stuck) 2))))))
+
+(defn- report-rejected
+  "The impostors each fn's laws rejected, when the check passed."
+  [{:keys [ok rejected]}]
+  (when ok
+    (apply str (for [{f :fn n :laws imps :rejected} rejected]
+                 (str "\n  `" f "`: " n (if (= 1 n) " law, " " laws, ")
+                      (count imps) " impostors rejected ("
+                      (str/join ", " (for [[k c] (sort-by key (frequencies (map :kind imps)))]
+                                       (str c " " (name k))))
+                      ")")))))
+
+(defn- report-call-shape
+  "What the spec says a fn calls: layers gs as a map, or the exact fns."
+  [gs]
+  (cond
+    (map? gs) (str/join "; " (concat
+                               (when (seq (:through gs))
+                                 [(str "goes through " (str/join ", " (:through gs)))])
+                               (when (seq (:not gs))
+                                 [(str "never reaches " (str/join ", " (:not gs)))])))
+    (seq gs) (str "calls exactly " (str/join ", " gs))
+    :else "calls nothing outside clojure.core"))
+
+(defn- report-calls-checked
+  "The call graph checked of each fn, when the check passed."
+  [{:keys [ok calls]}]
+  (when ok
+    (apply str (for [{f :fn gs :calls} calls]
+                 (str "\n  `" f "` " (report-call-shape gs))))))
+
+(defn- report-flows-checked
+  "Each flow checked, when the check passed."
+  [{:keys [ok flows]}]
+  (when ok
+    (apply str (for [{f :fn cs :chains} flows, c cs]
+                 (str "\n  flow of `" f "`: " c)))))
+
+(defn- report-machines-checked
+  "How many transitions of each machine were checked, when the check passed."
+  [{:keys [ok machines]}]
+  (when ok
+    (apply str (for [{m :machine n :states k :events} machines]
+                 (str "\n  machine `" m "`: " (* n k) " transitions checked")))))
+
+(defn- report-graph-ok
+  "What was checked of graph g, which passed."
+  [{g :graph n :edges u ::unproved m ::obligations k ::steps run-n :runs held ::held}]
+  (let [m (or m 0) u (or u 0) k (or k 0)
+        edges (fn [k] (str k (if (= 1 k) " edge" " edges")))
+        flow (- n m)]
+    (str "\n  graph `" g "`: "
+         (when run-n (str run-n " runs walked, "))
+         (cond (zero? m) (str (edges n) ", data flow checked against the signatures")
+               (zero? u) (str (edges m) " proved")
+               :else (str (- m u) " of " (edges m) " proved"))
+         (when (pos? k)
+           (str ", each of " (if (= 1 m) "its " "their ") k (if (= 1 k) " step" " steps")
+                " taken"))
+         (when (and (pos? m) (pos? flow))
+           (str ", " flow " more checked against the signatures"))
+         (when (seq held)
+           (str ", holding the invariant of " (str/join " and " (map pr-str held)))))))
+
+(defn- report-graphs-ok
+  "What was checked of each graph that passed."
+  [{:keys [graphs]}]
+  (apply str (for [{st :status :as g} graphs
+                   :when (= :ok st)]
+               (report-graph-ok g))))
+
+(defn- report-static-error
+  "The static check's error, when it failed."
+  [{:keys [static]}]
+  (when-not (:ok static) (str "\n\n" (:error static))))
+
+(defn- report-failed-assumptions
+  "Each assumption the code it is about does not meet."
+  [{assumed ::assumed}]
+  (apply str (for [{a :assumption why :why st :status :as r} assumed :when (= :failed st)]
+               (str "\n\n"
+                    (or why
+                        (str/replace-first (format-failure (assoc r :law a))
+                                           (str "law `" a "` fails")
+                                           (str "assumption `" a "` does not hold of the code it is about")))
+                    (when-not why
+                      "\n  An assumption is a claim about code the spec does not check; fix the claim.")))))
+
+(defn- report-problems
+  "The check's problems, each in a paragraph of its own."
+  [{:keys [problems]}]
+  (apply str (map #(str "\n\n" %) problems)))
+
+(defn- report-contradictions
+  "Each pair of laws no code can meet together."
+  [{contras ::contradictions}]
+  (apply str (for [{[a b] :laws at :at c :call} contras]
+               (str "\n\nlaws `" a "` and `" b "` cannot both hold: at "
+                    (str/join ", " (for [[x v] at] (str x " = " (pr-str v))))
+                    ", no value of " (pr-str (unqualify-form c)) " meets both, so no code passes them"
+                    " together (the solver shows it, and its certificate is checked)."
+                    "\n  Fixing the code cannot help; the spec's owner must say which law is meant."))))
+
+(defn- report-blocking-questions
+  "The spec's open questions that block the next piece of work."
+  [{:keys [questions]}]
+  (apply str (for [{:keys [id text blocking]} questions :when blocking]
+               (str "\n\nthe spec is not finished: open question `" id "` blocks the next piece of work"
+                    "\n  " text
+                    "\n  Ask the spec's owner. Write the answer into the spec as laws or states,"
+                    " then remove the question."))))
+
+(defn- report-ambiguous
+  "Each name both the spec and the target define."
+  [{:keys [target] ambiguous ::ambiguous}]
+  (apply str (for [{n :name :keys [where whose]} ambiguous]
+               (str "\n\n`" n "` is defined by " where " and by " target
+                    ", so a law cannot tell which one it means."
+                    "\n  A law judges the code with the spec's own helpers, never the code's:"
+                    "\n  rename " whose " `" n "`."))))
+
+(defn- report-graph-missing
+  "How to start a spec that declares no state graph."
+  [{:keys [spec graph-missing]}]
+  (when graph-missing
+    (str "\n\n`" spec "` declares no state graph. A spec starts from the problem's states"
+         " and the steps between them:"
+         "\n  (graph name {:states {state Type ...} :edges {state {[fn ArgType ...] #{state ...}}}})"
+         "\n  Its states are types, refinements most often; each edge is a fn, proved to take"
+         "\n  its state into one of the states it names. A transition table can be a"
+         "\n  `machine` instead.")))
+
+(defn- report-failed-runs
+  "The runs of graph g that broke it."
+  [g runs-failed]
+  (when (seq runs-failed)
+    (str "\n\ngraph `" g "` breaks on its runs"
+         (apply str (for [rf runs-failed]
+                      (str "\n  " (:reason rf)
+                           (when (:path rf)
+                             (str "\n    walked " (str/join " -> " (map pr-str (:path rf)))))
+                           "\n    (replay with {:seed " (:seed rf) "})"))))))
+
+(defn- report-graph-failures
+  "Each graph's errors, broken rules and failed runs."
+  [{:keys [graphs]}]
+  (apply str (for [{g :graph :keys [errors rules runs-failed]} graphs]
+               (str (apply str (map #(str "\n\n" %) errors))
+                    (when (seq rules)
+                      (str "\n\ngraph `" g "` breaks its own rules"
+                           (apply str (map #(str "\n  " %) rules))))
+                    (report-failed-runs g runs-failed)))))
+
+(defn- report-machine-failures
+  "Each machine whose step does not follow its table, or whose table is broken."
+  [{:keys [machines]}]
+  (apply str (for [{m :machine st :status :keys [shown errors step]} machines
+                   :when (= :failed st)]
+               (str (when (seq shown)
+                      (str "\n\nmachine `" m "`: `" step "` does not follow its table"
+                           (apply str (map #(str "\n  " %) shown))))
+                    (when (seq errors)
+                      (str "\n\nmachine `" m "`: the table breaks its own constraints"
+                           (apply str (map #(str "\n  " %) errors))))))))
+
+(defn- report-layer-breach
+  "How fn f's calls go around the layers the spec gives it."
+  [f unreached reached]
+  (str "\n\nthe call graph of `" f "` is not the one the spec gives"
+       (apply str (for [g unreached]
+                    (str "\n  `" f "` does not reach `" g "`, which the spec says it goes through")))
+       (apply str (for [p reached]
+                    (str "\n  `" f "` reaches `" (peek p) "`, which the spec says it never does: "
+                         (str/join " -> " (cons f (rest p))))))
+       "\n  Call through the layers the spec names instead of around them."))
+
+(defn- report-call-mismatch
+  "How fn f's calls differ from the exact calls gs the spec gives it."
+  [f gs missing extra]
+  (str "\n\nthe call graph of `" f "` is not the one the spec gives"
+       (apply str (for [g missing]
+                    (str "\n  `" f "` does not call `" g
+                         "`, which the spec says it calls")))
+       (apply str (for [g extra]
+                    (str "\n  `" f "` calls `" g
+                         "`, which the spec does not list")))
+       "\n  the spec says `" f "` calls "
+       (if (seq gs) (str "exactly " (str/join ", " gs)) "nothing outside clojure.core")
+       ". Call through the layers the spec names instead of around them."))
+
+(defn- report-call-failures
+  "Each fn whose call graph is not the one the spec gives."
+  [{:keys [calls]}]
+  (apply str (for [{f :fn gs :calls :keys [error missing extra unreached reached]} calls
+                   :when (or error (seq missing) (seq extra) (seq unreached) (seq reached))]
+               (cond
+                 error (str "\n\n" error)
+                 (map? gs) (report-layer-breach f unreached reached)
+                 :else (report-call-mismatch f gs missing extra)))))
+
+(defn- report-flow-failures
+  "Each fn whose flow is not the one the spec gives."
+  [{:keys [flows]}]
+  (apply str (for [{f :fn :keys [errors]} flows :when (seq errors)]
+               (str "\n\nthe flow of `" f "` is not the one the spec gives"
+                    (apply str (map #(str "\n  " %) errors))
+                    "\n  Pass each step what the step before it returns; the spec names the path"
+                    " the data takes."))))
+
+(defn- report-breach-match
+  "The match of a type breach in failed law r's detail: the target fn
+  that returned a value outside its type, and that type."
+  [r]
+  (some (fn [[_ v]] (when (string? v)
+                      (re-find #"Writ: `([^`]+)` returns ([^,]+), but returned" v)))
+        (:detail r)))
+
+(defn- report-failed-laws
+  "Each failed law.  A target fn that returned a value outside its type is
+  the fault to fix first: every law that ran into it fails because of it,
+  so it is said once, with one of them, and the rest named after it."
+  [{:keys [laws]}]
+  (let [failed (filter #(= :failed (:status %)) laws)
+        breach (fn [r] (second (report-breach-match r)))
+        by-fn (group-by breach failed)]
+    (str (apply str (for [[f rs] (sort-by (comp str key) (dissoc by-fn nil))
+                          :let [ret (some #(nth (report-breach-match %) 2) rs)]]
+                      (str "\n\n`" f "` returns values outside " ret ": fix it first; laws that fail"
+                           " because of it: " (str/join ", " (sort (map (comp str :law) rs)))
+                           "\n" (format-failure (first (sort-by (comp count pr-str :counterexample) rs))))))
+         (apply str (map #(str "\n\n" (format-failure %)) (get by-fn nil))))))
+
+(defn- report-lemma-failures
+  "Each lemma that failed its tests, then each that holds but is not proved."
+  [{:keys [lemmas]}]
+  (str (apply str (for [{l :lemma :as lr} lemmas :when (= :failed (:status lr))]
                     (str "\n\n" (str/replace-first (format-failure (assoc lr :law l)) "law `" "lemma `")
                          "\n  A lemma must hold: it is a law about the code, written to help prove the spec.")))
        (apply str (for [{l :lemma why :unproved st :status} lemmas :when (#{:unproved :tested} st)]
                     (str "\n\nlemma `" l "` holds in its tests but is not proved"
                          "\n  the prover: " (or why "no proof found")
                          "\n  A lemma must be proved before a law may cite it: give it a hint,"
-                         "\n  or a lemma of its own.")))
-       (apply str (for [{l :law why :unproved st :status stuck :stuck term :termination} laws
-                        :when (and term (= :unproved st))
-                        :let [f (first (str/split (str l) #":"))]]
-                    (str "\n\nlaw `" l "` (termination) is not proved, and termination must be"
-                         "\n  proved; testing cannot stand in for it"
-                         "\n  the prover: " (or why "no proof found")
-                         (format-stuck stuck)
-                         "\n  State the fact it needs as a lemma in the proof namespace and cite it:"
-                         "\n  (decreases-via " f " {:use [the-lemma]})   ; every call of `" f "`"
-                         "\n  (hint " l " {:use [the-lemma]})   ; this call only"
-                         "\n  or choose a :decreases measure in the linear fragment the solver proves directly.")))
-       (apply str (for [{l :law why :unproved st :status need :require stuck :stuck g :graph term :termination} laws
-                        :when (and (= :unproved st) (not term))
-                        ;; a graph's law is let off proof in the graph, by its state and step
-                        :let [[_ state step] (when g (str/split (str l) #":"))
-                              step (some-> step (str/replace #"[.#].*$" ""))]]
-                    (str "\n\nlaw `" l "` is tested, not proved, and the "
-                         (if need "law" "spec") " requires proof"
-                         "\n  the prover: " (or why "no proof found")
-                         (format-stuck stuck)
-                         "\n  Prove it: state it in terms the prover models, or state the lemma"
-                         "\n  it needs as a law of its own.  If it cannot be proved yet, say why"
-                         (if (and g state step)
-                           (str " in the graph, and every report will show it:"
-                                "\n  (graph " g " {... :tested {[:" state " " step "] \"...\"}})")
-                           (str "\n  on the law, and every report will show it:"
-                                "\n  (law " l " {:require :tested :because \"...\"} ...)")))))
-       (apply str (for [{sg :suggestion :as x} (concat lemmas laws) :when sg]
-                    (str "\n\n" (if (:lemma x) (str "lemma `" (:lemma x)) (str "law `" (:law x))) "` "
-                         (cond
-                           (:hint sg) (str "is proved with this hint in the proof namespace:\n  "
-                                           (pr-str (:hint sg)))
-                           (:lemma sg) (str "is proved with this lemma in the proof namespace; it passes"
-                                            " its tests and the prover proves it:\n  " (pr-str (:lemma sg)))
-                           :else (str "has no suggestion: " (:none sg))))))
-       (apply str (map #(str "\n\nlaw `" (:law %) "` is vacuous: " (:why %)
-                             ". A law must say what the code does.")
-                       (filter #(= :vacuous (:status %)) laws)))
-       (apply str (map (fn [{f :fn [s & more] :survivors}]
-                         (str "\n\nthe spec does not pin down `" f "`: every law still holds when it "
-                              s
-                              (when (seq more)
-                                (apply str (map #(str "\n  or when it " %) more)))
-                              "\n  State what `" f "` must do, so that a law rejects this."))
-                       gaps))
-       (when (and ok (seq off-graph))
-         (str "\n  not a step of any graph or machine: " (str/join ", " off-graph)))
-       (apply str (for [f unspecified]
-                    (str "\n\n`" f "` is public, but the spec gives it no signature, so nothing"
-                         " checks it.\n  Sign it with `ann` if the plan has it; if it is a helper,"
-                         " make it private with defn-.")))))
+                         "\n  or a lemma of its own.")))))
+
+(defn- report-unproved-termination
+  "Each termination law not proved, and how to prove it."
+  [{:keys [laws]}]
+  (apply str (for [{l :law why :unproved st :status stuck :stuck term :termination} laws
+                   :when (and term (= :unproved st))
+                   :let [f (first (str/split (str l) #":"))]]
+               (str "\n\nlaw `" l "` (termination) is not proved, and termination must be"
+                    "\n  proved; testing cannot stand in for it"
+                    "\n  the prover: " (or why "no proof found")
+                    (format-stuck stuck)
+                    "\n  State the fact it needs as a lemma in the proof namespace and cite it:"
+                    "\n  (decreases-via " f " {:use [the-lemma]})   ; every call of `" f "`"
+                    "\n  (hint " l " {:use [the-lemma]})   ; this call only"
+                    "\n  or choose a :decreases measure in the linear fragment the solver proves directly."))))
+
+(defn- report-unproved-law
+  "Law l, tested but required to be proved, and how to prove it or say why not."
+  [{l :law why :unproved need :require stuck :stuck g :graph}]
+  ;; a graph's law is let off proof in the graph, by its state and step
+  (let [[_ state step] (when g (str/split (str l) #":"))
+        step (some-> step (str/replace #"[.#].*$" ""))]
+    (str "\n\nlaw `" l "` is tested, not proved, and the "
+         (if need "law" "spec") " requires proof"
+         "\n  the prover: " (or why "no proof found")
+         (format-stuck stuck)
+         "\n  Prove it: state it in terms the prover models, or state the lemma"
+         "\n  it needs as a law of its own.  If it cannot be proved yet, say why"
+         (if (and g state step)
+           (str " in the graph, and every report will show it:"
+                "\n  (graph " g " {... :tested {[:" state " " step "] \"...\"}})")
+           (str "\n  on the law, and every report will show it:"
+                "\n  (law " l " {:require :tested :because \"...\"} ...)")))))
+
+(defn- report-unproved-laws
+  "Each law other than termination that is tested but required to be proved."
+  [{:keys [laws]}]
+  (apply str (for [{st :status term :termination :as r} laws
+                   :when (and (= :unproved st) (not term))]
+               (report-unproved-law r))))
+
+(defn- report-suggestions
+  "The hint or lemma suggested for each lemma and law, or why there is none."
+  [{:keys [lemmas laws]}]
+  (apply str (for [{sg :suggestion :as x} (concat lemmas laws) :when sg]
+               (str "\n\n" (if (:lemma x) (str "lemma `" (:lemma x)) (str "law `" (:law x))) "` "
+                    (cond
+                      (:hint sg) (str "is proved with this hint in the proof namespace:\n  "
+                                      (pr-str (:hint sg)))
+                      (:lemma sg) (str "is proved with this lemma in the proof namespace; it passes"
+                                       " its tests and the prover proves it:\n  " (pr-str (:lemma sg)))
+                      :else (str "has no suggestion: " (:none sg)))))))
+
+(defn- report-vacuous
+  "Each law that says nothing of what the code does."
+  [{:keys [laws]}]
+  (apply str (map #(str "\n\nlaw `" (:law %) "` is vacuous: " (:why %)
+                        ". A law must say what the code does.")
+                  (filter #(= :vacuous (:status %)) laws))))
+
+(defn- report-gaps
+  "Each fn the spec does not pin down, and the stand-ins that pass its laws."
+  [{:keys [gaps]}]
+  (apply str (map (fn [{f :fn [s & more] :survivors}]
+                    (str "\n\nthe spec does not pin down `" f "`: every law still holds when it "
+                         s
+                         (when (seq more)
+                           (apply str (map #(str "\n  or when it " %) more)))
+                         "\n  State what `" f "` must do, so that a law rejects this."))
+                  gaps)))
+
+(defn- report-off-graph
+  "The fns no graph or machine steps through, when the check passed."
+  [{:keys [ok off-graph]}]
+  (when (and ok (seq off-graph))
+    (str "\n  not a step of any graph or machine: " (str/join ", " off-graph))))
+
+(defn- report-unspecified
+  "Each public fn the spec gives no signature."
+  [{:keys [unspecified]}]
+  (apply str (for [f unspecified]
+               (str "\n\n`" f "` is public, but the spec gives it no signature, so nothing"
+                    " checks it.\n  Sign it with `ann` if the plan has it; if it is a helper,"
+                    " make it private with defn-."))))
+
+(defn format-report
+  "The report as text for an agent or a person: what failed and why."
+  [report]
+  (str (report-head report)
+       (report-reuse report)
+       (report-proof-count report)
+       (report-profiles report)
+       (report-law-notes report)
+       (report-open-questions report)
+       (report-assumes report)
+       (report-uses report)
+       (report-proved report)
+       (report-only-tested report)
+       (report-explained-stuck report)
+       (report-rejected report)
+       (report-calls-checked report)
+       (report-flows-checked report)
+       (report-machines-checked report)
+       (report-graphs-ok report)
+       (report-static-error report)
+       (report-failed-assumptions report)
+       (report-problems report)
+       (report-contradictions report)
+       (report-blocking-questions report)
+       (report-ambiguous report)
+       (report-graph-missing report)
+       (report-graph-failures report)
+       (report-machine-failures report)
+       (report-call-failures report)
+       (report-flow-failures report)
+       (report-failed-laws report)
+       (report-lemma-failures report)
+       (report-unproved-termination report)
+       (report-unproved-laws report)
+       (report-suggestions report)
+       (report-vacuous report)
+       (report-gaps report)
+       (report-off-graph report)
+       (report-unspecified report)))
 
 (def ^:private writ-sources
   "The sources a proof depends on, beside the code and the spec: writ's
@@ -5794,6 +6239,48 @@
          (into {} (for [q assumed :when (l/host-member? q)]
                     [(symbol (str "java.lang." (namespace q)) (name q)) q]))))
 
+(defn- project-lib?
+  "lib is a project namespace, not clojure's or jolt's."
+  [lib]
+  (not (re-find #"^(clojure|jolt)\." (str lib))))
+
+(defn- defn-names-in
+  "The names lib's source defines with defn or defn-, empty when it has
+  no source on the classpath."
+  [lib]
+  (set (for [f (try (book/read-forms (source-url lib)) (catch Throwable _ nil))
+             :when (and (seq? f) (contains? '#{defn defn-} (first f)))]
+         (second f))))
+
+(defn- lib-ref-map
+  "Each alias-qualified or referred name a namespace with names uses, and
+  each name it may give an assumed fn, to the fn it names."
+  [{:keys [aliases refers] :as names} assumed]
+  (merge
+    (into {} (for [[a lib] aliases :when (project-lib? lib)
+                   f (defn-names-in lib)]
+               [(symbol (str a) (str f)) (symbol (str lib) (str f))]))
+    (into {} (for [[r q] refers :when (project-lib? (symbol (namespace q)))] [r q]))
+    (assumed-names names assumed)))
+
+(defn- ns-lib-pair
+  "{:pair [n forms refers] :deps [lib ...]} for namespace n, deps the
+  project namespaces it requires, or nil when n has no source with an ns
+  form."
+  [n assumed]
+  (let [forms (try (book/read-forms (source-url n)) (catch Throwable _ nil))
+        nsf (first (filter #(head? % "ns") forms))]
+    (when nsf
+      (let [{:keys [aliases refers] :as names} (ns-names nsf)
+            libs (distinct (concat (vals aliases) (map (comp symbol namespace) (vals refers))))]
+        ;; an assumed fn has no definition here, whatever its source
+        ;; says: a component is read through its spec, not its code
+        {:deps (filter project-lib? libs)
+         :pair [n (vec (remove #(and (seq? %) (contains? '#{defn defn-} (first %))
+                                     (contains? assumed (symbol (str n) (str (second %)))))
+                               forms))
+                (lib-ref-map names assumed)]}))))
+
 (defn- lib-pairs
   "The target and the project namespaces it requires, transitively, as
   prover pairs [ns forms refers]: refers maps each alias-qualified or
@@ -5806,32 +6293,10 @@
   ([target assumed]
   (loop [todo [target], seen #{}, out []]
     (if-let [n (first todo)]
-      (if (contains? seen n)
-        (recur (rest todo) seen out)
-        (let [forms (try (book/read-forms (source-url n)) (catch Throwable _ nil))
-              nsf (first (filter #(head? % "ns") forms))]
-          (if (nil? nsf)
-            (recur (rest todo) (conj seen n) out)
-            (let [{:keys [aliases refers] :as names} (ns-names nsf)
-                  libs (distinct (concat (vals aliases) (map (comp symbol namespace) (vals refers))))
-                  project? (fn [lib] (not (re-find #"^(clojure|jolt)\." (str lib))))
-                  deps (filter project? libs)
-                  defs-in (fn [lib] (set (for [f (try (book/read-forms (source-url lib)) (catch Throwable _ nil))
-                                               :when (and (seq? f) (contains? '#{defn defn-} (first f)))]
-                                           (second f))))
-                  ref-map (merge
-                            (into {} (for [[a lib] aliases :when (project? lib)
-                                           f (defs-in lib)]
-                                       [(symbol (str a) (str f)) (symbol (str lib) (str f))]))
-                            (into {} (for [[r q] refers :when (project? (symbol (namespace q)))] [r q]))
-                            (assumed-names names assumed))]
-              ;; an assumed fn has no definition here, whatever its source
-              ;; says: a component is read through its spec, not its code
-              (recur (concat (rest todo) deps) (conj seen n)
-                     (conj out [n (vec (remove #(and (seq? %) (contains? '#{defn defn-} (first %))
-                                                     (contains? assumed (symbol (str n) (str (second %)))))
-                                               forms))
-                                ref-map]))))))
+      (let [p (when-not (contains? seen n) (ns-lib-pair n assumed))]
+        (if p
+          (recur (concat (rest todo) (:deps p)) (conj seen n) (conj out (:pair p)))
+          (recur (rest todo) (conj seen n) out)))
       out))))
 
 (defn- hint-candidates
@@ -5847,6 +6312,30 @@
                    (for [v vs :when (< 2 (count vs))] {:induct v :vary (vec (remove #{v} vs))})
                    [{:strategy :symbolic} {:strategy :induction} {:strategy :rewriting}]
                    [{:fuel 80000}])))))
+
+(defn- candidate-lemma-form
+  "A lemma candidate as a forall form: its goal under its hypotheses."
+  [{:keys [bindings hyps goal]}]
+  (list 'forall (vec (mapcat identity bindings))
+        (if (seq hyps) (list '=> (if (next hyps) (cons 'and hyps) (first hyps)) goal) goal)))
+
+(defn- stuck-lemma
+  "A lemma for law r from raw, the goals its proof search got stuck on:
+  the first candidate that passes its tests, is proved, and proves r,
+  before spent? says the budget is gone.  prove counts each attempt."
+  [r lemmas raw ctx rets prove spent?]
+  (let [cands (take 8 (prover/lemma-candidates raw rets))
+        named (symbol (str (:law r) "-needs"))]
+    (first
+      (for [c cands
+            :while (not (spent?))
+            :let [form (candidate-lemma-form c)
+                  prop (desugar form)
+                  t (test-law ctx {:name named :prop prop} {:trials 100 :seed 1 :max-size 30})]
+            :when (contains? #{:tested :evaluated} (:status t))
+            :when (:proved (prove {:prop prop :lemma true :law named} lemmas nil))
+            :when (:proved (prove r (conj lemmas {:name named :prop prop}) nil))]
+        form))))
 
 (defn- suggest-proof
   "For a law that is tested and not proved, a hint that proves it, or a
@@ -5885,21 +6374,9 @@
         {:hint (list 'hint (:law r) h)
          :reuse-candidates (count ranked)})
       (let [raw (:stuck-raw (attempt** r lemmas nil))
-            cands (take 8 (prover/lemma-candidates raw rets))
-            named (symbol (str (:law r) "-needs"))
-            found (first
-                    (for [{:keys [bindings hyps goal]} cands
-                          :while (not (spent?))
-                          :let [form (list 'forall (vec (mapcat identity bindings))
-                                           (if (seq hyps) (list '=> (if (next hyps) (cons 'and hyps) (first hyps)) goal) goal))
-                                prop (desugar form)
-                                t (test-law ctx {:name named :prop prop} {:trials 100 :seed 1 :max-size 30})]
-                          :when (contains? #{:tested :evaluated} (:status t))
-                          :when (:proved (prove {:prop prop :lemma true :law named} lemmas nil))
-                          :when (:proved (prove r (conj lemmas {:name named :prop prop}) nil))]
-                      form))]
+            found (stuck-lemma r lemmas raw ctx rets prove spent?)]
         (if found
-          {:lemma (list 'lemma named found)
+          {:lemma (list 'lemma (symbol (str (:law r) "-needs")) found)
            :reuse-candidates (count ranked)}
           {:none (if (spent?) (str "none found within " budget " attempts") "none found")
            :reuse-candidates (count ranked)})))))
