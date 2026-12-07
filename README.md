@@ -757,6 +757,47 @@ allowed:
 keeps each set, so `attest` counts a pin dropped, or one that allows more
 than it did, as a weaker spec.
 
+### Shells run against fakes
+
+A spec can run its shell, with each effect fn replaced by a fake that
+logs its calls, and state what the run returned and called:
+
+```clojure
+(fake shell/reserve! (fn [sku qty] :reserved))
+(fake shell/charge! (fn [card amount] :charged))
+
+(shell-law reserves-then-charges-once
+  (forall [sku String qty Nat price Nat card String]
+    (let [r (run (shell/checkout sku qty price card))]
+      (and (= [:Paid (* qty price)] (:result r))
+           (= [[card (* qty price)]] (called r shell/charge!))
+           (before? r shell/reserve! shell/charge!)))))
+```
+
+`run` gives `{:result r}` or `{:error msg}`, with `:calls`, every call of
+a faked fn in order. `called` reads the arguments of one fn's calls, and
+`before?` their order. A failing law shows its arguments and the calls
+the run made. A shell law that would reach an effect no fake replaces,
+anything but `:state`, fails without running, naming the fn to fake.
+
+`faults` makes each named fn fail in turn, the others faked, and holds
+the shell to the answer that failure must give:
+
+```clojure
+(faults each-failure-has-its-answer
+  (forall [sku String qty Nat price Nat card String]
+    (shell/checkout sku qty price card))
+  {shell/charge! :PaymentDown
+   shell/reserve! :OutOfStock})
+```
+
+A run that throws, or returns anything but a vector of that tag, fails
+it, and so does a named fn the shell never calls:
+
+```
+fault `each-failure-has-its-answer`: with `my.shell/charge!` failing, (shell/checkout "" 0 0 "") threw; answer [:PaymentDown ...] instead
+```
+
 ### Signatures that say more
 
 A type says what kind of value a fn returns, not how it relates to what

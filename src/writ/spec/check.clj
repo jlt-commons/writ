@@ -16,6 +16,7 @@
             [writ.spec.static :refer [erase-data refines-of static-check]]
             [writ.spec.outcomes :refer [unsaid]]
             [writ.spec.effects :refer [check-effects]]
+            [writ.spec.fakes :refer [check-shell]]
             [writ.spec.adequacy :refer [*named-only* *target-originals* adequacy mutants named-wrong]]
             [writ.spec.calls :refer [check-calls check-flows check-machine machine-prop reachable]]
             [writ.spec.graph :refer [default-depth ensures-laws graph-edges graph-flow-errors
@@ -616,7 +617,8 @@
            :machine-results machine-results :graph-results graph-results
            ;; a constructor a fn returns that no form of the spec names
            :unsaid (unsaid st)
-           :effect-results (check-effects e))))
+           :effect-results (check-effects e)
+           :shell-results (check-shell st))))
 
 (defn- silent-laws
   "A law of the spec's own that, on its own, tells no stand-in of any fn
@@ -636,7 +638,7 @@
 (defn- check-ok?
   "Did everything in state st hold, problems aside?"
   [{:keys [sound? gaps base results lemma-results call-results flow-results
-           machine-results graph-results e assumed unsaid effect-results]} problems]
+           machine-results graph-results e assumed unsaid effect-results shell-results]} problems]
   (and sound? (empty? gaps) (empty? (:unspecified base))
        (not-any? #(= :unproved (:status %)) results)
        (every? #(= :proved (:status %)) lemma-results)
@@ -648,12 +650,13 @@
        (not-any? :blocking (:questions e))
        (every? #(= :held (:status %)) assumed)
        (empty? unsaid)
-       (every? #(= :ok (:status %)) effect-results)))
+       (every? #(= :ok (:status %)) effect-results)
+       (every? #(= :ok (:status %)) shell-results)))
 
 (defn- check-report
   "The report of state st, before its record."
   [{:keys [base results gaps call-results flow-results imports proved-props lemma-results
-           contras e assumed graph-results level machine-results per-fn publics anns named-only? unsaid effect-results] :as state}]
+           contras e assumed graph-results level machine-results per-fn publics anns named-only? unsaid effect-results shell-results] :as state}]
   (let [graphless (and (empty? (:graphs e)) (empty? (:machines e)))
         problems (into (vec (for [[g st] (:invariants e)
                                   :when (not-any? #(= g (first %)) (:graphs e))]
@@ -677,6 +680,7 @@
            :silent (silent-laws per-fn named-only? e)
            :unsaid (vec unsaid)
            :effects effect-results
+           :shell shell-results
            ;; with no graph or machine, no fn is off one
            :off-graph (if graphless
                         []

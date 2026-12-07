@@ -724,6 +724,14 @@ or bypasses passes every law and still fails `calls`.
   for none. writ infers the set through everything the fn calls, and the
   check fails when they differ either way. Pin each shell fn, and the
   core's entry points as `#{}`. `(spec/effects-of 'ns/f)` shows the set.
+- Run the shell against fakes: `(fake shell/charge! (fn [card amt] :ok))`
+  per effect fn, then `(shell-law name (forall [x T ...] body))` where the
+  body does `(let [r (run (shell/f x))] ...)` and reads `(:result r)`,
+  `(called r shell/charge!)` (argument vectors) and `(before? r f g)`.
+  `(faults name (forall [x T ...] (shell/f x)) {shell/charge! :PaymentDown})`
+  fails each fn in turn and requires `[:PaymentDown ...]` back, not a throw.
+  An effect left unfaked (other than `:state`) fails the law unrun. Refer
+  `fake shell-law faults run called before?` from `writ.spec`.
 
 ## Flows
 

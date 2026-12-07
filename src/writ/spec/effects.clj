@@ -109,7 +109,7 @@
           (recur (concat (rest todo) more) (conj seen m) (merge g local))))
       g)))
 
-(defn- default-forms-of [n] (book/read-forms (source-url n)))
+(defn default-forms-of [n] (book/read-forms (source-url n)))
 
 (defn- distinct-by-end [paths]
   (vals (into (sorted-map) (for [p (reverse paths)] [(str (peek p)) p]))))
@@ -117,9 +117,11 @@
 (defn effects-of
   "{effect [f ... primitive]} for fn q (qualified): each effect it does,
   with the shortest chain of calls from q to the primitive that does it,
-  the primitive as the code names it."
-  ([q] (effects-of q default-forms-of))
-  ([q forms-of]
+  the primitive as the code names it.  The fns in stop, replaced by
+  fakes, are not followed."
+  ([q] (effects-of q default-forms-of #{}))
+  ([q forms-of] (effects-of q forms-of #{}))
+  ([q forms-of stop]
    (let [g (graph (symbol (namespace q)) forms-of)]
      (loop [frontier [[q]], seen #{q}, found {}]
        (if (empty? frontier)
@@ -130,7 +132,8 @@
                                        acc (sort-by key (:does (get g (peek path))))))
                              found frontier)
                nexts (for [path frontier, c (sort (:calls (get g (peek path))))
-                           :when (not (contains? seen c))]
+                           :when (not (contains? seen c))
+                           :when (not (contains? stop c))]
                        (conj path c))]
            (recur (vec (distinct-by-end nexts)) (into seen (map peek nexts)) found)))))))
 

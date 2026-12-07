@@ -74,7 +74,8 @@
             [writ.spec.obligations :as obligations]
             [writ.spec.probe :as probe :refer [*flip-ties*]]
             [writ.spec.check :as check]
-            [writ.spec.effects :as effects-ns]))
+            [writ.spec.effects :as effects-ns]
+            [writ.spec.fakes :as fakes]))
 
 ;; --- the public vars of the namespaces this one is split into ----------------
 
@@ -806,6 +807,72 @@
     (fail! "`effects " f "` takes a set; effects are among " (pr-str (sort effects-ns/kinds))
            ", had " (pr-str allowed)))
   `(-register! '~(ns-name *ns*) :effects '~[(resolve-callee f) allowed]))
+
+(defmacro fake
+  "Replace effect fn f with impl while the check runs the spec's shell
+  laws and faults; each call of it is logged.
+
+    (fake shell/charge! (fn [card amount] :charged))"
+  [f impl]
+  (when-not (symbol? f)
+    (fail! "`fake` names a fn, had " (pr-str f)))
+  `(-register! '~(ns-name *ns*) :fake ['~(resolve-callee f) ~impl]))
+
+(defmacro run
+  "Run expr against the fakes: {:result r} or {:error msg}, with :calls,
+  each call of a faked fn as {:name :args}, in order.  Read it with
+  `called` and `before?`."
+  [expr]
+  `(fakes/run* (fn [] ~expr)))
+
+(def called fakes/called)
+(def before? fakes/before?)
+
+(defn- forall-parts!
+  "[binders body] of a shell law's or fault's (forall [x T ...] body)."
+  [what nm prop]
+  (let [[head binders body & more] (when (seq? prop) prop)]
+    (when-not (and (= 'forall head) (vector? binders) (even? (count binders))
+                   (every? simple-symbol? (take-nth 2 binders)) (some? body) (empty? more))
+      (fail! "`" what " " nm "` takes (forall [x Type ...] body), had " (pr-str prop)))
+    [binders body]))
+
+(defmacro shell-law
+  "A law of an effect shell, run on drawn arguments with the spec's fakes
+  in place: `run` a shell fn and say what it returned and called.
+
+    (shell-law charges-once
+      (forall [o Order]
+        (let [r (run (shell/checkout o))]
+          (and (= 1 (count (called r shell/charge!)))
+               (before? r shell/reserve! shell/charge!)))))
+
+  A shell law that would reach an effect no fake replaces, other than
+  :state, fails without running."
+  [nm prop]
+  (let [[binders body] (forall-parts! "shell-law" nm prop)]
+    `(-register! '~(ns-name *ns*) :shell-law
+                 {:name '~nm :binders '~binders :body '~body
+                  :f (fn [~@(take-nth 2 binders)] ~body)})))
+
+(defmacro faults
+  "Make each named fn fail in turn, the others faked, and hold the shell
+  to the answer it gives for that failure: a vector tagged with its tag.
+
+    (faults each-failure-answered
+      (forall [o Order] (shell/checkout o))
+      {shell/charge! :PaymentDown, shell/reserve! :OutOfStock})
+
+  A run that throws, or answers otherwise, fails it, and so does a fn the
+  shell never calls."
+  [nm prop tags]
+  (let [[binders body] (forall-parts! "faults" nm prop)]
+    (when-not (and (map? tags) (seq tags) (every? symbol? (keys tags)) (every? keyword? (vals tags)))
+      (fail! "`faults " nm "` takes a map of fn to the tag its failure answers, had " (pr-str tags)))
+    `(-register! '~(ns-name *ns*) :fault
+                 {:name '~nm :binders '~binders :body '~body
+                  :faults '~(into {} (for [[f t] tags] [(resolve-callee f) t]))
+                  :f (fn [~@(take-nth 2 binders)] ~body)})))
 
 (defmacro law
   "State a law about the target's behaviour.

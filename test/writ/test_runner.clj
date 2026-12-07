@@ -18,7 +18,7 @@
     writ.graph-test writ.solve-test writ.symbolic-test writ.proof-test writ.flow-test writ.shell-test
     writ.bench-test writ.domain-test writ.record-test writ.assume-test writ.frame-test writ.entity-test writ.ensures-test writ.throws-test writ.elicit-test writ.actors-test writ.starved-test writ.speed-test writ.vet-test writ.compose-test writ.draws-test writ.contract-replay-test writ.bundle-test writ.assumption-profile-test writ.reuse-test writ.trusted-base-test
     writ.families-test writ.rejects-test writ.brand-test writ.lean-test
-    writ.steps-test writ.literal-test writ.outcomes-test writ.arms-test writ.effects-test])
+    writ.steps-test writ.literal-test writ.outcomes-test writ.arms-test writ.effects-test writ.fakes-test])
 
 (def ^:private shards
   "How many processes a slow namespace is split over."

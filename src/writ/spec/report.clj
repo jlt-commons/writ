@@ -306,6 +306,11 @@
   [{:keys [effects]}]
   (apply str (for [{:keys [errors]} effects, e errors] (str "\n\n" e))))
 
+(defn- report-shell
+  "Each shell law and fault that fails."
+  [{:keys [shell]}]
+  (apply str (for [{:keys [errors]} shell, e errors] (str "\n\n" e))))
+
 (defn- report-unsaid
   "Each constructor a fn returns that nothing in the spec names."
   [{:keys [unsaid]}]
@@ -563,6 +568,7 @@
        (report-problems report)
        (report-unsaid report)
        (report-effects report)
+       (report-shell report)
        (report-contradictions report)
        (report-blocking-questions report)
        (report-ambiguous report)
