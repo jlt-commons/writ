@@ -2040,6 +2040,73 @@
                      :when (every? #(and (not= ::none %) (lit? %)) as)]
                  [i (set as)])))))
 
+(defn- perturbed-impostor
+  "The impostor that returns the real result passed through f."
+  [desc f]
+  {:desc desc :kind :perturbed
+   :make (fn [real] (fn [& args] (f (apply real args))))})
+
+(defn- collection-perturbations
+  "The real result of collection head h changed a little: reversed, an
+  element dropped, or el added when there is one."
+  [h el]
+  (case h
+    List (cond-> [(perturbed-impostor "returns the real result reversed" reverse)
+                  (perturbed-impostor "returns the real result without its first element" rest)
+                  (perturbed-impostor "returns the real result without its last element" #(or (butlast %) ()))]
+           (some? el) (conj (perturbed-impostor (str "returns the real result with " (pr-str el) " added") #(cons el %))))
+    Vec (cond-> [(perturbed-impostor "returns the real result reversed" #(vec (reverse %)))
+                 (perturbed-impostor "returns the real result without its first element" #(vec (rest %)))
+                 (perturbed-impostor "returns the real result without its last element" #(vec (butlast %)))]
+          (some? el) (conj (perturbed-impostor (str "returns the real result with " (pr-str el) " added") #(conj (vec %) el))))
+    Set (cond-> [(perturbed-impostor "returns the real result without one of its elements" #(if (seq %) (disj % (first (sort-by pr-str %))) %))]
+          (some? el) (conj (perturbed-impostor (str "returns the real result with " (pr-str el) " added") #(conj (set %) el))))))
+
+(defn- result-perturbations
+  "The real result, changed a little: the mistakes that keep its type --
+  one off, an element dropped or added, a field changed."
+  [ret tenv seed other]
+  (let [h (if (seq? ret) (first ret) ret)
+        el (when (and (seq? ret) (contains? '#{List Vec Set} h))
+             (try (gen/generate (type->gen (second ret) tenv) 3 seed) (catch Throwable _ nil)))]
+    (case h
+      Nat [(perturbed-impostor "returns one more than the real result" inc)
+           (perturbed-impostor "returns one less than the real result (one more at 0)" #(if (pos? %) (dec %) 1))]
+      Int [(perturbed-impostor "returns one more than the real result" inc)
+           (perturbed-impostor "returns one less than the real result" dec)]
+      Bool [(perturbed-impostor "returns the opposite of the real result" not)]
+      String [(perturbed-impostor "returns the real result with a character appended" #(str % "x"))]
+      (List Vec Set) (collection-perturbations h el)
+      (if (and (map? ret) (seq ret) (every? keyword? (keys ret)))
+        ;; a record: each field, changed alone
+        (vec (for [[k kt] (sort-by (comp str key) ret)
+                   :let [o (other-value (plain kt) tenv seed)]
+                   :when o]
+               (perturbed-impostor (str "returns the real result with its " k " changed")
+                                   #(if (map? %) (update % k o) %))))
+        (when other [(perturbed-impostor "returns a different value than the real result" other)])))))
+
+(defn- off-pin-impostors
+  "For each argument pins fixes to a set of literals, the impostor that
+  returns the real result on those literals and other's change of it
+  everywhere else.  A Bool pinned to both its values is not pinned."
+  [sig pins other arg-name]
+  (for [[i vs] (sort-by key pins)
+        :when (not (and (= 'Bool (plain (nth (:params sig) i nil)))
+                        (= #{true false} vs)))
+        :let [shown (str/join ", " (map pr-str (sort-by (fn [v] [(if (number? v) 0 1)
+                                                                 (if (number? v) v 0)
+                                                                 (pr-str v)])
+                                                        vs)))
+              vs (vec vs)]]
+    {:desc (str "returns a different value whenever `" (arg-name i)
+                "` is not one of " shown)
+     :kind :off-pin
+     :make (fn [real]
+             (fn [& args]
+               (let [r (apply real args)]
+                 (if (some #(= % (nth args i)) vs) r (other r)))))}))
+
 (defn impostors
   "Well-typed stand-ins for fn `nm` with signature `sig`: {:desc :kind
   :make}, where (make real-fn) is the impostor.  Constants of the return
@@ -2052,9 +2119,7 @@
         g (type->gen ret tenv)
         consts (distinct [(gen/generate g 0 seed) (gen/generate g 5 (inc seed))])
         other (other-value ret tenv seed)
-        arg-name #(nth argn % (str "arg" %))
-        wrap (fn [desc f] {:desc desc :kind :perturbed
-                           :make (fn [real] (fn [& args] (f (apply real args))))})]
+        arg-name #(nth argn % (str "arg" %))]
     (concat
       (for [v consts]
         {:desc (str "always returns " (pr-str v)) :kind :constant :make (fn [_] (fn [& _] v))})
@@ -2064,52 +2129,9 @@
                          :kind :pass-through
                          :make (fn [_] (fn [& args] (nth args i)))}))
                     (:params sig))
-      ;; the real result, changed a little: the mistakes that keep its
-      ;; type -- one off, an element dropped or added, a field changed
-      (let [h (if (seq? ret) (first ret) ret)
-            el (when (and (seq? ret) (contains? '#{List Vec Set} h))
-                 (try (gen/generate (type->gen (second ret) tenv) 3 seed) (catch Throwable _ nil)))]
-        (case h
-          Nat [(wrap "returns one more than the real result" inc)
-               (wrap "returns one less than the real result (one more at 0)" #(if (pos? %) (dec %) 1))]
-          Int [(wrap "returns one more than the real result" inc)
-               (wrap "returns one less than the real result" dec)]
-          Bool [(wrap "returns the opposite of the real result" not)]
-          String [(wrap "returns the real result with a character appended" #(str % "x"))]
-          List (cond-> [(wrap "returns the real result reversed" reverse)
-                        (wrap "returns the real result without its first element" rest)
-                        (wrap "returns the real result without its last element" #(or (butlast %) ()))]
-                 (some? el) (conj (wrap (str "returns the real result with " (pr-str el) " added") #(cons el %))))
-          Vec (cond-> [(wrap "returns the real result reversed" #(vec (reverse %)))
-                       (wrap "returns the real result without its first element" #(vec (rest %)))
-                       (wrap "returns the real result without its last element" #(vec (butlast %)))]
-                (some? el) (conj (wrap (str "returns the real result with " (pr-str el) " added") #(conj (vec %) el))))
-          Set (cond-> [(wrap "returns the real result without one of its elements" #(if (seq %) (disj % (first (sort-by pr-str %))) %))]
-                (some? el) (conj (wrap (str "returns the real result with " (pr-str el) " added") #(conj (set %) el))))
-          (if (and (map? ret) (seq ret) (every? keyword? (keys ret)))
-            ;; a record: each field, changed alone
-            (vec (for [[k kt] (sort-by (comp str key) ret)
-                       :let [o (other-value (plain kt) tenv seed)]
-                       :when o]
-                   (wrap (str "returns the real result with its " k " changed")
-                         #(if (map? %) (update % k o) %))))
-            (when other [(wrap "returns a different value than the real result" other)]))))
+      (result-perturbations ret tenv seed other)
       (when other
-        (for [[i vs] (sort-by key pins)
-              :when (not (and (= 'Bool (plain (nth (:params sig) i nil)))
-                              (= #{true false} vs)))
-              :let [shown (str/join ", " (map pr-str (sort-by (fn [v] [(if (number? v) 0 1)
-                                                                       (if (number? v) v 0)
-                                                                       (pr-str v)])
-                                                              vs)))
-                    vs (vec vs)]]
-          {:desc (str "returns a different value whenever `" (arg-name i)
-                      "` is not one of " shown)
-           :kind :off-pin
-           :make (fn [real]
-                   (fn [& args]
-                     (let [r (apply real args)]
-                       (if (some #(= % (nth args i)) vs) r (other r)))))})))))
+        (off-pin-impostors sig pins other arg-name)))))
 
 (def ^:private swaps
   "What a mutant puts in place of an operator: the mistake a slip of the
@@ -2152,6 +2174,51 @@
 
 (declare static-check defn-parts source-url unbang)
 
+(defn- mutant-static-ok?
+  "Does writ's static check pass defn f of nm with its body body*, and
+  certify outright that it terminates?  A mutant whose termination rests
+  on laws still to prove may not terminate, and running it could hang."
+  [e f nm params body*]
+  (let [f* (apply list (concat (take-while #(not= params %) f) [params] body*))
+        s (static-check (assoc e ::forms-override {nm f*}))]
+    (and (:ok s)
+         (not-any? #(= nm (:fn %)) (:decreases-obligations s)))))
+
+(defn- run-caught
+  "{:ok result} of g on args, or ::threw."
+  [g args]
+  (try {:ok (apply g args)} (catch Throwable _ ::threw)))
+
+(defn- mutant-differs
+  "The first of 200 drawn inputs on which g and the real fn differ, as
+  {param value} with the arguments in order under ::args in its meta;
+  nil when none does, or when the params have no generators."
+  [ctx sig params seed gens real g]
+  (when gens
+    (first (for [i (range 200)
+                 :let [args (map-indexed (fn [j t] (draw ctx t (mod i 20) (+ seed i (* 31 j)))) (:params sig))]
+                 :when (not= (run-caught real args) (run-caught g args))]
+             (with-meta (zipmap (map-indexed (fn [i _] (nth params i (symbol (str "arg" i)))) (:params sig)) args)
+               {::args (vec args)})))))
+
+(defn- eval-mutant
+  "The fn nm of params with body body*, evaluated in target; nil when it
+  does not compile."
+  [target nm params body*]
+  (try (binding [*ns* (the-ns target)]
+         (eval (list* 'fn nm params body*)))
+       (catch Throwable _ nil)))
+
+(defn- mutant-impostor
+  "Mutant g as an impostor, when differ finds an input that tells it
+  from the real fn."
+  [g desc differ]
+  (when-let [d (differ g)]
+    {:desc (str desc ", and it differs from the real fn on " (pr-str d))
+     :kind :mutant
+     :args (::args (meta d))
+     :make (fn [_] g)}))
+
 (defn- mutants
   "Mutants of signed fn nm, as impostors: its source changed at one place,
   kept only when writ's static check still passes it -- so it is
@@ -2165,36 +2232,14 @@
     (when (and f (vector? params))
       (let [gens (try (mapv #(type->gen % (:tenv ctx)) (:params sig)) (catch Throwable _ nil))
             real @(ns-resolve (the-ns target) nm)
-            ;; a mutant whose termination rests on laws still to prove may
-            ;; not terminate, and running it could hang: only one the static
-            ;; check certifies outright is kept
-            static-ok? (fn [body*]
-                         (let [f* (apply list (concat (take-while #(not= params %) f) [params] body*))
-                               s (static-check (assoc e ::forms-override {nm f*}))]
-                           (and (:ok s)
-                                (not-any? #(= nm (:fn %)) (:decreases-obligations s)))))
-            run (fn [g args] (try {:ok (apply g args)} (catch Throwable _ ::threw)))
-            differ (fn [g]
-                     (when gens
-                       (first (for [i (range 200)
-                                    :let [args (map-indexed (fn [j t] (draw ctx t (mod i 20) (+ seed i (* 31 j)))) (:params sig))]
-                                    :when (not= (run real args) (run g args))]
-                                (with-meta (zipmap (map-indexed (fn [i _] (nth params i (symbol (str "arg" i)))) (:params sig)) args)
-                                  {::args (vec args)})))))]
+            differ #(mutant-differs ctx sig params seed gens real %)]
         (->> (mutation-sites (vec body))
              (take (* 4 budget))
              (keep (fn [[path x desc]]
                      (let [body* (seq (put-at (vec body) path x))]
-                       (when (static-ok? body*)
-                         (let [g (try (binding [*ns* (the-ns target)]
-                                        (eval (list* 'fn nm params body*)))
-                                      (catch Throwable _ nil))
-                               d (when g (differ g))]
-                           (when d
-                             {:desc (str desc ", and it differs from the real fn on " (pr-str d))
-                              :kind :mutant
-                              :args (::args (meta d))
-                              :make (fn [_] g)}))))))
+                       (when (mutant-static-ok? e f nm params body*)
+                         (some-> (eval-mutant target nm params body*)
+                                 (mutant-impostor desc differ))))))
              (take budget))))))
 
 (declare leading-foralls holds)
