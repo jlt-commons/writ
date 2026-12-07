@@ -157,33 +157,43 @@
             (if default (term-of ctx env default) [:bottom])
             (reverse clauses))))
 
+(defn- core-call-term
+  "A call of clojure.core's v on args."
+  [v args]
+  (let [a (first args)]
+    (cond
+      (contains? vector-fns v) (with-meta (into [:call v] args) {:vector true})
+      ;; conj and into add at the end of a vector: to the
+      ;; model, its elements then theirs
+      (and (= 'conj v) (seq (rest args)) (vector-term? a))
+      (with-meta [:sq (reduce (fn [e x] [:eapp e [:econs x t/enil]]) [:elems a] (rest args))]
+        {:vector true})
+      (= 'conj v) (outside! "conj onto a value not known to be a vector")
+      (and (= 'into v) (= 2 (count args)) (vector-term? a))
+      (with-meta [:sq [:eapp [:elems a] [:elems (second args)]]] {:vector true})
+      :else (into [:call v] args))))
+
+(defn- constant-call-term
+  "A call of a name that is neither a local, an own fn nor core's: a def
+  of a map or a set, called as a fn, is a lookup."
+  [ctx env f args]
+  (if-let [[x] (when-not (contains? env (:name f)) (constant ctx (:name f)))]
+    (if (and (or (map? x) (set? x)) (<= 1 (count args) 2))
+      (into [:call 'get (if (set? x)
+                          (into [:call 'hash-set] (map t/lit (t/sort-printed x)))
+                          (t/value->term x))]
+            args)
+      (outside! (str "`" (:name f) "`")))
+    (outside! (str "`" (:name f) "`"))))
+
 (defn- invoke-term [ctx env f args]
   (case (:op f)
     :ref (let [[k v] (call-head ctx env (:name f))]
            (case k
              :local (into [:ap v] args)
              :own (into [:app v] args)
-             :core (let [a (first args)]
-                     (cond
-                       (contains? vector-fns v) (with-meta (into [:call v] args) {:vector true})
-                       ;; conj and into add at the end of a vector: to the
-                       ;; model, its elements then theirs
-                       (and (= 'conj v) (seq (rest args)) (vector-term? a))
-                       (with-meta [:sq (reduce (fn [e x] [:eapp e [:econs x t/enil]]) [:elems a] (rest args))]
-                         {:vector true})
-                       (= 'conj v) (outside! "conj onto a value not known to be a vector")
-                       (and (= 'into v) (= 2 (count args)) (vector-term? a))
-                       (with-meta [:sq [:eapp [:elems a] [:elems (second args)]]] {:vector true})
-                       :else (into [:call v] args)))
-             (if-let [[x] (when-not (contains? env (:name f)) (constant ctx (:name f)))]
-               ;; a def of a map or a set, called as a fn: a lookup
-               (if (and (or (map? x) (set? x)) (<= 1 (count args) 2))
-                 (into [:call 'get (if (set? x)
-                                     (into [:call 'hash-set] (map t/lit (t/sort-printed x)))
-                                     (t/value->term x))]
-                       args)
-                 (outside! (str "`" (:name f) "`")))
-               (outside! (str "`" (:name f) "`")))))
+             :core (core-call-term v args)
+             (constant-call-term ctx env f args)))
     :fn (into [:ap (term-of ctx env f)] args)
     ;; (:k m) and (:k m default) are lookups
     :lit (if (and (keyword? (:val f)) (<= 1 (count args) 2))
@@ -250,97 +260,121 @@
              (throw ex))))
     (term-of ctx env a)))
 
+(defn- lit-term [v]
+  (cond (nil? v) t/tnil
+        (and (seq? v) (empty? v)) [:sq t/enil]
+        (sequential? v) (t/value->term v)
+        (and (set? v) (every? scalar? v)) (into [:call 'hash-set] (map t/lit (t/sort-printed v)))
+        (and (map? v) (plain-data? v)) (t/value->term v)
+        (coll? v) (outside! (str "the literal " (pr-str v)))
+        :else [:lit v]))
+
+(defn- ref-term [ctx env s]
+  (cond (contains? env s) (get env s)
+        (and (not (contains? (:own ctx) s))
+             (contains? #{nil "clojure.core"} (namespace s))
+             (contains? value-fns (symbol (name s))))
+        [:cfn (symbol (name s))]
+        (contains? (:own ctx) s) [:dfn (get (:own ctx) s)]
+        (call-head ctx env s)
+        (outside! (str "`" s "` passed as a value"))
+        :else (if-let [[x] (constant ctx s)]
+                (if (set? x)
+                  (into [:call 'hash-set] (map t/lit (t/sort-printed x)))
+                  (t/value->term x))
+                (outside! (str "the name `" s "`")))))
+
+(defn- if-term [ctx env ast]
+  (if-let [x (destructured ast)]
+    ;; a map destructure: on a seq it builds a map from the seq's
+    ;; pairs, which the prover does not model, and anything else it
+    ;; takes as it is; on a map, seq? is false and only x is left
+    (let [xt (term-of ctx env x)]
+      [:if [:call 'seq? xt] [:call 'writ.prove.term/map-of-seq xt] xt])
+    [:if (term-of ctx env (:test ast)) (term-of ctx env (:then ast)) (term-of ctx env (:else ast))]))
+
+;; a statement, and a binding, is evaluated before the body, used or not:
+;; its throws are the body's.  A binding is read where it is used, and
+;; (strict init body) keeps that it ran
+(defn- do-term [ctx env ast]
+  (reduce (fn [body st] (strictly (term-of ctx env st) body))
+          (term-of ctx env (:ret ast)) (reverse (:stmts ast))))
+
+(defn- let-term [ctx env ast]
+  (let [[env* inits] (reduce (fn [[e is] [b init]]
+                               (when-not (symbol? b) (outside! (str "the binding form " (pr-str b))))
+                               (let [t (term-of ctx e init)] [(assoc e b t) (conj is [b t])]))
+                             [env []] (:bindings ast))]
+    ;; a binding the body reads on every path runs there anyway
+    (reduce (fn [body [b i]] (if (always-read? b (:body ast)) body (strictly i body)))
+            (term-of ctx env* (:body ast)) (reverse inits))))
+
+(defn- fn-term [ctx env ast]
+  (when (:name ast) (outside! "a named local fn"))
+  (let [ps (:params ast)]
+    (when (or (some #(= '& %) ps) (not (every? symbol? ps)))
+      (outside! "a variadic or destructuring fn"))
+    (let [ps* (mapv (fn [_] (fresh ctx "p")) ps)]
+      ;; a recur inside a fn literal would target the fn
+      [:fn ps* (term-of (dissoc ctx :recur-target) (merge env (zipmap ps ps*)) (:body ast))])))
+
+(defn- loop-term [ctx env ast]
+  (let [current (or (:current ctx) (outside! "a loop outside a defn"))
+        bs (:bindings ast)
+        _ (when-not (every? (comp symbol? first) bs) (outside! "a destructuring loop binding"))
+        ;; a loop binding's init sees the bindings before it
+        [inits _] (reduce (fn [[acc e] [b init]]
+                            (let [v (term-of ctx e init)] [(conj acc v) (assoc e b v)]))
+                          [[] env] bs)
+        names (mapv first bs)
+        frees (vec (sort-by str (remove (set names) (keys env))))
+        q (symbol (namespace current) (str (name current) "$loop" (swap! (:counter ctx) inc)))
+        ps (mapv (fn [_] (fresh ctx "l")) names)
+        fps (mapv (fn [_] (fresh ctx "c")) frees)
+        body (term-of (assoc ctx :recur-target [q fps])
+                      (merge env (zipmap frees fps) (zipmap names ps))
+                      (:body ast))
+        ;; the loop takes only the locals its body reads: one it
+        ;; merely passes on to its own recur is left out, so a call
+        ;; of the loop names only what its result depends on
+        used (t/vars (self-calls-without q (count names) (count fps) #{} body))
+        kept (set (keep-indexed (fn [j fp] (when (contains? used fp) j)) fps))
+        body (self-calls-without q (count names) (count fps) kept body)]
+    (swap! (:extra ctx) assoc q {:params (into ps (keep-indexed #(when (kept %1) %2) fps))
+                                 :body body :recursive? true})
+    (into [:app q] (concat inits (keep-indexed #(when (kept %1) (get env %2)) frees)))))
+
+(defn- recur-term [ctx env ast]
+  (if-let [[q fr] (:recur-target ctx)]
+    (into [:app q] (concat (map #(term-of ctx env %) (:args ast)) fr))
+    (outside! "recur outside a loop")))
+
+(defn- call-term [ctx env ast]
+  (let [f (:fn ast)
+        members (when (and (= :ref (:op f)) (= 2 (count (:args ast)))
+                           (= [:core 'contains?] (call-head ctx env (:name f))))
+                  (member-set ctx env (first (:args ast))))]
+    (if members
+      ;; membership in a set of scalars is an = against each, in
+      ;; an order fixed by the values so a term is always the same
+      (let [x (term-of ctx env (second (:args ast)))]
+        (reduce (fn [else m] [:if [:call '= x (t/lit m)] [:lit true] else])
+                [:lit false] (reverse (t/sort-printed members))))
+      (invoke-term ctx env f (mapv #(arg-term ctx env %) (:args ast))))))
+
 (defn term-of
   "The term for a lowered AST node.  env maps local names to terms."
   [ctx env ast]
   (case (:op ast)
-    :lit (let [v (:val ast)]
-           (cond (nil? v) t/tnil
-                 (and (seq? v) (empty? v)) [:sq t/enil]
-                 (sequential? v) (t/value->term v)
-                 (and (set? v) (every? scalar? v)) (into [:call 'hash-set] (map t/lit (t/sort-printed v)))
-                 (and (map? v) (plain-data? v)) (t/value->term v)
-                 (coll? v) (outside! (str "the literal " (pr-str v)))
-                 :else [:lit v]))
-    :ref (let [s (:name ast)]
-           (cond (contains? env s) (get env s)
-                 (and (not (contains? (:own ctx) s))
-                      (contains? #{nil "clojure.core"} (namespace s))
-                      (contains? value-fns (symbol (name s))))
-                 [:cfn (symbol (name s))]
-                 (contains? (:own ctx) s) [:dfn (get (:own ctx) s)]
-                 (call-head ctx env s)
-                 (outside! (str "`" s "` passed as a value"))
-                 :else (if-let [[x] (constant ctx s)]
-                         (if (set? x)
-                           (into [:call 'hash-set] (map t/lit (t/sort-printed x)))
-                           (t/value->term x))
-                         (outside! (str "the name `" s "`")))))
-    :if (if-let [x (destructured ast)]
-          ;; a map destructure: on a seq it builds a map from the seq's
-          ;; pairs, which the prover does not model, and anything else it
-          ;; takes as it is; on a map, seq? is false and only x is left
-          (let [xt (term-of ctx env x)]
-            [:if [:call 'seq? xt] [:call 'writ.prove.term/map-of-seq xt] xt])
-          [:if (term-of ctx env (:test ast)) (term-of ctx env (:then ast)) (term-of ctx env (:else ast))])
-    ;; a statement, and a binding, is evaluated before the body, used or not:
-    ;; its throws are the body's.  A binding is read where it is used, and
-    ;; (strict init body) keeps that it ran
-    :do (reduce (fn [body st] (strictly (term-of ctx env st) body))
-                (term-of ctx env (:ret ast)) (reverse (:stmts ast)))
-    :let (let [[env* inits] (reduce (fn [[e is] [b init]]
-                                      (when-not (symbol? b) (outside! (str "the binding form " (pr-str b))))
-                                      (let [t (term-of ctx e init)] [(assoc e b t) (conj is [b t])]))
-                                    [env []] (:bindings ast))]
-           ;; a binding the body reads on every path runs there anyway
-           (reduce (fn [body [b i]] (if (always-read? b (:body ast)) body (strictly i body)))
-                   (term-of ctx env* (:body ast)) (reverse inits)))
-    :fn (do (when (:name ast) (outside! "a named local fn"))
-            (let [ps (:params ast)]
-              (when (or (some #(= '& %) ps) (not (every? symbol? ps)))
-                (outside! "a variadic or destructuring fn"))
-              (let [ps* (mapv (fn [_] (fresh ctx "p")) ps)]
-                ;; a recur inside a fn literal would target the fn
-                [:fn ps* (term-of (dissoc ctx :recur-target) (merge env (zipmap ps ps*)) (:body ast))])))
-    :loop (let [current (or (:current ctx) (outside! "a loop outside a defn"))
-                bs (:bindings ast)
-                _ (when-not (every? (comp symbol? first) bs) (outside! "a destructuring loop binding"))
-                ;; a loop binding's init sees the bindings before it
-                [inits _] (reduce (fn [[acc e] [b init]]
-                                    (let [v (term-of ctx e init)] [(conj acc v) (assoc e b v)]))
-                                  [[] env] bs)
-                names (mapv first bs)
-                frees (vec (sort-by str (remove (set names) (keys env))))
-                q (symbol (namespace current) (str (name current) "$loop" (swap! (:counter ctx) inc)))
-                ps (mapv (fn [_] (fresh ctx "l")) names)
-                fps (mapv (fn [_] (fresh ctx "c")) frees)
-                body (term-of (assoc ctx :recur-target [q fps])
-                              (merge env (zipmap frees fps) (zipmap names ps))
-                              (:body ast))
-                ;; the loop takes only the locals its body reads: one it
-                ;; merely passes on to its own recur is left out, so a call
-                ;; of the loop names only what its result depends on
-                used (t/vars (self-calls-without q (count names) (count fps) #{} body))
-                kept (set (keep-indexed (fn [j fp] (when (contains? used fp) j)) fps))
-                body (self-calls-without q (count names) (count fps) kept body)]
-            (swap! (:extra ctx) assoc q {:params (into ps (keep-indexed #(when (kept %1) %2) fps))
-                                         :body body :recursive? true})
-            (into [:app q] (concat inits (keep-indexed #(when (kept %1) (get env %2)) frees))))
-    :recur (if-let [[q fr] (:recur-target ctx)]
-             (into [:app q] (concat (map #(term-of ctx env %) (:args ast)) fr))
-             (outside! "recur outside a loop"))
-    :invoke (let [f (:fn ast)
-                  members (when (and (= :ref (:op f)) (= 2 (count (:args ast)))
-                                     (= [:core 'contains?] (call-head ctx env (:name f))))
-                            (member-set ctx env (first (:args ast))))]
-              (if members
-                ;; membership in a set of scalars is an = against each, in
-                ;; an order fixed by the values so a term is always the same
-                (let [x (term-of ctx env (second (:args ast)))]
-                  (reduce (fn [else m] [:if [:call '= x (t/lit m)] [:lit true] else])
-                          [:lit false] (reverse (t/sort-printed members))))
-                (invoke-term ctx env f (mapv #(arg-term ctx env %) (:args ast)))))
-
+    :lit (lit-term (:val ast))
+    :ref (ref-term ctx env (:name ast))
+    :if (if-term ctx env ast)
+    :do (do-term ctx env ast)
+    :let (let-term ctx env ast)
+    :fn (fn-term ctx env ast)
+    :loop (loop-term ctx env ast)
+    :recur (recur-term ctx env ast)
+    :invoke (call-term ctx env ast)
     ;; a vector literal says it is a vector, for vector?; the rest of the
     ;; prover reads it as any sequence
     :vec (with-meta (t/seq-term (mapv #(term-of ctx env %) (:items ast))) {:vector true})
