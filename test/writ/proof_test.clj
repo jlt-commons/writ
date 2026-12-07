@@ -128,7 +128,7 @@
     (str d)))
 
 (deftest a-law-is-keyed-on-the-code-it-reaches
-  (let [reach #'writ.spec/reach
+  (let [reach #'writ.spec.prove/reach
         f '{:params [x] :body [:app my/g x]}
         g '{:params [y] :body [:call inc y]}
         h '{:params [z] :body [:call dec z]}

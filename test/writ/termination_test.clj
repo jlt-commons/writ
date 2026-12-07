@@ -95,7 +95,7 @@
 
 
 (defn- via-static [target contract]
-  (#'spec/static-check
+  (#'writ.spec.static/static-check
     {:target target
      :data []
      :anns {'walk {:params '[Nat] :ret 'Nat}}
@@ -125,7 +125,7 @@
     (is (every? #(= '[(* n n)] (:measures %)) obligations))))
 
 (deftest rejects-decreases-via-with-loop-spec
-  (let [r (#'spec/static-check
+  (let [r (#'writ.spec.static/static-check
             {:target 'writ.spec-demo.loop-count
              :data []
              :anns {'count-to {:params '[Nat] :ret 'Nat}}

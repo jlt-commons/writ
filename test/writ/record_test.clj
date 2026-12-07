@@ -176,7 +176,7 @@
         (pr-str (map (juxt :law :status) (:laws r))))))
 
 (deftest a-datatype-can-hold-a-record-of-itself
-  (let [tenv (#'writ.spec/tenv-of '[(data Tree (Leaf) (Node {:left Tree, :v Nat, :right Tree}))])
+  (let [tenv (#'writ.spec.plan/tenv-of '[(data Tree (Leaf) (Node {:left Tree, :v Nat, :right Tree}))])
         vs (spec/sample 'Tree tenv 30)]
     (is (some #(= [:Leaf] %) vs))
     (is (some #(= :Node (first %)) vs))

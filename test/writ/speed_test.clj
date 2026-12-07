@@ -22,7 +22,7 @@
 
 ;; --- generators sized by what their keys can be -----------------------------------
 
-(def ^:private domain-size @#'spec/domain-size)
+(def ^:private domain-size @#'writ.spec.gen/domain-size)
 
 (deftest a-key-type-with-few-values-says-how-many
   (let [tenv (spec/type-env 'writ.spec-demo.racks-spec)]
@@ -61,7 +61,7 @@
 
 ;; --- draws made with a fixed seed are made once ----------------------------------
 
-(def ^:private draw @#'spec/draw)
+(def ^:private draw @#'writ.spec.gen/draw)
 
 (deftest a-draw-with-the-same-type-size-and-seed-is-made-once
   (let [tenv (spec/type-env 'writ.spec-demo.racks-spec)
@@ -80,7 +80,7 @@
 
 ;; --- laws run in parallel ---------------------------------------------------------
 
-(def ^:private par-map @#'spec/par-map)
+(def ^:private par-map @#'writ.spec.gen/par-map)
 
 (deftest a-parallel-map-keeps-order-and-rethrows
   (is (= (map inc (range 100)) (par-map inc (range 100))))
@@ -108,7 +108,7 @@
 
 ;; --- refinements built to fit ---------------------------------------------------
 
-(def ^:private fitting @#'spec/fitting)
+(def ^:private fitting @#'writ.spec.fit/fitting)
 
 (deftest a-refinement-sets-the-fields-its-predicate-pins
   (let [tenv (spec/type-env 'writ.spec-demo.parcel-spec)
@@ -147,7 +147,7 @@
 
 ;; --- cache files written whole -----------------------------------------------------
 
-(def ^:private spit-whole! @#'spec/spit-whole!)
+(def ^:private spit-whole! @#'writ.spec.prove/spit-whole!)
 
 (deftest a-file-written-at-once-by-many-checks-is-one-of-them-whole
   (let [dir (java.io.File. (str (System/getProperty "java.io.tmpdir") "/writ-spit-" (System/nanoTime)))
@@ -160,9 +160,9 @@
 
 ;; --- a refinement that starved says so at once after ------------------------------
 
-(def ^:private filtered @#'spec/filtered)
-(def ^:private such-that-opts @#'spec/such-that-opts)
-(def ^:private remembering-starved @#'spec/remembering-starved)
+(def ^:private filtered @#'writ.spec.fit/filtered)
+(def ^:private such-that-opts @#'writ.spec.fit/such-that-opts)
+(def ^:private remembering-starved @#'writ.spec.fit/remembering-starved)
 
 (deftest a-filter-that-meets-few-sizable-values-starves
   (let [g (filtered #(= 7 %) clojure.test.check.generators/large-integer (such-that-opts 'Zero))

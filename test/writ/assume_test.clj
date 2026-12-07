@@ -93,7 +93,7 @@
     (let [r (spec/check 'writ.spec-demo.dashes-spec {:seed 42})]
       (is (:ok (:static r)) (:message r))))
   (testing "the prover reads a referred or excluded name as the code means it"
-    (let [names #'writ.spec/assumed-names]
+    (let [names #'writ.spec.fit/assumed-names]
       (is (= 'clojure.core/frequencies
              (get (names {:aliases {} :refers {}} #{'clojure.core/frequencies}) 'frequencies)))
       (is (nil? (get (names {:aliases {} :refers {'replace 'clojure.string/replace}} #{'clojure.core/replace})

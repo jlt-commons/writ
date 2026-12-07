@@ -45,7 +45,7 @@
   (let [q (fn q
             ([form] (q form {}))
             ([form own]
-             (#'spec/qualify form #{} '#{f insert} '#{f helper}
+             (#'writ.spec.laws/qualify form #{} '#{f insert} '#{f helper}
                              'demo.target 'demo.spec own)))]
     (is (= '(let [f 1] (demo.target/insert f))
            (q '(let [f 1] (insert f)))))
@@ -196,7 +196,7 @@
         (pr-str m))))
 
 (deftest annotate-defn-carries-decreases-without-replacing-attrs
-  (let [f (#'spec/annotate-defn
+  (let [f (#'writ.spec.static/annotate-defn
             '(defn walk {:doc-attr true} [n i] (if (< i n) (walk n (inc i)) 0))
             {:params '[Nat Nat] :ret 'Nat}
             '[(- n i)])]
@@ -470,7 +470,7 @@
       (is (re-find #"put `ys` first in the `loop` bindings" (str (why 'loop-sum)))))))
 
 (deftest pinned-args-ignore-calls-that-leave-an-argument-out
-  (is (= {0 #{1}} (#'spec/pinned-args '[(f 1 2) (f 1)] 'f 2))))
+  (is (= {0 #{1}} (#'writ.spec.adequacy/pinned-args '[(f 1 2) (f 1)] 'f 2))))
 
 ;; --- calls: the call graph the spec pins -------------------------------------
 
@@ -683,7 +683,7 @@
 (deftest a-quoted-list-and-vector-are-different-terms
   ;; '(a b) and '[a b] are = in Clojure, so a cache keyed on the term alone
   ;; ran a law about the list with the fn compiled for the vector
-  (let [ev (@#'spec/evaluator 'writ.spec-test)]
+  (let [ev (@#'writ.spec.laws/evaluator 'writ.spec-test)]
     (is (true? (ev [] '(vector? (quote [a b])) {})))
     (is (false? (ev [] '(vector? (quote (a b))) {})))
     (is (= {:k [1]} (ev [] '(quote {:k [1]}) {})))
@@ -813,13 +813,13 @@
 (deftest loop-spec-checks-canonical-source-shape
   (let [base {:target 'writ.spec-demo.loop-shapes :data []
               :anns {'count-to {:params '[Nat] :ret 'Nat}}}]
-    (is (:ok (#'spec/static-check
+    (is (:ok (#'writ.spec.static/static-check
                (assoc base :loop-specs
                       [{:fn 'count-to :bindings '[i sum]
                         :opts {:invariant '(fn [i sum] (and (<= 0 i n) (= sum i)))
                                :decreases '[(- n i)]}}]))))
     (is (re-find #"no loop"
-                 (:error (#'spec/static-check
+                 (:error (#'writ.spec.static/static-check
                            (assoc base :target 'writ.spec-demo.no-loop
                                   :anns {'no-loop {:params '[Nat] :ret 'Nat}}
                                   :loop-specs
@@ -827,7 +827,7 @@
                                     :opts {:invariant '(fn [i sum] true)
                                            :decreases '[(- n i)]}}])))))
     (is (re-find #"one loop"
-                 (:error (#'spec/static-check
+                 (:error (#'writ.spec.static/static-check
                            (assoc base :target 'writ.spec-demo.two-loops
                                   :anns {'two-loops {:params '[Nat] :ret 'Nat}}
                                   :loop-specs
@@ -835,7 +835,7 @@
                                     :opts {:invariant '(fn [i sum] true)
                                            :decreases '[(- n i)]}}])))))
     (is (re-find #"tail.*if|one `if`|canonical"
-                 (:error (#'spec/static-check
+                 (:error (#'writ.spec.static/static-check
                            (assoc base :target 'writ.spec-demo.bad-loop
                                   :anns {'bad-loop {:params '[Nat] :ret 'Nat}}
                                   :loop-specs
@@ -852,7 +852,7 @@
       (is (= {:use '[square-step] :induct 'n}
              (get-in @spec/proofs [proof-ns :decreases-via 'walk])))
       (is (= {:use '[square-step] :induct 'n}
-             (get-in (#'spec/proof-entry spec-ns nil) [:decreases-via 'walk] {})))
+             (get-in (#'writ.spec.instrument/proof-entry spec-ns nil) [:decreases-via 'walk] {})))
       (finally
         (swap! spec/registry dissoc spec-ns)
         (swap! spec/proofs dissoc proof-ns)))))
@@ -988,7 +988,7 @@
       (is (thrown-with-msg? Exception #"missing-helper"
             (spec/check n)))
       (is (= f @v))
-      (is (not (contains? @(var-get #'spec/originals) v)))
+      (is (not (contains? @(var-get #'writ.spec.instrument/originals) v)))
       (finally
         (swap! spec/registry assoc n original)
         (spec/unstrument n)))))
