@@ -895,7 +895,9 @@ as a literal and take it apart with `case` on the tag:
 ```
 
 The `case` must list every constructor, or carry a default, and name no
-others. A clause destructures only its constructor's fields, or reads
+others. A default beside every constructor's arm fails as dead, and so
+does an arm for a constructor no ann of the fn steps from, when there is
+a default to take its place. A clause destructures only its constructor's fields, or reads
 them by position, `(second t)` or `(nth t 2)`; a clause of several
 constructors, `(:add :mul) ...`, reads a field where they agree on its
 type. A literal `[:Node ...]` carries exactly the declared fields, of

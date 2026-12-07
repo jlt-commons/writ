@@ -555,12 +555,12 @@
                (str/join "-" (keep #(cond (symbol? %) (kebab (name %)) (keyword? %) (name %))
                                    (tree-seq coll? seq t)))))))
 
-(defn- members
+(defn members
   "The types an (Or ...) is one of; any other type, itself."
   [t]
   (if (and (seq? t) (= 'Or (first t))) (mapcat members (rest t)) [t]))
 
-(defn- state-param
+(defn state-param
   "Which of a step's parameters ps takes the state: the first of a type
   in decl, the spec's declared types, else the first."
   [decl ps]

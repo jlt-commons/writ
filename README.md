@@ -438,6 +438,10 @@ writ checks this statically:
   typed `Tuple` too: with a game typed `(Tuple Phase Ball)`,
   `(let [[phase ball] game] (case (first phase) ...))` must cover every
   `Phase`.
+- No arm is dead. A default beside an arm for every constructor is never
+  taken, and fails. Where a fn's anns step from constructor states alone,
+  as `(ann go [Red -> Green])`, an arm for a constructor no ann lets in is
+  never taken either, and fails when a default would take its place.
 - A clause destructures only the fields of its own constructor.
 - A literal `[:Node ...]` has exactly the fields `Node` declares, and each
   field whose type is known fits. A type parameter takes its type from the

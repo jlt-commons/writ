@@ -28,6 +28,12 @@
   writ.spec checks plain code with this on."
   false)
 
+(def ^:dynamic *case-states*
+  "fn name -> parameter index -> the constructors (symbols) of its data
+  type the fn's anns let in, for a fn whose anns step from constructor
+  states alone.  writ.spec binds it so an arm no input reaches is told."
+  {})
+
 (def data
   "An inferred type known to be Data but otherwise unspecified (a
   collection of Data, a quoted form)."
@@ -588,6 +594,20 @@
         (every? inst (:params d)) (apply list owner (map #(first (get inst %)) (:params d)))
         :else data))))
 
+(defn- check-dead-arms!
+  "Fail on a case arm no input reaches: one for a constructor no ann of
+  the fn lets in, when a default takes the rest, and a default when every
+  constructor has its own arm."
+  [{:keys [nm case-states]} x src seen default? missing]
+  (let [allowed (get case-states (display x))]
+    (when (and allowed default?)
+      (when-let [dead (first (sort (remove allowed seen)))]
+        (fail! "`" nm "`: in the `case` on `" src "`, the arm for :" dead " is never taken: no ann of `"
+               nm "` lets a " dead " in; drop the arm, and the default takes what is left")))
+    (when (and default? (empty? missing))
+      (fail! "`" nm "`: the `case` on `" src "` has an arm for every constructor, so its default is"
+             " never taken; drop it"))))
+
 (defn- walk-tag-case
   "(case (first x) :Ctor body ...) over a tagged data value."
   [ctx env ast x t]
@@ -615,6 +635,7 @@
                          body)))
         ts (doall bodies)
         missing (remove @seen ctors)]
+    (check-dead-arms! ctx x src @seen (some? (:default ast)) missing)
     (when (and (seq missing) (nil? (:default ast)))
       (fail! "`" nm "`: the `case` on `" src "` (" (show t) ") does not handle "
              (clojure.string/join ", " (map #(str ":" %) missing))
@@ -926,8 +947,13 @@
   and :shadow (the book's names)."
   [nm params ret body-ast ctx]
   (let [tenv (or (:tenv ctx) {})
-        ctx (assoc ctx :nm nm :tenv tenv)
         ps (filter symbol? params)
+        states (get *case-states* (symbol (name nm)))
+        ctx (assoc ctx :nm nm :tenv tenv
+                   :case-states (into {} (for [[i p] (map-indexed vector params)
+                                               :let [cs (get states i)]
+                                               :when (and cs (symbol? p))]
+                                           [(display p) cs])))
         env (into {} (map (fn [p] [p (binder-type p tenv)])) ps)]
     (doseq [p ps]
       (when-let [t (:writ/type (meta p))]
