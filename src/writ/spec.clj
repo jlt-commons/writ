@@ -6311,6 +6311,20 @@
 
 (defn- has-term? [form t] (some #(= t %) (tree-seq coll? seq form)))
 
+(defn- linear-term
+  "The writ.solve term for the op named op over the terms ts (all? when
+  none is nil), or nil when it is not linear arithmetic."
+  [op ts all?]
+  (case op
+    "+" (when all? (into [:+] ts))
+    "-" (when all? (if (next ts) (into [:-] ts) [:neg (first ts)]))
+    "inc" (when all? [:+ (first ts) 1])
+    "dec" (when all? [:- (first ts) 1])
+    "*" (when (and all? (= 2 (count ts)))
+          (let [[a b] ts]
+            (cond (int? a) [:* a b] (int? b) [:* b a])))
+    nil))
+
 (defn- ->formula
   "form as a writ.solve formula (or term, with `term?`) over the variable
   y standing for the call c: each part without c is evaluated by ev, so
@@ -6323,15 +6337,7 @@
               (not (has-term? f c)) (let [v (ev f)] (when (int? v) v))
               (and (seq? f) (symbol? (first f)))
               (let [[op & xs] f, ts (map t xs), all? (every? some? ts)]
-                (case (name (first f))
-                  "+" (when all? (into [:+] ts))
-                  "-" (when all? (if (next ts) (into [:-] ts) [:neg (first ts)]))
-                  "inc" (when all? [:+ (first ts) 1])
-                  "dec" (when all? [:- (first ts) 1])
-                  "*" (when (and all? (= 2 (count ts)))
-                        (let [[a b] ts]
-                          (cond (int? a) [:* a b] (int? b) [:* b a])))
-                  nil))
+                (linear-term (name (first f)) ts all?))
               :else nil))
           (p [f]
             (cond
