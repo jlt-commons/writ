@@ -6812,6 +6812,157 @@
         (do (some-> *stub-miss* (reset! true))
             (throw (ex-info (str "`" nm "` is not written yet") {::no-code true})))))))
 
+(defn- example-value
+  "Example x's arguments and result, read by ev: nil when reading them
+  asks unwritten code what no example says yet, {:error} when they cannot
+  be read."
+  [ev {:keys [args out]}]
+  (binding [*stub-miss* (atom false)]
+    (try {:args (mapv ev args) :out (ev out)}
+         (catch Throwable ex
+           (when-not (::no-code (ex-data ex))
+             {:error (or (ex-message ex) (str ex))})))))
+
+(defn- example-pass
+  "One pass over the examples todo: [read unread].  Each example read
+  gives its fn's stand-in, in tables, its answer there."
+  [ev tables problem! todo]
+  (reduce (fn [[ok left] {f :fn :keys [args] :as x}]
+            (let [v (example-value ev x)]
+              (cond (nil? v) [ok (conj left x)]
+                    (:error v) (do (problem! (str "example " (pr-str (list* f args))
+                                                  " cannot be read: " (:error v)))
+                                   [ok left])
+                    ;; a fn with no signature has no stand-in: said below
+                    :else (do (some-> (get tables f) (swap! assoc (:args v) (:out v)))
+                              [(conj ok (merge x v)) left]))))
+          [[] []] todo))
+
+(defn- example-values
+  "The examples' values, an example whose arguments call the target read
+  once the examples it calls have their answers."
+  [ev tables problem! examples]
+  (loop [todo examples, done [], pass 0]
+    (let [[ok left] (example-pass ev tables problem! todo)]
+      (if (and (seq left) (seq ok) (< pass 5))
+        (recur left (into done ok) (inc pass))
+        (do (doseq [{f :fn :keys [args]} left]
+              (problem! (str "example " (pr-str (list* f args))
+                             " calls the target at arguments no other example gives")))
+            (into done ok))))))
+
+(defn- spec-types
+  "Each type the spec names: in its signatures, its graphs' states and
+  its laws' variables."
+  [e anns laws]
+  (distinct (concat (mapcat (fn [[_ s]] (conj (:params s) (:ret s))) anns)
+                    (vals (into {} (mapcat (comp :states second) (:graphs e))))
+                    (for [{:keys [prop]} laws
+                          [_ t] (first (leading-foralls (desugar prop)))]
+                      t))))
+
+(defn- check-type-draws!
+  "Each of types makes values that fit it, or is a problem."
+  [ctx tenv seed types problem!]
+  (let [drawn (atom 0)]
+    (doseq [t types]
+      (try
+        (dotimes [i 20]
+          (let [v (draw ctx t i (+ seed i))]
+            (swap! drawn inc)
+            (when-not (conforms? t v tenv)
+              (throw (ex-info (str "type `" (pr-str t) "` made " (pr-str v) ", which does not fit it") {})))))
+        (catch Throwable ex
+          (problem! (str "cannot make values of `" (pr-str t) "`: " (or (ex-message ex) (str ex)))))))))
+
+(defn- check-example-values!
+  "Example call's arguments args fit params, its result out fits ret, and
+  args meet f's :requires, or each that does not is a problem."
+  [e tenv ev problem! {f :fn :keys [args out params ret call]}]
+  (doseq [[t a i] (map vector params args (range)) :when (not (conforms? t a tenv))]
+    (problem! (str "example " call ": argument " (inc i) ", " (pr-str a) ", is not a " (pr-str t))))
+  (when-not (conforms? ret out tenv)
+    (problem! (str "example " call ": the result " (pr-str out) " is not a " (pr-str ret))))
+  (when-let [rq (get-in e [:contracts f :requires])]
+    (when-not (try (apply (ev rq) args) (catch Throwable _ false))
+      (problem! (str "example " call " breaks `" f "`'s :requires " (pr-str (nth rq 2)))))))
+
+(defn- check-example-fit!
+  "Example x fits its fn's signature and :requires, or is a problem."
+  [e anns tenv ev problem! {f :fn :keys [args] :as x}]
+  (let [{:keys [params ret]} (get anns f)
+        call (pr-str (list* f args))]
+    (cond
+      (nil? params) (problem! (str "example " call ": the spec gives `" f "` no signature"))
+      (not= (count params) (count args))
+      (problem! (str "example " call " passes " (count args) " argument(s), but `" f "` takes " (count params)))
+      :else
+      (check-example-values! e tenv ev problem! (assoc x :params params :ret ret :call call)))))
+
+(defn- note-example-run!
+  "Note what law nm's run r at example (f args), with its variables env,
+  came to: a contradiction of the example, said once, or that it ran."
+  [{:keys [tables checked problem!]} nm f args env r]
+  (if (= :fail (:result r))
+    (when-not (contains? @checked [nm f args])
+      (swap! checked conj [nm f args])
+      (problem! (str "law `" nm "` contradicts the example " (pr-str (list* f args)) " => "
+                     (pr-str (get @(get tables f) (vec args)))
+                     (apply str (for [[t v] (:detail r)]
+                                  (str "\n    " (pr-str (unqualify-form t)) " => " v)))
+                     (str "\n    at " (pr-str (into (sorted-map) env))))))
+    (swap! checked conj [::ran nm])))
+
+(defn- run-law-at-examples!
+  "Law nm, qualified as qp, run at the arguments of each example of a fn
+  it calls on its own variables, its other variables drawn, wherever the
+  stand-ins answer."
+  [{:keys [ctx tenv seed target ex-vals] :as v} nm qp]
+  (let [[bs body] (leading-foralls qp)
+        vars (mapv first bs)]
+    (doseq [{f :fn :keys [args]} ex-vals
+            :let [qnm (symbol (str target) (str f))]
+            site (pin-sites qp qnm (count args))
+            :let [pinned (site args)]
+            :when (and pinned (every? (fn [[v x]] (conforms? (get (into {} bs) v) x tenv)) pinned))
+            i (range 10)
+            :let [env (merge (into {} (for [[j [v t]] (map-indexed vector bs)
+                                            :when (not (contains? pinned v))]
+                                        [v (draw ctx t (mod i 30) (+ seed i (* 7919 j)))]))
+                             pinned)
+                  miss (atom false)
+                  r (binding [*stub-miss* miss] (holds (assoc ctx :vars vars) body env))]
+            :when (not @miss)]
+      (note-example-run! v nm f args env r))))
+
+(defn- vet-law!
+  "Law {:name :prop} calls the target, and agrees with the examples it
+  can run at, or is a problem."
+  [{:keys [publics interns target spec-ns problem!] :as v} {:keys [name prop]}]
+  (let [qp (try (qualify (desugar prop) #{} publics interns target spec-ns) (catch Throwable _ nil))]
+    (cond
+      (nil? qp) nil
+      (not (calls-target? qp target))
+      (problem! (str "law `" name "` is vacuous: it calls no fn of " target))
+      :else
+      (run-law-at-examples! v name qp))))
+
+(defn- vet-report
+  "The report of a spec checked alone: the problems ps found, and what
+  was read and run."
+  [spec-ns target ps checked ex-vals types]
+  (let [ran (count (filter #(and (vector? %) (= ::ran (first %))) checked))
+        r {:ok false :no-code true :spec-ok (empty? ps) :spec spec-ns :target target
+           :problems ps :laws [] :examples (count ex-vals) :types (count types)}]
+    (assoc r :message
+           (str "writ.spec: " spec-ns " against " target ": no implementation yet"
+                "\n  the spec alone: " (count types) " types make values that fit them, "
+                (count ex-vals) " examples read, " ran " laws run at the examples' arguments"
+                (if (empty? ps)
+                  (str "\n  nothing in the spec contradicts itself that this could find; write "
+                       target " next")
+                  (str "\n\n" (str/join "\n\n" ps)))))))
+
 (defn- vet
   "The spec checked alone, when its target has no source yet: what can be
   said of it before any code is written.  Each type it names is drawn and
@@ -6845,114 +6996,22 @@
             laws (-> (vec (:laws e))
                      (into (ensures-laws e))
                      (into (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e))))
-            examples (keep :example laws)
             problems (atom [])
             problem! #(swap! problems conj %)
-            ;; the examples' values, an example whose arguments call the target
-            ;; read once the examples it calls have their answers
-            ex-vals (loop [todo examples, done [], pass 0]
-                      (let [[ok left] (reduce (fn [[ok left] {f :fn :keys [args out] :as x}]
-                                                (let [v (binding [*stub-miss* (atom false)]
-                                                          (try {:args (mapv ev args) :out (ev out)}
-                                                               (catch Throwable ex
-                                                                 (when-not (::no-code (ex-data ex))
-                                                                   {:error (or (ex-message ex) (str ex))}))))]
-                                                  (cond (nil? v) [ok (conj left x)]
-                                                        (:error v) (do (problem! (str "example " (pr-str (list* f args))
-                                                                                      " cannot be read: " (:error v)))
-                                                                       [ok left])
-                                                        ;; a fn with no signature has no stand-in: said below
-                                                        :else (do (some-> (get tables f) (swap! assoc (:args v) (:out v)))
-                                                                  [(conj ok (merge x v)) left]))))
-                                              [[] []] todo)]
-                        (if (and (seq left) (seq ok) (< pass 5))
-                          (recur left (into done ok) (inc pass))
-                          (do (doseq [{f :fn :keys [args]} left]
-                                (problem! (str "example " (pr-str (list* f args))
-                                               " calls the target at arguments no other example gives")))
-                              (into done ok)))))
-            ;; each type the spec names makes values that fit it
-            types (distinct (concat (mapcat (fn [[_ s]] (conj (:params s) (:ret s))) anns)
-                                    (vals (into {} (mapcat (comp :states second) (:graphs e))))
-                                    (for [{:keys [prop]} laws
-                                          [_ t] (first (leading-foralls (desugar prop)))]
-                                      t)))
-            drawn (atom 0)]
-        (doseq [t types]
-          (try
-            (dotimes [i 20]
-              (let [v (draw ctx t i (+ seed i))]
-                (swap! drawn inc)
-                (when-not (conforms? t v tenv)
-                  (throw (ex-info (str "type `" (pr-str t) "` made " (pr-str v) ", which does not fit it") {})))))
-            (catch Throwable ex
-              (problem! (str "cannot make values of `" (pr-str t) "`: " (or (ex-message ex) (str ex)))))))
-        ;; each example fits its fn's signature and :requires
-        (doseq [{f :fn :keys [args out]} ex-vals
-                :let [{:keys [params ret]} (get anns f)
-                      call (pr-str (list* f args))]]
-          (cond
-            (nil? params) (problem! (str "example " call ": the spec gives `" f "` no signature"))
-            (not= (count params) (count args))
-            (problem! (str "example " call " passes " (count args) " argument(s), but `" f "` takes " (count params)))
-            :else
-            (do (doseq [[t a i] (map vector params args (range)) :when (not (conforms? t a tenv))]
-                  (problem! (str "example " call ": argument " (inc i) ", " (pr-str a) ", is not a " (pr-str t))))
-                (when-not (conforms? ret out tenv)
-                  (problem! (str "example " call ": the result " (pr-str out) " is not a " (pr-str ret))))
-                (when-let [rq (get-in e [:contracts f :requires])]
-                  (when-not (try (apply (ev rq) args) (catch Throwable _ false))
-                    (problem! (str "example " call " breaks `" f "`'s :requires " (pr-str (nth rq 2)))))))))
+            ex-vals (example-values ev tables problem! (keep :example laws))
+            types (spec-types e anns laws)
+            v {:ctx ctx :tenv tenv :seed seed :target target :spec-ns spec-ns :ex-vals ex-vals
+               :tables tables :checked (atom #{}) :problem! problem!
+               :publics publics :interns interns}]
+        (check-type-draws! ctx tenv seed types problem!)
+        (doseq [x ex-vals] (check-example-fit! e anns tenv ev problem! x))
         ;; each graph is wired by the signatures
         (doseq [g (:graphs e), err (graph-flow-errors g anns refs)]
           (problem! err))
-        ;; each law calls the target, and agrees with the examples it can run at
-        (let [checked (atom #{})]
-          (doseq [{:keys [name prop example guard-law]} laws
-                  ;; a guard's own laws are about the spec's test, not the code
-                  :when (not (or example guard-law))]
-            (let [qp (try (qualify (desugar prop) #{} publics interns target spec-ns) (catch Throwable _ nil))
-                  [bs body] (when qp (leading-foralls qp))
-                  vars (mapv first bs)]
-              (cond
-                (nil? qp) nil
-                (not (calls-target? qp target))
-                (problem! (str "law `" name "` is vacuous: it calls no fn of " target))
-                :else
-                (doseq [{f :fn :keys [args]} ex-vals
-                        :let [qnm (symbol (str target) (str f))]
-                        site (pin-sites qp qnm (count args))
-                        :let [pinned (site args)]
-                        :when (and pinned (every? (fn [[v x]] (conforms? (get (into {} bs) v) x tenv)) pinned))
-                        i (range 10)
-                        :let [env (merge (into {} (for [[j [v t]] (map-indexed vector bs)
-                                                        :when (not (contains? pinned v))]
-                                                    [v (draw ctx t (mod i 30) (+ seed i (* 7919 j)))]))
-                                         pinned)
-                              miss (atom false)
-                              r (binding [*stub-miss* miss] (holds (assoc ctx :vars vars) body env))]
-                        :when (not @miss)]
-                  (if (= :fail (:result r))
-                    (when-not (contains? @checked [name f args])
-                      (swap! checked conj [name f args])
-                      (problem! (str "law `" name "` contradicts the example " (pr-str (list* f args)) " => "
-                                     (pr-str (get @(get tables f) (vec args)))
-                                     (apply str (for [[t v] (:detail r)]
-                                                  (str "\n    " (pr-str (unqualify-form t)) " => " v)))
-                                     (str "\n    at " (pr-str (into (sorted-map) env))))))
-                    (swap! checked conj [::ran name]))))))
-          (let [ps @problems
-                ran (count (filter #(and (vector? %) (= ::ran (first %))) @checked))
-                r {:ok false :no-code true :spec-ok (empty? ps) :spec spec-ns :target target
-                   :problems ps :laws [] :examples (count ex-vals) :types (count types)}]
-            (assoc r :message
-                   (str "writ.spec: " spec-ns " against " target ": no implementation yet"
-                        "\n  the spec alone: " (count types) " types make values that fit them, "
-                        (count ex-vals) " examples read, " ran " laws run at the examples' arguments"
-                        (if (empty? ps)
-                          (str "\n  nothing in the spec contradicts itself that this could find; write "
-                               target " next")
-                          (str "\n\n" (str/join "\n\n" ps))))))))
+        ;; a guard's own laws are about the spec's test, not the code
+        (doseq [law laws :when (not (or (:example law) (:guard-law law)))]
+          (vet-law! v law))
+        (vet-report spec-ns target @problems @(:checked v) ex-vals types))
       (finally
         (unwrap! @wrapped)
         (when made? (remove-ns target))))))
