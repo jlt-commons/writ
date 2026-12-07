@@ -1,0 +1,279 @@
+(ns writ.prove.rewrite.rules
+  "The structural rewrite rules, pattern -> template pairs over terms,
+  matching them, and checking each against the runtime with test.check."
+  (:require [clojure.string :as str]
+            [clojure.test.check :as tc]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
+            [writ.prove.term :as t :refer [head]]))
+
+;; --- structural rules --------------------------------------------------------
+;; ?E ?A ?B ?C are element lists, ?f a fn value, any other ?x a value.
+
+(def pattern-rules
+  '[;; seq: the bridge between nil and a collection
+    [seq-nil       [:call seq [:nil]]                   [:nil]]
+    [seq-empty     [:call seq [:sq [:enil]]]            [:nil]]
+    [seq-cons      [:call seq [:sq [:econs ?h ?E]]]     [:sq [:econs ?h ?E]]]
+    [seq-elems     [:call seq [:sq [:elems ?v]]]        [:call seq ?v]]
+    ;; first is nil on an empty seqable, the head otherwise
+    [first-nil     [:call first [:nil]]                 [:nil]]
+    [first-empty   [:call first [:sq [:enil]]]          [:nil]]
+    [first-cons    [:call first [:sq [:econs ?h ?E]]]   ?h]
+    [first-elems   [:call first [:sq [:elems ?v]]]      [:call first ?v]]
+    ;; rest is never nil
+    [rest-nil      [:call rest [:nil]]                  [:sq [:enil]]]
+    [rest-empty    [:call rest [:sq [:enil]]]           [:sq [:enil]]]
+    [rest-cons     [:call rest [:sq [:econs ?h ?E]]]    [:sq ?E]]
+    [rest-elems    [:call rest [:sq [:elems ?v]]]       [:call rest ?v]]
+    ;; every sequential value is a seq term, and nothing else is one
+    [sequential-sq  [:call sequential? [:sq ?E]]        [:lit true]]
+    [sequential-nil [:call sequential? [:nil]]          [:lit false]]
+    [sequential-fn  [:call sequential? [:fn ?p ?b]]     [:lit false]]
+        ;; next is seq of rest; empty? is not seq; second is first of rest
+    [next-def      [:call next ?x]                      [:call seq [:call rest ?x]]]
+    [empty-def     [:call empty? ?x]                    [:call not [:call seq ?x]]]
+    [second-def    [:call second ?x]                    [:call first [:call rest ?x]]]
+    ;; count
+    [count-nil     [:call count [:nil]]                 [:lit 0]]
+    [count-empty   [:call count [:sq [:enil]]]          [:lit 0]]
+    [count-cons    [:call count [:sq [:econs ?h ?E]]]   [:call + [:lit 1] [:call count [:sq ?E]]]]
+    [count-app     [:call count [:sq [:eapp ?A ?B]]]    [:call + [:call count [:sq ?A]] [:call count [:sq ?B]]]]
+    [count-elems   [:call count [:sq [:elems ?v]]]      [:call count ?v]]
+    ;; cons onto a seqable
+    [cons-def      [:call cons ?x ?v]                   [:sq [:econs ?x [:elems ?v]]]]
+    ;; element lists
+    [elems-nil     [:elems [:nil]]                      [:enil]]
+    [elems-sq      [:elems [:sq ?E]]                    ?E]
+    [app-nil       [:eapp [:enil] ?B]                   ?B]
+    [app-cons      [:eapp [:econs ?h ?A] ?B]            [:econs ?h [:eapp ?A ?B]]]
+    [app-nil-r     [:eapp ?A [:enil]]                   ?A]
+    [app-assoc     [:eapp [:eapp ?A ?B] ?C]             [:eapp ?A [:eapp ?B ?C]]]
+    ;; not
+    [not-nil       [:call not [:nil]]                   [:lit true]]
+    [not-sq        [:call not [:sq ?E]]                 [:lit false]]
+    [not-fn        [:call not [:fn ?p ?b]]              [:lit false]]
+    ;; filter and map
+    [filter-nil    [:call filter ?f [:nil]]             [:sq [:enil]]]
+    [filter-empty  [:call filter ?f [:sq [:enil]]]      [:sq [:enil]]]
+    [filter-cons   [:call filter ?f [:sq [:econs ?h ?E]]]
+                   [:if [:ap ?f ?h]
+                        [:sq [:econs ?h [:elems [:call filter ?f [:sq ?E]]]]]
+                        [:call filter ?f [:sq ?E]]]]
+    [filter-elems  [:call filter ?f [:sq [:elems ?v]]]  [:call filter ?f ?v]]
+    [filter-app    [:call filter ?f [:sq [:eapp ?A ?B]]]
+                   [:sq [:eapp [:elems [:call filter ?f [:sq ?A]]] [:elems [:call filter ?f [:sq ?B]]]]]]
+    [map-nil       [:call map ?f [:nil]]                [:sq [:enil]]]
+    [map-empty     [:call map ?f [:sq [:enil]]]         [:sq [:enil]]]
+    [map-cons      [:call map ?f [:sq [:econs ?h ?E]]]
+                   [:sq [:econs [:ap ?f ?h] [:elems [:call map ?f [:sq ?E]]]]]]
+    [map-elems     [:call map ?f [:sq [:elems ?v]]]     [:call map ?f ?v]]
+    ;; apply of a comparison walks the list pairwise; it needs one argument
+    [apply-le-nil     [:call apply [:cfn <=] [:nil]]              [:bottom]]
+    [apply-le-empty   [:call apply [:cfn <=] [:sq [:enil]]]       [:bottom]]
+    [apply-le-one     [:call apply [:cfn <=] [:sq [:econs ?a [:enil]]]] [:lit true]]
+    [apply-le-more    [:call apply [:cfn <=] [:sq [:econs ?a [:econs ?b ?E]]]]
+                       [:if [:call <= ?a ?b] [:call apply [:cfn <=] [:sq [:econs ?b ?E]]] [:lit false]]]
+    [apply-le-elems   [:call apply [:cfn <=] [:sq [:elems ?v]]]   [:call apply [:cfn <=] ?v]]
+    [apply-lt-nil     [:call apply [:cfn <] [:nil]]              [:bottom]]
+    [apply-lt-empty   [:call apply [:cfn <] [:sq [:enil]]]       [:bottom]]
+    [apply-lt-one     [:call apply [:cfn <] [:sq [:econs ?a [:enil]]]] [:lit true]]
+    [apply-lt-more    [:call apply [:cfn <] [:sq [:econs ?a [:econs ?b ?E]]]]
+                       [:if [:call < ?a ?b] [:call apply [:cfn <] [:sq [:econs ?b ?E]]] [:lit false]]]
+    [apply-lt-elems   [:call apply [:cfn <] [:sq [:elems ?v]]]   [:call apply [:cfn <] ?v]]
+    [apply-ge-nil     [:call apply [:cfn >=] [:nil]]              [:bottom]]
+    [apply-ge-empty   [:call apply [:cfn >=] [:sq [:enil]]]       [:bottom]]
+    [apply-ge-one     [:call apply [:cfn >=] [:sq [:econs ?a [:enil]]]] [:lit true]]
+    [apply-ge-more    [:call apply [:cfn >=] [:sq [:econs ?a [:econs ?b ?E]]]]
+                       [:if [:call >= ?a ?b] [:call apply [:cfn >=] [:sq [:econs ?b ?E]]] [:lit false]]]
+    [apply-ge-elems   [:call apply [:cfn >=] [:sq [:elems ?v]]]   [:call apply [:cfn >=] ?v]]
+    [apply-gt-nil     [:call apply [:cfn >] [:nil]]              [:bottom]]
+    [apply-gt-empty   [:call apply [:cfn >] [:sq [:enil]]]       [:bottom]]
+    [apply-gt-one     [:call apply [:cfn >] [:sq [:econs ?a [:enil]]]] [:lit true]]
+    [apply-gt-more    [:call apply [:cfn >] [:sq [:econs ?a [:econs ?b ?E]]]]
+                       [:if [:call > ?a ?b] [:call apply [:cfn >] [:sq [:econs ?b ?E]]] [:lit false]]]
+    [apply-gt-elems   [:call apply [:cfn >] [:sq [:elems ?v]]]   [:call apply [:cfn >] ?v]]
+    ;; not=, max, min and abs, as the comparisons clojure.core makes
+    [not=-def      [:call not= ?x ?y]                   [:call not [:call = ?x ?y]]]
+    ;; even? and odd? are a remainder by 2, which integer arithmetic reads
+    [even-def      [:call even? ?x]                     [:call = [:call mod ?x [:lit 2]] [:lit 0]]]
+    [odd-def       [:call odd? ?x]                      [:call = [:call mod ?x [:lit 2]] [:lit 1]]]
+    ;; true? and false? are equality with the one boolean
+    [true?-def     [:call true? ?x]                     [:call = ?x [:lit true]]]
+    [false?-def    [:call false? ?x]                    [:call = ?x [:lit false]]]
+    [boolean-def   [:call boolean ?x]                   [:if ?x [:lit true] [:lit false]]]
+    [abs-def       [:call abs ?a]                       [:if [:call neg? ?a] [:call - ?a] ?a]]
+    ;; a comparison of three is two, the second only if the first holds
+    [le3           [:call <= ?a ?b ?c]                  [:if [:call <= ?a ?b] [:call <= ?b ?c] [:lit false]]]
+    [lt3           [:call < ?a ?b ?c]                   [:if [:call < ?a ?b] [:call < ?b ?c] [:lit false]]]
+    [ge3           [:call >= ?a ?b ?c]                  [:if [:call >= ?a ?b] [:call >= ?b ?c] [:lit false]]]
+    [gt3           [:call > ?a ?b ?c]                   [:if [:call > ?a ?b] [:call > ?b ?c] [:lit false]]]
+    [eq3           [:call = ?a ?b ?c]                   [:if [:call = ?a ?b] [:call = ?b ?c] [:lit false]]]
+    ;; every? and some walk the list
+    [every-nil     [:call every? ?f [:nil]]             [:lit true]]
+    [every-empty   [:call every? ?f [:sq [:enil]]]      [:lit true]]
+    [every-cons    [:call every? ?f [:sq [:econs ?h ?E]]]
+                   [:if [:ap ?f ?h] [:call every? ?f [:sq ?E]] [:lit false]]]
+    [every-elems   [:call every? ?f [:sq [:elems ?v]]]  [:call every? ?f ?v]]
+    [every-app     [:call every? ?f [:sq [:eapp ?A ?B]]]
+                   [:if [:call every? ?f [:sq ?A]] [:call every? ?f [:sq ?B]] [:lit false]]]
+    [some-nil      [:call some ?f [:nil]]               [:nil]]
+    [some-empty    [:call some ?f [:sq [:enil]]]        [:nil]]
+    [some-cons     [:call some ?f [:sq [:econs ?h ?E]]]
+                   [:if [:ap ?f ?h] [:ap ?f ?h] [:call some ?f [:sq ?E]]]]
+    [some-elems    [:call some ?f [:sq [:elems ?v]]]    [:call some ?f ?v]]
+    ;; take and drop count down with pos? and dec, as clojure.core's do,
+    ;; so these hold for any count
+    [take-nil      [:call take ?n [:nil]]               [:sq [:enil]]]
+    [take-empty    [:call take ?n [:sq [:enil]]]        [:sq [:enil]]]
+    [take-cons     [:call take ?n [:sq [:econs ?h ?E]]]
+                   [:if [:call pos? ?n] [:sq [:econs ?h [:elems [:call take [:call dec ?n] [:sq ?E]]]]] [:sq [:enil]]]]
+    [take-elems    [:call take ?n [:sq [:elems ?v]]]    [:call take ?n ?v]]
+    [drop-nil      [:call drop ?n [:nil]]               [:sq [:enil]]]
+    [drop-empty    [:call drop ?n [:sq [:enil]]]        [:sq [:enil]]]
+    [drop-cons     [:call drop ?n [:sq [:econs ?h ?E]]]
+                   [:if [:call pos? ?n] [:call drop [:call dec ?n] [:sq ?E]] [:sq [:econs ?h ?E]]]]
+    [drop-elems    [:call drop ?n [:sq [:elems ?v]]]    [:call drop ?n ?v]]
+    ;; keep is map then filter some?, in one walk
+    [keep-nil      [:call keep ?f [:nil]]               [:sq [:enil]]]
+    [keep-empty    [:call keep ?f [:sq [:enil]]]        [:sq [:enil]]]
+    [keep-cons     [:call keep ?f [:sq [:econs ?h ?E]]]
+                   [:if [:call some? [:ap ?f ?h]]
+                        [:sq [:econs [:ap ?f ?h] [:elems [:call keep ?f [:sq ?E]]]]]
+                        [:call keep ?f [:sq ?E]]]]
+    [keep-elems    [:call keep ?f [:sq [:elems ?v]]]    [:call keep ?f ?v]]
+    ;; mapcat concatenates what f gives each element
+    [mapcat-nil    [:call mapcat ?f [:nil]]             [:sq [:enil]]]
+    [mapcat-empty  [:call mapcat ?f [:sq [:enil]]]      [:sq [:enil]]]
+    [mapcat-cons   [:call mapcat ?f [:sq [:econs ?h ?E]]]
+                   [:sq [:eapp [:elems [:ap ?f ?h]] [:elems [:call mapcat ?f [:sq ?E]]]]]]
+    [mapcat-elems  [:call mapcat ?f [:sq [:elems ?v]]]  [:call mapcat ?f ?v]]
+    ;; reverse puts the head last
+    [reverse-nil   [:call reverse [:nil]]               [:sq [:enil]]]
+    [reverse-empty [:call reverse [:sq [:enil]]]        [:sq [:enil]]]
+    [reverse-cons  [:call reverse [:sq [:econs ?h ?E]]]
+                   [:sq [:eapp [:elems [:call reverse [:sq ?E]]] [:econs ?h [:enil]]]]]
+    [reverse-elems [:call reverse [:sq [:elems ?v]]]    [:call reverse ?v]]
+    ;; vec, mapv and filterv are their seq's elements; remove and not-any?
+    ;; are filter and some, negated
+    [vec-def       [:call vec ?x]                       [:sq [:elems ?x]]]
+    [mapv-def      [:call mapv ?f ?x]                   [:call map ?f ?x]]
+    [filterv-def   [:call filterv ?f ?x]                [:call filter ?f ?x]]
+    [remove-def    [:call remove ?f ?x]                 [:call filter [:fn [%rm] [:call not [:ap ?f %rm]]] ?x]]
+    [not-any-def   [:call not-any? ?f ?x]               [:call not [:call some ?f ?x]]]
+    ;; apply + sums; of nothing it is 0
+    [apply-sum-nil     [:call apply [:cfn +] [:nil]]                [:lit 0]]
+    [apply-sum-empty   [:call apply [:cfn +] [:sq [:enil]]]         [:lit 0]]
+    [apply-sum-cons    [:call apply [:cfn +] [:sq [:econs ?a ?E]]]  [:call + ?a [:call apply [:cfn +] [:sq ?E]]]]
+    [apply-sum-elems   [:call apply [:cfn +] [:sq [:elems ?v]]]     [:call apply [:cfn +] ?v]]])
+
+(defn pvar? [x] (and (symbol? x) (str/starts-with? (name x) "?")))
+
+(defn- pvars [pat] (distinct (filter pvar? (tree-seq vector? seq pat))))
+
+(defn- ->logic
+  "Pattern pat with its variables put in from bindings m."
+  [pat m]
+  (cond (pvar? pat) (get m pat)
+        (vector? pat) (mapv #(->logic % m) pat)
+        :else pat))
+
+(defn rule-key [t]
+  (when (vector? t)
+    (if (= :call (head t)) [:call (second t)] [(head t)])))
+
+(def indexed
+  (delay (group-by (comp rule-key second) pattern-rules)))
+
+(defn- match
+  "The bindings m extended so that pattern pat is term t, or nil.  A
+  pattern variable binds the subterm where it stands; every rule's left
+  side names each of its variables once."
+  [pat t m]
+  (cond
+    (pvar? pat) (if (contains? m pat) (when (= (get m pat) t) m) (assoc m pat t))
+    (vector? pat) (when (and (sequential? t) (= (count pat) (count t)))
+                    (loop [ps (seq pat), ts (seq t), m m]
+                      (if ps
+                        (when-let [m (match (first ps) (first ts) m)]
+                          (recur (next ps) (next ts) m))
+                        m)))
+    :else (when (= pat t) m)))
+
+(defn match-rule
+  "Rewrite t by one pattern rule, or nil: the rule's left side matched
+  against t, and its right side built from what that bound."
+  [[_ lhs rhs] t]
+  (when-let [m (match lhs t {})]
+    (->logic rhs m)))
+
+(defn apply-patterns [rules t]
+  (some #(match-rule % t) rules))
+
+;; --- checking the rules against the runtime ----------------------------------------
+
+(def sample-fns
+  [[:fn '[p] [:call 'inc 'p]]
+   [:fn '[p] [:call 'odd? 'p]]
+   [:fn '[p] [:call '< 'p [:lit 3]]]
+   [:fn '[p] [:call 'list 'p 'p]]])
+
+(def gen-int (gen/choose -5 5))
+
+(def gen-value
+  ;; a NaN now and then, alone and inside a seq: a rule must hold for them too
+  (gen/frequency [[1 (gen/return nil)]
+                  [3 gen-int]
+                  [1 (gen/return ##NaN)]
+                  [3 (gen/one-of [(gen/list gen-int) (gen/vector gen-int)])]
+                  [1 (gen/list (gen/one-of [gen-int (gen/return ##NaN)]))]
+                  [1 (gen/list (gen/list gen-int))]]))
+
+(defn- gen-for [v]
+  (let [n (name v)]
+    (cond
+      (contains? #{"?E" "?A" "?B" "?C"} n) (gen/fmap (fn [xs] [:term (t/elems-of (map t/value->term xs))])
+                                                     (gen/list gen-int))
+      (= "?f" n) (gen/fmap (fn [f] [:term f]) (gen/elements sample-fns))
+      (= "?p" n) (gen/return [:term '[p]])
+      (= "?b" n) (gen/return [:term [:lit 1]])
+      :else (gen/fmap (fn [x] [:term (t/value->term x)]) gen-value))))
+
+(defn realize
+  "Force every lazy seq inside v, so a throw during realisation counts as
+  the term not returning -- laws compare realised values."
+  [v]
+  (cond (seq? v) (doall (map realize v))
+        (coll? v) (do (doseq [x v] (realize x)) v)
+        :else v))
+
+(defn returns [f]
+  (try [:ok (realize (f))] (catch Throwable _ nil)))
+
+(defn check-rule
+  "Check one pattern rule against the runtime: whenever its left side
+  returns a value, its right side returns an = value."
+  [[nm lhs rhs] trials seed]
+  (let [vs (vec (pvars lhs))
+        p (prop/for-all* (mapv gen-for vs)
+            (fn [& terms]
+              (let [m (zipmap vs (map second terms))
+                    fill (fn fill [x] (cond (pvar? x) (get m x)
+                                            (vector? x) (mapv fill x)
+                                            :else x))
+                    l (returns #(t/evaluate (fill lhs)))]
+                (or (nil? l)
+                    ;; compared with same: a NaN on both sides is the same value
+                    (let [r (returns #(t/evaluate (fill rhs)))]
+                      (and r (t/same (second l) (second r))))))))
+        res (tc/quick-check trials p :seed seed)]
+    (if (:pass? res)
+      {:rule nm :ok true}
+      {:rule nm :ok false :counterexample (get-in res [:shrunk :smallest])})))
+
+(defn self-test
+  "Check every pattern rule (or `rules`) against the runtime."
+  ([] (self-test pattern-rules 200 42))
+  ([rules trials seed]
+   (let [rs (mapv #(check-rule % trials seed) rules)]
+     {:ok (every? :ok rs) :failures (vec (remove :ok rs)) :checked (count rs)})))
