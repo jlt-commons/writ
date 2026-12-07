@@ -11,8 +11,9 @@
 
   * termination -- recursion must be marked `^{:writ/descend true}`.  Every
     recursive call, including `recur`, must then descend structurally, or by
-    the explicit lexicographic integer measure in `:writ/decreases`. A tail
-    loop with an external `loop-spec` uses its certified arithmetic obligations;
+    the explicit lexicographic integer measure in `:writ/decreases`, or later
+    proof-required laws selected by `decreases-via`. A tail loop with an
+    external `loop-spec` uses its certified arithmetic obligations;
     nested loops and named local fns always use structural descent.
 
   * ordering -- with `ok` (the set of names defined earlier in the book), a

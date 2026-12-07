@@ -218,6 +218,8 @@
 
   :decreases is a nonempty vector of integer expressions giving a recursive
   fn its lexicographic termination measure. Every self-call must decrease it.
+  A proof namespace's `decreases-via` handles measures outside the linear
+  solver fragment by generating laws that always require ordinary proof.
 
   :ensures is a law, `clamp:ensures`: on arguments of the parameter types
   that meet :requires, the result meets it.  It is tested, proved and
