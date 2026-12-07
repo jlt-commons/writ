@@ -6356,6 +6356,65 @@
               :else nil))]
     (if term? (t form) (p form))))
 
+(defn- law-call-shape
+  "Law {:name :prop} as {:name :binders :body :call} when its body makes
+  just one call to a fn in signed, or nil."
+  [signed {:keys [name prop]}]
+  (let [[bs body] (leading-foralls (desugar prop))
+        cs (calls-of body signed)]
+    (when (and (seq bs) (= 1 (count cs))
+               (= 1 (count (set (map first cs)))))
+      {:name name :binders bs :body body :call (first cs)})))
+
+(defn- contradiction-pairs
+  "Pairs [a b] of law shapes, a failing, b about the same fn and calling
+  it on exactly its own binders."
+  [shapes status]
+  (for [a shapes :when (= :failed (status (:name a)))
+        b shapes :when (and (not= (:name a) (:name b))
+                            (= (first (:call a)) (first (:call b))))
+        :let [bargs (rest (:call b)) bvars (set (map first (:binders b)))]
+        :when (and (= (count bargs) (count (rest (:call a))))
+                   (every? bvars bargs) (apply distinct? bargs)
+                   (= bvars (set bargs)))]
+    [a b]))
+
+(defn- at-values
+  "form with each binder of bs replaced by the quoted value in vals."
+  [form bs vals]
+  (reduce (fn [f [[x] v]] (subst-var f x (list 'quote v)))
+          form (map vector bs vals)))
+
+(defn- results-contradict?
+  "Do laws a and b, a at the values vals and b at the argument values
+  argv of a's call, ask for results of that one call no Int (or Nat, by
+  ret) meets, by the solver's checked certificate?"
+  [ev ret a b vals argv]
+  ;; one call, f of the argument values, stands in both laws
+  (let [c (apply list (first (:call a)) (map #(list 'quote %) argv))
+        body-a (walk/prewalk-replace {(at-values (:call a) (:binders a) vals) c}
+                                     (at-values (:body a) (:binders a) vals))
+        body-b (at-values (:body b) (map vector (rest (:call b))) argv)
+        safe-ev #(try (ev %) (catch Throwable _ ::none))
+        fa (->formula body-a c safe-ev false)
+        fb (->formula body-b c safe-ev false)]
+    (when (and (some? fa) (some? fb))
+      (let [form [:and fa fb (if (= 'Nat ret) [:>= 'y 0] true)]
+            res (try (solve/check form {'y :int} {:budget 2000}) (catch Throwable _ nil))]
+        (and (= :unsat (:result res))
+             (try (solve/verify form {'y :int} (:certificate res)) (catch Throwable _ false)))))))
+
+(defn- contradiction-values
+  "The i-th generated values of law a's binders when laws a and b
+  contradict there, or nil."
+  [ev gen-of seed ret a b i]
+  (let [vals (mapv (fn [[_ t] j] (gen/generate (gen-of t) (min 30 (* 2 i)) (+ seed (* 97 i) j)))
+                   (:binders a) (range))
+        argv (try (mapv ev (rest (at-values (:call a) (:binders a) vals)))
+                  (catch Throwable _ nil))]
+    (when (and argv (results-contradict? ev ret a b vals argv))
+      vals)))
+
 (defn- contradictions
   "Pairs of laws no code could satisfy together.  For a failing law and
   another law about the same fn, each saying what one call of it returns,
@@ -6365,47 +6424,14 @@
   does, checked, so it is never a guess from samples."
   [laws results signed ev gen-of rets seed]
   (let [status (into {} (map (juxt :law :status)) results)
-        shape (fn [{:keys [name prop]}]
-                (let [[bs body] (leading-foralls (desugar prop))
-                      cs (calls-of body signed)]
-                  (when (and (seq bs) (= 1 (count cs))
-                             (= 1 (count (set (map first cs)))))
-                    {:name name :binders bs :body body :call (first cs)})))
-        shapes (keep shape laws)
+        shapes (keep #(law-call-shape signed %) laws)
         order (into {} (map-indexed (fn [i l] [(:name l) i])) laws)
-        pairs (for [a shapes :when (= :failed (status (:name a)))
-                    b shapes :when (and (not= (:name a) (:name b))
-                                        (= (first (:call a)) (first (:call b))))
-                    :let [bargs (rest (:call b)) bvars (set (map first (:binders b)))]
-                    :when (and (= (count bargs) (count (rest (:call a))))
-                               (every? bvars bargs) (apply distinct? bargs)
-                               (= bvars (set bargs)))]
-                [a b])
-        at-value (fn [form bs vals] (reduce (fn [f [[x] v]] (subst-var f x (list 'quote v)))
-                                            form (map vector bs vals)))
-        found (for [[a b] pairs
-                    :let [f (first (:call a))
-                          ret (get rets f)]
+        found (for [[a b] (contradiction-pairs shapes status)
+                    :let [ret (get rets (first (:call a)))]
                     :when (contains? '#{Int Nat} ret)
                     i (range 30)
-                    :let [vals (mapv (fn [[_ t] j] (gen/generate (gen-of t) (min 30 (* 2 i)) (+ seed (* 97 i) j)))
-                                     (:binders a) (range))
-                          argv (try (mapv ev (rest (at-value (:call a) (:binders a) vals)))
-                                    (catch Throwable _ nil))]
-                    :when argv
-                    ;; one call, f of the argument values, stands in both laws
-                    :let [c (apply list f (map #(list 'quote %) argv))
-                          body-a (walk/prewalk-replace {(at-value (:call a) (:binders a) vals) c}
-                                                       (at-value (:body a) (:binders a) vals))
-                          body-b (at-value (:body b) (map vector (rest (:call b))) argv)
-                          safe-ev #(try (ev %) (catch Throwable _ ::none))
-                          fa (->formula body-a c safe-ev false)
-                          fb (->formula body-b c safe-ev false)]
-                    :when (and (some? fa) (some? fb))
-                    :let [form [:and fa fb (if (= 'Nat ret) [:>= 'y 0] true)]
-                          res (try (solve/check form {'y :int} {:budget 2000}) (catch Throwable _ nil))]
-                    :when (and (= :unsat (:result res))
-                               (try (solve/verify form {'y :int} (:certificate res)) (catch Throwable _ false)))]
+                    :let [vals (contradiction-values ev gen-of seed ret a b i)]
+                    :when vals]
                 {:laws (mapv :name (sort-by #(order (:name %)) [a b]))
                  :at (zipmap (map first (:binders a)) vals)
                  :failing (:name a)
