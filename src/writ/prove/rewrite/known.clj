@@ -112,6 +112,44 @@
 
 (declare index-inside?)
 
+(defn- list-element-type
+  "The element type of a (Vec T), or of a tail's {:writ/elems T}; nil
+  otherwise."
+  [ty]
+  (cond (and (seq? ty) (= 'Vec (first ty))) (second ty)
+        (and (map? ty) (:writ/elems ty)) (:writ/elems ty)
+        :else nil))
+
+(defn- part-index
+  "The index call t of f reads: 0 for first, 1 for second, k for (nth x k)
+  on a literal k.  nil otherwise."
+  [t f i]
+  (case f
+    first (when (= 3 (count t)) 0)
+    second (when (= 3 (count t)) 1)
+    nth (when (and (= 4 (count t)) (t/int-lit? i)) (second i))
+    nil))
+
+(defn- call-term-type
+  "term-type of a call: a part of a Tuple, a record's value at a key, an
+  element nth takes from a vector or a tail or from a list the index is
+  inside, or a field of a data value."
+  [ctx t]
+  (let [[_ f x i] t
+        ty (term-type ctx x)
+        k (part-index t f i)
+        nth? (and (= 'nth f) (= 4 (count t)))]
+    (cond
+      (and ty (seq? ty) (= 'Tuple (first ty)) k (< -1 k (dec (count ty)))) (nth ty (inc k))
+      (and (= 'get f) (= 4 (count t)) (record-type? ty) (= :lit (head i)) (contains? ty (second i)))
+      (get ty (second i))
+      (and nth? (list-element-type ty)) (list-element-type ty)
+      ;; a list the index is inside holds an element there: it is not nil
+      (and nth? (seq? ty) (= 'List (first ty)) (index-inside? ctx x i))
+      (second ty)
+      (and k (not= 'get f)) (data-field-type ctx x k ty)
+      :else nil)))
+
 (defn term-type
   "The type of term t when its form says it: a variable's own, a list of
   a tail's elements, an element nth takes from a vector or a tail (nth
@@ -120,31 +158,11 @@
   Tuple, whose length is fixed, and a record's value at one of its keys.  nil otherwise; never from a fn's
   signature."
   [ctx t]
-  (let [list-el (fn [ty] (cond (and (seq? ty) (= 'Vec (first ty))) (second ty)
-                               (and (map? ty) (:writ/elems ty)) (:writ/elems ty)
-                               :else nil))]
-    (cond
-      (symbol? t) (get-in ctx [:types t])
-      (and (= :sq (head t)) (symbol? (second t))) (some->> (get-in ctx [:types (second t)]) :writ/elems (list 'List))
-      (not= :call (head t)) nil
-      :else
-      (let [[_ f x i] t
-            ty (term-type ctx x)
-            k (case f
-                first (when (= 3 (count t)) 0)
-                second (when (= 3 (count t)) 1)
-                nth (when (and (= 4 (count t)) (t/int-lit? i)) (second i))
-                nil)]
-        (cond
-          (and ty (seq? ty) (= 'Tuple (first ty)) k (< -1 k (dec (count ty)))) (nth ty (inc k))
-          (and (= 'get f) (= 4 (count t)) (record-type? ty) (= :lit (head i)) (contains? ty (second i)))
-          (get ty (second i))
-          (and (= 'nth f) (= 4 (count t)) (list-el ty)) (list-el ty)
-          ;; a list the index is inside holds an element there: it is not nil
-          (and (= 'nth f) (= 4 (count t)) (seq? ty) (= 'List (first ty)) (index-inside? ctx x i))
-          (second ty)
-          (and k (not= 'get f)) (data-field-type ctx x k ty)
-          :else nil)))))
+  (cond
+    (symbol? t) (get-in ctx [:types t])
+    (and (= :sq (head t)) (symbol? (second t))) (some->> (get-in ctx [:types (second t)]) :writ/elems (list 'List))
+    (not= :call (head t)) nil
+    :else (call-term-type ctx t)))
 
 (defn tuple-part-type
   "The type of (first x), (second x) or (nth x k) for a term x of a Tuple
@@ -152,6 +170,28 @@
   [ctx t]
   (when (and (= :call (head t)) (contains? '#{first second nth get} (second t)))
     (term-type ctx t)))
+
+(defn- int-lookup?
+  "Is t a lookup in a map of integers, with an integer default, or at a
+  key the facts say it holds?"
+  [ctx t]
+  (and (= :call (head t)) (= 'get (second t)) (<= 4 (count t) 5)
+       (let [ty (term-type ctx (nth t 2))]
+         (and (seq? ty) (= 'Map (first ty)) (contains? int-types (nth ty 2 nil))))
+       (if (= 5 (count t))
+         (int-term? ctx (nth t 4))
+         (true? (get (:facts ctx) [:call 'contains? (nth t 2) (nth t 3)])))))
+
+(defn- int-arithmetic?
+  "Is t integer arithmetic: a sum of a list of integers, a division by a
+  nonzero literal, or a product, and the like, of integers, (* (evaluate
+  a env) (evaluate b env))?"
+  [ctx t]
+  (or (and (= :call (head t)) (= 'apply (second t)) (= [:cfn '+] (nth t 2 nil))
+           (int-elems? ctx (nth t 3 nil)))
+      (division? ctx t)
+      (and (= :call (head t)) (contains? '#{* max min abs} (second t))
+           (seq (drop 2 t)) (every? #(int-term? ctx %) (drop 2 t)))))
 
 (defn int-term?
   "Is t known to be an integer?  Literals, linear forms, counts, variables
@@ -164,20 +204,8 @@
       (and (symbol? t) (contains? int-types (get-in ctx [:types t])))
       (contains? int-types (tuple-part-type ctx t))
       (and (= :call (head t)) (= 'count (second t)))
-      ;; a lookup in a map of integers, with an integer default, or at a key
-      ;; the facts say it holds
-      (and (= :call (head t)) (= 'get (second t)) (<= 4 (count t) 5)
-           (let [ty (term-type ctx (nth t 2))]
-             (and (seq? ty) (= 'Map (first ty)) (contains? int-types (nth ty 2 nil))))
-           (if (= 5 (count t))
-             (int-term? ctx (nth t 4))
-             (true? (get (:facts ctx) [:call 'contains? (nth t 2) (nth t 3)]))))
-      (and (= :call (head t)) (= 'apply (second t)) (= [:cfn '+] (nth t 2 nil))
-           (int-elems? ctx (nth t 3 nil)))
-      (division? ctx t)
-      ;; a product, and the like, of integers: (* (evaluate a env) (evaluate b env))
-      (and (= :call (head t)) (contains? '#{* max min abs} (second t))
-           (seq (drop 2 t)) (every? #(int-term? ctx %) (drop 2 t)))
+      (int-lookup? ctx t)
+      (int-arithmetic? ctx t)
       (and (contains? #{:app :call} (head t)) (proved-integer? ctx t))))
 
 (declare proved-nat?)
@@ -417,11 +445,14 @@
     true
     (truthiness* ctx c)))
 
-(defn- truthiness* [ctx c]
-  ;; a condition the facts hold as it stands, (if c (not d) true) among them
-  (let [f (get (:facts ctx) c ::none)]
-    (if (boolean? f)
-      f
+(defn- decided-or-nil-fact
+  "c's truth as decided, else false when a fact says it is nil."
+  [ctx c]
+  (let [d (decide ctx c)] (if (some? d) d (nil-fact ctx c))))
+
+(defn- truthiness-of-form
+  "truthiness of c by its form."
+  [ctx c]
   (case (head c)
     :nil false
     :lit (not (false? (second c)))
@@ -432,13 +463,20 @@
     :call (if (or (contains? seq-makers (second c)) (contains? number-makers (second c))
                   (int-term? ctx c))
             true
-            (let [d (decide ctx c)] (if (some? d) d (nil-fact ctx c))))
+            (decided-or-nil-fact ctx c))
     ;; a call of a definition that a fact or a law says is an integer, or
     ;; a value of a data type, a vector
     :app (if (or (int-term? ctx c) (data-type-of-term ctx c nil))
            true
-           (let [d (decide ctx c)] (if (some? d) d (nil-fact ctx c))))
-    (let [d (decide ctx c)] (if (some? d) d (nil-fact ctx c)))))))
+           (decided-or-nil-fact ctx c))
+    (decided-or-nil-fact ctx c)))
+
+(defn- truthiness* [ctx c]
+  ;; a condition the facts hold as it stands, (if c (not d) true) among them
+  (let [f (get (:facts ctx) c ::none)]
+    (if (boolean? f)
+      f
+      (truthiness-of-form ctx c))))
 
 ;; --- equality ------------------------------------------------------------------
 
@@ -491,6 +529,66 @@
       (and (= :call (head t)) (contains? '#{* + - inc dec quot rem mod max min abs} (second t))
            (seq (drop 2 t)) (every? #(int-valued? ctx %) (drop 2 t)))))
 
+(declare float-free?)
+
+(defn- fold-float-free?
+  "float-free? of a call of f on args that folds or maps a fn over a
+  collection, or nil when it is no such call: what a fn literal makes of
+  float-free elements, a picking core fn mapped over them, or a fold whose
+  step makes its value of the accumulator's and the element's parts."
+  [ctx f args env seen]
+  (let [ff? #(float-free? ctx % env seen)]
+    (cond
+      (and (contains? '#{map mapcat keep} f) (= 2 (count args)) (= :fn (head (first args)))
+           (= 1 (count (second (first args)))))
+      (let [[[_ ps body] coll] args]
+        (and (ff? coll) (float-free? ctx body (into env ps) seen)))
+      (= 'range f) (every? ff? args)
+      (and (contains? '#{map mapcat keep} f) (= 2 (count args)) (= :cfn (head (first args)))
+           (contains? selecting-fns (second (first args))))
+      (ff? (second args))
+      (and (= 'reduce f) (= 3 (count args)) (= :fn (head (first args)))
+           (= 2 (count (second (first args)))))
+      (let [[[_ ps body] init coll] args]
+        (and (ff? init) (ff? coll)
+             (float-free? ctx body (into env ps) seen)))
+      :else false)))
+
+(defn- call-float-free?
+  "float-free? of a call of a core fn."
+  [ctx x env seen]
+  (let [ff? #(float-free? ctx % env seen)
+        [_ f & args] x]
+    (cond
+      ;; an index or a count only picks which parts: a NaN one
+      ;; would throw
+      (contains? '#{nth get subvec} f) (ff? (first args))
+      (contains? '#{take drop} f) (ff? (second args))
+      ;; arithmetic on integers makes an integer, never a NaN
+      (and (contains? '#{* + - inc dec quot rem mod max min abs} f) (seq args)
+           (every? #(int-valued? ctx %) args))
+      true
+      (contains? selecting-fns f)
+      (every? ff? (remove #(contains? #{:fn :cfn :dfn} (head %)) args))
+      :else (fold-float-free? ctx f args env seen))))
+
+(defn- app-float-free?
+  "float-free? of a definition's value, on float-free arguments, when its
+  body makes it of their parts; a recursive call is taken to, which holds
+  of every value the definition returns."
+  [ctx x env seen]
+  (let [[_ f & args] x
+        d (get-in ctx [:defs f])]
+    (if (:params d)
+      (and (= (count args) (count (:params d)))
+           (every? #(float-free? ctx % env seen) args)
+           (or (contains? seen f)
+               (float-free? ctx (:body d) (set (:params d)) (conj seen f))))
+      ;; a fn with no definition to read -- one the spec assumes a
+      ;; signature for -- by its contract: a value of a scalar
+      ;; type other than a float
+      (boolean (some #(has-type? ctx % x) '[String Keyword Symbol Char Bool Int])))))
+
 (defn float-free?
   "Can this term's value hold no NaN?  Then two syntactically equal terms
   are =; with a NaN inside, Clojure's = says they are not.  Only the
@@ -517,50 +615,8 @@
          :eapp (and (ff? (nth x 1)) (ff? (nth x 2)))
          :elems (ff? (second x))
          :if (and (ff? (nth x 2)) (ff? (nth x 3)))
-         :call (let [[_ f & args] x]
-                 (cond
-                   ;; an index or a count only picks which parts: a NaN one
-                   ;; would throw
-                   (contains? '#{nth get subvec} f) (ff? (first args))
-                   (contains? '#{take drop} f) (ff? (second args))
-                   ;; arithmetic on integers makes an integer, never a NaN
-                   (and (contains? '#{* + - inc dec quot rem mod max min abs} f) (seq args)
-                        (every? #(int-valued? ctx %) args))
-                   true
-                   (contains? selecting-fns f)
-                   (every? ff? (remove #(contains? #{:fn :cfn :dfn} (head %)) args))
-                   ;; what a fn literal makes of float-free elements
-                   (and (contains? '#{map mapcat keep} f) (= 2 (count args)) (= :fn (head (first args)))
-                        (= 1 (count (second (first args)))))
-                   (let [[[_ ps body] coll] args]
-                     (and (ff? coll) (float-free? ctx body (into env ps) seen)))
-                   (= 'range f) (every? ff? args)
-                   ;; a picking core fn mapped over them
-                   (and (contains? '#{map mapcat keep} f) (= 2 (count args)) (= :cfn (head (first args)))
-                        (contains? selecting-fns (second (first args))))
-                   (ff? (second args))
-                   ;; a fold whose step makes its value of the accumulator's
-                   ;; and the element's parts
-                   (and (= 'reduce f) (= 3 (count args)) (= :fn (head (first args)))
-                        (= 2 (count (second (first args)))))
-                   (let [[[_ ps body] init coll] args]
-                     (and (ff? init) (ff? coll)
-                          (float-free? ctx body (into env ps) seen)))
-                   :else false))
-         ;; a definition's value, on float-free arguments, when its body
-         ;; makes it of their parts; a recursive call is taken to, which
-         ;; holds of every value the definition returns
-         :app (let [[_ f & args] x
-                    d (get-in ctx [:defs f])]
-                (if (:params d)
-                  (and (= (count args) (count (:params d)))
-                       (every? ff? args)
-                       (or (contains? seen f)
-                           (float-free? ctx (:body d) (set (:params d)) (conj seen f))))
-                  ;; a fn with no definition to read -- one the spec assumes a
-                  ;; signature for -- by its contract: a value of a scalar
-                  ;; type other than a float
-                  (boolean (some #(has-type? ctx % x) '[String Keyword Symbol Char Bool Int]))))
+         :call (call-float-free? ctx x env seen)
+         :app (app-float-free? ctx x env seen)
          false)))))
 
 (defn exact-scalar?
@@ -626,43 +682,42 @@
   (when-let [es (and (= :sq (head t)) (t/elems-list (second t)))]
     (boolean (some #(or (= x %) (part-of-literal? x %)) es))))
 
-(defn equality [ctx a b]
+(defn- seq-equality
+  "= of two seq terms, a and b."
+  [ctx a b]
+  (let [ea (second a) eb (second b)]
+    (cond
+      (and (= :enil (head ea)) (= :enil (head eb))) [:lit true]
+      (and (= :enil (head ea)) (= :econs (head eb))) [:lit false]
+      (and (= :econs (head ea)) (= :enil (head eb))) [:lit false]
+      (and (= :econs (head ea)) (= :econs (head eb)))
+      [:if [:call '= (nth ea 1) (nth eb 1)]
+           [:call '= [:sq (nth ea 2)] [:sq (nth eb 2)]]
+           [:lit false]]
+      ;; the same float-free elements first: the rest decides
+      (and (= :eapp (head ea)) (= :eapp (head eb)) (= (nth ea 1) (nth eb 1))
+           (float-free? ctx (nth ea 1)))
+      [:call '= [:sq (nth ea 2)] [:sq (nth eb 2)]]
+      (and (= a b) (float-free? ctx a)) [:lit true]
+      :else nil)))
+
+(defn- constructor-of-known-tag?
+  "Is b a constructor literal whose tag a, a value of a data type, is
+  known to have, with one element per field?"
+  [ctx a b]
+  (let [es (t/elems-list (second b))
+        dty (data-type-of-term ctx a (term-type ctx a))]
+    (and dty (= :lit (head (first es))) (keyword? (second (first es)))
+         (= (second (first es)) (known-tag ctx a dty))
+         (some (fn [[c info]] (and (= (second (first es)) (keyword (str c)))
+                                   (= (count (:fields info)) (dec (count es)))))
+               (:ctors (get-in ctx [:tenv dty]))))))
+
+(defn- equality*
+  "equality's rules after those on the terms' forms alone."
+  [ctx a b]
   (let [ha (head a) hb (head b)]
     (cond
-      ;; nothing is = to NaN, NaN included
-      (or (nan-lit? a) (nan-lit? b)) [:lit false]
-      (and (= :lit ha) (= :lit hb)) [:lit (= (second a) (second b))]
-      (and (= :nil ha) (= :nil hb)) [:lit true]
-      (and (= :nil ha) (contains? #{:lit :sq} hb)) [:lit false]
-      (and (= :nil hb) (contains? #{:lit :sq} ha)) [:lit false]
-      (or (and (= :lit ha) (= :sq hb)) (and (= :sq ha) (= :lit hb))) [:lit false]
-      (and (= :sq ha) (= :sq hb))
-      (let [ea (second a) eb (second b)]
-        (cond
-          (and (= :enil (head ea)) (= :enil (head eb))) [:lit true]
-          (and (= :enil (head ea)) (= :econs (head eb))) [:lit false]
-          (and (= :econs (head ea)) (= :enil (head eb))) [:lit false]
-          (and (= :econs (head ea)) (= :econs (head eb)))
-          [:if [:call '= (nth ea 1) (nth eb 1)]
-               [:call '= [:sq (nth ea 2)] [:sq (nth eb 2)]]
-               [:lit false]]
-          ;; the same float-free elements first: the rest decides
-          (and (= :eapp (head ea)) (= :eapp (head eb)) (= (nth ea 1) (nth eb 1))
-               (float-free? ctx (nth ea 1)))
-          [:call '= [:sq (nth ea 2)] [:sq (nth eb 2)]]
-          (and (= a b) (float-free? ctx a)) [:lit true]
-          :else nil))
-      (and (int-term? ctx a) (int-term? ctx b))
-      [:ieq (lin-neg-canon (lin+ (lin-of ctx a) (lin* -1 (lin-of ctx b))))]
-      (and (= a b) (float-free? ctx a)) [:lit true]
-      ;; no float anywhere it could come from: its variables are of types
-      ;; without one, and it has no float literal and no division
-      (and (= a b) (no-float-source? ctx a)) [:lit true]
-      ;; the tag of a data value is one of its type's constructors': when
-      ;; the facts rule out every other, it is this one
-      (and (= :call ha) (= 'first (second a)) (= 3 (count a)) (= :lit hb) (keyword? (second b))
-           (some? (tag-equality ctx a (second b))))
-      (tag-equality ctx a (second b))
       ;; a value is never one of its own proper parts: (= [:add a b] b) is
       ;; false, every value being finite
       (or (and (symbol? b) (part-of-literal? b a))
@@ -671,13 +726,7 @@
       ;; a data value against a constructor literal, its tag known to be
       ;; that one: field by field, (= s [:num (nth s 1)])
       (and (not= :sq ha) (= :sq hb) (t/elems-list (second b))
-           (let [es (t/elems-list (second b))
-                 dty (data-type-of-term ctx a (term-type ctx a))]
-             (and dty (= :lit (head (first es))) (keyword? (second (first es)))
-                  (= (second (first es)) (known-tag ctx a dty))
-                  (some (fn [[c info]] (and (= (second (first es)) (keyword (str c)))
-                                            (= (count (:fields info)) (dec (count es)))))
-                        (:ctors (get-in ctx [:tenv dty]))))))
+           (constructor-of-known-tag? ctx a b))
       (reduce (fn [acc [i e]] [:if [:call '= [:call 'nth a [:lit i]] e] acc [:lit false]])
               [:lit true]
               (reverse (map-indexed (fn [i e] [(inc i) e]) (rest (t/elems-list (second b))))))
@@ -695,6 +744,38 @@
       (and (not= :lit ha) (not= :lit hb) (pos? (compare (pr-str a) (pr-str b))))
       [:call '= b a]
       :else nil)))
+
+(defn- value-equality
+  "equality's rules on integers, on terms that can hold no NaN, and on
+  the tags of data values, and then equality*."
+  [ctx a b]
+  (let [ha (head a) hb (head b)]
+    (cond
+      (and (int-term? ctx a) (int-term? ctx b))
+      [:ieq (lin-neg-canon (lin+ (lin-of ctx a) (lin* -1 (lin-of ctx b))))]
+      (and (= a b) (float-free? ctx a)) [:lit true]
+      ;; no float anywhere it could come from: its variables are of types
+      ;; without one, and it has no float literal and no division
+      (and (= a b) (no-float-source? ctx a)) [:lit true]
+      ;; the tag of a data value is one of its type's constructors': when
+      ;; the facts rule out every other, it is this one
+      (and (= :call ha) (= 'first (second a)) (= 3 (count a)) (= :lit hb) (keyword? (second b))
+           (some? (tag-equality ctx a (second b))))
+      (tag-equality ctx a (second b))
+      :else (equality* ctx a b))))
+
+(defn equality [ctx a b]
+  (let [ha (head a) hb (head b)]
+    (cond
+      ;; nothing is = to NaN, NaN included
+      (or (nan-lit? a) (nan-lit? b)) [:lit false]
+      (and (= :lit ha) (= :lit hb)) [:lit (= (second a) (second b))]
+      (and (= :nil ha) (= :nil hb)) [:lit true]
+      (and (= :nil ha) (contains? #{:lit :sq} hb)) [:lit false]
+      (and (= :nil hb) (contains? #{:lit :sq} ha)) [:lit false]
+      (or (and (= :lit ha) (= :sq hb)) (and (= :sq ha) (= :lit hb))) [:lit false]
+      (and (= :sq ha) (= :sq hb)) (seq-equality ctx a b)
+      :else (value-equality ctx a b))))
 
 (declare match-term)
 
@@ -721,37 +802,50 @@
       (when-let [[el] (elem-type ctx (last u))] [el true])
       :else nil)))
 
+(defn- form-has-type?
+  "Does u's form give it type ty: a part its form types, a call of a fn
+  whose return type is taken at its word, a tail of a list of ty's
+  elements, or a sublist of one?"
+  [ctx ty u]
+  (let [el (fn [t] (when (and (seq? t) (contains? '#{List Vec} (first t))) (second t)))]
+    (or ;; a part its form types: a constructor's field, (nth s 1) an Expr
+        ;; where s is a :neg
+        (and (vector? u) (not (symbol? u)) (= ty (term-type ctx u)))
+        ;; a call of a fn whose return type is taken at its word
+        (and (= :app (head u)) (= ty (get-in ctx [:trusted-rets (second u)]))
+             (if-let [used (:trusted-used ctx)]
+               (do (swap! used conj (second u)) true)
+               true))
+        (and (= :sq (head u)) (symbol? (second u)) (el ty)
+             (= {:writ/elems (el ty)} (get-in ctx [:types (second u)])))
+        ;; a sublist of a list of its elements: never nil, so a Vec too
+        (and (el ty) (= :call (head u))
+             (let [[t non-nil?] (elem-type ctx u)]
+               (and (= t (el ty)) (or non-nil? (= 'List (first ty)))))))))
+
+(defn- recognized-type?
+  "Is u of type ty by what ty's recognizer, or for Int and Nat the
+  integer reasoning, says of it?"
+  [ctx ty u]
+  (case ty
+    Int (int-term? ctx u)
+    Nat (and (int-term? ctx u)
+             (true? (truthiness ctx (normalize ctx [:call '<= [:lit 0] u]))))
+    (let [c (get-in ctx [:recognizers :checks ty])]
+      (cond (= :any c) true
+            (nil? c) false
+            :else (true? (truthiness ctx (normalize ctx (t/subst c {'%x u}))))))))
+
 (defn has-type?
   "Is term u known to be of type ty?  A variable of that type is; an
   integer term is an Int, and a Nat when it is not negative; anything else
   is when the type's recognizer, applied to it, rewrites to true.  A type
   with no recognizer (a set, a map) takes only a variable of its own."
   [ctx ty u]
-  (let [el (fn [t] (when (and (seq? t) (contains? '#{List Vec} (first t))) (second t)))]
-    (boolean
-      (or (= ty (get-in ctx [:types u]))
-          ;; a part its form types: a constructor's field, (nth s 1) an Expr
-          ;; where s is a :neg
-          (and (vector? u) (not (symbol? u)) (= ty (term-type ctx u)))
-          ;; a call of a fn whose return type is taken at its word
-          (and (= :app (head u)) (= ty (get-in ctx [:trusted-rets (second u)]))
-               (if-let [used (:trusted-used ctx)]
-                 (do (swap! used conj (second u)) true)
-                 true))
-          (and (= :sq (head u)) (symbol? (second u)) (el ty)
-               (= {:writ/elems (el ty)} (get-in ctx [:types (second u)])))
-          ;; a sublist of a list of its elements: never nil, so a Vec too
-          (and (el ty) (= :call (head u))
-               (let [[t non-nil?] (elem-type ctx u)]
-                 (and (= t (el ty)) (or non-nil? (= 'List (first ty))))))
-          (case ty
-            Int (int-term? ctx u)
-            Nat (and (int-term? ctx u)
-                     (true? (truthiness ctx (normalize ctx [:call '<= [:lit 0] u]))))
-            (let [c (get-in ctx [:recognizers :checks ty])]
-              (cond (= :any c) true
-                    (nil? c) false
-                    :else (true? (truthiness ctx (normalize ctx (t/subst c {'%x u})))))))))))
+  (boolean
+    (or (= ty (get-in ctx [:types u]))
+        (form-has-type? ctx ty u)
+        (recognized-type? ctx ty u))))
 
 (defn- typed?
   "Do the terms bindings m give a rule's variables have the variables'
@@ -891,6 +985,18 @@
                         (= [:lit true] (ih-rewrite ctx q))
                         (= [:lit true] (lemma-rewrite ctx q)))))))))
 
+(defn- nat-rule-holds?
+  "Does lemma rule say (<= 0 t), its hypothesis holding here?"
+  [ctx t {:keys [vars hyp lhs rhs name types]}]
+  (when (and (= [:lit true] rhs) (= :call (head lhs))
+             (= '<= (second lhs)) (= [:lit 0] (nth lhs 2 nil)) (= 4 (count lhs)))
+    (when-let [m (match-term (nth lhs 3) t vars)]
+      ;; a law's hypothesis must hold here too
+      (when (and (typed? ctx types m)
+                 (or (nil? hyp) (true? (truthiness ctx (normalize ctx (t/subst hyp m))))))
+        (swap! (:lemmas-used ctx) conj name)
+        true))))
+
 (defn- proved-nat?
   "Does a proved contract or law say (<= 0 t), its hypothesis holding
   here?  A contract's rule is kept as written, (<= 0 (f ?x)) to true, so
@@ -906,15 +1012,7 @@
         #(do
            (asked! ctx [:writ.prove.rewrite/nat t])
            (boolean
-             (some (fn [{:keys [vars hyp lhs rhs name types]}]
-                     (when (and (= [:lit true] rhs) (= :call (head lhs))
-                                (= '<= (second lhs)) (= [:lit 0] (nth lhs 2 nil)) (= 4 (count lhs)))
-                       (when-let [m (match-term (nth lhs 3) t vars)]
-                         ;; a law's hypothesis must hold here too
-                         (when (and (typed? ctx types m)
-                                    (or (nil? hyp) (true? (truthiness ctx (normalize ctx (t/subst hyp m))))))
-                           (swap! (:lemmas-used ctx) conj name)
-                           true))))
+             (some (fn [rule] (nat-rule-holds? ctx t rule))
                    (rules-for ctx [:call '<=]))))))))
 
 (defn- conjuncts
