@@ -6388,6 +6388,99 @@
     :else (fail! "`attest` compares records: a record, a path to one, or a spec namespace, had "
                  (pr-str x))))
 
+(defn- law-weakenings
+  "The laws of record old that record new has dropped, restated, or holds
+  to less, or with less evidence, than old did."
+  [old now]
+  (let [rank {:proved 2 :tested 1}
+        ev-rank {:proof 2 :test 1}]
+    (for [{:keys [law prop require evidence]} (:laws old)
+          :let [n (get now law)
+                what (cond
+                       (nil? n) :removed
+                       (not= prop (:prop n)) :restated
+                       (< (rank (:require n) 0) (rank require 0)) :require-lowered
+                       (< (ev-rank (:evidence n) 0) (ev-rank evidence 0)) :evidence-dropped)]
+          :when what]
+      (cond-> {:law law :what what}
+        (= :restated what) (assoc :was prop :now (:prop n))))))
+
+(defn- assumptions-used-weakenings
+  "The laws of record old that rest, in the later record, on assumptions
+  they did not rest on."
+  [old now]
+  (for [{:keys [law assumptions-used]} (:laws old)
+        :let [n (get now law)
+              before (set assumptions-used)
+              after (set (:assumptions-used n))
+              what (when (and n (not= before after))
+                     (if (set/subset? before after)
+                       :assumptions-added
+                       :assumptions-changed))]
+        :when what]
+    (cond-> {:law law :what what}
+      (= :assumptions-changed what)
+      (assoc :was assumptions-used :now (:assumptions-used n)))))
+
+(defn- obligation-weakenings
+  "The obligations of record old, other than its laws, questions and
+  assumptions, that record new no longer has."
+  [old new law-ids]
+  (let [ids (set (map :id (:obligations new)))]
+    (for [{:keys [id law]} (:obligations old)
+          :when (and (not (contains? ids id)) (not (contains? law-ids id))
+                     ;; a law's own obligation is reported as the law
+                     (not law)
+                     (not (str/starts-with? id "question."))
+                     ;; assuming less is no weakening
+                     (not (str/starts-with? id "assume.")))]
+      {:obligation id :what :removed})))
+
+(defn- assumption-weakenings
+  "What record new assumes that record old did not, or assumes otherwise:
+  when both records say which assumptions each law used, only those a law
+  of new uses."
+  [old new profiles?]
+  (let [used-assumptions (set (mapcat :assumptions-used (:laws new)))
+        assumption-id (fn [a]
+                        (if (:fn a)
+                          (str "assume." (:fn a))
+                          (str "assume." (:spec new) "/" (:assumption a))))
+        key-of #(or (:fn %) (:assumption %))
+        before (into {} (map (juxt key-of identity)) (:assumptions old))]
+    (for [a (:assumptions new)
+          :let [k (key-of a) o (get before k)]
+          :when (and (not= o a)
+                     (or (not profiles?)
+                         (contains? used-assumptions (assumption-id a))))]
+      (cond-> {:what (if o :restated :added)}
+        (:fn a) (assoc :fn k)
+        (:assumption a) (assoc :assumption k)))))
+
+(defn- question-weakenings
+  "The questions of record old that blocked and no longer do."
+  [old new]
+  (let [now-blocking (into {} (map (juxt :id :blocking)) (:questions new))]
+    (for [{:keys [id blocking]} (:questions old)
+          :when (and blocking (false? (get now-blocking id)))]
+      {:question id :what :no-longer-blocking})))
+
+(defn- written-weakenings
+  "The signatures and refinements of record old that record new has
+  dropped or written otherwise."
+  [old new]
+  (concat
+    (for [[f sig] (:anns old)
+          :let [n (get (:anns new) f)]
+          :when (not= sig n)]
+      (cond-> {:ann f :what (if n :changed :removed) :was sig}
+        n (assoc :now n)))
+    (for [[nm r] (:refines old)
+          :let [n (get (:refines new) nm)]
+          :when (not= r n)]
+      (cond-> {:refinement nm :what (if n :changed :removed) :was r}
+        n (assoc :now n)))))
+
 (defn attest
   "Compare an earlier record of a spec with a later one: {:ok :weakened
   [...]}.  Each argument is a record, a path to one (as check :record
@@ -6404,83 +6497,27 @@
   [old new]
   (let [old (as-record old)
         new (as-record new)
-        rank {:proved 2 :tested 1}
-        ev-rank {:proof 2 :test 1}
         now (into {} (map (juxt :law identity)) (:laws new))
         law-ids (set (map #(str "law." (:law %)) (concat (:laws old) (:laws new))))
         profiled? (fn [record]
                     (every? #(contains? % :assumptions-used) (:laws record)))
         profiles? (and (profiled? old) (profiled? new))
-        used-assumptions (set (mapcat :assumptions-used (:laws new)))
-        assumption-id (fn [a]
-                        (if (:fn a)
-                          (str "assume." (:fn a))
-                          (str "assume." (:spec new) "/" (:assumption a))))
         weakened
         (vec (concat
                (when (and (:ok old) (not (:ok new)))
                  [{:what :claimed-pass
                    :why "the earlier record passed, but the check fails now"}])
-               (for [{:keys [law prop require evidence]} (:laws old)
-                     :let [n (get now law)
-                           what (cond
-                                  (nil? n) :removed
-                                  (not= prop (:prop n)) :restated
-                                  (< (rank (:require n) 0) (rank require 0)) :require-lowered
-                                  (< (ev-rank (:evidence n) 0) (ev-rank evidence 0)) :evidence-dropped)]
-                     :when what]
-                 (cond-> {:law law :what what}
-                   (= :restated what) (assoc :was prop :now (:prop n))))
+               (law-weakenings old now)
                (when profiles?
-                 (for [{:keys [law assumptions-used]} (:laws old)
-                       :let [n (get now law)
-                             before (set assumptions-used)
-                             after (set (:assumptions-used n))
-                             what (when (and n (not= before after))
-                                    (if (set/subset? before after)
-                                      :assumptions-added
-                                      :assumptions-changed))]
-                       :when what]
-                   (cond-> {:law law :what what}
-                     (= :assumptions-changed what)
-                     (assoc :was assumptions-used :now (:assumptions-used n)))))
-               (let [ids (set (map :id (:obligations new)))]
-                 (for [{:keys [id law]} (:obligations old)
-                       :when (and (not (contains? ids id)) (not (contains? law-ids id))
-                                  ;; a law's own obligation is reported as the law
-                                  (not law)
-                                  (not (str/starts-with? id "question."))
-                                  ;; assuming less is no weakening
-                                  (not (str/starts-with? id "assume.")))]
-                   {:obligation id :what :removed}))
+                 (assumptions-used-weakenings old now))
+               (obligation-weakenings old new law-ids)
                ;; every proof rests on what the spec assumes: more of it, or
                ;; other of it, is a weaker spec
-               (let [key-of #(or (:fn %) (:assumption %))
-                     before (into {} (map (juxt key-of identity)) (:assumptions old))]
-                 (for [a (:assumptions new)
-                       :let [k (key-of a) o (get before k)]
-                       :when (and (not= o a)
-                                  (or (not profiles?)
-                                      (contains? used-assumptions (assumption-id a))))]
-                   (cond-> {:what (if o :restated :added)}
-                     (:fn a) (assoc :fn k)
-                     (:assumption a) (assoc :assumption k))))
-               (let [now-blocking (into {} (map (juxt :id :blocking)) (:questions new))]
-                 (for [{:keys [id blocking]} (:questions old)
-                       :when (and blocking (false? (get now-blocking id)))]
-                   {:question id :what :no-longer-blocking}))
+               (assumption-weakenings old new profiles?)
+               (question-weakenings old new)
                ;; a signature or a refinement gone, or written otherwise:
                ;; looser, as far as writ can tell, until its owner agrees
-               (for [[f sig] (:anns old)
-                     :let [n (get (:anns new) f)]
-                     :when (not= sig n)]
-                 (cond-> {:ann f :what (if n :changed :removed) :was sig}
-                   n (assoc :now n)))
-               (for [[nm r] (:refines old)
-                     :let [n (get (:refines new) nm)]
-                     :when (not= r n)]
-                 (cond-> {:refinement nm :what (if n :changed :removed) :was r}
-                   n (assoc :now n)))))]
+               (written-weakenings old new)))]
     {:ok (empty? weakened) :weakened weakened}))
 
 (defn- weakening-text
@@ -6499,6 +6536,61 @@
 
 (declare reachable-from)
 
+(defn- assumed-sig-result
+  "What the spec's assumed signature sig of fn q came to: it fails when q
+  is the target's own fn or does not resolve."
+  [e target [q sig]]
+  (cond
+    (= (namespace q) (str target))
+    {:fn q :sig sig :status :failed
+     :why (str "the spec assumes a signature for `" q "`, the target's own fn: give it one with"
+               " `ann`, and say what it does with laws, which are checked")}
+    (nil? (assumed-var q))
+    {:fn q :sig sig :status :failed
+     :why (str "the spec assumes a signature for `" q "`, which does not resolve: require"
+               " its namespace in the spec, and name it through an alias")}
+    :else (cond-> {:fn q :sig sig :status :held}
+            (get-in e [::components q]) (assoc :component (get-in e [::components q :spec])))))
+
+(defn- target-call-path
+  "How qualified prop qp reaches a fn of target: [f] when it calls f
+  itself, or the calls from one of the spec's helpers to it, through the
+  project fns in graph (a delay); nil when it does not."
+  [qp target graph]
+  (let [of-target? #(and (symbol? %) (= (namespace %) (str target)))
+        syms (filter symbol? (tree-seq coll? seq qp))]
+    (or (some #(when (of-target? %) [%]) syms)
+        (some (fn [h] (when (contains? @graph h)
+                        (some #(reach-path @graph h %)
+                              (filter of-target? (reachable-from @graph h)))))
+              syms))))
+
+(defn- assumption-law-result
+  "What the spec's assumption law {:name :prop} came to, under env
+  {:ctx :publics :interns :target :spec-ns :graph :trials :seed :max-size}:
+  it fails when it calls the target, or when its trials fail."
+  [{:keys [ctx publics interns target spec-ns graph trials seed max-size]} {:keys [name prop]}]
+  (try
+    (let [p (desugar prop)
+          _ (lw/check-prop-shape! p)
+          qp (qualify p #{} publics interns target spec-ns)
+          ;; directly, or through the spec's helpers and the
+          ;; project fns they call
+          path (target-call-path qp target graph)]
+      (if path
+        {:assumption name :status :failed
+         :why (str "assumption `" name "` calls `" (clojure.core/name (peek path)) "`, a fn of " target
+                   (when (next path)
+                     (str ", through " (str/join " -> " (cons (clojure.core/name (first path)) (rest path)))))
+                   ": an assumption is about code writ does not check, and the target is"
+                   " checked. Say what it does with a law")}
+        (let [r (test-law ctx {:name name :prop qp} {:trials trials :seed seed :max-size max-size})]
+          (if (= :failed (:status r))
+            (assoc r :assumption name)
+            {:assumption name :status :held :prop qp :evidence (:status r)}))))
+    (catch Throwable ex
+      {:assumption name :status :failed :why (str "assumption `" name "`: " (or (ex-message ex) (str ex)))})))
+
 (defn- assumption-results
   "What each assumption came to, run while the assumed fns are wrapped:
   a signature needs its fn to resolve, outside the target; a law about
@@ -6508,47 +6600,14 @@
   :prop, qualified, for the prover to cite."
   [e ctx publics interns target spec-ns {:keys [trials seed max-size]}]
   (let [forms-of #(book/read-forms (source-url %))
-        graph (delay (try (wide-graph spec-ns (forms-of spec-ns) forms-of) (catch Throwable _ {})))]
-  (vec (concat
-         (for [[q sig] (sort-by (comp str key) (:assumes e))]
-           (cond
-             (= (namespace q) (str target))
-             {:fn q :sig sig :status :failed
-              :why (str "the spec assumes a signature for `" q "`, the target's own fn: give it one with"
-                        " `ann`, and say what it does with laws, which are checked")}
-             (nil? (assumed-var q))
-             {:fn q :sig sig :status :failed
-              :why (str "the spec assumes a signature for `" q "`, which does not resolve: require"
-                        " its namespace in the spec, and name it through an alias")}
-             :else (cond-> {:fn q :sig sig :status :held}
-                     (get-in e [::components q]) (assoc :component (get-in e [::components q :spec])))))
-         (for [{:keys [name prop]} (:assumptions e)]
-           (try
-             (let [p (desugar prop)
-                   _ (lw/check-prop-shape! p)
-                   qp (qualify p #{} publics interns target spec-ns)
-                   of-target? #(and (symbol? %) (= (namespace %) (str target)))
-                   syms (filter symbol? (tree-seq coll? seq qp))
-                   ;; directly, or through the spec's helpers and the
-                   ;; project fns they call
-                   path (or (some #(when (of-target? %) [%]) syms)
-                            (some (fn [h] (when (contains? @graph h)
-                                            (some #(reach-path @graph h %)
-                                                  (filter of-target? (reachable-from @graph h)))))
-                                  syms))]
-               (if path
-                 {:assumption name :status :failed
-                  :why (str "assumption `" name "` calls `" (clojure.core/name (peek path)) "`, a fn of " target
-                            (when (next path)
-                              (str ", through " (str/join " -> " (cons (clojure.core/name (first path)) (rest path)))))
-                            ": an assumption is about code writ does not check, and the target is"
-                            " checked. Say what it does with a law")}
-                 (let [r (test-law ctx {:name name :prop qp} {:trials trials :seed seed :max-size max-size})]
-                   (if (= :failed (:status r))
-                     (assoc r :assumption name)
-                     {:assumption name :status :held :prop qp :evidence (:status r)}))))
-             (catch Throwable ex
-               {:assumption name :status :failed :why (str "assumption `" name "`: " (or (ex-message ex) (str ex)))})))))))
+        graph (delay (try (wide-graph spec-ns (forms-of spec-ns) forms-of) (catch Throwable _ {})))
+        env {:ctx ctx :publics publics :interns interns :target target :spec-ns spec-ns
+             :graph graph :trials trials :seed seed :max-size max-size}]
+    (vec (concat
+           (for [qs (sort-by (comp str key) (:assumes e))]
+             (assumed-sig-result e target qs))
+           (for [a (:assumptions e)]
+             (assumption-law-result env a))))))
 
 ;; --- more trials for a law that is only tested --------------------------------------
 
@@ -6568,6 +6627,35 @@
 (defn- law-atoms-of [r]
   (let [[bs body] (leading-foralls (:prop r))] (law-atoms body (map first bs))))
 
+(defn- merge-coverage
+  "Two clause coverages, {atom {side count}}, added together."
+  [a b]
+  (merge-with (partial merge-with +) a b))
+
+(defn- clauses-covered?
+  "Has each of atoms been seen both ways often enough, in ran trials of
+  which held met the hypothesis, that more trials of the same would say
+  little more?"
+  [atoms cov ran held]
+  (and (seq atoms) (>= ran 300) (>= held thin-tests)
+       (every? #(and (<= 5 (get-in cov [% true] 0)) (<= 5 (get-in cov [% false] 0)))
+               atoms)))
+
+(defn- trial-batch
+  "A hundred further trials of law r, with seed base + k."
+  [ctx r opts base k]
+  (try (test-law ctx {:name (:law r) :prop (:prop r)}
+                 {:trials 100 :seed (+ base k) :max-size (or (:max-size opts) 50)})
+       ;; as the first run: a law that cannot be run fails with the reason
+       (catch Throwable ex
+         {:status :failed :counterexample {} :detail [] :seed (+ base k)
+          :error (or (ex-message ex) (str ex))})))
+
+(defn- batch-held
+  "The trials of batch t whose hypothesis held."
+  [t]
+  (if (:no-hypothesis t) 0 (- (or (:trials t) 100) (or (:discarded t) 0))))
+
 (defn- extra-trials
   "Law r's further trials, a hundred at a time with the seeds after its
   own, until it has had :trials more, or its clauses have each been seen
@@ -6580,28 +6668,18 @@
         base (or (:seed r) 0)
         first-run (or (:trials r) (:trials opts) 100)
         atoms (law-atoms-of r)
-        ;; every clause seen both ways, often enough: more trials of the
-        ;; same would say little more
-        covered? (fn [cov ran held] (and (seq atoms) (>= ran 300) (>= held thin-tests)
-                                    (every? #(and (<= 5 (get-in cov [% true] 0)) (<= 5 (get-in cov [% false] 0)))
-                                            atoms)))
         held0 (if starved? 0 (- first-run (or (:discarded r) 0)))]
     (loop [k 1, ran 0, held 0, cov {}]
       (if (or (> (* 100 k) extra)
-              (covered? (merge-with (partial merge-with +) (or (:coverage r) {}) cov)
-                        (+ first-run ran) (+ held0 held)))
+              (clauses-covered? atoms (merge-coverage (or (:coverage r) {}) cov)
+                                (+ first-run ran) (+ held0 held)))
         {:ran ran :held held :coverage cov}
-        (let [t (try (test-law ctx {:name (:law r) :prop (:prop r)}
-                               {:trials 100 :seed (+ base k) :max-size (or (:max-size opts) 50)})
-                     ;; as the first run: a law that cannot be run fails with the reason
-                     (catch Throwable ex
-                       {:status :failed :counterexample {} :detail [] :seed (+ base k)
-                        :error (or (ex-message ex) (str ex))}))]
+        (let [t (trial-batch ctx r opts base k)]
           (if (and (= :failed (:status t)) (not (:no-hypothesis t)))
             {:failure t :after-trials (+ first-run ran)}
             (recur (inc k) (+ ran 100)
-                   (+ held (if (:no-hypothesis t) 0 (- (or (:trials t) 100) (or (:discarded t) 0))))
-                   (merge-with (partial merge-with +) cov (:coverage t)))))))))
+                   (+ held (batch-held t))
+                   (merge-coverage cov (:coverage t)))))))))
 
 (defn- with-extra-trials
   "Law r with its further trials x counted in.  A failure among them is
@@ -6641,6 +6719,42 @@
                         (for [n (distinct (mapcat #(map first (lib-pairs %)) (remove nil? [spec-ns target proof-ns])))]
                           [n (hash (try (slurp (source-url n)) (catch Throwable _ "")))])))))
 
+(defn- kept-coverage
+  "The clause coverage of kept trials d, [[i side n] ...] by each clause's
+  place in the law, read back by atoms, the law's clauses."
+  [d atoms]
+  (reduce (fn [m [i side n]] (assoc-in m [(nth atoms i) side] n))
+          {} (:coverage d)))
+
+(defn- stored-coverage
+  "The clause coverage of further trials x, written by each clause's place
+  idx in the law, for the cache."
+  [x idx]
+  (vec (for [[a sides] (:coverage x), [side n] sides]
+         [(idx a) side n])))
+
+(defn- law-more-trials
+  "Law r with its further trials counted in, kept ones read from st's
+  :kept and noted in its :used, fresh ones run and noted in its :fresh,
+  when it gets them; r itself when it does not."
+  [{:keys [ctx opts dir kept code fresh used]} r]
+  (if-not (more-trials? r opts)
+    r
+    (let [k (when dir
+              (pr-str [@code (:prop r) (:status r)
+                       (select-keys opts [:more-trials :max-size :trials])]))
+          atoms (law-atoms-of r)
+          idx (zipmap atoms (range))
+          d (get kept k)
+          x (if d
+              (do (swap! used assoc k d)
+                  (assoc d :coverage (kept-coverage d atoms)))
+              (let [x (extra-trials ctx r opts)]
+                (when (and k (not (:failure x)) (every? #(contains? idx %) (keys (:coverage x))))
+                  (swap! fresh assoc k (assoc x :coverage (stored-coverage x idx))))
+                x))]
+      (with-extra-trials r x opts))))
+
 (defn- more-trials
   "A law that is only tested runs again, a hundred trials at a time
   with the seeds after its own, until it has had :trials more.  So does
@@ -6660,28 +6774,8 @@
         code (delay (code-of spec-ns target proof-ns))
         fresh (atom {})
         used (atom {})
-        out (par-map
-              (fn [r]
-                (if-not (more-trials? r opts)
-                  r
-                  (let [k (when dir
-                            (pr-str [@code (:prop r) (:status r)
-                                     (select-keys opts [:more-trials :max-size :trials])]))
-                        atoms (law-atoms-of r)
-                        idx (zipmap atoms (range))
-                        d (get kept k)
-                        x (if d
-                            (do (swap! used assoc k d)
-                                (assoc d :coverage (reduce (fn [m [i side n]] (assoc-in m [(nth atoms i) side] n))
-                                                           {} (:coverage d))))
-                            (let [x (extra-trials ctx r opts)]
-                              (when (and k (not (:failure x)) (every? #(contains? idx %) (keys (:coverage x))))
-                                (swap! fresh assoc k
-                                       (assoc x :coverage (vec (for [[a sides] (:coverage x), [side n] sides]
-                                                                 [(idx a) side n])))))
-                              x))]
-                    (with-extra-trials r x opts))))
-              rs)]
+        st {:ctx ctx :opts opts :dir dir :kept kept :code code :fresh fresh :used used}
+        out (par-map #(law-more-trials st %) rs)]
     (when (and f (seq @fresh))
       (try (.mkdirs (io/file dir))
            ;; only what this run read or made: an entry for old code is dropped
