@@ -5255,6 +5255,8 @@
    "writ/prove/rewrite/rules.clj" "writ/prove/rewrite/linear.clj" "writ/prove/rewrite/known.clj"
    "writ/prove/rewrite/maps.clj" "writ/prove/translate.clj"
    "writ/prove/scheme.clj" "writ/prove/check.clj" "writ/prove/smt.clj" "writ/prove/symbolic.clj"
+   "writ/prove/symbolic/value.clj" "writ/prove/symbolic/coll.clj" "writ/prove/symbolic/fns.clj"
+   "writ/prove/symbolic/evaluate.clj"
    "writ/solve.clj" "writ/solve/pre.clj" "writ/solve/search.clj" "writ/solve/simplex.clj" "writ/solve/lra.clj" "writ/rng.clj"
    "writ/solve/cdcl.clj" "writ/solve/cert.clj" "writ/work.clj"])
 
