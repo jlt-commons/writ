@@ -23,6 +23,11 @@
   "The sources a proof depends on, beside the code and the spec: writ's
   own translation, prover and solver."
   ["writ/lower.clj" "writ/types.clj" "writ/norm.clj" "writ/data.clj" "writ/spec.clj"
+   "writ/spec/surface.clj" "writ/spec/prop.clj" "writ/spec/gen.clj" "writ/spec/laws.clj"
+   "writ/spec/static.clj" "writ/spec/adequacy.clj" "writ/spec/calls.clj" "writ/spec/graph.clj"
+   "writ/spec/plan.clj" "writ/spec/fit.clj" "writ/spec/instrument.clj" "writ/spec/report.clj"
+   "writ/spec/prove.clj" "writ/spec/obligations.clj" "writ/spec/trials.clj" "writ/spec/probe.clj"
+   "writ/spec/check.clj"
    "writ/prove.clj" "writ/prove/term.clj" "writ/prove/rewrite.clj"
    "writ/prove/rewrite/rules.clj" "writ/prove/rewrite/linear.clj" "writ/prove/rewrite/known.clj"
    "writ/prove/rewrite/maps.clj" "writ/prove/translate.clj"
