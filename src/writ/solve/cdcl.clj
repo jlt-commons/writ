@@ -205,6 +205,32 @@
     (when (next c) (watch! s i (nth c 0)) (watch! s i (nth c 1)))
     i))
 
+(defn- unfalsified-from-2
+  "The index of the first literal of clause c, from the third on, that is
+  not false, or nil."
+  [s ^objects c]
+  (loop [j 2] (cond (>= j (alength c)) nil
+                    (false? (value s (aget c j))) (recur (inc j))
+                    :else j)))
+
+(defn- visit-watch!
+  "Clause i watched fl, just made false: watch another literal of it, or
+  assert its last open one.  i when the clause is now false, else nil."
+  [s ^objects c i fl]
+  ;; keep the false watch second
+  (when (= fl (aget c 0)) (aset c 0 (aget c 1)) (aset c 1 fl))
+  (let [other (aget c 0)]
+    (if (true? (value s other))
+      (do (watch! s i fl) nil)
+      (if-let [j (unfalsified-from-2 s c)]
+        ;; a new watch: swap it into place
+        (let [nw (aget c j)]
+          (aset c 1 nw) (aset c j fl) (watch! s i nw) nil)
+        (do (watch! s i fl)
+            (if (false? (value s other))
+              i
+              (do (assign! s other i) nil)))))))
+
 (defn- propagate!
   "Unit propagation from the literals assigned since :qhead.  The index of
   a clause it made false, or nil."
@@ -223,22 +249,7 @@
                 (fn [conflict i]
                   (if conflict
                     (do (watch! s i fl) conflict)
-                    (let [^objects c (nth cls i)]
-                      ;; keep the false watch second
-                      (when (= fl (aget c 0)) (aset c 0 (aget c 1)) (aset c 1 fl))
-                      (let [other (aget c 0)]
-                        (if (true? (value s other))
-                          (do (watch! s i fl) nil)
-                          (if-let [j (loop [j 2] (cond (>= j (alength c)) nil
-                                                       (false? (value s (aget c j))) (recur (inc j))
-                                                       :else j))]
-                            ;; a new watch: swap it into place
-                            (let [nw (aget c j)]
-                              (aset c 1 nw) (aset c j fl) (watch! s i nw) nil)
-                            (do (watch! s i fl)
-                                (if (false? (value s other))
-                                  i
-                                  (do (assign! s other i) nil)))))))))
+                    (visit-watch! s (nth cls i) i fl)))
                 nil (or ws []))
               (recur)))))))
 
@@ -418,6 +429,38 @@
   (vswap! (:lims s) conj @(:tsize s))
   (assign! s l nil))
 
+(defn- theory-conflict!
+  "Learn from the theory's Farkas certificate fk: the negations of the
+  bounds, whose Farkas combination refutes them.  :unsat, or nil."
+  [s fk]
+  (let [fk (vec (remove #(zero? (second %)) fk))
+        c (vec (distinct (map (comp negate first) fk)))
+        i (add-clause! s (mapv #(intern! s %) c) {:farkas fk})]
+    (conflict-step! s i)))
+
+(defn- cut-or-branch!
+  "x has the fractional value v: add a Gomory cut, or branch on x."
+  [s x v]
+  (let [terms (when (< @(:cuts s) 12) (lra/gomory (:lra s)))
+        cl (when terms (cert/cut (set (map #(literal s %) (trail s))) terms))]
+    (if (and terms (nil? (some->> (known s cl) (value s))))
+      ;; a Gomory cut: the bounds it combines imply it
+      (let [_ (vswap! (:cuts s) inc)
+            c (mapv #(intern! s %) (into [cl] (map (comp negate first) terms)))
+            i (add-clause! s c {:cut terms :lit cl})]
+        (assign! s (first c) i))
+      ;; branch: x <= floor v, a new atom, decided
+      (decide-on! s (intern! s [:le {x 1} (simplex/floor-value v)])))))
+
+(defn- complete!
+  "Every atom is assigned and the theory agrees.  The model when it is
+  integral; else nil, after a cut or a branch on a fractional variable."
+  [s spent]
+  (if-let [[x v] (first (remove #(integer? (val %)) (sort-by (comp str key) (lra/model (:lra s)))))]
+    (do (cut-or-branch! s x v) nil)
+    {:sat true :assign (set (map #(literal s %) (trail s))) :values (lra/model (:lra s))
+     :spent (spent)}))
+
 (defn- search
   "Search one component's clauses for a model.  {:sat true :assign #{literal} :values {var
   int}} or {:lemmas [[clause justification] ...]} ending with the empty
@@ -432,41 +475,21 @@
         (budget! s)
         (if-let [ci (propagate! s)]
           (if (conflict-step! s ci) (unsat) (recur restarts until))
-          (let [fk (theory s)]
-            (if fk
-              ;; a theory conflict: learn the negations of the bounds, whose
-              ;; Farkas combination refutes them
-              (let [fk (vec (remove #(zero? (second %)) fk))
-                    c (vec (distinct (map (comp negate first) fk)))
-                    i (add-clause! s (mapv #(intern! s %) c) {:farkas fk})]
-                (if (conflict-step! s i) (unsat) (recur restarts until)))
-              (do
-                (cond
-                  ;; restart: back to level 0, keeping what was learned
-                  (>= @(:conflicts s) until)
-                  (let [restarts (inc restarts)]
-                    (backjump! s 0)
-                    (recur restarts (+ @(:conflicts s) (* 64 (luby restarts)))))
+          (if-let [fk (theory s)]
+            (if (theory-conflict! s fk) (unsat) (recur restarts until))
+            (cond
+              ;; restart: back to level 0, keeping what was learned
+              (>= @(:conflicts s) until)
+              (let [restarts (inc restarts)]
+                (backjump! s 0)
+                (recur restarts (+ @(:conflicts s) (* 64 (luby restarts)))))
 
-                  :else
-                  (if-let [l (decide! s)]
-                    (do (decide-on! s l) (recur restarts until))
-                    ;; every atom assigned and the theory agrees: integral?
-                    (if-let [[x v] (first (remove #(integer? (val %)) (sort-by (comp str key) (lra/model (:lra s)))))]
-                      (let [terms (when (< @(:cuts s) 12) (lra/gomory (:lra s)))
-                            cl (when terms (cert/cut (set (map #(literal s %) (trail s))) terms))]
-                        (if (and terms (nil? (some->> (known s cl) (value s))))
-                          ;; a Gomory cut: the bounds it combines imply it
-                          (let [_ (vswap! (:cuts s) inc)
-                                c (mapv #(intern! s %) (into [cl] (map (comp negate first) terms)))
-                                i (add-clause! s c {:cut terms :lit cl})]
-                            (assign! s (first c) i)
-                            (recur restarts until))
-                          ;; branch: x <= floor v, a new atom, decided
-                          (do (decide-on! s (intern! s [:le {x 1} (simplex/floor-value v)]))
-                              (recur restarts until))))
-                      {:sat true :assign (set (map #(literal s %) (trail s))) :values (lra/model (:lra s))
-                       :spent (spent)})))))))))))
+              :else
+              (if-let [l (decide! s)]
+                (do (decide-on! s l) (recur restarts until))
+                (if-let [model (complete! s spent)]
+                  model
+                  (recur restarts until))))))))))
 
 ;; --- constraint independence -------------------------------------------------------
 
