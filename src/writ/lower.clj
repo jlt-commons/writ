@@ -133,29 +133,34 @@
                       [(conj out (walk-binding b bound) (walk init bound))
                        (into bound (binding-names b))])
                     [[] bound] (partition 2 bs)))
-          (walk [form bound]
+          ;; a seq form: quote is left alone, and a let, quantifier or fn
+          ;; binds names its body must not rewrite
+          (walk-seq [form bound]
             (cond
-              (symbol? form) (if (contains? bound form) form (f form))
-              (and (seq? form) (= 'quote (first form))) form
-              (and (seq? form) (contains? '#{let let* loop loop*} (first form))
+              (= 'quote (first form)) form
+              (and (contains? '#{let let* loop loop*} (first form))
                    (vector? (second form)))
               (let [[bindings bound*] (walk-bindings (second form) bound)]
                 (apply list (first form) bindings (map #(walk % bound*) (drop 2 form))))
-              (and (seq? form) (contains? '#{forall exists} (first form))
+              (and (contains? '#{forall exists} (first form))
                    (vector? (second form)) (= 2 (count (second form))))
               (let [[q [x t] & body] form]
                 (apply list q [x (walk t bound)] (map #(walk % (conj bound x)) body)))
-              (and (seq? form) (contains? '#{fn fn*} (first form))
+              (and (contains? '#{fn fn*} (first form))
                    (vector? (second form)))
               (let [[h params & body] form
                     bound* (into bound (binding-names params))]
                 (apply list h params (map #(walk % bound*) body)))
-              (and (seq? form) (contains? '#{fn fn*} (first form))
+              (and (contains? '#{fn fn*} (first form))
                    (symbol? (second form)) (vector? (nth form 2 nil)))
               (let [[h nm params & body] form
                     bound* (into (conj bound nm) (binding-names params))]
                 (apply list h nm params (map #(walk % bound*) body)))
-              (seq? form) (apply list (map #(walk % bound) form))
+              :else (apply list (map #(walk % bound) form))))
+          (walk [form bound]
+            (cond
+              (symbol? form) (if (contains? bound form) form (f form))
+              (seq? form) (walk-seq form bound)
               (vector? form) (mapv #(walk % bound) form)
               (map? form) (into (empty form) (map (fn [[k v]] [(walk k bound) (walk v bound)])) form)
               (set? form) (into (empty form) (map #(walk % bound)) form)
@@ -183,6 +188,53 @@
                        " must be a simple symbol")
                   {:writ/error true :binder b})))
 
+(declare pattern-overlap)
+
+(defn- vector-overlap
+  "pattern-overlap for a sequential pattern."
+  [pat]
+  (let [as? (some #{:as} pat)
+        elems (loop [ps (seq pat), acc []]
+                (cond
+                  (empty? ps) acc
+                  (= :as (first ps)) (recur (nnext ps) acc)
+                  (= '& (first ps)) (recur (nnext ps) (conj acc (second ps)))
+                  :else (recur (next ps) (conj acc (first ps)))))]
+    (or (some pattern-overlap elems)
+        (when (and as? (seq elems))
+          "`:as` binds the whole value beside its elements"))))
+
+(defn- projected-keys
+  "The keys a map pattern reads, :keys/:strs/:syms names as the keys they
+  stand for."
+  [pat]
+  (let [ns-key (fn [k s kind]
+                 (let [n (name s)
+                       nsp (or (namespace s) (when (keyword? k) (namespace k)))]
+                   (case kind
+                     :keys (keyword nsp n)
+                     :strs n
+                     :syms (list 'quote (symbol nsp n)))))]
+    (mapcat (fn [[k v]]
+              (cond
+                (and (keyword? k)
+                     (contains? #{"keys" "strs" "syms"} (name k)))
+                (map #(ns-key k % (keyword (name k))) v)
+                (or (= :as k) (= :or k)) []
+                :else [v]))
+            pat)))
+
+(defn- map-overlap
+  "pattern-overlap for an associative pattern."
+  [pat]
+  (let [projected (projected-keys pat)
+        nested (keep (fn [[k _]] (when (or (vector? k) (map? k)) k)) pat)
+        dup (first (filter #(> (val %) 1) (frequencies projected)))]
+    (or (some pattern-overlap nested)
+        (when dup (str "two binders read the key " (pr-str (key dup))))
+        (when (and (contains? pat :as) (seq projected))
+          "`:as` binds the whole value beside its fields"))))
+
 (defn pattern-overlap
   "Why a destructuring pattern copies its source, or nil.  Destructuring
   consumes the source like a match: each binder takes a distinct piece, so
@@ -190,41 +242,8 @@
   it."
   [pat]
   (cond
-    (vector? pat)
-    (let [as? (some #{:as} pat)
-          elems (loop [ps (seq pat), acc []]
-                  (cond
-                    (empty? ps) acc
-                    (= :as (first ps)) (recur (nnext ps) acc)
-                    (= '& (first ps)) (recur (nnext ps) (conj acc (second ps)))
-                    :else (recur (next ps) (conj acc (first ps)))))]
-      (or (some pattern-overlap elems)
-          (when (and as? (seq elems))
-            "`:as` binds the whole value beside its elements")))
-
-    (map? pat)
-    (let [ns-key (fn [k s kind]
-                   (let [n (name s)
-                         nsp (or (namespace s) (when (keyword? k) (namespace k)))]
-                     (case kind
-                       :keys (keyword nsp n)
-                       :strs n
-                       :syms (list 'quote (symbol nsp n)))))
-          projected (mapcat (fn [[k v]]
-                              (cond
-                                (and (keyword? k)
-                                     (contains? #{"keys" "strs" "syms"} (name k)))
-                                (map #(ns-key k % (keyword (name k))) v)
-                                (or (= :as k) (= :or k)) []
-                                :else [v]))
-                            pat)
-          nested (keep (fn [[k _]] (when (or (vector? k) (map? k)) k)) pat)
-          dup (first (filter #(> (val %) 1) (frequencies projected)))]
-      (or (some pattern-overlap nested)
-          (when dup (str "two binders read the key " (pr-str (key dup))))
-          (when (and (contains? pat :as) (seq projected))
-            "`:as` binds the whole value beside its fields")))
-
+    (vector? pat) (vector-overlap pat)
+    (map? pat) (map-overlap pat)
     :else nil))
 
 (defn- destructure-bindings
@@ -463,6 +482,18 @@
                               inner (reverse mods)))
                 coll))))))
 
+(defn- doseq-mods
+  "A doseq binding's :let, :when and :while modifiers wrapped around its
+  body, then the step to the next element."
+  [mods inner step]
+  (reduce (fn [e [k v]]
+            (case k
+              :let (list `let v e)
+              :when (list 'if v e step)
+              :while (list 'if v e nil)))
+          `(do ~inner ~step)
+          (reverse mods)))
+
 (defn- doseq-loop
   "(doseq [x xs ...] body) as the first/next walk it means, whatever walk the
   host's macro expands to: jolt reads a chunked seq by block, through recurs
@@ -480,13 +511,7 @@
         `(loop [~s (seq ~coll)]
            (when ~s
              (let [~b (first ~s)]
-               ~(reduce (fn [e [k v]]
-                          (case k
-                            :let (list `let v e)
-                            :when (list 'if v e step)
-                            :while (list 'if v e nil)))
-                        `(do ~inner ~step)
-                        (reverse mods)))))))))
+               ~(doseq-mods mods inner step))))))))
 
 (defn- dotimes-loop
   "(dotimes [i n] body) as a count up to n read once.  The counter is a
@@ -499,97 +524,122 @@
            (let [~i ~c] ~@body)
            (recur (inc ~c)))))))
 
+(defn- lower-if [form]
+  (let [fc (count form)]
+    (when-not (or (= fc 3) (= fc 4))
+      (throw (ex-info
+               (str "Writ: Wrong number of args to if, had: " (- fc 1))
+               {:writ/error true})))
+    {:op :if :test (lower (second form))
+     :then (lower (nth form 2))
+     :else (lower (nth form 3 nil))}))
+
+(defn- lower-for [form]
+  (let [[_ bs body] form]
+    (if-let [f (and (vector? bs) (even? (count bs)) (= 3 (count form))
+                    (for-seq bs body))]
+      (lower f)
+      (lower (macroexpand-1 form)))))
+
+(defn- lower-doseq [form]
+  (let [[_ bs & body] form]
+    (if-let [f (and (vector? bs) (seq bs) (even? (count bs))
+                    (doseq-loop bs body))]
+      (lower (list 'do f nil))
+      (lower (macroexpand-1 form)))))
+
+(defn- lower-dotimes [form]
+  (let [[_ bs & body] form]
+    (if (and (vector? bs) (= 2 (count bs)) (symbol? (first bs)))
+      (lower (dotimes-loop (first bs) (second bs) body))
+      (lower (macroexpand-1 form)))))
+
+(defn- lower-quote [form]
+  (let [fc (count form)]
+    (when-not (= fc 2)
+      (throw (ex-info
+               (str "Writ: Wrong number of args to quote, had: " (dec fc))
+               {:writ/error true})))
+    {:op :lit :val (second form)}))
+
+(defn- lower-paired
+  "A cond-like macro whose clauses past the first `skip` forms are
+  test/expr pairs: an odd tail is a compile error on the JVM (\"cond
+  requires an even number of forms\"); jolt's cond macro crashes instead,
+  so the guard lives before expansion."
+  [skip form]
+  (when (odd? (count (drop skip form)))
+    (throw (ex-info "Writ: cond requires an even number of forms"
+                    {:writ/error true})))
+  (lower (macroexpand-1 form)))
+
+(defn- unsupported-form [what]
+  (fn [_]
+    (throw (ex-info (str "Writ: Unsupported special form: " what)
+                    {:writ/error true}))))
+
+(def ^:private head-lowerers
+  "Head symbol -> how a form with that head lowers."
+  (into {}
+        (for [[heads f] [['(fn fn* clojure.core/fn) lower-fn]
+                         ['(let let* clojure.core/let) lower-let]
+                         ['(letfn letfn* clojure.core/letfn clojure.core/letfn*) lower-letfn]
+                         ['(try clojure.core/try) lower-try]
+                         ['(loop loop* clojure.core/loop) lower-loop]
+                         ['(if clojure.core/if) lower-if]
+                         ['(do clojure.core/do) (fn [form] (lower-do (rest form)))]
+                         ['(recur clojure.core/recur)
+                          (fn [form] {:op :recur :args (mapv lower (rest form))})]
+                         ['(case clojure.core/case) lower-case]
+                         ['(for clojure.core/for) lower-for]
+                         ['(doseq clojure.core/doseq) lower-doseq]
+                         ['(dotimes clojure.core/dotimes) lower-dotimes]
+                         ['(unquote clojure.core/unquote) (unsupported-form "unquote")]
+                         ['(unquote-splicing clojure.core/unquote-splicing)
+                          (unsupported-form "unquote-splicing")]
+                         ['(quote clojure.core/quote) lower-quote]
+                         ['(cond clojure.core/cond) (partial lower-paired 1)]
+                         ['(cond-> clojure.core/cond-> cond->> clojure.core/cond->>)
+                          (partial lower-paired 2)]]
+              h heads]
+          [h f])))
+
+(defn- lower-macro
+  "Any other head: a macro is expanded, a call is kept.  (.method x) stays
+  whole so a rejection names the method; newer jolt expands it to
+  (. x method)."
+  [h form]
+  (let [ex (if (and (symbol? h) (not= '. h) (= \. (first (name h))))
+             form
+             (macroexpand-1 form))]
+    (if (identical? ex form)
+      {:op :invoke :fn (lower h) :args (mapv lower (rest form))}
+      (lower ex))))
+
+(defn- lower-seq [form]
+  (let [h (first form)]
+    (if (or (and (symbol? h) (nil? (namespace h)) (contains? *locals* h)
+                 (not (special-symbol? h)))
+            (effect-head? h *locals*))
+      ;; locals shadow macros (t.c. macroexpand-1); special forms cannot
+      ;; be shadowed.  An effect head is kept whole so the effect gate
+      ;; sees the name as written, not its expansion.
+      {:op :invoke :fn (lower h) :args (mapv lower (rest form))}
+      (if-let [f (get head-lowerers h)]
+        (f form)
+        (lower-macro h form)))))
+
 (defn lower [form]
   (cond
     (symbol? form) {:op :ref :name form}
     ;; `()` is the empty list, a literal, not a call
     (and (seq? form) (empty? form)) {:op :lit :val ()}
-    (seq? form)
-    (let [h (first form)]
-      (cond
-        ;; locals shadow macros (t.c. macroexpand-1); special forms cannot
-        ;; be shadowed.  An effect head is kept whole so the effect gate
-        ;; sees the name as written, not its expansion.
-        (or (and (symbol? h) (nil? (namespace h)) (contains? *locals* h)
-                 (not (special-symbol? h)))
-            (effect-head? h *locals*))
-        {:op :invoke :fn (lower h) :args (mapv lower (rest form))}
-
-        :else
-      (case h
-        (fn fn* clojure.core/fn)     (lower-fn form)
-        (let let* clojure.core/let)  (lower-let form)
-        (letfn letfn* clojure.core/letfn clojure.core/letfn*) (lower-letfn form)
-        (try clojure.core/try)       (lower-try form)
-        (loop loop* clojure.core/loop) (lower-loop form)
-         (if clojure.core/if)         (let [fc (count form)]
-                                       (when-not (or (= fc 3) (= fc 4))
-                                         (throw (ex-info
-                                                  (str "Writ: Wrong number of args to if, had: " (- fc 1))
-                                                  {:writ/error true})))
-                                       {:op :if :test (lower (second form))
-                                        :then (lower (nth form 2))
-                                        :else (lower (nth form 3 nil))})
-        (do clojure.core/do)         (lower-do (rest form))
-        (recur clojure.core/recur)   {:op :recur :args (mapv lower (rest form))}
-        (case clojure.core/case)     (lower-case form)
-        (for clojure.core/for)       (let [[_ bs body] form]
-                                       (if-let [f (and (vector? bs) (even? (count bs)) (= 3 (count form))
-                                                       (for-seq bs body))]
-                                         (lower f)
-                                         (lower (macroexpand-1 form))))
-        (doseq clojure.core/doseq)   (let [[_ bs & body] form]
-                                       (if-let [f (and (vector? bs) (seq bs) (even? (count bs))
-                                                       (doseq-loop bs body))]
-                                         (lower (list 'do f nil))
-                                         (lower (macroexpand-1 form))))
-        (dotimes clojure.core/dotimes) (let [[_ bs & body] form]
-                                         (if (and (vector? bs) (= 2 (count bs)) (symbol? (first bs)))
-                                           (lower (dotimes-loop (first bs) (second bs) body))
-                                           (lower (macroexpand-1 form))))
-        (unquote clojure.core/unquote)
-        (throw (ex-info "Writ: Unsupported special form: unquote"
-                        {:writ/error true}))
-
-        (unquote-splicing clojure.core/unquote-splicing)
-        (throw (ex-info "Writ: Unsupported special form: unquote-splicing"
-                        {:writ/error true}))
-
-        (quote clojure.core/quote)   (let [fc (count form)]
-                                       (when-not (= fc 2)
-                                         (throw (ex-info
-                                                  (str "Writ: Wrong number of args to quote, had: " (dec fc))
-                                                  {:writ/error true})))
-                                       {:op :lit :val (second form)})
-        ;; cond takes test/expr pairs: an odd tail is a compile error on
-        ;; the JVM ("cond requires an even number of forms"); jolt's cond
-        ;; macro crashes instead, so the guard lives before expansion
-        (cond clojure.core/cond)
-        (let [clauses (rest form)]
-          (when (odd? (count clauses))
-            (throw (ex-info "Writ: cond requires an even number of forms"
-                            {:writ/error true})))
-          (lower (macroexpand-1 form)))
-        (cond-> clojure.core/cond-> cond->> clojure.core/cond->>)
-        (let [clauses (drop 2 form)]
-          (when (odd? (count clauses))
-            (throw (ex-info "Writ: cond requires an even number of forms"
-                            {:writ/error true})))
-          (lower (macroexpand-1 form)))
-        ;; (.method x) stays whole so a rejection names the method; newer
-        ;; jolt expands it to (. x method)
-        (let [ex (if (and (symbol? h) (not= '. h) (= \. (first (name h))))
-                   form
-                   (macroexpand-1 form))]
-          (if (identical? ex form)
-            {:op :invoke :fn (lower h) :args (mapv lower (rest form))}
-            (lower ex))))))
-    :else (cond
-            (vector? form) {:op :vec :items (mapv lower form)}
-            (map? form)    {:op :map :keys (mapv lower (keys form))
-                                     :vals (mapv lower (vals form))}
-            (set? form)    {:op :set :items (mapv lower form)}
-            :else {:op :lit :val form})))
+    (seq? form) (lower-seq form)
+    (vector? form) {:op :vec :items (mapv lower form)}
+    (map? form)    {:op :map :keys (mapv lower (keys form))
+                             :vals (mapv lower (vals form))}
+    (set? form)    {:op :set :items (mapv lower form)}
+    :else {:op :lit :val form}))
 
 ;; --- uniquify --------------------------------------------------------------
 ;;

@@ -31,12 +31,10 @@
             [writ.termination :as termination]
             [writ.uses :as u]
             [writ.types :as ty]
-            [clojure.string]))
-
-(defn- fail! [& msg]
-  (throw (ex-info (str "Writ: " (apply str msg)) {:writ/error true})))
-
-(defn- qname-of [p] (if (symbol? p) (symbol (clojure.core/name p)) p))
+            [writ.check.ast :refer [fail! qname-of ast-children walk-ast ref?
+                                    display gensym? named-fns]]
+            [writ.check.descent :refer [test-facts case-clause-facts
+                                        check-descent! term-info]]))
 
 (def ^:dynamic *affine*
   "When false, the quantity rules (affinity, erasure, reuse, captures and
@@ -111,29 +109,6 @@
 (defn- count-str [qq]
   (case qq :0 "0 times" :1 "once" :w "more than once"))
 
-;; --- AST walking ---------------------------------------------------------
-
-(defn- ast-children [ast]
-  (case (:op ast)
-    :if [(:test ast) (:then ast) (:else ast)]
-    :do (conj (:stmts ast) (:ret ast))
-    :let (conj (mapv second (:bindings ast)) (:body ast))
-    :loop (conj (mapv second (:bindings ast)) (:body ast))
-    :fn [(:body ast)]
-    :invoke (conj (:args ast) (:fn ast))
-    :recur (:args ast)
-    :case (conj (mapv :body (:clauses ast)) (:scrut ast) (:default ast))
-    :vec (:items ast)
-    :set (:items ast)
-    :map (concat (:keys ast) (:vals ast))
-    []))
-
-(defn- walk-ast [ast f]
-  (f ast)
-  (doseq [c (ast-children ast)] (when (map? c) (walk-ast c f))))
-
-(defn- ref? [x] (and (map? x) (= :ref (:op x))))
-
 ;; --- quantities ----------------------------------------------------------
 
 (defn- binder-syms
@@ -149,7 +124,7 @@
                       nil)))
     @acc))
 
-(declare check-param-dups display)
+(declare check-param-dups)
 
 (defn- check-quantities
   [nm params raw-ast body-ast]
@@ -186,19 +161,6 @@
               (fail! "`" (display n) "` in `" nm "` is used " (count-str observed)
                      " but is declared " (ann/qname d)))))))))
 
-(declare named-fns)
-
-(defn- display
-  "A binder's name as the programmer wrote it: uniquify's suffix removed."
-  [s]
-  (if (symbol? s) (symbol (clojure.string/replace (name s) #"__\d+$" "")) s))
-
-(defn- gensym?
-  "A name a macro made up (doseq's `G__1`, a syntax-quoted `x__auto__`),
-  which the programmer never wrote and cannot find in their code."
-  [s]
-  (and (symbol? s) (boolean (re-find #"^G__\d+$|__auto__" (name (display s))))))
-
 (defn- check-overlaps
   "Destructuring consumes its source like a match; a pattern whose binders
   overlap (a key read twice, `:as` beside fields) copies the source, which
@@ -223,6 +185,59 @@
   "Core fns whose result holds a plain argument more than once."
   '#{repeat replicate constantly iterate cycle})
 
+(defn- call-head
+  "The fn a call-position ref names when the defn cannot see its body: a
+  core or qualified fn, or a free name no param, local or book name binds;
+  nil otherwise."
+  [{:keys [nm local-fns pset shadow]} f]
+  (when (ref? f)
+    (let [s (:name f)]
+      (cond
+        (= "clojure.core" (namespace s)) (symbol (name s))
+        (namespace s) s
+        (or (contains? local-fns s) (contains? pset s)
+            (= (qname-of s) (qname-of nm))
+            (and shadow (contains? shadow s))) nil
+        :else s))))
+
+(defn- captured
+  "The affine binders an fn node reads from outside itself."
+  [declared fnode]
+  (let [inner (into (set (map qname-of (binder-syms fnode)))
+                    (map (fn [f] (qname-of (:name f)))) (named-fns fnode))
+        acc (atom #{})]
+    (walk-ast fnode (fn [n] (when (and (ref? n)
+                                       (not (contains? inner (:name n)))
+                                       (= :1 (get declared (:name n))))
+                              (swap! acc conj (:name n)))))
+    @acc))
+
+(defn- check-capture-arg!
+  "One argument a of a call to target, whose core head (if it has one)
+  is head."
+  [{:keys [nm declared fn-locals]} head target a]
+  (let [fnode (cond (= :fn (:op a)) a
+                    (ref? a) (get fn-locals (:name a)))]
+    (when fnode
+      (when-let [c (first (sort (captured declared fnode)))]
+        (fail! "`" (display c) "` in `" nm "` is captured by a fn passed to `"
+               (display target) "`, which may be called more than once; "
+               "mark it ^:many or pass it as an argument")))
+    (when (and head (contains? duplicating-core (symbol (name head)))
+               (ref? a) (= :1 (get declared (:name a))))
+      (fail! "`" (display (:name a)) "` in `" nm "` is passed to `"
+             (display head) "`, which copies it; mark it ^:many"))))
+
+(defn- fn-bindings
+  "let/loop binders initialized to an fn, in a uniquified AST: name -> fn
+  node."
+  [body-ast]
+  (into {} (keep (fn [[b init]] (when (= :fn (:op init)) [(qname-of b) init])))
+        (let [acc (atom [])]
+          (walk-ast body-ast (fn [n] (when (contains? #{:let :loop} (:op n))
+                                       (swap! acc into (:bindings n)))))
+          @acc)))
+
 (defn- check-captures
   "A closure is affine and a core higher-order fn may call its fn argument
   any number of times, so an affine binder captured by a fn passed to one
@@ -234,54 +249,22 @@
   (let [declared (into {} (map (fn [p] [(qname-of p) (if (destructure-temp? p) :w
                                                          (ann/quantity-of p))]))
                        (concat (filter symbol? params) (binder-syms body-ast)))
-        fn-locals (into {} (keep (fn [[b init]] (when (= :fn (:op init)) [(qname-of b) init])))
-                        (let [acc (atom [])]
-                          (walk-ast body-ast (fn [n] (when (contains? #{:let :loop} (:op n))
-                                                       (swap! acc into (:bindings n)))))
-                          @acc))
-        local-fns (into (set (keys fn-locals))
-                        (map (fn [f] (qname-of (:name f)))) (named-fns body-ast))
-        pset (set (keys declared))
-        core-head (fn [f]
-                    (when (ref? f)
-                      (let [s (:name f)]
-                        (cond
-                          (= "clojure.core" (namespace s)) (symbol (name s))
-                          (namespace s) s
-                          (or (contains? local-fns s) (contains? pset s)
-                              (= (qname-of s) (qname-of nm))
-                              (and shadow (contains? shadow s))) nil
-                          :else s))))
-        captures (fn [fnode]
-                   (let [inner (into (set (map qname-of (binder-syms fnode)))
-                                     (map (fn [f] (qname-of (:name f)))) (named-fns fnode))
-                         acc (atom #{})]
-                     (walk-ast fnode (fn [n] (when (and (ref? n)
-                                                        (not (contains? inner (:name n)))
-                                                        (= :1 (get declared (:name n))))
-                                               (swap! acc conj (:name n)))))
-                     @acc))]
+        fn-locals (fn-bindings body-ast)
+        cx {:nm nm :shadow shadow :declared declared :fn-locals fn-locals
+            :pset (set (keys declared))
+            :local-fns (into (set (keys fn-locals))
+                             (map (fn [f] (qname-of (:name f)))) (named-fns body-ast))}]
     (walk-ast body-ast
       (fn [n]
         (when (= :invoke (:op n))
           (let [f (:fn n)
-                head (when-not (= :fn (:op f)) (core-head f))
-                param-head? (and (ref? f) (contains? pset (:name f))
-                                 (not (contains? local-fns (:name f))))
+                head (when-not (= :fn (:op f)) (call-head cx f))
+                param-head? (and (ref? f) (contains? (:pset cx) (:name f))
+                                 (not (contains? (:local-fns cx) (:name f))))
                 target (or head (when param-head? (:name f)))]
             (when target
               (doseq [a (:args n)]
-                (let [fnode (cond (= :fn (:op a)) a
-                                  (ref? a) (get fn-locals (:name a)))]
-                  (when fnode
-                    (when-let [c (first (sort (captures fnode)))]
-                      (fail! "`" (display c) "` in `" nm "` is captured by a fn passed to `"
-                             (display target) "`, which may be called more than once; "
-                             "mark it ^:many or pass it as an argument")))
-                  (when (and head (contains? duplicating-core (symbol (name head)))
-                             (ref? a) (= :1 (get declared (:name a))))
-                    (fail! "`" (display (:name a)) "` in `" nm "` is passed to `"
-                           (display head) "`, which copies it; mark it ^:many")))))))))))
+                (check-capture-arg! cx head target a)))))))))
 
 ;; --- termination ---------------------------------------------------------
 
@@ -293,510 +276,6 @@
                                (= (qname-of (:name (:fn n))) (qname-of self)))
                       (swap! acc conj n))))
     @acc))
-
-(defn- named-fns [ast]
-  (let [acc (atom [])]
-    (walk-ast ast (fn [n] (when (and (= :fn (:op n)) (:name n)) (swap! acc conj n))))
-    @acc))
-
-;; Bend's descent law: a self-call's arguments are read left to right, each
-;; passed unchanged until one is a strict subterm of ITS OWN column, and a
-;; column only shrinks where a test has refined it (a match arm, in Bend).
-;; Every term is traced to its origin: the frame column it copies, or the
-;; column it is a strict subterm of plus what each projection step needs
-;; proven.  Branch tests prove facts about columns along the path.
-
-(def ^:private shrink-needs
-  "A shrinking projection -> what its column must be proven to be: rest-like
-  steps need it non-empty ((rest ()) is ()), next-like steps non-nil, and
-  both need it finite ((rest (range)) never runs out); element reads need
-  it non-nil.  dec is tracked separately, per depth."
-  '{rest #{:empty :finite}, pop #{:empty :finite}, next #{:nil :finite},
-    nnext #{:nil :finite}, butlast #{:nil :finite},
-    first #{:nil}, second #{:nil}, last #{:nil}, peek #{:nil}, ffirst #{:nil}})
-
-(defn- lit-val [a] (when (and (map? a) (= :lit (:op a))) (:val a)))
-
-(defn- pos-int-lit? [a] (let [v (lit-val a)] (and (integer? v) (pos? v))))
-
-(defn- core-head
-  "The clojure.core fn an invoke calls, unless a param, local or book name
-  binds that name."
-  [t info]
-  (when (and (map? t) (= :invoke (:op t)) (ref? (:fn t)))
-    (let [s (:name (:fn t))]
-      (when (and (or (nil? (namespace s)) (= "clojure.core" (namespace s)))
-                 (not (contains? (:bound info) s)))
-        (symbol (name s))))))
-
-;; A place is a column and the path of structural reads below it, each
-;; read a template like (nth % 2) or (rest %).  A fact about a place also
-;; holds of every place above it: a read of nil or () is nil or (), so a
-;; value below that is non-nil or non-empty leaves the ones above it
-;; non-empty.
-
-(defn- shrink-step
-  "[step operand read]: step is :dec, :inc or a set of structural needs;
-  read is the structural read as a template over %, nil when an argument
-  other than the operand is not a literal.  A lookup with a default is not
-  a step: the default can hand the value back."
-  [t info]
-  (let [h (core-head t info)
-        args (:args t)
-        n (count args)
-        [a b] args
-        lit? (fn [x] (= :lit (:op x)))
-        hole? (fn [x] (= '% x))
-        read (fn [& xs] (when (every? (fn [x] (or (hole? x) (lit? x))) xs)
-                          (apply list h (map (fn [x] (if (hole? x) x (lit-val x))) xs))))]
-    (case h
-      dec (when (= n 1) [:dec a])
-      inc (when (= n 1) [:inc a])
-      ;; subtracting a literal k is k decs
-      - (when (and (= n 2) (pos-int-lit? b))
-          (if (= 1 (lit-val b)) [:dec a] [[:sub (lit-val b)] a]))
-      + (cond (and (= n 2) (= 1 (lit-val b))) [:inc a]
-              (and (= n 2) (= 1 (lit-val a))) [:inc b]
-              :else nil)
-      (rest pop next nnext butlast first second last peek ffirst)
-      (when (= n 1) [(get shrink-needs h) a (read '%)])
-      ;; a literal nil default cannot hand the column back: the read is
-      ;; an element or nil, both below a non-nil column
-      (nth get) (when (or (= n 2) (and (= n 3) (lit? (nth args 2))
-                                       (nil? (lit-val (nth args 2)))))
-                  [#{:nil} a (read '% b)])
-      drop (when (and (= n 2) (pos-int-lit? a)) [#{:empty :finite} b (read a '%)])
-      nthrest (when (and (= n 2) (pos-int-lit? b)) [#{:empty :finite} a (read '% b)])
-      nthnext (when (and (= n 2) (pos-int-lit? b)) [#{:nil :finite} a (read '% b)])
-      subvec (when (and (<= 2 n 3) (pos-int-lit? b))
-               [#{:empty :finite} a (apply read '% (rest args))])
-      nil)))
-
-(def ^:private finite-reads
-  "Reads that keep a finite collection finite."
-  '#{rest pop next nnext butlast drop nthrest nthnext subvec})
-
-(declare origin)
-
-(defn- num-need? [need] (and (vector? need) (= :num (first need))))
-
-(defn- numeric-only? [o] (every? num-need? (:needs o)))
-
-(defn- rebuild-origin
-  "A tagged vector, [:Tag f1 .. fn], whose fields are the fields of one
-  place, each read back at its own index, rebuilds that place: it is no
-  larger than it.  The rebuilt value is always non-nil, so it never feeds
-  a fact, and nothing is read below it."
-  [t info stop]
-  (let [items (when (and (= :vec (:op t)) (keyword? (lit-val (first (:items t)))))
-                (rest (:items t)))
-        os (map #(origin % info stop) items)
-        at (fn [i o] (when (and o (:exact? o) (zero? (:net o 0))
-                                (= (list 'nth '% (inc i)) (peek (:path o))))
-                       [(:col o) (pop (:path o))]))
-        places (map-indexed at os)]
-    (when (and (seq items) (every? some? places) (apply = places))
-      (let [[c p] (first places)]
-        {:col c :net 0 :path p :strict? (boolean (seq p)) :exact? false
-         :rebuilt? true :needs (into #{} (mapcat :needs) os)}))))
-
-(defn- origin
-  "Where `t` comes from, relative to the column names in `stop`:
-  {:col c :net 0 :strict? false :path []} for an unchanged copy of column
-  c; {:col c :strict? true :path p :needs #{..}} for a strict subterm at
-  the place [c p], where needs are what each read requires of the place
-  it reads (a bare need is on the column, [:at q need] on the place
-  [c q]); for a dec/inc chain, :net is how far below c the value sits and
-  each dec at depth k needs [:num k] (c minus k proven positive).  :exact?
-  is false when the value is at or below its place, not exactly there;
-  nothing is read below such a value.  Copies, (seq x), let chains,
-  destructure and match temporaries are followed; a loop binder outside
-  `stop` is opaque (recur rebinds it)."
-  [t info stop]
-  (cond
-    (ref? t)
-    (let [n (:name t)]
-      (cond
-        (contains? stop n) {:col n :net 0 :strict? false :needs #{} :path [] :exact? true}
-        (contains? (:loops info) n) nil
-        (contains? (:binds info) n) (origin (get (:binds info) n) info stop)
-        :else nil))
-
-    ;; destructure's map coercion and a match's tag read branch on the
-    ;; value's shape; both branches must agree on the column
-    (= :if (:op t))
-    (let [a (origin (:then t) info stop)
-          b (origin (:else t) info stop)
-          coercion? (contains? '#{seq? vector? map?} (core-head (:test t) info))]
-      (cond
-        (and a b (= (:col a) (:col b)) (= (:net a 0) (:net b 0)))
-        (let [pa (:path a) pb (:path b)
-              common (vec (map first (take-while (fn [[x y]] (= x y)) (map vector pa pb))))]
-          {:col (:col a) :net (:net a 0) :strict? (and (:strict? a) (:strict? b))
-           :needs (into (:needs a) (:needs b)) :path common
-           :exact? (and (:exact? a) (:exact? b) (= pa pb))
-           :rebuilt? (or (:rebuilt? a) (:rebuilt? b))})
-        (and coercion? (or a b) (not (and a b)))
-        (assoc (or a b) :strict? false :needs #{} :net 0)
-        :else nil))
-
-    (= :invoke (:op t))
-    (if-let [[step x read] (shrink-step t info)]
-      (when-let [o (origin x info stop)]
-        (case (if (vector? step) (first step) step)
-          :dec (when (numeric-only? o)
-                 (let [k (:net o 0)]
-                   (assoc o :net (inc k) :strict? true
-                          :needs (conj (:needs o) [:num k]))))
-          :sub (when (numeric-only? o)
-                 (let [k (:net o 0) d (second step)]
-                   (assoc o :net (+ k d) :strict? true
-                          :needs (into (:needs o) (for [j (range d)] [:num (+ k j)])))))
-          ;; inc undoes a dec; back at (or past) the column is not smaller
-          :inc (when (and (numeric-only? o) (pos? (:net o 0)))
-                 (let [k (dec (:net o 0))]
-                   (assoc o :net k :strict? (pos? k))))
-          ;; a structural read, at any depth of reads before it
-          (when (and (zero? (:net o 0)) (:exact? o) (not-any? num-need? (:needs o)))
-            (let [p (:path o)]
-              {:col (:col o) :net 0 :strict? true :path (if read (conj p read) p)
-               :exact? (some? read)
-               :needs (into (:needs o) (map #(if (empty? p) % [:at p %])) step)}))))
-      (when (and (= 'seq (core-head t info)) (= 1 (count (:args t))))
-        (origin (first (:args t)) info stop)))
-
-    (= :vec (:op t)) (rebuild-origin t info stop)
-
-    :else nil))
-
-(defn- place-of
-  "The place a fact about `o`'s value is about: its column, or [c path]."
-  [o]
-  (when (and o (not (:rebuilt? o)))
-    (if (empty? (:path o)) (:col o) [(:col o) (:path o)])))
-
-(declare test-facts*)
-
-(defn- bound-refs
-  "The names an integer bound is made of, or nil when e is not one: a name
-  known to hold a Nat or a count, or (count x) of a name.  A counter that
-  climbs to it stops once the names hold still."
-  [e info]
-  (cond
-    (ref? e) (let [n (:name e)
-                   init (get (:binds info) n)]
-               (when (or (contains? (:nat info) n)
-                         (and init (= 'count (core-head init info))))
-                 #{n}))
-    (and (= 'count (core-head e info)) (= 1 (count (:args e))) (ref? (first (:args e))))
-    #{(:name (first (:args e)))}
-    :else nil))
-
-(defn- below-facts
-  "#{[:below c refs]} when x is column c itself and y an integer bound made
-  of refs: x < y or x <= y, so c climbing by one runs out."
-  [x y info stop]
-  (let [o (origin x info stop)
-        refs (bound-refs y info)]
-    (if (and o refs (numeric-only? o) (zero? (:net o 0)) (not (:strict? o)) (empty? (:path o)))
-      #{[:below (:col o) refs]}
-      #{})))
-
-(defn- test-facts
-  "[then else]: the facts a branch test proves about columns, as sets of
-  [:pos c k] / [:nonzero c k] (c minus k is positive / nonzero),
-  [:nonempty place], [:nonnil place], [:eq c v] and [:below c refs] (c is
-  below an integer bound made of the names refs)."
-  [test info stop]
-  (let [h (core-head test info)
-        [a b] (:args test)
-        ;; `and` and `or` expand to (let [g x] (if g more g)) and
-        ;; (let [g x] (if g g more))
-        [g x body] (when (and (= :let (:op test)) (= 1 (count (:bindings test))))
-                     (let [[[g x]] (:bindings test)] [g x (:body test)]))
-        g-ref? (fn [e] (and (ref? e) (= g (:name e))))]
-    (cond
-      (and g (= :if (:op body)) (g-ref? (:test body)) (g-ref? (:else body)))
-      (let [[t1 _] (test-facts x info stop)
-            [t2 _] (test-facts (:then body) info stop)]
-        [(into t1 t2) #{}])
-
-      (and g (= :if (:op body)) (g-ref? (:test body)) (g-ref? (:then body)))
-      (let [[_ e1] (test-facts x info stop)
-            [_ e2] (test-facts (:else body) info stop)]
-        [#{} (into e1 e2)])
-
-      (and (contains? '#{< <= > >=} h) (= 2 (count (:args test))))
-      (let [[t e] (test-facts* test info stop)
-            up (fn [x y] (below-facts x y info stop))]
-        (if (contains? '#{< <=} h)
-          [(into t (up a b)) (into e (up b a))]
-          [(into t (up b a)) (into e (up a b))]))
-
-      :else (test-facts* test info stop))))
-
-(defn- test-facts*
-  "test-facts for a test that is not an and, an or or a comparison's bound."
-  [test info stop]
-  (let [col (fn [e] (place-of (origin e info stop)))
-        num (fn [e] (let [o (origin e info stop)]
-                      (when (and o (numeric-only? o)) [(:col o) (:net o 0)])))
-        num-fact (fn [f e] (if-let [[c k] (num e)] #{[f c k]} #{}))
-        one (fn [f c] (if c #{[f c]} #{}))
-        ;; e >= m: each depth below m is positive
-        at-least (fn [e m] (if-let [[c k] (num e)]
-                             (into #{} (for [j (range m)] [:pos c (+ k j)]))
-                             #{}))
-        ka (let [v (lit-val (first (:args test)))] (when (int? v) v))
-        kb (let [v (lit-val (second (:args test)))] (when (int? v) v))
-        h (core-head test info)
-        [a b] (:args test)
-        none [#{} #{}]]
-    (case h
-      zero? [#{} (num-fact :nonzero a)]
-      pos? [(num-fact :pos a) #{}]
-      (= ==) (let [[e v] (cond (lit-val b) [a (lit-val b)]
-                               (lit-val a) [b (lit-val a)]
-                               :else [nil nil])]
-               (cond
-                 (nil? e) none
-                 (= 0 v) [#{} (num-fact :nonzero e)]
-                 (integer? v) [(into (one :nonnil (col e))
-                                     (if-let [[c k] (num e)]
-                                       (if (zero? k) #{[:eq c v]} #{})
-                                       #{}))
-                               #{}]
-                 (some? v) [(one :nonnil (col e)) #{}]
-                 :else none))
-      ;; a comparison with an integer literal bounds the other side
-      < (cond (not= 2 (count (:args test))) none
-              kb [#{} (at-least a kb)]
-              ka [(at-least b (inc ka)) #{}]
-              :else none)
-      > (cond (not= 2 (count (:args test))) none
-              kb [(at-least a (inc kb)) #{}]
-              ka [#{} (at-least b ka)]
-              :else none)
-      <= (cond (not= 2 (count (:args test))) none
-               kb [#{} (at-least a (inc kb))]
-               ka [(at-least b ka) #{}]
-               :else none)
-      >= (cond (not= 2 (count (:args test))) none
-               kb [(at-least a kb) #{}]
-               ka [#{} (at-least b (inc ka))]
-               :else none)
-      (seq not-empty) [(one :nonempty (col a)) #{}]
-      empty? [#{} (one :nonempty (col a))]
-      nil? [#{} (one :nonnil (col a))]
-      (some? coll? map? vector? seq? sequential? list? set? string? contains?)
-      [(one :nonnil (col a)) #{}]
-      not (let [[t e] (test-facts a info stop)] [e t])
-      ;; any other test: a truthy value is non-nil
-      (if (or (ref? test) (origin test info stop))
-        [(one :nonnil (col test)) #{}]
-        none))))
-
-(defn- case-clause-facts
-  "Facts a `case` clause proves: when its test constants are all non-nil,
-  the scrutinee is non-nil there, and so is every place above it -- (first
-  nil) is nil."
-  [ast clause info stop]
-  (let [test (:test clause)
-        consts (if (seq? test) test [test])
-        place (place-of (origin (:scrut ast) info stop))]
-    (if (and place (seq consts) (every? some? consts))
-      #{[:nonnil place]}
-      #{})))
-
-(defn- split-place [place] (if (vector? place) place [place []]))
-
-(defn- prefix? [p q]
-  (and (<= (count p) (count q)) (= (seq p) (seq (take (count p) q)))))
-
-(defn- place-proven?
-  "A fact of one of `kinds` at the place [c p], or any fact strictly below
-  it: whatever is below a nil or empty place is nil or empty too."
-  [kinds c p facts]
-  (some (fn [[k place]]
-          (when (contains? #{:nonnil :nonempty} k)
-            (let [[fc fp] (split-place place)]
-              (and (= fc c) (prefix? p fp)
-                   (or (> (count fp) (count p)) (contains? kinds k))))))
-        facts))
-
-(defn- proven? [need c facts info]
-  (if (num-need? need)
-    (let [k (second need)]
-      (or (contains? facts [:pos c k])
-          (and (contains? (:nat info) c) (contains? facts [:nonzero c k]))))
-    (let [[p need] (if (vector? need) [(second need) (nth need 2)] [[] need])]
-      (case need
-        :empty (place-proven? #{:nonempty} c p facts)
-        :nil (place-proven? #{:nonnil :nonempty} c p facts)
-        ;; below the column, only reads that keep a collection finite
-        :finite (and (contains? (:finite info) c)
-                     (every? #(contains? finite-reads (first %)) p))))))
-
-(defn- literal-smaller? [a c facts]
-  (let [v (lit-val a)]
-    (and (integer? v) (>= v 0)
-         (some (fn [f] (and (= :eq (first f)) (= c (second f)) (< v (nth f 2))))
-               facts))))
-
-(defn- place-text
-  "The place [c p] as the Clojure form that reads it."
-  [c p]
-  (reduce (fn [e read] (map (fn [x] (if (= '% x) e x)) read)) (display c) p))
-
-(defn- need-text [need c]
-  (if (num-need? need)
-    (let [c (display c)
-          k (second need)
-          v (if (zero? k) (str "`" c "`") (str "`" c "` minus " k))]
-      (str "`" c "` must first be tested so that " v " is positive (a `pos?` "
-           "test), or nonzero (a `zero?` test) when `" c "` is a Nat"))
-    (let [[p need] (if (vector? need) [(second need) (nth need 2)] [[] need])
-          c (pr-str (place-text c p))]
-      (case need
-        :empty (str "`" c "` must first be tested non-empty (a `seq` or `empty?` test)")
-        :nil (str "`" c "` must first be tested non-nil (a truthiness, `some?` or `seq` test)")
-        :finite (str "`" c "` must be a finite collection: give it the type (List T), "
-                     "(Vec T), (Set T), (Map K V) or a datatype -- with `ann` in a "
-                     "spec, or an annotation -- a lazy seq may never run out")))))
-
-(defn- check-descent!
-  "Bend's descent law at one self-call or recur: the arguments before the
-  shrinking one pass their columns unchanged, and the shrinking one is a
-  strict subterm of its own column under a guard proving the shrink."
-  [nm args names facts info & [what where]]
-  (let [what (or what (str "recursive call to `" nm "`"))
-        where (or where "parameters")
-        stop (set names)
-        os (mapv #(origin % info stop) args)
-        own? (fn [i] (let [o (nth os i)] (and o (= (:col o) (nth names i nil)))))
-        unchanged? (fn [n] (let [j (.indexOf ^java.util.List names n)]
-                             (or (neg? j)
-                                 (let [o (nth os j nil)]
-                                   (and o (= n (:col o)) (not (:strict? o)) (zero? (:net o 0))
-                                        (empty? (:path o)))))))
-        ;; (inc c) under c < bound, the bound's names held still: bound
-        ;; minus c shrinks, and c, a Nat, is an integer, so it runs out
-        climbs? (fn [i]
-                  (let [c (nth names i nil)
-                        [step x] (shrink-step (nth args i) info)]
-                    (and c (= :inc step) (ref? x) (= c (:name x)) (contains? (:nat info) c)
-                         (some (fn [[k fc refs]] (and (= :below k) (= c fc) (every? unchanged? refs)))
-                               facts))))
-        smaller (fn [i] (or (literal-smaller? (nth args i) (nth names i nil) facts)
-                            (and (own? i) (:strict? (nth os i)))
-                            (climbs? i)))
-        idx (first (filter smaller (range (count args))))]
-    (when (nil? idx)
-      (fail! what " does not descend: no argument is a "
-             "structurally smaller part of its own parameter (destructure it, "
-             "or use dec/rest/next of it under a test)"))
-    (dotimes [i idx]
-      (when-not (and (own? i) (not (:strict? (nth os i))))
-        (fail! what " does not descend: argument " (inc i)
-               " before the shrinking one must be passed unchanged; put `"
-               (display (nth names idx)) "` first in the " where)))
-    (when-not (or (literal-smaller? (nth args idx) (nth names idx) facts) (climbs? idx))
-      (let [c (nth names idx)]
-        (doseq [need (sort-by pr-str (:needs (nth os idx)))]
-          (when-not (proven? need c facts info)
-            (let [shown (get (:sources info) c c)]
-              (if (gensym? shown)
-                (fail! what " does not descend: it walks an expression writ does not "
-                       "know is finite; walk a name with a type such as (List T), "
-                       "a lazy seq may never run out")
-                (fail! what " does not descend: argument "
-                       (inc idx) " shrinks `" (display shown) "` without a guard; "
-                       (need-text need shown))))))))))
-
-(defn- term-info
-  "What origin tracing needs about a body: let binders -> init, loop binder
-  names (opaque), every name a projection could be shadowed by, the
-  columns known to be Nat, and those known to be finite collections."
-  [params ast shadow tenv]
-  (let [tenv (or tenv {})
-        ;; a record's fields are finite too: (vals (:lots stock))
-        finite-type? (fn [t]
-                       (and (some? t)
-                            (or (= 'String t)
-                                (and (seq? t) (contains? '#{List Vec Set Map Tuple Opt} (first t)))
-                                (and (map? t) (seq t))
-                                (and (symbol? t) (contains? tenv t) (not (:tvar (get tenv t))))
-                                (and (seq? t) (contains? tenv (first t))))))
-        binds (atom {})
-        loops (atom #{})
-        sources (atom {})
-        nat (atom (into #{} (comp (filter #(= 'Nat (ty/binder-type % tenv)))
-                                  (map qname-of))
-                        params))
-        finite (atom (into #{} (comp (filter #(finite-type? (ty/binder-type % tenv)))
-                                     (map qname-of))
-                           params))
-        ;; a copy of a finite collection, or what a collection fn makes of
-        ;; one, is finite: (rest xs), (drop 2 xs), (filter p xs), ...
-        copy-of (fn copy-of [init s]
-                  (let [h (when (= :invoke (:op init)) (core-head init {:bound #{}}))
-                        args (:args init)
-                        coll (case h
-                               (seq vec rest next nnext butlast pop distinct reverse vals keys)
-                               (when (= 1 (count args)) (first args))
-                               (drop filter remove keep take-while drop-while sort sort-by)
-                               (when (<= 1 (count args)) (last args))
-                               ;; a part of a value: every value of a type is
-                               ;; finite, only code makes an endless seq
-                               (get get-in) (first args)
-                               map (when (<= 2 (count args)) (some #(when (copy-of % s) %) (rest args)))
-                               (nthrest nthnext subvec) (first args)
-                               nil)]
-                    (cond
-                      coll (copy-of coll s)
-                      ;; (:lots stock), a field of a finite value
-                      (and (= :invoke (:op init)) (keyword? (lit-val (:fn init))) (= 1 (count args)))
-                      (copy-of (first args) s)
-                      (ref? init) (contains? s (qname-of (:name init)))
-                      :else false)))]
-    (walk-ast ast
-      (fn [n]
-        (case (:op n)
-          :let (doseq [[b init] (:bindings n)]
-                 (swap! binds assoc b init)
-                 ;; a let can't rebind, so a copy of a Nat stays one
-                 (when (or (= 'Nat (ty/binder-type b tenv))
-                           (let [v (lit-val init)] (and (integer? v) (>= v 0)))
-                           (and (ref? init) (contains? @nat (qname-of (:name init)))))
-                   (swap! nat conj b))
-                 ;; (let [lots (sort-by :expires (vals m))] (loop [lots lots] ...))
-                 (when (copy-of init @finite)
-                   (swap! finite conj (qname-of b))))
-          :loop (doseq [[b init] (:bindings n)]
-                  (swap! loops conj b)
-                  (when (gensym? b)
-                    (let [x (if (and (= :invoke (:op init)) (= 1 (count (:args init)))
-                                     (contains? '#{seq vec} (core-head init {:bound #{}})))
-                              (first (:args init))
-                              init)]
-                      (when (ref? x) (swap! sources assoc b (:name x)))))
-                  (when (or (= 'Nat (ty/binder-type b tenv))
-                            (let [v (lit-val init)] (and (integer? v) (>= v 0)))
-                            (and (ref? init) (contains? @nat (qname-of (:name init))))
-                            (= 'count (core-head init {:bound #{}})))
-                    (swap! nat conj b))
-                  (when (or (finite-type? (ty/binder-type b tenv))
-                            (copy-of init @finite))
-                    (swap! finite conj b)))
-          nil)))
-    {:binds @binds
-     :loops @loops
-     :sources @sources
-     :param-types (into {} (map (fn [p] [(qname-of p) (ty/binder-type p tenv)])
-                                (remove #{'&} params)))
-     :nat @nat
-     :finite @finite
-     :bound (into (set shadow) (comp (remove nil?) (map qname-of)) params)}))
 
 (defn- self-escape! [nm]
   (fail! "`" nm "` refers to itself as a value; a self-reference must be the "
@@ -872,96 +351,135 @@
                  (doseq [c (distinct (remove nil? t))] (walk c loops-t true))))]
     (walk ast [seed] true)))
 
+(defn- check-measured!
+  "A self-call or recur under declared measures: deferred to laws under
+  decreases-via, else certified here."
+  [ctx self args recur?]
+  (let [{:keys [measures self-params info path requires]} ctx]
+    (if (:decreases-via? ctx)
+      (termination/defer! self measures self-params args info path
+                          requires recur? *decreases-obligations*)
+      (measure/check! self measures self-params args info path requires
+                      (if recur? true *inferring*)))))
+
+(defn- check-recur!
+  "A recur must be in tail position, marked, not across a try, rebind its
+  frame's slots and descend against that frame."
+  [ast loops ctx tail? tries facts]
+  (let [{:keys [nm marked? info]} ctx
+        fr (peek loops)
+        names (vec (:names fr))
+        slots (or (:slots fr) (count names))]
+    (when-not tail?
+      (fail! "`recur` in `" nm "` must be in tail position"))
+    (when-not marked?
+      (fail! "`" nm "` recurs through `loop`/`recur`: mark it "
+             "^{:writ/descend true} so the recursion is checked to descend"))
+    (when (> tries (or (:tries fr) 0))
+      (fail! "`recur` in `" nm "` cannot cross a `try`; Clojure compiles it "
+             "only inside the try's own loop"))
+    (when (not= (count (:args ast)) slots)
+      (fail! "`recur` in `" nm "` rebinds " slots " value(s) but is passed "
+             (count (:args ast))))
+    (cond
+      (and (:measures ctx) (:defn? fr))
+      (check-measured! ctx nm (:args ast) true)
+
+      (:loop-spec? fr)
+      nil
+
+      :else
+      (check-descent! nm (:args ast) names facts info
+                      (if (and (seq names) (every? gensym? names))
+                        (str "a macro's loop in `" nm "`, such as a `doseq`,")
+                        (str "`recur` in `" nm "`"))
+                      (if (:loop? fr) "`loop` bindings" "parameters")))))
+
+(defn- check-self-call!
+  "A call to `self` must be marked and descend against `self-params`."
+  [ast ctx facts]
+  (let [{:keys [self self-params marked? info]} ctx]
+    (when-not marked?
+      (fail! "`" self "` is recursive: mark it ^{:writ/descend true} so every "
+             "call is checked to descend"))
+    (if (:measures ctx)
+      (check-measured! ctx self (:args ast) false)
+      (check-descent! self (:args ast) (mapv qname-of (filter some? self-params))
+                      facts info))))
+
+(defn- inner-loops
+  "The loop frames under ast: a loop or fn pushes its own recur frame."
+  [ast loops ctx tries]
+  (case (:op ast)
+    :loop (conj loops (assoc (frame (map first (:bindings ast)))
+                             :tries tries :loop? true
+                             :loop-spec? (identical? ast (:loop-spec-ast ctx))))
+    :fn   (conj loops (assoc (frame (filter some? (:params ast)))
+                             :tries tries))
+    loops))
+
+(defn- case-default-condition
+  "The path condition of a case's default: no clause's constant matched."
+  [ast]
+  (ast-not (case-condition (:scrut ast)
+                           (mapcat #(let [t (:test %)] (if (seq? t) t [t]))
+                                   (:clauses ast)))))
+
+(defn- walk-case
+  "walk-term-children for a case: each clause body knows its constants
+  matched, the default that none did."
+  [ast ctx {:keys [loops loops-t tail? facts stop go]}]
+  (go (:scrut ast) loops false facts)
+  (doseq [cl (:clauses ast)]
+    (go (:body cl) loops-t tail? (into facts (case-clause-facts ast cl (:info ctx) stop))
+        (conj (:path ctx) [(case-condition (:scrut ast) (:test cl)) true])))
+  (go (:default ast) loops-t tail? facts
+      (conj (:path ctx) [(case-default-condition ast) true])))
+
+(defn- walk-term-children
+  "Walk ast's children, each with the frames, facts and path condition its
+  position gives it."
+  [ast loops ctx tail? tries facts self?]
+  (let [info (:info ctx)
+        stop (into (set (map qname-of (filter some? (:self-params ctx))))
+                   (mapcat :names) loops)
+        [ft fe] (when (= :if (:op ast)) (test-facts (:test ast) info stop))
+        loops-t (inner-loops ast loops ctx tries)
+        tries* (if (:writ/try? ast) (inc tries) tries)
+        go (fn go
+             ([c ls tail? fs] (go c ls tail? fs (:path ctx)))
+             ([c ls tail? fs path]
+              (when (map? c) (walk-term c ls (assoc ctx :path path) tail? tries* fs))))]
+    (case (:op ast)
+      :case (walk-case ast ctx {:loops loops :loops-t loops-t :tail? tail?
+                                :facts facts :stop stop :go go})
+      :if (do (go (:test ast) loops false facts)
+              (go (:then ast) loops-t tail? (into facts ft) (conj (:path ctx) [(:test ast) true]))
+              (go (:else ast) loops-t tail? (into facts fe) (conj (:path ctx) [(:test ast) false])))
+      ;; the head of a self-call is the call, not an escaping value
+      :invoke (do (when-not (self? (:fn ast)) (go (:fn ast) loops false facts))
+                  (doseq [a (:args ast)] (go a loops false facts)))
+      (let [[nt t] (ast-tail-bags ast)]
+        (doseq [c (distinct (remove nil? nt))] (go c loops false facts))
+        ;; an fn and a loop each open their own recur frame, so their body
+        ;; is in tail position whatever position the fn or loop is in
+        (doseq [c (distinct (remove nil? t))]
+          (go c loops-t (if (#{:fn :loop} (:op ast)) true tail?) facts))))))
+
 (defn- walk-term
   "Walk a body under its loop frames and the facts its branch tests prove.
   A recur must be in tail position, marked, not across a try, and descend
   against its own frame; a call to `self` must be marked and descend
   against `self-params`; `self` anywhere else is an escaping value."
   [ast loops ctx tail? tries facts]
-  (let [{:keys [nm self self-params marked? info]} ctx
+  (let [self (:self ctx)
         self? (fn [t] (and (ref? t) (= (qname-of (:name t)) (qname-of self))))]
     (when (and (self? ast)) (self-escape! self))
     (when (= :recur (:op ast))
-      (when-not tail?
-        (fail! "`recur` in `" nm "` must be in tail position"))
-      (when-not marked?
-        (fail! "`" nm "` recurs through `loop`/`recur`: mark it "
-               "^{:writ/descend true} so the recursion is checked to descend"))
-      (let [fr (peek loops)
-            names (vec (:names fr))
-            slots (or (:slots fr) (count names))]
-        (when (> tries (or (:tries fr) 0))
-          (fail! "`recur` in `" nm "` cannot cross a `try`; Clojure compiles it "
-                 "only inside the try's own loop"))
-        (when (not= (count (:args ast)) slots)
-          (fail! "`recur` in `" nm "` rebinds " slots " value(s) but is passed "
-                 (count (:args ast))))
-        (cond
-          (and (:measures ctx) (:defn? fr))
-          (if (:decreases-via? ctx)
-            (termination/defer! nm (:measures ctx) self-params (:args ast) info (:path ctx)
-                                (:requires ctx) true *decreases-obligations*)
-            (measure/check! nm (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx) true))
-
-          (:loop-spec? fr)
-          nil
-
-          :else
-          (check-descent! nm (:args ast) names facts info
-                          (if (and (seq names) (every? gensym? names))
-                            (str "a macro's loop in `" nm "`, such as a `doseq`,")
-                            (str "`recur` in `" nm "`"))
-                          (if (:loop? fr) "`loop` bindings" "parameters")))))
+      (check-recur! ast loops ctx tail? tries facts))
     (when (and (= :invoke (:op ast)) (self? (:fn ast)))
-      (when-not marked?
-        (fail! "`" self "` is recursive: mark it ^{:writ/descend true} so every "
-               "call is checked to descend"))
-      (if (:measures ctx)
-        (if (:decreases-via? ctx)
-          (termination/defer! self (:measures ctx) self-params (:args ast) info (:path ctx)
-                              (:requires ctx) false *decreases-obligations*)
-          (measure/check! self (:measures ctx) self-params (:args ast) info (:path ctx) (:requires ctx)
-                          *inferring*))
-        (check-descent! self (:args ast) (mapv qname-of (filter some? self-params))
-                        facts info)))
-    (let [stop (into (set (map qname-of (filter some? self-params)))
-                     (mapcat :names) loops)
-          [ft fe] (when (= :if (:op ast)) (test-facts (:test ast) info stop))
-          loops-t (case (:op ast)
-                    :loop (conj loops (assoc (frame (map first (:bindings ast)))
-                                             :tries tries :loop? true
-                                             :loop-spec? (identical? ast (:loop-spec-ast ctx))))
-                    :fn   (conj loops (assoc (frame (filter some? (:params ast)))
-                                             :tries tries))
-                    loops)
-          tries* (if (:writ/try? ast) (inc tries) tries)
-          go (fn go
-               ([c ls tail? fs] (go c ls tail? fs (:path ctx)))
-               ([c ls tail? fs path]
-                (when (map? c) (walk-term c ls (assoc ctx :path path) tail? tries* fs))))]
-      (case (:op ast)
-        :case (do (go (:scrut ast) loops false facts)
-                  (doseq [cl (:clauses ast)]
-                    (go (:body cl) loops-t tail? (into facts (case-clause-facts ast cl info stop))
-                        (conj (:path ctx) [(case-condition (:scrut ast) (:test cl)) true])))
-                  (go (:default ast) loops-t tail? facts
-                      (conj (:path ctx)
-                            [(ast-not (case-condition (:scrut ast)
-                                                     (mapcat #(let [t (:test %)] (if (seq? t) t [t]))
-                                                             (:clauses ast))))
-                             true])))
-        :if (do (go (:test ast) loops false facts)
-                (go (:then ast) loops-t tail? (into facts ft) (conj (:path ctx) [(:test ast) true]))
-                (go (:else ast) loops-t tail? (into facts fe) (conj (:path ctx) [(:test ast) false])))
-        ;; the head of a self-call is the call, not an escaping value
-        :invoke (do (when-not (self? (:fn ast)) (go (:fn ast) loops false facts))
-                    (doseq [a (:args ast)] (go a loops false facts)))
-        (let [[nt t] (ast-tail-bags ast)]
-          (doseq [c (distinct (remove nil? nt))] (go c loops false facts))
-          ;; an fn and a loop each open their own recur frame, so their body
-          ;; is in tail position whatever position the fn or loop is in
-          (doseq [c (distinct (remove nil? t))]
-            (go c loops-t (if (#{:fn :loop} (:op ast)) true tail?) facts)))))))
+      (check-self-call! ast ctx facts))
+    (walk-term-children ast loops ctx tail? tries facts self?)))
 
 (defn- linear-measures?
   "Whether the measures read in the solver's linear integer fragment; any
@@ -977,40 +495,40 @@
   "The first guard-read measure under which every self-call of nm
   provably decreases, or nil. Only the linear solver is consulted, so an
   inferred measure is as certain as a declared one."
-  [nm params body-ast marked? shadow tenv requires]
+  [nm params body-ast {:keys [tenv] :as opts}]
   (when (some #(#{'Nat 'Int} (ty/binder-type % tenv)) (remove #{'&} (filter some? params)))
     (binding [*decreases-via* #{} *decreases-obligations* nil *inferring* true]
       (some (fn [ms]
-              (try (check-termination* nm params body-ast marked? shadow tenv ms requires)
+              (try (check-termination* nm params body-ast (assoc opts :measures ms))
                    ms
                    (catch clojure.lang.ExceptionInfo _ nil)))
             (termination/guard-measures body-ast)))))
 
 (defn- check-termination
-  ([nm params body-ast marked? shadow tenv]
-   (check-termination nm params body-ast marked? shadow tenv nil nil))
-  ([nm params body-ast marked? shadow tenv measures requires]
-   (if (nil? measures)
-     (try
-       (check-termination* nm params body-ast marked? shadow tenv nil requires)
-       (catch clojure.lang.ExceptionInfo e
-         (if (and (:writ/error (ex-data e)) (re-find #"does not descend" (ex-message e)))
-           (when-not (infer-measures nm params body-ast marked? shadow tenv requires)
-             (throw (ex-info (str (ex-message e) "; or give it a :decreases measure (in the fn's `ann`, or a `loop-spec` for a `loop`)")
-                             (ex-data e))))
-           (throw e))))
-     (check-termination* nm params body-ast marked? shadow tenv measures requires))))
+  "opts: :marked?, :shadow, :tenv, and the declared :measures and
+  :requires, if any."
+  [nm params body-ast opts]
+  (if (nil? (:measures opts))
+    (try
+      (check-termination* nm params body-ast opts)
+      (catch clojure.lang.ExceptionInfo e
+        (if (and (:writ/error (ex-data e)) (re-find #"does not descend" (ex-message e)))
+          (when-not (infer-measures nm params body-ast opts)
+            (throw (ex-info (str (ex-message e) "; or give it a :decreases measure (in the fn's `ann`, or a `loop-spec` for a `loop`)")
+                            (ex-data e))))
+          (throw e))))
+    (check-termination* nm params body-ast opts)))
 
 (defn- check-termination*
-  [nm params body-ast marked? shadow tenv measures requires]
-   (let [info (term-info params body-ast shadow tenv)
-         ;; a measure outside the linear fragment becomes proof-required
-         ;; laws when a spec is there to prove them
-         via? (or (contains? *decreases-via* nm)
-                  (and measures *decreases-obligations*
-                       (not (linear-measures? measures (filter some? params) info))))]
-     (when (and measures (not via?))
-       (measure/validate! measures (filter some? params) info))
+  [nm params body-ast {:keys [marked? shadow tenv measures requires]}]
+  (let [info (term-info params body-ast shadow tenv)
+        ;; a measure outside the linear fragment becomes proof-required
+        ;; laws when a spec is there to prove them
+        via? (or (contains? *decreases-via* nm)
+                 (and measures *decreases-obligations*
+                      (not (linear-measures? measures (filter some? params) info))))]
+    (when (and measures (not via?))
+      (measure/validate! measures (filter some? params) info))
     ;; the defn body is itself an implicit loop: a tail recur there rebinds
     ;; the defn's own params, so the loop stack is seeded with them
     (walk-term body-ast [(assoc (frame (filter some? params)) :tries 0 :defn? true)]
@@ -1085,6 +603,70 @@
 
 ;; --- reusable functions (BendTT: + never forms over a function type) ------
 
+(defn- many-binding?
+  "Whether a let/loop binder form marks any of its names ^:many."
+  [b]
+  (some (fn [x] (= :w (ann/quantity-of x))) (l/binding-names b)))
+
+(defn- note-fn-local!
+  "Add binder b's names to the fn-locals atom when it is marked ^:many and
+  init is an fn, or a copy of a name already known to hold one."
+  [fn-locals base b init]
+  (let [bs (mapv qname-of (l/binding-names b))]
+    (when (many-binding? b)
+      (cond
+        (= :fn (:op init))
+        (swap! fn-locals into bs)
+
+        (ref? init)
+        (let [src (qname-of (:name init))]
+          (when (or (contains? @fn-locals src)
+                    (contains? base src))
+            (swap! fn-locals into bs)))))))
+
+(defn- reusable-fn-locals
+  "let/loop locals marked ^:many and bound to an fn value, directly or
+  through a chain of copies from one of them or from a name in base."
+  [body-ast base]
+  (let [fn-locals (atom #{})]
+    (walk-ast body-ast
+              (fn [n]
+                (when (contains? #{:let :loop} (:op n))
+                  (doseq [[b init] (:bindings n)]
+                    (note-fn-local! fn-locals base b init)))))
+    @fn-locals))
+
+(defn- check-reusable-params!
+  "An untyped reusable fn param; a typed one answers to the Data proof in
+  writ.types."
+  [nm n]
+  (doseq [p (remove nil? (:params n))]
+    (when (and (= :w (ann/quantity-of p)) (nil? (ty/binder-type p {}))
+               (nil? (:tag (meta p))) (nil? (:writ/type (meta p))))
+      (fail! "`" p "` in `" nm "` cannot be reusable (^:many): "
+             "a function is never reusable"))))
+
+(defn- check-reusable-bindings! [nm n]
+  (doseq [[b init] (:bindings n)]
+    (when (and (= :fn (:op init)) (many-binding? b))
+      (fail! "`" (first (l/binding-names b)) "` in `" nm
+             "` cannot be reusable (^:many): it is bound to a "
+             "function, and a function type cannot be reused"))))
+
+(defn- check-applied-reusable! [nm pq fn-locals n]
+  (let [callee (when (ref? (:fn n)) (qname-of (:name (:fn n))))
+        info (get pq callee)]
+    (cond
+      ;; an applied untyped parameter is a function; a typed one
+      ;; answers to the kind rule, which owns reusable binders
+      (and info (= :w (:q info)) (not (:typed? info)))
+      (fail! "`" callee "` in `" nm "` cannot be reusable (^:many): "
+             "it is applied, and a function is never reusable")
+
+      (contains? fn-locals callee)
+      (fail! "`" callee "` in `" nm "` cannot be reusable (^:many): "
+             "it is applied, and a function type cannot be reused"))))
+
 (defn- check-fn-reuse
   "A function is never reusable.  Quantity checking alone cannot know a
   binder's kind, so the reuse gate runs here for every binder that does not
@@ -1100,53 +682,13 @@
                                            (not (kind/function-type? (:tag (meta %))))))
                               (map qname-of))
                        params)
-        fn-locals (atom #{})
-        _ (walk-ast body-ast
-                    (fn [n]
-                      (when (contains? #{:let :loop} (:op n))
-                        (doseq [[b init] (:bindings n)]
-                          (let [bs (mapv qname-of (l/binding-names b))
-                                many? (some (fn [x] (= :w (ann/quantity-of x)))
-                                            (l/binding-names b))]
-                            (when many?
-                              (cond
-                                (= :fn (:op init))
-                                (swap! fn-locals into bs)
-
-                                (ref? init)
-                                (let [src (qname-of (:name init))]
-                                  (when (or (contains? @fn-locals src)
-                                            (contains? base src))
-                                    (swap! fn-locals into bs))))))))))]
+        fn-locals (reusable-fn-locals body-ast base)]
     (walk-ast body-ast
       (fn [n]
         (case (:op n)
-          ;; an untyped reusable fn param; a typed one answers to the
-          ;; Data proof in writ.types
-          :fn (doseq [p (remove nil? (:params n))]
-                (when (and (= :w (ann/quantity-of p)) (nil? (ty/binder-type p {}))
-                           (nil? (:tag (meta p))) (nil? (:writ/type (meta p))))
-                  (fail! "`" p "` in `" nm "` cannot be reusable (^:many): "
-                         "a function is never reusable")))
-          (:let :loop) (doseq [[b init] (:bindings n)]
-                         (when (and (= :fn (:op init))
-                                    (some (fn [x] (= :w (ann/quantity-of x)))
-                                          (l/binding-names b)))
-                           (fail! "`" (first (l/binding-names b)) "` in `" nm
-                                  "` cannot be reusable (^:many): it is bound to a "
-                                  "function, and a function type cannot be reused")))
-          :invoke (let [callee (when (ref? (:fn n)) (qname-of (:name (:fn n))))
-                        info (get pq callee)]
-                    (cond
-                      ;; an applied untyped parameter is a function; a typed one
-                      ;; answers to the kind rule, which owns reusable binders
-                      (and info (= :w (:q info)) (not (:typed? info)))
-                      (fail! "`" callee "` in `" nm "` cannot be reusable (^:many): "
-                             "it is applied, and a function is never reusable")
-
-                      (contains? @fn-locals callee)
-                      (fail! "`" callee "` in `" nm "` cannot be reusable (^:many): "
-                             "it is applied, and a function type cannot be reused")))
+          :fn (check-reusable-params! nm n)
+          (:let :loop) (check-reusable-bindings! nm n)
+          :invoke (check-applied-reusable! nm pq fn-locals n)
           nil)))))
 
 ;; --- ordering ------------------------------------------------------------
@@ -1313,140 +855,177 @@
          "`match` pattern -- w/data declares a type for the checker, and a book "
          "takes data apart, it does not build it"))
 
+;; check-names walks a body with a context map cx: :nm, :ok, :shadow and
+;; :arities as passed in, :core (clojure.core less the book's names), :pset
+;; (params and local binders), :self-ar (the defn's own arity) and
+;; :local-fns (named local fns).
+
+(defn- check-core-call!
+  "clojure.core/x is the core fn whatever the book binds."
+  [{:keys [nm]} n]
+  (let [target (qname-of (:name (:fn n)))
+        n* (count (:args n))]
+    (when-let [ar (get core-arities target)]
+      (check-arity! (:name (:fn n)) ar n*))
+    (check-pairs! nm target n*)))
+
+(defn- check-var-call! [n]
+  (when-not (= 1 (count (:args n)))
+    (fail! "Wrong number of args to var, had: "
+           (count (:args n))))
+  (let [a (first (:args n))]
+    (when-not (and (map? a) (= :ref (:op a))
+                   (symbol? (:name a)))
+      (fail! "The argument to `var` must be a symbol"))))
+
+(defn- check-special-head!
+  "Heads that are never book code: set!, a nested definition, a malformed
+  var, and the JVM special forms typed.clj.analyzer parses."
+  [target n]
+  (cond
+    (= target 'set!)
+    (fail! "`set!` mutates a var; writ checks pure code, "
+           "and an affine value cannot be mutated")
+
+    (contains? nested-def-heads (name target))
+    (fail! "`" target "` inside a body is not supported: "
+           "a book defines names at the top level only, in book order")
+
+    (= target 'var)
+    (check-var-call! n)
+
+    (or (contains? '#{throw new monitor-enter monitor-exit
+                    reify* deftype* case* import*} target)
+        (.startsWith (name target) "."))
+    (fail! "`" target "` is host interop or effect code; "
+           "writ checks pure data-and-functions code only")))
+
+(defn- check-book-value!
+  "w/data declares types for the checker only; a book takes data apart,
+  it never builds it, and a type name is not a value or a fn."
+  [{:keys [nm arities pset]} target]
+  (when (and (not (contains? pset target)) arities
+             (:ctor (get arities target)))
+    (ctor-built! target nm))
+  (when (and (not (contains? pset target)) arities
+             (:type (get arities target)))
+    (type-used! target nm)))
+
+(defn- call-arity
+  "The arity a call to target must match: book fns and ctors first, then
+  the defn's own, then the core table for names the book does not bind;
+  nil when a local binder or local fn shadows them."
+  [{:keys [nm arities shadow pset local-fns self-ar]} target]
+  (and (not (contains? pset target))
+       (not (contains? local-fns target))
+       (or (and arities (get arities target))
+           (when (= target (qname-of nm)) self-ar)
+           (when-not (and shadow
+                          (contains? shadow target))
+             (get core-arities target)))))
+
+(defn- check-call-arity!
+  "A book is never evaluated, so writ owns the arity contract the host
+  would enforce with a runtime ArityException.  A book-bound non-fn name
+  is the book's value, never the core one."
+  [{:keys [nm ok] :as cx} target n]
+  (when-let [ar (call-arity cx target)]
+    (if (= ar :not-fn)
+      ;; a constant bound by an EARLIER def is not
+      ;; callable at any arity; a forward reference stays
+      ;; an ordering error, reported by the ok-gate below
+      (when (and (some? ok) (contains? ok target))
+        (fail! "`" target "` in `" nm "` is not a function; "
+               "a constant defined in this book cannot be called"))
+      (check-arity! target ar (count (:args n))))))
+
+(defn- core-pairs-target?
+  "Whether a call to target reaches the core fn, so its key/value pair
+  tail is checked: no param, local, local fn, book name or self binds it."
+  [{:keys [nm arities shadow pset local-fns]} target]
+  (and (not (contains? pset target))
+       (not (contains? local-fns target))
+       (not (and arities (get arities target)))
+       (not= target (qname-of nm))
+       (not (and shadow (contains? shadow target)))))
+
+(defn- unknown-name?
+  "Whether target is bound by nothing the defn can see: not a param,
+  local, local fn, core fn, earlier book name or the defn itself."
+  [{:keys [nm ok core pset local-fns]} target]
+  (and (not (contains? pset target))
+       (not (contains? local-fns target))
+       (not (contains? core target))
+       (not (contains? ok target))
+       (not= target (qname-of nm))))
+
+(defn- order-fail! [nm target]
+  (fail! "`" target "` is used in `" nm
+         "` but is defined later or is not a known name; "
+         "Bend's defs reference earlier names only"))
+
+(defn- check-unqualified-call!
+  "A call whose head is an unqualified name: special heads, book values,
+  arity, pair tails, and with `ok` the ordering rule."
+  [{:keys [nm ok] :as cx} n]
+  (let [target (qname-of (:name (:fn n)))]
+    (check-special-head! target n)
+    (check-book-value! cx target)
+    (check-call-arity! cx target n)
+    ;; key/value pair tails of core fns the book does not bind
+    (when (core-pairs-target? cx target)
+      (check-pairs! nm target (count (:args n))))
+    ;; (var x) reads a value, so x itself is checked as a reference
+    (when (and (some? ok) (not= target 'var) (unknown-name? cx target))
+      (order-fail! nm target))))
+
+(defn- check-invoke-names!
+  "The ordering rule governs book-local names only: qualified symbols
+  (wc/check-files, w/check) are host API, not book defs.  The host, effect
+  and nested-definition gates are not ordering rules, so they run
+  standalone too."
+  [cx n]
+  (when (and (= :ref (:op (:fn n)))
+             (= "clojure.core" (namespace (:name (:fn n)))))
+    (check-core-call! cx n))
+  (when (and (= :ref (:op (:fn n)))
+             (nil? (namespace (:name (:fn n)))))
+    (check-unqualified-call! cx n)))
+
+(defn- check-ref-names!
+  "A value position is a use like a call: a forward def reference must
+  not slip through just because it is never invoked."
+  [{:keys [nm ok] :as cx} n]
+  (let [target (qname-of (:name n))]
+    (when (nil? (namespace (:name n)))
+      (check-book-value! cx target))
+    (when (and (some? ok)
+               (nil? (namespace (:name n)))
+               (not (contains? '#{nil true false &} target))
+               (unknown-name? cx target))
+      (order-fail! nm target))))
+
 (defn- check-names [nm params body-ast ok shadow arities]
   ;; a book is one namespace: a name it binds shadows clojure.core for the
   ;; whole book, so core is disjoined by the book's own names and a forward
   ;; reference reads as the ordering error it is
-  (let [core (if (seq shadow) (reduce disj core-names shadow) core-names)
-        pset (into #{} (comp (map qname-of) (remove nil?)) (concat params (binder-syms body-ast)))
-        ;; the defn's own signature is a known arity even outside a book
-        ;; (w/defn checks through here with arities nil): a self-call must
-        ;; match its own parameter vector, not the same-named core fn
-        self-ar (let [ri (first (keep-indexed (fn [i p] (when (= '& p) i)) params))]
-                  (if (some? ri)
-                    {:min ri :max nil}
-                    {:min (count params) :max (count params)}))
-        local-fn-names (into #{} (map (fn [f] (qname-of (:name f)))) (named-fns body-ast))]
+  (let [cx {:nm nm :ok ok :shadow shadow :arities arities
+            :core (if (seq shadow) (reduce disj core-names shadow) core-names)
+            :pset (into #{} (comp (map qname-of) (remove nil?))
+                        (concat params (binder-syms body-ast)))
+            ;; the defn's own signature is a known arity even outside a book
+            ;; (w/defn checks through here with arities nil): a self-call must
+            ;; match its own parameter vector, not the same-named core fn
+            :self-ar (let [ri (first (keep-indexed (fn [i p] (when (= '& p) i)) params))]
+                       (if (some? ri)
+                         {:min ri :max nil}
+                         {:min (count params) :max (count params)}))
+            :local-fns (into #{} (map (fn [f] (qname-of (:name f)))) (named-fns body-ast))}]
     (walk-ast body-ast
               (fn [n]
                 (case (:op n)
-                  ;; the ordering rule governs book-local names only:
-                  ;; qualified symbols (wc/check-files, w/check) are
-                  ;; host API, not book defs.  The host, effect and
-                  ;; nested-definition gates are not ordering rules,
-                  ;; so they run standalone too
-                  :invoke
-                  (do
-                  ;; clojure.core/x is the core fn whatever the book binds
-                  (when (and (= :ref (:op (:fn n)))
-                             (= "clojure.core" (namespace (:name (:fn n)))))
-                    (let [target (qname-of (:name (:fn n)))
-                          n* (count (:args n))]
-                      (when-let [ar (get core-arities target)]
-                        (check-arity! (:name (:fn n)) ar n*))
-                      (check-pairs! nm target n*)))
-                  (when (and (= :ref (:op (:fn n)))
-                             (nil? (namespace (:name (:fn n)))))
-                    (let [target (qname-of (:name (:fn n)))]
-                      (cond
-                        (= target 'set!)
-                        (fail! "`set!` mutates a var; writ checks pure code, "
-                               "and an affine value cannot be mutated")
-
-                        (contains? nested-def-heads (name target))
-                        (fail! "`" target "` inside a body is not supported: "
-                               "a book defines names at the top level only, in book order")
-
-                        (= target 'var)
-                        (do (when-not (= 1 (count (:args n)))
-                              (fail! "Wrong number of args to var, had: "
-                                     (count (:args n))))
-                            (let [a (first (:args n))]
-                              (when-not (and (map? a) (= :ref (:op a))
-                                             (symbol? (:name a)))
-                                (fail! "The argument to `var` must be a symbol"))))
-
-                        ;; the JVM special forms typed.clj.analyzer parses
-                        (or (contains? '#{throw new monitor-enter monitor-exit
-                                        reify* deftype* case* import*} target)
-                            (.startsWith (name target) "."))
-                        (fail! "`" target "` is host interop or effect code; "
-                               "writ checks pure data-and-functions code only"))
-                      ;; a book is never evaluated, so writ owns the arity
-                      ;; contract the host would enforce with a runtime
-                      ;; ArityException -- book fns and ctors first, then
-                      ;; the core table for names the book does not bind
-                      ;; (a book-bound non-fn name is the book's value,
-                      ;; never the core one).  No local binder or local fn
-                      ;; shadows either table.
-                      ;; w/data declares types for the checker only; a
-                      ;; book takes data apart, it never builds it
-                      (when (and (not (contains? pset target)) arities
-                                 (:ctor (get arities target)))
-                        (ctor-built! target nm))
-                      (when (and (not (contains? pset target)) arities
-                                 (:type (get arities target)))
-                        (type-used! target nm))
-                      (when-let [ar (and (not (contains? pset target))
-                                         (not (contains? local-fn-names target))
-                                         (or (and arities (get arities target))
-                                             (when (= target (qname-of nm)) self-ar)
-                                             (when-not (and shadow
-                                                            (contains? shadow target))
-                                               (get core-arities target))))]
-                        (if (= ar :not-fn)
-                          ;; a constant bound by an EARLIER def is not
-                          ;; callable at any arity; a forward reference stays
-                          ;; an ordering error, reported by the ok-gate below
-                          (when (and (some? ok) (contains? ok target))
-                            (fail! "`" target "` in `" nm "` is not a function; "
-                                   "a constant defined in this book cannot be called"))
-                          (check-arity! target ar (count (:args n)))))
-                      ;; key/value pair tails of core fns the book does not bind
-                      (when (and (not (contains? pset target))
-                                 (not (contains? local-fn-names target))
-                                 (not (and arities (get arities target)))
-                                 (not= target (qname-of nm))
-                                 (not (and shadow (contains? shadow target))))
-                        (check-pairs! nm target (count (:args n)))))
-                    (when (some? ok)
-                      (let [target (qname-of (:name (:fn n)))]
-                        (when (and (not (contains? pset target))
-                                   (not (contains? local-fn-names target))
-                                   (not (contains? core target))
-                                   ;; (var x) reads a value, so x itself is
-                                   ;; checked as a reference below
-                                   (not= target 'var)
-                                   (not (contains? ok target))
-                                   (not= target (qname-of nm)))
-                          (fail! "`" target "` is used in `" nm
-                                 "` but is defined later or is not a known name; "
-                                 "Bend's defs reference earlier names only"))))))
-                  ;; a value position is a use like a call: a forward def
-                  ;; reference must not slip through just because it is
-                  ;; never invoked
-                  :ref
-                  (do
-                  (when (and arities (nil? (namespace (:name n)))
-                             (not (contains? pset (qname-of (:name n))))
-                             (:ctor (get arities (qname-of (:name n)))))
-                    (ctor-built! (qname-of (:name n)) nm))
-                  (when (and arities (nil? (namespace (:name n)))
-                             (not (contains? pset (qname-of (:name n))))
-                             (:type (get arities (qname-of (:name n)))))
-                    (type-used! (qname-of (:name n)) nm))
-                  (when (some? ok)
-                    (let [target (qname-of (:name n))]
-                      (when (and (nil? (namespace (:name n)))
-                                 (not (contains? '#{nil true false &} target))
-                                 (not (contains? pset target))
-                                 (not (contains? local-fn-names target))
-                                 (not (contains? core target))
-                                 (not (contains? ok target))
-                                 (not= target (qname-of nm)))
-                        (fail! "`" target "` is used in `" nm
-                               "` but is defined later or is not a known name; "
-                               "Bend's defs reference earlier names only")))))
+                  :invoke (check-invoke-names! cx n)
+                  :ref (check-ref-names! cx n)
                   nil)))))
 
 ;; --- law terms -----------------------------------------------------------
@@ -1492,6 +1071,36 @@
   [form]
   (and (seq? form) (symbol? (first form)) (contains? #{"defn" "defn-"} (name (first form)))))
 
+(defn- local-fn-arities
+  "Local fn name -> arity: named local fns and let/loop binders
+  initialized to fns, less any name that is also a fn parameter."
+  [raw-ast]
+  (let [param-names (atom #{})
+        ars (atom {})]
+    (walk-ast raw-ast
+              (fn [n]
+                (cond
+                  (= :fn (:op n))
+                  (do (doseq [p (remove nil? (:params n))]
+                        (swap! param-names conj (qname-of p)))
+                      (when (and (:name n) (:writ/arity n))
+                        (swap! ars assoc (qname-of (:name n)) (:writ/arity n))))
+
+                  (contains? #{:let :loop} (:op n))
+                  (doseq [[b init] (:bindings n)]
+                    (when (and (symbol? b) (:writ/arity init))
+                      (swap! ars assoc (qname-of b) (:writ/arity init)))))))
+    (reduce dissoc @ars @param-names)))
+
+(defn- check-local-arity! [what ar n*]
+  (when (or (< n* (:min ar))
+            (and (some? (:max ar)) (> n* (:max ar))))
+    (if (nil? (:max ar))
+      (fail! what " takes at least " (:min ar)
+             " argument(s) but is passed " n*)
+      (fail! what " takes " (:max ar)
+             " argument(s) but is passed " n*))))
+
 (defn- check-local-arities
   "A book is never evaluated, so writ owns the runtime ArityException
   contract for calls to local fns too: named local fns, let/loop binders
@@ -1502,30 +1111,7 @@
   arity -- the same flatness trade the book-fn gate makes -- and a local
   fn passed as a value is never arity-checked at its eventual call site."
   [nm raw-ast]
-  (let [param-names (atom #{})
-        ars (atom {})
-        _ (walk-ast raw-ast
-                    (fn [n]
-                      (cond
-                        (= :fn (:op n))
-                        (do (doseq [p (remove nil? (:params n))]
-                              (swap! param-names conj (qname-of p)))
-                            (when (and (:name n) (:writ/arity n))
-                              (swap! ars assoc (qname-of (:name n)) (:writ/arity n))))
-
-                        (contains? #{:let :loop} (:op n))
-                        (doseq [[b init] (:bindings n)]
-                          (when (and (symbol? b) (:writ/arity init))
-                            (swap! ars assoc (qname-of b) (:writ/arity init)))))))
-        arities (reduce dissoc @ars @param-names)
-        check! (fn [what ar n*]
-                 (when (or (< n* (:min ar))
-                           (and (some? (:max ar)) (> n* (:max ar))))
-                   (if (nil? (:max ar))
-                     (fail! what " takes at least " (:min ar)
-                            " argument(s) but is passed " n*)
-                     (fail! what " takes " (:max ar)
-                            " argument(s) but is passed " n*))))]
+  (let [arities (local-fn-arities raw-ast)]
     (walk-ast raw-ast
       (fn [n]
         (when (= :invoke (:op n))
@@ -1533,11 +1119,77 @@
             (and (= :ref (:op (:fn n)))
                  (nil? (namespace (:name (:fn n)))))
             (when-let [ar (get arities (qname-of (:name (:fn n))))]
-              (check! (str "`" (qname-of (:name (:fn n))) "`") ar (count (:args n))))
+              (check-local-arity! (str "`" (qname-of (:name (:fn n))) "`") ar (count (:args n))))
 
             (= :fn (:op (:fn n)))
             (when-let [ar (:writ/arity (:fn n))]
-              (check! "an anonymous fn" ar (count (:args n))))))))))
+              (check-local-arity! "an anonymous fn" ar (count (:args n))))))))))
+
+(defn- check-defn-name! [nm]
+  (when-not (symbol? nm)
+    (fail! "First argument to defn must be a symbol, had: `" nm "`"))
+  (when (and (symbol? nm) (namespace nm))
+    (fail! "Cannot defn namespace qualified symbol: `" nm
+           "`; a book is one namespace")))
+
+(defn- check-rest-param! [nm params]
+  (let [ri (first (keep-indexed (fn [i p] (when (= '& p) i)) params))]
+    (when (and (some? ri)
+               (or (= ri (dec (count params)))
+                   (not (symbol? (get params (inc ri))))
+                   (= '& (get params (inc ri)))
+                   (> (count params) (+ ri 2))))
+      (fail! "`" nm "`: a rest parameter must be followed by "
+             "exactly one rest name"))))
+
+(defn- check-param-types! [nm params]
+  (doseq [i (range (count params))]
+    (when (and (= ':- (get params i))
+               (or (= i (dec (count params)))
+                   (= ':- (get params (inc i)))))
+      (fail! "`:-` in `" nm "` must be followed by a type"))))
+
+(defn- check-params!
+  "The parameter vector's shape: a single arity, one name after `&`,
+  simple symbols, and a type after every `:-`."
+  [nm params]
+  (when-not (vector? params)
+    (fail! (if (and (sequential? params) (seq params)
+                    (vector? (first params)))
+             (str "`" nm "` is multi-arity; writ checks a single arity")
+             (str "`" nm "` requires a vector of parameters"))))
+  (check-rest-param! nm params)
+  (doseq [p (remove #{'&} params)]
+    (when (and (symbol? p) (not (l/valid-binding-symbol? p)))
+      (fail! "Bad binding form: `" p "`; a parameter "
+             "must be a simple symbol"))))
+
+(defn- defn-parts
+  "A defn form's name, attr map, params and body, its shape checked."
+  [form]
+  (let [[_ nm & tail] form
+        _ (check-defn-name! nm)
+        tail (if (string? (first tail)) (rest tail) tail)
+        attrs (when (map? (first tail)) (first tail))
+        tail (if attrs (rest tail) tail)
+        params (first tail)
+        _ (check-params! nm params)
+        body (rest tail)]
+    (when (and (= ':- (first body)) (nil? (second body)))
+      (fail! "`:-` in `" nm "` must be followed by a return type"))
+    (check-param-types! nm params)
+    {:nm nm :attrs attrs :params params :body body}))
+
+(defn- check-self-types
+  "The defn's own signature types its self-calls."
+  [nm params body-ast shadow ctx]
+  (let [tenv (or (:tenv ctx) {})
+        self {:params (mapv #(ty/binder-type % tenv) (remove #{'&} params))
+              :ret (ty/binder-type nm tenv)}]
+    (ty/check-types nm params (:tag (meta nm)) body-ast
+                    (-> ctx
+                        (assoc :tenv tenv :shadow shadow)
+                        (update :sigs assoc (qname-of nm) self)))))
 
 (defn check-defn
   "Check one `defn` form.  `ok` is the set of names defined earlier in the
@@ -1547,45 +1199,8 @@
   ([form ok] (check-defn form ok nil))
   ([form ok shadow] (check-defn form ok shadow nil))
   ([form ok shadow arities] (check-defn form ok shadow arities nil))
-   ([form ok shadow arities ctx]
-    (let [[_ nm & tail] form
-          _ (when-not (symbol? nm)
-              (fail! "First argument to defn must be a symbol, had: `" nm "`"))
-          _ (when (and (symbol? nm) (namespace nm))
-              (fail! "Cannot defn namespace qualified symbol: `" nm
-                     "`; a book is one namespace"))
-          tail (if (string? (first tail)) (rest tail) tail)
-          attrs (when (map? (first tail)) (first tail))
-          tail (if attrs (rest tail) tail)
-          params (first tail)
-         _ (when-not (vector? params)
-             (fail! (if (and (sequential? params) (seq params)
-                               (vector? (first params)))
-                           (str "`" nm "` is multi-arity; writ checks a single arity")
-                           (str "`" nm "` requires a vector of parameters"))))
-         _ (when (vector? params)
-             (let [ri (first (keep-indexed (fn [i p] (when (= '& p) i)) params))]
-               (when (and (some? ri)
-                          (or (= ri (dec (count params)))
-                              (not (symbol? (get params (inc ri))))
-                              (= '& (get params (inc ri)))
-                              (> (count params) (+ ri 2))))
-                 (fail! "`" nm "`: a rest parameter must be followed by "
-                        "exactly one rest name"))))
-         _ (when (vector? params)
-             (doseq [p (remove #{'&} params)]
-               (when (and (symbol? p) (not (l/valid-binding-symbol? p)))
-                 (fail! "Bad binding form: `" p "`; a parameter "
-                        "must be a simple symbol"))))
-         body (rest tail)
-         _ (when (and (= ':- (first body)) (nil? (second body)))
-             (fail! "`:-` in `" nm "` must be followed by a return type"))
-         _ (when (vector? params)
-             (doseq [i (range (count params))]
-               (when (and (= ':- (get params i))
-                          (or (= i (dec (count params)))
-                              (= ':- (get params (inc i)))))
-                 (fail! "`:-` in `" nm "` must be followed by a type"))))
+  ([form ok shadow arities ctx]
+   (let [{:keys [nm attrs params body]} (defn-parts form)
          ;; the book's names and the params shadow macros while lowering
          raw-ast (binding [l/*locals* (into (conj (set shadow) nm)
                                             (comp (filter symbol?) (remove #{'&}))
@@ -1603,17 +1218,12 @@
      (check-case-constants nm raw-ast)
      (check-lookup-calls nm raw-ast)
      (check-local-cycles nm raw-ast)
-     (check-termination nm params body-ast marked? shadow (:tenv ctx)
-                        (:writ/decreases attrs) (:writ/requires attrs))
+     (check-termination nm params body-ast
+                        {:marked? marked? :shadow shadow :tenv (:tenv ctx)
+                         :measures (:writ/decreases attrs)
+                         :requires (:writ/requires attrs)})
      (check-local-arities nm raw-ast)
      (when *affine* (check-fn-reuse nm params body-ast))
      (check-names nm params body-ast ok shadow arities)
-     ;; the defn's own signature types its self-calls
-     (let [tenv (or (:tenv ctx) {})
-           self {:params (mapv #(ty/binder-type % tenv) (remove #{'&} params))
-                 :ret (ty/binder-type nm tenv)}]
-       (ty/check-types nm params (:tag (meta nm)) body-ast
-                       (-> ctx
-                           (assoc :tenv tenv :shadow shadow)
-                           (update :sigs assoc (qname-of nm) self))))
+     (check-self-types nm params body-ast shadow ctx)
      {:ok true})))
