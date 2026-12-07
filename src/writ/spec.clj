@@ -4628,6 +4628,58 @@
                  (when (:writ/error (ex-data e)) (reset! starved e))
                  (throw e))))))))
 
+(defn- built-refine-gen
+  "Values of refinement nm built by b, the spec's own fn or one of a spec
+  it builds on, by alias, from values of its base, then checked by pred."
+  [{nm :name b :build :as r} pred spec-ns tenv]
+  (let [build (some-> (ns-resolve (the-ns spec-ns) b) deref)]
+    (when-not (fn? build)
+      (fail! "refinement `" nm "` is built by `" b "`, which is not a fn of the spec"))
+    (filtered #(try (boolean (pred %)) (catch Throwable _ false))
+              (gen/fmap build (type->gen (:base r) tenv))
+              {:max-tries 100
+               :ex-fn (fn [_] (ex-info (str "the :build of refinement `" nm "`, `" b
+                                            "`, makes values its predicate rejects")
+                                       {:writ/error true}))})))
+
+(defn- refinement-tenv
+  "tenv with refinement r of spec-ns added, and its generators.  bodies,
+  spec-ints and boundary-nums are delays of what type-env-of finds once
+  for all the spec's refinements."
+  [spec-ns bodies spec-ints boundary-nums tenv {:keys [name pred-name] :as r}]
+  (let [pred (deref (ns-resolve (the-ns spec-ns) pred-name))
+        ;; an integer refinement's values near 0, found once:
+        ;; its generator draws from them, and when they are
+        ;; all of its values, a collection keyed by it is sized by them
+        window (when (contains? '#{Int Nat} (plain (:base r)))
+                 (window-values (plain (:base r)) pred tenv))
+        tenv (assoc-in tenv [::refines name] (cond-> (assoc r :pred pred :pred-form (:pred r)
+                                                            :spec-ns spec-ns)
+                                               window (assoc :window (finite-window window))))
+        bias (bias-of (literals (:pred r) spec-ns @bodies))
+        ;; a law's draws favour the literals of the code it
+        ;; runs, inside a refined value too: a job's :status
+        ;; is now and then the :ready the code tests for
+        gen-for (fn [seeds]
+                  (let [tenv (cond-> tenv (seq seeds) (assoc ::seeds seeds))
+                        ok? #(try (and (conforms? (:base r) % tenv) (boolean (pred %)))
+                                  (catch Throwable _ false))
+                        g (if (:build r)
+                            ;; built by the spec's own fn, then checked
+                            (built-refine-gen r pred spec-ns tenv)
+                            (refine-gen (cond-> r window (assoc ::window window))
+                                        pred (assoc tenv ::bias-of-refine bias ::spec-ints @spec-ints)))]
+                    (remembering-starved (at-boundaries g @boundary-nums ok?))))]
+    (let [g (gen-for nil)]
+      (update-in tenv [::refines name] assoc
+                 :gen g
+                 ;; one generator where seeds change nothing:
+                 ;; its count of refused candidates, which
+                 ;; tells a starved refinement, is kept whole
+                 :gen-for (if (holds-keywords? (:base r) tenv)
+                            (memoize gen-for)
+                            (constantly g))))))
+
 (defn- type-env-of
   "The data types and refinements of a spec entry.  Refinements sit under
   ::refines, apart from the data the prover and the static check read."
@@ -4642,48 +4694,7 @@
         ;; the numbers the code and the spec mention, with their neighbours
         boundary-nums (delay (vec (sort (into (set @spec-ints)
                                               (get (code-seeds (:target e)) 'Int)))))]
-    (reduce (fn [tenv {:keys [name pred-name] :as r}]
-              (let [pred (deref (ns-resolve (the-ns spec-ns) pred-name))
-                    ;; an integer refinement's values near 0, found once:
-                    ;; its generator draws from them, and when they are
-                    ;; all of its values, a collection keyed by it is sized by them
-                    window (when (contains? '#{Int Nat} (plain (:base r)))
-                             (window-values (plain (:base r)) pred tenv))
-                    tenv (assoc-in tenv [::refines name] (cond-> (assoc r :pred pred :pred-form (:pred r)
-                                                                        :spec-ns spec-ns)
-                                                           window (assoc :window (finite-window window))))
-                    bias (bias-of (literals (:pred r) spec-ns @bodies))
-                    ;; a law's draws favour the literals of the code it
-                    ;; runs, inside a refined value too: a job's :status
-                    ;; is now and then the :ready the code tests for
-                    gen-for (fn [seeds]
-                              (let [tenv (cond-> tenv (seq seeds) (assoc ::seeds seeds))
-                                    ok? #(try (and (conforms? (:base r) % tenv) (boolean (pred %)))
-                                              (catch Throwable _ false))
-                                    g (if-let [b (:build r)]
-                                        ;; built by the spec's own fn, then checked
-                                        ;; the spec's own fn, or one of a spec it builds on, by alias
-                                        (let [build (some-> (ns-resolve (the-ns spec-ns) b) deref)]
-                                          (when-not (fn? build)
-                                            (fail! "refinement `" name "` is built by `" b "`, which is not a fn of the spec"))
-                                          (filtered #(try (boolean (pred %)) (catch Throwable _ false))
-                                                    (gen/fmap build (type->gen (:base r) tenv))
-                                                    {:max-tries 100
-                                                     :ex-fn (fn [_] (ex-info (str "the :build of refinement `" name "`, `" b
-                                                                                  "`, makes values its predicate rejects")
-                                                                             {:writ/error true}))}))
-                                        (refine-gen (cond-> r window (assoc ::window window))
-                                                    pred (assoc tenv ::bias-of-refine bias ::spec-ints @spec-ints)))]
-                                (remembering-starved (at-boundaries g @boundary-nums ok?))))]
-                (let [g (gen-for nil)]
-                  (update-in tenv [::refines name] assoc
-                             :gen g
-                             ;; one generator where seeds change nothing:
-                             ;; its count of refused candidates, which
-                             ;; tells a starved refinement, is kept whole
-                             :gen-for (if (holds-keywords? (:base r) tenv)
-                                        (memoize gen-for)
-                                        (constantly g))))))
+    (reduce #(refinement-tenv spec-ns bodies spec-ints boundary-nums %1 %2)
             ;; the spec's one-line fns, which a refinement built to fit
             ;; reads its predicate through
             ;; the types of the specs it builds on, under its own
@@ -4712,6 +4723,64 @@
                [name [params (first body)]]))
     (catch Throwable _ {})))
 
+(declare broken-rule)
+
+(defn- run-rule
+  "Form f run in spec-ns with env binding its names: {:ok value}, or
+  {:thrown message}."
+  [spec-ns f env]
+  (try (let [ks (vec (keys env))]
+         {:ok (apply (binding [*ns* (the-ns spec-ns)] (eval (list 'fn ks f)))
+                     (map env ks))})
+       (catch Throwable e {:thrown (or (ex-message e) (str e))})))
+
+(defn- rule-holds?
+  "Form f runs in spec-ns, with env, to a truthy value."
+  [spec-ns f env]
+  (let [r (run-rule spec-ns f env)]
+    (and (contains? r :ok) (boolean (:ok r)))))
+
+(defn- single-arg-fn-body
+  "[param body] of a fn form of one param and one body expression, else nil."
+  [f]
+  (when (and (seq? f) (contains? '#{fn fn*} (first f)) (vector? (second f))
+             (= 1 (count (second f))) (= 3 (count f)))
+    [(first (second f)) (nth f 2)]))
+
+(defn- element-key
+  "The key x sits under in the map coll-form, or (vals m), runs to, else nil."
+  [spec-ns env coll-form x]
+  (let [c (:ok (run-rule spec-ns (if (and (seq? coll-form) (= 'vals (first coll-form))) (second coll-form) coll-form) env))]
+    (when (map? c) (first (keep (fn [[k v]] (when (or (= v x) (= [k v] x)) k)) c)))))
+
+(defn- first-breaking
+  "The first element of xs that breaks (every? pf xs), or that (not-any?
+  pf xs) finds, as h says.  A pf that throws breaks every?."
+  [h pf xs]
+  (first (filter #(let [b (try (boolean (pf %)) (catch Throwable _ (= 'every? h)))]
+                    (if (= 'every? h) (not b) b))
+                 (seq xs))))
+
+(defn- quantifier-breach
+  "Where (every? f coll) or (not-any? f coll), form, breaks: the element
+  that breaks it, then inside f's body for every?."
+  [spec-ns helpers form env depth]
+  (let [[h f coll] form
+        pf (:ok (run-rule spec-ns f env))
+        xs (:ok (run-rule spec-ns coll env))
+        bad (when (and (ifn? pf) (seqable? xs))
+              (first-breaking h pf xs))]
+    (when (some? bad)
+      (let [[y] (single-arg-fn-body f)
+            at {:at (if (and (seq? coll) (= 'vals (first coll))) (second coll) coll)
+                :key (element-key spec-ns env coll bad) :elem bad :as y}]
+        (if-let [[y body] (single-arg-fn-body f)]
+          (let [env2 (assoc env y bad)]
+            (if (= 'every? h)
+              (cons at (or (broken-rule spec-ns helpers body env2 (inc depth)) [{:rule body :env env2}]))
+              [at {:rule body :env env2 :holds true}]))
+          [at {:rule (list f bad) :env env :holds (= 'not-any? h)}])))))
+
 (defn- broken-rule
   "Where in predicate form, with env binding its names, the value breaks
   it: [{:rule form :at note} ...] from the outside in, ending at the
@@ -4719,49 +4788,48 @@
   `and` to the clause that fails, `every?` and `not-any?` to the element
   that breaks them.  nil when it holds or cannot be followed."
   [spec-ns helpers form env depth]
-  (let [run (fn [f] (try (let [ks (vec (keys env))]
-                           {:ok (apply (binding [*ns* (the-ns spec-ns)] (eval (list 'fn ks f)))
-                                       (map env ks))})
-                         (catch Throwable e {:thrown (or (ex-message e) (str e))})))
-        holds? (fn [f] (let [r (run f)] (and (contains? r :ok) (boolean (:ok r)))))
-        fn-body (fn [f] (when (and (seq? f) (contains? '#{fn fn*} (first f)) (vector? (second f))
-                                   (= 1 (count (second f))) (= 3 (count f)))
-                          [(first (second f)) (nth f 2)]))
-        key-of (fn [coll-form x]
-                 (let [c (:ok (run (if (and (seq? coll-form) (= 'vals (first coll-form))) (second coll-form) coll-form)))]
-                   (when (map? c) (first (keep (fn [[k v]] (when (or (= v x) (= [k v] x)) k)) c)))))]
-    (when (and (< depth 8) (seq? form))
-      (let [h (first form)]
-        (cond
-          (and (contains? helpers h) (= (count (first (get helpers h))) (count (rest form))))
-          (let [[params body] (get helpers h)]
-            (broken-rule spec-ns helpers (walk/postwalk-replace (zipmap params (rest form)) body) env (inc depth)))
+  (when (and (< depth 8) (seq? form))
+    (let [h (first form)]
+      (cond
+        (and (contains? helpers h) (= (count (first (get helpers h))) (count (rest form))))
+        (let [[params body] (get helpers h)]
+          (broken-rule spec-ns helpers (walk/postwalk-replace (zipmap params (rest form)) body) env (inc depth)))
 
-          (= 'and h)
-          (some (fn [c] (when-not (holds? c)
-                          (or (broken-rule spec-ns helpers c env (inc depth)) [{:rule c :env env}])))
-                (rest form))
+        (= 'and h)
+        (some (fn [c] (when-not (rule-holds? spec-ns c env)
+                        (or (broken-rule spec-ns helpers c env (inc depth)) [{:rule c :env env}])))
+              (rest form))
 
-          (and (contains? '#{every? not-any?} h) (= 3 (count form)))
-          (let [[_ f coll] form
-                pf (:ok (run f))
-                xs (:ok (run coll))
-                bad (when (and (ifn? pf) (seqable? xs))
-                      (first (filter #(let [b (try (boolean (pf %)) (catch Throwable _ (= 'every? h)))]
-                                        (if (= 'every? h) (not b) b))
-                                     (seq xs))))]
-            (when (some? bad)
-              (let [[y] (fn-body f)
-                    at {:at (if (and (seq? coll) (= 'vals (first coll))) (second coll) coll)
-                        :key (key-of coll bad) :elem bad :as y}]
-                (if-let [[y body] (fn-body f)]
-                  (let [env2 (assoc env y bad)]
-                    (if (= 'every? h)
-                      (cons at (or (broken-rule spec-ns helpers body env2 (inc depth)) [{:rule body :env env2}]))
-                      [at {:rule body :env env2 :holds true}]))
-                  [at {:rule (list f bad) :env env :holds (= 'not-any? h)}]))))
+        (and (contains? '#{every? not-any?} h) (= 3 (count form)))
+        (quantifier-breach spec-ns helpers form env depth)
 
-          :else nil)))))
+        :else nil))))
+
+(defn- shown-value
+  "x printed, cut to 160 characters."
+  [x]
+  (let [s (pr-str x)] (if (> (count s) 160) (str (subs s 0 157) "...") s)))
+
+(defn- rule-part-value
+  "Form f run in spec-ns with env, printed, or what it threw."
+  [spec-ns f env]
+  (try (let [ks (vec (keys env))]
+         (pr-str (apply (binding [*ns* (the-ns spec-ns)] (eval (list 'fn ks f)))
+                        (map env ks))))
+       (catch Throwable e (str "threw: " (ex-message e)))))
+
+(defn- broken-rule-text
+  "What broken-rule's steps say: the clause that is false, where in the
+  value, and what its parts are."
+  [spec-ns steps]
+  (let [{:keys [rule env holds]} (last steps)]
+    (str "it breaks " (pr-str rule) (when holds ", which must not hold")
+         (apply str (for [{:keys [at key elem as]} (butlast steps) :when at]
+                      (str ", at " (pr-str at) (when (some? key) (str " key " (pr-str key)))
+                           ", " (if as (str as " = ") "the element ") (shown-value elem))))
+         (apply str (for [a (rest rule)
+                          :when (and (seq? a) (not (contains? '#{fn fn*} (first a))))]
+                      (str ", " (pr-str a) " => " (rule-part-value spec-ns a env)))))))
 
 (defn- why-not
   "Which rule of its refinement v breaks, when t is one: the clause that
@@ -4773,19 +4841,7 @@
         (not (conforms? base v tenv)) (why-not base v tenv)
         (and pred-form spec-ns)
         (when-let [steps (seq (broken-rule spec-ns (one-line-helpers spec-ns) pred-form {var v} 0))]
-          (let [show (fn [x] (let [s (pr-str x)] (if (> (count s) 160) (str (subs s 0 157) "...") s)))
-                run (fn [f env] (try (let [ks (vec (keys env))]
-                                       (pr-str (apply (binding [*ns* (the-ns spec-ns)] (eval (list 'fn ks f)))
-                                                      (map env ks))))
-                                     (catch Throwable e (str "threw: " (ex-message e)))))
-                {:keys [rule env holds]} (last steps)]
-            (str "it breaks " (pr-str rule) (when holds ", which must not hold")
-                 (apply str (for [{:keys [at key elem as]} (butlast steps) :when at]
-                              (str ", at " (pr-str at) (when (some? key) (str " key " (pr-str key)))
-                                   ", " (if as (str as " = ") "the element ") (show elem))))
-                 (apply str (for [a (rest rule)
-                                  :when (and (seq? a) (not (contains? '#{fn fn*} (first a))))]
-                              (str ", " (pr-str a) " => " (run a env)))))))))))
+          (broken-rule-text spec-ns steps))))))
 
 ;; --- instrument --------------------------------------------------------------
 
