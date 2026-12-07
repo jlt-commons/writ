@@ -153,6 +153,60 @@
 (defn empty-tableau []
   {:slacks #{} :rows {} :bounds {} :idx {} :val {} :forms (volatile! {})})
 
+(defn- bound-clash
+  "The first of the touched variables whose lower bound is above its upper."
+  [st touched]
+  (first (sort (filter (fn [x] (let [{:keys [lo hi]} (get-in st [:bounds x])]
+                                 (and lo hi (> (first lo) (first hi)))))
+                       touched))))
+
+(defn- sat-result
+  "The result for feasible tableau st."
+  [st]
+  ;; the values, made when a caller wants them: most checks only
+  ;; need to hear they are consistent
+  {:sat (delay (into {} (for [[x i] (:idx st) :when (not (and (vector? x) (= :slack (first x))))]
+                          [x (value st i)])))
+   :tableau st})
+
+(defn- entering
+  "The nonbasic variable, first in order, that basic variable bad, out of
+  its side bound, can pivot with, or nil."
+  [st bad side]
+  (let [;; below its lower bound it must rise, above its upper it must fall
+        can? (fn [[y a]]
+               (let [up (if (= side :lo) (pos? a) (neg? a))
+                     b (get-in st [:bounds y (if up :hi :lo)])]
+                 (or (nil? b) (if up (< (value st y) (first b)) (> (value st y) (first b))))))]
+    (first (sort (map first (filter can? (get-in st [:rows bad])))))))
+
+(defn- pivot-to-feasible
+  "Pivot st until every basic variable is within its bounds, looking only
+  at the candidates and what pivots move."
+  [st candidates max-pivots]
+  (loop [st st, candidates candidates, n 0]
+    (when (> n max-pivots)
+      (throw (ex-info "simplex pivot budget exhausted" {::budget true})))
+    ;; the violated basic variable first in order (Bland's rule), among
+    ;; the candidates: the rest are as the last feasible tableau left them
+    (let [rows (:rows st)
+          ;; the candidates out of bounds.  One within them stays so
+          ;; until a pivot moves it, which makes it a candidate again,
+          ;; so the rest are dropped
+          open (into #{} (filter #(and (contains? rows %) (violation st %))) candidates)
+          bad (when (seq open) (reduce min open))]
+      (if-not bad
+        (sat-result st)
+        (let [side (violation st bad)
+              target (first (get-in st [:bounds bad side]))
+              y (entering st bad side)]
+          (if y
+            ;; the rows holding y move with it, and y, now basic, may
+            ;; leave its own bounds
+            (let [[st moved] (pivot-and-update st bad y target)]
+              (recur st (-> open (disj bad) (conj y) (into moved)) (inc n)))
+            {:conflict (explain st bad side)}))))))
+
 (defn check
   "Are the literals [:le a c] satisfiable over the rationals?  {:sat
   values :tableau t} or {:conflict [[literal multiplier] ...]}.  Throws
@@ -170,44 +224,12 @@
          st (reduce assert-lit (dissoc base ::touched) new)
          touched (or (::touched st) #{})
          st (-> st (dissoc ::touched) (assoc :asserted (into asserted new)))
-         clash (first (sort (filter (fn [x] (let [{:keys [lo hi]} (get-in st [:bounds x])]
-                                                       (and lo hi (> (first lo) (first hi)))))
-                                             touched)))]
+         clash (bound-clash st touched)]
      (if clash
        {:conflict [[(second (get-in st [:bounds clash :lo])) 1]
                    [(second (get-in st [:bounds clash :hi])) 1]]}
        (let [[st moved] (repair-nonbasic st (sort touched))]
-         (loop [st st, candidates (into moved touched), n 0]
-          (when (> n max-pivots)
-            (throw (ex-info "simplex pivot budget exhausted" {::budget true})))
-          ;; the violated basic variable first in order (Bland's rule), among
-          ;; the candidates: the rest are as the last feasible tableau left them
-          (let [rows (:rows st)
-                ;; the candidates out of bounds.  One within them stays so
-                ;; until a pivot moves it, which makes it a candidate again,
-                ;; so the rest are dropped
-                open (into #{} (filter #(and (contains? rows %) (violation st %))) candidates)
-                bad (when (seq open) (reduce min open))]
-            (if-not bad
-              ;; the values, made when a caller wants them: most checks only
-              ;; need to hear they are consistent
-              {:sat (delay (into {} (for [[x i] (:idx st) :when (not (and (vector? x) (= :slack (first x))))]
-                                      [x (value st i)])))
-               :tableau st}
-              (let [side (violation st bad)
-                    target (first (get-in st [:bounds bad side]))
-                    ;; below its lower bound it must rise, above its upper it must fall
-                    can? (fn [[y a]]
-                           (let [up (if (= side :lo) (pos? a) (neg? a))
-                                 b (get-in st [:bounds y (if up :hi :lo)])]
-                             (or (nil? b) (if up (< (value st y) (first b)) (> (value st y) (first b))))))
-                    y (first (sort (map first (filter can? (get-in st [:rows bad])))))]
-                (if y
-                  ;; the rows holding y move with it, and y, now basic, may
-                  ;; leave its own bounds
-                  (let [[st moved] (pivot-and-update st bad y target)]
-                    (recur st (-> open (disj bad) (conj y) (into moved)) (inc n)))
-                  {:conflict (explain st bad side)}))))))))))
+         (pivot-to-feasible st (into moved touched) max-pivots))))))
 
 (defn gomory
   "A Gomory cut for a satisfied tableau whose basic variable x has a

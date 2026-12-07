@@ -375,7 +375,28 @@
   (binding [l/*assumed-hosts* (into l/*assumed-hosts* (filter l/host-member?) (keys *extra-sigs*))]
     (check-book* forms)))
 
-(defn- check-book*
+(defn- check-unique-decls!
+  "No data name is declared twice, and no two types declare a constructor
+  of one name and one arity."
+  [decls]
+  (when-let [d (first-dup (mapv :name decls))]
+    (fail! "data name `" d "` is declared more than once"))
+  ;; two types may share a constructor's name: a literal is typed by
+  ;; the one whose fields it fits
+  (when-let [c (first-dup (mapcat (fn [dl] (map (fn [[k v]] [k (count (:fields v))]) (:ctors dl))) decls))]
+    (fail! "constructor `" (first c) "` is declared by two types with " (second c)
+           " field(s) each; give them different names, or different fields")))
+
+(defn- check-unique-laws! [law-names]
+  (when (not= (count law-names) (count (distinct law-names)))
+    (fail! "duplicate law name: `" (first (drop 1 (first (filter #(> (count %) 1)
+                                                                  (partition-by identity (sort law-names))))))
+           "` is declared more than once")))
+
+(defn- book-context
+  "What every form of the book is checked against: the forms with names
+  resolved, the book's names, arities and signatures, and its laws and
+  proofs."
   [forms]
   (let [info (ns-info forms)
         forms (mapv (fn [f] (if (ns-form? f) f (d/annotate-fns (normalize-names f info))))
@@ -386,155 +407,181 @@
         sigs (merge *extra-sigs* (book-sigs forms))
         refers (ns-refers forms)
         decls (mapv dt/parse (filter dt/data-form? forms))
-        _ (when-let [d (first-dup (mapv :name decls))]
-            (fail! "data name `" d "` is declared more than once"))
-        ;; two types may share a constructor's name: a literal is typed by
-        ;; the one whose fields it fits
-        _ (when-let [c (first-dup (mapcat (fn [dl] (map (fn [[k v]] [k (count (:fields v))]) (:ctors dl))) decls))]
-            (fail! "constructor `" (first c) "` is declared by two types with " (second c)
-                   " field(s) each; give them different names, or different fields"))
+        _ (check-unique-decls! decls)
         law-forms (filter lw/law-form? forms)
         law-names (mapv (comp :name lw/parse-law) law-forms)
-        _ (when (not= (count law-names) (count (distinct law-names)))
-            (fail! "duplicate law name: `" (first (drop 1 (first (filter #(> (count %) 1)
-                                                                          (partition-by identity (sort law-names))))))
-                   "` is declared more than once"))
-        laws (into {} (map (fn [f] (let [l (lw/parse-law f)] [(:name l) l])) law-forms))
-        proofs (mapv lw/parse-proof (filter lw/proof-form? forms))]
-    (let [tenv
-    (loop [fs forms, tenv {}, ok (ns-refers forms), seen #{}]
-      (if-let [f (first fs)]
-        (cond
-          ;; a law or proof defs its name, so it may not reuse a book
-          ;; name; a law's terms are checked like code, at its position
-          (or (lw/law-form? f) (lw/proof-form? f))
-          (let [n (second f)]
-            (when (contains? seen n)
-              (fail! "`" n "` is declared more than once"))
-            (when (lw/law-form? f)
-              (let [{:keys [prop]} (lw/parse-law f)]
-                (lw/check-prop-shape! prop)
-                (check-law-prop! n prop tenv ok shadow arities
-                                 (into (set law-names) (map :name proofs)))))
-            ;; a proof discharges a law declared before it
-            (when (lw/proof-form? f)
-              (let [cited (:law (lw/parse-proof f))]
-                (when (and (contains? laws cited) (not (contains? seen cited)))
-                  (fail! "proof `" n "` discharges law `" cited "`, which is declared "
-                         "later; a law comes before its proof"))))
-            (recur (rest fs) tenv ok (conj seen n)))
+        _ (check-unique-laws! law-names)]
+    {:forms forms
+     :shadow shadow
+     :arities arities
+     :sigs sigs
+     :refers refers
+     :law-names law-names
+     :laws (into {} (map (fn [f] (let [l (lw/parse-law f)] [(:name l) l])) law-forms))
+     :proofs (mapv lw/parse-proof (filter lw/proof-form? forms))}))
 
-          (dt/data-form? f)
-          (let [dl (dt/parse f)
-                ;; a type and its constructors are book-level names: neither
-                ;; may collide with a name another form already declared
-                names (cons (:name dl) (keys (:ctors dl)))
-                ;; but a constructor may share its name with another type's
-                ;; constructor, never with anything else
-                earlier-ctors (set (mapcat (comp keys :ctors dt/parse)
-                                           (filter dt/data-form? (take-while #(not (identical? % f)) forms))))]
-            (doseq [n names]
-              (when (and (contains? seen n)
-                         (not (and (contains? (:ctors dl) n) (contains? earlier-ctors n))))
-                (fail! "`" n "` is declared more than once")))
-            ;; a field sees the types declared so far, its own type's
-            ;; parameters, and the type itself (recursive fields)
-            (doseq [[_ c] (:ctors dl), ft (:fields c)]
-              (kind/check-type ft
-                               (assoc tenv (:name dl) (dt/env dl))
-                               ;; the type's own name resolves through tenv, so
-                               ;; a parametric type needs its arguments
-                               (set (:params dl))))
-             (recur (rest fs) (assoc tenv (:name dl) (dt/env dl))
-                    (into ok names) (into seen names)))
+;; a law or proof defs its name, so it may not reuse a book
+;; name; a law's terms are checked like code, at its position
+(defn- law-step [{:keys [shadow arities law-names laws proofs]} [tenv ok seen] f]
+  (let [n (second f)]
+    (when (contains? seen n)
+      (fail! "`" n "` is declared more than once"))
+    (when (lw/law-form? f)
+      (let [{:keys [prop]} (lw/parse-law f)]
+        (lw/check-prop-shape! prop)
+        (check-law-prop! n prop tenv ok shadow arities
+                         (into (set law-names) (map :name proofs)))))
+    ;; a proof discharges a law declared before it
+    (when (lw/proof-form? f)
+      (let [cited (:law (lw/parse-proof f))]
+        (when (and (contains? laws cited) (not (contains? seen cited)))
+          (fail! "proof `" n "` discharges law `" cited "`, which is declared "
+                 "later; a law comes before its proof"))))
+    [tenv ok (conj seen n)]))
 
-          (def-form? f)
-          (let [n (second f)
-                _ (when-not (symbol? n)
-                    (fail! "First argument to def must be a symbol, had: `" n "`"))
-                _ (when (some? (namespace n))
-                    (fail! "Cannot def namespace qualified symbol: `" n "`"))
-                _ (when (or (> (count f) 4)
-                           (and (= (count f) 4) (not (string? (nth f 2 nil)))))
-                    (fail! "Too many arguments to def `" n "`: a def carries "
-                           "an optional docstring and one value"))
-                _ (when (< (count f) 3)
-                    (fail! "def `" n "` must carry a value; a book is never "
-                           "evaluated, so an unbound name cannot be known"))
-                v (if (= (count f) 4) (nth f 3 nil) (nth f 2 nil))
-                ;; a def value is a definition too: BendTT checks every
-                ;; definition at its binder, so any seq value runs the full
-                ;; pipeline (ordering, affine locals, recursion).  Match
-                ;; rewriting additionally needs a fn's params for its scope.
-                v (if (and (seq? v) (symbol? (first v))
-                           (contains? #{"fn" "fn*"} (name (first v))))
-                    (let [tail (rest v)
-                          named? (symbol? (first tail))
-                          params (if named? (second tail) (first tail))
-                          pscope (into {} (comp (filter symbol?)
-                                                (map (fn [s] [(symbol (name s))
-                                                              (ann/quantity-of s)])))
-                                      params)]
-                      (mt/rewrite tenv pscope v
-                                  (into {} (keep (fn [s] (when-let [t (ty/binder-type s tenv)]
-                                                           [(symbol (name s)) t])))
-                                        (filter symbol? params))))
-                    v)]
-            (when (contains? seen n)
-              (fail! "def `" n "` is declared more than once"))
-            (when (contains? refers n)
-              (fail! "`" n "` already refers to a name the ns form brings in; a "
-                     "book def cannot redefine it"))
-            ;; the name is unbound during its own init: outside a fn body
-            ;; it may not appear at all; inside one it is recursion,
-            ;; checked for descent below
-            (walk-self-refs n v)
-            (let [anon-fn? (and (seq? v) (symbol? (first v))
-                                (contains? #{"fn" "fn*"} (name (first v)))
-                                ;; a NAMED fn owns its own recursion (the
-                                ;; named-fn machinery checks descent); an
-                                ;; anonymous fn's params and body drive the
-                                ;; checks, so the wrapper is stripped
-                                (not (symbol? (second v))))]
-              (if anon-fn?
-                (let [tail (rest v)
-                      params (first tail)
-                      body (rest tail)]
-                  (ck/check-defn (list* 'clojure.core/defn n params body)
-                                 ok shadow arities
-                                 {:tenv tenv :sigs (typed-sigs sigs tenv)}))
-                (when (and (seq? v) (symbol? (first v)))
-                  (ck/check-defn (list 'clojure.core/defn n [] v)
-                                 ok shadow arities
-                                 {:tenv tenv :sigs (typed-sigs sigs tenv)}))))
-            (recur (rest fs) tenv (conj ok n) (conj seen n)))
+(defn- data-step [{:keys [forms]} [tenv ok seen] f]
+  (let [dl (dt/parse f)
+        ;; a type and its constructors are book-level names: neither
+        ;; may collide with a name another form already declared
+        names (cons (:name dl) (keys (:ctors dl)))
+        ;; but a constructor may share its name with another type's
+        ;; constructor, never with anything else
+        earlier-ctors (set (mapcat (comp keys :ctors dt/parse)
+                                   (filter dt/data-form? (take-while #(not (identical? % f)) forms))))]
+    (doseq [n names]
+      (when (and (contains? seen n)
+                 (not (and (contains? (:ctors dl) n) (contains? earlier-ctors n))))
+        (fail! "`" n "` is declared more than once")))
+    ;; a field sees the types declared so far, its own type's
+    ;; parameters, and the type itself (recursive fields)
+    (doseq [[_ c] (:ctors dl), ft (:fields c)]
+      (kind/check-type ft
+                       (assoc tenv (:name dl) (dt/env dl))
+                       ;; the type's own name resolves through tenv, so
+                       ;; a parametric type needs its arguments
+                       (set (:params dl))))
+    [(assoc tenv (:name dl) (dt/env dl)) (into ok names) (into seen names)]))
 
-          (ck/defn-form? f)
-          (let [_ (when (and (symbol? (second f)) (contains? refers (second f)))
-                    (fail! "`" (second f) "` already refers to a name the ns form "
-                           "brings in; a book def cannot redefine it"))
-                _ (when (and (symbol? (second f)) (contains? seen (second f)))
-                    (fail! "defn `" (second f) "` is declared more than once"))
-                n (check-one! tenv f ok shadow arities sigs)]
-            (recur (rest fs) tenv (conj ok n) (conj seen n)))
+(defn- check-def-shape!
+  "A def names an unqualified symbol and carries one value, after an
+  optional docstring."
+  [f n]
+  (when-not (symbol? n)
+    (fail! "First argument to def must be a symbol, had: `" n "`"))
+  (when (some? (namespace n))
+    (fail! "Cannot def namespace qualified symbol: `" n "`"))
+  (when (or (> (count f) 4)
+            (and (= (count f) 4) (not (string? (nth f 2 nil)))))
+    (fail! "Too many arguments to def `" n "`: a def carries "
+           "an optional docstring and one value"))
+  (when (< (count f) 3)
+    (fail! "def `" n "` must carry a value; a book is never "
+           "evaluated, so an unbound name cannot be known")))
 
-          (deflike-form? f)
-          (fail! "`" (first f) "` " *forms-accepted*)
+(defn- fn-value? [v]
+  (and (seq? v) (symbol? (first v))
+       (contains? #{"fn" "fn*"} (name (first v)))))
 
-          (or (ns-form? f) (comment-form? f))
-          (recur (rest fs) tenv ok seen)
+(defn- rewritten-def-value
+  "The value of def form f, rewritten.  A def value is a definition too: BendTT
+  checks every definition at its binder, so any seq value runs the full
+  pipeline (ordering, affine locals, recursion).  Match rewriting
+  additionally needs a fn's params for its scope."
+  [tenv f]
+  (let [v (if (= (count f) 4) (nth f 3 nil) (nth f 2 nil))]
+    (if (fn-value? v)
+      (let [tail (rest v)
+            named? (symbol? (first tail))
+            params (if named? (second tail) (first tail))
+            pscope (into {} (comp (filter symbol?)
+                                  (map (fn [s] [(symbol (name s))
+                                                (ann/quantity-of s)])))
+                        params)]
+        (mt/rewrite tenv pscope v
+                    (into {} (keep (fn [s] (when-let [t (ty/binder-type s tenv)]
+                                             [(symbol (name s)) t])))
+                          (filter symbol? params))))
+      v)))
 
-          :else
-          (fail! "`" (if (and (seq? f) (symbol? (first f))) (first f) f)
-                 "` " *forms-accepted*))
-        tenv))]
-      (binding [norm/*opaque* shadow
-                norm/*numeric-fns* (into #{} (keep (fn [[k s]]
-                                                     (when (contains? '#{Nat Int Float Double}
-                                                                      (some-> (:ret s) ty/plain-type))
-                                                       k)))
-                                         sigs)]
-        (lw/gate laws proofs tenv)))
+(defn- check-def-value!
+  "Check def n's value v as the body of a defn."
+  [{:keys [shadow arities sigs]} tenv ok n v]
+  (let [anon-fn? (and (fn-value? v)
+                      ;; a NAMED fn owns its own recursion (the
+                      ;; named-fn machinery checks descent); an
+                      ;; anonymous fn's params and body drive the
+                      ;; checks, so the wrapper is stripped
+                      (not (symbol? (second v))))]
+    (if anon-fn?
+      (let [tail (rest v)
+            params (first tail)
+            body (rest tail)]
+        (ck/check-defn (list* 'clojure.core/defn n params body)
+                       ok shadow arities
+                       {:tenv tenv :sigs (typed-sigs sigs tenv)}))
+      (when (and (seq? v) (symbol? (first v)))
+        (ck/check-defn (list 'clojure.core/defn n [] v)
+                       ok shadow arities
+                       {:tenv tenv :sigs (typed-sigs sigs tenv)})))))
+
+(defn- def-step [{:keys [refers] :as bk} [tenv ok seen] f]
+  (let [n (second f)
+        _ (check-def-shape! f n)
+        v (rewritten-def-value tenv f)]
+    (when (contains? seen n)
+      (fail! "def `" n "` is declared more than once"))
+    (when (contains? refers n)
+      (fail! "`" n "` already refers to a name the ns form brings in; a "
+             "book def cannot redefine it"))
+    ;; the name is unbound during its own init: outside a fn body
+    ;; it may not appear at all; inside one it is recursion,
+    ;; checked for descent below
+    (walk-self-refs n v)
+    (check-def-value! bk tenv ok n v)
+    [tenv (conj ok n) (conj seen n)]))
+
+(defn- defn-step [{:keys [refers shadow arities sigs]} [tenv ok seen] f]
+  (let [_ (when (and (symbol? (second f)) (contains? refers (second f)))
+            (fail! "`" (second f) "` already refers to a name the ns form "
+                   "brings in; a book def cannot redefine it"))
+        _ (when (and (symbol? (second f)) (contains? seen (second f)))
+            (fail! "defn `" (second f) "` is declared more than once"))
+        n (check-one! tenv f ok shadow arities sigs)]
+    [tenv (conj ok n) (conj seen n)]))
+
+(defn- book-step
+  "Check one top-level form, given [tenv ok seen] from the forms before
+  it; the same for the forms after it."
+  [bk st f]
+  (cond
+    (or (lw/law-form? f) (lw/proof-form? f)) (law-step bk st f)
+    (dt/data-form? f) (data-step bk st f)
+    (def-form? f) (def-step bk st f)
+    (ck/defn-form? f) (defn-step bk st f)
+
+    (deflike-form? f)
+    (fail! "`" (first f) "` " *forms-accepted*)
+
+    (or (ns-form? f) (comment-form? f))
+    st
+
+    :else
+    (fail! "`" (if (and (seq? f) (symbol? (first f))) (first f) f)
+           "` " *forms-accepted*)))
+
+(defn- check-book*
+  [forms]
+  (let [{:keys [forms shadow sigs laws proofs] :as bk} (book-context forms)
+        [tenv] (reduce (fn [st f] (book-step bk st f))
+                       [{} (ns-refers forms) #{}]
+                       forms)]
+    (binding [norm/*opaque* shadow
+              norm/*numeric-fns* (into #{} (keep (fn [[k s]]
+                                                   (when (contains? '#{Nat Int Float Double}
+                                                                    (some-> (:ret s) ty/plain-type))
+                                                     k)))
+                                       sigs)]
+      (lw/gate laws proofs tenv))
     {:ok true}))
 
 (defn read-forms

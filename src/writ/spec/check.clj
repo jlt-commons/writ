@@ -1,0 +1,740 @@
+(ns writ.spec.check
+  "`check`: a spec against its target, from the static rules through the
+  laws, proofs and adequacy to the report."
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.set :as set]
+            [clojure.string :as str]
+            [writ.book :as book]
+            [writ.bundle :as bundle]
+            [writ.termination :as termination]
+            [writ.law :as lw]
+            [writ.spec.surface :refer [check-level! defn-parts fail! registry source-url]]
+            [writ.spec.prop :refer [desugar eliminate-exists head? plain quant? try-prove]]
+            [writ.spec.gen :refer [*parallel* par-map type->gen]]
+            [writ.spec.laws :refer [calls-target? evaluator leading-foralls proof-own qualify test-law]]
+            [writ.spec.static :refer [erase-data refines-of static-check]]
+            [writ.spec.adequacy :refer [*target-originals* adequacy mutants]]
+            [writ.spec.calls :refer [check-calls check-flows check-machine machine-prop reachable]]
+            [writ.spec.graph :refer [default-depth ensures-laws graph-edges graph-flow-errors
+             graph-obligations graph-rule-errors graph-runs graph-start-errors guard-draws
+             invariant-errors vacuous-invariants]]
+            [writ.spec.plan :refer [tenv-of]]
+            [writ.spec.fit :refer [code-seeds compared-fields field-literals type-env-of]]
+            [writ.spec.instrument :refer [component-laws entry unwrap! unwritten? wrap!]]
+            [writ.spec.report :refer [format-report]]
+            [writ.spec.prove :refer [*using* ambiguous-names erase-law proof-coverage prove-laws
+             require-evidence spit-whole! step-fns validate-law-names! writ-version]]
+            [writ.spec.obligations :refer [assumption-results assumption-weakenings
+             assumptions-used-weakenings contradictions law-weakenings obligation-status
+             obligation-weakenings obligations* question-weakenings record-of weakening-text
+             written-weakenings]]
+            [writ.spec.trials :refer [more-trials vet]]
+            [writ.spec.probe :refer [component-reach coverage-notes install-check-probes probe-tie-sorts
+             tie-flips tie-trials with-coverage-notes]]))
+
+(declare check)
+
+(defn- imports-of
+  "What spec-ns imports from the specs its :uses names: {:lemmas [{:name
+  :prop}] :tenv :report [{:spec :imported :skipped}]}.  Each is checked
+  (from its cache when that holds); a law of one that is proved is a
+  lemma here, erased and qualified as it was there, and one only tested
+  is not."
+  [spec-ns e opts]
+  (let [deps (:uses e)]
+    (when (some #(contains? (conj *using* spec-ns) %) deps)
+      (fail! "`" spec-ns "` uses " (pr-str (vec (filter #(contains? (conj *using* spec-ns) %) deps)))
+             ", which uses it back: specs may not use each other in a cycle"))
+    (reduce (fn [acc dep]
+              (let [r (binding [*using* (conj *using* spec-ns)]
+                        (check dep (-> (select-keys opts [:cache :cache-dir :seed :fuel :require])
+                                       ;; what this spec's laws reach in the
+                                       ;; component is noted by this check
+                                       (assoc :adequacy false :coverage false))))
+                    proved (:writ.spec/proved-props r)
+                    de (get @registry dep)
+                    ;; a law that holds but is closed, or only witnessed, has
+                    ;; nothing to instantiate: only an unproved forall is missed
+                    skipped (vec (for [l (:laws r) :when (contains? #{:tested :unproved :failed} (:status l))]
+                                   [(:law l) (or (:unproved l) (name (:status l)))]))]
+                (-> acc
+                    (update :lemmas into proved)
+                    (update :tenv merge (type-env-of de dep))
+                    (update :evidence into (when-let [ev (:writ.spec/proof-evidence r)] [ev]))
+                    (update :report conj {:spec dep :imported (count proved) :skipped skipped})
+                    ;; what is built on a component that fails its own spec stands on nothing
+                    (cond-> (not (:ok r))
+                      (update :failed conj
+                              (str "the spec builds on " dep ", which fails its own check; fix it first:\n"
+                                   (str/join "\n" (map #(str "    " %) (str/split-lines (str (:message r)))))))))))
+            {:lemmas [] :tenv {} :evidence [] :report []}
+            deps)))
+
+(defn- as-record
+  "A record from what `attest` is given: a record, a path to one, or a
+  spec namespace, checked afresh so its record says what is true now."
+  [x]
+  (cond
+    (map? x) x
+    (string? x) (edn/read-string (slurp x))
+    ;; a check that stops at its static rules checks no law
+    (symbol? x) (or (:writ.spec/record (check x {}))
+                    {:spec x :ok false :laws [] :questions [] :obligations []})
+    :else (fail! "`attest` compares records: a record, a path to one, or a spec namespace, had "
+                 (pr-str x))))
+
+(defn attest
+  "Compare an earlier record of a spec with a later one: {:ok :weakened
+  [...]}.  Each argument is a record, a path to one (as check :record
+  writes it) or a spec namespace, checked afresh -- never a report taken
+  on trust.  The later spec is weaker when a law is gone (:removed) or
+  written differently (:restated), needs less evidence than it did
+  (:require-lowered) or has less (:evidence-dropped), when another
+  obligation is gone, when a blocking question stopped being one
+  (:no-longer-blocking), when it assumes something it did not, or assumes
+  it differently (an :assumption or :fn :added or :restated), or when
+  what passed then fails now (:claimed-pass).  Changing the code is not weakening the spec; a
+  restated law the spec's owner agreed to is accepted by taking a new
+  record."
+  [old new]
+  (let [old (as-record old)
+        new (as-record new)
+        now (into {} (map (juxt :law identity)) (:laws new))
+        law-ids (set (map #(str "law." (:law %)) (concat (:laws old) (:laws new))))
+        profiled? (fn [record]
+                    (every? #(contains? % :assumptions-used) (:laws record)))
+        profiles? (and (profiled? old) (profiled? new))
+        weakened
+        (vec (concat
+               (when (and (:ok old) (not (:ok new)))
+                 [{:what :claimed-pass
+                   :why "the earlier record passed, but the check fails now"}])
+               (law-weakenings old now)
+               (when profiles?
+                 (assumptions-used-weakenings old now))
+               (obligation-weakenings old new law-ids)
+               ;; every proof rests on what the spec assumes: more of it, or
+               ;; other of it, is a weaker spec
+               (assumption-weakenings old new profiles?)
+               (question-weakenings old new)
+               ;; a signature or a refinement gone, or written otherwise:
+               ;; looser, as far as writ can tell, until its owner agrees
+               (written-weakenings old new)))]
+    {:ok (empty? weakened) :weakened weakened}))
+
+(declare check*)
+
+(defn check
+  "Check a spec namespace against its target (or opts :target).  Returns a
+  report map; :ok says whether everything held and :message explains any
+  failure.  opts: :target, :trials (test.check runs per law, default 100),
+  :seed (default random; each law's report carries the one it used) and
+  :max-size (the largest generated size, default 50), :adequacy (false
+  skips the gap check; :mutants adds mutants of each fn's source to its
+  stand-ins), :prove (false skips the prover), :fuel (the
+  rewrites the prover may make on one attempt, default 20000) and :require
+  (:proved or :tested, in place of the spec's own), :prover (knobs of
+  the prover over writ.prove/default-config, for a bench to try) and
+  :profile (true attaches each symbolic law's quantified-instantiation profile
+  and its bounded text summary), :explain (true
+  gives each law the prover tried its :attempts, and the report the
+  goals a tested law's proof got stuck on) and :parallel (false runs the
+  laws one at a time, on the calling thread). :bundle is a path to write
+  replayable proof evidence to; writ.bundle/verify checks it without
+  loading the project or searching."
+  ([spec-ns] (check spec-ns {}))
+  ([spec-ns opts]
+   (binding [*parallel* (and *parallel* (not (false? (:parallel opts))))]
+     (require spec-ns)
+     (let [target (or (:target opts) (:target (get @registry spec-ns)))]
+       (if (unwritten? target)
+         (vet spec-ns opts)
+         ;; the code's tests noted while its laws run: a test that only ever
+         ;; went one way is a case no law tries
+         (let [_ (require target)
+               ;; the target, and each component it builds on: what this spec's
+               ;; laws never make a component do is a case of the workflow too
+               comps (keep #(do (require %) (:target (get @registry %))) (:uses (get @registry spec-ns)))
+               probes (install-check-probes target comps opts)]
+           (try
+             (let [r (binding [*target-originals* (into {} (mapcat :restore probes))]
+                       (check* spec-ns (assoc opts :writ.spec/tie-sorts (probe-tie-sorts probes target))))
+                   reached (delay (component-reach target comps))]
+               (with-coverage-notes r (coverage-notes probes target reached r)))
+             (finally
+               (doseq [p probes, [v f] (:restore p)] (alter-var-root v (constantly f)))))))))))
+
+(defn- check-opts!
+  "Fail on a :record or :bundle in opts that is not a path."
+  [opts]
+  (when (and (contains? opts :record) (not (string? (:record opts))))
+    (fail! "`check` :record is a path to write the report to, had: " (pr-str (:record opts))))
+  (when (and (contains? opts :bundle) (not (string? (:bundle opts))))
+    (fail! "`check` :bundle is a path to write replayable proof evidence to, had: " (pr-str (:bundle opts)))))
+
+(defn- check-clock
+  "A check's clock: :timed runs (f) as phase k and adds its time, and
+  :timings gives each phase's time, in ms, and the total so far, for the
+  report's :timings."
+  []
+  (let [t0 (System/nanoTime)
+        clock (atom (zipmap [:static :tests :prover :more-trials :adequacy :graphs] (repeat 0)))]
+    {:timed (fn [k f] (let [t (System/nanoTime)]
+                        (try (f) (finally (swap! clock update k + (quot (- (System/nanoTime) t) 1000000))))))
+     :timings #(assoc @clock :total (quot (- (System/nanoTime) t0) 1000000))}))
+
+(defn- check-start
+  "The state a check of spec-ns starts from: its clock, the spec's entry,
+  its laws, lemmas first, and its static check, with the report's :base."
+  [spec-ns opts]
+  (let [{:keys [trials seed max-size] :or {trials 100 max-size 50}} opts
+        {:keys [timed] :as clock} (check-clock)
+        e (entry spec-ns (:target opts) (:proof opts))
+        {:keys [target anns data laws]} e
+        proof-e (:writ.spec/proof e)
+        lemma-names (set (map :name (:lemmas proof-e)))
+        ;; lemmas first, so a law proved after them may cite them
+        laws (into (mapv #(assoc % :lemma true) (:lemmas proof-e)) laws)
+        static (timed :static #(static-check e))
+        ambiguous (when (:ok static) (ambiguous-names e spec-ns))
+        base (cond-> {:spec spec-ns :target target
+                      :static (if (:ok static) {:ok true} static)
+                      :unspecified (vec (sort (for [[nm private?] (:defns static)
+                                                     :when (and (not private?) (not (contains? anns nm)))]
+                                                 nm)))}
+               (seq ambiguous) (assoc :ambiguous (mapv :name ambiguous) :writ.spec/ambiguous ambiguous))]
+    (assoc clock :spec-ns spec-ns :opts opts :trials trials :seed seed :max-size max-size
+           :e e :target target :anns anns :data data :proof-e proof-e :lemma-names lemma-names
+           :laws laws :static static :ambiguous ambiguous :base base)))
+
+(defn- static-failure-report
+  "The report of a check that stops at its static rules or an ambiguous
+  name: it checks no law."
+  [{:keys [base timings]}]
+  (let [r (assoc base :ok false :laws [] :gaps [] :calls [] :flows [] :machines [] :graphs [])]
+    (assoc r :message (format-report r) :timings (timings))))
+
+(defn- all-laws
+  "Every law a check runs: the deferred termination laws, then laws, the
+  spec's ensures, its components' laws and its graphs' obligations."
+  [e deferred laws refs]
+  (-> (vec deferred)
+      (into (vec laws))
+      (into (ensures-laws e))
+      (into (component-laws e))
+      (into (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))))
+
+(defn- numeric-fns-of
+  "The fns anns signs as giving a number."
+  [anns]
+  (into #{} (keep (fn [[k s]] (when (contains? '#{Nat Int Float Double}
+                                               (plain (:ret s)))
+                                k)))
+        anns))
+
+(defn- check-seeds
+  "The values the target's code tests, with the keys the spec's own
+  helpers test, which a law about an unwritten target, or one that names
+  a case, is about too."
+  [target spec-ns]
+  (let [spec-forms (try (book/read-forms (source-url spec-ns)) (catch Throwable _ nil))]
+    (-> (code-seeds target)
+        (update :writ.spec/fields #(merge-with into (field-literals spec-forms) %))
+        (update :writ.spec/compares #(merge-with into (compared-fields spec-forms) %)))))
+
+(defn- spec-helpers
+  "The spec's own one-expression fns, which an exists over an integer's
+  bounds is read through: name -> [params body]."
+  [spec-ns publics]
+  (into {} (for [f (book/read-forms (source-url spec-ns))
+                 :when (and (seq? f) (contains? '#{defn defn-} (first f)))
+                 :let [{:keys [name params body]} (defn-parts f)]
+                 :when (and (vector? params) (not-any? #{'&} params)
+                            (every? symbol? params) (= 1 (count body))
+                            (not (contains? publics name)))]
+             [name [params (first body)]])))
+
+(defn- with-check-env
+  "State st with what the laws are run in: the types, every law, the
+  names they may call and the context their trials draw in."
+  [{:keys [e spec-ns target anns data proof-e static laws] :as st}]
+  (let [refs (refines-of e)
+        tenv (type-env-of e spec-ns)
+        data-tenv (tenv-of data)
+        deferred (mapv #(termination/law % (get anns (:fn %)))
+                       (:decreases-obligations static))
+        ;; decreases-via's hint for each of its fn's laws; a law's own
+        ;; hint, by its generated name, wins
+        deferred-hints (into {} (for [{:keys [name fn]} deferred
+                                      :let [h (get-in proof-e [:decreases-via fn])]
+                                      :when h]
+                                  [name h]))
+        laws (all-laws e deferred laws refs)
+        _ (validate-law-names! laws)
+        publics (set (keys (ns-publics (the-ns target))))
+        interns (set (keys (ns-interns (the-ns spec-ns))))
+        proof-own* (proof-own (:ns proof-e))
+        opaque (into (set publics) interns)
+        numeric-fns (numeric-fns-of anns)
+        seeds (check-seeds target spec-ns)
+        ctx {:ev (evaluator spec-ns) :tenv (assoc tenv :writ.spec/seeds seeds)
+             ;; the values drawn with a fixed seed, made once a check
+             :draws (atom {})}]
+    (assoc st :refs refs :tenv tenv :data-tenv data-tenv :deferred-hints deferred-hints
+           :laws laws :publics publics :interns interns :proof-own* proof-own*
+           :opaque opaque :numeric-fns numeric-fns :ctx ctx
+           :helpers (spec-helpers spec-ns publics))))
+
+(defn- law-tested
+  "Law's trials, qp its proposition qualified, with its flags carried."
+  [{:keys [ctx trials seed max-size]}
+   {:keys [name explain graph total lemma step-of witness guard-law example termination]} qp]
+  (cond-> (let [t (System/nanoTime)
+                r (test-law ctx {:name name :prop qp :witness witness :termination termination}
+                            {:trials trials :seed seed :max-size max-size})
+                r (if (and termination (:no-hypothesis r))
+                    (-> r
+                        (assoc :status :tested :held 0 :unreachable-path true)
+                        (dissoc :no-hypothesis :counterexample :detail :error))
+                    r)]
+            (assoc r :prop qp :test-ms (quot (- (System/nanoTime) t) 1000000)))
+    explain (assoc :explain explain)
+    graph (assoc :graph graph)
+    step-of (assoc :step-of step-of)
+    guard-law (assoc :guard-law true)
+    termination (assoc :termination true)
+    example (assoc :example example)
+    total (assoc :total true)
+    lemma (assoc :lemma true)))
+
+(defn- checked-law
+  "What law came to: vacuous when it calls no fn of the target or holds
+  of any code, else its trials."
+  [{:keys [helpers publics interns target spec-ns proof-own* data-tenv opaque numeric-fns] :as st}
+   {:keys [name prop lemma guard-law] :as law}]
+  (let [p (eliminate-exists (desugar prop) helpers)]
+    (try
+      (lw/check-prop-shape! p)
+      (let [qp (qualify p #{} publics interns target spec-ns
+                        (if lemma proof-own* {}))]
+        ;; a lemma is proof, not contract: one about
+        ;; clojure.core alone is a fact the proof uses
+        (cond
+          ;; a guard's own laws are about the spec's
+          ;; test, not the code: that some value passes it
+          (and (not lemma) (not guard-law) (not (calls-target? qp target)))
+          {:law name :status :vacuous
+           :why (str "it calls no fn of " target)}
+
+          (and (not lemma) (not guard-law) (try-prove p data-tenv opaque numeric-fns))
+          {:law name :status :vacuous
+           :why (str "writ.norm proves it without looking at the "
+                     "implementation, so any code satisfies it")}
+
+          :else
+          (law-tested st law qp)))
+      ;; a law that cannot be run (a malformed
+      ;; proposition, a type with no generator)
+      ;; fails with the reason, not the whole check
+      (catch Throwable ex
+        {:law name :status :failed :counterexample {} :detail []
+         :error (or (ex-message ex) (str ex))}))))
+
+(defn- with-law-results
+  "State st with what the assumptions and the laws came to, run while
+  the assumed fns are wrapped."
+  [{:keys [e ctx publics interns target spec-ns trials seed max-size timed laws] :as st}]
+  (let [;; only what this check wrapped is unwrapped after it, so a
+        ;; caller's own instrument stays in place
+        wrapped (wrap! e)
+        assumed (timed :tests
+                       #(try (assumption-results e ctx publics interns target spec-ns
+                                                 {:trials trials :seed seed :max-size max-size})
+                             (catch Throwable ex (unwrap! wrapped) (throw ex))))
+        results (timed :tests #(try
+                                 (par-map (fn [law] (checked-law st law)) laws)
+                                 (finally (unwrap! wrapped))))]
+    (assoc st :assumed assumed :results results)))
+
+(defn- prover-opts
+  "The check's opts, with what the prover is given: hints, the proof
+  namespace, what the static check and imports proved, and what held of
+  the assumptions."
+  [{:keys [opts deferred-hints proof-e static e assumed]} imports]
+  (assoc opts :writ.spec/hints (merge deferred-hints (:hints proof-e)) :writ.spec/proof-ns (:ns proof-e)
+         :writ.spec/loop-proofs (:loop-proofs static)
+         :writ.spec/loop-evidence (:loop-evidence static)
+         :writ.spec/components (:writ.spec/components e)
+         :writ.spec/uses (:uses e)
+         :writ.spec/imports (:lemmas imports)
+         :writ.spec/import-evidence (:evidence imports)
+         ;; what held is given to the prover
+         :writ.spec/assumed {:sigs (into {} (for [{f :fn sig :sig st :status} assumed
+                                         :when (and f (= :held st))]
+                                     [f sig]))
+                    :lemmas (vec (for [{a :assumption p :prop st :status} assumed
+                                       :when (and a (= :held st))]
+                                   {:name a :prop p}))}))
+
+(defn- with-proof-run
+  "State st with the evidence level it holds the laws to, its imports,
+  and the prover's run over the results."
+  [{:keys [opts e lemma-names results spec-ns target data refs anns ctx timed] :as st}]
+  (let [level (or (:require opts) (:require e) :tested)
+        _ (check-level! "`check`" level)
+        results (mapv #(cond-> % (contains? lemma-names (:law %)) (assoc :lemma true)) results)
+        imports (imports-of spec-ns e opts)
+        proof-run (timed :prover #(prove-laws {:results results :opts (prover-opts st imports)
+                                               :target target :spec-ns spec-ns
+                                               ;; a refined field is read as its base type: the
+                                               ;; prover knows no refinement by name
+                                               :tenv (merge (:tenv imports) (tenv-of (mapv (fn [d] (erase-data d refs)) data)))
+                                               :anns anns :refs refs :ctx ctx}))]
+    (assoc st :level level :results results :imports imports :proof-run proof-run)))
+
+(defn- unqualify-detail
+  "Each result's :detail with the target's and the spec's names written
+  bare."
+  [target spec-ns results]
+  (let [unq (fn unq [f]
+              (cond (and (symbol? f) (contains? #{(name target) (name spec-ns)} (namespace f)))
+                    (symbol (name f))
+                    (seq? f) (apply list (map unq f))
+                    (vector? f) (mapv unq f)
+                    :else f))]
+    (mapv (fn [r] (if (:detail r)
+                    (update r :detail (fn [d] (mapv (fn [[t v]] [(unq t) v]) d)))
+                    r))
+          results)))
+
+(defn- with-more-trials
+  "State st with the prover's results, a law it could not prove given
+  more trials, each held to the evidence its level asks."
+  [{:keys [proof-run timed e ctx opts spec-ns target proof-e anns seed laws level] :as st}]
+  (let [results (-> (:results proof-run)
+                    ;; a law the prover could not prove rests on its
+                    ;; tests alone, so it gets more of them
+                    ((fn [rs] (timed :more-trials
+                                     #(let [wrapped (wrap! e)]
+                                        (try (cond-> (more-trials ctx rs opts spec-ns target (:ns proof-e) @writ-version)
+                                               ;; and where the order of tied items decides
+                                               (seq (:writ.spec/tie-sorts opts))
+                                               (tie-trials ctx anns target (:writ.spec/tie-sorts opts) (or seed 42)))
+                                             (finally (unwrap! wrapped)))))))
+                    (require-evidence
+                      ;; a lemma is there to be cited, so it must be proved
+                      (mapv #(if (:lemma %) (assoc-in % [:opts :require] :proved) %) laws)
+                      level))]
+    (assoc st :results (unqualify-detail target spec-ns results))))
+
+(defn- adequacy-props
+  "The props of the results and the spec's machines a stand-in must
+  pass, each with the law it is credited to."
+  [{:keys [results e publics interns target spec-ns]}]
+  (concat (keep #(when-let [p (:prop %)]
+                   (cond-> (vary-meta p assoc :writ.spec/law
+                                      ;; an exists never rejects a stand-in
+                                      (when-not (or (:graph %) (:guard-law %)
+                                                    (quant? (second (leading-foralls p)))
+                                                    (head? p "exists"))
+                                        (:law %))
+                                      :writ.spec/example (some-> (:example %) (assoc :spec-ns spec-ns)))
+                     (:hypothesis-witness %)
+                     (vary-meta assoc :writ.spec/witness (:hypothesis-witness %))))
+                (remove #(or (:lemma %) (:step-of %) (:termination %)) results))
+          (for [m (:machines e)]
+            (qualify (machine-prop m e) #{} publics interns
+                     target spec-ns))))
+
+(defn- stand-in-maker
+  "The fn giving the extra stand-ins of signed fn nm, or nil: mutants of
+  its source, on request, as they cost a static check each, and a sort's
+  ties the other way round, where the laws saw ties: a tie-break they may
+  not pin."
+  [{:keys [opts e target ctx seed]}]
+  (let [mut? (= :mutants (:adequacy opts))
+        sorts (:writ.spec/tie-sorts opts)]
+    (when (or mut? (seq sorts))
+      (fn [nm sig]
+        (concat (when mut? (mutants e target nm sig ctx (or seed 42) 12))
+                (when (seq sorts) (tie-flips target nm sig ctx (or seed 42) sorts)))))))
+
+(defn- with-adequacy
+  "State st with whether its laws are sound and, when they are, what
+  the stand-ins of each signed fn came to."
+  [{:keys [results opts timed ctx target publics anns trials seed] :as st}]
+  (let [sound? (not-any? #(contains? #{:failed :vacuous} (:status %)) results)
+        per-fn (if (and sound? (not= false (:adequacy opts)))
+                 (timed :adequacy #(adequacy ctx target
+                                             (sort (filter (fn [f] (contains? publics f)) (keys anns)))
+                                             ;; a step's witness is found by search, so a stand-in
+                                             ;; that misses it may only be unlucky: it pins nothing
+                                             anns (adequacy-props st)
+                                             {:trials trials :seed (or seed 42)}
+                                             (stand-in-maker st)))
+                 [])]
+    (assoc st :sound? sound? :per-fn per-fn)))
+
+(defn- law-contradictions
+  "The laws that contradict one another, when any failed."
+  [{:keys [results target anns spec-ns ctx seed]}]
+  (when (some #(= :failed (:status %)) results)
+    (let [signed (set (map #(symbol (name target) (name %)) (keys anns)))]
+      (contradictions
+        (for [r results :when (and (:prop r) (not (:lemma r)))]
+          {:name (:law r) :prop (:prop r)})
+        results signed
+        #(binding [*ns* (the-ns spec-ns)] (eval %))
+        #(type->gen % (:tenv ctx))
+        (into {} (for [[f sig] anns]
+                   [(symbol (name target) (name f)) (plain (:ret sig))]))
+        (or seed 0)))))
+
+(defn- with-law-summary
+  "State st with its gaps, lemmas, proved laws and contradictions, and
+  its results as the report gives them: lemmas out, :prop read."
+  [{:keys [per-fn results spec-ns refs] :as st}]
+  (let [gaps (vec (for [{f :fn s :survivors} per-fn :when (seq s)]
+                    {:fn f :survivors s}))
+        lemma-results (mapv #(-> % (dissoc :prop :lemma) (set/rename-keys {:law :lemma}))
+                            (filter :lemma results))
+        proved-props (vec (for [r results
+                                :when (and (:prop r) (= :proved (:status r)) (not (:lemma r)))]
+                            {:name (symbol (str spec-ns) (str (:law r)))
+                             :prop (erase-law (:prop r) refs spec-ns)
+                             :assumptions-used (vec (:assumptions-used r))}))
+        contras (law-contradictions st)]
+    (assoc st :gaps gaps :lemma-results lemma-results :proved-props proved-props :contras contras
+           ;; whether each law is about every input, read before :prop goes
+           :results (mapv #(cond-> (dissoc % :prop) (head? (:prop %) "forall") (assoc :writ.spec/general true))
+                          (remove :lemma results)))))
+
+(defn- shut-guards
+  "The guards a graph's runs walked never let pass, as text."
+  [walked]
+  (sort (for [[[st fe] {:keys [refused passed]}] (:refusals walked)
+              :when (and (pos? refused) (zero? passed))]
+          (str "the guard of " fe " from " (pr-str st)
+               " refused all " refused " of its steps, half of them"
+               " searching " (* 3 guard-draws) " draws for arguments it takes"))))
+
+(defn- unreached-final-error
+  "The failure of graph g's runs walked, seeded run-seed, to reach final
+  state f."
+  [g walked run-seed f]
+  {:seed run-seed
+   :reason (let [shut (shut-guards walked)]
+             (str "no run of " (:runs (second g)) " reached "
+                  (pr-str f) " in " (or (:depth (second g)) default-depth)
+                  " steps; a run from the start should reach every final state"
+                  (if (seq shut)
+                    (str ": " (str/join "; " shut)
+                         ". Check that the guard can hold from the states a run reaches")
+                    ", so walk more runs, or longer ones (:depth)")))})
+
+(defn- graph-reached
+  "The states of graph g its edges reach from its start, or nil."
+  [g]
+  (let [[_ gm] g
+        st (:start gm)
+        start (if (vector? st) (first st) st)
+        es (for [{:keys [from key tos]} (graph-edges g), t tos]
+             [from key t])]
+    (when start (reachable es start))))
+
+(defn- graph-run-errors
+  "What graph g's runs walked found wrong: the runs that failed, and each
+  final state reached that no run visited."
+  [g walked reached run-seed]
+  (vec (concat
+         (map #(assoc % :seed run-seed) (:failures walked))
+         (when (and walked (empty? (:failures walked))
+                    (seq (:visited walked)))
+           (for [f (:final (second g))
+                 :when (and (contains? reached f)
+                            (not (contains? (:visited walked) f)))]
+             (unreached-final-error g walked run-seed f))))))
+
+(defn- graph-summary
+  "Graph g's result, from its errors, rule errors and run errors."
+  [{:keys [results e]} g errs rules run-errs]
+  (let [obls (filter #(= (first g) (:graph %)) results)
+        ok? (and (empty? errs) (empty? rules) (empty? run-errs))]
+    (cond-> {:graph (first g) :states (count (:states (second g)))
+             :edges (count (graph-edges g))
+             :status (if ok? :ok :failed)
+             :writ.spec/obligations (count obls)
+             :writ.spec/steps (count (filter #(and (= (first g) (:step-of %)) (not (:guard-law %))
+                                          (= :witnessed (:status %)))
+                                    results))
+             :writ.spec/unproved (count (remove #(= :proof (:evidence %)) obls))}
+      (and ok? (:runs (second g))) (assoc :runs (:runs (second g)))
+      (and ok? (some #(= (first g) (first %)) (:invariants e)))
+      (assoc :writ.spec/held (vec (distinct (for [[g' st] (:invariants e)
+                                         :when (= g' (first g))] st))))
+      (seq errs) (assoc :errors errs)
+      (seq rules) (assoc :rules rules)
+      (seq run-errs) (assoc :runs-failed run-errs))))
+
+(defn- graph-result
+  "What graph g came to: its wiring, start, invariants and rules, and
+  runs walked from its start."
+  [{:keys [publics interns target spec-ns anns refs tenv e data-tenv seed] :as st} g]
+  (let [q #(qualify % #{} publics interns target spec-ns)
+        errs (vec (concat (graph-flow-errors g anns refs)
+                          (graph-start-errors g spec-ns tenv q (:invariants e))
+                          (invariant-errors g (:invariants e))
+                          (vacuous-invariants g (:invariants e) refs data-tenv)))
+        rules (graph-rule-errors g)
+        run-seed (or seed (rand-int 1000000))
+        walked (graph-runs g spec-ns tenv (:invariants e) q run-seed)
+        reached (graph-reached g)
+        run-errs (graph-run-errors g walked reached run-seed)]
+    (graph-summary st g errs rules run-errs)))
+
+(defn- with-code-results
+  "State st with what the target's calls, flows, machines and graphs
+  came to."
+  [{:keys [e target timed] :as st}]
+  (let [target-forms (book/read-forms (source-url target))
+        forms-of (memoize #(book/read-forms (source-url %)))
+        call-results (check-calls e target-forms forms-of)
+        flow-results (check-flows e target-forms forms-of)
+        machine-results (mapv #(check-machine % e target) (:machines e))
+        graph-results (timed :graphs #(mapv (fn [g] (graph-result st g)) (:graphs e)))]
+    (assoc st :call-results call-results :flow-results flow-results
+           :machine-results machine-results :graph-results graph-results)))
+
+(defn- silent-laws
+  "A law of the spec's own that, on its own, tells no stand-in of any fn
+  it calls from the real one."
+  [per-fn]
+  (let [with (filter #(pos? (or (:impostors %) 0)) per-fn)
+        credited (set (mapcat :credited with))]
+    (vec (for [l (sort-by str (distinct (mapcat :about with)))
+               :when (not (contains? credited l))]
+           {:law l :fns (vec (sort-by str (keep #(when (contains? (:about %) l) (:fn %))
+                                                with)))}))))
+
+(defn- check-ok?
+  "Did everything in state st hold, problems and graphless aside?"
+  [{:keys [sound? gaps base results lemma-results call-results flow-results
+           machine-results graph-results e assumed]} problems graphless]
+  (and sound? (empty? gaps) (empty? (:unspecified base))
+       (not-any? #(= :unproved (:status %)) results)
+       (every? #(= :proved (:status %)) lemma-results)
+       (every? #(= :ok (:status %)) call-results)
+       (every? #(= :ok (:status %)) flow-results)
+       (every? #(= :ok (:status %)) machine-results)
+       (every? #(= :ok (:status %)) graph-results)
+       (empty? problems)
+       (not-any? :blocking (:questions e))
+       (every? #(= :held (:status %)) assumed)
+       (not graphless)))
+
+(defn- check-report
+  "The report of state st, before its record."
+  [{:keys [base results gaps call-results flow-results imports proved-props lemma-results
+           contras e assumed graph-results level machine-results per-fn publics anns] :as state}]
+  (let [graphless (and (empty? (:graphs e)) (empty? (:machines e)))
+        problems (into (vec (for [[g st] (:invariants e)
+                                  :when (not-any? #(= g (first %)) (:graphs e))]
+                              (str "invariant `" g " " st "` names a graph the spec does not have")))
+                       (:failed imports))]
+    (assoc base :laws results :gaps gaps :calls call-results :flows flow-results
+           :uses (:report imports)
+           ;; the proved laws, erased and qualified, for a spec that uses this one
+           :writ.spec/proved-props proved-props
+           :lemmas lemma-results
+           :graph-missing graphless
+           :problems problems
+           :contradictions (mapv #(dissoc % :call) contras)
+           :writ.spec/contradictions contras
+           :questions (vec (:questions e))
+           :assumptions (mapv #(dissoc % :prop :counterexample :detail :original :trial :law) assumed)
+           :writ.spec/assumed assumed
+           :graphs (mapv #(dissoc % :writ.spec/unproved :writ.spec/obligations :writ.spec/steps :writ.spec/held :runs-failed) graph-results)
+           :proof (proof-coverage results level)
+           :machines (mapv #(dissoc % :shown :step) machine-results)
+           :rejected (mapv #(select-keys % [:fn :laws :rejected]) per-fn)
+           :silent (silent-laws per-fn)
+           :off-graph (vec (sort-by str (remove (step-fns e)
+                                                (filter #(contains? publics %) (keys anns)))))
+           :ok (check-ok? state problems graphless))))
+
+(defn- with-record
+  "Report r with the prover's reuse, the obligations, the record of the
+  check and its proof evidence."
+  [r {:keys [proof-run e spec-ns laws level target]}]
+  (let [r (cond-> r (:reuse proof-run) (assoc :reuse (:reuse proof-run)))
+        r (assoc r :obligations (obligation-status (obligations* e) r))
+        r (assoc r :writ.spec/record (record-of e spec-ns laws r level))]
+    (assoc r :writ.spec/proof-evidence
+           (some-> (:evidence proof-run)
+                   (assoc :spec spec-ns :target target
+                          :sources (:hashes (:writ.spec/record r)))
+                   bundle/artifact))))
+
+(defn- held-to-baseline
+  "Report r, failing when the spec is held to a baseline, other than the
+  record this check writes, that is missing or that it is weaker than."
+  [r {:keys [e opts spec-ns]}]
+  (let [baseline (:baseline e)]
+    (if (and baseline (not= baseline (:record opts)))
+      (let [f (io/file baseline)]
+        (if-not (.exists f)
+          (assoc r :ok false
+                 :baseline-problems [(str "the spec is held to the baseline " baseline
+                                          ", which does not exist; write it from a check its owner"
+                                          " agrees with: (writ.spec/check '" spec-ns " {:record \""
+                                          baseline "\"})")])
+          (let [weak (remove #(= :claimed-pass (:what %))
+                             (:weakened (attest (edn/read-string (slurp f)) (:writ.spec/record r))))]
+            (if (seq weak)
+              (assoc r :ok false
+                     :baseline-problems (into [(str "the spec is weaker than its baseline " baseline
+                                                    "; its owner takes a new record to accept a change:")]
+                                              (map #(str "  " (weakening-text %)) weak)))
+              r))))
+      r)))
+
+(defn- finish-check!
+  "Report r written where opts ask, with its message and timings."
+  [r {:keys [opts machine-results graph-results timings]}]
+  (when-let [path (:record opts)]
+    (spit path (pr-str (:writ.spec/record r))))
+  (when-let [path (:bundle opts)]
+    (spit-whole! (io/file path) (pr-str (:writ.spec/proof-evidence r))))
+  (assoc r :message (format-report (assoc r :machines machine-results
+                                          :graphs graph-results
+                                          :writ.spec/explain (:explain opts)))
+         :timings (timings)))
+
+(defn- check*
+  [spec-ns opts]
+  (check-opts! opts)
+  (let [st (check-start spec-ns opts)]
+    (if (or (not (:ok (:static st))) (seq (:ambiguous st)))
+      (static-failure-report st)
+      (let [st (-> st
+                   with-check-env
+                   with-law-results
+                   with-proof-run
+                   with-more-trials
+                   with-adequacy
+                   with-law-summary
+                   with-code-results)]
+        (-> (check-report st)
+            (with-record st)
+            (held-to-baseline st)
+            (finish-check! st))))))
+
+(defn check!
+  "`check`, throwing with the report's message when anything fails."
+  ([spec-ns] (check! spec-ns {}))
+  ([spec-ns opts]
+   (let [r (check spec-ns opts)]
+     (if (:ok r)
+       r
+       (throw (ex-info (:message r) {:writ/error true :report r}))))))

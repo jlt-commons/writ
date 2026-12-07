@@ -250,10 +250,10 @@
                                  ['nat 'xs] (spec/type-env 'writ.spec-demo.typey-spec) 1)
                  6)
         stand-in ((:make imp) real)
-        dispatch (#'spec/dispatching v real)]
-    (binding [spec/*stand-ins* {v stand-in}]
+        dispatch (#'writ.spec.adequacy/dispatching v real)]
+    (binding [writ.spec.adequacy/*stand-ins* {v stand-in}]
       (is (= '(2 1 2 3) (dispatch 1 '(2 3))))
-      (is (= '(1 2 3) (binding [spec/*stand-ins* {}] (dispatch 1 '(2 3))))))))
+      (is (= '(1 2 3) (binding [writ.spec.adequacy/*stand-ins* {}] (dispatch 1 '(2 3))))))))
 
 ;; --- examples beside the laws -----------------------------------------------------
 

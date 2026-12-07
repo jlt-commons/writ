@@ -47,6 +47,59 @@
   [c]
   (if (= :if (head c)) (recur (nth c 1)) c))
 
+(defn- pinned-equation
+  "Two facts 0 <= d and 0 <= -d pin d to 0: an equation to put in."
+  [ctx]
+  (let [les (t/sort-printed (for [[f v] (:facts ctx) :when (and (true? v) (= :le (head f)))] (second f)))]
+    (first (for [[i a] (map-indexed vector les)
+                 b (drop (inc i) les)
+                 :when (= [:lit 0] (rw/normalize ctx [:lin 0 [[a 1] [b 1]]]))
+                 :let [c [:ieq a]]
+                 :when (and (not (contains? (:facts ctx) c)) (solve-eq a))]
+             c))))
+
+(defn- open-comparison
+  "An open integer comparison in the goal, in a fact that is still an if,
+  or in what an induction hypothesis assumes."
+  [n ctx own?]
+  (first (filter #(and (contains? #{:le :ieq} (head %)) (own? %))
+                 (concat (rw/open-conditions n)
+                         (for [[f _] (t/sort-printed key (filter (fn [[f v]] (and (true? v) (= :if (head f))))
+                                                                 (:facts ctx)))
+                               c (rw/open-conditions f)
+                               :when (not (contains? (:facts ctx) c))]
+                           c)
+                         ;; what an induction hypothesis still needs:
+                         ;; deciding it lets the hypothesis rewrite
+                         (for [{:keys [hyp]} (:ih ctx)
+                               :when hyp
+                               :let [h (rw/normalize ctx hyp)]
+                               c (cons h (rw/open-conditions h))]
+                           c)))))
+
+(defn- throwing-branch-test
+  "The test of an if one of whose branches throws: the other branch is
+  all there is to prove."
+  [n open?]
+  (first (for [x (t/subterms n)
+               :when (and (= :if (head x)) (or (= [:bottom] (nth x 2)) (= [:bottom] (nth x 3))))
+               :let [c (innermost-test (nth x 1))]
+               :when (open? c)]
+           c)))
+
+(defn- nested-test
+  "The test of an if that is itself an if's test, such as the first case
+  of an `or` over a step of a loop: the rewriter reads only the outer
+  test, so the two outcomes of the inner one are what separates the
+  cases."
+  [n open?]
+  (first (for [x (t/subterms n)
+               :when (and (= :if (head x)) (= :if (head (nth x 1))))
+               ;; the innermost test: an or of ors nests its tests
+               :let [c (innermost-test (nth (nth x 1) 1))]
+               :when (open? c)]
+           c)))
+
 (defn- split-candidate
   "An integer equation the facts pin down, to put in; else an open
   integer comparison to split on: in the goal, in a fact that is still
@@ -62,46 +115,10 @@
          open? (fn [c] (and (own? c)
                             (or (nil? ctx)
                                 (and (not (contains? (:facts ctx) c)) (nil? (rw/truthiness ctx c))))))]
-   (or ;; two facts 0 <= d and 0 <= -d pin d to 0: an equation to put in
-       (when ctx
-         (let [les (t/sort-printed (for [[f v] (:facts ctx) :when (and (true? v) (= :le (head f)))] (second f)))]
-           (first (for [[i a] (map-indexed vector les)
-                        b (drop (inc i) les)
-                        :when (= [:lit 0] (rw/normalize ctx [:lin 0 [[a 1] [b 1]]]))
-                        :let [c [:ieq a]]
-                        :when (and (not (contains? (:facts ctx) c)) (solve-eq a))]
-                    c))))
-       (first (filter #(and (contains? #{:le :ieq} (head %)) (own? %))
-                      (concat (rw/open-conditions n)
-                              (for [[f _] (t/sort-printed key (filter (fn [[f v]] (and (true? v) (= :if (head f))))
-                                                                      (:facts ctx)))
-                                    c (rw/open-conditions f)
-                                    :when (not (contains? (:facts ctx) c))]
-                                c)
-                              ;; what an induction hypothesis still needs:
-                              ;; deciding it lets the hypothesis rewrite
-                              (for [{:keys [hyp]} (:ih ctx)
-                                    :when hyp
-                                    :let [h (rw/normalize ctx hyp)]
-                                    c (cons h (rw/open-conditions h))]
-                                c))))
-       ;; the test of an if one of whose branches throws: the other
-       ;; branch is all there is to prove
-       (first (for [x (t/subterms n)
-                    :when (and (= :if (head x)) (or (= [:bottom] (nth x 2)) (= [:bottom] (nth x 3))))
-                    :let [c (innermost-test (nth x 1))]
-                    :when (open? c)]
-                c))
-       ;; the test of an if that is itself an if's test, such as the
-       ;; first case of an `or` over a step of a loop: the rewriter
-       ;; reads only the outer test, so the two outcomes of the inner one
-       ;; are what separates the cases
-       (first (for [x (t/subterms n)
-                    :when (and (= :if (head x)) (= :if (head (nth x 1))))
-                    ;; the innermost test: an or of ors nests its tests
-                    :let [c (innermost-test (nth (nth x 1) 1))]
-                    :when (open? c)]
-                c))))))
+     (or (when ctx (pinned-equation ctx))
+         (open-comparison n ctx own?)
+         (throwing-branch-test n open?)
+         (nested-test n open?)))))
 
 (def default-config
   "The prover's knobs, in one place, so a bench can try others (see
@@ -261,6 +278,55 @@
       (when-let [p (prove-goal (assoc opts :crossed true :ih []) g* hyps depth)]
         {:by :cross :then p})))))
 
+(defn- note-stuck!
+  "Record a goal the search leaves open here, for the failure report."
+  [ctx vacuous n depth split]
+  (when (and *stuck* (not vacuous) (not (truthy? n)) (not (true? (rw/truthiness ctx n)))
+             (or (zero? depth) (nil? @split)))
+    (swap! *stuck* conj {:goal n :facts (:facts ctx) :case *case* :types (:types ctx)})))
+
+(defn- by-split
+  "Prove g in both outcomes of test c; an equation that holds is
+  substituted away instead of assumed."
+  [opts g hyps depth here c]
+  (let [opts (assoc opts :symbolic-tried true)
+        yes (if-let [[x v] (and (= :ieq (head c)) (solve-eq (second c)))]
+              (let [[o g* hs] (subst-all opts g hyps {x v})]
+                (prove-goal o g* hs (dec depth)))
+              ;; each case builds on this one's normal form
+              (prove-goal opts g (conj hyps c) (dec depth) here))
+        no (when yes (prove-goal opts g (conj hyps [:call 'not c]) (dec depth) here))]
+    (when (and yes no) {:by :split :on c :then yes :else no})))
+
+(defn- by-symbolic-run
+  "Each data case, once its tags are known: the code run symbolically,
+  one small formula for the solver."
+  [opts g hyps]
+  (when-not (:symbolic-tried opts)
+    (when-let [[c used] (sym/prove opts hyps g)]
+      (swap! (:unfolded opts) into used)
+      {:by :symbolic :certificate c})))
+
+(defn- prove-open
+  "Prove a goal the rewriter left open, given its :ctx, its normal form
+  :n, its case-context :here, and the delayed :split and :solved."
+  [opts g hyps depth {:keys [ctx n here split solved]}]
+  ;; a test of one tag is split on alone: the constructor split would
+  ;; take every hypothesis about the variable into each of its cases
+  (if-let [v (when-not (tag-test? @split) (data-var opts n ctx))]
+    (by-data-cases opts g hyps depth v)
+    (or (by-symbolic-run opts g hyps)
+        (when (smt/pure? ctx n) (solved))
+        (if-let [c @split]
+          (by-split opts g hyps depth here c)
+          (or (when-let [e (enum-candidate ctx n (:enum-limit opts (:enum-limit default-config)))]
+                (by-enumeration opts g hyps depth e))
+              ;; two sequences equal, element by element
+              (by-extensionality opts g hyps depth ctx n)
+              (when-let [v (elems-var opts n)] (by-list-cases opts g hyps depth v))
+              (solved)
+              (by-cross-fertilizing opts g hyps depth))))))
+
 (defn- prove-goal
   "Prove boolean term g under hyps.  In order: a data value's tag is split
   into its constructors; integer arithmetic through and through goes to
@@ -279,9 +345,7 @@
          solve (delay (smt/prove ctx n))
          solved (fn [] (when-let [c @solve] {:by :solver :certificate c}))]
      (swap! (:unfolded opts) into @(:unfolded ctx))
-     (when (and *stuck* (not vacuous) (not (truthy? n)) (not (true? (rw/truthiness ctx n)))
-                (or (zero? depth) (nil? @split)))
-       (swap! *stuck* conj {:goal n :facts (:facts ctx) :case *case* :types (:types ctx)}))
+     (note-stuck! ctx vacuous n depth split)
      (cond
        vacuous {:by :hypothesis-false}
        ;; a value the facts or its form say is truthy: a number, a seq
@@ -290,34 +354,8 @@
        ;; which they return -- unless it says they never throw
        (and (= [:bottom] n) (not (:total opts))) {:by :throws}
        (zero? depth) (solved)
-       :else
-       ;; a test of one tag is split on alone: the constructor split would
-       ;; take every hypothesis about the variable into each of its cases
-       (if-let [v (when-not (tag-test? @split) (data-var opts n ctx))]
-         (by-data-cases opts g hyps depth v)
-         (or ;; each data case, once its tags are known: the code run
-             ;; symbolically, one small formula for the solver
-             (when-not (:symbolic-tried opts)
-               (when-let [[c used] (sym/prove opts hyps g)]
-                 (swap! (:unfolded opts) into used)
-                 {:by :symbolic :certificate c}))
-             (when (smt/pure? ctx n) (solved))
-             (if-let [c @split]
-               (let [opts (assoc opts :symbolic-tried true)
-                     yes (if-let [[x v] (and (= :ieq (head c)) (solve-eq (second c)))]
-                           (let [[o g* hs] (subst-all opts g hyps {x v})]
-                             (prove-goal o g* hs (dec depth)))
-                           ;; each case builds on this one's normal form
-                           (prove-goal opts g (conj hyps c) (dec depth) here))
-                     no (when yes (prove-goal opts g (conj hyps [:call 'not c]) (dec depth) here))]
-                 (when (and yes no) {:by :split :on c :then yes :else no}))
-               (or (when-let [e (enum-candidate ctx n (:enum-limit opts (:enum-limit default-config)))]
-                     (by-enumeration opts g hyps depth e))
-                   ;; two sequences equal, element by element
-                   (by-extensionality opts g hyps depth ctx n)
-                   (when-let [v (elems-var opts n)] (by-list-cases opts g hyps depth v))
-                   (solved)
-                   (by-cross-fertilizing opts g hyps depth)))))))))
+       :else (prove-open opts g hyps depth
+                         {:ctx ctx :n n :here here :split split :solved solved})))))
 
 (defn- prove-all
   "Prove every goal (under the hyps) in one context of opts."
@@ -677,34 +715,47 @@
   "The core fns that recurse on an integer argument."
   '#{range repeat take drop nth take-last drop-last repeatedly iterate subvec nthrest nthnext})
 
+(defn- mentions? [taint x]
+  (some taint (t/subterms x)))
+
+(defn- counting-call?
+  "Is x a call of a core fn that recurses on a count, passed a tainted
+  argument?"
+  [taint x]
+  (and (= :call (head x)) (symbol? (second x))
+       (contains? counting-core (symbol (name (second x))))
+       (some (partial mentions? taint) (drop 2 x))))
+
+(defn- tainted-calls
+  "The calls of definitions among subs passed a tainted argument, as
+  [name definition the-parameters-it-is-passed-in]."
+  [defs taint subs]
+  (for [x subs
+        :when (= :app (head x))
+        :let [q (second x)
+              d (get defs q)
+              at (keep-indexed (fn [i a] (when (mentions? taint a) i)) (drop 2 x))]
+        :when (and d (seq at))]
+    [q d (set (keep #(nth (:params d) % nil) at))]))
+
 (defn- counts-on?
   "Does variable v of terms reach an argument of a fn that calls itself, or
   of a core fn that recurses on a count?  Followed through the
   definitions the terms call, as the parameters v is passed in."
   [defs terms v]
-  (let [mentions? (fn [taint x] (some taint (t/subterms x)))]
-    (loop [todo (mapv (fn [t] [t #{v}]) terms), seen #{}]
-      (if (empty? todo)
-        false
-        (let [[t taint] (peek todo), todo (pop todo)
-              subs (t/subterms t)]
-          (if (some #(and (= :call (head %)) (symbol? (second %))
-                          (contains? counting-core (symbol (name (second %))))
-                          (some (partial mentions? taint) (drop 2 %)))
-                    subs)
-            true
-            (let [calls (for [x subs
-                              :when (= :app (head x))
-                              :let [q (second x)
-                                    d (get defs q)
-                                    at (keep-indexed (fn [i a] (when (mentions? taint a) i)) (drop 2 x))]
-                              :when (and d (seq at))]
-                          [q d (set (keep #(nth (:params d) % nil) at))])]
-              (if (some (fn [[_ d]] (:recursive? d)) calls)
-                true
-                (let [fresh (remove #(contains? seen [(first %) (nth % 2)]) calls)]
-                  (recur (into todo (keep (fn [[_ d ps]] (when (:body d) [(:body d) ps])) fresh))
-                         (into seen (map (fn [[q _ ps]] [q ps]) fresh))))))))))))
+  (loop [todo (mapv (fn [t] [t #{v}]) terms), seen #{}]
+    (if (empty? todo)
+      false
+      (let [[t taint] (peek todo), todo (pop todo)
+            subs (t/subterms t)
+            calls (tainted-calls defs taint subs)]
+        (cond
+          (some (partial counting-call? taint) subs) true
+          (some (fn [[_ d]] (:recursive? d)) calls) true
+          :else
+          (let [fresh (remove #(contains? seen [(first %) (nth % 2)]) calls)]
+            (recur (into todo (keep (fn [[_ d ps]] (when (:body d) [(:body d) ps])) fresh))
+                   (into seen (map (fn [[q _ ps]] [q ps]) fresh)))))))))
 
 (defn- reaches-recursion?
   "Can terms reach a call of a recursive definition: is one named in them,
@@ -725,6 +776,265 @@
                 :else (recur (into todo (named (:body d))) (conj seen f))))
         false))))
 
+;; prove-law's search keeps its running state in `st`, a map of atoms:
+;; the definitions a proof unfolds, the lemmas and trusted returns it
+;; uses, what a lemma added later would need to change the search, the
+;; fuel burned and the steps :left, and what each attempt did.
+
+(defn- law-state [cfg]
+  {:unfolded (atom #{})
+   :lemmas-used (atom #{})
+   :trusted-used (atom #{})
+   ;; what a lemma added later would need to change the search: the
+   ;; terms lemmas were tried on, and whether the rules were read
+   ;; for a loop to climb, and named none
+   :asked (atom #{})
+   :rules-read (atom nil)
+   :burned (atom 0)
+   ;; an attempt that runs out of fuel fails on its own; the others
+   ;; still get their turn
+   :ran-out (atom false)
+   ;; the steps this law's search may take, over all its strategies
+   :left (work/allowance (:law-steps cfg))
+   :out-of-steps (atom false)
+   ;; what each attempt did, and the goals the failed ones got stuck on
+   :attempts (atom [])
+   :stuck (atom [])})
+
+(defn- component-requires-terms
+  "Each component fn's :requires, as a term of its parameters.  One the
+  prover cannot read stays, with no term: a call of that fn is then
+  outside, never taken to meet it."
+  [own component-requires]
+  (into {} (for [[q {:keys [params body]}] component-requires
+                 :let [t (try (tr/lower-term (tr/context own) params body)
+                              (catch clojure.lang.ExceptionInfo _ nil))]]
+             [q {:params params :term t}])))
+
+(defn- law-lemmas
+  "A lemma's sides read as the goal's do: with the contracts and the
+  recognizers, so a field it reads is read alike."
+  [{:keys [tenv own lemmas contracts hint]} defs recs]
+  (into (vec (mapcat #(lemma-rules % defs tenv own {:lemmas contracts :recognizers recs})
+                     (if-let [use (:use hint)]
+                       (filter #(contains? (set use) (:name %)) lemmas)
+                       lemmas)))
+        contracts))
+
+(defn- law-opts [{:keys [tenv own fuel rets trusted-rets component-requires total hint guards sym-budget] :as args}
+                 cfg {:keys [bs recs defs]} st]
+  {:defs defs :tenv tenv :types (into {} (map (fn [[x ty]] [x (plain ty)])) bs)
+   :total total :vary (:vary hint) :recognizers recs
+   :profile (:profile args)
+   ;; the refinements' predicates, as hypotheses a proof may
+   ;; try without first
+   :guards (or guards #{})
+   ;; the symbolic proofs tried, so two strategies that run the
+   ;; same goal whole ask the solver once
+   :sym-memo (atom {})
+   :sym-budget sym-budget
+   :unfolded (:unfolded st) :fuel (or fuel (:fuel cfg)) :lemmas-used (:lemmas-used st)
+   :trusted-used (:trusted-used st) :asked (:asked st)
+   :depth (:depth cfg) :enum-limit (:enum-limit cfg) :plausible-samples (:plausible-samples cfg)
+   :rets (or rets {}) :trusted-rets (or trusted-rets {}) :burned (:burned st)
+   :requires (component-requires-terms own component-requires)
+   :lemmas (law-lemmas args defs recs)})
+
+(defn- run-attempt
+  "Run one strategy [name f], noting what it did in st; [trace unfolded],
+  the trace nil when it failed."
+  [st [nm f]]
+  (let [{:keys [unfolded lemmas-used trusted-used burned left ran-out attempts stuck]} st]
+    (reset! unfolded #{}) (reset! lemmas-used #{}) (reset! trusted-used #{})
+    (let [t0 (System/currentTimeMillis)
+          b0 @burned
+          s0 (some-> left deref)
+          seen (atom [])
+          why (atom [])
+          [r outcome] (binding [*stuck* seen *case* [] sym/*why* why
+                                work/*left* left]
+                        (try (let [r (f)] [r (if r :proved :failed)])
+                             (catch clojure.lang.ExceptionInfo e
+                               (if (:writ.prove.rewrite/fuel (ex-data e))
+                                 (do (reset! ran-out true) [nil :fuel])
+                                 (throw e)))))]
+      (swap! attempts conj (cond-> {:name nm :outcome outcome :fuel (- @burned b0)
+                                    :ms (- (System/currentTimeMillis) t0)}
+                             left (assoc :steps (- s0 @left))
+                             ;; what symbolic evaluation could not read, or
+                             ;; what the solver answered
+                             (and (not r) (seq @why)) (assoc :why (vec (take 4 (distinct @why))))))
+      (when-not r (swap! stuck into (map #(assoc % :attempt nm)) @seen))
+      [r @unfolded])))
+
+(defn- normalized-terms
+  "The law's terms normalised, and each call in them on its own: one side
+  that runs out of fuel does not hide the other's loop."
+  [opts g]
+  (let [raw (concat (:hyps g) (:goals g))]
+    (vec (keep (fn [x] (fuelled #(rw/normalize (rw/context opts) x)))
+               (distinct (concat raw (filter #(= :app (head %)) (mapcat t/subterms raw))))))))
+
+(defn- loop-climbs?
+  "Does a loop of the code climb on a law's integer?  It names the
+  induction its recursion follows: that one goes first, before rewriting
+  unrolls the loop a split at a time."
+  [opts g bs terms st]
+  (and (some (fn [[_ ty]] (contains? '#{Nat Int} ty)) bs)
+       (reset! (:rules-read st) (reaches-recursion? (:defs opts) (:lemmas opts) (concat (:hyps g) (:goals g))))
+       (some (fn [[v ty]] (and (contains? '#{Nat Int} ty)
+                               (seq (fuelled #(climbing-bounds opts @terms v :loops-only true)))))
+             bs)))
+
+(defn- law-strategies
+  "The strategies for a law, grouped by kind, and whether a loop of the
+  code climbs on one of its integers."
+  [opts g bs {:keys [hint counterexample-only]} st]
+  (let [symbolic [[:symbolic-cases #(by-symbolic-cases opts g)] [:symbolic #(by-symbolic opts g)]]
+        ;; a hint's variable first
+        bs-order (if-let [v (:induct hint)]
+                   (concat (filter #(= v (first %)) bs) (remove #(= v (first %)) bs))
+                   bs)
+        terms (delay (normalized-terms opts g))
+        ;; induction on an integer helps only where the code recurses on
+        ;; it: where it reaches an argument of a fn that calls itself (a
+        ;; loop is one), or of a core fn that counts, such as range.
+        ;; Elsewhere, the step case is the law again, and the search a waste
+        on-int? (fn [v ty] (or (not (contains? '#{Nat Int} ty)) (= v (:induct hint))
+                               (counts-on? (:defs opts) (concat (:hyps g) (:goals g)) v)))
+        ;; an integer that a loop counts up to a bound, by induction on
+        ;; the distance left
+        climbing (for [[v ty] bs-order
+                       :when (and (contains? '#{Nat Int} ty) (on-int? v ty))
+                       e (or (fuelled #(climbing-bounds opts @terms v)) [])]
+                   [[:climb v (t/show e)] #(by-climbing opts g v ty e)])
+        climbs? (and (not counterexample-only) (loop-climbs? opts g bs terms st))
+        structural (for [[v ty] bs-order :when (on-int? v ty)] [[:induct v] #(by-induction opts g v ty)])]
+    {:groups {:symbolic-cases [(first symbolic)] :symbolic [(second symbolic)]
+              :rewriting [[:rewriting #(some->> (prove-all opts g) (hash-map :by :cases :proofs))]]
+              :climbing climbing :structural structural :induction (concat climbing structural)}
+     :symbolic symbolic
+     :loop-climbs? climbs?}))
+
+(defn- law-tries
+  "The strategies to try, in order."
+  [{:keys [replay-only total hint]} cfg {:keys [groups symbolic loop-climbs?]}]
+  (let [in-order (fn [ks] (mapcat groups ks))]
+    (cond
+      replay-only []
+      ;; that nothing throws is known only from running the code
+      ;; symbolically, where every throw is noted
+      total symbolic
+      (= :symbolic (:strategy hint)) symbolic
+      (= :rewriting (:strategy hint)) (:rewriting groups)
+      (= :induction (:strategy hint)) (:induction groups)
+      (:induct hint) (concat (:induction groups) symbolic (:rewriting groups))
+      loop-climbs? (in-order (:loop-order cfg))
+      :else (in-order (:order cfg)))))
+
+(defn- law-counterexample
+  "The solver's counterexample, of the law's variables, or nil.  On an
+  allowance of its own: a law whose search spent its steps still reports
+  one."
+  [opts g {:keys [bs bs0]} cfg]
+  (binding [work/*left* (work/allowance (:law-steps cfg))]
+    (some->> (first (keep #(sym/counterexample opts (:hyps g) %) (:goals g)))
+             (recompose bs0))))
+
+(defn- first-proof
+  "One attempt at a time: the first that proves it ends the search, and
+  so does a refutation once an attempt has failed."
+  [st refuted ts]
+  (let [{:keys [left out-of-steps]} st
+        spent? #(and left (neg? @left) (reset! out-of-steps true))]
+    (loop [[t & more] ts]
+      (when (and t (not (spent?)))
+        (let [r (run-attempt st t)]
+          (cond (first r) r
+                @refuted nil
+                :else (recur more)))))))
+
+(defn- replay-law
+  "A proof found before is checked first: the checker, not the search, is
+  what a proof rests on, so an old one the code still bears out needs no
+  search."
+  [opts g replay st]
+  (let [t0 (System/currentTimeMillis)
+        c (try (check/check-proof (dissoc opts :lemmas-used :unfolded) g replay)
+               (catch Throwable e {:ok false :reason (ex-message e)}))]
+    (swap! (:attempts st) conj {:name :replay :outcome (if (:ok c) :proved :rejected) :fuel 0
+                                :ms (- (System/currentTimeMillis) t0)})
+    (when (:ok c)
+      (reset! (:lemmas-used st) (:lemmas-used c))
+      c)))
+
+(defn- by-accumulator
+  "A fold into an accumulator: prove it adds, then try again with that.
+  [trace unfolded], or nil."
+  [opts g bs prove-first]
+  (first
+    (for [cand (accumulators opts (fuelled
+                                    #(let [ctx (rw/context opts)]
+                                       (mapv (fn [x] (rw/normalize ctx x))
+                                             (concat (:hyps g) (:goals g))))))
+          :let [gl (generalized-lemmas opts cand)]
+          :when gl
+          :let [opts* (update opts :lemmas into (:rules gl))
+                acc [:accumulator (t/show (:call cand))]
+                r (prove-first
+                    (concat [[(conj acc :rewriting) #(some->> (prove-all opts* g) (hash-map :by :cases :proofs))]]
+                            (for [[v ty] bs] [(conj acc [:induct v]) #(by-induction opts* g v ty)])))]
+          :when r]
+      [{:by :with :lemma (:trace gl) :proof (first r)} (second r)])))
+
+(defn- law-search
+  "[trace unfolded] for the law: a replayed proof, else the strategies'
+  first, else one through an accumulator lemma; [nil #{}] when none."
+  [{:keys [counterexample-only replay-only replay]} opts {:keys [g bs]} st {:keys [replayed tries refuted]}]
+  (let [prove-first #(first-proof st refuted %)
+        [trace used] (cond
+                       replayed [replay (:unfolded replayed)]
+                       (or counterexample-only replay-only) [nil #{}]
+                       :else (or (prove-first tries) [nil #{}]))]
+    (if (or trace counterexample-only replay-only @refuted)
+      [trace used]
+      (or (by-accumulator opts g bs prove-first) [nil #{}]))))
+
+(defn- law-failure [st cex]
+  (let [{:keys [out-of-steps ran-out stuck attempts asked rules-read]} st]
+    (cond-> {:proved false :reason (cond @out-of-steps "the search ran out of steps"
+                                         @ran-out "the search ran out of fuel"
+                                         :else "no proof found")
+             :stuck (stuck-report @stuck @attempts)
+             ;; the terms themselves, for proposing lemmas; not cached
+             :stuck-raw (vec (take 6 (stuck-ranked @stuck @attempts)))}
+      @cex (assoc :counterexample @cex)
+      true (assoc :asked {:terms @asked :no-recursion (false? @rules-read)}))))
+
+(defn- law-proof [{:keys [spec-ns total assumption-contracts assumption-lemmas]} st trace]
+  (let [lemmas-used @(:lemmas-used st)
+        cited (sort (remove #(or (contains? synthetic-lemmas %) (contract? %)) lemmas-used))
+        assumptions (-> (set (map #(str "assume." %)
+                                  (keep (or assumption-contracts {}) lemmas-used)))
+                        (into (map #(str "assume." spec-ns "/" %)
+                                   (filter (or assumption-lemmas #{}) lemmas-used)))
+                        (into (map #(str "assume." %) @(:trusted-used st))))]
+    {:proved true :trace trace
+     :summary (str (summary trace)
+                   (when total ", and it never throws")
+                   (when (seq cited) (str ", citing " (str/join ", " cited))))
+     :lemmas (vec cited)
+     :assumptions-used (vec (sort assumptions))}))
+
+(defn- law-outcome [{:keys [lemma allow-vacuous] :as args} st cex trace target-used checked]
+  (cond
+    (nil? trace) (law-failure st cex)
+    (and (empty? target-used) (not lemma) (not allow-vacuous)) {:proved false :reason "the proof does not use the code"}
+    (not (:ok checked)) (do (swap! (:attempts st) #(conj (pop %) (assoc (peek %) :outcome :rejected)))
+                            {:proved false
+                             :reason (str "the proof checker rejected the proof: " (:reason checked))})
+    :else (law-proof args st trace)))
+
 (defn prove-law
   "Try to prove a law.  prop is the desugared law, its names qualified;
   defs are the translated definitions; target the implementation's ns;
@@ -739,212 +1049,31 @@
   Returns {:proved true :trace :summary :lemmas} or {:proved false :reason
   :stuck}, and :attempts, what each strategy tried did: {:name :outcome
   :fuel :ms}, the outcome :proved, :failed, :fuel or :rejected."
-  [{:keys [prop defs tenv target spec-ns own fuel lemmas rets trusted-rets component-requires total hint lemma sigs contracts replay replay-only prover guards sym-budget refutes? counterexample-only assumption-contracts assumption-lemmas allow-vacuous] :as args}]
+  [{:keys [target lemma replay replay-only prover refutes? allow-vacuous] :as args}]
   (try
     (let [cfg (merge default-config prover)
-          {:keys [bs0 bs g recs defs]} (law-setup args)
-          unfolded (atom #{})
-          lemmas-used (atom #{})
-          trusted-used (atom #{})
-          ;; what a lemma added later would need to change the search: the
-          ;; terms lemmas were tried on, and whether the rules were read
-          ;; for a loop to climb, and named none
-          asked (atom #{})
-          rules-read (atom nil)
-          burned (atom 0)
-          opts {:defs defs :tenv tenv :types (into {} (map (fn [[x ty]] [x (plain ty)])) bs)
-                :total total :vary (:vary hint) :recognizers recs
-                :profile (:profile args)
-                ;; the refinements' predicates, as hypotheses a proof may
-                ;; try without first
-                :guards (or guards #{})
-                ;; the symbolic proofs tried, so two strategies that run the
-                ;; same goal whole ask the solver once
-                :sym-memo (atom {})
-                :sym-budget sym-budget
-                :unfolded unfolded :fuel (or fuel (:fuel cfg)) :lemmas-used lemmas-used
-                :trusted-used trusted-used :asked asked
-                :depth (:depth cfg) :enum-limit (:enum-limit cfg) :plausible-samples (:plausible-samples cfg)
-                :rets (or rets {}) :trusted-rets (or trusted-rets {}) :burned burned
-                ;; each component fn's :requires, as a term of its parameters
-                ;; one the prover cannot read stays, with no term: a call of
-                ;; that fn is then outside, never taken to meet it
-                :requires (into {} (for [[q {:keys [params body]}] component-requires
-                                         :let [t (try (tr/lower-term (tr/context own) params body)
-                                                      (catch clojure.lang.ExceptionInfo _ nil))]]
-                                     [q {:params params :term t}]))
-                ;; a lemma's sides read as the goal's do: with the contracts
-                ;; and the recognizers, so a field it reads is read alike
-                :lemmas (into (vec (mapcat #(lemma-rules % defs tenv own {:lemmas contracts :recognizers recs})
-                                           (if-let [use (:use hint)]
-                                             (filter #(contains? (set use) (:name %)) lemmas)
-                                             lemmas)))
-                              contracts)}
-          ;; an attempt that runs out of fuel fails on its own; the others
-          ;; still get their turn
-          ran-out (atom false)
-          ;; the steps this law's search may take, over all its strategies
-          left (work/allowance (:law-steps cfg))
-          ;; what each attempt did, and the goals the failed ones got stuck on
-          attempts (atom [])
-          stuck (atom [])
-          attempt (fn [[nm f]]
-                    (reset! unfolded #{}) (reset! lemmas-used #{}) (reset! trusted-used #{})
-                    (let [t0 (System/currentTimeMillis)
-                          b0 @burned
-                          s0 (some-> left deref)
-                          seen (atom [])
-                          why (atom [])
-                          [r outcome] (binding [*stuck* seen *case* [] sym/*why* why
-                                                work/*left* left]
-                                        (try (let [r (f)] [r (if r :proved :failed)])
-                                             (catch clojure.lang.ExceptionInfo e
-                                               (if (:writ.prove.rewrite/fuel (ex-data e))
-                                                 (do (reset! ran-out true) [nil :fuel])
-                                                 (throw e)))))]
-                      (swap! attempts conj (cond-> {:name nm :outcome outcome :fuel (- @burned b0)
-                                                    :ms (- (System/currentTimeMillis) t0)}
-                                             left (assoc :steps (- s0 @left))
-                                             ;; what symbolic evaluation could not read, or
-                                             ;; what the solver answered
-                                             (and (not r) (seq @why)) (assoc :why (vec (take 4 (distinct @why))))))
-                      (when-not r (swap! stuck into (map #(assoc % :attempt nm)) @seen))
-                      [r @unfolded]))
-          symbolic [[:symbolic-cases #(by-symbolic-cases opts g)] [:symbolic #(by-symbolic opts g)]]
-          rewriting [[:rewriting #(some->> (prove-all opts g) (hash-map :by :cases :proofs))]]
-          ;; a hint's variable first
-          bs-order (if-let [v (:induct hint)]
-                     (concat (filter #(= v (first %)) bs) (remove #(= v (first %)) bs))
-                     bs)
-          ;; the law's terms normalised, and each call in them on its own:
-          ;; one side that runs out of fuel does not hide the other's loop
-          terms (delay (let [raw (concat (:hyps g) (:goals g))]
-                         (vec (keep (fn [x] (fuelled #(rw/normalize (rw/context opts) x)))
-                                    (distinct (concat raw (filter #(= :app (head %)) (mapcat t/subterms raw))))))))
-          ;; induction on an integer helps only where the code recurses on
-          ;; it: where it reaches an argument of a fn that calls itself (a
-          ;; loop is one), or of a core fn that counts, such as range.
-          ;; Elsewhere, the step case is the law again, and the search a waste
-          on-int? (fn [v ty] (or (not (contains? '#{Nat Int} ty)) (= v (:induct hint))
-                                 (counts-on? defs (concat (:hyps g) (:goals g)) v)))
-          ;; an integer that a loop counts up to a bound, by induction on
-          ;; the distance left
-          climbing (for [[v ty] bs-order
-                         :when (and (contains? '#{Nat Int} ty) (on-int? v ty))
-                         e (or (fuelled #(climbing-bounds opts @terms v)) [])]
-                     [[:climb v (t/show e)] #(by-climbing opts g v ty e)])
-          ;; a loop of the code that climbs on a law's integer names the
-          ;; induction its recursion follows: that one goes first, before
-          ;; rewriting unrolls the loop a split at a time
-          loop-climbs? (and (not counterexample-only)
-                            (some (fn [[_ ty]] (contains? '#{Nat Int} ty)) bs)
-                            (reset! rules-read (reaches-recursion? (:defs opts) (:lemmas opts) (concat (:hyps g) (:goals g))))
-                            (some (fn [[v ty]] (and (contains? '#{Nat Int} ty)
-                                                    (seq (fuelled #(climbing-bounds opts @terms v :loops-only true)))))
-                                  bs))
-          structural (for [[v ty] bs-order :when (on-int? v ty)] [[:induct v] #(by-induction opts g v ty)])
-          induction (concat climbing structural)
-          groups {:symbolic-cases [(first symbolic)] :symbolic [(second symbolic)] :rewriting rewriting
-                  :climbing climbing :structural structural :induction induction}
-          in-order (fn [ks] (mapcat groups ks))
-          tries (cond
-                  replay-only []
-                  ;; that nothing throws is known only from running the code
-                  ;; symbolically, where every throw is noted
-                  total symbolic
-                  (= :symbolic (:strategy hint)) symbolic
-                  (= :rewriting (:strategy hint)) rewriting
-                  (= :induction (:strategy hint)) induction
-                  (:induct hint) (concat induction symbolic rewriting)
-                  loop-climbs? (in-order (:loop-order cfg))
-                  :else (in-order (:order cfg)))
-          ;; one attempt at a time: the first that proves it ends the search
-          ;; the solver's counterexample, of the law's variables, or nil
-          ;; on an allowance of its own: a law whose search spent its
-          ;; steps still reports one
+          {:keys [bs g] :as setup} (law-setup args)
+          st (law-state cfg)
+          opts (law-opts args cfg setup st)
+          tries (law-tries args cfg (law-strategies opts g bs args st))
           cex (delay (when (and (not replay-only) (seq bs))
-                       (binding [work/*left* (work/allowance (:law-steps cfg))]
-                         (some->> (first (keep #(sym/counterexample opts (:hyps g) %) (:goals g)))
-                                  (recompose bs0)))))
+                       (law-counterexample opts g setup cfg)))
           ;; a law the code refutes has no proof to find: once a strategy
           ;; fails, the counterexample, confirmed by running the code there,
           ;; ends the search
           refuted (delay (boolean (and refutes? @cex (refutes? @cex))))
-          out-of-steps (atom false)
-          spent? #(and left (neg? @left) (reset! out-of-steps true))
-          first-proof (fn [ts] (loop [[t & more] ts]
-                                 (when (and t (not (spent?)))
-                                   (let [r (attempt t)]
-                                     (cond (first r) r
-                                           @refuted nil
-                                           :else (recur more))))))
-          ;; a proof found before is checked first: the checker, not the
-          ;; search, is what a proof rests on, so an old one the code still
-          ;; bears out needs no search
-          replayed (when replay
-                     (let [t0 (System/currentTimeMillis)
-                           c (try (check/check-proof (dissoc opts :lemmas-used :unfolded) g replay)
-                                  (catch Throwable e {:ok false :reason (ex-message e)}))]
-                       (swap! attempts conj {:name :replay :outcome (if (:ok c) :proved :rejected) :fuel 0
-                                             :ms (- (System/currentTimeMillis) t0)})
-                       (when (:ok c)
-                         (reset! lemmas-used (:lemmas-used c))
-                         c)))
-          [trace used] (cond
-                         replayed [replay (:unfolded replayed)]
-                         (or counterexample-only replay-only) [nil #{}]
-                         :else (or (first-proof tries) [nil #{}]))
-          ;; a fold into an accumulator: prove it adds, then try again with that
-          [trace used] (if (or trace counterexample-only replay-only @refuted)
-                         [trace used]
-                         (or (first
-                               (for [cand (accumulators opts (fuelled
-                                                               #(let [ctx (rw/context opts)]
-                                                                  (mapv (fn [x] (rw/normalize ctx x))
-                                                                        (concat (:hyps g) (:goals g))))))
-                                     :let [gl (generalized-lemmas opts cand)]
-                                     :when gl
-                                     :let [opts* (update opts :lemmas into (:rules gl))
-                                           acc [:accumulator (t/show (:call cand))]
-                                           r (first-proof
-                                               (concat [[(conj acc :rewriting) #(some->> (prove-all opts* g) (hash-map :by :cases :proofs))]]
-                                                       (for [[v ty] bs] [(conj acc [:induct v]) #(by-induction opts* g v ty)])))]
-                                     :when r]
-                                 [{:by :with :lemma (:trace gl) :proof (first r)} (second r)]))
-                             [nil #{}]))
+          replayed (when replay (replay-law opts g replay st))
+          [trace used] (law-search args opts setup st
+                                   {:replayed replayed :tries tries :refuted refuted})
           ;; a contract of the target's fns was proved from its code too
           target-used (concat (filter #(= (str target) (namespace %)) used)
-                              (when trace (filter contract? @lemmas-used)))
+                              (when trace (filter contract? @(:lemmas-used st))))
           ;; every proof is replayed by the checker before it is reported
           checked (when (and trace (or lemma (seq target-used) allow-vacuous))
                     (or replayed (check/check-proof (dissoc opts :lemmas-used :unfolded) g trace)))]
-      (-> (cond
-            (nil? trace) (cond-> {:proved false :reason (cond @out-of-steps "the search ran out of steps"
-                                                              @ran-out "the search ran out of fuel"
-                                                              :else "no proof found")
-                                  :stuck (stuck-report @stuck @attempts)
-                                  ;; the terms themselves, for proposing lemmas; not cached
-                                  :stuck-raw (vec (take 6 (stuck-ranked @stuck @attempts)))}
-                           @cex (assoc :counterexample @cex)
-                           true (assoc :asked {:terms @asked :no-recursion (false? @rules-read)}))
-            (and (empty? target-used) (not lemma) (not allow-vacuous)) {:proved false :reason "the proof does not use the code"}
-            (not (:ok checked)) (do (swap! attempts #(conj (pop %) (assoc (peek %) :outcome :rejected)))
-                                    {:proved false
-                                     :reason (str "the proof checker rejected the proof: " (:reason checked))})
-            :else (let [cited (sort (remove #(or (contains? synthetic-lemmas %) (contract? %)) @lemmas-used))
-                        assumptions (-> (set (map #(str "assume." %)
-                                                  (keep (or assumption-contracts {}) @lemmas-used)))
-                                        (into (map #(str "assume." spec-ns "/" %)
-                                                   (filter (or assumption-lemmas #{}) @lemmas-used)))
-                                        (into (map #(str "assume." %) @trusted-used)))]
-                    {:proved true :trace trace
-                     :summary (str (summary trace)
-                                   (when total ", and it never throws")
-                                   (when (seq cited) (str ", citing " (str/join ", " cited))))
-                     :lemmas (vec cited)
-                     :assumptions-used (vec (sort assumptions))}))
+      (-> (law-outcome args st cex trace target-used checked)
           (cond-> replayed (assoc :replayed true))
-          (assoc :attempts @attempts)))
+          (assoc :attempts @(:attempts st))))
     (catch clojure.lang.ExceptionInfo e
       (cond
         (tr/outside-reason e) {:proved false :reason (ex-message e)}
@@ -996,6 +1125,47 @@
   [ty]
   (if (and (map? ty) (:writ/elems ty)) (list 'List (:writ/elems ty)) ty))
 
+(defn- generalizable-calls
+  "The calls of a signed fn that the goal and a fact both make."
+  [goal fact-terms rets]
+  (distinct (for [x (t/subterms goal)
+                  :when (and (= :app (head x)) (contains? rets (second x))
+                             (some (fn [f] (some #{x} (t/subterms f))) fact-terms))]
+              x)))
+
+(defn- made-up-name?
+  "A name the prover made up, which is no one's to state."
+  [x]
+  (and (symbol? x)
+       (or (str/includes? (name x) "$loop")
+           (= "writ.prove.types" (namespace x)))))
+
+(defn- lemma-candidate
+  "The lemma one stuck goal suggests, its shared calls taken as variables
+  when generalize? is true; nil when there is none."
+  [rets generalize? {:keys [goal facts types]}]
+  (let [fact-terms (for [[f v] (t/sort-printed key (filter (comp boolean? val) facts))]
+                     (if v f [:call 'not f]))
+        calls (when generalize? (generalizable-calls goal fact-terms rets))
+        gen (zipmap calls (map #(symbol (str "r" %)) (range)))
+        sub (fn [x] (reduce (fn [x [c v]] (replace-term x c v)) x gen))
+        g (sub goal)
+        vs (t/vars g)
+        hyps (vec (for [f (map sub fact-terms)
+                        :when (and (some vs (t/vars f)) (not= f g))]
+                    f))
+        all-vs (sort-by str (reduce into vs (map t/vars hyps)))
+        ty (fn [v] (if-let [c (some (fn [[c x]] (when (= x v) c)) gen)]
+                     (get rets (second c))
+                     (law-type (get types v))))
+        forms (binding [t/*full-names* true] (mapv t/show (cons g hyps)))]
+    (when (and (or (not generalize?) (seq calls))
+               (every? ty all-vs)
+               (not-any? made-up-name? (tree-seq coll? seq forms)))
+      {:bindings (mapv (fn [v] [v (ty v)]) all-vs)
+       :hyps (vec (rest forms))
+       :goal (first forms)})))
+
 (defn lemma-candidates
   "Lemmas that would close a stuck goal, to be tested and proved before
   anyone sees them: the goal under the facts that share its variables,
@@ -1006,37 +1176,125 @@
   that names what no law can, such as a loop the prover made up."
   [stuck rets]
   (distinct
-    (for [{:keys [goal facts types]} stuck
+    (for [s stuck
           generalize? [true false]
-          :let [fact-terms (for [[f v] (t/sort-printed key (filter (comp boolean? val) facts))]
-                             (if v f [:call 'not f]))
-                calls (when generalize?
-                        (distinct (for [x (t/subterms goal)
-                                        :when (and (= :app (head x)) (contains? rets (second x))
-                                                   (some (fn [f] (some #{x} (t/subterms f))) fact-terms))]
-                                    x)))
-                gen (zipmap calls (map #(symbol (str "r" %)) (range)))
-                sub (fn [x] (reduce (fn [x [c v]] (replace-term x c v)) x gen))
-                g (sub goal)
-                vs (t/vars g)
-                hyps (vec (for [f (map sub fact-terms)
-                                :when (and (some vs (t/vars f)) (not= f g))]
-                            f))
-                all-vs (sort-by str (reduce into vs (map t/vars hyps)))
-                ty (fn [v] (if-let [c (some (fn [[c x]] (when (= x v) c)) gen)]
-                             (get rets (second c))
-                             (law-type (get types v))))
-                forms (binding [t/*full-names* true] (mapv t/show (cons g hyps)))]
-          :when (and (or (not generalize?) (seq calls))
-                     (every? ty all-vs)
-                     ;; a name the prover made up is no one's to state
-                     (not-any? (fn [x] (and (symbol? x)
-                                           (or (str/includes? (name x) "$loop")
-                                               (= "writ.prove.types" (namespace x)))))
-                               (tree-seq coll? seq forms)))]
-      {:bindings (mapv (fn [v] [v (ty v)]) all-vs)
-       :hyps (vec (rest forms))
-       :goal (first forms)})))
+          :let [c (lemma-candidate rets generalize? s)]
+          :when c]
+      c)))
+
+(defn- contract-goal
+  "The goal that f's contract `check` holds of a call on ps, named nm,
+  with the rewrite rule it gives once proved; after, the goal it waits
+  on."
+  [f ps types nm check after]
+  (let [call (into [:app f] ps)
+        pat (into [:app f] (map #(symbol (str "?" %)) ps))]
+    [[f nm] {:key [f nm] :types types :ps ps :after after
+             :g {:hyps [] :goals [(t/subst check {'%x call})]}
+             :rule {:name (symbol (str (name f) nm))
+                    :vars (set (map #(symbol (str "?" %)) ps))
+                    :types (into {} (map (fn [p] [(symbol (str "?" p)) (types p)])) ps)
+                    :lhs (t/subst check {'%x pat})
+                    :rhs [:lit true]}}]))
+
+(defn- sig-contract-goals
+  "The contract goals of one signed fn: its return type's recognizer, or
+  that an Int return is an integer and a Nat one also nonnegative."
+  [f ps types ret c]
+  (cond
+    (and (vector? c) (= :app (head c)))
+    [(contract-goal f ps types "%contract" c nil)]
+    (contains? '#{Int Nat} ret)
+    (cond-> [(contract-goal f ps types "%contract" [:call 'integer? '%x] nil)]
+      (= 'Nat ret)
+      (conj (contract-goal f ps types "%nonneg%contract"
+                           [:call '<= [:lit 0] '%x] [f "%contract"])))
+    :else []))
+
+(defn- contract-goals [defs recs sigs]
+  (into {}
+        (for [[f {:keys [params ret]}] (sort-by key sigs)
+              :let [d (get defs f)
+                    ret (plain ret)]
+              :when (and (:params d) (= (count params) (count (:params d))))
+              :let [ps (mapv #(symbol (str "c%" %)) (range (count params)))
+                    types (zipmap ps (map plain params))]
+              g (sig-contract-goals f ps types ret (get-in recs [:checks ret]))]
+          g)))
+
+(defn- checked-trace
+  "trace, when the checker replays it for goal g."
+  [opts g trace]
+  (when trace
+    (try
+      (when (:ok (check/check-proof (dissoc opts :lemmas-used :unfolded) g trace))
+        trace)
+      (catch Throwable _ nil))))
+
+(defn- search-contract
+  "A proof of a contract goal. A bound the code climbs to goes first:
+  rewriting would unroll the loop a split at a time, the goal doubling at
+  each test it cannot decide.  Each attempt on its own fuel, so one that
+  runs out leaves the next its turn."
+  [opts g ps types]
+  (or (first (for [p ps
+                   :when (contains? '#{Nat Int} (plain (types p)))
+                   e (or (fuelled #(climbing-bounds opts (:goals g) p)) [])
+                   :let [r (fuelled #(by-climbing opts g p (types p) e))]
+                   :when r]
+               r))
+      (fuelled #(some->> (prove-all opts g) (hash-map :by :cases :proofs)))
+      (first (keep (fn [p] (fuelled #(by-induction opts g p (types p)))) ps))))
+
+(defn- attempt-contract
+  "{:trace t} for a contract goal proved under rules, {:error e} for a
+  supplied trace replay-only rejects, else nil."
+  [{:keys [defs tenv recs fuel traces replay-only]} rules {:keys [key types ps g]}]
+  (let [opts {:defs defs :tenv tenv :types types :recognizers recs
+              :unfolded (atom #{}) :lemmas-used (atom #{}) :fuel (or fuel 20000)
+              :lemmas rules :rets {}}
+        supplied (get traces key)
+        trace (or (checked-trace opts g supplied)
+                  (when-not replay-only
+                    (checked-trace opts g (search-contract opts g ps types))))]
+    (cond
+      trace {:trace trace}
+      (and replay-only supplied) {:error {:contract key :reason :rejected}}
+      :else nil)))
+
+(defn- callee-reach
+  "A fn giving the fns each fn's code calls, itself and transitively."
+  [defs]
+  (let [callees (fn [f] (set (keep #(when (= :app (head %)) (second %))
+                                    (some-> (get defs f) :body t/subterms))))]
+    (memoize (fn [f] (loop [seen #{f} todo [f]]
+                       (if-let [x (first todo)]
+                         (let [new (remove seen (callees x))]
+                           (recur (into seen new) (into (subvec todo 1) new)))
+                         seen))))))
+
+(defn- contract-pass
+  "One pass over the goals todo, each tried unless it waits on a contract
+  not yet proved or nothing it can use has changed since it last failed.
+  ps is {:rules :proved :tried :proofs :errors}."
+  [cx goals usable ps todo]
+  (reduce (fn [{:keys [proved tried] :as ps} [f :as k]]
+            (let [x (get goals k)
+                  have (usable f proved)]
+              (if (or (and (:after x) (not (contains? proved (:after x))))
+                      (= have (get tried k)))
+                ps
+                (let [{:keys [trace error]} (attempt-contract cx (:rules ps) x)]
+                  (cond
+                    trace (-> ps
+                              (update :rules conj (:rule x))
+                              (update :proved conj k)
+                              (update :proofs assoc k trace))
+                    error (-> ps
+                              (assoc-in [:tried k] have)
+                              (update :errors conj error))
+                    :else (assoc-in ps [:tried k] have))))))
+          ps todo))
 
 (defn prove-contracts
   "Prove each signed fn's contract, as defunc does: on arguments of its
@@ -1053,76 +1311,12 @@
   was replayed in this run. Supplied traces are candidates; :replay-only
   rejects a supplied trace that fails and never searches. Callers compare
   the expected and actual contract sets to detect missing evidence."
-  [{:keys [defs tenv sigs fuel traces replay-only]}]
+  [{:keys [defs tenv sigs] :as args}]
   (let [recs (sc/recognizers tenv (types-of [] [] sigs))
         defs (merge defs (:defs recs))
-        goal (fn [f ps types nm check & [after]]
-               (let [call (into [:app f] ps)
-                     pat (into [:app f] (map #(symbol (str "?" %)) ps))]
-                 [[f nm] {:key [f nm] :types types :ps ps :after after
-                          :g {:hyps [] :goals [(t/subst check {'%x call})]}
-                          :rule {:name (symbol (str (name f) nm))
-                                 :vars (set (map #(symbol (str "?" %)) ps))
-                                 :types (into {} (map (fn [p] [(symbol (str "?" p)) (types p)])) ps)
-                                 :lhs (t/subst check {'%x pat})
-                                 :rhs [:lit true]}}]))
-        goals (into {}
-                    (for [[f {:keys [params ret]}] (sort-by key sigs)
-                          :let [d (get defs f)
-                                ret (plain ret)
-                                c (get-in recs [:checks ret])]
-                          :when (and (:params d) (= (count params) (count (:params d))))
-                          :let [ps (mapv #(symbol (str "c%" %)) (range (count params)))
-                                types (zipmap ps (map plain params))]
-                          g (cond
-                              (and (vector? c) (= :app (head c)))
-                              [(goal f ps types "%contract" c)]
-                              (contains? '#{Int Nat} ret)
-                              (cond-> [(goal f ps types "%contract" [:call 'integer? '%x])]
-                                (= 'Nat ret)
-                                (conj (goal f ps types "%nonneg%contract"
-                                            [:call '<= [:lit 0] '%x] [f "%contract"])))
-                              :else [])]
-                      g))
-        attempt (fn [rules {:keys [key types ps g]}]
-                  (let [opts {:defs defs :tenv tenv :types types :recognizers recs
-                              :unfolded (atom #{}) :lemmas-used (atom #{}) :fuel (or fuel 20000)
-                              :lemmas rules :rets {}}
-                        checked (fn [trace]
-                                  (when trace
-                                    (try
-                                      (when (:ok (check/check-proof (dissoc opts :lemmas-used :unfolded) g trace))
-                                        trace)
-                                      (catch Throwable _ nil))))
-                        supplied (get traces key)
-                        trace (or (checked supplied)
-                                  (when-not replay-only
-                                    ;; a bound the code climbs to goes first: rewriting
-                                    ;; would unroll the loop a split at a time, the goal
-                                    ;; doubling at each test it cannot decide.  Each
-                                    ;; attempt on its own fuel, so one that runs out
-                                    ;; leaves the next its turn
-                                    (checked
-                                     (or (first (for [p ps
-                                                      :when (contains? '#{Nat Int} (plain (types p)))
-                                                      e (or (fuelled #(climbing-bounds opts (:goals g) p)) [])
-                                                      :let [r (fuelled #(by-climbing opts g p (types p) e))]
-                                                      :when r]
-                                                  r))
-                                         (fuelled #(some->> (prove-all opts g) (hash-map :by :cases :proofs)))
-                                         (first (keep (fn [p] (fuelled #(by-induction opts g p (types p)))) ps))))))]
-                    (cond
-                      trace {:trace trace}
-                      (and replay-only supplied) {:error {:contract key :reason :rejected}}
-                      :else nil)))
-        ;; the fns each fn's code calls, itself and transitively
-        callees (fn [f] (set (keep #(when (= :app (head %)) (second %))
-                                   (some-> (get defs f) :body t/subterms))))
-        reach (memoize (fn [f] (loop [seen #{f} todo [f]]
-                                 (if-let [x (first todo)]
-                                   (let [new (remove seen (callees x))]
-                                     (recur (into seen new) (into (subvec todo 1) new)))
-                                   seen))))
+        goals (contract-goals defs recs sigs)
+        cx (assoc (select-keys args [:tenv :fuel :traces :replay-only]) :defs defs :recs recs)
+        reach (callee-reach defs)
         ;; callees first, so a proof can lean on what it calls in the
         ;; same pass; a Nat's bound after its integer contract
         order (vec (sort-by (fn [[f nm]] [(count (reach f)) (str f) (= nm "%nonneg%contract")])
@@ -1131,28 +1325,16 @@
         usable (fn [f proved] (set (filter (fn [[g]] (contains? (reach f) g)) proved)))]
     ;; a goal that failed is tried again only once a fn its code reaches
     ;; has a new contract: nothing else changes what it can prove
-    (loop [rules [] proved #{} tried {} proofs {} errors [] todo order]
-      (let [[rules proved tried proofs errors]
-            (reduce (fn [[rules proved tried proofs errors] [f :as k]]
-                      (let [x (get goals k)
-                            have (usable f proved)]
-                        (if (or (and (:after x) (not (contains? proved (:after x))))
-                                (= have (get tried k)))
-                          [rules proved tried proofs errors]
-                          (let [{:keys [trace error]} (attempt rules x)]
-                            (cond
-                              trace [(conj rules (:rule x)) (conj proved k) tried
-                                     (assoc proofs k trace) errors]
-                              error [rules proved (assoc tried k have) proofs (conj errors error)]
-                              :else [rules proved (assoc tried k have) proofs errors])))))
-                    [rules proved tried proofs errors] todo)
+    (loop [ps {:rules [] :proved #{} :tried {} :proofs {} :errors []}
+           todo order]
+      (let [{:keys [proved tried] :as ps} (contract-pass cx goals usable ps todo)
             left (vec (remove proved todo))]
         (if (or (= (count left) (count todo))
                 (not-any? (fn [[f :as k]]
                             (not= (get tried k) (usable f proved)))
                           left))
-          {:rules rules :traces proofs :replay-errors errors}
-          (recur rules proved tried proofs errors left))))))
+          {:rules (:rules ps) :traces (:proofs ps) :replay-errors (:errors ps)}
+          (recur ps left))))))
 
 (defn contract-rules
   "The contracts of fns whose signatures are taken as given, not proved:

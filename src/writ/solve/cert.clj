@@ -156,6 +156,30 @@
     (doseq [l (distinct ns)] (aset occ l (conj (or (aget occ l) []) i)))
     db))
 
+(defn- open-literals
+  "The literals of clause c that are not yet false, up to two; :sat when
+  one is true."
+  [val c]
+  (reduce (fn [open l]
+            (cond (aget val l) (reduced :sat)
+                  (aget val (bit-xor l 1)) open
+                  (= 1 (count open)) (reduced (conj open l))
+                  :else (conj open l)))
+          [] c))
+
+(defn- propagate-false!
+  "Visit each clause that has f, which is now false: one left with no open
+  literal is the conflict, one left with a single open literal forces it."
+  [cls occ val f assign! conflict]
+  (reduce (fn [_ ci]
+            (let [open (open-literals val (nth cls ci))]
+              (cond (identical? :sat open) nil
+                    (empty? open) (do (vreset! conflict true) (reduced nil))
+                    (empty? (rest open)) (do (assign! (first open))
+                                             (when @conflict (reduced nil)))
+                    :else nil)))
+          nil (or (aget occ f) [])))
+
 (defn- propagates-to-conflict?
   "With the literals numbered ns true, does unit propagation over db
   falsify a clause, or force a literal and its negation?"
@@ -179,24 +203,8 @@
                 @conflict true
                 (>= qi (count @trail)) false
                 :else
-                (let [f (bit-xor (nth @trail qi) 1)]
-                  ;; each clause that has f, which is now false
-                  (reduce (fn [_ ci]
-                            (let [c (nth cls ci)
-                                  ;; the open literals, up to two; :sat when one is true
-                                  open (reduce (fn [open l]
-                                                 (cond (aget val l) (reduced :sat)
-                                                       (aget val (bit-xor l 1)) open
-                                                       (= 1 (count open)) (reduced (conj open l))
-                                                       :else (conj open l)))
-                                               [] c)]
-                              (cond (identical? :sat open) nil
-                                    (empty? open) (do (vreset! conflict true) (reduced nil))
-                                    (empty? (rest open)) (do (assign! (first open))
-                                                             (when @conflict (reduced nil)))
-                                    :else nil)))
-                          nil (or (aget occ f) []))
-                  (recur (inc qi)))))))
+                (do (propagate-false! cls occ val (bit-xor (nth @trail qi) 1) assign! conflict)
+                    (recur (inc qi)))))))
       (finally
         (doseq [l @trail] (aset val l nil))))))
 

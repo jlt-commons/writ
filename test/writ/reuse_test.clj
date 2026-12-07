@@ -72,7 +72,7 @@
                   (let [names (set (map :name lemmas))]
                     (swap! pools conj names)
                     {:proved (contains? names 'needed) :lemmas ['needed]}))
-        result (#'writ.spec/suggest-proof
+        result (#'writ.spec.prove/suggest-proof
                 {:law 'target :prop '(forall [x Int] (= (inc x) 1))}
                 [ranked needed] attempt {} {} nil
                 {:budget 1 :reuse false :reuse-context context})]
@@ -89,7 +89,7 @@
                   (swap! calls inc)
                   {:proved (boolean (some #{'needed} (map :name lemmas)))
                    :lemmas ['needed]})
-        result (#'writ.spec/suggest-proof
+        result (#'writ.spec.prove/suggest-proof
                 {:law 'target :prop '(forall [x Int] (= (inc x) 1))}
                 [ranked needed] attempt {} {} nil
                 {:budget 1 :reuse-context context})]
@@ -103,7 +103,7 @@
         attempt (fn [_ lemmas _ _]
                   {:proved (boolean (some #{'needed} (map :name lemmas)))
                    :lemmas ['needed]})
-        result (#'writ.spec/suggest-proof
+        result (#'writ.spec.prove/suggest-proof
                 {:law 'target :prop '(forall [x Int] (= (inc x) 1))}
                 [ranked needed] attempt {} {} {:use ['ranked]}
                 {:budget 1 :reuse-context context})]

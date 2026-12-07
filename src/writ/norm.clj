@@ -120,23 +120,28 @@
 (defn- zero-lit? [t] (and (lit? t) (= 0 (lv t))))
 (defn- one-lit? [t] (and (lit? t) (= 1 (lv t))))
 
+(defn- unit-of
+  "For a two-argument `+` or `*` with one argument that op's identity (0 or
+  1) and the other numeric, the other argument; nil otherwise."
+  [nm args]
+  (when (= 2 (count args))
+    (let [[a b] args
+          unit? (case nm + zero-lit? * one-lit? nil)]
+      (when unit?
+        (cond
+          (and (unit? a) (numeric? b)) b
+          (and (unit? b) (numeric? a)) a)))))
+
 (defn- reduce-invoke [f args]
   (let [nm (core-name f)
         stuck {:op :invoke :fn f :args args}]
-    (cond
-      (nil? nm) stuck
-      (and (= '+ nm) (= 2 (count args)) (zero-lit? (first args)) (numeric? (second args)))
-      (second args)
-      (and (= '+ nm) (= 2 (count args)) (zero-lit? (second args)) (numeric? (first args)))
-      (first args)
-      (and (= '* nm) (= 2 (count args)) (one-lit? (first args)) (numeric? (second args)))
-      (second args)
-      (and (= '* nm) (= 2 (count args)) (one-lit? (second args)) (numeric? (first args)))
-      (first args)
-      (and (every? lit? args) (get builtins nm))
-      (try {:op :lit :val (apply (get builtins nm) (map lv args))}
-           (catch Throwable _ {:op :error :form stuck}))
-      :else stuck)))
+    (if (nil? nm)
+      stuck
+      (or (unit-of nm args)
+          (if (and (every? lit? args) (get builtins nm))
+            (try {:op :lit :val (apply (get builtins nm) (map lv args))}
+                 (catch Throwable _ {:op :error :form stuck}))
+            stuck)))))
 
 (defn- const-match?
   "Case test constants are unevaluated: a list test is a GROUP whose members
@@ -164,49 +169,58 @@
         :else {:op op :bindings (into [[b v*]] (map (fn [[b v]] [b (norm v)]) (rest bs)))
                :body (norm body)}))))
 
+(defn- norm-if [ast]
+  (let [c (norm (:test ast))]
+    (if (lit? c)
+      (norm (if (truthy? (lv c)) (:then ast) (:else ast)))
+      (assoc ast :test c :then (norm (:then ast)) :else (norm (:else ast))))))
+
+;; a statement that is a value has no effect; any other is kept
+(defn- norm-do [ast]
+  (let [ss (remove value? (map norm (:stmts ast)))
+        r (norm (:ret ast))]
+    (if (empty? ss) r {:op :do :stmts (vec ss) :ret r})))
+
+(defn- norm-invoke [ast]
+  (let [f (norm (:fn ast))
+        args (mapv norm (:args ast))
+        ps (:params f)]
+    ;; ((fn [x] body) v): beta when every argument is a value
+    (if (and (= :fn (:op f)) (nil? (:name f))
+             (= (count ps) (count args))
+             (= (:writ/arity f) {:min (count ps) :max (count ps)})
+             (every? value? args))
+      (norm (reduce (fn [b [p a]] (subst b p a)) (:body f) (map vector ps args)))
+      (reduce-invoke f args))))
+
+(defn- norm-case [ast]
+  (let [s (norm (:scrut ast))]
+    (if (lit? s)
+      (if-let [hit (some (fn [c] (when (const-match? (lv s) (:test c)) c))
+                         (:clauses ast))]
+        (norm (:body hit))
+        (if (:default ast)
+          (norm (:default ast))
+          {:op :error :form ast}))
+      (assoc ast :scrut s
+                 :clauses (mapv (fn [c] (assoc c :body (norm (:body c)))) (:clauses ast))
+                 :default (when (:default ast) (norm (:default ast)))))))
+
 (defn norm
   "Reduce a uniquified AST toward a normal form."
   [ast]
   (case (:op ast)
-    :lit ast
-    :ref ast
-    :error ast
-    :if (let [c (norm (:test ast))]
-          (if (lit? c)
-            (norm (if (truthy? (lv c)) (:then ast) (:else ast)))
-            (assoc ast :test c :then (norm (:then ast)) :else (norm (:else ast)))))
-    ;; a statement that is a value has no effect; any other is kept
-    :do (let [ss (remove value? (map norm (:stmts ast)))
-              r (norm (:ret ast))]
-          (if (empty? ss) r {:op :do :stmts (vec ss) :ret r}))
+    (:lit :ref :error) ast
+    :if (norm-if ast)
+    :do (norm-do ast)
     :let (norm-let (:bindings ast) (:body ast) :let)
     :loop (assoc ast :bindings (mapv (fn [[b v]] [b (norm v)]) (:bindings ast))
                      :body (norm (:body ast)))
-    :invoke (let [f (norm (:fn ast))
-                  args (mapv norm (:args ast))
-                  ps (:params f)]
-              ;; ((fn [x] body) v): beta when every argument is a value
-              (if (and (= :fn (:op f)) (nil? (:name f))
-                       (= (count ps) (count args))
-                       (= (:writ/arity f) {:min (count ps) :max (count ps)})
-                       (every? value? args))
-                (norm (reduce (fn [b [p a]] (subst b p a)) (:body f) (map vector ps args)))
-                (reduce-invoke f args)))
+    :invoke (norm-invoke ast)
     :fn (assoc ast :body (norm (:body ast)))
     :recur (assoc ast :args (mapv norm (:args ast)))
-    :case (let [s (norm (:scrut ast))]
-            (if (lit? s)
-              (if-let [hit (some (fn [c] (when (const-match? (lv s) (:test c)) c))
-                                 (:clauses ast))]
-                (norm (:body hit))
-                (if (:default ast)
-                  (norm (:default ast))
-                  {:op :error :form ast}))
-              (assoc ast :scrut s
-                         :clauses (mapv (fn [c] (assoc c :body (norm (:body c)))) (:clauses ast))
-                         :default (when (:default ast) (norm (:default ast))))))
-    :vec (assoc ast :items (mapv norm (:items ast)))
-    :set (assoc ast :items (mapv norm (:items ast)))
+    :case (norm-case ast)
+    (:vec :set) (assoc ast :items (mapv norm (:items ast)))
     :map (assoc ast :keys (mapv norm (:keys ast))
                     :vals (mapv norm (:vals ast)))
     ast))

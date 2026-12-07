@@ -318,14 +318,14 @@
         target (:target e)
         _ (require target)
         l (first (filter #(= nm (:name %)) (:laws e)))
-        qp (#'spec/qualify (#'spec/desugar (:prop l)) #{} (set (keys (ns-publics (the-ns target))))
+        qp (#'writ.spec.laws/qualify (#'spec/desugar (:prop l)) #{} (set (keys (ns-publics (the-ns target))))
                            (set (keys (ns-interns (the-ns spec-ns)))) target spec-ns)
-        [defs own] (prover/definitions [[target (writ.book/read-forms (#'spec/source-url target))]
-                                        [spec-ns (writ.book/read-forms (#'spec/source-url spec-ns))]])
+        [defs own] (prover/definitions [[target (writ.book/read-forms (#'writ.spec.surface/source-url target))]
+                                        [spec-ns (writ.book/read-forms (#'writ.spec.surface/source-url spec-ns))]])
         [bs body] (writ.prove.scheme/split-foralls qp)
         rets (into {} (for [[f sig] (:anns e)] [(symbol (str target) (str f)) (:ret sig)]))]
-    {:law {:prop qp :defs defs :own own :target target :tenv (#'spec/tenv-of (:data e)) :rets rets}
-     :opts {:defs defs :tenv (#'spec/tenv-of (:data e))
+    {:law {:prop qp :defs defs :own own :target target :tenv (#'writ.spec.plan/tenv-of (:data e)) :rets rets}
+     :opts {:defs defs :tenv (#'writ.spec.plan/tenv-of (:data e))
             :types (into {} (map (fn [[x ty]] [x (writ.prove.scheme/plain ty)])) bs)
             :fuel 20000 :lemmas [] :rets rets}
      :goal (writ.prove.scheme/goal (writ.prove.translate/context own) (mapv first bs) body)}))
@@ -723,7 +723,7 @@
 
 (deftest a-binding-runs-though-its-value-is-not-used
   (let [target 'writ.spec-demo.unused
-        [defs own] (prover/definitions [[target (writ.book/read-forms (#'spec/source-url target))]])
+        [defs own] (prover/definitions [[target (writ.book/read-forms (#'writ.spec.surface/source-url target))]])
         law {:prop '(forall [v (Vec Nat)] (= 0 (writ.spec-demo.unused/pick v)))
              :defs defs :own own :target target :tenv {}
              :rets {'writ.spec-demo.unused/pick 'Nat}}]
@@ -733,7 +733,7 @@
 
 (deftest a-vector-mapped-by-place-is-read-symbolically
   (let [target 'writ.spec-demo.numbered
-        [defs own] (prover/definitions [[target (writ.book/read-forms (#'spec/source-url target))]])
+        [defs own] (prover/definitions [[target (writ.book/read-forms (#'writ.spec.surface/source-url target))]])
         prove #(prover/prove-law {:prop (list 'forall '[xs (Vec Nat)] (list 'forall '[i Nat] %))
                                   :defs defs :own own :target target :tenv {}
                                   :rets {'writ.spec-demo.numbered/number-items '(Vec {:i Nat :x Nat})}
@@ -756,7 +756,7 @@
   ;; a law's search is bounded by steps, not time: with too few it stops,
   ;; and two runs of it take the same steps
   (let [target 'writ.spec-demo.numbered
-        [defs own] (prover/definitions [[target (writ.book/read-forms (#'spec/source-url target))]])
+        [defs own] (prover/definitions [[target (writ.book/read-forms (#'writ.spec.surface/source-url target))]])
         law {:prop '(forall [xs (Vec Nat)] (forall [i Nat] (=> (< i (count xs)) (= i (:i (nth (writ.spec-demo.numbered/number-items xs) i))))))
              :defs defs :own own :target target :tenv {}
              :rets {'writ.spec-demo.numbered/number-items '(Vec {:i Nat :x Nat})}}

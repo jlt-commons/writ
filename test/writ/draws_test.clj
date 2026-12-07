@@ -33,7 +33,7 @@
 
 (deftest a-comparison-under-a-let-is-taken-with-it
   ;; run with the law's variables alone, `start` would be unbound
-  (let [{:keys [atoms]} (#'spec/law-atom-parts
+  (let [{:keys [atoms]} (#'writ.spec.laws/law-atom-parts
                           '(=> (some? (f x)) (let [[room start] (f x)] (or (<= x start) (= room 0))))
                           '[x])]
     (is (some #{'(let [[room start] (f x)] (<= x start))} atoms) (pr-str atoms))

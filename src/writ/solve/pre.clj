@@ -144,84 +144,97 @@
           l))
     (term* st decls t)))
 
+(defn- product-term [t ls]
+  (let [vs (remove constant? ls)]
+    (when (next vs) (unsupported! "a product of variables is not linear" t))
+    (lin-scale (reduce * 1 (map second (filter constant? ls)))
+               (or (first vs) [{} 1]))))
+
+(defn- division-side
+  "The facts that make q and r the quotient and remainder (op :mod) or
+  (op :quot) of l by k."
+  [op l k q r]
+  (let [q [{q 1} 0] r [{r 1} 0] m (dec (abs k))]
+    (conj* [(eq* l (lin-add (lin-scale k q) r))
+            (le* r [{} m]) (le* [{} (- m)] r)
+            (if (= op :mod)
+              (if (pos? k) (le* [{} 0] r) (le* r [{} 0]))
+              (conj* [(disj* [(lt* l [{} 0]) (le* [{} 0] r)])
+                      (disj* [(le* [{} 0] l) (le* r [{} 0])])]))])))
+
+(defn- division-term [st t op [x k] l]
+  (when-not (and (integer? k) (not (zero? k)))
+    (unsupported! "a divisor must be a nonzero integer literal" t))
+  (if (constant? l)
+    [{} ((if (= op :mod) mod quot) (second l) k)]
+    (let [q (fresh! st [:q op l k] (fn [_] true))
+          r (fresh! st [op l k] (fn [r] (division-side op l k q r)))]
+      [{(if (= op :mod) r q) 1} 0])))
+
+(defn- abs-term [st l]
+  (if (constant? l)
+    [{} (abs (second l))]
+    [{(fresh! st [:abs l]
+              (fn [a] (let [a [{a 1} 0]]
+                        (conj* [(disj* [(lt* l [{} 0]) (eq* a l)])
+                                (disj* [(le* [{} 0] l) (eq* a (lin-scale -1 l))])]))))
+      1} 0]))
+
+(defn- extremum-term [st t op args [l m]]
+  (let [pick (if (= op :max) max min)]
+    (when-not (= 2 (count args)) (unsupported! "max and min take two terms" t))
+    (if (and (constant? l) (constant? m))
+      [{} (pick (second l) (second m))]
+      ;; max is l when m <= l; min is l when l <= m
+      (let [l-wins (if (= op :max) (le* m l) (le* l m))]
+        [{(fresh! st [op l m]
+                  (fn [a] (let [a [{a 1} 0]]
+                            (conj* [(disj* [(negf l-wins) (eq* a l)])
+                                    (disj* [l-wins (eq* a m)])]))))
+          1} 0]))))
+
+(defn- ite-term [st decls [b x y]]
+  (let [c (formula st decls b)
+        l (term st decls x)
+        m (term st decls y)]
+    (cond (true? c) l
+          (false? c) m
+          (= l m) l
+          :else [{(fresh! st [:ite c l m]
+                          (fn [a] (let [a [{a 1} 0]]
+                                    (conj* [(disj* [(negf c) (eq* a l)])
+                                            (disj* [c (eq* a m)])]))))
+                  1} 0])))
+
+(defn- op-term
+  "The linear form of integer term t, an operator applied to args."
+  [st decls t op args]
+  (let [tm #(term st decls %)]
+    (case op
+      :+ (reduce lin-add [{} 0] (map tm args))
+      :- (if (= 1 (count args))
+           (lin-scale -1 (tm (first args)))
+           (reduce lin-sub (map tm args)))
+      :neg (lin-scale -1 (tm (first args)))
+      :* (product-term t (map tm args))
+      (:mod :quot) (division-term st t op args (tm (first args)))
+      :abs (abs-term st (tm (first args)))
+      (:max :min) (extremum-term st t op args (map tm args))
+      :ite (ite-term st decls args)
+      :app (let [[f & xs] args]
+             (check-arity decls f :fn (count xs) t)
+             [{(fresh-app! st :fn f (mapv tm xs)) 1} 0])
+      (unsupported! (str "not an integer term: " (pr-str t)) t))))
+
 (defn- term*
   [st decls t]
-  (let [tm #(term st decls %)
-        v [{} 0]]
-    (cond
-      (integer? t) [{} t]
-      (symbol? t) (if (= :bool (get decls t))
-                    (unsupported! (str "`" t "` is a boolean, not an integer") t)
-                    [{t 1} 0])
-      (not (vector? t)) (unsupported! (str "not an integer term: " (pr-str t)) t)
-      :else
-      (let [[op & args] t]
-        (case op
-          :+ (reduce lin-add v (map tm args))
-          :- (if (= 1 (count args))
-               (lin-scale -1 (tm (first args)))
-               (reduce lin-sub (map tm args)))
-          :neg (lin-scale -1 (tm (first args)))
-          :* (let [ls (map tm args)
-                   vs (remove constant? ls)]
-               (when (next vs) (unsupported! "a product of variables is not linear" t))
-               (lin-scale (reduce * 1 (map second (filter constant? ls)))
-                          (or (first vs) [{} 1])))
-          (:mod :quot)
-          (let [[x k] args
-                l (tm x)]
-            (when-not (and (integer? k) (not (zero? k)))
-              (unsupported! "a divisor must be a nonzero integer literal" t))
-            (if (constant? l)
-              [{} ((if (= op :mod) mod quot) (second l) k)]
-              (let [q (fresh! st [:q op l k] (fn [_] true))
-                    r (fresh! st [op l k]
-                              (fn [r]
-                                (let [q [{q 1} 0] r [{r 1} 0] m (dec (abs k))]
-                                  (conj* [(eq* l (lin-add (lin-scale k q) r))
-                                          (le* r [{} m]) (le* [{} (- m)] r)
-                                          (if (= op :mod)
-                                            (if (pos? k) (le* [{} 0] r) (le* r [{} 0]))
-                                            (conj* [(disj* [(lt* l [{} 0]) (le* [{} 0] r)])
-                                                    (disj* [(le* [{} 0] l) (le* r [{} 0])])]))]))))]
-                [{(if (= op :mod) r q) 1} 0])))
-          :abs (let [l (tm (first args))]
-                 (if (constant? l)
-                   [{} (abs (second l))]
-                   [{(fresh! st [:abs l]
-                             (fn [a] (let [a [{a 1} 0]]
-                                       (conj* [(disj* [(lt* l [{} 0]) (eq* a l)])
-                                               (disj* [(le* [{} 0] l) (eq* a (lin-scale -1 l))])]))))
-                     1} 0]))
-          (:max :min)
-          (let [[l m] (map tm args)
-                pick (if (= op :max) max min)]
-            (when-not (= 2 (count args)) (unsupported! "max and min take two terms" t))
-            (if (and (constant? l) (constant? m))
-              [{} (pick (second l) (second m))]
-              ;; max is l when m <= l; min is l when l <= m
-              (let [l-wins (if (= op :max) (le* m l) (le* l m))]
-                [{(fresh! st [op l m]
-                          (fn [a] (let [a [{a 1} 0]]
-                                    (conj* [(disj* [(negf l-wins) (eq* a l)])
-                                            (disj* [l-wins (eq* a m)])]))))
-                  1} 0])))
-          :ite (let [[b x y] args
-                     c (formula st decls b)
-                     l (tm x)
-                     m (tm y)]
-                 (cond (true? c) l
-                       (false? c) m
-                       (= l m) l
-                       :else [{(fresh! st [:ite c l m]
-                                       (fn [a] (let [a [{a 1} 0]]
-                                                 (conj* [(disj* [(negf c) (eq* a l)])
-                                                         (disj* [c (eq* a m)])]))))
-                               1} 0]))
-          :app (let [[f & xs] args]
-                 (check-arity decls f :fn (count xs) t)
-                 [{(fresh-app! st :fn f (mapv tm xs)) 1} 0])
-          (unsupported! (str "not an integer term: " (pr-str t)) t))))))
+  (cond
+    (integer? t) [{} t]
+    (symbol? t) (if (= :bool (get decls t))
+                  (unsupported! (str "`" t "` is a boolean, not an integer") t)
+                  [{t 1} 0])
+    (not (vector? t)) (unsupported! (str "not an integer term: " (pr-str t)) t)
+    :else (let [[op & args] t] (op-term st decls t op args))))
 
 (defn- chain
   "A comparison of each adjacent pair of terms, as clojure.core's are."

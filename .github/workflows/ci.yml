@@ -22,6 +22,35 @@ jobs:
       - name: writ tests
         run: jolt -M:test
 
+  # jolt-metrics from its latest release, so new rules apply as they ship.
+  # A critical finding, or a file it can't read, fails the build.
+  metrics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # hotspots come from the git history
+      - name: Install jolt-metrics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblz4-1 zlib1g libtinfo6
+          cd "$RUNNER_TEMP"
+          gh release download -R jlt-commons/jolt-metrics --pattern '*-x86_64-linux.tar.gz'
+          tar xzf jolt-metrics-*-x86_64-linux.tar.gz
+          echo "$RUNNER_TEMP/$(ls -d jolt-metrics-*-x86_64-linux/ | head -1)" >> "$GITHUB_PATH"
+      - name: jolt-metrics
+        run: |
+          jolt-metrics src "$RUNNER_TEMP/metrics.json" --no-abstractions
+          jq -r '.summary | "critical: \(.critical), warnings: \(.warnings), files not analyzed: \(.files_not_analyzed)"' "$RUNNER_TEMP/metrics.json"
+          jq -r '.errors[] | "not analyzed: \(.path): \(.error)"' "$RUNNER_TEMP/metrics.json"
+          jq -r '.findings[] | select(.severity == "critical")
+                 | "\(.path):\(.line) \(.kind) \(.name): \([.violations[] | select(.band == "critical") | "\(.rule) \(.value) (limit \(.limit))"] | join(", "))"' \
+            "$RUNNER_TEMP/metrics.json"
+          jq -e '.summary.critical == 0 and .summary.files_not_analyzed == 0' "$RUNNER_TEMP/metrics.json" > /dev/null
+
   # one job per example, so they run side by side
   examples:
     runs-on: ubuntu-latest

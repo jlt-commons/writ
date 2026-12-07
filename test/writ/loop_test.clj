@@ -9,7 +9,7 @@
   (spec/check 'writ.spec-demo.loop-count-spec {:target target :seed 42}))
 
 (defn- static-report [spec-ns target]
-  (#'spec/static-check (#'spec/entry spec-ns target nil)))
+  (#'writ.spec.static/static-check (#'writ.spec.instrument/entry spec-ns target nil)))
 
 (deftest the-canonical-loop-satisfies-its-contract
   (let [r (report 'writ.spec-demo.loop-count)]
