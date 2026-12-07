@@ -519,6 +519,55 @@
     (fail! edge ": its :when takes the fn's " n " argument(s), in the fn's order, had "
            (pr-str (second w)))))
 
+(defn- by-acting-index
+  "The position of the argument of the graph's :actors type among edge
+  k's fn's parameters, the state first; fails, naming edge, when :by is
+  malformed or no argument can act."
+  [edge actors k by]
+  (when-not (map? actors)
+    (fail! edge ": :by needs the graph's :actors, {:type T :role :key},"
+           " to know which argument acts"))
+  (when-not (and (set? by) (seq by))
+    (fail! edge ": :by is a set of the roles that may take the step, had "
+           (pr-str by)))
+  (let [args (rest k)
+        order (if (some #{'_} args) (vec args) (into ['_] args))
+        i (first (keep-indexed #(when (= (:type actors) %2) %1) order))]
+    (when-not i
+      (fail! edge " takes no " (:type actors) ", so no one is there to act;"
+             " give it one, or drop :by"))
+    [order i]))
+
+(defn- by-edge-when
+  "Edge map tos, from state from keyed k, with its :by made a guard joined
+  by `and` with its own :when, kept as :own-when."
+  [where actors from k tos]
+  (let [edge (str where ": the edge " (pr-str from) " " (pr-str k))
+        by (:by tos)
+        [order i] (by-acting-index edge actors k by)
+        ps (vec (for [j (range (count order))] (symbol (str "by%" j))))
+        who (nth ps i)
+        test (list 'contains? by (if (:role actors) (list 'get who (:role actors)) who))
+        w (:when tos)
+        _ (when (contains? tos :when) (when-shape! edge w (count order)))
+        ;; the edge's own test, in the joined fn's
+        ;; names, its clauses kept as clauses
+        own (when w (guard-of w ps))
+        body (cond (nil? w) test
+                   (and (seq? own) (= 'and (first own))) (concat own [test])
+                   :else (list 'and own test))]
+    (cond-> (assoc tos :when (list 'fn ps body))
+      w (assoc :own-when w))))
+
+(defn- by-edge
+  "Edge from state from keyed k, its targets tos, or each of its cases,
+  with any :by made a guard."
+  [where actors from k tos]
+  (cond
+    (vector? tos) (mapv #(by-edge where actors from k %) tos)
+    (and (map? tos) (contains? tos :by)) (by-edge-when where actors from k tos)
+    :else tos))
+
 (defn- by->when
   "A graph's edges with each :by, the roles that may take the step, made
   a guard: the step is taken when the acting argument -- the one of the
@@ -527,44 +576,228 @@
   [where {:keys [actors edges] :as m}]
   (assoc m :edges
          (into {} (for [[from es] edges]
-                    [from (into {} (for [[k tos0] es]
-                                     [k (if (vector? tos0)
-                                          (mapv #(get-in (by->when where (assoc m :edges {from {k %}})) [:edges from k]) tos0)
-                                          (let [tos tos0]
-                                          (if-not (and (map? tos) (contains? tos :by))
-                                          tos
-                                          (let [edge (str where ": the edge " (pr-str from) " " (pr-str k))
-                                                by (:by tos)
-                                                _ (when-not (map? actors)
-                                                    (fail! edge ": :by needs the graph's :actors, {:type T :role :key},"
-                                                           " to know which argument acts"))
-                                                _ (when-not (and (set? by) (seq by))
-                                                    (fail! edge ": :by is a set of the roles that may take the step, had "
-                                                           (pr-str by)))
-                                                args (rest k)
-                                                order (if (some #{'_} args) (vec args) (into ['_] args))
-                                                i (first (keep-indexed #(when (= (:type actors) %2) %1) order))
-                                                _ (when-not i
-                                                    (fail! edge " takes no " (:type actors) ", so no one is there to act;"
-                                                           " give it one, or drop :by"))
-                                                ps (vec (for [j (range (count order))] (symbol (str "by%" j))))
-                                                who (nth ps i)
-                                                test (list 'contains? by (if (:role actors) (list 'get who (:role actors)) who))
-                                                w (:when tos)
-                                                _ (when (contains? tos :when) (when-shape! edge w (count order)))
-                                                ;; the edge's own test, in the joined fn's
-                                                ;; names, its clauses kept as clauses
-                                                own (when w (guard-of w ps))
-                                                body (cond (nil? w) test
-                                                           (and (seq? own) (= 'and (first own))) (concat own [test])
-                                                           :else (list 'and own test))]
-                                            (cond-> (assoc tos :when (list 'fn ps body))
-                                              w (assoc :own-when w))))))]))]))))
+                    [from (into {} (for [[k tos] es]
+                                     [k (by-edge where actors from k tos)]))]))))
 
 (def ^:private projections
   "clojure.core fns an edge may use to take a state out of a tuple state:
   the tuple element's position, from its arity."
   {'first (constantly 0), 'second (constantly 1), 'last dec})
+
+(defn- named-edge-when
+  "A :when w of edge k that names a spec fn of the edge fn's arguments, as
+  :when may-borrow?, made that fn's own (fn [params] body), so the graph
+  and the laws share one guard and its clauses are each seen.  Any
+  other w is kept."
+  [where k w]
+  (let [n (inc (count (remove #{'_} (rest k))))
+        [ps body] (get (one-line-helpers (ns-name *ns*)) w)]
+    (cond
+      (and ps (= n (count ps))) (list 'fn ps body)
+      ps (fail! where ": the edge " (pr-str k) " names :when " w ", which takes "
+                (count ps) " argument(s); the step's fn takes " n)
+      ;; not the spec's: the shape check says what a :when is
+      :else w)))
+
+(defn- name-case-when
+  "Edge map or case c of edge k with a :when that names a spec fn made
+  that fn; c as it is otherwise."
+  [where k c]
+  (if (and (map? c) (symbol? (:when c)))
+    (update c :when #(named-edge-when where k %))
+    c))
+
+(defn- name-state-whens
+  "The edges e out of one state, each :when that names a spec fn made
+  that fn, in an edge map and in each of an edge's cases."
+  [where e]
+  (into {} (for [[k tos] e]
+             [k (if (vector? tos)
+                  (mapv #(name-case-when where k %) tos)
+                  (name-case-when where k tos))])))
+
+(defn- name-edge-whens
+  "Graph map m0 with each edge's :when that names a spec fn made that
+  fn."
+  [where m0]
+  (if (and (map? m0) (map? (:edges m0)))
+    (update m0 :edges
+            (fn [es] (into {} (for [[from e] es]
+                                [from (if (map? e) (name-state-whens where e) e)]))))
+    m0))
+
+(defn- graph-actors!
+  "Fails unless a graph's :actors a, when given, is {:type T :role :key}."
+  [where a]
+  (when a
+    (when-not (and (map? a) (symbol? (:type a)) (every? #{:type :role} (keys a))
+                   (or (nil? (:role a)) (keyword? (:role a))))
+      (fail! where ": :actors is {:type T :role :key}: the type of the argument that acts, and the key"
+             " of it that holds the role (none when the value is the role), had " (pr-str a)))))
+
+(defn- graph-model!
+  "Fails unless a graph's :model md, when given, is {:view f :steps {step
+  model-step ...}}."
+  [where md]
+  (when md
+    (when-not (and (map? md) (simple-sym? (:view md)) (map? (:steps md))
+                   (every? (fn [[k v]] (and (simple-sym? k) (simple-sym? v))) (:steps md))
+                   (every? #{:view :steps} (keys md)))
+      (fail! where ": :model is {:view f :steps {step model-step ...}}: the spec's fn from a state to"
+             " its model, and for each step fn of the graph the spec's fn that does the same to the"
+             " model, taking the model and the step's other arguments; had " (pr-str md)))))
+
+(defn- graph-shape!
+  "Fails unless graph nm's map m has its name, keys, :actors, :model and
+  :runs in shape."
+  [where nm m]
+  (when-not (simple-sym? nm)
+    (fail! "a `graph` name must be a simple symbol: `" (pr-str nm) "`"))
+  (when-not (and (map? m) (map? (:states m)) (map? (:edges m)))
+    (fail! where " needs a map with :states (state -> type) and :edges"))
+  (when-let [bad (seq (remove graph-keys (keys m)))]
+    (fail! where " has unknown keys: " (pr-str bad) "; it takes " (pr-str (sort graph-keys))))
+  (graph-actors! where (:actors m))
+  (graph-model! where (:model m))
+  (when (and (contains? m :runs) (not (pos-int? (:runs m))))
+    (fail! where ": :runs is how many runs to walk from :start, a positive integer, had "
+           (pr-str (:runs m)))))
+
+(defn- graph-known!
+  "Fails unless s, which what names, is one of the graph's states."
+  [where states what s]
+  (when-not (contains? states s)
+    (fail! where ": " what " names " (pr-str s) ", which is not a state")))
+
+(defn- graph-witnesses!
+  "Fails unless a graph's :witnesses w, when given, maps [from to] of
+  states to [value arg ...]."
+  [where states w]
+  (when w
+    (when-not (map? w)
+      (fail! where ": :witnesses is {[from to] [value arg ...]}, had " (pr-str w)))
+    (doseq [[k v] w]
+      (when-not (and (vector? k) (= 2 (count k)) (vector? v))
+        (fail! where ": a witness is [from to] [value arg ...], had " (pr-str k) " " (pr-str v)))
+      (graph-known! where states ":witnesses" (first k))
+      (graph-known! where states ":witnesses" (second k)))))
+
+(defn- graph-tested!
+  "Fails unless a graph's :tested t, when given, maps states, or [state
+  f], to the reason they cannot be proved yet."
+  [where states t]
+  (when t
+    (when-not (map? t)
+      (fail! where ": :tested is {state \"why it cannot be proved yet\"}, or {[state f] \"why\"}, had " (pr-str t)))
+    (doseq [[st why] t]
+      (graph-known! where states ":tested" (if (vector? st) (first st) st))
+      (when-not (and (string? why) (not (str/blank? why)))
+        (fail! where ": :tested " (pr-str st) " needs the reason its edges cannot be proved yet")))))
+
+(defn- edge-cases-shape!
+  "Fails unless a step of cases tos0, a vector, is maps each with its own
+  :when and :to, and no :else."
+  [where from k tos0]
+  (when (vector? tos0)
+    (when-not (and (seq tos0)
+                   (every? #(and (map? %) (contains? % :when) (contains? % :to)
+                                 (not (contains? % :else)))
+                           tos0))
+      (fail! where ": the edge " (pr-str from) " " (pr-str k) " gives a vector of cases;"
+             " each is a map with its own :when and :to, and no :else -- where no case"
+             " holds the step is refused and keeps the state"))))
+
+(defn- edge-key-shape!
+  "Fails unless edge key k is [fn ArgType ...], marks the state with `_`
+  at most once, and gives a projection the state alone."
+  [where m from k]
+  (when-not (and (vector? k) (simple-sym? (first k)))
+    (fail! where ": an edge from " (pr-str from) " is keyed [fn ArgType ...], had " (pr-str k)))
+  (when (< 1 (count (filter #{'_} (rest k))))
+    (fail! where ": the edge " (pr-str from) " " (pr-str k) " marks the state with `_` more than once"))
+  (when (and (contains? projections (first k)) (next k))
+    (fail! where ": the edge " (pr-str from) " " (pr-str k) " -- `" (first k)
+           "` takes the state alone, a " (pr-str (get (:states m) from)))))
+
+(defn- change-path-step?
+  "Is x a step of a :changes path into the state: a key, an index, or
+  (arg i) for the step's i-th argument after the state, of n in all?"
+  [n x]
+  (or (keyword? x) (number? x) (string? x)
+      (and (seq? x) (= 'arg (first x)) (= 2 (count x))
+           (integer? (second x)) (<= 1 (second x) (dec n)))))
+
+(defn- edge-changes-ok?
+  "Is ch a nonempty vector of keys, or of paths into the state?"
+  [ch n]
+  (and (vector? ch) (seq ch)
+       (every? #(or (keyword? %)
+                    (and (vector? %) (keyword? (first %))
+                         (every? (fn [x] (change-path-step? n x)) (rest %))))
+               ch)))
+
+(defn- edge-map!
+  "Fails unless edge map tos, from state from keyed k, has known keys and
+  its :changes, :when and :else in shape."
+  [where states from k tos]
+  (let [edge (str where ": the edge " (pr-str from) " " (pr-str k))
+        {w :when el :else ch :changes} tos
+        n (inc (count (remove #{'_} (rest k))))]
+    (when-let [bad (seq (remove #{:to :when :else :changes :by :own-when} (keys tos)))]
+      (fail! edge " has unknown keys " (pr-str bad) "; an edge map takes :to, :when, :else, :changes and :by"))
+    (when (contains? tos :changes)
+      (when-not (edge-changes-ok? ch n)
+        (fail! edge ": :changes is a vector of the keys the step may change, or of paths into the"
+               " state such as [:copies (arg i)], where (arg i) is the step's i-th argument after the"
+               " state, 1 to " (dec n) "; had " (pr-str ch))))
+    (when (or (contains? tos :when) (not (contains? tos :changes)))
+      (when-shape! edge w n))
+    (when (and el (not (contains? tos :when)))
+      (fail! edge ": :else says what a refused step does, so it needs :when"))
+    (when-not (or (nil? el) (= :keep el) (contains? states el))
+      (fail! edge ": :else is :keep, the state unchanged when the guard fails, or a state, had "
+             (pr-str el)))))
+
+(defn- edge-targets!
+  "Fails unless edge tos, from state from keyed k, names a nonempty
+  collection of known target states."
+  [where states from k tos]
+  (when-not (let [tos (if (map? tos) (:to tos) tos)] (and (coll? tos) (not (map? tos)) (seq tos)))
+    (fail! where ": the edge " (pr-str from) " " (pr-str k) " needs a set of target states"))
+  (doseq [t (if (map? tos) (:to tos) tos)]
+    (when-not (contains? states t)
+      (fail! where ": the edge from " (pr-str from) " names " (pr-str t) ", which is not a state"))))
+
+(defn- graph-edges!
+  "Fails unless every edge of graph m is in shape and names its states."
+  [where states m]
+  (doseq [[from es] (:edges m)]
+    (graph-known! where states "an edge" from)
+    (when-not (map? es)
+      (fail! where ": the edges from " (pr-str from) " must be a map of [fn ArgType ...] to states"))
+    (doseq [[k tos0] es
+            ;; a step of cases, each a map with its own :when
+            :let [_ (edge-cases-shape! where from k tos0)]
+            tos (if (vector? tos0) tos0 [tos0])]
+      (edge-key-shape! where m from k)
+      (when (map? tos)
+        (edge-map! where states from k tos))
+      (edge-targets! where states from k tos))))
+
+(defn- graph-rules!
+  "Fails unless every state graph m's :witnesses, :tested, edges, :start
+  and rules name is one of its states, each in shape."
+  [where m]
+  (let [states (set (keys (:states m)))]
+    (graph-witnesses! where states (:witnesses m))
+    (graph-tested! where states (:tested m))
+    (graph-edges! where states m)
+    (when-let [st (:start m)]
+      (graph-known! where states ":start" (if (vector? st) (first st) st)))
+    (doseq [[a b] (concat (:never m) (:before m))]
+      (graph-known! where states "a rule" a)
+      (graph-known! where states "a rule" b))
+    (doseq [f (:final m)] (graph-known! where states ":final" f))))
 
 (defmacro graph
   "The problem's state graph.  Its states are types, most often
@@ -607,127 +840,12 @@
   is refused, and the state stays as it was."
   [nm m0]
   (let [where (str "`graph " nm "`")
-        ;; a :when that names a spec fn of the edge fn's arguments, as
-        ;; :when may-borrow?, is that fn's own (fn [params] body), so the
-        ;; graph and the laws share one guard and its clauses are each seen
-        named-when (fn [k w]
-                     (let [n (inc (count (remove #{'_} (rest k))))
-                           [ps body] (get (one-line-helpers (ns-name *ns*)) w)]
-                       (cond
-                         (and ps (= n (count ps))) (list 'fn ps body)
-                         ps (fail! where ": the edge " (pr-str k) " names :when " w ", which takes "
-                                   (count ps) " argument(s); the step's fn takes " n)
-                         ;; not the spec's: the shape check says what a :when is
-                         :else w)))
-        m0 (if (and (map? m0) (map? (:edges m0)))
-             (update m0 :edges
-                     (fn [es] (into {} (for [[from e] es]
-                                         [from (if (map? e)
-                                                 (into {} (for [[k tos] e
-                                                                :let [named (fn [c] (if (and (map? c) (symbol? (:when c)))
-                                                                                      (update c :when #(named-when k %))
-                                                                                      c))]]
-                                                            [k (if (vector? tos) (mapv named tos) (named tos))]))
-                                                 e)]))))
-             m0)
+        m0 (name-edge-whens where m0)
         m (if (and (map? m0) (map? (:edges m0)) (every? map? (vals (:edges m0))))
             (by->when where m0)
             m0)]
-    (when-not (simple-sym? nm)
-      (fail! "a `graph` name must be a simple symbol: `" (pr-str nm) "`"))
-    (when-not (and (map? m) (map? (:states m)) (map? (:edges m)))
-      (fail! where " needs a map with :states (state -> type) and :edges"))
-    (when-let [bad (seq (remove graph-keys (keys m)))]
-      (fail! where " has unknown keys: " (pr-str bad) "; it takes " (pr-str (sort graph-keys))))
-    (when-let [a (:actors m)]
-      (when-not (and (map? a) (symbol? (:type a)) (every? #{:type :role} (keys a))
-                     (or (nil? (:role a)) (keyword? (:role a))))
-        (fail! where ": :actors is {:type T :role :key}: the type of the argument that acts, and the key"
-               " of it that holds the role (none when the value is the role), had " (pr-str a))))
-    (when-let [md (:model m)]
-      (when-not (and (map? md) (simple-sym? (:view md)) (map? (:steps md))
-                     (every? (fn [[k v]] (and (simple-sym? k) (simple-sym? v))) (:steps md))
-                     (every? #{:view :steps} (keys md)))
-        (fail! where ": :model is {:view f :steps {step model-step ...}}: the spec's fn from a state to"
-               " its model, and for each step fn of the graph the spec's fn that does the same to the"
-               " model, taking the model and the step's other arguments; had " (pr-str md))))
-    (when (and (contains? m :runs) (not (pos-int? (:runs m))))
-      (fail! where ": :runs is how many runs to walk from :start, a positive integer, had "
-             (pr-str (:runs m))))
-    (let [states (set (keys (:states m)))
-          known! (fn [what s] (when-not (contains? states s)
-                                (fail! where ": " what " names " (pr-str s) ", which is not a state")))]
-      (when-let [w (:witnesses m)]
-        (when-not (map? w)
-          (fail! where ": :witnesses is {[from to] [value arg ...]}, had " (pr-str w)))
-        (doseq [[k v] w]
-          (when-not (and (vector? k) (= 2 (count k)) (vector? v))
-            (fail! where ": a witness is [from to] [value arg ...], had " (pr-str k) " " (pr-str v)))
-          (known! ":witnesses" (first k))
-          (known! ":witnesses" (second k))))
-      (when-let [t (:tested m)]
-        (when-not (map? t)
-          (fail! where ": :tested is {state \"why it cannot be proved yet\"}, or {[state f] \"why\"}, had " (pr-str t)))
-        (doseq [[st why] t]
-          (known! ":tested" (if (vector? st) (first st) st))
-          (when-not (and (string? why) (not (str/blank? why)))
-            (fail! where ": :tested " (pr-str st) " needs the reason its edges cannot be proved yet"))))
-      (doseq [[from es] (:edges m)]
-        (known! "an edge" from)
-        (when-not (map? es)
-          (fail! where ": the edges from " (pr-str from) " must be a map of [fn ArgType ...] to states"))
-        (doseq [[k tos0] es
-                ;; a step of cases, each a map with its own :when
-                :let [_ (when (vector? tos0)
-                          (when-not (and (seq tos0)
-                                         (every? #(and (map? %) (contains? % :when) (contains? % :to)
-                                                       (not (contains? % :else)))
-                                                 tos0))
-                            (fail! where ": the edge " (pr-str from) " " (pr-str k) " gives a vector of cases;"
-                                   " each is a map with its own :when and :to, and no :else -- where no case"
-                                   " holds the step is refused and keeps the state")))]
-                tos (if (vector? tos0) tos0 [tos0])]
-          (when-not (and (vector? k) (simple-sym? (first k)))
-            (fail! where ": an edge from " (pr-str from) " is keyed [fn ArgType ...], had " (pr-str k)))
-          (when (< 1 (count (filter #{'_} (rest k))))
-            (fail! where ": the edge " (pr-str from) " " (pr-str k) " marks the state with `_` more than once"))
-          (when (and (contains? projections (first k)) (next k))
-            (fail! where ": the edge " (pr-str from) " " (pr-str k) " -- `" (first k)
-                   "` takes the state alone, a " (pr-str (get (:states m) from))))
-          (when (map? tos)
-            (let [edge (str where ": the edge " (pr-str from) " " (pr-str k))
-                  {w :when el :else ch :changes} tos
-                  n (inc (count (remove #{'_} (rest k))))]
-              (when-let [bad (seq (remove #{:to :when :else :changes :by :own-when} (keys tos)))]
-                (fail! edge " has unknown keys " (pr-str bad) "; an edge map takes :to, :when, :else, :changes and :by"))
-              (when (contains? tos :changes)
-                (when-not (and (vector? ch) (seq ch)
-                               (every? #(or (keyword? %)
-                                            (and (vector? %) (keyword? (first %))
-                                                 (every? (fn [x] (or (keyword? x) (number? x) (string? x)
-                                                                     (and (seq? x) (= 'arg (first x)) (= 2 (count x))
-                                                                          (integer? (second x)) (<= 1 (second x) (dec n)))))
-                                                         (rest %))))
-                                       ch))
-                  (fail! edge ": :changes is a vector of the keys the step may change, or of paths into the"
-                         " state such as [:copies (arg i)], where (arg i) is the step's i-th argument after the"
-                         " state, 1 to " (dec n) "; had " (pr-str ch))))
-              (when (or (contains? tos :when) (not (contains? tos :changes)))
-                (when-shape! edge w n))
-              (when (and el (not (contains? tos :when)))
-                (fail! edge ": :else says what a refused step does, so it needs :when"))
-              (when-not (or (nil? el) (= :keep el) (contains? states el))
-                (fail! edge ": :else is :keep, the state unchanged when the guard fails, or a state, had "
-                       (pr-str el)))))
-          (when-not (let [tos (if (map? tos) (:to tos) tos)] (and (coll? tos) (not (map? tos)) (seq tos)))
-            (fail! where ": the edge " (pr-str from) " " (pr-str k) " needs a set of target states"))
-          (doseq [t (if (map? tos) (:to tos) tos)]
-            (when-not (contains? states t)
-              (fail! where ": the edge from " (pr-str from) " names " (pr-str t) ", which is not a state")))))
-      (when-let [st (:start m)]
-        (known! ":start" (if (vector? st) (first st) st)))
-      (doseq [[a b] (concat (:never m) (:before m))] (known! "a rule" a) (known! "a rule" b))
-      (doseq [f (:final m)] (known! ":final" f)))
+    (graph-shape! where nm m)
+    (graph-rules! where m)
     `(-register! '~(ns-name *ns*) :graph '~[nm m])))
 
 (def ^:private strategies #{:symbolic :induction :rewriting})
