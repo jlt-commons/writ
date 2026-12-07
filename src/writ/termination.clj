@@ -169,17 +169,18 @@
         ordinal (inc (count (filter #(and (= nm (:fn %)) (= :decreases (:kind %)))
                                     @obligations)))
         base {:fn nm :kind :decreases :ordinal ordinal :params params :args args
-              :path path :measures measures :requires requires}]
+              :path path :measures measures :requires requires}
+        site {:nm nm :params params :args args :info info :path path :requires requires}]
     (swap! obligations conj base)
     (when requires
       (try
-        (measure/check-companions! nm params args info path requires false :requires)
+        (measure/check-companions! site false :requires)
         (catch clojure.lang.ExceptionInfo e
           (when-not (:measure/unsupported (ex-data e)) (throw e))
           (swap! obligations conj (assoc base :kind :requires)))))
     (when preserve-nats?
       (try
-        (measure/check-companions! nm params args info path requires true :nat)
+        (measure/check-companions! site true :nat)
         (catch clojure.lang.ExceptionInfo e
           (when-not (:measure/unsupported (ex-data e)) (throw e))
           (doseq [[i p] (map-indexed vector params)

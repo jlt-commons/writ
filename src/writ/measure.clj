@@ -57,6 +57,30 @@
             (-> e (assoc-in [:binds b] init) (update :values conj b)))
           env bindings))
 
+(defn- lit-int? [a]
+  (and (= :lit (:op a)) (integer? (:val a))))
+
+(defn- term-mul [args ts]
+  (when (= 2 (count args))
+    (let [[a b] args
+          [ta tb] ts]
+      (cond
+        (lit-int? a) [:* (:val a) tb]
+        (lit-int? b) [:* (:val b) ta]
+        :else nil))))
+
+(defn- const-divisor?
+  "Whether a two-arg division has a nonzero integer literal divisor, the only
+  shape the linear fragment can express."
+  [args]
+  (and (= 2 (count args))
+       (lit-int? (second args))
+       (not (zero? (:val (second args))))))
+
+(defn- term-rem [args ts]
+  (let [d (:val (second args))]
+    [:- (first ts) [:* d [:quot (first ts) d]]]))
+
 (defn- term-invoke [t env]
   (let [h (core-head t env)
         args (:args t)
@@ -67,24 +91,10 @@
       - (case (count ts) 1 [:neg (one)] (when (seq ts) (into [:-] ts)))
       inc (when (= 1 (count ts)) [:+ (one) 1])
       dec (when (= 1 (count ts)) [:- (one) 1])
-      * (when (= 2 (count args))
-          (let [[a b] args
-                [ta tb] ts]
-            (cond
-              (and (= :lit (:op a)) (integer? (:val a))) [:* (:val a) tb]
-              (and (= :lit (:op b)) (integer? (:val b))) [:* (:val b) ta]
-              :else nil)))
-      (quot mod) (when (and (= 2 (count args))
-                            (= :lit (:op (second args)))
-                            (integer? (:val (second args)))
-                            (not (zero? (:val (second args)))))
+      * (term-mul args ts)
+      (quot mod) (when (const-divisor? args)
                    [(keyword (name h)) (first ts) (second ts)])
-      rem (when (and (= 2 (count args))
-                     (= :lit (:op (second args)))
-                     (integer? (:val (second args)))
-                     (not (zero? (:val (second args)))))
-            (let [d (:val (second args))]
-              [:- (first ts) [:* d [:quot (first ts) d]]]))
+      rem (when (const-divisor? args) (term-rem args ts))
       nil)))
 
 (defn- term* [t env]
@@ -214,26 +224,43 @@
       (fail! "recursive call to `" nm "` " what "; the termination solver could not prove it"
              (when-let [why (:reason r)] (str ": " why))))))
 
+(defn- simple-params [params]
+  (let [params (vec (remove #{'&} params))]
+    (when-not (every? symbol? params)
+      (fail! "explicit termination measures need simple parameter names"))
+    params))
+
+(defn- lower-requires [requires params]
+  (when-let [body (when requires (contract-body requires params))]
+    (lower-form body (set params))))
+
+(defn- nat-param-names [params info]
+  (filterv #(= 'Nat (get (:param-types info) %)) params))
+
+(defn- caller-requires
+  "The caller's :requires as a formula. A :nat-only check runs without it
+  when the solver fragment cannot express it."
+  [ast env only]
+  (when ast
+    (try
+      (formula* ast env)
+      (catch clojure.lang.ExceptionInfo e
+        (if (and (= :nat only) (:measure/unsupported (ex-data e)))
+          nil
+          (throw e))))))
+
 (defn check-companions!
-  "Prove next-entry :requires and Nat preservation for one self-call."
-  ([nm params args info path requires preserve-nats?]
-   (check-companions! nm params args info path requires preserve-nats? :all))
-  ([nm params args info path requires preserve-nats? only]
-   (let [params (vec (remove #{'&} params))
-         _ (when-not (every? symbol? params)
-             (fail! "explicit termination measures need simple parameter names"))
-         requires-body (when requires (contract-body requires params))
-         requires-ast (when requires-body (lower-form requires-body (set params)))
+  "Prove next-entry :requires and Nat preservation for one self-call. `site`
+  holds :nm, :params, :args, :info, :path and :requires."
+  ([site preserve-nats?]
+   (check-companions! site preserve-nats? :all))
+  ([{:keys [nm params args info path requires]} preserve-nats? only]
+   (let [params (simple-params params)
+         requires-ast (lower-requires requires params)
          env (measure-env params info)
-         nat-params (filterv #(= 'Nat (get (:param-types info) %)) params)
+         nat-params (nat-param-names params info)
          nat (map (fn [n] [:>= n 0]) nat-params)
-         old-requires (when requires-ast
-                        (try
-                          (formula* requires-ast env)
-                          (catch clojure.lang.ExceptionInfo e
-                            (if (and (= :nat only) (:measure/unsupported (ex-data e)))
-                              nil
-                              (throw e)))))
+         old-requires (caller-requires requires-ast env only)
          hyps (vec (concat nat (path-formulas path env) (when old-requires [old-requires])))
          next-env (assoc env :subst (zipmap params args))]
      (when (and requires-ast (not= :nat only))
@@ -249,17 +276,14 @@
      nil)))
 
 (defn check!
-  "Prove one explicit-measure self-call under its arithmetic path."
-  [nm measures params args info path requires preserve-nats?]
-  (let [params (vec (remove #{'&} params))
-        _ (when-not (every? symbol? params)
-            (fail! "explicit termination measures need simple parameter names"))
+  "Prove one explicit-measure self-call under its arithmetic path. `site`
+  holds :nm, :measures, :params, :args, :info, :path and :requires."
+  [{:keys [nm measures params args info path requires] :as site} preserve-nats?]
+  (let [params (simple-params params)
         old-asts (mapv #(lower-form % (set params)) measures)
-        requires-body (when requires (contract-body requires params))
-        requires-ast (when requires-body (lower-form requires-body (set params)))
+        requires-ast (lower-requires requires params)
         env (measure-env params info)
-        nat-params (filterv #(= 'Nat (get (:param-types info) %)) params)
-        nat (map (fn [n] [:>= n 0]) nat-params)
+        nat (map (fn [n] [:>= n 0]) (nat-param-names params info))
         old-requires (when requires-ast (formula* requires-ast env))
         hyps (vec (concat nat (path-formulas path env) (when old-requires [old-requires])))
         old (mapv #(term* % env) old-asts)
@@ -270,7 +294,7 @@
                         (concat (map (fn [j] [:= (nth old j) (nth new j)]) (range k))
                                 [[:>= (nth new k) 0] [:< (nth new k) (nth old k)]])))
                     (range (count old)))]
-    (check-companions! nm params args info path requires preserve-nats?)
+    (check-companions! (assoc site :params params) preserve-nats?)
     (prove! nm (str "does not decrease " (pr-str measures)
                     "; substituted measure " (pr-str new))
             [:=> (and-form hyps) (if (= 1 (count cases)) (first cases) (into [:or] cases))]

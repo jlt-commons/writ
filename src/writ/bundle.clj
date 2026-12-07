@@ -49,95 +49,172 @@
          false)
        (vector? (:assumptions-used entry))))
 
-(defn- valid-bundle? [bundle]
+;; valid-bundle? checks the bundle's shape one section at a time, so a
+;; replay never reads a field of the wrong type.
+
+(defn- valid-header? [bundle]
   (and (map? bundle)
        (= schema-version (:writ.bundle/schema-version bundle))
        (string? (:id bundle))
        (symbol? (:spec bundle))
-       (symbol? (:target bundle))
-       (map? (:context bundle))
+       (symbol? (:target bundle))))
+
+(defn- valid-context? [bundle]
+  (and (map? (:context bundle))
        (every? #(map? (get-in bundle [:context %])) [:defs :tenv :own :sigs])
        (map? (:contracts bundle))
-       (map? (get-in bundle [:contracts :traces]))
-       (vector? (:dependencies bundle))
+       (map? (get-in bundle [:contracts :traces]))))
+
+(defn- valid-laws? [bundle]
+  (and (vector? (:dependencies bundle))
        (every? map? (:dependencies bundle))
        (vector? (:laws bundle))
        (every? law-entry? (:laws bundle))
-       (= (count (:laws bundle)) (count (distinct (map :law (:laws bundle)))))
-       (map? (:assumptions bundle))
+       (= (count (:laws bundle)) (count (distinct (map :law (:laws bundle)))))))
+
+(defn- valid-assumptions? [bundle]
+  (and (map? (:assumptions bundle))
        (map? (get-in bundle [:assumptions :sigs]))
        (vector? (get-in bundle [:assumptions :lemmas]))
        (every? #(and (map? %) (symbol? (:name %)) (some? (:prop %)))
-               (get-in bundle [:assumptions :lemmas]))
-       (or (nil? (:sources bundle)) (map? (:sources bundle)))
+               (get-in bundle [:assumptions :lemmas]))))
+
+(defn- valid-extras? [bundle]
+  (and (or (nil? (:sources bundle)) (map? (:sources bundle)))
        (or (nil? (:runtime-evidence bundle)) (vector? (:runtime-evidence bundle)))))
+
+(defn- valid-bundle? [bundle]
+  (and (valid-header? bundle)
+       (valid-context? bundle)
+       (valid-laws? bundle)
+       (valid-assumptions? bundle)
+       (valid-extras? bundle)))
 
 (declare verify*)
 
-(defn- verify-law [state entry]
-  (let [{:keys [verified rules context]} state]
-    (case (:kind entry)
-      :alias
-      (let [earlier (get verified (:of entry))]
+(defn- record-law
+  "Add a law that checked out to the verified set, noting it as replayed
+  unless it is an alias of an earlier one."
+  [state entry prop assumptions replayed?]
+  (cond-> (assoc-in state [:verified (:law entry)]
+                    {:name (:law entry) :prop prop :assumptions-used assumptions})
+    replayed? (update :laws conj {:law (:law entry) :status :replayed})))
+
+(defn- verify-alias [state entry]
+  (let [earlier (get (:verified state) (:of entry))]
+    (cond
+      (not (and earlier (proposition/alpha= (:prop entry) (:prop earlier))))
+      (failure :alias-rejected {:law (:law entry) :of (:of entry)})
+
+      (not= (set (:assumptions-used entry)) (set (:assumptions-used earlier)))
+      (failure :assumptions-mismatch
+               {:law (:law entry)
+                :expected (:assumptions-used entry)
+                :actual (:assumptions-used earlier)})
+
+      :else
+      (record-law state entry (:prop entry) (:assumptions-used earlier) false))))
+
+(defn- verify-loop-law [state entry]
+  (let [args (merge (:context state) (:args entry))]
+    (if-not (loop/replay (assoc (:loop entry)
+                                :prop (:prop args)
+                                :certificates (:certificates entry)))
+      (failure :law-rejected {:law (:law entry) :reason "loop certificate did not replay"})
+      (record-law state entry (:prop args) (:assumptions-used entry) true))))
+
+(defn- replay-proof
+  "Replay a proof entry's trace; the prover's result and the assumptions its
+  lemmas carry in."
+  [{:keys [verified rules]} entry args]
+  (let [result (prover/prove-law
+                (assoc args :contracts rules :replay (:trace entry)
+                       :replay-only true :refutes? nil))]
+    [result (vec (sort (into (set (:assumptions-used result))
+                             (mapcat :assumptions-used
+                                     (keep verified (:lemmas result))))))]))
+
+(defn- verify-proof [state entry]
+  (let [args (merge (:context state) (:args entry))
+        lemmas (:lemmas args)]
+    (if-not (lemmas-allowed? (:verified state) lemmas)
+      (failure :unknown-lemma {:law (:law entry) :lemmas (mapv :name lemmas)})
+      (let [[result assumptions] (replay-proof state entry args)]
         (cond
-          (not (and earlier (proposition/alpha= (:prop entry) (:prop earlier))))
-          (failure :alias-rejected {:law (:law entry) :of (:of entry)})
+          (not (and (:proved result) (:replayed result)))
+          (failure :law-rejected {:law (:law entry) :result result})
 
-          (not= (set (:assumptions-used entry)) (set (:assumptions-used earlier)))
+          (not= (set (:assumptions-used entry)) (set assumptions))
           (failure :assumptions-mismatch
-                   {:law (:law entry)
-                    :expected (:assumptions-used entry)
-                    :actual (:assumptions-used earlier)})
-
-          :else
-          (assoc state :verified
-                 (assoc verified (:law entry)
-                        {:name (:law entry) :prop (:prop entry)
-                         :assumptions-used (:assumptions-used earlier)}))))
-
-      :loop
-      (let [args (merge context (:args entry))]
-        (if-not (loop/replay (assoc (:loop entry)
-                                    :prop (:prop args)
-                                    :certificates (:certificates entry)))
-          (failure :law-rejected {:law (:law entry) :reason "loop certificate did not replay"})
-          (-> state
-              (update :laws conj {:law (:law entry) :status :replayed})
-              (assoc :verified
-                     (assoc verified (:law entry)
-                            {:name (:law entry) :prop (:prop args)
-                             :assumptions-used (:assumptions-used entry)})))))
-
-      :proof
-      (let [args (merge context (:args entry))
-            lemmas (:lemmas args)]
-        (if-not (lemmas-allowed? verified lemmas)
-          (failure :unknown-lemma {:law (:law entry) :lemmas (mapv :name lemmas)})
-          (let [result (prover/prove-law
-                        (assoc args :contracts rules :replay (:trace entry)
-                               :replay-only true :refutes? nil))
-                assumptions (vec (sort (into (set (:assumptions-used result))
-                                             (mapcat :assumptions-used
-                                                     (keep verified (:lemmas result))))))]
-            (cond
-              (not (and (:proved result) (:replayed result)))
-              (failure :law-rejected {:law (:law entry) :result result})
-
-              (not= (set (:assumptions-used entry)) (set assumptions))
-              (failure :assumptions-mismatch
                    {:law (:law entry)
                     :expected (:assumptions-used entry)
                     :actual assumptions})
 
-              :else
-              (-> state
-                  (update :laws conj {:law (:law entry) :status :replayed})
-                  (assoc :verified
-                         (assoc verified (:law entry)
-                                {:name (:law entry) :prop (:prop args)
-                                 :assumptions-used assumptions})))))))
+          :else
+          (record-law state entry (:prop args) assumptions true))))))
 
-      (failure :unknown-law-kind {:law (:law entry) :kind (:kind entry)}))))
+(defn- verify-law [state entry]
+  (case (:kind entry)
+    :alias (verify-alias state entry)
+    :loop (verify-loop-law state entry)
+    :proof (verify-proof state entry)
+    (failure :unknown-law-kind {:law (:law entry) :kind (:kind entry)})))
+
+(defn- qualify-lemmas
+  "A dependency's verified lemmas, bare names qualified by its spec."
+  [dependency verified]
+  (into {}
+        (map (fn [[name lemma]]
+               [(if (namespace name)
+                  name
+                  (symbol (str (:spec dependency)) (str name)))
+                lemma]))
+        verified))
+
+(defn- verify-dependencies [bundle]
+  (reduce (fn [state dependency]
+            (let [result (verify* dependency)]
+              (if-not (:ok result)
+                (reduced result)
+                (-> state
+                    (update :dependency-results conj result)
+                    (update :verified merge (qualify-lemmas dependency (:verified result)))))))
+          {:ok true :dependency-results [] :verified {}}
+          (:dependencies bundle)))
+
+(defn- assumed-lemmas [bundle]
+  (reduce (fn [m {:keys [name prop]}]
+            (assoc m name {:name name :prop prop :assumption true
+                           :assumptions-used
+                           [(str "assume." (:spec bundle) "/" name)]}))
+          {}
+          (get-in bundle [:assumptions :lemmas])))
+
+(defn- replay-context [bundle]
+  (assoc (:context bundle)
+         :spec-ns (:spec bundle)
+         :assumption-contracts
+         (into {}
+               (for [[q sig] (get-in bundle [:assumptions :sigs])
+                     r (prover/contract-rules (get-in bundle [:context :tenv]) {q sig})]
+                 [(:name r) q]))
+         :assumption-lemmas
+         (set (map :name (get-in bundle [:assumptions :lemmas])))))
+
+(defn- verify-laws [bundle dependencies assumptions contracts context]
+  (let [initial {:ok true :laws []
+                 :verified (into (:verified dependencies) assumptions)
+                 :rules (:rules contracts)
+                 :context context}
+        result (reduce (fn [state entry]
+                         (if-not (:ok state)
+                           (reduced state)
+                           (verify-law state entry)))
+                       initial (:laws bundle))]
+    (if (:ok result)
+      (assoc result :contracts (:count contracts)
+             :assumptions (:assumptions bundle))
+      result)))
 
 (defn- verify* [bundle]
   (if-not (and (valid-bundle? bundle)
@@ -146,55 +223,15 @@
              {:schema (:writ.bundle/schema-version bundle)
               :expected-id (canonical/content-id (dissoc bundle :id))
               :actual-id (:id bundle)})
-    (let [dependencies (reduce (fn [state dependency]
-                                 (let [result (verify* dependency)]
-                                   (if-not (:ok result)
-                                     (reduced result)
-                                     (-> state
-                                         (update :dependency-results conj result)
-                                         (update :verified merge
-                                                 (into {}
-                                                       (map (fn [[name lemma]]
-                                                              [(if (namespace name)
-                                                                 name
-                                                                 (symbol (str (:spec dependency)) (str name)))
-                                                               lemma]))
-                                                       (:verified result)))))))
-                               {:ok true :dependency-results [] :verified {}}
-                               (:dependencies bundle))
-          assumptions (reduce (fn [m {:keys [name prop]}]
-                                  (assoc m name {:name name :prop prop :assumption true
-                                                 :assumptions-used
-                                                 [(str "assume." (:spec bundle) "/" name)]}))
-                              {}
-                              (get-in bundle [:assumptions :lemmas]))
-          context (assoc (:context bundle)
-                         :spec-ns (:spec bundle)
-                         :assumption-contracts
-                         (into {}
-                               (for [[q sig] (get-in bundle [:assumptions :sigs])
-                                     r (prover/contract-rules (get-in bundle [:context :tenv]) {q sig})]
-                                 [(:name r) q]))
-                         :assumption-lemmas
-                         (set (map :name (get-in bundle [:assumptions :lemmas]))))]
+    (let [dependencies (verify-dependencies bundle)
+          assumptions (assumed-lemmas bundle)
+          context (replay-context bundle)]
       (if-not (:ok dependencies)
         dependencies
         (let [contracts (verify-contracts bundle)]
           (if-not (:ok contracts)
             contracts
-            (let [initial {:ok true :laws []
-                           :verified (into (:verified dependencies) assumptions)
-                           :rules (:rules contracts)
-                           :context context}
-                  result (reduce (fn [state entry]
-                                   (if-not (:ok state)
-                                     (reduced state)
-                                     (verify-law state entry)))
-                                 initial (:laws bundle))]
-              (if (:ok result)
-                (assoc result :contracts (:count contracts)
-                       :assumptions (:assumptions bundle))
-                result))))))))
+            (verify-laws bundle dependencies assumptions contracts context)))))))
 
 (defn verify [path-or-bundle]
   (try

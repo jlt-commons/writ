@@ -361,7 +361,8 @@
                                 :info info :path path :requires requires
                                 :preserve-nats? recur?}
                           *decreases-obligations*)
-      (measure/check! self measures self-params args info path requires
+      (measure/check! {:nm self :measures measures :params self-params :args args
+                       :info info :path path :requires requires}
                       (if recur? true *inferring*)))))
 
 (defn- check-recur!
