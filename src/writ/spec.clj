@@ -3971,6 +3971,160 @@
   (require spec-ns)
   (elicit* (or (get @registry spec-ns) (fail! "`" spec-ns "` is not a spec namespace"))))
 
+(defn- plan-type
+  "Type t as the plan shows it: a refinement with its base and predicate."
+  [refs t]
+  (if-let [r (get refs (plain t))]
+    (str (pr-str t) ", a " (pr-str (:base r)) " where " (pr-str (:pred r)))
+    (pr-str t)))
+
+(defn- plan-step
+  "One step of a graph, as a line of the plan."
+  [{:keys [from key tos guard else by own-when]}]
+  (str "\n    " from " -" key "-> "
+       (str/join " or " (map str tos))
+       (when guard
+         (str (when by (str " by " (str/join " or " (sort-by str by))))
+              (when (or own-when (not by))
+                (str " when " (pr-str (or own-when guard))))
+              (if (= :keep else)
+                ", else it stays"
+                (str ", else to " else))))))
+
+(defn- plan-graph-orders
+  "Graph m's :never and :before orders, a line each."
+  [m]
+  (apply str (for [[k label] [[:never "never"] [:before "only through"]]
+                   [a b] (get m k)]
+               (if (= k :never)
+                 (str "\n  " a " never leads to " b)
+                 (str "\n  " b " is reached only through " a)))))
+
+(defn- plan-graph-roles
+  "Each role of graph m, and the steps it may take."
+  [m]
+  (let [steps (for [[from es] (:edges m), [[f] tos] es
+                    :when (and (map? tos) (:by tos))
+                    r (sort-by str (:by tos))]
+                [r (str f " from " (name from))])]
+    (when (seq steps)
+      (str "\n  who may do what"
+           (apply str (for [[r ss] (sort-by (comp str key) (group-by first steps))]
+                        (str "\n    " r "  " (str/join ", " (map second ss)))))))))
+
+(defn- plan-graph
+  "Graph g of the plan: its start, states, steps, orders, final states and roles."
+  [refs [gname m :as g]]
+  (let [w (+ 2 (apply max 0 (map (comp count str) (keys (:states m)))))]
+    (str "\n\ngraph `" gname "`"
+         (when-let [st (:start m)] (str "\n  start: " (pr-str st)))
+         "\n  states"
+         (apply str (for [[s t] (:states m)]
+                      (str "\n    " (format (str "%-" w "s") (str s)) (plan-type refs t))))
+         "\n  steps"
+         (apply str (map plan-step (graph-edges g)))
+         (plan-graph-orders m)
+         (when (seq (:final m))
+           (str "\n  final: " (str/join ", " (map str (:final m)))))
+         (plan-graph-roles m))))
+
+(defn- plan-flows
+  "The flows of fn f, a line each."
+  [flows f]
+  (apply str (for [[_ ps chains] (get flows f), c chains]
+               (str "\n    flow: "
+                    (str/join " -> " (map #(if (= :result %) "result" (str %)) c))))))
+
+(defn- plan-loop-specs
+  "The loop specs of fn f in spec e, with their invariants and measures."
+  [e f]
+  (apply str
+         (for [{:keys [bindings opts]} (filter #(= f (:fn %)) (:loop-specs e))]
+           (str "\n    loop-spec " f " " (pr-str bindings)
+                (when-let [i (:invariant opts)] (str "\n      invariant: " (pr-str (nth i 2))))
+                "\n      decreases: " (if-let [d (:decreases opts)] (pr-str d) "read off the loop guard")))))
+
+(defn- plan-fn
+  "Signed fn f of spec e: its signature, contract, loop specs, laws, flows and calls."
+  [e flows calls f sig]
+  (let [ls (for [{:keys [name prop]} (:laws e)
+                 :when (contains? (set (filter symbol? (tree-seq coll? seq prop))) f)]
+             name)]
+    (str "\n  " f "  " (sig-str sig)
+         (when-let [c (get-in e [:contracts f :requires])] (str "\n    requires: " (pr-str (nth c 2))))
+         (when-let [c (get-in e [:contracts f :ensures])] (str "\n    ensures: " (pr-str (nth c 2))))
+         (when-let [d (get-in e [:contracts f :decreases])] (str "\n    decreases: " (pr-str d)))
+         (plan-loop-specs e f)
+         (if (seq ls)
+           (str "\n    laws: " (str/join ", " ls))
+           "\n    laws: none")
+         (plan-flows flows f)
+         (when-let [gs (get calls f)] (calls-str gs)))))
+
+(defn- plan-fns
+  "The signed fns of spec e, sorted by name."
+  [e flows calls]
+  (when (seq (:anns e))
+    (str "\n\nfns"
+         (apply str
+                (for [[f sig] (sort-by (comp str key) (:anns e))]
+                  (plan-fn e flows calls f sig))))))
+
+(defn- plan-recommends
+  "The tests spec e recommends."
+  [e]
+  (when (seq (:recommends e))
+    (str "\n\nrecommends"
+         (apply str
+                (for [[f {:keys [params test]}] (sort-by (comp str key) (:recommends e))]
+                  (str "\n  " f " " (pr-str params) " " (pr-str test)))))))
+
+(defn- plan-outside-wiring
+  "The flows and calls spec e gives fns it does not sign."
+  [e flows calls]
+  (let [outside (sort-by str (remove (set (keys (:anns e)))
+                                     (distinct (concat (keys calls) (keys flows)))))]
+    (when (seq outside)
+      (str "\n\nwiring outside the signed fns"
+           (apply str (for [f outside]
+                        (str "\n  " f
+                             (plan-flows flows f)
+                             (when-let [gs (get calls f)] (calls-str gs)))))))))
+
+(defn- plan-assumes
+  "What spec e assumes of code writ does not check."
+  [e]
+  (when (or (seq (:assumes e)) (seq (:assumptions e)))
+    (str "\n\nassumes, of code writ does not check"
+         (apply str (for [[q sig] (sort-by (comp str key) (:assumes e))]
+                      (str "\n  " q "  " (sig-str sig))))
+         (apply str (for [{:keys [name prop]} (:assumptions e)]
+                      (str "\n  " name ": " (pr-str prop)))))))
+
+(defn- plan-questions
+  "Spec e's open questions."
+  [e]
+  (when (seq (:questions e))
+    (str "\n\nopen questions"
+         (apply str (for [{:keys [id text blocking]} (:questions e)]
+                      (str "\n  " id (when blocking " (blocking)") ": " text))))))
+
+(defn- plan-machines
+  "Each machine of spec e and its transitions."
+  [e]
+  (apply str (for [[mname m] (:machines e)]
+               (str "\n\nmachine `" mname "`: " (:step m) " steps it from " (pr-str (:start m))
+                    (apply str (for [[st evs] (:transitions m), [ev to] evs]
+                                 (str "\n  " (pr-str st) " -" (pr-str ev) "-> " (pr-str to))))))))
+
+(defn- plan-asks
+  "What to ask spec e's owner before the code decides."
+  [e]
+  (when-let [asks (seq (elicit* e))]
+    (str "\n\nask the spec's owner, before the code decides"
+         (apply str (for [{:keys [ask fns graphs]} asks]
+                      (str "\n  " ask "\n    " (str/join ", " (or fns graphs))))))))
+
 (defn plan
   "The spec as a plan a person can read and confirm, from the spec alone:
   each graph's states and steps, each signed fn with the laws that name
@@ -3980,104 +4134,18 @@
   (require spec-ns)
   (let [e (or (get @registry spec-ns) (fail! "`" spec-ns "` is not a spec namespace"))
         refs (refines-of e)
-        show-type (fn [t] (if-let [r (get refs (plain t))]
-                            (str (pr-str t) ", a " (pr-str (:base r)) " where " (pr-str (:pred r)))
-                            (pr-str t)))
-        names-in (fn [p] (set (filter symbol? (tree-seq coll? seq p))))
-        laws-of (fn [f] (for [{:keys [name prop]} (:laws e) :when (contains? (names-in prop) f)] name))
         flows (group-by first (:flows e))
         calls (into {} (:calls e))]
     (str "plan: " spec-ns " for " (:target e)
          (when (= :proved (:require e)) " (every law must be proved)")
-         (apply str
-                (for [[gname m :as g] (:graphs e)
-                      :let [w (+ 2 (apply max 0 (map (comp count str) (keys (:states m)))))]]
-                  (str "\n\ngraph `" gname "`"
-                       (when-let [st (:start m)] (str "\n  start: " (pr-str st)))
-                       "\n  states"
-                       (apply str (for [[s t] (:states m)]
-                                    (str "\n    " (format (str "%-" w "s") (str s)) (show-type t))))
-                       "\n  steps"
-                       (apply str (for [{:keys [from key tos guard else by own-when]} (graph-edges g)]
-                                    (str "\n    " from " -" key "-> "
-                                         (str/join " or " (map str tos))
-                                         (when guard
-                                           (str (when by (str " by " (str/join " or " (sort-by str by))))
-                                                (when (or own-when (not by))
-                                                  (str " when " (pr-str (or own-when guard))))
-                                                (if (= :keep else)
-                                                  ", else it stays"
-                                                  (str ", else to " else)))))))
-                       (apply str (for [[k label] [[:never "never"] [:before "only through"]]
-                                        [a b] (get m k)]
-                                    (if (= k :never)
-                                      (str "\n  " a " never leads to " b)
-                                      (str "\n  " b " is reached only through " a))))
-                       (when (seq (:final m))
-                         (str "\n  final: " (str/join ", " (map str (:final m)))))
-                       ;; each role, and the steps it may take
-                       (let [steps (for [[from es] (:edges m), [[f] tos] es
-                                         :when (and (map? tos) (:by tos))
-                                         r (sort-by str (:by tos))]
-                                     [r (str f " from " (name from))])]
-                         (when (seq steps)
-                           (str "\n  who may do what"
-                                (apply str (for [[r ss] (sort-by (comp str key) (group-by first steps))]
-                                             (str "\n    " r "  " (str/join ", " (map second ss)))))))))))
-         (when (seq (:anns e))
-           (str "\n\nfns"
-                (apply str
-                       (for [[f sig] (sort-by (comp str key) (:anns e))
-                             :let [ls (laws-of f)]]
-                         (str "\n  " f "  " (sig-str sig)
-                              (when-let [c (get-in e [:contracts f :requires])] (str "\n    requires: " (pr-str (nth c 2))))
-                              (when-let [c (get-in e [:contracts f :ensures])] (str "\n    ensures: " (pr-str (nth c 2))))
-                              (when-let [d (get-in e [:contracts f :decreases])] (str "\n    decreases: " (pr-str d)))
-                              (apply str
-                                     (for [{:keys [bindings opts]} (filter #(= f (:fn %)) (:loop-specs e))]
-                                       (str "\n    loop-spec " f " " (pr-str bindings)
-                                            (when-let [i (:invariant opts)] (str "\n      invariant: " (pr-str (nth i 2))))
-                                            "\n      decreases: " (if-let [d (:decreases opts)] (pr-str d) "read off the loop guard"))))
-                              (if (seq ls)
-                                (str "\n    laws: " (str/join ", " ls))
-                                "\n    laws: none")
-                              (apply str (for [[_ ps chains] (get flows f), c chains]
-                                           (str "\n    flow: "
-                                                (str/join " -> " (map #(if (= :result %) "result" (str %)) c)))))
-                              (when-let [gs (get calls f)] (calls-str gs)))))))
-         (when (seq (:recommends e))
-           (str "\n\nrecommends"
-                (apply str
-                       (for [[f {:keys [params test]}] (sort-by (comp str key) (:recommends e))]
-                         (str "\n  " f " " (pr-str params) " " (pr-str test))))))
-         (let [outside (sort-by str (remove (set (keys (:anns e)))
-                                            (distinct (concat (keys calls) (keys flows)))))]
-           (when (seq outside)
-             (str "\n\nwiring outside the signed fns"
-                  (apply str (for [f outside]
-                               (str "\n  " f
-                                    (apply str (for [[_ ps chains] (get flows f), c chains]
-                                                 (str "\n    flow: "
-                                                      (str/join " -> " (map #(if (= :result %) "result" (str %)) c)))))
-                                    (when-let [gs (get calls f)] (calls-str gs))))))))
-         (when (or (seq (:assumes e)) (seq (:assumptions e)))
-           (str "\n\nassumes, of code writ does not check"
-                (apply str (for [[q sig] (sort-by (comp str key) (:assumes e))]
-                             (str "\n  " q "  " (sig-str sig))))
-                (apply str (for [{:keys [name prop]} (:assumptions e)]
-                             (str "\n  " name ": " (pr-str prop))))))
-         (when (seq (:questions e))
-           (str "\n\nopen questions"
-                (apply str (for [{:keys [id text blocking]} (:questions e)]
-                             (str "\n  " id (when blocking " (blocking)") ": " text)))))
-         (apply str (for [[mname m] (:machines e)]
-                      (str "\n\nmachine `" mname "`: " (:step m) " steps it from " (pr-str (:start m))
-                           (apply str (for [[st evs] (:transitions m), [ev to] evs]
-                                        (str "\n  " (pr-str st) " -" (pr-str ev) "-> " (pr-str to)))))))
-         (when-let [asks (seq (elicit* e))]
-           (str "\n\nask the spec's owner, before the code decides"
-                (apply str (for [{:keys [ask fns graphs]} asks]
-                             (str "\n  " ask "\n    " (str/join ", " (or fns graphs))))))))))
+         (apply str (map #(plan-graph refs %) (:graphs e)))
+         (plan-fns e flows calls)
+         (plan-recommends e)
+         (plan-outside-wiring e flows calls)
+         (plan-assumes e)
+         (plan-questions e)
+         (plan-machines e)
+         (plan-asks e))))
 
 (defn- erase-data
   "A data form with refinements in its field types erased; the type's and
