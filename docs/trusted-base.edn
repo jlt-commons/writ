@@ -60,6 +60,8 @@
    :sha256 "75453d2933d987affea77a6aa875d18b78e71e5a636afae69264cc0f99dca232"}
   {:path "src/writ/spec.clj"
    :sha256 "28035e4113abc0e53176c9e11ca39ac78caa3c9c9b13165bfd2de04a22bda355"}
+  {:path "src/writ/termination.clj"
+   :sha256 "be1ef5801e3ade5ad7b653628cbd36a8ce1aff48749f96612d528bffca66d62f"}
   {:path "src/writ/types.clj"
    :sha256 "e8e7171e911a90928cd04f53053118a40bad060a5ba4305b18e04b515745aa70"}
   {:path "src/writ/uses.clj"
