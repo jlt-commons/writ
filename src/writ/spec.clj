@@ -947,33 +947,65 @@
                 :else f))]
       (inl form 4))))
 
+(defn- mentions-term?
+  "Does t appear anywhere in form f?"
+  [t f]
+  (some #{t} (tree-seq coll? seq f)))
+
+(defn- bound-pair
+  "The bounds one comparison (op l r) of < or <= puts on t, nil when t
+  appears some other way."
+  [t op l r]
+  (let [k (if (= '< op) 1 0)]
+    (cond
+      (not (or (mentions-term? t l) (mentions-term? t r))) [[:fact (list op l r)]]
+      (and (= t l) (not (mentions-term? t r))) [[:up r k]]
+      (and (= t r) (not (mentions-term? t l))) [[:lo l k]])))
+
+(defn- equal-bounds
+  "The bounds (= l r) puts on t: both of them at the other side."
+  [t xs]
+  (when (= 2 (count xs))
+    (let [[l r] xs]
+      (cond (and (= t l) (not (mentions-term? t r))) [[:lo r 0] [:up r 0]]
+            (and (= t r) (not (mentions-term? t l))) [[:lo l 0] [:up l 0]]))))
+
 (defn- bounds-of
   "An atom of an integer t's range as a vector of [:lo L k] (L + k <= t),
   [:up U k] (t + k <= U) and [:fact f] (a part without t); nil when t
   appears some other way."
   [a t]
-  (let [has-t? #(some #{t} (tree-seq coll? seq %))
-        pair (fn [op l r]
-               (let [k (if (= '< op) 1 0)]
-                 (cond
-                   (not (or (has-t? l) (has-t? r))) [[:fact (list op l r)]]
-                   (and (= t l) (not (has-t? r))) [[:up r k]]
-                   (and (= t r) (not (has-t? l))) [[:lo l k]])))]
-    (cond
-      (not (has-t? a)) [[:fact a]]
-      (not (and (seq? a) (symbol? (first a)))) nil
-      :else
-      (let [op (symbol (name (first a))), xs (vec (rest a))]
-        (case op
-          (< <=) (when (>= (count xs) 2)
-                   (let [ps (map #(pair op %1 %2) xs (rest xs))]
-                     (when (every? some? ps) (vec (apply concat ps)))))
-          (> >=) (bounds-of (apply list (if (= '> op) '< '<=) (rseq xs)) t)
-          = (when (= 2 (count xs))
-              (let [[l r] xs]
-                (cond (and (= t l) (not (has-t? r))) [[:lo r 0] [:up r 0]]
-                      (and (= t r) (not (has-t? l))) [[:lo l 0] [:up l 0]])))
-          nil)))))
+  (cond
+    (not (mentions-term? t a)) [[:fact a]]
+    (not (and (seq? a) (symbol? (first a)))) nil
+    :else
+    (let [op (symbol (name (first a))), xs (vec (rest a))]
+      (case op
+        (< <=) (when (>= (count xs) 2)
+                 (let [ps (map #(bound-pair t op %1 %2) xs (rest xs))]
+                   (when (every? some? ps) (vec (apply concat ps)))))
+        (> >=) (bounds-of (apply list (if (= '> op) '< '<=) (rseq xs)) t)
+        = (equal-bounds t xs)
+        nil))))
+
+(defn- bounds->formula
+  "The facts of parts, and each lower bound at most each upper one, as
+  one formula; a Nat's t is at least 0."
+  [parts tn]
+  (let [xs (apply concat parts)
+        facts (keep #(when (= :fact (first %)) (second %)) xs)
+        los (cond-> (filter #(= :lo (first %)) xs) (= 'Nat tn) (conj [:lo 0 0]))
+        ups (filter #(= :up (first %)) xs)
+        meets (for [[_ l k1] los, [_ u k2] ups
+                    :let [k (+ k1 k2)]]
+                (list '<= (if (zero? k) l (list '+ l k)) u))
+        cs (distinct (concat facts meets))]
+    (case (count cs) 0 true 1 (first cs) (cons 'and cs))))
+
+(defn- and-parts
+  "The conjuncts of f, nested ands flattened."
+  [f]
+  (if (head? f "and") (mapcat and-parts (rest f)) [f]))
 
 (defn- eliminate-exists
   "Each (exists [t Nat] P), or over Int, whose body -- its spec helpers
@@ -988,20 +1020,11 @@
     (let [[q [t ty] body] p
           body (eliminate-exists body helpers)
           tn (when (symbol? ty) (symbol (name ty)))
-          flat (fn flat [f] (if (head? f "and") (mapcat flat (rest f)) [f]))
           parts (when (contains? '#{Nat Int} tn)
-                  (map #(bounds-of % t) (flat (inline-helpers body helpers))))]
+                  (map #(bounds-of % t) (and-parts (inline-helpers body helpers))))]
       (if (or (nil? parts) (some nil? parts))
         (list q [t ty] body)
-        (let [xs (apply concat parts)
-              facts (keep #(when (= :fact (first %)) (second %)) xs)
-              los (cond-> (filter #(= :lo (first %)) xs) (= 'Nat tn) (conj [:lo 0 0]))
-              ups (filter #(= :up (first %)) xs)
-              meets (for [[_ l k1] los, [_ u k2] ups
-                          :let [k (+ k1 k2)]]
-                      (list '<= (if (zero? k) l (list '+ l k)) u))
-              cs (distinct (concat facts meets))]
-          (case (count cs) 0 true 1 (first cs) (cons 'and cs)))))
+        (bounds->formula parts tn)))
     (head? p "forall") (let [[q b body] p] (list q b (eliminate-exists body helpers)))
     (or (head? p "and") (head? p "=>")) (cons (first p) (map #(eliminate-exists % helpers) (rest p)))
     :else p))
