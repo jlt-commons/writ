@@ -7473,6 +7473,77 @@
   [target]
   (and (symbol? target) (not (find-ns target)) (not (ns-resource target))))
 
+(defn- clear-probe-notes!
+  "Drop what earlier checks noted of target t's tests, operands and sorts."
+  [t]
+  (swap! coverage #(into {} (remove (fn [[[x] _]] (= x t))) %))
+  (swap! combos #(into {} (remove (fn [[[x] _]] (= x t))) %))
+  (swap! ties #(into {} (remove (fn [[[x] _]] (= x t))) %)))
+
+(defn- install-check-probes
+  "The probes of target and of each component in comps that is written,
+  their earlier notes dropped, each with its :target; nil when opts turn
+  :coverage off."
+  [target comps opts]
+  (when-not (false? (:coverage opts))
+    (vec (for [t (cons target comps)
+               :when (not (unwritten? t))]
+           (do (require t)
+               (clear-probe-notes! t)
+               (assoc (install-probes! t) :target t))))))
+
+(defn- probe-tie-sorts
+  "The sorts, arg-mins and arg-maxes of target's code among probes, each
+  {:key [target id] :form :fname}."
+  [probes target]
+  (vec (for [{t :target :keys [combos]} probes
+             :when (= t target)
+             [id {:keys [op form] fname :fn}] combos
+             :when (contains? #{:sort-by :pick-by} op)]
+         {:key [t id] :form form :fname fname})))
+
+(defn- component-reach
+  "A component's fns the target's code reaches, through its own helpers,
+  qualified: what the spec's builders call is not the code's."
+  [target comps]
+  (let [g (merge (try (call-graph target) (catch Throwable _ {}))
+                 (into {} (for [c comps
+                                [f gs] (try (call-graph c) (catch Throwable _ {}))]
+                            [(symbol (str c) (str f))
+                             (set (map #(if (namespace %) % (symbol (str c) (str %))) gs))])))]
+    (loop [todo (keys (try (call-graph target) (catch Throwable _ {}))), seen #{}]
+      (if-let [x (first todo)]
+        (if (contains? seen x) (recur (rest todo) seen)
+            (recur (concat (rest todo) (get g x)) (conj seen x)))
+        seen))))
+
+(defn- coverage-notes
+  "The cases of target's code, and of the components' code it reaches
+  (reached, a delay), that report r's laws never tried, as notes."
+  [probes target reached r]
+  (let [only-reached (fn [t m] (into {} (filter #(contains? @reached (symbol (str t) (str (:fn (val %))))) m)))]
+    (when (and (seq probes) (seq (:laws r)) (not (:no-code r)))
+      (mapcat (fn [{t :target :keys [tests combos]}]
+                (if (= t target)
+                  (concat (one-sided-tests t tests) (undecided-parts t combos)
+                          (untied-sorts t combos))
+                  (map #(str/replace-first % "`" (str "`" t "/"))
+                       (concat (one-sided-tests t (only-reached t tests))
+                               (undecided-parts t (only-reached t combos))
+                               (untied-sorts t (only-reached t combos))))))
+              probes))))
+
+(defn- with-coverage-notes
+  "Report r with notes, the cases its laws never tried, said."
+  [r notes]
+  (cond-> r
+    (seq notes)
+    (-> (assoc :one-way-tests (vec notes))
+        (update :message str
+                "\n\n  tests of the code no law took both ways; each is a case the laws never"
+                " try. If it can happen, say what the code does then:\n"
+                (str/join "\n" (map #(str "    " %) (take 12 notes)))))))
+
 (defn check
   "Check a spec namespace against its target (or opts :target).  Returns a
   report map; :ok says whether everything held and :message explains any
@@ -7504,52 +7575,12 @@
                ;; the target, and each component it builds on: what this spec's
                ;; laws never make a component do is a case of the workflow too
                comps (keep #(do (require %) (:target (get @registry %))) (:uses (get @registry spec-ns)))
-               probes (when-not (false? (:coverage opts))
-                        (vec (for [t (cons target comps)
-                                   :when (not (unwritten? t))]
-                               (do (require t)
-                                   (swap! coverage #(into {} (remove (fn [[[x] _]] (= x t))) %))
-                                   (swap! combos #(into {} (remove (fn [[[x] _]] (= x t))) %))
-                                   (swap! ties #(into {} (remove (fn [[[x] _]] (= x t))) %))
-                                   (assoc (install-probes! t) :target t)))))]
+               probes (install-check-probes target comps opts)]
            (try
              (let [r (binding [*target-originals* (into {} (mapcat :restore probes))]
-                       (check* spec-ns (assoc opts ::tie-sorts
-                                                (vec (for [{t :target :keys [combos]} probes
-                                                           :when (= t target)
-                                                           [id {:keys [op form] fname :fn}] combos
-                                                           :when (contains? #{:sort-by :pick-by} op)]
-                                                       {:key [t id] :form form :fname fname})))))
-                   ;; a component's fns the target's code reaches, through its
-                   ;; own helpers: what the spec's builders call is not the code's
-                   reached (delay (let [g (merge (try (call-graph target) (catch Throwable _ {}))
-                                                 (into {} (for [c comps
-                                                                [f gs] (try (call-graph c) (catch Throwable _ {}))]
-                                                            [(symbol (str c) (str f))
-                                                             (set (map #(if (namespace %) % (symbol (str c) (str %))) gs))])))]
-                                    (loop [todo (keys (try (call-graph target) (catch Throwable _ {}))), seen #{}]
-                                      (if-let [x (first todo)]
-                                        (if (contains? seen x) (recur (rest todo) seen)
-                                            (recur (concat (rest todo) (get g x)) (conj seen x)))
-                                        seen))))
-                   only-reached (fn [t m] (into {} (filter #(contains? @reached (symbol (str t) (str (:fn (val %))))) m)))
-                   notes (when (and (seq probes) (seq (:laws r)) (not (:no-code r)))
-                           (mapcat (fn [{t :target :keys [tests combos]}]
-                                     (if (= t target)
-                                       (concat (one-sided-tests t tests) (undecided-parts t combos)
-                                               (untied-sorts t combos))
-                                       (map #(str/replace-first % "`" (str "`" t "/"))
-                                            (concat (one-sided-tests t (only-reached t tests))
-                                                    (undecided-parts t (only-reached t combos))
-                                                    (untied-sorts t (only-reached t combos))))))
-                                   probes))]
-               (cond-> r
-                 (seq notes)
-                 (-> (assoc :one-way-tests (vec notes))
-                     (update :message str
-                             "\n\n  tests of the code no law took both ways; each is a case the laws never"
-                             " try. If it can happen, say what the code does then:\n"
-                             (str/join "\n" (map #(str "    " %) (take 12 notes)))))))
+                       (check* spec-ns (assoc opts ::tie-sorts (probe-tie-sorts probes target))))
+                   reached (delay (component-reach target comps))]
+               (with-coverage-notes r (coverage-notes probes target reached r)))
              (finally
                (doseq [p probes, [v f] (:restore p)] (alter-var-root v (constantly f)))))))))))
 
