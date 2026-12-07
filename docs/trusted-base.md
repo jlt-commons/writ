@@ -15,7 +15,8 @@ The manifest covers these parts of an end-to-end code claim:
 - **Source and specification semantics:** lowering, static purity and
   termination rules, measure translation, loop obligation construction and
   replay in `writ.loop`, types and data, quantities, annotations, matching, and
-  the specification/proposition forms in `writ.spec` and `writ.proposition`.
+  the specification/proposition forms and check-time helper instrumentation in
+  `writ.spec`, and `writ.proposition`.
   Deferred recursive-call collection and proposition rendering live in
   `writ.termination`; generated termination laws use the ordinary checked proof
   and replay path. Explicit termination and loop proof search are untrusted;
