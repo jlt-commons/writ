@@ -1,0 +1,205 @@
+(ns writ.prove.rewrite.maps
+  "Rewrite rules for maps: lookups, membership, assoc and dissoc on literal
+  keys, and reads through merges, folds and filters of maps."
+  (:require [writ.prove.rewrite.known :refer [exact-scalar? record-type? term-type]]
+            [writ.prove.term :as t :refer [head]]))
+
+;; --- maps on literal keys ------------------------------------------------------
+;; A lookup through an assoc or a dissoc on a literal key is decided by the
+;; key: the same key is the value set (or gone), another key looks further
+;; in.  Only keys = compares exactly, so no NaN key and no float; on a
+;; value that is not a map these throw, and a rule holds where its left
+;; side returns.
+
+(defn exact-key? [k] (and (= :lit (head k)) (exact-scalar? (second k))))
+
+(defn- map-entries
+  "The entries of a hash-map term on exact literal keys, last one winning,
+  as [[k v] ...] in the order they print, or nil."
+  [x]
+  (when (and (= :call (head x)) (= 'hash-map (second x)) (even? (count (drop 2 x))))
+    (let [kvs (partition 2 (drop 2 x))]
+      (when (every? (comp exact-key? first) kvs)
+        (sort-by (comp pr-str second first)
+                 (vals (reduce (fn [m [k v]] (assoc m (second k) [k v])) {} kvs)))))))
+
+(defn- entries->term [es] (into [:call 'hash-map] (mapcat identity es)))
+
+(defn- map-lookup
+  "(get m k d) on an exact key k, when m's make-up decides it: `found` of
+  the value when k is there, `absent` when it is not, or a rewrite into m's
+  own lookup.  nil when it does not."
+  [m k found absent further]
+  (cond
+    (= t/tnil m) absent
+    (and (= :call (head m)) (= 'assoc (second m)) (= 5 (count m)) (exact-key? (nth m 3)))
+    (if (= k (nth m 3)) (found (nth m 4)) (further (nth m 2)))
+    (and (= :call (head m)) (= 'dissoc (second m)) (= 4 (count m)) (exact-key? (nth m 3)))
+    (if (= k (nth m 3)) absent (further (nth m 2)))
+    :else
+    (when-let [es (map-entries m)]
+      (if-let [[_ v] (first (filter #(= k (first %)) es))] (found v) absent))))
+
+(defn- non-nil-map?
+  "Is term m a map, never nil: built by hash-map or assoc, a dissoc of
+  one, or of a record or Map type?"
+  [ctx m]
+  (or (and (= :call (head m)) (contains? '#{hash-map assoc} (second m)))
+      (and (= :call (head m)) (= 'dissoc (second m)) (non-nil-map? ctx (nth m 2)))
+      (let [ty (term-type ctx m)]
+        (or (record-type? ty) (and (seq? ty) (= 'Map (first ty)))))))
+
+(defn- keyed-fold-get
+  "(get (reduce f init m) k d?), where m is a map and f a fn literal whose
+  step is (assoc acc K V), K the entry's key and V reading acc only at K:
+  each key of m is visited once, and no step touches another key, so the
+  fold at k is its one step there, (contains? m k), or else init at k.
+  nil when the fold is not of that shape."
+  [ctx m-red k dflt]
+  (let [[_ g f init coll] (when (and (= :call (head m-red)) (= 'reduce (second m-red)) (= 5 (count m-red)))
+                            m-red)
+        [_ ps body] (when (= :fn (head f)) f)
+        [acc e] ps
+        key-of? (fn [t] (or (= t [:call 'key e]) (= t [:call 'first e])
+                            (= t [:call 'nth e [:lit 0]]) (= t [:call 'nth e [:lit 0] t/tnil])))
+        val-of? (fn [t] (or (= t [:call 'val e]) (= t [:call 'second e]) (= t [:call 'first [:call 'rest e]])
+                            (= t [:call 'nth e [:lit 1]]) (= t [:call 'nth e [:lit 1] t/tnil])))
+        a-map? (or (= t/tnil coll) (non-nil-map? ctx coll))]
+    (when (and (= 2 (count ps)) a-map? (= :call (head body)) (= 'assoc (second body)) (= 5 (count body))
+               (= acc (nth body 2)) (key-of? (nth body 3)))
+      (let [v (nth body 4)
+            ;; V with acc read at the entry's key as init at k, and the entry
+            ;; read as k and m's value there
+            ;; top down: the read of acc at the entry's key goes whole
+            v* ((fn rd [x]
+                  (cond
+                    (and (= :call (head x)) (= 'get (second x)) (<= 4 (count x) 5)
+                         (= acc (nth x 2)) (key-of? (nth x 3)))
+                    (into [:call 'get init k] (map rd (drop 4 x)))
+                    (key-of? x) k
+                    (val-of? x) [:call 'get coll k]
+                    (and (vector? x) (not= :lit (head x))) (into [(first x)] (map rd) (rest x))
+                    :else x))
+                v)]
+        (when-not (some #{acc e} (t/vars v*))
+          [:if [:call 'contains? coll k] v* (into [:call 'get init k] dflt)])))))
+
+(defn- a-map?
+  "Is term m a map or nil, by its form or its type?"
+  [ctx m]
+  (or (= t/tnil m) (non-nil-map? ctx m)
+      (and (= :call (head m)) (contains? '#{merge merge-with zipmap} (second m)))))
+
+(defn- merged-get
+  "(get m k d?) where m is (merge a b), (merge-with f a b) or (zipmap (keys
+  c) (repeat x)), each a map or nil: read through to the parts, each at k.
+  nil for any other m."
+  [ctx m k dflt]
+  (let [[_ g & ms] (when (= :call (head m)) m)
+        at (fn [x] (into [:call 'get x k] dflt))
+        has (fn [x] [:call 'contains? x k])]
+    (cond
+      (and (= 'merge g) (= 2 (count ms)) (every? #(a-map? ctx %) ms))
+      (let [[a b] ms] [:if (has b) [:call 'get b k] (at a)])
+      (and (= 'merge-with g) (= 3 (count ms)) (every? #(a-map? ctx %) (rest ms)))
+      (let [[f a b] ms]
+        [:if (has b) [:if (has a) [:ap f [:call 'get a k] [:call 'get b k]] [:call 'get b k]] (at a)])
+      ;; (into {} (filter f m)): m's entries that pass f
+      (and (= 'into g) (= 2 (count ms)) (= [:call 'hash-map] (first ms))
+           (= :call (head (second ms))) (= 'filter (second (second ms))) (= 4 (count (second ms)))
+           (a-map? ctx (nth (second ms) 3)))
+      (let [[_ _ f src] (second ms)
+            d (if (seq dflt) (first dflt) t/tnil)]
+        [:if (has src) [:if [:ap f [:call 'vector k [:call 'get src k]]] [:call 'get src k] d] d])
+      ;; every key of c, each holding x
+      (and (= 'zipmap g) (= 2 (count ms))
+           (= :call (head (first ms))) (= 'keys (second (first ms))) (a-map? ctx (nth (first ms) 2))
+           (= :call (head (second ms))) (= 'repeat (second (second ms))) (= 3 (count (second ms))))
+      [:if (has (nth (first ms) 2)) (nth (second ms) 2) (if (seq dflt) (first dflt) t/tnil)]
+      :else nil)))
+
+(defn map-rule
+  "get, contains?, assoc and dissoc on literal keys; an assoc or dissoc of
+  several keys is one after another."
+  [ctx f args]
+  (let [n (count args) [m k] args]
+    (case f
+      get (cond
+            (and (<= 2 n 3) (exact-key? k))
+            (map-lookup m k identity (if (= 3 n) (nth args 2) t/tnil)
+                        #(into [:call 'get % k] (drop 2 args)))
+            ;; a key of a fold that sets each key of a map once
+            (and (<= 2 n 3) (keyed-fold-get ctx m k (drop 2 args)))
+            (keyed-fold-get ctx m k (drop 2 args))
+            ;; a key of maps merged: the later map's where it holds the key
+            (and (<= 2 n 3) (merged-get ctx m k (drop 2 args)))
+            (merged-get ctx m k (drop 2 args))
+            ;; the key an assoc just set, whatever it is: its value
+            (and (<= 2 n 3) (= :call (head m)) (= 'assoc (second m)) (= 5 (count m)) (= k (nth m 3)))
+            (nth m 4)
+            ;; a key the facts say the map holds: the default is not read
+            (and (= 3 n) (true? (get (:facts ctx) [:call 'contains? m k])))
+            [:call 'get m k]
+            ;; a key the facts say the map does not hold: the default
+            (and (<= 2 n 3) (false? (get (:facts ctx) [:call 'contains? m k])))
+            (if (= 3 n) (nth args 2) t/tnil)
+            ;; a literal map read at a key not known yet: its entries one
+            ;; after another, so a case on the key decides it
+            (and (<= 2 n 3) (not (exact-key? k)))
+            (when-let [es (map-entries m)]
+              (when (<= (count es) 8)
+                (reduce (fn [else [ek v]] [:if [:call '= k ek] v else])
+                        (if (= 3 n) (nth args 2) t/tnil)
+                        (reverse es))))
+            :else nil)
+      contains? (cond
+                  (and (= 2 n) (exact-key? k))
+                  (map-lookup m k (constantly [:lit true]) [:lit false] #(vector :call 'contains? % k))
+                  ;; a key of maps merged is a key of either
+                  (and (= 2 n) (= :call (head m)) (contains? '#{merge merge-with} (second m))
+                       (every? #(a-map? ctx %) (take-last 2 (drop 2 m))))
+                  (let [[a b] (take-last 2 (drop 2 m))]
+                    [:if [:call 'contains? a k] [:lit true] [:call 'contains? b k]])
+                  (and (= 2 n) (= :call (head m)) (= 'into (second m)) (= 4 (count m))
+                       (= [:call 'hash-map] (nth m 2)) (= :call (head (nth m 3))) (= 'filter (second (nth m 3)))
+                       (= 4 (count (nth m 3))) (a-map? ctx (nth (nth m 3) 3)))
+                  (let [[_ _ f src] (nth m 3)]
+                    [:if [:call 'contains? src k] [:call 'boolean [:ap f [:call 'vector k [:call 'get src k]]]] [:lit false]])
+                  (and (= 2 n) (= :call (head m)) (= 'zipmap (second m)) (= 4 (count m))
+                       (= :call (head (nth m 2))) (= 'keys (second (nth m 2))) (a-map? ctx (nth (nth m 2) 2))
+                       (= :call (head (nth m 3))) (= 'repeat (second (nth m 3))))
+                  [:call 'contains? (nth (nth m 2) 2) k]
+                  :else nil)
+      assoc (cond
+              (and (< 3 n) (odd? n))
+              (reduce (fn [acc [k v]] [:call 'assoc acc k v]) m (partition 2 (rest args)))
+              (and (= 3 n) (exact-key? k))
+              (cond
+                ;; a second assoc of a key replaces the first
+                (and (= :call (head m)) (= 'assoc (second m)) (= 5 (count m)) (= k (nth m 3)))
+                [:call 'assoc (nth m 2) k (nth args 2)]
+                (map-entries m)
+                (entries->term (sort-by (comp pr-str second first)
+                                        (conj (remove #(= k (first %)) (map-entries m)) [k (nth args 2)])))
+                :else nil)
+              :else nil)
+      ;; a map is not a seq, and nor is nil
+      seq? (when (and (= 1 n) (or (= t/tnil m) (non-nil-map? ctx m))) [:lit false])
+      dissoc (cond
+               (< 2 n) (reduce (fn [acc k] [:call 'dissoc acc k]) m (rest args))
+               (and (= 2 n) (exact-key? k))
+               (cond
+                 (= t/tnil m) t/tnil
+                 (and (= :call (head m)) (= 'assoc (second m)) (= 5 (count m)) (exact-key? (nth m 3)))
+                 (cond
+                   ;; on nil, the assoc makes a map and the dissoc leaves it
+                   ;; empty, where a dissoc of nil is nil
+                   (not= k (nth m 3)) [:call 'assoc [:call 'dissoc (nth m 2) k] (nth m 3) (nth m 4)]
+                   (non-nil-map? ctx (nth m 2)) [:call 'dissoc (nth m 2) k]
+                   :else nil)
+                 (and (= :call (head m)) (= 'dissoc (second m)) (= 4 (count m)) (= k (nth m 3)))
+                 m
+                 (map-entries m) (entries->term (remove #(= k (first %)) (map-entries m)))
+                 :else nil)
+               :else nil)
+      nil)))
