@@ -229,91 +229,106 @@
            (contains? '#{List Vec} (plain (first ty)))) :list
       :else nil)))
 
+;; The expansion below threads one match context, `ctx`: the book's :tenv,
+;; the :scope and :types the arms are rewritten under, and the scrutinee's
+;; quantity :scr-q.
+
+(defn- binder-sym? [s]
+  (and (symbol? s) (l/valid-binding-symbol? s)))
+
+(defn- builtin-hint [kind]
+  (case kind
+    :nat "a Nat is matched by `0` and `(inc p)`"
+    :bool "a Bool is matched by `true` and `false`"
+    :list "a list is matched by `[]` and `[h & t]`"))
+
+(defn- nat-arm [pat body]
+  (cond
+    (= 0 pat) {:case :zero :binders [] :body body}
+    (and (seq? pat) (= 2 (count pat)) (symbol? (first pat))
+         (= 'inc (plain (first pat))) (binder-sym? (second pat)))
+    {:case :succ :binders [(second pat)] :body body}
+    :else nil))
+
+(defn- bool-arm [pat body]
+  (cond (true? pat) {:case :true :binders [] :body body}
+        (false? pat) {:case :false :binders [] :body body}
+        :else nil))
+
+(defn- list-arm [pat body]
+  (cond
+    (and (vector? pat) (empty? pat)) {:case :empty :binders [] :body body}
+    (and (vector? pat) (= 3 (count pat)) (= '& (second pat))
+         (binder-sym? (first pat)) (binder-sym? (nth pat 2)))
+    {:case :cons :binders [(first pat) (nth pat 2)] :body body}
+    :else nil))
+
 (defn- builtin-arm
   "{:case k :binders [..] :body b}, or {:catch name :body b}."
   [kind af ty]
   (when-not (and (seq? af) (= 2 (count af)))
     (fail! "a match arm must be `(pattern result)`, had: `" (pr-str af) "`"))
-  (let [[pat body] af
-        sym? (fn [s] (and (symbol? s) (l/valid-binding-symbol? s)))
-        bad (fn [] (fail! "`" (pr-str pat) "` is not a case of `" ty "`; "
-                          (case kind
-                            :nat "a Nat is matched by `0` and `(inc p)`"
-                            :bool "a Bool is matched by `true` and `false`"
-                            :list "a list is matched by `[]` and `[h & t]`")))]
-    (cond
-      (and (symbol? pat) (sym? pat))
+  (let [[pat body] af]
+    (if (binder-sym? pat)
       {:catch pat :body body}
-
-      (= kind :nat)
-      (cond
-        (= 0 pat) {:case :zero :binders [] :body body}
-        (and (seq? pat) (= 2 (count pat)) (symbol? (first pat))
-             (= 'inc (plain (first pat))) (sym? (second pat)))
-        {:case :succ :binders [(second pat)] :body body}
-        :else (bad))
-
-      (= kind :bool)
-      (cond (true? pat) {:case :true :binders [] :body body}
-            (false? pat) {:case :false :binders [] :body body}
-            :else (bad))
-
-      :else
-      (cond
-        (and (vector? pat) (empty? pat)) {:case :empty :binders [] :body body}
-        (and (vector? pat) (= 3 (count pat)) (= '& (second pat))
-             (sym? (first pat)) (sym? (nth pat 2)))
-        {:case :cons :binders [(first pat) (nth pat 2)] :body body}
-        :else (bad)))))
+      (or (case kind
+            :nat (nat-arm pat body)
+            :bool (bool-arm pat body)
+            (list-arm pat body))
+          (fail! "`" (pr-str pat) "` is not a case of `" ty "`; " (builtin-hint kind))))))
 
 (def ^:private builtin-cases
   {:nat [:zero :succ] :bool [:true :false] :list [:empty :cons]})
 
-(defn- expand-builtin
-  [kind tenv scope types s ty afs scr-q]
-  (let [elem (when (= kind :list) (second ty))
-        field-types (case kind
-                      :nat {:succ ['Nat]}
-                      :bool {}
-                      :list {:cons [elem (list 'List elem)]})
-        arms (mapv (fn [af] (builtin-arm kind af ty)) afs)
-        _ (doseq [[i a] (map-indexed vector arms)]
-            (when (and (:catch a) (< i (dec (count arms))))
-              (fail! "a catch-all arm `" (:catch a) "` in a match on `" ty "` must be "
-                     "last; the arms after it can never run")))
-        have (keep :case arms)
-        _ (when (not= (count have) (count (distinct have)))
-            (fail! "a match on `" ty "` repeats a case"))
-        missing (remove (set have) (get builtin-cases kind))
-        _ (when (and (seq missing) (not (some :catch arms)))
-            (fail! "a match on `" ty "` is not exhaustive; missing "
-                   (apply str (interpose ", " (map name missing)))))
-        arms (mapv
-               (fn [a]
-                 (if (:catch a)
-                   (let [c (:catch a)
-                         c* (if (= '_ c) c (vary-meta c assoc :writ/q scr-q :writ/type ty))]
-                     (assoc a :catch c*
-                            :body (rewrite tenv (if (= '_ c) scope (assoc scope (plain c) scr-q))
-                                           (:body a)
-                                           (if (= '_ c) types (assoc types (plain c) ty)))))
-                   (let [fts (get field-types (:case a))
-                         mbs (mapv (fn [b t]
-                                     (let [q (effective-qty b nil scr-q)]
-                                       (when (and (= :w q) (not= '_ b)
-                                                  (not= kind/kind-Data (kind/type-kind t tenv)))
-                                         (fail! "`" b "` cannot be reusable (^:many): its type "
-                                                (pr-str t) " in a match on `" ty "` is not Data"))
-                                       (vary-meta b assoc :writ/q q :writ/type t)))
-                                   (:binders a) fts)
-                         named (remove #(= '_ %) mbs)]
-                     (assoc a :binders mbs
-                            :body (rewrite tenv
-                                           (into scope (map (fn [b] [(plain b) (ann/quantity-of b)])) named)
-                                           (:body a)
-                                           (into types (map (fn [b t] [(plain b) t]) mbs fts)))))))
-               arms)
-        by-case (into {} (keep (fn [a] (when (:case a) [(:case a) a]))) arms)
+(defn- check-builtin-arms!
+  "A catch-all comes last, no case repeats, and every case is covered."
+  [kind ty arms]
+  (doseq [[i a] (map-indexed vector arms)]
+    (when (and (:catch a) (< i (dec (count arms))))
+      (fail! "a catch-all arm `" (:catch a) "` in a match on `" ty "` must be "
+             "last; the arms after it can never run")))
+  (let [have (keep :case arms)
+        missing (remove (set have) (get builtin-cases kind))]
+    (when (not= (count have) (count (distinct have)))
+      (fail! "a match on `" ty "` repeats a case"))
+    (when (and (seq missing) (not (some :catch arms)))
+      (fail! "a match on `" ty "` is not exhaustive; missing "
+             (apply str (interpose ", " (map name missing)))))))
+
+(defn- rewrite-catch-arm
+  "A catch-all arm with its binder marked and its body rewritten with the
+  binder in scope at the scrutinee's quantity and type `ty`."
+  [{:keys [tenv scope types scr-q]} ty a mark-ty]
+  (let [c (:catch a)
+        c* (if (= '_ c) c (vary-meta c assoc :writ/q scr-q :writ/type mark-ty))]
+    (assoc a :catch c*
+           :body (rewrite tenv (if (= '_ c) scope (assoc scope (plain c) scr-q))
+                          (:body a)
+                          (if (= '_ c) types (assoc types (plain c) ty))))))
+
+(defn- mark-builtin-binder [tenv kind ty scr-q b t]
+  (let [q (effective-qty b nil scr-q)]
+    (when (and (= :w q) (not= '_ b)
+               (not= kind/kind-Data (kind/type-kind t tenv)))
+      (fail! "`" b "` cannot be reusable (^:many): its type "
+             (pr-str t) " in a match on `" ty "` is not Data"))
+    (vary-meta b assoc :writ/q q :writ/type t)))
+
+(defn- rewrite-builtin-case [{:keys [tenv scope types scr-q]} kind ty field-types a]
+  (let [fts (get field-types (:case a))
+        mbs (mapv (fn [b t] (mark-builtin-binder tenv kind ty scr-q b t))
+                  (:binders a) fts)
+        named (remove #(= '_ %) mbs)]
+    (assoc a :binders mbs
+           :body (rewrite tenv
+                          (into scope (map (fn [b] [(plain b) (ann/quantity-of b)])) named)
+                          (:body a)
+                          (into types (map (fn [b t] [(plain b) t]) mbs fts))))))
+
+(defn- builtin-code
+  "The eliminator a built-in match stands for, over rewritten arms."
+  [kind s arms]
+  (let [by-case (into {} (keep (fn [a] (when (:case a) [(:case a) a]))) arms)
         catch (first (filter :catch arms))
         g (vary-meta (many (gensym "m")) assoc :writ/temp true)
         body-of (fn [k inits]
@@ -332,6 +347,88 @@
                         (body-of :cons [(list 'first g) (list 'rest g)])
                         (body-of :empty []))))))
 
+(defn- expand-builtin
+  [kind ctx s ty afs]
+  (let [elem (when (= kind :list) (second ty))
+        field-types (case kind
+                      :nat {:succ ['Nat]}
+                      :bool {}
+                      :list {:cons [elem (list 'List elem)]})
+        arms (mapv (fn [af] (builtin-arm kind af ty)) afs)
+        _ (check-builtin-arms! kind ty arms)
+        arms (mapv (fn [a]
+                     (if (:catch a)
+                       (rewrite-catch-arm ctx ty a ty)
+                       (rewrite-builtin-case ctx kind ty field-types a)))
+                   arms)]
+    (builtin-code kind s arms)))
+
+(defn- no-arms! []
+  (fail! "a `match` needs a scrutinee, a type and at least one arm: "
+         "(match s :- Type arm ...)"))
+
+(defn- match-parts
+  "The scrutinee, type and arm forms of a match form, checked for shape."
+  [form]
+  (when (< (count form) 4)
+    (fail! "a `match` needs a scrutinee and a type: (match s :- Type arm ...)"))
+  (let [s (second form)]
+    (when-not (= ':- (nth form 2))
+      (fail! "a `match` needs a type: (match s :- Type arm ...)"))
+    (when-not (symbol? s)
+      (fail! "the scrutinee of a `match` must be a local name, not an expression"))
+    [s (nth form 3) (drop 4 form)]))
+
+(defn- scrutinee-q
+  "The scrutinee's quantity; it must be a name in the match scope, and
+  its known type, if any, the match type."
+  [tenv scope types s ty]
+  (let [scr-q (get scope (plain s))]
+    (when (nil? scr-q)
+      (fail! "the scrutinee of a `match` must be a parameter or a pattern "
+             "binder, not a computed value"))
+    (let [st (get types (plain s))]
+      (when (and st (not (ty/compat? (ty/plain-type ty) (ty/plain-type st) tenv)))
+        (fail! "`" s "` has type " (pr-str (ty/plain-type st)) ", but the match is on "
+               (pr-str (ty/plain-type ty)))))
+    scr-q))
+
+(defn- rewrite-ctor-arm [{:keys [tenv scope types scr-q]} ctors sub a]
+  (let [info (get ctors (symbol (name (:ctor a))))
+        fts (map #(subst % sub) (:fields info))
+        mbs (mark-binders (:binders a) scr-q (:fields info) fts)
+        named (remove #(= '_ %) mbs)
+        qmap (into {} (map (fn [b] [(plain b) (ann/quantity-of b)])) named)
+        tmap (into {} (keep (fn [[b t]] (when (and t (not= '_ b))
+                                          [(plain b) t])))
+                   (map vector mbs fts))]
+    (assoc a :binders mbs
+           :body (rewrite tenv (into scope qmap) (:body a)
+                          (into types tmap)))))
+
+(defn- expand-declared
+  "A match on a type the book declares."
+  [{:keys [tenv scope scr-q] :as ctx} s ty afs]
+  (let [{:keys [entry]} (resolve-type tenv scope ty)
+        ctors (:ctors entry)]
+    (when (and (empty? afs) (seq ctors))
+      (no-arms!))
+    (let [sub (zipmap (map plain (:params entry)) (when (seq? ty) (rest ty)))
+          arms (mapv (fn [af]
+                       (let [a (parse-arm af ctors)]
+                         (if (:catch a)
+                           (rewrite-catch-arm ctx ty a (ty/plain-type ty))
+                           (rewrite-ctor-arm ctx ctors sub a))))
+                     afs)]
+      (check-arms! ty ctors arms)
+      (check-binder-kinds! tenv ty entry arms scr-q)
+      (if (empty? arms)
+        ;; no constructor, so no value reaches here; the result type
+        ;; is whatever the context wants
+        (list 'let [(vary-meta (many (gensym "m")) assoc :writ/temp true) s]
+              '(clojure.core/identity nil))
+        (build-code s arms)))))
+
 (defn expand
   "Check a match form against `tenv`, `scope` (name -> quantity, the names
   legal to match on) and `types` (name -> known type) and return the code
@@ -339,68 +436,14 @@
   the pattern's binders at their effective quantities."
   ([tenv scope form] (expand tenv scope form {}))
   ([tenv scope form types]
-   (when (< (count form) 4)
-     (fail! "a `match` needs a scrutinee and a type: (match s :- Type arm ...)"))
-   (let [s (second form)
-         sep (nth form 2)
-         ty (nth form 3)
-         afs (drop 4 form)]
-     (when-not (= ':- sep)
-       (fail! "a `match` needs a type: (match s :- Type arm ...)"))
-     (when-not (symbol? s)
-       (fail! "the scrutinee of a `match` must be a local name, not an expression"))
-     (let [scr-q (get scope (plain s))]
-       (when (nil? scr-q)
-         (fail! "the scrutinee of a `match` must be a parameter or a pattern "
-                "binder, not a computed value"))
-       (let [st (get types (plain s))
-             _ (when (and st (not (ty/compat? (ty/plain-type ty) (ty/plain-type st) tenv)))
-                 (fail! "`" s "` has type " (pr-str (ty/plain-type st)) ", but the match is on "
-                        (pr-str (ty/plain-type ty))))
-             bk (builtin-kind ty tenv)]
-        (if bk
-         (do (when (empty? afs)
-               (fail! "a `match` needs a scrutinee, a type and at least one arm: "
-                      "(match s :- Type arm ...)"))
-             (when (= bk :list) (kind/check-type (second ty) tenv scope))
-             (expand-builtin bk tenv scope types s (ty/plain-type ty) afs scr-q))
-       (let [{:keys [entry]} (resolve-type tenv scope ty)
-             ctors (:ctors entry)]
-         (when (and (empty? afs) (seq ctors))
-           (fail! "a `match` needs a scrutinee, a type and at least one arm: "
-                  "(match s :- Type arm ...)"))
-         (let [sub (zipmap (map plain (:params entry)) (when (seq? ty) (rest ty)))
-               arms (mapv (fn [af]
-                            (let [a (parse-arm af ctors)]
-                              (if (:catch a)
-                                (let [c (:catch a)
-                                      c* (if (= '_ c) c
-                                             (vary-meta c assoc :writ/q scr-q
-                                                        :writ/type (ty/plain-type ty)))
-                                      inner (if (= '_ c) scope (assoc scope (plain c) scr-q))
-                                      itypes (if (= '_ c) types (assoc types (plain c) ty))]
-                                  (assoc a :catch c*
-                                         :body (rewrite tenv inner (:body a) itypes)))
-                                (let [info (get ctors (symbol (name (:ctor a))))
-                                      fts (map #(subst % sub) (:fields info))
-                                      mbs (mark-binders (:binders a) scr-q (:fields info) fts)
-                                      named (remove #(= '_ %) mbs)
-                                      qmap (into {} (map (fn [b] [(plain b) (ann/quantity-of b)])) named)
-                                      tmap (into {} (keep (fn [[b t]] (when (and t (not= '_ b))
-                                                                        [(plain b) t])))
-                                                 (map vector mbs fts))]
-                                  (assoc a :binders mbs
-                                         :body (rewrite tenv (into scope qmap) (:body a)
-                                                        (into types tmap)))))))
-                          afs)]
-           (check-arms! ty ctors arms)
-           (check-binder-kinds! tenv ty entry arms scr-q)
-           (if (empty? arms)
-             ;; no constructor, so no value reaches here; the result type
-             ;; is whatever the context wants
-             (list 'let [(vary-meta (many (gensym "m")) assoc :writ/temp true) s]
-                   '(clojure.core/identity nil))
-             (build-code s arms))))))))))
+   (let [[s ty afs] (match-parts form)
+         scr-q (scrutinee-q tenv scope types s ty)
+         ctx {:tenv tenv :scope scope :types types :scr-q scr-q}]
+     (if-let [bk (builtin-kind ty tenv)]
+       (do (when (empty? afs) (no-arms!))
+           (when (= bk :list) (kind/check-type (second ty) tenv scope))
+           (expand-builtin bk ctx s (ty/plain-type ty) afs))
+       (expand-declared ctx s ty afs)))))
 
 (def ^:private binding-heads
   "Forms whose second element is a binding vector: the names they bind are
