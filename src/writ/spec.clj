@@ -7101,6 +7101,72 @@
     (apply op kf (reverse xs))
     (apply op kf xs)))
 
+(defn- choice-form?
+  "Is f (max a b) or (min a b)?"
+  [f]
+  (and (seq? f) (contains? '#{max min} (first f)) (= 3 (count f))))
+
+(defn- combo-form?
+  "Is f an `and` or `or` of two or more operands, none of which recurs?"
+  [f]
+  ;; an operand that recurs is in the tail of the fn around it,
+  ;; and a thunk would take the recur: that one is left as it is
+  (and (seq? f) (contains? '#{and or} (first f)) (< 2 (count f))
+       (not-any? #(= 'recur %) (tree-seq coll? seq f))))
+
+(defn- sort-by-form?
+  "Is f (sort-by kf coll)?"
+  [f]
+  (and (seq? f) (= 'sort-by (first f)) (= 3 (count f))))
+
+(defn- pick-by-form?
+  "Is f (min-key kf x ...) or (max-key kf x ...)?"
+  [f]
+  (and (seq? f) (contains? '#{min-key max-key} (first f)) (<= 3 (count f))))
+
+(defn- apply-pick-by-form?
+  "Is f (apply min-key kf xs) or (apply max-key kf xs)?"
+  [f]
+  (and (seq? f) (= 'apply (first f)) (contains? '#{min-key max-key} (second f)) (= 4 (count f))))
+
+(defn- choice-as-if
+  "(max a b) or (min a b) as an if, so its test is noted."
+  [walk f]
+  (let [x (gensym "max__") y (gensym "max__")]
+    (list 'let [x (walk (nth f 1)) y (walk (nth f 2))]
+          (list 'if (list (if (= 'max (first f)) '>= '<=) x y) x y))))
+
+(defn- probed-combo
+  "An `and` or `or` run by -combo, its operands noted in found."
+  [walk found ids target f]
+  (let [id (swap! ids inc)
+        parts (vec (rest f))]
+    (swap! found assoc id {:op (keyword (name (first f))) :parts parts})
+    (list `-combo (list 'quote target) id (keyword (name (first f)))
+          (vec (for [p parts] (list 'fn [] (walk p)))))))
+
+(defn- probed-sort-by
+  "A sort-by run by -sort-by, noted in found."
+  [walk found ids target f]
+  (let [id (swap! ids inc)]
+    (swap! found assoc id {:op :sort-by :form f})
+    (list `-sort-by (list 'quote target) id (walk (nth f 1)) (walk (nth f 2)))))
+
+(defn- probed-pick-by
+  "A min-key or max-key run by -pick-by, noted in found."
+  [walk found ids target f]
+  (let [id (swap! ids inc)]
+    (swap! found assoc id {:op :pick-by :form f})
+    (list `-pick-by (list 'quote target) id (first f) (walk (nth f 1)) (vec (map walk (drop 2 f))))))
+
+(defn- probed-apply-pick-by
+  "An (apply min-key ...) or (apply max-key ...) run by -pick-by, noted
+  in found."
+  [walk found ids target f]
+  (let [id (swap! ids inc)]
+    (swap! found assoc id {:op :pick-by :form f})
+    (list `-pick-by (list 'quote target) id (second f) (walk (nth f 2)) (walk (nth f 3)))))
+
 (defn- probe-combos
   "form with each `and` and `or` of two or more operands run by -combo:
   [form' combos], combos id -> {:op :parts}, the operands as written."
@@ -7110,33 +7176,13 @@
                (cond
                  (and (seq? f) (= 'quote (first f))) f
                  ;; (max a b) and (min a b) choose: as an if, its test noted
-                 (and (seq? f) (contains? '#{max min} (first f)) (= 3 (count f)))
-                 (let [x (gensym "max__") y (gensym "max__")]
-                   (list 'let [x (walk (nth f 1)) y (walk (nth f 2))]
-                         (list 'if (list (if (= 'max (first f)) '>= '<=) x y) x y)))
-                 ;; an operand that recurs is in the tail of the fn around it,
-                 ;; and a thunk would take the recur: that one is left as it is
-                 (and (seq? f) (contains? '#{and or} (first f)) (< 2 (count f))
-                      (not-any? #(= 'recur %) (tree-seq coll? seq f)))
-                 (let [id (swap! ids inc)
-                       parts (vec (rest f))]
-                   (swap! found assoc id {:op (keyword (name (first f))) :parts parts})
-                   (list `-combo (list 'quote target) id (keyword (name (first f)))
-                         (vec (for [p parts] (list 'fn [] (walk p))))))
+                 (choice-form? f) (choice-as-if walk f)
+                 (combo-form? f) (probed-combo walk found ids target f)
                  ;; a sort, and an arg-min or arg-max: whether a trial ever
                  ;; gave two items the same key, the case a tie-break decides
-                 (and (seq? f) (= 'sort-by (first f)) (= 3 (count f)))
-                 (let [id (swap! ids inc)]
-                   (swap! found assoc id {:op :sort-by :form f})
-                   (list `-sort-by (list 'quote target) id (walk (nth f 1)) (walk (nth f 2))))
-                 (and (seq? f) (contains? '#{min-key max-key} (first f)) (<= 3 (count f)))
-                 (let [id (swap! ids inc)]
-                   (swap! found assoc id {:op :pick-by :form f})
-                   (list `-pick-by (list 'quote target) id (first f) (walk (nth f 1)) (vec (map walk (drop 2 f)))))
-                 (and (seq? f) (= 'apply (first f)) (contains? '#{min-key max-key} (second f)) (= 4 (count f)))
-                 (let [id (swap! ids inc)]
-                   (swap! found assoc id {:op :pick-by :form f})
-                   (list `-pick-by (list 'quote target) id (second f) (walk (nth f 2)) (walk (nth f 3))))
+                 (sort-by-form? f) (probed-sort-by walk found ids target f)
+                 (pick-by-form? f) (probed-pick-by walk found ids target f)
+                 (apply-pick-by-form? f) (probed-apply-pick-by walk found ids target f)
                  (seq? f) (apply list (map walk f))
                  (vector? f) (mapv walk f)
                  (map? f) (into {} (map (fn [[k v]] [(walk k) (walk v)])) f)
@@ -7258,57 +7304,80 @@
                   (str " which of equal items " (if (= :sort-by op) "comes first" "it picks") " is barely tried"))
                 ": build a law with two such items")))))
 
+(defn- combo-thunk-body
+  "The body of thunk th, (fn [] body) as -combo is given it, or nil."
+  [th]
+  (when (and (seq? th) (contains? '#{fn fn*} (first th)))
+    (let [[a b] (rest th)]
+      (cond (vector? a) b
+            (and (seq? a) (vector? (first a))) (second a)))))
+
+(defn- shown-test
+  "Test t as the code wrote it: a local a macro bound, in denv, shown as
+  what it holds, and an and or or that -combo runs as the and or or."
+  [t denv]
+  (walk/postwalk
+    #(cond
+       (and (symbol? %) (contains? denv %)) (get denv %)
+       (and (seq? %) (= `-combo (first %)) (= 5 (count %)) (vector? (nth % 4)))
+       (cons (symbol (name (nth % 3))) (map combo-thunk-body (nth % 4)))
+       :else %)
+    t))
+
+(defn- unnoted-test?
+  "Is the test t of an if whose else is b one that says nothing of the
+  code: a constant, a case's last test, or a test a macro wrote?"
+  [t b denv]
+  (or (or (keyword? t) (true? t) (number? t) (string? t))
+      ;; a case's last test, whose else is its no-match
+      ;; throw: a value of a closed type always matches
+      (and (seq? b) (= 'throw (first b))
+           (some #(and (string? %) (str/starts-with? % "No matching clause"))
+                 (tree-seq coll? seq b)))
+      ;; a test a macro wrote, (chunked-seq? (seq s__25))
+      ;; in a for or (seq? G__31) in a destructuring:
+      ;; the code says nothing there
+      (some #(and (symbol? %) (re-find #"__\d+(__auto__)?$" (name %)))
+            (tree-seq coll? seq (shown-test t denv)))))
+
+(defn- walk-let-bindings
+  "A let* or loop* f walked, each local a macro bound noted in denv as
+  what it holds."
+  [walk f denv]
+  (let [[op bs & body] f
+        [bs' denv'] (reduce (fn [[out d] [b init]]
+                              [(conj out b (walk init d))
+                               (if (and (symbol? b) (re-find #"__" (name b)))
+                                 (assoc d b (shown-test init d))
+                                 d)])
+                            [[] denv] (partition 2 bs))]
+    (apply list op bs' (map #(walk % denv') body))))
+
+(defn- probed-if
+  "An if f walked, its test noted by -cov and in tests unless it says
+  nothing of the code."
+  [walk tests ids target f denv]
+  (let [[_ t _ b] f]
+    (if (unnoted-test? t b denv)
+      (apply list 'if t (map #(walk % denv) (drop 2 f)))
+      (let [id (swap! ids inc)]
+        (swap! tests assoc id (shown-test t denv))
+        (apply list 'if (list `-cov (list 'quote target) id (walk t denv))
+               (map #(walk % denv) (drop 2 f)))))))
+
 (defn- probe-tests
   "form, its macros expanded, with each if's test noted by -cov: [form'
   tests], tests id -> the test as written.  A test on a local that an
   `and` or `or` bound shows the expression bound."
   [form target ids]
   (let [tests (atom {})
-        ;; a local a macro bound, and:ed or or:ed or cased, shown as what it holds
-        ;; and an and or or that -combo runs, as the code wrote it
-        thunk-body (fn [th] (when (and (seq? th) (contains? '#{fn fn*} (first th)))
-                              (let [[a b] (rest th)]
-                                (cond (vector? a) b
-                                      (and (seq? a) (vector? (first a))) (second a)))))
-        shown (fn [t denv]
-                (walk/postwalk
-                  #(cond
-                     (and (symbol? %) (contains? denv %)) (get denv %)
-                     (and (seq? %) (= `-combo (first %)) (= 5 (count %)) (vector? (nth % 4)))
-                     (cons (symbol (name (nth % 3))) (map thunk-body (nth % 4)))
-                     :else %)
-                  t))
-        constant? #(or (keyword? %) (true? %) (number? %) (string? %))
         walk (fn walk [f denv]
                (cond
                  (and (seq? f) (= 'quote (first f))) f
                  (and (seq? f) (contains? '#{let* loop*} (first f)) (vector? (second f)))
-                 (let [[op bs & body] f
-                       [bs' denv'] (reduce (fn [[out d] [b init]]
-                                             [(conj out b (walk init d))
-                                              (if (and (symbol? b) (re-find #"__" (name b)))
-                                                (assoc d b (shown init d))
-                                                d)])
-                                           [[] denv] (partition 2 bs))]
-                   (apply list op bs' (map #(walk % denv') body)))
+                 (walk-let-bindings walk f denv)
                  (and (seq? f) (= 'if (first f)) (<= 3 (count f) 4))
-                 (let [[_ t a b] f]
-                   (if (or (constant? t)
-                           ;; a case's last test, whose else is its no-match
-                           ;; throw: a value of a closed type always matches
-                           (and (seq? b) (= 'throw (first b))
-                                (some #(and (string? %) (str/starts-with? % "No matching clause"))
-                                      (tree-seq coll? seq b)))
-                           ;; a test a macro wrote, (chunked-seq? (seq s__25))
-                           ;; in a for or (seq? G__31) in a destructuring:
-                           ;; the code says nothing there
-                           (some #(and (symbol? %) (re-find #"__\d+(__auto__)?$" (name %)))
-                                 (tree-seq coll? seq (shown t denv))))
-                     (apply list 'if t (map #(walk % denv) (drop 2 f)))
-                     (let [id (swap! ids inc)]
-                       (swap! tests assoc id (shown t denv))
-                       (apply list 'if (list `-cov (list 'quote target) id (walk t denv))
-                              (map #(walk % denv) (drop 2 f))))))
+                 (probed-if walk tests ids target f denv)
                  (seq? f) (apply list (map #(walk % denv) f))
                  (vector? f) (mapv #(walk % denv) f)
                  (map? f) (into {} (map (fn [[k v]] [(walk k denv) (walk v denv)])) f)
@@ -7340,6 +7409,35 @@
        :combos (apply merge {} (map #(nth % 4) made))})
     (catch Throwable _ nil)))
 
+(defn- nil-tested-local
+  "The local operand part tests for nil -- x, (some? x), (seq x) or
+  (not (nil? x)) -- or nil."
+  [part]
+  (cond (symbol? part) part
+        (and (seq? part) (contains? '#{some? seq} (first part))) (second part)
+        (and (seq? part) (= 'not (first part)) (seq? (second part))
+             (= 'nil? (first (second part)))) (second (second part))
+        :else nil))
+
+(defn- guards-later?
+  "Does operand i, part, guard the operands after it, parts being all of
+  them: a nil test of a local they read, or (contains? m k) where they
+  read k in m?"
+  [part i parts]
+  ;; a nil test of a local the later operands read guards them:
+  ;; where it fails they cannot say anything of their own
+  (let [x (nil-tested-local part)]
+    (or (and (symbol? x)
+             (some #(some #{x} (tree-seq coll? seq %)) (drop (inc i) parts)))
+        ;; (contains? m k) guards a later read of k in m:
+        ;; where k is absent the read is nil, and says
+        ;; nothing of its own
+        (and (seq? part) (= 'contains? (first part)) (= 3 (count part))
+             (some (fn [later]
+                     (let [xs (set (tree-seq coll? seq later))]
+                       (and (contains? xs (nth part 1)) (contains? xs (nth part 2)))))
+                   (drop (inc i) parts))))))
+
 (defn- undecided-parts
   "The operands of the code's `and`s and `or`s that no trial saw decide it
   on their own: false while every other operand of an `and` was true, or
@@ -7356,24 +7454,7 @@
                      others (if (= :and op) true false)
                      clean (filter #(and (= deciding (nth % i)) (not-any? #{:throw} %)) obs)
                      alone (some #(every? (fn [[j o]] (or (= j i) (= o others))) (map-indexed vector %)) clean)]
-               ;; a nil test of a local the later operands read guards them:
-               ;; where it fails they cannot say anything of their own
-               :let [guarded (let [x (cond (symbol? part) part
-                                           (and (seq? part) (contains? '#{some? seq} (first part))) (second part)
-                                           (and (seq? part) (= 'not (first part)) (seq? (second part))
-                                                (= 'nil? (first (second part)))) (second (second part))
-                                           :else nil)]
-                               (or (and (symbol? x)
-                                        (some #(some #{x} (tree-seq coll? seq %)) (drop (inc i) parts)))
-                                   ;; (contains? m k) guards a later read of k in m:
-                                   ;; where k is absent the read is nil, and says
-                                   ;; nothing of its own
-                                   (and (seq? part) (= 'contains? (first part)) (= 3 (count part))
-                                        (some (fn [later]
-                                                (let [xs (set (tree-seq coll? seq later))]
-                                                  (and (contains? xs (nth part 1)) (contains? xs (nth part 2)))))
-                                              (drop (inc i) parts)))))]
-               :when (and (seq clean) (not alone) (not guarded))]
+               :when (and (seq clean) (not alone) (not (guards-later? part i parts)))]
            (str "`" fname "`: in " (pr-str (cons (symbol (name op)) parts)) ", " (pr-str part) " was never "
                 deciding " while the others were " others
                 "; each time it was " deciding ", another was too")))))
