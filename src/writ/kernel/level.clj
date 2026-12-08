@@ -1,7 +1,10 @@
 (ns writ.kernel.level
-  "Universe levels: zero, succ, max, imax and parameters.  Only what the
-  kernel uses: construction with Lean's local simplifications (mk_max,
-  mk_imax), instantiation, and equivalence and >= on normal forms.
+  "Universe levels: zero, succ, max, imax, parameters and metavariables.
+  Only what the kernel uses: construction with Lean's local
+  simplifications (mk_max, mk_imax), instantiation, and equivalence and >=
+  on normal forms.  A metavariable is the meta layer's hole: the kernel
+  never admits a declaration holding one, and to these functions it is an
+  atom like a parameter.
 
   Ported from Ansatz's kernel (src-java/ansatz/kernel/Level.java,
   Apache 2.0), itself a reimplementation of Lean 4's kernel level.cpp
@@ -17,8 +20,9 @@
 (def ^:const MAX 2)
 (def ^:const IMAX 3)
 (def ^:const PARAM 4)
+(def ^:const MVAR 5)
 
-(deftype Level [^long tag ^long hash o0 o1 has-param]
+(deftype Level [^long tag ^long hash o0 o1 has-param has-mvar]
   Object
   (equals [this o]
     (or (identical? this o)
@@ -33,7 +37,8 @@
       1 (str "(succ " o0 ")")
       2 (str "(max " o0 " " o1 ")")
       3 (str "(imax " o0 " " o1 ")")
-      4 (str o0))))
+      4 (str o0)
+      5 (str "?u" o0))))
 
 (defn tag ^long [^Level l] (.-tag l))
 (defn pred [^Level l] (.-o0 l))
@@ -41,23 +46,33 @@
 (defn rhs [^Level l] (.-o1 l))
 (defn param-name [^Level l] (.-o0 l))
 (defn has-param? [^Level l] (.-has-param l))
+(defn has-mvar? [^Level l] (.-has-mvar l))
+(defn mvar-id ^long [^Level l] (.-o0 l))
 
 (defn- mix ^long [^long a ^long b ^long t]
   (unchecked-add-int (unchecked-multiply-int (unchecked-add-int (unchecked-multiply-int a 31) b) 31) t))
 
-(def zero (Level. ZERO 7 nil nil false))
+(def zero (Level. ZERO 7 nil nil false false))
 
 (defn succ [^Level l]
-  (Level. SUCC (unchecked-add-int (unchecked-multiply-int (.-hash l) 31) SUCC) l nil (.-has-param l)))
+  (Level. SUCC (unchecked-add-int (unchecked-multiply-int (.-hash l) 31) SUCC) l nil (.-has-param l)
+          (.-has-mvar l)))
 
 (defn max-raw [^Level a ^Level b]
-  (Level. MAX (mix (.-hash a) (.-hash b) MAX) a b (or (.-has-param a) (.-has-param b))))
+  (Level. MAX (mix (.-hash a) (.-hash b) MAX) a b (or (.-has-param a) (.-has-param b))
+          (or (.-has-mvar a) (.-has-mvar b))))
 
 (defn imax-raw [^Level a ^Level b]
-  (Level. IMAX (mix (.-hash a) (.-hash b) IMAX) a b (or (.-has-param a) (.-has-param b))))
+  (Level. IMAX (mix (.-hash a) (.-hash b) IMAX) a b (or (.-has-param a) (.-has-param b))
+          (or (.-has-mvar a) (.-has-mvar b))))
 
 (defn param [nm]
-  (Level. PARAM (unchecked-add-int (unchecked-multiply-int (hash nm) 31) PARAM) nm nil true))
+  (Level. PARAM (unchecked-add-int (unchecked-multiply-int (hash nm) 31) PARAM) nm nil true false))
+
+(defn mvar
+  "The universe metavariable with id id (a long)."
+  [^long id]
+  (Level. MVAR (unchecked-add-int (unchecked-multiply-int (hash id) 31) MVAR) id nil false true))
 
 (defn from-nat [k] (nth (iterate succ zero) k))
 
@@ -128,7 +143,8 @@
         (if (and (identical? a (lhs l)) (identical? b (rhs l))) l (max a b)))
     3 (let [a (instantiate (lhs l) subst), b (instantiate (rhs l) subst)]
         (if (and (identical? a (lhs l)) (identical? b (rhs l))) l (imax a b)))
-    4 (get subst (param-name l) l)))
+    4 (get subst (param-name l) l)
+    5 l))
 
 (defn normalizes-to-zero?
   "Lean's normalizes_to_zero: zero for every assignment, read syntactically."
@@ -156,6 +172,7 @@
                 (if (and (instance? writ.kernel.name.Name x) (instance? writ.kernel.name.Name y))
                   (n/compare-names x y)
                   (compare (str x) (str y))))
+            5 (compare (mvar-id la) (mvar-id lb))
             (2 3) (if (not= (lhs la) (lhs lb)) (norm-compare (lhs la) (lhs lb)) (norm-compare (rhs la) (rhs lb)))
             0))
         (compare ka kb)))))

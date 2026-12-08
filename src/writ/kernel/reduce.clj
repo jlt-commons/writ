@@ -60,7 +60,7 @@
                   (and (== (e/hash-of x) (e/hash-of y))
                        (== (e/tag x) (e/tag y))
                        (case (int (e/tag x))
-                         (0 11) (== (e/lval x) (e/lval y))
+                         (0 11 12) (== (e/lval x) (e/lval y))
                          (1 7 8) (= (e/o0 x) (e/o0 y))
                          2 (and (= (e/o0 x) (e/o0 y)) (= (e/o1 x) (e/o1 y)))
                          (or (seen? x y)

@@ -1,12 +1,16 @@
 (ns writ.kernel.expr
   "Terms of the Calculus of Inductive Constructions, as Lean's kernel has
   them: bound variables (de Bruijn indices), sorts, constants, application,
-  lambda, pi, let, literals, metadata, projections and free variables.
-  No metavariables: the kernel checks closed, elaborated terms only.
+  lambda, pi, let, literals, metadata, projections, free variables and
+  metavariables.  Metavariables (MVAR, and universe metavariables in
+  writ.kernel.level) exist for the meta layer (writ.lean.meta) to build
+  terms with holes; the kernel refuses any declaration that holds one, as
+  Lean's check_no_metavar_no_fvar does.
 
   Each node carries, computed once when built, its hash, the range of its
-  loose bound variables, and whether it holds a free variable or a
-  universe parameter, so a traversal skips what it cannot change.
+  loose bound variables, and whether it holds a free variable, a universe
+  parameter, a metavariable of either kind or an expression metavariable,
+  so a traversal skips what it cannot change.
 
   Substitution -- lifting, instantiation, abstraction, lowering -- is one
   traversal, Lean's replace_rec_fn, cached by node identity at each binder
@@ -35,12 +39,15 @@
 (def ^:const MDATA 9)
 (def ^:const PROJ 10)
 (def ^:const FVAR 11)
+(def ^:const MVAR 12)
 
 ;; o0..o3 by tag:
 ;;   SORT level | CONST name levels | APP fn arg | LAM/PI name type body info
 ;;   LET name type value body | NAT BigInt | STR string | MDATA data expr
-;;   PROJ struct-name struct (index in lval) | BVAR, FVAR: index/id in lval
-(deftype Expr [^long tag ^long hash ^long range fvar? lparam? o0 o1 o2 o3 ^long lval]
+;;   PROJ struct-name struct (index in lval) | BVAR, FVAR, MVAR: index/id in lval
+;; mvar? is set by an expression or a universe metavariable, emvar? by an
+;; expression metavariable only (Lean's hasMVar and hasExprMVar).
+(deftype Expr [^long tag ^long hash ^long range fvar? lparam? mvar? emvar? o0 o1 o2 o3 ^long lval]
   Object
   (equals [this o]
     (or (identical? this o)
@@ -48,7 +55,7 @@
              (let [^Expr o o]
                (and (== tag (.-tag o)) (== hash (.-hash o)) (== range (.-range o))
                     (case tag
-                      (0 11) (== lval (.-lval o))
+                      (0 11 12) (== lval (.-lval o))
                       (1 7 8) (= o0 (.-o0 o))
                       (2 3 9) (and (= o0 (.-o0 o)) (= o1 (.-o1 o)))
                       (4 5) (and (= o1 (.-o1 o)) (= o2 (.-o2 o)) (= o0 (.-o0 o)) (= o3 (.-o3 o)))
@@ -69,13 +76,16 @@
       8 (pr-str o0)
       9 (str o1)
       10 (str o1 "." lval)
-      11 (str "_fv" lval))))
+      11 (str "_fv" lval)
+      12 (str "?m" lval))))
 
 (defn tag ^long [^Expr e] (.-tag e))
 (defn hash-of ^long [^Expr e] (.-hash e))
 (defn loose-range ^long [^Expr e] (.-range e))
 (defn has-fvar? [^Expr e] (.-fvar? e))
 (defn has-lparam? [^Expr e] (.-lparam? e))
+(defn has-mvar? [^Expr e] (.-mvar? e))
+(defn has-expr-mvar? [^Expr e] (.-emvar? e))
 (defn o0 [^Expr e] (.-o0 e))
 (defn o1 [^Expr e] (.-o1 e))
 (defn o2 [^Expr e] (.-o2 e))
@@ -94,10 +104,12 @@
 (defn mdata? [e] (== MDATA (tag e)))
 (defn nat-lit? [e] (== NAT (tag e)))
 (defn str-lit? [e] (== STR (tag e)))
+(defn mvar? [e] (== MVAR (tag e)))
 
 ;; accessors by role
 (defn bvar-idx ^long [e] (lval e))
 (defn fvar-id ^long [e] (lval e))
+(defn mvar-id ^long [e] (lval e))
 (defn sort-level [e] (o0 e))
 (defn const-name [e] (o0 e))
 (defn const-levels [e] (o1 e))
@@ -121,20 +133,23 @@
 
 (defn bvar [^long i]
   (when (neg? i) (throw (ex-info "a bound variable index is negative" {:index i})))
-  (Expr. BVAR (mix (hash i) BVAR) (inc i) false false nil nil nil nil i))
+  (Expr. BVAR (mix (hash i) BVAR) (inc i) false false false false nil nil nil nil i))
 
 (defn sort [level]
-  (Expr. SORT (mix (hash level) SORT) 0 false (l/has-param? level) level nil nil nil 0))
+  (Expr. SORT (mix (hash level) SORT) 0 false (l/has-param? level) (l/has-mvar? level) false
+         level nil nil nil 0))
 
 (defn const [nm levels]
   (let [levels (vec levels)]
     (Expr. CONST (mix (mix (hash nm) (hash levels)) CONST) 0 false
-           (boolean (some l/has-param? levels)) nm levels nil nil 0)))
+           (boolean (some l/has-param? levels)) (boolean (some l/has-mvar? levels)) false
+           nm levels nil nil 0)))
 
 (defn app [^Expr f ^Expr a]
   (Expr. APP (mix (mix (.-hash f) (.-hash a)) APP)
          (max (.-range f) (.-range a))
          (or (.-fvar? f) (.-fvar? a)) (or (.-lparam? f) (.-lparam? a))
+         (or (.-mvar? f) (.-mvar? a)) (or (.-emvar? f) (.-emvar? a))
          f a nil nil 0))
 
 (defn- binder-nm [x]
@@ -147,6 +162,7 @@
   (Expr. t (mix (mix (.-hash ty) (.-hash body)) t)
          (max (.-range ty) (max 0 (dec (.-range body))))
          (or (.-fvar? ty) (.-fvar? body)) (or (.-lparam? ty) (.-lparam? body))
+         (or (.-mvar? ty) (.-mvar? body)) (or (.-emvar? ty) (.-emvar? body))
          (binder-nm nm) ty body (or info :default) 0))
 
 (defn lam [nm ty body info] (binder LAM nm ty body info))
@@ -159,6 +175,8 @@
           (max (.-range ty) (max (.-range v) (max 0 (dec (.-range body)))))
           (or (.-fvar? ty) (.-fvar? v) (.-fvar? body))
           (or (.-lparam? ty) (.-lparam? v) (.-lparam? body))
+          (or (.-mvar? ty) (.-mvar? v) (.-mvar? body))
+          (or (.-emvar? ty) (.-emvar? v) (.-emvar? body))
           (binder-nm nm) ty v body (if nondep? 1 0))))
 
 (defn nat-lit
@@ -166,12 +184,13 @@
   [k]
   (let [k (bigint k)]
     (when (neg? k) (throw (ex-info "a Nat literal must be non-negative" {:value k})))
-    (Expr. NAT (mix (hash k) NAT) 0 false false k nil nil nil 0)))
+    (Expr. NAT (mix (hash k) NAT) 0 false false false false k nil nil nil 0)))
 
-(defn str-lit [^String s] (Expr. STR (mix (hash s) STR) 0 false false s nil nil nil 0))
+(defn str-lit [^String s] (Expr. STR (mix (hash s) STR) 0 false false false false s nil nil nil 0))
 
 (defn mdata [data ^Expr e]
-  (Expr. MDATA (mix (.-hash e) MDATA) (.-range e) (.-fvar? e) (.-lparam? e) data e nil nil 0))
+  (Expr. MDATA (mix (.-hash e) MDATA) (.-range e) (.-fvar? e) (.-lparam? e) (.-mvar? e) (.-emvar? e)
+         data e nil nil 0))
 
 (defn proj [nm ^long i ^Expr s]
   (when (neg? i) (throw (ex-info "a projection index is negative" {:index i})))
@@ -179,9 +198,15 @@
                                                           (unchecked-multiply-int (hash i) 17))
                                        (.-hash s))
                    PROJ)
-         (.-range s) (.-fvar? s) (.-lparam? s) nm s nil nil i))
+         (.-range s) (.-fvar? s) (.-lparam? s) (.-mvar? s) (.-emvar? s) nm s nil nil i))
 
-(defn fvar [^long id] (Expr. FVAR (mix (hash id) FVAR) 0 true false nil nil nil nil id))
+(defn fvar [^long id] (Expr. FVAR (mix (hash id) FVAR) 0 true false false false nil nil nil nil id))
+
+(defn mvar
+  "The expression metavariable with id id: a hole of the meta layer, never
+  admitted by the kernel."
+  [^long id]
+  (Expr. MVAR (mix (hash id) MVAR) 0 false false true true nil nil nil nil id))
 
 ;; --- rebuilding with new children, the node itself when nothing changed ------
 

@@ -192,7 +192,11 @@
 
 ;; --- preflight ----------------------------------------------------------------------------
 
-(defn- check-no-fvar! [nm x]
+(defn- check-no-fvar!
+  "Lean's check_no_metavar_no_fvar on a type or constructor of the block."
+  [nm x]
+  (when (e/has-mvar? x)
+    (err :has-mvar (str "declaration has metavariables '" nm "'") :name nm))
   (when (e/has-fvar? x)
     (err :has-fvar (str "declaration has free variables '" nm "'") :name nm)))
 
