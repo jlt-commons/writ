@@ -46,12 +46,13 @@
   (swap! model-source-registry assoc (str ns-sym "/" fname) {:form fn-form :ns ns-sym}))
 
 (defmacro defmodel
-  "`defn` that also records the function's source for the model (Ansatz's defmodel): calls
-   of it from a modelled function are modelled from this source."
+  "`defn` that also records the function's source for the model (Ansatz's a/defmodel): calls
+   of it from a modelled function are modelled from this source. `^{:fuel form}` on the name
+   sets the fuel of a recursive function, a form over its parameters (it stays off the var)."
   [fname & decl]
   (let [fn-form (tr/defn->fn (list* 'defn fname decl))]
     `(do (register-source! '~(ns-name *ns*) '~fname '~fn-form)
-         (defn ~fname ~@decl))))
+         (defn ~(vary-meta fname dissoc :fuel) ~@decl))))
 
 (defn- qname [v] (str (ns-name (:ns (meta v))) "/" (:name (meta v))))
 

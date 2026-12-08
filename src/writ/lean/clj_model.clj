@@ -28,15 +28,20 @@
    points on Jolt but compare by UTF-16 units, and the model answers only for strings in the
    Basic Multilingual Plane, where the two agree; Jolt's `case` dispatches by `=` and its hash
    collections treat 0.0 and -0.0 as one key, where the model's hashed-key test makes no claim.
+   Where Jolt answers and the JVM throws (boxed `-` of Long/MIN_VALUE returns the exact
+   difference, boxed `inc` past Long/MAX_VALUE promotes, `distinct` takes a set or a map) the
+   model's none is still sound; `distinct` was widened to answer as Jolt does.
 
    Left out from Ansatz: the compiled runtime (`model-fn`, the tagged representation,
    `edn->cljv`/`cljv->edn`, `pack-args`, `opt-value`, `strict=`): writ has no code generation.
    In their place, `encode` builds the kernel term of a Clojure value and `evaluate` has the
-   kernel reduce a model application and reads the value back, so the model is checked against
-   Jolt by kernel evaluation (`agree?`).
+   kernel reduce a model application and reads the value back (a double through Init's Float
+   model, from its IEEE bits), so the model is checked against Jolt by kernel evaluation
+   (`agree?`). `encode-typed`/`evaluate-typed` do the same for a DSL function's typed values.
 
    Ported from Ansatz's src/ansatz/clj_model.clj (Apache 2.0). See NOTICE."
-  (:require [writ.kernel.tc :as ktc]
+  (:require [clojure.string :as str]
+            [writ.kernel.tc :as ktc]
             [writ.lean.core :as a]
             [writ.lean.config :as config]
             [writ.lean.env :as env]
@@ -476,7 +481,7 @@
     (double? x) (do (when (or (Double/isNaN x) (Double/isInfinite x))
                       (throw (ex-info "clj-model: a NaN or an infinity has no literal" {:x x})))
                     ;; the elaborator takes no negative Float literal (-0.0 included)
-                    (vctor 'vdouble (if (clojure.string/starts-with? (str x) "-") (list 'Float.neg (- x)) x)))
+                    (vctor 'vdouble (if (str/starts-with? (str x) "-") (list (quote Float.neg) (- x)) x)))
     (char? x) (vctor 'vchar (list 'Char.ofNat (long (int x))))
     (string? x) (vctor 'vstr x)
     (keyword? x) (vctor 'vkw (subs (str x) 1))
@@ -593,6 +598,81 @@
   [op & args]
   (evaluate (list* (symbol op) (map encode args))))
 
+;; ── Values of DSL types ─────────────────────────────────────────────────────────────────
+;; A DSL function (an `a/defn`) has no Jolt runtime in writ: its Var holds the kernel name.
+;; These read a Clojure value as a closed term of a DSL type and back, so the kernel can
+;; evaluate a DSL function on Clojure values (Nat Int Bool String Float Unit, List, Option,
+;; Prod, and a structure, read as a map of its fields).
+
+(defn- float-term [x]
+  (when (or (Double/isNaN x) (Double/isInfinite x))
+    (throw (ex-info "clj-model: a NaN or an infinity has no literal" {:x x})))
+  (if (str/starts-with? (str x) "-") (list 'Float.neg (- (double x))) (double x)))
+
+(defn- structure-fields
+  "[[field type] …] of the structure `ty` (one constructor), or nil."
+  [ty]
+  (when (symbol? ty)
+    (when-let [ci (env/lookup (a/env) (name/from-string (str ty)))]
+      (when (= 1 (count (:ctors ci)))
+        (let [ctor (first (:ctors ci))
+              fields (loop [t (:type (env/lookup (a/env) ctor)) acc []]
+                       (if (e/forall? t) (recur (e/forall-body t) (conj acc (str (e/forall-name t)))) acc))]
+          {:ctor (name/->string ctor) :fields (mapv keyword fields)})))))
+
+(defn encode-typed
+  "The surface term of the Clojure value `x` at the DSL type `ty`."
+  [x ty]
+  (let [head (if (seq? ty) (first ty) ty)]
+    (case head
+      Nat (do (when-not (and (integer? x) (not (neg? x))) (throw (ex-info "clj-model: not a Nat" {:x x}))) (bigint x))
+      Int (if (neg? x) (list 'Int.negSucc (bigint (- (- x) 1))) (list 'Int.ofNat (bigint x)))
+      Bool (boolean x)
+      String x
+      Float (float-term x)
+      Unit 'Unit.unit
+      List (let [t (second ty)]
+             (reduce (fn [acc v] (list 'List.cons t (encode-typed v t) acc)) (list 'List.nil t) (reverse x)))
+      Option (if (nil? x) (list 'Option.none (second ty)) (list 'Option.some (second ty) (encode-typed x (second ty))))
+      Prod (let [[_ a b] ty] (list 'Prod.mk a b (encode-typed (first x) a) (encode-typed (second x) b)))
+      (if-let [{:keys [ctor fields]} (structure-fields ty)]
+        (let [ci (env/lookup (a/env) (name/from-string ctor))
+              ftys (loop [t (:type ci) acc []] (if (e/forall? t) (recur (e/forall-body t) (conj acc (symbol (e/->string (e/forall-type t))))) acc))]
+          (list* (symbol ctor) (map (fn [f t] (encode-typed (get x f) t)) fields ftys)))
+        (throw (ex-info "clj-model: no reading of this type" {:type ty}))))))
+
+(defn decode-typed
+  "The Clojure value of the closed term `x` of DSL type `ty`, reduced by the kernel."
+  [t x ty]
+  (let [head (if (seq? ty) (first ty) ty)]
+    (case head
+      Nat (let [n (nat-of t x)] (if (<= n Long/MAX_VALUE) (long n) (bigint n)))
+      Int (decode-int t x)
+      Bool (decode-bool t x)
+      String (decode-string t x)
+      Float (decode-double t x)
+      Unit nil
+      List (decode-list t x #(decode-typed t % (second ty)))
+      Option (let [r (ktc/whnf t x)]
+               (case (head-name r)
+                 "Option.none" nil
+                 "Option.some" (decode-typed t (e/app-arg r) (second ty))
+                 (throw (ex-info "clj-model: not an Option" {:expr (e/->string r)}))))
+      Prod (let [r (ktc/whnf t x) [_ args] (e/get-app-fn-args r)]
+             [(decode-typed t (nth args 2) (nth ty 1)) (decode-typed t (nth args 3) (nth ty 2))])
+      (if-let [{:keys [fields]} (structure-fields ty)]
+        (let [r (ktc/whnf t x) [_ args] (e/get-app-fn-args r)
+              ci (env/lookup (a/env) (name/from-string (head-name r)))
+              ftys (loop [ty (:type ci) acc []] (if (e/forall? ty) (recur (e/forall-body ty) (conj acc (symbol (e/->string (e/forall-type ty))))) acc))]
+          (zipmap fields (map #(decode-typed t %1 %2) (take-last (count fields) args) ftys)))
+        (throw (ex-info "clj-model: no reading of this type" {:type ty}))))))
+
+(defn evaluate-typed
+  "Have the kernel evaluate the closed surface term `form` of DSL type `ty`; its Clojure value."
+  [form ty]
+  (let [env (a/env)]
+    (decode-typed (ktc/mk-tc env) (elab/elaborate env form) ty)))
+
 ;; ── Comparing a model's answer with Jolt's ──────────────────────────────────────────────
 
 (defn- seq-kind [x] (cond (vector? x) :vector (list? x) (if (::seq (meta x)) :seq :list) (seq? x) :seq))
@@ -609,11 +689,11 @@
 (defn strict=
   "Clojure `=` that also keeps what `=` forgets but the EDN shows: a vector is not a seq, a
    list is not another seq, integers and doubles differ, 0.0 ≠ -0.0; NaN equals NaN. Maps and
-   sets are compared order-free, and so is a seq the model marks hash-ordered. `x` is the
-   model's value (`decode-v`), `y` Jolt's."
+   sets are compared order-free, and so is a seq either side marks hash-ordered (`decode-v`
+   marks the model's)."
   [x y]
   (cond
-    (and (::unordered (meta x)) (seq? y)) (same-elements? x y)
+    (and (or (::unordered (meta x)) (::unordered (meta y))) (seq? x) (seq? y)) (same-elements? x y)
     (and (integer? x) (integer? y)) (== x y)
     (and (double? x) (double? y)) (or (and (Double/isNaN x) (Double/isNaN y))
                                       (and (== x y) (= (str x) (str y))))

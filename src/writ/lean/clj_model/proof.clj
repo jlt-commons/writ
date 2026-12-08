@@ -28,7 +28,9 @@
    The evaluation that builds the constructor lemmas runs on writ's meta-layer whnf
    (writ.lean.reduce, its `:can-unfold?` predicate for Ansatz's transparency-0 checker with a
    delta allow set) and the kernel (writ.kernel.tc) infers the lemmas' types; each lemma is
-   then admitted by the kernel. Left out from Ansatz: `with-deep-stack` (a JVM thread with a
+   then admitted by the kernel. Init's Float operations stay folded in that evaluation
+   (`float-internal?`): Ansatz's Float is opaque, writ's is defined by an IEEE model whose
+   unfolding on free doubles does not finish. Left out from Ansatz: `with-deep-stack` (a JVM thread with a
    64 MB stack; on Jolt the stack is set for the process, JOLT_STACK_LIMIT).
 
    Ported from Ansatz's src/ansatz/clj_model/proof.clj (Apache 2.0). See NOTICE."

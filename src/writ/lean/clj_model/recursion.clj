@@ -557,7 +557,9 @@
 
 (defn- prove-steps
   "The steps of every template under measure `mu`, discovering templates: {:env :steps :templates}
-   on success, else {:failed …} / {:measure …} / {:templates :calls} when they do not close."
+   on success, else {:failed …} / {:measure …} / {:templates :calls} when they do not close.
+   The first goal the measure leaves open ends the attempt (Ansatz went on through the round
+   and the template discovery under a measure already ruled out; on writ that cost minutes)."
   [grp mu templates cname unfold]
   (loop [templates (vec templates) round 0]
     (let [res (reduce (fn [{:keys [env steps new measure]} [j tm]]
@@ -566,12 +568,15 @@
                           (cond
                             (:failed r) (reduced r)
                             (:new r) {:env env :steps steps :new (into new (:new r)) :measure measure}
-                            (:measure r) {:env env :steps steps :new new :measure (into measure (:measure r))}
+                            ;; templates only grow, so one goal the measure does not show
+                            ;; decreasing rules the measure out: stop the round there
+                            (:measure r) (reduced {:env env :steps steps :new new :measure (into measure (:measure r))})
                             :else {:env (:env r) :steps (conj steps sn) :new new :measure measure})))
                       {:env @state/lean-env :steps [] :new [] :measure []}
                       (map-indexed vector templates))]
       (cond
         (:failed res) res
+        (seq (:measure res)) {:measure (:measure res) :templates templates}
         (seq (:new res))
         (let [known (set (map template-key templates))
               added (vals (into {} (map (juxt template-key identity))
@@ -579,7 +584,6 @@
           (if (or (empty? added) (>= round max-rounds))
             {:templates templates :calls (:new res)}
             (recur (into templates added) (inc round))))
-        (seq (:measure res)) {:measure (:measure res) :templates templates}
         :else (assoc res :templates templates)))))
 
 (defn- members

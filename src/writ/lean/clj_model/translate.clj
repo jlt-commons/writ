@@ -401,11 +401,31 @@
       (doseq [[b v] (partition 2 bv)] (.put forms v true) (walk b)))
     forms))
 
+(defn- check-vector-patterns!
+  "Refuse a vector pattern with more than one form after `&` (other than a trailing `:as x`).
+   The JVM's destructure rejects `[a & b c]`; Jolt's accepts it (c binds the first of the
+   rest), so the check is made here."
+  [form pattern]
+  (cond
+    (vector? pattern)
+    (let [[before after] (split-with #(not= '& %) pattern)
+          after (vec after)]
+      (when (seq after)
+        (let [tail (subvec after 1)
+              ok? (or (= 1 (count tail))
+                      (and (= 3 (count tail)) (= :as (nth tail 1))))]
+          (when-not ok?
+            (refuse! :destructuring form "only :as can follow the & parameter"))))
+      (doseq [p (concat before (rest after))] (check-vector-patterns! form p)))
+    (map? pattern)
+    (doseq [[k v] pattern :when (not (keyword? k))] (check-vector-patterns! form k))))
+
 (defn destructure-bindings
   "A binding vector with patterns → plain symbol bindings over modelled functions: the
    expansion of `clojure.core/destructure`, its seq-to-map conversion as no claim."
   [form bv]
   (when-not (and (vector? bv) (even? (count bv))) (refuse! :unmodelled-form form))
+  (doseq [p (take-nth 2 bv)] (check-vector-patterns! form p))
   (let [expanded (try (destructure bv)
                       (catch Exception e (refuse! :destructuring form (ex-message e))))
         own (source-forms bv)]
