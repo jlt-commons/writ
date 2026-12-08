@@ -22,8 +22,14 @@
 
 ;; --- local context ---------------------------------------------------------------------
 
-(defn ordered-lctx [lctx]
-  (if (sorted? lctx) lctx (into (sorted-map) lctx)))
+(defn ordered-lctx
+  "lctx as a map sorted by id, ascending (declaration order).  A sorted map
+  with another comparator is re-sorted."
+  [lctx]
+  (if (and (sorted? lctx)
+           (identical? (.comparator lctx) (.comparator (sorted-map))))
+    lctx
+    (into (sorted-map) lctx)))
 
 (defn lctx-decls [lctx] (seq (ordered-lctx lctx)))
 

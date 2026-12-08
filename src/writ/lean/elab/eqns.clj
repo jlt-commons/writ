@@ -6,9 +6,9 @@
   equation is a theorem admitted by the kernel.
 
   A matcher with overlapping alternatives is split through its matcher
-  equations m.eq_i, which writ.lean.tactic.match-eqns (step 3, Lean's
-  Match/MatchEqs.lean) realizes; until it is ported such a split fails, and
-  as in Lean that matcher is left unsplit.
+  equations m.eq_i, which writ.lean.tactic.match-eqns (Lean's
+  Match/MatchEqs.lean) realizes; when a split fails, as in Lean that matcher
+  is left unsplit.
 
   Ported from Ansatz's src/ansatz/elab/eqns.clj (Apache 2.0).  See NOTICE."
   (:require [clojure.string]
@@ -30,12 +30,10 @@
 
 (defn- match-eqns-realizer
   "Lean Match/MatchEqs.lean getEquationsFor, realizing a matcher's equations
-  into an env.  TODO(step 3): writ.lean.tactic.match-eqns ports it."
+  into an env: writ.lean.tactic.match-eqns/realize-equations, resolved on first use (it sits
+  above this namespace, on the tactic layer)."
   []
-  (or (try (requiring-resolve 'writ.lean.tactic.match-eqns/realize-equations)
-           (catch Exception _ nil))
-      (throw (ex-info "matcher equations need writ.lean.tactic.match-eqns, not yet ported"
-                      {:kind :tactic-error :missing 'writ.lean.tactic.match-eqns/realize-equations}))))
+  (requiring-resolve 'writ.lean.tactic.match-eqns/realize-equations))
 
 (defn- check-depth! [depth]
   (when (> depth *max-rec-depth*)

@@ -11,3 +11,11 @@
 (def env
   "Init with its bundled metadata.  Admitting Init takes about a minute, once."
   (delay (attrs/with-bundled-metadata @init-env/env)))
+
+(defn bundled-init-without
+  "The Init test environment without the declarations named in `names` (as a dependency closure
+  may omit them).  Ansatz replays Init in trust mode without them; here they are taken out of
+  the admitted environment, whose other declarations stay as the kernel admitted them."
+  [names]
+  (update @env :constants
+          (fn [cs] (into {} (remove (fn [[n _]] (contains? names (str n)))) cs))))

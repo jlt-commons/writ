@@ -15,9 +15,13 @@
   values (a/defn defines a Var holding the kernel name, not a compiled fn),
   ^:partial and a/foreign (trusted axioms for the runtime), csimp, malli
   signatures, proof caching, stores, bundles, sessions and the REPL.
-  Well-founded recursion is not ported (writ.lean.wf).  Tactic proofs
-  (a/theorem) need the tactic layer, which a later step ports:
-  run-tactic is a stub until then.
+  Well-founded recursion is not ported (writ.lean.wf).
+
+  a/theorem runs Ansatz's tactic dispatcher (run-tactic, the builtin
+  table, register-tactic!) over writ.lean.tactic.*; simp, omega, decide
+  and ac_rfl are resolved on first use.  The Mathlib tactics of Ansatz's
+  table (trans over le_trans, norm_num, linarith, nlinarith, ring,
+  positivity, gcongr, grind) are left out.
 
   Ported from Ansatz's src/ansatz/core.clj (Apache 2.0).  See NOTICE."
   (:refer-clojure :exclude [defn class])
@@ -48,7 +52,10 @@
             [writ.lean.surface.ingest :as ingest]
             [writ.lean.surface.list-literal :as list-literal]
             [writ.lean.surface.match :as surface-match]
+            [writ.lean.tactic.basic :as basic]
+            [writ.lean.tactic.extract :as extract]
             [writ.lean.tactic.instance :as instance]
+            [writ.lean.tactic.proof :as proof]
             [writ.lean.tc :as tc]
             [writ.lean.wf :as wf]))
 
@@ -113,6 +120,43 @@
     (binding [*out* *err*]
       (println (str "warning: declaration uses `sorry`: " decl-name)))))
 
+(clojure.core/defn- const-names
+  "The constant names `x` mentions, into the volatile set `acc`."
+  [acc x]
+  (let [seen (volatile! #{})]
+    (letfn [(go [x]
+              (when-not (contains? @seen x)
+                (vswap! seen conj x)
+                (case (e/tag x)
+                  :const (vswap! acc conj (e/const-name x))
+                  :app (do (go (e/app-fn x)) (go (e/app-arg x)))
+                  :lam (do (go (e/lam-type x)) (go (e/lam-body x)))
+                  :forall (do (go (e/forall-type x)) (go (e/forall-body x)))
+                  :let (do (go (e/let-type x)) (go (e/let-value x)) (go (e/let-body x)))
+                  :mdata (go (e/mdata-expr x))
+                  :proj (go (e/proj-struct x))
+                  nil)))]
+      (go x))))
+
+(clojure.core/defn collect-axioms
+  "Lean's CollectAxioms.collect (`#print axioms`): the axioms the constant `n` (string or
+  symbol) depends on, through types, values and constructors, as sorted name strings.  A proof
+  that used `sorry` lists `sorryAx`."
+  ([n] (collect-axioms (env) n))
+  ([environment n]
+   (loop [todo [(name/from-string (str n))] visited #{} axioms #{}]
+     (if-let [[c & more] (seq todo)]
+       (if (contains? visited c)
+         (recur more visited axioms)
+         (let [ci (env/lookup! environment c)
+               acc (volatile! #{})]
+           (when (:type ci) (const-names acc (:type ci)))
+           (when (and (#{:def :thm :opaque} (:kind ci)) (:value ci)) (const-names acc (:value ci)))
+           (when (= :induct (:kind ci)) (vswap! acc into (:ctors ci)))
+           (recur (into (vec more) @acc) (conj visited c)
+                  (cond-> axioms (= :axiom (:kind ci)) (conj (name/->string c))))))
+       (vec (sort axioms))))))
+
 (clojure.core/defn- index-of [coll x]
   (let [v (vec coll)]
     (or (first (keep-indexed (fn [i y] (when (= x y) i)) v)) -1)))
@@ -138,20 +182,1029 @@
 
 ;; --- tactics (step 3) ----------------------------------------------------------------------
 
-(clojure.core/defn run-tactic
-  "Run one tactic form on a proof state.
-  TODO(step 3: tactics): the tactic layer and its builtin table are not ported yet."
-  [_ps tac]
-  (throw (ex-info (str "tactics are not available yet: " (pr-str tac))
-                  {:kind :tactics-unavailable :tactic tac})))
-
 (clojure.core/defn- tactic-fn
-  "The tactic-layer function `sym`, or an error naming it.
-  TODO(step 3: tactics)."
+  "The tactic-layer function `sym`, resolved on first use: simp, omega, decide and ac are loaded
+  when a proof first runs them."
   [sym]
   (or (try (requiring-resolve sym) (catch Exception _ nil))
-      (throw (ex-info (str "tactics are not available yet: " sym)
+      (throw (ex-info (str "tactic function unavailable: " sym)
                       {:kind :tactics-unavailable :fn sym}))))
+
+(defonce ^{:doc "Open tactic registry. Maps symbol → (fn [ps args] → ps')."} tactic-registry (atom {}))
+(defonce ^{:doc "Persistent simproc registry. Vector of (fn [st expr] → result|nil)."} simproc-registry (atom []))
+
+(declare run-tactic)
+
+;; ============================================================
+;; Extensible registries (Lean 4's @[tactic], @[simproc], elab_rules)
+;; ============================================================
+
+(clojure.core/defn register-tactic!
+  "Register a custom tactic. The function receives (ps args) and must return a new proof state.
+
+   Example:
+     (a/register-tactic! 'my-tac
+       (fn [ps args]
+         (let [goal (writ.lean.tactic.proof/current-goal ps)
+               st   (writ.lean.tc/mk-tc-state (a/env))]
+           ;; Full access to kernel: tc/infer-type, tc/cached-whnf, tc/is-def-eq
+           ;; Full access to proof state: proof/current-goal, proof/assign-mvar
+           ...)))
+
+   Then use in proofs:
+     (a/theorem foo [...] prop (my-tac arg1 arg2))"
+  [name f]
+  (swap! tactic-registry assoc name f))
+
+(clojure.core/defn register-elaborator!
+  "Register a custom surface form (lean4 macro_rules-shaped): f receives the argument FORMS
+   and returns a replacement surface form, which the elaborator then elaborates — syntax →
+   syntax, composing with every surface feature.
+
+   Example:
+     (a/register-elaborator! 'double (fn [args] (list '+ (first args) (first args))))
+     (a/defn ^Nat f [^Nat x] (double x))"
+  [name f]
+  (swap! ingest/elaborator-registry assoc name f))
+
+(clojure.core/defn register-simproc!
+  "Register a persistent simplification procedure for simp.
+
+   The function receives (st expr) where st is a tc-state and expr is the
+   expression to simplify. Return {:expr simplified :proof eq-proof} or nil.
+
+   Example:
+     (a/register-simproc! 'my-domain/eval
+       (fn [st expr]
+         (when (my-domain-expr? expr)
+           {:expr (evaluate expr) :proof (build-eq-proof expr)})))"
+  [_name f]
+  (swap! simproc-registry conj f))
+
+(declare latest-local-id-by-name)
+
+(clojure.core/defn- simp-term-arg
+  "Lean Elab/Tactic/Simp.lean elabSimpTheorem: elaborate the term without an expected type,
+   then abstract the metavariables that remain (`abstractMVars`), so `(Nat.add_zero _)` is the
+   lemma `fun x => Nat.add_zero x` with one parameter."
+  [ps lctx form]
+  (let [{:keys [expr meta-mctx]}
+        (elab/elaborate-in-context-collecting
+         (:env ps) lctx form nil
+         {:initial-meta-mctx (:meta-mctx ps)
+          :next-id-start (max 1000000 (:next-id ps 1))})
+        expr (meta/zonk-expr meta-mctx expr)]
+    (if (empty? (meta/collect-expr-mvars expr))
+      expr
+      (let [st (assoc (tc/attach-lctx (tc/mk-tc-state (:env ps)) lctx)
+                      ;; fresh ids for the binders abstractMVars introduces (abstracted away again)
+                      :next-id (atom (+ 2000000000 (:next-id ps 1))))
+            {:keys [param-names expr]} (meta/abstract-mvars meta-mctx st expr)]
+        (when (seq param-names)
+          (throw (ex-info "Elaboration error: simp argument leaves universe levels undetermined"
+                          {:kind :elab-error :form form :levels param-names})))
+        expr))))
+
+(clojure.core/defn- simp-arg-units
+  "Lean Init/Tactics.lean:694-705: `simpLemma := (simpPre <|> simpPost)? (\"← \" <|> \"<- \")? term`,
+   `simpErase := \"-\" term:max`. Group a surface argument list into
+   {:arg x :post bool :inv bool :modified? bool} / {:erase x} units: `↓`/`↑` then `←`/`<-`
+   prefix the next argument; `- x` erases, and so does `-x` unless `literal?` says the symbol
+   `-x` itself names something."
+  [args literal?]
+  (loop [args (seq args) post true inv false modified? false units []]
+    (if-not args
+      (do (when modified?
+            (throw (ex-info "Elaboration error: simp: a `↓`, `↑` or `←` modifier needs an argument"
+                            {:kind :elab-error})))
+          units)
+      (let [a (first args)]
+        (cond
+          (and (not modified?) (= '- a))
+          (if-let [x (second args)]
+            (recur (nnext args) true false false (conj units {:erase x}))
+            (throw (ex-info "Elaboration error: simp: `-` needs a name" {:kind :elab-error})))
+          (and (not modified?) (symbol? a) (nil? (namespace a))
+               (> (count (name a)) 1) (clojure.string/starts-with? (name a) "-")
+               (not (literal? a)))
+          (recur (next args) true false false (conj units {:erase (symbol (subs (name a) 1))}))
+          (and (#{'↓ '↑} a) (not modified?))
+          (recur (next args) (= '↑ a) inv true units)
+          (and (#{'← '<-} a) (not inv))
+          (recur (next args) post true true units)
+          :else
+          (recur (next args) true false false
+                 (conj units {:arg a :post post :inv inv :modified? modified?})))))))
+
+(clojure.core/defn- simp-lemma-args
+  "Resolve a surface `(simp …)` argument list into simp's lemma vector. A bare symbol stays a
+   symbol (env name resolution / @[simp]-set merge). A COMPOUND form — `(WSemiring.mul_zero m)`,
+   `(h x)` — is elaborated in the current goal's context into a proof TERM (a kernel Expr),
+   which simp/simp accepts directly (it infers the term's type and extracts its rewrite rule). This
+   is what lets a bundled typeclass axiom be applied to its instance and fed to simp thinly —
+   `simp [(WSemiring.mul_add m) …]` — the way Lean's `simp [m.mul_add]` does.
+   Modifiers follow Lean's simp argument syntax (simp-arg-units): `↓ x` (pre), `← x` (inverse),
+   `-x` (erase); see writ.lean.tactic.simp/elab-simp-args for the entry shapes produced."
+  ([ps args] (simp-lemma-args ps args {}))
+  ([ps args {:keys [erase-local?]}]
+   (let [;; Accept both `(simp a b)` (flat) and `(simp [a b])` (a single vector) — the latter is the
+        ;; common surface form; without flattening, the whole vector would be treated as one arg and
+        ;; (mis)elaborated as a term, throwing (and under all_goals that throw is swallowed → the
+        ;; tactic silently no-ops).
+         args (if (and (= 1 (count args)) (vector? (first args))) (first args) args)
+         g (proof/current-goal ps)
+         lctx (:lctx g)
+        ;; Lean's `simp [*]`: every Prop hypothesis of the goal is a rewrite rule
+         prop-hyps (fn []
+                     (let [st (tc/attach-lctx (tc/mk-tc-state (:env ps)) lctx)]
+                       (keep (fn [[id d]]
+                               (when (and (= :local (:tag d))
+                                          (try (let [s (tc/cached-whnf st (tc/infer-type st (:type d)))]
+                                                 (and (e/sort? s) (= lvl/zero (e/sort-level s))))
+                                               (catch clojure.lang.ExceptionInfo _ false)))
+                                 (e/fvar id)))
+                             (sort-by key lctx))))
+         known-name? (fn [a]
+                       (or (env/lookup (:env ps) (name/from-string (str a)))
+                           ((tactic-fn 'writ.lean.tactic.simp/builtin-simproc?) a)))
+        ;; Elab/Tactic/Simp.lean:353-374: wrap a resolved entry with its phase and direction.
+         with-origin (fn [x post inv]
+                       (cond
+                         (not (instance? writ.kernel.expr.Expr x)) ((tactic-fn 'writ.lean.tactic.simp/name-arg-entry) (:env ps) x post inv)
+                         (and post (not inv)) x
+                         :else {:term x :post post :inv inv}))
+        ;; Elab/Tactic/Simp.lean:284-299: a local argument must be a proposition (a let
+        ;; declaration cannot be refolded by `←`).
+         check-local! (fn [a fid inv]
+                        (let [d (get lctx fid)
+                              st (tc/attach-lctx (tc/mk-tc-state (:env ps)) lctx)
+                              prop? (try (let [s (tc/cached-whnf st (tc/infer-type st (:type d)))]
+                                           (and (e/sort? s) (= lvl/zero (e/sort-level s))))
+                                         (catch clojure.lang.ExceptionInfo _ true))]
+                          (when (and inv (not prop?))
+                            (throw (ex-info (str "Elaboration error: simp: "
+                                                 (if (:value d)
+                                                   (str "Invalid `←` modifier: `" a "` is a let-declaration name to be unfolded")
+                                                   (str "Invalid argument: Variable `" a "` is not a proposition or let-declaration")))
+                                            {:kind :elab-error :name (str a)})))))
+         literal? (fn [a] (or (latest-local-id-by-name lctx a) (known-name? a)
+                              ((tactic-fn 'writ.lean.attrs/simp-set) (:env ps) a)))]
+     (:out
+      (reduce
+       (fn [{:keys [star?] :as acc} {:keys [arg post inv erase modified?] :as unit}]
+         (if (contains? unit :erase)
+          ;; Elab/Tactic/Simp.lean:332-349 simpErase: a local only when locals may be erased —
+          ;; `simp_all`, or once `*` added the hypotheses (:430 `eraseLocal || starArg`) —
+          ;; otherwise a global declaration (or simproc).
+           (let [a erase
+                 fid (when (and (symbol? a) (or erase-local? star?)) (latest-local-id-by-name lctx a))]
+             (update acc :out conj
+                     (cond
+                       fid {:erase-fvar fid}
+                       (and (symbol? a) (known-name? a)) {:erase (str a)}
+                       :else (throw (ex-info (str "Elaboration error: Unknown constant: " a)
+                                             {:kind :elab-error :name (str a)})))))
+           (let [a arg
+                 out
+                 (cond
+                   (= '* a) (cond
+                              modified?
+                              (throw (ex-info "Elaboration error: simp: `*` takes no modifier"
+                                              {:kind :elab-error}))
+                                     ;; simp_all already uses every hypothesis (ignoreStarArg,
+                                     ;; Elab/Tactic/Simp.lean:808)
+                              erase-local? []
+                                     ;; Lean adds the hypotheses with their `.fvar` origins
+                              :else (mapv (fn [h] {:term h :post true :inv false :star true}) (prop-hyps)))
+                          ;; Lean resolveSimpIdTheorem?: a name that is no local and no constant but
+                          ;; a simp set (`register_simp_attr`, writ.lean.attrs/simp-set) means its members.
+                   (and (symbol? a) (not (latest-local-id-by-name lctx a))
+                        (not (env/lookup (:env ps) (name/from-string (str a))))
+                        ((tactic-fn 'writ.lean.attrs/simp-set) (:env ps) a))
+                   (if inv
+                            ;; Elab/Tactic/Simp.lean:368-370 (Lean 4.36)
+                     (throw (ex-info "Elaboration error: simp: Invalid `←` modifier: Cannot be used on a simp extension"
+                                     {:kind :elab-error :name (str a)}))
+                            ;; Lean pushes the set's own SimpTheorems (Elab/Tactic/Simp.lean:462-466):
+                            ;; its members keep their origins and their own erasures; a `↓` on the
+                            ;; set itself is ignored (:367-371)
+                     [{:simp-set (str a)}])
+                          ;; A symbol naming a local hypothesis (newest wins, as Lean's name lookup) is that
+                          ;; hypothesis — `simp [h]` rewrites with `h`. Otherwise it is a lemma/def NAME
+                          ;; (resolved by simp). This is the ONE canonical way to name things in the tactic DSL.
+                   (symbol? a) (if-let [fid (latest-local-id-by-name lctx a)]
+                                 (do (check-local! a fid inv)
+                                     [(with-origin (e/fvar fid) post inv)])
+                                 (do
+                                          ;; Lean Elab/Tactic/Simp.lean elabSimpArg resolves
+                                          ;; identifiers before constructing the simp context.
+                                          ;; Older Init exports derive these Lean declarations on demand.
+                                   (when-not (known-name? a)
+                                     (throw (ex-info (str "Elaboration error: Unknown constant: " a)
+                                                     {:kind :elab-error :name (str a)})))
+                                   [(with-origin a post inv)]))
+                          ;; A string is NOT a name — the surface elaborator turns it into a `String` literal
+                          ;; (a value), which is useless as a simp lemma and silently makes simp a no-op. This
+                          ;; is a footgun (esp. for programmatically-built tactics that stringify const names):
+                          ;; reject it loudly so the mistake fails fast. Write the name as a symbol.
+                   (string? a)
+                   (throw (ex-info (str "simp: lemma argument must be a name (symbol) or a proof term, "
+                                        "got the string " (pr-str a) " — write it as a symbol, e.g. "
+                                        "(simp [" a "]) not (simp [" (pr-str a) "]).")
+                                   {:kind :tactic-error :arg a}))
+                          ;; Anything else (a compound form) elaborates to a proof term in the goal context.
+                   :else [((tactic-fn 'writ.lean.tactic.simp/term-arg-entry) (:env ps) (simp-term-arg ps (:lctx g) a) post inv)])]
+             (-> acc (update :out into out) (assoc :star? (or star? (= '* a)))))))
+       {:out [] :star? false}
+       (simp-arg-units args literal?))))))
+
+(clojure.core/defn- simp-location
+  ;; Lean Elab/Tactic/Simp.lean simpLocation/dsimpLocation resolve every name
+  ;; before simpGoal/dsimpGoal processes hypotheses, followed by the target.
+  [ps args locs opts]
+  (let [g (or (proof/current-goal ps)
+              (throw (ex-info "Tactic error: No goals" {:kind :tactic-error})))
+        ;; Lean mkSimpContext elaborates arguments before simpLocation/dsimpLocation, once:
+        ;; its erasure warnings are reported once for all locations.
+        lemma-args (simp-lemma-args ps args)
+        _ ((tactic-fn 'writ.lean.tactic.simp/report-simp-arg-warnings!) (:env ps) lemma-args opts)
+        wildcard? (= ['*] (vec locs))
+        target? (or (nil? locs) wildcard? (some #{'⊢} locs))
+        ids (if wildcard?
+              ((tactic-fn 'writ.lean.tactic.simp/get-nondep-prop-hyps) ps)
+              (mapv (fn [loc]
+                      (or (latest-local-id-by-name (:lctx g) loc)
+                          (throw (ex-info (str "Tactic error: simp at: no hypothesis named " loc)
+                                          {:kind :tactic-error :name loc}))))
+                    (remove #{'⊢} locs)))]
+    (if (:dsimp? opts)
+      ((tactic-fn 'writ.lean.tactic.simp/dsimp-goal) ps ids target?)
+      ((tactic-fn 'writ.lean.tactic.simp/simp-goal) ps lemma-args opts ids target?))))
+
+(clojure.core/defn- unfold-location
+  ;; Lean Elab/Tactic/Unfold.lean evalUnfold: each name in turn, at the location by
+  ;; Elab/Tactic/Location.lean withLocation. Named hypotheses are resolved when reached
+  ;; (an earlier unfold replaces them); `*` tries the target, then every hypothesis from the
+  ;; newest, and fails only when nothing unfolded.
+  [ps names locs]
+  (when (empty? names)
+    (throw (ex-info "Tactic error: unfold: expected at least one declaration" {:kind :tactic-error})))
+  (let [attempt (fn [f ps] (try [(f ps) true] (catch clojure.lang.ExceptionInfo _ [ps false])))]
+    (reduce
+     (fn [ps nm]
+       (let [nm (str nm)]
+         (cond
+           (nil? locs) (basic/unfold-in-goal ps nm)
+
+           (= ['*] (vec locs))
+           (let [[ps worked] (attempt #(basic/unfold-in-goal % nm) ps)]
+             (if-let [g (proof/current-goal ps)]
+               (let [ids (reverse (keep (fn [[id d]] (when (= :local (:tag d)) id)) (:lctx g)))
+                     [ps worked]
+                     (reduce (fn [[ps worked] id]
+                               (if (contains? (:lctx (proof/current-goal ps)) id)
+                                 (let [[ps ok] (attempt #(basic/unfold-local-decl % id nm) ps)]
+                                   [ps (or worked ok)])
+                                 [ps worked]))
+                             [ps worked] ids)]
+                 (when-not worked
+                   (throw (ex-info (str "Tactic error: unfold: did not unfold '" nm "'")
+                                   {:kind :tactic-error :declaration nm})))
+                 ps)
+               ps))
+
+           :else
+           (let [ps (reduce (fn [ps h]
+                              (let [g (proof/current-goal ps)
+                                    id (or (latest-local-id-by-name (:lctx g) h)
+                                           (throw (ex-info (str "Tactic error: unfold at: no hypothesis named " h)
+                                                           {:kind :tactic-error :name h})))]
+                                (basic/unfold-local-decl ps id nm)))
+                            ps (remove #{'⊢} locs))]
+             (if (some #{'⊢} locs) (basic/unfold-in-goal ps nm) ps)))))
+     ps names)))
+
+(clojure.core/defn- elab-apply-arg
+  "Lean Elab/Tactic/ElabTerm.lean elabTermForApply: suppress implicit insertion
+   for identifiers; postpone term and universe holes until result-type matching.
+   `postpone?` is Lean's `mayPostpone`: default instances wait until the caller has
+   matched the term against the goal (`basic/synthesize-pending-instances`)."
+  ([ps lctx arg] (elab-apply-arg ps lctx arg false))
+  ([ps lctx arg postpone?]
+   (let [hyp-fid (when (symbol? arg)
+                   (latest-local-id-by-name lctx arg))]
+     (if hyp-fid
+       [ps (e/fvar hyp-fid)]
+       (let [form (if (and (symbol? arg)
+                           (not (clojure.string/starts-with? (str arg) "?"))
+                           (not= '_ arg))
+                    (symbol (str "@" arg)) arg)
+             {:keys [expr meta-mctx]}
+             (elab/elaborate-in-context-collecting
+              (:env ps) lctx form nil
+              {:initial-meta-mctx (:meta-mctx ps)
+               :next-id-start (max 1000000 (:next-id ps 1))
+               :postpone-defaults? postpone?})
+             next-id (inc (reduce max (:next-id ps 1)
+                                  (concat (keys (:decls meta-mctx))
+                                          (keys (:level-depth meta-mctx)))))]
+         [(assoc ps :meta-mctx meta-mctx :next-id next-id) expr])))))
+
+(clojure.core/defn- do-rewrite-one
+  "Lean Elab/Tactic/Rewrite.lean withRWRulesSeq: local identifiers take
+   precedence; definition identifiers try their equation theorems in order."
+  [ps reverse? spec hyp-id cfg]
+  (let [g (proof/current-goal ps)
+        hyp-fid (when (symbol? spec)
+                  (latest-local-id-by-name (:lctx g) spec))
+        equations (when (and (symbol? spec) (not hyp-fid))
+                    (eqns/get-eqns-for? (:env ps) (name/from-string (str spec))))
+        rewrite-one (fn [spec]
+                      (let [fresh-start (:next-id ps)
+                            [ps term] (if hyp-fid [ps (e/fvar hyp-fid)]
+                                          (elab-apply-arg ps (:lctx g) spec))]
+                        (basic/rewrite-lemma ps term reverse? hyp-id fresh-start cfg)))]
+    (if-not (some? equations)
+      (rewrite-one spec)
+      (loop [remaining equations]
+        (if-let [equation (first remaining)]
+          (let [attempt (try {:state (binding [meta/*transparency* :reducible]
+                                       (rewrite-one (symbol (name/->string equation))))}
+                             (catch clojure.lang.ExceptionInfo ex
+                               (if (= :tactic-error (:kind (ex-data ex)))
+                                 {:error ex} (throw ex))))]
+            (if-let [state (:state attempt)] state (recur (next remaining))))
+          (throw (ex-info (str "Tactic error: failed to rewrite using equation theorems for " spec)
+                          {:kind :tactic-error :definition spec})))))))
+
+(declare latest-local-id-by-name)
+
+(clojure.core/defn- do-rewrite
+  "Lean Elab/Tactic/Rewrite.lean evalRewriteSeq and Location.lean withLocation:
+   each rule runs at each selected local, then the target; wildcard skips mismatches."
+  [ps args]
+  (let [[cfg args] (if (map? (first args)) [(first args) (rest args)] [{} args])
+        cfg (basic/check-rewrite-config cfg)
+        [rules location] (split-with #(not= 'at %) args)
+        locs (when (seq location) (vec (rest location)))
+        _ (when (and location (seq location) (empty? locs))
+            (throw (ex-info "Tactic error: rewrite: empty location" {:kind :tactic-error})))
+        toks (if (vector? (first rules)) (seq (first rules)) (seq rules))
+        at-rule
+        (fn [ps reverse? spec]
+          (let [at-local (fn [ps loc]
+                           (let [fid (latest-local-id-by-name (:lctx (proof/current-goal ps)) loc)]
+                             (when-not fid
+                               (throw (ex-info (str "Tactic error: rewrite: unknown local " loc)
+                                               {:kind :tactic-error})))
+                             (do-rewrite-one ps reverse? spec fid cfg)))]
+            (if (= ['*] locs)
+              (let [attempt (fn [ps f]
+                              (try [(f ps) true]
+                                   (catch clojure.lang.ExceptionInfo ex
+                                     (if (= :tactic-error (:kind (ex-data ex))) [ps false] (throw ex)))))
+                    ids (mapv key (reverse (red/lctx-decls (:lctx (proof/current-goal ps)))))
+                    [ps worked?] (attempt ps #(do-rewrite-one % reverse? spec nil cfg))
+                    [ps worked?] (reduce (fn [[ps worked?] fid]
+                                           (let [[ps ok?] (attempt ps #(do-rewrite-one % reverse? spec fid cfg))]
+                                             [ps (or worked? ok?)]))
+                                         [ps worked?] ids)]
+                (when-not worked?
+                  (throw (ex-info "Tactic error: rewrite: no matching occurrence" {:kind :tactic-error})))
+                ps)
+              (let [ps (reduce at-local ps (remove #{'⊢ '|-} locs))]
+                (if (or (nil? locs) (some #{'⊢ '|-} locs))
+                  (do-rewrite-one ps reverse? spec nil cfg) ps)))))]
+    (loop [ps ps toks toks]
+      (if-not (seq toks) ps
+              (let [rev? (boolean (#{'<- '←} (first toks)))
+                    spec (if rev? (second toks) (first toks))]
+                (recur (at-rule ps rev? spec) (if rev? (drop 2 toks) (rest toks))))))))
+
+(clojure.core/defn- latest-local-id-by-name
+  [lctx local-name]
+  (:id (red/find-from-user-name? lctx local-name)))
+
+(clojure.core/defn- get-case-goal
+  "Lean BuiltinTactic.lean getCaseGoals/findTag?: exact, suffix, then prefix."
+  [ps tag]
+  (let [gs (:goals ps)
+        tagged (fn [id] (some-> (proof/mvar-user-name ps id) name/->string))
+        tag (some-> tag str)
+        gid (if tag
+              (or (some #(when (= tag (tagged %)) %) gs)
+                  (some #(when (some-> (tagged %) (clojure.string/ends-with? (str "." tag))) %) gs)
+                  (some #(when (some-> (tagged %) (clojure.string/starts-with? (str tag "."))) %) gs))
+              (first gs))]
+    (or gid (throw (ex-info (str "Tactic error: case tag not found: " tag) {:kind :tactic-error})))))
+
+(clojure.core/defn- rename-branch-locals
+  "Lean RenameInaccessibles.lean renameInaccessibles (rename_i, case tag x…)."
+  [ps gid fields names]
+  (when (> (count names) (count fields))
+    (throw (ex-info "Tactic error: too many variable names provided" {:kind :tactic-error})))
+  (let [lctx (reduce (fn [ctx [fid nm]]
+                       (if (or (nil? fid) (= '_ nm)) ctx
+                           (-> ctx (assoc-in [fid :name] (name/binder nm))
+                               (assoc-in [fid :inaccessible] false)
+                               (update fid dissoc :user-name-scope))))
+                     (proof/mvar-lctx ps gid) (map vector fields names))]
+    (update ps :meta-mctx meta/set-expr-mvar-lctx gid lctx)))
+
+(clojure.core/defn- eval-case
+  "Lean BuiltinTactic.lean evalCase: select a tag, rename trailing inaccessibles,
+   and close it. Local :inaccessible flags represent macro-scope differences."
+  [ps tag names body]
+  (let [gs (:goals ps)
+        gid (get-case-goal ps tag)
+        fields (mapv key (filter (comp :inaccessible val)
+                                 (sort-by key (proof/mvar-lctx ps gid))))
+        ps (-> (rename-branch-locals ps gid (take-last (count names) fields) names)
+               (assoc :goals [gid])
+               (proof/set-mvar-user-name gid (name/anonymous)))
+        ps (reduce run-tactic ps body)]
+    (when (seq (:goals ps))
+      (throw (ex-info "Tactic error: case body did not close its goals" {:kind :tactic-error})))
+    (assoc ps :goals (filterv #(and (not= gid %) (not (proof/mvar-assigned? ps %))) gs))))
+
+(clojure.core/defn- eval-case'
+  "Lean Elab/Tactic/BuiltinTactic.lean evalCase': keep residual goals, restoring
+   the selected tag when exactly one remains (Lean v4.33.1)."
+  [ps tag names body]
+  (let [ps (proof/prune-solved-goals ps)
+        gid (get-case-goal ps tag)
+        tail (filterv #(not= gid %) (:goals ps))
+        tag (proof/mvar-user-name ps gid)
+        fields (mapv key (filter (comp :inaccessible val)
+                                 (sort-by key (proof/mvar-lctx ps gid))))
+        ps (-> (rename-branch-locals ps gid (take-last (count names) fields) names)
+               (assoc :goals [gid]))
+        ps (proof/prune-solved-goals (reduce run-tactic ps body))
+        ps (if (= 1 (count (:goals ps)))
+             (proof/set-mvar-user-name ps (first (:goals ps)) tag) ps)]
+    (proof/prune-solved-goals (update ps :goals into tail))))
+
+(clojure.core/defn- eval-trace-state
+  "Lean Elab/Tactic/BuiltinTactic.lean evalTraceState (v4.33.1)."
+  [ps]
+  (println (proof/format-goals (proof/prune-solved-goals ps)))
+  ps)
+
+(clojure.core/defn- eval-alts
+  "Lean Elab/Tactic/Induction.lean evalAlts.applyAltStx: cases names explicit
+   fields in order; @ includes implicit fields. Induction retains its IH order."
+  [ps alts tail original-fids]
+  (let [ps (reduce (fn [ps alt]
+                     (let [[pattern & body] alt
+                           [tag & names] (if (sequential? pattern) pattern [pattern])
+                           ;; Clojure reads @step as (clojure.core/deref step).
+                           ;; This is Lean's alternative explicit modifier.
+                           explicit? (and (sequential? tag) (= 2 (count tag))
+                                          (contains? #{'clojure.core/deref 'deref} (first tag)))
+                           tag (if explicit? (second tag) tag)
+                           tag (if (nil? tag) "nil" tag)
+                           gid (get-case-goal ps tag)
+                           branch (some #(when (= gid (:goal-id %)) %)
+                                        (::basic/case-branches (meta ps)))
+                           fields (if branch
+                                    ;; Lean evalAlts.applyAltStx names explicit fields
+                                    ;; unless @ is supplied. Eliminated explicit fields
+                                    ;; still consume a name, preserving older locals.
+                                    (let [ctor (env/lookup! (:env ps) (:ctor-name branch))
+                                          infos (loop [ty (:type ctor) i 0 out []]
+                                                  (if (e/forall? ty)
+                                                    (recur (e/forall-body ty) (inc i)
+                                                           (if (>= i (:num-params ctor))
+                                                             (conj out (e/forall-info ty)) out)) out))]
+                                      (mapv (fn [[_ fid]]
+                                              (when (and fid (not (contains? original-fids fid))
+                                                         (get-in (proof/mvar-lctx ps gid) [fid :inaccessible])) fid))
+                                            (filter (fn [[info _]] (or explicit? (= :default info)))
+                                                    (map vector infos (:field-fvars branch)))))
+                                    (mapv key (filter (fn [[fid d]]
+                                                        (and (:inaccessible d)
+                                                             (not (contains? original-fids fid))))
+                                                      (sort-by (fn [[fid d]] [(boolean (:is-ih d)) fid])
+                                                               (proof/mvar-lctx ps gid)))))
+                           _ (when (> (count names) (count fields))
+                               (throw (ex-info (str "Tactic error: Too many variable names provided at alternative `"
+                                                    tag "`: " (count names) " provided, but "
+                                                    (count fields) " expected")
+                                               {:kind :tactic-error :alternative tag
+                                                :provided (count names) :expected (count fields)})))
+                           ps (rename-branch-locals ps gid (take (count names) fields) names)]
+                       (eval-case ps tag [] body)))
+                   ps alts)]
+    (when (some #(not (contains? (set tail) %)) (:goals ps))
+      (throw (ex-info "Tactic error: missing constructor alternatives" {:kind :tactic-error})))
+    ps))
+
+(clojure.core/defn- intro-inaccessible [ps]
+  ;; Lean Meta/Tactic/Intro.lean intro1 (vs intro1P): hygienic local names.
+  (let [nm (str "a✝" (:next-id ps))
+        ps (basic/intro ps nm)
+        g (proof/current-goal ps)
+        fid (latest-local-id-by-name (:lctx g) nm)]
+    (update ps :meta-mctx meta/set-expr-mvar-lctx (:id g)
+            (assoc-in (:lctx g) [fid :inaccessible] true))))
+
+(clojure.core/defn- intro-names [ps names]
+  (reduce (fn [ps nm]
+            (if (= '_ nm) (intro-inaccessible ps) (basic/intro ps (str nm))))
+          ps names))
+
+(clojure.core/defn- term-arg
+  "The one term of `apply`/`exact`/`refine`: Lean parses `apply f a b` as `apply (f a b)`,
+   so `(apply f a b)` is `(apply (f a b))` — not `f` with the rest ignored."
+  [args]
+  (if (next args) (apply list args) (first args)))
+
+(def ^:private builtin-tactics
+  {'rfl        (fn [ps _] (basic/rfl ps))
+   'assumption (fn [ps _] (basic/assumption ps))
+   'constructor (fn [ps _] (basic/constructor ps))
+   'exfalso   (fn [ps _] (basic/exfalso ps))
+   'contradiction (fn [ps _] (basic/contradiction ps))
+   'left      (fn [ps _] (basic/left ps))
+   'right     (fn [ps _] (basic/right ps))
+   'exact?    (fn [ps _] (basic/exact? ps))
+   'exact     (fn [ps args]
+                (basic/exact-form ps (term-arg args)))
+   ;; Init/Tactics.lean: macro "sorry" : tactic => `(tactic| exact sorry);
+   ;; `admit` is a synonym for `sorry`.
+   'sorry     (fn [ps _] (basic/exact-form ps 'sorry))
+   'admit     (fn [ps _] (basic/exact-form ps 'sorry))
+   'refine    (fn [ps args]
+                (basic/refine ps (term-arg args)))
+   'refine'   (fn [ps args]
+                (basic/refine-prime ps (term-arg args)))
+   'specialize (fn [ps args]
+                 ;; Lean spelling `specialize h a b` and the applied form
+                 ;; `specialize (h a b)` both mean: elaborate `(h a b)`.
+                 (basic/specialize ps (if (next args)
+                                        (apply list args)
+                                        (first args))))
+   'change    (fn [ps args]
+                (let [new-type (first args)]
+                  (if (= 'at (second args))
+                    (let [locs (vec (drop 2 args))]
+                      (when (empty? locs)
+                        (throw (ex-info "change: expected at least one local name after `at`"
+                                        {:kind :tactic-error :args args})))
+                      (reduce (fn [ps loc]
+                                (let [g (proof/current-goal ps)
+                                      fid (latest-local-id-by-name (:lctx g) loc)]
+                                  (when-not fid
+                                    (throw (ex-info (str "change: unknown local '" loc "'")
+                                                    {:kind :tactic-error :local loc})))
+                                  (basic/change-local ps fid new-type)))
+                              ps
+                              locs))
+                    (basic/change ps new-type))))
+   'show      (fn [ps args]
+                (basic/show ps (first args)))
+   'omega     (fn [ps _] ((tactic-fn 'writ.lean.tactic.omega/omega) ps))
+   'ac_rfl    (fn [ps _] ((tactic-fn 'writ.lean.tactic.ac/ac-rfl) ps))
+      'have      (fn [ps args]
+                ;; (have name type)             — introduce `name : type` as a proof subgoal.
+                ;; (have name type proof)       — existing compact Ansatz spelling of Lean
+                ;;                                `have name : type := proof`.
+                ;; (have name type := proof)    — Lean-like explicit-type spelling.
+                ;; (have name := proof)         — Lean-like inferred-type spelling.
+                (let [hyp-name (str (first args))
+                      argc (count args)]
+                  (cond
+                    (and (= argc 3) (= ':= (second args)))
+                    (basic/have-infer-tac ps hyp-name (nth args 2))
+
+                    (and (= argc 4) (= ':= (nth args 2)))
+                    (let [g (proof/current-goal ps)
+                          hyp-type (elab/elaborate-in-context (:env ps) (:lctx g) (second args) nil {:type-position true})]
+                      (basic/exact-form (basic/have-tac ps hyp-name hyp-type) (nth args 3)))
+
+                    (>= argc 2)
+                    (let [g (proof/current-goal ps)
+                          hyp-type (elab/elaborate-in-context (:env ps) (:lctx g) (second args) nil {:type-position true})
+                          ps' (basic/have-tac ps hyp-name hyp-type)]
+                      (if (>= argc 3)
+                        ;; have-tac made the type-subgoal the current goal (sub1 first); close it with the
+                        ;; proof term, leaving the body goal current.
+                        (basic/exact-form ps' (nth args 2))
+                        ps'))
+
+                    :else
+                    (throw (ex-info "have: expected (have name type), (have name type proof), or (have name := proof)"
+                                    {:kind :tactic-error :args args})))))
+   'replace   (fn [ps args]
+                ;; Lean-style `replace`: `have` the new declaration, then try to clear the old local
+                ;; with the same user-facing name from the body goal.
+                (let [hyp-name (str (first args))
+                      argc (count args)
+                      g (proof/current-goal ps)
+                      old-fid (latest-local-id-by-name (:lctx g) hyp-name)]
+                  (cond
+                    (and (= argc 3) (= ':= (second args)))
+                    (basic/replace-infer-tac ps old-fid hyp-name (nth args 2))
+
+                    (and (= argc 4) (= ':= (nth args 2)))
+                    (let [hyp-type (elab/elaborate-in-context (:env ps) (:lctx g) (second args) nil {:type-position true})]
+                      (basic/replace-tac ps old-fid hyp-name hyp-type (nth args 3)))
+
+                    (>= argc 2)
+                    (let [hyp-type (elab/elaborate-in-context (:env ps) (:lctx g) (second args) nil {:type-position true})]
+                      (if (>= argc 3)
+                        (basic/replace-tac ps old-fid hyp-name hyp-type (nth args 2))
+                        (basic/replace-tac ps old-fid hyp-name hyp-type)))
+
+                    :else
+                    (throw (ex-info "replace: expected (replace name type), (replace name type proof), or (replace name := proof)"
+                                    {:kind :tactic-error :args args})))))
+   ;; Lean 4 `simp only [...]` / `simp_all only [...]`: a leading `only` token strips the default
+   ;; @[simp] corpus, using ONLY the given lemmas (+ reflexive-closer builtins). See simp/simp opts.
+   'simp      (fn [ps args]
+                ;; Lean SimpArith.lean adds +arith to simp's simproc config.
+                ;; Omega reconstructs closed proofs, not normalization equalities;
+                ;; keep this known gap explicit until arithmetic simprocs exist.
+                (when (some #{'+arith} args)
+                  (throw (ex-info "Tactic error: simp +arith: arithmetic normalization simprocs are not implemented"
+                                  {:kind :tactic-error :config '+arith})))
+                (let [only? (= 'only (first args))
+                      args (if only? (rest args) args)
+                      [args locs] (split-with #(not= 'at %) args)]
+                  (if (seq locs)
+                    (simp-location ps args (rest locs) {:only? only?})
+                    (let [lemma-args (simp-lemma-args ps args)]
+                      ((tactic-fn 'writ.lean.tactic.simp/report-simp-arg-warnings!) (:env ps) lemma-args {:only? only?})
+                      ((tactic-fn 'writ.lean.tactic.simp/simp) ps lemma-args {:only? only?})))))
+   'simp_all  (fn [ps args]
+                (let [only? (= 'only (first args))
+                      args  (if only? (rest args) args)
+                      _ (when (some #{'at} args)
+                          (throw (ex-info "Tactic error: simp_all does not accept locations" {:kind :tactic-error})))]
+                  (cond
+                    ;; Elab/Tactic/Simp.lean:808 simp_all: eraseLocal := true, `*` ignored
+                    (seq args)
+                    ;; reported once, before any round can close the goal
+                    (let [lemma-args (simp-lemma-args ps args {:erase-local? true})]
+                      ((tactic-fn 'writ.lean.tactic.simp/report-simp-arg-warnings!) (:env ps) lemma-args {:only? only?})
+                      ((tactic-fn 'writ.lean.tactic.simp/simp-all) ps lemma-args {:only? only?}))
+                    only?      ((tactic-fn 'writ.lean.tactic.simp/simp-all) ps [] {:only? true})
+                    :else      ((tactic-fn 'writ.lean.tactic.simp/simp-all) ps))))
+   'dsimp     (fn [ps args]
+                (let [only? (= 'only (first args))
+                      args (if only? (rest args) args)
+                      [args locs] (split-with #(not= 'at %) args)]
+                  (simp-location ps args (when (seq locs) (rest locs)) {:dsimp? true :only? only?})))
+   'intro     (fn [ps args] (if (seq args) (intro-names ps args) (intro-inaccessible ps)))
+   'intros    (fn [ps args]
+                (if (seq args) (intro-names ps args)
+                    (loop [ps ps]
+                      (let [g (proof/current-goal ps)]
+                        (if (and g (e/forall? (#'basic/whnf-in-goal ps (:lctx g) (:type g))))
+                          (recur (intro-inaccessible ps)) ps)))))
+   'rename_i  (fn [ps names]
+                ;; Lean RenameInaccessibles.lean renameInaccessibles: consume the
+                ;; newest inaccessible or shadowed locals, with names in context order.
+                (let [g (or (proof/current-goal ps)
+                            (throw (ex-info "Tactic error: No goals" {:kind :tactic-error})))
+                      [fields _] (reduce (fn [[ids seen] [fid d]]
+                                           [(cond-> ids
+                                              (or (:inaccessible d) (contains? seen (red/user-name-key d)))
+                                              (conj fid))
+                                            (conj seen (red/user-name-key d))])
+                                         [[] #{}] (reverse (sort-by key (:lctx g))))]
+                  (if (every? #{'_} names) ps
+                      (rename-branch-locals ps (:id g)
+                                            (reverse (take (count names) fields)) names))))
+   ;; Lean evalApplyLikeTactic: elaborate postponing default instances, apply, then
+   ;; synthesizeSyntheticMVarsNoPostponing — `(apply (Exists.intro 0))` on an Int goal
+   ;; gives the numeral Int, not the Nat default.
+   'apply     (fn [ps args]
+                (let [g (proof/current-goal ps)
+                      from-id (max 1000000 (:next-id ps 1))
+                      [ps' term] (elab-apply-arg ps (:lctx g) (term-arg args) true)]
+                  (basic/synthesize-pending-instances (basic/apply-tac ps' term) from-id (:lctx g))))
+   ;; Lean 4 `funext` tactic (Init/NotationExtra.lean): a macro over `apply funext; intro`. Proves a
+   ;; function-equality goal `f = g` by function extensionality (∀x, f x = g x → f = g):
+   ;;   (funext)        => repeat (apply funext; intro)        — peel all function binders
+   ;;   (funext x)      => apply funext; intro x
+   ;;   (funext x y …)  => apply funext; intro x; funext y …
+   'funext    (fn [ps args]
+                (if (seq args)
+                  (reduce (fn [ps x] (basic/intros (basic/apply-funext ps) [(str x)])) ps args)
+                  (loop [ps ps i 0]
+                    (if (>= i 64) ps
+                        (if-let [ps' (try (basic/intro (basic/apply-funext ps)) (catch Exception _ nil))]
+                          (recur ps' (inc i)) ps)))))
+   ;; Lean 4's two tactics, faithfully split (Init/Tactics.lean rwSeq — `rw` ≡ `rewrite; try (with_reducible rfl)`):
+   ;;   (rewrite h) / (rewrite <- lemma) / (rewrite (lemma a b)) — rewrite ONLY, leaves the goal.
+   ;;   (rw …)                                                   — rewrite, then `try (with_reducible rfl)`.
+   'rewrite   (fn [ps args] (do-rewrite ps args))
+   'rw        (fn [ps args]
+                ;; Init/Tactics.lean rwSeq: `rewrite …; try (with_reducible rfl)`. The closing
+                ;; reflexivity unfolds only reducible definitions, so a goal such as
+                ;; `65536 + (n - 65536) = n` stays open, as in Lean.
+                (let [ps' (do-rewrite ps args)]
+                  (if (seq (:goals ps'))
+                    (basic/try-tac ps' #(binding [meta/*transparency* :reducible] (basic/rfl %)))
+                    ps')))
+   ;; Init/Tactics.lean `with_reducible tacs`: run the tactics at reducible transparency
+   ;; (meta/*transparency*, which `rfl` and the meta-level unifier follow)
+   'with_reducible (fn [ps args]
+                     (binding [meta/*transparency* :reducible] (reduce run-tactic ps args)))
+   'rcases    (fn [ps args]
+                (let [[term & pats] args
+                      pat (if (= 'with (first pats)) (second pats) (first pats))
+                      g (proof/current-goal ps)
+                      expr (elab/elaborate-in-context (:env ps) (:lctx g) term)]
+                  (basic/rcases-term ps expr pat)))
+   'obtain    (fn [ps args]
+                ;; Lean RCases.lean evalObtain: type ascription supplies the
+                ;; expected type before destructing the supplied value.
+                (let [[pat & args] args
+                      typed? (= :- (first args))
+                      ty (when typed? (second args))
+                      args (if typed? (drop 2 args) args)]
+                  (when-not (and (= := (first args)) (= 2 (count args)))
+                    (throw (ex-info "Tactic error: obtain: expected pattern [:- type] := term"
+                                    {:kind :tactic-error :args args})))
+                  ;; RCases.lean evalObtain/generalizeExceptFVar: keep a local
+                  ;; target itself, so cases substitutes its constructor in the goal.
+                  (let [g (proof/current-goal ps)
+                        ty (when typed?
+                             (elab/elaborate-in-context (:env ps) (:lctx g) ty nil {:type-position true}))
+                        term (elab/elaborate-in-context (:env ps) (:lctx g) (second args) ty)]
+                    (basic/rcases-term ps term pat))))
+   'trivial   (fn trivial [ps _]
+                ;; Init/Tactics.lean trivial macro alternatives (last rule first).
+                (let [attempt (fn [f]
+                                (try (f ps)
+                                     (catch clojure.lang.ExceptionInfo ex
+                                       (if (= :tactic-error (:kind (ex-data ex))) nil
+                                           (throw ex)))))
+                      apply-name (fn [ps nm]
+                                   (basic/apply-tac ps (e/const' (name/from-string nm) [])))]
+                  (or (attempt #(let [ps (apply-name % "And.intro")
+                                      outer (vec (rest (:goals %)))
+                                      gs (remove (set outer) (:goals ps))
+                                      ps (reduce (fn [ps gid]
+                                                   (trivial (assoc ps :goals [gid]) nil)) ps gs)]
+                                  (assoc ps :goals outer)))
+                      (attempt #(apply-name % "True.intro"))
+                      (attempt #(let [g (proof/current-goal %)
+                                      env (:env %)
+                                      st (tc/attach-lctx (tc/mk-tc-state env) (:lctx g))
+                                      prop (:type g)
+                                      dec (e/app (e/const' (name/from-string "Decidable") []) prop)
+                                      inst (instance/synthesize* st env (instance/index-for env) dec 0)
+                                      bt (e/const' (name/from-string "Bool.true") [])]
+                                  ;; Decide in the local context (decide/decide
+                                  ;; currently synthesizes in an empty context).
+                                  (when-not (and inst
+                                                 (tc/is-def-eq st
+                                                               (e/app* (e/const' (name/from-string "Decidable.decide") []) prop inst)
+                                                               bt))
+                                    (throw (ex-info "Tactic error: trivial: decide failed"
+                                                    {:kind :tactic-error})))
+                                  (basic/exact %
+                                               (e/app* (e/const' (name/from-string "of_decide_eq_true") []) prop inst
+                                                       (e/app* (e/const' (name/from-string "Eq.refl") [(lvl/succ lvl/zero)])
+                                                               (e/const' (name/from-string "Bool") []) bt)))))
+                      (attempt basic/contradiction)
+                      (attempt basic/rfl)
+                      (attempt basic/assumption)
+                      (throw (ex-info "Tactic error: trivial failed" {:kind :tactic-error})))))
+   'cases     (fn [ps args]
+                ;; (cases h)      — case-split on hypothesis `h` (by name)
+                ;; (cases hp e)   — faithful `cases hp : e`: substitute inductive discriminant `e`,
+                ;;                  adding `hp : e = ctor …` per branch (Lean's idiom)
+                (let [[args alts] (split-with #(not= :with %) args)
+                      rest-args (rest args)
+                      tail (vec (rest (:goals ps)))
+                      original-fids (set (keys (:lctx (proof/current-goal ps))))
+                      result
+                      (if (seq rest-args)
+                        (let [hname (str (first args))
+                              g (proof/current-goal ps)
+                              cond-expr (elab/elaborate-in-context (:env ps) (:lctx g) (first rest-args))]
+                          (basic/cases-eq ps cond-expr hname))
+                        (let [nm (str (first args))
+                              fid (latest-local-id-by-name (:lctx (proof/current-goal ps)) nm)]
+                          (basic/cases ps fid)))]
+                  (if (seq alts) (eval-alts result (rest alts) tail original-fids) result)))
+   'generalize (fn [ps args]
+                 ;; (generalize x h e) — Lean's `generalize h : e = x`: abstract term `e` in the goal
+                 ;; as fresh var `x` (+ hyp `h : e = x`), so `cases`/`induction` can split a NESTED
+                 ;; scrutinee (the RAWREC case).
+                 (let [xname (str (first args))
+                       hname (str (second args))
+                       g (proof/current-goal ps)
+                       e-expr (elab/elaborate-in-context (:env ps) (:lctx g) (nth args 2))]
+                   (basic/generalize ps e-expr xname hname)))
+   'induction (fn [ps args]
+                ;; (induction x) or (induction x generalizing acc …) — Lean's `generalizing`:
+                ;; revert the named hyps INTO the goal first (so the induction motive becomes
+                ;; ∀ acc…, P x and the IH is the ∀-quantified `∀ acc…, P tail` foldl proofs need),
+                ;; do induction on x, then re-intro acc… in every resulting case.
+                (let [[args alts] (split-with #(not= :with %) args)
+                      tail (vec (rest (:goals ps)))
+                      original-fids (set (keys (:lctx (proof/current-goal ps))))
+                      find-fid (fn [ps nm]
+                                 (latest-local-id-by-name (:lctx (proof/current-goal ps)) nm))
+                      gen? (= 'generalizing (second args))
+                      gen-syms (when gen? (vec (drop 2 args)))
+                      gen-ids (mapv (fn [sym]
+                                      (or (find-fid ps (str sym))
+                                          (throw (ex-info "Tactic error: unknown generalizing variable"
+                                                          {:kind :tactic-error :variable sym})))) gen-syms)
+                      ps (basic/induction ps (find-fid ps (str (first args))) gen-ids)]
+                  (if (seq alts) (eval-alts ps (rest alts) tail original-fids) ps)))
+   'whnf      (fn [ps _args] (basic/whnf-goal ps))
+   'delta     (fn [ps args]
+                (basic/delta-in-goal ps (mapv str args)))
+   'unfold    (fn [ps args]
+                (let [[names locs] (split-with #(not= 'at %) args)]
+                  (unfold-location ps names (when (seq locs) (rest locs)))))
+   'by_cases  (fn [ps args]
+                (let [[hname form] (if (= ':- (second args))
+                                     [(str (first args)) (nth args 2)]
+                                     [nil (first args)])
+                      g (proof/current-goal ps)
+                      expr (elab/elaborate-in-context (:env ps) (:lctx g) form)
+                      st (tc/attach-lctx (tc/mk-tc-state (:env ps)) (:lctx g))
+                      ty (tc/infer-type st expr)]
+                  (if (tc/is-def-eq st ty (e/const' (name/from-string "Bool") []))
+                    (basic/by-cases ps expr (or hname "hc"))
+                    (basic/by-cases-prop ps expr (or hname "h")))))
+   ;; Combinators — these receive inner tactic forms as s-expressions
+   'try       (fn [ps args]
+                ;; (try (tactic args)) — try the inner tactic; on failure, leave state unchanged
+                (basic/try-tac ps (fn [ps'] (reduce run-tactic ps' args))))
+   'all_goals (fn [ps args]
+                ;; (all_goals (tactic args)) — apply inner tactic to every open goal
+                (basic/all-goals ps (fn [ps'] (reduce run-tactic ps' args))))
+   'any_goals (fn [ps args] (basic/any-goals ps #(reduce run-tactic % args)))
+   ;; Init/Tactics.lean `repeat seq` = first | (seq; repeat seq) | skip: run the tactic sequence
+   ;; until it fails (bounded, and stopping when it no longer changes the goals)
+   'repeat    (fn [ps args] (basic/repeat-tac ps #(reduce run-tactic % args)))
+   'trace_state (fn [ps _args] (eval-trace-state ps))
+   'case'     (fn [ps args]
+                (let [[pattern & body] args
+                      [tag & names] (if (sequential? pattern) pattern [pattern])]
+                  (eval-case' ps (if (nil? tag) "nil" tag) names body)))
+   'case      (fn [ps args]
+                (let [[pattern & body] args
+                      [tag & names] (if (sequential? pattern) pattern [pattern])]
+                  (eval-case ps (if (nil? tag) "nil" tag) names body)))
+   'next      (fn [ps args]
+                (let [names (if (vector? (first args)) (first args) [])
+                      body (if (vector? (first args)) (rest args) args)]
+                  (eval-case ps nil names body)))
+   'first     (fn [ps args]
+                ;; (first (tac1 args) (tac2 args) ...) — try each tactic in order
+                (apply basic/first-tac ps
+                       (map (fn [tac-form] (fn [ps'] (run-tactic ps' tac-form))) args)))
+   'and_then  (fn [ps args]
+                ;; (and_then (tac1 args) (tac2 args) ...) — run tac1, then apply remaining tactics to all goals
+                ;; Semantics of Lean 4's <;> operator
+                (let [tail (vec (rest (:goals ps)))
+                      ps' (run-tactic (assoc ps :goals (vec (take 1 (:goals ps)))) (first args))
+                      ps' (basic/all-goals ps' #(reduce run-tactic % (rest args)))]
+                  (update ps' :goals into (remove #(proof/mvar-assigned? ps' %) tail))))
+   (symbol "<;>") (fn [ps args] (run-tactic ps (cons 'and_then args)))
+   ;; Decision procedures
+   'decide    (fn [ps _args]
+                ((tactic-fn 'writ.lean.tactic.decide/decide) ps))
+                        'solve_by_elim (fn [ps args]
+                    ;; Lean 4 `solve_by_elim [lemmas]`: backtracking apply over the hypotheses PLUS
+                    ;; the given lemma set. We resolve each lemma arg to a TERM the way `apply` does
+                    ;; (bare symbol → `@`-explicit elaboration; compound form → elaborate in context),
+                    ;; then hand the term vector to basic/solve-by-elim as extra apply-candidates.
+                    ;; Closes e.g. the `induction h` (List.Perm) cases by applying the Perm
+                    ;; constructors (nil/cons/swap/trans) + assumption on the IHs.
+                    (let [g (proof/current-goal ps)
+                          flat (if (and (= 1 (count args)) (vector? (first args))) (first args) args)
+                          [ps' lemmas] (reduce (fn [[p acc] a]
+                                                 (let [[p' t] (elab-apply-arg p (:lctx g) a)]
+                                                   [p' (conj acc t)]))
+                                               [ps []] flat)]
+                      (if (seq lemmas)
+                        (basic/solve-by-elim ps' 6 lemmas)
+                        (basic/solve-by-elim ps'))))
+   'split_ifs (fn [ps _args] (basic/split-ifs ps))
+   'split     (fn [ps args]
+                ;; Lean Elab/Tactic/Split.lean evalSplit accepts one location.
+                (cond
+                  (empty? args) (basic/split-tac ps)
+                  (and (= 'at (first args)) (= 2 (count args)))
+                  (cond
+                    (= '* (second args)) (basic/split-at-wildcard ps)
+                    (#{'⊢ '|-} (second args)) (basic/split-tac ps)
+                    :else (let [fid (latest-local-id-by-name (:lctx (proof/current-goal ps)) (second args))]
+                            (when-not fid
+                              (throw (ex-info "Tactic error: split: unknown hypothesis" {:kind :tactic-error})))
+                            (basic/split-local-decl ps fid)))
+                  :else (throw (ex-info "Tactic error: split: expected a single location" {:kind :tactic-error}))))
+   'clear     (fn [ps args]
+                (let [fid (latest-local-id-by-name (:lctx (proof/current-goal ps)) (first args))]
+                  (basic/clear ps fid)))
+   'revert    (fn [ps args]
+                (let [fid (latest-local-id-by-name (:lctx (proof/current-goal ps)) (first args))]
+                  (basic/revert ps fid)))
+   'subst     (fn [ps args]
+                ;; (subst h) — Lean's `subst h`: given `h : x = e` / `e = x`, eliminate the variable.
+                (reduce (fn [ps arg]
+                          (let [fid (latest-local-id-by-name (:lctx (proof/current-goal ps)) (str arg))]
+                            (basic/subst ps fid)))
+                        ps args))
+   'subst_vars (fn [ps _args]
+                 ;; (subst_vars) — Lean's `subst_vars`: subst every variable-equality hypothesis.
+                 (basic/subst-vars ps))})
+
+;; Initialize registry with built-in tactics
+(when (empty? @tactic-registry)
+  (reset! tactic-registry builtin-tactics))
+
+(declare run-tactic)
+
+(clojure.core/defn- run-tactic-reporting
+  "A top-level tactic step. Lean reports a failing tactic with the goals it ran on, so the
+   error carries them (message and :goal-state); nested failures inside combinators such as
+   `first`/`try` are left to those combinators."
+  [ps tac]
+  (try
+    (run-tactic ps tac)
+    (catch clojure.lang.ExceptionInfo ex
+      (if (or (:goal-state (ex-data ex)) (proof/solved? ps))
+        (throw ex)
+        (let [goals (proof/format-goals ps)]
+          (throw (ex-info (str (ex-message ex) "\n" goals)
+                          (assoc (ex-data ex) :goal-state goals :failed-tactic tac) ex)))))
+    ;; Lean's maxRecDepth (Core.lean throwMaxRecDepthAt): a runtime exception, which `try` and
+    ;; `first` do not catch (try-tac catches Exception only), reported with its message and the
+    ;; goals. Jolt signals it as a StackOverflowError (JOLT_STACK_LIMIT).
+    (catch StackOverflowError ex
+      (let [goals (proof/format-goals ps)]
+        (throw (ex-info (str "maximum recursion depth has been reached\n" goals)
+                        {:kind :tactic-error :limit :max-rec-depth :goal-state goals :failed-tactic tac}
+                        ex))))))
+
+(def ^:private equation-tactics
+  "Tactics whose definition arguments request the definition's equations (Lean: simp/dsimp args →
+   mkSimpEntryOfDeclToUnfold → getEqnsFor?; rw → getEqnsFor?; grind [f] → getEqnsFor?)."
+  '#{simp simp_all dsimp rewrite rw grind})
+
+(clojure.core/defn- realize-tactic-equations
+  "Realize the equations a tactic requests into the proof's env before it runs (Lean realizes a
+   reserved equation name on first use, ReservedNameAction / getEqnsFor?): the lazily realized
+   definitions named as arguments of an equation-consuming tactic (getEqnsFor?), the unfold
+   equation of a recursive definition `unfold` names (getUnfoldEqnFor?), and every reserved name
+   the tactic mentions (`f.eq_<i>`, `f.eq_def`, `f.eq_unfold`, a matcher's `m.eq_<i>`). The new
+   declarations are recorded in `:realized-decls`, so a matcher split that restarts from the
+   session env carries them over; they reach the session env with the proof."
+  [ps tac]
+  (if-not (seq? tac)
+    ps
+    (let [syms (filter #(or (symbol? %) (string? %)) (tree-seq coll? seq (rest tac)))
+          ps (elab-eqns/realize-requested
+              ps (if (contains? equation-tactics (first tac))
+                   syms
+                   (filter #(re-find #"\.(eq_\d+|eq_def|eq_unfold|splitter)$" (str %)) syms)))]
+      ;; Lean `unfold f` (Meta.unfold): getUnfoldEqnFor? f, `f.eq_def` of a recursive definition
+      (if (= 'unfold (first tac))
+        (elab-eqns/realize-unfold-requested ps syms)
+        ps))))
+
+(clojure.core/defn- with-realized
+  "`ps'` with the declarations its tactic's elaborations realized (`cis`, Lean realizeConst into
+   the command's env): in its env and in `:realized-decls`."
+  [ps' cis]
+  (if (empty? cis)
+    ps'
+    (-> ps'
+        (update :env elab-eqns/add-realized-decls cis)
+        (update :realized-decls (fnil into []) (map :name cis)))))
+
+(clojure.core/defn run-tactic [ps tac]
+  (try
+    (let [registry @tactic-registry
+          ps (realize-tactic-equations ps tac)
+          realized (atom [])
+          ps' (binding [elab-eqns/*on-realized* #(swap! realized into %)]
+                (if (symbol? tac)
+                  (if-let [f (get registry tac)] (f ps nil)
+                          (throw (ex-info (str "Unknown tactic: " tac) {:kind :tactic-error :available (keys registry)})))
+                  (let [[name & args] tac]
+                    (if-let [f (get registry name)] (f ps (vec args))
+                            (throw (ex-info (str "Unknown tactic: " name) {:kind :tactic-error :available (keys registry)}))))))]
+      (with-realized ps' @realized))
+    (catch clojure.lang.ExceptionInfo ex
+      ;; Elaborating a tactic argument can fail before its meta operation runs.
+      ;; Lean reports these as tactic failures too (e.g. any_goals (exact h)).
+      (if (= :elab-error (:kind (ex-data ex)))
+        (throw (ex-info (str "Tactic error: " (ex-message ex))
+                        (assoc (ex-data ex) :kind :tactic-error) ex))
+        (throw ex)))))
 
 (clojure.core/defn prove-theorem
   "Prove a theorem by tactics and add it to the env (kernel-checked).  Returns nil.
@@ -170,21 +1223,15 @@
          environment (elab-eqns/add-realized-decls environment @realized)
          intro-names (if expr-goal? (mapv str params) (mapv (comp str first) pairs))
          cname (name/from-string (str thm-name))
-         start-proof (tactic-fn 'writ.lean.tactic.proof/start-proof)
-         intros (tactic-fn 'writ.lean.tactic.basic/intros)
-         solved? (tactic-fn 'writ.lean.tactic.proof/solved?)
-         format-goals (tactic-fn 'writ.lean.tactic.proof/format-goals)
-         verify (tactic-fn 'writ.lean.tactic.extract/verify)
-         extract (tactic-fn 'writ.lean.tactic.extract/extract)
-         [ps _] (start-proof environment goal-type)
-         ps (if (seq intro-names) (intros ps intro-names) ps)
-         ps (reduce run-tactic ps tactic-forms)]
-     (when-not (solved? ps)
+         [ps _] (proof/start-proof environment goal-type)
+         ps (if (seq intro-names) (basic/intros ps intro-names) ps)
+         ps (reduce run-tactic-reporting ps tactic-forms)]
+     (when-not (proof/solved? ps)
        (let [diagnostic (diagnostics/first-instance-diagnostic (:env ps) (:meta-mctx ps) (:goals ps))]
-         (throw (ex-info (or (:message diagnostic) (str "Proof incomplete\n" (format-goals ps)))
+         (throw (ex-info (or (:message diagnostic) (str "Proof incomplete\n" (proof/format-goals ps)))
                          (merge {:ps ps} diagnostic)))))
-     (verify ps)
-     (let [term (extract ps)
+     (extract/verify ps)
+     (let [term (extract/extract ps)
            ci (env/mk-thm cname [] goal-type term)
            result (env/check-constant (:env ps) ci)]
        (warn-if-uses-sorry! thm-name goal-type term)

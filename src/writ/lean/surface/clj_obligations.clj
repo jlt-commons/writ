@@ -22,8 +22,6 @@
             [writ.lean.level :as lvl]
             [writ.lean.name :as name]))
 
-  ;; TODO(step 3: tactics): writ.lean.tactic.proof/basic/extract and writ.lean.core/run-tactic
-;; (omega) arrive with the tactics; until then every obligation is refused.
 ;; The tactic layer requires the elaborator, which requires this namespace (for the marks), so
 ;; the prover is resolved when an obligation is discharged rather than at load time.
 (defn- tactic [sym] (requiring-resolve sym))
