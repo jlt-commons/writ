@@ -732,6 +732,10 @@ or bypasses passes every law and still fails `calls`.
   fails each fn in turn and requires `[:PaymentDown ...]` back, not a throw.
   An effect left unfaked (other than `:state`) fails the law unrun. Refer
   `fake shell-law faults run called before?` from `writ.spec`.
+- `(spec/record 'my.spec "calls.edn" #(...))` logs the target's outermost
+  signed calls as `{:fn :args :result}`; `(recorded "calls.edn")` in the
+  spec checks each against the ann, contracts and fails forms, and
+  replays it: a different result now fails. Re-record to accept a change.
 
 ## Flows
 

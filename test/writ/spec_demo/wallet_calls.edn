@@ -1,0 +1,3 @@
+[{:fn withdraw :args [100 30 false] :result [:Ok 70]}
+ {:fn withdraw :args [10 30 false] :result [:Insufficient]}
+ {:fn withdraw :args [5 1 true] :result [:Frozen]}]

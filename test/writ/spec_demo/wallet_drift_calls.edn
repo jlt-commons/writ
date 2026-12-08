@@ -1,0 +1,4 @@
+[{:fn withdraw :args [100 30 false] :result [:Ok 80]}
+ {:fn withdraw :args [-5 1 false] :result [:Insufficient]}
+ {:fn withdraw :args [5 1 true] :result [:Insufficient]}
+ {:fn deposit :args [1 2] :result 3}]

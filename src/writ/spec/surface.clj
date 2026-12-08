@@ -191,7 +191,7 @@
   "Registry kinds that each append the value to a vector of the entry."
   {:calls :calls :flow :flows :machine :machines :invariant :invariants
    :loop-spec :loop-specs :question :questions :assume-law :assumptions :reject :rejects
-   :effects :effects :fake :fakes :shell-law :shell-laws :fault :faults})
+   :effects :effects :fake :fakes :shell-law :shell-laws :fault :faults :recorded :recordings})
 
 (defn- register-refine
   "e with refinement v: one the spec writes stands over a constructor's."

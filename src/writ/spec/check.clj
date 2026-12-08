@@ -17,6 +17,7 @@
             [writ.spec.outcomes :refer [unsaid]]
             [writ.spec.effects :refer [check-effects]]
             [writ.spec.fakes :refer [check-shell]]
+            [writ.spec.recorded :refer [check-recorded]]
             [writ.spec.adequacy :refer [*named-only* *target-originals* adequacy mutants named-wrong]]
             [writ.spec.calls :refer [check-calls check-flows check-machine machine-prop reachable]]
             [writ.spec.graph :refer [default-depth ensures-laws graph-edges graph-flow-errors
@@ -618,7 +619,8 @@
            ;; a constructor a fn returns that no form of the spec names
            :unsaid (unsaid st)
            :effect-results (check-effects e)
-           :shell-results (check-shell st))))
+           :shell-results (check-shell st)
+           :recorded-results (check-recorded e))))
 
 (defn- silent-laws
   "A law of the spec's own that, on its own, tells no stand-in of any fn
@@ -638,7 +640,7 @@
 (defn- check-ok?
   "Did everything in state st hold, problems aside?"
   [{:keys [sound? gaps base results lemma-results call-results flow-results
-           machine-results graph-results e assumed unsaid effect-results shell-results]} problems]
+           machine-results graph-results e assumed unsaid effect-results shell-results recorded-results]} problems]
   (and sound? (empty? gaps) (empty? (:unspecified base))
        (not-any? #(= :unproved (:status %)) results)
        (every? #(= :proved (:status %)) lemma-results)
@@ -651,12 +653,13 @@
        (every? #(= :held (:status %)) assumed)
        (empty? unsaid)
        (every? #(= :ok (:status %)) effect-results)
-       (every? #(= :ok (:status %)) shell-results)))
+       (every? #(= :ok (:status %)) shell-results)
+       (every? #(= :ok (:status %)) recorded-results)))
 
 (defn- check-report
   "The report of state st, before its record."
   [{:keys [base results gaps call-results flow-results imports proved-props lemma-results
-           contras e assumed graph-results level machine-results per-fn publics anns named-only? unsaid effect-results shell-results] :as state}]
+           contras e assumed graph-results level machine-results per-fn publics anns named-only? unsaid effect-results shell-results recorded-results] :as state}]
   (let [graphless (and (empty? (:graphs e)) (empty? (:machines e)))
         problems (into (vec (for [[g st] (:invariants e)
                                   :when (not-any? #(= g (first %)) (:graphs e))]
@@ -681,6 +684,7 @@
            :unsaid (vec unsaid)
            :effects effect-results
            :shell shell-results
+           :recorded (vec recorded-results)
            ;; with no graph or machine, no fn is off one
            :off-graph (if graphless
                         []

@@ -75,7 +75,8 @@
             [writ.spec.probe :as probe :refer [*flip-ties*]]
             [writ.spec.check :as check]
             [writ.spec.effects :as effects-ns]
-            [writ.spec.fakes :as fakes]))
+            [writ.spec.fakes :as fakes]
+            [writ.spec.recorded :as recorded-ns]))
 
 ;; --- the public vars of the namespaces this one is split into ----------------
 
@@ -873,6 +874,27 @@
                  {:name '~nm :binders '~binders :body '~body
                   :faults '~(into {} (for [[f t] tags] [(resolve-callee f) t]))
                   :f (fn [~@(take-nth 2 binders)] ~body)})))
+
+(defmacro recorded
+  "Hold the spec to calls recorded from real use: path names an EDN vector
+  of {:fn f :args [...] :result r}, as `record` writes it.  Each call must
+  be of a signed fn, fit its ann and contracts, agree with its fails
+  forms, and still give the result it gave.
+
+    (recorded \"test/calls/withdraw.edn\")"
+  [path]
+  (when-not (string? path)
+    (fail! "`recorded` takes the path of an EDN file, had " (pr-str path)))
+  `(-register! '~(ns-name *ns*) :recorded ~path))
+
+(defn record
+  "Call thunk with the target's signed fns logging their outermost calls,
+  appended to the EDN file at path for a spec's `recorded` to check;
+  returns what thunk returns.
+
+    (spec/record 'my.spec \"test/calls/withdraw.edn\" #(run-the-app))"
+  [spec-ns path thunk]
+  (recorded-ns/record-calls (instrument/entry spec-ns nil) path thunk))
 
 (defmacro law
   "State a law about the target's behaviour.

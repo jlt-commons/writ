@@ -798,6 +798,34 @@ it, and so does a named fn the shell never calls:
 fault `each-failure-has-its-answer`: with `my.shell/charge!` failing, (shell/checkout "" 0 0 "") threw; answer [:PaymentDown ...] instead
 ```
 
+### Recorded calls
+
+Real use reaches inputs no generator draws. `spec/record` runs code with
+the target's signed fns logging their outermost calls to an EDN file:
+
+```clojure
+(spec/record 'my.wallet-spec "test/calls/withdraw.edn" #(run-the-app))
+```
+
+and a spec's `recorded` form holds it to every call in the file:
+
+```clojure
+(recorded "test/calls/withdraw.edn")
+```
+
+Each call must be of a signed fn, its arguments and result must fit the
+ann and its contracts, its result must agree with the fn's `fails` forms,
+and the code must still give the result it gave:
+
+```
+recorded (withdraw 100 30 false) returned [:Ok 80], but `withdraw` now returns [:Ok 70]
+recorded (withdraw -5 1 false): Writ: `withdraw` argument 1 (bal) expects Nat, got -5
+recorded (withdraw 5 1 true) returned [:Insufficient], but (fails withdraw :Frozen ...) holds of its arguments
+```
+
+A call the code now answers otherwise is either a regression or a change
+to accept: take a new recording.
+
 ### Signatures that say more
 
 A type says what kind of value a fn returns, not how it relates to what
