@@ -736,6 +736,12 @@ or bypasses passes every law and still fails `calls`.
   signed calls as `{:fn :args :result}`; `(recorded "calls.edn")` in the
   spec checks each against the ann, contracts and fails forms, and
   replays it: a different result now fails. Re-record to accept a change.
+- Effects as values: the core's `start` gives `[:Do request state]` or
+  `[:Done result]`, its `step` takes `[state reply]` and gives the next.
+  Laws use `(drive (start x) step (fn [req] reply))`, which gives
+  `{:result :requests}`; failures are replies. The shell is a loop held by
+  `(runner shell/f {:start start :step step :perform shell/perform!})`:
+  it calls all three and does no effect but through perform.
 
 ## Flows
 

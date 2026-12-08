@@ -76,7 +76,8 @@
             [writ.spec.check :as check]
             [writ.spec.effects :as effects-ns]
             [writ.spec.fakes :as fakes]
-            [writ.spec.recorded :as recorded-ns]))
+            [writ.spec.recorded :as recorded-ns]
+            [writ.spec.values :as values]))
 
 ;; --- the public vars of the namespaces this one is split into ----------------
 
@@ -895,6 +896,26 @@
     (spec/record 'my.spec \"test/calls/withdraw.edn\" #(run-the-app))"
   [spec-ns path thunk]
   (recorded-ns/record-calls (instrument/entry spec-ns nil) path thunk))
+
+(def drive values/drive)
+
+(defmacro runner
+  "Hold shell fn f, which runs the target's core for real, to connecting
+  it: f calls the core's start and step fns and perform, the fn that does
+  each request, and does no effect but through perform.
+
+    (runner shell/checkout! {:start start :step step :perform shell/perform!})
+
+  start gives a step, [:Do request state] or [:Done result]; step takes
+  the state and the reply to the request.  Laws state what the core does
+  on each reply with `drive`."
+  [f opts]
+  (when-not (and (symbol? f) (map? opts) (= #{:start :step :perform} (set (keys opts)))
+                 (every? symbol? (vals opts)))
+    (fail! "`runner` takes a shell fn and {:start f :step f :perform f}, had "
+           (pr-str (list 'runner f opts))))
+  `(-register! '~(ns-name *ns*) :runner
+               '~[(resolve-callee f) (update opts :perform resolve-callee)]))
 
 (defmacro law
   "State a law about the target's behaviour.

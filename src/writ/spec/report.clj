@@ -316,6 +316,11 @@
   [{:keys [recorded]}]
   (apply str (for [{:keys [errors]} recorded, e errors] (str "\n\n" e))))
 
+(defn- report-runners
+  "Each runner that does more than connect its core."
+  [{:keys [runners]}]
+  (apply str (for [{:keys [errors]} runners, e errors] (str "\n\n" e))))
+
 (defn- report-unsaid
   "Each constructor a fn returns that nothing in the spec names."
   [{:keys [unsaid]}]
@@ -575,6 +580,7 @@
        (report-effects report)
        (report-shell report)
        (report-recorded report)
+       (report-runners report)
        (report-contradictions report)
        (report-blocking-questions report)
        (report-ambiguous report)

@@ -826,6 +826,48 @@ recorded (withdraw 5 1 true) returned [:Insufficient], but (fails withdraw :Froz
 A call the code now answers otherwise is either a regression or a change
 to accept: take a new recording.
 
+### Effects as values
+
+A shell can hold almost no logic. The core asks for effects as data and
+reads their replies: `start` gives a step, `[:Do request state]` or
+`[:Done result]`, and `step` takes the state and the reply and gives the
+next. Both are the target's own fns, signed and checked like any other:
+
+```clojure
+(defn start [sku qty card amount]
+  [:Do [:Reserve sku qty] [:Reserving card amount]])
+
+(defn step [st reply]
+  (case (first st)
+    :Reserving (if (= :ok reply)
+                 [:Do [:Charge (second st) (nth st 2)] [:Charging (nth st 2)]]
+                 [:Done [:OutOfStock]])
+    :Charging (if (= :ok reply) [:Done [:Paid (second st)]] [:Done [:PaymentDown]])))
+```
+
+`drive` runs the core on replies a law supplies, and gives `{:result r
+:requests [...]}`, so failure handling is stated as ordinary laws:
+
+```clojure
+(law a-failed-charge-answers-payment-down
+  (forall [s String q Nat c String a Nat]
+    (= [:PaymentDown]
+       (:result (drive (start s q c a) step
+                       (fn [req] (if (= :Charge (first req)) :down :ok)))))))
+```
+
+The shell is a loop that performs each request and feeds back the reply.
+`runner` holds it to that: it must call start, step and its perform fn,
+and do no effect but through perform:
+
+```clojure
+(runner shell/checkout! {:start start :step step :perform shell/perform!})
+```
+
+```
+runner `my.shell/checkout!` does :io past `my.shell/perform!`: checkout! -> println; do it in the perform fn, as a request
+```
+
 ### Signatures that say more
 
 A type says what kind of value a fn returns, not how it relates to what
