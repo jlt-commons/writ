@@ -12,7 +12,8 @@
   NOTICE."
   (:refer-clojure :exclude [forall])
   (:require [clojure.string :as str]
-            [writ.kernel.expr :as k]))
+            [writ.kernel.expr :as k]
+            [writ.lean.level :as lvl]))
 
 (def ^:private tag-kws
   [:bvar :sort :const :app :lam :forall :let :lit-nat :lit-str :mdata :proj :fvar :mvar])
@@ -174,9 +175,9 @@
      (let [d (inc depth)]
        (case (tag e)
          :bvar (str "#" (bvar-idx e))
-         :sort (str "(Sort " (sort-level e) ")")
+         :sort (str "(Sort " (lvl/->string (sort-level e)) ")")
          :const (let [ls (const-levels e)]
-                  (if (seq ls) (str (const-name e) ".{" (str/join ", " ls) "}") (str (const-name e))))
+                  (if (seq ls) (str (const-name e) ".{" (str/join ", " (map lvl/->string ls)) "}") (str (const-name e))))
          :app (let [[h args] (get-app-fn-args e)]
                 (str "(" (->string h d) " " (str/join " " (map #(->string % d) args)) ")"))
          :lam (str "(fun : " (->string (lam-type e) d) " => " (->string (lam-body e) d) ")")

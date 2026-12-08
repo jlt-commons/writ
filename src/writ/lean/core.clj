@@ -1238,6 +1238,30 @@
        (when *verbose* (println "✓" thm-name "proved"))
        (if ctx result (do (reset! ansatz-env result) nil))))))
 
+(clojure.core/defn prove-law
+  "Like `prove-theorem`, but RETURNS `[goal-type proof-term]` and does NOT install — for callers that
+   register the law themselves (e.g. `(mk-thm name [] goal proof)`). Lets a
+   hand-built `[goal proof]` proof migrate to the thin tactic surface without touching the
+   registration plumbing. `params`+`prop-form` are surface forms (or `prop-form` a precomputed Expr
+   goal with `params` = binder names); `tactic-forms` is the tactic block. Verifies before returning."
+  [params prop-form tactic-forms]
+  (let [env (env)
+        expr-goal? (instance? writ.kernel.expr.Expr prop-form)
+        pairs (when-not expr-goal? (parse-params params))
+        goal-type (if expr-goal? prop-form (:type-ansatz (elab-signature env pairs prop-form)))
+        [ps _] (proof/start-proof env goal-type)
+        intro-names (if expr-goal? (mapv str params) (mapv (comp str first) pairs))
+        ps (if (seq intro-names) (basic/intros ps intro-names) ps)
+        ps (reduce run-tactic-reporting ps tactic-forms)]
+    (when-not (proof/solved? ps)
+      (let [mctx (:meta-mctx ps)
+            diagnostic (diagnostics/first-instance-diagnostic (:env ps) mctx (:goals ps))]
+        (throw (ex-info (or (:message diagnostic)
+                            (str "Proof incomplete\n" (proof/format-goals ps)))
+                        (merge {:ps ps} diagnostic)))))
+    (extract/verify ps)
+    [goal-type (extract/extract ps)]))
+
 (def ^:dynamic *install-ledger*
   "When bound to an atom, install-theorem! conj's {:name :status [:error]} per call."
   nil)

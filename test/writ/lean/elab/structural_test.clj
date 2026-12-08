@@ -235,7 +235,7 @@
   (is (evals-to? 'fixedFlagRec 'Nat [true 3 4] 7))
   (is (evals-to? 'fixedFlagRec 'Nat [false 3 4] 7))
   (is (str/includes? (value-str "fixedFlagRec")
-                     "Nat.brecOn.{(succ 0)} (fun : Nat => (forall : Nat, Nat))"))
+                     "Nat.brecOn.{1} (fun : Nat => (forall : Nat, Nat))"))
   (is (some? (realize! "fixedFlagRec.eq_2")))
   (is (no-equation-errors? 'fixedFlagRec)))
 
