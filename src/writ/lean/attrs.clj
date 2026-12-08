@@ -17,6 +17,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [writ.lean.env :as env]
+            [writ.lean.matchers :as matchers]
             [writ.lean.meta :as meta]
             [writ.lean.name :as name]
             [writ.lean.tactic.instance :as inst]))
@@ -85,11 +86,13 @@
 
 (defn with-bundled-metadata
   "`env` (an Init environment) with Lean's bundled Init metadata, as a proof session has it: the
-  attributes, the instance registry as `:instances`, and the registry's classes added to
-  `:classes` (an instance's class is a class whether or not the corpus has its row)."
+  attributes, Init's matcher metadata as `:matcher-info` (writ.lean.matchers), the instance
+  registry as `:instances`, and the registry's classes added to `:classes` (an instance's class
+  is a class whether or not the corpus has its row)."
   [env]
   (let [present? (fn [n] (some? (env/lookup env (name/from-string n))))
         [env _] (import-attr-tuples env (bundled-attrs) {:present? present?})
+        env (matchers/install env (into {} (filter (fn [[n _]] (present? n))) (matchers/bundled-matchers)))
         index (inst/load-bundled-instances {:present? present?})]
     (-> env
         (env/with-extension :instances index)
