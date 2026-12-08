@@ -7,6 +7,7 @@
             [writ.kernel.env :as env]
             [writ.kernel.export :as export]
             [writ.kernel.expr :as e]
+            [writ.kernel.inductive :as ind]
             [writ.kernel.level :as l]
             [writ.kernel.name :as n]
             [writ.kernel.reduce :as r]
@@ -91,11 +92,25 @@
           :all [(nm s)]}
          more))
 
+(defn- add-inductive
+  "env with the inductive whose records are decls admitted: through the
+  exported-group path (the recursors compared with the generated ones)
+  when decls hold them, else by generating them from the declaration."
+  [env decls]
+  (let [group {:kind :inductive-group
+               :types (filterv #(= :induct (:kind %)) decls)
+               :ctors (filterv #(= :ctor (:kind %)) decls)
+               :recs (filterv #(= :rec (:kind %)) decls)}]
+    (if (seq (:recs group))
+      (ind/add-inductive env group)
+      (ind/add-declaration env (ind/declaration-of group)))))
+
 (defn- base-env []
   (-> env/empty-env
-      (tc/add-inductive-unchecked nat-decls)
-      (tc/add-inductive-unchecked eq-decls)
-      (tc/add-inductive-unchecked struct-decls)
+      (add-inductive nat-decls)
+      (add-inductive eq-decls)
+      (add-inductive (subvec struct-decls 0 2))
+      (add-inductive (subvec struct-decls 2 4))
       (tc/add-decl (defn* "Nat.add" nat->nat->nat myadd-value))
       (tc/add-decl (defn* "myadd" nat->nat->nat myadd-value))
       (tc/add-decl {:kind :axiom :name (nm "P") :level-params [] :type e/prop})
@@ -286,15 +301,12 @@
       (is (= :invalid-quot (rejects env0 (assoc (quot-decl "Quot" :type ["u"]) :type (e/sort u)))))
       (is (= :invalid-quot (rejects env0 (assoc (quot-decl "Quot.mk" :ctor ["u"]) :quot-kind :type)))))
     (testing "quot needs Eq"
-      (is (= :invalid-quot (rejects (tc/add-inductive-unchecked env/empty-env nat-decls)
+      (is (= :invalid-quot (rejects (add-inductive env/empty-env nat-decls)
                                     (quot-decl "Quot" :type ["u"])))))))
 
 ;; --- a real Lean export ---------------------------------------------------------------------
 
-(defn- admit [env d]
-  (if (= :inductive-group (:kind d))
-    (tc/add-inductive-unchecked env (concat (:types d) (:ctors d) (:recs d)))
-    (tc/add-decl env d)))
+(defn- admit [env d] (ind/add-item env d))
 
 (deftest checks-nat-add-succ-from-a-lean-export
   (let [ds (export/read-file "test/writ/kernel/fixtures/Nat.add_succ.ndjson")

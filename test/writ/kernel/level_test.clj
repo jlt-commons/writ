@@ -28,6 +28,10 @@
     (is (l/equivalent? (l/max-raw u u) u))
     (is (l/equivalent? (l/succ (l/max-raw u v)) (l/max-raw (l/succ v) (l/succ u))))
     (is (not (l/equivalent? u v)))
+    (testing "an explicit level kept beside a parameter, subsumed by a larger offset"
+      (is (not (l/equivalent? (l/max-raw (l/from-nat 1) u) u)))
+      (is (= (l/succ u) (l/normalize (l/max-raw (l/succ u) (l/from-nat 1)))))
+      (is (l/geq? (l/max-raw (l/succ u) (l/from-nat 1)) (l/from-nat 1))))
     (is (= 3 (l/to-nat (l/from-nat 3))))
     (is (= (l/succ v) (l/instantiate (l/succ u) {(n/from-string "u") v})))))
 

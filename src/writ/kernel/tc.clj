@@ -10,11 +10,11 @@
   ids the checker makes for itself start at fresh-base, so a caller's
   small ids never meet them.
 
-  Public API for a later inductive checker: mk-tc, infer-type (infer
+  Public API, used by the inductive checker: mk-tc, infer-type (infer
   only), check (infer with full checking), whnf, whnf-core, def-eq?,
   ensure-sort, ensure-pi, prop?, fresh-fvar-id!, add-local!,
   remove-local!.  add-decl admits :axiom :def :thm :opaque :quot;
-  add-inductive-unchecked is test scaffolding only.
+  inductive groups go through writ.kernel.inductive/add-inductive.
 
   Ported from Ansatz's kernel (src-java/ansatz/kernel/TypeChecker.java,
   Apache 2.0), itself a reimplementation of Lean 4's kernel (Apache 2.0,
@@ -766,11 +766,3 @@
            (check-value! tc decl)))
        (env/add-constant env decl))
      (throw (kernel-error :invalid-declaration (str "unknown declaration kind " (:kind decl)) {:decl decl})))))
-
-(defn add-inductive-unchecked
-  "TEST SCAFFOLDING ONLY, to be replaced by the inductive checker (a port of
-  AddInductive.java): env with the given :induct :ctor and :rec
-  declarations added exactly as given, with NO checking at all beyond the
-  name being fresh.  Never use it to admit untrusted declarations."
-  [env decls]
-  (reduce env/add-constant env decls))

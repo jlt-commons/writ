@@ -2,8 +2,8 @@ writ
 
 The proof kernel under src/writ/kernel is ported from Ansatz
 (https://github.com/replikativ/ansatz), Copyright 2026 Christian Weilbach,
-licensed under the Apache License, Version 2.0. The test fixture
-test/writ/kernel/fixtures/levels.edn is from the same project.
+licensed under the Apache License, Version 2.0. The test fixtures in
+test/writ/kernel/fixtures are from the same project.
 
 Ansatz's kernel is a reimplementation of the Lean 4 kernel type checker:
 

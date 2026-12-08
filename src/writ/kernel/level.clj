@@ -177,7 +177,10 @@
                     ;; the explicit universe is subsumed by succ^k'(l), k' >= k
                     (if (< j (count args)) (inc i) i))
                   0)
-              rargs (loop [i (inc i), rargs [(args i)], [prev pk] (offset (args i))]
+              ;; first is bound before the loop: loop bindings are sequential, and
+              ;; [(args i)] inside it would read the rebound i
+              first-arg (args i)
+              rargs (loop [i (inc i), rargs [first-arg], [prev pk] (offset first-arg)]
                       (if (>= i (count args))
                         rargs
                         (let [[curr ck] (offset (args i))]

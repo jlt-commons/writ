@@ -29,6 +29,12 @@ The manifest covers these parts of an end-to-end code claim:
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected
   certificate, not an accepted false result.
+- **Independent kernel:** `writ.kernel.*`, a port of Lean 4's kernel (by way
+  of Ansatz, see NOTICE): terms, levels, reduction, inference, definitional
+  equality, and the admission of declarations and inductive types, which
+  generates every recursor itself and compares the exported ones against
+  it. It requires nothing from `writ.prove` or `writ.solve`, and admits
+  Lean's own exports (`test/writ/kernel/acceptance_test.clj`).
 - **Portable evidence:** `writ.bundle`, `writ.canonical`, and `writ.hash`.
   Bundle decoding and content identity are checked, but replay remains the
   evidence. Retrieval, cache metadata, benchmarks, and content IDs by themselves
