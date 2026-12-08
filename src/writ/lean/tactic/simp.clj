@@ -1273,7 +1273,7 @@
   [st env lemma-index config obligation-type depth]
   (if-let [memo (:discharge-memo config)]
     (let [scope [(:lctx st) lemma-index env]
-          conf (dissoc config :cache :max-steps :max-depth :discharge-depth)
+          conf (dissoc config :cache :max-steps :max-depth :discharge-depth :discharge-cache)
           k [obligation-type depth (min 8 (or (:max-depth config) 8)) meta/*transparency*
              *max-simp-steps* *simprocs* *simproc-phase* *simp-trace*]
           ;; buckets are found by identity of the scope and = of the config, which is cheap
@@ -1286,7 +1286,12 @@
           hit (locking bucket (when (.containsKey bucket k) [(.get bucket k)]))]
       (if hit
         (first hit)
-        (let [r (try-discharge* st env lemma-index config obligation-type depth)]
+        ;; the recursive simp of one discharge reuses what another one in the same context
+        ;; simplified (each used to start from an empty cache)
+        (let [ck [::simp-cache depth (min 8 (or (:max-depth config) 8))]
+              cache (locking bucket (or (.get bucket ck) (let [c (atom {})] (.put bucket ck c) c)))
+              r (try-discharge* st env lemma-index (assoc config :discharge-cache cache)
+                                obligation-type depth)]
           (locking bucket (.put bucket k r))
           r)))
     (try-discharge* st env lemma-index config obligation-type depth)))
@@ -1331,8 +1336,9 @@
                               (assoc config
                                      :max-depth (min 8 (:max-depth config))
                                      :discharge-depth (inc depth)
-                                       ;; Fresh cache per discharge (Lean 4: withPreservedCache)
-                                     :cache (atom {})
+                                       ;; Fresh cache per discharge (Lean 4: withPreservedCache),
+                                       ;; or the one try-discharge keeps for this context
+                                     :cache (or (:discharge-cache config) (atom {}))
                                      :max-steps (atom 0)))
                 rw (tc/cached-whnf st (:expr r))]
             (cond
