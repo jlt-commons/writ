@@ -23,7 +23,7 @@
 (deftest a-wait-with-no-cap-is-caught-where-it-first-passes-the-cap
   (let [r (check 'fetch.broken.uncapped)]
     (is (str/includes? (:message r) "law `a-wait-is-positive-and-capped` fails for\n  a = 6"))
-    (is (str/includes? (:message r) "(backoff-ms a) => 16000"))))
+    (is (str/includes? (:message r) "returned 16000 for arguments [6]"))))
 
 (deftest a-post-the-server-may-have-applied-is-not-sent-twice
   (let [r (check 'fetch.broken.post-retry)]

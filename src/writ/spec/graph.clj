@@ -69,15 +69,18 @@
   tuple state takes nothing a law can judge: it is read through the
   edges into that state instead, each landing its projection where the
   [first] edge leads."
-  [g]
+  [[_ m :as g]]
   (let [es (graph-edges g)
-        outs (group-by :from (filter #(contains? projections (:f %)) es))]
+        outs (group-by :from (filter #(contains? projections (:f %)) es))
+        in-order #(filterv (set %) (keys (:states m)))]
     (mapcat (fn [e]
               (if (contains? projections (:f e))
                 []
-                (cons e (for [p (:tos e), pe (get outs p)]
+                ;; targets that are each tuples give one edge per
+                ;; projection, landing in any of what it takes out
+                (cons e (for [[wrap pes] (group-by :f (mapcat #(get outs %) (:tos e)))]
                           (-> e
-                              (assoc :tos (:tos pe) :wrap (:f pe))
+                              (assoc :tos (in-order (mapcat :tos pes)) :wrap wrap)
                               (dissoc :changes :case :cases :else))))))
             es)))
 

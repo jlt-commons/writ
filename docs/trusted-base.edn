@@ -99,7 +99,7 @@
   {:path "src/writ/spec/gen.clj"
    :sha256 "b79ddf92faa716ae5e2dab36f7588a59ffec979bc7a6ef1550c9096261dfc56d"}
   {:path "src/writ/spec/graph.clj"
-   :sha256 "b70764c65e1bd6e9e2d273397ca0604d407277904ea75968a030ba054ddb298b"}
+   :sha256 "ff514fb74d6ce0db284e9bc7c883904da01e7557e51f18052388af8286dd707a"}
   {:path "src/writ/spec/instrument.clj"
    :sha256 "418f9df8f4572f2d3cb864f43271e626982876afb875aaa8f82db2dc167e496e"}
   {:path "src/writ/spec/laws.clj"
@@ -123,7 +123,7 @@
   {:path "src/writ/spec/static.clj"
    :sha256 "feb1e96383beb12ad6889c431b118d67055bdc63e6510132a3214f467601029d"}
   {:path "src/writ/spec/surface.clj"
-   :sha256 "d905b5c1c96335568adb3e141de37f583640e0bd66b3c976caa2fa10812a3295"}
+   :sha256 "249370244cd9bd462bd7f92f66ac4375eb6ae593acfe1fbdf7e03cd4c1a43f19"}
   {:path "src/writ/spec/trials.clj"
    :sha256 "c3b3367e60209d59bce3b68f06fffe57cc99d36af01f4b7e694df384e4502da9"}
   {:path "src/writ/spec/values.clj"

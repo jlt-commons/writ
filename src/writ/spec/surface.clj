@@ -596,7 +596,11 @@
                 (let [ps (:params sig)]
                   (and (seq ps)
                        (or (seq edge)
-                           (and (names? (nth ps (state-param decl ps))) (names? (:ret sig)))))))
+                           ;; into one: a result that is a declared type, or
+                           ;; one of several; a tuple that only holds one is a
+                           ;; value built, not a state
+                           (and (names? (nth ps (state-param decl ps)))
+                                (some decl (members (:ret sig))))))))
         steps (for [[_ cls] (:clauses e), c cls :when (step? c)] c)
         in-steps (set (for [{:keys [sig]} steps, t (concat (src-of sig) (members (:ret sig)))] t))
         bases (into {} (map (juxt :name :base)) (concat (:writ.spec/uses-refines e) (:refines e)))
@@ -634,16 +638,15 @@
 
 (defn- add-projections!
   "A tuple result is a state whose parts are states too, when they are of
-  declared types or of a state's own type: first, second and last take
-  them out."
-  [e {:keys [decl states edges targets]}]
+  a state's own type: first, second and last take them out."
+  [e {:keys [states edges]}]
   (let [refs (into {} (map (juxt :name identity)) (concat (:writ.spec/uses-refines e) (:refines e)))
         base (fn base [t] (let [r (get refs t)] (if r (base (:base r)) t)))
-        ;; a state by its type, or by the type an alias of it names
+        ;; a state by its type, or by the type an alias of it names: a
+        ;; part no step goes from or into is not a state of its own
         state-of (fn [pt]
-                   (or (some (fn [[k t]] (when (or (= t pt) (and (true? (:pred (get refs t))) (= (base t) pt))) k))
-                             (sort-by key @states))
-                       (when (some decl (members pt)) (first (targets pt)))))]
+                   (some (fn [[k t]] (when (or (= t pt) (and (true? (:pred (get refs t))) (= (base t) pt))) k))
+                         (sort-by key @states)))]
     (doseq [[k rt] (sort-by key @states)
             :let [tt (base rt)]
             :when (and (seq? tt) (= 'Tuple (first tt)))
