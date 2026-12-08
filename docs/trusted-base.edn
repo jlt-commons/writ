@@ -33,7 +33,7 @@
   {:path "src/writ/kernel/level.clj"
    :sha256 "8da2587c6842d8142ecc7d1fbd1a1e7e3c6b164971d05ce03abfc71dc84d499c"}
   {:path "src/writ/kernel/name.clj"
-   :sha256 "9ab3e888164d03fec2c34ad4813f32404ba4c4d361fe878a8f7bb1d73f4d486f"}
+   :sha256 "a09ec5d020f0eeebe94eea9097fbe6c84456f5ea74d9576bd49a0e7971207fa5"}
   {:path "src/writ/kernel/reduce.clj"
    :sha256 "d04bc7b8aa81cfce598945a5a9d894afd1527e23055463375628593ec7dfbf1d"}
   {:path "src/writ/kernel/tc.clj"

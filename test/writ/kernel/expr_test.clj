@@ -23,6 +23,21 @@
     (is (= (nm "x_ih._@.M._hyg.3") (n/append-after (nm "x._@.M._hyg.3") "_ih")))
     (is (= (nm "x_1") (n/append-after (nm "x") 1)))))
 
+(deftest names-print-and-read-back
+  (testing "a part a plain dotted name can't carry is written «part», as Lean writes it"
+    (doseq [[parts printed] [[["Foo" "a.b"] "Foo.«a.b»"]
+                             [["Foo" ""] "Foo.«»"]
+                             [["Foo" "12"] "Foo.«12»"]
+                             [["«x" "y"] "««x».y"]]]
+      (let [n (reduce n/mk-str n/anonymous parts)]
+        (is (= printed (str n)))
+        (is (= n (nm (str n))) printed))))
+  (testing "numbers and ordinary parts are unchanged"
+    (let [n (n/mk-num (n/mk-str n/anonymous "_private") 0)]
+      (is (= "_private.0" (str n)))
+      (is (= n (nm (str n)))))
+    (is (= "x._@.M._hyg.3" (str (nm "x._@.M._hyg.3"))))))
+
 (deftest hashes-ignore-what-equality-ignores
   (let [h e/hash-of]
     (is (= (h (e/pi "x" prop prop :default)) (h (e/pi "y" prop prop :implicit))))

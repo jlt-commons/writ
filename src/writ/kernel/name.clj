@@ -9,6 +9,18 @@
 
 (set! *warn-on-reflection* true)
 
+(defn- escape-part
+  "A string part as it is written in a dotted name: as is, or as «part»,
+  as Lean writes it, when it is empty, holds a dot, is all digits (it
+  would read back as a number) or starts with «."
+  [^String s]
+  (if (or (= "" s)
+          (clojure.string/includes? s ".")
+          (every? #(Character/isDigit ^char %) s)
+          (clojure.string/starts-with? s "\u00ab"))
+    (clojure.core/str "\u00ab" s "\u00bb")
+    s))
+
 (deftype Name [^long tag ^long hash prefix str ^long num]
   Object
   (equals [this o]
@@ -24,7 +36,7 @@
   (toString [this]
     (if (zero? tag)
       "[anonymous]"
-      (let [s (if (== tag 1) str (clojure.core/str num))
+      (let [s (if (== tag 1) (escape-part str) (clojure.core/str num))
             ^Name p prefix]
         (if (and p (not (zero? (.-tag p))))
           (clojure.core/str (.toString p) "." s)
@@ -45,15 +57,33 @@
 (defn mk-str [p s] (Name. 1 (h p s) p s 0))
 (defn mk-num [p i] (Name. 2 (h p i) p nil i))
 
-(defn from-string
-  "The name of dotted string s: \"Nat.succ\"; an all-digit part is a number."
+(defn- parts
+  "The parts of dotted string s, a «part» kept whole, dots and all."
   [^String s]
-  (reduce (fn [n part]
-            (if (and (seq part) (every? #(Character/isDigit ^char %) part))
+  (loop [i 0, cur (StringBuilder.), out []]
+    (if (>= i (count s))
+      (conj out [(.toString cur) false])
+      (let [c (.charAt s i)]
+        (cond
+          (and (= c \u00ab) (zero? (.length cur)))
+          (let [j (clojure.string/index-of s "\u00bb" (inc i))]
+            (if (and j (or (= (inc j) (count s)) (= \. (.charAt s (inc j)))))
+              (let [out (conj out [(subs s (inc i) j) true])]
+                (if (= (inc j) (count s)) out (recur (+ j 2) (StringBuilder.) out)))
+              (recur (inc i) (.append cur c) out)))
+          (= c \.) (recur (inc i) (StringBuilder.) (conj out [(.toString cur) false]))
+          :else (recur (inc i) (.append cur c) out))))))
+
+(defn from-string
+  "The name of dotted string s: \"Nat.succ\"; an all-digit part is a
+  number, and «part» is the string part, as toString writes it."
+  [^String s]
+  (reduce (fn [n [part escaped?]]
+            (if (and (not escaped?) (seq part) (every? #(Character/isDigit ^char %) part))
               (mk-num n (parse-long part))
               (mk-str n part)))
           anonymous
-          (clojure.string/split s #"\." -1)))
+          (parts s)))
 
 (defn- limbs [n]
   (loop [p n, out ()]
