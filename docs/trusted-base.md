@@ -14,7 +14,8 @@ The manifest covers these parts of an end-to-end code claim:
 
 - **Source and specification semantics:** lowering, static purity and
   termination rules, measure translation, loop obligation construction and
-  replay in `writ.loop`, types and data, quantities, annotations, matching, and
+  replay in `writ.loop`, types and data, quantities, annotations, matching and
+  the one-way pattern matcher `writ.pattern` it shares with the rewriter, and
   the specification/proposition forms and check-time helper instrumentation in
   `writ.spec`, and `writ.proposition`.
   Deferred recursive-call collection and proposition rendering live in
