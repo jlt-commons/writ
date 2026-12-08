@@ -495,7 +495,12 @@
     (seq? x) (vctor 'vlseq true (chain-of (map encode x)))
     :else (throw (ex-info "clj-model: no model for this value" {:x x :class (class x)}))))
 
-(defn- tc [] (ktc/mk-tc (a/env)))
+(defn- evaluator
+  "The kernel checker that evaluates closed model terms in env: one per env (by identity) and
+   thread, so the whnf and unfolding caches carry over from one evaluation to the next. It never
+   gets a local, and its caches hold what reduction in env gives, whichever term asked first."
+  [env]
+  (env/memo env ::evaluator (Thread/currentThread) #(ktc/mk-tc env)))
 
 (defn- head-name [x]
   (let [h (e/get-app-fn x)] (when (e/const? h) (name/->string (e/const-name h)))))
@@ -585,7 +590,7 @@
    (no claim)."
   [form]
   (let [env (a/env)
-        t (ktc/mk-tc env)
+        t (evaluator env)
         x (elab/elaborate env form)
         r (ktc/whnf t x)]
     (case (head-name r)
@@ -671,7 +676,7 @@
   "Have the kernel evaluate the closed surface term `form` of DSL type `ty`; its Clojure value."
   [form ty]
   (let [env (a/env)]
-    (decode-typed (ktc/mk-tc env) (elab/elaborate env form) ty)))
+    (decode-typed (evaluator env) (elab/elaborate env form) ty)))
 
 ;; ── Comparing a model's answer with Jolt's ──────────────────────────────────────────────
 
