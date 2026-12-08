@@ -148,4 +148,18 @@
       (let [sa (simplify a), sb (simplify b)]
         (or (= sa sb) (and (level-leq sa sb) (level-leq sb sa))))))
 
-(defn ->string [x] (str x))
+(defn ->string
+  "A level as Ansatz's Level.toString displays it: numerals, (l + n), (max a b),
+  (imax a b), the parameter's name, ?lmN."
+  [x]
+  (cond
+    (level-zero? x) "0"
+    (succ? x) (loop [b x n 0]
+                (if (succ? b)
+                  (recur (succ-pred b) (inc n))
+                  (if (level-zero? b) (str n) (str "(" (->string b) " + " n ")"))))
+    (max? x) (str "(max " (->string (max-lhs x)) " " (->string (max-rhs x)) ")")
+    (imax? x) (str "(imax " (->string (imax-lhs x)) " " (->string (imax-rhs x)) ")")
+    (param? x) (str (param-name x))
+    (mvar? x) (str "?lm" (mvar-id x))
+    :else "?level"))

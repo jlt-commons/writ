@@ -1,6 +1,6 @@
 (ns writ.lean.config
-  "Limits of the meta layer: reduction depth and the bounds of instance
-  synthesis.
+  "Limits of the meta layer (reduction depth, the bounds of instance
+  synthesis) and the switches of the surface elaborator.
 
   Ported from Ansatz's src/ansatz/config.clj (Apache 2.0).  See NOTICE.")
 
@@ -22,3 +22,35 @@
   resume steps of the tabled resolution (Ansatz's counterpart of Lean's
   synthInstance.maxHeartbeats).  Exceeding it is an error, as in Lean."
   10000)
+
+(def ^:dynamic *high-fuel*
+  "Step budget for checks that need more reduction than *default-fuel*."
+  50000000)
+
+;; --- the surface elaborator ----------------------------------------------------------
+
+(def ^:dynamic *lean-matchers*
+  "Retain named, kernel-checked matchers during supported definition elaboration.
+  False selects expression-only elaboration with matcher values inlined; all
+  match expressions use the same Meta.Match compiler."
+  true)
+
+(def ^:dynamic *clj-surface*
+  "Clojure surface mode for a/defn bodies: Clojure spellings either keep
+  clojure.core's meaning or are refused.  `a/defn ^:lean` binds it false for a
+  body written in Lean style; a namespace with `:ansatz/lean` metadata does so
+  for every a/defn in it (see `lean-namespace?`), and `^{:lean false}` on a name
+  opts that definition back in.  Types, propositions, theorem statements and
+  tactic terms are never in this mode."
+  true)
+
+(defn lean-namespace?
+  "True when namespace `ns` (a Namespace or a symbol) carries `:ansatz/lean`
+  metadata: its a/defn bodies are then written in Lean style, as if each name
+  had `^:lean`."
+  [ns]
+  (boolean (:ansatz/lean (meta (the-ns ns)))))
+
+(def ^:dynamic *lean-structural-matchers*
+  "Compile recursive matches with `brecOn` and generated matchers."
+  true)
