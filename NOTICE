@@ -1,0 +1,14 @@
+writ
+
+The proof kernel under src/writ/kernel is ported from Ansatz
+(https://github.com/replikativ/ansatz), Copyright 2026 Christian Weilbach,
+licensed under the Apache License, Version 2.0. The test fixture
+test/writ/kernel/fixtures/levels.edn is from the same project.
+
+Ansatz's kernel is a reimplementation of the Lean 4 kernel type checker:
+
+  Lean 4 (https://github.com/leanprover/lean4)
+  Copyright (c) 2013-2014 Microsoft Corporation
+  Licensed under the Apache License, Version 2.0
+
+The original Lean 4 kernel was authored by Leonardo de Moura.
