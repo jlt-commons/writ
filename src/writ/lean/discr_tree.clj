@@ -428,12 +428,9 @@
                                       (when (not= child-key star-key) ;; already handled
                                         (trie-match child-trie rest-keys)))
                                     children))]
-          (into (vec (concat (or star-results [])
-                             (or exact-results [])
-                             (or all-results [])))
-              ;; Also collect values at this node if we've consumed all keys
-              ;; (this handles prefix matches / extra args)
-                ))))))
+          (vec (concat (or star-results [])
+                       (or exact-results [])
+                       (or all-results []))))))))
 
 (defn- skip-one-subtree
   "Skip one full argument (1 key + its arity sub-args, recursively) from a key

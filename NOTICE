@@ -6,6 +6,9 @@ licensed under the Apache License, Version 2.0. The test fixtures in
 test/writ/kernel/fixtures are from the same project, as is
 resources/writ/kernel/init.ndjson.gz, a lean4export export of a subset of
 Lean 4's Init library (Apache 2.0, Microsoft Corporation and Lean FRO).
+The meta layer under src/writ/lean, its tests under test/writ/lean, and
+the Init instance and attribute tables in resources/writ/lean are ported
+or copied from Ansatz as well.
 
 Ansatz's kernel is a reimplementation of the Lean 4 kernel type checker:
 
