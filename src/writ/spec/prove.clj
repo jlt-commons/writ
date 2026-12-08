@@ -423,6 +423,27 @@
                                      [(str "assume." spec-ns "/" name)]))
                             (:lemmas assumed))))))
 
+(defn- total-fns
+  "The fns a law r where nothing may throw takes at their totality: those
+  of lemmas proving them total, and a totality law's own fn."
+  [target r lemmas]
+  (cond-> (into {} (for [{n :name} lemmas
+                         :let [[_ f] (re-matches #"(.+):total" (name n))]
+                         :when f]
+                     [(symbol (str target) f) :proved]))
+    (:totality r) (assoc (symbol (str target) (str (:fn r))) :self)))
+
+(defn- target-requires
+  "The :requires of the target's fns, by qualified name, as params and
+  body. One that cannot be read is kept with no body, so a call is never
+  taken to meet it."
+  [target requires]
+  (for [[f form] requires
+        :let [q (symbol (str target) (str f))
+              ok? (and (seq? form) (= 3 (count form)) (vector? (second form)))]]
+    [q {:params (if ok? (vec (second form)) [])
+        :body (when ok? (nth form 2))}]))
+
 (defn- law-prover-args
   "What prover/prove-law is given to prove law r from lemmas, replaying
   replay, steered by hint or else the law's own."
@@ -453,12 +474,7 @@
      ;; their anns admit, and a totality law's own fn, whose recursive calls
      ;; are taken at the law: by induction on the measure the static check
      ;; proved each of them descends by
-     :total-fns (when (:total r)
-                  (cond-> (into {} (for [{n :name} lemmas
-                                         :let [[_ f] (re-matches #"(.+):total" (name n))]
-                                         :when f]
-                                     [(symbol (str target) f) :proved]))
-                    (:totality r) (assoc (symbol (str target) (str (:fn r))) :self)))
+     :total-fns (when (:total r) (total-fns target r lemmas))
      ;; what an assumed fn returns is taken at its word: a
      ;; component's by the spec that checks it
      :trusted-rets (into {} (for [[f sig] assumed-sigs] [f (:ret sig)]))
@@ -468,14 +484,7 @@
                                           [q {:params (vec (second form)) :body (nth form 2)}]))
                                ;; a fn of the target taken at its totality is
                                ;; called on what its :requires admits
-                               (when (:total r)
-                                 ;; one it cannot read is kept with no body, so
-                                 ;; the call is never taken to meet it
-                                 (for [[f form] requires
-                                       :let [q (symbol (str target) (str f))
-                                             ok? (and (seq? form) (= 3 (count form)) (vector? (second form)))]]
-                                   [q {:params (if ok? (vec (second form)) [])
-                                       :body (when ok? (nth form 2))}])))
+                               (when (:total r) (target-requires target requires)))
      :guards (set (for [[_ r] refs] (symbol (str spec-ns) (str (:pred-name r)))))
      ;; a law a test refuted is tried only to catch a
      ;; prover that would prove it: briefly

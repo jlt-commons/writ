@@ -105,7 +105,7 @@
   {:path "src/writ/spec/prop.clj"
    :sha256 "a215bb717e792c929162d2a4075108862e208984ebb1c67212f158533692a32e"}
   {:path "src/writ/spec/prove.clj"
-   :sha256 "b18dc75c7326e3711f98c127cf3c14a270512fff7b86c3401d4652622fe71030"}
+   :sha256 "3205def8da3dd8c297a6fcb07b38d9a761f1f093a9115f8870e27c8f8d38a219"}
   {:path "src/writ/spec/report.clj"
    :sha256 "bce3e50e611d57afef0cdb6938fb65ad2821983744c21efb727657dee575a60d"}
   {:path "src/writ/spec/static.clj"

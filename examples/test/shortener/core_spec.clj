@@ -12,7 +12,7 @@
   A link store the laws use is always one the shortener could have built:
   `store-of` shortens a generated list of URLs into an empty store."
   (:require [clojure.string :as str]
-            [shortener.core :refer [handle]]
+            [shortener.core :refer [alphabet handle]]
             [writ.spec :refer [spec data ann refine graph flow law calls assume]]))
 
 (spec shortener.core)
@@ -26,7 +26,7 @@
 (data Reply (Created String) (Found String) (Text Nat String))
 
 (ann encode-id     [Nat -> String])
-(ann decode-id     [String -> Nat])
+(ann decode-id     [Code -> Nat])
 (ann valid-code?   [String -> Bool])
 (ann valid-url?    [String -> Bool])
 (ann normalize-url [String -> String])
@@ -38,8 +38,15 @@
 
 ;; --- the state graph ---------------------------------------------------------------
 
-;; what encode-id hands out: one to eleven letters and digits
-(refine Code [s String] (boolean (re-matches #"[0-9a-zA-Z]{1,11}" s)))
+;; the number a code's digits spell, however large
+(defn spelled [s]
+  (reduce (fn [n c] (+' (*' n 62) (str/index-of alphabet (str c)))) 0 s))
+
+;; what encode-id hands out: one to eleven letters and digits that spell
+;; an id. Eleven digits spell numbers past the largest, so not every
+;; eleven-digit code stands for one.
+(refine Code [s String]
+  (boolean (and (re-matches #"[0-9a-zA-Z]{1,11}" s) (<= (spelled s) Long/MAX_VALUE))))
 
 ;; a URL as it is stored: no surrounding space
 (refine Trimmed [s String] (= s (str/trim s)))
