@@ -24,8 +24,11 @@
 
 ;; --- the flow of a request ---------------------------------------------------------
 
-;; a wait is never shorter than the base or longer than the cap
-(refine Delay [ms Nat] (<= base-ms ms cap-ms))
+;; a wait is never shorter than the base or longer than the cap; built
+;; into that range, since a generated Nat seldom lands in it
+(defn into-wait [ms] (+ base-ms (mod ms (inc (- cap-ms base-ms)))))
+
+(refine Delay [ms Nat] (<= base-ms ms cap-ms) {:build into-wait})
 
 ;; an HTTP status, or 0 when no response came back
 (refine Status [n Nat] (<= n 599))
@@ -68,10 +71,10 @@
 
 (law every-other-status-has-failed
   (forall [n Nat, band Nat]
-    (=> (not (or (<= 200 (in-band (* 100 (mod band 7)) n) 299)
-                 (contains? redirects (in-band (* 100 (mod band 7)) n))
-                 (contains? transient (in-band (* 100 (mod band 7)) n))))
-        (= [:Failed] (classify (in-band (* 100 (mod band 7)) n))))))
+    (=> (not (or (<= 200 (in-band (* 100 (mod band 6)) n) 299)
+                 (contains? redirects (in-band (* 100 (mod band 6)) n))
+                 (contains? transient (in-band (* 100 (mod band 6)) n))))
+        (= [:Failed] (classify (in-band (* 100 (mod band 6)) n))))))
 
 ;; --- waiting -----------------------------------------------------------------------
 

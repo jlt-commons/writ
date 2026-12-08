@@ -28,7 +28,7 @@
 (ann encode-id [Id -> Code])
 (ann decode-id [Code -> Id])
 (ann valid-code? [Text -> Verdict])
-(ann valid-url? [Url -> Verdict])
+(ann valid-url? [Text -> Verdict])
 (ann normalize-url [Text -> Url])
 (ann route [Method String -> Route])
 (ann shorten [Links String -> Result])
