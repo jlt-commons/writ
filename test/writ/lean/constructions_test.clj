@@ -5,13 +5,17 @@
   oracle, from test/lean/constructions.lean in Ansatz).  The frontend tests
   of Ansatz declare their inductives through the elaborator; here the same
   blocks go straight to the kernel's add-inductive and then through Lean's
-  mkAuxConstructions sequence (writ.lean.inductive-support).
+  mkAuxConstructions sequence (writ.lean.inductive-support).  The Spin
+  theorems Ansatz proves by (rfl) are proved by (rfl) in that env; its runs
+  of the compiled spin-program are asked of the kernel.
 
   Ported from Ansatz's test/ansatz/constructions_test.clj (Apache 2.0).
   See NOTICE."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [writ.kernel.export :as export]
+            [writ.lean.attrs :as attrs]
+            [writ.lean.core :as a]
             [writ.kernel.inductive :as kind]
             [writ.lean.test-env :as test-env]
             [writ.lean.env :as env]
@@ -113,6 +117,12 @@
     (doseq [t ["Tree" "Forest"]]
       (check-generated-block out t))))
 
+(defn- proof-env
+  "env with Lean's bundled Init metadata (the instance registry the elaborator reads), as a
+  proof session has it."
+  [env]
+  (attrs/with-bundled-metadata env))
+
 (deftest functional-recursive-fields-compute-in-kernel
   ;; Ansatz's spin-bind / spin-run, written as kernel terms over the generated Spin
   (let [out (s/copy-inductive @oracle @oracle "T10Reference.Spin" generated)
@@ -139,29 +149,29 @@
         defn* (fn [env nm ty v] (env/check-constant env (env/mk-def (n nm) [] ty v :hints {:regular 1})))
         out (-> out
                 (defn* "spinBind" (pi [s spin f (s/arrow nat spin)] spin) bind)
-                (defn* "spinRun" (pi [fuel nat s spin] nat) run))
-        refl (fn [t x] (ap (c "Eq.refl" l1) t x))]
+                (defn* "spinRun" (pi [fuel nat s spin] nat) run))]
     (doseq [suffix ["casesOn" "recOn" "below" "brecOn" "noConfusion"]]
       (is (some? (lookup out (str "T10Generated.Spin." suffix))) suffix))
     (testing "spin-bind-pure: bind (pure v) f = f v by rfl"
-      (is (env/verifies? out
-                         (pi [v nat f (s/arrow nat spin)] (s/eq spin (ap (c "spinBind") (sp "pure" v) f) (e/app f v)))
-                         (fun [v nat f (s/arrow nat spin)] (refl spin (e/app f v))))))
-    (let [program (fn [fuel x]
-                    (ap (c "spinRun") fuel
-                        (ap (c "spinBind") (sp "await" x (fun [y nat] (sp "yield" (e/lit-nat 9) (sp "pure" y))))
-                            (fun [y nat] (sp "pure" (add y (e/lit-nat 2)))))))]
-      (testing "spin-program-kernel: run 4 (...) = n + 2 by rfl"
-        (is (env/verifies? out (pi [m nat] (s/eq nat (program (e/lit-nat 4) m) (add m (e/lit-nat 2))))
-                           (fun [m nat] (refl nat (add m (e/lit-nat 2)))))))
-      (testing "fuel exhausted and sufficient"
-        (let [st (tc/mk-tc-state out)
-              fuel-program (fn [k] (ap (c "spinRun") (e/lit-nat k)
-                                       (sp "await" (e/lit-nat 3)
-                                           (fun [y nat] (sp "yield" (e/lit-nat 9) (sp "pure" (add y (e/lit-nat 2))))))))]
-          (is (= [0 0 0 5 5]
-                 (mapv (fn [k] (first (filter #(tc/is-def-eq st (fuel-program k) (e/lit-nat %)) [0 5])))
-                       (range 5)))))))))
+      (is (some? (lookup (a/prove-theorem 'spin-bind-pure '[v :- Nat, f :- (=> Nat T10Generated.Spin)]
+                                          '(= T10Generated.Spin (spinBind (T10Generated.Spin.pure v) f) (f v))
+                                          '[(rfl)] {:env (proof-env out)})
+                         "spin-bind-pure"))))
+    (testing "spin-program-kernel: run 4 (...) = n + 2 by rfl"
+      (is (some? (lookup (a/prove-theorem 'spin-program-kernel '[m :- Nat]
+                                          '(= Nat (spinRun 4 (spinBind (T10Generated.Spin.await m (fn [y :- Nat] (T10Generated.Spin.yield 9 (T10Generated.Spin.pure y))))
+                                                                       (fn [y :- Nat] (T10Generated.Spin.pure (+ y 2)))))
+                                                  (+ m 2))
+                                          '[(rfl)] {:env (proof-env out)})
+                         "spin-program-kernel"))))
+    (testing "fuel exhausted and sufficient"
+      (let [st (tc/mk-tc-state out)
+            fuel-program (fn [k] (ap (c "spinRun") (e/lit-nat k)
+                                     (sp "await" (e/lit-nat 3)
+                                         (fun [y nat] (sp "yield" (e/lit-nat 9) (sp "pure" (add y (e/lit-nat 2))))))))]
+        (is (= [0 0 0 5 5]
+               (mapv (fn [k] (first (filter #(tc/is-def-eq st (fuel-program k) (e/lit-nat %)) [0 5])))
+                     (range 5))))))))
 
 ;; --- enum noConfusion against both preludes ------------------------------------------------
 

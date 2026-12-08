@@ -74,9 +74,10 @@
 
 (defn rfl?
   "Does the closed equation stmt (surface syntax, `(= T a b)`) hold by
-  reflexivity, the kernel reducing a and b to one term?  Ansatz states
-  these as theorems proved by (rfl), a tactic of step 3; here the statement
-  is elaborated and Eq.refl checked by the kernel."
+  reflexivity, the kernel reducing a and b to one term?  Stands in for
+  Ansatz's runs of a compiled function ((= v (f args...)) on its Clojure
+  Var): the statement is elaborated and Eq.refl checked by the kernel.
+  Where Ansatz proves a theorem by (rfl), the tests run the tactic."
   [stmt]
   (let [t (elaborate/elaborate (env) stmt)
         [h [ty _ b]] (e/get-app-fn-args t)]

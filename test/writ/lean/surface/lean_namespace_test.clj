@@ -3,8 +3,7 @@
   style, as if every name had ^:lean; ^{:lean false} opts one definition back
   into Clojure surface mode.  The setting is read from *ns* when a/defn
   expands, so it is lexical.  The kernel evaluates in place of Ansatz's
-  compiled functions; a guarded Nat subtraction in Clojure mode needs omega to
-  discharge its obligation and waits for tactics.
+  compiled functions.
 
   Ported from Ansatz's test/ansatz/surface/lean_namespace_test.clj (Apache
   2.0).  See NOTICE."
@@ -49,8 +48,10 @@
     (is (= :nat-sub-may-be-negative
            (outcome lean-ns '(writ.lean.core/defn ^{:lean false} ^Nat lnsopt-sub-clj [^Nat a ^Nat b]
                                (- a b)))))
-    ;; a guarded subtraction's obligation is discharged by omega, which waits for tactics
-    )
+    (is (= :accepted
+           (outcome lean-ns '(writ.lean.core/defn ^{:lean false} ^Nat lnsopt-sub-guarded [^Nat a ^Nat b]
+                               (if (<= b a) (- a b) 0)))))
+    (is (runs-to? '(lnsopt-sub-guarded 5 3) 2)))
   (testing "^:lean in a lean namespace is still Lean style"
     (is (= :accepted (outcome lean-ns '(writ.lean.core/defn ^:lean ^Nat lnsopt-sub-explicit [^Nat a ^Nat b]
                                          (- a b)))))))

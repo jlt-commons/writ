@@ -4,11 +4,14 @@
   unfolds what Lean's mode unfolds; implicit arguments are compared at
   .implicit; numerals by value; unification hints, Init's and declared
   ones.  The definitions Ansatz elaborates (a/defn, a/unif-hint) are built
-  here as terms.  The tests that run simp wait for simp.
+  here as terms; the simp tests run in a session (Ansatz's setup fixture)
+  with mt-in-range and the theorem mt_Int_lt.
 
   Ported from Ansatz's test/ansatz/meta_transparency_test.clj (Apache
   2.0).  See NOTICE."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [writ.lean.core :as a]
+            [writ.lean.core-support :as cs]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
@@ -16,6 +19,14 @@
             [writ.lean.name :as name]
             [writ.lean.tc :as tc]
             [writ.lean.test-env :as test-env]))
+
+(defn- setup [f]
+  (binding [a/*verbose* false]
+    (a/defn mt-in-range [i :- Int] Bool (<= i 9223372036854775807))
+    (a/theorem mt_Int_lt [x :- Int, y :- Int] (= Prop (Int.lt x y) (< x y)) (rfl))
+    (f)))
+
+(use-fixtures :once cs/isolated-session setup)
 
 (def ^:private l0 lvl/zero)
 (def ^:private prop (e/sort' l0))
@@ -90,6 +101,25 @@
      (some? (binding [meta/*transparency* mode]
               (meta/is-def-eq meta/empty-context st x y))))))
 
+(defn- run-simp
+  "Prove `prop` over `params` with `tactics` in the session: :proved, or the
+  exception's class.  (Ansatz runs it on a 4 MB thread stack to catch a
+  StackOverflowError; Chez grows its stack, so here it runs in place.)"
+  [params prop tactics]
+  (try (binding [a/*verbose* false]
+         (a/prove-theorem (gensym "mt-fact") params prop tactics))
+       :proved
+       (catch Throwable x (class x))))
+
+(deftest simp-does-not-unfold-when-comparing
+  (testing "simp's equal-branches check on `if k = 0 then mt-in-range ↑(k + 1) else mt-in-range ↑k`"
+    ;; with the kernel's unrestricted defeq this overflowed a 4 MB stack; it now fails at once,
+    ;; and simp ends with the goal open (a proof-incomplete error, not a StackOverflowError)
+    (is (= clojure.lang.ExceptionInfo
+           (run-simp '[k :- Nat]
+                     '(= Bool (if (= k 0) (mt-in-range (Int.ofNat (+ k 1))) (mt-in-range (Int.ofNat k))) true)
+                     '[(simp)])))))
+
 (deftest each-mode-unfolds-what-lean-unfolds
   (let [n (e/fvar n-id)]
     (testing "n - 3 =?= Nat.sub n 3: Nat.sub and instHSub are instance-reducible"
@@ -123,6 +153,14 @@
       (is (defeq-with-n :reducible (one-list (add n (nat 2))) (one-list (e/app (c "Nat.succ") (add n (nat 1)))))))
     (testing "[n + 2] =?= [n + 3] is refused"
       (is (not (defeq-with-n :reducible (one-list (add n (nat 2))) (one-list (add n (nat 3)))))))))
+
+(deftest an-assignment-compares-types-at-instances-for-an-instance
+  ;; Lean v4.36.0 ExprDefEq.lean checkTypesAndAssign: `decide_eq_true_eq`'s `[Decidable p]`, with
+  ;; `p := Int.lt x 100`, takes `Int.decLt x 100 : Decidable (x < 100)`; LT.lt unfolds through
+  ;; its instance at `.instances` (test/lean/transparency_modes.lean)
+  (is (= :proved
+         (run-simp '[x :- Int, h :- (= Bool (Decidable.decide (Int.lt x 100) (Int.decLt x 100)) true)]
+                   '(< x 100) '[(simp [mt_Int_lt] at h) (exact h)]))))
 
 (deftest not-unifies-with-its-arrow-through-inits-hint
   (let [n (e/fvar n-id)

@@ -3,16 +3,20 @@
   Init.  Lean parity: Ansatz's test/lean-parity/dsl/injectivity.lean
   (observed with Lean v4.36.0).  Ansatz declares the inductives through
   its elaborator and states the expected types in surface syntax; here
-  both are kernel terms.
+  both are kernel terms, and the theorems that use them are proved by
+  tactics in that env (prove-theorem with {:env}).
 
   Ported from Ansatz's test/ansatz/injectivity_test.clj (Apache 2.0).  See
   NOTICE."
   (:require [clojure.test :refer [deftest testing is]]
+            [writ.lean.attrs :as attrs]
+            [writ.lean.core :as a]
             [writ.lean.test-env :as test-env]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.inductive-support :as s :refer [n c ap l1 prop type0 nat pi fun]]
             [writ.lean.level :as lvl]
+            [writ.lean.name :as name]
             [writ.lean.tc :as tc]
             [writ.lean.meta.constructions.injective :as injective]))
 
@@ -27,12 +31,18 @@
 (defn- fixture-env
   "Ansatz's fixture: InjT, InjPos (a structure with a proof field), InjS, InjOnly (only a proof
   field, so a Prop) and the indexed family InjV, each with its constructions and
-  mk-injective-theorems."
+  mk-injective-theorems, C.injEq a simp lemma (the front end's derive-injectivity!)."
   [env]
   (let [injt (c "InjT") injpos (c "InjPos") injs (c "InjS") injonly (c "InjOnly")
         injv (fn [a k] (ap (c "InjV") a k))
+        ;; as the front end's derive-injectivity!: C.injEq is registered as a simp lemma
         add (fn [env lps np types]
-              (injective/mk-injective-theorems (s/define-inductive env lps np types) (str (ffirst types))))]
+              (let [env' (injective/mk-injective-theorems (s/define-inductive env lps np types) (str (ffirst types)))
+                    ctors (:ctors (s/lookup env' (str (ffirst types))))]
+                (first (attrs/import-attr-tuples
+                        env' (vec (for [k ctors :when (env/lookup env' (name/mk-str k "injEq"))]
+                                    ["simp" (str k ".injEq") nil 1000]))
+                        {}))))]
     (-> env
         (add [] 0 [["InjT" type0 [["InjT.a" (pi [x nat y bool] injt)] ["InjT.b" injt]]]])
         (add [] 0 [["InjPos" type0 [["InjPos.mk" (pi [n nat h (lt (e/lit-nat 0) n)] injpos)]]]])
@@ -85,13 +95,23 @@
              "InjS.mk.inj" "InjS.mk.injEq"]]
     (is (env/thm? (ci s)) s)
     (is (env/verifies? @env* (:type (ci s)) (:value (ci s))) s))
+  (is (contains? (env/get-extension @env* :simp-lemmas #{}) "InjT.a.injEq"))
+  (is (not (contains? (env/get-extension @env* :simp-lemmas #{}) "InjT.a.inj")))
   (testing "inj-t-uses-inj: (InjT.a.inj h).1 proves x = y"
-    (let [a #(ap (c "InjT.a") %1 %2)]
-      (is (env/verifies? @env*
-                         (pi [x nat y nat b bool d bool h (eq1 (c "InjT") (a x b) (a y d))] (eq1 nat x y))
-                         (fun [x nat y nat b bool d bool h (eq1 (c "InjT") (a x b) (a y d))]
-                              (ap (c "And.left") (eq1 nat x y) (eq1 bool b d)
-                                  (ap (c "InjT.a.inj") x b y d h))))))))
+    (let [env' (a/prove-theorem 'inj-t-uses-inj '[x :- Nat, y :- Nat, b :- Bool, c :- Bool,
+                                                  h :- (= InjT (InjT.a x b) (InjT.a y c))]
+                                '(= Nat x y)
+                                '[(exact (And.left (InjT.a.inj h)))]
+                                {:env @env*})]
+      (is (some? (env/lookup env' (n "inj-t-uses-inj")))))))
+
+(deftest inj-eq-rewrites-in-simp
+  (let [env' (a/prove-theorem 'inj-t-simp '[x :- Nat, y :- Nat, b :- Bool, c :- Bool,
+                                            h :- (= InjT (InjT.a x b) (InjT.a y c))]
+                              '(= Nat x y)
+                              '[(simp at h) (exact (And.left h))]
+                              {:env @env*})]
+    (is (some? (env/lookup env' (n "inj-t-simp"))) "Lean: simp at h; exact h.1")))
 
 (deftest opt-param-defaults-do-not-fix-fields
   (testing "Lean elimOptParam: i : optParam Nat n is a Nat; only i is shared, n is equated"

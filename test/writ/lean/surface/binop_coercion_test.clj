@@ -4,7 +4,7 @@
   over the coercion order; Nat leaves in an Int tree are coerced,
   `↑n = @Nat.cast Int instNatCastInt n`.  Ansatz implements the Nat < Int
   part of the order.  The kernel evaluates in place of Ansatz's compiled
-  functions; the omega-proved proposition waits for tactics.
+  functions.
 
   Ported from Ansatz's test/ansatz/surface/binop_coercion_test.clj (Apache
   2.0).  See NOTICE."
@@ -49,7 +49,10 @@
   (is (runs-to? '(bc-lt 2 5) 'true))
   (a/defn ^Int bc-max [^Nat n ^Int i] (if (< n i) i 0))
   (is (runs-to? '(bc-max 2 -5) 0))
-  (is (runs-to? '(bc-max 2 5) 5)))
+  (is (runs-to? '(bc-max 2 5) 5))
+  (testing "in a proposition, (<= 0 (+ n i)) is at Int with n coerced"
+    (a/theorem bc-prop [n :- Nat, i :- Int, h :- (= i 3)] (<= 0 (+ n i)) (omega))
+    (is (cs/has? "bc-prop"))))
 
 (deftest nat-trees-are-unchanged
   (a/defn ^Nat bc-nat [^Nat a ^Nat b] (+ a (* 2 b)))

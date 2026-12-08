@@ -1,8 +1,7 @@
 (ns writ.lean.meta-test
   "The metavariable context, zonking, checked assignment, and the meta
-  layer's inference, whnf and unification with metavariables.  The
-  tactic-level tests (proof states, extract parity, apply/exact/induction)
-  wait for the tactics.
+  layer's inference, whnf and unification with metavariables, and the
+  tactic-level tests (proof states, extract parity, apply/exact/induction).
 
   Ported from Ansatz's test/ansatz/meta_test.clj (Apache 2.0).  See NOTICE."
   (:require [clojure.test :refer [deftest is testing]]
@@ -13,7 +12,12 @@
             [writ.lean.meta :as meta]
             [writ.lean.name :as name]
             [writ.lean.reduce :as red]
-            [writ.lean.tc :as tc]))
+            [writ.lean.surface.elaborate :as elab]
+            [writ.lean.tactic.basic :as basic]
+            [writ.lean.tactic.extract :as extract]
+            [writ.lean.tactic.proof :as proof]
+            [writ.lean.tc :as tc]
+            [writ.lean.test-env :as test-env]))
 
 (deftest assigned-metavariable-scan-handles-deep-and-shared-expressions
   (let [mv (e/mvar 7001)
@@ -27,6 +31,25 @@
     (is (not (meta/has-assigned-mvar? meta/empty-context shared)))
     (is (meta/has-assigned-mvar? delayed shared))
     (is (not (meta/has-assigned-mvar? assigned (e/lit-nat 0))))))
+
+(defn- require-init-medium []
+  (or @test-env/env
+      (throw (ex-info "bundled Init unavailable" {}))))
+
+(defn- local-id [ps local-name]
+  (some (fn [[id d]]
+          (when (and (= :local (:tag d))
+                     (= (str local-name) (str (:name d))))
+            id))
+        (:lctx (proof/current-goal ps))))
+
+(defn- assert-meta-extract-closes
+  "The metacontext assignment graph must close over the root: every tactic in
+   the proof produced a checked assignment and zonking reaches a closed term."
+  [ps]
+  (let [meta-term (extract/extract ps)]
+    (is (proof/solved? ps))
+    (is (meta/closed-expr? (:meta-mctx ps) meta-term))))
 
 (deftest zonk-instantiates-expression-and-level-mvars
   (testing "direct expression and level assignments are chased together"
@@ -280,6 +303,243 @@
       (is (= [2 3] (meta/mvar-dependencies mctx 1)))
       (is (= [1 2 3] (meta/expr-mvar-dependencies mctx (e/mvar 1)))))))
 
+(deftest proof-state-mirrors-legacy-assignments-into-meta-mctx
+  (testing "a solved tactic proof can be read as a zonked root mvar"
+    (let [prop (e/sort' lvl/zero)
+          ;; ∀ (p : Prop), p -> p
+          goal-type (e/forall' "p" prop
+                               (e/forall' "h" (e/bvar 0) (e/bvar 1) :default)
+                               :default)
+          [ps root] (proof/start-proof (env/empty-env) goal-type)
+          ps (-> ps
+                 (basic/intro "p")
+                 (basic/intro "h")
+                 (basic/assumption))
+          meta-term (extract/extract-meta ps)]
+      (assert-meta-extract-closes ps)
+      (is (= meta-term (meta/zonk-expr (:meta-mctx ps) (e/mvar root))))
+      (is (meta/closed-expr? (:meta-mctx ps) meta-term)))))
+
+(deftest proof-state-declarations-live-in-metacontext
+  (testing "declarations and assignments live only in :meta-mctx"
+    (let [prop (e/sort' lvl/zero)
+          [ps root] (proof/start-proof (env/empty-env) prop)
+          assignment {:kind :exact :term prop}
+          ps' (proof/assign-mvar ps root assignment)]
+      (is (= prop (proof/mvar-type ps root)))
+      (is (= prop (:type (meta/expr-decl (:meta-mctx ps) root))))
+      (is (nil? (:mctx ps)))
+      (is (nil? (:recipes ps')))
+      (is (= prop (meta/expr-assignment (:meta-mctx ps') root))))))
+
+(deftest verify-rejects-raw-metavariables-at-kernel-boundary
+  (testing "extraction cannot pass raw mvars to the kernel checker"
+    (let [prop (e/sort' lvl/zero)
+          [ps root] (proof/start-proof (env/empty-env) prop)
+          ps (proof/assign-mvar ps root {:kind :exact :term (e/mvar 999)})]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"metavariables"
+                            (extract/verify ps))))))
+
+(deftest proof-assignment-mirror-rejects-cyclic-meta-assignment
+  (testing "tactic assignment cannot write a self-referential term into :meta-mctx"
+    (let [prop (e/sort' lvl/zero)
+          [ps root] (proof/start-proof (env/empty-env) prop)]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cyclic"
+                            (proof/assign-mvar ps root {:kind :exact :term (e/mvar root)})))
+      (is (nil? (meta/expr-assignment (:meta-mctx ps) root))))))
+
+(deftest extract-meta-parity-for-apply
+  (testing "apply assignments are mirrored as an mvar application spine"
+    (let [prop (e/sort' lvl/zero)
+          ;; ∀ (p q : Prop), (p -> q) -> p -> q
+          goal-type (e/forall' "p" prop
+                               (e/forall' "q" prop
+                                          (e/forall' "h" (e/forall' "_" (e/bvar 1) (e/bvar 1) :default)
+                                                     (e/forall' "hp" (e/bvar 2) (e/bvar 2) :default)
+                                                     :default)
+                                          :default)
+                               :default)
+          [ps _] (proof/start-proof (env/empty-env) goal-type)
+          ps (basic/intros ps ["p" "q" "h" "hp"])
+          goal (proof/current-goal ps)
+          h-id (some (fn [[id d]] (when (= "h" (str (:name d))) id)) (:lctx goal))
+          ps (basic/apply-tac ps (e/fvar h-id))
+          ps (basic/assumption ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest extract-meta-parity-for-have
+  (testing "have assignments are mirrored with delayed abstraction over the new hypothesis"
+    (let [prop (e/sort' lvl/zero)
+          ;; ∀ (p : Prop), p -> p
+          goal-type (e/forall' "p" prop
+                               (e/forall' "h" (e/bvar 0) (e/bvar 1) :default)
+                               :default)
+          [ps _] (proof/start-proof (env/empty-env) goal-type)
+          ps (basic/intros ps ["p" "h"])
+          goal (proof/current-goal ps)
+          p-id (some (fn [[id d]] (when (= "p" (str (:name d))) id)) (:lctx goal))
+          ps (basic/have-tac ps "k" (e/fvar p-id))
+          ps (basic/assumption ps)
+          ps (basic/assumption ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest extract-meta-parity-for-simp-reduce-child
+  (testing "whnf-goal delegates through a child mvar that meta extraction can zonk"
+    (let [prop (e/sort' lvl/zero)
+          type1 (e/sort' (lvl/succ lvl/zero))
+          reduced (e/forall' "h" prop prop :default)
+          goal-type (e/let' "P" type1 prop reduced)
+          [ps _] (proof/start-proof (env/empty-env) goal-type)
+          ps (basic/whnf-goal ps)
+          ps (basic/intro ps "h")
+          ps (basic/assumption ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest extract-meta-parity-for-cases
+  (testing "case split branches are mirrored with delayed abstraction"
+    (let [env (require-init-medium)
+          bool-t (e/const' (name/from-string "Bool") [])
+          u1 (lvl/succ lvl/zero)
+          eq-name (name/from-string "Eq")
+          eq-bb (e/app* (e/const' eq-name [u1]) bool-t (e/bvar 0) (e/bvar 0))
+          goal-type (e/forall' "b" bool-t eq-bb :default)
+          [ps _] (proof/start-proof env goal-type)
+          ps (basic/intro ps "b")
+          goal (proof/current-goal ps)
+          b-id (some (fn [[id d]] (when (= "b" (str (:name d))) id)) (:lctx goal))
+          ps (basic/cases ps b-id)
+          ps (basic/rfl ps)
+          ps (basic/rfl ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest extract-meta-parity-for-rewrite
+  (testing "rewrite assignments are mirrored through Eq.ndrec transport"
+    (let [env (require-init-medium)
+          nat (e/const' (name/from-string "Nat") [])
+          u1 (lvl/succ lvl/zero)
+          eq-name (name/from-string "Eq")
+          eq-ab (e/app* (e/const' eq-name [u1]) nat (e/bvar 1) (e/bvar 0))
+          eq-ba (e/app* (e/const' eq-name [u1]) nat (e/bvar 1) (e/bvar 2))
+          goal-type (e/forall' "a" nat
+                               (e/forall' "b" nat
+                                          (e/forall' "h" eq-ab eq-ba :default)
+                                          :default)
+                               :default)
+          [ps _] (proof/start-proof env goal-type)
+          ps (basic/intros ps ["a" "b" "h"])
+          ps (basic/rewrite ps (e/fvar (local-id ps "h")))
+          ps (basic/rfl ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest extract-meta-parity-for-generalize
+  (testing "generalize assignments are mirrored as child application to the original term and rfl"
+    (let [env (require-init-medium)
+          nat (e/const' (name/from-string "Nat") [])
+          u1 (lvl/succ lvl/zero)
+          eq-name (name/from-string "Eq")
+          eq-nn (e/app* (e/const' eq-name [u1]) nat (e/bvar 0) (e/bvar 0))
+          goal-type (e/forall' "n" nat eq-nn :default)
+          [ps _] (proof/start-proof env goal-type)
+          ps (basic/intro ps "n")
+          ps (basic/generalize ps (e/fvar (local-id ps "n")) "x" "h")
+          ps (basic/intro ps "x")
+          ps (basic/intro ps "h")
+          ps (basic/rfl ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest extract-meta-parity-for-revert
+  (testing "revert assignments are mirrored as child application to the reverted hypothesis"
+    (let [prop (e/sort' lvl/zero)
+          goal-type (e/forall' "p" prop
+                               (e/forall' "h" (e/bvar 0) (e/bvar 1) :default)
+                               :default)
+          [ps _] (proof/start-proof (env/empty-env) goal-type)
+          ps (basic/intros ps ["p" "h"])
+          ps (basic/revert ps (local-id ps "h"))
+          ps (basic/intro ps "h")
+          ps (basic/assumption ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest extract-meta-parity-for-exfalso
+  (testing "exfalso assignments are mirrored through False.elim"
+    (let [prop (e/sort' lvl/zero)
+          false-type (e/const' (name/from-string "False") [])
+          goal-type (e/forall' "p" prop
+                               (e/forall' "h" false-type (e/bvar 1) :default)
+                               :default)
+          [ps _] (proof/start-proof (env/empty-env) goal-type)
+          ps (basic/intros ps ["p" "h"])
+          ps (basic/exfalso ps)
+          ps (basic/assumption ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest extract-meta-parity-for-subst
+  (testing "subst assignments are mirrored by replacing the child mvar in the prebuilt ndrec term"
+    (let [env (require-init-medium)
+          nat (e/const' (name/from-string "Nat") [])
+          u1 (lvl/succ lvl/zero)
+          eq-name (name/from-string "Eq")
+          eq-ab (e/app* (e/const' eq-name [u1]) nat (e/bvar 1) (e/bvar 0))
+          eq-bb (e/app* (e/const' eq-name [u1]) nat (e/bvar 1) (e/bvar 1))
+          goal-type (e/forall' "a" nat
+                               (e/forall' "b" nat
+                                          (e/forall' "h" eq-ab eq-bb :default)
+                                          :default)
+                               :default)
+          [ps _] (proof/start-proof env goal-type)
+          ps (basic/intros ps ["a" "b" "h"])
+          ps (basic/subst ps (local-id ps "h"))
+          ps (basic/rfl ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest extract-meta-parity-for-clear
+  (testing "clear assignments are mirrored as a transparent child proof"
+    (let [env (require-init-medium)
+          nat (e/const' (name/from-string "Nat") [])
+          u1 (lvl/succ lvl/zero)
+          eq-name (name/from-string "Eq")
+          eq-nn (e/app* (e/const' eq-name [u1]) nat (e/bvar 1) (e/bvar 1))
+          goal-type (e/forall' "n" nat
+                               (e/forall' "m" nat eq-nn :default)
+                               :default)
+          [ps _] (proof/start-proof env goal-type)
+          ps (basic/intros ps ["n" "m"])
+          ps (basic/clear ps (local-id ps "m"))
+          ps (basic/rfl ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest extract-meta-parity-for-by-cases
+  (testing "Bool by-cases assignments are mirrored as Bool.rec over branch subgoals"
+    (let [env (require-init-medium)
+          bool-t (e/const' (name/from-string "Bool") [])
+          u1 (lvl/succ lvl/zero)
+          eq-name (name/from-string "Eq")
+          eq-bb (e/app* (e/const' eq-name [u1]) bool-t (e/bvar 0) (e/bvar 0))
+          goal-type (e/forall' "b" bool-t eq-bb :default)
+          [ps _] (proof/start-proof env goal-type)
+          ps (basic/intro ps "b")
+          ps (basic/by-cases ps (e/fvar (local-id ps "b")))
+          ps (basic/rfl ps)
+          ps (basic/rfl ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest extract-meta-parity-for-by-cases-dec
+  (testing "Decidable by-cases assignments are mirrored as Decidable.casesOn"
+    (let [env (require-init-medium)
+          prop (e/sort' lvl/zero)
+          dec-name (name/from-string "Decidable")
+          goal-type (e/forall' "p" prop
+                               (e/forall' "dec" (e/app* (e/const' dec-name []) (e/bvar 0))
+                                          (e/forall' "hp" (e/bvar 1) (e/bvar 2) :default)
+                                          :default)
+                               :default)
+          [ps _] (proof/start-proof env goal-type)
+          ps (basic/intros ps ["p" "dec" "hp"])
+          ps (basic/by-cases-dec ps (e/fvar (local-id ps "p")) (e/fvar (local-id ps "dec")))
+          ps (basic/assumption ps)
+          ps (basic/assumption ps)]
+      (assert-meta-extract-closes ps))))
+
 (deftest occurs-check-follows-delayed-assignments
   (testing "?m := f ?d is cyclic when ?d's delayed pending mvar is ?m"
     (let [prop (e/sort' lvl/zero)
@@ -345,6 +605,53 @@
       ;; under a delayed-abstraction wrapper the abstracted fvars are in scope
       (is (meta/checked-assign-expr
            mctx 1 (e/lam "x" prop (meta/abstract-fvars (e/mvar 2) [42]) :default))))))
+
+(deftest apply-telescope-holes-unify-in-exact
+  (testing "MIGRATION ACCEPTANCE (fvar->mvar): after `apply Nat.le_trans` the
+   shared ?b hole must be solvable by exact's elaboration path, like Lean.
+   `assumption` solves it via the mvar-aware unifier and, since the apply
+   telescope mints real Expr.mvar holes, `exact h1` unifies it through the
+   one shared metacontext as well."
+    (let [env (require-init-medium)
+          gt (elab/elaborate-check env '(forall [a Nat]
+                                                (forall [c Nat]
+                                                        (=> (<= Nat a 10)
+                                                            (=> (<= Nat 10 c)
+                                                                (<= Nat a c))))))
+          [ps _] (proof/start-proof env gt)
+          ps (basic/intros ps ["a" "c" "h1" "h2"])
+          ps (basic/apply-tac ps (e/const' (name/from-string "Nat.le_trans") []))
+          ps (basic/exact-form ps 'h1)
+          ps (basic/exact-form ps 'h2)]
+      (is (proof/solved? ps))
+      (is (some? (extract/verify ps))))))
+
+(deftest apply-telescope-holes-solve-via-assumption
+  (testing "assumption determines a shared telescope hole and both extract
+   paths agree (holes solved by unification have mctx assignments, no recipe)"
+    (let [env (require-init-medium)
+          gt (elab/elaborate-check env '(forall [a Nat]
+                                                (forall [c Nat]
+                                                        (=> (<= Nat a 10)
+                                                            (=> (<= Nat 10 c)
+                                                                (<= Nat a c))))))
+          [ps _] (proof/start-proof env gt)
+          ps (basic/intros ps ["a" "c" "h1" "h2"])
+          ps (basic/apply-tac ps (e/const' (name/from-string "Nat.le_trans") []))
+          ps (basic/assumption ps)
+          ps (basic/assumption ps)]
+      (assert-meta-extract-closes ps))))
+
+(deftest induction-refuses-goal-with-open-holes
+  (testing "Lean parity: no motive over a goal type carrying an unassigned mvar"
+    (let [env (require-init-medium)
+          gt (elab/elaborate-check env '(forall [a Nat] (forall [c Nat]
+                                                                (=> (<= Nat a 10) (=> (<= Nat 10 c) (<= Nat a c))))))
+          [ps _] (proof/start-proof env gt)
+          ps (basic/intros ps ["a" "c" "h1" "h2"])
+          ps (basic/apply-tac ps (e/const' (name/from-string "Nat.le_trans") []))]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"unassigned metavariables"
+                            (basic/induction ps (local-id ps "a")))))))
 
 (deftest zonk-beta-reduces-only-assigned-metavariable-heads
   (let [nat (e/const' (name/from-string "Nat") [])

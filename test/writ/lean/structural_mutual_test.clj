@@ -1,16 +1,15 @@
 (ns writ.lean.structural-mutual-test
   "Structural recursion through multi-motive brecOn (mutual and nested
   types) and function-valued induction hypotheses (Lean
-  Elab/PreDefinition/Structural/BRecOn.lean).  Ansatz proves the computed
-  values as theorems by (rfl), a tactic of step 3; here the kernel checks
-  Eq.refl of the same statements.
+  Elab/PreDefinition/Structural/BRecOn.lean).  The computed values are
+  proved as theorems by (rfl), as Ansatz has them.
 
   Ported from Ansatz's test/ansatz/structural_mutual_test.clj (Apache 2.0).
   Lean parity: test/lean-parity/dsl/structural_mutual.lean.  See NOTICE."
   (:require [clojure.test :refer [deftest testing is use-fixtures]]
             [writ.lean.core]
             [writ.lean.env :as env]
-            [writ.lean.eqns-support :as s :refer [rfl?]]
+            [writ.lean.eqns-support :as s]
             [writ.lean.expr :as e]
             [writ.lean.inductive :as ind]
             [writ.lean.name :as name]))
@@ -47,21 +46,24 @@
   (testing "Forest gets `fun _ => PUnit` and `fun _ _ => PUnit.unit`, as Lean"
     (is (re-find #"SmTree\.brecOn" (e/->string (:value (ci "sm-depth")))))
     (is (re-find #"PUnit\.unit" (e/->string (:value (ci "sm-depth"))))))
-  (is (rfl? '(= Nat (sm-depth (SmTree.node (SmTree.node SmTree.leaf SmForest.nil) SmForest.nil)) 2))))
+  (run '(writ.lean.core/theorem sm-depth-2 [] (= Nat (sm-depth (SmTree.node (SmTree.node SmTree.leaf SmForest.nil) SmForest.nil)) 2) (rfl)))
+  (is (some? (ci "sm-depth-2"))))
 
 (deftest nested-type-with-direct-recursion
   (run '(writ.lean.core/inductive SmRose [] (leaf) (node [cs (List SmRose)] [r SmRose])))
   (run '(writ.lean.core/defn sm-rdepth [r :- SmRose] Nat
           (match r (leaf) 0 (node cs s) (+ (sm-rdepth s) 1))))
   (is (re-find #"SmRose\.brecOn" (e/->string (:value (ci "sm-rdepth")))))
-  (is (rfl? '(= Nat (sm-rdepth (SmRose.node (List.nil SmRose) (SmRose.node (List.nil SmRose) SmRose.leaf))) 2))))
+  (run '(writ.lean.core/theorem sm-rdepth-2 [] (= Nat (sm-rdepth (SmRose.node (List.nil SmRose) (SmRose.node (List.nil SmRose) SmRose.leaf))) 2) (rfl)))
+  (is (some? (ci "sm-rdepth-2"))))
 
 (deftest function-valued-induction-hypothesis
   (run '(writ.lean.core/defn sm-wleft [w :- SmW] Nat
           (match w (leaf) 0 (branch k) (+ (sm-wleft (k 0)) 1))))
   (testing "the call `sm-wleft (k 0)` is answered from the dictionary `(a : Nat) → PProd …`"
     (is (re-find #"SmW\.brecOn" (e/->string (:value (ci "sm-wleft"))))))
-  (is (rfl? '(= Nat (sm-wleft (SmW.branch (fn [_ :- Nat] (SmW.branch (fn [_ :- Nat] SmW.leaf))))) 2))))
+  (run '(writ.lean.core/theorem sm-wleft-2 [] (= Nat (sm-wleft (SmW.branch (fn [_ :- Nat] (SmW.branch (fn [_ :- Nat] SmW.leaf))))) 2) (rfl)))
+  (is (some? (ci "sm-wleft-2"))))
 
 (deftest doubly-nested-occurrences-come-from-the-kernel
   (testing "List (List Deep): one auxiliary below/brecOn per nested occurrence (Deep.below_1, _2)"
@@ -75,19 +77,23 @@
     (run '(writ.lean.core/defn sm-flen [f :- SmForest] Nat
             (match f (SmForest.nil) 0 (SmForest.cons t g) (+ (sm-flen g) 1))))
     (is (re-find #"SmForest\.brecOn" (e/->string (:value (ci "sm-flen")))))
-    (is (rfl? '(= Nat (sm-flen (SmForest.cons SmTree.leaf (SmForest.cons SmTree.leaf SmForest.nil))) 2))))
+    (run '(writ.lean.core/theorem sm-flen-2 [] (= Nat (sm-flen (SmForest.cons SmTree.leaf (SmForest.cons SmTree.leaf SmForest.nil))) 2) (rfl)))
+    (is (some? (ci "sm-flen-2"))))
   (testing "a wrong dictionary candidate is a miss: two reflexive fields, recursion on the second"
     (run '(writ.lean.core/inductive SmW2 [] (leaf) (branch [p (=> Bool SmW2)] [q (=> Nat SmW2)])))
     (run '(writ.lean.core/defn sm-w2 [w :- SmW2] Nat
             (match w (leaf) 0 (branch p q) (+ (sm-w2 (q 0)) 1))))
-    (is (rfl? '(= Nat (sm-w2 (SmW2.branch (fn [_ :- Bool] SmW2.leaf) (fn [_ :- Nat] SmW2.leaf))) 1))))
+    (run '(writ.lean.core/theorem sm-w2-1 [] (= Nat (sm-w2 (SmW2.branch (fn [_ :- Bool] SmW2.leaf) (fn [_ :- Nat] SmW2.leaf))) 1) (rfl)))
+    (is (some? (ci "sm-w2-1"))))
   (testing "a let-bound recursive argument is zeta-reduced to find its hypothesis"
     (run '(writ.lean.core/defn sm-wfn [w :- SmW] Nat
             (match w (leaf) 0 (branch k) (let [h :- (=> Nat SmW) k] (+ (sm-wfn (h 0)) 1)))))
-    (is (rfl? '(= Nat (sm-wfn (SmW.branch (fn [_ :- Nat] SmW.leaf))) 1)))
+    (run '(writ.lean.core/theorem sm-wfn-1 [] (= Nat (sm-wfn (SmW.branch (fn [_ :- Nat] SmW.leaf))) 1) (rfl)))
+    (is (some? (ci "sm-wfn-1")))
     (run '(writ.lean.core/defn sm-wlet [w :- SmW] Nat
             (match w (leaf) 0 (branch k) (let [child :- SmW (k 0)] (+ (sm-wlet child) 1)))))
-    (is (rfl? '(= Nat (sm-wlet (SmW.branch (fn [_ :- Nat] SmW.leaf))) 1)))
+    (run '(writ.lean.core/theorem sm-wlet-1 [] (= Nat (sm-wlet (SmW.branch (fn [_ :- Nat] SmW.leaf))) 1) (rfl)))
+    (is (some? (ci "sm-wlet-1")))
     (is (re-find #"SmW\.brecOn" (e/->string (:value (ci "sm-wlet")))))
     (is (re-find #"SmW\.brecOn" (e/->string (:value (ci "sm-wfn")))) "a let-bound function at the head"))
   (testing "a universe named only in :in is a universe of the block"

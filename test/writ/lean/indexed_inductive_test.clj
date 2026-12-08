@@ -3,13 +3,16 @@
   kernel.  Where Ansatz re-checks the generated recursor against its bundle
   checker, these tests give the generated records to the kernel's exported
   group check (writ.kernel.inductive/add-inductive), which regenerates the
-  block from the empty Init env and compares every record.
+  block from the empty Init env and compares every record.  The inductive
+  predicates of Ansatz's test/ansatz/prop_inductive_conformance_test.clj and
+  their Lean scripts are here too (prop-inductive-conformance).
 
   Ported from Ansatz's test/ansatz/indexed_inductive_test.clj (Apache 2.0).
   See NOTICE."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest testing is use-fixtures]]
             [writ.kernel.inductive :as kind]
+            [writ.lean.conformance-support :as cs]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.eqns-support :as s]
@@ -80,28 +83,75 @@
             (is (= (if prop-only? 0 1) (count (:level-params rec-ci)))))))
       (finally (reset! state/lean-env saved)))))
 
-(deftest prop-inductive-conformance-definitions
+(def ^:private prop-defs
   ;; The inductive predicates of Ansatz's prop_inductive_conformance_test
-  ;; (test/lean/prop_inductive_conformance.lean).  Its theorems are proved by
-  ;; tactics, which come in step 3; here the definitions are elaborated and
-  ;; admitted.
-  (let [saved (s/env)]
-    (try
-      (a/inductive Mem [x Nat] :in Prop :indices [xs (List Nat)]
-                   (head [t (List Nat)] :where [(cons x t)])
-                   (tail [y Nat] [t (List Nat)] [h (Mem x t)] :where [(cons y t)]))
-      (a/inductive All [p (=> Nat Prop)] :in Prop :indices [xs (List Nat)]
-                   (nil :where [(nil)])
-                   (cons [x Nat] [xs (List Nat)] [hx (p x)] [ht (All p xs)] :where [(cons x xs)]))
-      (a/inductive Sorted [] :in Prop :indices [n Nat xs (List Nat)]
-                   (nil [n Nat] :where [n (nil)])
-                   (cons [n Nat] [x Nat] [xs (List Nat)] [hx (le n x)] [ht (Sorted x xs)] :where [n (cons x xs)]))
-      (a/inductive Reach [r (=> Nat Nat Prop)] :in Prop :indices [x Nat z Nat]
-                   (refl [x Nat] :where [x x])
-                   (step [x Nat] [y Nat] [z Nat] [hxy (r x y)] [hyz (Reach r y z)] :where [x z]))
-      (doseq [n ["Mem.rec" "All.casesOn" "Sorted.rec" "Reach.rec"]]
-        (is (some? (lookup n)) n))
-      (finally (reset! state/lean-env saved)))))
+  ;; (test/lean/prop_inductive_conformance.lean), ported here with its theorems.
+  '[(writ.lean.core/inductive Mem [x Nat] :in Prop :indices [xs (List Nat)]
+                              (head [t (List Nat)] :where [(cons x t)])
+                              (tail [y Nat] [t (List Nat)] [h (Mem x t)] :where [(cons y t)]))
+    (writ.lean.core/inductive All [p (=> Nat Prop)] :in Prop :indices [xs (List Nat)]
+                              (nil :where [(nil)])
+                              (cons [x Nat] [xs (List Nat)] [hx (p x)] [ht (All p xs)] :where [(cons x xs)]))
+    (writ.lean.core/inductive Sorted [] :in Prop :indices [n Nat xs (List Nat)]
+                              (nil [n Nat] :where [n (nil)])
+                              (cons [n Nat] [x Nat] [xs (List Nat)] [hx (le n x)] [ht (Sorted x xs)] :where [n (cons x xs)]))
+    (writ.lean.core/inductive Reach [r (=> Nat Nat Prop)] :in Prop :indices [x Nat z Nat]
+                              (refl [x Nat] :where [x x])
+                              (step [x Nat] [y Nat] [z Nat] [hxy (r x y)] [hyz (Reach r y z)] :where [x z]))])
+
+(def ^:private prop-theorems
+  '[[p01_mem_head [x :- Nat, xs :- (List Nat)]
+     (Mem x (List.cons Nat x xs))
+     [(constructor)]]
+    [p02_mem_tail [x :- Nat, y :- Nat, xs :- (List Nat), h :- (Mem x xs)]
+     (Mem x (List.cons Nat y xs))
+     [(exact (Mem.tail x y xs h))]]
+    [p03_mem_nil [x :- Nat, h :- (Mem x (List.nil Nat))]
+     False
+     [(cases h)]]
+    [p04_all_nil [p :- (=> Nat Prop)]
+     (All p (List.nil Nat))
+     [(simp [All.nil])]]
+    [p05_all_cons [p :- (=> Nat Prop), x :- Nat, xs :- (List Nat), hx :- (p x), ht :- (All p xs)]
+     (All p (List.cons Nat x xs))
+     [(constructor) (exact hx) (exact ht)]]
+    [p06_all_head [p :- (=> Nat Prop), x :- Nat, xs :- (List Nat), h :- (All p (List.cons Nat x xs))]
+     (p x)
+     [(cases h) (assumption)]]
+    [p07_all_tail [p :- (=> Nat Prop), x :- Nat, xs :- (List Nat), h :- (All p (List.cons Nat x xs))]
+     (All p xs)
+     [(cases h) (assumption)]]
+    [p08_all_true [xs :- (List Nat)]
+     (All (fn [x :- Nat] True) xs)
+     [(induction xs) (constructor) (constructor) (trivial) (assumption)]]
+    [p09_all_nonneg [xs :- (List Nat)]
+     (All (fn [x :- Nat] (<= Nat 0 x)) xs)
+     [(induction xs) (constructor) (constructor) (omega) (assumption)]]
+    [p10_sorted_nil [n :- Nat]
+     (Sorted n (List.nil Nat))
+     [(constructor)]]
+    [p11_sorted_single [n :- Nat, x :- Nat, h :- (<= n x)]
+     (Sorted n (List.cons Nat x (List.nil Nat)))
+     [(constructor) (exact h) (constructor)]]
+    [p12_sorted_head [n :- Nat, x :- Nat, xs :- (List Nat), h :- (Sorted n (List.cons Nat x xs))]
+     (<= n x)
+     [(cases h) (assumption)]]
+    [p13_reach_refl [r :- (=> Nat Nat Prop), x :- Nat]
+     (Reach r x x)
+     [(constructor)]]
+    [p14_reach_one [r :- (=> Nat Nat Prop), x :- Nat, y :- Nat, h :- (r x y)]
+     (Reach r x y)
+     [(exact (Reach.step r x y y h (Reach.refl r y)))]]
+    [p15_reach_eq [x :- Nat, y :- Nat, h :- (Reach (fn [a :- Nat, b :- Nat] (= a b)) x y)]
+     (= x y)
+     [(induction h) (rfl) (simp_all)]]])
+
+(deftest prop-inductive-conformance
+  ;; Ansatz's prop_inductive_conformance_test: the definitions are admitted and
+  ;; every Lean script goes through (no known gaps in Ansatz).
+  (cs/check-suite "prop/inductive"
+                  (cs/run-suite 'writ.lean.indexed-inductive-test prop-defs prop-theorems)
+                  {}))
 
 ;; --- Vec: length-indexed vector ---------------------------------------------------------
 

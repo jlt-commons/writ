@@ -1,8 +1,7 @@
 (ns writ.lean.elab-expected-type-test
   "Positions that determine a term's type; Lean reference:
   test/lean/expected_type_positions.lean.  Ansatz runs the compiled
-  functions; here the kernel evaluates them (core-support/evals-to?).  The
-  apply-numeral cases need tactics and wait for them.
+  functions; here the kernel evaluates them (core-support/evals-to?).
 
   Ported from Ansatz's test/ansatz/elab_expected_type_test.clj (Apache 2.0).
   See NOTICE."
@@ -11,6 +10,10 @@
             [writ.lean.core-support :as cs :refer [evals-to?]]))
 
 (use-fixtures :once cs/isolated-session)
+
+(defn- proves [params goal tactics]
+  (a/prove-theorem (gensym "expected_type_") params goal tactics)
+  true)
 
 (deftest nested-match-has-its-own-result-type
   (testing "a match under a constructor is not at the enclosing match's result type"
@@ -47,6 +50,12 @@
     (is (evals-to? '(et-annotated true) 7))
     (is (evals-to? '(et-annotated false) 7))))
 
+(deftest apply-numeral-takes-the-goal-type
+  (is (proves '[] '(Exists (fn [n :- Nat] (= Nat n n))) '[(apply (Exists.intro 0)) (rfl)]))
+  (is (proves '[] '(Exists (fn [n :- Int] (= Int n n))) '[(apply (Exists.intro 0)) (rfl)])
+      "the Nat default waits until apply has matched the goal")
+  (is (proves '[] '(Exists (fn [n :- Int] (= Int n 3))) '[(apply (Exists.intro 3)) (rfl)])))
+
 (deftest negative-numerals-are-never-nat-literals
   ;; A kernel Nat literal is a natural number: a negative surface integer is `-n` at the
   ;; position's type, Int when nothing fixes one.
@@ -54,7 +63,8 @@
     (a/defn et-dec3 [x :- Int] Int (+ x -3))
     (is (evals-to? '(et-dec3 5) '(Int.ofNat 2)))
     (a/defn et-neg-body [x :- Int] Int -7)
-    (is (evals-to? '(et-neg-body 0) '(Int.negSucc 6))))
+    (is (evals-to? '(et-neg-body 0) '(Int.negSucc 6)))
+    (is (proves '[x :- Int] '(= Int (+ x -1) (- x 1)) '[(omega)])))
   (testing "a comparison of two numerals runs at Int"
     (a/defn et-neg-cmp [x :- Int] Bool (< -2 -1))
     (is (evals-to? '(et-neg-cmp 0) 'true)))

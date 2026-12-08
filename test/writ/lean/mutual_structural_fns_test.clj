@@ -1,11 +1,12 @@
 (ns writ.lean.mutual-structural-fns-test
   "Lean `mutual ... end` (a/mutual): structurally recursive functions, every
   function its type's brecOn with the block's motives and functionals, and
-  mutual inductive blocks of a/inductive and a/structure members.  Ansatz
-  proves the computed values as theorems by (rfl) or exact (tactics, step
-  3); here the kernel checks Eq.refl of the same statements.  The checks of
-  Ansatz's compiled runtime (Clojure Vars, records, runtime symbols) and the
-  simp proof are left out: writ has no code generation.
+  mutual inductive blocks of a/inductive and a/structure members.  The
+  computed values are proved as theorems by (rfl), (exact) and (simp), as
+  Ansatz has them.  Where Ansatz runs the compiled function (Clojure Vars),
+  the kernel checks Eq.refl of the same statement (rfl?); the checks of the
+  compiled runtime itself (records, runtime symbols, private Vars) are left
+  out: writ has no code generation.
 
   Ported from Ansatz's test/ansatz/mutual_structural_fns_test.clj (Apache
   2.0).  Lean parity: test/lean-parity/dsl/mutual_structural_fns.lean and
@@ -47,7 +48,9 @@
     (is (re-find #"MsTree\.brecOn" (e/->string (:value (ci "ms-tsize")))))
     (is (re-find #"MsForest\.brecOn" (e/->string (:value (ci "ms-fsize"))))))
   (testing "the kernel computes them"
-    (is (rfl? '(= Nat (ms-tsize (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))) 3)) "ms-tsize-3"))
+    (run '(writ.lean.core/theorem ms-tsize-3 []
+                               (= Nat (ms-tsize (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))) 3) (rfl)))
+    (is (some? (ci "ms-tsize-3"))))
   (testing "constructor equations for both functions, the sibling a constant on the right"
     (doseq [n ["ms-tsize.eq_1" "ms-tsize.eq_2" "ms-fsize.eq_1" "ms-fsize.eq_2"]]
       (is (some? (ci n)) n))
@@ -68,7 +71,10 @@
            (match cs (List.nil) 0 (List.cons c cs) (+ (ms-rcount c) (ms-lcount cs))))))
   (testing "the list auxiliary's brecOn_1 (Lean: Rose.brecOn_1 x Rose.count._f countList._f)"
     (is (re-find #"MsRose\.brecOn_1" (e/->string (:value (ci "ms-lcount"))))))
-  (is (rfl? '(= Nat (ms-rcount (MsRose.node (List.cons (MsRose.node List.nil) (List.cons (MsRose.node List.nil) List.nil)))) 3)) "ms-rcount-3"))
+  (run '(writ.lean.core/theorem ms-rcount-3 []
+                             (= Nat (ms-rcount (MsRose.node (List.cons (MsRose.node List.nil) (List.cons (MsRose.node List.nil) List.nil)))) 3)
+                             (rfl)))
+  (is (some? (ci "ms-rcount-3"))))
 
 (deftest functions-over-one-type-share-a-packed-motive
   ;; Lean Structural (BRecOn.lean mkBRecOnConst/mkBRecOnApp, Meta/PProdN.lean): the functions of a
@@ -79,16 +85,19 @@
            (writ.lean.core/defn ms-ev [n :- Nat] Bool (match n 0 true (Nat.succ k) (ms-od k)))
            (writ.lean.core/defn ms-od [n :- Nat] Bool (match n 0 false (Nat.succ k) (ms-ev k)))))
     (is (re-find #"PProd" (e/->string (:value (ci "ms-ev")))))
-    (is (rfl? '(= Bool (ms-ev 10) true)) "ms-ev-10")
+    (run '(writ.lean.core/theorem ms-ev-10 [] (= Bool (ms-ev 10) true) (rfl)))
+    (is (some? (ci "ms-ev-10")))
     (is (some? (ci "ms-od.eq_2")))
-    ;; (ms-od-succ, by simp, waits for the tactics of step 3)
+    (run '(writ.lean.core/theorem ms-od-succ [k :- Nat] (= Bool (ms-od (+ k 1)) (ms-ev k)) (simp [ms-od])))
+    (is (some? (ci "ms-od-succ")))
     (is (rfl? '(= Bool (ms-od 10) false))))
   (testing "three functions over Nat (PProd nested to the right)"
     (run '(writ.lean.core/mutual
            (writ.lean.core/defn ms-a3 [n :- Nat] Nat (match n 0 0 (Nat.succ k) (+ (ms-b3 k) 1)))
            (writ.lean.core/defn ms-b3 [n :- Nat] Nat (match n 0 1 (Nat.succ k) (+ (ms-c3 k) 1)))
            (writ.lean.core/defn ms-c3 [n :- Nat] Nat (match n 0 2 (Nat.succ k) (+ (ms-a3 k) 1)))))
-    (is (rfl? '(= Nat (ms-a3 5) 7)) "ms-a3-5"))
+    (run '(writ.lean.core/theorem ms-a3-5 [] (= Nat (ms-a3 5) 7) (rfl)))
+    (is (some? (ci "ms-a3-5"))))
   (testing "two functions over one type of a mutual group, one over the other"
     (run '(writ.lean.core/mutual
            (writ.lean.core/defn ms-tl [t :- MsTree] Nat
@@ -98,7 +107,8 @@
            (writ.lean.core/defn ms-fl [f :- MsForest] Nat
              (match f (MsForest.nil) 0 (MsForest.cons t g) (+ (ms-tl t) (ms-fl g))))))
     (is (re-find #"MsTree\.brecOn" (e/->string (:value (ci "ms-tr")))))
-    (is (rfl? '(= Nat (ms-tl (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))) 3)) "ms-tl-v")))
+    (run '(writ.lean.core/theorem ms-tl-v [] (= Nat (ms-tl (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))) 3) (rfl)))
+    (is (some? (ci "ms-tl-v")))))
 
 (deftest a-varying-argument
   (run '(writ.lean.core/mutual
@@ -106,7 +116,9 @@
            (match t (MsTree.leaf) d (MsTree.node t f) (Nat.max (ms-tdepth t (+ d 1)) (ms-fdepth f (+ d 1)))))
          (writ.lean.core/defn ms-fdepth [f :- MsForest d :- Nat] Nat
            (match f (MsForest.nil) d (MsForest.cons t f) (Nat.max (ms-tdepth t d) (ms-fdepth f d))))))
-  (is (rfl? '(= Nat (ms-tdepth (MsTree.node MsTree.leaf MsForest.nil) 0) 1)) "ms-tdepth-1"))
+  (run '(writ.lean.core/theorem ms-tdepth-1 []
+                             (= Nat (ms-tdepth (MsTree.node MsTree.leaf MsForest.nil) 0) 1) (rfl)))
+  (is (some? (ci "ms-tdepth-1"))))
 
 (deftest a-non-structural-call-is-rejected
   (let [before (s/env)
@@ -139,7 +151,9 @@
              (match t (MsTree.leaf) o (MsTree.node u f) (ms-of f o)))
            (writ.lean.core/defn ms-of [f :- MsForest o :- Nat] Nat
              (match f (MsForest.nil) o (MsForest.cons t g) (+ (ms-ot t o) (ms-of g o))))))
-    (is (rfl? '(= Nat (ms-ot (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil)) 2) 4)) "ms-ot-4")
+    (run '(writ.lean.core/theorem ms-ot-4 []
+                               (= Nat (ms-ot (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil)) 2) 4) (rfl)))
+    (is (some? (ci "ms-ot-4")))
     (run '(writ.lean.core/defn ms-ex2 [u :- Nat] MsTree
             (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))))
     (is (rfl? '(= Nat (ms-ot (ms-ex2 0) 2) 4))))
@@ -214,7 +228,8 @@
   (testing "constructor binder names are Lean Names (PR #484)"
     (is (instance? writ.kernel.name.Name (e/forall-name (:type (ci "MiArity.mk"))))))
   (testing "projections compute; a field is reached through the structure"
-    (is (rfl? '(= MiTm (MiArity.body (MiArity.mk 1 true (MiTm.var 0))) (MiTm.var 0))) "mi-body-proj")))
+    (run '(writ.lean.core/theorem mi-body-proj [b :- MiTm] (= MiTm (MiArity.body (MiArity.mk 1 true b)) b) (rfl)))
+    (is (some? (ci "mi-body-proj")))))
 
 (deftest a-structural-mutual-function-over-a-mutual-inductive-block
   (run '(writ.lean.core/mutual
@@ -232,7 +247,10 @@
     (is (re-find #"MiCall\.brecOn" (e/->string (:value (ci "mi-csize")))))
     (is (re-find #"MiExpr\.brecOn_1" (e/->string (:value (ci "mi-sizes"))))))
   (testing "the kernel computes them"
-    (is (rfl? '(= Nat (mi-esize (MiExpr.call (MiCall.mk 7 (List.cons (MiExpr.lit 1) (List.cons (MiExpr.lit 2) List.nil))))) 3)) "mi-esize-3"))
+    (run '(writ.lean.core/theorem mi-esize-3 []
+                               (= Nat (mi-esize (MiExpr.call (MiCall.mk 7 (List.cons (MiExpr.lit 1) (List.cons (MiExpr.lit 2) List.nil))))) 3)
+                               (rfl)))
+    (is (some? (ci "mi-esize-3"))))
   (testing "through a definition building the value"
     (run '(writ.lean.core/defn mi-ex [u :- Nat] MiExpr
             (MiExpr.call (MiCall.mk u (List.cons (MiExpr.lit 1) (List.cons (MiExpr.lit 2) List.nil))))))
@@ -246,7 +264,7 @@
     (let [t (:type (ci "MiPForest.cons"))]
       ;; Lean: @PForest.cons : {α : Type} → PTree α → PForest α → PForest α
       (is (= :implicit (e/forall-info t)))
-      (is (= "(forall : (Sort (succ 0)), (forall : (MiPTree #0), (forall : (MiPForest #1), (MiPForest #2))))" (e/->string t))))
+      (is (= "(forall : (Sort 1), (forall : (MiPTree #0), (forall : (MiPForest #1), (MiPForest #2))))" (e/->string t))))
     (is (some? (ci "MiPTree.node.injEq")))))
 
 (deftest a-mutual-pair-of-inductive-predicates
@@ -263,8 +281,8 @@
   (testing "IndPredBelow: below is an inductive predicate over the block"
     (is (env/induct? (ci "MiEven.below")))
     (is (some? (ci "MiOdd.below"))))
-  (is (env/verifies? (s/env) (writ.lean.surface.elaborate/elaborate (s/env) '(MiEven 2))
-                    (writ.lean.surface.elaborate/elaborate (s/env) '(MiEven.succ 1 (MiOdd.succ 0 MiEven.zero))))))
+  (run '(writ.lean.core/theorem mi-even-2 [] (MiEven 2) (exact (MiEven.succ 1 (MiOdd.succ 0 MiEven.zero)))))
+  (is (some? (ci "mi-even-2"))))
 
 (deftest mutual-inductive-blocks-refuse-what-lean-refuses
   (let [before (s/env)]

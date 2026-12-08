@@ -5,7 +5,9 @@
   (:require [clojure.test :refer [deftest testing is]]
             [writ.lean.expr :as e]
             [writ.lean.name :as name]
-            [writ.lean.discr-tree :as dt]))
+            [writ.lean.discr-tree :as dt]
+            [writ.lean.tactic.simp :as simp]
+            [writ.lean.test-env :as test-env]))
 
 ;; ============================================================
 ;; Key encoding tests
@@ -96,10 +98,37 @@
       (is (= [:g-lemma] (dt/trie-match tree keys2))))))
 
 ;; ============================================================
-;; Integration with simp lemmas: test-simp-tree-precision and test-simp-tree-multi-head build
-;; their trees with ansatz.tactic.simp (make-simp-lemmas, build-lemma-index), which is not
-;; ported yet.
+;; Integration with simp lemmas
 ;; ============================================================
+
+(defn- require-env []
+  (or @test-env/env
+      (throw (ex-info "bundled Init unavailable" {}))))
+
+(deftest test-simp-tree-precision
+  (testing "Discrimination tree returns candidates for matching"
+    (let [env (require-env)
+          lemmas (simp/make-simp-lemmas env ["Nat.add_zero" "Nat.zero_add"])
+          tree (simp/build-lemma-index lemmas)]
+      (is (= 2 (dt/tree-size tree)))
+      ;; Each LHS should retrieve at least its own lemma as a candidate
+      ;; (OfNat literal folding may cause both to share some key prefixes)
+      (doseq [l lemmas]
+        (let [results (dt/lookup-simp-tree tree (:lhs-pattern l))]
+          (is (>= (count results) 1)
+              (str "Expected ≥1 result for " (name/->string (:name l))
+                   " but got " (count results))))))))
+
+(deftest test-simp-tree-multi-head
+  (testing "Tree handles multiple head constants"
+    (let [env (require-env)
+          lemmas (simp/make-simp-lemmas env
+                                        ["Nat.add_zero" "Nat.mul_one" "ite_true" "Bool.true_and"])
+          tree (simp/build-lemma-index lemmas)
+          n (count lemmas)]
+      (is (= n (dt/tree-size tree)))
+      ;; At least 2 distinct heads (HAdd.hAdd, HMul.hMul)
+      (is (>= (count (:children tree {})) 2)))))
 
 (deftest test-tree-size-and-depth
   (testing "Tree statistics are correct"

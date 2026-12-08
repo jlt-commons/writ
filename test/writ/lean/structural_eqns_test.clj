@@ -5,11 +5,9 @@
   their matchers, reserved equation names realized on resolution, and
   equations of imported definitions on request.
 
-  Left out until later steps: the cases that prove theorems with tactics
-  (unfold, simp, rw, rfl, exact; step 3), the splits of matchers with
-  overlapping alternatives, which go through the matcher equations of
-  Match/MatchEqs.lean (writ.lean.tactic.match-eqns, step 3), and the
-  well-founded definitions (writ has no well-founded recursion).
+  Left out: the well-founded definitions (wf-equations-are-leans,
+  the-fuel-encoding-has-an-internal-unfold-lemma); writ has no well-founded
+  recursion.
 
   Ported from Ansatz's test/ansatz/structural_eqns_test.clj (Apache 2.0).
   Lean parity: test/lean-parity/dsl/structural_eqns.lean.  See NOTICE."
@@ -80,6 +78,12 @@
     (is (= (e/lit-nat 0) r1))
     (is (= "SeqV.cons" (str (e/const-name (e/get-app-fn (last (e/get-app-args l2)))))) "eq_2 is the cons case")))
 
+(deftest unfold-uses-eq-def-on-an-open-vector
+  (define! '(writ.lean.core/theorem seqv-depth-unfolds [α :- Type, n :- Nat, v :- (SeqV α n)]
+                                    (= Nat (seqv-depth α n v) (seqv-depth α n v))
+                                    (unfold seqv-depth) (rfl)))
+  (is (some? (ci "seqv-depth-unfolds"))))
+
 (deftest an-unprovable-unfold-equation-is-reported
   (testing "a failure is printed and recorded apart from the constructor-equation inventory"
     (let [err (java.io.StringWriter.)]
@@ -94,7 +98,10 @@
       (is (= "seqv-len.eq_def"
              (:lemma (get (env/get-extension (s/env) :unfold-eqn-errors {}) (name/from-string "seqv-len")))))
       (testing "the constructor equations stay usable"
-        (is (= 2 (count (eqns/get-eqns-for? (elab-eqns/realize-eqns (s/env) "seqv-len") "seqv-len"))))))))
+        (is (= 2 (count (eqns/get-eqns-for? (elab-eqns/realize-eqns (s/env) "seqv-len") "seqv-len"))))
+        (define! '(writ.lean.core/theorem seqv-len-nil [α :- Type] (= Nat (seqv-len α 0 (SeqV.nil α)) 0)
+                                          (simp [seqv-len])))
+        (is (some? (ci "seqv-len-nil")))))))
 
 ;; --- Non-recursive definitions (Lean getEqnsFor? -> mkEqns declName #[];
 ;; Lean pair: test/lean/nonrec_equations.lean) ---------------------------------------------
@@ -107,21 +114,45 @@
         (eqns/get-eqns-for? (s/env) (name/from-string n))))
 
 (deftest nonrec-definitions-split-at-their-matchers
+  (define! '(writ.lean.core/defn nr-ff [n :- Nat] Nat (match n 0 1 1 2 k (+ k 10))))
+  (define! '(writ.lean.core/defn nr-ov [m :- Nat, n :- Nat] Nat (match [m n] [0 _] 0 [_ 0] 1 [a b] (+ a b))))
   (define! '(writ.lean.core/defn nr-two [l :- (List Nat), b :- Nat] Nat (match l (List.nil) b (List.cons y _) (+ y b))))
+  (define! '(writ.lean.core/inductive NrT [] (a [n Nat]) (b)))
+  (define! '(writ.lean.core/defn nr-me [t :- NrT] Nat (match t (NrT.a n) n _ 0)))
+  (define! '(writ.lean.core/defn nr-nm [m :- Nat, b :- Bool] Nat (match [m b] [0 true] 1 [0 false] 2 [_ _] 3)))
   (define! '(writ.lean.core/defn nr-nd [x :- Nat] Nat (match (+ x 1) 0 1 _ 2)))
   (define! '(writ.lean.core/defn nr-plain [x :- Nat] Nat (+ x 1)))
   (testing "as in Lean (addDecl creates no equation), nothing is generated at definition time"
-    (is (nil? (defined "nr-two.eq_1")))
-    (is (nil? (eqns/get-eqns-for? (s/env) (name/from-string "nr-two")))))
+    (is (nil? (defined "nr-ff.eq_1")))
+    (is (nil? (eqns/get-eqns-for? (s/env) (name/from-string "nr-ff"))))
+    (is (nil? (defined "nr-ff.match_1.eq_3")) "nor the matcher's conditional equations"))
+  (testing "overlapping literal patterns: the catch-all carries one hypothesis per earlier arm"
+    (is (= [["nr-ff.eq_1" "@Eq.{1} Nat (nr-ff 0) 1"]
+            ["nr-ff.eq_2" "@Eq.{1} Nat (nr-ff 1) 2"]
+            ["nr-ff.eq_3" (str "∀ (n : Nat), ∀ (b : @Eq.{1} Nat n 0 → False), ∀ (c : @Eq.{1} Nat n 1 → False), "
+                               "@Eq.{1} Nat (nr-ff n) (HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) n 10)")]]
+           (nonrec-eqns "nr-ff"))))
+  (testing "two discriminants: simpH substitutes the earlier arm's pattern variables away"
+    (is (= [["nr-ov.eq_1" "∀ (n : Nat), @Eq.{1} Nat (nr-ov 0 n) 0"]
+            ["nr-ov.eq_2" "∀ (m : Nat), ∀ (b : @Eq.{1} Nat m 0 → False), @Eq.{1} Nat (nr-ov m 0) 1"]
+            ["nr-ov.eq_3" (str "∀ (m : Nat), ∀ (n : Nat), ∀ (c : @Eq.{1} Nat m 0 → False), ∀ (d : @Eq.{1} Nat n 0 → False), "
+                               "@Eq.{1} Nat (nr-ov m n) (HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) m n)")]]
+           (nonrec-eqns "nr-ov")))
+    (is (= (str "∀ (m : Nat), ∀ (b : Bool), ∀ (c : ∀ (c : @Eq.{1} Nat m 0), @Eq.{1} Bool b Bool.true → False), "
+                "∀ (d : ∀ (d : @Eq.{1} Nat m 0), @Eq.{1} Bool b Bool.false → False), @Eq.{1} Nat (nr-nm m b) 3")
+           (second (nth (nonrec-eqns "nr-nm") 2)))))
   (testing "a parameter independent of the discriminant stays in front of the pattern's fields"
     (is (= "∀ (b : Nat), ∀ (y : Nat), ∀ (_ : List Nat), @Eq.{1} Nat (nr-two (List.cons Nat y _) b) (HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) y b)"
            (second (second (nonrec-eqns "nr-two"))))))
+  (testing "an earlier arm with fields: its hypothesis quantifies them"
+    (is (= "∀ (t : NrT), ∀ (b : ∀ (x : Nat), @Eq.{1} NrT t (NrT.a x) → False), @Eq.{1} Nat (nr-me t) 0"
+           (second (second (nonrec-eqns "nr-me"))))))
   (testing "no matcher on a variable: the single unfold equation"
     (is (= ["nr-nd.eq_1"] (mapv first (nonrec-eqns "nr-nd"))))
     (is (= [["nr-plain.eq_1" "∀ (x : Nat), @Eq.{1} Nat (nr-plain x) (HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) x 1)"]]
            (nonrec-eqns "nr-plain"))))
   (testing "every equation is a kernel-checked theorem"
-    (doseq [f ["nr-two" "nr-nd" "nr-plain"]
+    (doseq [f ["nr-ff" "nr-ov" "nr-two" "nr-me" "nr-nm" "nr-nd" "nr-plain"]
             [n] (nonrec-eqns f)]
       (is (env/verifies? (s/env) (:type (ci n)) (:value (ci n))) n))))
 
@@ -140,12 +171,22 @@
     (is (str/includes? (:message (first (:errors (ex-data ex))))
                        "failed to generate equational theorem for `nr-err`"))))
 
-(deftest nonrec-equations-are-realized-once
-  (define! '(writ.lean.core/defn nr-lz [l :- (List Nat)] Nat (match l (List.nil) 1 (List.cons y _) (+ y 10))))
-  (is (nil? (defined "nr-lz.eq_2")))
-  (swap! state/lean-env elab-eqns/realize-eqns "nr-lz")
-  (is (= ["nr-lz.eq_1" "nr-lz.eq_2"] (mapv str (eqns/get-eqns-for? (s/env) (name/from-string "nr-lz")))))
-  (testing "a second request changes nothing"
+(deftest nonrec-equations-are-realized-into-the-proof-env
+  ;; Lean getEqnsFor?/realizeConst: the first request builds the equations; here the proof's env
+  ;; receives them and the session env only with the admitted proof.
+  (define! '(writ.lean.core/defn nr-lz [n :- Nat] Nat (match n 0 1 1 2 k (+ k 10))))
+  (is (nil? (defined "nr-lz.eq_3")))
+  (let [failed (try (define! '(writ.lean.core/theorem nr-lz-fails [x :- Nat] (= Nat (nr-lz x) 0) (simp [nr-lz])))
+                    false (catch Exception _ true))]
+    (is failed)
+    (is (nil? (defined "nr-lz.eq_3")) "a failed proof leaves the session env unchanged"))
+  (define! '(writ.lean.core/theorem nr-lz-catchall [x :- Nat, h0 :- (Not (= Nat x 0)), h1 :- (Not (= Nat x 1))]
+                                    (= Nat (nr-lz x) (+ x 10)) (rw [(nr-lz.eq_3 x h0 h1)])))
+  (is (some? (ci "nr-lz-catchall")))
+  (is (some? (defined "nr-lz.eq_3")) "the equations reach the session env with the proof")
+  (is (= ["nr-lz.eq_1" "nr-lz.eq_2" "nr-lz.eq_3"]
+         (mapv str (eqns/get-eqns-for? (s/env) (name/from-string "nr-lz")))))
+  (testing "realized once: a second request changes nothing"
     (let [before (s/env)]
       (is (identical? before (elab-eqns/realize-eqns before "nr-lz"))))))
 
@@ -158,6 +199,22 @@
     (is (nil? (defined "rn-ff.eq_1")))
     (is (nil? (defined "rn-len.eq_1")))
     (is (nil? (defined "rn-len.eq_def"))))
+  (testing "a theorem statement mentioning an equation realizes it (the elaborator's name resolution)"
+    (define! '(writ.lean.core/theorem rn-ff-eq1-self [] (= (= Nat (rn-ff 0) 1) rn-ff.eq_1 rn-ff.eq_1) (rfl)))
+    (is (some? (defined "rn-ff-eq1-self")))
+    (is (some? (defined "rn-ff.eq_1"))))
+  (testing "a failed theorem leaves the session env unchanged"
+    (let [before (s/env)
+          failed (try (define! '(writ.lean.core/theorem rn-len-bad [] (= (= Nat (rn-len (List.nil Nat)) 0) rn-len.eq_1 rn-len.eq_1)
+                                                        (exact Nat.zero)))
+                      false (catch Exception _ true))]
+      (is failed)
+      (is (identical? before (s/env)))
+      (is (nil? (defined "rn-len.eq_1")))))
+  (testing "a term-mode proof naming an equation of a structurally recursive definition"
+    (define! '(writ.lean.core/theorem rn-len-nil [] (= Nat (rn-len (List.nil Nat)) 0) (exact rn-len.eq_1)))
+    (is (some? (defined "rn-len-nil")))
+    (is (some? (defined "rn-len.eq_2"))))
   (testing "elaboration realizes into the env it uses, not the session's"
     (let [before (s/env)
           {env' :env} (elaborate/elaborate-in-context-with-env before {} 'rn-ff.eq_def nil {})]
@@ -172,9 +229,6 @@
            (mapv #(pp/pp (:type (ci %))) ["rn-ff.eq_def" "rn-ff.eq_unfold" "rn-len.eq_def" "rn-len.eq_unfold"])))
     (doseq [n ["rn-ff.eq_def" "rn-ff.eq_unfold" "rn-len.eq_def" "rn-len.eq_unfold"]]
       (is (env/verifies? (s/env) (:type (ci n)) (:value (ci n))) n)))
-  (testing "the constructor equations of the structurally recursive definition"
-    (is (some? (ci "rn-len.eq_1")))
-    (is (some? (ci "rn-len.eq_2"))))
   (testing "an index past the last equation stays unknown"
     (is (nil? (ci "rn-len.eq_3")))))
 
@@ -204,3 +258,10 @@
   (testing "a theorem is not a definition, and an index past the last equation stays unknown"
     (is (nil? (ci "Nat.add_comm.eq_1")))
     (is (nil? (ci "Option.getD.eq_3")))))
+
+(deftest tactics-request-equations-of-imported-definitions
+  (define! '(writ.lean.core/theorem ie-getD-rw [x :- Nat] (= Nat (Option.getD (Option.some x) 0) x) (rw [Option.getD.eq_1])))
+  (is (some? (defined "ie-getD-rw")))
+  (define! '(writ.lean.core/theorem ie-isEmpty-simp [x :- Nat, xs :- (List Nat)] (= Bool (List.isEmpty (List.cons x xs)) false)
+                                    (simp only [List.isEmpty])))
+  (is (some? (defined "ie-isEmpty-simp"))))
