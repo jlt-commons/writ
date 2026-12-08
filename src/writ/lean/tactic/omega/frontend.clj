@@ -78,25 +78,32 @@
 (defn- canon-key
   "Meta/Canonicalizer.lean mkKey: a structural key that ignores every argument which is not
    explicit (implicit and instance arguments), so `@id (Id Nat) x` and `@id Nat x` share it.
-   Lean hashes; the key here is the data itself. Proof arguments stay in the key."
+   Lean hashes; the key here is the data itself. Proof arguments stay in the key. A shared
+   subterm is keyed once (Lean caches mkKey by pointer); a tree walk is exponential in a DAG."
   [st e]
-  (case (e/tag e)
-    :app (let [[f args] (e/get-app-fn-args e)
-               infos (loop [t (try (tc/infer-type st f) (catch clojure.lang.ExceptionInfo _ nil))
-                            acc []]
-                       (if (and t (e/forall? t) (< (count acc) (count args)))
-                         (recur (e/forall-body t) (conj acc (e/forall-info t)))
-                         acc))]
-           (into [(or (when (e/const? f) (canon-arith-heads (e/const-name f))) (canon-key st f))]
-                 (keep-indexed (fn [i a] (when (= :default (get infos i :default)) (canon-key st a))))
-                 args))
-    :const (e/const-name e)
-    :mdata (canon-key st (e/mdata-expr e))
-    :lam [:lam (canon-key st (e/lam-type e)) (canon-key st (e/lam-body e))]
-    :forall [:forall (canon-key st (e/forall-type e)) (canon-key st (e/forall-body e))]
-    :let [:let (canon-key st (e/let-value e)) (canon-key st (e/let-body e))]
-    :proj [:proj (e/proj-idx e) (canon-key st (e/proj-struct e))]
-    e))
+  (let [memo (java.util.IdentityHashMap.)]
+    (letfn [(key-of [e]
+              (or (.get memo e)
+                  (let [k (key* e)] (.put memo e k) k)))
+            (key* [e]
+              (case (e/tag e)
+                :app (let [[f args] (e/get-app-fn-args e)
+                           infos (loop [t (try (tc/infer-type st f) (catch clojure.lang.ExceptionInfo _ nil))
+                                        acc []]
+                                   (if (and t (e/forall? t) (< (count acc) (count args)))
+                                     (recur (e/forall-body t) (conj acc (e/forall-info t)))
+                                     acc))]
+                       (into [(or (when (e/const? f) (canon-arith-heads (e/const-name f))) (key-of f))]
+                             (keep-indexed (fn [i a] (when (= :default (get infos i :default)) (key-of a))))
+                             args))
+                :const (e/const-name e)
+                :mdata (key-of (e/mdata-expr e))
+                :lam [:lam (key-of (e/lam-type e)) (key-of (e/lam-body e))]
+                :forall [:forall (key-of (e/forall-type e)) (key-of (e/forall-body e))]
+                :let [:let (key-of (e/let-value e)) (key-of (e/let-body e))]
+                :proj [:proj (e/proj-idx e) (key-of (e/proj-struct e))]
+                e))]
+      (key-of e))))
 
 (defn- intern-atom
   "Intern an expression as an atom. Returns [table' idx].

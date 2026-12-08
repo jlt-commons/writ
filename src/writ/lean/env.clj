@@ -118,3 +118,42 @@
 
 (defn update-extension [env k default f & args]
   (assoc-in env [:extensions k] (apply f (get-in env [:extensions k] default) args)))
+
+;; --- data derived from an env ------------------------------------------------------------
+
+(def ^:private derived-stores
+  "Recently used envs with their derived-data stores, newest first: [[env {k map}] ...]."
+  (atom []))
+
+(def ^:private max-derived-stores 8)
+
+(defn- derived-store
+  "The mutable map named k holding data derived from env, created by (mk) on first use. An env is
+  immutable and stores are found by identity, so whatever is put here is a function of this env
+  alone and is never seen by another env, even one equal to it."
+  ^java.util.Map [env k mk]
+  (locking derived-stores
+    (let [stores @derived-stores
+          i (first (keep-indexed (fn [i [e]] (when (identical? e env) i)) stores))
+          [_ maps :as entry] (if i (nth stores i) [env (atom {})])]
+      (when-not (= i 0)
+        (reset! derived-stores
+                (into [entry] (comp (remove (fn [[e]] (identical? e env))) (take (dec max-derived-stores)))
+                      stores)))
+      (or (get @maps k)
+          (let [m (mk)] (swap! maps assoc k m) m)))))
+
+(defn memo
+  "(f) cached under key in env's store k, a map compared by = on keys. f must compute from env
+  (and key) alone; nothing is cached when it throws."
+  [env k key f]
+  (let [m (derived-store env k #(java.util.HashMap.))
+        hit (locking m (if (.containsKey m key) [(.get m key)] nil))]
+    (if hit
+      (first hit)
+      (let [v (f)] (locking m (.put m key v)) v))))
+
+(defn identity-store
+  "env's store k compared by identity on keys (a java.util.IdentityHashMap); callers lock it."
+  ^java.util.Map [env k]
+  (derived-store env k #(java.util.IdentityHashMap.)))

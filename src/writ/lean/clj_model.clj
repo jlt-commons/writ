@@ -721,34 +721,42 @@
 
 ;; ── Dependency closure ──────────────────────────────────────────────────────────────────
 
+(defn- direct-constants
+  "The constants ci's type, value (of a definition, theorem or opaque) and constructors (of an
+   inductive) mention, as a set."
+  [ci]
+  (let [acc (volatile! (transient #{}))
+        seen (java.util.IdentityHashMap.)
+        go (fn go [x]
+             (when-not (.containsKey seen x)
+               (.put seen x true)
+               (case (e/tag x)
+                 :const (vswap! acc conj! (e/const-name x))
+                 :app (do (go (e/app-fn x)) (go (e/app-arg x)))
+                 :lam (do (go (e/lam-type x)) (go (e/lam-body x)))
+                 :forall (do (go (e/forall-type x)) (go (e/forall-body x)))
+                 :let (do (go (e/let-type x)) (go (e/let-value x)) (go (e/let-body x)))
+                 :mdata (go (e/mdata-expr x))
+                 :proj (go (e/proj-struct x))
+                 nil)))]
+    (when (:type ci) (go (:type ci)))
+    (when (and (#{:def :thm :opaque} (:kind ci)) (:value ci)) (go (:value ci)))
+    (let [s (persistent! @acc)]
+      (if (= :induct (:kind ci)) (into s (:ctors ci)) s))))
+
 (defn closure-constants
   "The declarations (constant info maps) the constants `names` depend on, themselves included,
-   through types, values and an inductive's constructors (as Lean's CollectAxioms walks them)."
+   through types, values and an inductive's constructors (as Lean's CollectAxioms walks them).
+   Each declaration's own constants are collected once per environment."
   [environment names]
-  (loop [todo (mapv #(name/from-string (str %)) names) visited #{} out []]
-    (if-let [[c & more] (seq todo)]
-      (if (contains? visited c)
-        (recur more visited out)
-        (if-let [ci (env/lookup environment c)]
-          (let [acc (volatile! #{})
-                walk (fn walk [x]
-                       (let [seen (volatile! #{})]
-                         ((fn go [x]
-                            (when-not (contains? @seen x)
-                              (vswap! seen conj x)
-                              (case (e/tag x)
-                                :const (vswap! acc conj (e/const-name x))
-                                :app (do (go (e/app-fn x)) (go (e/app-arg x)))
-                                :lam (do (go (e/lam-type x)) (go (e/lam-body x)))
-                                :forall (do (go (e/forall-type x)) (go (e/forall-body x)))
-                                :let (do (go (e/let-type x)) (go (e/let-value x)) (go (e/let-body x)))
-                                :mdata (go (e/mdata-expr x))
-                                :proj (go (e/proj-struct x))
-                                nil)))
-                          x)))]
-            (when (:type ci) (walk (:type ci)))
-            (when (and (#{:def :thm :opaque} (:kind ci)) (:value ci)) (walk (:value ci)))
-            (when (= :induct (:kind ci)) (vswap! acc into (:ctors ci)))
-            (recur (into (vec more) @acc) (conj visited c) (conj out ci)))
-          (recur more (conj visited c) out)))
-      out)))
+  ;; breadth first: `todo` is a queue, read from `i`
+  (loop [todo (mapv #(name/from-string (str %)) names) i 0 visited (transient #{}) out (transient [])]
+    (if (< i (count todo))
+      (let [c (nth todo i)]
+        (if (contains? visited c)
+          (recur todo (inc i) visited out)
+          (if-let [ci (env/lookup environment c)]
+            (recur (into todo (env/memo environment ::direct-constants c #(direct-constants ci)))
+                   (inc i) (conj! visited c) (conj! out ci))
+            (recur todo (inc i) (conj! visited c) out))))
+      (persistent! out))))

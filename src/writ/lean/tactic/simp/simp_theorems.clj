@@ -123,22 +123,24 @@
    Returns {:entries [visible theorems] :erased :to-unfold :simprocs}."
   ([members] (replay-set members (fn [e] {:theorems [(assoc e :prio 1000)]})))
   ([members expand]
-   (let [same (fn [a b] (= (dissoc a :prio) (dissoc b :prio)))
-         {:keys [state entries to-unfold simprocs]}
+   ;; :slots maps an entry without its priority to its index in :entries, so a repeated
+   ;; registration finds its slot without scanning every entry
+   (let [{:keys [state entries to-unfold simprocs]}
          (reduce (fn [acc member]
                    (let [{:keys [theorems] new-unfold :to-unfold new-procs :simprocs}
                          (expand (set-member->entry member))]
                      (-> (reduce (fn [acc th]
-                                   (-> acc
-                                       (update :state add-theorem (origin (:name th) (:post th) (:inv th)))
-                                       (update :entries (fn [es]
-                                                          (if (some #(same % th) es)
-                                                            (mapv #(if (same % th) th %) es)
-                                                            (conj es th))))))
+                                   (let [k (dissoc th :prio)
+                                         acc (update acc :state add-theorem (origin (:name th) (:post th) (:inv th)))]
+                                     (if-let [i (get (:slots acc) k)]
+                                       (assoc-in acc [:entries i] th)
+                                       (-> acc
+                                           (assoc-in [:slots k] (count (:entries acc)))
+                                           (update :entries conj th)))))
                                  acc theorems)
                          (update :to-unfold into new-unfold)
                          (update :simprocs into new-procs))))
-                 {:state {:erased #{} :added #{} :removed #{}} :entries [] :to-unfold [] :simprocs []}
+                 {:state {:erased #{} :added #{} :removed #{}} :entries [] :slots {} :to-unfold [] :simprocs []}
                  members)
          erased (:erased state)]
      {:entries (into [] (remove #(contains? erased [(:name %) (:inv %)])) entries)

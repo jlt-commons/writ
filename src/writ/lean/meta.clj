@@ -509,10 +509,13 @@
   (when (e/fvar? x) (e/fvar-id x)))
 
 (defn- try-expand-delayed [mctx go expr]
-  (let [[head args] (e/get-app-fn-args expr)]
+  ;; the head first: the arguments are only collected under an mvar head (zonk asks at every
+  ;; application node, and collecting a spine's arguments at each of its nodes is quadratic)
+  (let [head (e/get-app-fn expr)]
     (if-not (e/mvar? head)
       expr
-      (let [id (e/mvar-id head)]
+      (let [args (e/get-app-args expr)
+            id (e/mvar-id head)]
         (if-let [{:keys [fvars mvar-id-pending]} (delayed-assignment mctx id)]
           (if (> (count fvars) (count args))
             expr

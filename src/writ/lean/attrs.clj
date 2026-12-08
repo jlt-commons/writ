@@ -286,8 +286,9 @@
   :to-unfold :simprocs} (Lean's SimpTheorems and simprocs of that extension), or nil when no
   such set exists."
   [env set-name]
-  (when-let [members (get (env/get-extension env :simp-sets {}) (str set-name))]
-    (simp-theorems/replay-set members (fn [m] (expand-set-member env m)))))
+  (env/memo env ::simp-set-entries (str set-name)
+            #(when-let [members (get (env/get-extension env :simp-sets {}) (str set-name))]
+               (simp-theorems/replay-set members (fn [m] (expand-set-member env m))))))
 
 (defn simp-set
   "The names of the simp set `set-name`'s members in `env` (strings, registration order, without

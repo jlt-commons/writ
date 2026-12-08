@@ -217,8 +217,12 @@
                       rule (or direct-rule (find-rule rules ctor-name))]
                   ;; inductive_reduce_rec: the recursor's universe arity must match
                   (when (and rule (= (count (:level-params ci)) (count (e/const-levels head))))
-                    (let [subst (make-level-subst (vec (:level-params ci)) (e/const-levels head))
-                          rhs (e/instantiate-level-params (:rhs rule) subst)
+                    (let [rhs (if (empty? (e/const-levels head))
+                                (:rhs rule)
+                                (env/memo env ::rule-rhs [head ctor-name]
+                                          #(e/instantiate-level-params
+                                            (:rhs rule)
+                                            (make-level-subst (vec (:level-params ci)) (e/const-levels head)))))
                           params (subvec args 0 num-params)
                           motives (subvec args num-params (+ num-params num-motives))
                           minors (subvec args (+ num-params num-motives) (+ num-params num-motives num-minors))
@@ -271,7 +275,12 @@
     (when-let [ci (env/lookup env (e/const-name head))]
       (when-let [value (when (= (count (:level-params ci)) (count (e/const-levels head)))
                          (env/get-value ci))]
-        (e/instantiate-level-params value (make-level-subst (vec (:level-params ci)) (e/const-levels head)))))))
+        (if (empty? (e/const-levels head))
+          value
+          ;; the kernel's unfold cache (writ.kernel.reduce/unfold-definition-core), kept per env
+          (env/memo env ::unfold head
+                    #(e/instantiate-level-params value (make-level-subst (vec (:level-params ci))
+                                                                         (e/const-levels head)))))))))
 
 ;; --- whnf ------------------------------------------------------------------------------------
 
@@ -282,6 +291,16 @@
   nil)
 
 (def ^:dynamic ^:private *whnf-depth* nil)
+
+(defn- beta-rev
+  "f applied to args (a vector) with as many leading lambdas as there are args instantiated in one
+   pass, Lean's Expr.betaRev; an instantiate per argument walks the body once for each."
+  [f args]
+  (let [nargs (count args)]
+    (loop [b f n 0]
+      (if (and (e/lam? b) (< n nargs))
+        (recur (e/lam-body b) (inc n))
+        (reduce e/app (e/instantiate b (subvec args 0 n)) (subvec args n))))))
 
 (defn- check-fuel! []
   (when *whnf-fuel*
@@ -308,11 +327,7 @@
                head' (whnf-core env head lctx opts)]
            (if (e/lam? head')
              (do (check-fuel!)
-                 (recur env (loop [f head' args (seq args)]
-                              (if (and (e/lam? f) args)
-                                (recur (e/instantiate1 (e/lam-body f) (first args)) (next args))
-                                (reduce e/app f args)))
-                        lctx opts))
+                 (recur env (beta-rev head' args) lctx opts))
              (if-let [reduced (or (try-reduce-recursor env head' args nil nil nil opts)
                                   (try-reduce-quot env head' args
                                                    (or (:proj-whnf-fn opts) (fn [env y] (whnf env y lctx opts)))))]
@@ -387,7 +402,7 @@
   (loop [x x fuel 128]
     (let [[head args] (e/get-app-fn-args x)]
       (if (and (pos? fuel) (e/lam? head) (seq args))
-        (recur (apply e/app* (e/instantiate1 (e/lam-body head) (first args)) (rest args)) (dec fuel))
+        (recur (beta-rev head args) (dec fuel))
         x))))
 
 (defn accessor->stuck-proj

@@ -49,6 +49,12 @@
 
 (def empty-trie {:values [] :children {}})
 
+(defn- star-sentinel?
+  "Is x the ::star an ignored argument is replaced by? (A keyword test first: comparing an Expr
+   with a keyword by = walks the record.)"
+  [x]
+  (and (keyword? x) (= x ::star)))
+
 ;; ============================================================
 ;; DiscrTree reduction — Lean 4's reduceDT (DiscrTree/Main.lean:204-245)
 ;; ============================================================
@@ -97,7 +103,9 @@
    before a bad root key. Class projections retain their accessor key.
    Retain compatibility with raw Nat.add in older declarations by folding it
    to Lean's mkAddNat form, which surface addition now uses too."
-  ([env expr root?] (reduce-dt env expr root? nil))
+  ([env expr root?]
+   ;; without options it reads nothing but env and expr (no local context: an fvar is a leaf)
+   (env/memo env ::reduce-dt [expr root?] #(reduce-dt env expr root? nil)))
   ([env expr root? whnf-opts]
    ;; `whnf-opts` reach whnfCore (e.g. `:proj-whnf-fn`): a matcher passes its own
    ;; transparency; index keys use the default, which persisted keys were built with.
@@ -231,7 +239,7 @@
                    e)]
            (cond
            ;; Star sentinel (from argument filtering)
-             (= e ::star)
+             (star-sentinel? e)
              (recur rest-todo (conj! keys star-key))
 
            ;; Lean pushArgs normalizes numerals before wildcarding nested offsets.
@@ -522,9 +530,9 @@
   ;; DiscrTree/Main.lean getMatchKeyArgs: expose only the current node. Query
   ;; subtrees remain expressions so a stored star consumes one without keying it.
   (loop [expr expr]
-    (let [expr (if (and env (not= expr ::star)) (reduce-dt env expr root?) expr)]
+    (let [expr (if (and env (not (star-sentinel? expr))) (reduce-dt env expr root?) expr)]
       (cond
-        (= expr ::star) [star-key []]
+        (star-sentinel? expr) [star-key []]
         (e/mdata? expr) (recur (e/mdata-expr expr))
         (e/let? expr) (recur (e/instantiate1 (e/let-body expr) (e/let-value expr)))
         (and (not root?) (some? (to-nat-lit? expr)))
@@ -536,12 +544,13 @@
                  (= 3 n) (e/lit-nat? (second args)))
             [(lit-key (e/lit-nat-val (second args))) []]
             (e/const? head)
+            ;; the arguments (a delay): which to ignore is asked only when the key has a child
             (let [infos (when (and st env) (get-param-infos env head))]
               [(const-key (e/const-name head) n)
-               (mapv (fn [i arg]
-                       (let [info (when infos (get infos i :default))]
-                         (if (and st info (should-ignore-arg? st info arg)) ::star arg)))
-                     (range n) args)])
+               (delay (mapv (fn [i arg]
+                              (let [info (when infos (get infos i :default))]
+                                (if (and st info (should-ignore-arg? st info arg)) ::star arg)))
+                            (range n) args))])
             (e/fvar? head) [(fvar-key (e/fvar-id head) n) args]
             (e/proj? head) [(proj-key (e/proj-type-name head) (e/proj-idx head) (inc n))
                             (into [(e/proj-struct head)] args)]
@@ -590,7 +599,7 @@
                    jobs (if (or (empty? children) (= (count children) (if star 1 0))) jobs
                             (reduce (fn [jobs [key args]]
                                       (if-let [exact (when (not= key star-key) (get children key))]
-                                        (conj jobs [exact (into todo (map #(vector % false) (reverse args)))])
+                                        (conj jobs [exact (into todo (map #(vector % false) (reverse (force args))))])
                                         jobs))
                                     ;; pushed last-first, so the raw spelling's matches come first
                                     jobs (rseq (match-key-alternatives st env expr root?))))

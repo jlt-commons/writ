@@ -24,20 +24,22 @@
 ;; --- state -------------------------------------------------------------------------------
 
 (defn mk-tc-state
-  "A fresh type checker state over env."
+  "A fresh type checker state over env.  The whnf and infer caches hold
+  results for terms without free variables, which depend on env alone, so
+  every state over the same env (by identity) shares them."
   [env]
   {:env env
    :lctx (red/empty-lctx)
    :next-id (atom 0)
-   :whnf-cache (atom {})
+   :whnf-cache (env/memo env ::caches :whnf #(atom {}))
    :def-eq-cache (atom #{})
    :def-neq-cache (atom #{})
    ;; kernel checkers, one per local context (see kernel-tc)
-   :kernel-tc-cache (atom {})
+   :kernel-tc-cache (atom [(java.util.IdentityHashMap.) {}])
    ;; instance-synthesis memo (goal type -> instance or nil), Lean's synthInstance cache
    :synth-memo (atom {})
    ;; types of closed terms
-   :infer-cache (atom {})})
+   :infer-cache (env/memo env ::caches :infer #(atom {}))})
 
 (defn- lctx-max-id [lctx]
   (reduce-kv (fn [m id _] (if (> (long id) m) (long id) m)) -1 lctx))
@@ -200,15 +202,19 @@
   (let [cache (:kernel-tc-cache st)
         lctx (:lctx st)]
     (or (when cache
-          (let [c @cache]
-            (or (reduce-kv (fn [_ k tc] (when (identical? k lctx) (reduced tc))) nil c)
+          ;; an identical context first (the common case, without hashing it), then an equal one
+          (let [[^java.util.Map ident c] @cache]
+            (or (locking ident (.get ident lctx))
                 (get c lctx))))
         (when (every? (fn [[_ d]] (= :local (:tag d))) lctx)
           (let [tc (ktc/mk-tc (:env st) {:safety :unsafe})]
             (doseq [[id d] lctx]
               (when (:type d)
                 (ktc/add-local! tc (long id) (:name d) (:type d))))
-            (when cache (swap! cache assoc lctx tc))
+            (when cache
+              (let [[^java.util.Map ident] @cache]
+                (locking ident (.put ident lctx tc)))
+              (swap! cache update 1 assoc lctx tc))
             tc)))))
 
 (defn is-def-eq

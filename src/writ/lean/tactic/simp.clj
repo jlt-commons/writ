@@ -911,6 +911,32 @@
 ;; Discrimination tree index — Lean 4's DiscrTree
 ;; ============================================================
 
+(defn- global-rules!
+  "rules, extracted from declarations of env, recorded as env's own: their patterns are closed
+   (loose bvars for parameters, no fvars or mvars), so their discrimination-tree keys depend on
+   env alone and are computed once per env (rule-keys). Lean keys a @[simp] theorem once, when it
+   is registered, and keeps the keys in the environment extension."
+  [env rules]
+  (let [m (env/identity-store env ::rule-keys)]
+    (locking m (doseq [r rules] (when-not (.containsKey m r) (.put m r ::unkeyed)))))
+  rules)
+
+(defn- rule-keys
+  "dt/eager-keys of `rule`, cached for a rule global-rules! recorded."
+  [st env rule]
+  (let [m (env/identity-store env ::rule-keys)
+        k (locking m (.get m rule))]
+    (cond (nil? k) (dt/eager-keys st env rule)
+          (identical? k ::unkeyed) (let [ks (dt/eager-keys st env rule)] (locking m (.put m rule ks)) ks)
+          :else k)))
+
+(defn- declaration-rules
+  "extract-simp-lemma of the declaration `n` at `priority` (opts as there), once per env."
+  ([env n priority] (declaration-rules env n priority nil))
+  ([env n priority opts]
+   (env/memo env ::declaration-rules [n priority opts]
+             #(global-rules! env (extract-simp-lemma env (env/lookup! env n) priority opts)))))
+
 (defn build-lemma-index
   "Build a discrimination tree from simp lemmas.
    Each lemma's LHS pattern is flattened to keys and inserted.
@@ -919,7 +945,8 @@
   ([lemmas] (dt/make-simp-tree lemmas))
   ([st env lemmas]
    (let [sorted (sort-by (comp - :priority) lemmas)]
-     (dt/make-simp-tree st env sorted))))
+     (reduce (fn [tree lemma] (dt/trie-insert tree (rule-keys st env lemma) lemma))
+             dt/empty-trie sorted))))
 
 (defn build-simp-indexes
   "Lean SimpTheorems {pre, post} (SimpTheorems.lean:599-610) filled by addSimpTheorem (:643-652):
@@ -1235,7 +1262,36 @@
 
 (declare simp-expr* ac-lt? make-hyp-lemmas is-prop-type?)
 
+(declare try-discharge* ^:dynamic *simproc-phase* ^:dynamic *simp-trace*)
+
 (defn- try-discharge
+  "try-discharge*, remembered in the simp context's :discharge-memo. The answer is a function of
+   the obligation, the depth, the local context, the lemma index, the config (its :cache and
+   :max-steps are replaced by fresh ones inside, and only (min 8 :max-depth) is read) and the
+   dynamic settings below, so it is computed once for each combination. Lean recomputes it, but
+   simp_all asks the same side condition of every candidate rule in every hypothesis pass."
+  [st env lemma-index config obligation-type depth]
+  (if-let [memo (:discharge-memo config)]
+    (let [scope [(:lctx st) lemma-index env]
+          conf (dissoc config :cache :max-steps :max-depth :discharge-depth)
+          k [obligation-type depth (min 8 (or (:max-depth config) 8)) meta/*transparency*
+             *max-simp-steps* *simprocs* *simproc-phase* *simp-trace*]
+          ;; buckets are found by identity of the scope and = of the config, which is cheap
+          ;; when its values are the same objects (no hashing of the indexes it holds)
+          ^java.util.HashMap bucket
+          (locking memo
+            (let [bs @memo]
+              (or (some (fn [[sc cf b]] (when (and (every? true? (map identical? sc scope)) (= cf conf)) b)) bs)
+                  (let [b (java.util.HashMap.)] (vswap! memo conj [scope conf b]) b))))
+          hit (locking bucket (when (.containsKey bucket k) [(.get bucket k)]))]
+      (if hit
+        (first hit)
+        (let [r (try-discharge* st env lemma-index config obligation-type depth)]
+          (locking bucket (.put bucket k r))
+          r)))
+    (try-discharge* st env lemma-index config obligation-type depth)))
+
+(defn- try-discharge*
   "Try to discharge a Prop-typed obligation (conditional rewrite side condition).
    Following Lean 4's dischargeDefault? (Rewrite.lean:626-637).
 
@@ -3842,10 +3898,10 @@
                          cname (if (instance? writ.kernel.name.Name n) n (name/from-string (str n)))
                          ci (env/lookup env cname)]
                      (when ci
-                       (extract-simp-lemma env ci
-                                           (or (:priority descriptor)
-                                               (get prios (name/->string cname) default-simp-priority))
-                                           (select-keys descriptor [:post :inv])))))
+                       (declaration-rules env cname
+                                          (or (:priority descriptor)
+                                              (get prios (name/->string cname) default-simp-priority))
+                                          (select-keys descriptor [:post :inv])))))
                  lemma-names))))
 
 (def ^:private simp-only-builtins
@@ -4298,7 +4354,7 @@
                         (remove (set (map (comp str :name) lemmas)) (distinct (map simp-arg-entry-name all-names))))
         eqn-lemmas (mapcat (fn [{:keys [kind name priority]}]
                              (when (= kind :thm)
-                               (extract-simp-lemma env (env/lookup! env name) priority))) entries)
+                               (declaration-rules env name priority))) entries)
         all-lemmas (concat lemmas term-lemmas hyp-lemmas eqn-lemmas)
         [lemma-index pre-index] (build-simp-indexes st env all-lemmas)
         ext-sets (mapv #(simp-set-theorems st env %) simp-sets)
@@ -4325,6 +4381,7 @@
                 :simproc-phases simproc-phases
                 :max-steps (atom 0)
                 :cache (atom {})
+                :discharge-memo (volatile! [])
                 :to-unfold to-unfold
                 :discharge-depth 0
                 ;; Lean SimpTheorems.pre / .erased (SimpTheorems.lean:599-610)
@@ -4590,7 +4647,7 @@
                           (remove (set (map (comp str :name) base-lemmas)) (distinct (map simp-arg-entry-name all-names))))
           eqn-lemmas (mapcat (fn [{:keys [kind name priority]}]
                                (when (= kind :thm)
-                                 (extract-simp-lemma env (env/lookup! env name) priority))) entries)
+                                 (declaration-rules env name priority))) entries)
           ext-sets (mapv #(simp-set-theorems st env %) simp-sets)
           to-unfold (into (-> (set arg-unfold)
                               (into (mapcat :to-unfold) ext-sets)
@@ -4636,7 +4693,7 @@
                              :ground? (get opts :ground? false)
                              :simprocs? (get opts :simprocs? (not (:only? opts)))
                              :simproc-erased simproc-erased :simproc-phases simproc-phases :simproc-sets simproc-sets
-                             :max-steps (atom 0) :cache (atom {})
+                             :max-steps (atom 0) :cache (atom {}) :discharge-memo (volatile! [])
                              :to-unfold to-unfold :discharge-depth 0
                              :inst-index inst-index
                              :pre-index pre-index :erased erased :ext-sets ext-sets}
