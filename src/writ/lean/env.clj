@@ -122,36 +122,49 @@
 ;; --- data derived from an env ------------------------------------------------------------
 
 (def ^:private derived-stores
-  "Recently used envs with their derived-data stores, newest first: [[env {k map}] ...]."
+  "Recently used envs with their derived-data stores, newest first: [[env maps] ...], maps a
+  ConcurrentHashMap from store name to store."
   (atom []))
 
 (def ^:private max-derived-stores 8)
 
+(defn- env-maps
+  "env's ConcurrentHashMap of stores. An env is immutable and stores are found by identity, so
+  whatever is put in them is a function of this env alone and is never seen by another env, even
+  one equal to it."
+  ^java.util.concurrent.ConcurrentHashMap [env]
+  (let [stores @derived-stores
+        [e maps] (first stores)]
+    (if (identical? e env)
+      maps
+      (locking derived-stores
+        (let [stores @derived-stores
+              entry (or (some (fn [entry] (when (identical? (first entry) env) entry)) stores)
+                        [env (java.util.concurrent.ConcurrentHashMap.)])]
+          (reset! derived-stores
+                  (into [entry] (comp (remove (fn [[e]] (identical? e env))) (take (dec max-derived-stores)))
+                        stores))
+          (second entry))))))
+
 (defn- derived-store
-  "The mutable map named k holding data derived from env, created by (mk) on first use. An env is
-  immutable and stores are found by identity, so whatever is put here is a function of this env
-  alone and is never seen by another env, even one equal to it."
+  "The mutable map named k holding data derived from env, created by (mk) on first use."
   ^java.util.Map [env k mk]
-  (locking derived-stores
-    (let [stores @derived-stores
-          i (first (keep-indexed (fn [i [e]] (when (identical? e env) i)) stores))
-          [_ maps :as entry] (if i (nth stores i) [env (atom {})])]
-      (when-not (= i 0)
-        (reset! derived-stores
-                (into [entry] (comp (remove (fn [[e]] (identical? e env))) (take (dec max-derived-stores)))
-                      stores)))
-      (or (get @maps k)
-          (let [m (mk)] (swap! maps assoc k m) m)))))
+  (let [maps (env-maps env)]
+    (or (.get maps k)
+        (let [m (mk)] (or (.putIfAbsent maps k m) m)))))
+
+(def ^:private nil-value (Object.))
 
 (defn memo
   "(f) cached under key in env's store k, a map compared by = on keys. f must compute from env
   (and key) alone; nothing is cached when it throws."
   [env k key f]
-  (let [m (derived-store env k #(java.util.HashMap.))
-        hit (locking m (if (.containsKey m key) [(.get m key)] nil))]
-    (if hit
-      (first hit)
-      (let [v (f)] (locking m (.put m key v)) v))))
+  (let [^java.util.concurrent.ConcurrentHashMap m
+        (derived-store env k #(java.util.concurrent.ConcurrentHashMap.))
+        v (.get m key)]
+    (cond (nil? v) (let [r (f)] (.put m key (if (nil? r) nil-value r)) r)
+          (identical? v nil-value) nil
+          :else v)))
 
 (defn identity-store
   "env's store k compared by identity on keys (a java.util.IdentityHashMap); callers lock it."

@@ -1970,11 +1970,14 @@
     (when-let [ci (env/lookup env name)]
       {:value (env/ci-value ci) :level-params (vec (env/ci-level-params ci))})))
 
-(defn- hint-table [env]
-  (let [root-keys (keys (:children (hint-trie env)))]
-    {:root-names (into #{} (keep #(when (= :const (:tag %)) (:name %))) root-keys)
-     :root-other? (boolean (some #(not= :const (:tag %)) root-keys))
-     :empty? (empty? root-keys)}))
+(defn- hint-table
+  "The hint tree's root keys, summarised once per env."
+  [env]
+  (env/memo env ::hint-table :root
+            #(let [root-keys (keys (:children (hint-trie env)))]
+               {:root-names (into #{} (keep (fn [k] (when (= :const (:tag k)) (:name k)))) root-keys)
+                :root-other? (boolean (some (fn [k] (not= :const (:tag k))) root-keys))
+                :empty? (empty? root-keys)})))
 
 (defn- root-may-reduce?
   "Whether reduceDT at the root (whnfCore, reducible unfolding, the Nat.add spelling) may change
