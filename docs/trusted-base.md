@@ -30,6 +30,13 @@ The manifest covers these parts of an end-to-end code claim:
   A closed multimethod is read by `writ.multi` as one defn dispatching
   with `case`, by both the static rules and the prover; that rests on
   dispatch values being literals, for which `isa?` is `=`.
+  Fns that call each other through a `declare` are checked for
+  termination as a group in `writ.check` (`check-groups!`): one parameter
+  per member, never growing on a call within the group, shrinking on every
+  cycle. The prover marks each member recursive (`writ.prove.translate`),
+  and the rewriter takes an integer-valued call of a definition from its
+  body, with the calls it is already reading taken to be integers
+  (`writ.prove.rewrite.known`).
 - **Proof meaning and replay:** `writ.prove` and its term, translation, rewrite,
   induction-scheme, symbolic-evaluation, SMT, and replay namespaces. The search
   heuristics are untrusted, but the semantics they share with replay are not.

@@ -406,12 +406,33 @@
         tail (if (map? (first tail)) (rest tail) tail)]
     {:name nm :params (first tail) :body (rest tail)}))
 
+(defn- with-mutual-recursion
+  "defs with each def that calls itself through others :recursive? too,
+  so it is unfolded with the same bounds as one that calls itself, and
+  its :group, the defs it calls that call it back, whose calls in its
+  body are held as its own are."
+  [defs]
+  (let [calls (into {} (for [[q d] defs :when (:body d)]
+                         [q (set (keep #(when (and (= :app (t/head %)) (contains? defs (second %))) (second %))
+                                       (t/subterms (:body d))))]))
+        reaches? (fn [from to]
+                   (loop [todo (vec (calls from)), seen #{}]
+                     (if-let [m (peek todo)]
+                       (or (= m to) (recur (into (pop todo) (remove seen (calls m))) (conj seen m)))
+                       false)))]
+    (into {} (for [[q d] defs
+                   :let [group (when (:body d)
+                                 (set (filter #(and (not= % q) (reaches? q %) (reaches? % q)) (keys calls))))]]
+               [q (cond-> d
+                    (seq group) (assoc :recursive? true :group group))]))))
+
 (defn defs-of
   "Translate every defn in `forms` (the source of namespace `ns-sym`) into
   {qualified-name {:params :body :recursive?}}, or {:outside reason} for
   one the prover cannot read.  own maps each name the forms may call
   (qualified and unqualified) to its qualified name."
   [ctx ns-sym forms]
+  (with-mutual-recursion
   (merge
    (into {}
         (for [f forms
@@ -445,7 +466,7 @@
                    (:writ/error (ex-data e)) {:outside (str "`" name "`: " (ex-message e))}
                    :else (throw e))))]))
    ;; the loops the defns contain, each its own recursive definition
-   @(:extra ctx)))
+   @(:extra ctx))))
 
 (defn own-names
   "name -> qualified name for the defns of each [ns-sym forms] pair, under

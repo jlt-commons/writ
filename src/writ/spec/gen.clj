@@ -34,10 +34,16 @@
   (gen/gen-fmap (fn [r] (rose/bind r #(if (integer? %) (int-rose %) (rose/pure %))))
                 (gen/elements seeds)))
 
+(declare collection-type?)
+
 (defn- data-gen
   "A data value is a vector headed by its constructor keyword: [:Leaf],
   [:Node l v r].  Recursive fields get half the size, and at size 0 only
-  the constructors that do not recurse are picked, so values stay finite."
+  the constructors that do not recurse are picked, so values stay finite.
+  A recursive field that is a collection, a tree's (List Tree) of
+  children, is also at most the root of that size long, as a collection
+  inside another is: each child gets the half size too, and a list of
+  half-size children per level would multiply a tree past any test."
   [d args nm tenv]
   (let [ctors (sort-by str (keys (:ctors d)))
         fields (fn [c] (:fields (ctor-info d args c)))
@@ -49,7 +55,11 @@
                        (gen/return [k])
                        (gen/fmap #(into [k] %)
                                  (apply gen/tuple
-                                        (map #(gen/resize (quot size 2) (type->gen % tenv)) fs))))))]
+                                        (map #(gen/resize (quot size 2)
+                                                          (type->gen % (cond-> tenv
+                                                                         (and (mentions? % nm) (collection-type? % tenv))
+                                                                         (assoc :writ.spec/nested true))))
+                                             fs))))))]
     (gen/sized (fn [size]
                  (let [pick (if (and (<= size 1) (seq base)) base ctors)]
                    (gen/one-of (mapv #(ctor-gen % size) pick)))))))

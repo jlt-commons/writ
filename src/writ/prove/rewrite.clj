@@ -691,12 +691,15 @@
            (every? #(or (symbol? %) (contains? #{:lit :nil :sq} (head %))) args))))
 
 (defn- hold-own-calls!
-  "Hold, in ctx, each call of f, normalised, in body."
+  "Hold, in ctx, each call of f, normalised, in body -- and of each def
+  that calls f back, which would otherwise open a level per split."
   [ctx f body]
   (swap! (:held ctx) into
          (for [y (t/subterms body)
-               :when (and (= :app (head y)) (= f (second y)))]
-           (into [:app f] (map #(normalize ctx %)) (drop 2 y)))))
+               :when (and (= :app (head y))
+                          (or (= f (second y))
+                              (contains? (get-in ctx [:defs f :group]) (second y))))]
+           (into [:app (second y)] (map #(normalize ctx %)) (drop 2 y)))))
 
 (defn- unfold
   "The body of definition call x, when it should be unfolded.  A recursive

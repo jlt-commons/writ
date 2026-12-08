@@ -740,9 +740,11 @@ flowchart LR
 writ also uses the call graph in its static rules, whether or not the
 spec has `calls` forms:
 
-- A definition refers only to definitions above it, so the graph has no
-  cycles except self-recursion. A defn and the local fns it binds can't
-  be mutually recursive either.
+- A definition refers only to definitions above it, or to a name a
+  `(declare g)` above it introduces. So the graph's only cycles are
+  self-recursion and fns that call each other through a `declare`. A
+  declared name must be defined later in the namespace. A defn and the
+  local fns it binds can't be mutually recursive.
 - `scan` walks the graph: a fn that calls one writ can't check is reported
   with "it uses `f`, which writ cannot check", so one effect deep in a
   call chain shows up at every caller above it.
@@ -859,8 +861,8 @@ Instrumentation catches it at runtime; the static check does not.
 
 Explicit measures govern self-calls and a tail `recur` that rebinds the fn's own
 parameters. A `loop`/`recur` uses the loop rules below, and a named local fn
-always keeps the structural rule. Mutual recursion remains outside writ's
-definition-order language. `plan` prints the measure with the signature. This
+always keeps the structural rule. Fns that call each other use the
+structural rule only, as described under Mutual recursion. `plan` prints the measure with the signature. This
 evidence concerns termination only; behavioral laws still need their own tests
 or proofs.
 
@@ -914,8 +916,8 @@ report and bundle then show that external trust in `assumptions-used` rather
 than disguising it as a proof.
 
 This covers self-calls and function-tail `recur` only. Combining
-`decreases-via` with `loop-spec` is rejected explicitly; mutual recursion and
-named local-function measures remain unsupported. See
+`decreases-via` with `loop-spec` is rejected explicitly; measures on fns that
+call each other and on named local fns remain unsupported. See
 `test/writ/spec_demo/termination_count_spec.clj` and
 `test/writ/spec_demo/termination_square_spec.clj` for complete examples.
 
@@ -2336,8 +2338,24 @@ These rules apply to the plain implementation.
   other one way, a short one filling in defaults for a long one; both ways
   is mutual recursion. A multi-arity fn is read only where it is called:
   passed as a value it is refused, and so is a variadic arity.
-- **Order.** A definition refers only to definitions above it, so there is
-  no mutual recursion. There are no forward declarations.
+- **Order.** A definition refers only to definitions above it, or to a
+  name a `(declare g)` above it introduces, which must be defined later in
+  the namespace. So fns may call each other only through a `declare`.
+- **Mutual recursion.** Fns that call each other terminate when one
+  parameter of each, the same in every call, never grows on a call within
+  the group and shrinks somewhere on every cycle, by the termination
+  rules below:
+
+  ```clojure
+  (declare odd-n?)
+  (defn even-n? [n] (if (pos? n) (odd-n? (dec n)) true))
+  (defn odd-n? [n] (if (pos? n) (even-n? (dec n)) false))
+  ```
+
+  A call that passes the parameter on unchanged, `(f x)` calling `(g x)`,
+  may not form a cycle with other such calls. A member of the group passed as a value is refused, as is an
+  explicit measure. The prover unfolds the group as it does a recursive
+  fn; see `test/writ/spec_demo/ping_spec.clj`.
 - **Termination.** Every recursive call, `recur` included, must pass a
   structurally smaller part of one parameter, under a test that proves the
   shrink:

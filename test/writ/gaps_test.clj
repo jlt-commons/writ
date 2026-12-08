@@ -212,11 +212,12 @@
     (is (some? m))
     (is (re-find #"defined later" m))))
 
-(deftest mutual-recursion-is-rejected
+(deftest mutual-recursion-needs-a-declare
   (let [m (book-err '[(writ.defn/defn a [x :- Nat] (b x))
                       (writ.defn/defn b [x :- Nat] (a x))])]
     (is (some? m))
-    (is (re-find #"defined later" m))))
+    (is (re-find #"defined later" m))
+    (is (re-find #"\(declare b\)" m))))
 
 (deftest earlier-reference-is-fine
   (is (= {:ok true}
@@ -780,8 +781,7 @@
 ;; --- G30: def-like top-level forms are rejected, not silently skipped --------
 
 (deftest def-like-forms-are-rejected
-  (doseq [form ['(declare later)
-                '(defonce x 1)
+  (doseq [form ['(defonce x 1)
                 '(defprotocol P (pm [x]))
                 '(deftype T [a])]]
     (testing (str form)
@@ -791,6 +791,8 @@
   (testing "a defrecord is read as its constructors, but only one of fields"
     (is (nil? (book-err ['(defrecord R [a])])))
     (is (re-find #"fields only" (str (book-err ['(defrecord R [a] Object (toString [_] "r"))])))))
+  (testing "a declare names fns defined later in the book"
+    (is (re-find #"declared but never defined" (str (book-err ['(declare later)])))))
   (testing "a defmulti is read with its methods, so one with none is refused"
     (is (re-find #"has no methods" (str (book-err ['(defmulti mm :val)]))))))
 

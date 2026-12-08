@@ -325,6 +325,31 @@
       (seq? t) (compound-conformer t tenv c)
       :else (constantly true))))
 
+(def ^:private max-remembered
+  "How many collections one type's check remembers having passed."
+  4096)
+
+(defn- remembering
+  "Check f, remembering by identity the collections it passed.  A value
+  is immutable, so one that fit once fits again: a recursive fn handed
+  the parts of a value checked whole -- the subtrees of a tree, the rest
+  of a list -- would otherwise check each part again at every call, the
+  whole walk over at every level.  The parts are remembered as the
+  check of the whole reaches them, through the same compiled checks."
+  [f]
+  (let [seen (atom {:n 0 :by {}})]
+    (fn [v]
+      (if-not (coll? v)
+        (f v)
+        (let [h (System/identityHashCode v)]
+          (or (boolean (some #(identical? % v) (get-in @seen [:by h])))
+              (let [r (f v)]
+                (when r
+                  (swap! seen (fn [s] (if (>= (:n s) max-remembered)
+                                        {:n 1 :by {h [v]}}
+                                        (-> s (update :n inc) (update-in [:by h] (fnil conj []) v))))))
+                r)))))))
+
 (defn conformer
   "Type t's compiled check under tenv, compiled once."
   [t tenv]
@@ -334,7 +359,7 @@
                     (swap! conformers #(conj (if (< (count %) 8) % (subvec % 1)) e))
                     e))]
     (or (get @m t)
-        (let [f (conformer* t tenv)]
+        (let [f (remembering (conformer* t tenv))]
           (swap! m assoc t f)
           f))))
 
