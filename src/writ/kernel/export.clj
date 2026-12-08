@@ -13,7 +13,9 @@
   read-declarations streams the declarations in file order, each a
   declaration map as writ.kernel.env describes, except that an inductive
   record is one item, {:kind :inductive-group :types [..] :ctors [..]
-  :recs [..]}, because the kernel admits a (mutual) inductive at once.
+  :recs [..]}, because the kernel admits a (mutual) inductive at once, and
+  a mutual block of unsafe or partial definitions is one item,
+  {:kind :mutual-defs :decls [..]}, for the same reason.
 
   Ported from Ansatz's export parser (src/ansatz/export/parser.clj,
   Apache 2.0), which reads the format lean4export (Apache 2.0) writes.
@@ -340,10 +342,29 @@
                         (merge {:kind :malformed-export} data {:line lineno})
                         ex))))))
 
-(defn read-declarations
-  "The declarations of the export read from reader (anything
-  clojure.java.io/reader opens), lazily and in file order.  Consume the
-  sequence before closing the reader."
+(defn- mutual-head? [d]
+  (and (= :def (:kind d)) (not= :safe (:safety d)) (> (count (:all d)) 1)))
+
+(defn- group-mutual
+  "items with each run of consecutive unsafe or partial definitions that
+  share one :all of several names made one {:kind :mutual-defs :decls [..]}
+  item, closed when every name of :all is in it: Lean admits such a block
+  at once (environment::add_mutual), its members referring to each other."
+  [items]
+  (lazy-seq
+   (when-let [s (seq items)]
+     (let [d (first s)]
+       (if-not (mutual-head? d)
+         (cons d (group-mutual (rest s)))
+         (let [all (:all d)
+               [block more] (loop [block [d], more (rest s)]
+                              (let [x (first more)]
+                                (if (and (< (count block) (count all)) x (mutual-head? x) (= all (:all x)))
+                                  (recur (conj block x) (rest more))
+                                  [block more])))]
+           (cons {:kind :mutual-defs :decls block} (group-mutual more))))))))
+
+(defn- read-declarations*
   [reader]
   (let [st (new-state)
         step (fn step [lines ^long lineno]
@@ -358,6 +379,13 @@
                             (concat ds (step (rest s) (inc lineno)))
                             (recur (rest s) (inc lineno))))))))))]
     (step (line-seq (io/reader reader)) 1)))
+
+(defn read-declarations
+  "The declarations of the export read from reader (anything
+  clojure.java.io/reader opens), lazily and in file order.  Consume the
+  sequence before closing the reader."
+  [reader]
+  (group-mutual (read-declarations* reader)))
 
 (defn read-file
   "Every declaration of the export at path, as a vector; a path ending in

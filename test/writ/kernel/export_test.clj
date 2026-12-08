@@ -1,10 +1,10 @@
 (ns writ.kernel.export-test
   "Reading lean4export NDJSON: fixtures/Nat.add_succ.ndjson is the export
   of Nat.add_succ and its dependencies (from Ansatz, Apache 2.0)."
-  (:require [clojure.java.io :as io]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [writ.kernel.export :as x]
+            [writ.kernel.init-env :as init]
             [writ.kernel.expr :as e]
             [writ.kernel.level :as l]
             [writ.kernel.name :as n]))
@@ -127,14 +127,10 @@
     (is (= [["z" "1"] ["a" "s"] ["o" "{\"k\":[1]}"] ["b" "true"]] (e/o0 v)))
     (is (= 123456789012345678901234567890N (e/lit-value (e/mdata-expr v))))))
 
-(def init-medium "/Users/yogthos/src/ansatz/resources/ansatz/init-medium.ndjson.gz")
-
-(deftest ^:slow init-medium-parses
-  (if-not (.exists (io/file init-medium))
-    (println "skipping init-medium-parses:" init-medium "is absent")
-    (let [t0 (System/currentTimeMillis)
-          ds (x/read-file init-medium)
-          ms (- (System/currentTimeMillis) t0)
-          kinds (frequencies (map :kind ds))]
-      (println "init-medium:" (count ds) "declarations in" ms "ms" kinds)
-      (is (= {:thm 4190 :def 2289 :inductive-group 224 :opaque 14 :axiom 5 :quot 4} kinds)))))
+(deftest ^:slow init-parses
+  (let [t0 (System/currentTimeMillis)
+        ds @init/decls
+        ms (- (System/currentTimeMillis) t0)
+        kinds (frequencies (map :kind ds))]
+    (println "Init:" (count ds) "declarations in" ms "ms" kinds)
+    (is (= {:thm 4190 :def 2289 :inductive-group 224 :opaque 14 :axiom 5 :quot 4} kinds))))

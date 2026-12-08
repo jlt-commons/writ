@@ -1,15 +1,14 @@
 (ns writ.kernel.acceptance-test
   "The kernel against Lean's own exports: every declaration of a Lean
   export is admitted in order from an empty environment, and a corrupted
-  one is refused.  The preludes are from Ansatz (Apache 2.0); Lean's Init
-  subset, init-medium, is checked too when an Ansatz checkout is beside
-  this one."
-  (:require [clojure.java.io :as io]
-            [clojure.test :refer [deftest is testing]]
+  one is refused.  The preludes are from Ansatz (Apache 2.0), and so is
+  Lean's Init subset, resources/writ/kernel/init.ndjson.gz."
+  (:require [clojure.test :refer [deftest is testing]]
             [writ.kernel.env :as env]
             [writ.kernel.export :as export]
             [writ.kernel.expr :as e]
-            [writ.kernel.inductive :as ind]))
+            [writ.kernel.inductive :as ind]
+            [writ.kernel.init-env :as init]))
 
 (defn- admit-all
   "env with every item of decls admitted in order; the first refusal throws."
@@ -47,17 +46,10 @@
     (testing "a declaration out of order: used before it is declared"
       (is (refused? (rest decls))))))
 
-(def ^:private init-medium "../../../../ansatz/resources/ansatz/init-medium.ndjson.gz")
-
 (deftest ^:slow leans-init-is-admitted
-  (let [paths [(System/getenv "WRIT_LEAN_INIT") init-medium
-               "/Users/yogthos/src/ansatz/resources/ansatz/init-medium.ndjson.gz"]
-        path (first (filter #(and % (.exists (io/file %))) paths))]
-    (if-not path
-      (println "skipping init-medium: set WRIT_LEAN_INIT to an Ansatz init-medium.ndjson.gz")
-      (let [t (System/currentTimeMillis)
-            decls (export/read-file path)
-            ev (admit-all decls)]
-        (println "init-medium:" (count decls) "items admitted in" (- (System/currentTimeMillis) t) "ms")
-        (is (= 6726 (count decls)))
-        (is (contains? (:constants ev) (writ.kernel.name/from-string "Nat.add_succ")))))))
+  (let [t (System/currentTimeMillis)
+        decls @init/decls
+        ev @init/env]
+    (println "Init:" (count decls) "items admitted in" (- (System/currentTimeMillis) t) "ms")
+    (is (= 6726 (count decls)))
+    (is (contains? (:constants ev) (writ.kernel.name/from-string "Nat.add_succ")))))

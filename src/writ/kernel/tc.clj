@@ -13,7 +13,8 @@
   Public API, used by the inductive checker: mk-tc, infer-type (infer
   only), check (infer with full checking), whnf, whnf-core, def-eq?,
   ensure-sort, ensure-pi, prop?, fresh-fvar-id!, add-local!,
-  remove-local!.  add-decl admits :axiom :def :thm :opaque :quot;
+  remove-local!.  add-decl admits :axiom :def :thm :opaque :quot, and
+  add-mutual a mutual block of unsafe or partial definitions;
   inductive groups go through writ.kernel.inductive/add-inductive.
 
   Ported from Ansatz's kernel (src-java/ansatz/kernel/TypeChecker.java,
@@ -766,3 +767,31 @@
            (check-value! tc decl)))
        (env/add-constant env decl))
      (throw (kernel-error :invalid-declaration (str "unknown declaration kind " (:kind decl)) {:decl decl})))))
+
+(defn add-mutual
+  "env with defs, a mutual block of unsafe or partial definitions, checked
+  and added together, as Lean's environment::add_mutual: every header is
+  checked first, then all are added, then every value is checked against
+  its type with the whole block in scope.  Options: :fuel."
+  ([env defs] (add-mutual env defs {}))
+  ([env defs {:keys [fuel]}]
+   (when (empty? defs)
+     (throw (kernel-error :invalid-declaration "invalid empty mutual definition")))
+   (when-not (every? #(= :def (:kind %)) defs)
+     (throw (kernel-error :invalid-declaration "invalid mutual definition, every declaration must be a definition")))
+   (let [safety (or (:safety (first defs)) :safe)]
+     (when (= :safe safety)
+       (throw (kernel-error :invalid-declaration
+                            "invalid mutual definition, declarations in a mutual block must be unsafe or partial")))
+     (let [fuel-cell (volatile! fuel)]
+       (doseq [d defs]
+         (when-not (= safety (or (:safety d) :safe))
+           (throw (kernel-error :invalid-declaration
+                                "invalid mutual definition, declarations must have the same safety annotation"
+                                {:name (:name d)})))
+         ;; check_constant_val against env as it was: a header cannot see the block
+         (check-constant-val! env d (mk-tc env {:fuel-cell fuel-cell :safety safety :lparams (:level-params d)})))
+       (let [env' (reduce env/add-constant env defs)]
+         (doseq [d defs]
+           (check-value! (mk-tc env' {:fuel-cell fuel-cell :safety safety :lparams (:level-params d)}) d))
+         env')))))

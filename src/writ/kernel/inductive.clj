@@ -921,9 +921,12 @@
 
 (defn add-item
   "env with one export item admitted: an inductive group through
-  add-inductive, any other declaration through writ.kernel.tc/add-decl."
+  add-inductive, a mutual block of definitions through
+  writ.kernel.tc/add-mutual, any other declaration through
+  writ.kernel.tc/add-decl."
   ([env item] (add-item env item {}))
   ([env item opts]
-   (if (= :inductive-group (:kind item))
-     (add-inductive env item opts)
+   (case (:kind item)
+     :inductive-group (add-inductive env item opts)
+     :mutual-defs (tc/add-mutual env (:decls item) opts)
      (tc/add-decl env item opts))))
