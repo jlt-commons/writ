@@ -4,7 +4,8 @@
 
   Ported from Ansatz's src/ansatz/kernel/name.clj (Apache 2.0).  See
   NOTICE."
-  (:require [writ.kernel.name :as n]))
+  (:require [clojure.string]
+            [writ.kernel.name :as n]))
 
 (defn anonymous [] n/anonymous)
 (defn mk-str "parent.s" [parent s] (n/mk-str (or parent n/anonymous) s))
@@ -28,8 +29,17 @@
         (string? x) (n/mk-str n/anonymous x)
         :else (throw (ex-info "a binder name must be a Name, a string or a symbol" {:name x}))))
 
-(defn ->string [x]
-  (if (anonymous? x) "[anonymous]" (str x)))
+(defn ->string
+  "x's components joined with dots, as Ansatz's Name.toString: no escaping,
+  so an atomic binder name `MsTree.cnt` prints as the symbol that wrote it
+  (the kernel name's own printing writes «MsTree.cnt»)."
+  [x]
+  (if (anonymous? x)
+    "[anonymous]"
+    (loop [x x parts ()]
+      (if (anonymous? x)
+        (clojure.string/join "." parts)
+        (recur (n/prefix x) (conj parts (str (name-component x))))))))
 
 (defn from-string [s] (n/from-string s))
 
