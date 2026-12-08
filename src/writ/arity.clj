@@ -42,6 +42,22 @@
 (defn- defn-head? [f]
   (and (seq? f) (contains? '#{defn defn-} (first f)) (symbol? (second f))))
 
+(defn- check-arities!
+  "Refuse a multi-arity defn writ cannot read: a form after its arities
+  that is not an attribute map, an arity with no parameter vector, a
+  variadic arity, or two arities of one count."
+  [nm arities trail]
+  (when (or (next trail) (and (seq trail) (not (map? (first trail)))))
+    (fail! "`" nm "` has a form after its arities that is not an attribute map"))
+  (doseq [a arities]
+    (when-not (vector? (first a))
+      (fail! "`" nm "` has an arity that does not start with a parameter vector: " (pr-str a)))
+    (when (some #{'&} (first a))
+      (fail! "`" nm "` has a variadic arity " (pr-str (first a))
+             "; writ reads fns of fixed arities only")))
+  (when-let [d (first (for [[n c] (frequencies (map (comp count first) arities)) :when (> c 1)] n))]
+    (fail! "`" nm "` has two arities of " d " parameter(s)")))
+
 (defn- parts
   "{:head :name :doc :attrs :arities [[params body] ...]} of a multi-arity
   defn, or nil for a defn of one arity."
@@ -52,17 +68,7 @@
           [attrs tail] (if (map? (first tail)) [(first tail) (rest tail)] [nil tail])]
       (when (and (seq tail) (seq? (first tail)))
         (let [[arities trail] (split-with seq? tail)]
-          (when (or (next trail) (and (seq trail) (not (map? (first trail)))))
-            (fail! "`" nm "` has a form after its arities that is not an attribute map"))
-          (doseq [a arities]
-            (when-not (vector? (first a))
-              (fail! "`" nm "` has an arity that does not start with a parameter vector: " (pr-str a)))
-            (when (some #{'&} (first a))
-              (fail! "`" nm "` has a variadic arity " (pr-str (first a))
-                     "; writ reads fns of fixed arities only")))
-          (let [ns (map (comp count first) arities)]
-            (when-let [d (first (for [[n c] (frequencies ns) :when (> c 1)] n))]
-              (fail! "`" nm "` has two arities of " d " parameter(s)")))
+          (check-arities! nm arities trail)
           {:head head :name nm :doc doc
            :attrs (merge attrs (first trail))
            :arities (mapv (fn [a] [(first a) (rest a)]) arities)})))))

@@ -81,38 +81,42 @@
             e)]
     (assoc-in e [:anns (ann-key e f n)] sig)))
 
+(def ^:private collected
+  "The registrations each kept in a vector of the spec's entry, by the
+  key the vector is under."
+  {:refine :refines, :graph :graphs, :calls :calls, :flow :flows, :machine :machines,
+   :invariant :invariants, :loop-spec :loop-specs, :question :questions,
+   :assume-law :assumptions})
+
+(defn- register
+  "Entry e with registration k of v."
+  [e k v]
+  (if-let [ek (collected k)]
+    (update e ek (fnil conj []) v)
+    (case k
+      :target (merge {:target (first v) :data [] :anns {} :laws [] :calls [] :machines []
+                      :refines [] :graphs []}
+                     (second v))
+      ;; [R fields]: refinement R is defrecord R's type
+      :record (let [[r fields] v]
+                (-> e
+                    (assoc-in [:records r] fields)
+                    (update :refines (fn [rs] (mapv #(cond-> % (= r (:name %)) (assoc :record true))
+                                                    rs)))))
+      :data (update e :data conj v)
+      :recommends (let [[f opts] v]
+                    (when (contains? (:recommends e) f)
+                      (fail! "duplicate `recommends` declaration for `" f "`"))
+                    (assoc-in e [:recommends f] opts))
+      :assume-fn (assoc-in e [:assumes (first v)] (second v))
+      :ann (place-ann e (first v) (second v))
+      ;; [f opts n]: under the key f's ann of n params went to
+      :contract (assoc-in e [:contracts (if (= 3 (count v)) (ann-key e (first v) (nth v 2)) (first v))]
+                          (second v))
+      :law (update e :laws conj v))))
+
 (defn -register! [spec-ns k v]
-  (swap! registry update spec-ns
-         (fn [e] (case k
-                   :target (merge {:target (first v) :data [] :anns {} :laws [] :calls [] :machines []
-                                   :refines [] :graphs []}
-                                  (second v))
-                   :refine (update e :refines (fnil conj []) v)
-                   ;; [R fields]: refinement R is defrecord R's type
-                   :record (let [[r fields] v]
-                             (-> e
-                                 (assoc-in [:records r] fields)
-                                 (update :refines (fn [rs] (mapv #(cond-> % (= r (:name %)) (assoc :record true))
-                                                                 rs)))))
-                   :graph (update e :graphs (fnil conj []) v)
-                   :data (update e :data conj v)
-                   :calls (update e :calls (fnil conj []) v)
-                   :flow (update e :flows (fnil conj []) v)
-                   :machine (update e :machines (fnil conj []) v)
-                   :invariant (update e :invariants (fnil conj []) v)
-                   :loop-spec (update e :loop-specs (fnil conj []) v)
-                   :question (update e :questions (fnil conj []) v)
-                   :recommends (let [[f opts] v]
-                                 (when (contains? (:recommends e) f)
-                                   (fail! "duplicate `recommends` declaration for `" f "`"))
-                                 (assoc-in e [:recommends f] opts))
-                   :assume-fn (assoc-in e [:assumes (first v)] (second v))
-                   :assume-law (update e :assumptions (fnil conj []) v)
-                   :ann (place-ann e (first v) (second v))
-                   ;; [f opts n]: under the key f's ann of n params went to
-                   :contract (assoc-in e [:contracts (if (= 3 (count v)) (ann-key e (first v) (nth v 2)) (first v))]
-                                       (second v))
-                   :law (update e :laws conj v))))
+  (swap! registry update spec-ns register k v)
   nil)
 
 (def levels

@@ -3,7 +3,7 @@
   {:path "src/writ/ann.clj"
    :sha256 "ab59148c7bdfbf59885a9002799e1bcc01c4db735d8a1ce4b0bb0cf3689b9f48"}
   {:path "src/writ/arity.clj"
-   :sha256 "d4a9a21377e15ee0e9aa465c8261012083cae78ccb5a0b3324b22e9e836d3785"}
+   :sha256 "7073bbb4ceebead264897b0b99b2c3327d43e1cbb4e67fc95ca5fd30162e3d91"}
   {:path "src/writ/book.clj"
    :sha256 "e01c9cb05175645840bb4dac3e0f9e1661641cd8c0075ac7b2e40e3b80b9cc85"}
   {:path "src/writ/bundle.clj"
@@ -117,7 +117,7 @@
   {:path "src/writ/spec/static.clj"
    :sha256 "d92501dbc4db0a4ac77bb454dc7245bb9851fb57033b946df167b3b04538d742"}
   {:path "src/writ/spec/surface.clj"
-   :sha256 "4dd4cfec96a1e25e71eed5e9fee1ee5818b8408490fe87e5e0266dc47c3540aa"}
+   :sha256 "f09176eb895ffed61bb18c354bcc47659aa53aba58c4782e605ea3cb3625b924"}
   {:path "src/writ/spec/trials.clj"
    :sha256 "d925bdb250e712d672a52edb4508756f58279819b324b02607e72cd8edb65347"}
   {:path "src/writ/termination.clj"
