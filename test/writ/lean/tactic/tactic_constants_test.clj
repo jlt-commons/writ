@@ -34,7 +34,8 @@
             [writ.lean.attrs :as attrs]
             [writ.lean.env :as env]
             [writ.lean.name :as name]
-            [writ.lean.tactic.simp :as simp]))
+            [writ.lean.tactic.simp :as simp]
+            [writ.lean.test-env]))
 
 ;; ---------------------------------------------------------------------------
 ;; The Boolean / decidable-branching simp family
