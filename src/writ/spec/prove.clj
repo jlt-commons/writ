@@ -48,11 +48,13 @@
 (defn spit-whole!
   "Write text to file f whole: to a file of its own first, then renamed
   over f, so two checks writing one cache at once leave one of their
-  files, never the two run together, and a reader never sees half of one."
+  files, never the two run together, and a reader never sees half of one.
+  f's directory is made when it is not there."
   [f text]
   (let [f (io/file f)
         parent (or (.getParentFile f) (io/file "."))
         tmp (io/file parent (str (.getName f) "." (java.util.UUID/randomUUID) ".tmp"))]
+    (.mkdirs parent)
     (try (spit tmp text)
          (when-not (.renameTo tmp f)
            (throw (ex-info (str "could not write " f) {})))
