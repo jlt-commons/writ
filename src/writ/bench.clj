@@ -50,7 +50,14 @@
   "The rows of one spec's check: opts over :seed 1, :adequacy false, and
   :cache false, :explain true."
   [s opts]
-  (let [r (spec/check s (merge {:seed 1 :adequacy false} opts {:cache false :explain true}))]
+  (let [r (try (spec/check s (merge {:seed 1 :adequacy false} opts {:cache false :explain true}))
+               ;; a spec whose check throws (a demo of a rejected spec) has no rows; the
+               ;; run goes on with the others
+               (catch clojure.lang.ExceptionInfo ex
+                 (if (:writ/error (ex-data ex))
+                   (do (binding [*out* *err*] (println (str "skipped " s ": " (ex-message ex))))
+                       {})
+                   (throw ex))))]
     (vec (for [l (concat (:lemmas r) (:laws r))
                :when (seq (:attempts l))
                :let [result (row s (cond-> l (:lemma l) (assoc :law (:lemma l))))]]

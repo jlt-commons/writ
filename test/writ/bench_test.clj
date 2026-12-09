@@ -12,6 +12,11 @@
     (is (every? #(pos? (:fuel %)) rows))
     (is (every? #(seq (:attempts %)) rows))))
 
+(deftest a-spec-whose-check-throws-is-skipped
+  (let [laws #(map (juxt :spec :law :status) %)]
+    (is (= (laws (bench/run '[writ.spec-demo.index-spec]))
+           (laws (bench/run '[writ.spec-demo.termination-duplicate-spec writ.spec-demo.index-spec] {:jobs 1}))))))
+
 (deftest compare-lists-what-a-change-gained-and-lost
   (let [row (fn [law proved? ms] {:spec 's :law law :proved? proved? :ms ms})
         c (bench/compare [(row 'a true 10) (row 'b false 10) (row 'c true 100) (row 'd true 1)]
