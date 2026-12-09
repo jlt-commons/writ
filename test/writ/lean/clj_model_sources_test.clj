@@ -183,8 +183,8 @@
     (is (agrees? 'id-float [1.5 -0.0 0.1]) "the kernel computes Init's Float model")))
 
 (deftest default-script-splits-compound-parameters
-  (is (= '[(cases p) (induction xs) (cases o)]
-         (take 3 (pf/default-script 'g '[[p (Prod Int Int)] [xs (List Int)] [o (Option Int)] [n Int]])))))
+  (is (= '[(cases p) (cases o)]
+         (take 2 (pf/default-script 'g '[[p (Prod Int Int)] [xs (List Int)] [o (Option Int)] [n Int]])))))
 
 (deftest prod-conformance-is-proved
   (is (= :tested (b/status 'swap)))
@@ -192,7 +192,7 @@
   (is (some? (s/lookup "swap.spec"))))
 
 (deftest list-conformance-is-proved
-  (testing "count over a List codec: the default script (induction on a List parameter)"
+  (testing "count over a List codec: the default script (the lists lemmas compute it on the Lean list)"
     (is (= :proved (binding [a/*verbose* false] (b/prove-conforms! 'len-of []))))
     (is (agrees? 'len-of [[] [4 5 6]])))
   (testing "first into an Option codec: the default script"

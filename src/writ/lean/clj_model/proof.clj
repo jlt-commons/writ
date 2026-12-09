@@ -447,8 +447,15 @@
                    ;; a recursive model's entry can apply a modelled function only once a branch
                    ;; is split (`(Option.bind (dite …) g)`), so its branches unfold them too
                    (list 'repeat '(any_goals (split_ifs))
-                         (list 'all_goals (list 'try (list 'simp_all (if rec? (conj (vec unfold) s) [s])))))
-                   '(all_goals (try (omega)))])))))
+                         (list 'all_goals (list 'try (list 'simp_all (if rec? (conj (vec unfold) s) [s])))))]
+                  ;; what the lists lemmas leave about one end of an unsplit list (`(first xs)`
+                  ;; reads `List.head? (List.map e xs)`) closes once it is split
+                  (when-not rec?
+                    (mapcat (fn [[p _]]
+                              [(list 'all_goals (list 'try (list 'cases p)))
+                               (list 'all_goals (list 'try (list 'simp_all [s])))])
+                            (filter (fn [[_ t]] (= 'List (if (seq? t) (first t) t))) pairs)))
+                  ['(all_goals (try (omega)))])))))
 
 (defn model-unfold
   "The definitions a proof about `f` unfolds: its model `f.clj` and the modelled functions it

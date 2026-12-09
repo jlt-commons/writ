@@ -97,6 +97,11 @@
                               '[(induction ys) (all_goals (simp_all [CljM.clen CljM.lchain])) (all_goals (omega))]) true]
      ['CljM.isNil_lchain (thm 'CljM.isNil_lchain ['ys :- LV] (list '= 'Bool '(CljM.isNil (CljM.lchain ys)) '(List.isEmpty ys))
                                '[(cases ys) (all_goals (simp [CljM.isNil CljM.lchain]))]) true]
+     ;; the ends of a chain once its list is split (Init has no simp lemma for `List.head? []`)
+     ['CljM.getD_head_nil (thm 'CljM.getD_head_nil ['d :- V] (list '= V (at-syms '(Option.getD (List.head? (AT-List.nil CljM.V)) d)) 'd) '[(rfl)]) true]
+     ['CljM.getD_head_cons (thm 'CljM.getD_head_cons ['h :- V 't :- LV 'd :- V] (list '= V '(Option.getD (List.head? (List.cons h t)) d) 'h) '[(rfl)]) true]
+     ['CljM.tail_nil (thm 'CljM.tail_nil [] (list '= LV (at-syms '(List.tail (AT-List.nil CljM.V))) (at-syms '(AT-List.nil CljM.V))) '[(rfl)]) true]
+     ['CljM.tail_cons (thm 'CljM.tail_cons ['h :- V 't :- LV] (list '= LV '(List.tail (List.cons h t)) 't) '[(rfl)]) true]
      ['CljM.hd_lchain (thm 'CljM.hd_lchain ['ys :- LV] (list '= V '(CljM.hd (CljM.lchain ys)) '(Option.getD (List.head? ys) CljM.V.vnil))
                             '[(cases ys) (all_goals (simp [CljM.hd CljM.lchain]))]) true]
      ['CljM.tl_lchain (thm 'CljM.tl_lchain ['ys :- LV] (list '= V '(CljM.tl (CljM.lchain ys)) '(CljM.lchain (List.tail ys)))
