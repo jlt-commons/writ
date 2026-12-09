@@ -1593,12 +1593,22 @@ hypothesis it is checked. The kernel's `throws?` is about plain Clojure: an
 argument that breaks a signature is a writ error to writ but a throw to the
 model, and only laws writ itself proved or tested are attempted.
 
+A graph's obligations (an edge lands in its targets, keeps its frame, does
+what the model's step does, is refused where its guard fails, two cases never
+hold at once) and a recursive call's termination obligations are ordinary laws
+over the state's and the arguments' types, `(forall [s Open amt Nat] ...)`,
+and are taken like any other, a refinement's predicate a hypothesis. A law
+whose hypothesis writ found a witness for is checked for its proposition; the
+witness stays writ's.
+
 The other laws say why they are not: `:unsupported-type` (a type the model has
 no codec for: `Any`, maps, sets, doubles, recursive data, lists of compound
 values), `:unsupported-form` (a form the translator refuses, or a fn whose
 source it cannot read: it never assumes one), `:script-failed`, `:budget` (60 s
 a law by default; `{:kernel {:budget-ms 20000}}`), `:throws`, `:out-of-scope`
-(a nested `forall` or `exists`, a law over fns, graph obligations and steps),
+(a nested `forall`, an `exists` such as a step that is taken or a guard some
+value passes, a law over fns, and a component's `f:keeps-requires`, whose
+meaning rests on writ wrapping the component's calls to throw),
 `:not-proved` (only tested, under `:attempt :proved`) and `:not-attempted`
 (failed, vacuous, closed or witnessed). It changes no law's `:status` and
 nothing `:require` asks. The first law of a process waits about a minute while

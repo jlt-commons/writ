@@ -93,6 +93,42 @@
     (is (= :not-checked (:kernel r)))
     (is (= :unsupported-form (:reason r)))))
 
+;; ── Graph, step and termination laws ───────────────────────────────────────────────────
+
+(deftest graph-step-and-termination-laws-are-ordinary-laws
+  (kl/ensure-session!)
+  (let [p (list 'forall '[a Nat, b Nat] (list '= (list (f 'add) 'a 'b) (list (f 'add) 'b 'a)))
+        rs [{:law 'g:s:add :status :proved :graph 'g :total true :prop p}
+            {:law 'g:s:add:cases :status :proved :graph 'g :guard-law true :prop '(forall [a Nat] (not (and (< a 1) (> a 2))))}
+            {:law 'add:decreases:1 :status :proved :termination true :guard-law true
+             :prop '(forall [n Nat] (=> (pos? n) (and (<= 0 (dec n)) (< (dec n) n))))}
+            {:law 'held-at :status :proved :hypothesis-witness '[3] :prop p}
+            {:law 'g:s:add->t :status :proved :step-of 'g :prop '(exists [a Nat] (= a 3))}
+            {:law 'f:keeps-requires :status :proved :guard-law true :total true
+             :prop (list 'forall '[a Nat] (list 'vector? [(list (f 'add) 'a 'a)]))}]
+        by (into {} (map (juxt :law :kernel)) (:results (kl/check-laws K rs {} {})))]
+    (testing "a graph obligation, a guard's cases, a termination obligation and a law with a
+              hypothesis witness are each checked as the law they state"
+      (doseq [l '[g:s:add g:s:add:cases add:decreases:1 held-at]]
+        (is (= :kernel-checked (:status (by l))) (str l " " (pr-str (by l))))))
+    (testing "an exists (a step that is taken) is out of scope"
+      (is (= [:not-checked :out-of-scope "an exists"] ((juxt :status :reason :detail) (by 'g:s:add->t)))))
+    (testing "a component's :keeps-requires is out of scope: its meaning rests on writ's wrapping"
+      (is (= [:not-checked :out-of-scope] ((juxt :status :reason) (by 'f:keeps-requires))))
+      (is (re-find #":requires" (:detail (by 'f:keeps-requires)))))))
+
+(deftest a-check-takes-its-graph-obligations-and-refinements
+  (let [r (spec/check 'writ.spec-demo.account-spec {:seed 1 :kernel true})
+        by (into {} (map (juxt :law identity)) (:laws r))
+        k #(:kernel (by %))]
+    (testing "a law over a refinement of the spec (its predicate a form in the check's type env)"
+      (is (= :kernel-checked (:status (k 'withdraw-pays-out))) (pr-str (k 'withdraw-pays-out))))
+    (testing "an edge's landing law"
+      (is (= :kernel-checked (:status (k 'account:open:withdraw))) (pr-str (k 'account:open:withdraw)))
+      (is (= :kernel-checked (:status (k 'account:open:close))) (pr-str (k 'account:open:close))))
+    (testing "a witnessed step is not attempted"
+      (is (= :not-attempted (:reason (k 'account:open:close->closed)))))))
+
 ;; ── throws? ───────────────────────────────────────────────────────────────────────────
 
 (deftest a-law-that-says-nothing-throws-is-checked

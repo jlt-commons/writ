@@ -46,8 +46,12 @@
    by induction on its lists). A law the throw-mode model cannot show, or that does not hold, is reported
    :throws.
 
+   A graph's obligations and steps and a recursive call's termination obligations are
+   ordinary laws over the state's and arguments' types, taken as any other.
+
    Out of scope (reported :out-of-scope): a forall over fns, a nested forall or exists, an
-   exists law, graph obligations and steps.
+   exists law (a graph step that is taken, a guard some value passes), and a component's
+   `:keeps-requires` (out-of-scope-kind).
 
    Untrusted: this namespace, the translator and the script only produce theorems; the kernel
    checks them. What a checked theorem means for the Clojure code rests on the model and the
@@ -166,6 +170,34 @@
 (defn- refinement-of [t tenv]
   (when (symbol? t) (get-in tenv [:writ.spec/refines (symbol (name t))])))
 
+(def ^:dynamic *spec-ns*
+  "The namespace the law is translated in (check-law binds it)."
+  nil)
+
+(defn- qualified-in
+  "Form f with each symbol but `v` that names a var in namespace `nsym` as that var's full
+   name, so it reads the same in another namespace."
+  [f nsym v]
+  (cond (and (symbol? f) (not= f v) (not (namespace f)))
+        (let [x (try (ns-resolve (the-ns nsym) f) (catch Exception _ nil))]
+          (if (var? x) (symbol (str (ns-name (:ns (meta x)))) (str (:name (meta x)))) f))
+        (seq? f) (apply list (map #(qualified-in % nsym v) f))
+        (vector? f) (mapv #(qualified-in % nsym v) f)
+        (map? f) (into {} (map (fn [[k x]] [(qualified-in k nsym v) (qualified-in x nsym v)])) f)
+        :else f))
+
+(defn- refinement-pred
+  "Refinement r's predicate as a form over its variable. A check's type environment holds
+   the compiled predicate in :pred and its form in :pred-form (writ.spec.fit); a refinement
+   of another spec reads its form in that spec's namespace."
+  [r]
+  (let [form (or (:pred-form r) (:pred r))]
+    (when (fn? form)
+      (unsupported! :unsupported-form "a refinement whose predicate has no form"))
+    (if (and (:spec-ns r) *spec-ns* (not= (:spec-ns r) *spec-ns*))
+      (qualified-in form (:spec-ns r) (:var r))
+      form)))
+
 (defn- data-of [t tenv]
   (let [h (if (seq? t) (first t) t)
         d (get tenv h)]
@@ -204,7 +236,8 @@
   (let [t (if (symbol? t) (plain t) t)]
     (cond
       (refinement-of t tenv)
-      (let [{v :var base :base pred :pred} (refinement-of t tenv)]
+      (let [{v :var base :base :as r} (refinement-of t tenv)
+            pred (refinement-pred r)]
         (mapv (fn [c] (update c :hyps conj (list 'clojure.core/let [v (:form c)] pred)))
               (cases base tenv counter)))
 
@@ -386,7 +419,8 @@
         ms #(quot (- (System/nanoTime) t0) 1000000)
         over? #(> (System/nanoTime) deadline)]
     (assoc
-     (binding [callees/*find-source* find-source
+     (binding [*spec-ns* spec-ns
+               callees/*find-source* find-source
                callees/*opaque?* false
                config/*deadline* deadline
                a/*verbose* false]
@@ -431,14 +465,23 @@
 ;; ── A check's laws ──────────────────────────────────────────────────────────────────────
 
 (defn- out-of-scope-kind
-  "Why a law of writ's check is not one this route takes, or nil."
+  "Why a law of writ's check is not one this route takes, or nil.
+
+   A graph's obligations (an edge lands in its targets, its frame, its model, a refused
+   step, two cases that never hold at once), a step's law and a recursive call's
+   termination obligation are each an ordinary law over the state's and the arguments'
+   types, `(forall [s State a Arg …] body)`, and are taken as any other; a law with a
+   hypothesis witness is taken for its proposition (the witness, that the hypothesis can
+   hold, stays writ's). A step that is taken, or a guard that some value passes, is an
+   `exists`, which the route does not take (check-scope!). A component's
+   `f:keeps-requires` is not taken: its proposition only says f returns, and what it means,
+   that each call meets the component's :requires, rests on writ wrapping those calls to
+   throw, which the model does not."
   [r]
-  (cond (:graph r) "a graph obligation"
-        (:step-of r) "a graph step's law"
-        (:guard-law r) "a guard's law"
-        (:termination r) "a termination obligation"
-        (:hypothesis-witness r) "a law with a witness"
-        (nil? (:prop r)) "a law with no proposition"))
+  (cond (nil? (:prop r)) "a law with no proposition"
+        (and (:guard-law r) (not (:graph r)) (not (:step-of r)) (not (:termination r)))
+        (str "a component's :requires kept at each call: writ checks it by wrapping the"
+             " component's fns to throw, which the model does not")))
 
 (defn- kernel-entry
   "A law's :kernel entry from check-law's outcome."
