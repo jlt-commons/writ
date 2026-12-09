@@ -735,9 +735,15 @@
   (keep (fn [[k v]] (when (and (symbol? k) (not (fn-local? v))) v)) locals))
 
 (defn default-fuel
-  "The default fuel of a group entry: 1 + the `CljM.weight` of `atoms` + `lits`."
+  "The default fuel of a group entry: 1 + the `CljM.weight` of `atoms` + `lits`, spelled
+   `((lits + w₁) + … + wₙ) + 1`. The literal magnitude goes leftmost: `Nat.add` recurses on its
+   right operand, so whnf of the fuel exposes the successors of the weights only until one is
+   stuck on unknown data, never the literal's. A definitional-equality check between two
+   spellings of the same entry (simp's proof endpoints) unfolds `CljM.fix<k>` once per exposed
+   successor, copying the functional each time; with the literal on the right, `(= 7 x)` in a
+   loop cost 4^7 unfoldings and ran out of memory."
   [atoms lits]
-  (let [terms (cond-> (mapv #(list 'CljM.weight %) (distinct atoms)) (pos? lits) (conj lits))]
+  (let [terms (cond->> (mapv #(list 'CljM.weight %) (distinct atoms)) (pos? lits) (cons lits))]
     (list '+ (if (seq terms) (reduce #(list '+ %1 %2) terms) 0) 1)))
 
 (defn all-params
