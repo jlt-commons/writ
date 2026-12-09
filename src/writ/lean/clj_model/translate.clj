@@ -238,8 +238,8 @@
 ;; is `R.lift (op args)`, and a call Clojure answers by throwing (`throw`, an arity no fn
 ;; literal or defn has, `case` with no match) is `thr`. A function passed to a higher-order
 ;; op with a throw-mode twin (`r-hofs`) is a lambda answering `CljM.R`; a lazy op's twin is
-;; softened (thr → nc) unless its result is realised in full (`forced?`: the tail of
-;; `throws?`'s argument). A recursive group is translated in throw mode and run by
+;; softened (thr → nc) unless its result is realised in full (the :tail flag, `in-tail`: the
+;; tail of `throws?`'s argument). A recursive group is translated in throw mode and run by
 ;; `CljM.rfix<k>`. A function passed to another higher-order op and a fuel form are
 ;; translated in the Option mode and lifted: a throw inside them is no claim.
 
@@ -261,7 +261,7 @@
 (def r-hofs
   "Higher-order model op → its throw-mode twin, whose function arguments answer `CljM.R`
    (writ.lean.clj-model.throws), and whether it is lazy: a lazy op's twin answers as if its
-   result is realised in full, so it is softened (thr → nc) unless it is (`forced`)."
+   result is realised in full, so it is softened (thr → nc) unless it is (`in-tail`)."
   {"CljM.map" ["CljM.R.map" true] "CljM.filter" ["CljM.R.filter" true]
    "CljM.remove" ["CljM.R.remove" true] "CljM.keep" ["CljM.R.keep" true]
    "CljM.mapv" ["CljM.R.mapv" false] "CljM.filterv" ["CljM.R.filterv" false]
@@ -373,20 +373,19 @@
           (op-app op [(first atoms) (second atoms)])
           (drop 2 atoms)))
 
-(defn- forced?
-  "Is `form` realised in full where its value goes (the tail of `throws?`'s argument)?"
-  [form]
-  (and (throw-mode?) (some? form) (identical? form (:forced *ctx*))))
-
-(defn- forcing
-  "`(f)` with `sub` realised in full if `form` is (a tail of it: an if branch, a let body,
-   a macro's expansion)."
-  [form sub f]
-  (if (forced? form) (binding [*ctx* (assoc *ctx* :forced sub)] (f)) (f)))
+(defn- in-tail
+  "`(f)`, a call of `tr` on a tail of a form in tail position (an if branch, a let body, do's
+   last form, a macro's expansion), with the tail flag `tail?` passed on to it. The flag is
+   :tail in the context: set at throws?'s argument, read and cleared by `tr` on entry, so
+   every other subform (a let init, an if test, an argument, a fn body) is translated with
+   it clear. The position, not the form object, is what is realised in full: a macro may put
+   one form object in a tail and a non-tail position."
+  [tail? f]
+  (if tail? (binding [*ctx* (assoc *ctx* :tail true)] (f)) (f)))
 
 (defn- op-call
   "The term of a call of a core function with spec `spec` on `args`: each {:a atom} (a value)
-   or {:f builder} (a function). `forced?`: the result is realised in full (`forced?`), so a
+   or {:f builder} (a function). `forced?`: the result is realised in full (`in-tail`), so a
    lazy op's throw is a throw."
   [sym spec args & [forced?]]
   (let [n (count args)
@@ -775,9 +774,9 @@
                               (list 'fn [x :- 'CljM.V] (go (assoc locals sym x) (rest pairs))))))))))]
     (go locals (partition 2 bindings))))
 
-(defn- tr-let [locals form bindings body]
+(defn- tr-let [locals form bindings body tail?]
   (let [body (single-body form body)]
-    (forcing form body #(let-bindings locals (destructure-bindings form bindings) (fn [l] (tr l body))))))
+    (let-bindings locals (destructure-bindings form bindings) (fn [l] (in-tail tail? #(tr l body))))))
 
 (defn- throws-q?
   "Does `head` name writ's `throws?` (writ.spec/throws?)?"
@@ -1028,9 +1027,20 @@
         {:keys [builders]} (local-group locals (map #(assoc % :fuel (:fuel (meta (:name %)))) fns))]
     (tr (merge locals (update-vals builders (fn [b] {::fn b}))) (single-body form body))))
 
+(declare tr*)
+
 (defn tr
-  "Translate a Clojure form to a surface term of type `Option CljM.V`."
+  "Translate a Clojure form to a surface term of type `Option CljM.V` (`CljM.R` in throw
+   mode). In throw mode, the context's :tail flag says the form's value is realised in full
+   (`in-tail`); it is cleared here, so only the tails `tr*` passes it to see it."
   [locals form]
+  (if (:tail *ctx*)
+    (binding [*ctx* (assoc *ctx* :tail false)] (tr* locals form (throw-mode?)))
+    (tr* locals form false)))
+
+(defn- tr*
+  "`tr`, `tail?` whether the form is realised in full where its value goes."
+  [locals form tail?]
   (cond
     (symbol? form)
     (cond (contains? locals form) (some-of (local-term locals form form))
@@ -1067,16 +1077,16 @@
         (::no-claim (meta form)) (no-claim)
         (and (throw-mode?) (throws-q? head))
         (if (= 1 (count args))
-          (list 'CljM.R.throwsQ (binding [*ctx* (assoc *ctx* :forced (first args))] (tr locals (first args))))
+          (list 'CljM.R.throwsQ (in-tail true #(tr locals (first args))))
           (refuse! :unmodelled-form form))
         :else
         (case (core-macro-name head)
           if (let [[c t e] args]
                (when-not (<= 2 (count args) 3) (refuse! :unmodelled-form form))
                (with-atom locals c
-                 (fn [ca] (list 'if (list 'CljM.truthy ca) (forcing form t #(tr locals t)) (forcing form e #(tr locals e))))))
-          (let* let) (tr-let locals form (first args) (rest args))
-          do (if-let [b (single-body form args)] (forcing form b #(tr locals b)) (some-of (vctor 'vnil)))
+                 (fn [ca] (list 'if (list 'CljM.truthy ca) (in-tail tail? #(tr locals t)) (in-tail tail? #(tr locals e))))))
+          (let* let) (tr-let locals form (first args) (rest args) tail?)
+          do (if-let [b (single-body form args)] (in-tail tail? #(tr locals b)) (some-of (vctor 'vnil)))
           quote (some-of (literal (first args)))
           throw (if (throw-mode?) (tr-throw locals (first args)) (no-claim))
           ;; a fn literal in value position (calls and function arguments are handled above)
@@ -1097,7 +1107,7 @@
           (let [v (try (ns-resolve (:ns *ctx*) head) (catch Exception _ nil))]
             (if (and (var? v) (:macro (meta v)))
               (let [m (binding [*ns* (:ns *ctx*)] (macroexpand-1 form))]
-                (if (identical? m form) (refuse! :unmodelled-form form) (forcing form m #(tr locals m))))
+                (if (identical? m form) (refuse! :unmodelled-form form) (in-tail tail? #(tr locals m))))
               (let [spec (resolve-call locals head form)]
                 (if (and (:into spec) (= 3 (count args)))
                   (tr locals (rewrite-into locals form))
@@ -1107,7 +1117,7 @@
                                  (:update-in spec) (conj 2))]
                     (letfn [(go [i forms acc]
                                 (if (empty? forms)
-                                  (op-call head spec acc (forced? form))
+                                  (op-call head spec acc tail?)
                                   (if (contains? fn-pos i)
                                     (with-fn locals (first forms) (fn [b] (go (inc i) (rest forms) (conj acc {:f b}))))
                                     (with-atom locals (first forms) (fn [a] (go (inc i) (rest forms) (conj acc {:a a})))))))]

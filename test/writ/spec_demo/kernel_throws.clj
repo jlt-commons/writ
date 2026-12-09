@@ -9,3 +9,9 @@
 (defn countdown [n] (cond (< n 0) (throw (ex-info "negative" {})) (zero? n) :done :else (countdown (dec n))))
 
 (defn check-all [xs] (if (seq xs) (if (neg? (first xs)) (throw (ex-info "negative" {})) (check-all (next xs))) :ok))
+
+(defmacro rebind-then
+  "`x` bound to an unused name (a lazy seq there is never realised), `v` rebound to `val`, then
+   `x` again as the value: the same form object in a non-tail and a tail position."
+  [v val x]
+  `(let [unused# ~x ~v ~val] ~x))

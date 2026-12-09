@@ -225,7 +225,14 @@
       (is (pos? (:ret r))))
     (is (= 0 (:thr (run '(fn [xs] (map kt/non-neg xs)) (map vector colls)))))
     (is (= 0 (:thr (run '(fn [xs] (writ.spec/throws? (first (map kt/non-neg xs)))) (map vector colls))))
-        "throws? of first realises only the first chunk")))
+        "throws? of first realises only the first chunk"))
+  (testing "a macro that puts the same form in a non-tail and a tail position: only the tail
+            one is realised (forced is the position, not the form object)"
+    (let [form '(fn [v] (writ.spec/throws? (kt/rebind-then v [1] (map kt/non-neg v))))
+          r (run form (map vector [[-1] [1] '(-1) []]))]
+      (is (= [] (:bad r)))
+      (is (not= {:ret true} (th/evaluate (list (symbol (model! form)) (m/encode [-1]))))
+          "the unused binding is never realised: no throw"))))
 
 (deftest recursion-throws
   (testing "loop, a recursive fn literal, letfn and recursive defns (on inputs where Jolt ends)"
