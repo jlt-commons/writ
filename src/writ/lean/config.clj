@@ -23,6 +23,20 @@
   synthInstance.maxHeartbeats).  Exceeding it is an error, as in Lean."
   10000)
 
+(def ^:dynamic *deadline*
+  "A System/nanoTime past which the meta layer gives up: nil for none. Checked
+  (`check-deadline!`) before each tactic and each meta-layer whnf, so a proof
+  search over budget ends with an ex-info of :kind :writ.lean/budget. A kernel
+  check already started runs to its end."
+  nil)
+
+(defn check-deadline!
+  "Throw {:kind :writ.lean/budget} when `*deadline*` has passed."
+  []
+  (when-let [d *deadline*]
+    (when (> (System/nanoTime) d)
+      (throw (ex-info "the proof's time budget ran out" {:kind :writ.lean/budget})))))
+
 (def ^:dynamic *high-fuel*
   "Step budget for checks that need more reduction than *default-fuel*."
   50000000)

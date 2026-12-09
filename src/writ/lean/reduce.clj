@@ -447,6 +447,7 @@
   ([env x] (whnf env x nil))
   ([env x lctx] (whnf env x lctx nil))
   ([env x lctx opts]
+   (config/check-deadline!)
    (if-let [depth *whnf-depth*]
      (let [d @depth]
        (when (>= d config/*max-whnf-depth*)

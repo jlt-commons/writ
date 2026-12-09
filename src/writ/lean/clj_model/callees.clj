@@ -56,7 +56,23 @@
 
 (defn- qname [v] (str (ns-name (:ns (meta v))) "/" (:name (meta v))))
 
-(defn- source-of [v] (get @model-source-registry (qname v)))
+(def ^:dynamic *find-source*
+  "nil, or a fn of a var not registered by `defmodel` giving its source {:form (fn …) :ns
+   ns-sym}, or nil: a caller that models plain `defn`s (writ.lean.clj-model.laws, from the
+   target's source file) binds it. A source found is registered as defmodel's would be."
+  nil)
+
+(def ^:dynamic *opaque?*
+  "Whether a call of a function with no source becomes an opaque axiom (the default) or is
+   refused (:no-source), for a caller that must rest on no axiom."
+  true)
+
+(defn- source-of [v]
+  (or (get @model-source-registry (qname v))
+      (when-let [find *find-source*]
+        (when-let [{:keys [form ns]} (find v)]
+          (register-source! ns (:name (meta v)) form)
+          (get @model-source-registry (qname v))))))
 
 (defn- mangle [s] (str/replace (str s) #"[^A-Za-z0-9_]" "_"))
 
@@ -72,6 +88,8 @@
   "The defmodel vars `v`'s source mentions (a call graph's edges; over-approximated)."
   [v]
   (let [{:keys [form ns]} (source-of v)
+        ;; the fn's own name, `(fn name …)`, is no call: only a use in a body is
+        form (if (and (seq? form) (symbol? (second form))) (cons (first form) (drop 2 form)) form)
         nsp (the-ns ns)]
     (into #{} (comp (filter symbol?)
                     (keep #(try (ns-resolve nsp %) (catch Exception _ nil)))
@@ -273,4 +291,5 @@
     (kernel-name-of v)
     (tr/refuse! :unmodelled-fn form "a DSL function whose parameters or result are not Nat, Int, Bool or String")
     (not (fn? @v)) (tr/refuse! :unmodelled-form form)
+    (not *opaque?*) (tr/refuse! :no-source form)
     :else (fn [atoms] (list* (symbol (opaque! v (count atoms))) atoms))))

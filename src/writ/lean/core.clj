@@ -1186,6 +1186,7 @@
         (update :realized-decls (fnil into []) (map :name cis)))))
 
 (clojure.core/defn run-tactic [ps tac]
+  (config/check-deadline!)
   (try
     (let [registry @tactic-registry
           ps (realize-tactic-equations ps tac)

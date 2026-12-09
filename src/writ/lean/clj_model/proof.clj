@@ -82,12 +82,19 @@
                                    ;; constructors (`CljM.V.vlong`) yes, recursors no
                                    (not (re-find #"^CljM\.V\.[^v]" hn)))))))))
 
+(def ^:private kept-folded
+  "Equality ops the light evaluation leaves folded in a right side: unfolded on a free argument
+   they become `CljM.eqF` at a fuel whose `Nat.add` the full whnf then takes apart into its
+   recursor, which no later lemma matches (a lookup of a record's keyword key). Folded, their
+   own constructor lemmas compute them once the arguments are constructors."
+  #{"CljM.keq" "CljM.eq" "CljM.neq"})
+
 (defn- delta-allow-set
   "The names the light evaluation may unfold: model matches, aliases and their matchers."
   [env]
   (into #{} (keep (fn [ci]
                     (let [n (name/->string (:name ci))]
-                      (when (and (cljm? n) (or (matcher-name? n) (unfoldable? ci))) (:name ci)))))
+                      (when (and (cljm? n) (not (kept-folded n)) (or (matcher-name? n) (unfoldable? ci))) (:name ci)))))
         (env/all-constants env)))
 
 (defn- decision-of?

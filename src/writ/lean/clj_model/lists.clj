@@ -115,6 +115,19 @@
      ['CljM.foldr_vcons_lchain (thm 'CljM.foldr_vcons_lchain ['a :- LV 'b :- LV]
                                      (list '= V '(List.foldr CljM.V.vcons (CljM.lchain b) a) '(CljM.lchain (HAppend.hAppend a b)))
                                      (ind 'a '[CljM.lchain List.foldr])) true]
+     ;; an `if` a right side leaves as `Bool.rec` on a decision: once simp decides it (two
+     ;; keyword literals compared), the branch (simp has no iota for Bool.rec)
+     ['CljM.bool_rec_false (thm 'CljM.bool_rec_false '[α :- Type, a :- α, b :- α]
+                                (list '= 'α (at-syms '(AT-Bool.rec (fn [_ :- Bool] α) a b false)) 'a) '[(rfl)]) true]
+     ['CljM.bool_rec_true (thm 'CljM.bool_rec_true '[α :- Type, a :- α, b :- α]
+                               (list '= 'α (at-syms '(AT-Bool.rec (fn [_ :- Bool] α) a b true)) 'b) '[(rfl)]) true]
+     ;; `Option.getD` of a constructor (a map lookup's answer, a destructured key)
+     ['CljM.getD_some (thm 'CljM.getD_some '[α :- Type, a :- α, d :- α] (list '= 'α '(Option.getD (Option.some a) d) 'a) '[(rfl)]) true]
+     ['CljM.getD_none (thm 'CljM.getD_none '[α :- Type, d :- α] (list '= 'α (at-syms '(Option.getD (AT-Option.none α) d)) 'd) '[(rfl)]) true]
+     ;; Init has no `List.length_map`: a count of a mapped list is the list's count
+     ['CljM.length_map (thm 'CljM.length_map '[α :- Type, β :- Type, f :- (=> α β), xs :- (List α)]
+                            (list '= 'Nat '(List.length (List.map f xs)) '(List.length xs))
+                            '[(induction xs) (all_goals (simp_all [List.map List.length]))]) true]
      ;; ── traversals: their equations, fusion with map, the total case ──
      ['CljM.trav_nil (thm 'CljM.trav_nil '[α :- Type, β :- Type, f :- (=> α (Option β))]
                           (list '= '(Option (List β)) (at-syms '(CljM.trav f (AT-List.nil α))) (at-syms '(Option.some (AT-List.nil β)))) '[(rfl)]) true]

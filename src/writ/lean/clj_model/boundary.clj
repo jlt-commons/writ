@@ -15,16 +15,18 @@
 
    The :tested gap. In :tested, `f` is a definition proofs can unfold, so a theorem about `f`
    holds of the MODEL, which answers the default d_R where it makes no claim: for
-   `(fn [x] (+ x 1))` at Int, `f 9223372036854775807 = 0` is provable while Jolt throws or
-   promotes. :proved closes the gap for inputs of the declared types: f.conforms says the model
+   `(fn [x] (when (pos? x) x))` at Int, `f -1 = 0` is provable while Jolt returns nil. :proved closes the gap for inputs of the declared types: f.conforms says the model
    answers on all of them, and f.spec ties `f` to that answer. A law stated over `f.clj`
    directly (an `Option CljM.V` equation) has no gap: it is a claim about Clojure wherever it
    says `some`.
 
-   Codecs: Nat (dec requires 0 ≤ i), Int, Bool, String; `List T` (a vector; dec accepts nil, a
-   list, a vector or an ordered seq), `Option T` (`none` is nil; refused when T's decoder
-   accepts nil), `Prod A B` (a 2-vector) and Float (a double), generated per type as
-   `CljM.enc_<T>` / `CljM.dec_<T>` over polymorphic helpers.
+   Codecs: Nat (dec requires 0 ≤ i), Int, Bool, String; a keyword or a symbol from the String
+   of its full name (`keyword-codec`, `symbol-codec`); `List T` (a vector; dec accepts nil, a
+   list, a vector or an ordered seq; `list-rep-codec` encodes it as a list or a lazy seq
+   instead), `Option T` (`none` is nil; refused when T's decoder accepts nil), `Prod A B` (a
+   2-vector) and Float (a double), generated per type as `CljM.enc_<T>` / `CljM.dec_<T>` over
+   polymorphic helpers. `define-modelled!` takes the parameters' codecs given, for a parameter
+   whose representation its type does not fix.
 
    Left out from Ansatz: everything that runs (the runtime wrapper, `paranoid-call`, the
    codecs' `->clj` conversions, `emit-foreign!`), the DSL `Value` codec (writ has no `Value`
@@ -67,6 +69,11 @@
    (dec-form 'CljM.decBool 'Bool 'vbool '(Option.some i))
    (defm 'CljM.encString '[[s String]] 'CljM.V '(CljM.V.vstr s))
    (dec-form 'CljM.decString 'String 'vstr '(Option.some i))
+   ;; a keyword or a symbol by its full name ("ns/name" or "name")
+   (defm 'CljM.encKw '[[s String]] 'CljM.V '(CljM.V.vkw s))
+   (dec-form 'CljM.decKw 'String 'vkw '(Option.some i))
+   (defm 'CljM.encSym '[[s String]] 'CljM.V '(CljM.V.vsym s))
+   (dec-form 'CljM.decSym 'String 'vsym '(Option.some i))
    ;; once, for f.spec: a conforming result is `some` of its getD
    '(writ.lean.core/theorem CljM.some_getD [α :- Type, o :- (Option α), d :- α,
                                             h :- (= Bool (Option.isSome o) true)]
@@ -81,7 +88,7 @@
   []
   (m/install-model!)
   (locking #'install-codecs!
-    (when-not (installed-const? "CljM.some_getD")
+    (when-not (installed-const? "CljM.decSym")
       (m/eval-forms! scalar-forms)))
   :installed)
 
@@ -150,6 +157,34 @@
   (locking #'install-codecs!
     (when-not (installed-const? enc)
       (m/eval-forms! forms))))
+
+(def keyword-codec
+  "A keyword as the String of its full name, `CljM.V.vkw s`. Every String is taken, so a
+   statement over it covers every keyword (and strings no keyword has)."
+  {:enc "CljM.encKw" :dec "CljM.decKw" :default ""})
+
+(def symbol-codec
+  "A symbol as the String of its full name, `CljM.V.vsym s`."
+  {:enc "CljM.encSym" :dec "CljM.decSym" :default ""})
+
+(declare compound-codec)
+
+(defn list-rep-codec
+  "The codec of a `List T` (T's codec from `codec`) carried as `rep`: :vector (the `List`
+   codec), :list (a PersistentList, `vlist`) or :seq (an ordered seq, a lazy seq's `vlseq
+   true`). The decoder is the `List` one, which reads all three."
+  [rep elem-type]
+  (let [ty (list 'List elem-type)
+        base (codec ty)]
+    (if (= :vector rep)
+      base
+      (let [c1 (codec elem-type)
+            enc (str "CljM.enc" (case rep :list "L" :seq "S") "_" (mangle ty))
+            wrap (case rep :list '(CljM.V.vlist) :seq '(CljM.V.vlseq true))]
+        (define-codec! enc
+          [(list 'writ.lean.core/defn (symbol enc) ['x :- ty] 'CljM.V
+                 (concat wrap [(list 'CljM.encListC (symbol (:enc c1)) 'x)]))])
+        (assoc base :enc enc)))))
 
 (defn compound-codec
   "The boundary of a compound type form (List, Option, Prod, Float): monomorphic
@@ -237,13 +272,15 @@
 (defn define-modelled!
   "Translate `impl-form` (an inline fn literal, or a symbol naming a defmodel/defn var, read in
    `ns-sym`) into `f.clj`, and define `f` at the DSL types `params` → `ret-type` from it (see
-   the namespace doc). The status starts :tested. Returns the kernel name of `f`."
-  [fn-name params ret-type impl-form ns-sym]
+   the namespace doc). The status starts :tested. Returns the kernel name of `f`. `opts`:
+   :codecs, the parameters' codecs in place of each type's own `codec` (a keyword, a list
+   carried as a PersistentList)."
+  [fn-name params ret-type impl-form ns-sym & [{given :codecs}]]
   (install-codecs!)
   (let [pairs (ingest/parse-params params)
         _ (when (some #(not= :default (nth % 2)) pairs)
             (throw (ex-info "clj-model: the boundary takes explicit parameters only" {:params params})))
-        codecs (mapv (comp codec second) pairs)
+        codecs (or (some-> given vec) (mapv (comp codec second) pairs))
         rc (codec ret-type)
         source (model-source impl-form ns-sym)
         model-name (str fn-name ".clj")
