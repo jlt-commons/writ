@@ -51,7 +51,8 @@ kernel and marks it `:kernel-checked` or `:not-checked` with a reason. What a
 - **Checked, and trusted:** `writ.kernel.*` (pinned above) admitted every
   declaration involved and checked the proof of each theorem, on top of Lean's
   Init as `writ.kernel.init-env` reads it from the export
-  `resources/writ/kernel/init.ndjson.gz`, which the kernel admits too. The
+  `resources/writ/kernel/init.ndjson.gz`, which the kernel admits too and
+  the manifest pins by its bytes (`:bytes? true`). The
   theorems rest on no axiom beyond `propext`, `Quot.sound` and
   `Classical.choice`; a law whose theorems use any other (`sorryAx` included)
   is not marked checked.

@@ -1,5 +1,8 @@
 {:version 1
  :files [
+  {:path "resources/writ/kernel/init.ndjson.gz"
+   :sha256 "06972661400db1a56ea7f6030134f5ff0351bfb9906a70e00ec385ed0a777d9f"
+   :bytes? true}
   {:path "src/writ/ann.clj"
    :sha256 "ab59148c7bdfbf59885a9002799e1bcc01c4db735d8a1ce4b0bb0cf3689b9f48"}
   {:path "src/writ/book.clj"
@@ -23,7 +26,7 @@
   {:path "src/writ/defn.clj"
    :sha256 "7f3d22561cef296f9b0b592c4fddf390282d386602fbfc85c5a458af275813c5"}
   {:path "src/writ/hash.clj"
-   :sha256 "8b4aedc408c2dd4dafb2f90cc9d80be5f2785b8e1686fd4edb4e7da1d27805a5"}
+   :sha256 "5b5a453c18ed1c508a8ca26514df5a854b5981e088666e99a896769650ca0e3b"}
   {:path "src/writ/kernel/env.clj"
    :sha256 "8d1b7d2756e017d590f9051afa35db03bfaacfbe98dfae811bf0b0ea0241809e"}
   {:path "src/writ/kernel/export.clj"
