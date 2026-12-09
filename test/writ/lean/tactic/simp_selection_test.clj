@@ -3,7 +3,7 @@
 
    Ported from Ansatz's test/ansatz/tactic/simp_selection_test.clj (Apache 2.0). See NOTICE."
   (:require [clojure.string]
-            [clojure.test :refer [deftest is use-fixtures]]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.core-support :as core-support]
             [writ.lean.core :as a]
             [writ.lean.attrs :as attrs]
@@ -337,3 +337,23 @@
            (normal-form (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)]) (c "Bool")
                                 (e/app* (c "Nat.ble") x y) (c "Bool.true"))
                         [] (assoc xy :only? false :result-type prop))))))
+
+(deftest decide-of-a-decided-proposition
+  ;; `decide p` whose p simp rewrites to True/False is the Bool: Lean gets there through the
+  ;; subsingleton-instance congruence for `decide` and decide_True/decide_False. writ's simp
+  ;; used to keep p fixed (the instance depends on it) and left `decide ("a" = "b")` alone.
+  (let [bool (c "Bool")
+        eq (fn [t a b] (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)]) t a b))
+        dec (fn [p inst] (e/app* (c "Decidable.decide") p inst))
+        str-dec (fn [a b] (dec (eq (c "String") (e/lit-str a) (e/lit-str b))
+                               (e/app* (c "instDecidableEqString") (e/lit-str a) (e/lit-str b))))
+        nat-dec (fn [a b] (dec (eq (c "Nat") (e/lit-nat a) (e/lit-nat b))
+                               (e/app* (c "instDecidableEqNat") (e/lit-nat a) (e/lit-nat b))))]
+    (is (= [(c "Bool.false")] (normal-form (str-dec "name" "n") [] {:only? false :result-type bool})))
+    (is (= [(c "Bool.true")] (normal-form (str-dec "n" "n") [] {:only? false :result-type bool})))
+    (is (= [(c "Bool.false")] (normal-form (nat-dec 1 2) [] {:only? false :result-type bool})))
+    (testing "a proposition simp cannot decide stays"
+      (let [p (eq (c "Nat") (e/fvar 102) (e/lit-nat 2))
+            d (dec p (e/app* (c "instDecidableEqNat") (e/fvar 102) (e/lit-nat 2)))]
+        (is (= [d] (normal-form d [] {:only? false :result-type bool
+                                     :extra-lctx {102 {:tag :local :id 102 :name (name/binder "n") :type (c "Nat")}}})))))))

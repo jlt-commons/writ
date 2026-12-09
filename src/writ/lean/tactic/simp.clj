@@ -2089,6 +2089,29 @@
           (branch (if ite? ["ite_eq_right_of_eq_false" "ite_cond_eq_false"]
                       ["dite_eq_right_of_eq_false" "dite_cond_eq_false"]) eb "of_eq_false"))))))
 
+(defn- reduce-decide
+  "`decide p inst` whose proposition simp decides: `true` by `decide_eq_true p inst (of_eq_true
+   h)`, `false` by `decide_eq_false p inst (of_eq_false h)`, where `h : p = True` (`False`) is
+   simp's proof. Lean reaches the same result through the congruence lemma it generates for
+   `decide`, whose instance argument is a subsingleton (CongrTheorems.lean
+   `.subsingletonInst`): `p` is rewritten and `decide_True`/`decide_False` close it. Here `p`
+   is a :fixed argument (the instance depends on it), so without this simp never looks inside
+   (`decide (\"a\" = \"b\")`, `decide (1 = 2)` stayed as they were)."
+  [st env lemma-index expr config]
+  (let [[head args] (e/get-app-fn-args expr)]
+    (when (and env (e/const? head) (= "Decidable.decide" (name/->string (e/const-name head))) (= 2 (count args)))
+      (let [[p inst] args
+            r (simp-expr* st env lemma-index p (update config :max-depth dec))
+            p' (:expr r)
+            h (or (:proof? r) (e/app* (e/const' eq-refl-name [(lvl/succ lvl/zero)]) (e/sort' lvl/zero) p'))
+            present? (fn [n] (env/lookup env (name/from-string n)))
+            c (fn [n] (e/const' (name/from-string n) []))]
+        (cond
+          (and (true-const? p') (present? "decide_eq_true") (present? "of_eq_true"))
+          (mk-result (c "Bool.true") (e/app* (c "decide_eq_true") p inst (e/app* (c "of_eq_true") p h)))
+          (and (false-const? p') (present? "decide_eq_false") (present? "of_eq_false"))
+          (mk-result (c "Bool.false") (e/app* (c "decide_eq_false") p inst (e/app* (c "of_eq_false") p h))))))))
+
 (declare reduce-bin-pred try-hpow-reduce try-reduce-ctor-eq try-nat-eq-diff)
 
 (defn- named-simprocs
@@ -2101,7 +2124,8 @@
                   (when (simproc-enabled? config "Nat.reduceEqDiff")
                     (try-nat-eq-diff st expr))
                   (when (simproc-enabled? config "reduceCtorEq")
-                    (try-reduce-ctor-eq st expr)))
+                    (try-reduce-ctor-eq st expr))
+                  (reduce-decide st env lemma-index expr config))
               ;; these Lean simprocs return `.done` (their result is a value or True/False)
               (assoc :done? true))
       ;; reduceIte/reduceDIte return `.visit`: the selected branch is simplified next
