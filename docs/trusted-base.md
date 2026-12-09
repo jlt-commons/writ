@@ -67,12 +67,22 @@ entry, and `:require` is judged on writ's status alone. What a
   which holds on the inputs where the law's terms return.
 - **`throws?`:** writ's `(throws? e)` is true when evaluating `e` (realising
   every lazy seq in its value) throws anything but a writ error, false when it
-  returns. The law route models it as `(let [_ e] false)`. The model answers
-  `some v` for `e` only when Jolt returns a value whose EDN is `v`, so where it
-  answers, `throws?` is false; where `e` throws, the model answers `none`, which
-  also means no claim (out of fuel, an op it does not model), so it cannot show
-  a throw. A law that says nothing throws can be checked; a law that says
-  something throws on some input is never checked (`:throws`).
+  returns. The law route first models it as `(let [_ e] false)`: the model
+  answers `some v` for `e` only when Jolt returns a value whose EDN is `v`, so
+  where it answers, `throws?` is false. A law that this does not prove is tried
+  in throw mode (`writ.lean.clj-model.throws`): the law is translated to a
+  result `ret v | thr | nc` and its model is `R.toOpt` of it (`ret v` is `some
+  v`, a throw and no claim are `none`), so the theorem's statement, and what
+  `writ.bundle.kernel` checks, are unchanged. `thr` comes only from `throw`
+  (of a model value, or an `ex-info` whose data cannot hold `:writ/error`), an
+  arity a fn literal or defn lacks, `case` with no match, and the throw
+  predicates of the ops (`thrNum1`, `thrNum2`, `thrCount`, `thrNth`), each
+  true only where Jolt throws; `throws?` of `thr` is true. A throw inside a
+  callback of a higher-order op or inside a recursive group is no claim. That
+  `thr` means Jolt throws is tested against Jolt (`writ.lean.clj-model-throws-test`),
+  not proved, as the rest of the model. The model's `throws?` is about plain
+  Clojure: a call that breaks a signature throws a writ error under writ, and
+  the model counts it a throw; laws writ did not prove or test are not attempted.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the

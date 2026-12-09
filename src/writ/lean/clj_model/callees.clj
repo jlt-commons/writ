@@ -174,7 +174,7 @@
     (define-forms! forms)
     (swap! state/lean-env env/update-extension :clj-model-vars {} merge
            (into {} (for [{:keys [var form base]} fns]
-                      [(qname var) {:form form :base base
+                      [(qname var) {:form form :base base :recursive? recursive?
                                     :arities (vec (for [f forms :when (= var (:var (meta f)))
                                                         :let [{:keys [params rest]} (:arity (meta f))]]
                                                     {:clj-model/fixed (count params) :clj-model/rest? (some? rest)
@@ -198,13 +198,63 @@
           (cached v))))
 
 (defn- arity-call
-  "A call of a modelled function with arities `as` on `atoms`, as Clojure picks the arity."
+  "A call of a modelled function with arities `as` on `atoms`, as Clojure picks the arity; no
+   arity taking them is an arity error (`throws-term`)."
   [as atoms]
   (let [n (count atoms)]
     (if-let [a (or (first (filter #(and (not (:clj-model/rest? %)) (= n (:clj-model/fixed %))) as))
                    (first (filter #(and (:clj-model/rest? %) (<= (:clj-model/fixed %) n)) as)))]
       (list* (symbol (:kname a)) (tr/pack-args a atoms))
-      (m/none-of 'CljM.V))))
+      (tr/throws-term))))
+
+;; ── Throw-mode twins ────────────────────────────────────────────────────────────────────
+;; In throw mode (writ.lean.clj-model.translate) a call of a defmodel function goes to its
+;; twin `<base>.t<n>` (`.tv<n>` variadic), its arity translated in throw mode: CljM.V → … →
+;; CljM.R. A function in a recursive group has no twin: its Option model is lifted (a throw
+;; inside it is no claim).
+
+(defn- t-arity-name [base {:keys [params rest]}]
+  (str base (if rest ".tv" ".t") (count params)))
+
+(defn- ensure-twins!
+  "The throw-mode arities of defmodel var `v` ({:arities [...]} as ensure-var-model!'s), or nil
+   when it is in a recursive group. Defined on first use, recorded in :clj-model-vars-t."
+  [v]
+  (let [{:keys [form base recursive?]} (ensure-var-model! v)]
+    ;; a record from before :recursive? was kept counts as recursive
+    (when (false? recursive?)
+      (let [rec (get (env/get-extension @state/lean-env :clj-model-vars-t {}) (qname v))]
+        (if (= form (:form rec))
+          rec
+          (let [{:keys [ns]} (source-of v)
+                {:keys [arities]} (tr/parse-fn form)
+                forms (vec (for [ar arities]
+                             (let [ps (tr/all-params ar)
+                                   {:keys [params body]} (tr/translate (list 'fn ps (:body ar)) ns nil
+                                                                       {:arity (count ps) :mode :throw})]
+                               (with-meta (list 'writ.lean.core/defn (symbol (t-arity-name base ar))
+                                                (vec (mapcat (fn [x] [x :- 'CljM.V]) params)) 'CljM.R body)
+                                 {:arity ar}))))
+                rec {:form form
+                     :arities (mapv (fn [f] (let [{:keys [params rest]} (:arity (meta f))]
+                                              {:clj-model/fixed (count params) :clj-model/rest? (some? rest)
+                                               :kname (str (second f))}))
+                                    forms)}]
+            (define-forms! forms)
+            (swap! state/lean-env env/update-extension :clj-model-vars-t {} assoc (qname v) rec)
+            rec))))))
+
+(defn- source-call
+  "The builder of a call of defmodel var `v` with (Option-mode) arities `as`: in throw mode its
+   twin, or its lifted model when it is recursive."
+  [v as]
+  (fn [atoms]
+    (if-not (tr/throw-mode?)
+      (arity-call as atoms)
+      (if-let [{t :arities} (ensure-twins! v)]
+        (arity-call t atoms)
+        (let [c (arity-call as atoms)]
+          (if (= 'CljM.R.thr c) c (tr/lift-term c)))))))
 
 ;; ── DSL callees ─────────────────────────────────────────────────────────────────────────
 
@@ -283,13 +333,13 @@
    doc); `form` is the call, for refusals."
   [v form]
   (cond
-    (source-of v) (let [{:keys [arities]} (ensure-var-model! v)] (fn [atoms] (arity-call arities atoms)))
+    (source-of v) (let [{:keys [arities]} (ensure-var-model! v)] (source-call v arities))
     (dsl-signature v) (let [sig (dsl-signature v)]
                         ((requiring-resolve 'writ.lean.clj-model.boundary/install-codecs!))
-                        (fn [atoms] (dsl-call sig atoms)))
+                        (fn [atoms] (tr/lift-term (dsl-call sig atoms))))
     (str/starts-with? (str (ns-name (:ns (meta v)))) "clojure.") (tr/refuse! :unmodelled-fn form)
     (kernel-name-of v)
     (tr/refuse! :unmodelled-fn form "a DSL function whose parameters or result are not Nat, Int, Bool or String")
     (not (fn? @v)) (tr/refuse! :unmodelled-form form)
     (not *opaque?*) (tr/refuse! :no-source form)
-    :else (fn [atoms] (list* (symbol (opaque! v (count atoms))) atoms))))
+    :else (fn [atoms] (tr/lift-term (list* (symbol (opaque! v (count atoms))) atoms)))))

@@ -203,8 +203,9 @@
 
 (def refinable-types
   "The inductives whose constructors a lemma pattern enumerates: the model's universe and the
-   DSL `Value` (Ansatz's boundary type; writ has none)."
-  #{"CljM.V" "Value"})
+   DSL `Value` (Ansatz's boundary type; writ has none), and throw mode's result `CljM.R`
+   (writ.lean.clj-model.throws)."
+  #{"CljM.V" "Value" "CljM.R"})
 
 (defn- refinable [env ty]
   (when (e/const? ty)
@@ -306,6 +307,10 @@
                              env eqns))))))
       (select-keys (env/get-extension @state/lean-env :clj-model-lemmas {}) ops))))
 
+(def ^:private non-ops
+  "Model constants that are no ops: the universe and throw mode's result type and constructors."
+  #{"CljM.V" "CljM.R" "CljM.R.ret" "CljM.R.thr" "CljM.R.nc"})
+
 (defn model-ops
   "The model constants (`CljM.*`) a declaration's type, or a definition's value, mentions."
   [env decl]
@@ -316,7 +321,7 @@
                 (.put seen x true)
                 (case (e/tag x)
                   :const (let [n (name/->string (e/const-name x))]
-                           (when (and (cljm? n) (not= n "CljM.V") (not (str/starts-with? n "CljM.V."))) (.add out n)))
+                           (when (and (cljm? n) (not (non-ops n)) (not (str/starts-with? n "CljM.V."))) (.add out n)))
                   :app (do (walk (e/app-fn x)) (walk (e/app-arg x)))
                   :lam (do (walk (e/lam-type x)) (walk (e/lam-body x)))
                   :forall (do (walk (e/forall-type x)) (walk (e/forall-body x)))
@@ -487,6 +492,17 @@
    (boundary/prove-conforms! dispatches on `recursive-model?`)."
   [f pairs]
   (compute-script pairs (model-unfold f)))
+
+(defn throw-script
+  "`default-script` for a model translated in throw mode (writ.lean.clj-model.throws): after
+   the list parameters are split, the throw predicates and the ops' answers meet the list's
+   length in further `if`s (thrNth's bounds, `throws?` of the answer), so the `if`s are split
+   once more before omega."
+  [f pairs]
+  (let [s (default-script f pairs)]
+    (conj (into (vec (butlast s))
+                [(list 'repeat '(any_goals (split_ifs)) (list 'all_goals (list 'try (list 'simp_all [(symbol simp-set)]))))])
+          (last s))))
 
 (defn port-script
   "The tactics `boundary/port!` runs when given none, proving `f x… = g x…`: the conformance

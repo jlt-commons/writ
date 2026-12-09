@@ -274,9 +274,11 @@
    `ns-sym`) into `f.clj`, and define `f` at the DSL types `params` → `ret-type` from it (see
    the namespace doc). The status starts :tested. Returns the kernel name of `f`. `opts`:
    :codecs, the parameters' codecs in place of each type's own `codec` (a keyword, a list
-   carried as a PersistentList)."
-  [fn-name params ret-type impl-form ns-sym & [{given :codecs}]]
+   carried as a PersistentList); :mode :throw, the source translated in throw mode
+   (writ.lean.clj-model.throws), `f.clj` then `CljM.R.toOpt` of its result."
+  [fn-name params ret-type impl-form ns-sym & [{given :codecs mode :mode}]]
   (install-codecs!)
+  (when (= :throw mode) ((requiring-resolve 'writ.lean.clj-model.throws/install!)))
   (let [pairs (ingest/parse-params params)
         _ (when (some #(not= :default (nth % 2)) pairs)
             (throw (ex-info "clj-model: the boundary takes explicit parameters only" {:params params})))
@@ -284,7 +286,8 @@
         rc (codec ret-type)
         source (model-source impl-form ns-sym)
         model-name (str fn-name ".clj")
-        model-form (translate/model-defn model-name (:form source) (:ns source) fn-name {:arity (count pairs)})
+        model-form (translate/model-defn model-name (:form source) (:ns source) fn-name
+                                         (cond-> {:arity (count pairs)} mode (assoc :mode mode)))
         arity (select-keys (meta model-form) [:clj-model/fixed :clj-model/rest?])
         _ (when-not (translate/accepts? arity (count pairs))
             (throw (ex-info "clj-model: the fn literal's arity differs from the declared parameters"
@@ -304,7 +307,7 @@
            (cond-> {:status :tested :model model-name} (seq opaque) (assoc :opaque opaque)))
     (swap! registry assoc cname {:params params :ret ret-type :pairs pairs :codecs codecs
                                  :ret-codec rc :model-name model-name :ns ns-sym :arity arity
-                                 :statement statement :status (atom :tested)
+                                 :statement statement :status (atom :tested) :mode mode
                                  :source (:form source) :source-info (dissoc source :form) :opaque opaque})
     cname))
 
@@ -317,10 +320,11 @@
 
 (defn conformance-script
   "The tactics that prove `f.conforms` without user tactics: the `clj_model` simp set is
-   prepared for `f`, then proof/default-script, or recursion/recursive-script when the model
-   enters a recursive group (which proves the groups first)."
+   prepared for `f`, then proof/default-script (proof/throw-script for a model in throw mode),
+   or recursion/recursive-script when the model enters a recursive group (which proves the
+   groups first)."
   [f]
-  (let [{:keys [params statement pairs codecs ret-codec model-name]} (info f)
+  (let [{:keys [params statement pairs codecs ret-codec model-name mode]} (info f)
         cname (str f)]
     (proof/prepare! model-name codecs ret-codec)
     (if (proof/recursive-model? cname)
@@ -328,7 +332,7 @@
        params statement
        (proof/compute-script (mapv (fn [[p t]] [p t]) pairs) (proof/model-unfold cname) true)
        (proof/model-unfold cname) cname)
-      (proof/default-script cname (mapv (fn [[p t]] [p t]) pairs)))))
+      ((if (= :throw mode) proof/throw-script proof/default-script) cname (mapv (fn [[p t]] [p t]) pairs)))))
 
 (defn prove-conforms!
   "Prove `f.conforms` with `tactics` (default `conformance-script`), derive `f.spec`, and mark

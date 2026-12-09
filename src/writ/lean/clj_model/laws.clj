@@ -37,10 +37,14 @@
    Anything else (Any, Double, Map, Set, Index, a recursive data type, a list of compound
    values) is :unsupported-type.
 
-   `(throws? e)` is modelled as `(let [_ e] false)` (throws-free): where the model answers,
-   e returns and `throws?` is false; where e throws the model makes no claim. So a law that
-   says nothing throws can be checked, and one that says something throws on some input
-   never is (reported :throws when the script fails on a law that uses throws?).
+   `(throws? e)` is first modelled as `(let [_ e] false)` (throws-free): where the model
+   answers, e returns and `throws?` is false; where e throws the model makes no claim. That
+   checks a law that says nothing throws. A law using throws? that the script does not prove
+   so is tried again in throw mode (writ.lean.clj-model.throws): the law translated to a
+   result `ret v | thr | nc`, `throws?` true of `thr`, and its model `R.toOpt` of that, so the
+   conformance statement is the same. A throw inside a callback of a higher-order op or
+   inside recursion is no claim there; a law that needs one, or does not hold, is reported
+   :throws.
 
    Out of scope (reported :out-of-scope): a forall over fns, a nested forall or exists, an
    exists law, graph obligations and steps.
@@ -72,7 +76,7 @@
    :budget "the proof ran out of its time budget"
    :out-of-scope "a kind of law the kernel route does not take yet"
    :axioms "its theorems rest on an axiom beyond propext, Quot.sound and Classical.choice"
-   :throws "it uses throws?, and the script did not prove it: the model can show that nothing throws, never that something does"
+   :throws "it uses throws?, and the script proved it neither throws-free nor in throw mode (a throw inside a callback or recursion is no claim)"
    :not-proved "writ only tested it, and the check asked for proved laws only"
    :not-attempted "writ neither proved nor tested it (it failed, is vacuous, or is closed or witnessed)"
    :error "the route failed unexpectedly"})
@@ -292,8 +296,9 @@
 
 (defn law-fn
   "The law `prop` (qualified, leading foralls) as [{:params [sym :- T …] :codecs [...] :fn (fn
-   …)} …], one per case of its binders' representations."
-  [prop tenv]
+   …)} …], one per case of its binders' representations. `throw-mode?`: `throws?` is kept,
+   for the throw-mode translation (writ.lean.clj-model.throws), not made throws-free."
+  [prop tenv & [throw-mode?]]
   (let [[bs body] (leading-foralls prop)
         _ (check-scope! body)
         counter (atom 0)
@@ -305,7 +310,8 @@
           :let [binders (vec (mapcat :binders cs))
                 hyps (vec (mapcat :hyps cs))
                 lets (vec (mapcat (fn [[x _] c] [x (:form c)]) bs cs))
-                checked (list 'if (body-form (throws-free body)) true '(throw (ex-info "the law does not hold" {})))
+                checked (list 'if (body-form (if throw-mode? body (throws-free body))) true
+                              '(throw (ex-info "the law does not hold" {})))
                 guarded (if (seq hyps) (list 'if (cons 'clojure.core/and hyps) checked true) checked)]]
       {:params (vec (mapcat (fn [[p t _]] [p :- t]) binders))
        :codecs (mapv #(nth % 2) binders)
@@ -331,41 +337,58 @@
           (= :clj-model/no-codec (:kind d)) (outcome :unsupported-type (ex-message t))
           :else (outcome :script-failed (first (str/split-lines (or (ex-message t) (str t))))))))
 
+(defn- prove-cases
+  "Define and prove the law's model for each case `fns` (law-fn's), in `mode` (nil or :throw);
+   the checked outcome, or an :axioms one. Throws when a case fails."
+  [spec-ns law-name fns mode]
+  (loop [[f & more] fns i 0 thms []]
+    (if-not f
+      (let [axioms (vec (sort (distinct (mapcat #(a/collect-axioms (:name %)) thms))))
+            bad (remove allowed-axioms axioms)]
+        (if (seq bad)
+          (outcome :axioms (str/join ", " bad))
+          (cond-> {:kernel :checked :theorems thms :axioms axioms} mode (assoc :mode mode))))
+      (let [n (kname spec-ns law-name i)]
+        (b/define-modelled! n (:params f) 'Bool (:fn f) spec-ns (cond-> {:codecs (:codecs f)} mode (assoc :mode mode)))
+        (b/prove-conforms! n [])
+        (recur more (inc i) (conj thms {:name (str n ".conforms") :model (str n ".clj")
+                                        :codecs (mapv :enc (:codecs f))}))))))
+
 (defn check-law
   "Try to kernel-check law `law-name` of `spec-ns`, its proposition `prop` qualified, under the
    spec's type environment `tenv`, in the current session (the model and codecs installed).
-   `budget-ms` bounds the whole attempt. Returns {:kernel :checked :theorems [{:name :model
-   :codecs [enc …]}] :axioms […] :ms n} or {:kernel :not-checked :reason k :detail s :ms n}."
+   `budget-ms` bounds the whole attempt. A law that uses `throws?` and whose throws-free
+   model the script does not prove is tried again in throw mode (writ.lean.clj-model.throws:
+   its model is `R.toOpt` of a result that tells a throw from no claim, so the conformance
+   statement is the same). Returns {:kernel :checked :theorems [{:name :model :codecs [enc
+   …]}] :axioms […] :ms n} (:mode :throw when proved in throw mode) or {:kernel :not-checked
+   :reason k :detail s :ms n}."
   [spec-ns law-name prop tenv {:keys [budget-ms] :or {budget-ms 60000}}]
   (let [t0 (System/nanoTime)
         deadline (+ t0 (* 1000000 (long budget-ms)))
-        ms #(quot (- (System/nanoTime) t0) 1000000)]
+        ms #(quot (- (System/nanoTime) t0) 1000000)
+        over? #(> (System/nanoTime) deadline)]
     (assoc
-     (try
-       (binding [callees/*find-source* find-source
-                 callees/*opaque?* false
-                 config/*deadline* deadline
-                 a/*verbose* false]
-         (let [fns (vec (law-fn prop tenv))]
-           (loop [[f & more] fns i 0 thms []]
-             (if-not f
-               (let [axioms (vec (sort (distinct (mapcat #(a/collect-axioms (:name %)) thms))))
-                     bad (remove allowed-axioms axioms)]
-                 (if (seq bad)
-                   (outcome :axioms (str/join ", " bad))
-                   {:kernel :checked :theorems thms :axioms axioms}))
-               (let [n (kname spec-ns law-name i)]
-                 (b/define-modelled! n (:params f) 'Bool (:fn f) spec-ns {:codecs (:codecs f)})
-                 (b/prove-conforms! n [])
-                 (recur more (inc i) (conj thms {:name (str n ".conforms") :model (str n ".clj")
-                                                 :codecs (mapv :enc (:codecs f))})))))))
-       (catch Throwable t
-         (let [o (classify t (> (System/nanoTime) deadline))]
-           (if (and (= :script-failed (:reason o)) (says-throws? prop))
-             (outcome :throws (str "the model's script did not prove it, and it uses throws?: the"
-                                   " model cannot show a throw (where Clojure throws it makes no"
-                                   " claim), only that nothing throws; " (:detail o)))
-             o))))
+     (binding [callees/*find-source* find-source
+               callees/*opaque?* false
+               config/*deadline* deadline
+               a/*verbose* false]
+       (try
+         (prove-cases spec-ns law-name (vec (law-fn prop tenv)) nil)
+         (catch Throwable t
+           (let [o (classify t (over?))]
+             (if-not (and (= :script-failed (:reason o)) (says-throws? prop))
+               o
+               (try
+                 (prove-cases spec-ns law-name (vec (law-fn prop tenv true)) :throw)
+                 (catch Throwable t2
+                   (let [o2 (classify t2 (over?))]
+                     (if (#{:script-failed :unsupported-form} (:reason o2))
+                       (outcome :throws (str "it uses throws?, and the script proved it neither"
+                                             " throws-free nor in throw mode (a throw inside a"
+                                             " function passed to a higher-order function or"
+                                             " inside recursion is no claim); " (:detail o2)))
+                       o2)))))))))
      :ms (ms))))
 
 ;; ── The session ─────────────────────────────────────────────────────────────────────────

@@ -15,7 +15,8 @@
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec-demo.kernel-laws]
-            [writ.spec-demo.kernel-throws]))
+            [writ.spec-demo.kernel-throws]
+            [writ.spec-demo.ref]))
 
 (use-fixtures :once core-support/isolated-session)
 
@@ -98,13 +99,30 @@
     (let [r (check law prop)]
       (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r))))))
 
-(deftest a-law-that-says-something-throws-is-not-checked
-  (testing "the model cannot tell a throw from no claim, so a throw is never shown"
+;; a law of writ.spec-demo.ref's `at` (`(nth v i)`)
+(def ^:private R 'writ.spec-demo.ref)
+
+(deftest a-law-that-says-something-throws-is-checked-in-throw-mode
+  (testing "the model tells a throw from no claim, so a throw is shown"
     (doseq [[law prop] [['negative-throws (list 'forall '[x Int] (list '= (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg 'x)) '(< x 0)))]
                         ['always-throws (list 'forall '[x Nat] (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg (list '- -1 'x))))]
+                        ['a-negative-index-throws (list 'forall '[v (Vec Nat)] (list 'writ.spec/throws? (list 'writ.spec-demo.ref/at 'v -1)))]
+                        ['reading-a-short-vector (list 'forall '[v (Vec Nat), i Nat]
+                                                       (list '=> '(< i 1000) (list '= (list 'writ.spec/throws? (list 'writ.spec-demo.ref/at 'v 'i)) '(>= i (count v)))))]]]
+      (let [r (do (kl/ensure-session!) (kl/check-law R law prop {} {}))]
+        (is (= [:checked :throw] [(:kernel r) (:mode r)]) (str law " " (:reason r) " " (:detail r)))
+        (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
+  (testing "a throws law that does not hold is not checked"
+    (doseq [[law prop] [['zero-throws (list 'forall '[x Int] (list '= (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg 'x)) '(<= x 0)))]
                         ['int-never-throws (list 'forall '[x Int] (list 'not (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg 'x))))]]]
       (let [r (check law prop)]
-        (is (= [:not-checked :throws] [(:kernel r) (:reason r)]) (str law " " (:detail r)))))))
+        (is (= [:not-checked :throws] [(:kernel r) (:reason r)]) (str law " " (:detail r))))))
+  (testing "past int range nth throws on Jolt whatever the count, so reading-past-the-end-throws
+            is false of a vector longer than 2^31: not checked"
+    (let [r (kl/check-law R 'reading-past-the-end-throws
+                          (list 'forall '[v (Vec Nat), i Nat] (list '= (list 'writ.spec/throws? (list 'writ.spec-demo.ref/at 'v 'i)) '(>= i (count v))))
+                          {} {})]
+      (is (= [:not-checked :throws] [(:kernel r) (:reason r)])))))
 
 ;; ── The check's :kernel option and the bundle ───────────────────────────────────────────
 

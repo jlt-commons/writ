@@ -4,7 +4,7 @@
    A-normal form, where every call is an `Option.bind` and `none` (no claim) propagates.
 
    Special forms modelled: `if` (Clojure truthiness: `CljM.truthy`), `let*`, a single-form
-   `do`, `quote`, `throw` (→ none), `loop*`/`recur`, `letfn*`, and `case` (intercepted before
+   `do`, `quote`, `throw` (→ none; `thr` in throw mode, see Throw mode below), `loop*`/`recur`, `letfn*`, and `case` (intercepted before
    expansion: its `case*` is a hash dispatch; modelled as hashed-key equality tests,
    `CljM.caseIn`). Every other macro is expanded with `macroexpand-1` in the source namespace,
    so `when`, `cond`, `and`, `or`, `->`, `if-let`, `when-some`, `cond->`, `condp` … are faithful
@@ -231,6 +231,60 @@
 
 (declare tr with-fn)
 
+;; ── Throw mode ──────────────────────────────────────────────────────────────────────────
+;; With :mode :throw in the context a form translates to a term of type `CljM.R` (ret v | thr
+;; | nc, writ.lean.clj-model.throws) instead of `Option CljM.V`: binds are `CljM.R.bind`, an
+;; op with a throw predicate is `if thrOp args then thr else R.lift (op args)`, one without
+;; is `R.lift (op args)`, and a call Clojure answers by throwing (`throw`, an arity no fn
+;; literal or defn has, `case` with no match) is `thr`. A function passed to a higher-order
+;; op, a recursive group and a fuel form are translated in the Option mode and lifted: a
+;; throw inside them is no claim.
+
+(def throw-predicates
+  "Model op → the predicate true where Jolt throws (writ.lean.clj-model.throws/predicates)."
+  {"CljM.add" "CljM.thrNum2" "CljM.sub" "CljM.thrNum2" "CljM.mul" "CljM.thrNum2"
+   "CljM.lt" "CljM.thrNum2" "CljM.le" "CljM.thrNum2" "CljM.gt" "CljM.thrNum2" "CljM.ge" "CljM.thrNum2"
+   "CljM.inc" "CljM.thrNum1" "CljM.dec" "CljM.thrNum1" "CljM.neg" "CljM.thrNum1"
+   "CljM.zeroQ" "CljM.thrNum1" "CljM.posQ" "CljM.thrNum1" "CljM.negQ" "CljM.thrNum1"
+   "CljM.count" "CljM.thrCount" "CljM.nth" "CljM.thrNth"})
+
+(defn throw-mode?
+  "Is the current translation in throw mode?"
+  []
+  (= :throw (:mode *ctx*)))
+
+(defn in-option-mode
+  "`(f)` translated in the Option mode (a callback, a recursive group, a fuel form)."
+  [f]
+  (if (throw-mode?) (binding [*ctx* (assoc *ctx* :mode :option)] (f)) (f)))
+
+(defn lift-term
+  "A term of type `Option CljM.V` as the current mode's result: itself, or `R.lift` of it."
+  [t]
+  (if (throw-mode?) (list 'CljM.R.lift t) t))
+
+(defn- bind-op [] (if (throw-mode?) 'CljM.R.bind 'Option.bind))
+
+(def ^:private none-term (list (symbol "@Option.none") 'CljM.V))
+
+(defn no-claim
+  "No claim: `none`, or `nc` in throw mode."
+  []
+  (if (throw-mode?) 'CljM.R.nc none-term))
+
+(defn throws-term
+  "Where Clojure throws: `none` (no claim), or `thr` in throw mode."
+  []
+  (if (throw-mode?) 'CljM.R.thr none-term))
+
+(defn- op-app
+  "The call of model op `k` (a name) on `atoms`, in the current mode."
+  [k atoms]
+  (let [call (list* (symbol k) atoms)]
+    (if-let [p (and (throw-mode?) (get throw-predicates (str k)))]
+      (list 'if (list* (symbol p) atoms) 'CljM.R.thr (list 'CljM.R.lift call))
+      (lift-term call))))
+
 (defn- fn-local? [x] (and (map? x) (contains? x ::fn)))
 
 (defn- local-term
@@ -247,34 +301,33 @@
   (if-let [a (atom-of locals form)]
     (k a)
     (let [t (fresh "t")]
-      (list 'Option.bind (tr locals form) (list 'fn [t :- 'CljM.V] (k t))))))
+      (list (bind-op) (tr locals form) (list 'fn [t :- 'CljM.V] (k t))))))
 
 (defn- with-atoms [locals forms k]
   (if (empty? forms) (k [])
       (with-atom locals (first forms)
         (fn [a] (with-atoms locals (rest forms) (fn [as] (k (cons a as))))))))
 
-(defn- some-of [x] (list 'Option.some x))
-(def ^:private none-term (list (symbol "@Option.none") 'CljM.V))
+(defn- some-of [x] (list (if (throw-mode?) 'CljM.R.ret 'Option.some) x))
 
 (defn- bind-result [x k]
-  (let [t (fresh "r")] (list 'Option.bind x (list 'fn [t :- 'CljM.V] (k t)))))
+  (let [t (fresh "r")] (list (bind-op) x (list 'fn [t :- 'CljM.V] (k t)))))
 
-(defn- negated [x] (bind-result x (fn [r] (list 'CljM.not r))))
+(defn- negated [x] (bind-result x (fn [r] (op-app "CljM.not" [r]))))
 
 (defn- lam
   "The Lean lambda `fun x₁ … xₙ => builder [x₁ … xₙ]` (the model's function sort)."
   [builder n]
   (let [xs (vec (repeatedly n #(fresh "x")))]
-    (list 'fn (vec (mapcat (fn [x] [x :- 'CljM.V]) xs)) (builder xs))))
+    (list 'fn (vec (mapcat (fn [x] [x :- 'CljM.V]) xs)) (in-option-mode #(builder xs)))))
 
 (defn- invoker
   "A value called as a function (Clojure's IFn on keywords, symbols, maps, sets, vectors)."
   [f]
   (fn [as] (case (count as)
-             1 (list 'CljM.invoke f (first as))
-             2 (list 'CljM.invoke3 f (first as) (second as))
-             none-term)))
+             1 (op-app "CljM.invoke" [f (first as)])
+             2 (op-app "CljM.invoke3" [f (first as) (second as)])
+             (no-claim))))
 
 (defn- chain-call
   "Clojure's (< x y & more): compare pairwise, false at the first failing pair."
@@ -282,15 +335,15 @@
   (if (= 1 (count atoms))
     (some-of (literal (not negate)))
     (cond-> (reduce (fn [acc [x y]]
-                      (bind-result acc (fn [r] (list 'if (list 'CljM.truthy r) (list (symbol kname) x y)
+                      (bind-result acc (fn [r] (list 'if (list 'CljM.truthy r) (op-app kname [x y])
                                                      (some-of (literal false))))))
-                    (list (symbol kname) (first atoms) (second atoms))
+                    (op-app kname [(first atoms) (second atoms)])
                     (partition 2 1 (rest atoms)))
       negate negated)))
 
 (defn- fold-call [op atoms]
-  (reduce (fn [acc y] (bind-result acc (fn [r] (list op r y))))
-          (list op (first atoms) (second atoms))
+  (reduce (fn [acc y] (bind-result acc (fn [r] (op-app op [r y]))))
+          (op-app op [(first atoms) (second atoms)])
           (drop 2 atoms)))
 
 (defn- op-call
@@ -307,61 +360,62 @@
         builder (fn [d] (or (:f d) (invoker (:a d))))]
     (cond
       (:call spec) ((:call spec) atoms)                    ;; a function outside clojure.core
-      hof (cond-> (list* (symbol (:op hof))
-                         (into (if-let [i (:fn0 hof)] [((builder (nth args i)) [])] [])
-                               (map-indexed (fn [i d] (if-let [k (get (:fns hof) i)] (lam (builder d) k) (:a d))))
-                               args))
+      hof (cond-> (lift-term
+                   (list* (symbol (:op hof))
+                          (into (if-let [i (:fn0 hof)] [(in-option-mode #((builder (nth args i)) []))] [])
+                                (map-indexed (fn [i d] (if-let [k (get (:fns hof) i)] (lam (builder d) k) (:a d))))
+                                args)))
             (:negate spec) negated)
-      (:hof spec) none-term                                ;; wrong arity: clojure.core throws
+      (:hof spec) (no-claim)                                ;; another arity (a transducer, or an arity error): no claim
       (:fold spec) (case n
-                     0 (if (contains? spec :zero) (some-of (literal (:zero spec))) none-term)
-                     1 (list (symbol (:one spec)) (first atoms))
-                     (fold-call (symbol (:fold spec)) atoms))
-      (:chain spec) (if (zero? n) none-term (chain-call (:chain spec) atoms (:negate spec)))
-      (:assoc spec) (if (or (< n 3) (even? n)) none-term
-                        (reduce (fn [acc [k v]] (bind-result acc (fn [r] (list 'CljM.assoc r k v))))
-                                (list 'CljM.assoc (first atoms) (second atoms) (nth atoms 2))
+                     0 (if (contains? spec :zero) (some-of (literal (:zero spec))) (no-claim))
+                     1 (op-app (:one spec) [(first atoms)])
+                     (fold-call (:fold spec) atoms))
+      (:chain spec) (if (zero? n) (no-claim) (chain-call (:chain spec) atoms (:negate spec)))
+      (:assoc spec) (if (or (< n 3) (even? n)) (no-claim)
+                        (reduce (fn [acc [k v]] (bind-result acc (fn [r] (op-app "CljM.assoc" [r k v]))))
+                                (op-app "CljM.assoc" [(first atoms) (second atoms) (nth atoms 2)])
                                 (partition 2 (drop 3 atoms))))
       (:dissoc spec) (case n
-                       0 none-term
+                       0 (no-claim)
                        1 (some-of (first atoms))
-                       (fold-call 'CljM.dissoc atoms))
-      (:args spec) (list (symbol (:args spec)) (chain-of atoms))
+                       (fold-call "CljM.dissoc" atoms))
+      (:args spec) (op-app (:args spec) [(chain-of atoms)])
       (:build spec) (some-of (vctor (symbol (:build spec)) (chain-of atoms)))
-      (:hash-map spec) (cond (odd? n) none-term
+      (:hash-map spec) (cond (odd? n) (no-claim)
                              (zero? n) (some-of (vctor 'vmap (vctor 'vnil)))
-                             :else (bind-result (reduce (fn [acc [k v]] (bind-result acc (fn [r] (list 'CljM.assoc r k v))))
+                             :else (bind-result (reduce (fn [acc [k v]] (bind-result acc (fn [r] (op-app "CljM.assoc" [r k v]))))
                                                         (some-of (vctor 'vmap (vctor 'vnil)))
                                                         (partition 2 atoms))
-                                                (fn [m] (list 'CljM.hashMapOk m))))
+                                                (fn [m] (op-app "CljM.hashMapOk" [m]))))
       (:conj spec) (case n
                      0 (some-of (vctor 'vvec (vctor 'vnil)))
                      1 (some-of (first atoms))
-                     (fold-call 'CljM.conj1 atoms))
+                     (fold-call "CljM.conj1" atoms))
       (:range spec) (case n
-                      1 (list 'CljM.range (literal 0) (first atoms) (literal 1))
-                      2 (list 'CljM.range (first atoms) (second atoms) (literal 1))
-                      3 (list* 'CljM.range atoms)
-                      none-term)
+                      1 (op-app "CljM.range" [(literal 0) (first atoms) (literal 1)])
+                      2 (op-app "CljM.range" [(first atoms) (second atoms) (literal 1)])
+                      3 (op-app "CljM.range" atoms)
+                      (no-claim))
       (:into spec) (case n
                      0 (some-of (vctor 'vvec (vctor 'vnil)))
                      1 (some-of (first atoms))
-                     2 (list 'CljM.into (first atoms) (second atoms))
-                     none-term)
-      (:update spec) (if (< n 3) none-term
+                     2 (op-app "CljM.into" [(first atoms) (second atoms)])
+                     (no-claim))
+      (:update spec) (if (< n 3) (no-claim)
                          (let [[m k f & more] args]
                            (when (or (:f m) (:f k) (some :f more)) (refuse! :escaping-fn sym))
-                           (bind-result (list 'CljM.get (:a m) (:a k))
+                           (bind-result (op-app "CljM.get" [(:a m) (:a k)])
                                         (fn [old] (bind-result ((builder f) (cons old (map :a more)))
-                                                               (fn [new] (list 'CljM.assoc (:a m) (:a k) new)))))))
-      (:update-in spec) (if (< n 3) none-term
+                                                               (fn [new] (op-app "CljM.assoc" [(:a m) (:a k) new])))))))
+      (:update-in spec) (if (< n 3) (no-claim)
                             (let [[m ks f & more] args]
                               (when (or (:f m) (:f ks) (some :f more)) (refuse! :escaping-fn sym))
-                              (list 'CljM.updateIn (:a m) (:a ks)
-                                    (lam (fn [[x]] ((builder f) (cons x (map :a more)))) 1))))
+                              (lift-term (list 'CljM.updateIn (:a m) (:a ks)
+                                               (lam (fn [[x]] ((builder f) (cons x (map :a more)))) 1)))))
       :else (if-let [k (get (:fixed spec) n)]
-              (list* (symbol k) atoms)
-              none-term))))   ;; wrong arity: clojure.core throws
+              (op-app k atoms)
+              (no-claim)))))   ;; another arity (some are transducers): no claim
 
 ;; ── Destructuring ───────────────────────────────────────────────────────────────────────
 ;; Patterns are expanded by the host's own `clojure.core/destructure` (called, not copied), and
@@ -455,7 +509,7 @@
                              (and (symbol? init) (contains? bound init)) init
                              (generated-read? bound init) init
                              (seq-to-map? bound init) (let [g (seq-to-map? bound init)]
-                                                        (list 'if (list 'clojure.core/seq? g) '(throw nil) g))
+                                                        (list 'if (list 'clojure.core/seq? g) (with-meta '(throw nil) {::no-claim true}) g))
                              :else (refuse! :destructuring form
                                             (str "an expansion of clojure.core/destructure the model does not cover: "
                                                  (pr-str init))))]
@@ -588,7 +642,7 @@
   (cond-> (merge locals (zipmap params atoms))
     rest (assoc rest (rest-term (drop (count params) atoms)))))
 
-(declare local-group recursive?)
+(declare local-group recursive? group-functional*)
 
 (defn- literal-builder
   "The builder of a fn literal: inlined at each call, closing over `locals`; a recursive one is
@@ -602,7 +656,7 @@
         (fn [atoms]
           (if-let [ar (pick-arity arities (count atoms))]
             (tr (bind-params locals ar atoms) (:body ar))
-            none-term))))))
+            (throws-term)))))))
 
 (defn- core-builder [locals sym form]
   (let [spec (resolve-call locals sym form)]
@@ -624,7 +678,7 @@
     comp (with-fns locals args
            (fn [fs]
              (k (if (empty? fs)
-                  (fn [atoms] (if (= 1 (count atoms)) (some-of (first atoms)) none-term))
+                  (fn [atoms] (if (= 1 (count atoms)) (some-of (first atoms)) (no-claim)))
                   (fn [atoms]
                     (reduce (fn [acc g] (bind-result acc (fn [r] (g [r]))))
                             ((last fs) atoms) (rest (reverse fs))))))))
@@ -670,13 +724,36 @@
                     (if-let [a (atom-of locals init)]
                       (go (assoc locals sym a) (rest pairs))
                       (let [x (fresh sym)]
-                        (list 'Option.bind (tr locals init)
+                        (list (bind-op) (tr locals init)
                               (list 'fn [x :- 'CljM.V] (go (assoc locals sym x) (rest pairs))))))))))]
     (go locals (partition 2 bindings))))
 
 (defn- tr-let [locals form bindings body]
   (let [body (single-body form body)]
     (let-bindings locals (destructure-bindings form bindings) #(tr % body))))
+
+(defn- throws-q?
+  "Does `head` name writ's `throws?` (writ.spec/throws?)?"
+  [head]
+  (let [v (try (ns-resolve (:ns *ctx*) head) (catch Exception _ nil))]
+    (and (var? v) (= "writ.spec" (var-ns v)) (= 'throws? (:name (meta v))))))
+
+(defn- tr-throw
+  "Throw mode's `(throw x)`: x is evaluated, then `thr`, unless what is thrown may be a writ
+   error (writ's `throws?` rethrows an ex-info whose data has :writ/error): `(ex-info msg data
+   cause?)` with data a map literal without that key is `thr`; with other data, `thr` where
+   `(get data :writ/error)` is falsy, no claim where it is truthy. Any other x is a model
+   value (no exception), which Jolt throws as it is."
+  [locals x]
+  (if (and (seq? x) (= 'ex-info (core-name locals (first x))) (<= 3 (count x) 4))
+    (let [[_ msg data & cause] x]
+      (with-atoms locals (list* msg data cause)
+        (fn [[_ d]]
+          (if (and (map? data) (every? constant? (keys data)) (not (contains? data :writ/error)))
+            'CljM.R.thr
+            (bind-result (op-app "CljM.get" [d (literal :writ/error)])
+                         (fn [w] (list 'if (list 'CljM.truthy w) 'CljM.R.nc 'CljM.R.thr)))))))
+    (with-atom locals x (fn [_] 'CljM.R.thr))))
 
 (defn- tr-case
   "`(case e test result … default?)`: hashed-key equality against the literal tests (a list
@@ -688,9 +765,9 @@
       (fn [x]
         (reduce (fn [else [test result]]
                   (let [alts (if (seq? test) test [test])]
-                    (bind-result (list 'CljM.caseIn x (chain-of (map literal alts)))
+                    (bind-result (op-app "CljM.caseIn" [x (chain-of (map literal alts))])
                                  (fn [q] (list 'if (list 'CljM.truthy q) (tr locals result) else)))))
-                (if default? (tr locals (last clauses)) none-term)
+                (if default? (tr locals (last clauses)) (throws-term))
                 (reverse pairs))))))
 
 (defn- rewrite-into
@@ -784,7 +861,7 @@
    the arity by the number of arguments (none when none takes them: Clojure throws), then
    `(call member packed-atoms)`."
   [ms call]
-  (fn [atoms] (if-let [m (pick-arity ms (count atoms))] (call m (packed m atoms)) none-term)))
+  (fn [atoms] (if-let [m (pick-arity ms (count atoms))] (call m (packed m atoms)) (throws-term))))
 
 (defn index-members
   "`fns` [{:name :arities :fuel :ns}] → {:members [arity + :idx :fuel :ns …] :names {name [idx …]}}."
@@ -802,6 +879,9 @@
    :body term}: the functional's parameters (self : Nat → V^k → Option V, tag : Nat, x… : V)
    and its body, which dispatches on the tag."
   [locals members names vars]
+  (in-option-mode #(group-functional* locals members names vars)))
+
+(defn- group-functional* [locals members names vars]
   (let [k (max 1 (apply max (map (comp count all-params) members)))
         _ (when (> k m/max-fix-arity)
             (refuse! :recursion (:body (first members)) (str "a recursive function of more than " m/max-fix-arity " parameters")))
@@ -834,7 +914,7 @@
    `atoms`) as a Nat term, or nil."
   [locals mb atoms]
   (when-some [f (:fuel mb)]
-    (if (nat-int? f) f (list 'CljM.toFuel (tr (merge locals (zipmap (all-params mb) atoms)) f)))))
+    (if (nat-int? f) f (list 'CljM.toFuel (in-option-mode #(tr (merge locals (zipmap (all-params mb) atoms)) f))))))
 
 (defn- local-group
   "A recursive group in a body (a loop, a letfn, a recursive fn literal): `fns` [{:name :arities
@@ -846,9 +926,10 @@
         F (list 'fn binders body)
         lits (int-weight (map :body members))
         enter (fn [mb atoms]
-                (fix-entry F k mb (or (user-fuel locals mb atoms)
-                                      (default-fuel (concat atoms (scope-values locals)) lits))
-                           atoms))]
+                (lift-term
+                 (fix-entry F k mb (or (user-fuel locals mb atoms)
+                                       (default-fuel (concat atoms (scope-values locals)) lits))
+                            atoms)))]
     {:members members
      :enter enter
      :builders (update-vals names (fn [is] (dispatch-call (mapv members is) enter)))}))
@@ -923,12 +1004,15 @@
       (cond
         (keyword? head)
         (case (count args)
-          1 (with-atoms locals args (fn [[m]] (list 'CljM.get m (literal head))))
-          2 (with-atoms locals args (fn [[m d]] (list 'CljM.get3 m (literal head) d)))
-          none-term)
+          1 (with-atoms locals args (fn [[m]] (op-app "CljM.get" [m (literal head)])))
+          2 (with-atoms locals args (fn [[m d]] (op-app "CljM.get3" [m (literal head) d])))
+          (no-claim))
         ;; a function or a value in function position (head first, as Clojure evaluates it)
         (or (not (symbol? head)) (contains? locals head))
         (with-fn locals head (fn [f] (with-atoms locals args (fn [as] (f as)))))
+        (::no-claim (meta form)) (no-claim)
+        (and (throw-mode?) (throws-q? head))
+        (if (= 1 (count args)) (list 'CljM.R.throwsQ (tr locals (first args))) (refuse! :unmodelled-form form))
         :else
         (case (core-macro-name head)
           if (let [[c t e] args]
@@ -938,7 +1022,7 @@
           (let* let) (tr-let locals form (first args) (rest args))
           do (if-let [b (single-body form args)] (tr locals b) (some-of (vctor 'vnil)))
           quote (some-of (literal (first args)))
-          throw none-term
+          throw (if (throw-mode?) (tr-throw locals (first args)) (no-claim))
           ;; a fn literal in value position (calls and function arguments are handled above)
           (fn* fn) (refuse! :escaping-fn form)
           loop (tr locals (expand-loop form))
@@ -993,8 +1077,9 @@
    term}: the body a term of type `Option CljM.V` over binders of type `CljM.V` (a variadic
    parameter is one binder, the extra arguments as a seq or nil). A recursive fn is entered as
    a group (`local-group`). `fn-name` (the foreign name) counts as a call of the function being
-   defined. `opts`: :arity, :call-var (see the namespace doc)."
-  [fn-form ns fn-name & [{:keys [arity call-var]}]]
+   defined. `opts`: :arity, :call-var (see the namespace doc), :mode :throw (the body a term
+   of type `CljM.R`, see Throw mode)."
+  [fn-form ns fn-name & [{:keys [arity call-var mode]}]]
   (let [{:keys [self arities] :as parsed} (parse-fn fn-form)
         ar (cond arity (pick-arity arities arity)
                  (= 1 (count arities)) (first arities)
@@ -1002,7 +1087,8 @@
         _ (when-not ar
             (throw (ex-info "clj-model: the fn literal's arity differs from the declared parameters"
                             {:kind :clj-model/arity :arity arity :form fn-form})))]
-    (binding [*ctx* {:ns (the-ns ns) :foreign-name fn-name :counter (atom 0) :call-var call-var}]
+    (binding [*ctx* {:ns (the-ns ns) :foreign-name fn-name :counter (atom 0) :call-var call-var
+                     :mode (or mode :option)}]
       (let [all (all-params ar)
             binders (mapv fresh all)]
         {:params binders :fixed (count (:params ar)) :rest? (some? (:rest ar))
@@ -1031,10 +1117,12 @@
 
 (defn model-defn
   "The `a/defn ^:lean` form defining the model of `fn-form` as `kname`; its metadata carries
-   :clj-model/fixed and :clj-model/rest? (the shape of its parameters). `opts` as `translate`."
+   :clj-model/fixed and :clj-model/rest? (the shape of its parameters). `opts` as `translate`;
+   in throw mode the model is `CljM.R.toOpt` of the throw-mode body (ret v → some v, thr and nc
+   → none), so it keeps the type `Option CljM.V`."
   [kname fn-form ns fn-name & [opts]]
   (let [{:keys [params body fixed rest?]} (translate fn-form ns fn-name opts)]
     (with-meta
       (list 'writ.lean.core/defn (symbol kname) (vec (mapcat (fn [p] [p :- 'CljM.V]) params))
-            '(Option CljM.V) body)
+            '(Option CljM.V) (if (= :throw (:mode opts)) (list 'CljM.R.toOpt body) body))
       {:clj-model/fixed fixed :clj-model/rest? rest?})))
