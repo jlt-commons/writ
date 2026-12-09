@@ -448,7 +448,10 @@
                                      ;; a model op other than a constructor or an encoder is stuck
                                      ;; on unknown data (`CljM.tl (encListC xs)`)
                                      (and (str/starts-with? n "CljM.") (not (str/starts-with? n "CljM.V."))
-                                          (not (re-find #"^CljM\.enc" n))))
+                                          (not (re-find #"^CljM\.enc" n))
+                                          ;; the universe itself (a type argument), and the chain
+                                          ;; of a Lean list (writ.lean.clj-model.lists)
+                                          (not (#{"CljM.V" "CljM.lchain"} n))))
                              (vreset! found true)))
                   :app (do (walk (e/app-fn x)) (walk (e/app-arg x)))
                   :lam (do (walk (e/lam-type x)) (walk (e/lam-body x)))
@@ -502,10 +505,17 @@
    {:failed [goal …]}. Without case splits first (a template's list stays general, so the
    templates it adds do); with them when a call's argument is left undetermined."
   [env grp mu templates tm cname unfold]
-  (let [r (step-attempt env grp mu templates tm cname unfold false)]
-    (if (and (:failed r) (some #(list-type? (nth % 2)) (:vars tm)))
-      (step-attempt env grp mu templates tm cname unfold true)
-      r)))
+  (let [r (step-attempt env grp mu templates tm cname unfold false)
+        lists? (some #(list-type? (nth % 2)) (:vars tm))]
+    (cond
+      (and (:failed r) lists?) (step-attempt env grp mu templates tm cname unfold true)
+      ;; a call on the tail of a list the step found non-empty (`(next s)` past `(<= (count s) 1)`)
+      ;; would add a template that forgets it, and the step from that template meets the empty
+      ;; tail (`(pos? (first s))` of nil is none). Split, the call's argument keeps the cons shape
+      ;; (it matches the template it came from, or adds one that still says non-empty).
+      (and (:new r) lists?) (let [r2 (step-attempt env grp mu templates tm cname unfold true)]
+                              (if (or (:env r2) (:new r2)) r2 r))
+      :else r)))
 
 (defn- glue-statement
   "∀ self t x…, I x… → (∀ t' y…, I y… → μ t' y… < μ t x… → Q (self t' y…)) → Q (F self t x…):

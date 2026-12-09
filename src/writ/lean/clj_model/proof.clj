@@ -39,6 +39,7 @@
             [writ.lean.attrs :as attrs]
             [writ.lean.state :as state]
             [writ.lean.clj-model :as m]
+            [writ.lean.clj-model.lists :as lists]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
@@ -67,12 +68,19 @@
 
 (defn- unfoldable?
   "A model definition the light evaluation unfolds: a match (its body is a matcher
-   application) or an alias of another model constant (`CljM.gt a b := CljM.lt b a`)."
+   application) or an alias of another model constant (`CljM.gt a b := CljM.lt b a`) or of a
+   constructor (`CljM.encInt n := vlong n`). A structural recursion's body is
+   `CljM.V.brecOn …`: the universe's recursor, no alias (Ansatz
+   took it for one, so `dec_List_T (vvec c)` unfolded `decListC` into its brecOn, got stuck, and
+   had no lemma)."
   [ci]
   (and (env/def? ci)
        (let [h (e/get-app-fn (strip-lams (:value ci)))
              hn (when (e/const? h) (name/->string (e/const-name h)))]
-         (boolean (and hn (or (matcher-name? hn) (cljm? hn)))))))
+         (boolean (and hn (or (matcher-name? hn)
+                              (and (cljm? hn)
+                                   ;; constructors (`CljM.V.vlong`) yes, recursors no
+                                   (not (re-find #"^CljM\.V\.[^v]" hn)))))))))
 
 (defn- delta-allow-set
   "The names the light evaluation may unfold: model matches, aliases and their matchers."
@@ -349,14 +357,17 @@
 
 (defn- parameter-split
   "The first tactic for a parameter of type `t`: cases for `case-split-types` and the G2 codecs'
-   `Prod`/`Option` (their encoder is a match on the value), induction for `List` (its encoder
-   recurses over the list, and so does a model that walks the encoded chain), nil otherwise.
-   For a recursive model (`rec?`) a `List` is only case-split: the recursion is argued by
-   writ.lean.clj-model.recursion, whose templates read the list's head and tail."
+   `Prod`/`Option` (their encoder is a match on the value), nil otherwise. A `List` is not split
+   for a model without recursion: its encoding is `CljM.lchain (List.map e xs)` and the chain
+   ops on it are restated on `xs` (writ.lean.clj-model.lists), so simp computes a map, filter,
+   fold or count over the whole list (an induction would leave the tail's ops to an
+   hypothesis about the whole model, which they do not match). For a recursive model (`rec?`)
+   a `List` is case-split: the recursion is argued by writ.lean.clj-model.recursion, whose
+   templates read the list's head and tail."
   [p t rec?]
   (let [head (if (seq? t) (first t) t)]
     (cond (case-split-types t) (list 'cases p)
-          (= 'List head) (list (if rec? 'cases 'induction) p)
+          (= 'List head) (when rec? (list 'cases p))
           (#{'Prod 'Option} head) (list 'cases p))))
 
 (defn- spelling-lemmas
@@ -404,21 +415,35 @@
   [model-name codecs ret-codec]
   (locking #'ensure-op-lemmas!
     (swap! state/lean-env attrs/add-to-simp-set simp-set helper-defs)
+    (lists/install! simp-set)
     (let [env @state/lean-env]
       (add-lemmas! (concat (spelling-lemmas env)
                            (map #(dec-enc-lemma env %) (distinct (conj (vec codecs) ret-codec)))))))
   (ensure-lemmas! model-name (conj (mapv :enc codecs) (:dec ret-codec))))
 
+(def lift-tactics
+  "What a computation over a list parameter leaves, lifted to one element. simp turns a
+   traversal that answers into `List.all xs p = true` (`CljM.isSome_trav`), which
+   `CljM.all_of_forall` reduces to `∀ x, p x = true`, and a fold with a boolean or long accumulator applies
+   `CljM.foldL_bool` / `CljM.foldL_long` (one step from any such accumulator); the element (and
+   accumulator) is then introduced, so the branch splitting and omega that follow work on it.
+   `clj_model_lift` (writ.lean.clj-model.lists) applies these only to a goal of their shape."
+  ['(all_goals (try (clj_model_lift)))
+   '(all_goals (try (intros)))])
+
 (defn compute-script
-  "Case-split `pairs`' `case-split-types` parameters, simp with `unfold` and `clj_model`, then
-   repeatedly split the `if`s and simp each branch with its conditions (simp_all, which also
-   turns them into the comparisons omega reads; a branch can expose a further `if`), omega.
-   `rec?`: see `parameter-split`."
+  "Case-split `pairs`' `case-split-types` parameters, simp with `unfold` and `clj_model`, lift
+   what is left over a list to its elements (`lift-tactics`), then repeatedly split the `if`s
+   and simp each branch with its conditions (simp_all, which also turns them into the
+   comparisons omega reads; a branch can expose a further `if`), omega. `rec?`: see
+   `parameter-split`."
   ([pairs unfold] (compute-script pairs unfold false))
   ([pairs unfold rec?]
    (let [s (symbol simp-set)]
      (vec (concat (keep (fn [[p t]] (parameter-split p t rec?)) pairs)
-                  [(list 'all_goals (list 'simp (conj (vec unfold) s)))
+                  [(list 'all_goals (list 'simp (conj (vec unfold) s)))]
+                  lift-tactics
+                  [
                    ;; a recursive model's entry can apply a modelled function only once a branch
                    ;; is split (`(Option.bind (dite …) g)`), so its branches unfold them too
                    (list 'repeat '(any_goals (split_ifs))

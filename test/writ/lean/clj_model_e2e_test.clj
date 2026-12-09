@@ -29,11 +29,8 @@
     '(fn [x y] (reduce + 0 (filter pos? (map (fn [z] (if (pos? z) 1 0)) [x y]))))
     (fn [x y] (reduce + 0 (filter pos? (map (fn [z] (if (pos? z) 1 0)) [x y]))))
     [[0 0] [1 -1] [5 7] [-3 -4] [Long/MAX_VALUE Long/MIN_VALUE]]]
-   ;; A loop testing its elements with `pos?` is not proved: the recursion argument's template
-   ;; for the loop state does not keep "every element is a long", so `pos?` of an element is
-   ;; `none` in one step. `=` answers on any value, so a search with `=` goes through. (A
-   ;; comparison with 7 rather than 0 ran out of memory in simp: an integer's magnitude counts
-   ;; toward the fuel `=` unfolds through.)
+   ;; loops testing elements with `pos?` or `(= 7 …)`, and map/filter/reduce over a list
+   ;; parameter: writ.lean.clj-model-lists-test
    ['e2e-loop '[xs :- (List Int)] 'Bool
     '(fn [xs] (loop [s (seq xs)] (cond (nil? s) true (= 0 (first s)) false :else (recur (next s)))))
     (fn [xs] (loop [s (seq xs)] (cond (nil? s) true (= 0 (first s)) false :else (recur (next s)))))
