@@ -19,7 +19,10 @@
    compared) is refused (`:escaping-fn`). A value in function position (a keyword, map, set,
    vector, or a parameter) is invoked as Clojure does (`CljM.invoke`). A fn literal is inlined
    at each call: its arity is chosen per call, as Clojure does, and a variadic arity gets its
-   extra arguments as a seq (or nil).
+   extra arguments as a seq (or nil). A parameter given in `translate`'s :fn-params is of the
+   function sort (a law's fn binder), called as such. A call of a sourced fn (`callees/
+   inline-source`) that passes it a function inlines that fn's source, in its namespace, its
+   parameters bound to the arguments (`inline-call`); a recursive one is refused.
 
    Recursion. A loop, a letfn, a fn literal that calls itself or uses `recur`, and a recursive
    top-level function are a GROUP with one member per arity, translated into one functional run
@@ -49,6 +52,7 @@
 
    Ported from Ansatz's src/ansatz/clj_model/translate.clj (Apache 2.0). See NOTICE."
   (:require [clojure.string :as str]
+            [clojure.walk]
             [writ.lean.clj-model :as m]))
 
 (def refusal-reasons
@@ -1029,6 +1033,37 @@
 
 (declare tr*)
 
+(defn- inline-call
+  "`(g arg …)` where some argument is a function: the model's functions are no values, so the
+   call is not a call of `g`'s model but `g`'s source (`callees/inline-source`, read in its
+   own namespace) inlined here, its parameters bound to the argument values and functions; a
+   function argument is translated in the caller's namespace where it is called. A recursive
+   `g` (or one already being inlined) is refused, as is a function bound to a variadic
+   parameter. nil when `g` has no source."
+  [locals v args form tail?]
+  (when-let [{src :form sns :ns} ((requiring-resolve 'writ.lean.clj-model.callees/inline-source) v)]
+    (let [{:keys [arities] :as parsed} (parse-fn src)
+          _ (when (or (recursive? parsed) (contains? (:inlining *ctx*) v))
+              (refuse! :recursion form "a recursive fn given a function argument"))
+          caller (select-keys *ctx* [:ns :foreign-name])
+          realized (fn [t] (clojure.walk/postwalk identity t))
+          in-caller (fn [b] (fn [atoms] (binding [*ctx* (merge *ctx* caller)] (realized (b atoms)))))]
+      (letfn [(go [forms acc]
+                (if (empty? forms)
+                  (if-let [ar (pick-arity arities (count acc))]
+                    (let [n (count (:params ar))
+                          _ (when (some :f (drop n acc)) (refuse! :escaping-fn form))
+                          ls (cond-> (zipmap (:params ar) (map #(if (:f %) {::fn (:f %)} (:a %)) acc))
+                               (:rest ar) (assoc (:rest ar) (rest-term (map :a (drop n acc)))))]
+                      (binding [*ctx* (-> *ctx* (assoc :ns (the-ns sns) :foreign-name nil)
+                                          (update :inlining (fnil conj #{}) v))]
+                        (realized (in-tail tail? #(tr ls (:body ar))))))
+                    (throws-term))
+                  (if (fn-form? locals (first forms))
+                    (with-fn locals (first forms) (fn [b] (go (rest forms) (conj acc {:f (in-caller b)}))))
+                    (with-atom locals (first forms) (fn [a] (go (rest forms) (conj acc {:a a})))))))]
+        (go args [])))))
+
 (defn tr
   "Translate a Clojure form to a surface term of type `Option CljM.V` (`CljM.R` in throw
    mode). In throw mode, the context's :tail flag says the form's value is realised in full
@@ -1108,6 +1143,11 @@
             (if (and (var? v) (:macro (meta v)))
               (let [m (binding [*ns* (:ns *ctx*)] (macroexpand-1 form))]
                 (if (identical? m form) (refuse! :unmodelled-form form) (in-tail tail? #(tr locals m))))
+              (if-let [inlined (and (var? v) (not (str/starts-with? (str (:ns (meta v))) "clojure."))
+                                    (not (get (:group-vars *ctx*) v))
+                                    (some #(fn-form? locals %) args)
+                                    (inline-call locals v args form tail?))]
+                inlined
               (let [spec (resolve-call locals head form)]
                 (if (and (:into spec) (= 3 (count args)))
                   (tr locals (rewrite-into locals form))
@@ -1121,7 +1161,7 @@
                                   (if (contains? fn-pos i)
                                     (with-fn locals (first forms) (fn [b] (go (inc i) (rest forms) (conj acc {:f b}))))
                                     (with-atom locals (first forms) (fn [a] (go (inc i) (rest forms) (conj acc {:a a})))))))]
-                      (go 0 args []))))))))))
+                      (go 0 args [])))))))))))
     (seq? form) (some-of (vctor 'vlist (vctor 'vnil)))    ;; ()
     :else (refuse! :unmodelled-form form)))
 
@@ -1137,6 +1177,18 @@
         decl (if (and (seq? (first decl)) (map? (last decl))) (butlast decl) decl)]
     (list* 'fn fname decl)))
 
+(defn fn-sort
+  "The model's function sort of `k` arguments, `CljM.V → … → Option CljM.V`, as a type form."
+  [k]
+  (reduce (fn [acc _] (list '=> 'CljM.V acc)) '(Option CljM.V) (range k)))
+
+(defn- param-fn
+  "The builder of a function parameter `b` of the function sort taking `k` arguments: applied
+   to them; called with another number it makes no claim (writ's generated fns answer any
+   number of arguments)."
+  [b k]
+  (fn [atoms] (if (= k (count atoms)) (lift-term (list* b atoms)) (no-claim))))
+
 (defn translate
   "Translate `(fn name? [x … & rest?] body)` read in namespace `ns`, at the arity taking `arity`
    arguments (by default its only one). Returns {:params [binder …] :fixed n :rest? bool :body
@@ -1144,8 +1196,9 @@
    parameter is one binder, the extra arguments as a seq or nil). A recursive fn is entered as
    a group (`local-group`). `fn-name` (the foreign name) counts as a call of the function being
    defined. `opts`: :arity, :call-var (see the namespace doc), :mode :throw (the body a term
-   of type `CljM.R`, see Throw mode)."
-  [fn-form ns fn-name & [{:keys [arity call-var mode]}]]
+   of type `CljM.R`, see Throw mode), :fn-params {index arity} (those parameters of the
+   function sort `fn-sort`, a law's fn binders; a recursive fn is refused them)."
+  [fn-form ns fn-name & [{:keys [arity call-var mode fn-params]}]]
   (let [{:keys [self arities] :as parsed} (parse-fn fn-form)
         ar (cond arity (pick-arity arities arity)
                  (= 1 (count arities)) (first arities)
@@ -1157,12 +1210,18 @@
                      :mode (or mode :option)}]
       (let [all (all-params ar)
             binders (mapv fresh all)]
+        (when (and (seq fn-params) (recursive? parsed))
+          (refuse! :recursion fn-form "a recursive fn taking a function parameter"))
         {:params binders :fixed (count (:params ar)) :rest? (some? (:rest ar))
+         :fn-params fn-params
          :body (if (recursive? parsed)
                  (let [{:keys [enter members]} (local-group {} [{:name (or self (gensym "fn")) :arities arities
                                                                  :fuel (:fuel (meta self))}])]
                    (enter (nth members (.indexOf ^java.util.List arities ar)) binders))
-                 (tr (zipmap all binders) (:body ar)))}))))
+                 (tr (into {} (map-indexed (fn [i [p b]]
+                                             [p (if-let [k (get fn-params i)] {::fn (param-fn b k)} b)]))
+                                           (map vector all binders))
+                     (:body ar)))}))))
 
 (defn with-translation
   "Run `(f)` in a translation context reading in namespace `ns` (to build a group's definitions
@@ -1188,8 +1247,9 @@
    in throw mode the model is `CljM.R.toOpt` of the throw-mode body (ret v → some v, thr and nc
    → none), so it keeps the type `Option CljM.V`."
   [kname fn-form ns fn-name & [opts]]
-  (let [{:keys [params body fixed rest?]} (translate fn-form ns fn-name opts)]
+  (let [{:keys [params body fixed rest? fn-params]} (translate fn-form ns fn-name opts)]
     (with-meta
-      (list 'writ.lean.core/defn (symbol kname) (vec (mapcat (fn [p] [p :- 'CljM.V]) params))
+      (list 'writ.lean.core/defn (symbol kname)
+            (vec (mapcat (fn [i p] [p :- (if-let [k (get fn-params i)] (fn-sort k) 'CljM.V)]) (range) params))
             '(Option CljM.V) (if (= :throw (:mode opts)) (list 'CljM.R.toOpt body) body))
       {:clj-model/fixed fixed :clj-model/rest? rest?})))

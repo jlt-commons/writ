@@ -12,7 +12,9 @@
     - its statement is exactly the conformance statement of its model and codecs,
         ∀ (x₁ : T₁) … (xₙ : Tₙ), Option.isSome (Option.bind (model (enc₁ x₁) … (encₙ xₙ))
                                                   CljM.decBool) = true
-      with Tᵢ the domain of encᵢ: the model answers `some true` on every input;
+      with Tᵢ the domain of encᵢ: the model answers `some true` on every input. An encᵢ
+      maps into CljM.V, or, for a law over fns, into the model's function sort CljM.V → … →
+      Option CljM.V (Tᵢ then a Lean function type: every function of it is covered);
     - the theorem, the model and the codecs are declarations of the export, not of Init;
     - the theorem rests on no axiom but propext, Quot.sound and Classical.choice, and the
       export declares no axiom, no quotient, no unsafe or partial definition.
@@ -66,14 +68,26 @@
        :env (reduce ind/add-item base items)
        :declared (set (mapcat item-names items))})))
 
+(defn- model-sort?
+  "Is t the model's value sort `CljM.V`, or its function sort `CljM.V → … → Option CljM.V`
+  (one or more arguments: the codec of a law's fn binder encodes a Lean function as a
+  model function)?"
+  [t]
+  (let [v (c "CljM.V")]
+    (or (= v t)
+        (loop [t t k 0]
+          (if (e/pi? t)
+            (and (= v (e/binder-type t)) (recur (e/binder-body t) (inc k)))
+            (and (pos? k) (= t (e/app (c "Option" l/zero) v))))))))
+
 (defn- expected-statement
   "The conformance statement of model over codecs encs, or nil when a codec is not a
-  function into CljM.V."
+  function into CljM.V or into the model's function sort."
   [env model encs]
   (let [v (c "CljM.V")
         doms (mapv (fn [enc]
                      (let [t (:type (env/lookup env enc))]
-                       (when (and t (e/pi? t) (= v (e/binder-body t)))
+                       (when (and t (e/pi? t) (model-sort? (e/binder-body t)))
                          (e/binder-type t))))
                    encs)]
     (when (every? some? doms)
@@ -138,7 +152,7 @@
       :else
       (let [st (expected-statement env model encs)]
         (cond
-          (nil? st) (why "a codec is not a function into CljM.V")
+          (nil? st) (why "a codec is not a function into CljM.V or the model's function sort")
           (not (statement-matches? (:type ci) st)) (why "the theorem does not state the model's conformance")
           :else
           (let [bad (remove allowed-axioms (axioms-of env thm))]

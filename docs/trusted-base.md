@@ -64,7 +64,24 @@ entry, and `:require` is judged on writ's status alone. What a
   seq or nil, for instance), writ's model of Clojure, run on the law's
   translation, answers `some true`: the law's body runs without throwing and is
   truthy. It is a claim about the model, and a stronger one than a writ proof,
-  which holds on the inputs where the law's terms return.
+  which holds on the inputs where the law's terms return. A binder of fn type
+  `(-> A … B)` is a Lean function `A → … → B`, every one of them, handed to the
+  model through its codec `CljM.encFn_<A…B>` as a model function that decodes
+  its arguments and encodes the result (no claim on an argument no decoder
+  takes, or on another number of arguments); the codec's type is then
+  `(A → … → B) → CljM.V → … → Option CljM.V`, which `writ.bundle.kernel` takes
+  as a codec as well as one into `CljM.V`. writ's generator draws pure fns that
+  answer the same arguments the same way, never throwing, so the theorem covers
+  every fn it draws.
+- **A component's `:requires`:** a law `f:keeps-requires` says `f` returns
+  when writ has wrapped each fn of the components the spec builds on to throw
+  where its `:requires` fails. The law route models that wrapping: each such
+  fn's source is modelled as `(if (requires args) (f args) (throw …))`, at
+  every call of it (the component's calls of its own fns too, which writ does
+  not check, so the claim is the stronger one), and the law is the plain
+  statement that `f` returns. The component fns' argument and result types and
+  their `:ensures`, which writ's wrapping checks too, are not modelled: they
+  are the component spec's to hold.
 - **`throws?`:** writ's `(throws? e)` is true when evaluating `e` (realising
   every lazy seq in its value) throws anything but a writ error, false when it
   returns. The law route first models it as `(let [_ e] false)`: the model

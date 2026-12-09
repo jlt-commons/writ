@@ -25,7 +25,8 @@
    list, a vector or an ordered seq; `list-rep-codec` encodes it as a list or a lazy seq
    instead), `Option T` (`none` is nil; refused when T's decoder accepts nil), `Prod A B` (a
    2-vector) and Float (a double), generated per type as `CljM.enc_<T>` / `CljM.dec_<T>` over
-   polymorphic helpers. `define-modelled!` takes the parameters' codecs given, for a parameter
+   polymorphic helpers. A function `A → … → B` has an encoder only, into the model's function
+   sort (`fn-codec`): a parameter of that sort in `f.clj` (translate's :fn-params). `define-modelled!` takes the parameters' codecs given, for a parameter
    whose representation its type does not fix.
 
    Left out from Ansatz: everything that runs (the runtime wrapper, `paranoid-call`, the
@@ -215,6 +216,33 @@
                            " (Nat, Int, Bool, String, Float, List, Option, Prod)")
                       {:kind :clj-model/no-codec :type ty})))))
 
+(defn fn-codec
+  "The codec of a function `A₁ → … → Aₖ → B` (kernel types `arg-types`, `ret-type`) whose
+   arguments cross by `arg-codecs` and result by `ret-codec`: the model's function sort,
+     CljM.encFn_<A…B> f v₁ … vₖ := dec_A₁ v₁ >>= λ a₁ … dec_Aₖ vₖ >>= λ aₖ, some (enc_B (f a₁ … aₖ))
+   so a value no decoder takes is no claim. Its type is `(A₁ → … → B) → CljM.V → … → Option
+   CljM.V`: a model parameter of the function sort (writ.lean.clj-model.translate, :fn-params).
+   No decoder: a function is never a result. Returns {:enc name :fn-arity k :forms [...]}:
+   nothing is defined until `define-modelled!` takes it (`install-fn-codec!`)."
+  [arg-types arg-codecs ret-type ret-codec]
+  (let [k (count arg-types)
+        suffix #(subs (:enc %) (count "CljM.enc"))
+        enc (str "CljM.encFn_" (str/join "_" (map suffix (conj (vec arg-codecs) ret-codec))))
+        fty (reduce (fn [acc t] (list '=> t acc)) ret-type (reverse arg-types))
+        vs (mapv #(symbol (str "v" %)) (range k))
+        as (mapv #(symbol (str "a" %)) (range k))
+        body (reduce (fn [acc [v a t c]] (list 'Option.bind (list (symbol (:dec c)) v) (list 'fn [a :- t] acc)))
+                     (list 'Option.some (list (symbol (:enc ret-codec)) (list* 'f as)))
+                     (reverse (map vector vs as arg-types arg-codecs)))]
+    {:enc enc :fn-arity k
+     :forms [(list 'writ.lean.core/defn (symbol enc) (into ['f :- fty] (mapcat (fn [v] [v :- 'CljM.V]) vs))
+                   '(Option CljM.V) body)]}))
+
+(defn- install-fn-codec!
+  "Define the function codec `c` (`fn-codec`) if it is not yet."
+  [{:keys [enc forms]}]
+  (define-codec! enc forms))
+
 ;; ── Where the source comes from ─────────────────────────────────────────────────────────
 
 (defn- read-source
@@ -283,11 +311,15 @@
         _ (when (some #(not= :default (nth % 2)) pairs)
             (throw (ex-info "clj-model: the boundary takes explicit parameters only" {:params params})))
         codecs (or (some-> given vec) (mapv (comp codec second) pairs))
+        _ (run! install-fn-codec! (filter :fn-arity codecs))
         rc (codec ret-type)
         source (model-source impl-form ns-sym)
         model-name (str fn-name ".clj")
+        fn-params (into {} (keep-indexed (fn [i c] (when-let [k (:fn-arity c)] [i k]))) codecs)
         model-form (translate/model-defn model-name (:form source) (:ns source) fn-name
-                                         (cond-> {:arity (count pairs)} mode (assoc :mode mode)))
+                                         (cond-> {:arity (count pairs)}
+                                           mode (assoc :mode mode)
+                                           (seq fn-params) (assoc :fn-params fn-params)))
         arity (select-keys (meta model-form) [:clj-model/fixed :clj-model/rest?])
         _ (when-not (translate/accepts? arity (count pairs))
             (throw (ex-info "clj-model: the fn literal's arity differs from the declared parameters"

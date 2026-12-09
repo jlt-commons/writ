@@ -34,6 +34,19 @@
                        sorted keys); an (Opt T) field is absent, nil or a T
      data (non-recursive)  `[:ctor field …]`, one case per constructor
      a refinement      its base's cases, its predicate a hypothesis
+     (-> A … B)        a Lean function `A → … → B` (A…, B scalars: Nat Int Bool String
+                       Keyword Symbol), every one of them, passed to the model by its codec
+                       (boundary/fn-codec) as a model function: it decodes its arguments and
+                       encodes the answer, no claim on an argument no decoder takes or on
+                       another number of arguments. writ's generator (writ.spec.gen, GenFn)
+                       draws pure fns, answering the same arguments the same way and never
+                       throwing, whose answers on the domain form such a function, so every
+                       fn it draws is covered. A result type with several representations (a
+                       list: vector, seq or nil) would not be, and is refused, as is a fn
+                       argument with no single decoding. A call passing the fn to one of the
+                       target's fns inlines that fn (translate: a recursive one is refused);
+                       a law over fns the script does not prove is tried again by induction
+                       on its lists.
    Anything else (Any, Double, Map, Set, Index, a recursive data type, a list of compound
    values) is :unsupported-type.
 
@@ -49,9 +62,20 @@
    A graph's obligations and steps and a recursive call's termination obligations are
    ordinary laws over the state's and arguments' types, taken as any other.
 
-   Out of scope (reported :out-of-scope): a forall over fns, a nested forall or exists, an
-   exists law (a graph step that is taken, a guard some value passes), and a component's
-   `:keeps-requires` (out-of-scope-kind).
+   A component's `f:keeps-requires`, `(forall [x T …] (vector? [(f x …)]))`, means that each
+   call f makes of a component's fn meets that fn's :requires: writ wraps the component's fns
+   to throw where the :requires is false (writ.spec.instrument, `checked`). The route models
+   that wrapping: while the law is translated each such fn's source is `(fn [x…] (if
+   (requires x…) (f x…) (throw …)))` (callees/*source-override*, `guarded-source`), so its
+   theorem, that f returns on every input, says every call meets the :requires. The guard is
+   at every call, the component's calls of its own fns included (writ checks only calls from
+   the code), so the claim is the stronger one. writ's wrapping also checks the component
+   fns' argument and result types and :ensures; those are the component spec's laws and are
+   not modelled here.
+
+   Out of scope (reported :out-of-scope): a nested forall or exists, an exists law (a graph
+   step that is taken, a guard some value passes), and a `:keeps-requires` law whose
+   components' :requires cannot be read (out-of-scope-kind).
 
    Untrusted: this namespace, the translator and the script only produce theorems; the kernel
    checks them. What a checked theorem means for the Clojure code rests on the model and the
@@ -128,6 +152,32 @@
     (when-not (re-matches writ-own (str nsym))
       (when-let [f (get (read-ns-defns nsym) (:name (meta v)))]
         {:form (tr/defn->fn f) :ns nsym}))))
+
+(defn- guarded-source
+  "Source `src` ({:form (fn …) :ns}) of a fn whose calls must meet `requires`, a form `(fn
+   [params] test)` read fully qualified: `(fn [x…] (if (requires x…) (src x…) (throw …)))`,
+   as writ's wrapping of a component's fn throws when its :requires is false (or throws)
+   before the fn runs. A call of another arity throws, as writ's requires applied to it
+   does."
+  [src requires]
+  (let [[_ params] requires]
+    (when-not (and (vector? params) (not-any? #{'&} params))
+      (unsupported! :unsupported-form (str "a :requires that is not (fn [params] test): " (pr-str requires))))
+    (let [xs (mapv #(symbol (str "arg__" %)) (range (count params)))]
+      (assoc src :form (list 'fn xs (list 'if (list* requires xs)
+                                          (list* (:form src) xs)
+                                          '(throw (ex-info "a component's :requires is not met" {}))))))))
+
+(defn- requires-override
+  "The callees source override that guards each fn of `guards` ({qualified-sym requires-form})
+   by its :requires (`guarded-source`), its other sources found as `find-source` finds them."
+  [guards]
+  {:variant (str "requires-" (mod (hash guards) 1000000007))
+   :source (fn [v]
+             (let [q (symbol (str (ns-name (:ns (meta v)))) (str (:name (meta v))))]
+               (when-let [rq (get guards q)]
+                 (when-let [src (find-source v)]
+                   (guarded-source src rq)))))})
 
 (defn forget-sources!
   "Drop the cached source files (a check reads them afresh)."
@@ -246,7 +296,16 @@
         [{:binders [[p kty codec]] :hyps [] :form p}])
 
       (and (seq? t) (= '-> (first t)))
-      (unsupported! :out-of-scope "a forall over fns")
+      (let [ts (mapv plain (rest t))
+            _ (when (or (< (count ts) 2) (not-every? #(and (symbol? %) (scalar %)) ts))
+                (unsupported! :unsupported-type
+                              (str "a fn of " (pr-str t) " (fns of Nat, Int, Bool, String, Keyword or Symbol"
+                                   " arguments to one of them)")))
+            [kts cs] [(mapv (comp first scalar) ts) (mapv (comp second scalar) ts)]
+            codec (b/fn-codec (pop kts) (pop cs) (peek kts) (peek cs))
+            p (fresh counter "f")]
+        [{:binders [[p (reduce (fn [acc k] (list '=> k acc)) (peek kts) (rseq (pop kts))) codec]]
+          :hyps [] :form p}])
 
       (and (seq? t) (= 'Vec (first t))) (list-cases (second t) counter [:vector])
       (and (seq? t) (= 'List (first t))) (list-cases (second t) counter [:vector :list :seq :nil])
@@ -375,14 +434,17 @@
           :else (outcome :script-failed (first (str/split-lines (or (ex-message t) (str t))))))))
 
 (defn- prove-case!
-  "Prove the conformance of law model `n` by the model's script; in throw mode, a law over a
-   list the script does not prove is tried again by induction on its lists
-   (proof/throw-induction-script: a throw inside a callback depends on the elements in order)."
+  "Prove the conformance of law model `n` by the model's script; in throw mode, or over a fn
+   binder, a law over a list the script does not prove is tried again by induction on its
+   lists (proof/throw-induction-script: a throw inside a callback, or what an unknown fn
+   answers, depends on the elements in order)."
   [n mode]
   (try (b/prove-conforms! n [])
        (catch Throwable t
-         (let [pairs (mapv (fn [[p ty]] [p ty]) (:pairs (b/info n)))]
-           (if (and (= :throw mode) (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
+         (let [{:keys [pairs codecs]} (b/info n)
+               pairs (mapv (fn [[p ty]] [p ty]) pairs)]
+           (if (and (or (= :throw mode) (some :fn-arity codecs))
+                    (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
              (try (b/prove-conforms! n (proof/throw-induction-script n pairs))
                   (catch Throwable _ (throw t)))
              (throw t))))))
@@ -413,7 +475,7 @@
    statement is the same). Returns {:kernel :checked :theorems [{:name :model :codecs [enc
    …]}] :axioms […] :ms n} (:mode :throw when proved in throw mode) or {:kernel :not-checked
    :reason k :detail s :ms n}."
-  [spec-ns law-name prop tenv {:keys [budget-ms] :or {budget-ms 60000}}]
+  [spec-ns law-name prop tenv {:keys [budget-ms] :or {budget-ms 60000} :as opts}]
   (let [t0 (System/nanoTime)
         deadline (+ t0 (* 1000000 (long budget-ms)))
         ms #(quot (- (System/nanoTime) t0) 1000000)
@@ -422,6 +484,7 @@
      (binding [*spec-ns* spec-ns
                callees/*find-source* find-source
                callees/*opaque?* false
+               callees/*source-override* (some-> (::guards opts) requires-override)
                config/*deadline* deadline
                a/*verbose* false]
        (try
@@ -464,6 +527,23 @@
 
 ;; ── A check's laws ──────────────────────────────────────────────────────────────────────
 
+(defn- keeps-requires?
+  "Is result r a component's `f:keeps-requires` law?"
+  [r]
+  (boolean (and (:guard-law r) (not (:graph r)) (not (:step-of r)) (not (:termination r)))))
+
+(defn- components-of
+  "The components spec `spec-ns` builds on (writ.spec.instrument/entry's
+   :writ.spec/components), or nil when it is no spec."
+  [spec-ns]
+  (try (:writ.spec/components ((requiring-resolve 'writ.spec.instrument/entry) spec-ns nil))
+       (catch Throwable _ nil)))
+
+(defn- requires-guards
+  "{qualified-fn requires-form} of the components whose fns have a :requires."
+  [components]
+  (into {} (keep (fn [[q c]] (when-let [f (get-in c [:requires :form])] [q f]))) components))
+
 (defn- out-of-scope-kind
   "Why a law of writ's check is not one this route takes, or nil.
 
@@ -474,14 +554,16 @@
    hypothesis witness is taken for its proposition (the witness, that the hypothesis can
    hold, stays writ's). A step that is taken, or a guard that some value passes, is an
    `exists`, which the route does not take (check-scope!). A component's
-   `f:keeps-requires` is not taken: its proposition only says f returns, and what it means,
-   that each call meets the component's :requires, rests on writ wrapping those calls to
-   throw, which the model does not."
-  [r]
+   `f:keeps-requires` says only that f returns; what it means, that each call meets the
+   component's :requires, rests on writ wrapping those calls to throw. It is taken with the
+   component's fns modelled so (check-law's ::guards, `guarded-source`), which needs the
+   spec's components (opts :writ.spec/components, else read from the spec); without them it
+   is not."
+  [r guards]
   (cond (nil? (:prop r)) "a law with no proposition"
-        (and (:guard-law r) (not (:graph r)) (not (:step-of r)) (not (:termination r)))
+        (and (keeps-requires? r) (empty? guards))
         (str "a component's :requires kept at each call: writ checks it by wrapping the"
-             " component's fns to throw, which the model does not")))
+             " component's fns to throw, and no component :requires was given to model that")))
 
 (defn- kernel-entry
   "A law's :kernel entry from check-law's outcome."
@@ -518,12 +600,16 @@
   (ensure-session!)
   (forget-sources!)
   (let [taken (attempt-set opts)
+        guards (requires-guards (if (contains? opts :writ.spec/components)
+                                  (:writ.spec/components opts)
+                                  (when (some keeps-requires? results) (components-of spec-ns))))
         outcomes (mapv (fn [r]
                          (cond (:lemma r) nil
-                               (out-of-scope-kind r) {:kernel :not-checked :reason :out-of-scope
-                                                      :detail (out-of-scope-kind r)}
+                               (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
+                                                             :detail (out-of-scope-kind r guards)}
                                (not (taken (:status r))) (skipped (:status r) taken)
-                               :else (check-law spec-ns (:law r) (:prop r) tenv opts)))
+                               :else (check-law spec-ns (:law r) (:prop r) tenv
+                                                (cond-> opts (keeps-requires? r) (assoc ::guards guards)))))
                        results)
         checked (keep-indexed (fn [i o] (when (= :checked (:kernel o))
                                           {:law (:law (nth results i)) :theorems (:theorems o)}))

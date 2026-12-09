@@ -48,7 +48,7 @@
       (is (str/includes? (pr-str (:fn g)) "(< -5 x 5)"))))
   (testing "what the route does not take"
     (is (= :out-of-scope (first (refusal '(forall [x Nat] (exists [y Nat] (= x y)))))))
-    (is (= :out-of-scope (first (refusal '(forall [g (-> Nat Nat)] (= g g))))))
+    (is (nil? (refusal '(forall [g (-> Nat Nat)] (= g g)))) "a forall over fns is taken")
     (is (= :unsupported-type (first (refusal '(forall [x Any] (= x x))))))
     (is (= :unsupported-type (first (refusal '(forall [xs (List (Vec Nat))] (= xs xs))))))
     (is (= :unsupported-type (first (refusal '(forall [a (Opt (Opt (Opt Nat))), b (List Nat), c (List Int)] (= a a))))))
@@ -336,3 +336,60 @@
             "a law the bundle does not name")
         (is (= :kernel-unsafe-declaration
                (forged "axiom.bundle" (edit-evidence ev #(update % :export str "\n{\"axiom\":{\"name\":0,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}")))))))))
+
+;; ── A forall over fns ───────────────────────────────────────────────────────────────────
+
+(def ^:private keep-where 'writ.spec-demo.ref/keep-where)
+
+(deftest a-law-over-fns-is-checked-for-every-fn-of-its-type
+  (testing "a fn binder is one case: a Lean function of its argument types, called through
+            its codec"
+    (let [[g & more] (kl/law-fn '(forall [p (-> Nat Bool), q (-> Int String Keyword)] (p 1)) {})]
+      (is (nil? more))
+      (is (= '[f_1 :- (=> Nat Bool) f_2 :- (=> Int (=> String String))] (:params g)))))
+  (testing "a fn whose argument or result has several representations, or no codec, is refused"
+    (is (= :unsupported-type (first (refusal '(forall [p (-> Nat (List Nat))] (p 1))))))
+    (is (= :unsupported-type (first (refusal '(forall [p (-> (List Nat) Bool)] (p [1]))))))
+    (is (= :unsupported-type (first (refusal '(forall [p (-> Any Bool)] (p 1))))))
+    (is (= :unsupported-type (first (refusal '(forall [p (-> (-> Nat Nat) Bool)] (p 1)))))))
+  ;; ref's keeping-goes-in-order compares two seqs of unknown elements with `=`, which the
+  ;; model's lemmas do not reduce yet (the same without a fn binder): not checked
+  (testing "ref's laws over a predicate"
+    (doseq [[law prop] [['what-is-kept-passes
+                         (list 'forall '[p (-> Nat Bool), xs (List Nat)] (list 'every? 'p (list keep-where 'p 'xs)))]
+                        ['what-passes-is-kept
+                         (list 'forall '[p (-> Nat Bool), xs (List Nat)]
+                               (list '= '(count (filter p xs)) (list 'count (list keep-where 'p 'xs))))]]]
+      (let [r (check law prop)]
+        (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r))))))
+  (testing "a false law over a predicate is not checked"
+    (let [r (check 'all-is-kept (list 'forall '[p (-> Nat Bool), xs (List Nat)]
+                                      (list '= '(count xs) (list 'count (list keep-where 'p 'xs)))))]
+      (is (= :not-checked (:kernel r)))
+      (is (= :script-failed (:reason r)) (pr-str r))))
+  (testing "its evidence is checked again by the bundle's verifier"
+    (let [prop (list 'forall '[p (-> Nat Bool), xs (List Nat)] (list 'every? 'p (list keep-where 'p 'xs)))
+          {:keys [results evidence]} (kl/check-laws K [{:law 'kept :status :tested :prop prop}] {} {})]
+      (is (= :kernel-checked (get-in (first results) [:kernel :status])) (pr-str (:kernel (first results))))
+      (is (= {:ok true :kernel-checked ['kept]}
+             ((requiring-resolve 'writ.bundle.kernel/verify) evidence #{'kept}))))))
+
+;; ── A component's :requires kept at each call ──────────────────────────────────────────
+
+(deftest a-components-requires-kept-at-each-call-is-checked
+  (let [r (spec/check 'writ.spec-demo.wallet-spec {:seed 1 :kernel true})
+        by (into {} (map (juxt :law identity)) (:laws r))]
+    (testing "a call that meets spend's :requires on every input"
+      (is (= :kernel-checked (get-in (by 'pay-one:keeps-requires) [:kernel :status]))
+          (pr-str (by 'pay-one:keeps-requires))))
+    (testing "writ's tests find the call that breaks it"
+      (is (= :failed (:status (by 'pay:keeps-requires))))))
+  (testing "taken to the kernel anyway, the call that breaks it is not checked"
+    (kl/ensure-session!)
+    (let [cs (:writ.spec/components ((requiring-resolve 'writ.spec.instrument/entry) 'writ.spec-demo.wallet-spec nil))
+          prop '(forall [p Int, amt Nat] (vector? [(writ.spec-demo.wallet/pay p amt)]))
+          {:keys [results]} (kl/check-laws 'writ.spec-demo.wallet-spec
+                                           [{:law 'pay:keeps-requires :status :tested :guard-law true :total true :prop prop}]
+                                           {} {:writ.spec/components cs})]
+      (is (= [:not-checked :script-failed] ((juxt :status :reason) (:kernel (first results))))
+          (pr-str (:kernel (first results)))))))

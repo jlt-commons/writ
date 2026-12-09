@@ -432,7 +432,7 @@
     (lists/install! simp-set)
     (let [env @state/lean-env]
       (add-lemmas! (concat (spelling-lemmas env)
-                           (map #(dec-enc-lemma env %) (distinct (conj (vec codecs) ret-codec)))))))
+                           (map #(dec-enc-lemma env %) (filter :dec (distinct (conj (vec codecs) ret-codec))))))))
   (ensure-lemmas! model-name (conj (mapv :enc codecs) (:dec ret-codec))))
 
 (def lift-tactics
