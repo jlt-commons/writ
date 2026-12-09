@@ -6,8 +6,8 @@
    `:max-no-claim` bounds the fraction of returning calls where it does not answer.
    Row keys: :id :group :form :params [[sym kind] …] :max-no-claim :note :jolt
 
-   On Jolt, boxed long arithmetic promotes to a BigInt where the JVM throws; the harness counts
-   those calls as :promoted rather than as no-claims (see writ.lean.clj-model-support/verdict).
+   On Jolt, boxed long arithmetic promotes to a BigInt where the JVM throws, and the model
+   computes it exactly: the :big rows draw integers near and past long range.
    Rows whose bounds differ from Ansatz's carry a :jolt note. The markdown rendering of the
    table is left out.
 
@@ -16,19 +16,32 @@
 (def rows
   [;; ── numbers ────────────────────────────────────────────────────────────────────────
    {:id :add/long :group :numbers :form '(+ a b) :params '[[a :int] [b :int]] :max-no-claim 0.0
-    :note "A long result out of range is none: Clojure throws on overflow."}
+    :note "Exact: a result past long range is a BigInt (Jolt promotes)."}
+   {:id :add/big :group :numbers :form '(+ a b) :params '[[a :big] [b :big]] :max-no-claim 0.0
+    :jolt "Jolt promotes boxed arithmetic past long range; the JVM throws."}
+   {:id :sub/big :group :numbers :form '(- a b) :params '[[a :big] [b :big]] :max-no-claim 0.0}
+   {:id :mul/big :group :numbers :form '(* a b) :params '[[a :big] [b :big]] :max-no-claim 0.0}
+   {:id :neg/big :group :numbers :form '(- a) :params '[[a :big]] :max-no-claim 0.0}
+   {:id :inc/big :group :numbers :form '(inc a) :params '[[a :big]] :max-no-claim 0.0}
+   {:id :dec/big :group :numbers :form '(dec a) :params '[[a :big]] :max-no-claim 0.0}
+   {:id :lt/big :group :numbers :form '(< a b) :params '[[a :big] [b :big]] :max-no-claim 0.0}
+   {:id :eq/big :group :numbers :form '(= a b) :params '[[a :big] [b :big]] :max-no-claim 0.0
+    :note "A BigInt back in long range is a Long: = holds across them."}
+   {:id :sum/big :group :numbers :form '(reduce + 0 [a b a]) :params '[[a :big] [b :big]] :max-no-claim 0.0}
+   {:id :loop/big :group :numbers :form '(loop [i a n 0] (if (< n 3) (recur (inc i) (inc n)) i))
+    :params '[[a :big]] :max-no-claim 0.0 :note "A loop local is boxed on Jolt: it promotes."}
    {:id :add/num :group :numbers :form '(+ a b) :params '[[a :num] [b :num]] :max-no-claim 0.6
     :note "Mixed long/double is no claim in G1."}
    {:id :add/any :group :numbers :form '(+ a b) :params '[[a :any] [b :any]] :max-no-claim 0.5}
-   {:id :add/nary :group :numbers :form '(+ a b c) :params '[[a :int] [b :int] [c :int]] :max-no-claim 0.1
-    :jolt "Bound 0.1 (Ansatz 0.0): an intermediate sum that overflows is promoted on Jolt and can come back into range (MAX + 1 + MIN = 0), so Jolt returns a long where the JVM throws and the model is none."}
+   {:id :add/nary :group :numbers :form '(+ a b c) :params '[[a :int] [b :int] [c :int]] :max-no-claim 0.0
+    :jolt "An intermediate sum past long range is promoted on Jolt and can come back into range (MAX + 1 + MIN = 0); the model computes it exactly."}
    {:id :add/unary :group :numbers :form '(+ a) :params '[[a :any]] :max-no-claim 0.0
     :note "(+ x) casts x to Number: (+ nil) is nil."}
    {:id :add/zero :group :numbers :form '(+) :params '[[a :any]] :max-no-claim 0.0}
-   {:id :sub/long :group :numbers :form '(- a b) :params '[[a :int] [b :int]] :max-no-claim 0.05
-    :note "Boxed `-` negates its second operand first: subtracting Long/MIN_VALUE throws even when the difference fits."}
+   {:id :sub/long :group :numbers :form '(- a b) :params '[[a :int] [b :int]] :max-no-claim 0.0
+    :jolt "Exact (Jolt does not negate first, as the JVM does, which throws subtracting Long/MIN_VALUE)."}
    {:id :neg/long :group :numbers :form '(- a) :params '[[a :num]] :max-no-claim 0.0
-    :note "(- Long/MIN_VALUE) overflows."}
+    :note "(- Long/MIN_VALUE) is 9223372036854775808N on Jolt."}
    {:id :mul/long :group :numbers :form '(* a b) :params '[[a :int] [b :int]] :max-no-claim 0.0}
    {:id :mul/double :group :numbers :form '(* a b) :params '[[a :num] [b :num]] :max-no-claim 0.6}
    {:id :inc/num :group :numbers :form '(inc a) :params '[[a :num]] :max-no-claim 0.0}

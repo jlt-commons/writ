@@ -148,8 +148,7 @@
     (is (= 6 (sum3 1 2 3)))
     (let [{:keys [counts]} (s/check-model 'sum3 sum3 [[1 2 3] [0 -1 7] [Long/MAX_VALUE 1 0] [Long/MIN_VALUE -1 0]])]
       (is (zero? (:model-bug counts)))
-      (is (= 2 (:agree counts)))
-      (is (= 2 (:promoted counts)) "Long/MAX_VALUE edges overflow: the model is none, Jolt promotes"))
+      (is (= 4 (:agree counts)) "past long range Jolt promotes, and so does the model"))
     (is (= [1 2 2 0] (mapv code ["a" "b" "c" "z"])))
     (let [{:keys [counts]} (s/check-model 'code code (map vector ["a" "b" "c" "z" "" "😀"]))]
       (is (zero? (:model-bug counts)))

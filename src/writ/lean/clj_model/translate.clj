@@ -71,7 +71,8 @@
    :multi-arity "A function with several arities translated without a parameter count to pick one (`define-modelled!` picks it from the declared parameters)."
    :recursion "Recursion the model cannot express: `recur` outside a loop or a fn, a recursive function of more than 8 parameters, or a call to the modelled function being defined (name the fn literal, `(fn f [x] …)`, or use `recur`)."
    :unmodelled-fn "A call to a clojure.core or clojure.string function the model does not cover, or to another `clojure.*` library. Functions in other namespaces are modelled (`defmodel`), called through the DSL boundary (`a/defn`), or opaque."
-   :unmodelled-form "A literal or form the model does not cover (char/BigInt/NaN literals, set or map literals with computed keys)."))
+   :unmodelled-form "A literal or form the model does not cover (char/BigInt/NaN literals, set or map literals with computed keys)."
+   :primitive-hint "A primitive type hint (`^long`, `^int`, `^double`, … on a parameter, a local, an arglist or a defn name): arithmetic on a primitive throws or wraps where the model's boxed arithmetic promotes."))
 
 (defn refuse! [reason form & [hint]]
   (assert (contains? refusal-reasons reason) reason)
@@ -79,6 +80,24 @@
                        (get refusal-reasons reason) "\n  form: " (pr-str form))
                   (cond-> {:kind :clj/refused :reason reason :form form}
                     hint (assoc :hint hint)))))
+
+(def ^:private primitive-tags
+  '#{long int short byte double float char boolean longs ints shorts bytes doubles floats chars booleans})
+
+(defn- primitive-tag? [x]
+  (let [t (:tag (meta x))]
+    (boolean (or (contains? primitive-tags t)
+                 (and (string? t) (contains? primitive-tags (symbol t)))))))
+
+(defn check-hints!
+  "Refuse a primitive type hint anywhere in `form` (a symbol or a vector carrying one): on Jolt
+   a `^long` parameter or local throws on overflow and a `^long` return hint wraps, where the
+   model's boxed arithmetic promotes to a BigInt."
+  [form]
+  (doseq [x (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) form)]
+    (when (and (or (symbol? x) (vector? x)) (primitive-tag? x))
+      (refuse! :primitive-hint form (str "the hinted form: " (pr-str x)))))
+  form)
 
 ;; ── The clojure.core models ─────────────────────────────────────────────────────────────
 ;; symbol → how its call translates:
@@ -547,6 +566,7 @@
   [form]
   (when-not (and (seq? form) (#{'fn 'fn* 'clojure.core/fn} (first form)))
     (refuse! :unmodelled-form form "the model translates a (fn [x …] body)"))
+  (check-hints! form)
   (let [[_ & more] form
         self (when (symbol? (first more)) (first more))
         more (if self (rest more) more)
@@ -644,6 +664,7 @@
               (if (empty? pairs)
                 (k locals)
                 (let [[sym init] (first pairs)]
+                  (when (primitive-tag? sym) (refuse! :primitive-hint sym))
                   (if (fn-form? locals init)
                     (with-fn locals init (fn [b] (go (assoc locals sym {::fn b}) (rest pairs))))
                     (if-let [a (atom-of locals init)]

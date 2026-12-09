@@ -3,7 +3,7 @@
    the scalar/lookup ops here (G1); sequences, maps, sets, higher-order functions and strings in
    writ.lean.clj-model.colls (G2); the fuel-indexed fixpoints recursion runs on here (G3). Each op
    is `V… → Option V`, where `none` means NO CLAIM (clojure.core throws, the op is not
-   modelled, a long overflows, or the answer depends on something the model does not track).
+   modelled, or the answer depends on something the model does not track).
    Adequacy is one-directional: the model returning `some v` means clojure.core returns a value
    whose EDN is `v`.
 
@@ -21,16 +21,20 @@
    (its result's iteration order is the hash order, which the model does not know).
 
    The runtime is Jolt. Where Jolt differs from the JVM the model's claims were checked against
-   Jolt (`jolt -e`): a long op that leaves long range throws on a primitive (hinted or
-   loop-local) long and promotes to a BigInt on a boxed one, so `none` (no claim) stays right
-   for both; a BigInt operand computes exactly; Jolt reads `1N` as a Long, so the model's
+   Jolt (`jolt -e`): boxed `+ - * inc dec` and unary `-` promote a result past long range to a
+   BigInt (also through fn arguments, `reduce` and loop locals, whatever initialises them), so
+   the model computes them exactly on `Int`; only arithmetic on a primitive local (a `^long`,
+   `^int` or `^double` hint, or a `(long x)` coercion) throws or converts, and the translator
+   refuses primitive hints, while `long`, `unchecked-*`, `quot`, `rem` and `mod` are not
+   modelled; a BigInt operand computes exactly, and a result back in long range is a Long
+   again; Jolt reads `1N` as a Long, so the model's
    integers (one `Int`, a BigInt outside long range) are exactly Jolt's; strings count code
    points on Jolt but compare by UTF-16 units, and the model answers only for strings in the
    Basic Multilingual Plane, where the two agree; Jolt's `case` dispatches by `=` and its hash
    collections treat 0.0 and -0.0 as one key, where the model's hashed-key test makes no claim.
-   Where Jolt answers and the JVM throws (boxed `-` of Long/MIN_VALUE returns the exact
-   difference, boxed `inc` past Long/MAX_VALUE promotes, `distinct` takes a set or a map) the
-   model's none is still sound; `distinct` was widened to answer as Jolt does.
+   Where Jolt answers and the JVM throws (boxed arithmetic past long range promotes,
+   `distinct` takes a set or a map) the model answers as Jolt does; on the JVM the same
+   arithmetic throws, so the model's claims about it are Jolt's, not the JVM's.
 
    Left out from Ansatz: the compiled runtime (`model-fn`, the tagged representation,
    `edn->cljv`/`cljv->edn`, `pack-args`, `opt-value`, `strict=`): writ has no code generation.
@@ -126,17 +130,13 @@
 ;; ── Form generators ─────────────────────────────────────────────────────────────────────
 
 (defn- arith-forms
-  "`op` on longs (overflow in range → none; a BigInt operand → exact) and on doubles; mixed
-   long/double is none until rows settle it. `guard`: a Bool term over j that makes the long
-   case none (boxed `-` negates its second operand first, so subtracting Long/MIN_VALUE throws
-   whatever the first operand is)."
-  [op sym & [guard]]
-  (let [L (symbol (str "CljM." op "L")) D (symbol (str "CljM." op "D"))
-        long-body (list 'if '(Bool.and (CljM.inLong i) (CljM.inLong j))
-                        (list 'CljM.lres (list sym 'i 'j))
-                        (someV (c 'vlong (list sym 'i 'j))))]
+  "`op` on integers (exact: Jolt's boxed arithmetic promotes a long result past long range to a
+   BigInt, and a BigInt operand computes exactly) and on doubles; mixed long/double is none
+   until rows settle it."
+  [op sym]
+  (let [L (symbol (str "CljM." op "L")) D (symbol (str "CljM." op "D"))]
     [(defm L '[[i Int] [b CljM.V]] OV
-       (vm 'b OV noneV {'vlong [['j] (if guard (list 'if guard noneV long-body) long-body)]}))
+       (vm 'b OV noneV {'vlong [['j] (someV (c 'vlong (list sym 'i 'j)))]}))
      (defm D '[[f Float] [b CljM.V]] OV
        (vm 'b OV noneV {'vdouble [['g] (someV (c 'vdouble (list sym 'f 'g)))]}))
      (defm (symbol (str "CljM." op)) '[[a CljM.V] [b CljM.V]] OV
@@ -273,7 +273,7 @@
     (defm 'CljM.identity '[[a CljM.V]] OV (someV 'a))]
    ;; numbers
    (arith-forms "add" '+)
-   (arith-forms "sub" '- (list '== 'j long-min))
+   (arith-forms "sub" '-)
    (arith-forms "mul" '*)
    (cmp-forms "lt" '<)
    (cmp-forms "le" '<=)
@@ -282,11 +282,11 @@
     ;; (+ x) is (cast Number x), and (cast Number nil) is nil
     (defm 'CljM.num '[[a CljM.V]] OV (vm 'a OV noneV {'vnil [[] (someV 'a)] 'vlong [['i] (someV 'a)]
                                                       'vdouble [['f] (someV 'a)]}))
-    (unary-num 'CljM.neg (list 'if '(CljM.inLong i) '(CljM.lres (- i)) (someV (c 'vlong '(- i))))
+    (unary-num 'CljM.neg (someV (c 'vlong '(- i)))
                (someV (c 'vdouble '(- f))))
-    (unary-num 'CljM.inc (list 'if '(CljM.inLong i) '(CljM.lres (+ i 1)) (someV (c 'vlong '(+ i 1))))
+    (unary-num 'CljM.inc (someV (c 'vlong '(+ i 1)))
                (someV (c 'vdouble '(+ f 1.0))))
-    (unary-num 'CljM.dec (list 'if '(CljM.inLong i) '(CljM.lres (- i 1)) (someV (c 'vlong '(- i 1))))
+    (unary-num 'CljM.dec (someV (c 'vlong '(- i 1)))
                (someV (c 'vdouble '(- f 1.0))))
     (unary-num 'CljM.zeroQ (boolV '(== i 0)) (boolV '(Float.beq f 0.0)))
     (unary-num 'CljM.posQ (boolV '(< 0 i)) (boolV '(< 0.0 f)))

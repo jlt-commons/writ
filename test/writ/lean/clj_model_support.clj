@@ -58,6 +58,11 @@
 ;; kernel computes every finite double through Init's Float model).
 
 (def ^:private long-edges [0 1 -1 2 7 -7 Long/MAX_VALUE Long/MIN_VALUE])
+
+;; integers past long range: Jolt's boxed arithmetic promotes to them, and the model computes on
+;; them exactly
+(def ^:private big-edges [9223372036854775808N -9223372036854775809N 18446744073709551616N
+                          (- Long/MAX_VALUE 1) Long/MAX_VALUE Long/MIN_VALUE (inc' Long/MIN_VALUE) 0 -1 1])
 (def ^:private double-edges [0.0 -0.0 1.5 -2.0 1.0E300])
 (def ^:private string-edges ["" "a" "ab" "😀" " \t" "Ab/c"])
 (def ^:private keyword-edges [:a :b :c :ns/k])
@@ -65,7 +70,7 @@
 (defn big-map [] (zipmap (map #(keyword (str "k" %)) (range 10)) (range 10)))
 
 (defn edn-edges
-  "Edge values of an EDN generator kind: :any :int :nat :num :bool :string :key :map :coll :value,
+  "Edge values of an EDN generator kind: :any :int :big :nat :num :bool :string :key :map :coll :value,
    :ints, :kmap, :mixmap, :seqable, :double; [:vec k], [:pair a b], [:opt k]."
   [kind]
   (if (vector? kind)
@@ -82,6 +87,7 @@
                (zipmap (map #(keyword (str (char (+ 97 %)))) (range 12)) (range 12))]
       :seqable (into (edn-edges :coll) ["" "ab" "😀" [1 2 3] #{:a :b :c} (big-map)])
       :int long-edges
+      :big big-edges
       :nat [0 1 2 7 Long/MAX_VALUE]
       :num (into long-edges double-edges)
       :bool [false true]
@@ -110,6 +116,11 @@
       (case kind
         :double (random-edn rng :num 0)
         :int (if (zero? (.nextInt rng 5)) (pick long-edges) (small-int))
+        ;; near and past either end of long range, or small
+        :big (case (.nextInt rng 3)
+               0 (+' Long/MAX_VALUE (small-int))
+               1 (+' Long/MIN_VALUE (small-int))
+               (*' (small-int) 9223372036854775807))
         :nat (if (zero? (.nextInt rng 5)) (pick [0 Long/MAX_VALUE]) (long (.nextInt rng 40)))
         :num (case (.nextInt rng 3) 0 (pick double-edges) 1 (* 10.0 (- (.nextDouble rng) 0.5)) (random-edn rng :int 0))
         :bool (.nextBoolean rng)
@@ -189,23 +200,13 @@
   [kname arity args]
   (m/evaluate (list* (symbol kname) (tr/pack-args arity (map m/encode args)))))
 
-(defn- big? [x]
-  (cond (instance? clojure.lang.BigInt x) true
-        (map? x) (some big? (mapcat identity x))
-        (coll? x) (some big? x)
-        :else false))
-
 (defn verdict
-  "Classify one call: the model's claim against Jolt's outcome ({:v x} or {:ex t}). Where the
-   model makes no claim and Jolt returned a BigInt from long arguments, the call is :promoted:
-   boxed long arithmetic on Jolt promotes on overflow where the JVM throws, while a primitive or
-   loop-local long throws on both, so the model (which cannot tell them apart) is none on
-   overflow. Promoted calls are not counted as no-claims."
+  "Classify one call: the model's claim against Jolt's outcome ({:v x} or {:ex t}). Boxed
+   arithmetic on Jolt promotes past long range to a BigInt and the model computes it exactly,
+   so a promoted result is a claim like any other: it must agree."
   ([claim c] (verdict claim c nil))
-  ([claim c args]
-   (cond (nil? claim) (cond (not (contains? c :v)) :throws
-                            (and (big? (:v c)) (not (big? args))) :promoted
-                            :else :no-claim)
+  ([claim c _args]
+   (cond (nil? claim) (if (contains? c :v) :no-claim :throws)
          (and (contains? c :v) (m/strict= (:some claim) (:v c))) :agree
          :else :model-bug)))
 
@@ -219,7 +220,7 @@
                            :model (if (map? claim) (:some claim) :none)
                            :jolt (if (contains? c :v) (:v c) {:threw (ex-message (:ex c))})}))
                       (remove outside-domain? inputs))]
-    {:counts (merge {:agree 0 :throws 0 :no-claim 0 :model-bug 0 :promoted 0} (frequencies (map :verdict results)))
+    {:counts (merge {:agree 0 :throws 0 :no-claim 0 :model-bug 0} (frequencies (map :verdict results)))
      :model-bugs (vec (take 5 (filter #(= :model-bug (:verdict %)) results)))
      :no-claims (vec (take 3 (filter #(= :no-claim (:verdict %)) results)))}))
 

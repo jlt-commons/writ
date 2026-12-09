@@ -46,7 +46,7 @@
 
 (defn- agrees? [f inputs]
   (let [{:keys [counts]} (s/check-model f (eval (srcs f)) (map vector inputs))]
-    (and (zero? (:model-bug counts)) (= (count inputs) (+ (:agree counts) (:throws counts) (:promoted counts))))))
+    (and (zero? (:model-bug counts)) (= (count inputs) (+ (:agree counts) (:throws counts))))))
 
 (deftest destructuring
   (testing "Clojure's destructure, over modelled functions"
@@ -168,7 +168,7 @@
 (deftest codecs-agree-per-type
   (testing "List"
     (is (proves? '(= (List Int) (incs (List.cons 1 (List.cons 2 List.nil))) (List.cons 2 (List.cons 3 List.nil))) '[(rfl)]))
-    (is (agrees? 'incs [[] [1 2] [Long/MAX_VALUE] [-1 0 1]]) "overflow: no claim where Jolt promotes")
+    (is (agrees? 'incs [[] [1 2] [Long/MAX_VALUE] [-1 0 1]]) "past long range: Jolt promotes, and so does the model")
     (is (agrees? 'id-list [[] [1 2] '(1 2)])))
   (testing "Option: none is nil"
     (is (proves? '(= (Option Int) (pos-or-none -5) Option.none) '[(rfl)]))

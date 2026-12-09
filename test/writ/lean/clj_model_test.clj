@@ -25,7 +25,7 @@
                               ['id-bool '[x :- Bool] 'Bool '(fn [x] x)]
                               ['id-str '[x :- String] 'String '(fn [x] x)]
                               ['not-a-string '[x :- Int] 'String '(fn [x] (if (pos? x) "pos" x))]
-                              ['succ-int '[x :- Int] 'Int '(fn [x] (+ x 1))]]]
+                              ['succ-int '[x :- Int] 'Int '(fn [x] (if (neg? x) (throw (ex-info "neg" {})) (+ x 1)))]]]
     (b/define-modelled! f params ret src this-ns))
   (binding [*ns* (the-ns this-ns) a/*verbose* false]
     (eval '(writ.lean.core/defn use-succ [x :- Int] Int (succ-int x)))))
@@ -43,9 +43,13 @@
 
 (deftest ops-in-the-kernel
   (doseq [[k args expected]
-          [["CljM.add" [1 2] 3] ["CljM.add" [Long/MAX_VALUE 1] :none] ["CljM.add" [9223372036854775808N 1] 9223372036854775809N]
-           ["CljM.sub" [-1 Long/MIN_VALUE] :none] ["CljM.sub" [5 3] 2] ["CljM.mul" [3 4] 12]
-           ["CljM.neg" [Long/MIN_VALUE] :none] ["CljM.inc" [1.5] 2.5] ["CljM.num" [nil] nil] ["CljM.num" ["a"] :none]
+          [["CljM.add" [1 2] 3] ["CljM.add" [Long/MAX_VALUE 1] 9223372036854775808N] ["CljM.add" [9223372036854775808N 1] 9223372036854775809N]
+           ["CljM.add" [9223372036854775808N -1] Long/MAX_VALUE] ["CljM.add" [Long/MIN_VALUE -1] -9223372036854775809N]
+           ["CljM.sub" [-1 Long/MIN_VALUE] Long/MAX_VALUE] ["CljM.sub" [5 Long/MIN_VALUE] 9223372036854775813N]
+           ["CljM.sub" [5 3] 2] ["CljM.mul" [3 4] 12] ["CljM.mul" [Long/MAX_VALUE 2] 18446744073709551614N]
+           ["CljM.neg" [Long/MIN_VALUE] 9223372036854775808N] ["CljM.inc" [Long/MAX_VALUE] 9223372036854775808N]
+           ["CljM.dec" [Long/MIN_VALUE] -9223372036854775809N] ["CljM.lt" [Long/MAX_VALUE 9223372036854775808N] true]
+           ["CljM.eq" [9223372036854775808N 9223372036854775808N] true] ["CljM.eq" [Long/MAX_VALUE 9223372036854775808N] false] ["CljM.inc" [1.5] 2.5] ["CljM.num" [nil] nil] ["CljM.num" ["a"] :none]
            ["CljM.lt" [1 2] true] ["CljM.lt" [1 2.0] :none] ["CljM.ge" [2 2] true] ["CljM.zeroQ" [-0.0] true]
            ["CljM.eq" [[1 2] '(1 2)] true] ["CljM.eq" [{:a 1 :b [1]} {:b '(1) :a 1}] true] ["CljM.eq" [1 1.0] false]
            ["CljM.eq" [nil ()] false] ["CljM.eq" [#{1 2} #{2 1}] true]
@@ -63,8 +67,10 @@
 (deftest kernel-spot-checks
   (testing "the kernel proves the same answers by rfl"
     (is (proves? '(= (Option CljM.V) (CljM.add (CljM.V.vlong 2) (CljM.V.vlong 3)) (Option.some (CljM.V.vlong 5))) '[(rfl)]))
-    (is (proves? '(= Bool (Option.isSome (CljM.add (CljM.V.vlong 9223372036854775807) (CljM.V.vlong 1))) false) '[(rfl)]))
-    (is (proves? '(= Bool (Option.isSome (CljM.sub (CljM.V.vlong -1) (CljM.V.vlong -9223372036854775808))) false) '[(rfl)]))
+    (is (proves? '(= (Option CljM.V) (CljM.add (CljM.V.vlong 9223372036854775807) (CljM.V.vlong 1))
+                     (Option.some (CljM.V.vlong 9223372036854775808))) '[(rfl)]))
+    (is (proves? '(= (Option CljM.V) (CljM.sub (CljM.V.vlong -1) (CljM.V.vlong -9223372036854775808))
+                     (Option.some (CljM.V.vlong 9223372036854775807))) '[(rfl)]))
     (is (proves? '(= Bool (CljM.truthy (CljM.V.vlist CljM.V.vnil)) true) '[(rfl)]))
     (is (proves? '(= (Option CljM.V) (CljM.get (CljM.V.vmap (CljM.V.ventry (CljM.V.vkw "a") (CljM.V.vlong 1) CljM.V.vnil))
                                                (CljM.V.vkw "a"))
@@ -88,10 +94,17 @@
   (let [sub (fn [a b] (- a b))
         big (zipmap (range 9) (range 9))]
     (is (= Long/MAX_VALUE (sub -1 Long/MIN_VALUE))
-        "Jolt: boxed - returns the exact difference (the JVM negates first and throws); the model is none")
+        "Jolt: boxed - returns the exact difference (the JVM negates first and throws); so does the model")
     (is (= Long/MAX_VALUE (- -1 Long/MIN_VALUE)) "the primitive path agrees")
-    (is (instance? clojure.lang.BigInt ((fn [x] (inc x)) Long/MAX_VALUE))
-        "Jolt: boxed inc promotes (the JVM throws); the model is none")
+    (is (= 9223372036854775808N ((fn [x] (inc x)) Long/MAX_VALUE))
+        "Jolt: boxed inc promotes (the JVM throws); so does the model")
+    (is (= 18446744073709551614N (reduce + 0 [Long/MAX_VALUE Long/MAX_VALUE])) "through reduce")
+    (is (= 9223372036854775809N (loop [i 9223372036854775806 n 0] (if (< n 3) (recur (inc i) (inc n)) i)))
+        "a loop local initialised from a literal is boxed: it promotes")
+    (is (instance? Long (- (+ Long/MAX_VALUE 1) 1)) "a result back in long range is a Long again")
+    (is (= Long/MAX_VALUE (- (+ Long/MAX_VALUE 1) 1)) "and = across Long and BigInt")
+    (is (thrown? Exception ((fn [^long x] (inc x)) Long/MAX_VALUE))
+        "a primitive local throws: the translator refuses primitive hints")
     (is (not ((fn [x] (= x x)) Double/NaN)) "Jolt: a boxed NaN is not = itself (the JVM: identity); = on NaN is no claim")
     (is (instance? clojure.lang.PersistentHashMap (dissoc big 0)) "dissoc keeps a hash map a hash map")
     (is (list? (rest [1])) "(rest [1]) is () — an EmptyList, list?")
@@ -113,7 +126,10 @@
             [(fn [x] (iterate inc x)) :lazy-infinite] [(fn [x] (eval x)) :eval] [(fn [x] *out*) :dynamic-var]
             [(fn [x] inc) :escaping-fn] [(fn [x] (fn [y] y)) :escaping-fn] [(fn [x] (apply + x)) :higher-order]
             [(fn [x] [(partial + x)]) :escaping-fn] [(fn [x] (let [f (fn [y] y)] f)) :escaping-fn]
-            [(fn [x] (into [] (mapcat inc) x)) :higher-order]]]
+            [(fn [x] (into [] (mapcat inc) x)) :higher-order]
+            [(fn [^long x] (inc x)) :primitive-hint] [(fn [x] (let [^long y x] (inc y))) :primitive-hint]
+            [(fn ^long [x] (inc x)) :primitive-hint] [(fn [x] (loop [^long i x] (inc i))) :primitive-hint]
+            [(fn [x] (map (fn [^double y] y) x)) :primitive-hint]]]
     (let [data (try (tr/translate form this-ns 'self) nil
                     (catch clojure.lang.ExceptionInfo ex (ex-data ex)))]
       (is (= :clj/refused (:kind data)) (pr-str form))
@@ -170,7 +186,9 @@
 (deftest a-dsl-caller-sees-the-tested-gap
   (testing "where the model says none, f is the default: the gap is visible to proofs"
     (is (proves? '(= Int (use-succ 4) 5) '[(rfl)]))
-    (is (proves? '(= Int (succ-int 9223372036854775807) 0) '[(rfl)]))
+    (is (proves? '(= Int (succ-int 9223372036854775807) 9223372036854775808) '[(rfl)])
+        "past long range the model promotes, as Jolt does")
+    (is (proves? '(= Int (succ-int -1) 0) '[(rfl)]))
     (is (thrown? Throwable (binding [a/*verbose* false] (b/prove-conforms! 'succ-int [])))
-        "succ-int does not conform: it overflows")
+        "succ-int does not conform: it throws on a negative")
     (is (= :tested (b/status 'succ-int)))))

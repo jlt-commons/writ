@@ -1,14 +1,14 @@
 (ns writ.lean.clj-model-lists-test
   "Plain Clojure functions over a list parameter proved by the model's default script with no
    tactics from the user (writ.lean.clj-model.lists): map, filter, a count of a filter, a
-   guarded map, a boolean reduce, and loops testing each element. Each `.conforms` and `.spec`
-   is re-checked by the kernel on its own, rests on no sorry, and the model they speak of
-   agrees with the function run on Jolt.
+   guarded map, a boolean reduce, `(map inc xs)`, a sum, and loops testing each element. Each
+   `.conforms` and `.spec` is re-checked by the kernel on its own, rests on no sorry, and the
+   model they speak of agrees with the function run on Jolt, past long range too: Jolt's boxed
+   `inc` and `+` promote to a BigInt there, and so does the model.
 
-   `(map inc xs)` and `(reduce + 0 xs)` do not conform at `List Int`: a list can hold
-   Long/MAX_VALUE, where Clojure's `inc` and `+` throw (or promote on a boxed long) and the
-   model makes no claim, and `+` can overflow on a long enough list of small numbers. The script
-   fails on them, and the model's `none` on the witness is why."
+   A function that throws on some input of its declared types does not conform: `(map (fn [x]
+   (if (neg? x) (throw …) x)) xs)` fails the script, and the model makes no claim on a list
+   holding a negative number."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
@@ -18,13 +18,16 @@
 (def ^:private this-ns 'writ.lean.clj-model-lists-test)
 
 (def ^:private lists
-  [[[]] [[1 2 3]] [[1 -2 3]] [[0]] [[-1 -5]] [[7 0 7]] [[Long/MAX_VALUE Long/MIN_VALUE]] [[999 1000 1001]]])
+  [[[]] [[1 2 3]] [[1 -2 3]] [[0]] [[-1 -5]] [[7 0 7]] [[Long/MAX_VALUE Long/MIN_VALUE]] [[999 1000 1001]]
+   [[Long/MAX_VALUE Long/MAX_VALUE]] [[9223372036854775808N -1]]])
 
 (def ^:private cases
   "[f params ret source jolt-fn]"
   [['l-mapv '[xs :- (List Int)] '(List Bool) '(fn [xs] (mapv pos? xs)) (fn [xs] (mapv pos? xs))]
    ['l-filter '[xs :- (List Int)] '(List Int) '(fn [xs] (filter pos? xs)) (fn [xs] (filter pos? xs))]
    ['l-count-filter '[xs :- (List Int)] 'Int '(fn [xs] (count (filter pos? xs))) (fn [xs] (count (filter pos? xs)))]
+   ['l-map-inc '[xs :- (List Int)] '(List Int) '(fn [xs] (map inc xs)) (fn [xs] (map inc xs))]
+   ['l-sum '[xs :- (List Int)] 'Int '(fn [xs] (reduce + 0 xs)) (fn [xs] (reduce + 0 xs))]
    ['l-map-inc-below '[xs :- (List Int)] '(List Int)
     '(fn [xs] (map (fn [x] (if (< x 1000) (inc x) x)) xs))
     (fn [xs] (map (fn [x] (if (< x 1000) (inc x) x)) xs))]
@@ -41,8 +44,8 @@
 
 (def ^:private not-conforming
   "[f params ret source witness]: no proof, and the model makes no claim on the witness."
-  [['l-map-inc '[xs :- (List Int)] '(List Int) '(fn [xs] (map inc xs)) [[Long/MAX_VALUE]]]
-   ['l-sum '[xs :- (List Int)] 'Int '(fn [xs] (reduce + 0 xs)) [[Long/MAX_VALUE 1]]]])
+  [['l-neg-throws '[xs :- (List Int)] '(List Int) '(fn [xs] (map (fn [x] (if (neg? x) (throw (ex-info "neg" {})) x)) xs))
+    [[1 -2]]]])
 
 (use-fixtures :once
   (fn [f] (s/setup (fn []
@@ -69,10 +72,10 @@
           (is (zero? (:model-bug counts)))
           (is (= (count lists) (:agree counts)) "a conforming model answers every input"))))))
 
-(deftest overflowing-list-functions-do-not-conform
-  (doseq [[f _ _ _ witness] not-conforming]
+(deftest throwing-list-functions-do-not-conform
+  (doseq [[f _ _ src witness] not-conforming]
     (testing (str f)
       (is (thrown? Exception (binding [a/*verbose* false] (b/prove-conforms! f []))))
       (is (= :tested (b/status f)))
-      (let [{:keys [counts]} (s/check-model f (constantly nil) [witness])]
-        (is (= 1 (:no-claim counts)) "no claim where Clojure overflows")))))
+      (let [{:keys [counts]} (s/check-model f (eval src) [witness])]
+        (is (= 1 (:throws counts)) "no claim where Clojure throws")))))

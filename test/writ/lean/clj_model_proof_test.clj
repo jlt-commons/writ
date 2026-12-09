@@ -18,7 +18,8 @@
 
 (def corpus
   "Scalar functions: [name params ret source conforms?]. The conforming ones are proved by the
-   default script; the others are not (each has a witness: overflow, or nil for an Int)."
+   default script; the others are not (each has a witness: a throw, or nil for an Int). Past
+   long range Jolt's boxed arithmetic promotes, and so does the model: `(+ x 1)` conforms."
   '[[pc-clamp [x :- Int, lo :- Int, hi :- Int] Int (fn [x lo hi] (cond (< x lo) lo (> x hi) hi :else x)) true]
     [pc-sign [x :- Int] Int (fn [x] (cond (pos? x) 1 (neg? x) -1 :else 0)) true]
     [pc-max2 [a :- Int, b :- Int] Int (fn [a b] (if (> a b) a b)) true]
@@ -33,8 +34,9 @@
     [pc-nz [x :- Int] Bool (fn [x] (not= x 0)) true]
     [pc-inrange [x :- Int, lo :- Int] Bool (fn [x lo] (and (>= x lo) (<= x 100))) true]
     [pc-when-pos [x :- Int] Int (fn [x] (if-let [y (when (pos? x) x)] y 0)) true]
-    [pc-abs [x :- Int] Int (fn [x] (if (neg? x) (- x) x)) false]
-    [pc-succ [x :- Int] Int (fn [x] (+ x 1)) false]
+    [pc-abs [x :- Int] Int (fn [x] (if (neg? x) (- x) x)) true]
+    [pc-succ [x :- Int] Int (fn [x] (+ x 1)) true]
+    [pc-checked [x :- Int] Int (fn [x] (if (neg? x) (throw (ex-info "neg" {})) (+ x 1))) false]
     [pc-when [x :- Int] Int (fn [x] (when (pos? x) x)) false]])
 
 (def ^:private this-ns 'writ.lean.clj-model-proof-test)
@@ -44,7 +46,7 @@
    (fn []
      (doseq [[n params ret src _] corpus] (b/define-modelled! n params ret src this-ns))
      (b/define-modelled! 'pc-port '[x :- Int] 'Int '(fn [x] (cond (pos? x) 1 (neg? x) -1 :else 0)) this-ns)
-     (b/define-modelled! 'pc-tr-succ '[x :- Int] 'Int '(fn [x] (+ x 1)) this-ns)
+     (b/define-modelled! 'pc-tr-succ '[x :- Int] 'Int '(fn [x] (if (neg? x) (throw (ex-info "neg" {})) (+ x 1))) this-ns)
      (b/define-modelled! 'pc-tr-clamp '[x :- Int] 'Int '(fn [x] (if (> x 10) 10 x)) this-ns)
      (binding [*ns* (the-ns this-ns) a/*verbose* false]
        (eval '(writ.lean.core/defn pc-port-dsl [x :- Int] Int (if (> x 0) 1 (if (< x 0) -1 0))))
@@ -164,7 +166,7 @@
     (is (= ["pc-tr-clamp" "pc-tr-succ"] (:tested r)))
     (is (= ["pc-tr-axiom"] (:other (:axioms r))) "an axiom is listed"))
   (is (= :proved (conforms! 'pc-tr-clamp)))
-  (is (= ["pc-tr-succ"] (:tested (pf/trust-report 'pc-tr-thm))) "pc-tr-succ does not conform: it stays :tested"))
+  (is (= ["pc-tr-succ"] (:tested (pf/trust-report 'pc-tr-thm))) "pc-tr-succ does not conform (it throws on a negative): it stays :tested"))
 
 ;; ── Fixes the default script needed ──────────────────────────────────────────────────────
 

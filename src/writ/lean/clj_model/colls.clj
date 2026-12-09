@@ -447,18 +447,13 @@
 ;; ── Strings ─────────────────────────────────────────────────────────────────────────────
 
 (def ^:private str-forms
-  [;; decimal digits (Long.toString / BigInteger.toString), with fuel for 40 digits
-   (defm 'CljM.digits [['fuel 'Nat] ['n 'Nat] ['acc LC]] '(Option (List Char))
-     (list 'match-as 'fuel 'Nat '(Option (List Char)) (list 'zero (m/none-of LC))
-           '(succ [f] (if (== (Nat.div n 10) 0)
-                        (Option.some (List.cons (Char.ofNat (+ 48 (Nat.mod n 10))) acc))
-                        (CljM.digits f (Nat.div n 10) (List.cons (Char.ofNat (+ 48 (Nat.mod n 10))) acc))))))
+  [;; a long or BigInt prints in decimal: Lean's `Int.repr` (a `-` and the digits of its
+   ;; magnitude, `Nat.toDigits` with fuel n+1, so any size; total, so str of a number
+   ;; always answers)
    (defm 'CljM.str1 '[[v CljM.V]] OS
      (vm 'v OS noneS {'vnil [[] '(Option.some "")]
                       'vbool [['b] '(Option.some (if b "true" "false"))]
-                      'vlong [['i] '(Option.bind (CljM.digits 40 (Int.natAbs i) CljM.noChars)
-                                                 (fn [ds :- (List Char)]
-                                                   (Option.some (String.ofList (if (< i 0) (List.cons (Char.ofNat 45) ds) ds)))))]
+                      'vlong [['i] '(Option.some (Int.repr i))]
                       'vchar [['x] '(Option.some (String.ofList (List.cons x CljM.noChars)))]
                       'vstr [['s] '(Option.some s)]
                       'vkw [['s] '(Option.some (String.append ":" s))]
