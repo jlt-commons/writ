@@ -2968,7 +2968,12 @@
                       ;; discriminants inside lambda bodies reference bound
                       ;; variables that can't be case-split on.
                       (when-not (e/has-loose-bvars? discr)
-                        (let [dw (whnf-in-goal ps goal-lctx discr)]
+                        ;; is it already true or false? A discriminant whose whnf runs past
+                        ;; the depth limit (a Nat literal added to a free Nat unfolds into its
+                        ;; successors) is neither
+                        (let [dw (try (whnf-in-goal ps goal-lctx discr)
+                                      (catch clojure.lang.ExceptionInfo ex
+                                        (if (= :depth-exceeded (:cause (ex-data ex))) discr (throw ex))))]
                           (when-not (and (e/const? dw)
                                          (let [n (name/->string (e/const-name dw))]
                                            (or (= n "Bool.true") (= n "Bool.false"))))
