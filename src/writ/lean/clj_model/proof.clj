@@ -206,13 +206,17 @@
 (def refinable-types
   "The inductives whose constructors a lemma pattern enumerates: the model's universe and the
    DSL `Value` (Ansatz's boundary type; writ has none), and throw mode's result `CljM.R`
-   (writ.lean.clj-model.throws)."
+   (writ.lean.clj-model.throws); and a law's data types, `CljM.W…` (`refinable`)."
   #{"CljM.V" "Value" "CljM.R"})
 
 (defn- refinable [env ty]
   (when (e/const? ty)
     (let [n (name/->string (e/const-name ty))]
-      (when (and (refinable-types n) (env/lookup env (nm n))) n))))
+      (when (and (or (refinable-types n)
+                     ;; a law's data type (boundary/value-codec): its encoder is a match on it
+                     (str/starts-with? n "CljM.W"))
+                 (env/lookup env (nm n)))
+        n))))
 
 (defn- theorem-of
   "`∀ locals, lhs = rhs` by `Eq.refl`, as a kernel theorem `thm-name`."
@@ -370,8 +374,9 @@
   #{'Value})
 
 (defn- parameter-split
-  "The first tactic for a parameter of type `t`: cases for `case-split-types` and the G2 codecs'
-   `Prod`/`Option` (their encoder is a match on the value), nil otherwise. A `List` is not split
+  "The first tactic for a parameter of type `t`: cases for `case-split-types`, a law's data
+   type (`CljM.W…`, boundary/value-codec) and the G2 codecs' `Prod`/`Option` (their encoder is
+   a match on the value), nil otherwise. A `List` is not split
    for a model without recursion: its encoding is `CljM.lchain (List.map e xs)` and the chain
    ops on it are restated on `xs` (writ.lean.clj-model.lists), so simp computes a map, filter,
    fold or count over the whole list (an induction would leave the tail's ops to an
@@ -380,7 +385,10 @@
    templates read the list's head and tail."
   [p t rec?]
   (let [head (if (seq? t) (first t) t)]
-    (cond (case-split-types t) (list 'cases p)
+    (cond (or (case-split-types t)
+              ;; a law's data value (boundary/value-codec): its encoder matches on the constructor
+              (and (symbol? t) (str/starts-with? (str t) "CljM.W")))
+          (list 'cases p)
           (= 'List head) (when rec? (list 'cases p))
           (#{'Prod 'Option} head) (list 'cases p))))
 
@@ -432,7 +440,7 @@
     (lists/install! simp-set)
     (let [env @state/lean-env]
       (add-lemmas! (concat (spelling-lemmas env)
-                           (map #(dec-enc-lemma env %) (distinct (conj (vec codecs) ret-codec)))))))
+                           (map #(dec-enc-lemma env %) (filter :dec (distinct (conj (vec codecs) ret-codec))))))))
   (ensure-lemmas! model-name (conj (mapv :enc codecs) (:dec ret-codec))))
 
 (def lift-tactics

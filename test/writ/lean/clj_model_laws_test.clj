@@ -49,11 +49,29 @@
   (testing "what the route does not take"
     (is (= :out-of-scope (first (refusal '(forall [x Nat] (exists [y Nat] (= x y)))))))
     (is (= :out-of-scope (first (refusal '(forall [g (-> Nat Nat)] (= g g))))))
-    (is (= :unsupported-type (first (refusal '(forall [x Any] (= x x))))))
-    (is (= :unsupported-type (first (refusal '(forall [xs (List (Vec Nat))] (= xs xs))))))
     (is (= :unsupported-type (first (refusal '(forall [a (Opt (Opt (Opt Nat))), b (List Nat), c (List Int)] (= a a))))))
-    (is (= :unsupported-type (first (refusal '(forall [t Tree] (= t t))
-                                             {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Tree]}} :params []}}))))))
+    (is (= :unsupported-type (first (refusal '(forall [m (Map Double Int)] (= m m)))))
+        "a map keyed by doubles: no kernel equality of its keys keeps them distinct as Jolt does")
+    (is (= :unsupported-type (first (refusal '(forall [s (Set (Vec Int))] (= s s))))))
+    (is (= :unsupported-type (first (refusal '(forall [t Rose] (= t t))
+                                             {'Rose {:ctors {'rose {:fields ['Int '(List Rose)]}} :params []}})))
+        "a data type recursive through another type")
+    (is (= :unsupported-type (first (refusal '(forall [r Built] (= r r))
+                                             {:writ.spec/refines {'Built {:var 'r :base '{:a Int} :pred '(map? r) :build 'mk}}})))
+        "a refinement built by a fn: its values are what the fn makes")))
+
+(deftest compound-values-have-one-parameter
+  (doseq [[t n] '[[(Map Keyword Int) 1] [(Set Int) 1] [(Index :id {:id Int :name String}) 1] [Double 1] [Any 1]
+                  [(List {:id Nat :tag Keyword}) 4] [(Vec (Tuple Int String)) 1] [(List (List Int)) 4]
+                  [Tree 1] [{:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int} 1]]]
+    (let [fs (kl/law-fn (list 'forall ['x t] '(= x x))
+                        {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}})]
+      (is (= n (count fs)) (pr-str t))
+      (is (every? #(<= (count (:codecs %)) 1) fs) (pr-str t))))
+  (testing "a refinement inside a collection is a hypothesis over its elements"
+    (let [[g] (kl/law-fn '(forall [xs (Vec Small)] (= xs xs))
+                         {:writ.spec/refines {'Small {:var 'x :base 'Int :pred '(< -5 x 5)}}})]
+      (is (str/includes? (pr-str (:fn g)) "every?")))))
 
 ;; ── Checking a law ──────────────────────────────────────────────────────────────────────
 
@@ -67,7 +85,15 @@
                             {'Shape {:ctors {'circle {:fields ['Nat]} 'rect {:fields ['Nat 'Nat]}} :params []}}]
                            ['keyword-kept '(forall [k Keyword, xs (Vec Int)] (and (keyword? k) (vector? xs)))]
                            ['small (list 'forall '[x Small] (list '< (list (f 'add) 'x 'x) 10))
-                            {:writ.spec/refines {'Small {:var 'x :base 'Int :pred '(< -5 x 5)}}}]]]
+                            {:writ.spec/refines {'Small {:var 'x :base 'Int :pred '(< -5 x 5)}}}]
+                           ['a-map '(forall [m (Map Keyword Int)] (map? m))]
+                           ['a-set '(forall [s (Set Int)] (set? s))]
+                           ['a-double '(forall [d Double] (number? d))]
+                           ['records (list 'forall '[xs (List {:id Nat :tag Keyword})]
+                                           '(= (count xs) (count (map :id xs))))]
+                           ['a-tree '(forall [t Tree] (keyword? (first t)))
+                            {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}}]
+                           ['any '(forall [x Any] (some? x))]]]
     (let [r (check law prop tenv)]
       (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r)))
       (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
@@ -92,6 +118,21 @@
   (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/same x) x)))]
     (is (= :not-checked (:kernel r)))
     (is (= :unsupported-form (:reason r)))))
+
+;; ── Value codecs in the evidence ──────────────────────────────────────────────────────
+
+(deftest evidence-over-value-codecs-verifies-on-init
+  (kl/ensure-session!)
+  (let [tenv {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}}
+        rs [{:law 'a-map :status :proved :prop '(forall [m (Map Keyword Int)] (map? m))}
+            {:law 'a-tree :status :proved :prop '(forall [t Tree] (keyword? (first t)))}
+            {:law 'any :status :proved :prop '(forall [x Any] (some? x))}]
+        {:keys [results evidence]} (kl/check-laws K rs tenv {})]
+    (is (every? #(= :kernel-checked (get-in % [:kernel :status])) results) (pr-str (map :kernel results)))
+    (testing "the export carries the codecs' inductives and encoders, and writ.bundle.kernel
+              admits them on Init and holds each theorem to its conformance statement"
+      (is (= {:ok true :kernel-checked '[a-map a-tree any]}
+             ((requiring-resolve 'writ.bundle.kernel/verify) evidence '#{a-map a-tree any}))))))
 
 ;; ── Graph, step and termination laws ───────────────────────────────────────────────────
 
