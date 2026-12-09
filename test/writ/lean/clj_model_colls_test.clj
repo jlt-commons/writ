@@ -108,6 +108,14 @@
     (is (= '(:b :a) (run-op "CljM.keys" (array-map :b 1 :a 2))))
     (is (= '(:b :a) (keys (array-map :b 1 :a 2))))))
 
+(deftest a-set-takes-one-argument
+  (testing "a set called with a default throws on Jolt (ArityException), so the model makes no
+            claim; a map takes one"
+    (is (thrown? clojure.lang.ArityException (#{1} 1 :d)))
+    (is (= :none (run-op "CljM.invoke3" #{1} 1 :d)))
+    (is (= :none (run-op "CljM.invoke3" #{} 1 :d)))
+    (is (= 1 (run-op "CljM.invoke3" {:a 1} :a :d)))))
+
 (deftest functions-are-a-second-sort
   (testing "higher-order calls take Lean lambdas; values in function position are invoked"
     (doseq [[form ok?] '[[(fn [xs] (map (fn [x] (* x x)) xs)) true]

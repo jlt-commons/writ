@@ -76,9 +76,15 @@ entry, and `:require` is judged on writ's status alone. What a
   `writ.bundle.kernel` checks, are unchanged. `thr` comes only from `throw`
   (of a model value, or an `ex-info` whose data cannot hold `:writ/error`), an
   arity a fn literal or defn lacks, `case` with no match, and the throw
-  predicates of the ops (`thrNum1`, `thrNum2`, `thrCount`, `thrNth`), each
-  true only where Jolt throws; `throws?` of `thr` is true. A throw inside a
-  callback of a higher-order op or inside a recursive group is no claim. That
+  predicates of the ops (`thrNum1`, `thrNum2`, `thrCount` (also for `seq` and
+  the ops that seq their argument), `thrNth`, `thrInvoke`, `thrInvoke3`), each
+  true only where Jolt throws; `throws?` of `thr` is true. `mapv`, `filterv`,
+  `reduce`, `some`, `every?` and `group-by` take a callback answering a
+  result, and a throw in it is `thr` in the order Jolt calls it (no claim over
+  a hash-ordered collection); the lazy `map`, `filter`, `remove` and `keep`
+  give `thr` only where the whole seq is realised (the tail of `throws?`'s
+  argument), since Jolt realises a vector in chunks of 32. A recursive group
+  runs on `CljM.rfix<k>`: a throw in it is `thr`, out of fuel is no claim. That
   `thr` means Jolt throws is tested against Jolt (`writ.lean.clj-model-throws-test`),
   not proved, as the rest of the model. The model's `throws?` is about plain
   Clojure: a call that breaks a signature throws a writ error under writ, and

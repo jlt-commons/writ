@@ -42,8 +42,8 @@
    checks a law that says nothing throws. A law using throws? that the script does not prove
    so is tried again in throw mode (writ.lean.clj-model.throws): the law translated to a
    result `ret v | thr | nc`, `throws?` true of `thr`, and its model `R.toOpt` of that, so the
-   conformance statement is the same. A throw inside a callback of a higher-order op or
-   inside recursion is no claim there; a law that needs one, or does not hold, is reported
+   conformance statement is the same (a law over a list the script does not prove is tried
+   by induction on its lists). A law the throw-mode model cannot show, or that does not hold, is reported
    :throws.
 
    Out of scope (reported :out-of-scope): a forall over fns, a nested forall or exists, an
@@ -62,6 +62,7 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :as callees]
+            [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.translate :as tr]))
 
 (def allowed-axioms
@@ -76,7 +77,7 @@
    :budget "the proof ran out of its time budget"
    :out-of-scope "a kind of law the kernel route does not take yet"
    :axioms "its theorems rest on an axiom beyond propext, Quot.sound and Classical.choice"
-   :throws "it uses throws?, and the script proved it neither throws-free nor in throw mode (a throw inside a callback or recursion is no claim)"
+   :throws "it uses throws?, and the script proved it neither throws-free nor in throw mode"
    :not-proved "writ only tested it, and the check asked for proved laws only"
    :not-attempted "writ neither proved nor tested it (it failed, is vacuous, or is closed or witnessed)"
    :error "the route failed unexpectedly"})
@@ -340,6 +341,19 @@
           (not (instance? clojure.lang.ExceptionInfo t)) (outcome :error (or (ex-message t) (str t)))
           :else (outcome :script-failed (first (str/split-lines (or (ex-message t) (str t))))))))
 
+(defn- prove-case!
+  "Prove the conformance of law model `n` by the model's script; in throw mode, a law over a
+   list the script does not prove is tried again by induction on its lists
+   (proof/throw-induction-script: a throw inside a callback depends on the elements in order)."
+  [n mode]
+  (try (b/prove-conforms! n [])
+       (catch Throwable t
+         (let [pairs (mapv (fn [[p ty]] [p ty]) (:pairs (b/info n)))]
+           (if (and (= :throw mode) (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
+             (try (b/prove-conforms! n (proof/throw-induction-script n pairs))
+                  (catch Throwable _ (throw t)))
+             (throw t))))))
+
 (defn- prove-cases
   "Define and prove the law's model for each case `fns` (law-fn's), in `mode` (nil or :throw);
    the checked outcome, or an :axioms one. Throws when a case fails."
@@ -353,7 +367,7 @@
           (cond-> {:kernel :checked :theorems thms :axioms axioms} mode (assoc :mode mode))))
       (let [n (kname spec-ns law-name i)]
         (b/define-modelled! n (:params f) 'Bool (:fn f) spec-ns (cond-> {:codecs (:codecs f)} mode (assoc :mode mode)))
-        (b/prove-conforms! n [])
+        (prove-case! n mode)
         (recur more (inc i) (conj thms {:name (str n ".conforms") :model (str n ".clj")
                                         :codecs (mapv :enc (:codecs f))}))))))
 
@@ -388,9 +402,10 @@
                    (let [o2 (classify t2 (over?))]
                      (if (#{:script-failed :unsupported-form} (:reason o2))
                        (outcome :throws (str "it uses throws?, and the script proved it neither"
-                                             " throws-free nor in throw mode (a throw inside a"
-                                             " function passed to a higher-order function or"
-                                             " inside recursion is no claim); " (:detail o2)))
+                                             " throws-free nor in throw mode (a throw where the"
+                                             " model makes no claim: a lazy seq not realised in"
+                                             " full, a hash-ordered collection, out of fuel); "
+                                             (:detail o2)))
                        o2)))))))))
      :ms (ms))))
 

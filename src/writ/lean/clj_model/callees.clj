@@ -133,12 +133,16 @@
 (defn- arity-name [base {:keys [params rest]}]
   (str base (if rest ".v" ".a") (count params)))
 
+(declare t-arity-name)
+
 (defn- group-forms
   "The definitions of the defmodel group `fns` [{:var :form :ns :base}]: per arity an entry;
-   a recursive group (`recursive?`) through one shared functional `<base₀>.F`."
-  [fns recursive?]
+   a recursive group (`recursive?`) through one shared functional `<base₀>.F`. `throw?`: the
+   recursive group's throw-mode twins (`<base₀>.TF`, entries `t-arity-name`, answering CljM.R)."
+  [fns recursive? & [throw?]]
   (let [parsed (mapv (fn [{:keys [form] :as f}] (merge f (tr/parse-fn form))) fns)
-        OV '(Option CljM.V)
+        OV (if throw? 'CljM.R '(Option CljM.V))
+        arity-name (if throw? t-arity-name arity-name)
         defn* (fn [kname binders body] (list 'writ.lean.core/defn (symbol kname) binders OV body))
         vbinders (fn [xs] (vec (mapcat (fn [x] [x :- 'CljM.V]) xs)))]
     (if-not recursive?
@@ -149,7 +153,7 @@
       (let [{:keys [members names]} (tr/index-members (map (fn [{:keys [var arities ns self]}]
                                                              {:name var :arities arities :ns ns :fuel (:fuel (meta self))})
                                                            parsed))
-            F (str (:base (first parsed)) ".F")
+            F (str (:base (first parsed)) (if throw? ".TF" ".F"))
             lits (tr/int-weight (map :body members))]
         (tr/with-translation (:ns (first parsed))
           (fn []
@@ -159,8 +163,9 @@
                              (let [mb (nth members i)
                                    xs (mapv tr/fresh (tr/all-params mb))
                                    fuel (or (tr/user-fuel {} mb xs) (tr/default-fuel xs lits))]
-                               (with-meta (defn* (arity-name base mb) (vbinders xs) (tr/fix-entry (symbol F) k mb fuel xs))
-                                 {:var var :arity mb}))))))))))))
+                               (with-meta (defn* (arity-name base mb) (vbinders xs) (tr/fix-entry (symbol F) k mb fuel xs throw?))
+                                 {:var var :arity mb})))))))
+          (when throw? :throw))))))
 
 (defn- define-group!
   "Translate and define the defmodel vars `vars` (one strongly connected group)."
@@ -210,22 +215,42 @@
 ;; ── Throw-mode twins ────────────────────────────────────────────────────────────────────
 ;; In throw mode (writ.lean.clj-model.translate) a call of a defmodel function goes to its
 ;; twin `<base>.t<n>` (`.tv<n>` variadic), its arity translated in throw mode: CljM.V → … →
-;; CljM.R. A function in a recursive group has no twin: its Option model is lifted (a throw
-;; inside it is no claim).
+;; CljM.R. A recursive group's twins share one functional `<base₀>.TF`, run by
+;; `CljM.rfix<k>` (out of fuel is nc).
 
 (defn- t-arity-name [base {:keys [params rest]}]
   (str base (if rest ".tv" ".t") (count params)))
 
+(defn- twin-arities [forms var]
+  (vec (for [f forms :when (or (nil? var) (= var (:var (meta f))))
+             :let [{:keys [params rest]} (:arity (meta f))]]
+         {:clj-model/fixed (count params) :clj-model/rest? (some? rest) :kname (str (second f))})))
+
+(defn- ensure-group-twins!
+  "The throw-mode twins of the recursive group of defmodel var `v`, defined and recorded for
+   every var of the group; `v`'s record."
+  [v]
+  (let [scc (last (sccs v callees-of))
+        fns (mapv (fn [w] (let [{:keys [form ns]} (source-of w)] {:var w :form form :ns ns :base (:base (cached w))}))
+                  (sort-by qname scc))
+        forms (doall (group-forms fns true true))]
+    (define-forms! forms)
+    (swap! state/lean-env env/update-extension :clj-model-vars-t {} merge
+           (into {} (for [{:keys [var form]} fns]
+                      [(qname var) {:form form :arities (twin-arities forms var)}])))
+    (get (env/get-extension @state/lean-env :clj-model-vars-t {}) (qname v))))
+
 (defn- ensure-twins!
-  "The throw-mode arities of defmodel var `v` ({:arities [...]} as ensure-var-model!'s), or nil
-   when it is in a recursive group. Defined on first use, recorded in :clj-model-vars-t."
+  "The throw-mode arities of defmodel var `v` ({:arities [...]} as ensure-var-model!'s).
+   Defined on first use, recorded in :clj-model-vars-t."
   [v]
   (let [{:keys [form base recursive?]} (ensure-var-model! v)]
-    ;; a record from before :recursive? was kept counts as recursive
-    (when (false? recursive?)
-      (let [rec (get (env/get-extension @state/lean-env :clj-model-vars-t {}) (qname v))]
-        (if (= form (:form rec))
-          rec
+    (let [rec (get (env/get-extension @state/lean-env :clj-model-vars-t {}) (qname v))]
+        (cond
+          (= form (:form rec)) rec
+          ;; a record from before :recursive? was kept counts as recursive
+          (not (false? recursive?)) (ensure-group-twins! v)
+          :else
           (let [{:keys [ns]} (source-of v)
                 {:keys [arities]} (tr/parse-fn form)
                 forms (vec (for [ar arities]
@@ -235,26 +260,19 @@
                                (with-meta (list 'writ.lean.core/defn (symbol (t-arity-name base ar))
                                                 (vec (mapcat (fn [x] [x :- 'CljM.V]) params)) 'CljM.R body)
                                  {:arity ar}))))
-                rec {:form form
-                     :arities (mapv (fn [f] (let [{:keys [params rest]} (:arity (meta f))]
-                                              {:clj-model/fixed (count params) :clj-model/rest? (some? rest)
-                                               :kname (str (second f))}))
-                                    forms)}]
+                rec {:form form :arities (twin-arities forms nil)}]
             (define-forms! forms)
             (swap! state/lean-env env/update-extension :clj-model-vars-t {} assoc (qname v) rec)
-            rec))))))
+            rec)))))
 
 (defn- source-call
   "The builder of a call of defmodel var `v` with (Option-mode) arities `as`: in throw mode its
-   twin, or its lifted model when it is recursive."
+   twin."
   [v as]
   (fn [atoms]
     (if-not (tr/throw-mode?)
       (arity-call as atoms)
-      (if-let [{t :arities} (ensure-twins! v)]
-        (arity-call t atoms)
-        (let [c (arity-call as atoms)]
-          (if (= 'CljM.R.thr c) c (tr/lift-term c)))))))
+      (arity-call (:arities (ensure-twins! v)) atoms))))
 
 ;; ── DSL callees ─────────────────────────────────────────────────────────────────────────
 

@@ -130,6 +130,33 @@
                           {} {})]
       (is (= [:not-checked :throws] [(:kernel r) (:reason r)])))))
 
+;; laws of writ.spec-demo.kernel-throws: throws inside callbacks and recursion
+(def ^:private KT 'writ.spec-demo.kernel-throws)
+(defn- kt [s] (symbol (str KT) (str s)))
+
+(deftest a-throw-inside-a-callback-or-recursion-is-checked
+  (testing "a callback that throws on some element, eager (mapv) or realised by throws? (map),
+            and recursion that throws at its first step"
+    (doseq [[law prop] [['mapv-throws-on-a-negative
+                         (list 'forall '[xs (List Int)] (list '= (list 'writ.spec/throws? (list (kt 'all-non-neg) 'xs)) '(boolean (some neg? xs))))]
+                        ['map-throws-on-a-negative
+                         (list 'forall '[xs (List Int)] (list '= (list 'writ.spec/throws? (list 'map (kt 'non-neg) 'xs)) '(boolean (some neg? xs))))]
+                        ['countdown-throws-below-zero
+                         (list 'forall '[n Int] (list '=> '(< n 0) (list 'writ.spec/throws? (list (kt 'countdown) 'n))))]
+                        ['check-all-throws-on-a-negative-head
+                         (list 'forall '[x Int, xs (List Int)] (list '=> '(< x 0) (list 'writ.spec/throws? (list (kt 'check-all) '(cons x xs)))))]]]
+      (let [r (do (kl/ensure-session!) (kl/check-law KT law prop {} {}))]
+        (is (= [:checked :throw] [(:kernel r) (:mode r)]) (str law " " (:reason r) " " (:detail r)))
+        (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
+  (testing "a false law about a callback's or a recursion's throw is not checked"
+    (doseq [[law prop] [['mapv-always-throws (list 'forall '[xs (List Int)] (list 'writ.spec/throws? (list (kt 'all-non-neg) 'xs)))]
+                        ['mapv-throws-on-a-positive
+                         (list 'forall '[xs (List Int)] (list '= (list 'writ.spec/throws? (list (kt 'all-non-neg) 'xs)) '(boolean (some pos? xs))))]
+                        ['countdown-throws-at-zero
+                         (list 'forall '[n Int] (list '=> '(<= n 0) (list 'writ.spec/throws? (list (kt 'countdown) 'n))))]]]
+      (let [r (do (kl/ensure-session!) (kl/check-law KT law prop {} {}))]
+        (is (= [:not-checked :throws] [(:kernel r) (:reason r)]) (str law " " (:detail r)))))))
+
 ;; ── The check's :kernel option and the bundle ───────────────────────────────────────────
 
 (def ^:private bundle-path

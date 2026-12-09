@@ -1567,12 +1567,25 @@ mode, where the model's result tells a throw from no claim (`ret v`, `thr` or
 `nc`): `throw` (of a value, or of an `ex-info` whose data cannot carry
 `:writ/error`), a fn called with an arity it lacks, `case` with no matching
 clause, and the ops that throw on bad arguments (`+ - * < <= > >= inc dec
-zero? pos? neg?` on a non-number, `count` of a scalar, `nth` outside the
-collection or past int range) are a throw, each checked against Jolt. So
+zero? pos? neg?` on a non-number, `count`, `seq`, `first`, `rest` and the
+other seq readers of a boolean, number, char, keyword or symbol, `nth`
+outside the collection, past int range or at an index that is no number,
+calling nil, a number, a string or a seq, a vector outside its indexes, or any
+value with 0 or 3+ arguments) are a throw, each checked against Jolt. So
 `(forall [x Int] (= (throws? (non-neg x)) (< x 0)))` is kernel-checked. A throw
-inside a fn passed to a higher-order fn (`map`, `reduce`, ...) or inside
-recursion (a loop, a recursive fn) is still no claim, and a law that needs one
-is `:not-checked` with reason `:throws`. So is a law that is false in the
+inside a fn passed to `mapv`, `filterv`, `reduce`, `some`, `every?` or
+`group-by` is a throw where Jolt reaches it: in order over an ordered
+collection, stopping where `some` and `every?` stop. `map`, `filter`, `remove`
+and `keep` are lazy, and Jolt realises a vector's elements in chunks of 32, so
+their callbacks' throws are a throw only where the whole seq is realised (the
+argument of `throws?`, through `let`, `if` and macros) and no claim elsewhere,
+as is any throw over a hash-ordered collection. Recursion (a loop, a letfn, a
+recursive fn) runs on fuel in throw mode too: a throw in it is a throw, and
+running out of fuel is no claim. So `(forall [xs (List Int)] (= (throws? (mapv
+non-neg xs)) (boolean (some neg? xs))))` is checked, by induction on the list;
+a law that needs an argument about a recursion's whole run (a recursive fn's
+throw for every list) is not yet, and a law the model cannot show is
+`:not-checked` with reason `:throws`. So is a law that is false in the
 model: `(= (throws? (at v i)) (>= i (count v)))`, with `at` reading `(nth v
 i)`, is, since past int range `nth` throws on Jolt whatever the count (a vector
 longer than 2^31 throws at an index inside it); with `(< i 1000)` as a

@@ -393,20 +393,25 @@
   8)
 
 (defn fix-type
-  "`Nat → V → … → Option V` with `k` value arguments: a group's `self`."
-  [k]
-  (list '=> 'Nat (reduce (fn [acc _] (list '=> 'CljM.V acc)) OV (range k))))
+  "`Nat → V → … → ret` with `k` value arguments (`ret` default `Option V`): a group's `self`."
+  ([k] (fix-type k OV))
+  ([k ret] (list '=> 'Nat (reduce (fn [acc _] (list '=> 'CljM.V acc)) ret (range k)))))
 
-(defn- fix-form [k]
-  (let [nm (symbol (str "CljM.fix" k))
-        xs (mapv #(symbol (str "x" %)) (range 1 (inc k)))
-        ys (mapv #(symbol (str "y" %)) (range 1 (inc k)))
-        vs (fn [zs] (vec (mapcat (fn [z] [z :- 'CljM.V]) zs)))]
-    (list 'writ.lean.core/defn nm (into ['F :- (list '=> (fix-type k) (fix-type k)) 'fuel :- 'Nat 'tag :- 'Nat] (vs xs)) OV
-          (list 'match-as 'fuel 'Nat OV
-                (list 'zero noneV)
-                ;; the approximant is eta-expanded, so a compiled fix runs lazily
-                (list 'succ '[n] (list* 'F (list 'fn (into '[t :- Nat] (vs ys)) (list* nm 'F 'n 't ys)) 'tag xs))))))
+(defn fix-form
+  "The fixpoint combinator `<base><k>` of a group whose members answer `ret`, `none` the
+   answer at fuel zero: `CljM.fix<k>` (Option V, none), throw mode's `CljM.rfix<k>`
+   (CljM.R, nc)."
+  ([k] (fix-form "CljM.fix" OV noneV k))
+  ([base ret none k]
+   (let [nm (symbol (str base k))
+         xs (mapv #(symbol (str "x" %)) (range 1 (inc k)))
+         ys (mapv #(symbol (str "y" %)) (range 1 (inc k)))
+         vs (fn [zs] (vec (mapcat (fn [z] [z :- 'CljM.V]) zs)))]
+     (list 'writ.lean.core/defn nm (into ['F :- (list '=> (fix-type k ret) (fix-type k ret)) 'fuel :- 'Nat 'tag :- 'Nat] (vs xs)) ret
+           (list 'match-as 'fuel 'Nat ret
+                 (list 'zero none)
+                 ;; the approximant is eta-expanded, so a compiled fix runs lazily
+                 (list 'succ '[n] (list* 'F (list 'fn (into '[t :- Nat] (vs ys)) (list* nm 'F 'n 't ys)) 'tag xs)))))))
 
 (defn recursion-forms
   "`CljM.weight` (the default fuel measure), `CljM.toFuel` (a user `:fuel` value) and the

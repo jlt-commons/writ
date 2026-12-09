@@ -86,8 +86,10 @@
   "Equality ops the light evaluation leaves folded in a right side: unfolded on a free argument
    they become `CljM.eqF` at a fuel whose `Nat.add` the full whnf then takes apart into its
    recursor, which no later lemma matches (a lookup of a record's keyword key). Folded, their
-   own constructor lemmas compute them once the arguments are constructors."
-  #{"CljM.keq" "CljM.eq" "CljM.neq"})
+   own constructor lemmas compute them once the arguments are constructors. Throw mode's
+   `CljM.R.bind` likewise: unfolded on a call it cannot compute (a traversal of an unknown
+   chain) it is its matcher, which no lemma matches; folded, `CljM.R.bind.ctor_*` compute it."
+  #{"CljM.keq" "CljM.eq" "CljM.neq" "CljM.R.bind"})
 
 (defn- delta-allow-set
   "The names the light evaluation may unfold: model matches, aliases and their matchers."
@@ -503,6 +505,20 @@
     (conj (into (vec (butlast s))
                 [(list 'repeat '(any_goals (split_ifs)) (list 'all_goals (list 'try (list 'simp_all [(symbol simp-set)]))))])
           (last s))))
+
+(defn throw-induction-script
+  "A throw-mode script for a law over list parameters whose answer on a list depends on its
+   elements in order (a throw inside a callback): induction on each list, the model and the
+   induction hypothesis computed alike (simp_all with the model unfolded), so the tail's
+   computation in the goal meets the hypothesis; then the `if`s split and omega."
+  [f pairs]
+  (let [s (symbol simp-set)
+        unfold (conj (vec (model-unfold f)) s)
+        lists (filter (fn [[_ t]] (= 'List (if (seq? t) (first t) t))) pairs)]
+    (vec (concat (map (fn [[p _]] (list 'induction p)) lists)
+                 [(list 'all_goals (list 'simp_all unfold))
+                  (list 'repeat '(any_goals (split_ifs)) (list 'all_goals (list 'try (list 'simp_all unfold))))
+                  '(all_goals (try (omega)))]))))
 
 (defn port-script
   "The tactics `boundary/port!` runs when given none, proving `f x… = g x…`: the conformance
