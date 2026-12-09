@@ -19,7 +19,10 @@
                                                    compare configs of the prover
       jolt -M:bench --reuse DIR --held-out DIR2    compare ranked lemma reuse
       jolt -M:bench --jobs 1 DIR                   one spec at a time (the default
-                                                   is one a processor)"
+                                                   is one a processor)
+      jolt -M:bench --kernel DIR                   also take each proved law to writ's
+                                                   kernel, and table what it checked
+      jolt -M:bench --kernel-budget MS DIR         the same, MS a law (default 60000)"
   (:refer-clojure :exclude [compare])
   (:require [clojure.string :as str]
             [jolt.fs :as fs]
@@ -40,7 +43,8 @@
              :ms (reduce + 0 (keep :ms as))
              :test-ms (or (:test-ms l) 0)
              :attempts (mapv #(select-keys % [:name :outcome :fuel :ms]) as)}
-      (:suggestion l) (assoc :suggestion (:suggestion l)))))
+      (:suggestion l) (assoc :suggestion (:suggestion l))
+      (:kernel l) (assoc :kernel (select-keys (:kernel l) [:status :reason :detail :ms])))))
 
 (defn- spec-rows
   "The rows of one spec's check: opts over :seed 1, :adequacy false, and
@@ -245,6 +249,28 @@
          p95-ms " ms)\nwon by: "
          (str/join ", " (for [[w n] winners] (str (name w) " " n))))))
 
+(def ^:private kernel-reasons
+  [:unsupported-type :unsupported-form :script-failed :budget :out-of-scope :axioms :error])
+
+(defn kernel-table
+  "The rows of a --kernel run as text: per spec, the laws writ proved, how
+  many of them writ's kernel checked, and the others by reason; then the
+  totals."
+  [rows]
+  (let [proved (filter #(and (:proved? %) (:kernel %)) rows)
+        line (fn [spec rs]
+               (let [by (frequencies (keep #(get-in % [:kernel :reason]) rs))]
+                 (apply format (str "%-44s %6s %7s" (apply str (repeat (count kernel-reasons) " %6s")))
+                        (str spec) (count rs)
+                        (count (filter #(= :kernel-checked (get-in % [:kernel :status])) rs))
+                        (map #(get by % 0) kernel-reasons))))
+        specs (distinct (map :spec proved))]
+    (str (apply format (str "%-44s %6s %7s" (apply str (repeat (count kernel-reasons) " %6s")))
+                "spec" "proved" "kernel" ["type" "form" "script" "budget" "scope" "axioms" "error"])
+         "\n"
+         (str/join "\n" (for [s specs] (line s (filter #(= s (:spec %)) proved))))
+         "\n" (line "total" proved))))
+
 (defn- show-compare [{:keys [gained lost slower faster new gone]}]
   (let [ks #(str/join ", " (map (fn [[s l]] (str s "/" l)) %))
         ts #(str/join ", " (map (fn [[[s l] a b]] (str s "/" l " " a "->" b "ms")) %))]
@@ -321,6 +347,8 @@
                           (= "--reuse" (first as)) (recur (rest as) (assoc fl :reuse true) ns)
                           (= "--held-out" (first as)) (recur (rest as) (assoc fl :held-out (count ns)) ns)
                           (= "--jobs" (first as)) (recur (drop 2 as) (assoc fl :jobs (parse-long (second as))) ns)
+                          (= "--kernel" (first as)) (recur (rest as) (assoc fl :kernel (or (:kernel fl) true)) ns)
+                          (= "--kernel-budget" (first as)) (recur (drop 2 as) (assoc fl :kernel {:budget-ms (parse-long (second as))}) ns)
                           :else (recur (rest as) fl (conj ns (first as)))))
         specs-of (fn [names] (mapcat #(if (str/includes? % "/") (specs-in %) [(symbol %)]) names))]
     (when (:reuse flags)
@@ -334,8 +362,10 @@
                                     (select-keys flags [:jobs])))))
       (System/exit 0))
     (let [specs (specs-of names)
-          rows (run specs (select-keys flags [:jobs]))]
+          rows (run specs (select-keys flags [:jobs :kernel]))]
     (println (table rows))
+    (when (:kernel flags)
+      (println (str "\n" (kernel-table rows))))
     (when-let [f (:baseline flags)]
       (println (str "\nagainst " f ":\n" (show-compare (compare (read-string (slurp f)) rows)))))
     (when-let [f (:save flags)]

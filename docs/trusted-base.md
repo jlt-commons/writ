@@ -35,10 +35,55 @@ The manifest covers these parts of an end-to-end code claim:
   generates every recursor itself and compares the exported ones against
   it. It requires nothing from `writ.prove` or `writ.solve`, and admits
   Lean's own exports (`test/writ/kernel/acceptance_test.clj`).
-- **Portable evidence:** `writ.bundle`, `writ.canonical`, and `writ.hash`.
+  `writ.kernel.init-env` admits Lean's Init from its export.
+- **Portable evidence:** `writ.bundle`, `writ.bundle.kernel`, `writ.canonical`,
+  and `writ.hash`.
   Bundle decoding and content identity are checked, but replay remains the
   evidence. Retrieval, cache metadata, benchmarks, and content IDs by themselves
   are not trusted evidence.
+
+## Kernel-checked laws
+
+`(writ.spec/check spec-ns {:kernel true})` takes each proved law to writ's
+kernel and marks it `:kernel-checked` or `:not-checked` with a reason. What a
+`:kernel-checked` law rests on, precisely:
+
+- **Checked, and trusted:** `writ.kernel.*` (pinned above) admitted every
+  declaration involved and checked the proof of each theorem, on top of Lean's
+  Init as `writ.kernel.init-env` reads it from the export
+  `resources/writ/kernel/init.ndjson.gz`, which the kernel admits too. The
+  theorems rest on no axiom beyond `propext`, `Quot.sound` and
+  `Classical.choice`; a law whose theorems use any other (`sorryAx` included)
+  is not marked checked.
+- **What the theorem says:** for every input of the law's types, in every
+  representation writ's generator draws (a list as a vector, a list, a lazy
+  seq or nil, for instance), writ's model of Clojure, run on the law's
+  translation, answers `some true`: the law's body runs without throwing and is
+  truthy. It is a claim about the model.
+- **Not proved, tested:** that the model is faithful to Jolt; that the
+  translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
+  source into the model correctly; and that `writ.lean.clj-model.laws` turns the
+  law into the right Clojure function and covers its types' representations
+  (an `=>` whose hypothesis is false holds, a refinement's predicate is a
+  hypothesis). The model and translator are checked against Jolt by kernel
+  evaluation (`writ.lean.clj-model-test`, `-contract-test`, `-colls-test` and
+  the rest), on chosen and random values, and the law route by
+  `writ.lean.clj-model-laws-test`; none of it is proved. Where the model makes
+  no claim it answers `none`, and a law that would need such a case is not
+  checked, but a wrong `some` in the model, or a wrong translation, would make a
+  wrong law checked. The model's claims are about Jolt, not the JVM (Jolt's boxed
+  arithmetic promotes past long range).
+- **Untrusted:** the tactics and the model's proof script, and the export
+  writer `writ.lean.export`. They only produce terms; the kernel checks them.
+
+A bundle written with `:kernel` carries the checked theorems and every
+declaration beyond Init they use as a lean4export export. `writ.bundle/verify`
+then has `writ.bundle.kernel` (pinned) admit it again with `writ.kernel` on top
+of Init, refuse any axiom, quotient, unsafe or partial declaration in it, and
+hold each theorem's statement to the conformance statement of its model and
+codecs. It does not re-run the translator: that the model definitions carried
+are the law and the code is re-established only by checking the spec again from
+its sources.
 
 Pinning a namespace means any change there gets an explicit trust review, even
 when the changed function is an untrusted search helper sharing the file.

@@ -114,6 +114,27 @@
          (when (= :proved (:require proof)) " (the spec requires proof)")
          (report-tested-laws proof laws))))
 
+(def ^:private kernel-reasons
+  {:unsupported-type "a type the model has no codec for"
+   :unsupported-form "a form the translator refuses"
+   :script-failed "the model's script did not prove it"
+   :budget "out of time"
+   :out-of-scope "a kind of law not taken to the kernel"
+   :axioms "an axiom beyond the standard three"
+   :not-proved "not proved by writ"
+   :error "an unexpected error"})
+
+(defn- report-kernel
+  "How many laws writ's kernel checked, when the check asked (:kernel), and
+  why the others were not."
+  [{:keys [kernel laws]}]
+  (when kernel
+    (str "\n  " (:checked kernel) " of " (:laws kernel) " laws checked by writ's kernel"
+         (apply str (for [[reason n] (:not-checked kernel)
+                          :let [ls (keep #(when (= reason (get-in % [:kernel :reason])) (:law %)) laws)]]
+                      (str "\n    not checked, " (get kernel-reasons reason (name reason)) " (" n "): "
+                           (str/join ", " ls)))))))
+
 (defn- report-profiles
   "The quantifier instantiation profile of each law that has one."
   [{:keys [laws]}]
@@ -542,6 +563,7 @@
   (str (report-head report)
        (report-reuse report)
        (report-proof-count report)
+       (report-kernel report)
        (report-profiles report)
        (report-law-notes report)
        (report-open-questions report)

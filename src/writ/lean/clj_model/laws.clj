@@ -1,0 +1,421 @@
+(ns writ.lean.clj-model.laws
+  "A writ law as a goal about the Clojure model, proved by the model's default script and
+   checked by writ's kernel.
+
+   A law `(forall [x T …] body)` becomes a Clojure function of its bound variables,
+
+     (fn [p…] (let [x <value of T built from p…> …]
+                (if (and <refinement predicates>) (if body true (throw …)) true)))
+
+   translated into the model (writ.lean.clj-model.translate) in the spec's namespace, so the
+   target's fns and the spec's helpers it reaches are modelled from their source files
+   (writ.lean.clj-model.callees, `*find-source*`; a fn with no source is refused, never an
+   opaque axiom). It is defined with `boundary/define-modelled!` at result type Bool, and its
+   conformance theorem
+
+     law.conforms : ∀ p…, Option.isSome (Option.bind (law.clj (enc p)…) decBool) = true
+
+   says that on every input the model answers `some true`: the law's body runs without
+   throwing and is truthy (`=>`'s hypothesis false is true, as writ skips it). The model's
+   default script proves it (boundary/prove-conforms!); every theorem goes through the kernel
+   and its axioms are collected: a law is kernel-checked only when its theorems rest on no
+   axiom beyond propext, Quot.sound and Classical.choice.
+
+   Types. A writ type is expanded into the cases of how its values are represented at run
+   time, each a set of typed kernel parameters and a Clojure form building the value from
+   them; the law is one theorem per case (a cartesian product over the binders):
+     Nat, Int          an Int (Nat: `Int.ofNat n`, so 0 ≤ x), any size: BigInts included
+     Bool, String      themselves; Keyword, Symbol: a String, the full name
+     (Vec T)           a vector of T (T one of Nat Int Bool String Keyword)
+     (List T)          a vector, a list, a lazy seq, or nil (writ's generator draws all four)
+     (Tuple A …)       a vector of its parts' cases
+     (Opt T)           nil, or T's cases
+     {:k T …}          a record (at most 8 keys: an array map in the order writ builds it,
+                       sorted keys); an (Opt T) field is absent, nil or a T
+     data (non-recursive)  `[:ctor field …]`, one case per constructor
+     a refinement      its base's cases, its predicate a hypothesis
+   Anything else (Any, Double, Map, Set, Index, a recursive data type, a list of compound
+   values) is :unsupported-type.
+
+   Out of scope (reported :out-of-scope): a forall over fns, a nested forall or exists, an
+   exists law, `throws?`, graph obligations and steps.
+
+   Untrusted: this namespace, the translator and the script only produce theorems; the kernel
+   checks them. What a checked theorem means for the Clojure code rests on the model and the
+   translator being faithful to Jolt (tested by kernel evaluation, not proved)."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [writ.lean.config :as config]
+            [writ.lean.core :as a]
+            [writ.lean.env :as env]
+            [writ.lean.name :as name]
+            [writ.lean.state :as state]
+            [writ.lean.clj-model :as m]
+            [writ.lean.clj-model.boundary :as b]
+            [writ.lean.clj-model.callees :as callees]
+            [writ.lean.clj-model.translate :as tr]))
+
+(def allowed-axioms
+  "The axioms a kernel-checked law may rest on: Lean's standard three."
+  #{"propext" "Quot.sound" "Classical.choice"})
+
+(def reasons
+  "Why a law is not kernel-checked."
+  {:unsupported-type "a bound variable's type has no codec in the model"
+   :unsupported-form "the translator refused a form the law reaches"
+   :script-failed "the model's default script did not prove it"
+   :budget "the proof ran out of its time budget"
+   :out-of-scope "a kind of law the kernel route does not take yet"
+   :axioms "its theorems rest on an axiom beyond propext, Quot.sound and Classical.choice"
+   :not-proved "writ did not prove it, and only proved laws are attempted"
+   :error "the route failed unexpectedly"})
+
+(defn- unsupported! [kind msg & [data]]
+  (throw (ex-info msg (merge {::reason kind} data))))
+
+;; ── Sources ─────────────────────────────────────────────────────────────────────────────
+
+(def ^:private ns-forms
+  "ns-sym → {name defn-form}: the top-level defns of a namespace's source file."
+  (atom {}))
+
+(defn- source-file [ns-sym]
+  (let [base (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))]
+    (some io/resource [(str base ".clj") (str base ".cljc")])))
+
+(defn- read-ns-defns [ns-sym]
+  (or (get @ns-forms ns-sym)
+      (let [defns (if-let [url (source-file ns-sym)]
+                    (binding [*ns* (the-ns ns-sym) *read-eval* false]
+                      (let [r (java.io.PushbackReader. (io/reader url))
+                            eof (Object.)]
+                        (loop [acc {}]
+                          (let [f (try (read {:eof eof :read-cond :allow} r) (catch Exception _ eof))]
+                            (if (identical? f eof)
+                              acc
+                              (recur (if (and (seq? f) (#{'defn 'defn-} (first f)) (symbol? (second f)))
+                                       (assoc acc (second f) f)
+                                       acc)))))))
+                    {})]
+        (swap! ns-forms assoc ns-sym defns)
+        defns)))
+
+(def ^:private writ-own
+  "writ's own namespaces, whose fns (`same`, `unique-by?`, …) are not modelled."
+  #"writ\.(spec|spec\.[a-z.-]+|prove.*|lean\..*|kernel\..*|solve.*|norm|law|types|check.*|book|bundle.*|core|ann|data|kind|quant|proposition|measure|match)")
+
+(defn find-source
+  "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, read from its namespace's file,
+   or nil. writ's own namespaces are not modelled."
+  [v]
+  (let [nsym (ns-name (:ns (meta v)))]
+    (when-not (re-matches writ-own (str nsym))
+      (when-let [f (get (read-ns-defns nsym) (:name (meta v)))]
+        {:form (tr/defn->fn f) :ns nsym}))))
+
+(defn forget-sources!
+  "Drop the cached source files (a check reads them afresh)."
+  []
+  (reset! ns-forms {}))
+
+;; ── Types to cases ──────────────────────────────────────────────────────────────────────
+
+(defn- plain [t]
+  (cond (symbol? t) (symbol (name t))
+        (seq? t) (apply list (map plain t))
+        (map? t) (update-vals t plain)
+        :else t))
+
+(def ^:private scalar
+  "writ type → [kernel type codec]."
+  {'Nat ['Nat {:enc "CljM.encNat" :dec "CljM.decNat" :default 0}]
+   'Int ['Int {:enc "CljM.encInt" :dec "CljM.decInt" :default 0}]
+   'Bool ['Bool {:enc "CljM.encBool" :dec "CljM.decBool" :default false}]
+   'String ['String {:enc "CljM.encString" :dec "CljM.decString" :default ""}]
+   'Keyword ['String b/keyword-codec]
+   'Symbol ['String b/symbol-codec]})
+
+(def ^:private list-elements '#{Nat Int Bool String})
+
+(def ^:private max-cases 32)
+
+(defn- product
+  "Combine the cases of parts: each combination's binders and hypotheses, and `f` of their
+   forms."
+  [case-lists f]
+  (let [combos (reduce (fn [acc cs] (for [xs acc c cs] (conj xs c))) [[]] case-lists)]
+    (when (> (count combos) max-cases)
+      (unsupported! :unsupported-type (str "more than " max-cases " representations to cover")))
+    (mapv (fn [cs] {:binders (vec (mapcat :binders cs))
+                    :hyps (vec (mapcat :hyps cs))
+                    :form (f (mapv :form cs))})
+          combos)))
+
+(defn- refinement-of [t tenv]
+  (when (symbol? t) (get-in tenv [:writ.spec/refines (symbol (name t))])))
+
+(defn- data-of [t tenv]
+  (let [h (if (seq? t) (first t) t)
+        d (get tenv h)]
+    (when (and d (map? d) (:ctors d) (not (:tvar d)))
+      [d (if (seq? t) (vec (rest t)) [])])))
+
+(defn- mentions? [t nm]
+  (boolean (some #{nm} (tree-seq #(or (seq? %) (map? %) (vector? %)) #(if (map? %) (vals %) (seq %))
+                                 (if (or (seq? t) (map? t) (vector? t)) t (list t))))))
+
+(defn- subst [t m]
+  (cond (symbol? t) (get m t t)
+        (seq? t) (apply list (map #(subst % m) t))
+        :else t))
+
+(declare cases)
+
+(defn- fresh [counter base]
+  (symbol (str (str/replace (str base) #"[^A-Za-z0-9]" "_") "_" (swap! counter inc))))
+
+(defn- list-cases [elem counter reps]
+  (let [elem (plain elem)
+        [kty] (get scalar elem)]
+    (when-not (and kty (list-elements elem))
+      (unsupported! :unsupported-type (str "a list of " (pr-str elem) " (lists of Nat, Int, Bool or String)")))
+    (vec (for [rep reps]
+           (if (= :nil rep)
+             {:binders [] :hyps [] :form nil}
+             (let [p (fresh counter "xs")]
+               {:binders [[p (list 'List kty) (b/list-rep-codec rep kty)]] :hyps [] :form p}))))))
+
+(defn cases
+  "The cases of writ type `t`: [{:binders [[sym kernel-type codec] …] :hyps [form …] :form
+   form}]. `tenv` is the spec's type environment (data types, :writ.spec/refines)."
+  [t tenv counter]
+  (let [t (if (symbol? t) (plain t) t)]
+    (cond
+      (refinement-of t tenv)
+      (let [{v :var base :base pred :pred} (refinement-of t tenv)]
+        (mapv (fn [c] (update c :hyps conj (list 'clojure.core/let [v (:form c)] pred)))
+              (cases base tenv counter)))
+
+      (and (symbol? t) (scalar t))
+      (let [[kty codec] (scalar t) p (fresh counter (str/lower-case (str t)))]
+        [{:binders [[p kty codec]] :hyps [] :form p}])
+
+      (and (seq? t) (= '-> (first t)))
+      (unsupported! :out-of-scope "a forall over fns")
+
+      (and (seq? t) (= 'Vec (first t))) (list-cases (second t) counter [:vector])
+      (and (seq? t) (= 'List (first t))) (list-cases (second t) counter [:vector :list :seq :nil])
+
+      (and (seq? t) (= 'Tuple (first t)))
+      (product (mapv #(cases % tenv counter) (rest t)) vec)
+
+      (and (seq? t) (= 'Opt (first t)))
+      (into [{:binders [] :hyps [] :form nil}] (cases (second t) tenv counter))
+
+      (map? t)
+      (let [ks (vec (sort-by str (keys t)))]
+        (when (> (count ks) 8)
+          (unsupported! :unsupported-type "a record of more than 8 fields (a hash map: its order is unknown)"))
+        (product (mapv (fn [k] (let [ft (get t k)]
+                                 (if (and (seq? ft) (= 'Opt (plain (first ft))))
+                                   (into [{:binders [] :hyps [] :form ::absent}
+                                          {:binders [] :hyps [] :form nil}]
+                                         (cases (second ft) tenv counter))
+                                   (cases ft tenv counter))))
+                       ks)
+                 (fn [vs] (apply array-map (mapcat (fn [k v] (when-not (= ::absent v) [k v])) ks vs)))))
+
+      (data-of t tenv)
+      (let [[d args] (data-of t tenv)
+            h (if (seq? t) (first t) t)
+            ctors (sort-by str (keys (:ctors d)))
+            fields (fn [c] (mapv #(subst % (zipmap (:params d) args)) (:fields (get (:ctors d) c))))]
+        (when (some (fn [c] (some #(mentions? % h) (fields c))) ctors)
+          (unsupported! :unsupported-type (str "the recursive data type " h)))
+        (vec (mapcat (fn [c] (product (mapv #(cases % tenv counter) (fields c))
+                                      (fn [vs] (into [(keyword (name c))] vs))))
+                     ctors)))
+
+      :else (unsupported! :unsupported-type (str "the type " (pr-str t))))))
+
+;; ── The law as a function ───────────────────────────────────────────────────────────────
+
+(defn- head? [f s] (and (seq? f) (symbol? (first f)) (= s (name (first f)))))
+
+(defn- leading-foralls [p]
+  (loop [p p bs []]
+    (if (head? p "forall")
+      (let [[_ bv body] p] (recur body (into bs (partition 2 bv))))
+      [bs p])))
+
+(defn- check-scope! [body]
+  (doseq [f (tree-seq coll? seq body)]
+    (cond (head? f "forall") (unsupported! :out-of-scope "a nested forall")
+          (head? f "exists") (unsupported! :out-of-scope "an exists")
+          (head? f "throws?") (unsupported! :out-of-scope "throws? (a law about throwing needs a none-tolerant goal)"))))
+
+(defn- body-form
+  "The law's body as a Clojure expression whose truthiness is the law's: an implication's
+   hypothesis false is true (writ skips the case)."
+  [p]
+  (cond (head? p "=>") (list 'if (body-form (nth p 1)) (body-form (nth p 2)) true)
+        (and (head? p "and") (= 'and (first p))) (cons 'clojure.core/and (map body-form (rest p)))
+        :else p))
+
+(defn law-fn
+  "The law `prop` (qualified, leading foralls) as [{:params [sym :- T …] :codecs [...] :fn (fn
+   …)} …], one per case of its binders' representations."
+  [prop tenv]
+  (let [[bs body] (leading-foralls prop)
+        _ (check-scope! body)
+        counter (atom 0)
+        per-binder (mapv (fn [[_ t]] (cases t tenv counter)) bs)
+        combos (reduce (fn [acc cs] (for [xs acc c cs] (conj xs c))) [[]] per-binder)
+        _ (when (> (count combos) max-cases)
+            (unsupported! :unsupported-type (str "more than " max-cases " representations to cover")))]
+    (for [cs combos
+          :let [binders (vec (mapcat :binders cs))
+                hyps (vec (mapcat :hyps cs))
+                lets (vec (mapcat (fn [[x _] c] [x (:form c)]) bs cs))
+                checked (list 'if (body-form body) true '(throw (ex-info "the law does not hold" {})))
+                guarded (if (seq hyps) (list 'if (cons 'clojure.core/and hyps) checked true) checked)]]
+      {:params (vec (mapcat (fn [[p t _]] [p :- t]) binders))
+       :codecs (mapv #(nth % 2) binders)
+       :fn (list 'fn (mapv first binders) (if (seq lets) (list 'clojure.core/let lets guarded) guarded))})))
+
+;; ── Proving ─────────────────────────────────────────────────────────────────────────────
+
+(defonce ^:private counter (atom 0))
+
+(defn- kname [spec-ns law i]
+  (let [m #(str/replace (str %) #"[^A-Za-z0-9]" "_")]
+    (str "law." (m spec-ns) "." (m law) "." i "_" (swap! counter inc))))
+
+(defn- outcome [kind detail] {:kernel :not-checked :reason kind :detail detail})
+
+(defn- classify
+  "The outcome of a failure `t` of the route."
+  [t over?]
+  (let [d (ex-data t)]
+    (cond (::reason d) (outcome (::reason d) (ex-message t))
+          (or over? (= :writ.lean/budget (:kind d))) (outcome :budget (ex-message t))
+          (= :clj/refused (:kind d)) (outcome :unsupported-form (str (name (:reason d)) ": " (pr-str (:form d))))
+          (= :clj-model/no-codec (:kind d)) (outcome :unsupported-type (ex-message t))
+          :else (outcome :script-failed (first (str/split-lines (or (ex-message t) (str t))))))))
+
+(defn check-law
+  "Try to kernel-check law `law-name` of `spec-ns`, its proposition `prop` qualified, under the
+   spec's type environment `tenv`, in the current session (the model and codecs installed).
+   `budget-ms` bounds the whole attempt. Returns {:kernel :checked :theorems [{:name :model
+   :codecs [enc …]}] :axioms […] :ms n} or {:kernel :not-checked :reason k :detail s :ms n}."
+  [spec-ns law-name prop tenv {:keys [budget-ms] :or {budget-ms 60000}}]
+  (let [t0 (System/nanoTime)
+        deadline (+ t0 (* 1000000 (long budget-ms)))
+        ms #(quot (- (System/nanoTime) t0) 1000000)]
+    (assoc
+     (try
+       (binding [callees/*find-source* find-source
+                 callees/*opaque?* false
+                 config/*deadline* deadline
+                 a/*verbose* false]
+         (let [fns (vec (law-fn prop tenv))]
+           (loop [[f & more] fns i 0 thms []]
+             (if-not f
+               (let [axioms (vec (sort (distinct (mapcat #(a/collect-axioms (:name %)) thms))))
+                     bad (remove allowed-axioms axioms)]
+                 (if (seq bad)
+                   (outcome :axioms (str/join ", " bad))
+                   {:kernel :checked :theorems thms :axioms axioms}))
+               (let [n (kname spec-ns law-name i)]
+                 (b/define-modelled! n (:params f) 'Bool (:fn f) spec-ns {:codecs (:codecs f)})
+                 (b/prove-conforms! n [])
+                 (recur more (inc i) (conj thms {:name (str n ".conforms") :model (str n ".clj")
+                                                 :codecs (mapv :enc (:codecs f))})))))))
+       (catch Throwable t (classify t (> (System/nanoTime) deadline))))
+     :ms (ms))))
+
+;; ── The session ─────────────────────────────────────────────────────────────────────────
+
+(defonce ^:private base-env (atom nil))
+
+(defn ensure-session!
+  "Make the current env writ's Init with the model and codecs installed, once per process
+   (admitting Init takes about a minute); later calls keep the env the earlier laws grew."
+  []
+  (locking base-env
+    (when-not (and @state/lean-env (env/lookup @state/lean-env (name/from-string "CljM.decSym")))
+      (if-let [e @base-env]
+        (a/init! e)
+        (do (a/init!)
+            (binding [a/*verbose* false]
+              (m/install-model!)
+              (b/install-codecs!))
+            (reset! base-env @state/lean-env))))
+    :ready))
+
+;; ── A check's laws ──────────────────────────────────────────────────────────────────────
+
+(defn- out-of-scope-kind
+  "Why a law of writ's check is not one this route takes, or nil."
+  [r]
+  (cond (:graph r) "a graph obligation"
+        (:step-of r) "a graph step's law"
+        (:guard-law r) "a guard's law"
+        (:termination r) "a termination obligation"
+        (:hypothesis-witness r) "a law with a witness"
+        (nil? (:prop r)) "a law with no proposition"))
+
+(defn- kernel-entry
+  "A law's :kernel entry from check-law's outcome."
+  [o]
+  (if (= :checked (:kernel o))
+    {:status :kernel-checked :theorems (count (:theorems o)) :axioms (:axioms o) :ms (:ms o)}
+    (cond-> {:status :not-checked :reason (:reason o)}
+      (:detail o) (assoc :detail (:detail o))
+      (:ms o) (assoc :ms (:ms o)))))
+
+(defn- check-laws*
+  "check-laws, in the session."
+  [spec-ns results tenv opts]
+  (ensure-session!)
+  (forget-sources!)
+  (let [outcomes (mapv (fn [r]
+                         (cond (:lemma r) nil
+                               (out-of-scope-kind r) {:kernel :not-checked :reason :out-of-scope
+                                                      :detail (out-of-scope-kind r)}
+                               (not (or (= :proved (:status r))
+                                        (and (= :all (:attempt opts)) (#{:tested :unproved} (:status r)))))
+                               {:kernel :not-checked :reason :not-proved}
+                               :else (check-law spec-ns (:law r) (:prop r) tenv opts)))
+                       results)
+        checked (keep-indexed (fn [i o] (when (= :checked (:kernel o))
+                                          {:law (:law (nth results i)) :theorems (:theorems o)}))
+                              outcomes)
+        export (when (seq checked)
+                 ((requiring-resolve 'writ.lean.export/export)
+                  @state/lean-env @@(requiring-resolve 'writ.kernel.init-env/env)
+                  (mapcat #(map :name (:theorems %)) checked)))]
+    {:results (mapv (fn [r o] (cond-> r o (assoc :kernel (kernel-entry o)))) results outcomes)
+     :evidence (when export {:export export :laws (vec checked)})}))
+
+(defn check-laws
+  "writ's law results of spec `spec-ns` (each with its qualified :prop and :status), each
+   but a lemma given a :kernel entry: {:status :kernel-checked …} or {:status :not-checked
+   :reason k :detail s}. Only proved laws are attempted (:not-proved otherwise), unless
+   opts :attempt is :all: then a law writ only tested is attempted too (never a failed or
+   vacuous one). opts: :budget-ms per law (default 60000). Returns {:results … :evidence {:export s :laws […]}}
+   (:evidence nil when no law was checked). Runs in this process's writ.lean session: the
+   first call admits Init (about a minute)."
+  [spec-ns results tenv opts]
+  ;; one check at a time: the session is this process's writ.lean environment
+  (locking base-env
+    (check-laws* spec-ns results tenv opts)))
+
+(defn coverage
+  "The report's kernel summary of results: how many laws were kernel-checked, and the others
+   by reason."
+  [results]
+  (let [ks (keep :kernel results)]
+    {:checked (count (filter #(= :kernel-checked (:status %)) ks))
+     :laws (count ks)
+     :not-checked (into (sorted-map) (frequencies (keep :reason ks)))}))

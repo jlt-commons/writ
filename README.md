@@ -1522,6 +1522,48 @@ cited lemma that was not verified earlier or named as an assumption. The
 content id detects edits, but is not itself evidence: a changed bundle with a
 recomputed id still has to replay.
 
+#### Laws checked by writ's kernel
+
+`:kernel true` takes each proved law further, to writ's own port of Lean 4's
+kernel (`writ.kernel`):
+
+```clojure
+(spec/check 'my.sort-spec {:kernel true :bundle "sort-proof.edn"})
+;; each law's :kernel is {:status :kernel-checked ...}
+;;                    or {:status :not-checked :reason :script-failed ...}
+;; the report's :kernel is {:checked 3 :laws 6 :not-checked {:not-proved 2 ...}}
+```
+
+The law `(forall [x T ...] body)` becomes a Clojure function of its bound
+variables that returns true when the body holds and throws when it does not.
+writ translates it, with the target's fns and the spec's helpers it calls,
+into its Lean model of Clojure, and proves that the model answers `some true`
+on every input of the law's types, in each representation writ's generator
+draws (a `(List T)` as a vector, a list, a lazy seq and nil). The model's
+script proves it and the kernel checks the proof. A law is `:kernel-checked`
+only when its theorems rest on no axiom beyond `propext`, `Quot.sound` and
+`Classical.choice`.
+
+The other laws say why they are not: `:unsupported-type` (a type the model has
+no codec for: `Any`, maps, sets, doubles, recursive data, lists of compound
+values), `:unsupported-form` (a form the translator refuses, or a fn whose
+source it cannot read: it never assumes one), `:script-failed`, `:budget` (60 s
+a law by default; `{:kernel {:budget-ms 20000}}`), `:out-of-scope` (a nested
+`forall` or `exists`, `throws?`, a law over fns, graph obligations and steps)
+and `:not-proved` (only proved laws are attempted; `{:kernel {:attempt :all}}`
+tries the tested ones too). It changes no law's `:status` and nothing
+`:require` asks. The first law of a process waits about a minute while the
+kernel admits Lean's Init.
+
+What a kernel-checked law rests on is in [the trusted-base
+inventory](docs/trusted-base.md#kernel-checked-laws): the kernel is checked
+code; that writ's model of Clojure and its translator are faithful to Jolt is
+tested against Jolt by kernel evaluation, not proved. A bundle written with
+`:kernel` carries the theorems and every declaration beyond Init they use, and
+`bundle/verify` has the kernel admit them again (`:kernel-checked` in its
+result). `jolt -M:bench --kernel DIR` tables, per spec, the proved laws the
+kernel checked and why the others were not.
+
 A positional shared-EDN encoding was measured on five real exports in
 `bench/bundle-baseline.edn`. It replayed correctly with comparable
 verification time, but grew the corpus from 59,487 to 137,991 bytes instead of

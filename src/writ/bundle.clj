@@ -1,5 +1,7 @@
 (ns writ.bundle
-  "Self-contained, replay-only Writ proof evidence."
+  "Self-contained, replay-only Writ proof evidence. A bundle may also carry
+  kernel evidence (:kernel): theorems about writ's model of Clojure that
+  writ.bundle.kernel admits again with writ's kernel."
   (:require [clojure.edn :as edn]
             [writ.canonical :as canonical]
             [writ.loop :as loop]
@@ -11,7 +13,7 @@
 (defn artifact [evidence]
   (let [value (-> evidence
                   (select-keys [:spec :target :sources :context :contracts :dependencies
-                                :laws :assumptions :runtime-evidence])
+                                :laws :assumptions :runtime-evidence :kernel])
                   (assoc :writ.bundle/schema-version schema-version))]
     (assoc value :id (canonical/content-id value))))
 
@@ -81,7 +83,8 @@
 
 (defn- valid-extras? [bundle]
   (and (or (nil? (:sources bundle)) (map? (:sources bundle)))
-       (or (nil? (:runtime-evidence bundle)) (vector? (:runtime-evidence bundle)))))
+       (or (nil? (:runtime-evidence bundle)) (vector? (:runtime-evidence bundle)))
+       (or (nil? (:kernel bundle)) (map? (:kernel bundle)))))
 
 (defn- valid-bundle? [bundle]
   (and (valid-header? bundle)
@@ -91,6 +94,17 @@
        (valid-extras? bundle)))
 
 (declare verify*)
+
+(defn- verify-kernel
+  "result with the laws of bundle's kernel section that writ's kernel
+  checks again (writ.bundle.kernel, loaded only for a bundle that has
+  one), or the refusal."
+  [bundle result]
+  (let [k ((requiring-resolve 'writ.bundle.kernel/verify)
+           (:kernel bundle) (set (map :law (:laws bundle))))]
+    (if (:ok k)
+      (assoc result :kernel-checked (:kernel-checked k))
+      k)))
 
 (defn- record-law
   "Add a law that checked out to the verified set, noting it as replayed
@@ -231,7 +245,10 @@
         (let [contracts (verify-contracts bundle)]
           (if-not (:ok contracts)
             contracts
-            (verify-laws bundle dependencies assumptions contracts context)))))))
+            (let [result (verify-laws bundle dependencies assumptions contracts context)]
+              (if (and (:ok result) (:kernel bundle))
+                (verify-kernel bundle result)
+                result))))))))
 
 (defn verify [path-or-bundle]
   (try

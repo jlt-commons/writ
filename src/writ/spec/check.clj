@@ -142,7 +142,14 @@
   goals a tested law's proof got stuck on) and :parallel (false runs the
   laws one at a time, on the calling thread). :bundle is a path to write
   replayable proof evidence to; writ.bundle/verify checks it without
-  loading the project or searching."
+  loading the project or searching. :kernel (true, or {:budget-ms n}, the
+  time each law may take, default 60000, and :attempt :all to try the
+  laws writ only tested too) also takes each proved law to
+  writ's Lean kernel: the law becomes a theorem about writ's model of
+  Clojure, proved by the model's script and checked by writ.kernel, and
+  each law's :kernel says :kernel-checked or :not-checked with a :reason;
+  the bundle carries the checked theorems for writ.bundle/verify to check
+  again. It changes no law's :status and nothing :require asks."
   ([spec-ns] (check spec-ns {}))
   ([spec-ns opts]
    (binding [*parallel* (and *parallel* (not (false? (:parallel opts))))]
@@ -181,7 +188,7 @@
   (let [t0 (System/nanoTime)
         clock (atom (zipmap [:static :tests :prover :more-trials :adequacy :graphs] (repeat 0)))]
     {:timed (fn [k f] (let [t (System/nanoTime)]
-                        (try (f) (finally (swap! clock update k + (quot (- (System/nanoTime) t) 1000000))))))
+                        (try (f) (finally (swap! clock update k (fnil + 0) (quot (- (System/nanoTime) t) 1000000))))))
      :timings #(assoc @clock :total (quot (- (System/nanoTime) t0) 1000000))}))
 
 (defn- check-start
@@ -428,6 +435,20 @@
                       level))]
     (assoc st :results (unqualify-detail target spec-ns results))))
 
+(defn- with-kernel
+  "State st with, when opts ask (:kernel), each proved law taken to writ's
+  kernel (writ.lean.clj-model.laws, loaded only then): its :kernel entry,
+  the report's summary and the evidence a bundle carries."
+  [{:keys [opts results spec-ns tenv timed] :as st}]
+  (if-let [k (:kernel opts)]
+    (let [kopts (if (map? k) k {})
+          {:keys [results evidence]}
+          (timed :kernel #((requiring-resolve 'writ.lean.clj-model.laws/check-laws)
+                           spec-ns results tenv kopts))]
+      (assoc st :results results :kernel-evidence evidence
+             :kernel-summary ((requiring-resolve 'writ.lean.clj-model.laws/coverage) results)))
+    st))
+
 (defn- adequacy-props
   "The props of the results and the spec's machines a stand-in must
   pass, each with the law it is credited to."
@@ -636,37 +657,39 @@
 (defn- check-report
   "The report of state st, before its record."
   [{:keys [base results gaps call-results flow-results imports proved-props lemma-results
-           contras e assumed graph-results level machine-results per-fn publics anns] :as state}]
+           contras e assumed graph-results level machine-results per-fn publics anns
+           kernel-summary] :as state}]
   (let [graphless (and (empty? (:graphs e)) (empty? (:machines e)))
         problems (into (vec (for [[g st] (:invariants e)
                                   :when (not-any? #(= g (first %)) (:graphs e))]
                               (str "invariant `" g " " st "` names a graph the spec does not have")))
                        (:failed imports))]
-    (assoc base :laws results :gaps gaps :calls call-results :flows flow-results
-           :uses (:report imports)
-           ;; the proved laws, erased and qualified, for a spec that uses this one
-           :writ.spec/proved-props proved-props
-           :lemmas lemma-results
-           :graph-missing graphless
-           :problems problems
-           :contradictions (mapv #(dissoc % :call) contras)
-           :writ.spec/contradictions contras
-           :questions (vec (:questions e))
-           :assumptions (mapv #(dissoc % :prop :counterexample :detail :original :trial :law) assumed)
-           :writ.spec/assumed assumed
-           :graphs (mapv #(dissoc % :writ.spec/unproved :writ.spec/obligations :writ.spec/steps :writ.spec/held :runs-failed) graph-results)
-           :proof (proof-coverage results level)
-           :machines (mapv #(dissoc % :shown :step) machine-results)
-           :rejected (mapv #(select-keys % [:fn :laws :rejected]) per-fn)
-           :silent (silent-laws per-fn)
-           :off-graph (vec (sort-by str (remove (step-fns e)
-                                                (filter #(contains? publics %) (keys anns)))))
-           :ok (check-ok? state problems graphless))))
+    (cond-> (assoc base :laws results :gaps gaps :calls call-results :flows flow-results
+                   :uses (:report imports)
+                   ;; the proved laws, erased and qualified, for a spec that uses this one
+                   :writ.spec/proved-props proved-props
+                   :lemmas lemma-results
+                   :graph-missing graphless
+                   :problems problems
+                   :contradictions (mapv #(dissoc % :call) contras)
+                   :writ.spec/contradictions contras
+                   :questions (vec (:questions e))
+                   :assumptions (mapv #(dissoc % :prop :counterexample :detail :original :trial :law) assumed)
+                   :writ.spec/assumed assumed
+                   :graphs (mapv #(dissoc % :writ.spec/unproved :writ.spec/obligations :writ.spec/steps :writ.spec/held :runs-failed) graph-results)
+                   :proof (proof-coverage results level)
+                   :machines (mapv #(dissoc % :shown :step) machine-results)
+                   :rejected (mapv #(select-keys % [:fn :laws :rejected]) per-fn)
+                   :silent (silent-laws per-fn)
+                   :off-graph (vec (sort-by str (remove (step-fns e)
+                                                        (filter #(contains? publics %) (keys anns)))))
+                   :ok (check-ok? state problems graphless))
+      kernel-summary (assoc :kernel kernel-summary))))
 
 (defn- with-record
   "Report r with the prover's reuse, the obligations, the record of the
   check and its proof evidence."
-  [r {:keys [proof-run e spec-ns laws level target]}]
+  [r {:keys [proof-run e spec-ns laws level target kernel-evidence]}]
   (let [r (cond-> r (:reuse proof-run) (assoc :reuse (:reuse proof-run)))
         r (assoc r :obligations (obligation-status (obligations* e) r))
         r (assoc r :writ.spec/record (record-of e spec-ns laws r level))]
@@ -674,6 +697,9 @@
            (some-> (:evidence proof-run)
                    (assoc :spec spec-ns :target target
                           :sources (:hashes (:writ.spec/record r)))
+                   ((fn [ev] (let [ls (set (map :law (:laws ev)))
+                                   ks (filterv #(contains? ls (:law %)) (:laws kernel-evidence))]
+                               (cond-> ev (seq ks) (assoc :kernel (assoc kernel-evidence :laws ks))))))
                    bundle/artifact))))
 
 (defn- held-to-baseline
@@ -722,6 +748,7 @@
                    with-law-results
                    with-proof-run
                    with-more-trials
+                   with-kernel
                    with-adequacy
                    with-law-summary
                    with-code-results)]
