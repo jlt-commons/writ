@@ -44,8 +44,11 @@ The manifest covers these parts of an end-to-end code claim:
 
 ## Kernel-checked laws
 
-`(writ.spec/check spec-ns {:kernel true})` takes each proved law to writ's
-kernel and marks it `:kernel-checked` or `:not-checked` with a reason. What a
+`(writ.spec/check spec-ns {:kernel true})` takes each law writ proved or
+tested to writ's kernel (`{:kernel {:attempt :proved}}`: the proved ones only)
+and marks it `:kernel-checked` or `:not-checked` with a reason. A tested law the
+kernel checks keeps writ's `:status`; the kernel's verdict is its `:kernel`
+entry, and `:require` is judged on writ's status alone. What a
 `:kernel-checked` law rests on, precisely:
 
 - **Checked, and trusted:** `writ.kernel.*` (pinned above) admitted every
@@ -60,7 +63,16 @@ kernel and marks it `:kernel-checked` or `:not-checked` with a reason. What a
   representation writ's generator draws (a list as a vector, a list, a lazy
   seq or nil, for instance), writ's model of Clojure, run on the law's
   translation, answers `some true`: the law's body runs without throwing and is
-  truthy. It is a claim about the model.
+  truthy. It is a claim about the model, and a stronger one than a writ proof,
+  which holds on the inputs where the law's terms return.
+- **`throws?`:** writ's `(throws? e)` is true when evaluating `e` (realising
+  every lazy seq in its value) throws anything but a writ error, false when it
+  returns. The law route models it as `(let [_ e] false)`. The model answers
+  `some v` for `e` only when Jolt returns a value whose EDN is `v`, so where it
+  answers, `throws?` is false; where `e` throws, the model answers `none`, which
+  also means no claim (out of fuel, an op it does not model), so it cannot show
+  a throw. A law that says nothing throws can be checked; a law that says
+  something throws on some input is never checked (`:throws`).
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the
@@ -77,14 +89,19 @@ kernel and marks it `:kernel-checked` or `:not-checked` with a reason. What a
 - **Untrusted:** the tactics and the model's proof script, and the export
   writer `writ.lean.export`. They only produce terms; the kernel checks them.
 
-A bundle written with `:kernel` carries the checked theorems and every
-declaration beyond Init they use as a lean4export export. `writ.bundle/verify`
-then has `writ.bundle.kernel` (pinned) admit it again with `writ.kernel` on top
-of Init, refuse any axiom, quotient, unsafe or partial declaration in it, and
-hold each theorem's statement to the conformance statement of its model and
-codecs. It does not re-run the translator: that the model definitions carried
-are the law and the code is re-established only by checking the spec again from
-its sources.
+A bundle written with `:kernel` names its kernel evidence, a file beside it
+(`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init
+they use as a lean4export export, and per law its theorems, models and codecs),
+by the sha256 of the file's bytes and the laws it checks, in its `:kernel`; the
+bundle's id covers that reference. `writ.bundle/verify` refuses a file whose
+sha256 is not the one named, or whose laws are not the ones named, and then has
+`writ.bundle.kernel` (pinned) admit it again with `writ.kernel` on top of Init,
+refuse any axiom, quotient, unsafe or partial declaration in it, and hold each
+theorem's statement to the conformance statement of its model and codecs. When
+the file is missing, no law is reported kernel-checked (`:kernel-unverified`
+says why); the rest of the bundle still replays. It does not re-run the
+translator: that the model definitions carried are the law and the code is
+re-established only by checking the spec again from its sources.
 
 Pinning a namespace means any change there gets an explicit trust review, even
 when the changed function is an untrusted search helper sharing the file.

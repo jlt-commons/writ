@@ -1524,14 +1524,14 @@ recomputed id still has to replay.
 
 #### Laws checked by writ's kernel
 
-`:kernel true` takes each proved law further, to writ's own port of Lean 4's
-kernel (`writ.kernel`):
+`:kernel true` takes each law writ proved or tested further, to writ's own
+port of Lean 4's kernel (`writ.kernel`):
 
 ```clojure
 (spec/check 'my.sort-spec {:kernel true :bundle "sort-proof.edn"})
 ;; each law's :kernel is {:status :kernel-checked ...}
 ;;                    or {:status :not-checked :reason :script-failed ...}
-;; the report's :kernel is {:checked 3 :laws 6 :not-checked {:not-proved 2 ...}}
+;; the report's :kernel is {:checked 5 :tested-checked 2 :laws 6 :not-checked {:script-failed 1}}
 ```
 
 The law `(forall [x T ...] body)` becomes a Clojure function of its bound
@@ -1544,25 +1544,62 @@ script proves it and the kernel checks the proof. A law is `:kernel-checked`
 only when its theorems rest on no axiom beyond `propext`, `Quot.sound` and
 `Classical.choice`.
 
+That goal is stronger than what a writ proof says. A writ proof holds on the
+inputs where the law's terms return (writ's trials catch the inputs where they
+throw); the kernel's goal also says the body never throws, since the model's
+`none` is either a throw or no claim and can't be told apart. A proved law
+whose terms throw on some input is not kernel-checked.
+
+A law writ only tested is attempted too, and when the kernel checks it the
+report says so: `proved by the kernel, though writ only tested them (2; their
+status is still writ's): ...`. Its `:status` stays `:tested` and `:require
+:proved` is not met by it; the kernel's verdict is only its `:kernel` entry.
+`{:kernel {:attempt :proved}}` takes only the proved laws (the tested ones are
+then `:not-proved`).
+
+`throws?` in a law means what writ means by it: true when evaluating the
+expression (realising every lazy seq in its value) throws anything but a writ
+error, false when it returns. In the model `(throws? e)` is `(let [_ e]
+false)`: where the model answers for `e`, Jolt returns and `throws?` is false;
+where `e` throws, the model makes no claim. So a law that says nothing throws,
+`(forall [x Nat] (not (throws? (f x))))`, can be kernel-checked, and a law that
+says something throws on some input, `(= (throws? (at v i)) (>= i (count v)))`,
+never is: it is `:not-checked` with reason `:throws`.
+
 The other laws say why they are not: `:unsupported-type` (a type the model has
 no codec for: `Any`, maps, sets, doubles, recursive data, lists of compound
 values), `:unsupported-form` (a form the translator refuses, or a fn whose
 source it cannot read: it never assumes one), `:script-failed`, `:budget` (60 s
-a law by default; `{:kernel {:budget-ms 20000}}`), `:out-of-scope` (a nested
-`forall` or `exists`, `throws?`, a law over fns, graph obligations and steps)
-and `:not-proved` (only proved laws are attempted; `{:kernel {:attempt :all}}`
-tries the tested ones too). It changes no law's `:status` and nothing
-`:require` asks. The first law of a process waits about a minute while the
-kernel admits Lean's Init.
+a law by default; `{:kernel {:budget-ms 20000}}`), `:throws`, `:out-of-scope`
+(a nested `forall` or `exists`, a law over fns, graph obligations and steps),
+`:not-proved` (only tested, under `:attempt :proved`) and `:not-attempted`
+(failed, vacuous, closed or witnessed). It changes no law's `:status` and
+nothing `:require` asks. The first law of a process waits about a minute while
+the kernel admits Lean's Init.
 
 What a kernel-checked law rests on is in [the trusted-base
 inventory](docs/trusted-base.md#kernel-checked-laws): the kernel is checked
 code; that writ's model of Clojure and its translator are faithful to Jolt is
-tested against Jolt by kernel evaluation, not proved. A bundle written with
-`:kernel` carries the theorems and every declaration beyond Init they use, and
-`bundle/verify` has the kernel admit them again (`:kernel-checked` in its
-result). `jolt -M:bench --kernel DIR` tables, per spec, the proved laws the
-kernel checked and why the others were not.
+tested against Jolt by kernel evaluation, not proved.
+
+A bundle written with `:kernel` keeps the kernel evidence in a file of its own
+beside it, `<bundle>.kernel.edn` (`sort-proof.edn.kernel.edn` above): the
+theorems of every law the kernel checked, proved or tested, every declaration
+beyond Init they use as a lean4export export, and per law its theorems' names,
+models and codecs. It is about a megabyte, so the
+bundle carries only `:kernel {:file "sort-proof.edn.kernel.edn" :sha256 "..."
+:laws [...]}`, which its id covers. `bundle/verify` reads the file from beside
+the bundle, refuses it when its sha256 is not the one named (an edited file,
+or another bundle's), and has the kernel admit it again (`:kernel-checked` in
+its result; `:kernel-tested` lists those writ only tested, which the bundle
+carries no replayable proof of). When the file is missing the bundle's laws still replay, but no
+law is reported kernel-checked: `:kernel-checked []` and `:kernel-unverified
+{:reason :evidence-missing :laws [...]}`. A bundle value given to `verify` has
+no place beside it, so `(bundle/verify b {:kernel-file f})` names the file.
+
+`jolt -M:bench --kernel DIR` tables, per spec, the proved and the tested laws
+the kernel checked and why the others were not (`--kernel-proved` for the
+proved ones only).
 
 A positional shared-EDN encoding was measured on five real exports in
 `bench/bundle-baseline.edn`. It replayed correctly with comparable

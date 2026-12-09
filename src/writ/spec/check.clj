@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [writ.book :as book]
             [writ.bundle :as bundle]
+            [writ.hash :as hash]
             [writ.termination :as termination]
             [writ.law :as lw]
             [writ.spec.surface :refer [check-level! defn-parts fail! registry source-url]]
@@ -143,13 +144,15 @@
   laws one at a time, on the calling thread). :bundle is a path to write
   replayable proof evidence to; writ.bundle/verify checks it without
   loading the project or searching. :kernel (true, or {:budget-ms n}, the
-  time each law may take, default 60000, and :attempt :all to try the
-  laws writ only tested too) also takes each proved law to
+  time each law may take, default 60000, and :attempt :proved to take only
+  the proved laws) also takes each law writ proved or tested to
   writ's Lean kernel: the law becomes a theorem about writ's model of
   Clojure, proved by the model's script and checked by writ.kernel, and
   each law's :kernel says :kernel-checked or :not-checked with a :reason;
-  the bundle carries the checked theorems for writ.bundle/verify to check
-  again. It changes no law's :status and nothing :require asks."
+  the checked theorems go to a kernel evidence file next to the bundle
+  (<bundle>.kernel.edn), which the bundle names by its sha256, for
+  writ.bundle/verify to check again. It changes no law's :status (a tested
+  law the kernel checks is still :tested) and nothing :require asks."
   ([spec-ns] (check spec-ns {}))
   ([spec-ns opts]
    (binding [*parallel* (and *parallel* (not (false? (:parallel opts))))]
@@ -436,7 +439,7 @@
     (assoc st :results (unqualify-detail target spec-ns results))))
 
 (defn- with-kernel
-  "State st with, when opts ask (:kernel), each proved law taken to writ's
+  "State st with, when opts ask (:kernel), each proved or tested law taken to writ's
   kernel (writ.lean.clj-model.laws, loaded only then): its :kernel entry,
   the report's summary and the evidence a bundle carries."
   [{:keys [opts results spec-ns tenv timed] :as st}]
@@ -686,21 +689,39 @@
                    :ok (check-ok? state problems graphless))
       kernel-summary (assoc :kernel kernel-summary))))
 
+(defn- kernel-evidence-name
+  "The name of the kernel evidence file of a check's bundle: the bundle's
+  own name with .kernel.edn after it."
+  [spec-ns opts]
+  (str (if-let [b (:bundle opts)] (.getName (io/file b)) (str spec-ns ".bundle")) ".kernel.edn"))
+
+(defn- kernel-evidence-of
+  "[reference text] of the kernel evidence of the laws writ's kernel
+  checked, the tested ones with the proved: the text of the evidence file,
+  and the bundle's reference to it. nil when the kernel checked none."
+  [kernel-evidence spec-ns opts]
+  (let [ks (vec (:laws kernel-evidence))]
+    (when (seq ks)
+      (let [text (pr-str {:writ.kernel/evidence 1 :spec spec-ns
+                          :laws ks :export (:export kernel-evidence)})]
+        [{:file (kernel-evidence-name spec-ns opts) :sha256 (hash/sha256 text)
+          :laws (mapv :law ks)}
+         text]))))
+
 (defn- with-record
   "Report r with the prover's reuse, the obligations, the record of the
-  check and its proof evidence."
-  [r {:keys [proof-run e spec-ns laws level target kernel-evidence]}]
+  check and its proof evidence, and the text of its kernel evidence file."
+  [r {:keys [proof-run e spec-ns laws level target kernel-evidence opts]}]
   (let [r (cond-> r (:reuse proof-run) (assoc :reuse (:reuse proof-run)))
         r (assoc r :obligations (obligation-status (obligations* e) r))
-        r (assoc r :writ.spec/record (record-of e spec-ns laws r level))]
-    (assoc r :writ.spec/proof-evidence
-           (some-> (:evidence proof-run)
+        r (assoc r :writ.spec/record (record-of e spec-ns laws r level))
+        ev (some-> (:evidence proof-run)
                    (assoc :spec spec-ns :target target
-                          :sources (:hashes (:writ.spec/record r)))
-                   ((fn [ev] (let [ls (set (map :law (:laws ev)))
-                                   ks (filterv #(contains? ls (:law %)) (:laws kernel-evidence))]
-                               (cond-> ev (seq ks) (assoc :kernel (assoc kernel-evidence :laws ks))))))
-                   bundle/artifact))))
+                          :sources (:hashes (:writ.spec/record r))))
+        [kref ktext] (when ev (kernel-evidence-of kernel-evidence spec-ns opts))]
+    (cond-> (assoc r :writ.spec/proof-evidence
+                   (some-> ev (cond-> kref (assoc :kernel kref)) bundle/artifact))
+      ktext (assoc :writ.spec/kernel-evidence ktext))))
 
 (defn- held-to-baseline
   "Report r, failing when the spec is held to a baseline, other than the
@@ -731,7 +752,10 @@
   (when-let [path (:record opts)]
     (spit path (pr-str (:writ.spec/record r))))
   (when-let [path (:bundle opts)]
-    (spit-whole! (io/file path) (pr-str (:writ.spec/proof-evidence r))))
+    (spit-whole! (io/file path) (pr-str (:writ.spec/proof-evidence r)))
+    ;; the kernel evidence beside the bundle, as the bundle names it
+    (when-let [kref (:kernel (:writ.spec/proof-evidence r))]
+      (spit-whole! (bundle/kernel-evidence-file path kref) (:writ.spec/kernel-evidence r))))
   (assoc r :message (format-report (assoc r :machines machine-results
                                           :graphs graph-results
                                           :writ.spec/explain (:explain opts)))

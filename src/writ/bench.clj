@@ -20,8 +20,9 @@
       jolt -M:bench --reuse DIR --held-out DIR2    compare ranked lemma reuse
       jolt -M:bench --jobs 1 DIR                   one spec at a time (the default
                                                    is one a processor)
-      jolt -M:bench --kernel DIR                   also take each proved law to writ's
-                                                   kernel, and table what it checked
+      jolt -M:bench --kernel DIR                   also take each proved or tested law to
+                                                   writ's kernel, and table what it checked
+      jolt -M:bench --kernel-proved DIR            the same, the proved laws only
       jolt -M:bench --kernel-budget MS DIR         the same, MS a law (default 60000)"
   (:refer-clojure :exclude [compare])
   (:require [clojure.string :as str]
@@ -257,26 +258,34 @@
          (str/join ", " (for [[w n] winners] (str (name w) " " n))))))
 
 (def ^:private kernel-reasons
-  [:unsupported-type :unsupported-form :script-failed :budget :out-of-scope :axioms :error])
+  [:unsupported-type :unsupported-form :script-failed :budget :out-of-scope :axioms :throws :error])
 
 (defn kernel-table
-  "The rows of a --kernel run as text: per spec, the laws writ proved, how
-  many of them writ's kernel checked, and the others by reason; then the
-  totals."
+  "The rows of a --kernel run as text: per spec, the laws writ proved or
+  tested that were taken to the kernel, how many of each writ's kernel
+  checked, and the others by reason; then the totals."
   [rows]
-  (let [proved (filter #(and (:proved? %) (:kernel %)) rows)
+  (let [taken (filter #(and (#{:proved :tested :unproved} (:status %)) (:kernel %)
+                            (not= :not-proved (get-in % [:kernel :reason])))
+                      rows)
+        checked? #(= :kernel-checked (get-in % [:kernel :status]))
+        fmt (str "%-44s %6s %6s %7s %7s" (apply str (repeat (count kernel-reasons) " %6s")))
         line (fn [spec rs]
-               (let [by (frequencies (keep #(get-in % [:kernel :reason]) rs))]
-                 (apply format (str "%-44s %6s %7s" (apply str (repeat (count kernel-reasons) " %6s")))
-                        (str spec) (count rs)
-                        (count (filter #(= :kernel-checked (get-in % [:kernel :status])) rs))
+               (let [by (frequencies (keep #(get-in % [:kernel :reason]) rs))
+                     proved (filter :proved? rs)
+                     tested (remove :proved? rs)]
+                 (apply format fmt
+                        (str spec) (count proved) (count tested)
+                        (count (filter checked? proved)) (count (filter checked? tested))
                         (map #(get by % 0) kernel-reasons))))
-        specs (distinct (map :spec proved))]
-    (str (apply format (str "%-44s %6s %7s" (apply str (repeat (count kernel-reasons) " %6s")))
-                "spec" "proved" "kernel" ["type" "form" "script" "budget" "scope" "axioms" "error"])
+        specs (distinct (map :spec taken))]
+    (str (apply format fmt "spec" "proved" "tested" "k-prvd" "k-tstd"
+                ["type" "form" "script" "budget" "scope" "axioms" "throws" "error"])
          "\n"
-         (str/join "\n" (for [s specs] (line s (filter #(= s (:spec %)) proved))))
-         "\n" (line "total" proved))))
+         (str/join "\n" (for [s specs] (line s (filter #(= s (:spec %)) taken))))
+         "\n" (line "total" taken)
+         "\n(k-prvd, k-tstd: the proved and the tested laws writ's kernel checked; a tested"
+         "\n law the kernel checks keeps writ's status)")))
 
 (defn- show-compare [{:keys [gained lost slower faster new gone]}]
   (let [ks #(str/join ", " (map (fn [[s l]] (str s "/" l)) %))
@@ -354,8 +363,9 @@
                           (= "--reuse" (first as)) (recur (rest as) (assoc fl :reuse true) ns)
                           (= "--held-out" (first as)) (recur (rest as) (assoc fl :held-out (count ns)) ns)
                           (= "--jobs" (first as)) (recur (drop 2 as) (assoc fl :jobs (parse-long (second as))) ns)
-                          (= "--kernel" (first as)) (recur (rest as) (assoc fl :kernel (or (:kernel fl) true)) ns)
-                          (= "--kernel-budget" (first as)) (recur (drop 2 as) (assoc fl :kernel {:budget-ms (parse-long (second as))}) ns)
+                          (= "--kernel" (first as)) (recur (rest as) (update fl :kernel #(or % {})) ns)
+                          (= "--kernel-proved" (first as)) (recur (rest as) (update fl :kernel assoc :attempt :proved) ns)
+                          (= "--kernel-budget" (first as)) (recur (drop 2 as) (update fl :kernel assoc :budget-ms (parse-long (second as))) ns)
                           :else (recur (rest as) fl (conj ns (first as)))))
         specs-of (fn [names] (mapcat #(if (str/includes? % "/") (specs-in %) [(symbol %)]) names))]
     (when (:reuse flags)

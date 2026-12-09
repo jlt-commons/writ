@@ -70,3 +70,13 @@
       (is (re-find #"tune: \d+ gained, \d+ lost" report))
       (is (re-find #"held-out: \d+ gained, \d+ lost" report))
       (is (re-find #"candidates" report)))))
+
+(deftest a-kernel-table-counts-the-proved-and-the-tested-laws-the-kernel-checked
+  (let [row (fn [law status k] {:spec 's :law law :status status :proved? (= :proved status) :kernel k})
+        t (bench/kernel-table [(row 'a :proved {:status :kernel-checked})
+                               (row 'b :tested {:status :kernel-checked})
+                               (row 'c :tested {:status :not-checked :reason :script-failed})
+                               (row 'd :failed {:status :not-checked :reason :not-attempted})])
+        total (first (filter #(clojure.string/starts-with? % "total") (clojure.string/split-lines t)))]
+    (is (= ["total" "1" "2" "1" "1" "0" "0" "1" "0" "0" "0" "0" "0"]
+           (clojure.string/split total #"\s+")))))

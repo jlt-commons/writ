@@ -121,19 +121,28 @@
    :budget "out of time"
    :out-of-scope "a kind of law not taken to the kernel"
    :axioms "an axiom beyond the standard three"
-   :not-proved "not proved by writ"
+   :throws "it says something throws, which the model cannot show"
+   :not-proved "only tested by writ, and only proved laws were asked for"
+   :not-attempted "neither proved nor tested by writ"
    :error "an unexpected error"})
 
 (defn- report-kernel
-  "How many laws writ's kernel checked, when the check asked (:kernel), and
-  why the others were not."
+  "How many laws writ's kernel checked, when the check asked (:kernel), the
+  ones among them writ only tested, and why the others were not."
   [{:keys [kernel laws]}]
   (when kernel
-    (str "\n  " (:checked kernel) " of " (:laws kernel) " laws checked by writ's kernel"
-         (apply str (for [[reason n] (:not-checked kernel)
-                          :let [ls (keep #(when (= reason (get-in % [:kernel :reason])) (:law %)) laws)]]
-                      (str "\n    not checked, " (get kernel-reasons reason (name reason)) " (" n "): "
-                           (str/join ", " ls)))))))
+    (let [only-tested (keep #(when (and (= :kernel-checked (get-in % [:kernel :status]))
+                                        (not= :proved (:status %)))
+                               (:law %))
+                            laws)]
+      (str "\n  " (:checked kernel) " of " (:laws kernel) " laws checked by writ's kernel"
+           (when (seq only-tested)
+             (str "\n    proved by the kernel, though writ only tested them (" (count only-tested)
+                  "; their status is still writ's): " (str/join ", " only-tested)))
+           (apply str (for [[reason n] (:not-checked kernel)
+                            :let [ls (keep #(when (= reason (get-in % [:kernel :reason])) (:law %)) laws)]]
+                        (str "\n    not checked, " (get kernel-reasons reason (name reason)) " (" n "): "
+                             (str/join ", " ls))))))))
 
 (defn- report-profiles
   "The quantifier instantiation profile of each law that has one."

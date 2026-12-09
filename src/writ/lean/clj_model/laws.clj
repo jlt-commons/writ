@@ -37,8 +37,13 @@
    Anything else (Any, Double, Map, Set, Index, a recursive data type, a list of compound
    values) is :unsupported-type.
 
+   `(throws? e)` is modelled as `(let [_ e] false)` (throws-free): where the model answers,
+   e returns and `throws?` is false; where e throws the model makes no claim. So a law that
+   says nothing throws can be checked, and one that says something throws on some input
+   never is (reported :throws when the script fails on a law that uses throws?).
+
    Out of scope (reported :out-of-scope): a forall over fns, a nested forall or exists, an
-   exists law, `throws?`, graph obligations and steps.
+   exists law, graph obligations and steps.
 
    Untrusted: this namespace, the translator and the script only produce theorems; the kernel
    checks them. What a checked theorem means for the Clojure code rests on the model and the
@@ -67,7 +72,9 @@
    :budget "the proof ran out of its time budget"
    :out-of-scope "a kind of law the kernel route does not take yet"
    :axioms "its theorems rest on an axiom beyond propext, Quot.sound and Classical.choice"
-   :not-proved "writ did not prove it, and only proved laws are attempted"
+   :throws "it uses throws?, and the script did not prove it: the model can show that nothing throws, never that something does"
+   :not-proved "writ only tested it, and the check asked for proved laws only"
+   :not-attempted "writ neither proved nor tested it (it failed, is vacuous, or is closed or witnessed)"
    :error "the route failed unexpectedly"})
 
 (defn- unsupported! [kind msg & [data]]
@@ -251,8 +258,29 @@
 (defn- check-scope! [body]
   (doseq [f (tree-seq coll? seq body)]
     (cond (head? f "forall") (unsupported! :out-of-scope "a nested forall")
-          (head? f "exists") (unsupported! :out-of-scope "an exists")
-          (head? f "throws?") (unsupported! :out-of-scope "throws? (a law about throwing needs a none-tolerant goal)"))))
+          (head? f "exists") (unsupported! :out-of-scope "an exists"))))
+
+(defn- throws-free
+  "Form f with each `(throws? e)` in it as `(let [_ e] false)`.
+
+   writ's `throws?` is true when evaluating e (realising every lazy seq in its value) throws
+   anything but a writ error, false when it returns. The model answers `some v` for e only
+   when Jolt returns a value whose EDN is v, so fully realised; so where the model answers
+   for `(let [_ e] false)` it answers `some false`, which is `throws?`'s value there. Where e
+   throws, or the model makes no claim, it answers `none`, and so does the law: the model
+   cannot tell a throw from no claim. A law is checked only when its model answers `some
+   true` on every input, so a law that says something throws on some input is never
+   checked; one that says nothing throws can be."
+  [f]
+  (cond (and (head? f "throws?") (= 2 (count f))) (list 'clojure.core/let ['_ (throws-free (second f))] false)
+        (seq? f) (apply list (map throws-free f))
+        (vector? f) (mapv throws-free f)
+        (map? f) (into {} (map (fn [[k v]] [(throws-free k) (throws-free v)])) f)
+        (set? f) (set (map throws-free f))
+        :else f))
+
+(defn- says-throws? [prop]
+  (boolean (some #(head? % "throws?") (tree-seq coll? seq prop))))
 
 (defn- body-form
   "The law's body as a Clojure expression whose truthiness is the law's: an implication's
@@ -277,7 +305,7 @@
           :let [binders (vec (mapcat :binders cs))
                 hyps (vec (mapcat :hyps cs))
                 lets (vec (mapcat (fn [[x _] c] [x (:form c)]) bs cs))
-                checked (list 'if (body-form body) true '(throw (ex-info "the law does not hold" {})))
+                checked (list 'if (body-form (throws-free body)) true '(throw (ex-info "the law does not hold" {})))
                 guarded (if (seq hyps) (list 'if (cons 'clojure.core/and hyps) checked true) checked)]]
       {:params (vec (mapcat (fn [[p t _]] [p :- t]) binders))
        :codecs (mapv #(nth % 2) binders)
@@ -331,7 +359,13 @@
                  (b/prove-conforms! n [])
                  (recur more (inc i) (conj thms {:name (str n ".conforms") :model (str n ".clj")
                                                  :codecs (mapv :enc (:codecs f))})))))))
-       (catch Throwable t (classify t (> (System/nanoTime) deadline))))
+       (catch Throwable t
+         (let [o (classify t (> (System/nanoTime) deadline))]
+           (if (and (= :script-failed (:reason o)) (says-throws? prop))
+             (outcome :throws (str "the model's script did not prove it, and it uses throws?: the"
+                                   " model cannot show a throw (where Clojure throws it makes no"
+                                   " claim), only that nothing throws; " (:detail o)))
+             o))))
      :ms (ms))))
 
 ;; ── The session ─────────────────────────────────────────────────────────────────────────
@@ -374,18 +408,37 @@
       (:detail o) (assoc :detail (:detail o))
       (:ms o) (assoc :ms (:ms o)))))
 
+(def ^:private attempted
+  "writ's statuses of the laws each :attempt takes to the kernel."
+  {:proved #{:proved}
+   :tested #{:proved :tested :unproved}})
+
+(defn- attempt-set [opts]
+  (case (:attempt opts :tested)
+    :proved (attempted :proved)
+    (:tested :all) (attempted :tested)
+    (throw (ex-info (str "the kernel's :attempt is :tested (the default) or :proved, had: "
+                         (pr-str (:attempt opts)))
+                    {:writ/error true}))))
+
+(defn- skipped
+  "Why a law of status s is not attempted, under the statuses taken."
+  [s taken]
+  (if (and (#{:tested :unproved} s) (not (taken s)))
+    {:kernel :not-checked :reason :not-proved}
+    {:kernel :not-checked :reason :not-attempted :detail (str "writ's status is " (name s))}))
+
 (defn- check-laws*
   "check-laws, in the session."
   [spec-ns results tenv opts]
   (ensure-session!)
   (forget-sources!)
-  (let [outcomes (mapv (fn [r]
+  (let [taken (attempt-set opts)
+        outcomes (mapv (fn [r]
                          (cond (:lemma r) nil
                                (out-of-scope-kind r) {:kernel :not-checked :reason :out-of-scope
                                                       :detail (out-of-scope-kind r)}
-                               (not (or (= :proved (:status r))
-                                        (and (= :all (:attempt opts)) (#{:tested :unproved} (:status r)))))
-                               {:kernel :not-checked :reason :not-proved}
+                               (not (taken (:status r))) (skipped (:status r) taken)
                                :else (check-law spec-ns (:law r) (:prop r) tenv opts)))
                        results)
         checked (keep-indexed (fn [i o] (when (= :checked (:kernel o))
@@ -401,21 +454,25 @@
 (defn check-laws
   "writ's law results of spec `spec-ns` (each with its qualified :prop and :status), each
    but a lemma given a :kernel entry: {:status :kernel-checked …} or {:status :not-checked
-   :reason k :detail s}. Only proved laws are attempted (:not-proved otherwise), unless
-   opts :attempt is :all: then a law writ only tested is attempted too (never a failed or
-   vacuous one). opts: :budget-ms per law (default 60000). Returns {:results … :evidence {:export s :laws […]}}
-   (:evidence nil when no law was checked). Runs in this process's writ.lean session: the
-   first call admits Init (about a minute)."
+   :reason k :detail s}. The laws writ proved and the ones it only tested are attempted (a
+   failed, vacuous, closed or witnessed one is :not-attempted); opts :attempt :proved
+   attempts only the proved ones (:not-proved for the rest). A tested law the kernel checks
+   keeps writ's :status: the kernel's verdict is its :kernel entry alone. opts: :budget-ms
+   per law (default 60000). Returns {:results … :evidence {:export s :laws […]}} (:evidence
+   nil when no law was checked). Runs in this process's writ.lean session: the first call
+   admits Init (about a minute)."
   [spec-ns results tenv opts]
   ;; one check at a time: the session is this process's writ.lean environment
   (locking base-env
     (check-laws* spec-ns results tenv opts)))
 
 (defn coverage
-  "The report's kernel summary of results: how many laws were kernel-checked, and the others
-   by reason."
+  "The report's kernel summary of results: how many laws were kernel-checked, how many of
+   those writ only tested (:tested-checked), and the others by reason."
   [results]
-  (let [ks (keep :kernel results)]
+  (let [ks (keep :kernel results)
+        checked? #(= :kernel-checked (get-in % [:kernel :status]))]
     {:checked (count (filter #(= :kernel-checked (:status %)) ks))
+     :tested-checked (count (filter #(and (checked? %) (not= :proved (:status %))) results))
      :laws (count ks)
      :not-checked (into (sorted-map) (frequencies (keep :reason ks)))}))
