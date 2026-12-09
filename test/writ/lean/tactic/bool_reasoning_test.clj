@@ -26,6 +26,7 @@
 
   Ported from Ansatz's test/ansatz/tactic/bool_reasoning_test.clj (Apache 2.0). See NOTICE."
   (:require [clojure.test :refer [deftest is testing]]
+            [writ.lean.test-env]
             [writ.lean.core :as a]
             [writ.lean.core-support :as fixtures]))
 

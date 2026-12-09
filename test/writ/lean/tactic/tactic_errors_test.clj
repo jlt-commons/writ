@@ -3,6 +3,7 @@
 
   Ported from Ansatz's test/ansatz/tactic/tactic_errors_test.clj (Apache 2.0). See NOTICE."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [writ.lean.test-env]
             [writ.lean.core :as a]
             [writ.lean.core-support :as fixtures]))
 

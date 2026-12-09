@@ -5,6 +5,7 @@
 
   Ported from Ansatz's test/ansatz/tactic/unfold_test.clj (Apache 2.0). See NOTICE."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [writ.lean.test-env]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.meta.rec-ext :as rec-ext]

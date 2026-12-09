@@ -3,6 +3,7 @@
 
   Ported from Ansatz's test/ansatz/tactic/nat_equations_test.clj (Apache 2.0). See NOTICE."
   (:require [clojure.test :refer [deftest is use-fixtures]]
+            [writ.lean.test-env]
             [writ.lean.core :as a]
             [writ.lean.core-support :as fixtures]
             [writ.lean.eqns :as eqns]

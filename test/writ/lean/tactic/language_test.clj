@@ -3,6 +3,7 @@
 
   Ported from Ansatz's test/ansatz/tactic/language_test.clj (Apache 2.0). See NOTICE."
   (:require [clojure.test :refer [deftest is use-fixtures testing]]
+            [writ.lean.test-env]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]

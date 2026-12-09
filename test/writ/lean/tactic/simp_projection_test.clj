@@ -5,6 +5,7 @@
 
    Ported from Ansatz's test/ansatz/tactic/simp_projection_test.clj (Apache 2.0). See NOTICE."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [writ.lean.test-env]
             [writ.lean.core-support :as core-support]
             [writ.lean.core :as a]
             [writ.lean.env :as env]

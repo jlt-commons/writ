@@ -3,6 +3,7 @@
 
   Ported from Ansatz's test/ansatz/tactic/local_context_test.clj (Apache 2.0). See NOTICE."
   (:require [clojure.test :refer [deftest is use-fixtures testing]]
+            [writ.lean.test-env]
             [writ.lean.core :as a]
             [writ.lean.config :as config]
             [writ.lean.meta :as meta]
