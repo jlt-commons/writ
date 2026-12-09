@@ -335,6 +335,9 @@
           (or over? (= :writ.lean/budget (:kind d))) (outcome :budget (ex-message t))
           (= :clj/refused (:kind d)) (outcome :unsupported-form (str (name (:reason d)) ": " (pr-str (:form d))))
           (= :clj-model/no-codec (:kind d)) (outcome :unsupported-type (ex-message t))
+          ;; the meta layer and tactics fail with ex-info; anything else (a missing
+          ;; namespace, a host error) is not the script's failure
+          (not (instance? clojure.lang.ExceptionInfo t)) (outcome :error (or (ex-message t) (str t)))
           :else (outcome :script-failed (first (str/split-lines (or (ex-message t) (str t))))))))
 
 (defn- prove-cases

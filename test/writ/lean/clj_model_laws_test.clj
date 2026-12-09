@@ -82,6 +82,12 @@
                  {} {:budget-ms 1})]
     (is (= [:not-checked :budget] [(:kernel r) (:reason r)]))))
 
+(deftest a-failure-before-the-proof-is-an-error-not-a-script-failure
+  (let [r (do (kl/ensure-session!)
+              (kl/check-law 'writ.spec-demo.no-such-spec 'missing '(forall [x Nat] (= x x)) {} {}))]
+    (is (= :not-checked (:kernel r)))
+    (is (= :error (:reason r)) (pr-str r))))
+
 (deftest a-fn-with-no-source-is-refused-not-assumed
   (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/same x) x)))]
     (is (= :not-checked (:kernel r)))
