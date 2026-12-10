@@ -19,6 +19,14 @@ jobs:
           sudo apt-get install -y liblz4-1 zlib1g libtinfo6
           curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version "$JOLT_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # Maven Central rate-limits shared runners (HTTP 429); fetch deps once per deps.edn
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.jolt/gitlibs
+          key: deps-${{ hashFiles('**/deps.edn') }}
+          restore-keys: deps-
       - name: writ tests
         run: jolt -M:test
 
@@ -73,6 +81,14 @@ jobs:
           sudo apt-get install -y liblz4-1 zlib1g libtinfo6
           curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version "$JOLT_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # Maven Central rate-limits shared runners (HTTP 429); fetch deps once per deps.edn
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.jolt/gitlibs
+          key: deps-${{ hashFiles('**/deps.edn') }}
+          restore-keys: deps-
       # proofs found before; writ takes one only when writ, the spec and the
       # code are all unchanged, so an older cache is safe to start from
       - uses: actions/cache@v4
