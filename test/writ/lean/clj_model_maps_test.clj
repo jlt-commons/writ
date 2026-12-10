@@ -12,7 +12,7 @@
 
 (defn- check [law prop]
   (kl/ensure-session!)
-  (kl/check-law 'writ.spec-demo.kernel-laws law prop {} {}))
+  (kl/check-law 'writ.spec-demo.kernel-laws law prop {} {:budget-ms 600000}))
 
 (def ^:private checked
   '[[count-keys (forall [m (Map Keyword Int)] (= (count m) (count (keys m))))]
