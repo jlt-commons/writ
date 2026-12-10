@@ -104,15 +104,22 @@
          (when-let [n (report-least-held ts)]
            (str " (each on at least " n " inputs that met its hypothesis)")))))
 
+(defn- kernel-checked? [r] (= :kernel-checked (get-in r [:kernel :status])))
+
 (defn- report-totality
   "How many signed fns were proved to return on every input their anns
-  admit, and which only ran without throwing."
+  admit, those writ's kernel proved though writ only tested them, and
+  which only ran without throwing."
   [proof laws]
   (when-let [{:keys [proved fns]} (:total proof)]
-    (let [ts (keep #(when (and (:totality %) (= :test (:evidence %))) (:fn %)) laws)]
+    (let [tested (filter #(and (:totality %) (= :test (:evidence %))) laws)
+          {ks true ts false} (group-by (comp boolean kernel-checked?) tested)]
       (str "\n  " proved " of " fns " signed fns proved total"
+           (when (seq ks)
+             (str " (" (count ks) " by the kernel, though writ only tested them: "
+                  (str/join ", " (map :fn ks)) ")"))
            (when (seq ts)
-             (str "; threw on no test, not proved: " (str/join ", " ts)
+             (str "; threw on no test, not proved: " (str/join ", " (map :fn ts))
                   (when (= :proved (:require proof))
                     " (:require :total asks for their proof too)")))))))
 
@@ -133,23 +140,31 @@
 
 (def ^:private kernel-reasons reasons/reasons)
 
-(defn- report-kernel
-  "How many laws writ's kernel checked, when the check asked (:kernel), the
+(defn- report-kernel-count
+  "How many of laws, of which summary counts n, writ's kernel checked, the
   ones among them writ only tested, and why the others were not."
+  [summary laws n what]
+  (let [only-tested (keep #(when (and (kernel-checked? %) (not= :proved (:status %))) (:law %)) laws)]
+    (str "\n  " (:checked summary) " of " n " " what " checked by writ's kernel"
+         (when (seq only-tested)
+           (str "\n    proved by the kernel, though writ only tested them (" (count only-tested)
+                "; their status is still writ's): " (str/join ", " only-tested)))
+         (apply str (for [[reason c] (:not-checked summary)
+                          :let [ls (keep #(when (= reason (get-in % [:kernel :reason])) (:law %)) laws)]]
+                      (str "\n    not checked, " (get kernel-reasons reason (name reason)) " (" c "): "
+                           (str/join ", " ls)))))))
+
+(defn- report-kernel
+  "How many laws writ's kernel checked, when the check asked (:kernel), and
+  of the signed fns' totality laws apart."
   [{:keys [kernel laws]}]
   (when kernel
-    (let [only-tested (keep #(when (and (= :kernel-checked (get-in % [:kernel :status]))
-                                        (not= :proved (:status %)))
-                               (:law %))
-                            laws)]
-      (str "\n  " (:checked kernel) " of " (:laws kernel) " laws checked by writ's kernel"
-           (when (seq only-tested)
-             (str "\n    proved by the kernel, though writ only tested them (" (count only-tested)
-                  "; their status is still writ's): " (str/join ", " only-tested)))
-           (apply str (for [[reason n] (:not-checked kernel)
-                            :let [ls (keep #(when (= reason (get-in % [:kernel :reason])) (:law %)) laws)]]
-                        (str "\n    not checked, " (get kernel-reasons reason (name reason)) " (" n "): "
-                             (str/join ", " ls))))))))
+    (let [{tot true ls false} (group-by #(boolean (:totality %)) laws)
+          total (:total kernel)]
+      (str (when (or (pos? (:laws kernel)) (nil? total))
+             (report-kernel-count kernel ls (:laws kernel) "laws"))
+           (when total
+             (report-kernel-count total tot (:fns total) "signed fns' totality laws"))))))
 
 (defn- report-profiles
   "The quantifier instantiation profile of each law that has one."
@@ -526,21 +541,30 @@
 
 (defn- report-unproved-law
   "Law l, tested but required to be proved, and how to prove it or say why not."
-  [{l :law why :unproved need :require stuck :stuck g :graph}]
+  [{l :law why :unproved need :require stuck :stuck g :graph totality :totality}]
   ;; a graph's law is let off proof in the graph, by its state and step
   (let [[_ state step] (when g (str/split (str l) #":"))
         step (some-> step (str/replace #"[.#].*$" ""))]
     (str "\n\nlaw `" l "` is tested, not proved, and the "
-         (if need "law" "spec") " requires proof"
+         ;; a totality law's need is the spec's :require :total, set on it
+         (if (and need (not totality)) "law" "spec") " requires proof"
          "\n  the prover: " (or why "no proof found")
          (format-stuck stuck)
-         "\n  Prove it: state it in terms the prover models, or state the lemma"
-         "\n  it needs as a law of its own.  If it cannot be proved yet, say why"
-         (if (and g state step)
-           (str " in the graph, and every report will show it:"
-                "\n  (graph " g " {... :tested {[:" state " " step "] \"...\"}})")
-           (str "\n  on the law, and every report will show it:"
-                "\n  (law " l " {:require :tested :because \"...\"} ...)")))))
+         (if totality
+           ;; writ makes a fn's totality law: there is no law of the spec's
+           ;; to say why on, and one of its name would be a second
+           (str "\n  Prove it: state the lemma it needs as a law of its own, or check the"
+                "\n  spec with {:kernel true}: writ's kernel may prove it.  If it cannot be"
+                "\n  proved yet, ask for :require :proved, under which a fn's totality"
+                "\n  need only be tested:"
+                "\n  (spec ... {:require :proved})")
+           (str "\n  Prove it: state it in terms the prover models, or state the lemma"
+                "\n  it needs as a law of its own.  If it cannot be proved yet, say why"
+                (if (and g state step)
+                  (str " in the graph, and every report will show it:"
+                       "\n  (graph " g " {... :tested {[:" state " " step "] \"...\"}})")
+                  (str "\n  on the law, and every report will show it:"
+                       "\n  (law " l " {:require :tested :because \"...\"} ...)")))))))
 
 (defn- report-unproved-laws
   "Each law other than termination that is tested but required to be proved."

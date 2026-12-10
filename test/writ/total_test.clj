@@ -73,7 +73,10 @@
     (is (not (:ok r)))
     (is (= :unproved (:status (law-result r 'total-of:total))))
     (is (= :proved (:status (law-result r 'twice:total))))
-    (is (str/includes? (:message r) "of totality too") (:message r))))
+    (is (str/includes? (:message r) "of totality too") (:message r))
+    (testing "its advice is one a spec can take: a totality law is no law of the spec's to relax"
+      (is (not (str/includes? (:message r) "(law total-of:total {:require :tested")) (:message r))
+      (is (str/includes? (:message r) "{:kernel true}") (:message r)))))
 
 (deftest weakening-total-to-proved-is-a-weaker-spec
   (let [strong (spec/check 'writ.spec-demo.total-walk-spec {:seed 42 :adequacy false :require :total})

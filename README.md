@@ -1070,8 +1070,12 @@ refinement instead of letting it throw where its ann says it returns.
 Totality is an obligation, `total.f`. Under `{:require :proved}` it only
 has to be tested, since collection walks would otherwise need proofs
 writ cannot give; `{:require :total}` asks for every law to be proved,
-each fn's totality included. `attest` counts going from `:total` to
-`:proved` as lowering what each totality law requires.
+each fn's totality included. A totality law writ only tested meets
+`:require :total` when writ's kernel checks it (`{:kernel true}`, see
+[Laws checked by writ's kernel](#laws-checked-by-writs-kernel)); the
+report then counts that fn as proved total, by the kernel. `attest` counts
+going from `:total` to `:proved` as lowering what each totality law
+requires.
 
 ### Helper recommendations
 
@@ -1931,7 +1935,8 @@ port of Lean 4's kernel (`writ.kernel`):
 (spec/check 'my.sort-spec {:kernel true :bundle "sort-proof.edn"})
 ;; each law's :kernel is {:status :kernel-checked ...}
 ;;                    or {:status :not-checked :reason :script-failed ...}
-;; the report's :kernel is {:checked 5 :tested-checked 2 :laws 6 :not-checked {:script-failed 1}}
+;; the report's :kernel is {:checked 5 :tested-checked 2 :laws 6 :not-checked {:script-failed 1}
+;;                          :total {:checked 5 :tested-checked 2 :fns 6 :not-checked {...}}}
 ```
 
 The law `(forall [x T ...] body)` becomes a Clojure function of its bound
@@ -1954,6 +1959,13 @@ A law writ only tested is attempted too, and when the kernel checks it the
 report says so: `proved by the kernel, though writ only tested them (2; their
 status is still writ's): ...`. Its `:status` stays `:tested` and `:require
 :proved` is not met by it; the kernel's verdict is only its `:kernel` entry.
+The signed fns' totality laws are counted apart, under `:total`, as writ's
+proof count has them. One exception to the rule above: a fn's totality law
+the kernel checks meets `{:require :total}`, so the fn counts as proved total
+(`6 of 6 signed fns proved total (2 by the kernel, though writ only tested
+them: ...)`). Its bundle names those laws in its kernel reference
+(`:required`), and `bundle/verify` fails them (`:kernel-required-unverified`)
+unless the kernel evidence file is there and checks again.
 `{:kernel {:attempt :proved}}` takes only the proved laws (the tested ones are
 then `:not-proved`).
 

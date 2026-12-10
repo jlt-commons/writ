@@ -334,10 +334,22 @@
       (is (= :kernel-checked (:status (k 'a-label-is-a-string))))
       (is (= :kernel-checked (:status (k 'an-area-is-not-negative))))
       (is (#{:tested :unproved} (:status (by 'a-label-is-a-string))))))
-  (is (= {:checked 10 :tested-checked 4 :laws 12 :not-checked {:script-failed 2}} (:kernel @report)))
-  (is (str/includes? (:message @report) "10 of 12 laws checked by writ's kernel"))
-  (is (re-find #"proved by the kernel, though writ only tested them \(4[^)]*\): a-label-is-a-string, an-area-is-not-negative, double-all:total, label:total"
-               (:message @report)))
+  (testing "the signed fns' totality laws are counted apart, as writ's proof count does"
+    (is (= {:checked 5 :tested-checked 2 :laws 6 :not-checked {:script-failed 1}
+            :total {:checked 5 :tested-checked 2 :fns 6 :not-checked {:script-failed 1}}}
+           (:kernel @report)))
+    (is (str/includes? (:message @report) "5 of 6 laws checked by writ's kernel"))
+    (is (re-find #"proved by the kernel, though writ only tested them \(2[^)]*\): a-label-is-a-string, an-area-is-not-negative\n"
+                 (:message @report)))
+    (is (str/includes? (:message @report) "5 of 6 signed fns' totality laws checked by writ's kernel"))
+    (is (re-find #"proved by the kernel, though writ only tested them \(2[^)]*\): double-all:total, label:total\n"
+                 (:message @report)))
+    (is (re-find #"not checked, [^\n]*\(1\): total:total" (:message @report))))
+  (testing "a fn the kernel proved total is proved total, though writ only tested it"
+    (is (= {:proved 6 :kernel 2 :tested 0 :fns 6} (get-in @report [:proof :total])))
+    (is (str/includes? (:message @report)
+                       "6 of 6 signed fns proved total (2 by the kernel, though writ only tested them: double-all, label)")
+        (:message @report)))
   (testing "the statuses and :require are as they are without :kernel"
     (let [plain (spec/check 'writ.spec-demo.kernel-laws-spec {})]
       (is (= (map (juxt :law :status) (:laws plain)) (map (juxt :law :status) (:laws @report))))
@@ -349,8 +361,12 @@
   (let [r (spec/check 'writ.spec-demo.kernel-laws-spec {:kernel {:attempt :proved}})
         by (into {} (map (juxt :law :kernel)) (:laws r))]
     (is (= [:not-checked :not-proved] ((juxt :status :reason) (by 'a-label-is-a-string))))
-    (is (= {:checked 6 :tested-checked 0 :laws 12 :not-checked {:not-proved 4 :script-failed 2}} (:kernel r)))
-    (is (str/includes? (:message r) "6 of 12 laws checked by writ's kernel"))))
+    (is (= {:checked 3 :tested-checked 0 :laws 6 :not-checked {:not-proved 2 :script-failed 1}
+            :total {:checked 3 :tested-checked 0 :fns 6 :not-checked {:not-proved 2 :script-failed 1}}}
+           (:kernel r)))
+    (is (str/includes? (:message r) "3 of 6 laws checked by writ's kernel"))
+    (is (str/includes? (:message r) "4 of 6 signed fns proved total; threw on no test, not proved: double-all, label")
+        "a totality law the kernel did not check is as writ left it")))
 
 (deftest a-law-writ-did-not-hold-is-not-attempted
   (kl/ensure-session!)
@@ -459,6 +475,64 @@
             "a law the bundle does not name")
         (is (= :kernel-unsafe-declaration
                (forged "axiom.bundle" (edit-evidence ev #(update % :export str "\n{\"axiom\":{\"name\":0,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}")))))))))
+
+;; ── :require :total met by the kernel ─────────────────────────────────────────────────
+
+(def ^:private total-bundle-path
+  (str (System/getProperty "java.io.tmpdir") "/writ-kernel-total-" (System/nanoTime) ".bundle"))
+
+(def ^:private total-report
+  (delay (spec/check 'writ.spec-demo.kernel-total-spec
+                     {:adequacy false :kernel true :bundle total-bundle-path})))
+
+(deftest a-kernel-checked-totality-law-meets-require-total
+  (testing "without the kernel, two fns writ only tested fail :require :total"
+    (let [plain (spec/check 'writ.spec-demo.kernel-total-spec {:adequacy false})]
+      (is (not (:ok plain)))
+      (is (= #{'double-all:total 'label:total}
+             (set (keep #(when (= :unproved (:status %)) (:law %)) (:laws plain)))))
+      (is (= {:proved 4 :tested 2 :fns 6} (get-in plain [:proof :total])))
+      (is (str/includes? (:message plain) "4 of 6 signed fns proved total; threw on no test, not proved: double-all, label"))))
+  (testing "with it, the kernel's proof of their totality is the proof :require :total asks for"
+    (let [r @total-report
+          by (into {} (map (juxt :law identity)) (:laws r))]
+      (is (:ok r) (:message r))
+      (doseq [l '[double-all:total label:total]]
+        (is (= [:tested :test :proved :kernel-checked]
+               ((juxt :status :evidence :require (comp :status :kernel)) (by l)))
+            "writ's status and evidence stay writ's; the kernel's is its :kernel entry"))
+      (is (= {:proved 6 :kernel 2 :tested 0 :fns 6} (get-in r [:proof :total])))
+      (is (str/includes? (:message r) "6 of 6 signed fns proved total (2 by the kernel, though writ only tested them: double-all, label)")
+          (:message r))))
+  (testing "a kernel that does not take them leaves them unmet"
+    (let [r (spec/check 'writ.spec-demo.kernel-total-spec {:adequacy false :kernel {:attempt :proved}})]
+      (is (not (:ok r)))
+      (is (= :unproved (:status (first (filter #(= 'label:total (:law %)) (:laws r)))))))))
+
+(deftest a-bundle-replays-the-kernel-evidence-require-total-rests-on
+  @total-report
+  (let [b (edn/read-string (slurp total-bundle-path))
+        kf (bundle/kernel-evidence-file total-bundle-path (:kernel b))
+        ev (slurp kf)]
+    (testing "the bundle names the laws whose required proof is the kernel's"
+      (is (= '[double-all:total label:total] (get-in b [:kernel :required]))))
+    (testing "verified, the kernel checks them again"
+      (let [r (bundle/verify total-bundle-path)]
+        (is (:ok r) (pr-str (select-keys r [:error :detail])))
+        (is (= '[double-all:total label:total] (:kernel-required r)))))
+    (testing "with no evidence to check, the requirement is not taken on trust"
+      (let [m (verify-with "total-missing.bundle" b nil)]
+        (is (= :kernel-required-unverified (:error m)) (pr-str m))
+        (is (= '[double-all:total label:total] (get-in m [:detail :laws]))))
+      (is (= :kernel-required-unverified (:error (bundle/verify b))) "a bundle value with no file named")
+      (is (:ok (bundle/verify b {:kernel-file kf}))))
+    (testing "evidence the kernel refuses fails the requirement with it"
+      (is (= :kernel-evidence-mismatch (:error (verify-with "total-edited.bundle" b (str ev " "))))))
+    (testing "a required law the evidence does not check is refused"
+      (is (= :invalid-bundle
+             (:error (bundle/verify (reid (update-in b [:kernel :required] conj 'add-commutes:nope)) {:kernel-file kf}))))
+      (is (= :invalid-bundle
+             (:error (bundle/verify (reid (assoc-in b [:kernel :required] [])) {:kernel-file kf})))))))
 
 ;; ── A forall over fns ───────────────────────────────────────────────────────────────────
 

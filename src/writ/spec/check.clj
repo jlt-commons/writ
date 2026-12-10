@@ -30,7 +30,7 @@
             [writ.spec.instrument :refer [component-laws entry unwrap! unwritten? wrap!]]
             [writ.spec.report :refer [format-report]]
             [writ.spec.prove :refer [*using* ambiguous-names erase-law proof-coverage prove-laws
-             require-evidence spit-whole! step-fns validate-law-names! writ-version]]
+             kernel-proved-total? require-evidence spit-whole! step-fns validate-law-names! writ-version]]
             [writ.spec.obligations :refer [assumption-results assumption-weakenings
              assumptions-used-weakenings contradictions law-weakenings obligation-status
              obligation-weakenings obligations* question-weakenings record-of weakening-text
@@ -433,22 +433,17 @@
 
 (defn- with-more-trials
   "State st with the prover's results, a law it could not prove given
-  more trials, each held to the evidence its level asks."
-  [{:keys [proof-run timed e ctx opts spec-ns target proof-e anns seed laws level] :as st}]
-  (let [results (-> (:results proof-run)
-                    ;; a law the prover could not prove rests on its
-                    ;; tests alone, so it gets more of them
-                    ((fn [rs] (timed :more-trials
-                                     #(let [wrapped (wrap! e)]
-                                        (try (cond-> (more-trials ctx rs opts spec-ns target (:ns proof-e) @writ-version)
-                                               ;; and where the order of tied items decides
-                                               (seq (:writ.spec/tie-sorts opts))
-                                               (tie-trials ctx anns target (:writ.spec/tie-sorts opts) (or seed 42)))
-                                             (finally (unwrap! wrapped)))))))
-                    (require-evidence
-                      ;; a lemma is there to be cited, so it must be proved
-                      (mapv #(if (:lemma %) (assoc-in % [:opts :require] :proved) %) laws)
-                      level))]
+  more trials."
+  [{:keys [proof-run timed e ctx opts spec-ns target proof-e anns seed] :as st}]
+  ;; a law the prover could not prove rests on its tests alone, so it
+  ;; gets more of them
+  (let [results (timed :more-trials
+                       #(let [wrapped (wrap! e)]
+                          (try (cond-> (more-trials ctx (:results proof-run) opts spec-ns target (:ns proof-e) @writ-version)
+                                 ;; and where the order of tied items decides
+                                 (seq (:writ.spec/tie-sorts opts))
+                                 (tie-trials ctx anns target (:writ.spec/tie-sorts opts) (or seed 42)))
+                               (finally (unwrap! wrapped)))))]
     (assoc st :results (unqualify-detail target spec-ns results))))
 
 (defn- with-kernel
@@ -464,6 +459,16 @@
       (assoc st :results results :kernel-evidence evidence
              :kernel-summary ((requiring-resolve 'writ.lean.clj-model.laws/coverage) results)))
     st))
+
+(defn- with-required-evidence
+  "State st with each law held to the evidence its level asks, once the
+  kernel, when it ran, has given its own."
+  [{:keys [results laws level] :as st}]
+  (assoc st :results (require-evidence
+                       results
+                       ;; a lemma is there to be cited, so it must be proved
+                       (mapv #(if (:lemma %) (assoc-in % [:opts :require] :proved) %) laws)
+                       level)))
 
 (defn- adequacy-props
   "The props of the results and the spec's machines a stand-in must
@@ -736,17 +741,29 @@
   [spec-ns opts]
   (str (if-let [b (:bundle opts)] (.getName (io/file b)) (str spec-ns ".bundle")) ".kernel.edn"))
 
+(defn- kernel-required
+  "The laws of results that need proof and have only the kernel's: a
+  fn's totality law writ only tested, which its kernel checked."
+  [results]
+  (vec (for [r results
+             :when (and (kernel-proved-total? r) (= :proved (:require r)) (= :test (:evidence r)))]
+         (:law r))))
+
 (defn- kernel-evidence-of
   "[reference text] of the kernel evidence of the laws writ's kernel
   checked, the tested ones with the proved: the text of the evidence file,
-  and the bundle's reference to it. nil when the kernel checked none."
-  [kernel-evidence spec-ns opts]
-  (let [ks (vec (:laws kernel-evidence))]
+  and the bundle's reference to it, with the laws of results whose
+  required proof is the kernel's (:required). nil when the kernel checked
+  none."
+  [kernel-evidence results spec-ns opts]
+  (let [ks (vec (:laws kernel-evidence))
+        required (kernel-required results)]
     (when (seq ks)
       (let [text (pr-str {:writ.kernel/evidence 1 :spec spec-ns
                           :laws ks :export (:export kernel-evidence)})]
-        [{:file (kernel-evidence-name spec-ns opts) :sha256 (hash/sha256 text)
-          :laws (mapv :law ks)}
+        [(cond-> {:file (kernel-evidence-name spec-ns opts) :sha256 (hash/sha256 text)
+                  :laws (mapv :law ks)}
+           (seq required) (assoc :required required))
          text]))))
 
 (defn- with-record
@@ -759,7 +776,7 @@
         ev (some-> (:evidence proof-run)
                    (assoc :spec spec-ns :target target
                           :sources (:hashes (:writ.spec/record r))))
-        [kref ktext] (when ev (kernel-evidence-of kernel-evidence spec-ns opts))]
+        [kref ktext] (when ev (kernel-evidence-of kernel-evidence (:laws r) spec-ns opts))]
     (cond-> (assoc r :writ.spec/proof-evidence
                    (some-> ev (cond-> kref (assoc :kernel kref)) bundle/artifact))
       ktext (assoc :writ.spec/kernel-evidence ktext))))
@@ -814,6 +831,7 @@
                    with-proof-run
                    with-more-trials
                    with-kernel
+                   with-required-evidence
                    with-adequacy
                    with-law-summary
                    with-code-results)]
