@@ -1,6 +1,8 @@
 (ns writ.spec.returns
-  "What a step fn's code can return, read from its source without running
-  it.  The fn is lowered (writ.lower, through Jolt's own macroexpansion)
+  "What a fn's code can return, and which steps it calls, read from its
+  source without running it.  It is writ's one reading of a behaviour
+  spec's code: the steps' outcomes (writ.spec.behaviour) and the routing
+  between them (writ.spec.routing) are both read from these paths.  The fn is lowered (writ.lower, through Jolt's own macroexpansion)
   and each return path followed: through if, case, let, do, loop and try,
   into the target's own fns it calls, and through a local to what it was
   bound to.  A path that throws returns nothing.
@@ -14,8 +16,15 @@
                        result of a call writ does not read, a tag that is
                        computed
 
+    {:call step ...}   the result of a call of a step: the run goes on
+                       there (with :steps)
+
   and carries :form, the returned form, :when, the tests on the way to
-  it, and :in, the target's fn it is in when that is not the step."
+  it, and :in, the target's fn it is in when that is not the step.  For
+  routing it also carries :closed, the returned value as a form over the
+  fn's inputs (`closed`: each local replaced by what it was bound to),
+  :conds, the tests on the way closed alike, and :narrow, the outcomes
+  each step call on the way can still have, given those tests."
   (:require [clojure.string :as str]
             [writ.arity :as arity]
             [writ.book :as book]
@@ -49,16 +58,197 @@
   [form]
   (if (and (seq? form) (= 'not (first form)) (= 2 (count form))) (second form) (list 'not form)))
 
+;; --- closed forms: what a value is, in terms of the fn's inputs ------------------------
+
+(def opaque
+  "What a closed form has in place of a value it cannot spell: a loop's
+  own binding, a recur."
+  'writ.spec.returns/opaque)
+
+(declare bind)
+
+(def ^:private foldable
+  "clojure.core's fns a closed form of constants is worked out through:
+  pure, total on the data they are given, and quick."
+  '#{first second next rest seq nth nthnext nthrest count empty? inc dec + - * pos? neg? zero?
+     = not= < > <= >= not nil? some? get contains? keyword? vector? seq? map? identity})
+
+(defn- data-form?
+  "Is f a form whose value is itself: a literal, a quoted form, or a
+  vector, map or set of such?"
+  [f]
+  (cond (or (nil? f) (boolean? f) (number? f) (string? f) (keyword? f)) true
+        (seq? f) (= 'quote (first f))
+        (or (vector? f) (set? f)) (every? data-form? f)
+        (map? f) (every? data-form? (mapcat identity f))
+        :else false))
+
+(defn- folded
+  "Closed call form f, worked out when it calls one of `foldable` on
+  constants: (first (seq [:a :b])) is :a.  A seq it gives is quoted."
+  [f]
+  (let [h (first f)]
+    (if (and (symbol? h) (contains? #{nil "clojure.core"} (namespace h))
+             (contains? foldable (symbol (name h)))
+             (every? data-form? (rest f)))
+      (let [v (try (apply @(ns-resolve 'clojure.core (symbol (name h))) (map eval (rest f)))
+                   (catch Throwable _ ::no))]
+        (cond (= ::no v) f
+              (or (seq? v) (symbol? v)) (list 'quote v)
+              :else v))
+      f)))
+
+(defn closed
+  "Lowered ast as a form over the inputs of the fn it is in: each local
+  replaced by the closed form of what it was bound to, so a form is the
+  same value wherever it is read.  A local bound to nothing the code
+  shows (a param, a loop's binding not unrolled) stays itself."
+  [ctx ast]
+  (case (:op ast)
+    :ref (if-let [[init env] (get (:env ctx) (:name ast))]
+           (closed (assoc ctx :env env) init)
+           (:name ast))
+    :lit (form-of ast)
+    :vec (mapv #(closed ctx %) (:items ast))
+    :set (set (map #(closed ctx %) (:items ast)))
+    :map (zipmap (map #(closed ctx %) (:keys ast)) (map #(closed ctx %) (:vals ast)))
+    :invoke (folded (apply list (closed ctx (:fn ast)) (map #(closed ctx %) (:args ast))))
+    :if (list 'if (closed ctx (:test ast)) (closed ctx (:then ast)) (closed ctx (:else ast)))
+    :do (closed ctx (:ret ast))
+    :let (closed (bind ctx (:bindings ast)) (:body ast))
+    :fn (list 'fn (vec (:params ast))
+              (closed (update ctx :env #(apply dissoc % (:params ast))) (:body ast)))
+    :case (apply list 'case (closed ctx (:scrut ast))
+                 (concat (mapcat (fn [{:keys [test body]}] [test (closed ctx body)]) (:clauses ast))
+                         (when (:default ast) [(closed ctx (:default ast))])))
+    opaque))
+
+(defn- core-head?
+  "Is form f a call of clojure.core's fn named one of names?"
+  [names f]
+  (and (seq? f) (symbol? (first f))
+       (contains? names (symbol (name (first f))))
+       (contains? #{nil "clojure.core"} (namespace (first f)))))
+
+(defn step-call?
+  "Is closed form f a call of a step of ctx (:steps), by its bare name or
+  qualified by the target?"
+  [ctx f]
+  (and (seq? f) (symbol? (first f))
+       (contains? (:steps ctx) (symbol (name (first f))))
+       (contains? #{nil (str (:target ctx))} (namespace (first f)))))
+
+(defn step-of
+  "The step closed form f, a step call, calls."
+  [f]
+  (symbol (name (first f))))
+
+(defn step-calls
+  "The step calls in closed form f, outermost first."
+  [ctx f]
+  (filter #(step-call? ctx %)
+          (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) f)))
+
+(defn item-of
+  "[call i] when closed form f is item i of step call call's result:
+  (nth c i), (nth c i nil), (get c i), (first c), (second c)."
+  [ctx f]
+  (cond
+    (and (core-head? '#{nth get} f) (<= 3 (count f) 4) (int? (nth f 2)) (step-call? ctx (second f)))
+    [(second f) (nth f 2)]
+    (and (core-head? '#{first} f) (= 2 (count f)) (step-call? ctx (second f))) [(second f) 0]
+    (and (core-head? '#{second} f) (= 2 (count f)) (step-call? ctx (second f))) [(second f) 1]))
+
+(defn- literal? [f]
+  (or (nil? f) (boolean? f) (number? f) (string? f) (keyword? f)
+      (and (seq? f) (= 'quote (first f)))))
+
+(defn- unquoted [f] (if (and (seq? f) (= 'quote (first f))) (second f) f))
+
+;; --- what a test says of a step's outcome ----------------------------------------------
+
+(defn narrowed
+  "The outcomes step call c can still have on the path of ctx."
+  [ctx c]
+  (get (:narrow ctx) c (get (:outcomes ctx) (step-of c))))
+
+(defn- tagged-as?
+  "Does tag t read as outcome o: o itself, or its constructor's name?"
+  [ctx o t]
+  (or (= o t) (and (keyword? o) (= t ((:ctor-of ctx keyword) o)))))
+
+(defn- plain-sym [f]
+  (cond (and (symbol? f) (= "clojure.core" (namespace f))) (symbol (name f))
+        (seq? f) (apply list (map plain-sym f))
+        (vector? f) (mapv plain-sym f)
+        :else f))
+
+(defn- tag-test
+  "[call outcomes] when closed test c says step call call's tag is one of
+  the keywords given: (= tag :k), (= :k tag), identical? and
+  keyword-identical? alike; the outcomes it then has."
+  [ctx c]
+  (when (and (core-head? '#{= identical? keyword-identical?} c) (= 3 (count c)))
+    (let [[_ a b] c
+          [tag k] (if (keyword? a) [b a] [a b])
+          [call i] (item-of ctx tag)]
+      (when (and call (= 0 i) (keyword? k))
+        [call (set (filter #(tagged-as? ctx % k) (get (:outcomes ctx) (step-of call))))]))))
+
+(defn- pred-test
+  "[call #{o}] when closed test c is the predicate of outcome o of a step
+  read by predicates, applied to that step's call."
+  [ctx c]
+  (let [pc (plain-sym c)]
+    (first (for [call (step-calls ctx c)
+                 :let [preds (get (:preds ctx) (step-of call))]
+                 :when preds
+                 [o p] preds
+                 :when (= pc (plain-sym (p call)))]
+             [call #{o}]))))
+
+(defn decides?
+  "Does closed test c decide a step call's outcome: a test of its tag, or
+  one of its step's predicates?"
+  [ctx c]
+  (boolean (or (tag-test ctx c) (pred-test ctx c))))
+
+(defn- narrow
+  "ctx on the branch where closed test c is truthy (yes) or not, or nil
+  when that leaves a step call no outcome: the branch is not taken."
+  [ctx c yes]
+  (if-let [[call os] (or (tag-test ctx c) (pred-test ctx c))]
+    (let [now (narrowed ctx call)
+          left (if yes (set (filter os now)) (set (remove os now)))]
+      (when (seq left) (assoc-in ctx [:narrow call] left)))
+    ctx))
+
+(defn- decided
+  "true or false when closed test c's value is known: a literal, or = of
+  two literals; else nil."
+  [c]
+  (cond (literal? c) (if (unquoted c) true false)
+        (and (core-head? '#{=} c) (= 3 (count c)) (literal? (nth c 1)) (literal? (nth c 2)))
+        (= (unquoted (nth c 1)) (unquoted (nth c 2)))
+        :else nil))
+
 ;; --- following the return paths -------------------------------------------------------
 
 (def ^:private max-calls
   "How deep a path is followed into the target's fns it calls."
   8)
 
+(def ^:private max-unrolled
+  "How many times a path enters an unrolled loop's body."
+  32)
+
 (declare paths)
 
 (defn- leaf [ctx ast m]
-  [(merge {:form (form-of ast) :when (:when ctx)} (when (:in ctx) {:in (:in ctx)}) m)])
+  [(merge {:form (form-of ast) :when (:when ctx) :closed (closed ctx ast)
+           :conds (:conds ctx) :narrow (:narrow ctx)}
+          (when (:in ctx) {:in (:in ctx)})
+          m)])
 
 (defn- vec-paths
   "A returned vector: tagged when its first item is a literal keyword (on
@@ -71,34 +261,39 @@
       (and (= :lit (:op head)) (keyword? (:val head))) (leaf ctx ast {:tag (:val head)})
       (= :lit (:op head)) (leaf ctx ast {:plain true})
       :else (for [t (paths (assoc (dissoc ctx :when) :tag-of true) head)]
-              (cond (:tag t) (merge {:form (form-of ast) :when (into (vec (:when ctx)) (:when t))}
-                                    (when (:in ctx) {:in (:in ctx)})
-                                    {:tag (:tag t)})
+              (cond (:tag t) (first (leaf (assoc ctx :when (into (vec (:when ctx)) (:when t))) ast {:tag (:tag t)}))
                     :else (first (leaf ctx ast {:open (str "the tag is computed, "
                                                           (pr-str (form-of head)))})))))))
 
 (defn- call-paths
-  "A returned call: a vector built by `vector`, or a fn of the target
-  followed into; any other call is open."
+  "A returned call: a vector built by `vector`, a step's call (its result
+  is the path's), or a fn of the target followed into, its params bound
+  to the arguments; any other call is open."
   [ctx ast]
   (let [f (:fn ast)
         nm (when (= :ref (:op f)) (:name f))
-        bare (when (symbol? nm) (symbol (name nm)))]
+        bare (when (symbol? nm) (symbol (name nm)))
+        own? (and bare (not (contains? (:locals ctx) nm)) (not (contains? (:env ctx) nm))
+                  (or (nil? (namespace nm)) (= (namespace nm) (str (:target ctx)))))]
     (cond
       (contains? '#{vector clojure.core/vector} nm) (vec-paths ctx {:op :vec :items (:args ast)})
-      (and bare (not (contains? (:locals ctx) nm))
-           (or (nil? (namespace nm)) (= (namespace nm) (str (:target ctx))))
-           (contains? (:defns ctx) bare)
+      (and own? (contains? (:steps ctx) bare)) (leaf ctx ast {:call bare})
+      (and own? (contains? (:defns ctx) bare)
            (not (contains? (:seen ctx) bare))
            (< (count (:seen ctx)) max-calls))
-      (let [{:keys [params body]} (get (:defns ctx) bare)]
-        (paths (assoc ctx :in bare :seen (conj (:seen ctx) bare) :env {}
-                      :locals (set params))
-               body))
+      (let [{:keys [params body]} (get (:defns ctx) bare)
+            env (:env ctx)]
+        (if (= (count params) (count (:args ast)))
+          (paths (assoc ctx :in bare :seen (conj (:seen ctx) bare) :loop nil
+                        :env (zipmap params (map (fn [a] [a env]) (:args ast)))
+                        :locals #{})
+                 body)
+          (leaf ctx ast {:open (str "it is the result of " (pr-str (form-of ast))
+                                    ", a call of another arity")})))
       :else (leaf ctx ast {:open (str "it is the result of " (pr-str (form-of ast))
                                       ", a call whose result is not read")}))))
 
-(defn- bind
+(defn bind
   "ctx with let bindings bs in scope: each name to its init, for a
   returned name to be followed."
   [ctx bs]
@@ -125,21 +320,57 @@
       (form-of init)
       (form-of ast))))
 
+(defn- assume
+  "ctx on the branch where test (shown as t, closed as c) is truthy (yes)
+  or falsy, or nil when no step's outcome is left for it."
+  [ctx t c yes]
+  (some-> (narrow ctx c yes)
+          (update :when (fnil conj []) (if yes t (negate t)))
+          (update :conds (fnil conj []) (if yes c (negate c)))))
+
 (defn- if-paths [ctx {:keys [test then else] :as ast}]
-  (cond
+  (if (:writ/try? ast)
     ;; a try: its body and each catch
-    (:writ/try? ast) (concat (paths ctx then) (paths ctx else))
-    (= :lit (:op test)) (paths ctx (if (:val test) then else))
-    :else (let [t (shown ctx test)]
-            (concat (paths (update ctx :when (fnil conj []) t) then)
-                    (paths (update ctx :when (fnil conj []) (negate t)) else)))))
+    (concat (paths ctx then) (paths ctx else))
+    (let [c (closed ctx test)
+          d (decided c)]
+      (if (some? d)
+        (paths ctx (if d then else))
+        (let [t (shown ctx test)]
+          (concat (some-> (assume ctx t c true) (paths then))
+                  (some-> (assume ctx t c false) (paths else))))))))
+
+(defn- clause-keys [test] (if (seq? test) (set test) #{test}))
 
 (defn- case-paths [ctx {:keys [scrut clauses default]}]
-  (let [s (form-of scrut)]
-    (concat (mapcat (fn [{:keys [test body]}]
-                      (paths (update ctx :when (fnil conj []) (list '= s (if (seq? test) (list 'quote test) test))) body))
-                    clauses)
-            (when default (paths (update ctx :when (fnil conj []) (list 'not (list 'case s '...))) default)))))
+  (let [s (form-of scrut)
+        c (closed ctx scrut)
+        shown-test (fn [test] (list '= s (if (seq? test) (list 'quote test) test)))
+        all-keys (set (mapcat (comp clause-keys :test) clauses))
+        in (fn [ks] (if (= 1 (count ks)) (list '= c (first ks)) (list 'contains? ks c)))]
+    (if (literal? c)
+      (let [v (unquoted c)]
+        (if-let [cl (first (filter #(contains? (clause-keys (:test %)) v) clauses))]
+          (paths ctx (:body cl))
+          (when default (paths ctx default))))
+      (let [[call i] (item-of ctx c)
+            tag? (and call (= 0 i))
+            on (fn [ctx ks yes t]
+                 (if tag?
+                   (let [os (set (filter (fn [o] (some #(tagged-as? ctx o %) ks)) (get (:outcomes ctx) (step-of call))))
+                         now (narrowed ctx call)
+                         left (if yes (set (filter os now)) (set (remove os now)))]
+                     (when (seq left)
+                       (-> ctx (assoc-in [:narrow call] left)
+                           (update :when (fnil conj []) t)
+                           (update :conds (fnil conj []) (if yes (in ks) (negate (in ks)))))))
+                   (-> ctx (update :when (fnil conj []) t)
+                       (update :conds (fnil conj []) (if yes (in ks) (negate (in ks)))))))]
+        (concat (mapcat (fn [{:keys [test body]}]
+                          (some-> (on ctx (clause-keys test) true (shown-test test)) (paths body)))
+                        clauses)
+                (when default
+                  (some-> (on ctx all-keys false (list 'not (list 'case s '...))) (paths default))))))))
 
 (defn- tag-of-leaf
   "A path of the first item of a returned vector: the keyword it is, or
@@ -165,17 +396,62 @@
             :ref (leaf ctx ast {:open (str "it is " (:name ast) ", a value the code is given")})
             (leaf ctx ast {:plain true}))))
 
+(defn- unrolled-key
+  "What a loop's bindings, closed forms fs, are, for telling a loop state
+  seen before: a literal, an input, or the step calls they come from with
+  the outcomes those have; anything else is opaque."
+  [ctx fs]
+  (mapv (fn [f]
+          (cond (literal? f) [:lit f]
+                (symbol? f) [:sym f]
+                :else (let [cs (step-calls ctx f)]
+                        (if (seq cs)
+                          [:calls (set (map (fn [c] [(step-of c) (narrowed ctx c)]) cs))
+                           (if-let [[_ i] (item-of ctx f)] i (if (step-call? ctx f) :res :other))]
+                          :opaque))))
+        fs))
+
+(defn- enter-loop
+  "Paths of a loop's body, its names bound (bound: name -> [ast env]), in
+  ctx: nothing when the loop was in this state before on the path (the
+  run goes round again), open when it was entered too often."
+  [ctx {:keys [names body env] :as lp} bound]
+  (let [ctx (assoc ctx :env (merge env bound))
+        k [(:id lp) (unrolled-key ctx (map #(closed ctx {:op :ref :name %}) names))]]
+    (cond
+      (contains? (:visited ctx) k) []
+      (<= max-unrolled (count (:visited ctx)))
+      (leaf ctx body {:open (str "the loop went round " max-unrolled " times on one path")})
+      :else (paths (-> ctx (update :visited (fnil conj #{}) k) (assoc :loop lp)
+                       (update :locals #(apply disj % names)))
+                   body))))
+
+(defn- loop-paths [ctx ast]
+  (if (:unroll ctx)
+    (let [names (mapv first (:bindings ast))
+          ;; a loop's bindings are bound in order, as let's
+          ctx* (bind ctx (:bindings ast))
+          lp {:id (gensym "loop") :names names :body (:body ast) :env (:env ctx)}]
+      (enter-loop ctx lp (select-keys (:env ctx*) names)))
+    (paths (unbind ctx (map first (:bindings ast))) (:body ast))))
+
 (defn paths
   "The return paths of lowered ast, in ctx: {:target :defns :env :locals
   :when :in :seen}, and :tag-of when ast is a returned vector's first
-  item, whose paths end in its tags."
+  item, whose paths end in its tags.  For routing, also :steps (a call of
+  one is a path's end, {:call step}), :outcomes and :preds of each step
+  (a test of a step call's tag or predicate narrows the outcomes it can
+  have on the path, :narrow), and :unroll, to follow a loop round with
+  its bindings' values."
   [ctx ast]
   (case (:op ast)
     :if (if-paths ctx ast)
     :do (paths ctx (:ret ast))
     :let (paths (bind ctx (:bindings ast)) (:body ast))
-    :loop (paths (unbind ctx (map first (:bindings ast))) (:body ast))
-    :recur []
+    :loop (loop-paths ctx ast)
+    :recur (if-let [lp (and (:unroll ctx) (:loop ctx))]
+             (enter-loop ctx lp (zipmap (:names lp) (map (fn [a] [a (:env ctx)]) (:args ast))))
+             [])
     :case (case-paths ctx ast)
     :ref (if-let [[init env] (get (:env ctx) (:name ast))]
            (paths (assoc ctx :env env) init)
@@ -216,10 +492,19 @@
   no fn of one parameter of that name.  defns, when given, are the
   target's (target-defns)."
   ([target step] (step-returns target step (target-defns target)))
-  ([target step defns]
+  ([target step defns] (step-returns target step defns {}))
+  ([target step defns opts]
    (let [nm (if (contains? defns step) step (arity/arity-name step 1))]
      (when-let [{:keys [params body]} (get defns nm)]
-       (vec (paths {:target target :defns defns :env {} :locals (set params) :seen #{nm}} body))))))
+       (vec (paths (merge {:target target :defns defns :env {} :locals (set params) :seen #{nm}}
+                          opts)
+                   body))))))
+
+(defn params-of
+  "The params of fn nm of target, lowered, by its one-parameter arity
+  when it has several; nil when there is none."
+  [defns nm]
+  (:params (or (get defns nm) (get defns (arity/arity-name nm 1)))))
 
 (defn show-path
   "A return path as text: its form, the fn it is in, and its tests."

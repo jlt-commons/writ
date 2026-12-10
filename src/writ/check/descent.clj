@@ -514,6 +514,9 @@
                nil)]
     (cond
       coll (finite-copy? coll s)
+      ;; a collection the code writes out
+      (contains? #{:vec :set :map} (:op init)) true
+      (coll? (lit-val init)) true
       ;; (:lots stock), a field of a finite value
       (and (= :invoke (:op init)) (keyword? (lit-val (:fn init))) (= 1 (count args)))
       (finite-copy? (first args) s)

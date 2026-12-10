@@ -433,7 +433,13 @@
                      (str "Writ: `" (name (first form))
                           "` requires a vector for its bindings, had: " (class bvec))
                      {:writ/error true})))
-        [pairs body-ast] (lower-bindings (destructure-bindings bvec) body)]
+        ;; as clojure.core/loop: a destructured binding is one slot, a
+        ;; fresh name the recur rebinds, destructured in the body
+        pats (take-nth 2 bvec)
+        slots (mapv #(if (symbol? %) % (gensym "loop__")) pats)
+        destructured (vec (mapcat (fn [p s] (when-not (symbol? p) [p s])) pats slots))
+        body (if (seq destructured) [(list* 'let destructured body)] body)
+        [pairs body-ast] (lower-bindings (destructure-bindings (vec (interleave slots (take-nth 2 (rest bvec))))) body)]
     (cond-> {:op :loop :bindings pairs :body body-ast}
       (seq (overlaps bvec)) (assoc :writ/overlaps (overlaps bvec)))))
 

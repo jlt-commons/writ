@@ -27,6 +27,7 @@
             [writ.spec.surface :refer [fail! registry simple-sym? subst-var]]
             [writ.spec.calls :refer [find-cycle reachable]]
             [writ.spec.returns :as returns]
+            [writ.spec.routing :as routing]
             [writ.spec.static :refer [refines-of]]))
 
 ;; --- the header and the form ------------------------------------------------
@@ -44,6 +45,8 @@
   (when (and (contains? opts :out) (not (and (map? (:out opts)) (seq (:out opts))
                                              (every? keyword? (keys (:out opts))))))
     (fail! where " :out takes a map of outcome keywords to shapes, had " (pr-str (:out opts))))
+  (when (and (contains? opts :entry) (not (simple-sym? (:entry opts))))
+    (fail! where " :entry names the fn that routes the graph, a symbol, had " (pr-str (:entry opts))))
   (when (and (contains? opts :depth) (not (and (int? (:depth opts)) (pos? (:depth opts)))))
     (fail! where " :depth is the most steps a run of the graph takes, a positive integer, had "
            (pr-str (:depth opts)))))
@@ -319,9 +322,11 @@
 
 (defn- read-step
   "What the return paths ps of step, with edges, say: :errors, and :open,
-  the paths the code does not show."
+  the paths the code does not show.  An outcome whose edge goes to a step
+  the code calls is given by that call."
   [step edges ps]
   (let [outs (keys edges)
+        called (set (keep :call ps))
         tagged (filter :tag ps)
         plain (filter :plain ps)
         open (filter :open ps)
@@ -333,13 +338,14 @@
                      :when (not (tagged-as outs t))]
                  (str "step `" step "` can return " t ", which has no edge: " (returns/show-path p)))
                (cond
-                 (and (empty? tagged) (empty? open) (seq plain))
+                 (and (empty? tagged) (empty? called) (empty? open) (seq plain))
                  [(str "step `" step "` returns no tagged value, as " (returns/show-path (first plain)) ": " fix)]
                  (seq plain)
                  [(str "step `" step "` returns a value tagged with no outcome, " (returns/show-path (first plain))
                        ": " fix)])
                (when (and (empty? open) (seq tagged))
                  (for [o (sort-by str outs)
+                       :when (not (contains? called (get edges o)))
                        :when (not-any? #(= o (tagged-as outs (:tag %))) tagged)]
                    (str "step `" step "` maps " o ", but no return path of its code gives it"))))}))
 
@@ -355,13 +361,36 @@
     (let [pred-steps (predicates e refs)
           read (for [[step edges] (:behaviour-graph e)
                      :when (and (not (nested? step)) (not (contains? pred-steps step)))
-                     :let [ps (returns/step-returns (:target e) step defns)]
+                     :let [ps (returns/step-returns (:target e) step defns {:steps (step-fns e)})]
                      :when ps]
                  (assoc (read-step step edges ps) :step step :read (set (keep :tag ps))))]
       {:errors (vec (concat (outcomes-form-errors e) (state-errors e refs) (mapcat :errors read)))
        :open (vec (for [{:keys [step open] :as r} read :when (seq open)]
                     {:step step :law (symbol (str (graph-name e) ":" step))
                      :paths open :partly (boolean (seq (:read r)))}))})))
+
+;; --- routing: where the code routes the graph, and how --------------------------------
+
+(defn graph-info
+  "Behaviour spec e's graph as writ.spec.routing reads it, given the
+  target's lowered defns."
+  [e defns]
+  (let [graph (into {} (:behaviour-graph e))
+        preds (predicates e (refines-of e))]
+    {:target (:target e) :defns defns :graph graph
+     :entry-step (ffirst (:behaviour-graph e))
+     :steps (step-fns e)
+     :outcomes (into {} (for [[s edges] graph] [s (set (keys edges))]))
+     :preds (into {} (for [[s ps] preds]
+                       [s (into {} (for [[o p] ps] [o (fn [c] (pred-fn-form p c))]))]))
+     :ctor-of ctor-of :gname (graph-name e) :entry (:entry e)}))
+
+(defn routing
+  "Where behaviour spec e's graph is routed in its code, the transitions
+  the code makes and what is wrong with them (writ.spec.routing/extract).
+  defns are the target's lowered defns (writ.spec.returns/target-defns)."
+  ([e] (routing e (returns/target-defns (:target e))))
+  ([e defns] (routing/extract (graph-info e defns))))
 
 ;; --- running the graph ------------------------------------------------------------
 
