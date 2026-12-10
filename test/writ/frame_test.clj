@@ -3,7 +3,8 @@
   change, and every other key must come through as it was."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
-            [writ.spec :as spec]))
+            [writ.spec :as spec]
+            [writ.graph-util :refer [graph-error]]))
 
 (defn- has? [r s] (str/includes? (:message r) s))
 
@@ -31,7 +32,7 @@
     (is (contains? ids "frame.membership.fresh.award"))))
 
 (deftest changes-names-keywords
-  (is (str/includes? (expansion-error '(writ.spec/graph g {:states {:a A} :edges {:a {[f] {:to #{:a} :changes :x}}}}))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A] {:changes :x})))
                      ":changes is a vector of the keys the step may change")))
 
 (deftest changes-needs-a-record-state-with-those-keys

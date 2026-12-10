@@ -3,20 +3,22 @@
   constructor's fields off a value its contract says is an Expr, ruling
   out every tag but one, and comparing a value with a constructor field
   by field."
-  (:require [writ.spec :refer [spec data ann law graph]]))
+  (:require [writ.spec :refer [spec data ann law graph refine]]))
 
 (spec writ.spec-demo.arith {:require :proved})
 
 (data Expr (num Int) (var Keyword) (add Expr Expr) (mul Expr Expr) (neg Expr))
 
-(ann evaluate  [Expr (Map Keyword Int) -> Int])
-(ann simplify  [Expr -> Expr])
-(ann size      [Expr -> Nat])
-(ann variables [Expr -> (Vec Keyword)])
+(ann evaluate [Expr (Map Keyword Int) -> Value])
+(ann simplify [Expr -> Expr])
+(ann size [Expr -> Count])
+(ann variables [Expr -> Names])
 
-(graph g {:states {:expr Expr :value Int :count Nat :names (Vec Keyword)}
-          :edges {:expr {[evaluate (Map Keyword Int)] #{:value} [simplify] #{:expr}
-                         [size] #{:count} [variables] #{:names}}}})
+(refine Count Nat)
+(refine Names (Vec Keyword))
+(refine Value Int)
+
+(graph g {})
 
 (law evaluate-add
   (forall [a Expr, b Expr, env (Map Keyword Int)]

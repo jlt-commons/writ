@@ -12,13 +12,11 @@
 (refine Open [a Account] (and (= :open (:status a)) (zero? (:fee a))))
 (refine Overdrawn [a Account] (and (= :overdrawn (:status a)) (pos? (:fee a))))
 
-(ann withdraw [Account Nat -> Account])
+(ann withdraw [Open Nat -> (Or Open Overdrawn)]
+  {:cases [{:when covered?, :changes [:balance], :to Open} {:when short?, :changes [:status :fee], :to Overdrawn}]})
 
 (defn covered? [a amt] (<= amt (:balance a)))
 (defn short? [a amt] (< (:balance a) amt))
 
 (graph bank
-  {:states {:open Open, :overdrawn Overdrawn}
-   :edges  {:open {[withdraw Nat] [{:to #{:open} :when covered? :changes [:balance]}
-                                   {:to #{:overdrawn} :when short? :changes [:status :fee]}]}}
-   :final  [:overdrawn]})
+  {:final [Overdrawn]})

@@ -1,15 +1,18 @@
 (ns writ.spec-demo.gate-spec
   "Only says what happens to those who are not members: the and that lets
   someone in is never true."
-  (:require [writ.spec :refer [spec ann law graph]]))
+  (:require [writ.spec :refer [spec ann law graph refine]]))
 
 (spec writ.spec-demo.gate {:require :tested})
 
-(ann admit [Nat Bool -> Keyword])
+(ann admit [Age Bool -> Verdict])
 (ann holder [(Map Nat {:who Nat}) Nat Nat -> Keyword])
 (ann badges [(Vec Nat) -> (Vec Nat)])
 
-(graph door {:states {:age Nat, :verdict Keyword} :edges {:age {[admit Bool] #{:verdict}}}})
+(refine Age Nat)
+(refine Verdict Keyword)
+
+(graph door {})
 
 (law strangers-stay-out (forall [age Nat] (= :out (admit age false))))
 

@@ -7,14 +7,14 @@
 
 (assume trim-empties (forall [s String] (= "" (str/trim s))))
 
-(ann clean      [String -> String])
+(ann clean [Raw -> Clean])
 (ann same-slug? [String String -> Bool])
 
 (refine Clean [s String] (= s (str/lower-case (str/trim s))))
 
-(graph slugging
-  {:states {:raw String, :clean Clean}
-   :edges  {:raw {[clean] #{:clean}}}})
+(refine Raw String)
+
+(graph slugging {})
 
 (law cleaning-twice-is-cleaning-once
   (forall [s String] (= (clean (clean s)) (clean s))))

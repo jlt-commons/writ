@@ -5,15 +5,14 @@
 
 (spec writ.spec-demo.spin)
 
-(ann flip [(Tuple Keyword Int) -> (Tuple Keyword Int)])
+(ann flip [A -> B])
+
+(ann flip [B -> A])
 
 (refine A    [s (Tuple Keyword Int)] (= :A (first s)))
 (refine B    [s (Tuple Keyword Int)] (= :B (first s)))
 (refine Done [s (Tuple Keyword Int)] (= :Done (first s)))
 
 (graph spin
-  {:start  :a
-   :states {:a A, :b B, :done Done}
-   :edges  {:a {[flip] #{:b}}
-            :b {[flip] #{:a}}}
-   :final  [:done]})
+  {:final [Done]
+   :start A})

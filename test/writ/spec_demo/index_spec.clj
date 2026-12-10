@@ -1,5 +1,5 @@
 (ns writ.spec-demo.index-spec
-  (:require [writ.spec :refer [spec data ann law graph]]
+  (:require [writ.spec :refer [spec data ann law graph refine]]
             [writ.spec-demo.index :refer [scan tally]]))
 
 (spec writ.spec-demo.index)
@@ -9,7 +9,10 @@
 (ann scan [(Vec Any) Any Nat -> Scan])
 (ann tally [(Vec Any) Any Nat -> Nat])
 
-(graph search {:states {:xs (Vec Any), :r Scan} :edges {}})
+(refine R Scan)
+(refine Xs (Vec Any))
+
+(graph search {})
 
 (law a-take-is-a-match
   (forall [xs (Vec Any), k Any, start Nat]

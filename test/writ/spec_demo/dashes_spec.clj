@@ -9,13 +9,13 @@
 (assume clojure.core/replace [(Map Nat Nat) (List Nat) -> (List Nat)])
 (assume str/replace [String String String -> String])
 
-(ann dashes [String -> String])
+(ann dashes [Raw -> Dashed])
 
 (refine Dashed [s String] (not (str/includes? s " ")))
 
+(refine Raw String)
+
 (graph dashing
-  {:states {:raw String, :dashed Dashed}
-   :edges  {:raw {[dashes] #{:dashed}}}
-   :final  [:dashed]})
+  {:final [Dashed]})
 
 (law same-length (forall [s String] (= (count s) (count (dashes s)))))

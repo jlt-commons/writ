@@ -440,7 +440,8 @@
      :why (str "the spec assumes a signature for `" q "`, which does not resolve: require"
                " its namespace in the spec, and name it through an alias")}
     :else (cond-> {:fn q :sig sig :status :held}
-            (get-in e [:writ.spec/components q]) (assoc :component (get-in e [:writ.spec/components q :spec])))))
+            (get-in e [:writ.spec/components q]) (assoc :component (get-in e [:writ.spec/components q :spec]))
+            (contains? (:writ.spec/prelude e) q) (assoc :prelude true))))
 
 (defn- target-call-path
   "How qualified prop qp reaches a fn of target: [f] when it calls f

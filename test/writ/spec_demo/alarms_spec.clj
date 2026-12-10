@@ -8,9 +8,11 @@
 (refine Every [e Any] (or (nil? e) (nat-int? e)))
 (data Alarm (Alarm Any Every))
 
-(ann cancel [(Vec Alarm) Any -> (Vec Alarm)])
+(ann cancel [T Any -> T])
 
-(graph alarms {:states {:t (Vec Alarm)} :edges {:t {[cancel Any] #{:t}}}})
+(refine T (Vec Alarm))
+
+(graph alarms {})
 
 (law cancelling-what-is-not-there-changes-nothing
   (forall [t (Vec Alarm), r Any]

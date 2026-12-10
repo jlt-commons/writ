@@ -12,10 +12,11 @@
 
 (refine Account [a {:spent Nat, :limit Nat, :flags (List Keyword)}] (<= (:spent a) (:limit a)) {:build roomy})
 
-(ann may-spend? [Account Nat -> Bool])
+(ann may-spend? [Account Nat -> Answer])
 
-(graph till {:states {:account Account, :answer Bool}
-             :edges {:account {[may-spend? Nat] #{:answer}}}})
+(refine Answer Bool)
+
+(graph till {})
 
 (law spending-stays-within-the-limit
   (forall [a Account, x Nat]

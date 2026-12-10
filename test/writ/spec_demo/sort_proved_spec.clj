@@ -6,17 +6,17 @@
 (spec writ.spec-demo.sort {:require :proved})
 
 (ann insert [Nat (List Nat) -> (List Nat)])
-(ann isort  [(List Nat) -> (List Nat)])
+(ann insert [Nat Sorted -> Sorted])
+(ann isort [Unsorted -> Sorted])
 
 (defn ascending? [xs]
   (or (empty? xs) (apply <= xs)))
 
 (refine Sorted [xs (List Nat)] (ascending? xs))
 
-(graph sorting
-  {:states {:unsorted (List Nat), :sorted Sorted}
-   :edges  {:unsorted {[isort] #{:sorted}}
-            :sorted   {[insert Nat _] #{:sorted}}}})
+(refine Unsorted (List Nat))
+
+(graph sorting {})
 
 (defn occurrences [x xs]
   (count (filter #(= x %) xs)))

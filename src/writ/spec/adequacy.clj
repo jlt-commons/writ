@@ -373,6 +373,23 @@
       (apply g args)
       (apply real args))))
 
+(def ^:dynamic *named-only*
+  "When true, adequacy judges only the implementations the spec rejects:
+  the stand-ins are off, but what the spec names as wrong is not."
+  false)
+
+(defn named-wrong
+  "fn name -> the stand-ins the spec's `rejects` name for it: each the
+  wrong implementation, evaluated in the spec namespace."
+  [e spec-ns]
+  (reduce (fn [m {f :fn impl :impl}]
+            (let [g (binding [*ns* (the-ns spec-ns)] (eval impl))]
+              (update m f (fnil conj [])
+                      {:desc (str "is the implementation the spec rejects, " (pr-str impl))
+                       :kind :named-wrong
+                       :make (fn [_] g)})))
+          {} (:rejects e)))
+
 (declare adequacy*)
 
 (def ^:dynamic *target-originals*
@@ -437,7 +454,7 @@
            ;; one off the laws' pins differs where they do not
            ;; look, and that is the gap it shows
            ;; and one no law calls is a gap of the plainest kind
-           (or (some? (:args imp)) (contains? #{:off-pin :off-example} (:kind imp))
+           (or (some? (:args imp)) (contains? #{:off-pin :off-example :named-wrong} (:kind imp))
                differed (empty? @calls))))
     (catch Throwable _ false)))
 
@@ -499,9 +516,11 @@
         qnm (symbol (name target) (name nm))
         pins (pinned-args props qnm (count (:params sig)))
         off-examples (off-example-standins job nm sig)
-        imps (vec (concat (impostors nm sig argn (:tenv ctx) seed pins)
-                          off-examples
-                          (when extra (extra nm sig))))]
+        imps (if *named-only*
+               (vec (filter #(= :named-wrong (:kind %)) (when extra (extra nm sig))))
+               (vec (concat (impostors nm sig argn (:tenv ctx) seed pins)
+                            off-examples
+                            (when extra (extra nm sig)))))]
     {:nm nm :v v :real real :baseline baseline :qnm qnm :imps imps}))
 
 (defn- warm-draws

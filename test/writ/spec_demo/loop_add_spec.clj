@@ -1,5 +1,5 @@
 (ns writ.spec-demo.loop-add-spec
-  (:require [writ.spec :refer [spec ann graph loop-spec]]))
+  (:require [writ.spec :refer [spec ann loop-spec]]))
 
 (spec writ.spec-demo.loop-add {:test false})
 
@@ -11,6 +11,3 @@
                 (and (<= 0 i n) (= sum (+ m i))))
    :decreases [(- n i)]})
 
-(graph counting
-  {:states {:value Nat}
-   :edges {:value {[add-to Nat] #{:value}}}})

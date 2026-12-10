@@ -1,16 +1,18 @@
 (ns writ.spec-demo.fee-spec
   "A spec whose law says what a small order costs and nothing else: the
   code's test on large orders only ever goes one way."
-  (:require [writ.spec :refer [spec ann law graph]]))
+  (:require [writ.spec :refer [spec ann law graph refine]]))
 
 (spec writ.spec-demo.fee {:test false})
 
-(ann fee [Nat -> Nat])
+(ann fee [N -> N])
 
-(graph fees {:states {:n Nat} :edges {:n {[fee] #{:n} [floor-fee] #{:n}}}})
+(refine N Nat)
+
+(graph fees {})
 
 (law a-small-order-is-free (forall [n Nat] (=> (<= n 100) (= 0 (fee n)))))
 
-(ann floor-fee [Nat -> Nat])
+(ann floor-fee [N -> N])
 
 (law a-small-order-pays-the-floor (forall [n Nat] (=> (<= n 100) (= 10 (floor-fee n)))))

@@ -8,20 +8,19 @@
 
 (spec writ.spec-demo.signal {:require :proved})
 
-(ann tick [(Tuple Keyword Nat) -> (Tuple Keyword Nat)]
-  {:requires (fn [light] (contains? #{:Green :Yellow :Red} (first light)))})
+(ann tick [Green -> (Or Green Yellow)])
+
+(ann tick [Yellow -> (Or Red Yellow)])
+
+(ann tick [Red -> (Or Green Red)])
 
 (refine Green  [l (Tuple Keyword Nat)] (and (= :Green (first l)) (<= (second l) GREEN)))
 (refine Yellow [l (Tuple Keyword Nat)] (and (= :Yellow (first l)) (<= (second l) YELLOW)))
 (refine Red    [l (Tuple Keyword Nat)] (and (= :Red (first l)) (<= (second l) RED)))
 
 (graph signal
-  {:start  [:green [:Green 0]]
-   :states {:green Green, :yellow Yellow, :red Red}
-   :edges  {:green  {[tick] #{:green :yellow}}
-            :yellow {[tick] #{:yellow :red}}
-            :red    {[tick] #{:red :green}}}
-   :before [[:yellow :red]]})
+  {:before [[Yellow Red]]
+   :start [Green [:Green 0]]})
 
 (law a-light-counts-up-while-it-shows
   (forall [l Green] (=> (< (second l) GREEN) (= (tick l) [:Green (inc (second l))]))))

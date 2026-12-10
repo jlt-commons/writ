@@ -11,6 +11,11 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    name: test (${{ matrix.part }}/3)
     steps:
       - uses: actions/checkout@v4
       - name: Install jolt
@@ -19,8 +24,18 @@ jobs:
           sudo apt-get install -y liblz4-1 zlib1g libtinfo6
           curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version "$JOLT_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # Maven Central rate-limits shared runners (HTTP 429); fetch deps once per deps.edn
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.jolt/gitlibs
+          key: deps-${{ hashFiles('**/deps.edn') }}
+          restore-keys: deps-
       - name: writ tests
         run: jolt -M:test
+        env:
+          WRIT_TEST_PART: ${{ matrix.part }}/3
 
   # jolt-metrics from its latest release, so new rules apply as they ship.
   # A critical finding, or a file it can't read, fails the build.
@@ -73,6 +88,14 @@ jobs:
           sudo apt-get install -y liblz4-1 zlib1g libtinfo6
           curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version "$JOLT_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # Maven Central rate-limits shared runners (HTTP 429); fetch deps once per deps.edn
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.jolt/gitlibs
+          key: deps-${{ hashFiles('**/deps.edn') }}
+          restore-keys: deps-
       # proofs found before; writ takes one only when writ, the spec and the
       # code are all unchanged, so an older cache is safe to start from
       - uses: actions/cache@v4

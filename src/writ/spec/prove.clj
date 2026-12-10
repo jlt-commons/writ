@@ -12,7 +12,7 @@
             [writ.reuse :as reuse]
             [clojure.test.check.generators :as gen]
             [writ.spec.surface :refer [*unprobed* fail! registry source-url]]
-            [writ.spec.prop :refer [conforms? desugar head? plain]]
+            [writ.spec.prop :refer [conforms? ctor-refines desugar head? plain]]
             [writ.spec.gen :refer [par-map type->gen]]
             [writ.spec.laws :refer [holds law-atoms leading-foralls proof-own test-law]]
             [writ.spec.static :refer [erase ns-names]]
@@ -196,9 +196,24 @@
   "A refine form read as the defn of its predicate, which it defines."
   [f]
   (if (head? f "refine")
-    (let [[_ nm [v _] pred] f]
-      (list 'defn (symbol (str nm "?")) [v] pred))
+    (let [[_ nm b pred] f]
+      ;; (refine Name Base), an alias, holds of every value of its base
+      (if (vector? b)
+        (list 'defn (symbol (str nm "?")) [(first b)] pred)
+        (list 'defn (symbol (str nm "?")) ['_] true)))
     f))
+
+(defn- spec-defns
+  "A spec's forms with each refine read as the defn of its predicate, and
+  each data form followed by its constructors' predicates."
+  [fs]
+  (let [own (set (for [f fs :when (head? f "refine")] (second f)))]
+    (vec (mapcat (fn [f]
+                   (if (head? f "data")
+                     (cons f (for [[c pred] (ctor-refines f own)]
+                               (list 'defn (symbol (str c "?")) '[x] pred)))
+                     [(refine->defn f)]))
+                 fs))))
 
 (defn erase-law
   "A law for the prover: each binder of a refined type ranges over the
@@ -325,7 +340,7 @@
         used (vec (for [d (:writ.spec/uses opts)
                         :let [fs (try (book/read-forms (source-url d)) (catch Throwable _ nil))]
                         :when fs]
-                    [d (mapv refine->defn fs)
+                    [d (spec-defns fs)
                      (assumed-names (ns-names (first (filter #(head? % "ns") fs)))
                                     (set (keys (:sigs assumed))))]))
         libs (into libs used)]
@@ -347,7 +362,7 @@
   spec's, and a proof namespace's own."
   [{:keys [target spec-ns proof-ns sigs]} [libs spec-forms spec-refers]]
   (prover/definitions
-    (cond-> (conj libs [spec-ns (mapv refine->defn spec-forms) spec-refers])
+    (cond-> (conj libs [spec-ns (spec-defns spec-forms) spec-refers])
       ;; a proof namespace's own defns, reading the
       ;; target's fns it refers by their plain names --
       ;; the fns of the target checked, when a stand-in

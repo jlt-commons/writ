@@ -1,16 +1,16 @@
 (ns writ.spec-demo.nat-chain-spec
-  (:require [writ.spec :refer [spec ann law graph]]))
+  (:require [writ.spec :refer [spec ann law graph refine]]))
 
 (spec writ.spec-demo.nat-chain)
 
-(ann half        [Nat -> Nat])
-(ann parity      [Nat -> Nat])
-(ann half-by-two [Nat -> Nat])
-(ann thirds      [Nat -> Nat])
+(ann half [N -> N])
+(ann parity [N -> N])
+(ann half-by-two [N -> N])
+(ann thirds [N -> N])
 
-(graph dividing
-  {:states {:n Nat}
-   :edges  {:n {[half] #{:n}, [parity] #{:n}, [half-by-two] #{:n}, [thirds] #{:n}}}})
+(refine N Nat)
+
+(graph dividing {})
 
 (law half-halves (forall [n Nat] (= (half n) (quot n 2))))
 (law parity-is-mod-2 (forall [n Nat] (= (parity n) (mod n 2))))

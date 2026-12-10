@@ -1,13 +1,16 @@
 (ns writ.spec-demo.fold-spec
   "Over no items the fold is its start, whatever its step: proved, though
   the step is outside the prover."
-  (:require [writ.spec :refer [spec ann law graph]]))
+  (:require [writ.spec :refer [spec ann law graph refine]]))
 
 (spec writ.spec-demo.fold {:require :proved})
 
-(ann run-all [Nat (Vec Nat) -> (Tuple Nat (Vec Nat))])
+(ann run-all [N (Vec Nat) -> Out])
 
-(graph g {:states {:n Nat, :out (Tuple Nat (Vec Nat))} :edges {:n {[run-all (Vec Nat)] #{:out}}}})
+(refine N Nat)
+(refine Out (Tuple Nat (Vec Nat)))
+
+(graph g {})
 
 (law nothing-runs-nothing (forall [c Nat] (= (run-all c []) [c []])))
 

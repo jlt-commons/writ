@@ -85,3 +85,10 @@
     (is (some #(= {:law 'total-of:total :what :require-lowered} (select-keys % [:law :what]))
               (:weakened a))
         (pr-str a))))
+
+(deftest a-fn-of-several-anns-is-total-on-the-inputs-one-of-them-admits
+  (testing "award takes [Fresh Pos] or [Active Nat]: a fresh member and 0 fit neither"
+    (let [r (spec/check 'writ.spec-demo.member-frame-spec {:seed 42 :adequacy false})
+          t (law-result r 'award:total)]
+      (is (not= :failed (:status t)) (pr-str (select-keys t [:status :counterexample :detail])))
+      (is (= :proved (:status t))))))

@@ -4,11 +4,10 @@
 
 (spec writ.spec-demo.gauge {:test false})
 
-(ann cool [(Tuple Keyword Int) -> (Tuple Keyword Int)])
+(ann cool [Hot -> (Or Cold Hot)]
+  {:changes [:n]})
 
 (refine Hot  [g (Tuple Keyword Int)] (= :Hot (first g)))
 (refine Cold [g (Tuple Keyword Int)] (= :Cold (first g)))
 
-(graph gauge
-  {:states {:hot Hot, :cold Cold}
-   :edges  {:hot {[cool] {:to #{:hot :cold} :changes [:n]}}}})
+(graph gauge {})

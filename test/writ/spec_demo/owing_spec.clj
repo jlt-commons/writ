@@ -8,10 +8,12 @@
 
 (refine Banned [t Keyword] (= :banned t))
 
-(ann may-borrow? [Nat Nat (List Keyword) -> Bool])
+(ann may-borrow? [Fines Nat (List Keyword) -> Answer])
 
-(graph desk {:states {:fines Nat, :answer Bool}
-             :edges {:fines {[may-borrow? Nat (List Keyword)] #{:answer}}}})
+(refine Answer Bool)
+(refine Fines Nat)
+
+(graph desk {})
 
 (law owing-less-than-500-and-not-banned-may-borrow
   (forall [f Nat, g Nat, tags (List Keyword)]

@@ -12,13 +12,11 @@
   {:requires (fn [lo hi x] (<= lo hi))
    :ensures  (fn [lo hi x r] (<= lo r hi))})
 
-(ann clamp-digit [Int -> Int])
+(ann clamp-digit [Int -> Digit])
 
 (refine Digit [d Int] (<= 0 d 9))
 
-(graph digits
-  {:states {:any Int, :digit Digit}
-   :edges  {:any {[clamp-digit] #{:digit}}}})
+(graph digits {})
 
 (law taking-all-of-a-short-list
   (forall [xs (List Nat)] (= (count xs) (count (take-upto xs (count xs))))))

@@ -23,10 +23,11 @@
 
 (defn keyed [q] {:jobs (into {} (map (fn [j] [(:id j) j]) (vals (:jobs q))))})
 
-(ann next-job [Queue Nat -> (Opt Nat)])
+(ann next-job [Queue Nat -> Taken])
 
-(graph desk {:states {:queue Queue, :taken (Opt Nat)}
-             :edges {:queue {[next-job Nat] #{:taken}}}})
+(refine Taken (Opt Nat))
+
+(graph desk {})
 
 (law the-next-job-is-due
   (forall [q Queue, now Nat]

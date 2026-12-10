@@ -10,19 +10,18 @@
 
 (refine Ledger [l {:accts (Index :id {:id Nat, :balance Int}), :tags (Map Keyword Nat)}] (kept-by-id? l))
 
-(ann deposit    [Ledger Nat Int -> Ledger])
-(ann open-acct  [Ledger Nat -> Ledger])
-(ann close-acct [Ledger Nat -> Ledger])
-(ann tag        [Ledger Keyword Nat -> Ledger])
+(ann deposit [L Nat Int -> L])
+(ann open-acct [L Nat -> L])
+(ann close-acct [L Nat -> L])
+(ann tag [L Keyword Nat -> L])
 (ann balance    [Ledger Nat -> Int])
-(ann withdraw   [Ledger Nat Int -> Ledger])
+(ann withdraw [L Nat Int -> L])
 
 (defn solvent? [l] (every? (fn [x] (<= 0 (:balance x))) (vals (:accts l))))
 
-(graph books {:states {:l Ledger}
-              :edges {:l {[deposit Nat Int] #{:l} [open-acct Nat] #{:l}
-                          [close-acct Nat] #{:l} [tag Keyword Nat] #{:l}
-                          [withdraw Nat Int] #{:l}}}})
+(refine L Ledger)
+
+(graph books {})
 
 (law a-deposit-adds-to-the-balance
   (forall [l Ledger, a Nat, n Int]

@@ -8,8 +8,11 @@
 (refine Bulk [q Nat] (<= 5000 q))
 
 (ann price [Nat -> Nat])
+(ann price [Bulk -> Price])
 
-(graph pricing {:states {:bulk Bulk :price Nat} :edges {:bulk {[price] #{:price}}}})
+(refine Price Nat)
+
+(graph pricing {})
 
 (law the-price (forall [q Nat] (= (price q) (if (< q 5000) (* 3 q) (* 2 q)))))
 

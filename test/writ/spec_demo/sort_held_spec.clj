@@ -6,7 +6,8 @@
 (spec writ.spec-demo.sort {:baseline "test/writ/spec_demo/sort_baseline.edn" :test false})
 
 (ann insert [Nat (List Nat) -> (List Nat)])
-(ann isort  [(List Nat) -> (List Nat)])
+(ann insert [Nat Sorted -> Sorted])
+(ann isort [Unsorted -> Sorted])
 
 (defn ascending? [xs]
   (or (empty? xs) (apply <= xs)))
@@ -14,11 +15,9 @@
 ;; a list goes in, a sorted one comes out
 (refine Sorted [xs (List Nat)] (ascending? xs))
 
-(graph sorting
-  {:states {:unsorted (List Nat), :sorted Sorted}
-   :edges  {:unsorted {[isort] #{:sorted}}
-            ;; `_` is where the state goes: (insert x sorted-list)
-            :sorted   {[insert Nat _] #{:sorted}}}})
+(refine Unsorted (List Nat))
+
+(graph sorting {})
 
 (defn occurrences [x xs]
   (count (filter #(= x %) xs)))

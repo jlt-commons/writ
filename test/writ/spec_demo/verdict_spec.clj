@@ -19,10 +19,12 @@
 ;; keep-if is handed the spec's own small?, since a fn cannot be generated;
 ;; the edge is marked tested, but the prover proves it, and the report says
 ;; the marker is stale
-(graph keeping
-  {:states {:all (Vec Nat), :small Small}
-   :edges  {:all {[keep-if 'small?] #{:small}}}
-   :tested {:all "a vector of unknown length is outside the prover"}})
+(refine All (Vec Nat))
+
+(ann keep-if [All 'small? -> Small]
+  {:tested "a vector of unknown length is outside the prover"})
+
+(graph keeping {})
 
 ;; proved over every value of any type, through a call into another namespace
 (law permanent-always-restarts (forall [r Any] (restart? :permanent r)))

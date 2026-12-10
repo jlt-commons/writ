@@ -8,13 +8,15 @@
 
 (refine Session [s {:user String, :authed Bool}] true)
 
-(ann login   [(Map String String) String String -> Session])
+(ann login [Creds String String -> Session])
 (ann authed? [Session -> Bool])
-(ann charge  [Session Nat -> Nat] {:requires (fn [s amount] (authed? s))})
+(ann charge [Session Nat -> Paid]
+  {:requires (fn [s amount] (authed? s))})
 
-(graph auth {:states {:creds (Map String String) :session Session :paid Nat}
-             :edges {:creds {[login String String] #{:session}}
-                     :session {[charge Nat] #{:paid}}}})
+(refine Creds (Map String String))
+(refine Paid Nat)
+
+(graph auth {})
 
 (law the-right-password-authenticates
   (forall [accounts (Map String String), user String]

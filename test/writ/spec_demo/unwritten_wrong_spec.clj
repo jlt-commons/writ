@@ -8,9 +8,13 @@
 
 (refine Price [p Nat] (pos? p))
 
-(ann price [Nat -> Nat] {:requires (fn [q] (pos? q))})
+(ann price [Q -> P]
+  {:requires (fn [q] (pos? q))})
 
-(graph pricing {:states {:q Nat :p Price} :edges {:q {[price] #{:p}}}})
+(refine P Price)
+(refine Q Nat)
+
+(graph pricing {})
 
 (law the-price (forall [q Nat] (=> (pos? q) (= (price q) (* 3 q)))))
 

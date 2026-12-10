@@ -9,7 +9,8 @@
   edge proved, the graph's own rules hold for every run of the code."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
-            [writ.spec :as spec]))
+            [writ.spec :as spec]
+            [writ.graph-util :refer [graph-error]]))
 
 (defn- law-result [report nm]
   (first (filter #(= nm (:law %)) (:laws report))))
@@ -85,27 +86,19 @@
     (is (str/includes? (:message r)
                        ":red must be reached only through :yellow, but :green -[tick]-> :red avoids it"))))
 
-(deftest a-graph-must-fit-the-signatures
-  (let [r (spec/check 'writ.spec-demo.signal-flow-spec {:seed 42})]
-    (is (not (:ok r)))
-    (is (str/includes? (:message r)
-                       "graph `signal`: the edge :ticks -[tick]-> passes `tick` a Nat, but its ann takes (Tuple Keyword Nat)"))))
-
 (deftest a-start-outside-its-node-fails
-  (is (str/includes? (expansion-error '(writ.spec/graph g {:states {:a Nat} :edges {:a {[f] #{:b}}}}))
-                     "`graph g`: the edge from :a names :b, which is not a state"))
-  (is (str/includes? (expansion-error '(writ.spec/graph g {:states {:a Nat} :edges {} :start [:c 1]}))
-                     "`graph g`: :start names :c, which is not a state"))
-  (is (str/includes? (expansion-error '(writ.spec/graph g {:states {:a Nat} :edges {} :colour :red}))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(graph g {:start [C 1]})))
+                     "`graph g`: :start names C, which no `ann` steps from or into and the spec does not declare"))
+  (is (str/includes? (str (graph-error '(graph g {:colour :red})))
                      "unknown keys"))
+  (is (str/includes? (str (graph-error '(graph g {:states {:a Nat} :edges {}})))
+                     "a step is now the `ann` of its fn"))
   (is (str/includes? (expansion-error '(writ.spec/refine Row [y] (pos? y)))
                      "(refine Name [x BaseType] predicate)")))
 
-(deftest a-spec-must-declare-its-graph
+(deftest a-spec-may-leave-out-its-graph
   (let [r (spec/check 'writ.spec-demo.no-graph-spec {:seed 42})]
-    (is (not (:ok r)))
-    (is (str/includes? (:message r) "`writ.spec-demo.no-graph-spec` declares no state graph"))
-    (is (str/includes? (:message r) "(graph name {:states {state Type ...} :edges {state {[fn ArgType ...] #{state ...}}}})"))))
+    (is (:ok r) (:message r))))
 
 (deftest a-refined-state-makes-its-edge-a-law
   (let [r (spec/check 'writ.spec-demo.flow-spec {:seed 42})]
@@ -118,7 +111,7 @@
   (let [r (spec/check 'writ.spec-demo.flow-plain-spec {:seed 42})]
     (is (not (:ok r)))
     (is (str/includes? (:message r)
-                       "graph `sorting`: :unsorted and :sorted are both (List Nat), so nothing tells them apart"))
+                       "graph `sorting`: :sorted and :unsorted are both (List Nat), so nothing tells them apart"))
     (is (str/includes? (:message r) "make each a refinement that says what sets it apart"))))
 
 (deftest a-graph-step-is-proved-never-to-throw
@@ -158,17 +151,9 @@
     (is (:ok r) (:message r))
     (is (= [{:graph 'store :status :ok :states 2 :edges 2}] (:graphs r)))))
 
-(deftest an-edge-marks-its-state-once
-  (is (str/includes? (expansion-error '(writ.spec/graph g {:states {:a Nat} :edges {:a {[f _ _] #{:a}}}}))
-                     "marks the state with `_` more than once"))
-  (is (str/includes? (expansion-error '(writ.spec/graph g {:states {:a Nat} :edges {:a {[first Nat] #{:a}}}}))
-                     "`first` takes the state alone")))
-
-(deftest a-projection-must-fit-its-state
-  (let [r (spec/check 'writ.spec-demo.links-bad-spec {:seed 42})]
-    (is (not (:ok r)))
-    (is (str/includes? (:message r)
-                       "graph `store`: the edge :added -[second]-> :links expects a (Map String String), but `second` of :added gives a String"))))
+(deftest a-fn-steps-once-from-a-state
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(ann f [A -> A])))
+                     "`f` has two `ann`s that step from A with the same arguments")))
 
 (deftest a-graph-draws-as-a-state-diagram
   (let [m (spec/mermaid 'writ.spec-demo.signal-spec {:graph 'signal})]
@@ -183,7 +168,7 @@
     (is (str/includes? p "graph `request`"))
     (is (str/includes? p ":clean     Clean, a String where (= s (cleaned s))"))
     (is (str/includes? p ":raw -[normalize]-> :clean"))
-    (is (str/includes? p "handle  [String -> (Tuple Keyword String)]"))
+    (is (str/includes? p "handle  [Raw -> Response]"))
     (is (str/includes? p "laws: handle-answers-with-the-cleaned-input, ok-exactly-when-short"))
     (is (str/includes? p "flow: s -> normalize -> respond -> result"))
     (is (str/includes? p "calls exactly: normalize, respond"))))
@@ -220,7 +205,7 @@
     (is (str/includes? (:message r) "[:High 96]"))))
 
 (deftest runs-are-checked-for-shape
-  (is (str/includes? (expansion-error '(writ.spec/graph g {:states {} :edges {} :runs :many}))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(graph g {:runs :many})))
                      "runs")))
 
 (deftest a-sink-state-that-is-not-final-fails

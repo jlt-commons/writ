@@ -41,10 +41,11 @@ test/my/sort_spec.clj     the contract: spec, graph, refine, ann, law
 test/my/sort_proof.clj    optional: lemmas and hints that help the prover
 ```
 
-1. Declare the state graph. Every spec has one: the problem's states, as
-   types -- refinements most often -- and the fns that step between them.
-   It is the first thing a spec says. writ proves each of its edges, and
-   checks that the code takes every step the graph names.
+1. Declare the problem's states, as types -- refinements most often --
+   and sign the fns that step between them: `(ann close [Open -> Closed])`
+   is a step from `Open` to `Closed`, and `(Or A B)` names more than one
+   target. The steps make the spec's state graph. writ proves each of
+   them, and checks that the code takes every step the graph names.
 2. Say how the steps are wired: `flow` for the path data takes through a
    fn, `calls` for the layers it goes through.
 3. State what each step means, as laws, and ask for proof with
@@ -103,26 +104,25 @@ The spec:
 
 (spec my.sort {:require :proved})
 
-(ann insert      [Nat (List Nat) -> (List Nat)])
-(ann isort       [(List Nat) -> (List Nat)])
+(ann insert [Nat (List Nat) -> (List Nat)])
+(ann isort  [Unsorted -> Sorted])
+
+;; insert works on any list, and keeps a sorted one sorted: that is a step
+(ann insert [Nat Sorted -> Sorted])
 
 (defn ascending? [xs]
   (or (empty? xs) (apply <= xs)))
 
-;; what makes a list sorted
+;; the problem's states: a list goes in, a sorted list comes out
+(refine Unsorted (List Nat))
 (refine Sorted [xs (List Nat)] (ascending? xs))
 
-;; the problem's states: a list goes in, a sorted list comes out, and
-;; inserting into a sorted list keeps it sorted (`_` is where the state goes)
-(graph sorting
-  {:states {:unsorted (List Nat), :sorted Sorted}
-   :edges  {:unsorted {[isort] #{:sorted}}
-            :sorted   {[insert Nat _] #{:sorted}}}})
+(graph sorting {})
 
 (defn occurrences [x xs]
   (count (filter #(= x %) xs)))
 
-;; the graph already says a sort puts its input in order; it also
+;; the anns already say a sort puts its input in order; it also
 ;; keeps every element, duplicates included
 (law permutation (forall [x Nat, xs (List Nat)]
                    (= (occurrences x (isort xs)) (occurrences x xs))))
@@ -154,9 +154,10 @@ one a test checks by hand:
     (is (:ok r) (:message r))))
 ```
 
-The graph's edges are laws: `sorting:unsorted:isort` says every list
-`isort` returns is `Sorted`, and `sorting:sorted:insert` that `insert`
-keeps a sorted list sorted. Each step the graph names must also be taken,
+An ann from one declared type into another is a step of the spec's
+state graph, and each step is a law: `sorting:unsorted:isort` says every
+list `isort` returns is `Sorted`, and `sorting:sorted:insert` that
+`insert` keeps a sorted list sorted. Each step the graph names must also be taken,
 by some input. If `insert` dropped a value equal to the head, the report
 would read:
 
@@ -312,6 +313,8 @@ Passing this check is necessary for a good spec, not sufficient.
 A spec namespace requires `writ.spec` and uses these forms.
 
 - `(spec target.ns)` names the namespace it constrains. It comes first.
+  In a namespace named for its target, `my.sort-spec`, `(spec)` or
+  `(spec {:require :proved})` is enough: the target is `my.sort`.
 - `(ann f [A B -> R])` gives fn `f` its parameter and return types. Every
   public fn needs one: a public fn with no `ann` fails the check, since
   nothing would check it. Sign it if the plan has it, or make it private
@@ -323,11 +326,22 @@ A spec namespace requires `writ.spec` and uses these forms.
   result meets given them. See [Signatures that say more](#signatures-that-say-more).
 - `(refine Name [x Base] pred)` is a type: the values of `Base` where
   `pred` holds. See [Refinements](#refinements).
-- `(graph name {...})` is the problem's states and the steps between them.
-  See [The state graph](#the-state-graph).
+- An `ann` from one declared type into another, `(ann close [Open ->
+  Closed])`, is a step of the spec's state graph, and a fn has an ann for
+  each state it steps from; `(Or A B)` is a result in either.
+  `(graph name {...})` gives the graph's rules: its start, final states,
+  and what may never happen. See [The state graph](#the-state-graph).
 - `(data Name Ctor (Ctor2 FieldType ...) ...)` declares a datatype the
   target's values use. `(data Box [a] (Wrap a))` takes type parameters.
 - `(law name proposition)` states a law.
+- `(lawful f :order)`, `(inverse decode encode)` state the whole contract
+  of a kind of operation in one form. See [Law families](#law-families).
+- `(fails f :Tag (fn [a b] ...))` says exactly when `f` returns a failure.
+  See [Declared failures](#declared-failures).
+- `(rejects f (fn [...] ...))` names a wrong implementation the laws must
+  tell apart. See [Rejected implementations](#rejected-implementations).
+- `(brand Cents Nat)` is a type no other brand stands in for. See
+  [Brands](#brands).
 - `(calls f [g ...])` states exactly which fns `f` calls, and
   `(calls f {:through [g] :not [h]})` what it reaches. See
   [The call graph](#the-call-graph).
@@ -429,10 +443,8 @@ one):
 (ann register [Db Member -> Db])
 
 (graph registry
-  {:start  [:db {}]
-   :states {:db Db}
-   :edges  {:db {[register Member] #{:db}}}
-   :final  [:db]})
+  {:start [Db {}]
+   :final [Db]})
 ```
 
 Generated values are built that way, keyed and with no field shared, not
@@ -440,7 +452,7 @@ filtered for it. A refinement of an Index is built the same way: a record
 is kept only when the index with it still meets the refinement's
 predicate, so a rule across the records, no two bookings of a room at
 once, costs nothing to generate. The refinement checks the key and
-unique fields in its predicate too, so the edge law `registry:db:register` says a registration
+unique fields in its predicate too, so the step law `registry:db:register` says a registration
 lands in a `Db`: keyed by id, no email twice. A `register` that forgets
 to look at the emails fails it:
 
@@ -507,7 +519,7 @@ The prover reads `get`, `assoc`, `dissoc` and `contains?` on literal keys,
 knows a record's key holds its type (so `(:points m)` is a `Nat`), and
 takes a map destructure of a record as the record itself. The member laws
 above are proved by rewriting. Symbolic evaluation runs on records too,
-so an edge over a record state is proved never to throw, and the solver
+so a step over a record state is proved never to throw, and the solver
 finds a record no test generates, such as a member with more points than
 any generated one. A record's value may hold keys the record does not
 name, so a law that counts or lists all of its keys, or compares it with
@@ -523,6 +535,12 @@ A proposition is built from:
   expression, `(every? (fn [k] (=> P Q)) ks)`, it is a value, true where `P`
   does not hold
 - `(forall [x T, y U] P)`
+  A binder may go without its type when the law passes it straight to a
+  signed fn: in `(forall [k xs] (= (* k (total xs)) (total (scale k xs))))`
+  `k` and `xs` take the types `scale`'s `ann` gives those slots. A binder
+  that fills slots of two types, or none, needs its type; the check says
+  which. A type is a list, a map or a capitalised symbol, so a binder name
+  is not capitalised.
 - `(exists [x T] P)`
 - `(throws? e)`, true when evaluating `e` throws (lazy seqs in what it
   returns are realised first). Refer it from `writ.spec` with the rest. An error writ raises, an argument or result that
@@ -716,6 +734,124 @@ it returns:
 `clamp` requires (<= lo hi), but is called with [9 0 0]
 ```
 
+### Law families
+
+Some operations come with a contract that is always the same: a
+comparator is reflexive, antisymmetric and transitive; a merge is
+associative and has an identity; a decoder undoes its encoder. One form
+states all of it, with the types taken from the fns' `ann`s:
+
+```clojure
+(lawful by-age :order)              ; a comparator
+(lawful same-key? :equivalence)     ; reflexive, symmetric, transitive
+(lawful merge-totals :semigroup)    ; associative
+(lawful merge-totals :monoid)       ; and the empty value is its identity
+(lawful plus :monoid {:identity 0 :commutative true})
+(lawful normalize :idempotent)      ; (f (f x)) is (f x)
+(lawful [get-name set-name] :lens)  ; get-put, put-get, put-put
+(inverse decode encode)             ; (decode (encode x)) is x
+(inverse decode encode {:both true}); and (encode (decode y)) is y
+```
+
+Each expands to ordinary laws, named `order:by-age:transitive`,
+`inverse:decode:encode` and so on, that are tested, proved and reported
+like any other. A monoid over a collection or a string takes the empty
+one as its identity; over numbers, where it could be 0 or 1, it needs
+`:identity`. The families are the ones Effect states for its
+Equivalence, Order, Combiner and Optic modules and for a Schema's round
+trip.
+
+A family says what kind of operation a fn is, not which one: a comparator
+that calls everything equal is still an order. So a family's laws are
+not reported as weak on their own, but the fn still has to be pinned
+down: say which order it is with a law of its own.
+
+### Declared failures
+
+A failure is a value the code returns: `[:Insufficient]`, `:not-found`,
+`{:error :expired}`. `fails` says exactly when each comes back:
+
+```clojure
+(data Result (Ok Int) (Zero) (Insufficient))
+(ann withdraw [Nat Nat -> Result])
+
+(fails withdraw :Zero (fn [bal amt] (zero? amt)))
+(fails withdraw :Insufficient (fn [bal amt] (< bal amt)))
+```
+
+Each is two laws. `withdraw:fails:Insufficient` is an iff: `withdraw`
+returns `:Insufficient` when the condition holds and at no other input, so
+a guard one off (`<=` for `<`) fails it either way round.
+`withdraw:fails:Insufficient:reachable` asks for an input that gets it,
+so a failure no input can produce is reported. When several conditions
+hold, the failure declared first wins, and each later condition is read
+with the earlier ones false: code that checks them in another order fails.
+
+The tag is read from the return type: a constructor of a `data` type is
+the head of the value, and must be one of the type's constructors; a
+`Keyword` result is the tag itself; anything else is read as a keyword, a
+vector's head or a map's `:error`.
+
+### Rejected implementations
+
+The stand-ins are generic. The person writing the spec often knows the
+particular mistake an implementation is likely to make, and can name it:
+
+```clojure
+;; a sort that drops duplicates is not what was asked for
+(rejects isort (fn [xs] (sort (distinct xs))))
+```
+
+The fn joins the stand-ins. When every law still holds with it in place
+of `isort`, the check fails:
+
+```
+the spec does not pin down `isort`: every law still holds when it is the implementation the spec rejects, (fn [xs] (sort (distinct xs)))
+```
+
+It is evaluated in the spec namespace, so it may use the spec's helpers.
+It is judged with the other stand-ins, and still judged when
+`{:adequacy false}` turns those off. Before the code exists it stands in
+for the unwritten fn, and each law that calls no other unwritten fn is
+run with it: when all of them hold, the spec says so then.
+
+### Brands
+
+Two values of one base type can still mean different things: a price in
+cents and a quantity are both naturals, and a fn that swaps them has
+types that fit. A brand is a type no other brand stands in for:
+
+```clojure
+(brand Cents Nat)
+(brand Qty Nat)
+(brand Percent [p Nat] (<= p 100))   ; a brand with a predicate
+
+(ann charge     [Cents Qty -> Cents])
+(ann line-total [{:price Cents, :qty Qty} -> Cents])
+```
+
+To the laws and the generators a brand is a refinement. The static check
+also follows each branded value -- a parameter, a `let` local, a signed
+fn's result, a record field read with a keyword or `get` -- and fails
+where it reaches a place that expects another brand: an argument, a
+record field set with `assoc` or written in a map literal, or the fn's
+result:
+
+```
+Writ: in `line-total`, `charge` argument 1 (price) must be a Cents, but is `(:qty line)`, a Qty: two brands are never the same, even of one base type
+```
+
+Brands go inside other types too: an element read from a `(Vec Cents)`
+with `first`, `nth` or `get` is a Cents, a `(Vec Qty)` is not a
+`(Vec Cents)`, and an element added with `conj` or `cons`, written in a
+vector literal, or put in a `data` constructor's branded field, `[:Priced
+c]`, is checked against its place.
+
+Laws alone often miss this: `charge` multiplies, so the swap gives the
+same number. A value with no brand -- a literal, a sum, a value read out
+of a collection -- may go anywhere, since plain Clojure has no
+constructor to put a brand on.
+
 ### Totality
 
 A proof holds for every input on which the law's terms return, so a law
@@ -822,14 +958,24 @@ annotation:
     0))
 ```
 
-When termination depends on a quantity no guard names, give `ann` a
-Verus-style `:decreases` measure:
+A measure from a guard needs an ordering test such as `(< i n)`. When
+termination depends on a quantity no guard names, give `ann` a
+Verus-style `:decreases` measure. Here the guard is `not=`, which says
+nothing of which way `i` goes:
 
 ```clojure
-(ann walk [Nat Nat -> Int]
-  {:requires (fn [n i] (<= (* 2 i) n))
-   :decreases [(- n (* 2 i))]})
+(defn upto [n i]
+  (if (not= i n)
+    (inc (upto n (inc i)))
+    0))
+
+(ann upto [Nat Nat -> Nat]
+  {:requires (fn [n i] (<= i n))
+   :decreases [(- n i)]})
 ```
+
+Don't write a measure writ finds: try without, and add one when the
+check says a call `does not descend`.
 
 Each self-call must make the measure smaller lexicographically. With
 `:decreases [m n]`, either `m` decreases and `n` may do anything, or `m` stays
@@ -862,7 +1008,10 @@ or proofs.
 
 ### Termination laws
 
-A measure outside the linear fragment needs no extra declaration. Each named
+Structural descent covers `rest`, `next`, `drop` and `dec` under a test, so
+a walk down a list needs no measure. One outside the linear fragment, such
+as `(count xs)` for a descent writ cannot see in the code's shape, needs
+no extra declaration beyond the measure. Each named
 self-call or function-tail `recur` generates a law named `walk-list:decreases:1`,
 `walk-list:decreases:2`, and so on in source walk order. The law contains the
 call's exact path conditions, caller `:requires`, actual arguments, and
@@ -937,9 +1086,13 @@ contract belongs beside the fn's `ann`:
   {:ensures (fn [n r] (= r n))})
 
 (loop-spec count-to [i sum]
-  {:invariant (fn [i sum]
-                (and (<= 0 i n) (= sum i)))})
+  {:invariant (fn [i sum] (and (<= i n) (= sum i)))})
 ```
+
+The invariant says only what writ cannot find: `i` stops at `n`, and
+`sum` follows it. That `i` never goes below zero writ knows already,
+since it proves every `Nat` binding stays nonnegative, and the measure
+`(- n i)` it reads off the guard.
 
 The binding vector is positional. Here `i` and `sum` mean the loop's first and
 second bindings even if the implementation calls them `x` and `acc`; the
@@ -988,7 +1141,9 @@ prints the loop contract.
 
 ### Refinements
 
-A refinement is a type and a predicate:
+A refinement is a type and a predicate. With no predicate it is a name
+for a type, `(refine Ball (Tuple Column Row Pace Spin))`, which may still
+take `{:build f}`:
 
 ```clojure
 (refine Paddle [y Int] (<= 0 y (- H PH)))
@@ -1060,46 +1215,65 @@ number equals that number or one either side, at inputs the solver finds.
 
 ### The state graph
 
-Every spec declares its graph, and it comes first. Its states are types;
-its edges are the fns that step between them:
+A spec's states are types, refinements most often, and its steps are the
+`ann`s of the fns that move between them. An ann from a declared type --
+a refinement, a brand or a `data` type -- into one is a step: from the
+state its state parameter takes to the states its result may be in.
 
 ```clojure
+(ann tick [Green -> (Or Green Yellow)])
+(ann tick [Yellow -> (Or Yellow Red)])
+(ann tick [Red -> (Or Red Green)])
+
 (graph signal
-  {:start  [:green [:Green 0]]
-   :states {:green Green, :yellow Yellow, :red Red}
-   :edges  {:green  {[tick] #{:green :yellow}}
-            :yellow {[tick] #{:yellow :red}}
-            :red    {[tick] #{:red :green}}}
-   :before [[:yellow :red]]})
+  {:start  [Green [:Green 0]]
+   :before [[Yellow Red]]})
 ```
 
-An edge's key is the fn and the types of its other arguments. The state
-is the first argument unless `_` marks where it goes: `[move-paddle Key]`
-is `(move-paddle state key)` for every `Key`, and `[insert Nat _]` is
-`(insert n state)`. An edge out of a tuple state may take a part of it
-with `first`, `second` or `last`, which is how a fn that returns the next
-state with something else leads back round: `{:result {[first]
-#{:links}}}`. writ checks the graph four ways:
+A fn that steps from several states has an ann for each, and its
+signature is their join: `tick` takes `(Or Green Yellow Red)`. A call must
+fit one of its anns, and its result must fit that ann's result. The
+state parameter is the first of a declared type, else the first: `(ann
+insert [Nat Sorted -> Sorted])` steps from `Sorted`. The `graph` form
+holds only the rules, naming states by their types; a state goes by its
+type's name in lower case, `InStock` as `:in-stock`, in law names and in
+`invariant`. A spec with no rules may leave the graph form out, or write
+`(graph name {})` to name the graph, which otherwise takes its target's
+name.
 
-- **Data flow.** Each edge's fn must take its state's type and return its
-  targets' type, by its `ann`.
-- **Each edge is a law.** An edge into refinements is an obligation named
-  for the graph, the state and the fn, `signal:yellow:tick`, run and
-  proved like any law: the fn takes every value of its state into one of
-  the states it names, and it never throws. The law is the target's
-  predicate applied to the call, `(Sorted? (isort xs))` read as
-  `(ascending? (isort xs))`, so it is proved the way the spec's own laws
-  are. A step that breaks it is reported with the state it breaks on:
+A `data` type's constructors are states too. With `(data Door (Opened
+Nat) (Shut Nat))`, `Opened` is the doors built with `Opened`, so `(ann
+close [Opened -> Shut])` is a step with no refinement written, and the
+prover reads `Opened?` as `(= :Opened (first d))`. A refinement the spec
+writes of the same name stands in its place.
+
+Not every ann is a step. One whose result is plain -- a query, a count --
+or that builds a value from plain types is a signature only, and so is
+one over the type the states refine, `(ann pay [Parcel Nat -> Parcel])`
+beside `(ann pay [Placed Nat -> Paid])`: it says what `pay` does with any
+parcel, and the step says where a placed one goes. A result that is a
+tuple of states leads back round: `(refine Added (Tuple Links String))`
+gives `Added` the steps `first` to `Links`.
+
+writ checks the graph three ways:
+
+- **Each step is a law.** A step is an obligation named for the graph,
+  the state and the fn, `signal:yellow:tick`, run and proved like any
+  law: the fn takes every value of its state into one of the states it
+  names, and it never throws. The law is the target's predicate applied
+  to the call, `(Sorted? (isort xs))` read as `(ascending? (isort xs))`,
+  so it is proved the way the spec's own laws are. A step that breaks it
+  is reported with the state it breaks on:
 
   ```
   law `signal:yellow:tick` fails for
     l = [:Yellow 5]
     a tick from yellow must land in yellow or red
   ```
-- **Each step is taken.** An edge only bounds the code, and code that
-  never leaves its state keeps every bound. So each target of an edge is
-  also a law, `signal:green:tick->yellow`: some value of the state, and
-  some arguments, land there. A signal stuck on green fails it:
+- **Each step is taken.** A step only bounds the code, and code that
+  never leaves its state keeps every bound. So each target is also a
+  law, `signal:green:tick->yellow`: some value of the state, and some
+  arguments, land there. A signal stuck on green fails it:
 
   ```
   law `signal:green:tick->yellow` fails
@@ -1108,29 +1282,30 @@ state with something else leads back round: `{:result {[first]
   Some steps no generated value takes, because their arguments must
   agree with each other: a reply answers a request only when it carries
   the alias the request made, and two values generated apart never share
-  one. `:witnesses {[from to] [value arg ...]}` gives such a step an
-  example, a value of `from` and the edge fn's other arguments, which
-  the check tries before generating any:
+  one. `:witnesses {[From To] [value arg ...]}` gives such a step an
+  example, a value of `From` and the fn's other arguments, which the
+  check tries before generating any:
 
   ```clojure
-  (graph response
-    {:states    {:msg Any, :answered Answered, :unanswered Unanswered}
-     :edges     {:msg {[answer _ ReqId] #{:answered :unanswered}}}
-     :witnesses {[:msg :answered] [[:a 1] [:Req :a :m :srv]]}})
-  ```
-- **The graph's own rules.** `:start` names a state, or `[state value]`
-  with a value in it; every state must be reachable from it; `:final`
-  states must be reachable from every state; `:never [a b]` says no path
-  leads from a to b, and `:before [a b]` that every path from the start
-  to b passes a.
+  (ann answer [Msg ReqId -> (Or Answered Unanswered)])
 
-What that adds up to: with every edge proved, `:never` and `:before`
-hold for every run of the code, since a run only takes edges the graph
+  (graph response
+    {:witnesses {[Msg Answered] [[:a 1] [:Req :a :m :srv]]}})
+  ```
+- **The graph's own rules.** `:start` names a state, or `[State value]`
+  with a value in it; every state must be reachable from it; `:final`
+  states must be reachable from every state; `:never [A B]` says no path
+  leads from A to B, and `:before [A B]` that every path from the start
+  to B passes A. A rule may name a declared type no step reaches, a
+  final state the code never gets to.
+
+What that adds up to: with every step proved, `:never` and `:before`
+hold for every run of the code, since a run only takes steps the graph
 has. Reachability and `:final` are about the steps, each of which some
 value of its state takes; they do not promise that a run from the start
 gets there.
 
-A state that is reached from the start and has no edges out must be
+A state that is reached from the start and has no steps out must be
 `:final`: absence of a way out is not the same as an end, so the graph
 says which states a run may stop in. When a state reached from the start
 can reach no final state, the report shows the loop that keeps it there:
@@ -1141,16 +1316,16 @@ graph `spin` breaks its own rules
 ```
 
 **Invariants.** `(invariant g state [v] pred)` says what always holds of
-a state's values, whichever edge they came in by. Every edge that may
-land in the state carries the predicate in its law, a plain state
-included, so a landing in `:hot` must be a `Hot` and hold it too, and a
-`[state value]` start must satisfy it. Every edge out of the state may
-assume it: a step keeps an invariant when it holds before the step, so
-one that holds only by induction, such as an even count that climbs by
-two, is kept, and with the start holding it every run does. A start
-named by its state alone, `:start :hot`, may be any value of it, so
-edges out of the start state then assume nothing; give the start a
-value to have them. An invariant the state's own refinement already implies is
+a state's values, whichever step they came in by; the state is named by
+its keyword, `:hot` for `Hot`. Every step that may land in the state
+carries the predicate in its law, so a landing in `:hot` must be a `Hot`
+and hold it too, and a `[State value]` start must satisfy it. Every step
+out of the state may assume it: a step keeps an invariant when it holds
+before the step, so one that holds only by induction, such as an even
+count that climbs by two, is kept, and with the start holding it every
+run does. A start named by its state alone, `:start Hot`, may be any
+value of it, so steps out of the start state then assume nothing; give
+the start a value to have them. An invariant the state's own refinement already implies is
 vacuous and fails, as a vacuous law does: say what a landing must keep
 that the type does not.
 
@@ -1158,22 +1333,22 @@ that the type does not.
 (invariant gauge :hot [g] (even? (second g)))
 ```
 
-**Guards.** An edge can be taken only under a test. Its value is then a
-map: `:to` the targets, `:when` a `(fn [state arg ...] test)` taking the
-fn's own arguments in the fn's order, and `:else` what the step does when
-the test fails, `:keep` (the default) to leave the state as it was, or a
-state to land in:
+**Guards.** A step can be taken only under a test. The ann's `:when` is
+a `(fn [state arg ...] test)` taking the fn's own arguments in the fn's
+order, and `:else` says what the step does when the test fails: `:keep`
+(the default) leaves the state as it was, and a type lands there instead:
 
 ```clojure
+(ann withdraw [Open Nat -> Open]
+  {:when (fn [a amt] (<= amt (second a)))})
+(ann close [Open -> Closed])
+
 (graph account
-  {:start  [:open [:Open 10]]
-   :states {:open Open, :closed Closed}
-   :edges  {:open {[withdraw Nat] {:to #{:open} :when (fn [a amt] (<= amt (second a)))}
-                   [close] #{:closed}}}
-   :final  [:closed]})
+  {:start [Open [:Open 10]]
+   :final [Closed]})
 ```
 
-The edge law, `account:open:withdraw`, holds under the test, and so do
+The step law, `account:open:withdraw`, holds under the test, and so do
 its steps. Three more laws come with the guard.
 `account:open:withdraw:refused` says a refused withdrawal leaves the
 account as it was: code that empties the account instead fails it.
@@ -1185,24 +1360,24 @@ the others do not: `(<= 0 amt)` on a `Nat` amount is such a clause.
 
 **Actors.** Who may take a step is a guard on who is taking it. A graph
 names the argument that acts, by its type, and the key of it that holds
-its role; each edge says which roles may take it:
+its role; each ann says which roles may take it:
 
 ```clojure
 (refine User [u {:id Nat, :role Role}] true)
 
+(ann deposit [Open User Nat -> Open] {:by #{:owner :clerk}})
+(ann close   [Open User -> Closed]   {:by #{:owner}})
+
 (graph vault
-  {:start  [:open [:Open 0]]
+  {:start  [Open [:Open 0]]
    :actors {:type User :role :role}
-   :states {:open Open, :closed Closed}
-   :edges  {:open {[deposit User Nat] {:to #{:open} :by #{:owner :clerk}}
-                   [close User]       {:to #{:closed} :by #{:owner}}}}
-   :final  [:closed]})
+   :final  [Closed]})
 ```
 
-`:by` is a guard, joined with the edge's own `:when` if it has one (the
+`:by` is a guard, joined with the ann's own `:when` if it has one (the
 own guard's clauses come first, and the role test is the last clause), so
 the laws of a guard come with it: a step by one of the roles lands where
-the edge says, and one by anyone else is refused and leaves the state as
+the ann says, and one by anyone else is refused and leaves the state as
 it was. A close a clerk can make fails `vault:open:close:refused`:
 
 ```
@@ -1216,19 +1391,17 @@ law `vault:open:close:refused` fails for
 `plan` prints, per role, the steps it may take. Without `:role` the
 acting value is the role itself.
 
-**Frames.** On a record state, an edge can say which keys its step may
-change. Every other key must come through as it was, whether the record
-names it or not:
+**Frames.** On a record state, a step can say which keys it may change.
+Every other key must come through as it was, whether the record names it
+or not:
 
 ```clojure
-(graph membership
-  {:states {:fresh Fresh, :active Active}
-   :edges  {:fresh  {[award Pos] {:to #{:active} :changes [:points]}}
-            :active {[award Nat] {:to #{:active} :changes [:points]}}}})
+(ann award [Fresh Pos -> Active] {:changes [:points]})
+(ann award [Active Nat -> Active] {:changes [:points]})
 ```
 
 `membership:fresh:award:frame` is the law `(= (dissoc (award m pos)
-:points) (dissoc m :points))`, run and proved like the edge's own, and an
+:points) (dissoc m :points))`, run and proved like the step's own, and an
 award that also rewrites the email fails it:
 
 ```
@@ -1244,7 +1417,7 @@ An entry of `:changes` may also be a path into the state, whose parts
 can be the step's own arguments, `(arg 1)` the first after the state:
 
 ```clojure
-:edges {:lib {[lend Nat Nat] {:to #{:lib} :changes [[:copies (arg 2)] [:members (arg 1)]]}}}
+(ann lend [Lib Nat Nat -> Lib] {:changes [[:copies (arg 2)] [:members (arg 1)]]})
 ```
 
 says `lend` changes only the copy it lends and the member it lends to.
@@ -1252,16 +1425,17 @@ Everything else in the library, the other copies and members included,
 stays as it was.
 
 A `:when` may also name a fn of the spec, of one expression, that takes
-the step's arguments in its order: `{[lend Nat Nat] {:to #{:lib} :when
-lendable?}}`. The laws then use the same `lendable?`, so the guard is
-said once, and each clause of its `and` still gets its own law.
+the step's arguments in its order: `(ann lend [Lib Nat Nat -> Lib]
+{:when lendable?})`. The laws then use the same `lendable?`, so the guard
+is said once, and each clause of its `and` still gets its own law.
 
 A step whose outcome depends on its inputs may give its cases, each with
-its own guard, targets and frame:
+its own guard, target and frame:
 
 ```clojure
-:edges {:open {[withdraw Nat] [{:to #{:open} :when covered? :changes [:balance]}
-                               {:to #{:overdrawn} :when short? :changes [:status :fee]}]}}
+(ann withdraw [Open Nat -> (Or Open Overdrawn)]
+  {:cases [{:when covered? :to Open :changes [:balance]}
+           {:when short? :to Overdrawn :changes [:status :fee]}]})
 ```
 
 Each case has its own laws, `bank:open:withdraw#1` and `#2` with their
@@ -1270,10 +1444,14 @@ frames. Where no case holds the step is refused and keeps the state,
 `bank:open:withdraw:cases`, so a spec that leaves a withdrawal of
 exactly the balance to both fails at that input.
 
+`:tested "why"` on an ann lets its step off proof, with the reason, as a
+law's `{:require :tested :because "why"}` does; `:tested {State "why"}` in
+the graph does it for every step out of a state.
+
 A graph may also give a model of its states: `:model {:view items
 :steps {enqueue put, dequeue take-one}}`, where `items` is a spec fn
 from a state to a simpler value, and each step fn named has a spec fn
-that does the same to that value. Each such edge gets one law,
+that does the same to that value. Each such step gets one law,
 `queue:q:dequeue:model`: the step, then the view, equals the view, then
 the model's step. A queue kept as two vectors is then said once, as one
 vector, and a `dequeue` that takes from the wrong end fails it.
@@ -1283,16 +1461,16 @@ guard. It needs a record state and names only the record's keys.
 
 **Runs.** `:runs N` walks N runs through the real fns from a `[state
 value]` start, up to `:depth` steps each (default 20). At each step it
-takes an edge chosen by the seed, with generated arguments. On every
+takes a step chosen by the seed, with generated arguments. On every
 other guarded step it looks for arguments the guard takes, drawing the
 state's own integers and their neighbours too, since a guard like
 `(= amt (:total o))` compares an argument with the state; the other steps
 take their first draw, so refusals are walked as well. Each landing
-must be in a state the edge allows (for a refused step, the state it
+must be in a state the step allows (for a refused step, the state it
 stays in or its `:else`) and hold that state's invariants, and every
 final state reached by the graph must be reached by some run. When the
 seeded runs miss a final state, runs are walked toward it, each step
-taking an edge that brings it closer. A final state still not reached is
+taking a step that brings it closer. A final state still not reached is
 reported with the guard that refused every step, when one did. A run finds
 what sampling each state apart can miss, a value only a long climb from
 the start produces:
@@ -1304,22 +1482,23 @@ graph `counter` breaks on its runs
     (replay with {:seed 42})
 ```
 
-States must say what sets them apart. Two states of the same plain type,
-like `:unsorted (List Nat)` and `:sorted (List Nat)`, fail the check: a
-value of one is a value of the other, so an edge between them checks the
-type and nothing else, and the names say more than the graph does. Make
-the state that means something a refinement, `(refine Sorted [xs (List
-Nat)] (ascending? xs))`, and the edge into it is the law. For the same
-reason an edge may not list a plain state beside refined ones: every
-result is in the plain one. Define a refinement with the same helpers the
-laws use, so the prover sees one vocabulary.
+States must say what sets them apart. Two states that are aliases of
+one type, `(refine Unsorted (List Nat))` and `(refine Sorted (List
+Nat))`, fail the check: a value of one is a value of the other, so a step
+between them checks the type and nothing else. Make the state that means
+something a refinement with a predicate, `(refine Sorted [xs (List Nat)]
+(ascending? xs))`, and the step into it is the law. For the same reason a
+step may not land in an alias beside refined states: every result is in
+the alias. Define a refinement with the same helpers the laws use, so the
+prover sees one vocabulary.
 
-A spec for plain functions has a graph too: its states are the data the
-problem moves through, and an edge into plain types is data flow only,
-checked against the signatures. pong's graph has four states, one per
-phase of a game, each a refinement of the game's tuple; its four edges
-are proved from the code, so no sequence of key presses ever takes a
-game out of them.
+pong's graph has four states, one per phase of a game, each a refinement
+of the game's tuple; its four steps are proved from the code, so no
+sequence of key presses ever takes a game out of them.
+
+A spec written with the old `(graph g {:states ... :edges ...})` is
+refused with a message; `jolt bin/migrate_graph.clj path/to/x_spec.clj`
+rewrites it as anns and rules.
 
 `(spec/mermaid 'my.spec {:graph 'signal})` draws a graph as a mermaid
 `stateDiagram-v2`, and `(spec/plan 'my.spec)` prints it with the rest of
@@ -1430,7 +1609,7 @@ the flow of `handle` is not the one the spec gives
 A flow names only parameters and fns; a name that is neither, or a
 parameter count that doesn't match, fails the check. Like `calls`, a flow
 may be about a fn of another namespace, such as an effect shell. A fn a
-flow names is a step of the plan, like a graph's edge fns.
+flow names is a step of the plan, like a graph's step fns.
 
 ## Running the check
 
@@ -2287,14 +2466,23 @@ they do stays tested. `assume` says what the spec takes as given:
   (:require [clojure.string :as str]
             [writ.spec :refer [spec ann law assume]]))
 
-(assume str/trim [String -> String])
-(assume str/lower-case [String -> String])
-
 (assume trim-is-idempotent
   (forall [s String] (= (str/trim (str/trim s)) (str/trim s))))
 (assume trim-and-lower-case-commute
   (forall [s String] (= (str/trim (str/lower-case s)) (str/lower-case (str/trim s)))))
 ```
+
+writ already knows the signatures of the pure `clojure.string` fns that
+take and return strings (`trim`, `lower-case`, `upper-case`,
+`capitalize`, `blank?`, `starts-with?`, `includes?`, ...) and of the
+one-type `Math` members (`sqrt`, `cbrt`, `exp`, `log`, `pow`, `floor`,
+`hypot`, the trig fns, ...). A call to one of them from the code or the
+spec is typed and checked as if the spec assumed it, and the report names
+it among the assumptions. Write `assume` for the rest, for a law about
+such fns, or to give one of them another signature, which then stands
+over writ's. A fn with overloads of different types, such as `Math/abs`,
+or with regex arguments, such as `str/split`, has no one signature and is
+not among them.
 
 An assumed signature types every call to the fn in the static check, so
 code that hands `str/trim` a number fails there. While the laws run, the
@@ -2308,10 +2496,10 @@ code may then call it, which the static check otherwise rejects as
 interop:
 
 ```clojure
-(assume Math/sqrt [Double -> Double])
 (assume Math/abs [Double -> Double])
 ```
 
+`Math/sqrt` needs no `assume`: it is among the signatures writ knows.
 `Math/abs` and `java.lang.Math/abs` name the same member. The signature
 types the calls, and the laws run against the real member, but a member
 has no var to wrap, so what it returns is not checked against the
@@ -2455,9 +2643,9 @@ These rules apply to the plain implementation.
   and refs, futures, `eval`, var mutation, randomness), no reflection.
   Calls into other namespaces pass through unchecked. writ reads source
   without loading it, so a qualified name whose qualifier ends in a
-  capitalised segment is taken to be a class. A static member the spec
-  assumes a signature for, `(assume Math/sqrt [Double -> Double])`, may
-  be called; see [Assumptions](#assumptions).
+  capitalised segment is taken to be a class. A static member writ knows the signature of, such as `Math/sqrt`, or
+  one the spec assumes a signature for, `(assume Math/abs [Double ->
+  Double])`, may be called; see [Assumptions](#assumptions).
 - **Top-level forms.** Only `ns`, `comment`, `def` and `defn`. A
   `defmulti`, `defrecord`, `defmacro` or bare expression is rejected
   rather than skipped. Each fn has a single arity.

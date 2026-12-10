@@ -8,14 +8,14 @@
 
 (assume str/starts-with? [Nat Nat -> Bool])
 
-(ann clean      [String -> String])
+(ann clean [Raw -> Clean])
 (ann same-slug? [String String -> Bool])
 
 (refine Clean [s String] (= s (str/lower-case (str/trim s))))
 
-(graph slugging
-  {:states {:raw String, :clean Clean}
-   :edges  {:raw {[clean] #{:clean}}}})
+(refine Raw String)
+
+(graph slugging {})
 
 (law a-string-has-its-own-slug
   (forall [s String] (same-slug? s s)))

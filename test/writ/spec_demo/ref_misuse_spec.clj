@@ -8,7 +8,7 @@
 (ann at         [(Vec Nat) Nat -> Nat])
 (ann keep-where [(-> Nat Bool) (List Nat) -> (List Nat)])
 
-(graph reading {:states {:vec (Vec Nat)} :edges {}})
+(graph reading {})
 
 (law a-negative-index-throws
   (forall [v (Vec Nat)] (throws? (at v -1))))

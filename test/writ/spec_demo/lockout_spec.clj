@@ -7,10 +7,11 @@
 
 (refine Account [a {:password String, :failures Nat, :locked Bool}] true)
 
-(ann login [(Map String Account) String String -> (Map String Account)])
+(ann login [Store String String -> Store])
 
-(graph accounts {:states {:store (Map String Account)}
-                 :edges {:store {[login String String] #{:store}}}})
+(refine Store (Map String Account))
+
+(graph accounts {})
 
 (law an-unknown-user-changes-nothing
   (forall [s (Map String Account), u String, p String]

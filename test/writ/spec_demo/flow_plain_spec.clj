@@ -1,16 +1,17 @@
 (ns writ.spec-demo.flow-plain-spec
   "A graph whose two states are the same plain type: nothing tells a
   sorted list from an unsorted one."
-  (:require [writ.spec :refer [spec ann law graph]]))
+  (:require [writ.spec :refer [spec ann law graph refine]]))
 
 (spec writ.spec-demo.sort)
 
 (ann insert [Nat (List Nat) -> (List Nat)])
-(ann isort  [(List Nat) -> (List Nat)])
+(ann isort [Unsorted -> Sorted])
 
-(graph sorting
-  {:states {:unsorted (List Nat), :sorted (List Nat)}
-   :edges  {:unsorted {[isort] #{:sorted}}}})
+(refine Sorted (List Nat))
+(refine Unsorted (List Nat))
+
+(graph sorting {})
 
 (defn occurrences [x xs] (count (filter #(= x %) xs)))
 (defn ascending? [xs] (or (empty? xs) (apply <= xs)))

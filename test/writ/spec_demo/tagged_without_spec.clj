@@ -4,12 +4,14 @@
 (spec writ.spec-demo.tagged)
 
 (data Answer (Hit Any) (Miss))
-(ann answer [Any Any -> Answer])
+(ann answer [Msg Any -> (Or Hit Miss)])
 (refine Hits [a Answer] (= :Hit (first a)))
 (refine Misses [a Answer] (= :Miss (first a)))
 
-(graph reply
-  {:states {:msg Any, :hit Hits, :miss Misses}
-   :edges  {:msg {[answer _ Any] #{:hit :miss}}}})
+(refine Hit Hits)
+(refine Miss Misses)
+(refine Msg Any)
+
+(graph reply {})
 
 (law a-tagged-message-hits (forall [v Any] (= (answer ["abcd" v] "abcd") [:Hit v])))
