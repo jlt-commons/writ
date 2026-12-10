@@ -59,9 +59,9 @@
                  (load-error onboarding-header '(graph parse-request [:ok :done]))))
     (is (re-find #"takes a step and its outcome map"
                  (load-error onboarding-header '(graph parse-request)))))
-  (testing "an outcome is a keyword"
-    (is (re-find #"`parse-request` names an outcome by a keyword, had ok"
-                 (load-error onboarding-header '(graph parse-request {ok :done})))))
+  (testing "an outcome is a keyword, or a state's type"
+    (is (re-find #"`parse-request` names an outcome by a keyword, or a state by its type, had \"ok\""
+                 (load-error onboarding-header '(graph parse-request {"ok" :done})))))
   (testing "a step is given once"
     (is (re-find #"`parse-request` is given twice"
                  (load-error onboarding-header '(graph parse-request {:ok :done}
@@ -164,11 +164,14 @@
     (is (= :witnessed (:status (law r 'onboarding:fetch-profile:found))) (:message r))))
 
 (deftest an-outcome-the-graph-lacks-fails
-  (let [r (spec/check 'writ.spec-demo.onboarding-stray-spec {:seed 42 :adequacy false})]
-    (is (not (:ok r)))
-    (is (= :failed (:status (law r 'onboarding-stray:validate-session))) (:message r))
-    (is (str/includes? (:message r) "validate-session must give one of its outcomes, :authorized or :unauthorized")
-        (:message r))))
+  (testing "read from the code, before anything runs"
+    (let [r (spec/check 'writ.spec-demo.onboarding-stray-spec {:seed 42 :adequacy false})
+          err (:error (:static r))]
+      (is (not (:ok r)))
+      (is (str/includes? err "step `validate-session` can return :expired, which has no edge: [:expired {:error :expired}], when (not (seq (:token session)))")
+          err)
+      (is (str/includes? err "step `validate-session` maps :unauthorized, but no return path of its code gives it")
+          err))))
 
 (deftest an-outcome-never-produced-fails
   (let [r (spec/check 'writ.spec-demo.onboarding-never-spec {:seed 42 :adequacy false})]

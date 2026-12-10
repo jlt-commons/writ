@@ -586,6 +586,22 @@
                                        " its tests and the prover proves it:\n  " (pr-str (:lemma sg)))
                       :else (str "has no suggestion: " (:none sg)))))))
 
+(defn- report-open-outcomes
+  "Each behaviour step whose outcomes its code does not show, which only
+  its laws check."
+  [{:keys [open-outcomes]}]
+  (apply str (for [{:keys [step law paths partly]} open-outcomes
+                   :let [ps (distinct (map :open paths))]]
+               (str "\n  step `" step "`: its outcomes are not " (if partly "all " "") "read from its code ("
+                    (str/join "; " ps) "); " law " and its edges' laws test them"))))
+
+(defn- report-inconclusive
+  "Each law that rests on a run of a behaviour graph that was cut off."
+  [{:keys [laws]}]
+  (apply str (for [{l :law why :why} (filter #(= :inconclusive (:status %)) laws)]
+               (str "\n\nlaw `" l "` is inconclusive: " why
+                    "\n  A run that does not finish neither passes nor fails a law."))))
+
 (defn- report-vacuous
   "Each law that says nothing of what the code does."
   [{:keys [laws]}]
@@ -629,6 +645,7 @@
        (report-kernel report)
        (report-profiles report)
        (report-law-notes report)
+       (report-open-outcomes report)
        (report-open-questions report)
        (report-assumes report)
        (report-uses report)
@@ -659,6 +676,7 @@
        (report-lemma-failures report)
        (report-unproved-termination report)
        (report-unproved-laws report)
+       (report-inconclusive report)
        (report-suggestions report)
        (report-vacuous report)
        (report-gaps report)

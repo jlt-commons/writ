@@ -154,9 +154,9 @@
     (fail! "`spec` names a namespace symbol, had: `" (pr-str target) "`"))
   (when-not (map? opts)
     (fail! "`spec " target "` takes an options map after the namespace, had: " (pr-str opts)))
-  (when-let [bad (seq (remove #{:require :uses :test :baseline :in :out} (keys opts)))]
+  (when-let [bad (seq (remove #{:require :uses :test :baseline :in :out :depth} (keys opts)))]
     (fail! "`spec " target "` has unknown options: " (pr-str bad)
-           "; it takes :require, :uses, :test, :baseline, :in and :out"))
+           "; it takes :require, :uses, :test, :baseline, :in, :out and :depth"))
   (when (and (contains? opts :baseline) (not (string? (:baseline opts))))
     (fail! "`spec " target "` :baseline is the path of a record the check compares the spec with, had: "
            (pr-str (:baseline opts))))
@@ -210,7 +210,10 @@
   steps (see writ.spec.behaviour):
 
     (spec app.onboarding \"Sign a user up.\"
-      {:in {:request Request} :out {:done {:profile Profile} :error {:error Keyword}}})"
+      {:in {:request Request} :out {:done {:profile Profile} :error {:error Keyword}}})
+
+  :depth caps the steps a run of its graph walks, 10000 unless given; a
+  check's own :depth wins over it."
   ([] `(spec ~(default-target) {}))
   ([target] (cond (map? target) `(spec ~(default-target) ~target)
                   (string? target) `(spec ~(default-target) ~target {})
@@ -688,6 +691,29 @@
   (if (behaviour/behaviour? (get @registry (ns-name *ns*)))
     `(-register! '~(ns-name *ns*) :behaviour-graph '~(behaviour/parse-graph args))
     (apply state-graph args)))
+
+;; --- outcome predicates ----------------------------------------------------------
+
+(defmacro outcomes
+  "In a behaviour spec, say which outcome a step's result is when its code
+  returns plain values rather than tagged ones: each outcome of the step
+  in the graph maps to a predicate of the result, a fn form or the name
+  of a spec fn, as :when takes.
+
+    (outcomes find-account {:found (fn [r] (contains? r :account)), :unknown failed?})
+
+  The step's outcome is the one whose predicate holds, and the edge
+  passes the result itself.  Laws check that one predicate holds of
+  every result and no two at once, and that each holds of some."
+  [step preds]
+  (let [where (str "`outcomes " step "`")]
+    (when-not (simple-sym? step)
+      (fail! "`outcomes` names a step of the graph, had " (pr-str step)))
+    (when-not (and (map? preds) (seq preds) (every? keyword? (keys preds)))
+      (fail! where " takes a map of outcome keywords to predicates of the step's result, "
+             "{:found (fn [r] ...)}, had " (pr-str preds)))
+    `(-register! '~(ns-name *ns*) :outcomes
+                 '~[step (into {} (for [[o p] preds] [o (named-guard where p 1)]))])))
 
 (defn- state-graph
   "What (graph nm rules) expands to in a spec with no :in or :out."
