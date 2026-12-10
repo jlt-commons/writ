@@ -1593,6 +1593,18 @@ hypothesis it is checked. The kernel's `throws?` is about plain Clojure: an
 argument that breaks a signature is a writ error to writ but a throw to the
 model, and only laws writ itself proved or tested are attempted.
 
+A variable of fn type, `(forall [p (-> Nat Bool) xs (List Nat)] ...)`, is
+every Lean function `Nat → Bool`, handed to the code as a fn that decodes its
+argument and encodes its answer: writ draws pure fns that never throw, so
+every fn it draws is covered. Its arguments and result are Nat, Int, Bool,
+String, Keyword or Symbol (a result with several representations, such as a
+list, is `:unsupported-type`). A call passing the fn to the target's own fn
+inlines that fn's source; a recursive one is refused. So ref's
+`(every? p (keep-where p xs))` is checked, by induction on the list. A
+component's `f:keeps-requires` is checked with each of the component's fns
+modelled as writ wraps it, throwing where its `:requires` fails, so the
+theorem that `f` returns says every call meets it.
+
 A graph's obligations (an edge lands in its targets, keeps its frame, does
 what the model's step does, is refused where its guard fails, two cases never
 hold at once) and a recursive call's termination obligations are ordinary laws
@@ -1606,9 +1618,8 @@ no codec for: `Any`, maps, sets, doubles, recursive data, lists of compound
 values), `:unsupported-form` (a form the translator refuses, or a fn whose
 source it cannot read: it never assumes one), `:script-failed`, `:budget` (60 s
 a law by default; `{:kernel {:budget-ms 20000}}`), `:throws`, `:out-of-scope`
-(a nested `forall`, an `exists` such as a step that is taken or a guard some
-value passes, a law over fns, and a component's `f:keeps-requires`, whose
-meaning rests on writ wrapping the component's calls to throw),
+(a nested `forall`, and an `exists` such as a step that is taken or a guard
+some value passes),
 `:not-proved` (only tested, under `:attempt :proved`) and `:not-attempted`
 (failed, vacuous, closed or witnessed). It changes no law's `:status` and
 nothing `:require` asks. The first law of a process waits about a minute while

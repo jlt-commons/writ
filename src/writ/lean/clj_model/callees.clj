@@ -67,8 +67,24 @@
    refused (:no-source), for a caller that must rest on no axiom."
   true)
 
+(def ^:dynamic *source-override*
+  "nil, or {:source f :variant s}: `f` a fn of a var giving the source {:form (fn …) :ns
+   ns-sym} to model it by in place of its own, or nil (writ.lean.clj-model.laws binds it to
+   guard a component's fns by their :requires). Consulted first and never registered, so it
+   holds only while bound; `s` names it in the model records (`rec-key`)."
+  nil)
+
+(defn- rec-key
+  "The key of var `v`'s model record in :clj-model-vars and :clj-model-vars-t: its name, and,
+   while a source override is bound, the override's :variant, so a model built over overridden
+   sources (a guarded component fn, or a caller of one) is kept apart from the plain one."
+  [v]
+  (let [vt (:variant *source-override*)]
+    (cond-> (qname v) vt (str "#" vt))))
+
 (defn- source-of [v]
-  (or (get @model-source-registry (qname v))
+  (or (when-let [o (:source *source-override*)] (o v))
+      (get @model-source-registry (qname v))
       (when-let [find *find-source*]
         (when-let [{:keys [form ns]} (find v)]
           (register-source! ns (:name (meta v)) form)
@@ -120,7 +136,7 @@
   "The recorded model of defmodel var `v`, if it is of its current source."
   [v]
   (let [{:keys [form]} (source-of v)
-        rec (get (env/get-extension @state/lean-env :clj-model-vars {}) (qname v))]
+        rec (get (env/get-extension @state/lean-env :clj-model-vars {}) (rec-key v))]
     (when (= (:form rec) form) rec)))
 
 (defn- fresh-base
@@ -179,7 +195,7 @@
     (define-forms! forms)
     (swap! state/lean-env env/update-extension :clj-model-vars {} merge
            (into {} (for [{:keys [var form base]} fns]
-                      [(qname var) {:form form :base base :recursive? recursive?
+                      [(rec-key var) {:form form :base base :recursive? recursive?
                                     :arities (vec (for [f forms :when (= var (:var (meta f)))
                                                         :let [{:keys [params rest]} (:arity (meta f))]]
                                                     {:clj-model/fixed (count params) :clj-model/rest? (some? rest)
@@ -237,15 +253,15 @@
     (define-forms! forms)
     (swap! state/lean-env env/update-extension :clj-model-vars-t {} merge
            (into {} (for [{:keys [var form]} fns]
-                      [(qname var) {:form form :arities (twin-arities forms var)}])))
-    (get (env/get-extension @state/lean-env :clj-model-vars-t {}) (qname v))))
+                      [(rec-key var) {:form form :arities (twin-arities forms var)}])))
+    (get (env/get-extension @state/lean-env :clj-model-vars-t {}) (rec-key v))))
 
 (defn- ensure-twins!
   "The throw-mode arities of defmodel var `v` ({:arities [...]} as ensure-var-model!'s).
    Defined on first use, recorded in :clj-model-vars-t."
   [v]
   (let [{:keys [form base recursive?]} (ensure-var-model! v)]
-    (let [rec (get (env/get-extension @state/lean-env :clj-model-vars-t {}) (qname v))]
+    (let [rec (get (env/get-extension @state/lean-env :clj-model-vars-t {}) (rec-key v))]
         (cond
           (= form (:form rec)) rec
           ;; a record from before :recursive? was kept counts as recursive
@@ -262,7 +278,7 @@
                                  {:arity ar}))))
                 rec {:form form :arities (twin-arities forms nil)}]
             (define-forms! forms)
-            (swap! state/lean-env env/update-extension :clj-model-vars-t {} assoc (qname v) rec)
+            (swap! state/lean-env env/update-extension :clj-model-vars-t {} assoc (rec-key v) rec)
             rec)))))
 
 (defn- source-call
@@ -343,6 +359,12 @@
    (let [opaque (env/get-extension environment :clj-model-opaque {})]
      (vec (sort (distinct (keep #(get opaque (name/->string (:name %)))
                                 (m/closure-constants environment [(str decl)]))))))))
+
+(defn inline-source
+  "The source {:form (fn …) :ns ns-sym} of var `v` for inlining a call of it that passes a
+   function (writ.lean.clj-model.translate), or nil."
+  [v]
+  (source-of v))
 
 ;; ── The hook ────────────────────────────────────────────────────────────────────────────
 

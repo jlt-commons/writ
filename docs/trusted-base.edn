@@ -10,7 +10,7 @@
   {:path "src/writ/bundle.clj"
    :sha256 "7717c3502321bf6bfe51749cb838025fcb8bedbdb71fe4d6d7552c4f4b1f19fb"}
   {:path "src/writ/bundle/kernel.clj"
-   :sha256 "9e3eac776953420a0519e84af2fb410309f9440b024087c3aae9d1e6876c0ffa"}
+   :sha256 "6370796d356834e7bd4007579da92263b5f5c83d2eeb62299f0254a8e270a891"}
   {:path "src/writ/canonical.clj"
    :sha256 "6684b25a21325bb61d0f65ac1078d55b6606626ec65a16106604b9e9dc2efb95"}
   {:path "src/writ/check.clj"
