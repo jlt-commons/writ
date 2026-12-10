@@ -3,13 +3,16 @@
    of a var `g`:
 
    - a function whose source `*source-override*` or `*find-source*` gives, or a `defmodel`
-     function (this namespace: a `defn` that records its source), is modelled from its source. The defmodel functions reachable from `g` form a call graph; each strongly
-     connected group is translated once, callees first, into definitions named after the var:
-     `clj.<ns>.<name>.a<n>` per arity (`.v<n>` for a variadic one). A recursive group shares one
-     functional `….F`, entered through `CljM.fix<k>` with the default fuel of each entry's
-     arguments (writ.lean.clj-model.translate). The env's :clj-model-vars extension records
-     them, keyed by the source, so later models reuse them and a changed source is translated
-     again.
+     function (this namespace: a `defn` that records its source), is modelled from its source. The call goes to the arity Clojure picks for its argument
+     count. The arities reachable from it form a call graph whose nodes are arities, not fns:
+     a short arity that calls a long one is an ordinary call, and only arities that call each
+     other both ways are a recursion. Each strongly connected group is translated once,
+     callees first, into definitions named after the var: `clj.<ns>.<name>.a<n>` per arity
+     (`.v<n>` for a variadic one). A recursive group shares one functional `….F`, entered
+     through `CljM.fix<k>` with the default fuel of each entry's arguments
+     (writ.lean.clj-model.translate). The env's :clj-model-vars extension records them per
+     arity, keyed by the source, so later models reuse them and a changed source is
+     translated again.
    - any other function outside `clojure.*` is refused (:no-source): a model rests on no
      assumption about code it does not read.
 
@@ -98,19 +101,55 @@
 
 (defn- define-forms! [forms] (m/eval-forms! forms))
 
-;; ── defmodel callees ──────────────────────────────────────────────────────────────────
+;; ── Arity nodes ─────────────────────────────────────────────────────────────────────────
+;; The call graph's nodes are arities, [var i] (i the arity's index in its source): a call
+;; `(g a …)` goes to the arity of g Clojure picks for that many arguments. So a short arity
+;; that fills in defaults for a long one, `(defn clamp ([x] (clamp x 0 10)) ([x lo hi] …))`,
+;; is an ordinary call of another definition, not a recursion; arities that call each other
+;; both ways are one strongly connected group, a recursion.
 
-(defn- callees-of
-  "The defmodel vars `v`'s source mentions (a call graph's edges; over-approximated)."
+(defn- arities-of
+  "The parsed arities of modelled var `v` (translate/parse-fn), in source order."
   [v]
-  (let [{:keys [form ns]} (source-of v)
-        ;; the fn's own name, `(fn name …)`, is no call: only a use in a body is
-        form (if (and (seq? form) (symbol? (second form))) (cons (first form) (drop 2 form)) form)
-        nsp (the-ns ns)]
-    (into #{} (comp (filter symbol?)
-                    (keep #(try (ns-resolve nsp %) (catch Exception _ nil)))
-                    (filter #(and (var? %) (source-of %))))
-          (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) form))))
+  (:arities (tr/parse-fn (:form (source-of v)))))
+
+(defn- pick-index
+  "The index of the arity of `as` Clojure picks for `n` arguments: the fixed arity of exactly n,
+   else the variadic one n reaches; nil when none takes them."
+  [as n]
+  (or (first (keep-indexed (fn [i a] (when (and (nil? (:rest a)) (= n (count (:params a)))) i)) as))
+      (first (keep-indexed (fn [i a] (when (and (:rest a) (<= (count (:params a)) n)) i)) as))))
+
+(defn- sourced-var
+  "The modelled var symbol `s` names in namespace `nsp`, or nil."
+  [nsp s]
+  (when (symbol? s)
+    (let [x (try (ns-resolve nsp s) (catch Exception _ nil))]
+      (when (and (var? x) (source-of x)) x))))
+
+(defn- node-succ
+  "The arity nodes node [v i]'s body calls (the call graph's edges, over-approximated): for a
+   call `(g a …)` of a modelled var, the arity of g taking that many arguments; for any other
+   mention of g (passed as a value, a local of its name), every arity of g. A call the scan
+   does not see (a macro made it) is found by the translator, which models that arity then, or
+   refuses it when it is being translated (ensure-node!)."
+  [[v i]]
+  (let [nsp (the-ns (:ns (source-of v)))
+        out (volatile! #{})]
+    (letfn [(walk [x]
+              (cond
+                (and (seq? x) (sourced-var nsp (first x)))
+                (let [w (sourced-var nsp (first x))]
+                  (when-let [j (pick-index (arities-of w) (count (rest x)))]
+                    (vswap! out conj [w j]))
+                  (run! walk (rest x)))
+                (sourced-var nsp x)
+                (let [w (sourced-var nsp x)]
+                  (vswap! out into (map (fn [j] [w j]) (range (count (arities-of w))))))
+                (map? x) (run! walk (mapcat identity x))
+                (coll? x) (run! walk x)))]
+      (walk (:body (nth (arities-of v) i))))
+    @out))
 
 (defn- sccs
   "The strongly connected groups of the graph reachable from `root` (Tarjan), callees first."
@@ -144,183 +183,178 @@
                    (keep #(when-let [c (constant-of %)] [(qname %) (:value c)])))
           (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) form))))
 
-(declare cached)
+(defn- node-key
+  "The key of arity node [v i]'s model record in :clj-model-vars and :clj-model-vars-t."
+  [[v i]]
+  [(rec-key v) i])
 
-(defn- deps-of
-  "{qualified name base} of the modelled fns outside `group` that var `v`'s source calls, as
-   they are modelled now: its model calls their definitions by name, so it is current only
-   while they are the ones it was made over."
-  [v group]
-  (into {} (for [w (callees-of v) :when (not (contains? group w))]
-             [(qname w) (:base (cached w))])))
-
-(defn- cached
-  "The recorded model of defmodel var `v`, if it is of its current source, the constants it
-   reads have the values it was made with, and the fns it calls outside its group are modelled
-   as they were (a callee whose source changed is modelled again, under another name)."
-  [v]
-  (let [{:keys [form]} (source-of v)
-        rec (get (env/get-extension @state/lean-env :clj-model-vars {}) (rec-key v))]
-    (when (and (= (:form rec) form) (= (:consts rec {}) (constants-read v))
-               (every? (fn [[q base]] (when-let [w (some-> q symbol find-var)] (= base (:base (cached w)))))
+(defn- cached-node
+  "The recorded model of arity node [v i], if it is of v's current source, the constants v
+   reads have the values it was made with, and the arities it calls outside its group are
+   modelled as they were (a callee whose source changed is modelled again, under another name)."
+  [[v :as node]]
+  (let [rec (get (env/get-extension @state/lean-env :clj-model-vars {}) (node-key node))]
+    (when (and rec (= (:form rec) (:form (source-of v))) (= (:consts rec {}) (constants-read v))
+               (every? (fn [[[q j] kname]]
+                         (when-let [w (some-> q symbol find-var)] (= kname (:kname (cached-node [w j])))))
                        (:deps rec)))
       rec)))
 
+(defn- deps-of
+  "{[qualified name i] kname} of the arities outside `group` that node calls, as they are
+   modelled now: its model calls their definitions by name."
+  [node group]
+  (into {} (for [[w j :as n] (node-succ node) :when (not (contains? group n))]
+             [[(qname w) j] (:kname (cached-node n))])))
+
 (defn- fresh-base
-  "A name base for `v` not used by an earlier version of its source: one a record names, or
-   one any model was defined under (:clj-model-bases), as a record is replaced when its source
-   changes and may change back."
-  [v]
-  (let [used (into (set (map :base (vals (env/get-extension @state/lean-env :clj-model-vars {}))))
-                   (env/get-extension @state/lean-env :clj-model-bases #{}))
+  "A name base for `v` not used by an earlier model (one a record names, or one any model was
+   defined under, :clj-model-bases, as a record is replaced when its source changes and may
+   change back) nor in `taken`."
+  [v taken]
+  (let [used (into (into (set (map :base (vals (env/get-extension @state/lean-env :clj-model-vars {}))))
+                         (env/get-extension @state/lean-env :clj-model-bases #{}))
+                   taken)
         b (base-of v)]
     (first (remove #(or (used %) (defined? (str % ".F"))) (cons b (map #(str b "_" %) (iterate inc 2)))))))
 
 (defn- arity-name [base {:keys [params rest]}]
   (str base (if rest ".v" ".a") (count params)))
 
-(declare t-arity-name)
+(defn- t-arity-name [base {:keys [params rest]}]
+  (str base (if rest ".tv" ".t") (count params)))
+
+(defn- entries
+  "The arity nodes of one group as [{:node :var :ns :ar :fuel :base}], sorted; `base-of-node`
+   names each node's definitions."
+  [nodes base-of-node]
+  (vec (for [[v i :as n] (sort-by (fn [[v i]] [(qname v) i]) nodes)
+             :let [{:keys [form ns]} (source-of v)
+                   {:keys [self arities]} (tr/parse-fn form)]]
+         {:node n :var v :ns ns :ar (nth arities i) :fuel (:fuel (meta self)) :base (base-of-node n)})))
 
 (defn- group-forms
-  "The definitions of the defmodel group `fns` [{:var :form :ns :base}]: per arity an entry;
-   a recursive group (`recursive?`) through one shared functional `<base₀>.F`. `throw?`: the
-   recursive group's throw-mode twins (`<base₀>.TF`, entries `t-arity-name`, answering CljM.R)."
-  [fns recursive? & [throw?]]
-  (let [parsed (mapv (fn [{:keys [form] :as f}] (merge f (tr/parse-fn form))) fns)
-        OV (if throw? 'CljM.R '(Option CljM.V))
+  "The definitions of the group of arity entries `es`: per arity an entry; a recursive group
+   (`recursive?`) through one shared functional `<base₀>.F`. `throw?`: the throw-mode twins
+   (`<base₀>.TF`, entries `t-arity-name`, answering CljM.R)."
+  [es recursive? throw?]
+  (let [OV (if throw? 'CljM.R '(Option CljM.V))
         arity-name (if throw? t-arity-name arity-name)
         defn* (fn [kname binders body] (list 'writ.lean.core/defn (symbol kname) binders OV body))
         vbinders (fn [xs] (vec (mapcat (fn [x] [x :- 'CljM.V]) xs)))]
     (if-not recursive?
-      (let [{:keys [var ns arities base]} (first parsed)]
-        (for [ar arities]
-          (let [{:keys [params body]} (tr/translate (list 'fn (tr/all-params ar) (:body ar)) ns nil {:arity (count (tr/all-params ar))})]
-            (with-meta (defn* (arity-name base ar) (vbinders params) body) {:var var :arity ar}))))
-      (let [{:keys [members names]} (tr/index-members (map (fn [{:keys [var arities ns self]}]
-                                                             {:name var :arities arities :ns ns :fuel (:fuel (meta self))})
-                                                           parsed))
-            F (str (:base (first parsed)) (if throw? ".TF" ".F"))
+      (let [{:keys [node ns ar base]} (first es)
+            ps (tr/all-params ar)
+            {:keys [params body]} (tr/translate (list 'fn ps (:body ar)) ns nil
+                                                (cond-> {:arity (count ps)} throw? (assoc :mode :throw)))]
+        [(with-meta (defn* (arity-name base ar) (vbinders params) body) {:node node :arity ar})])
+      (let [by-var (partition-by :var es)
+            {:keys [members names]} (tr/index-members (map (fn [vs] {:name (:var (first vs)) :arities (mapv :ar vs)
+                                                                     :ns (:ns (first vs)) :fuel (:fuel (first vs))})
+                                                           by-var))
+            F (str (:base (first es)) (if throw? ".TF" ".F"))
             lits (tr/int-weight (map :body members))]
-        (tr/with-translation (:ns (first parsed))
+        (tr/with-translation (:ns (first es))
           (fn []
             (let [{:keys [k binders body]} (tr/group-functional {} members {} names)]
               (cons (defn* F binders body)
-                    (doall (for [{:keys [var base]} parsed, i (get names var)]
+                    (doall (for [vs by-var
+                                 [e i] (map vector vs (get names (:var (first vs))))]
                              (let [mb (nth members i)
                                    xs (mapv tr/fresh (tr/all-params mb))
                                    fuel (or (tr/user-fuel {} mb xs) (tr/default-fuel xs lits))]
-                               (with-meta (defn* (arity-name base mb) (vbinders xs) (tr/fix-entry (symbol F) k mb fuel xs throw?))
-                                 {:var var :arity mb})))))))
+                               (with-meta (defn* (arity-name (:base e) mb) (vbinders xs) (tr/fix-entry (symbol F) k mb fuel xs throw?))
+                                 {:node (:node e) :arity mb})))))))
           (when throw? :throw))))))
 
+(defn- arity-record
+  "The shape and name of definition `f` (group-forms'): {:clj-model/fixed n :clj-model/rest? r
+   :kname k}."
+  [f]
+  (let [{:keys [params rest]} (:arity (meta f))]
+    {:clj-model/fixed (count params) :clj-model/rest? (some? rest) :kname (str (second f))}))
+
 (defn- define-group!
-  "Translate and define the defmodel vars `vars` (one strongly connected group)."
-  [vars]
-  (let [fns (mapv (fn [v] (let [{:keys [form ns]} (source-of v)] {:var v :form form :ns ns :base (fresh-base v)}))
-                  (sort-by qname vars))
-        v0 (:var (first fns))
-        recursive? (or (< 1 (count fns)) (contains? (callees-of v0) v0)
-                       (tr/recursive? (tr/parse-fn (:form (first fns)))))
-        forms (doall (group-forms fns recursive?))]
+  "Translate and define the arity nodes `nodes` (one strongly connected group)."
+  [nodes]
+  (let [group (set nodes)
+        bases (reduce (fn [m v] (assoc m v (fresh-base v (set (vals m))))) {} (distinct (map first (sort-by (comp qname first) nodes))))
+        es (entries nodes (fn [[v]] (bases v)))
+        n0 (:node (first es))
+        recursive? (or (< 1 (count nodes)) (contains? (node-succ n0) n0)
+                       (tr/recursive? {:arities [(:ar (first es))]}))
+        forms (doall (group-forms es recursive? false))]
     (define-forms! forms)
-    (swap! state/lean-env env/update-extension :clj-model-bases #{} into (map :base fns))
+    (swap! state/lean-env env/update-extension :clj-model-bases #{} into (vals bases))
     (swap! state/lean-env env/update-extension :clj-model-vars {} merge
-           (into {} (for [{:keys [var form base]} fns]
-                      [(rec-key var) {:form form :base base :recursive? recursive? :consts (constants-read var)
-                                      :deps (deps-of var (set vars))
-                                    :arities (vec (for [f forms :when (= var (:var (meta f)))
-                                                        :let [{:keys [params rest]} (:arity (meta f))]]
-                                                    {:clj-model/fixed (count params) :clj-model/rest? (some? rest)
-                                                     :kname (str (second f))}))}])))))
+           (into {} (for [f forms :let [[v :as node] (:node (meta f))] :when node]
+                      [(node-key node) (merge (arity-record f)
+                                              {:form (:form (source-of v)) :base (bases v) :recursive? recursive?
+                                               :consts (constants-read v) :deps (deps-of node group)})])))))
 
 (def ^:private ^:dynamic *translating*
-  "The defmodel vars whose groups are being translated."
+  "The arity nodes whose groups are being translated ([:t node] for a throw-mode twin)."
   #{})
 
-(defn ensure-var-model!
-  "The model of defmodel var `v`: {:arities [{:clj-model/fixed n :clj-model/rest? r :kname k} …]},
+(defn- ensure-node!
+  "The model of arity node [v i]: {:clj-model/fixed n :clj-model/rest? r :kname k …},
    translating (bottom-up) the groups it reaches that are not yet modelled. A call back into a
    group being translated that the source scan did not see (a macro made it) is refused."
-  [v]
-  (or (cached v)
-      (do (when (*translating* v)
-            (tr/refuse! :recursion (symbol (qname v)) "a recursive call the source does not show (made by a macro)"))
-          (doseq [scc (sccs v callees-of) :when (not-every? cached scc)]
+  [node]
+  (or (cached-node node)
+      (do (when (*translating* node)
+            (tr/refuse! :recursion (symbol (qname (first node))) "a recursive call the source does not show (made by a macro)"))
+          (doseq [scc (sccs node node-succ) :when (not-every? cached-node scc)]
             (binding [*translating* (into *translating* scc)]
               (define-group! scc)))
-          (cached v))))
-
-(defn- arity-call
-  "A call of a modelled function with arities `as` on `atoms`, as Clojure picks the arity; no
-   arity taking them is an arity error (`throws-term`)."
-  [as atoms]
-  (let [n (count atoms)]
-    (if-let [a (or (first (filter #(and (not (:clj-model/rest? %)) (= n (:clj-model/fixed %))) as))
-                   (first (filter #(and (:clj-model/rest? %) (<= (:clj-model/fixed %) n)) as)))]
-      (list* (symbol (:kname a)) (tr/pack-args a atoms))
-      (tr/throws-term))))
+          (cached-node node))))
 
 ;; ── Throw-mode twins ────────────────────────────────────────────────────────────────────
-;; In throw mode (writ.lean.clj-model.translate) a call of a defmodel function goes to its
-;; twin `<base>.t<n>` (`.tv<n>` variadic), its arity translated in throw mode: CljM.V → … →
+;; In throw mode (writ.lean.clj-model.translate) a call of a modelled arity goes to its twin
+;; `<base>.t<n>` (`.tv<n>` variadic), its arity translated in throw mode: CljM.V → … →
 ;; CljM.R. A recursive group's twins share one functional `<base₀>.TF`, run by
-;; `CljM.rfix<k>` (out of fuel is nc).
+;; `CljM.rfix<k>` (out of fuel is nc). A twin is made under its arity's model's base, so it
+;; is current while that model is.
 
-(defn- t-arity-name [base {:keys [params rest]}]
-  (str base (if rest ".tv" ".t") (count params)))
+(defn- cached-twin [node]
+  (when-let [r (cached-node node)]
+    (let [t (get (env/get-extension @state/lean-env :clj-model-vars-t {}) (node-key node))]
+      (when (= (:base t) (:base r)) t))))
 
-(defn- twin-arities [forms var]
-  (vec (for [f forms :when (or (nil? var) (= var (:var (meta f))))
-             :let [{:keys [params rest]} (:arity (meta f))]]
-         {:clj-model/fixed (count params) :clj-model/rest? (some? rest) :kname (str (second f))})))
-
-(defn- ensure-group-twins!
-  "The throw-mode twins of the recursive group of defmodel var `v`, defined and recorded for
-   every var of the group; `v`'s record."
-  [v]
-  (let [scc (last (sccs v callees-of))
-        fns (mapv (fn [w] (let [{:keys [form ns]} (source-of w)] {:var w :form form :ns ns :base (:base (cached w))}))
-                  (sort-by qname scc))
-        forms (doall (group-forms fns true true))]
+(defn- define-twin-group!
+  "Define the throw-mode twins of the arity nodes `nodes` (one strongly connected group, its
+   models defined)."
+  [nodes]
+  (let [es (entries nodes (fn [n] (:base (cached-node n))))
+        forms (doall (group-forms es (:recursive? (cached-node (:node (first es)))) true))]
     (define-forms! forms)
     (swap! state/lean-env env/update-extension :clj-model-vars-t {} merge
-           (into {} (for [{:keys [var form]} fns]
-                      [(rec-key var) {:form form :arities (twin-arities forms var)}])))
-    (get (env/get-extension @state/lean-env :clj-model-vars-t {}) (rec-key v))))
+           (into {} (for [f forms :let [node (:node (meta f))] :when node]
+                      [(node-key node) (assoc (arity-record f) :base (:base (cached-node node)))])))))
 
-(defn- ensure-twins!
-  "The throw-mode arities of defmodel var `v` ({:arities [...]} as ensure-var-model!'s).
-   Defined on first use, recorded in :clj-model-vars-t."
-  [v]
-  (let [{:keys [form base recursive?]} (ensure-var-model! v)]
-    (let [rec (get (env/get-extension @state/lean-env :clj-model-vars-t {}) (rec-key v))]
-        (cond
-          (= form (:form rec)) rec
-          ;; a record from before :recursive? was kept counts as recursive
-          (not (false? recursive?)) (ensure-group-twins! v)
-          :else
-          (let [{:keys [ns]} (source-of v)
-                {:keys [arities]} (tr/parse-fn form)
-                forms (vec (for [ar arities]
-                             (let [ps (tr/all-params ar)
-                                   {:keys [params body]} (tr/translate (list 'fn ps (:body ar)) ns nil
-                                                                       {:arity (count ps) :mode :throw})]
-                               (with-meta (list 'writ.lean.core/defn (symbol (t-arity-name base ar))
-                                                (vec (mapcat (fn [x] [x :- 'CljM.V]) params)) 'CljM.R body)
-                                 {:arity ar}))))
-                rec {:form form :arities (twin-arities forms nil)}]
-            (define-forms! forms)
-            (swap! state/lean-env env/update-extension :clj-model-vars-t {} assoc (rec-key v) rec)
-            rec)))))
+(defn- ensure-twin!
+  "The throw-mode model of arity node [v i] (as ensure-node!'s), defined on first use."
+  [node]
+  (ensure-node! node)
+  (or (cached-twin node)
+      (do (when (*translating* [:t node])
+            (tr/refuse! :recursion (symbol (qname (first node))) "a recursive call the source does not show (made by a macro)"))
+          (doseq [scc (sccs node node-succ) :when (not-every? cached-twin scc)]
+            (binding [*translating* (into *translating* (map #(vector :t %) scc))]
+              (define-twin-group! scc)))
+          (cached-twin node))))
 
 (defn- source-call
-  "The builder of a call of defmodel var `v` with (Option-mode) arities `as`: in throw mode its
-   twin."
-  [v as]
-  (fn [atoms]
-    (if-not (tr/throw-mode?)
-      (arity-call as atoms)
-      (arity-call (:arities (ensure-twins! v)) atoms))))
+  "The builder of a call of modelled var `v`: the arity Clojure picks for the arguments (its
+   twin in throw mode), modelled on first use; no arity taking them is an arity error
+   (`throws-term`)."
+  [v]
+  (let [as (arities-of v)]
+    (fn [atoms]
+      (if-let [i (pick-index as (count atoms))]
+        (let [r (if (tr/throw-mode?) (ensure-twin! [v i]) (ensure-node! [v i]))]
+          (list* (symbol (:kname r)) (tr/pack-args r atoms)))
+        (tr/throws-term)))))
 
 (defn inline-source
   "The source {:form (fn …) :ns ns-sym} of var `v` for inlining a call of it that passes a
@@ -335,7 +369,7 @@
    doc); `form` is the call, for refusals."
   [v form]
   (cond
-    (source-of v) (let [{:keys [arities]} (ensure-var-model! v)] (source-call v arities))
+    (source-of v) (source-call v)
     (str/starts-with? (str (ns-name (:ns (meta v)))) "clojure.") (tr/refuse! :unmodelled-fn form)
     (not (fn? @v)) (tr/refuse! :unmodelled-form form)
     :else (tr/refuse! :no-source form)))

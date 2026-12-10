@@ -515,6 +515,12 @@
   [(m/pred 'CljM.seqQ '{vlist [[it] true] vlseq [[o it] true]})
    (m/pred 'CljM.listQ '{vlist [[it] true]})
    (m/pred 'CljM.mapEntryQ '{vment [[k w] true]})
+   (m/pred 'CljM.recordQ '{vrec [[t e] true]})
+   ;; writ.spec/record-of? v r: a record whose class (its tag, `str` of its type) ends in ".r"
+   (defm 'CljM.recordOfQ '[[v CljM.V] [r String]] OV
+     (vm 'v OV (boolV false)
+         {'vrec [['t 'e] (boolV '(CljM.prefixL (List.reverse (String.toList (String.append "." r)))
+                                               (List.reverse (String.toList t))))]}))
    ;; key and val of a map entry; of anything else they throw (a vector is no Map.Entry)
    (defm 'CljM.key '[[e CljM.V]] OV (vm 'e OV noneV {'vment [['k 'w] (someV 'k)]}))
    (defm 'CljM.val '[[e CljM.V]] OV (vm 'e OV noneV {'vment [['k 'w] (someV 'w)]}))

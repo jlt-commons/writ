@@ -65,7 +65,7 @@
    :mutable-state "Atoms, volatiles, `deref`, `set!`: the model has no state."
    :dynamic-var "A dynamic var or `var`: its value depends on the binding in force."
    :try-catch "`try`: catching would turn a no-claim into a value."
-   :dispatch "Protocols, multimethods and a raw `case*`: not modelled."
+   :dispatch "Protocols, a multimethod not read as one fn from its namespace's source (writ.multi: methods elsewhere, a hierarchy, dispatch values that are not literals), and a raw `case*`: not modelled."
    :lazy-infinite "An infinite sequence (`iterate`, `cycle`, `repeat`/`range` without a bound)."
    :regex "Regular expressions: not modelled."
    :eval "`eval` and reading code at runtime."
@@ -166,7 +166,8 @@
       coll? "CljM.collQ" sequential? "CljM.sequentialQ" boolean? "CljM.booleanQ"
       symbol? "CljM.symbolQ" char? "CljM.charQ" true? "CljM.trueQ" false? "CljM.falseQ"
       boolean "CljM.boolean" even? "CljM.evenQ" odd? "CljM.oddQ"
-      key "CljM.key" val "CljM.val" map-entry? "CljM.mapEntryQ" empty "CljM.empty"}
+      key "CljM.key" val "CljM.val" map-entry? "CljM.mapEntryQ" empty "CljM.empty"
+      record? "CljM.recordQ"}
     fixed1)))
 
 (def string-ops
@@ -211,6 +212,7 @@
     (keyword? x) (vctor 'vkw (subs (str x) 1))
     (symbol? x) (vctor 'vsym (str x))
     (char? x) (vctor 'vchar (list 'Char.ofNat (long (int x))))
+    (record? x) (refuse! :unmodelled-form x)
     (map? x) (vctor 'vmap (reduce (fn [acc [k v]] (vctor 'ventry (literal k) (literal v) acc))
                                   (vctor 'vnil) (reverse (seq x))))
     (set? x) (vctor 'vset (chain-of (map literal x)))
@@ -626,9 +628,26 @@
   "The spec of a call of var `v`, or its refusal."
   [v form]
   (cond
-    (get (:group-vars *ctx*) v) {:call (get (:group-vars *ctx*) v)}
+    ;; a var of the recursive group being translated: its arities in the group are calls
+    ;; inside it, any other arity a call of its own model
+    (get (:group-vars *ctx*) v)
+    (let [g (get (:group-vars *ctx*) v)
+          call-var (or (:call-var *ctx*) (requiring-resolve 'writ.lean.clj-model.callees/call-var))]
+      {:call (fn [atoms] (or (g atoms) ((call-var v form) atoms)))})
     (.isDynamic ^clojure.lang.Var v) (refuse! :dynamic-var form)
-    (or (instance? clojure.lang.MultiFn @v) (:protocol (meta v))) (refuse! :dispatch form)
+    ;; a closed multimethod whose source the callees read as one fn (writ.multi) is modelled
+    ;; from that source
+    (and (instance? clojure.lang.MultiFn @v)
+         (not ((requiring-resolve 'writ.lean.clj-model.callees/inline-source) v)))
+    (refuse! :dispatch form)
+    (:protocol (meta v)) (refuse! :dispatch form)
+    ;; writ's own record-of? (writ.spec), on a record named by a literal string
+    (and (= "writ.spec" (var-ns v)) (= 'record-of? (:name (meta v))))
+    {:call (fn [atoms]
+             (let [[x r] atoms]
+               (if (and (= 2 (count atoms)) (seq? r) (= 'CljM.V.vstr (first r)) (string? (second r)))
+                 (op-app "CljM.recordOfQ" [x (second r)])
+                 (refuse! :unmodelled-fn form))))}
     (= (var-ns v) "clojure.core") (core-call (:name (meta v)) form)
     (= (var-ns v) "clojure.string") (string-call (:name (meta v)) form)
     (:macro (meta v)) (refuse! :unmodelled-form form)
@@ -971,6 +990,10 @@
         self (fresh "self") tag (fresh "tag") xs (vec (repeatedly k #(fresh "x")))
         call (fn [mb atoms] (list* self (:idx mb) (padded k atoms)))
         fn-of (fn [idxs] (dispatch-call (mapv members idxs) call))
+        ;; a var's arities in the group: a call taking none of them is nil, a call of the var's
+        ;; other arities (var-call), modelled apart
+        var-of (fn [idxs] (let [ms (mapv members idxs)]
+                            (fn [atoms] (when-let [m (pick-arity ms (count atoms))] (call m (packed m atoms))))))
         outer (merge locals (update-vals names (fn [is] {::fn (fn-of is)})))
         body (fn [mb]
                (let [ps (all-params mb)
@@ -979,7 +1002,7 @@
                                   (refuse! :unmodelled-form (:body mb) "recur with the wrong number of arguments"))
                                 (call mb atoms))
                      locals (assoc (merge outer (zipmap ps xs)) ::recur {::fn recur-fn})]
-                 (binding [*ctx* (cond-> (update *ctx* :group-vars merge (update-vals vars fn-of))
+                 (binding [*ctx* (cond-> (update *ctx* :group-vars merge (update-vals vars var-of))
                                    (:ns mb) (assoc :ns (the-ns (:ns mb))))]
                    (tr locals (:body mb)))))]
     {:k k
@@ -1208,12 +1231,23 @@
         case (tr-case locals form args)
         (tr-call locals head args form tail?)))))
 
+(def record-head
+  "The head of `(record* tag [k …] m)`, a form no source spells: a defrecord's map->R on m, its
+   class `tag` (a string, `clj-model/record-tag`'s) and its fields the keywords k
+   (`CljM.mapToRec`). writ.lean.clj-model.laws builds a defrecord's constructors from it."
+  'writ.lean.clj-model.translate/record*)
+
 (defn- tr-seq
   "A non-empty list form."
   [locals form tail?]
   (let [[head & args] form]
     (cond
       (keyword? head) (tr-keyword-call locals head args)
+      (= record-head head)
+      (let [[tag ks m] args]
+        (when-not (and (= 3 (count args)) (string? tag) (vector? ks) (every? keyword? ks))
+          (refuse! :unmodelled-form form))
+        (with-atom locals m (fn [a] (op-app "CljM.mapToRec" [tag (chain-of (map literal ks)) a]))))
       ;; a function or a value in function position (head first, as Clojure evaluates it)
       (or (not (symbol? head)) (contains? locals head))
       (with-fn locals head (fn [f] (with-atoms locals args (fn [as] (f as)))))

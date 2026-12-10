@@ -30,9 +30,14 @@ The manifest covers these parts of an end-to-end code claim:
   about the fn is about those defns, so that reading is trusted too.
   A fields-only defrecord is read by `writ.record` as its constructors
   `->R` and `map->R` for the static rules; the prover is not given them.
+  The kernel route models them over a record of R's class (`CljM.V.vrec`
+  in `writ.lean.clj-model`, built in `writ.lean.clj-model.laws`), as Jolt's
+  `map->R` builds one, unequal to any map.
   A closed multimethod is read by `writ.multi` as one defn dispatching
-  with `case`, by both the static rules and the prover; that rests on
-  dispatch values being literals, for which `isa?` is `=`.
+  with `case`, by the static rules, the prover and the kernel route; that
+  rests on dispatch values being literals, for which `isa?` is `=`. The
+  kernel route takes it only while its methods are the ones its source
+  defines.
   Fns that call each other through a `declare` are checked for
   termination as a group in `writ.check` (`check-groups!`): one parameter
   per member, never growing on a call within the group, shrinking on every
