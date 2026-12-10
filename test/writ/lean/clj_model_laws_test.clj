@@ -17,6 +17,7 @@
             [writ.spec-demo.kernel-consts]
             [writ.spec-demo.kernel-laws]
             [writ.spec-demo.kernel-rec-lit]
+            [writ.spec-demo.kernel-tagged]
             [writ.spec-demo.kernel-trees]
             [writ.spec-demo.kernel-throws]
             [writ.spec-demo.kernel-unreadable]
@@ -178,6 +179,22 @@
   (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/same x) x)))]
     (is (= :not-checked (:kernel r)))
     (is (= :unsupported-form (:reason r)))))
+
+(deftest a-tagged-vector-is-read-back-by-its-caller
+  (let [KT 'writ.spec-demo.kernel-tagged
+        check-kt (fn [prop] (kl/ensure-session!) (kl/check-law KT 'law prop {} budget))]
+    (doseq [prop '[(forall [x Int] (= x (:a (nth (writ.spec-demo.kernel-tagged/mk x) 1))))
+                   (forall [x Int] (= x (writ.spec-demo.kernel-tagged/by-nth x)))
+                   (forall [x Int] (= :ok (writ.spec-demo.kernel-tagged/by-first x)))
+                   (forall [x Int] (= x (let [[_ v] (writ.spec-demo.kernel-tagged/mk x)] (:a v))))
+                   (forall [x Int] (= [:ok x] (writ.spec-demo.kernel-tagged/by-destructure x)))
+                   (forall [x Int] (= [:ok {:a x}] (writ.spec-demo.kernel-tagged/mk x)))
+                   (forall [x Int] (let [r (writ.spec-demo.kernel-tagged/hold x)]
+                                     (if (= :held (first r)) (= x (:seat (nth r 1))) true)))]]
+      (let [r (check-kt prop)]
+        (is (= :checked (:kernel r)) (str prop " " (:reason r) " " (:detail r)))))
+    (testing "a vector that differs is still not equal"
+      (is (not= :checked (:kernel (check-kt '(forall [x Int] (= [:ok x] [:ok (inc x)])))))))))
 
 (deftest a-def-of-constant-data-is-modelled-as-its-value
   (let [KC 'writ.spec-demo.kernel-consts

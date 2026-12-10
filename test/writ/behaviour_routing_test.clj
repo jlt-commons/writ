@@ -140,7 +140,10 @@
              (set (filter #(str/includes? (str %) "#route") (map :law (:laws r)))))))))
 
 (deftest composed-step-laws-are-kernel-checked
-  (let [r (spec/check 'writ.spec-demo.ticket-chain-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})
-        k (into {} (for [l (:laws r)] [(:law l) (get-in l [:kernel :status])]))]
-    (is (= :kernel-checked (k 'ticket-chain:pay)) (:message r))
-    (is (= :kernel-checked (k 'ticket-chain:issue)) (:message r))))
+  (testing "every step law the kernel route attempts, through (nth r 1), (first r) and [o v] of a tagged vector"
+    (doseq [s '[writ.spec-demo.ticket-chain-spec writ.spec-demo.ticket-desk-spec writ.spec-demo.ticket-loop-spec]]
+      (let [r (spec/check s {:seed 42 :adequacy false :kernel {:budget-ms 600000}})
+            tried (remove #(= :not-attempted (get-in % [:kernel :reason])) (:laws r))]
+        (is (seq tried) (str s))
+        (doseq [l tried]
+          (is (= :kernel-checked (get-in l [:kernel :status])) (str (:law l) " " (get-in l [:kernel :detail]))))))))

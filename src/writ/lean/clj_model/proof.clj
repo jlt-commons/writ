@@ -103,9 +103,11 @@
 
 (defn- stuck?
   "Does `x` contain a match, casesOn or recursor (a match on an unknown value, or an unfolded
-   `ite`)? Then it is not a usable right side. `Bool.rec` is how `if` is spelled, except on
-   the Bool of a decision: Lean v4.36's `ite`/`dite` unfold to `Bool.rec … (decide c inst)`
-   (Decidable is a structure; Init/Prelude.lean dite), as ≤ 4.35's did to `Decidable.casesOn`."
+   `ite`), or a structural recursion's `brecOn.go` (`CljM.fuel a b` unfolds `4 + …` into
+   `(Nat.brecOn.go … Nat.add._f).0 4`, which no lemma matches)? Then it is not a usable right
+   side. `Bool.rec` is how `if` is spelled, except on the Bool of a decision: Lean v4.36's
+   `ite`/`dite` unfold to `Bool.rec … (decide c inst)` (Decidable is a structure;
+   Init/Prelude.lean dite), as ≤ 4.35's did to `Decidable.casesOn`."
   [x]
   (let [found (volatile! false)
         seen (java.util.IdentityHashMap.)]
@@ -114,7 +116,7 @@
                 (.put seen x true)
                 (case (e/tag x)
                   :const (let [n (name/->string (e/const-name x))]
-                           (when (and (re-find #"\.(rec|casesOn|match_\d+|brecOn|below)$" n)
+                           (when (and (re-find #"\.(rec|casesOn|match_\d+|brecOn|brecOn\.go|below)$" n)
                                       (not= n "Bool.rec"))
                              (vreset! found true)))
                   :app (let [[h args] (e/get-app-fn-args x)]
@@ -401,6 +403,17 @@
       [thm (theorem-of env [a b] (apply e/app* (const op) args)
                        (apply e/app* (e/const' (nm cls) [lvl/zero]) int (const inst) args) thm)])))
 
+(defn- init-lemmas
+  "Lean's `@[simp] Option.isSome_none : @isSome α none = false` (Init/Data/Option/Basic.lean,
+   `rfl`), which writ's Init leaves out: `contains?` of a key a set lacks is `Option.isSome
+   none`, and where that is the discriminant of an `if` simp could not take the branch."
+  [env]
+  (let [a [1 "α" (e/sort' (lvl/succ lvl/zero))]
+        thm "CljM.Option_isSome_none"]
+    [[thm (theorem-of env [a] (e/app* (e/const' (nm "Option.isSome") [lvl/zero]) (e/fvar 1)
+                                      (e/app (e/const' (nm "Option.none") [lvl/zero]) (e/fvar 1)))
+                      (const "Bool.false") thm)]]))
+
 (defn- dec-enc-lemma
   "`dec (enc x) = some x` (`Eq.refl`) for a codec, as [name ConstantInfo]: `CljM.decInt_encInt`.
    It holds by computation for the scalar codecs; the `Value` codec's round trip is not the
@@ -437,6 +450,7 @@
     (maps/install! simp-set)
     (let [env @state/lean-env]
       (add-lemmas! (concat (spelling-lemmas env)
+                           (init-lemmas env)
                            (map #(dec-enc-lemma env %) (filter :dec (distinct (conj (vec codecs) ret-codec))))))))
   (ensure-lemmas! model-name (conj (mapv :enc codecs) (:dec ret-codec))))
 
