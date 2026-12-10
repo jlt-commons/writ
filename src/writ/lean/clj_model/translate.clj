@@ -626,7 +626,12 @@
   "The spec of a call of var `v`, or its refusal."
   [v form]
   (cond
-    (get (:group-vars *ctx*) v) {:call (get (:group-vars *ctx*) v)}
+    ;; a var of the recursive group being translated: its arities in the group are calls
+    ;; inside it, any other arity a call of its own model
+    (get (:group-vars *ctx*) v)
+    (let [g (get (:group-vars *ctx*) v)
+          call-var (or (:call-var *ctx*) (requiring-resolve 'writ.lean.clj-model.callees/call-var))]
+      {:call (fn [atoms] (or (g atoms) ((call-var v form) atoms)))})
     (.isDynamic ^clojure.lang.Var v) (refuse! :dynamic-var form)
     (or (instance? clojure.lang.MultiFn @v) (:protocol (meta v))) (refuse! :dispatch form)
     (= (var-ns v) "clojure.core") (core-call (:name (meta v)) form)
@@ -971,6 +976,10 @@
         self (fresh "self") tag (fresh "tag") xs (vec (repeatedly k #(fresh "x")))
         call (fn [mb atoms] (list* self (:idx mb) (padded k atoms)))
         fn-of (fn [idxs] (dispatch-call (mapv members idxs) call))
+        ;; a var's arities in the group: a call taking none of them is nil, a call of the var's
+        ;; other arities (var-call), modelled apart
+        var-of (fn [idxs] (let [ms (mapv members idxs)]
+                            (fn [atoms] (when-let [m (pick-arity ms (count atoms))] (call m (packed m atoms))))))
         outer (merge locals (update-vals names (fn [is] {::fn (fn-of is)})))
         body (fn [mb]
                (let [ps (all-params mb)
@@ -979,7 +988,7 @@
                                   (refuse! :unmodelled-form (:body mb) "recur with the wrong number of arguments"))
                                 (call mb atoms))
                      locals (assoc (merge outer (zipmap ps xs)) ::recur {::fn recur-fn})]
-                 (binding [*ctx* (cond-> (update *ctx* :group-vars merge (update-vals vars fn-of))
+                 (binding [*ctx* (cond-> (update *ctx* :group-vars merge (update-vals vars var-of))
                                    (:ns mb) (assoc :ns (the-ns (:ns mb))))]
                    (tr locals (:body mb)))))]
     {:k k

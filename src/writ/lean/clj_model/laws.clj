@@ -677,12 +677,30 @@
         (and (head? p "and") (= 'and (first p))) (cons 'clojure.core/and (map body-form (rest p)))
         :else p))
 
+(defn- arity-calls
+  "Form f with each call `(ns/g%n a …)` of n arguments, where ns/g%n names no var and ns/g
+   does, a call `(ns/g a …)`: writ names the arities of a multi-arity fn g%n (writ.arity), and
+   the tester runs such a law by calling g with n arguments, which picks that arity."
+  [f]
+  (cond
+    (and (seq? f) (= 'quote (first f))) f
+    (seq? f) (let [[h & args] f
+                   [_ base n] (when (and (symbol? h) (namespace h)) (re-matches #"(.+)%(\d+)" (name h)))
+                   v? #(var? (try (resolve %) (catch Exception _ nil)))
+                   b (when base (symbol (namespace h) base))]
+               (if (and b (= (count args) (parse-long n)) (not (v? h)) (v? b))
+                 (apply list b (map arity-calls args))
+                 (apply list (map arity-calls f))))
+    (vector? f) (mapv arity-calls f)
+    (map? f) (into {} (map (fn [[k v]] [(arity-calls k) (arity-calls v)])) f)
+    :else f))
+
 (defn law-fn
   "The law `prop` (qualified, leading foralls) as [{:params [sym :- T …] :codecs [...] :fn (fn
    …)} …], one per case of its binders' representations. `throw-mode?`: `throws?` is kept,
    for the throw-mode translation (writ.lean.clj-model.throws), not made throws-free."
   [prop tenv & [throw-mode?]]
-  (let [[bs body] (leading-foralls prop)
+  (let [[bs body] (leading-foralls (arity-calls prop))
         _ (check-scope! body)
         body (mark-throws body (map first bs))
         counter (atom 0)
