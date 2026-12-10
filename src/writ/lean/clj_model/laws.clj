@@ -213,23 +213,39 @@
       (qualified-in form (:spec-ns r) (:var r))
       form)))
 
-(defn- opt-field? [t tenv]
+(defn- opt-fields
+  "The keys of the optional fields of record type t (through refinements)."
+  [t tenv]
   (let [t (loop [t (if (symbol? t) (plain t) t)]
             (if-let [r (refinement-of t tenv)] (recur (plain (:base r))) t))]
-    (and (map? t) (some (fn [ft] (let [ft (plain ft)] (and (seq? ft) (= 'Opt (first ft))))) (vals t)))))
+    (when (map? t)
+      (set (for [[k ft] t :let [ft (plain ft)] :when (and (seq? ft) (= 'Opt (first ft)))] k)))))
+
+(defn- pinned-keys
+  "The record keys refinement r's predicate pins, which writ.spec.fit's fitting assocs into
+   the values it builds (read with its own pred-conjuncts and conjunct-pin)."
+  [r tenv]
+  (let [conjuncts @(requiring-resolve 'writ.spec.fit/pred-conjuncts)
+        pin @(requiring-resolve 'writ.spec.fit/conjunct-pin)
+        x (:var r)
+        form (or (:pred-form r) (when-not (fn? (:pred r)) (:pred r)))]
+    (set (for [f (conjuncts x (:writ.spec/helpers tenv {}) form 0)
+               :when (seq? f)
+               :let [[_ [kind k]] (pin x f)]
+               :when (= :key kind)]
+           k))))
 
 (defn- refinement-drawn!
   "Refuse refinement r when writ may draw values of it outside its base's representations:
    one built by a fn of the spec (:build) makes whatever its base's check takes (a record with
    more keys or in another order, an integer for a Double), unless the base is a scalar whose
-   check is its codec's domain; one whose predicate pins fields (writ.spec.fit's fitting)
-   assocs them, which puts an absent optional field of a record last, out of its key order."
+   check is its codec's domain; one whose predicate pins an optional field of a record
+   (writ.spec.fit's fitting assocs it) may have that field last, out of its key order."
   [r tenv]
   (let [base (plain (:base r))]
     (when (and (:build r) (not ('#{Nat Int Bool String Keyword Symbol} base)))
       (unsupported! :unsupported-type (str "a refinement built by " (:build r) " (its values are what the fn makes)")))
-    (when (and (opt-field? base tenv)
-               (try ((requiring-resolve 'writ.spec.fit/fitting) r tenv) (catch Throwable _ true)))
+    (when (some (opt-fields base tenv) (pinned-keys r tenv))
       (unsupported! :unsupported-type "a refinement that sets an optional field of a record (assoc puts it out of key order)"))))
 
 (defn- data-of [t tenv]

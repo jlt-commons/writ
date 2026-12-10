@@ -59,7 +59,15 @@
         "a data type recursive through another type")
     (is (= :unsupported-type (first (refusal '(forall [r Built] (= r r))
                                              {:writ.spec/refines {'Built {:var 'r :base '{:a Int} :pred '(map? r) :build 'mk}}})))
-        "a refinement built by a fn: its values are what the fn makes")))
+        "a refinement built by a fn: its values are what the fn makes")
+    (is (= :unsupported-type (first (refusal '(forall [m Nicked] (= m m))
+                                             {:writ.spec/refines {'Nicked {:var 'm :base '{:a Int :b (Opt Int)}
+                                                                           :pred '(nil? (:b m))}}})))
+        "a refinement that pins an optional field: writ assocs it, last, out of key order"))
+  (testing "pinning a field that is always there keeps the key order: it is taken"
+    (is (= 3 (count (kl/law-fn '(forall [m Fresh] (= m m))
+                               {:writ.spec/refines {'Fresh {:var 'm :base '{:a Int :b (Opt Int)}
+                                                            :pred '(zero? (:a m))}}}))))))
 
 (deftest compound-values-have-one-parameter
   (doseq [[t n] '[[(Map Keyword Int) 1] [(Set Int) 1] [(Index :id {:id Int :name String}) 1] [Double 1] [Any 1]
