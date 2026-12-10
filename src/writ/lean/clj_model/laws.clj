@@ -904,9 +904,9 @@
   (locking base-env
     (check-laws* spec-ns results tenv opts)))
 
-(defn coverage
-  "The report's kernel summary of results: how many laws were kernel-checked, how many of
-   those writ only tested (:tested-checked), and the others by reason."
+(defn- coverage*
+  "The kernel's counts over results: :checked, :tested-checked (of those, the ones writ
+  only tested), :laws, and :not-checked by reason."
   [results]
   (let [ks (keep :kernel results)
         checked? #(= :kernel-checked (get-in % [:kernel :status]))]
@@ -914,3 +914,13 @@
      :tested-checked (count (filter #(and (checked? %) (not= :proved (:status %))) results))
      :laws (count ks)
      :not-checked (into (sorted-map) (frequencies (keep :reason ks)))}))
+
+(defn coverage
+  "The report's kernel summary of results: how many laws were kernel-checked, how many of
+   those writ only tested (:tested-checked), and the others by reason; and the signed fns'
+   totality laws apart, as writ's proof count has them, under :total (:fns for :laws)."
+  [results]
+  (let [{tot true rs false} (group-by #(boolean (:totality %)) results)]
+    (cond-> (coverage* rs)
+      (some :kernel tot) (assoc :total (let [c (coverage* tot)]
+                                         (-> c (dissoc :laws) (assoc :fns (:laws c))))))))
