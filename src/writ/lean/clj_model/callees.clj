@@ -59,7 +59,8 @@
 (def ^:dynamic *find-source*
   "nil, or a fn of a var not registered by `defmodel` giving its source {:form (fn …) :ns
    ns-sym}, or nil: a caller that models plain `defn`s (writ.lean.clj-model.laws, from the
-   target's source file) binds it. A source found is registered as defmodel's would be."
+   target's source file) binds it. It is asked at each use, so it answers from the file as it
+   is now."
   nil)
 
 (def ^:dynamic *opaque?*
@@ -82,13 +83,13 @@
   (let [vt (:variant *source-override*)]
     (cond-> (qname v) vt (str "#" vt))))
 
-(defn- source-of [v]
+(defn- source-of
+  "Var v's source: the override's, else the one *find-source* reads now (never a copy kept
+   from an earlier read, which a changed file would make stale), else defmodel's."
+  [v]
   (or (when-let [o (:source *source-override*)] (o v))
-      (get @model-source-registry (qname v))
-      (when-let [find *find-source*]
-        (when-let [{:keys [form ns]} (find v)]
-          (register-source! ns (:name (meta v)) form)
-          (get @model-source-registry (qname v))))))
+      (when-let [find *find-source*] (find v))
+      (get @model-source-registry (qname v))))
 
 (defn- mangle [s] (str/replace (str s) #"[^A-Za-z0-9_]" "_"))
 

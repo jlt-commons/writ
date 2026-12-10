@@ -106,7 +106,9 @@
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :as callees]
             [writ.lean.clj-model.proof :as proof]
-            [writ.lean.clj-model.translate :as tr]))
+            [writ.lean.clj-model.translate :as tr]
+            [writ.lower :as lower]
+            [writ.spec.prop :refer [head?]]))
 
 (def allowed-axioms
   "The axioms a kernel-checked law may rest on: Lean's standard three."
@@ -138,19 +140,28 @@
   (let [base (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))]
     (some io/resource [(str base ".clj") (str base ".cljc")])))
 
-(defn- read-ns-defns [ns-sym]
+(defn- read-ns-defns
+  "{name defn-form} of namespace ns-sym's source file, or {::unreadable detail} when the file
+   does not read in full: a form the reader refuses leaves the rest unread, and a fn read
+   before it could be redefined after, so none of the file is taken."
+  [ns-sym]
   (or (get @ns-forms ns-sym)
       (let [defns (if-let [url (source-file ns-sym)]
                     (binding [*ns* (the-ns ns-sym) *read-eval* false]
-                      (let [r (java.io.PushbackReader. (io/reader url))
-                            eof (Object.)]
-                        (loop [acc {}]
-                          (let [f (try (read {:eof eof :read-cond :allow} r) (catch Exception _ eof))]
-                            (if (identical? f eof)
-                              acc
-                              (recur (if (and (seq? f) (#{'defn 'defn-} (first f)) (symbol? (second f)))
-                                       (assoc acc (second f) f)
-                                       acc)))))))
+                      (with-open [r (java.io.PushbackReader. (io/reader url))]
+                        (let [eof (Object.)]
+                          (loop [acc {}]
+                            (let [f (try (read {:eof eof :read-cond :allow} r)
+                                         (catch Exception ex
+                                           (let [line (:clojure.error/line (ex-data ex))]
+                                             {::unreadable (str "could not read " url
+                                                                (when line (str " at line " line))
+                                                                ": " (ex-message ex))})))]
+                              (cond (identical? f eof) acc
+                                    (and (map? f) (::unreadable f)) f
+                                    :else (recur (if (and (seq? f) (#{'defn 'defn-} (first f)) (symbol? (second f)))
+                                                   (assoc acc (second f) f)
+                                                   acc))))))))
                     {})]
         (swap! ns-forms assoc ns-sym defns)
         defns)))
@@ -161,12 +172,16 @@
 
 (defn find-source
   "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, read from its namespace's file,
-   or nil. writ's own namespaces are not modelled."
+   or nil. writ's own namespaces are not modelled. Throws (:error) when the file does not
+   read in full."
   [v]
   (let [nsym (ns-name (:ns (meta v)))]
     (when-not (re-matches writ-own (str nsym))
-      (when-let [f (get (read-ns-defns nsym) (:name (meta v)))]
-        {:form (tr/defn->fn f) :ns nsym}))))
+      (let [defns (read-ns-defns nsym)]
+        (when-let [why (::unreadable defns)]
+          (unsupported! :error why))
+        (when-let [f (get defns (:name (meta v)))]
+          {:form (tr/defn->fn f) :ns nsym})))))
 
 (defn- guarded-source
   "Source `src` ({:form (fn …) :ns}) of a fn whose calls must meet `requires`, a form `(fn
@@ -584,7 +599,8 @@
 
 ;; ── The law as a function ───────────────────────────────────────────────────────────────
 
-(defn- head? [f s] (and (seq? f) (symbol? (first f)) (= s (name (first f)))))
+;; forall, exists, => and and are writ's syntax, read by name as writ reads them
+;; (writ.spec.prop/head?); throws? is a macro, recognised by the var it resolves to.
 
 (defn- leading-foralls [p]
   (loop [p p bs []]
@@ -596,6 +612,25 @@
   (doseq [f (tree-seq coll? seq body)]
     (cond (head? f "forall") (unsupported! :out-of-scope "a nested forall")
           (head? f "exists") (unsupported! :out-of-scope "an exists"))))
+
+(defn- writ-throws-var?
+  "Does symbol s name writ's `throws?` (the macro writ.spec/throws?) in the spec's namespace?
+   writ evaluates a law there, so a fn of the target or the spec named throws? (qualified to
+   it) is called, not writ's."
+  [s]
+  (let [v (try (ns-resolve (the-ns (or *spec-ns* (ns-name *ns*))) s) (catch Exception _ nil))]
+    (and (var? v) (= 'writ.spec (ns-name (:ns (meta v)))) (= 'throws? (:name (meta v))))))
+
+(defn- mark-throws
+  "Form f with each occurrence of writ's `throws?` free under `bound` written
+   writ.spec/throws?; a local of that name, and anyone else's throws?, are left alone."
+  [f bound]
+  (lower/transform-free f (set bound) (fn [s] (if (writ-throws-var? s) 'writ.spec/throws? s))))
+
+(defn- writ-throws?
+  "Is f a call of writ's `throws?` (a form mark-throws has marked)?"
+  [f]
+  (and (seq? f) (= 'writ.spec/throws? (first f))))
 
 (defn- throws-free
   "Form f with each `(throws? e)` in it as `(let [_ e] false)`.
@@ -609,7 +644,7 @@
    true` on every input, so a law that says something throws on some input is never
    checked; one that says nothing throws can be."
   [f]
-  (cond (and (head? f "throws?") (= 2 (count f))) (list 'clojure.core/let ['_ (throws-free (second f))] false)
+  (cond (and (writ-throws? f) (= 2 (count f))) (list 'clojure.core/let ['_ (throws-free (second f))] false)
         (seq? f) (apply list (map throws-free f))
         (vector? f) (mapv throws-free f)
         (map? f) (into {} (map (fn [[k v]] [(throws-free k) (throws-free v)])) f)
@@ -617,7 +652,8 @@
         :else f))
 
 (defn- says-throws? [prop]
-  (boolean (some #(head? % "throws?") (tree-seq coll? seq prop))))
+  (let [[bs body] (leading-foralls prop)]
+    (boolean (some writ-throws? (tree-seq coll? seq (mark-throws body (map first bs)))))))
 
 (defn- body-form
   "The law's body as a Clojure expression whose truthiness is the law's: an implication's
@@ -634,6 +670,7 @@
   [prop tenv & [throw-mode?]]
   (let [[bs body] (leading-foralls prop)
         _ (check-scope! body)
+        body (mark-throws body (map first bs))
         counter (atom 0)
         per-binder (mapv (fn [[_ t]] (cases t tenv counter)) bs)
         combos (reduce (fn [acc cs] (for [xs acc c cs] (conj xs c))) [[]] per-binder)

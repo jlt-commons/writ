@@ -17,6 +17,7 @@
             [writ.spec-demo.kernel-laws]
             [writ.spec-demo.kernel-trees]
             [writ.spec-demo.kernel-throws]
+            [writ.spec-demo.kernel-unreadable]
             [writ.spec-demo.ref]))
 
 (use-fixtures :once core-support/isolated-session)
@@ -123,6 +124,32 @@
     (is (= :not-checked (:kernel r)))
     (is (= :error (:reason r)) (pr-str r))))
 
+(deftest a-source-file-that-does-not-read-is-an-error-not-a-truncation
+  (testing "every fn of a file the reader stops in is an :error naming the file and line,
+            the ones read before the bad form included (a later one could redefine them)"
+    (doseq [fname '[after before]]
+      (let [r (do (kl/ensure-session!)
+                  (kl/check-law 'writ.spec-demo.kernel-unreadable 'law
+                                (list 'forall '[x Nat] (list '= (list (symbol "writ.spec-demo.kernel-unreadable" (str fname)) 'x)
+                                                             (list (symbol "writ.spec-demo.kernel-unreadable" (str fname)) 'x)))
+                                {} {}))]
+        (is (= [:not-checked :error] [(:kernel r) (:reason r)]) (pr-str fname r))
+        (is (str/includes? (str (:detail r)) "kernel_unreadable.clj") (:detail r))
+        (is (str/includes? (str (:detail r)) "line 8") (:detail r))))))
+
+(deftest a-changed-source-is-read-again
+  (testing "a fn modelled once is modelled from its source as it is now, not as first read"
+    (let [prop '(forall [x Nat] (= (writ.spec-demo.kernel-unreadable/before x) (+ x 1)))
+          ns-forms @#'kl/ns-forms
+          defn-form (fn [body] {'before (list 'defn 'before '[n] body)})]
+      (kl/ensure-session!)
+      (try
+        (swap! ns-forms assoc 'writ.spec-demo.kernel-unreadable (defn-form '(+ n 1)))
+        (is (= :checked (:kernel (kl/check-law 'writ.spec-demo.kernel-unreadable 'law prop {} {}))))
+        (swap! ns-forms assoc 'writ.spec-demo.kernel-unreadable (defn-form '(+ n 2)))
+        (is (not= :checked (:kernel (kl/check-law 'writ.spec-demo.kernel-unreadable 'law prop {} {}))))
+        (finally (kl/forget-sources!))))))
+
 (deftest a-fn-with-no-source-is-refused-not-assumed
   (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/same x) x)))]
     (is (= :not-checked (:kernel r)))
@@ -205,6 +232,26 @@
                       ['above-zero (list 'forall '[x Int] (list '=> '(<= 0 x) (list 'not (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg 'x)))))]]]
     (let [r (check law prop)]
       (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r))))))
+
+(deftest a-fn-named-throws?-that-is-not-writs-is-called
+  (binding [*ns* (create-ns 'writ.lean.clj-model-laws-test.refers-throws)]
+    (refer 'clojure.core)
+    (refer 'writ.spec :only '[throws?]))
+  (testing "the target's own throws? is a call, not writ's operator"
+    (let [[g] (kl/law-fn '(forall [x Nat] (not (writ.spec-demo.kernel-throws/throws? x))) {})]
+      (is (str/includes? (pr-str (:fn g)) "writ.spec-demo.kernel-throws/throws?")))
+    (let [r (do (kl/ensure-session!)
+                (kl/check-law 'writ.spec-demo.kernel-throws 'not-seven
+                              '(forall [x Nat] (not (writ.spec-demo.kernel-throws/throws? x))) {} {}))]
+      (is (not= :checked (:kernel r)) "false at 7, so never checked")))
+  (testing "a local named throws? shadows writ's"
+    (let [[g] (binding [kl/*spec-ns* 'writ.lean.clj-model-laws-test.refers-throws]
+                (kl/law-fn '(forall [x Nat] (let [throws? (fn [y] (= y 7))] (not (throws? x)))) {}))]
+      (is (str/includes? (pr-str (:fn g)) "(throws? x)"))))
+  (testing "writ's throws?, referred by its simple name in the spec's namespace, is writ's"
+    (let [[g] (binding [kl/*spec-ns* 'writ.lean.clj-model-laws-test.refers-throws]
+                (kl/law-fn '(forall [x Nat] (not (throws? (writ.spec-demo.kernel-throws/non-neg x)))) {}))]
+      (is (not (str/includes? (pr-str (:fn g)) "throws?"))))))
 
 ;; a law of writ.spec-demo.ref's `at` (`(nth v i)`)
 (def ^:private R 'writ.spec-demo.ref)
