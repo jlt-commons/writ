@@ -140,11 +140,12 @@
 ;; Extracted lemma patterns use loose bvars instead of Lean telescope fvars.
 ;; They have no inferable type here; leave their structural keys intact.
 (defn- is-proof?
-  "Check if expression is a proof (has type in Prop)."
+  "Is `e` a proof: is its type a proposition (Lean's Meta.isProof, `isProp (← inferType e)`)?
+   A proposition itself (`p` in `decide p`) is not one, and is keyed."
   [st e]
   (when-not (e/has-loose-bvars? e)
     (let [ty (tc/infer-type st e)
-          tw (tc/cached-whnf st ty)]
+          tw (tc/cached-whnf st (tc/infer-type st ty))]
       (and (e/sort? tw) (= (e/sort-level tw) lvl/zero)))))
 
 (defn- is-type?
