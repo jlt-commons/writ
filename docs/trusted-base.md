@@ -172,3 +172,12 @@ functions follow the structure of Lean 4's kernel and Ansatz's port of it, so
 each can be read side by side with the code it was ported from; splitting them
 to meet the limits would cost that, and every such change would be a trusted
 change.
+
+The meta layer ported from Ansatz (`src/writ/lean/`: the elaborator, tactics,
+simp and the rest) is left out too, for the first of those reasons: it keeps
+Ansatz's and Lean's structure so the two can be compared. It is not trusted;
+the kernel checks what it produces. The Clojure model
+(`src/writ/lean/clj_model.clj` and `src/writ/lean/clj_model/`) is writ's own
+and stays under the limits. CI lists the excluded `src/writ/lean/` files and
+directories one by one, so a new file there is measured unless it is added to
+that list.
