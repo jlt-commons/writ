@@ -2,6 +2,7 @@
   "The text of a check's report."
   (:require [clojure.walk :as walk]
             [clojure.string :as str]
+            [writ.lean.clj-model.reasons :as reasons]
             [writ.spec.plan :refer [sig-str]]))
 
 ;; --- check ---------------------------------------------------------------------
@@ -95,13 +96,25 @@
 (defn- report-tested-laws
   "The laws that were tested and not proved, after the proof count."
   [proof laws]
-  (when-let [ts (seq (filter #(= :test (:evidence %)) laws))]
-    (str (if (= :proved (:require proof))
+  (when-let [ts (seq (filter #(and (= :test (:evidence %)) (not (:totality %))) laws))]
+    (str (if (contains? #{:proved :total} (:require proof))
            (str "; tested, not proved: " (str/join ", " (map :law ts)))
            ;; proof not asked: tested is what the spec wants
            (str "; tested (the spec asks for no proof): " (str/join ", " (map :law ts))))
          (when-let [n (report-least-held ts)]
            (str " (each on at least " n " inputs that met its hypothesis)")))))
+
+(defn- report-totality
+  "How many signed fns were proved to return on every input their anns
+  admit, and which only ran without throwing."
+  [proof laws]
+  (when-let [{:keys [proved fns]} (:total proof)]
+    (let [ts (keep #(when (and (:totality %) (= :test (:evidence %))) (:fn %)) laws)]
+      (str "\n  " proved " of " fns " signed fns proved total"
+           (when (seq ts)
+             (str "; threw on no test, not proved: " (str/join ", " ts)
+                  (when (= :proved (:require proof))
+                    " (:require :total asks for their proof too)")))))))
 
 (defn- report-proof-count
   "How many laws were proved, and how many of those for every input."
@@ -111,8 +124,32 @@
          (when (and (:general proof) (pos? (:proved proof)))
            (str " (" (:general proof) " for every input, "
                 (- (:proved proof) (:general proof)) " on particular values)"))
-         (when (= :proved (:require proof)) " (the spec requires proof)")
-         (report-tested-laws proof laws))))
+         (case (:require proof)
+           :proved " (the spec requires proof)"
+           :total " (the spec requires proof, of totality too)"
+           nil)
+         (report-tested-laws proof laws)
+         (report-totality proof laws))))
+
+(def ^:private kernel-reasons reasons/reasons)
+
+(defn- report-kernel
+  "How many laws writ's kernel checked, when the check asked (:kernel), the
+  ones among them writ only tested, and why the others were not."
+  [{:keys [kernel laws]}]
+  (when kernel
+    (let [only-tested (keep #(when (and (= :kernel-checked (get-in % [:kernel :status]))
+                                        (not= :proved (:status %)))
+                               (:law %))
+                            laws)]
+      (str "\n  " (:checked kernel) " of " (:laws kernel) " laws checked by writ's kernel"
+           (when (seq only-tested)
+             (str "\n    proved by the kernel, though writ only tested them (" (count only-tested)
+                  "; their status is still writ's): " (str/join ", " only-tested)))
+           (apply str (for [[reason n] (:not-checked kernel)
+                            :let [ls (keep #(when (= reason (get-in % [:kernel :reason])) (:law %)) laws)]]
+                        (str "\n    not checked, " (get kernel-reasons reason (name reason)) " (" n "): "
+                             (str/join ", " ls))))))))
 
 (defn- report-profiles
   "The quantifier instantiation profile of each law that has one."
@@ -131,8 +168,10 @@
 (defn- report-one-sided
   "Each clause a test saw come out one way only, so it tests one side of it."
   [laws]
-  (apply str (for [{:keys [law one-sided trials evidence]} laws
-                   :when (= :test evidence)
+  (apply str (for [{:keys [law one-sided trials evidence totality]} laws
+                   ;; a totality law's clause is the fn's call, true or not:
+                   ;; only that it returns is tested
+                   :when (and (= :test evidence) (not totality))
                    [a side] one-sided]
                (str "\n  law `" law "`: " (pr-str a) " was never " side " in " trials
                     " trials, nor at an input the solver found. A clause that never turns"
@@ -560,6 +599,7 @@
   (str (report-head report)
        (report-reuse report)
        (report-proof-count report)
+       (report-kernel report)
        (report-profiles report)
        (report-law-notes report)
        (report-open-questions report)

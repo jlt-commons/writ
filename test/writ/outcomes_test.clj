@@ -6,12 +6,12 @@
             [writ.spec :as spec]))
 
 (deftest every-outcome-said-passes
-  (let [r (spec/check 'writ.spec-demo.wallet-spec {:seed 42})]
+  (let [r (spec/check 'writ.spec-demo.outcomes-spec {:seed 42})]
     (is (:ok r) (:message r))
     (is (empty? (:unsaid r)))))
 
 (deftest an-outcome-nothing-names-fails
-  (let [r (spec/check 'writ.spec-demo.wallet-unsaid-spec {:seed 42})]
+  (let [r (spec/check 'writ.spec-demo.outcomes-unsaid-spec {:seed 42})]
     (is (not (:ok r)))
     (is (= [{:fn 'withdraw :ctor :Frozen}] (mapv #(select-keys % [:fn :ctor]) (:unsaid r))))
     (is (str/includes? (:message r) "`withdraw` returns :Frozen") (:message r))))

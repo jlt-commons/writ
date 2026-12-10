@@ -1,5 +1,6 @@
 (ns writ.termination-test
   (:require [clojure.test :refer [deftest is testing]]
+            [clojure.string :as str]
             [writ.bundle :as bundle]
             [writ.canonical :as canonical]
             [writ.lower :as l]
@@ -266,7 +267,7 @@
         evidence (:writ.spec/proof-evidence r)]
     (is (contains? names 'walk:nat:1:0))
     (is (contains? names 'walk:nat:1:1))
-    (is (= 3 (count (distinct (map :law (:laws evidence))))))
+    (is (= 3 (count (distinct (remove #(str/ends-with? (name %) ":total") (map :law (:laws evidence)))))))
     (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))))
 
 (deftest case-default-path-includes-all-previous-clause-negations

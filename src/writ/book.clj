@@ -229,13 +229,25 @@
                           :else nil))))
         forms))
 
+(defn- attr-name
+  "The name of plain defn form `plain` with its attr-map merged into its
+  metadata: a plain defn keeps its attr-map in place; w/defn moved it onto
+  the name."
+  [plain]
+  (let [tail (drop 2 plain)
+        a (if (string? (first tail)) (second tail) (first tail))]
+    (if (map? a) (vary-meta (second plain) merge a) (second plain))))
+
 (defn- typed-sigs
   "Signatures with host class hints dropped: only types writ knows under
-  `tenv` are checked."
+  `tenv`, and a generic fn's own type parameters, are checked."
   [sigs tenv]
-  (let [t (fn [x] (ty/binder-type (when (some? x) (with-meta 'x {:writ/type x})) tenv))]
-    (into {} (map (fn [[k s]] [k {:params (mapv t (:params s)) :ret (t (:ret s))}]))
-          sigs)))
+  (into {} (map (fn [[k s]]
+                  (let [tenv (into tenv (:forall s))
+                        t (fn [x] (ty/binder-type (when (some? x) (with-meta 'x {:writ/type x})) tenv))]
+                    [k (cond-> {:params (mapv t (:params s)) :ret (t (:ret s))}
+                         (seq (:forall s)) (assoc :forall (set (keys (:forall s)))))])))
+        sigs))
 
 (defn- book-sigs
   "name -> {:params [type] :ret type} for every book defn and def of an
@@ -256,19 +268,23 @@
                                    :ret nil}]))
                   :else
                 (when (and (ck/defn-form? f) (symbol? (second f)))
-                  (let [sig (d/signature (plain-of f))]
+                  (let [plain (plain-of f)
+                        sig (d/signature plain)
+                        ;; a malformed :writ/forall is reported when its
+                        ;; defn is checked, in book order
+                        tvars (try (d/forall-tenv (attr-name plain) {})
+                                   (catch clojure.lang.ExceptionInfo _ nil))]
                     [(symbol (name (:name sig)))
-                     {:params (mapv :type (remove #(= '& (:name %)) (:params sig)))
-                      :ret (:ret sig)}])))))
+                     (cond-> {:params (mapv :type (remove #(= '& (:name %)) (:params sig)))
+                              :ret (:ret sig)}
+                       ;; a generic fn's type parameters, instantiated afresh at each call
+                       (seq tvars) (assoc :forall tvars))])))))
         forms))
 
 (defn- check-one! [tenv0 f ok shadow arities sigs]
   (let [plain (plain-of f)
         sig (d/signature plain)
-        ;; a plain defn keeps its attr-map in place; w/defn moved it onto the name
-        tenv (d/forall-tenv (let [a (nth plain 2 nil)]
-                              (if (map? a) (vary-meta (second plain) merge a) (second plain)))
-                            tenv0)
+        tenv (d/forall-tenv (attr-name plain) tenv0)
         params (:params sig)
         ret (:ret sig)
         scope (param-names (map :name params))

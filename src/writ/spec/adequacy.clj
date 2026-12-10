@@ -4,6 +4,7 @@
   in the spec."
   (:require [clojure.string :as str]
             [writ.book :as book]
+            [writ.pattern :as p]
             [writ.check :as ck]
             [clojure.test.check.generators :as gen]
             [writ.spec.surface :refer [defn-parts source-url]]
@@ -281,9 +282,8 @@
   law's variables is any value."
   [f v vars m]
   (cond
-    (contains? vars f) (if (contains? m f) (when (= v (get m f)) m) (assoc m f v))
-    (vector? f) (when (and (vector? v) (= (count f) (count v)))
-                  (reduce (fn [m [g x]] (or (match-arg g x vars m) (reduced nil))) m (map vector f v)))
+    (contains? vars f) (p/bind m f v)
+    (vector? f) (when (vector? v) (p/match-parts #(match-arg %1 %2 vars %3) f v m))
     (or (keyword? f) (number? f) (string? f) (nil? f) (boolean? f) (char? f)) (when (= f v) m)
     (and (seq? f) (= 'quote (first f))) (when (= (second f) v) m)
     (not-any? vars (tree-seq coll? seq f)) m

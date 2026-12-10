@@ -14,7 +14,7 @@
             [writ.spec.laws :refer [leading-foralls qualify test-law]]
             [writ.spec.static :refer [refines-of]]
             [writ.spec.calls :refer [reach-path wide-graph]]
-            [writ.spec.graph :refer [ensures-laws graph-edges graph-obligations]]
+            [writ.spec.graph :refer [ensures-laws graph-edges graph-obligations total-laws]]
             [writ.spec.plan :refer [sig-str]]
             [writ.spec.instrument :refer [assumed-var]]))
 
@@ -210,7 +210,7 @@
   (let [refs (refines-of e)
         signed (set (keys (:anns e)))
         fns-of (fn [form] (into (sorted-set) (filter signed) (names-in form)))
-        glaws (concat (ensures-laws e) (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))
+        glaws (concat (ensures-laws e) (total-laws e) (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))
         law-oids (set (keep :oid glaws))]
     (vec (concat
            (for [{:keys [name prop]} (:laws e)]
@@ -219,6 +219,8 @@
              {:id (str "signature." f) :kind :signature :of f :fns #{f} :text (sig-str sig)})
            (for [{:keys [name oid prop explain]} (ensures-laws e)]
              {:id oid :kind :ensures :of name :law name :fns (fns-of prop) :text explain})
+           (for [{:keys [name oid explain] f :fn} (total-laws e)]
+             {:id oid :kind :total :of name :law name :fns #{f} :text explain})
            (for [g (:graphs e)
                  o (concat (graph-law-obligations e refs law-oids fns-of g)
                            (graph-shape-obligations e g))]
@@ -322,7 +324,7 @@
   "The laws of record old that record new has dropped, restated, or holds
   to less, or with less evidence, than old did."
   [old now]
-  (let [rank {:proved 2 :tested 1}
+  (let [rank {:total 2 :proved 2 :tested 1}
         ev-rank {:proof 2 :test 1}]
     (for [{:keys [law prop require evidence]} (:laws old)
           :let [n (get now law)

@@ -305,6 +305,12 @@
                                                           acc (type-env-of de d)))
                                             {} deps))))))
 
+;; Pure library fns whose signatures a spec need not write: a call the
+;; target or the spec makes to one is typed and checked as if the spec
+;; assumed it, and the report names it among the assumptions.  A spec's
+;; own assume of the same fn stands over it.  A fn with overloads of
+;; different types (Math/abs, Math/max) or regex arguments (str/split) is
+;; left out: no one signature says it.
 (def ^:private prelude-sigs
   '{clojure.string/trim         [String -> String]
     clojure.string/triml        [String -> String]

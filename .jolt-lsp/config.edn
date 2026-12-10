@@ -1,0 +1,5 @@
+;; writ.lean.core's declaration macros take Lean terms, not Clojure calls:
+;; `(cons [x A] ...)` is a constructor, `(some v)` a pattern.
+{:linters {:invalid-arity {:skip-args [writ.lean.core/defn writ.lean.core/theorem writ.lean.core/deftheorem
+                                       writ.lean.core/inductive writ.lean.core/structure writ.lean.core/class
+                                       writ.lean.core/mutual]}}}

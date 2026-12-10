@@ -11,7 +11,7 @@
             [writ.proposition :as proposition]
             [writ.reuse :as reuse]
             [clojure.test.check.generators :as gen]
-            [writ.spec.surface :refer [fail! registry source-url]]
+            [writ.spec.surface :refer [*unprobed* fail! registry source-url]]
             [writ.spec.prop :refer [conforms? ctor-refines desugar head? plain]]
             [writ.spec.gen :refer [par-map type->gen]]
             [writ.spec.laws :refer [holds law-atoms leading-foralls proof-own test-law]]
@@ -29,7 +29,7 @@
    "writ/spec/prove.clj" "writ/spec/obligations.clj" "writ/spec/trials.clj" "writ/spec/probe.clj"
    "writ/spec/check.clj"
    "writ/prove.clj" "writ/prove/term.clj" "writ/prove/rewrite.clj"
-   "writ/prove/rewrite/rules.clj" "writ/prove/rewrite/linear.clj" "writ/prove/rewrite/known.clj"
+   "writ/pattern.clj" "writ/prove/rewrite/rules.clj" "writ/prove/rewrite/linear.clj" "writ/prove/rewrite/known.clj"
    "writ/prove/rewrite/maps.clj" "writ/prove/translate.clj"
    "writ/prove/scheme.clj" "writ/prove/check.clj" "writ/prove/smt.clj" "writ/prove/symbolic.clj"
    "writ/prove/symbolic/value.clj" "writ/prove/symbolic/coll.clj" "writ/prove/symbolic/fns.clj"
@@ -48,11 +48,13 @@
 (defn spit-whole!
   "Write text to file f whole: to a file of its own first, then renamed
   over f, so two checks writing one cache at once leave one of their
-  files, never the two run together, and a reader never sees half of one."
+  files, never the two run together, and a reader never sees half of one.
+  f's directory is made when it is not there."
   [f text]
   (let [f (io/file f)
         parent (or (.getParentFile f) (io/file "."))
         tmp (io/file parent (str (.getName f) "." (java.util.UUID/randomUUID) ".tmp"))]
+    (.mkdirs parent)
     (try (spit tmp text)
          (when-not (.renameTo tmp f)
            (throw (ex-info (str "could not write " f) {})))
@@ -438,11 +440,32 @@
                                      [(str "assume." spec-ns "/" name)]))
                             (:lemmas assumed))))))
 
+(defn- total-fns
+  "The fns a law r where nothing may throw takes at their totality: those
+  of lemmas proving them total, and a totality law's own fn."
+  [target r lemmas]
+  (cond-> (into {} (for [{n :name} lemmas
+                         :let [[_ f] (re-matches #"(.+):total" (name n))]
+                         :when f]
+                     [(symbol (str target) f) :proved]))
+    (:totality r) (assoc (symbol (str target) (str (:fn r))) :self)))
+
+(defn- target-requires
+  "The :requires of the target's fns, by qualified name, as params and
+  body. One that cannot be read is kept with no body, so a call is never
+  taken to meet it."
+  [target requires]
+  (for [[f form] requires
+        :let [q (symbol (str target) (str f))
+              ok? (and (seq? form) (= 3 (count form)) (vector? (second form)))]]
+    [q {:params (if ok? (vec (second form)) [])
+        :body (when ok? (nth form 2))}]))
+
 (defn- law-prover-args
   "What prover/prove-law is given to prove law r from lemmas, replaying
   replay, steered by hint or else the law's own."
   [{:keys [opts refs spec-ns sigs contracts defs tenv target libs+refers assumption-contracts
-           assumed assumed-sigs ctx]}
+           assumed assumed-sigs ctx requires]}
    r lemmas replay hint]
   (let [[ds own] @defs
         hint (or hint (get (:writ.spec/hints opts) (:law r)))]
@@ -463,13 +486,22 @@
      ;; refinement in both is the same base type
      :lemmas (mapv #(update % :prop erase-law refs spec-ns) lemmas)
      :rets (into {} (for [[f sig] sigs] [f (:ret sig)]))
+     :params (into {} (for [[f sig] sigs] [f (:params sig)]))
+     ;; where nothing may throw, the fns proved to return on every input
+     ;; their anns admit, and a totality law's own fn, whose recursive calls
+     ;; are taken at the law: by induction on the measure the static check
+     ;; proved each of them descends by
+     :total-fns (when (:total r) (total-fns target r lemmas))
      ;; what an assumed fn returns is taken at its word: a
      ;; component's by the spec that checks it
      :trusted-rets (into {} (for [[f sig] assumed-sigs] [f (:ret sig)]))
-     :component-requires (into {} (for [[q c] (:writ.spec/components opts)
-                                        :let [form (get-in c [:requires :form])]
-                                        :when form]
-                                    [q {:params (vec (second form)) :body (nth form 2)}]))
+     :component-requires (into (into {} (for [[q c] (:writ.spec/components opts)
+                                              :let [form (get-in c [:requires :form])]
+                                              :when form]
+                                          [q {:params (vec (second form)) :body (nth form 2)}]))
+                               ;; a fn of the target taken at its totality is
+                               ;; called on what its :requires admits
+                               (when (:total r) (target-requires target requires)))
      :guards (set (for [[_ r] refs] (symbol (str spec-ns) (str (:pred-name r)))))
      ;; a law a test refuted is tried only to catch a
      ;; prover that would prove it: briefly
@@ -505,7 +537,9 @@
   ;; then proved by any strategy, and the report says the rest
   ;; was tested
   (let [pr (attempt-law st r lemmas replay)]
-    (if (or (:proved pr) (not (:total r)))
+    ;; a totality law says nothing but that the fn returns: without
+    ;; that part there is nothing left to prove
+    (if (or (:proved pr) (not (:total r)) (:totality r))
       pr
       (let [pr2 (attempt-law st (dissoc r :total) lemmas replay)]
         (if (:proved pr2)
@@ -519,13 +553,17 @@
   (select-keys (law-prover-args st r lemmas nil nil)
                [:prop :defs :tenv :own :sigs :contracts :lemmas :rets
                 :trusted-rets :component-requires :guards :hint :fuel :total :allow-vacuous :lemma :target
-                :spec-ns :assumption-contracts :assumption-lemmas]))
+                :spec-ns :assumption-contracts :assumption-lemmas :params :total-fns]))
 
 (defn- search-repeats?
   "Would law r, citing lemmas, search as its last failed search (prior,
   citing before) did: no lemma dropped and none added that it asked for."
   [{:keys [refs spec-ns] :as st} r lemmas before prior]
   (and prior (every? (set lemmas) before)
+       ;; where nothing may throw, a fn newly proved total is a call the
+       ;; search may now take at its totality
+       (not (and (:total r)
+                 (some #(str/ends-with? (name (:name %)) ":total") (remove (set before) lemmas))))
        (not (prover/lemmas-matter?
               (:asked prior)
               (map #(update % :prop erase-law refs spec-ns)
@@ -686,7 +724,7 @@
   "Proof result pr of law r, or the proved law same says the same when
   the search failed, with the assumptions of the lemmas it cites."
   [lemmas r same pr]
-  (let [pr (if (or (:proved pr) (not same))
+  (let [pr (if (or (:proved pr) (not same) (:totality r))
              pr
              {:proved true
               :assumptions-used (:assumptions-used same)
@@ -800,10 +838,17 @@
 
     :else [(assoc r :unproved-final true) nil]))
 
+(declare prove-step*)
+
 (defn- prove-step
   "One law in a pass: its result, and the lemma it becomes when it is
   proved.  It cites only the laws proved before the pass began, so the
   laws of a pass are tried at once."
+  [st lemmas r]
+  (binding [*unprobed* (boolean (:totality r))]
+    (prove-step* st lemmas r)))
+
+(defn- prove-step*
   [st lemmas r]
   (if-not (open-law? r)
     [r nil]
@@ -859,10 +904,11 @@
   [{:keys [opts] :as st} rs]
   (if (false? (:prove opts))
     rs
-    (par-map #(or (when (and (= :tested (:status %)) (not (:lemma %)))
-                    (or (try (boundary-refutation st %) (catch Throwable _ nil))
-                        (try (turned-clauses st %) (catch Throwable _ nil))))
-                  %)
+    (par-map #(binding [*unprobed* (boolean (:totality %))]
+                (or (when (and (= :tested (:status %)) (not (:lemma %)))
+                      (or (try (boundary-refutation st %) (catch Throwable _ nil))
+                          (try (turned-clauses st %) (catch Throwable _ nil))))
+                    %))
              rs)))
 
 (defn- suggest-for
@@ -966,18 +1012,40 @@
   (let [opts (into {} (map (juxt :name :opts)) laws)]
     (mapv (fn [r]
             (let [o (get opts (:law r))
-                  need (or (:require o) level)
+                  ;; a fn's totality needs proof only when the spec asks
+                  ;; for :total: an ordinary :proved spec of code that
+                  ;; walks a collection would otherwise need what
+                  ;; symbolic evaluation cannot give
+                  need (or (:require o)
+                           (cond (:totality r) (if (= :total level) :proved :tested)
+                                 (= :total level) :proved
+                                 :else level))
                   ev (if (and (:termination r) (contains? #{:evaluated :witnessed} (:status r)))
                        :test
                        (evidence-of (:status r)))
-                  r (cond-> (merge r (select-keys o [:require :because]))
+                  ;; a totality law's need is its own, apart from the
+                  ;; spec's level, and its record says so
+                  r (cond-> (merge (cond-> r (:totality r) (assoc :require need))
+                                   (select-keys o [:require :because]))
                       ev (assoc :evidence ev))]
               (if (and (= :proved need) (= :test ev))
                 (assoc r :status :unproved)
                 r)))
           results)))
 
-(defn proof-coverage [results level]
+(declare proof-coverage*)
+
+(defn proof-coverage
+  "How many of the spec's laws were proved and tested, and of the signed
+  fns' totality laws, apart: :total {:proved :tested :fns}."
+  [results level]
+  (let [{tot true results false} (group-by #(boolean (:totality %)) results)]
+    (cond-> (proof-coverage* results level)
+      (seq tot) (assoc :total {:proved (count (filter #(= :proof (:evidence %)) tot))
+                               :tested (count (filter #(= :test (:evidence %)) tot))
+                               :fns (count tot)}))))
+
+(defn- proof-coverage* [results level]
   {:require level
    :proved (count (filter #(= :proof (:evidence %)) results))
    ;; of those, the ones about every input: a closed law, run on the values

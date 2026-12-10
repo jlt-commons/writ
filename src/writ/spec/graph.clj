@@ -7,7 +7,7 @@
             [writ.spec.surface :refer [fail! guard-of projections registry subst-var]]
             [writ.spec.prop :refer [conforms? desugar plain try-prove]]
             [writ.spec.gen :refer [type->gen]]
-            [writ.spec.static :refer [erase]]
+            [writ.spec.static :refer [erase refines-of]]
             [writ.spec.calls :refer [call-graph find-path no-final-error reachable show-path table-edges]]))
 
 ;; --- graphs -----------------------------------------------------------------------
@@ -375,6 +375,79 @@
           :oid (str "ensures." f)
           :prop (list 'forall (vec (interleave avs params)) (if pre (list '=> pre post) post))
           :explain (str "what `" f "` returns must meet its :ensures, " (pr-str (nth ensures 2)))})))
+
+(defn- partial-fns
+  "The fns some law of e says throw, with throws? of a call of them: their
+  laws say where, so they are partial by design."
+  [e]
+  (set (for [{:keys [prop]} (:laws e)
+             x (tree-seq coll? seq prop)
+             :when (and (seq? x) (= 'throws? (first x)) (seq? (second x)))
+             :let [f (first (second x))]
+             :when (symbol? f)]
+         f)))
+
+(declare guard)
+
+(defn- clauses-fit
+  "The form saying arguments avs fit one of the ann clauses cls of a fn
+  of several anns, or nil when every argument does: the fn's joined
+  parameter types admit combinations no one clause takes."
+  [cls avs refs]
+  (let [fits (for [c cls]
+               (let [gs (keep (fn [[t x]] (guard t x refs nil)) (map vector (:params c) avs))]
+                 (if (next gs) (cons 'and gs) (or (first gs) true))))]
+    (when (not-any? true? fits)
+      (cons 'or fits))))
+
+(defn- domain-of
+  "The hypothesis of f's totality law over arguments avs: that they fit
+  one of its ann clauses, and meet its :requires.  nil when its types
+  say it all."
+  [e f clauses avs refs]
+  (let [fit (when (seq clauses) (clauses-fit clauses avs @refs))
+        req (when-let [r (get-in e [:contracts f :requires])] (guard-of r avs))]
+    (if (and fit req) (list 'and fit req) (or fit req))))
+
+(defn total-laws
+  "A law per signed fn of the target, `f:total`: on arguments of f's
+  parameter types that meet its :requires, f returns without throwing.
+  Proving a law proves its terms return only where they do, so this is
+  what says they do; a fn a law says throws is left out.  A fn of
+  several anns need only return on the arguments one of them takes."
+  [e]
+  (let [partial (partial-fns e)
+        refs (delay (refines-of e))]
+    (vec (for [[f {:keys [params clauses]}] (sort-by (comp str key) (:anns e))
+               :when (and (symbol? f) (nil? (namespace f)) (vector? params)
+                          (not (contains? partial f))
+                          ;; a private helper is no law's to call: its
+                          ;; callers' totality covers what it is given
+                          (not (some-> (:target e) find-ns (ns-resolve f) meta :private)))
+               :let [;; the code's own names for its parameters, when it has
+                     ;; them and they are plain, so a counterexample reads as
+                     ;; the fn does
+                     own (some-> (:target e) find-ns (ns-resolve f) meta :arglists)
+                     own (when (= 1 (count own)) (first own))
+                     avs (if (and (vector? own) (= (count own) (count params))
+                                  (every? symbol? own) (not-any? #{'& '_} own)
+                                  (apply distinct? nil own)
+                                  (not-any? #(contains? (ns-publics 'clojure.core) %) own))
+                           own
+                           (reduce (fn [acc [i t]] (conj acc (arg-var t i (set acc))))
+                                   [] (map-indexed vector params)))
+                     call (apply list f avs)
+                     post (list 'or call true)
+                     pre (domain-of e f clauses avs refs)]]
+           {:name (symbol (str f ":total"))
+            :oid (str "total." f)
+            :fn f
+            :prop (if (seq avs)
+                    (list 'forall (vec (interleave avs params)) (if pre (list '=> pre post) post))
+                    post)
+            :explain (str "`" f "` must return, without throwing, on every input its ann admits")
+            :total true
+            :totality true}))))
 
 (defn- fits?
   "Does a value of type `a` fit where type `b` is expected?"
@@ -864,7 +937,8 @@
 
 (defn guard
   "The form saying value `x` meets the refinements inside type `t`, or
-  nil when `t` has none."
+  nil when `t` has none.  A refinement's predicate is called in
+  spec-ns, or with spec-ns nil written out in place."
   [t x refs spec-ns]
   (let [t (plain t)]
     (cond
@@ -872,7 +946,12 @@
       (let [r (get refs t)
             g (guard (:base r) x refs spec-ns)
             ;; a refinement that only names its base guards nothing of its own
-            p (when-not (true? (:pred r)) (list (symbol (str (or (:spec-ns r) spec-ns)) (str (:pred-name r))) x))]
+            d (or (:spec-ns r) spec-ns)
+            ;; with no namespace to name the predicate in, its own test
+            p (when-not (true? (:pred r))
+                (if d
+                  (list (symbol (str d) (str (:pred-name r))) x)
+                  (subst-var (:pred r) (:var r) x)))]
         (cond (and g p) (list 'and g p) g g :else p))
       (and (seq? t) (= 'Tuple (first t)))
       (let [gs (vec (keep-indexed (fn [i ct] (guard ct (list 'nth x i) refs spec-ns)) (rest t)))]

@@ -226,16 +226,19 @@
   "{:formula :decls} saying that under hyps, goal g is truthy, for every
   value of the typed variables -- and, when opts has :total, that its
   evaluation never throws; nil when some part is outside."
-  [{:keys [types defs tenv total lenient rets trusted-rets trusted-used requires profile]} hyps g]
+  [{:keys [types defs tenv total lenient rets trusted-rets trusted-used requires profile params total-fns]} hyps g]
   (try
     (let [st (state)
           facts (atom [])
           _ (swap! st assoc :defs-of defs :tenv tenv :total total :rets (or rets {})
                    :trusted-rets (or trusted-rets {}) :trusted-used trusted-used
-                   :requires (or requires {}))
+                   :requires (or requires {}) :params (or params {}) :total-fns (or total-fns {}))
           occurs (reduce into (t/vars g) (map t/vars hyps))
           env (into {} (for [v (sort-by str (keys types)) :when (contains? occurs v)]
                          [v (var-value st facts (get types v) tenv v)]))
+          ;; each variable's value is known to be of its type: a call taken
+          ;; at a fn's totality may be passed one as is
+          _ (swap! st assoc :typed-values (into {} (for [[v sv] env] [sv (plain-type (get types v))])))
           ;; a hypothesis it cannot read is left out.  A proof without it
           ;; holds with it -- assuming less proves more -- and what a search
           ;; for a counterexample finds is run on the code before it is
@@ -404,6 +407,28 @@
                         :else (dissoc m kk)))))
             base-map stores)))
 
+(def ^:private max-decoded-length
+  "The longest vector of unknown length a counterexample spells out."
+  4096)
+
+(defn- decode-seqv
+  "A vector of unknown length's value in the model: its slice of the
+  base, the elements the model gives there, then the elements conj'd
+  after it; ::none when it is too long to spell out."
+  [v model decoded-code st]
+  (let [{:keys [base off len sfx et kind]} (:seqv v)
+        int-at (fn [t] (if (integer? t) t (solve/eval-term t model)))
+        o (int-at off) n (int-at len)]
+    (if (or (not (integer? o)) (not (integer? n)) (neg? n) (< max-decoded-length n))
+      ::none
+      (let [xs (into (mapv #(decode (template st base [:el] et (conj (vec (:args base)) (+ o %)))
+                                    model decoded-code st)
+                           (range n))
+                     (map #(decode % model decoded-code st) sfx))]
+        (cond (some #{::none} xs) ::none
+              (= :vector kind) xs
+              :else (apply list xs))))))
+
 (defn- decode-set
   "A set's value in the model, or ::none when it has no end there."
   [v model decoded-code st]
@@ -434,6 +459,7 @@
       (:vec v) (let [xs (mapv dec (:vec v))] (if (some #{::none} xs) ::none xs))
       (contains? v :map) (decode-map v model decoded-code st)
       (:amap v) (decode-amap v model decoded-code st)
+      (:seqv v) (decode-seqv v model decoded-code st)
       (:set v) (decode-set v model decoded-code st)
       :else ::none)))
 

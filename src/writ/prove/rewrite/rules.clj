@@ -5,6 +5,7 @@
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [writ.pattern :as p]
             [writ.prove.term :as t :refer [head]]))
 
 ;; --- structural rules --------------------------------------------------------
@@ -185,20 +186,17 @@
 (def indexed
   (delay (group-by (comp rule-key second) pattern-rules)))
 
+(defn- rule-parts?
+  "A rule pattern's vector is matched part by part against a sequential term."
+  [pat t]
+  (and (vector? pat) (sequential? t)))
+
 (defn- match
   "The bindings m extended so that pattern pat is term t, or nil.  A
   pattern variable binds the subterm where it stands; every rule's left
   side names each of its variables once."
   [pat t m]
-  (cond
-    (pvar? pat) (if (contains? m pat) (when (= (get m pat) t) m) (assoc m pat t))
-    (vector? pat) (when (and (sequential? t) (= (count pat) (count t)))
-                    (loop [ps (seq pat), ts (seq t), m m]
-                      (if ps
-                        (when-let [m (match (first ps) (first ts) m)]
-                          (recur (next ps) (next ts) m))
-                        m)))
-    :else (when (= pat t) m)))
+  (p/match pvar? rule-parts? pat t m))
 
 (defn match-rule
   "Rewrite t by one pattern rule, or nil: the rule's left side matched

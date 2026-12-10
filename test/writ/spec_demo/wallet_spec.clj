@@ -1,16 +1,12 @@
 (ns writ.spec-demo.wallet-spec
-  "Every way withdraw can come out is said."
-  (:require [writ.spec :refer [spec data ann law fails]]))
+  "The workflow's contract on the purse component: each call of spend
+  must meet its :requires (a positive amount)."
+  (:require [writ.spec :refer [spec ann law]]))
 
-(spec writ.spec-demo.wallet)
+(spec writ.spec-demo.wallet {:test false :uses [writ.spec-demo.purse-spec]})
 
-(data Result (Ok Int) Frozen Insufficient)
+(ann pay-one [Int -> Int])
+(ann pay [Int Nat -> Int])
 
-(ann withdraw [Nat Nat Bool -> Result])
-
-(fails withdraw :Frozen (fn [b a f] f))
-(fails withdraw :Insufficient (fn [b a f] (< b a)))
-
-(law ok-takes-the-amount
-  (forall [b Nat, a Nat]
-    (=> (<= a b) (= [:Ok (- b a)] (withdraw b a false)))))
+(law paying-one-takes-one
+  (forall [p Int] (=> (<= 1 p) (= (dec p) (pay-one p)))))

@@ -1,7 +1,11 @@
 (ns writ.spec-demo.wallet
-  "Withdrawing from a wallet that may be frozen.")
+  "A workflow on the purse component: one pays a fixed positive amount,
+  meeting spend's :requires; the other passes its amount on, zero
+  included, and does not."
+  (:require [writ.spec-demo.purse :as purse]))
 
-(defn withdraw [bal amt frozen?]
-  (cond frozen? [:Frozen]
-        (< bal amt) [:Insufficient]
-        :else [:Ok (- bal amt)]))
+(defn pay-one [p]
+  (purse/spend p 1))
+
+(defn pay [p amt]
+  (purse/spend p amt))

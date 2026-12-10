@@ -211,7 +211,7 @@
         i (str/index-of m "`lend` returns values outside Lib")]
     (is (some? i) m)
     (is (< i (or (str/index-of m "law `") Long/MAX_VALUE)) "before any law's own failure")
-    (is (has? r "laws that fail because of it: desk:lib:lend, lending-marks-the-copy") m)
+    (is (has? r "laws that fail because of it: desk:lib:lend, lend:total, lending-marks-the-copy") m)
     (is (= 1 (count (re-seq #"it breaks \(= \(:loans m\)" m))) "the broken rule once")))
 
 ;; --- frames on paths named by the step's arguments --------------------------------

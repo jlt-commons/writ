@@ -6,16 +6,16 @@
             [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [writ.spec :as spec]
-            [writ.spec-demo.wallet]
-            [writ.spec-demo.wallet-spec]))
+            [writ.spec-demo.outcomes]
+            [writ.spec-demo.outcomes-spec]))
 
 (deftest recorded-calls-the-spec-accounts-for-pass
-  (let [r (spec/check 'writ.spec-demo.wallet-recorded-spec {:seed 42})]
+  (let [r (spec/check 'writ.spec-demo.outcomes-recorded-spec {:seed 42})]
     (is (:ok r) (:message r))
     (is (= 3 (count (:recorded r))))))
 
 (deftest recorded-calls-it-does-not-fail
-  (let [r (spec/check 'writ.spec-demo.wallet-drift-spec {:seed 42})
+  (let [r (spec/check 'writ.spec-demo.outcomes-drift-spec {:seed 42})
         m (:message r)]
     (is (not (:ok r)))
     (testing "a result the code no longer gives"
@@ -30,7 +30,7 @@
 (deftest record-logs-the-outermost-signed-calls
   (let [path (str (java.io.File/createTempFile "writ-rec" ".edn"))
         _ (spit path "[]")
-        out (spec/record 'writ.spec-demo.wallet-spec path
-                         #(writ.spec-demo.wallet/withdraw 10 3 false))]
+        out (spec/record 'writ.spec-demo.outcomes-spec path
+                         #(writ.spec-demo.outcomes/withdraw 10 3 false))]
     (is (= [:Ok 7] out))
     (is (= '[{:fn withdraw :args [10 3 false] :result [:Ok 7]}] (edn/read-string (slurp path))))))

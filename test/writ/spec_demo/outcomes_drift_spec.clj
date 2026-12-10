@@ -1,8 +1,8 @@
-(ns writ.spec-demo.wallet-recorded-spec
-  "withdraw's spec, held to calls recorded from real use."
+(ns writ.spec-demo.outcomes-drift-spec
+  "withdraw's spec, against recorded calls it does not account for."
   (:require [writ.spec :refer [spec data ann law fails recorded]]))
 
-(spec writ.spec-demo.wallet)
+(spec writ.spec-demo.outcomes)
 
 (data Result (Ok Int) Frozen Insufficient)
 
@@ -15,4 +15,4 @@
   (forall [b Nat, a Nat]
     (=> (<= a b) (= [:Ok (- b a)] (withdraw b a false)))))
 
-(recorded "test/writ/spec_demo/wallet_calls.edn")
+(recorded "test/writ/spec_demo/outcomes_drift_calls.edn")

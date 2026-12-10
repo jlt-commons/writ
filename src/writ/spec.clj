@@ -371,18 +371,6 @@
     `(-register! '~(ns-name *ns*) :flow
                  '~[(resolve-callee f) params (mapv (fn [c] (mapv #(if (symbol? %) (resolve-callee %) %) c)) chains)])))
 
-;; Pure library fns whose signatures a spec need not write: a call the
-;; target or the spec makes to one is typed and checked as if the spec
-;; assumed it, and the report names it among the assumptions.  A spec's
-;; own assume of the same fn stands over it.  A fn with overloads of
-;; different types (Math/abs, Math/max) or regex arguments (str/split) is
-;; left out: no one signature says it.
-;; Pure library fns whose signatures a spec need not write: a call the
-;; target or the spec makes to one is typed and checked as if the spec
-;; assumed it, and the report names it among the assumptions.  A spec's
-;; own assume of the same fn stands over it.  A fn with overloads of
-;; different types (Math/abs, Math/max) or regex arguments (str/split) is
-;; left out: no one signature says it.
 (defmacro assume
   "Take as given what code writ does not check does: a library, another
   namespace, an effect shell.
