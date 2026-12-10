@@ -236,7 +236,7 @@
             (list 'zero noneB)
             (list 'succ '[n] (list 'if '(== mode 1) sub (list 'if '(== mode 2) mem equiv)))))))
 
-(declare recursion-forms)
+(declare recursion-forms record-forms)
 
 (defn- value-forms
   "CljM.V, its structural helpers and literals."
@@ -413,29 +413,6 @@
      (vm 'm OV noneV {'vnil [[] (someV (c 'vnil))]
                       'vmap [['e] (list 'if '(<= 9 (CljM.clen e)) noneV
                                         (bindV '(CljM.dissocC k e) ['e2] (someV (c 'vmap 'e2))))]}))
-   ;; a defrecord's map->R (Jolt's: the fields ks, each `(get m k)`, then m's other entries in
-   ;; its order, each assoc'd): a record of class t; ->R is it on the map of its arguments. m a
-   ;; map (a hash map of 9+ entries, in hash order: no claim), a record or nil; past 8 entries
-   ;; the record's order is not claimed
-   (defm 'CljM.recFieldsC '[[ks CljM.V] [e CljM.V] [more CljM.V]] OV
-     (vm 'ks OV noneV {'vnil [[] (someV 'more)]
-                       'vcons [['k 't] (bindV '(CljM.recFieldsC t e more) ['r]
-                                              (bindV '(CljM.lookD (CljM.find k e) CljM.V.vnil) ['w]
-                                                     (someV (c 'ventry 'k 'w 'r))))]}))
-   (defm 'CljM.recExtrasC '[[ks CljM.V] [e CljM.V]] OV
-     (vm 'e OV noneV {'vnil [[] (someV (c 'vnil))]
-                      'ventry [['k 'w 'r] (bindV '(CljM.recExtrasC ks r) ['r2]
-                                                 (bindV '(CljM.found (CljM.sfind k ks)) ['q]
-                                                        (list 'if '(CljM.truthy q) (someV 'r2) (someV (c 'ventry 'k 'w 'r2)))))]}))
-   (defm 'CljM.recFromC '[[t String] [ks CljM.V] [e CljM.V]] OV
-     (list 'if '(<= 9 (CljM.clen e)) noneV
-           (bindV '(CljM.recExtrasC ks e) ['x]
-                  (bindV '(CljM.recFieldsC ks e x) ['r]
-                         (list 'if '(<= 9 (CljM.clen r)) noneV (someV (c 'vrec 't 'r)))))))
-   (defm 'CljM.mapToRec '[[t String] [ks CljM.V] [m CljM.V]] OV
-     (vm 'm OV noneV {'vnil [[] '(CljM.recFromC t ks CljM.V.vnil)]
-                      'vmap [['e] '(CljM.recFromC t ks e)]
-                      'vrec [['t2 'e] '(CljM.recFromC t ks e)]}))
    (defm 'CljM.count '[[m CljM.V]] OV
      (let [n (someV (c 'vlong '(Int.ofNat (CljM.clen it))))]
        (vm 'm OV noneV {'vnil [[] (someV (c 'vlong 0))]
@@ -455,6 +432,7 @@
    (number-forms)
    (lookup-forms)
    (assoc-forms)
+   (record-forms)
    ;; G2: sequences, maps, sets, higher-order functions, strings
    ((requiring-resolve 'writ.lean.clj-model.colls/model-forms))
    ;; G3: recursion
@@ -491,6 +469,32 @@
                  (list 'zero none)
                  ;; the approximant is eta-expanded, so a compiled fix runs lazily
                  (list 'succ '[n] (list* 'F (list 'fn (into '[t :- Nat] (vs ys)) (list* nm 'F 'n 't ys)) 'tag xs)))))))
+
+(defn- record-forms
+  "A defrecord's map->R (Jolt's: the fields ks, each `(get m k)`, then m's other entries in its
+   order, each assoc'd): a record of class t; ->R is it on the map of its arguments. m a map (a
+   hash map of 9+ entries, in hash order: no claim), a record or nil; past 8 entries the
+   record's order is not claimed."
+  []
+  [(defm 'CljM.recFieldsC '[[ks CljM.V] [e CljM.V] [more CljM.V]] OV
+     (vm 'ks OV noneV {'vnil [[] (someV 'more)]
+                       'vcons [['k 't] (bindV '(CljM.recFieldsC t e more) ['r]
+                                              (bindV '(CljM.lookD (CljM.find k e) CljM.V.vnil) ['w]
+                                                     (someV (c 'ventry 'k 'w 'r))))]}))
+   (defm 'CljM.recExtrasC '[[ks CljM.V] [e CljM.V]] OV
+     (vm 'e OV noneV {'vnil [[] (someV (c 'vnil))]
+                      'ventry [['k 'w 'r] (bindV '(CljM.recExtrasC ks r) ['r2]
+                                                 (bindV '(CljM.found (CljM.sfind k ks)) ['q]
+                                                        (list 'if '(CljM.truthy q) (someV 'r2) (someV (c 'ventry 'k 'w 'r2)))))]}))
+   (defm 'CljM.recFromC '[[t String] [ks CljM.V] [e CljM.V]] OV
+     (list 'if '(<= 9 (CljM.clen e)) noneV
+           (bindV '(CljM.recExtrasC ks e) ['x]
+                  (bindV '(CljM.recFieldsC ks e x) ['r]
+                         (list 'if '(<= 9 (CljM.clen r)) noneV (someV (c 'vrec 't 'r)))))))
+   (defm 'CljM.mapToRec '[[t String] [ks CljM.V] [m CljM.V]] OV
+     (vm 'm OV noneV {'vnil [[] '(CljM.recFromC t ks CljM.V.vnil)]
+                      'vmap [['e] '(CljM.recFromC t ks e)]
+                      'vrec [['t2 'e] '(CljM.recFromC t ks e)]}))])
 
 (defn recursion-forms
   "`CljM.weight` (the default fuel measure), `CljM.toFuel` (a user `:fuel` value) and the

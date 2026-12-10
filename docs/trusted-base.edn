@@ -58,7 +58,7 @@
   {:path "src/writ/law.clj"
    :sha256 "c488492722ea45740b602c6055ddb1a06f528d6b65eeb0c3d8a578b5379e5d8b"}
   {:path "src/writ/lean/clj_model.clj"
-   :sha256 "8785bd2dc5f6b4189a88cd9717c6fbd0579b677231b46d8055692701ebeb74e5"}
+   :sha256 "4f3cb22ae43df608bc3fa53c617b493b83d2632699081fe19b9a00bcaa728381"}
   {:path "src/writ/lean/clj_model/boundary.clj"
    :sha256 "972c41ffeb17d06f58cec20dfeed7c4c568e1f980cc873882bc0e8944ddd1a63"}
   {:path "src/writ/lean/clj_model/callees.clj"
