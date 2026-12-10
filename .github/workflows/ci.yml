@@ -43,7 +43,7 @@ jobs:
           echo "$RUNNER_TEMP/$(ls -d jolt-metrics-*-x86_64-linux/ | head -1)" >> "$GITHUB_PATH"
       - name: jolt-metrics
         run: |
-          jolt-metrics src "$RUNNER_TEMP/metrics.json" --no-abstractions
+          jolt-metrics src "$RUNNER_TEMP/metrics.json" --no-abstractions --exclude 'writ/kernel/**'
           jq -r '.summary | "critical: \(.critical), warnings: \(.warnings), files not analyzed: \(.files_not_analyzed)"' "$RUNNER_TEMP/metrics.json"
           jq -r '.errors[] | "not analyzed: \(.path): \(.error)"' "$RUNNER_TEMP/metrics.json"
           jq -r '.findings[] | select(.severity == "critical")

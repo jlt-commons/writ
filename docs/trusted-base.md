@@ -61,3 +61,9 @@ Review the semantic effect of the change, run the proof and solver certificate
 tests, and update the affected hashes in `docs/trusted-base.edn` in the same
 change. Do not update a hash merely to make the suite pass: the updated manifest
 is the record that the trusted change was intentional.
+
+The kernel (`src/writ/kernel/`) is left out of CI's complexity limits. Its
+functions follow the structure of Lean 4's kernel and Ansatz's port of it, so
+each can be read side by side with the code it was ported from; splitting them
+to meet the limits would cost that, and every such change would be a trusted
+change.
