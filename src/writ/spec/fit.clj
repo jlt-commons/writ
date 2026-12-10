@@ -3,6 +3,8 @@
   compares with, refinement generators, and the type environment a check
   draws from."
   (:require [clojure.walk :as walk]
+            [writ.arity :as arity]
+            [writ.multi :as multi]
             [writ.book :as book]
             [writ.kind :as kind]
             [writ.lower :as l]
@@ -470,7 +472,9 @@
   "Values of refinement nm built by b, the spec's own fn or one of a spec
   it builds on, by alias, from values of its base, then checked by pred."
   [{nm :name b :build :as r} pred spec-ns tenv]
-  (let [build (some-> (ns-resolve (the-ns spec-ns) b) deref)]
+  (let [;; a record's is its target's map->R, loaded or not yet
+        _ (when-let [n (namespace b)] (try (require (symbol n)) (catch Throwable _ nil)))
+        build (some-> (ns-resolve (the-ns spec-ns) b) deref)]
     (when-not (fn? build)
       (fail! "refinement `" nm "` is built by `" b "`, which is not a fn of the spec"))
     (filtered #(try (boolean (pred %)) (catch Throwable _ false))
@@ -532,7 +536,12 @@
         ;; the numbers the code and the spec mention, with their neighbours
         boundary-nums (delay (vec (sort (into (set @spec-ints)
                                               (get (code-seeds (:target e)) 'Int)))))]
-    (reduce #(refinement-tenv spec-ns bodies spec-ints boundary-nums %1 %2)
+    (reduce #(refinement-tenv spec-ns bodies spec-ints boundary-nums %1
+                              ;; a record's values are built by the
+                              ;; target's own map->R
+                              (cond-> %2
+                                (and (:record %2) (not (:build %2)) (:target e))
+                                (assoc :build (symbol (str (:target e)) (str "map->" (:name %2))))))
             ;; the spec's one-line fns, which a refinement built to fit
             ;; reads its predicate through
             ;; the types of the specs it builds on, under its own
@@ -610,6 +619,11 @@
   form."
   [n assumed]
   (let [forms (try (book/read-forms (source-url n)) (catch Throwable _ nil))
+        ;; a multi-arity defn read as a defn per arity, as the static
+        ;; check reads it; source it cannot split is read as it is, and
+        ;; its multi-arity fns stay outside
+        ;; and a closed multimethod as the one fn it dispatches with
+        forms (try (arity/split-forms (multi/expand-forms forms) n) (catch Throwable _ forms))
         nsf (first (filter #(head? % "ns") forms))]
     (when nsf
       (let [{:keys [aliases refers] :as names} (ns-names nsf)

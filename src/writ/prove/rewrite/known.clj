@@ -520,15 +520,30 @@
 
 (defn- int-valued?
   "Is term t an integer: int-term? knows it, or it is integer arithmetic,
-  linear or not, on such terms?"
-  [ctx t]
-  (or (int-term? ctx t)
-      ;; a lookup in a map of integers is one or nil, and arithmetic on nil throws
-      (and (= :call (head t)) (= 'get (second t))
-           (let [ty (term-type ctx (nth t 2 nil))]
-             (and (seq? ty) (= 'Map (first ty)) (contains? int-types (nth ty 2 nil)))))
-      (and (= :call (head t)) (contains? '#{* + - inc dec quot rem mod max min abs} (second t))
-           (seq (drop 2 t)) (every? #(int-valued? ctx %) (drop 2 t)))))
+  linear or not, on such terms, or a choice between such terms, or a call
+  of a definition whose body, on the call's arguments, is one.  Inside
+  that body a call of a definition already being read, seen, is taken to
+  be an integer: it says what every value the definition returns is, as
+  a recursive call is read by float-free?; a call that never returns
+  gives no value to be anything else.  A throw gives none either."
+  ([ctx t] (int-valued? ctx t #{}))
+  ([ctx t seen]
+   (or (int-term? ctx t)
+       ;; a lookup in a map of integers is one or nil, and arithmetic on nil throws
+       (and (= :call (head t)) (= 'get (second t))
+            (let [ty (term-type ctx (nth t 2 nil))]
+              (and (seq? ty) (= 'Map (first ty)) (contains? int-types (nth ty 2 nil)))))
+       (and (= :call (head t)) (contains? '#{* + - inc dec quot rem mod max min abs} (second t))
+            (seq (drop 2 t)) (every? #(int-valued? ctx % seen) (drop 2 t)))
+       (= :bottom (head t))
+       (and (= :if (head t)) (int-valued? ctx (nth t 2) seen) (int-valued? ctx (nth t 3) seen))
+       (and (= :app (head t))
+            (let [[_ f & args] t
+                  d (get-in ctx [:defs f])]
+              (and (:params d) (:body d) (= (count args) (count (:params d)))
+                   (or (contains? seen f)
+                       (int-valued? ctx (t/subst (:body d) (zipmap (:params d) args))
+                                    (conj seen f)))))))))
 
 (declare float-free?)
 

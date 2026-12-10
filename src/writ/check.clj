@@ -398,6 +398,92 @@
                         (str "`recur` in `" nm "`"))
                       (if (:loop? fr) "`loop` bindings" "parameters")))))
 
+(def ^:dynamic *groups*
+  "name -> the names of the fns it is mutually recursive with, itself
+  among them, for the fns of a book that call each other."
+  {})
+
+(def ^:dynamic *group-calls*
+  "An atom the calls inside a mutually recursive group are noted in, as
+  {:from f :to g :matrix {[i j] kind}}: kind :strict when argument j of
+  the call is a structurally smaller part of f's parameter i, under a
+  guard proving it, and :equal when it is that parameter unchanged.
+  nil when no book is being checked."
+  nil)
+
+(defn- group-member?
+  "Is t a reference to a fn in self's mutually recursive group, other
+  than self?"
+  [self t]
+  (and (ref? t) (not= (qname-of (:name t)) (qname-of self))
+       (contains? (get *groups* (qname-of self)) (qname-of (:name t)))))
+
+(defn- descends-at?
+  "Would a call of nm passing arg as parameter i, every other parameter
+  unchanged, descend?"
+  [nm params arg i facts info]
+  (try (check-descent! nm (assoc (mapv (fn [p] {:op :ref :name p}) params) i arg)
+                       (mapv qname-of params) facts info)
+       true
+       (catch clojure.lang.ExceptionInfo _ false)))
+
+(defn- note-group-call!
+  "Note a call, at ast, from self to a fn of its group (itself too): how
+  each argument stands to each of self's parameters."
+  [ast ctx facts]
+  (let [{:keys [self self-params info marked?]} ctx
+        callee (qname-of (:name (:fn ast)))
+        params (vec (filter some? self-params))
+        args (vec (:args ast))]
+    (when-not marked?
+      (fail! "`" self "` and `" callee "` call each other: mark them ^{:writ/descend true} so "
+             "every call between them is checked to descend"))
+    (swap! *group-calls* conj
+           {:from (qname-of self) :to callee
+            :matrix (into {} (for [i (range (count params)), j (range (count args))
+                                   :let [a (nth args j), p (nth params i)
+                                         k (cond (and (ref? a) (= (qname-of (:name a)) (qname-of p))) :equal
+                                                 (descends-at? self params a i facts info) :strict)]
+                                   :when k]
+                               [[i j] k]))})))
+
+(defn- acyclic?
+  "Has the graph of edges [from to] no cycle?"
+  [edges]
+  (let [succ (reduce (fn [m [a b]] (update m a (fnil conj #{}) b)) {} edges)]
+    (letfn [(cyclic-from? [n path]
+              (or (contains? path n)
+                  (some #(cyclic-from? % (conj path n)) (get succ n))))]
+      (not-any? #(cyclic-from? % #{}) (keys succ)))))
+
+(defn check-groups!
+  "Each mutually recursive group of a book terminates: some choice of one
+  parameter of each fn never grows on a call inside the group -- each
+  call passes, there, a structurally smaller part of the caller's or the
+  same value -- and shrinks around every cycle between different fns.
+  Each fn's own calls still descend by its own rule, which keeps the
+  chosen parameter or shrinks it; so no run of calls is endless.
+  nparams gives each fn's parameter count."
+  [groups calls nparams]
+  (doseq [g (distinct (vals groups))]
+    (let [members (vec (sort-by str g))
+          es (filter #(contains? g (:from %)) calls)
+          space (reduce * 1 (map #(nparams % 0) members))
+          choices (reduce (fn [acc m] (for [c acc, i (range (nparams m 0))] (assoc c m i)))
+                          [{}] members)
+          ok? (fn [d]
+                (and (every? (fn [{:keys [from to matrix]}] (contains? matrix [(d from) (d to)])) es)
+                     (acyclic? (for [{:keys [from to matrix]} es
+                                     :when (and (not= from to) (= :equal (get matrix [(d from) (d to)])))]
+                                 [from to]))))]
+      (when (or (> space 4096) (not-any? ok? choices))
+        (fail! "`" (first members) "` and `" (second members) "` call each other"
+               (when (> (count members) 2) (str ", with `" (clojure.string/join "`, `" (drop 2 members)) "`"))
+               ", and no parameter of each never grows on a call between them while shrinking "
+               "around every cycle: pass each a structurally smaller part of the caller's "
+               "parameter (rest, dec, a destructured field, under a test) or the same value, "
+               "and shrink it at least once around every cycle")))))
+
 (defn- check-self-call!
   "A call to `self` must be marked and descend against `self-params`."
   [ast ctx facts]
@@ -476,13 +562,22 @@
   against `self-params`; `self` anywhere else is an escaping value."
   [ast loops ctx tail? tries facts]
   (let [self (:self ctx)
-        self? (fn [t] (and (ref? t) (= (qname-of (:name t)) (qname-of self))))]
+        self? (fn [t] (and (ref? t) (= (qname-of (:name t)) (qname-of self))))
+        member? #(group-member? self %)]
     (when (and (self? ast)) (self-escape! self))
+    ;; a fn of the group passed as a value may be called back where no
+    ;; call is seen: the group's calls are checked only where they are
+    (when (member? ast)
+      (fail! "`" (qname-of (:name ast)) "` is used as a value in `" self "`, which it calls "
+             "back: writ checks fns that call each other only where they are called"))
     (when (= :recur (:op ast))
       (check-recur! ast loops ctx tail? tries facts))
     (when (and (= :invoke (:op ast)) (self? (:fn ast)))
       (check-self-call! ast ctx facts))
-    (walk-term-children ast loops ctx tail? tries facts self?)))
+    (when (and *group-calls* (= :invoke (:op ast)) (or (self? (:fn ast)) (member? (:fn ast)))
+               (contains? *groups* (qname-of self)))
+      (note-group-call! ast ctx facts))
+    (walk-term-children ast loops ctx tail? tries facts (some-fn self? member?))))
 
 (defn- linear-measures?
   "Whether the measures read in the solver's linear integer fragment; any
@@ -965,7 +1060,8 @@
 (defn- order-fail! [nm target]
   (fail! "`" target "` is used in `" nm
          "` but is defined later or is not a known name; "
-         "Bend's defs reference earlier names only"))
+         "Bend's defs reference earlier names only, or a name a `(declare " target
+         ")` above them introduces"))
 
 (defn- check-unqualified-call!
   "A call whose head is an unqualified name: special heads, book values,

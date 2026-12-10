@@ -4,6 +4,7 @@
   (:require [clojure.java.io :as io]
             [clojure.walk :as walk]
             [clojure.string :as str]
+            [writ.arity :as arity]
             [writ.book :as book]
             [writ.lower :as l]
             [writ.spec.surface :refer [fail! one-line-helpers parse-sig proofs rederive registry source-url]]
@@ -360,6 +361,18 @@
                    :when sig]
                [q (parse-sig (str "the prelude's " q) sig)]))))
 
+(defn- with-arities
+  "Entry e with each ann and contract of a multi-arity target fn kept
+  under the arity it signs, and the target's multi-arity fns as
+  :writ.spec/arities {f #{n}}."
+  [{:keys [target] :as e}]
+  (let [multi (or (some-> (try (source-url target) (catch Throwable _ nil))
+                          book/read-forms arity/multi)
+                  {})
+        [anns contracts] (arity/signed-arities (:anns e) (:contracts e) multi)]
+    (cond-> (assoc e :anns anns :contracts contracts)
+      (seq multi) (assoc :writ.spec/arities multi))))
+
 (defn entry
   ([spec-ns target] (entry spec-ns target nil))
   ([spec-ns target proof]
@@ -369,6 +382,7 @@
        (fail! "`" spec-ns "` is not a spec namespace: it has no `(spec target-ns)` form"))
      (let [e (assoc (if target (assoc e :target target) e) :writ.spec/ns spec-ns)]
        (require (:target e))
+       (let [e (with-arities e)]
        ;; a component the spec builds on is taken at its own spec: its fns
        ;; typed by their signatures, checked against their :requires where
        ;; the code calls them, and left to that spec's proved laws in the
@@ -379,7 +393,7 @@
                                  :assumes (merge (into {} (for [[q c] cs] [q (:sig c)])) (:assumes e))))
              pre (apply dissoc (prelude-called spec-ns (:target e)) (keys (:assumes e)))]
          (cond-> (assoc e :writ.spec/proof (proof-entry spec-ns proof))
-           (seq pre) (assoc :assumes (merge pre (:assumes e)) :writ.spec/prelude (set (keys pre)))))))))
+           (seq pre) (assoc :assumes (merge pre (:assumes e)) :writ.spec/prelude (set (keys pre))))))))))
 
 (defn assumed-var
   "The var of an assumed fn, its namespace loaded, or nil.  A host member
@@ -421,13 +435,24 @@
         (fail! "recommends " nm " " (pr-str test) ", but was called with " (pr-str (vec args))))
       r)))
 
+(defn- signed-vars
+  "{fn-name {n [ann-key sig]}} of anns: a fn of one arity under n nil, a
+  multi-arity fn's arities, each signed as f%n, under their n."
+  [e anns]
+  (reduce (fn [m [k sig]]
+            (let [[b n] (arity/split-name k)]
+              (if (and b (contains? (get-in e [:writ.spec/arities b]) n))
+                (assoc-in m [b n] [k sig])
+                (assoc-in m [k nil] [k sig]))))
+          {} anns))
+
 (defn wrap!
   "Wrap signed and recommended fns not already wrapped; returns newly wrapped vars."
   [{:keys [target anns assumes] :as e}]
   (let [tenv (type-env-of e (:writ.spec/ns e))
         recs (vec (recommended-vars e))]
     (vec (concat
-           (for [[nm sig] anns
+           (for [[nm by-n] (signed-vars e anns)
                  :let [v (ns-resolve (the-ns target) nm)]
                  :when (and v (not (contains? @originals v)))]
              (let [f @v
@@ -440,11 +465,21 @@
                                  {:test (nth form 2)
                                   :f (let [g (binding [*ns* (the-ns (:writ.spec/ns e))] (eval q))]
                                        #(apply g %))})))
-                   c (get (:contracts e) nm)]
+                   one (fn [[k sig]]
+                         (let [c (get (:contracts e) k)]
+                           (checked nm f sig tenv (arg-names v (count (:params sig)))
+                                    {:requires (compile (:requires c))
+                                     :ensures (compile (:ensures c))})))]
                (swap! originals assoc v f)
-               (alter-var-root v (constantly (checked nm f sig tenv (arg-names v (count (:params sig)))
-                                                      {:requires (compile (:requires c))
-                                                       :ensures (compile (:ensures c))})))
+               (alter-var-root v (constantly
+                                   (if (contains? by-n nil)
+                                     (one (get by-n nil))
+                                     ;; an arity per ann, picked by the
+                                     ;; argument count; an unsigned one runs
+                                     ;; as it is
+                                     (let [arities (update-vals by-n one)]
+                                       (fn [& args]
+                                         (apply (get arities (count args) f) args))))))
                v))
            (for [[q sig] assumes
                  :let [v (assumed-var q)]

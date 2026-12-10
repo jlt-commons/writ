@@ -58,6 +58,7 @@
             [writ.family :as fam]
             [writ.kind :as kind]
             [writ.lower :as l]
+            [writ.record :as record]
             [writ.spec.surface :as surface :refer [check-level! contract-fn! fail! hint-opts! law-opts!
              parse-sig resolve-callee simple-sym?]]
             [writ.spec.prop :as prop]
@@ -477,6 +478,33 @@
          (-register! '~(ns-name *ns*) :refine '~(cond-> {:name nm :var v :base base :pred pred
                                                          :pred-name pred-name}
                                                   opts (assoc :build (:build opts)))))))
+
+(defn record-of?
+  "Is v a record of the defrecord named r, of whichever namespace?"
+  [v r]
+  (and (record? v) (str/ends-with? (str (type v)) (str "." r))))
+
+(defmacro record-type
+  "Give a defrecord of the target its field types, in its field order:
+
+    (record-type Point [x Int, y Int])
+
+  `Point` is then a type: a Point record whose :x and :y hold Ints.  Its
+  values are built with the record's own map->Point, a fn signed to
+  return one must return a Point (a map with the same keys is not one),
+  and ->Point and map->Point are signed from the fields.  The static check
+  and the prover read it as the map record type {:x Int, :y Int}."
+  [nm fields]
+  (when-not (and (simple-sym? nm) (vector? fields) (seq fields) (even? (count fields))
+                 (every? simple-sym? (take-nth 2 fields)))
+    (fail! "`record-type " nm "` gives each field a name and type: [x T, y T], had: " (pr-str fields)))
+  (let [pairs (partition 2 fields)
+        base (into (array-map) (for [[f t] pairs] [(keyword f) t]))
+        [ctor from-map] (record/constructor-names nm)]
+    `(do (refine ~nm [~'r ~base] (writ.spec/record-of? ~'r ~(str nm)))
+         (-register! '~(ns-name *ns*) :record '~[nm (mapv first pairs)])
+         (ann ~ctor [~@(map second pairs) ~'-> ~nm])
+         (ann ~from-map [~base ~'-> ~nm]))))
 
 (defmacro brand
   "A nominal type: the values of a base type, which no other brand stands

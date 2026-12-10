@@ -2,6 +2,7 @@
   "State graphs: the laws a graph's edges give, its shape and type
   checks, runs from its start, and its diagram."
   (:require [clojure.string :as str]
+            [writ.arity :as arity]
             [writ.kind :as kind]
             [clojure.test.check.generators :as gen]
             [writ.spec.surface :refer [fail! guard-of projections registry subst-var]]
@@ -110,6 +111,12 @@
            :landing? (or refined? (some inv? (:tos e)))
            :model-step (get-in m [:model :steps (:f e)]))))
 
+(defn- callee
+  "The fn a call of signed fn f names: f, or for arity n of a multi-arity
+  fn, signed as f%n, f itself, which a call of n args sends to that arity."
+  [f]
+  (or (first (arity/split-name f)) f))
+
 (defn- edge-call
   "The edge's law variables: :v for the state and :avs for its
   arguments, their :binders, and :call, the edge's fn on :call-args."
@@ -122,7 +129,7 @@
                              (mapcat (fn [a t] (when-not (fixed-arg? t) [a t])) avs args)))
         call-args (insert-at avs pos v)]
     (assoc c :v v :avs avs :binders binders :call-args call-args
-           :call (cond->> (apply list f call-args) wrap (list wrap)))))
+           :call (cond->> (apply list (callee f) call-args) wrap (list wrap)))))
 
 (defn- edge-landings
   "Each target's predicate, of the edge's call: :in, and :in-held with
@@ -368,7 +375,8 @@
                                   (not-any? #{'_ '&} own) (= (count own) (count params)))
                            own
                            (reduce (fn [acc [i t]] (conj acc (arg-var t i (set acc)))) [] (map-indexed vector params))))
-                   call (apply list f avs)
+                   ;; a contract on arity n of f, keyed f%n, calls f with n args
+                   call (apply list (callee f) avs)
                    post (guard-of ensures (conj avs call))
                    pre (when requires (guard-of requires avs))]]
          {:name (symbol (str f ":ensures"))
@@ -419,16 +427,21 @@
   (let [partial (partial-fns e)
         refs (delay (refines-of e))]
     (vec (for [[f {:keys [params clauses]}] (sort-by (comp str key) (:anns e))
+               ;; arity n of a multi-arity fn, signed as f%n, is f called with n args
+               :let [base (callee f)
+                     v (some-> (:target e) find-ns (ns-resolve base))]
                :when (and (symbol? f) (nil? (namespace f)) (vector? params)
-                          (not (contains? partial f))
+                          (not (contains? partial f)) (not (contains? partial base))
                           ;; a private helper is no law's to call: its
                           ;; callers' totality covers what it is given
-                          (not (some-> (:target e) find-ns (ns-resolve f) meta :private)))
+                          (not (some-> v meta :private)))
                :let [;; the code's own names for its parameters, when it has
                      ;; them and they are plain, so a counterexample reads as
                      ;; the fn does
-                     own (some-> (:target e) find-ns (ns-resolve f) meta :arglists)
-                     own (when (= 1 (count own)) (first own))
+                     own (some-> v meta :arglists)
+                     own (if (= base f)
+                           (when (= 1 (count own)) (first own))
+                           (first (filter #(= (count params) (count %)) own)))
                      avs (if (and (vector? own) (= (count own) (count params))
                                   (every? symbol? own) (not-any? #{'& '_} own)
                                   (apply distinct? nil own)
@@ -436,7 +449,7 @@
                            own
                            (reduce (fn [acc [i t]] (conj acc (arg-var t i (set acc))))
                                    [] (map-indexed vector params)))
-                     call (apply list f avs)
+                     call (apply list base avs)
                      post (list 'or call true)
                      pre (domain-of e f clauses avs refs)]]
            {:name (symbol (str f ":total"))
@@ -701,7 +714,7 @@
               (let [tries (map #(run-draw tenv v args r %) (range (* 3 guard-draws)))]
                 (or (first (filter passes? tries)) (first tries)))
               (run-draw tenv v args r 0))
-        call (qualify-form (apply list f (call-args avs)))]
+        call (qualify-form (apply list (callee f) (call-args avs)))]
     (try (cond-> {:v (run-eval spec-ns call)}
            guard (assoc :passes (passes? avs))
            ;; a step of cases: the targets of whichever case holds
@@ -945,10 +958,13 @@
       (and (symbol? t) (contains? refs t))
       (let [r (get refs t)
             g (guard (:base r) x refs spec-ns)
-            ;; a refinement that only names its base guards nothing of its own
+            ;; a refinement that only names its base guards nothing of its own;
+            ;; a record's, that the value is one, is the runtime's to check:
+            ;; the prover reads a record as its fields, and a law proved
+            ;; with no such hypothesis holds with it
             d (or (:spec-ns r) spec-ns)
             ;; with no namespace to name the predicate in, its own test
-            p (when-not (true? (:pred r))
+            p (when-not (or (true? (:pred r)) (:record r))
                 (if d
                   (list (symbol (str d) (str (:pred-name r))) x)
                   (subst-var (:pred r) (:var r) x)))]

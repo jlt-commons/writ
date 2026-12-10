@@ -25,6 +25,21 @@ The manifest covers these parts of an end-to-end code claim:
   and replay path.
   Explicit termination and loop proof search are untrusted;
   their solver certificates must replay against the regenerated obligations.
+  A multi-arity fn is read by `writ.arity` as a defn per arity, `f%n`, with
+  each call sent to the arity its argument count names; every rule and proof
+  about the fn is about those defns, so that reading is trusted too.
+  A fields-only defrecord is read by `writ.record` as its constructors
+  `->R` and `map->R` for the static rules; the prover is not given them.
+  A closed multimethod is read by `writ.multi` as one defn dispatching
+  with `case`, by both the static rules and the prover; that rests on
+  dispatch values being literals, for which `isa?` is `=`.
+  Fns that call each other through a `declare` are checked for
+  termination as a group in `writ.check` (`check-groups!`): one parameter
+  per member, never growing on a call within the group, shrinking on every
+  cycle. The prover marks each member recursive (`writ.prove.translate`),
+  and the rewriter takes an integer-valued call of a definition from its
+  body, with the calls it is already reading taken to be integers
+  (`writ.prove.rewrite.known`).
 - **Proof meaning and replay:** `writ.prove` and its term, translation, rewrite,
   induction-scheme, symbolic-evaluation, SMT, and replay namespaces. The search
   heuristics are untrusted, but the semantics they share with replay are not.

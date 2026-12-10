@@ -9,6 +9,9 @@
   earlier (no mutual recursion), a law may be cited only by a proof that comes
   after its own proof, and a law name is declared once."
   (:require [clojure.java.io :as io]
+            [writ.arity :as arity]
+            [writ.multi :as multi]
+            [writ.record :as record]
             [writ.check :as ck]
             [writ.lower :as l]
             [writ.data :as dt]
@@ -77,7 +80,7 @@
   def, defn, data, law and proof only; silently skipping these would leave
   their bodies unchecked (Typed Clojure's stance: unknown code is an error,
   never an unsound pass-through)."
-  #{"declare" "defonce" "defmulti" "defmethod" "defmacro" "defprotocol"
+  #{"defonce" "defmulti" "defmethod" "defmacro" "defprotocol"
     "defrecord" "deftype" "defstruct" "definline" "definterface"})
 
 (defn- deflike-form? [f]
@@ -389,7 +392,7 @@
   ;; a host member the spec assumes a signature for is called like an
   ;; assumed fn
   (binding [l/*assumed-hosts* (into l/*assumed-hosts* (filter l/host-member?) (keys *extra-sigs*))]
-    (check-book* forms)))
+    (check-book* (arity/split-forms (multi/expand-forms (record/expand-forms forms))))))
 
 (defn- check-unique-decls!
   "No data name is declared twice, and no two types declare a constructor
@@ -565,11 +568,29 @@
         n (check-one! tenv f ok shadow arities sigs)]
     [tenv (conj ok n) (conj seen n)]))
 
+(def ^:dynamic *declared*
+  "An atom of the names a book's declare forms promise, while it is checked."
+  nil)
+
+(defn- declare-form? [f]
+  (and (seq? f) (= 'declare (first f))))
+
+(defn- declare-step
+  "A declare: its names may be called by the forms after it, before they
+  are defined."
+  [[tenv ok seen] f]
+  (let [names (rest f)]
+    (when-not (and (seq names) (every? simple-symbol? names))
+      (fail! "`declare` names fns to be defined later, had: " (pr-str f)))
+    (when *declared* (swap! *declared* into names))
+    [tenv (into ok names) seen]))
+
 (defn- book-step
   "Check one top-level form, given [tenv ok seen] from the forms before
   it; the same for the forms after it."
   [bk st f]
   (cond
+    (declare-form? f) (declare-step st f)
     (or (lw/law-form? f) (lw/proof-form? f)) (law-step bk st f)
     (dt/data-form? f) (data-step bk st f)
     (def-form? f) (def-step bk st f)
@@ -585,12 +606,61 @@
     (fail! "`" (if (and (seq? f) (symbol? (first f))) (first f) f)
            "` " *forms-accepted*)))
 
+(defn- qname [s] (if (symbol? s) (symbol (name s)) s))
+
+(defn- recursive-groups
+  "name -> its mutually recursive group, itself among them, for the defns
+  among forms that call each other, directly or through others.  A call
+  of a fn defined below counts only when a declare above the caller names
+  it: without one the call is out of order, and reported so."
+  [forms]
+  (let [indexed (map-indexed vector forms)
+        defns (filter ck/defn-form? forms)
+        names (set (keep #(when (symbol? (second %)) (qname (second %))) defns))
+        defined-at (into {} (for [[i f] indexed :when (and (ck/defn-form? f) (symbol? (second f)))]
+                              [(qname (second f)) i]))
+        declared-at (reduce (fn [m [i f]]
+                              (if (declare-form? f)
+                                (reduce #(if (contains? %1 (qname %2)) %1 (assoc %1 (qname %2) i))
+                                        m (filter symbol? (rest f)))
+                                m))
+                            {} indexed)
+        calls (into {} (for [f defns :when (symbol? (second f))
+                             :let [nm (qname (second f))
+                                   at (defined-at nm)
+                                   in-order? (fn [g] (or (< (defined-at g) at)
+                                                         (< (get declared-at g at) at)))]]
+                         [nm (disj (set (filter in-order?
+                                                (keep #(when (symbol? %) (names (qname %)))
+                                                      (tree-seq coll? seq (drop 2 f)))))
+                                   nm)]))
+        reach (fn [n] (loop [todo (vec (calls n)), seen #{}]
+                        (if-let [m (peek todo)]
+                          (recur (into (pop todo) (remove seen (calls m))) (conj seen m))
+                          seen)))
+        reaches (into {} (for [n names] [n (reach n)]))]
+    (into {} (for [n names
+                   :let [g (conj (set (filter #(contains? (reaches %) n) (reaches n))) n)]
+                   :when (next g)]
+               [n g]))))
+
 (defn- check-book*
   [forms]
-  (let [{:keys [forms shadow sigs laws proofs] :as bk} (book-context forms)
-        [tenv] (reduce (fn [st f] (book-step bk st f))
-                       [{} (ns-refers forms) #{}]
-                       forms)]
+  (let [{:keys [forms shadow sigs laws proofs arities] :as bk} (book-context forms)
+        groups (recursive-groups forms)
+        declared (atom #{})
+        group-calls (atom [])
+        [tenv _ seen] (binding [*declared* declared
+                                ck/*groups* groups
+                                ck/*group-calls* group-calls]
+                        (reduce (fn [st f] (book-step bk st f))
+                                [{} (ns-refers forms) #{}]
+                                forms))
+        _ (when-let [d (first (remove (set (map qname seen)) (sort-by str @declared)))]
+            (fail! "`" d "` is declared but never defined"))
+        _ (ck/check-groups! groups @group-calls
+                            (into {} (for [[n a] arities :when (and (map? a) (:min a))]
+                                       [(qname n) (:min a)])))]
     (binding [norm/*opaque* shadow
               norm/*numeric-fns* (into #{} (keep (fn [[k s]]
                                                    (when (contains? '#{Nat Int Float Double}

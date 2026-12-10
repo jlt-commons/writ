@@ -2,6 +2,8 @@
   "`check`: a spec against its target, from the static rules through the
   laws, proofs and adequacy to the report."
   (:require [clojure.edn :as edn]
+            [writ.arity :as arity]
+            [writ.record :as record]
             [clojure.java.io :as io]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -504,6 +506,11 @@
                 (when (seq sorts) (tie-flips target nm sig ctx (or seed 42) sorts))
                 (get named nm))))))
 
+(defn- record-ctors
+  "The constructors of the spec's records."
+  [e]
+  (set (mapcat record/constructor-names (keys (:records e)))))
+
 (defn- with-adequacy
   "State st with whether its laws are sound and, when they are, what
   the stand-ins of each signed fn came to."
@@ -515,7 +522,10 @@
         per-fn (if (and sound? (or (not named-only?) (seq (:rejects e))))
                  (timed :adequacy #(binding [*named-only* named-only?]
                                      (adequacy ctx target
-                                             (sort (filter (fn [f] (contains? publics f))
+                                             ;; an arity f%n of a public multi-arity f too;
+                                             ;; a record's constructors are what its fields make them
+                                             (sort (filter (fn [f] (and (contains? publics (or (first (arity/split-name f)) f))
+                                                                        (not (contains? (record-ctors e) f))))
                                                            (if named-only? (distinct (map :fn (:rejects e))) (keys anns))))
                                              ;; a step's witness is found by search, so a stand-in
                                              ;; that misses it may only be unlucky: it pins nothing
@@ -730,7 +740,7 @@
                    ;; with no graph or machine, no fn is off one
                    :off-graph (if graphless
                                 []
-                                (vec (sort-by str (remove (step-fns e)
+                                (vec (sort-by str (remove (some-fn (step-fns e) (record-ctors e))
                                                           (filter #(contains? publics %) (keys anns))))))
                    :ok (check-ok? state problems))
       kernel-summary (assoc :kernel kernel-summary))))

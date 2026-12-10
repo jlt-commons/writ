@@ -3,6 +3,7 @@
   of specs and proofs, signatures, and the shape of a `graph`."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [writ.arity :as arity]
             [clojure.walk :as walk]
             [writ.book :as book]
             [writ.kind :as kind]
@@ -206,17 +207,45 @@
       (assoc e :refines (conj (vec (remove #(and (:ctor %) (= (:name v) (:name %))) rs)) v))
       :else (assoc e :refines (conj rs v)))))
 
+(defn- clause-key
+  "The key an ann clause of f with n params is kept under in entry e: f,
+  or f%n once f has anns of more than one arity."
+  [e f n]
+  (let [old (first (get-in e [:clauses f]))]
+    (if (or (and old (= n (count (:params (:sig old)))))
+            (and (nil? old) (not-any? #(= f (first (arity/split-name %))) (keys (:clauses e)))))
+      f
+      (arity/arity-name f n))))
+
+(defn- split-arities
+  "Entry e ready for an ann clause of f with n params.  A clause of
+  another number of params than f's signs another arity: f's clauses,
+  signature and contract then move to f%k, k their count."
+  [e f n]
+  (let [old (first (get-in e [:clauses f]))
+        k (some-> old :sig :params count)]
+    (if (and k (not= n k))
+      (let [fk (arity/arity-name f k)]
+        (cond-> (-> e
+                    (update :clauses dissoc f) (assoc-in [:clauses fk] (get-in e [:clauses f]))
+                    (update :anns dissoc f))
+          (contains? (:contracts e) f)
+          (-> (update :contracts dissoc f) (assoc-in [:contracts fk] (get-in e [:contracts f])))))
+      e)))
+
 (defn- register-clause
-  "e with ann clause [nm sig edge contract]."
+  "e with ann clause [nm sig edge contract].  Clauses of different numbers
+  of params sign different arities of a multi-arity fn, each kept as nm%n."
   [e [nm s edge contract]]
-  (let [cls (conj (get-in e [:clauses nm] []) {:sig s :edge edge})]
-    (when (< 1 (count (distinct (map (comp count :params :sig) cls))))
-      (fail! "`ann " nm "`: its clauses take different numbers of arguments"))
-    (when (and (seq contract) (contains? (:contracts e) nm))
+  (let [n (count (:params s))
+        e (split-arities e nm n)
+        k (clause-key e nm n)
+        cls (conj (get-in e [:clauses k] []) {:sig s :edge edge})]
+    (when (and (seq contract) (contains? (:contracts e) k))
       (fail! "`ann " nm "` gives :requires, :ensures or :decreases in more than one"
-             " clause; give them once"))
-    (cond-> (assoc-in e [:clauses nm] cls)
-      (seq contract) (assoc-in [:contracts nm] contract))))
+             " clause of " n " argument(s); give them once"))
+    (cond-> (assoc-in e [:clauses k] cls)
+      (seq contract) (assoc-in [:contracts k] contract))))
 
 (defn- register-one
   "Registry entry e with value v of kind k."
@@ -228,6 +257,12 @@
                       :refines [] :graphs []}
                      (second v))
       :refine (register-refine e v)
+      ;; [R fields]: refinement R is defrecord R's type
+      :record (let [[r fields] v]
+                (-> e
+                    (assoc-in [:records r] fields)
+                    (update :refines (fn [rs] (mapv #(cond-> % (= r (:name %)) (assoc :record true))
+                                                    rs)))))
       :data (update e :data conj v)
       :recommends (let [[f opts] v]
                     (when (contains? (:recommends e) f)

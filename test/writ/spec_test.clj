@@ -431,10 +431,10 @@
     (testing "each rejection carries writ's own reason"
       (is (re-find #"`\.toUpperCase` is host interop" (why 'shout)))
       (is (re-find #"`println` in `log!` is effect code" (why 'log!)))
-      (is (re-find #"`defrecord` is not supported" (why 'Conn)))
+      (is (re-find #"`defrecord Conn` has methods or protocols; writ reads a defrecord of fields only"
+                   (why 'Conn)))
       (testing "in the words of the spec workflow, not writ.defn's books"
-        (is (not (re-find #"book|law and proof" (why 'Conn))))
-        (is (re-find #"def and defn" (why 'Conn)))))
+        (is (not (re-find #"book|law and proof" (why 'Conn))))))
     (testing "a fn that calls a rejected one says which"
       (is (= "it uses `shout`, which writ cannot check" (why 'loud-classify))))
     (testing "an unsigned collection is a missing ann, not a rejection"

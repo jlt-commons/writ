@@ -449,6 +449,35 @@ writ checks this statically:
 - The value is read only through that `case`. `first`, `second` or `nth`
   anywhere else is rejected.
 
+#### Multimethods
+
+A multimethod whose methods are all in its namespace is read as one fn
+that dispatches with `case`, each method a branch:
+
+```clojure
+(defmulti area first)
+(defmethod area :square [[_ side]] (* side side))
+(defmethod area :rect [[_ w h]] (* w h))
+```
+
+is checked as `(defn area [arg0] (case (first arg0) :square ... :rect ...))`,
+and signed like any fn, `(ann area [Shape -> Nat])`. So the data rules
+above hold for it: a method for each constructor, or a `:default` method.
+A missing one is found before anything runs, where Clojure would throw on
+the first call:
+
+```
+`area`: the `case` on `arg0` (Shape) does not handle :rect; add a `defmethod area :rect`, or a :default method
+```
+
+A method that calls the multimethod is a recursive call, checked for
+descent, and the prover unfolds the multimethod as any fn, by induction
+too. Dispatch values must be literals (keywords, strings, numbers,
+booleans, nil, characters and vectors of them), for which dispatch is
+`=`. A class as a dispatch value, a `:hierarchy`, methods of different
+arities and variadic methods are refused. Methods added from another
+namespace are not seen.
+
 ### Collections of records
 
 A problem with many entities keeps them together, and its rules are about
@@ -545,6 +574,35 @@ finds a record no test generates, such as a member with more points than
 any generated one. A record's value may hold keys the record does not
 name, so a law that counts or lists all of its keys, or compares it with
 a map built afresh, is never proved, only tested.
+
+#### defrecord
+
+A `defrecord` of fields is a record type too. `record-type` gives its fields
+their types, in the defrecord's field order:
+
+```clojure
+;; the code
+(defrecord Point [x y])
+(defn shift [p dx] (assoc p :x (+ (:x p) dx)))
+
+;; the spec
+(record-type Point [x Int, y Int])
+(ann shift [Point Int -> Point])
+```
+
+`Point` is then the record type `{:x Int, :y Int}` whose values are Point
+records: they are built with the code's own `map->Point`, and a fn signed
+to return a `Point` must return one. A map with the same keys is not a
+Point; Clojure never finds the two equal, so a `shift` that builds
+`{:x .. :y ..}` afresh fails its signature where it returns. `->Point` and
+`map->Point` are signed from the fields, and no law is asked of them.
+
+The static check reads the defrecord as those two fns. The prover reads a
+`Point` as its fields but does not unfold the constructors: a law about
+`(:x (shift p d))` is proved, one about what `->Point` builds is tested.
+A defrecord with methods or protocols is refused, as is the record's
+class used by name, `(Point. 1 2)`, and a field read through interop,
+`(.x p)`.
 
 ### Laws
 
@@ -721,9 +779,11 @@ flowchart LR
 writ also uses the call graph in its static rules, whether or not the
 spec has `calls` forms:
 
-- A definition refers only to definitions above it, so the graph has no
-  cycles except self-recursion. A defn and the local fns it binds can't
-  be mutually recursive either.
+- A definition refers only to definitions above it, or to a name a
+  `(declare g)` above it introduces. So the graph's only cycles are
+  self-recursion and fns that call each other through a `declare`. A
+  declared name must be defined later in the namespace. A defn and the
+  local fns it binds can't be mutually recursive.
 - `scan` walks the graph: a fn that calls one writ can't check is reported
   with "it uses `f`, which writ cannot check", so one effect deep in a
   call chain shows up at every caller above it.
@@ -1172,8 +1232,8 @@ Instrumentation catches it at runtime; the static check does not.
 
 Explicit measures govern self-calls and a tail `recur` that rebinds the fn's own
 parameters. A `loop`/`recur` uses the loop rules below, and a named local fn
-always keeps the structural rule. Mutual recursion remains outside writ's
-definition-order language. `plan` prints the measure with the signature. This
+always keeps the structural rule. Fns that call each other use the
+structural rule only, as described under Mutual recursion. `plan` prints the measure with the signature. This
 evidence concerns termination only; behavioral laws still need their own tests
 or proofs.
 
@@ -1230,8 +1290,8 @@ report and bundle then show that external trust in `assumptions-used` rather
 than disguising it as a proof.
 
 This covers self-calls and function-tail `recur` only. Combining
-`decreases-via` with `loop-spec` is rejected explicitly; mutual recursion and
-named local-function measures remain unsupported. See
+`decreases-via` with `loop-spec` is rejected explicitly; measures on fns that
+call each other and on named local fns remain unsupported. See
 `test/writ/spec_demo/termination_count_spec.clj` and
 `test/writ/spec_demo/termination_square_spec.clj` for complete examples.
 
@@ -2814,14 +2874,42 @@ These rules apply to the plain implementation.
   and refs, futures, `eval`, var mutation, randomness), no reflection.
   Calls into other namespaces pass through unchecked. writ reads source
   without loading it, so a qualified name whose qualifier ends in a
-  capitalised segment is taken to be a class. A static member writ knows the signature of, such as `Math/sqrt`, or
-  one the spec assumes a signature for, `(assume Math/abs [Double ->
-  Double])`, may be called; see [Assumptions](#assumptions).
-- **Top-level forms.** Only `ns`, `comment`, `def` and `defn`. A
-  `defmulti`, `defrecord`, `defmacro` or bare expression is rejected
-  rather than skipped. Each fn has a single arity.
-- **Order.** A definition refers only to definitions above it, so there is
-  no mutual recursion. There are no forward declarations.
+  capitalised segment is taken to be a class. A static member writ knows
+  the signature of, such as `Math/sqrt`, or one the spec assumes a
+  signature for, `(assume Math/abs [Double -> Double])`, may be called;
+  see [Assumptions](#assumptions).
+- **Top-level forms.** Only `ns`, `comment`, `def`, `defn`, a
+  fields-only `defrecord` (see [defrecord](#defrecord)) and a closed
+  `defmulti` with its `defmethod`s (see [Multimethods](#multimethods)). A
+  `defprotocol`, `deftype`, `defmacro` or bare expression is rejected
+  rather than skipped.
+- **Arities.** A fn of several fixed arities is read as a defn per arity,
+  `f%n`, and each call as a call of the arity its argument count names:
+  `(clamp x)` is `(clamp%1 x)`. Each arity is checked, typed and proved on
+  its own, and terminates on its own. Sign each with an `ann` of its own,
+  `(ann clamp [Int -> Int])` and `(ann clamp [Int Int Int -> Int])`; a
+  report writes `clamp%1` as `` `clamp` (arity 1) ``. Arities may call each
+  other one way, a short one filling in defaults for a long one; both ways
+  is mutual recursion. A multi-arity fn is read only where it is called:
+  passed as a value it is refused, and so is a variadic arity.
+- **Order.** A definition refers only to definitions above it, or to a
+  name a `(declare g)` above it introduces, which must be defined later in
+  the namespace. So fns may call each other only through a `declare`.
+- **Mutual recursion.** Fns that call each other terminate when one
+  parameter of each, the same in every call, never grows on a call within
+  the group and shrinks somewhere on every cycle, by the termination
+  rules below:
+
+  ```clojure
+  (declare odd-n?)
+  (defn even-n? [n] (if (pos? n) (odd-n? (dec n)) true))
+  (defn odd-n? [n] (if (pos? n) (even-n? (dec n)) false))
+  ```
+
+  A call that passes the parameter on unchanged, `(f x)` calling `(g x)`,
+  may not form a cycle with other such calls. A member of the group passed as a value is refused, as is an
+  explicit measure. The prover unfolds the group as it does a recursive
+  fn; see `test/writ/spec_demo/ping_spec.clj`.
 - **Termination.** Every recursive call, `recur` included, must pass a
   structurally smaller part of one parameter, under a test that proves the
   shrink:
