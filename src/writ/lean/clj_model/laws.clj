@@ -92,9 +92,10 @@
    step that is taken, a guard some value passes), and a `:keeps-requires` law whose
    components' :requires cannot be read (out-of-scope-kind).
 
-   Untrusted: this namespace, the translator and the script only produce theorems; the kernel
-   checks them. What a checked theorem means for the Clojure code rests on the model and the
-   translator being faithful to Jolt (tested by kernel evaluation, not proved)."
+   Trusted for meaning, not soundness (docs/trusted-base.md, pinned): this namespace, the
+   translator and the model only state theorems, which the kernel checks, but what a checked
+   theorem means for the Clojure code rests on them being faithful to writ and to Jolt (tested
+   by kernel evaluation, not proved). The script is untrusted."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [writ.lean.config :as config]
