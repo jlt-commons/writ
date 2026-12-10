@@ -10,7 +10,7 @@
   {:path "src/writ/brand.clj"
    :sha256 "a0b38395abad8f3f6dcdd566903d4607ab3a0dfee47abcfe166ad4d277898636"}
   {:path "src/writ/bundle.clj"
-   :sha256 "7717c3502321bf6bfe51749cb838025fcb8bedbdb71fe4d6d7552c4f4b1f19fb"}
+   :sha256 "408584b0fcccf78e614d9bc5b8a9749b2312cd52a1f31f9c23f4c3fcc80ef2ef"}
   {:path "src/writ/bundle/kernel.clj"
    :sha256 "6370796d356834e7bd4007579da92263b5f5c83d2eeb62299f0254a8e270a891"}
   {:path "src/writ/canonical.clj"
@@ -64,7 +64,7 @@
   {:path "src/writ/lean/clj_model/colls.clj"
    :sha256 "c8e2ed0e75148c09e8e287d0970aa5cc934af038ae003e1f740c869fd230315a"}
   {:path "src/writ/lean/clj_model/laws.clj"
-   :sha256 "0e6fbbf703ec6953b8484a679cc1aa5f03d727c9ccd498908a26af4217c6d1d8"}
+   :sha256 "8c86be08b3affbd2a14797a1e91b74210a8bcad2bb3119db96173d273de0a230"}
   {:path "src/writ/lean/clj_model/throws.clj"
    :sha256 "f22caaae861b213f74f38adec271028de9adb715a1f0e14ba8d4286ce67edfe2"}
   {:path "src/writ/lean/clj_model/translate.clj"
@@ -130,7 +130,7 @@
   {:path "src/writ/spec/calls.clj"
    :sha256 "6f0a0eb8f07c6b01abb4868a70327ab55cdb5ddb4669412158edf779f14b5cb1"}
   {:path "src/writ/spec/check.clj"
-   :sha256 "be84fe4520aeb44e95cdbac1201f95bbefafddc8074aaa41205c84bd5c9ff967"}
+   :sha256 "3fcec07117f907eefb5baf6c05b6cdde7886db3dde3c21948eea92a61f81c095"}
   {:path "src/writ/spec/fit.clj"
    :sha256 "d3e891aab5bdfa14fb200d9b25c1fea76b48442b196ab6c6d983efeafdaa84e5"}
   {:path "src/writ/spec/gen.clj"
@@ -150,9 +150,9 @@
   {:path "src/writ/spec/prop.clj"
    :sha256 "d479de54284d64bced845700846930791af38b95484c827c04d558770274d8f7"}
   {:path "src/writ/spec/prove.clj"
-   :sha256 "fdac67367f6d3170823f0f8033c25f9f9b8f8f0912b094347469083beb882585"}
+   :sha256 "8d4ee71126bd667e8759397312f95fe45971e2353332070f3af3ee7ccd7193d8"}
   {:path "src/writ/spec/report.clj"
-   :sha256 "cd32312f2523c187b08437fde14d67be63f0ae149d9b76ced44da91cf3dda916"}
+   :sha256 "d7b262292b59a84b41a5c2b4ffe5885da942e844a38d2452efa8c4efa6c97a44"}
   {:path "src/writ/spec/static.clj"
    :sha256 "bfcdcc8f117154a6a1145f649f6b2aa807e4c5bc9ce106e55c0cfac5ac170dfb"}
   {:path "src/writ/spec/surface.clj"

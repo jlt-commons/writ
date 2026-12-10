@@ -1005,9 +1005,17 @@
 (def ^:private evidence-of
   {:proved :proof, :evaluated :proof, :witnessed :proof, :tested :test})
 
+(defn kernel-proved-total?
+  "Is r a fn's totality law that writ's kernel checked?"
+  [r]
+  (boolean (and (:totality r) (= :kernel-checked (get-in r [:kernel :status])))))
+
 (defn require-evidence
   "Mark each law with the evidence it got (:proof or :test) and what it
-  needed.  A law that needs proof and was only tested is :unproved."
+  needed.  A law that needs proof and was only tested is :unproved, but
+  for a fn's totality law writ's kernel checked: the kernel's proof is
+  the proof it needs, and it keeps writ's :status and :evidence (the
+  kernel's is its :kernel entry)."
   [results laws level]
   (let [opts (into {} (map (juxt :name :opts)) laws)]
     (mapv (fn [r]
@@ -1028,7 +1036,7 @@
                   r (cond-> (merge (cond-> r (:totality r) (assoc :require need))
                                    (select-keys o [:require :because]))
                       ev (assoc :evidence ev))]
-              (if (and (= :proved need) (= :test ev))
+              (if (and (= :proved need) (= :test ev) (not (kernel-proved-total? r)))
                 (assoc r :status :unproved)
                 r)))
           results)))
@@ -1037,13 +1045,18 @@
 
 (defn proof-coverage
   "How many of the spec's laws were proved and tested, and of the signed
-  fns' totality laws, apart: :total {:proved :tested :fns}."
+  fns' totality laws, apart: :total {:proved :tested :fns}, and when the
+  kernel ran, :kernel: how many of the proved writ only tested and its
+  kernel proved."
   [results level]
-  (let [{tot true results false} (group-by #(boolean (:totality %)) results)]
+  (let [{tot true results false} (group-by #(boolean (:totality %)) results)
+        tested (filter #(= :test (:evidence %)) tot)
+        kernel (count (filter kernel-proved-total? tested))]
     (cond-> (proof-coverage* results level)
-      (seq tot) (assoc :total {:proved (count (filter #(= :proof (:evidence %)) tot))
-                               :tested (count (filter #(= :test (:evidence %)) tot))
-                               :fns (count tot)}))))
+      (seq tot) (assoc :total (cond-> {:proved (+ kernel (count (filter #(= :proof (:evidence %)) tot)))
+                                       :tested (- (count tested) kernel)
+                                       :fns (count tot)}
+                                (some :kernel tot) (assoc :kernel kernel))))))
 
 (defn- proof-coverage* [results level]
   {:require level
