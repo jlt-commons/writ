@@ -199,32 +199,37 @@
 
 ;; --- the one traversal -------------------------------------------------------
 
+(defn- depth-cache ^IdentityHashMap [^java.util.ArrayList caches ^long offset]
+  (while (<= (.size caches) offset) (.add caches nil))
+  (or (.get caches offset)
+      (let [c (IdentityHashMap.)] (.set caches offset c) c)))
+
 (defn replace
   "e with each subterm x, at binder depth offset, for which (f x offset)
   gives a value replaced by it.  (skip? x offset) says x holds nothing f
-  would replace.  Lean's replace_rec_fn, cached by identity at each depth."
+  would replace.  Lean's replace_rec_fn, cached by identity at each depth;
+  leaves (f's own answers) are not cached."
   [e skip? f]
-  (let [caches (java.util.HashMap.)]
-    (letfn [(cache ^IdentityHashMap [offset]
-              (or (.get caches offset)
-                  (let [c (IdentityHashMap.)] (.put caches offset c) c)))
-            (go [x ^long offset]
+  (let [caches (java.util.ArrayList.)]
+    (letfn [(go [x ^long offset]
               (if (skip? x offset)
                 x
-                (let [c (cache offset)]
-                  (or (.get c x)
-                      (let [r (or (f x offset)
-                                  (case (int (tag x))
-                                    3 (update-app x (go (app-fn x) offset) (go (app-arg x) offset))
-                                    (4 5) (update-binder x (go (binder-type x) offset)
-                                                         (go (binder-body x) (inc offset)))
-                                    6 (update-let x (go (let-type x) offset) (go (let-value x) offset)
-                                                  (go (let-body x) (inc offset)))
-                                    9 (update-mdata x (go (mdata-expr x) offset))
-                                    10 (update-proj x (go (proj-struct x) offset))
-                                    x))]
-                        (.put c x r)
-                        r)))))]
+                (or (f x offset)
+                    (let [t (tag x)]
+                      (if (or (== t 3) (== t 4) (== t 5) (== t 6) (== t 9) (== t 10))
+                        (let [c (depth-cache caches offset)]
+                          (or (.get c x)
+                              (let [r (case (int t)
+                                        3 (update-app x (go (app-fn x) offset) (go (app-arg x) offset))
+                                        (4 5) (update-binder x (go (binder-type x) offset)
+                                                             (go (binder-body x) (inc offset)))
+                                        6 (update-let x (go (let-type x) offset) (go (let-value x) offset)
+                                                      (go (let-body x) (inc offset)))
+                                        9 (update-mdata x (go (mdata-expr x) offset))
+                                        10 (update-proj x (go (proj-struct x) offset)))]
+                                (.put c x r)
+                                r)))
+                        x)))))]
       (go e 0))))
 
 (defn- no-loose-at? [x ^long offset] (<= (loose-range x) offset))
@@ -248,13 +253,28 @@
   (let [n (count subst)]
     (if (or (zero? n) (zero? (loose-range e)))
       e
-      (replace e no-loose-at?
-               (fn [x ^long o]
-                 (when (bvar? x)
-                   (let [i (bvar-idx x)]
-                     (cond (< i o) x
-                           (< (- i o) n) (lift (nth subst (- n 1 (- i o))) o)
-                           :else (bvar (- i n))))))))))
+      (let [caches (java.util.ArrayList.)]
+        (letfn [(go [x ^long o]
+                  (if (<= (loose-range x) o)
+                    x
+                    (let [t (tag x)]
+                      (if (== t 0)
+                        (let [i (bvar-idx x)]
+                          (cond (< i o) x
+                                (< (- i o) n) (lift (nth subst (- n 1 (- i o))) o)
+                                :else (bvar (- i n))))
+                        (let [c (depth-cache caches o)]
+                          (or (.get c x)
+                              (let [r (case (int t)
+                                        3 (update-app x (go (app-fn x) o) (go (app-arg x) o))
+                                        (4 5) (update-binder x (go (binder-type x) o) (go (binder-body x) (inc o)))
+                                        6 (update-let x (go (let-type x) o) (go (let-value x) o) (go (let-body x) (inc o)))
+                                        9 (update-mdata x (go (mdata-expr x) o))
+                                        10 (update-proj x (go (proj-struct x) o))
+                                        x)]
+                                (.put c x r)
+                                r)))))))]
+          (go e 0))))))
 
 (defn instantiate
   "e with loose variables 0..n-1 replaced by subst, #0 by the first."
