@@ -682,7 +682,15 @@ A generated fn in a counterexample prints as the calls it answered, `p =
 (fn {0 true, 3 false})`.
 
 Inside a law, a free name refers first to the target's public fns, then to
-the spec's own helpers, then to `clojure.core`.
+the spec's own helpers, then to the target's private fns and values, then
+to `clojure.core`. A spec need not make anything public to say what it
+does: `(law (forall [x Int] (<= (clamp x) limit)))` may call a `defn-` and
+read a `def ^:private` of the target, and so may every law writ makes for
+it (an ann's `:requires` and `:ensures`, the state graph's steps, a
+behaviour graph's steps and routes, `fails`, `example`, termination). A
+private name the spec's namespace already resolves, a helper of its own
+or a `clojure.core` fn the target shadows, stays the spec's. The law is
+reported as written; it runs through the var, `@#'target/clamp`.
 
 ### The call graph
 
