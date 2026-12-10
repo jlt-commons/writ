@@ -18,7 +18,7 @@
   {:path "src/writ/canonical.clj"
    :sha256 "6684b25a21325bb61d0f65ac1078d55b6606626ec65a16106604b9e9dc2efb95"}
   {:path "src/writ/check.clj"
-   :sha256 "75a821d2dcb76df6d70c352839521ceab8ee55dceef9110ee6943437f12db9ba"}
+   :sha256 "03f71b8d0b7ae6b4d8b1814544f2ec351ac21e265945b86227c445106859d2f7"}
   {:path "src/writ/check/ast.clj"
    :sha256 "e73ede7eebe634ce85fc51e3d1370174ed911c18f57e6189037fa41f262a6efd"}
   {:path "src/writ/check/descent.clj"
@@ -170,7 +170,7 @@
   {:path "src/writ/spec/report.clj"
    :sha256 "8e3b51c25237f7e3452bbd648c4915bc7b45e2857d215149e4b4d99d7f928923"}
   {:path "src/writ/spec/returns.clj"
-   :sha256 "b47570efd65c960b428af97ba3c031a6672849280bd20c330441edb2cab5d2ad"}
+   :sha256 "5b1a242408c71e661db1dafaea48fa1641c0865ccc10c2ab8f12876a1afe372d"}
   {:path "src/writ/spec/routing.clj"
    :sha256 "3a33b67d3c954a96ffd5bbecc1fa7c3d172d6a32b38381dc242d96b8e4fd3b60"}
   {:path "src/writ/spec/static.clj"

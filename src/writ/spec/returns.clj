@@ -122,47 +122,64 @@
 
 (defn- lit-key? [k] (or (keyword? k) (number? k) (string? k)))
 
+(defn- nth-of
+  "[item i of items xs], or [d] when there is none and a default d is
+  given (has-d?), else nil."
+  [xs i has-d? d]
+  (cond (< -1 i (count xs)) [(nth xs i)]
+        has-d? [d]
+        :else nil))
+
+(def ^:private by-items
+  "fn name -> (fn [items] [value]), for clojure.core's fns of one
+  collection whose value its items' shape decides."
+  {'seq (fn [xs] [(as-seq xs)])
+   'first (fn [xs] [(first xs)])
+   'second (fn [xs] [(second xs)])
+   'next (fn [xs] [(as-seq (rest xs))])
+   'rest (fn [xs] [(or (as-seq (rest xs)) (list 'quote ()))])
+   'vec (fn [xs] [xs])
+   'count (fn [xs] [(count xs)])
+   'empty? (fn [xs] [(empty? xs)])})
+
+(defn- kind-test
+  "[seq?, map? or vector? of x] when x's shape decides it, else nil."
+  [h x]
+  (when (or (map? x) (vector? x) (and (items x) (seq? x)))
+    [(case h seq? (seq? x) map? (map? x) vector? (vector? x))]))
+
+(defn- get-in-shape
+  "[(get x k d)] when collection form x's shape decides it."
+  [x k n d]
+  (cond (and (vector? x) (int? k)) (or (nth-of x k (= 3 n) d) [nil])
+        (and (literal-keys? x) (lit-key? k)) [(get x k d)]))
+
+(def ^:private by-args
+  "fn name -> (fn [x args] [value]), for clojure.core's fns of a
+  collection x and more args whose value x's shape decides."
+  {'nth (fn [x [k d :as args]]
+          (when (and (items x) (int? k) (<= (count args) 2)) (nth-of (items x) k (= 2 (count args)) d)))
+   'get (fn [x [k d :as args]]
+          (when (<= (count args) 2) (get-in-shape x k (inc (count args)) d)))
+   'conj (fn [x ys]
+           (when (and (vector? x) (<= (+ (count x) (count ys)) max-items)) [(into x ys)]))
+   'assoc (fn [x kvs]
+            (when (and (literal-keys? x) (even? (count kvs)) (every? lit-key? (take-nth 2 kvs)))
+              [(apply assoc x kvs)]))})
+
 (defn- shaped
   "Closed call form f worked out by the shape of a collection it is
   given, when that alone decides it, whatever the items are: (first
   [a b]) is a, (next (seq [a b])) is (seq [b]), (conj [a] b) is [a b],
   (get {:k a} :k) is a.  [v] when it is worked out to v, else nil."
   [f]
-  (let [h (first f)
-        [x k d] (rest f)
-        n (count (rest f))
-        xs (items x)
-        at (fn [i] (cond (< -1 i (count xs)) [(nth xs i)]
-                         (= 3 n) [d]
-                         :else nil))]
-    (if (keyword? h)
-      (when (and (literal-keys? x) (<= 1 n 2)) [(get x h k)])
-      (case (core-sym h)
-        (seq? map? vector?) (when (and (= 1 n) (or (map? x) (vector? x) (and xs (seq? x))))
-                              [(case (core-sym h)
-                                 seq? (seq? x)
-                                 map? (map? x)
-                                 vector? (vector? x))])
-        seq (when (and xs (= 1 n)) [(as-seq xs)])
-        first (when (and xs (= 1 n)) [(first xs)])
-        second (when (and xs (= 1 n)) [(second xs)])
-        next (when (and xs (= 1 n)) [(as-seq (rest xs))])
-        rest (when (and xs (= 1 n)) [(or (as-seq (rest xs)) (list 'quote ()))])
-        vec (when (and xs (= 1 n)) [xs])
-        count (when (and xs (= 1 n)) [(count xs)])
-        empty? (when (and xs (= 1 n)) [(empty? xs)])
-        nth (when (and xs (int? k) (<= 2 n 3)) (at k))
-        get (cond
-              (and (vector? x) (int? k) (<= 2 n 3)) (or (at k) [nil])
-              (and (literal-keys? x) (lit-key? k) (<= 2 n 3)) [(get x k d)])
-        conj (let [ys (drop 2 f)]
-               (when (and (vector? x) (seq ys) (<= (+ (count x) (count ys)) max-items))
-                 [(into x ys)]))
-        assoc (let [kvs (drop 2 f)]
-                (when (and (literal-keys? x) (seq kvs) (even? (count kvs))
-                           (every? lit-key? (take-nth 2 kvs)))
-                  [(apply assoc x kvs)]))
-        nil))))
+  (let [[h x & args] f
+        core (core-sym h)]
+    (cond
+      (keyword? h) (when (and (literal-keys? x) (<= (count args) 1)) [(get x h (first args))])
+      (seq args) (when-let [g (get by-args core)] (g x args))
+      (contains? '#{seq? map? vector?} core) (kind-test core x)
+      :else (when-let [g (and (items x) (get by-items core))] (g (items x))))))
 
 (defn- folded
   "Closed call form f, worked out when it calls one of `foldable` on
