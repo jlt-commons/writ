@@ -318,9 +318,16 @@
       :scalar (let [[_ ty e eq] d] {:ty ty :enc e :eq eq})
       :opt (let [c (value-codec (second d))]
              (define! (list 'Option (:ty c)) (list 'CljM.encOption (symbol (:enc c)) 'x)))
-      :tuple (let [cs (mapv value-codec (rest d))]
-               (define! (prod-type (map :ty cs))
-                 (list 'CljM.V.vvec (chain-form (map enc-app cs (prod-parts 'x (count cs)))))))
+      :tuple (let [cs (mapv value-codec (rest d))
+                   ty (prod-type (map :ty cs))]
+               (cond-> (define! ty (list 'CljM.V.vvec (chain-form (map enc-app cs (prod-parts 'x (count cs))))))
+                 ;; a tuple of keys is a key: Clojure's = on vectors is part by part
+                 (every? :eq cs)
+                 (assoc :eq (list 'fn ['a :- ty]
+                                  (list 'fn ['b :- ty]
+                                        (reduce (fn [acc [c pa pb]] (list 'Bool.and (list (list (:eq c) pa) pb) acc))
+                                                true
+                                                (reverse (map vector cs (prod-parts 'a (count cs)) (prod-parts 'b (count cs))))))))))
       :record (let [fields (second d)
                     cs (mapv (fn [[_ fd opt?]] (let [c (value-codec fd)]
                                                  (assoc c :fty (if opt? (list 'Option (list 'Option (:ty c))) (:ty c)))))

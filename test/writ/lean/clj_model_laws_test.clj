@@ -15,6 +15,7 @@
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec-demo.kernel-laws]
+            [writ.spec-demo.kernel-trees]
             [writ.spec-demo.kernel-throws]
             [writ.spec-demo.ref]))
 
@@ -118,6 +119,21 @@
   (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/same x) x)))]
     (is (= :not-checked (:kernel r)))
     (is (= :unsupported-form (:reason r)))))
+
+(deftest recursion-over-a-recursive-data-value-is-not-run
+  (testing "the recursion templates read lists: the script is not run on a recursive data
+            value (it unfolded the encoding until the heap ran out)"
+    (let [r (check 'depth (list 'forall '[t Tree] '(<= 0 (writ.spec-demo.kernel-trees/depth t)))
+                   {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}})]
+      (is (= [:not-checked :script-failed] [(:kernel r) (:reason r)]) (pr-str r))
+      (is (re-find #"recursive data" (str (:detail r))))
+      (is (< (:ms r) 30000)))))
+
+(deftest a-refinement-inside-a-data-type-is-a-hypothesis
+  (let [[g] (kl/law-fn '(forall [as (Vec Alarm)] (vector? as))
+                       {'Alarm {:ctors {'alarm {:fields ['Any 'Every]}} :params []}
+                        :writ.spec/refines {'Every {:var 'e :base 'Any :pred '(or (nil? e) (int? e))}}})]
+    (is (str/includes? (pr-str (:fn g)) "(clojure.core/case (clojure.core/first"))))
 
 ;; ── Value codecs in the evidence ──────────────────────────────────────────────────────
 

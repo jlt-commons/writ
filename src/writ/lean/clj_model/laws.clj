@@ -43,12 +43,14 @@
    inductive of its constructors; Any an integer, a string, a keyword, a vector of integers
    or a tagged vector). A map or a set is a list of entries or elements whose repeated keys
    collapse, so its encodings are exactly the maps and sets with distinct keys in every
-   order (keys and elements scalar: Nat Int Bool String Keyword Symbol); the model claims the
+   order (keys and elements Nat Int Bool String Keyword Symbol, or tuples of them); the model claims the
    order of a map of at most 8 entries only, as Jolt's array maps keep it. A refinement
    inside one is a hypothesis over its elements (`conform-form`). Refused: a refinement built
    by a fn of the spec (:build) or one whose predicate sets an optional field of a record
    (writ draws values outside the representations above), a data type recursive through
-   another type, keys of any other type (:unsupported-type).
+   another type, keys of any other type (:unsupported-type). A law whose model recurses over
+   a recursive data value is :script-failed without running the script: the recursion
+   templates read lists, and on such a value they unfold its encoding until the heap runs out.
 
    `(throws? e)` is first modelled as `(let [_ e] false)` (throws-free): where the model
    answers, e returns and `throws?` is false; where e throws the model makes no claim. That
@@ -310,8 +312,12 @@
   "Key descriptor d of type t (a set's elements, a map's or an index's keys): a scalar with a
    kernel equality, so its distinct keys are Jolt's distinct keys."
   [d t]
-  (when-not (and (= :scalar (first d)) (nth d 3))
-    (unsupported! :unsupported-type (str (pr-str t) " (keys and set elements of Nat, Int, Bool, String, Keyword or Symbol)")))
+  (when-not (letfn [(eq? [d] (case (first d)
+                                :scalar (some? (nth d 3))
+                                :tuple (every? eq? (rest d))
+                                false))]
+              (eq? d))
+    (unsupported! :unsupported-type (str (pr-str t) " (keys and set elements of Nat, Int, Bool, String, Keyword or Symbol, or tuples of them)")))
   d)
 
 (defn value-desc
@@ -372,18 +378,39 @@
                                     (conform-form ft (list 'clojure.core/get x k) tenv))))
                               (sort-by (comp str key) t))]
                  (when (seq cs) (cons 'clojure.core/and cs)))
-      (data-of t tenv) (when (some #(refinement-of % tenv)
-                                   (tree-seq coll? seq (map :fields (vals (:ctors (first (data-of t tenv)))))))
-                         (unsupported! :unsupported-type (str "a refinement inside the data type " (pr-str t))))
+      (data-of t tenv)
+      (let [[d args] (data-of t tenv)
+            h (if (seq? t) (first t) t)
+            fields (fn [c] (mapv #(subst % (zipmap (:params d) args)) (:fields (get (:ctors d) c))))
+            arms (for [c (sort-by str (keys (:ctors d)))
+                       :let [cs (keep-indexed (fn [i ft]
+                                                (when-not (mentions? ft h)
+                                                  (conform-form ft (list 'clojure.core/nth x (inc i)) tenv)))
+                                              (fields c))]
+                       :when (seq cs)]
+                   [(keyword (name c)) (cons 'clojure.core/and cs)])]
+        (when (seq arms)
+          (when (some (fn [c] (some #(mentions? % h) (fields c))) (keys (:ctors d)))
+            (unsupported! :unsupported-type (str "a refinement inside the recursive data type " h)))
+          ;; a data value is one of its constructors: the others' fields hold no refinement
+          (concat (list 'clojure.core/case (list 'clojure.core/first x)) (apply concat arms) [true])))
       :else nil)))
+
+(defn- param-codec
+  "The parameter codec of value descriptor d: its encoder, and whether its values hold a
+   recursive data type (a recursive model over one is not argued by the script)."
+  [d]
+  (let [c (b/value-codec d)]
+    [(:ty c) (cond-> {:enc (:enc c)}
+               (some #{[:self]} (tree-seq coll? seq d)) (assoc :recursive-data? true))]))
 
 (defn- value-case
   "One case: a parameter of the value codec of t, its nested refinements a hypothesis."
   [t tenv counter & [desc]]
-  (let [c (b/value-codec (or desc (value-desc t tenv)))
+  (let [[ty codec] (param-codec (or desc (value-desc t tenv)))
         p (fresh counter "v")
         h (conform-form t p tenv)]
-    {:binders [[p (:ty c) {:enc (:enc c)}]] :hyps (if h [h] []) :form p}))
+    {:binders [[p ty codec]] :hyps (if h [h] []) :form p}))
 
 (defn- list-cases [elem counter reps tenv]
   (let [pe (plain elem)
@@ -398,10 +425,10 @@
         (vec (for [rep reps]
                (if (= :nil rep)
                  {:binders [] :hyps [] :form nil}
-                 (let [c (b/value-codec [({:vector :vec :list :plist :seq :lseq} rep) d])
+                 (let [[ty codec] (param-codec [({:vector :vec :list :plist :seq :lseq} rep) d])
                        p (fresh counter "xs")
                        h (conform-form (list 'List elem) p tenv)]
-                   {:binders [[p (:ty c) {:enc (:enc c)}]] :hyps (if h [h] []) :form p}))))))))
+                   {:binders [[p ty codec]] :hyps (if h [h] []) :form p}))))))))
 
 (defn cases
   "The cases of writ type `t`: [{:binders [[sym kernel-type codec] …] :hyps [form …] :form
@@ -563,6 +590,10 @@
    list the script does not prove is tried again by induction on its lists
    (proof/throw-induction-script: a throw inside a callback depends on the elements in order)."
   [n mode]
+  ;; the recursion templates read lists; on a recursive data value they unfold its encoding
+  ;; without end (out of memory before the budget is looked at), so the script is not run
+  (when (and (some :recursive-data? (:codecs (b/info n))) (proof/recursive-model? n))
+    (throw (ex-info "the script argues recursion over lists, not over a recursive data value" {})))
   (try (b/prove-conforms! n [])
        (catch Throwable t
          (let [pairs (mapv (fn [[p ty]] [p ty]) (:pairs (b/info n)))]

@@ -109,7 +109,7 @@
   '[Double Keyword Symbol Any
     (Vec Keyword) (List {:id Nat :tag Keyword}) (List (Tuple Int String)) (Vec (List Int))
     (List (Opt Int)) (Vec Shape) (Map Keyword Int) (Map String (Vec Int)) (Map Int {:a Bool :b (Opt String)})
-    (Set Int) (Set Keyword) (Index :id {:id Int :name String}) Tree
+    (Set Int) (Set Keyword) (Set (Tuple Int Keyword)) (Map (Tuple Nat String) Int) (Index :id {:id Int :name String}) Tree
     {:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i (Opt Int)}])
 
 (defn- samples [t n]
@@ -149,6 +149,11 @@
           kv (fn [k x] (pair-t 'Int 'Int (m/encode-typed k 'Int) (m/encode-typed x 'Int)))
           r (m/evaluate (list 'Option.some (list (symbol (:enc c)) (list-t '(Prod Int Int) [(kv 1 1) (kv 2 2) (kv 1 3)]))))]
       (is (= {1 3 2 2} (:some r))))
+    (let [d (kl/value-desc '(Set (Tuple Int Keyword)) tenv)
+          c (b/value-codec d)]
+      (is (= #{[1 :a] [1 :b] [2 :a]}
+             (:some (m/evaluate (list 'Option.some (list (symbol (:enc c)) (kterm [:vec (second d)] [[1 :a] [1 :a] [1 :b] [2 :a]]))))))
+          "tuples are equal part by part"))
     (let [d (kl/value-desc '(Set Int) tenv)
           c (b/value-codec d)
           r (m/evaluate (list 'Option.some (list (symbol (:enc c)) (list-t 'Int (map #(m/encode-typed % 'Int) [1 2 1])))))]
