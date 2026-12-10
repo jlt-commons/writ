@@ -411,55 +411,70 @@
       (= '-> head) (unsupported! :out-of-scope "a forall over fns")
       :else (unsupported! :unsupported-type (str "the type " (pr-str t))))))
 
+(declare conform-form)
+
+(defn- conform-every
+  "`(every? (fn [e] c) coll)` with c conform-form of type `et` over a fresh e, or nil."
+  [et coll tenv]
+  (let [e (gensym "e")]
+    (when-let [c (conform-form et e tenv)]
+      (list 'clojure.core/every? (list 'fn [e] c) coll))))
+
+(defn- conform-map [t x tenv]
+  (let [ck (conform-every (nth t 1) (list 'clojure.core/keys x) tenv)
+        cv (conform-every (nth t 2) (list 'clojure.core/vals x) tenv)]
+    (when (or ck cv)
+      (list 'clojure.core/and (or ck true) (or cv true)))))
+
+(defn- conform-record [t x tenv]
+  (let [cs (keep (fn [[k ft]]
+                   (let [ft (plain ft)
+                         fx (list 'clojure.core/get x k)]
+                     (if (and (seq? ft) (= 'Opt (first ft)))
+                       (when-let [c (conform-form (second ft) fx tenv)]
+                         (list 'clojure.core/or (list 'clojure.core/nil? fx) c))
+                       (conform-form ft fx tenv))))
+                 (sort-by (comp str key) t))]
+    (when (seq cs) (cons 'clojure.core/and cs))))
+
+(defn- conform-data [t x tenv]
+  (let [[d args] (data-of t tenv)
+        h (if (seq? t) (first t) t)
+        fields (fn [c] (mapv #(subst % (zipmap (:params d) args)) (:fields (get (:ctors d) c))))
+        arms (for [c (sort-by str (keys (:ctors d)))
+                   :let [cs (keep-indexed (fn [i ft]
+                                            (when-not (mentions? ft h)
+                                              (conform-form ft (list 'clojure.core/nth x (inc i)) tenv)))
+                                          (fields c))]
+                   :when (seq cs)]
+               [(keyword (name c)) (cons 'clojure.core/and cs)])]
+    (when (seq arms)
+      (when (some (fn [c] (some #(mentions? % h) (fields c))) (keys (:ctors d)))
+        (unsupported! :unsupported-type (str "a refinement inside the recursive data type " h)))
+      ;; a data value is one of its constructors: the others' fields hold no refinement
+      (concat (list 'clojure.core/case (list 'clojure.core/first x)) (apply concat arms) [true]))))
+
+(defn- conform-refinement [r x tenv]
+  (let [{v :var base :base} r
+        own (list 'clojure.core/let [v x] (refinement-pred r))]
+    (if-let [c (conform-form base x tenv)] (list 'clojure.core/and c own) own)))
+
 (defn- conform-form
   "A Clojure form over `x` true when the refinements inside type `t` hold of it (a refinement's
    predicate, at every depth), or nil when t has none."
   [t x tenv]
   (let [t (if (symbol? t) (plain t) t)
-        head (when (seq? t) (plain (first t)))
-        e (gensym "e")
-        each (fn [et coll] (when-let [c (conform-form et e tenv)]
-                             (list 'clojure.core/every? (list 'fn [e] c) coll)))]
+        head (when (seq? t) (plain (first t)))]
     (cond
-      (refinement-of t tenv)
-      (let [{v :var base :base :as r} (refinement-of t tenv)
-            own (list 'clojure.core/let [v x] (refinement-pred r))]
-        (if-let [c (conform-form base x tenv)] (list 'clojure.core/and c own) own))
-      (#{'List 'Vec 'Set} head) (each (second t) x)
+      (refinement-of t tenv) (conform-refinement (refinement-of t tenv) x tenv)
+      (#{'List 'Vec 'Set} head) (conform-every (second t) x tenv)
       (= 'Opt head) (when-let [c (conform-form (second t) x tenv)] (list 'clojure.core/or (list 'clojure.core/nil? x) c))
-      (= 'Map head) (let [ck (conform-form (nth t 1) e tenv) cv (conform-form (nth t 2) e tenv)]
-                      (when (or ck cv)
-                        (list 'clojure.core/and
-                              (if ck (list 'clojure.core/every? (list 'fn [e] ck) (list 'clojure.core/keys x)) true)
-                              (if cv (list 'clojure.core/every? (list 'fn [e] cv) (list 'clojure.core/vals x)) true))))
-      (= 'Index head) (when-let [c (conform-form (nth t 2) e tenv)]
-                        (list 'clojure.core/every? (list 'fn [e] c) (list 'clojure.core/vals x)))
+      (= 'Map head) (conform-map t x tenv)
+      (= 'Index head) (conform-every (nth t 2) (list 'clojure.core/vals x) tenv)
       (= 'Tuple head) (let [cs (keep-indexed (fn [i et] (conform-form et (list 'clojure.core/nth x i) tenv)) (rest t))]
                         (when (seq cs) (cons 'clojure.core/and cs)))
-      (map? t) (let [cs (keep (fn [[k ft]]
-                                (let [ft (plain ft)]
-                                  (if (and (seq? ft) (= 'Opt (first ft)))
-                                    (when-let [c (conform-form (second ft) (list 'clojure.core/get x k) tenv)]
-                                      (list 'clojure.core/or (list 'clojure.core/nil? (list 'clojure.core/get x k)) c))
-                                    (conform-form ft (list 'clojure.core/get x k) tenv))))
-                              (sort-by (comp str key) t))]
-                 (when (seq cs) (cons 'clojure.core/and cs)))
-      (data-of t tenv)
-      (let [[d args] (data-of t tenv)
-            h (if (seq? t) (first t) t)
-            fields (fn [c] (mapv #(subst % (zipmap (:params d) args)) (:fields (get (:ctors d) c))))
-            arms (for [c (sort-by str (keys (:ctors d)))
-                       :let [cs (keep-indexed (fn [i ft]
-                                                (when-not (mentions? ft h)
-                                                  (conform-form ft (list 'clojure.core/nth x (inc i)) tenv)))
-                                              (fields c))]
-                       :when (seq cs)]
-                   [(keyword (name c)) (cons 'clojure.core/and cs)])]
-        (when (seq arms)
-          (when (some (fn [c] (some #(mentions? % h) (fields c))) (keys (:ctors d)))
-            (unsupported! :unsupported-type (str "a refinement inside the recursive data type " h)))
-          ;; a data value is one of its constructors: the others' fields hold no refinement
-          (concat (list 'clojure.core/case (list 'clojure.core/first x)) (apply concat arms) [true])))
+      (map? t) (conform-record t x tenv)
+      (data-of t tenv) (conform-data t x tenv)
       :else nil)))
 
 (defn- param-codec
@@ -496,77 +511,75 @@
                        h (conform-form (list 'List elem) p tenv)]
                    {:binders [[p ty codec]] :hyps (if h [h] []) :form p}))))))))
 
+(declare cases)
+
+(defn- refinement-cases [r tenv counter]
+  (let [{v :var base :base} r
+        _ (refinement-drawn! r tenv)
+        pred (refinement-pred r)]
+    (mapv (fn [c] (update c :hyps conj (list 'clojure.core/let [v (:form c)] pred)))
+          (cases base tenv counter))))
+
+(defn- fn-cases [t counter]
+  (let [ts (mapv plain (rest t))
+        _ (when (or (< (count ts) 2) (not-every? #(and (symbol? %) (scalar %)) ts))
+            (unsupported! :unsupported-type
+                          (str "a fn of " (pr-str t) " (fns of Nat, Int, Bool, String, Keyword or Symbol"
+                               " arguments to one of them)")))
+        [kts cs] [(mapv (comp first scalar) ts) (mapv (comp second scalar) ts)]
+        codec (b/fn-codec (pop kts) (pop cs) (peek kts) (peek cs))
+        p (fresh counter "f")]
+    [{:binders [[p (reduce (fn [acc k] (list '=> k acc)) (peek kts) (rseq (pop kts))) codec]]
+      :hyps [] :form p}]))
+
+(defn- record-cases [t tenv counter]
+  (let [ks (vec (sort-by str (keys t)))]
+    (if (> (count ks) 8)
+      ;; a hash map once it has 9 entries, an array map in key order below: one parameter,
+      ;; encoded in key order, whose order the model claims only for 8 entries or fewer
+      [(value-case t tenv counter)]
+      (product (mapv (fn [k] (let [ft (get t k)]
+                               (if (and (seq? ft) (= 'Opt (plain (first ft))))
+                                 (into [{:binders [] :hyps [] :form ::absent}
+                                        {:binders [] :hyps [] :form nil}]
+                                       (cases (second ft) tenv counter))
+                                 (cases ft tenv counter))))
+                     ks)
+               (fn [vs] (apply array-map (mapcat (fn [k v] (when-not (= ::absent v) [k v])) ks vs)))))))
+
+(defn- data-cases [t tenv counter]
+  (let [[d args] (data-of t tenv)
+        h (if (seq? t) (first t) t)
+        ctors (sort-by str (keys (:ctors d)))
+        fields (fn [c] (mapv #(subst % (zipmap (:params d) args)) (:fields (get (:ctors d) c))))]
+    (if (some (fn [c] (some #(mentions? % h) (fields c))) ctors)
+      [(value-case t tenv counter)]
+      (vec (mapcat (fn [c] (product (mapv #(cases % tenv counter) (fields c))
+                                    (fn [vs] (into [(keyword (name c))] vs))))
+                   ctors)))))
+
 (defn cases
   "The cases of writ type `t`: [{:binders [[sym kernel-type codec] …] :hyps [form …] :form
    form}]. `tenv` is the spec's type environment (data types, :writ.spec/refines)."
   [t tenv counter]
-  (let [t (if (symbol? t) (plain t) t)]
+  (let [t (if (symbol? t) (plain t) t)
+        head (when (seq? t) (first t))]
     (cond
-      (refinement-of t tenv)
-      (let [{v :var base :base :as r} (refinement-of t tenv)
-            _ (refinement-drawn! r tenv)
-            pred (refinement-pred r)]
-        (mapv (fn [c] (update c :hyps conj (list 'clojure.core/let [v (:form c)] pred)))
-              (cases base tenv counter)))
-
+      (refinement-of t tenv) (refinement-cases (refinement-of t tenv) tenv counter)
       (and (symbol? t) (scalar t))
       (let [[kty codec] (scalar t) p (fresh counter (str/lower-case (str t)))]
         [{:binders [[p kty codec]] :hyps [] :form p}])
-
-      (and (seq? t) (= '-> (first t)))
-      (let [ts (mapv plain (rest t))
-            _ (when (or (< (count ts) 2) (not-every? #(and (symbol? %) (scalar %)) ts))
-                (unsupported! :unsupported-type
-                              (str "a fn of " (pr-str t) " (fns of Nat, Int, Bool, String, Keyword or Symbol"
-                                   " arguments to one of them)")))
-            [kts cs] [(mapv (comp first scalar) ts) (mapv (comp second scalar) ts)]
-            codec (b/fn-codec (pop kts) (pop cs) (peek kts) (peek cs))
-            p (fresh counter "f")]
-        [{:binders [[p (reduce (fn [acc k] (list '=> k acc)) (peek kts) (rseq (pop kts))) codec]]
-          :hyps [] :form p}])
-
-      (and (seq? t) (= 'Vec (first t))) (list-cases (second t) counter [:vector] tenv)
-      (and (seq? t) (= 'List (first t))) (list-cases (second t) counter [:vector :list :seq :nil] tenv)
-
+      (= '-> head) (fn-cases t counter)
+      (= 'Vec head) (list-cases (second t) counter [:vector] tenv)
+      (= 'List head) (list-cases (second t) counter [:vector :list :seq :nil] tenv)
       ('#{Double Float Double! Float!} t)
       (let [p (fresh counter "d")]
         [{:binders [[p 'Float {:enc "CljM.encFloat"}]] :hyps [] :form p}])
-
-      (or (any-desc t) (and (seq? t) ('#{Set Map Index} (plain (first t)))))
-      [(value-case t tenv counter)]
-
-      (and (seq? t) (= 'Tuple (first t)))
-      (product (mapv #(cases % tenv counter) (rest t)) vec)
-
-      (and (seq? t) (= 'Opt (first t)))
-      (into [{:binders [] :hyps [] :form nil}] (cases (second t) tenv counter))
-
-      (map? t)
-      (let [ks (vec (sort-by str (keys t)))]
-        (if (> (count ks) 8)
-          ;; a hash map once it has 9 entries, an array map in key order below: one parameter,
-          ;; encoded in key order, whose order the model claims only for 8 entries or fewer
-          [(value-case t tenv counter)]
-        (product (mapv (fn [k] (let [ft (get t k)]
-                                 (if (and (seq? ft) (= 'Opt (plain (first ft))))
-                                   (into [{:binders [] :hyps [] :form ::absent}
-                                          {:binders [] :hyps [] :form nil}]
-                                         (cases (second ft) tenv counter))
-                                   (cases ft tenv counter))))
-                       ks)
-                 (fn [vs] (apply array-map (mapcat (fn [k v] (when-not (= ::absent v) [k v])) ks vs))))))
-
-      (data-of t tenv)
-      (let [[d args] (data-of t tenv)
-            h (if (seq? t) (first t) t)
-            ctors (sort-by str (keys (:ctors d)))
-            fields (fn [c] (mapv #(subst % (zipmap (:params d) args)) (:fields (get (:ctors d) c))))]
-        (if (some (fn [c] (some #(mentions? % h) (fields c))) ctors)
-          [(value-case t tenv counter)]
-        (vec (mapcat (fn [c] (product (mapv #(cases % tenv counter) (fields c))
-                                      (fn [vs] (into [(keyword (name c))] vs))))
-                     ctors))))
-
+      (or (any-desc t) (and head ('#{Set Map Index} (plain head)))) [(value-case t tenv counter)]
+      (= 'Tuple head) (product (mapv #(cases % tenv counter) (rest t)) vec)
+      (= 'Opt head) (into [{:binders [] :hyps [] :form nil}] (cases (second t) tenv counter))
+      (map? t) (record-cases t tenv counter)
+      (data-of t tenv) (data-cases t tenv counter)
       :else (unsupported! :unsupported-type (str "the type " (pr-str t))))))
 
 ;; ── The law as a function ───────────────────────────────────────────────────────────────

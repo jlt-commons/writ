@@ -459,9 +459,10 @@
       (walk x))
     (not @found)))
 
-(defn- step-attempt
-  "One attempt at the step from template `tm`: `split?` case-splits its List variables first."
-  [env grp mu templates tm cname unfold split?]
+(defn- step-goals
+  "The goals of the step from template `tm` after the tactic script: `split?` case-splits its
+   List variables first. Returns [ps goal]."
+  [env grp mu templates tm unfold split?]
   (let [goal (step-statement env grp mu templates tm)
         names (mapv #(str "a" %) (range (count (:vars tm))))
         [ps _] (tp/start-proof env goal)
@@ -474,30 +475,44 @@
         ps (run ps '(all_goals (intro self t hrec)))
         s (symbol "clj_model")
         ps (run ps (list 'all_goals (list 'try (list 'simp (conj (vec unfold) s)))))
-        ps (run ps (list 'repeat '(any_goals (split_ifs)) (list 'all_goals (list 'try (list 'simp_all [s])))))
-        k (:k grp)]
-    (loop [ps ps todo (vec (:goals ps)) new [] failed [] measure []]
-      (if-let [gid (first todo)]
-        (let [g (first (tp/goals (assoc ps :goals [gid])))
-              self-id (local-id g "self")
-              call (when self-id (self-call (:type g) self-id k))
-              ;; only a call in the position Q reads; `apply` on anything else would fall back to
-              ;; normalizing the goal deeply, which diverges on the model's literal bounds
-              tail? (and call (= (:type g) (q-app grp (apply e/app* (e/fvar self-id) call))))
-              closed (when tail? (on-goal ps gid close-call))]
-          (cond
-            (or (nil? call) (nil? closed)) (recur ps (subvec todo 1) new (conj failed (:type g)) measure)
-            (= ::measure closed) (recur ps (subvec todo 1) new failed (conj measure (:type g)))
-            (= ::no-template closed)
-            (if (every? settled? (rest call))
-              (recur ps (subvec todo 1) (conj new (template (:lctx g) (vec (rest call)))) failed measure)
-              (recur ps (subvec todo 1) new (conj failed (:type g)) measure))
-            :else (recur closed (subvec todo 1) new failed measure)))
-        (cond
-          (seq failed) {:failed failed}
-          (seq new) {:new new}
-          (seq measure) {:measure measure}
-          :else {:env (finish ps cname goal)})))))
+        ps (run ps (list 'repeat '(any_goals (split_ifs)) (list 'all_goals (list 'try (list 'simp_all [s])))))]
+    [ps goal]))
+
+(defn- close-goal
+  "Goal `gid` of `ps` by the recursive call it holds: [:closed ps'], [:measure], [:new template]
+   or [:failed]."
+  [grp ps gid]
+  (let [g (first (tp/goals (assoc ps :goals [gid])))
+        self-id (local-id g "self")
+        call (when self-id (self-call (:type g) self-id (:k grp)))
+        ;; only a call in the position Q reads; `apply` on anything else would fall back to
+        ;; normalizing the goal deeply, which diverges on the model's literal bounds
+        tail? (and call (= (:type g) (q-app grp (apply e/app* (e/fvar self-id) call))))
+        closed (when tail? (on-goal ps gid close-call))]
+    (cond
+      (or (nil? call) (nil? closed)) [:failed (:type g)]
+      (= ::measure closed) [:measure (:type g)]
+      (= ::no-template closed) (if (every? settled? (rest call))
+                                 [:new (template (:lctx g) (vec (rest call)))]
+                                 [:failed (:type g)])
+      :else [:closed closed])))
+
+(defn- step-attempt
+  "One attempt at the step from template `tm` (`st`: env, grp, mu, templates, cname and unfold):
+   `split?` case-splits its List variables first."
+  [{:keys [env grp mu templates cname unfold]} tm split?]
+  (let [[ps goal] (step-goals env grp mu templates tm unfold split?)
+        [ps {:keys [failed new measure]}]
+        (reduce (fn [[ps acc] gid]
+                  (let [[k x] (close-goal grp ps gid)]
+                    (if (= :closed k) [x acc] [ps (update acc k conj x)])))
+                [ps {:failed [] :new [] :measure []}]
+                (vec (:goals ps)))]
+    (cond
+      (seq failed) {:failed failed}
+      (seq new) {:new new}
+      (seq measure) {:measure measure}
+      :else {:env (finish ps cname goal)})))
 
 (defn- prove-step
   "Prove the step from template `tm` in `env`. Returns {:env env'} on success, {:new [template …]}
@@ -505,15 +520,16 @@
    {:failed [goal …]}. Without case splits first (a template's list stays general, so the
    templates it adds do); with them when a call's argument is left undetermined."
   [env grp mu templates tm cname unfold]
-  (let [r (step-attempt env grp mu templates tm cname unfold false)
+  (let [st {:env env :grp grp :mu mu :templates templates :cname cname :unfold unfold}
+        r (step-attempt st tm false)
         lists? (some #(list-type? (nth % 2)) (:vars tm))]
     (cond
-      (and (:failed r) lists?) (step-attempt env grp mu templates tm cname unfold true)
+      (and (:failed r) lists?) (step-attempt st tm true)
       ;; a call on the tail of a list the step found non-empty (`(next s)` past `(<= (count s) 1)`)
       ;; would add a template that forgets it, and the step from that template meets the empty
       ;; tail (`(pos? (first s))` of nil is none). Split, the call's argument keeps the cons shape
       ;; (it matches the template it came from, or adds one that still says non-empty).
-      (and (:new r) lists?) (let [r2 (step-attempt env grp mu templates tm cname unfold true)]
+      (and (:new r) lists?) (let [r2 (step-attempt st tm true)]
                               (if (or (:env r2) (:new r2)) r2 r))
       :else r)))
 

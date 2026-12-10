@@ -353,20 +353,29 @@
   [dir]
   (sort (map path->ns (fs/list-dir dir "*_spec.clj"))))
 
+(def ^:private flag-args
+  "Each flag: how many arguments it takes, and what it does to the flags given
+  them and the names read so far."
+  {"--save" [1 (fn [fl _ v] (assoc fl :save v))]
+   "--baseline" [1 (fn [fl _ v] (assoc fl :baseline v))]
+   "--tune" [1 (fn [fl _ v] (assoc fl :tune (read-string v)))]
+   "--reuse" [0 (fn [fl _ _] (assoc fl :reuse true))]
+   "--held-out" [0 (fn [fl ns _] (assoc fl :held-out (count ns)))]
+   "--jobs" [1 (fn [fl _ v] (assoc fl :jobs (parse-long v)))]
+   "--kernel" [0 (fn [fl _ _] (update fl :kernel #(or % {})))]
+   "--kernel-proved" [0 (fn [fl _ _] (update fl :kernel assoc :attempt :proved))]
+   "--kernel-budget" [1 (fn [fl _ v] (update fl :kernel assoc :budget-ms (parse-long v)))]})
+
+(defn- parse-args
+  "[flags names] of the command line."
+  [args]
+  (loop [as args, fl {}, ns []]
+    (if-let [[n f] (get flag-args (first as))]
+      (recur (drop (inc n) as) (f fl ns (second as)) ns)
+      (if (empty? as) [fl ns] (recur (rest as) fl (conj ns (first as)))))))
+
 (defn -main [& args]
-  (let [[flags names] (loop [as args, fl {}, ns []]
-                        (cond
-                          (empty? as) [fl ns]
-                          (= "--save" (first as)) (recur (drop 2 as) (assoc fl :save (second as)) ns)
-                          (= "--baseline" (first as)) (recur (drop 2 as) (assoc fl :baseline (second as)) ns)
-                          (= "--tune" (first as)) (recur (drop 2 as) (assoc fl :tune (read-string (second as))) ns)
-                          (= "--reuse" (first as)) (recur (rest as) (assoc fl :reuse true) ns)
-                          (= "--held-out" (first as)) (recur (rest as) (assoc fl :held-out (count ns)) ns)
-                          (= "--jobs" (first as)) (recur (drop 2 as) (assoc fl :jobs (parse-long (second as))) ns)
-                          (= "--kernel" (first as)) (recur (rest as) (update fl :kernel #(or % {})) ns)
-                          (= "--kernel-proved" (first as)) (recur (rest as) (update fl :kernel assoc :attempt :proved) ns)
-                          (= "--kernel-budget" (first as)) (recur (drop 2 as) (update fl :kernel assoc :budget-ms (parse-long (second as))) ns)
-                          :else (recur (rest as) fl (conj ns (first as)))))
+  (let [[flags names] (parse-args args)
         specs-of (fn [names] (mapcat #(if (str/includes? % "/") (specs-in %) [(symbol %)]) names))]
     (when (:reuse flags)
       (let [n (or (:held-out flags) (count names))]

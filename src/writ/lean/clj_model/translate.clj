@@ -387,13 +387,87 @@
   [tail? f]
   (if tail? (binding [*ctx* (assoc *ctx* :tail true)] (f)) (f)))
 
+(defn- hof-call
+  "The term of a call of the higher-order core function `hof` (the spec's arity) on `args`."
+  [spec hof args builder forced?]
+  (let [fn0 (fn [mode] (if-let [i (:fn0 hof)] [(mode #((builder (nth args i)) []))] []))
+        parts (fn [lam-of] (map-indexed (fn [i d] (if-let [k (get (:fns hof) i)] (lam-of (builder d) k) (:a d))) args))]
+    (if-let [[r lazy?] (and (throw-mode?) (get r-hofs (:op hof)))]
+      (let [t (list* (symbol r) (into (fn0 (fn [f] (f))) (parts lam-r)))]
+        (cond-> (if (and lazy? (not forced?)) (list 'CljM.R.soft t) t)
+          (:negate spec) negated))
+      (cond-> (lift-term (list* (symbol (:op hof)) (into (fn0 in-option-mode) (parts lam))))
+        (:negate spec) negated))))
+
+(defn- fold-op [spec n atoms]
+  (case n
+    0 (if (contains? spec :zero) (some-of (literal (:zero spec))) (no-claim))
+    1 (op-app (:one spec) [(first atoms)])
+    (fold-call (:fold spec) atoms)))
+
+(defn- assoc-step [acc [k v]] (bind-result acc (fn [r] (op-app "CljM.assoc" [r k v]))))
+
+(defn- assoc-op [n atoms]
+  (if (or (< n 3) (even? n))
+    (no-claim)
+    (reduce assoc-step (op-app "CljM.assoc" [(nth atoms 0) (nth atoms 1) (nth atoms 2)]) (partition 2 (drop 3 atoms)))))
+
+(defn- hash-map-op [n atoms]
+  (let [empty-map (some-of (vctor 'vmap (vctor 'vnil)))]
+    (cond (odd? n) (no-claim)
+          (zero? n) empty-map
+          :else (bind-result (reduce assoc-step empty-map (partition 2 atoms))
+                             (fn [m] (op-app "CljM.hashMapOk" [m]))))))
+
+(defn- by-arity
+  "The term of a call by its arity `n`: `small` maps an arity to a thunk, `more` (or no claim)
+   takes the rest."
+  [n small more]
+  (if-let [f (get small n)] (f) (if more (more) (no-claim))))
+
+(defn- update-op [sym spec args builder]
+  (if (< (count args) 3)
+    (no-claim)
+    (let [[m k f & more] args]
+      (when (or (:f m) (:f k) (some :f more)) (refuse! :escaping-fn sym))
+      (if (:update spec)
+        (bind-result (op-app "CljM.get" [(:a m) (:a k)])
+                     (fn [old] (bind-result ((builder f) (cons old (map :a more)))
+                                            (fn [new] (op-app "CljM.assoc" [(:a m) (:a k) new])))))
+        (lift-term (list 'CljM.updateIn (:a m) (:a k)
+                         (lam (fn [[x]] ((builder f) (cons x (map :a more)))) 1)))))))
+
+(defn- spec-op
+  "The term of a call of a first-order core function with spec `spec` on `atoms`."
+  [sym spec args atoms builder]
+  (let [n (count atoms)
+        one #(some-of (first atoms))
+        empty-vec #(some-of (vctor 'vvec (vctor 'vnil)))]
+    (cond
+      (:fold spec) (fold-op spec n atoms)
+      (:chain spec) (if (zero? n) (no-claim) (chain-call (:chain spec) atoms (:negate spec)))
+      (:assoc spec) (assoc-op n atoms)
+      (:dissoc spec) (by-arity n {0 no-claim 1 one} #(fold-call "CljM.dissoc" atoms))
+      (:args spec) (op-app (:args spec) [(chain-of atoms)])
+      (:build spec) (some-of (vctor (symbol (:build spec)) (chain-of atoms)))
+      (:hash-map spec) (hash-map-op n atoms)
+      (:conj spec) (by-arity n {0 empty-vec 1 one} #(fold-call "CljM.conj1" atoms))
+      (:range spec) (by-arity n {1 #(op-app "CljM.range" [(literal 0) (first atoms) (literal 1)])
+                                 2 #(op-app "CljM.range" [(first atoms) (second atoms) (literal 1)])
+                                 3 #(op-app "CljM.range" atoms)}
+                              nil)
+      (:into spec) (by-arity n {0 empty-vec 1 one 2 #(op-app "CljM.into" atoms)} nil)
+      (or (:update spec) (:update-in spec)) (update-op sym spec args builder)
+      :else (if-let [k (get (:fixed spec) n)]
+              (op-app k atoms)
+              (no-claim)))))   ;; another arity (some are transducers): no claim
+
 (defn- op-call
   "The term of a call of a core function with spec `spec` on `args`: each {:a atom} (a value)
    or {:f builder} (a function). `forced?`: the result is realised in full (`in-tail`), so a
    lazy op's throw is a throw."
   [sym spec args & [forced?]]
-  (let [n (count args)
-        hof (get-in spec [:hof n])
+  (let [hof (get-in spec [:hof (count args)])
         fn-pos (set (keys (:fns hof)))
         _ (doseq [[i d] (map-indexed vector args)]
             (when (and (:f d) (not (contains? fn-pos i)) (not (:update spec)) (not (:update-in spec)))
@@ -402,70 +476,9 @@
         builder (fn [d] (or (:f d) (invoker (:a d))))]
     (cond
       (:call spec) ((:call spec) atoms)                    ;; a function outside clojure.core
-      (and hof (throw-mode?) (get r-hofs (:op hof)))
-      (let [[r lazy?] (get r-hofs (:op hof))
-            t (list* (symbol r)
-                     (into (if-let [i (:fn0 hof)] [((builder (nth args i)) [])] [])
-                           (map-indexed (fn [i d] (if-let [k (get (:fns hof) i)] (lam-r (builder d) k) (:a d))))
-                           args))]
-        (cond-> (if (and lazy? (not forced?)) (list 'CljM.R.soft t) t)
-          (:negate spec) negated))
-      hof (cond-> (lift-term
-                   (list* (symbol (:op hof))
-                          (into (if-let [i (:fn0 hof)] [(in-option-mode #((builder (nth args i)) []))] [])
-                                (map-indexed (fn [i d] (if-let [k (get (:fns hof) i)] (lam (builder d) k) (:a d))))
-                                args)))
-            (:negate spec) negated)
+      hof (hof-call spec hof args builder forced?)
       (:hof spec) (no-claim)                                ;; another arity (a transducer, or an arity error): no claim
-      (:fold spec) (case n
-                     0 (if (contains? spec :zero) (some-of (literal (:zero spec))) (no-claim))
-                     1 (op-app (:one spec) [(first atoms)])
-                     (fold-call (:fold spec) atoms))
-      (:chain spec) (if (zero? n) (no-claim) (chain-call (:chain spec) atoms (:negate spec)))
-      (:assoc spec) (if (or (< n 3) (even? n)) (no-claim)
-                        (reduce (fn [acc [k v]] (bind-result acc (fn [r] (op-app "CljM.assoc" [r k v]))))
-                                (op-app "CljM.assoc" [(first atoms) (second atoms) (nth atoms 2)])
-                                (partition 2 (drop 3 atoms))))
-      (:dissoc spec) (case n
-                       0 (no-claim)
-                       1 (some-of (first atoms))
-                       (fold-call "CljM.dissoc" atoms))
-      (:args spec) (op-app (:args spec) [(chain-of atoms)])
-      (:build spec) (some-of (vctor (symbol (:build spec)) (chain-of atoms)))
-      (:hash-map spec) (cond (odd? n) (no-claim)
-                             (zero? n) (some-of (vctor 'vmap (vctor 'vnil)))
-                             :else (bind-result (reduce (fn [acc [k v]] (bind-result acc (fn [r] (op-app "CljM.assoc" [r k v]))))
-                                                        (some-of (vctor 'vmap (vctor 'vnil)))
-                                                        (partition 2 atoms))
-                                                (fn [m] (op-app "CljM.hashMapOk" [m]))))
-      (:conj spec) (case n
-                     0 (some-of (vctor 'vvec (vctor 'vnil)))
-                     1 (some-of (first atoms))
-                     (fold-call "CljM.conj1" atoms))
-      (:range spec) (case n
-                      1 (op-app "CljM.range" [(literal 0) (first atoms) (literal 1)])
-                      2 (op-app "CljM.range" [(first atoms) (second atoms) (literal 1)])
-                      3 (op-app "CljM.range" atoms)
-                      (no-claim))
-      (:into spec) (case n
-                     0 (some-of (vctor 'vvec (vctor 'vnil)))
-                     1 (some-of (first atoms))
-                     2 (op-app "CljM.into" [(first atoms) (second atoms)])
-                     (no-claim))
-      (:update spec) (if (< n 3) (no-claim)
-                         (let [[m k f & more] args]
-                           (when (or (:f m) (:f k) (some :f more)) (refuse! :escaping-fn sym))
-                           (bind-result (op-app "CljM.get" [(:a m) (:a k)])
-                                        (fn [old] (bind-result ((builder f) (cons old (map :a more)))
-                                                               (fn [new] (op-app "CljM.assoc" [(:a m) (:a k) new])))))))
-      (:update-in spec) (if (< n 3) (no-claim)
-                            (let [[m ks f & more] args]
-                              (when (or (:f m) (:f ks) (some :f more)) (refuse! :escaping-fn sym))
-                              (lift-term (list 'CljM.updateIn (:a m) (:a ks)
-                                               (lam (fn [[x]] ((builder f) (cons x (map :a more)))) 1)))))
-      :else (if-let [k (get (:fixed spec) n)]
-              (op-app k atoms)
-              (no-claim)))))   ;; another arity (some are transducers): no claim
+      :else (spec-op sym spec args atoms builder))))
 
 ;; ── Destructuring ───────────────────────────────────────────────────────────────────────
 ;; Patterns are expanded by the host's own `clojure.core/destructure` (called, not copied), and
@@ -583,36 +596,53 @@
     (let [v (resolve-var sym)]
       (when (= "clojure.core" (var-ns v)) (:name (meta v))))))
 
-(defn- resolve-call [locals sym form]
+(defn- core-call
+  "The spec of clojure.core's `nm`, or the refusal of a call of it."
+  [nm form]
+  (or (get core-ops nm)
+      (when (fn-makers nm) (refuse! :escaping-fn form))
+      (when-let [r (classified nm)] (refuse! r form))
+      (refuse! :unmodelled-fn form)))
+
+(defn- string-call
+  "The spec of clojure.string's `nm`, or the refusal of a call of it."
+  [nm form]
+  (or (get string-ops nm)
+      (when (#{'split 'split-lines 'replace 'replace-first 're-quote-replacement} nm)
+        (refuse! :regex form))
+      (refuse! :unmodelled-fn form)))
+
+(defn- class-of?
+  "Does `sym`, resolved to `v`, name a class or a static member of one?"
+  [sym v]
+  (or (= ::class v)
+      (class? v)
+      (and (namespace sym) (nil? v)
+           (try (class? (ns-resolve (:ns *ctx*) (symbol (namespace sym)))) (catch Exception _ false)))))
+
+(defn- var-call
+  "The spec of a call of var `v`, or its refusal."
+  [v form]
+  (cond
+    (get (:group-vars *ctx*) v) {:call (get (:group-vars *ctx*) v)}
+    (.isDynamic ^clojure.lang.Var v) (refuse! :dynamic-var form)
+    (or (instance? clojure.lang.MultiFn @v) (:protocol (meta v))) (refuse! :dispatch form)
+    (= (var-ns v) "clojure.core") (core-call (:name (meta v)) form)
+    (= (var-ns v) "clojure.string") (string-call (:name (meta v)) form)
+    (:macro (meta v)) (refuse! :unmodelled-form form)
+    :else {:call ((or (:call-var *ctx*) (requiring-resolve 'writ.lean.clj-model.callees/call-var)) v form)}))
+
+(defn- resolve-call [_locals sym form]
   (cond
     (= sym (:foreign-name *ctx*)) (refuse! :recursion form)
-    (str/starts-with? (name sym) ".") (refuse! :interop form)
-    (and (str/ends-with? (name sym) ".") (not= sym '.)) (refuse! :interop form)
-    :else
-    (let [nsp (:ns *ctx*)
-          v (resolve-var sym)]
-      (cond
-        (or (= ::class v) (class? v)) (refuse! :interop form)
-        (and (namespace sym) (nil? v)
-             (try (class? (ns-resolve nsp (symbol (namespace sym)))) (catch Exception _ false)))
-        (refuse! :interop form)
-        (nil? v) (refuse! :unmodelled-fn form)
-        (get (:group-vars *ctx*) v) {:call (get (:group-vars *ctx*) v)}
-        (.isDynamic ^clojure.lang.Var v) (refuse! :dynamic-var form)
-        (instance? clojure.lang.MultiFn @v) (refuse! :dispatch form)
-        (:protocol (meta v)) (refuse! :dispatch form)
-        (= (var-ns v) "clojure.core") (or (get core-ops (:name (meta v)))
-                                          (when (fn-makers (:name (meta v))) (refuse! :escaping-fn form))
-                                          (when-let [r (classified (:name (meta v)))]
-                                            (refuse! r form))
-                                          (refuse! :unmodelled-fn form))
-        (= (var-ns v) "clojure.string") (or (get string-ops (:name (meta v)))
-                                            (when (#{'split 'split-lines 'replace 'replace-first 're-quote-replacement}
-                                                   (:name (meta v)))
-                                              (refuse! :regex form))
-                                            (refuse! :unmodelled-fn form))
-        (:macro (meta v)) (refuse! :unmodelled-form form)
-        :else {:call ((or (:call-var *ctx*) (requiring-resolve 'writ.lean.clj-model.callees/call-var)) v form)}))))
+    ;; a method or a constructor
+    (or (str/starts-with? (name sym) ".") (and (str/ends-with? (name sym) ".") (not= sym '.)))
+    (refuse! :interop form)
+    :else (let [v (resolve-var sym)]
+            (cond
+              (class-of? sym v) (refuse! :interop form)
+              (nil? v) (refuse! :unmodelled-fn form)
+              :else (var-call v form)))))
 
 (def ^:private intercepted '#{let fn loop letfn case})
 
@@ -1073,95 +1103,130 @@
     (binding [*ctx* (assoc *ctx* :tail false)] (tr* locals form (throw-mode?)))
     (tr* locals form false)))
 
+(defn- tr-symbol
+  "A symbol not a local in value position: refused, by why."
+  [form]
+  (if (class-qualified? form)
+    (refuse! :interop form)
+    (let [v (try (ns-resolve (:ns *ctx*) form) (catch Exception _ nil))]
+      (cond (and (var? v) (.isDynamic ^clojure.lang.Var v)) (refuse! :dynamic-var form)
+            (= form (:foreign-name *ctx*)) (refuse! :recursion form)
+            (class? v) (refuse! :interop form)
+            ;; a function as a value: returned, stored, or compared
+            (and (var? v) (fn? @v)) (refuse! :escaping-fn form)
+            :else (refuse! :unmodelled-form form)))))
+
+(defn- tr-map-literal [locals form]
+  (if (every? constant? (keys form))
+    (let [es (seq form)]
+      (with-atoms locals (map val es)
+        (fn [as] (some-of (vctor 'vmap (reduce (fn [acc [k a]] (vctor 'ventry (literal k) a acc))
+                                               (vctor 'vnil) (reverse (map vector (map key es) as))))))))
+    (refuse! :unmodelled-form form)))
+
+(defn- tr-keyword-call
+  "`(:k m)` or `(:k m d)`."
+  [locals head args]
+  (case (count args)
+    1 (with-atoms locals args (fn [[m]] (op-app "CljM.get" [m (literal head)])))
+    2 (with-atoms locals args (fn [[m d]] (op-app "CljM.get3" [m (literal head) d])))
+    (with-atoms locals args (fn [_] (throws-term)))))   ;; a keyword takes 1 or 2 arguments
+
+(defn- tr-core-call
+  "A call of a core function (or a function outside clojure.core: resolve-call) `head`."
+  [locals head args form tail?]
+  (let [spec (resolve-call locals head form)]
+    (if (and (:into spec) (= 3 (count args)))
+      (tr locals (rewrite-into locals form))
+      (let [n (count args)
+            fn-pos (cond-> (set (keys (get-in spec [:hof n :fns])))
+                     (:update spec) (conj 2)
+                     (:update-in spec) (conj 2))]
+        (letfn [(go [i forms acc]
+                  (cond
+                    (empty? forms) (op-call head spec acc tail?)
+                    (contains? fn-pos i)
+                    (with-fn locals (first forms) (fn [b] (go (inc i) (rest forms) (conj acc {:f b}))))
+                    :else
+                    (with-atom locals (first forms) (fn [a] (go (inc i) (rest forms) (conj acc {:a a}))))))]
+          (go 0 args []))))))
+
+(defn- tr-call
+  "A call whose head is a symbol no special form claims: a macro is expanded, a call of a
+   non-core function with a function argument inlined, any other call translated."
+  [locals head args form tail?]
+  (let [v (try (ns-resolve (:ns *ctx*) head) (catch Exception _ nil))]
+    (if (and (var? v) (:macro (meta v)))
+      (let [m (binding [*ns* (:ns *ctx*)] (macroexpand-1 form))]
+        (if (identical? m form) (refuse! :unmodelled-form form) (in-tail tail? #(tr locals m))))
+      (or (and (var? v) (not (str/starts-with? (str (:ns (meta v))) "clojure."))
+               (not (get (:group-vars *ctx*) v))
+               (some #(fn-form? locals %) args)
+               (inline-call locals v args form tail?))
+          (tr-core-call locals head args form tail?)))))
+
+(def ^:private refused-heads
+  "Special forms and core macros the model refuses, with why."
+  '{try :try-catch, new :interop, . :interop, reify* :interop, deftype* :interop, import* :interop,
+    clojure.core/import* :interop, set! :mutable-state, var :dynamic-var, def :side-effect,
+    monitor-enter :side-effect, monitor-exit :side-effect, case* :dispatch,
+    ;; a fn literal in value position (calls and function arguments are handled before)
+    fn* :escaping-fn, fn :escaping-fn})
+
+(defn- tr-if [locals form args tail?]
+  (let [[c t e] args]
+    (when-not (<= 2 (count args) 3) (refuse! :unmodelled-form form))
+    (with-atom locals c
+      (fn [ca] (list 'if (list 'CljM.truthy ca) (in-tail tail? #(tr locals t)) (in-tail tail? #(tr locals e)))))))
+
+(defn- tr-special
+  "A form whose head is a symbol: a special form or an intercepted core macro, else a call."
+  [locals head args form tail?]
+  (let [h (core-macro-name head)]
+    (if-let [why (get refused-heads h)]
+      (refuse! why form)
+      (case h
+        if (tr-if locals form args tail?)
+        (let* let) (tr-let locals form (first args) (rest args) tail?)
+        do (if-let [b (single-body form args)] (in-tail tail? #(tr locals b)) (some-of (vctor 'vnil)))
+        quote (some-of (literal (first args)))
+        throw (if (throw-mode?) (tr-throw locals (first args)) (no-claim))
+        loop (tr locals (expand-loop form))
+        loop* (tr-loop locals form (first args) (rest args))
+        recur (if-let [r (get locals ::recur)]
+                (with-atoms locals args (::fn r))
+                (refuse! :recursion form "recur outside a loop or a fn"))
+        (letfn* letfn) (tr-letfn locals form h args)
+        case (tr-case locals form args)
+        (tr-call locals head args form tail?)))))
+
+(defn- tr-seq
+  "A non-empty list form."
+  [locals form tail?]
+  (let [[head & args] form]
+    (cond
+      (keyword? head) (tr-keyword-call locals head args)
+      ;; a function or a value in function position (head first, as Clojure evaluates it)
+      (or (not (symbol? head)) (contains? locals head))
+      (with-fn locals head (fn [f] (with-atoms locals args (fn [as] (f as)))))
+      (::no-claim (meta form)) (no-claim)
+      (and (throw-mode?) (throws-q? head))
+      (if (= 1 (count args))
+        (list 'CljM.R.throwsQ (in-tail true #(tr locals (first args))))
+        (refuse! :unmodelled-form form))
+      :else (tr-special locals head args form tail?))))
+
 (defn- tr*
   "`tr`, `tail?` whether the form is realised in full where its value goes."
   [locals form tail?]
   (cond
-    (symbol? form)
-    (cond (contains? locals form) (some-of (local-term locals form form))
-          (class-qualified? form) (refuse! :interop form)
-          :else (let [v (try (ns-resolve (:ns *ctx*) form) (catch Exception _ nil))]
-                  (cond (and (var? v) (.isDynamic ^clojure.lang.Var v)) (refuse! :dynamic-var form)
-                        (= form (:foreign-name *ctx*)) (refuse! :recursion form)
-                        (class? v) (refuse! :interop form)
-                        ;; a function as a value: returned, stored, or compared
-                        (and (var? v) (fn? @v)) (refuse! :escaping-fn form)
-                        :else (refuse! :unmodelled-form form))))
-    (constant? form) (some-of (literal form))
-    (char? form) (some-of (literal form))
+    (symbol? form) (if (contains? locals form) (some-of (local-term locals form form)) (tr-symbol form))
+    (or (constant? form) (char? form)) (some-of (literal form))
     (instance? java.util.regex.Pattern form) (refuse! :regex form)
     (vector? form) (with-atoms locals form (fn [as] (some-of (vctor 'vvec (chain-of as)))))
-    (map? form) (if (every? constant? (keys form))
-                  (let [es (seq form)]
-                    (with-atoms locals (map val es)
-                      (fn [as] (some-of (vctor 'vmap (reduce (fn [acc [k a]] (vctor 'ventry (literal k) a acc))
-                                                             (vctor 'vnil) (reverse (map vector (map key es) as))))))))
-                  (refuse! :unmodelled-form form))
+    (map? form) (tr-map-literal locals form)
     (set? form) (if (every? constant? form) (some-of (literal form)) (refuse! :unmodelled-form form))
-    (and (seq? form) (seq form))
-    (let [[head & args] form]
-      (cond
-        (keyword? head)
-        (case (count args)
-          1 (with-atoms locals args (fn [[m]] (op-app "CljM.get" [m (literal head)])))
-          2 (with-atoms locals args (fn [[m d]] (op-app "CljM.get3" [m (literal head) d])))
-          (with-atoms locals args (fn [_] (throws-term))))   ;; a keyword takes 1 or 2 arguments
-        ;; a function or a value in function position (head first, as Clojure evaluates it)
-        (or (not (symbol? head)) (contains? locals head))
-        (with-fn locals head (fn [f] (with-atoms locals args (fn [as] (f as)))))
-        (::no-claim (meta form)) (no-claim)
-        (and (throw-mode?) (throws-q? head))
-        (if (= 1 (count args))
-          (list 'CljM.R.throwsQ (in-tail true #(tr locals (first args))))
-          (refuse! :unmodelled-form form))
-        :else
-        (case (core-macro-name head)
-          if (let [[c t e] args]
-               (when-not (<= 2 (count args) 3) (refuse! :unmodelled-form form))
-               (with-atom locals c
-                 (fn [ca] (list 'if (list 'CljM.truthy ca) (in-tail tail? #(tr locals t)) (in-tail tail? #(tr locals e))))))
-          (let* let) (tr-let locals form (first args) (rest args) tail?)
-          do (if-let [b (single-body form args)] (in-tail tail? #(tr locals b)) (some-of (vctor 'vnil)))
-          quote (some-of (literal (first args)))
-          throw (if (throw-mode?) (tr-throw locals (first args)) (no-claim))
-          ;; a fn literal in value position (calls and function arguments are handled above)
-          (fn* fn) (refuse! :escaping-fn form)
-          loop (tr locals (expand-loop form))
-          loop* (tr-loop locals form (first args) (rest args))
-          recur (if-let [r (get locals ::recur)]
-                  (with-atoms locals args (::fn r))
-                  (refuse! :recursion form "recur outside a loop or a fn"))
-          (letfn* letfn) (tr-letfn locals form (core-macro-name head) args)
-          try (refuse! :try-catch form)
-          (new . reify* deftype* import* clojure.core/import*) (refuse! :interop form)
-          set! (refuse! :mutable-state form)
-          var (refuse! :dynamic-var form)
-          (def monitor-enter monitor-exit) (refuse! :side-effect form)
-          case (tr-case locals form args)
-          case* (refuse! :dispatch form)
-          (let [v (try (ns-resolve (:ns *ctx*) head) (catch Exception _ nil))]
-            (if (and (var? v) (:macro (meta v)))
-              (let [m (binding [*ns* (:ns *ctx*)] (macroexpand-1 form))]
-                (if (identical? m form) (refuse! :unmodelled-form form) (in-tail tail? #(tr locals m))))
-              (if-let [inlined (and (var? v) (not (str/starts-with? (str (:ns (meta v))) "clojure."))
-                                    (not (get (:group-vars *ctx*) v))
-                                    (some #(fn-form? locals %) args)
-                                    (inline-call locals v args form tail?))]
-                inlined
-              (let [spec (resolve-call locals head form)]
-                (if (and (:into spec) (= 3 (count args)))
-                  (tr locals (rewrite-into locals form))
-                  (let [n (count args)
-                        fn-pos (cond-> (set (keys (get-in spec [:hof n :fns])))
-                                 (:update spec) (conj 2)
-                                 (:update-in spec) (conj 2))]
-                    (letfn [(go [i forms acc]
-                                (if (empty? forms)
-                                  (op-call head spec acc tail?)
-                                  (if (contains? fn-pos i)
-                                    (with-fn locals (first forms) (fn [b] (go (inc i) (rest forms) (conj acc {:f b}))))
-                                    (with-atom locals (first forms) (fn [a] (go (inc i) (rest forms) (conj acc {:a a})))))))]
-                      (go 0 args [])))))))))))
+    (and (seq? form) (seq form)) (tr-seq locals form tail?)
     (seq? form) (some-of (vctor 'vlist (vctor 'vnil)))    ;; ()
     :else (refuse! :unmodelled-form form)))
 

@@ -306,6 +306,114 @@
                                                                       (map fenc ds fs)))))))))])))
     {:ty ty :enc enc}))
 
+;; Each kind of value descriptor: (codec d define!) its codec, define! (fn [ty body]) defining
+;; the encoder of d (the name value-codec gave it) with that type and body.
+
+(declare value-codec)
+
+(defn- no-codec! [what d]
+  (throw (ex-info (str "clj-model: no codec for " what) {:kind :clj-model/no-codec :type d})))
+
+(defn- tuple-codec [d define!]
+  (let [cs (mapv value-codec (rest d))
+        ty (prod-type (map :ty cs))]
+    (cond-> (define! ty (list 'CljM.V.vvec (chain-form (map enc-app cs (prod-parts 'x (count cs))))))
+      ;; a tuple of keys is a key: Clojure's = on vectors is part by part
+      (every? :eq cs)
+      (assoc :eq (list 'fn ['a :- ty]
+                       (list 'fn ['b :- ty]
+                             (reduce (fn [acc [c pa pb]] (list 'Bool.and (list (list (:eq c) pa) pb) acc))
+                                     true
+                                     (reverse (map vector cs (prod-parts 'a (count cs)) (prod-parts 'b (count cs)))))))))))
+
+(defn- record-entry
+  "The entry chain `acc` with field k (codec c, its part of the product `part`) before it."
+  [acc [[k _ opt?] c part]]
+  (let [kw (list 'CljM.V.vkw (subs (str k) 1))]
+    (if opt?
+      (let [y (gensym "y")]
+        (list 'match-as part (:fty c) 'CljM.V (list 'none acc)
+              (list 'some [y] (list 'CljM.V.ventry kw (list 'CljM.encOption (symbol (:enc c)) y) acc))))
+      (list 'CljM.V.ventry kw (enc-app c part) acc))))
+
+(defn- record-codec [d define!]
+  (let [fields (second d)
+        cs (mapv (fn [[_ fd opt?]] (let [c (value-codec fd)]
+                                     (assoc c :fty (if opt? (list 'Option (list 'Option (:ty c))) (:ty c)))))
+                 fields)
+        parts (prod-parts 'x (count cs))
+        entries (reduce record-entry 'CljM.V.vnil (reverse (map vector fields cs parts)))]
+    (define! (prod-type (map :fty cs)) (list 'CljM.V.vmap entries))))
+
+(defn- set-codec [d define!]
+  (let [c (value-codec (second d))
+        t (:ty c)]
+    (when-not (:eq c) (no-codec! (str "a set of " (pr-str (second d))) d))
+    (define! (list 'List t)
+      (list 'CljM.V.vset (list 'CljM.encListC (symbol (:enc c))
+                               (list 'CljM.dedupBy (:eq c) (lam t identity) 'x))))))
+
+(defn- map-codec [d define!]
+  (let [[_ dk dv] d
+        ck (value-codec dk) cv (value-codec dv)
+        pt (list 'Prod (:ty ck) (:ty cv))]
+    (when-not (:eq ck) (no-codec! (str "a map keyed by " (pr-str dk)) d))
+    (define! (list 'List pt)
+      (list 'CljM.V.vmap (list 'CljM.entC (lam pt #(enc-app ck (list 'Prod.fst %)))
+                               (lam pt #(enc-app cv (list 'Prod.snd %)))
+                               (list 'CljM.dedupBy (:eq ck) (lam pt #(list 'Prod.fst %)) 'x))))))
+
+(defn- index-codec [d define!]
+  (let [[_ i drec dk] d
+        ;; i: the key field's place among the record's parts, n of them
+        cr (value-codec drec) ck (value-codec dk)
+        n (count (second drec))
+        key-of #(nth (prod-parts % n) i)]
+    (when-not (:eq ck) (no-codec! (str "an index keyed by " (pr-str dk)) d))
+    (define! (list 'List (:ty cr))
+      (list 'CljM.V.vmap (list 'CljM.entC (lam (:ty cr) #(enc-app ck (key-of %)))
+                               (lam (:ty cr) #(enc-app cr %))
+                               (list 'CljM.dedupBy (:eq ck) (lam (:ty cr) key-of) 'x))))))
+
+(defn- tagvec-codec [d define!]
+  (let [[_ dh de] d
+        ch (value-codec dh) ce (value-codec de)]
+    (define! (list 'Prod (:ty ch) (list 'List (:ty ce)))
+      (list 'CljM.V.vvec (list 'CljM.V.vcons (enc-app ch '(Prod.fst x))
+                               (list 'CljM.encListC (symbol (:enc ce)) '(Prod.snd x)))))))
+
+(defn- union-codec [d enc]
+  (let [ty (symbol (str "CljM.W" (subs (writ.hash/sha256 (pr-str d)) 0 16)))
+        cs (mapv value-codec (second d))]
+    (locking #'install-codecs!
+      (when-not (installed-const? enc)
+        (m/eval-forms!
+         [(list* 'writ.lean.core/inductive ty []
+                 (map-indexed (fn [i c] (list (symbol (str "c" i)) ['f (:ty c)])) cs))
+          (list 'writ.lean.core/defn (symbol enc) ['x :- ty] 'CljM.V
+                (list* 'match-as 'x ty 'CljM.V
+                       (map-indexed (fn [i c] (list (symbol (str "c" i)) '[f] (enc-app c 'f))) cs)))])))
+    {:ty ty :enc enc}))
+
+(defn- wrapped-codec
+  "The codec of an option or sequence descriptor [kind d']: d''s encoder under the kind's
+   wrapper."
+  [d define!]
+  (let [c (value-codec (second d))
+        e (symbol (:enc c))
+        t (:ty c)]
+    (case (first d)
+      :opt (define! (list 'Option t) (list 'CljM.encOption e 'x))
+      :list (define! (list 'Option (list 'Prod 'Bool (list 'Prod 'Bool (list 'List t)))) (list 'CljM.encRep e 'x))
+      :vec (define! (list 'List t) (list 'CljM.encList e 'x))
+      :plist (define! (list 'List t) (list 'CljM.V.vlist (list 'CljM.encListC e 'x)))
+      :lseq (define! (list 'List t) (list 'CljM.V.vlseq true (list 'CljM.encListC e 'x))))))
+
+(def ^:private kind-codecs
+  {:opt wrapped-codec :list wrapped-codec :vec wrapped-codec :plist wrapped-codec :lseq wrapped-codec
+   :tuple tuple-codec :record record-codec :set set-codec :map map-codec :index index-codec
+   :tagvec tagvec-codec})
+
 (defn value-codec
   "The codec {:ty kernel-type :enc name :eq form-or-nil} of value descriptor `d` (see above),
    its encoder defined on first use as `CljM.wenc_<hash of d>`."
@@ -317,89 +425,12 @@
                   {:ty ty :enc enc})]
     (case kind
       :scalar (let [[_ ty e eq] d] {:ty ty :enc e :eq eq})
-      :opt (let [c (value-codec (second d))]
-             (define! (list 'Option (:ty c)) (list 'CljM.encOption (symbol (:enc c)) 'x)))
-      :tuple (let [cs (mapv value-codec (rest d))
-                   ty (prod-type (map :ty cs))]
-               (cond-> (define! ty (list 'CljM.V.vvec (chain-form (map enc-app cs (prod-parts 'x (count cs))))))
-                 ;; a tuple of keys is a key: Clojure's = on vectors is part by part
-                 (every? :eq cs)
-                 (assoc :eq (list 'fn ['a :- ty]
-                                  (list 'fn ['b :- ty]
-                                        (reduce (fn [acc [c pa pb]] (list 'Bool.and (list (list (:eq c) pa) pb) acc))
-                                                true
-                                                (reverse (map vector cs (prod-parts 'a (count cs)) (prod-parts 'b (count cs))))))))))
-      :record (let [fields (second d)
-                    cs (mapv (fn [[_ fd opt?]] (let [c (value-codec fd)]
-                                                 (assoc c :fty (if opt? (list 'Option (list 'Option (:ty c))) (:ty c)))))
-                             fields)
-                    parts (prod-parts 'x (count cs))
-                    entries (reduce (fn [acc [[k _ opt?] c part]]
-                                      (if opt?
-                                        (let [y (gensym "y")]
-                                          (list 'match-as part (:fty c) 'CljM.V (list 'none acc)
-                                                (list 'some [y] (list 'CljM.V.ventry (list 'CljM.V.vkw (subs (str k) 1))
-                                                                      (list 'CljM.encOption (symbol (:enc c)) y) acc))))
-                                        (list 'CljM.V.ventry (list 'CljM.V.vkw (subs (str k) 1)) (enc-app c part) acc)))
-                                    'CljM.V.vnil (reverse (map vector fields cs parts)))]
-                (define! (prod-type (map :fty cs)) (list 'CljM.V.vmap entries)))
-      :list (let [c (value-codec (second d))]
-              (define! (list 'Option (list 'Prod 'Bool (list 'Prod 'Bool (list 'List (:ty c)))))
-                (list 'CljM.encRep (symbol (:enc c)) 'x)))
-      :vec (let [c (value-codec (second d))]
-             (define! (list 'List (:ty c)) (list 'CljM.encList (symbol (:enc c)) 'x)))
-      :plist (let [c (value-codec (second d))]
-               (define! (list 'List (:ty c)) (list 'CljM.V.vlist (list 'CljM.encListC (symbol (:enc c)) 'x))))
-      :lseq (let [c (value-codec (second d))]
-              (define! (list 'List (:ty c)) (list 'CljM.V.vlseq true (list 'CljM.encListC (symbol (:enc c)) 'x))))
-      :set (let [c (value-codec (second d))
-                 t (:ty c)]
-             (when-not (:eq c)
-               (throw (ex-info (str "clj-model: no codec for a set of " (pr-str (second d)))
-                               {:kind :clj-model/no-codec :type d})))
-             (define! (list 'List t)
-               (list 'CljM.V.vset (list 'CljM.encListC (symbol (:enc c))
-                                        (list 'CljM.dedupBy (:eq c) (lam t identity) 'x)))))
-      :map (let [[_ dk dv] d
-                 ck (value-codec dk) cv (value-codec dv)
-                 pt (list 'Prod (:ty ck) (:ty cv))]
-             (when-not (:eq ck)
-               (throw (ex-info (str "clj-model: no codec for a map keyed by " (pr-str dk))
-                               {:kind :clj-model/no-codec :type d})))
-             (define! (list 'List pt)
-               (list 'CljM.V.vmap (list 'CljM.entC (lam pt #(enc-app ck (list 'Prod.fst %)))
-                                        (lam pt #(enc-app cv (list 'Prod.snd %)))
-                                        (list 'CljM.dedupBy (:eq ck) (lam pt #(list 'Prod.fst %)) 'x)))))
-      :index (let [[_ i drec dk] d
-                   ;; i: the key field's place among the record's parts, n of them
-                   cr (value-codec drec) ck (value-codec dk)
-                   n (count (second drec))
-                   key-of #(nth (prod-parts % n) i)]
-               (when-not (:eq ck)
-                 (throw (ex-info (str "clj-model: no codec for an index keyed by " (pr-str dk))
-                                 {:kind :clj-model/no-codec :type d})))
-               (define! (list 'List (:ty cr))
-                 (list 'CljM.V.vmap (list 'CljM.entC (lam (:ty cr) #(enc-app ck (key-of %)))
-                                          (lam (:ty cr) #(enc-app cr %))
-                                          (list 'CljM.dedupBy (:eq ck) (lam (:ty cr) key-of) 'x)))))
-      :tagvec (let [[_ dh de] d
-                    ch (value-codec dh) ce (value-codec de)]
-                (define! (list 'Prod (:ty ch) (list 'List (:ty ce)))
-                  (list 'CljM.V.vvec (list 'CljM.V.vcons (enc-app ch '(Prod.fst x))
-                                           (list 'CljM.encListC (symbol (:enc ce)) '(Prod.snd x))))))
-      :union (let [ty (symbol (str "CljM.W" (subs (writ.hash/sha256 (pr-str d)) 0 16)))
-                   cs (mapv value-codec (second d))]
-               (locking #'install-codecs!
-                 (when-not (installed-const? enc)
-                   (m/eval-forms!
-                    [(list* 'writ.lean.core/inductive ty []
-                            (map-indexed (fn [i c] (list (symbol (str "c" i)) ['f (:ty c)])) cs))
-                     (list 'writ.lean.core/defn (symbol enc) ['x :- ty] 'CljM.V
-                           (list* 'match-as 'x ty 'CljM.V
-                                  (map-indexed (fn [i c] (list (symbol (str "c" i)) '[f] (enc-app c 'f))) cs)))])))
-               {:ty ty :enc enc})
+      :union (union-codec d enc)
       :data (let [[_ _ ctors] d]
-              (data-codec! (str "CljM.W" (subs (writ.hash/sha256 (pr-str d)) 0 16)) ctors enc)))))
+              (data-codec! (str "CljM.W" (subs (writ.hash/sha256 (pr-str d)) 0 16)) ctors enc))
+      (if-let [f (kind-codecs kind)]
+        (f d define!)
+        (throw (IllegalArgumentException. (str "No matching clause: " kind)))))))
 
 (defn fn-codec
   "The codec of a function `A₁ → … → Aₖ → B` (kernel types `arg-types`, `ret-type`) whose

@@ -213,65 +213,70 @@
 
 (declare recursion-forms)
 
-(defn model-forms
-  "The `a/defn ^:lean` forms defining `CljM.V` and the ops (G1 here, G2 in writ.lean.clj-model.colls),
-   in dependency order."
+(defn- value-forms
+  "CljM.V, its structural helpers and literals."
+  []
+  [(list* 'writ.lean.core/inductive 'CljM.V []
+          (map (fn [[ct fs]] (list* ct (map vec fs))) ctors))
+   (defm 'CljM.truthy '[[v CljM.V]] 'Bool (vm 'v 'Bool true '{vnil [[] false] vbool [[b] b]}))
+   (defm 'CljM.inLong '[[i Int]] 'Bool (list 'Bool.and (list '<= long-min 'i) (list '<= 'i long-max)))
+   (defm 'CljM.inInt '[[i Int]] 'Bool '(Bool.and (<= -2147483648 i) (<= i 2147483647)))
+   (defm 'CljM.lres '[[r Int]] OV (list 'if '(CljM.inLong r) (someV (c 'vlong 'r)) noneV))
+   ;; structural helpers
+   (defm 'CljM.isNil '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vnil [[] true]}))
+   (defm 'CljM.isCons '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vcons [[h t] true]}))
+   (defm 'CljM.isMap '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vmap [[e] true]}))
+   (defm 'CljM.isSet '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vset [[e] true]}))
+   (defm 'CljM.hd '[[v CljM.V]] 'CljM.V (vm 'v 'CljM.V (c 'vnil) '{vcons [[h t] h] ventry [[k w r] k]}))
+   (defm 'CljM.tl '[[v CljM.V]] 'CljM.V (vm 'v 'CljM.V (c 'vnil) '{vcons [[h t] t] ventry [[k w r] r]}))
+   (defm 'CljM.ev '[[v CljM.V]] 'CljM.V (vm 'v 'CljM.V (c 'vnil) '{ventry [[k w r] w]}))
+   (defm 'CljM.items '[[v CljM.V]] 'CljM.V
+     (vm 'v 'CljM.V (c 'vnil) '{vlist [[it] it] vlseq [[o it] it] vvec [[it] it] vmap [[it] it] vset [[it] it]}))
+   (defm 'CljM.seqKind '[[v CljM.V]] 'Nat
+     (vm 'v 'Nat 0 '{vlist [[it] 1] vvec [[it] 1] vlseq [[o it] (if o 1 2)]}))
+   (defm 'CljM.clen '[[v CljM.V]] 'Nat
+     (vm 'v 'Nat 0 '{vcons [[h t] (+ 1 (CljM.clen t))] ventry [[k w r] (+ 1 (CljM.clen r))]}))
+   (defm 'CljM.size '[[v CljM.V]] 'Nat
+     (vm 'v 'Nat 1 '{vcons [[h t] (+ 1 (+ (CljM.size h) (CljM.size t)))]
+                     ventry [[k w r] (+ 1 (+ (CljM.size k) (+ (CljM.size w) (CljM.size r))))]
+                     vlist [[it] (+ 1 (CljM.size it))] vlseq [[o it] (+ 1 (CljM.size it))]
+                     vvec [[it] (+ 1 (CljM.size it))] vmap [[it] (+ 1 (CljM.size it))]
+                     vset [[it] (+ 1 (CljM.size it))]
+                     vment [[k w] (+ 4 (+ (CljM.size k) (CljM.size w)))]}))
+   ;; a string in the Basic Multilingual Plane: code points = Java's UTF-16 units
+   (defm 'CljM.bmpL '[[cs (List Char)]] 'Bool
+     '(match-as cs (List Char) Bool (nil true) (cons [h t] (Bool.and (< (Char.toNat h) 65536) (CljM.bmpL t)))))
+   (defm 'CljM.cnth '[[c CljM.V] [n Nat]] 'CljM.V
+     '(match-as n Nat CljM.V (zero (CljM.hd c)) (succ [j] (CljM.cnth (CljM.tl c) j))))])
+
+(defn- equality-forms
+  "Equality, truthiness and identity."
+  []
+  [(scalar-eq 'CljM.eqBool 'Bool 'vbool)
+   (scalar-eq 'CljM.eqLong 'Int 'vlong)
+   (scalar-eq 'CljM.eqChar 'Char 'vchar)
+   (scalar-eq 'CljM.eqStr 'String 'vstr)
+   (scalar-eq 'CljM.eqKw 'String 'vkw)
+   (scalar-eq 'CljM.eqSym 'String 'vsym)
+   ;; NaN compares unequal in Float.beq but a boxed NaN equals itself under identity: no claim
+   (defm 'CljM.eqDouble '[[f Float] [b CljM.V]] OB
+     (vm 'b OB someF {'vdouble [['g] (list 'if '(Bool.and (Float.beq f f) (Float.beq g g))
+                                           '(Option.some (Float.beq f g)) noneB)]}))
+   (eqF-form)
+   (defm 'CljM.fuel '[[a CljM.V] [b CljM.V]] 'Nat '(+ 4 (* 2 (+ (CljM.size a) (CljM.size b)))))
+   (defm 'CljM.keq '[[a CljM.V] [b CljM.V]] OB '(CljM.eqF (CljM.fuel a b) 3 a b))
+   (defm 'CljM.eq '[[a CljM.V] [b CljM.V]] OV (bindB '(CljM.eqF (CljM.fuel a b) 0 a b) ['q] (boolV 'q)))
+   (defm 'CljM.neq '[[a CljM.V] [b CljM.V]] OV (bindB '(CljM.eqF (CljM.fuel a b) 0 a b) ['q] (boolV '(Bool.not q))))
+   ;; truthiness and identity
+   (defm 'CljM.nilQ '[[a CljM.V]] OV (boolV '(CljM.isNil a)))
+   (defm 'CljM.someQ '[[a CljM.V]] OV (boolV '(Bool.not (CljM.isNil a))))
+   (defm 'CljM.not '[[a CljM.V]] OV (boolV '(Bool.not (CljM.truthy a))))
+   (defm 'CljM.identity '[[a CljM.V]] OV (someV 'a))])
+
+(defn- number-forms
+  "Arithmetic, comparison, the numeric and type predicates."
   []
   (concat
-   [(list* 'writ.lean.core/inductive 'CljM.V []
-           (map (fn [[ct fs]] (list* ct (map vec fs))) ctors))
-    (defm 'CljM.truthy '[[v CljM.V]] 'Bool (vm 'v 'Bool true '{vnil [[] false] vbool [[b] b]}))
-    (defm 'CljM.inLong '[[i Int]] 'Bool (list 'Bool.and (list '<= long-min 'i) (list '<= 'i long-max)))
-    (defm 'CljM.inInt '[[i Int]] 'Bool '(Bool.and (<= -2147483648 i) (<= i 2147483647)))
-    (defm 'CljM.lres '[[r Int]] OV (list 'if '(CljM.inLong r) (someV (c 'vlong 'r)) noneV))
-    ;; structural helpers
-    (defm 'CljM.isNil '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vnil [[] true]}))
-    (defm 'CljM.isCons '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vcons [[h t] true]}))
-    (defm 'CljM.isMap '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vmap [[e] true]}))
-    (defm 'CljM.isSet '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vset [[e] true]}))
-    (defm 'CljM.hd '[[v CljM.V]] 'CljM.V (vm 'v 'CljM.V (c 'vnil) '{vcons [[h t] h] ventry [[k w r] k]}))
-    (defm 'CljM.tl '[[v CljM.V]] 'CljM.V (vm 'v 'CljM.V (c 'vnil) '{vcons [[h t] t] ventry [[k w r] r]}))
-    (defm 'CljM.ev '[[v CljM.V]] 'CljM.V (vm 'v 'CljM.V (c 'vnil) '{ventry [[k w r] w]}))
-    (defm 'CljM.items '[[v CljM.V]] 'CljM.V
-      (vm 'v 'CljM.V (c 'vnil) '{vlist [[it] it] vlseq [[o it] it] vvec [[it] it] vmap [[it] it] vset [[it] it]}))
-    (defm 'CljM.seqKind '[[v CljM.V]] 'Nat
-      (vm 'v 'Nat 0 '{vlist [[it] 1] vvec [[it] 1] vlseq [[o it] (if o 1 2)]}))
-    (defm 'CljM.clen '[[v CljM.V]] 'Nat
-      (vm 'v 'Nat 0 '{vcons [[h t] (+ 1 (CljM.clen t))] ventry [[k w r] (+ 1 (CljM.clen r))]}))
-    (defm 'CljM.size '[[v CljM.V]] 'Nat
-      (vm 'v 'Nat 1 '{vcons [[h t] (+ 1 (+ (CljM.size h) (CljM.size t)))]
-                      ventry [[k w r] (+ 1 (+ (CljM.size k) (+ (CljM.size w) (CljM.size r))))]
-                      vlist [[it] (+ 1 (CljM.size it))] vlseq [[o it] (+ 1 (CljM.size it))]
-                      vvec [[it] (+ 1 (CljM.size it))] vmap [[it] (+ 1 (CljM.size it))]
-                      vset [[it] (+ 1 (CljM.size it))]
-                      vment [[k w] (+ 4 (+ (CljM.size k) (CljM.size w)))]}))
-    ;; a string in the Basic Multilingual Plane: code points = Java's UTF-16 units
-    (defm 'CljM.bmpL '[[cs (List Char)]] 'Bool
-      '(match-as cs (List Char) Bool (nil true) (cons [h t] (Bool.and (< (Char.toNat h) 65536) (CljM.bmpL t)))))
-    (defm 'CljM.cnth '[[c CljM.V] [n Nat]] 'CljM.V
-      '(match-as n Nat CljM.V (zero (CljM.hd c)) (succ [j] (CljM.cnth (CljM.tl c) j))))
-    ;; equality
-    (scalar-eq 'CljM.eqBool 'Bool 'vbool)
-    (scalar-eq 'CljM.eqLong 'Int 'vlong)
-    (scalar-eq 'CljM.eqChar 'Char 'vchar)
-    (scalar-eq 'CljM.eqStr 'String 'vstr)
-    (scalar-eq 'CljM.eqKw 'String 'vkw)
-    (scalar-eq 'CljM.eqSym 'String 'vsym)
-    ;; NaN compares unequal in Float.beq but a boxed NaN equals itself under identity: no claim
-    (defm 'CljM.eqDouble '[[f Float] [b CljM.V]] OB
-      (vm 'b OB someF {'vdouble [['g] (list 'if '(Bool.and (Float.beq f f) (Float.beq g g))
-                                            '(Option.some (Float.beq f g)) noneB)]}))
-    (eqF-form)
-    (defm 'CljM.fuel '[[a CljM.V] [b CljM.V]] 'Nat '(+ 4 (* 2 (+ (CljM.size a) (CljM.size b)))))
-    (defm 'CljM.keq '[[a CljM.V] [b CljM.V]] OB '(CljM.eqF (CljM.fuel a b) 3 a b))
-    (defm 'CljM.eq '[[a CljM.V] [b CljM.V]] OV (bindB '(CljM.eqF (CljM.fuel a b) 0 a b) ['q] (boolV 'q)))
-    (defm 'CljM.neq '[[a CljM.V] [b CljM.V]] OV (bindB '(CljM.eqF (CljM.fuel a b) 0 a b) ['q] (boolV '(Bool.not q))))
-    ;; truthiness and identity
-    (defm 'CljM.nilQ '[[a CljM.V]] OV (boolV '(CljM.isNil a)))
-    (defm 'CljM.someQ '[[a CljM.V]] OV (boolV '(Bool.not (CljM.isNil a))))
-    (defm 'CljM.not '[[a CljM.V]] OV (boolV '(Bool.not (CljM.truthy a))))
-    (defm 'CljM.identity '[[a CljM.V]] OV (someV 'a))]
-   ;; numbers
    (arith-forms "add" '+)
    (arith-forms "sub" '-)
    (arith-forms "mul" '*)
@@ -297,85 +302,104 @@
     (pred 'CljM.numberQ '{vlong [[i] true] vdouble [[f] true]})
     (pred 'CljM.intQ '{vlong [[i] (CljM.inLong i)]})
     (pred 'CljM.mapQ '{vmap [[e] true]})
-    (pred 'CljM.vectorQ '{vvec [[e] true]})
-    ;; lookup in a map entry chain / set chain: none = undecided, some none = absent
-    (defm 'CljM.find '[[k CljM.V] [c CljM.V]] OOV
-      (vm 'c OOV noneOV {'vnil [[] (someV noneV)]
-                         'ventry [['k2 'w 'r] (bindB '(CljM.keq k k2) ['q]
-                                                     (list 'if 'q '(Option.some (Option.some w)) '(CljM.find k r)))]}))
-    (defm 'CljM.sfind '[[k CljM.V] [c CljM.V]] OOV
-      (vm 'c OOV noneOV {'vnil [[] (someV noneV)]
-                         'vcons [['h 't] (bindB '(CljM.keq k h) ['q]
-                                                (list 'if 'q '(Option.some (Option.some h)) '(CljM.sfind k t)))]}))
-    (defm 'CljM.lookD [['o OOV] '[d CljM.V]] OV
-      (list 'Option.bind 'o (list 'fn ['r :- OV] '(Option.some (Option.getD r d)))))
-    (defm 'CljM.found [['o OOV]] OV
-      (list 'Option.bind 'o (list 'fn ['r :- OV] (boolV '(Option.isSome r)))))
-    ;; vectors: an integer key is read with intValue (it wraps outside int range: no claim)
-    (defm 'CljM.vecGet '[[it CljM.V] [k CljM.V] [d CljM.V]] OV
-      (vm 'k OV (someV 'd)
-          {'vlong [['i] (list 'if '(CljM.inInt i)
-                              (list 'if '(Bool.and (<= 0 i) (< i (Int.ofNat (CljM.clen it))))
-                                    (someV '(CljM.cnth it (Int.toNat i))) (someV 'd))
-                              noneV)]}))
-    (defm 'CljM.vecHas '[[it CljM.V] [k CljM.V]] OV
-      (vm 'k OV (boolV false)
-          {'vlong [['i] (list 'if '(CljM.inInt i)
-                              (boolV '(Bool.and (<= 0 i) (< i (Int.ofNat (CljM.clen it)))))
-                              noneV)]}))
-    (defm 'CljM.get3 '[[m CljM.V] [k CljM.V] [d CljM.V]] OV
-      (vm 'm OV (someV 'd) {'vmap [['e] '(CljM.lookD (CljM.find k e) d)]
-                            'vset [['e] '(CljM.lookD (CljM.sfind k e) d)]
-                            'vvec [['it] '(CljM.vecGet it k d)]
-                            ;; a number key indexes the string (a char): no claim in G1
-                            'vstr [['s] (vm 'k OV (someV 'd) {'vlong [['i] noneV] 'vdouble [['f] noneV]})]
-                            'vcons [['h 't] noneV] 'ventry [['x 'y 'z] noneV]}))
-    (defm 'CljM.get '[[m CljM.V] [k CljM.V]] OV (list 'CljM.get3 'm 'k (c 'vnil)))
-    (defm 'CljM.containsQ '[[m CljM.V] [k CljM.V]] OV
-      (vm 'm OV noneV {'vnil [[] (boolV false)]
-                       'vmap [['e] '(CljM.found (CljM.find k e))]
-                       'vset [['e] '(CljM.found (CljM.sfind k e))]
-                       'vvec [['it] '(CljM.vecHas it k)]}))
-    ;; assoc: an existing key keeps its place (and its key object), a new key goes last
-    (defm 'CljM.assocC '[[k CljM.V] [v CljM.V] [c CljM.V]] OV
-      (vm 'c OV noneV {'vnil [[] (someV (c 'ventry 'k 'v (c 'vnil)))]
-                       'ventry [['k2 'w 'r]
-                                (bindB '(CljM.keq k k2) ['q]
-                                       (list 'if 'q (someV (c 'ventry 'k2 'v 'r))
-                                             (bindV '(CljM.assocC k v r) ['r2] (someV (c 'ventry 'k2 'w 'r2)))))]}))
-    (defm 'CljM.assocN0 '[[c CljM.V] [v CljM.V]] OV
-      (vm 'c OV noneV {'vnil [[] (someV (c 'vcons 'v (c 'vnil)))] 'vcons [['h 't] (someV (c 'vcons 'v 't))]}))
-    (defm 'CljM.assocN '[[c CljM.V] [n Nat] [v CljM.V]] OV
-      (list 'match-as 'n 'Nat OV
-            '(zero (CljM.assocN0 c v))
-            (list 'succ '[j] (vm 'c OV noneV {'vcons [['h 't] (bindV '(CljM.assocN t j v) ['t2]
-                                                                     (someV (c 'vcons 'h 't2)))]}))))
-    (defm 'CljM.vecAssoc '[[it CljM.V] [k CljM.V] [v CljM.V]] OV
-      (vm 'k OV noneV {'vlong [['i] (list 'if '(Bool.and (CljM.inInt i) (<= 0 i))
-                                          (bindV '(CljM.assocN it (Int.toNat i) v) ['it2] (someV (c 'vvec 'it2)))
-                                          noneV)]}))
-    (defm 'CljM.assoc '[[m CljM.V] [k CljM.V] [v CljM.V]] OV
-      (vm 'm OV noneV {'vnil [[] (someV (c 'vmap (c 'ventry 'k 'v (c 'vnil))))]
-                       'vmap [['e] (bindV '(CljM.assocC k v e) ['e2] (someV (c 'vmap 'e2)))]
-                       'vvec [['it] '(CljM.vecAssoc it k v)]}))
-    (defm 'CljM.dissocC '[[k CljM.V] [c CljM.V]] OV
-      (vm 'c OV noneV {'vnil [[] (someV (c 'vnil))]
-                       'ventry [['k2 'w 'r]
-                                (bindB '(CljM.keq k k2) ['q]
-                                       (list 'if 'q (someV 'r)
-                                             (bindV '(CljM.dissocC k r) ['r2] (someV (c 'ventry 'k2 'w 'r2)))))]}))
-    ;; a map of 9+ entries is a hash map; after dissoc its order is the hash order: no claim
-    (defm 'CljM.dissoc '[[m CljM.V] [k CljM.V]] OV
-      (vm 'm OV noneV {'vnil [[] (someV (c 'vnil))]
-                       'vmap [['e] (list 'if '(<= 9 (CljM.clen e)) noneV
-                                         (bindV '(CljM.dissocC k e) ['e2] (someV (c 'vmap 'e2))))]}))
-    (defm 'CljM.count '[[m CljM.V]] OV
-      (let [n (someV (c 'vlong '(Int.ofNat (CljM.clen it))))]
-        (vm 'm OV noneV {'vnil [[] (someV (c 'vlong 0))]
-                         'vlist [['it] n] 'vlseq [['o 'it] n] 'vvec [['it] n] 'vmap [['it] n] 'vset [['it] n]
-                         ;; a string: UTF-16 units, which are code points in the BMP
-                         'vstr [['s] (list 'if '(CljM.bmpL (String.toList s))
-                                           (someV (c 'vlong '(Int.ofNat (List.length (String.toList s))))) noneV)]})))]
+    (pred 'CljM.vectorQ '{vvec [[e] true]})]))
+
+(defn- lookup-forms
+  "Lookup in maps, sets and vectors."
+  []
+  ;; lookup in a map entry chain / set chain: none = undecided, some none = absent
+  [(defm 'CljM.find '[[k CljM.V] [c CljM.V]] OOV
+     (vm 'c OOV noneOV {'vnil [[] (someV noneV)]
+                        'ventry [['k2 'w 'r] (bindB '(CljM.keq k k2) ['q]
+                                                    (list 'if 'q '(Option.some (Option.some w)) '(CljM.find k r)))]}))
+   (defm 'CljM.sfind '[[k CljM.V] [c CljM.V]] OOV
+     (vm 'c OOV noneOV {'vnil [[] (someV noneV)]
+                        'vcons [['h 't] (bindB '(CljM.keq k h) ['q]
+                                               (list 'if 'q '(Option.some (Option.some h)) '(CljM.sfind k t)))]}))
+   (defm 'CljM.lookD [['o OOV] '[d CljM.V]] OV
+     (list 'Option.bind 'o (list 'fn ['r :- OV] '(Option.some (Option.getD r d)))))
+   (defm 'CljM.found [['o OOV]] OV
+     (list 'Option.bind 'o (list 'fn ['r :- OV] (boolV '(Option.isSome r)))))
+   ;; vectors: an integer key is read with intValue (it wraps outside int range: no claim)
+   (defm 'CljM.vecGet '[[it CljM.V] [k CljM.V] [d CljM.V]] OV
+     (vm 'k OV (someV 'd)
+         {'vlong [['i] (list 'if '(CljM.inInt i)
+                             (list 'if '(Bool.and (<= 0 i) (< i (Int.ofNat (CljM.clen it))))
+                                   (someV '(CljM.cnth it (Int.toNat i))) (someV 'd))
+                             noneV)]}))
+   (defm 'CljM.vecHas '[[it CljM.V] [k CljM.V]] OV
+     (vm 'k OV (boolV false)
+         {'vlong [['i] (list 'if '(CljM.inInt i)
+                             (boolV '(Bool.and (<= 0 i) (< i (Int.ofNat (CljM.clen it)))))
+                             noneV)]}))
+   (defm 'CljM.get3 '[[m CljM.V] [k CljM.V] [d CljM.V]] OV
+     (vm 'm OV (someV 'd) {'vmap [['e] '(CljM.lookD (CljM.find k e) d)]
+                           'vset [['e] '(CljM.lookD (CljM.sfind k e) d)]
+                           'vvec [['it] '(CljM.vecGet it k d)]
+                           ;; a number key indexes the string (a char): no claim in G1
+                           'vstr [['s] (vm 'k OV (someV 'd) {'vlong [['i] noneV] 'vdouble [['f] noneV]})]
+                           'vcons [['h 't] noneV] 'ventry [['x 'y 'z] noneV]}))
+   (defm 'CljM.get '[[m CljM.V] [k CljM.V]] OV (list 'CljM.get3 'm 'k (c 'vnil)))
+   (defm 'CljM.containsQ '[[m CljM.V] [k CljM.V]] OV
+     (vm 'm OV noneV {'vnil [[] (boolV false)]
+                      'vmap [['e] '(CljM.found (CljM.find k e))]
+                      'vset [['e] '(CljM.found (CljM.sfind k e))]
+                      'vvec [['it] '(CljM.vecHas it k)]}))])
+
+(defn- assoc-forms
+  "assoc, dissoc and count."
+  []
+  ;; assoc: an existing key keeps its place (and its key object), a new key goes last
+  [(defm 'CljM.assocC '[[k CljM.V] [v CljM.V] [c CljM.V]] OV
+     (vm 'c OV noneV {'vnil [[] (someV (c 'ventry 'k 'v (c 'vnil)))]
+                      'ventry [['k2 'w 'r]
+                               (bindB '(CljM.keq k k2) ['q]
+                                      (list 'if 'q (someV (c 'ventry 'k2 'v 'r))
+                                            (bindV '(CljM.assocC k v r) ['r2] (someV (c 'ventry 'k2 'w 'r2)))))]}))
+   (defm 'CljM.assocN0 '[[c CljM.V] [v CljM.V]] OV
+     (vm 'c OV noneV {'vnil [[] (someV (c 'vcons 'v (c 'vnil)))] 'vcons [['h 't] (someV (c 'vcons 'v 't))]}))
+   (defm 'CljM.assocN '[[c CljM.V] [n Nat] [v CljM.V]] OV
+     (list 'match-as 'n 'Nat OV
+           '(zero (CljM.assocN0 c v))
+           (list 'succ '[j] (vm 'c OV noneV {'vcons [['h 't] (bindV '(CljM.assocN t j v) ['t2]
+                                                                    (someV (c 'vcons 'h 't2)))]}))))
+   (defm 'CljM.vecAssoc '[[it CljM.V] [k CljM.V] [v CljM.V]] OV
+     (vm 'k OV noneV {'vlong [['i] (list 'if '(Bool.and (CljM.inInt i) (<= 0 i))
+                                         (bindV '(CljM.assocN it (Int.toNat i) v) ['it2] (someV (c 'vvec 'it2)))
+                                         noneV)]}))
+   (defm 'CljM.assoc '[[m CljM.V] [k CljM.V] [v CljM.V]] OV
+     (vm 'm OV noneV {'vnil [[] (someV (c 'vmap (c 'ventry 'k 'v (c 'vnil))))]
+                      'vmap [['e] (bindV '(CljM.assocC k v e) ['e2] (someV (c 'vmap 'e2)))]
+                      'vvec [['it] '(CljM.vecAssoc it k v)]}))
+   (defm 'CljM.dissocC '[[k CljM.V] [c CljM.V]] OV
+     (vm 'c OV noneV {'vnil [[] (someV (c 'vnil))]
+                      'ventry [['k2 'w 'r]
+                               (bindB '(CljM.keq k k2) ['q]
+                                      (list 'if 'q (someV 'r)
+                                            (bindV '(CljM.dissocC k r) ['r2] (someV (c 'ventry 'k2 'w 'r2)))))]}))
+   ;; a map of 9+ entries is a hash map; after dissoc its order is the hash order: no claim
+   (defm 'CljM.dissoc '[[m CljM.V] [k CljM.V]] OV
+     (vm 'm OV noneV {'vnil [[] (someV (c 'vnil))]
+                      'vmap [['e] (list 'if '(<= 9 (CljM.clen e)) noneV
+                                        (bindV '(CljM.dissocC k e) ['e2] (someV (c 'vmap 'e2))))]}))
+   (defm 'CljM.count '[[m CljM.V]] OV
+     (let [n (someV (c 'vlong '(Int.ofNat (CljM.clen it))))]
+       (vm 'm OV noneV {'vnil [[] (someV (c 'vlong 0))]
+                        'vlist [['it] n] 'vlseq [['o 'it] n] 'vvec [['it] n] 'vmap [['it] n] 'vset [['it] n]
+                        ;; a string: UTF-16 units, which are code points in the BMP
+                        'vstr [['s] (list 'if '(CljM.bmpL (String.toList s))
+                                          (someV (c 'vlong '(Int.ofNat (List.length (String.toList s))))) noneV)]})))])
+
+(defn model-forms
+  "The `a/defn ^:lean` forms defining `CljM.V` and the ops (G1 here, G2 in writ.lean.clj-model.colls),
+   in dependency order."
+  []
+  (concat
+   (value-forms)
+   (equality-forms)
+   (number-forms)
+   (lookup-forms)
+   (assoc-forms)
    ;; G2: sequences, maps, sets, higher-order functions, strings
    ((requiring-resolve 'writ.lean.clj-model.colls/model-forms))
    ;; G3: recursion
@@ -696,6 +720,32 @@
                            (if i (into (subvec ys 0 i) (subvec ys (inc i))) (reduced [::no]))))
                        (vec ys) xs))))
 
+(defn- strict-number=
+  "strict= when either side is a number."
+  [x y]
+  (cond
+    (and (integer? x) (integer? y)) (== x y)
+    (and (double? x) (double? y)) (or (and (Double/isNaN x) (Double/isNaN y))
+                                      (and (== x y) (= (str x) (str y))))
+    :else false))
+
+(defn- strict-coll=
+  "strict= when either side is a map or a set."
+  [x y]
+  (cond
+    (and (map? x) (map? y)) (and (= (count x) (count y))
+                                 (every? (fn [[k v]] (and (contains? y k) (strict= v (get y k)))) x))
+    (and (set? x) (set? y)) (same-elements? (seq x) (seq y))
+    :else false))
+
+(defn- strict-seq=
+  "strict= when either side is a seq kind; nil when neither is."
+  [x y]
+  (when (or (seq-kind x) (seq-kind y))
+    (and (= (seq-kind x) (seq-kind y))
+         (= (count x) (count y))
+         (every? true? (map strict= x y)))))
+
 (defn strict=
   "Clojure `=` that also keeps what `=` forgets but the EDN shows: a vector is not a seq, a
    list is not another seq, integers and doubles differ, 0.0 ≠ -0.0; NaN equals NaN. Maps and
@@ -704,19 +754,10 @@
   [x y]
   (cond
     (and (or (::unordered (meta x)) (::unordered (meta y))) (seq? x) (seq? y)) (same-elements? x y)
-    (and (integer? x) (integer? y)) (== x y)
-    (and (double? x) (double? y)) (or (and (Double/isNaN x) (Double/isNaN y))
-                                      (and (== x y) (= (str x) (str y))))
-    (or (number? x) (number? y)) false
-    (and (map? x) (map? y)) (and (= (count x) (count y))
-                                 (every? (fn [[k v]] (and (contains? y k) (strict= v (get y k)))) x))
-    (and (set? x) (set? y)) (same-elements? (seq x) (seq y))
-    (or (map? x) (map? y) (set? x) (set? y)) false
+    (or (number? x) (number? y)) (strict-number= x y)
+    (or (map? x) (map? y) (set? x) (set? y)) (strict-coll= x y)
     (and (map-entry? x) (map-entry? y)) (and (strict= (key x) (key y)) (strict= (val x) (val y)))
-    (and (seq-kind x) (seq-kind y)) (and (= (seq-kind x) (seq-kind y))
-                                         (= (count x) (count y))
-                                         (every? true? (map strict= x y)))
-    (or (seq-kind x) (seq-kind y)) false
+    (or (seq-kind x) (seq-kind y)) (strict-seq= x y)
     :else (= x y)))
 
 (defn agree?
