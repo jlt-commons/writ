@@ -124,7 +124,7 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "358457fd0a1dcefabeff96b5b0ba47ee1b38532ac3d0e3161fde3b550af52745"}
   {:path "src/writ/spec.clj"
-   :sha256 "eafe1a74175022bb7e90ce09de624a67a4b7424ad02aaa8ab43f4e89a9615db6"}
+   :sha256 "c1cb22a01a62b05be4710a6ca8977e3b0d953cecbb26093e80c5d12f625e4f37"}
   {:path "src/writ/spec/adequacy.clj"
    :sha256 "42f033b2655836fed81bdf670bebb3c65317191b3369d11ff7b908c833b3d09e"}
   {:path "src/writ/spec/calls.clj"
@@ -138,7 +138,7 @@
   {:path "src/writ/spec/graph.clj"
    :sha256 "a4ec73de2232f4260efed5c4f58906e65463faa016b322d64c2be26d4572e4ea"}
   {:path "src/writ/spec/instrument.clj"
-   :sha256 "418f9df8f4572f2d3cb864f43271e626982876afb875aaa8f82db2dc167e496e"}
+   :sha256 "9b025b04323fadc6b88a87953ae2a1fd90128c0df4cab430c1e5111c5bff3a8c"}
   {:path "src/writ/spec/laws.clj"
    :sha256 "7550e7b9f23460bbd5eaceddf16f41f5588c5931b5b8462aaaefae435be98679"}
   {:path "src/writ/spec/obligations.clj"
