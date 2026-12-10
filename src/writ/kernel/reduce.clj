@@ -355,7 +355,14 @@
                           rec-levels (e/const-levels rec-fn)]
                       (when (and (<= nfields (count major-args))
                                  (= (count rec-levels) (count (:level-params rec))))
-                        (let [rhs (e/instantiate-lparams (:rhs rule) (level-subst (:level-params rec) rec-levels))
+                        (let [rhs (if (empty? rec-levels)
+                                    (:rhs rule)
+                                    ;; the rule comes from this checker's (fixed) environment by the
+                                    ;; recursor's name, and rec-fn carries the levels: the key fixes the value
+                                    (let [^HashMap c (:rec-rhs-cache tc), k [rec-fn (:ctor rule)]]
+                                      (or (.get c k)
+                                          (let [v (e/instantiate-lparams (:rhs rule) (level-subst (:level-params rec) rec-levels))]
+                                            (.put c k v) v))))
                               rhs (e/mk-apps rhs (subvec rec-args 0 (+ (:num-params rec) (:num-motives rec) (:num-minors rec))))
                               ;; nested inductives: the constructor's parameters need not be the recursor's
                               rhs (e/mk-apps rhs (subvec major-args (- (count major-args) nfields)))]

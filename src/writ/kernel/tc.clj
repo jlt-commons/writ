@@ -54,6 +54,7 @@
     :whnf-core-cache (HashMap.)
     :whnf-cache (HashMap.)
     :unfold-cache (HashMap.)
+    :rec-rhs-cache (HashMap.)
     :infer-cache (HashMap.)
     :infer-only-cache (HashMap.)
     :success (HashSet.)
