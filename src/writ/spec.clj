@@ -44,7 +44,8 @@
   generators in writ.spec.gen and writ.spec.fit, evaluating laws in
   writ.spec.laws, the target's source in writ.spec.static, adequacy in
   writ.spec.adequacy, call graphs and machines in writ.spec.calls, state
-  graphs in writ.spec.graph and writ.spec.plan, instrument in
+  graphs in writ.spec.graph and writ.spec.plan, behaviour specs in
+  writ.spec.behaviour, instrument in
   writ.spec.instrument, the report in writ.spec.report, proofs in
   writ.spec.prove, obligations and records in writ.spec.obligations, more
   trials and vet in writ.spec.trials, test probes in writ.spec.probe, and
@@ -78,7 +79,8 @@
             [writ.spec.effects :as effects-ns]
             [writ.spec.fakes :as fakes]
             [writ.spec.recorded :as recorded-ns]
-            [writ.spec.values :as values]))
+            [writ.spec.values :as values]
+            [writ.spec.behaviour :as behaviour]))
 
 ;; --- the public vars of the namespaces this one is split into ----------------
 
@@ -145,6 +147,39 @@
       (fail! "`(spec)` in `" n "`: a spec namespace not named for its target must name "
              "the namespace it constrains, (spec my.ns)"))))
 
+(defn- spec-opts!
+  "Fail unless opts are options `spec` takes, for target."
+  [target opts]
+  (when-not (simple-sym? target)
+    (fail! "`spec` names a namespace symbol, had: `" (pr-str target) "`"))
+  (when-not (map? opts)
+    (fail! "`spec " target "` takes an options map after the namespace, had: " (pr-str opts)))
+  (when-let [bad (seq (remove #{:require :uses :test :baseline :in :out} (keys opts)))]
+    (fail! "`spec " target "` has unknown options: " (pr-str bad)
+           "; it takes :require, :uses, :test, :baseline, :in and :out"))
+  (when (and (contains? opts :baseline) (not (string? (:baseline opts))))
+    (fail! "`spec " target "` :baseline is the path of a record the check compares the spec with, had: "
+           (pr-str (:baseline opts))))
+  (when (contains? opts :require) (check-level! (str "`spec " target "`") (:require opts)))
+  (when (and (contains? opts :uses) (not (and (vector? (:uses opts)) (every? simple-sym? (:uses opts)))))
+    (fail! "`spec " target "` :uses takes a vector of spec namespaces, had: " (pr-str (:uses opts))))
+  (behaviour/interface! (str "`spec " target "`") opts)
+  (let [t (get opts :test true)]
+    (when-not (or (boolean? t) (map? t))
+      (fail! "`spec " target "` :test takes true, false or a map of `check` options, had: " (pr-str t)))))
+
+(defn- spec*
+  "What (spec target doc opts) expands to."
+  [target doc opts]
+  (spec-opts! target opts)
+  (let [t (get opts :test true)
+        spec-ns (ns-name *ns*)]
+    `(do (-register! '~spec-ns :target '~[target (cond-> (dissoc opts :test) doc (assoc :doc doc))])
+         ~(when t
+            `(clojure.test/deftest ~'writ-check
+               (let [r# (check '~spec-ns ~(if (map? t) t {}))]
+                 (clojure.test/is (:ok r#) (:message r#))))))))
+
 (defmacro spec
   "Name the namespace this spec constrains.  Comes first.
 
@@ -168,31 +203,25 @@
 
   With no namespace, (spec) or (spec {:require :proved}), the target is
   the spec namespace's own name without its -spec: my.sort-spec checks
-  my.sort."
+  my.sort.
+
+  A doc string may follow the namespace.  :in and :out give the spec's
+  interface, and make it a behaviour spec, whose `graph` is a graph of
+  steps (see writ.spec.behaviour):
+
+    (spec app.onboarding \"Sign a user up.\"
+      {:in {:request Request} :out {:done {:profile Profile} :error {:error Keyword}}})"
   ([] `(spec ~(default-target) {}))
-  ([target] (if (map? target) `(spec ~(default-target) ~target) `(spec ~target {})))
-  ([target opts]
-   (when-not (simple-sym? target)
-     (fail! "`spec` names a namespace symbol, had: `" (pr-str target) "`"))
-   (when-not (map? opts)
-     (fail! "`spec " target "` takes an options map after the namespace, had: " (pr-str opts)))
-   (when-let [bad (seq (remove #{:require :uses :test :baseline} (keys opts)))]
-     (fail! "`spec " target "` has unknown options: " (pr-str bad) "; it takes :require, :uses, :test and :baseline"))
-   (when (and (contains? opts :baseline) (not (string? (:baseline opts))))
-     (fail! "`spec " target "` :baseline is the path of a record the check compares the spec with, had: "
-            (pr-str (:baseline opts))))
-   (when (contains? opts :require) (check-level! (str "`spec " target "`") (:require opts)))
-   (when (and (contains? opts :uses) (not (and (vector? (:uses opts)) (every? simple-sym? (:uses opts)))))
-     (fail! "`spec " target "` :uses takes a vector of spec namespaces, had: " (pr-str (:uses opts))))
-   (let [t (get opts :test true)
-         spec-ns (ns-name *ns*)]
-     (when-not (or (boolean? t) (map? t))
-       (fail! "`spec " target "` :test takes true, false or a map of `check` options, had: " (pr-str t)))
-     `(do (-register! '~spec-ns :target '~[target (dissoc opts :test)])
-          ~(when t
-             `(clojure.test/deftest ~'writ-check
-                (let [r# (check '~spec-ns ~(if (map? t) t {}))]
-                  (clojure.test/is (:ok r#) (:message r#)))))))))
+  ([target] (cond (map? target) `(spec ~(default-target) ~target)
+                  (string? target) `(spec ~(default-target) ~target {})
+                  :else `(spec ~target {})))
+  ([target opts] (cond (string? target) `(spec ~(default-target) ~target ~opts)
+                       (string? opts) `(spec ~target ~opts {})
+                       :else (spec* target nil opts)))
+  ([target doc opts]
+   (when-not (string? doc)
+     (fail! "`spec " target "` takes a doc string between the namespace and its options, had: " (pr-str doc)))
+   (spec* target doc opts)))
 
 (defmacro data
   "Declare a datatype the target's values use, as writ.defn/data.
@@ -613,6 +642,8 @@
       (fail! where " :decreases must be a nonempty vector of integer expressions"))
     `(-register! '~(ns-name *ns*) :loop-spec '~{:fn f :bindings bindings :opts opts})))
 
+(declare state-graph)
+
 (defmacro graph
   "The rules of the problem's state graph.  Its states are types, most
   often refinements, and its steps are the `ann`s of the target's fns: a
@@ -643,7 +674,23 @@
 
   :actors {:type User :role :role} names the argument that acts, by its
   type, and the key of it that holds its role; an ann's :by #{:owner}
-  then says which roles may take the step."
+  then says which roles may take the step.
+
+  In a behaviour spec, one whose `spec` gives :in or :out, the graph is
+  its steps instead, each mapping its outcomes to the next step or to an
+  outcome in :out; the first step is the entry:
+
+    (graph
+      parse-request    {:ok validate-session, :bad :error}
+      validate-session {:authorized fetch-profile, :unauthorized :error}
+      fetch-profile    {:found :done, :not-found :error})"
+  [& args]
+  (if (behaviour/behaviour? (get @registry (ns-name *ns*)))
+    `(-register! '~(ns-name *ns*) :behaviour-graph '~(behaviour/parse-graph args))
+    (apply state-graph args)))
+
+(defn- state-graph
+  "What (graph nm rules) expands to in a spec with no :in or :out."
   [nm rules]
   (when-not (simple-sym? nm)
     (fail! "a `graph` name must be a simple symbol: `" (pr-str nm) "`"))

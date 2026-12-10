@@ -422,7 +422,7 @@
         (recur (into (pop todo) ts) (into seen ts)))
       seen)))
 
-(defn- find-cycle
+(defn find-cycle
   "The first loop a depth-first walk from `from` runs into, as the path
   around it, [a b a]; nil when every walk ends."
   [edges from]

@@ -349,6 +349,10 @@ A spec namespace requires `writ.spec` and uses these forms.
   through `f`. See [Flows](#flows).
 - `(machine name {...})` states that a fn steps a state machine by a
   transition table. See [Machines](#machines).
+- `(spec my.app "doc" {:in {...} :out {...}})` makes a behaviour spec,
+  whose `(graph step {outcome next} ...)` maps each step's outcomes to
+  the next step or to one of the spec's outcomes. See
+  [Behaviour specs](#behaviour-specs).
 - `(assume ns/f [A -> R])` and `(assume name proposition)` state what the
   spec takes as given about code writ does not check. See
   [Assumptions](#assumptions).
@@ -1841,6 +1845,91 @@ A flow names only parameters and fns; a name that is neither, or a
 parameter count that doesn't match, fails the check. Like `calls`, a flow
 may be about a fn of another namespace, such as an effect shell. A fn a
 flow names is a step of the plan, like a graph's step fns.
+
+### Behaviour specs
+
+A behaviour spec says what a program does as a graph of steps: which
+outcome of each step leads where. Its header gives its interface, what
+it takes and the outcomes it ends in, and its graph comes first after it:
+
+```clojure
+(spec writ.spec-demo.onboarding
+  "Sign a user up from an HTTP request."
+  {:in  {:request {:user-id Int, :token String}}
+   :out {:done  {:profile {:email String, :name String}}
+         :error {:error Keyword}}})
+
+(graph
+  parse-request    {:ok validate-session, :bad :error}
+  validate-session {:authorized fetch-profile, :unauthorized :error}
+  fetch-profile    {:found :done, :not-found :error})
+```
+
+A header with `:in` or `:out` is what makes a spec a behaviour spec; the
+doc string is optional, and `:require`, `:uses` and the rest still work.
+Each line of the graph is a step, a fn of the target, and a map from its
+outcomes to the next step or to an outcome in `:out`. The first step is
+the entry, and it takes a map `:in` describes. A step says which outcome
+it came to with a tagged return: `[:found profile]`, or a `data`
+constructor named for the outcome (`[:NotFound]` for `:not-found`). The
+value after the tag is what the edge passes to the next step.
+
+These are checked before anything runs, each reported by the step it is
+about:
+
+- every step is a fn of the target (an arity of a multi-arity fn counts);
+- every edge leads to a step or to an outcome in `:out`, and every
+  outcome in `:out` is reached by some edge;
+- every step is reached from the first, and from every step some
+  outcome in `:out` can be reached:
+
+  ```
+  from step `validate-session` no outcome in :out can be reached: it loops validate-session -> fetch-profile -> validate-session
+  ```
+
+Then each step is two kinds of law. `onboarding:validate-session` says
+that every input reaching the step gives one of its outcomes, so a
+session check that comes back `[:expired ...]` fails it. And each edge,
+`onboarding:validate-session:unauthorized`, says some input gives that
+outcome, so an edge the code never takes fails too:
+
+```
+law `onboarding-never:parse-request:bad` fails
+  the graph says parse-request can give :bad, but no generated input makes it
+```
+
+The first step's inputs are drawn from `:in`. A later step's are drawn
+from its `ann`, when it has one of one parameter; otherwise they are the
+values runs from `:in` carry to it, walking the graph through the real
+fns. A step needs no `ann`, and a fn the graph names is not reported as
+unspecified.
+
+A step may be another behaviour spec, named by its target namespace. Its
+outcomes are that spec's `:out` keys, and the edges must map exactly
+those. A spec may not contain itself, directly or through others:
+
+```clojure
+(spec writ.spec-demo.enrol
+  "Sign a user up, then give them a seat."
+  {:in  {:request {:user-id Int, :token String}}
+   :out {:enrolled {:email String} :refused {:reason Keyword}}})
+
+(graph
+  writ.spec-demo.onboarding {:done seat, :error :refused}
+  seat                      {:seated :enrolled, :full :refused})
+```
+
+The outer spec checks only its own steps; the nested spec is checked in
+its own namespace. `(all a b)`, `(any a b)` and `(join a b)`, steps that
+run at once, are part of the form but refused for now.
+
+This is the first part of the design in
+`docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`. What is still
+coming: checking that the code's routing is the graph's, `ensures`,
+`when`, `changes` and `at` on steps, properties over whole runs, the
+shapes `:out` gives, the data chain between steps, an executor, and the
+move of `graph`, `machine` and `flow` onto this form. A spec without
+`:in` or `:out` keeps the graph of [The state graph](#the-state-graph).
 
 ## Running the check
 

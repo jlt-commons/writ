@@ -16,6 +16,7 @@
             [writ.spec.calls :refer [reach-path wide-graph]]
             [writ.spec.graph :refer [ensures-laws graph-edges graph-obligations total-laws]]
             [writ.spec.plan :refer [sig-str]]
+            [writ.spec.behaviour :refer [behaviour-laws graph-name]]
             [writ.spec.instrument :refer [assumed-var]]))
 
 ;; --- obligations and records ------------------------------------------------------
@@ -225,6 +226,10 @@
                  o (concat (graph-law-obligations e refs law-oids fns-of g)
                            (graph-shape-obligations e g))]
              o)
+           ;; the laws' names and texts are the spec's own; their props, which
+           ;; name the spec namespace, are only read for the fns they call
+           (for [{:keys [name oid prop explain]} (behaviour-laws nil e)]
+             {:id oid :kind :behaviour :of (graph-name e) :law name :fns (fns-of prop) :text explain})
            (for [f (distinct (map first (:flows e)))]
              {:id (str "flow." f) :kind :flow :of f :fns #{f} :text (str "the path data takes through " f)})
            (for [[f gs] (:calls e)]
@@ -246,7 +251,8 @@
   guard.graph.state.f (and .n for each clause), refused.graph.state.f,
   frame.graph.state.f, ensures.f,
   invariant.graph.state, reach.graph, start.graph, final.graph,
-  never.graph.a.b, before.graph.a.b, runs.graph, flow.f, calls.f,
+  never.graph.a.b, before.graph.a.b, runs.graph, behaviour.graph.step(.outcome),
+  flow.f, calls.f,
   machine.m, question.q, assume.ns/f and assume.name.  :fns are the
   signed fns it names.  The target
   need not exist."
