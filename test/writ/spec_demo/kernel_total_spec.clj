@@ -2,7 +2,7 @@
   "A spec that asks for :total, whose laws writ proves, but two of whose fns writ only
    tests for totality: double-all and label, which writ's kernel proves total
    (writ.lean.clj-model-laws-test)."
-  (:require [writ.spec :refer [spec data ann law graph]]))
+  (:require [writ.spec :refer [spec data ann law]]))
 
 (spec writ.spec-demo.kernel-laws {:require :total})
 
@@ -14,8 +14,6 @@
 (ann label [{:name String :n Nat} -> String])
 (ann shape-area [Shape -> Nat])
 (ann clamp [Int Int Int -> Int])
-
-(graph labelling {:states {:list (List Nat), :label String} :edges {}})
 
 (law add-commutes (forall [a Int, b Int] (= (add a b) (add b a))))
 
