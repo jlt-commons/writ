@@ -705,7 +705,12 @@
 
 ;; --- declarations ------------------------------------------------------------------------
 
-(defn- check-no-fvar! [nm x]
+(defn- check-no-fvar!
+  "Lean's check_no_metavar_no_fvar: a declaration is closed and holds no
+  metavariable, of an expression or a universe."
+  [nm x]
+  (when (e/has-mvar? x)
+    (throw (kernel-error :has-mvar (str "declaration `" nm "` has metavariables") {:name nm})))
   (when (e/has-fvar? x)
     (throw (kernel-error :has-fvar (str "declaration `" nm "` has free variables") {:name nm}))))
 

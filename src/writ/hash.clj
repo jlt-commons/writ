@@ -55,9 +55,14 @@
                 hs (range 64))]
     (mapv (fn [x y] (u32 (+ x y))) hs [a b c d e f g h])))
 
+(defn sha256-bytes
+  "The SHA-256 of byte array or byte seq bs, as 64 lowercase hex digits."
+  [bs]
+  (let [bs (map #(bit-and % 0xFF) bs)]
+    (apply str (map #(format "%08x" %)
+                    (reduce compress h0 (partition 64 (padded bs)))))))
+
 (defn sha256
   "The SHA-256 of string s, as 64 lowercase hex digits."
   [s]
-  (let [bs (map #(bit-and % 0xFF) (.getBytes (str s) "UTF-8"))]
-    (apply str (map #(format "%08x" %)
-                    (reduce compress h0 (partition 64 (padded bs)))))))
+  (sha256-bytes (.getBytes (str s) "UTF-8")))

@@ -1522,6 +1522,133 @@ cited lemma that was not verified earlier or named as an assumption. The
 content id detects edits, but is not itself evidence: a changed bundle with a
 recomputed id still has to replay.
 
+#### Laws checked by writ's kernel
+
+`:kernel true` takes each law writ proved or tested further, to writ's own
+port of Lean 4's kernel (`writ.kernel`):
+
+```clojure
+(spec/check 'my.sort-spec {:kernel true :bundle "sort-proof.edn"})
+;; each law's :kernel is {:status :kernel-checked ...}
+;;                    or {:status :not-checked :reason :script-failed ...}
+;; the report's :kernel is {:checked 5 :tested-checked 2 :laws 6 :not-checked {:script-failed 1}}
+```
+
+The law `(forall [x T ...] body)` becomes a Clojure function of its bound
+variables that returns true when the body holds and throws when it does not.
+writ translates it, with the target's fns and the spec's helpers it calls,
+into its Lean model of Clojure, and proves that the model answers `some true`
+on every input of the law's types, in each representation writ's generator
+draws (a `(List T)` as a vector, a list, a lazy seq and nil). The model's
+script proves it and the kernel checks the proof. A law is `:kernel-checked`
+only when its theorems rest on no axiom beyond `propext`, `Quot.sound` and
+`Classical.choice`.
+
+That goal is stronger than what a writ proof says. A writ proof holds on the
+inputs where the law's terms return (writ's trials catch the inputs where they
+throw); the kernel's goal also says the body never throws, since the model's
+`none` is either a throw or no claim and can't be told apart. A proved law
+whose terms throw on some input is not kernel-checked.
+
+A law writ only tested is attempted too, and when the kernel checks it the
+report says so: `proved by the kernel, though writ only tested them (2; their
+status is still writ's): ...`. Its `:status` stays `:tested` and `:require
+:proved` is not met by it; the kernel's verdict is only its `:kernel` entry.
+`{:kernel {:attempt :proved}}` takes only the proved laws (the tested ones are
+then `:not-proved`).
+
+`throws?` in a law means what writ means by it: true when evaluating the
+expression (realising every lazy seq in its value) throws anything but a writ
+error, false when it returns. A law that uses it is first tried with `(throws?
+e)` as `(let [_ e] false)`: where the model answers for `e`, Jolt returns and
+`throws?` is false. That checks a law that says nothing throws, `(forall [x
+Nat] (not (throws? (f x))))`. When that fails the law is tried again in throw
+mode, where the model's result tells a throw from no claim (`ret v`, `thr` or
+`nc`): `throw` (of a value, or of an `ex-info` whose data cannot carry
+`:writ/error`), a fn called with an arity it lacks, `case` with no matching
+clause, and the ops that throw on bad arguments (`+ - * < <= > >= inc dec
+zero? pos? neg?` on a non-number, `count`, `seq`, `first`, `rest` and the
+other seq readers of a boolean, number, char, keyword or symbol, `nth`
+outside the collection, past int range or at an index that is no number,
+calling nil, a number, a string or a seq, a vector outside its indexes, or any
+value with 0 or 3+ arguments) are a throw, each checked against Jolt. So
+`(forall [x Int] (= (throws? (non-neg x)) (< x 0)))` is kernel-checked. A throw
+inside a fn passed to `mapv`, `filterv`, `reduce`, `some`, `every?` or
+`group-by` is a throw where Jolt reaches it: in order over an ordered
+collection, stopping where `some` and `every?` stop. `map`, `filter`, `remove`
+and `keep` are lazy, and Jolt realises a vector's elements in chunks of 32, so
+their callbacks' throws are a throw only where the whole seq is realised (the
+argument of `throws?`, through `let`, `if` and macros) and no claim elsewhere,
+as is any throw over a hash-ordered collection. Recursion (a loop, a letfn, a
+recursive fn) runs on fuel in throw mode too: a throw in it is a throw, and
+running out of fuel is no claim. So `(forall [xs (List Int)] (= (throws? (mapv
+non-neg xs)) (boolean (some neg? xs))))` is checked, by induction on the list;
+a law that needs an argument about a recursion's whole run (a recursive fn's
+throw for every list) is not yet, and a law the model cannot show is
+`:not-checked` with reason `:throws`. So is a law that is false in the
+model: `(= (throws? (at v i)) (>= i (count v)))`, with `at` reading `(nth v
+i)`, is, since past int range `nth` throws on Jolt whatever the count (a vector
+longer than 2^31 throws at an index inside it); with `(< i 1000)` as a
+hypothesis it is checked. The kernel's `throws?` is about plain Clojure: an
+argument that breaks a signature is a writ error to writ but a throw to the
+model, and only laws writ itself proved or tested are attempted.
+
+A variable of fn type, `(forall [p (-> Nat Bool) xs (List Nat)] ...)`, is
+every Lean function `Nat → Bool`, handed to the code as a fn that decodes its
+argument and encodes its answer: writ draws pure fns that never throw, so
+every fn it draws is covered. Its arguments and result are Nat, Int, Bool,
+String, Keyword or Symbol (a result with several representations, such as a
+list, is `:unsupported-type`). A call passing the fn to the target's own fn
+inlines that fn's source; a recursive one is refused. So ref's
+`(every? p (keep-where p xs))` is checked, by induction on the list. A
+component's `f:keeps-requires` is checked with each of the component's fns
+modelled as writ wraps it, throwing where its `:requires` fails, so the
+theorem that `f` returns says every call meets it.
+
+A graph's obligations (an edge lands in its targets, keeps its frame, does
+what the model's step does, is refused where its guard fails, two cases never
+hold at once) and a recursive call's termination obligations are ordinary laws
+over the state's and the arguments' types, `(forall [s Open amt Nat] ...)`,
+and are taken like any other, a refinement's predicate a hypothesis. A law
+whose hypothesis writ found a witness for is checked for its proposition; the
+witness stays writ's.
+
+The other laws say why they are not: `:unsupported-type` (a type the model has
+no codec for: `Any`, maps, sets, doubles, recursive data, lists of compound
+values), `:unsupported-form` (a form the translator refuses, or a fn whose
+source it cannot read: it never assumes one), `:script-failed`, `:budget` (60 s
+a law by default; `{:kernel {:budget-ms 20000}}`), `:throws`, `:out-of-scope`
+(a nested `forall`, and an `exists` such as a step that is taken or a guard
+some value passes),
+`:not-proved` (only tested, under `:attempt :proved`) and `:not-attempted`
+(failed, vacuous, closed or witnessed). It changes no law's `:status` and
+nothing `:require` asks. The first law of a process waits about a minute while
+the kernel admits Lean's Init.
+
+What a kernel-checked law rests on is in [the trusted-base
+inventory](docs/trusted-base.md#kernel-checked-laws): the kernel is checked
+code; that writ's model of Clojure and its translator are faithful to Jolt is
+tested against Jolt by kernel evaluation, not proved.
+
+A bundle written with `:kernel` keeps the kernel evidence in a file of its own
+beside it, `<bundle>.kernel.edn` (`sort-proof.edn.kernel.edn` above): the
+theorems of every law the kernel checked, proved or tested, every declaration
+beyond Init they use as a lean4export export, and per law its theorems' names,
+models and codecs. It is about a megabyte, so the
+bundle carries only `:kernel {:file "sort-proof.edn.kernel.edn" :sha256 "..."
+:laws [...]}`, which its id covers. `bundle/verify` reads the file from beside
+the bundle, refuses it when its sha256 is not the one named (an edited file,
+or another bundle's), and has the kernel admit it again (`:kernel-checked` in
+its result; `:kernel-tested` lists those writ only tested, which the bundle
+carries no replayable proof of). When the file is missing the bundle's laws still replay, but no
+law is reported kernel-checked: `:kernel-checked []` and `:kernel-unverified
+{:reason :evidence-missing :laws [...]}`. A bundle value given to `verify` has
+no place beside it, so `(bundle/verify b {:kernel-file f})` names the file.
+
+`jolt -M:bench --kernel DIR` tables, per spec, the proved and the tested laws
+the kernel checked and why the others were not (`--kernel-proved` for the
+proved ones only).
+
 A positional shared-EDN encoding was measured on five real exports in
 `bench/bundle-baseline.edn`. It replayed correctly with comparable
 verification time, but grew the corpus from 59,487 to 137,991 bytes instead of

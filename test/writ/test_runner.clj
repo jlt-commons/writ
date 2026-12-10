@@ -9,14 +9,19 @@
                                      shard i of n taking every nth test
 
   Exits non-zero on any failure."
-  (:require [clojure.java.shell :as sh]
+  (:require [clojure.java.io :as io]
+            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :as t]))
 
 (def test-namespaces
-  '[writ.check-test writ.lower-test writ.book-test writ.measure-test writ.termination-test writ.loop-test writ.gaps-test writ.spec-test writ.prove-test writ.evidence-test
-    writ.graph-test writ.solve-test writ.symbolic-test writ.proof-test writ.flow-test writ.shell-test
-    writ.bench-test writ.domain-test writ.record-test writ.assume-test writ.frame-test writ.entity-test writ.ensures-test writ.throws-test writ.elicit-test writ.actors-test writ.starved-test writ.speed-test writ.vet-test writ.compose-test writ.draws-test writ.contract-replay-test writ.bundle-test writ.assumption-profile-test writ.reuse-test writ.pattern-test writ.trusted-base-test writ.kernel.level-test writ.kernel.export-test writ.kernel.tc-test writ.kernel.inductive-test writ.kernel.acceptance-test writ.kernel.soundness-test writ.kernel.admission-test writ.kernel.reduce-test writ.kernel.typechecker-test writ.kernel.replay-test writ.kernel.expr-test])
+  "Every namespace in a test/**/*_test.clj file, so a new test file runs without being listed."
+  (->> (file-seq (io/file "test"))
+       (map str)
+       (filter #(str/ends-with? % "_test.clj"))
+       sort
+       (keep #(second (re-find #"\(ns\s+([^\s)]+)" (slurp %))))
+       (mapv symbol)))
 
 (def ^:private shards
   "How many processes a slow namespace is split over."

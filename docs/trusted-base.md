@@ -41,10 +41,109 @@ The manifest covers these parts of an end-to-end code claim:
   Bool are admitted only with exactly their constructors, and each operation
   only as a safe definition whose defining equations the kernel checks
   definitionally. Any other declaration under a reserved name is refused.
-- **Portable evidence:** `writ.bundle`, `writ.canonical`, and `writ.hash`.
+  `writ.kernel.init-env` admits Lean's Init from its export.
+  Expression and universe metavariables exist in its terms only for the
+  untrusted meta layer (`writ.lean.*`); admission refuses any declaration
+  that holds one.
+- **Portable evidence:** `writ.bundle`, `writ.bundle.kernel`, `writ.canonical`,
+  and `writ.hash`.
   Bundle decoding and content identity are checked, but replay remains the
   evidence. Retrieval, cache metadata, benchmarks, and content IDs by themselves
   are not trusted evidence.
+
+## Kernel-checked laws
+
+`(writ.spec/check spec-ns {:kernel true})` takes each law writ proved or
+tested to writ's kernel (`{:kernel {:attempt :proved}}`: the proved ones only)
+and marks it `:kernel-checked` or `:not-checked` with a reason. A tested law the
+kernel checks keeps writ's `:status`; the kernel's verdict is its `:kernel`
+entry, and `:require` is judged on writ's status alone. What a
+`:kernel-checked` law rests on, precisely:
+
+- **Checked, and trusted:** `writ.kernel.*` (pinned above) admitted every
+  declaration involved and checked the proof of each theorem, on top of Lean's
+  Init as `writ.kernel.init-env` reads it from the export
+  `resources/writ/kernel/init.ndjson.gz`, which the kernel admits too and
+  the manifest pins by its bytes (`:bytes? true`). The
+  theorems rest on no axiom beyond `propext`, `Quot.sound` and
+  `Classical.choice`; a law whose theorems use any other (`sorryAx` included)
+  is not marked checked.
+- **What the theorem says:** for every input of the law's types, in every
+  representation writ's generator draws (a list as a vector, a list, a lazy
+  seq or nil, for instance), writ's model of Clojure, run on the law's
+  translation, answers `some true`: the law's body runs without throwing and is
+  truthy. It is a claim about the model, and a stronger one than a writ proof,
+  which holds on the inputs where the law's terms return. A binder of fn type
+  `(-> A … B)` is a Lean function `A → … → B`, every one of them, handed to the
+  model through its codec `CljM.encFn_<A…B>` as a model function that decodes
+  its arguments and encodes the result (no claim on an argument no decoder
+  takes, or on another number of arguments); the codec's type is then
+  `(A → … → B) → CljM.V → … → Option CljM.V`, which `writ.bundle.kernel` takes
+  as a codec as well as one into `CljM.V`. writ's generator draws pure fns that
+  answer the same arguments the same way, never throwing, so the theorem covers
+  every fn it draws.
+- **A component's `:requires`:** a law `f:keeps-requires` says `f` returns
+  when writ has wrapped each fn of the components the spec builds on to throw
+  where its `:requires` fails. The law route models that wrapping: each such
+  fn's source is modelled as `(if (requires args) (f args) (throw …))`, at
+  every call of it (the component's calls of its own fns too, which writ does
+  not check, so the claim is the stronger one), and the law is the plain
+  statement that `f` returns. The component fns' argument and result types and
+  their `:ensures`, which writ's wrapping checks too, are not modelled: they
+  are the component spec's to hold.
+- **`throws?`:** writ's `(throws? e)` is true when evaluating `e` (realising
+  every lazy seq in its value) throws anything but a writ error, false when it
+  returns. The law route first models it as `(let [_ e] false)`: the model
+  answers `some v` for `e` only when Jolt returns a value whose EDN is `v`, so
+  where it answers, `throws?` is false. A law that this does not prove is tried
+  in throw mode (`writ.lean.clj-model.throws`): the law is translated to a
+  result `ret v | thr | nc` and its model is `R.toOpt` of it (`ret v` is `some
+  v`, a throw and no claim are `none`), so the theorem's statement, and what
+  `writ.bundle.kernel` checks, are unchanged. `thr` comes only from `throw`
+  (of a model value, or an `ex-info` whose data cannot hold `:writ/error`), an
+  arity a fn literal or defn lacks, `case` with no match, and the throw
+  predicates of the ops (`thrNum1`, `thrNum2`, `thrCount` (also for `seq` and
+  the ops that seq their argument), `thrNth`, `thrInvoke`, `thrInvoke3`), each
+  true only where Jolt throws; `throws?` of `thr` is true. `mapv`, `filterv`,
+  `reduce`, `some`, `every?` and `group-by` take a callback answering a
+  result, and a throw in it is `thr` in the order Jolt calls it (no claim over
+  a hash-ordered collection); the lazy `map`, `filter`, `remove` and `keep`
+  give `thr` only where the whole seq is realised (the tail of `throws?`'s
+  argument), since Jolt realises a vector in chunks of 32. A recursive group
+  runs on `CljM.rfix<k>`: a throw in it is `thr`, out of fuel is no claim. That
+  `thr` means Jolt throws is tested against Jolt (`writ.lean.clj-model-throws-test`),
+  not proved, as the rest of the model. The model's `throws?` is about plain
+  Clojure: a call that breaks a signature throws a writ error under writ, and
+  the model counts it a throw; laws writ did not prove or test are not attempted.
+- **Not proved, tested:** that the model is faithful to Jolt; that the
+  translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
+  source into the model correctly; and that `writ.lean.clj-model.laws` turns the
+  law into the right Clojure function and covers its types' representations
+  (an `=>` whose hypothesis is false holds, a refinement's predicate is a
+  hypothesis). The model and translator are checked against Jolt by kernel
+  evaluation (`writ.lean.clj-model-test`, `-contract-test`, `-colls-test` and
+  the rest), on chosen and random values, and the law route by
+  `writ.lean.clj-model-laws-test`; none of it is proved. Where the model makes
+  no claim it answers `none`, and a law that would need such a case is not
+  checked, but a wrong `some` in the model, or a wrong translation, would make a
+  wrong law checked. The model's claims are about Jolt, not the JVM (Jolt's boxed
+  arithmetic promotes past long range).
+- **Untrusted:** the tactics and the model's proof script, and the export
+  writer `writ.lean.export`. They only produce terms; the kernel checks them.
+
+A bundle written with `:kernel` names its kernel evidence, a file beside it
+(`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init
+they use as a lean4export export, and per law its theorems, models and codecs),
+by the sha256 of the file's bytes and the laws it checks, in its `:kernel`; the
+bundle's id covers that reference. `writ.bundle/verify` refuses a file whose
+sha256 is not the one named, or whose laws are not the ones named, and then has
+`writ.bundle.kernel` (pinned) admit it again with `writ.kernel` on top of Init,
+refuse any axiom, quotient, unsafe or partial declaration in it, and hold each
+theorem's statement to the conformance statement of its model and codecs. When
+the file is missing, no law is reported kernel-checked (`:kernel-unverified`
+says why); the rest of the bundle still replays. It does not re-run the
+translator: that the model definitions carried are the law and the code is
+re-established only by checking the spec again from its sources.
 
 Pinning a namespace means any change there gets an explicit trust review, even
 when the changed function is an untrusted search helper sharing the file.
@@ -73,3 +172,12 @@ functions follow the structure of Lean 4's kernel and Ansatz's port of it, so
 each can be read side by side with the code it was ported from; splitting them
 to meet the limits would cost that, and every such change would be a trusted
 change.
+
+The meta layer ported from Ansatz (`src/writ/lean/`: the elaborator, tactics,
+simp and the rest) is left out too, for the first of those reasons: it keeps
+Ansatz's and Lean's structure so the two can be compared. It is not trusted;
+the kernel checks what it produces. The Clojure model
+(`src/writ/lean/clj_model.clj` and `src/writ/lean/clj_model/`) is writ's own
+and stays under the limits. CI lists the excluded `src/writ/lean/` files and
+directories one by one, so a new file there is measured unless it is added to
+that list.
