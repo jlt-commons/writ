@@ -111,6 +111,20 @@
            (:kind (rejection (str header "{\"ie\":0,\"sort\":0}\n"
                                   "{\"ie\":1,\"letE\":{\"name\":0,\"type\":0,\"value\":0,\"body\":0,\"nondep\":\"false\"}}\n")))))))
 
+(deftest far-ids-are-stored-not-padded
+  (testing "an id two billion past the end is read at once, and resolves"
+    (let [t0 (System/currentTimeMillis)
+          [d] (read-str (str header
+                             "{\"in\":2000000000,\"str\":{\"pre\":0,\"str\":\"x\"}}\n"
+                             "{\"ie\":2000000001,\"sort\":0}\n"
+                             "{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":2000000000,\"type\":2000000001}}\n"))]
+      (is (= "x" (str (:name d))))
+      (is (e/sort? (:type d)))
+      (is (< (- (System/currentTimeMillis) t0) 5000))))
+  (testing "an id past the end that was never defined is still unknown"
+    (is (= :malformed-export (:kind (rejection (str header "{\"in\":5000,\"str\":{\"pre\":0,\"str\":\"x\"}}\n"
+                                                     "{\"ie\":0,\"const\":{\"name\":4999,\"us\":[]}}\n")))))))
+
 (deftest a-lone-partial-definition-is-a-mutual-block
   (let [group #'x/group-mutual
         d (fn [s safety all] {:kind :def :name (n/from-string s) :safety safety :all (mapv n/from-string all)})]

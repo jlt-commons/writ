@@ -25,7 +25,7 @@
   {:path "src/writ/kernel/env.clj"
    :sha256 "8d1b7d2756e017d590f9051afa35db03bfaacfbe98dfae811bf0b0ea0241809e"}
   {:path "src/writ/kernel/export.clj"
-   :sha256 "87e873836a609e08df37f74e3b3df8713b35f58fe21841d321b095ab57a842c0"}
+   :sha256 "ed3dfc3a100bc996a03370b2a5c6287170e980d5f11fe512ca681cb62309df9d"}
   {:path "src/writ/kernel/expr.clj"
    :sha256 "39df79021bf60786673a4ec1c249a8b63449c39e457602d79bb235ee49e098d9"}
   {:path "src/writ/kernel/inductive.clj"
