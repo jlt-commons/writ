@@ -39,6 +39,7 @@
              written-weakenings]]
             [writ.spec.trials :refer [more-trials vet]]
             [writ.spec.behaviour :as behaviour]
+            [writ.spec.returns :refer [target-defns]]
             [writ.spec.probe :refer [component-reach coverage-notes install-check-probes probe-tie-sorts
              tie-flips tie-trials with-coverage-notes]]))
 
@@ -203,11 +204,17 @@
      :timings #(assoc @clock :total (quot (- (System/nanoTime) t0) 1000000))}))
 
 (defn- with-graph-errors
-  "Static result st, failed with what is wrong with e's behaviour graph."
+  "Static result st, failed with what is wrong with e's behaviour graph
+  and the outcomes its steps' code returns; else with :open-outcomes,
+  the steps whose outcomes the code does not show."
   [st e]
-  (if-let [errs (and (:ok st) (seq (behaviour/graph-errors e (set (keys (:defns st))))))]
-    {:ok false :error (str/join "\n" errs)}
-    st))
+  (let [errs (when (:ok st) (seq (behaviour/graph-errors e (set (keys (:defns st))))))
+        reading (when (and (:ok st) (not errs) (:behaviour-graph e))
+                  (behaviour/outcome-reading e (target-defns (:target e)) (refines-of e)))]
+    (cond errs {:ok false :error (str/join "\n" errs)}
+          (seq (:errors reading)) {:ok false :error (str/join "\n" (:errors reading))}
+          (seq (:open reading)) (assoc st :open-outcomes (:open reading))
+          :else st)))
 
 (defn- step-fn?
   "Is defn nm, or the fn it is an arity of, a step of e's behaviour graph?
@@ -230,7 +237,8 @@
         static (timed :static #(with-graph-errors (static-check e) e))
         ambiguous (when (:ok static) (ambiguous-names e spec-ns))
         base (cond-> {:spec spec-ns :target target
-                      :static (if (:ok static) {:ok true} static)
+                      :open-outcomes (vec (:open-outcomes static))
+                      :static (if (:ok static) {:ok true} (dissoc static :open-outcomes))
                       :unspecified (vec (sort (for [[nm private?] (:defns static)
                                                      :when (and (not private?) (not (contains? anns nm))
                                                                 (not (step-fn? e nm)))]
@@ -250,14 +258,14 @@
 (defn- all-laws
   "Every law a check runs: the deferred termination laws, then laws, the
   spec's ensures, its components' laws and its graphs' obligations."
-  [spec-ns e deferred laws refs]
+  [spec-ns e deferred laws refs opts]
   (-> (vec deferred)
       (into (vec laws))
       (into (ensures-laws e))
       (into (total-laws e))
       (into (component-laws e))
       (into (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))
-      (into (behaviour/behaviour-laws spec-ns e))))
+      (into (behaviour/behaviour-laws spec-ns e opts))))
 
 (defn- numeric-fns-of
   "The fns anns signs as giving a number."
@@ -292,7 +300,7 @@
 (defn- with-check-env
   "State st with what the laws are run in: the types, every law, the
   names they may call and the context their trials draw in."
-  [{:keys [e spec-ns target anns data proof-e static laws] :as st}]
+  [{:keys [e spec-ns target anns data proof-e static laws opts] :as st}]
   (let [refs (refines-of e)
         tenv (type-env-of e spec-ns)
         data-tenv (tenv-of data)
@@ -304,7 +312,7 @@
                                       :let [h (get-in proof-e [:decreases-via fn])]
                                       :when h]
                                   [name h]))
-        laws (all-laws spec-ns e deferred laws refs)
+        laws (all-laws spec-ns e deferred laws refs opts)
         _ (validate-law-names! laws)
         publics (set (keys (ns-publics (the-ns target))))
         interns (set (keys (ns-interns (the-ns spec-ns))))
@@ -325,9 +333,15 @@
   [{:keys [ctx trials seed max-size]}
    {:keys [name explain graph total totality lemma step-of witness guard-law example termination] f :fn} qp]
   (cond-> (let [t (System/nanoTime)
-                r (binding [*unprobed* (boolean totality)]
-                    (test-law ctx {:name name :prop qp :witness witness :termination termination}
-                            {:trials trials :seed seed :max-size max-size}))
+                cut-offs (atom [])
+                ;; a law whose walk of a behaviour graph was cut off
+                ;; is neither passed nor failed
+                r (binding [*unprobed* (boolean totality)
+                            behaviour/*cut-offs* cut-offs]
+                    (behaviour/inconclusive
+                      (test-law ctx {:name name :prop qp :witness witness :termination termination}
+                                {:trials trials :seed seed :max-size max-size})
+                      @cut-offs))
                 r (if (and termination (:no-hypothesis r))
                     (-> r
                         (assoc :status :tested :held 0 :unreachable-path true)
@@ -462,7 +476,7 @@
                                  (seq (:writ.spec/tie-sorts opts))
                                  (tie-trials ctx anns target (:writ.spec/tie-sorts opts) (or seed 42)))
                                (finally (unwrap! wrapped)))))]
-    (assoc st :results (unqualify-detail target spec-ns results))))
+    (assoc st :results (mapv #(behaviour/inconclusive % nil) (unqualify-detail target spec-ns results)))))
 
 (defn- with-kernel
   "State st with, when opts ask (:kernel), each proved or tested law taken to writ's
@@ -531,7 +545,7 @@
   "State st with whether its laws are sound and, when they are, what
   the stand-ins of each signed fn came to."
   [{:keys [results opts timed ctx target publics anns trials seed e] :as st}]
-  (let [sound? (not-any? #(contains? #{:failed :vacuous} (:status %)) results)
+  (let [sound? (not-any? #(contains? #{:failed :vacuous :inconclusive} (:status %)) results)
         ;; with the stand-ins off, the implementations the spec rejects
         ;; are still judged: the spec said they are wrong
         named-only? (= false (:adequacy opts))
@@ -707,7 +721,7 @@
   [{:keys [sound? gaps base results lemma-results call-results flow-results
            machine-results graph-results e assumed unsaid effect-results shell-results recorded-results runner-results]} problems]
   (and sound? (empty? gaps) (empty? (:unspecified base))
-       (not-any? #(= :unproved (:status %)) results)
+       (not-any? #(contains? #{:unproved :inconclusive} (:status %)) results)
        (every? #(= :proved (:status %)) lemma-results)
        (every? #(= :ok (:status %)) call-results)
        (every? #(= :ok (:status %)) flow-results)

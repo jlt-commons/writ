@@ -1887,11 +1887,41 @@ about:
   from step `validate-session` no outcome in :out can be reached: it loops validate-session -> fetch-profile -> validate-session
   ```
 
+- every outcome a step's code returns has an edge, and every edge's
+  outcome is one some return path gives. writ reads each step fn's
+  return paths without running it: it lowers the fn, follows `if`,
+  `cond`, `case`, `let`, `do`, `loop` and `try` to each value returned,
+  into the target's own fns the step calls, and through a local to what
+  it was bound to. A path that throws returns nothing. A session check
+  that comes back `[:expired ...]` on one branch is reported with the
+  path that gets there:
+
+  ```
+  step `validate-session` can return :expired, which has no edge: [:expired {:error :expired}], when (not (seq (:token session)))
+  step `validate-session` maps :unauthorized, but no return path of its code gives it
+  ```
+
+  A step that returns plain values on every path, maps say, is told to
+  tag its returns or give its outcomes (below).
+
+Some paths can't be read this way: a tag the code computes, as
+`[(get queues (:priority msg) :normal) msg]`, or a value that comes from
+a call writ does not follow (a fn of another namespace, an argument).
+Then the step's outcomes are checked by its laws alone, and the report
+says so:
+
+```
+step `classify`: its outcomes are not read from its code (the tag is computed, (get queues (:priority msg) :normal)); relay:classify and its edges' laws test them
+```
+
+An edge's outcome no path gives is only reported when every path was
+read.
+
 Then each step is two kinds of law. `onboarding:validate-session` says
-that every input reaching the step gives one of its outcomes, so a
-session check that comes back `[:expired ...]` fails it. And each edge,
-`onboarding:validate-session:unauthorized`, says some input gives that
-outcome, so an edge the code never takes fails too:
+that every input reaching the step gives one of its outcomes. And each
+edge, `onboarding:validate-session:unauthorized`, says some input gives
+that outcome, so an edge the code never takes for any input fails, even
+when a path for it exists:
 
 ```
 law `onboarding-never:parse-request:bad` fails
@@ -1903,6 +1933,59 @@ from its `ann`, when it has one of one parameter; otherwise they are the
 values runs from `:in` carry to it, walking the graph through the real
 fns. A step needs no `ann`, and a fn the graph names is not reported as
 unspecified.
+
+A run walks at most 10000 steps. `:depth` in the header changes that for
+the spec, and `(check 'my.spec {:depth n})` for one check, over the
+spec's. A run that reaches the limit before an outcome in `:out` passes
+nothing: the law it was for is inconclusive, and that fails the check
+at any `:require`, as an unproved law fails it under `:require :proved`:
+
+```
+law `orbit:circle` is inconclusive: the run from {:n -1} took 50 steps without reaching an outcome in :out, at step `circle` (raise :depth or check for a loop)
+```
+
+A step whose code returns plain values gives each outcome a predicate on
+its result with `outcomes`, a fn form or the name of a spec fn of one
+expression, as `:when` takes:
+
+```clojure
+(graph
+  find-account {:found check-pin, :unknown :refused}
+  check-pin    {:ok :signed-in, :bad-pin :refused})
+
+(defn failed? [r] (contains? r :error))
+
+(outcomes find-account {:found (fn [r] (contains? r :account)), :unknown failed?})
+(outcomes check-pin    {:ok (fn [r] (contains? r :user)), :bad-pin failed?})
+```
+
+The step's outcome is then the one whose predicate holds, and the edge
+passes the result itself. `outcomes` names a step of the graph and gives
+exactly its outcomes. Its laws: `signin:find-account` says some
+predicate holds of every result, `signin:find-account#cases` that no two
+hold of one result (`#cases.1`, `#cases.2`, ... with more than two), and
+`signin:find-account:found` that some input gives a result `:found`
+holds of. A later step reached by walking has no `#cases` law; its walk
+takes a result where no predicate holds, or more than one, as in no
+outcome, and `g:step` fails.
+
+An outcome may also be a state, the name of a refinement or of a `data`
+constructor, in place of a keyword. The result is in the outcome when it
+is of that type:
+
+```clojure
+(graph
+  settle  {Paid receipt, Due remind}
+  receipt {:sent :closed}
+  remind  {:sent :chased})
+
+(refine Paid [i {:status Keyword, :amount Nat}] (= :paid (:status i)))
+(refine Due [i {:status Keyword, :amount Nat, :owed Nat}] (= :due (:status i)))
+```
+
+A state is an outcome predicate written once, as a type, and it gets the
+same laws. A keyword outcome beside a state needs its own predicate in
+`outcomes`.
 
 A step may be another behaviour spec, named by its target namespace. Its
 outcomes are that spec's `:out` keys, and the edges must map exactly
@@ -1923,7 +2006,7 @@ The outer spec checks only its own steps; the nested spec is checked in
 its own namespace. `(all a b)`, `(any a b)` and `(join a b)`, steps that
 run at once, are part of the form but refused for now.
 
-This is the first part of the design in
+This is the first two parts of the design in
 `docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`. What is still
 coming: checking that the code's routing is the graph's, `ensures`,
 `when`, `changes` and `at` on steps, properties over whole runs, the
