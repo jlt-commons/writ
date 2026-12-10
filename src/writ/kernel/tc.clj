@@ -270,45 +270,47 @@
 (defn- infer-lambda [tc x infer-only?]
   (let [ids (volatile! [])]
     (try
-      (loop [cur x]
+      (loop [cur x, fvs []]
         (if (e/lam? cur)
-          (let [d (e/instantiate-rev (e/binder-type cur) (mapv e/fvar @ids))]
+          (let [d (e/instantiate-rev (e/binder-type cur) fvs)]
             (when-not infer-only? (ensure-sort tc (infer* tc d false)))
-            (vswap! ids conj (push-local! tc (e/binder-name cur) d (e/binder-info cur)))
-            (recur (e/binder-body cur)))
-          (let [body-t (infer* tc (e/instantiate-rev cur (mapv e/fvar @ids)) infer-only?)]
+            (let [id (push-local! tc (e/binder-name cur) d (e/binder-info cur))]
+              (vswap! ids conj id)
+              (recur (e/binder-body cur) (conj fvs (e/fvar id)))))
+          (let [body-t (infer* tc (e/instantiate-rev cur fvs) infer-only?)]
             (mk-binding tc @ids (e/cheap-beta-reduce body-t) false))))
       (finally (pop-locals! tc @ids)))))
 
 (defn- infer-pi [tc x infer-only?]
   (let [ids (volatile! [])]
     (try
-      (loop [cur x, us []]
+      (loop [cur x, us [], fvs []]
         (if (e/pi? cur)
-          (let [d (e/instantiate-rev (e/binder-type cur) (mapv e/fvar @ids))
-                s (ensure-sort tc (infer* tc d infer-only?))]
-            (vswap! ids conj (push-local! tc (e/binder-name cur) d (e/binder-info cur)))
-            (recur (e/binder-body cur) (conj us (e/sort-level s))))
-          (let [s (ensure-sort tc (infer* tc (e/instantiate-rev cur (mapv e/fvar @ids)) infer-only?))]
+          (let [d (e/instantiate-rev (e/binder-type cur) fvs)
+                s (ensure-sort tc (infer* tc d infer-only?))
+                id (push-local! tc (e/binder-name cur) d (e/binder-info cur))]
+            (vswap! ids conj id)
+            (recur (e/binder-body cur) (conj us (e/sort-level s)) (conj fvs (e/fvar id))))
+          (let [s (ensure-sort tc (infer* tc (e/instantiate-rev cur fvs) infer-only?))]
             (e/sort (reduce (fn [acc u] (l/imax u acc)) (e/sort-level s) (rseq us))))))
       (finally (pop-locals! tc @ids)))))
 
 (defn- infer-let [tc x infer-only?]
   (let [ids (volatile! [])]
     (try
-      (loop [cur x]
+      (loop [cur x, fvs []]
         (if (e/let? cur)
-          (let [fvs (mapv e/fvar @ids)
-                type (e/instantiate-rev (e/let-type cur) fvs)
+          (let [type (e/instantiate-rev (e/let-type cur) fvs)
                 val (e/instantiate-rev (e/let-value cur) fvs)]
             (when-not infer-only?
               (ensure-sort tc (infer* tc type false))
               (when-not (def-eq? tc (infer* tc val false) type)
                 (throw (kernel-error :let-type-mismatch (str "let value type mismatch for `" (e/binder-name cur) "`")
                                      {:expr x}))))
-            (vswap! ids conj (push-let! tc (e/binder-name cur) type val))
-            (recur (e/let-body cur)))
-          (let [body-t (infer* tc (e/instantiate-rev cur (mapv e/fvar @ids)) infer-only?)]
+            (let [id (push-let! tc (e/binder-name cur) type val)]
+              (vswap! ids conj id)
+              (recur (e/let-body cur) (conj fvs (e/fvar id)))))
+          (let [body-t (infer* tc (e/instantiate-rev cur fvs) infer-only?)]
             (mk-binding tc @ids (e/cheap-beta-reduce body-t) true))))
       (finally (pop-locals! tc @ids)))))
 

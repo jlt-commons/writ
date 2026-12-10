@@ -183,6 +183,10 @@
   (cond
     (identical? a b) true
     (not (and (== (.-hash a) (.-hash b)) (== (.-tag a) (.-tag b)) (== (.-flags a) (.-flags b)))) false
+    ;; leaves without allocating the walk's state
+    (or (== (.-tag a) BVAR) (== (.-tag a) FVAR)) (== (long (.-o2 a)) (long (.-o2 b)))
+    (or (== (.-tag a) SORT) (== (.-tag a) NAT) (== (.-tag a) STR)) (= (.-o0 a) (.-o0 b))
+    (== (.-tag a) CONST) (and (= (.-o0 a) (.-o0 b)) (= (.-o1 a) (.-o1 b)))
     :else
     (let [memo (volatile! nil), composites (volatile! 0)]
       (letfn [(seen? [x y]

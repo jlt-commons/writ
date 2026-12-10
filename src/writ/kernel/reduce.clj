@@ -166,10 +166,12 @@
 (def ^:private small-bound 4611686018427387904)
 
 (defn- bit-length ^long [x]
-  (loop [x x, k 0]
-    (cond (zero? x) k
-          (>= x small-bound) (recur (quot x two32) (+ k 32))
-          :else (recur (quot x 2) (inc k)))))
+  (if (< x small-bound)
+    (- 64 (Long/numberOfLeadingZeros (long x)))
+    (loop [x x, k 0]
+      (cond (zero? x) k
+            (>= x small-bound) (recur (quot x two32) (+ k 32))
+            :else (recur (quot x 2) (inc k))))))
 
 (defn- bitwise
   "op on two naturals, in 32-bit limbs where the host's bit ops would not reach."
