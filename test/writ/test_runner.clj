@@ -8,6 +8,9 @@
     jolt -M:test --run NS[:i/n] ...  these namespaces in this process, a
                                      shard i of n taking every nth test
 
+  WRIT_TEST_PART=i/n runs part i of n of the spread tasks, so CI can split the
+  suite over n jobs; parts are balanced by each task's expected time.
+
   Exits non-zero on any failure."
   (:require [clojure.java.io :as io]
             [clojure.java.shell :as sh]
@@ -25,13 +28,31 @@
 
 (def ^:private shards
   "How many processes a slow namespace is split over."
-  '{writ.starved-test 4, writ.prove-test 3, writ.proof-test 2, writ.spec-test 2, writ.graph-test 2})
+  '{writ.starved-test 4, writ.prove-test 3, writ.proof-test 2, writ.spec-test 2, writ.graph-test 2
+    writ.lean.clj-model-laws-test 3, writ.lean.clj-model-rec-test 2})
+
+(def ^:private seconds
+  "A task's time on a CI runner, roughly, for the slow ones; the rest take about a minute.
+  Only used to balance WRIT_TEST_PART's parts."
+  '{writ.lean.clj-model-laws-test 1600, writ.lean.clj-model-rec-test 1000,
+    writ.lean.clj-model-contract-test 550, writ.lean.clj-model-values-test 400,
+    writ.lean.clj-model-lists-test 330, writ.lean.clj-model-maps-test 270,
+    writ.lean.clj-model-proof-test 220, writ.lean.clj-model-throws-test 190,
+    writ.lean.clj-core-conformance-test 180, writ.lean.clj-model-colls-test 170,
+    writ.lean.clj-model-sources-test 140, writ.lean.clj-model-test 140,
+    writ.starved-test 430, writ.prove-test 320, writ.proof-test 190, writ.spec-test 180,
+    writ.graph-test 170, writ.compose-test 125})
+
+(def ^:private lean-ns?
+  "A namespace that admits Lean's Init (writ.kernel.init-env), half a minute or more of work a
+  process does once, so these share processes unless they are slow enough to run on their own."
+  #(re-find #"^writ\.(lean|kernel)\." (str %)))
 
 (def ^:private together
-  "Namespaces run in one process.  Each of these admits Lean's Init
-  (writ.kernel.init-env), half a minute of work a process does once."
-  '[[writ.kernel.acceptance-test writ.kernel.soundness-test writ.kernel.admission-test
-     writ.kernel.reduce-test writ.kernel.typechecker-test]])
+  "Namespaces run in one process: the quick ones that admit Init, in two groups."
+  (let [quick (filterv #(and (lean-ns? %) (not (seconds %)) (not (shards %))) test-namespaces)
+        half (quot (inc (count quick)) 2)]
+    (filterv seq [(subvec quick 0 half) (subvec quick half)])))
 
 (defn- parse-task
   "\"ns\" or \"ns:i/n\" as [ns i n]."
@@ -59,6 +80,27 @@
     (println (str "WRIT-RESULT " (pr-str total)))
     total))
 
+(defn- task-seconds
+  "A task's expected seconds on CI: a group pays for Init once, then a few seconds a namespace."
+  [[t & more]]
+  (if (seq more)
+    (+ 90 (* 5 (inc (count more))))
+    (let [[nm _ n] (parse-task t)] (quot (get seconds nm 60) n))))
+
+(defn- part-of
+  "Part i of n of tasks (spec \"i/n\"), longest first onto the least loaded part, so the
+  parts take about as long; every task when spec is nil. Longest first either way."
+  [tasks spec]
+  (if-let [[_ i n] (and spec (re-matches #"(\d+)/(\d+)" spec))]
+    (let [i (parse-long i) n (parse-long n)
+          parts (reduce (fn [parts t]
+                          (let [k (apply min-key #(:load (nth parts %)) (range n))]
+                            (-> parts (update-in [k :load] + (task-seconds t)) (update-in [k :tasks] conj t))))
+                        (vec (repeat n {:load 0 :tasks []}))
+                        (sort-by (comp - task-seconds) tasks))]
+      (:tasks (nth parts i)))
+    (vec (sort-by (comp - task-seconds) tasks))))
+
 (defn- run-spread
   "Each task in a jolt process of its own, jobs at a time, the slow ones
   first; a task's output is printed whole when it fails."
@@ -69,6 +111,7 @@
                           :let [n (get shards nm 1)]
                           i (range n)]
                       [(if (= 1 n) (str nm) (str nm ":" i "/" n))]))
+        tasks (part-of tasks (System/getenv "WRIT_TEST_PART"))
         next-i (atom -1)
         lock (Object.)
         results (atom [])
