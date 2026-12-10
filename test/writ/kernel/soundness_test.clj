@@ -383,3 +383,175 @@
                         (e/binder-body rt) (e/binder-info rt))]
         (is (some? (refusal #(ind/add-inductive env {:kind :inductive-group :types [ind] :ctors [ctor]
                                                      :recs [(assoc rec :level-params [(nm "u")] :type large)]}))))))))
+
+;; --- primitives: the Nat and String extensions fire only for checked declarations ----------
+;;
+;; The kernel evaluates Nat.add and friends on literals, and turns literals into Nat.zero /
+;; Nat.succ and String.ofList applications, by name.  An export may declare those names
+;; itself, so each one is admitted only in the form the extensions assume (lean4lean's
+;; Primitive.lean): Nat and Bool with exactly their constructors, each operation a safe
+;; definition whose defining equations hold definitionally.
+
+(def ^:private l-u (l/param (nm "u")))
+
+(defn- ipi [x d body] (e/pi x d body :implicit))
+
+(def ^:private prim-base
+  "Eq, Nat, Bool, True and False, admitted from the empty environment."
+  (delay
+    (-> env/empty-env
+        (ind/add-declaration (decl ["u"] 2 ["Eq" (ipi "α" (e/sort l-u) (pi "a" (b 0) (pi "b" (b 1) prop)))
+                                            [["Eq.refl" (ipi "α" (e/sort l-u)
+                                                             (pi "a" (b 0) (ap (c "Eq" [l-u]) (b 1) (b 0) (b 0))))]]]))
+        (ind/add-declaration (decl [] 0 ["Nat" type0 [["Nat.zero" nat] ["Nat.succ" (pi "n" nat nat)]]]))
+        (ind/add-declaration (decl [] 0 ["Bool" type0 [["Bool.false" bool] ["Bool.true" bool]]]))
+        (ind/add-declaration (decl [] 0 ["False" prop []]))
+        (ind/add-declaration (decl [] 0 ["True" prop [["True.intro" (c "True")]]])))))
+
+(defn- eq* [ty x y] (ap (c "Eq" [l1]) ty x y))
+(defn- refl* [ty x] (ap (c "Eq.refl" [l1]) ty x))
+(def ^:private nat2 (pi "a" nat (pi "b" nat nat)))
+
+(defn- false-from
+  "With h : x = y in env (y and x Bool or Nat values that P separates), try to
+  admit a proof of False; :proved-false when the kernel takes it."
+  [env ty x y h P]
+  (let [motive (lam "z" ty (lam "e" (eq* ty x (b 0)) (ap P (b 1))))
+        pf (ap (c "Eq.rec" [l0 l1]) ty x motive (c "True.intro") y h)]
+    (or (refusal #(tc/add-decl env (thm "boom" (c "False") pf))) :proved-false)))
+
+(defn- nat-add-zero-exploit
+  "The review's export: Nat.add := fun a b => 0, then 2 = 0 by literal arithmetic
+  against the definition, then False.  The first refusal, or :proved-false."
+  []
+  (let [bogus (defn* "Nat.add" nat2 (lam "a" nat (lam "b" nat (c "Nat.zero"))))]
+    (or (refusal #(tc/add-decl @prim-base bogus))
+        (let [env1 (tc/add-decl @prim-base bogus)
+              t-type (pi "x" nat (eq* nat (ap (c "Nat.add") (b 0) (lit 1)) (c "Nat.zero")))
+              env2 (tc/add-decl env1 (thm "t" t-type (lam "x" nat (refl* nat (c "Nat.zero")))))
+              env3 (tc/add-decl env2 (thm "two_eq_zero" (eq* nat (lit 2) (c "Nat.zero")) (ap (c "t") (lit 1))))
+              P (lam "n" nat (ap (c "Nat.rec" [l1]) (lam "_" nat prop) (c "False")
+                                 (lam "n" nat (lam "ih" prop (c "True"))) (b 0)))]
+          (false-from env3 nat (lit 2) (c "Nat.zero") (c "two_eq_zero") P)))))
+
+(defn- nat-beq-exploit
+  "The same through Bool: Nat.beq := fun a b => true, so beq 2 1 is false by
+  evaluation and true by unfolding."
+  []
+  (let [bogus (defn* "Nat.beq" (pi "a" nat (pi "b" nat bool)) (lam "a" nat (lam "b" nat (c "Bool.true"))))]
+    (or (refusal #(tc/add-decl @prim-base bogus))
+        (let [env1 (tc/add-decl @prim-base bogus)
+              t-type (pi "x" nat (eq* bool (ap (c "Nat.beq") (b 0) (lit 1)) (c "Bool.true")))
+              env2 (tc/add-decl env1 (thm "t" t-type (lam "x" nat (refl* bool (c "Bool.true")))))
+              env3 (tc/add-decl env2 (thm "f_eq_t" (eq* bool (c "Bool.false") (c "Bool.true")) (ap (c "t") (lit 2))))
+              P (lam "x" bool (ap (c "Bool.rec" [l1]) (lam "_" bool prop) (c "True") (c "False") (b 0)))]
+          (false-from env3 bool (c "Bool.false") (c "Bool.true") (c "f_eq_t") P)))))
+
+(deftest primitive-definitions-must-satisfy-their-equations
+  (testing "Nat.add := fun a b => 0 does not prove False"
+    (is (= :invalid-primitive (nat-add-zero-exploit))))
+  (testing "Nat.beq := fun a b => true does not prove False"
+    (is (= :invalid-primitive (nat-beq-exploit))))
+  (testing "a primitive name is not admitted in any other form"
+    (let [env @prim-base]
+      (is (= :invalid-primitive (refusal #(tc/add-decl env (axiom "Nat.add" nat2)))))
+      (is (= :invalid-primitive (refusal #(tc/add-decl env (assoc (defn* "Nat.add" nat2 (lam "a" nat (lam "b" nat (b 1))))
+                                                                  :kind :opaque)))))
+      (is (= :invalid-primitive (refusal #(tc/add-decl env (defn* "Nat.add" nat2 (c "Nat.add") :safety :unsafe)))))
+      (is (= :invalid-primitive (refusal #(tc/add-mutual env [(defn* "Nat.add" nat2 (c "Nat.add") :safety :partial)]))))
+      (is (= :invalid-primitive (refusal #(tc/add-decl env (thm "Nat.mul" (c "True") (c "True.intro"))))))
+      (is (= :invalid-primitive
+             (refusal #(ind/add-declaration env (decl [] 0 ["Nat.add" (pi "a" nat (pi "b" nat type0)) []])))))
+      (is (= :invalid-primitive
+             (refusal #(ind/add-declaration env (decl [] 0 ["Foo" type0 [["Nat.pow" (pi "a" nat (pi "b" nat (c "Foo")))]]]))))))))
+
+(def ^:private nat-add-def
+  "Nat.add by recursion on the second argument, as Lean's prelude has it."
+  (defn* "Nat.add" nat2
+    (lam "a" nat (lam "b" nat (ap (c "Nat.rec" [l1]) (lam "_" nat nat) (b 1)
+                                  (lam "n" nat (lam "ih" nat (ap (c "Nat.succ") (b 0))))
+                                  (b 0))))))
+
+(deftest a-correct-primitive-is-admitted-and-evaluated
+  (let [env (tc/add-decl @prim-base nat-add-def)
+        big 1000000000000000000000000000000
+        rfl-thm (fn [s x y] (refusal #(tc/add-decl env (thm s (eq* nat x y) (refl* nat y)))))]
+    (is (some? (env/lookup env (nm "Nat.add"))))
+    (is (nil? (rfl-thm "two_add_three" (ap (c "Nat.add") (lit 2) (lit 3)) (lit 5))))
+    (is (nil? (rfl-thm "big_add" (ap (c "Nat.add") (lit big) (lit big)) (lit (* 2 big))))
+        "evaluated on the literals: unfolding would take 10^30 steps")
+    (is (= :value-type-mismatch (rfl-thm "wrong" (ap (c "Nat.add") (lit 2) (lit 3)) (lit 6))))))
+
+(deftest nat-and-bool-have-their-primitive-shape
+  (let [env (ind/add-declaration env/empty-env (decl [] 0 ["False" prop []]))]
+    (is (= :invalid-primitive
+           (refusal #(ind/add-declaration env (decl [] 0 ["Nat" type0 [["Nat.zero" nat] ["Nat.succ" (pi "n" nat (pi "m" nat nat))]]]))))
+        "Nat.succ of two arguments")
+    (is (= :invalid-primitive
+           (refusal #(ind/add-declaration env (decl [] 0 ["Nat" type0 [["Nat.zero" nat] ["Nat.succ" (pi "n" nat nat)]
+                                                                     ["Nat.other" nat]]]))))
+        "a third constructor")
+    (is (= :invalid-primitive
+           (refusal #(ind/add-declaration env (decl [] 0 ["Nat" (e/sort l2) [["Nat.zero" nat] ["Nat.succ" (pi "n" nat nat)]]]))))
+        "Nat in Type 1")
+    (is (= :invalid-primitive
+           (refusal #(ind/add-declaration env (decl [] 0 ["Bool" type0 [["Bool.true" bool] ["Bool.false" bool]]]))))
+        "true and false swapped")
+    (is (= :invalid-primitive (refusal #(tc/add-decl env (axiom "Nat" type0)))))
+    (is (= :invalid-primitive (refusal #(tc/add-decl env (axiom "Bool.true" prop)))))))
+
+(deftest string-of-list-has-its-type
+  (let [char-t (c "Char")
+        list-char (ap (c "List" [l0]) char-t)
+        env (-> @prim-base
+                (ind/add-declaration (decl ["u"] 1 ["List" (pi "α" (e/sort (l/succ l-u)) (e/sort (l/succ l-u)))
+                                                    [["List.nil" (ipi "α" (e/sort (l/succ l-u)) (ap (c "List" [l-u]) (b 0)))]
+                                                     ["List.cons" (ipi "α" (e/sort (l/succ l-u))
+                                                                       (pi "h" (b 0) (pi "t" (ap (c "List" [l-u]) (b 1))
+                                                                                         (ap (c "List" [l-u]) (b 2)))))]]]))
+                (ind/add-declaration (decl [] 0 ["Char" type0 [["Char.mk" (pi "n" nat char-t)]]]))
+                (ind/add-declaration (decl [] 0 ["String" type0 [["String.mk" (pi "d" list-char (c "String"))]]])))]
+    (is (nil? (refusal #(tc/add-decl env (defn* "String.ofList" (pi "d" list-char (c "String")) (c "String.mk")))))
+        "List Char -> String")
+    (is (= :invalid-primitive
+           (refusal #(tc/add-decl env (defn* "String.ofList" (pi "d" list-char list-char) (lam "d" list-char (b 0))))))
+        "List Char -> List Char")
+    (is (nil? (refusal #(tc/add-decl env (defn* "Char.ofNat" (pi "n" nat char-t) (c "Char.mk"))))))
+    (is (= :invalid-primitive (refusal #(tc/add-decl env (defn* "Char.ofNat" (pi "n" nat nat) (lam "n" nat (b 0)))))))))
+
+(defn- tampered
+  "d with a well-typed value that breaks its defining equations."
+  [d]
+  (let [t (:type d), arity (loop [t t, k 0] (if (e/pi? t) (recur (e/binder-body t) (inc k)) k))
+        doms (loop [t t, out []] (if (e/pi? t) (recur (e/binder-body t) (conj out (e/binder-type t))) out))
+        result (case (str (:name d))
+                 ("Nat.beq" "Nat.ble") (c "Bool.true")
+                 "Nat.bitwise" (b 1)
+                 (b (dec arity)))]
+    (assoc d :value (reduce (fn [body dom] (lam "x" dom body)) result (rseq doms)))))
+
+(deftest lean-init-primitives-pass-and-tampered-ones-do-not
+  ;; walks Init once more: at each Nat operation, a tampered value is refused first
+  (let [ops #{"Nat.add" "Nat.pred" "Nat.sub" "Nat.mul" "Nat.pow" "Nat.mod" "Nat.div" "Nat.gcd" "Nat.beq"
+              "Nat.ble" "Nat.bitwise" "Nat.land" "Nat.lor" "Nat.shiftLeft" "Nat.shiftRight"}
+        checked (volatile! #{})
+        env (reduce (fn [env item]
+                      (when (and (= :def (:kind item)) (ops (str (:name item))))
+                        (is (= :invalid-primitive (refusal #(tc/add-decl env (tampered item)))) (str (:name item)))
+                        (vswap! checked conj (str (:name item))))
+                      (ind/add-item env item))
+                    env/empty-env @init/decls)]
+    (is (= ops @checked))
+    (testing "Nat.xor, which this Init lacks, as Lean defines it, and wrong"
+      (let [xor-t (pi "a" nat (pi "b" nat nat))
+            brec (fn [f t x] (ap (c "Bool.rec" [l1]) (lam "_" bool bool) f t x))
+            bxor (lam "a" bool (lam "b" bool (brec (b 0) (brec (c "Bool.true") (c "Bool.false") (b 0)) (b 1))))]
+        (is (nil? (refusal #(tc/add-decl env (defn* "Nat.xor" xor-t (ap (c "Nat.bitwise") bxor))))))
+        (is (= :invalid-primitive (refusal #(tc/add-decl env (defn* "Nat.xor" xor-t (ap (c "Nat.bitwise") (c "Bool.and"))))))))))
+  (testing "the evaluated operations agree with Lean on literals"
+    (let [env @init/env
+          rfl-ok? (fn [op x y z] (nil? (refusal #(tc/add-decl env (thm "lit" (ap (c "Eq" [l1]) nat (ap (c op) (lit x) (lit y)) (lit z))
+                                                                       (ap (c "Eq.refl" [l1]) nat (lit z)))))))]
+      (is (rfl-ok? "Nat.gcd" 1071 462 21))
+      (is (rfl-ok? "Nat.land" 12 10 8))
+      (is (rfl-ok? "Nat.mod" 1000000000000000000007 1000000000 7)))))

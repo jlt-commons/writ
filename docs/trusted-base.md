@@ -34,7 +34,12 @@ The manifest covers these parts of an end-to-end code claim:
   equality, and the admission of declarations and inductive types, which
   generates every recursor itself and compares the exported ones against
   it. It requires nothing from `writ.prove` or `writ.solve`, and admits
-  Lean's own exports (`test/writ/kernel/acceptance_test.clj`).
+  Lean's own exports (`test/writ/kernel/acceptance_test.clj`). Its Nat and
+  string literal support evaluates `Nat.add`, `Nat.mod` and the rest by name,
+  so `writ.kernel.primitive` reserves those names, as lean4lean does: Nat and
+  Bool are admitted only with exactly their constructors, and each operation
+  only as a safe definition whose defining equations the kernel checks
+  definitionally. Any other declaration under a reserved name is refused.
 - **Portable evidence:** `writ.bundle`, `writ.canonical`, and `writ.hash`.
   Bundle decoding and content identity are checked, but replay remains the
   evidence. Retrieval, cache metadata, benchmarks, and content IDs by themselves

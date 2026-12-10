@@ -24,6 +24,7 @@
             [writ.kernel.expr :as e]
             [writ.kernel.level :as l]
             [writ.kernel.name :as n]
+            [writ.kernel.primitive :as prim]
             [writ.kernel.reduce :as r :refer [kernel-error expr-eq?]])
   (:import [java.util HashMap HashSet]))
 
@@ -739,6 +740,19 @@
     :axiom (if (:unsafe? ci) :unsafe :safe)
     :safe))
 
+(defn- primitive-ops
+  "The checker operations writ.kernel.primitive checks a primitive with."
+  [tc]
+  {:env (:env tc)
+   :check #(check tc %)
+   :infer #(infer-only tc %)
+   :def-eq? #(def-eq? tc %1 %2)
+   :whnf #(whnf tc %)
+   :whnf-core #(r/whnf-core tc %)
+   :unfold #(r/unfold-definition tc %)
+   :prop? #(prop? tc %)
+   :local! (fn [nm type] (e/fvar (push-local! tc nm type :default)))})
+
 (defn add-decl
   "env with decl (an :axiom :def :thm :opaque or :quot declaration, the
   shape writ.kernel.env documents) checked and added.  A rejection throws
@@ -754,6 +768,7 @@
      (:axiom :def :thm :opaque)
      (let [safety (admission-safety decl)
            tc (mk-tc env {:fuel fuel :safety safety :lparams (:level-params decl)})]
+       (when-not (= :def (:kind decl)) (prim/refuse-name! (:name decl)))
        (check-constant-val! env decl tc)
        (when (and (= :thm (:kind decl)) (not (prop? tc (:type decl))))
          (throw (kernel-error :theorem-not-prop (str "theorem `" (:name decl) "`: its type is not a proposition")
@@ -765,6 +780,9 @@
                            {:fuel-cell (:fuel tc) :safety safety :lparams (:level-params decl)})
                     tc)]
            (check-value! tc decl)))
+       (when (and (= :def (:kind decl)) (prim/primitive? (:name decl)))
+         ;; after the value is checked, as lean4lean does: the equations are about well-typed terms
+         (prim/check-def! (primitive-ops (mk-tc env {:fuel-cell (:fuel tc) :lparams []})) decl))
        (env/add-constant env decl))
      (throw (kernel-error :invalid-declaration (str "unknown declaration kind " (:kind decl)) {:decl decl})))))
 
@@ -785,6 +803,7 @@
                             "invalid mutual definition, declarations in a mutual block must be unsafe or partial")))
      (let [fuel-cell (volatile! fuel)]
        (doseq [d defs]
+         (prim/refuse-name! (:name d))
          (when-not (= safety (or (:safety d) :safe))
            (throw (kernel-error :invalid-declaration
                                 "invalid mutual definition, declarations must have the same safety annotation"
