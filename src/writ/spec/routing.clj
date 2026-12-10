@@ -173,14 +173,14 @@
   each step it calls is a transition, by the outcomes whose edges go
   there; a tagged return is the step's outcome."
   [g step p]
-  (let [called (map returns/step-of (calls-of g p))
+  (let [calls (calls-of g p)
         by (fn [t] (filter #(= t (edge g step %)) (keys (get-in g [:graph step]))))]
     (apply merge-with into {:transitions [] :errors [] :open []}
            (concat
-             (for [t (distinct called)]
+             (for [c calls :let [t (returns/step-of c)]]
                (if-let [os (seq (by t))]
                  {:transitions (vec (for [o (sort-by str os)]
-                                      {:from step :outcome o :to t :path p :how :call :residual []}))}
+                                      {:from step :outcome o :to t :call c :path p :how :call :residual []}))}
                  {:errors [(str "step `" step "` calls `" t "`, but the graph has no edge from `" step "` to `"
                                 t "`: " (show p))]}))
              (when-let [o (and (:tag p) (some #(when (or (= % (:tag p)) (= (:tag p) ((:ctor-of g) %))) %)
@@ -213,7 +213,7 @@
           (seq residual)
           (if-let [rs (seq (keep #(over-result % call ins) residual))]
             (if (= (count rs) (count residual))
-              (update acc :laws conj {:from from :outcome outcome :to to :when (vec rs) :path path :fn who})
+              (update acc :laws conj {:from from :outcome outcome :to to :when (vec rs) :call call :path path :fn who})
               (update acc :open conj {:path path :why (str "its tests of " from "'s result mention more than it")}))
             (update acc :open conj {:path path :why (str "its tests of " from "'s result mention more than it")}))
           :else

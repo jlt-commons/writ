@@ -100,3 +100,47 @@
       (is (= '#{[pay :short issue] [pay :paid :refused]}
              (set (map (juxt :from :outcome :to) open))))
       (is (= '[(not (:receipt r))] (:when (first (filter #(= :refused (:to %)) open))))))))
+
+;; --- the laws over what reaches each step -------------------------------------------
+
+(defn- law-of [spec-ns nm]
+  (first (filter #(= nm (:name %)) (bh/behaviour-laws spec-ns (entry spec-ns)))))
+
+(defn- mentions? [form x] (boolean (some #(= x %) (tree-seq coll? seq form))))
+
+(deftest a-step-ranges-over-what-its-upstream-edges-carry
+  (testing "validate-session's inputs are parse-request's :ok values, from :in"
+    (let [{:keys [prop walked]} (law-of 'writ.spec-demo.onboarding-spec 'onboarding:validate-session)]
+      (is (nil? walked))
+      (is (= '[in {:request {:user-id Int, :token String}}] (second prop)))
+      (is (mentions? prop 'parse-request))
+      (is (not (mentions? prop `bh/visits-tagged?)))))
+  (testing "where the steps call each other, the hop is the caller's code path"
+    (let [{:keys [prop]} (law-of 'writ.spec-demo.ticket-chain-spec 'ticket-chain:issue)]
+      (is (mentions? prop 'taken))
+      (is (mentions? prop 'issue))
+      (is (not (mentions? prop 'pay)))))
+  (testing "a loop that leads to a step leaves it to the walk, and the report says so"
+    (let [{:keys [prop walked]} (law-of 'writ.spec-demo.orbit-spec 'orbit:circle)]
+      (is (= "a loop leads to it, circle -> circle" walked))
+      (is (mentions? prop `bh/visits-tagged?))
+      (is (some #(str/includes? % "step `circle`: a loop leads to it, circle -> circle, so its laws walk the graph")
+                (bh/reach-notes (entry 'writ.spec-demo.orbit-spec)))))))
+
+(deftest the-composed-laws-hold
+  (doseq [s '[writ.spec-demo.ticket-desk-spec writ.spec-demo.ticket-chain-spec writ.spec-demo.ticket-loop-spec]]
+    (let [r (spec/check s {:seed 42 :adequacy false})]
+      (is (:ok r) (:message r))))
+  (testing "a route left to a law"
+    (let [r (spec/check 'writ.spec-demo.ticket-desk-spec {:seed 42 :adequacy false})]
+      (is (= #{:proved :tested}
+             (into #{:tested} (keep #(when (str/includes? (str (:law %)) "#route") (:status %)) (:laws r))))
+          (:message r))
+      (is (= '#{ticket-desk:pay#route.1 ticket-desk:pay#route.2}
+             (set (filter #(str/includes? (str %) "#route") (map :law (:laws r)))))))))
+
+(deftest composed-step-laws-are-kernel-checked
+  (let [r (spec/check 'writ.spec-demo.ticket-chain-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})
+        k (into {} (for [l (:laws r)] [(:law l) (get-in l [:kernel :status])]))]
+    (is (= :kernel-checked (k 'ticket-chain:pay)) (:message r))
+    (is (= :kernel-checked (k 'ticket-chain:issue)) (:message r))))

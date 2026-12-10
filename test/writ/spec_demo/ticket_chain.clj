@@ -1,7 +1,9 @@
 (ns writ.spec-demo.ticket-chain
   "Selling a ticket with no driver: each step calls the next itself.")
 
-(def ^:private taken #{1 2})
+(def taken
+  "The seats already sold."
+  #{1 2})
 
 (defn issue [{:keys [seat receipt]}]
   [:issued {:seat seat :receipt receipt}])

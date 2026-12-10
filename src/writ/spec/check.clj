@@ -243,6 +243,7 @@
         ambiguous (when (:ok static) (ambiguous-names e spec-ns))
         base (cond-> {:spec spec-ns :target target
                       :open-outcomes (vec (:open-outcomes static))
+                      :behaviour-notes (if (and (:ok static) (:behaviour-graph e)) (behaviour/reach-notes e) [])
                       :static (if (:ok static) {:ok true} (dissoc static :open-outcomes))
                       :unspecified (vec (sort (for [[nm private?] (:defns static)
                                                      :when (and (not private?) (not (contains? anns nm))

@@ -97,9 +97,9 @@
     (is (:ok r) (:message r))
     (is (= '#{signin:find-account signin:find-account#cases
               signin:find-account:found signin:find-account:unknown
-              signin:check-pin signin:check-pin:ok signin:check-pin:bad-pin}
+              signin:check-pin signin:check-pin#cases signin:check-pin:ok signin:check-pin:bad-pin}
            (laws-of r "signin:")))
-    (testing "the walk routes by the predicates: check-pin is reached and gives each outcome"
+    (testing "check-pin's inputs are find-account's :found results: it is reached and gives each outcome"
       (is (= :witnessed (:status (law r 'signin:check-pin:ok))) (:message r))
       (is (= :witnessed (:status (law r 'signin:check-pin:bad-pin))) (:message r)))))
 

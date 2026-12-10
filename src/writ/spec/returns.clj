@@ -342,35 +342,44 @@
 
 (defn- clause-keys [test] (if (seq? test) (set test) #{test}))
 
+(defn- in-keys
+  "The closed test that closed form c is one of case keys ks."
+  [c ks]
+  (if (= 1 (count ks)) (list '= c (first ks)) (list 'contains? ks c)))
+
+(defn- on-clause
+  "ctx on the branch of a case on closed scrut c where it is one of keys
+  ks (yes) or none of them, shown as t; nil when that leaves a step call
+  whose tag c is no outcome."
+  [ctx c ks yes t]
+  (let [[call i] (item-of ctx c)
+        ctx (if (and call (= 0 i))
+              (let [os (set (filter (fn [o] (some #(tagged-as? ctx o %) ks)) (get (:outcomes ctx) (step-of call))))
+                    now (narrowed ctx call)
+                    left (if yes (set (filter os now)) (set (remove os now)))]
+                (when (seq left) (assoc-in ctx [:narrow call] left)))
+              ctx)]
+    (some-> ctx
+            (update :when (fnil conj []) t)
+            (update :conds (fnil conj []) (if yes (in-keys c ks) (negate (in-keys c ks)))))))
+
 (defn- case-paths [ctx {:keys [scrut clauses default]}]
   (let [s (form-of scrut)
         c (closed ctx scrut)
-        shown-test (fn [test] (list '= s (if (seq? test) (list 'quote test) test)))
-        all-keys (set (mapcat (comp clause-keys :test) clauses))
-        in (fn [ks] (if (= 1 (count ks)) (list '= c (first ks)) (list 'contains? ks c)))]
+        shown-test (fn [test] (list '= s (if (seq? test) (list 'quote test) test)))]
     (if (literal? c)
+      ;; a case on a value the code fixes takes one arm
       (let [v (unquoted c)]
         (if-let [cl (first (filter #(contains? (clause-keys (:test %)) v) clauses))]
           (paths ctx (:body cl))
           (when default (paths ctx default))))
-      (let [[call i] (item-of ctx c)
-            tag? (and call (= 0 i))
-            on (fn [ctx ks yes t]
-                 (if tag?
-                   (let [os (set (filter (fn [o] (some #(tagged-as? ctx o %) ks)) (get (:outcomes ctx) (step-of call))))
-                         now (narrowed ctx call)
-                         left (if yes (set (filter os now)) (set (remove os now)))]
-                     (when (seq left)
-                       (-> ctx (assoc-in [:narrow call] left)
-                           (update :when (fnil conj []) t)
-                           (update :conds (fnil conj []) (if yes (in ks) (negate (in ks)))))))
-                   (-> ctx (update :when (fnil conj []) t)
-                       (update :conds (fnil conj []) (if yes (in ks) (negate (in ks)))))))]
-        (concat (mapcat (fn [{:keys [test body]}]
-                          (some-> (on ctx (clause-keys test) true (shown-test test)) (paths body)))
-                        clauses)
-                (when default
-                  (some-> (on ctx all-keys false (list 'not (list 'case s '...))) (paths default))))))))
+      (concat (mapcat (fn [{:keys [test body]}]
+                        (some-> (on-clause ctx c (clause-keys test) true (shown-test test)) (paths body)))
+                      clauses)
+              (when default
+                (some-> (on-clause ctx c (set (mapcat (comp clause-keys :test) clauses)) false
+                                   (list 'not (list 'case s '...)))
+                        (paths default)))))))
 
 (defn- tag-of-leaf
   "A path of the first item of a returned vector: the keyword it is, or

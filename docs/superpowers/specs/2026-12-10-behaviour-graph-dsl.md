@@ -236,6 +236,24 @@ is the graph's:
 A transition writ can't prove is reported with the code path that takes it,
 or tested over runs when the prover can't decide it.
 
+As built (writ.spec.routing): the routing is a driver fn, the one the
+spec names with `:entry`, else one named `run`, `handle` or for the graph
+that calls a step; or, with no driver, the steps' own calls of each other;
+or nowhere, when the code doesn't route (a caller or `writ.run` does), and
+then there is nothing to check. The routing code is read by the same path
+walk as the steps' outcomes (writ.spec.returns), which narrows each step
+call's outcomes by the tests of its tag or predicates and follows loops
+round. An extra or a missing route is a static error. A test that doesn't
+decide the outcome makes a law, `g:step#route`, over the driver's input,
+that the path's tests never meet a result whose edge goes elsewhere.
+
+A step's own laws range over what reaches it: a law over `:in` that runs
+each path from the first step to it, hop by hop (the upstream step, the
+test of the edge's outcome, its value; or, where the steps call each
+other, the caller's code path and the argument it passes). Only a step a
+loop or a nested spec leads to still walks the graph, and the report says
+which.
+
 ## Who routes
 
 The code routes, in whatever way it likes, and writ checks it as above.
