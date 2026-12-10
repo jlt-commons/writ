@@ -273,6 +273,9 @@
       :graph-rules (do (when (:graph-rules e)
                          (fail! "a spec has one `graph`; `" (first v) "` is its second"))
                        (assoc e :graph-rules v))
+      :behaviour-graph (do (when (:behaviour-graph e)
+                             (fail! "a spec has one `graph`; this is its second"))
+                           (assoc e :behaviour-graph v))
       :brand (update e :refines (fn [rs] (mapv #(if (= v (:name %)) (assoc % :brand true) %) rs)))
       :law (update e :laws conj (resolve-law v (:anns e))))))
 

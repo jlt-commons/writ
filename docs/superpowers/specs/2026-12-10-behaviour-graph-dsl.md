@@ -1,0 +1,351 @@
+# A behaviour-graph DSL for writ
+
+Status: design agreed 2026-12-10 (see "Decided"). Nothing is implemented yet.
+
+## The idea
+
+A writ spec is the behaviour of a program written as a state machine. It is
+the graph of steps the program can take, which outcome of a step leads where,
+what each step guarantees, and what holds over whole runs. A person or an LLM
+reads the spec and knows what the program does without reading its code. writ
+checks that the code does exactly that, by test and by proof.
+
+Type systems check that the parts fit. The graph says what the parts do, and
+in what order. The spec is the place where the program's intent is written,
+so it carries only intent. Anything the code already says, writ infers.
+
+## A blueprint, not a framework
+
+Mycelium is an inversion-of-control framework: the code must be cells and a
+workflow, and the framework does the routing. writ is a specification. The
+spec is the blueprint the implementation is built from and verified against,
+and it asks as little as possible of how the code is written.
+
+- **The spec is an abstract machine, and the code is a concrete one.** writ
+  analyzes the code, works out its transitions, and proves that each one is
+  a transition the graph allows. This is refinement in the Event-B and TLA+
+  sense: every concrete step maps to an edge of the graph, or to no move
+  at all (a stutter).
+- **The Lean engine does the analysis.** The translator already turns
+  Clojure fns into Lean terms over the model of Clojure. A step's
+  obligations become theorems of the form "for every input that can reach
+  this step, the code's result is in an outcome the graph allows, and the
+  edge it takes is that outcome's edge". The kernel checks them. writ's own
+  prover and tests cover what the kernel can't yet prove.
+- **Conventions make inference easier, but nothing requires them.** A tagged
+  return, a step per fn and the `writ.run` executor are the easiest code for
+  writ to analyze. Code that routes with `cond`, `case`, a loop over
+  events, multimethods or one large fn is still checked. When writ can't
+  infer how the code relates to the graph, the spec says it with a small
+  mapping (see "Relating the code to the graph"). writ never asks the code
+  to change shape.
+
+## Design rules
+
+1. **The graph is in one place, and it is read first.** A spec opens with its
+   graph: one line per step, mapping each outcome to the next step. Today the
+   steps are spread over `ann` options, and a reader has to assemble the
+   graph in their head.
+2. **Declare intent, infer mechanism.** The minimum spec is the edge map.
+   writ infers the rest: shapes, outcomes, effects, frames, totality,
+   reachability. Contracts are added only where they say something the
+   graph doesn't.
+3. **Specs nest.** A spec is a node. Its interface is its inputs and its
+   outcomes, so a large spec breaks into smaller specs naturally, and each
+   one is checked on its own.
+4. **Every form is an obligation.** Nothing in a spec is documentation only.
+   Each form becomes laws, rules or static checks, proved, tested, or both.
+5. **One model.** `graph`, `machine` and `flow` are views of the same
+   thing. They become one form, with tables and data flow as special cases.
+
+## A spec, smallest first
+
+The onboarding flow from the Mycelium post:
+
+```clojure
+(spec app.onboarding
+  "Sign a user up from an HTTP request."
+  {:in  {:request Request}
+   :out {:done  {:profile Profile}
+         :error {:error Keyword}}})
+
+(graph
+  parse-request    {:ok validate-session, :bad :error}
+  validate-session {:authorized fetch-profile, :unauthorized :error}
+  fetch-profile    {:found :done, :not-found :error})
+```
+
+That is a complete spec. Each line names a step and maps its outcomes to the
+next step or to one of the spec's own outcomes (`:done`, `:error`). From it
+writ checks:
+
+| Check | What it means |
+|---|---|
+| binding | each step is found in the code: the fn of that name, unless the spec maps it elsewhere |
+| outcomes, both ways | every outcome a step's code can return has an edge, and every edge's outcome is one the code returns for some input |
+| routing | every transition the code makes is an edge, and every edge is one the code makes (see "Relating the code to the graph") |
+| every edge is taken | some input reaches each edge (today's `g:s:f->t` law) |
+| data chain | what a step is given is what it needs on every path into it: for a map, the keys it reads were written upstream or come from `:in`; for any other value, its inferred type |
+| the interface | each of the spec's outcomes is produced with the shape `:out` gives it |
+| soundness | from every step some outcome of the spec is reachable, and no step is dead (workflow-net soundness) |
+| totality | each step returns on every input that can reach it |
+| effects | each step's effects are inferred and reported, and so are its read and write keys |
+
+All of that comes from eight lines. The spec doesn't yet say what a step
+must compute. The adequacy check says so, as it does today ("the spec does
+not pin down `fetch-profile`"), and asks for a guarantee only where one is
+missing.
+
+## Saying more where it matters
+
+Every addition below is optional, and each one is a law.
+
+```clojure
+;; what a step guarantees, per outcome: s is the state in, s' the state out
+(ensures fetch-profile
+  :found     (= (-> s' :profile :email) (:email s))
+  :not-found (= (:error s') :not-found))
+
+;; when an outcome happens (an iff, as `fails` does today)
+(when validate-session :unauthorized (not (valid-token? (:token s))))
+
+;; what a step may change (otherwise it is inferred and shown in the plan)
+(changes fetch-profile [:profile :error])
+
+;; what always holds of the state entering a step
+(at fetch-profile (some? (:user-id s)))
+
+;; properties over whole runs: named patterns, not raw LTL
+(before validate-session fetch-profile)  ; every run to fetch-profile passes validate-session
+(never  :error :done)                    ; a run that errs never completes
+(leads-to parse-request (or :done :error))  ; every run ends
+```
+
+The temporal forms are the Dwyer/Declare patterns: `never`, `before`,
+`after`, `leads-to`, `always`, `once`. Each takes an optional scope
+(`(between a b ...)`, `(after a ...)`). They cover nearly every property in
+practice and read as English. A pattern is proved over the graph when every
+step is proved. `leads-to` needs a measure, as termination does. Otherwise
+the pattern is tested over runs and reported in three ways: holds, broken
+(with the run that breaks it), or inconclusive (no run got far enough). It
+is never silently "passed".
+
+## Specs as nodes
+
+A step can be another spec. It is named by its namespace, and its outcomes
+are its `:out` keys:
+
+```clojure
+(spec app.shop
+  "Sell what is in a cart."
+  {:in  {:cart Cart}
+   :out {:placed {:order Order} :rejected {:reason Keyword}}})
+
+(graph
+  app.onboarding  {:done checkout, :error :rejected}
+  checkout        {:priced app.payment, :empty :rejected}
+  app.payment     {:paid :placed, :declined :rejected})
+```
+
+- **The outer spec sees only the interface.** `app.payment`'s own graph,
+  laws and properties are checked in `app.payment`. `app.shop` relies on its
+  `:in` and `:out` alone, so checking the outer spec never re-checks the
+  inner one, and a change inside `app.payment` that keeps its interface
+  doesn't touch `app.shop`.
+- **The interface is derived, then checked.** `:out` may be left out, in
+  which case writ derives it from the inner graph's outcomes and the shapes
+  that reach them. When `:out` is written, writ checks that it holds.
+- **Properties compose.** A property of the outer spec may name a nested
+  spec's outcomes (`(before :app.onboarding/done checkout)`), but not its
+  internal steps. That is encapsulation, and it keeps every check local.
+- **Splitting is mechanical.** Any connected part of a graph with one entry
+  can be moved into its own spec, and the outer graph stays as it was
+  except for one line. `writ split` can propose such cuts when a graph
+  grows past a size an LLM or a reviewer can hold.
+- **Recursion terminates.** A spec may not contain itself, directly or
+  through others. That is a static check over the spec graph. A step that
+  loops is fine; it is a cycle in one graph, with a measure if `leads-to`
+  must hold over it.
+
+This is also the agent hand-off the Mycelium post describes. A nested spec,
+or a single step with its contract, is a complete, bounded task: its
+interface is everything an agent needs to implement it.
+
+## What is inferred, and from what
+
+| Thing | Inferred from | Declared only when |
+|---|---|---|
+| step input shape | the keys the step's code reads | the shape must be narrower than what flows in |
+| step outcomes | the tags its code returns (see "Outcomes" below) | the code returns plain maps, and a predicate picks the outcome |
+| step output shape per outcome | the keys written on each return path | a guarantee about values (`ensures`) |
+| frame | keys and paths the step writes | it must be capped (`changes`) |
+| effects | writ's effect analysis (today's `effects-of`) | they must be pinned |
+| totality | writ's prover or tests | never: it is always checked |
+| reachability, soundness | the graph | never |
+| `:out` of a spec | the outcomes and shapes of its graph | it is the contract other specs rely on |
+| the spec's states | edges: a state is "entering step X" or "outcome Y of step X" | a state needs a name or a meaning (`at`, refinements) |
+
+What can't be inferred is intent: which outcomes are acceptable, what a step
+must compute, and what must hold over runs. That is exactly what the spec
+is for.
+
+## Relating the code to the graph
+
+To check the code against the graph, writ needs two things: where each step
+is in the code, and how to tell which outcome a result is. Both are
+inferred first. The spec gives a mapping only for what inference can't
+settle.
+
+**Where a step is.** By default a step is the fn of the target ns with the
+step's name. A step may name another fn, or several fns that together do
+it, `(step charge [billing/authorize billing/capture])`. When the code has no
+fn per step (one large fn, or a loop over events), a step names a state
+instead: a predicate on the program's state, as today's graphs do with
+refinements. Then any transition of the code's step fn from a value in one
+state to a value in another is an edge, and writ proves that the code takes
+only the edges the graph has.
+
+**Which outcome a result is.** writ reads it from the code, most easily from
+a tag:
+
+1. **A tagged return**, the recommended convention: the step returns
+   `[:found state]` or a `data` constructor. writ reads the tags from the
+   code's return paths, as it reads `fails` outcomes today, and needs
+   nothing more.
+2. **Any other return.** The spec gives each outcome a predicate on the
+   result, `(outcomes validate-session {:authorized :session-valid})`, and
+   writ proves the predicates exhaustive and exclusive over what the code
+   returns (as `:cases` does today).
+3. **States as types.** An outcome may be a refinement or a `data`
+   constructor: `{Paid next}` means the result is in `Paid`.
+
+**Which edge the code takes.** The code's routing may live anywhere: a
+driver fn with `case`/`cond` on the tag, threading, a loop, a multimethod,
+callbacks. writ translates the routing code into the Lean model and
+extracts its transition relation over the steps: from each step's outcome,
+the next step the code calls with that result. It then proves the relation
+is the graph's:
+
+- every transition the code can make is an edge of the graph (no extra
+  routes);
+- every edge of the graph is a transition the code makes for some input
+  (no missing routes);
+- the value passed along an edge is the step's result, transformed only as
+  the spec allows (the data chain).
+
+A transition writ can't prove is reported with the code path that takes it,
+or tested over runs when the prover can't decide it.
+
+## Who routes
+
+The code routes, in whatever way it likes, and writ checks it as above.
+
+For code that would rather not write routing at all, `writ.run` is a small
+executor: `(writ.run/run 'app.shop resources input)` follows the graph,
+calling each step and taking the edge its tagged outcome names. A program
+that uses it has nothing to check about routing, since the routing is the
+graph. It records a trace of every run, and `recorded` checks real traces
+against the graph and its properties. It is a convenience, not a
+requirement.
+
+## The one model
+
+| Today | Becomes |
+|---|---|
+| `graph` with `ann` steps, `:when`, `:cases`, `:changes`, `invariant`, `:never`, `:before` | `graph` with edges, plus `when`, `ensures`, `changes`, `at` and the temporal patterns |
+| `machine` (exact finite table) | a `graph` whose states are values and whose single step is one fn: `(graph {:step next-screen} [:Logo] {[:Timeout] [:Title]} ...)`. It is still checked exhaustively. |
+| `flow` (data provenance in one fn) | the data chain check between steps, and still available inside a step |
+| `calls`, `effects`, `fails`, families, brands, totality, laws | unchanged; they attach to steps |
+
+Existing specs keep working through a migration script, as
+`bin/migrate_graph.clj` did for the last change.
+
+## How it is checked
+
+Nothing new is trusted. Each form compiles to things writ already checks:
+
+- edges, outcomes, `ensures`, `when`, `changes` and `at` become ordinary
+  laws, named `spec:step:outcome...`;
+- writ's prover proves them, the kernel checks them, and tests sample them;
+- the data chain, soundness, binding and nesting are static checks over the
+  graph and the code;
+- the temporal patterns are graph searches when every step is proved, and
+  runs (today's `:runs`) when not.
+
+The kernel route sees only laws, so it needs no change.
+
+## Concurrency (designed now, built as a fast follow)
+
+Some programs do several steps at once and wait for them: fetch a user and
+their orders in parallel, then render both. The API is part of the graph
+from the start, so specs written before it is built don't change:
+
+```clojure
+(graph
+  start        {:ok (all fetch-user fetch-orders)}
+  (join fetch-user fetch-orders)
+               {:ok render, :error :failed}
+  render       {:ok :done})
+```
+
+- `(all a b ...)` as an edge's target starts each step on the same value.
+  `(any a b ...)` starts them and continues with the first to finish.
+- `(join a b ...)` is a step whose input is the results of the steps it
+  names, and whose outcomes are combined: `:ok` when every step's outcome is
+  `:ok`, and otherwise the first other outcome (`:error`), unless the spec
+  gives the combination: `(join [a b] {:ok [:ok :ok], :partial [:ok :error]})`.
+- Every branch started by `all` must reach the `join`, a soundness check
+  (proper completion).
+- Properties range over every interleaving: `(before a b)` holds on each
+  order the branches may run in.
+- In the code, the parallelism may be futures, core.async, `pmap` or
+  sequential calls. writ checks that the code does what the join says with
+  the results, not how it schedules them.
+
+## Decided
+
+1. **Routing lives in the code, in any form.** writ checks it against the
+   graph. `writ.run` is an optional executor for code that wants the graph
+   to route.
+2. **Tagged returns are the recommended outcome convention.** Predicates in
+   the spec cover any other return.
+3. **The implementation is not constrained.** No state map, no step-per-fn
+   rule, no framework. writ analyzes the code with the Lean engine and
+   proves its transitions refine the graph. Mappings in the spec cover only
+   what inference can't settle.
+4. **Concurrency's API is designed now** (above) **and built as a fast
+   follow.**
+5. **Replace.** `graph`, `machine` and `flow` are replaced by the new form,
+   with a migration doc and a script that rewrites existing specs.
+
+## What has to be built
+
+In order, each a PR, with tests first:
+
+1. The spec and graph forms, edges, outcomes and interface, with the
+   static checks: binding, soundness, and nesting with no cycles.
+2. Outcome inference from tagged returns, and the predicate form for other
+   returns.
+3. Routing extraction: translate the code's routing into the Lean model,
+   derive its transition relation over the steps, and prove it equal to the
+   graph. This is the core of the design and the biggest piece of work.
+4. `ensures`, `when`, `changes` and `at` as laws on steps, reusing today's
+   step-law machinery.
+5. The temporal patterns, with three-valued run verdicts.
+6. Nested specs: derived interfaces and the interface-only check.
+7. The data chain and inferred frames.
+8. `writ.run` and whole-run trace conformance for `recorded`.
+9. Migration: the doc, a script for existing specs, and the removal of
+   `graph`/`machine`/`flow`.
+10. Concurrency (fast follow).
+
+## Sources
+
+Mycelium and Maestro (github.com/yogthos/mycelium,
+github.com/yogthos/maestro), Dwyer/Avrunin/Corbett property specification
+patterns, Declare (LTLf templates), van der Aalst's workflow-net soundness,
+LTL3 three-valued monitoring (Bauer et al.), P's PObserve, TLA+ trace
+validation (Cirstea et al. 2024), XState v5 `setup()`, Scribble and
+choreographic projection, Event-B refinement, and Clover's consistency
+checks for LLM-written specs. The research notes are in this session's
+survey; the links are in its comparison table.

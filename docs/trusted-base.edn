@@ -130,13 +130,15 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "358457fd0a1dcefabeff96b5b0ba47ee1b38532ac3d0e3161fde3b550af52745"}
   {:path "src/writ/spec.clj"
-   :sha256 "e7e6d65954df422f774d9832799769511a5575d54284f06f48a74d17ef46d683"}
+   :sha256 "66358b6d9d9830ae4ab11f8b308396126614f32b9fdcf7544371b70dde75d70d"}
   {:path "src/writ/spec/adequacy.clj"
    :sha256 "0cade10ba8b1257bdcfd1c07e05e58bc55aec8c21fd4864e1c775bdcf989c358"}
+  {:path "src/writ/spec/behaviour.clj"
+   :sha256 "6509b90baaa8d302710d5df50ab51f18937d744a982f91fdc7690b0ba0d5f903"}
   {:path "src/writ/spec/calls.clj"
-   :sha256 "6f0a0eb8f07c6b01abb4868a70327ab55cdb5ddb4669412158edf779f14b5cb1"}
+   :sha256 "516a392f9cee6f290963ac9e9c780dd096036ef0bb5de668e4c33692a25112e9"}
   {:path "src/writ/spec/check.clj"
-   :sha256 "0be27c9e44ded73c19399b04f80044e92996f20bb9df8198fd69aa8c9e854982"}
+   :sha256 "efcdfcc50b8f52bea0a140038dcdfdf3d49423d27d941c46ff69f0777e2c4cce"}
   {:path "src/writ/spec/effects.clj"
    :sha256 "67daf04c4e1646c1d16852e516af574079627b08112508b76c4f172aca382004"}
   {:path "src/writ/spec/fakes.clj"
@@ -152,7 +154,7 @@
   {:path "src/writ/spec/laws.clj"
    :sha256 "7550e7b9f23460bbd5eaceddf16f41f5588c5931b5b8462aaaefae435be98679"}
   {:path "src/writ/spec/obligations.clj"
-   :sha256 "3a5b77427b97ab7b79019b7f584544a2f32e3f49f737fd0cb64ab11eaf71219d"}
+   :sha256 "c80cf240e9f2475149b78c5d5b977a4687c98ee523640a296a9651d809897cbd"}
   {:path "src/writ/spec/outcomes.clj"
    :sha256 "53705e135eebdc9f5665b2ef1c33e0327cd91655e5d540fdcf6cf7c378273075"}
   {:path "src/writ/spec/plan.clj"
@@ -170,7 +172,7 @@
   {:path "src/writ/spec/static.clj"
    :sha256 "a9bb9fbe605e7abe5323d4e738174cd3408645965be879f3c76dbf0564639e4b"}
   {:path "src/writ/spec/surface.clj"
-   :sha256 "675dd52549bd5cf6c469cc6ab1294a279a58716ae50c643fb0da2cb22e094885"}
+   :sha256 "0fab15896674a6e23fbe74ee95a3fcf84e5217397756bf5b964c931c0f6ac5e6"}
   {:path "src/writ/spec/trials.clj"
    :sha256 "d28992fd95990b53164fb8a94627bb9e6f3447f7b743e79965f1f17bf2aa17ac"}
   {:path "src/writ/spec/values.clj"

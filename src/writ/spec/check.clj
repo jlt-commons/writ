@@ -38,6 +38,7 @@
              obligation-weakenings obligations* question-weakenings record-of weakening-text
              written-weakenings]]
             [writ.spec.trials :refer [more-trials vet]]
+            [writ.spec.behaviour :as behaviour]
             [writ.spec.probe :refer [component-reach coverage-notes install-check-probes probe-tie-sorts
              tie-flips tie-trials with-coverage-notes]]))
 
@@ -201,6 +202,19 @@
                         (try (f) (finally (swap! clock update k (fnil + 0) (quot (- (System/nanoTime) t) 1000000))))))
      :timings #(assoc @clock :total (quot (- (System/nanoTime) t0) 1000000))}))
 
+(defn- with-graph-errors
+  "Static result st, failed with what is wrong with e's behaviour graph."
+  [st e]
+  (if-let [errs (and (:ok st) (seq (behaviour/graph-errors e (set (keys (:defns st))))))]
+    {:ok false :error (str/join "\n" errs)}
+    st))
+
+(defn- step-fn?
+  "Is defn nm, or the fn it is an arity of, a step of e's behaviour graph?
+  A step needs no ann: the graph says what it does."
+  [e nm]
+  (contains? (behaviour/step-fns e) (or (first (arity/split-name nm)) nm)))
+
 (defn- check-start
   "The state a check of spec-ns starts from: its clock, the spec's entry,
   its laws, lemmas first, and its static check, with the report's :base."
@@ -213,12 +227,13 @@
         lemma-names (set (map :name (:lemmas proof-e)))
         ;; lemmas first, so a law proved after them may cite them
         laws (into (mapv #(assoc % :lemma true) (:lemmas proof-e)) laws)
-        static (timed :static #(static-check e))
+        static (timed :static #(with-graph-errors (static-check e) e))
         ambiguous (when (:ok static) (ambiguous-names e spec-ns))
         base (cond-> {:spec spec-ns :target target
                       :static (if (:ok static) {:ok true} static)
                       :unspecified (vec (sort (for [[nm private?] (:defns static)
-                                                     :when (and (not private?) (not (contains? anns nm)))]
+                                                     :when (and (not private?) (not (contains? anns nm))
+                                                                (not (step-fn? e nm)))]
                                                  nm)))}
                (seq ambiguous) (assoc :ambiguous (mapv :name ambiguous) :writ.spec/ambiguous ambiguous))]
     (assoc clock :spec-ns spec-ns :opts opts :trials trials :seed seed :max-size max-size
@@ -235,13 +250,14 @@
 (defn- all-laws
   "Every law a check runs: the deferred termination laws, then laws, the
   spec's ensures, its components' laws and its graphs' obligations."
-  [e deferred laws refs]
+  [spec-ns e deferred laws refs]
   (-> (vec deferred)
       (into (vec laws))
       (into (ensures-laws e))
       (into (total-laws e))
       (into (component-laws e))
-      (into (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))))
+      (into (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))
+      (into (behaviour/behaviour-laws spec-ns e))))
 
 (defn- numeric-fns-of
   "The fns anns signs as giving a number."
@@ -288,7 +304,7 @@
                                       :let [h (get-in proof-e [:decreases-via fn])]
                                       :when h]
                                   [name h]))
-        laws (all-laws e deferred laws refs)
+        laws (all-laws spec-ns e deferred laws refs)
         _ (validate-law-names! laws)
         publics (set (keys (ns-publics (the-ns target))))
         interns (set (keys (ns-interns (the-ns spec-ns))))
