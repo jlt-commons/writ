@@ -111,6 +111,13 @@
            (:kind (rejection (str header "{\"ie\":0,\"sort\":0}\n"
                                   "{\"ie\":1,\"letE\":{\"name\":0,\"type\":0,\"value\":0,\"body\":0,\"nondep\":\"false\"}}\n")))))))
 
+(deftest a-lone-partial-definition-is-a-mutual-block
+  (let [group #'x/group-mutual
+        d (fn [s safety all] {:kind :def :name (n/from-string s) :safety safety :all (mapv n/from-string all)})]
+    (is (= [:mutual-defs] (map :kind (group [(d "f" :partial ["f"])]))))
+    (is (= [:def] (map :kind (group [(d "g" :unsafe ["g"])]))))
+    (is (= [:def] (map :kind (group [(d "h" :safe ["h"])]))))))
+
 (deftest literals-and-mdata
   (let [[d] (read-str (str header
                            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"c\"}}\n"

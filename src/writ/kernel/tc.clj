@@ -734,9 +734,13 @@
                                   "\n  inferred: " inferred "\n  declared: " (:type ci))
                              {:name nm :inferred inferred :declared (:type ci)}))))))
 
-(defn- admission-safety [ci]
+(defn- admission-safety
+  "The safety Lean checks a declaration under: only an unsafe one is checked
+  as unsafe (environment::add_definition checks a partial definition with a
+  safe checker; partial references go through add-mutual)."
+  [ci]
   (case (:kind ci)
-    :def (or (:safety ci) :safe)
+    :def (if (= :unsafe (:safety ci)) :unsafe :safe)
     :axiom (if (:unsafe? ci) :unsafe :safe)
     :safe))
 
@@ -774,8 +778,8 @@
          (throw (kernel-error :theorem-not-prop (str "theorem `" (:name decl) "`: its type is not a proposition")
                               {:name (:name decl)})))
        (when-not (= :axiom (:kind decl))
-         (let [tc (if (and (= :def (:kind decl)) (not= :safe safety))
-                    ;; an unsafe or partial definition may refer to itself
+         (let [tc (if (and (= :def (:kind decl)) (= :unsafe safety))
+                    ;; an unsafe definition may refer to itself
                     (mk-tc (env/add-constant env decl)
                            {:fuel-cell (:fuel tc) :safety safety :lparams (:level-params decl)})
                     tc)]

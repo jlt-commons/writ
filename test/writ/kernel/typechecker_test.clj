@@ -115,10 +115,15 @@
 (deftest unsafe-and-partial-admission-boundary
   (let [with-both (-> @base
                       (tc/add-decl (defn* "unsafeProof" P (c "unsafeProof") :safety :unsafe))
-                      (tc/add-decl (defn* "partialProof" P (c "partialProof") :safety :partial)))
+                      (tc/add-mutual [(defn* "partialProof" P (c "partialProof") :safety :partial)]))
         with-wrapper (tc/add-decl with-both (defn* "unsafeWrapper" P (c "unsafeProof") :safety :unsafe))]
-    (testing "a self-referential non-safe definition is admitted on its own (a block of one)"
+    (testing "a self-referential unsafe definition is admitted on its own, a partial one as a block of one"
+      (is (some? (env/lookup with-both (nm "unsafeProof"))))
       (is (some? (env/lookup with-both (nm "partialProof")))))
+    (testing "a lone partial definition is checked as Lean's add_definition does: without itself, as safe"
+      (is (= :unknown-constant (refusal #(tc/add-decl @base (defn* "selfPartial" P (c "selfPartial") :safety :partial)))))
+      (is (= :partial-reference (refusal #(tc/add-decl with-both (defn* "lonePartial" P (c "partialProof") :safety :partial)))))
+      (is (nil? (refusal #(tc/add-mutual with-both [(defn* "blockPartial" P (c "partialProof") :safety :partial)])))))
     (testing "nor directly nor through a wrapper does it prove a safe theorem or definition"
       (doseq [target ["unsafeProof" "unsafeWrapper"]]
         (is (= :unsafe-reference (refusal #(tc/add-decl with-wrapper (thm "safeTheorem" P (c target))))))
@@ -130,7 +135,9 @@
                                      [:safe "partialProof" :partial-reference]
                                      [:partial "partialProof" nil]
                                      [:unsafe "partialProof" nil]]]
-        (is (= expected (refusal #(tc/add-decl with-both (defn* "consumer" P (c target) :safety ctx))))
+        (is (= expected (refusal #(if (= :partial ctx)
+                                    (tc/add-mutual with-both [(defn* "consumer" P (c target) :safety ctx)])
+                                    (tc/add-decl with-both (defn* "consumer" P (c target) :safety ctx)))))
             (str ctx " using " target))))
     (testing "unsafe references in a safe declaration's header"
       (let [env (tc/add-decl @base (defn* "unsafeType" type0 prop :safety :unsafe))]

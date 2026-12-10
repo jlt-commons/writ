@@ -342,8 +342,14 @@
                         (merge {:kind :malformed-export} data {:line lineno})
                         ex))))))
 
-(defn- mutual-head? [d]
-  (and (= :def (:kind d)) (not= :safe (:safety d)) (> (count (:all d)) 1)))
+(defn- mutual-head?
+  "d opens a block environment::add_mutual admits: an unsafe or partial
+  definition declared with others, or a partial one alone (Lean adds partial
+  definitions only through add_mutual; add_definition would check one as
+  safe, without itself)."
+  [d]
+  (and (= :def (:kind d)) (not= :safe (:safety d))
+       (or (> (count (:all d)) 1) (= :partial (:safety d)))))
 
 (defn- group-mutual
   "items with each run of consecutive unsafe or partial definitions that
