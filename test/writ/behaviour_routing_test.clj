@@ -120,12 +120,30 @@
       (is (mentions? prop 'taken))
       (is (mentions? prop 'issue))
       (is (not (mentions? prop 'pay)))))
-  (testing "a loop that leads to a step leaves it to the walk, and the report says so"
+  (testing "a loop that passes on what it was given brings nothing new: the paths that do not go round it"
     (let [{:keys [prop walked]} (law-of 'writ.spec-demo.orbit-spec 'orbit:circle)]
-      (is (= "a loop leads to it, circle -> circle" walked))
+      (is (nil? walked))
+      (is (mentions? prop 'launch))
+      (is (not (mentions? prop `bh/visits-tagged?)))
+      (is (not-any? #(str/includes? % "circle") (bh/reach-notes (entry 'writ.spec-demo.orbit-spec)))))
+    (testing "and that it passes it on is a law"
+      (let [{:keys [prop]} (law-of 'writ.spec-demo.orbit-spec 'orbit:circle:again#same)]
+        (is (mentions? prop 'launch))
+        (is (mentions? prop 'circle)))))
+  (testing "a loop that changes what it passes on leaves the steps after it to the walk, and the report says so"
+    (let [{:keys [prop walked]} (law-of 'writ.spec-demo.ticket-spin-spec 'ticket-spin:pay)]
+      (is (= "a loop leads to it, reserve -> reserve" walked))
       (is (mentions? prop `bh/visits-tagged?))
-      (is (some #(str/includes? % "step `circle`: a loop leads to it, circle -> circle, so its laws walk the graph")
-                (bh/reach-notes (entry 'writ.spec-demo.orbit-spec)))))))
+      (is (some #(str/includes? % "step `pay`: a loop leads to it, reserve -> reserve, so its laws walk the graph")
+                (bh/reach-notes (entry 'writ.spec-demo.ticket-spin-spec))))))
+  (testing "and the first step too, when what comes round to it is more than :in"
+    (is (= "a loop leads to it, reserve -> reserve" (:walked (law-of 'writ.spec-demo.ticket-spin-spec 'ticket-spin:reserve))))))
+
+(deftest a-loop-that-passes-on-its-input-has-composed-laws
+  (let [r (spec/check 'writ.spec-demo.orbit-spec {:seed 42 :adequacy false})
+        st (into {} (map (juxt :law :status)) (:laws r))]
+    (is (contains? #{:proved :tested} (st 'orbit:circle:again#same)) (:message r))
+    (is (contains? #{:proved :tested} (st 'orbit:circle)) (:message r))))
 
 (deftest the-composed-laws-hold
   (doseq [s '[writ.spec-demo.ticket-desk-spec writ.spec-demo.ticket-chain-spec writ.spec-demo.ticket-loop-spec]]
@@ -172,6 +190,10 @@
   (is (nil? (static-error 'writ.spec-demo.ticket-state-spec)))
   (let [r (spec/check 'writ.spec-demo.ticket-state-spec {:seed 42 :adequacy false})]
     (is (:ok r) (:message r))))
+
+(deftest a-loop-over-a-map-of-its-state-with-cond-routes-the-graph
+  (is (= ticket-edges (edges 'writ.spec-demo.ticket-turn-spec)))
+  (is (nil? (static-error 'writ.spec-demo.ticket-turn-spec))))
 
 (deftest a-loop-over-a-queue-of-events-routes-the-graph
   (let [r (bh/routing (entry 'writ.spec-demo.ticket-queue-spec))]

@@ -65,7 +65,7 @@
   own binding, a recur."
   'writ.spec.returns/opaque)
 
-(declare bind)
+(declare bind decided)
 
 (def ^:private foldable
   "clojure.core's fns a closed form of constants is worked out through:
@@ -131,6 +131,11 @@
     (if (keyword? h)
       (when (and (literal-keys? x) (<= 1 n 2)) [(get x h k)])
       (case (core-sym h)
+        (seq? map? vector?) (when (and (= 1 n) (or (map? x) (vector? x) (and xs (seq? x))))
+                              [(case (core-sym h)
+                                 seq? (seq? x)
+                                 map? (map? x)
+                                 vector? (vector? x))])
         seq (when (and xs (= 1 n)) [(as-seq xs)])
         first (when (and xs (= 1 n)) [(first xs)])
         second (when (and xs (= 1 n)) [(second xs)])
@@ -183,7 +188,11 @@
     :set (set (map #(closed ctx %) (:items ast)))
     :map (zipmap (map #(closed ctx %) (:keys ast)) (map #(closed ctx %) (:vals ast)))
     :invoke (folded (apply list (closed ctx (:fn ast)) (map #(closed ctx %) (:args ast))))
-    :if (list 'if (closed ctx (:test ast)) (closed ctx (:then ast)) (closed ctx (:else ast)))
+    :if (let [t (closed ctx (:test ast))
+              d (decided t)]
+          (cond (true? d) (closed ctx (:then ast))
+                (false? d) (closed ctx (:else ast))
+                :else (list 'if t (closed ctx (:then ast)) (closed ctx (:else ast)))))
     :do (closed ctx (:ret ast))
     :let (closed (bind ctx (:bindings ast)) (:body ast))
     :fn (list 'fn (vec (:params ast))
