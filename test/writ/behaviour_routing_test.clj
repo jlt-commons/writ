@@ -176,7 +176,10 @@
       (is (empty? (:errors r)) (pr-str (:errors r)))))
   (is (nil? (static-error 'writ.spec-demo.ticket-relay-spec)))
   (let [r (spec/check 'writ.spec-demo.ticket-relay-spec {:seed 42 :adequacy false})]
-    (is (:ok r) (:message r))))
+    (is (:ok r) (:message r))
+    (testing "the steps after reserve have composed laws, though reserve reads a private var"
+      (is (= :tested (some #(when (= 'ticket-relay:pay (:law %)) (:status %)) (:laws r))) (:message r))
+      (is (= :tested (some #(when (= 'ticket-relay:issue (:law %)) (:status %)) (:laws r))) (:message r)))))
 
 (deftest a-driver-and-a-step-that-disagree-is-a-static-error
   (let [err (static-error 'writ.spec-demo.ticket-clash-spec)]

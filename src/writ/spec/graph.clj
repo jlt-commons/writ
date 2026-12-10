@@ -8,6 +8,7 @@
             [writ.spec.surface :refer [fail! guard-of projections registry subst-var]]
             [writ.spec.prop :refer [conforms? desugar plain try-prove]]
             [writ.spec.gen :refer [type->gen]]
+            [writ.spec.laws :refer [eval-in]]
             [writ.spec.static :refer [erase refines-of]]
             [writ.spec.calls :refer [call-graph find-path no-final-error reachable show-path table-edges]]))
 
@@ -633,8 +634,7 @@
   broken."
   [invs g s spec-ns qualify-form]
   (let [fs (vec (for [[b pred] (invariants-of invs g s)]
-                  [pred (binding [*ns* (the-ns spec-ns)]
-                          (eval (list 'fn [b] (qualify-form pred))))]))]
+                  [pred (eval-in spec-ns (list 'fn [b] (qualify-form pred)))]))]
     (fn [v]
       (some (fn [[pred f]] (when-not (try (f v) (catch Throwable _ false)) pred)) fs))))
 
@@ -647,7 +647,7 @@
       (let [[s expr] st
             expr (qualify-form expr)
             t (get (:states m) s)
-            v (try {:ok (binding [*ns* (the-ns spec-ns)] (eval expr))}
+            v (try {:ok (eval-in spec-ns expr)}
                    (catch Throwable ex {:thrown (ex-message ex)}))]
         (cond
           (:thrown v) [(str "graph `" gname "`: the start " (pr-str expr) " throws: " (:thrown v))]
@@ -692,7 +692,7 @@
 (defn- run-eval
   "form, evaluated in the spec's namespace."
   [spec-ns form]
-  (binding [*ns* (the-ns spec-ns)] (eval form)))
+  (eval-in spec-ns form))
 
 (defn- run-guard-holds?
   "Does guard hold of a call with call-args?  A guard that throws does not."

@@ -626,10 +626,10 @@
 (defn- as-law-form
   "Closed form f of the target's code as a law may say it, or nil when it
   cannot: one that holds a value the code does not show (a loop's own
-  binding), or reads a private var of the target, which the spec's
-  namespace cannot name.  A map pattern's conversion of a seq, which
+  binding).  A private var of the target is named as the code names it,
+  and evaluated through its var (laws/eval-in).  A map pattern's conversion of a seq, which
   calls apply, is a throw: a law's values are maps there, never seqs."
-  [target f]
+  [f]
   (let [conv? (fn [x] (and (seq? x) (= 'if (first x)) (= 4 (count x))
                            (= (list 'clojure.core/seq? (nth x 3)) (second x))
                            (some #(= % (list 'clojure.core/apply 'clojure.core/hash-map (nth x 3)))
@@ -637,11 +637,8 @@
         g (walk/prewalk (fn [x] (if (conv? x)
                                   (list 'if (second x) '(throw (ex-info "a seq read as a map" {})) (nth x 3))
                                   x))
-                        f)
-        private? (fn [s] (let [v (when (and (symbol? s) (not (namespace s)))
-                                   (try (ns-resolve (the-ns target) s) (catch Throwable _ nil)))]
-                           (and (var? v) (= target (ns-name (:ns (meta v)))) (:private (meta v)))))]
-    (when-not (some #(or (= returns/opaque %) (private? %)) (tree-seq coll? seq g))
+                        f)]
+    (when-not (some #(= returns/opaque %) (tree-seq coll? seq g))
       g)))
 
 (defn- code-hops
@@ -656,7 +653,7 @@
             :let [c (or call (first (filter #(= to (returns/step-of %))
                                             (returns/step-calls {:steps #{to}} (:closed path)))))]
             :when c
-            :let [h (as-law-form (:target (:e ctx)) [(vec (:conds path)) (second c)])]]
+            :let [h (as-law-form [(vec (:conds path)) (second c)])]]
         (if h
           {:from from :param param :conds (first h) :arg (second h)}
           {:from from :unstated (str "the code that calls it reads what a law cannot name: " (show-closed path))})))))
@@ -849,10 +846,10 @@
 (defn- path-test
   "The test that step's own code takes a path giving outcome o: one of
   the routing's paths from it, its own code's."
-  [{:keys [routing] :as ctx} step o]
+  [{:keys [routing]} step o]
   (let [cs (distinct (for [{:keys [from outcome path by]} (:transitions routing)
                            :when (and (= step from by) (= o outcome))]
-                       (as-law-form (:target (:e ctx)) (cons 'and (:conds path)))))]
+                       (as-law-form (cons 'and (:conds path)))))]
     (when (and (seq cs) (every? some? cs)) (if (next cs) (cons 'or cs) (first cs)))))
 
 (defn- chained-laws
@@ -948,7 +945,7 @@
       (for [[step ls] (sort-by (comp str key) by-step)
             [k {:keys [outcome to path call]}] (map-indexed vector ls)
             :let [is-o (if-let [p (get-in preds [step outcome])] (pred-fn-form p call) (tag-test [outcome] call))
-                  f (as-law-form (:target e) (list 'if (cons 'and (:conds path)) (list 'not is-o) true))]
+                  f (as-law-form (list 'if (cons 'and (:conds path)) (list 'not is-o) true))]
             :when f]
         {:name (symbol (str gname ":" step "#route" (when (next ls) (str "." (inc k)))))
          :oid (str "behaviour." gname "." step ".route" (when (next ls) (str "." (inc k))))

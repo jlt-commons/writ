@@ -11,7 +11,7 @@
             [writ.spec.surface :refer [defn-parts source-url]]
             [writ.spec.prop :refer [conforms? plain quant?]]
             [writ.spec.gen :refer [draw par-map type->gen]]
-            [writ.spec.laws :refer [holds leading-foralls]]
+            [writ.spec.laws :refer [eval-in holds leading-foralls]]
             [writ.spec.static :refer [static-check]]))
 
 ;; --- adequacy: does the spec pin the code down? ------------------------------
@@ -508,8 +508,7 @@
   ;; ...): the stand-in is off at what they are,
   ;; read from the law, whose names are qualified
   (let [[_ call out] p
-        vs (try (binding [*ns* (the-ns sns)]
-                  (mapv eval (cons out (rest call))))
+        vs (try (mapv #(eval-in sns %) (cons out (rest call)))
                 (catch Throwable _ nil))]
     (when vs
       (let [[out & args] vs, args (vec args), wrong (other out)]
