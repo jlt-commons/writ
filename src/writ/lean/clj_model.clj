@@ -525,11 +525,11 @@
     :else (throw (ex-info "clj-model: no model for this value" {:x x :class (class x)}))))
 
 (defn- evaluator
-  "The kernel checker that evaluates closed model terms in env: one per env (by identity) and
-   thread, so the whnf and unfolding caches carry over from one evaluation to the next. It never
-   gets a local, and its caches hold what reduction in env gives, whichever term asked first."
+  "A fresh kernel checker that evaluates one closed model term in env. Sharing one across
+   evaluations kept every whnf and unfolding result alive: on the codec tests that grew past a
+   4 GB heap and ran 16x slower than a fresh checker per term."
   [env]
-  (env/memo env ::evaluator (Thread/currentThread) #(ktc/mk-tc env)))
+  (ktc/mk-tc env))
 
 (defn- head-name [x]
   (let [h (e/get-app-fn x)] (when (e/const? h) (name/->string (e/const-name h)))))
