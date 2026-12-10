@@ -40,7 +40,7 @@
             [writ.lean.state :as state]
             [writ.lean.tactic.proof :as tp]))
 
-(defn- at-syms
+(defn at-syms
   "Forms with `AT-x` symbols spelled `@x` (explicit application, which a quoted form cannot
    write: the reader takes `@` for deref)."
   [forms]

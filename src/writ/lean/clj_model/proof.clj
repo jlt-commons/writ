@@ -34,6 +34,7 @@
             [writ.lean.state :as state]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.lists :as lists]
+            [writ.lean.clj-model.maps :as maps]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
@@ -357,7 +358,8 @@
         (vec seen)
         (let [made (ensure-op-lemmas! new)
               env @state/lean-env
-              rhs-ops (mapcat (fn [thm] (model-ops env thm)) (mapcat val made))]
+              rhs-ops (concat (mapcat (fn [thm] (model-ops env thm)) (mapcat val made))
+                              (mapcat maps/companion-ops new))]
           (recur (vec rhs-ops) (into seen new)))))))
 
 ;; ── The default conformance script ──────────────────────────────────────────────────────
@@ -432,6 +434,7 @@
   (locking #'ensure-op-lemmas!
     (swap! state/lean-env attrs/add-to-simp-set simp-set helper-defs)
     (lists/install! simp-set)
+    (maps/install! simp-set)
     (let [env @state/lean-env]
       (add-lemmas! (concat (spelling-lemmas env)
                            (map #(dec-enc-lemma env %) (filter :dec (distinct (conj (vec codecs) ret-codec))))))))
@@ -462,7 +465,9 @@
                   [
                    ;; a recursive model's entry can apply a modelled function only once a branch
                    ;; is split (`(Option.bind (dite …) g)`), so its branches unfold them too
-                   (list 'repeat '(any_goals (split_ifs))
+                   ;; a lookup in a map parameter leaves a search's answer (writ.lean.clj-model.maps),
+                   ;; split once no `if` is left
+                   (list 'repeat '(any_goals (first (split_ifs) (clj_model_split_find)))
                          (list 'all_goals (list 'try (list 'simp_all (if rec? (conj (vec unfold) s) [s])))))]
                   ;; what the lists lemmas leave about one end of an unsplit list (`(first xs)`
                   ;; reads `List.head? (List.map e xs)`) closes once it is split
