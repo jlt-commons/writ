@@ -247,12 +247,36 @@ round. An extra or a missing route is a static error. A test that doesn't
 decide the outcome makes a law, `g:step#route`, over the driver's input,
 that the path's tests never meet a result whose edge goes elsewhere.
 
+The driver and the steps can share the routing: the driver calls
+reserve, and reserve calls pay itself. Both are read, into one relation,
+each transition attributed to the fn that makes it. What the driver gets
+back from reserve is whatever reserve hands on to, so its test of `:paid`
+is a transition from pay. An edge two fns both route is fine when they
+agree; when they send one outcome to different places it is a static
+error naming a path of each.
+
+A loop is read round with its bindings' values, and a collection whose
+shape the code shows is taken apart whatever its items are, so a loop
+that dispatches on its state (`(loop [state :reserve, x order] (case
+state ...))`), on a map of it with `cond`, or over a queue of events
+(`(loop [queue [[:reserve order]]] ...)`) is read state by state.
+Termination is not taken on trust: a loop must descend, or have a
+measure (read off its guard, or given), or else its states must bound
+it, read round, no path through it comes back to a state it was in
+within 32 rounds, and every `recur` in it is on a path. Then its states
+are finitely many and none repeats, so it stops. A loop that can come
+back to a state is a static error, as any loop that does not descend.
+
 A step's own laws range over what reaches it: a law over `:in` that runs
 each path from the first step to it, hop by hop (the upstream step, the
 test of the edge's outcome, its value; or, where the steps call each
-other, the caller's code path and the argument it passes). Only a step a
-loop or a nested spec leads to still walks the graph, and the report says
-which.
+other, the caller's code path and the argument it passes). A loop of the
+graph whose every edge passes on the step's input unchanged brings
+nothing new, so the steps on it range over the paths that don't go round
+it, with a law (`g:step:o#same`) that the input is passed on. Only a
+step a loop that changes its value, or a nested spec, leads to still
+walks the graph, and the report says which; the first step too, when
+such a loop comes back to it.
 
 ## Who routes
 

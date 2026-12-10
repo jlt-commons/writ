@@ -7,11 +7,20 @@
 
     a driver   a fn of the target that calls the steps: the one the spec
                names, {:entry f}, else one named run, handle or for the
-               graph (the target's last name), that calls a step
+               graph (the target's last name), that calls a step; and
+               the steps' own calls of each other, as below, where some
+               steps call others and the driver routes the rest
     the steps  no driver, and the steps call each other: a step's call
                of another is a transition
     nowhere    neither: the code does not route the graph (the caller,
                or writ.run, does), and there is nothing to check
+
+  Each transition is the fn's that makes it (:by).  Where a step calls
+  another, what a call of it gives back is whatever the steps it hands
+  on to give back (its :exits): the driver that calls reserve, which
+  calls pay, gets pay's outcomes back, and its tests of them are
+  transitions from pay.  Two fns that send one outcome to different
+  places are a static error naming a path of each.
 
   The routing code is read by writ.spec.returns, the same reading the
   steps' outcomes are read by: its return paths, each with the closed
@@ -45,6 +54,57 @@
   [{:keys [graph]} step o]
   (get-in graph [step o]))
 
+(defn- has-fn? [g nm]
+  (some? (returns/params-of (:defns g) nm)))
+
+(defn- own-paths
+  "The return paths of step s's own code, its step calls ends."
+  [g s]
+  (returns/step-returns (:target g) s (:defns g)
+                        {:steps (:steps g) :outcomes (:outcomes g) :preds (:preds g)
+                         :ctor-of (:ctor-of g) :unroll true}))
+
+(defn- step-exits
+  "What a call of each step can give back, where the steps call each
+  other: {step #{[s o]}}, each the outcome o of step s it can be.  A
+  step's own outcomes, but one whose edge goes to a step its code calls
+  and that no path of it returns tagged (the call gives it, not the
+  step); and, for a step call it returns, whatever that step can give
+  back."
+  [g]
+  (let [ctor-of (:ctor-of g)
+        own (fn [s]
+              (let [os (get (:outcomes g) s)]
+                (if-not (and (contains? (:steps g) s) (has-fn? g s))
+                  {:own os :tails #{}}
+                  (let [ps (own-paths g s)
+                        ctx (assoc (select-keys g [:steps]) :target (:target g))
+                        called (set (for [p ps
+                                          c (concat (mapcat #(returns/step-calls ctx %) (:conds p))
+                                                    (returns/step-calls ctx (:closed p)))]
+                                      (returns/step-of c)))
+                        tagged (set (for [p ps :when (:tag p), o os
+                                          :when (or (= o (:tag p)) (= (:tag p) (ctor-of o)))]
+                                      o))]
+                    {:own (set (remove #(and (contains? called (get-in g [:graph s %]))
+                                             (not (contains? tagged %)))
+                                       os))
+                     :tails (set (keep :call ps))}))))
+        reads (into {} (for [s (keys (:outcomes g))] [s (own s)]))
+        exits (fn exits [s seen]
+                (let [{:keys [own tails]} (get reads s)]
+                  (into (set (map (fn [o] [s o]) own))
+                        (mapcat #(when-not (contains? seen %) (exits % (conj seen %))) tails))))]
+    (into {} (for [s (keys reads)] [s (exits s #{s})]))))
+
+(defn- with-exits
+  "Graph info g with :exits, and :outcomes, per step, the outcomes a
+  call of it can give back (step-exits)."
+  [g]
+  (let [ex (step-exits g)]
+    (assoc g :exits ex
+           :outcomes (into {} (for [[s os] ex] [s (set (map second os))])))))
+
 (defn- reader-opts
   "The reader's options for routing code of graph info g."
   [g unroll?]
@@ -53,9 +113,6 @@
 
 (defn- fn-paths [g nm unroll?]
   (returns/step-returns (:target g) nm (:defns g) (reader-opts g unroll?)))
-
-(defn- has-fn? [g nm]
-  (some? (returns/params-of (:defns g) nm)))
 
 (defn- calls-of
   "The step calls on path p: in its tests and in its value."
@@ -130,11 +187,14 @@
 
 (defn- transition
   "The transition step call c on path p makes to `to`: one per outcome c
-  can have there."
+  can have there, of whichever step gives it back (step-exits)."
   [g p c to how]
-  (for [o (sort-by str (returns/narrowed (assoc (ctx-of g) :narrow (:narrow p)) c))]
-    {:from (returns/step-of c) :outcome o :to (if (= :as-is to) o to) :call c :path p
-     :how how :residual (residual g p c)}))
+  (let [called (returns/step-of c)]
+    (for [o (sort-by str (returns/narrowed (assoc (ctx-of g) :narrow (:narrow p)) c))
+          from (or (seq (sort-by str (keep (fn [[s o']] (when (= o o') s)) (get (:exits g) called))))
+                   [called])]
+      {:from from :outcome o :to (if (= :as-is to) o to) :call c :path p
+       :how how :residual (residual g p c)})))
 
 (defn- driver-path
   "What path p of driver d does: {:transitions [...] :errors [...]
@@ -166,7 +226,8 @@
                   :else (err "returns " (pr-str v) ", whose value is no step's outcome value: " (show p))))
               (:plain p) (err "returns " (pr-str v) ", which is tagged with no outcome in :out: " (show p))
               (:open p) {:open [{:path p :why (:open p)}]})]
-    (apply merge-with into {:transitions [] :errors [] :open []} end arrive)))
+    (update (apply merge-with into {:transitions [] :errors [] :open []} end arrive)
+            :transitions (fn [ts] (mapv #(assoc % :by d) ts)))))
 
 (defn- step-path
   "What path p of step `step`'s own code does, when the steps route:
@@ -180,13 +241,15 @@
              (for [c calls :let [t (returns/step-of c)]]
                (if-let [os (seq (by t))]
                  {:transitions (vec (for [o (sort-by str os)]
-                                      {:from step :outcome o :to t :call c :path p :how :call :residual []}))}
+                                      {:from step :outcome o :to t :call c :path p :how :call :residual []
+                                       :by step}))}
                  {:errors [(str "step `" step "` calls `" t "`, but the graph has no edge from `" step "` to `"
                                 t "`: " (show p))]}))
              (when-let [o (and (:tag p) (some #(when (or (= % (:tag p)) (= (:tag p) ((:ctor-of g) %))) %)
                                               (keys (get-in g [:graph step]))))]
                (when (keyword? (edge g step o))
-                 [{:transitions [{:from step :outcome o :to (edge g step o) :path p :how :returns :residual []}]}]))))))
+                 [{:transitions [{:from step :outcome o :to (edge g step o) :path p :how :returns :residual []
+                                  :by step}]}]))))))
 
 ;; --- checking the transitions against the graph ----------------------------------------
 
@@ -240,16 +303,46 @@
 
 (defn- show-target [t] (if (symbol? t) (str "`" t "`") (str t)))
 
+(defn- step-calls
+  "The transitions the steps' own code makes by calling a step, where a
+  driver routes the rest: {:transitions [...] :errors [...]}."
+  [g]
+  (let [read (apply merge-with into {:transitions [] :errors [] :open []}
+                    (for [s (sort (:steps g)) :when (has-fn? g s) p (fn-paths g s true)]
+                      (step-path g s p)))]
+    {:transitions (filterv #(= :call (:how %)) (:transitions read))
+     :errors (:errors read)}))
+
+(defn- clashes
+  "Where two fns route a step's outcome, and send it to different places:
+  one error per such outcome, naming a path of each.  A route left to a
+  law (a test that does not decide the outcome) is not a clash."
+  [ts]
+  (for [[[from o] group] (sort-by (comp str key) (group-by (juxt :from :outcome) ts))
+        :when (not= :start from)
+        :let [sure (remove #(seq (:residual %)) group)
+              ;; a step's own call first, then the driver's
+              firsts (vals (into (sorted-map) (map (fn [t] [[(if (= (:by t) (:from t)) 0 1) (str (:to t)) (str (:by t))] t]))
+                                 sure))
+              [a b] (first (for [a firsts, b firsts
+                                 :when (and (not= (:by a) (:by b)) (not= (:to a) (:to b)))]
+                             [a b]))]
+        :when a]
+    (str from "'s " o " goes to " (show-target (:to a)) " in `" (:by a) "`, " (show (:path a))
+         ", and to " (show-target (:to b)) " in `" (:by b) "`, " (show (:path b)))))
+
 (defn extract
   "The routing of graph info g, a map of :target, :defns (the target's,
   lowered), :graph {step {outcome target}}, :entry-step, :steps (the fn
   steps), :outcomes {step #{o}}, :preds {step {o (fn [call] test)}},
   :ctor-of, :gname and :entry (the spec's :entry, or nil):
-  {:kind :fn :transitions [{:from :outcome :to :path}] :errors [msg]
+  {:kind :fn :exits {step #{[s o]}} :transitions [{:from :outcome :to
+  :path :by}] :errors [msg]
   :laws [{:from :outcome :to :when [test of r] :path :fn}] :open [{:path
   :why}]}."
   [g]
-  (let [{:keys [kind] :as r} (find-routing g)]
+  (let [{:keys [kind] :as r} (find-routing g)
+        r (assoc r :exits (step-exits g))]
     (case kind
       :none (assoc r :transitions [] :errors [] :laws [] :open [])
       :driver
@@ -257,14 +350,20 @@
         (if-not (has-fn? g d)
           (assoc r :transitions [] :laws [] :open []
                  :errors [(str "`:entry " d "`: `" (:target g) "` defines no fn `" d "`")])
-          (let [read (apply merge-with into {:transitions [] :errors [] :open []}
+          (let [g (with-exits g)
+                read (apply merge-with into {:transitions [] :errors [] :open []}
                             (map #(driver-path g d %) (fn-paths g d true)))
+                own (step-calls g)
                 ts (:transitions read)
-                v (verdicts g (str "`" d "`") ts (inputs g d))]
-            (assoc r :transitions ts
-                   :errors (vec (concat (:errors read) (:errors v)
-                                        (missing g ts (fn [s o t] (str "the graph sends " s "'s " o " to "
-                                                                       (show-target t) ", but no path of `" d "` does")))))
+                v (verdicts g (str "`" d "`") ts (inputs g d))
+                all (into (vec (:transitions own)) ts)
+                by-steps? (seq (:transitions own))]
+            (assoc r :transitions all
+                   :errors (vec (concat (:errors own) (:errors read) (clashes all) (:errors v)
+                                        (missing g all (fn [s o t] (str "the graph sends " s "'s " o " to "
+                                                                        (show-target t) ", but no path of `" d "`"
+                                                                        (when by-steps? " or of the steps' own code")
+                                                                        " does")))))
                    :laws (:laws v)
                    :open (vec (concat (:open read) (:open v)))))))
       :steps
