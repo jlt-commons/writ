@@ -154,9 +154,9 @@
       (kl/ensure-session!)
       (try
         (swap! ns-forms assoc 'writ.spec-demo.kernel-unreadable (defn-form '(+ n 1)))
-        (is (= :checked (:kernel (kl/check-law 'writ.spec-demo.kernel-unreadable 'law prop {} {}))))
+        (is (= :checked (:kernel (kl/check-law 'writ.spec-demo.kernel-unreadable 'law prop {} budget))))
         (swap! ns-forms assoc 'writ.spec-demo.kernel-unreadable (defn-form '(+ n 2)))
-        (is (not= :checked (:kernel (kl/check-law 'writ.spec-demo.kernel-unreadable 'law prop {} {}))))
+        (is (not= :checked (:kernel (kl/check-law 'writ.spec-demo.kernel-unreadable 'law prop {} budget))))
         (finally (kl/forget-sources!))))))
 
 (deftest a-changed-callee-is-modelled-again-for-its-callers
@@ -362,7 +362,7 @@
                         ['a-negative-index-throws (list 'forall '[v (Vec Nat)] (list 'writ.spec/throws? (list 'writ.spec-demo.ref/at 'v -1)))]
                         ['reading-a-short-vector (list 'forall '[v (Vec Nat), i Nat]
                                                        (list '=> '(< i 1000) (list '= (list 'writ.spec/throws? (list 'writ.spec-demo.ref/at 'v 'i)) '(>= i (count v)))))]]]
-      (let [r (do (kl/ensure-session!) (kl/check-law R law prop {} {}))]
+      (let [r (do (kl/ensure-session!) (kl/check-law R law prop {} budget))]
         (is (= [:checked :throw] [(:kernel r) (:mode r)]) (str law " " (:reason r) " " (:detail r)))
         (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
   (testing "a throws law that does not hold is not checked"
