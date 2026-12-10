@@ -65,6 +65,24 @@
       (is (= (unprefixed desk) (unprefixed r)))
       (is (contains? (statuses r) 'ticket-booth:pay#route.1)))))
 
+(deftest mixed-routing-over-private-fns
+  (testing "a private driver and a private step: the same laws as ticket-relay's"
+    (let [r (spec/check 'writ.spec-demo.ticket-baton-spec {:seed 42 :adequacy false})]
+      (is (:ok r) (:message r))
+      (is (= '{ticket-baton:reserve :tested, ticket-baton:reserve:held :witnessed
+               ticket-baton:reserve:taken :witnessed, ticket-baton:pay :tested
+               ticket-baton:pay:paid :witnessed, ticket-baton:pay:short :witnessed
+               ticket-baton:issue :tested, ticket-baton:issue:issued :witnessed}
+             (statuses r))
+          (:message r)))))
+
+(deftest a-loop-of-private-steps-that-passes-on-its-input
+  (let [r (spec/check 'writ.spec-demo.loiter-spec {:seed 42 :adequacy false})
+        s (statuses r)]
+    (is (:ok r) (:message r))
+    (is (= :proved (s 'loiter:circle:again#same)) (:message r))
+    (is (= :tested (s 'loiter:circle)) (:message r))))
+
 (def ^:private n (atom 0))
 
 (defn- load-spec [& forms]

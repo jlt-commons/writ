@@ -3,7 +3,7 @@
   routes what comes back, and reserve, once the seat is held, calls pay
   itself, so what `run` gets back from reserve may be pay's outcome.")
 
-(def taken
+(def ^:private taken
   "The seats already sold."
   #{1 2})
 
