@@ -210,7 +210,10 @@
   steps (see writ.spec.behaviour):
 
     (spec app.onboarding \"Sign a user up.\"
-      {:in {:request Request} :out {:done {:profile Profile} :error {:error Keyword}}})"
+      {:in {:request Request} :out {:done {:profile Profile} :error {:error Keyword}}})
+
+  :depth caps the steps a run of its graph walks, 10000 unless given; a
+  check's own :depth wins over it."
   ([] `(spec ~(default-target) {}))
   ([target] (cond (map? target) `(spec ~(default-target) ~target)
                   (string? target) `(spec ~(default-target) ~target {})

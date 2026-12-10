@@ -78,14 +78,13 @@
                                                           (pr-str (form-of head)))})))))))
 
 (defn- call-paths
-  "A returned call: a vector built by `vector`, a fn of the target followed
-  into, a throw, which returns nothing; any other call is open."
+  "A returned call: a vector built by `vector`, or a fn of the target
+  followed into; any other call is open."
   [ctx ast]
   (let [f (:fn ast)
         nm (when (= :ref (:op f)) (:name f))
         bare (when (symbol? nm) (symbol (name nm)))]
     (cond
-      (contains? '#{throw clojure.core/throw} nm) []
       (contains? '#{vector clojure.core/vector} nm) (vec-paths ctx {:op :vec :items (:args ast)})
       (and bare (not (contains? (:locals ctx) nm))
            (or (nil? (namespace nm)) (= (namespace nm) (str (:target ctx))))
@@ -116,12 +115,6 @@
   (-> ctx
       (update :env #(apply dissoc % names))
       (update :locals into names)))
-
-(defn- ref-paths [ctx ast]
-  (let [nm (:name ast)]
-    (if-let [[init env] (get (:env ctx) nm)]
-      (paths (assoc ctx :env env) init)
-      (leaf ctx ast {:open (str "it is " nm ", a value the code is given")}))))
 
 (defn- shown
   "Test ast as a form, a macro's own local (if-let's temp) as what it was
@@ -156,9 +149,26 @@
     [{:tag (:val ast) :when (:when ctx)}]
     [{:open true}]))
 
+(defn- throw? [ast]
+  (and (= :invoke (:op ast)) (contains? '#{throw clojure.core/throw} (:name (:fn ast)))))
+
+(defn- end-paths
+  "A path's end, ast, that is no branch: nothing for a throw, a tag (in
+  a vector's first item) or else the value it returns."
+  [ctx ast]
+  (cond
+    (throw? ast) []
+    (:tag-of ctx) (tag-of-leaf ctx ast)
+    :else (case (:op ast)
+            :vec (vec-paths ctx ast)
+            :invoke (call-paths ctx ast)
+            :ref (leaf ctx ast {:open (str "it is " (:name ast) ", a value the code is given")})
+            (leaf ctx ast {:plain true}))))
+
 (defn paths
   "The return paths of lowered ast, in ctx: {:target :defns :env :locals
-  :when :in :seen}."
+  :when :in :seen}, and :tag-of when ast is a returned vector's first
+  item, whose paths end in its tags."
   [ctx ast]
   (case (:op ast)
     :if (if-paths ctx ast)
@@ -167,19 +177,10 @@
     :loop (paths (unbind ctx (map first (:bindings ast))) (:body ast))
     :recur []
     :case (case-paths ctx ast)
-    :ref (if (:tag-of ctx)
-           (if-let [[init env] (get (:env ctx) (:name ast))]
-             (paths (assoc ctx :env env) init)
-             (tag-of-leaf ctx ast))
-           (ref-paths ctx ast))
-    (if (:tag-of ctx)
-      (if (= :invoke (:op ast))
-        (if (contains? '#{throw clojure.core/throw} (:name (:fn ast))) [] (tag-of-leaf ctx ast))
-        (tag-of-leaf ctx ast))
-      (case (:op ast)
-        :vec (vec-paths ctx ast)
-        :invoke (call-paths ctx ast)
-        (leaf ctx ast {:plain true})))))
+    :ref (if-let [[init env] (get (:env ctx) (:name ast))]
+           (paths (assoc ctx :env env) init)
+           (end-paths ctx ast))
+    (end-paths ctx ast)))
 
 ;; --- the target's fns -----------------------------------------------------------------
 

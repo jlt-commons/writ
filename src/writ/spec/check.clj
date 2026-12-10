@@ -150,7 +150,8 @@
   and its bounded text summary), :explain (true
   gives each law the prover tried its :attempts, and the report the
   goals a tested law's proof got stuck on) and :parallel (false runs the
-  laws one at a time, on the calling thread). :bundle is a path to write
+  laws one at a time, on the calling thread). :depth caps the steps a run
+  of a behaviour graph walks, over the spec's own. :bundle is a path to write
   replayable proof evidence to; writ.bundle/verify checks it without
   loading the project or searching. :kernel (true, or {:budget-ms n}, the
   time each law may take, default 60000, and :attempt :proved to take only
