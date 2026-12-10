@@ -14,7 +14,8 @@
   value in call position must be a function."
   (:require [writ.kind :as kind]
             [writ.ann :as ann]
-            [writ.lower :as l]))
+            [writ.lower :as l]
+            [writ.pattern :as p]))
 
 (defn- fail! [& msg]
   (throw (ex-info (str "Writ: " (apply str msg)) {:writ/error true})))
@@ -162,6 +163,18 @@
     (same-shape? exp act)
     (every? true? (map #(compat? %1 %2 tenv) (rest exp) (rest act)))
     :else false))
+
+(defn- unknown-type? [t]
+  (or (nil? t) (= data t) (= infinite t) (= 'Any t)))
+
+(defn- subst-type
+  "Type t with each type variable bound in m, {var [type arg-index]},
+  put in at once."
+  [t m]
+  (cond (symbol? t) (if-let [[u] (get m t)] u t)
+        (seq? t) (apply list (map #(subst-type % m) t))
+        (map? t) (update-vals t #(subst-type % m))
+        :else t))
 
 (defn- join [a b tenv]
   (cond
@@ -613,8 +626,10 @@
   (or (get env (:name ast))
       (when-let [s (and (not (contains? env (:name ast)))
                         (get (:sigs ctx) (:name ast)))]
-        (apply list '-> (concat (map #(or % 'Any) (:params s))
-                                [(or (:ret s) 'Any)])))))
+        ;; a generic fn's type parameters are open here: any type
+        (let [any (zipmap (:forall s) (repeat ['Any]))
+              t #(if % (subst-type % any) 'Any)]
+          (apply list '-> (concat (map t (:params s)) [(t (:ret s))]))))))
 
 (defn- vec-fits
   "Of the types that share constructor k's name, the ones a literal with
@@ -741,17 +756,50 @@
                  nil)]
          (and k (<= 0 k) (<= k (or (lower-bound env a) 0))))))
 
+(defn- instantiate
+  "Type parameters vs of a generic fn bound by matching each parameter
+  type against the type of the argument passed for it, as
+  {var [type arg-index]}.  A variable takes the first type that fixes
+  it, widened when a later argument's type is wider (Nat then Int is
+  Int); an unknown type fixes nothing.  Two types neither of which fits
+  the other are a mismatch.  A part of a parameter type with a shape the
+  argument's lacks is left to the argument check that follows."
+  [s vs pts ats tenv]
+  (letfn [(step [i pat act m]
+            (cond
+              (contains? vs pat)
+              (let [[prev from] (get m pat)]
+                (cond
+                  (unknown-type? act) m
+                  (nil? prev) (assoc m pat [act i])
+                  (compat? prev act tenv) m
+                  (compat? act prev tenv) (assoc m pat [act i])
+                  :else (fail! "`" (if (namespace s) s (display s)) "`'s type variable " pat
+                               " is " (show prev) " by argument " (inc from) " but "
+                               (show act) " by argument " (inc i))))
+              (and (seq? pat) (seq? act) (= (first pat) (first act)))
+              (or (p/match-parts #(step i %1 %2 %3) (rest pat) (rest act) m) m)
+              :else m))]
+    (reduce (fn [m [i pt at]] (step i pt at m)) {} (map vector (range) pts ats))))
+
 (defn- signature-call
   "The return type of a call to a book fn, its args checked against its
-  parameter types."
+  parameter types.  A generic fn's type parameters are first instantiated
+  from the arguments; one the arguments leave open stands for any type,
+  and a return type that names one is unknown."
   [tenv s sig ats]
-  (let [{:keys [params ret]} sig]
-    (doseq [[i pt at] (map vector (range) params ats)]
-      (when-not (compat? pt at tenv)
+  (let [{:keys [params ret forall]} sig
+        m (if (seq forall) (instantiate s forall params ats tenv) {})
+        open (remove m forall)
+        tenv* (into tenv (map (fn [v] [v {:arity 0 :params [] :ctors {} :tvar true}])) open)]
+    (doseq [[i pt at] (map vector (range) (map #(subst-type % m) params) ats)]
+      (when-not (compat? pt at tenv*)
         (fail! "`" (if (namespace s) s (display s)) "` expects " (show pt) " for argument "
                (inc i) " but is passed " (show at)
-               (when-let [why (why-not pt at tenv)] (str ": " why)))))
-    ret))
+               (when-let [why (why-not pt at tenv*)] (str ": " why)))))
+    (let [r (subst-type ret m)]
+      (when-not (some (set open) (tree-seq coll? seq r))
+        r))))
 
 (defn- tagged-seq-read? [ctx env s ast ats]
   (and *tagged*
