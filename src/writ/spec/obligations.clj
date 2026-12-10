@@ -315,7 +315,10 @@
                                 [f (cond-> {:params (:params sig) :ret (:ret sig)}
                                      (get (:contracts e) f) (assoc :contract (get (:contracts e) f)))]))
      :refines (into (sorted-map) (for [{:keys [name base pred]} (:refines e)]
-                                   [name {:base base :pred pred}]))}))
+                                   [name {:base base :pred pred}]))
+     ;; each effect set as pinned, by the fn's qualified name
+     :effects (into (sorted-map) (for [[f allowed] (:effects e)]
+                                   [(if (namespace f) f (symbol (str (:target e)) (str f))) allowed]))}))
 
 (defn law-weakenings
   "The laws of record old that record new has dropped, restated, or holds
@@ -408,16 +411,23 @@
           :let [n (get (:refines new) nm)]
           :when (not= r n)]
       (cond-> {:refinement nm :what (if n :changed :removed) :was r}
+        n (assoc :now n)))
+    ;; an effect set gone, or allowing more than it did
+    (for [[f was] (:effects old)
+          :let [n (get (:effects new) f)]
+          :when (or (nil? n) (seq (remove was n)))]
+      (cond-> {:effects f :what (if n :widened :removed) :was was}
         n (assoc :now n)))))
 
 (defn weakening-text
   "One line of what attest found weaker."
-  [{:keys [law obligation question fn assumption ann refinement what was now]}]
+  [{:keys [law obligation question fn assumption ann refinement effects what was now]}]
   (str (cond law (str "law `" law "`")
              obligation (str "obligation " obligation)
              question (str "question `" question "`")
              ann (str "the ann of `" ann "`")
              refinement (str "refinement `" refinement "`")
+             effects (str "the effects of `" effects "`")
              fn (str "the assumed signature of `" fn "`")
              assumption (str "assumption `" assumption "`")
              :else "the check")

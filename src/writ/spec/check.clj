@@ -15,6 +15,11 @@
             [writ.spec.gen :refer [*parallel* par-map type->gen]]
             [writ.spec.laws :refer [calls-target? evaluator leading-foralls proof-own qualify test-law]]
             [writ.spec.static :refer [erase-data refines-of static-check]]
+            [writ.spec.outcomes :refer [unsaid]]
+            [writ.spec.effects :refer [check-effects]]
+            [writ.spec.fakes :refer [check-shell]]
+            [writ.spec.recorded :refer [check-recorded]]
+            [writ.spec.values :refer [check-runners]]
             [writ.spec.adequacy :refer [*named-only* *target-originals* adequacy mutants named-wrong]]
             [writ.spec.calls :refer [check-calls check-flows check-machine machine-prop reachable]]
             [writ.spec.graph :refer [default-depth ensures-laws total-laws graph-edges graph-flow-errors
@@ -648,7 +653,13 @@
         machine-results (mapv #(check-machine % e target) (:machines e))
         graph-results (timed :graphs #(mapv (fn [g] (graph-result st g)) (:graphs e)))]
     (assoc st :call-results call-results :flow-results flow-results
-           :machine-results machine-results :graph-results graph-results)))
+           :machine-results machine-results :graph-results graph-results
+           ;; a constructor a fn returns that no form of the spec names
+           :unsaid (unsaid st)
+           :effect-results (check-effects e)
+           :shell-results (check-shell st)
+           :recorded-results (check-recorded e)
+           :runner-results (check-runners e))))
 
 (defn- silent-laws
   "A law of the spec's own that, on its own, tells no stand-in of any fn
@@ -668,7 +679,7 @@
 (defn- check-ok?
   "Did everything in state st hold, problems aside?"
   [{:keys [sound? gaps base results lemma-results call-results flow-results
-           machine-results graph-results e assumed]} problems]
+           machine-results graph-results e assumed unsaid effect-results shell-results recorded-results runner-results]} problems]
   (and sound? (empty? gaps) (empty? (:unspecified base))
        (not-any? #(= :unproved (:status %)) results)
        (every? #(= :proved (:status %)) lemma-results)
@@ -678,13 +689,18 @@
        (every? #(= :ok (:status %)) graph-results)
        (empty? problems)
        (not-any? :blocking (:questions e))
-       (every? #(= :held (:status %)) assumed)))
+       (every? #(= :held (:status %)) assumed)
+       (empty? unsaid)
+       (every? #(= :ok (:status %)) effect-results)
+       (every? #(= :ok (:status %)) shell-results)
+       (every? #(= :ok (:status %)) recorded-results)
+       (every? #(= :ok (:status %)) runner-results)))
 
 (defn- check-report
   "The report of state st, before its record."
   [{:keys [base results gaps call-results flow-results imports proved-props lemma-results
            contras e assumed graph-results level machine-results per-fn publics anns named-only?
-           kernel-summary] :as state}]
+           kernel-summary unsaid effect-results shell-results recorded-results runner-results] :as state}]
   (let [graphless (and (empty? (:graphs e)) (empty? (:machines e)))
         problems (into (vec (for [[g st] (:invariants e)
                                   :when (not-any? #(= g (first %)) (:graphs e))]
@@ -706,6 +722,11 @@
                    :machines (mapv #(dissoc % :shown :step) machine-results)
                    :rejected (mapv #(select-keys % [:fn :laws :rejected]) per-fn)
                    :silent (silent-laws per-fn named-only? e)
+                   :unsaid (vec unsaid)
+                   :effects effect-results
+                   :shell shell-results
+                   :recorded (vec recorded-results)
+                   :runners runner-results
                    ;; with no graph or machine, no fn is off one
                    :off-graph (if graphless
                                 []

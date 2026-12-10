@@ -367,6 +367,23 @@ Built in: `Nat Int Bool String Char Keyword Symbol Float Double Unit Any`,
 (see [Collections of records](#collections-of-records)), and function types
 `(-> A B R)`, of up to eight arguments. Declared types come from `data`.
 
+A keyword, string, integer or boolean is a type of that one value, and
+`(Or A B ...)` is a value of any one of its types, so a choice of
+keywords needs no predicate:
+
+```clojure
+(refine Status (Or :open :overdrawn))
+(refine Open [a {:status :open, :fee Nat}] (zero? (:fee a)))
+(ann status [Int -> Status])
+```
+
+A literal type generates its value and holds only it. The static check
+gives each keyword in the code its own type, so a misspelled one fails
+before any law runs: `status` returning `:opne` is rejected with
+"`:opne` is not one of (Or :open :overdrawn)", and `(assoc a :status
+:clsoed)` where the result's `:status` is `:closed` is rejected too. A
+keyword the code computes is a `Keyword`, which may be any of them.
+
 `Float`, `Double` and `Any` hold no NaN; `Float!`, `Double!` and `Any!`
 are the same with NaN among their values, and their generators produce
 it, alone and inside vectors. Clojure's `=` says NaN is not NaN, so a law
@@ -421,6 +438,10 @@ writ checks this statically:
   typed `Tuple` too: with a game typed `(Tuple Phase Ball)`,
   `(let [[phase ball] game] (case (first phase) ...))` must cover every
   `Phase`.
+- No arm is dead. A default beside an arm for every constructor is never
+  taken, and fails. Where a fn's anns step from constructor states alone,
+  as `(ann go [Red -> Green])`, an arm for a constructor no ann lets in is
+  never taken either, and fails when a default would take its place.
 - A clause destructures only the fields of its own constructor.
 - A literal `[:Node ...]` has exactly the fields `Node` declares, and each
   field whose type is known fits. A type parameter takes its type from the
@@ -707,6 +728,146 @@ spec has `calls` forms:
   with "it uses `f`, which writ cannot check", so one effect deep in a
   call chain shows up at every caller above it.
 
+### Effect sets
+
+writ checks pure code. An effect shell around it is read, not checked,
+but a spec can still pin what each of its fns does beyond computing a
+result:
+
+```clojure
+(effects shell/serve #{:io})
+(effects shell/record! #{:io :state})
+(effects handle #{})
+```
+
+The effects are `:io` (`println`, `slurp`, `spit`, `clojure.java.io`,
+`System/getenv`), `:state` (`swap!`, `reset!`, `alter-var-root`), `:time`
+(`System/currentTimeMillis`, `Instant/now`, `Thread/sleep`), `:random`
+(`rand`, `shuffle`, `UUID/randomUUID`) and `:host`, interop writ cannot
+place. writ reads them from the fn's code and from everything it calls
+across the project's namespaces, and the check fails where they differ
+from the set, either way, naming how the fn reaches an effect it is not
+allowed:
+
+```
+`my.shell/serve-counted` does :state, which its effects do not allow: serve-counted -> swap!
+```
+
+`(spec/effects-of 'my.shell/serve)` shows the inferred set. A record
+keeps each set, so `attest` counts a pin dropped, or one that allows more
+than it did, as a weaker spec.
+
+### Shells run against fakes
+
+A spec can run its shell, with each effect fn replaced by a fake that
+logs its calls, and state what the run returned and called:
+
+```clojure
+(fake shell/reserve! (fn [sku qty] :reserved))
+(fake shell/charge! (fn [card amount] :charged))
+
+(shell-law reserves-then-charges-once
+  (forall [sku String qty Nat price Nat card String]
+    (let [r (run (shell/checkout sku qty price card))]
+      (and (= [:Paid (* qty price)] (:result r))
+           (= [[card (* qty price)]] (called r shell/charge!))
+           (before? r shell/reserve! shell/charge!)))))
+```
+
+`run` gives `{:result r}` or `{:error msg}`, with `:calls`, every call of
+a faked fn in order. `called` reads the arguments of one fn's calls, and
+`before?` their order. A failing law shows its arguments and the calls
+the run made. A shell law that would reach an effect no fake replaces,
+anything but `:state`, fails without running, naming the fn to fake.
+
+`faults` makes each named fn fail in turn, the others faked, and holds
+the shell to the answer that failure must give:
+
+```clojure
+(faults each-failure-has-its-answer
+  (forall [sku String qty Nat price Nat card String]
+    (shell/checkout sku qty price card))
+  {shell/charge! :PaymentDown
+   shell/reserve! :OutOfStock})
+```
+
+A run that throws, or returns anything but a vector of that tag, fails
+it, and so does a named fn the shell never calls:
+
+```
+fault `each-failure-has-its-answer`: with `my.shell/charge!` failing, (shell/checkout "" 0 0 "") threw; answer [:PaymentDown ...] instead
+```
+
+### Recorded calls
+
+Real use reaches inputs no generator draws. `spec/record` runs code with
+the target's signed fns logging their outermost calls to an EDN file:
+
+```clojure
+(spec/record 'my.wallet-spec "test/calls/withdraw.edn" #(run-the-app))
+```
+
+and a spec's `recorded` form holds it to every call in the file:
+
+```clojure
+(recorded "test/calls/withdraw.edn")
+```
+
+Each call must be of a signed fn, its arguments and result must fit the
+ann and its contracts, its result must agree with the fn's `fails` forms,
+and the code must still give the result it gave:
+
+```
+recorded (withdraw 100 30 false) returned [:Ok 80], but `withdraw` now returns [:Ok 70]
+recorded (withdraw -5 1 false): Writ: `withdraw` argument 1 (bal) expects Nat, got -5
+recorded (withdraw 5 1 true) returned [:Insufficient], but (fails withdraw :Frozen ...) holds of its arguments
+```
+
+A call the code now answers otherwise is either a regression or a change
+to accept: take a new recording.
+
+### Effects as values
+
+A shell can hold almost no logic. The core asks for effects as data and
+reads their replies: `start` gives a step, `[:Do request state]` or
+`[:Done result]`, and `step` takes the state and the reply and gives the
+next. Both are the target's own fns, signed and checked like any other:
+
+```clojure
+(defn start [sku qty card amount]
+  [:Do [:Reserve sku qty] [:Reserving card amount]])
+
+(defn step [st reply]
+  (case (first st)
+    :Reserving (if (= :ok reply)
+                 [:Do [:Charge (second st) (nth st 2)] [:Charging (nth st 2)]]
+                 [:Done [:OutOfStock]])
+    :Charging (if (= :ok reply) [:Done [:Paid (second st)]] [:Done [:PaymentDown]])))
+```
+
+`drive` runs the core on replies a law supplies, and gives `{:result r
+:requests [...]}`, so failure handling is stated as ordinary laws:
+
+```clojure
+(law a-failed-charge-answers-payment-down
+  (forall [s String q Nat c String a Nat]
+    (= [:PaymentDown]
+       (:result (drive (start s q c a) step
+                       (fn [req] (if (= :Charge (first req)) :down :ok)))))))
+```
+
+The shell is a loop that performs each request and feeds back the reply.
+`runner` holds it to that: it must call start, step and its perform fn,
+and do no effect but through perform:
+
+```clojure
+(runner shell/checkout! {:start start :step step :perform shell/perform!})
+```
+
+```
+runner `my.shell/checkout!` does :io past `my.shell/perform!`: checkout! -> println; do it in the perform fn, as a request
+```
+
 ### Signatures that say more
 
 A type says what kind of value a fn returns, not how it relates to what
@@ -791,6 +952,16 @@ The tag is read from the return type: a constructor of a `data` type is
 the head of the value, and must be one of the type's constructors; a
 `Keyword` result is the tag itself; anything else is read as a keyword, a
 vector's head or a map's `:error`.
+
+Once a fn has a `fails`, its outcomes are its result type's constructors,
+and the check runs it on drawn arguments to see which it returns. One
+that no `fails`, no law calling the fn and no ann of it names fails the
+check, with an input that returns it:
+
+```
+`withdraw` returns :Frozen for some inputs, (withdraw 1 0 true) among them,
+and nothing in the spec says when.
+```
 
 ### Rejected implementations
 

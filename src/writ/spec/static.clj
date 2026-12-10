@@ -6,9 +6,10 @@
             [writ.book :as book]
             [writ.brand :as brand]
             [writ.check :as ck]
+            [writ.kind :as kind]
             [writ.loop :as loop]
             [writ.types :as ty]
-            [writ.spec.surface :refer [defn-parts fail! source-url subst-var]]
+            [writ.spec.surface :refer [defn-parts fail! members source-url state-param subst-var]]
             [writ.spec.prop :refer [head?]]))
 
 ;; --- the target's source -----------------------------------------------------
@@ -159,6 +160,19 @@
             f))
         forms))
 
+(defn- case-states
+  "fn name -> {state parameter index -> the constructors its anns let in},
+  for each fn whose anns all step from constructor states."
+  [e refs]
+  (let [decl (into (set (keys refs)) (map second (:data e)))]
+    (into {} (for [[f cls] (:clauses e)
+                   :let [idx (distinct (map #(state-param decl (:params (:sig %))) cls))]
+                   :when (= 1 (count idx))
+                   :let [i (first idx)
+                         ms (mapcat #(members (nth (:params (:sig %)) i nil)) cls)]
+                   :when (and (seq ms) (every? #(:ctor (get refs %)) ms))]
+               [f {i (set ms)}]))))
+
 (defn static-check
   "Run writ's rules over the target's source with the spec's types, each
   refinement read as its base type.  Returns {:ok true :defns {name
@@ -202,6 +216,7 @@
                   ck/*decreases-via* (set (keys (get-in e [:writ.spec/proof :decreases-via])))
                   ck/*decreases-obligations* (atom [])
                   ty/*tagged* true
+                  ty/*case-states* (case-states e refs)
                   book/*forms-accepted* spec-forms-accepted
                   book/*extra-sigs* (static-extra-sigs e nsf refs)]
           (book/check-book (vec (concat nsf data others)))
@@ -358,8 +373,13 @@
     (erase (:base (get refines (symbol (name t)))) refines)
     ;; one of several types: their base when they share one, else unknown
     (and (seq? t) (= 'Or (first t)))
-    (let [bs (distinct (map #(erase % refines) (rest t)))]
-      (if (= 1 (count bs)) (first bs) 'Any))
+    (let [bs (distinct (map #(erase % refines) (rest t)))
+          bases (distinct (map #(if (kind/literal-type? %) (kind/literal-base %) %) bs))]
+      (cond (= 1 (count bs)) (first bs)
+            ;; a choice of literals stays one, so a value outside it is caught
+            (every? kind/literal-type? bs) (apply list 'Or bs)
+            (= 1 (count bases)) (first bases)
+            :else 'Any))
     (seq? t) (apply list (map #(erase % refines) t))
     (vector? t) (mapv #(erase % refines) t)
     (map? t) (into {} (map (fn [[k v]] [k (erase v refines)])) t)

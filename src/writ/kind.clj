@@ -21,6 +21,20 @@
   absent."
   {"List" 1 "Vec" 1 "Set" 1 "Map" 2 "Tuple" :nary "&" :nary "Opt" 1 "Or" :nary})
 
+(defn literal-type?
+  "Is ty a literal, a type of one value: a keyword, string, integer or
+  boolean, as :open in (Or :open :overdrawn)?"
+  [ty]
+  (or (and (keyword? ty) (not= "writ" (namespace ty))) (string? ty) (integer? ty) (boolean? ty)))
+
+(defn literal-base
+  "The base type a literal type's value is of."
+  [ty]
+  (cond (keyword? ty) 'Keyword
+        (string? ty) 'String
+        (integer? ty) (if (neg? ty) 'Int 'Nat)
+        (boolean? ty) 'Bool))
+
 (defn- builtin-arity [s] (get builtin-ctors (name s)))
 
 (defn- plain [s] (symbol (name s)))
@@ -131,6 +145,7 @@
     (qualified-elsewhere? ty)
     (fail! "`" ty "` is not a type; a type name is unqualified (or writ.kind/...)")
 
+    (literal-type? ty) true
     (symbol? ty) (check-type-name ty tenv allowed)
     (map? ty) (check-record-type ty tenv allowed)
     (seq? ty) (check-type-app ty tenv allowed)
@@ -228,6 +243,7 @@
     (function-type? t) kind-Type
     ;; what inference knows only to be data
     (= :writ/data t) kind-Data
+    (literal-type? t) kind-Data
     (and (index-type? t) (not (contains? tenv 'Index))) (kind-of (:of (index-parts t)) seen tenv)
     (map? t) (if (some #(= kind-Type (kind-of % seen tenv)) (vals t)) kind-Type kind-Data)
     (symbol? t) (name-kind t seen tenv)

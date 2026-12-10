@@ -320,6 +320,9 @@
 
       (symbol? t) (named-conformer t tenv)
 
+      ;; a literal type holds its one value
+      (kind/literal-type? t) (fn [v] (= t v))
+
       ;; a record: each key of its own type; an (Opt T) key may be absent,
       ;; and keys it does not name may be there too
       (map? t)

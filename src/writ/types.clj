@@ -29,6 +29,12 @@
   writ.spec checks plain code with this on."
   false)
 
+(def ^:dynamic *case-states*
+  "fn name -> parameter index -> the constructors (symbols) of its data
+  type the fn's anns let in, for a fn whose anns step from constructor
+  states alone.  writ.spec binds it so an arm no input reaches is told."
+  {})
+
 (def data
   "An inferred type known to be Data but otherwise unspecified (a
   collection of Data, a quoted form)."
@@ -61,6 +67,7 @@
   [t tenv]
   (cond
     (= data t) true
+    (kind/literal-type? t) true
     (kind/record-type? t) true
     (symbol? t) (or (contains? kind/base-types t) (contains? tenv t))
     (seq? t) (let [h (first t)]
@@ -139,9 +146,47 @@
         (compat? (second exp) (second act) tenv)
         (compat? (second exp) act tenv))))
 
+(defn- or-type? [t] (and (seq? t) (= 'Or (first t))))
+
+(defn- members
+  "The types an (Or ...) is one of; any other type, itself."
+  [t]
+  (if (or-type? t) (mapcat members (rest t)) [t]))
+
+(defn- literal-compat?
+  "compat? where exp or act is a literal or an (Or ...): a literal fits
+  only itself, and where its base type is expected; a value of a literal's
+  base type may be any of its values, so it fits, as an unknown does; an
+  (Or ...) value fits when each of its types does, and fits an (Or ...)
+  when one of the types takes it."
+  [exp act tenv]
+  (cond
+    (or-type? act) (every? #(compat? exp % tenv) (members act))
+    (or-type? exp) (boolean (some #(compat? % act tenv) (members exp)))
+    (kind/literal-type? exp) (if (kind/literal-type? act)
+                               (= exp act)
+                               (compat? (kind/literal-base exp) act tenv))
+    :else (compat? exp (kind/literal-base act) tenv)))
+
 (defn- same-shape? [exp act]
   (and (seq? exp) (seq? act) (= (first exp) (first act))
        (= (count exp) (count act))))
+
+(declare compat?)
+
+(defn- applied-compat?
+  "compat? for an expected type applied to others, (Map K V) or (List T)."
+  [exp act tenv]
+  (cond
+    ;; a record is a map of keywords to its keys' values
+    (and (= 'Map (first exp)) (kind/record-type? act))
+    (and (compat? (second exp) 'Keyword tenv) (every? #(compat? (nth exp 2) % tenv) (vals act)))
+    ;; a (List T) is any seq, a vector among them, as it is at run time
+    (and (= 'List (first exp)) (seq? act) (= 'Vec (first act)))
+    (compat? (second exp) (second act) tenv)
+    (same-shape? exp act)
+    (every? true? (map #(compat? %1 %2 tenv) (rest exp) (rest act)))
+    :else false))
 
 (defn compat?
   "May a value of type `act` stand where `exp` is expected?  Unknowns
@@ -153,19 +198,23 @@
     ;; a lazy seq with no end is not a finite collection
     (= infinite act) (not (finite-coll? exp tenv))
     (passes? exp act tenv) true
+    (some #(or (or-type? %) (kind/literal-type? %)) [exp act]) (literal-compat? exp act tenv)
     (= {} act) (empty-map-compat? exp act tenv)
     (kind/opt-type? exp) (opt-compat? exp act tenv)
     (kind/record-type? exp) (and (kind/record-type? act) (nil? (record-gaps exp act tenv)))
-    ;; a record is a map of keywords to its keys' values
-    (and (seq? exp) (= 'Map (first exp)) (kind/record-type? act))
-    (and (compat? (second exp) 'Keyword tenv) (every? #(compat? (nth exp 2) % tenv) (vals act)))
     (widens? exp act) true
-    ;; a (List T) is any seq, a vector among them, as it is at run time
-    (and (seq? exp) (= 'List (first exp)) (seq? act) (= 'Vec (first act)))
-    (compat? (second exp) (second act) tenv)
-    (same-shape? exp act)
-    (every? true? (map #(compat? %1 %2 tenv) (rest exp) (rest act)))
+    (seq? exp) (applied-compat? exp act tenv)
     :else false))
+
+(defn- widen-literal
+  "A literal as its base type; an (Or ...) of literals as theirs, when
+  they share one, else data."
+  [t]
+  (cond
+    (kind/literal-type? t) (kind/literal-base t)
+    (or-type? t) (let [bs (distinct (map widen-literal (members t)))]
+                   (if (next bs) data (first bs)))
+    :else t))
 
 (defn- unknown-type? [t]
   (or (nil? t) (= data t) (= infinite t) (= 'Any t)))
@@ -182,6 +231,13 @@
 (defn- join [a b tenv]
   (cond
     (= a b) a
+    ;; branches of literals, or of choices of them: each one they may be
+    (and (some? a) (some? b) (every? kind/literal-type? (concat (members a) (members b))))
+    (let [ms (distinct (concat (members a) (members b)))]
+      (if (next ms) (apply list 'Or ms) (first ms)))
+    ;; a literal beside another type is a value of its base type
+    (some #(or (or-type? %) (kind/literal-type? %)) [a b])
+    (join (widen-literal a) (widen-literal b) tenv)
     (and (contains? '#{Nat Int} a) (contains? '#{Nat Int} b)) 'Int
     (and (data? a tenv) (data? b tenv)) data
     :else nil))
@@ -281,7 +337,8 @@
     (string? v) 'String
     (char? v) 'Char
     (boolean? v) 'Bool
-    (keyword? v) 'Keyword
+    ;; a keyword is its own type, so a misspelled one is told apart
+    (keyword? v) v
     (symbol? v) 'Symbol
     (nil? v) 'Unit
     (coll? v) data
@@ -450,8 +507,15 @@
   whose values do not fit.  When act is (Opt T) and T would do: that it
   may be nil.  nil otherwise."
   [exp act tenv]
-  (if (and (kind/opt-type? act) (not (kind/opt-type? exp)) (compat? exp (second act) tenv))
+  (cond
+    (and (kind/opt-type? act) (not (kind/opt-type? exp)) (compat? exp (second act) tenv))
     (str "it may be nil, as a key that may be absent is; say what to give when it is")
+    ;; a literal outside the ones expected: name it
+    (some kind/literal-type? (members act))
+    (when-let [out (seq (filter #(and (kind/literal-type? %) (not (compat? exp % tenv))) (members act)))]
+      (str (clojure.string/join ", " (map show out)) (if (next out) " are" " is")
+           " not " (if (kind/literal-type? exp) (show exp) (str "one of " (show exp)))))
+    :else
   (when (and (kind/record-type? exp) (kind/record-type? act))
     (when-let [{:keys [missing wrong]} (record-gaps exp act tenv)]
       (clojure.string/join
@@ -543,6 +607,20 @@
         (every? inst (:params d)) (apply list owner (map #(first (get inst %)) (:params d)))
         :else data))))
 
+(defn- check-dead-arms!
+  "Fail on a case arm no input reaches: one for a constructor no ann of
+  the fn lets in, when a default takes the rest, and a default when every
+  constructor has its own arm."
+  [{:keys [nm case-states]} x src seen default? missing]
+  (let [allowed (get case-states (display x))]
+    (when (and allowed default?)
+      (when-let [dead (first (sort (remove allowed seen)))]
+        (fail! "`" nm "`: in the `case` on `" src "`, the arm for :" dead " is never taken: no ann of `"
+               nm "` lets a " dead " in; drop the arm, and the default takes what is left")))
+    (when (and default? (empty? missing))
+      (fail! "`" nm "`: the `case` on `" src "` has an arm for every constructor, so its default is"
+             " never taken; drop it"))))
+
 (defn- walk-tag-case
   "(case (first x) :Ctor body ...) over a tagged data value."
   [ctx env ast x t]
@@ -570,6 +648,7 @@
                          body)))
         ts (doall bodies)
         missing (remove @seen ctors)]
+    (check-dead-arms! ctx x src @seen (some? (:default ast)) missing)
     (when (and (seq missing) (nil? (:default ast)))
       (fail! "`" nm "`: the `case` on `" src "` (" (show t) ") does not handle "
              (clojure.string/join ", " (map #(str ":" %) missing))
@@ -916,8 +995,13 @@
   and :shadow (the book's names)."
   [nm params ret body-ast ctx]
   (let [tenv (or (:tenv ctx) {})
-        ctx (assoc ctx :nm nm :tenv tenv)
         ps (filter symbol? params)
+        states (get *case-states* (symbol (name nm)))
+        ctx (assoc ctx :nm nm :tenv tenv
+                   :case-states (into {} (for [[i p] (map-indexed vector params)
+                                               :let [cs (get states i)]
+                                               :when (and cs (symbol? p))]
+                                           [(display p) cs])))
         env (into {} (map (fn [p] [p (binder-type p tenv)])) ps)]
     (doseq [p ps]
       (when-let [t (:writ/type (meta p))]

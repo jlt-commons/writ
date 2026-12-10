@@ -355,6 +355,35 @@
   [{:keys [problems]}]
   (apply str (map #(str "\n\n" %) problems)))
 
+(defn- report-effects
+  "Each `effects` form a fn does not keep."
+  [{:keys [effects]}]
+  (apply str (for [{:keys [errors]} effects, e errors] (str "\n\n" e))))
+
+(defn- report-shell
+  "Each shell law and fault that fails."
+  [{:keys [shell]}]
+  (apply str (for [{:keys [errors]} shell, e errors] (str "\n\n" e))))
+
+(defn- report-recorded
+  "Each recorded call the spec does not account for."
+  [{:keys [recorded]}]
+  (apply str (for [{:keys [errors]} recorded, e errors] (str "\n\n" e))))
+
+(defn- report-runners
+  "Each runner that does more than connect its core."
+  [{:keys [runners]}]
+  (apply str (for [{:keys [errors]} runners, e errors] (str "\n\n" e))))
+
+(defn- report-unsaid
+  "Each constructor a fn returns that nothing in the spec names."
+  [{:keys [unsaid]}]
+  (apply str (for [{f :fn k :ctor args :args} unsaid]
+               (str "\n\n`" f "` returns " k " for some inputs, " (pr-str (list* f args))
+                    " among them, and nothing in the spec says when."
+                    "\n  Say it: (fails " f " " k " (fn [...] ...)) if it is a failure, or a law of"
+                    " when `" f "` returns it."))))
+
 (defn- report-contradictions
   "Each pair of laws no code can meet together."
   [{contras :writ.spec/contradictions}]
@@ -611,6 +640,11 @@
        (report-static-error report)
        (report-failed-assumptions report)
        (report-problems report)
+       (report-unsaid report)
+       (report-effects report)
+       (report-shell report)
+       (report-recorded report)
+       (report-runners report)
        (report-contradictions report)
        (report-blocking-questions report)
        (report-ambiguous report)

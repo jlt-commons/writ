@@ -359,6 +359,8 @@
 
       (and (symbol? t) (seq (get-in tenv [:writ.spec/seeds t]))) (seeded-gen t tenv)
       (symbol? t) (named-type-gen t tenv)
+      ;; a literal type has its one value
+      (kind/literal-type? t) (gen/return t)
       (map? t) (record-gen t tenv)
       (and (kind/index-type? t) (not (data-decl t tenv))) (index-gen t tenv)
       (seq? t) (compound-gen t tenv)

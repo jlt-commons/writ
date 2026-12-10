@@ -73,7 +73,11 @@
             [writ.spec.report :as report]
             [writ.spec.obligations :as obligations]
             [writ.spec.probe :as probe :refer [*flip-ties*]]
-            [writ.spec.check :as check]))
+            [writ.spec.check :as check]
+            [writ.spec.effects :as effects-ns]
+            [writ.spec.fakes :as fakes]
+            [writ.spec.recorded :as recorded-ns]
+            [writ.spec.values :as values]))
 
 ;; --- the public vars of the namespaces this one is split into ----------------
 
@@ -98,6 +102,7 @@
 (def impostors adequacy/impostors)
 (def flow-facts calls/flow-facts)
 (def call-graph calls/call-graph)
+(def effects-of effects-ns/effects-of)
 (def without graph/without)
 (def mermaid graph/mermaid)
 (def elicit plan/elicit)
@@ -771,6 +776,134 @@
         earlier (distinct (keep #(when (= f (:fn (:fails %))) (:fails %)) (:laws e)))]
     (register-laws spec-ns (fam/fails-laws (:anns e) (:data e) f tag pred earlier)
                    {:fails {:fn f :tag tag :pred pred}})))
+
+(defmacro effects
+  "Pin what fn f does beyond computing its result: a set of :io, :state,
+  :time, :random and :host (interop writ cannot place), #{} for none.
+
+    (effects shell/serve #{:io})
+    (effects shell/record! #{:io :state})
+    (effects handle #{})
+
+  writ reads the set from the effect primitives f's code names, println
+  and spit, swap! and reset!, System/currentTimeMillis, rand, and from
+  everything f calls across the project's namespaces.  The check fails
+  where they differ: a change that makes f do more, or less, must say so
+  here."
+  [f allowed]
+  (when-not (symbol? f)
+    (fail! "`effects` names a fn, had " (pr-str f)))
+  (when-not (and (set? allowed) (every? effects-ns/kinds allowed))
+    (fail! "`effects " f "` takes a set; effects are among " (pr-str (sort effects-ns/kinds))
+           ", had " (pr-str allowed)))
+  `(-register! '~(ns-name *ns*) :effects '~[(resolve-callee f) allowed]))
+
+(defmacro fake
+  "Replace effect fn f with impl while the check runs the spec's shell
+  laws and faults; each call of it is logged.
+
+    (fake shell/charge! (fn [card amount] :charged))"
+  [f impl]
+  (when-not (symbol? f)
+    (fail! "`fake` names a fn, had " (pr-str f)))
+  `(-register! '~(ns-name *ns*) :fake ['~(resolve-callee f) ~impl]))
+
+(defmacro run
+  "Run expr against the fakes: {:result r} or {:error msg}, with :calls,
+  each call of a faked fn as {:name :args}, in order.  Read it with
+  `called` and `before?`."
+  [expr]
+  `(fakes/run* (fn [] ~expr)))
+
+(def called fakes/called)
+(def before? fakes/before?)
+
+(defn- forall-parts!
+  "[binders body] of a shell law's or fault's (forall [x T ...] body)."
+  [what nm prop]
+  (let [[head binders body & more] (when (seq? prop) prop)]
+    (when-not (and (= 'forall head) (vector? binders) (even? (count binders))
+                   (every? simple-symbol? (take-nth 2 binders)) (some? body) (empty? more))
+      (fail! "`" what " " nm "` takes (forall [x Type ...] body), had " (pr-str prop)))
+    [binders body]))
+
+(defmacro shell-law
+  "A law of an effect shell, run on drawn arguments with the spec's fakes
+  in place: `run` a shell fn and say what it returned and called.
+
+    (shell-law charges-once
+      (forall [o Order]
+        (let [r (run (shell/checkout o))]
+          (and (= 1 (count (called r shell/charge!)))
+               (before? r shell/reserve! shell/charge!)))))
+
+  A shell law that would reach an effect no fake replaces, other than
+  :state, fails without running."
+  [nm prop]
+  (let [[binders body] (forall-parts! "shell-law" nm prop)]
+    `(-register! '~(ns-name *ns*) :shell-law
+                 {:name '~nm :binders '~binders :body '~body
+                  :f (fn [~@(take-nth 2 binders)] ~body)})))
+
+(defmacro faults
+  "Make each named fn fail in turn, the others faked, and hold the shell
+  to the answer it gives for that failure: a vector tagged with its tag.
+
+    (faults each-failure-answered
+      (forall [o Order] (shell/checkout o))
+      {shell/charge! :PaymentDown, shell/reserve! :OutOfStock})
+
+  A run that throws, or answers otherwise, fails it, and so does a fn the
+  shell never calls."
+  [nm prop tags]
+  (let [[binders body] (forall-parts! "faults" nm prop)]
+    (when-not (and (map? tags) (seq tags) (every? symbol? (keys tags)) (every? keyword? (vals tags)))
+      (fail! "`faults " nm "` takes a map of fn to the tag its failure answers, had " (pr-str tags)))
+    `(-register! '~(ns-name *ns*) :fault
+                 {:name '~nm :binders '~binders :body '~body
+                  :faults '~(into {} (for [[f t] tags] [(resolve-callee f) t]))
+                  :f (fn [~@(take-nth 2 binders)] ~body)})))
+
+(defmacro recorded
+  "Hold the spec to calls recorded from real use: path names an EDN vector
+  of {:fn f :args [...] :result r}, as `record` writes it.  Each call must
+  be of a signed fn, fit its ann and contracts, agree with its fails
+  forms, and still give the result it gave.
+
+    (recorded \"test/calls/withdraw.edn\")"
+  [path]
+  (when-not (string? path)
+    (fail! "`recorded` takes the path of an EDN file, had " (pr-str path)))
+  `(-register! '~(ns-name *ns*) :recorded ~path))
+
+(defn record
+  "Call thunk with the target's signed fns logging their outermost calls,
+  appended to the EDN file at path for a spec's `recorded` to check;
+  returns what thunk returns.
+
+    (spec/record 'my.spec \"test/calls/withdraw.edn\" #(run-the-app))"
+  [spec-ns path thunk]
+  (recorded-ns/record-calls (instrument/entry spec-ns nil) path thunk))
+
+(def drive values/drive)
+
+(defmacro runner
+  "Hold shell fn f, which runs the target's core for real, to connecting
+  it: f calls the core's start and step fns and perform, the fn that does
+  each request, and does no effect but through perform.
+
+    (runner shell/checkout! {:start start :step step :perform shell/perform!})
+
+  start gives a step, [:Do request state] or [:Done result]; step takes
+  the state and the reply to the request.  Laws state what the core does
+  on each reply with `drive`."
+  [f opts]
+  (when-not (and (symbol? f) (map? opts) (= #{:start :step :perform} (set (keys opts)))
+                 (every? symbol? (vals opts)))
+    (fail! "`runner` takes a shell fn and {:start f :step f :perform f}, had "
+           (pr-str (list 'runner f opts))))
+  `(-register! '~(ns-name *ns*) :runner
+               '~[(resolve-callee f) (update opts :perform resolve-callee)]))
 
 (defmacro law
   "State a law about the target's behaviour.

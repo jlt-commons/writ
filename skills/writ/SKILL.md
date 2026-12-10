@@ -272,6 +272,10 @@ failures: a law over every input may already answer one.
   most eight arguments.
   `(List T)` is any seq: list, vector, lazy seq or nil. `(Opt T)` is a T
   or nil.
+  A keyword, string, integer or boolean is a type of that one value:
+  `(refine Status (Or :open :overdrawn))`, `{:status :open, :fee Nat}`.
+  Write a choice of keywords this way, not as a predicate over `Keyword`:
+  the static check then rejects a misspelled keyword in the code.
   A generated `String` is mostly letters and digits, sometimes printable
   ASCII with whitespace. A generated `Int` stays within -50..50 and a `Nat` within 0..50 (the
   default `:max-size`), so a quantified law never reaches a value like
@@ -715,6 +719,29 @@ or bypasses passes every law and still fails `calls`.
   definitions refer only to those above them, so there are no cycles but
   self-recursion, and `scan` reports every caller of a fn writ cannot
   check ("it uses `f`, which writ cannot check").
+- `(effects shell/serve #{:io})` pins what a fn does beyond its result:
+  `:io`, `:state`, `:time`, `:random`, `:host` (unplaced interop), `#{}`
+  for none. writ infers the set through everything the fn calls, and the
+  check fails when they differ either way. Pin each shell fn, and the
+  core's entry points as `#{}`. `(spec/effects-of 'ns/f)` shows the set.
+- Run the shell against fakes: `(fake shell/charge! (fn [card amt] :ok))`
+  per effect fn, then `(shell-law name (forall [x T ...] body))` where the
+  body does `(let [r (run (shell/f x))] ...)` and reads `(:result r)`,
+  `(called r shell/charge!)` (argument vectors) and `(before? r f g)`.
+  `(faults name (forall [x T ...] (shell/f x)) {shell/charge! :PaymentDown})`
+  fails each fn in turn and requires `[:PaymentDown ...]` back, not a throw.
+  An effect left unfaked (other than `:state`) fails the law unrun. Refer
+  `fake shell-law faults run called before?` from `writ.spec`.
+- `(spec/record 'my.spec "calls.edn" #(...))` logs the target's outermost
+  signed calls as `{:fn :args :result}`; `(recorded "calls.edn")` in the
+  spec checks each against the ann, contracts and fails forms, and
+  replays it: a different result now fails. Re-record to accept a change.
+- Effects as values: the core's `start` gives `[:Do request state]` or
+  `[:Done result]`, its `step` takes `[state reply]` and gives the next.
+  Laws use `(drive (start x) step (fn [req] reply))`, which gives
+  `{:result :requests}`; failures are replies. The shell is a loop held by
+  `(runner shell/f {:start start :step step :perform shell/perform!})`:
+  it calls all three and does no effect but through perform.
 
 ## Flows
 
@@ -766,7 +793,9 @@ of the algorithm (that is the code).
   (< bal amt)))`: `withdraw` returns that tag exactly when the condition
   holds (both ways), and some input reaches it. Declare them in the order
   they take precedence; the first that holds wins. With a `data` return
-  type the tag must be one of its constructors.
+  type the tag must be one of its constructors. Once a fn has one `fails`,
+  every constructor it returns must be named by a `fails`, a law calling
+  it or an ann of it; the check runs it and reports one that is not.
 - **Name the likely mistake.** `(rejects isort (fn [xs] (sort (distinct
   xs))))` makes the check fail unless some law tells that implementation
   apart. Use it for the nuance in the problem statement a quick reading
@@ -889,7 +918,9 @@ as a literal and take it apart with `case` on the tag:
 ```
 
 The `case` must list every constructor, or carry a default, and name no
-others. A clause destructures only its constructor's fields, or reads
+others. A default beside every constructor's arm fails as dead, and so
+does an arm for a constructor no ann of the fn steps from, when there is
+a default to take its place. A clause destructures only its constructor's fields, or reads
 them by position, `(second t)` or `(nth t 2)`; a clause of several
 constructors, `(:add :mul) ...`, reads a field where they agree on its
 type. A literal `[:Node ...]` carries exactly the declared fields, of

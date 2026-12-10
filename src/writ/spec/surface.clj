@@ -5,6 +5,7 @@
             [clojure.string :as str]
             [clojure.walk :as walk]
             [writ.book :as book]
+            [writ.kind :as kind]
             [writ.lower :as l]
             [writ.prove.term :as pterm]
             [writ.rng :as rng]))
@@ -60,9 +61,10 @@
 
 (defn- type-form?
   "Is x, in a quantifier's binder vector, a type rather than a binder
-  name?  A type is a list, a map, or a capitalised symbol (Nat, Sorted)."
+  name?  A type is a list, a map, a capitalised symbol (Nat, Sorted), or
+  a literal (:open, \"low\", 3, true)."
   [x]
-  (or (seq? x) (map? x)
+  (or (seq? x) (map? x) (kind/literal-type? x)
       (and (symbol? x) (nil? (namespace x)) (Character/isUpperCase (first (name x))))))
 
 (defn parse-binders
@@ -190,7 +192,8 @@
 (def ^:private appended
   "Registry kinds that each append the value to a vector of the entry."
   {:calls :calls :flow :flows :machine :machines :invariant :invariants
-   :loop-spec :loop-specs :question :questions :assume-law :assumptions :reject :rejects})
+   :loop-spec :loop-specs :question :questions :assume-law :assumptions :reject :rejects
+   :effects :effects :fake :fakes :shell-law :shell-laws :fault :faults :recorded :recordings :runner :runners})
 
 (defn- register-refine
   "e with refinement v: one the spec writes stands over a constructor's."
@@ -563,12 +566,12 @@
                (str/join "-" (keep #(cond (symbol? %) (kebab (name %)) (keyword? %) (name %))
                                    (tree-seq coll? seq t)))))))
 
-(defn- members
+(defn members
   "The types an (Or ...) is one of; any other type, itself."
   [t]
   (if (and (seq? t) (= 'Or (first t))) (mapcat members (rest t)) [t]))
 
-(defn- state-param
+(defn state-param
   "Which of a step's parameters ps takes the state: the first of a type
   in decl, the spec's declared types, else the first."
   [decl ps]
