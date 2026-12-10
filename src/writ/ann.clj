@@ -33,8 +33,6 @@
                         (:affine m) :1)]
     (or (norm explicit) (norm shorthand) q/q1)))
 
-(defn quantity? [x] (q/quant? x))
-
 (defn qname
   "Render a quantity for error messages."
   [x]

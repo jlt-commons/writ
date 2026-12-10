@@ -1292,12 +1292,6 @@
         (do (prove-theorem thm-name params prop-form tactic-forms)
             (record-install! nm :admitted nil))))))
 
-(defmacro install-guarded!
-  "Run body (which adds the constant `name`) only when `name` is absent."
-  [name & body]
-  `(when-not (has-constant? ~name)
-     ~@body))
-
 ;; --- definitions ------------------------------------------------------------------------
 
 (clojure.core/defn- build-telescope-fvar

@@ -2,6 +2,7 @@
   "The text of a check's report."
   (:require [clojure.walk :as walk]
             [clojure.string :as str]
+            [writ.lean.clj-model.reasons :as reasons]
             [writ.spec.plan :refer [sig-str]]))
 
 ;; --- check ---------------------------------------------------------------------
@@ -114,17 +115,7 @@
          (when (= :proved (:require proof)) " (the spec requires proof)")
          (report-tested-laws proof laws))))
 
-(def ^:private kernel-reasons
-  {:unsupported-type "a type the model has no codec for"
-   :unsupported-form "a form the translator refuses"
-   :script-failed "the model's script did not prove it"
-   :budget "out of time"
-   :out-of-scope "a kind of law not taken to the kernel"
-   :axioms "an axiom beyond the standard three"
-   :throws "it says something throws, which the model cannot show"
-   :not-proved "only tested by writ, and only proved laws were asked for"
-   :not-attempted "neither proved nor tested by writ"
-   :error "an unexpected error"})
+(def ^:private kernel-reasons reasons/reasons)
 
 (defn- report-kernel
   "How many laws writ's kernel checked, when the check asked (:kernel), the

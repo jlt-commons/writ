@@ -40,12 +40,6 @@
 ;; neutral element, else nil. Keyed by the operator's head-constant name (e.g. "WAddMonoid.add").
 (defonce ac-providers (atom {}))
 
-(defn register-ac-op!
-  "Register an AC instance provider for the operator whose head constant is `op-head` (a string).
-   See `ac-providers` for the provider shape."
-  [op-head provider]
-  (swap! ac-providers assoc op-head provider))
-
 (defn- op-head [op]
   (let [[h _] (e/get-app-fn-args op)] (when (e/const? h) (nm/->string (e/const-name h)))))
 

@@ -103,9 +103,6 @@
 
 (defn app* [f & args] (reduce k/app f args))
 (defn arrow [a b] (forall' nil a b :default))
-(defn lam-default [nm ty body] (lam nm ty body :default))
-(defn forall-default [nm ty body] (forall' nm ty body :default))
-
 (defn uses-const?
   "Does root mention the constant named n?  Shared subterms are visited once."
   [root n]
@@ -131,17 +128,6 @@
   ([e depth] (> (k/loose-range e) depth)))
 
 (defn lift [e d c] (k/lift e d c))
-
-(defn mk-arrows
-  "hyp-types -> ... -> conclusion, each lifted past the arrows before it."
-  [hyp-types conclusion]
-  (let [n (count hyp-types)
-        concl (if (zero? n) conclusion (lift conclusion n 0))]
-    (loop [i (dec n) result concl]
-      (if (neg? i)
-        result
-        (let [hyp (nth hyp-types i)]
-          (recur (dec i) (arrow (if (zero? i) hyp (lift hyp i 0)) result)))))))
 
 (defn instantiate1 [e v] (k/instantiate1 e v))
 

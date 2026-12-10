@@ -38,9 +38,6 @@
         (recur (e/instantiate1 (e/forall-body ty) fv) (inc i)
                (conj fvars [fid fv bt (e/forall-name ty) (e/forall-info ty)]))))))
 
-(defn- count-foralls [ty]
-  (loop [ty ty, n 0] (if (e/forall? ty) (recur (e/forall-body ty) (inc n)) n)))
-
 ;; A binder keeps the name and kind it was opened with (Lean's equation theorems quantify over
 ;; the matcher's own binders: `{α}`, `motive`, the pattern variables, `h_1` …).
 (defn- close-foralls [body binders]

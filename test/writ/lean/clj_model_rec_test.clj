@@ -1,6 +1,6 @@
 (ns writ.lean.clj-model-rec-test
   "Recursion (self-calls, loop/recur, letfn, mutually recursive defmodel functions) as
-   fuel-indexed models, calls into DSL functions, and opaque calls of unmodelled functions.
+   fuel-indexed models, and the refusal of a call of a function with no source.
    The kernel evaluates each model; the defmodel functions themselves run on Jolt, and the two
    must agree. Ansatz's Value-typed models (leaf-sum, widths, sq-down) are translated with
    define-model! and compared on EDN, since writ has no Value boundary type.
@@ -11,7 +11,6 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :refer [defmodel]]
-            [writ.lean.clj-model.proof :as pf]
             [writ.lean.clj-model.translate :as tr]
             [writ.lean.clj-model-support :as s :refer [proves?]]
             [clojure.set]))
@@ -46,13 +45,11 @@
 (defmodel lastv ([xs] (lastv xs 0)) ([xs acc] (if (seq xs) (recur (next xs) (first xs)) acc)))
 (defmodel all-pos? [xs] (if (seq xs) (and (pos? (first xs)) (all-pos? (next xs))) true))
 
-;; a modelled function calling a DSL function and an unmodelled Clojure function
+;; a modelled function calling a Clojure function whose source the model is not given
 (defn ext-width
-  "Not a defmodel: calls of it are opaque."
+  "Not a defmodel: a call of it is refused."
   [m] (count (str m)))
 
-(declare dbl vdsl)                      ;; a/defns, defined once the fixture has an env
-(defmodel quad [x] (dbl (dbl x)))
 (defmodel widths [m] (+ 1 (ext-width m)))
 
 ;; a modelled function passed to a higher-order function
@@ -69,23 +66,18 @@
 (def ^:private capped-src '(fn [xs] (loop ^{:fuel 3} [s (seq xs) n 0] (if s (recur (next s) (inc n)) n))))
 
 (defn- define-models! []
-  (binding [*ns* (the-ns this-ns)]
-    (eval '(writ.lean.core/defn dbl [x :- Int] Int (* 2 x)))
-    (eval '(writ.lean.core/defn vdsl [v :- (List Int)] Int 0)))
   (doseq [[f params ret src] [['sum-sq-of '[xs :- (List Int)] 'Int 'sum-sq]
                               ['capped '[xs :- (List Int)] 'Nat capped-src]
                               ['sum-of '[xs :- (List Int)] 'Int 'sum-loop]
                               ['even-nat '[n :- Nat] 'Bool 'ev?]
                               ['count-of '[xs :- (List Int)] 'Nat 'cnt]
-                              ['quad-of '[x :- Int] 'Int 'quad]
-                              ['width-of '[m :- Int] 'Int 'widths]
                               ['has-zero-of '[xs :- (List Int)] 'Bool 'has-zero?]
                               ['ev-len-of '[xs :- (List Int)] 'Bool 'ev-len?]
                               ['last-of '[xs :- (List Int)] 'Int 'lastv]
                               ['all-pos-of '[xs :- (List Int)] 'Bool 'all-pos?]]]
     (b/define-modelled! f params ret src this-ns))
   (doseq [[k src] [["rec.leaves" 'leaf-sum] ["rec.sqd" 'sq-down] ["rec.sqd-fueled" 'sq-down-fueled]]]
-    (b/define-model! k src this-ns)))
+    (s/define-model! k src this-ns)))
 
 (use-fixtures :once (fn [f] (s/setup (fn [] (define-models!) (f)))))
 
@@ -119,24 +111,11 @@
   (is (proves? '(= Nat (count-of (List.cons 5 (List.cons 6 List.nil))) 2) '[(rfl)]))
   (is (faithful? 'count-of cnt int-lists)))
 
-(deftest dsl-callee
-  (is (proves? '(= Int (quad-of 3) 12) '[(rfl)]))
-  (testing "on Jolt an a/defn Var holds its kernel name, so the run uses dbl's Clojure reading"
-    (with-redefs [dbl (fn [x] (* 2 x))]
-      (is (= 12 (quad 3)))
-      (is (faithful? 'quad-of quad [0 3 -7 1000]))))
-  (is (empty? (:opaque (b/info 'quad-of)))))
-
-(deftest opaque-callee
-  (is (= ["writ.lean.clj-model-rec-test/ext-width"] (:opaque (b/info 'width-of))))
-  (is (= 2 (widths 7)))
-  (is (= ["writ.lean.clj-model-rec-test/ext-width"] (:opaque (pf/trust-report 'width-of))))
-  (testing "the kernel cannot evaluate through the axiom (Ansatz ran the real ext-width in the
-            compiled model; writ has no compiled model): evaluation is stuck on it"
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"did not reduce"
-                          (m/evaluate (list 'width-of.clj (m/encode 7)))))
-    (is (some #(re-find #"ext_width\.opaque" %) (a/collect-axioms "width-of"))
-        "the opaque axiom is in the closure")))
+(deftest a-call-of-a-fn-with-no-source-is-refused
+  (testing "no opaque axiom stands in for code the model does not read"
+    (is (= :no-source (:reason (try (b/define-modelled! 'width-of '[m :- Int] 'Int 'widths this-ns) nil
+                                    (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))
+    (is (nil? (s/lookup "width-of")))))
 
 (deftest modelled-callee-as-a-function-argument
   (is (= 14 (sum-sq [1 2 3])))
@@ -154,11 +133,6 @@
     (is (proves? '(= Nat (capped (List.cons 1 (List.cons 2 (List.cons 3 List.nil)))) 0) '[(rfl)])
         "3 levels: a list of 3 needs 4")
     (is (faithful? 'capped (eval capped-src) int-lists) "no claim is never a model bug")))
-
-(deftest conformance-proofs
-  (testing "a model calling a DSL function: the default script unfolds the callee's model"
-    (is (= :proved (binding [a/*verbose* false] (b/prove-conforms! 'quad-of []))))
-    (is (= :proved (b/status 'quad-of)))))
 
 (deftest recursive-conformance
   (testing "recursion that conforms is proved by the default script (writ.lean.clj-model.recursion)"

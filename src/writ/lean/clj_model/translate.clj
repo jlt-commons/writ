@@ -34,9 +34,8 @@
    loop's binding vector) replaces it with a Clojure form over the parameters.
 
    Calls of functions outside clojure.core and clojure.string go through `:call-var`
-   (default writ.lean.clj-model.callees/call-var): a `defmodel` function is modelled from its
-   source, a DSL `a/defn` over scalar types is called through the boundary codecs, any other
-   function is an opaque axiom.
+   (default writ.lean.clj-model.callees/call-var): a function whose source it finds is modelled
+   from that source, any other is refused (:no-source).
 
    Anything outside the model is refused with ex-info {:kind :clj/refused :reason r :form f},
    r from `refusal-reasons`.
@@ -67,14 +66,14 @@
    :lazy-infinite "An infinite sequence (`iterate`, `cycle`, `repeat`/`range` without a bound)."
    :regex "Regular expressions: not modelled."
    :eval "`eval` and reading code at runtime."
-   :no-source "The function's source is not available: define it with `defmodel` (writ.lean.clj-model.callees) or pass the fn form."
+   :no-source "The function's source is not available: the law route reads a `defn` from its namespace's source file (a fn defined at the REPL, or in writ's own namespaces, has none); elsewhere define it with `defmodel` (writ.lean.clj-model.callees) or pass the fn form."
    :escaping-fn "A function stored in data, returned or compared: the model's values are data; functions are only called or passed to a modelled higher-order function."
    :higher-order "A higher-order function the model does not cover yet (`apply`, `mapcat`, a comparator for `sort`, a transducer other than map/filter/remove/keep)."
    :destructuring "A destructuring form Clojure itself rejects (a qualified local, an element after `&`), or one whose `clojure.core/destructure` expansion the model does not cover (the 1.13 `:select`/`:missing`/`:keys!` directives)."
    :multi-form-body "A body with several forms: the earlier forms only run for effects."
    :multi-arity "A function with several arities translated without a parameter count to pick one (`define-modelled!` picks it from the declared parameters)."
    :recursion "Recursion the model cannot express: `recur` outside a loop or a fn, a recursive function of more than 8 parameters, or a call to the modelled function being defined (name the fn literal, `(fn f [x] …)`, or use `recur`)."
-   :unmodelled-fn "A call to a clojure.core or clojure.string function the model does not cover, or to another `clojure.*` library. Functions in other namespaces are modelled (`defmodel`), called through the DSL boundary (`a/defn`), or opaque."
+   :unmodelled-fn "A call to a clojure.core or clojure.string function the model does not cover, or to another `clojure.*` library. Functions in other namespaces are modelled from their source."
    :unmodelled-form "A literal or form the model does not cover (char/BigInt/NaN literals, set or map literals with computed keys)."
    :primitive-hint "A primitive type hint (`^long`, `^int`, `^double`, … on a parameter, a local, an arglist or a defn name): arithmetic on a primitive throws or wraps where the model's boxed arithmetic promotes."))
 

@@ -45,6 +45,22 @@ The manifest covers these parts of an end-to-end code claim:
   Expression and universe metavariables exist in its terms only for the
   untrusted meta layer (`writ.lean.*`); admission refuses any declaration
   that holds one.
+- **What a kernel-checked law means:** the Clojure model and the law route
+  that states its theorems: `writ.lean.clj-model` and `.colls` (the model's
+  ops), `.throws` (the throw-mode result and `throws?`), `.boundary` (the
+  codecs and the conformance statement), `.translate` and `.callees` (the
+  target's source as a model, and which sources are read), and `.laws` (a law
+  as a Clojure function, its types' representations, the hypotheses, and the
+  axioms a checked law may use). They are trusted for meaning, not for the
+  kernel's soundness: a fault here cannot make the kernel accept a false
+  theorem, but it can make a checked theorem say something other than the law
+  (a wrong `some` in an op, a missed representation, a mistranslated form), and
+  nothing checks that but the tests. The rest of `src/writ/lean/` is not
+  pinned: the proof producers (`.proof`, `.recursion`, `.lists` and the
+  tactics) only make terms the kernel checks, `.reasons` only words why a law
+  was not checked, and the elaborator's statements are held to the
+  conformance statement of their model and codecs when a bundle is verified
+  (`writ.bundle.kernel`).
 - **Portable evidence:** `writ.bundle`, `writ.bundle.kernel`, `writ.canonical`,
   and `writ.hash`.
   Bundle decoding and content identity are checked, but replay remains the

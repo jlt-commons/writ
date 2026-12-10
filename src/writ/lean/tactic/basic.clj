@@ -2335,15 +2335,6 @@
   [ps]
   (nth-constructor ps "right" 1 2))
 
-(defn use-witness
-  "Provide a witness for an existential goal.
-   Lean 4: use w. Applies Exists.intro with the witness,
-   then beta-reduces the predicate goal."
-  [ps witness]
-  (let [ps (constructor ps)]
-    ;; First subgoal: the type (witness type). Provide the witness.
-    (exact ps witness)))
-
 (defn whnf-goal
   "WHNF-reduce the goal type. Useful after unfold/rewrite to let the
    kernel simplify beta-redexes, iota-reductions, etc."
@@ -2679,18 +2670,6 @@
      (try (rfl ps) (catch Exception _ nil))
      ;; Strategy 4: try constructor
      (try (constructor ps) (catch Exception _ nil))
-     ;; Strategy 5: the LIBRARY, when the store has a catalogue (writ.lean.search, the :datahike
-     ;; module) — recalled by conclusion shape, ranked, and confirmed to apply. Last because it
-     ;; is the only expensive one (0.2-10 s against Mathlib) and because everything above is a
-     ;; better answer when it works. A no-op without a catalogue, so this changes nothing for a
-     ;; store that has none.
-     (try
-       (when-let [suggest (requiring-resolve 'writ.lean.search/suggest)]
-         (when-let [apply-lemma (requiring-resolve 'writ.lean.search/apply-lemma)]
-           (when-let [hit (first (filter #(zero? (long (:remaining %)))
-                                         (suggest ps :limit 3 :try 40)))]
-             (apply-lemma ps (:name hit)))))
-       (catch Throwable _ nil))
      ;; Nothing found
      (tactic-error! "exact?: no matching term found" {:goal goal-type}))))
 
