@@ -23,11 +23,12 @@
 
 (refine Lib [l {:copies (Index :id Copy), :members (Index :id Member)}] (consistent? l) {:build settle})
 
-(ann lend [Lib Nat Nat -> Lib])
+(ann lend [Lib Nat Nat -> Lib]
+  {:when lendable?})
 
 (defn lendable? [l m c] (and (contains? (:members l) m) (= :shelf (get-in l [:copies c :status]))))
 
-(graph desk {:states {:lib Lib} :edges {:lib {[lend Nat Nat] {:to #{:lib} :when lendable?}}}})
+(graph desk {})
 
 (law lending-marks-the-copy
   (forall [l Lib, m Nat, c Nat]

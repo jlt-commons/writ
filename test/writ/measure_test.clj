@@ -163,6 +163,15 @@
     (is (str/includes? (spec/plan 'writ.spec-demo.measured-parity-spec)
                        "decreases: [(- n (* 2 i))]"))))
 
+(deftest a-measure-no-guard-gives-must-be-written
+  (testing "not= says nothing of which way i goes"
+    (let [r (spec/check 'writ.spec-demo.measured-upto-bare-spec {:seed 42 :parallel false})]
+      (is (not (:ok r)))
+      (is (re-find #"does not descend" (get-in r [:static :error] "")))))
+  (testing "with the measure and the :requires that bounds it"
+    (let [r (spec/check 'writ.spec-demo.measured-upto-spec {:seed 42 :parallel false})]
+      (is (:ok r) (:message r)))))
+
 (deftest public-decreases-spec-rejects-a-broken-recursive-contract
   (let [r (spec/check 'writ.spec-demo.measured-parity-spec
                       {:target 'writ.spec-demo.measured-parity-increasing

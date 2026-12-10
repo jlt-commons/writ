@@ -368,17 +368,6 @@
                     "\n  A law judges the code with the spec's own helpers, never the code's:"
                     "\n  rename " whose " `" n "`."))))
 
-(defn- report-graph-missing
-  "How to start a spec that declares no state graph."
-  [{:keys [spec graph-missing]}]
-  (when graph-missing
-    (str "\n\n`" spec "` declares no state graph. A spec starts from the problem's states"
-         " and the steps between them:"
-         "\n  (graph name {:states {state Type ...} :edges {state {[fn ArgType ...] #{state ...}}}})"
-         "\n  Its states are types, refinements most often; each edge is a fn, proved to take"
-         "\n  its state into one of the states it names. A transition table can be a"
-         "\n  `machine` instead.")))
-
 (defn- report-failed-runs
   "The runs of graph g that broke it."
   [g runs-failed]
@@ -601,7 +590,6 @@
        (report-contradictions report)
        (report-blocking-questions report)
        (report-ambiguous report)
-       (report-graph-missing report)
        (report-graph-failures report)
        (report-machine-failures report)
        (report-call-failures report)

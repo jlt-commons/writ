@@ -1,5 +1,5 @@
 (ns writ.spec-demo.walk-spec
-  (:require [writ.spec :refer [spec data ann law graph]]
+  (:require [writ.spec :refer [spec data ann law graph refine]]
             [writ.spec-demo.walk :refer [capture clause-of depth]]))
 
 (spec writ.spec-demo.walk)
@@ -11,7 +11,9 @@
 (ann clause-of [(Vec Pattern) Any -> Hit])
 (ann depth [Any -> Nat])
 
-(graph walk {:states {:pats (Vec Pattern), :hit Hit} :edges {}})
+(refine Pats (Vec Pattern))
+
+(graph walk {})
 
 (def pair [:Cons [:Lit :a] [:Cons [:Bind 'x] [:Nil]]])
 

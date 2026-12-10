@@ -10,13 +10,12 @@
 (refine Pos    [n Nat] (pos? n))
 
 (ann join     [Nat String -> Member])
-(ann award    [Member Nat -> Member])
+(ann award [Fresh Pos -> Active])
+
+(ann award [Active Nat -> Active])
 (ann nickname [Member -> String])
 
-(graph membership
-  {:states {:fresh Fresh, :active Active}
-   :edges  {:fresh  {[award Pos] #{:active}}
-            :active {[award Nat] #{:active}}}})
+(graph membership {})
 
 (law join-starts-fresh
   (forall [id Nat, e String] (Fresh? (join id e))))
@@ -25,10 +24,10 @@
   (forall [id Nat, e String] (and (= id (:id (join id e))) (= e (:email (join id e))))))
 
 (law award-adds
-  (forall [m Member, n Nat] (= (:points (award m n)) (+ (:points m) n))))
+  (forall [m Active, n Nat] (= (:points (award m n)) (+ (:points m) n))))
 
 (law award-touches-only-points
-  (forall [m Member, n Nat] (= (dissoc (award m n) :points) (dissoc m :points))))
+  (forall [m Active, n Nat] (= (dissoc (award m n) :points) (dissoc m :points))))
 
 (law the-nick-when-set
   (forall [m Member, s String] (= s (nickname (assoc m :nick s)))))

@@ -7,16 +7,16 @@
 (spec writ.spec-demo.sort {:require :proved})
 
 (ann insert [Nat (List Nat) -> (List Nat)])
-(ann isort  [(List Nat) -> (List Nat)])
+(ann isort [Unsorted -> Sorted])
 
 (defn ascending? [xs] (or (empty? xs) (apply <= xs)))
 
 ;; no edge for insert: what it keeps is the proof namespace's lemma
 (refine Sorted [xs (List Nat)] (ascending? xs))
 
-(graph sorting
-  {:states {:unsorted (List Nat), :sorted Sorted}
-   :edges  {:unsorted {[isort] #{:sorted}}}})
+(refine Unsorted (List Nat))
+
+(graph sorting {})
 (defn occurrences [x xs] (count (filter #(= x %) xs)))
 
 (law sorted (forall [xs (List Nat)] (ascending? (isort xs))))

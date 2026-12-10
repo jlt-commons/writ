@@ -1,7 +1,7 @@
 (ns writ.spec-demo.tally-spec
   "frequencies is outside the prover; an assumption about it, tested
   against clojure.core on every check, lets the tally's law be proved."
-  (:require [writ.spec :refer [spec ann graph law assume]]))
+  (:require [writ.spec :refer [spec ann graph law assume refine]]))
 
 (spec writ.spec-demo.tally {:require :proved})
 
@@ -9,9 +9,12 @@
 (assume the-counts-add-up
   (forall [xs (List Nat)] (= (apply + (vals (frequencies xs))) (count xs))))
 
-(ann tally [(List Nat) -> (Map Nat Nat)])
+(ann tally [Xs -> Counts])
 
-(graph tallying {:states {:xs (List Nat), :counts (Map Nat Nat)} :edges {:xs {[tally] #{:counts}}}})
+(refine Counts (Map Nat Nat))
+(refine Xs (List Nat))
+
+(graph tallying {})
 
 (law every-value-is-counted
   (forall [xs (List Nat)] (= (count xs) (apply + (vals (tally xs))))))

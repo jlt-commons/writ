@@ -160,6 +160,9 @@
     (and (seq? exp) (= 'Map (first exp)) (kind/record-type? act))
     (and (compat? (second exp) 'Keyword tenv) (every? #(compat? (nth exp 2) % tenv) (vals act)))
     (widens? exp act) true
+    ;; a (List T) is any seq, a vector among them, as it is at run time
+    (and (seq? exp) (= 'List (first exp)) (seq? act) (= 'Vec (first act)))
+    (compat? (second exp) (second act) tenv)
     (same-shape? exp act)
     (every? true? (map #(compat? %1 %2 tenv) (rest exp) (rest act)))
     :else false))

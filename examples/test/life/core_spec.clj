@@ -16,17 +16,18 @@
 
 (spec life.core {:require :proved})
 
-(ann neighbours [(Tuple Int Int) -> (Set (Tuple Int Int))])
-(ann step       [(Set (Tuple Int Int)) -> (Set (Tuple Int Int))])
+(ann neighbours [Cell -> Around])
+(ann step [World -> World])
 
 ;; --- the states: a world, and the cells around a cell ------------------------------
 
 (refine Neighbourhood [cells (Set (Tuple Int Int))] (= 8 (count cells)))
 
-(graph life
-  {:states {:cell (Tuple Int Int), :around Neighbourhood, :world (Set (Tuple Int Int))}
-   :edges  {:cell  {[neighbours] #{:around}}
-            :world {[step] #{:world}}}})
+(refine Around Neighbourhood)
+(refine Cell (Tuple Int Int))
+(refine World (Set (Tuple Int Int)))
+
+(graph life {})
 
 ;; a step looks at the live cells and the cells around them
 (flow step [world] [world neighbours :result])

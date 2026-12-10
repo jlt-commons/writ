@@ -17,7 +17,9 @@ The manifest covers these parts of an end-to-end code claim:
   replay in `writ.loop`, types and data, quantities, annotations, matching and
   the one-way pattern matcher `writ.pattern` it shares with the rewriter, and
   the specification/proposition forms and check-time helper instrumentation in
-  `writ.spec`, and `writ.proposition`.
+  `writ.spec`, and `writ.proposition`. The laws a family, an `inverse` or a
+  `fails` stands for are built in `writ.family`, and the brand rule of the
+  static check is `writ.brand`.
   Deferred recursive-call collection and proposition rendering live in
   `writ.termination`; generated termination laws use the ordinary checked proof
   and replay path.

@@ -8,10 +8,11 @@
 
 (refine Purse [p Int] (<= 0 p 1000))
 
-(ann spend [Purse Nat -> Int] {:requires (fn [p amt] (pos? amt))})
+(ann spend [Purse Nat -> Purse]
+  {:requires (fn [p amt] (pos? amt))
+   :when (fn [p amt] (and (pos? amt) (<= amt p)))})
 
-(graph wallet {:states {:purse Purse}
-               :edges {:purse {[spend Nat] {:to #{:purse} :when (fn [p amt] (and (pos? amt) (<= amt p)))}}}})
+(graph wallet {})
 
 (law spending-takes-the-amount
   (forall [p Purse, amt Nat] (=> (and (pos? amt) (<= amt p)) (= (- p amt) (spend p amt)))))

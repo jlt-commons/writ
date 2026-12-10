@@ -6,14 +6,14 @@
 (spec writ.spec-demo.sort)
 
 (ann insert [Nat (List Nat) -> (List Nat)])
-(ann isort  [(List Nat) -> (List Nat)])
+(ann insert [Nat Sorted -> Sorted])
+(ann isort [Unsorted -> Sorted])
 
 (refine Sorted [xs (List Nat)] (or (empty? xs) (apply <= xs)))
 
-(graph sorting
-  {:states {:unsorted (List Nat), :sorted Sorted}
-   :edges  {:unsorted {[isort] #{:sorted}}
-            :sorted   {[insert Nat _] #{:sorted}}}})
+(refine Unsorted (List Nat))
+
+(graph sorting {})
 
 (defn in-order? [xs] (every? (fn [[a b]] (<= a b)) (partition 2 1 xs)))
 

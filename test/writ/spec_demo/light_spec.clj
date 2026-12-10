@@ -1,15 +1,15 @@
 (ns writ.spec-demo.light-spec
-  (:require [writ.spec :refer [spec data ann law graph]]))
+  (:require [writ.spec :refer [spec data ann law graph refine]]))
 
 (spec writ.spec-demo.light)
 
 (data Light Red Amber Green)
 
-(ann tick [(Tuple Light Nat) -> (Tuple Light Nat)])
+(ann tick [Showing -> Showing])
 
-(graph light
-  {:states {:showing (Tuple Light Nat)}
-   :edges  {:showing {[tick] #{:showing}}}})
+(refine Showing (Tuple Light Nat))
+
+(graph light {})
 
 (law a-light-holds-for-three-ticks
   (forall [n Nat] (= [[:Red] (inc n)] (tick [[:Red] n]))))

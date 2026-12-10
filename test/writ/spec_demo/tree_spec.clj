@@ -4,19 +4,20 @@
   The problem: a set of nats that keeps its elements in order. The central
   law says exactly that -- a tree built by inserting xs lists the distinct
   elements of xs in ascending order -- against clojure.core as the model."
-  (:require [writ.spec :refer [spec data ann law graph]]))
+  (:require [writ.spec :refer [spec data ann law graph refine]]))
 
 (spec writ.spec-demo.tree)
 
 (data Tree Leaf (Node Tree Nat Tree))
 
-(ann size    [Tree -> Nat])
-(ann to-list [Tree -> (List Nat)])
-(ann insert  [Nat Tree -> Tree])
+(ann size [Tree -> Size])
+(ann to-list [Tree -> Listed])
+(ann insert [Nat Tree -> Tree])
 
-(graph tree
-  {:states {:tree Tree, :listed (List Nat), :size Nat}
-   :edges  {:tree {[insert Nat _] #{:tree}, [to-list] #{:listed}, [size] #{:size}}}})
+(refine Listed (List Nat))
+(refine Size Nat)
+
+(graph tree {})
 
 (defn strictly-ascending? [xs]
   (or (empty? xs) (apply < xs)))

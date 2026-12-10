@@ -11,8 +11,7 @@
 
 (ann overlaps? [Span Span -> Bool])
 
-(graph spans {:states {:span Span, :any Bool}
-              :edges {:span {[overlaps? Span] #{:any}}}})
+(graph spans {})
 
 (defn shared? [a b]
   (boolean (some #(= 2 (val %)) (frequencies (concat (range (:start a) (:end a)) (range (:start b) (:end b)))))))

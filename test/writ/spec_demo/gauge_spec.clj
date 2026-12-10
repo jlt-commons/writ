@@ -7,19 +7,20 @@
 
 (spec writ.spec-demo.gauge)
 
-(ann cool [(Tuple Keyword Int) -> (Tuple Keyword Int)]
-  {:requires (fn [g] (contains? #{:Hot :Cold} (first g)))})
+(ann cool [Hot -> (Or Cold Hot)])
 
 (refine Hot  [g (Tuple Keyword Int)] (= :Hot (first g)))
 (refine Cold [g (Tuple Keyword Int)] (= :Cold (first g)))
 
 (graph gauge
-  {:start  [:hot [:Hot 8]]
-   :states {:hot Hot, :cold Cold}
-   :edges  {:hot {[cool] #{:hot :cold}}}
-   :final  [:cold]})
+  {:final [Cold]
+   :start [Hot [:Hot 8]]})
 
 (invariant gauge :hot [g] (even? (second g)))
 
 (law a-hot-gauge-cools (forall [g Hot] (or (= :Cold (first (cool g)))
                                            (< (second (cool g)) (second g)))))
+
+(law an-even-hot-gauge-drops-by-two
+  (forall [g Hot] (=> (and (even? (second g)) (<= 2 (second g)))
+                      (= (cool g) [:Hot (- (second g) 2)]))))

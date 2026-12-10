@@ -6,20 +6,21 @@
 
 (spec writ.spec-demo.pipeline)
 
-(ann normalize [String -> String])
-(ann valid?    [String -> Bool])
-(ann respond   [String -> (Tuple Keyword String)])
-(ann handle    [String -> (Tuple Keyword String)])
+(ann normalize [Raw -> Clean])
+(ann valid? [Clean -> Valid])
+(ann respond [Clean -> Response])
+(ann handle [Raw -> Response])
 
 (defn cleaned [s] (str/lower-case (str/trim s)))
 
 ;; what normalize hands on: trimmed and lower case already
 (refine Clean [s String] (= s (cleaned s)))
 
-(graph request
-  {:states {:raw String, :clean Clean, :valid Bool, :response (Tuple Keyword String)}
-   :edges  {:raw   {[normalize] #{:clean}, [handle] #{:response}}
-            :clean {[valid?] #{:valid}, [respond] #{:response}}}})
+(refine Raw String)
+(refine Response (Tuple Keyword String))
+(refine Valid Bool)
+
+(graph request {})
 
 (calls normalize [str/lower-case str/trim])
 (calls valid?    [])

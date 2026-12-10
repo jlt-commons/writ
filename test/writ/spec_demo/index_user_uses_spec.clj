@@ -1,5 +1,5 @@
 (ns writ.spec-demo.index-user-uses-spec
-  (:require [writ.spec :refer [spec data ann law graph]]
+  (:require [writ.spec :refer [spec data ann law graph refine]]
             [writ.spec-demo.index-user :refer [find-k]]))
 
 (spec writ.spec-demo.index-user {:uses [writ.spec-demo.index-spec writ.spec-demo.walk-spec]})
@@ -8,7 +8,10 @@
 
 (ann find-k [(Vec Any) Any -> Scan])
 
-(graph finding {:states {:xs (Vec Any), :r Scan} :edges {}})
+(refine R Scan)
+(refine Xs (Vec Any))
+
+(graph finding {})
 
 (law a-find-is-a-match
   (forall [xs (Vec Any), k Any]

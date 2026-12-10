@@ -10,12 +10,13 @@
 
 (assume cl-is-idempotent (forall [s String] (= (cl (cl s)) (cl s))))
 
-(ann clean      [String -> String])
+(ann clean [Raw -> Out])
 (ann same-slug? [String String -> Bool])
 
-(graph slugging
-  {:states {:raw String, :out String}
-   :edges  {:raw {[clean] #{:out}}}})
+(refine Out String)
+(refine Raw String)
+
+(graph slugging {})
 
 (law a-string-has-its-own-slug
   (forall [s String] (same-slug? s s)))
