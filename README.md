@@ -2504,9 +2504,9 @@ of forms, and `writ.book/check-files` checks source files as one book.
 - `writ.defn`: the annotated surface macros
 - `writ.core`: entry points for the annotated surface
 
-writ.spec depends on `org.clojure/test.check`, and writ.prove on
-`org.clojure/core.logic`, whose unification matches the rewrite rules. The
-rest of writ has no dependencies.
+writ.spec depends on `org.clojure/test.check`; the rewrite rules are
+matched by writ's own `writ.pattern`. The rest of writ has no
+dependencies.
 
 ## Tests
 
