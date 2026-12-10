@@ -458,12 +458,13 @@
                         10 (if-let [p (reduce-proj tc x cheap-rec? cheap-proj?)]
                              (do (check-fuel! tc) (whnf-core* tc p cheap-rec? cheap-proj?))
                              x)
-                        3 (let [f0 (e/get-app-fn x), args (e/get-app-args x)
+                        3 (let [f0 (e/get-app-fn x)
                                 f (whnf-core* tc f0 cheap-rec? cheap-proj?)]
                             (cond
                               (e/lam? f)
                               (do (check-fuel! tc)
-                                  (let [nargs (count args)
+                                  (let [args (e/get-app-args x)
+                                        nargs (count args)
                                         [body m] (loop [b f, m 1]
                                                    (if (and (e/lam? (e/binder-body b)) (< m nargs))
                                                      (recur (e/binder-body b) (inc m))
@@ -471,13 +472,13 @@
                                     (whnf-core* tc (e/mk-apps (e/instantiate-rev body (subvec args 0 m))
                                                               (subvec args m))
                                                 cheap-rec? cheap-proj?)))
-                              (expr-eq? f f0)
+                              (or (identical? f f0) (expr-eq? f f0))
                               (if-let [red (reduce-recursor tc x cheap-rec? cheap-proj?)]
                                 (do (check-fuel! tc) (reduced (whnf-core* tc red cheap-rec? cheap-proj?)))
                                 (reduced x))
                               :else
                               (do (check-fuel! tc)
-                                  (whnf-core* tc (e/mk-apps f args) cheap-rec? cheap-proj?))))
+                                  (whnf-core* tc (e/mk-apps f (e/get-app-args x)) cheap-rec? cheap-proj?))))
                         6 (do (check-fuel! tc)
                               (whnf-core* tc (e/instantiate1 (e/let-body x) (e/let-value x)) cheap-rec? cheap-proj?))
                         x)]

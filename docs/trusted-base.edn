@@ -37,7 +37,7 @@
   {:path "src/writ/kernel/primitive.clj"
    :sha256 "3e1679509ec3ee68360dc2018b0ed71967b9952c93de0aa08d866de1d2a974ad"}
   {:path "src/writ/kernel/reduce.clj"
-   :sha256 "d04bc7b8aa81cfce598945a5a9d894afd1527e23055463375628593ec7dfbf1d"}
+   :sha256 "a1c429ee33da07ca8c29d2bcaa19629124fc2a211007c27d7a3093258356eab1"}
   {:path "src/writ/kernel/tc.clj"
    :sha256 "7a78063751902138ed439218f126792efdc18ed2f197944b830f7dde5ad8fd25"}
   {:path "src/writ/kind.clj"
