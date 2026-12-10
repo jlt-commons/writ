@@ -47,6 +47,17 @@
     `(do (register-source! '~(ns-name *ns*) '~fname '~fn-form)
          (defn ~(vary-meta fname dissoc :fuel) ~@decl))))
 
+(def ^:dynamic *find-constant*
+  "nil, or a fn of a var giving {:value v} when it is a def of constant data (its source
+   `(def name data)`, and the value loaded that data), else nil: writ.lean.clj-model.laws
+   binds it. A use of such a var is modelled as the value (translate)."
+  nil)
+
+(defn constant-of
+  "{:value v} of var `v` when it is a def of constant data (`*find-constant*`), else nil."
+  [v]
+  (when-let [f *find-constant*] (f v)))
+
 (defn- qname [v] (str (ns-name (:ns (meta v))) "/" (:name (meta v))))
 
 (def ^:dynamic *find-source*
@@ -121,17 +132,47 @@
       (visit root))
     @out))
 
+(defn- constants-read
+  "{qualified name value} of the constant vars (`constant-of`) var `v`'s source mentions: its
+   model holds their values, so it is current only while they are."
+  [v]
+  (let [{:keys [form ns]} (source-of v)
+        nsp (the-ns ns)]
+    (into {} (comp (filter symbol?)
+                   (keep #(try (ns-resolve nsp %) (catch Exception _ nil)))
+                   (filter var?)
+                   (keep #(when-let [c (constant-of %)] [(qname %) (:value c)])))
+          (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) form))))
+
+(declare cached)
+
+(defn- deps-of
+  "{qualified name base} of the modelled fns outside `group` that var `v`'s source calls, as
+   they are modelled now: its model calls their definitions by name, so it is current only
+   while they are the ones it was made over."
+  [v group]
+  (into {} (for [w (callees-of v) :when (not (contains? group w))]
+             [(qname w) (:base (cached w))])))
+
 (defn- cached
-  "The recorded model of defmodel var `v`, if it is of its current source."
+  "The recorded model of defmodel var `v`, if it is of its current source, the constants it
+   reads have the values it was made with, and the fns it calls outside its group are modelled
+   as they were (a callee whose source changed is modelled again, under another name)."
   [v]
   (let [{:keys [form]} (source-of v)
         rec (get (env/get-extension @state/lean-env :clj-model-vars {}) (rec-key v))]
-    (when (= (:form rec) form) rec)))
+    (when (and (= (:form rec) form) (= (:consts rec {}) (constants-read v))
+               (every? (fn [[q base]] (when-let [w (some-> q symbol find-var)] (= base (:base (cached w)))))
+                       (:deps rec)))
+      rec)))
 
 (defn- fresh-base
-  "A name base for `v` not used by an earlier version of its source."
+  "A name base for `v` not used by an earlier version of its source: one a record names, or
+   one any model was defined under (:clj-model-bases), as a record is replaced when its source
+   changes and may change back."
   [v]
-  (let [used (set (map :base (vals (env/get-extension @state/lean-env :clj-model-vars {}))))
+  (let [used (into (set (map :base (vals (env/get-extension @state/lean-env :clj-model-vars {}))))
+                   (env/get-extension @state/lean-env :clj-model-bases #{}))
         b (base-of v)]
     (first (remove #(or (used %) (defined? (str % ".F"))) (cons b (map #(str b "_" %) (iterate inc 2)))))))
 
@@ -182,9 +223,11 @@
                        (tr/recursive? (tr/parse-fn (:form (first fns)))))
         forms (doall (group-forms fns recursive?))]
     (define-forms! forms)
+    (swap! state/lean-env env/update-extension :clj-model-bases #{} into (map :base fns))
     (swap! state/lean-env env/update-extension :clj-model-vars {} merge
            (into {} (for [{:keys [var form base]} fns]
-                      [(rec-key var) {:form form :base base :recursive? recursive?
+                      [(rec-key var) {:form form :base base :recursive? recursive? :consts (constants-read var)
+                                      :deps (deps-of var (set vars))
                                     :arities (vec (for [f forms :when (= var (:var (meta f)))
                                                         :let [{:keys [params rest]} (:arity (meta f))]]
                                                     {:clj-model/fixed (count params) :clj-model/rest? (some? rest)

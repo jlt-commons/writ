@@ -14,6 +14,7 @@
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
+            [writ.spec-demo.kernel-consts]
             [writ.spec-demo.kernel-laws]
             [writ.spec-demo.kernel-rec-lit]
             [writ.spec-demo.kernel-trees]
@@ -157,10 +158,45 @@
         (is (not= :checked (:kernel (kl/check-law 'writ.spec-demo.kernel-unreadable 'law prop {} {}))))
         (finally (kl/forget-sources!))))))
 
+(deftest a-changed-callee-is-modelled-again-for-its-callers
+  (testing "a fn modelled once is modelled again when a fn it calls changes"
+    (let [KC 'writ.spec-demo.kernel-consts
+          prop '(forall [x Nat] (= 4 (writ.spec-demo.kernel-consts/twice-rate :b)))
+          ns-forms @#'kl/ns-forms]
+      (kl/ensure-session!)
+      (try
+        (kl/forget-sources!)
+        (is (= :checked (:kernel (kl/check-law KC 'law prop {} budget))))
+        (swap! ns-forms update KC assoc 'rate '(defn rate [k] 7))
+        (is (not= :checked (:kernel (kl/check-law KC 'law prop {} budget))))
+        (testing "and a source changed back is modelled again under a name not used before"
+          (kl/forget-sources!)
+          (is (= :checked (:kernel (kl/check-law KC 'law prop {} budget)))))
+        (finally (kl/forget-sources!))))))
+
 (deftest a-fn-with-no-source-is-refused-not-assumed
   (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/same x) x)))]
     (is (= :not-checked (:kernel r)))
     (is (= :unsupported-form (:reason r)))))
+
+(deftest a-def-of-constant-data-is-modelled-as-its-value
+  (let [KC 'writ.spec-demo.kernel-consts
+        check-kc (fn [prop] (kl/ensure-session!) (kl/check-law KC 'law prop {} budget))]
+    (testing "a map and a set the code writes out, read through a fn"
+      (is (= :checked (:kernel (check-kc '(forall [x Nat] (= 2 (writ.spec-demo.kernel-consts/rate :b)))))))
+      (is (= :checked (:kernel (check-kc '(forall [d Nat] (= (writ.spec-demo.kernel-consts/open? d)
+                                                             (contains? #{1 2 3} d))))))))
+    (testing "a def computed by code is not data the model reads"
+      (is (= :unsupported-form (:reason (check-kc '(forall [x Nat] (= 1 (writ.spec-demo.kernel-consts/via-computed :a))))))))
+    (testing "a constant whose source is not the value loaded is refused, not modelled from either"
+      (let [ns-forms @#'kl/ns-forms]
+        (try
+          (kl/forget-sources!)
+          (check-kc '(forall [x Nat] (= 2 (writ.spec-demo.kernel-consts/rate :b))))
+          (swap! ns-forms update KC assoc 'rates '(def ^:private rates {:a 1 :b 3}))
+          (is (not= :checked (:kernel (kl/check-law KC 'law '(forall [x Nat] (= 2 (writ.spec-demo.kernel-consts/rate :b)))
+                                                    {} budget))))
+          (finally (kl/forget-sources!)))))))
 
 (deftest recursion-over-a-recursive-data-value-is-not-run
   (testing "the recursion templates read lists: the script is not run on a recursive data

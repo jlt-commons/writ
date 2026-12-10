@@ -10,7 +10,8 @@
    translated into the model (writ.lean.clj-model.translate) in the spec's namespace, so the
    target's fns and the spec's helpers it reaches are modelled from their source files
    (writ.lean.clj-model.callees, `*find-source*`; a fn with no source is refused, never an
-   opaque axiom). It is defined with `boundary/define-modelled!` at result type Bool, and its
+   opaque axiom). A var defined as data, `(def rates {:a 1})`, is that data
+   (`find-constant`), when its value loaded is the data its source gives. It is defined with `boundary/define-modelled!` at result type Bool, and its
    conformance theorem
 
      law.conforms : ∀ p…, Option.isSome (Option.bind (law.clj (enc p)…) decBool) = true
@@ -129,7 +130,7 @@
     (some io/resource [(str base ".clj") (str base ".cljc")])))
 
 (defn- read-ns-defns
-  "{name defn-form} of namespace ns-sym's source file, or {::unreadable detail} when the file
+  "{name form} of the defns and defs of namespace ns-sym's source file, or {::unreadable detail} when the file
    does not read in full: a form the reader refuses leaves the rest unread, and a fn read
    before it could be redefined after, so none of the file is taken."
   [ns-sym]
@@ -147,7 +148,7 @@
                                                                 ": " (ex-message ex))})))]
                               (cond (identical? f eof) acc
                                     (and (map? f) (::unreadable f)) f
-                                    :else (recur (if (and (seq? f) (#{'defn 'defn-} (first f)) (symbol? (second f)))
+                                    :else (recur (if (and (seq? f) (#{'defn 'defn- 'def} (first f)) (symbol? (second f)))
                                                    (assoc acc (second f) f)
                                                    acc))))))))
                     {})]
@@ -169,7 +170,32 @@
         (when-let [why (::unreadable defns)]
           (unsupported! :error why))
         (when-let [f (get defns (:name (meta v)))]
-          {:form (tr/defn->fn f) :ns nsym})))))
+          (when (#{'defn 'defn-} (first f))
+            {:form (tr/defn->fn f) :ns nsym}))))))
+
+(defn- data-form?
+  "Is form f data that evaluates to itself: a literal, or a vector, map or set of them?"
+  [f]
+  (cond (or (nil? f) (boolean? f) (string? f) (keyword? f) (int? f)
+            (and (double? f) (Double/isFinite f))) true
+        (or (vector? f) (set? f)) (every? data-form? f)
+        (map? f) (every? data-form? (mapcat identity f))
+        :else false))
+
+(defn find-constant
+  "{:value v} of a var defined by `(def name data)` in its namespace's source file, `data` a
+   literal or a vector, map or set of them, when the value loaded is that data; else nil. A
+   def computed by code, or one whose source no longer gives the value loaded, is not read.
+   writ's own namespaces are not modelled."
+  [v]
+  (let [nsym (ns-name (:ns (meta v)))]
+    (when-not (re-matches writ-own (str nsym))
+      (let [defns (read-ns-defns nsym)
+            f (get defns (:name (meta v)))]
+        (when (and (seq? f) (= 'def (first f)) (<= 3 (count f) 4))
+          (let [init (last f)]
+            (when (and (data-form? init) (= init @v))
+              {:value @v})))))))
 
 (defn- guarded-source
   "Source `src` ({:form (fn …) :ns}) of a fn whose calls must meet `requires`, a form `(fn
@@ -752,6 +778,7 @@
     (assoc
      (binding [*spec-ns* spec-ns
                callees/*find-source* find-source
+               callees/*find-constant* find-constant
                callees/*source-override* (some-> (::guards opts) requires-override)
                config/*deadline* deadline
                a/*verbose* false]

@@ -33,6 +33,9 @@
    of the integer literals in the group's bodies; `^{:fuel form}` on the fn name (or on a
    loop's binding vector) replaces it with a Clojure form over the parameters.
 
+   A var in value position that is a def of constant data (`(def rates {:a 1})`, its value
+   loaded the data its source gives: callees/constant-of) is that value, a literal.
+
    Calls of functions outside clojure.core and clojure.string go through `:call-var`
    (default writ.lean.clj-model.callees/call-var): a function whose source it finds is modelled
    from that source, any other is refused (:no-source).
@@ -1103,7 +1106,8 @@
     (tr* locals form false)))
 
 (defn- tr-symbol
-  "A symbol not a local in value position: refused, by why."
+  "A symbol not a local in value position: a def of constant data is its value
+   (callees/constant-of); anything else is refused, by why."
   [form]
   (if (class-qualified? form)
     (refuse! :interop form)
@@ -1113,6 +1117,11 @@
             (class? v) (refuse! :interop form)
             ;; a function as a value: returned, stored, or compared
             (and (var? v) (fn? @v)) (refuse! :escaping-fn form)
+            ;; a def of constant data: its value
+            (and (var? v) (not (.isDynamic ^clojure.lang.Var v)))
+            (if-let [c ((requiring-resolve 'writ.lean.clj-model.callees/constant-of) v)]
+              (some-of (literal (:value c)))
+              (refuse! :unmodelled-form form))
             :else (refuse! :unmodelled-form form)))))
 
 (defn- tr-map-literal [locals form]
