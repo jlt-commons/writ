@@ -40,20 +40,13 @@
 ;;   SORT level | CONST name levels | APP fn arg | LAM/PI name type body info
 ;;   LET name type value body | NAT BigInt | STR string | MDATA data expr
 ;;   PROJ struct-name struct (index in lval) | BVAR, FVAR: index/id in lval
+(declare equal?)
+
 (deftype Expr [^long tag ^long hash ^long range ^long flags o0 o1 o2 o3]
   Object
   (equals [this o]
     (or (identical? this o)
-        (and (instance? Expr o)
-             (let [^Expr o o]
-               (and (== tag (.-tag o)) (== hash (.-hash o)) (== range (.-range o)) (== flags (.-flags o))
-                    (case tag
-                      (0 11) (= o2 (.-o2 o))
-                      (1 7 8) (= o0 (.-o0 o))
-                      (2 3 9) (and (= o0 (.-o0 o)) (= o1 (.-o1 o)))
-                      (4 5) (and (= o1 (.-o1 o)) (= o2 (.-o2 o)) (= o0 (.-o0 o)) (= o3 (.-o3 o)))
-                      6 (and (= o1 (.-o1 o)) (= o2 (.-o2 o)) (= o3 (.-o3 o)) (= o0 (.-o0 o)))
-                      10 (and (= o2 (.-o2 o)) (= o0 (.-o0 o)) (= o1 (.-o1 o)))))))))
+        (and (instance? Expr o) (equal? this o true))))
   (hashCode [_] hash)
   (toString [_]
     (case tag
@@ -178,6 +171,50 @@
          (.-range s) (bit-and (.-flags s) 3) nm s i nil))
 
 (defn fvar [^long id] (Expr. FVAR (mix (hash id) FVAR) 0 1 nil nil id nil))
+
+(defn equal?
+  "Structural equality.  With binders? true it is Expr.equals: every field,
+  binder names and binder info included.  With binders? false it is Lean's
+  expr_eq_fn without binder info: binder names and binder info do not
+  matter (mdata, let non-dependence, projection indices still do).  Pairs
+  of composite nodes are memoised once the comparison grows, so shared DAGs
+  are walked once per pair rather than once per path."
+  [^Expr a ^Expr b binders?]
+  (cond
+    (identical? a b) true
+    (not (and (== (.-hash a) (.-hash b)) (== (.-tag a) (.-tag b)) (== (.-flags a) (.-flags b)))) false
+    :else
+    (let [memo (volatile! nil), composites (volatile! 0)]
+      (letfn [(seen? [x y]
+                (when (> (long (vswap! composites inc)) 64)
+                  (let [^IdentityHashMap m (or @memo (vreset! memo (IdentityHashMap.)))
+                        ^IdentityHashMap inner (or (.get m x) (let [i (IdentityHashMap.)] (.put m x i) i))]
+                    (if (.containsKey inner y) true (do (.put inner y true) false)))))
+              (go [^Expr x ^Expr y]
+                (or (identical? x y)
+                    (and (== (.-hash x) (.-hash y))
+                         (== (.-tag x) (.-tag y))
+                         (== (.-flags x) (.-flags y))
+                         (case (int (.-tag x))
+                           (0 11) (== (long (.-o2 x)) (long (.-o2 y)))
+                           (1 7 8) (= (.-o0 x) (.-o0 y))
+                           2 (and (= (.-o0 x) (.-o0 y)) (= (.-o1 x) (.-o1 y)))
+                           (or (seen? x y)
+                               (case (int (.-tag x))
+                                 3 (and (go (.-o1 x) (.-o1 y)) (go (.-o0 x) (.-o0 y)))
+                                 (4 5) (and (or (not binders?)
+                                                (and (= (.-o0 x) (.-o0 y)) (= (.-o3 x) (.-o3 y))))
+                                            (go (.-o1 x) (.-o1 y))
+                                            (go (.-o2 x) (.-o2 y)))
+                                 6 (and (or (not binders?) (= (.-o0 x) (.-o0 y)))
+                                        (go (.-o1 x) (.-o1 y))
+                                        (go (.-o2 x) (.-o2 y))
+                                        (go (.-o3 x) (.-o3 y)))
+                                 9 (and (= (.-o0 x) (.-o0 y)) (go (.-o1 x) (.-o1 y)))
+                                 10 (and (== (long (.-o2 x)) (long (.-o2 y)))
+                                         (= (.-o0 x) (.-o0 y))
+                                         (go (.-o1 x) (.-o1 y)))))))))]
+        (go a b)))))
 
 ;; --- rebuilding with new children, the node itself when nothing changed ------
 

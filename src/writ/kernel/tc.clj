@@ -51,14 +51,14 @@
     :handed-out (HashSet.)
     :public-types (HashMap.)
     :fuel (or fuel-cell (volatile! fuel))
-    :whnf-core-cache (HashMap.)
-    :whnf-cache (HashMap.)
-    :unfold-cache (HashMap.)
+    :whnf-core-cache (r/em-new)
+    :whnf-cache (r/em-new)
+    :unfold-cache (r/em-new)
     :rec-rhs-cache (HashMap.)
-    :infer-cache (HashMap.)
-    :infer-only-cache (HashMap.)
-    :success (HashSet.)
-    :failure (HashSet.)
+    :infer-cache (r/em-new)
+    :infer-only-cache (r/em-new)
+    :success (r/ps-new)
+    :failure (r/ps-new)
     :eager (volatile! false)
     :safety (or safety :safe)
     :lparams (when lparams (set lparams))
@@ -315,8 +315,8 @@
 (defn- infer* [tc x infer-only?]
   (when (pos? (e/loose-range x))
     (throw (kernel-error :loose-bvar "the type checker does not take terms with loose bound variables" {:expr x})))
-  (let [^HashMap cache (if infer-only? (:infer-only-cache tc) (:infer-cache tc))]
-    (or (.get cache x)
+  (let [cache (if infer-only? (:infer-only-cache tc) (:infer-cache tc))]
+    (or (r/em-get cache x)
         (let [res (case (int (e/tag x))
                     1 (do (when-not infer-only? (check-level! tc (e/sort-level x)))
                           (e/sort (l/succ (e/sort-level x))))
@@ -332,7 +332,7 @@
                     11 (if-let [d (r/lctx-decl tc (e/fvar-id x))]
                          (:type d)
                          (throw (kernel-error :unknown-fvar (str "unknown free variable " x) {:expr x}))))]
-          (.put cache x res)
+          (r/em-put! cache x res)
           res))))
 
 (defn infer-only
@@ -353,19 +353,19 @@
 
 ;; --- definitional equality: caches -----------------------------------------------------
 
-(defn- ordered-pair [a b]
-  (if (<= (e/hash-of a) (e/hash-of b)) [a b] [b a]))
-
-(defn- in-pair-set? [^HashSet s a b]
+(defn- in-pair-set? [s a b]
   (let [ha (e/hash-of a), hb (e/hash-of b)]
-    (cond (< ha hb) (.contains s [a b])
-          (> ha hb) (.contains s [b a])
-          :else (or (.contains s [a b]) (.contains s [b a])))))
+    (cond (< ha hb) (r/ps-contains? s a b)
+          (> ha hb) (r/ps-contains? s b a)
+          :else (or (r/ps-contains? s a b) (r/ps-contains? s b a)))))
+
+(defn- add-pair! [s a b]
+  (if (<= (e/hash-of a) (e/hash-of b)) (r/ps-add! s a b) (r/ps-add! s b a)))
 
 (defn- succeeded-before? [tc a b] (in-pair-set? (:success tc) a b))
 (defn- failed-before? [tc a b] (in-pair-set? (:failure tc) a b))
-(defn- cache-success! [tc a b] (.add ^HashSet (:success tc) (ordered-pair a b)))
-(defn- cache-failure! [tc a b] (.add ^HashSet (:failure tc) (ordered-pair a b)))
+(defn- cache-success! [tc a b] (add-pair! (:success tc) a b))
+(defn- cache-failure! [tc a b] (add-pair! (:failure tc) a b))
 
 ;; --- definitional equality ---------------------------------------------------------------
 
