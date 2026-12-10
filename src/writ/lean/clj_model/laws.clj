@@ -114,19 +114,6 @@
   "The axioms a kernel-checked law may rest on: Lean's standard three."
   #{"propext" "Quot.sound" "Classical.choice"})
 
-(def reasons
-  "Why a law is not kernel-checked."
-  {:unsupported-type "a bound variable's type has no codec in the model"
-   :unsupported-form "the translator refused a form the law reaches"
-   :script-failed "the model's default script did not prove it"
-   :budget "the proof ran out of its time budget"
-   :out-of-scope "a kind of law the kernel route does not take yet"
-   :axioms "its theorems rest on an axiom beyond propext, Quot.sound and Classical.choice"
-   :throws "it uses throws?, and the script proved it neither throws-free nor in throw mode"
-   :not-proved "writ only tested it, and the check asked for proved laws only"
-   :not-attempted "writ neither proved nor tested it (it failed, is vacuous, or is closed or witnessed)"
-   :error "the route failed unexpectedly"})
-
 (defn- unsupported! [kind msg & [data]]
   (throw (ex-info msg (merge {::reason kind} data))))
 

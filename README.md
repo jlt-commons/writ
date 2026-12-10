@@ -1620,8 +1620,10 @@ source it cannot read: it never assumes one), `:script-failed`, `:budget` (60 s
 a law by default; `{:kernel {:budget-ms 20000}}`), `:throws`, `:out-of-scope`
 (a nested `forall`, and an `exists` such as a step that is taken or a guard
 some value passes),
-`:not-proved` (only tested, under `:attempt :proved`) and `:not-attempted`
-(failed, vacuous, closed or witnessed). It changes no law's `:status` and
+`:not-proved` (only tested, under `:attempt :proved`), `:not-attempted`
+(failed, vacuous, closed or witnessed), `:axioms` (a theorem resting on an
+axiom beyond Lean's standard three) and `:error` (the route failed, or a
+source file did not read: its detail names the file and line). It changes no law's `:status` and
 nothing `:require` asks. The first law of a process waits about a minute while
 the kernel admits Lean's Init.
 
