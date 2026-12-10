@@ -4,7 +4,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [writ.kind :as kind]
-            [writ.spec :as spec]))
+            [writ.spec :as spec]
+            [writ.spec.surface :as surface]))
 
 (deftest a-literal-is-a-type
   (is (true? (kind/check-type :open {} #{})))
@@ -12,6 +13,10 @@
   (is (true? (kind/check-type '(Or "low" "high" 3 true) {} #{})))
   (is (true? (kind/check-type '{:status :open :fee Nat} {} #{})))
   (is (= :Data (kind/type-kind '(Or :open :overdrawn) {}))))
+
+(deftest a-literal-is-a-binder-type
+  (is (= '[[k :open]] (surface/parse-binders '[k :open])))
+  (is (= '[[s "low"] [n 3] [b true]] (surface/parse-binders '[s "low", n 3, b true]))))
 
 (deftest a-literal-type-holds-its-value-alone
   (is (spec/conforms? :open :open {}))

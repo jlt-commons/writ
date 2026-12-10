@@ -5,6 +5,7 @@
             [clojure.string :as str]
             [clojure.walk :as walk]
             [writ.book :as book]
+            [writ.kind :as kind]
             [writ.lower :as l]
             [writ.prove.term :as pterm]
             [writ.rng :as rng]))
@@ -60,9 +61,10 @@
 
 (defn- type-form?
   "Is x, in a quantifier's binder vector, a type rather than a binder
-  name?  A type is a list, a map, or a capitalised symbol (Nat, Sorted)."
+  name?  A type is a list, a map, a capitalised symbol (Nat, Sorted), or
+  a literal (:open, \"low\", 3, true)."
   [x]
-  (or (seq? x) (map? x)
+  (or (seq? x) (map? x) (kind/literal-type? x)
       (and (symbol? x) (nil? (namespace x)) (Character/isUpperCase (first (name x))))))
 
 (defn parse-binders
