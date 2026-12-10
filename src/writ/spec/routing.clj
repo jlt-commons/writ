@@ -7,11 +7,20 @@
 
     a driver   a fn of the target that calls the steps: the one the spec
                names, {:entry f}, else one named run, handle or for the
-               graph (the target's last name), that calls a step
+               graph (the target's last name), that calls a step; and
+               the steps' own calls of each other, as below, where some
+               steps call others and the driver routes the rest
     the steps  no driver, and the steps call each other: a step's call
                of another is a transition
     nowhere    neither: the code does not route the graph (the caller,
                or writ.run, does), and there is nothing to check
+
+  Each transition is the fn's that makes it (:by).  Where a step calls
+  another, what a call of it gives back is whatever the steps it hands
+  on to give back (its :exits): the driver that calls reserve, which
+  calls pay, gets pay's outcomes back, and its tests of them are
+  transitions from pay.  Two fns that send one outcome to different
+  places are a static error naming a path of each.
 
   The routing code is read by writ.spec.returns, the same reading the
   steps' outcomes are read by: its return paths, each with the closed

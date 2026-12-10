@@ -24,7 +24,14 @@
   routing it also carries :closed, the returned value as a form over the
   fn's inputs (`closed`: each local replaced by what it was bound to),
   :conds, the tests on the way closed alike, and :narrow, the outcomes
-  each step call on the way can still have, given those tests."
+  each step call on the way can still have, given those tests.
+
+  A closed form that takes apart a collection whose shape the code
+  shows is worked out, whatever the items are: (first [a b]) is a, (get
+  {:at :pay} :at) is :pay, (conj [a] b) is [a b].  So a loop that holds
+  its state in a binding, a map or a queue of events is followed round
+  state by state, and `loop-bound` says when the states it goes through
+  bound it, so it stops."
   (:require [clojure.string :as str]
             [writ.arity :as arity]
             [writ.book :as book]
