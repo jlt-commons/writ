@@ -114,6 +114,27 @@
       (is (e/lit-nat? (:expr result)))
       (is (= 5 (e/lit-nat-val (:expr result)))))))
 
+(deftest test-simp-string-and-char-literals
+  (testing "String.reduceToList, Char.reduceToNat and Nat.blt on literals, each by rfl"
+    (let [env (require-env)
+          st (tc/mk-tc-state env)
+          c (fn [s & ls] (e/const' (name/from-string s) (vec ls)))
+          ch (fn [n] (e/app (c "Char.ofNat") (e/lit-nat n)))
+          lst (fn [ns] (reduce (fn [acc n] (e/app* (c "List.cons" lvl/zero) (c "Char") (ch n) acc))
+                               (e/app (c "List.nil" lvl/zero) (c "Char")) (reverse ns)))
+          idx (#'simp/build-lemma-index st env (#'simp/make-simp-lemmas env []))
+          config {:max-depth 10 :single-pass? false :cache (atom {})
+                  :max-steps (atom 0) :to-unfold #{} :discharge-depth 0
+                  :inst-index (delay nil) :decide? false}
+          simp* (fn [x] (:expr (#'simp/simp-expr* st env idx x config)))]
+      (doseq [[x want] [[(e/app (c "String.toList") (e/lit-str "")) (lst [])]
+                        [(e/app (c "String.toList") (e/lit-str "a€")) (lst [97 8364])]
+                        [(e/app (c "Char.toNat") (ch 98)) (e/lit-nat 98)]
+                        [(e/app* (c "Nat.blt") (e/lit-nat 2) (e/lit-nat 3)) (c "Bool.true")]
+                        [(e/app* (c "Nat.blt") (e/lit-nat 3) (e/lit-nat 3)) (c "Bool.false")]]]
+        (is (= want (simp* x)) (str x))
+        (is (tc/is-def-eq st x want) (str x " by rfl"))))))
+
 ;; ============================================================
 ;; Simp-reduce (leaves residual goal)
 ;; ============================================================

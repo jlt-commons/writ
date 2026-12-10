@@ -442,11 +442,13 @@
    fixpoint combinators `CljM.fix1` … `CljM.fix8`."
   []
   (into
-   [;; nodes, where an integer counts |i| + 1 and a string its length + 1: recursion that
-    ;; walks a collection, shortens a string or counts an integer toward 0 has depth below it
+   [;; nodes, where an integer counts |i| + 1 and a string twice its length + 1: recursion
+    ;; that walks a collection, shortens a string or counts an integer toward 0 has depth below
+    ;; it. A string of n chars outweighs the seq of its rest, n - 1 chars at 2 each and 2
+    ;; (`(next s)`), so a measure on it decreases there.
     (defm 'CljM.weight '[[v CljM.V]] 'Nat
       (vm 'v 'Nat 1 '{vlong [[i] (+ (Int.natAbs i) 1)]
-                      vstr [[s] (+ (List.length (String.toList s)) 1)]
+                      vstr [[s] (+ (+ (List.length (String.toList s)) (List.length (String.toList s))) 1)]
                       vcons [[h t] (+ (+ (CljM.weight h) (CljM.weight t)) 1)]
                       ventry [[k w r] (+ (+ (CljM.weight k) (+ (CljM.weight w) (CljM.weight r))) 1)]
                       vlist [[it] (+ (CljM.weight it) 1)] vlseq [[o it] (+ (CljM.weight it) 1)]

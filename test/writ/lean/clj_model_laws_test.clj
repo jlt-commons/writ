@@ -15,6 +15,7 @@
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec-demo.kernel-laws]
+            [writ.spec-demo.kernel-rec-lit]
             [writ.spec-demo.kernel-trees]
             [writ.spec-demo.kernel-throws]
             [writ.spec-demo.kernel-unreadable]
@@ -169,6 +170,45 @@
       (is (= [:not-checked :script-failed] [(:kernel r) (:reason r)]) (pr-str r))
       (is (re-find #"recursive data" (str (:detail r))))
       (is (< (:ms r) 30000)))))
+
+(def ^:private RL 'writ.spec-demo.kernel-rec-lit)
+(defn- rl [s] (symbol (str RL) (str s)))
+
+(defn- check-rl [prop]
+  (kl/ensure-session!)
+  (kl/check-law RL 'law prop {} budget))
+
+(deftest a-recursive-fn-called-with-a-literal-is-checked
+  (testing "an empty literal, the law's variable in the result: the recursion's theorems are
+            stated for every value of the variables the result reads (they were left free, and
+            a local of a later proof took their place: 'Type mismatch in application')"
+    (doseq [lit ['() nil []]]
+      (let [r (check-rl (list 'forall '[acc Int] (list '= (list (rl 'tot) lit 'acc) 'acc)))]
+        (is (= :checked (:kernel r)) (str (pr-str lit) " " (:reason r) " " (:detail r))))))
+  (testing "the literal in another position, and a variable only the result reads"
+    (doseq [prop [(list 'forall '[acc Int] (list '= (list (rl 'add-to) 'acc nil) 'acc))
+                  (list 'forall '[a Int] (list '= (list '+ 'a (list (rl 'tot) nil 0)) 'a))]]
+      (let [r (check-rl prop)]
+        (is (= :checked (:kernel r)) (str prop " " (:reason r) " " (:detail r))))))
+  (testing "a literal map, set, string, vector, keyword or number as the recursive argument; the
+            law's hypothesis bounds the count past overflow"
+    (doseq [prop [(list 'forall '[n Int] (list '= (list (rl 'cnt-to) {} 'n) 'n))
+                  (list 'forall '[n Int] (list '= (list (rl 'cnt-to) #{} 'n) 'n))
+                  (list 'forall '[n Int] (list '= (list (rl 'cnt-to) "" 'n) 'n))
+                  (list 'forall '[n Nat] (list '=> '(< n 1000) (list '= (list (rl 'cnt-to) {:a 1} 'n) '(+ 1 n))))
+                  (list 'forall '[n Nat] (list '=> '(< n 1000) (list '= (list (rl 'cnt-to) [1 2] 'n) '(+ 2 n))))
+                  (list 'forall '[n Nat] (list '=> '(< n 1000) (list '= (list (rl 'cnt-to) "ab" 'n) '(+ 2 n))))
+                  (list 'forall '[n Int] (list '= (list (rl 'keep-first) :k 'n) :k))
+                  (list 'forall '[n Int] (list '= (list (rl 'keep-first) 7 'n) 7))
+                  (list 'forall '[n Int] (list '= (list (rl 'keep-first) "s" 'n) "s"))
+                  (list 'forall '[x Int] (list '= (list (rl 'keep-first) 'x 3) 'x))
+                  (list 'forall '[x Int] (list '= (list (rl 'down) 5) 0))]]
+      (let [r (check-rl prop)]
+        (is (= :checked (:kernel r)) (str prop " " (:reason r) " " (:detail r))))))
+  (testing "a false law about such a call is not checked"
+    (doseq [prop [(list 'forall '[acc Int] (list '= (list (rl 'tot) nil 'acc) '(inc acc)))
+                  (list 'forall '[n Nat] (list '=> '(< n 1000) (list '= (list (rl 'cnt-to) "ab" 'n) '(+ 3 n))))]]
+      (is (= :not-checked (:kernel (check-rl prop))) (str prop)))))
 
 (deftest a-refinement-inside-a-data-type-is-a-hypothesis
   (let [[g] (kl/law-fn '(forall [as (Vec Alarm)] (vector? as))

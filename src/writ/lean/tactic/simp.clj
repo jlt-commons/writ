@@ -1610,6 +1610,7 @@
 (def ^:private nat-mod-name (name/from-string "Nat.mod"))
 (def ^:private nat-succ-name (name/from-string "Nat.succ"))
 (def ^:private nat-ble-name (name/from-string "Nat.ble"))
+(def ^:private nat-blt-name (name/from-string "Nat.blt"))
 (def ^:private nat-beq-name (name/from-string "Nat.beq"))
 (def ^:private bool-true-name (name/from-string "Bool.true"))
 (def ^:private bool-false-name (name/from-string "Bool.false"))
@@ -1699,7 +1700,7 @@
           "Nat.reduceMod" "Nat.reduceBEq" "Nat.reduceBNe" "Nat.reduceLeDiff" "Nat.reduceLT"
           "Nat.reduceGT" "Nat.reducePow" "Nat.reduceEqDiff"
           "Int.reduceNeg" "Int.reduceAdd" "Int.reduceMul" "Int.reduceSub" "Int.reduceDiv"
-          "Int.reduceMod"}
+          "Int.reduceMod" "String.reduceToList" "Char.reduceToNat"}
         (for [carrier ["Int" "Char" "String"] op ["LE" "LT" "GT" "GE" "Eq" "Ne" "BEq" "BNe"]]
           (str carrier ".reduce" op))))
 
@@ -1745,13 +1746,15 @@
 
           (and (= 2 nargs)
                (contains? #{nat-add-name nat-mul-name nat-sub-name nat-div-name nat-mod-name
-                            nat-ble-name nat-beq-name} hname)
+                            nat-ble-name nat-blt-name nat-beq-name} hname)
                (simproc-enabled? config
                                  (get {nat-add-name "Nat.reduceAdd" nat-mul-name "Nat.reduceMul"
                                        nat-sub-name "Nat.reduceSub" nat-div-name "Nat.reduceDiv"
                                        nat-mod-name "Nat.reduceMod" nat-beq-name "Nat.reduceBEq"
                        ;; The surface emits Nat.ble for Boolean comparisons.
-                                       nat-ble-name "Nat.reduceLeDiff"} hname)))
+                                       nat-ble-name "Nat.reduceLeDiff"
+                                       ;; and Nat.blt for a strict one (a char's bound)
+                                       nat-blt-name "Nat.reduceLeDiff"} hname)))
           (when-let [a (get-nat-value? st (nth args 0))]
             (when-let [b (get-nat-value? st (nth args 1))]
               (cond
@@ -1762,6 +1765,8 @@
                 (= hname nat-mod-name) (when (pos? b) (mk-result (e/lit-nat (mod a b))))
                 (= hname nat-ble-name)
                 (mk-result (e/const' (if (<= a b) bool-true-name bool-false-name) []))
+                (= hname nat-blt-name)
+                (mk-result (e/const' (if (< a b) bool-true-name bool-false-name) []))
                 (= hname nat-beq-name)
                 (mk-result (e/const' (if (= a b) bool-true-name bool-false-name) []))
                 :else nil)))
@@ -2114,6 +2119,37 @@
 
 (declare reduce-bin-pred try-hpow-reduce try-reduce-ctor-eq try-nat-eq-diff)
 
+(defn- valid-char? [n] (or (< n 0xd800) (< 0xdfff n 0x110000)))
+
+(defn- try-char-to-nat
+  "Lean 4 BuiltinSimprocs/Char.lean reduceToNat: `Char.toNat c` of a char literal (`Char.ofNat n`,
+   n a valid code point) is `n`, by rfl."
+  [expr]
+  (let [[head args] (e/get-app-fn-args expr)]
+    (when (and (e/const? head) (= "Char.toNat" (name/->string (e/const-name head))) (= 1 (count args)))
+      (let [[h2 a2] (e/get-app-fn-args (first args))]
+        (when (and (e/const? h2) (= "Char.ofNat" (name/->string (e/const-name h2))) (= 1 (count a2))
+                   (e/lit-nat? (first a2)) (valid-char? (e/lit-nat-val (first a2))))
+          (mk-result (first a2)))))))
+
+(defn- try-string-to-list
+  "Lean 4 BuiltinSimprocs/String.lean reduceToList: `String.toList \"ab\"` of a string literal
+   is the list literal `['a', 'b']` (each char `Char.ofNat n`, as Lean's `toExpr`), by rfl."
+  [expr]
+  (let [[head args] (e/get-app-fn-args expr)]
+    (when (and (e/const? head) (= "String.toList" (name/->string (e/const-name head)))
+               (= 1 (count args)) (e/lit-str? (first args)))
+      (let [c (fn [s & ls] (e/const' (name/from-string s) (vec ls)))
+            char-t (c "Char")
+            cps (let [s ^String (e/lit-str-val (first args))]
+                  (loop [i 0 acc []]
+                    (if (< i (count s))
+                      (let [cp (.codePointAt s i)] (recur (+ i (Character/charCount cp)) (conj acc cp)))
+                      acc)))]
+        (mk-result (reduce (fn [acc cp] (e/app* (c "List.cons" lvl/zero) char-t (e/app (c "Char.ofNat") (e/lit-nat cp)) acc))
+                           (e/app (c "List.nil" lvl/zero) char-t)
+                           (rseq cps)))))))
+
 (defn- named-simprocs
   "The ported builtin simprocs, each run when registered in the current *simproc-phase*."
   [st env lemma-index expr config]
@@ -2125,6 +2161,10 @@
                     (try-nat-eq-diff st expr))
                   (when (simproc-enabled? config "reduceCtorEq")
                     (try-reduce-ctor-eq st expr))
+                  (when (simproc-enabled? config "String.reduceToList")
+                    (try-string-to-list expr))
+                  (when (simproc-enabled? config "Char.reduceToNat")
+                    (try-char-to-nat expr))
                   (reduce-decide st env lemma-index expr config))
               ;; these Lean simprocs return `.done` (their result is a value or True/False)
               (assoc :done? true))
