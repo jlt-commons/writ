@@ -35,11 +35,11 @@
 ;; ── The model ───────────────────────────────────────────────────────────────────────────
 
 (deftest constructors-are-fixed
-  (is (= 16 (count m/ctors)))
-  (is (= '[vnil vbool vlong vdouble vchar vstr vkw vsym vcons ventry vlist vlseq vvec vmap vset vment]
+  (is (= 17 (count m/ctors)))
+  (is (= '[vnil vbool vlong vdouble vchar vstr vkw vsym vcons ventry vlist vlseq vvec vmap vset vment vrec]
          (mapv first m/ctors))
       "append-only: every exhaustive match depends on this order")
-  (is (= 16 (count (:ctors (s/lookup "CljM.V"))))))
+  (is (= 17 (count (:ctors (s/lookup "CljM.V"))))))
 
 (deftest ops-in-the-kernel
   (doseq [[k args expected]

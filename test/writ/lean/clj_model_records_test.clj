@@ -77,7 +77,7 @@
 (deftest a-closed-multimethod-is-its-dispatch
   (is (= :checked (:kernel (check M 'kind (list 'forall '[n Int] (list '= 1 (list (symbol (str M) "kind") [:a 'n])))))))
   (is (= :checked (:kernel (check M 'default (list 'forall '[n Int] (list '= 0 (list (symbol (str M) "kind") [:b 'n])))))))
-  (is (= :checked (:kernel (check 'writ.spec-demo.figures-spec 'label
+  (is (= :checked (:kernel (check M 'label
                                   '(forall [w Nat h Nat] (= "shape" (writ.spec-demo.figures/label [:rect w h])))))))
   (testing "a wrong dispatch result is not checked"
     (doseq [prop [(list 'forall '[n Int] (list '= 0 (list (symbol (str M) "kind") [:a 'n])))
