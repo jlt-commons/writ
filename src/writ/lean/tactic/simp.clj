@@ -1700,7 +1700,7 @@
           "Nat.reduceMod" "Nat.reduceBEq" "Nat.reduceBNe" "Nat.reduceLeDiff" "Nat.reduceLT"
           "Nat.reduceGT" "Nat.reducePow" "Nat.reduceEqDiff"
           "Int.reduceNeg" "Int.reduceAdd" "Int.reduceMul" "Int.reduceSub" "Int.reduceDiv"
-          "Int.reduceMod" "String.reduceToList" "Char.reduceToNat"}
+          "Int.reduceMod" "Int.reduceToNat" "String.reduceToList" "Char.reduceToNat"}
         (for [carrier ["Int" "Char" "String"] op ["LE" "LT" "GT" "GE" "Eq" "Ne" "BEq" "BNe"]]
           (str carrier ".reduce" op))))
 
@@ -1793,6 +1793,11 @@
           (and (= hname int-neg-name) (= 1 nargs) (simproc-enabled? config "Int.reduceNeg"))
           (when-let [n (get-int-value? st (nth args 0))]
             (mk-result (int-to-expr (- n))))
+
+          ;; BuiltinSimprocs/Int.lean reduceToNat: `Int.toNat i` of a literal is `i.toNat`, by rfl
+          (and (= "Int.toNat" (name/->string hname)) (= 1 nargs) (simproc-enabled? config "Int.reduceToNat"))
+          (when-let [n (get-int-value? st (nth args 0))]
+            (mk-result (e/lit-nat (max 0 n))))
 
           ;; Binary: Int.add, Int.mul, Int.sub, Int.div, Int.mod
           (and (= 2 nargs)
