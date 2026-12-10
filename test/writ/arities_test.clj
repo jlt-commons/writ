@@ -63,3 +63,9 @@
     (testing "the long arity, which no law pins, is a gap; each arity is judged apart"
       (is (some #(= 'clamp%3 (:fn %)) (:gaps r)) (pr-str (:gaps r)))
       (is (str/includes? (:message r) "`clamp` (arity 3)") (:message r)))))
+
+(deftest an-ensures-on-one-arity-calls-that-arity
+  (let [r (spec/check 'writ.spec-demo.arities-ensures-spec {:seed 42})
+        l (law-result r 'clamp%1:ensures)]
+    (is (:ok r) (:message r))
+    (is (contains? #{:proved :passed} (:status l)) (pr-str l))))

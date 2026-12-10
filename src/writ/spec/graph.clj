@@ -2,6 +2,7 @@
   "State graphs: the laws a graph's edges give, its shape and type
   checks, runs from its start, and its diagram."
   (:require [clojure.string :as str]
+            [writ.arity :as arity]
             [writ.kind :as kind]
             [clojure.test.check.generators :as gen]
             [writ.spec.surface :refer [fail! guard-of projections registry subst-var]]
@@ -365,7 +366,8 @@
                                   (not-any? #{'_ '&} own) (= (count own) (count params)))
                            own
                            (reduce (fn [acc [i t]] (conj acc (arg-var t i (set acc)))) [] (map-indexed vector params))))
-                   call (apply list f avs)
+                   ;; a contract on arity n of f, keyed f%n, calls f with n args
+                   call (apply list (or (first (arity/split-name f)) f) avs)
                    post (guard-of ensures (conj avs call))
                    pre (when requires (guard-of requires avs))]]
          {:name (symbol (str f ":ensures"))
