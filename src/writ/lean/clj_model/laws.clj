@@ -10,7 +10,9 @@
    translated into the model (writ.lean.clj-model.translate) in the spec's namespace, so the
    target's fns and the spec's helpers it reaches are modelled from their source files
    (writ.lean.clj-model.callees, `*find-source*`; a fn with no source is refused, never an
-   opaque axiom). A var defined as data, `(def rates {:a 1})`, is that data
+   opaque axiom). A closed multimethod is read as the one defn writ.multi makes of it, while
+   its methods are the ones its source defines; a defrecord as its constructors ->R and map->R
+   over the model's record (`record-defns`). A var defined as data, `(def rates {:a 1})`, is that data
    (`find-constant`), when its value loaded is the data its source gives. It is defined with `boundary/define-modelled!` at result type Bool, and its
    conformance theorem
 
@@ -36,6 +38,9 @@
                        sorted keys); an (Opt T) field is absent, nil or a T
      data (non-recursive)  `[:ctor field …]`, one case per constructor
      a refinement      its base's cases, its predicate a hypothesis
+     a record type     (writ.spec/record-type R …: a refinement built by map->R) `(map->R m)`
+                       for each case m of its base; a record of R's class in the model
+                       (CljM.V.vrec), which `=` tells from a map, as Jolt does
      (-> A … B)        a Lean function `A → … → B` (A…, B scalars: Nat Int Bool String
                        Keyword Symbol), every one of them, passed to the model by its codec
                        (boundary/fn-codec) as a model function: it decodes its arguments and
@@ -60,7 +65,7 @@
    order (keys and elements Nat Int Bool String Keyword Symbol, or tuples of them); the model claims the
    order of a map of at most 8 entries only, as Jolt's array maps keep it. A refinement
    inside one is a hypothesis over its elements (`conform-form`). Refused: a refinement built
-   by a fn of the spec (:build) or one whose predicate sets an optional field of a record
+   by a fn of the spec (:build) other than a record type's map->R, or one whose predicate sets an optional field of a record
    (writ draws values outside the representations above), a data type recursive through
    another type, keys of any other type (:unsupported-type). A law whose model recurses over
    a recursive data value is :script-failed without running the script: the recursion
@@ -110,6 +115,8 @@
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.translate :as tr]
             [writ.lower :as lower]
+            [writ.multi :as multi]
+            [writ.record :as record]
             [writ.spec.prop :refer [head?]]))
 
 (def allowed-axioms
@@ -129,28 +136,58 @@
   (let [base (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))]
     (some io/resource [(str base ".clj") (str base ".cljc")])))
 
+(defn- record-defns
+  "The constructors of `(defrecord R [field …])` in namespace ns-sym, as defns over the model's
+   record (translate/record-head, `CljM.mapToRec`): `map->R` as Jolt's, a record of R's class
+   with its fields from the map (nil where absent) then the map's other entries in its order;
+   `->R` that on the map of its arguments. Nil when R is no loaded record of fields only."
+  [ns-sym f]
+  (when-let [{rname :name fields :fields} (try (record/record-parts f) (catch Exception _ nil))]
+    (let [[ctor from-map] (record/constructor-names rname)
+          c (ns-resolve (the-ns ns-sym) ctor)
+          tag (when (var? c) (try (m/record-tag (apply @c (repeat (count fields) nil))) (catch Exception _ nil)))
+          ks (mapv keyword fields)]
+      (when tag
+        {ctor (list 'defn ctor fields (list tr/record-head tag ks (apply array-map (interleave ks fields))))
+         from-map (list 'defn from-map '[m] (list tr/record-head tag ks 'm))}))))
+
+(defn- source-defns
+  "{name form} of the top-level forms `fs` of namespace ns-sym: its defns and defs, a closed
+   multimethod as the one defn writ reads it as (writ.multi/expand-forms; a namespace it does
+   not expand keeps its multimethods unread), a defrecord as its constructors (`record-defns`);
+   ::methods {name #{dispatch value}} of its defmethods."
+  [ns-sym fs]
+  (let [expanded (try (multi/expand-forms fs) (catch Exception _ fs))
+        head? (fn [f hs] (and (seq? f) (hs (first f)) (symbol? (second f))))]
+    (-> (reduce (fn [acc f]
+                  (cond (head? f '#{defn defn- def}) (assoc acc (second f) f)
+                        (head? f '#{defrecord}) (merge acc (record-defns ns-sym f))
+                        :else acc))
+                {} expanded)
+        (assoc ::methods (reduce (fn [acc f] (if (head? f '#{defmethod}) (update acc (second f) (fnil conj #{}) (nth f 2)) acc))
+                                 {} fs)))))
+
 (defn- read-ns-defns
-  "{name form} of the defns and defs of namespace ns-sym's source file, or {::unreadable detail} when the file
-   does not read in full: a form the reader refuses leaves the rest unread, and a fn read
-   before it could be redefined after, so none of the file is taken."
+  "{name form} of the defns and defs of namespace ns-sym's source file (`source-defns`), or
+   {::unreadable detail} when the file does not read in full: a form the reader refuses leaves
+   the rest unread, and a fn read before it could be redefined after, so none of the file is
+   taken."
   [ns-sym]
   (or (get @ns-forms ns-sym)
       (let [defns (if-let [url (source-file ns-sym)]
                     (binding [*ns* (the-ns ns-sym) *read-eval* false]
                       (with-open [r (java.io.PushbackReader. (io/reader url))]
                         (let [eof (Object.)]
-                          (loop [acc {}]
+                          (loop [acc []]
                             (let [f (try (read {:eof eof :read-cond :allow} r)
                                          (catch Exception ex
                                            (let [line (:clojure.error/line (ex-data ex))]
                                              {::unreadable (str "could not read " url
                                                                 (when line (str " at line " line))
                                                                 ": " (ex-message ex))})))]
-                              (cond (identical? f eof) acc
+                              (cond (identical? f eof) (source-defns ns-sym acc)
                                     (and (map? f) (::unreadable f)) f
-                                    :else (recur (if (and (seq? f) (#{'defn 'defn- 'def} (first f)) (symbol? (second f)))
-                                                   (assoc acc (second f) f)
-                                                   acc))))))))
+                                    :else (recur (conj acc f))))))))
                     {})]
         (swap! ns-forms assoc ns-sym defns)
         defns)))
@@ -170,7 +207,11 @@
         (when-let [why (::unreadable defns)]
           (unsupported! :error why))
         (when-let [f (get defns (:name (meta v)))]
-          (when (#{'defn 'defn-} (first f))
+          (when (and (#{'defn 'defn-} (first f))
+                     ;; a multimethod is its source's methods only while they are all it has:
+                     ;; a method added from elsewhere is not in the defn writ.multi read
+                     (or (not (instance? clojure.lang.MultiFn @v))
+                         (= (set (keys (methods @v))) (get-in defns [::methods (:name (meta v))]))))
             {:form (tr/defn->fn f) :ns nsym}))))))
 
 (defn- data-form?
@@ -542,12 +583,25 @@
 
 (declare cases)
 
+(defn- record-built?
+  "Is refinement r a defrecord's record type (writ.spec/record-type): its values `(map->R m)`
+   of its base's values m (writ.spec.fit draws them so, and moves an integer inside one, which
+   is map->R of the base value moved the same way)?"
+  [r]
+  (and (:record r) (symbol? (:build r)) (= (str "map->" (:name r)) (name (:build r)))))
+
 (defn- refinement-cases [r tenv counter]
   (let [{v :var base :base} r
-        _ (refinement-drawn! r tenv)
         pred (refinement-pred r)]
-    (mapv (fn [c] (update c :hyps conj (list 'clojure.core/let [v (:form c)] pred)))
-          (cases base tenv counter))))
+    (if (record-built? r)
+      ;; a record's predicate is writ.spec/record-of? its class, true of what map->R makes
+      (let [own? (= pred (list 'writ.spec/record-of? v (str (:name r))))]
+        (mapv (fn [c] (let [c (update c :form #(list (:build r) %))]
+                        (cond-> c (not own?) (update :hyps conj (list 'clojure.core/let [v (:form c)] pred)))))
+              (cases base tenv counter)))
+      (do (refinement-drawn! r tenv)
+          (mapv (fn [c] (update c :hyps conj (list 'clojure.core/let [v (:form c)] pred)))
+                (cases base tenv counter))))))
 
 (defn- fn-cases [t counter]
   (let [ts (mapv plain (rest t))

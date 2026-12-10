@@ -13,7 +13,7 @@
 
    The model is written as `a/defn ^:lean` forms generated below and installed lazily by
    `install-model!`; every one goes through the kernel like any other declaration.
-   Binary ops match the first argument, then a per-constructor helper (16 + 16 arms).
+   Binary ops match the first argument, then a per-constructor helper (17 + 17 arms).
    Recursive equality takes Nat fuel (sized from the operands); running out is `none`.
    The ops are specified on encodings of Clojure values; on an ill-formed `V` (a bare chain
    cell used as a value) they answer `none` where that is cheap and are otherwise unspecified.
@@ -74,7 +74,8 @@
     [vvec [[items CljM.V]]]
     [vmap [[entries CljM.V]]]            ;; insertion order, no duplicate keys
     [vset [[items CljM.V]]]
-    [vment [[k CljM.V] [v CljM.V]]]])     ;; a map entry (map-entry? true): [k v] as a vector
+    [vment [[k CljM.V] [v CljM.V]]]       ;; a map entry (map-entry? true): [k v] as a vector
+    [vrec [[tag String] [entries CljM.V]]]]) ;; a defrecord value: its class, its entries (fields first)
 
 (def ctor-index (into {} (map-indexed (fn [i [c _]] [c i]) ctors)))
 
@@ -100,9 +101,20 @@
                   (if (empty? fs) (list ct dflt) (list ct (vec (repeatedly (count fs) #(gensym "_"))) dflt))))
               ctors)))
 
+(defn- vrec-default
+  "A record's arm in an op of result type `ret` that does not name `vrec`: no claim (`none`,
+   or `nc` in throw mode) for an op answering an Option or a CljM.R, else `dflt`. A record is a
+   map to the ops that read it but not to `=`, `empty`, `dissoc` of a field or the type
+   predicates, so an op says what it does on one only where it names `vrec`."
+  [ret dflt]
+  (cond (and (seq? ret) (= 'Option (first ret))) (none-of (second ret))
+        (= 'CljM.R ret) 'CljM.R.nc
+        :else dflt))
+
 (defn vm
   "`(match-as disc CljM.V ret …)`: `dflt` for every constructor except `overrides`
-   (ctor → [[field-binders] body]).
+   (ctor → [[field-binders] body]). A record (`vrec`) without an override is no claim in an op
+   answering an Option or a CljM.R (`vrec-default`).
 
    A map entry (`vment k v`) is the vector [k v] to every op that does not name it: without a
    `vment` override it takes the `vvec` arm with the items chain bound to (k v), or `dflt` when
@@ -113,7 +125,10 @@
                     (let [k (gensym "ek_") w (gensym "ev_")]
                       (assoc overrides 'vment
                              [[k w] (list 'let [it (c 'vcons k (c 'vcons w (c 'vnil)))] body)]))
-                    overrides)]
+                    overrides)
+        overrides (if (contains? overrides 'vrec)
+                    overrides
+                    (assoc overrides 'vrec [['_rt '_re] (vrec-default ret dflt)]))]
     (vm* disc ret dflt overrides)))
 
 (defn defm [nm params ret body]
@@ -154,8 +169,11 @@
 (defn- unary-num [nm long-body double-body]
   (defm nm '[[a CljM.V]] OV (vm 'a OV noneV {'vlong [['i] long-body] 'vdouble [['f] double-body]})))
 
-(defn pred [nm overrides]
-  (defm nm '[[a CljM.V]] OV (boolV (vm 'a 'Bool false overrides))))
+(defn pred
+  "A type predicate: true on the constructors `overrides` names, false on the others, no claim
+   on a record unless it names `vrec`."
+  [nm overrides]
+  (defm nm '[[a CljM.V]] OV (vm 'a OV (boolV false) (update-vals overrides (fn [[bs b]] [bs (boolV b)])))))
 
 (defn- scalar-eq [nm ty ct]
   (defm nm [['x ty] '[b CljM.V]] OB (vm 'b OB someF {ct [['y] '(Option.some (== x y))]})))
@@ -193,7 +211,14 @@
                    'vlseq [['o 'it] (list 'if 'o (seq-arm 'it)
                                           (list 'if '(== (CljM.seqKind b) 0) someF noneB))]
                    'vmap [['e] (coll-arm 'CljM.isMap)]
-                   'vset [['e] (coll-arm 'CljM.isSet)]})
+                   'vset [['e] (coll-arm 'CljM.isSet)]
+                   ;; a record equals a record of its class with the same entries, nothing else;
+                   ;; hashed (mode 3): no claim
+                   'vrec [['t 'e] (list 'if '(== mode 3) noneB
+                                        (vm 'b OB someF {'vrec [['t2 'e2]
+                                                                (list 'if '(== t t2)
+                                                                      (list 'if '(== (CljM.clen e) (CljM.clen e2)) (rec 1 'e 'e2) someF)
+                                                                      someF)]}))]})
         sub (vm 'a OB noneB
                 {'vnil [[] someT]
                  'vcons [['h 't] (bindB (rec 2 (c 'vcons 'h (c 'vnil)) 'b) ['q]
@@ -242,7 +267,8 @@
                      vlist [[it] (+ 1 (CljM.size it))] vlseq [[o it] (+ 1 (CljM.size it))]
                      vvec [[it] (+ 1 (CljM.size it))] vmap [[it] (+ 1 (CljM.size it))]
                      vset [[it] (+ 1 (CljM.size it))]
-                     vment [[k w] (+ 4 (+ (CljM.size k) (CljM.size w)))]}))
+                     vment [[k w] (+ 4 (+ (CljM.size k) (CljM.size w)))]
+                     vrec [[t it] (+ 1 (CljM.size it))]}))
    ;; a string in the Basic Multilingual Plane: code points = Java's UTF-16 units
    (defm 'CljM.bmpL '[[cs (List Char)]] 'Bool
      '(match-as cs (List Char) Bool (nil true) (cons [h t] (Bool.and (< (Char.toNat h) 65536) (CljM.bmpL t)))))
@@ -301,7 +327,7 @@
     (pred 'CljM.keywordQ '{vkw [[s] true]})
     (pred 'CljM.numberQ '{vlong [[i] true] vdouble [[f] true]})
     (pred 'CljM.intQ '{vlong [[i] (CljM.inLong i)]})
-    (pred 'CljM.mapQ '{vmap [[e] true]})
+    (pred 'CljM.mapQ '{vmap [[e] true] vrec [[t e] true]})
     (pred 'CljM.vectorQ '{vvec [[e] true]})]))
 
 (defn- lookup-forms
@@ -334,6 +360,7 @@
                              noneV)]}))
    (defm 'CljM.get3 '[[m CljM.V] [k CljM.V] [d CljM.V]] OV
      (vm 'm OV (someV 'd) {'vmap [['e] '(CljM.lookD (CljM.find k e) d)]
+                           'vrec [['t 'e] '(CljM.lookD (CljM.find k e) d)]
                            'vset [['e] '(CljM.lookD (CljM.sfind k e) d)]
                            'vvec [['it] '(CljM.vecGet it k d)]
                            ;; a number key indexes the string (a char): no claim in G1
@@ -343,6 +370,7 @@
    (defm 'CljM.containsQ '[[m CljM.V] [k CljM.V]] OV
      (vm 'm OV noneV {'vnil [[] (boolV false)]
                       'vmap [['e] '(CljM.found (CljM.find k e))]
+                      'vrec [['t 'e] '(CljM.found (CljM.find k e))]
                       'vset [['e] '(CljM.found (CljM.sfind k e))]
                       'vvec [['it] '(CljM.vecHas it k)]}))])
 
@@ -370,6 +398,9 @@
    (defm 'CljM.assoc '[[m CljM.V] [k CljM.V] [v CljM.V]] OV
      (vm 'm OV noneV {'vnil [[] (someV (c 'vmap (c 'ventry 'k 'v (c 'vnil))))]
                       'vmap [['e] (bindV '(CljM.assocC k v e) ['e2] (someV (c 'vmap 'e2)))]
+                      ;; a record stays one of its class; past 8 entries its order is not claimed
+                      'vrec [['t 'e] (bindV '(CljM.assocC k v e) ['e2]
+                                            (list 'if '(<= 9 (CljM.clen e2)) noneV (someV (c 'vrec 't 'e2))))]
                       'vvec [['it] '(CljM.vecAssoc it k v)]}))
    (defm 'CljM.dissocC '[[k CljM.V] [c CljM.V]] OV
      (vm 'c OV noneV {'vnil [[] (someV (c 'vnil))]
@@ -382,10 +413,34 @@
      (vm 'm OV noneV {'vnil [[] (someV (c 'vnil))]
                       'vmap [['e] (list 'if '(<= 9 (CljM.clen e)) noneV
                                         (bindV '(CljM.dissocC k e) ['e2] (someV (c 'vmap 'e2))))]}))
+   ;; a defrecord's map->R (Jolt's: the fields ks, each `(get m k)`, then m's other entries in
+   ;; its order, each assoc'd): a record of class t; ->R is it on the map of its arguments. m a
+   ;; map (a hash map of 9+ entries, in hash order: no claim), a record or nil; past 8 entries
+   ;; the record's order is not claimed
+   (defm 'CljM.recFieldsC '[[ks CljM.V] [e CljM.V] [more CljM.V]] OV
+     (vm 'ks OV noneV {'vnil [[] (someV 'more)]
+                       'vcons [['k 't] (bindV '(CljM.recFieldsC t e more) ['r]
+                                              (bindV '(CljM.lookD (CljM.find k e) CljM.V.vnil) ['w]
+                                                     (someV (c 'ventry 'k 'w 'r))))]}))
+   (defm 'CljM.recExtrasC '[[ks CljM.V] [e CljM.V]] OV
+     (vm 'e OV noneV {'vnil [[] (someV (c 'vnil))]
+                      'ventry [['k 'w 'r] (bindV '(CljM.recExtrasC ks r) ['r2]
+                                                 (bindV '(CljM.found (CljM.sfind k ks)) ['q]
+                                                        (list 'if '(CljM.truthy q) (someV 'r2) (someV (c 'ventry 'k 'w 'r2)))))]}))
+   (defm 'CljM.recFromC '[[t String] [ks CljM.V] [e CljM.V]] OV
+     (list 'if '(<= 9 (CljM.clen e)) noneV
+           (bindV '(CljM.recExtrasC ks e) ['x]
+                  (bindV '(CljM.recFieldsC ks e x) ['r]
+                         (list 'if '(<= 9 (CljM.clen r)) noneV (someV (c 'vrec 't 'r)))))))
+   (defm 'CljM.mapToRec '[[t String] [ks CljM.V] [m CljM.V]] OV
+     (vm 'm OV noneV {'vnil [[] '(CljM.recFromC t ks CljM.V.vnil)]
+                      'vmap [['e] '(CljM.recFromC t ks e)]
+                      'vrec [['t2 'e] '(CljM.recFromC t ks e)]}))
    (defm 'CljM.count '[[m CljM.V]] OV
      (let [n (someV (c 'vlong '(Int.ofNat (CljM.clen it))))]
        (vm 'm OV noneV {'vnil [[] (someV (c 'vlong 0))]
                         'vlist [['it] n] 'vlseq [['o 'it] n] 'vvec [['it] n] 'vmap [['it] n] 'vset [['it] n]
+                        'vrec [['t 'it] n]
                         ;; a string: UTF-16 units, which are code points in the BMP
                         'vstr [['s] (list 'if '(CljM.bmpL (String.toList s))
                                           (someV (c 'vlong '(Int.ofNat (List.length (String.toList s))))) noneV)]})))])
@@ -454,7 +509,8 @@
                       vlist [[it] (+ (CljM.weight it) 1)] vlseq [[o it] (+ (CljM.weight it) 1)]
                       vvec [[it] (+ (CljM.weight it) 1)] vmap [[it] (+ (CljM.weight it) 1)]
                       vset [[it] (+ (CljM.weight it) 1)]
-                      vment [[k w] (+ (+ (CljM.weight k) (CljM.weight w)) 4)]}))
+                      vment [[k w] (+ (+ (CljM.weight k) (CljM.weight w)) 4)]
+                      vrec [[t it] (+ (CljM.weight it) 1)]}))
     (defm 'CljM.toFuel [['r OV]] 'Nat
       (list 'Option.getD (list 'Option.bind 'r (list 'fn '[v :- CljM.V]
                                                      (vm 'v '(Option Nat) (none-of 'Nat)
@@ -500,6 +556,11 @@
 (defn- vctor [ct & args] (let [s (symbol (str "CljM.V." ct))] (if (seq args) (list* s args) s)))
 (defn- chain-of [xs] (reduce (fn [acc x] (vctor 'vcons x acc)) (vctor 'vnil) (reverse xs)))
 
+(defn record-tag
+  "The tag of record `r`'s class in the model (`vrec`): the class as `str` prints it."
+  [r]
+  (str (type r)))
+
 (defn encode
   "The surface term of the `CljM.V` of a Clojure value. A seq is `vlseq true` (ordered), a list
    `vlist`; a map or set chains its entries in its iteration order. A double must be finite
@@ -518,6 +579,8 @@
     (keyword? x) (vctor 'vkw (subs (str x) 1))
     (symbol? x) (vctor 'vsym (str x))
     (map-entry? x) (vctor 'vment (encode (key x)) (encode (val x)))
+    (record? x) (vctor 'vrec (record-tag x) (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc))
+                                                    (vctor 'vnil) (reverse (seq x))))
     (map? x) (vctor 'vmap (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc))
                                   (vctor 'vnil) (reverse (seq x))))
     (set? x) (vctor 'vset (chain-of (map encode x)))
@@ -613,6 +676,12 @@
       "CljM.V.vmap" (reduce (fn [m [k v]] (assoc m k v)) {} (unchain t (nth args 0)))
       "CljM.V.vset" (set (unchain t (nth args 0)))
       "CljM.V.vment" (first {(decode-v t (nth args 0)) (decode-v t (nth args 1))})
+      "CljM.V.vrec" (let [tag (decode-string t (nth args 0))
+                          ;; "class a.b_c.R": map->R of namespace a.b-c
+                          [_ nsp r] (re-matches #"(?:class )?(.+)\.([^.]+)" tag)
+                          ctor (some-> nsp (str/replace "_" "-") symbol find-ns (ns-resolve (symbol (str "map->" r))))]
+                      (when-not ctor (throw (ex-info "clj-model: no defrecord for this record's class" {:tag tag})))
+                      (@ctor (reduce (fn [m [k v]] (assoc m k v)) (array-map) (unchain t (nth args 1)))))
       (throw (ex-info "clj-model: not a value" {:expr (e/->string r)})))))
 
 (defn evaluate
