@@ -7,7 +7,7 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.random :as random]
             [clojure.test.check.rose-tree :as rose]
-            [writ.spec.surface :refer [defn-parts source-url]]
+            [writ.spec.surface :refer [*unprobed* defn-parts source-url]]
             [writ.spec.laws :refer [related-gen]]
             [writ.spec.adequacy :refer [rejects-at-env]]
             [writ.spec.calls :refer [call-graph reachable-fns]]
@@ -23,7 +23,8 @@
 (defn -cov
   "Note that test id of target came out v, and give v back."
   [target id v]
-  (swap! coverage update [target id] (fnil conj #{}) (boolean v))
+  (when-not *unprobed*
+    (swap! coverage update [target id] (fnil conj #{}) (boolean v)))
   v)
 
 (def ^:private combos
@@ -40,7 +41,8 @@
         decided (fn [v] (if (= :and op) (not v) (boolean v)))]
     (loop [i 0, outs [], result (if (= :and op) true nil), done false]
       (if (= i n)
-        (do (swap! combos update [target id] (fnil conj #{}) outs)
+        (do (when-not *unprobed*
+              (swap! combos update [target id] (fnil conj #{}) outs))
             result)
         (if done
           (let [o (try (boolean ((nth fs i))) (catch Throwable _ :throw))]

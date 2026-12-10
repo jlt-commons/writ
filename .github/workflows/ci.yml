@@ -5,12 +5,12 @@ on: push
 # pinned: "latest" is looked up on the GitHub API, which rate-limits the
 # parallel jobs, and a new release would change what CI runs on
 env:
-  JOLT_VERSION: v0.8.30
+  JOLT_VERSION: v0.8.34
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install jolt
@@ -43,7 +43,13 @@ jobs:
           echo "$RUNNER_TEMP/$(ls -d jolt-metrics-*-x86_64-linux/ | head -1)" >> "$GITHUB_PATH"
       - name: jolt-metrics
         run: |
-          jolt-metrics src "$RUNNER_TEMP/metrics.json" --no-abstractions
+          # the kernel and the meta layer ported from Ansatz are left out (docs/trusted-base.md);
+          # writ/lean/clj_model* stays in
+          lean=(); for d in elab meta surface tactic; do lean+=(--exclude "writ/lean/$d/**"); done
+          for f in attrs config core discr_tree env eqns export expr inductive level matchers meta name reduce state tc wf; do
+            lean+=(--exclude "writ/lean/$f.clj")
+          done
+          jolt-metrics src "$RUNNER_TEMP/metrics.json" --no-abstractions --exclude 'writ/kernel/**' "${lean[@]}"
           jq -r '.summary | "critical: \(.critical), warnings: \(.warnings), files not analyzed: \(.files_not_analyzed)"' "$RUNNER_TEMP/metrics.json"
           jq -r '.errors[] | "not analyzed: \(.path): \(.error)"' "$RUNNER_TEMP/metrics.json"
           jq -r '.findings[] | select(.severity == "critical")

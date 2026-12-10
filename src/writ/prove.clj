@@ -807,8 +807,9 @@
   outside, never taken to meet it."
   [own component-requires]
   (into {} (for [[q {:keys [params body]}] component-requires
-                 :let [t (try (tr/lower-term (tr/context own) params body)
-                              (catch clojure.lang.ExceptionInfo _ nil))]]
+                 :let [t (when (some? body)
+                           (try (tr/lower-term (tr/context own) params body)
+                                (catch clojure.lang.ExceptionInfo _ nil)))]]
              [q {:params params :term t}])))
 
 (defn- law-lemmas
@@ -821,7 +822,8 @@
                        lemmas)))
         contracts))
 
-(defn- law-opts [{:keys [tenv own fuel rets trusted-rets component-requires total hint guards sym-budget] :as args}
+(defn- law-opts [{:keys [tenv own fuel rets trusted-rets component-requires total hint guards sym-budget
+                         params total-fns] :as args}
                  cfg {:keys [bs recs defs]} st]
   {:defs defs :tenv tenv :types (into {} (map (fn [[x ty]] [x (plain ty)])) bs)
    :total total :vary (:vary hint) :recognizers recs
@@ -837,6 +839,7 @@
    :trusted-used (:trusted-used st) :asked (:asked st)
    :depth (:depth cfg) :enum-limit (:enum-limit cfg) :plausible-samples (:plausible-samples cfg)
    :rets (or rets {}) :trusted-rets (or trusted-rets {}) :burned (:burned st)
+   :params (or params {}) :total-fns (or total-fns {})
    :requires (component-requires-terms own component-requires)
    :lemmas (law-lemmas args defs recs)})
 

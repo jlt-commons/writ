@@ -19,7 +19,11 @@
                                                    compare configs of the prover
       jolt -M:bench --reuse DIR --held-out DIR2    compare ranked lemma reuse
       jolt -M:bench --jobs 1 DIR                   one spec at a time (the default
-                                                   is one a processor)"
+                                                   is one a processor)
+      jolt -M:bench --kernel DIR                   also take each proved or tested law to
+                                                   writ's kernel, and table what it checked
+      jolt -M:bench --kernel-proved DIR            the same, the proved laws only
+      jolt -M:bench --kernel-budget MS DIR         the same, MS a law (default 60000)"
   (:refer-clojure :exclude [compare])
   (:require [clojure.string :as str]
             [jolt.fs :as fs]
@@ -40,15 +44,25 @@
              :ms (reduce + 0 (keep :ms as))
              :test-ms (or (:test-ms l) 0)
              :attempts (mapv #(select-keys % [:name :outcome :fuel :ms]) as)}
-      (:suggestion l) (assoc :suggestion (:suggestion l)))))
+      (:suggestion l) (assoc :suggestion (:suggestion l))
+      (:kernel l) (assoc :kernel (select-keys (:kernel l) [:status :reason :detail :ms])))))
 
 (defn- spec-rows
   "The rows of one spec's check: opts over :seed 1, :adequacy false, and
   :cache false, :explain true."
   [s opts]
-  (let [r (spec/check s (merge {:seed 1 :adequacy false} opts {:cache false :explain true}))]
+  (let [r (try (spec/check s (merge {:seed 1 :adequacy false} opts {:cache false :explain true}))
+               ;; a spec whose check throws (a demo of a rejected spec) has no rows; the
+               ;; run goes on with the others
+               (catch clojure.lang.ExceptionInfo ex
+                 (if (:writ/error (ex-data ex))
+                   (do (binding [*out* *err*] (println (str "skipped " s ": " (ex-message ex))))
+                       {})
+                   (throw ex))))]
     (vec (for [l (concat (:lemmas r) (:laws r))
-               :when (seq (:attempts l))
+               ;; the prover's corpus is the spec's own laws: a fn's
+               ;; totality is proved by symbolic evaluation alone
+               :when (and (seq (:attempts l)) (not (:totality l)))
                :let [result (row s (cond-> l (:lemma l) (assoc :law (:lemma l))))]]
            (cond-> result
              (:reuse r) (assoc :reuse (assoc (:reuse r) :spec s)))))))
@@ -245,6 +259,36 @@
          p95-ms " ms)\nwon by: "
          (str/join ", " (for [[w n] winners] (str (name w) " " n))))))
 
+(def ^:private kernel-reasons
+  [:unsupported-type :unsupported-form :script-failed :budget :out-of-scope :axioms :throws :error])
+
+(defn kernel-table
+  "The rows of a --kernel run as text: per spec, the laws writ proved or
+  tested that were taken to the kernel, how many of each writ's kernel
+  checked, and the others by reason; then the totals."
+  [rows]
+  (let [taken (filter #(and (#{:proved :tested :unproved} (:status %)) (:kernel %)
+                            (not= :not-proved (get-in % [:kernel :reason])))
+                      rows)
+        checked? #(= :kernel-checked (get-in % [:kernel :status]))
+        fmt (str "%-44s %6s %6s %7s %7s" (apply str (repeat (count kernel-reasons) " %6s")))
+        line (fn [spec rs]
+               (let [by (frequencies (keep #(get-in % [:kernel :reason]) rs))
+                     proved (filter :proved? rs)
+                     tested (remove :proved? rs)]
+                 (apply format fmt
+                        (str spec) (count proved) (count tested)
+                        (count (filter checked? proved)) (count (filter checked? tested))
+                        (map #(get by % 0) kernel-reasons))))
+        specs (distinct (map :spec taken))]
+    (str (apply format fmt "spec" "proved" "tested" "k-prvd" "k-tstd"
+                ["type" "form" "script" "budget" "scope" "axioms" "throws" "error"])
+         "\n"
+         (str/join "\n" (for [s specs] (line s (filter #(= s (:spec %)) taken))))
+         "\n" (line "total" taken)
+         "\n(k-prvd, k-tstd: the proved and the tested laws writ's kernel checked; a tested"
+         "\n law the kernel checks keeps writ's status)")))
+
 (defn- show-compare [{:keys [gained lost slower faster new gone]}]
   (let [ks #(str/join ", " (map (fn [[s l]] (str s "/" l)) %))
         ts #(str/join ", " (map (fn [[[s l] a b]] (str s "/" l " " a "->" b "ms")) %))]
@@ -311,17 +355,29 @@
   [dir]
   (sort (map path->ns (fs/list-dir dir "*_spec.clj"))))
 
+(def ^:private flag-args
+  "Each flag: how many arguments it takes, and what it does to the flags given
+  them and the names read so far."
+  {"--save" [1 (fn [fl _ v] (assoc fl :save v))]
+   "--baseline" [1 (fn [fl _ v] (assoc fl :baseline v))]
+   "--tune" [1 (fn [fl _ v] (assoc fl :tune (read-string v)))]
+   "--reuse" [0 (fn [fl _ _] (assoc fl :reuse true))]
+   "--held-out" [0 (fn [fl ns _] (assoc fl :held-out (count ns)))]
+   "--jobs" [1 (fn [fl _ v] (assoc fl :jobs (parse-long v)))]
+   "--kernel" [0 (fn [fl _ _] (update fl :kernel #(or % {})))]
+   "--kernel-proved" [0 (fn [fl _ _] (update fl :kernel assoc :attempt :proved))]
+   "--kernel-budget" [1 (fn [fl _ v] (update fl :kernel assoc :budget-ms (parse-long v)))]})
+
+(defn- parse-args
+  "[flags names] of the command line."
+  [args]
+  (loop [as args, fl {}, ns []]
+    (if-let [[n f] (get flag-args (first as))]
+      (recur (drop (inc n) as) (f fl ns (second as)) ns)
+      (if (empty? as) [fl ns] (recur (rest as) fl (conj ns (first as)))))))
+
 (defn -main [& args]
-  (let [[flags names] (loop [as args, fl {}, ns []]
-                        (cond
-                          (empty? as) [fl ns]
-                          (= "--save" (first as)) (recur (drop 2 as) (assoc fl :save (second as)) ns)
-                          (= "--baseline" (first as)) (recur (drop 2 as) (assoc fl :baseline (second as)) ns)
-                          (= "--tune" (first as)) (recur (drop 2 as) (assoc fl :tune (read-string (second as))) ns)
-                          (= "--reuse" (first as)) (recur (rest as) (assoc fl :reuse true) ns)
-                          (= "--held-out" (first as)) (recur (rest as) (assoc fl :held-out (count ns)) ns)
-                          (= "--jobs" (first as)) (recur (drop 2 as) (assoc fl :jobs (parse-long (second as))) ns)
-                          :else (recur (rest as) fl (conj ns (first as)))))
+  (let [[flags names] (parse-args args)
         specs-of (fn [names] (mapcat #(if (str/includes? % "/") (specs-in %) [(symbol %)]) names))]
     (when (:reuse flags)
       (let [n (or (:held-out flags) (count names))]
@@ -334,8 +390,10 @@
                                     (select-keys flags [:jobs])))))
       (System/exit 0))
     (let [specs (specs-of names)
-          rows (run specs (select-keys flags [:jobs]))]
+          rows (run specs (select-keys flags [:jobs :kernel]))]
     (println (table rows))
+    (when (:kernel flags)
+      (println (str "\n" (kernel-table rows))))
     (when-let [f (:baseline flags)]
       (println (str "\nagainst " f ":\n" (show-compare (compare (read-string (slurp f)) rows)))))
     (when-let [f (:save flags)]

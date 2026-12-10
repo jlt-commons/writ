@@ -1,0 +1,75 @@
+(ns writ.lean.tactic.extract
+  "Extract complete proof terms from solved proof states and verify them.
+
+   Ported from Ansatz's src/ansatz/tactic/extract.clj (Apache 2.0). See NOTICE."
+  (:require [writ.lean.expr :as e]
+            [writ.lean.meta :as meta]
+            [writ.lean.tactic.proof :as proof]
+            [writ.kernel.tc :as ktc]))
+
+(defn replace-mvar
+  "Replace all occurrences of (mvar mvar-id) with replacement in expr.
+   Unlike abstract1+instantiate1, this works correctly even when the mvar
+   is inside lambda bodies (no bvar shifting needed since mvars are opaque)."
+  [expr mvar-id replacement]
+  (letfn [(go [e]
+              (cond
+                (and (e/mvar? e) (= (e/mvar-id e) mvar-id)) replacement
+                (e/app? e) (let [f (go (e/app-fn e)) a (go (e/app-arg e))]
+                             (if (and (identical? f (e/app-fn e)) (identical? a (e/app-arg e))) e
+                                 (e/app f a)))
+                (e/lam? e) (let [t (go (e/lam-type e)) b (go (e/lam-body e))]
+                             (if (and (identical? t (e/lam-type e)) (identical? b (e/lam-body e))) e
+                                 (e/lam (e/lam-name e) t b (e/lam-info e))))
+                (e/forall? e) (let [t (go (e/forall-type e)) b (go (e/forall-body e))]
+                                (if (and (identical? t (e/forall-type e)) (identical? b (e/forall-body e))) e
+                                    (e/forall' (e/forall-name e) t b (e/forall-info e))))
+                :else e))]
+    (go expr)))
+
+(defn extract-meta
+  "Extract by zonking the Lean-shaped `:meta-mctx` root mvar. Succeeds only
+   when the metacontext assignment graph closes completely."
+  [ps]
+  (when-not (proof/solved? ps)
+    (throw (ex-info "Cannot extract: proof has open goals"
+                    {:open-goals (count (:goals ps))})))
+  (let [mctx (:meta-mctx ps)
+        root (:root-mvar ps)
+        term (meta/zonk-expr mctx (e/mvar root))]
+    (when-not (meta/closed-expr? mctx term)
+      (throw (ex-info "Cannot extract: meta proof contains unassigned metavariables"
+                      {:root-mvar root
+                       :unassigned-expr-mvars (meta/unassigned-expr-mvars mctx term)
+                       :unassigned-level-mvars (meta/unassigned-level-mvars mctx term)})))
+    term))
+
+(defn extract
+  "Extract the complete proof term by zonking the root metavariable through
+   the one metacontext."
+  [ps]
+  (extract-meta ps))
+
+(defn verify
+  "Extract the proof term and verify it AUTHORITATIVELY with the kernel's STRICT
+   checker `TypeChecker.check` (= Lean's `check` / infer_type_core(e, false)), which
+   re-checks every application argument against the function domain — NOT the lenient
+   `TypeChecker.inferType` (infer_type_core(e, true)), which assumes well-typed input
+   and silently accepts ill-typed proofs. `.check` is the same strictness that admits
+   mathlib declarations (checkConstant wraps it), but it does NOT add to the env, so it
+   is safe on PSS/fork environments. Returns the extracted term on success, throws on
+   failure."
+  [ps]
+  (let [term (extract ps)
+        env (:env ps)
+        root-type (proof/mvar-type ps (:root-mvar ps))]
+    (when (e/has-fvar-flag term)
+      (throw (ex-info "Extracted term contains free variables" {:term term})))
+    (when (e/has-mvar? term)
+      (throw (ex-info "Extracted term contains metavariables" {:term term})))
+    (let [tc (ktc/mk-tc env {:fuel 50000000})
+          inferred (ktc/check tc term)]                ; STRICT: re-checks every app arg
+      (when-not (ktc/def-eq? tc inferred root-type)
+        (throw (ex-info "Extracted term type does not match goal"
+                        {:expected root-type :inferred inferred}))))
+    term))

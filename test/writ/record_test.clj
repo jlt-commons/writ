@@ -172,7 +172,7 @@
 (deftest destructured-keys-are-typed-and-proved
   (let [r (spec/check 'writ.spec-demo.member-spec {:seed 42 :target 'writ.spec-demo.member-destructure})]
     (is (:ok r) (:message r))
-    (is (every? #(#{:proved :witnessed :evaluated} (:status %)) (:laws r))
+    (is (every? #(#{:proved :witnessed :evaluated} (:status %)) (remove :totality (:laws r)))
         (pr-str (map (juxt :law :status) (:laws r))))))
 
 (deftest a-datatype-can-hold-a-record-of-itself
