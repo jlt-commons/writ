@@ -26,6 +26,18 @@
        (b/install-codecs!)
        (f)))))
 
+(defn define-model!
+  "Translate `impl-form` (a fn literal, or a symbol naming a defmodel/defn var, read in
+   `ns-sym`) into the kernel definition `<kname>` : CljM.V → … → Option CljM.V, with no
+   boundary types: for a model compared on EDN. `opts` as translate (:arity)."
+  [kname impl-form ns-sym & [opts]]
+  (m/install-model!)
+  (let [source (b/model-source impl-form ns-sym)
+        form (tr/model-defn (str kname) (:form source) (:ns source) nil opts)]
+    (m/eval-forms! [form])
+    {:name (str kname)
+     :fixed (:clj-model/fixed (meta form)) :rest? (:clj-model/rest? (meta form))}))
+
 (defn lookup [n] (env/lookup (a/env) (name/from-string (str n))))
 
 (defn proves?

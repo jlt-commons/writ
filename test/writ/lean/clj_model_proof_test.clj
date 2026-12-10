@@ -1,16 +1,14 @@
 (ns writ.lean.clj-model-proof-test
   "Proof support for the Clojure model: the `clj_model` simp set (constructor lemmas generated
-   by kernel evaluation, dec_enc lemmas), conformance without a script, the :ported path and
-   the trust report. Left out: Ansatz's paranoid runtime and the compiled code of a port (writ
-   has no code generation), and the Value-typed corpus rows.
+   by kernel evaluation, dec_enc lemmas) and conformance without a script. Left out: Ansatz's
+   paranoid runtime, its :ported path and trust report (writ's laws do not use them), and the
+   Value-typed corpus rows.
 
   Ported from Ansatz's test/ansatz/clj_model_proof_test.clj (Apache 2.0). See NOTICE."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.core :as a]
             [writ.lean.attrs :as attrs]
-            [writ.lean.env :as env]
             [writ.lean.expr :as e]
-            [writ.lean.name :as name]
             [writ.lean.state :as state]
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.proof :as pf]
@@ -45,18 +43,6 @@
   (s/setup
    (fn []
      (doseq [[n params ret src _] corpus] (b/define-modelled! n params ret src this-ns))
-     (b/define-modelled! 'pc-port '[x :- Int] 'Int '(fn [x] (cond (pos? x) 1 (neg? x) -1 :else 0)) this-ns)
-     (b/define-modelled! 'pc-tr-succ '[x :- Int] 'Int '(fn [x] (if (neg? x) (throw (ex-info "neg" {})) (+ x 1))) this-ns)
-     (b/define-modelled! 'pc-tr-clamp '[x :- Int] 'Int '(fn [x] (if (> x 10) 10 x)) this-ns)
-     (binding [*ns* (the-ns this-ns) a/*verbose* false]
-       (eval '(writ.lean.core/defn pc-port-dsl [x :- Int] Int (if (> x 0) 1 (if (< x 0) -1 0))))
-       (eval '(writ.lean.core/defn pc-use-port [x :- Int] Int (+ (pc-port x) 1))))
-     ;; Ansatz's plain a/foreign (an axiom); writ has no a/foreign, so the axiom is added directly
-     (swap! state/lean-env env/check-constant
-            (env/mk-axiom (name/from-string "pc-tr-axiom") [] (e/forall' "x" (e/const' (name/from-string "Int") [])
-                                                                          (e/const' (name/from-string "Int") []) :default)))
-     (binding [*ns* (the-ns this-ns) a/*verbose* false]
-       (eval '(writ.lean.core/defn pc-tr-use [x :- Int] Int (+ (pc-tr-succ x) (+ (pc-tr-clamp x) (pc-tr-axiom x))))))
      (f))))
 
 (use-fixtures :once setup)
@@ -142,31 +128,6 @@
       (if conforms?
         (is (= (count inputs) (:agree counts)) (str f " answers everywhere"))
         (is (some witness? inputs) (str f " has a witness"))))))
-
-;; ── :ported ──────────────────────────────────────────────────────────────────────────────
-
-(deftest porting-swaps-in-the-dsl-function
-  (is (= :clj-model/not-proved
-         (:kind (try (b/port! 'pc-port 'pc-port-dsl []) nil
-                     (catch clojure.lang.ExceptionInfo ex (ex-data ex)))))
-      "porting needs :proved first")
-  (is (= :proved (conforms! 'pc-port)))
-  (is (= :ported (binding [a/*verbose* false] (b/port! 'pc-port 'pc-port-dsl []))))
-  (is (= :ported (b/status 'pc-port)))
-  (is (some? (lookup "pc-port.ported")))
-  (is (= {"pc-port" :ported} (:modelled (pf/trust-report 'pc-use-port)))))
-
-;; ── Trust report ─────────────────────────────────────────────────────────────────────────
-
-(deftest trust-report-shows-tested-dependencies
-  (binding [a/*verbose* false]
-    (a/prove-theorem 'pc-tr-thm '[x :- Int] '(= Int (pc-tr-use x) (pc-tr-use x)) '[(rfl)]))
-  (let [r (pf/trust-report 'pc-tr-thm)]
-    (is (= {"pc-tr-clamp" :tested "pc-tr-succ" :tested} (:modelled r)))
-    (is (= ["pc-tr-clamp" "pc-tr-succ"] (:tested r)))
-    (is (= ["pc-tr-axiom"] (:other (:axioms r))) "an axiom is listed"))
-  (is (= :proved (conforms! 'pc-tr-clamp)))
-  (is (= ["pc-tr-succ"] (:tested (pf/trust-report 'pc-tr-thm))) "pc-tr-succ does not conform (it throws on a negative): it stays :tested"))
 
 ;; ── Fixes the default script needed ──────────────────────────────────────────────────────
 

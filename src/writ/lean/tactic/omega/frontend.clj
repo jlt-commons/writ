@@ -890,7 +890,7 @@
             [table' (lc-coordinate idx) (mk-coordinate-eval-proof idx)])))))
 
 ;; ============================================================
-;; Problem: delegated to writ.lean.tactic.omega.problem
+;; Problem: in writ.lean.tactic.omega.core
 ;; ============================================================
 
 (defn as-linear-combo
@@ -945,7 +945,7 @@
 ;; ============================================================
 
 ;; ============================================================
-;; Solver: delegated to writ.lean.tactic.omega.fm
+;; Solver: in writ.lean.tactic.omega.core
 ;; ============================================================
 
 (def ^:private mk-bmod-expr op/mk-bmod-expr)

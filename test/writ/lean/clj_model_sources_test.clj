@@ -31,7 +31,7 @@
     first-of (fn [xs] (first xs)) pos-or-none (fn [x] (when (pos? x) x)) id-float (fn [x] x)})
 
 (defn- define-models! []
-  (b/define-model! "src.total" 'clamp-total this-ns)
+  (s/define-model! "src.total" 'clamp-total this-ns)
   (doseq [[f params ret src] [['psum '[p :- (Prod Int Int)] 'Int 'pair-sum]
                               ['swap '[p :- (Prod Int Int)] '(Prod Int Int) (srcs 'swap)]
                               ['incs '[xs :- (List Int)] '(List Int) (srcs 'incs)]

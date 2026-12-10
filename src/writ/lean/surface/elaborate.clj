@@ -167,12 +167,6 @@
           (catch Exception _ nil))
         true))))
 
-(defn- mvar-solution [est id]
-  (meta/expr-assignment @(:meta-mctx est) id))
-
-(defn- level-mvar-solution [est id]
-  (meta/level-assignment @(:meta-mctx est) id))
-
 (defn- solve-level-mvar!
   "Assign a solution to a level metavariable."
   [est id solution]
@@ -2447,17 +2441,6 @@
   "Try definitional unification in a live elaboration, assigning its metavariables."
   [est lhs rhs]
   (unify! est lhs rhs))
-
-(defn subterm-type
-  "The (whnf'd, zonked) TYPE of an elaborated subterm — for type-directed dispatch
-   (e.g. count → vsize / Map.size / List.length depending on the collection type)."
-  [est expr]
-  (whnf-with-mvars est (infer-with-mvars est expr)))
-
-(defn subterm-whnf
-  "whnf a kernel type/term in the elaboration's typechecker context."
-  [est expr]
-  (whnf-with-mvars est expr))
 
 (defn- attach-elab-lctx
   "Populate scope using Lean LocalContext.findFromUserName?; retain all locals

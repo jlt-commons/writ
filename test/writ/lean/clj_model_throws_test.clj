@@ -24,7 +24,7 @@
   "Define the throw-mode model of fn `form` (CljM.V → … → CljM.R); its kernel name."
   [form]
   (let [nm (str "thr_test_" (swap! counter inc))
-        {:keys [params body]} (binding [callees/*find-source* kl/find-source callees/*opaque?* false]
+        {:keys [params body]} (binding [callees/*find-source* kl/find-source]
                                 (tr/translate form this-ns nil {:mode :throw}))]
     (m/eval-forms! [(list 'writ.lean.core/defn (symbol nm) (vec (mapcat (fn [p] [p :- 'CljM.V]) params))
                           'CljM.R body)])

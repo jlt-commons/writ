@@ -36,10 +36,6 @@
 (defn mk-thm [nm level-params type value & {:keys [all]}]
   {:kind :thm :name nm :level-params (vec level-params) :type type :value value :all (vec (or all [nm]))})
 
-(defn mk-opaque [nm level-params type value & {:keys [all unsafe?]}]
-  {:kind :opaque :name nm :level-params (vec level-params) :type type :value value
-   :all (vec (or all [nm])) :unsafe? (boolean unsafe?)})
-
 (defn mk-inductive-decl
   "Lean's inductive_decl: universe parameters, the number of parameters,
   the safety flag, and the types [[name type [[ctor-name ctor-type] ...]] ...]
@@ -82,7 +78,6 @@
 
 ;; --- declaration accessors -------------------------------------------------------------
 
-(defn ci-name [ci] (:name ci))
 (defn ci-type [ci] (:type ci))
 (defn ci-level-params [ci] (vec (:level-params ci)))
 (defn ci-value [ci] (:value ci))

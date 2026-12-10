@@ -14,8 +14,7 @@
             [writ.lean.meta :as meta]
             [writ.lean.tactic.proof :as proof]
             [writ.lean.tactic.basic :as basic]
-            [writ.lean.tactic.extract :as extract]
-            [writ.lean.tactic.search :as search]))
+            [writ.lean.tactic.extract :as extract]))
 
 ;; ============================================================
 ;; Test environment setup
@@ -547,45 +546,6 @@
           ps (-> ps (basic/intro "a") (basic/intro "h") basic/assumption)]
       (is (= 3 (count (:trace ps))))
       (is (= [:intro :intro :assumption] (mapv :tactic (:trace ps)))))))
-
-;; ============================================================
-;; Test 12: search — enumerate-tactics
-;; ============================================================
-
-(deftest test-enumerate-tactics
-  (testing "enumerate-tactics finds applicable tactics"
-    (let [env (minimal-env)
-          goal-type (e/forall' "a" prop (e/forall' "h" (e/bvar 0) (e/bvar 1) :default) :default)
-          [ps _] (proof/start-proof env goal-type)
-          tactics (search/enumerate-tactics ps)]
-      ;; At least intro should be applicable
-      (is (some #(= :intro (:name %)) tactics)))))
-
-;; ============================================================
-;; Test 13: search — auto-solve for simple proofs
-;; ============================================================
-
-(deftest test-auto-solve
-  (testing "auto-solve closes ∀ (a : Prop), a → a"
-    (let [env (minimal-env)
-          goal-type (e/forall' "a" prop (e/forall' "h" (e/bvar 0) (e/bvar 1) :default) :default)
-          [ps _] (proof/start-proof env goal-type)
-          result (search/auto-solve ps 10)]
-      (is (some? result))
-      (is (proof/solved? result)))))
-
-;; ============================================================
-;; Test 14: search — beam-search
-;; ============================================================
-
-(deftest test-beam-search
-  (testing "beam-search closes ∀ (a : Prop), a → a"
-    (let [env (minimal-env)
-          goal-type (e/forall' "a" prop (e/forall' "h" (e/bvar 0) (e/bvar 1) :default) :default)
-          [ps _] (proof/start-proof env goal-type)
-          result (search/beam-search ps 3 20)]
-      (is (some? result))
-      (is (proof/solved? result)))))
 
 ;; ============================================================
 ;; Test 15: weight and scoring

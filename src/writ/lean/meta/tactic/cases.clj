@@ -155,13 +155,6 @@
                                     (and (:value d) (depends-on? (:value d) (e/fvar-id %)))) indices)))
                (:lctx @ctx))))
 
-(defn get-inductive-universe-and-params [ctx type]
-  (let [[f args] (e/get-app-fn-args (u/whnf ctx type))
-        ci (when (e/const? f) (env/lookup (:env @ctx) (e/const-name f)))]
-    (when-not (and ci (env/induct? ci))
-      (tactic-error! "cases: inductive type expected" {:type type}))
-    [(e/const-levels f) (subvec args 0 (:num-params ci))]))
-
 (defn- head-beta [expr]
   ;; Lean Expr.headBeta, used by Meta/Tactic/Intro.lean introNImp.
   (loop [expr expr]

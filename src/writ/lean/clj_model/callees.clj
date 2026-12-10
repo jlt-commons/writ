@@ -2,27 +2,22 @@
   "Calls from a modelled Clojure function to functions outside clojure.core. A call `(g x …)`
    of a var `g`:
 
-   - a `defmodel` function (this namespace: a `defn` that records its source) is modelled from
-     its source. The defmodel functions reachable from `g` form a call graph; each strongly
+   - a function whose source `*source-override*` or `*find-source*` gives, or a `defmodel`
+     function (this namespace: a `defn` that records its source), is modelled from its source. The defmodel functions reachable from `g` form a call graph; each strongly
      connected group is translated once, callees first, into definitions named after the var:
      `clj.<ns>.<name>.a<n>` per arity (`.v<n>` for a variadic one). A recursive group shares one
      functional `….F`, entered through `CljM.fix<k>` with the default fuel of each entry's
      arguments (writ.lean.clj-model.translate). The env's :clj-model-vars extension records
      them, keyed by the source, so later models reuse them and a changed source is translated
      again.
-   - an `a/defn` of the DSL whose parameters and result are Nat, Int, Bool or String (their
-     Jolt values are the Clojure values): `dec_T` each argument, then `some (enc_R (g y …))`. For
-     a function defined by `define-modelled!` (writ.lean.clj-model.boundary) its model `g.clj`
-     stands in for `g`.
-   - any other function (outside `clojure.*`) is OPAQUE: the axiom
-     `clj.<ns>.<name>.opaque<n> : CljM.V → … → Option CljM.V`. Its type is inhabited
-     (`fun _ … => none`), so it cannot make the environment inconsistent; it assumes that `g`
-     is a pure function of its arguments, and a model through it claims what Clojure returns
-     whatever `g` returns. The env's :clj-model-opaque extension maps each axiom to its var;
-     `opaque-in` lists those a declaration reaches, which `proof/trust-report` shows.
+   - any other function outside `clojure.*` is refused (:no-source): a model rests on no
+     assumption about code it does not read.
 
-   Left out from Ansatz: the opaque axioms' compiled runtime (writ has no code generation), and
-   Ansatz's `a/defmodel` macro in ansatz.core, replaced by `defmodel` here.
+   Left out from Ansatz: the calls into DSL functions (`a/defn`, through the boundary's
+   codecs) and the opaque axioms `clj.<ns>.<name>.opaque<n>` for a function with no source,
+   with their compiled runtime. writ's laws are about Clojure code, which calls no DSL
+   function, and an opaque axiom is an assumption a kernel-checked law must not rest on.
+   Ansatz's `a/defmodel` macro in ansatz.core is replaced by `defmodel` here.
 
    Ported from Ansatz's src/ansatz/clj_model/callees.clj (Apache 2.0). See NOTICE."
   (:require [clojure.string :as str]
@@ -31,9 +26,7 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.translate :as tr]
             [writ.lean.env :as env]
-            [writ.lean.expr :as e]
-            [writ.lean.name :as name]
-            [writ.lean.surface.ingest :as ingest]))
+            [writ.lean.name :as name]))
 
 ;; ── defmodel ────────────────────────────────────────────────────────────────────────────
 
@@ -62,11 +55,6 @@
    target's source file) binds it. It is asked at each use, so it answers from the file as it
    is now."
   nil)
-
-(def ^:dynamic *opaque?*
-  "Whether a call of a function with no source becomes an opaque axiom (the default) or is
-   refused (:no-source), for a caller that must rest on no axiom."
-  true)
 
 (def ^:dynamic *source-override*
   "nil, or {:source f :variant s}: `f` a fn of a var giving the source {:form (fn …) :ns
@@ -291,76 +279,6 @@
       (arity-call as atoms)
       (arity-call (:arities (ensure-twins! v)) atoms))))
 
-;; ── DSL callees ─────────────────────────────────────────────────────────────────────────
-
-(def scalar-types
-  "The DSL types whose Jolt values are the Clojure values a plain Clojure caller passes."
-  '#{Nat Int Bool String})
-
-(defn- type-sym [t]
-  (when (e/const? t)
-    (let [s (symbol (name/->string (e/const-name t)))] (when (scalar-types s) s))))
-
-(defn- kernel-name-of
-  "The kernel name a DSL var holds (an `a/defn` Var holds its kernel name), or nil."
-  [v]
-  (let [x (try @v (catch Throwable _ nil))]
-    (when (and (string? x) (defined? x)) x)))
-
-(defn- dsl-signature
-  "{:kname :params [T …] :ret R :model name?} for a var holding a DSL function over
-   `scalar-types`, or nil."
-  [v]
-  (when-let [kname (kernel-name-of v)]
-    (when-let [ci (env/lookup (a/env) (name/from-string kname))]
-      (let [[ts r] (loop [t (:type ci) ts []]
-                     (if (e/forall? t)
-                       (recur (e/forall-body t) (conj ts (when (= :default (e/forall-info t)) (type-sym (e/forall-type t)))))
-                       [ts (when-not (e/has-loose-bvars? t) (type-sym t))]))]
-        (when (and r (every? some? ts))
-          {:kname kname :params ts :ret r
-           :model (some-> (get @@(requiring-resolve 'writ.lean.clj-model.boundary/registry) kname) :model-name)})))))
-
-(defn- dsl-call
-  "`(g a …)` for a DSL function: decode the arguments, call `g` (or its model), encode."
-  [{:keys [kname params ret model]} atoms]
-  (if (not= (count atoms) (count params))
-    (m/none-of 'CljM.V)                       ;; a curried partial application or an arity error
-    (let [codec @(requiring-resolve 'writ.lean.clj-model.boundary/codec)
-          cs (mapv codec params) rc (codec ret)
-          ys (mapv (fn [_] (tr/fresh "y")) params)
-          inner (if model
-                  (let [r (tr/fresh "r") z (tr/fresh "z")]
-                    (list 'Option.bind (list* (symbol model) (map (fn [c y] (list (symbol (:enc c)) y)) cs ys))
-                          (list 'fn [r :- 'CljM.V]
-                                (list 'Option.bind (list (symbol (:dec rc)) r)
-                                      (list 'fn [z :- ret] (list 'Option.some (list (symbol (:enc rc)) z)))))))
-                  (list 'Option.some (list (symbol (:enc rc)) (list* (symbol kname) ys))))]
-      (reduce (fn [body [a t c y]] (list 'Option.bind (list (symbol (:dec c)) a) (list 'fn [y :- t] body)))
-              inner (reverse (map vector atoms params cs ys))))))
-
-;; ── Opaque callees ──────────────────────────────────────────────────────────────────────
-
-(defn- opaque!
-  "The opaque axiom for `n`-argument calls of var `v` (declared on first use, through the kernel)."
-  [v n]
-  (let [kname (str (base-of v) ".opaque" n)]
-    (when-not (defined? kname)
-      (let [xs (mapv #(symbol (str "x" %)) (range n))
-            pairs (ingest/parse-params (vec (mapcat (fn [x] [x :- 'CljM.V]) xs)))
-            {ty :type-ansatz} (a/elab-signature (a/env) pairs '(Option CljM.V))]
-        (swap! state/lean-env env/check-constant (env/mk-axiom (name/from-string kname) [] ty))
-        (swap! state/lean-env env/update-extension :clj-model-opaque {} assoc kname (qname v))))
-    kname))
-
-(defn opaque-in
-  "The functions (qualified names) whose opaque axioms the declaration `decl` reaches."
-  ([decl] (opaque-in @state/lean-env decl))
-  ([environment decl]
-   (let [opaque (env/get-extension environment :clj-model-opaque {})]
-     (vec (sort (distinct (keep #(get opaque (name/->string (:name %)))
-                                (m/closure-constants environment [(str decl)]))))))))
-
 (defn inline-source
   "The source {:form (fn …) :ns ns-sym} of var `v` for inlining a call of it that passes a
    function (writ.lean.clj-model.translate), or nil."
@@ -375,12 +293,6 @@
   [v form]
   (cond
     (source-of v) (let [{:keys [arities]} (ensure-var-model! v)] (source-call v arities))
-    (dsl-signature v) (let [sig (dsl-signature v)]
-                        ((requiring-resolve 'writ.lean.clj-model.boundary/install-codecs!))
-                        (fn [atoms] (tr/lift-term (dsl-call sig atoms))))
     (str/starts-with? (str (ns-name (:ns (meta v)))) "clojure.") (tr/refuse! :unmodelled-fn form)
-    (kernel-name-of v)
-    (tr/refuse! :unmodelled-fn form "a DSL function whose parameters or result are not Nat, Int, Bool or String")
     (not (fn? @v)) (tr/refuse! :unmodelled-form form)
-    (not *opaque?*) (tr/refuse! :no-source form)
-    :else (fn [atoms] (tr/lift-term (list* (symbol (opaque! v (count atoms))) atoms)))))
+    :else (tr/refuse! :no-source form)))

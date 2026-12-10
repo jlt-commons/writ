@@ -18,12 +18,6 @@
 
    `default-script` is what `boundary/prove-conforms!` runs without tactics: unfold `f.clj`, simp with
    `clj_model`, case-split the `if`s, and close the arithmetic side conditions with omega.
-   `port-script` proves `f x… = g x…` for `boundary/port!` the same way.
-
-   `trust-report` lists what a declaration rests on beyond the kernel: the axioms in its
-   dependency closure, and the modelled functions it reaches with their status. A `:tested`
-   function is the gap: a proof may unfold it, so the theorem holds of the model, which
-   answers d_R where it makes no claim.
 
    The evaluation that builds the constructor lemmas runs on writ's meta-layer whnf
    (writ.lean.reduce, its `:can-unfold?` predicate for Ansatz's transparency-0 checker with a
@@ -527,39 +521,3 @@
                  [(list 'all_goals (list 'simp_all unfold))
                   (list 'repeat '(any_goals (split_ifs)) (list 'all_goals (list 'try (list 'simp_all unfold))))
                   '(all_goals (try (omega)))]))))
-
-(defn port-script
-  "The tactics `boundary/port!` runs when given none, proving `f x… = g x…`: the conformance
-   computation with `f` (its defining equation), its model and `g` unfolded."
-  [f g pairs]
-  (compute-script pairs [(symbol (str f)) (symbol (str f ".clj")) (symbol (str g))]))
-
-;; ── Trust report ────────────────────────────────────────────────────────────────────────
-
-(def standard-axioms
-  "Lean's axioms: what every Mathlib proof may rest on."
-  #{"propext" "Quot.sound" "Classical.choice"})
-
-(defn trust-report
-  "What the declaration `decl` rests on beyond the kernel, from its dependency closure:
-   {:declaration, :axioms {:standard […] :other […]} (`:other` holds every other axiom: an
-   `a/foreign` function, a `^:partial` definition, `sorryAx`, an opaque callee), :modelled
-   {f status} for the `a/foreign ^:model` functions reached, :tested [f …], those still
-   `:tested`, and :opaque [g …], the Clojure functions a model calls without modelling them
-   (writ.lean.clj-model.callees: each an axiom assuming `g` is pure). A `:tested` function is a
-   definition a proof may unfold, so a theorem through it holds of the model, which answers the
-   default d_R where it makes no claim; `:proved` and `:ported` close that. An opaque callee
-   stays an assumption at every status."
-  ([decl] (trust-report @state/lean-env decl))
-  ([env decl]
-   (let [cis (m/closure-constants env [(str decl)])
-         names (map #(name/->string (:name %)) cis)
-         axioms (sort (keep (fn [ci] (when (env/axiom? ci) (name/->string (:name ci)))) cis))
-         statuses (env/get-extension env :clj-model {})
-         modelled (into (sorted-map) (keep (fn [n] (when-let [{:keys [status]} (get statuses n)] [n status]))) names)
-         opaque (env/get-extension env :clj-model-opaque {})]
-     {:declaration (str decl)
-      :axioms {:standard (filterv standard-axioms axioms) :other (filterv (complement standard-axioms) axioms)}
-      :modelled modelled
-      :tested (vec (keep (fn [[n st]] (when (= :tested st) n)) modelled))
-      :opaque (vec (sort (distinct (keep opaque axioms))))})))

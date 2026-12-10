@@ -4,7 +4,7 @@
    :sha256 "06972661400db1a56ea7f6030134f5ff0351bfb9906a70e00ec385ed0a777d9f"
    :bytes? true}
   {:path "src/writ/ann.clj"
-   :sha256 "ab59148c7bdfbf59885a9002799e1bcc01c4db735d8a1ce4b0bb0cf3689b9f48"}
+   :sha256 "ef031af5b6b70e1b95820095bbb0f216d57a0fc9782fa210dd6b547d17661579"}
   {:path "src/writ/book.clj"
    :sha256 "1d91af1d9014fafe2a03512ba057f74fd78e41eeb74b9b879691169c6057aa13"}
   {:path "src/writ/bundle.clj"

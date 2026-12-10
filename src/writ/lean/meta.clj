@@ -84,13 +84,6 @@
   [mctx id]
   (assoc-in mctx [:level-depth id] (:depth mctx 0)))
 
-(defn with-depth
-  "Return `mctx` with its expression metavariable assignment depth set to
-   `depth`. Lean uses this depth to prevent nested unification problems from
-   assigning parent metavariables."
-  [mctx depth]
-  (assoc mctx :depth depth))
-
 (defn inc-depth
   "Enter a nested expression-metavariable assignment depth.
 
@@ -877,11 +870,6 @@
        (remove old-level-ids)
        sort
        vec))
-
-(defn instantiate-level-mvars
-  "Lean-named alias for `zonk-level`."
-  [mctx l]
-  (zonk-level mctx l))
 
 (defn instantiate-expr-mvars
   "Lean-named alias for `zonk-expr`."

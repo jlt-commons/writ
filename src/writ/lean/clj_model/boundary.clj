@@ -11,7 +11,7 @@
    is stored (never as an axiom), and `prove-conforms!` proves it (without tactics:
    writ.lean.clj-model.proof/default-script, or .recursion for a model entering a recursive
    group), adds f.spec : ∀ x…, Option.bind (f.clj (enc x)…) dec_R = some (f x), and the status
-   becomes :proved. `port!` proves `f x… = g x…` for an `a/defn g` (:ported).
+   becomes :proved.
 
    The :tested gap. In :tested, `f` is a definition proofs can unfold, so a theorem about `f`
    holds of the MODEL, which answers the default d_R where it makes no claim: for
@@ -31,8 +31,8 @@
 
    Left out from Ansatz: everything that runs (the runtime wrapper, `paranoid-call`, the
    codecs' `->clj` conversions, `emit-foreign!`), the DSL `Value` codec (writ has no `Value`
-   type), structure and Subtype codecs, and `a/csimp` registration in `port!` (writ has no
-   code generation to redirect).
+   type), structure and Subtype codecs, and `port!` with its `a/csimp` registration (writ's
+   laws are about the Clojure code, never rewritten in the DSL).
 
    Ported from Ansatz's src/ansatz/clj_model/boundary.clj (Apache 2.0). See NOTICE."
   (:require [clojure.string :as str]
@@ -500,19 +500,6 @@
 (defn- elab-closed [form]
   (elab/elaborate-in-context (a/env) {} form nil))
 
-(defn define-model!
-  "Translate `impl-form` (a fn literal, or a symbol naming a defmodel/defn var, read in
-   `ns-sym`) into the kernel definition `<kname>` : CljM.V → … → Option CljM.V. `opts` as
-   translate (:arity). Returns {:name kname :fixed n :rest? bool :opaque [...]}."
-  [kname impl-form ns-sym & [opts]]
-  (m/install-model!)
-  (let [source (model-source impl-form ns-sym)
-        form (translate/model-defn (str kname) (:form source) (:ns source) nil opts)]
-    (m/eval-forms! [form])
-    {:name (str kname)
-     :fixed (:clj-model/fixed (meta form)) :rest? (:clj-model/rest? (meta form))
-     :opaque ((requiring-resolve 'writ.lean.clj-model.callees/opaque-in) (str kname))}))
-
 (defn define-modelled!
   "Translate `impl-form` (an inline fn literal, or a symbol naming a defmodel/defn var, read in
    `ns-sym`) into `f.clj`, and define `f` at the DSL types `params` → `ret-type` from it (see
@@ -547,16 +534,13 @@
         result (list 'Option.bind model-app (symbol (:dec rc)))
         body (list 'Option.getD result (:default rc))
         statement (list '= 'Bool (list 'Option.isSome result) true)
-        cname (str fn-name)
-        opaque ((requiring-resolve 'writ.lean.clj-model.callees/opaque-in) model-name)]
+        cname (str fn-name)]
     (m/eval-forms! [(list 'writ.lean.core/defn (symbol cname) params ret-type body)])
     (swap! state/lean-env env/update-extension :reducibility-status {} assoc cname "irreducible")
-    (swap! state/lean-env env/update-extension :clj-model {} assoc cname
-           (cond-> {:status :tested :model model-name} (seq opaque) (assoc :opaque opaque)))
     (swap! registry assoc cname {:params params :ret ret-type :pairs pairs :codecs codecs
                                  :ret-codec rc :model-name model-name :ns ns-sym :arity arity
                                  :statement statement :status (atom :tested) :mode mode
-                                 :source (:form source) :source-info (dissoc source :form) :opaque opaque})
+                                 :source (:form source) :source-info (dissoc source :form)})
     cname))
 
 (defn status [f] @(:status (info f)))
@@ -602,25 +586,5 @@
       (swap! state/lean-env env/check-constant
              (env/mk-thm (name/from-string (str cname ".spec")) [] spec-type spec-proof)))
     (reset! (:status i) :proved)
-    (swap! state/lean-env env/update-extension :clj-model {} assoc-in [cname :status] :proved)
     :proved))
 
-(defn port!
-  "`f` (:proved) rewritten in the DSL as `g` (an `a/defn` of the same type): proves
-   `f.ported : ∀ x…, f x… = g x…` with `tactics` (default `proof/port-script`)."
-  [f g tactics]
-  (let [{:keys [pairs ret status model-name codecs ret-codec] :as i} (info f)
-        cname (str f)]
-    (when-not (= :proved @status)
-      (throw (ex-info (str "clj-model: port " cname " once it is :proved, not " @status)
-                      {:kind :clj-model/not-proved :fn cname :status @status})))
-    (let [args (map first pairs)
-          tactics (if (seq tactics)
-                    tactics
-                    (do (proof/prepare! model-name codecs ret-codec)
-                        (proof/port-script cname g (mapv (fn [[p t]] [p t]) pairs))))]
-      (a/prove-theorem (symbol (str cname ".ported")) (:params i)
-                       (list '= ret (list* (symbol cname) args) (list* (symbol (str g)) args)) tactics))
-    (reset! status :ported)
-    (swap! state/lean-env env/update-extension :clj-model {} assoc-in [cname :status] :ported)
-    :ported))

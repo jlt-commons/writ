@@ -7,8 +7,6 @@
   (:refer-clojure :exclude [get apply find])
   (:require [writ.lean.expr :as e]))
 
-(def empty-subst {})
-
 (defn map-expr-fvars [f expr]
   (if-not (e/has-fvar-flag expr)
     expr

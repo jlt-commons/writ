@@ -764,7 +764,6 @@
     (assoc
      (binding [*spec-ns* spec-ns
                callees/*find-source* find-source
-               callees/*opaque?* false
                callees/*source-override* (some-> (::guards opts) requires-override)
                config/*deadline* deadline
                a/*verbose* false]

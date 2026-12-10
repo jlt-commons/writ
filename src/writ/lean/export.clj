@@ -198,4 +198,3 @@
   [env base-env roots]
   (write (closure env base-env (map #(if (string? %) (n/from-string %) %) roots))))
 
-(defn line-count [s] (count (str/split-lines s)))

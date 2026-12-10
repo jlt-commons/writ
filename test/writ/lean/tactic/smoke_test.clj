@@ -8,12 +8,11 @@
             [writ.lean.name :as name]
             [writ.lean.level :as lvl]
             [writ.lean.tactic.proof :as proof]
-            [writ.lean.tactic.search :as search]
             [writ.lean.tactic.basic :as basic]
             [writ.lean.tactic.extract :as extract]))
 
 ;; Ansatz drives these through its tactic REPL (ansatz.tactic.repl, not ported), whose
-;; functions are thin wrappers over proof/basic/search/extract; they are called directly here.
+;; functions are thin wrappers over proof/basic/extract; they are called directly here.
 (def ^:private init-medium-env test-env/env)
 
 (defn- prove [env goal-type] (first (proof/start-proof env goal-type)))
@@ -37,18 +36,6 @@
         (is (some? term))
         (is (not (e/has-fvar-flag term)))))))
 
-(deftest smoke-test-auto-solve
-  (testing "Auto-solve for Prop identity"
-    (let [env (require-env)
-          prop (e/sort' lvl/zero)
-          goal (e/forall' "a" prop
-                          (e/forall' "h" (e/bvar 0) (e/bvar 1) :default) :default)
-          ps (prove env goal)
-          result (search/auto-solve ps 10)]
-      (is (some? result))
-      (is (proof/solved? result))
-      (is (pos? (count (:trace result)))))))
-
 (deftest smoke-test-apply-with-unification
   (testing "apply Eq.symm with implicit arg unification + assumption"
     (let [env (require-env)
@@ -67,43 +54,6 @@
           ;; The remaining goal should be the eq proof
           ps (basic/assumption ps)]
       (is (proof/solved? ps)))))
-
-(deftest smoke-test-suggest
-  (testing "suggest returns applicable tactics"
-    (let [env (require-env)
-          prop (e/sort' lvl/zero)
-          goal (e/forall' "a" prop (e/bvar 0) :default)
-          ps (prove env goal)
-          tactics (search/enumerate-tactics ps)]
-      (is (seq tactics))
-      (is (some #(= :intro (:name %)) tactics)))))
-
-(deftest smoke-test-beam-search
-  (testing "beam search closes Prop identity"
-    (let [env (require-env)
-          prop (e/sort' lvl/zero)
-          goal (e/forall' "a" prop
-                          (e/forall' "h" (e/bvar 0) (e/bvar 1) :default) :default)
-          ps (prove env goal)
-          result (search/beam-search ps 3 20)]
-      (is (some? result))
-      (is (proof/solved? result)))))
-
-(deftest smoke-test-trace-and-weight
-  (testing "Trace and weight are tracked correctly"
-    (let [env (require-env)
-          prop (e/sort' lvl/zero)
-          goal (e/forall' "a" prop
-                          (e/forall' "h" (e/bvar 0) (e/bvar 1) :default) :default)
-          ps (prove env goal)
-          ps (basic/intro ps "a")
-          ps (basic/intro ps "h")
-          ps (basic/assumption ps)
-          summary (search/trace-summary ps)]
-      (is (= 3 (:num-steps summary)))
-      (is (:solved summary))
-      (is (= 0 (:open-goals summary)))
-      (is (= 1.0 (:weight summary))))))
 
 ;; ============================================================
 ;; Rewrite test

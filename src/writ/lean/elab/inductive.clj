@@ -150,10 +150,6 @@
            :compiled-return-indices (vec (drop (count params) args))}))
       (range) ctors-spec))))
 
-(defn elab-inductive [environment family param-pairs index-pairs ctors-spec result-level self-const]
-  (let [header (elab-headers environment param-pairs index-pairs result-level)]
-    (assoc header :ctors (elab-ctors environment family header ctors-spec self-const))))
-
 (defn- check-headers
   "Lean MutualInductive.lean checkHeaders (forallTelescopeCompatible over the parameters): every
    header of a block has the first one's parameter names, binder kinds and types."

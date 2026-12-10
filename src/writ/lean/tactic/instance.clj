@@ -177,11 +177,6 @@
 
 (def ^:private max-index-states 8)
 
-(defn reset-caches!
-  "Forget every derived instance index."
-  []
-  (reset! index-cache []))
-
 (defn- insertion-order
   "The registry's entries in registration (DiscrTree insertion) order: by `:order` when every
    entry has one, else class by class, each class's try order reversed (oldest first)."

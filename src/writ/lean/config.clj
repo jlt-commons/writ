@@ -37,10 +37,6 @@
     (when (> (System/nanoTime) d)
       (throw (ex-info "the proof's time budget ran out" {:kind :writ.lean/budget})))))
 
-(def ^:dynamic *high-fuel*
-  "Step budget for checks that need more reduction than *default-fuel*."
-  50000000)
-
 ;; --- the surface elaborator ----------------------------------------------------------
 
 (def ^:dynamic *lean-matchers*

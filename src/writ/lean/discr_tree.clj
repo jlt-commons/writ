@@ -384,14 +384,6 @@
                 (assoc-in node [:children k] (insert child (rest ks))))))]
     (insert trie keys)))
 
-(defn build-tree
-  "Build a discrimination tree from a sequence of (keys, value) pairs."
-  [entries]
-  (reduce (fn [tree [keys value]]
-            (trie-insert tree keys value))
-          empty-trie
-          entries))
-
 ;; ============================================================
 ;; Trie lookup — with wildcard exploration
 ;; ============================================================
@@ -486,16 +478,6 @@
        (sort-by (fn [[_ s]] (- (long s))))   ; high score first
        (map first)
        distinct))
-
-(defn trie-match-with-extra
-  "Like trie-match but also returns values from shorter key sequences
-   (i.e., lemmas whose LHS has fewer args than the query).
-   Returns pairs of [value extra-arg-count].
-   Following Lean 4's getMatchWithExtra."
-  [trie keys]
-  ;; For simplicity, delegate to trie-match
-  ;; The extra-arg handling is done by the caller
-  (trie-match trie keys))
 
 ;; ============================================================
 ;; Public API for simp integration

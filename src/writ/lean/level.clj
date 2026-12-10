@@ -45,7 +45,6 @@
 (defn imax-rhs [x] (l/rhs x))
 (defn param-name [x] (l/param-name x))
 
-(defn is-never-zero? [x] (l/never-zero? x))
 (defn to-nat "The number x denotes, or nil when it holds a parameter." [x]
   (let [k (l/to-nat x)] (when (>= k 0) k)))
 (defn from-nat [k] (l/from-nat (long k)))
