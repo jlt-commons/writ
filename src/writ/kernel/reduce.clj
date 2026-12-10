@@ -21,7 +21,7 @@
             [writ.kernel.expr :as e]
             [writ.kernel.level :as l]
             [writ.kernel.name :as n])
-  (:import [java.util HashMap IdentityHashMap]))
+  (:import [java.util HashMap]))
 
 (set! *warn-on-reflection* true)
 
@@ -45,38 +45,84 @@
 
 (defn expr-eq?
   "Lean's structural equality on expressions (expr_eq_fn without binder
-  info): binder names and binder info do not matter.  Pairs of composite
-  nodes are memoised once the comparison grows, so shared DAGs are walked
-  once per pair."
+  info): binder names and binder info do not matter.  Memoised on pairs of
+  composite nodes (writ.kernel.expr/equal?)."
   [a b]
-  (let [memo (volatile! nil), composites (volatile! 0)]
-    (letfn [(seen? [x y]
-              (when (> (vswap! composites inc) 64)
-                (let [^IdentityHashMap m (or @memo (vreset! memo (IdentityHashMap.)))
-                      ^IdentityHashMap inner (or (.get m x) (let [i (IdentityHashMap.)] (.put m x i) i))]
-                  (if (.containsKey inner y) true (do (.put inner y true) false)))))
-            (go [x y]
-              (or (identical? x y)
-                  (and (== (e/hash-of x) (e/hash-of y))
-                       (== (e/tag x) (e/tag y))
-                       (case (int (e/tag x))
-                         (0 11 12) (== (e/lval x) (e/lval y))
-                         (1 7 8) (= (e/o0 x) (e/o0 y))
-                         2 (and (= (e/o0 x) (e/o0 y)) (= (e/o1 x) (e/o1 y)))
-                         (or (seen? x y)
-                             (case (int (e/tag x))
-                               3 (and (go (e/app-arg x) (e/app-arg y)) (go (e/app-fn x) (e/app-fn y)))
-                               (4 5) (and (go (e/binder-type x) (e/binder-type y))
-                                          (go (e/binder-body x) (e/binder-body y)))
-                               6 (and (== (e/lval x) (e/lval y))
-                                      (go (e/let-type x) (e/let-type y))
-                                      (go (e/let-value x) (e/let-value y))
-                                      (go (e/let-body x) (e/let-body y)))
-                               9 (and (= (e/o0 x) (e/o0 y)) (go (e/mdata-expr x) (e/mdata-expr y)))
-                               10 (and (== (e/proj-idx x) (e/proj-idx y))
-                                       (= (e/proj-struct-name x) (e/proj-struct-name y))
-                                       (go (e/proj-struct x) (e/proj-struct y)))))))))]
-      (go a b))))
+  (e/equal? a b false))
+
+;; --- the checker's caches: open addressing on the stored hash ------------------------
+;;
+;; Keys are compared by full structural equality, binder names and binder info
+;; included (Expr.equals, through the memoised e/equal?), so a hit returns what
+;; was computed for the very same term, as the java.util.HashMap these replace
+;; did.  The rest of what a value depends on is fixed for a checker: one
+;; environment, one set of universe parameters (a constant carries its own
+;; levels in the key), and free variables whose ids are never reused with a
+;; different type (fresh ids only grow; add-local! refuses a public id again
+;; with another type).  Lean keys its caches modulo binder names and info;
+;; this does not, so a cached type or whnf keeps the binder names and info
+;; of the term it was computed for.
+
+(defn- spread ^long [^long h]
+  (let [x (bit-xor h (bit-shift-right h 13))]
+    (bit-shift-right (* (bit-and x 0x3FFFFFF) 0x9E3779B) 20)))
+
+(defn- same? [x k] (or (identical? x k) (and (== (e/hash-of x) (e/hash-of k)) (e/equal? x k true))))
+
+(defn em-new "An empty expression map." [] (object-array [(object-array 16) (object-array 16) 0]))
+
+(defn em-get [^objects m k]
+  (let [^objects ks (aget m 0), mask (dec (alength ks))]
+    (loop [i (bit-and (spread (e/hash-of k)) mask)]
+      (let [x (aget ks i)]
+        (cond (nil? x) nil
+              (same? x k) (aget ^objects (aget m 1) i)
+              :else (recur (bit-and (inc i) mask)))))))
+
+(declare em-put!)
+
+(defn- em-grow! [^objects m]
+  (let [^objects ks (aget m 0), ^objects vs (aget m 1), n (* 2 (alength ks))]
+    (aset m 0 (object-array n)) (aset m 1 (object-array n)) (aset m 2 0)
+    (dotimes [i (alength ks)] (when-let [k (aget ks i)] (em-put! m k (aget vs i))))))
+
+(defn em-put! [^objects m k v]
+  (when (>= (* 2 (long (aget m 2))) (alength ^objects (aget m 0))) (em-grow! m))
+  (let [^objects ks (aget m 0), mask (dec (alength ks))]
+    (loop [i (bit-and (spread (e/hash-of k)) mask)]
+      (let [x (aget ks i)]
+        (cond (nil? x) (do (aset ks i k) (aset ^objects (aget m 1) i v) (aset m 2 (inc (long (aget m 2)))))
+              (same? x k) (aset ^objects (aget m 1) i v)
+              :else (recur (bit-and (inc i) mask)))))))
+
+;; pair sets, for the definitional-equality caches: parallel arrays [as bs size]
+(defn ps-new "An empty set of expression pairs." [] (object-array [(object-array 16) (object-array 16) 0]))
+
+(defn- pair-hash ^long [a b] (bit-and (+ (* (e/hash-of a) 31) (e/hash-of b)) 0xFFFFFFF))
+
+(defn ps-contains? [^objects m a b]
+  (let [^objects as (aget m 0), ^objects bs (aget m 1), mask (dec (alength as))]
+    (loop [i (bit-and (spread (pair-hash a b)) mask)]
+      (let [x (aget as i)]
+        (cond (nil? x) false
+              (and (same? x a) (same? (aget bs i) b)) true
+              :else (recur (bit-and (inc i) mask)))))))
+
+(declare ps-add!)
+
+(defn- ps-grow! [^objects m]
+  (let [^objects as (aget m 0), ^objects bs (aget m 1), n (* 2 (alength as))]
+    (aset m 0 (object-array n)) (aset m 1 (object-array n)) (aset m 2 0)
+    (dotimes [i (alength as)] (when-let [a (aget as i)] (ps-add! m a (aget bs i))))))
+
+(defn ps-add! [^objects m a b]
+  (when (>= (* 2 (long (aget m 2))) (alength ^objects (aget m 0))) (ps-grow! m))
+  (let [^objects as (aget m 0), ^objects bs (aget m 1), mask (dec (alength as))]
+    (loop [i (bit-and (spread (pair-hash a b)) mask)]
+      (let [x (aget as i)]
+        (cond (nil? x) (do (aset as i a) (aset bs i b) (aset m 2 (inc (long (aget m 2)))))
+              (and (same? x a) (same? (aget bs i) b)) nil
+              :else (recur (bit-and (inc i) mask)))))))
 
 ;; --- small helpers -----------------------------------------------------------------
 
@@ -120,10 +166,12 @@
 (def ^:private small-bound 4611686018427387904)
 
 (defn- bit-length ^long [x]
-  (loop [x x, k 0]
-    (cond (zero? x) k
-          (>= x small-bound) (recur (quot x two32) (+ k 32))
-          :else (recur (quot x 2) (inc k)))))
+  (if (< x small-bound)
+    (- 64 (Long/numberOfLeadingZeros (long x)))
+    (loop [x x, k 0]
+      (cond (zero? x) k
+            (>= x small-bound) (recur (quot x two32) (+ k 32))
+            :else (recur (quot x 2) (inc k))))))
 
 (defn- bitwise
   "op on two naturals, in 32-bit limbs where the host's bit ops would not reach."
@@ -355,7 +403,14 @@
                           rec-levels (e/const-levels rec-fn)]
                       (when (and (<= nfields (count major-args))
                                  (= (count rec-levels) (count (:level-params rec))))
-                        (let [rhs (e/instantiate-lparams (:rhs rule) (level-subst (:level-params rec) rec-levels))
+                        (let [rhs (if (empty? rec-levels)
+                                    (:rhs rule)
+                                    ;; the rule comes from this checker's (fixed) environment by the
+                                    ;; recursor's name, and rec-fn carries the levels: the key fixes the value
+                                    (let [^HashMap c (:rec-rhs-cache tc), k [rec-fn (:ctor rule)]]
+                                      (or (.get c k)
+                                          (let [v (e/instantiate-lparams (:rhs rule) (level-subst (:level-params rec) rec-levels))]
+                                            (.put c k v) v))))
                               rhs (e/mk-apps rhs (subvec rec-args 0 (+ (:num-params rec) (:num-motives rec) (:num-minors rec))))
                               ;; nested inductives: the constructor's parameters need not be the recursor's
                               rhs (e/mk-apps rhs (subvec major-args (- (count major-args) nfields)))]
@@ -423,10 +478,10 @@
     (let [us (e/const-levels c)]
       (if (empty? us)
         (:value d)
-        (let [^HashMap cache (:unfold-cache tc)]
-          (or (.get cache c)
+        (let [cache (:unfold-cache tc)]
+          (or (em-get cache c)
               (let [r (e/instantiate-lparams (:value d) (level-subst (:level-params d) us))]
-                (.put cache c r)
+                (em-put! cache c r)
                 r)))))))
 
 (defn unfold-definition
@@ -449,8 +504,8 @@
       (== t e/MDATA) (do (check-fuel! tc) (recur tc (e/mdata-expr x) cheap-rec? cheap-proj?))
       (and (== t e/FVAR) (not (let-fvar? tc x))) x
       :else
-      (let [^HashMap cache (:whnf-core-cache tc)]
-        (or (.get cache x)
+      (let [cache (:whnf-core-cache tc)]
+        (or (em-get cache x)
             (if (== t e/FVAR)
               (do (check-fuel! tc)
                   (whnf-core* tc (:value (lctx-decl tc (e/fvar-id x))) cheap-rec? cheap-proj?))
@@ -458,12 +513,13 @@
                         10 (if-let [p (reduce-proj tc x cheap-rec? cheap-proj?)]
                              (do (check-fuel! tc) (whnf-core* tc p cheap-rec? cheap-proj?))
                              x)
-                        3 (let [f0 (e/get-app-fn x), args (e/get-app-args x)
+                        3 (let [f0 (e/get-app-fn x)
                                 f (whnf-core* tc f0 cheap-rec? cheap-proj?)]
                             (cond
                               (e/lam? f)
                               (do (check-fuel! tc)
-                                  (let [nargs (count args)
+                                  (let [args (e/get-app-args x)
+                                        nargs (count args)
                                         [body m] (loop [b f, m 1]
                                                    (if (and (e/lam? (e/binder-body b)) (< m nargs))
                                                      (recur (e/binder-body b) (inc m))
@@ -471,20 +527,20 @@
                                     (whnf-core* tc (e/mk-apps (e/instantiate-rev body (subvec args 0 m))
                                                               (subvec args m))
                                                 cheap-rec? cheap-proj?)))
-                              (expr-eq? f f0)
+                              (or (identical? f f0) (expr-eq? f f0))
                               (if-let [red (reduce-recursor tc x cheap-rec? cheap-proj?)]
                                 (do (check-fuel! tc) (reduced (whnf-core* tc red cheap-rec? cheap-proj?)))
                                 (reduced x))
                               :else
                               (do (check-fuel! tc)
-                                  (whnf-core* tc (e/mk-apps f args) cheap-rec? cheap-proj?))))
+                                  (whnf-core* tc (e/mk-apps f (e/get-app-args x)) cheap-rec? cheap-proj?))))
                         6 (do (check-fuel! tc)
                               (whnf-core* tc (e/instantiate1 (e/let-body x) (e/let-value x)) cheap-rec? cheap-proj?))
                         x)]
                 ;; a recursor step (or a stuck application) returns uncached, as the Java does
                 (if (reduced? r)
                   @r
-                  (do (when-not (or cheap-rec? cheap-proj?) (.put cache x r))
+                  (do (when-not (or cheap-rec? cheap-proj?) (em-put! cache x r))
                       r)))))))))
 
 (defn whnf-core
@@ -502,12 +558,12 @@
       (== t e/MDATA) (recur tc (e/mdata-expr x))
       (and (== t e/FVAR) (not (let-fvar? tc x))) x
       :else
-      (let [^HashMap cache (:whnf-cache tc)]
-        (or (.get cache x)
+      (let [cache (:whnf-cache tc)]
+        (or (em-get cache x)
             (loop [y x]
               (let [y1 (whnf-core tc y)]
                 (if-let [v (reduce-nat tc y1)]
-                  (do (.put cache x v) v)
+                  (do (em-put! cache x v) v)
                   (if-let [nxt (unfold-definition tc y1)]
                     (do (check-fuel! tc) (recur nxt))
-                    (do (.put cache x y1) y1))))))))))
+                    (do (em-put! cache x y1) y1))))))))))

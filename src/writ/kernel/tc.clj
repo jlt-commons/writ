@@ -24,6 +24,7 @@
             [writ.kernel.expr :as e]
             [writ.kernel.level :as l]
             [writ.kernel.name :as n]
+            [writ.kernel.primitive :as prim]
             [writ.kernel.reduce :as r :refer [kernel-error expr-eq?]])
   (:import [java.util HashMap HashSet]))
 
@@ -50,13 +51,14 @@
     :handed-out (HashSet.)
     :public-types (HashMap.)
     :fuel (or fuel-cell (volatile! fuel))
-    :whnf-core-cache (HashMap.)
-    :whnf-cache (HashMap.)
-    :unfold-cache (HashMap.)
-    :infer-cache (HashMap.)
-    :infer-only-cache (HashMap.)
-    :success (HashSet.)
-    :failure (HashSet.)
+    :whnf-core-cache (r/em-new)
+    :whnf-cache (r/em-new)
+    :unfold-cache (r/em-new)
+    :rec-rhs-cache (HashMap.)
+    :infer-cache (r/em-new)
+    :infer-only-cache (r/em-new)
+    :success (r/ps-new)
+    :failure (r/ps-new)
     :eager (volatile! false)
     :safety (or safety :safe)
     :lparams (when lparams (set lparams))
@@ -268,53 +270,55 @@
 (defn- infer-lambda [tc x infer-only?]
   (let [ids (volatile! [])]
     (try
-      (loop [cur x]
+      (loop [cur x, fvs []]
         (if (e/lam? cur)
-          (let [d (e/instantiate-rev (e/binder-type cur) (mapv e/fvar @ids))]
+          (let [d (e/instantiate-rev (e/binder-type cur) fvs)]
             (when-not infer-only? (ensure-sort tc (infer* tc d false)))
-            (vswap! ids conj (push-local! tc (e/binder-name cur) d (e/binder-info cur)))
-            (recur (e/binder-body cur)))
-          (let [body-t (infer* tc (e/instantiate-rev cur (mapv e/fvar @ids)) infer-only?)]
+            (let [id (push-local! tc (e/binder-name cur) d (e/binder-info cur))]
+              (vswap! ids conj id)
+              (recur (e/binder-body cur) (conj fvs (e/fvar id)))))
+          (let [body-t (infer* tc (e/instantiate-rev cur fvs) infer-only?)]
             (mk-binding tc @ids (e/cheap-beta-reduce body-t) false))))
       (finally (pop-locals! tc @ids)))))
 
 (defn- infer-pi [tc x infer-only?]
   (let [ids (volatile! [])]
     (try
-      (loop [cur x, us []]
+      (loop [cur x, us [], fvs []]
         (if (e/pi? cur)
-          (let [d (e/instantiate-rev (e/binder-type cur) (mapv e/fvar @ids))
-                s (ensure-sort tc (infer* tc d infer-only?))]
-            (vswap! ids conj (push-local! tc (e/binder-name cur) d (e/binder-info cur)))
-            (recur (e/binder-body cur) (conj us (e/sort-level s))))
-          (let [s (ensure-sort tc (infer* tc (e/instantiate-rev cur (mapv e/fvar @ids)) infer-only?))]
+          (let [d (e/instantiate-rev (e/binder-type cur) fvs)
+                s (ensure-sort tc (infer* tc d infer-only?))
+                id (push-local! tc (e/binder-name cur) d (e/binder-info cur))]
+            (vswap! ids conj id)
+            (recur (e/binder-body cur) (conj us (e/sort-level s)) (conj fvs (e/fvar id))))
+          (let [s (ensure-sort tc (infer* tc (e/instantiate-rev cur fvs) infer-only?))]
             (e/sort (reduce (fn [acc u] (l/imax u acc)) (e/sort-level s) (rseq us))))))
       (finally (pop-locals! tc @ids)))))
 
 (defn- infer-let [tc x infer-only?]
   (let [ids (volatile! [])]
     (try
-      (loop [cur x]
+      (loop [cur x, fvs []]
         (if (e/let? cur)
-          (let [fvs (mapv e/fvar @ids)
-                type (e/instantiate-rev (e/let-type cur) fvs)
+          (let [type (e/instantiate-rev (e/let-type cur) fvs)
                 val (e/instantiate-rev (e/let-value cur) fvs)]
             (when-not infer-only?
               (ensure-sort tc (infer* tc type false))
               (when-not (def-eq? tc (infer* tc val false) type)
                 (throw (kernel-error :let-type-mismatch (str "let value type mismatch for `" (e/binder-name cur) "`")
                                      {:expr x}))))
-            (vswap! ids conj (push-let! tc (e/binder-name cur) type val))
-            (recur (e/let-body cur)))
-          (let [body-t (infer* tc (e/instantiate-rev cur (mapv e/fvar @ids)) infer-only?)]
+            (let [id (push-let! tc (e/binder-name cur) type val)]
+              (vswap! ids conj id)
+              (recur (e/let-body cur) (conj fvs (e/fvar id)))))
+          (let [body-t (infer* tc (e/instantiate-rev cur fvs) infer-only?)]
             (mk-binding tc @ids (e/cheap-beta-reduce body-t) true))))
       (finally (pop-locals! tc @ids)))))
 
 (defn- infer* [tc x infer-only?]
   (when (pos? (e/loose-range x))
     (throw (kernel-error :loose-bvar "the type checker does not take terms with loose bound variables" {:expr x})))
-  (let [^HashMap cache (if infer-only? (:infer-only-cache tc) (:infer-cache tc))]
-    (or (.get cache x)
+  (let [cache (if infer-only? (:infer-only-cache tc) (:infer-cache tc))]
+    (or (r/em-get cache x)
         (let [res (case (int (e/tag x))
                     1 (do (when-not infer-only? (check-level! tc (e/sort-level x)))
                           (e/sort (l/succ (e/sort-level x))))
@@ -330,7 +334,7 @@
                     11 (if-let [d (r/lctx-decl tc (e/fvar-id x))]
                          (:type d)
                          (throw (kernel-error :unknown-fvar (str "unknown free variable " x) {:expr x}))))]
-          (.put cache x res)
+          (r/em-put! cache x res)
           res))))
 
 (defn infer-only
@@ -351,19 +355,19 @@
 
 ;; --- definitional equality: caches -----------------------------------------------------
 
-(defn- ordered-pair [a b]
-  (if (<= (e/hash-of a) (e/hash-of b)) [a b] [b a]))
-
-(defn- in-pair-set? [^HashSet s a b]
+(defn- in-pair-set? [s a b]
   (let [ha (e/hash-of a), hb (e/hash-of b)]
-    (cond (< ha hb) (.contains s [a b])
-          (> ha hb) (.contains s [b a])
-          :else (or (.contains s [a b]) (.contains s [b a])))))
+    (cond (< ha hb) (r/ps-contains? s a b)
+          (> ha hb) (r/ps-contains? s b a)
+          :else (or (r/ps-contains? s a b) (r/ps-contains? s b a)))))
+
+(defn- add-pair! [s a b]
+  (if (<= (e/hash-of a) (e/hash-of b)) (r/ps-add! s a b) (r/ps-add! s b a)))
 
 (defn- succeeded-before? [tc a b] (in-pair-set? (:success tc) a b))
 (defn- failed-before? [tc a b] (in-pair-set? (:failure tc) a b))
-(defn- cache-success! [tc a b] (.add ^HashSet (:success tc) (ordered-pair a b)))
-(defn- cache-failure! [tc a b] (.add ^HashSet (:failure tc) (ordered-pair a b)))
+(defn- cache-success! [tc a b] (add-pair! (:success tc) a b))
+(defn- cache-failure! [tc a b] (add-pair! (:failure tc) a b))
 
 ;; --- definitional equality ---------------------------------------------------------------
 
@@ -738,11 +742,28 @@
                                   "\n  inferred: " inferred "\n  declared: " (:type ci))
                              {:name nm :inferred inferred :declared (:type ci)}))))))
 
-(defn- admission-safety [ci]
+(defn- admission-safety
+  "The safety Lean checks a declaration under: only an unsafe one is checked
+  as unsafe (environment::add_definition checks a partial definition with a
+  safe checker; partial references go through add-mutual)."
+  [ci]
   (case (:kind ci)
-    :def (or (:safety ci) :safe)
+    :def (if (= :unsafe (:safety ci)) :unsafe :safe)
     :axiom (if (:unsafe? ci) :unsafe :safe)
     :safe))
+
+(defn- primitive-ops
+  "The checker operations writ.kernel.primitive checks a primitive with."
+  [tc]
+  {:env (:env tc)
+   :check #(check tc %)
+   :infer #(infer-only tc %)
+   :def-eq? #(def-eq? tc %1 %2)
+   :whnf #(whnf tc %)
+   :whnf-core #(r/whnf-core tc %)
+   :unfold #(r/unfold-definition tc %)
+   :prop? #(prop? tc %)
+   :local! (fn [nm type] (e/fvar (push-local! tc nm type :default)))})
 
 (defn add-decl
   "env with decl (an :axiom :def :thm :opaque or :quot declaration, the
@@ -759,17 +780,21 @@
      (:axiom :def :thm :opaque)
      (let [safety (admission-safety decl)
            tc (mk-tc env {:fuel fuel :safety safety :lparams (:level-params decl)})]
+       (when-not (= :def (:kind decl)) (prim/refuse-name! (:name decl)))
        (check-constant-val! env decl tc)
        (when (and (= :thm (:kind decl)) (not (prop? tc (:type decl))))
          (throw (kernel-error :theorem-not-prop (str "theorem `" (:name decl) "`: its type is not a proposition")
                               {:name (:name decl)})))
        (when-not (= :axiom (:kind decl))
-         (let [tc (if (and (= :def (:kind decl)) (not= :safe safety))
-                    ;; an unsafe or partial definition may refer to itself
+         (let [tc (if (and (= :def (:kind decl)) (= :unsafe safety))
+                    ;; an unsafe definition may refer to itself
                     (mk-tc (env/add-constant env decl)
                            {:fuel-cell (:fuel tc) :safety safety :lparams (:level-params decl)})
                     tc)]
            (check-value! tc decl)))
+       (when (and (= :def (:kind decl)) (prim/primitive? (:name decl)))
+         ;; after the value is checked, as lean4lean does: the equations are about well-typed terms
+         (prim/check-def! (primitive-ops (mk-tc env {:fuel-cell (:fuel tc) :lparams []})) decl))
        (env/add-constant env decl))
      (throw (kernel-error :invalid-declaration (str "unknown declaration kind " (:kind decl)) {:decl decl})))))
 
@@ -790,6 +815,7 @@
                             "invalid mutual definition, declarations in a mutual block must be unsafe or partial")))
      (let [fuel-cell (volatile! fuel)]
        (doseq [d defs]
+         (prim/refuse-name! (:name d))
          (when-not (= safety (or (:safety d) :safe))
            (throw (kernel-error :invalid-declaration
                                 "invalid mutual definition, declarations must have the same safety annotation"

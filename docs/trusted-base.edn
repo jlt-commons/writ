@@ -30,21 +30,23 @@
   {:path "src/writ/kernel/env.clj"
    :sha256 "8d1b7d2756e017d590f9051afa35db03bfaacfbe98dfae811bf0b0ea0241809e"}
   {:path "src/writ/kernel/export.clj"
-   :sha256 "85bdb171c916eece7deb0f5ff36de85a027b48301b71120a1e01eb1640e356cc"}
+   :sha256 "ed3dfc3a100bc996a03370b2a5c6287170e980d5f11fe512ca681cb62309df9d"}
   {:path "src/writ/kernel/expr.clj"
-   :sha256 "a7dc7f08d58957ab8b401412cc383aae152afba01b36c9c44541a4ce797290e7"}
+   :sha256 "04d213570588e3ae889409b6fa408062a0e65bc3f50cc0ce235f4ecfa58d2f69"}
   {:path "src/writ/kernel/inductive.clj"
-   :sha256 "e6061e2309e6a2b20a9e06e95c02ce8354bad3583e1aa9d3e0e6f34217eb753e"}
+   :sha256 "380813e8f2825be12c2b2317c80b6d00b949bb3f5350f2d3b75c013922878576"}
   {:path "src/writ/kernel/init_env.clj"
-   :sha256 "95edf8a5dabde7c9115cc93325435409f0e53084af47ed09fd0e1655e6c827c2"}
+   :sha256 "f9572cf604b082e92d784d1c7c937ee337b282a8d37cee7ca4eacc0bdde61ea4"}
   {:path "src/writ/kernel/level.clj"
    :sha256 "1cb4ec4e414cbdfcc550c4876a2aa8b244ab2d61d5b27c3a1dcd27fd1a8ed671"}
   {:path "src/writ/kernel/name.clj"
    :sha256 "a09ec5d020f0eeebe94eea9097fbe6c84456f5ea74d9576bd49a0e7971207fa5"}
+  {:path "src/writ/kernel/primitive.clj"
+   :sha256 "3e1679509ec3ee68360dc2018b0ed71967b9952c93de0aa08d866de1d2a974ad"}
   {:path "src/writ/kernel/reduce.clj"
-   :sha256 "943e0618d5d207c877c57ffbe0f3927eb6cc62b0459432c2091620ca0e3845a3"}
+   :sha256 "f39d94b0dd0b737fd03d51d306f0c25769f8a4ed9defb0d69b9f6b1941d4feb1"}
   {:path "src/writ/kernel/tc.clj"
-   :sha256 "683b624a48b325696fb73e62d124e3c120299da1bb1c2eb9ff5bfaaeb9c7fda9"}
+   :sha256 "230890dd0e453a39ab3ec80c4161e0594fdfe9f4e59d4a7eeb7607d9a26c3a1d"}
   {:path "src/writ/kind.clj"
    :sha256 "5d931d84e6490e7835f88997f50c6f5c75e8fcd94e63b5624238d5ae39172583"}
   {:path "src/writ/law.clj"

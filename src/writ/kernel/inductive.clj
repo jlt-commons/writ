@@ -30,6 +30,7 @@
             [writ.kernel.expr :as e]
             [writ.kernel.level :as l]
             [writ.kernel.name :as n]
+            [writ.kernel.primitive :as prim]
             [writ.kernel.reduce :as r :refer [kernel-error expr-eq?]]
             [writ.kernel.tc :as tc])
   (:import [java.util ArrayList HashSet IdentityHashMap]))
@@ -755,6 +756,7 @@
   env with every constant of the block generated, checked and added."
   ([env d] (add-declaration env d {}))
   ([env d {:keys [fuel]}]
+   (prim/check-inductive! d)
    (doseq [t (:types d)]
      (check-no-fvar! (:name t) (:type t))
      (check-no-nested-aux! (:name t) (:type t))

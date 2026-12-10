@@ -239,15 +239,16 @@
 
 (deftest string-literals
   (testing "expanded only against String.ofList xs: here String.ofList ignores its argument"
+    ;; assembled with env/add-constant: Nat and Char.ofNat as axioms are not admissible, the names are reserved
     (let [u (nm "u"), tu (e/sort (l/succ (l/param u))), lst (fn [a] (ap (c "List" [(l/param u)]) a))
-          ax (fn [env s lps ty] (tc/add-decl env {:kind :axiom :name (nm s) :level-params (mapv nm lps) :type ty}))
+          ax (fn [env s lps ty] (env/add-constant env {:kind :axiom :name (nm s) :level-params (mapv nm lps) :type ty}))
           env (-> env/empty-env (ax "Nat" [] type0) (ax "String" [] type0) (ax "Char" [] type0)
                   (ax "Char.ofNat" [] (pi "n" nat (c "Char"))) (ax "List" ["u"] (pi "a" tu tu))
                   (ax "List.nil" ["u"] (ipi "a" tu (lst (b 0))))
                   (ax "List.cons" ["u"] (ipi "a" tu (pi "h" (b 0) (pi "t" (lst (b 1)) (lst (b 2))))))
                   (ax "s0" [] (c "String"))
-                  (tc/add-decl (defn* "String.ofList" (pi "l" (ap (c "List" [l0]) (c "Char")) (c "String"))
-                                      (lam "l" (ap (c "List" [l0]) (c "Char")) (c "s0")))))]
+                  (env/add-constant (defn* "String.ofList" (pi "l" (ap (c "List" [l0]) (c "Char")) (c "String"))
+                                           (lam "l" (ap (c "List" [l0]) (c "Char")) (c "s0")))))]
       (is (not (def-eq? env (e/str-lit "a") (c "s0"))))))
   (testing "by code point: U+1D538 is one Char, not two UTF-16 units"
     (let [E @init/env]

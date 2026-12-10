@@ -20,12 +20,54 @@
             [writ.lean.matchers :as imported]))
 
 (def environment test-env/env)
+
+(defn- constants-in [x]
+  (let [acc (volatile! #{}) seen (java.util.IdentityHashMap.)]
+    (letfn [(go [x]
+              (when-not (.containsKey seen x)
+                (.put seen x true)
+                (case (e/tag x)
+                  :const (vswap! acc conj (str (e/const-name x)))
+                  :app (do (go (e/app-fn x)) (go (e/app-arg x)))
+                  :lam (do (go (e/lam-type x)) (go (e/lam-body x)))
+                  :forall (do (go (e/forall-type x)) (go (e/forall-body x)))
+                  :let (do (go (e/let-type x)) (go (e/let-value x)) (go (e/let-body x)))
+                  :mdata (go (e/mdata-expr x))
+                  :proj (go (e/proj-struct x))
+                  nil)))]
+      (go x)
+      @acc)))
+
+(defn- item-decls [item]
+  (case (:kind item)
+    :inductive-group (concat (:types item) (:ctors item))
+    :mutual-defs (:decls item)
+    [item]))
+
+(defn- without-nat-div-mod
+  "The export's items less Nat.div, Nat.mod and everything that needs them. The fixture is a
+  Lean 4.33 export, whose Decidable predates Bool.Reflects; the kernel admits Nat.div and
+  Nat.mod only in the form writ's Init (Lean 4.36) has them (writ.kernel.primitive). None
+  of the matchers needs them."
+  [items]
+  (first
+   (reduce (fn [[kept dropped] item]
+             (let [names (map (comp str :name) (item-decls item))
+                   deps (into #{} (mapcat #(concat (constants-in (:type %)) (some-> (:value %) constants-in)))
+                              (item-decls item))]
+               (if (or (some #{"Nat.div" "Nat.mod"} names) (some dropped deps))
+                 [kept (into dropped names)]
+                 [(conj kept item) dropped])))
+           [[] #{}]
+           items)))
+
 (def extra-oracle
   ;; Init/WF.lean's matchers, which writ's Init subset leaves out: Lean's export of them and their
   ;; matcher metadata.
   (delay
     (let [base (reduce kind/add-item (env/empty-env)
-                       (export/read-file "test/writ/kernel/fixtures/matcher-values.ndjson.gz"))
+                       (without-nat-div-mod
+                        (export/read-file "test/writ/kernel/fixtures/matcher-values.ndjson.gz")))
           [out stats] (imported/import-matchers base "test/writ/kernel/fixtures/matcher-values-matchers.ndjson")]
       (when-not (= {:loaded 4} stats)
         (throw (ex-info "Incomplete matcher oracle metadata" {:stats stats})))

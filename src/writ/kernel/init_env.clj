@@ -2,7 +2,8 @@
   "Lean's Init subset (resources/writ/kernel/init.ndjson.gz, the init-medium
   export from Ansatz, Apache 2.0), read and admitted once per process: the
   environment the tests ported from Ansatz's bundled-Init tests run
-  against.  Admitting it takes about a minute."
+  against.  Admitting it takes about twenty seconds; the test runner runs
+  the namespaces that need it in one process (writ.test-runner/together)."
   (:require [clojure.java.io :as io]
             [writ.kernel.env :as env]
             [writ.kernel.export :as export]

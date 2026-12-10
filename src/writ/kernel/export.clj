@@ -26,7 +26,7 @@
             [writ.kernel.expr :as e]
             [writ.kernel.level :as l]
             [writ.kernel.name :as n])
-  (:import [java.util ArrayList]
+  (:import [java.util ArrayList HashMap]
            [java.util.zip GZIPInputStream]))
 
 (def supported-format-versions #{"3.0.0" "3.1.0"})
@@ -34,18 +34,33 @@
 (defn- malformed [msg data] (throw (ex-info msg (assoc data :kind :malformed-export))))
 
 ;; ------------------------------------------------------------------
-;; Id tables: index -> object, grown as the file defines ids
+;; Id tables: index -> object, grown as the file defines ids.  lean4export
+;; numbers ids densely, but the format does not require it (the arena's
+;; sparse-name-index fixture skips ids), so an id far past the end goes in
+;; a map rather than padding the list up to it.
 
-(defn- table [init]
-  (doto (ArrayList. 1024) (.add init)))
+(def ^:private max-gap
+  "How far past the end of a table an id may land and still be stored in
+  the list; past that it is kept in the table's map."
+  4096)
 
-(defn- table-set! [^ArrayList t ^long idx v]
+(defn- table
+  ([] {:dense (ArrayList. 4096) :sparse (HashMap.)})
+  ([init] (let [t (table)] (.add ^ArrayList (:dense t) init) t)))
+
+(defn- table-set! [t ^long idx v]
   (when (neg? idx) (malformed "negative id" {:id idx}))
-  (while (<= (.size t) idx) (.add t nil))
-  (.set t idx v))
+  (let [^ArrayList d (:dense t)]
+    (if (< (- idx (.size d)) max-gap)
+      (do (while (<= (.size d) idx) (.add d nil))
+          (.set d idx v))
+      (.put ^HashMap (:sparse t) idx v))))
 
-(defn- lookup [^ArrayList t what idx]
-  (or (when (and (int? idx) (<= 0 idx) (< idx (.size t))) (.get t idx))
+(defn- lookup [t what idx]
+  (or (when (and (int? idx) (<= 0 idx))
+        (let [^ArrayList d (:dense t)]
+          (or (when (< idx (.size d)) (.get d idx))
+              (.get ^HashMap (:sparse t) idx))))
       (malformed (str "unknown " what " id " (pr-str idx)) {:table what :id idx})))
 
 ;; ------------------------------------------------------------------
@@ -124,7 +139,7 @@
 (defn- new-state []
   {:names (table n/anonymous)
    :levels (table l/zero)
-   :exprs (ArrayList. 4096)
+   :exprs (table)
    :meta (volatile! nil)})
 
 (defn- nm [st idx] (lookup (:names st) "name" idx))
@@ -342,8 +357,14 @@
                         (merge {:kind :malformed-export} data {:line lineno})
                         ex))))))
 
-(defn- mutual-head? [d]
-  (and (= :def (:kind d)) (not= :safe (:safety d)) (> (count (:all d)) 1)))
+(defn- mutual-head?
+  "d opens a block environment::add_mutual admits: an unsafe or partial
+  definition declared with others, or a partial one alone (Lean adds partial
+  definitions only through add_mutual; add_definition would check one as
+  safe, without itself)."
+  [d]
+  (and (= :def (:kind d)) (not= :safe (:safety d))
+       (or (> (count (:all d)) 1) (= :partial (:safety d)))))
 
 (defn- group-mutual
   "items with each run of consecutive unsafe or partial definitions that

@@ -33,7 +33,7 @@
   ([nm ty v body] (k/let-expr nm ty v body false))
   ([nm ty v body nondep] (k/let-expr nm ty v body (boolean nondep))))
 (defn update-let [e ty v body] (k/update-let e ty v body))
-(defn let-nondep? [e] (k/let-nondep? e))
+(defn let-nondep? [e] (and (k/let? e) (k/let-nondep? e)))
 (defn lit-nat [n] (k/nat-lit n))
 (defn lit-str [s] (k/str-lit s))
 (defn mdata [data e] (k/mdata data e))
@@ -68,9 +68,12 @@
 (defn fvar? [e] (k/fvar? e))
 (defn mvar? [e] (k/mvar? e))
 
-(defn bvar-idx ^long [e] (k/bvar-idx e))
-(defn mvar-id ^long [e] (k/mvar-id e))
-(defn fvar-id ^long [e] (k/fvar-id e))
+;; Ansatz's Expr read a node's long field as 0 on a node without one, and code ported from it
+;; asks a node of any kind (an index argument that is not a free variable, say); the kernel's
+;; Expr keeps these ids in a field other nodes use for a child, so the kind is checked here.
+(defn bvar-idx ^long [e] (if (k/bvar? e) (k/bvar-idx e) 0))
+(defn mvar-id ^long [e] (if (k/mvar? e) (k/mvar-id e) 0))
+(defn fvar-id ^long [e] (if (k/fvar? e) (k/fvar-id e) 0))
 (defn sort-level [e] (k/sort-level e))
 (defn const-name [e] (k/const-name e))
 (defn const-levels [e] (k/const-levels e))
@@ -93,7 +96,7 @@
 (defn mdata-data [e] (k/o0 e))
 (defn mdata-expr [e] (k/mdata-expr e))
 (defn proj-type-name [e] (k/proj-struct-name e))
-(defn proj-idx ^long [e] (k/proj-idx e))
+(defn proj-idx ^long [e] (if (k/proj? e) (k/proj-idx e) 0))
 (defn proj-struct [e] (k/proj-struct e))
 
 ;; --- convenience constructors ------------------------------------------------------

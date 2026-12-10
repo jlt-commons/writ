@@ -34,8 +34,16 @@ The manifest covers these parts of an end-to-end code claim:
   equality, and the admission of declarations and inductive types, which
   generates every recursor itself and compares the exported ones against
   it. It requires nothing from `writ.prove` or `writ.solve`, and admits
-  Lean's own exports (`test/writ/kernel/acceptance_test.clj`).
+  Lean's own exports (`test/writ/kernel/acceptance_test.clj`). Its Nat and
+  string literal support evaluates `Nat.add`, `Nat.mod` and the rest by name,
+  so `writ.kernel.primitive` reserves those names, as lean4lean does: Nat and
+  Bool are admitted only with exactly their constructors, and each operation
+  only as a safe definition whose defining equations the kernel checks
+  definitionally. Any other declaration under a reserved name is refused.
   `writ.kernel.init-env` admits Lean's Init from its export.
+  Expression and universe metavariables exist in its terms only for the
+  untrusted meta layer (`writ.lean.*`); admission refuses any declaration
+  that holds one.
 - **Portable evidence:** `writ.bundle`, `writ.bundle.kernel`, `writ.canonical`,
   and `writ.hash`.
   Bundle decoding and content identity are checked, but replay remains the
@@ -157,3 +165,9 @@ Review the semantic effect of the change, run the proof and solver certificate
 tests, and update the affected hashes in `docs/trusted-base.edn` in the same
 change. Do not update a hash merely to make the suite pass: the updated manifest
 is the record that the trusted change was intentional.
+
+The kernel (`src/writ/kernel/`) is left out of CI's complexity limits. Its
+functions follow the structure of Lean 4's kernel and Ansatz's port of it, so
+each can be read side by side with the code it was ported from; splitting them
+to meet the limits would cost that, and every such change would be a trusted
+change.

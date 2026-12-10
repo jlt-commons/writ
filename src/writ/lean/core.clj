@@ -2104,7 +2104,7 @@
         index-positions (set (mapcat (fn [pos]
                                        (let [[head args] (e/get-app-fn-args (red/whnf environment (nth param-types pos) {}))
                                              ci (env/lookup environment (e/const-name head))]
-                                         (map #(dec (e/fvar-id %)) (drop (:num-params ci) args))))
+                                         (keep #(when (e/fvar? %) (dec (e/fvar-id %))) (drop (:num-params ci) args))))
                                      positions))]
     (vec (sort-by #(if (contains? index-positions %) 1 0) positions))))
 
