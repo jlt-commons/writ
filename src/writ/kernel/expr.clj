@@ -40,25 +40,24 @@
 ;;   SORT level | CONST name levels | APP fn arg | LAM/PI name type body info
 ;;   LET name type value body | NAT BigInt | STR string | MDATA data expr
 ;;   PROJ struct-name struct (index in lval) | BVAR, FVAR: index/id in lval
-(deftype Expr [^long tag ^long hash ^long range fvar? lparam? o0 o1 o2 o3 ^long lval]
+(deftype Expr [^long tag ^long hash ^long range ^long flags o0 o1 o2 o3]
   Object
   (equals [this o]
     (or (identical? this o)
         (and (instance? Expr o)
              (let [^Expr o o]
-               (and (== tag (.-tag o)) (== hash (.-hash o)) (== range (.-range o))
+               (and (== tag (.-tag o)) (== hash (.-hash o)) (== range (.-range o)) (== flags (.-flags o))
                     (case tag
-                      (0 11) (== lval (.-lval o))
+                      (0 11) (= o2 (.-o2 o))
                       (1 7 8) (= o0 (.-o0 o))
                       (2 3 9) (and (= o0 (.-o0 o)) (= o1 (.-o1 o)))
                       (4 5) (and (= o1 (.-o1 o)) (= o2 (.-o2 o)) (= o0 (.-o0 o)) (= o3 (.-o3 o)))
-                      6 (and (= o1 (.-o1 o)) (= o2 (.-o2 o)) (= o3 (.-o3 o)) (= o0 (.-o0 o))
-                             (== lval (.-lval o)))
-                      10 (and (== lval (.-lval o)) (= o0 (.-o0 o)) (= o1 (.-o1 o)))))))))
+                      6 (and (= o1 (.-o1 o)) (= o2 (.-o2 o)) (= o3 (.-o3 o)) (= o0 (.-o0 o)))
+                      10 (and (= o2 (.-o2 o)) (= o0 (.-o0 o)) (= o1 (.-o1 o)))))))))
   (hashCode [_] hash)
   (toString [_]
     (case tag
-      0 (str "#" lval)
+      0 (str "#" o2)
       1 (str "(Sort " o0 ")")
       2 (str o0 (when (seq o1) (str ".{" (clojure.string/join "," o1) "}")))
       3 (str "(" o0 " " o1 ")")
@@ -68,19 +67,20 @@
       7 (str o0)
       8 (pr-str o0)
       9 (str o1)
-      10 (str o1 "." lval)
-      11 (str "_fv" lval))))
+      10 (str o1 "." o2)
+      11 (str "_fv" o2))))
 
+;; flags: 1 has a free variable, 2 has a universe parameter, 4 a non-dependent let
 (defn tag ^long [^Expr e] (.-tag e))
 (defn hash-of ^long [^Expr e] (.-hash e))
 (defn loose-range ^long [^Expr e] (.-range e))
-(defn has-fvar? [^Expr e] (.-fvar? e))
-(defn has-lparam? [^Expr e] (.-lparam? e))
+(defn has-fvar? [^Expr e] (odd? (.-flags e)))
+(defn has-lparam? [^Expr e] (not (zero? (bit-and (.-flags e) 2))))
 (defn o0 [^Expr e] (.-o0 e))
 (defn o1 [^Expr e] (.-o1 e))
 (defn o2 [^Expr e] (.-o2 e))
 (defn o3 [^Expr e] (.-o3 e))
-(defn lval ^long [^Expr e] (.-lval e))
+(defn lval ^long [^Expr e] (if (== 6 (.-tag e)) (if (zero? (bit-and (.-flags e) 4)) 0 1) (.-o2 e)))
 
 (defn bvar? [e] (== BVAR (tag e)))
 (defn sort? [e] (== SORT (tag e)))
@@ -117,25 +117,25 @@
 (defn proj-idx ^long [e] (lval e))
 (defn proj-struct [e] (o1 e))
 
-(defn- mix ^long [^long a ^long b] (unchecked-add-int (unchecked-multiply-int a 31) b))
+(defn- mix ^long [^long a ^long b] (bit-and (+ (* a 31) b) 0xFFFFFFFF))
 
 (defn bvar [^long i]
   (when (neg? i) (throw (ex-info "a bound variable index is negative" {:index i})))
-  (Expr. BVAR (mix (hash i) BVAR) (inc i) false false nil nil nil nil i))
+  (Expr. BVAR (mix (hash i) BVAR) (inc i) 0 nil nil i nil))
 
 (defn sort [level]
-  (Expr. SORT (mix (hash level) SORT) 0 false (l/has-param? level) level nil nil nil 0))
+  (Expr. SORT (mix (hash level) SORT) 0 (if (l/has-param? level) 2 0) level nil nil nil))
 
 (defn const [nm levels]
   (let [levels (vec levels)]
-    (Expr. CONST (mix (mix (hash nm) (hash levels)) CONST) 0 false
-           (boolean (some l/has-param? levels)) nm levels nil nil 0)))
+    (Expr. CONST (mix (mix (hash nm) (hash levels)) CONST) 0
+           (if (some l/has-param? levels) 2 0) nm levels nil nil)))
 
 (defn app [^Expr f ^Expr a]
-  (Expr. APP (mix (mix (.-hash f) (.-hash a)) APP)
-         (max (.-range f) (.-range a))
-         (or (.-fvar? f) (.-fvar? a)) (or (.-lparam? f) (.-lparam? a))
-         f a nil nil 0))
+  (Expr. APP (bit-and (+ (* (+ (* (.-hash f) 31) (.-hash a)) 31) APP) 0xFFFFFFFF)
+         (let [r (.-range f), s (.-range a)] (if (< r s) s r))
+         (bit-or (.-flags f) (.-flags a))
+         f a nil nil))
 
 (defn- binder-nm [x]
   (cond (instance? writ.kernel.name.Name x) x
@@ -146,8 +146,8 @@
 (defn- binder [t nm ^Expr ty ^Expr body info]
   (Expr. t (mix (mix (.-hash ty) (.-hash body)) t)
          (max (.-range ty) (max 0 (dec (.-range body))))
-         (or (.-fvar? ty) (.-fvar? body)) (or (.-lparam? ty) (.-lparam? body))
-         (binder-nm nm) ty body (or info :default) 0))
+         (bit-and (bit-or (.-flags ty) (.-flags body)) 3)
+         (binder-nm nm) ty body (or info :default)))
 
 (defn lam [nm ty body info] (binder LAM nm ty body info))
 (defn pi [nm ty body info] (binder PI nm ty body info))
@@ -157,31 +157,27 @@
   ([nm ^Expr ty ^Expr v ^Expr body nondep?]
    (Expr. LET (mix (mix (mix (.-hash ty) (.-hash v)) (.-hash body)) LET)
           (max (.-range ty) (max (.-range v) (max 0 (dec (.-range body)))))
-          (or (.-fvar? ty) (.-fvar? v) (.-fvar? body))
-          (or (.-lparam? ty) (.-lparam? v) (.-lparam? body))
-          (binder-nm nm) ty v body (if nondep? 1 0))))
+          (+ (bit-and (bit-or (.-flags ty) (bit-or (.-flags v) (.-flags body))) 3) (if nondep? 4 0))
+          (binder-nm nm) ty v body)))
 
 (defn nat-lit
   "A Nat literal; negative values cannot be a Nat, and are refused."
   [k]
   (let [k (bigint k)]
     (when (neg? k) (throw (ex-info "a Nat literal must be non-negative" {:value k})))
-    (Expr. NAT (mix (hash k) NAT) 0 false false k nil nil nil 0)))
+    (Expr. NAT (mix (hash k) NAT) 0 0 k nil nil nil)))
 
-(defn str-lit [^String s] (Expr. STR (mix (hash s) STR) 0 false false s nil nil nil 0))
+(defn str-lit [^String s] (Expr. STR (mix (hash s) STR) 0 0 s nil nil nil))
 
 (defn mdata [data ^Expr e]
-  (Expr. MDATA (mix (.-hash e) MDATA) (.-range e) (.-fvar? e) (.-lparam? e) data e nil nil 0))
+  (Expr. MDATA (mix (.-hash e) MDATA) (.-range e) (bit-and (.-flags e) 3) data e nil nil))
 
 (defn proj [nm ^long i ^Expr s]
   (when (neg? i) (throw (ex-info "a projection index is negative" {:index i})))
-  (Expr. PROJ (mix (unchecked-add-int (unchecked-add-int (unchecked-multiply-int (hash nm) 31)
-                                                          (unchecked-multiply-int (hash i) 17))
-                                       (.-hash s))
-                   PROJ)
-         (.-range s) (.-fvar? s) (.-lparam? s) nm s nil nil i))
+  (Expr. PROJ (mix (bit-and (+ (* (hash nm) 31) (* (hash i) 17) (.-hash s)) 0xFFFFFFFF) PROJ)
+         (.-range s) (bit-and (.-flags s) 3) nm s i nil))
 
-(defn fvar [^long id] (Expr. FVAR (mix (hash id) FVAR) 0 true false nil nil nil nil id))
+(defn fvar [^long id] (Expr. FVAR (mix (hash id) FVAR) 0 1 nil nil id nil))
 
 ;; --- rebuilding with new children, the node itself when nothing changed ------
 
