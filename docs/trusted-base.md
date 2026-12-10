@@ -26,6 +26,11 @@ The manifest covers these parts of an end-to-end code claim:
 - **Proof meaning and replay:** `writ.prove` and its term, translation, rewrite,
   induction-scheme, symbolic-evaluation, SMT, and replay namespaces. The search
   heuristics are untrusted, but the semantics they share with replay are not.
+  That includes how a totality law takes a call: a recursive call of the
+  fn it is about, and a call of a fn already proved total, is replaced by
+  some value of the callee's return type only once its arguments are
+  shown to fit the callee's parameter types and `:requires`. The recursive
+  case rests on the static check's descent proof.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

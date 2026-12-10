@@ -25,7 +25,10 @@
       (is (= :test (:evidence (law-result r 'smallest-first)))))
     (testing "the report counts them"
       ;; seven laws, the graph's two edges and a witness for each step
-      (is (= {:require :tested :proved 10 :general 6 :tested 1 :laws 11} (:proof r)))
+      (is (= {:require :tested :proved 10 :general 6 :tested 1 :laws 11
+              ;; insert and isort walk a list, so their totality is tested
+              :total {:proved 0 :tested 2 :fns 2}}
+             (:proof r)))
       (is (str/includes? (:message r) "(6 for every input, 4 on particular values)"))
       (is (str/includes? (:message r) "10 of 11 laws proved"))
       (is (str/includes? (:message r) "tested (the spec asks for no proof): smallest-first")))))
@@ -62,7 +65,7 @@
 
 (deftest proof-options-are-checked-when-the-spec-loads
   (is (str/includes? (expansion-error '(writ.spec/spec my.ns {:require :sure}))
-                     ":require must be :proved or :tested"))
+                     ":require must be :total, :proved or :tested"))
   (is (str/includes? (expansion-error '(writ.spec/spec my.ns {:strict true}))
                      "unknown options"))
   (is (str/includes? (expansion-error '(writ.spec/spec my.ns {:test :yes}))

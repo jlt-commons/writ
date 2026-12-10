@@ -81,15 +81,23 @@
                    :law (update e :laws conj v))))
   nil)
 
+(def ^:dynamic *unprobed*
+  "True while a law runs whose trials say nothing of which cases the
+  code's laws try: a totality law, which runs the fn on any input of its
+  ann, not on the cases a law about its meaning picks."
+  false)
+
 (def levels
   "What a law's evidence may be, strongest first.  A law is proved when the
   prover proves it, when it is closed and evaluates to true, or when an
-  existential has a witness; tested when it only ran on generated inputs."
-  [:proved :tested])
+  existential has a witness; tested when it only ran on generated inputs.
+  :total asks for proof of every law, each signed fn's totality included,
+  which :proved leaves tested."
+  [:total :proved :tested])
 
 (defn check-level! [where lv]
   (when-not (some #{lv} levels)
-    (fail! where ": :require must be :proved or :tested, had: " (pr-str lv))))
+    (fail! where ": :require must be :total, :proved or :tested, had: " (pr-str lv))))
 
 (defn contract-fn!
   "Check an ann's :requires or :ensures: (fn [arg ...] test), taking n

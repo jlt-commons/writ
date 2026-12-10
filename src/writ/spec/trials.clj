@@ -3,7 +3,7 @@
   alone, before the code."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [writ.spec.surface :refer [registry source-url]]
+            [writ.spec.surface :refer [*unprobed* registry source-url]]
             [writ.spec.prop :refer [conforms? desugar]]
             [writ.spec.gen :refer [draw par-map]]
             [writ.spec.laws :refer [calls-target? evaluator holds law-atoms leading-foralls qualify
@@ -182,7 +182,7 @@
         fresh (atom {})
         used (atom {})
         st {:ctx ctx :opts opts :dir dir :kept kept :code code :fresh fresh :used used}
-        out (par-map #(law-more-trials st %) rs)]
+        out (par-map #(binding [*unprobed* (boolean (:totality %))] (law-more-trials st %)) rs)]
     (when (and f (seq @fresh))
       (try (.mkdirs (io/file dir))
            ;; only what this run read or made: an entry for old code is dropped

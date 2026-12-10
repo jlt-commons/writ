@@ -1056,6 +1056,11 @@ confirm it, then without one.
 - ``the spec says `f` calls `g`, but ns defines no fn `g` `` / ``the spec
   gives `f` a call set, but ns defines no fn `f` `` - define it or fix
   the spelling; the spec names the structure.
+- ``law `f:total` fails for ...`` - `f` throws on an input its ann admits
+  (the line shows what it threw). Fix the code, or, if that input is truly
+  outside what `f` is for, narrow its domain with `:requires` or a
+  refinement in the spec; don't add a `throws?` law to make the obligation
+  go away unless throwing there is the intended behaviour.
 - ``law `x` fails for ...`` - the implementation is wrong for that input;
   see [Reading a report](#reading-a-report).
 - ``law `x` is thinly tested: its hypothesis held in N of M trials`` - the

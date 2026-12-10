@@ -14,7 +14,7 @@
 
 (deftest a-spec-of-examples-leaves-every-other-status-open
   (let [r (spec/check 'fetch.examples-spec {:seed 42})]
-    (is (every? #(= :evaluated (:status %)) (:laws r)) "every example holds...")
+    (is (every? #(= :evaluated (:status %)) (remove :totality (:laws r))) "every example holds...")
     (is (str/includes? (:message r)
                        (str "the spec does not pin down `classify`: every law still holds when it "
                             "returns a different value whenever `status` is not one of 200, 301, 404, 429, 503"))

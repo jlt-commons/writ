@@ -7,7 +7,8 @@
 
 (spec writ.spec-demo.counter)
 
-(ann step [(Tuple Keyword Int) -> (Tuple Keyword Int)])
+(ann step [(Tuple Keyword Int) -> (Tuple Keyword Int)]
+  {:requires (fn [c] (contains? #{:Low :High} (first c)))})
 
 (refine LowBand  [c (Tuple Keyword Int)] (and (= :Low (first c)) (<= 0 (second c)) (<= (second c) 4)))
 (refine HighBand [c (Tuple Keyword Int)] (and (= :High (first c))

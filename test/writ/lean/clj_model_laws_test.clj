@@ -326,13 +326,17 @@
     (is (= :kernel-checked (:status (k 'clamp-stays-in-range))))
     (is (= :kernel-checked (:status (k 'double-all-keeps-the-count))))
     (is (= [:not-checked :script-failed] ((juxt :status :reason) (k 'total-is-not-negative))))
+    (testing "each signed fn's totality law goes to the kernel like any other law"
+      (is (= :kernel-checked (:status (k 'add:total))))
+      (is (= :kernel-checked (:status (k 'double-all:total))))
+      (is (= [:not-checked :script-failed] ((juxt :status :reason) (k 'total:total)))))
     (testing "a law writ only tested is attempted too, and keeps writ's status"
       (is (= :kernel-checked (:status (k 'a-label-is-a-string))))
       (is (= :kernel-checked (:status (k 'an-area-is-not-negative))))
       (is (#{:tested :unproved} (:status (by 'a-label-is-a-string))))))
-  (is (= {:checked 5 :tested-checked 2 :laws 6 :not-checked {:script-failed 1}} (:kernel @report)))
-  (is (str/includes? (:message @report) "5 of 6 laws checked by writ's kernel"))
-  (is (re-find #"proved by the kernel, though writ only tested them \(2[^)]*\): a-label-is-a-string, an-area-is-not-negative"
+  (is (= {:checked 10 :tested-checked 4 :laws 12 :not-checked {:script-failed 2}} (:kernel @report)))
+  (is (str/includes? (:message @report) "10 of 12 laws checked by writ's kernel"))
+  (is (re-find #"proved by the kernel, though writ only tested them \(4[^)]*\): a-label-is-a-string, an-area-is-not-negative, double-all:total, label:total"
                (:message @report)))
   (testing "the statuses and :require are as they are without :kernel"
     (let [plain (spec/check 'writ.spec-demo.kernel-laws-spec {})]
@@ -345,8 +349,8 @@
   (let [r (spec/check 'writ.spec-demo.kernel-laws-spec {:kernel {:attempt :proved}})
         by (into {} (map (juxt :law :kernel)) (:laws r))]
     (is (= [:not-checked :not-proved] ((juxt :status :reason) (by 'a-label-is-a-string))))
-    (is (= {:checked 3 :tested-checked 0 :laws 6 :not-checked {:not-proved 2 :script-failed 1}} (:kernel r)))
-    (is (str/includes? (:message r) "3 of 6 laws checked by writ's kernel"))))
+    (is (= {:checked 6 :tested-checked 0 :laws 12 :not-checked {:not-proved 4 :script-failed 2}} (:kernel r)))
+    (is (str/includes? (:message r) "6 of 12 laws checked by writ's kernel"))))
 
 (deftest a-law-writ-did-not-hold-is-not-attempted
   (kl/ensure-session!)
@@ -403,13 +407,14 @@
       (is (= (str (.getName (io/file bundle-path)) ".kernel.edn") (get-in b [:kernel :file])))
       (is (= (writ.hash/sha256 ev) (get-in b [:kernel :sha256])))
       (is (= #{'add-commutes 'clamp-stays-in-range 'double-all-keeps-the-count
-               'a-label-is-a-string 'an-area-is-not-negative}
+               'a-label-is-a-string 'an-area-is-not-negative
+               'add:total 'clamp:total 'double-all:total 'label:total 'shape-area:total}
              (set (get-in b [:kernel :laws]))))
       (is (not (contains? (:kernel b) :export)))
       (is (< (count (slurp bundle-path)) (count ev))))
     (is (:ok r) (pr-str (select-keys r [:error :detail])))
     (is (= (set (get-in b [:kernel :laws])) (set (:kernel-checked r))))
-    (is (= #{'a-label-is-a-string 'an-area-is-not-negative} (set (:kernel-tested r)))
+    (is (= #{'a-label-is-a-string 'an-area-is-not-negative 'double-all:total 'label:total} (set (:kernel-tested r)))
         "the laws writ only tested, which the bundle does not replay")
     (testing "a bundle value is checked against the file opts name"
       (is (= (set (:kernel-checked r)) (set (:kernel-checked (bundle/verify b {:kernel-file kf}))))))

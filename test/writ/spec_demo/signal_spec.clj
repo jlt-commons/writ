@@ -8,7 +8,8 @@
 
 (spec writ.spec-demo.signal {:require :proved})
 
-(ann tick [(Tuple Keyword Nat) -> (Tuple Keyword Nat)])
+(ann tick [(Tuple Keyword Nat) -> (Tuple Keyword Nat)]
+  {:requires (fn [light] (contains? #{:Green :Yellow :Red} (first light)))})
 
 (refine Green  [l (Tuple Keyword Nat)] (and (= :Green (first l)) (<= (second l) GREEN)))
 (refine Yellow [l (Tuple Keyword Nat)] (and (= :Yellow (first l)) (<= (second l) YELLOW)))
