@@ -9,18 +9,29 @@
                                      shard i of n taking every nth test
 
   Exits non-zero on any failure."
-  (:require [clojure.java.shell :as sh]
+  (:require [clojure.java.io :as io]
+            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :as t]))
 
 (def test-namespaces
-  '[writ.check-test writ.lower-test writ.book-test writ.measure-test writ.termination-test writ.loop-test writ.gaps-test writ.spec-test writ.prove-test writ.evidence-test
-    writ.graph-test writ.solve-test writ.symbolic-test writ.proof-test writ.flow-test writ.shell-test
-    writ.bench-test writ.domain-test writ.record-test writ.assume-test writ.frame-test writ.entity-test writ.ensures-test writ.throws-test writ.elicit-test writ.actors-test writ.starved-test writ.speed-test writ.vet-test writ.compose-test writ.draws-test writ.contract-replay-test writ.bundle-test writ.assumption-profile-test writ.reuse-test writ.trusted-base-test writ.total-test])
+  "Every namespace in a test/**/*_test.clj file, so a new test file runs without being listed."
+  (->> (file-seq (io/file "test"))
+       (map str)
+       (filter #(str/ends-with? % "_test.clj"))
+       sort
+       (keep #(second (re-find #"\(ns\s+([^\s)]+)" (slurp %))))
+       (mapv symbol)))
 
 (def ^:private shards
   "How many processes a slow namespace is split over."
   '{writ.starved-test 4, writ.prove-test 3, writ.proof-test 2, writ.spec-test 2, writ.graph-test 2})
+
+(def ^:private together
+  "Namespaces run in one process.  Each of these admits Lean's Init
+  (writ.kernel.init-env), half a minute of work a process does once."
+  '[[writ.kernel.acceptance-test writ.kernel.soundness-test writ.kernel.admission-test
+     writ.kernel.reduce-test writ.kernel.typechecker-test]])
 
 (defn- parse-task
   "\"ns\" or \"ns:i/n\" as [ns i n]."
@@ -52,10 +63,12 @@
   "Each task in a jolt process of its own, jobs at a time, the slow ones
   first; a task's output is printed whole when it fails."
   [jobs]
-  (let [tasks (vec (for [nm (sort-by #(- (get shards % 1)) test-namespaces)
-                         :let [n (get shards nm 1)]
-                         i (range n)]
-                     (if (= 1 n) (str nm) (str nm ":" i "/" n))))
+  (let [grouped (set (apply concat together))
+        tasks (into (mapv #(mapv str %) together)
+                    (for [nm (sort-by #(- (get shards % 1)) (remove grouped test-namespaces))
+                          :let [n (get shards nm 1)]
+                          i (range n)]
+                      [(if (= 1 n) (str nm) (str nm ":" i "/" n))]))
         next-i (atom -1)
         lock (Object.)
         results (atom [])
@@ -65,12 +78,12 @@
                    (when (< k (count tasks))
                      (let [task (nth tasks k)
                            t0 (System/currentTimeMillis)
-                           {:keys [out err exit]} (sh/sh (or (System/getenv "JOLT") "jolt") "-M:test" "--run" task)
+                           {:keys [out err exit]} (apply sh/sh (or (System/getenv "JOLT") "jolt") "-M:test" "--run" task)
                            line (last (filter #(str/starts-with? % "WRIT-RESULT ") (str/split-lines (str out))))
                            c (when line (read-string (subs line (count "WRIT-RESULT "))))
                            ok? (and c (zero? exit) (zero? (+ (:fail c) (:error c))))]
                        (locking lock
-                         (println (format "%-28s %4ds  %s" task (quot (- (System/currentTimeMillis) t0) 1000)
+                         (println (format "%-28s %4ds  %s" (str/join " " task) (quot (- (System/currentTimeMillis) t0) 1000)
                                           (if c (str (:test c) " tests, " (:fail c) " failures, " (:error c) " errors")
                                               (str "exit " exit))))
                          (when-not ok? (println out) (println err)))

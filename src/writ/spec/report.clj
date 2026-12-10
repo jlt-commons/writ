@@ -2,6 +2,7 @@
   "The text of a check's report."
   (:require [clojure.walk :as walk]
             [clojure.string :as str]
+            [writ.lean.clj-model.reasons :as reasons]
             [writ.spec.plan :refer [sig-str]]))
 
 ;; --- check ---------------------------------------------------------------------
@@ -129,6 +130,26 @@
            nil)
          (report-tested-laws proof laws)
          (report-totality proof laws))))
+
+(def ^:private kernel-reasons reasons/reasons)
+
+(defn- report-kernel
+  "How many laws writ's kernel checked, when the check asked (:kernel), the
+  ones among them writ only tested, and why the others were not."
+  [{:keys [kernel laws]}]
+  (when kernel
+    (let [only-tested (keep #(when (and (= :kernel-checked (get-in % [:kernel :status]))
+                                        (not= :proved (:status %)))
+                               (:law %))
+                            laws)]
+      (str "\n  " (:checked kernel) " of " (:laws kernel) " laws checked by writ's kernel"
+           (when (seq only-tested)
+             (str "\n    proved by the kernel, though writ only tested them (" (count only-tested)
+                  "; their status is still writ's): " (str/join ", " only-tested)))
+           (apply str (for [[reason n] (:not-checked kernel)
+                            :let [ls (keep #(when (= reason (get-in % [:kernel :reason])) (:law %)) laws)]]
+                        (str "\n    not checked, " (get kernel-reasons reason (name reason)) " (" n "): "
+                             (str/join ", " ls))))))))
 
 (defn- report-profiles
   "The quantifier instantiation profile of each law that has one."
@@ -560,6 +581,7 @@
   (str (report-head report)
        (report-reuse report)
        (report-proof-count report)
+       (report-kernel report)
        (report-profiles report)
        (report-law-notes report)
        (report-open-questions report)

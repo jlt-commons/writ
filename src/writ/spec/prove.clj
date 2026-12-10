@@ -29,7 +29,7 @@
    "writ/spec/prove.clj" "writ/spec/obligations.clj" "writ/spec/trials.clj" "writ/spec/probe.clj"
    "writ/spec/check.clj"
    "writ/prove.clj" "writ/prove/term.clj" "writ/prove/rewrite.clj"
-   "writ/prove/rewrite/rules.clj" "writ/prove/rewrite/linear.clj" "writ/prove/rewrite/known.clj"
+   "writ/pattern.clj" "writ/prove/rewrite/rules.clj" "writ/prove/rewrite/linear.clj" "writ/prove/rewrite/known.clj"
    "writ/prove/rewrite/maps.clj" "writ/prove/translate.clj"
    "writ/prove/scheme.clj" "writ/prove/check.clj" "writ/prove/smt.clj" "writ/prove/symbolic.clj"
    "writ/prove/symbolic/value.clj" "writ/prove/symbolic/coll.clj" "writ/prove/symbolic/fns.clj"
@@ -48,11 +48,13 @@
 (defn spit-whole!
   "Write text to file f whole: to a file of its own first, then renamed
   over f, so two checks writing one cache at once leave one of their
-  files, never the two run together, and a reader never sees half of one."
+  files, never the two run together, and a reader never sees half of one.
+  f's directory is made when it is not there."
   [f text]
   (let [f (io/file f)
         parent (or (.getParentFile f) (io/file "."))
         tmp (io/file parent (str (.getName f) "." (java.util.UUID/randomUUID) ".tmp"))]
+    (.mkdirs parent)
     (try (spit tmp text)
          (when-not (.renameTo tmp f)
            (throw (ex-info (str "could not write " f) {})))

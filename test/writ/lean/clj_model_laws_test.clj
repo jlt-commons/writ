@@ -1,0 +1,513 @@
+(ns writ.lean.clj-model-laws-test
+  "writ's laws taken to the kernel: a law as a goal about the Clojure model
+  (writ.lean.clj-model.laws), proved by the model's script and checked by writ.kernel; the
+  check's :kernel option; and the bundle's kernel evidence, checked again by
+  writ.bundle.kernel and refused when tampered with."
+  (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing use-fixtures]]
+            [writ.bundle :as bundle]
+            [writ.canonical :as canonical]
+            [writ.hash]
+            [writ.lean.clj-model.laws :as kl]
+            [writ.lean.core-support :as core-support]
+            [writ.spec :as spec]
+            [writ.spec-demo.kernel-laws]
+            [writ.spec-demo.kernel-trees]
+            [writ.spec-demo.kernel-throws]
+            [writ.spec-demo.kernel-unreadable]
+            [writ.spec-demo.ref]))
+
+(use-fixtures :once core-support/isolated-session)
+
+(def ^:private K 'writ.spec-demo.kernel-laws)
+(defn- f [s] (symbol (str K) (str s)))
+
+(def ^:private budget
+  "These tests are about verdicts, not speed. The budget is wall-clock time, and CI's runners
+   are two to three times slower than a laptop, so the default 60 s would make a verdict depend
+   on the machine. A-law-past-its-budget-is-not-checked still checks the budget itself."
+  {:budget-ms 600000})
+
+(defn- check [law prop & [tenv opts]]
+  (kl/ensure-session!)
+  (kl/check-law K law prop (or tenv {}) (merge budget opts)))
+
+;; ── Types and forms ─────────────────────────────────────────────────────────────────────
+
+(defn- refusal [prop & [tenv]]
+  (try (kl/law-fn prop (or tenv {})) nil
+       (catch clojure.lang.ExceptionInfo ex [(:writ.lean.clj-model.laws/reason (ex-data ex)) (ex-message ex)])))
+
+(deftest a-law-becomes-one-fn-per-representation
+  (testing "a list is a vector, a list, a lazy seq or nil, as writ draws it"
+    (let [fs (kl/law-fn '(forall [xs (List Nat)] (= (count xs) (count xs))) {})]
+      (is (= 4 (count fs)))
+      (is (= [1 1 1 0] (map (comp count :codecs) fs)))))
+  (testing "a record's optional field is absent, nil or a value"
+    (is (= 3 (count (kl/law-fn '(forall [r {:a Nat :b (Opt Int)}] (= r r)) {})))))
+  (testing "a tagged data type, one case per constructor; a refinement, its base and predicate"
+    (is (= 2 (count (kl/law-fn '(forall [s Shape] (= s s))
+                               {'Shape {:ctors {'circle {:fields ['Nat]} 'rect {:fields ['Nat 'Nat]}} :params []}}))))
+    (let [[g] (kl/law-fn '(forall [x Small] (< x 9))
+                         {:writ.spec/refines {'Small {:var 'x :base 'Int :pred '(< -5 x 5)}}})]
+      (is (str/includes? (pr-str (:fn g)) "(< -5 x 5)"))))
+  (testing "what the route does not take"
+    (is (= :out-of-scope (first (refusal '(forall [x Nat] (exists [y Nat] (= x y)))))))
+    (is (nil? (refusal '(forall [g (-> Nat Nat)] (= g g)))) "a forall over fns is taken")
+    (is (= :unsupported-type (first (refusal '(forall [a (Opt (Opt (Opt Nat))), b (List Nat), c (List Int)] (= a a))))))
+    (is (= :unsupported-type (first (refusal '(forall [m (Map Double Int)] (= m m)))))
+        "a map keyed by doubles: no kernel equality of its keys keeps them distinct as Jolt does")
+    (is (= :unsupported-type (first (refusal '(forall [s (Set (Vec Int))] (= s s))))))
+    (is (= :unsupported-type (first (refusal '(forall [t Rose] (= t t))
+                                             {'Rose {:ctors {'rose {:fields ['Int '(List Rose)]}} :params []}})))
+        "a data type recursive through another type")
+    (is (= :unsupported-type (first (refusal '(forall [r Built] (= r r))
+                                             {:writ.spec/refines {'Built {:var 'r :base '{:a Int} :pred '(map? r) :build 'mk}}})))
+        "a refinement built by a fn: its values are what the fn makes")
+    (is (= :unsupported-type (first (refusal '(forall [m Nicked] (= m m))
+                                             {:writ.spec/refines {'Nicked {:var 'm :base '{:a Int :b (Opt Int)}
+                                                                           :pred '(nil? (:b m))}}})))
+        "a refinement that pins an optional field: writ assocs it, last, out of key order"))
+  (testing "pinning a field that is always there keeps the key order: it is taken"
+    (is (= 3 (count (kl/law-fn '(forall [m Fresh] (= m m))
+                               {:writ.spec/refines {'Fresh {:var 'm :base '{:a Int :b (Opt Int)}
+                                                            :pred '(zero? (:a m))}}}))))))
+
+(deftest compound-values-have-one-parameter
+  (doseq [[t n] '[[(Map Keyword Int) 1] [(Set Int) 1] [(Index :id {:id Int :name String}) 1] [Double 1] [Any 1]
+                  [(List {:id Nat :tag Keyword}) 4] [(Vec (Tuple Int String)) 1] [(List (List Int)) 4]
+                  [Tree 1] [{:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int} 1]]]
+    (let [fs (kl/law-fn (list 'forall ['x t] '(= x x))
+                        {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}})]
+      (is (= n (count fs)) (pr-str t))
+      (is (every? #(<= (count (:codecs %)) 1) fs) (pr-str t))))
+  (testing "a refinement inside a collection is a hypothesis over its elements"
+    (let [[g] (kl/law-fn '(forall [xs (Vec Small)] (= xs xs))
+                         {:writ.spec/refines {'Small {:var 'x :base 'Int :pred '(< -5 x 5)}}})]
+      (is (str/includes? (pr-str (:fn g)) "every?")))))
+
+;; ── Checking a law ──────────────────────────────────────────────────────────────────────
+
+(deftest small-laws-are-kernel-checked
+  (doseq [[law prop tenv] [['commutes (list 'forall '[a Nat, b Nat] (list '= (list (f 'add) 'a 'b) (list (f 'add) 'b 'a)))]
+                           ['in-range (list 'forall '[x Int, lo Int, hi Int]
+                                            (list '=> '(<= lo hi) (list '<= 'lo (list (f 'clamp) 'x 'lo 'hi) 'hi)))]
+                           ['count-kept (list 'forall '[xs (List Nat)] (list '= (list 'count (list (f 'double-all) 'xs)) '(count xs)))]
+                           ['a-string (list 'forall '[r {:name String :n Nat}] (list 'string? (list (f 'label) 'r)))]
+                           ['an-area (list 'forall '[s Shape] (list '<= 0 (list (f 'shape-area) 's)))
+                            {'Shape {:ctors {'circle {:fields ['Nat]} 'rect {:fields ['Nat 'Nat]}} :params []}}]
+                           ['keyword-kept '(forall [k Keyword, xs (Vec Int)] (and (keyword? k) (vector? xs)))]
+                           ['small (list 'forall '[x Small] (list '< (list (f 'add) 'x 'x) 10))
+                            {:writ.spec/refines {'Small {:var 'x :base 'Int :pred '(< -5 x 5)}}}]
+                           ['a-map '(forall [m (Map Keyword Int)] (map? m))]
+                           ['a-set '(forall [s (Set Int)] (set? s))]
+                           ['a-double '(forall [d Double] (number? d))]
+                           ['records (list 'forall '[xs (List {:id Nat :tag Keyword})]
+                                           '(= (count xs) (count (map :id xs))))]
+                           ['a-tree '(forall [t Tree] (keyword? (first t)))
+                            {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}}]
+                           ['any '(forall [x Any] (some? x))]]]
+    (let [r (check law prop tenv)]
+      (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r)))
+      (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
+
+(deftest a-law-that-does-not-hold-is-not-checked
+  (let [r (check 'wrong (list 'forall '[a Nat] (list '= (list (f 'add) 'a 1) 'a)))]
+    (is (= :not-checked (:kernel r)))
+    (is (= :script-failed (:reason r)))))
+
+(deftest a-law-past-its-budget-is-not-checked
+  (let [r (check 'slow (list 'forall '[xs (List Nat)] (list '= (list 'count (list (f 'double-all) 'xs)) '(count xs)))
+                 {} {:budget-ms 1})]
+    (is (= [:not-checked :budget] [(:kernel r) (:reason r)]))))
+
+(deftest a-failure-before-the-proof-is-an-error-not-a-script-failure
+  (let [r (do (kl/ensure-session!)
+              (kl/check-law 'writ.spec-demo.no-such-spec 'missing '(forall [x Nat] (= x x)) {} {}))]
+    (is (= :not-checked (:kernel r)))
+    (is (= :error (:reason r)) (pr-str r))))
+
+(deftest a-source-file-that-does-not-read-is-an-error-not-a-truncation
+  (testing "every fn of a file the reader stops in is an :error naming the file and line,
+            the ones read before the bad form included (a later one could redefine them)"
+    (doseq [fname '[after before]]
+      (let [r (do (kl/ensure-session!)
+                  (kl/check-law 'writ.spec-demo.kernel-unreadable 'law
+                                (list 'forall '[x Nat] (list '= (list (symbol "writ.spec-demo.kernel-unreadable" (str fname)) 'x)
+                                                             (list (symbol "writ.spec-demo.kernel-unreadable" (str fname)) 'x)))
+                                {} {}))]
+        (is (= [:not-checked :error] [(:kernel r) (:reason r)]) (pr-str fname r))
+        (is (str/includes? (str (:detail r)) "kernel_unreadable.clj") (:detail r))
+        (is (str/includes? (str (:detail r)) "line 8") (:detail r))))))
+
+(deftest a-changed-source-is-read-again
+  (testing "a fn modelled once is modelled from its source as it is now, not as first read"
+    (let [prop '(forall [x Nat] (= (writ.spec-demo.kernel-unreadable/before x) (+ x 1)))
+          ns-forms @#'kl/ns-forms
+          defn-form (fn [body] {'before (list 'defn 'before '[n] body)})]
+      (kl/ensure-session!)
+      (try
+        (swap! ns-forms assoc 'writ.spec-demo.kernel-unreadable (defn-form '(+ n 1)))
+        (is (= :checked (:kernel (kl/check-law 'writ.spec-demo.kernel-unreadable 'law prop {} {}))))
+        (swap! ns-forms assoc 'writ.spec-demo.kernel-unreadable (defn-form '(+ n 2)))
+        (is (not= :checked (:kernel (kl/check-law 'writ.spec-demo.kernel-unreadable 'law prop {} {}))))
+        (finally (kl/forget-sources!))))))
+
+(deftest a-fn-with-no-source-is-refused-not-assumed
+  (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/same x) x)))]
+    (is (= :not-checked (:kernel r)))
+    (is (= :unsupported-form (:reason r)))))
+
+(deftest recursion-over-a-recursive-data-value-is-not-run
+  (testing "the recursion templates read lists: the script is not run on a recursive data
+            value (it unfolded the encoding until the heap ran out)"
+    (let [r (check 'depth (list 'forall '[t Tree] '(<= 0 (writ.spec-demo.kernel-trees/depth t)))
+                   {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}})]
+      (is (= [:not-checked :script-failed] [(:kernel r) (:reason r)]) (pr-str r))
+      (is (re-find #"recursive data" (str (:detail r))))
+      (is (< (:ms r) 30000)))))
+
+(deftest a-refinement-inside-a-data-type-is-a-hypothesis
+  (let [[g] (kl/law-fn '(forall [as (Vec Alarm)] (vector? as))
+                       {'Alarm {:ctors {'alarm {:fields ['Any 'Every]}} :params []}
+                        :writ.spec/refines {'Every {:var 'e :base 'Any :pred '(or (nil? e) (int? e))}}})]
+    (is (str/includes? (pr-str (:fn g)) "(clojure.core/case (clojure.core/first"))))
+
+;; ── Value codecs in the evidence ──────────────────────────────────────────────────────
+
+(deftest evidence-over-value-codecs-verifies-on-init
+  (kl/ensure-session!)
+  (let [tenv {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}}
+        rs [{:law 'a-map :status :proved :prop '(forall [m (Map Keyword Int)] (map? m))}
+            {:law 'a-tree :status :proved :prop '(forall [t Tree] (keyword? (first t)))}
+            {:law 'any :status :proved :prop '(forall [x Any] (some? x))}]
+        {:keys [results evidence]} (kl/check-laws K rs tenv {})]
+    (is (every? #(= :kernel-checked (get-in % [:kernel :status])) results) (pr-str (map :kernel results)))
+    (testing "the export carries the codecs' inductives and encoders, and writ.bundle.kernel
+              admits them on Init and holds each theorem to its conformance statement"
+      (is (= {:ok true :kernel-checked '[a-map a-tree any]}
+             ((requiring-resolve 'writ.bundle.kernel/verify) evidence '#{a-map a-tree any}))))))
+
+;; ── Graph, step and termination laws ───────────────────────────────────────────────────
+
+(deftest graph-step-and-termination-laws-are-ordinary-laws
+  (kl/ensure-session!)
+  (let [p (list 'forall '[a Nat, b Nat] (list '= (list (f 'add) 'a 'b) (list (f 'add) 'b 'a)))
+        rs [{:law 'g:s:add :status :proved :graph 'g :total true :prop p}
+            {:law 'g:s:add:cases :status :proved :graph 'g :guard-law true :prop '(forall [a Nat] (not (and (< a 1) (> a 2))))}
+            {:law 'add:decreases:1 :status :proved :termination true :guard-law true
+             :prop '(forall [n Nat] (=> (pos? n) (and (<= 0 (dec n)) (< (dec n) n))))}
+            {:law 'held-at :status :proved :hypothesis-witness '[3] :prop p}
+            {:law 'g:s:add->t :status :proved :step-of 'g :prop '(exists [a Nat] (= a 3))}
+            {:law 'f:keeps-requires :status :proved :guard-law true :total true
+             :prop (list 'forall '[a Nat] (list 'vector? [(list (f 'add) 'a 'a)]))}]
+        by (into {} (map (juxt :law :kernel)) (:results (kl/check-laws K rs {} {})))]
+    (testing "a graph obligation, a guard's cases, a termination obligation and a law with a
+              hypothesis witness are each checked as the law they state"
+      (doseq [l '[g:s:add g:s:add:cases add:decreases:1 held-at]]
+        (is (= :kernel-checked (:status (by l))) (str l " " (pr-str (by l))))))
+    (testing "an exists (a step that is taken) is out of scope"
+      (is (= [:not-checked :out-of-scope "an exists"] ((juxt :status :reason :detail) (by 'g:s:add->t)))))
+    (testing "a component's :keeps-requires is out of scope: its meaning rests on writ's wrapping"
+      (is (= [:not-checked :out-of-scope] ((juxt :status :reason) (by 'f:keeps-requires))))
+      (is (re-find #":requires" (:detail (by 'f:keeps-requires)))))))
+
+(deftest a-check-takes-its-graph-obligations-and-refinements
+  (let [r (spec/check 'writ.spec-demo.account-spec {:seed 1 :kernel true})
+        by (into {} (map (juxt :law identity)) (:laws r))
+        k #(:kernel (by %))]
+    (testing "a law over a refinement of the spec (its predicate a form in the check's type env)"
+      (is (= :kernel-checked (:status (k 'withdraw-pays-out))) (pr-str (k 'withdraw-pays-out))))
+    (testing "an edge's landing law"
+      (is (= :kernel-checked (:status (k 'account:open:withdraw))) (pr-str (k 'account:open:withdraw)))
+      (is (= :kernel-checked (:status (k 'account:open:close))) (pr-str (k 'account:open:close))))
+    (testing "a witnessed step is not attempted"
+      (is (= :not-attempted (:reason (k 'account:open:close->closed)))))))
+
+;; ── throws? ───────────────────────────────────────────────────────────────────────────
+
+(deftest a-law-that-says-nothing-throws-is-checked
+  (testing "throws? is false where the model answers"
+    (let [[g] (kl/law-fn (list 'forall '[x Nat] (list 'not (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg 'x)))) {})]
+      (is (not (str/includes? (pr-str (:fn g)) "throws?")))))
+  (doseq [[law prop] [['nat-never-throws (list 'forall '[x Nat] (list 'not (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg 'x))))]
+                      ['add-never-throws (list 'forall '[a Int, b Int] (list '= false (list 'writ.spec/throws? (list (f 'add) 'a 'b))))]
+                      ['above-zero (list 'forall '[x Int] (list '=> '(<= 0 x) (list 'not (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg 'x)))))]]]
+    (let [r (check law prop)]
+      (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r))))))
+
+(deftest a-fn-named-throws?-that-is-not-writs-is-called
+  (binding [*ns* (create-ns 'writ.lean.clj-model-laws-test.refers-throws)]
+    (refer 'clojure.core)
+    (refer 'writ.spec :only '[throws?]))
+  (testing "the target's own throws? is a call, not writ's operator"
+    (let [[g] (kl/law-fn '(forall [x Nat] (not (writ.spec-demo.kernel-throws/throws? x))) {})]
+      (is (str/includes? (pr-str (:fn g)) "writ.spec-demo.kernel-throws/throws?")))
+    (let [r (do (kl/ensure-session!)
+                (kl/check-law 'writ.spec-demo.kernel-throws 'not-seven
+                              '(forall [x Nat] (not (writ.spec-demo.kernel-throws/throws? x))) {} {}))]
+      (is (not= :checked (:kernel r)) "false at 7, so never checked")))
+  (testing "a local named throws? shadows writ's"
+    (let [[g] (binding [kl/*spec-ns* 'writ.lean.clj-model-laws-test.refers-throws]
+                (kl/law-fn '(forall [x Nat] (let [throws? (fn [y] (= y 7))] (not (throws? x)))) {}))]
+      (is (str/includes? (pr-str (:fn g)) "(throws? x)"))))
+  (testing "writ's throws?, referred by its simple name in the spec's namespace, is writ's"
+    (let [[g] (binding [kl/*spec-ns* 'writ.lean.clj-model-laws-test.refers-throws]
+                (kl/law-fn '(forall [x Nat] (not (throws? (writ.spec-demo.kernel-throws/non-neg x)))) {}))]
+      (is (not (str/includes? (pr-str (:fn g)) "throws?"))))))
+
+;; a law of writ.spec-demo.ref's `at` (`(nth v i)`)
+(def ^:private R 'writ.spec-demo.ref)
+
+(deftest a-law-that-says-something-throws-is-checked-in-throw-mode
+  (testing "the model tells a throw from no claim, so a throw is shown"
+    (doseq [[law prop] [['negative-throws (list 'forall '[x Int] (list '= (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg 'x)) '(< x 0)))]
+                        ['always-throws (list 'forall '[x Nat] (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg (list '- -1 'x))))]
+                        ['a-negative-index-throws (list 'forall '[v (Vec Nat)] (list 'writ.spec/throws? (list 'writ.spec-demo.ref/at 'v -1)))]
+                        ['reading-a-short-vector (list 'forall '[v (Vec Nat), i Nat]
+                                                       (list '=> '(< i 1000) (list '= (list 'writ.spec/throws? (list 'writ.spec-demo.ref/at 'v 'i)) '(>= i (count v)))))]]]
+      (let [r (do (kl/ensure-session!) (kl/check-law R law prop {} {}))]
+        (is (= [:checked :throw] [(:kernel r) (:mode r)]) (str law " " (:reason r) " " (:detail r)))
+        (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
+  (testing "a throws law that does not hold is not checked"
+    (doseq [[law prop] [['zero-throws (list 'forall '[x Int] (list '= (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg 'x)) '(<= x 0)))]
+                        ['int-never-throws (list 'forall '[x Int] (list 'not (list 'writ.spec/throws? (list 'writ.spec-demo.kernel-throws/non-neg 'x))))]]]
+      (let [r (check law prop)]
+        (is (= [:not-checked :throws] [(:kernel r) (:reason r)]) (str law " " (:detail r))))))
+  (testing "past int range nth throws on Jolt whatever the count, so reading-past-the-end-throws
+            is false of a vector longer than 2^31: not checked"
+    (let [r (kl/check-law R 'reading-past-the-end-throws
+                          (list 'forall '[v (Vec Nat), i Nat] (list '= (list 'writ.spec/throws? (list 'writ.spec-demo.ref/at 'v 'i)) '(>= i (count v))))
+                          {} {})]
+      (is (= [:not-checked :throws] [(:kernel r) (:reason r)])))))
+
+;; laws of writ.spec-demo.kernel-throws: throws inside callbacks and recursion
+(def ^:private KT 'writ.spec-demo.kernel-throws)
+(defn- kt [s] (symbol (str KT) (str s)))
+
+(deftest a-throw-inside-a-callback-or-recursion-is-checked
+  (testing "a callback that throws on some element, eager (mapv) or realised by throws? (map),
+            and recursion that throws at its first step"
+    (doseq [[law prop] [['mapv-throws-on-a-negative
+                         (list 'forall '[xs (List Int)] (list '= (list 'writ.spec/throws? (list (kt 'all-non-neg) 'xs)) '(boolean (some neg? xs))))]
+                        ['map-throws-on-a-negative
+                         (list 'forall '[xs (List Int)] (list '= (list 'writ.spec/throws? (list 'map (kt 'non-neg) 'xs)) '(boolean (some neg? xs))))]
+                        ['countdown-throws-below-zero
+                         (list 'forall '[n Int] (list '=> '(< n 0) (list 'writ.spec/throws? (list (kt 'countdown) 'n))))]
+                        ['check-all-throws-on-a-negative-head
+                         (list 'forall '[x Int, xs (List Int)] (list '=> '(< x 0) (list 'writ.spec/throws? (list (kt 'check-all) '(cons x xs)))))]]]
+      (let [r (do (kl/ensure-session!) (kl/check-law KT law prop {} budget))]
+        (is (= [:checked :throw] [(:kernel r) (:mode r)]) (str law " " (:reason r) " " (:detail r)))
+        (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
+  (testing "a false law about a callback's or a recursion's throw is not checked"
+    (doseq [[law prop] [['mapv-always-throws (list 'forall '[xs (List Int)] (list 'writ.spec/throws? (list (kt 'all-non-neg) 'xs)))]
+                        ['mapv-throws-on-a-positive
+                         (list 'forall '[xs (List Int)] (list '= (list 'writ.spec/throws? (list (kt 'all-non-neg) 'xs)) '(boolean (some pos? xs))))]
+                        ['countdown-throws-at-zero
+                         (list 'forall '[n Int] (list '=> '(<= n 0) (list 'writ.spec/throws? (list (kt 'countdown) 'n))))]]]
+      (let [r (do (kl/ensure-session!) (kl/check-law KT law prop {} budget))]
+        (is (= [:not-checked :throws] [(:kernel r) (:reason r)]) (str law " " (:detail r)))))))
+
+;; ── The check's :kernel option and the bundle ───────────────────────────────────────────
+
+(def ^:private bundle-path
+  (str (System/getProperty "java.io.tmpdir") "/writ-kernel-laws-" (System/nanoTime) ".bundle"))
+
+(def ^:private report
+  (delay (spec/check 'writ.spec-demo.kernel-laws-spec {:kernel true :bundle bundle-path})))
+
+(deftest a-check-reports-each-law-the-kernel-checked
+  (let [by (into {} (map (juxt :law identity)) (:laws @report))
+        k #(:kernel (by %))]
+    (is (= :kernel-checked (:status (k 'add-commutes))))
+    (is (= :kernel-checked (:status (k 'clamp-stays-in-range))))
+    (is (= :kernel-checked (:status (k 'double-all-keeps-the-count))))
+    (is (= [:not-checked :script-failed] ((juxt :status :reason) (k 'total-is-not-negative))))
+    (testing "a law writ only tested is attempted too, and keeps writ's status"
+      (is (= :kernel-checked (:status (k 'a-label-is-a-string))))
+      (is (= :kernel-checked (:status (k 'an-area-is-not-negative))))
+      (is (#{:tested :unproved} (:status (by 'a-label-is-a-string))))))
+  (is (= {:checked 5 :tested-checked 2 :laws 6 :not-checked {:script-failed 1}} (:kernel @report)))
+  (is (str/includes? (:message @report) "5 of 6 laws checked by writ's kernel"))
+  (is (re-find #"proved by the kernel, though writ only tested them \(2[^)]*\): a-label-is-a-string, an-area-is-not-negative"
+               (:message @report)))
+  (testing "the statuses and :require are as they are without :kernel"
+    (let [plain (spec/check 'writ.spec-demo.kernel-laws-spec {})]
+      (is (= (map (juxt :law :status) (:laws plain)) (map (juxt :law :status) (:laws @report))))
+      (is (= (:ok plain) (:ok @report)))
+      (is (not-any? :kernel (:laws plain)))
+      (is (not (contains? plain :kernel))))))
+
+(deftest attempt-proved-takes-only-the-proved-laws
+  (let [r (spec/check 'writ.spec-demo.kernel-laws-spec {:kernel {:attempt :proved}})
+        by (into {} (map (juxt :law :kernel)) (:laws r))]
+    (is (= [:not-checked :not-proved] ((juxt :status :reason) (by 'a-label-is-a-string))))
+    (is (= {:checked 3 :tested-checked 0 :laws 6 :not-checked {:not-proved 2 :script-failed 1}} (:kernel r)))
+    (is (str/includes? (:message r) "3 of 6 laws checked by writ's kernel"))))
+
+(deftest a-law-writ-did-not-hold-is-not-attempted
+  (kl/ensure-session!)
+  (let [{:keys [results]} (kl/check-laws K [{:law 'broken :status :failed :prop '(forall [x Nat] (= x x))}] {} {})]
+    (is (= [:not-checked :not-attempted] ((juxt :status :reason) (:kernel (first results)))))))
+
+(defn- reid [b] (assoc b :id (canonical/content-id (dissoc b :id))))
+
+(def ^:private dir
+  (str (System/getProperty "java.io.tmpdir") "/writ-kernel-evidence-" (System/nanoTime)))
+
+(defn- write-copy!
+  "Write bundle b and kernel evidence text ev (none when nil) under name nm in dir; the
+  bundle's path."
+  [nm b ev]
+  (let [p (str dir "/" nm)]
+    (io/make-parents p)
+    (spit p (pr-str b))
+    (let [kf (bundle/kernel-evidence-file p (:kernel b))]
+      (.delete kf)
+      (when ev (spit kf ev)))
+    p))
+
+(defn- rebind
+  "Bundle b naming evidence text ev by its sha256, its id made again."
+  [b ev]
+  (reid (assoc-in b [:kernel :sha256] (writ.hash/sha256 ev))))
+
+(defn- edit-evidence
+  "Evidence text ev with its map changed by g."
+  [ev g]
+  (pr-str (g (edn/read-string ev))))
+
+(defn- tamper-theorem
+  "Evidence text ev with the last theorem record of its export changed by g."
+  [ev g]
+  (edit-evidence ev (fn [m]
+                      (let [lines (vec (str/split-lines (:export m)))
+                            i (last (keep-indexed (fn [i l] (when (str/starts-with? l "{\"thm\"") i)) lines))]
+                        (assoc m :export (str/join "\n" (update lines i #(json/write-str (g (json/read-str %))))))))))
+
+(defn- verify-with
+  "bundle/verify of bundle b with evidence text ev beside it."
+  [nm b ev]
+  (bundle/verify (write-copy! nm b ev)))
+
+(deftest the-kernel-evidence-is-a-file-beside-the-bundle
+  @report
+  (let [b (edn/read-string (slurp bundle-path))
+        kf (bundle/kernel-evidence-file bundle-path (:kernel b))
+        ev (slurp kf)
+        r (bundle/verify bundle-path)]
+    (testing "the bundle names it, by its sha256 and its laws; the theorems are not in the bundle"
+      (is (= (str (.getName (io/file bundle-path)) ".kernel.edn") (get-in b [:kernel :file])))
+      (is (= (writ.hash/sha256 ev) (get-in b [:kernel :sha256])))
+      (is (= #{'add-commutes 'clamp-stays-in-range 'double-all-keeps-the-count
+               'a-label-is-a-string 'an-area-is-not-negative}
+             (set (get-in b [:kernel :laws]))))
+      (is (not (contains? (:kernel b) :export)))
+      (is (< (count (slurp bundle-path)) (count ev))))
+    (is (:ok r) (pr-str (select-keys r [:error :detail])))
+    (is (= (set (get-in b [:kernel :laws])) (set (:kernel-checked r))))
+    (is (= #{'a-label-is-a-string 'an-area-is-not-negative} (set (:kernel-tested r)))
+        "the laws writ only tested, which the bundle does not replay")
+    (testing "a bundle value is checked against the file opts name"
+      (is (= (set (:kernel-checked r)) (set (:kernel-checked (bundle/verify b {:kernel-file kf}))))))
+    (testing "with the file missing, the laws replay but none is reported kernel-checked"
+      (let [m (verify-with "missing.bundle" b nil)]
+        (is (:ok m))
+        (is (= [] (:kernel-checked m)))
+        (is (= :evidence-missing (get-in m [:kernel-unverified :reason])))
+        (is (= (get-in b [:kernel :laws]) (get-in m [:kernel-unverified :laws]))))
+      (is (= :no-evidence-file (get-in (bundle/verify b) [:kernel-unverified :reason]))
+          "a bundle value with no file named"))
+    (testing "an edited evidence file is refused"
+      (is (= :kernel-evidence-mismatch
+             (:error (verify-with "edited.bundle" b (str/replace-first ev "CljM" "CljN")))))
+      (is (= :kernel-evidence-mismatch (:error (verify-with "appended.bundle" b (str ev " "))))))
+    (testing "another bundle's evidence file is refused"
+      (let [other (edit-evidence ev #(update % :laws (comp vec rest)))]
+        (is (= :kernel-evidence-mismatch (:error (verify-with "swapped.bundle" b other))))))
+    (testing "the reference's sha256 edited without a new id: the bundle is refused"
+      (let [other (str ev " ")]
+        (is (= :invalid-bundle
+               (:error (verify-with "rehashed.bundle" (assoc-in b [:kernel :sha256] (writ.hash/sha256 other)) other))))))
+    (testing "evidence edited and the bundle bound to it again: the kernel refuses it"
+      (let [thms (keep (fn [l] (when (str/starts-with? l "{\"thm\"") (json/read-str l)))
+                       (str/split-lines (:export (edn/read-string ev))))
+            other (first thms)
+            forged (fn [nm ev'] (:error (verify-with nm (rebind b ev') ev')))]
+        (is (= :invalid-bundle (:error (verify-with "dropped.bundle" (update-in b [:kernel :laws] pop) ev)))
+            "its id no longer matches")
+        (is (= :kernel-evidence-mismatch
+               (forged "fewer.bundle" (edit-evidence ev #(update % :laws (comp vec rest))))))
+        (is (= :kernel-rejected
+               (forged "statement.bundle" (tamper-theorem ev #(assoc-in % ["thm" "type"] (get-in other ["thm" "type"])))))
+            "a statement altered")
+        (is (= :kernel-rejected
+               (forged "proof.bundle" (tamper-theorem ev #(assoc-in % ["thm" "value"] (get-in other ["thm" "value"])))))
+            "a proof altered")
+        (is (= :kernel-statement-rejected
+               (forged "codecs.bundle" (edit-evidence ev #(update-in % [:laws 0 :theorems 0 :codecs] (fn [cs] (mapv (constantly "CljM.encBool") cs)))))))
+        (is (= :kernel-evidence-mismatch
+               (forged "unknown.bundle" (edit-evidence ev #(assoc-in % [:laws 0 :law] 'no-such-law))))
+            "a law the bundle does not name")
+        (is (= :kernel-unsafe-declaration
+               (forged "axiom.bundle" (edit-evidence ev #(update % :export str "\n{\"axiom\":{\"name\":0,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}")))))))))
+
+;; ── A forall over fns ───────────────────────────────────────────────────────────────────
+
+(def ^:private keep-where 'writ.spec-demo.ref/keep-where)
+
+(deftest a-law-over-fns-is-checked-for-every-fn-of-its-type
+  (testing "a fn binder is one case: a Lean function of its argument types, called through
+            its codec"
+    (let [[g & more] (kl/law-fn '(forall [p (-> Nat Bool), q (-> Int String Keyword)] (p 1)) {})]
+      (is (nil? more))
+      (is (= '[f_1 :- (=> Nat Bool) f_2 :- (=> Int (=> String String))] (:params g)))))
+  (testing "a fn whose argument or result has several representations, or no codec, is refused"
+    (is (= :unsupported-type (first (refusal '(forall [p (-> Nat (List Nat))] (p 1))))))
+    (is (= :unsupported-type (first (refusal '(forall [p (-> (List Nat) Bool)] (p [1]))))))
+    (is (= :unsupported-type (first (refusal '(forall [p (-> Any Bool)] (p 1))))))
+    (is (= :unsupported-type (first (refusal '(forall [p (-> (-> Nat Nat) Bool)] (p 1)))))))
+  ;; ref's keeping-goes-in-order compares two seqs of unknown elements with `=`, which the
+  ;; model's lemmas do not reduce yet (the same without a fn binder): not checked
+  (testing "ref's laws over a predicate"
+    (doseq [[law prop] [['what-is-kept-passes
+                         (list 'forall '[p (-> Nat Bool), xs (List Nat)] (list 'every? 'p (list keep-where 'p 'xs)))]
+                        ['what-passes-is-kept
+                         (list 'forall '[p (-> Nat Bool), xs (List Nat)]
+                               (list '= '(count (filter p xs)) (list 'count (list keep-where 'p 'xs))))]]]
+      (let [r (check law prop)]
+        (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r))))))
+  (testing "a false law over a predicate is not checked"
+    (let [r (check 'all-is-kept (list 'forall '[p (-> Nat Bool), xs (List Nat)]
+                                      (list '= '(count xs) (list 'count (list keep-where 'p 'xs)))))]
+      (is (= :not-checked (:kernel r)))
+      (is (= :script-failed (:reason r)) (pr-str r))))
+  (testing "its evidence is checked again by the bundle's verifier"
+    (let [prop (list 'forall '[p (-> Nat Bool), xs (List Nat)] (list 'every? 'p (list keep-where 'p 'xs)))
+          {:keys [results evidence]} (kl/check-laws K [{:law 'kept :status :tested :prop prop}] {} {})]
+      (is (= :kernel-checked (get-in (first results) [:kernel :status])) (pr-str (:kernel (first results))))
+      (is (= {:ok true :kernel-checked ['kept]}
+             ((requiring-resolve 'writ.bundle.kernel/verify) evidence #{'kept}))))))
+
+;; ── A component's :requires kept at each call ──────────────────────────────────────────
+
+(deftest a-components-requires-kept-at-each-call-is-checked
+  (let [r (spec/check 'writ.spec-demo.wallet-spec {:seed 1 :kernel true})
+        by (into {} (map (juxt :law identity)) (:laws r))]
+    (testing "a call that meets spend's :requires on every input"
+      (is (= :kernel-checked (get-in (by 'pay-one:keeps-requires) [:kernel :status]))
+          (pr-str (by 'pay-one:keeps-requires))))
+    (testing "writ's tests find the call that breaks it"
+      (is (= :failed (:status (by 'pay:keeps-requires))))))
+  (testing "taken to the kernel anyway, the call that breaks it is not checked"
+    (kl/ensure-session!)
+    (let [cs (:writ.spec/components ((requiring-resolve 'writ.spec.instrument/entry) 'writ.spec-demo.wallet-spec nil))
+          prop '(forall [p Int, amt Nat] (vector? [(writ.spec-demo.wallet/pay p amt)]))
+          {:keys [results]} (kl/check-laws 'writ.spec-demo.wallet-spec
+                                           [{:law 'pay:keeps-requires :status :tested :guard-law true :total true :prop prop}]
+                                           {} {:writ.spec/components cs})]
+      (is (= [:not-checked :script-failed] ((juxt :status :reason) (:kernel (first results))))
+          (pr-str (:kernel (first results)))))))

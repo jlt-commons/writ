@@ -2493,6 +2493,29 @@
   (is (re-find #"not a type"
                (book-err '[(writ.defn/defn f [x :- a] x)]))))
 
+;; A call instantiates a generic fn's type variables from its arguments:
+;; the return type is the instance, and two arguments that fix one
+;; variable to unrelated types are a mismatch.
+
+(deftest generic-calls-instantiate-type-variables
+  (let [id '(writ.defn/defn id {:writ/forall [a]} [x :- a] :- a x)
+        pick '(writ.defn/defn pick {:writ/forall [a]} [x :- a, y :- a] :- a x)
+        hd '(writ.defn/defn hd {:writ/forall [a]} [x :- a, xs :- (List a)] :- a x)]
+    (is (re-find #"returns String but its body has type Nat"
+                 (book-err [id '(writ.defn/defn h [] :- writ.kind/String (id 5))])))
+    (is (re-find #"type variable a is Nat by argument 1 but String by argument 2"
+                 (book-err [pick '(writ.defn/defn h [] (pick 1 "s"))])))
+    (is (re-find #"type variable a is Nat by argument 1 but String by argument 2"
+                 (book-err [hd '(writ.defn/defn h [xs :- (List writ.kind/String)] (hd 1 xs))])))
+    ;; Nat then Int is Int
+    (is (nil? (book-err [pick '(writ.defn/defn h [n :- writ.kind/Int] :- writ.kind/Int (pick 1 n))])))
+    (is (nil? (book-err [hd '(writ.defn/defn h [xs :- (List writ.kind/String)] :- writ.kind/String
+                               (hd "a" xs))])))
+    ;; a generic caller passes its own type variable through
+    (is (nil? (book-err [id '(writ.defn/defn g {:writ/forall [b]} [y :- b] :- b (id y))])))
+    ;; a generic fn as a value takes any type
+    (is (nil? (book-err [id '(writ.defn/defn g [xs :- (List writ.kind/Nat)] (map id xs))])))))
+
 ;; --- G112: dead code runs in Clojure ---------------------------------------
 ;;
 ;; Bend erases dead code before the runtime, so an erased let init or an
