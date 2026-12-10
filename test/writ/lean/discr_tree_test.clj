@@ -6,6 +6,8 @@
             [writ.lean.expr :as e]
             [writ.lean.name :as name]
             [writ.lean.discr-tree :as dt]
+            [writ.lean.level :as lvl]
+            [writ.lean.tc :as tc]
             [writ.lean.tactic.simp :as simp]
             [writ.lean.test-env :as test-env]))
 
@@ -265,3 +267,18 @@
     (with-redefs [e/get-app-fn-args (fn [expr] (swap! calls inc) (get-args expr))]
       (is (= [lemma] (dt/lookup-simp-tree tree query))))
     (is (= 1 @calls) "stored wildcard edges consume arguments without flattening them")))
+
+(deftest an-explicit-proposition-argument-is-keyed
+  ;; Lean's ignoreArg drops an explicit argument only when it is a proof (its type is a
+  ;; proposition). `p` in `decide p` is a proposition, not a proof: a query's closed `p` is
+  ;; keyed as the pattern's is, so a rule about `decide (a = b)` is found.
+  (let [env (require-env)
+        st (tc/mk-tc-state env)
+        c #(e/const' (name/from-string %) [])
+        nat (c "Nat")
+        eq (fn [a b] (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)]) nat a b))
+        dec (fn [a b] (e/app* (c "Decidable.decide") (eq a b) (e/app* (c "instDecidableEqNat") a b)))
+        lemma {:lhs-pattern (dec (e/bvar 1) (e/bvar 0)) :name :decide-eq :num-params 2}
+        tree (dt/make-simp-tree st env [lemma])
+        zero (c "Nat.zero")]
+    (is (= [lemma] (dt/lookup-simp-tree st env tree (dec zero zero))))))

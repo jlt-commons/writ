@@ -25,9 +25,15 @@
 (def ^:private K 'writ.spec-demo.kernel-laws)
 (defn- f [s] (symbol (str K) (str s)))
 
+(def ^:private budget
+  "These tests are about verdicts, not speed. The budget is wall-clock time, and CI's runners
+   are two to three times slower than a laptop, so the default 60 s would make a verdict depend
+   on the machine. A-law-past-its-budget-is-not-checked still checks the budget itself."
+  {:budget-ms 600000})
+
 (defn- check [law prop & [tenv opts]]
   (kl/ensure-session!)
-  (kl/check-law K law prop (or tenv {}) (or opts {})))
+  (kl/check-law K law prop (or tenv {}) (merge budget opts)))
 
 ;; ── Types and forms ─────────────────────────────────────────────────────────────────────
 
@@ -293,7 +299,7 @@
                          (list 'forall '[n Int] (list '=> '(< n 0) (list 'writ.spec/throws? (list (kt 'countdown) 'n))))]
                         ['check-all-throws-on-a-negative-head
                          (list 'forall '[x Int, xs (List Int)] (list '=> '(< x 0) (list 'writ.spec/throws? (list (kt 'check-all) '(cons x xs)))))]]]
-      (let [r (do (kl/ensure-session!) (kl/check-law KT law prop {} {}))]
+      (let [r (do (kl/ensure-session!) (kl/check-law KT law prop {} budget))]
         (is (= [:checked :throw] [(:kernel r) (:mode r)]) (str law " " (:reason r) " " (:detail r)))
         (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
   (testing "a false law about a callback's or a recursion's throw is not checked"
@@ -302,7 +308,7 @@
                          (list 'forall '[xs (List Int)] (list '= (list 'writ.spec/throws? (list (kt 'all-non-neg) 'xs)) '(boolean (some pos? xs))))]
                         ['countdown-throws-at-zero
                          (list 'forall '[n Int] (list '=> '(<= n 0) (list 'writ.spec/throws? (list (kt 'countdown) 'n))))]]]
-      (let [r (do (kl/ensure-session!) (kl/check-law KT law prop {} {}))]
+      (let [r (do (kl/ensure-session!) (kl/check-law KT law prop {} budget))]
         (is (= [:not-checked :throws] [(:kernel r) (:reason r)]) (str law " " (:detail r)))))))
 
 ;; ── The check's :kernel option and the bundle ───────────────────────────────────────────
