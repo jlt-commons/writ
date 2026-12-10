@@ -136,7 +136,7 @@
   {:path "src/writ/spec/gen.clj"
    :sha256 "79f292026bdce8a96073415e5695d542d2bfacc1ca9e897b96895e3780e9edd1"}
   {:path "src/writ/spec/graph.clj"
-   :sha256 "a4ec73de2232f4260efed5c4f58906e65463faa016b322d64c2be26d4572e4ea"}
+   :sha256 "3020d00aba8a08596b48d81572dbb8138575a903117c8358b977d72d1e52e2c8"}
   {:path "src/writ/spec/instrument.clj"
    :sha256 "9b025b04323fadc6b88a87953ae2a1fd90128c0df4cab430c1e5111c5bff3a8c"}
   {:path "src/writ/spec/laws.clj"
