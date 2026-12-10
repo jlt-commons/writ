@@ -5,6 +5,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [writ.spec :as spec]
+            [writ.graph-util :refer [graph-error]]
             [writ.spec-demo.sort :as sort]))
 
 (defn- law-result [report nm]
@@ -210,7 +211,7 @@
         i (str/index-of m "`lend` returns values outside Lib")]
     (is (some? i) m)
     (is (< i (or (str/index-of m "law `") Long/MAX_VALUE)) "before any law's own failure")
-    (is (has? r "laws that fail because of it: desk:lib:lend, lending-marks-the-copy") m)
+    (is (has? r "laws that fail because of it: desk:lib:lend, lend:total, lending-marks-the-copy") m)
     (is (= 1 (count (re-seq #"it breaks \(= \(:loans m\)" m))) "the broken rule once")))
 
 ;; --- frames on paths named by the step's arguments --------------------------------
@@ -223,8 +224,8 @@
     (is (= :failed (:status (law-result r 'desk:lib:lend:frame))) (:message r))))
 
 (deftest a-path-frame-names-only-the-steps-arguments
-  (is (thrown-with-msg? Exception #"\(arg i\)"
-        (macroexpand-1 '(writ.spec/graph g {:states {:a A} :edges {:a {[f Nat] {:to #{:a} :changes [[:k (arg 3)]]}}}})))))
+  (is (re-find #"\(arg i\)"
+               (str (graph-error '(refine A [x Nat] true) '(ann f [A Nat -> A] {:changes [[:k (arg 3)]]}))))))
 
 ;; --- a guard named once, for the graph and the laws -------------------------------
 
@@ -243,7 +244,8 @@
       (is (has? r "law `isort-gives-a-seq` tells none of"))
       (is (has? r "law `isort-gives-nats` tells none of"))
       (is (not (has? r "law `sorting:unsorted:isort` tells none of")) "a graph's own laws are not named")))
-  (is (not (has? (spec/check 'writ.spec-demo.sort-spec {:seed 42}) "tells none of")))
+  ;; sorted and insert-keeps-sorted say no more than their fns' anns, -> Sorted
+  (is (not (has? (spec/check 'writ.spec-demo.sort-spec {:seed 42}) "law `permutation` tells none of")))
   (let [v #'sort/insert
         real @v
         imp (nth (spec/impostors 'insert {:params ['Nat '(List Nat)] :ret '(List Nat)}

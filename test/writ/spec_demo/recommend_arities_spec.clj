@@ -1,9 +1,9 @@
 (ns writ.spec-demo.recommend-arities-spec
-  (:require [writ.spec :refer [spec ann graph recommends]]))
+  (:require [writ.spec :refer [spec ann graph recommends refine]]))
 
 (spec writ.spec-demo.recommend-drop {:test false})
 
-(ann walk [(List Nat) -> (List Nat)]
+(ann walk [Items -> Items]
   {:ensures (fn [xs r] (= r xs))})
 
 (defn multi-arity
@@ -19,6 +19,6 @@
 (recommends variadic [x]
   (some? x))
 
-(graph walking
-  {:states {:items (List Nat)}
-   :edges {:items {[walk] #{:items}}}})
+(refine Items (List Nat))
+
+(graph walking {})

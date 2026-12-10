@@ -12,11 +12,9 @@
 (ann register [Db Member -> Db])
 
 (graph registry
-  {:start  [:db {}]
-   :states {:db Db}
-   :edges  {:db {[register Member] #{:db}}}
-   :final  [:db]
-   :runs   20})
+  {:final [Db]
+   :runs 20
+   :start [Db {}]})
 
 (law a-free-member-is-registered
   (forall [db Db, m Member]

@@ -8,7 +8,7 @@
             [writ.spec.surface :refer [fail! guard-of projections registry subst-var]]
             [writ.spec.prop :refer [conforms? desugar plain try-prove]]
             [writ.spec.gen :refer [type->gen]]
-            [writ.spec.static :refer [erase]]
+            [writ.spec.static :refer [erase refines-of]]
             [writ.spec.calls :refer [call-graph find-path no-final-error reachable show-path table-edges]]))
 
 ;; --- graphs -----------------------------------------------------------------------
@@ -70,15 +70,18 @@
   tuple state takes nothing a law can judge: it is read through the
   edges into that state instead, each landing its projection where the
   [first] edge leads."
-  [g]
+  [[_ m :as g]]
   (let [es (graph-edges g)
-        outs (group-by :from (filter #(contains? projections (:f %)) es))]
+        outs (group-by :from (filter #(contains? projections (:f %)) es))
+        in-order #(filterv (set %) (keys (:states m)))]
     (mapcat (fn [e]
               (if (contains? projections (:f e))
                 []
-                (cons e (for [p (:tos e), pe (get outs p)]
+                ;; targets that are each tuples give one edge per
+                ;; projection, landing in any of what it takes out
+                (cons e (for [[wrap pes] (group-by :f (mapcat #(get outs %) (:tos e)))]
                           (-> e
-                              (assoc :tos (:tos pe) :wrap (:f pe))
+                              (assoc :tos (in-order (mapcat :tos pes)) :wrap wrap)
                               (dissoc :changes :case :cases :else))))))
             es)))
 
@@ -108,6 +111,12 @@
            :landing? (or refined? (some inv? (:tos e)))
            :model-step (get-in m [:model :steps (:f e)]))))
 
+(defn- callee
+  "The fn a call of signed fn f names: f, or for arity n of a multi-arity
+  fn, signed as f%n, f itself, which a call of n args sends to that arity."
+  [f]
+  (or (first (arity/split-name f)) f))
+
 (defn- edge-call
   "The edge's law variables: :v for the state and :avs for its
   arguments, their :binders, and :call, the edge's fn on :call-args."
@@ -120,7 +129,7 @@
                              (mapcat (fn [a t] (when-not (fixed-arg? t) [a t])) avs args)))
         call-args (insert-at avs pos v)]
     (assoc c :v v :avs avs :binders binders :call-args call-args
-           :call (cond->> (apply list f call-args) wrap (list wrap)))))
+           :call (cond->> (apply list (callee f) call-args) wrap (list wrap)))))
 
 (defn- edge-landings
   "Each target's predicate, of the edge's call: :in, and :in-held with
@@ -367,13 +376,91 @@
                            own
                            (reduce (fn [acc [i t]] (conj acc (arg-var t i (set acc)))) [] (map-indexed vector params))))
                    ;; a contract on arity n of f, keyed f%n, calls f with n args
-                   call (apply list (or (first (arity/split-name f)) f) avs)
+                   call (apply list (callee f) avs)
                    post (guard-of ensures (conj avs call))
                    pre (when requires (guard-of requires avs))]]
          {:name (symbol (str f ":ensures"))
           :oid (str "ensures." f)
           :prop (list 'forall (vec (interleave avs params)) (if pre (list '=> pre post) post))
           :explain (str "what `" f "` returns must meet its :ensures, " (pr-str (nth ensures 2)))})))
+
+(defn- partial-fns
+  "The fns some law of e says throw, with throws? of a call of them: their
+  laws say where, so they are partial by design."
+  [e]
+  (set (for [{:keys [prop]} (:laws e)
+             x (tree-seq coll? seq prop)
+             :when (and (seq? x) (= 'throws? (first x)) (seq? (second x)))
+             :let [f (first (second x))]
+             :when (symbol? f)]
+         f)))
+
+(declare guard)
+
+(defn- clauses-fit
+  "The form saying arguments avs fit one of the ann clauses cls of a fn
+  of several anns, or nil when every argument does: the fn's joined
+  parameter types admit combinations no one clause takes."
+  [cls avs refs]
+  (let [fits (for [c cls]
+               (let [gs (keep (fn [[t x]] (guard t x refs nil)) (map vector (:params c) avs))]
+                 (if (next gs) (cons 'and gs) (or (first gs) true))))]
+    (when (not-any? true? fits)
+      (cons 'or fits))))
+
+(defn- domain-of
+  "The hypothesis of f's totality law over arguments avs: that they fit
+  one of its ann clauses, and meet its :requires.  nil when its types
+  say it all."
+  [e f clauses avs refs]
+  (let [fit (when (seq clauses) (clauses-fit clauses avs @refs))
+        req (when-let [r (get-in e [:contracts f :requires])] (guard-of r avs))]
+    (if (and fit req) (list 'and fit req) (or fit req))))
+
+(defn total-laws
+  "A law per signed fn of the target, `f:total`: on arguments of f's
+  parameter types that meet its :requires, f returns without throwing.
+  Proving a law proves its terms return only where they do, so this is
+  what says they do; a fn a law says throws is left out.  A fn of
+  several anns need only return on the arguments one of them takes."
+  [e]
+  (let [partial (partial-fns e)
+        refs (delay (refines-of e))]
+    (vec (for [[f {:keys [params clauses]}] (sort-by (comp str key) (:anns e))
+               ;; arity n of a multi-arity fn, signed as f%n, is f called with n args
+               :let [base (callee f)
+                     v (some-> (:target e) find-ns (ns-resolve base))]
+               :when (and (symbol? f) (nil? (namespace f)) (vector? params)
+                          (not (contains? partial f)) (not (contains? partial base))
+                          ;; a private helper is no law's to call: its
+                          ;; callers' totality covers what it is given
+                          (not (some-> v meta :private)))
+               :let [;; the code's own names for its parameters, when it has
+                     ;; them and they are plain, so a counterexample reads as
+                     ;; the fn does
+                     own (some-> v meta :arglists)
+                     own (if (= base f)
+                           (when (= 1 (count own)) (first own))
+                           (first (filter #(= (count params) (count %)) own)))
+                     avs (if (and (vector? own) (= (count own) (count params))
+                                  (every? symbol? own) (not-any? #{'& '_} own)
+                                  (apply distinct? nil own)
+                                  (not-any? #(contains? (ns-publics 'clojure.core) %) own))
+                           own
+                           (reduce (fn [acc [i t]] (conj acc (arg-var t i (set acc))))
+                                   [] (map-indexed vector params)))
+                     call (apply list base avs)
+                     post (list 'or call true)
+                     pre (domain-of e f clauses avs refs)]]
+           {:name (symbol (str f ":total"))
+            :oid (str "total." f)
+            :fn f
+            :prop (if (seq avs)
+                    (list 'forall (vec (interleave avs params)) (if pre (list '=> pre post) post))
+                    post)
+            :explain (str "`" f "` must return, without throwing, on every input its ann admits")
+            :total true
+            :totality true}))))
 
 (defn- fits?
   "Does a value of type `a` fit where type `b` is expected?"
@@ -385,10 +472,13 @@
   edge between them checks the type and nothing else, and the names say
   more than the graph does."
   [[gname m] refs]
-  (let [refined? #(let [t (plain %)] (and (symbol? t) (contains? refs t)))]
-    (for [[t ss] (group-by val (:states m))
+  (let [;; an alias, (refine Unsorted (List Nat)), is its base type
+        said (fn said [t] (let [t (plain t), r (when (symbol? t) (get refs t))]
+                            (if (and r (true? (:pred r)) (not (:brand r))) (said (:base r)) t)))
+        refined? #(let [t (said %)] (and (symbol? t) (contains? refs t)))]
+    (for [[t ss] (group-by (comp said val) (:states m))
           :when (and (next ss) (not (refined? t)))
-          :let [ss (map key ss)]]
+          :let [ss (sort (map key ss))]]
       (str "graph `" gname "`: " (str/join " and " (map pr-str ss)) " are both " (pr-str t)
            ", so nothing tells them apart and a step between them checks only the type;"
            " make each a refinement that says what sets it apart"))))
@@ -426,10 +516,11 @@
   params ps lead with the state's."
   [{:keys [refs base ty]} {:keys [from f args tos edge ps sig]}]
   (concat
-    (let [refined? #(let [t (plain (ty %))] (and (symbol? t) (contains? refs t)))]
+    (let [refined? #(let [t (plain (ty %)), r (when (symbol? t) (get refs t))]
+                      (and r (or (:brand r) (not (true? (:pred r))))))]
       (when (some refined? tos)
         (for [t tos :when (not (refined? t))]
-          (str edge " lands in " (pr-str t) ", a plain " (pr-str (ty t))
+          (str edge " lands in " (pr-str t) ", a plain " (pr-str (base (ty t)))
                ", beside refined states, so every result is in it and the edge"
                " says nothing about where `" f "` goes; make " (pr-str t)
                " a refinement"))))
@@ -623,7 +714,7 @@
               (let [tries (map #(run-draw tenv v args r %) (range (* 3 guard-draws)))]
                 (or (first (filter passes? tries)) (first tries)))
               (run-draw tenv v args r 0))
-        call (qualify-form (apply list f (call-args avs)))]
+        call (qualify-form (apply list (callee f) (call-args avs)))]
     (try (cond-> {:v (run-eval spec-ns call)}
            guard (assoc :passes (passes? avs))
            ;; a step of cases: the targets of whichever case holds
@@ -859,7 +950,8 @@
 
 (defn guard
   "The form saying value `x` meets the refinements inside type `t`, or
-  nil when `t` has none."
+  nil when `t` has none.  A refinement's predicate is called in
+  spec-ns, or with spec-ns nil written out in place."
   [t x refs spec-ns]
   (let [t (plain t)]
     (cond
@@ -870,8 +962,12 @@
             ;; a record's, that the value is one, is the runtime's to check:
             ;; the prover reads a record as its fields, and a law proved
             ;; with no such hypothesis holds with it
+            d (or (:spec-ns r) spec-ns)
+            ;; with no namespace to name the predicate in, its own test
             p (when-not (or (true? (:pred r)) (:record r))
-                (list (symbol (str (or (:spec-ns r) spec-ns)) (str (:pred-name r))) x))]
+                (if d
+                  (list (symbol (str d) (str (:pred-name r))) x)
+                  (subst-var (:pred r) (:var r) x)))]
         (cond (and g p) (list 'and g p) g g :else p))
       (and (seq? t) (= 'Tuple (first t)))
       (let [gs (vec (keep-indexed (fn [i ct] (guard ct (list 'nth x i) refs spec-ns)) (rest t)))]

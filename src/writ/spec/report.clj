@@ -3,6 +3,7 @@
   (:require [clojure.walk :as walk]
             [clojure.string :as str]
             [writ.arity :as arity]
+            [writ.lean.clj-model.reasons :as reasons]
             [writ.spec.plan :refer [sig-str]]))
 
 ;; --- check ---------------------------------------------------------------------
@@ -96,13 +97,32 @@
 (defn- report-tested-laws
   "The laws that were tested and not proved, after the proof count."
   [proof laws]
-  (when-let [ts (seq (filter #(= :test (:evidence %)) laws))]
-    (str (if (= :proved (:require proof))
+  (when-let [ts (seq (filter #(and (= :test (:evidence %)) (not (:totality %))) laws))]
+    (str (if (contains? #{:proved :total} (:require proof))
            (str "; tested, not proved: " (str/join ", " (map :law ts)))
            ;; proof not asked: tested is what the spec wants
            (str "; tested (the spec asks for no proof): " (str/join ", " (map :law ts))))
          (when-let [n (report-least-held ts)]
            (str " (each on at least " n " inputs that met its hypothesis)")))))
+
+(defn- kernel-checked? [r] (= :kernel-checked (get-in r [:kernel :status])))
+
+(defn- report-totality
+  "How many signed fns were proved to return on every input their anns
+  admit, those writ's kernel proved though writ only tested them, and
+  which only ran without throwing."
+  [proof laws]
+  (when-let [{:keys [proved fns]} (:total proof)]
+    (let [tested (filter #(and (:totality %) (= :test (:evidence %))) laws)
+          {ks true ts false} (group-by (comp boolean kernel-checked?) tested)]
+      (str "\n  " proved " of " fns " signed fns proved total"
+           (when (seq ks)
+             (str " (" (count ks) " by the kernel, though writ only tested them: "
+                  (str/join ", " (map :fn ks)) ")"))
+           (when (seq ts)
+             (str "; threw on no test, not proved: " (str/join ", " (map :fn ts))
+                  (when (= :proved (:require proof))
+                    " (:require :total asks for their proof too)")))))))
 
 (defn- report-proof-count
   "How many laws were proved, and how many of those for every input."
@@ -112,8 +132,40 @@
          (when (and (:general proof) (pos? (:proved proof)))
            (str " (" (:general proof) " for every input, "
                 (- (:proved proof) (:general proof)) " on particular values)"))
-         (when (= :proved (:require proof)) " (the spec requires proof)")
-         (report-tested-laws proof laws))))
+         (case (:require proof)
+           :proved " (the spec requires proof)"
+           :total " (the spec requires proof, of totality too)"
+           nil)
+         (report-tested-laws proof laws)
+         (report-totality proof laws))))
+
+(def ^:private kernel-reasons reasons/reasons)
+
+(defn- report-kernel-count
+  "How many of laws, of which summary counts n, writ's kernel checked, the
+  ones among them writ only tested, and why the others were not."
+  [summary laws n what]
+  (let [only-tested (keep #(when (and (kernel-checked? %) (not= :proved (:status %))) (:law %)) laws)]
+    (str "\n  " (:checked summary) " of " n " " what " checked by writ's kernel"
+         (when (seq only-tested)
+           (str "\n    proved by the kernel, though writ only tested them (" (count only-tested)
+                "; their status is still writ's): " (str/join ", " only-tested)))
+         (apply str (for [[reason c] (:not-checked summary)
+                          :let [ls (keep #(when (= reason (get-in % [:kernel :reason])) (:law %)) laws)]]
+                      (str "\n    not checked, " (get kernel-reasons reason (name reason)) " (" c "): "
+                           (str/join ", " ls)))))))
+
+(defn- report-kernel
+  "How many laws writ's kernel checked, when the check asked (:kernel), and
+  of the signed fns' totality laws apart."
+  [{:keys [kernel laws]}]
+  (when kernel
+    (let [{tot true ls false} (group-by #(boolean (:totality %)) laws)
+          total (:total kernel)]
+      (str (when (or (pos? (:laws kernel)) (nil? total))
+             (report-kernel-count kernel ls (:laws kernel) "laws"))
+           (when total
+             (report-kernel-count total tot (:fns total) "signed fns' totality laws"))))))
 
 (defn- report-profiles
   "The quantifier instantiation profile of each law that has one."
@@ -132,8 +184,10 @@
 (defn- report-one-sided
   "Each clause a test saw come out one way only, so it tests one side of it."
   [laws]
-  (apply str (for [{:keys [law one-sided trials evidence]} laws
-                   :when (= :test evidence)
+  (apply str (for [{:keys [law one-sided trials evidence totality]} laws
+                   ;; a totality law's clause is the fn's call, true or not:
+                   ;; only that it returns is tested
+                   :when (and (= :test evidence) (not totality))
                    [a side] one-sided]
                (str "\n  law `" law "`: " (pr-str a) " was never " side " in " trials
                     " trials, nor at an input the solver found. A clause that never turns"
@@ -302,6 +356,35 @@
   [{:keys [problems]}]
   (apply str (map #(str "\n\n" %) problems)))
 
+(defn- report-effects
+  "Each `effects` form a fn does not keep."
+  [{:keys [effects]}]
+  (apply str (for [{:keys [errors]} effects, e errors] (str "\n\n" e))))
+
+(defn- report-shell
+  "Each shell law and fault that fails."
+  [{:keys [shell]}]
+  (apply str (for [{:keys [errors]} shell, e errors] (str "\n\n" e))))
+
+(defn- report-recorded
+  "Each recorded call the spec does not account for."
+  [{:keys [recorded]}]
+  (apply str (for [{:keys [errors]} recorded, e errors] (str "\n\n" e))))
+
+(defn- report-runners
+  "Each runner that does more than connect its core."
+  [{:keys [runners]}]
+  (apply str (for [{:keys [errors]} runners, e errors] (str "\n\n" e))))
+
+(defn- report-unsaid
+  "Each constructor a fn returns that nothing in the spec names."
+  [{:keys [unsaid]}]
+  (apply str (for [{f :fn k :ctor args :args} unsaid]
+               (str "\n\n`" f "` returns " k " for some inputs, " (pr-str (list* f args))
+                    " among them, and nothing in the spec says when."
+                    "\n  Say it: (fails " f " " k " (fn [...] ...)) if it is a failure, or a law of"
+                    " when `" f "` returns it."))))
+
 (defn- report-contradictions
   "Each pair of laws no code can meet together."
   [{contras :writ.spec/contradictions}]
@@ -329,17 +412,6 @@
                     ", so a law cannot tell which one it means."
                     "\n  A law judges the code with the spec's own helpers, never the code's:"
                     "\n  rename " whose " `" n "`."))))
-
-(defn- report-graph-missing
-  "How to start a spec that declares no state graph."
-  [{:keys [spec graph-missing]}]
-  (when graph-missing
-    (str "\n\n`" spec "` declares no state graph. A spec starts from the problem's states"
-         " and the steps between them:"
-         "\n  (graph name {:states {state Type ...} :edges {state {[fn ArgType ...] #{state ...}}}})"
-         "\n  Its states are types, refinements most often; each edge is a fn, proved to take"
-         "\n  its state into one of the states it names. A transition table can be a"
-         "\n  `machine` instead.")))
 
 (defn- report-failed-runs
   "The runs of graph g that broke it."
@@ -470,21 +542,30 @@
 
 (defn- report-unproved-law
   "Law l, tested but required to be proved, and how to prove it or say why not."
-  [{l :law why :unproved need :require stuck :stuck g :graph}]
+  [{l :law why :unproved need :require stuck :stuck g :graph totality :totality}]
   ;; a graph's law is let off proof in the graph, by its state and step
   (let [[_ state step] (when g (str/split (str l) #":"))
         step (some-> step (str/replace #"[.#].*$" ""))]
     (str "\n\nlaw `" l "` is tested, not proved, and the "
-         (if need "law" "spec") " requires proof"
+         ;; a totality law's need is the spec's :require :total, set on it
+         (if (and need (not totality)) "law" "spec") " requires proof"
          "\n  the prover: " (or why "no proof found")
          (format-stuck stuck)
-         "\n  Prove it: state it in terms the prover models, or state the lemma"
-         "\n  it needs as a law of its own.  If it cannot be proved yet, say why"
-         (if (and g state step)
-           (str " in the graph, and every report will show it:"
-                "\n  (graph " g " {... :tested {[:" state " " step "] \"...\"}})")
-           (str "\n  on the law, and every report will show it:"
-                "\n  (law " l " {:require :tested :because \"...\"} ...)")))))
+         (if totality
+           ;; writ makes a fn's totality law: there is no law of the spec's
+           ;; to say why on, and one of its name would be a second
+           (str "\n  Prove it: state the lemma it needs as a law of its own, or check the"
+                "\n  spec with {:kernel true}: writ's kernel may prove it.  If it cannot be"
+                "\n  proved yet, ask for :require :proved, under which a fn's totality"
+                "\n  need only be tested:"
+                "\n  (spec ... {:require :proved})")
+           (str "\n  Prove it: state it in terms the prover models, or state the lemma"
+                "\n  it needs as a law of its own.  If it cannot be proved yet, say why"
+                (if (and g state step)
+                  (str " in the graph, and every report will show it:"
+                       "\n  (graph " g " {... :tested {[:" state " " step "] \"...\"}})")
+                  (str "\n  on the law, and every report will show it:"
+                       "\n  (law " l " {:require :tested :because \"...\"} ...)")))))))
 
 (defn- report-unproved-laws
   "Each law other than termination that is tested but required to be proved."
@@ -545,6 +626,7 @@
   (str (report-head report)
        (report-reuse report)
        (report-proof-count report)
+       (report-kernel report)
        (report-profiles report)
        (report-law-notes report)
        (report-open-questions report)
@@ -561,10 +643,14 @@
        (report-static-error report)
        (report-failed-assumptions report)
        (report-problems report)
+       (report-unsaid report)
+       (report-effects report)
+       (report-shell report)
+       (report-recorded report)
+       (report-runners report)
        (report-contradictions report)
        (report-blocking-questions report)
        (report-ambiguous report)
-       (report-graph-missing report)
        (report-graph-failures report)
        (report-machine-failures report)
        (report-call-failures report)

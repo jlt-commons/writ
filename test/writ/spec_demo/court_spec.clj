@@ -9,15 +9,16 @@
 
 (data Key Idle Up Down)
 
-(ann move     [Int Key -> Int])
-(ann safe?    [Keyword -> Bool])
-(ann distance [Int Int -> Nat])
+(ann move [Paddle Key -> Paddle])
+(ann safe? [Method -> Verdict])
+(ann distance [Paddle Int -> Gap])
 
-(graph court
-  {:states {:paddle Int, :gap Nat, :method Keyword, :verdict Bool}
-   :edges  {:paddle {[move Key] #{:paddle}
-                     [distance Int] #{:gap}}
-            :method {[safe?] #{:verdict}}}})
+(refine Gap Nat)
+(refine Method Keyword)
+(refine Paddle Int)
+(refine Verdict Bool)
+
+(graph court {})
 
 (def top (- H PH))
 

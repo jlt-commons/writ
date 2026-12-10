@@ -14,7 +14,7 @@
             [writ.spec.laws :refer [leading-foralls qualify test-law]]
             [writ.spec.static :refer [refines-of]]
             [writ.spec.calls :refer [reach-path wide-graph]]
-            [writ.spec.graph :refer [ensures-laws graph-edges graph-obligations]]
+            [writ.spec.graph :refer [ensures-laws graph-edges graph-obligations total-laws]]
             [writ.spec.plan :refer [sig-str]]
             [writ.spec.instrument :refer [assumed-var]]))
 
@@ -210,7 +210,7 @@
   (let [refs (refines-of e)
         signed (set (keys (:anns e)))
         fns-of (fn [form] (into (sorted-set) (filter signed) (names-in form)))
-        glaws (concat (ensures-laws e) (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))
+        glaws (concat (ensures-laws e) (total-laws e) (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))
         law-oids (set (keep :oid glaws))]
     (vec (concat
            (for [{:keys [name prop]} (:laws e)]
@@ -219,6 +219,8 @@
              {:id (str "signature." f) :kind :signature :of f :fns #{f} :text (sig-str sig)})
            (for [{:keys [name oid prop explain]} (ensures-laws e)]
              {:id oid :kind :ensures :of name :law name :fns (fns-of prop) :text explain})
+           (for [{:keys [name oid explain] f :fn} (total-laws e)]
+             {:id oid :kind :total :of name :law name :fns #{f} :text explain})
            (for [g (:graphs e)
                  o (concat (graph-law-obligations e refs law-oids fns-of g)
                            (graph-shape-obligations e g))]
@@ -313,13 +315,16 @@
                                 [f (cond-> {:params (:params sig) :ret (:ret sig)}
                                      (get (:contracts e) f) (assoc :contract (get (:contracts e) f)))]))
      :refines (into (sorted-map) (for [{:keys [name base pred]} (:refines e)]
-                                   [name {:base base :pred pred}]))}))
+                                   [name {:base base :pred pred}]))
+     ;; each effect set as pinned, by the fn's qualified name
+     :effects (into (sorted-map) (for [[f allowed] (:effects e)]
+                                   [(if (namespace f) f (symbol (str (:target e)) (str f))) allowed]))}))
 
 (defn law-weakenings
   "The laws of record old that record new has dropped, restated, or holds
   to less, or with less evidence, than old did."
   [old now]
-  (let [rank {:proved 2 :tested 1}
+  (let [rank {:total 2 :proved 2 :tested 1}
         ev-rank {:proof 2 :test 1}]
     (for [{:keys [law prop require evidence]} (:laws old)
           :let [n (get now law)
@@ -406,16 +411,23 @@
           :let [n (get (:refines new) nm)]
           :when (not= r n)]
       (cond-> {:refinement nm :what (if n :changed :removed) :was r}
+        n (assoc :now n)))
+    ;; an effect set gone, or allowing more than it did
+    (for [[f was] (:effects old)
+          :let [n (get (:effects new) f)]
+          :when (or (nil? n) (seq (remove was n)))]
+      (cond-> {:effects f :what (if n :widened :removed) :was was}
         n (assoc :now n)))))
 
 (defn weakening-text
   "One line of what attest found weaker."
-  [{:keys [law obligation question fn assumption ann refinement what was now]}]
+  [{:keys [law obligation question fn assumption ann refinement effects what was now]}]
   (str (cond law (str "law `" law "`")
              obligation (str "obligation " obligation)
              question (str "question `" question "`")
              ann (str "the ann of `" ann "`")
              refinement (str "refinement `" refinement "`")
+             effects (str "the effects of `" effects "`")
              fn (str "the assumed signature of `" fn "`")
              assumption (str "assumption `" assumption "`")
              :else "the check")
@@ -438,7 +450,8 @@
      :why (str "the spec assumes a signature for `" q "`, which does not resolve: require"
                " its namespace in the spec, and name it through an alias")}
     :else (cond-> {:fn q :sig sig :status :held}
-            (get-in e [:writ.spec/components q]) (assoc :component (get-in e [:writ.spec/components q :spec])))))
+            (get-in e [:writ.spec/components q]) (assoc :component (get-in e [:writ.spec/components q :spec]))
+            (contains? (:writ.spec/prelude e) q) (assoc :prelude true))))
 
 (defn- target-call-path
   "How qualified prop qp reaches a fn of target: [f] when it calls f

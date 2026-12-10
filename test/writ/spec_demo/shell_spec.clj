@@ -3,18 +3,19 @@
   to the pipeline's `handle`, and never answers it with `respond` alone."
   (:require [writ.spec-demo.shell :as shell]
             [writ.spec-demo.pipeline :as p]
-            [writ.spec :refer [spec ann law calls graph flow]]))
+            [writ.spec :refer [spec ann law calls graph flow refine]]))
 
 (spec writ.spec-demo.pipeline)
 
 (ann normalize [String -> String])
 (ann valid?    [String -> Bool])
 (ann respond   [String -> (Tuple Keyword String)])
-(ann handle    [String -> (Tuple Keyword String)])
+(ann handle [Raw -> Response])
 
-(graph request
-  {:states {:raw String, :response (Tuple Keyword String)}
-   :edges  {:raw {[handle] #{:response}}}})
+(refine Raw String)
+(refine Response (Tuple Keyword String))
+
+(graph request {})
 
 (calls shell/serve     {:through [p/handle]})
 (calls shell/serve-raw {:through [p/handle]})

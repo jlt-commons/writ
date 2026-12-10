@@ -4,10 +4,11 @@
   a type."
   (:refer-clojure :exclude [indexed?])
   (:require [clojure.walk :as walk]
+            [writ.data :as dt]
             [writ.kind :as kind]
             [writ.law :as lw]
             [writ.norm :as norm]
-            [writ.spec.surface :refer [fail! simple-sym?]]))
+            [writ.spec.surface :refer [fail! parse-binders simple-sym?]]))
 
 ;; --- propositions ----------------------------------------------------------
 
@@ -24,6 +25,9 @@
   (cond
     (quant? p)
     (let [[q bs body & more] p]
+      (when-let [[x] (and (vector? bs) (first (filter (comp nil? second) (parse-binders bs))))]
+        (fail! "give `" x "` a type: it is passed to no signed fn of the target, so writ "
+               "cannot tell what it ranges over"))
       (when-not (and (vector? bs) (seq bs) (even? (count bs))
                      (every? simple-sym? (take-nth 2 bs)) (some? body) (empty? more))
         (fail! "`" (name q) "` must be (" (name q) " [x T ...] P), had: " (pr-str p)))
@@ -287,6 +291,8 @@
         a? (delay (c (first as)))]
     (case h
       Opt (fn [v] (or (nil? v) (@a? v)))
+      ;; a value of any one of the types
+      Or (let [cs (delay (mapv c as))] (fn [v] (boolean (some #(% v) @cs))))
       List (fn [v] (and (or (nil? v) (sequential? v)) (every? @a? v)))
       Vec (fn [v] (and (vector? v) (every? @a? v)))
       Set (fn [v] (and (set? v) (every? @a? v)))
@@ -313,6 +319,9 @@
         (fn [v] (boolean (and (base? v) (pred v)))))
 
       (symbol? t) (named-conformer t tenv)
+
+      ;; a literal type holds its one value
+      (kind/literal-type? t) (fn [v] (= t v))
 
       ;; a record: each key of its own type; an (Opt T) key may be absent,
       ;; and keys it does not name may be there too
@@ -367,3 +376,15 @@
   "Does value `v` fit type `t`?  Unknown types and type variables pass."
   [t v tenv]
   ((conformer t tenv) v))
+
+(defn ctor-refines
+  "The constructors of a data form of no parameters that are states, as
+  writ.spec/data registers them: [name pred] each, but for the names in
+  own, which the spec refines itself."
+  [f own]
+  (let [{:keys [name params ctors]} (dt/parse f)]
+    (for [c (sort (keys ctors))
+          :when (and (empty? params) (not= c name) (not (contains? own c))
+                     (not (contains? kind/base-types c))
+                     (not (contains? kind/builtin-ctors (clojure.core/name c))))]
+      [c (list '= (keyword c) '(first x))])))

@@ -1,17 +1,17 @@
 (ns writ.spec-demo.cells-spec
   "The rule, cell by cell, and the plane's symmetry: proved for every
   world, however large."
-  (:require [writ.spec :refer [spec ann law graph]]))
+  (:require [writ.spec :refer [spec ann law graph refine]]))
 
 (spec writ.spec-demo.cells {:require :proved})
 
-(ann neighbours [(Tuple Int Int) -> (Set (Tuple Int Int))])
-(ann step       [(Set (Tuple Int Int)) -> (Set (Tuple Int Int))])
+(ann neighbours [Cell -> World])
+(ann step [World -> World])
 
-(graph life
-  {:states {:cell (Tuple Int Int), :world (Set (Tuple Int Int))}
-   :edges  {:cell  {[neighbours] #{:world}}
-            :world {[step] #{:world}}}})
+(refine Cell (Tuple Int Int))
+(refine World (Set (Tuple Int Int)))
+
+(graph life {})
 
 (def offsets [[-1 -1] [0 -1] [1 -1] [-1 0] [1 0] [-1 1] [0 1] [1 1]])
 

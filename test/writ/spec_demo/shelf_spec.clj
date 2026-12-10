@@ -6,12 +6,10 @@
 
 (spec writ.spec-demo.shelf)
 
-(ann fill [(Tuple Keyword Int) -> (Tuple Keyword Int)])
+(ann fill [Open -> (Or Done Open)])
 
 (refine Open [s (Tuple Keyword Int)] (and (= :Open (first s)) (<= 0 (second s)) (<= (second s) 2)))
 (refine Done [s (Tuple Keyword Int)] (and (= :Done (first s)) (zero? (second s))))
 
 (graph shelf
-  {:start  [:open [:Open 0]]
-   :states {:open Open, :done Done}
-   :edges  {:open {[fill] #{:open :done}}}})
+  {:start [Open [:Open 0]]})

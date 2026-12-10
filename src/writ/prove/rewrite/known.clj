@@ -5,6 +5,7 @@
   induction hypothesis or a proved lemma rewrites it to."
   (:require [writ.prove.rewrite.linear :refer [lin+ lin* lin->term lin-neg-canon infeasible?]]
             [writ.prove.rewrite.rules :refer [pvar?]]
+            [writ.pattern :as p]
             [writ.prove.term :as t :refer [head]]))
 
 (def ^:private normalizer
@@ -897,13 +898,12 @@
   ([pat x vs m]
    (cond
      (nil? m) nil
-     (and (symbol? pat) (contains? vs pat))
-     (if (contains? m pat) (when (= (get m pat) x) m) (assoc m pat x))
+     (and (symbol? pat) (contains? vs pat)) (p/bind m pat x)
      ;; fn literals match up to the names of their parameters
      (and (= :fn (head pat)) (= :fn (head x)) (= (count (second pat)) (count (second x))))
      (match-term (t/subst (nth pat 2) (zipmap (second pat) (second x))) (nth x 2) vs m)
      (and (vector? pat) (vector? x) (= (count pat) (count x)))
-     (or (reduce (fn [m [p y]] (or (match-term p y vs m) (reduced nil))) m (map vector pat x))
+     (or (p/match-parts #(match-term %1 %2 vs %3) pat x m)
          ;; = is symmetric, and a literal is put second, so (= ?id (f x))
          ;; is also (= (f x) 0)
          (when (and (= :call (head pat)) (= '= (second pat)) (= 4 (count pat))

@@ -7,7 +7,8 @@
   with a reason."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
-            [writ.spec :as spec]))
+            [writ.spec :as spec]
+            [writ.graph-util :refer [graph-error]]))
 
 (defn- law-result [report nm]
   (first (filter #(= nm (:law %)) (:laws report))))
@@ -44,6 +45,5 @@
       (is (every? #(= :ok (:status %)) (:calls r)) (pr-str (:calls r))))))
 
 (deftest a-graph-tested-reason-must-be-given
-  (is (thrown? Throwable
-               (macroexpand-1 '(writ.spec/graph g {:states {:a Nat} :edges {:a {[inc] #{:a}}}
-                                                   :tested {:a ""}})))))
+  (is (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(graph g {:tested {A ""}})))
+  (is (graph-error '(refine A [x Nat] true) '(ann f [A -> A] {:tested ""}))))

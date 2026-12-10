@@ -119,8 +119,8 @@
 (deftest a-host-member-is-interop-until-the-spec-assumes-it
   (let [r (spec/check 'writ.spec-demo.hypot-bare-spec {:seed 42})]
     (is (not (:ok r)))
-    (is (has? r "`Math/sqrt` is host interop") (:message r))
-    (is (has? r "(assume Math/sqrt [A -> R])") (:message r))))
+    (is (has? r "`Math/abs` is host interop") (:message r))
+    (is (has? r "(assume Math/abs [A -> R])") (:message r))))
 
 (deftest an-assumed-host-member-may-be-called
   (let [r (spec/check 'writ.spec-demo.hypot-spec {:seed 42 :cache false})]
@@ -143,3 +143,32 @@
   (doseq [m '[System/currentTimeMillis java.lang.System/getenv Math/random Thread/sleep]]
     (is (thrown-with-msg? Exception #"is effect code"
           (macroexpand (list 'writ.spec/assume m '[-> Int]))))))
+
+;; --- the prelude: pure library fns writ knows the signatures of ---------------
+
+(deftest the-prelude-types-library-calls-with-no-assume
+  (let [r (spec/check 'writ.spec-demo.slug-bare-spec {:seed 42 :target 'writ.spec-demo.slug-badcall})]
+    (is (not (:ok r)))
+    (is (has? r "`clojure.string/trim` expects String for argument 1 but is passed Nat") (:message r))))
+
+(deftest the-prelude-names-only-what-the-code-calls
+  (let [r (spec/check 'writ.spec-demo.slug-bare-spec {:seed 42})]
+    (is (:ok r) (:message r))
+    (is (= '#{clojure.string/trim clojure.string/lower-case}
+           (set (keep :fn (:assumptions r)))))
+    (is (every? :prelude (filter :fn (:assumptions r))))))
+
+(deftest a-prelude-host-member-may-be-called
+  (let [r (spec/check 'writ.spec-demo.hypot-bare-spec {:seed 42})]
+    (is (not (:ok r)))
+    (is (not (has? r "`Math/sqrt` is host interop")) (:message r))
+    (is (has? r "`Math/abs` is host interop") (:message r))))
+
+(deftest a-spec-assume-stands-over-the-prelude
+  (let [r (spec/check 'writ.spec-demo.slug-spec {:seed 42})]
+    (is (not-any? :prelude (filter #(= 'clojure.string/trim (:fn %)) (:assumptions r))))))
+
+(deftest a-lie-the-prelude-types-is-caught-statically
+  (let [r (spec/check 'writ.spec-demo.slug-liar-static-spec {:seed 42})]
+    (is (not (:ok r)))
+    (is (has? r "`clojure.string/lower-case` expects String for argument 1 but is passed Nat") (:message r))))

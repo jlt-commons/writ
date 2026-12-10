@@ -4,7 +4,9 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [writ.arity :as arity]
+            [clojure.walk :as walk]
             [writ.book :as book]
+            [writ.kind :as kind]
             [writ.lower :as l]
             [writ.prove.term :as pterm]
             [writ.rng :as rng]))
@@ -56,47 +58,205 @@
                                     (assoc-in e [:decreases-via f] opts)))))
   nil)
 
-(defn- ann-key
-  "The key an ann of f with n params is kept under in entry e: f, or
-  f%n once f has anns of more than one arity."
+;; --- binders typed by the signatures they fill --------------------------------
+
+(defn- type-form?
+  "Is x, in a quantifier's binder vector, a type rather than a binder
+  name?  A type is a list, a map, a capitalised symbol (Nat, Sorted), or
+  a literal (:open, \"low\", 3, true)."
+  [x]
+  (or (seq? x) (map? x) (kind/literal-type? x)
+      (and (symbol? x) (nil? (namespace x)) (Character/isUpperCase (first (name x))))))
+
+(defn parse-binders
+  "[[name type-or-nil] ...] of a quantifier's binder vector, where a name
+  may go without its type."
+  [bs]
+  (loop [bs (seq bs), out []]
+    (if-let [[b & more] bs]
+      (if (and (seq more) (type-form? (first more)))
+        (recur (next more) (conj out [b (first more)]))
+        (recur (seq more) (conj out [b nil])))
+      out)))
+
+(defn- slot-types
+  "The param types of signed fns that binder x fills as a direct argument
+  in form."
+  [form x anns]
+  (distinct
+    (for [c (tree-seq coll? seq form)
+          :when (and (seq? c) (symbol? (first c)) (contains? anns (symbol (name (first c)))))
+          :let [ps (:params (get anns (symbol (name (first c)))))]
+          [i a] (map-indexed vector (rest c))
+          :when (and (= x a) (< i (count ps)))]
+      (nth ps i))))
+
+(defn infer-binders
+  "prop with each binder of a forall or exists that has no type given the
+  type of the param slot it fills in a call of a signed fn, from anns.
+  Throws when one fills no slot, or slots of different types."
+  [prop anns]
+  (walk/prewalk
+    (fn [f]
+      (if (and (seq? f) (contains? '#{forall exists} (first f)) (vector? (second f)))
+        (let [[q bs & body] f
+              typed (vec (mapcat (fn [[x t]]
+                                   (if t
+                                     [x t]
+                                     (let [ts (slot-types body x anns)]
+                                       (cond
+                                         (= 1 (count ts)) [x (first ts)]
+                                         (empty? ts)
+                                         (fail! "give `" x "` a type: it is passed to no signed fn of the "
+                                                "target, so writ cannot tell what it ranges over")
+                                         :else
+                                         (fail! "give `" x "` a type: it fills slots of types "
+                                                (str/join " and " (sort (map pr-str ts))))))))
+                                 (parse-binders bs)))]
+          (list* q typed body))
+        f))
+    prop))
+
+(defn- untyped-binder?
+  "Does prop have a binder with no type?"
+  [prop]
+  (some (fn [f] (and (seq? f) (contains? '#{forall exists} (first f)) (vector? (second f))
+                     (some (comp nil? second) (parse-binders (second f)))))
+        (tree-seq coll? seq prop)))
+
+(defn- resolve-law
+  "A law with its binders typed from anns, as far as they can be: one
+  whose binders fill no signed slot yet waits, :pending, for a later ann.
+  Two slots of different types are an error at once."
+  [law anns]
+  (let [raw (or (:raw-prop law) (:prop law))]
+    (if-not (untyped-binder? raw)
+      law
+      (try
+        (-> law (assoc :prop (infer-binders raw anns) :raw-prop raw) (dissoc :pending))
+        (catch clojure.lang.ExceptionInfo e
+          (if (str/includes? (ex-message e) "passed to no signed fn")
+            (assoc law :raw-prop raw :pending (ex-message e))
+            (throw (ex-info (str (ex-message e) ", in law `" (:name law) "`") (ex-data e)))))))))
+
+(declare derive-graph members)
+
+(defn- join-sigs
+  "One signature for a fn of several ann clauses: at each position the
+  one type all clauses give, or an (Or ...) of them."
+  [sigs]
+  (let [value? #(and (seq? %) (= 'quote (first %)))
+        ;; a clause that passes the spec's own value says what the fn does
+        ;; with that value, not what it takes: it types nothing
+        typed (remove #(some value? (:params %)) sigs)
+        sigs (if (seq typed) typed (map (fn [s] (update s :params #(mapv (fn [t] (if (value? t) 'Any t)) %))) sigs))
+        one (fn [ts] (let [ts (distinct (mapcat members ts))]
+                       (if (= 1 (count ts)) (first ts) (apply list 'Or ts))))]
+    {:params (apply mapv (fn [& ts] (one ts)) (map :params sigs))
+     :ret (one (map :ret sigs))}))
+
+(declare state-param state-name)
+
+(defn- clause-sig
+  "The signature an ann clause stands for: a guarded step that is refused
+  returns its state, or the :else state, so that is among its results."
+  [decl {:keys [sig edge]}]
+  (let [guarded? (or (contains? edge :when) (contains? edge :cases) (contains? edge :by))
+        ps (:params sig)]
+    (if (and guarded? (seq ps))
+      (let [kept (let [el (get edge :else :keep)] (if (= :keep el) (nth ps (state-param decl ps)) el))]
+        (update sig :ret (fn [r] (let [ms (distinct (concat (members r) (members kept)))]
+                                   (if (= 1 (count ms)) (first ms) (apply list 'Or ms))))))
+      sig)))
+
+(defn rederive
+  "e with its fns' signatures and its graph made again from its anns and
+  graph rules, and the laws whose binders wait on a signature typed.  A
+  graph that does not hold together is kept as :graph-error, said when
+  the spec is checked, since the forms that complete it may come later."
+  [e]
+  (let [decl (into (set (map :name (:refines e))) (map second (:data e)))
+        e (update e :anns merge
+                  (into {} (for [[f cls] (:clauses e)
+                                 :let [sigs (distinct (map #(clause-sig decl %) cls))
+                                       typed (remove (fn [sg] (some #(and (seq? %) (= 'quote (first %))) (:params sg))) sigs)]]
+                             ;; a fn of several anns keeps each: a call must
+                             ;; fit one, and its result each one it fits
+                             [f (cond-> (join-sigs sigs)
+                                  (< 1 (count typed)) (assoc :clauses (vec typed)))])))
+        e (update e :laws (fn [ls] (mapv #(if (:pending %) (resolve-law % (:anns e)) %) ls)))]
+    (try (let [g (derive-graph e)]
+           (assoc e :graphs (if g [g] []) :graph-error nil))
+         (catch clojure.lang.ExceptionInfo x
+           (assoc e :graphs [] :graph-error (ex-message x))))))
+
+(def ^:private appended
+  "Registry kinds that each append the value to a vector of the entry."
+  {:calls :calls :flow :flows :machine :machines :invariant :invariants
+   :loop-spec :loop-specs :question :questions :assume-law :assumptions :reject :rejects
+   :effects :effects :fake :fakes :shell-law :shell-laws :fault :faults :recorded :recordings :runner :runners})
+
+(defn- register-refine
+  "e with refinement v: one the spec writes stands over a constructor's."
+  [e v]
+  (let [rs (or (:refines e) [])
+        same (filter #(= (:name v) (:name %)) rs)]
+    (cond
+      (and (:ctor v) (some (complement :ctor) same)) e
+      (and (not (:ctor v)) (some :ctor same))
+      (assoc e :refines (conj (vec (remove #(and (:ctor %) (= (:name v) (:name %))) rs)) v))
+      :else (assoc e :refines (conj rs v)))))
+
+(defn- clause-key
+  "The key an ann clause of f with n params is kept under in entry e: f,
+  or f%n once f has anns of more than one arity."
   [e f n]
-  (let [old (get-in e [:anns f])]
-    (if (or (and old (= n (count (:params old))))
-            (and (nil? old) (not-any? #(= f (first (arity/split-name %))) (keys (:anns e)))))
+  (let [old (first (get-in e [:clauses f]))]
+    (if (or (and old (= n (count (:params (:sig old)))))
+            (and (nil? old) (not-any? #(= f (first (arity/split-name %))) (keys (:clauses e)))))
       f
       (arity/arity-name f n))))
 
-(defn- place-ann
-  "Entry e with ann sig of fn f.  A second ann of f with another number
-  of params signs another arity: each is then kept as f%n, the ann and
-  contract kept as f first moved there."
-  [e f sig]
-  (let [n (count (:params sig))
-        old (get-in e [:anns f])
-        e (if (and old (not= n (count (:params old))))
-            (let [k (arity/arity-name f (count (:params old)))]
-              (cond-> (-> e (update :anns dissoc f) (assoc-in [:anns k] old))
-                (contains? (:contracts e) f)
-                (-> (update :contracts dissoc f) (assoc-in [:contracts k] (get-in e [:contracts f])))))
-            e)]
-    (assoc-in e [:anns (ann-key e f n)] sig)))
+(defn- split-arities
+  "Entry e ready for an ann clause of f with n params.  A clause of
+  another number of params than f's signs another arity: f's clauses,
+  signature and contract then move to f%k, k their count."
+  [e f n]
+  (let [old (first (get-in e [:clauses f]))
+        k (some-> old :sig :params count)]
+    (if (and k (not= n k))
+      (let [fk (arity/arity-name f k)]
+        (cond-> (-> e
+                    (update :clauses dissoc f) (assoc-in [:clauses fk] (get-in e [:clauses f]))
+                    (update :anns dissoc f))
+          (contains? (:contracts e) f)
+          (-> (update :contracts dissoc f) (assoc-in [:contracts fk] (get-in e [:contracts f])))))
+      e)))
 
-(def ^:private collected
-  "The registrations each kept in a vector of the spec's entry, by the
-  key the vector is under."
-  {:refine :refines, :graph :graphs, :calls :calls, :flow :flows, :machine :machines,
-   :invariant :invariants, :loop-spec :loop-specs, :question :questions,
-   :assume-law :assumptions})
+(defn- register-clause
+  "e with ann clause [nm sig edge contract].  Clauses of different numbers
+  of params sign different arities of a multi-arity fn, each kept as nm%n."
+  [e [nm s edge contract]]
+  (let [n (count (:params s))
+        e (split-arities e nm n)
+        k (clause-key e nm n)
+        cls (conj (get-in e [:clauses k] []) {:sig s :edge edge})]
+    (when (and (seq contract) (contains? (:contracts e) k))
+      (fail! "`ann " nm "` gives :requires, :ensures or :decreases in more than one"
+             " clause of " n " argument(s); give them once"))
+    (cond-> (assoc-in e [:clauses k] cls)
+      (seq contract) (assoc-in [:contracts k] contract))))
 
-(defn- register
-  "Entry e with registration k of v."
+(defn- register-one
+  "Registry entry e with value v of kind k."
   [e k v]
-  (if-let [ek (collected k)]
+  (if-let [ek (appended k)]
     (update e ek (fnil conj []) v)
     (case k
       :target (merge {:target (first v) :data [] :anns {} :laws [] :calls [] :machines []
                       :refines [] :graphs []}
                      (second v))
+      :refine (register-refine e v)
       ;; [R fields]: refinement R is defrecord R's type
       :record (let [[r fields] v]
                 (-> e
@@ -109,25 +269,37 @@
                       (fail! "duplicate `recommends` declaration for `" f "`"))
                     (assoc-in e [:recommends f] opts))
       :assume-fn (assoc-in e [:assumes (first v)] (second v))
-      :ann (place-ann e (first v) (second v))
-      ;; [f opts n]: under the key f's ann of n params went to
-      :contract (assoc-in e [:contracts (if (= 3 (count v)) (ann-key e (first v) (nth v 2)) (first v))]
-                          (second v))
-      :law (update e :laws conj v))))
+      :clause (register-clause e v)
+      :graph-rules (do (when (:graph-rules e)
+                         (fail! "a spec has one `graph`; `" (first v) "` is its second"))
+                       (assoc e :graph-rules v))
+      :brand (update e :refines (fn [rs] (mapv #(if (= v (:name %)) (assoc % :brand true) %) rs)))
+      :law (update e :laws conj (resolve-law v (:anns e))))))
 
 (defn -register! [spec-ns k v]
-  (swap! registry update spec-ns register k v)
+  (swap! registry update spec-ns
+         (fn [e]
+           (cond-> (register-one e k v)
+             (contains? #{:clause :graph-rules :refine :brand :data} k) rederive)))
   nil)
+
+(def ^:dynamic *unprobed*
+  "True while a law runs whose trials say nothing of which cases the
+  code's laws try: a totality law, which runs the fn on any input of its
+  ann, not on the cases a law about its meaning picks."
+  false)
 
 (def levels
   "What a law's evidence may be, strongest first.  A law is proved when the
   prover proves it, when it is closed and evaluates to true, or when an
-  existential has a witness; tested when it only ran on generated inputs."
-  [:proved :tested])
+  existential has a witness; tested when it only ran on generated inputs.
+  :total asks for proof of every law, each signed fn's totality included,
+  which :proved leaves tested."
+  [:total :proved :tested])
 
 (defn check-level! [where lv]
   (when-not (some #{lv} levels)
-    (fail! where ": :require must be :proved or :tested, had: " (pr-str lv))))
+    (fail! where ": :require must be :total, :proved or :tested, had: " (pr-str lv))))
 
 (defn contract-fn!
   "Check an ann's :requires or :ensures: (fn [arg ...] test), taking n
@@ -230,48 +402,6 @@
   "clojure.core fns an edge may use to take a state out of a tuple state:
   the tuple element's position, from its arity."
   {'first (constantly 0), 'second (constantly 1), 'last dec})
-
-(defn- named-edge-when
-  "A :when w of edge k that names a spec fn of the edge fn's arguments, as
-  :when may-borrow?, made that fn's own (fn [params] body), so the graph
-  and the laws share one guard and its clauses are each seen.  Any
-  other w is kept."
-  [where k w]
-  (let [n (inc (count (remove #{'_} (rest k))))
-        [ps body] (get (one-line-helpers (ns-name *ns*)) w)]
-    (cond
-      (and ps (= n (count ps))) (list 'fn ps body)
-      ps (fail! where ": the edge " (pr-str k) " names :when " w ", which takes "
-                (count ps) " argument(s); the step's fn takes " n)
-      ;; not the spec's: the shape check says what a :when is
-      :else w)))
-
-(defn- name-case-when
-  "Edge map or case c of edge k with a :when that names a spec fn made
-  that fn; c as it is otherwise."
-  [where k c]
-  (if (and (map? c) (symbol? (:when c)))
-    (update c :when #(named-edge-when where k %))
-    c))
-
-(defn- name-state-whens
-  "The edges e out of one state, each :when that names a spec fn made
-  that fn, in an edge map and in each of an edge's cases."
-  [where e]
-  (into {} (for [[k tos] e]
-             [k (if (vector? tos)
-                  (mapv #(name-case-when where k %) tos)
-                  (name-case-when where k tos))])))
-
-(defn name-edge-whens
-  "Graph map m0 with each edge's :when that names a spec fn made that
-  fn."
-  [where m0]
-  (if (and (map? m0) (map? (:edges m0)))
-    (update m0 :edges
-            (fn [es] (into {} (for [[from e] es]
-                                [from (if (map? e) (name-state-whens where e) e)]))))
-    m0))
 
 (defn- graph-actors!
   "Fails unless a graph's :actors a, when given, is {:type T :role :key}."
@@ -445,6 +575,175 @@
       (graph-known! where states "a rule" a)
       (graph-known! where states "a rule" b))
     (doseq [f (:final m)] (graph-known! where states ":final" f))))
+
+(def rule-keys
+  "What a graph says beside its steps, which are the anns."
+  #{:start :never :before :final :tested :witnesses :runs :depth :actors :model})
+
+(defn- validate-graph!
+  "Check a graph map, as the ann clauses and graph rules make it: its
+  states, edges and rules name one another, and each guard, frame,
+  witness and reason has its shape."
+  [nm m]
+  (let [where (str "`graph " nm "`")]
+    (graph-shape! where nm m)
+    (graph-rules! where m)
+    nil))
+
+(defn- state-name
+  "The keyword a type is known by as a state: its name in lower case,
+  InStock as :in-stock, or for a type built of others the names in it
+  joined, (List Nat) as :list-nat."
+  [t]
+  (let [kebab #(str/lower-case (str/replace % #"([a-z0-9])([A-Z])" "$1-$2"))]
+    (keyword (if (symbol? t)
+               (kebab (name t))
+               (str/join "-" (keep #(cond (symbol? %) (kebab (name %)) (keyword? %) (name %))
+                                   (tree-seq coll? seq t)))))))
+
+(defn members
+  "The types an (Or ...) is one of; any other type, itself."
+  [t]
+  (if (and (seq? t) (= 'Or (first t))) (mapcat members (rest t)) [t]))
+
+(defn state-param
+  "Which of a step's parameters ps takes the state: the first of a type
+  in decl, the spec's declared types, else the first."
+  [decl ps]
+  (or (first (keep-indexed (fn [i t] (when (some decl (members t)) i)) ps)) 0))
+
+(defn- graph-builder
+  "The mutable parts a graph is built in from the declared types decl:
+  its states and edges, and add! and targets, which name a type's state,
+  or a result type's states, adding them."
+  [decl]
+  (let [states (atom {})
+        add! (fn [t] (let [k (state-name t)]
+                       (when-let [t0 (get @states k)]
+                         (when (not= t0 t)
+                           (fail! "the states " (pr-str t0) " and " (pr-str t) " share the name " k
+                                  "; name one of them with (refine Name Type)")))
+                       (swap! states assoc k t)
+                       k))]
+    {:decl decl :states states :edges (atom {}) :tested (atom {})
+     :add! add! :targets (fn [t] (set (map add! (members t))))}))
+
+(defn- step-clauses
+  "The ann clauses of e that are steps: from a declared type into one, or
+  with step options.  An ann whose result is plain -- a query, a count --
+  or that builds a value from plain ones is a signature only, and so is
+  one over a type the graph's states refine, the fn's signature across
+  them all."
+  [e decl]
+  (let [names? (fn [t] (boolean (some decl (tree-seq coll? seq t))))
+        src-of (fn [sig] (members (nth (:params sig) (state-param decl (:params sig)))))
+        step? (fn [{:keys [sig edge]}]
+                (let [ps (:params sig)]
+                  (and (seq ps)
+                       (or (seq edge)
+                           ;; into one: a result that is a declared type, or
+                           ;; one of several; a tuple that only holds one is a
+                           ;; value built, not a state
+                           (and (names? (nth ps (state-param decl ps)))
+                                (some decl (members (:ret sig))))))))
+        steps (for [[_ cls] (:clauses e), c cls :when (step? c)] c)
+        in-steps (set (for [{:keys [sig]} steps, t (concat (src-of sig) (members (:ret sig)))] t))
+        bases (into {} (map (juxt :name :base)) (concat (:writ.spec/uses-refines e) (:refines e)))
+        above (fn [t] (set (take-while some? (rest (iterate #(let [b (get bases %)] (when (symbol? b) b)) t)))))
+        wide? (fn [{:keys [sig]}] (some (fn [s] (some (above s) (src-of sig))) in-steps))]
+    (for [[f cls] (sort-by key (:clauses e))
+          {:keys [edge] :as c} cls
+          :when (and (step? c) (not (and (empty? edge) (wide? c))))]
+      [f c])))
+
+(defn- edge-value
+  "What an edge maps to: its target states, or its guard and frame with
+  them."
+  [{:keys [add! targets]} edge tos]
+  (cond
+    (:cases edge) (mapv #(assoc % :to (targets (:to %))) (:cases edge))
+    (some #(contains? edge %) [:when :changes :by :else])
+    (cond-> (assoc (select-keys edge [:when :else :changes :by]) :to tos)
+      (and (contains? edge :else) (not= :keep (:else edge))) (update :else add!))
+    :else tos))
+
+(defn- add-step!
+  "Add the edges of ann clause {:keys [sig edge]} of fn f to builder b."
+  [{:keys [decl add! targets edges tested] :as b} f {:keys [sig edge]}]
+  (let [ps (:params sig)
+        p (state-param decl ps)
+        k (into [f] (if (zero? p) (rest ps) (assoc ps p '_)))
+        v (edge-value b edge (targets (:ret sig)))]
+    (doseq [src (members (nth ps p))]
+      (let [from (add! src)]
+        (when (contains? (get @edges from) k)
+          (fail! "`" f "` has two `ann`s that step from " (pr-str src) " with the same arguments"))
+        (swap! edges assoc-in [from k] v)
+        (when-let [why (:tested edge)] (swap! tested assoc [from f] why))))))
+
+(defn- add-projections!
+  "A tuple result is a state whose parts are states too, when they are of
+  a state's own type: first, second and last take them out."
+  [e {:keys [states edges]}]
+  (let [refs (into {} (map (juxt :name identity)) (concat (:writ.spec/uses-refines e) (:refines e)))
+        base (fn base [t] (let [r (get refs t)] (if r (base (:base r)) t)))
+        ;; a state by its type, or by the type an alias of it names: a
+        ;; part no step goes from or into is not a state of its own
+        state-of (fn [pt]
+                   (some (fn [[k t]] (when (or (= t pt) (and (true? (:pred (get refs t))) (= (base t) pt))) k))
+                         (sort-by key @states)))]
+    (doseq [[k rt] (sort-by key @states)
+            :let [tt (base rt)]
+            :when (and (seq? tt) (= 'Tuple (first tt)))
+            :let [parts (vec (rest tt))]
+            [proj i] [['first 0] ['second 1] ['last (dec (count parts))]]
+            :when (and (< i (count parts)) (or (not= 'last proj) (< 2 (count parts))))
+            :let [to (state-of (nth parts i))]
+            :when (and to (not= to k))]
+      (swap! edges assoc-in [k [proj]] #{to}))))
+
+(defn- resolve-rules
+  "Graph nm's rules with each type they name as its state: a state some
+  ann steps from or into, or a declared type, a state no step may reach."
+  [nm rules {:keys [decl states add!]}]
+  (let [ref (fn [what t]
+              (let [k (state-name t)]
+                (when-not (or (= t (get @states k)) (contains? decl t))
+                  (fail! "`graph " nm "`: " what " names " (pr-str t) ", which no `ann` steps from"
+                         " or into and the spec does not declare"))
+                (add! t)))
+        pair (fn [what [a b]] [(ref what a) (ref what b)])]
+    (cond-> rules
+      (contains? rules :start) (update :start #(if (vector? %) [(ref ":start" (first %)) (second %)] (ref ":start" %)))
+      (contains? rules :final) (update :final #(mapv (partial ref ":final") %))
+      (contains? rules :never) (update :never #(mapv (partial pair ":never") %))
+      (contains? rules :before) (update :before #(mapv (partial pair ":before") %))
+      (contains? rules :witnesses) (update :witnesses #(into {} (for [[k v] %] [(pair ":witnesses" k) v])))
+      (contains? rules :tested)
+      (update :tested #(into {} (for [[k why] %]
+                                  [(if (vector? k) [(ref ":tested" (first k)) (second k)] (ref ":tested" k)) why]))))))
+
+(defn- derive-graph
+  "The spec's graph as a map of states and edges, from its anns, each a
+  step, and its graph rules; nil when it has neither."
+  [e]
+  (let [rules-entry (:graph-rules e)]
+    (when (or rules-entry (seq (:clauses e)))
+      (let [decl (-> (set (map :name (concat (:refines e) (:writ.spec/uses-refines e))))
+                     (into (map second (concat (:data e) (:writ.spec/uses-data e)))))
+            b (graph-builder decl)]
+        (doseq [[f c] (step-clauses e decl)] (add-step! b f c))
+        (add-projections! e b)
+        (let [;; unnamed, the graph takes its target's name
+              [nm rules] (or rules-entry [(symbol (last (str/split (str (:target e)) #"\."))) {}])
+              rules (resolve-rules nm rules b)
+              m (cond-> (assoc rules :states @(:states b) :edges @(:edges b))
+                  (seq @(:tested b)) (update :tested merge @(:tested b)))
+              m (by->when (str "`graph " nm "`") m)]
+          (validate-graph! nm m)
+          ;; anns of no step and no graph form: no graph
+          (when (or rules-entry (seq (:edges m)))
+            [nm m]))))))
 
 (def ^:private strategies #{:symbolic :induction :rewriting})
 

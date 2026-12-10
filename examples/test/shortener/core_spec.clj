@@ -12,7 +12,7 @@
   A link store the laws use is always one the shortener could have built:
   `store-of` shortens a generated list of URLs into an empty store."
   (:require [clojure.string :as str]
-            [shortener.core :refer [handle]]
+            [shortener.core :refer [alphabet handle]]
             [writ.spec :refer [spec data ann refine graph flow law calls assume]]))
 
 (spec shortener.core)
@@ -25,40 +25,40 @@
 (data Route Index Shorten (Follow String) Missing)
 (data Reply (Created String) (Found String) (Text Nat String))
 
-(ann encode-id     [Nat -> String])
-(ann decode-id     [String -> Nat])
-(ann valid-code?   [String -> Bool])
-(ann valid-url?    [String -> Bool])
-(ann normalize-url [String -> String])
-(ann route         [Keyword String -> Route])
-(ann shorten       [(Map String String) String -> (Tuple (Map String String) Reply)])
-(ann follow        [(Map String String) String -> Reply])
-(ann handle        [(Map String String) Keyword String String
-                    -> (Tuple (Map String String) Reply)])
+(ann encode-id [Id -> Code])
+(ann decode-id [Code -> Id])
+(ann valid-code? [Text -> Verdict])
+(ann valid-url? [Text -> Verdict])
+(ann normalize-url [Text -> Url])
+(ann route [Method String -> Route])
+(ann shorten [Links String -> Result])
+(ann follow [Links String -> Reply])
+(ann handle [Links Keyword String String -> Result])
 
 ;; --- the state graph ---------------------------------------------------------------
 
-;; what encode-id hands out: one to eleven letters and digits
-(refine Code [s String] (boolean (re-matches #"[0-9a-zA-Z]{1,11}" s)))
+;; the number a code's digits spell, however large
+(defn spelled [s]
+  (reduce (fn [n c] (+' (*' n 62) (str/index-of alphabet (str c)))) 0 s))
+
+;; what encode-id hands out: one to eleven letters and digits that spell
+;; an id. Eleven digits spell numbers past the largest, so not every
+;; eleven-digit code stands for one.
+(refine Code [s String]
+  (boolean (and (re-matches #"[0-9a-zA-Z]{1,11}" s) (<= (spelled s) Long/MAX_VALUE))))
 
 ;; a URL as it is stored: no surrounding space
 (refine Trimmed [s String] (= s (str/trim s)))
 
-(graph shortener
-  {:states {:id Nat, :code Code, :text String, :url Trimmed, :verdict Bool,
-            :method Keyword, :route Route,
-            :links (Map String String), :reply Reply,
-            :result (Tuple (Map String String) Reply)}
-   :edges  {:id     {[encode-id] #{:code}}
-            :code   {[decode-id] #{:id}}
-            :text   {[normalize-url] #{:url}, [valid-code?] #{:verdict}}
-            :url    {[valid-url?] #{:verdict}}
-            :method {[route String] #{:route}}
-            :links  {[shorten String] #{:result}
-                     [follow String] #{:reply}
-                     [handle Keyword String String] #{:result}}
-            ;; the links after a request are the links for the next one
-            :result {[first] #{:links}}}})
+(refine Id Nat)
+(refine Links (Map String String))
+(refine Method Keyword)
+(refine Result (Tuple (Map String String) Reply))
+(refine Text String)
+(refine Url Trimmed)
+(refine Verdict Bool)
+
+(graph shortener {})
 
 ;; --- the call graph ------------------------------------------------------------
 

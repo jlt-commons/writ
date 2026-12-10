@@ -5,15 +5,13 @@
 
 (spec writ.spec-demo.climb)
 
-(ann climb [(Tuple Keyword Int) -> (Tuple Keyword Int)])
+(ann climb [Up -> Up])
 
 (refine Up [c (Tuple Keyword Int)] (= :Up (first c)))
 
 (graph climbing
-  {:start  [:up [:Up 0]]
-   :states {:up Up}
-   :edges  {:up {[climb] #{:up}}}
-   :final  [:up]})
+  {:final [Up]
+   :start [Up [:Up 0]]})
 
 (invariant climbing :up [c] (even? (second c)))
 

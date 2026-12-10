@@ -1,7 +1,7 @@
 (ns writ.spec-demo.ping-spec
   "Mutually recursive fns: each group terminates, and its laws are run
   and proved through the calls between them."
-  (:require [writ.spec :refer [spec data ann law graph]]))
+  (:require [writ.spec :refer [spec data ann law]]))
 
 (spec writ.spec-demo.ping)
 
@@ -12,7 +12,6 @@
 (ann tree-size [Tree -> Nat])
 (ann forest-size [(List Tree) -> Nat])
 
-(graph sizing {:states {:tree Tree, :n Nat} :edges {:tree {[tree-size] #{:n}}}})
 
 (law two-more-keeps-the-parity
   (forall [n Nat] (= (even-n? (+ n 2)) (even-n? n))))

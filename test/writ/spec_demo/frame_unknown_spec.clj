@@ -10,13 +10,14 @@
 (refine Pos    [n Nat] (pos? n))
 
 (ann join     [Nat String -> Member])
-(ann award    [Member Nat -> Member])
+(ann award [Fresh Pos -> Active]
+  {:changes [:pointz]})
+
+(ann award [Active Nat -> Active]
+  {:changes [:points]})
 (ann nickname [Member -> String])
 
-(graph membership
-  {:states {:fresh Fresh, :active Active}
-   :edges  {:fresh  {[award Pos] {:to #{:active} :changes [:pointz]}}
-            :active {[award Nat] {:to #{:active} :changes [:points]}}}})
+(graph membership {})
 
 (law join-starts-fresh
   (forall [id Nat, e String] (Fresh? (join id e))))

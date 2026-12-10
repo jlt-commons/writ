@@ -15,9 +15,11 @@
 (refine Racks [r {:items (Index :slot Item), :queues (Map Slot (Vec Who))}] (queued-once? r)
   {:build settle})
 
-(ann put [Racks Slot Nat -> Racks])
+(ann put [R Slot Nat -> R])
 
-(graph racks {:states {:r Racks} :edges {:r {[put Slot Nat] #{:r}}}})
+(refine R Racks)
+
+(graph racks {})
 
 (law a-put-fills-an-empty-slot
   (forall [r Racks, s Slot, n Nat]

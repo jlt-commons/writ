@@ -5,13 +5,13 @@
 (spec writ.spec-demo.slug-user {:require :proved
                                 :uses [writ.spec-demo.slug-spec]})
 
-(ann answer [String -> String])
+(ann answer [Raw -> Clean])
 
 (refine Clean [s String] (= s (slug/clean s)))
 
-(graph answering
-  {:states {:raw String, :clean Clean}
-   :edges {:raw {[answer] #{:clean}}}})
+(refine Raw String)
+
+(graph answering {})
 
 (law answering-is-idempotent
   (forall [s String] (= (answer (answer s)) (answer s))))

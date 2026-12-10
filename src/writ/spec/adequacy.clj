@@ -5,6 +5,7 @@
   (:require [clojure.string :as str]
             [writ.arity :as arity]
             [writ.book :as book]
+            [writ.pattern :as p]
             [writ.check :as ck]
             [clojure.test.check.generators :as gen]
             [writ.spec.surface :refer [defn-parts source-url]]
@@ -282,9 +283,8 @@
   law's variables is any value."
   [f v vars m]
   (cond
-    (contains? vars f) (if (contains? m f) (when (= v (get m f)) m) (assoc m f v))
-    (vector? f) (when (and (vector? v) (= (count f) (count v)))
-                  (reduce (fn [m [g x]] (or (match-arg g x vars m) (reduced nil))) m (map vector f v)))
+    (contains? vars f) (p/bind m f v)
+    (vector? f) (when (vector? v) (p/match-parts #(match-arg %1 %2 vars %3) f v m))
     (or (keyword? f) (number? f) (string? f) (nil? f) (boolean? f) (char? f)) (when (= f v) m)
     (and (seq? f) (= 'quote (first f))) (when (= (second f) v) m)
     (not-any? vars (tree-seq coll? seq f)) m
@@ -373,6 +373,23 @@
     (if-let [g (get *stand-ins* v)]
       (apply g args)
       (apply real args))))
+
+(def ^:dynamic *named-only*
+  "When true, adequacy judges only the implementations the spec rejects:
+  the stand-ins are off, but what the spec names as wrong is not."
+  false)
+
+(defn named-wrong
+  "fn name -> the stand-ins the spec's `rejects` name for it: each the
+  wrong implementation, evaluated in the spec namespace."
+  [e spec-ns]
+  (reduce (fn [m {f :fn impl :impl}]
+            (let [g (binding [*ns* (the-ns spec-ns)] (eval impl))]
+              (update m f (fnil conj [])
+                      {:desc (str "is the implementation the spec rejects, " (pr-str impl))
+                       :kind :named-wrong
+                       :make (fn [_] g)})))
+          {} (:rejects e)))
 
 (declare adequacy*)
 
@@ -476,7 +493,7 @@
            ;; one off the laws' pins differs where they do not
            ;; look, and that is the gap it shows
            ;; and one no law calls is a gap of the plainest kind
-           (or (some? (:args imp)) (contains? #{:off-pin :off-example} (:kind imp))
+           (or (some? (:args imp)) (contains? #{:off-pin :off-example :named-wrong} (:kind imp))
                differed (empty? @calls))))
     (catch Throwable _ false)))
 
@@ -541,9 +558,11 @@
         qnm (symbol (name target) (name (if n (first (arity/split-name nm)) nm)))
         pins (pinned-args props qnm k)
         off-examples (off-example-standins job nm sig)
-        imps (vec (concat (impostors nm sig argn (:tenv ctx) seed pins)
-                          off-examples
-                          (when extra (extra nm sig))))
+        imps (if *named-only*
+               (vec (filter #(= :named-wrong (:kind %)) (when extra (extra nm sig))))
+               (vec (concat (impostors nm sig argn (:tenv ctx) seed pins)
+                            off-examples
+                            (when extra (extra nm sig)))))
         imps (if n (mapv #(update % :make one-arity n) imps) imps)]
     {:nm nm :v v :real real :baseline baseline :qnm qnm :imps imps}))
 

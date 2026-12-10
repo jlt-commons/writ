@@ -33,8 +33,13 @@
 (ann new-game    [-> (Tuple Phase (Tuple Int Int Int Int) Int Int Nat Nat)])
 (ann play        [(Tuple Int Int Int Int) Int Int Nat Nat Key
                   -> (Tuple Phase (Tuple Int Int Int Int) Int Int Nat Nat)])
-(ann step        [(Tuple Phase (Tuple Int Int Int Int) Int Int Nat Nat) Key
-                  -> (Tuple Phase (Tuple Int Int Int Int) Int Int Nat Nat)])
+(ann step [Serving Key -> (Or Paused Playing Serving)])
+
+(ann step [Playing Key -> (Or Paused Playing Serving Won)])
+
+(ann step [Paused Key -> (Or Paused Playing)])
+
+(ann step [Won Key -> (Or Serving Won)])
 
 ;; --- the game's states -----------------------------------------------------------
 
@@ -52,13 +57,8 @@
     (and (= :Won (first phase)) (<= ls WIN) (<= rs WIN) (or (= ls WIN) (= rs WIN)))))
 
 (graph pong
-  {:start  [:serving (new-game)]
-   :states {:serving Serving, :playing Playing, :paused Paused, :won Won}
-   :edges  {:serving {[step Key] #{:serving :playing :paused}}
-            :playing {[step Key] #{:playing :paused :serving :won}}
-            :paused  {[step Key] #{:paused :playing}}
-            :won     {[step Key] #{:won :serving}}}
-   :before [[:playing :won]]})
+  {:before [[Playing Won]]
+   :start [Serving (new-game)]})
 
 ;; a tick of play: the key moves the left paddle, the ball draws the
 ;; right one, and the ball moves against both

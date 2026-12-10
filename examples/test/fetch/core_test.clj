@@ -14,7 +14,7 @@
 
 (deftest a-spec-of-examples-leaves-every-other-status-open
   (let [r (spec/check 'fetch.examples-spec {:seed 42})]
-    (is (every? #(= :evaluated (:status %)) (:laws r)) "every example holds...")
+    (is (every? #(= :evaluated (:status %)) (remove :totality (:laws r))) "every example holds...")
     (is (str/includes? (:message r)
                        (str "the spec does not pin down `classify`: every law still holds when it "
                             "returns a different value whenever `status` is not one of 200, 301, 404, 429, 503"))
@@ -23,7 +23,7 @@
 (deftest a-wait-with-no-cap-is-caught-where-it-first-passes-the-cap
   (let [r (check 'fetch.broken.uncapped)]
     (is (str/includes? (:message r) "law `a-wait-is-positive-and-capped` fails for\n  a = 6"))
-    (is (str/includes? (:message r) "(backoff-ms a) => 16000"))))
+    (is (str/includes? (:message r) "returned 16000 for arguments [6]"))))
 
 (deftest a-post-the-server-may-have-applied-is-not-sent-twice
   (let [r (check 'fetch.broken.post-retry)]

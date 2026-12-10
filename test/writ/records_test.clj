@@ -1,6 +1,6 @@
 (ns writ.records-test
   "defrecord: a record of fields is read as its constructors, and a spec's
-  `record` gives the fields their types."
+  `record-type` gives the fields their types."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [writ.check :as ck]
@@ -47,9 +47,9 @@
   (testing "the spec's fields are the defrecord's, in its order"
     (let [r (spec/check 'writ.spec-demo.points-wrong-spec {:seed 42})]
       (is (not (:ok r)))
-      (is (str/includes? (:message r) "`record Point` gives fields [x], but the defrecord's are [x y]")
+      (is (str/includes? (:message r) "`record-type Point` gives fields [x], but the defrecord's are [x y]")
           (:message r))))
   (testing "each field has a type"
     (is (re-find #"\[x T, y T\]"
-                 (str (try (macroexpand-1 '(writ.spec/record Point [x])) nil
+                 (str (try (macroexpand-1 '(writ.spec/record-type Point [x])) nil
                            (catch Throwable e (ex-message e))))))))

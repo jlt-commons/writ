@@ -3,7 +3,7 @@
   alone, before the code."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [writ.spec.surface :refer [registry source-url]]
+            [writ.spec.surface :refer [*unprobed* registry source-url]]
             [writ.spec.prop :refer [conforms? desugar]]
             [writ.spec.gen :refer [draw par-map]]
             [writ.spec.laws :refer [calls-target? evaluator holds law-atoms leading-foralls qualify
@@ -182,7 +182,7 @@
         fresh (atom {})
         used (atom {})
         st {:ctx ctx :opts opts :dir dir :kept kept :code code :fresh fresh :used used}
-        out (par-map #(law-more-trials st %) rs)]
+        out (par-map #(binding [*unprobed* (boolean (:totality %))] (law-more-trials st %)) rs)]
     (when (and f (seq @fresh))
       (try (.mkdirs (io/file dir))
            ;; only what this run read or made: an entry for old code is dropped
@@ -344,6 +344,46 @@
       :else
       (run-law-at-examples! v name qp))))
 
+(defn- reject-outcome
+  "What law {:keys [prop example guard-law]} says of the stand-in now in
+  place of f: :rejects, :cannot-run when it needs another unwritten fn,
+  :holds, or nil when the law does not call f."
+  [{:keys [ctx seed publics interns target spec-ns]} f {:keys [prop example guard-law]}]
+  (let [qp (when-not (or example guard-law)
+             (try (qualify (desugar prop) #{} publics interns target spec-ns) (catch Throwable _ nil)))]
+    (when (and qp (some #{(symbol (str target) (str f))} (tree-seq coll? seq qp)))
+      (let [[bs body] (leading-foralls qp)
+            vars (mapv first bs)
+            runs (for [i (range 100)
+                       :let [env (into {} (for [[j [x t]] (map-indexed vector bs)]
+                                            [x (draw ctx t (mod i 30) (+ seed i (* 7919 j)))]))
+                             miss (atom false)
+                             r (binding [*stub-miss* miss]
+                                 (try (holds (assoc ctx :vars vars) body env)
+                                      (catch Throwable _ {:result :fail})))]]
+                   (cond @miss :miss (= :fail (:result r)) :fail :else :held))]
+        (cond (some #{:fail} runs) :rejects
+              (some #{:miss} runs) :cannot-run
+              :else :holds)))))
+
+(defn- check-rejects!
+  "An implementation the spec rejects stands in for the unwritten fn, and
+  each law it can be run on, one that calls no other unwritten fn, must
+  tell it apart, or it is a problem."
+  [{:keys [problem!] :as v} e tns ev laws]
+  (doseq [{f :fn impl :impl} (:rejects e)
+          :let [var (ns-resolve tns f)
+                stub (some-> var deref)
+                g (ev impl)
+                outcomes (try
+                           (alter-var-root var (constantly g))
+                           (vec (keep #(reject-outcome v f %) laws))
+                           (finally (alter-var-root var (constantly stub))))]
+          ;; a law that needs another unwritten fn judges it once the code exists
+          :when (every? #{:holds} outcomes)]
+    (problem! (str "no law tells `" f "` from the implementation the spec rejects, "
+                   (pr-str impl) ". State what `" f "` must do, so that a law rejects it"))))
+
 (defn- vet-report
   "The report of a spec checked alone: the problems ps found, and what
   was read and run."
@@ -408,6 +448,7 @@
         ;; a guard's own laws are about the spec's test, not the code
         (doseq [law laws :when (not (or (:example law) (:guard-law law)))]
           (vet-law! v law))
+        (check-rejects! v e tns ev laws)
         (vet-report spec-ns target @problems @(:checked v) ex-vals types))
       (finally
         (unwrap! @wrapped)

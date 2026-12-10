@@ -1,15 +1,16 @@
 (ns writ.spec-demo.measured-parity-spec
-  (:require [writ.spec :refer [spec ann graph law]]))
+  (:require [writ.spec :refer [spec ann graph law refine]]))
 
 (spec writ.spec-demo.measured-parity {:test false})
 
-(ann walk [Nat Nat -> Int]
-  {:requires (fn [total offset] (<= (* 2 offset) total))
-   :decreases [(- n (* 2 i))]})
+(ann walk [N Nat -> Answer]
+  {:decreases [(- n (* 2 i))]
+   :requires (fn [total offset] (<= (* 2 offset) total))})
 
-(graph parity
-  {:states {:n Nat, :answer Int}
-   :edges {:n {[walk Nat] #{:answer}}}})
+(refine Answer Int)
+(refine N Nat)
+
+(graph parity {})
 
 (law parity
   (forall [n Nat, i Nat]

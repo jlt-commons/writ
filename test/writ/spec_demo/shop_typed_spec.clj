@@ -1,15 +1,17 @@
 (ns writ.spec-demo.shop-typed-spec
   "The workflow's contract naming the component's types: a Session of
   the auth spec, generated here."
-  (:require [writ.spec :refer [spec ann law graph]]
+  (:require [writ.spec :refer [spec ann law graph refine]]
             ))
 
 (spec writ.spec-demo.shop {:test false :uses [writ.spec-demo.auth-spec]})
 
-(ann checkout [(Map String String) String String Nat -> Nat])
+(ann checkout [Accounts String String Nat -> Paid])
 
-(graph shopping {:states {:accounts (Map String String) :paid Nat}
-                 :edges {:accounts {[checkout String String Nat] #{:paid}}}})
+(refine Accounts (Map String String))
+(refine Paid Nat)
+
+(graph shopping {})
 
 (law a-wrong-password-pays-nothing
   (forall [accounts (Map String String), user String, password String, total Nat]

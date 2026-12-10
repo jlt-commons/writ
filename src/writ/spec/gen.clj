@@ -342,6 +342,7 @@
         el #(type->gen (nth as %) tenv)]
     (case h
       Opt (gen/frequency [[1 (gen/return nil)] [3 (el 0)]])
+      Or (gen/one-of (mapv #(type->gen % tenv) as))
       List (list-gen (nth as 0) tenv)
       Vec (capped-vector (element-gen (nth as 0) tenv) tenv nil)
       Set (let [g (element-gen (nth as 0) tenv)]
@@ -368,6 +369,8 @@
 
       (and (symbol? t) (seq (get-in tenv [:writ.spec/seeds t]))) (seeded-gen t tenv)
       (symbol? t) (named-type-gen t tenv)
+      ;; a literal type has its one value
+      (kind/literal-type? t) (gen/return t)
       (map? t) (record-gen t tenv)
       (and (kind/index-type? t) (not (data-decl t tenv))) (index-gen t tenv)
       (seq? t) (compound-gen t tenv)

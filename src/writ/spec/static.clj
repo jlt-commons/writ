@@ -7,10 +7,12 @@
             [writ.multi :as multi]
             [writ.record :as record]
             [writ.book :as book]
+            [writ.brand :as brand]
             [writ.check :as ck]
+            [writ.kind :as kind]
             [writ.loop :as loop]
             [writ.types :as ty]
-            [writ.spec.surface :refer [defn-parts fail! source-url]]
+            [writ.spec.surface :refer [defn-parts fail! members source-url state-param subst-var]]
             [writ.spec.prop :refer [head?]]))
 
 ;; --- the target's source -----------------------------------------------------
@@ -85,9 +87,9 @@
       (doseq [[r fields] recs
               :let [real (get defs r)]]
         (when-not real
-          (fail! "`record " r "` names no defrecord of " target))
+          (fail! "`record-type " r "` names no defrecord of " target))
         (when (not= (vec fields) (vec real))
-          (fail! "`record " r "` gives fields " (pr-str (vec fields)) ", but the defrecord's are "
+          (fail! "`record-type " r "` gives fields " (pr-str (vec fields)) ", but the defrecord's are "
                  (pr-str (vec real))))))))
 
 (defn- static-forms
@@ -177,6 +179,19 @@
             f))
         forms))
 
+(defn- case-states
+  "fn name -> {state parameter index -> the constructors its anns let in},
+  for each fn whose anns all step from constructor states."
+  [e refs]
+  (let [decl (into (set (keys refs)) (map second (:data e)))]
+    (into {} (for [[f cls] (:clauses e)
+                   :let [idx (distinct (map #(state-param decl (:params (:sig %))) cls))]
+                   :when (= 1 (count idx))
+                   :let [i (first idx)
+                         ms (mapcat #(members (nth (:params (:sig %)) i nil)) cls)]
+                   :when (and (seq ms) (every? #(:ctor (get refs %)) ms))]
+               [f {i (set ms)}]))))
+
 (defn static-check
   "Run writ's rules over the target's source with the spec's types, each
   refinement read as its base type.  Returns {:ok true :defns {name
@@ -187,6 +202,21 @@
           defns (defn-privacy forms)
           missing (remove #(contains? defns %) (sort (keys anns)))
           refs (refines-of e)
+          ;; a brand is checked before the types are erased to their bases
+          _ (let [brands (set (keep #(when (:brand %) (:name %)) (vals refs)))
+                  ;; any other refinement is its base, down to a brand
+                  to-brands (fn to-brands [t]
+                              (cond
+                                (and (symbol? t) (contains? refs t) (not (contains? brands t)))
+                                (to-brands (:base (get refs t)))
+                                (seq? t) (apply list (map to-brands t))
+                                (vector? t) (mapv to-brands t)
+                                (map? t) (into {} (map (fn [[k v]] [k (to-brands v)])) t)
+                                :else t))]
+              (brand/check! (filter ck/defn-form? forms)
+                            (into {} (for [[k sig] anns] [k (to-brands (dissoc sig :clauses))]))
+                            brands
+                            (map to-brands data)))
           ;; to the type checker a ! type is its plain type: NaN is a Double
           anns (into {} (map (fn [[k sig]] [k (unbang (erase sig refs))])) anns)
           own-names (set (map second data))
@@ -206,6 +236,7 @@
                   ck/*decreases-via* (set (keys (get-in e [:writ.spec/proof :decreases-via])))
                   ck/*decreases-obligations* (atom [])
                   ty/*tagged* true
+                  ty/*case-states* (case-states e refs)
                   book/*forms-accepted* spec-forms-accepted
                   book/*extra-sigs* (static-extra-sigs e nsf refs)]
           (book/check-book (vec (concat nsf data others)))
@@ -342,7 +373,19 @@
   "name -> refinement for the spec's own refinements, and those of the
   specs it builds on, its own first."
   [e]
-  (into {} (map (juxt :name identity)) (concat (:writ.spec/uses-refines e) (:refines e))))
+  (let [m (into {} (map (juxt :name identity)) (concat (:writ.spec/uses-refines e) (:refines e)))
+        ;; an alias of a refinement, (refine High HighBand), says what
+        ;; HighBand says: its test is that one's, of its own value
+        said (fn said [r seen]
+               (let [b (:base r), br (when (symbol? b) (get m b))]
+                 (if (and (true? (:pred r)) br (not (contains? seen b)) (not (:brand r)))
+                   (let [br (said br (conj seen b))]
+                     (if (true? (:pred br))
+                       r
+                       (assoc r :pred (subst-var (:pred br) (:var br) (:var r))
+                                :pred-form (subst-var (or (:pred-form br) (:pred br)) (:var br) (:var r)))))
+                   r)))]
+    (into {} (for [[k r] m] [k (said r #{k})]))))
 
 (defn erase
   "A type (or a signature, or a data form) with each refinement replaced
@@ -351,6 +394,15 @@
   (cond
     (and (symbol? t) (contains? refines (symbol (name t))))
     (erase (:base (get refines (symbol (name t)))) refines)
+    ;; one of several types: their base when they share one, else unknown
+    (and (seq? t) (= 'Or (first t)))
+    (let [bs (distinct (map #(erase % refines) (rest t)))
+          bases (distinct (map #(if (kind/literal-type? %) (kind/literal-base %) %) bs))]
+      (cond (= 1 (count bs)) (first bs)
+            ;; a choice of literals stays one, so a value outside it is caught
+            (every? kind/literal-type? bs) (apply list 'Or bs)
+            (= 1 (count bases)) (first bases)
+            :else 'Any))
     (seq? t) (apply list (map #(erase % refines) t))
     (vector? t) (mapv #(erase % refines) t)
     (map? t) (into {} (map (fn [[k v]] [k (erase v refines)])) t)

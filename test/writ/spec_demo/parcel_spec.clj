@@ -18,12 +18,13 @@
 
 (ann pay [Parcel Nat -> Parcel])
 
+(ann pay [Placed Nat -> Paid]
+  {:changes [:status :paid]
+   :when (fn [o amt] (= amt (:total o)))})
+
 (graph parcel
-  {:start  [:placed {:status :placed :total 30 :paid 0 :refunded 0}]
-   :states {:placed Placed, :paid Paid}
-   :edges  {:placed {[pay Nat] {:to #{:paid} :when (fn [o amt] (= amt (:total o)))
-                                :changes [:status :paid]}}}
-   :final  [:paid]})
+  {:final [Paid]
+   :start [Placed {:status :placed, :total 30, :paid 0, :refunded 0}]})
 
 (law only-a-placed-parcel-is-paid
   (forall [o Parcel, amt Nat] (=> (not= :placed (:status o)) (= o (pay o amt)))))

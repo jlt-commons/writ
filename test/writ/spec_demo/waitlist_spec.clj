@@ -10,13 +10,14 @@
 
 (refine Waits [w (Map Nat (Vec Nat))] (once? w) {:build settle})
 
-(ann join    [Waits Nat Nat -> Waits])
-(ann serve   [Waits Nat -> Waits])
+(ann join [W Nat Nat -> W])
+(ann serve [W Nat -> W])
 (ann next-up [Waits Nat -> (Opt Nat)])
-(ann cancel  [Waits Nat Nat -> Waits])
+(ann cancel [W Nat Nat -> W])
 
-(graph desk {:states {:w Waits}
-             :edges {:w {[join Nat Nat] #{:w} [serve Nat] #{:w} [cancel Nat Nat] #{:w}}}})
+(refine W Waits)
+
+(graph desk {})
 
 (law joining-puts-the-member-last
   (forall [w Waits, t Nat, m Nat]

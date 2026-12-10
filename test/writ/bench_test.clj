@@ -12,6 +12,11 @@
     (is (every? #(pos? (:fuel %)) rows))
     (is (every? #(seq (:attempts %)) rows))))
 
+(deftest a-spec-whose-check-throws-is-skipped
+  (let [laws #(map (juxt :spec :law :status) %)]
+    (is (= (laws (bench/run '[writ.spec-demo.index-spec]))
+           (laws (bench/run '[writ.spec-demo.termination-duplicate-spec writ.spec-demo.index-spec] {:jobs 1}))))))
+
 (deftest compare-lists-what-a-change-gained-and-lost
   (let [row (fn [law proved? ms] {:spec 's :law law :proved? proved? :ms ms})
         c (bench/compare [(row 'a true 10) (row 'b false 10) (row 'c true 100) (row 'd true 1)]
@@ -65,3 +70,13 @@
       (is (re-find #"tune: \d+ gained, \d+ lost" report))
       (is (re-find #"held-out: \d+ gained, \d+ lost" report))
       (is (re-find #"candidates" report)))))
+
+(deftest a-kernel-table-counts-the-proved-and-the-tested-laws-the-kernel-checked
+  (let [row (fn [law status k] {:spec 's :law law :status status :proved? (= :proved status) :kernel k})
+        t (bench/kernel-table [(row 'a :proved {:status :kernel-checked})
+                               (row 'b :tested {:status :kernel-checked})
+                               (row 'c :tested {:status :not-checked :reason :script-failed})
+                               (row 'd :failed {:status :not-checked :reason :not-attempted})])
+        total (first (filter #(clojure.string/starts-with? % "total") (clojure.string/split-lines t)))]
+    (is (= ["total" "1" "2" "1" "1" "0" "0" "1" "0" "0" "0" "0" "0"]
+           (clojure.string/split total #"\s+")))))

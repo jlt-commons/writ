@@ -10,7 +10,7 @@
 
   so a record is checked as the map record type of its fields: built by
   its constructors, read with (:x p) and get, changed with assoc.  A spec
-  gives the fields their types with `record`, which signs both fns.
+  gives the fields their types with `record-type`, which signs both fns.
 
   The prover is not given these defns: a record is never equal to a map
   built afresh, and dissoc of a field leaves a plain map, which a map

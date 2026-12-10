@@ -1,6 +1,6 @@
 (ns writ.spec-demo.figures-spec
   "Multimethods read as one fn each: a method per dispatch value."
-  (:require [writ.spec :refer [spec data ann law graph]]))
+  (:require [writ.spec :refer [spec data ann law]]))
 
 (spec writ.spec-demo.figures)
 
@@ -12,7 +12,6 @@
 (ann label [Shape -> String])
 (ann size [Expr -> Nat])
 
-(graph scaling {:states {:shape Shape} :edges {:shape {[scale Nat] #{:shape}}}})
 
 (law a-square-is-its-side-squared
   (forall [n Nat] (= (* n n) (area [:square n]))))

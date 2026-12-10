@@ -6,13 +6,13 @@
 
 (spec writ.spec-demo.gap {:test false})
 
-(ann gap [Int Int -> Int])
+(ann gap [Far Int -> N])
 
 (refine Far [n Int] (> n 90))
 
-(graph distance
-  {:states {:n Int, :far Far}
-   :edges  {:far {[gap Int] #{:n}}}})
+(refine N Int)
+
+(graph distance {})
 
 (law far-apart
   (forall [a Int, b Int] (=> (= a (* 3 (+ b 40))) (= (+ (* 2 b) 120) (gap a b)))))

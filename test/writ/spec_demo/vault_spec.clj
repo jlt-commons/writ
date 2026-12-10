@@ -10,16 +10,15 @@
 (refine Open   [v (Tuple Keyword Nat)] (= :Open (first v)))
 (refine Closed [v (Tuple Keyword Nat)] (= :Closed (first v)))
 
-(ann deposit [(Tuple Keyword Nat) User Nat -> (Tuple Keyword Nat)])
-(ann close   [(Tuple Keyword Nat) User -> (Tuple Keyword Nat)])
+(ann deposit [Open User Nat -> Open]
+  {:by #{:clerk :owner}})
+(ann close [Open User -> Closed]
+  {:by #{:owner}})
 
 (graph vault
-  {:start  [:open [:Open 0]]
-   :actors {:type User :role :role}
-   :states {:open Open, :closed Closed}
-   :edges  {:open {[deposit User Nat] {:to #{:open} :by #{:owner :clerk}}
-                   [close User]       {:to #{:closed} :by #{:owner}}}}
-   :final  [:closed]})
+  {:actors {:type User, :role :role}
+   :final [Closed]
+   :start [Open [:Open 0]]})
 
 (law a-deposit-adds-the-amount
   (forall [v Open, u User, n Nat]

@@ -12,10 +12,11 @@
 (refine Member [m {:id Nat, :fines Nat}] true {:build spread})
 (refine Allowed [b Bool] b)
 
-(ann may-borrow? [Member -> Bool])
+(ann may-borrow? [Member -> Answer])
 
-(graph desk {:states {:member Member, :answer Bool}
-             :edges {:member {[may-borrow?] #{:answer}}}})
+(refine Answer Bool)
+
+(graph desk {})
 
 (law owing-less-than-the-block-may-borrow
   (forall [m Member] (= (may-borrow? m) (< (:fines m) 500))))

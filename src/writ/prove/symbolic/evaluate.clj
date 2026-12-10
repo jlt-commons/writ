@@ -6,13 +6,13 @@
             [writ.prove.symbolic.value :refer [as-view concrete conj-f define! flat fold
                                                give-up! guarded-elems int-of lift lift2
                                                lit-value merge-values on-path opaque-rest
-                                               opaque? plus? pruned record-throw! seq-append
+                                               opaque? plain-type plus? pruned record-throw! seq-append
                                                seq-of seq-rest shape step! template truth]]
             [writ.prove.symbolic.coll :refer [apply-fn from-concrete negated ordered
                                               view-agg]]
             [writ.prove.symbolic.fns :refer [handlers path-of reduced-whole]]))
 
-(declare core* app-body ev)
+(declare core* app-body ev uninterpreted-value)
 
 (defn- keyed-step
   "For a fn value (fn [acc e] (assoc acc K V)), K the entry's key and V
@@ -254,6 +254,60 @@
                      b)))]
     (template st base [:ret] ret (:args base))))
 
+(defn- fits-type!
+  "Rule out, on the current path, that value v is not of type ty: a Nat
+  that may be negative is noted as a throw there; a value whose type the
+  evaluation cannot tell gives up, as why says."
+  [st v ty why]
+  (let [ty (plain-type ty)
+        ctypes '{Keyword :keyword String :string Char :char Symbol :symbol}]
+    (cond
+      (= 'Any ty) nil
+      (and (= 'Nat ty) (contains? v :int)) (record-throw! st [:< (:int v) 0])
+      (and (= 'Int ty) (contains? v :int)) nil
+      (and (= 'Bool ty) (contains? v :bool)) nil
+      (and (contains? ctypes ty) (contains? v :const) (= (ctypes ty) (:ctype v))) nil
+      ;; a law variable of that very type, passed along unchanged
+      (= ty (get-in @st [:typed-values v])) nil
+      :else (give-up! why))))
+
+(defn- total-call
+  "The value of a call of f taken at its totality, f's law that it returns
+  on every input its ann admits: some value of its return type, once each
+  argument is shown to be of its parameter's type and the arguments to
+  meet its :requires; where they may not, that is noted as a throw."
+  [st f vs why]
+  (let [ps (get-in @st [:params f])]
+    (when-not (= (count ps) (count vs)) (give-up! why))
+    (doseq [[v ty] (map vector vs ps)] (fits-type! st v ty why))
+    (when-let [{:keys [params term]} (get-in @st [:requires f])]
+      (when-not (and term (= (count params) (count vs))) (give-up! why))
+      (record-throw! st [:not (truth (ev st (zipmap params vs) term))]))
+    (uninterpreted-value st f vs (get-in @st [:rets f]))))
+
+(defn- total-at?
+  "May a call of f, where nothing may throw, be taken at f's totality: f
+  proved total, or the fn a totality law is about, called inside its own
+  body, where the call is on a smaller argument?"
+  [st f]
+  (case (get-in @st [:total-fns f])
+    :proved true
+    :self (boolean (some #(= f (first %)) (:calls @st)))
+    false))
+
+(defn- uninterpreted-value
+  "Some value of f's return type ret, made of uninterpreted fns of the
+  arguments' integer terms."
+  [st f vs ret]
+  (let [ts (map flat vs)
+        base (if (every? some? ts)
+               {:id [:call f] :args (vec (apply concat ts))}
+               (or (get-in @st [:call-bases [f vs]])
+                   (let [b {:id [:call f (:n (swap! st update :n inc))] :args []}]
+                     (swap! st assoc-in [:call-bases [f vs]] b)
+                     b)))]
+    (template st base [:ret] ret (:args base))))
+
 (defn- uninterpreted-call
   "The value of a call of recursive f the evaluation will not unfold: some
   value of f's return type, as Suter, Koksal and Kuncak leave a call past
@@ -261,20 +315,15 @@
   the arguments' integer terms, so equal arguments give equal results;
   arguments with none give one value per distinct argument list.  Every
   value f returns is among them, so a formula valid over them holds of
-  the code.  Where a throw must be ruled out, or f has no signature to
-  say its type, the evaluation gives up, as why says."
+  the code.  Where a throw must be ruled out, the call is taken at f's
+  totality when there is one to take it at; otherwise, or when f has no
+  signature to say its type, the evaluation gives up, as why says."
   [st f vs why]
   (let [ret (get-in @st [:rets f])]
-    (when (or (nil? ret) (:total @st))
-      (give-up! why))
-    (let [ts (map flat vs)
-          base (if (every? some? ts)
-                 {:id [:call f] :args (vec (apply concat ts))}
-                 (or (get-in @st [:call-bases [f vs]])
-                     (let [b {:id [:call f (:n (swap! st update :n inc))] :args []}]
-                       (swap! st assoc-in [:call-bases [f vs]] b)
-                       b)))]
-      (template st base [:ret] ret (:args base)))))
+    (cond
+      (and ret (:total @st) (total-at? st f)) (total-call st f vs why)
+      (or (nil? ret) (:total @st)) (give-up! why)
+      :else (uninterpreted-value st f vs ret))))
 
 (defn- app
   "A defn of the target or the spec applied to values: its body, run on
@@ -290,6 +339,11 @@
     (do
     (when (or (nil? d) (:outside d))
       (give-up! (str "the call of `" f "`")))
+    (if (and (:recursive? d) (:total @st) (= :self (get-in @st [:total-fns f])) (total-at? st f))
+      ;; inside the fn a totality law is about, its own recursive call
+      ;; is taken at the law at once: unrolling it proves nothing more
+      (do (swap! st update :used (fnil conj #{}) f)
+          (total-call st f vs (str "the recursive call of `" f "`")))
     (if-let [why (when (:recursive? d)
                    (let [{:keys [depth unfolds calls] :or {depth 0 unfolds 0}} @st
                          g (mapv sig vs)]
@@ -306,7 +360,7 @@
                        :else (do (swap! st assoc :unfolds (inc unfolds)) nil))))]
       (do (swap! st update :used (fnil conj #{}) f)
           (uninterpreted-call st f vs why))
-      (app-body st f vs d))))))
+      (app-body st f vs d)))))))
 
 (defn- app-body
   [st f vs d]

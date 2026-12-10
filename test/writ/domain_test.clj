@@ -7,7 +7,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [writ.hash]
-            [writ.spec :as spec]))
+            [writ.spec :as spec]
+            [writ.graph-util :refer [graph-error]]))
 
 (defn- law-result [report nm]
   (first (filter #(= nm (:law %)) (:laws report))))
@@ -70,14 +71,12 @@
     (is (has? r "never fails on its own"))))
 
 (deftest a-guarded-edge-is-checked-for-shape
-  (is (str/includes? (expansion-error '(writ.spec/graph g {:states {:a A} :edges {:a {[f] {:when (fn [s] true)}}}}))
-                     "needs a set of target states"))
-  (is (str/includes? (expansion-error '(writ.spec/graph g {:states {:a A} :edges {:a {[f] {:to #{:a} :when true}}}}))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A] {:when true})))
                      ":when (fn [state arg ...] test)"))
-  (is (str/includes? (expansion-error '(writ.spec/graph g {:states {:a A} :edges {:a {[f Nat] {:to #{:a} :when (fn [s] true)}}}}))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A Nat -> A] {:when (fn [s] true)})))
                      "takes the fn's 2 argument(s)"))
-  (is (str/includes? (expansion-error '(writ.spec/graph g {:states {:a A} :edges {:a {[f] {:to #{:a} :when (fn [s] true) :else :z}}}}))
-                     ":else is :keep")))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A] {:else :keep})))
+                     ":else says what a refused step does, so it needs :when")))
 
 ;; --- open questions ---------------------------------------------------------------
 

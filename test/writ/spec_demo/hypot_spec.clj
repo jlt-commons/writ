@@ -11,15 +11,14 @@
 (assume sqrt-is-not-negative
   (forall [x Double] (not (neg? (Math/sqrt x)))))
 
-(ann hypot [Double Double -> Double])
-(ann norm  [Double Double -> Double])
+(ann hypot [Coord Double -> Length])
+(ann norm [Coord Double -> Length])
 
 (refine Length [d Double] (not (neg? d)))
 
-(graph measuring
-  {:states {:coord Double, :length Length}
-   :edges  {:coord {[hypot Double] #{:length}
-                    [norm Double]  #{:length}}}})
+(refine Coord Double)
+
+(graph measuring {})
 
 (law three-four-five
   (= (hypot 3.0 4.0) 5.0))

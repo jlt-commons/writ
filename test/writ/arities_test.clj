@@ -69,3 +69,16 @@
         l (law-result r 'clamp%1:ensures)]
     (is (:ok r) (:message r))
     (is (contains? #{:proved :passed} (:status l)) (pr-str l))))
+
+(deftest each-arity-has-a-totality-law-that-calls-it
+  (let [r (spec/check 'writ.spec-demo.arities-spec {:seed 42 :adequacy false})]
+    (doseq [nm '[clamp%1:total clamp%3:total total%1:total total%2:total]]
+      (is (contains? #{:proved :tested} (:status (law-result r nm))) (str nm " " (pr-str (law-result r nm)))))))
+
+(deftest an-arity-can-be-a-step-of-the-graph
+  (let [r (spec/check 'writ.spec-demo.arities-step-spec {:seed 42 :adequacy false})
+        steps (filter #(str/includes? (str (:law %)) "clamp%1") (:laws r))]
+    (is (:ok r) (:message r))
+    (is (seq steps) (pr-str (map :law (:laws r))))
+    (doseq [l steps]
+      (is (contains? #{:proved :tested :witnessed} (:status l)) (pr-str l)))))

@@ -234,11 +234,15 @@
   [spec-ns]
   (require spec-ns)
   (let [e (or (get @registry spec-ns) (fail! "`" spec-ns "` is not a spec namespace"))
+        _ (when-let [g (:graph-error e)] (throw (ex-info g {:writ/error true})))
         refs (refines-of e)
         flows (group-by first (:flows e))
         calls (into {} (:calls e))]
     (str "plan: " spec-ns " for " (:target e)
-         (when (= :proved (:require e)) " (every law must be proved)")
+         (case (:require e)
+           :proved " (every law must be proved)"
+           :total " (every law, and every signed fn's totality, must be proved)"
+           nil)
          (apply str (map #(plan-graph refs %) (:graphs e)))
          (plan-fns e flows calls)
          (plan-recommends e)

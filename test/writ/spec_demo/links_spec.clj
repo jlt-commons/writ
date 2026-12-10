@@ -1,17 +1,17 @@
 (ns writ.spec-demo.links-spec
   "The store goes around a loop: `add` returns the store with a code, and
   the store is taken back out of that result for the next add."
-  (:require [writ.spec :refer [spec ann law graph]]))
+  (:require [writ.spec :refer [spec ann law graph refine]]))
 
 (spec writ.spec-demo.links)
 
-(ann add [(Map String String) String -> (Tuple (Map String String) String)])
+(ann add [Links String -> Added])
+
+(refine Added (Tuple (Map String String) String))
+(refine Links (Map String String))
 
 (graph store
-  {:start  [:links {}]
-   :states {:links (Map String String), :added (Tuple (Map String String) String)}
-   :edges  {:links {[add String] #{:added}}
-            :added {[first] #{:links}}}})
+  {:start [Links {}]})
 
 (law add-keeps-the-url
   (forall [links (Map String String), url String]

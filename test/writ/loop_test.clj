@@ -151,6 +151,11 @@
     (is (re-find #"decreases: read off the loop guard"
                  (spec/plan 'writ.spec-demo.loop-inferred-spec)))))
 
+(deftest an-invariant-need-not-restate-that-a-nat-binding-stays-nonnegative
+  (let [r (spec/check 'writ.spec-demo.loop-lean-spec {:seed 42})]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status (first (filter #(= 'count-to:ensures (:law %)) (:laws r))))))))
+
 (deftest a-loop-with-no-spec-terminates-by-its-guard
   (is (:ok (:static (spec/check 'writ.spec-demo.loop-stride-spec {:seed 42})))))
 
