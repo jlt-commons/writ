@@ -6,7 +6,7 @@
             [writ.spec.surface :refer [*unprobed* registry source-url]]
             [writ.spec.prop :refer [conforms? desugar]]
             [writ.spec.gen :refer [draw par-map]]
-            [writ.spec.laws :refer [calls-target? evaluator holds law-atoms leading-foralls qualify
+            [writ.spec.laws :refer [calls-target? eval-in evaluator holds law-atoms leading-foralls qualify
              test-law]]
             [writ.spec.static :refer [refines-of]]
             [writ.spec.adequacy :refer [pin-sites]]
@@ -428,7 +428,7 @@
             publics (set (keys (ns-publics tns)))
             interns (set (keys (ns-interns (the-ns spec-ns))))
             ctx {:ev (evaluator spec-ns) :tenv tenv :draws (atom {})}
-            ev (fn [f] (binding [*ns* (the-ns spec-ns)] (eval f)))
+            ev (fn [f] (eval-in spec-ns f))
             seed (or (:seed opts) 42)
             laws (-> (vec (:laws e))
                      (into (ensures-laws e))
