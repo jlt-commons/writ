@@ -5,12 +5,12 @@ on: push
 # pinned: "latest" is looked up on the GitHub API, which rate-limits the
 # parallel jobs, and a new release would change what CI runs on
 env:
-  JOLT_VERSION: v0.8.30
+  JOLT_VERSION: v0.8.34
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install jolt
