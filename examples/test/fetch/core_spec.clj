@@ -20,7 +20,7 @@
 (ann classify [Status -> Class])
 (ann backoff-ms [Attempt -> Delay])
 (ann repeatable? [Method Nat -> Safe])
-(ann next-action [Method Nat Nat -> Action])
+(ann next-action [Method Status Nat -> Action])
 
 ;; --- the flow of a request ---------------------------------------------------------
 
