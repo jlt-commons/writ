@@ -135,6 +135,26 @@
         (is (= want (simp* x)) (str x))
         (is (tc/is-def-eq st x want) (str x " by rfl"))))))
 
+(deftest test-simp-int-to-nat-literal
+  (testing "Int.reduceToNat: `Int.toNat` of an Int literal is its Nat literal, 0 for a negative one, by rfl"
+    (let [env (require-env)
+          st (tc/mk-tc-state env)
+          c (fn [s & ls] (e/const' (name/from-string s) (vec ls)))
+          int-t (c "Int")
+          lit (fn [n] (e/app* (c "OfNat.ofNat" lvl/zero) int-t (e/lit-nat n) (e/app (c "instOfNat") (e/lit-nat n))))
+          neg (fn [n] (e/app* (c "Neg.neg" lvl/zero) int-t (c "Int.instNegInt") (lit n)))
+          idx (#'simp/build-lemma-index st env (#'simp/make-simp-lemmas env []))
+          config {:max-depth 10 :single-pass? false :cache (atom {})
+                  :max-steps (atom 0) :to-unfold #{} :discharge-depth 0
+                  :inst-index (delay nil) :decide? false}
+          simp* (fn [x] (:expr (#'simp/simp-expr* st env idx x config)))]
+      (doseq [[x want] [[(e/app (c "Int.toNat") (lit 1)) (e/lit-nat 1)]
+                        [(e/app (c "Int.toNat") (lit 0)) (e/lit-nat 0)]
+                        [(e/app (c "Int.toNat") (e/app (c "Int.ofNat") (e/lit-nat 7))) (e/lit-nat 7)]
+                        [(e/app (c "Int.toNat") (neg 3)) (e/lit-nat 0)]]]
+        (is (= want (simp* x)) (str x))
+        (is (tc/is-def-eq st x want) (str x " by rfl"))))))
+
 ;; ============================================================
 ;; Simp-reduce (leaves residual goal)
 ;; ============================================================
