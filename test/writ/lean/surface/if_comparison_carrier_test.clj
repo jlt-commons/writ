@@ -58,7 +58,7 @@
     (is (runs 'icc-sign [-3] -1 [0] 0 [8] 1))))
 
 (deftest other-carriers-take-the-bool-path
-  (a/defn icc-pick [b :- Bool] Nat (if (== b true) 1 2))
+  (a/defn icc-pick [b :- Bool] Nat (if (== b Bool.true) 1 2))
   (is (runs 'icc-pick ['true] 1 ['false] 2))
   (is (not (re-find #"dite" (value-str 'icc-pick)))))
 

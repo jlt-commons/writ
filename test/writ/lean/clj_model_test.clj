@@ -108,7 +108,7 @@
     (is (not ((fn [x] (= x x)) Double/NaN)) "Jolt: a boxed NaN is not = itself (the JVM: identity); = on NaN is no claim")
     (is (instance? clojure.lang.PersistentHashMap (dissoc big 0)) "dissoc keeps a hash map a hash map")
     (is (list? (rest [1])) "(rest [1]) is () — an EmptyList, list?")
-    (is (nil? (+ nil)) "(+ nil) is nil")
+    (is (nil? (apply + [nil])) "(+ nil) is nil")
     (is (nil? (get "abc" :a)))
     (is (= 1 (count "😀")) "Jolt counts code points (the JVM: 2 UTF-16 units); the model makes no claim past the BMP")
     (is (= 1 (count (hash-map 0.0 :a -0.0 :z))) "Jolt's hash maps take 0.0 and -0.0 as one key; the model's key equality makes no claim on doubles")))
