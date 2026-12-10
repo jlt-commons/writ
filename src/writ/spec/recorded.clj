@@ -6,7 +6,7 @@
   contracts, its result agrees with the fn's fails forms, and the code
   still gives that result."
   (:require [clojure.edn :as edn]
-            [writ.spec.laws :refer [qualify]]
+            [writ.spec.laws :refer [eval-in qualify]]
             [writ.spec.instrument :refer [unwrap! wrap!]]))
 
 (def ^:dynamic ^:private *depth* 0)
@@ -61,7 +61,7 @@
             :let [pred (:pred fl)
                   q (qualify pred (set (second pred)) (set (keys (ns-publics (the-ns target))))
                              (set (keys (ns-interns (the-ns sns)))) target sns)]]
-        [(:tag fl) (binding [*ns* (the-ns sns)] (eval q))]))))
+        [(:tag fl) (eval-in sns q)]))))
 
 (defn- fails-error
   "How recorded result r of (f args) disagrees with f's fails forms."

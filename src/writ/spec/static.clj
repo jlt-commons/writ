@@ -11,6 +11,7 @@
             [writ.check :as ck]
             [writ.kind :as kind]
             [writ.loop :as loop]
+            [writ.spec.returns :as returns]
             [writ.types :as ty]
             [writ.spec.surface :refer [defn-parts fail! members source-url state-param subst-var]]
             [writ.spec.prop :refer [head?]]))
@@ -233,6 +234,8 @@
         (binding [ck/*affine* false
                   ck/*descend-all* true
                   ck/*loop-spec-fns* (static-loop-spec-fns e anns others)
+                  ck/*loop-bound* (let [defns (delay (returns/forms-defns target forms))]
+                                    (fn [nm] (returns/loop-bound target nm @defns)))
                   ck/*decreases-via* (set (keys (get-in e [:writ.spec/proof :decreases-via])))
                   ck/*decreases-obligations* (atom [])
                   ty/*tagged* true

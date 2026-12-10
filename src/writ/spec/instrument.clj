@@ -9,7 +9,7 @@
             [writ.lower :as l]
             [writ.spec.surface :refer [fail! one-line-helpers parse-sig proofs rederive registry source-url]]
             [writ.spec.prop :refer [conformer conforms? head? plain refinement]]
-            [writ.spec.laws :refer [*in-code* qualify]]
+            [writ.spec.laws :refer [*in-code* eval-in qualify]]
             [writ.spec.static :refer [erase ns-names refines-of]]
             [writ.spec.calls :refer [call-graph]]
             [writ.spec.graph :refer [arg-var]]
@@ -23,7 +23,7 @@
   {:thrown message}."
   [spec-ns f env]
   (try (let [ks (vec (keys env))]
-         {:ok (apply (binding [*ns* (the-ns spec-ns)] (eval (list 'fn ks f)))
+         {:ok (apply (eval-in spec-ns (list 'fn ks f))
                      (map env ks))})
        (catch Throwable e {:thrown (or (ex-message e) (str e))})))
 
@@ -107,7 +107,7 @@
   "Form f run in spec-ns with env, printed, or what it threw."
   [spec-ns f env]
   (try (let [ks (vec (keys env))]
-         (pr-str (apply (binding [*ns* (the-ns spec-ns)] (eval (list 'fn ks f)))
+         (pr-str (apply (eval-in spec-ns (list 'fn ks f))
                         (map env ks))))
        (catch Throwable e (str "threw: " (ex-message e)))))
 
@@ -249,7 +249,7 @@
                                               (set (keys (ns-interns (the-ns dep)))) dt dep)]
                             {:test (nth rq 2)
                              :form form
-                             :f (let [g (binding [*ns* (the-ns dep)] (eval form))] #(apply g %))}))}])))
+                             :f (let [g (eval-in dep form)] #(apply g %))}))}])))
 
 (defn component-laws
   "A law per signed fn of the target that calls, itself or through the
@@ -414,7 +414,7 @@
                (count params) " argument(s)"))
       (let [q (qualify (list 'fn params test) (set params) (set (keys (ns-publics (the-ns (:target e)))))
                        (set (keys (ns-interns (the-ns (:writ.spec/ns e))))) (:target e) (:writ.spec/ns e))
-            pred (binding [*ns* (the-ns (:writ.spec/ns e))] (eval q))]
+            pred (eval-in (:writ.spec/ns e) q)]
         [v nm params test pred]))))
 
 (defn- recommended [nm params test pred f]
@@ -463,7 +463,7 @@
                                (let [q (qualify form (set (second form)) (set (keys (ns-publics (the-ns target))))
                                                 (set (keys (ns-interns (the-ns (:writ.spec/ns e))))) target (:writ.spec/ns e))]
                                  {:test (nth form 2)
-                                  :f (let [g (binding [*ns* (the-ns (:writ.spec/ns e))] (eval q))]
+                                  :f (let [g (eval-in (:writ.spec/ns e) q)]
                                        #(apply g %))})))
                    one (fn [[k sig]]
                          (let [c (get (:contracts e) k)]

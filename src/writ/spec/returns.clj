@@ -24,7 +24,14 @@
   routing it also carries :closed, the returned value as a form over the
   fn's inputs (`closed`: each local replaced by what it was bound to),
   :conds, the tests on the way closed alike, and :narrow, the outcomes
-  each step call on the way can still have, given those tests."
+  each step call on the way can still have, given those tests.
+
+  A closed form that takes apart a collection whose shape the code
+  shows is worked out, whatever the items are: (first [a b]) is a, (get
+  {:at :pay} :at) is :pay, (conj [a] b) is [a b].  So a loop that holds
+  its state in a binding, a map or a queue of events is followed round
+  state by state, and `loop-bound` says when the states it goes through
+  bound it, so it stops."
   (:require [clojure.string :as str]
             [writ.arity :as arity]
             [writ.book :as book]
@@ -65,7 +72,7 @@
   own binding, a recur."
   'writ.spec.returns/opaque)
 
-(declare bind)
+(declare bind decided)
 
 (def ^:private foldable
   "clojure.core's fns a closed form of constants is worked out through:
@@ -83,9 +90,101 @@
         (map? f) (every? data-form? (mapcat identity f))
         :else false))
 
+(defn- core-sym
+  "The bare name of clojure.core's fn symbol h names, or nil."
+  [h]
+  (when (and (symbol? h) (contains? #{nil "clojure.core"} (namespace h)))
+    (symbol (name h))))
+
+(defn- items
+  "The items of closed form f when its shape is known whatever its items
+  are: a vector, a seq of one, nil, the empty list; else nil."
+  [f]
+  (cond (vector? f) f
+        (and (seq? f) (= 'seq (core-sym (first f))) (= 2 (count f)) (vector? (second f))) (second f)
+        (nil? f) []
+        (= f (list 'quote ())) []
+        :else nil))
+
+(defn- as-seq
+  "The closed form of a seq of items xs."
+  [xs]
+  (when (seq xs) (list 'clojure.core/seq (vec xs))))
+
+(defn- literal-keys?
+  "Is closed form f a map whose keys are all literals?"
+  [f]
+  (and (map? f) (every? #(or (keyword? %) (number? %) (string? %) (boolean? %) (nil? %)) (keys f))))
+
+(def ^:private max-items
+  "The most items a collection a loop builds is followed with, item by item."
+  8)
+
+(defn- lit-key? [k] (or (keyword? k) (number? k) (string? k)))
+
+(defn- nth-of
+  "[item i of items xs], or [d] when there is none and a default d is
+  given (has-d?), else nil."
+  [xs i has-d? d]
+  (cond (< -1 i (count xs)) [(nth xs i)]
+        has-d? [d]
+        :else nil))
+
+(def ^:private by-items
+  "fn name -> (fn [items] [value]), for clojure.core's fns of one
+  collection whose value its items' shape decides."
+  {'seq (fn [xs] [(as-seq xs)])
+   'first (fn [xs] [(first xs)])
+   'second (fn [xs] [(second xs)])
+   'next (fn [xs] [(as-seq (rest xs))])
+   'rest (fn [xs] [(or (as-seq (rest xs)) (list 'quote ()))])
+   'vec (fn [xs] [xs])
+   'count (fn [xs] [(count xs)])
+   'empty? (fn [xs] [(empty? xs)])})
+
+(defn- kind-test
+  "[seq?, map? or vector? of x] when x's shape decides it, else nil."
+  [h x]
+  (when (or (map? x) (vector? x) (and (items x) (seq? x)))
+    [(case h seq? (seq? x) map? (map? x) vector? (vector? x))]))
+
+(defn- get-in-shape
+  "[(get x k d)] when collection form x's shape decides it."
+  [x k n d]
+  (cond (and (vector? x) (int? k)) (or (nth-of x k (= 3 n) d) [nil])
+        (and (literal-keys? x) (lit-key? k)) [(get x k d)]))
+
+(def ^:private by-args
+  "fn name -> (fn [x args] [value]), for clojure.core's fns of a
+  collection x and more args whose value x's shape decides."
+  {'nth (fn [x [k d :as args]]
+          (when (and (items x) (int? k) (<= (count args) 2)) (nth-of (items x) k (= 2 (count args)) d)))
+   'get (fn [x [k d :as args]]
+          (when (<= (count args) 2) (get-in-shape x k (inc (count args)) d)))
+   'conj (fn [x ys]
+           (when (and (vector? x) (<= (+ (count x) (count ys)) max-items)) [(into x ys)]))
+   'assoc (fn [x kvs]
+            (when (and (literal-keys? x) (even? (count kvs)) (every? lit-key? (take-nth 2 kvs)))
+              [(apply assoc x kvs)]))})
+
+(defn- shaped
+  "Closed call form f worked out by the shape of a collection it is
+  given, when that alone decides it, whatever the items are: (first
+  [a b]) is a, (next (seq [a b])) is (seq [b]), (conj [a] b) is [a b],
+  (get {:k a} :k) is a.  [v] when it is worked out to v, else nil."
+  [f]
+  (let [[h x & args] f
+        core (core-sym h)]
+    (cond
+      (keyword? h) (when (and (literal-keys? x) (<= (count args) 1)) [(get x h (first args))])
+      (seq args) (when-let [g (get by-args core)] (g x args))
+      (contains? '#{seq? map? vector?} core) (kind-test core x)
+      :else (when-let [g (and (items x) (get by-items core))] (g (items x))))))
+
 (defn- folded
   "Closed call form f, worked out when it calls one of `foldable` on
-  constants: (first (seq [:a :b])) is :a.  A seq it gives is quoted."
+  constants, (first (seq [:a :b])) is :a, or takes apart a collection
+  whose shape the code shows (`shaped`).  A seq it gives is quoted."
   [f]
   (let [h (first f)]
     (if (and (symbol? h) (contains? #{nil "clojure.core"} (namespace h))
@@ -96,7 +195,7 @@
         (cond (= ::no v) f
               (or (seq? v) (symbol? v)) (list 'quote v)
               :else v))
-      f)))
+      (if-let [[v] (shaped f)] v f))))
 
 (defn closed
   "Lowered ast as a form over the inputs of the fn it is in: each local
@@ -113,7 +212,11 @@
     :set (set (map #(closed ctx %) (:items ast)))
     :map (zipmap (map #(closed ctx %) (:keys ast)) (map #(closed ctx %) (:vals ast)))
     :invoke (folded (apply list (closed ctx (:fn ast)) (map #(closed ctx %) (:args ast))))
-    :if (list 'if (closed ctx (:test ast)) (closed ctx (:then ast)) (closed ctx (:else ast)))
+    :if (let [t (closed ctx (:test ast))
+              d (decided t)]
+          (cond (true? d) (closed ctx (:then ast))
+                (false? d) (closed ctx (:else ast))
+                :else (list 'if t (closed ctx (:then ast)) (closed ctx (:else ast)))))
     :do (closed ctx (:ret ast))
     :let (closed (bind ctx (:bindings ast)) (:body ast))
     :fn (list 'fn (vec (:params ast))
@@ -241,6 +344,11 @@
 (def ^:private max-unrolled
   "How many times a path enters an unrolled loop's body."
   32)
+
+(def ^:private max-entered
+  "How many times, on all paths together, loops are entered when a fn's
+  loops are read round for whether their states bound them."
+  4096)
 
 (declare paths)
 
@@ -405,20 +513,29 @@
             :ref (leaf ctx ast {:open (str "it is " (:name ast) ", a value the code is given")})
             (leaf ctx ast {:plain true}))))
 
+(defn- state-key
+  "What closed form f, a loop binding's value, is, for telling a loop
+  state seen before: a literal, an input, a vector, seq or map of such
+  (up to max-items), or the step calls it comes from with the outcomes
+  those have; anything else is opaque."
+  [ctx f]
+  (let [xs (items f)]
+    (cond (literal? f) [:lit f]
+          (symbol? f) [:sym f]
+          (and xs (<= (count xs) max-items)) [(if (vector? f) :vec :seq) (mapv #(state-key ctx %) xs)]
+          (and (literal-keys? f) (<= (count f) max-items))
+          [:map (into {} (map (fn [[k v]] [k (state-key ctx v)])) f)]
+          :else (let [cs (step-calls ctx f)]
+                  (if (seq cs)
+                    [:calls (set (map (fn [c] [(step-of c) (narrowed ctx c)]) cs))
+                     (if-let [[_ i] (item-of ctx f)] i (if (step-call? ctx f) :res :other))]
+                    :opaque)))))
+
 (defn- unrolled-key
   "What a loop's bindings, closed forms fs, are, for telling a loop state
-  seen before: a literal, an input, or the step calls they come from with
-  the outcomes those have; anything else is opaque."
+  seen before (state-key)."
   [ctx fs]
-  (mapv (fn [f]
-          (cond (literal? f) [:lit f]
-                (symbol? f) [:sym f]
-                :else (let [cs (step-calls ctx f)]
-                        (if (seq cs)
-                          [:calls (set (map (fn [c] [(step-of c) (narrowed ctx c)]) cs))
-                           (if-let [[_ i] (item-of ctx f)] i (if (step-call? ctx f) :res :other))]
-                          :opaque))))
-        fs))
+  (mapv #(state-key ctx %) fs))
 
 (defn- enter-loop
   "Paths of a loop's body, its names bound (bound: name -> [ast env]), in
@@ -426,11 +543,16 @@
   run goes round again), open when it was entered too often."
   [ctx {:keys [names body env] :as lp} bound]
   (let [ctx (assoc ctx :env (merge env bound))
-        k [(:id lp) (unrolled-key ctx (map #(closed ctx {:op :ref :name %}) names))]]
+        k [(:id lp) (unrolled-key ctx (map #(closed ctx {:op :ref :name %}) names))]
+        log (when-not (:in ctx) (:log ctx))
+        n (when log (:entered (swap! log update :entered (fnil inc 0))))]
     (cond
-      (contains? (:visited ctx) k) []
-      (<= max-unrolled (count (:visited ctx)))
-      (leaf ctx body {:open (str "the loop went round " max-unrolled " times on one path")})
+      (contains? (:visited ctx) k)
+      (do (when log (swap! log update :revisits (fnil conj []) names))
+          [])
+      (or (<= max-unrolled (count (:visited ctx))) (and n (< max-entered n)))
+      (do (when log (swap! log assoc :cut true))
+          (leaf ctx body {:open (str "the loop went round " max-unrolled " times on one path")}))
       :else (paths (-> ctx (update :visited (fnil conj #{}) k) (assoc :loop lp)
                        (update :locals #(apply disj % names)))
                    body))))
@@ -459,7 +581,9 @@
     :let (paths (bind ctx (:bindings ast)) (:body ast))
     :loop (loop-paths ctx ast)
     :recur (if-let [lp (and (:unroll ctx) (:loop ctx))]
-             (enter-loop ctx lp (zipmap (:names lp) (map (fn [a] [a (:env ctx)]) (:args ast))))
+             (do (when-let [log (when-not (:in ctx) (:log ctx))]
+                   (swap! log update :recurs (fnil conj []) ast))
+                 (enter-loop ctx lp (zipmap (:names lp) (map (fn [a] [a (:env ctx)]) (:args ast)))))
              [])
     :case (case-paths ctx ast)
     :ref (if-let [[init env] (get (:env ctx) (:name ast))]
@@ -479,16 +603,22 @@
                   (l/lower (list* 'fn params body)))]
         {:params (:params ast) :body (:body ast)}))))
 
+(defn forms-defns
+  "name -> {:params :body}, lowered in target's namespace, for each defn
+  among forms, whose multi-arity fns are split by arity already."
+  [target forms]
+  (into {} (for [f forms
+                 :when (and (seq? f) (contains? '#{defn defn-} (first f)))
+                 :let [d (try (lower-defn target f) (catch Throwable _ nil))]
+                 :when d]
+             [(second f) d])))
+
 (defn target-defns
   "name -> {:params :body}, lowered, for each defn of target, a
   multi-arity fn's arities by their arity names."
   [target]
   (require target)
-  (into {} (for [f (arity/split-forms (book/read-forms (source-url target)) target)
-                 :when (and (seq? f) (contains? '#{defn defn-} (first f)))
-                 :let [d (try (lower-defn target f) (catch Throwable _ nil))]
-                 :when d]
-             [(second f) d])))
+  (forms-defns target (arity/split-forms (book/read-forms (source-url target)) target)))
 
 (defn returns-of
   "The return paths of fn form (fn [params] body), read on its own."
@@ -508,6 +638,50 @@
        (vec (paths (merge {:target target :defns defns :env {} :locals (set params) :seen #{nm}}
                           opts)
                    body))))))
+
+(defn- loop-recurs
+  "The recur nodes in ast that go back round a loop (not a fn's own
+  recurs), in fns nested in it too."
+  [ast in-loop?]
+  (cond
+    (map? ast) (case (:op ast)
+                 :recur (concat (when in-loop? [ast]) (loop-recurs (:args ast) in-loop?))
+                 :loop (concat (loop-recurs (map second (:bindings ast)) in-loop?)
+                               (loop-recurs (:body ast) true))
+                 :fn (loop-recurs (:body ast) false)
+                 (mapcat #(loop-recurs % in-loop?) (vals ast)))
+    (sequential? ast) (mapcat #(loop-recurs % in-loop?) ast)
+    :else nil))
+
+(defn loop-bound
+  "Whether the states of fn nm's loops bound them, so each stops: read
+  round with their bindings' values (as routing reads them), every path
+  through every loop of nm ends without coming back to a state it was in
+  before, within max-unrolled rounds, and every recur of them is on some
+  path.  The states, then, are finitely many and none recurs, so the
+  loop stops: its measure is the states not yet visited.  Nothing for a
+  fn with no loop; {:bounded true}, or {:why msg} when its states do not
+  bound it."
+  [target nm defns]
+  (when-let [{:keys [params body]} (get defns nm)]
+    (let [rs (loop-recurs body false)]
+      (when (seq rs)
+        (let [log (atom {})
+              _ (doall (paths {:target target :defns defns :env {} :locals (set params) :seen #{nm}
+                               :steps #{} :outcomes {} :preds {} :unroll true :log log}
+                              body))
+              {:keys [revisits cut recurs]} @log
+              missed (remove (fn [r] (some #(identical? r %) recurs)) rs)]
+          (cond
+            (seq revisits)
+            {:why (str "its loop comes back to a state it was in, its bindings "
+                       (pr-str (vec (first revisits))) " read as before, so its states do not bound it")}
+            cut {:why (str "its loop goes round more than " max-unrolled
+                           " times on one path, so its states do not bound it")}
+            (seq missed)
+            {:why (str "writ cannot follow its loop round to " (pr-str (form-of (first missed)))
+                       ", so its states do not bound it")}
+            :else {:bounded true}))))))
 
 (defn params-of
   "The params of fn nm of target, lowered, by its one-parameter arity

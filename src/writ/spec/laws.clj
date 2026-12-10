@@ -11,30 +11,69 @@
 
 ;; --- evaluating laws ---------------------------------------------------------
 
+(defn- private-names
+  "The names of target's private vars, or #{} when it is not loaded."
+  [target]
+  (try (set (for [[k v] (ns-interns (the-ns target)) :when (:private (meta v))] k))
+       (catch Throwable _ #{})))
+
 (defn qualify
   "Resolve a law's free names the way the spec reads them: a target public
-  first, then a name the spec ns interns; bound names and anything else
+  first, then a name the spec ns interns, then a private var of the target
+  that the spec ns does not itself name; bound names and anything else
   (core, aliases) are left for eval in the spec ns.  own, name ->
-  qualified name, comes before both: a lemma reads the defns of its proof
-  namespace first."
+  qualified name, comes before all three: a lemma reads the defns of its
+  proof namespace first.  A private name evaluates through eval-in."
   ([form bound target-publics spec-interns target spec-ns]
    (qualify form bound target-publics spec-interns target spec-ns {}))
   ([form bound target-publics spec-interns target spec-ns own]
-   (l/transform-free
-    form bound
-    (fn [f]
-      (cond
-        (nil? (namespace f))
-        (cond (contains? own f) (get own f)
-              (contains? target-publics f) (symbol (name target) (name f))
-              (contains? spec-interns f) (symbol (name spec-ns) (name f))
-              :else f)
-        ;; an alias of the spec's, set/intersection, by its namespace's
-        ;; own name, which the prover knows
-        :else
-        (if-let [a (try (get (ns-aliases (the-ns spec-ns)) (symbol (namespace f))) (catch Throwable _ nil))]
-          (symbol (str (ns-name a)) (name f))
-          f))))))
+   (let [privates (delay (private-names target))]
+     (l/transform-free
+      form bound
+      (fn [f]
+        (cond
+          (nil? (namespace f))
+          (cond (contains? own f) (get own f)
+                (contains? target-publics f) (symbol (name target) (name f))
+                (contains? spec-interns f) (symbol (name spec-ns) (name f))
+                (and (contains? @privates f)
+                     (nil? (try (ns-resolve (the-ns spec-ns) f) (catch Throwable _ nil))))
+                (symbol (name target) (name f))
+                :else f)
+          ;; an alias of the spec's, set/intersection, by its namespace's
+          ;; own name, which the prover knows
+          :else
+          (if-let [a (try (get (ns-aliases (the-ns spec-ns)) (symbol (namespace f))) (catch Throwable _ nil))]
+            (symbol (str (ns-name a)) (name f))
+            f)))))))
+
+(defn- private-var?
+  "Does qualified symbol s name a private var?"
+  [s]
+  (boolean (and (symbol? s) (namespace s)
+                (some-> (try (find-var s) (catch Throwable _ nil)) meta :private))))
+
+(defn open-private
+  "form with each qualified name of a private var read through the var,
+  @#'ns/f, so a law evaluated outside the target's namespace reaches the
+  fns and values the code keeps private.  Only the evaluated form changes:
+  the law, and what the prover reads, still say (f x)."
+  [form]
+  (cond
+    (private-var? form) (list 'deref (list 'var form))
+    (and (seq? form) (contains? '#{quote var} (first form))) form
+    (seq? form) (with-meta (apply list (map open-private form)) (meta form))
+    (map-entry? form) form
+    (record? form) form
+    (map? form) (into (empty form) (map (fn [[k v]] [(open-private k) (open-private v)])) form)
+    (coll? form) (into (empty form) (map open-private) form)
+    :else form))
+
+(defn eval-in
+  "form evaluated in namespace ns, a private var of another namespace
+  read through its var (open-private)."
+  [ns form]
+  (binding [*ns* (the-ns ns)] (eval (open-private form))))
 
 (defn proof-own
   "name -> qualified name for the defns a proof namespace interns."
@@ -65,8 +104,7 @@
     (fn [vars term env]
       (let [k (pr-str [vars term])
             f (or (get @cache k)
-                  (let [f (binding [*ns* (the-ns spec-ns)]
-                            (eval (list 'fn (vec vars) term)))]
+                  (let [f (eval-in spec-ns (list 'fn (vec vars) term))]
                     (swap! cache assoc k f)
                     f))]
         ;; compiling the term is writ's; running it is the law's

@@ -15,7 +15,7 @@
             [writ.spec.surface :refer [*unprobed* check-level! defn-parts fail! registry source-url]]
             [writ.spec.prop :refer [desugar eliminate-exists head? plain quant? try-prove]]
             [writ.spec.gen :refer [*parallel* par-map type->gen]]
-            [writ.spec.laws :refer [calls-target? evaluator leading-foralls proof-own qualify test-law]]
+            [writ.spec.laws :refer [calls-target? eval-in evaluator leading-foralls proof-own qualify test-law]]
             [writ.spec.static :refer [erase-data refines-of static-check]]
             [writ.spec.outcomes :refer [unsaid]]
             [writ.spec.effects :refer [check-effects]]
@@ -581,7 +581,7 @@
         (for [r results :when (and (:prop r) (not (:lemma r)))]
           {:name (:law r) :prop (:prop r)})
         results signed
-        #(binding [*ns* (the-ns spec-ns)] (eval %))
+        #(eval-in spec-ns %)
         #(type->gen % (:tenv ctx))
         (into {} (for [[f sig] anns]
                    [(symbol (name target) (name f)) (plain (:ret sig))]))
