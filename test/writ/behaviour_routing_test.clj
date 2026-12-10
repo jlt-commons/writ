@@ -144,3 +144,50 @@
         k (into {} (for [l (:laws r)] [(:law l) (get-in l [:kernel :status])]))]
     (is (= :kernel-checked (k 'ticket-chain:pay)) (:message r))
     (is (= :kernel-checked (k 'ticket-chain:issue)) (:message r))))
+
+;; --- routing split between a driver and the steps ------------------------------------
+
+(deftest a-driver-and-a-step-route-the-graph-together
+  (let [r (bh/routing (entry 'writ.spec-demo.ticket-relay-spec))]
+    (testing "each transition is the one the fn that makes it makes"
+      (is (= ticket-edges (edges 'writ.spec-demo.ticket-relay-spec)))
+      (is (= '#{[reserve :held pay reserve] [:start nil reserve run] [reserve :taken :refused run]
+                [pay :paid issue run] [pay :short :refused run] [issue :issued :booked run]}
+             (set (map (juxt :from :outcome :to :by) (:transitions r))))))
+    (testing "what run gets back from reserve may be pay's outcome"
+      (is (empty? (:errors r)) (pr-str (:errors r)))))
+  (is (nil? (static-error 'writ.spec-demo.ticket-relay-spec)))
+  (let [r (spec/check 'writ.spec-demo.ticket-relay-spec {:seed 42 :adequacy false})]
+    (is (:ok r) (:message r))))
+
+(deftest a-driver-and-a-step-that-disagree-is-a-static-error
+  (let [err (static-error 'writ.spec-demo.ticket-clash-spec)]
+    (is (str/includes? (str err) "reserve's :held goes to `pay` in `reserve`") err)
+    (is (str/includes? (str err) "and to `issue` in `run`") err)))
+
+;; --- loops over a state, and over a queue of events -----------------------------------
+
+(deftest a-loop-over-its-state-routes-the-graph
+  (is (= ticket-edges (edges 'writ.spec-demo.ticket-state-spec)))
+  (is (nil? (static-error 'writ.spec-demo.ticket-state-spec)))
+  (let [r (spec/check 'writ.spec-demo.ticket-state-spec {:seed 42 :adequacy false})]
+    (is (:ok r) (:message r))))
+
+(deftest a-loop-over-a-queue-of-events-routes-the-graph
+  (let [r (bh/routing (entry 'writ.spec-demo.ticket-queue-spec))]
+    (is (empty? (:errors r)) (pr-str (:errors r)))
+    (is (empty? (:open r)) (pr-str (:open r))))
+  (is (= ticket-edges (edges 'writ.spec-demo.ticket-queue-spec)))
+  (is (nil? (static-error 'writ.spec-demo.ticket-queue-spec)))
+  (let [r (spec/check 'writ.spec-demo.ticket-queue-spec {:seed 42 :adequacy false})]
+    (is (:ok r) (:message r))))
+
+(deftest a-loop-that-can-come-back-to-a-state-must-descend
+  (testing "its routing is still read"
+    (is (= '#{[:start nil reserve] [reserve :held pay] [reserve :taken reserve]
+              [pay :paid issue] [pay :short :refused] [issue :issued :booked]}
+           (edges 'writ.spec-demo.ticket-spin-spec))))
+  (testing "but writ cannot say it stops, so it is not accepted"
+    (let [err (static-error 'writ.spec-demo.ticket-spin-spec)]
+      (is (str/includes? (str err) "`recur` in `run` does not descend") err)
+      (is (str/includes? (str err) "comes back to a state it was in") err))))

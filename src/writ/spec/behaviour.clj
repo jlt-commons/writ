@@ -651,8 +651,8 @@
   [{:keys [routing defns] :as ctx} from to]
   (let [[param :as ps] (returns/params-of defns from)]
     (when (= 1 (count ps))
-      (for [{:keys [path call] f :from t :to how :how} (:transitions routing)
-            :when (and (= from f) (= to t) (= :call how))
+      (for [{:keys [path call by] f :from t :to how :how} (:transitions routing)
+            :when (and (= from f by) (= to t) (= :call how))
             :let [c (or call (first (filter #(= to (returns/step-of %))
                                             (returns/step-calls {:steps #{to}} (:closed path)))))]
             :when c
@@ -662,10 +662,15 @@
           {:from from :unstated (str "the code that calls it reads what a law cannot name: " (show-closed path))})))))
 
 (defn- chained?
-  "Does step call others in the code, so its result is not its outcome?"
+  "Does step call others in its own code, so its result is not its
+  outcome?"
   [{:keys [routing]} step]
-  (and (= :steps (:kind routing))
-       (boolean (some #(and (= step (:from %)) (= :call (:how %))) (:transitions routing)))))
+  (boolean (some #(and (= step (:from %) (:by %)) (= :call (:how %))) (:transitions routing))))
+
+(defn- any-chained?
+  "Does some step call others in its own code?"
+  [{:keys [routing]}]
+  (boolean (some #(and (= (:from %) (:by %)) (= :call (:how %))) (:transitions routing))))
 
 (defn- hops-into
   "The hops that arrive at step: one per upstream edge, or per call path
@@ -738,7 +743,7 @@
   follow them.  Then {:none why}: the step has no laws over its inputs."
   [ctx i step]
   (let [r (reach ctx i step)]
-    (if (and (:walk r) (= :steps (:kind (:routing ctx))))
+    (if (and (:walk r) (any-chained? ctx))
       {:none (:walk r)}
       r)))
 
@@ -784,20 +789,18 @@
          :explain (str "the graph says " step " can give " o ", but no generated input makes it")}))))
 
 (defn- run-outcomes
-  "The outcomes a run from step can end its result with, where the steps
-  call each other: the tagged outcomes of the steps it leads to, whose
-  edges go to the spec's own outcomes."
-  [e step]
-  (let [es (edge-list e)
-        from (reachable es step)]
-    (sort-by str (distinct (for [[s o t] es :when (and (contains? from s) (keyword? t))] o)))))
+  "The outcomes a call of step can give back, where it calls other steps:
+  the outcomes of the steps whose results it returns (the routing's
+  :exits)."
+  [{:keys [routing]} step]
+  (sort-by str (distinct (map second (get-in routing [:exits step])))))
 
 (defn- path-test
   "The test that step's own code takes a path giving outcome o: one of
-  the routing's paths from it."
+  the routing's paths from it, its own code's."
   [{:keys [routing] :as ctx} step o]
-  (let [cs (distinct (for [{:keys [from outcome path]} (:transitions routing)
-                           :when (and (= step from) (= o outcome))]
+  (let [cs (distinct (for [{:keys [from outcome path by]} (:transitions routing)
+                           :when (and (= step from by) (= o outcome))]
                        (as-law-form (:target (:e ctx)) (cons 'and (:conds path)))))]
     (when (and (seq cs) (every? some? cs)) (if (next cs) (cons 'or cs) (first cs)))))
 
@@ -806,17 +809,21 @@
   outcomes of the steps it leads to, and each of its edges is taken by
   some input that reaches it, by the code path that takes it."
   [{:keys [base oid closure exists]} ctx step edges]
-  (let [outs (run-outcomes (:e ctx) step)
-        [param :as ps] (returns/params-of (:defns ctx) step)]
+  (let [outs (run-outcomes ctx step)
+        [param :as ps] (returns/params-of (:defns ctx) step)
+        own (set (keep (fn [[s o]] (when (= s step) o)) (get-in ctx [:routing :exits step])))]
     (cons {:name (symbol base) :oid oid
            :prop (closure (tagged outs))
            :explain (str "every input that reaches " step " must end its run in one of "
                          (str/join " or " outs) ", as [outcome value]")}
           (for [o (sort-by str (keys edges))
-                :let [t (path-test ctx step o)]
-                :when (and t (= 1 (count ps)))]
+                :let [t (path-test ctx step o)
+                      ;; an outcome it gives back for another fn to route
+                      t (cond t (when (= 1 (count ps)) (fn [x] (list 'let [param x] t)))
+                              (contains? own o) (tagged [o]))]
+                :when t]
             {:name (symbol (str base ":" (name o))) :oid (str oid "." (name o))
-             :prop (exists (fn [x] (list 'let [param x] t)))
+             :prop (exists t)
              :explain (str "the graph says " step " can give " o ", but no generated input makes its code take it")}))))
 
 (defn- step-laws
