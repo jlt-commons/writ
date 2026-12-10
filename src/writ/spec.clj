@@ -154,9 +154,9 @@
     (fail! "`spec` names a namespace symbol, had: `" (pr-str target) "`"))
   (when-not (map? opts)
     (fail! "`spec " target "` takes an options map after the namespace, had: " (pr-str opts)))
-  (when-let [bad (seq (remove #{:require :uses :test :baseline :in :out :depth} (keys opts)))]
+  (when-let [bad (seq (remove #{:require :uses :test :baseline :in :out :depth :entry} (keys opts)))]
     (fail! "`spec " target "` has unknown options: " (pr-str bad)
-           "; it takes :require, :uses, :test, :baseline, :in, :out and :depth"))
+           "; it takes :require, :uses, :test, :baseline, :in, :out, :depth and :entry"))
   (when (and (contains? opts :baseline) (not (string? (:baseline opts))))
     (fail! "`spec " target "` :baseline is the path of a record the check compares the spec with, had: "
            (pr-str (:baseline opts))))
@@ -213,7 +213,9 @@
       {:in {:request Request} :out {:done {:profile Profile} :error {:error Keyword}}})
 
   :depth caps the steps a run of its graph walks, 10000 unless given; a
-  check's own :depth wins over it."
+  check's own :depth wins over it.  :entry names the target's fn that
+  routes the graph, when it is not called run, handle or for the graph
+  (see writ.spec.routing)."
   ([] `(spec ~(default-target) {}))
   ([target] (cond (map? target) `(spec ~(default-target) ~target)
                   (string? target) `(spec ~(default-target) ~target {})

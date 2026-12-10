@@ -59,3 +59,10 @@
         (is (not-any? #(re-find #"chunk" %) ns))))
     (testing "a local named doseq is a call"
       (is (= :invoke (:op (binding [l/*locals* '#{doseq}] (l/lower '(doseq 1)))))))))
+
+(deftest a-destructured-loop-binding-is-one-slot
+  (testing "as clojure.core/loop does: the loop binds the value, and its body destructures it"
+    (let [ast (l/lower '(loop [[a & more] [1 2 3] n 0] (if a (recur more (+ n a)) n)))]
+      (is (= 2 (count (:bindings ast))))
+      (is (= 'n (first (second (:bindings ast)))))
+      (is (= :let (:op (:body ast)))))))

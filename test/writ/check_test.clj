@@ -192,6 +192,18 @@
                  (check-err '(defn from-x {:writ/descend true} [^:many i ^:many ^Nat n]
                                (if (< i n) (from-x (inc i) n) i)))))))
 
+(deftest a-loop-over-a-literal-collection-descends
+  ;; a vector the code writes out is finite, and so is its rest, which a
+  ;; destructured loop binding walks
+  (binding [ck/*affine* false ck/*descend-all* true]
+    (is (ck/check-defn
+          '(defn steps [x]
+             (loop [[at & later] [:a :b :c] x x]
+               (case at
+                 :a (recur later (inc x))
+                 :b (recur later (* 2 x))
+                 :c x)))))))
+
 (deftest a-loop-over-a-sorted-view-of-a-records-map-descends
   ;; (vals (:lots s)) of a typed record is finite, and so is what sort-by
   ;; and filter make of it, bound by a let before the loop rebinds it

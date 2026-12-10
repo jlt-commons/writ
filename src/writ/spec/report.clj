@@ -595,6 +595,12 @@
                (str "\n  step `" step "`: its outcomes are not " (if partly "all " "") "read from its code ("
                     (str/join "; " ps) "); " law " and its edges' laws test them"))))
 
+(defn- report-behaviour-notes
+  "Each behaviour step whose laws do not range over what reaches it, and
+  each route the routing code takes that writ cannot check."
+  [{:keys [behaviour-notes]}]
+  (apply str (for [n behaviour-notes] (str "\n  " n))))
+
 (defn- report-inconclusive
   "Each law that rests on a run of a behaviour graph that was cut off."
   [{:keys [laws]}]
@@ -646,6 +652,7 @@
        (report-profiles report)
        (report-law-notes report)
        (report-open-outcomes report)
+       (report-behaviour-notes report)
        (report-open-questions report)
        (report-assumes report)
        (report-uses report)

@@ -205,17 +205,21 @@
      :timings #(assoc @clock :total (quot (- (System/nanoTime) t0) 1000000))}))
 
 (defn- with-graph-errors
-  "Static result st, failed with what is wrong with e's behaviour graph
-  and the outcomes its steps' code returns; else with :open-outcomes,
-  the steps whose outcomes the code does not show."
+  "Static result st, failed with what is wrong with e's behaviour graph,
+  the outcomes its steps' code returns and the routing between them;
+  else with :open-outcomes, the steps whose outcomes the code does not
+  show, and :router, the driver fn that routes the graph."
   [st e]
   (let [errs (when (:ok st) (seq (behaviour/graph-errors e (set (keys (:defns st))))))
-        reading (when (and (:ok st) (not errs) (:behaviour-graph e))
-                  (behaviour/outcome-reading e (target-defns (:target e)) (refines-of e)))]
+        defns (when (and (:ok st) (not errs) (:behaviour-graph e)) (target-defns (:target e)))
+        reading (when defns (behaviour/outcome-reading e defns (refines-of e)))
+        routed (when (and defns (empty? (:errors reading))) (behaviour/routing e defns))]
     (cond errs {:ok false :error (str/join "\n" errs)}
           (seq (:errors reading)) {:ok false :error (str/join "\n" (:errors reading))}
-          (seq (:open reading)) (assoc st :open-outcomes (:open reading))
-          :else st)))
+          (seq (:errors routed)) {:ok false :error (str/join "\n" (:errors routed))}
+          :else (cond-> st
+                  (seq (:open reading)) (assoc :open-outcomes (:open reading))
+                  (= :driver (:kind routed)) (assoc :router (:fn routed))))))
 
 (defn- step-fn?
   "Is defn nm, or the fn it is an arity of, a step of e's behaviour graph?
@@ -239,10 +243,12 @@
         ambiguous (when (:ok static) (ambiguous-names e spec-ns))
         base (cond-> {:spec spec-ns :target target
                       :open-outcomes (vec (:open-outcomes static))
+                      :behaviour-notes (if (and (:ok static) (:behaviour-graph e)) (behaviour/reach-notes e) [])
                       :static (if (:ok static) {:ok true} (dissoc static :open-outcomes))
                       :unspecified (vec (sort (for [[nm private?] (:defns static)
                                                      :when (and (not private?) (not (contains? anns nm))
-                                                                (not (step-fn? e nm)))]
+                                                                (not (step-fn? e nm))
+                                                                (not= nm (:router static)))]
                                                  nm)))}
                (seq ambiguous) (assoc :ambiguous (mapv :name ambiguous) :writ.spec/ambiguous ambiguous))]
     (assoc clock :spec-ns spec-ns :opts opts :trials trials :seed seed :max-size max-size
