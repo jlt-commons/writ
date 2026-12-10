@@ -52,6 +52,17 @@
   the structural descent checker."
   #{})
 
+(def ^:dynamic *loop-bound*
+  "nil, or a fn of a fn's name to whether its loops' states bound them
+  (writ.spec.returns/loop-bound): {:bounded true}, {:why msg} or nil.
+  Asked only of a fn whose loop does not descend and has no measure."
+  nil)
+
+(def ^:dynamic *bounded-fns*
+  "Functions whose loops stop because their states bound them, so their
+  loops' recurs need not descend."
+  #{})
+
 (def ^:dynamic *decreases-via*
   "Functions whose recursive termination is proved as later ordinary laws."
   #{})
@@ -502,7 +513,8 @@
   (case (:op ast)
     :loop (conj loops (assoc (frame (map first (:bindings ast)))
                              :tries tries :loop? true
-                             :loop-spec? (identical? ast (:loop-spec-ast ctx))))
+                             :loop-spec? (or (identical? ast (:loop-spec-ast ctx))
+                                             (contains? *bounded-fns* (:nm ctx)))))
     :fn   (conj loops (assoc (frame (filter some? (:params ast)))
                              :tries tries))
     loops))
@@ -602,6 +614,21 @@
                    (catch clojure.lang.ExceptionInfo _ nil)))
             (termination/guard-measures body-ast)))))
 
+(declare check-termination)
+
+(defn- bounded-or-fail
+  "When nm's loop does not descend (error e) and no measure is read off
+  its guard: checked again with its loops bounded by their states, when
+  *loop-bound* says they are; else e, saying why not."
+  [e nm params body-ast opts]
+  (let [b (when (and *loop-bound* (not (contains? *bounded-fns* nm))) (*loop-bound* nm))]
+    (if (:bounded b)
+      (binding [*bounded-fns* (conj *bounded-fns* nm)]
+        (check-termination nm params body-ast opts))
+      (throw (ex-info (str (ex-message e) (when (:why b) (str "; " (:why b)))
+                           "; or give it a :decreases measure (in the fn's `ann`, or a `loop-spec` for a `loop`)")
+                      (ex-data e))))))
+
 (defn- check-termination
   "opts: :marked?, :shadow, :tenv, and the declared :measures and
   :requires, if any."
@@ -610,11 +637,10 @@
     (try
       (check-termination* nm params body-ast opts)
       (catch clojure.lang.ExceptionInfo e
-        (if (and (:writ/error (ex-data e)) (re-find #"does not descend" (ex-message e)))
-          (when-not (infer-measures nm params body-ast opts)
-            (throw (ex-info (str (ex-message e) "; or give it a :decreases measure (in the fn's `ann`, or a `loop-spec` for a `loop`)")
-                            (ex-data e))))
-          (throw e))))
+        (when-not (and (:writ/error (ex-data e)) (re-find #"does not descend" (ex-message e)))
+          (throw e))
+        (when-not (infer-measures nm params body-ast opts)
+          (bounded-or-fail e nm params body-ast opts))))
     (check-termination* nm params body-ast opts)))
 
 (defn- check-termination*
