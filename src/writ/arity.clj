@@ -94,6 +94,17 @@
       (and ns (= (namespace s) (str ns))) (let [b (symbol (name s))]
                                             (when (contains? arities b) b)))))
 
+(defn call-arities
+  "{f #{n}}: the arities of each multi-arity fn of target among the
+  qualified names of defs (a defn per arity, f%n), which a law's call of
+  f is sent to by rewrite-calls."
+  [target defs]
+  (reduce (fn [m q] (let [[b n] (split-name q)]
+                      (if (and b (= (namespace q) (str target)))
+                        (update m (symbol (name b)) (fnil conj #{}) n)
+                        m)))
+          {} defs))
+
 (defn rewrite-calls
   "form with each call of a fn of arities ({f #{n}}) made a call of the
   arity its argument count names, under the name s it was called by.  The

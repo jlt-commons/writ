@@ -10,12 +10,12 @@
             [writ.book :as book]
             [writ.bundle :as bundle]
             [writ.hash :as hash]
-            [writ.termination :as termination]
+            [writ.spec.generated :as generated]
             [writ.law :as lw]
             [writ.spec.surface :refer [*unprobed* check-level! defn-parts fail! registry source-url]]
             [writ.spec.prop :refer [desugar eliminate-exists head? plain quant? try-prove]]
             [writ.spec.gen :refer [*parallel* par-map type->gen]]
-            [writ.spec.laws :refer [calls-target? eval-in evaluator leading-foralls proof-own qualify test-law]]
+            [writ.spec.laws :refer [calls-target? eval-in evaluator leading-foralls proof-own qualify spec-names test-law]]
             [writ.spec.static :refer [erase-data refines-of static-check]]
             [writ.spec.outcomes :refer [unsaid]]
             [writ.spec.effects :refer [check-effects]]
@@ -24,7 +24,7 @@
             [writ.spec.values :refer [check-runners]]
             [writ.spec.adequacy :refer [*named-only* *target-originals* adequacy mutants named-wrong]]
             [writ.spec.calls :refer [check-calls check-flows check-machine machine-prop reachable]]
-            [writ.spec.graph :refer [default-depth ensures-laws total-laws graph-edges graph-flow-errors
+            [writ.spec.graph :refer [default-depth graph-edges graph-flow-errors
              graph-obligations graph-rule-errors graph-runs graph-start-errors guard-draws
              invariant-errors vacuous-invariants]]
             [writ.spec.plan :refer [tenv-of]]
@@ -263,8 +263,7 @@
   [spec-ns e deferred laws refs opts]
   (-> (vec deferred)
       (into (vec laws))
-      (into (ensures-laws e))
-      (into (total-laws e))
+      (into (generated/spec-laws e))
       (into (component-laws e))
       (into (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))
       (into (behaviour/behaviour-laws spec-ns e opts))))
@@ -299,6 +298,16 @@
                             (not (contains? publics name)))]
              [name [params (first body)]])))
 
+(defn- reserved-law-names!
+  "Fail on a law or lemma of the spec's own that takes the name of a law
+  writ generates for one of its signed fns, or any fn's totality law
+  name, f:total, which a proof takes as f's totality."
+  [e laws]
+  (doseq [{:keys [name]} laws
+          :when (or (generated/generated-name? (keys (:anns e)) name)
+                    (re-matches #".+:total" (str name)))]
+    (fail! "law `" name "` takes the name of a law writ generates; name it otherwise")))
+
 (defn- with-check-env
   "State st with what the laws are run in: the types, every law, the
   names they may call and the context their trials draw in."
@@ -306,8 +315,7 @@
   (let [refs (refines-of e)
         tenv (type-env-of e spec-ns)
         data-tenv (tenv-of data)
-        deferred (mapv #(termination/law % (get anns (:fn %)))
-                       (:decreases-obligations static))
+        deferred (generated/termination-laws e static)
         ;; decreases-via's hint for each of its fn's laws; a law's own
         ;; hint, by its generated name, wins
         deferred-hints (into {} (for [{:keys [name fn]} deferred
@@ -316,6 +324,7 @@
                                   [name h]))
         laws (all-laws spec-ns e deferred laws refs opts)
         _ (validate-law-names! laws)
+        _ (reserved-law-names! e (into (vec (:lemmas proof-e)) (:laws e)))
         publics (set (keys (ns-publics (the-ns target))))
         interns (set (keys (ns-interns (the-ns spec-ns))))
         proof-own* (proof-own (:ns proof-e))
@@ -848,13 +857,16 @@
 (defn- with-record
   "Report r with the prover's reuse, the obligations, the record of the
   check and its proof evidence, and the text of its kernel evidence file."
-  [r {:keys [proof-run e spec-ns laws level target kernel-evidence opts]}]
+  [r {:keys [proof-run e spec-ns laws level target kernel-evidence opts helpers]}]
   (let [r (cond-> r (:reuse proof-run) (assoc :reuse (:reuse proof-run)))
         r (assoc r :obligations (obligation-status (obligations* e) r))
         r (assoc r :writ.spec/record (record-of e spec-ns laws r level))
         ev (some-> (:evidence proof-run)
                    (assoc :spec spec-ns :target target
-                          :sources (:hashes (:writ.spec/record r))))
+                          :sources (:hashes (:writ.spec/record r))
+                          ;; what the generated laws are made from again
+                          :static (generated/evidence e (slurp (source-url target))
+                                                      (spec-names target spec-ns) helpers)))
         [kref ktext] (when ev (kernel-evidence-of kernel-evidence (:laws r) spec-ns opts))]
     (cond-> (assoc r :writ.spec/proof-evidence
                    (some-> ev (cond-> kref (assoc :kernel kref)) bundle/artifact))

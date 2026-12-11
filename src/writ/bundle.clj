@@ -16,13 +16,17 @@
             [writ.hash :as hash]
             [writ.loop :as loop]
             [writ.proposition :as proposition]
-            [writ.prove :as prover]))
+            [writ.prove :as prover]
+            [writ.spec.generated :as generated]
+            [writ.spec.prove :as spec-prove]))
 
-(def schema-version 1)
+(def schema-version
+  "2: a bundle carries :static, what its generated laws are made from again."
+  2)
 
 (defn artifact [evidence]
   (let [value (-> evidence
-                  (select-keys [:spec :target :sources :context :contracts :dependencies
+                  (select-keys [:spec :target :sources :static :context :contracts :dependencies
                                 :laws :assumptions :runtime-evidence :kernel])
                   (assoc :writ.bundle/schema-version schema-version))]
     (assoc value :id (canonical/content-id value))))
@@ -103,7 +107,9 @@
              (and (vector? req) (seq req) (every? (set (:laws k)) req) (apply distinct? req))))))
 
 (defn- valid-extras? [bundle]
-  (and (or (nil? (:sources bundle)) (map? (:sources bundle)))
+  (and (map? (:sources bundle))
+       (string? (get-in bundle [:sources :target]))
+       (map? (:static bundle))
        (or (nil? (:runtime-evidence bundle)) (vector? (:runtime-evidence bundle)))
        (or (nil? (:kernel bundle)) (kernel-reference? (:kernel bundle)))))
 
@@ -242,11 +248,32 @@
                              (mapcat :assumptions-used
                                      (keep verified (:lemmas result))))))]))
 
+(defn- expected-total-fns
+  "The fns entry's law may take at their totality, made again as the
+  check makes them: those its lemmas prove total, and a totality law's
+  own fn (verify-generated has held a law named f:total to f's
+  generated totality law)."
+  [target entry]
+  (when (get-in entry [:args :total])
+    (let [[_ f] (re-matches #"(.+):total" (str (:law entry)))]
+      (not-empty (spec-prove/total-fns target {:totality (some? f) :fn f}
+                                       (get-in entry [:args :lemmas]))))))
+
 (defn- verify-proof [state entry]
   (let [args (merge (:context state) (:args entry))
-        lemmas (:lemmas args)]
-    (if-not (lemmas-allowed? (:verified state) lemmas)
+        lemmas (:lemmas args)
+        total-fns (expected-total-fns (get-in state [:context :target]) entry)]
+    (cond
+      (not (lemmas-allowed? (:verified state) lemmas))
       (failure :unknown-lemma {:law (:law entry) :lemmas (mapv :name lemmas)})
+
+      (not= total-fns (not-empty (get-in entry [:args :total-fns])))
+      (failure :law-rejected {:law (:law entry)
+                              :reason (str "law " (:law entry) " takes fns at their totality"
+                                           " its lemmas and name do not give")
+                              :expected total-fns :actual (get-in entry [:args :total-fns])})
+
+      :else
       (let [[result assumptions] (replay-proof state entry args)]
         (cond
           (not (and (:proved result) (:replayed result)))
@@ -309,12 +336,52 @@
          :assumption-lemmas
          (set (map :name (get-in bundle [:assumptions :lemmas])))))
 
+(defn- law-props
+  "What each law of the bundle states."
+  [bundle]
+  (into {} (map (fn [e] [(:law e) (or (get-in e [:args :prop]) (:prop e))])) (:laws bundle)))
+
+(defn- generated-mismatch
+  "The first law of the bundle that is not what the generated laws gen
+  say, as a refusal, or nil. Each deferred termination law must be there,
+  stating what the target's source gives; an :ensures or totality law
+  need not be, but where it is it must state what the spec gives; and no
+  other law may take a generated law's name."
+  [bundle gen]
+  (let [props (law-props bundle)
+        expected (merge (:spec gen) (:deferred gen))
+        refuse (fn [law why] (failure :generated-law-mismatch {:law law :reason why}))
+        fs (keys (get-in bundle [:static :env :anns]))]
+    (or (first (for [[n p] (:deferred gen)
+                     :when (not= p (get props n ::none))]
+                 (refuse n (if (contains? props n)
+                             (str "law " n " does not state the termination law the target's source gives")
+                             (str "law " n ", a termination law the target's source gives, is not in the bundle")))))
+        (first (for [[n p] (:spec gen)
+                     :when (and (contains? props n) (not= p (get props n)))]
+                 (refuse n (str "law " n " does not state the law the spec gives"))))
+        (first (for [n (keys props)
+                     :when (and (not (contains? expected n))
+                                (or (generated/generated-name? fs n) (re-matches #".+:total" (str n))))]
+                 (refuse n (str "law " n " takes the name of a generated law the source and spec do not give")))))))
+
+(defn- verify-generated
+  "nil when the bundle's generated laws are the ones its target's source
+  and spec give, made again by writ.spec.generated; else the refusal."
+  [bundle]
+  (let [gen (generated/regenerate (:static bundle)
+                                  {:target (:target bundle) :spec-ns (:spec bundle)
+                                   :source-hash (get-in bundle [:sources :target])
+                                   :defs (keys (get-in bundle [:context :defs]))})]
+    (if (:ok gen)
+      (generated-mismatch bundle gen)
+      gen)))
+
 (defn- verify-laws [bundle dependencies assumptions contracts context]
   (let [initial {:ok true :laws []
                  :law-names (set (map :law (:laws bundle)))
                  ;; what each law of the bundle states
-                 :law-props (into {} (map (fn [e] [(:law e) (or (get-in e [:args :prop]) (:prop e))]))
-                                  (:laws bundle))
+                 :law-props (law-props bundle)
                  :verified (into (:verified dependencies) assumptions)
                  :rules (:rules contracts)
                  :context context}
@@ -342,9 +409,10 @@
       (if-not (:ok dependencies)
         dependencies
         (let [contracts (verify-contracts bundle)]
-          (if-not (:ok contracts)
-            contracts
-            (verify-laws bundle dependencies assumptions contracts context)))))))
+          (cond
+            (not (:ok contracts)) contracts
+            :else (or (verify-generated bundle)
+                      (verify-laws bundle dependencies assumptions contracts context))))))))
 
 (defn verify
   "Replay the bundle at a path, or a bundle value, and check its kernel
@@ -372,6 +440,6 @@
                                    (or (:kernel-file opts)
                                        (when path? (kernel-evidence-file path-or-bundle (:kernel bundle)))))
                     result)]
-       (dissoc result :verified :rules :dependency-results))
+       (dissoc result :verified :rules :dependency-results :context))
      (catch Throwable e
        (failure :verification-error {:message (ex-message e)})))))

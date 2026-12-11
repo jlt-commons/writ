@@ -23,11 +23,22 @@
   that the spec ns does not itself name; bound names and anything else
   (core, aliases) are left for eval in the spec ns.  own, name ->
   qualified name, comes before all three: a lemma reads the defns of its
-  proof namespace first.  A private name evaluates through eval-in."
+  proof namespace first.  A private name evaluates through eval-in.
+  names, when given, holds what is otherwise read off the loaded
+  namespaces (spec-names): :privates, the target's private names the
+  spec ns does not itself resolve, and :aliases, alias -> namespace name."
   ([form bound target-publics spec-interns target spec-ns]
    (qualify form bound target-publics spec-interns target spec-ns {}))
   ([form bound target-publics spec-interns target spec-ns own]
-   (let [privates (delay (private-names target))]
+   (qualify form bound target-publics spec-interns target spec-ns own nil))
+  ([form bound target-publics spec-interns target spec-ns own names]
+   (let [privates (delay (if names
+                           (set (:privates names))
+                           (set (filter #(nil? (try (ns-resolve (the-ns spec-ns) %) (catch Throwable _ nil)))
+                                        (private-names target)))))
+         aliases (delay (or (:aliases names)
+                            (try (into {} (for [[a n] (ns-aliases (the-ns spec-ns))] [a (ns-name n)]))
+                                 (catch Throwable _ {}))))]
      (l/transform-free
       form bound
       (fn [f]
@@ -36,16 +47,25 @@
           (cond (contains? own f) (get own f)
                 (contains? target-publics f) (symbol (name target) (name f))
                 (contains? spec-interns f) (symbol (name spec-ns) (name f))
-                (and (contains? @privates f)
-                     (nil? (try (ns-resolve (the-ns spec-ns) f) (catch Throwable _ nil))))
-                (symbol (name target) (name f))
+                (contains? @privates f) (symbol (name target) (name f))
                 :else f)
           ;; an alias of the spec's, set/intersection, by its namespace's
           ;; own name, which the prover knows
           :else
-          (if-let [a (try (get (ns-aliases (the-ns spec-ns)) (symbol (namespace f))) (catch Throwable _ nil))]
-            (symbol (str (ns-name a)) (name f))
+          (if-let [a (get @aliases (symbol (namespace f)))]
+            (symbol (str a) (name f))
             f)))))))
+
+(defn spec-names
+  "What qualify reads off the loaded spec and target namespaces, as data:
+  the target's publics, the spec ns's interns, the target's private names
+  the spec ns does not resolve, and the spec's aliases."
+  [target spec-ns]
+  {:publics (set (keys (ns-publics (the-ns target))))
+   :interns (set (keys (ns-interns (the-ns spec-ns))))
+   :privates (set (filter #(nil? (try (ns-resolve (the-ns spec-ns) %) (catch Throwable _ nil)))
+                          (private-names target)))
+   :aliases (into {} (for [[a n] (ns-aliases (the-ns spec-ns))] [a (ns-name n)]))})
 
 (defn- private-var?
   "Does qualified symbol s name a private var?"
