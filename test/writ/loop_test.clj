@@ -306,4 +306,4 @@
         v (bundle/verify forged)]
     (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))
     (is (not (:ok v)))
-    (is (re-find #"states differently" (pr-str v)))))
+    (is (re-find #"tally:loop-decreases:1 does not state the termination law" (pr-str v)))))

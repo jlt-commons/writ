@@ -79,12 +79,21 @@
                  (when ls (str ", or a :decreases in `loop-spec " f "`")))))))
   nil)
 
+(defn- target-forms
+  "The target's top-level forms, as read: from the source text e carries
+  (:writ.spec/source, a bundle's), else from the target's source file."
+  [{:keys [target] :as e}]
+  (if-let [text (:writ.spec/source e)]
+    (binding [*ns* (the-ns 'user)]
+      (book/read-forms (java.io.StringReader. text)))
+    (book/read-forms (source-url target))))
+
 (defn- validate-records!
   "Each record of the spec names a defrecord of target, with its fields
   in its order."
-  [target recs]
+  [target recs forms]
   (when (seq recs)
-    (let [defs (record/records (book/read-forms (source-url target)))]
+    (let [defs (record/records forms)]
       (doseq [[r fields] recs
               :let [real (get defs r)]]
         (when-not real
@@ -98,7 +107,7 @@
   arity, and each defn a mutant stands in for read as the mutant's
   source."
   [{:keys [target] :as e}]
-  (cond->> (arity/split-forms (multi/expand-forms (record/expand-forms (book/read-forms (source-url target))))
+  (cond->> (arity/split-forms (multi/expand-forms (record/expand-forms (target-forms e)))
                               target)
     ;; a mutant's source in place of the fn's own
     (:writ.spec/forms-override e)
@@ -238,7 +247,7 @@
         (fail! "the spec gives `" (first missing) "` a signature, but `" target
                "` defines no fn `" (first missing) "`"))
       (validate-decreases-via! e)
-      (validate-records! target (:records e))
+      (validate-records! target (:records e) (target-forms e))
       (validate-loop-specs! target (:loop-specs e) forms)
       (let [forms* (annotate-signed e anns forms)
             [nsf others] [(filter #(head? % "ns") forms*) (remove #(head? % "ns") forms*)]]

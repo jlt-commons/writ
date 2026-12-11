@@ -229,6 +229,13 @@
             (if (empty? gs) body (list '=> (if (next gs) (cons 'and gs) (first gs)) body))
             (reverse bs))))
 
+(defn prover-prop
+  "A law's proposition, its names qualified, as the prover is given it
+  and a bundle states it: refined binders erased (erase-law) and each
+  call of a multi-arity target fn sent to its arity."
+  [prop refs spec-ns target arities]
+  (arity/rewrite-calls arities target (erase-law prop refs spec-ns) false))
+
 (defn- thrown? [r]
   (or (:error r) (some (fn [[_ v]] (str/starts-with? (str v) "threw:")) (:detail r))))
 
@@ -442,9 +449,10 @@
                                      [(str "assume." spec-ns "/" name)]))
                             (:lemmas assumed))))))
 
-(defn- total-fns
+(defn total-fns
   "The fns a law r where nothing may throw takes at their totality: those
-  of lemmas proving them total, and a totality law's own fn."
+  of lemmas proving them total, and a totality law's own fn. A bundle's
+  are made again by this fn (writ.bundle), not taken at its word."
   [target r lemmas]
   (cond-> (into {} (for [{n :name} lemmas
                          :let [[_ f] (re-matches #"(.+):total" (name n))]
@@ -473,13 +481,9 @@
         hint (or hint (get (:writ.spec/hints opts) (:law r)))
         ;; a law's call of a multi-arity target fn is a call of the arity
         ;; its argument count names, the defn the prover has for it
-        arities (reduce (fn [m q] (let [[b n] (arity/split-name q)]
-                                    (if (and b (= (namespace q) (str target)))
-                                      (update m (symbol (name b)) (fnil conj #{}) n)
-                                      m)))
-                        {} (keys ds))
+        arities (arity/call-arities target (keys ds))
         by-arity #(arity/rewrite-calls arities target % false)]
-    {:prop (by-arity (erase-law (:prop r) refs spec-ns))
+    {:prop (prover-prop (:prop r) refs spec-ns target arities)
      :replay replay
      :prover (:prover opts)
      :hint hint
