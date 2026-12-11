@@ -402,3 +402,11 @@
     (is (= :failed (:status (law-result via 'climb:loop-decreases:1))))
     (is (re-find #"n-loop" (:message via)))
     (is (re-find #"`climb` may not terminate" (:error (law-result via 'climb:total))))))
+
+(deftest a-loop-spec-fn-that-calls-itself-gets-both-laws
+  ;; the self-call sits past the loop: the negated loop guard reads a
+  ;; loop binding the law cannot quantify, so it is left out of the path
+  (let [r (spec/check 'writ.spec-demo.loop-lemma-mixed-spec {:seed 42})]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status (law-result r 'rounds:decreases:1))))
+    (is (= :proved (:status (law-result r 'rounds:loop-decreases:1))))))

@@ -212,7 +212,14 @@
                         [source (form (resolve-aliases init binds))]))
         measures (mapv #(substitute % (vec (keys aliases)) (vec (vals aliases))) measures)
         args (mapv #(resolve-aliases % binds) args)
-        path (mapv (fn [[ast positive?]] [(resolve-aliases ast binds) positive?]) path)
+        ;; a test on a loop binding the law cannot quantify is left out:
+        ;; it only weakens what the law assumes
+        loop-names (set (:loops info))
+        loop-ref? (fn [ast] (some #(and (map? %) (= :ref (:op %)) (contains? loop-names (:name %)))
+                                  (tree-seq (some-fn map? sequential?) #(if (map? %) (vals %) (seq %)) ast)))
+        path (into [] (comp (map (fn [[ast positive?]] [(resolve-aliases ast binds) positive?]))
+                            (remove (comp loop-ref? first)))
+                   path)
         ordinal (inc (count (filter #(and (= nm (:fn %)) (= :decreases (:kind %)))
                                     @obligations)))
         base {:fn nm :kind :decreases :ordinal ordinal :params params :args args
