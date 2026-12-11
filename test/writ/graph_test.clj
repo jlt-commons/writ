@@ -87,12 +87,12 @@
                        ":red must be reached only through :yellow, but :green -[tick]-> :red avoids it"))))
 
 (deftest a-start-outside-its-node-fails
-  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(graph g {:start [C 1]})))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(graph {:name g :start [C 1]})))
                      "`graph g`: :start names C, which no `ann` steps from or into and the spec does not declare"))
-  (is (str/includes? (str (graph-error '(graph g {:colour :red})))
-                     "unknown keys"))
+  (is (str/includes? (str (graph-error '(graph {:name g :colour :red})))
+                     "unknown options"))
   (is (str/includes? (str (graph-error '(graph g {:states {:a Nat} :edges {}})))
-                     "a step is now the `ann` of its fn"))
+                     "docs/migrating-to-behaviour-graphs.md"))
   (is (str/includes? (expansion-error '(writ.spec/refine Row [y] (pos? y)))
                      "(refine Name [x BaseType] predicate)")))
 
@@ -205,7 +205,7 @@
     (is (str/includes? (:message r) "[:High 96]"))))
 
 (deftest runs-are-checked-for-shape
-  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(graph g {:runs :many})))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(graph {:name g :runs :many})))
                      "runs")))
 
 (deftest a-sink-state-that-is-not-final-fails

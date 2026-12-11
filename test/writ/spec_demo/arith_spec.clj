@@ -18,7 +18,7 @@
 (refine Names (Vec Keyword))
 (refine Value Int)
 
-(graph g {})
+(graph {:name g})
 
 (law evaluate-add
   (forall [a Expr, b Expr, env (Map Keyword Int)]

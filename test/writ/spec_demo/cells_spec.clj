@@ -11,7 +11,7 @@
 (refine Cell (Tuple Int Int))
 (refine World (Set (Tuple Int Int)))
 
-(graph life {})
+(graph {:name life})
 
 (def offsets [[-1 -1] [0 -1] [1 -1] [-1 0] [1 0] [-1 1] [0 1] [1 1]])
 

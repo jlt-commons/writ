@@ -13,7 +13,7 @@
 (refine Line {:price Cents, :qty Qty})
 (refine Total Cents)
 
-(graph pricing {})
+(graph {})
 
 (law charge-is-price-times-qty
   (forall [p Cents, q Qty] (= (* p q) (charge p q))))

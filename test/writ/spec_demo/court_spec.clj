@@ -18,7 +18,7 @@
 (refine Paddle Int)
 (refine Verdict Bool)
 
-(graph court {})
+(graph {})
 
 (def top (- H PH))
 

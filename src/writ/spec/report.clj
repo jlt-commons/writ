@@ -336,7 +336,7 @@
   [{:keys [ok machines]}]
   (when ok
     (apply str (for [{m :machine n :states k :events} machines]
-                 (str "\n  machine `" m "`: " (* n k) " transitions checked")))))
+                 (str "\n  graph `" m "`: " (* n k) " transitions checked")))))
 
 (defn- report-graph-ok
   "What was checked of graph g, which passed."
@@ -470,10 +470,10 @@
   (apply str (for [{m :machine st :status :keys [shown errors step]} machines
                    :when (= :failed st)]
                (str (when (seq shown)
-                      (str "\n\nmachine `" m "`: `" step "` does not follow its table"
+                      (str "\n\ngraph `" m "`: `" step "` does not follow its table"
                            (apply str (map #(str "\n  " %) shown))))
                     (when (seq errors)
-                      (str "\n\nmachine `" m "`: the table breaks its own constraints"
+                      (str "\n\ngraph `" m "`: the table breaks its own constraints"
                            (apply str (map #(str "\n  " %) errors))))))))
 
 (defn- report-layer-breach
@@ -660,7 +660,7 @@
   "The fns no graph or machine steps through, when the check passed."
   [{:keys [ok off-graph]}]
   (when (and ok (seq off-graph))
-    (str "\n  not a step of any graph or machine: " (str/join ", " off-graph))))
+    (str "\n  not a step of any graph: " (str/join ", " off-graph))))
 
 (defn- report-unspecified
   "Each public fn the spec gives no signature."

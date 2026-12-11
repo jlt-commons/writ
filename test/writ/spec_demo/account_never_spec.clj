@@ -13,9 +13,7 @@
 (refine Open   [a (Tuple Keyword Int)] (and (= :Open (first a)) (<= 0 (second a))))
 (refine Closed [a (Tuple Keyword Int)] (and (= :Closed (first a)) (zero? (second a))))
 
-(graph account
-  {:final [Closed]
-   :start [Open [:Open 10]]})
+(graph {:final [Closed], :start [Open [:Open 10]]})
 
 (law withdraw-pays-out
   (forall [a Open, amt Nat]

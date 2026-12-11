@@ -12,7 +12,7 @@
   {:requires (fn [p amt] (pos? amt))
    :when (fn [p amt] (and (pos? amt) (<= amt p)))})
 
-(graph wallet {})
+(graph {:name wallet})
 
 (law spending-takes-the-amount
   (forall [p Purse, amt Nat] (=> (and (pos? amt) (<= amt p)) (= (- p amt) (spend p amt)))))

@@ -9,7 +9,7 @@
 (refine Items (Vec Nat))
 (refine Sum Nat)
 
-(graph till {})
+(graph {:name till})
 
 (example total [[1 2]] 3)
 (example bump [1] 2)

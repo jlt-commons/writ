@@ -20,8 +20,7 @@
 
 (refine Mailbox (Vec Any))
 
-(graph receive
-  {:tested {Mailbox "capture recurses over a Pattern of any depth"}})
+(graph {:tested {Mailbox "capture recurses over a Pattern of any depth"}})
 
 (def p-a [:Cons [:Lit :a] [:Cons [:Bind 'x] [:Nil]]])
 (def p-b [:Cons [:Lit :b] [:Cons [:Bind 'y] [:Nil]]])

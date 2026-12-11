@@ -37,10 +37,10 @@
 
 (refine Cal Calendar)
 
-(graph calendar
-  {:final [Cal]
-   :runs 30
-   :start [Cal {}]})
+(graph {:name calendar
+        :final [Cal]
+        :runs 30
+        :start [Cal {}]})
 
 (defn acceptable? [cal b]
   (and (< (:start b) (:end b))

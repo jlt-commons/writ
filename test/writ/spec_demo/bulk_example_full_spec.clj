@@ -12,7 +12,7 @@
 
 (refine Price Nat)
 
-(graph pricing {})
+(graph {:name pricing})
 
 (law the-price (forall [q Nat] (= (price q) (if (< q 5000) (* 3 q) (* 2 q)))))
 

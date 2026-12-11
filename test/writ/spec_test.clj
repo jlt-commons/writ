@@ -628,7 +628,7 @@
   (let [r (spec/check 'writ.spec-demo.turnstile-spec {:seed 42})]
     (is (:ok r) (:message r))
     (is (= '[{:machine turnstile :status :ok :states 3 :events 4}] (:machines r)))
-    (is (str/includes? (:message r) "machine `turnstile`: 12 transitions checked"))))
+    (is (str/includes? (:message r) "graph `turnstile`: 12 transitions checked"))))
 
 (deftest a-step-off-its-table-is-caught
   (let [r (spec/check 'writ.spec-demo.turnstile-spec
@@ -654,7 +654,7 @@
                        "[:Broken] must be reached only through [:Unlocked], but [:Locked] -[:Kick]-> [:Broken] avoids it"))))
 
 (deftest a-machine-draws-as-a-state-diagram
-  (let [m (spec/mermaid 'writ.spec-demo.turnstile-spec {:machine 'turnstile})]
+  (let [m (spec/mermaid 'writ.spec-demo.turnstile-spec {:graph 'turnstile})]
     (is (str/starts-with? m "stateDiagram-v2"))
     (is (str/includes? m "[*] --> Locked"))
     (is (str/includes? m "Locked --> Unlocked : Coin"))
@@ -687,7 +687,7 @@
     (is (= [] (:off-graph r)) "insert is a step: it keeps a sorted list sorted"))
   (let [r (spec/check 'writ.spec-demo.flow-spec {:seed 42})]
     (is (= '[insert] (:off-graph r)))
-    (is (str/includes? (:message r) "not a step of any graph or machine: insert"))))
+    (is (str/includes? (:message r) "not a step of any graph: insert"))))
 
 (deftest a-quoted-list-and-vector-are-different-terms
   ;; '(a b) and '[a b] are = in Clojure, so a cache keyed on the term alone

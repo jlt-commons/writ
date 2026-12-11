@@ -37,7 +37,7 @@
   (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A User -> A] {:by #{:x}})))
                      ":by needs the graph's :actors"))
   (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A Nat -> A] {:by #{:x}})
-                                       '(graph g {:actors {:type User :role :role}})))
+                                       '(graph {:name g :actors {:type User :role :role}})))
                      "takes no User, so no one is there to act")))
 
 (deftest a-role-joins-the-edge-s-own-guard
@@ -51,7 +51,7 @@
 (deftest the-edge-s-own-guard-is-checked-before-it-is-joined
   (let [g (fn [w] (graph-error '(refine A [x Nat] true)
                                (list 'ann 'f '[A User Nat -> A] {:by #{:x} :when w})
-                               '(graph g {:actors {:type User :role :role}})))]
+                               '(graph {:name g :actors {:type User :role :role}})))]
     (is (str/includes? (str (g '(fn [s amt] (pos? amt)))) "its :when takes the fn's 3 argument(s)"))
     (is (str/includes? (str (g 'pos?)) "needs :when (fn [state arg ...] test)"))
     (is (str/includes? (str (g '(fn [s u amt] (prn amt) (pos? amt)))) "needs :when (fn [state arg ...] test)"))))

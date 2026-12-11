@@ -13,7 +13,7 @@
 
 (refine Unsorted (List Nat))
 
-(graph sorting {})
+(graph {:name sorting})
 
 (defn in-order? [xs] (every? (fn [[a b]] (<= a b)) (partition 2 1 xs)))
 

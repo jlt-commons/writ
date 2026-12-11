@@ -917,21 +917,19 @@
   graph.  Given a spec namespace, its target's (or opts :target's), with
   the spec's `calls` laid over it: a call the spec does not list is a
   dotted edge marked `not in spec`, and a call it lists that the code does
-  not make is an edge marked `missing`.  opts :graph or :machine draws
-  that graph or machine of the spec as a mermaid stateDiagram-v2."
+  not make is an edge marked `missing`.  opts :graph draws that graph of
+  the spec, of types or of values, as a mermaid stateDiagram-v2."
   ([ns-sym] (mermaid ns-sym {}))
   ([ns-sym opts]
    (require ns-sym)
    (cond
      (:graph opts)
-     (graph-diagram (or (first (filter #(= (:graph opts) (first %)) (:graphs (get @registry ns-sym))))
-                        (fail! "`" ns-sym "` has no graph `" (:graph opts) "`")))
-
-     (:machine opts)
-     (let [m (:machine opts)
-           [_ spec-m] (or (first (filter #(= m (first %)) (:machines (get @registry ns-sym))))
-                          (fail! "`" ns-sym "` has no machine `" m "`"))]
-       (state-diagram spec-m))
+     (let [e (get @registry ns-sym)
+           by-name #(first (filter (fn [g] (= (:graph opts) (first g))) %))]
+       (if-let [g (by-name (:graphs e))]
+         (graph-diagram g)
+         (state-diagram (second (or (by-name (:machines e))
+                                    (fail! "`" ns-sym "` has no graph `" (:graph opts) "`"))))))
 
      :else
    (let [e (get @registry ns-sym)

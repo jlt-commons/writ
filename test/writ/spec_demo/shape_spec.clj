@@ -10,6 +10,6 @@
 
 (refine Area Nat)
 
-(graph g {})
+(graph {:name g})
 
 (law a-square-is-its-side-squared (forall [n Nat] (= (* n n) (area [:square n]))))

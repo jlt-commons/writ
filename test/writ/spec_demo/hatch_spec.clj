@@ -26,7 +26,7 @@
 
 (example bump [3] 4)
 
-(graph hatch {:start [Shut [:Shut 0]] :runs 20})
+(graph {:start [Shut [:Shut 0]], :runs 20})
 
 (law opening-bumps-the-count
   (forall [h Shut] (= (bump (second h)) (second (open-hatch h)))))

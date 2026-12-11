@@ -1,5 +1,5 @@
 (ns writ.spec-demo.turnstile-spec
-  (:require [writ.spec :refer [spec data ann law machine]]))
+  (:require [writ.spec :refer [spec data ann law graph before]]))
 
 (spec writ.spec-demo.turnstile)
 
@@ -8,11 +8,8 @@
 
 (ann step [State Event -> State])
 
-(machine turnstile
-  {:step step
-   :start [:Locked]
-   :transitions {[:Locked] {[:Coin] [:Unlocked], [:Kick] [:Broken]}
-                 [:Unlocked] {[:Push] [:Locked], [:Kick] [:Broken]}
-                 [:Broken] {[:Repair] [:Locked]}}
-   :final [[:Locked]]
-   :before [[[:Locked] [:Unlocked]]]})
+(graph {:name turnstile, :step step, :final [[:Locked]]}
+  [:Locked]   {[:Coin] [:Unlocked], [:Kick] [:Broken]}
+  [:Unlocked] {[:Push] [:Locked], [:Kick] [:Broken]}
+  [:Broken]   {[:Repair] [:Locked]})
+(before [:Locked] [:Unlocked])

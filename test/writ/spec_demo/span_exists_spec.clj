@@ -10,7 +10,7 @@
 
 (ann overlaps? [Span Span -> Bool])
 
-(graph spans {})
+(graph {:name spans})
 
 (defn holds? [s t] (and (<= (:start s) t) (< t (:end s))))
 

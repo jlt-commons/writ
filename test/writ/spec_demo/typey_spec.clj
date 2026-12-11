@@ -11,6 +11,6 @@
 (refine Sorted [xs (List Nat)] (ascending? xs))
 (refine Unsorted (List Nat))
 
-(graph sorting {})
+(graph {:name sorting})
 (law isort-gives-a-seq (forall [xs (List Nat)] (seqable? (isort xs))))
 (law isort-gives-nats (forall [xs (List Nat)] (every? nat-int? (isort xs))))

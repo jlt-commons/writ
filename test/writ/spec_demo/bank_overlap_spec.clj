@@ -19,5 +19,4 @@
 (defn covered? [a amt] (<= amt (:balance a)))
 (defn short? [a amt] (<= (:balance a) amt))
 
-(graph bank
-  {:final [Overdrawn]})
+(graph {:final [Overdrawn]})

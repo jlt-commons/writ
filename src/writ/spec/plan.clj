@@ -215,7 +215,7 @@
   "Each machine of spec e and its transitions."
   [e]
   (apply str (for [[mname m] (:machines e)]
-               (str "\n\nmachine `" mname "`: " (:step m) " steps it from " (pr-str (:start m))
+               (str "\n\ngraph `" mname "`: " (:step m) " steps it from " (pr-str (:start m))
                     (apply str (for [[st evs] (:transitions m), [ev to] evs]
                                  (str "\n  " (pr-str st) " -" (pr-str ev) "-> " (pr-str to))))))))
 

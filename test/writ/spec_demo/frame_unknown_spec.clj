@@ -17,7 +17,7 @@
   {:changes [:points]})
 (ann nickname [Member -> String])
 
-(graph membership {})
+(graph {:name membership})
 
 (law join-starts-fresh
   (forall [id Nat, e String] (Fresh? (join id e))))

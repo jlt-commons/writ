@@ -2,7 +2,7 @@
   "The contract for writ.spec-demo.pipeline. The laws say what a request
   gets back; the `calls` forms say how the layers fit together."
   (:require [clojure.string :as str]
-            [writ.spec :refer [spec ann law calls graph flow refine]]))
+            [writ.spec :refer [spec ann law calls graph refine]]))
 
 (spec writ.spec-demo.pipeline)
 
@@ -20,7 +20,7 @@
 (refine Response (Tuple Keyword String))
 (refine Valid Bool)
 
-(graph request {})
+(graph {:name request})
 
 (calls normalize [str/lower-case str/trim])
 (calls valid?    [])
@@ -29,7 +29,7 @@
 
 ;; the request is normalized, the normalized request is what respond
 ;; answers, and its answer is handle's
-(flow handle [s]
+(calls handle [s]
   [s normalize respond :result]
   [normalize :result])
 

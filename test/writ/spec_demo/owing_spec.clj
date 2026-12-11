@@ -13,7 +13,7 @@
 (refine Answer Bool)
 (refine Fines Nat)
 
-(graph desk {})
+(graph {:name desk})
 
 (law owing-less-than-500-and-not-banned-may-borrow
   (forall [f Nat, g Nat, tags (List Keyword)]

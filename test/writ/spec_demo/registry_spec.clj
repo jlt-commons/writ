@@ -11,10 +11,7 @@
 (ann taken?   [Db Member -> Bool])
 (ann register [Db Member -> Db])
 
-(graph registry
-  {:final [Db]
-   :runs 20
-   :start [Db {}]})
+(graph {:final [Db], :runs 20, :start [Db {}]})
 
 (law a-free-member-is-registered
   (forall [db Db, m Member]

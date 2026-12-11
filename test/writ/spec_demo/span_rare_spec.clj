@@ -12,7 +12,7 @@
 
 (ann overlaps? [Span Span -> Bool])
 
-(graph spans {})
+(graph {:name spans})
 
 (defn units [s] (set (range (:start s) (:end s))))
 

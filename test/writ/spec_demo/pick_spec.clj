@@ -8,6 +8,6 @@
 (refine B Bool)
 (refine S String)
 
-(graph picking {})
+(graph {:name picking})
 
 (law true-picks-one (forall [b Bool] (=> b (= "one" (pick b)))))

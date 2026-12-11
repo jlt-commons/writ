@@ -10,7 +10,7 @@
 (refine N Nat)
 (refine Out (Tuple Nat (Vec Nat)))
 
-(graph g {})
+(graph {:name g})
 
 (law nothing-runs-nothing (forall [c Nat] (= (run-all c []) [c []])))
 

@@ -10,7 +10,7 @@
   generated offset, like (+ 400 (mod n 100)), and name the statuses that
   carry meaning one by one."
   (:require [fetch.core :refer [base-ms cap-ms max-attempts]]
-            [writ.spec :refer [spec data ann refine graph flow law]]))
+            [writ.spec :refer [spec data ann refine graph law calls]]))
 
 (spec fetch.core)
 
@@ -37,12 +37,12 @@
 (refine Method Keyword)
 (refine Safe Bool)
 
-(graph retry {})
+(graph {:name retry})
 
 ;; next-action is the steps above put together: the status is classified,
 ;; a retry waits by the backoff for its attempt, and only a repeatable
 ;; request is retried
-(flow next-action [method status attempt]
+(calls next-action [method status attempt]
   [status classify :result]
   [attempt backoff-ms :result]
   [method repeatable? :result]

@@ -12,7 +12,7 @@
 
 (refine M {:id Nat, :email String, :points Nat, :nick (Opt String)})
 
-(graph members {})
+(graph {:name members})
 
 (law an-award-has-its-keys-and-no-more
   (forall [m {:id Nat, :email String, :points Nat, :nick (Opt String)}, n Nat] (<= 3 (count (award m n)) 4)))

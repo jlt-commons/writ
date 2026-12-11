@@ -7,7 +7,7 @@
 (ann at         [(Vec Nat) Nat -> Nat])
 (ann keep-where [(-> Nat Bool) (List Nat) -> (List Nat)])
 
-(graph reading {})
+(graph {:name reading})
 
 (law reading-past-the-end-throws
   (forall [v (Vec Nat), i Nat] (= (throws? (at v i)) (>= i (count v)))))

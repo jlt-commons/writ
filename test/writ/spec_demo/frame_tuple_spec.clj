@@ -10,4 +10,4 @@
 (refine Hot  [g (Tuple Keyword Int)] (= :Hot (first g)))
 (refine Cold [g (Tuple Keyword Int)] (= :Cold (first g)))
 
-(graph gauge {})
+(graph {})

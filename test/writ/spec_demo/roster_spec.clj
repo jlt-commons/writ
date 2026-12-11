@@ -13,7 +13,7 @@
 (refine At Any)
 (refine Ids (List Nat))
 
-(graph roster {})
+(graph {})
 
 (law a-found-index-is-a-position
   (forall [ids (List Nat), id Nat]

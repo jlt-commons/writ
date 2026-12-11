@@ -7,4 +7,4 @@
 (loop-spec spin [i] {:invariant (fn [i] true) :decreases [(- n i)]})
 (refine Value Int)
 
-(graph g {})
+(graph {:name g})

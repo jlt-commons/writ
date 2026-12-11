@@ -4,7 +4,7 @@
   writ proves every edge from the code, so the graph's own rules --
   red only ever comes after yellow -- hold for every run of `tick`."
   (:require [writ.spec-demo.signal :refer [GREEN YELLOW RED]]
-            [writ.spec :refer [spec ann refine graph law]]))
+            [writ.spec :refer [spec ann refine graph law before]]))
 
 (spec writ.spec-demo.signal {:require :proved})
 
@@ -18,9 +18,8 @@
 (refine Yellow [l (Tuple Keyword Nat)] (and (= :Yellow (first l)) (<= (second l) YELLOW)))
 (refine Red    [l (Tuple Keyword Nat)] (and (= :Red (first l)) (<= (second l) RED)))
 
-(graph signal
-  {:before [[Yellow Red]]
-   :start [Green [:Green 0]]})
+(graph {:start [Green [:Green 0]]})
+(before Yellow Red)
 
 (law a-light-counts-up-while-it-shows
   (forall [l Green] (=> (< (second l) GREEN) (= (tick l) [:Green (inc (second l))]))))

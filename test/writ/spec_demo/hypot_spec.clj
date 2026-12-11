@@ -18,7 +18,7 @@
 
 (refine Coord Double)
 
-(graph measuring {})
+(graph {:name measuring})
 
 (law three-four-five
   (= (hypot 3.0 4.0) 5.0))

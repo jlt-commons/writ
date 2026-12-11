@@ -11,7 +11,7 @@
 
 (refine Lots (Index :id Lot))
 
-(graph g {})
+(graph {:name g})
 
 (defn live [lots sku now]
   (filter #(and (= sku (:sku %)) (pos? (:qty %)) (< now (:expires %))) (vals lots)))

@@ -7,7 +7,7 @@
 
 (ann add-twice [Hits Nat -> Hits])
 
-(graph twice {})
+(graph {:name twice})
 
 (law adding-twice-adds-twice
   (forall [h Hits, n Nat] (= (+ (:count h) n n) (:count (add-twice h n)))))

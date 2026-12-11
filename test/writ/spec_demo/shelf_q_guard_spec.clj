@@ -28,7 +28,7 @@
 
 (defn lendable? [l m c] (and (contains? (:members l) m) (= :shelf (get-in l [:copies c :status]))))
 
-(graph desk {})
+(graph {:name desk})
 
 (law lending-marks-the-copy
   (forall [l Lib, m Nat, c Nat]

@@ -6,4 +6,4 @@
 (ann spin [Value -> Value])
 (refine Value Int)
 
-(graph g {})
+(graph {:name g})

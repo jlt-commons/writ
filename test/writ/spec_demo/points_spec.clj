@@ -10,8 +10,7 @@
 (ann shift [Point Int -> Point])
 (ann mirror [Point -> Point])
 
-(graph moving
-  {:start [Point (writ.spec-demo.points/->Point 0 0)]})
+(graph {:name moving, :start [Point (writ.spec-demo.points/->Point 0 0)]})
 
 (law shift-moves-x
   (forall [p Point, d Int] (= (+ (:x p) d) (:x (shift p d)))))

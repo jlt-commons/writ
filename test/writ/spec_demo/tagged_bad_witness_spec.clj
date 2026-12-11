@@ -12,7 +12,6 @@
 (refine Miss Misses)
 (refine Msg Any)
 
-(graph reply
-  {:witnesses {[Msg Hit] [["ab" 1] "ab"]}})
+(graph {:name reply, :witnesses {[Msg Hit] [["ab" 1] "ab"]}})
 
 (law a-tagged-message-hits (forall [v Any] (= (answer ["abcd" v] "abcd") [:Hit v])))

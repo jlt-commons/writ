@@ -12,7 +12,7 @@
 (refine R Scan)
 (refine Xs (Vec Any))
 
-(graph search {})
+(graph {:name search})
 
 (law a-take-is-a-match
   (forall [xs (Vec Any), k Any, start Nat]

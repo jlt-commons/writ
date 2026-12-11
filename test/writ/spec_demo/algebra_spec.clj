@@ -21,7 +21,7 @@
 
 (refine Raw (Vec Nat))
 
-(graph normalizing {})
+(graph {:name normalizing})
 
 (lawful by-desc :order)
 (lawful same-parity? :equivalence)

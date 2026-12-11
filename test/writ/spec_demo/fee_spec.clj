@@ -9,7 +9,7 @@
 
 (refine N Nat)
 
-(graph fees {})
+(graph {:name fees})
 
 (law a-small-order-is-free (forall [n Nat] (=> (<= n 100) (= 0 (fee n)))))
 

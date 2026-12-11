@@ -10,7 +10,7 @@
 (refine Accounts (Map String String))
 (refine Paid Nat)
 
-(graph shopping {})
+(graph {:name shopping})
 
 (law the-right-password-pays-the-total
   (forall [accounts (Map String String), user String, total Nat]

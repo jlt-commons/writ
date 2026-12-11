@@ -144,7 +144,7 @@
   ([ns-sym opts]
    (require ns-sym)
    (let [e (get @registry ns-sym)]
-     (if (and (:behaviour-graph e) (not (:machine opts)) (not (:target opts))
+     (if (and (:behaviour-graph e) (not (:target opts))
               (or (nil? (:graph opts)) (= (:graph opts) (bgraph/graph-name e))))
        (behaviour-plan/diagram e)
        (graph/mermaid ns-sym opts)))))
@@ -287,6 +287,17 @@
                   (-register! '~own :refine '~{:name c :var 'x :base (second f) :pred pred
                                                :pred-name pred-name :ctor true}))))))
 
+(def migration-doc
+  "Where the forms writ no longer takes are mapped to the ones that replace them."
+  "docs/migrating-to-behaviour-graphs.md")
+
+(defn- retired!
+  "Fail on form, one of the forms the behaviour-graph DSL replaced; what
+  says what it was and what replaces it."
+  [form what]
+  (fail! "`" (let [s (pr-str form)] (if (< 80 (count s)) (str (subs s 0 77) "...") s)) "`: " what
+         ". See " migration-doc "; `jolt bin/migrate_behaviour.clj path/to/x_spec.clj` rewrites a spec"))
+
 (def ^:private contract-keys #{:requires :ensures :decreases})
 
 (def ^:private step-keys #{:when :else :changes :by :cases :tested})
@@ -390,6 +401,25 @@
            contract (select-keys opts contract-keys)]
        `(-register! '~(ns-name *ns*) :clause '~[nm s edge contract])))))
 
+(defn- flow-form
+  "What (calls f [param ...] chain ...) expands to: the paths data takes
+  through f, once their shape is checked."
+  [f params chains]
+  (let [where (str "`calls " f "`")]
+    (when-not (and (symbol? f) (vector? params) (every? simple-sym? params))
+      (fail! where " with chains is (calls f [param ...] [link link ...] ...), had: "
+             (pr-str (list* 'calls f params chains))))
+    (doseq [c chains]
+      (when-not (and (vector? c) (<= 2 (count c)))
+        (fail! where ": a chain needs at least two links, had " (pr-str c)))
+      (doseq [l c]
+        (when-not (or (symbol? l) (= :result l))
+          (fail! where ": a link is a parameter, a fn or :result, had " (pr-str l))))
+      (when (some #{:result} (butlast c))
+        (fail! where ": `:result` can only end a chain, had " (pr-str c))))
+    `(-register! '~(ns-name *ns*) :flow
+                 '~[(resolve-callee f) params (mapv (fn [c] (mapv #(if (symbol? %) (resolve-callee %) %) c)) chains)])))
+
 (defmacro calls
   "State how `f` calls:
 
@@ -402,49 +432,39 @@
   itself.  The map form is read on the transitive graph: `f` reaches `g`
   through any chain of the namespace's own fns.  `f` itself may be
   qualified, a fn of another namespace such as an effect shell; its
-  simple names are then that namespace's own fns."
-  [f gs]
-  (when-not (symbol? f)
-    (fail! "`calls` needs a fn name, had: `" (pr-str f) "`"))
-  (let [names? #(and (vector? %) (every? symbol? %))]
-    (when-not (or (names? gs)
-                  (and (map? gs) (seq gs) (every? #{:through :not} (keys gs)) (every? names? (vals gs))))
-      (fail! "`calls " f "` needs a vector of fn names, or {:through [fn ...] :not [fn ...]}, had: "
-             (pr-str gs)))
-    `(-register! '~(ns-name *ns*) :calls
-                 '~[(resolve-callee f)
-                    (if (map? gs) (update-vals gs #(mapv resolve-callee %)) (mapv resolve-callee gs))])))
+  simple names are then that namespace's own fns.
+
+  With f's parameters and chains after them, it states what the calls
+  are given, the path data takes through f:
+
+    (calls handle [req]
+      [req normalize respond :result]
+      [normalize :result])
+
+  The vector names f's parameters, by position, for the chains.  Each
+  chain is a path the data takes: every link reaches the next.  A link
+  is a parameter, a fn (what it returns), or, last, `:result`, what `f`
+  returns.  `a` reaches fn `b` when some call `f` makes to `b` is passed
+  a value that comes from `a`, directly or through other calls; it
+  reaches `:result` when what `f` returns comes from it.  A branch's
+  test counts: a value that decides the answer reaches it."
+  ([f gs]
+   (when-not (symbol? f)
+     (fail! "`calls` needs a fn name, had: `" (pr-str f) "`"))
+   (let [names? #(and (vector? %) (every? symbol? %))]
+     (when-not (or (names? gs)
+                   (and (map? gs) (seq gs) (every? #{:through :not} (keys gs)) (every? names? (vals gs))))
+       (fail! "`calls " f "` needs a vector of fn names, or {:through [fn ...] :not [fn ...]}, had: "
+              (pr-str gs)))
+     `(-register! '~(ns-name *ns*) :calls
+                  '~[(resolve-callee f)
+                     (if (map? gs) (update-vals gs #(mapv resolve-callee %)) (mapv resolve-callee gs))])))
+  ([f params & chains] (flow-form f params chains)))
 
 (defmacro flow
-  "State how data moves through fn `f`:
-
-    (flow handle [req]
-      [req normalize respond :result])
-
-  The vector after `f` names its parameters, by position, for the chains
-  that follow.  Each chain is a path the data takes: every link reaches
-  the next.  A link is a parameter, a fn (what it returns), or, last,
-  `:result`, what `f` returns.  `a` reaches fn `b` when some call `f`
-  makes to `b` is passed a value that comes from `a`, directly or through
-  other calls; it reaches `:result` when what `f` returns comes from it.
-  A branch's test counts: a value that decides the answer reaches it."
-  [f params & chains]
-  (let [where (str "`flow " f "`")]
-    (when-not (and (symbol? f) (vector? params) (every? simple-sym? params))
-      (fail! where " is (flow f [param ...] [link link ...] ...), had: "
-             (pr-str (list* 'flow f params chains))))
-    (when (empty? chains)
-      (fail! where " needs at least one chain: [link link ...]"))
-    (doseq [c chains]
-      (when-not (and (vector? c) (<= 2 (count c)))
-        (fail! where ": a chain needs at least two links, had " (pr-str c)))
-      (doseq [l c]
-        (when-not (or (symbol? l) (= :result l))
-          (fail! where ": a link is a parameter, a fn or :result, had " (pr-str l))))
-      (when (some #{:result} (butlast c))
-        (fail! where ": `:result` can only end a chain, had " (pr-str c))))
-    `(-register! '~(ns-name *ns*) :flow
-                 '~[(resolve-callee f) params (mapv (fn [c] (mapv #(if (symbol? %) (resolve-callee %) %) c)) chains)])))
+  "Retired: the path data takes through a fn is (calls f [param ...] chain ...)."
+  [& args]
+  (retired! (cons 'flow args) "`flow` is now `calls` with the fn's parameters and the chains after them, (calls f [param ...] [link ...] ...); between the steps of a behaviour graph the data chain checks it"))
 
 (defmacro assume
   "Take as given what code writ does not check does: a library, another
@@ -483,28 +503,10 @@
            (pr-str (list 'assume nm x)))))
 
 (defmacro machine
-  "State that a target fn steps a state machine by a transition table:
-
-    (machine turnstile
-      {:step step :start [:Locked]
-       :transitions {[:Locked] {[:Coin] [:Unlocked]} ...}
-       :final [[:Locked]] :never [[a b]] :before [[a b]]})
-
-  `step` is run on every state and event (from its `ann` when those are
-  data with field-less constructors, or :states and :events) and must give
-  the table's state, or keep the state where the table lists nothing.  The
-  table must reach every state from :start, and a :final state from every
-  state it reaches; `:never [a b]` says no path leads from a to b, and
-  `:before [a b]` that every path from :start to b passes through a."
-  [nm m]
-  (when-not (simple-sym? nm)
-    (fail! "a `machine` name must be a simple symbol: `" (pr-str nm) "`"))
-  (when-not (and (map? m) (simple-sym? (:step m)) (contains? m :start) (map? (:transitions m)))
-    (fail! "`machine " nm "` needs a map with :step (a fn name), :start and :transitions"))
-  (when-let [bad (seq (remove #{:step :start :transitions :final :never :before :states :events}
-                              (keys m)))]
-    (fail! "`machine " nm "` has unknown keys: " (pr-str bad)))
-  `(-register! '~(ns-name *ns*) :machine '~[nm m]))
+  "Retired: a transition table is a `graph` whose states are values,
+  (graph {:step f} state {event state} ...)."
+  [& args]
+  (retired! (cons 'machine args) "`machine` is now a `graph` whose states are values, (graph {:step f :final [...]} start {event state} ...), with `never` and `before` for :never and :before"))
 
 (declare refine*)
 
@@ -601,25 +603,9 @@
         (-register! '~(ns-name *ns*) :brand '~nm))))
 
 (defmacro invariant
-  "State what always holds of a graph state's values, wherever they come
-  from:
-
-    (invariant signal :red [l] (pos? (second l)))
-
-  Every edge that may land in :red carries the predicate as its own
-  obligation, proved and tested with the edge itself, and the start
-  value must satisfy it too.  A graph with every edge proved holds its
-  invariants for every run of the code."
-  [g state binder pred]
-  (let [where (str "`invariant " g " " state "`")]
-    (when-not (simple-sym? g)
-      (fail! "an `invariant` names a graph by a simple symbol, had: `" (pr-str g) "`"))
-    (when-not (keyword? state)
-      (fail! "an `invariant` of `" g "` names a state by a keyword, had: " (pr-str state)))
-    (when-not (and (vector? binder) (= 1 (count binder)) (simple-sym? (first binder)))
-      (fail! "an `invariant` of `" g "` takes one binder for the state's value: [v predicate], had: "
-             (pr-str binder)))
-    `(-register! '~(ns-name *ns*) :invariant '~[g state binder pred])))
+  "Retired: what holds of a state's values is (at State (fn [v] test))."
+  [& args]
+  (retired! (cons 'invariant args) "`invariant` is now `at` of the state's type, (at State (fn [v] test))"))
 
 (defn- question*
   "The registration of a `question`, once its parts are checked."
@@ -690,51 +676,68 @@
 (declare state-graph)
 
 (defmacro graph
-  "The rules of the problem's state graph.  Its states are types, most
-  often refinements, and its steps are the `ann`s of the target's fns: a
-  step goes from the state its fn's state parameter takes -- the first
-  parameter of a declared type, else the first -- to the states its
-  result may be in.
-
-    (ann tick [Green -> (Or Green Yellow)])
-    (ann tick [Yellow -> (Or Yellow Red)])
-    (ann tick [Red -> (Or Red Green)])
-
-    (graph signal
-      {:start  [Green [:Green 0]]
-       :before [[Yellow Red]]})
-
-  Each step is an obligation, checked and proved like a law: the fn takes
-  every value of its state to a value of one of the states named.
-  :start is a state, or [state value] with a value in it.  :never [a b],
-  :before [a b] and :final are rules of the graph itself, as for
-  `machine`; with every step proved they hold for every run.
-
-  :tested {State \"why\"} or {[State f] \"why\"} lets steps off proof, as a
-  law's {:require :tested :because \"why\"} does.
-
-  :witnesses {[From To] [value arg ...]} gives the step from From to To an
-  example: a value of From and the step fn's other arguments that land
-  in To, tried before any generated one.
-
-  :actors {:type User :role :role} names the argument that acts, by its
-  type, and the key of it that holds its role; an ann's :by #{:owner}
-  then says which roles may take the step.
-
-  In a behaviour spec, one whose `spec` gives :in or :out, the graph is
-  its steps instead, each mapping its outcomes to the next step or to an
-  outcome in :out; the first step is the entry:
+  "A spec's graph.  In a behaviour spec, one whose `spec` gives :in or
+  :out, the graph is its steps, each mapping its outcomes to the next
+  step or to an outcome in :out; the first step is the entry:
 
     (graph
       parse-request    {:ok validate-session, :bad :error}
       validate-session {:authorized fetch-profile, :unauthorized :error}
-      fetch-profile    {:found :done, :not-found :error})"
+      fetch-profile    {:found :done, :not-found :error})
+
+  In a spec without :in or :out, the graph's states are values or types,
+  and it opens with a map.
+
+  States that are values, stepped by one fn: each row is a state and the
+  state each event takes it to.  The first row's state is the start.
+
+    (graph {:step next-screen :final [[:Title]]}
+      [:Logo]  {[:Timeout] [:Title]}
+      [:Title] {[:Confirm] [:Gameplay], [:Configure] [:Options]}
+      ...)
+
+  The table is exact: the step fn is run on every state and event (from
+  its `ann` when those are data with field-less constructors, or
+  :states and :events), and must give the table's state, or keep the
+  state where the table lists nothing.  Every state must be reachable
+  from the start, and from each a :final state.  :name names the graph
+  (its step fn otherwise).
+
+  States that are types, refinements most often: its steps are the
+  `ann`s of the target's fns, each from the state its state parameter
+  takes to the states its result may be in, and the graph form holds
+  what the steps don't say:
+
+    (ann tick [Green -> (Or Green Yellow)])
+    (graph {:start [Green [:Green 0]] :final [Red]})
+
+  :start is a state, or [state value]; :final the states a run may stop
+  in; :tested {State \"why\"} or {[State f] \"why\"} lets steps off
+  proof; :witnesses {[From To] [value arg ...]} gives a step an example;
+  :actors {:type User :role :role} names the argument that acts, for an
+  ann's :by; :model {:view f :steps {step model-step}} a simpler model of
+  the states; :runs and :depth walk runs from a [state value] start;
+  :name names the graph in its laws (the target's last part otherwise).
+
+  For either, (never a b) says no path leads from a to b, (before a b)
+  that every path from the start to b passes a, and (at State (fn [v]
+  test)) what holds of a type state's values wherever they come from."
   [& args]
-  (if (bgraph/behaviour? (get @registry (ns-name *ns*)))
-    (let [[pairs joins] (bgraph/parse args)]
-      `(do (-register! '~(ns-name *ns*) :behaviour-graph '~pairs)
-           ~@(when (seq joins) [`(-register! '~(ns-name *ns*) :behaviour-joins '~joins)])))
-    (apply state-graph args)))
+  (let [e (get @registry (ns-name *ns*))]
+    (cond
+      (and (map? (first args)) (not (bgraph/behaviour? e)))
+      (state-graph e (first args) (rest args))
+
+      (bgraph/behaviour? e)
+      (let [[pairs joins] (bgraph/parse args)]
+        `(do (-register! '~(ns-name *ns*) :behaviour-graph '~pairs)
+             ~@(when (seq joins) [`(-register! '~(ns-name *ns*) :behaviour-joins '~joins)])))
+
+      :else
+      (retired! (cons 'graph args)
+                (str "a graph named by a symbol with a map of rules is the old form; a spec without :in or :out opens"
+                     " its graph with a map, (graph {:start .. :final ..}) for states that are types, its rules"
+                     " :never and :before now `never` and `before`")))))
 
 ;; --- outcome predicates ----------------------------------------------------------
 
@@ -839,6 +842,20 @@
   [step v]
   (step-law-form :changes step v))
 
+(defn- state-at-form
+  "What (at State pred) expands to in a spec without :in or :out: what
+  holds of every value of state State of the graph of types, wherever it
+  comes from."
+  [t pred]
+  (let [where (str "`at " t "`")
+        p (when (simple-sym? t) (step-pred pred #{1}))]
+    (when-not (simple-sym? t)
+      (fail! "`at` names a state of the graph by its type, had " (pr-str t)))
+    (when-not (and (seq? p) (= 'fn (first p)))
+      (fail! where " takes a predicate of the state's value, (fn [v] test), or a one-line spec fn of one"
+             " argument, had " (pr-str pred)))
+    `(-register! '~(ns-name *ns*) :state-at '~[t (second p) (nth p 2)])))
+
 (defmacro at
   "In a behaviour spec, what holds of every value that reaches a step, or,
   with no step, every step.
@@ -847,7 +864,10 @@
 
   A law, `g:step:at`, over the inputs that reach the step."
   ([pred] (step-law-form :at :all pred))
-  ([step pred] (step-law-form :at step pred)))
+  ([step pred]
+   (if (bgraph/behaviour? (get @registry (ns-name *ns*)))
+     (step-law-form :at step pred)
+     (state-at-form step pred))))
 
 ;; --- temporal patterns: properties over whole runs ------------------------------------
 
@@ -858,17 +878,30 @@
   (let [pred? (fn [x] (and (seq? x) (= 2 (count x)) (symbol? (second x)) (not= 'or (first x))))]
     (walk/prewalk #(if (pred? %) (list (first %) (named-guard where (second %) 1)) %) f)))
 
+(defn- state-rule-form
+  "What a pattern expands to in a spec without :in or :out: (never a b)
+  or (before a b) over the states of its graph, two types or two
+  values."
+  [[k & args :as form]]
+  (let [[a b] args
+        value? #(not (or (symbol? %) (seq? %)))]
+    (when-not (and (contains? #{'never 'before} k) (= 2 (count args))
+                   (or (and (simple-sym? a) (simple-sym? b)) (and (value? a) (value? b))))
+      (fail! "`" (pr-str form) "`: in a spec without :in or :out, a pattern is (never a b) or (before a b)"
+             " over its graph's states, two types or two values; the other patterns range over the runs of a"
+             " behaviour graph, in a spec whose header gives :in or :out"))
+    `(-register! '~(ns-name *ns*) :state-rule '~[(keyword k) a b])))
+
 (defn- pattern-form
   "What a temporal pattern form expands to: its registration, once its
   shape is checked (writ.spec.temporal/parse)."
   [form]
-  (when-not (bgraph/behaviour? (get @registry (ns-name *ns*)))
-    (fail! "`" (pr-str form) "`: a temporal pattern ranges over the runs of a behaviour graph, "
-           "so it belongs in a spec whose header gives :in or :out"))
-  (let [form (inline-preds (str "`" (first form) "`") form)]
+  (if-not (bgraph/behaviour? (get @registry (ns-name *ns*)))
+    (state-rule-form form)
+    (let [form (inline-preds (str "`" (first form) "`") form)]
     (try (temporal/parse form)
          (catch clojure.lang.ExceptionInfo x (fail! (ex-message x))))
-    `(-register! '~(ns-name *ns*) :pattern '~form)))
+    `(-register! '~(ns-name *ns*) :pattern '~form))))
 
 (defmacro never
   "In a behaviour spec, an event no run meets: (never :error), or within a
@@ -917,22 +950,56 @@
   [& args]
   (pattern-form (cons 'leads-to args)))
 
+(def ^:private value-graph-keys #{:name :step :final :states :events})
+
 (defn- state-graph
-  "What (graph nm rules) expands to in a spec with no :in or :out."
-  [nm rules]
-  (when-not (simple-sym? nm)
-    (fail! "a `graph` name must be a simple symbol: `" (pr-str nm) "`"))
-  (when-not (map? rules)
-    (fail! "`graph " nm "` takes a map of its rules, had " (pr-str rules)))
-  (when (or (contains? rules :states) (contains? rules :edges))
-    (fail! "`graph " nm "` lists :states and :edges, but a step is now the `ann` of its fn, from"
-           " the state its state parameter takes to the states its result may be in:"
-           " (ann close [Open -> Closed]), (ann tick [Green -> (Or Green Yellow)]), with :when,"
-           " :else, :changes and :by in the ann's options. The graph keeps its rules: "
-           (str/join ", " (map str (sort surface/rule-keys)))))
-  (when-let [bad (seq (remove surface/rule-keys (keys rules)))]
-    (fail! "`graph " nm "` has unknown keys: " (pr-str bad) "; it takes " (pr-str (sort surface/rule-keys))))
-  `(-register! '~(ns-name *ns*) :graph-rules '~[nm rules]))
+  "What (graph opts row ...) expands to in a spec e with no :in or :out:
+  a graph of values when opts names its :step, else the rules of the
+  graph of types the anns make."
+  [e opts rows]
+  (when-not (or (nil? (:name opts)) (simple-sym? (:name opts)))
+    (fail! "`graph` :name is a simple symbol, had " (pr-str (:name opts))))
+  (if (contains? opts :step)
+    (let [nm (or (:name opts) (:step opts))
+          where (str "`graph " nm "`")]
+      (when-not (simple-sym? (:step opts))
+        (fail! where " :step names the target fn that steps its states, had " (pr-str (:step opts))))
+      (when-let [bad (seq (remove value-graph-keys (keys opts)))]
+        (fail! where " has unknown options " (pr-str bad) "; a graph of values takes "
+               (str/join ", " (map str (sort value-graph-keys)))
+               (when (some #{:never :before} bad) ", with `never` and `before` for paths")))
+      (when-not (and (seq rows) (even? (count rows)))
+        (fail! where " takes its rows after the map: a state and the state each event takes it to, "
+               "[:Logo] {[:Timeout] [:Title]} ..."))
+      (let [pairs (partition 2 rows)]
+        (doseq [[st es] pairs]
+          (when (symbol? st)
+            (fail! where ": a row's state is a value, had the symbol " st
+                   "; a graph whose states are types takes its steps from the anns"))
+          (when-not (and (map? es) (not-any? symbol? (keys es)) (not-any? symbol? (vals es)))
+            (fail! where ": the row of " (pr-str st) " maps each event, a value, to the state it leads to, had "
+                   (pr-str es))))
+        (when-not (apply distinct? (map first pairs))
+          (fail! where " has two rows for one state"))
+        (doseq [k [:final :states :events]]
+          (when (and (contains? opts k) (not (vector? (get opts k))))
+            (fail! where " " k " is a vector of values, had " (pr-str (get opts k)))))
+        `(-register! '~(ns-name *ns*) :value-graph
+                     '~[nm (cond-> {:step (:step opts) :start (ffirst pairs)
+                                    :transitions (into {} (map vec pairs))}
+                             (contains? opts :final) (assoc :final (:final opts))
+                             (contains? opts :states) (assoc :states (:states opts))
+                             (contains? opts :events) (assoc :events (:events opts)))])))
+    (let [nm (or (:name opts) (surface/default-graph-name e))
+          where (str "`graph " nm "`")
+          ks (conj (disj surface/rule-keys :never :before) :name)]
+      (when (seq rows)
+        (fail! where ": a graph whose states are types takes its steps from the anns, so it has no rows;"
+               " rows of values, state {event state}, need :step, the fn that steps them"))
+      (when-let [bad (seq (remove ks (keys opts)))]
+        (fail! where " has unknown options " (pr-str bad) "; it takes " (str/join ", " (map str (sort ks)))
+               (when (some #{:never :before} bad) "; :never and :before are now (never A B) and (before A B)")))
+      `(-register! '~(ns-name *ns*) :graph-rules '~[nm (dissoc opts :name)]))))
 
 (defmacro proof-of
   "Name the spec this namespace proves.  A proof namespace holds what the

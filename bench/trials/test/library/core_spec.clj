@@ -135,9 +135,7 @@
              2 {:id 2 :fines 0 :loans 0}}
    :holds   {}})
 
-(graph lending
-  {:runs 40
-   :start [Lib opening]})
+(graph {:name lending, :runs 40, :start [Lib opening]})
 
 ;; --- checkout ---------------------------------------------------------------------
 

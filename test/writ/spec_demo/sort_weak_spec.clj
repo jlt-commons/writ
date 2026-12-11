@@ -12,6 +12,6 @@
 
 (refine Unsorted (List Nat))
 
-(graph sorting {})
+(graph {:name sorting})
 
 (law sorted (forall [xs (List Nat)] (apply <= 0 (isort xs))))

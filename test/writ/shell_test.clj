@@ -45,5 +45,5 @@
       (is (every? #(= :ok (:status %)) (:calls r)) (pr-str (:calls r))))))
 
 (deftest a-graph-tested-reason-must-be-given
-  (is (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(graph g {:tested {A ""}})))
+  (is (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(graph {:name g :tested {A ""}})))
   (is (graph-error '(refine A [x Nat] true) '(ann f [A -> A] {:tested ""}))))
