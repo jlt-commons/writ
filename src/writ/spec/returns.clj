@@ -33,6 +33,7 @@
   state by state, and `loop-bound` says when the states it goes through
   bound it, so it stops."
   (:require [clojure.string :as str]
+            [clojure.walk :as walk]
             [writ.arity :as arity]
             [writ.book :as book]
             [writ.lower :as l]
@@ -350,13 +351,18 @@
   loops are read round for whether their states bound them."
   4096)
 
-(declare paths)
+(declare paths paths*)
 
 (defn- leaf [ctx ast m]
-  [(merge {:form (form-of ast) :when (:when ctx) :closed (closed ctx ast)
-           :conds (:conds ctx) :narrow (:narrow ctx)}
-          (when (:in ctx) {:in (:in ctx)})
-          m)])
+  (let [nm (when (:open m) (:as-name ctx))]
+    [(merge {:form (or nm (form-of ast)) :when (:when ctx) :closed (closed ctx ast)
+             :conds (:conds ctx) :narrow (:narrow ctx)}
+            (when (:in ctx) {:in (:in ctx)})
+            (when (seq (:names ctx)) {:names (:names ctx)})
+            m
+            (when nm {:open (if (= :ref (:op ast))
+                              (str "it is " nm ", a value the code is given")
+                              (str "it is " nm ", taken apart from a value writ does not read"))}))]))
 
 (defn- vec-paths
   "A returned vector: tagged when its first item is a literal keyword (on
@@ -392,7 +398,7 @@
       (let [{:keys [params body]} (get (:defns ctx) bare)
             env (:env ctx)]
         (if (= (count params) (count (:args ast)))
-          (paths (assoc ctx :in bare :seen (conj (:seen ctx) bare) :loop nil
+          (paths (assoc (dissoc ctx :as-name) :in bare :seen (conj (:seen ctx) bare) :loop nil
                         :env (zipmap params (map (fn [a] [a env]) (:args ast)))
                         :locals #{})
                  body)
@@ -401,13 +407,69 @@
       :else (leaf ctx ast {:open (str "it is the result of " (pr-str (form-of ast))
                                       ", a call whose result is not read")}))))
 
+;; --- a closed form as the source reads it ----------------------------------------------
+;;
+;; A destructured name's closed form is what the destructuring macro
+;; expands it to, (nth (reserve order) 0 nil) for the o of [o v], over its
+;; fresh names.  A message shows the name instead, and the pattern it
+;; comes from with what that takes apart: [:booked t], when (= o :held),
+;; where [o v] is (reserve order).
+
+(defn readable
+  "Closed form f with each destructured name's closed form (names: form
+  -> name) shown as the name."
+  [names f]
+  (if (empty? names)
+    f
+    (walk/prewalk (fn [x] (if (seq? x) (get names x x) x)) f)))
+
+(defn- add-name
+  "ctx with destructured name b, of pattern src ({:pattern :whole}),
+  shown by its name: its closed form in :names, mapped to the name, which
+  carries {:writ/where [pattern init]} when the pattern takes apart a
+  value the code shows (not a parameter's)."
+  [ctx b {:keys [pattern whole]}]
+  (let [k (closed ctx {:op :ref :name b})
+        init (when (and whole (contains? (:env ctx) whole))
+               (readable (:names ctx) (closed ctx {:op :ref :name whole})))
+        nm (cond-> (symbol (name b)) init (with-meta {:writ/where [pattern init]}))]
+    (if (and (seq? k) (not= 'quote (first k)))
+      (assoc-in ctx [:names k] nm)
+      ctx)))
+
+(defn- wheres
+  "The patterns the names in shown forms fs come from, each as [pattern
+  init], one taken apart before those whose init it names."
+  [fs]
+  (let [of (fn [f] (keep #(:writ/where (meta %)) (filter symbol? (tree-seq coll? seq f))))
+        visit (fn visit [[seen out] w]
+                (if (contains? seen w)
+                  [seen out]
+                  (let [[seen out] (reduce visit [(conj seen w) out] (of (second w)))]
+                    [seen (conj out w)])))]
+    (second (reduce visit [#{} []] (mapcat of fs)))))
+
+(defn show-where
+  "The text naming what the destructured names in shown forms fs take
+  apart: \", where [o v] is (reserve order)\", or \"\"."
+  [fs]
+  (let [ws (wheres fs)]
+    (if (seq ws)
+      (str ", where " (str/join " and " (map (fn [[p i]] (str (pr-str p) " is " (pr-str i))) ws)))
+      "")))
+
 (defn bind
   "ctx with let bindings bs in scope: each name to its init, for a
-  returned name to be followed."
+  returned name to be followed.  A name a destructuring pattern binds
+  (writ.lower marks it :writ/source) is kept with its pattern, and its
+  closed form is added to :names, to be shown by the name (readable)."
   [ctx bs]
   (reduce (fn [c [b init]]
             (if (symbol? b)
-              (-> c (assoc-in [:env b] [init (:env c)]) (update :locals disj b))
+              (let [src (:writ/source (meta b))
+                    c (-> c (assoc-in [:env b] (cond-> [init (:env c)] src (conj src)))
+                          (update :locals disj b))]
+                (if src (add-name c b src) c))
               c))
           ctx bs))
 
@@ -576,6 +638,24 @@
   its bindings' values."
   [ctx ast]
   (case (:op ast)
+    (:ref :invoke :vec :lit :map :set) (paths* ctx ast)
+    (paths* (dissoc ctx :as-name) ast)))
+
+(defn- conversion-of
+  "x, when lowered ast is a map pattern's reading of x, a ref, as a map:
+  (if (seq? x) <x's items as a map> x).  A law's and a step's values
+  are maps there, so it is x."
+  [ast]
+  (let [{:keys [test else]} ast]
+    (when (and (= :if (:op ast)) (= :ref (:op else))
+               (= :invoke (:op test)) (= :ref (:op (:fn test)))
+               (contains? '#{seq? clojure.core/seq?} (:name (:fn test)))
+               (= [else] (:args test)))
+      else)))
+
+(defn- paths*
+  [ctx ast]
+  (case (:op ast)
     :if (if-paths ctx ast)
     :do (paths ctx (:ret ast))
     :let (paths (bind ctx (:bindings ast)) (:body ast))
@@ -586,8 +666,12 @@
                  (enter-loop ctx lp (zipmap (:names lp) (map (fn [a] [a (:env ctx)]) (:args ast)))))
              [])
     :case (case-paths ctx ast)
-    :ref (if-let [[init env] (get (:env ctx) (:name ast))]
-           (paths (assoc ctx :env env) init)
+    :ref (if-let [[init env src] (get (:env ctx) (:name ast))]
+           (let [ctx (cond-> (assoc ctx :env env)
+                       (and src (not (:as-name ctx))) (assoc :as-name (symbol (name (:name ast)))))]
+             (if (and (:as-name ctx) (conversion-of init))
+               (paths ctx (conversion-of init))
+               (paths ctx init)))
            (end-paths ctx ast))
     (end-paths ctx ast)))
 

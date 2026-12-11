@@ -144,11 +144,21 @@
 
 ;; --- reading a path ------------------------------------------------------------------
 
+(defn- shown
+  "Closed form f of path p as the source reads it: each destructured
+  name by its name (returns/readable)."
+  [p f]
+  (returns/readable (:names p) f))
+
 (defn show
-  "Path p of routing fn nm as text: what it calls or returns, and when."
+  "Path p of routing fn nm as text: what it calls or returns, and when,
+  with what its destructured names take apart."
   [p]
-  (str (pr-str (:closed p))
-       (when (seq (:conds p)) (str ", when " (str/join " and " (map pr-str (:conds p)))))))
+  (let [v (shown p (:closed p))
+        cs (map #(shown p %) (:conds p))]
+    (str (pr-str v)
+         (when (seq cs) (str ", when " (str/join " and " (map pr-str cs))))
+         (returns/show-where (cons v cs)))))
 
 (defn- ctx-of [g] (assoc (reader-opts g true) :target (:target g)))
 
@@ -212,8 +222,8 @@
                      (let [[s ok?] (source-of g arg)]
                        (if ok?
                          {:transitions (transition g p s (returns/step-of c) :call)}
-                         (err "passes " (pr-str arg) " to `" (returns/step-of c) "`, not the outcome value of "
-                              (pr-str s) ": " (show p)))))))
+                         (err "passes " (pr-str (shown p arg)) " to `" (returns/step-of c) "`, not the outcome value of "
+                              (pr-str (shown p s)) ": " (show p)))))))
         end (cond
               (:call p) {:transitions (transition g p v :as-is :returns)}
               (:tag p)
@@ -221,10 +231,10 @@
                     [s ok?] (when item (source-of g item))]
                 (cond
                   ok? {:transitions (transition g p s (:tag p) :returns)}
-                  s (err "returns " (pr-str v) ", whose value is not the outcome value of " (pr-str s))
-                  (empty? calls) (err "returns " (pr-str v) " without running a step: " (show p))
-                  :else (err "returns " (pr-str v) ", whose value is no step's outcome value: " (show p))))
-              (:plain p) (err "returns " (pr-str v) ", which is tagged with no outcome in :out: " (show p))
+                  s (err "returns " (pr-str (shown p v)) ", whose value is not the outcome value of " (pr-str (shown p s)))
+                  (empty? calls) (err "returns " (pr-str (shown p v)) " without running a step: " (show p))
+                  :else (err "returns " (pr-str (shown p v)) ", whose value is no step's outcome value: " (show p))))
+              (:plain p) (err "returns " (pr-str (shown p v)) ", which is tagged with no outcome in :out: " (show p))
               (:open p) {:open [{:path p :why (:open p)}]})]
     (update (apply merge-with into {:transitions [] :errors [] :open []} end arrive)
             :transitions (fn [ts] (mapv #(assoc % :by d) ts)))))
