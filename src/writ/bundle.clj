@@ -471,52 +471,73 @@
                        {:proof (spec-prove/prover-prop qp refs spec-ns target arities)
                         :alias (spec-prove/erase-law qp refs spec-ns)})]))))
 
+(defn- refuse-law [law why]
+  (failure :law-mismatch {:law law :reason why}))
+
+(defn- name-mismatch
+  "A law the bundle names that the spec does not give, or one the spec
+  gives that the bundle's statuses leave out."
+  [bundle st stated]
+  (or (first (for [n (sort-by str (concat (map :law (:laws bundle)) (keys (:statuses bundle))))
+                   :when (not (contains? stated n))]
+               (refuse-law n (str "law " n " is not a law the spec gives"))))
+      (first (for [{n :name} (:laws st)
+                   :when (not (contains? (:statuses bundle) n))]
+               (refuse-law n (str "law " n ", which the spec gives, is not in the bundle's statuses"))))))
+
+(defn- status-mismatch
+  "A proof of a law the bundle does not say is proved, a law it says is
+  proved with no proof, or runtime evidence of a law the check ran and
+  proved or did not run."
+  [bundle entries]
+  (let [statuses (:statuses bundle)]
+    (or (first (for [e (:laws bundle)
+                     :when (not= :proved (get statuses (:law e)))]
+                 (refuse-law (:law e) (str "the bundle proves law " (:law e) " but says it is "
+                                           (some-> (get statuses (:law e)) name)))))
+        (first (for [[n status] (sort-by (comp str key) statuses)
+                     :when (and (= :proved status) (not (contains? entries n)))]
+                 (refuse-law n (str "the bundle says law " n " is proved but holds no proof of it"))))
+        (first (for [{n :law} (:runtime-evidence bundle)
+                     :when (contains? #{nil :proved} (get statuses n))]
+                 (refuse-law n (str "the bundle lists runtime evidence of law " n " the check did not find")))))))
+
+(defn- states-its-law?
+  "Does entry e state what stated gives its law? An alias may differ in
+  the names of its bound variables."
+  [stated e]
+  (if (= :alias (:kind e))
+    (let [p (get-in stated [(:law e) :alias])]
+      (and (some? p) (proposition/alpha= (:prop e) p)))
+    (= (get-in e [:args :prop]) (get-in stated [(:law e) :proof]))))
+
+(defn- termination-mismatch
+  "A termination law of a fn some law of the bundle takes at its
+  totality, which stands on it, not proved here."
+  [bundle st entries]
+  (let [taken (set (mapcat #(keys (get-in % [:args :total-fns])) (:laws bundle)))]
+    (first (for [[n f] (sort-by (comp str key) (:deferred st))
+                 :when (and (contains? taken (symbol (str (:target st)) (str f)))
+                            (not (contains? entries n)))]
+             (refuse-law n (str "law " n ", a termination law the target's source gives, is not proved in"
+                                " the bundle, which takes " f " at its totality"))))))
+
 (defn- law-mismatch
   "The first way the bundle's laws are not the laws its spec's check
   runs, as a refusal naming the law, or nil."
   [bundle st]
   (let [stated (stated-props bundle st)
-        statuses (:statuses bundle)
-        entries (into {} (map (juxt :law identity)) (:laws bundle))
-        refuse (fn [law why] (failure :law-mismatch {:law law :reason why}))
-        stated-prop (fn [e] (get-in stated [(:law e) (if (= :alias (:kind e)) :alias :proof)]))
-        entry-prop (fn [e] (if (= :alias (:kind e)) (:prop e) (get-in e [:args :prop])))]
-    (or (first (for [n (sort-by str (concat (keys entries) (keys statuses)))
-                     :when (not (contains? stated n))]
-                 (refuse n (str "law " n " is not a law the spec gives"))))
-        (first (for [{n :name} (:laws st)
-                     :when (not (contains? statuses n))]
-                 (refuse n (str "law " n ", which the spec gives, is not in the bundle's statuses"))))
+        entries (into {} (map (juxt :law identity)) (:laws bundle))]
+    (or (name-mismatch bundle st stated)
+        (status-mismatch bundle entries)
         (first (for [e (:laws bundle)
-                     :when (not= :proved (get statuses (:law e)))]
-                 (refuse (:law e) (str "the bundle proves law " (:law e) " but says it is "
-                                       (some-> (get statuses (:law e)) name)))))
-        (first (for [[n status] (sort-by (comp str key) statuses)
-                     :when (and (= :proved status) (not (contains? entries n)))]
-                 (refuse n (str "the bundle says law " n " is proved but holds no proof of it"))))
-        ;; runtime evidence is of a law the check ran and did not prove
-        (first (for [{n :law} (:runtime-evidence bundle)
-                     :when (contains? #{nil :proved} (get statuses n))]
-                 (refuse n (str "the bundle lists runtime evidence of law " n " the check did not find"))))
-        ;; an alias states its law as the law it is an alias of does, up
-        ;; to the names of its bound variables
-        (first (for [e (:laws bundle)
-                     :when (not (if (= :alias (:kind e))
-                                  (and (some? (stated-prop e)) (proposition/alpha= (entry-prop e) (stated-prop e)))
-                                  (= (entry-prop e) (stated-prop e))))]
-                 (refuse (:law e) (str "law " (:law e) " does not state what the spec gives"))))
-        ;; a law that takes a fn at its totality stands on the fn's
-        ;; termination laws, so each must be proved here
-        (let [taken (set (mapcat #(keys (get-in % [:args :total-fns])) (:laws bundle)))]
-          (first (for [[n f] (sort-by (comp str key) (:deferred st))
-                       :when (and (contains? taken (symbol (str (:target st)) (str f)))
-                                  (not (contains? entries n)))]
-                   (refuse n (str "law " n ", a termination law the target's source gives, is not proved in"
-                                  " the bundle, which takes " f " at its totality")))))
+                     :when (not (states-its-law? stated e))]
+                 (refuse-law (:law e) (str "law " (:law e) " does not state what the spec gives"))))
+        (termination-mismatch bundle st entries)
         (first (for [e (:laws bundle)
                      :when (and (= :loop (:kind e))
                                 (not= (:loop e) (get (:loops st) (get-in e [:loop :spec :fn]))))]
-                 (refuse (:law e) (str "law " (:law e) "'s loop is not the loop the target's source has")))))))
+                 (refuse-law (:law e) (str "law " (:law e) "'s loop is not the loop the target's source has")))))))
 
 (defn- total-unproved?
   "Is entry e a proof of law l, which may not throw, as the law with
