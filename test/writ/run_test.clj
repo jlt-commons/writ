@@ -10,6 +10,7 @@
             [writ.spec :as spec]
             [writ.spec.recorded :as recorded]
             [writ.spec.surface :refer [registry]]
+            [writ.trace :as trace]
             [writ.spec-demo.front-desk-spec]
             [writ.spec-demo.profile-page-spec]
             [writ.spec-demo.ticket-desk-spec]
@@ -37,9 +38,9 @@
 (defn- target-of [spec-ns] (:target (get @registry spec-ns)))
 
 (defn- strip
-  "Trace positions without their values, for comparing shapes."
-  [trace]
-  (mapv (fn [p] (if (:par p) {:par (mapv strip (:par p))} (dissoc p :v))) trace))
+  "A trace's states without their values or kinds, for comparing shapes."
+  [states]
+  (mapv (fn [s] (if (= :par (:kind s)) {:par (mapv strip (:branches s))} (dissoc s :value :kind))) states))
 
 ;; --- the executor ------------------------------------------------------------------
 
@@ -48,14 +49,15 @@
     (is (= [:booked {:seat 5 :receipt 60}] r))
     (testing "the run's trace rides on the result"
       (let [t (run/trace-of r)]
-        (is (= 'writ.spec-demo.ticket-graph (:run t)))
-        (is (= {:seat 5 :paid 60} (:in t)))
+        (is (= [] (trace/problems t)))
+        (is (= 'writ.spec-demo.ticket-graph (get-in t [:meta :target])))
+        (is (= {:seat 5 :paid 60} (get-in t [:meta :in])))
         (is (= '[{:step reserve} {:step reserve :outcome :held}
                  {:step pay} {:step pay :outcome :paid}
                  {:step issue} {:step issue :outcome :issued}
                  {:out :booked}]
-               (strip (:trace t))))
-        (is (= {:seat 5 :receipt 60} (:v (last (:trace t)))))))
+               (strip (:states t))))
+        (is (= {:seat 5 :receipt 60} (:value (last (:states t)))))))
     (testing "another outcome takes its own edge"
       (is (= [:refused {:seat 1}] (run/run 'writ.spec-demo.ticket-graph nil {:seat 1 :paid 60})))
       (is (= [:refused {:seat 5 :owed 10}] (writ.spec-demo.ticket-graph/sell {:seat 5 :paid 40}))))))
@@ -68,15 +70,15 @@
 (deftest run-runs-a-nested-spec-as-a-step
   (let [r (run/run 'writ.spec-demo.front-desk nil {:request {:user-id 1 :token "t"}})
         t (run/trace-of r)
-        nested (some :nested (:trace t))]
+        nested (some :nested (:states t))]
     (is (= :enrolled (first r)))
     (is (= '[{:step screen} {:step screen :outcome :ok}
              {:step writ.spec-demo.onboarding} {:step writ.spec-demo.onboarding :outcome :done}
              {:out :enrolled}]
-           (mapv #(dissoc % :nested) (strip (:trace t)))))
+           (mapv #(dissoc % :nested) (strip (:states t)))))
     (testing "the nested spec's own run is kept with the outcome it ended in"
-      (is (= 'writ.spec-demo.onboarding (:run nested)))
-      (is (= :done (:out (last (:trace nested))))))))
+      (is (= 'writ.spec-demo.onboarding (get-in nested [:meta :target])))
+      (is (= :done (:out (last (:states nested))))))))
 
 (deftest run-starts-all-branches-and-joins-them
   (let [r (run/run 'writ.spec-demo.profile-page nil {:user-id 1})]
@@ -87,7 +89,7 @@
              {:step fetch-user&fetch-orders :outcome :ok}
              {:step render} {:step render :outcome :ok}
              {:out :done}]
-           (strip (:trace (run/trace-of r))))))
+           (strip (:states (run/trace-of r))))))
   (testing "a join gives the first outcome that is not :ok, in join order, with that step's value"
     (is (= [:failed {:error :no-orders}] (run/run 'writ.spec-demo.profile-page nil {:user-id 2})))
     (is (= [:failed {:error :no-user}] (run/run 'writ.spec-demo.profile-page nil {:user-id 3})))))
@@ -127,7 +129,7 @@
     (is (= '[{:step start} {:step start :outcome :ok}
              {:par [[{:step slow}] [{:step fast}]]}
              {:step fast :outcome :ok} {:out :fin}]
-           (strip (:trace (run/trace-of r)))))))
+           (strip (:states (run/trace-of r)))))))
 
 (deftest run-goes-round-a-loop
   (let [s (load-spec '[(defn tick [n] (if (pos? n) [:more (dec n)] [:zero n]))]
@@ -135,14 +137,14 @@
                      '(graph tick {:more tick, :zero :done}))
         r (run/run (target-of s) nil 3)]
     (is (= [:done 0] r))
-    (is (= 4 (count (filter :outcome (:trace (run/trace-of r))))))
+    (is (= 4 (count (filter :outcome (:states (run/trace-of r))))))
     (testing ":depth bounds a run, and one cut off is an error with its trace recorded"
       (let [seen (atom nil)
             e (try (run/run (target-of s) nil 50 {:depth 5 :record #(reset! seen %)}) nil
                    (catch Throwable e e))]
         (is (str/includes? (ex-message e) "took 5 steps"))
-        (is (nil? (:end @seen)))
-        (is (= 5 (count (filter :outcome (:trace @seen)))))))))
+        (is (nil? (get-in @seen [:meta :end])))
+        (is (= 5 (count (filter :outcome (:states @seen)))))))))
 
 (deftest an-outcome-with-no-edge-is-an-error
   (let [s (load-spec '[(defn check [x] (if (pos? x) [:ok x] [:weird x]))]
@@ -176,12 +178,13 @@
   (let [seen (atom [])]
     (run/run 'writ.spec-demo.ticket-graph nil {:seat 5 :paid 60} {:record #(swap! seen conj %)})
     (is (= 1 (count @seen)))
-    (is (= [:booked {:seat 5 :receipt 60}] (:end (first @seen))))
+    (is (= [:booked {:seat 5 :receipt 60}] (get-in (first @seen) [:meta :end])))
     (run/run 'writ.spec-demo.ticket-graph nil {:seat 5 :paid 60} {:record #(swap! seen conj %) :digest :seat})
-    (is (= 5 (:in (second @seen))))
-    (is (every? #(= 5 (:v %)) (:trace (second @seen))))
+    (is (= 5 (get-in (second @seen) [:meta :in])))
+    (is (true? (get-in (second @seen) [:meta :digested])))
+    (is (every? #(= 5 (:value %)) (:states (second @seen))))
     (run/run 'writ.spec-demo.ticket-graph nil {:seat 5 :paid 60} {:record #(swap! seen conj %) :digest :none})
-    (is (not-any? #(contains? % :v) (:trace (nth @seen 2))))
+    (is (not-any? #(contains? % :value) (:states (nth @seen 2))))
     (testing "*record* is the default recorder, and record-runs appends runs to an EDN file"
       (let [path (str (java.io.File/createTempFile "writ-runs" ".edn"))]
         (spit path "[]")
@@ -189,15 +192,16 @@
         (run/record-runs path #(writ.spec-demo.ticket-graph/sell {:seat 1 :paid 60}))
         (let [runs (edn/read-string (slurp path))]
           (is (= 2 (count runs)))
-          (is (= [:refused {:seat 1}] (:end (second runs)))))))
+          (is (= [:refused {:seat 1}] (get-in (second runs) [:meta :end])))
+          (is (every? trace/trace? runs)))))
     (testing "a step that throws leaves a run cut short, recorded with the error"
       (let [s (load-spec '[(defn boom [x] (throw (ex-info "kaput" {})))]
                          '(spec T {:in {:x Int} :out {:fin Any}})
                          '(graph boom {:ok :fin}))
             seen (atom nil)]
         (is (thrown? Throwable (run/run (target-of s) nil 1 {:record #(reset! seen %)})))
-        (is (str/includes? (:error @seen) "kaput"))
-        (is (nil? (:end @seen)))))))
+        (is (str/includes? (get-in @seen [:meta :error]) "kaput"))
+        (is (nil? (get-in @seen [:meta :end])))))))
 
 ;; --- recorded runs, held to the graph ----------------------------------------------------
 
@@ -286,3 +290,28 @@
     (is (str/includes? m "recorded run of writ.spec-demo.ticket-graph from {:seat 5, :paid 10} breaks `ticket-graph#never`") m)
     (is (str/includes? m "is inconclusive for `ticket-graph#never`") m)
     (is (str/includes? m "(cut short by \"kaput\")") m)))
+
+(deftest a-recorded-run-is-a-trace
+  (testing "a trace written by hand reads as writ.run's do"
+    (is (= [[:ok nil]]
+           (verdicts ticket [(trace/trace {:target 'writ.spec-demo.ticket-graph}
+                                          '[{:kind :step :step reserve} {:kind :outcome :step reserve :outcome :held}
+                                            {:kind :step :step pay} {:kind :outcome :step pay :outcome :short}
+                                            {:kind :end :out :refused}])]))))
+  (testing "a recording that holds a trace that is not one fails, naming what is wrong"
+    (let [path (str (java.io.File/createTempFile "writ-runs" ".edn"))
+          e (assoc (get @registry ticket) :writ.spec/ns ticket :recordings [path])]
+      (spit path (pr-str [(trace/trace {:target 'writ.spec-demo.ticket-graph} [{:kind :step}])]))
+      (let [[r] (recorded/check-recorded e)]
+        (is (= :failed (:status r)))
+        (is (some #(str/includes? % "state 1 enters no step") (:errors r)) (:errors r))))))
+
+(deftest a-run-cut-short-after-it-broke-a-pattern-is-failed
+  ;; regression: the order that broke it ended in a step's outcome, which
+  ;; the old text of an order read past its end and threw on
+  (let [[[st errs]] (verdicts ticket [{:trace '[{:step reserve :v {:seat 5}} {:step reserve :outcome :held :v {:seat 5}}
+                                                {:step pay :v {}} {:step pay :outcome :paid :v {:receipt 10}}
+                                                {:step issue :v {:receipt 10}} {:step issue :outcome :issued :v {}}]
+                                        :error "kaput"}])]
+    (is (= :failed st))
+    (is (some #(str/includes? % "breaks `ticket-graph#never`, (never (issue (fn [v] (< (:receipt v) 50)))): reserve :held -> pay :paid -> issue :issued") errs) errs)))
