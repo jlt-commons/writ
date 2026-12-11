@@ -394,7 +394,7 @@ already show it:
 - Patterns: `(never p)`, `(never a b)` = `(never b (after a))`,
   `(always p)` (every step entered), `(once p)`, `(before a b)`,
   `(after a b)` (every a followed by b on finished runs), `(leads-to a
-  b)` (as after, and a loop that may avoid b breaks it).
+  b)` (as after; a loop that may avoid b makes it a walked law).
 - Scope, last argument: `(globally)` (default), `(before r)`, `(after
   q)`, `(between q r)`, `(after q :until r)`.
 - The graph decides first: a pattern no path breaks holds (a note, no

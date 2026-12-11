@@ -606,6 +606,8 @@ Dwyer patterns, each read as English.
 (ns writ.spec-demo.signup-runs-spec
   (:require [writ.spec :refer [spec graph never always once before after leads-to]]))
 
+;; the spec and graph of signup, as in the step laws above
+
 ;; every run to fetch-profile passes validate-session first
 (before validate-session fetch-profile)
 ;; once a profile is found, the run does not err
@@ -624,8 +626,9 @@ Dwyer patterns, each read as English.
 - `(before a b)`: no run meets `b` without having met `a` first.
 - `(after a b)`: every `a` is followed by a `b`, on every run that
   finishes.
-- `(leads-to a b)`: as `after`, and the run must get there: a loop that
-  may avoid `b` for ever breaks it.
+- `(leads-to a b)`: as `after`, and the run must get there: where a loop
+  may avoid `b` for ever, the graph can't keep it, and its law walks
+  runs, where one that goes round until `:depth` is inconclusive.
 
 An event names points of a run: a step, entering it (`fetch-profile`);
 a step's outcome, `:fetch-profile/found` (for a nested spec,
