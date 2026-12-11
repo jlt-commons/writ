@@ -16,7 +16,8 @@
             [writ.spec.calls :refer [reach-path wide-graph]]
             [writ.spec.graph :refer [ensures-laws graph-edges graph-obligations total-laws]]
             [writ.spec.plan :refer [sig-str]]
-            [writ.spec.behaviour :refer [behaviour-laws graph-name pattern-obligations]]
+            [writ.spec.behaviour :refer [behaviour-laws pattern-obligations]]
+            [writ.spec.behaviour-graph :refer [graph-name]]
             [writ.spec.instrument :refer [assumed-var]]))
 
 ;; --- obligations and records ------------------------------------------------------

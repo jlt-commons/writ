@@ -10,6 +10,7 @@
              test-law]]
             [writ.spec.static :refer [refines-of]]
             [writ.spec.behaviour :as behaviour]
+            [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.adequacy :refer [pin-sites]]
             [writ.spec.graph :refer [ensures-laws graph-flow-errors graph-obligations]]
             [writ.spec.fit :refer [lib-pairs type-env-of]]
@@ -419,7 +420,7 @@
         made? (not (find-ns target))
         tns (create-ns target)
         ;; a behaviour graph's steps need no ann, and laws may call them
-        tables (into {} (for [nm (concat (keys anns) (behaviour/step-fns e))] [nm (atom {})]))
+        tables (into {} (for [nm (concat (keys anns) (bgraph/step-fns e))] [nm (atom {})]))
         _ (doseq [[nm table] tables
                   :when (or made? (not (ns-resolve tns nm)))]
             (intern tns nm (stub-fn nm table)))

@@ -327,6 +327,8 @@
     (pred 'CljM.keywordQ '{vkw [[s] true]})
     (pred 'CljM.numberQ '{vlong [[i] true] vdouble [[f] true]})
     (pred 'CljM.intQ '{vlong [[i] (CljM.inLong i)]})
+    ;; a long or a big integer, which the model's vlong is either way
+    (pred 'CljM.integerQ '{vlong [[i] true]})
     (pred 'CljM.mapQ '{vmap [[e] true] vrec [[t e] true]})
     (pred 'CljM.vectorQ '{vvec [[e] true]})]))
 

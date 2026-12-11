@@ -6,7 +6,7 @@
   "Sign a user up, then give them a seat."
   {:in  {:request {:user-id Int, :token String}}
    :out {:enrolled {:email String}
-         :refused  {:reason Keyword}}})
+         :refused  (Or {:reason Keyword} {:error Keyword})}})
 
 (graph
   writ.spec-demo.onboarding {:done seat, :error :refused}

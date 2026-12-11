@@ -92,6 +92,7 @@
    {:id :keyword?/any :group :types :form '(keyword? a) :params '[[a :any]] :max-no-claim 0.0}
    {:id :number?/any :group :types :form '(number? a) :params '[[a :any]] :max-no-claim 0.0}
    {:id :int?/any :group :types :form '(int? a) :params '[[a :any]] :max-no-claim 0.0}
+   {:id :integer?/any :group :types :form '(integer? a) :params '[[a :any]] :max-no-claim 0.0}
    {:id :map?/any :group :types :form '(map? a) :params '[[a :any]] :max-no-claim 0.0}
    {:id :vector?/any :group :types :form '(vector? a) :params '[[a :any]] :max-no-claim 0.0}
 

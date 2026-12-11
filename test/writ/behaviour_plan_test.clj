@@ -45,8 +45,11 @@
          "\n    writ.spec-demo.onboarding  the spec writ.spec-demo.onboarding-spec, by its interface, the first step"
          "\n      outcomes: its spec's :out, :done and :error"
          "\n    seat  fn `seat`"
-         "\n      laws walk runs from :in through the real fns, as a nested spec leads to it, so they are only tested; a run cut off at :depth 10000 is inconclusive, which fails"
-         "\n        enrol:seat:full  some input gives :full")))
+         "\n      its interface, :in and :out, is checked by writ.spec-demo.onboarding-spec, and what this spec says of what it hands on rests on that check: it holds only as that check does"
+         "\n        enrol:writ.spec-demo.onboarding:error:out  on :error, what it passes on has the shape :out gives :refused, (Or {:reason Keyword} {:error Keyword}), against its interface alone"
+         "\n      laws over what writ.spec-demo.onboarding passes on, composed from the interface of writ.spec-demo.onboarding, not its code (1 path), so they may be proved"
+         "\n        enrol:seat:full  some input gives :full"
+         "\n        enrol:seat:seated:out  on :seated, what it passes on has the shape :out gives :enrolled, {:email String}")))
 
 (deftest the-plan-shows-a-driver
   (let [p (spec/plan 'writ.spec-demo.ticket-desk-spec)]
@@ -77,11 +80,14 @@
          "\n  routing: the driver `run`, found by its name; every edge is a route it takes, and it takes no other"
          "\n  loops"
          "\n    `run` loops over its states, which bound it: no path through it comes back to a state, so it stops"))
-  (testing "a graph loop that changes its value walks the steps after it"
+  (testing "a graph loop that changes its value composes the steps after it from its root"
     (has (spec/plan 'writ.spec-demo.ticket-spin-spec)
-         "\n    reserve -> reserve, which changes what it passes on: the steps it leads to walk runs, each cut off at :depth"
+         "\n    reserve -> reserve, which changes what it passes on; at `reserve`, its root, what comes round is any value of its type, so the steps after it compose from there, and reserve#loop shows the loop keeps that"
          "\n    `run` loops: its loop comes back to a state it was in"
          "; check passes it only if it descends or has a :decreases measure"))
+  (testing "one whose values writ cannot read walks the steps after it"
+    (has (spec/plan 'writ.spec-demo.drift-spec)
+         "\n    circle -> circle, which changes what it passes on, and no step on it has a type to range over"))
   (testing "a graph loop that passes its input on composes"
     (has (spec/plan 'writ.spec-demo.orbit-spec)
          "which passes on its input unchanged (the #same laws), so the steps on it compose over the paths that do not go round it"

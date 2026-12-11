@@ -109,6 +109,20 @@
                      (member-keyword-pairs f)
                      (assoc-keyword-pairs f))))
 
+(defn field-strings
+  "Per map key, the strings forms test that key's value against: (=
+  \"Bob\" (:name p)).  A record's String field is drawn now and then from
+  these, so the branch the test decides is taken."
+  [forms]
+  (reduce (fn [m [k v]] (update m k (fnil conj #{}) v))
+          {}
+          (for [f (tree-seq coll? seq forms)
+                :when (and (seq? f) (contains? '#{= not= identical?} (first f)))
+                a (rest f), b (rest f)
+                :let [k (keyword-field-read a)]
+                :when (and k (string? b))]
+            [k b])))
+
 (defn field-literals
   "Per map key, the keywords forms set or test that key's value against:
   (= :ready (:status j)), (case (:status j) :done ...), (assoc j :status
@@ -157,6 +171,7 @@
        'Nat (set (filter #(>= % 0) near))
        'Any (into kws near)
        :writ.spec/fields (field-literals forms)
+       :writ.spec/strings (field-strings forms)
        :writ.spec/compares (compared-fields forms)})
     (catch Throwable _ {})))
 

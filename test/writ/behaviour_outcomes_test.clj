@@ -6,6 +6,7 @@
             [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-run :as brun]
             [writ.spec.returns :as returns]))
 
 (def ^:private n (atom 0))
@@ -97,7 +98,8 @@
     (is (:ok r) (:message r))
     (is (= '#{signin:find-account signin:find-account#cases
               signin:find-account:found signin:find-account:unknown
-              signin:check-pin signin:check-pin#cases signin:check-pin:ok signin:check-pin:bad-pin}
+              signin:check-pin signin:check-pin#cases signin:check-pin:ok signin:check-pin:bad-pin
+              signin:find-account:unknown:out signin:check-pin:ok:out signin:check-pin:bad-pin:out}
            (laws-of r "signin:")))
     (testing "check-pin's inputs are find-account's :found results: it is reached and gives each outcome"
       (is (= :witnessed (:status (law r 'signin:check-pin:ok))) (:message r))
@@ -139,7 +141,8 @@
   (let [r (spec/check 'writ.spec-demo.invoice-spec {:seed 42})]
     (is (:ok r) (:message r))
     (is (= '#{invoice:settle invoice:settle#cases invoice:settle:Paid invoice:settle:Due
-              invoice:receipt invoice:receipt:sent invoice:remind invoice:remind:sent}
+              invoice:receipt invoice:receipt:sent invoice:remind invoice:remind:sent
+              invoice:receipt:sent:out invoice:remind:sent:out}
            (laws-of r "invoice:")))
     (is (= :witnessed (:status (law r 'invoice:remind:sent))) (:message r)))
   (testing "a state the spec does not have"
@@ -151,24 +154,24 @@
 
 (deftest a-walk-stops-at-its-depth
   (let [m {:entry 'a :steps {'a {:edges {:again 'a} :run (fn [x] [:again x])}}}
-        w (bh/walk m 0 7)]
+        w (brun/walk m 0 7)]
     (is (= 7 (count (:visits w))))
     (is (nil? (:end w)))
     (is (= 'a (:cut-off w)))))
 
 (deftest a-run-cut-off-is-inconclusive
   (testing "an odd count circles for ever: the law is not passed"
-    (let [r (spec/check 'writ.spec-demo.spiral-spec {:seed 42 :adequacy false})
-          l (law r 'spiral:circle)]
+    (let [r (spec/check 'writ.spec-demo.drift-spec {:seed 42 :adequacy false})
+          l (law r 'drift:circle)]
       (is (not (:ok r)))
       (is (= :inconclusive (:status l)) (:message r))
       (is (re-find #"took 50 steps without reaching an outcome in :out, at step `circle` \(raise :depth or check for a loop\)"
                    (:why l)))
-      (is (str/includes? (:message r) "law `spiral:circle` is inconclusive") (:message r))
-      (is (= :witnessed (:status (law r 'spiral:circle:landed))) (:message r))))
+      (is (str/includes? (:message r) "law `drift:circle` is inconclusive") (:message r))
+      (is (= :witnessed (:status (law r 'drift:circle:landed))) (:message r))))
   (testing "the check's :depth wins over the spec's"
-    (let [r (spec/check 'writ.spec-demo.spiral-spec {:seed 42 :adequacy false :depth 20})]
-      (is (re-find #"took 20 steps" (:why (law r 'spiral:circle)))))))
+    (let [r (spec/check 'writ.spec-demo.drift-spec {:seed 42 :adequacy false :depth 20})]
+      (is (re-find #"took 20 steps" (:why (law r 'drift:circle)))))))
 
 (deftest depth-is-checked
   (is (re-find #":depth is the most steps a run of the graph takes, a positive integer"
