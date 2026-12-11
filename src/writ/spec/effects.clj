@@ -140,6 +140,27 @@
 (defn- show-path [path]
   (str/join " -> " (map #(symbol (name %)) path)))
 
+(defn uses
+  "The shortest chain of calls [q f ... v] from fn q (qualified) to a fn
+  whose code names var v (qualified), or nil when none does."
+  [q v]
+  (let [g (graph (symbol (namespace q)) default-forms-of)]
+    (loop [frontier [[q]], seen #{q}]
+      (when (seq frontier)
+        (or (some (fn [path] (let [{:keys [ext calls]} (get g (peek path))]
+                               (when (or (contains? ext v) (contains? calls v)) (conj path v))))
+                  frontier)
+            (let [nexts (for [path frontier, c (sort (:calls (get g (peek path))))
+                              :when (not (contains? seen c))]
+                          (conj path c))]
+              (recur (vec (distinct-by-end nexts)) (into seen (map peek nexts)))))))))
+
+(defn effects-shown
+  "Effects found by effects-of, as a report reads them: each effect and
+  the chain of calls to it."
+  [found]
+  (str/join ", " (for [[k path] (sort-by key found)] (str k " (" (show-path path) ")"))))
+
 (defn check-effects
   "Each `effects` form against what its fn does: an effect it does that
   the form does not allow, and one the form allows that it does not do,

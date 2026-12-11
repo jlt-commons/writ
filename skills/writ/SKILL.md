@@ -1268,7 +1268,17 @@ or bypasses passes every law and still fails `calls`.
   `signup:fetch-profile:found:ensures` at position 6: fetch-profile,
   given .., gave :found with ..`). A law whose values the run did not
   keep, or digested (`:digested true`), is reported not checked, never
-  passed; a digested run's values decide no pattern either.
+  passed; a digested run's values decide no pattern either. What ends
+  a run must have its outcome's `:out` shape (`g:step:o:out`), values
+  must pass along the edges unchanged (first step gets `:in`), and
+  every pure step is replayed on its recorded input and must give the
+  recorded outcome and value (``pay` replays otherwise at position 4:
+  ... but the code now gives ..`). A step with effects, one reading
+  `writ.run/*resources*`, or one whose source writ cannot read, is not
+  replayed, and the report says why (a `step`-mapped step by its fns, a
+  state by the `:step` fn). With `passes`, an outcome's `:v` is what the
+  edge hands on and `:own` the step's value: laws but `:out` read
+  `:own`, and `:v` must be what `passes` makes of it.
 - Effects as values: the core's `start` gives `[:Do request state]` or
   `[:Done result]`, its `step` takes `[state reply]` and gives the next.
   Laws use `(drive (start x) step (fn [req] reply))`, which gives

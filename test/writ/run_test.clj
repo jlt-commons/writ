@@ -259,7 +259,7 @@
       (is (= :failed st))
       (is (some #(str/includes? % "breaks `ticket-graph#never`") errs) errs)))
   (testing "a run cut short is inconclusive, not a pass"
-    (let [[[st errs]] (verdicts ticket [{:trace '[{:step reserve :v {:seat 5}} {:step reserve :outcome :held :v {:seat 5}}]}])]
+    (let [[[st errs]] (verdicts ticket [{:trace '[{:step reserve :v {:seat 5 :paid 60}} {:step reserve :outcome :held :v {:seat 5 :paid 60}}]}])]
       (is (= :inconclusive st))
       (is (some #(str/includes? % "cut short") errs) errs)))
   (testing "a pattern whose predicate needs values the run does not keep is inconclusive"

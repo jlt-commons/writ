@@ -35,7 +35,7 @@
   :trace [position ...] :end [outcome value]}, and :digested true when
   its values went through a :digest fn.  A position is
   {:step s :v x} (s entered on x), {:step s :outcome o :v v} (s gave o,
-  passing on v), {:out o :v v} (the run ended in o), or {:par [trace
+  passing on v; with :own, s's own value, where `passes` makes v of it), {:out o :v v} (the run ended in o), or {:par [trace
   ...]}, the branches `all` ran at once, or the steps `any` raced, each
   a vector of positions.  A nested spec's outcome carries its own run
   as :nested."
@@ -52,8 +52,9 @@
 (declare execute)
 
 (defn- step-result
-  "[outcome value] of step s of machine m run on x, and the nested run
-  for a nested spec; a result in none of its outcomes stops the run."
+  "[outcome value] of step s of machine m run on x, the step's own value
+  (before any `passes`), and the nested run for a nested spec; a result
+  in none of its outcomes stops the run."
   [{:keys [target steps opts]} s x w]
   (let [{:keys [run edges preds]} (get steps s)]
     (cond
@@ -65,13 +66,13 @@
       (let [r (run x)
             os (for [[o p] preds :when (try (p r) (catch Throwable _ false))] o)]
         (case (count os)
-          1 [(first os) (brun/passed (get steps s) (first os) r)]
+          1 [(first os) r]
           0 (fail! (str (shown target s) " returned " (pr-str r) ", which meets none of its outcomes' predicates") w)
           (fail! (str (shown target s) " returned " (pr-str r) ", which meets the predicates of " (vec os)) w)))
       :else
       (let [r (run x)]
         (if-let [o (brun/outcome-of (keys edges) r)]
-          [o (brun/passed (get steps s) o (brun/value-of r))]
+          [o (brun/value-of r)]
           (if (and (vector? r) (keyword? (first r)))
             (fail! (str (shown target s) " returned " (pr-str r) ": outcome " (first r)
                         " has no edge in the graph, whose edges from it are " (vec (keys edges))) w)
@@ -108,8 +109,12 @@
                         (if (= (:target m) (:writ.run/of (ex-data e)))
                           (throw e)
                           (fail! (or (ex-message e) (str e)) w e))))]
-    [(update w :trace conj (cond-> (pos m {:step s :outcome o} v) nw (assoc :nested (dissoc nw :n))))
-     o v]))
+    [(update w :trace conj (cond-> (pos m {:step s :outcome o} (brun/passed (get-in m [:steps s]) o v))
+                             nw (assoc :nested (dissoc nw :n))
+                             ;; the step's own value, where `passes` hands on another
+                             (and (get-in m [:steps s :passes o]) (not= :none (get-in m [:opts :digest])))
+                             (assoc :own (digest m v))))
+     o (brun/passed (get-in m [:steps s]) o v)]))
 
 (defn- in-future
   "f run in a future with this run's resources, its throw kept to rethrow."
