@@ -515,11 +515,15 @@
 
 (defn readable
   "Closed form f with each destructured name's closed form (names: form
-  -> name) shown as the name."
+  -> name) shown as the name, and a call read as another's (a nested
+  spec's step for the fn that runs it, which carries :writ/called) shown
+  as the code writes it."
   [names f]
-  (if (empty? names)
-    f
-    (walk/prewalk (fn [x] (if (seq? x) (get names x x) x)) f)))
+  (walk/prewalk (fn [x]
+                  (cond (seq? x) (get names x x)
+                        (and (symbol? x) (:writ/called (meta x))) (:writ/called (meta x))
+                        :else x))
+                f))
 
 (defn- add-name
   "ctx with destructured name b, of pattern src ({:pattern :whole}),

@@ -2,7 +2,8 @@
   "A box office: let a buyer in, sell them a seat through the ticket
   desk, a behaviour spec of its own, and print what it sold.  `run`
   routes, calling the desk by its driver, `sell`; `meddle` raises what
-  is paid before the desk sees it."
+  is paid before the desk sees it, and `fiddle` changes the seat the desk
+  sold before printing it."
   (:require [writ.spec-demo.ticket-desk :as desk]))
 
 (defn admit [{:keys [seat paid]}]
@@ -30,3 +31,12 @@
             (case o2
               :refused [:turned-away b]
               :booked (let [[_ t] (print-ticket b)] [:done t]))))))
+
+(defn- fiddle [buyer]
+  (let [[o v] (admit buyer)]
+    (case o
+      :out [:turned-away v]
+      :in (let [[o2 b] (desk/sell v)]
+            (case o2
+              :refused [:turned-away b]
+              :booked (let [[_ t] (print-ticket (assoc b :seat 0))] [:done t]))))))

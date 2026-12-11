@@ -144,4 +144,14 @@
                                writ.spec-demo.ticket-desk {:booked print-ticket, :refused :turned-away}
                                print-ticket               {:printed :done}))]
       (is (re-find #"`meddle` passes `writ.spec-demo.ticket-desk` \(assoc v :paid 100\), which alters the outcome value of \(admit buyer\)"
-                   (str (static-error s)))))))
+                   (str (static-error s))))))
+  (testing "an error names the nested step's call as the driver writes it"
+    (let [s (load-spec '(spec writ.spec-demo.box-office
+                          {:in {:seat Int, :paid Int} :out {:done Any, :turned-away Any} :entry fiddle})
+                       '(graph admit                      {:in writ.spec-demo.ticket-desk, :out :turned-away}
+                               writ.spec-demo.ticket-desk {:booked print-ticket, :refused :turned-away}
+                               print-ticket               {:printed :done}))
+          err (str (static-error s))]
+      (is (str/includes? err "alters the outcome value of (desk/sell v), where") err)
+      (is (str/includes? err "[o2 b] is (desk/sell v)") err)
+      (is (not (str/includes? err "(writ.spec-demo.ticket-desk v)")) err))))

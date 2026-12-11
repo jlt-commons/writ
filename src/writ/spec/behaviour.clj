@@ -168,7 +168,10 @@
       defns
       (walk/postwalk (fn [x]
                        (if (and (map? x) (= :ref (:op x)) (symbol? (:name x)) (namespace (:name x)))
-                         (if-let [s (get entries (fq (:name x)))] (assoc x :name s) x)
+                         ;; shown as the code writes the call (returns/readable)
+                         (if-let [s (get entries (fq (:name x)))]
+                           (assoc x :name (with-meta s {:writ/called (:name x)}))
+                           x)
                          x))
                      defns))))
 
