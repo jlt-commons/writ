@@ -175,7 +175,7 @@
 (defn- fork-errors
   "Branches bs of fork, read each to the join it reaches: {:errors
   :joined [{:join :member :o} ...] :cut? bool}."
-  [e graph fork bs]
+  [e fork bs]
   (let [starts (set (rest fork))
         firsts (map (comp :step first) bs)]
     (if-not (and (= (count starts) (count bs)) (= starts (set firsts)))
@@ -210,10 +210,10 @@
     {:ex [:done a]}
     {:error (str "the run " (show-pos p) ", but the graph sends " from "'s " o " to " (show-target a))}))
 
-(defn- read-fork [{:keys [e graph]} [_ a from o] p more?]
+(defn- read-fork [{:keys [e]} [_ a from o] p more?]
   (if-not (:par p)
     {:error (str "the run " (show-pos p) ", but the graph sends " from "'s " o " to " (pr-str a))}
-    (let [{:keys [errors joined cut?]} (fork-errors e graph a (:par p))
+    (let [{:keys [errors joined cut?]} (fork-errors e a (:par p))
           js (distinct (map :join joined))]
       (cond (seq errors) {:error (first errors)}
             (and cut? more?) {:error (str "a branch of " (pr-str a) " stops before its join, and the run goes on")}
