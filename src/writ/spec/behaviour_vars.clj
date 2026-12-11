@@ -64,11 +64,25 @@
                          (eval (iface/shape-test spec-ns t (list 'quote @@v))))))
        (catch Throwable _ false)))
 
+(defn- undeclared-errors
+  "A reference of e's target its `vars` leave out, where it declares some: the steps may
+  share it, and writ would read its updates as effect code."
+  [e]
+  (when (seq (declared e))
+    (let [names (set (map first (declared e)))]
+      (for [[sym v] (sort-by key (try (ns-interns (the-ns (:target e))) (catch Throwable _ {})))
+            :when (and (st/kind-of v) (not (contains? names sym)))]
+        (str "`" sym "` of " (:target e) " holds " (if (= :agent (st/kind-of v)) "an agent" (str "a" (when (= :atom (st/kind-of v)) "n") " " (name (st/kind-of v))))
+             " the spec's `vars` do not declare; declare it, with the shape of its value, or keep it out of the target")))))
+
 (defn declaration-errors
   "What is wrong with e's `vars`: a name that is no var of the target, one that holds no
-  atom, ref or volatile, an agent, a validator, a value not of its shape."
+  atom, ref or volatile, an agent, a validator, a value not of its shape; and a reference of
+  the target they leave out."
   [spec-ns e]
-  (for [[sym t] (declared e)
+  (concat
+   (undeclared-errors e)
+   (for [[sym t] (declared e)
         :let [v (var-of e sym)
               k (st/kind-of v)
               where (str "`vars`: `" sym "`")]
@@ -82,7 +96,7 @@
                (not (value-shape-ok? spec-ns t v))
                (str where " holds " (pr-str @@v) ", which is not of its shape " (pr-str t)))]
         :when err]
-    err))
+    err)))
 
 ;; --- effects (after Quint's effect inference) ----------------------------------------------
 

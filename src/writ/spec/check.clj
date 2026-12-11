@@ -42,6 +42,7 @@
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-reading :as breading]
             [writ.spec.behaviour-run :as brun]
+            [writ.spec.behaviour-vars :as bvars]
             [writ.spec.probe :refer [component-reach coverage-notes install-check-probes probe-tie-sorts
              tie-flips tie-trials with-coverage-notes]]))
 
@@ -289,7 +290,10 @@
      :lemma-names (set (map :name (:lemmas proof-e)))
      ;; lemmas first, so a law proved after them may cite them
      :laws (into (mapv #(assoc % :lemma true) (:lemmas proof-e)) (:laws e))
-     :static (timed :static #(with-graph-errors (static-check e) e spec-ns))}))
+     :static (timed :static #(if-let [errs (seq (bvars/declaration-errors spec-ns e))]
+                               ;; the vars first: an undeclared one reads as effect code
+                               {:ok false :error (str/join "\n" errs)}
+                               (with-graph-errors (static-check e) e spec-ns)))}))
 
 (defn- check-start
   "The state a check of spec-ns starts from: its clock, the spec's entry,
