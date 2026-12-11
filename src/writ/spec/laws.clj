@@ -17,44 +17,54 @@
   (try (set (for [[k v] (ns-interns (the-ns target)) :when (:private (meta v))] k))
        (catch Throwable _ #{})))
 
+(defn- qualify*
+  "qualify, with :privates, the target's private names the spec ns does
+  not itself resolve, and :aliases, alias -> namespace name, given or
+  read (lazily) off the loaded namespaces."
+  [form {:keys [bound publics interns target spec-ns own privates aliases]}]
+  (let [privates (delay (or privates
+                            (set (filter #(nil? (try (ns-resolve (the-ns spec-ns) %) (catch Throwable _ nil)))
+                                         (private-names target)))))
+        aliases (delay (or aliases
+                           (try (into {} (for [[a n] (ns-aliases (the-ns spec-ns))] [a (ns-name n)]))
+                                (catch Throwable _ {}))))]
+    (l/transform-free
+     form bound
+     (fn [f]
+       (cond
+         (nil? (namespace f))
+         (cond (contains? own f) (get own f)
+               (contains? publics f) (symbol (name target) (name f))
+               (contains? interns f) (symbol (name spec-ns) (name f))
+               (contains? @privates f) (symbol (name target) (name f))
+               :else f)
+         ;; an alias of the spec's, set/intersection, by its namespace's
+         ;; own name, which the prover knows
+         :else
+         (if-let [a (get @aliases (symbol (namespace f)))]
+           (symbol (str a) (name f))
+           f))))))
+
 (defn qualify
   "Resolve a law's free names the way the spec reads them: a target public
   first, then a name the spec ns interns, then a private var of the target
   that the spec ns does not itself name; bound names and anything else
   (core, aliases) are left for eval in the spec ns.  own, name ->
   qualified name, comes before all three: a lemma reads the defns of its
-  proof namespace first.  A private name evaluates through eval-in.
-  names, when given, holds what is otherwise read off the loaded
-  namespaces (spec-names): :privates, the target's private names the
-  spec ns does not itself resolve, and :aliases, alias -> namespace name."
+  proof namespace first.  A private name evaluates through eval-in."
   ([form bound target-publics spec-interns target spec-ns]
    (qualify form bound target-publics spec-interns target spec-ns {}))
   ([form bound target-publics spec-interns target spec-ns own]
-   (qualify form bound target-publics spec-interns target spec-ns own nil))
-  ([form bound target-publics spec-interns target spec-ns own names]
-   (let [privates (delay (if names
-                           (set (:privates names))
-                           (set (filter #(nil? (try (ns-resolve (the-ns spec-ns) %) (catch Throwable _ nil)))
-                                        (private-names target)))))
-         aliases (delay (or (:aliases names)
-                            (try (into {} (for [[a n] (ns-aliases (the-ns spec-ns))] [a (ns-name n)]))
-                                 (catch Throwable _ {}))))]
-     (l/transform-free
-      form bound
-      (fn [f]
-        (cond
-          (nil? (namespace f))
-          (cond (contains? own f) (get own f)
-                (contains? target-publics f) (symbol (name target) (name f))
-                (contains? spec-interns f) (symbol (name spec-ns) (name f))
-                (contains? @privates f) (symbol (name target) (name f))
-                :else f)
-          ;; an alias of the spec's, set/intersection, by its namespace's
-          ;; own name, which the prover knows
-          :else
-          (if-let [a (get @aliases (symbol (namespace f)))]
-            (symbol (str a) (name f))
-            f)))))))
+   (qualify* form {:bound bound :publics target-publics :interns spec-interns
+                   :target target :spec-ns spec-ns :own own})))
+
+(defn qualify-with
+  "qualify a law with no bound names, by names (spec-names, as data) in
+  place of the loaded namespaces: a bundle's law is read so."
+  [form names target spec-ns]
+  (qualify* form (assoc (select-keys names [:publics :interns :privates :aliases])
+                        :bound #{} :target target :spec-ns spec-ns :own {}
+                        :privates (set (:privates names)))))
 
 (defn spec-names
   "What qualify reads off the loaded spec and target namespaces, as data:

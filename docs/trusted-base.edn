@@ -150,13 +150,13 @@
   {:path "src/writ/spec/gen.clj"
    :sha256 "2bd99427ea233c348c8a1d0819e97343bb9367290fd07bb21b9b4c9624b469de"}
   {:path "src/writ/spec/generated.clj"
-   :sha256 "597d39ee3567c333719b2107e2d659b78a58c4627789e4159cd8caf9dcf6b7a8"}
+   :sha256 "0ad9e5be43e401b8f4996a7c2d6759fd76d3bb46f23fc88d6f8aa21b0b8ab724"}
   {:path "src/writ/spec/graph.clj"
    :sha256 "0928f3ad49fc33d6b8d5655d721400a6006967a11a03efccea4f647b9d111d11"}
   {:path "src/writ/spec/instrument.clj"
    :sha256 "a345029d2643adee44e56fd34cf2c40d136b81edc4c015cf9dc4a3ab92a2c799"}
   {:path "src/writ/spec/laws.clj"
-   :sha256 "7775b8b2ae87c36e1839b7ea229a221a3b8b3ffe1af13057035d318bb52888f0"}
+   :sha256 "bbcd297d14f99059e06aa205a0d85182084930c0b2c3eb32726ef2d6ce345b15"}
   {:path "src/writ/spec/obligations.clj"
    :sha256 "37fa16a39d367086a12b5450b8c1b8145929bf7aee70bc7c720bbb0b1d6bf47d"}
   {:path "src/writ/spec/outcomes.clj"

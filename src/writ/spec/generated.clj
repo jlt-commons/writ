@@ -10,7 +10,7 @@
             [writ.arity :as arity]
             [writ.hash :as hash]
             [writ.spec.graph :refer [ensures-laws graph-obligations total-laws]]
-            [writ.spec.laws :refer [qualify]]
+            [writ.spec.laws :refer [qualify-with]]
             [writ.spec.prop :refer [desugar eliminate-exists]]
             [writ.spec.prove :refer [prover-prop]]
             [writ.spec.static :refer [refines-of static-check]]
@@ -58,7 +58,7 @@
   then as writ.spec.prove/prover-prop gives it."
   [prop {:keys [names refs spec-ns target arities]}]
   (let [p (eliminate-exists (desugar prop) (:helpers names))
-        qp (qualify p #{} (:publics names) (:interns names) target spec-ns {} names)]
+        qp (qualify-with p names target spec-ns)]
     (prover-prop qp refs spec-ns target arities)))
 
 (defn- valid-evidence? [ev]
