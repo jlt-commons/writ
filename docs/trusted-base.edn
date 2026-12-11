@@ -70,7 +70,9 @@
   {:path "src/writ/lean/clj_model/throws.clj"
    :sha256 "f22caaae861b213f74f38adec271028de9adb715a1f0e14ba8d4286ce67edfe2"}
   {:path "src/writ/lean/clj_model/translate.clj"
-   :sha256 "08768ce2e2c867bdac34a987f23faf694b81c919e0e2798572caf772e276ddf8"}
+   :sha256 "0e5f03d68927a6876ded762cbd5459c5e119103719f662c3ec57ca1703cca6bf"}
+  {:path "src/writ/lean/clj_model/truthy.clj"
+   :sha256 "7effe9e0d50fab37f8f5917be4c442f0ff09deb080b840f4945f420a459b0b9b"}
   {:path "src/writ/loop.clj"
    :sha256 "7b2289d078cc4c44e5a5d6726078e815142d908d9c8e10e227d6a79482e84f8e"}
   {:path "src/writ/lower.clj"
