@@ -164,3 +164,8 @@
     (is (:ok (bundle/verify b)) (pr-str (bundle/verify b)))
     (is (refused-naming? v law) (pr-str v))
     (is (re-find #"not the loop the target's source has" (pr-str v)) (pr-str v))))
+
+(deftest a-spec-with-a-regex-makes-a-bundle-that-verifies
+  (let [b (evidence 'writ.spec-demo.bundle-regex-spec)]
+    (is (some? b))
+    (is (:ok (bundle/verify b)) (pr-str (bundle/verify b)))))

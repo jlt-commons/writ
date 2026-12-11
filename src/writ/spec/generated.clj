@@ -7,6 +7,7 @@
   the target's source text and the spec a bundle carries (`evidence`), and
   holds the bundle's laws of those names to them (`regenerate`)."
   (:require [clojure.string :as str]
+            [clojure.walk :as walk]
             [writ.arity :as arity]
             [writ.hash :as hash]
             [writ.spec.graph :refer [ensures-laws graph-obligations total-laws]]
@@ -44,13 +45,29 @@
       (update :laws #(mapv (fn [l] (select-keys l [:name :prop])) %))
       (assoc :writ.spec/proof (select-keys (:writ.spec/proof e) [:decreases-via :ns]))))
 
+(defn- regex? [x] (instance? java.util.regex.Pattern x))
+
+(defn- encode-regexes
+  "x with each regex, which EDN cannot write, as (writ/regex source)."
+  [x]
+  (walk/postwalk #(if (regex? %) (list 'writ/regex (str %)) %) x))
+
+(defn- decode-regexes
+  "x with each (writ/regex source) a regex again."
+  [x]
+  (walk/postwalk #(if (and (seq? %) (= 'writ/regex (first %)) (= 2 (count %)) (string? (second %)))
+                    (re-pattern (second %))
+                    %)
+                 x))
+
 (defn evidence
   "What a bundle carries to make its generated laws again: the target's
   source text, the spec's entry as env reads it, and the names and
   helpers a law's proposition is read with (writ.spec.laws/spec-names,
-  and the spec's one-expression helpers)."
+  and the spec's one-expression helpers); a regex in them as
+  (writ/regex source)."
   [e source names helpers]
-  {:source source :env (env e) :names (assoc names :helpers helpers)})
+  (encode-regexes {:source source :env (env e) :names (assoc names :helpers helpers)}))
 
 (defn- stated-prop
   "Law prop as the check states it to the prover: read through the
@@ -88,7 +105,8 @@
     {:ok false :error :invalid-static-evidence :detail {:target (get-in ev [:env :target])}}
 
     :else
-    (let [_ (when-not (find-ns target) (require target))
+    (let [ev (decode-regexes ev)
+          _ (when-not (find-ns target) (require target))
           e (assoc (:env ev) :writ.spec/source (:source ev))
           static (static-check e)]
       (if-not (:ok static)
