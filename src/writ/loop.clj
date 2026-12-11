@@ -403,11 +403,30 @@
     (or (layout-problem body loops lp if-form bvec n)
         (recur-problem test continue exit))))
 
+(defn- unshadow
+  "The loop form with each binding that shadows one of params renamed,
+  the same way every time: the obligations quantify the fn's params and
+  the loop's bindings side by side, and a loop `n` read as the param `n`
+  would let the fn's :requires speak of the loop's `n`."
+  [loop-form params]
+  (let [[head bvec & body] loop-form
+        taken (set (filter symbol? (tree-seq coll? seq loop-form)))
+        fresh (fn [b] (first (remove taken (iterate #(symbol (str % "-loop")) (symbol (str b "-loop"))))))
+        rename (fn [form env] (reduce (fn [f [b r]] (l/subst-var f b r)) form env))
+        [bvec env] (reduce (fn [[out env] [b init]]
+                             (let [init (rename init env)]
+                               (if (and (symbol? b) (contains? (set params) b))
+                                 (let [r (fresh b)] [(conj out r init) (assoc env b r)])
+                                 [(conj out b init) (if (symbol? b) (dissoc env b) env)])))
+                           [[] {}]
+                           (partition 2 bvec))]
+    (apply list head bvec (map #(rename % env) body))))
+
 (defn- with-form
   "spec with the fn's params and loop body, from its defn form."
   [spec form]
   (let [{:keys [params body]} (defn-parts form)]
-    (assoc spec :params params :body (first body))))
+    (assoc spec :params params :body (unshadow (first body) params))))
 
 (defn- guard-candidates
   "Measures read off the loop's guard, in the spec's binding names."

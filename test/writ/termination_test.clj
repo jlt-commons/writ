@@ -391,3 +391,14 @@
           v (bundle/verify dropped)]
       (is (not (:ok v)))
       (is (re-find #"does not hold" (pr-str v))))))
+
+(deftest a-loop-binding-that-shadows-a-param-is-not-bound-by-its-requires
+  ;; the loop's n climbs for ever; :requires bounds only the param n
+  (let [linear (spec/check 'writ.spec-demo.loop-lemma-shadow-spec {:seed 42 :proof false})
+        via (spec/check 'writ.spec-demo.loop-lemma-shadow-spec {:seed 42})]
+    (is (not (:ok linear)))
+    (is (re-find #"recur does not decrease the loop measure" (:message linear)))
+    (is (not (:ok via)))
+    (is (= :failed (:status (law-result via 'climb:loop-decreases:1))))
+    (is (re-find #"n-loop" (:message via)))
+    (is (re-find #"`climb` may not terminate" (:error (law-result via 'climb:total))))))
