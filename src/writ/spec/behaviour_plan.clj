@@ -8,6 +8,7 @@
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
             [writ.spec.returns :as returns]
+            [writ.spec.routing :as routing]
             [writ.spec.static :refer [refines-of]]))
 
 ;; --- phrases ----------------------------------------------------------------------
@@ -149,7 +150,7 @@
          (when (seq route-laws)
            (str "\n    left to laws, where its tests do not decide an outcome: " (str/join ", " route-laws)))
          (apply str (for [{:keys [path why]} open]
-                      (str "\n    a path whose route writ cannot check, " why ": " (pr-str (:closed path))))))))
+                      (str "\n    a path whose route writ cannot check, " why ": " (routing/show path)))))))
 
 (defn- plan-loops
   "The loops of a behaviour graph, in the graph and in the code that

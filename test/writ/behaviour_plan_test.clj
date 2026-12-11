@@ -57,6 +57,13 @@
          "\n        ticket-desk:pay#cases  no two of its predicates hold of one result"
          "\n        ticket-desk:pay#route.1  where `sell` sends pay's result to :refused, it is not in :paid, over `sell`'s input")))
 
+(deftest the-plan-shows-a-path-it-cannot-check-in-the-sources-names
+  (let [p (spec/plan 'writ.spec-demo.ticket-peek-spec)]
+    (has p
+         "\n    a path whose route writ cannot check, its tests of pay's result mention more than it: [:refused (pay held)], when (= o :held)"
+         "where [o held] is (reserve order)")
+    (lacks p "p__" "hash-map")))
+
 (deftest the-plan-shows-steps-that-call-each-other
   (let [p (spec/plan 'writ.spec-demo.ticket-chain-spec)]
     (has p

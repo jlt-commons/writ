@@ -1188,6 +1188,26 @@
                        " on this path, so it must not be in " outcome
                        ", whose edge goes elsewhere: " (routing/show path))}))))
 
+(defn- law-shown
+  "How a law of ctx's is shown in a report, as its code reads it: the
+  closed form of each destructured name on the routing's paths, as a law
+  says it, to the name (:names), and each step's parameter a pattern in
+  its parameter list stands for, to the pattern (:params); nil when
+  there is none (writ.spec.report)."
+  [{:keys [defns routing]}]
+  (let [names (into {} (for [{:keys [path]} (:transitions routing)
+                             [k nm] (:names path)
+                             :let [k' (as-law-form k)]
+                             :when k']
+                         [k' nm]))
+        params (into {} (for [[_ {:keys [params]}] defns
+                              p params
+                              :let [pat (:writ/pattern (meta p))]
+                              :when pat]
+                          [p pat]))]
+    (when (or (seq names) (seq params))
+      {:names names :params params})))
+
 (defn depth-of
   "The most steps a walked run of behaviour spec e takes: the check's
   :depth, else the spec's, else default-depth."
@@ -1204,19 +1224,23 @@
   its upstream edges carry, composed from :in (`reach`); a step a loop or
   a nested spec leads to walks runs from :in, each at most (depth-of e
   opts) steps.  The step laws, `g:step[:o]:ensures`, `:when`, `:changes`
-  and `g:step:at`, range over the same inputs (step-law-laws)."
+  and `g:step:at`, range over the same inputs (step-law-laws).  Each law
+  carries :shown, how its report names the code's destructured values
+  (law-shown)."
   ([spec-ns e] (behaviour-laws spec-ns e {}))
   ([spec-ns e opts]
    (when (and (:behaviour-graph e) (entry-type e))
      (let [ctx (law-ctx e)
-           depth (depth-of e opts)]
-       (vec (concat
-              (for [[_ [step] :as entry] (map-indexed vector (:behaviour-graph e))
-                    law (if (nested? step)
-                          (:laws (nested-laws spec-ns ctx depth entry))
-                          (step-laws spec-ns ctx depth entry))]
-                law)
-              (route-laws ctx)))))))
+           depth (depth-of e opts)
+           shown (law-shown ctx)]
+       (cond->> (vec (concat
+                       (for [[_ [step] :as entry] (map-indexed vector (:behaviour-graph e))
+                             law (if (nested? step)
+                                   (:laws (nested-laws spec-ns ctx depth entry))
+                                   (step-laws spec-ns ctx depth entry))]
+                         law)
+                       (route-laws ctx)))
+         shown (mapv #(assoc % :shown shown)))))))
 
 ;; --- what check reads of the code, for check and for the plan ------------------------
 
