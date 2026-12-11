@@ -86,7 +86,7 @@
         (is (not (:ok result)))
         (is (= :unknown-lemma (:error result)))))
     (testing "an unsupported schema is not accepted"
-      (is (not (:ok (bundle/verify (assoc value :writ.bundle/schema-version 99)))))))
+      (is (not (:ok (bundle/verify (assoc value :writ.bundle/schema-version 99))))))))
 
 (deftest malformed-but-identified-bundles-are-rejected
   (is (= :invalid-bundle
@@ -104,7 +104,11 @@
     (is (:ok report) (:message report))
     (is (seq (:dependencies value)))
     (is (:ok result) (pr-str result))
-    (is (= 3 (count (:laws result))))))
+    ;; the spec's two laws, the totality of checkout, and its call to auth/charge
+    ;; keeping charge's :requires
+    (is (= '[the-right-password-pays-the-total a-wrong-password-pays-nothing
+             checkout:total checkout:keeps-requires]
+           (mapv :law (:laws result))))))
 
 (deftest alpha-equivalent-alias-laws-are-checked-references
   (let [value (exported)
@@ -121,7 +125,7 @@
                      (update value :laws
                              #(conj (vec %) (assoc alias :law 'alias/unknown :of 'unknown/law)))))]
       (is (not (:ok rejected)))
-      (is (= :alias-rejected (:error rejected)))))))
+      (is (= :alias-rejected (:error rejected))))))
 
 (deftest aliases-accept-renamed-assumption-backed-and-refined-propositions
   (let [path (str ".target/alias-assumptions-" (System/nanoTime) ".edn")
