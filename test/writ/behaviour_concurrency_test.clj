@@ -301,10 +301,18 @@
       (is (:ok r))
       (is (some #(re-find #"profile-page#before.*holds over the graph" %) (:behaviour-notes r)))
       (is (some #(re-find #"profile-page#leads-to.*holds over the graph" %) (:behaviour-notes r)))
-      (testing "a value pattern, walked over every order"
+      (testing "a value pattern, composed over every order the branches may run in, so it may be proved"
         (is (= :tested (:status (law r 'profile-page#never))))
-        (is (some #(re-find #"profile-page#never.*steps run at once on its runs, so it is read on every order they may run in" %)
-                  (:behaviour-notes r))))))
+        (is (not-any? #(re-find #"profile-page#never" %) (:behaviour-notes r)) (pr-str (:behaviour-notes r)))
+        (let [l (first (filter #(= 'profile-page#never (:name %))
+                               (bh/behaviour-laws 'writ.spec-demo.profile-page-runs-spec
+                                                  (get @registry 'writ.spec-demo.profile-page-runs-spec))))
+              p (pr-str (:prop l))]
+          (is (nil? (:walked l)))
+          (is (not (str/includes? p "brun")) p)
+          (is (str/includes? p "(fetch-user ") p)
+          (is (str/includes? p "(fetch-orders ") p))
+        (is (= :proved (:status (law (check 'writ.spec-demo.profile-page-runs-spec {:prove true}) 'profile-page#never)))))))
   (testing "an order the branches may run in breaks it"
     (let [r (check 'writ.spec-demo.profile-page-order-spec)]
       (is (not (:ok r)))
@@ -332,6 +340,16 @@
   (testing "code that never goes on from one of the steps any starts"
     (is (re-find #"the graph sends ask's :ok to \(any mirror-a mirror-b\), but no path of `run` does"
                  (:error (:static (check 'writ.spec-demo.mirror-spec {:target 'writ.spec-demo.mirror-first}))))))
+  (testing "a pattern over a race is composed for each step finishing first"
+    (require 'writ.spec-demo.mirror-runs-spec)
+    (let [r (check 'writ.spec-demo.mirror-runs-spec {:prove true})
+          ls (bh/behaviour-laws 'writ.spec-demo.mirror-runs-spec (get @registry 'writ.spec-demo.mirror-runs-spec))]
+      (is (:ok r) (:message r))
+      (doseq [nm '[mirror#never mirror#once]
+              :let [l (first (filter #(= nm (:name %)) ls))]]
+        (is (nil? (:walked l)) (str nm))
+        (is (not (str/includes? (pr-str (:prop l)) "brun")) (str nm))
+        (is (contains? #{:proved :tested} (:status (law r nm))) (str nm)))))
   (testing "a walk goes on from each step in turn"
     (let [m (#'brun/machine-of 'writ.spec-demo.mirror-spec (get @registry 'writ.spec-demo.mirror-spec) #{})]
       (is (= [[:served {:body "from a"}] [:served {:body "from b"}]]
