@@ -338,7 +338,7 @@
 (defn- law-tested
   "Law's trials, qp its proposition qualified, with its flags carried."
   [{:keys [ctx trials seed max-size]}
-   {:keys [name explain graph total totality lemma step-of witness guard-law example termination] f :fn} qp]
+   {:keys [name explain graph total totality lemma step-of witness guard-law example termination shown] f :fn} qp]
   (cond-> (let [t (System/nanoTime)
                 cut-offs (atom [])
                 ;; a law whose walk of a behaviour graph was cut off
@@ -356,6 +356,7 @@
                     r)]
             (assoc r :prop qp :test-ms (quot (- (System/nanoTime) t) 1000000)))
     explain (assoc :explain explain)
+    shown (assoc :shown shown)
     graph (assoc :graph graph)
     step-of (assoc :step-of step-of)
     guard-law (assoc :guard-law true)

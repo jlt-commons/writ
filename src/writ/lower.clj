@@ -246,18 +246,46 @@
     (map? pat) (map-overlap pat)
     :else nil))
 
+(defn- pattern-names
+  "The names destructuring pattern pat binds, as the source writes them."
+  [pat]
+  (set (for [s (tree-seq coll? seq pat)
+             :when (and (symbol? s) (not= '& s))
+             n [s (symbol (name s))]]
+         n)))
+
+(defn- with-source
+  "Expanded binding pairs of pattern pat over init, each name the source
+  binds marked :writ/source {:pattern pat :whole g}: the pattern it
+  comes from and g, the fresh name bound to init (none when init is a
+  param, which a pattern in a parameter list takes apart).  A message
+  shows such a name by itself, not by what the expansion binds it to."
+  [pat init pairs]
+  (let [names (pattern-names pat)
+        whole (when-not (:writ/param (meta init)) (ffirst pairs))
+        src {:pattern pat :whole whole}]
+    (mapv (fn [[b i]]
+            [(if (contains? names b) (vary-meta b assoc :writ/source src) b) i])
+          pairs)))
+
 (defn- destructure-bindings
   "Expand a binding vector with clojure.core/destructure, which compiles
   :as, &, keys/strs/syms and nesting into plain sequential lets and
-  preserves binder metadata."
+  preserves binder metadata.  Each pair is expanded alone, as destructure
+  does, so each name a pattern binds is marked with its pattern
+  (with-source)."
   [bvec]
-  (let [d (clojure.core/destructure bvec)]
-    (mapv (fn [i]
-            (let [b (nth d (* 2 i))]
-              (when-not (valid-binding-symbol? b)
-                (bad-binding! b "a let/loop binder"))
-              [b (nth d (inc (* 2 i)))]))
-          (range (quot (count d) 2)))))
+  (when (odd? (count bvec)) (clojure.core/destructure bvec))
+  (vec (mapcat (fn [[pat init]]
+                 (let [d (clojure.core/destructure [pat init])
+                       pairs (mapv (fn [i]
+                                     (let [b (nth d (* 2 i))]
+                                       (when-not (valid-binding-symbol? b)
+                                         (bad-binding! b "a let/loop binder"))
+                                       [b (nth d (inc (* 2 i)))]))
+                                   (range (quot (count d) 2)))]
+                   (if (symbol? pat) pairs (with-source pat init pairs))))
+               (partition 2 bvec))))
 
 (defn- param-syms [params]
   (when-not (vector? params)
@@ -303,12 +331,14 @@
   "A parameter vector with each destructuring pattern replaced by a fresh
   name, and the body wrapped in a let that takes the pattern apart, which
   is what clojure.core/fn does: [[params] body].  The fresh name keeps the
-  pattern's metadata, so a type given to the pattern types it."
+  pattern's metadata, so a type given to the pattern types it, and is
+  marked :writ/param, with the pattern as :writ/pattern, so a message can
+  show the pattern in its place."
   [params body]
   (if (or (not (vector? params))
           (every? #(or (symbol? %) (nil? %)) params))
     [params body]
-    (let [ps (mapv #(if (or (symbol? %) (nil? %)) % (with-meta (gensym "p__") (meta %))) params)
+    (let [ps (mapv #(if (or (symbol? %) (nil? %)) % (with-meta (gensym "p__") (assoc (meta %) :writ/param true :writ/pattern %))) params)
           binds (vec (mapcat (fn [p q] (when-not (= p q) [p q])) params ps))]
       [ps (list (list* 'let binds body))])))
 
@@ -317,15 +347,15 @@
   ;; position; an unnamed fn still has its params and body.
   (let [tail (rest form)
         [nm tail] (if (symbol? (first tail)) [(first tail) (rest tail)] [nil tail])
-        [params body] (plain-params (first tail) (rest tail))]
-    (let [ps (param-syms params)]
-      {:op :fn
-       :name nm
-       :params ps
-       :writ/arity (arity-of-params params)
-       :body (binding [*locals* (into (cond-> *locals* nm (conj nm))
-                                      (remove nil?) ps)]
-               (lower-do body))})))
+        [params body] (plain-params (first tail) (rest tail))
+        ps (param-syms params)]
+    {:op :fn
+     :name nm
+     :params ps
+     :writ/arity (arity-of-params params)
+     :body (binding [*locals* (into (cond-> *locals* nm (conj nm))
+                                    (remove nil?) ps)]
+             (lower-do body))}))
 
 (defn- lower-bindings
   "Lower destructured binding pairs in order: each init sees the binders
@@ -436,7 +466,7 @@
         ;; as clojure.core/loop: a destructured binding is one slot, a
         ;; fresh name the recur rebinds, destructured in the body
         pats (take-nth 2 bvec)
-        slots (mapv #(if (symbol? %) % (gensym "loop__")) pats)
+        slots (mapv #(if (symbol? %) % (with-meta (gensym "loop__") {:writ/param true})) pats)
         destructured (vec (mapcat (fn [p s] (when-not (symbol? p) [p s])) pats slots))
         body (if (seq destructured) [(list* 'let destructured body)] body)
         [pairs body-ast] (lower-bindings (destructure-bindings (vec (interleave slots (take-nth 2 (rest bvec))))) body)]
