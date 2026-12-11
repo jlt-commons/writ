@@ -109,6 +109,7 @@
       (= "" suffix) (str "every result is in " (if (next outs) "one of its outcomes, " "its outcome, ") (either outs))
       (str/starts-with? suffix "#cases") "no two of its predicates hold of one result"
       (str/starts-with? suffix "#route") (route-about routing step suffix)
+      (= "#loop" suffix) "what comes round its loop to it is of its type again"
       (str/ends-with? suffix "#same") (str "what takes :" (second (re-find #"^:(.*)#same$" suffix)) " is passed on unchanged")
       (str/starts-with? suffix ":")
       (str "some input gives " (or (some #(when (= suffix (str ":" (name %))) (str %)) outs) suffix))
@@ -119,6 +120,9 @@
   [e depth i step r]
   (cond
     (:none r) (str "no laws over what reaches it: " (:none r) "; an ann of its input gives it some")
+    (:loop-root r) (str "laws over any " (pr-str (:type r))
+                        (when (:hyp (ffirst (:paths r))) " that meets its `at`")
+                        ", what reaches it from :in and round its loop, composed, so they may be proved")
     (:walk r) (str "laws walk runs from :in through the real fns, as " (:walk r)
                    ", so they are only tested; a run cut off at :depth " depth " is inconclusive, which fails")
     (zero? i) "laws over :in, composed, so they may be proved"
@@ -126,11 +130,13 @@
     (str "laws over its ann's type, " (pr-str (:type r)) ", so they may be proved")
     :else (let [ps (:paths r)
                 ups (distinct (map (comp :from last) ps))
-                roots (distinct (keep #(when (:root (first %)) (:from (first %))) ps))
+                roots (distinct (keep #(when (= :nested (:root (first %))) (:from (first %))) ps))
+                loops (distinct (keep #(when (= :loop (:root (first %))) (:from (first %))) ps))
                 from-in? (some #(not (:root (first %))) ps)
                 shown (str/join " and " (concat (when from-in? [":in"])
                                                 (when (seq roots)
-                                                  [(str "the interface of " (outcomes-shown roots) ", not its code")])))]
+                                                  [(str "the interface of " (outcomes-shown roots) ", not its code")])
+                                                (for [l loops] (str "what reaches " l ", the root of its loop"))))]
             (str "laws over what " (outcomes-shown ups) (if (next ups) " pass" " passes") " on, composed from " shown " ("
                  (count ps) (if (next ps) " paths" " path") "), so they may be proved"))))
 
@@ -167,12 +173,20 @@
   (if (and (empty? graph-loops) (empty? code-loops))
     "\n  loops: none"
     (str "\n  loops"
-         (apply str (for [[c passes?] graph-loops]
+         (apply str (for [[c passes? root at?] graph-loops]
                       (str "\n    " (str/join " -> " c)
-                           (if passes?
+                           (cond
+                             passes?
                              (str ", which passes on its input unchanged (the #same laws), so the steps on it"
                                   " compose over the paths that do not go round it")
-                             (str ", which changes what it passes on: the steps it leads to walk runs, each cut off at :depth "
+                             root
+                             (str ", which changes what it passes on; at `" root "`, its root, what comes round is"
+                                  " any value of its type" (when at? " that meets its `at`")
+                                  ", so the steps after it compose from there, and " root "#loop"
+                                  (when at? " and its `at` law") " show" (when-not at? "s") " the loop keeps that")
+                             :else
+                             (str ", which changes what it passes on, and no step on it has a type to range over"
+                                  " (the first step, or one with an ann): the steps it leads to walk runs, each cut off at :depth "
                                   depth ", and a law a cut-off run decides is inconclusive")))))
          (apply str (for [[f {:keys [bounded why]}] code-loops]
                       (if bounded

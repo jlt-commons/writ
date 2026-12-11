@@ -80,11 +80,14 @@
          "\n  routing: the driver `run`, found by its name; every edge is a route it takes, and it takes no other"
          "\n  loops"
          "\n    `run` loops over its states, which bound it: no path through it comes back to a state, so it stops"))
-  (testing "a graph loop that changes its value walks the steps after it"
+  (testing "a graph loop that changes its value composes the steps after it from its root"
     (has (spec/plan 'writ.spec-demo.ticket-spin-spec)
-         "\n    reserve -> reserve, which changes what it passes on: the steps it leads to walk runs, each cut off at :depth"
+         "\n    reserve -> reserve, which changes what it passes on; at `reserve`, its root, what comes round is any value of its type, so the steps after it compose from there, and reserve#loop shows the loop keeps that"
          "\n    `run` loops: its loop comes back to a state it was in"
          "; check passes it only if it descends or has a :decreases measure"))
+  (testing "one whose values writ cannot read walks the steps after it"
+    (has (spec/plan 'writ.spec-demo.drift-spec)
+         "\n    circle -> circle, which changes what it passes on, and no step on it has a type to range over"))
   (testing "a graph loop that passes its input on composes"
     (has (spec/plan 'writ.spec-demo.orbit-spec)
          "which passes on its input unchanged (the #same laws), so the steps on it compose over the paths that do not go round it"

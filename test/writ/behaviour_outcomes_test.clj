@@ -160,17 +160,17 @@
 
 (deftest a-run-cut-off-is-inconclusive
   (testing "an odd count circles for ever: the law is not passed"
-    (let [r (spec/check 'writ.spec-demo.spiral-spec {:seed 42 :adequacy false})
-          l (law r 'spiral:circle)]
+    (let [r (spec/check 'writ.spec-demo.drift-spec {:seed 42 :adequacy false})
+          l (law r 'drift:circle)]
       (is (not (:ok r)))
       (is (= :inconclusive (:status l)) (:message r))
       (is (re-find #"took 50 steps without reaching an outcome in :out, at step `circle` \(raise :depth or check for a loop\)"
                    (:why l)))
-      (is (str/includes? (:message r) "law `spiral:circle` is inconclusive") (:message r))
-      (is (= :witnessed (:status (law r 'spiral:circle:landed))) (:message r))))
+      (is (str/includes? (:message r) "law `drift:circle` is inconclusive") (:message r))
+      (is (= :witnessed (:status (law r 'drift:circle:landed))) (:message r))))
   (testing "the check's :depth wins over the spec's"
-    (let [r (spec/check 'writ.spec-demo.spiral-spec {:seed 42 :adequacy false :depth 20})]
-      (is (re-find #"took 20 steps" (:why (law r 'spiral:circle)))))))
+    (let [r (spec/check 'writ.spec-demo.drift-spec {:seed 42 :adequacy false :depth 20})]
+      (is (re-find #"took 20 steps" (:why (law r 'drift:circle)))))))
 
 (deftest depth-is-checked
   (is (re-find #":depth is the most steps a run of the graph takes, a positive integer"

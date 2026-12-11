@@ -14,7 +14,6 @@
   a map of known shape, arithmetic and predicates, `assoc`, `if`.  Any
   other form is Any.  `join` is the shape both of two values have."
   (:require [writ.kind :as kind]
-            [writ.spec.fit :refer [type-env-of]]
             [writ.spec.prop :as prop]
             [writ.spec.surface :refer [registry]]))
 
@@ -22,8 +21,8 @@
 
 (def ^:private base-tests
   "The test of a value of each base type, as a fn of the value's form."
-  {'Int (fn [v] (list 'int? v))
-   'Nat (fn [v] (list 'and (list 'int? v) (list '<= 0 v)))
+  {'Int (fn [v] (list 'integer? v))
+   'Nat (fn [v] (list 'and (list 'integer? v) (list '<= 0 v)))
    'String (fn [v] (list 'string? v))
    'Keyword (fn [v] (list 'keyword? v))
    'Symbol (fn [v] (list 'symbol? v))
@@ -96,7 +95,8 @@
   "In a law: is v of type t, read at spec spec-ns's types?"
   [spec-ns t v]
   (let [tenv (or (get @tenvs spec-ns)
-                 (let [te (type-env-of (get @registry spec-ns) spec-ns)]
+                 ;; writ.spec.fit reads the plan, which reads this: resolved when a law runs
+                 (let [te ((requiring-resolve 'writ.spec.fit/type-env-of) (get @registry spec-ns) spec-ns)]
                    (swap! tenvs assoc spec-ns te)
                    te))]
     (prop/conforms? t v tenv)))
@@ -160,7 +160,7 @@
       (let [h (head f)]
         (cond
           (and (= 'get h) (= 3 (count f)) (keyword? (nth f 2))) (key-of (ty (second f)) (nth f 2))
-          (and (= 'assoc h) (odd? (count f)) (map? (ty (second f))) (every? keyword? (take-nth 2 (drop 2 f))))
+          (and (= 'assoc h) (even? (count f)) (map? (ty (second f))) (every? keyword? (take-nth 2 (drop 2 f))))
           (into (ty (second f)) (for [[k x] (partition 2 (drop 2 f))] [k (ty x)]))
           (and (= 'if h) (<= 3 (count f) 4)) (join (ty (nth f 2)) (if (= 4 (count f)) (ty (nth f 3)) 'Unit))
           (contains? int-ops h) (if (every? #(contains? '#{Int Nat} (ty %)) (rest f)) 'Int 'Any)

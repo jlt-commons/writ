@@ -130,14 +130,22 @@
       (let [{:keys [prop]} (law-of 'writ.spec-demo.orbit-spec 'orbit:circle:again#same)]
         (is (mentions? prop 'launch))
         (is (mentions? prop 'circle)))))
-  (testing "a loop that changes what it passes on leaves the steps after it to the walk, and the report says so"
+  (testing "a loop that changes what it passes on is composed from its root, the first step, over :in's type"
     (let [{:keys [prop walked]} (law-of 'writ.spec-demo.ticket-spin-spec 'ticket-spin:pay)]
-      (is (= "a loop leads to it, reserve -> reserve" walked))
+      (is (nil? walked))
+      (is (= '[reserve__in {:seat Int, :paid Int}] (second prop)))
+      (is (not (mentions? prop `bh/visits-tagged?)))
+      (is (empty? (bh/reach-notes (entry 'writ.spec-demo.ticket-spin-spec)))))
+    (testing "and that the loop keeps that type is a law"
+      (let [{:keys [prop]} (law-of 'writ.spec-demo.ticket-spin-spec 'ticket-spin:reserve#loop)]
+        (is (mentions? prop 'reserve))
+        (is (mentions? prop '(integer? (get in__2 :seat)))))))
+  (testing "a loop whose values writ cannot read still walks, and the report says so"
+    (let [{:keys [prop walked]} (law-of 'writ.spec-demo.drift-spec 'drift:circle)]
+      (is (= "a loop leads to it, circle -> circle" walked))
       (is (mentions? prop `bh/visits-tagged?))
-      (is (some #(str/includes? % "step `pay`: a loop leads to it, reserve -> reserve, so its laws walk the graph")
-                (bh/reach-notes (entry 'writ.spec-demo.ticket-spin-spec))))))
-  (testing "and the first step too, when what comes round to it is more than :in"
-    (is (= "a loop leads to it, reserve -> reserve" (:walked (law-of 'writ.spec-demo.ticket-spin-spec 'ticket-spin:reserve))))))
+      (is (some #(str/includes? % "step `circle`: a loop leads to it, circle -> circle, so its laws walk the graph")
+                (bh/reach-notes (entry 'writ.spec-demo.drift-spec)))))))
 
 (deftest a-loop-that-passes-on-its-input-has-composed-laws
   (let [r (spec/check 'writ.spec-demo.orbit-spec {:seed 42 :adequacy false})
@@ -164,11 +172,7 @@
                 ;; through validate-session's (seq (:token session)), a String
                 writ.spec-demo.onboarding-spec writ.spec-demo.signup-spec writ.spec-demo.signup-every-spec]]
       (let [r (spec/check s {:seed 42 :adequacy false :kernel {:budget-ms 600000}})
-            tried (remove #(or (= :not-attempted (get-in % [:kernel :reason]))
-                               ;; the model's Int is any integer, and int? a long's test, so the
-                               ;; kernel cannot show an Int field of an :out shape is int?
-                               (and (str/ends-with? (str (:law %)) ":out") (mentions? (:prop %) 'int?)))
-                          (:laws r))]
+            tried (remove #(= :not-attempted (get-in % [:kernel :reason])) (:laws r))]
         (is (seq tried) (str s))
         (doseq [l tried]
           (is (= :kernel-checked (get-in l [:kernel :status])) (str (:law l) " " (get-in l [:kernel :detail]))))))))

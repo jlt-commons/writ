@@ -805,13 +805,56 @@
                           (returns/step-returns (:target e) step defns {:steps (step-fns e)}))]
            (and (seq os) (every? #(in? (second (:closed %))) os))))))
 
+(defn- step-edges
+  "The edges of e's graph between steps, as [from outcome to]."
+  [e]
+  (for [[s edges] (:behaviour-graph e), [o t] edges :when (symbol? t)] [s o t]))
+
+(declare edge-shapes)
+
+(defn- carrier
+  "The type the inputs of step range over when it is a loop's root: :in
+  for the first step, else the parameter of its ann of one, else the
+  shape inferred for what reaches it (edge-shapes), when that says more
+  than Any; nil for a nested spec."
+  [{:keys [e] :as ctx} step]
+  (cond (nested? step) nil
+        (= step (ffirst (:behaviour-graph e))) (entry-type e)
+        (= 1 (count (:params (get (:anns e) step)))) (first (:params (get (:anns e) step)))
+        :else (let [t (get-in (if-let [d (:shapes ctx)] @d (edge-shapes ctx)) [:in step])]
+                (when-not (iface/any?* t) t))))
+
+(defn- loop-roots*
+  "step -> its type, for each step on a loop that may change what it
+  passes round whose inputs have a type to range over (carrier).  What
+  reaches such a step is any value of its type that meets its `at`, the
+  loop's invariant: the steps after it compose from there, and laws show
+  the loop keeps the invariant (loop-laws)."
+  [{:keys [e] :as ctx}]
+  (let [es (step-edges e)
+        changing (remove (fn [[a o _]] (and (not (nested? a)) (passes-on? ctx a o))) es)
+        on-loop (set (for [[a _ b] changing
+                           :when (contains? (reachable es b) a)
+                           x (reachable es b)
+                           :when (contains? (reachable es x) a)]
+                       x))]
+    (into {} (for [x on-loop :let [t (carrier ctx x)] :when t] [x t]))))
+
+(defn- loop-roots
+  "loop-roots*, read once a ctx (law-ctx keeps it)."
+  [ctx]
+  (if-let [d (:loop-roots ctx)] @d (loop-roots* ctx)))
+
 (defn- loop-into
   "A loop among the steps that lead to step that may change what it
   passes round, as a list of steps, or nil.  A loop whose every edge
   passes on its input unchanged (passes-on?) brings the steps on it no
-  input that did not reach them by a path that does not go round it."
+  input that did not reach them by a path that does not go round it,
+  and one through a loop root (loop-roots) is cut there: what reaches
+  the root is its invariant's."
   [{:keys [e] :as ctx} step]
-  (let [es (for [[s edges] (:behaviour-graph e), [o t] edges :when (symbol? t)] [s o t])
+  (let [roots (loop-roots ctx)
+        es (remove (fn [[_ _ b]] (contains? roots b)) (step-edges e))
         ups (set (filter #(contains? (reachable es %) step) (map first (:behaviour-graph e))))
         es (filter (fn [[a _ b]] (and (ups a) (ups b))) es)
         changes (remove (fn [[a o b]] (and (not (nested? a)) (contains? (reachable es b) a) (passes-on? ctx a o))) es)
@@ -841,24 +884,61 @@
        :explain (str s "'s " o " goes round a loop, which brings the steps on it nothing new only if "
                      s " passes on the input it was given, unchanged")})))
 
+(declare step-law-items)
+
+(defn- invariant
+  "The preds of the `at` of step, its own and every step's, joined."
+  [{:keys [e gname]} step]
+  (some #(when (= :at (:kind %)) (:preds %)) (step-law-items e gname step)))
+
+(defn- loop-root
+  "The first hop of a path that starts at loop root step: what reaches it
+  is any value of its type, named :var, that meets its `at` (:hyp)."
+  [ctx step]
+  (let [v (symbol (str step "__in"))
+        inv (invariant ctx step)
+        hyps (map #(apply-pred % [v] 1) inv)]
+    (cond-> {:from step :root :loop :var v :type (get (loop-roots ctx) step)}
+      (seq hyps) (assoc :hyp (if (next hyps) (cons 'and hyps) (first hyps))))))
+
+(def ^:private ^:dynamic *rooting*
+  "The loop roots whose arrivals are being composed, so composing them
+  does not ask again."
+  #{})
+
+(declare arrivals)
+
 (defn- paths-into
   "The paths from the first step to step, each a vector of hops, or
   {:walk why} when they are not a finite few.  Only paths that come to
   no step twice: a loop that passes on its input brings nothing more."
   [{:keys [e] :as ctx} step]
-  (let [entry (ffirst (:behaviour-graph e))]
+  (let [entry (ffirst (:behaviour-graph e))
+        roots (loop-roots ctx)]
     (if-let [c (loop-into ctx step)]
       {:walk (str "a loop leads to it, " (str/join " -> " c))}
       (letfn [(into-step [s seen]
                 (if (= s entry)
                   [[]]
                   (for [h (hops-into ctx s)
-                        :when (not (contains? seen (:from h)))
-                        ;; a path through a nested spec starts at its interface
-                        p (if (:root h) [[]] (into-step (:from h) (conj seen (:from h))))]
+                        :let [lr (get roots (:from h))]
+                        :when (or lr (:root h) (not (contains? seen (:from h))))
+                        ;; a path through a nested spec starts at its interface,
+                        ;; one through a loop's root at its invariant
+                        p (cond (:root h) [[]]
+                                lr [[(loop-root ctx (:from h))]]
+                                :else (into-step (:from h) (conj seen (:from h))))]
                     (conj p h))))]
-        (let [ps (vec (take (inc max-paths) (into-step step #{step})))]
-          (cond (some :unstated (apply concat ps)) {:none (:unstated (first (filter :unstated (apply concat ps))))}
+        (let [ps (vec (take (inc max-paths) (into-step step #{step})))
+              ;; a loop root stands in for what comes round its loop only where
+              ;; what arrives at it is composed too
+              open-root (first (for [r (distinct (keep #(when (= :loop (:root (first %))) (:from (first %))) ps))
+                                     :when (not (contains? *rooting* r))
+                                     :when (not (:paths (binding [*rooting* (conj *rooting* r)] (arrivals ctx r))))]
+                                 r))]
+          (cond open-root {:walk (str "a loop leads to it through " open-root
+                                      ", and what reaches " open-root " is not composed")}
+                (some :unstated (apply concat ps)) {:none (:unstated (first (filter :unstated (apply concat ps))))}
                 (empty? ps) {:walk "no path from the first step reaches it"}
                 (> (count ps) max-paths) {:walk (str "more than " max-paths " paths lead to it")}
                 :else {:paths ps}))))))
@@ -895,7 +975,28 @@
 (defn- relies-of
   "The nested specs whose interfaces the paths of reach r start at."
   [r]
-  (set (keep #(when (:root (first %)) (:from (first %))) (:paths r))))
+  (set (keep #(when (= :nested (:root (first %))) (:from (first %))) (:paths r))))
+
+(defn- arrivals
+  "What reaches loop root step, as paths: :in, for the first step, and
+  each path from a root into it, its own invariant's among them, which
+  the loop laws range over: the base and the step of an induction round
+  the loop."
+  [{:keys [e] :as ctx} step]
+  (let [entry (ffirst (:behaviour-graph e))
+        roots (loop-roots ctx)
+        from-root (fn [h] (cond (:root h) [h]
+                                (get roots (:from h)) [(loop-root ctx (:from h)) h]))
+        ;; the hops into step, each back to a root, else through paths-into's walk
+        ups (for [h (hops-into ctx step)]
+              (if-let [r (from-root h)]
+                {:paths [r]}
+                (let [up (paths-into ctx (:from h))]
+                  (if (:paths up) {:paths (mapv #(conj % h) (:paths up))} up))))
+        ps (vec (concat (when (= step entry) [[]]) (mapcat :paths ups)))]
+    (if-let [bad (first (remove :paths ups))]
+      bad
+      {:paths ps :binders (binders-of e ps) :type (entry-type e)})))
 
 (defn- reach
   "How step's laws range over what reaches it: {:type T} for the first
@@ -904,6 +1005,12 @@
   [ctx i step]
   (let [{:keys [e]} ctx]
     (cond
+      ;; a loop's root: any value of its type that meets its invariant
+      (and (contains? (loop-roots ctx) step)
+           (:paths (binding [*rooting* (conj *rooting* step)] (arrivals ctx step))))
+      (let [r (loop-root ctx step)]
+        {:type (:type r) :paths [[r]] :binders [(:var r) (:type r)] :loop-root step
+         :arrivals (binding [*rooting* (conj *rooting* step)] (arrivals ctx step))})
       ;; what comes round a loop to the first step is more than :in
       (and (zero? i) (loop-into ctx step))
       {:walk (str "a loop leads to it, " (str/join " -> " (loop-into ctx step)))}
@@ -1075,9 +1182,11 @@
   times, and then Any for what has not settled."
   [{:keys [e] :as ctx}]
   (let [graph (:behaviour-graph e)
-        start {(ffirst graph) (entry-type e)}
+        start {(ffirst graph) (or (entry-type e) 'Any)}
+        ;; a step nothing has reached yet hands nothing on
         values (fn [ins]
                  (into {} (for [[s edges] graph
+                                :when (contains? ins s)
                                 [o t] (if (nested? s)
                                         (for [o (keys edges)] [o (inner-shape s o)])
                                         (step-values ctx s edges (get ins s)))]
@@ -1085,7 +1194,7 @@
         ins-of (fn [vals ins]
                  (reduce (fn [acc [s edges]]
                            (reduce (fn [acc [o t]]
-                                     (if (symbol? t)
+                                     (if (and (symbol? t) (contains? ins s))
                                        (update acc t iface/join (carried ctx s t (get ins s) (get vals [s o])))
                                        acc))
                                    acc edges))
@@ -1105,7 +1214,7 @@
   where there is no code to read."
   [{:keys [e defns] :as ctx}]
   (let [derived (delay (when defns
-                         (let [{:keys [values]} (edge-shapes ctx)]
+                         (let [{:keys [values]} (if-let [d (:shapes ctx)] @d (edge-shapes ctx))]
                            (reduce (fn [acc [s edges]]
                                      (reduce (fn [acc [o t]]
                                                (if (keyword? t) (update acc t iface/join (get values [s o])) acc))
@@ -1301,13 +1410,37 @@
   closed by closure: {:laws [...] :notes [why ...]}."
   [spec-ns {:keys [e gname] :as ctx} depth step edges r closure]
   (reduce (fn [acc it]
-            (let [{:keys [laws note]} (item-laws ctx {:spec-ns spec-ns :depth depth :step step :edges edges
+            (let [;; a loop root's `at` is its invariant: it ranges over what arrives
+                  ;; at the root, :in and what comes round the loop
+                  [r closure] (if (and (= :at (:kind it)) (:arrivals r))
+                                [(:arrivals r) (first (step-props spec-ns ctx step (:arrivals r) depth))]
+                                [r closure])
+                  {:keys [laws note]} (item-laws ctx {:spec-ns spec-ns :depth depth :step step :edges edges
                                                       :r r :closure closure}
                                                  it)]
               (cond-> (update acc :laws into laws)
                 note (update :notes conj (str "`" (:name it) "` is not checked: " note)))))
           {:laws [] :notes []}
           (concat (step-law-items e gname step) (out-items ctx step))))
+
+(defn- loop-laws
+  "The law of loop root step, of reach r, that the loop keeps its type:
+  `g:step#loop`, that every value that comes round to it, from any value
+  of its type that meets its invariant, is of its type again.  With its
+  `at` law, over the same arrivals, it is the step of an induction round
+  the loop; :in, of its type, is the base."
+  [spec-ns {:keys [gname] :as ctx} depth step r]
+  (let [t (:type r)
+        ps (vec (remove empty? (:paths (:arrivals r))))]
+    (when (and (seq ps) (not (iface/any?* t)))
+      (let [ar {:paths ps :binders (binders-of (:e ctx) ps) :type (entry-type (:e ctx))}
+            [closure] (step-props spec-ns ctx step ar depth)]
+        [{:name (symbol (str gname ":" step "#loop"))
+          :oid (str "behaviour." gname "." step ".loop")
+          :prop (closure (fn [x] (iface/shape-test spec-ns t x)))
+          :explain (str "the steps after the loop through " step " range over any " (pr-str t)
+                        (when (invariant ctx step) " that meets its `at`")
+                        ", so what comes round to " step " must be one again")}]))))
 
 (defn- with-relies
   "Laws, each marked with the nested specs whose interfaces reach r's
@@ -1344,7 +1477,8 @@
     (with-relies r
       (concat (cond walk (map #(assoc % :walked walk) laws)
                     (:none r) laws
-                    :else (concat laws (same-laws ctx step closure)))
+                    :else (concat laws (same-laws ctx step closure)
+                                  (when (:loop-root r) (loop-laws spec-ns ctx depth step r))))
               (:laws (step-law-laws spec-ns ctx depth step edges r closure))))))
 
 (defn- nested-laws
@@ -1364,7 +1498,9 @@
               :preds (predicates e (refines-of e))
               :routing routed
               :pairs (into {} (for [s (step-fns e)] [s (pairs? e defns s)]))}]
-     (assoc ctx :interface (delay (interface-shapes ctx))))))
+     (let [ctx (assoc ctx :shapes (delay (edge-shapes ctx)))]
+       (assoc ctx :interface (delay (interface-shapes ctx))
+                  :loop-roots (delay (loop-roots* ctx)))))))
 
 (defn reach-notes
   "What the report says of behaviour spec e's steps whose laws do not
@@ -1488,14 +1624,19 @@
 ;; --- the plan: what check reads, gathered for writ.spec.behaviour-plan -----------------
 
 (defn- graph-loops
-  "The loops of e's graph, each [cycle passes?]: passes? when every edge
-  on it passes on its input unchanged (passes-on?)."
+  "The loops of e's graph, each [cycle passes? root at?]: passes? when
+  every edge on it passes on its input unchanged (passes-on?), root the
+  step on it what comes round is composed from (loop-roots), or nil, and
+  at? whether the root has an `at`, its invariant."
   [e ctx]
   (let [es (for [[s edges] (:behaviour-graph e), [o t] edges :when (symbol? t)] [s o t])
         cycles (distinct (keep #(find-cycle es %) (map first (:behaviour-graph e))))
         passes? (fn [[a b]] (some (fn [[s o t]] (and (= s a) (= t b) (not (nested? a)) (passes-on? ctx a o))) es))]
-    (for [c (vals (into {} (map (fn [c] [(set c) c]) cycles)))]
-      [c (boolean (and ctx (every? passes? (map vector c (rest c)))))])))
+    (for [c (vals (into {} (map (fn [c] [(set c) c]) cycles)))
+          :let [roots (when ctx (loop-roots ctx))]]
+      (let [root (first (filter #(contains? roots %) c))]
+        [c (boolean (and ctx (every? passes? (map vector c (rest c)))))
+         root (boolean (and root (invariant ctx root)))]))))
 
 (defn- describe-step
   "Step at index i of the graph, with edges, as describe gives it."
