@@ -1102,29 +1102,22 @@
           (concat (step-law-items e gname step) (out-items ctx step))))
 
 (defn value-laws
-  "The step laws of step of behaviour spec e as tests of the values a
-  recorded run kept there (writ.spec.recorded): [{:name :kind :outcome
-  :needs :explain :test}], :outcome nil for every outcome, :test the form
-  of a fn of the value that reached the step and what it passed on,
-  :needs which of the two, #{:in :out}, it reads.  The laws' own
-  predicates, frames and explanations, so a recorded value is held to
-  what the step's laws say.  Given ctx, the laws' context (law-ctx, with
-  :spec-ns), also the :out laws of its edges to the spec's outcomes,
-  `g:step:o:out`, a join's included; a join has no other step laws."
-  ([e step] (value-laws e step nil))
-  ([e step ctx]
-   (let [[x v] ['in__rec 'out__rec]
-         ;; a join's laws are its :out laws (join-laws)
-         items (concat (when-not (bgraph/join-step? step) (step-law-items e (graph-name e) step))
-                       (when ctx (out-items ctx step)))]
-     (for [it items
-           :let [{:keys [kind pred]} it]]
-       {:name (:name it) :kind kind :outcome (:outcome it)
-        :needs (cond (= :out kind) #{:out}
-                     (or (= :at kind) (and (= :when kind) (< (if (seq? pred) (count (second pred)) 1) 2))) #{:in}
-                     :else #{:in :out})
-        :explain (step-law-explain it (if (bgraph/join-step? step) (bgraph/join-shown e step) step))
-        :test (list 'fn [x v] (if (= :at kind) (result-body nil step nil it x) (check-of it pred x v)))}))))
+  "The laws of step of behaviour spec e as tests of the values a recorded
+  run kept there (writ.spec.recorded), ctx the laws' context (law-ctx,
+  with :spec-ns): [{:name :kind :outcome :needs :explain :test}], :test
+  a fn form of the value that reached the step and what it passed on,
+  :needs which of the two, #{:in :out}, it reads.  Its step laws and
+  the :out laws of its edges to the spec's outcomes, as the laws make
+  them; a join has only the latter."
+  [e step ctx]
+  (for [it (concat (when-not (bgraph/join-step? step) (step-law-items e (graph-name e) step)) (out-items ctx step))
+        :let [{:keys [kind pred]} it, [x v] ['in__rec 'out__rec]]]
+    {:name (:name it) :kind kind :outcome (:outcome it)
+     :needs (cond (= :out kind) #{:out}
+                  (or (= :at kind) (and (= :when kind) (< (if (seq? pred) (count (second pred)) 1) 2))) #{:in}
+                  :else #{:in :out})
+     :explain (step-law-explain it (if (bgraph/join-step? step) (bgraph/join-shown e step) step))
+     :test (list 'fn [x v] (if (= :at kind) (result-body nil step nil it x) (check-of it pred x v)))}))
 
 (defn- loop-laws
   "The law of loop root step, of reach r, that the loop keeps its type:
