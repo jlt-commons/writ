@@ -1,0 +1,9 @@
+[{:run writ.spec-demo.ticket-graph
+  :trace [{:step reserve} {:step reserve :outcome :held} {:step issue}]}
+ {:run writ.spec-demo.ticket-graph :in {:seat 5 :paid 10}
+  :trace [{:step reserve :v {:seat 5 :paid 10}} {:step reserve :outcome :held :v {:seat 5 :paid 10}}
+          {:step pay :v {:seat 5 :paid 10}} {:step pay :outcome :paid :v {:seat 5 :receipt 10}}
+          {:step issue :v {:seat 5 :receipt 10}} {:step issue :outcome :issued :v {:seat 5 :receipt 10}}
+          {:out :booked :v {:seat 5 :receipt 10}}]}
+ {:run writ.spec-demo.ticket-graph :in {:seat 5 :paid 60} :error "kaput"
+  :trace [{:step reserve :v {:seat 5 :paid 60}} {:step reserve :outcome :held :v {:seat 5 :paid 60}}]}]

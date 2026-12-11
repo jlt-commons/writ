@@ -247,7 +247,7 @@
     (cond (seq errors) {:ok false :error (str/join "\n" errors)}
           :else (cond-> st
                   (seq open) (assoc :open-outcomes open)
-                  (= :driver (:kind routing)) (assoc :router (:fn routing))))))
+                  (contains? #{:driver :graph} (:kind routing)) (assoc :router (:fn routing))))))
 
 (defn- step-fn?
   "Is defn nm, or the fn it is an arity of, a step of e's behaviour graph?

@@ -149,13 +149,31 @@
   [g nm]
   (boolean (some #(or (:call %) (seq (calls-of g %))) (fn-paths g nm true))))
 
+(defn- runs-the-graph?
+  "Does fn nm of the target hand the target's graph to writ.run: call
+  writ.run/run with the target, quoted?"
+  [g nm]
+  (let [run-var (when (find-ns 'writ.run) (find-var 'writ.run/run))
+        calls-run? (fn [{:keys [op args] f :fn}]
+                     (and (= :invoke op) (= :ref (:op f)) (symbol? (:name f))
+                          (= run-var (try (ns-resolve (the-ns (:target g)) (:name f)) (catch Throwable _ nil)))
+                          (= {:op :lit :val (:target g)} (select-keys (first args) [:op :val]))))]
+    (boolean
+      (and run-var
+           (some #(and (map? %) (calls-run? %))
+                 (tree-seq coll? #(if (map? %) (vals %) (seq %)) (:body (get (:defns g) nm))))))))
+
 (defn find-routing
-  "Where graph info g is routed: {:kind :driver :fn f}, {:kind :steps}
-  or {:kind :none}."
+  "Where graph info g is routed: {:kind :graph :fn f} when fn f hands
+  the graph to writ.run, which follows it; {:kind :driver :fn f},
+  {:kind :steps} or {:kind :none}."
   [g]
   (let [steps (:steps g)]
     (cond
+      (and (:entry g) (runs-the-graph? g (:entry g))) {:kind :graph :fn (:entry g)}
       (:entry g) {:kind :driver :fn (:entry g)}
+      (some #(runs-the-graph? g %) (sort (keys (:defns g))))
+      {:kind :graph :fn (first (filter #(runs-the-graph? g %) (sort (keys (:defns g)))))}
       :else
       (or (first (for [nm ['run 'handle (:gname g)]
                        :when (and (not (contains? steps nm)) (has-fn? g nm) (calls-a-step? g nm))]
@@ -508,7 +526,7 @@
   (let [{:keys [kind] :as r} (find-routing g)
         r (assoc r :exits (step-exits g))]
     (case kind
-      :none (assoc r :transitions [] :errors [] :laws [] :open [])
+      (:none :graph) (assoc r :transitions [] :errors [] :laws [] :open [])
       :driver
       (let [d (:fn r)]
         (if-not (has-fn? g d)

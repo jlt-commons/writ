@@ -2,7 +2,8 @@
 
 Status: design agreed 2026-12-10 (see "Decided"). Parts 1 to 5 of "What
 has to be built" are built (#68, #69, #71, #72, #73, #74, and the
-temporal patterns); see "As built" for what they do and where they
+temporal patterns), and so are concurrency (#89) and `writ.run` with
+recorded runs; see "As built" for what they do and where they
 differ from this design.
 
 ## The idea
@@ -490,7 +491,7 @@ per step, though a loop over states is read; `writ split` does not exist.
 `plan` and `mermaid` show a behaviour graph. The patterns have no
 measure for `leads-to` over a loop: such a law is walked, not proved,
 and a pattern law that a nested spec or a loop root leads to walks too.
-The data chain, `writ.run` and migration are not built.
+The data chain and migration are not built.
 
 **Concurrency, as built.** `all`, `any` and `join` parse into the graph:
 a join is a synthetic step named by its members joined with `&`
@@ -512,6 +513,48 @@ only), each run expanded into every merge of its branches (up to 512).
 Not built: `any` written with promise/deliver (refused as effects), a
 join where the steps call each other, and a measure that proves a
 pattern over interleavings rather than testing it.
+
+**writ.run, as built** (writ.run, writ.spec.recorded). `(writ.run/run
+target resources input opts)` finds target's behaviour spec as a nested
+step is found (writ.spec.behaviour-graph/spec-of) and follows the
+machine writ.spec.behaviour-run builds for walked laws, so a step's
+outcome is read exactly as walks read it: a tagged vector (or its
+constructor), `outcomes` predicates or states (exactly one must hold).
+It returns `[outcome value]` with the trace on its metadata. A result
+tagged with an outcome that has no edge, or in none, throws naming the
+step, the result and the edges. A nested spec runs by its own graph;
+`all` runs each branch in a future to its join and combines as
+`combined` does (the default, or the spec's combination, passing on the
+vector of values, else the first non-`:ok` member's value); `any` runs
+its steps in futures and goes on from the first to deliver. Resources
+are bound to `writ.run/*resources*` (futures convey it), not passed as
+an argument, so a step stays the one-argument fn the check reads.
+`:depth` caps a run (no cap by default). The trace is the walk's trace
+without `:kind`: `{:step s :v x}`, `{:step s :outcome o :v v}`, `{:out o
+:v v}`, `{:par [trace ...]}`, a join's outcome after its branches, a
+nested outcome with `:nested`, the nested run. `:digest` maps or
+(`:none`) drops values. Every run, finished or not (a throw, `:depth`),
+goes to `:record` or `*record*`; `record-runs` appends to an EDN file.
+
+Routing: a fn of the target (the `:entry` one first) that calls
+`writ.run/run` with the target quoted makes the routing kind `:graph`:
+nothing is read, the fn is the router (not an unspecified public fn),
+and the report notes and the plan say the routing is the graph.
+
+`recorded`: entries with `:trace` are runs of a behaviour spec's graph.
+Each is read against the graph as a monitor: first step, each outcome
+an edge, each move that edge, a fork's branches each from one of its
+starts to the one join, the join's outcome `combined` of its members',
+a race's steps those `any` names, the end the edge's outcome, nothing
+after; a `:nested` run is read against its spec and must end in the
+outcome given. Then each temporal pattern runs on every interleaving
+(writ.spec.temporal's monitor), a position without `:v` taking its
+predicates every way (a set of monitor states), so a verdict needs
+every valuation to agree: on a finished run `:holds` or `:violated`, on
+one cut short LTL3 (`verdict`). Any disagreement is `:inconclusive`,
+which fails the check. Not built: recorded step values are not
+replayed against the code or checked against step laws (`ensures`,
+`at`) — calls are, through the older call recording.
 
 ## Sources
 

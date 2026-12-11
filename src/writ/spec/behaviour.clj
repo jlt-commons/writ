@@ -1220,6 +1220,9 @@
                          [closure] (when-not (:none r) (step-props nil ctx step r 1))]
                    note (:notes (step-law-laws nil ctx 1 step edges r closure))]
                note)
+             (when (= :graph (:kind (:routing ctx)))
+               [(str "`" (:fn (:routing ctx)) "` routes through writ.run, which follows the graph: the routing"
+                     " is the graph, so there is no routing to check")])
              (for [{:keys [path why]} (:open (:routing ctx))]
                (str "`" (:fn (:routing ctx)) "` takes a path whose route writ cannot check, " why ": "
                     (routing/show path)))
