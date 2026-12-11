@@ -291,7 +291,8 @@ code does, private or not:
   sees the call and reports the routing is the graph (nothing to
   check). Each run's trace rides on the result (`writ.run/trace-of`)
   and goes to `:record` or `writ.run/*record*`; `:digest f` maps the
-  values kept, `:digest :none` drops them, `:depth n` caps a run.
+  values kept (the trace says `:digested true`), `:digest :none` drops
+  them, `:depth n` caps a run.
   `(writ.run/record-runs "runs.edn" #(...))` appends runs for
   `recorded`. Never make code use writ.run to satisfy writ.
 - **Plan and diagram.** `(spec/plan 'my.spec)` shows a behaviour graph
@@ -1247,7 +1248,15 @@ or bypasses passes every law and still fails `calls`.
   edge (`recorded run of T: the run goes to `issue`, but the graph sends
   reserve's :held to `pay``), and each temporal pattern is checked on
   it, three-valued: a run cut short, or one whose missing values decide
-  a predicate, is `:inconclusive`, which fails; never a pass.
+  a predicate, is `:inconclusive`, which fails; never a pass. The values
+  a run kept are held to the step laws: each step's `ensures`, `when`,
+  `changes` and `at` (the same predicates as its laws), and, for a step
+  read by `outcomes`, that its predicates read the outcome it gave, in
+  nested runs and branches too (`recorded run of T breaks
+  `signup:fetch-profile:found:ensures` at position 6: fetch-profile,
+  given .., gave :found with ..`). A law whose values the run did not
+  keep, or digested (`:digested true`), is reported not checked, never
+  passed; a digested run's values decide no pattern either.
 - Effects as values: the core's `start` gives `[:Do request state]` or
   `[:Done result]`, its `step` takes `[state reply]` and gives the next.
   Laws use `(drive (start x) step (fn [req] reply))`, which gives

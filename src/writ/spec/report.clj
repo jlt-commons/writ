@@ -397,9 +397,11 @@
   (apply str (for [{:keys [errors]} shell, e errors] (str "\n\n" e))))
 
 (defn- report-recorded
-  "Each recorded call the spec does not account for."
+  "Each recorded call or run the spec does not account for, and the step
+  laws a recorded run kept no values to check."
   [{:keys [recorded]}]
-  (apply str (for [{:keys [errors]} recorded, e errors] (str "\n\n" e))))
+  (str (apply str (for [{:keys [errors]} recorded, e errors] (str "\n\n" e)))
+       (apply str (for [{:keys [unchecked]} recorded, u unchecked] (str "\n\n" u)))))
 
 (defn- report-runners
   "Each runner that does more than connect its core."

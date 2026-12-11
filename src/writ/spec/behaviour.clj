@@ -1086,6 +1086,25 @@
           {:laws [] :notes []}
           (concat (step-law-items e gname step) (out-items ctx step))))
 
+(defn value-laws
+  "The step laws of step of behaviour spec e as tests of the values a
+  recorded run kept there (writ.spec.recorded): [{:name :kind :outcome
+  :needs :explain :test}], :outcome nil for every outcome, :test the form
+  of a fn of the value that reached the step and what it passed on,
+  :needs which of the two, #{:in :out}, it reads.  The laws' own
+  predicates, frames and explanations, so a recorded value is held to
+  what the step's laws say."
+  [e step]
+  (for [it (step-law-items e (graph-name e) step)
+        :let [{:keys [kind pred]} it
+              [x v] ['in__rec 'out__rec]]]
+    {:name (:name it) :kind kind :outcome (:outcome it)
+     :needs (if (or (= :at kind) (and (= :when kind) (< (if (seq? pred) (count (second pred)) 1) 2)))
+              #{:in}
+              #{:in :out})
+     :explain (step-law-explain it step)
+     :test (list 'fn [x v] (if (= :at kind) (result-body nil step nil it x) (check-of it pred x v)))}))
+
 (defn- loop-laws
   "The law of loop root step, of reach r, that the loop keeps its type:
   `g:step#loop`, that every value that comes round to it, from any value

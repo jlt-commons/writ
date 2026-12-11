@@ -593,9 +593,24 @@ outcome given. Then each temporal pattern runs on every interleaving
 predicates every way (a set of monitor states), so a verdict needs
 every valuation to agree: on a finished run `:holds` or `:violated`, on
 one cut short LTL3 (`verdict`). Any disagreement is `:inconclusive`,
-which fails the check. Not built: recorded step values are not
-replayed against the code or checked against step laws (`ensures`,
-`at`) — calls are, through the older call recording.
+which fails the check. Then the values (writ.spec.behaviour/value-laws,
+built from the same step-law items, predicates and frames as the laws):
+at each outcome position the value that entered the step and the one
+it passed on meet the step's `ensures`, `when` and `changes` for that
+outcome and its `at` (an `at` of every step included), and a step read
+by `outcomes` gave the one outcome its predicates read of its result
+(law `g:step`). Inputs are paired with outcomes per branch, a race's
+winner by the entry in its `{:par ..}`; a `:nested` run is held to its
+own spec's laws, its messages prefixed with the outer position; join
+steps have no step laws. A failure names the run, the position (with
+branch), the law and the values. A law whose values the run did not
+keep (no `:v`, `:digest :none`) or digested (writ.run now marks the
+trace `:digested true`) is listed as not checked with why, in the
+result's `:unchecked` and the report, and does not pass or fail the
+check; a digested run's values no longer feed pattern predicates (they
+were read as the values, deciding patterns on hashes). Not built:
+recorded values are not replayed against the code, and the `:out`
+shape laws are not checked on them.
 
 **Migration, as built** (writ.spec, writ.spec.surface,
 bin/migrate_behaviour.clj, docs/migrating-to-behaviour-graphs.md).
