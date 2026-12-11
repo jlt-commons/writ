@@ -1021,7 +1021,7 @@ spec's aliases; each fn is given the one before's result. The step is
 then read and checked as a fn step: its outcomes are read from the code
 of `(settle (price s))`, a driver's call `(settle (price held))` is read
 as a call of `charge`, and every law of the step runs that call, so it
-is tested and proved over the real fns (`ticket-booth-spec`). The fns a
+is tested and proved over the real fns (`ticket-counter-spec`). The fns a
 step maps to need no `ann`. A step the target defines a fn for cannot be
 mapped.
 

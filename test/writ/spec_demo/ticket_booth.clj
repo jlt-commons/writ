@@ -1,30 +1,26 @@
 (ns writ.spec-demo.ticket-booth
-  "Selling a ticket, as ticket-desk does, with steps its spec names
-  otherwise: the graph's hold is `reserve`, and its charge is `price`
-  then `settle`.")
+  "Selling a ticket, as ticket-desk does, with every fn private.")
 
 (def ^:private taken #{1 2})
 
-(defn reserve [{:keys [seat paid]}]
+(defn- reserve [{:keys [seat paid]}]
   (if (contains? taken seat)
     [:taken {:seat seat}]
     [:held {:seat seat :paid paid}]))
 
-(defn price [o] (assoc o :owed (max 0 (- 50 (:paid o)))))
+(defn- pay [{:keys [seat paid]}]
+  (if (>= paid 50)
+    {:seat seat :receipt paid}
+    {:seat seat :owed (- 50 paid)}))
 
-(defn settle [o]
-  (if (zero? (:owed o))
-    [:paid {:seat (:seat o) :receipt (:paid o)}]
-    [:short {:seat (:seat o) :owed (:owed o)}]))
-
-(defn issue [{:keys [seat receipt]}]
+(defn- issue [{:keys [seat receipt]}]
   [:issued {:seat seat :receipt receipt}])
 
-(defn sell [order]
+(defn- sell [order]
   (let [[o held] (reserve order)]
     (case o
-      :held (let [[p v] (settle (price held))]
-              (case p
-                :paid (let [[_ t] (issue v)] [:booked t])
-                :short [:refused v]))
+      :held (let [p (pay held)]
+              (if (:receipt p)
+                (let [[_ t] (issue p)] [:booked t])
+                [:refused p]))
       :taken [:refused held])))

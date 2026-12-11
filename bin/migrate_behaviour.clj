@@ -18,7 +18,7 @@
     (when f guard), :cases (when f {Target guard ...}) with their frames
     and roles as (changes f {Target [..]}) and (by f {Target #{..}}),
     :changes (changes f [..]), :by (by f #{..}), and :tested the graph's
-    :tested {[State f] "why"}; the step is [State f] where the file has
+    :tested {[State f] \"why\"}; the step is [State f] where the file has
     more than one ann of f;
   - the writ.spec :refer vector follows.
 

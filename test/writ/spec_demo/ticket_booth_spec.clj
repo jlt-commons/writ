@@ -1,7 +1,7 @@
 (ns writ.spec-demo.ticket-booth-spec
-  "A behaviour spec whose steps the code does under other names: hold is
-  `reserve`, and charge is `settle` of `price`."
-  (:require [writ.spec :refer [spec graph step ensures]]))
+  "ticket-desk's spec over private fns: the steps, and the driver `sell`
+  that :entry names, are all defn-."
+  (:require [writ.spec :refer [spec graph outcomes]]))
 
 (spec writ.spec-demo.ticket-booth
   "Sell a seat to whoever pays for it."
@@ -11,11 +11,8 @@
    :entry sell})
 
 (graph
-  hold   {:held charge, :taken :refused}
-  charge {:paid issue, :short :refused}
-  issue  {:issued :booked})
+  reserve {:held pay, :taken :refused}
+  pay     {:paid issue, :short :refused}
+  issue   {:issued :booked})
 
-(step hold reserve)
-(step charge [price settle])
-
-(ensures charge {:paid (fn [s s'] (= (:receipt s') (:paid s)))})
+(outcomes pay {:paid (fn [r] (contains? r :receipt)), :short (fn [r] (contains? r :owed))})

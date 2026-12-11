@@ -1,5 +1,7 @@
-(ns writ.spec-demo.ticket-booth-slip
-  "ticket-booth with a settle that keeps no receipt.")
+(ns writ.spec-demo.ticket-counter
+  "Selling a ticket, as ticket-desk does, with steps its spec names
+  otherwise: the graph's hold is `reserve`, and its charge is `price`
+  then `settle`.")
 
 (def ^:private taken #{1 2})
 
@@ -12,7 +14,7 @@
 
 (defn settle [o]
   (if (zero? (:owed o))
-    [:paid {:seat (:seat o) :receipt 0}]
+    [:paid {:seat (:seat o) :receipt (:paid o)}]
     [:short {:seat (:seat o) :owed (:owed o)}]))
 
 (defn issue [{:keys [seat receipt]}]

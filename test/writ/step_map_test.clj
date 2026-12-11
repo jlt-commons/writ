@@ -25,15 +25,15 @@
          (catch Throwable e (ex-message e)))))
 
 (deftest a-mapped-step-is-read-routed-and-checked
-  (let [r (check 'writ.spec-demo.ticket-booth-spec)]
+  (let [r (check 'writ.spec-demo.ticket-counter-spec)]
     (is (:ok r) (:message r))
-    (doseq [l '[ticket-booth:hold ticket-booth:hold:held ticket-booth:charge ticket-booth:charge:paid
-                ticket-booth:charge:short ticket-booth:charge:paid:ensures]]
+    (doseq [l '[ticket-counter:hold ticket-counter:hold:held ticket-counter:charge ticket-counter:charge:paid
+                ticket-counter:charge:short ticket-counter:charge:paid:ensures]]
       (is (law r l) (str l)))
-    (is (#{:proved :tested} (:status (law r 'ticket-booth:charge:paid:ensures))) (:message r))))
+    (is (#{:proved :tested} (:status (law r 'ticket-counter:charge:paid:ensures))) (:message r))))
 
 (deftest the-driver-s-calls-of-a-mapped-step-s-fns-route-it
-  (let [r (bh/routing (do (require 'writ.spec-demo.ticket-booth-spec) (get @spec/registry 'writ.spec-demo.ticket-booth-spec)))]
+  (let [r (bh/routing (do (require 'writ.spec-demo.ticket-counter-spec) (get @spec/registry 'writ.spec-demo.ticket-counter-spec)))]
     (is (= :driver (:kind r)))
     (is (empty? (:errors r)) (pr-str (:errors r)))
     (is (= '#{[:start nil hold] [hold :held charge] [hold :taken :refused] [charge :paid issue]
@@ -41,13 +41,13 @@
            (set (map (juxt :from :outcome :to) (:transitions r)))))))
 
 (deftest a-mapped-step-s-laws-run-its-fns
-  (let [r (check 'writ.spec-demo.ticket-booth-spec {:target 'writ.spec-demo.ticket-booth-slip})]
+  (let [r (check 'writ.spec-demo.ticket-counter-spec {:target 'writ.spec-demo.ticket-counter-slip})]
     (is (not (:ok r)))
-    (is (= :failed (:status (law r 'ticket-booth-slip:charge:paid:ensures))) (:message r))))
+    (is (= :failed (:status (law r 'ticket-counter-slip:charge:paid:ensures))) (:message r))))
 
 (deftest writ-run-runs-a-mapped-step
-  (is (= :booked (first (run/run 'writ.spec-demo.ticket-booth {} {:seat 5 :paid 60}))))
-  (is (= :refused (first (run/run 'writ.spec-demo.ticket-booth {} {:seat 5 :paid 10})))))
+  (is (= :booked (first (run/run 'writ.spec-demo.ticket-counter {} {:seat 5 :paid 60}))))
+  (is (= :refused (first (run/run 'writ.spec-demo.ticket-counter {} {:seat 5 :paid 10})))))
 
 (deftest a-step-form-is-checked
   (is (str/includes? (str (load-error '(spec writ.nothing) '(step a f)))
@@ -58,13 +58,13 @@
                      "maps the step to itself")))
 
 (deftest a-mapped-step-names-fns-the-target-has
-  (let [e (-> (get @spec/registry 'writ.spec-demo.ticket-booth-spec)
+  (let [e (-> (get @spec/registry 'writ.spec-demo.ticket-counter-spec)
               (assoc :behaviour-step-maps [['hold ['reserv]]]))]
-    (is (some #(str/includes? % "step `hold` is done by `reserv`, which `writ.spec-demo.ticket-booth` does not define")
+    (is (some #(str/includes? % "step `hold` is done by `reserv`, which `writ.spec-demo.ticket-counter` does not define")
               ((requiring-resolve 'writ.spec.behaviour-graph/graph-errors) e #{'reserve 'price 'settle 'issue 'sell})))))
 
 (deftest the-plan-says-what-does-a-mapped-step
-  (let [p (spec/plan 'writ.spec-demo.ticket-booth-spec)]
+  (let [p (spec/plan 'writ.spec-demo.ticket-counter-spec)]
     (is (str/includes? p "hold  done by (reserve s), the first step") p)
     (is (str/includes? p "charge  done by (settle (price s))") p)))
 
