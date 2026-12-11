@@ -134,7 +134,7 @@
   {:path "src/writ/spec/adequacy.clj"
    :sha256 "fc41a41f9703787f4e76bd5761b9b9624b7716ac66f477f791608bc67d0fdba6"}
   {:path "src/writ/spec/behaviour.clj"
-   :sha256 "c01fff760bc201399e71ababba7299f138c86941c5868baf24e1c58210f73159"}
+   :sha256 "e25df776bcae049eb91f6212b688666950729cb69a574f136fb3ae4a1bdbd4ff"}
   {:path "src/writ/spec/behaviour_plan.clj"
    :sha256 "f58ae0304e6804ac0a1b3d5c965643cc50ebe019b0a308ab9d9a20c625cb035c"}
   {:path "src/writ/spec/calls.clj"
@@ -180,7 +180,7 @@
   {:path "src/writ/spec/surface.clj"
    :sha256 "fba9a607feced6cd9496d57da367aaf77805d39c67ccec47de26bc19408148c7"}
   {:path "src/writ/spec/temporal.clj"
-   :sha256 "acdfe26344bc2d9b8298b8b7cd0acea17847aa24794a0de6d50016904a11890f"}
+   :sha256 "61652391d3eabbad527635f744a5466e2e1e0971e204b4cfe04ee10a7018b038"}
   {:path "src/writ/spec/trials.clj"
    :sha256 "edd1f07aa90eb39fac0679036cbac3731da82863f9d2f87d6662c00000400faf"}
   {:path "src/writ/spec/values.clj"

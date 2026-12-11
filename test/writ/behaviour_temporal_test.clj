@@ -5,8 +5,8 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
+            [writ.spec.behaviour :as bh]
             [writ.spec.temporal :as t]))
-
 
 ;; --- the monitor -------------------------------------------------------------------
 
@@ -198,7 +198,7 @@
 
 (deftest a-conjunction-in-a-predicate-is-tested-part-by-part
   (let [e (get @spec/registry 'writ.spec-demo.signup-runs-spec)
-        prop (:prop (first (filter #(= 'signup#once (:name %)) (writ.spec.behaviour/behaviour-laws nil e))))]
+        prop (:prop (first (filter #(= 'signup#once (:name %)) (bh/behaviour-laws nil e))))]
     (is (not (some #(and (seq? %) (= 'if (first %)) (seq? (second %)) (= 'and (first (second %)))
                          (some #{'(seq (:token in__1))} (second %)))
                    (tree-seq coll? seq prop))))))

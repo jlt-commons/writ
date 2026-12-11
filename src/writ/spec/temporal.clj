@@ -22,7 +22,7 @@
   pattern over the graph alone where it can (analyze); writ.spec.behaviour
   makes the laws for the rest."
   (:require [clojure.string :as str]
-            [writ.spec.calls :refer [find-cycle]]))
+            [writ.spec.calls :refer [find-cycle reachable]]))
 
 ;; --- the forms ----------------------------------------------------------------------
 
@@ -110,6 +110,19 @@
        :scope (cond two-never? {:kind :after :q (parse-event form (first args))}
                     scope (parse-scope form scope)
                     :else {:kind :globally})})))
+
+(defn names
+  "[name pattern] for each pattern form of forms, in order, prefix the
+  graph's name: `g#kind`, or `g#kind.k` where there is more than one of
+  the kind."
+  [prefix forms]
+  (let [ps (mapv parse forms)
+        counts (frequencies (map :kind ps))
+        seen (atom {})]
+    (vec (for [p ps
+               :let [k (:kind p)
+                     i (get (swap! seen update k (fnil inc 0)) k)]]
+           [(str prefix "#" (name k) (when (> (get counts k) 1) (str "." i))) p]))))
 
 ;; --- events against the graph ----------------------------------------------------------
 
@@ -405,3 +418,207 @@
       (cond-> {:verdict :law :steps (set (map first some-broken)) :start (boolean (some true? start-broken))}
         loop* (assoc :loop (mapv first loop*)))
       :else {:verdict :holds})))
+
+(defn static-errors
+  "What is wrong with the patterns named, [[name p] ...], against graph
+  and outs, the outcomes in :out: an event naming what the graph lacks,
+  else the graph breaking it whatever the values (analysis-of, a fn of
+  a pattern to analyze's verdict), named with the run that breaks it."
+  [named graph outs analysis-of]
+  (for [[nm p] named
+        err (let [errs (errors p nm graph outs)]
+              (if (seq errs)
+                errs
+                (let [a (analysis-of p)]
+                  (when (= :broken (:verdict a))
+                    [(str "pattern `" nm "`, " (pr-str (:form p)) ", is broken by the graph whatever the values: "
+                          (:run a))]))))]
+    err))
+
+;; --- runs and what is said of them ---------------------------------------------------------
+
+(defn run-positions
+  "The positions of a walk of a behaviour graph, {:visits [[step outcome]
+  ...] :seen [[step input result] ...] :passed [value ...] :end [outcome
+  value]}: each step entered, the outcome it gave and the value passed
+  on, and the outcome of the spec the run ended in."
+  [w]
+  (concat
+    (mapcat (fn [[s o] [_ x] v]
+              (cons {:kind :step :step s :v x}
+                    (when o [{:kind :outcome :step s :outcome o :v v}])))
+            (:visits w) (:seen w) (concat (:passed w) (repeat nil)))
+    (when-let [[o v] (:end w)] [{:kind :end :out o :v v}])))
+
+(defn note
+  "What a report says of a pattern reading {:name :p :how :why} that is
+  not a composed law, or nil."
+  [{:keys [name p how why]}]
+  (let [f (pr-str (:form p))]
+    (case how
+      :holds (str "pattern `" name "`, " f ", holds over the graph"
+                  (if why (str ": " why) ": no path of it breaks it"))
+      :walked (str "pattern `" name "`, " f ": " why ", so its law walks runs from :in and is only tested")
+      :none (str "pattern `" name "`, " f ", is not checked: " why)
+      :broken (str "pattern `" name "`, " f ", is broken by the graph")
+      nil)))
+
+(defn obligation-text
+  "What pattern p obliges, with analysis a of it over the graph."
+  [p a]
+  (str (pr-str (:form p)) ", "
+       (case (:verdict a)
+         :holds "which holds over the graph"
+         :broken (str "which the graph breaks: " (:run a))
+         "a law over the runs")))
+
+;; --- the law over the paths ------------------------------------------------------------------
+;;
+;; The law a pattern the values decide is, where every step a run may
+;; break it at composes from the first step: the paths of the graph that
+;; come to no step twice, as one tree, each step called once, the monitor
+;; stepped as the law is made, a predicate a test of the value it is
+;; asked of, and false where the run breaks the pattern.  It names the
+;; target's steps and the spec's predicates only.
+
+(defn- if-form
+  "(if test a b), a conjunction or disjunction in test taken apart into
+  nested ifs where the branch it would copy is a constant, so each part
+  is only tested, never a value the law passes on."
+  [test a b]
+  (let [[op & xs] (when (seq? test) test)]
+    (cond
+      (and (= 'and op) (next xs) (boolean? b)) (list 'if (first xs) (if-form (cons 'and (rest xs)) a b) b)
+      (and (= 'or op) (next xs) (boolean? a)) (list 'if (first xs) a (if-form (cons 'or (rest xs)) a b))
+      (and (contains? '#{and or} op) (= 1 (count xs))) (if-form (first xs) a b)
+      :else (list 'if test a b))))
+
+(defn- proc
+  "Form for position pos, of value form vform, met with monitor st of
+  pattern p: false where it breaks p, else (k st'), st' the monitor
+  after it.  A predicate the position turns on is a test, pred-form a
+  fn of the predicate and the value form to it."
+  [p pred-form st pos vform k]
+  (letfn [(go [ids vals]
+            (if-let [id (first ids)]
+              (let [a (go (rest ids) (assoc vals id true))
+                    b (go (rest ids) (assoc vals id false))]
+                (if (= a b) a (if-form (pred-form (nth (:preds p) id) vform) a b)))
+              (let [st' (step p st (truths p pos vals))]
+                (if (if (= :end (:kind pos)) (end-bad? p st') (:bad st'))
+                  false
+                  (k st')))))]
+    (go (pred-ids-at p pos) {})))
+
+(defn- edge-form
+  "Form for step s's edge o to t, hop h its test of the step's result,
+  bound to r, and the value it passes on, bound to v: the outcome and
+  where it leads; then (k st) at t, a step.  true where nothing on it
+  can break p."
+  [p pred-form st [s o t] h [r v] k]
+  (let [end? (keyword? t)
+        inner (proc p pred-form st {:kind :outcome :step s :outcome o} v
+                    (fn [st1] (proc p pred-form st1 (if end? {:kind :end :out t} {:kind :step :step t}) v
+                                    (fn [st2] (if end? true (k st2))))))]
+    (if (true? inner)
+      true
+      (list 'if ((:run h) r)
+            (if (some #{v} (tree-seq coll? seq inner)) (list 'let [v ((:value h) r)] inner) inner)
+            true))))
+
+(defn law-form
+  "The body of pattern p's law over in: every path from step entry of
+  graph that comes to no step twice and leads to one of steps, as one
+  tree, each step called once, false where the run breaks p; true when
+  none can.  hop-of gives the test and value of a step's outcome
+  ({:run f :value f}, fns of the result's form), nested? the steps not
+  to call, and pred-form a predicate's test of a value form."
+  [p {:keys [graph entry steps hop-of nested? pred-form]}]
+  (let [es (for [[s edges] graph, [o t] edges :when (symbol? t)] [s o t])
+        toward (set (filter #(some (reachable es %) steps) (keys graph)))
+        sym #(symbol (str %1 "__" %2))
+        and* #(if (next %) (cons 'and %) (first %))]
+    (letfn [(at [st s x n seen]
+              (let [fs (remove true? (for [[o t] (sort-by (comp str key) (get graph s))]
+                                       (edge-form p pred-form st [s o t] (hop-of s o) [(sym "r" n) (sym "in" n)]
+                                                  (fn [st2] (if (or (contains? seen t) (not (toward t)) (nested? t))
+                                                              true
+                                                              (at st2 t (sym "in" n) (inc n) (conj seen t)))))))]
+                (if (empty? fs) true (list 'let [(sym "r" n) (list s x)] (and* fs)))))]
+      (proc p pred-form (init p) {:kind :step :step entry} 'in
+            #(if (toward entry) (at % entry 'in 1 #{entry}) true)))))
+
+;; --- how each pattern is checked ---------------------------------------------------------------
+
+(defn oid
+  "The obligation id of pattern nm of graph gname."
+  [gname nm]
+  (str "behaviour." gname ".pattern." (subs nm (inc (count (str gname))))))
+
+(defn- law-of
+  "How pattern p, which the graph leaves to the values (analysis a), is
+  checked, in env (readings): {:prop form} composed from :in, {:walk
+  why}, {:holds why} when no path that finishes reaches where it could
+  break, or {:none why}."
+  [{:keys [entry paths-to chained? in-type] :as env} p a]
+  (let [steps (sort-by str (cond-> (:steps a) (:start a) (conj entry)))
+        reached (map paths-to steps)]
+    (cond
+      chained? {:none "the steps call each other, so a run is not a walk of the graph"}
+      (:loop a) {:walk (str "leads-to may wait round the loop " (str/join " -> " (:loop a)))}
+      (some :walk reached) {:walk (some :walk reached)}
+      :else (let [f (law-form p (assoc env :steps steps))]
+              (if (true? f)
+                {:holds "no run that finishes reaches where it could break it"}
+                {:prop (list 'forall ['in in-type] f)})))))
+
+(defn readings
+  "How each pattern of env is checked: [{:name :p :analysis :how :prop
+  :why}], :how :holds (the graph keeps it), :broken (the graph breaks
+  it: a static error), :composed, :walked or :none.  env: :named
+  [[name p] ...], :analysis-of (a pattern's analyze), :graph, :entry,
+  :paths-to (a step's {:paths ..} or {:walk why}), :chained? (do the
+  steps call each other), :in-type, and law-form's :hop-of, :nested?
+  and :pred-form; with no :paths-to, by the graph alone."
+  [{:keys [named analysis-of] :as env}]
+  (vec (for [[nm p] named
+             :let [a (analysis-of p)
+                   r (when (and (= :law (:verdict a)) (:paths-to env)) (law-of env p a))]]
+         {:name nm :p p :analysis a
+          :how (cond (or (not= :law (:verdict a)) (nil? r)) (:verdict a)
+                     (:holds r) :holds (:prop r) :composed (:walk r) :walked :else :none)
+          :prop (:prop r)
+          :why (or (:holds r) (:walk r) (:none r))})))
+
+(defn laws
+  "The laws of the readings that are laws, of graph gname over in-type:
+  composed ones as read, walked ones over (walked-prop name); run-of,
+  the spec and depth a failure's run is shown by."
+  [readings gname in-type run-of walked-prop]
+  (for [{:keys [name p how prop why]} readings
+        :when (contains? #{:composed :walked} how)]
+    (cond-> {:name (symbol name) :oid (oid gname name) :run-of run-of
+             :explain (str "every run must meet " (pr-str (:form p)) ", and one does not")
+             :prop (or prop (list 'forall ['in in-type] (walked-prop name)))}
+      (= :walked how) (assoc :walked why))))
+
+(defn plan-items
+  "Each reading as a plan shows it: {:name :form :how :why :run}."
+  [readings]
+  (for [{:keys [name p how why analysis]} readings]
+    {:name name :form (:form p) :how how :why why :run (:run analysis)}))
+
+(defn show-walk
+  "A walk of a behaviour graph, cut off at depth, as show-run reads it,
+  and where it stopped if not at an outcome of the spec."
+  [w depth]
+  (str (show-run (:visits w) (first (:end w)))
+       (cond (:cut-off w) (str " -> " (:cut-off w) " ... (cut off at " depth " steps)")
+             (not (:end w)) " (a result in none of the step's outcomes)")))
+
+(defn walk-verdict
+  "The verdict of pattern p on walk w of a behaviour graph (run-positions),
+  pred a fn of a predicate and a value: decided if the run finished,
+  else only where every continuation agrees."
+  [p w pred]
+  (run-verdict p (run-positions w) pred (some? (:end w))))
