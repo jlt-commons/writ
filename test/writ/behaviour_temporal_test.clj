@@ -196,12 +196,14 @@
     (let [r (spec/check 'writ.spec-demo.descent-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})]
       (is (= :unsupported-form (get-in (law r 'descent#leads-to) [:kernel :reason]))))))
 
-(deftest a-conjunction-in-a-predicate-is-tested-part-by-part
+(deftest a-conjunction-in-a-predicate-is-tested-as-written
+  ;; the kernel route answers a seq inside and/or by its truthiness (translate/truthy-form),
+  ;; so the law keeps the predicate whole; composed-pattern-laws-are-kernel-checked proves it
   (let [e (get @spec/registry 'writ.spec-demo.signup-runs-spec)
         prop (:prop (first (filter #(= 'signup#once (:name %)) (bh/behaviour-laws nil e))))]
-    (is (not (some #(and (seq? %) (= 'if (first %)) (seq? (second %)) (= 'and (first (second %)))
-                         (some #{'(seq (:token in__1))} (second %)))
-                   (tree-seq coll? seq prop))))))
+    (is (some #(and (seq? %) (= 'if (first %)) (seq? (second %)) (= 'and (first (second %)))
+                    (some #{'(seq (:token in__1))} (second %)))
+              (tree-seq coll? seq prop)))))
 
 (deftest a-nested-spec-is-one-step-with-its-out-outcomes
   (let [r (check 'writ.spec-demo.enrol-runs-spec)]

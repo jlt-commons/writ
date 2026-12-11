@@ -70,7 +70,7 @@
   {:path "src/writ/lean/clj_model/throws.clj"
    :sha256 "f22caaae861b213f74f38adec271028de9adb715a1f0e14ba8d4286ce67edfe2"}
   {:path "src/writ/lean/clj_model/translate.clj"
-   :sha256 "9cc0dd04891e781c8684241c069fb6ffd64bc9ca350b243c0cea646ae9c9e512"}
+   :sha256 "08768ce2e2c867bdac34a987f23faf694b81c919e0e2798572caf772e276ddf8"}
   {:path "src/writ/loop.clj"
    :sha256 "7b2289d078cc4c44e5a5d6726078e815142d908d9c8e10e227d6a79482e84f8e"}
   {:path "src/writ/lower.clj"
@@ -180,7 +180,7 @@
   {:path "src/writ/spec/surface.clj"
    :sha256 "fba9a607feced6cd9496d57da367aaf77805d39c67ccec47de26bc19408148c7"}
   {:path "src/writ/spec/temporal.clj"
-   :sha256 "61652391d3eabbad527635f744a5466e2e1e0971e204b4cfe04ee10a7018b038"}
+   :sha256 "ad20e166c1c712cad3ea9b76eef247f33a427888285e6c232a4cd0478d3251aa"}
   {:path "src/writ/spec/trials.clj"
    :sha256 "edd1f07aa90eb39fac0679036cbac3731da82863f9d2f87d6662c00000400faf"}
   {:path "src/writ/spec/values.clj"
