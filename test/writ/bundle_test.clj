@@ -157,6 +157,28 @@
     (is (:ok v) (pr-str v))
     (is (every? #{:tested} (vals (:statuses v))) (pr-str v))))
 
+(deftest a-bundle-with-contracts-and-no-law-proved-replays-its-contracts
+  ;; binders-spec proves its fns' contracts but none of its laws: the
+  ;; contracts replay in the context the check would give a law
+  (let [value (checked-bundle 'writ.spec-demo.binders-spec)
+        v (bundle/verify value)]
+    (is (empty? (:laws value)))
+    (is (seq (get-in value [:contracts :traces])))
+    (is (:ok v) (pr-str v))))
+
+(deftest termination-laws-are-needed-where-a-fn-is-taken-at-its-totality
+  (testing "nothing proved rests on an unproved termination law"
+    (let [value (checked-bundle 'writ.spec-demo.termination-false-spec)
+          v (bundle/verify value)]
+      (is (not= :proved (get-in value [:statuses 'walk:decreases:1])))
+      (is (:ok v) (pr-str v))))
+  (testing "a law taking walk at its totality stands on walk's termination laws"
+    (let [value (checked-bundle 'writ.spec-demo.termination-square-no-assumption-spec)
+          v (bundle/verify value)]
+      (is (some #(= 'walk:total (:law %)) (:laws value)))
+      (is (= :law-mismatch (:error v)) (pr-str v))
+      (is (= 'walk:decreases:1 (get-in v [:detail :law])) (pr-str v)))))
+
 (deftest a-law-a-test-refutes-carries-no-proof
   ;; frame-unknown-spec's award-adds throws on a test, though the prover
   ;; proves it: the bundle holds no proof of a law the check fails

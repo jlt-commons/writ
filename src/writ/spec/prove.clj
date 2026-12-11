@@ -1000,15 +1000,17 @@
 (defn- proof-evidence
   "The evidence of the proofs: the context they share, once, and each
   law's own."
-  [{:keys [opts evidence contracts assumed]} final]
+  [{:keys [opts evidence contracts assumed] :as st} final]
   ;; a law's :component-requires is its own: a law taken at its totality
   ;; has the target's :requires among them, which another law has not
   (let [context-keys [:defs :tenv :own :sigs :contracts :rets
                       :trusted-rets :guards :target
                       :spec-ns :assumption-contracts :assumption-lemmas]
-        context (some-> (first (filter :args @evidence))
-                        :args (select-keys context-keys)
-                        (update :tenv dissoc :writ.spec/refines))
+        ;; with no law proved, the context the contracts replay in
+        context (-> (or (:args (first (filter :args @evidence)))
+                        (law-prover-args st {:prop true} [] nil nil))
+                    (select-keys context-keys)
+                    (update :tenv dissoc :writ.spec/refines))
         laws (mapv (fn [entry]
                      (if (:args entry)
                        (update entry :args #(apply dissoc % context-keys))

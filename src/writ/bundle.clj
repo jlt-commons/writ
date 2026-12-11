@@ -496,9 +496,14 @@
                                   (and (some? (stated-prop e)) (proposition/alpha= (entry-prop e) (stated-prop e)))
                                   (= (entry-prop e) (stated-prop e))))]
                  (refuse (:law e) (str "law " (:law e) " does not state what the spec gives"))))
-        (first (for [n (sort-by str (:deferred st))
-                     :when (not (contains? entries n))]
-                 (refuse n (str "law " n ", a termination law the target's source gives, is not proved in the bundle"))))
+        ;; a law that takes a fn at its totality stands on the fn's
+        ;; termination laws, so each must be proved here
+        (let [taken (set (mapcat #(keys (get-in % [:args :total-fns])) (:laws bundle)))]
+          (first (for [[n f] (sort-by (comp str key) (:deferred st))
+                       :when (and (contains? taken (symbol (str (:target st)) (str f)))
+                                  (not (contains? entries n)))]
+                   (refuse n (str "law " n ", a termination law the target's source gives, is not proved in"
+                                  " the bundle, which takes " f " at its totality")))))
         (first (for [e (:laws bundle)
                      :when (and (= :loop (:kind e))
                                 (not= (:loop e) (get (:loops st) (get-in e [:loop :spec :fn]))))]

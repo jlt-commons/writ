@@ -507,7 +507,7 @@
                                  [name (try (qualify (desugar prop) #{} publics interns target spec-ns)
                                             (catch Throwable _ nil))]))
          :roots (source-roots (:e st) spec-ns (:laws st))
-         :deferred (set (map :name (:deferred st)))
+         :deferred (into {} (map (juxt :name :fn)) (:deferred st))
          :loops (get-in st [:static :loop-evidence])
          ;; what the prover is given, for the laws' replay arguments (replay-args)
          :prover-in (assoc (prover-inputs st (uses-tenv (:uses e)))
