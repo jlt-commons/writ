@@ -56,7 +56,7 @@
   (is (re-find #"`changes fetch-profile` takes the keys the step may change"
                (str (load-error '(changes fetch-profile :profile)))))
   (is (re-find #"`at fetch-profile` takes a predicate of the value entering the step, \(fn \[s\] test\)"
-               (str (load-error '(at fetch-profile (fn [s s'] true)))))))
+               (str (apply load-error (conj signup-forms '(at fetch-profile (fn [s s'] true))))))))
 
 (deftest when-is-still-clojure-when-elsewhere
   (let [s (load-spec '(def a (when true 1))
