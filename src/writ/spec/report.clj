@@ -253,14 +253,29 @@
                     (apply str (for [[l why] sk]
                                  (str "\n    law `" l "` of " d " is not imported, being unproved: " why)))))))
 
+(defn- report-interfaces
+  "Each nested spec whose interface this spec's laws rely on: what its
+  own check says of it, and the laws here that rest on it."
+  [{:keys [interfaces]}]
+  (apply str (for [{:keys [spec target ok interface laws]} interfaces
+                   :let [by (group-by second interface)
+                         shown (str/join ", " (for [st [:proved :tested :failed :inconclusive] :when (seq (get by st))]
+                                                (str (count (get by st)) " " (name st))))]]
+               (str "\n  relies on the interface of " target ", which " spec " checks: "
+                    (if ok "it passes" "it FAILS")
+                    (when (seq interface) (str ", its :out laws " shown))
+                    (when (seq laws) (str "; " (count laws) (if (= 1 (count laws)) " law" " laws")
+                                          " here rest on it, so hold only as it does: " (str/join ", " laws)))))))
+
 (defn- report-proved
   "Each lemma and law proved, and how."
   [{:keys [lemmas laws]}]
   (str (apply str (for [{l :lemma p :proof st :status} lemmas :when (= :proved st)]
                     (str "\n  lemma `" l "` proved " p)))
-       (apply str (for [{l :law p :proof st :status u :assumptions-used} laws :when (= :proved st)]
+       (apply str (for [{l :law p :proof st :status u :assumptions-used rel :relies} laws :when (= :proved st)]
                     (str "\n  law `" l "` proved " p
-                         (when (seq u) (str "; assumes " (str/join ", " u))))))))
+                         (when (seq u) (str "; assumes " (str/join ", " u)))
+                         (when (seq rel) (str "; relies on the interface of " (str/join ", " rel))))))))
 
 (defn- report-only-tested
   "Each law the spec lets off proof, and why."
@@ -670,6 +685,7 @@
        (report-open-questions report)
        (report-assumes report)
        (report-uses report)
+       (report-interfaces report)
        (report-proved report)
        (report-only-tested report)
        (report-explained-stuck report)

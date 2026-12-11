@@ -176,7 +176,10 @@
       (is (= '#{onboarding:parse-request onboarding:parse-request:ok onboarding:parse-request:bad
                 onboarding:validate-session onboarding:validate-session:authorized
                 onboarding:validate-session:unauthorized
-                onboarding:fetch-profile onboarding:fetch-profile:found onboarding:fetch-profile:not-found}
+                onboarding:fetch-profile onboarding:fetch-profile:found onboarding:fetch-profile:not-found
+                ;; each edge to an outcome of the spec, that what it carries has :out's shape
+                onboarding:parse-request:bad:out onboarding:validate-session:unauthorized:out
+                onboarding:fetch-profile:found:out onboarding:fetch-profile:not-found:out}
              (set (keep #(when (str/starts-with? (str (:law %)) "onboarding:") (:law %)) (:laws r))))))
     (testing "the first step ranges over :in"
       (is (= '[in {:request {:user-id Int, :token String}}]
@@ -185,7 +188,8 @@
 (deftest the-nesting-spec-holds
   (let [r (spec/check 'writ.spec-demo.enrol-spec {:seed 42})]
     (is (:ok r) (:message r))
-    (is (= '#{enrol:seat enrol:seat:seated enrol:seat:full}
+    (is (= '#{enrol:seat enrol:seat:seated enrol:seat:full enrol:seat:seated:out enrol:seat:full:out
+              enrol:writ.spec-demo.onboarding:error:out}
            (set (keep #(when (str/starts-with? (str (:law %)) "enrol:") (:law %)) (:laws r)))))))
 
 (deftest a-step-with-an-ann-takes-its-inputs-from-it

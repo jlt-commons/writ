@@ -97,7 +97,8 @@
     (is (:ok r) (:message r))
     (is (= '#{signin:find-account signin:find-account#cases
               signin:find-account:found signin:find-account:unknown
-              signin:check-pin signin:check-pin#cases signin:check-pin:ok signin:check-pin:bad-pin}
+              signin:check-pin signin:check-pin#cases signin:check-pin:ok signin:check-pin:bad-pin
+              signin:find-account:unknown:out signin:check-pin:ok:out signin:check-pin:bad-pin:out}
            (laws-of r "signin:")))
     (testing "check-pin's inputs are find-account's :found results: it is reached and gives each outcome"
       (is (= :witnessed (:status (law r 'signin:check-pin:ok))) (:message r))
@@ -139,7 +140,8 @@
   (let [r (spec/check 'writ.spec-demo.invoice-spec {:seed 42})]
     (is (:ok r) (:message r))
     (is (= '#{invoice:settle invoice:settle#cases invoice:settle:Paid invoice:settle:Due
-              invoice:receipt invoice:receipt:sent invoice:remind invoice:remind:sent}
+              invoice:receipt invoice:receipt:sent invoice:remind invoice:remind:sent
+              invoice:receipt:sent:out invoice:remind:sent:out}
            (laws-of r "invoice:")))
     (is (= :witnessed (:status (law r 'invoice:remind:sent))) (:message r)))
   (testing "a state the spec does not have"

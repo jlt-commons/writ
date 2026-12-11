@@ -139,18 +139,24 @@
     (is (:ok r) (:message r))
     (testing "an ensures on a nested spec, which its interface promises"
       (is (held? r 'enrol:writ.spec-demo.onboarding:done:ensures) (:message r)))
-    (testing "a step behind a nested spec walks the graph"
-      (is (= "a nested spec leads to it"
-             (:walked (first (filter #(= 'enrol:seat:at (:name %))
-                                     (bh/behaviour-laws 'writ.spec-demo.enrol-laws-spec
-                                                        (get @spec/registry 'writ.spec-demo.enrol-laws-spec)))))))
-      (is (= :tested (:status (law r 'enrol:seat:at))) (:message r))
-      (is (= :tested (:status (law r 'enrol:seat:seated:ensures))) (:message r))))
+    (testing "a step behind a nested spec ranges over its interface, refined by the ensures it promises"
+      (let [l (first (filter #(= 'enrol:seat:seated:ensures (:name %))
+                             (bh/behaviour-laws 'writ.spec-demo.enrol-laws-spec
+                                                (get @spec/registry 'writ.spec-demo.enrol-laws-spec))))]
+        (is (nil? (:walked l)))
+        (is (= '#{writ.spec-demo.onboarding} (:relies l)))
+        (is (= '[onboarding__done__in {:request {:user-id Int, :token String}}
+                 onboarding__done {:profile {:email String, :name String}}]
+               (second (:prop l))))
+        (is (not (some #{'writ.spec-demo.onboarding/fetch-profile 'fetch-profile} (tree-seq coll? seq (:prop l))))
+            "never the nested spec's code"))
+      (is (held? r 'enrol:seat:at) (:message r))
+      (is (held? r 'enrol:seat:seated:ensures) (:message r))))
   (let [r (check 'writ.spec-demo.enrol-slip-spec)]
     (testing "an ensures the nested spec's interface does not promise"
       (is (= :failed (:status (law r 'enrol:writ.spec-demo.onboarding:error:ensures))) (:message r))
       (is (str/includes? (:message r) "but its :out interface does not promise it") (:message r)))
-    (testing "a walked invariant that does not hold"
+    (testing "an invariant that does not hold of every value the interface allows"
       (is (= :failed (:status (law r 'enrol:seat:at))) (:message r))))
   (let [r (check 'writ.spec-demo.front-desk-spec)]
     (is (:ok r) (:message r))

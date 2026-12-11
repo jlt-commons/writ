@@ -164,7 +164,11 @@
                 ;; through validate-session's (seq (:token session)), a String
                 writ.spec-demo.onboarding-spec writ.spec-demo.signup-spec writ.spec-demo.signup-every-spec]]
       (let [r (spec/check s {:seed 42 :adequacy false :kernel {:budget-ms 600000}})
-            tried (remove #(= :not-attempted (get-in % [:kernel :reason])) (:laws r))]
+            tried (remove #(or (= :not-attempted (get-in % [:kernel :reason]))
+                               ;; the model's Int is any integer, and int? a long's test, so the
+                               ;; kernel cannot show an Int field of an :out shape is int?
+                               (and (str/ends-with? (str (:law %)) ":out") (mentions? (:prop %) 'int?)))
+                          (:laws r))]
         (is (seq tried) (str s))
         (doseq [l tried]
           (is (= :kernel-checked (get-in l [:kernel :status])) (str (:law l) " " (get-in l [:kernel :detail]))))))))

@@ -32,6 +32,7 @@
             [writ.spec.surface :refer [fail! guard-of registry simple-sym? subst-var]]
             [writ.spec.calls :refer [find-cycle reachable]]
             [writ.spec.graph :refer [frame-test]]
+            [writ.spec.interface :as iface]
             [writ.spec.returns :as returns]
             [writ.spec.routing :as routing]
             [writ.spec.static :refer [refines-of]]))
@@ -48,14 +49,34 @@
   [where opts]
   (when (and (contains? opts :in) (not (and (map? (:in opts)) (every? keyword? (keys (:in opts))))))
     (fail! where " :in takes a map of keywords to types, the input's keys, had " (pr-str (:in opts))))
-  (when (and (contains? opts :out) (not (and (map? (:out opts)) (seq (:out opts))
-                                             (every? keyword? (keys (:out opts))))))
-    (fail! where " :out takes a map of outcome keywords to shapes, had " (pr-str (:out opts))))
+  (when (and (contains? opts :out) (not (and (or (map? (:out opts)) (vector? (:out opts))) (seq (:out opts))
+                                             (every? keyword? (if (map? (:out opts)) (keys (:out opts)) (:out opts))))))
+    (fail! where " :out takes a map of outcome keywords to shapes (nil for one writ infers),"
+           " or a vector of outcome keywords, had " (pr-str (:out opts))))
   (when (and (contains? opts :entry) (not (simple-sym? (:entry opts))))
     (fail! where " :entry names the fn that routes the graph, a symbol, had " (pr-str (:entry opts))))
   (when (and (contains? opts :depth) (not (and (int? (:depth opts)) (pos? (:depth opts)))))
     (fail! where " :depth is the most steps a run of the graph takes, a positive integer, had "
            (pr-str (:depth opts)))))
+
+(defn header-out
+  "The :out of header opts as the spec keeps it: a map of outcome
+  keywords to shapes, a vector of outcomes read as a map of each to nil,
+  a shape writ infers."
+  [opts]
+  (cond-> opts
+    (vector? (:out opts)) (assoc :out (apply array-map (interleave (:out opts) (repeat nil))))))
+
+(defn outs-of
+  "Behaviour spec e's outcomes: the keys of its :out, or, where it gives
+  none, the outcome keywords its edges reach, in the order they are first
+  reached."
+  [e]
+  (if (seq (:out e))
+    (vec (keys (:out e)))
+    (vec (distinct (for [[_ edges] (:behaviour-graph e), [_ t] (sort-by (comp str key) edges)
+                         :when (keyword? t)]
+                     t)))))
 
 (defn- concurrent?
   "Is x one of the concurrency forms, (all ...), (any ...) or (join ...)?"
@@ -149,7 +170,7 @@
   "An edge to something that is neither a step nor an outcome in :out."
   [e]
   (let [steps (set (map first (:behaviour-graph e)))
-        outs (set (keys (:out e)))]
+        outs (set (outs-of e))]
     (for [[step edges] (:behaviour-graph e), [o t] edges
           :let [err (cond
                       (keyword? t) (when-not (contains? outs t)
@@ -177,7 +198,7 @@
         steps (map first (:behaviour-graph e))
         entry (first steps)
         from-entry (reachable es entry)
-        outs (set (keys (:out e)))]
+        outs (set (outs-of e))]
     (concat
       (for [s steps :when (not (contains? from-entry s))]
         (str "step `" s "` cannot be reached from `" entry "`, the first step"))
@@ -221,7 +242,7 @@
         :when (nested? step)
         :let [[_ ie] (spec-of step)]
         :when ie
-        :let [outs (set (keys (:out ie)))
+        :let [outs (set (outs-of ie))
               shown (str/join ", " (sort outs))]
         err (concat
               (for [o (sort (keys edges)) :when (not (contains? outs o))]
@@ -727,17 +748,46 @@
   [{:keys [routing]}]
   (boolean (some #(and (= (:from %) (:by %)) (= :call (:how %))) (:transitions routing))))
 
+(declare apply-pred inner-shape)
+
+(defn- root-name
+  "The short name of nested step, for the names a law gives the values
+  its interface stands for: its target's last part."
+  [step]
+  (last (str/split (name step) #"\.")))
+
+(defn- nested-root
+  "The first hop of a path that starts where nested step gives outcome
+  o: what it passes on is any value of the shape its interface gives o
+  (inner-shape), named :var, which, where this spec has an ensures of
+  that outcome, also meets it (:hyp) for some value of its :in (:in-var);
+  its interface's promise of that ensures is a law (interface-laws).
+  The steps after a nested spec rely on its interface alone, never on
+  its code."
+  [{:keys [e]} step o]
+  (let [base (str (root-name step) "__" (name o))
+        v (symbol base)
+        in (symbol (str base "__in"))
+        ens (first (for [{:keys [kind all by] st :step} (:behaviour-step-laws e)
+                         :when (and (= st step) (= :ensures kind))
+                         :let [p (if by (get by o) all)]
+                         :when p]
+                     p))]
+    (cond-> {:from step :root :nested :outcome o :var v :type (inner-shape step o)}
+      ens (assoc :in-var in :in-type (entry-type (second (spec-of step)))
+                 :hyp (apply-pred ens [in v] 2)))))
+
 (defn- hops-into
   "The hops that arrive at step: one per upstream edge, or per call path
-  of an upstream step that calls it."
+  of an upstream step that calls it; from a nested spec, the root of the
+  paths through it (nested-root)."
   [{:keys [e] :as ctx} step]
   (for [[from edges] (:behaviour-graph e)
-        :when (not (nested? from))
         [o t] (sort-by (comp str key) edges)
         :when (= t step)
-        h (if (chained? ctx from)
-            (distinct (code-hops ctx from step))
-            [(outcome-hop ctx from o)])]
+        h (cond (nested? from) [(nested-root ctx from o)]
+                (chained? ctx from) (distinct (code-hops ctx from step))
+                :else [(outcome-hop ctx from o)])]
     h))
 
 (defn- passes-on?
@@ -804,13 +854,11 @@
                   [[]]
                   (for [h (hops-into ctx s)
                         :when (not (contains? seen (:from h)))
-                        p (into-step (:from h) (conj seen (:from h)))]
+                        ;; a path through a nested spec starts at its interface
+                        p (if (:root h) [[]] (into-step (:from h) (conj seen (:from h))))]
                     (conj p h))))]
-        (let [nested-up (some (fn [[from edges]] (and (nested? from) (some #(= step %) (vals edges))))
-                              (:behaviour-graph e))
-              ps (when-not nested-up (vec (take (inc max-paths) (into-step step #{step}))))]
-          (cond nested-up {:walk "a nested spec leads to it"}
-                (some :unstated (apply concat ps)) {:none (:unstated (first (filter :unstated (apply concat ps))))}
+        (let [ps (vec (take (inc max-paths) (into-step step #{step})))]
+          (cond (some :unstated (apply concat ps)) {:none (:unstated (first (filter :unstated (apply concat ps))))}
                 (empty? ps) {:walk "no path from the first step reaches it"}
                 (> (count ps) max-paths) {:walk (str "more than " max-paths " paths lead to it")}
                 :else {:paths ps}))))))
@@ -819,14 +867,35 @@
   "Form running hops from input x to (end x'), in mode :all (each path's
   arrival meets end) or :some (one does)."
   [hops x end mode n]
-  (if-let [{:keys [from run value param conds arg]} (first hops)]
+  (if-let [{:keys [from run value param conds arg root]} (first hops)]
+    (if root
+      (let [{:keys [var hyp]} (first hops)
+            next* (run-hops (rest hops) var end mode (inc n))]
+        (cond (nil? hyp) next*
+              (= :all mode) (list 'if hyp next* true)
+              :else (list 'and hyp next*)))
     (let [x' (symbol (str "in__" n))
           next* (list 'let [x' (if run (value (symbol (str "r__" n))) arg)]
                       (run-hops (rest hops) x' end mode (inc n)))
           test (if run (run (symbol (str "r__" n))) (cons 'and conds))]
       (list 'let (if run [(symbol (str "r__" n)) (list from x)] [param x])
-            (if (= :all mode) (list 'if test next* true) (list 'and test next*))))
+            (if (= :all mode) (list 'if test next* true) (list 'and test next*)))))
     (end x)))
+
+(defn- binders-of
+  "The binders a law over paths quantifies: :in's, for the paths from
+  the first step, and the values each nested spec's interface stands for,
+  for those that start at one."
+  [e paths]
+  (let [roots (distinct (keep #(when (:root (first %)) (first %)) paths))]
+    (vec (concat (when (some #(not (:root (first %))) paths) ['in (entry-type e)])
+                 (mapcat (fn [r] (concat (when (:in-var r) [(:in-var r) (:in-type r)]) [(:var r) (:type r)]))
+                         roots)))))
+
+(defn- relies-of
+  "The nested specs whose interfaces the paths of reach r start at."
+  [r]
+  (set (keep #(when (:root (first %)) (:from (first %))) (:paths r))))
 
 (defn- reach
   "How step's laws range over what reaches it: {:type T} for the first
@@ -841,7 +910,7 @@
       (zero? i) {:type (entry-type e) :paths [[]]}
       (= 1 (count (:params (get (:anns e) step)))) {:type (first (:params (get (:anns e) step))) :paths [[]]}
       :else (let [r (paths-into ctx step)]
-              (if (or (:walk r) (:none r)) r (assoc r :type (entry-type e)))))))
+              (if (or (:walk r) (:none r)) r (assoc r :type (entry-type e) :binders (binders-of e (:paths r))))))))
 
 (defn- reach-of
   "reach, where a walk of the graph cannot stand in: the steps call each
@@ -858,7 +927,7 @@
   a fn of the arriving input's form to a test), the props that every
   input reaching it / some input meets it.  The walk's props take the
   outcome itself, not a test."
-  [spec-ns ctx step {:keys [type paths walk]} depth]
+  [spec-ns ctx step {:keys [type paths walk binders]} depth]
   (if walk
     (let [t (entry-type (:e ctx))]
       [(fn [_] (list 'forall ['in t] (list `visits-tagged? (str spec-ns) (str step) step 'in depth)))
@@ -867,8 +936,8 @@
           body (fn [test mode]
                  (let [fs (map #(run-hops % 'in (end test) mode 1) paths)]
                    (if (next fs) (cons (if (= :all mode) 'and 'or) fs) (first fs))))]
-      [(fn [test] (list 'forall ['in type] (body test :all)))
-       (fn [test] (list 'exists ['in type] (body test :some)))])))
+      [(fn [test] (list 'forall (or binders ['in type]) (body test :all)))
+       (fn [test] (list 'exists (or binders ['in type]) (body test :some)))])))
 
 (defn- pred-laws
   "The laws of a step read by predicates preds: one of them holds of
@@ -932,6 +1001,123 @@
              :prop (exists t)
              :explain (str "the graph says " step " can give " o ", but no generated input makes its code take it")}))))
 
+;; --- the interface: the shapes of what the edges carry -----------------------------------
+;;
+;; Each edge carries the value its step passes on.  Its shape is inferred
+;; from the step's return paths (writ.spec.interface/type-of), given the
+;; shape of what reaches the step, from the first step's input forward
+;; and round the graph's loops until nothing changes; a nested spec's
+;; edges carry the shapes its interface gives.  An outcome of the spec
+;; whose :out leaves its shape out has the shape of every value the edges
+;; to it carry.
+
+(declare law-ctx)
+
+(def ^:private max-rounds
+  "The rounds of the graph the shapes are carried round before what has
+  not settled is taken as Any."
+  16)
+
+(defn- path-shape
+  "The shape of what return path p passes along its edge, the step's
+  parameter having shape env's: the value after the tag, or the result
+  itself for a step read by predicates."
+  [p env by-preds?]
+  (let [c (:closed p)]
+    (cond by-preds? (iface/type-of c env)
+          (not (vector? c)) 'Any
+          (= 1 (count c)) 'Unit
+          (= 2 (count c)) (iface/type-of (second c) env)
+          :else 'Any)))
+
+(defn- step-values
+  "{outcome shape} of what fn step, with edges, passes on along each
+  edge, its input of shape in (nil, unknown).  A path the code does not
+  show makes every edge's Any."
+  [{:keys [e defns preds]} step edges in]
+  (let [[param :as ps] (returns/params-of defns step)
+        env (if (and (= 1 (count ps)) in) {param in} {})
+        paths (returns/step-returns (:target e) step defns {:steps (step-fns e)})
+        by-preds? (boolean (get preds step))
+        open? (or (empty? paths) (some :open paths))]
+    (into {} (for [o (keys edges)
+                   :let [own (if by-preds? paths (filter #(= o (tagged-as (keys edges) (:tag %))) paths))
+                         t (reduce iface/join nil (map #(path-shape % env by-preds?) own))]]
+               [o (if (or open? (nil? t)) 'Any t)]))))
+
+(declare interface-shapes)
+
+(defn- inner-shape
+  "The shape nested step's interface gives its outcome o: its :out's, or
+  the one inferred for it where :out leaves it out."
+  [step o]
+  (let [[_ ie] (spec-of step)]
+    (or (:shape (get (interface-shapes (try (law-ctx ie) (catch Throwable _ {:e ie}))) o)) 'Any)))
+
+(defn- carried
+  "The shape step `from`, of input shape in, hands step `to` along its
+  edge for o: its value v, or where from calls to in its own code, the
+  arguments its calls pass."
+  [{:keys [defns] :as ctx} from to in v]
+  (if (chained? ctx from)
+    (let [[param :as ps] (returns/params-of defns from)
+          env (if (and (= 1 (count ps)) in) {param in} {})
+          hops (distinct (code-hops ctx from to))]
+      (if (or (empty? hops) (some :unstated hops))
+        'Any
+        (reduce iface/join nil (map #(iface/type-of (:arg %) env) hops))))
+    v))
+
+(defn edge-shapes
+  "What behaviour spec ctx's edges carry, inferred from its code: {:in
+  {step shape} :values {[step outcome] shape}}, from the first step's
+  input round the graph until nothing changes, at most max-rounds
+  times, and then Any for what has not settled."
+  [{:keys [e] :as ctx}]
+  (let [graph (:behaviour-graph e)
+        start {(ffirst graph) (entry-type e)}
+        values (fn [ins]
+                 (into {} (for [[s edges] graph
+                                [o t] (if (nested? s)
+                                        (for [o (keys edges)] [o (inner-shape s o)])
+                                        (step-values ctx s edges (get ins s)))]
+                            [[s o] t])))
+        ins-of (fn [vals ins]
+                 (reduce (fn [acc [s edges]]
+                           (reduce (fn [acc [o t]]
+                                     (if (symbol? t)
+                                       (update acc t iface/join (carried ctx s t (get ins s) (get vals [s o])))
+                                       acc))
+                                   acc edges))
+                         start graph))]
+    (loop [ins start, n 0]
+      (let [vals (values ins)
+            ins' (ins-of vals ins)]
+        (cond (= ins' ins) {:in ins :values vals}
+              (< n max-rounds) (recur ins' (inc n))
+              :else {:in (update-vals ins' (constantly 'Any))
+                     :values (update-vals vals (constantly 'Any))})))))
+
+(defn interface-shapes
+  "{outcome {:shape T :derived? b}} of the outcomes of behaviour spec
+  ctx: the shape its :out gives, or, where it gives none, the one
+  inferred from what the edges to the outcome carry (edge-shapes), Any
+  where there is no code to read."
+  [{:keys [e defns] :as ctx}]
+  (let [derived (delay (when defns
+                         (let [{:keys [values]} (edge-shapes ctx)]
+                           (reduce (fn [acc [s edges]]
+                                     (reduce (fn [acc [o t]]
+                                               (if (keyword? t) (update acc t iface/join (get values [s o])) acc))
+                                             acc edges))
+                                   {} (:behaviour-graph e)))))]
+    (into (array-map)
+          (for [o (outs-of e)
+                :let [given (get (:out e) o)]]
+            [o (if (some? given)
+                 {:shape given :derived? false}
+                 {:shape (or (get @derived o) 'Any) :derived? true})]))))
+
 ;; --- step laws: ensures, when, changes, at -------------------------------------------
 ;;
 ;; Each is a law over the inputs that reach the step, made with the same
@@ -951,12 +1137,27 @@
 
 (def ^:private arity-of {:ensures 2 :when 1 :changes 2 :at 1})
 
+(defn- out-items
+  "The :out laws of step, items as step-law-items gives them: for each
+  of its edges to an outcome of the spec whose shape says something,
+  what the step passes on has that shape."
+  [{:keys [e gname spec-ns] :as ctx} step]
+  (let [shapes (if-let [i (:interface ctx)] @i (interface-shapes ctx))]
+    (for [[o t] (sort-by (comp str key) (get (into {} (:behaviour-graph e)) step))
+          :when (keyword? t)
+          :let [{sh :shape d :derived?} (get shapes t)]
+          :when (not (iface/any?* sh))]
+      {:kind :out :outcome o :pred sh :to t :derived d :spec-ns spec-ns
+       :name (str gname ":" step ":" (name o) ":out")
+       :oid (str "behaviour." gname "." step "." (name o) ".out")})))
+
 (defn- check-of
   "The test step law sl (its kind, and the predicate or keys pred) makes
   of input x and value v."
-  [{:keys [kind]} pred x v]
+  [{:keys [kind spec-ns]} pred x v]
   (case kind
     :changes (frame-test pred v x)
+    :out (iface/shape-test spec-ns pred v)
     (apply-pred pred [x v] (arity-of kind))))
 
 (defn- step-law-items
@@ -985,7 +1186,7 @@
 
 (defn- step-law-explain
   "What a step law's failure says, in the voice of the step's own laws."
-  [{:keys [kind outcome pred preds]} step]
+  [{:keys [kind outcome pred preds] :as it} step]
   (let [show #(pr-str (if (seq? %) (nth % 2) %))
         on (if outcome (str " and gives " outcome) "")]
     (case kind
@@ -996,7 +1197,9 @@
                  " holds, but an input that reaches it gives it while the guard is false")
       :changes (str (if outcome (str "when it gives " outcome ", ") "") step " may change only "
                     (str/join ", " (map pr-str pred)) " of the map it is given, and must pass on everything else as it was")
-      :at (str "every value that reaches " step " must meet " (str/join " and " (map show preds))))))
+      :at (str "every value that reaches " step " must meet " (str/join " and " (map show preds)))
+      :out (str "what " step " passes on with " outcome " ends the run in " (:to it) ", so it must have the shape "
+                (if (:derived it) "writ infers for " "the spec's :out gives ") (:to it) ", " (pr-str pred)))))
 
 (defn- outcome-test
   "[test value] for outcome o (nil, any of outcomes) of step's result
@@ -1043,22 +1246,31 @@
               {:f (fn [x] (let [ts (map #(% x) fs)] (if (next ts) (cons 'and ts) (first ts))))}))))
 
 (defn- interface-laws
-  "The laws of item it, an ensures on nested step, against that spec's
-  interface alone: for every value of its :in and of each outcome's :out
-  shape, the relation holds.  One per outcome."
+  "The laws of item it, an ensures or an :out law on nested step, against
+  that spec's interface alone: for every value of its :in and of each
+  outcome's :out shape, the relation holds, or the value has the shape
+  this spec's :out gives.  One per outcome."
   [gname step outs it]
   (let [[_ ie] (spec-of step)
         in-t (entry-type ie)
+        out? (= :out (:kind it))
         shown (pr-str (if (seq? (:pred it)) (nth (:pred it) 2) (:pred it)))]
-    (for [o (if (:outcome it) [(:outcome it)] outs)]
+    (for [o (if (:outcome it) [(:outcome it)] outs)
+          :let [inner (inner-shape step o)]]
       {:name (symbol (if (:outcome it) (:name it) (str gname ":" step ":" (name o) ":ensures")))
-       :oid (str "behaviour." gname "." step "." (name o) ".ensures")
-       :prop (list 'forall ['in in-t 'out (get (:out ie) o)] (check-of it (:pred it) 'in 'out))
+       :oid (str "behaviour." gname "." step "." (name o) (if out? ".out" ".ensures"))
+       :prop (if out?
+               (list 'forall ['out inner] (check-of it (:pred it) nil 'out))
+               (list 'forall ['in in-t 'out inner] (check-of it (:pred it) 'in 'out)))
        ;; about the nested spec's interface, not the code
-       :guard-law true :step-of gname
-       :explain (str "the graph relies on " step "'s ensures for " o ", " shown
-                     ", but its :out interface does not promise it: some value of its :in and of "
-                     o "'s shape break it")})))
+       :guard-law true :step-of gname :relies #{step}
+       :explain (if out?
+                  (str step "'s " o " ends the run in " (:to it) ", whose shape is " shown
+                       ", but " step "'s :out interface does not promise it: some value of " o "'s shape, "
+                       (pr-str inner) ", is not one")
+                  (str "the graph relies on " step "'s ensures for " o ", " shown
+                       ", but its :out interface does not promise it: some value of its :in and of "
+                       o "'s shape break it"))})))
 
 (defn- item-laws
   "{:laws [...]} of step law item it of step, over what reaches it, r,
@@ -1069,13 +1281,17 @@
                         :explain (step-law-explain it step)})
         body (fn [x] (result-body ctx step outs it x))]
     (cond
-      (and (nested? step) (= :ensures (:kind it))) {:laws (interface-laws gname step outs it)}
+      (and (nested? step) (contains? #{:ensures :out} (:kind it))) {:laws (interface-laws gname step outs it)}
       (:none r) {:note (:none r)}
       (:walk r) {:laws [(assoc (law (list 'forall ['in (entry-type e)]
                                           (list `visits-meet? (str spec-ns) (str step) (when-not (nested? step) step)
                                                 'in depth (list 'fn ['in__0 'out] (body 'in__0)))))
                                :walked (:walk r))]}
-      (= :at (:kind it)) {:laws [(law (closure body))]}
+      (= :at (:kind it)) {:laws [(cond-> (law (closure body))
+                                   ;; what a nested spec hands on is its interface's, which
+                                   ;; no code here makes: a law about the interface
+                                   (and (seq (:paths r)) (every? #(and (seq %) (every? :root %)) (:paths r)))
+                                   (assoc :guard-law true :step-of gname))]}
       (chained? ctx step) (let [{:keys [f why]} (chained-body ctx step edges it)]
                             (if f {:laws [(law (closure f))]} {:note why}))
       :else {:laws [(law (closure (fn [x] (list 'let ['out (list step x)] (body x)))))]})))
@@ -1091,7 +1307,14 @@
               (cond-> (update acc :laws into laws)
                 note (update :notes conj (str "`" (:name it) "` is not checked: " note)))))
           {:laws [] :notes []}
-          (step-law-items e gname step)))
+          (concat (step-law-items e gname step) (out-items ctx step))))
+
+(defn- with-relies
+  "Laws, each marked with the nested specs whose interfaces reach r's
+  paths start at (:relies), with those it marks already."
+  [r laws]
+  (let [rel (relies-of r)]
+    (if (empty? rel) laws (map #(update % :relies (fnil into #{}) rel) laws))))
 
 (defn- step-laws
   "The laws of fn step: its result is one of its outcomes, and each is given."
@@ -1118,10 +1341,11 @@
                        {:name (symbol (str base ":" (name o))) :oid (str oid "." (name o))
                         :prop (exists (if walk o (tagged [o])))
                         :explain (str "the graph says " step " can give " o ", but no generated input makes it")})))]
-    (concat (cond walk (map #(assoc % :walked walk) laws)
-                  (:none r) laws
-                  :else (concat laws (same-laws ctx step closure)))
-            (:laws (step-law-laws spec-ns ctx depth step edges r closure)))))
+    (with-relies r
+      (concat (cond walk (map #(assoc % :walked walk) laws)
+                    (:none r) laws
+                    :else (concat laws (same-laws ctx step closure)))
+              (:laws (step-law-laws spec-ns ctx depth step edges r closure))))))
 
 (defn- nested-laws
   "The step laws of nested step, at index i of the graph: its ensures,
@@ -1129,17 +1353,18 @@
   [spec-ns ctx depth [i [step edges]]]
   (let [r (reach-of ctx i step)
         [closure] (step-props spec-ns ctx step r depth)]
-    (step-law-laws spec-ns ctx depth step edges r closure)))
+    (update (step-law-laws spec-ns ctx depth step edges r closure) :laws #(with-relies r %))))
 
 (defn- law-ctx
   "What behaviour spec e's laws are made from: its graph, the target's
   lowered defns, the predicates and the routing."
   ([e] (let [defns (returns/target-defns (:target e))] (law-ctx e defns (routing e defns))))
   ([e defns routed]
-   {:e e :gname (graph-name e) :defns defns
-    :preds (predicates e (refines-of e))
-    :routing routed
-    :pairs (into {} (for [s (step-fns e)] [s (pairs? e defns s)]))}))
+   (let [ctx {:e e :gname (graph-name e) :defns defns
+              :preds (predicates e (refines-of e))
+              :routing routed
+              :pairs (into {} (for [s (step-fns e)] [s (pairs? e defns s)]))}]
+     (assoc ctx :interface (delay (interface-shapes ctx))))))
 
 (defn reach-notes
   "What the report says of behaviour spec e's steps whose laws do not
@@ -1230,7 +1455,7 @@
   ([spec-ns e] (behaviour-laws spec-ns e {}))
   ([spec-ns e opts]
    (when (and (:behaviour-graph e) (entry-type e))
-     (let [ctx (law-ctx e)
+     (let [ctx (assoc (law-ctx e) :spec-ns spec-ns)
            depth (depth-of e opts)
            shown (law-shown ctx)]
        (cond->> (vec (concat
@@ -1284,7 +1509,7 @@
                        (filter #(str/starts-with? (str (:name %)) (str gname ":" step "#route"))
                                (route-laws ctx))))]
     {:step step :i i :nested? (nested? step) :edges edges :reach r :laws (vec laws)
-     :items (into {} (map (juxt :name identity)) (step-law-items e gname step))
+     :items (into {} (map (juxt :name identity)) (concat (step-law-items e gname step) (when ctx (out-items ctx step))))
      :notes (if (and ctx (not (:none r)))
               (let [[closure] (step-props nil ctx step r 1)]
                 (vec (:notes (step-law-laws nil ctx 1 step edges r closure))))
@@ -1294,7 +1519,8 @@
 
 (defn describe
   "What check reads of behaviour spec e of spec-ns, gathered for its plan,
-  and nothing run: {:gname :depth :errors [msg] :no-code? :defns :routing
+  and nothing run: {:gname :depth :errors [msg] :no-code? :interface
+  (interface-shapes) :in-type (entry-type) :defns :routing
   :steps [{:step :i :nested? :edges :reach (reach-of) :laws :items (the
   step law items by name) :notes :chained? :run-outcomes}] :graph-loops
   [[cycle passes?]] :code-loops [[fn (returns/loop-bound)]]}.  With no
@@ -1303,12 +1529,14 @@
   (let [defn-names (try (set (keys (returns/target-defns (:target e)))) (catch Throwable _ nil))
         cr (if defn-names (code-reading e defn-names) {:errors (spec-errors e (refines-of e))})
         ctx (when (and defn-names (empty? (:errors cr)) (entry-type e))
-              (law-ctx e (:defns cr) (:routing cr)))
+              (assoc (law-ctx e (:defns cr) (:routing cr)) :spec-ns spec-ns))
         depth (depth-of e {})
         routed (:routing cr)
         loop-fns (when ctx (distinct (concat (when (= :driver (:kind routed)) [(:fn routed)])
                                              (sort (step-fns e)))))]
     {:gname (graph-name e) :depth depth :errors (vec (:errors cr)) :no-code? (nil? defn-names)
+     :interface (if ctx @(:interface ctx) (interface-shapes {:e e}))
+     :in-type (entry-type e)
      :defns (:defns cr) :routing routed
      :route-laws (when ctx (mapv :name (route-laws ctx)))
      :steps (mapv #(describe-step spec-ns e ctx depth %) (map-indexed vector (:behaviour-graph e)))

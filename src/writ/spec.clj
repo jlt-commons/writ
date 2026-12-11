@@ -212,7 +212,7 @@
   (spec-opts! target opts)
   (let [t (get opts :test true)
         spec-ns (ns-name *ns*)]
-    `(do (-register! '~spec-ns :target '~[target (cond-> (dissoc opts :test) doc (assoc :doc doc))])
+    `(do (-register! '~spec-ns :target '~[target (cond-> (dissoc (behaviour/header-out opts) :test) doc (assoc :doc doc))])
          ~(when t
             `(clojure.test/deftest ~'writ-check
                (let [r# (check '~spec-ns ~(if (map? t) t {}))]
