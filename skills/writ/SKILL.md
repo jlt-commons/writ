@@ -278,7 +278,19 @@ code does, private or not:
   a static error naming the path; where writ can't read the frame
   (a `merge` of a computed map, a value from a call) the `changes` law
   alone checks it.
-- **Not yet.** An executor (`writ.run`) is still to come.
+- **writ.run.** Code that would rather not route calls
+  `(writ.run/run 'the.target resources input)`: it follows the graph
+  (tagged outcomes, `outcomes` predicates, states, nested specs, loops,
+  `all` in futures, `any` racing, joins combined as the spec says),
+  returns `[outcome value]`, and stops with an error naming the step
+  and result when an outcome has no edge. Steps stay one-argument fns;
+  `resources` is bound to `writ.run/*resources*`. The routing check
+  sees the call and reports the routing is the graph (nothing to
+  check). Each run's trace rides on the result (`writ.run/trace-of`)
+  and goes to `:record` or `writ.run/*record*`; `:digest f` maps the
+  values kept, `:digest :none` drops them, `:depth n` caps a run.
+  `(writ.run/record-runs "runs.edn" #(...))` appends runs for
+  `recorded`. Never make code use writ.run to satisfy writ.
 - **Plan and diagram.** `(spec/plan 'my.spec)` shows a behaviour graph
   without running a law: the interface, each step's binding, edges and
   how its outcomes are read, the keys it reads and its frame per
@@ -1196,6 +1208,14 @@ or bypasses passes every law and still fails `calls`.
   signed calls as `{:fn :args :result}`; `(recorded "calls.edn")` in the
   spec checks each against the ann, contracts and fails forms, and
   replays it: a different result now fails. Re-record to accept a change.
+  In a behaviour spec the file may also hold whole runs, `{:run target
+  :trace [{:step s} {:step s :outcome o} ... {:out o}]}` (`:v` values
+  optional, `{:par [trace ...]}` for `all`/`any`, `:nested` for a nested
+  spec's run), from writ.run or written by hand: every move must be an
+  edge (`recorded run of T: the run goes to `issue`, but the graph sends
+  reserve's :held to `pay``), and each temporal pattern is checked on
+  it, three-valued: a run cut short, or one whose missing values decide
+  a predicate, is `:inconclusive`, which fails; never a pass.
 - Effects as values: the core's `start` gives `[:Do request state]` or
   `[:Done result]`, its `step` takes `[state reply]` and gives the next.
   Laws use `(drive (start x) step (fn [req] reply))`, which gives
@@ -2005,7 +2025,9 @@ through what each report says. Model a new behaviour spec on the
 
 - `writ.spec` spec namespaces, law checking with test.check, instrument;
   `writ.spec.behaviour` behaviour specs, `writ.spec.returns` a step's
-  return paths, `writ.spec.routing` the routing between steps
+  return paths, `writ.spec.routing` the routing between steps,
+  `writ.spec.recorded` recorded calls and runs; `writ.run` the optional
+  executor that follows a behaviour graph and records its runs
 - `writ.prove` proofs of laws from the code: `.term` the value model,
   `.rewrite` the rules (checked against the runtime), `.translate` Clojure
   to terms

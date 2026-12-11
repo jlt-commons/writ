@@ -90,11 +90,13 @@ each step leads where. A person or an agent reads the spec and knows
 what the program does without reading the code. writ checks that the
 code does exactly that, by test and by proof.
 
-The spec does not shape the code. There is no framework and no executor
-to call: the steps are ordinary fns, and the code routes between them
-however it likes, with a driver fn, with steps that call each other, or
-with a loop over events. writ reads each step's outcomes and the routing
-from the code's source, and checks both against the graph.
+The spec does not shape the code. There is no framework: the steps are
+ordinary fns, and the code routes between them however it likes, with a
+driver fn, with steps that call each other, or with a loop over events.
+writ reads each step's outcomes and the routing from the code's source,
+and checks both against the graph. Code that would rather not route at
+all can hand the graph to `writ.run`, a small executor (see [Running
+the graph](#running-the-graph-writrun)).
 
 ### A worked example
 
@@ -379,6 +381,9 @@ writ finds where the code routes the graph, in one of three places:
   for the target's last name that calls a step.
 - **The steps**: no driver, and the steps call each other; a step's call
   of another is a transition, and a tagged return ends the step.
+- **writ.run**: a fn of the target calls `(writ.run/run 'the.target
+  ...)`. The executor follows the graph, so the routing is the graph and
+  there is nothing to check; the report and the plan say so.
 - **Nowhere**: neither. The caller routes the graph, and there is
   nothing to check.
 
@@ -925,13 +930,80 @@ interleavings, and on walked runs (tested only) over every merge of the
 branches' steps, up to 512 orders. A failure shows one breaking order.
 `plan` and `mermaid` show forks, races and joins.
 
+### Running the graph: writ.run
+
+`writ.run` is an executor for code that would rather not write routing.
+`(writ.run/run 'shop.tickets resources order)` loads the spec of
+`shop.tickets` (as a nested step is found) and follows its graph from
+the first step: it calls each step on what the edge before it passes
+on, reads the outcome as the check does (a tagged result, `outcomes`
+predicates, a state), takes that outcome's edge, and returns `[outcome
+value]` when the run reaches an outcome in `:out`.
+
+```clojure
+(ns shop.tickets
+  (:require [writ.run :as run]))
+
+;; reserve, pay and issue as in the worked example
+
+(defn sell [order]
+  (run/run 'shop.tickets nil order))
+```
+
+- A nested spec is run as a step, by its own graph.
+- `(all a b)` starts each branch in a future and the join combines
+  their outcomes as the spec says; `(any a b)` races its steps and goes
+  on from the first to finish.
+- A loop goes round until it leaves; `:depth` caps the steps of a run
+  (no cap by default), and a run past it stops with an error.
+- A step whose result is tagged with an outcome that has no edge, or
+  is in none of its outcomes, stops the run with an error naming the
+  step and the result:
+  `` step `pay` of shop.tickets returned [:lost {}]: outcome :lost has no edge in the graph, whose edges from it are [:paid :short] ``.
+- Steps stay one-argument fns, so the check reads them as it reads any
+  step. `resources` (a connection, a clock, a config) is bound to
+  `writ.run/*resources*` while the run is, in its futures too.
+
+A routing check finds the fn that calls `writ.run/run` with the target
+and reports that the routing is the graph; nothing is read from it.
+Nothing in writ requires `writ.run`, and a spec never asks for it.
+
+**Traces.** Every run makes a trace. It rides on the result,
+`(writ.run/trace-of r)`, and is given to the `:record` option, a fn,
+else to `writ.run/*record*`:
+
+```clojure
+{:run shop.tickets :in {:seat 5 :paid 60}
+ :trace [{:step reserve :v {:seat 5 :paid 60}}
+         {:step reserve :outcome :held :v {:seat 5 :paid 60}}
+         {:step pay :v ...} {:step pay :outcome :paid :v ...}
+         {:step issue :v ...} {:step issue :outcome :issued :v ...}
+         {:out :booked :v {:seat 5 :receipt 60}}]
+ :end [:booked {:seat 5 :receipt 60}]}
+```
+
+A position is a step entered (`{:step s}`), the outcome it gave
+(`{:step s :outcome o}`), the outcome of the spec the run ended in
+(`{:out o}`), or `{:par [trace ...]}`, the branches of an `all` (each
+a vector of positions) or the steps an `any` raced. A join's outcome
+follows its branches as `{:step a&b :outcome o}`, and a nested spec's
+outcome carries its own run as `:nested`. `:v` is the value there: the
+`:digest` option maps each value kept (to a hash or an id, say), and
+`:digest :none` keeps none. A step that throws, or a run past
+`:depth`, records the trace so far with `:error` and no `:end`.
+
+`(writ.run/record-runs "test/runs/tickets.edn" #(run-the-app))`
+appends every run the thunk makes to an EDN vector, for `recorded`
+(see [Recorded calls](#recorded-calls)) to hold to the spec. A run
+written by hand, or by code that routes its own graph, in the same
+shape is checked the same way; only `:trace` is needed.
+
 ### Still to come
 
 The rest of the design in
-`docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`: an executor and run
-traces, and the move of the older `graph`, `machine` and `flow` forms onto
-this one, with a migration doc. A spec without `:in` or `:out` keeps the
-older forms.
+`docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`: the move
+of the older `graph`, `machine` and `flow` forms onto this one, with a
+migration doc. A spec without `:in` or `:out` keeps the older forms.
 
 ## An example
 
@@ -1762,6 +1834,28 @@ recorded (withdraw 5 1 true) returned [:Insufficient], but (fails withdraw :Froz
 
 A call the code now answers otherwise is either a regression or a change
 to accept: take a new recording.
+
+In a behaviour spec, the file may also hold whole runs of the graph, as
+`writ.run` records them (see [Running the graph](#running-the-graph-writrun)).
+Each run is held to the graph: it starts at the first step, every
+outcome a step gives has an edge, every move is that edge (a join's
+outcome its steps' combined, a nested spec's run its spec's), and it
+ends where the graph sends it. Then to each temporal pattern of the
+spec, on every order its branches may have run in. From
+`test/writ/spec_demo/ticket_graph_drift_spec.clj`:
+
+```
+recorded run of writ.spec-demo.ticket-graph: the run goes to `issue`, but the graph sends reserve's :held to `pay`
+recorded run of writ.spec-demo.ticket-graph from {:seat 5, :paid 10} breaks `ticket-graph#never`, (never (issue (fn [v] (< (:receipt v) 50)))): reserve :held -> pay :paid -> issue :issued -> :booked
+recorded run of writ.spec-demo.ticket-graph from {:seat 5, :paid 60} is inconclusive for `ticket-graph#never`, (never (issue (fn [v] (< (:receipt v) 50)))): the run is cut short, and how it would go on decides it (cut short by "kaput"). A run that does not finish neither passes nor fails a pattern.
+```
+
+The verdict has three values. A run that finished holds a pattern or
+breaks it. A run cut short (a step threw, or it was stopped) is decided
+only where every way it could go on agrees, else it is inconclusive,
+which fails the check and is never a pass. A position with no `:v`
+takes the pattern's predicates both ways, so a run kept without values
+decides only the patterns its values do not matter to.
 
 ### Effects as values
 

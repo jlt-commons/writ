@@ -137,14 +137,15 @@
 
 (defn- nested-entry
   "The fn, qualified, that runs nested step as one call: its spec's
-  driver, or its first step where its steps call each other; nil where
+  driver (or the fn that runs it through writ.run), or its first step
+  where its steps call each other; nil where
   its code does not route it (a caller does)."
   [step]
   (when-let [[_ ie] (spec-of step)]
     (try
       (let [r (routing/find-routing (graph-info ie (returns/target-defns (:target ie))))]
         (case (:kind r)
-          :driver (symbol (str (:target ie)) (str (:fn r)))
+          (:driver :graph) (symbol (str (:target ie)) (str (:fn r)))
           :steps (symbol (str (:target ie)) (str (ffirst (:behaviour-graph ie))))
           nil))
       (catch Throwable _ nil))))
@@ -1260,6 +1261,9 @@
                          [closure] (when-not (:none r) (step-props nil ctx step r 1))]
                    note (:notes (step-law-laws nil ctx 1 step edges r closure))]
                note)
+             (when (= :graph (:kind (:routing ctx)))
+               [(str "`" (:fn (:routing ctx)) "` routes through writ.run, which follows the graph: the routing"
+                     " is the graph, so there is no routing to check")])
              (for [{:keys [path why]} (:open (:routing ctx))]
                (str "`" (:fn (:routing ctx)) "` takes a path whose route writ cannot check, " why ": "
                     (routing/show path)))

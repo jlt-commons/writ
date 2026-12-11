@@ -198,6 +198,8 @@
          (case kind
            nil (if (seq errors) "not read, for the static errors" "read once there is code")
            :none "nowhere; the code does not route the graph (a caller does), so there is nothing to check"
+           :graph (str "`" f "` routes through writ.run, which follows the graph, so the routing is the graph"
+                       " and there is nothing to check; its recorded runs are held to it")
            :steps (str "the steps call each other: " calls-shown (exact true))
            :driver (str "the driver `" f "`, " (if (:entry-named routing) "named by :entry" "found by its name")
                         (when (seq calls) (str ", and the steps: " calls-shown))
