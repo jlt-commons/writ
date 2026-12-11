@@ -408,9 +408,22 @@ writ's prover proves them, tests sample them, and the kernel route can
 check them. A graph loop whose every edge passes on the step's input
 unchanged brings nothing new: the steps on it range over the paths that
 don't go round it, with a law, `g:step:o#same`, that the input is passed
-on. A step that a loop changing its value leads to (the first step too,
-when such a loop comes back to it), or a nested spec, or more than 16
-paths, or no path, walks runs from `:in` through the real fns instead,
+on. A loop that changes its value has a root where a step on it has a
+type to range over: the first step's `:in`, an `ann` of one parameter,
+or the shape writ infers for what reaches it when the loop keeps it.
+Paths stop at the root, which stands for any value of its type that
+meets its `at`, the loop invariant; `g:root#loop` shows what comes round
+from such a value is of the type again, and the root's `at` law ranges
+over the root's arrivals, `:in` and the paths round the loop from the
+root, so the two are the base and step of an induction. A nested spec is
+a root too: paths start at its interface, any value of the `:out` shape
+of the outcome leading on, with the nested step's `ensures` as a
+hypothesis over a binder of its `:in`; the nested code is never inlined.
+Laws over such paths carry `:relies`, the nested specs, and the check
+runs each nested spec's check (as for `:uses`), reports it with the laws
+resting on it, and fails the outer check when it fails. A step that a
+loop with no root leads to, or more than 16 paths, or no path, walks
+runs from `:in` through the real fns instead,
 at most `:depth` steps (10000); those laws are only tested, the report
 says which, and a run cut off at `:depth` makes its law `:inconclusive`,
 which fails. Where the steps call each other no walk can stand in, and
@@ -418,14 +431,31 @@ such a step has no laws over what reaches it unless an `ann` gives its
 input. Laws, and the laws writ makes, may name the target's private fns
 and defs.
 
-**Differences from the design, so far.** `:out` is not derived for a
-nested spec and its shapes are not checked; there is no step mapping
+**Interfaces.** Each edge to an outcome of the spec gets
+`g:step:o:out`: what it carries has the outcome's `:out` shape, a test
+built from the type (`integer?` for `Int`, which the kernel model reads
+for any integer, so these laws kernel-check). Shapes are carried from
+`:in` forward round the graph, through each step's return paths
+(writ.spec.interface/type-of), to a fixed point (16 rounds, then `Any`).
+`:out` may be a vector of outcomes, a map with `nil` shapes, or left out;
+then the outcomes are the keywords the edges reach and each missing
+shape is the join of what the edges to it carry, `Any` where writ cannot
+tell, which the plan says.
+
+**Chains.** A driver may test what a chain's call gives back by the
+predicates of a step the chain ends in (routing's `:exit-preds`); the
+call's value is then the result itself, and a chained step's law accepts
+those results by their predicates. Where the called step and a step it
+calls share an outcome tag, a route law is of the step whose own code
+gives it: the called step's own return paths tagged so, or their
+negation. Three steps sharing a tag still count the driver's test as a
+transition from each.
+
+**Differences from the design, so far.** There is no step mapping
 (`(step charge [..])`) and no state-predicate steps for code with no fn
 per step, though a loop over states is read; `writ split` does not exist.
-`plan` and `mermaid` show a behaviour graph. Parts 4 to 10
-(`ensures`/`when`/`changes`/`at`, the temporal patterns, derived
-interfaces, the data chain, `writ.run`, migration, concurrency) are not
-built.
+`plan` and `mermaid` show a behaviour graph. The temporal patterns,
+the data chain, `writ.run`, migration and concurrency are not built.
 
 ## Sources
 

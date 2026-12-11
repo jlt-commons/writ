@@ -220,15 +220,37 @@ code does, private or not:
   call each other). These are ordinary laws: proved, tested, and
   kernel-checkable. A graph loop whose edges pass the input on unchanged
   adds `g:step:o#same` and composes over the paths that don't go round.
+- **`:out` shapes.** Each edge to an outcome of the spec gets
+  `g:step:o:out`: what it carries has that outcome's `:out` shape.
+  Leave a shape `nil`, give `:out` as a vector `[:done :error]`, or
+  leave `:out` out, and writ derives it: the outcomes the edges reach,
+  each shape inferred from the steps' code, or `Any` where it can't
+  tell (the plan says which).
+- **Nested specs.** The outer spec reads a nested one through its
+  interface, never its code: a step after it ranges over any value of
+  the `:out` shape of the outcome leading there, refined by `ensures` on
+  the nested step. Those laws rely on the nested spec's interface: the
+  check runs its check, the report lists the laws resting on it
+  ("relies on the interface of N ... n laws here rest on it"), and if
+  it fails the outer check fails too ("... stands on nothing; fix it
+  first"). Fix the inner spec first.
+- **Loops that change their value.** A step on such a loop with a type
+  to range over (the first step's `:in`, an `ann`, or a shape writ
+  infers and the loop keeps) is its root: the steps after it range over
+  any value of that type meeting the root's `at`, the loop invariant.
+  `g:root#loop` (the loop keeps the type) and the root's `at` law (over
+  `:in` and what comes round) make it an induction. State an invariant
+  with `(at root pred)`; on the first step that is allowed when an edge
+  leads back to it.
 - **Walked runs.** A step composition can't reach (a loop that changes
-  its value leads to it, a nested spec leads to it, more than 16 paths,
-  or none from the first step) walks runs from `:in` through the real
-  fns instead, each at most `:depth` steps (10000). Walked laws are only
+  its value and has no root leads to it, more than 16 paths, or none
+  from the first step) walks runs from `:in` through the real fns
+  instead, each at most `:depth` steps (10000). Walked laws are only
   tested. A run cut off at `:depth` makes its law `:inconclusive`, which
   fails the check.
 - **Not yet.** `(all a b)`, `(any a b)`, `(join a b)` parse and are
-  refused. `:out` shapes, the data chain, properties over runs and an
-  executor are still to come.
+  refused. The data chain, properties over runs and an executor are
+  still to come.
 - **Plan and diagram.** `(spec/plan 'my.spec)` shows a behaviour graph
   without running a law: the interface, each step's binding, edges and
   how its outcomes are read, the laws each step gets with whether they
@@ -277,8 +299,11 @@ attempted, and walked laws are not kernel-checked. Notes under the first line, n
   computed tag or an unread call; the laws test the outcomes. Tag the
   returns with literals if you want them read.
 - `` step `s`: a loop leads to it, ..., so its laws walk the graph from
-  :in and are only tested `` - expected for a loop that changes its
-  value; it can't be proved this way.
+  :in and are only tested `` - a loop that changes its value and has no
+  root; give a step on it an `ann` of one parameter (or tag the values
+  so writ infers their shape) and it composes from there.
+- `` relies on the interface of N, which N-spec checks: it passes ... ``
+  - the laws listed hold only as the nested spec's check does.
 - `` step `s`: ..., so it has no laws over what reaches it; an ann of its
   input gives it some `` - steps call each other and no path composes;
   `(ann s [T -> Any])` of one parameter gives the step laws over `T`.
@@ -360,8 +385,9 @@ say more about a step than its outcomes only where the graph doesn't:
   other key of the input map passes through unchanged. Law
   `g:step:changes` / `g:step:outcome:changes`.
 - `at`: `(at step pred)`, or `(at pred)` for every step but the first.
-  `at` on the first step is refused: its input is `:in`, which no code
-  makes, so narrow `:in` instead. Law `g:step:at`.
+  `at` on the first step is refused unless an edge leads back to it: its
+  input is `:in`, which no code makes, so narrow `:in` instead. On a
+  loop's root, `at` is the loop invariant. Law `g:step:at`.
 - Every law ranges over the inputs that reach the step, composed from
   `:in`, or walked (tested only) where the step's outcome laws walk.
   Steps that call each other are checked on the code path taking each
@@ -1853,8 +1879,10 @@ AOT cache before debugging. That is a known jolt issue, not a writ bug.
 `test/writ/spec_demo/` holds worked specs, a sort and a tree, each with
 broken implementations and the reports they produce, and the behaviour
 specs: `onboarding`, `enrol` (a nested spec), `signin` (`outcomes`),
-`invoice` (states as outcomes), `relay` (a computed tag), `orbit` and
-`spiral` (graph loops), and the `ticket-*` sales, one graph routed every
+`invoice` (states as outcomes), `relay` (a computed tag), `orbit`,
+`spiral` and `drift` (graph loops), `ticket-hunt` (a loop invariant),
+`badge-desk` (an inner spec that breaks its `:out`), `cloakroom` (a
+derived `:out`), and the `ticket-*` sales, one graph routed every
 way writ reads, with broken ones (`gap`, `detour`, `clash`, `spin`).
 `examples/` has five programs on real libraries (raylib pong, life and a
 screen manager, a ring-chez URL shortener, an http-client fetcher), each

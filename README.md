@@ -202,8 +202,14 @@ work as in any spec.
 - `:in` is a map of keywords to types: the map the first step takes.
   Inputs of the first step are drawn from it.
 - `:out` maps each outcome a run can end in to the shape of its value.
-  Every outcome in `:out` must be reached by some edge. The shapes are
-  not checked yet.
+  Every outcome in `:out` must be reached by some edge, and what each
+  edge to it carries must have its shape: a law, `g:step:o:out`, per
+  such edge (see [The laws](#the-laws-of-a-behaviour-spec)). Give
+  `:out` as a vector of outcomes, `[:done :error]`, or leave a shape
+  out (`nil`), or leave `:out` out altogether, and writ derives it: the
+  outcomes are the keywords the edges reach, and each shape is the one
+  writ infers from the code of the steps whose edges reach it, or `Any`
+  where it cannot tell, which the plan says.
 - `:entry` names the fn that routes the graph, when it is not called
   `run`, `handle` or the target's last name (see [Routing](#routing)).
 - `:depth` caps the steps a walked run takes (see [The
@@ -323,7 +329,8 @@ those:
 (spec writ.spec-demo.enrol
   "Sign a user up, then give them a seat."
   {:in  {:request {:user-id Int, :token String}}
-   :out {:enrolled {:email String} :refused {:reason Keyword}}})
+   :out {:enrolled {:email String}
+         :refused  (Or {:reason Keyword} {:error Keyword})}})
 
 (graph
   writ.spec-demo.onboarding {:done seat, :error :refused}
@@ -333,6 +340,36 @@ those:
 The outer spec checks only its own steps; the nested spec is checked in
 its own namespace. A spec may not contain itself, directly or through
 others.
+
+The outer spec reads the nested one through its interface alone, never
+its code: a step after it ranges over any value of the `:out` shape of
+the outcome that leads there, refined by any `ensures` on the nested
+step. So `enrol:seat` is composed, not walked:
+
+```clojure
+(forall [onboarding__done {:profile {:email String, :name String}}]
+  (let [out (seat onboarding__done)] ...))
+```
+
+An `ensures` on the nested step adds its `:in` as a binder,
+`onboarding__done__in`, and the relation as a hypothesis.
+
+What the outer spec says of those steps then rests on the nested spec
+keeping its interface: its `:out` laws and its outcome laws. The check
+runs the nested spec's own check, reports it, and marks each law that
+rests on it:
+
+```
+relies on the interface of writ.spec-demo.onboarding, which writ.spec-demo.onboarding-spec checks: it passes, its :out laws 4 tested; 6 laws here rest on it, so hold only as it does: enrol:seat, ...
+```
+
+and where that check fails, the outer check fails with it, naming the
+laws that stand on nothing (`badge-desk` nests `badge`, whose `lookup`
+hands on a number where `:out` promises a `String`):
+
+```
+the spec relies on the interface of writ.spec-demo.badge, which writ.spec-demo.badge-spec checks, and that check fails, so what rests on it (badge-desk:hand-over, ...) stands on nothing; fix it first:
+```
 
 ### Routing
 
@@ -457,11 +494,32 @@ unchanged brings nothing new, so the steps on it range over the paths
 that don't go round it, with a law, `g:step:o#same`, that the step does
 pass its input on.
 
+A loop that changes what it passes round has a root: a step on it with
+a type to range over, the first step (`:in`), one with an `ann`, or one
+whose inputs keep the shape writ infers for them, round the loop too.
+What reaches the root is any value of that type that meets the root's
+`at`, the loop's invariant, and the steps after it compose from there.
+Two laws show the loop keeps both: `g:root#loop`, that what comes round
+to the root from such a value is of its type again, and the root's `at`
+law, over `:in` and over what comes round:
+
+```clojure
+(graph
+  reserve {:held pay, :taken reserve}
+  pay     {:paid issue, :short :refused}
+  issue   {:issued :booked})
+
+(at reserve (fn [s] (<= 0 (:seat s))))
+```
+
+Here `ticket-hunt:pay` ranges over `reserve__in`, any `{:seat Nat, :paid
+Int}` with a seat not below 0, and `ticket-hunt:reserve:at` holds
+because `reserve` hands on the next seat up.
+
 **Walked runs.** A step that composed paths can't reach is checked by
 walking the graph instead: runs from `:in` through the real fns, each at
 most `:depth` steps. That happens when a loop that changes the value it
-passes round leads to the step (the first step too, when such a loop
-comes back to it), when a nested spec leads to it, when more than 16
+passes round, and has no root, leads to the step, when more than 16
 paths lead to it, or when no path from the first step does. Walked laws
 are only tested, and the report names each such step:
 
@@ -478,7 +536,7 @@ the law it was for is `:inconclusive`, which fails the check at any
 `:require`:
 
 ```
-law `spiral:circle` is inconclusive: the run from {:n -1} took 50 steps without reaching an outcome in :out, at step `circle` (raise :depth or check for a loop)
+law `drift:circle` is inconclusive: the run from {:n -1} took 50 steps without reaching an outcome in :out, at step `circle` (raise :depth or check for a loop)
   A run that does not finish neither passes nor fails a law.
 ```
 
@@ -589,7 +647,10 @@ law `signup-slip:validate-session:authorized:when` fails for
 
 Where the steps call each other, the laws are read off the code path
 that takes each edge: the test of the input on that path, and the
-argument it passes on. On a nested spec, `ensures` is checked against
+argument it passes on. Where a call of a step gives back what a step it
+calls gives, the driver may test it by that step's tag or its
+predicates; where two such steps share a tag, a route law is of the
+step whose own code gives it. On a nested spec, `ensures` is checked against
 that spec's interface alone, over every value of its `:in` and of the
 outcome's `:out` shape: if the interface does not promise it, the
 outer spec cannot rely on it. `at` on a nested spec is checked over
@@ -651,8 +712,7 @@ step that waits for them, are part of the form but refused for now:
 ### Still to come
 
 The rest of the design in
-`docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`: properties over whole runs, the
-shapes `:out` gives, the data chain between steps, an executor and run
+`docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`: properties over whole runs, the data chain between steps, an executor and run
 traces, steps that run at once, and the move of the older `graph`, `machine` and `flow` forms onto
 this one, with a migration doc. A spec without `:in` or `:out` keeps the
 older forms.
