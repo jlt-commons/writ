@@ -256,10 +256,14 @@
                   (contains? #{:driver :graph} (:kind routing)) (assoc :router (:fn routing))))))
 
 (defn- step-fn?
-  "Is defn nm, or the fn it is an arity of, a step of e's behaviour graph?
-  A step needs no ann: the graph says what it does."
+  "Is defn nm, or the fn it is an arity of, a step of e's behaviour graph,
+  or one of the fns a step is mapped to?  A step needs no ann: the graph
+  says what it does."
   [e nm]
-  (contains? (bgraph/step-fns e) (or (first (arity/split-name nm)) nm)))
+  (let [f (or (first (arity/split-name nm)) nm)]
+    (or (contains? (bgraph/step-fns e) f)
+        ;; a fn a `step` form says does a step, alone or in turn with others
+        (some #(contains? (set %) f) (vals (bgraph/step-maps e))))))
 
 (defn- spec-start
   "The spec's entry, as a check of spec-ns with opts reads it, its laws,

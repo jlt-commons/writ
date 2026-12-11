@@ -76,6 +76,12 @@
                                        (if-let [r (get refs o)]
                                          (str o ", a " (pr-str (:base r)) " where " (pr-str (:pred r)))
                                          (str o " " (pred-shown (get given o)))))))
+      (contains? (bgraph/step-states e) step)
+      (str "the state its result is in, "
+           (outcomes-shown (for [[o t] (sort-by (comp str key) edges)]
+                             (str o " " (if (keyword? t)
+                                          (if-let [p (get given o)] (pred-shown p) "in none of the graph's states")
+                                          (str "in " t))))))
       given (str "`outcomes` predicates, "
                  (outcomes-shown (for [[o p] (sort-by (comp str key) given)] (str o " " (pred-shown p)))))
       (nil? defns) "the tags its code returns"
@@ -246,6 +252,10 @@
     (str "\n    " step "  "
          (cond nested? (str "the spec " (first (bgraph/spec-of step)) ", by its interface")
                (bgraph/join-step? step) (str "the join " (bgraph/join-shown e step) ", which has no code")
+               (contains? (bgraph/step-states e) step)
+               (str "the state " (pred-shown (get (bgraph/step-states e) step)) ", stepped by `" (:step e) "`")
+               (get (bgraph/step-maps e) step)
+               (str "done by " (pr-str (bgraph/mapped-call e step 's)))
                :else (str "fn `" step "`"))
          (when (zero? i) ", the first step")
          (when-let [j (bgraph/joined-by e step)]

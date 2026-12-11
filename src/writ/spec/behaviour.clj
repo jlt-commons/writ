@@ -45,6 +45,13 @@
 
 ;; --- outcomes: read from the code, or given by predicates ----------------------------
 
+(defn defns-of
+  "The lowered defns of e's target that its graph is read against: the
+  target's own, with each step a `step` form maps to other fns read as a
+  fn of its own (writ.spec.behaviour-graph/with-step-maps)."
+  [e]
+  (bgraph/with-step-maps e (returns/target-defns (:target e))))
+
 (defn- called-by
   "The steps return paths ps call; a step that starts steps at once, by
   edges, calls them anywhere on a path."
@@ -143,7 +150,7 @@
   [step]
   (when-let [[_ ie] (spec-of step)]
     (try
-      (let [r (routing/find-routing (graph-info ie (returns/target-defns (:target ie))))]
+      (let [r (routing/find-routing (graph-info ie (defns-of ie)))]
         (case (:kind r)
           (:driver :graph) (symbol (str (:target ie)) (str (:fn r)))
           :steps (symbol (str (:target ie)) (str (ffirst (:behaviour-graph ie))))
@@ -178,7 +185,7 @@
   defns are the target's lowered defns (writ.spec.returns/target-defns).
   A nested step is a step the routing calls too, by the fn that runs it
   (nested-entry)."
-  ([e] (routing e (returns/target-defns (:target e))))
+  ([e] (routing e (defns-of e)))
   ([e defns]
    (routing/extract (update (graph-info e (with-nested-calls e defns)) :steps
                             into (filter nested? (map first (:behaviour-graph e)))))))
@@ -897,9 +904,12 @@
         ;; the value entering the first step is :in, which no code makes,
         ;; unless an edge leads back to it
         outside? (and (= step (ffirst graph)) (not-any? #(= step %) (mapcat (comp vals second) graph)))
-        ats (for [{:keys [kind all] st :step} sls
-                  :when (and (= :at kind) (or (= st step) (and (= :all st) (not outside?))))]
-              all)
+        ats (concat
+              ;; a step named by a state: what reaches it is in the state
+              (some-> (get (bgraph/step-states e) step) vector)
+              (for [{:keys [kind all] st :step} sls
+                    :when (and (= :at kind) (or (= st step) (and (= :all st) (not outside?))))]
+                all))
         base (str gname ":" step)]
     (concat
       (for [{:keys [kind all by] st :step} sls
@@ -1273,7 +1283,7 @@
 (defn law-ctx
   "What behaviour spec e's laws are made from: its graph, the target's
   lowered defns, the predicates and the routing."
-  ([e] (let [defns (returns/target-defns (:target e))] (law-ctx e defns (routing e defns))))
+  ([e] (let [defns (defns-of e)] (law-ctx e defns (routing e defns))))
   ([e defns routed]
    (let [ctx {:e e :gname (graph-name e) :defns defns
               :preds (predicates e (refines-of e))
@@ -1318,7 +1328,7 @@
   outcome o, by the conds of its return paths tagged o; nil when none
   writ reads, or the step takes other than one argument."
   [{:keys [e]} c o]
-  (let [defns (returns/target-defns (:target e))
+  (let [defns (defns-of e)
         called (returns/step-of c)
         [param :as ps] (returns/params-of defns called)
         own (filter #(and (= o (:tag %)) (not (:call %)))
@@ -1348,7 +1358,7 @@
   (gives-from)."
   [{:keys [e gname preds routing] :as ctx}]
   (let [d (:fn routing)
-        [param :as ps] (when d (returns/params-of (returns/target-defns (:target e)) d))
+        [param :as ps] (when d (returns/params-of (defns-of e) d))
         by-step (group-by :from (:laws routing))]
     (when (= 1 (count ps))
       (for [[step ls] (sort-by (comp str key) by-step)
@@ -1419,4 +1429,5 @@
                          law)
                        (route-laws ctx)
                        (pattern-laws spec-ns ctx depth)))
-         shown (mapv #(assoc % :shown shown)))))))
+         shown (mapv #(assoc % :shown shown))
+         true (mapv #(update % :prop (fn [p] (bgraph/with-mapped-calls e p)))))))))

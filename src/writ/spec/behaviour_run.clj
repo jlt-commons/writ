@@ -31,11 +31,13 @@
 
 (defn- step-fn
   "The fn of step of target, read through its var at each call, so a
-  stand-in put in its place is the one run."
-  [target step]
-  (let [s (symbol (str target) (str step))
-        v (do (require target) (find-var s))]
-    (fn [x] ((deref v) x))))
+  stand-in put in its place is the one run.  A step a `step` form maps to
+  fns fs runs them in turn, each given the one before's result."
+  ([target step] (step-fn target step nil))
+  ([target step fs]
+   (require target)
+   (let [vs (mapv #(find-var (if (namespace %) % (symbol (str target) (str %)))) (or fs [step]))]
+     (fn [x] (reduce (fn [acc v] ((deref v) acc)) x vs)))))
 
 (def ^:private compiled
   "[spec-ns pred] -> the predicate as a fn, made once."
@@ -65,7 +67,7 @@
                                              (nested? step)
                                              (when-let [[ins ie] (when-not (contains? seen step) (spec-of step))]
                                                (machine-of ins ie (conj seen (:target e))))
-                                             :else (step-fn (:target e) step))}
+                                             :else (step-fn (:target e) step (get (bgraph/step-maps e) step)))}
                                (bgraph/join-step? step)
                                (merge (select-keys (get-in e [:behaviour-joins step]) [:members :combine]))
                                (contains? preds step)

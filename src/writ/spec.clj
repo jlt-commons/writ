@@ -220,9 +220,9 @@
     (fail! "`spec` names a namespace symbol, had: `" (pr-str target) "`"))
   (when-not (map? opts)
     (fail! "`spec " target "` takes an options map after the namespace, had: " (pr-str opts)))
-  (when-let [bad (seq (remove #{:require :uses :test :baseline :in :out :depth :entry} (keys opts)))]
+  (when-let [bad (seq (remove #{:require :uses :test :baseline :in :out :depth :entry :step} (keys opts)))]
     (fail! "`spec " target "` has unknown options: " (pr-str bad)
-           "; it takes :require, :uses, :test, :baseline, :in, :out, :depth and :entry"))
+           "; it takes :require, :uses, :test, :baseline, :in, :out, :depth, :entry and :step"))
   (when (and (contains? opts :baseline) (not (string? (:baseline opts))))
     (fail! "`spec " target "` :baseline is the path of a record the check compares the spec with, had: "
            (pr-str (:baseline opts))))
@@ -884,6 +884,67 @@
     (fail! "`by " step "`: who may take a step is said of a graph of types; a behaviour spec's steps"
            " are not taken by anyone"))
   (type-step-form :by step roles {}))
+
+;; --- which code does a step ---------------------------------------------------------
+
+(declare step-map-form)
+
+(defmacro step
+  "In a behaviour spec, the code that does a step the target has no fn of
+  that name for: another fn, or several, each given the one before's
+  result, the first the step's input.  A name is a fn of the target, or
+  of another namespace through the spec's aliases.
+
+    (step hold reserve)
+    (step charge [price settle])        ; the step is (settle (price s))
+
+  The step is then read, routed and checked as a fn step would be: its
+  outcomes from the code of (settle (price s)), a call of them nested so
+  as a call of the step, and its laws over that call.
+
+  For code with no fn per step, one fn that takes the program's state one
+  step on (the header's :step), a step may be a state instead, a
+  predicate of that state:
+
+    (spec app.door {:in {:door Door} :out {:gone Any} :step turn})
+    (step locked (fn [s] (= :locked (:phase s))))
+
+  The step is then the header's fn on a value in that state, and its
+  outcomes are the states its edges lead to: an edge to a step that is a
+  state is taken when the result is in that state, and an edge to an
+  outcome in :out when it is in none of the graph's states (with more
+  than one such edge, `outcomes` says which is which).  Every value that
+  reaches it must be in the state, a law `g:step:at`."
+  [nm fns]
+  (let [where (str "`step " nm "`")
+        fs (if (vector? fns) fns [fns])
+        e (get @registry (ns-name *ns*))]
+    (when (and (seq? fns) (= 'fn (first fns)))
+      (when-not (and (bgraph/behaviour? e) (simple-sym? (:step e)))
+        (fail! where ": a step named by a state, a predicate of the program's state, is a step of the"
+               " fn the spec's header names with :step, the one that takes the state one step on;"
+               " give it, (spec target {:in .. :out .. :step f})"))
+      (when-not (and (= 3 (count fns)) (vector? (second fns)) (= 1 (count (second fns))))
+        (fail! where " takes a predicate of the state, (fn [s] test), had " (pr-str fns))))
+    (if (and (seq? fns) (= 'fn (first fns)))
+      `(-register! '~(ns-name *ns*) :step-state '~[nm fns])
+      (step-map-form where e nm fs fns))))
+
+(defn- step-map-form
+  "What (step nm f) or (step nm [f ...]) expands to, once checked."
+  [where e nm fs fns]
+  (do
+    (when-not (bgraph/behaviour? e)
+      (fail! where ": a step form maps a step of a behaviour spec's graph, one whose header gives :in or :out,"
+             " to the code that does it"))
+    (when-not (simple-sym? nm)
+      (fail! "`step` names a step of the graph, had " (pr-str nm)))
+    (when-not (and (seq fs) (every? symbol? fs))
+      (fail! where " takes the fn that does the step, or a vector of fns each given the one before's"
+             " result, had " (pr-str fns)))
+    (when (some #{nm} fs)
+      (fail! where " maps the step to itself"))
+    `(-register! '~(ns-name *ns*) :step-map '~[nm (mapv surface/resolve-callee fs)])))
 
 (defmacro ensures
   "In a behaviour spec, what a step guarantees: a relation of the input it

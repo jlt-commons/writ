@@ -6,6 +6,8 @@
   writ.spec.behaviour reads the code and makes the laws."
   (:require [clojure.set]
             [clojure.string :as str]
+            [clojure.walk :as walk]
+            [writ.lower :as l]
             [writ.arity :as arity]
             [writ.spec.surface :refer [fail! registry simple-sym? subst-var]]
             [writ.spec.calls :refer [find-cycle reachable]]
@@ -353,6 +355,111 @@
   [e]
   (set (remove #(or (nested? %) (join-step? %)) (map first (:behaviour-graph e)))))
 
+;; --- step mappings: a step the code does under another name ------------------
+
+(defn step-states
+  "step -> (fn [s] test), each step spec e names by a state of the
+  program, a predicate the header's :step fn's values are read by."
+  [e]
+  (into {} (:behaviour-step-states e)))
+
+(defn step-maps
+  "step -> [f ...], the fns spec e's `step` forms say do each step, the
+  first given the step's input and each the one before's result; a step
+  named by a state is the header's :step fn."
+  [e]
+  (merge (into {} (:behaviour-step-maps e))
+         (when-let [f (:step e)] (into {} (for [[s] (:behaviour-step-states e)] [s [f]])))))
+
+(defn state-outcomes
+  "step -> {outcome pred} for each step named by a state: an edge to a
+  step that is a state is taken when the result is in it, and one edge
+  to an outcome in :out when the result is in none of the graph's
+  states.  Several edges to :out are told apart by `outcomes`."
+  [e]
+  (let [states (step-states e)
+        none (fn [] (list 'fn '[s__r]
+                          (list 'not (cons 'or (for [[_ [_ [b] body]] (sort-by (comp str key) states)]
+                                                 (subst-var body b 's__r))))))]
+    (into {} (for [[step edges] (:behaviour-graph e)
+                   :when (contains? states step)
+                   :let [outs (filter #(keyword? (val %)) edges)]]
+               [step (into {} (concat
+                                (for [[o t] edges :when (contains? states t)] [o (get states t)])
+                                (when (= 1 (count outs)) [[(key (first outs)) (none)]])))]))))
+
+(defn mapped-call
+  "The call that does mapped step `step` of e on form x, (g (f x)); nil
+  for a step mapped to nothing."
+  [e step x]
+  (when-let [fs (get (step-maps e) step)]
+    (reduce (fn [acc f] (list f acc)) x fs)))
+
+(defn- fn-ref?
+  "Is ast node n of target's code a reference to fn f, a target fn by its
+  simple name or another's by its qualified one, through the target's
+  aliases?"
+  [target n f]
+  (and (map? n) (= :ref (:op n)) (symbol? (:name n))
+       (or (= f (:name n))
+           (and (namespace (:name n)) (namespace f)
+                (let [v (try (ns-resolve target (:name n)) (catch Throwable _ nil))
+                      m (when (var? v) (meta v))]
+                  (and m (= f (symbol (str (ns-name (:ns m))) (str (:name m))))))))))
+
+(defn- mapped-node
+  "Ast node n read as a call of a mapped step: the call of its fns, nested
+  as the mapping chains them, becomes a call of the step."
+  [target maps n]
+  (or (some (fn [[step fs]]
+              (letfn [(match [n fs]
+                        ;; (g (f x)): the last fn applied to the chain of the others
+                        (when (and (map? n) (= :invoke (:op n)) (= 1 (count (:args n)))
+                                   (fn-ref? target (:fn n) (peek fs)))
+                          (if (= 1 (count fs))
+                            (first (:args n))
+                            (match (first (:args n)) (pop fs)))))]
+                (when-let [x (match n (vec fs))]
+                  {:op :invoke :fn {:op :ref :name step} :args [x]})))
+            maps)
+      n))
+
+(defn with-step-maps
+  "defns, e's target's lowered defns, with each mapped step as a defn of
+  its own, (fn [s] (g (f s))), and each call of its fns, as the mapping
+  chains them, read as a call of the step; so the outcomes, the routing
+  and the laws read a mapped step as they read a fn step."
+  [e defns]
+  (let [maps (step-maps e)]
+    (if (empty? maps)
+      defns
+      ;; a step named by a state shares its fn with the others: a call
+      ;; of it is no one step's, so the calls are left as they are
+      (merge (walk/postwalk #(mapped-node (:target e) (apply dissoc maps (keys (step-states e))) %) defns)
+             (into {} (for [[step _] maps
+                            :let [ast (l/lower (list 'fn '[in__s] (mapped-call e step 'in__s)))]]
+                        [step {:params (:params ast) :body (:body ast)}]))))))
+
+(defn with-mapped-calls
+  "Law form p with each call of a mapped step of e made the call of its
+  fns, and the step's name elsewhere the fn that makes it, so the law
+  runs and is proved over the code."
+  [e p]
+  (let [maps (step-maps e)]
+    (if (empty? maps)
+      p
+      (letfn [(walk* [x]
+                (cond
+                  (and (seq? x) (= 'quote (first x))) x
+                  (and (seq? x) (contains? maps (first x)) (= 2 (count x)))
+                  (mapped-call e (first x) (walk* (second x)))
+                  (seq? x) (with-meta (apply list (map walk* x)) (meta x))
+                  (vector? x) (mapv walk* x)
+                  (map? x) (into {} (map (fn [[k v]] [(walk* k) (walk* v)]) x))
+                  (and (symbol? x) (contains? maps x)) (list 'fn '[in__s] (mapped-call e x 'in__s))
+                  :else x))]
+        (walk* p)))))
+
 ;; --- static checks ----------------------------------------------------------------
 
 (defn- binding-errors
@@ -363,8 +470,18 @@
         :let [err (if (nested? step)
                     (when-let [p (spec-problem step)]
                       (str "step `" step "`: " p))
-                    (when-not (or (contains? defns step) (contains? defns (arity/arity-name step 1)))
-                      (str "step `" step "`: `" (:target e) "` defines no fn `" step "`")))]
+                    (if-let [fs (get (step-maps e) step)]
+                      (or (when (or (contains? defns step) (contains? defns (arity/arity-name step 1)))
+                            (str "step `" step "`: `" (:target e) "` defines `" step "`, so the step is that fn;"
+                                 " a `step` form maps a step only to fns of other names"))
+                          (first (for [f fs
+                                       :when (if (namespace f)
+                                               (nil? (try (find-var f) (catch Throwable _ nil)))
+                                               (not (contains? defns f)))]
+                                   (str "step `" step "` is done by `" f "`, which "
+                                        (if (namespace f) "is no var" (str "`" (:target e) "` does not define"))))))
+                      (when-not (or (contains? defns step) (contains? defns (arity/arity-name step 1)))
+                        (str "step `" step "`: `" (:target e) "` defines no fn `" step "`"))))]
         :when err]
     err))
 
@@ -688,12 +805,36 @@
   a refinement's name, among its outcomes, whose predicate is the
   refinement's.  refs is the spec's refinements by name."
   [e refs]
-  (let [given (outcomes-given e)]
+  (let [given (merge-with merge (state-outcomes e) (outcomes-given e))]
     (into {} (for [[step edges] (:behaviour-graph e)
                    :let [states (for [o (keys edges) :when (symbol? o) :let [r (get refs o)] :when r]
                                   [o (list 'fn [(:var r)] (:pred r))])]
                    :when (or (contains? given step) (some symbol? (keys edges)))]
                [step (merge (into {} states) (get given step))]))))
+
+(defn- state-step-errors
+  "A step named by a state that is also mapped, an edge from one to a
+  step that is no state, and its edges to :out that `outcomes` must tell
+  apart."
+  [e]
+  (let [states (step-states e)
+        given (outcomes-given e)]
+    (concat
+      (for [s (keys states) :when (contains? (into {} (:behaviour-step-maps e)) s)]
+        (str "step `" s "` is named by a state and mapped to fns; a step is one or the other"))
+      (for [[step edges] (:behaviour-graph e)
+            :when (contains? states step)
+            [o t] (sort-by (comp str key) edges)
+            :when (not (contains? (get given step) o))
+            :let [err (cond
+                        (and (symbol? t) (not (contains? states t)))
+                        (str "step `" step "` is a state, so its edge " o " leads to a state, read by its predicate,"
+                             " or an outcome in :out; `" t "` is neither")
+                        (and (keyword? t) (< 1 (count (filter #(keyword? (val %)) edges))))
+                        (str "step `" step "` is a state with more than one edge to :out; say which result takes "
+                             o ": (outcomes " step " {" o " pred})"))]
+            :when err]
+        err))))
 
 (defn outcomes-form-errors
   "An `outcomes` of no step, of a nested spec, given twice, or whose
@@ -712,9 +853,12 @@
                   :else (concat
                           (for [o (sort-by str (keys preds)) :when (not (contains? edges o))]
                             (str "`outcomes " step "` gives " o ", which is not an outcome of the step in the graph"))
-                          (for [o (sort-by str (keys edges)) :when (and (keyword? o) (not (contains? preds o)))]
+                          (for [o (sort-by str (keys edges))
+                                :when (and (keyword? o) (not (contains? preds o))
+                                           (not (contains? (get (state-outcomes e) step) o)))]
                             (str "`outcomes " step "` leaves out " o ", an outcome of the step in the graph"))))]
-        err))))
+        err)
+      (state-step-errors e))))
 
 (defn state-errors
   "A state outcome that names no refinement, and a keyword outcome beside

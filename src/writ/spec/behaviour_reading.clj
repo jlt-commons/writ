@@ -190,7 +190,7 @@
   the steps whose outcomes the code does not show (bh/outcome-reading)."
   [e defn-names]
   (let [errs (seq (graph-errors e defn-names))
-        defns (when (and (not errs) (:behaviour-graph e)) (returns/target-defns (:target e)))
+        defns (when (and (not errs) (:behaviour-graph e)) (bh/defns-of e))
         reading (when defns (bh/outcome-reading e defns (refines-of e)))
         routed (when (and defns (empty? (:errors reading))) (bh/routing e defns))
         chained (when (and routed (empty? (:errors routed))) (chain-errors (bh/law-ctx e defns routed)))]
