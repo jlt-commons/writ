@@ -19,8 +19,9 @@
 ;; --- the target's source -----------------------------------------------------
 
 (def ^:private spec-forms-accepted
-  (str "is not supported: in the code a spec covers, writ checks def and defn "
-       "forms only (the ns form and comment blocks are skipped)"))
+  (str "is not supported: in the code a spec covers, writ checks def, defn and declare "
+       "forms, defrecords of fields and closed multimethods (the ns form and comment "
+       "blocks are skipped)"))
 
 (defn- annotate-defn
   "Put a spec signature on a plain defn: param types as :writ/type, the

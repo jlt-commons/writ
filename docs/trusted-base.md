@@ -30,9 +30,12 @@ The manifest covers these parts of an end-to-end code claim:
   about the fn is about those defns, so that reading is trusted too.
   A fields-only defrecord is read by `writ.record` as its constructors
   `->R` and `map->R` for the static rules; the prover is not given them.
-  The kernel route models them over a record of R's class (`CljM.V.vrec`
-  in `writ.lean.clj-model`, built in `writ.lean.clj-model.laws`), as Jolt's
-  `map->R` builds one, unequal to any map.
+  The kernel route models them over a record of R's class: `CljM.V.vrec`,
+  a constructor appended last to the model's value type in
+  `writ.lean.clj-model` (its tag the class, its entries the fields first),
+  which an op answers no claim on unless it names it, and `->R` and
+  `map->R` modelled from the defrecord in `writ.lean.clj-model.laws`
+  (`record-defns`), as Jolt's `map->R` builds one, unequal to any map.
   A closed multimethod is read by `writ.multi` as one defn dispatching
   with `case`, by the static rules, the prover and the kernel route; that
   rests on dispatch values being literals, for which `isa?` is `=`. The
@@ -45,6 +48,26 @@ The manifest covers these parts of an end-to-end code claim:
   and the rewriter takes an integer-valued call of a definition from its
   body, with the calls it is already reading taken to be integers
   (`writ.prove.rewrite.known`).
+- **Behaviour specs:** `writ.spec.behaviour` parses a behaviour spec, runs
+  its graph's static checks (binding, targets, soundness, nesting, and,
+  before the code exists, `spec-errors`), and makes the laws the graph
+  stands for: per step, per edge, `#cases`, `#route` and `#same`, each
+  over the paths from `:in` that reach the step, or over walked runs.
+  `writ.spec.returns` reads a fn's return paths from its lowered source,
+  which is how a step's outcomes and the routing code are both read, and
+  decides whether a loop's states bound it (`loop-bound`), a termination
+  argument the static check accepts in place of descent or a measure.
+  `writ.spec.routing` turns those paths into the code's transitions and
+  judges them against the graph. They are trusted because their verdicts
+  are not tested afterwards: a route judged the graph's statically gets no
+  law, an outcome read from the code gets none of its own, and a step law
+  composed over the wrong paths would check something other than what the
+  graph says.
+- **Law names:** `writ.spec.laws` resolves a law's free names (a proof
+  namespace's own defns, the target's publics, the spec's helpers, then
+  the target's private vars the spec's namespace does not resolve itself),
+  and runs a private one through its var, `@#'target/f`. The law and what
+  the prover and the kernel route read still name the fn itself.
 - **Proof meaning and replay:** `writ.prove` and its term, translation, rewrite,
   induction-scheme, symbolic-evaluation, SMT, and replay namespaces. The search
   heuristics are untrusted, but the semantics they share with replay are not.
@@ -78,7 +101,11 @@ The manifest covers these parts of an end-to-end code claim:
   codecs and the conformance statement), `.translate` and `.callees` (the
   target's source as a model, and which sources are read), and `.laws` (a law
   as a Clojure function, its types' representations, the hypotheses, and the
-  axioms a checked law may use). They are trusted for meaning, not for the
+  axioms a checked law may use). `.callees` models each arity of a fn as a
+  callee of its own, a closed multimethod as `writ.multi`'s one defn only
+  while its methods at run time are the ones its source defines, and a def
+  of constant data as its literal only when the value loaded is the data
+  its source gives (`constant-of`). They are trusted for meaning, not for the
   kernel's soundness: a fault here cannot make the kernel accept a false
   theorem, but it can make a checked theorem say something other than the law
   (a wrong `some` in an op, a missed representation, a mistranslated form), and

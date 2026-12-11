@@ -1,6 +1,8 @@
 # A behaviour-graph DSL for writ
 
-Status: design agreed 2026-12-10 (see "Decided"). Nothing is implemented yet.
+Status: design agreed 2026-12-10 (see "Decided"). Parts 1 to 3 of "What
+has to be built" are built (#68, #69, #71, #72, #73, #74); see "As built"
+for what they do and where they differ from this design.
 
 ## The idea
 
@@ -236,47 +238,7 @@ is the graph's:
 A transition writ can't prove is reported with the code path that takes it,
 or tested over runs when the prover can't decide it.
 
-As built (writ.spec.routing): the routing is a driver fn, the one the
-spec names with `:entry`, else one named `run`, `handle` or for the graph
-that calls a step; or, with no driver, the steps' own calls of each other;
-or nowhere, when the code doesn't route (a caller or `writ.run` does), and
-then there is nothing to check. The routing code is read by the same path
-walk as the steps' outcomes (writ.spec.returns), which narrows each step
-call's outcomes by the tests of its tag or predicates and follows loops
-round. An extra or a missing route is a static error. A test that doesn't
-decide the outcome makes a law, `g:step#route`, over the driver's input,
-that the path's tests never meet a result whose edge goes elsewhere.
-
-The driver and the steps can share the routing: the driver calls
-reserve, and reserve calls pay itself. Both are read, into one relation,
-each transition attributed to the fn that makes it. What the driver gets
-back from reserve is whatever reserve hands on to, so its test of `:paid`
-is a transition from pay. An edge two fns both route is fine when they
-agree; when they send one outcome to different places it is a static
-error naming a path of each.
-
-A loop is read round with its bindings' values, and a collection whose
-shape the code shows is taken apart whatever its items are, so a loop
-that dispatches on its state (`(loop [state :reserve, x order] (case
-state ...))`), on a map of it with `cond`, or over a queue of events
-(`(loop [queue [[:reserve order]]] ...)`) is read state by state.
-Termination is not taken on trust: a loop must descend, or have a
-measure (read off its guard, or given), or else its states must bound
-it, read round, no path through it comes back to a state it was in
-within 32 rounds, and every `recur` in it is on a path. Then its states
-are finitely many and none repeats, so it stops. A loop that can come
-back to a state is a static error, as any loop that does not descend.
-
-A step's own laws range over what reaches it: a law over `:in` that runs
-each path from the first step to it, hop by hop (the upstream step, the
-test of the edge's outcome, its value; or, where the steps call each
-other, the caller's code path and the argument it passes). A loop of the
-graph whose every edge passes on the step's input unchanged brings
-nothing new, so the steps on it range over the paths that don't go round
-it, with a law (`g:step:o#same`) that the input is passed on. Only a
-step a loop that changes its value, or a nested spec, leads to still
-walks the graph, and the report says which; the first step too, when
-such a loop comes back to it.
+What is built of this is in "As built", below.
 
 ## Who routes
 
@@ -380,6 +342,90 @@ In order, each a PR, with tests first:
 9. Migration: the doc, a script for existing specs, and the removal of
    `graph`/`machine`/`flow`.
 10. Concurrency (fast follow).
+
+## As built
+
+Parts 1 to 3 of "What has to be built", with these merges: #68 (the
+header, the graph, the static checks, nesting), #69 (outcomes read from
+the code, `outcomes`, states as outcomes, `:depth`), #71 (routing and
+composed step laws), #72 (step laws through tagged vectors in the kernel
+route), #73 (laws over a target's private vars), #74 (routing shared by a
+driver and the steps, loops bounded by their states). The README's
+"Behaviour specs" section is the user's account.
+
+**The form.** `(spec target "doc" {:in .. :out .. :entry f :depth n})`;
+`:in` or `:out` makes a behaviour spec. `(graph step {outcome target}
+...)`: the first step is the entry, a step is a fn of the target (a
+multi-arity fn by its one-argument arity; private is fine) or a
+behaviour spec named by its target, a target is a step or a key of
+`:out`. Static checks: binding, targets, every `:out` key reached, every
+step reached and able to finish, no spec containing itself, a nested
+step mapping exactly its spec's `:out`. Those that need no code also run
+when the target has no source yet. `all`, `any` and `join` parse and are
+refused.
+
+**Outcomes** (writ.spec.returns, writ.spec.behaviour). A step's return
+paths are read from its lowered source, through `if`, `cond`, `case`,
+`let`, `do`, `loop`, `try`, the target's own fns it calls, and locals. A
+tag with no edge, or an edge no path gives, is a static error naming the
+path. A computed tag, or a value from a call that is not read, leaves
+the step to its laws, with a note. `(outcomes step {o pred})` gives
+predicates for plain returns; an outcome may also be a refinement or a
+`data` constructor.
+
+**Routing** (writ.spec.routing). The routing is a driver fn, the one the
+spec names with `:entry`, else one named `run`, `handle` or for the
+graph that calls a step; or the steps' own calls of each other; or both,
+read into one relation, each transition attributed to the fn that makes
+it (what a driver gets back from a step is whatever that step hands on
+to); or nowhere, when the code doesn't route (a caller does), and then
+there is nothing to check. The routing code is read by the same path
+walk as the outcomes, which narrows each step call's outcomes by the
+tests of its tag or predicates. An extra or a missing route, two fns
+sending one outcome to different places, or a driver whose first call is
+not the first step, is a static error. A test that doesn't decide the
+outcome makes a law, `g:step#route`, over the driver's input. A path
+whose tests read more than the step's result is reported, not checked.
+
+A loop is read round with its bindings' values, and a collection whose
+shape the code shows is taken apart whatever its items are, so a loop
+over a list of steps, a state keyword with `case`, a state map with
+`cond`, or a queue of events is read state by state. Termination is not
+taken on trust: a loop must descend, or have a measure, or its states
+must bound it (read round, no path through it comes back to a state it
+was in within 32 rounds, and every `recur` in it is on a path), which
+holds for any loop of a spec's target, not only a driver's. A loop that
+can come back to a state is a static error.
+
+**Laws.** Per step `g:step` and per edge `g:step:o`; with `outcomes`,
+`g:step#cases`; `g:step#route` as above. A step's laws range over what
+reaches it: the first step over `:in`, a step with an `ann` of one
+parameter over its type, any other over the paths from the first step
+to it (at most 16), hop by hop (the upstream step, the test of the
+edge's outcome, its value; or, where the steps call each other, the
+caller's code path and the argument it passes). These are ordinary laws:
+writ's prover proves them, tests sample them, and the kernel route can
+check them. A graph loop whose every edge passes on the step's input
+unchanged brings nothing new: the steps on it range over the paths that
+don't go round it, with a law, `g:step:o#same`, that the input is passed
+on. A step that a loop changing its value leads to (the first step too,
+when such a loop comes back to it), or a nested spec, or more than 16
+paths, or no path, walks runs from `:in` through the real fns instead,
+at most `:depth` steps (10000); those laws are only tested, the report
+says which, and a run cut off at `:depth` makes its law `:inconclusive`,
+which fails. Where the steps call each other no walk can stand in, and
+such a step has no laws over what reaches it unless an `ann` gives its
+input. Laws, and the laws writ makes, may name the target's private fns
+and defs.
+
+**Differences from the design, so far.** `:out` is not derived for a
+nested spec and its shapes are not checked; there is no step mapping
+(`(step charge [..])`) and no state-predicate steps for code with no fn
+per step, though a loop over states is read; `writ split` does not exist;
+`plan` and `mermaid` do not show a behaviour graph. Parts 4 to 10
+(`ensures`/`when`/`changes`/`at`, the temporal patterns, derived
+interfaces, the data chain, `writ.run`, migration, concurrency) are not
+built.
 
 ## Sources
 
