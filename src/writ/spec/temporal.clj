@@ -481,18 +481,6 @@
 ;; asked of, and false where the run breaks the pattern.  It names the
 ;; target's steps and the spec's predicates only.
 
-(defn- if-form
-  "(if test a b), a conjunction or disjunction in test taken apart into
-  nested ifs where the branch it would copy is a constant, so each part
-  is only tested, never a value the law passes on."
-  [test a b]
-  (let [[op & xs] (when (seq? test) test)]
-    (cond
-      (and (= 'and op) (next xs) (boolean? b)) (list 'if (first xs) (if-form (cons 'and (rest xs)) a b) b)
-      (and (= 'or op) (next xs) (boolean? a)) (list 'if (first xs) a (if-form (cons 'or (rest xs)) a b))
-      (and (contains? '#{and or} op) (= 1 (count xs))) (if-form (first xs) a b)
-      :else (list 'if test a b))))
-
 (defn- proc
   "Form for position pos, of value form vform, met with monitor st of
   pattern p: false where it breaks p, else (k st'), st' the monitor
@@ -503,7 +491,7 @@
             (if-let [id (first ids)]
               (let [a (go (rest ids) (assoc vals id true))
                     b (go (rest ids) (assoc vals id false))]
-                (if (= a b) a (if-form (pred-form (nth (:preds p) id) vform) a b)))
+                (if (= a b) a (list 'if (pred-form (nth (:preds p) id) vform) a b)))
               (let [st' (step p st (truths p pos vals))]
                 (if (if (= :end (:kind pos)) (end-bad? p st') (:bad st'))
                   false

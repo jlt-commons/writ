@@ -98,8 +98,9 @@ The manifest covers these parts of an end-to-end code claim:
 - **What a kernel-checked law means:** the Clojure model and the law route
   that states its theorems: `writ.lean.clj-model` and `.colls` (the model's
   ops), `.throws` (the throw-mode result and `throws?`), `.boundary` (the
-  codecs and the conformance statement), `.translate` and `.callees` (the
-  target's source as a model, and which sources are read), and `.laws` (a law
+  codecs and the conformance statement), `.translate`, `.truthy` and `.callees`
+  (the target's source as a model, a test asked by its truthiness, and which
+  sources are read), and `.laws` (a law
   as a Clojure function, its types' representations, the hypotheses, and the
   axioms a checked law may use). `.callees` models each arity of a fn as a
   callee of its own, a closed multimethod as `writ.multi`'s one defn only
