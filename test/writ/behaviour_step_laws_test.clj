@@ -189,3 +189,23 @@
     (is (:ok r) (:message r))
     (is (held? r 'ticket-desk:pay:paid:ensures) (:message r))
     (is (held? r 'ticket-desk:pay:short:when) (:message r))))
+
+(deftest each-clause-of-a-guard-rules-something-out
+  (testing "a guard whose clauses each fail on their own, over what reaches the step"
+    (let [r (check 'writ.spec-demo.signup-clauses-spec)]
+      (is (:ok r) (:message r))
+      (doseq [l '[signup:fetch-profile:found:when.1 signup:fetch-profile:found:when.2]]
+        (is (= :witnessed (:status (law r l))) (str l (:message r))))
+      (is (str/includes? (spec/plan 'writ.spec-demo.signup-clauses-spec)
+                         "signup:fetch-profile:found:when.1  clause 1 of its guard for :found fails on its own for some input\n"))))
+  (testing "a clause the others and the graph already give"
+    (let [r (check 'writ.spec-demo.signup-clauses-redundant-spec)]
+      (is (not (:ok r)))
+      (is (= :failed (:status (law r 'signup:fetch-profile:found:when.1))) (:message r))
+      (is (= :witnessed (:status (law r 'signup:fetch-profile:found:when.2))) (:message r))
+      (is (str/includes? (:message r) "clause (seq (:token s)) of the guard of fetch-profile for :found never fails on its own")
+          (:message r))))
+  (testing "a guard of one clause has no clause laws"
+    (is (not-any? #(str/includes? (str (:name %)) ":when.")
+                  (bh/step-law-items (get @spec/registry (signup '(when fetch-profile {:found (fn [s] (pos? (:user-id s)))})))
+                                     'signup 'fetch-profile)))))

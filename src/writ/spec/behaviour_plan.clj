@@ -83,11 +83,12 @@
 
 (defn- step-law-about
   "What step law item it says, in a few words."
-  [{:keys [kind outcome pred preds to derived]}]
+  [{:keys [kind outcome pred preds to derived clause]}]
   (let [on (when outcome (str "on " outcome ", "))]
     (case kind
       :ensures (str on "ensures " (pred-shown pred))
       :when (str "gives " outcome " only when " (pred-shown pred))
+      :when-clause (str "clause " (inc clause) " of its guard for " outcome " fails on its own for some input")
       :changes (str on "changes only " (str/join ", " (map pr-str pred)))
       :at (str "at it, " (str/join " and " (map pred-shown preds)))
       :out (str "on " outcome ", what it passes on has the shape " (if derived "inferred for " ":out gives ")
@@ -110,7 +111,9 @@
         suffix (subs nm (count (str gname ":" step)))
         outs (sort-by str (keys edges))]
     (cond
-      (get items nm) (str (step-law-about (get items nm)) (when (:guard-law l) ", against its interface alone"))
+      (get items nm) (str (step-law-about (get items nm))
+                          (when (and (:guard-law l) (not= :when-clause (:kind (get items nm))))
+                            ", against its interface alone"))
       (:guard-law l)
       (str "on :" (second (re-find #"^:(.*):ensures$" suffix)) ", ensures "
            (pred-shown (:pred (some #(when (= :ensures (:kind %)) %) (vals items))))

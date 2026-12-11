@@ -918,9 +918,10 @@
     (changes award [:points])
     (changes lend [[:copies (arg 2)] [:members (arg 1)]])"
   [step v]
-  (if (bgraph/behaviour? (get @registry (ns-name *ns*)))
-    (step-law-form :changes step v)
-    (type-step-form :changes step v {})))
+  (let [e (get @registry (ns-name *ns*))]
+    (if (and e (not (bgraph/behaviour? e)))
+      (type-step-form :changes step v {})
+      (step-law-form :changes step v))))
 
 (defn- state-at-form
   "What (at State pred) expands to in a spec without :in or :out: what
