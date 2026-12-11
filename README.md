@@ -3651,8 +3651,9 @@ of forms, and `writ.book/check-files` checks source files as one book.
 
 - `writ.spec`: spec namespaces, law checking, the call graph, instrument;
   `writ.spec.behaviour` behaviour specs, with `writ.spec.returns`, which
-  reads a step's return paths, and `writ.spec.routing`, which reads the
-  routing between steps
+  reads a step's return paths, `writ.spec.routing`, which reads the
+  routing between steps, and `writ.spec.behaviour-plan`, which prints
+  and draws a behaviour graph
 - `writ.prove`: the proof search; `writ.prove.term`, `writ.prove.rewrite`
   and `writ.prove.translate` hold the terms, the rewrite rules and the
   translation from Clojure; `writ.prove.scheme` the steps a proof is made

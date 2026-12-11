@@ -8,7 +8,7 @@
             [writ.spec.prop :refer [plain]]
             [writ.spec.static :refer [erase refines-of]]
             [writ.spec.graph :refer [graph-edges]]
-            [writ.spec.behaviour :as behaviour]))
+            [writ.spec.behaviour-plan :as behaviour-plan]))
 
 (defn tenv-of [data]
   (into {} (map (fn [f] (let [d (dt/parse f)] [(:name d) (dt/env d)]))) data))
@@ -227,84 +227,6 @@
          (apply str (for [{:keys [ask fns graphs]} asks]
                       (str "\n  " ask "\n    " (str/join ", " (or fns graphs))))))))
 
-(defn- plan-routing
-  "The routing line of a behaviour graph's plan, d (behaviour/describe)."
-  [{:keys [routing errors]}]
-  (let [{:keys [kind named-by calls route-laws open]} routing
-        f (:fn routing)
-        calls-shown (str/join ", " (for [[a b] calls] (str a " calls " b)))
-        exact (fn [who] (str "; every edge is a route " who " take" (when (= who "it") "s")
-                             ", and " who " take" (when (= who "it") "s") " no other"))]
-    (str "\n  routing: "
-         (case kind
-           nil (if (seq errors) "not read, for the static errors" "read once there is code")
-           :none "nowhere; the code does not route the graph (a caller does), so there is nothing to check"
-           :steps (str "the steps call each other: " calls-shown (exact "they"))
-           :driver (str "the driver `" f "`, " (if (= :entry named-by) "named by :entry" "found by its name")
-                        (when (seq calls) (str ", and the steps: " calls-shown))
-                        (exact (if (seq calls) "they" "it"))))
-         (when (seq route-laws)
-           (str "\n    left to laws, where its tests do not decide an outcome: " (str/join ", " route-laws)))
-         (apply str (for [{:keys [path why]} open]
-                      (str "\n    a path whose route writ cannot check, " why ": " (pr-str (:closed path))))))))
-
-(defn- plan-loops
-  "The loops of a behaviour graph, in the graph and in the code that
-  routes it, and how each is shown to stop."
-  [{:keys [graph-loops code-loops depth]}]
-  (if (and (empty? graph-loops) (empty? code-loops))
-    "\n  loops: none"
-    (str "\n  loops"
-         (apply str (for [[c passes?] graph-loops]
-                      (str "\n    " (str/join " -> " c)
-                           (if passes?
-                             ", which passes on its input unchanged (the #same laws), so the steps on it compose over the paths that do not go round it"
-                             (str ", which changes what it passes on: the steps it leads to walk runs, each cut off at :depth "
-                                  depth ", and a law a cut-off run decides is inconclusive")))))
-         (apply str (for [[f {:keys [bounded why]}] code-loops]
-                      (if bounded
-                        (str "\n    `" f "` loops over its states, which bound it: no path through it comes back to a state, so it stops")
-                        (str "\n    `" f "` loops: " why "; check passes it only if it descends or has a :decreases measure")))))))
-
-(defn- plan-behaviour-step
-  "One step of a behaviour graph's plan."
-  [{:keys [step i nested? edges outcomes reach laws notes]} target]
-  (str "\n    " step "  "
-       (if nested?
-         (str "the spec " (first (behaviour/spec-of step)) ", by its interface")
-         (str "fn `" step "`"))
-       (when (zero? i) ", the first step")
-       (apply str (for [[o t] edges] (str "\n      " o " -> " t)))
-       "\n      outcomes: " outcomes
-       (when (and reach (seq laws)) (str "\n      " reach))
-       (let [w (+ 2 (apply max 0 (map (comp count str :name) laws)))]
-         (apply str (for [{:keys [name about]} laws]
-                      (str "\n        " (format (str "%-" w "s") (str name)) about))))
-       (apply str (for [n notes] (str "\n      " n)))))
-
-(defn- plan-behaviour
-  "Behaviour spec e of spec-ns as a plan: its interface, its steps with
-  how their outcomes are read and the laws they get, the routing, the
-  loops and the static errors.  Nothing is run."
-  [spec-ns e]
-  (when (:behaviour-graph e)
-    (let [d (behaviour/describe spec-ns e)
-          w (+ 2 (apply max 0 (map (comp count str) (keys (:out d)))))]
-      (str "\n\nbehaviour graph `" (:gname d) "`"
-           (when (contains? e :in) (str "\n  in: " (pr-str (:in d))))
-           (when (seq (:out d))
-             (str "\n  out"
-                  (apply str (for [[o t] (:out d)]
-                               (str "\n    " (format (str "%-" w "s") (str o)) (pr-str t))))))
-           (when (:no-code? d) (str "\n  `" (:target e) "` has no code yet: the steps are not read, and the laws not made"))
-           "\n  steps"
-           (apply str (map #(plan-behaviour-step % (:target e)) (:steps d)))
-           (plan-routing d)
-           (plan-loops d)
-           (when (seq (:errors d))
-             (str "\n  static errors"
-                  (apply str (for [m (:errors d)] (str "\n    " m)))))))))
-
 (defn plan
   "The spec as a plan a person can read and confirm, from the spec alone:
   each graph's states and steps, each signed fn with the laws that name
@@ -322,7 +244,7 @@
            :proved " (every law must be proved)"
            :total " (every law, and every signed fn's totality, must be proved)"
            nil)
-         (plan-behaviour spec-ns e)
+         (behaviour-plan/plan-text spec-ns e)
          (apply str (map #(plan-graph refs %) (:graphs e)))
          (plan-fns e flows calls)
          (plan-recommends e)

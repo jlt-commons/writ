@@ -1,0 +1,242 @@
+(ns writ.spec.behaviour-plan
+  "A behaviour spec as `plan` prints it and `mermaid` draws it.  The plan
+  is made from what check reads (writ.spec.behaviour/describe): the
+  interface, each step with the fn or spec it binds to, its edges, how
+  its outcomes are read and the laws it gets, composed or walked and
+  why; the routing; the loops and how each is shown to stop; and the
+  static errors.  Nothing is run."
+  (:require [clojure.string :as str]
+            [writ.spec.behaviour :as bh]
+            [writ.spec.returns :as returns]
+            [writ.spec.static :refer [refines-of]]))
+
+;; --- phrases ----------------------------------------------------------------------
+
+(defn- outcomes-shown
+  "Items xs as a phrase: a, b and c."
+  [xs]
+  (let [xs (map str xs)]
+    (case (count xs)
+      0 "none"
+      1 (first xs)
+      (str (str/join ", " (butlast xs)) " and " (last xs)))))
+
+(defn- either
+  "Items xs as a phrase: a, b or c."
+  [xs]
+  (let [xs (map str xs)]
+    (if (next xs) (str (str/join ", " (butlast xs)) " or " (last xs)) (first xs))))
+
+(defn- pred-shown
+  "Predicate p as the plan shows it: a fn form's body, or a fn's name."
+  [p]
+  (pr-str (if (and (seq? p) (contains? '#{fn fn*} (first p))) (nth p 2) p)))
+
+(defn- code-reading-shown
+  "How the code of step, with edges, gives its outcomes: the tags its
+  return paths carry, the outcomes its calls of other steps give, and
+  whether some paths compute the tag."
+  [e defns step edges]
+  (let [ps (returns/step-returns (:target e) step defns {:steps (bh/step-fns e)})
+        tags (sort-by str (distinct (keep #(bh/tagged-as (keys edges) (:tag %)) ps)))
+        called (set (keep :call ps))
+        by-call (for [[o t] (sort-by (comp str key) edges)
+                      :when (and (contains? called t) (not (some #{o} tags)))]
+                  (str o " by its call of `" t "`"))
+        open (filter :open ps)]
+    (cond
+      (empty? ps) "the tags its code returns, but writ cannot read its code"
+      (and (seq open) (empty? tags) (empty? by-call)) "computed, not read from the code, so its laws test them"
+      :else (str "the tags its code returns, " (outcomes-shown (concat (map str tags) by-call))
+                 (when (seq open) "; some paths compute the tag, and the laws test those")))))
+
+(defn- step-reading
+  "How step's outcomes are read, as a phrase: by its spec's :out, the
+  `outcomes` predicates, types, or the tags its code returns."
+  [e defns step edges]
+  (let [given (get (bh/outcomes-given e) step)
+        refs (refines-of e)]
+    (cond
+      (bh/nested? step) (str "its spec's :out, " (outcomes-shown (sort (keys (:out (second (bh/spec-of step)))))))
+      (some symbol? (keys edges))
+      (str "types, " (outcomes-shown (for [o (keys edges)]
+                                       (if-let [r (get refs o)]
+                                         (str o ", a " (pr-str (:base r)) " where " (pr-str (:pred r)))
+                                         (str o " " (pred-shown (get given o)))))))
+      given (str "`outcomes` predicates, "
+                 (outcomes-shown (for [[o p] (sort-by (comp str key) given)] (str o " " (pred-shown p)))))
+      (nil? defns) "the tags its code returns"
+      :else (code-reading-shown e defns step edges))))
+
+(defn- step-law-about
+  "What step law item it says, in a few words."
+  [{:keys [kind outcome pred preds]}]
+  (let [on (when outcome (str "on " outcome ", "))]
+    (case kind
+      :ensures (str on "ensures " (pred-shown pred))
+      :when (str "gives " outcome " only when " (pred-shown pred))
+      :changes (str on "changes only " (str/join ", " (map pr-str pred)))
+      :at (str "at it, " (str/join " and " (map pred-shown preds))))))
+
+(defn- route-about
+  "What route law suffix (#route or #route.k) of step says."
+  [routing step suffix]
+  (let [k (if-let [[_ k] (re-find #"#route\.(\d+)" suffix)] (dec (parse-long k)) 0)
+        {:keys [outcome to]} (nth (filter #(= step (:from %)) (:laws routing)) k)
+        d (:fn routing)]
+    (str "where `" d "` sends " step "'s result to " (if (symbol? to) (str "`" to "`") to)
+         ", it is not in " outcome ", over `" d "`'s input")))
+
+(defn- law-about
+  "What law l of step s says, in a few words, from its name's suffix
+  after `g:step` and the step law items (describe)."
+  [gname routing {:keys [step edges items chained? run-outcomes]} l]
+  (let [nm (str (:name l))
+        suffix (subs nm (count (str gname ":" step)))
+        outs (sort-by str (keys edges))]
+    (cond
+      (get items nm) (step-law-about (get items nm))
+      (:guard-law l)
+      (str "on :" (second (re-find #"^:(.*):ensures$" suffix)) ", ensures "
+           (pred-shown (:pred (some #(when (= :ensures (:kind %)) %) (vals items))))
+           ", against its interface alone")
+      (and (= "" suffix) chained?)
+      (str "every run from it ends in one of the outcomes it leads to, " (either run-outcomes))
+      (= "" suffix) (str "every result is in " (if (next outs) "one of its outcomes, " "its outcome, ") (either outs))
+      (str/starts-with? suffix "#cases") "no two of its predicates hold of one result"
+      (str/starts-with? suffix "#route") (route-about routing step suffix)
+      (str/ends-with? suffix "#same") (str "what takes :" (second (re-find #"^:(.*)#same$" suffix)) " is passed on unchanged")
+      (str/starts-with? suffix ":")
+      (str "some input gives " (or (some #(when (= suffix (str ":" (name %))) (str %)) outs) suffix))
+      :else (:explain l))))
+
+(defn- reach-shown
+  "How step's laws range over what reaches it, r (reach-of), a phrase."
+  [e depth i step r]
+  (cond
+    (:none r) (str "no laws over what reaches it: " (:none r) "; an ann of its input gives it some")
+    (:walk r) (str "laws walk runs from :in through the real fns, as " (:walk r)
+                   ", so they are only tested; a run cut off at :depth " depth " is inconclusive, which fails")
+    (zero? i) "laws over :in, composed, so they may be proved"
+    (= 1 (count (:params (get (:anns e) step))))
+    (str "laws over its ann's type, " (pr-str (:type r)) ", so they may be proved")
+    :else (let [ps (:paths r)
+                ups (distinct (map (comp :from last) ps))]
+            (str "laws over what " (outcomes-shown ups) (if (next ups) " pass" " passes") " on, composed from :in ("
+                 (count ps) (if (next ps) " paths" " path") "), so they may be proved"))))
+
+;; --- the plan ---------------------------------------------------------------------
+
+(defn- plan-routing
+  "The routing lines of a behaviour graph's plan, d (describe)."
+  [{:keys [routing errors route-laws]}]
+  (let [{:keys [kind transitions open]} routing
+        f (:fn routing)
+        calls (sort (distinct (for [{:keys [from to by how]} transitions :when (and (= :call how) (= from by))]
+                                [from to])))
+        calls-shown (str/join ", " (for [[a b] calls] (str a " calls " b)))
+        exact (fn [they?] (if they?
+                            "; every edge is a route they take, and they take no other"
+                            "; every edge is a route it takes, and it takes no other"))]
+    (str "\n  routing: "
+         (case kind
+           nil (if (seq errors) "not read, for the static errors" "read once there is code")
+           :none "nowhere; the code does not route the graph (a caller does), so there is nothing to check"
+           :steps (str "the steps call each other: " calls-shown (exact true))
+           :driver (str "the driver `" f "`, " (if (:entry-named routing) "named by :entry" "found by its name")
+                        (when (seq calls) (str ", and the steps: " calls-shown))
+                        (exact (seq calls))))
+         (when (seq route-laws)
+           (str "\n    left to laws, where its tests do not decide an outcome: " (str/join ", " route-laws)))
+         (apply str (for [{:keys [path why]} open]
+                      (str "\n    a path whose route writ cannot check, " why ": " (pr-str (:closed path))))))))
+
+(defn- plan-loops
+  "The loops of a behaviour graph, in the graph and in the code that
+  routes it, and how each is shown to stop."
+  [{:keys [graph-loops code-loops depth]}]
+  (if (and (empty? graph-loops) (empty? code-loops))
+    "\n  loops: none"
+    (str "\n  loops"
+         (apply str (for [[c passes?] graph-loops]
+                      (str "\n    " (str/join " -> " c)
+                           (if passes?
+                             (str ", which passes on its input unchanged (the #same laws), so the steps on it"
+                                  " compose over the paths that do not go round it")
+                             (str ", which changes what it passes on: the steps it leads to walk runs, each cut off at :depth "
+                                  depth ", and a law a cut-off run decides is inconclusive")))))
+         (apply str (for [[f {:keys [bounded why]}] code-loops]
+                      (if bounded
+                        (str "\n    `" f "` loops over its states, which bound it: no path through it comes back to a state, so it stops")
+                        (str "\n    `" f "` loops: " why "; check passes it only if it descends or has a :decreases measure")))))))
+
+(defn- plan-step
+  "One step of a behaviour graph's plan."
+  [e {:keys [gname routing depth defns]} {:keys [step i nested? edges reach laws notes] :as st}]
+  (let [w (+ 2 (apply max 0 (map (comp count str :name) laws)))]
+    (str "\n    " step "  "
+         (if nested? (str "the spec " (first (bh/spec-of step)) ", by its interface") (str "fn `" step "`"))
+         (when (zero? i) ", the first step")
+         (apply str (for [[o t] edges] (str "\n      " o " -> " t)))
+         "\n      outcomes: " (step-reading e defns step edges)
+         (when (and reach (seq laws)) (str "\n      " (reach-shown e depth i step reach)))
+         (apply str (for [l laws]
+                      (str "\n        " (format (str "%-" w "s") (str (:name l))) (law-about gname routing st l))))
+         (apply str (for [n notes] (str "\n      " n))))))
+
+(defn plan-text
+  "Behaviour spec e of spec-ns as a section of its plan: its interface,
+  its steps with how their outcomes are read and the laws they get, the
+  routing, the loops and the static errors.  Nothing is run."
+  [spec-ns e]
+  (when (:behaviour-graph e)
+    (let [d (cond-> (bh/describe spec-ns e)
+              (:entry e) (assoc-in [:routing :entry-named] true))
+          w (+ 2 (apply max 0 (map (comp count str) (keys (:out e)))))]
+      (str "\n\nbehaviour graph `" (:gname d) "`"
+           (when (contains? e :in) (str "\n  in: " (pr-str (:in e))))
+           (when (seq (:out e))
+             (str "\n  out" (apply str (for [[o t] (:out e)]
+                                         (str "\n    " (format (str "%-" w "s") (str o)) (pr-str t))))))
+           (when (:no-code? d) (str "\n  `" (:target e) "` has no code yet: the steps are not read, and the laws not made"))
+           "\n  steps"
+           (apply str (map #(plan-step e d %) (:steps d)))
+           (plan-routing d)
+           (plan-loops d)
+           (when (seq (:errors d))
+             (str "\n  static errors" (apply str (for [m (:errors d)] (str "\n    " m)))))))))
+
+;; --- the diagram ------------------------------------------------------------------
+
+(defn- diagram-id [prefix x]
+  (let [id (str prefix (str/replace (if (keyword? x) (str "out_" (name x)) (str x)) #"[^A-Za-z0-9_]" "_"))]
+    (if (contains? #{"end" "state" "note"} id) (str id "_") id)))
+
+(defn- diagram-lines
+  "The lines of behaviour spec e's graph as a stateDiagram-v2 body, ids
+  prefixed by prefix, indented by pad: each step a state, a nested spec
+  a composite state holding its own graph, each :out outcome a final
+  state.  seen holds the targets drawn around it."
+  [e prefix pad seen]
+  (let [id #(diagram-id prefix %)
+        graph (:behaviour-graph e)
+        line #(str "\n" pad %)]
+    (str (line (str "[*] --> " (id (ffirst graph))))
+         (apply str (for [[step] graph]
+                      (let [[_ ie] (when (and (bh/nested? step) (not (contains? seen step))) (bh/spec-of step))]
+                        (if ie
+                          (str (line (str "state \"" step "\" as " (id step) " {"))
+                               (diagram-lines ie (str (id step) "__") (str pad "  ") (conj seen (:target e)))
+                               (line "}"))
+                          (line (str "state \"" step "\" as " (id step)))))))
+         (apply str (for [o (keys (:out e))] (line (str "state \"" o "\" as " (id o)))))
+         (apply str (for [[step edges] graph, [o t] edges]
+                      (line (str (id step) " --> " (id t) " : " (if (keyword? o) (name o) (str o))))))
+         (apply str (for [o (keys (:out e))] (line (str (id o) " --> [*]")))))))
+
+(defn diagram
+  "Behaviour spec e's graph as a mermaid stateDiagram-v2: each step a
+  state, each edge labelled with its outcome, each :out outcome a final
+  state, and a nested spec a composite state holding its graph."
+  [e]
+  (str "stateDiagram-v2" (diagram-lines e "" "  " #{(:target e)})))
