@@ -327,18 +327,33 @@
     (= 1 (count forms)) (lower (first forms))
     :else {:op :do :stmts (mapv lower (butlast forms)) :ret (lower (last forms))}))
 
+(defn- fresh-name
+  "prefix and i as a name none of the symbols taken is: prefixi, with an
+  underscore added while it is one.  Not a gensym, so a lowered form, and a
+  report that names its parts, is the same however many forms were lowered
+  before."
+  [prefix i taken]
+  (first (remove taken (iterate #(symbol (str % "_")) (symbol (str prefix i))))))
+
 (defn plain-params
   "A parameter vector with each destructuring pattern replaced by a fresh
   name, and the body wrapped in a let that takes the pattern apart, which
   is what clojure.core/fn does: [[params] body].  The fresh name keeps the
   pattern's metadata, so a type given to the pattern types it, and is
   marked :writ/param, with the pattern as :writ/pattern, so a message can
-  show the pattern in its place."
+  show the pattern in its place.  It is p__i for the pattern at index i
+  (fresh-name); only the let that takes it apart reads it, so a nested
+  fn's p__i shadowing it is harmless."
   [params body]
   (if (or (not (vector? params))
           (every? #(or (symbol? %) (nil? %)) params))
     [params body]
-    (let [ps (mapv #(if (or (symbol? %) (nil? %)) % (with-meta (gensym "p__") (assoc (meta %) :writ/param true :writ/pattern %))) params)
+    (let [taken (set (filter symbol? params))
+          ps (vec (map-indexed (fn [i p]
+                                 (if (or (symbol? p) (nil? p))
+                                   p
+                                   (with-meta (fresh-name "p__" i taken) (assoc (meta p) :writ/param true :writ/pattern p))))
+                               params))
           binds (vec (mapcat (fn [p q] (when-not (= p q) [p q])) params ps))]
       [ps (list (list* 'let binds body))])))
 
@@ -466,7 +481,8 @@
         ;; as clojure.core/loop: a destructured binding is one slot, a
         ;; fresh name the recur rebinds, destructured in the body
         pats (take-nth 2 bvec)
-        slots (mapv #(if (symbol? %) % (with-meta (gensym "loop__") {:writ/param true})) pats)
+        taken (set (filter symbol? pats))
+        slots (vec (map-indexed (fn [i p] (if (symbol? p) p (with-meta (fresh-name "loop__" i taken) {:writ/param true}))) pats))
         destructured (vec (mapcat (fn [p s] (when-not (symbol? p) [p s])) pats slots))
         body (if (seq destructured) [(list* 'let destructured body)] body)
         [pairs body-ast] (lower-bindings (destructure-bindings (vec (interleave slots (take-nth 2 (rest bvec))))) body)]
