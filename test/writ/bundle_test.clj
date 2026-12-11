@@ -51,7 +51,7 @@
 (deftest an-exported-proof-bundle-replays-independently
   (let [value (exported)
         result (bundle/verify value)]
-    (is (= 3 (:writ.bundle/schema-version value)))
+    (is (= 4 (:writ.bundle/schema-version value)))
     (is (:ok result) (pr-str result))
     (is (seq (:laws result)))
     (is (every? #(= :replayed (:status %)) (:laws result)))
@@ -90,7 +90,7 @@
 
 (deftest malformed-but-identified-bundles-are-rejected
   (is (= :invalid-bundle
-         (:error (bundle/verify (reidentify {:writ.bundle/schema-version 3})))))
+         (:error (bundle/verify (reidentify {:writ.bundle/schema-version 4})))))
   (let [value (exported)
         duplicated (reidentify (update value :laws #(conj (vec %) (first %))))]
     (is (= :invalid-bundle (:error (bundle/verify duplicated))))))
