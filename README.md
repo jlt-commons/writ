@@ -1950,9 +1950,9 @@ Some nonlinear facts exceed the ordinary prover. State those as an explicit
 report and bundle then show that external trust in `assumptions-used` rather
 than disguising it as a proof.
 
-This covers self-calls and function-tail `recur` only. Combining
-`decreases-via` with `loop-spec` is rejected explicitly; measures on fns that
-call each other and on named local fns remain unsupported. See
+This covers self-calls, function-tail `recur`, and the measure of a
+`loop-spec` (see [Loops](#loops)); measures on fns that call each other and on
+named local fns remain unsupported. See
 `test/writ/spec_demo/termination_count_spec.clj` and
 `test/writ/spec_demo/termination_square_spec.clj` for complete examples.
 
@@ -2003,8 +2003,40 @@ branch, or a macro that writes a `recur`, takes the loop outside it. A loop
 binding gets an integer measure only when its initial value is an integer
 literal, an integer parameter, or core integer arithmetic on those, never
 `/`, `double` or a user fn. Nested or multiple loops, nested or multiple `recur` forms, local
-fns, early returns, nonlinear arithmetic, and custom termination lemmas are
-rejected explicitly rather than sampled or skipped.
+fns, early returns, and nonlinear invariants are rejected explicitly rather
+than sampled or skipped. A loop guard outside the linear fragment, such as
+`(seq ys)`, is left out of what the certificates assume, which only makes
+them harder to prove.
+
+A `:decreases` outside the linear fragment, such as `(count ys)` or
+`(* i i)`, or any measure of a fn named by `decreases-via`, is proved as the
+law `f:loop-decreases:1` instead of a certificate, exactly like a recursive
+fn's `f:decreases:N`: proof-required, hinted by `decreases-via f` or
+`hint f:loop-decreases:1`, and never downgraded to tests. The law quantifies
+over the fn's parameters and the loop bindings the measure reads, under
+`:requires`, the invariant and the loop guard:
+
+```clojure
+(loop-spec steps [i k]
+  {:decreases [(* i i)]})
+
+(assume square-shrinks          ; nonlinear: beyond the prover
+  (forall [i Nat]
+    (=> (pos? i)
+        (and (<= 0 (* (dec i) (dec i)))
+             (< (* (dec i) (dec i)) (* i i))))))
+
+;; proof namespace
+(decreases-via steps {:use [square-shrinks]})
+```
+
+A binding the law reads must keep one type round the loop: a `Nat` or `Int`
+binding rebound to integer arithmetic, a list rebound to its `rest` or
+`next`, or any binding left as it is; anything else is refused. If the law
+fails on a value, the fn may not terminate, so writ does not run it in the
+other laws' trials (they fail with "not run"). See
+`test/writ/spec_demo/loop_lemma_spec.clj` and
+`test/writ/spec_demo/loop_lemma_count_spec.clj`.
 
 Writ proves four things with replaying solver certificates:
 
@@ -2014,7 +2046,8 @@ Writ proves four things with replaying solver certificates:
   on the recurred values. Every inferred `Nat` binding is separately proved to
   stay nonnegative, so later iterations may rely on that fact.
 - **Termination:** the measure decreases lexicographically and its decreasing
-  component stays nonnegative.
+  component stays nonnegative (or, as above, the law `f:loop-decreases:1`
+  says so).
 - **Exit:** the invariant and negated guard imply the fn's `:ensures`, with the
   return expression substituted for its result.
 

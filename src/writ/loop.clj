@@ -111,6 +111,15 @@
 (defn- term [env form]
   (:form (measure/term form env)))
 
+(defn- guard-formula
+  "The loop guard's formula, or true when it is outside the linear
+  fragment: a path predicate the solver cannot read is left out, which
+  only weakens what the obligation assumes."
+  [env test]
+  (try (formula env test)
+       (catch clojure.lang.ExceptionInfo e
+         (if (:measure/unsupported (ex-data e)) true (throw e)))))
+
 (def ^:dynamic *collect-obligations*
   "Build obligation formulas without invoking the solver."
   false)
@@ -211,7 +220,7 @@
 (defn- preservation-obligation [env {:keys [invariant test req recurred bindings recur-args]}]
   (when recurred
     (let [current-inv (formula env invariant)
-          test-form (formula env test)
+          test-form (guard-formula env test)
           next-env (assoc env :subst (zipmap bindings recur-args))
           hyps (vec (concat (nat-facts (:value-types env)) (optional req) [current-inv test-form]))]
       (prove "loop invariant is not preserved"
@@ -226,7 +235,7 @@
           cases (lex-cases old new)
           goal (if (= 1 (count cases)) (first cases) (into [:or] cases))
           current-inv (formula env invariant)
-          test-form (formula env test)
+          test-form (guard-formula env test)
           hyps (vec (concat (nat-facts (:value-types env)) (optional req) [current-inv test-form]))]
       (prove "recur does not decrease the loop measure"
              [:=> (and-form hyps) goal]
@@ -236,7 +245,7 @@
   (when recurred
     (let [next-env (assoc env :subst (zipmap bindings recur-args))
           current-inv (formula env invariant)
-          test-form (formula env test)
+          test-form (guard-formula env test)
           hyps (vec (concat (nat-facts (:value-types env)) (optional req) [current-inv test-form]))]
       (mapv (fn [[b _]]
               (prove "recur does not keep a Nat binding nonnegative"
@@ -250,7 +259,7 @@
                           :values (conj (:values env) 'result)
                           :value-types (assoc (:value-types env) 'result (:return-type env)))
           current-inv (formula env invariant-form)
-          test-form (formula env test)
+          test-form (guard-formula env test)
           hyps (vec (concat (nat-facts (:value-types env)) (optional req) [current-inv test-form]))]
       (prove "loop exit does not satisfy :ensures"
              [:=> (and-form hyps) (formula exit-env ensures-form)]
@@ -278,7 +287,7 @@
                      :req (when requires-form (formula env requires-form)))]
     {:entry (when (stage? :entry)
               (entry-obligation entry-env invariant-form (when requires-form (formula env requires-form))))
-     :termination (when (stage? :termination)
+     :termination (when (and (stage? :termination) (not (:deferred-termination spec)))
                     (termination-obligation env (mapv #(lower (loop-expression % bindings actual-bindings) (into (set params) actual-bindings)) (:decreases opts)) (step)))
      :preservation (when (stage? :preservation)
                      (preservation-obligation env (step)))
@@ -286,6 +295,55 @@
                          (nat-preservation-obligation env (step)))
      :exit (when (stage? :exit)
              (exit-obligation env ensures-form invariant-form exit-test (when requires-form (formula env requires-form)) exit-expr))}))
+
+(defn- closed-type
+  "Binding b's type t, when every trip round the loop keeps b a t, so a
+  law may quantify b over t; else nil. A Nat binding is kept nonnegative
+  by its own obligation and an Int one must be rebound to integer
+  arithmetic; any other is rebound to itself, or a list to its rest."
+  [env b t arg]
+  (cond
+    (nil? t) nil
+    (= {:op :ref :name b} (select-keys arg [:op :name])) t
+    (contains? '#{Nat Int} t) (when (try (term env arg) true (catch clojure.lang.ExceptionInfo _ false)) t)
+    (and (seq? t) (= 'List (first t))
+         (= :invoke (:op arg)) (contains? '#{rest next} (core-op arg (:bound env)))
+         (= 1 (count (:args arg)))
+         (= {:op :ref :name b} (select-keys (first (:args arg)) [:op :name])))
+    t
+    :else nil))
+
+(defn- termination-law*
+  "The deferred termination law of a loop-spec whose measure is proved
+  as an ordinary law (writ.termination/loop-law)."
+  [spec anns contracts]
+  (let [{:keys [bindings opts body]} spec
+        f (:fn spec)
+        sig (get anns f)
+        params (vec (get spec :params))
+        raw-bindings (vec (take-nth 2 (second body)))
+        loop-ast (lower body (into (set params) raw-bindings))
+        actual (mapv first (:bindings loop-ast))
+        env (context params actual (mapv second (:bindings loop-ast)) sig)
+        locals (into (set params) actual)
+        requires (get-in contracts [f :requires])
+        {:keys [test recurred]} (loop-body (:body loop-ast))
+        args (:args recurred)
+        types (into {} (keep (fn [[b arg]]
+                               (when-let [t (closed-type env b (get (:value-types env) b) arg)]
+                                 [b t])))
+                    (map vector actual args))
+        render termination/form]
+    (termination/loop-law
+      {:fn f :params params :param-types (vec (:params sig))
+       :bindings actual :binding-types types
+       ;; the contract's own forms, in the loop's names, as a law
+       ;; would state them; lowering checks they read
+       :requires (when requires (doto (positional requires params) (lower (set params))))
+       :invariant (doto (positional (:invariant opts) actual) (lower locals))
+       :test (render test)
+       :measures (mapv #(doto (loop-expression % bindings actual) (lower locals)) (:decreases opts))
+       :recur-args (mapv render args)})))
 
 (defn- defn-parts
   "A defn form's params and body, past its docstring and attribute map."
@@ -344,11 +402,30 @@
     (or (layout-problem body loops lp if-form bvec n)
         (recur-problem test continue exit))))
 
+(defn- unshadow
+  "The loop form with each binding that shadows one of params renamed,
+  the same way every time: the obligations quantify the fn's params and
+  the loop's bindings side by side, and a loop `n` read as the param `n`
+  would let the fn's :requires speak of the loop's `n`."
+  [loop-form params]
+  (let [[head bvec & body] loop-form
+        taken (set (filter symbol? (tree-seq coll? seq loop-form)))
+        fresh (fn [b] (first (remove taken (iterate #(symbol (str % "-loop")) (symbol (str b "-loop"))))))
+        rename (fn [form env] (reduce (fn [f [b r]] (l/subst-var f b r)) form env))
+        [bvec env] (reduce (fn [[out env] [b init]]
+                             (let [init (rename init env)]
+                               (if (and (symbol? b) (contains? (set params) b))
+                                 (let [r (fresh b)] [(conj out r init) (assoc env b r)])
+                                 [(conj out b init) (if (symbol? b) (dissoc env b) env)])))
+                           [[] {}]
+                           (partition 2 bvec))]
+    (apply list head bvec (map #(rename % env) body))))
+
 (defn- with-form
   "spec with the fn's params and loop body, from its defn form."
   [spec form]
   (let [{:keys [params body]} (defn-parts form)]
-    (assoc spec :params params :body (first body))))
+    (assoc spec :params params :body (unshadow (first body) params))))
 
 (defn- guard-candidates
   "Measures read off the loop's guard, in the spec's binding names."
@@ -406,6 +483,22 @@
               (check-fn s {f sig} {}))
             true))))
     (catch Exception _ nil)))
+
+(defn termination-law
+  "The law a loop-spec's deferred measure decrease is proved by; the
+  spec's form is f's defn form."
+  [spec anns contracts form]
+  (termination-law* (with-form spec form) anns contracts))
+
+(defn linear-measure?
+  "Whether the loop-spec's measure is in the linear fragment the solver
+  certifies, as its termination obligation reads it."
+  [spec anns contracts form]
+  (try (binding [*collect-obligations* true *stages* #{:termination}]
+         (check-fn (with-form spec form) anns contracts))
+       true
+       (catch clojure.lang.ExceptionInfo e
+         (if (:measure/unsupported (ex-data e)) false (throw e)))))
 
 (defn- spec-obligations [specs anns contracts forms]
   (into {}

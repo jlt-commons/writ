@@ -66,13 +66,17 @@
 (defn- render [ast]
   (form ast))
 
-(defn- substitute [form bindings actuals]
+(defn- substitute
+  "form with bindings replaced by actuals, all at once; locals are the
+  names free in form that are not vars (bindings by default)."
+  ([form bindings actuals] (substitute form bindings actuals bindings))
+  ([form bindings actuals locals]
   (let [form (if (seq? form)
-               (render (l/uniquify (binding [l/*locals* (set bindings)] (l/lower form))))
+               (render (l/uniquify (binding [l/*locals* (set locals)] (l/lower form))))
                form)
         temps (mapv #(gensym (str "termination-temp-" % "-")) (range (count bindings)))
         form (reduce (fn [f [b tmp]] (l/subst-var f b tmp)) form (map vector bindings temps))]
-    (reduce (fn [f [tmp actual]] (l/subst-var f tmp actual)) form (map vector temps actuals))))
+    (reduce (fn [f [tmp actual]] (l/subst-var f tmp actual)) form (map vector temps actuals)))))
 
 (defn- and-form [forms]
   (cond
@@ -100,21 +104,64 @@
                        (substitute (contract-body requires) (second requires) params))]
     (vec (concat path-forms (when old-requires [old-requires])))))
 
+(defn- lex-goal
+  "The lexicographic decrease of measures old to new, the decreasing
+  component kept nonnegative."
+  [old new]
+  (or-form (mapv (fn [k]
+                   (and-form
+                     (concat
+                       (map (fn [j] (list '= (nth new j) (nth old j))) (range k))
+                       [(list '<= 0 (nth new k))
+                        (list '< (nth new k) (nth old k))])))
+                 (range (count old)))))
+
 (defn- decrease-goal [{:keys [params args measures]}]
   (let [actuals (mapv form args)
-        old measures
-        new (mapv #(substitute % params actuals) measures)
-        cases (mapv (fn [k]
-                      (and-form
-                        (concat
-                          (map (fn [j] (list '= (nth new j) (nth old j))) (range k))
-                          [(list '<= 0 (nth new k))
-                           (list '< (nth new k) (nth old k))])))
-                    (range (count old)))]
-    {:goal (or-form cases)
+        new (mapv #(substitute % params actuals) measures)]
+    {:goal (lex-goal measures new)
      :new-measures new}))
 
+(defn loop-law
+  "The proof-required law that a loop-spec's measure decreases at the
+  loop's `recur`: for all the fn's params and the loop bindings it reads,
+  of the types given, under :requires, the invariant and the loop guard,
+  each a form (nil when absent), the measures, rebound to the recur
+  args, decrease lexicographically and stay nonnegative."
+  [{:keys [fn params param-types bindings binding-types requires invariant test measures recur-args]}]
+  (let [locals (into (vec params) bindings)
+        new (mapv #(substitute % bindings recur-args locals) measures)
+        hyps (vec (remove #(or (nil? %) (true? %)) [requires invariant test]))
+        goal (lex-goal measures new)
+        body (if (seq hyps) (list '=> (and-form hyps) goal) goal)
+        free (set (filter symbol? (tree-seq coll? seq (list body))))
+        used (filterv free bindings)
+        missing (remove #(get binding-types %) used)]
+    (when (seq missing)
+      (throw (ex-info (str "Writ: `loop-spec " fn "`'s measure is proved as a law over its loop"
+                           " bindings, but writ cannot tell that "
+                           (str/join ", " (map #(str "`" % "`") missing))
+                           " keeps one type round the loop; start it at an integer or at"
+                           " one of the fn's parameters, and rebind it to integer arithmetic"
+                           " (a list to its `rest`)")
+                      {:writ/error true})))
+    {:name (symbol (str fn ":loop-decreases:1"))
+     :fn fn :kind :loop-decreases :ordinal 1
+     ;; only the names the law reads: a quantifier over an unread one
+     ;; says nothing, and keeps a lemma stated without it from matching
+     :prop (let [ps (filterv (comp free first) (map vector params param-types))]
+             (foralls (into (mapv first ps) used)
+                      (into (mapv second ps) (map binding-types used))
+                      body))
+     :explain (str "the loop's recur " (pr-str (apply list 'recur recur-args))
+                   " must decrease " (pr-str measures) " to " (pr-str new))
+     :guard-law true
+     :termination true
+     :opts {:require :proved}}))
+
 (defn law [{:keys [fn kind ordinal params args] :as obligation} sig]
+  (if (= :loop-decreases kind)
+    obligation
   (let [actuals (mapv form args)
         call (apply list fn (map form args))
         hyps (hypotheses obligation)
@@ -138,7 +185,7 @@
                    (when (= :nat kind) " must keep the Nat argument nonnegative"))
      :guard-law true
      :termination true
-     :opts {:require :proved}}))
+     :opts {:require :proved}})))
 
 
 (defn- resolve-aliases [ast binds]
@@ -165,7 +212,14 @@
                         [source (form (resolve-aliases init binds))]))
         measures (mapv #(substitute % (vec (keys aliases)) (vec (vals aliases))) measures)
         args (mapv #(resolve-aliases % binds) args)
-        path (mapv (fn [[ast positive?]] [(resolve-aliases ast binds) positive?]) path)
+        ;; a test on a loop binding the law cannot quantify is left out:
+        ;; it only weakens what the law assumes
+        loop-names (set (:loops info))
+        loop-ref? (fn [ast] (some #(and (map? %) (= :ref (:op %)) (contains? loop-names (:name %)))
+                                  (tree-seq (some-fn map? sequential?) #(if (map? %) (vals %) (seq %)) ast)))
+        path (into [] (comp (map (fn [[ast positive?]] [(resolve-aliases ast binds) positive?]))
+                            (remove (comp loop-ref? first)))
+                   path)
         ordinal (inc (count (filter #(and (= nm (:fn %)) (= :decreases (:kind %)))
                                     @obligations)))
         base {:fn nm :kind :decreases :ordinal ordinal :params params :args args
