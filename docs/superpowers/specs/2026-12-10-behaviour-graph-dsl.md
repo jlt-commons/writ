@@ -617,9 +617,11 @@ fn step with a kept input is replayed: its fn, as the walked laws'
 machine runs it, is called on the input and its outcome read as the
 machine reads it, and must equal the recorded outcome and value (a
 throw, or a result in none of its outcomes, is a failure). A step is
-replayed only when writ can read its target's source and finds it pure:
-no effect (writ.spec.effects/effects-of) and no read of
-`writ.run/*resources*` on any chain of calls (effects/uses); else the
+replayed only when writ can read its fns' source and finds them pure
+(its fn, the fns a `step` form maps it to, or a state's header `:step`
+fn, as the machine runs them): no effect (writ.spec.effects/effects-of)
+and no read of `writ.run/*resources*` on any chain of calls
+(effects/uses); else the
 replay is listed as not checked with why. The values must also pass
 along the edges as they are: the first step's input is the run's `:in`,
 each entry the value the outcome before it passed on (a fork's branches

@@ -1961,10 +1961,15 @@ where the code now goes otherwise:
 recorded run of writ.spec-demo.ticket-graph from {:seat 5, :paid 60} `pay` replays otherwise at position 4: given {:seat 5, :paid 60} it gave :paid with {:seat 5, :receipt 99}, but the code now gives :paid with {:seat 5, :receipt 60}
 ```
 
+A step is replayed as the check runs it: a step a `step` form maps to
+other fns runs them in turn, and a step that is a state runs the
+header's `:step` fn, its outcome the state the result is in.
+
 Only a pure step is replayed. A step that does an effect (writ's
 effect inference: `:io`, `:state`, `:time`, `:random`, `:host`), that
 reads `writ.run/*resources*`, which a recording does not keep, or whose
-source writ cannot read, is not, and the report says why (from
+source writ cannot read, is not (for a mapped step, any of its fns),
+and the report says why (from
 `test/writ/spec_demo/ticket_stall.clj`):
 
 ```

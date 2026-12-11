@@ -409,21 +409,27 @@
 
 (defn- unreplayable
   "Why fn step of e cannot be replayed from a recording: writ cannot read
-  its source, it does an effect, or it reads the resources of the run
-  (writ.run/*resources*), which a recording does not keep; nil when it
-  is pure."
+  the source of a fn that does it, one does an effect, or one reads the
+  resources of the run (writ.run/*resources*), which a recording does
+  not keep; nil when it is pure.  A step is its fn, the fns a `step`
+  form maps it to, or, named by a state, the header's :step fn."
   [e step]
-  (let [q (symbol (str (:target e)) (str step))
-        found (try (effects/effects-of q) (catch Throwable _ ::unread))]
-    ;; effects-of reads no namespace it cannot find, so a target with no
-    ;; source would look pure
-    (cond
-      (or (nil? (try (source-url (:target e)) (catch Throwable _ nil))) (= ::unread found))
-      (str "writ cannot read the source of " (:target e) ", so cannot tell what `" step "` does")
-      (seq found) (str "`" step "` does " (effects/effects-shown found))
-      :else (when-let [path (effects/uses q 'writ.run/*resources*)]
-              (str "`" step "` reads writ.run/*resources*, which the run does not keep ("
-                   (str/join " -> " (map #(symbol (name %)) path)) ")")))))
+  (let [t (:target e)
+        qs (for [f (or (get (bgraph/step-maps e) step) [step])]
+             (if (namespace f) f (symbol (str t) (str f))))
+        why (fn [q]
+              ;; effects-of reads no namespace it cannot find, so a fn
+              ;; with no source would look pure
+              (let [found (when (try (source-url (symbol (namespace q))) (catch Throwable _ nil))
+                            (try (effects/effects-of q) (catch Throwable _ nil)))
+                    shown (str "`" step "`" (when-not (= (name q) (str step)) (str ", done by `" (name q) "`,")))]
+                (cond
+                  (nil? found) (str "writ cannot read the source of " (namespace q) ", so cannot tell what `" step "` does")
+                  (seq found) (str shown " does " (effects/effects-shown found))
+                  :else (when-let [path (effects/uses q 'writ.run/*resources*)]
+                          (str shown " reads writ.run/*resources*, which the run does not keep ("
+                               (str/join " -> " (map #(symbol (name %)) path)) ")")))))]
+    (some why qs)))
 
 (defn- replayed
   "[outcome value] step st of a machine (writ.spec.behaviour-run/machine-of)
