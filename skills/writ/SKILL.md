@@ -731,7 +731,7 @@ never becomes vacuous.
 ```
 
 `decreases-via` takes `hint`'s options (`:use :induct :vary :strategy :fuel`)
-and needs an `ann :decreases`. For a nonlinear fact the prover cannot reach,
+and needs an `ann :decreases` or a `loop-spec` `:decreases`. For a nonlinear fact the prover cannot reach,
 `(assume name prop)` in the spec and cite it in `:use`; `assumptions-used`
 then shows the trust. Next-entry `:requires` and `Nat` preservation become
 companion laws when outside the linear fragment. Unreachable recursive
@@ -744,8 +744,7 @@ runtime instrumentation, not statically. `plan` prints the measure. Named
 local fns always use structural descent. Top-level fns that call each other
 through a `declare` are checked as a group: one parameter of each, the same
 in every call, never grows on a call within the group and shrinks on every
-cycle; an explicit measure is refused there. `decreases-via` cannot be
-combined with `loop-spec`.
+cycle; an explicit measure is refused there.
 
 A `loop` that neither descends nor has a measure still terminates when its
 states bound it: read round with its bindings' values, no path comes back
@@ -784,11 +783,22 @@ Supported shape: one tail `loop`, an `if` body, one branch a single tail
 macroexpansion. A `doseq` in the exit branch or a macro that writes `recur`
 breaks the shape. A binding gets an integer measure only when it starts at an
 integer literal, an integer parameter, or core integer arithmetic on those. Binding counts must match. Nested
-or multiple loops and `recur`s, early exits, local fns, nonlinear measures and
-termination lemmas produce a clear error, not a skipped proof.
+or multiple loops and `recur`s, early exits, local fns and nonlinear
+invariants produce a clear error, not a skipped proof. A guard outside the
+linear fragment (`(seq ys)`) is left out of the certificates' hypotheses.
+
+A `:decreases` outside the linear fragment (`(count ys)`, `(* i i)`), or any
+measure of a fn named by `decreases-via`, becomes the proof-required law
+`f:loop-decreases:1` (under `:requires`, the invariant and the guard), hinted
+by `decreases-via f` or `hint f:loop-decreases:1` like `f:decreases:N`. A
+binding it reads must keep its type round the loop (integer arithmetic on a
+`Nat`/`Int`, `rest`/`next` on a list, or unchanged), else it is refused. If
+the law fails on a value, the fn's other laws are not run ("may not
+terminate"). Example: `test/writ/spec_demo/loop_lemma_spec.clj`.
 
 Writ certifies **entry**, **preservation** (including every inferred `Nat`
-binding staying nonnegative), **termination** and **exit** (the invariant plus
+binding staying nonnegative), **termination** (unless deferred to the law
+above) and **exit** (the invariant plus
 the negated guard imply `:ensures`, with the return expression substituted for
 the result). Then `f:ensures` is `:proved`; runtime trials and impostors still
 run. Bundles carry the source form, the completed contract (including an

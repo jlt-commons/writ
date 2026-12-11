@@ -725,7 +725,11 @@
   [{:keys [loops] :as st} lemmas r same?]
   (if-let [loop-proof (get loops (:law r))]
     {:proved true :replayed true :assumptions-used []
-     :summary "by the loop's entry, termination, preservation, and exit certificates"
+     :summary (if-let [f (when (get-in loop-proof [:replay :spec :deferred-termination])
+                           (get-in loop-proof [:replay :spec :fn]))]
+                (str "by the loop's entry, preservation, and exit certificates; its termination is law `"
+                     f ":loop-decreases:1`")
+                "by the loop's entry, termination, preservation, and exit certificates")
      :loop-proof loop-proof}
     (attempt-law-cached st r (vec (remove same? lemmas)))))
 
