@@ -314,7 +314,22 @@ code does, private or not:
   `(spec/mermaid 'my.spec)` draws it as a `stateDiagram-v2`, a nested
   spec as a composite state.
 
-### When to use `outcomes`, `:entry` or `:depth`
+### When to use `step`, `:step`, `outcomes`, `:entry` or `:depth`
+
+- `step`: only when the code does a step under another name, or as a
+  chain of fns: `(step hold reserve)`, `(step charge [price settle])`
+  (charge is `(settle (price s))`). The step is then read, routed and
+  proved as that call; a driver's `(settle (price x))` routes it. Don't
+  map a step the target has a fn of that name for.
+- `:step f` in the header, with `(step locked (fn [s] (= :locked (:phase
+  s))))`: for code with one fn that moves the program's state and no fn
+  per step. Each such step is a state; its outcomes are the states its
+  edges lead to (one edge to `:out` is "in no state"; more take
+  `outcomes`), and `g:step:at` says what reaches it is in it.
+- `(spec/split 'my.spec)`: when a graph has grown past what a reader
+  holds. It proposes single-entry parts as nested specs, with their text
+  and the outer graph's; it writes nothing, and the code still has to
+  move.
 
 - `outcomes`: only when a step returns plain values (maps) and you
   can't or shouldn't tag them. Tagged returns are simpler: writ reads
@@ -445,8 +460,10 @@ say more about a step than its outcomes only where the graph doesn't:
   Law `g:step:ensures` / `g:step:outcome:ensures`.
 - `when`: `{outcome guard}`, guard `(fn [s] ...)` or `(fn [s s'] ...)`.
   One way: giving the outcome while the guard is false fails. Law
-  `g:step:outcome:when`. Outside a behaviour spec's top level it is
-  `clojure.core/when`.
+  `g:step:outcome:when`. A guard that is an `and` also gets
+  `g:step:outcome:when.N`, some input reaching the step fails clause N
+  while the others hold; a clause that fails it rules out nothing, so
+  drop it. Outside a spec's top level it is `clojure.core/when`.
 - `changes`: `[:k [:path :k]]` for every outcome or `{outcome [...]}`; every
   other key of the input map passes through unchanged. Law
   `g:step:changes` / `g:step:outcome:changes`, and a static error where
@@ -604,8 +621,8 @@ with a map. For a program of steps, write a behaviour spec instead.
   that name, passed as is: `(ann scan [Mailbox (Vec Any) 'yes Nat ->
   (Or Missed Taken)])` hands `scan` the spec's `yes` guard, since a fn
   cannot be generated. Such an ann is a step only; it types nothing.
-- `:tested "why"` on an ann lets its step off proof, and `:tested {State
-  "why"}` in the graph every step out of a state, as `{:require :tested
+- `:tested {[State f] "why"}` in the graph lets a step off proof, and
+  `:tested {State "why"}` every step out of a state, as `{:require :tested
   :because "why"}` does for a law. A report says so when such a step gets
   proved after all, so the marker can go.
 - `:start` and `:final` in the graph form, and `(never A B)` (no path
@@ -621,34 +638,41 @@ with a map. For a program of steps, write a behaviour spec instead.
   `:start State`, steps out of the start state assume nothing, since it
   may begin at any value. One the refinement already implies is vacuous
   and fails.
-- A guarded step: `(ann withdraw [Open Nat -> Open] {:when (fn [a amt]
-  (<= amt (second a)))})`. The `:when` fn takes the fn's own arguments,
-  in the fn's order. The step law holds under the test;
-  `g:s:f:refused` says a refused step keeps the state (`:else :keep`, the
-  default) or lands in the `:else` type; `g:s:f:when` says some value
-  passes the guard; for an `and` test, `g:s:f:when.N` says clause N fails
-  while the others hold. Guard what the problem refuses, rather than
-  folding the refusal into the targets.
-  A `:when` may name a spec fn of one expression that takes the step's
-  arguments in order, `:when may-withdraw?`, so the laws use the same
-  predicate instead of restating the guard.
+- The anns are the edges. What a step does beyond its types is said by
+  the step forms `when`, `changes` and `by`, each naming the step by its
+  fn (every ann of it that is a step) or `[State fn]` (the ann from
+  State), with one value or a map of the step's targets to values. An
+  ann's options map takes only `:requires`, `:ensures` and `:decreases`;
+  the old step options fail, and `jolt bin/migrate_behaviour.clj`
+  rewrites them.
+- A guarded step: `(ann withdraw [Open Nat -> Open])` and `(when withdraw
+  (fn [a amt] (<= amt (second a))))`. The guard takes the fn's own
+  arguments, in the fn's order. The step law holds under the test;
+  `g:s:f:refused` says a refused step keeps the state (the default) or
+  lands in the `:else` type, `(when [Green stop] guard :else Yellow)`;
+  `g:s:f:when` says some value passes the guard; for an `and` test,
+  `g:s:f:when.N` says clause N fails while the others hold. Guard what
+  the problem refuses, rather than folding the refusal into the targets.
+  A guard may name a spec fn of one expression that takes the step's
+  arguments in order, `(when withdraw may-withdraw?)`, so the laws use
+  the same predicate instead of restating the guard.
 - Who may act: `:actors {:type User :role :role}` on the graph names the
-  argument that acts and the key holding its role, and `:by #{:owner}` on
-  an ann the roles that may take its step. It is a guard, joined after
-  the ann's own `:when`, so a step by anyone else must be refused and
+  argument that acts and the key holding its role, and `(by close
+  #{:owner})` the roles that may take a step. It is a guard, joined after
+  the step's own `when`, so a step by anyone else must be refused and
   keep the state; `plan` lists who may do what.
-- A frame, on a record state: `(ann award [Active Nat -> Active]
-  {:changes [:points]})`. `g:s:f:frame` says the step changes only those
-  keys and keeps every other one, named by the record or not, as it was.
-  It can go with `:when`, and then holds under the guard. An entry may be
-  a path into the state, its parts the step's own arguments: `{:changes
-  [[:copies (arg 2)] [:members (arg 1)]]}` says `lend` touches only that
-  copy and that member, in place of a law per step saying it.
-- A step of cases: `(ann withdraw [Open Nat -> (Or Open Overdrawn)]
-  {:cases [{:when covered? :to Open :changes [:balance]} {:when short?
-  :to Overdrawn}]})`. Each case has its own laws (`g:s:f#1`, `#2`); no
-  case holding refuses the step; and `g:s:f:cases` says no two cases hold
-  at once.
+- A frame, on a record state: `(changes award [:points])`. `g:s:f:frame`
+  says the step changes only those keys and keeps every other one, named
+  by the record or not, as it was. It can go with `when`, and then holds
+  under the guard. An entry may be a path into the state, its parts the
+  step's own arguments: `(changes lend [[:copies (arg 2)] [:members (arg
+  1)]])` says `lend` touches only that copy and that member, in place of
+  a law per step saying it.
+- A step of cases: `(ann withdraw [Open Nat -> (Or Open Overdrawn)])`,
+  `(when withdraw {Open covered?, Overdrawn short?})` and `(changes
+  withdraw {Open [:balance]})`. Each case, in the map's order, has its
+  own laws (`g:s:f#1`, `#2`); no case holding refuses the step; and
+  `g:s:f:cases` says no two cases hold at once. One guard per target.
 - `:model {:view f :steps {step model-step ...}}`: f takes a state to a
   simpler value, and each model-step does to that value what the step
   does, taking the step's other arguments. Each such step gets the law

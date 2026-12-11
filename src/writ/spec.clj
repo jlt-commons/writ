@@ -299,7 +299,8 @@
   :depth caps the steps a run of its graph walks, 10000 unless given; a
   check's own :depth wins over it.  :entry names the target's fn that
   routes the graph, when it is not called run, handle or for the graph
-  (see writ.spec.routing)."
+  (see writ.spec.routing).  :step names the fn that takes the program's
+  state one step on, for steps named by a state (see `step`)."
   ([] `(spec ~(default-target) {}))
   ([target] (cond (map? target) `(spec ~(default-target) ~target)
                   (string? target) `(spec ~(default-target) ~target {})

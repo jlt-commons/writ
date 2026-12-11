@@ -14,6 +14,12 @@
   - (invariant g :state [v] pred) becomes (at State (fn [v] pred)), State
     the declared type the keyword names;
   - (flow f [params] chain ...) becomes (calls f [params] chain ...);
+  - an ann's step options become step forms after it: :when (and :else)
+    (when f guard), :cases (when f {Target guard ...}) with their frames
+    and roles as (changes f {Target [..]}) and (by f {Target #{..}}),
+    :changes (changes f [..]), :by (by f #{..}), and :tested the graph's
+    :tested {[State f] "why"}; the step is [State f] where the file has
+    more than one ann of f;
   - the writ.spec :refer vector follows.
 
   Text outside the rewritten forms is left as it is.  What it cannot
