@@ -3058,13 +3058,27 @@ proved ones only).
 A positional shared-EDN encoding was measured on five real exports in
 `bench/bundle-baseline.edn`. It replayed correctly with comparable
 verification time, but grew the corpus from 59,487 to 137,991 bytes instead of
-meeting the 50% reduction gate, so schema 1 remains the only bundle format.
+meeting the 50% reduction gate, so the bundle format stayed plain EDN. Schema 2
+adds `:static`, what the generated laws are made from again (below); verify
+refuses a schema-1 bundle.
 
 Assumed signatures and laws are listed as assumptions, not upgraded to proofs.
 Closed or witnessed runtime evidence is listed separately as
 `:runtime-evidence`, not as a replayed proof. `:dependencies` and `:sources`
 make the evidence's origin auditable; verification rests on the bundled
-semantic inputs and traces, not on the current source files.
+semantic inputs and traces. Where the target's, spec's or proof namespace's
+source is on the classpath, verify refuses a bundle made from another version
+of it (`:source-changed`), and reports `:sources-checked` and
+`:sources-unchecked`.
+
+A law writ generates says what it says by its name: `f:decreases:1` that f's
+self-call decreases its measure, `f:total` that f returns. So a bundle carries
+the target's source text (hashed as `:sources :target`) and the part of the
+spec's entry the generated laws are made from, and verify makes them again
+with the check's own static check and generators: each termination law, each
+`f:ensures` and `f:total`, each graph obligation, and each loop's evidence must
+be what they give, and no other law may take one of their names
+(`:generated-law-mismatch`, naming the law).
 
 A report's `:timings` says where the check's time went, in milliseconds:
 `{:static :tests :prover :more-trials :adequacy :graphs :total}`. Each

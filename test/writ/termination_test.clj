@@ -390,7 +390,7 @@
           dropped (assoc dropped :id (canonical/content-id (dissoc dropped :id)))
           v (bundle/verify dropped)]
       (is (not (:ok v)))
-      (is (re-find #"does not hold" (pr-str v))))))
+      (is (re-find #"steps:loop-decreases:1.*not in the bundle" (pr-str v))))))
 
 (deftest a-loop-binding-that-shadows-a-param-is-not-bound-by-its-requires
   ;; the loop's n climbs for ever; :requires bounds only the param n

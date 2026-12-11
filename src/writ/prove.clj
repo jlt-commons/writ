@@ -1073,7 +1073,11 @@
                               (when trace (filter contract? @(:lemmas-used st))))
           ;; every proof is replayed by the checker before it is reported
           checked (when (and trace (or lemma (seq target-used) allow-vacuous))
-                    (or replayed (check/check-proof (dissoc opts :lemmas-used :unfolded) g trace)))]
+                    (or replayed (check/check-proof (dissoc opts :lemmas-used :unfolded) g trace)))
+          ;; the lemmas a proof cites are the ones the checker needed, as
+          ;; when it is replayed, not every one the search tried
+          _ (when (and (:ok checked) (not replayed) (contains? checked :lemmas-used))
+              (reset! (:lemmas-used st) (:lemmas-used checked)))]
       (-> (law-outcome args st cex trace target-used checked)
           (cond-> replayed (assoc :replayed true))
           (assoc :attempts @(:attempts st))))
