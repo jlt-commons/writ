@@ -188,3 +188,39 @@ single-loop proof path is established.
   - Mutants whose termination rests on deferred laws are dropped, rather
     than run without a proof that they stop.
   - Fn-level inferred measures prove Nat arguments at self-calls themselves.
+
+## Revision (2026-12-10): several `recur`s
+
+- The loop body is no longer one `if` with a single `recur`. After
+  macroexpansion it is read as a tree of `if`, `case`, `let` and `do` (so
+  `cond`, `when`, `if-let` and the like too) whose leaves are tail `recur`s
+  to the loop and exit expressions. Each leaf carries its path: the tests
+  on the way to it, a `case` arm's as `(= scrutinee constant)` (any of a
+  list's constants) and the default's as the negation of every arm's.
+  `let` binders are uniquified and inlined into the tests, `recur`
+  arguments and exits below them. Every `recur` to the loop must be a leaf,
+  and there must be at least one `recur` and one exit; otherwise the loop
+  shape error says how many `recur`s were found and how many are in tail
+  position. A `case` with no default throws when nothing matches, so that
+  path has no exit obligation.
+- Entry is unchanged. Preservation, Nat preservation and termination are
+  proved at every `recur` under its path, and exit at every exit under
+  its path. Path tests the solver cannot read are left out, as the guard
+  was before; this now includes tests on bindings that are not integers,
+  such as `(= state :idle)`, which used to fail the loop.
+- With one `recur` and one exit the obligations, and so the bundle
+  evidence, are exactly as before. With several, each stage's obligations
+  are a vector in leaf order. A failure then names the leaf and its path:
+  `at recur 1 of 2, (recur i (inc k)) when (pos? i) and (>= i 2)`.
+- A deferred measure becomes one law per `recur`, `f:loop-decreases:1` to
+  `f:loop-decreases:N` in leaf order, consistent with `f:decreases:N` for
+  self-calls. Each assumes that `recur`'s path tests; a test on a binding
+  the law cannot quantify is left out. A binding is quantified over its
+  type only when every `recur` keeps it. Bundle verification regenerates
+  the laws from the loop's source and requires each to be in the bundle
+  stating the same proposition; before, only the name `f:loop-decreases:1`
+  was checked, so another law's proof filed under that name passed.
+- A loop with no `loop-spec` uses the same reading, so `writ.loop/
+  terminates?` accepts a multi-`recur` loop whose guard-read measure
+  certifies at every `recur`. Structural descent and the behaviour routing's
+  `loop-bound` already handled several `recur`s.
