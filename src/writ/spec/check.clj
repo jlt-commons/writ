@@ -92,8 +92,10 @@
   composes over (each law's :relies): each such spec is checked, as one
   its :uses names is, and the laws resting on its interface are listed.
   {:report [{:spec :target :ok :interface [[law status]] :laws [law]}]
-  :failed [msg]}: a nested spec that fails its own check leaves the laws
-  that rest on its interface standing on nothing, so this spec fails too."
+  :failed [msg] :evidence [bundle]}: a nested spec that fails its own
+  check leaves the laws that rest on its interface standing on nothing, so
+  this spec fails too. :evidence is each nested check's proof bundle, which
+  this spec's bundle carries."
   [spec-ns laws opts]
   (reduce (fn [acc t]
             (let [[ins] (bgraph/spec-of t)
@@ -105,6 +107,7 @@
               (if-not r
                 acc
                 (-> acc
+                    (update :evidence into (when-let [ev (:writ.spec/proof-evidence r)] [ev]))
                     (update :report conj
                             {:spec ins :target t :ok (boolean (:ok r)) :laws relying
                              :interface (vec (for [l (:laws r) :when (str/ends-with? (str (:law l)) ":out")]
@@ -115,8 +118,19 @@
                                    " checks, and that check fails, so what rests on it ("
                                    (str/join ", " relying) ") stands on nothing; fix it first:\n"
                                    (str/join "\n" (map #(str "    " %) (str/split-lines (str (:message r))))))))))))
-          {:report [] :failed []}
+          {:report [] :failed [] :evidence []}
           (sort-by str (distinct (mapcat :relies laws)))))
+
+(defn- nested-specs
+  "The nested specs whose interfaces spec-ns's laws rely on that a check
+  of it checks (interfaces-of), those not already being checked, each
+  [{:spec :laws}] with the laws that rest on it."
+  [spec-ns laws]
+  (vec (for [[ins ts] (group-by (comp first bgraph/spec-of)
+                                (sort-by str (distinct (mapcat :relies laws))))
+             :when (and ins (not (contains? (conj *using* spec-ns) ins)))]
+         {:spec ins
+          :laws (vec (sort-by str (map :name (filter #(some (set ts) (:relies %)) laws))))})))
 
 (defn- as-record
   "A record from what `attest` is given: a record, a path to one, or a
@@ -502,7 +516,7 @@
   (let [st (assoc (spec-start spec-ns opts (fn [_ f] (f))) :spec-ns spec-ns :opts opts)]
     (if-not (:ok (:static st))
       {:ok false :error :static-check-failed :detail {:message (:error (:static st))}}
-      (let [{:keys [e publics interns target] :as st} (law-env st)]
+      (let [{:keys [e publics interns target] :as st} (with-check-env st)]
         {:ok true :e e :refs (:refs st) :target target
          ;; what the spec may assume: each fn's signature, and each
          ;; assumption law as the check states it to the prover
@@ -511,6 +525,20 @@
                                  [name (try (qualify (desugar prop) #{} publics interns target spec-ns)
                                             (catch Throwable _ nil))]))
          :roots (source-roots (:e st) spec-ns (:laws st))
+         ;; the nested specs a check of it checks, whose bundles its own carries
+         :nested (nested-specs spec-ns (:laws st))
+         ;; the assumptions of {:sigs :lemmas} checked again as the check
+         ;; checks them, the laws' trials run with trials {:trials
+         ;; :max-size :seeds {name seed}}
+         :assumption-results
+         (fn [{:keys [sigs lemmas]} trials]
+           (let [named (set (map :name lemmas))
+                 e* (assoc e :assumes (select-keys (:assumes e) (keys sigs))
+                           :assumptions (filterv #(contains? named (:name %)) (:assumptions e)))
+                 wrapped (wrap! e)]
+             (try (assumption-results e* (:ctx st) publics interns target spec-ns
+                                      (select-keys trials [:trials :max-size :seeds]))
+                  (finally (unwrap! wrapped)))))
          :deferred (into {} (map (juxt :name :fn)) (:deferred st))
          :loops (get-in st [:static :loop-evidence])
          ;; what the prover is given, for the laws' replay arguments (replay-args)
@@ -969,7 +997,7 @@
 (defn- with-record
   "Report r with the prover's reuse, the obligations, the record of the
   check and its proof evidence, and the text of its kernel evidence file."
-  [r {:keys [proof-run e spec-ns laws level target kernel-evidence opts]}]
+  [r {:keys [proof-run e spec-ns laws level target kernel-evidence opts interfaces assumed trials max-size]}]
   (let [r (cond-> r (:reuse proof-run) (assoc :reuse (:reuse proof-run)))
         r (assoc r :obligations (obligation-status (obligations* e) r))
         r (assoc r :writ.spec/record (record-of e spec-ns laws r level))
@@ -982,7 +1010,16 @@
                                           (concat (map (juxt :lemma :status) (:lemmas r))
                                                   (map (juxt :law :status) (:laws r))))
                           ;; the proof namespace the check read, false for none
-                          :proof (or (:ns (:writ.spec/proof e)) false))
+                          :proof (or (:ns (:writ.spec/proof e)) false)
+                          ;; the bundles of the nested specs whose interfaces laws rely on
+                          :nested (vec (:evidence interfaces))
+                          ;; how each assumption law that held was tried, to try it again
+                          :assumption-trials
+                          {:trials trials :max-size max-size
+                           :seeds (into (sorted-map)
+                                        (for [{a :assumption st :status s :seed} assumed
+                                              :when (and a (= :held st))]
+                                          [a s]))})
                    (cond-> (:depth opts) (assoc :depth (:depth opts))))
         [kref ktext] (when ev (kernel-evidence-of kernel-evidence (:laws r) spec-ns opts))]
     (cond-> (assoc r :writ.spec/proof-evidence

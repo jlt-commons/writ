@@ -2,8 +2,13 @@
   "Writ proof evidence, checked against the spec it is about. verify holds
   the sources a bundle names to the classpath, loads the spec, makes every
   law a check of it runs with the check's own code and holds the bundle's
-  laws, statuses and proof arguments to them, then replays each proof
-  without search. Loading the spec runs project code, as a check does. A
+  laws, statuses and proof arguments to them, checks each assumption the
+  bundle says held again (reporting it :trusted: trials are not proof),
+  verifies the bundle of each nested spec a law relies on with it, then
+  replays each proof without search. A proof's hint, fuel and cited
+  lemmas are search guidance and are not compared with a fresh check:
+  replay searches nothing, and each cited lemma must itself be verified.
+  Loading the spec runs project code, as a check does. A
   bundle may also name
   kernel evidence: theorems about writ's model of Clojure, in a file of
   their own next to the bundle, that writ.bundle.kernel admits again with
@@ -27,16 +32,19 @@
             [writ.spec.prove :as spec-prove]))
 
 (def schema-version
-  "3: verify loads the spec and holds the bundle's laws, every one, to
+  "4: verify loads the spec and holds the bundle's laws, every one, to
   the laws a check of it runs; the bundle carries every source it loads
-  by its sha256 (:sources) and what the check said of each law
-  (:statuses)."
-  3)
+  by its sha256 (:sources), what the check said of each law (:statuses),
+  the bundle of each nested spec whose interface a law relies on
+  (:nested), and how each assumption law that held was tried
+  (:assumption-trials), so verify can try it again."
+  4)
 
 (defn artifact [evidence]
   (let [value (-> evidence
                   (select-keys [:spec :target :proof :depth :sources :statuses :context :contracts
-                                :dependencies :laws :assumptions :runtime-evidence :kernel])
+                                :dependencies :nested :laws :assumptions :assumption-trials
+                                :runtime-evidence :kernel])
                   (assoc :writ.bundle/schema-version schema-version))]
     (assoc value :id (canonical/content-id value))))
 
@@ -103,11 +111,17 @@
        (= (count (:laws bundle)) (count (distinct (map :law (:laws bundle)))))))
 
 (defn- valid-assumptions? [bundle]
-  (and (map? (:assumptions bundle))
-       (map? (get-in bundle [:assumptions :sigs]))
-       (vector? (get-in bundle [:assumptions :lemmas]))
-       (every? #(and (map? %) (symbol? (:name %)) (some? (:prop %)))
-               (get-in bundle [:assumptions :lemmas]))))
+  (let [lemmas (get-in bundle [:assumptions :lemmas])
+        {:keys [trials max-size seeds] :as tried} (:assumption-trials bundle)]
+    (and (map? (:assumptions bundle))
+         (map? (get-in bundle [:assumptions :sigs]))
+         (vector? lemmas)
+         (every? #(and (map? %) (symbol? (:name %)) (some? (:prop %))) lemmas)
+         ;; each assumption law that held, with the seed its trials drew
+         ;; (none for one evaluated once), to try it again alike
+         (map? tried) (pos-int? trials) (pos-int? max-size) (map? seeds)
+         (= (set (keys seeds)) (set (map :name lemmas)))
+         (every? #(or (nil? %) (int? %)) (vals seeds)))))
 
 (defn- kernel-reference? [k]
   (and (map? k)
@@ -125,6 +139,8 @@
        (every? (fn [[n h]] (and (symbol? n) (string? h) (re-matches #"[0-9a-f]{64}" h)))
                (:sources bundle))
        (map? (:statuses bundle))
+       (vector? (:nested bundle))
+       (every? map? (:nested bundle))
        (every? (fn [[n st]] (and (symbol? n) (keyword? st))) (:statuses bundle))
        (or (nil? (:runtime-evidence bundle)) (vector? (:runtime-evidence bundle)))
        (or (nil? (:kernel bundle)) (kernel-reference? (:kernel bundle)))))
@@ -322,9 +338,39 @@
                 lemma]))
         verified))
 
+(def ^:private failing-statuses
+  "What a check says of a law it does not pass on: such a check fails."
+  #{:failed :vacuous :inconclusive :unproved})
+
+(defn- verify-within
+  "verify* of the bundle b of a spec that bundle's spec builds on, as a
+  check of it checks that spec: with bundle's spec among those being
+  checked, so neither comes back to the other. The refusal, made by
+  refuse, when b does not verify; when b names kernel evidence, which no
+  check of a spec built on makes; or when the check b is evidence of
+  failed a law (its statuses), so what is built on it stands on nothing."
+  [bundle b refuse]
+  (let [r (if (:kernel b)
+            (failure :invalid-bundle {:reason "it names kernel evidence, which a check of a spec built on makes none of"})
+            (binding [spec-prove/*using* (conj spec-prove/*using* (:spec bundle))]
+              (verify* b)))
+        failing (vec (sort-by str (for [[n st] (:statuses b) :when (contains? failing-statuses st)] n)))]
+    (cond
+      (not (:ok r)) (refuse :rejected r)
+      (seq failing) (refuse :failed {:laws failing :statuses (select-keys (:statuses b) failing)})
+      :else r)))
+
 (defn- verify-dependencies [bundle]
   (reduce (fn [state dependency]
-            (let [result (verify* dependency)]
+            (let [result (verify-within
+                          bundle dependency
+                          (fn [why r]
+                            (if (= :rejected why)
+                              r
+                              (failure :dependency-failed
+                                       (assoc r :spec (:spec dependency)
+                                              :reason (str "the bundle builds on " (:spec dependency)
+                                                           ", whose check fails " (str/join ", " (:laws r))))))))]
               (if-not (:ok result)
                 (reduced result)
                 (-> state
@@ -332,6 +378,94 @@
                     (update :verified merge (qualify-lemmas dependency (:verified result)))))))
           {:ok true :dependency-results [] :verified {}}
           (:dependencies bundle)))
+
+(defn- verify-nested
+  "{:ok true :nested [{:spec :target :laws}]}, each nested spec whose
+  interface laws of the bundle rely on, with those laws, when the bundle
+  carries its bundle, as a check of the spec checks it (statements'
+  :nested), that verifies and says its check passed each law; else the
+  refusal."
+  [bundle st]
+  (let [want (into {} (map (juxt :spec identity)) (:nested st))
+        have (:nested bundle)
+        specs (map :spec have)
+        missing (vec (sort-by str (remove (set specs) (keys want))))
+        extra (vec (sort-by str (remove #(contains? want %) specs)))]
+    (if (or (seq missing) (seq extra) (not= (count specs) (count (distinct specs))))
+      (failure :nested-mismatch
+               {:missing missing :extra extra
+                :reason (str "the bundle's nested bundles are not those of the nested specs its laws rely on"
+                             (when (seq missing) (str "; it leaves out " (str/join ", " missing)))
+                             (when (seq extra) (str "; it carries " (str/join ", " extra) ", on which no law relies")))})
+      (reduce (fn [acc n]
+                (let [r (verify-within
+                         bundle n
+                         (fn [why r]
+                           (if (= :rejected why)
+                             (failure :nested-rejected
+                                      {:spec (:spec n) :error (:error r) :detail (:detail r)
+                                       :reason (str "the bundle of nested spec " (:spec n) " does not verify")})
+                             (failure :nested-failed
+                                      (assoc r :spec (:spec n)
+                                             :reason (str "laws of the bundle rely on the interface of nested spec "
+                                                          (:spec n) ", whose check fails "
+                                                          (str/join ", " (:laws r))))))))]
+                  (if (:ok r)
+                    (update acc :nested conj {:spec (:spec n) :target (:target n)
+                                              :laws (get-in want [(:spec n) :laws])})
+                    (reduced r))))
+              {:ok true :nested []}
+              have))))
+
+(def ^:private default-trials
+  "The trials a check gives each law unless told otherwise."
+  100)
+
+(def ^:private default-max-size
+  "The size a check's trials grow to unless told otherwise."
+  50)
+
+(defn- assumption-failure
+  "nil when each assumption the bundle says held holds when checked again
+  as the check checks it (statements' :assumption-results): a signature
+  of a fn that resolves outside the target, a law that does not call the
+  target and passes its trials, run with the seed the check drew, at
+  least as many and as large as a check's defaults; else the refusal."
+  [bundle st]
+  (let [tried (-> (:assumption-trials bundle)
+                  ;; never fewer trials, or smaller values, than a check's
+                  ;; defaults: a bundle may not shrink the test it is held to
+                  (update :trials max default-trials)
+                  (update :max-size max default-max-size))
+        rs ((:assumption-results st) (:assumptions bundle) tried)
+        seeds (get-in bundle [:assumption-trials :seeds])]
+    (if-let [bad (first (remove #(= :held (:status %)) rs))]
+      (let [n (or (:assumption bad) (:fn bad))]
+        (failure :assumption-failed
+                 (cond-> {:assumption n
+                          :reason (str "the bundle says assumption " n " held, but checked again it does not"
+                                       (when (:why bad) (str ": " (:why bad))))}
+                   (:counterexample bad) (assoc :counterexample (:counterexample bad)))))
+      {:ok true
+       :results (mapv #(if-let [a (:assumption %)] (assoc % :seed (get seeds a)) %) rs)})))
+
+(defn- trusted
+  "Each assumption the bundle's proofs may rest on, checked again but not
+  proved: a signature (:fn, :evidence :resolved) or a law (:assumption,
+  its :evidence what its trials came to, run again), with the laws of
+  the bundle whose proofs rest on it."
+  [bundle results]
+  (let [resting (fn [used]
+                  (vec (sort-by str (for [e (:laws bundle)
+                                          :when (some #{used} (:assumptions-used e))]
+                                      (:law e)))))]
+    (vec (for [r results]
+           (if-let [a (:assumption r)]
+             (cond-> {:assumption a :evidence (:evidence r)
+                      :laws (resting (str "assume." (:spec bundle) "/" a))}
+               (:seed r) (assoc :seed (:seed r)))
+             {:fn (:fn r) :evidence :resolved
+              :laws (resting (str "assume." (:fn r)))})))))
 
 (defn- assumed-lemmas [bundle]
   (reduce (fn [m {:keys [name prop]}]
@@ -605,10 +739,14 @@
       st
       (or (sources-complete bundle st)
           (assumption-mismatch bundle st)
-          (dependency-mismatch bundle st)
-          (law-mismatch bundle st)
-          (args-mismatch bundle st)
-          st))))
+          ;; before any proof is held to the assumptions it replays with
+          (let [a (assumption-failure bundle st)]
+            (if-not (:ok a)
+              a
+              (or (dependency-mismatch bundle st)
+                  (law-mismatch bundle st)
+                  (args-mismatch bundle st)
+                  (assoc st :assumed (:results a)))))))))
 
 (defn- noting-total-unproved
   "Result r's laws, each proved with its :total dropped noted so: that
@@ -648,25 +786,31 @@
               :actual-id (:id bundle)})
     ;; the sources first: nothing is loaded that is not the source the
     ;; bundle was made from
-    (let [st (or (verify-sources bundle) (verify-statements bundle))]
-      (if-not (:ok st)
-        st
-        (let [dependencies (verify-dependencies bundle)]
-          (if-not (:ok dependencies)
-            dependencies
-            (let [contracts (verify-contracts bundle)]
-              (if-not (:ok contracts)
-                contracts
-                (let [r (verify-laws bundle dependencies (assumed-lemmas bundle) contracts
-                                     (replay-context bundle))]
-                  (cond-> r
-                    (:ok r) (-> (noting-total-unproved bundle st)
-                                (assoc :sources (vec (keys (:sources bundle)))
-                                       :statuses (:statuses bundle)))))))))))))
+    (let [st (or (verify-sources bundle) (verify-statements bundle))
+          nested (when (:ok st) (verify-nested bundle st))
+          dependencies (when (:ok nested) (verify-dependencies bundle))
+          contracts (when (:ok dependencies) (verify-contracts bundle))]
+      (cond
+        (not (:ok st)) st
+        (not (:ok nested)) nested
+        (not (:ok dependencies)) dependencies
+        (not (:ok contracts)) contracts
+        :else
+        (let [r (verify-laws bundle dependencies (assumed-lemmas bundle) contracts
+                             (replay-context bundle))]
+          (cond-> r
+            (:ok r) (-> (noting-total-unproved bundle st)
+                        (assoc :sources (vec (keys (:sources bundle)))
+                               :statuses (:statuses bundle)
+                               :nested (:nested nested)
+                               :trusted (trusted bundle (:assumed st))))))))))
 
 (defn verify
   "Replay the bundle at a path, or a bundle value, and check its kernel
-  evidence again when it names some. {:ok true :laws […] …, and
+  evidence again when it names some. {:ok true :laws […] :trusted […]
+  :nested […] …, :trusted each assumption the proofs may rest on, checked
+  again, with the laws resting on it, :nested each nested spec verified
+  with the bundle, and
   :kernel-checked […] for a bundle with kernel evidence, :kernel-tested
   the ones among them writ only tested, which the bundle does not replay,
   :kernel-required those whose required proof is the kernel's}

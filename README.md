@@ -3154,12 +3154,14 @@ A check can also write a standalone proof bundle:
 
 (require '[writ.bundle :as bundle])
 (bundle/verify "sort-proof.edn")
-;; => {:ok true, :laws [...], :contracts 2, :assumptions [...]}
+;; => {:ok true, :laws [...], :contracts 2, :assumptions {...}, :trusted [...], :nested [...]}
 ```
 
 The bundle holds the translated prover inputs and proof traces, shared once,
-plus the contracts, the evidence of specs this one uses, what the check said
-of each law it ran (`:statuses`) and the sha256 of every source the check
+plus the contracts, the evidence of specs this one uses (`:dependencies`)
+and of the nested specs its laws rely on (`:nested`), what the check said
+of each law it ran (`:statuses`), how each assumption law that held was
+tried (`:assumption-trials`) and the sha256 of every source the check
 loads (`:sources`). Verification has two halves:
 
 1. It loads the spec. First each source the bundle names is held to the one
@@ -3181,7 +3183,15 @@ loads (`:sources`). Verification has two halves:
    signatures, types and flags, so a proof of other code, or of the law with
    its totality dropped, is not passed off as this one. Any mismatch is
    refused by name (`:law-mismatch`, `:assumption-mismatch`,
-   `:dependency-mismatch`).
+   `:dependency-mismatch`). Each assumption the bundle says held is checked
+   again as the check checks it: an assumed signature resolves outside the
+   target; an assumption law does not reach the target and passes its trials
+   again, with the seed, trial count and size the check used
+   (`:assumption-failed` otherwise). The bundle of each nested spec whose
+   interface a law relies on must be there, no other, and verify with it;
+   neither it nor a used spec's bundle may say its check failed a law
+   (`:nested-mismatch`, `:nested-rejected`, `:nested-failed`,
+   `:dependency-failed`).
 2. It replays every contract and law through the checker, as before, without
    running a test or searching for a proof or counterexample, and rejects a
    cited lemma that was not verified earlier or named as an assumption.
@@ -3368,12 +3378,25 @@ A positional shared-EDN encoding was measured on five real exports in
 `bench/bundle-baseline.edn`. It replayed correctly with comparable
 verification time, but grew the corpus from 59,487 to 137,991 bytes instead of
 meeting the 50% reduction gate, so the bundle format stayed plain EDN. Schema 3
-drops schema 2's `:static` (the target's source text and part of the spec,
+dropped schema 2's `:static` (the target's source text and part of the spec,
 carried so verify could rebuild the generated laws without loading anything)
-for `:sources` of every loaded namespace, `:statuses`, `:proof` and `:depth`;
-verify refuses an earlier schema.
+for `:sources` of every loaded namespace, `:statuses`, `:proof` and `:depth`.
+Schema 4 adds `:nested` and `:assumption-trials`; verify refuses an earlier
+schema.
 
 Assumed signatures and laws are listed as assumptions, not upgraded to proofs.
+Checked again or not, a test is not a proof: the result lists each one under
+`:trusted`, as `{:fn q :evidence :resolved :laws [...]}` or `{:assumption a
+:evidence :tested :seed s :laws [...]}`, with the laws whose proofs rest on
+it. The result's `:nested` names each nested spec verified with the bundle
+and the laws resting on its interface.
+
+A proof's search guidance, its `:hint`, `:fuel` and the lemmas it cites, is
+not compared with what a fresh check would pick. Replay runs no search, so a
+hint changes nothing and fuel can only make a replay fail; a proof that
+replays holds whatever guided it. Each cited lemma must itself be verified,
+earlier in the bundle, in a dependency or as an assumption, stating what it
+states there.
 Closed or witnessed runtime evidence is listed separately as
 `:runtime-evidence`, not as a replayed proof. The result lists the
 `:sources` it checked and the bundle's `:statuses`.
