@@ -362,6 +362,8 @@
                              (= (list 'clojure.core/seq? param) (second v)))))]
     (and (= 1 (count ps)) (get pairs step) (not (get preds step)) (not (chained? ctx step))
          (not (contains? (bgraph/passes-of e) [step o]))
+         ;; a step that updates the spec's vars changes the state going round, if not its input
+         (not (bvars/may-update? ctx step))
          (let [os (filter #(or (= o (:tag %)) (= (:tag %) (ctor-of o)))
                           (returns/step-returns (:target e) step defns {:steps (step-fns e)}))]
            (and (seq os) (every? #(in? (second (:closed %))) os))))))
@@ -458,7 +460,7 @@
   [ctx step]
   (let [v (symbol (str step "__in"))
         inv (invariant ctx step)
-        hyps (map #(apply-pred % [v] 1) inv)]
+        hyps (map #(apply-pred % [v (bvars/vars-now (:e ctx))] 1) inv)]
     (cond-> {:from step :root :loop :var v :type (get (loop-roots ctx) step)}
       (seq hyps) (assoc :hyp (if (next hyps) (cons 'and hyps) (first hyps))))))
 

@@ -11,6 +11,8 @@
             [writ.spec-demo.drawer]
             [writ.spec-demo.drawer-loose]
             [writ.spec-demo.drawer-pair]
+            [writ.spec-demo.drawer-retry]
+            [writ.spec-demo.drawer-retry-spec]
             [writ.spec-demo.drawer-spec]
             [writ.spec-demo.ticket-desk]))
 
@@ -145,3 +147,10 @@
                      '(vars {cash Int}))]
     (is (re-find #"races `refund-a`, which updates `cash`; the steps that lose the race run on"
                  (str (static-error s))))))
+
+(deftest a-loop-that-passes-its-input-on-may-still-change-the-vars
+  ;; a loop that passes on its input brings the steps on it nothing new, but only when it
+  ;; updates no var: here each round takes a try, so poll's laws must range over every round
+  (let [r (spec/check 'writ.spec-demo.drawer-retry-spec {:seed 42 :adequacy false})]
+    (is (= :failed (:status (law r 'drawer-retry:poll:at))) (:message r))
+    (is (not-any? #(= 'drawer-retry:poll:again#same (:law %)) (:laws r)))))

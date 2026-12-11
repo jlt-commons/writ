@@ -292,6 +292,13 @@
                :changes (seq (declared e))
                false))))
 
+(defn may-update?
+  "May step of ctx's spec update its vars: it does, or writ cannot read what it does?"
+  [{:keys [e var-effects]} step]
+  (boolean (when (seq (declared e))
+             (let [fx (get (if var-effects @var-effects (step-effects e)) step)]
+               (or (seq (:updates fx)) (:unread fx))))))
+
 (defn shape-laws
   "`g:step:vars` of fn step of ctx's spec, closed by closure over what reaches it: a step
   that updates a var leaves every var it updates in its shape."
