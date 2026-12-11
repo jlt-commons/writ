@@ -490,7 +490,28 @@ per step, though a loop over states is read; `writ split` does not exist.
 `plan` and `mermaid` show a behaviour graph. The patterns have no
 measure for `leads-to` over a loop: such a law is walked, not proved,
 and a pattern law that a nested spec or a loop root leads to walks too.
-The data chain, `writ.run`, migration and concurrency are not built.
+The data chain, `writ.run` and migration are not built.
+
+**Concurrency, as built.** `all`, `any` and `join` parse into the graph:
+a join is a synthetic step named by its members joined with `&`
+(`fetch-user&fetch-orders`), registered with `:behaviour-joins` (its
+members and combination). Proper completion is checked at load: every
+branch of an `all` reaches the join and only it, one member per branch,
+no step entered from outside its branch, no escape to `:out`, no join
+after `any`, and no nested spec on a branch. Scheduling is erased before
+reading (`future`, `future-call`, `deref`, `pmap`, `pcalls`, `pvalues`,
+core.async `thread`/`go`/`<!!`/`<!`); `alts!!` reads as a race, one path
+per channel. Routing checks a join only in a driver: the outcomes of the
+member calls on a path give the join's outcome, and what the path passes
+on must be what the join passes on for it. Laws after a join compose
+through each branch run in turn (kernel route: profile-page's `render`
+and `fetch-user&fetch-orders:error:out` kernel-check). Join exists laws
+are witnessed. Temporal patterns explore every interleaving of the
+branches statically; in a concurrent graph their laws walk (tested
+only), each run expanded into every merge of its branches (up to 512).
+Not built: `any` written with promise/deliver (refused as effects), a
+join where the steps call each other, and a measure that proves a
+pattern over interleavings rather than testing it.
 
 ## Sources
 

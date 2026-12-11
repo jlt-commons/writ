@@ -796,18 +796,58 @@ composite state holding its own graph.
 
 ### Steps that run at once
 
-`(all a b)`, `(any a b)` and `(join a b)`, steps that run at once and the
-step that waits for them, are part of the form but refused for now:
+`(all a b ...)` as an edge's target starts its steps at once; `(join a b
+...)` is the step that waits for them. `(any a b ...)` races them: the
+run goes on from the first to finish, by that step's own edges.
 
+```clojure
+(graph
+  start                          {:ok (all fetch-user fetch-orders), :bad :failed}
+  (join fetch-user fetch-orders) {:ok render, :error :failed}
+  render                         {:ok :done})
 ```
-`graph`: `(all fetch-user fetch-orders)` runs steps at once; all, any and join are not supported yet
-```
+
+A step a join names has no edges of its own: each of its outcomes leads
+to the join.
+
+By default a join gives `:ok` when every step it joins gives `:ok`, and
+passes on the vector of their values; else it gives the first other
+outcome, in join order, and passes on that step's value. A combination
+names each outcome by the outcomes of its steps, `_` for any:
+`(join [a b] {:ok [:ok :ok], :partial [:ok :error], :error [:error _]})`,
+and passes on the vector of values for every outcome.
+
+The graph is checked when it loads: every branch an `all` starts must
+reach its join (and only that join), each step it joins on its own
+branch, no step reached from outside its branch, no branch leaving for
+an `:out` outcome, and no join after an `any`. A branch of `all` runs
+fns of the target, not nested specs.
+
+Routing reads futures, `future-call`, `pmap`, `pcalls`/`pvalues`,
+core.async `thread`/`go` with `<!!`/`<!`, and plain sequential calls the
+same way: how the code schedules the steps is read away, and what it
+does with their results is checked against the join. Code that passes on
+both values where the join can give `:error` with one step's value, or
+swaps them, is refused. `alts!!` over a vector of channels is read as a
+race, the code going on from each step in turn. A join is read only in
+a driver; where the steps call each other around a join, the routing is
+refused as unreadable.
+
+The laws of the steps after a join compose from `:in` through each
+branch, run one after another, and their results combined, so the kernel
+route can prove them; the order the branches run in does not change what
+pure steps give. Walked runs fan out over `any`, one run per step that
+may finish first. A temporal pattern in a graph with steps at once is
+read on every order the branches may run in: statically over the
+interleavings, and on walked runs (tested only) over every merge of the
+branches' steps, up to 512 orders. A failure shows one breaking order.
+`plan` and `mermaid` show forks, races and joins.
 
 ### Still to come
 
 The rest of the design in
 `docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`: properties over whole runs, the data chain between steps, an executor and run
-traces, steps that run at once, and the move of the older `graph`, `machine` and `flow` forms onto
+traces, and the move of the older `graph`, `machine` and `flow` forms onto
 this one, with a migration doc. A spec without `:in` or `:out` keeps the
 older forms.
 

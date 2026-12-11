@@ -248,9 +248,19 @@ code does, private or not:
   instead, each at most `:depth` steps (10000). Walked laws are only
   tested. A run cut off at `:depth` makes its law `:inconclusive`, which
   fails the check.
-- **Not yet.** `(all a b)`, `(any a b)`, `(join a b)` parse and are
-  refused. The data chain, properties over runs and an executor are
-  still to come.
+- **Steps at once.** `{:ok (all a b)}` starts a and b at once; `(join a
+  b) {:ok next, :error :failed}` waits for them: `:ok` when each gives
+  `:ok` (passing on `[va vb]`), else the first other outcome and that
+  step's value. `(join [a b] {:ok [:ok :ok], :partial [:ok :error]})`
+  names outcomes by combination (`_` any) and passes on the vector.
+  `(any a b)` races them; the run goes on by the winner's own edges.
+  Every branch must reach its join; a branch runs fns, not specs.
+  Routing reads futures, pmap, pcalls/pvalues, core.async thread/go,
+  `alts!!` races and sequential calls alike, checking what the code does
+  with the results, in a driver only. Laws after a join compose through
+  each branch (kernel route); patterns are read on every order the
+  branches may run in, and walk (tested only).
+- **Not yet.** The data chain and an executor are still to come.
 - **Plan and diagram.** `(spec/plan 'my.spec)` shows a behaviour graph
   without running a law: the interface, each step's binding, edges and
   how its outcomes are read, the laws each step gets with whether they
@@ -356,8 +366,13 @@ attempted, and walked laws are not kernel-checked. Notes under the first line, n
 - ``from step `s` no outcome in :out can be reached: it loops ...``,
   ``step `s` cannot be reached from `e` ``, ``no edge reaches :o`` - the
   graph itself is unsound; that is the spec owner's to fix.
-- `` `graph`: `(all ...)` runs steps at once; all, any and join are not
-  supported yet `` - write the steps one after another for now.
+- ``passes on X, every step's value, where `(join a b)` may give :error``
+  - the code passes on both results where the join passes on the first
+  non-:ok step's value. Branch on each result's tag, or give the join a
+  combination.
+- ``the branch `(all a b)` starts at `a` reaches no join from `x` `` /
+  ``... but `p` leads to it from outside the branch`` - the graph's `all`
+  is unsound; each branch must run to its join on its own.
 
 ### Step laws: ensures, when, changes, at
 

@@ -68,17 +68,6 @@
                  (load-error onboarding-header '(graph parse-request {:ok :done}
                                                        parse-request {:bad :error}))))))
 
-(deftest concurrency-is-refused-for-now
-  (is (re-find #"`\(all fetch-user fetch-orders\)`.*not supported yet"
-               (load-error onboarding-header
-                           '(graph start {:ok (all fetch-user fetch-orders)}))))
-  (is (re-find #"`\(any fetch-user fetch-orders\)`.*not supported yet"
-               (load-error onboarding-header
-                           '(graph start {:ok (any fetch-user fetch-orders)}))))
-  (is (re-find #"`\(join fetch-user fetch-orders\)`.*not supported yet"
-               (load-error onboarding-header
-                           '(graph (join fetch-user fetch-orders) {:ok :done})))))
-
 ;; --- the static checks ----------------------------------------------------------
 
 (deftest a-step-names-a-fn-of-the-target

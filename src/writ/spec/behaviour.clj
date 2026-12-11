@@ -30,7 +30,9 @@
             [clojure.walk :as walk]
             [writ.spec.behaviour-graph :refer [ctor-of graph-errors graph-name nested? outcomes-form-errors outs-of
                                                 pattern-analysis pattern-errors pattern-names pred-fn-form predicates
-                                                shape-errors spec-of state-errors step-fns tagged-as]]
+                                                shape-errors spec-of state-errors step-fns tagged-as]
+             :as bgraph]
+            [writ.spec.behaviour-join :as bjoin]
             [writ.spec.behaviour-run :as brun :refer [default-depth]]
             [writ.spec.surface :refer [guard-of]]
             [writ.spec.calls :refer [find-cycle reachable]]
@@ -43,13 +45,24 @@
 
 ;; --- outcomes: read from the code, or given by predicates ----------------------------
 
+(defn- called-by
+  "The steps return paths ps call; a step that starts steps at once, by
+  edges, calls them anywhere on a path."
+  [edges ps]
+  (into (set (keep :call ps))
+        (when (some bgraph/fork? (vals edges))
+          (for [p ps, f (cons (:closed p) (:conds p))
+                x (tree-seq coll? seq f)
+                :when (and (seq? x) (symbol? (first x)))]
+            (symbol (name (first x)))))))
+
 (defn- read-step
   "What the return paths ps of step, with edges, say: :errors, and :open,
   the paths the code does not show.  An outcome whose edge goes to a step
   the code calls is given by that call."
   [step edges ps]
   (let [outs (keys edges)
-        called (set (keep :call ps))
+        called (called-by edges ps)
         tagged (filter :tag ps)
         plain (filter :plain ps)
         open (filter :open ps)
@@ -68,7 +81,7 @@
                        ": " fix)])
                (when (and (empty? open) (seq tagged))
                  (for [o (sort-by str outs)
-                       :when (not (contains? called (get edges o)))
+                       :when (not-any? called (bgraph/targets (get edges o)))
                        :when (not-any? #(= o (tagged-as outs (:tag %))) tagged)]
                    (str "step `" step "` maps " o ", but no return path of its code gives it"))))}))
 
@@ -119,7 +132,8 @@
      :outcomes (into {} (for [[s edges] graph] [s (set (keys edges))]))
      :preds (into {} (for [[s ps] preds]
                        [s (into {} (for [[o p] ps] [o (fn [c] (pred-fn-form p c))]))]))
-     :ctor-of ctor-of :gname (graph-name e) :entry (:entry e)}))
+     :ctor-of ctor-of :gname (graph-name e) :entry (:entry e)
+     :joins (:behaviour-joins e) :combined (fn [j os] (bgraph/combined e j os))}))
 
 (defn routing
   "Where behaviour spec e's graph is routed in its code, the transitions
@@ -269,18 +283,38 @@
       ens (assoc :in-var in :in-type (entry-type (second (spec-of step)))
                  :hyp (apply-pred ens [in v] 2)))))
 
+(declare join-hops)
+
 (defn- hops-into
   "The hops that arrive at step: one per upstream edge, or per call path
   of an upstream step that calls it; from a nested spec, the root of the
-  paths through it (nested-root)."
+  paths through it (nested-root); from a join, one per way through the
+  branches the steps it joins are on (join-hops)."
   [{:keys [e] :as ctx} step]
   (for [[from edges] (:behaviour-graph e)
         [o t] (sort-by (comp str key) edges)
-        :when (= t step)
-        h (cond (nested? from) [(assoc (nested-root ctx from o) :to t)]
+        :when (some #{step} (bgraph/targets t))
+        h (cond (bgraph/join-step? from) (map #(assoc % :to step) (join-hops ctx from o))
+                (nested? from) [(assoc (nested-root ctx from o) :to step)]
                 (chained? ctx from) (distinct (code-hops ctx from step))
-                :else [(assoc (outcome-hop ctx from o) :to t)])]
+                :else [(assoc (outcome-hop ctx from o) :to step)])]
     h))
+
+;; --- through a join (writ.spec.behaviour-join) ----------------------------------------
+
+(defn- join-hops
+  "The hops through join j that give outcome o: one per choice of a path
+  along each branch (branch-paths), each {:from j :o o :join true
+  :fork-from s :fork-hop h :branches [[path step] ..] :test :value}."
+  [{:keys [e] :as ctx} j o]
+  (when-let [{:keys [from branches] fo :o} (bgraph/fork-of e j)]
+    (let [hop #(outcome-hop ctx %1 %2)
+          {:keys [test value]} (bjoin/join-outcome e hop j o)
+          per (for [[b m] branches] (map #(vector % m) (bjoin/branch-paths e hop b m max-paths)))
+          combos (reduce (fn [acc xs] (for [c acc, x xs] (conj c x))) [[]] per)]
+      (for [c (take (inc max-paths) combos)]
+        {:from j :o o :join true :fork-from from :fork-hop (outcome-hop ctx from fo)
+         :branches c :test test :value value}))))
 
 (defn- passes-on?
   "Does step pass on, along its edge for outcome o, the input it was
@@ -300,7 +334,7 @@
 (defn- step-edges
   "The edges of e's graph between steps, as [from outcome to]."
   [e]
-  (for [[s edges] (:behaviour-graph e), [o t] edges :when (symbol? t)] [s o t]))
+  (for [[s edges] (:behaviour-graph e), [o t] edges, t (bgraph/targets t)] [s o t]))
 
 (declare edge-shapes)
 
@@ -310,7 +344,7 @@
   shape inferred for what reaches it (edge-shapes), when that says more
   than Any; nil for a nested spec."
   [{:keys [e] :as ctx} step]
-  (cond (nested? step) nil
+  (cond (or (nested? step) (bgraph/join-step? step)) nil
         (= step (ffirst (:behaviour-graph e))) (entry-type e)
         (= 1 (count (:params (get (:anns e) step)))) (first (:params (get (:anns e) step)))
         :else (let [t (get-in (if-let [d (:shapes ctx)] @d (edge-shapes ctx)) [:in step])]
@@ -363,7 +397,7 @@
   laws that it does: for each of step's own edges on such a loop, every
   input that reaches step and takes it is passed on unchanged."
   [{:keys [e pairs] :as ctx} step closure]
-  (let [es (for [[s edges] (:behaviour-graph e), [o t] edges :when (symbol? t)] [s o t])
+  (let [es (step-edges e)
         gname (graph-name e)]
     (for [[s o t] es
           :when (and (= s step) (contains? (reachable es t) s) (passes-on? ctx s o))]
@@ -413,13 +447,14 @@
                 (if (= s entry)
                   [[]]
                   (for [h (hops-into ctx s)
-                        :let [lr (get roots (:from h))]
-                        :when (or lr (:root h) (not (contains? seen (:from h))))
+                        :let [up (if (:join h) (:fork-from h) (:from h))
+                              lr (get roots up)]
+                        :when (or lr (:root h) (not (contains? seen up)))
                         ;; a path through a nested spec starts at its interface,
                         ;; one through a loop's root at its invariant
                         p (cond (:root h) [[]]
-                                lr [[(loop-root ctx (:from h))]]
-                                :else (into-step (:from h) (conj seen (:from h))))]
+                                lr [[(loop-root ctx up)]]
+                                :else (into-step up (conj seen up)))]
                     (conj p h))))]
         (let [ps (vec (take (inc max-paths) (into-step step #{step})))
               ;; a loop root stands in for what comes round its loop only where
@@ -435,23 +470,48 @@
                 (> (count ps) max-paths) {:walk (str "more than " max-paths " paths lead to it")}
                 :else {:paths ps}))))))
 
+(declare run-hops)
+
+(defn- guarded
+  "test guarding then, in mode :all (if it fails, the law holds) or
+  :some (it must pass)."
+  [mode test then]
+  (if (= :all mode) (list 'if test then true) (list 'and test then)))
+
+(defn- join-run
+  "Form running join hop h, the rest after it, from input x: the fork
+  step on x, each branch on its value with the step it joins, then the
+  join's combined test and value."
+  [h more x end mode n]
+  (let [{:keys [fork-from fork-hop branches test value]} h
+        r (symbol (str "r__" n))
+        f (symbol (str "f__" n))
+        ms (vec (for [i (range (count branches))] (symbol (str "m__" n "_" i))))
+        x' (symbol (str "in__" n))
+        then (list 'let [x' (value ms)] (run-hops more x' end mode (inc n)))
+        nest (reduce (fn [inner [i [path m]]]
+                       (run-hops path f (fn [y] (list 'let [(nth ms i) (list m y)] inner))
+                                 mode (+ (* 1000 n) (* 100 (inc i)))))
+                     (guarded mode (test ms) then)
+                     (reverse (map-indexed vector branches)))]
+    (list 'let [r (list fork-from x)]
+          (guarded mode ((:run fork-hop) r) (list 'let [f ((:value fork-hop) r)] nest)))))
+
 (defn- run-hops
   "Form running hops from input x to (end x'), in mode :all (each path's
   arrival meets end) or :some (one does)."
   [hops x end mode n]
-  (if-let [{:keys [from run value param conds arg root]} (first hops)]
-    (if root
-      (let [{:keys [var hyp]} (first hops)
-            next* (run-hops (rest hops) var end mode (inc n))]
-        (cond (nil? hyp) next*
-              (= :all mode) (list 'if hyp next* true)
-              :else (list 'and hyp next*)))
-    (let [x' (symbol (str "in__" n))
-          next* (list 'let [x' (if run (value (symbol (str "r__" n))) arg)]
-                      (run-hops (rest hops) x' end mode (inc n)))
-          test (if run (run (symbol (str "r__" n))) (cons 'and conds))]
-      (list 'let (if run [(symbol (str "r__" n)) (list from x)] [param x])
-            (if (= :all mode) (list 'if test next* true) (list 'and test next*)))))
+  (if-let [{:keys [from run value param conds arg root var hyp] :as h} (first hops)]
+    (cond
+      (:join h) (join-run h (rest hops) x end mode n)
+      root (let [next* (run-hops (rest hops) var end mode (inc n))]
+             (if (nil? hyp) next* (guarded mode hyp next*)))
+      :else
+      (let [x' (symbol (str "in__" n))
+            r (symbol (str "r__" n))
+            next* (list 'let [x' (if run (value r) arg)] (run-hops (rest hops) x' end mode (inc n)))]
+        (list 'let (if run [r (list from x)] [param x])
+              (guarded mode (if run (run r) (cons 'and conds)) next*))))
     (end x)))
 
 (defn- binders-of
@@ -693,15 +753,17 @@
         values (fn [ins]
                  (into {} (for [[s edges] graph
                                 :when (contains? ins s)
-                                [o t] (if (nested? s)
-                                        (for [o (keys edges)] [o (inner-shape s o)])
-                                        (step-values ctx s edges (get ins s)))]
+                                [o t] (cond (nested? s) (for [o (keys edges)] [o (inner-shape s o)])
+                                            ;; what a join passes on is not shaped yet
+                                            (bgraph/join-step? s) (for [o (keys edges)] [o 'Any])
+                                            :else (step-values ctx s edges (get ins s)))]
                             [[s o] t])))
         ins-of (fn [vals ins]
                  (reduce (fn [acc [s edges]]
                            (reduce (fn [acc [o t]]
-                                     (if (and (symbol? t) (contains? ins s))
-                                       (update acc t iface/join (carried ctx s t (get ins s) (get vals [s o])))
+                                     (if (contains? ins s)
+                                       (reduce #(update %1 %2 iface/join (carried ctx s %2 (get ins s) (get vals [s o])))
+                                               acc (bgraph/targets t))
                                        acc))
                                    acc edges))
                          start graph))]
@@ -976,16 +1038,78 @@
                       :prop (closure (tagged outs))
                       :explain (str "every input that reaches " step " must give one of its outcomes, "
                                     (str/join " or " outs) ", as [outcome value]")}
-                     (for [o outs]
-                       {:name (symbol (str base ":" (name o))) :oid (str oid "." (name o))
-                        :prop (exists (if walk o (tagged [o])))
-                        :explain (str "the graph says " step " can give " o ", but no generated input makes it")})))]
+                     ;; a step a join combines by default may give any of the join's
+                     ;; outcomes, and need not give each; the join's edges' laws say
+                     ;; which some input gives
+                     (when-not (when-let [j (bgraph/joined-by (:e ctx) step)]
+                                 (nil? (get-in ctx [:e :behaviour-joins j :combine])))
+                       (for [o outs]
+                         {:name (symbol (str base ":" (name o))) :oid (str oid "." (name o))
+                          :prop (exists (if walk o (tagged [o])))
+                          :explain (str "the graph says " step " can give " o ", but no generated input makes it")}))))]
     (with-relies r
       (concat (cond walk (map #(assoc % :walked walk) laws)
                     (:none r) laws
                     :else (concat laws (same-laws ctx step closure)
                                   (when (:loop-root r) (loop-laws spec-ns ctx depth step r))))
               (:laws (step-law-laws spec-ns ctx depth step edges r closure))))))
+
+(defn- join-reach
+  "What reaches join j, as paths through it to each of its outcomes:
+  {o {:paths [..] :binders [..]}}, from what reaches the step whose edge
+  starts its steps (reach-of); or {:walk why} / {:none why} as that
+  step's."
+  [ctx j]
+  (let [e (:e ctx)
+        {:keys [from]} (bgraph/fork-of e j)
+        i (first (keep-indexed (fn [i [s]] (when (= s from) i)) (:behaviour-graph e)))
+        r (when i (reach-of ctx i from))]
+    (cond (nil? r) {:none "no `all` starts the steps it joins"}
+          (or (:walk r) (:none r)) r
+          :else
+          {:by (into {} (for [o (keys (get (into {} (:behaviour-graph e)) j))]
+                          (let [ps (vec (for [p (:paths r), h (join-hops ctx j o)] (conj p h)))]
+                            [o {:paths ps :type (:type r)
+                                :binders (or (:binders r) (when (every? #(not (:root (first %))) ps)
+                                                            ['in (:type r)]))}])))})))
+
+(defn- join-laws
+  "The laws of join j, which has no code: per edge, `g:j:o`, that some
+  input that reaches it gives o, its steps' results combined; and per
+  edge to an outcome of the spec, `g:j:o:out`, that what it passes on
+  has the outcome's shape.  Walked where the step that starts its steps
+  walks, then only `g:j:o`."
+  [spec-ns ctx depth j edges]
+  (let [{:keys [gname e]} ctx
+        jr (join-reach ctx j)
+        shown (bgraph/join-shown e j)
+        base (str gname ":" j)
+        oid (str "behaviour." gname "." j)
+        shapes @(:interface ctx)]
+    (cond
+      (:none jr) []
+      (:walk jr)
+      (for [o (sort-by str (keys edges))]
+        {:name (symbol (str base ":" (name o))) :oid (str oid "." (name o)) :walked (:walk jr)
+         :prop (list 'exists ['in (entry-type e)] (list `brun/takes? (str spec-ns) (str j) nil o 'in depth))
+         :explain (str "the graph says " shown " can give " o ", but no generated input makes it")})
+      :else
+      (concat
+        (for [o (sort-by str (keys edges))
+              :let [r (get-in jr [:by o])
+                    [_ exists] (step-props spec-ns ctx j r depth)]]
+          {:name (symbol (str base ":" (name o))) :oid (str oid "." (name o))
+           :prop (exists (fn [_] true))
+           :explain (str "the graph says " shown " can give " o ", its steps' outcomes combined, but no generated input makes it")})
+        (for [[o t] (sort-by (comp str key) edges)
+              :when (keyword? t)
+              :let [{sh :shape d :derived?} (get shapes t)]
+              :when (not (iface/any?* sh))
+              :let [[closure] (step-props spec-ns ctx j (get-in jr [:by o]) depth)]]
+          {:name (symbol (str base ":" (name o) ":out")) :oid (str oid "." (name o) ".out")
+           :prop (closure (fn [v] (iface/shape-test spec-ns sh v)))
+           :explain (str "what " shown " passes on with " o " ends the run in " t ", so it must have the shape "
+                         (if d "writ infers for " "the spec's :out gives ") t ", " (pr-str sh))})))))
 
 (defn- nested-laws
   "The step laws of nested step, at index i of the graph: its ensures,
@@ -1037,6 +1161,7 @@
   {:named (pattern-names e) :analysis-of #(pattern-analysis e %) :graph (into {} (:behaviour-graph e))
    :entry (ffirst (:behaviour-graph e)) :paths-to #(paths-to ctx %) :chained? (any-chained? ctx)
    :in-type (entry-type e) :hop-of #(outcome-hop ctx %1 %2) :nested? nested?
+   :concurrent? (boolean (some bgraph/fork? (mapcat (comp vals second) (:behaviour-graph e))))
    :pred-form #(apply-pred %1 [%2] 1)})
 
 (defn pattern-readings
@@ -1084,12 +1209,13 @@
       (vec (concat
              (for [[i [step]] (map-indexed vector (:behaviour-graph e))
                    :when (not (nested? step))
-                   :let [r (reach-of ctx i step)]
+                   :let [r (if (bgraph/join-step? step) (join-reach ctx step) (reach-of ctx i step))]
                    :when (or (:walk r) (:none r))]
                (if (:walk r)
                  (str "step `" step "`: " (:walk r) ", so its laws walk the graph from :in and are only tested")
                  (str "step `" step "`: " (:none r) ", so it has no laws over what reaches it; an ann of its input gives it some")))
              (for [[i [step edges]] (map-indexed vector (:behaviour-graph e))
+                   :when (not (bgraph/join-step? step))
                    :let [r (reach-of ctx i step)
                          [closure] (when-not (:none r) (step-props nil ctx step r 1))]
                    note (:notes (step-law-laws nil ctx 1 step edges r closure))]
@@ -1198,10 +1324,10 @@
            depth (depth-of e opts)
            shown (law-shown ctx)]
        (cond->> (vec (concat
-                       (for [[_ [step] :as entry] (map-indexed vector (:behaviour-graph e))
-                             law (if (nested? step)
-                                   (:laws (nested-laws spec-ns ctx depth entry))
-                                   (step-laws spec-ns ctx depth entry))]
+                       (for [[_ [step edges] :as entry] (map-indexed vector (:behaviour-graph e))
+                             law (cond (nested? step) (:laws (nested-laws spec-ns ctx depth entry))
+                                       (bgraph/join-step? step) (join-laws spec-ns ctx depth step edges)
+                                       :else (step-laws spec-ns ctx depth entry))]
                          law)
                        (route-laws ctx)
                        (pattern-laws spec-ns ctx depth)))
@@ -1242,7 +1368,7 @@
   step on it what comes round is composed from (loop-roots), or nil, and
   at? whether the root has an `at`, its invariant."
   [e ctx]
-  (let [es (for [[s edges] (:behaviour-graph e), [o t] edges :when (symbol? t)] [s o t])
+  (let [es (step-edges e)
         cycles (distinct (keep #(find-cycle es %) (map first (:behaviour-graph e))))
         passes? (fn [[a b]] (some (fn [[s o t]] (and (= s a) (= t b) (not (nested? a)) (passes-on? ctx a o))) es))]
     (for [c (vals (into {} (map (fn [c] [(set c) c]) cycles)))
@@ -1255,20 +1381,21 @@
   "Step at index i of the graph, with edges, as describe gives it."
   [spec-ns e ctx depth [i [step edges]]]
   (let [gname (graph-name e)
-        r (when ctx (reach-of ctx i step))
+        join? (bgraph/join-step? step)
+        r (when ctx (if join? (join-reach ctx step) (reach-of ctx i step)))
         laws (when ctx
-               (concat (if (nested? step)
-                         (:laws (nested-laws spec-ns ctx depth [i [step edges]]))
-                         (step-laws spec-ns ctx depth [i [step edges]]))
+               (concat (cond (nested? step) (:laws (nested-laws spec-ns ctx depth [i [step edges]]))
+                             join? (join-laws spec-ns ctx depth step edges)
+                             :else (step-laws spec-ns ctx depth [i [step edges]]))
                        (filter #(str/starts-with? (str (:name %)) (str gname ":" step "#route"))
                                (route-laws ctx))))]
     {:step step :i i :nested? (nested? step) :edges edges :reach r :laws (vec laws)
      :items (into {} (map (juxt :name identity)) (concat (step-law-items e gname step) (when ctx (out-items ctx step))))
-     :notes (if (and ctx (not (:none r)))
+     :notes (if (and ctx (not (:none r)) (not join?))
               (let [[closure] (step-props nil ctx step r 1)]
                 (vec (:notes (step-law-laws nil ctx 1 step edges r closure))))
               [])
-     :chained? (boolean (and ctx (chained? ctx step)))
+     :chained? (boolean (and ctx (not join?) (chained? ctx step)))
      :run-outcomes (when ctx (run-outcomes ctx step))}))
 
 (defn describe

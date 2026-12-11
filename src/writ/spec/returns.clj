@@ -39,6 +39,82 @@
             [writ.lower :as l]
             [writ.spec.surface :refer [defn-parts source-url]]))
 
+;; --- scheduling, read away -------------------------------------------------------------
+;;
+;; Steps that run at once may be scheduled by futures, pmap, pcalls,
+;; pvalues or core.async.  writ checks what the code does with the
+;; results, not how it schedules them, so the code is read as the calls
+;; it runs: (future e) as e, a deref of it as the value, pmap as map.
+
+(defn- resolved
+  "The qualified name symbol h names in namespace target: clojure.core's
+  or clojure.core.async's fn, or nil."
+  [target h]
+  (when (symbol? h)
+    (let [v (try (ns-resolve (or (find-ns target) (the-ns 'clojure.core)) h) (catch Throwable _ nil))
+          q (when (var? v) (symbol v))]
+      (when (and q (contains? #{"clojure.core" "clojure.core.async"} (namespace q)))
+        q))))
+
+(defn race
+  "What a race of core.async's alts!! reads as, (race a b ..): the value
+  of the first of a, b, .. to finish, any of them.  writ follows the code
+  on with each (paths)."
+  [& xs]
+  (first xs))
+
+(def ^:private takes
+  "The fns whose call is the value it waits for."
+  '#{clojure.core/deref clojure.core.async/<!! clojure.core.async/<!})
+
+(defn- called
+  "The call a thunk g makes: (fn [] e) as e, else (g)."
+  [g]
+  (if (and (seq? g) (contains? '#{fn fn* clojure.core/fn} (first g)) (= [] (second g)) (= 3 (count g)))
+    (nth g 2)
+    (list g)))
+
+(defn- unscheduled-call
+  "Call (h & args) read away, its args already read away as args': the
+  form it reads as, or nil for a call that schedules nothing."
+  [q args args' race?]
+  (cond
+    (contains? '#{clojure.core/future clojure.core.async/thread clojure.core.async/go} q) (apply list 'do args')
+    (contains? '#{clojure.core/future-call clojure.core.async/thread-call} q) (called (first args'))
+    (and (contains? takes q) (seq args)) (first args')
+    (and (contains? '#{clojure.core.async/alts!! clojure.core.async/alts!} q)
+         (vector? (first args')) (seq (first args')))
+    (if race?
+      (apply list `race (map #(vector % nil) (first args')))
+      [(ffirst args') nil])
+    (= 'clojure.core/pmap q) (apply list 'map args')
+    (= 'clojure.core/pcalls q) (apply list 'vector (map called args'))
+    (= 'clojure.core/pvalues q) (apply list 'vector args')))
+
+(defn unscheduled
+  "Form f, of namespace target, with its scheduling read away: (future
+  e) as (do e), (future-call g) as (g), (deref x) as x, pmap as map,
+  (pcalls g ..) as (vector (g) ..), (pvalues e ..) as (vector e ..),
+  core.async's thread and go as do, and its <!! and <! as the value
+  taken; a deref passed as a fn is identity.  alts!! over a vector of
+  channels is a race: with race?, (race [a nil] ..), each of which the
+  paths follow; else the first, [a nil], for the static check."
+  ([target f] (unscheduled target f {}))
+  ([target f {:keys [race?]}]
+   (let [go (fn go [x]
+              (cond
+                (and (seq? x) (= 'quote (first x))) x
+                (seq? x) (let [[h & args] x
+                               args' (map go args)]
+                           (or (unscheduled-call (resolved target h) args args' race?)
+                               (apply list (go h) args')))
+                (vector? x) (mapv go x)
+                (map? x) (into (empty x) (map (fn [[k v]] [(go k) (go v)])) x)
+                (set? x) (set (map go x))
+                (and (symbol? x) (contains? takes (resolved target x))) 'identity
+                :else x))]
+     (go f))))
+
 ;; --- the AST back as a form, to name a path -----------------------------------------
 
 (defn form-of
@@ -168,6 +244,23 @@
             (when (and (literal-keys? x) (even? (count kvs)) (every? lit-key? (take-nth 2 kvs)))
               [(apply assoc x kvs)]))})
 
+(defn- applied
+  "Closed form of fn form g applied to closed form x: a (fn [p] body)'s
+  body with x for p, else (g x)."
+  [g x]
+  (if (and (seq? g) (= 'fn (first g)) (vector? (second g)) (= 1 (count (second g))) (= 3 (count g)))
+    (walk/prewalk-replace {(first (second g)) x} (nth g 2))
+    (list g x)))
+
+(defn- mapped
+  "[(map g xs)] worked out over the items of xs when its shape is known
+  and they are few, as a seq (or a vector, for mapv); else nil."
+  [core g xs]
+  (when-let [is (items xs)]
+    (when (<= (count is) max-items)
+      (let [ys (mapv #(applied g %) is)]
+        [(if (= 'mapv core) ys (or (as-seq ys) (list 'quote ())))]))))
+
 (defn- shaped
   "Closed call form f worked out by the shape of a collection it is
   given, when that alone decides it, whatever the items are: (first
@@ -178,6 +271,7 @@
         core (core-sym h)]
     (cond
       (keyword? h) (when (and (literal-keys? x) (<= (count args) 1)) [(get x h (first args))])
+      (and (contains? '#{map mapv} core) (= 1 (count args))) (mapped core x (first args))
       (seq args) (when-let [g (get by-args core)] (g x args))
       (contains? '#{seq? map? vector?} core) (kind-test core x)
       :else (when-let [g (and (items x) (get by-items core))] (g (items x))))))
@@ -196,7 +290,8 @@
         (cond (= ::no v) f
               (or (seq? v) (symbol? v)) (list 'quote v)
               :else v))
-      (if-let [[v] (shaped f)] v f))))
+      (cond (= 'vector (core-sym h)) (vec (rest f))
+            :else (if-let [[v] (shaped f)] v f)))))
 
 (defn closed
   "Lowered ast as a form over the inputs of the fn it is in: each local
@@ -321,7 +416,10 @@
   "ctx on the branch where closed test c is truthy (yes) or not, or nil
   when that leaves a step call no outcome: the branch is not taken."
   [ctx c yes]
-  (if-let [[call os] (or (tag-test ctx c) (pred-test ctx c))]
+  (if-let [[call os] (and (or (tag-test ctx c) (pred-test ctx c))
+                          ;; a step whose outcomes the reading is not given is not narrowed
+                          (let [[call :as r] (or (tag-test ctx c) (pred-test ctx c))]
+                            (when (some? (narrowed ctx call)) r)))]
     (let [now (narrowed ctx call)
           left (if yes (set (filter os now)) (set (remove os now)))]
       (when (seq left) (assoc-in ctx [:narrow call] left)))
@@ -523,7 +621,7 @@
   whose tag c is no outcome."
   [ctx c ks yes t]
   (let [[call i] (item-of ctx c)
-        ctx (if (and call (= 0 i))
+        ctx (if (and call (= 0 i) (some? (narrowed ctx call)))
               (let [os (set (filter (fn [o] (some #(tagged-as? ctx o %) ks)) (get (:outcomes ctx) (step-of call))))
                     now (narrowed ctx call)
                     left (if yes (set (filter os now)) (set (remove os now)))]
@@ -653,12 +751,30 @@
                (= [else] (:args test)))
       else)))
 
+(defn- race?
+  "Is lowered ast a race, (race a b ..) (unscheduled)?"
+  [ast]
+  (and (= :invoke (:op ast)) (= :ref (:op (:fn ast)))
+       (= `race (:name (:fn ast)))))
+
+(defn- let-paths
+  "The paths of let ast.  A binding to a race, (race a b ..), goes on
+  with whichever finishes first, each in turn."
+  [ctx ast]
+  (if-let [k (first (keep-indexed (fn [k [_ init]] (when (race? init) k)) (:bindings ast)))]
+    (let [[b init] (nth (:bindings ast) k)]
+      (mapcat (fn [alt]
+                (paths (update ctx :when (fnil conj []) (list 'finishes-first (form-of (first (:items alt)))))
+                       (assoc-in ast [:bindings k] [b alt])))
+              (:args init)))
+    (paths (bind ctx (:bindings ast)) (:body ast))))
+
 (defn- paths*
   [ctx ast]
   (case (:op ast)
     :if (if-paths ctx ast)
     :do (paths ctx (:ret ast))
-    :let (paths (bind ctx (:bindings ast)) (:body ast))
+    :let (let-paths ctx ast)
     :loop (loop-paths ctx ast)
     :recur (if-let [lp (and (:unroll ctx) (:loop ctx))]
              (do (when-let [log (when-not (:in ctx) (:log ctx))]
@@ -702,7 +818,8 @@
   multi-arity fn's arities by their arity names."
   [target]
   (require target)
-  (forms-defns target (arity/split-forms (book/read-forms (source-url target)) target)))
+  (forms-defns target (map #(unscheduled target % {:race? true})
+                          (arity/split-forms (book/read-forms (source-url target)) target))))
 
 (defn returns-of
   "The return paths of fn form (fn [params] body), read on its own."

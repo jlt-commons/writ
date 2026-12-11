@@ -322,47 +322,112 @@
   [p st pos]
   (distinct (for [v (valuations (pred-ids-at p pos))] (step p st (truths p pos v)))))
 
-(defn- edge-outcomes
-  "From node [s st], along s's edge o to t: the monitors after the
-  outcome and the position it leads to, each [st' broken?]."
-  [p st s o t]
-  (for [st1 (after-pos p st {:kind :outcome :step s :outcome o})
-        st2 (after-pos p st1 (if (keyword? t) {:kind :end :out t} {:kind :step :step t}))]
-    [st2 (if (keyword? t) (end-bad? p st2) (:bad st2))]))
+(defn- join? [t] (and (symbol? t) (str/includes? (name t) "&")))
+
+(defn- arrive
+  "[positions node] after step s gives o along its edge to t: the
+  outcome, then entering t (a step) or ending there (an outcome of the
+  spec, node t itself); a fork's node is its steps not yet entered."
+  [s o t]
+  (let [out {:kind :outcome :step s :outcome o}]
+    (cond (keyword? t) [[out {:kind :end :out t}] t]
+          (and (seq? t) (= 'all (first t))) [[out] {:all t :bs (mapv (fn [b] [:enter b]) (rest t))}]
+          (and (seq? t) (= 'any (first t))) [[out] {:any t :entered #{}}]
+          :else [[out {:kind :step :step t}] t])))
+
+(defn- step-moves
+  "The moves from step s of graph: each outcome along its edge."
+  [graph s]
+  (for [[o t] (sort-by (comp str key) (get graph s))
+        :let [[ps to] (arrive s o t)]]
+    {:ps ps :to to :label [s o] :key [s o]}))
+
+(defn- join-move
+  "The move once every branch of all-node node is at its join: the join
+  gives its steps' combined outcome (combine) along its edge."
+  [graph joins combine bs]
+  (let [[_ m o] (first bs)
+        j (get-in graph [m o])
+        by (into {} (map (fn [[_ m o]] [m o]) bs))
+        jo (combine j (mapv by (:members (get joins j))))
+        t (get-in graph [j jo])]
+    (when (and jo t)
+      (let [[ps to] (arrive j jo t)]
+        [{:ps ps :to to :label [j jo] :key [j jo]}]))))
+
+(defn- branch-moves
+  "The moves of one branch, in state [k x]: enter its next step x, or
+  its running step x gives an outcome; each with :st, its next state."
+  [graph [k x]]
+  (case k
+    :enter [{:ps [{:kind :step :step x}] :st [:run x] :key [:enter x]}]
+    :run (for [[o t] (sort-by (comp str key) (get graph x))]
+           {:ps [{:kind :outcome :step x :outcome o}] :st (if (join? t) [:done x o] [:enter t])
+            :label [x o] :key [x o]})
+    :done []))
+
+(defn- moves
+  "The moves a run can make from node of graph: a step, or, where steps
+  run at once, the state of each branch ({:all t :bs [[:enter s] | [:run
+  s] | [:done s o]]}, {:any t :entered #{s}}).  Each {:ps positions :to
+  node :label [step outcome] or nil :key}.  A branch enters its next step,
+  or its step gives an outcome, in any order with the others'; once
+  every branch is at its join, the join gives its outcome, its steps'
+  combined (combine).  Of `any`'s steps, each is entered, and the first
+  to give an outcome goes on by its edges."
+  [graph joins combine node]
+  (cond
+    (symbol? node) (step-moves graph node)
+    (and (:all node) (every? #(= :done (first %)) (:bs node))) (join-move graph joins combine (:bs node))
+    (:all node) (for [[i b] (map-indexed vector (:bs node))
+                      mv (branch-moves graph b)]
+                  (-> mv (dissoc :st) (assoc :to (assoc-in node [:bs i] (:st mv)))))
+    (:any node) (concat (for [b (rest (:any node)) :when (not (contains? (:entered node) b))]
+                          {:ps [{:kind :step :step b}] :to (update node :entered conj b) :key [:enter b]})
+                        (mapcat #(step-moves graph %) (sort (:entered node))))))
+
+(defn- move-outcomes
+  "The monitors p may be in after the positions ps of a move from st,
+  each [st' broken?]; end? when the move ends the run."
+  [p st ps end?]
+  (for [st2 (reduce (fn [sts pos] (distinct (mapcat #(after-pos p % pos) sts))) [st] ps)]
+    [st2 (if end? (end-bad? p st2) (:bad st2))]))
 
 (defn- explore
   "The product of graph and p's monitor from the first step: {:nodes
-  {[s st] parent} :edges [[node o node']] :broken {[s o] [[node broken?]
-  ...]} :start-broken [broken? ...]}, parent [node o] or nil."
-  [p graph entry]
-  (let [starts (after-pos p (init p) {:kind :step :step entry})
-        start-nodes (for [st starts :when (not (:bad st))] [entry st])]
-    (loop [todo (vec start-nodes)
-           acc {:nodes (zipmap start-nodes (repeat nil)) :edges [] :broken {}
-                :start-broken (map :bad starts)}]
-      (if-let [[s st :as node] (first todo)]
-        (let [outs (for [[o t] (sort-by (comp str key) (get graph s))
-                         [st2 broken?] (edge-outcomes p st s o t)]
-                     {:o o :t t :st2 st2 :broken? broken?})
-              fresh (distinct (for [{:keys [t st2 broken?]} outs
-                                    :when (and (symbol? t) (not broken?) (not (contains? (:nodes acc) [t st2])))]
-                                [t st2]))
-              parent (into {} (for [{:keys [o t st2]} outs] [[t st2] [node o]]))]
-          (recur (into (subvec todo 1) fresh)
-                 (-> acc
-                     (update :nodes into (for [n fresh] [n (get parent n)]))
-                     (update :edges into (for [{:keys [o t st2 broken?]} outs :when (and (symbol? t) (not broken?))]
-                                           [node o [t st2]]))
-                     (update :broken (fn [b] (reduce (fn [b {:keys [o broken?]}] (update b [s o] (fnil conj []) [node broken?]))
-                                                     b outs))))))
-        acc))))
+  {[n st] parent} :edges [[node label node']] :broken {key [[node
+  broken?] ...]} :start-broken [broken? ...]}, parent [node label] or
+  nil, n a step or the state of steps run at once (moves)."
+  ([p graph entry] (explore p graph entry {}))
+  ([p graph entry {:keys [joins combine]}]
+   (let [starts (after-pos p (init p) {:kind :step :step entry})
+         start-nodes (for [st starts :when (not (:bad st))] [entry st])]
+     (loop [todo (vec start-nodes)
+            acc {:nodes (zipmap start-nodes (repeat nil)) :edges [] :broken {}
+                 :start-broken (map :bad starts)}]
+       (if-let [[n st :as node] (first todo)]
+         (let [outs (for [{:keys [ps to label key]} (moves graph joins combine n)
+                          [st2 broken?] (move-outcomes p st ps (keyword? to))]
+                      {:label label :key key :t to :st2 st2 :broken? broken?})
+               fresh (distinct (for [{:keys [t st2 broken?]} outs
+                                     :when (and (not (keyword? t)) (not broken?) (not (contains? (:nodes acc) [t st2])))]
+                                 [t st2]))
+               parent (into {} (for [{:keys [label t st2]} outs] [[t st2] [node label]]))]
+           (recur (into (subvec todo 1) fresh)
+                  (-> acc
+                      (update :nodes into (for [n fresh] [n (get parent n)]))
+                      (update :edges into (for [{:keys [label t st2 broken?]} outs :when (and (not (keyword? t)) (not broken?))]
+                                            [node label [t st2]]))
+                      (update :broken (fn [b] (reduce (fn [b {:keys [key broken?]}] (update b key (fnil conj []) [node broken?]))
+                                                      b outs))))))
+         acc)))))
 
 (defn- path-to
   "The run to node, as [[step outcome] ...], from the parents."
   [nodes node]
   (loop [n node acc ()]
-    (if-let [[prev o] (get nodes n)]
-      (recur prev (cons [(first prev) o] acc))
+    (if-let [[prev label] (get nodes n)]
+      (recur prev (if label (cons label acc) acc))
       (vec acc))))
 
 (defn show-run
@@ -401,23 +466,25 @@
   some input that reaches it, which its edge law checks: every way to
   the step breaks the pattern there.  plain? says which steps those
   laws hold of (fn steps, not nested specs)."
-  [p graph entry plain?]
-  (let [{:keys [nodes broken start-broken] :as x} (explore p graph entry)
+  ([p graph entry plain?] (analyze p graph entry plain? {}))
+  ([p graph entry plain? conc]
+  (let [{:keys [nodes broken start-broken] :as x} (explore p graph entry conc)
         forced (first (for [[[s o] rs] (sort-by (comp str key) broken)
-                            :when (and (plain? s) (every? second rs))]
+                            :when (and (symbol? s) (plain? s) (every? second rs))]
                         [s o (ffirst rs)]))
-        some-broken (for [[[s o] rs] broken :when (some second rs)] [s o])
+        some-broken (for [[[s o] rs] broken :when (some second rs)] (if (= :enter s) [o nil] [s o]))
         loop* (when (= :leads-to (:kind p)) (pending-cycle p x))]
     (cond
       (and (seq start-broken) (every? true? start-broken))
       {:verdict :broken :run (show-run [] entry)}
-      forced (let [[s o node] forced]
+      forced (let [[s o node] forced
+                   t (get-in graph [s o])]
                {:verdict :broken
-                :run (show-run (conj (path-to nodes node) [s o]) (get-in graph [s o]))})
+                :run (show-run (conj (path-to nodes node) [s o]) (when-not (join? t) t))})
       (or (seq some-broken) (some true? start-broken) loop*)
       (cond-> {:verdict :law :steps (set (map first some-broken)) :start (boolean (some true? start-broken))}
         loop* (assoc :loop (mapv first loop*)))
-      :else {:verdict :holds})))
+      :else {:verdict :holds}))))
 
 (defn static-errors
   "What is wrong with the patterns named, [[name p] ...], against graph
@@ -553,6 +620,7 @@
         reached (map paths-to steps)]
     (cond
       chained? {:none "the steps call each other, so a run is not a walk of the graph"}
+      (:concurrent? env) {:walk "steps run at once on its runs, so it is read on every order they may run in"}
       (:loop a) {:walk (str "leads-to may wait round the loop " (str/join " -> " (:loop a)))}
       (some :walk reached) {:walk (some :walk reached)}
       :else (let [f (law-form p (assoc env :steps steps))]
@@ -585,7 +653,7 @@
   [readings gname in-type run-of walked-prop]
   (for [{:keys [name p how prop why]} readings
         :when (contains? #{:composed :walked} how)]
-    (cond-> {:name (symbol name) :oid (oid gname name) :run-of run-of
+    (cond-> {:name (symbol name) :oid (oid gname name) :run-of (assoc run-of :pattern name)
              :explain (str "every run must meet " (pr-str (:form p)) ", and one does not")
              :prop (or prop (list 'forall ['in in-type] (walked-prop name)))}
       (= :walked how) (assoc :walked why))))
@@ -604,9 +672,67 @@
        (cond (:cut-off w) (str " -> " (:cut-off w) " ... (cut off at " depth " steps)")
              (not (:end w)) " (a result in none of the step's outcomes)")))
 
-(defn walk-verdict
-  "The verdict of pattern p on walk w of a behaviour graph (run-positions),
-  pred a fn of a predicate and a value: decided if the run finished,
-  else only where every continuation agrees."
+(def ^:private max-orders
+  "The most orders of a run's positions a walked pattern is read on,
+  where steps run at once."
+  512)
+
+(defn- merges
+  "Every merge of position sequences xs and ys that keeps the order of
+  each."
+  [xs ys]
+  (cond (empty? xs) [ys]
+        (empty? ys) [xs]
+        :else (concat (map #(cons (first xs) %) (merges (rest xs) ys))
+                      (map #(cons (first ys) %) (merges xs (rest ys))))))
+
+(defn interleavings
+  "The position sequences trace (a walk's :trace) stands for: each
+  {:par [trace ...]} of steps run at once read in every order its
+  branches may run in, each branch's own order kept; at most max-orders."
+  [trace]
+  (letfn [(orders [items]
+            (if-let [x (first items)]
+              (let [here (if (:par x)
+                           (reduce (fn [acc t] (for [a acc, b (orders t), m (merges a b)] m))
+                                   [()] (:par x))
+                           [[x]])]
+                (for [h (take max-orders here), r (take max-orders (orders (rest items)))]
+                  (concat h r)))
+              [()]))]
+    (take max-orders (orders trace))))
+
+(defn show-order
+  "Positions ps of a run as they read, where steps run at once: a step
+  entered and its outcome next to it as `s o`, one entered with another's
+  between as `s starts`, then the outcome it ends in."
+  [ps]
+  (loop [ps (seq ps) acc []]
+    (if-let [[x & more] ps]
+      (case (:kind x)
+        :step (if (and (= :outcome (:kind (first more))) (= (:step x) (:step (first more))))
+                (recur (rest more) (conj acc (str (:step x) " " (:outcome (first more)))))
+                (recur more (conj acc (str (:step x) " starts"))))
+        :outcome (recur more (conj acc (str (:step x) " " (:outcome x))))
+        :end (recur more (conj acc (str (:out x)))))
+      (str/join " -> " acc))))
+
+(defn breaking-order
+  "The first order of walk w's positions (interleavings) that breaks
+  pattern p, pred a fn of a predicate and a value, or nil."
   [p w pred]
-  (run-verdict p (run-positions w) pred (some? (:end w))))
+  (when (:trace w)
+    (first (filter #(= :violated (run-verdict p % pred (some? (:end w)))) (interleavings (:trace w))))))
+
+(defn walk-verdict
+  "The verdict of pattern p on walk w of a behaviour graph, pred a fn of
+  a predicate and a value: decided if the run finished, else only where
+  every continuation agrees.  Where steps ran at once, on every order
+  they may run in (interleavings): :violated if one breaks it, else
+  :inconclusive if one is, else :holds."
+  [p w pred]
+  (let [orders (if (:trace w) (interleavings (:trace w)) [(run-positions w)])
+        vs (set (map #(run-verdict p % pred (some? (:end w))) orders))]
+    (cond (contains? vs :violated) :violated
+          (contains? vs :inconclusive) :inconclusive
+          :else :holds)))
