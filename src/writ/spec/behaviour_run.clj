@@ -57,7 +57,8 @@
   {:edges {outcome target} :run f :preds {outcome f}}}}, a nested step's
   :run its spec's machine.  seen guards a spec that contains itself."
   [spec-ns e seen]
-  (let [preds (predicates e (refines-of e))]
+  (let [preds (predicates e (refines-of e))
+        passes (into {} (:behaviour-passes e))]
     {:entry (ffirst (:behaviour-graph e))
      :combine (fn [j os] (bgraph/combined e j os))
      :steps (into {} (for [[step edges] (:behaviour-graph e)]
@@ -71,7 +72,16 @@
                                (bgraph/join-step? step)
                                (merge (select-keys (get-in e [:behaviour-joins step]) [:members :combine]))
                                (contains? preds step)
-                               (assoc :preds (into {} (for [[o p] (get preds step)] [o (pred-fn spec-ns p)]))))]))}))
+                               (assoc :preds (into {} (for [[o p] (get preds step)] [o (pred-fn spec-ns p)])))
+                               ;; what `passes` makes of the value an edge passes on
+                               (seq (get passes step))
+                               (assoc :passes (into {} (for [[o f] (get passes step)] [o (pred-fn spec-ns f)]))))]))}))
+
+(defn passed
+  "What step st of a machine passes on along its edge for outcome o, v
+  its value: what `passes` makes of it, else v."
+  [st o v]
+  (if-let [f (get (:passes st) o)] (f v) v))
 
 (declare take-step)
 
@@ -196,11 +206,11 @@
   "[outcome value result] of step st run on x, [nil nil result] when its
   result is in none of its outcomes, or {:cut-off step} when a nested
   spec's run was cut off.  A nested spec's result is its [outcome value]."
-  [{:keys [run edges preds]} x depth]
+  [{:keys [run edges preds] :as st} x depth]
   (cond (map? run) (let [w (walk run x depth)] (if (:cut-off w) (select-keys w [:cut-off]) (:end w)))
-        preds (or (by-preds preds (run x)) [nil nil nil])
+        preds (let [[o v r] (by-preds preds (run x))] (if o [o (passed st o v) r] [nil nil nil]))
         run (let [r (run x)]
-              (if-let [o (outcome-of (keys edges) r)] [o (value-of r) r] [nil nil r]))))
+              (if-let [o (outcome-of (keys edges) r)] [o (passed st o (value-of r)) r] [nil nil r]))))
 
 (def ^:dynamic *cut-offs*
   "While a law runs, an atom the walk adds each run it cut off to."

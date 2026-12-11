@@ -549,11 +549,55 @@ on must be what the join passes on for it. Laws after a join compose
 through each branch run in turn (kernel route: profile-page's `render`
 and `fetch-user&fetch-orders:error:out` kernel-check). Join exists laws
 are witnessed. Temporal patterns explore every interleaving of the
-branches statically; in a concurrent graph their laws walk (tested
-only), each run expanded into every merge of its branches (up to 512).
-Not built: `any` written with promise/deliver (refused as effects), a
-join where the steps call each other, and a measure that proves a
-pattern over interleavings rather than testing it.
+branches statically.
+
+A pattern's law over steps at once composes from `:in`
+(writ.spec.temporal/law-form, behaviour's pattern-forks): each branch
+of an `all` runs once on the fork's value, every path through it, and
+the monitor is stepped over every merge of the branches' positions
+(each branch's order kept), then the join's outcome, combined as the
+spec says; for an `any`, each step as winner, over every order of each
+set of the steps it may have started by then. The steps are pure, so
+running a branch once and reordering its positions is what any
+interleaving observes. Such a law names steps and predicates only, so
+writ's prover and the kernel route read it (profile-page's and
+mirror's `never` are proved). It walks instead (tested only, each run
+expanded into every merge of its branches) where a branch loops, has
+more paths than the composer takes, an `any` races more than 4 steps,
+or the merges pass 512.
+
+A race written with a promise (writ.spec.returns/promise-race) reads as
+`alts!!` does, only where nothing else can happen: a `let`'s `(promise)`,
+every delivery the whole of a `future`/`thread`/`go` that is a binding
+or statement of that `let`, one plain deref after them all, nothing
+the delivered values read rebound in between. Anything else stays
+effect code. A deref with a timeout is not read away.
+
+Where the steps call each other, the step whose edge forks is the
+join's driver: it must call every step the fork names (else a static
+error), and its paths give the join's transitions, read as a driver's
+are (routing/step-path's join cases), with what it passes on checked
+against the join. The join's edge laws are exists laws over its code
+paths (`chained-join-laws`), and the laws after the join compose
+through its call (code-hops from the forking step).
+
+A join passes on a shape, `(Tuple ...)` of its members' values for an
+all-`:ok` combination, else the value of the member whose outcome it
+gives (behaviour/join-shape, in edge-shapes), and reads of an item of a
+vector input, `(:k (nth in i))`, are checked against it
+(behaviour-chain/read-key, interface's `nth` of a Tuple).
+
+**What an edge passes on, as built.** `(passes step {o (fn [v] ..)})`,
+registered as `:behaviour-passes`, says an edge passes on `(f v)`
+instead of `v`. It is applied where an edge's value is: outcome hops
+(so laws of the next step compose through it), edge shapes, `:out`
+laws, walks and writ.run. A driver that routes the edge gets a law per
+path, `g:s:o#passes`, that what it passes is `(f v)` where the path
+gives `o` (routing/passed-on; the path's tests of what the next step
+then gives are dropped from it, as they say nothing of what is passed).
+It is a static error on a join's edge, a nested step, an unknown
+outcome, or an edge a step routes in its own code. Not built: `passes`
+for an edge into a join.
 
 **writ.run, as built** (writ.run, writ.spec.recorded). `(writ.run/run
 target resources input opts)` finds target's behaviour spec as a nested

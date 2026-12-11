@@ -12,7 +12,8 @@
   hop is a fn of a step and an outcome to the hop along that edge, its
   :run a fn of a result form to the test that it has the outcome and its
   :value a fn of a result form to what the step passes on."
-  (:require [writ.spec.behaviour-graph :as bgraph]))
+  (:require [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.calls :refer [find-cycle reachable]]))
 
 (defn branch-paths
   "The paths of e's graph from branch step b to the join's step m on its
@@ -69,3 +70,31 @@
     (if combine
       (combined-outcome graph hop members combine o)
       (default-outcome graph hop members o))))
+
+(defn pattern-forks
+  "{:forks {[step outcome] {:join j :branches [[b m] ..] :paths [[hops ..]
+  ..]}} :why reason} of e's edges to (all ..): each branch's paths of
+  hops to the step of the join it reaches (branch-paths), and why a
+  pattern law cannot be composed over them, or nil: a branch with more
+  than max-paths paths, one that loops, or an `any` of more than 4
+  steps.  hop as for branch-paths."
+  [e hop max-paths]
+  (let [es (for [[s edges] (:behaviour-graph e), [o t] edges, t (bgraph/targets t)] [s o t])
+        forks (into {} (for [j (keys (:behaviour-joins e))
+                             :let [{:keys [from o branches]} (bgraph/fork-of e j)]
+                             :when from]
+                         [[from o] {:join j :branches branches
+                                    :paths (vec (for [[b m] branches] (branch-paths e hop b m max-paths)))}]))
+        on-branch (for [[_ {:keys [branches]}] forks
+                        [b m] branches
+                        s (filter #(contains? (reachable es %) m) (reachable es b))]
+                    s)
+        ;; the edges between steps, a join's left out: a cycle in them is a branch's loop
+        inner (remove (fn [[a _ b]] (or (bgraph/join-step? a) (bgraph/join-step? b))) es)]
+    {:forks forks
+     :why (cond (some (fn [[_ {:keys [paths]}]] (some #(> (count %) max-paths) paths)) forks)
+                (str "a branch has more than " max-paths " paths")
+                (some #(find-cycle inner %) on-branch) "a branch loops"
+                (some (fn [[_ t]] (and (bgraph/fork? t) (= 'any (first t)) (> (count (rest t)) 4)))
+                      (mapcat second (:behaviour-graph e)))
+                "an `any` races more than 4 steps")}))

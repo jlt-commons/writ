@@ -188,7 +188,7 @@
   [e s]
   (first (for [[j {:keys [members]}] (:behaviour-joins e) :when (some #{s} members)] j)))
 
-(declare region)
+(declare region pred-fn-form)
 
 (defn fork-of
   "{:from :o :branches [[branch member] ..]} of the `all` of e whose
@@ -741,6 +741,45 @@
                           (str where " gives " o ", which is not an outcome of the step in the graph")))]
         err))))
 
+(defn passes-of
+  "{[step outcome] (fn [v] ..)} of e's `passes` forms: what each such
+  edge passes on, a fn of the step's value."
+  [e]
+  (into {} (for [[st fs] (:behaviour-passes e), [o f] fs] [[st o] f])))
+
+(defn passing
+  "Form for what edge (step, o) of e passes on, v the form of the step's
+  value: (f v) where `passes` gives f, else v."
+  [e step o v]
+  (if-let [f (get (passes-of e) [step o])]
+    (pred-fn-form f v)
+    v))
+
+(defn- passes-errors
+  "A `passes` of no fn step's outcome, given twice, or on an edge to a
+  join, whose steps hand it their values as they are."
+  [e]
+  (let [graph (into {} (:behaviour-graph e))
+        sts (map first (:behaviour-passes e))]
+    (concat
+      (for [[st c] (frequencies sts) :when (> c 1)]
+        (str "`passes " st "` is given twice; a step's go in one form"))
+      (for [[st fs] (:behaviour-passes e)
+            :let [where (str "`passes " st "`")
+                  edges (get graph st)]
+            err (cond
+                  (nil? edges) [(str where ": the graph has no step `" st "`")]
+                  (join-step? st) [(str where ": `" st "` is a join, which passes on what its combination says")]
+                  (nested? st) [(str where ": `" st "` is a spec, so what it passes on is its :out's; say it in it")]
+                  :else (for [o (sort (keys fs))]
+                          (cond (not (contains? edges o))
+                                (str where " gives " o ", which is not an outcome of the step in the graph")
+                                (join-step? (get edges o))
+                                (str where ": " st "'s " o " goes to the join " (join-shown e (get edges o))
+                                     ", which is given each step's value as it is"))))
+            :when err]
+        err))))
+
 (defn pattern-names
   "[name pattern] for each temporal pattern of e (writ.spec.temporal/names)."
   [e]
@@ -769,7 +808,8 @@
           (concurrency-errors e)
           (nesting-errors e)
           (nested-outcome-errors e)
-          (input-errors e)))
+          (input-errors e)
+          (passes-errors e)))
 
 (defn graph-errors
   "What is wrong with behaviour spec e's graph, given the target's defns,
@@ -785,6 +825,7 @@
                  (nested-outcome-errors e)
                  (input-errors e)
                  (step-law-errors e)
+                 (passes-errors e)
                  (pattern-errors e)))))
 
 ;; --- outcomes given by the spec ---------------------------------------------------

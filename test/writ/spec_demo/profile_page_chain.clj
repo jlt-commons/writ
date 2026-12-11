@@ -1,7 +1,7 @@
 (ns writ.spec-demo.profile-page-chain
   "A profile page whose first step calls the fetches itself, and no fn
-  routes the rest: the steps call each other around the join, which writ
-  does not read.")
+  routes the rest, but it drops the orders and returns the user's fetch
+  as it is: it never joins them, nor renders.")
 
 (def ^:private users {1 {:name "Ada"} 2 {:name "Bob"}})
 

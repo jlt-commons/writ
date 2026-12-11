@@ -9,6 +9,7 @@
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-chain :as chain]
+            [writ.spec.behaviour-route :as broute]
             [writ.spec.behaviour-graph :refer [graph-errors graph-name nested? pattern-analysis pattern-names
                                                 spec-of step-fns tagged-as]
              :as bgraph]
@@ -105,25 +106,52 @@
   [{:keys [e] :as ctx} may step]
   (let [{:keys [in values]} may]
     (concat
-      (when (= step (ffirst (:behaviour-graph e))) [[":in" (or (bh/entry-type e) 'Any)]])
+      (when (= step (ffirst (:behaviour-graph e))) [[":in" (or (broute/entry-type e) 'Any)]])
       (for [[s edges] (:behaviour-graph e)
             :when (contains? in s)
             [o t] (sort-by (comp str key) edges)
             :when (some #{step} (bgraph/targets t))]
-        [(str s "'s " o)
+        [(str (if (bgraph/join-step? s) (bgraph/join-shown e s) s) "'s " o)
          (binding [iface/*may* true] (bh/carried ctx s step (get in s) (get values [s o])))]))))
 
+(defn- tuple? [t] (and (seq? t) (= 'Tuple (first t))))
+
+(defn- shaped?
+  "Is shape t one whose keys writ knows: a map, no value, or a Tuple,
+  what a join passes on?"
+  [t]
+  (or (map? t) (= 'Unit t) (tuple? t)))
+
+(defn- brings
+  "Does a value of shape t bring k, a key or [i key], key of item i:
+  true, false, or nil when writ cannot tell."
+  [t k]
+  (if (vector? k)
+    (let [[i kk] k
+          item (when (tuple? t) (nth (rest t) i nil))]
+      (cond (= 'Unit t) false
+            (map? item) (contains? item kk)
+            (and (tuple? t) (>= i (count (rest t)))) false
+            :else nil))
+    (cond (map? t) (contains? t k)
+          (or (= 'Unit t) (tuple? t)) false
+          :else nil)))
+
 (defn- lacks
-  "The sources of arrivals that bring no key k, when every one is a
-  shape writ knows (a map, or no value) and none brings it; else nil."
+  "The sources of arrivals that bring no key k (or [i key]), when writ
+  knows of every one whether it brings it and none does; else nil."
   [arrivals k]
   (when (and (seq arrivals)
-             (every? (fn [[_ t]] (or (map? t) (= 'Unit t))) arrivals)
-             (not-any? (fn [[_ t]] (and (map? t) (contains? t k))) arrivals))
+             (every? (fn [[_ t]] (false? (brings t k))) arrivals))
     (map first arrivals)))
 
 (defn- shown-arrivals [arrivals]
   (str/join "; " (for [[s t] arrivals] (str s " passes on " (if (= 'Unit t) "no value" (pr-str t))))))
+
+(defn- shown-read
+  "Key k a step reads, as a message says it: :k, or :k of item i."
+  [k]
+  (if (vector? k) (str (second k) " of item " (first k)) (str k)))
 
 (defn- read-errors
   "Each key a fn step of ctx reads that nothing reaching it brings."
@@ -136,15 +164,15 @@
               rs (chain/reads param (returns/step-returns (:target e) step defns {:steps (step-fns e)}))]
         [k p] (sort-by (comp str key) rs)
         :when (lacks arrivals k)]
-    (str "step `" step "` reads " k " of its input, but nothing that reaches it brings " k ": "
-         (shown-arrivals arrivals) "; it reads it in " (chain/path-shown p))))
+    (str "step `" step "` reads " (shown-read k) " of its input, but nothing that reaches it brings "
+         (if (vector? k) "it" k) ": " (shown-arrivals arrivals) "; it reads it in " (chain/path-shown p))))
 
 (defn- nested-in-errors
   "Each key of a nested step's :in that nothing reaching it brings."
   [{:keys [e] :as ctx} may]
   (for [[step] (:behaviour-graph e)
         :when (nested? step)
-        :let [in-t (bh/entry-type (second (spec-of step)))
+        :let [in-t (broute/entry-type (second (spec-of step)))
               arrivals (arrivals-of ctx may step)]
         :when (map? in-t)
         [k t] (sort-by (comp str key) in-t)
@@ -175,8 +203,11 @@
                    :when (= 1 (count ps))
                    :let [rs (chain/reads param (returns/step-returns (:target e) step defns {:steps (step-fns e)}))]]
                [step {:keys (vec (sort-by str (keys rs)))
+                      ;; an arrival writ cannot tell brings a key the step reads
                       :unshaped (vec (for [[src t] (arrivals-of ctx may step)
-                                           :when (not (or (map? t) (= 'Unit t)))]
+                                           :when (if (seq rs)
+                                                   (some #(nil? (brings t %)) (keys rs))
+                                                   (not (shaped? t)))]
                                        src))}]))))
 
 ;; --- what check reads of the code, for check and for the plan ------------------------
@@ -190,7 +221,7 @@
   the steps whose outcomes the code does not show (bh/outcome-reading)."
   [e defn-names]
   (let [errs (seq (graph-errors e defn-names))
-        defns (when (and (not errs) (:behaviour-graph e)) (bh/defns-of e))
+        defns (when (and (not errs) (:behaviour-graph e)) (broute/defns-of e))
         reading (when defns (bh/outcome-reading e defns (refines-of e)))
         routed (when (and defns (empty? (:errors reading))) (bh/routing e defns))
         chained (when (and routed (empty? (:errors routed))) (chain-errors (bh/law-ctx e defns routed)))]
@@ -237,7 +268,7 @@
                              join? (bh/join-laws spec-ns ctx depth step edges)
                              :else (bh/step-laws spec-ns ctx depth [i [step edges]]))
                        (filter #(str/starts-with? (str (:name %)) (str gname ":" step "#route"))
-                               (bh/route-laws ctx))))]
+                               (broute/route-laws ctx))))]
     {:step step :i i :nested? (nested? step) :edges edges :reach r :laws (vec laws)
      :items (into {} (map (juxt :name identity)) (concat (bh/step-law-items e gname step) (when ctx (bh/out-items ctx step))))
      :notes (if (and ctx (not (:none r)) (not join?))
@@ -253,7 +284,7 @@
 (defn describe
   "What check reads of behaviour spec e of spec-ns, gathered for its plan,
   and nothing run: {:gname :depth :errors [msg] :no-code? :interface
-  (bh/interface-shapes) :in-type (bh/entry-type) :defns :routing
+  (bh/interface-shapes) :in-type (broute/entry-type) :defns :routing
   :steps [{:step :i :nested? :edges :reach (bh/reach-of) :laws :items (the
   step law items by name) :notes :chained? :run-outcomes}] :graph-loops
   [[cycle passes?]] :code-loops [[fn (returns/loop-bound)]] :patterns
@@ -262,7 +293,7 @@
   [spec-ns e]
   (let [defn-names (try (set (keys (returns/target-defns (:target e)))) (catch Throwable _ nil))
         cr (if defn-names (code-reading e defn-names) {:errors (bh/spec-errors e (refines-of e))})
-        ctx (when (and defn-names (empty? (:errors cr)) (bh/entry-type e))
+        ctx (when (and defn-names (empty? (:errors cr)) (broute/entry-type e))
               (let [c (assoc (bh/law-ctx e (:defns cr) (:routing cr)) :spec-ns spec-ns)]
                 (assoc c :frames (delay (frames c)) :reads (delay (step-reads c)))))
         depth (bh/depth-of e {})
@@ -271,9 +302,9 @@
                                              (sort (step-fns e)))))]
     {:gname (graph-name e) :depth depth :errors (vec (:errors cr)) :no-code? (nil? defn-names)
      :interface (if ctx @(:interface ctx) (bh/interface-shapes {:e e}))
-     :in-type (bh/entry-type e)
+     :in-type (broute/entry-type e)
      :defns (:defns cr) :routing routed
-     :route-laws (when ctx (mapv :name (bh/route-laws ctx)))
+     :route-laws (when ctx (mapv :name (broute/route-laws ctx)))
      :steps (mapv #(describe-step spec-ns e ctx depth %) (map-indexed vector (:behaviour-graph e)))
      :graph-loops (graph-loops e ctx)
      :patterns (pattern-plan e ctx)

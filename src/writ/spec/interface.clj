@@ -11,7 +11,8 @@
 
   `type-of` infers the shape of a form of the code, given the types of
   the names it reads: a literal's, a map literal's keys, a key read from
-  a map of known shape, arithmetic and predicates, `assoc`, `if`.  Any
+  a map of known shape, an item of a Tuple by `nth`, arithmetic and
+  predicates, `assoc`, `if`.  Any
   other form is Any.  `join` is the shape both of two values have."
   (:require [writ.kind :as kind]
             [writ.spec.prop :as prop]
@@ -156,6 +157,14 @@
              (= 'seq? (head (second f))) (= (nth f 3) (second (second f))))
     (nth f 3)))
 
+(defn- item-of
+  "The shape of item i of a value of shape t, a Tuple; Any otherwise."
+  [t i]
+  (let [t (prop/plain t)]
+    (if (and (seq? t) (= 'Tuple (first t)) (< -1 i (count (rest t))))
+      (nth (rest t) i)
+      'Any)))
+
 (defn- key-of
   "The shape of key k of a value of shape t."
   [t k]
@@ -172,6 +181,7 @@
   (let [ty #(type-of % env)]
     (cond
       (and (= 'get h) (= 3 (count f)) (keyword? (nth f 2))) (key-of (ty (second f)) (nth f 2))
+      (and (= 'nth h) (<= 3 (count f) 4) (int? (nth f 2))) (item-of (ty (second f)) (nth f 2))
       (and (= 'assoc h) (even? (count f)) (map? (ty (second f))) (every? keyword? (take-nth 2 (drop 2 f))))
       (into (ty (second f)) (for [[k x] (partition 2 (drop 2 f))] [k (ty x)]))
       (and (= 'if h) (<= 3 (count f) 4)) (join (ty (nth f 2)) (if (= 4 (count f)) (ty (nth f 3)) 'Unit))

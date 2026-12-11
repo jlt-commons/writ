@@ -787,6 +787,37 @@
     `(-register! '~(ns-name *ns*) :outcomes
                  '~[step (into {} (for [[o p] preds] [o (named-guard where p 1)]))])))
 
+;; --- what an edge passes on ---------------------------------------------------------
+
+(defmacro passes
+  "In a behaviour spec, what an edge passes on when it is not the step's
+  value as it is: per outcome of the step, a fn of the value it passes
+  on, (fn [v] ...), or a one-line spec fn of one argument.
+
+    (passes reserve {:held (fn [v] (assoc v :fee 2))})
+
+  The step after the edge is given (f v), and so are its laws, the
+  walks, writ.run and the shapes the data chain reads.  A driver that
+  routes the edge must pass on what f makes, and nothing else: a law,
+  `g:step:o#passes`, that on every path of the driver that takes the
+  edge what it passes is (f v).  Where the steps call each other, a
+  step passes on what its call does, so no `passes` applies there."
+  [step fs]
+  (let [where (str "`passes " step "`")]
+    (when-not (simple-sym? step)
+      (fail! "`passes` names a step of the graph, had " (pr-str step)))
+    (when-not (and (map? fs) (seq fs) (every? keyword? (keys fs)))
+      (fail! where " takes a map of outcomes to fns of the value the edge passes on, "
+             "{:held (fn [v] ...)}, had " (pr-str fs)))
+    `(-register! '~(ns-name *ns*) :passes
+                 '~[step (into {} (for [[o f] fs]
+                                    [o (let [g (named-guard where f 1)]
+                                         (if (and (seq? g) (= 'fn (first g)) (vector? (second g))
+                                                  (= 1 (count (second g))) (= 3 (count g)))
+                                           g
+                                           (fail! where ": " o " takes a fn of one argument, (fn [v] ...), "
+                                                  "or a one-line spec fn of one, had " (pr-str f))))]))])))
+
 ;; --- step laws: ensures, when, changes, at ------------------------------------------
 
 (defn- params-of-pred
