@@ -32,10 +32,12 @@
       (fn [] (let [r (apply @(v ns nm) args)]
                [(if (seq? r) (doall r) r) (into {} (for [x vs] [(st/var-key x) @@x]))])))))
 
+(defn- outcome [f] (try (f) (catch Throwable _ :threw)))
+
 (defn- agrees? [ns nms nm states argss]
   (let [f (rewritten ns nms nm)]
     (every? true? (for [s states, args argss]
-                    (= (real-run ns nms nm s args) (apply f (concat args [s])))))))
+                    (= (outcome #(real-run ns nms nm s args)) (outcome #(apply f (concat args [s]))))))))
 
 (deftest the-rewrite-runs-as-the-real-fns-do
   (testing "the drawer's steps"
@@ -51,7 +53,10 @@
       (is (agrees? ns '[n] 'olds (for [x [-2 0 3]] {:n x}) [[1] [5]]))
       (is (agrees? ns '[n] 'reset-then (for [x [-2 0 3]] {:n x}) [[1] [5]]))
       (is (agrees? ns '[ledger] 'logged [{:ledger []} {:ledger [1 2]}] [[1] [:x]]))
-      (is (agrees? ns '[hits] 'hit [{:hits 0} {:hits 9}] [[]])))))
+      (is (agrees? ns '[hits] 'hit [{:hits 0} {:hits 9}] [[]]))
+      (testing "a statement after the update still throws where it did"
+        (is (agrees? ns '[n] 'asserts [{:n 0}] [[1] [-1]]))
+        (is (= :threw (outcome #((rewritten ns '[n] 'asserts) -1 {:n 0}))))))))
 
 (defn- refusal [ns nms nm]
   (try (rewritten ns nms nm) nil
@@ -85,4 +90,4 @@
     (is (= #{:cash :sales} (set (map :key (vals vars)))))
     (is (contains? touches #'writ.spec-demo.drawer/take-cash))
     (is (not (re-find #"with-vars|vars-now|swap!" (pr-str form))))
-    (is (re-find #"take-cash v__\d+ st__\d+" (pr-str form)))))
+    (is (re-find #"take-cash \{:kind :sale, :amount 5\} st__\d+\)" (pr-str form)))))

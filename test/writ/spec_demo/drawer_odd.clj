@@ -23,3 +23,4 @@
 (defn- two-in-a-map [x] {:a (bump x) :b (bump x)})
 (defn- counts-down [x] (if (pos? x) (do (swap! n inc) (recur (dec x))) @n))
 (defn- wrong-kind [x] (swap! ledger conj x))
+(defn- asserts [x] (swap! n inc) (when (neg? x) (throw (ex-info "negative" {}))) @n)

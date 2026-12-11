@@ -44,3 +44,57 @@
   "The map of the vars' values now, each keyed by its name: (vars-now [cash sales])."
   [vs]
   (into {} (for [v vs] [(keyword (name (var-sym v))) `(deref (deref (var ~(var-sym v))))])))
+
+(defn refs-of
+  "The vars behaviour spec entry e declares, resolved in its target."
+  [e]
+  (vec (keep (fn [[sym]] (try (ns-resolve (the-ns (:target e)) sym) (catch Throwable _ nil)))
+             (:behaviour-vars e))))
+
+(defn isolated
+  "(f) with the vars vs put back as they were after it, and no other law's run on them
+  meanwhile: a law's terms, run alone to see what they give, must not leave the program's
+  state changed, nor run while another law has set it."
+  [vs f]
+  (if (empty? vs) (f) (with-vars* (mapv (fn [v] [v @@v]) vs) f)))
+
+;; --- the static check's reading ----------------------------------------------------------
+
+(def ^:private ref-makers '#{atom ref volatile!})
+
+(defn- op-of [f names]
+  (when (and (seq? f) (symbol? (first f)) (contains? names (second f)))
+    (let [h (first f)]
+      (when (or (nil? (namespace h)) (= "clojure.core" (namespace h)))
+        (symbol (name h))))))
+
+(defn purified
+  "Target form f as the static check reads it when the spec declares the vars named by
+  `names` (simple symbols): each such var's def of (atom x), (ref x) or (volatile! x) is the
+  def of x, a read of it its value, and an update the value it computes, so the types,
+  arities and purity of the code are checked over the values the vars hold.  `dosync` is
+  its body.  Anything else done with a var (a validator, a watch, an agent's send) is left
+  as it is, effect code the check refuses."
+  [names f]
+  (cond
+    (and (seq? f) (= 'def (first f)) (contains? names (second f))
+         (= 3 (count f)) (seq? (nth f 2)) (= 2 (count (nth f 2)))
+         (contains? ref-makers (symbol (name (first (nth f 2))))))
+    (list 'def (second f) (purified names (second (nth f 2))))
+    (seq? f)
+    (let [g (apply list (map #(purified names %) f))
+          [_ x & args] g]
+      (case (op-of g names)
+        deref (if (empty? args) x g)
+        (swap! vswap! alter commute) (if (seq args) (list* (first args) x (rest args)) g)
+        (reset! vreset! ref-set) (if (= 1 (count args)) (first args) g)
+        swap-vals! (if (seq args) [x (list* (first args) x (rest args))] g)
+        reset-vals! (if (= 1 (count args)) [x (first args)] g)
+        (if (and (symbol? (first g)) (= "dosync" (name (first g)))
+                 (contains? #{nil "clojure.core"} (namespace (first g))))
+          (cons 'do (rest g))
+          g)))
+    (vector? f) (mapv #(purified names %) f)
+    (map? f) (into (empty f) (map (fn [[k v]] [(purified names k) (purified names v)])) f)
+    (set? f) (into (empty f) (map #(purified names %)) f)
+    :else f))

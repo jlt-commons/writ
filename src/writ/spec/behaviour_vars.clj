@@ -1,0 +1,296 @@
+(ns writ.spec.behaviour-vars
+  "The state vars of a behaviour spec (`vars`): what each step reads and updates of them,
+  the static checks over them, and how the laws carry them.
+
+  Effects.  A step's effect on the vars is read from its code and the code of every fn it
+  calls, through the project's sources: the vars it reads, the vars it updates (and how
+  many times, on its longest path), or why writ cannot tell (a var passed as a value, an
+  update inside a fn literal, an agent's send: writ.lean.clj-model.state refuses them, and
+  so the laws over that step are tested only).  As in Quint's effect system (quint/src/
+  effects, Apache-2.0, Copyright 2022 Informal Systems), a step is pure, a view (it reads
+  vars only) or an action (it updates some), and several steps at once may not touch what
+  another updates.  Unlike Quint, which allows one update of a var per step, a Clojure step
+  may update a var several times: its updates run in order, each over the value the one
+  before left, which is exactly what the state-passing model does.
+
+  Static checks: each var is a def of the target holding an atom, ref or volatile, with no
+  validator, whose value has its shape; a `changes` cap lists every var the step updates
+  (the vars it leaves out must stay as they were); a relation over vars (`ensures` of four
+  arguments, `at` of two) is given only where the spec declares vars; and steps that run at
+  once do not interfere: no branch of an `all` updates a var another branch reads or
+  updates, and no step an `any` races updates a var (the losers run on).  Under those
+  conditions the order the branches run in changes no var and no value, so the composed
+  laws' reading of the branches one after the other (writ.spec.behaviour) still holds.
+
+  Laws.  Every law of the graph quantifies the vars as well, over their shapes, and sets
+  them before it runs (writ.spec.vars/with-vars), so a law ranges over every state of the
+  vars, not just the one the program is in; a step that updates a var leaves it in its
+  shape, `g:step:vars`, so the shapes are an invariant of every run."
+  (:require [clojure.set :as set]
+            [clojure.string :as str]
+            [writ.lean.clj-model.state :as st]
+            [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.interface :as iface]))
+
+;; --- the declared vars ---------------------------------------------------------------------
+
+(defn declared
+  "[[sym shape] ..] of behaviour spec e's vars, in the order written."
+  [e]
+  (vec (:behaviour-vars e)))
+
+(defn qualified
+  "The vars of e as a law names them, target-qualified."
+  [e]
+  (mapv #(symbol (str (:target e)) (str (first %))) (declared e)))
+
+(defn- var-of [e sym]
+  (try (ns-resolve (the-ns (:target e)) sym) (catch Throwable _ nil)))
+
+(defn- find-source [v] ((requiring-resolve 'writ.lean.clj-model.laws/find-source) v))
+
+(defn- refs-of
+  "{var {:key :kind}} of e's declared vars that resolve to references."
+  [e]
+  (into {} (for [[sym] (declared e)
+                 :let [v (var-of e sym) k (st/kind-of v)]
+                 :when (and v k)]
+             [v {:key (st/var-key v) :kind k}])))
+
+(defn- value-shape-ok?
+  "Does the value var v holds have shape t, read at spec-ns's types?"
+  [spec-ns t v]
+  (try (true? (boolean (binding [*ns* (the-ns (or spec-ns 'user))]
+                         (eval (iface/shape-test spec-ns t (list 'quote @@v))))))
+       (catch Throwable _ false)))
+
+(defn declaration-errors
+  "What is wrong with e's `vars`: a name that is no var of the target, one that holds no
+  atom, ref or volatile, an agent, a validator, a value not of its shape."
+  [spec-ns e]
+  (for [[sym t] (declared e)
+        :let [v (var-of e sym)
+              k (st/kind-of v)
+              where (str "`vars`: `" sym "`")]
+        err [(cond
+               (nil? v) (str where " is no var of " (:target e))
+               (nil? k) (str where " holds no atom, ref or volatile, so it is no state a step updates")
+               (= :agent k) (str where " is an agent, whose actions run later on another thread;"
+                                 " writ models atoms, refs and volatiles")
+               (get-validator @v) (str where " has a validator, which may refuse an update; writ models"
+                                        " the vars it can say the updates of")
+               (not (value-shape-ok? spec-ns t v))
+               (str where " holds " (pr-str @@v) ", which is not of its shape " (pr-str t)))]
+        :when err]
+    err))
+
+;; --- effects (after Quint's effect inference) ----------------------------------------------
+
+(defn- step-roots
+  "The vars of the fns that do step of e: its fn, or the fns a `step` form maps it to."
+  [e step]
+  (if-let [fs (get (bgraph/step-maps e) step)]
+    (keep #(try (find-var %) (catch Throwable _ nil)) fs)
+    (keep identity [(var-of e step)])))
+
+(defn- fn-effects
+  "{var {:reads #{k} :updates {k n} :calls #{var} :unread why}} of each fn of touches."
+  [refs touches]
+  (into {} (for [f touches]
+             [f (try (let [{:keys [log]} (st/state-source f (find-source f) refs touches)]
+                       {:reads (set (for [[op k] log :when (= :read op)] k))
+                        :updates (frequencies (for [[op k] log :when (= :update op)] k))
+                        :calls (set (for [[op v] log :when (= :call op)] v))})
+                     (catch clojure.lang.ExceptionInfo x
+                       {:unread (or (some-> (ex-data x) :why (str ": " (pr-str (:form (ex-data x)))))
+                                    (ex-message x))}))])))
+
+(defn- mode-of
+  "Quint's modes, of a step: :pure reads and updates no var, :view only reads, :action
+  updates."
+  [{:keys [reads updates]}]
+  (cond (seq updates) :action (seq reads) :view :else :pure))
+
+(defn step-effects
+  "{step {:reads #{sym} :updates {sym n} :mode m}} of each fn step of e that touches a
+  declared var, with :unread why where writ cannot read what it does; a step that touches
+  none is :pure.  Through every fn the step calls."
+  [e]
+  (let [refs (refs-of e)
+        by-key (into {} (for [[v {:keys [key]}] refs] [key (symbol (str (:name (meta v))))]))]
+    (if (empty? refs)
+      {}
+      (into {} (for [step (sort (bgraph/step-fns e))
+                     :let [roots (set (step-roots e step))
+                           touches (st/touching (set (keys refs)) find-source roots)
+                           fx (fn-effects refs touches)
+                           reach (loop [todo (vec (filter touches roots)) seen #{}]
+                                   (if-let [f (peek todo)]
+                                     (recur (into (pop todo) (remove seen (get-in fx [f :calls]))) (conj seen f))
+                                     seen))
+                           unread (first (keep #(get-in fx [% :unread]) (sort-by str reach)))
+                           eff {:reads (set (map by-key (mapcat #(get-in fx [% :reads]) reach)))
+                                :updates (apply merge-with + (map #(update-keys (get-in fx [% :updates]) by-key) reach))}
+                           eff (update eff :updates #(or % {}))]]
+                 [step (cond-> (assoc eff :mode (mode-of eff)) unread (assoc :unread unread))])))))
+
+(defn effect-notes
+  "What the report says of the steps of e whose effects on the vars writ cannot read."
+  [e]
+  (for [[step {:keys [unread]}] (sort-by (comp str key) (step-effects e)) :when unread]
+    (str "step `" step "` touches the spec's vars in a way writ does not model (" unread
+         "), so its laws are tested, not taken to the kernel")))
+
+;; --- static checks over the effects ----------------------------------------------------------
+
+(defn- cap-of
+  "The vars a `changes` frame lets change: the symbols in its vector."
+  [ks]
+  (set (filter symbol? ks)))
+
+(defn- changes-errors
+  "A `changes` that leaves out a var its step updates: for every outcome, or for each
+  outcome when the step updates a var no outcome's cap lets it."
+  [e fx]
+  (for [{:keys [kind all by] st :step} (:behaviour-step-laws e)
+        :when (= :changes kind)
+        :let [ups (set (keys (get-in fx [st :updates])))
+              allowed (if by (apply set/union (map cap-of (vals by))) (cap-of all))
+              bad (sort (remove allowed ups))]
+        :when (seq bad)]
+    (str "`changes " st "` does not let it update " (str/join ", " (map #(str "`" % "`") bad))
+         ", but its code does: a var a frame leaves out must stay as it was")))
+
+(defn- relation-errors
+  "An `ensures` of (fn [s s' v v']) or an `at` of (fn [s v]) in a spec with no vars."
+  [e]
+  (when (empty? (declared e))
+    (for [{:keys [kind all by] st :step} (:behaviour-step-laws e)
+          :let [n ({:ensures 4 :at 2} kind)]
+          :when n
+          p (if by (vals by) [all])
+          :when (and (seq? p) (= 'fn (first p)) (= n (count (second p))))]
+      (str "`" (name kind) " " (if (= :all st) "" st) "` takes "
+           (if (= :at kind) "(fn [s v] ...), the vars" "(fn [s s' v v'] ...), the vars before and after")
+           " as well, but the spec declares no `vars`; give them, or say it of the values alone"))))
+
+(defn- branches
+  "Each fork of e's graph with the steps of its branches: [[t kind [[b #{step}] ..]] ..]."
+  [e]
+  (let [graph (into {} (:behaviour-graph e))]
+    (for [[_ edges] (:behaviour-graph e)
+          [_ t] (sort-by (comp str key) edges)
+          :when (bgraph/fork? t)]
+      [t (first t) (for [b (rest t)] [b (if (= 'all (first t)) (:steps (bgraph/region graph b)) #{b})])])))
+
+(defn- touched [fx steps k]
+  (set (mapcat #(if (= k :reads) (get-in fx [% :reads]) (keys (get-in fx [% :updates]))) steps)))
+
+(defn concurrency-errors
+  "Steps at once that interfere through the vars: a branch of an `all` that updates a var
+  another branch reads or updates, a step an `any` races that updates a var, and one whose
+  effect on the vars writ cannot read (Bernstein's conditions; the composed laws read the
+  branches one after the other, which is sound only when they do not interfere)."
+  [e fx]
+  (concat
+    (for [[t _ brs] (branches e)
+          [_ steps] brs
+          s (sort steps)
+          :when (get-in fx [s :unread])]
+      (str "step `" s "`, which `" (pr-str t) "` runs at once with others, touches the spec's vars in a way"
+           " writ does not model (" (get-in fx [s :unread]) "), so writ cannot tell that the steps do not interfere"))
+    (for [[t kind brs] (branches e)
+          :when (= 'any kind)
+          [b] brs
+          :let [ups (touched fx [b] :updates)]
+          :when (seq ups)]
+      (str "`" (pr-str t) "` races `" b "`, which updates " (str/join ", " (map #(str "`" % "`") (sort ups)))
+           "; the steps that lose the race run on, so a raced step may not update a var"))
+    (for [[t kind brs] (branches e)
+          :when (= 'all kind)
+          [i [b1 s1]] (map-indexed vector brs)
+          [b2 s2] (drop (inc i) brs)
+          :let [w1 (touched fx s1 :updates) w2 (touched fx s2 :updates)
+                clash (sort (set/union (set/intersection w1 (set/union w2 (touched fx s2 :reads)))
+                                       (set/intersection w2 (touched fx s1 :reads))))]
+          :when (seq clash)]
+      (str "the branches `" (pr-str t) "` starts at `" b1 "` and `" b2 "` both touch "
+           (str/join ", " (map #(str "`" % "`") clash))
+           ", and one updates it: steps at once may share a var only to read it"))))
+
+(defn var-errors
+  "Every static error of e's vars, run with the code's other static checks."
+  [spec-ns e]
+  (let [decl (vec (declaration-errors spec-ns e))
+        rel (vec (relation-errors e))]
+    (if (or (seq decl) (seq rel) (empty? (declared e)))
+      (into decl rel)
+      (let [fx (step-effects e)]
+        (vec (concat (changes-errors e fx) (concurrency-errors e fx)))))))
+
+;; --- the laws carry the vars ---------------------------------------------------------------
+
+(defn binders
+  "The law binders of e's vars: [v__cash Int ...]."
+  [e]
+  (vec (mapcat (fn [[sym t]] [(symbol (str "v__" sym)) t]) (declared e))))
+
+(defn vars-now
+  "The form of the vars' values now, keyed by name."
+  [e]
+  (list 'writ.spec.vars/vars-now (qualified e)))
+
+(defn call-step
+  "The form running step on x and then body, the vars read before (vars__pre) and after
+  (vars__post) the call where e declares any."
+  [e step x body]
+  (if (empty? (declared e))
+    (list 'let ['out (list step x)] body)
+    (list 'let ['vars__pre (vars-now e) 'out (list step x) 'vars__post (vars-now e)] body)))
+
+(defn with-vars
+  "Law prop p, a forall or exists, over e's vars as well, set for its body."
+  [e p]
+  (if (and (seq (declared e)) (seq? p) (contains? '#{forall exists} (first p)))
+    (let [[q bs body] p]
+      (list q (into (vec bs) (binders e))
+            (list 'writ.spec.vars/with-vars
+                  (vec (interleave (qualified e) (take-nth 2 (binders e))))
+                  body)))
+    p))
+
+(defn var-frame-test
+  "The test that every var of e a frame's ks leaves out is as it was."
+  [e ks]
+  (let [cap (cap-of ks)
+        kept (vec (for [[sym] (declared e) :when (not (contains? cap sym))] (keyword (str sym))))]
+    (when (seq kept)
+      (list '= (list 'select-keys 'vars__pre kept) (list 'select-keys 'vars__post kept)))))
+
+(defn var-item?
+  "Does step law item it read the vars of e: an ensures of four arguments, an at of two,
+  or a frame of a spec with vars?"
+  [e it]
+  (let [n #(when (and (seq? %) (= 'fn (first %))) (count (second %)))]
+    (boolean (case (:kind it)
+               :ensures (= 4 (n (:pred it)))
+               :at (some #(= 2 (n %)) (:preds it))
+               :changes (seq (declared e))
+               false))))
+
+(defn shape-laws
+  "`g:step:vars` of fn step of ctx's spec, closed by closure over what reaches it: a step
+  that updates a var leaves every var it updates in its shape."
+  [{:keys [e gname spec-ns var-effects]} step closure]
+  (let [ups (set (keys (get-in (if var-effects @var-effects (step-effects e)) [step :updates])))
+        shapes (into {} (declared e))]
+    (when (seq ups)
+      [{:name (symbol (str gname ":" step ":vars"))
+        :oid (str "behaviour." gname "." step ".vars")
+        :prop (closure (fn [x]
+                         (call-step e step x
+                                    (cons 'and (for [sym (sort ups)]
+                                                 (iface/shape-test spec-ns (get shapes sym)
+                                                                   (list (keyword (str sym)) 'vars__post)))))))
+        :explain (str step " updates " (str/join ", " (sort ups))
+                      ", and must leave each in the shape `vars` gives it")}])))

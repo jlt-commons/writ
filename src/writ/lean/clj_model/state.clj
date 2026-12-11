@@ -142,22 +142,30 @@
 (declare tr)
 
 (defn- chain
-  "Forms evaluated in order from state s, each bound to a local over the state the one before
-   left; (k s' values) gives the result from the last state. A symbol or constant is not bound."
+  "Forms evaluated in order from state s; (k s' values) gives the result from the last state.
+   A form that changes the state is bound, with the state it leaves, over the state the one
+   before left; a pure form before such a form is bound to a local ahead of it, so it runs (and
+   throws) where it did; a pure form after the last one is left in place, as it was written."
   [ctx s forms k]
-  (loop [fs (seq forms) s s vals [] binds [] st? false]
-    (if-not fs
-      (let [[kind body] (k s vals)]
-        (cond (empty? binds) [kind body]
-              (or st? (= :st kind)) [:st (list 'clojure.core/let binds (lift [kind body] s))]
-              :else [:pure (list 'clojure.core/let binds body)]))
-      (let [f (first fs)
-            [kind g] (tr ctx s f)]
-        (cond
-          (and (= :pure kind) (plain? g)) (recur (next fs) s (conj vals g) binds st?)
-          (= :pure kind) (let [x (fresh ctx "v")] (recur (next fs) s (conj vals x) (conj binds x g) st?))
-          :else (let [x (fresh ctx "v") s2 (fresh ctx "st")]
-                  (recur (next fs) s2 (conj vals x) (conj binds [x s2] g) true)))))))
+  (let [steps (loop [fs (seq forms) s s acc []]
+                (if-not fs
+                  acc
+                  (let [[kind g] (tr ctx s (first fs))]
+                    (if (= :pure kind)
+                      (recur (next fs) s (conj acc {:pure g}))
+                      (let [x (fresh ctx "v") s2 (fresh ctx "st")]
+                        (recur (next fs) s2 (conj acc {:st g :x x :s s2})))))))
+        last-st (last (keep-indexed (fn [i m] (when (:st m) i)) steps))
+        s' (if last-st (:s (nth steps last-st)) s)
+        [binds vals] (reduce (fn [[binds vals] [i m]]
+                               (cond (:st m) [(conj binds [(:x m) (:s m)] (:st m)) (conj vals (:x m))]
+                                     (or (nil? last-st) (> i last-st) (plain? (:pure m))) [binds (conj vals (:pure m))]
+                                     :else (let [x (fresh ctx "v")] [(conj binds x (:pure m)) (conj vals x)])))
+                             [[] []] (map-indexed vector steps))
+        [kind body] (k s' vals)]
+    (cond (empty? binds) [kind body]
+          last-st [:st (list 'clojure.core/let binds (lift [kind body] s'))]
+          :else [kind (list 'clojure.core/let binds body)])))
 
 (defn- mentions-state?
   "Does form f name a declared var or a fn that touches the state, outside ctx's locals?"
@@ -176,7 +184,14 @@
 (defn- tr-do [ctx s forms]
   (if (empty? forms)
     [:pure nil]
-    (chain ctx s (butlast forms) (fn [s' _] (tr ctx s' (last forms))))))
+    ;; a pure statement after the last that changes the state still runs, and may throw
+    (chain ctx s (butlast forms)
+           (fn [s' vals]
+             (let [stmts (remove plain? vals)
+                   [kind body] (tr ctx s' (last forms))]
+               [kind (if (seq stmts)
+                       (list 'clojure.core/let (vec (mapcat (fn [x] [(fresh ctx "_") x]) stmts)) body)
+                       body)])))))
 
 (defn- tr-let
   "A let (destructuring kept) in order: each init over the state the one before left."

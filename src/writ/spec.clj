@@ -787,6 +787,29 @@
     `(-register! '~(ns-name *ns*) :outcomes
                  '~[step (into {} (for [[o p] preds] [o (named-guard where p 1)]))])))
 
+;; --- the state the steps share -------------------------------------------------------
+
+(defmacro vars
+  "In a behaviour spec, the state its steps share: the target's atoms, refs
+  and volatiles, each with the shape of the value it holds.
+
+    (vars {cash Int, sales Nat})
+
+  A graph's state is then where a run is, the value it passes on and these
+  vars.  writ reads which vars each step reads and updates, through the fns
+  it calls; the step laws may say how a step changes them (`ensures` of
+  (fn [s s' v v'] ...), `at` of (fn [s v] ...), a var's name in `changes`);
+  every law ranges over every value of each var's shape; and a step that
+  updates a var must leave it in its shape, a law `g:step:vars`."
+  [m]
+  (let [e (get @registry (ns-name *ns*))]
+    (when-not (bgraph/behaviour? e)
+      (fail! "`vars` declares the state a behaviour spec's steps share; give the spec :in or :out first"))
+    (when-not (and (map? m) (seq m) (every? simple-sym? (keys m)))
+      (fail! "`vars` takes a map of the target's vars to the shapes of their values, {cash Int}, had "
+             (pr-str m)))
+    `(-register! '~(ns-name *ns*) :behaviour-vars '~(vec m))))
+
 ;; --- what an edge passes on ---------------------------------------------------------
 
 (defmacro passes
@@ -842,8 +865,8 @@
 (defn- frame-keys?
   "Is ks what a frame names: a vector of keys and paths to keys?"
   [ks]
-  (and (vector? ks) (seq ks)
-       (every? #(or (keyword? %) (and (vector? %) (seq %) (every? keyword? %))) ks)))
+  (and (vector? ks)
+       (every? #(or (keyword? %) (simple-sym? %) (and (vector? %) (seq %) (every? keyword? %))) ks)))
 
 (defn- step-law-form
   "What a step law of kind k on step expands to: its registration, after
@@ -852,15 +875,15 @@
   [k step v]
   (let [where (str "`" (name k) " " step "`")
         one (fn [x] (case k
-                      :ensures (step-pred x #{2})
+                      :ensures (step-pred x #{2 4})
                       :when (step-pred x #{1 2})
                       :changes (when (frame-keys? x) x)
-                      :at (step-pred x #{1})))
+                      :at (step-pred x #{1 2})))
         what (case k
-               :ensures " takes a relation of the step's input and result, (fn [s s'] test), or a map of outcomes to them, {:found (fn [s s'] ...)}"
+               :ensures " takes a relation of the step's input and result, (fn [s s'] test), or with the spec's vars before and after it, (fn [s s' v v'] test), or a map of outcomes to them, {:found (fn [s s'] ...)}"
                :when " takes a map of outcomes to guards, each of the step's input, (fn [s] test), or of its input and result, (fn [s s'] test): {:authorized (fn [s] ...)}"
-               :changes " takes the keys the step may change, [:profile :error], or a map of outcomes to them, {:found [:profile]}"
-               :at " takes a predicate of the value entering the step, (fn [s] test)")
+               :changes " takes the keys the step may change, [:profile :error], and the vars it may update, or a map of outcomes to them, {:found [:profile]}"
+               :at " takes a predicate of the value entering the step, (fn [s] test), or of it and the spec's vars, (fn [s v] test)")
         bad! #(fail! where what ", had " (pr-str v))]
     (when-not (or (simple-sym? step) (= :all step))
       (fail! "`" (name k) "` names a step of the graph, had " (pr-str step)))

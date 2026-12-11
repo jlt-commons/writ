@@ -323,6 +323,9 @@
                              (fail! "a spec has one `graph`; this is its second"))
                            (assoc e :behaviour-graph v))
       :behaviour-joins (assoc e :behaviour-joins v)
+      :behaviour-vars (do (when (:behaviour-vars e)
+                            (fail! "a spec has one `vars`; this is its second"))
+                          (assoc e :behaviour-vars v))
       :brand (update e :refines (fn [rs] (mapv #(if (= v (:name %)) (assoc % :brand true) %) rs)))
       :law (update e :laws conj (resolve-law v (:anns e))))))
 

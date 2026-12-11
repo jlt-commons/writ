@@ -12,6 +12,7 @@
             [writ.kind :as kind]
             [writ.loop :as loop]
             [writ.spec.returns :as returns]
+            [writ.spec.vars :as vars]
             [writ.types :as ty]
             [writ.spec.surface :refer [defn-parts fail! members source-url state-param subst-var]]
             [writ.spec.prop :refer [head?]]))
@@ -113,6 +114,9 @@
     ;; its futures, pmap and core.async read away (returns/unscheduled)
     (some #(and (seq? %) (contains? '#{all any} (first %))) (mapcat (comp vals second) (:behaviour-graph e)))
     (mapv #(returns/unscheduled target %))
+    ;; declared state vars: the code is checked over the values they hold
+    (seq (:behaviour-vars e))
+    (mapv #(vars/purified (set (map first (:behaviour-vars e))) %))
     ;; a mutant's source in place of the fn's own
     (:writ.spec/forms-override e)
     (mapv #(if (and (ck/defn-form? %) (contains? (:writ.spec/forms-override e) (second %)))

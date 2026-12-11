@@ -261,9 +261,9 @@
   the outcomes its steps' code returns and the routing between them;
   else with :open-outcomes, the steps whose outcomes the code does not
   show, and :router, the driver fn that routes the graph."
-  [st e]
+  [st e spec-ns]
   (let [{:keys [errors open routing]} (when (and (:ok st) (:behaviour-graph e))
-                                        (breading/code-reading e (set (keys (:defns st)))))]
+                                        (breading/code-reading e (set (keys (:defns st))) spec-ns))]
     (cond (seq errors) {:ok false :error (str/join "\n" errors)}
           :else (cond-> st
                   (seq open) (assoc :open-outcomes open)
@@ -289,7 +289,7 @@
      :lemma-names (set (map :name (:lemmas proof-e)))
      ;; lemmas first, so a law proved after them may cite them
      :laws (into (mapv #(assoc % :lemma true) (:lemmas proof-e)) (:laws e))
-     :static (timed :static #(with-graph-errors (static-check e) e))}))
+     :static (timed :static #(with-graph-errors (static-check e) e spec-ns))}))
 
 (defn- check-start
   "The state a check of spec-ns starts from: its clock, the spec's entry,
