@@ -374,7 +374,7 @@
             is false of a vector longer than 2^31: not checked"
     (let [r (kl/check-law R 'reading-past-the-end-throws
                           (list 'forall '[v (Vec Nat), i Nat] (list '= (list 'writ.spec/throws? (list 'writ.spec-demo.ref/at 'v 'i)) '(>= i (count v))))
-                          {} {})]
+                          {} budget)]
       (is (= [:not-checked :throws] [(:kernel r) (:reason r)])))))
 
 ;; laws of writ.spec-demo.kernel-throws: throws inside callbacks and recursion
