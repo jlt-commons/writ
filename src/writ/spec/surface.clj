@@ -218,7 +218,7 @@
     (try (let [g (derive-graph e)
                ;; an `at` of a type is an invariant of that state of the graph
                invs (vec (for [[t b p] (:state-ats e)]
-                           [(or (first g) (default-graph-name e)) (state-name t) b p]))
+                           [(or (first g) (default-graph-name e)) (state-name t) b p t]))
                [machines errs] (value-machines e)]
            (when (seq errs) (fail! (str/join "\n" errs)))
            (assoc e :graphs (if g [g] []) :graph-error nil :invariants invs :machines machines))

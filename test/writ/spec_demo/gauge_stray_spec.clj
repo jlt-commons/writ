@@ -1,5 +1,5 @@
 (ns writ.spec-demo.gauge-stray-spec
-  "An invariant that names a graph the spec does not have."
+  "An `at` of a type that is no state of the graph."
   (:require [writ.spec :refer [spec ann refine graph law at]]
             [writ.spec-demo.gauge :refer [cool]]))
 
@@ -12,4 +12,4 @@
 
 (graph {:final [Cold], :start [Hot [:Hot 8]]})
 
-(at Hot (fn [g] (even? (second g))))
+(at Lukewarm (fn [g] (even? (second g))))

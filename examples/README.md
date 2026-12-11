@@ -18,15 +18,14 @@ Each example is built around a different kind of mistake writ catches:
 | --- | --- | --- |
 | [pong](#pong) | [raylib-jlt](https://github.com/jlt-commons/raylib-jlt) | tagged data and exhaustive `case`, invariants with `=>`, termination, gaps in a draft spec |
 | [life](#life) | [raylib-jlt](https://github.com/jlt-commons/raylib-jlt) | a model as the spec, one spec for two implementations (`:target`), shrinking to a minimal world |
-| [screens](#screens) | [raylib-jlt](https://github.com/jlt-commons/raylib-jlt) | a `machine`: the code checked on every state and event, the table checked for traps and forbidden paths |
+| [screens](#screens) | [raylib-jlt](https://github.com/jlt-commons/raylib-jlt) | a graph of values: the code checked on every state and event, the table checked for traps and forbidden paths |
 | [shortener](#shortener) | [ring-chez-adapter](https://github.com/jolt-lang/ring-chez-adapter), [http-client](https://github.com/jolt-lang/http-client) | the call graph: `calls`, `scan`, `call-graph`, `mermaid`; round trips; purity |
 | [fetch](#fetch) | [http-client](https://github.com/jolt-lang/http-client) | constraints as laws, values a generator never reaches, a spec made of examples |
 
-These specs predate behaviour specs, writ's main way to specify a
-program of steps (see [Behaviour specs](../README.md#behaviour-specs)).
-pong's state graph, the screens `machine` and the shortener's `flow`
-forms are the older forms, which behaviour specs are to replace; a
-migration doc is coming. The behaviour-spec examples are the demos in
+These specs are not behaviour specs, writ's main way to specify a
+program of steps (see [Behaviour specs](../README.md#behaviour-specs)):
+pong's graph has types for states, screens' graph values, and the
+shortener's `calls` chains say how data moves inside a fn. The behaviour-spec examples are the demos in
 `test/writ/spec_demo/` (`onboarding`, `signin`, `invoice`, `enrol` and
 the `ticket-*` sales).
 
@@ -206,21 +205,22 @@ returns a `(Set (Tuple Int Int))`.
 
 raylib's screen manager: a logo, a title, options, a game you can pause,
 and an ending. `screens.core/next-screen` is the whole flow, and its
-meaning is a transition table, so the spec is a `machine`:
+meaning is a transition table, so the spec is a graph whose states are
+values:
 
 ```clojure
-(machine screens
-  {:step next-screen
-   :start [:Logo]
-   :transitions {[:Logo]     {[:Timeout] [:Title]}
-                 [:Title]    {[:Confirm] [:Gameplay], [:Configure] [:Options]}
-                 [:Options]  {[:Back] [:Title]}
-                 [:Gameplay] {[:Pause] [:Paused], [:Finish] [:Ending]}
-                 [:Paused]   {[:Pause] [:Gameplay], [:Back] [:Gameplay], [:Quit] [:Title]}
-                 [:Ending]   {[:Confirm] [:Title]}}
-   :final  [[:Title]]                                     ; every screen leads back
-   :never  [[[:Title] [:Logo]]]                           ; the logo shows once
-   :before [[[:Gameplay] [:Ending]] [[:Title] [:Gameplay]]]})
+(graph {:name screens :step next-screen
+        :final [[:Title]]}                        ; every screen leads back
+  [:Logo]     {[:Timeout] [:Title]}
+  [:Title]    {[:Confirm] [:Gameplay], [:Configure] [:Options]}
+  [:Options]  {[:Back] [:Title]}
+  [:Gameplay] {[:Pause] [:Paused], [:Finish] [:Ending]}
+  [:Paused]   {[:Pause] [:Gameplay], [:Back] [:Gameplay], [:Quit] [:Title]}
+  [:Ending]   {[:Confirm] [:Title]})
+
+(never [:Title] [:Logo])                          ; the logo shows once
+(before [:Gameplay] [:Ending])
+(before [:Title] [:Gameplay])
 ```
 
 There are six screens and seven events, so writ runs all 42 pairs. The
@@ -254,7 +254,7 @@ What writ catches:
   [:Title] must never lead to [:Logo], but it does: [:Title] -[:Confirm]-> [:Gameplay] -[:Pause]-> [:Paused] -[:Quit]-> [:Logo]
   ```
 
-`(spec/mermaid 'screens.core-spec {:machine 'screens})` draws it:
+`(spec/mermaid 'screens.core-spec {:graph 'screens})` draws it:
 
 ```mermaid
 stateDiagram-v2
@@ -344,7 +344,7 @@ What writ catches:
   Writ: `println` in `shorten` is effect code (...); writ checks pure data-and-functions code only
   ```
 
-The spec also says how the data moves. `flow` forms state that `handle`
+The spec also says how the data moves. `calls` chains state that `handle`
 passes the path to `route` and on to `follow`, and the body to `shorten`,
 and that `shorten` validates the normalized URL, not the raw body. The
 same forms reach into the server, which writ doesn't check: `app` must
@@ -354,7 +354,7 @@ reply. The server's source is read for this, never loaded:
 
 ```clojure
 (calls shortener.server/app {:through [shortener.core/handle shortener.store/transact!]})
-(flow shortener.server/app [req] [req shortener.core/handle response :result])
+(calls shortener.server/app [req] [req shortener.core/handle response :result])
 ```
 
 `scan` reads the server namespace, which writ can't check, and follows

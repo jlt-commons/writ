@@ -952,6 +952,61 @@
 
 (def ^:private value-graph-keys #{:name :step :final :states :events})
 
+(defn- value-rows!
+  "Fail unless rows are the rows of graph `where`: a value and the map of
+  each event, a value, to the state it leads to.  The rows, paired."
+  [where rows]
+  (when-not (and (seq rows) (even? (count rows)))
+    (fail! where " takes its rows after the map: a state and the state each event takes it to, "
+           "[:Logo] {[:Timeout] [:Title]} ..."))
+  (let [pairs (partition 2 rows)]
+    (doseq [[st es] pairs]
+      (when (symbol? st)
+        (fail! where ": a row's state is a value, had the symbol " st
+               "; a graph whose states are types takes its steps from the anns"))
+      (when-not (and (map? es) (not-any? symbol? (keys es)) (not-any? symbol? (vals es)))
+        (fail! where ": the row of " (pr-str st) " maps each event, a value, to the state it leads to, had "
+               (pr-str es))))
+    (when-not (apply distinct? (map first pairs))
+      (fail! where " has two rows for one state"))
+    pairs))
+
+(defn- value-graph
+  "What (graph {:step f ..} row ...) expands to: a graph whose states are
+  values, a machine."
+  [opts rows]
+  (let [nm (or (:name opts) (:step opts))
+        where (str "`graph " nm "`")]
+    (when-not (simple-sym? (:step opts))
+      (fail! where " :step names the target fn that steps its states, had " (pr-str (:step opts))))
+    (when-let [bad (seq (remove value-graph-keys (keys opts)))]
+      (fail! where " has unknown options " (pr-str bad) "; a graph of values takes "
+             (str/join ", " (map str (sort value-graph-keys)))
+             (when (some #{:never :before} bad) ", with `never` and `before` for paths")))
+    (doseq [k [:final :states :events]]
+      (when (and (contains? opts k) (not (vector? (get opts k))))
+        (fail! where " " k " is a vector of values, had " (pr-str (get opts k)))))
+    (let [pairs (value-rows! where rows)]
+      `(-register! '~(ns-name *ns*) :value-graph
+                   '~[nm (merge {:step (:step opts) :start (ffirst pairs)
+                                 :transitions (into {} (map vec pairs))}
+                                (select-keys opts [:final :states :events]))]))))
+
+(defn- type-graph
+  "What (graph {rules}) expands to in spec e: the rules of the graph of
+  types the anns make."
+  [e opts rows]
+  (let [nm (or (:name opts) (surface/default-graph-name e))
+        where (str "`graph " nm "`")
+        ks (conj (disj surface/rule-keys :never :before) :name)]
+    (when (seq rows)
+      (fail! where ": a graph whose states are types takes its steps from the anns, so it has no rows;"
+             " rows of values, state {event state}, need :step, the fn that steps them"))
+    (when-let [bad (seq (remove ks (keys opts)))]
+      (fail! where " has unknown options " (pr-str bad) "; it takes " (str/join ", " (map str (sort ks)))
+             (when (some #{:never :before} bad) "; :never and :before are now (never A B) and (before A B)")))
+    `(-register! '~(ns-name *ns*) :graph-rules '~[nm (dissoc opts :name)])))
+
 (defn- state-graph
   "What (graph opts row ...) expands to in a spec e with no :in or :out:
   a graph of values when opts names its :step, else the rules of the
@@ -960,46 +1015,8 @@
   (when-not (or (nil? (:name opts)) (simple-sym? (:name opts)))
     (fail! "`graph` :name is a simple symbol, had " (pr-str (:name opts))))
   (if (contains? opts :step)
-    (let [nm (or (:name opts) (:step opts))
-          where (str "`graph " nm "`")]
-      (when-not (simple-sym? (:step opts))
-        (fail! where " :step names the target fn that steps its states, had " (pr-str (:step opts))))
-      (when-let [bad (seq (remove value-graph-keys (keys opts)))]
-        (fail! where " has unknown options " (pr-str bad) "; a graph of values takes "
-               (str/join ", " (map str (sort value-graph-keys)))
-               (when (some #{:never :before} bad) ", with `never` and `before` for paths")))
-      (when-not (and (seq rows) (even? (count rows)))
-        (fail! where " takes its rows after the map: a state and the state each event takes it to, "
-               "[:Logo] {[:Timeout] [:Title]} ..."))
-      (let [pairs (partition 2 rows)]
-        (doseq [[st es] pairs]
-          (when (symbol? st)
-            (fail! where ": a row's state is a value, had the symbol " st
-                   "; a graph whose states are types takes its steps from the anns"))
-          (when-not (and (map? es) (not-any? symbol? (keys es)) (not-any? symbol? (vals es)))
-            (fail! where ": the row of " (pr-str st) " maps each event, a value, to the state it leads to, had "
-                   (pr-str es))))
-        (when-not (apply distinct? (map first pairs))
-          (fail! where " has two rows for one state"))
-        (doseq [k [:final :states :events]]
-          (when (and (contains? opts k) (not (vector? (get opts k))))
-            (fail! where " " k " is a vector of values, had " (pr-str (get opts k)))))
-        `(-register! '~(ns-name *ns*) :value-graph
-                     '~[nm (cond-> {:step (:step opts) :start (ffirst pairs)
-                                    :transitions (into {} (map vec pairs))}
-                             (contains? opts :final) (assoc :final (:final opts))
-                             (contains? opts :states) (assoc :states (:states opts))
-                             (contains? opts :events) (assoc :events (:events opts)))])))
-    (let [nm (or (:name opts) (surface/default-graph-name e))
-          where (str "`graph " nm "`")
-          ks (conj (disj surface/rule-keys :never :before) :name)]
-      (when (seq rows)
-        (fail! where ": a graph whose states are types takes its steps from the anns, so it has no rows;"
-               " rows of values, state {event state}, need :step, the fn that steps them"))
-      (when-let [bad (seq (remove ks (keys opts)))]
-        (fail! where " has unknown options " (pr-str bad) "; it takes " (str/join ", " (map str (sort ks)))
-               (when (some #{:never :before} bad) "; :never and :before are now (never A B) and (before A B)")))
-      `(-register! '~(ns-name *ns*) :graph-rules '~[nm (dissoc opts :name)]))))
+    (value-graph opts rows)
+    (type-graph e opts rows)))
 
 (defmacro proof-of
   "Name the spec this namespace proves.  A proof namespace holds what the

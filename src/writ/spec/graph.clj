@@ -862,7 +862,7 @@
   from the refinement alone, without the code, so they constrain
   nothing a landing in the state does not already."
   [[gname m] invs refs data-tenv]
-  (vec (for [[g st [b] pred] invs
+  (vec (for [[g st [b] pred at] invs
              :when (and (= gname g) (contains? (:states m) st))
              :let [t (get (:states m) st)
                    r (let [p (plain t)] (when (symbol? p) (get refs p)))
@@ -871,16 +871,16 @@
                                 (list '=> (subst-var (:pred r) (:var r) b) pred))
                           (list 'forall [b t] pred))]
              :when (try (try-prove (desugar prop) data-tenv #{} #{}) (catch Throwable _ false))]
-         (str "invariant `" g " " st "` is vacuous: " (pr-str t) " already says " (pr-str pred)
+         (str "`(at " (or at t) " ...)` is vacuous: " (pr-str t) " already says " (pr-str pred)
               ", so it holds of the state whatever the code does. State what a landing in "
               (pr-str st) " must keep that its type does not."))))
 
 (defn invariant-errors
-  "Each invariant names a graph and a state of it."
+  "Each `at` of a type names a state of the graph."
   [[gname m] invs]
-  (vec (keep (fn [[g state _ _]]
+  (vec (keep (fn [[g state _ _ at]]
                (when (and (= gname g) (not (contains? (:states m) state)))
-                 (str "invariant `" g " " state "` names a state the graph does not have")))
+                 (str "`(at " (or at state) " ...)` names no state of graph `" g "`")))
              invs)))
 
 (defn- state-id [s]

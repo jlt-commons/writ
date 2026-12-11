@@ -5,8 +5,8 @@ description: >-
   spec (a header with :in/:out and a graph of steps whose outcomes lead
   to other steps, checked against the code's own routing) and checkable
   laws about what code means and how it calls (writ.spec:
-  spec/graph/outcomes/refine/brand/invariant/question/ann/loop-spec/recommends/data/law/lawful/inverse/fails/rejects/assume/calls/flow/
-  machine/plan/elicit/obligations/attest) -- or its proof namespace
+  spec/graph/outcomes/refine/brand/question/ann/loop-spec/recommends/data/law/lawful/inverse/fails/rejects/assume/calls/
+  at/never/before/plan/elicit/obligations/attest) -- or its proof namespace
   (proof-of/lemma/hint/decreases-via), or the plain Clojure implementation it
   constrains, or when reading a writ.spec report or any
   "Writ:" error (purity, termination, ordering, arity, types, tagged data,
@@ -84,10 +84,13 @@ both: the graph for the program, laws for what its steps compute.
    a lemma or hint in the proof namespace (see
    [The proof namespace](#the-proof-namespace)); never weaken the law.
 
-The older forms, a state graph of `ann` steps with `graph` rules,
-`machine` and `flow`, still work (see [The state
-graph](#the-state-graph)), but are to be replaced by behaviour specs,
-with a migration doc to come. Don't start a new spec with them.
+`machine`, `flow`, `invariant` and a `graph` named by a symbol with a map
+of rules are retired: each fails pointing at
+`docs/migrating-to-behaviour-graphs.md`, and `jolt
+bin/migrate_behaviour.clj x_spec.clj` rewrites a spec. Their checks live
+on in the graph of types or values of a spec without `:in`/`:out` (see
+[The state graph](#the-state-graph)) and `calls` with chains (see
+[Data paths](#data-paths)). For a program of steps, write a behaviour spec.
 
 ## Behaviour specs
 
@@ -529,10 +532,9 @@ failures: a law over every input may already answer one.
 
 ## The state graph
 
-An older form, as are [Machines](#machines) and [Flows](#flows): all
-three are to be replaced by behaviour specs, with a migration doc to
-come. They still work, in a spec without `:in` or `:out`; keep existing
-specs on them working, but write new ones as behaviour specs.
+In a spec without `:in` or `:out`, the graph's states are types (here)
+or values (see [Graphs of values](#graphs-of-values)), and `graph` opens
+with a map. For a program of steps, write a behaviour spec instead.
 
 ```clojure
 (refine Green  [l (Tuple Keyword Nat)] (and (= :Green (first l)) (<= (second l) GREEN)))
@@ -543,9 +545,9 @@ specs on them working, but write new ones as behaviour specs.
 (ann tick [Yellow -> (Or Yellow Red)])         ; state it takes to the states
 (ann tick [Red -> (Or Red Green)])             ; its result may be in
 
-(graph signal
-  {:start  [Green [:Green 0]]                  ; a state, or [State value]
-   :before [[Yellow Red]]})                    ; also :never [[A B]], :final [S]
+(graph {:name signal                          ; names its laws (default: the target's last part)
+        :start [Green [:Green 0]]})            ; a state, or [State value]; also :final [S]
+(before Yellow Red)                            ; also (never A B)
 ```
 
 - An ann from a declared type (refinement, brand, `data`) into one is a
@@ -563,12 +565,13 @@ specs on them working, but write new ones as behaviour specs.
   [Placed Nat -> Paid])` says `pay` takes any parcel, and the step says
   where a placed one goes. Sign the wide one when laws call the fn
   outside its steps' states; a call no ann fits fails.
-- The graph form holds only rules, naming states by type. A state's
-  keyword is its type's name in lower case (`InStock` is `:in-stock`), in
-  law names and `invariant`. With no rules, leave the graph out, or
-  write `(graph name {})` to name it (else it takes the target's name).
-  The old `{:states .. :edges ..}` form is refused;
-  `jolt bin/migrate_graph.clj x_spec.clj` rewrites it.
+- The graph form holds only rules, naming states by type, and has no
+  rows: the anns are its steps. A state's keyword is its type's name in
+  lower case (`InStock` is `:in-stock`), in law names. With no rules,
+  leave the graph out, or write `(graph {:name g})` to name it (else it
+  takes the target's last part). The old forms, `(graph g {rules})` and
+  `(graph g {:states .. :edges ..})`, are refused;
+  `jolt bin/migrate_behaviour.clj x_spec.clj` rewrites them.
 - `(refine Name [x Base] pred)` is a type: values of Base where pred
   holds. Use it in `ann`, `forall`, states, other refinements. It defines
   `Name?`. Refine the parts (a Paddle, a Ball) rather than folding random
@@ -605,12 +608,13 @@ specs on them working, but write new ones as behaviour specs.
   "why"}` in the graph every step out of a state, as `{:require :tested
   :because "why"}` does for a law. A report says so when such a step gets
   proved after all, so the marker can go.
-- `:start`, `:final`, `:never`, `:before` are rules of the graph itself.
-  With every step proved, `:never` and `:before` hold for every run of the
-  code. Reachability and `:final` say each step can happen, not that a
+- `:start` and `:final` in the graph form, and `(never A B)` (no path
+  from A to B) and `(before A B)` (every path from the start to B passes
+  A), are rules of the graph itself. With every step proved, `never` and
+  `before` hold for every run of the code. Reachability and `:final` say each step can happen, not that a
   run from the start gets there. A state reached from the start with no
   steps out must be listed in `:final`.
-- `(invariant g :state [v] pred)`: what every value of the state holds,
+- `(at State (fn [v] pred))`: what every value of the state holds,
   whichever step it came by. Each step landing there carries it, and a
   `[State value]` start must satisfy it. Each step out of the state may
   assume it, so an invariant kept by induction is kept; with a bare
@@ -677,7 +681,7 @@ specs on them working, but write new ones as behaviour specs.
 (ann insert [Nat (List Nat) -> (List Nat)])      ; "isort sorts" and
 (ann insert [Nat Sorted -> Sorted])              ; "insert keeps it sorted"
 
-(graph sorting {})                               ; names the graph
+(graph {:name sorting})                          ; names the graph
 
 (law permutation (forall [x Nat, xs (List Nat)]
                    (= (occurrences x (isort xs)) (occurrences x xs))))
@@ -771,8 +775,8 @@ specs on them working, but write new ones as behaviour specs.
   instead: `f` reaches `g` through any chain of calls, into the project
   namespaces `f`'s namespace requires as well (not clojure.* or jolt.*),
   and never reaches `h`. See [The call graph](#the-call-graph).
-- `(flow f [param ...] [link link ...] ...)`: the path data takes through
-  `f`. See [Flows](#flows).
+- `(calls f [param ...] [link link ...] ...)`: the path data takes through
+  `f`. See [Data paths](#data-paths).
 
 ## Helper recommendations
 
@@ -1152,25 +1156,29 @@ When a law holds but isn't proved, add what the prover needs in
   whole output where a pointwise statement would do, or a form outside
   the prover (the report names it; restate the law if you can).
 
-## Machines
+## Graphs of values
 
-An older form (see [The state graph](#the-state-graph)).
-
-`(machine name {:step f :start s :transitions {s {e s'}} :final [..]
-:never [[a b]] :before [[a b]]})` states that `f` steps a state machine by
-the table. Use it when the code's meaning is a table: screens, protocol
-states, lifecycles. `f` is run on every state x event (from its `ann` when
-those are data with field-less constructors, or `:states`/`:events`); an
-unlisted pair must keep the state. The table must reach every state from
-`:start`, reach a `:final` state from every state, never lead from `a` to
-`b` (`:never`), and reach `b` only through `a` (`:before`).
+`(graph {:step f :final [..]} s {e s'} ...)` states that `f` steps a state
+machine by the table: each row is a state and the state each event takes
+it to, the first row's state the start; `(never a b)` and `(before a b)`
+over two values are its path rules. Use it when the code's meaning is a
+table: screens, protocol states, lifecycles. `f` is run on every state x
+event (from its `ann` when those are data with field-less constructors,
+or `:states`/`:events`); an unlisted pair must keep the state. The table
+must reach every state from the start, reach a `:final` state from every
+state, never lead from `a` to `b` (`never`), and reach `b` only through
+`a` (`before`). `:name` names it in the report (else the step fn); a
+start with no transitions has an empty row, `[:Idle] {}`. It was
+`machine`.
 
 - ``(f s e) is x, but the table says y`` - the code is wrong for that
   pair; fix the code. If the table is what's wrong, say so.
 - ``from s no final state can be reached``, ``a must never lead to b, but
   it does: ...``, ``b must be reached only through a, but ... avoids it``
   - the table breaks its own rules; that is the spec's owner's to fix.
-- `(spec/mermaid 'my.spec {:machine 'name})` draws it.
+- ``(never a b)` names a state no `graph` of values has`` - a rule names
+  a value no row or event leads to; fix the value.
+- `(spec/mermaid 'my.spec {:graph 'name})` draws it.
 
 ## The call graph
 
@@ -1223,12 +1231,10 @@ or bypasses passes every law and still fails `calls`.
   `(runner shell/f {:start start :step step :perform shell/perform!})`:
   it calls all three and does no effect but through perform.
 
-## Flows
-
-An older form (see [The state graph](#the-state-graph)).
+## Data paths
 
 ```clojure
-(flow handle [req]                   ; handle's params, by position
+(calls handle [req]                  ; handle's params, by position
   [req normalize respond :result]    ; req goes to normalize, its result to respond,
   [normalize :result])               ; respond's to the result; the answer uses normalize
 ```
@@ -1238,14 +1244,16 @@ reaches fn `b` when some call to `b` is passed a value that comes from
 `a`, directly or through other calls; `a` reaches `:result` when the
 return value comes from it, a branch's test included. Lambdas passed to a
 fn get the call's other arguments, as do fns passed by name; loops carry
-what `recur` passes. `calls` says which fns are called; `flow` says what
-they are given, which catches a fn that calls every layer but hands one
-the raw input.
+what `recur` passes. `(calls f [g ...])` says which fns are called; the
+chains say what they are given, which catches a fn that calls every layer
+but hands one the raw input. It was `flow`.
 
-Write a flow for each fn that composes steps: a handler, a `step` that
-dispatches, a policy built from smaller rules. `f` may be a fn of another
-namespace, such as the effect shell (`(flow server/app [req] [req
-core/handle :result])`); there, simple names are that namespace's fns.
+Write chains for each fn that composes steps: a handler, a `step` that
+dispatches, a policy built from smaller rules. Between the steps of a
+behaviour graph the data chain already checks what each step is handed;
+chains are for inside one fn. `f` may be a fn of another namespace, such
+as the effect shell (`(calls server/app [req] [req core/handle
+:result])`); there, simple names are that namespace's fns.
 `(spec/flow-facts 'my.ns 'f)` shows what the check reads.
 
 ## What a spec should say
@@ -1497,10 +1505,10 @@ never to throw.
 (spec/scan 'my.ns)                                ; which fns a spec could cover
 (spec/call-graph 'my.ns)                          ; {f #{g ...}}, read from source
 (spec/mermaid 'my.spec)                           ; the graph, with the spec's calls; a behaviour graph
-(spec/mermaid 'my.spec {:machine 'm})             ; a machine's table as a state diagram
+(spec/mermaid 'my.spec {:graph 'g})               ; a graph of types or values as a state diagram
 (spec/mermaid 'my.spec {:graph 'g})               ; a state graph as a state diagram
 (spec/plan 'my.spec)                              ; the plan, for a person to confirm
-(spec/flow-facts 'my.ns 'f)                       ; what `flow` reads from f
+(spec/flow-facts 'my.ns 'f)                       ; what a `calls` chain reads from f
 (spec/instrument 'my.sort-spec)                   ; runtime arg/return checks
 (spec/obligations 'my.spec)                       ; every obligation, with ids, from the spec alone
 (spec/check 'my.spec {:record "rec.edn"})         ; write a record of the check
@@ -1594,9 +1602,9 @@ law runs until it is fixed. After that, each law has a `:status`:
   the code on them confirmed it. Fix the code at those values.
 - `graph `g`: ... ` lines: steps proved, each of their targets reached,
   and steps checked as data flow; `graph `g` breaks its own rules` is the
-  graph's own `:never`, `:before`, `:final` or reachability failing; fix
+  graph's own `never`, `before`, `:final` or reachability failing; fix
   the graph or the code, whichever is wrong, and say which.
-- `not a step of any graph or machine: f` on a passing report: a signed
+- `not a step of any graph: f` on a passing report: a signed
   public fn the plan doesn't place. Fine for a helper laws need to name;
   otherwise it belongs on the graph or in a flow.
 - `:lemmas` in the report: the proof namespace's lemmas; each must be

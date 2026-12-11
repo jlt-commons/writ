@@ -1,10 +1,10 @@
 # A behaviour-graph DSL for writ
 
-Status: design agreed 2026-12-10 (see "Decided"). Parts 1 to 8 and 10
-of "What has to be built" are built (#68, #69, #71, #72, #73, #74, the
+Status: design agreed 2026-12-10 (see "Decided"). Parts 1 to 10 of
+"What has to be built" are built (#68, #69, #71, #72, #73, #74, the
 temporal patterns, nesting, the data chain, `writ.run` with recorded
-runs, and concurrency, #89); see "As built" for what they do and where
-they differ from this design.
+runs, concurrency, #89, and the migration); see "As built" for what they
+do and where they differ from this design.
 
 ## The idea
 
@@ -491,7 +491,7 @@ per step, though a loop over states is read; `writ split` does not exist.
 `plan` and `mermaid` show a behaviour graph. The patterns have no
 measure for `leads-to` over a loop: such a law is walked, not proved,
 and a pattern law that a nested spec or a loop root leads to walks too.
-Migration is not built.
+Migration is built; see "Migration, as built".
 
 **The data chain and frames** (writ.spec.behaviour-chain,
 writ.spec.behaviour, writ.spec.routing). Static checks, run after the
@@ -596,6 +596,49 @@ one cut short LTL3 (`verdict`). Any disagreement is `:inconclusive`,
 which fails the check. Not built: recorded step values are not
 replayed against the code or checked against step laws (`ensures`,
 `at`) — calls are, through the older call recording.
+
+**Migration, as built** (writ.spec, writ.spec.surface,
+bin/migrate_behaviour.clj, docs/migrating-to-behaviour-graphs.md).
+`machine`, `flow`, `invariant` and a `graph` named by a symbol with a
+map of rules (and the oldest `{:states .. :edges ..}` graph) are macros
+that fail, naming the migration doc and the script. Every replacement
+registers what the old form did, and the same checks run on it, so no
+check got weaker and law names are kept:
+
+- A spec without `:in` or `:out` opens its `graph` with a map. With
+  `:step`, the graph's states are values: `(graph {:step f :final ..
+  :states .. :events .. :name m} state {event state} ...)`, the first
+  row's state the start, is a machine (registered `:value-graph`, kept
+  as `:machines`), checked exhaustively as before. Without `:step`, the
+  map is the rules of the graph of types the anns make: `:start`,
+  `:final`, `:tested`, `:witnesses`, `:actors`, `:model`, `:runs`,
+  `:depth`, and `:name`, which keeps the old graph name, and so the law
+  names proofs, hints and baselines cite (default: the target's last
+  part). A graph of types has no rows.
+- `(never a b)` and `(before a b)` in such a spec are the path rules
+  `:never` and `:before`: two types go to the graph of types, two values
+  to each graph of values that has both states (one that names a state
+  none has is a graph error). The other patterns stay behaviour-only.
+- `(at State pred)` in such a spec is the invariant of that state
+  (`at` with a step stays a step law in a behaviour spec). The graph
+  name it once had to repeat is gone, so "names a graph the spec does
+  not have" can no longer happen; an `at` of a type that is no state is
+  still an error.
+- `flow` is `(calls f [param ...] chain ...)`: the chains, checked by
+  calls/flow-facts as before.
+
+Where this differs from "The one model": the ann step options (`:when`,
+`:else`, `:cases`, `:changes`, `:by`, `:tested`) stay on the anns. A
+behaviour step law (`when`, `changes`) is an implication over the
+inputs that reach a step, while an ann guard also makes the refusal,
+some-value-passes and per-clause laws; moving them would have weakened
+the graph of types, so they are left as they are. A graph of types
+remains a different thing from a behaviour graph (its steps are any of
+the fns on a state, with arguments, not one routed run), and it is not
+written as edges. `bin/migrate_behaviour.clj` rewrote every spec in the
+repo, the examples and the trial projects mechanically, with no TODO; it
+runs `bin/migrate_graph.clj` first, and leaves a TODO only for an
+`invariant` whose keyword names no type the file declares.
 
 ## Sources
 

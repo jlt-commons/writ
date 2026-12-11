@@ -17,13 +17,15 @@
 
 (ann next-screen [Screen Event -> Screen])
 
-(graph {:name screens, :step next-screen, :final [[:Title]]}
+(graph {:name screens :step next-screen
+        :final [[:Title]]}                        ; every screen leads back
   [:Logo]     {[:Timeout] [:Title]}
   [:Title]    {[:Confirm] [:Gameplay], [:Configure] [:Options]}
   [:Options]  {[:Back] [:Title]}
   [:Gameplay] {[:Pause] [:Paused], [:Finish] [:Ending]}
   [:Paused]   {[:Pause] [:Gameplay], [:Back] [:Gameplay], [:Quit] [:Title]}
   [:Ending]   {[:Confirm] [:Title]})
-(never [:Title] [:Logo])
+
+(never [:Title] [:Logo])                          ; the logo shows once
 (before [:Gameplay] [:Ending])
 (before [:Title] [:Gameplay])

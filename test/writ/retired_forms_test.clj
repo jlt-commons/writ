@@ -69,6 +69,6 @@
 (deftest an-at-of-a-type-is-an-invariant-of-its-state
   (require 'writ.spec-demo.gauge-spec)
   (is (= '[[gauge :hot [g] (even? (second g))]]
-         (:invariants (get @spec/registry 'writ.spec-demo.gauge-spec))))
+         (map #(vec (take 4 %)) (:invariants (get @spec/registry (quote writ.spec-demo.gauge-spec))))))
   (let [r (spec/check 'writ.spec-demo.gauge-spec {:seed 42})]
     (is (:ok r) (:message r))))

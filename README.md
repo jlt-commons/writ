@@ -62,9 +62,10 @@ test/my/shop_proof.clj    optional: lemmas and hints that help the prover
 7. Keep the spec in the test suite, so it gates every change. A spec
    namespace is a clojure.test namespace: the test runner checks it.
 
-The older forms, a state graph of `ann` steps with `graph` rules,
-`machine` and `flow`, still work and are documented below, but are to be
-replaced by behaviour specs; a migration doc is coming.
+A spec written with the retired forms, a `graph` named by a symbol with
+a map of rules, `machine`, `invariant` or `flow`, fails with a message
+pointing at [the migration doc](docs/migrating-to-behaviour-graphs.md),
+and `jolt bin/migrate_behaviour.clj path/to/x_spec.clj` rewrites it.
 
 writ is a test dependency. The spec and the check live on the test
 classpath, so production code never loads writ.
@@ -740,8 +741,8 @@ call), the frame is the whole value, the plan says why, and the law
 alone checks the cap (`signup_blend_spec.clj`). Without `changes` the
 frame is shown, not checked: cap it where it matters.
 
-`flow`, the older form, still checks the path data takes inside one
-fn, a step's own code included.
+`calls` with chains (see [Data paths](#data-paths)) still checks the path
+data takes inside one fn, a step's own code included.
 
 ### Properties over whole runs
 
@@ -1000,10 +1001,12 @@ shape is checked the same way; only `:trace` is needed.
 
 ### Still to come
 
-The rest of the design in
-`docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`: the move
-of the older `graph`, `machine` and `flow` forms onto this one, with a
-migration doc. A spec without `:in` or `:out` keeps the older forms.
+What the design in
+`docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md` leaves for
+later: step mappings and state-predicate steps for code with no fn per
+step, `writ split`, and a measure for `leads-to` over a loop. A spec
+without `:in` or `:out` has a graph whose states are types or values (see
+[The state graph](#the-state-graph)).
 
 ## An example
 
@@ -1047,7 +1050,7 @@ The spec:
 (refine Unsorted (List Nat))
 (refine Sorted [xs (List Nat)] (ascending? xs))
 
-(graph sorting {})
+(graph {:name sorting})
 
 (defn occurrences [x xs]
   (count (filter #(= x %) xs)))
@@ -1267,9 +1270,9 @@ A spec namespace requires `writ.spec` and uses these forms.
 - An `ann` from one declared type into another, `(ann close [Open ->
   Closed])`, is a step of the spec's state graph, and a fn has an ann for
   each state it steps from; `(Or A B)` is a result in either.
-  `(graph name {...})` gives the graph's rules: its start, final states,
-  and what may never happen. See [The state graph](#the-state-graph), an
-  older form, to be replaced by behaviour specs.
+  `(graph {...})` gives the graph's rules, its start and final states,
+  `(never A B)` and `(before A B)` its paths, and `(at A pred)` what
+  holds of a state. See [The state graph](#the-state-graph).
 - `(data Name Ctor (Ctor2 FieldType ...) ...)` declares a datatype the
   target's values use. `(data Box [a] (Wrap a))` takes type parameters.
 - `(law name proposition)` states a law.
@@ -1284,12 +1287,10 @@ A spec namespace requires `writ.spec` and uses these forms.
 - `(calls f [g ...])` states exactly which fns `f` calls, and
   `(calls f {:through [g] :not [h]})` what it reaches. See
   [The call graph](#the-call-graph).
-- `(flow f [param ...] [link link ...] ...)` states the path data takes
-  through `f`. See [Flows](#flows), an older form, to be replaced by
-  behaviour specs.
-- `(machine name {...})` states that a fn steps a state machine by a
-  transition table. See [Machines](#machines), an older form, to be
-  replaced by behaviour specs.
+- `(calls f [param ...] [link link ...] ...)` states the path data takes
+  through `f`. See [Data paths](#data-paths).
+- `(graph {:step f} state {event state} ...)` states that a fn steps a
+  state machine by a transition table. See [Graphs of values](#graphs-of-values).
 - `(assume ns/f [A -> R])` and `(assume name proposition)` state what the
   spec takes as given about code writ does not check. See
   [Assumptions](#assumptions).
@@ -1433,9 +1434,7 @@ one):
 
 (ann register [Db Member -> Db])
 
-(graph registry
-  {:start [Db {}]
-   :final [Db]})
+(graph {:name registry :start [Db {}] :final [Db]})
 ```
 
 Generated values are built that way, keyed and with no field shared, not
@@ -2505,10 +2504,10 @@ number equals that number or one either side, at inputs the solver finds.
 
 ### The state graph
 
-The state graph, `machine` and `flow` are the older forms of a graph.
-Behaviour specs (see [Behaviour specs](#behaviour-specs)) are to replace
-all three, and a migration doc is coming; until then they work as
-described here, in a spec without `:in` or `:out`.
+In a spec without `:in` or `:out`, the graph's states are types (this
+section) or values (see [Graphs of values](#graphs-of-values)), and the
+`graph` form opens with a map. A behaviour spec's graph is its steps
+instead (see [Behaviour specs](#behaviour-specs)).
 
 A spec's states are types, refinements most often, and its steps are the
 `ann`s of the fns that move between them. An ann from a declared type --
@@ -2520,9 +2519,8 @@ state its state parameter takes to the states its result may be in.
 (ann tick [Yellow -> (Or Yellow Red)])
 (ann tick [Red -> (Or Red Green)])
 
-(graph signal
-  {:start  [Green [:Green 0]]
-   :before [[Yellow Red]]})
+(graph {:name signal :start [Green [:Green 0]]})
+(before Yellow Red)
 ```
 
 A fn that steps from several states has an ann for each, and its
@@ -2531,10 +2529,10 @@ fit one of its anns, and its result must fit that ann's result. The
 state parameter is the first of a declared type, else the first: `(ann
 insert [Nat Sorted -> Sorted])` steps from `Sorted`. The `graph` form
 holds only the rules, naming states by their types; a state goes by its
-type's name in lower case, `InStock` as `:in-stock`, in law names and in
-`invariant`. A spec with no rules may leave the graph form out, or write
-`(graph name {})` to name the graph, which otherwise takes its target's
-name.
+type's name in lower case, `InStock` as `:in-stock`, in law names. A spec
+with no rules may leave the graph form out. `:name` names the graph in
+its laws, `signal:yellow:tick`; without it the graph takes its target's
+last part. A graph of types has no rows: its steps are the anns.
 
 A `data` type's constructors are states too. With `(data Door (Opened
 Nat) (Shut Nat))`, `Opened` is the doors built with `Opened`, so `(ann
@@ -2584,17 +2582,17 @@ writ checks the graph three ways:
   ```clojure
   (ann answer [Msg ReqId -> (Or Answered Unanswered)])
 
-  (graph response
-    {:witnesses {[Msg Answered] [[:a 1] [:Req :a :m :srv]]}})
+  (graph {:name response
+          :witnesses {[Msg Answered] [[:a 1] [:Req :a :m :srv]]}})
   ```
 - **The graph's own rules.** `:start` names a state, or `[State value]`
   with a value in it; every state must be reachable from it; `:final`
-  states must be reachable from every state; `:never [A B]` says no path
-  leads from A to B, and `:before [A B]` that every path from the start
+  states must be reachable from every state; `(never A B)` says no path
+  leads from A to B, and `(before A B)` that every path from the start
   to B passes A. A rule may name a declared type no step reaches, a
   final state the code never gets to.
 
-What that adds up to: with every step proved, `:never` and `:before`
+What that adds up to: with every step proved, `never` and `before`
 hold for every run of the code, since a run only takes steps the graph
 has. Reachability and `:final` are about the steps, each of which some
 value of its state takes; they do not promise that a run from the start
@@ -2610,9 +2608,9 @@ graph `spin` breaks its own rules
   from :a no final state can be reached: it loops :a -> :b -> :a
 ```
 
-**Invariants.** `(invariant g state [v] pred)` says what always holds of
-a state's values, whichever step they came in by; the state is named by
-its keyword, `:hot` for `Hot`. Every step that may land in the state
+**Invariants.** `(at State (fn [v] pred))` says what always holds of a
+state's values, whichever step they came in by; the predicate may also
+name a one-line spec fn of one argument. Every step that may land in the state
 carries the predicate in its law, so a landing in `:hot` must be a `Hot`
 and hold it too, and a `[State value]` start must satisfy it. Every step
 out of the state may assume it: a step keeps an invariant when it holds
@@ -2625,7 +2623,7 @@ vacuous and fails, as a vacuous law does: say what a landing must keep
 that the type does not.
 
 ```clojure
-(invariant gauge :hot [g] (even? (second g)))
+(at Hot (fn [g] (even? (second g))))
 ```
 
 **Guards.** A step can be taken only under a test. The ann's `:when` is
@@ -2638,9 +2636,7 @@ order, and `:else` says what the step does when the test fails: `:keep`
   {:when (fn [a amt] (<= amt (second a)))})
 (ann close [Open -> Closed])
 
-(graph account
-  {:start [Open [:Open 10]]
-   :final [Closed]})
+(graph {:name account :start [Open [:Open 10]] :final [Closed]})
 ```
 
 The step law, `account:open:withdraw`, holds under the test, and so do
@@ -2663,10 +2659,10 @@ its role; each ann says which roles may take it:
 (ann deposit [Open User Nat -> Open] {:by #{:owner :clerk}})
 (ann close   [Open User -> Closed]   {:by #{:owner}})
 
-(graph vault
-  {:start  [Open [:Open 0]]
-   :actors {:type User :role :role}
-   :final  [Closed]})
+(graph {:name vault
+        :start  [Open [:Open 0]]
+        :actors {:type User :role :role}
+        :final  [Closed]})
 ```
 
 `:by` is a guard, joined with the ann's own `:when` if it has one (the
@@ -2791,22 +2787,23 @@ pong's graph has four states, one per phase of a game, each a refinement
 of the game's tuple; its four steps are proved from the code, so no
 sequence of key presses ever takes a game out of them.
 
-A spec written with the old `(graph g {:states ... :edges ...})` is
-refused with a message; `jolt bin/migrate_graph.clj path/to/x_spec.clj`
-rewrites it as anns and rules.
+A spec written with an older form, `(graph g {rules})` or `(graph g
+{:states ... :edges ...})`, is refused with a message pointing at [the
+migration doc](docs/migrating-to-behaviour-graphs.md); `jolt
+bin/migrate_behaviour.clj path/to/x_spec.clj` rewrites it.
 
 `(spec/mermaid 'my.spec {:graph 'signal})` draws a graph as a mermaid
 `stateDiagram-v2`, and `(spec/plan 'my.spec)` prints it with the rest of
 the plan; see [Other entry points](#other-entry-points).
 
-### Machines
-
-An older form, to be replaced by behaviour specs (see [The state
-graph](#the-state-graph)).
+### Graphs of values
 
 Some code is a state machine: a screen flow, a protocol, an order's
 lifecycle. Its meaning is a transition table, and a table can be checked
-exhaustively instead of sampled:
+exhaustively instead of sampled. A graph whose states are values and
+whose single step is one fn says so: `:step` names the fn, and each row is
+a state and the state each event takes it to. The first row's state is
+the start.
 
 ```clojure
 (data Screen Logo Title Options Gameplay Paused Ending)
@@ -2814,73 +2811,75 @@ exhaustively instead of sampled:
 
 (ann next-screen [Screen Event -> Screen])
 
-(machine screens
-  {:step next-screen
-   :start [:Logo]
-   :transitions {[:Logo]     {[:Timeout] [:Title]}
-                 [:Title]    {[:Confirm] [:Gameplay], [:Configure] [:Options]}
-                 [:Options]  {[:Back] [:Title]}
-                 [:Gameplay] {[:Pause] [:Paused], [:Finish] [:Ending]}
-                 [:Paused]   {[:Pause] [:Gameplay], [:Back] [:Gameplay], [:Quit] [:Title]}
-                 [:Ending]   {[:Confirm] [:Title]}}
-   :final  [[:Title]]
-   :never  [[[:Title] [:Logo]]]
-   :before [[[:Gameplay] [:Ending]] [[:Title] [:Gameplay]]]})
+(graph {:name screens :step next-screen :final [[:Title]]}
+  [:Logo]     {[:Timeout] [:Title]}
+  [:Title]    {[:Confirm] [:Gameplay], [:Configure] [:Options]}
+  [:Options]  {[:Back] [:Title]}
+  [:Gameplay] {[:Pause] [:Paused], [:Finish] [:Ending]}
+  [:Paused]   {[:Pause] [:Gameplay], [:Back] [:Gameplay], [:Quit] [:Title]}
+  [:Ending]   {[:Confirm] [:Title]})
+
+(never [:Title] [:Logo])
+(before [:Gameplay] [:Ending])
+(before [:Title] [:Gameplay])
 ```
 
-writ checks two things. First, the code against the table: `:step` is run
-on every state and every event, and each answer must be the table's, or
-the same state where the table lists nothing. The states and events come
-from the step fn's `ann` when their types are data whose constructors
-have no fields; otherwise `:states` and `:events` list them. Here that is
-42 pairs, all of them:
+writ checks two things. First, the code against the table: the step fn
+is run on every state and every event, and each answer must be the
+row's, or the same state where the row lists nothing. The states and
+events come from the step fn's `ann` when their types are data whose
+constructors have no fields; otherwise `:states` and `:events` list
+them. Here that is 42 pairs, all of them:
 
 ```
-machine `screens`: `next-screen` does not follow its table
+graph `screens`: `next-screen` does not follow its table
   (next-screen [:Title] [:Pause]) is [:Paused], but the table says [:Title] (no transition listed: the state stays)
 ```
 
 Second, the table against its own rules:
 
-- every state is reachable from `:start`
+- every state is reachable from the start
 - `:final`: from every reachable state, some final state can be reached,
   so nothing is a trap
-- `:never [a b]`: no path leads from `a` to `b`
-- `:before [a b]`: every path from `:start` to `b` passes through `a`
+- `(never a b)`: no path leads from `a` to `b`
+- `(before a b)`: every path from the start to `b` passes through `a`
 
 A broken rule is reported with the path that breaks it:
 
 ```
-machine `screens`: the table breaks its own constraints
+graph `screens`: the table breaks its own constraints
   from [:Options] no final state can be reached
   [:Title] must never lead to [:Logo], but it does: [:Title] -[:Confirm]-> [:Gameplay] -[:Pause]-> [:Paused] -[:Quit]-> [:Logo]
 ```
 
+A start with no transitions has an empty row, `[:Idle] {}`. `:name`
+names the graph in the report; it is the step fn otherwise. A spec may
+have graphs of values beside its graph of types; a `never` or `before` of
+two values goes to each graph of values that has both states, and one
+that names a state none has fails the check.
+
 The table also takes part in the adequacy check as a law would, so a
-machine alone pins its step fn down. `(spec/mermaid 'my.spec {:machine
-'screens})` draws the table as a mermaid `stateDiagram-v2`.
+graph of values alone pins its step fn down. `(spec/mermaid 'my.spec
+{:graph 'screens})` draws the table as a mermaid `stateDiagram-v2`.
 
-A machine and a graph differ where it matters. A machine's states and
-events are values, `:start` is a value, and its table is exact: every
-pair is run, and a pair the table doesn't list must keep the state. A
-graph's states are types, `:start` is a state's name (or `[state
-value]`), and an edge says where a step may go and that it can: pairs
-the graph doesn't list are unconstrained. Use a machine when the
-meaning is a finite table, and a graph when the states are sets of
-values.
+A graph of values and a graph of types differ where it matters. A graph
+of values' states and events are values, its start is a value, and its
+table is exact: every pair is run, and a pair the table doesn't list must
+keep the state. A graph of types' states are types, `:start` is a
+state's name (or `[state value]`), and an edge says where a step may go
+and that it can: pairs the graph doesn't list are unconstrained. Use
+values when the meaning is a finite table, and types when the states are
+sets of values.
 
-### Flows
-
-An older form, to be replaced by behaviour specs (see [The state
-graph](#the-state-graph)).
+### Data paths
 
 `calls` says which fns are called. It doesn't say what they are given: a
 fn can call every layer the spec names and still hand the second one the
-raw input, throwing the first one's work away. `flow` states the path the
-data takes:
+raw input, throwing the first one's work away. `calls` with the fn's
+parameters and chains after them states the path the data takes:
 
 ```clojure
-(flow handle [req]
+(calls handle [req]
   [req normalize respond :result]
   [normalize :result])
 ```
@@ -2898,7 +2897,7 @@ and every link must reach the next:
   that call's other arguments, and so is a fn passed by name. A loop's
   bindings carry what each `recur` passes.
 
-The check reads the fn's source. A flow that the code breaks names the
+The check reads the fn's source. A chain that the code breaks names the
 link:
 
 ```
@@ -2907,10 +2906,14 @@ the flow of `handle` is not the one the spec gives
   what `handle` returns does not come from `normalize`
 ```
 
-A flow names only parameters and fns; a name that is neither, or a
-parameter count that doesn't match, fails the check. Like `calls`, a flow
-may be about a fn of another namespace, such as an effect shell. A fn a
-flow names is a step of the plan, like a graph's step fns.
+A chain names only parameters and fns; a name that is neither, or a
+parameter count that doesn't match, fails the check. Like `calls`, a
+chain may be about a fn of another namespace, such as an effect shell. A
+fn a chain names is a step of the plan, like a graph's step fns. Between
+the steps of a behaviour graph the data chain checks what each step is
+handed (see [The data chain and frames](#the-data-chain-and-frames)); a
+chain says how data moves inside one fn, a step included. It was the
+`flow` form.
 
 ## Running the check
 
@@ -2931,7 +2934,7 @@ flow names is a step of the plan, like a graph's step fns.
  :graphs      [{:graph sorting :status :ok :states 2 :edges 2} ...]
  :machines    [{:machine screens :status :ok :states 6 :events 7} ...]
  :unspecified []                ; public fns with no ann: each fails the check
- :off-graph   []                ; signed public fns no graph, machine or flow names
+ :off-graph   []                ; signed public fns no graph or chain names
  :open-outcomes []              ; behaviour steps whose outcomes the code doesn't show
  :behaviour-notes []            ; behaviour steps whose laws walk the graph, routes left unchecked
  :message     "writ.spec: my.sort-spec against my.sort: ok\n  `insert`: ..."}
@@ -2993,11 +2996,11 @@ It works in three stages, and each runs only if the one before passed.
 The `calls` forms are checked once the static stage passes, beside the
 laws, and each gets an entry in `:calls` with `:status` `:ok` or
 `:failed`, plus `:missing` and `:extra` when it failed (`:unreached` and
-`:reached` for the map form). Each `flow` gets an entry in `:flows`, with
-`:errors` when it failed. A passing report lists the signed public fns
-that no graph, machine or flow names, as `not a step of any graph or
-machine`: a public helper is fine, but a reader should see it. Each `machine`
-gets an entry in `:machines`; a failed one carries `:mismatches`, one
+`:reached` for the map form). Each `calls` with chains gets an entry in
+`:flows`, with `:errors` when it failed. A passing report lists the
+signed public fns that no graph or chain names, as `not a step of any
+graph`: a public helper is fine, but a reader should see it. Each graph
+of values gets an entry in `:machines`; a failed one carries `:mismatches`, one
 `{:state :event :expected :actual}` per pair the code gets wrong, and
 `:errors` for the table's own rules.
 
@@ -3775,7 +3778,7 @@ argument and return checks for use at the REPL, and `unstrument` removes
 them. `(spec/sample '(List Nat) {} 5)` shows what a type generates.
 `(spec/call-graph 'my.ns)` and `(spec/mermaid 'my.ns)` read a namespace's
 call graph; see [The call graph](#the-call-graph). `(spec/flow-facts 'my.ns
-'f)` shows what `flow` reads: each call `f` makes, with where each
+'f)` shows what a chain of `calls` reads: each call `f` makes, with where each
 argument's value comes from, and where its result comes from.
 
 `(spec/plan 'my.spec)` prints the spec as a plan for a person to read and
@@ -3934,7 +3937,7 @@ is written into the spec and the question removed.
 `(spec/obligations 'my.spec)` lists everything the spec obliges, from the
 spec alone, as data an agent can keep track of: each law, signature,
 `:ensures`, edge, step, guard and refusal, frame, invariant, graph rule,
-run, flow, call set, machine, assumption and question, with an id (`law.permutation`,
+run, chain, call set, graph of values, assumption and question, with an id (`law.permutation`,
 `edge.account.open.withdraw`, `guard.account.open.withdraw.2`,
 `frame.membership.fresh.award`, `ensures.clamp`,
 `invariant.gauge.hot`, `final.account`, `total.clamp`), its kind and the signed fns it
