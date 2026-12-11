@@ -1318,6 +1318,18 @@
 ;; the kernel can check it.  Where a loop or a nested spec leads to such a
 ;; step, or leads-to may wait round a loop, the law walks runs instead.
 
+(defn- if-form
+  "(if test a b), a conjunction or disjunction in test taken apart into
+  nested ifs where the branch it would copy is a constant, so each part
+  is only tested, never a value the law passes on."
+  [test a b]
+  (let [[op & xs] (when (seq? test) test)]
+    (cond
+      (and (= 'and op) (next xs) (boolean? b)) (list 'if (first xs) (if-form (cons 'and (rest xs)) a b) b)
+      (and (= 'or op) (next xs) (boolean? a)) (list 'if (first xs) a (if-form (cons 'or (rest xs)) a b))
+      (and (contains? '#{and or} op) (= 1 (count xs))) (if-form (first xs) a b)
+      :else (list 'if test a b))))
+
 (defn- pattern-proc
   "Form for position pos, of value form vform, met with monitor st of
   pattern p: false where it breaks the pattern, else (k st'), st' the
@@ -1327,7 +1339,7 @@
             (if-let [id (first ids)]
               (let [a (go (rest ids) (assoc vals id true))
                     b (go (rest ids) (assoc vals id false))]
-                (if (= a b) a (list 'if (apply-pred (nth (:preds p) id) [vform] 1) a b)))
+                (if (= a b) a (if-form (apply-pred (nth (:preds p) id) [vform] 1) a b)))
               (let [st' (temporal/step p st (temporal/truths p pos vals))]
                 (if (if (= :end (:kind pos)) (temporal/end-bad? p st') (:bad st'))
                   false
@@ -1345,26 +1357,32 @@
                                                     (fn [st2] (if end? true (k st2))))))]
     (if (true? inner)
       true
-      (list 'if ((:run h) r) (list 'let [v ((:value h) r)] inner) true))))
+      (list 'if ((:run h) r)
+            (if (some #{v} (tree-seq coll? seq inner)) (list 'let [v ((:value h) r)] inner) inner)
+            true))))
 
-(defn- pattern-path
-  "Form running path, hops from the first step to step s, then each
-  edge of s, the monitor of p beside it: false where the run breaks p."
-  [ctx p path s]
-  (let [graph (into {} (:behaviour-graph (:e ctx)))
+(defn- pattern-tree
+  "Form running every path from the first step that comes to no step
+  twice and leads to one of steps, as one tree, each step called once
+  on it, the monitor of p beside it: false where the run breaks p.  A
+  branch that cannot break it is true, and dropped."
+  [ctx p steps]
+  (let [e (:e ctx)
+        graph (into {} (:behaviour-graph e))
+        es (for [[s edges] graph, [o t] edges :when (symbol? t)] [s o t])
+        toward (set (filter #(some (reachable es %) steps) (keys graph)))
         sym #(symbol (str %1 "__" %2))
         and* #(if (next %) (cons 'and %) (first %))]
-    (letfn [(along [st x hops n]
-              (if-let [h (first hops)]
-                (let [f (pattern-edge p st [(:from h) (:o h) (:to h)] h (sym "r" n) (sym "in" n)
-                                      #(along % (sym "in" n) (rest hops) (inc n)))]
-                  (if (true? f) true (list 'let [(sym "r" n) (list (:from h) x)] f)))
-                (let [fs (remove true? (for [[o t] (sort-by (comp str key) (get graph s))]
-                                         (pattern-edge p st [s o t] (outcome-hop ctx s o) (sym "r" n) (sym "in" n)
-                                                       (constantly true))))]
-                  (if (empty? fs) true (list 'let [(sym "r" n) (list s x)] (and* fs))))))]
-      (pattern-proc p (temporal/init p) {:kind :step :step (ffirst (:behaviour-graph (:e ctx)))} 'in
-                    #(along % 'in path 1)))))
+    (letfn [(at [st s x n seen]
+              (let [fs (remove true? (for [[o t] (sort-by (comp str key) (get graph s))]
+                                       (pattern-edge p st [s o t] (outcome-hop ctx s o) (sym "r" n) (sym "in" n)
+                                                     (fn [st2] (if (or (contains? seen t) (not (toward t)) (nested? t))
+                                                                 true
+                                                                 (at st2 t (sym "in" n) (inc n) (conj seen t)))))))]
+                (if (empty? fs) true (list 'let [(sym "r" n) (list s x)] (and* fs)))))]
+      (let [entry (ffirst (:behaviour-graph e))]
+        (pattern-proc p (temporal/init p) {:kind :step :step entry} 'in
+                      #(if (toward entry) (at % entry 'in 1 #{entry}) true))))))
 
 (defn- paths-to
   "The paths from the first step to s, for a pattern law: {:paths [..]}
@@ -1393,11 +1411,10 @@
       (any-chained? ctx) {:none "the steps call each other, so a run is not a walk of the graph"}
       (:loop a) {:walk (str "leads-to may wait round the loop " (str/join " -> " (:loop a)))}
       (some :walk reached) {:walk (some :walk reached)}
-      :else (let [fs (distinct (remove true? (for [[s {:keys [paths]}] (map vector steps reached), path paths]
-                                               (pattern-path ctx p path s))))]
-              (if (empty? fs)
+      :else (let [f (pattern-tree ctx p steps)]
+              (if (true? f)
                 {:holds "no run that finishes reaches where it could break it"}
-                {:prop (list 'forall ['in (entry-type (:e ctx))] (if (next fs) (cons 'and fs) (first fs)))})))))
+                {:prop (list 'forall ['in (entry-type (:e ctx))] f)})))))
 
 (defn pattern-readings
   "How each temporal pattern of e is checked: [{:name :p :analysis

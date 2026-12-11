@@ -185,3 +185,43 @@
                      "a law that walks runs from :in, as a run may break it at `circle`, and a loop leads to it, circle -> circle, so it is only tested"))
   (is (str/includes? (spec/plan 'writ.spec-demo.signup-runs-broken-spec)
                      "    signup#once   (once fetch-profile)\n      broken by the graph, whatever the values: parse-request :bad -> :error")))
+
+(deftest composed-pattern-laws-are-kernel-checked
+  (testing "one law of each pattern, composed from :in, through a value predicate and a scope"
+    (let [r (spec/check 'writ.spec-demo.signup-runs-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})]
+      (doseq [nm '[signup#never.2 signup#always signup#once signup#before.2 signup#after signup#leads-to.2]]
+        (is (= :kernel-checked (get-in (law r nm) [:kernel :status]))
+            (str nm " " (get-in (law r nm) [:kernel :detail]))))))
+  (testing "a walked law calls writ's walker, which the kernel route does not model"
+    (let [r (spec/check 'writ.spec-demo.descent-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})]
+      (is (= :unsupported-form (get-in (law r 'descent#leads-to) [:kernel :reason]))))))
+
+(deftest a-conjunction-in-a-predicate-is-tested-part-by-part
+  (let [e (get @spec/registry 'writ.spec-demo.signup-runs-spec)
+        prop (:prop (first (filter #(= 'signup#once (:name %)) (writ.spec.behaviour/behaviour-laws nil e))))]
+    (is (not (some #(and (seq? %) (= 'if (first %)) (seq? (second %)) (= 'and (first (second %)))
+                         (some #{'(seq (:token in__1))} (second %)))
+                   (tree-seq coll? seq prop))))))
+
+(deftest a-nested-spec-is-one-step-with-its-out-outcomes
+  (let [r (check 'writ.spec-demo.enrol-runs-spec)]
+    (is (:ok r) (:message r))
+    (is (some #(str/starts-with? % "pattern `enrol#before`, (before :writ.spec-demo.onboarding/done seat), holds over the graph")
+              (:behaviour-notes r)))
+    (is (= :tested (:status (law r 'enrol#never))))
+    (is (= :tested (:status (law r 'enrol#after))))
+    (is (some #(str/includes? % "a nested spec leads to it, so its law walks runs from :in") (:behaviour-notes r)))))
+
+(deftest where-the-steps-call-each-other-only-the-graph-decides
+  (let [r (check 'writ.spec-demo.ticket-chain-runs-spec)]
+    (is (:ok r))
+    (is (nil? (law r 'ticket-chain#never)))
+    (is (some #(= % (str "pattern `ticket-chain#never`, (never (pay (fn [s] (neg? (:paid s))))), is not checked: "
+                         "the steps call each other, so a run is not a walk of the graph"))
+              (:behaviour-notes r)))))
+
+(deftest outcome-predicates-and-a-driver
+  (let [r (check 'writ.spec-demo.ticket-desk-runs-spec)]
+    (is (:ok r) (:message r))
+    (doseq [nm '[ticket-desk#after ticket-desk#never ticket-desk#once]]
+      (is (= :proved (:status (law r nm))) (str nm)))))
