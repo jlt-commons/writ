@@ -216,6 +216,14 @@
               (get-in m [:witnesses [from t]])
               (assoc :witness (get-in m [:witnesses [from t]])))))))
 
+(defn frame-test
+  "The test that new is old but for paths, the keys or paths to keys a
+  frame lets change: everything else as it was."
+  [paths new old]
+  (if (every? keyword? paths)
+    (list '= (list* 'dissoc new paths) (list* 'dissoc old paths))
+    (list '= (list 'writ.spec/without new paths) (list 'writ.spec/without old paths))))
+
 (defn- edge-frame-laws
   "A frame: the keys the step may change, and every other key, named by
   the record or not, as it was."
@@ -228,10 +236,7 @@
          {:name (symbol (str edge ":frame"))
           :oid (str "frame." gname "." (name from) "." f sfx)
           :prop (list 'forall binders
-                      (under (if (every? keyword? paths)
-                               (list '= (list* 'dissoc call paths) (list* 'dissoc v paths))
-                               (list '= (list 'writ.spec/without call paths)
-                                     (list 'writ.spec/without v paths)))))
+                      (under (frame-test paths call v)))
           :explain (str "a " f " from " (name from) " may change only "
                         (str/join ", " (map pr-str changes))
                         ", and must keep everything else as it was")

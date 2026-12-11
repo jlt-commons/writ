@@ -195,7 +195,7 @@
   {:calls :calls :flow :flows :machine :machines :invariant :invariants
    :loop-spec :loop-specs :question :questions :assume-law :assumptions :reject :rejects
    :effects :effects :fake :fakes :shell-law :shell-laws :fault :faults :recorded :recordings :runner :runners
-   :outcomes :behaviour-outcomes})
+   :outcomes :behaviour-outcomes :step-law :behaviour-step-laws})
 
 (defn- register-refine
   "e with refinement v: one the spec writes stands over a constructor's."
