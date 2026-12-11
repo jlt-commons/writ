@@ -401,9 +401,11 @@
 (defn- outcome-values
   "{:errors :unchecked} of outcome position p, at where, of a step
   entered at entry [position where], of the run of e."
-  [{:keys [sns e digested?] :as ctx} p where entry]
+  [{:keys [sns e digested? laws] :as ctx} p where entry]
   (let [o (:outcome p)
-        ls (filter #(or (nil? (:outcome %)) (= o (:outcome %))) (step-value-laws sns e (:step p)))]
+        k [sns (:step p)]
+        all (or (get @laws k) (get (swap! laws assoc k (vec (step-value-laws sns e (:step p)))) k))
+        ls (filter #(or (nil? (:outcome %)) (= o (:outcome %))) all)]
     (reduce (fn [acc l]
               (let [{:keys [error unchecked]} (law-finding digested? l p where entry)]
                 (cond error (update acc :errors conj error)
@@ -414,7 +416,8 @@
 
 (defn- values-of
   "{:errors [msg] :unchecked [[law where why]] :entered} of positions ps
-  of a run of e (ctx: :sns :e :digested?), where prefix places them."
+  of a run of e (ctx: :sns :e :digested?, and :laws, an atom of each
+  step's laws as they are made), where prefix places them."
   ([ctx ps prefix] (dissoc (values-of ctx ps prefix {}) :entered))
   ([ctx ps prefix entered]
    (reduce
@@ -456,8 +459,9 @@
   step laws its values break: {:errors [msg] :open [msg] :unchecked
   [msg]}, open the patterns it does not decide, unchecked the laws on
   values it did not keep.  A digested run's values are no values to a
-  predicate: patterns take them every way, and laws leave them."
-  [e r]
+  predicate: patterns take them every way, and laws leave them.  laws
+  is an atom of the step laws made so far, shared across runs."
+  [e r laws]
   (let [target (:target e)
         shown (run-shown r target)
         ps (normal (:trace r))
@@ -466,7 +470,7 @@
         pv (when (empty? errors)
              (pattern-verdicts e (if (:digested r) (without-values ps) ps)
                                (when done? [(second ex) (:v (peek ps))])))
-        vals (values-of {:sns (:writ.spec/ns e) :e e :digested? (boolean (:digested r))} ps "")
+        vals (values-of {:sns (:writ.spec/ns e) :e e :digested? (boolean (:digested r)) :laws laws} ps "")
         cut (when-not done? (str " (cut short" (when (:error r) (str " by " (pr-str (:error r)))) ")"))]
     {:errors (vec (concat (map #(str shown ": " %) errors)
                           (for [[nm form v why] pv :when (= :violated v)]
@@ -485,17 +489,18 @@
   :unchecked the step laws on values the run did not keep, which are
   not passed."
   [e runs]
-  (vec
-    (for [r runs
-          :let [target (:target e)
-                {:keys [errors open unchecked]}
-                (if (= target (:run r target))
-                  (run-errors e r)
-                  {:errors [(str (run-shown r target) " is of `" (:run r) "`, not of `" target "`, the spec's target")]})
-                st (cond (seq errors) :failed (seq open) :inconclusive :else :ok)]]
-      (cond-> {:run (select-keys r [:run :in]) :status st}
-        (not= :ok st) (assoc :errors (into errors open))
-        (seq unchecked) (assoc :unchecked unchecked)))))
+  (let [laws (atom {})
+        target (:target e)]
+    (vec
+      (for [r runs
+            :let [{:keys [errors open unchecked]}
+                  (if (= target (:run r target))
+                    (run-errors e r laws)
+                    {:errors [(str (run-shown r target) " is of `" (:run r) "`, not of `" target "`, the spec's target")]})
+                  st (cond (seq errors) :failed (seq open) :inconclusive :else :ok)]]
+        (cond-> {:run (select-keys r [:run :in]) :status st}
+          (not= :ok st) (assoc :errors (into errors open))
+          (seq unchecked) (assoc :unchecked unchecked))))))
 
 (defn check-recorded
   "Each call of the spec's recorded files, [{:call c :status :errors}],
