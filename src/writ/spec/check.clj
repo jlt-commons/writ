@@ -39,7 +39,6 @@
              written-weakenings]]
             [writ.spec.trials :refer [more-trials vet]]
             [writ.spec.behaviour :as behaviour]
-            [writ.spec.returns :refer [target-defns]]
             [writ.spec.probe :refer [component-reach coverage-notes install-check-probes probe-tie-sorts
              tie-flips tie-trials with-coverage-notes]]))
 
@@ -210,16 +209,12 @@
   else with :open-outcomes, the steps whose outcomes the code does not
   show, and :router, the driver fn that routes the graph."
   [st e]
-  (let [errs (when (:ok st) (seq (behaviour/graph-errors e (set (keys (:defns st))))))
-        defns (when (and (:ok st) (not errs) (:behaviour-graph e)) (target-defns (:target e)))
-        reading (when defns (behaviour/outcome-reading e defns (refines-of e)))
-        routed (when (and defns (empty? (:errors reading))) (behaviour/routing e defns))]
-    (cond errs {:ok false :error (str/join "\n" errs)}
-          (seq (:errors reading)) {:ok false :error (str/join "\n" (:errors reading))}
-          (seq (:errors routed)) {:ok false :error (str/join "\n" (:errors routed))}
+  (let [{:keys [errors open routing]} (when (and (:ok st) (:behaviour-graph e))
+                                        (behaviour/code-reading e (set (keys (:defns st)))))]
+    (cond (seq errors) {:ok false :error (str/join "\n" errors)}
           :else (cond-> st
-                  (seq (:open reading)) (assoc :open-outcomes (:open reading))
-                  (= :driver (:kind routed)) (assoc :router (:fn routed))))))
+                  (seq open) (assoc :open-outcomes open)
+                  (= :driver (:kind routing)) (assoc :router (:fn routing))))))
 
 (defn- step-fn?
   "Is defn nm, or the fn it is an arity of, a step of e's behaviour graph?

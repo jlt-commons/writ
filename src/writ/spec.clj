@@ -132,7 +132,18 @@
 (def call-graph calls/call-graph)
 (def effects-of effects-ns/effects-of)
 (def without graph/without)
-(def mermaid graph/mermaid)
+(defn mermaid
+  "A mermaid diagram (writ.spec.graph/mermaid).  A behaviour spec's graph,
+  given its namespace alone or with {:graph g}, g its graph's name, is
+  drawn as a stateDiagram-v2 (writ.spec.behaviour/diagram)."
+  ([ns-sym] (mermaid ns-sym {}))
+  ([ns-sym opts]
+   (require ns-sym)
+   (let [e (get @registry ns-sym)]
+     (if (and (:behaviour-graph e) (not (:machine opts)) (not (:target opts))
+              (or (nil? (:graph opts)) (= (:graph opts) (behaviour/graph-name e))))
+       (behaviour/diagram e)
+       (graph/mermaid ns-sym opts)))))
 (def elicit plan/elicit)
 (def plan plan/plan)
 (def sample fit/sample)
