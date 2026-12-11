@@ -25,7 +25,7 @@
             [writ.spec.adequacy :refer [*named-only* *target-originals* adequacy mutants named-wrong]]
             [writ.spec.calls :refer [check-calls check-flows check-machine machine-prop reachable]]
             [writ.spec.graph :refer [default-depth graph-edges graph-flow-errors
-             graph-obligations graph-rule-errors graph-runs graph-start-errors guard-draws
+             graph-rule-errors graph-runs graph-start-errors guard-draws
              invariant-errors vacuous-invariants]]
             [writ.spec.plan :refer [tenv-of]]
             [writ.spec.fit :refer [code-seeds compared-fields field-literals type-env-of]]
@@ -265,7 +265,7 @@
       (into (vec laws))
       (into (generated/spec-laws e))
       (into (component-laws e))
-      (into (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))
+      (into (generated/graph-laws e refs))
       (into (behaviour/behaviour-laws spec-ns e opts))))
 
 (defn- numeric-fns-of
@@ -304,7 +304,7 @@
   name, f:total, which a proof takes as f's totality."
   [e laws]
   (doseq [{:keys [name]} laws
-          :when (or (generated/generated-name? (keys (:anns e)) name)
+          :when (or (generated/generated-name? e name)
                     (re-matches #".+:total" (str name)))]
     (fail! "law `" name "` takes the name of a law writ generates; name it otherwise")))
 

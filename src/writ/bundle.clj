@@ -12,6 +12,7 @@
   again, so a bundle that names them fails without it."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
+            [clojure.string :as str]
             [writ.canonical :as canonical]
             [writ.hash :as hash]
             [writ.loop :as loop]
@@ -351,7 +352,7 @@
   (let [props (law-props bundle)
         expected (merge (:spec gen) (:deferred gen))
         refuse (fn [law why] (failure :generated-law-mismatch {:law law :reason why}))
-        fs (keys (get-in bundle [:static :env :anns]))]
+        env (get-in bundle [:static :env])]
     (or (first (for [[n p] (:deferred gen)
                      :when (not= p (get props n ::none))]
                  (refuse n (if (contains? props n)
@@ -362,8 +363,38 @@
                  (refuse n (str "law " n " does not state the law the spec gives"))))
         (first (for [n (keys props)
                      :when (and (not (contains? expected n))
-                                (or (generated/generated-name? fs n) (re-matches #".+:total" (str n))))]
+                                (or (generated/generated-name? env n) (re-matches #".+:total" (str n))))]
                  (refuse n (str "law " n " takes the name of a generated law the source and spec do not give")))))))
+
+(defn- source-text
+  "The text of namespace ns's source on the classpath, or nil."
+  [ns]
+  (when ns
+    (let [base (-> (name ns) (str/replace "-" "_") (str/replace "." "/"))]
+      (some-> (or (io/resource (str base ".clj")) (io/resource (str base ".cljc"))) slurp))))
+
+(defn- verify-sources
+  "The bundle's sources held to the ones on the classpath: {:checked [k
+  …] :unchecked [k …]}, k :target, :spec or :proof, those found and those
+  not; or the refusal, when one found is not the source the bundle was
+  made from (its sha256 is not the bundle's)."
+  [bundle]
+  (let [nss {:target (:target bundle) :spec (:spec bundle)
+             :proof (get-in bundle [:static :env :writ.spec/proof :ns])}
+        found (into {} (for [[k h] (sort-by key (:sources bundle))
+                             :when h
+                             :let [text (source-text (get nss k))]
+                             :when text]
+                         [k (hash/sha256 text)]))
+        changed (first (filter (fn [[k h]] (not= h (get-in bundle [:sources k]))) found))]
+    (if changed
+      (failure :source-changed
+               {:source (key changed) :ns (get nss (key changed))
+                :reason (str "the source of " (get nss (key changed))
+                             " is not the one the bundle was made from")})
+      {:checked (vec (sort (keys found)))
+       :unchecked (vec (sort (remove (set (keys found))
+                                     (keep (fn [[k h]] (when h k)) (:sources bundle)))))})))
 
 (defn- verify-generated
   "nil when the bundle's generated laws are the ones its target's source
@@ -408,11 +439,16 @@
           context (replay-context bundle)]
       (if-not (:ok dependencies)
         dependencies
-        (let [contracts (verify-contracts bundle)]
+        (let [sources (verify-sources bundle)
+              contracts (when-not (false? (:ok sources)) (verify-contracts bundle))]
           (cond
+            (false? (:ok sources)) sources
             (not (:ok contracts)) contracts
             :else (or (verify-generated bundle)
-                      (verify-laws bundle dependencies assumptions contracts context))))))))
+                      (let [r (verify-laws bundle dependencies assumptions contracts context)]
+                        (cond-> r
+                          (:ok r) (assoc :sources-checked (:checked sources)
+                                         :sources-unchecked (:unchecked sources)))))))))))
 
 (defn verify
   "Replay the bundle at a path, or a bundle value, and check its kernel

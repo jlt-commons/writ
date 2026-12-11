@@ -9,7 +9,7 @@
   (:require [clojure.string :as str]
             [writ.arity :as arity]
             [writ.hash :as hash]
-            [writ.spec.graph :refer [ensures-laws total-laws]]
+            [writ.spec.graph :refer [ensures-laws graph-obligations total-laws]]
             [writ.spec.laws :refer [qualify]]
             [writ.spec.prop :refer [desugar eliminate-exists]]
             [writ.spec.prove :refer [prover-prop]]
@@ -27,17 +27,22 @@
   [e]
   (into (ensures-laws e) (total-laws e)))
 
+(defn graph-laws
+  "The obligations of each of the spec's graphs, refs its refinements."
+  [e refs]
+  (vec (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e))))
+
 (def ^:private env-keys
-  "What of a spec's entry the static check and spec-laws read."
+  "What of a spec's entry the static check, spec-laws and graph-laws read."
   [:target :anns :data :contracts :laws :loop-specs :records :assumes :refines
-   :writ.spec/uses-refines :clauses :writ.spec/uses-data])
+   :writ.spec/uses-refines :clauses :writ.spec/uses-data :graphs :invariants])
 
 (defn env
   "The part of spec entry e the generated laws are made from, as data."
   [e]
   (-> (select-keys e env-keys)
       (update :laws #(mapv (fn [l] (select-keys l [:name :prop])) %))
-      (assoc :writ.spec/proof (select-keys (:writ.spec/proof e) [:decreases-via]))))
+      (assoc :writ.spec/proof (select-keys (:writ.spec/proof e) [:decreases-via :ns]))))
 
 (defn evidence
   "What a bundle carries to make its generated laws again: the target's
@@ -87,23 +92,24 @@
           static (static-check e)]
       (if-not (:ok static)
         {:ok false :error :static-check-failed :detail {:message (:error static)}}
-        (let [ctx {:names (:names ev) :refs (refines-of e) :spec-ns spec-ns :target target
+        (let [refs (refines-of e)
+              ctx {:names (:names ev) :refs refs :spec-ns spec-ns :target target
                    :arities (arity/call-arities target defs)}
               props (fn [laws] (into {} (map (fn [l] [(:name l) (stated-prop (:prop l) ctx)])) laws))]
           {:ok true
            :deferred (props (termination-laws e static))
-           :spec (props (spec-laws e))})))))
+           :spec (props (into (spec-laws e) (graph-laws e refs)))})))))
 
 (defn generated-name?
-  "Whether law name n is of the form writ gives a generated law of one of
-  the fns fs: f:total, f:ensures, f:decreases:N, f:requires:N, f:nat:N:i
-  or f:loop-decreases:N."
-  [fs n]
-  (let [s (str n)]
+  "Whether law name n is of a form writ gives the generated laws of spec
+  entry e: f:total, f:ensures, f:decreases:N, f:requires:N, f:nat:N:i or
+  f:loop-decreases:N of a signed fn f, or g:… of one of its graphs g."
+  [e n]
+  (let [s (str n)
+        under (fn [x] (let [p (str x ":")] (when (str/starts-with? s p) (subs s (count p)))))]
     (boolean
-      (some (fn [f]
-              (let [p (str f ":")]
-                (and (str/starts-with? s p)
-                     (re-matches #"total|ensures|(decreases|requires|loop-decreases):\d+|nat:\d+:\d+"
-                                 (subs s (count p))))))
-            fs))))
+      (or (some (fn [f]
+                  (when-let [rest (under f)]
+                    (re-matches #"total|ensures|(decreases|requires|loop-decreases):\d+|nat:\d+:\d+" rest)))
+                (keys (:anns e)))
+          (some #(under (first %)) (:graphs e))))))

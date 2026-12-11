@@ -7,7 +7,8 @@
             [writ.bundle :as bundle]
             [writ.canonical :as canonical]
             [writ.hash :as hash]
-            [writ.spec :as spec]))
+            [writ.spec :as spec]
+            [writ.spec.generated :as generated]))
 
 (defn- reidentify [value]
   (assoc value :id (canonical/content-id (dissoc value :id))))
@@ -75,8 +76,15 @@
     (testing "rehashed, the source no longer gives the bundle's law"
       (let [v (bundle/verify (reidentify (-> b
                                              (assoc-in [:static :source] edited)
-                                             (assoc-in [:sources :target] (hash/sha256 edited)))))]
-        (is (not (:ok v)) (pr-str v))))))
+                                             (assoc-in [:sources :target] (hash/sha256 edited)))))
+            gen (generated/regenerate (assoc (:static b) :source edited)
+                                      {:target (:target b) :spec-ns (:spec b)
+                                       :source-hash (hash/sha256 edited)
+                                       :defs (keys (get-in b [:context :defs]))})]
+        (is (not (:ok v)) (pr-str v))
+        (is (:ok gen) (pr-str gen))
+        (is (not= (get-in gen [:deferred 'walk:decreases:1])
+                  (:prop (entry b 'walk:decreases:1))))))))
 
 (deftest totality-and-ensures-laws-must-state-what-the-spec-gives
   (let [b (evidence 'writ.spec-demo.termination-square-spec)]
@@ -114,3 +122,33 @@
         b (:writ.spec/proof-evidence r)]
     (is (:ok r) (:message r))
     (is (:ok (bundle/verify b)) (pr-str (bundle/verify b)))))
+
+(deftest graph-laws-must-state-what-the-graph-gives
+  (let [b (evidence 'writ.spec-demo.account-spec)]
+    (is (:ok (bundle/verify b)) (pr-str (bundle/verify b)))
+    (testing "another law's proof under a graph step's name"
+      (let [v (bundle/verify (forge b 'account:open:withdraw 'account:open:close))]
+        (is (refused-naming? v 'account:open:withdraw) (pr-str v))))
+    (testing "a graph law the graph does not give"
+      (let [extra (assoc (entry b 'account:open:close) :law 'account:open:deposit)
+            v (bundle/verify (reidentify (update b :laws conj extra)))]
+        (is (refused-naming? v 'account:open:deposit) (pr-str v))))))
+
+(deftest arity-laws-must-state-what-the-spec-gives
+  (let [b (evidence 'writ.spec-demo.arities-ensures-spec)
+        names (set (map :law (:laws b)))]
+    (is (:ok (bundle/verify b)) (pr-str (bundle/verify b)))
+    (is (contains? names 'clamp%1:ensures) (pr-str names))
+    (let [other (first (remove #{'clamp%1:ensures} (sort-by str names)))
+          v (bundle/verify (forge b 'clamp%1:ensures other))]
+      (is (refused-naming? v 'clamp%1:ensures) (pr-str v)))))
+
+(deftest a-bundle-is-refused-once-its-sources-change
+  (let [b (evidence 'writ.spec-demo.termination-square-spec)
+        v (bundle/verify b)]
+    (is (= [:proof :spec :target] (:sources-checked v)) (pr-str v))
+    (doseq [k [:target :spec :proof]]
+      (testing (str "the " (name k) " on the classpath is not the one hashed")
+        (let [v (bundle/verify (reidentify (assoc-in b [:sources k] (hash/sha256 "an earlier text"))))]
+          (is (= :source-changed (:error v)) (pr-str v))
+          (is (= k (get-in v [:detail :source])) (pr-str v)))))))
