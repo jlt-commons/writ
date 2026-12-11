@@ -376,9 +376,39 @@
   (let [defns (returns/forms-defns 'user '[(defn other [x] [:a x])
                                            (defn f [x] (case (nth (other x) 0 nil) :a [:yes 1] :b [:no 2]))])]
     (is (= #{:yes :no} (set (map :tag (returns/step-returns 'user 'f defns {:steps '#{other}}))))))
-  (testing "a step that starts steps at once and runs the join itself"
-    (is (re-find #"the steps call each other, and the graph joins steps run at once: writ reads a join only in a driver"
-                 (:error (:static (check 'writ.spec-demo.profile-page-spec {:target 'writ.spec-demo.profile-page-chain})))))))
+  (testing "a step that starts steps at once and drops the join"
+    (let [err (:error (:static (check 'writ.spec-demo.profile-page-spec {:target 'writ.spec-demo.profile-page-chain})))]
+      (is (str/includes? err "the graph sends `(join fetch-user fetch-orders)`'s :ok to `render`, but `start`, which starts the steps it joins, does not call it with what it passes on") err)
+      (is (str/includes? err "the graph sends `(join fetch-user fetch-orders)`'s :error to :failed, but no path of `start`, which starts the steps it joins, gives it") err))))
+
+;; --- where the steps call each other ---------------------------------------------------
+
+(deftest a-step-may-run-the-join-itself
+  (let [r (check 'writ.spec-demo.profile-page-spec {:target 'writ.spec-demo.profile-page-steps})]
+    (is (:ok r) (:message r))
+    (testing "start's run ends in its own outcomes, the join's, or render's"
+      (is (= :tested (:status (law r 'profile-page-steps:start)))))
+    (testing "the join's edges, each taken by a path of start's code"
+      (is (= :witnessed (:status (law r 'profile-page-steps:fetch-user&fetch-orders:ok))))
+      (is (= :witnessed (:status (law r 'profile-page-steps:fetch-user&fetch-orders:error))))
+      (is (= :tested (:status (law r 'profile-page-steps:fetch-user&fetch-orders:error:out)))))
+    (testing "render's laws compose through start's call of it"
+      (is (= :tested (:status (law r 'profile-page-steps:render))))
+      (let [p (pr-str (:prop (first (filter #(= 'profile-page-steps:render (:name %))
+                                            (bh/behaviour-laws 'writ.spec-demo.profile-page-spec
+                                                               (assoc (get @registry 'writ.spec-demo.profile-page-spec)
+                                                                      :target 'writ.spec-demo.profile-page-steps))))))]
+        (is (str/includes? p "(render ") p)
+        (is (not (str/includes? p "brun")) p))))
+  (testing "what start passes on must be what the join passes on"
+    (is (re-find #"step `start` passes `render` \[ov uv\], which is not what `\(join fetch-user fetch-orders\)` passes on"
+                 (:error (:static (check 'writ.spec-demo.profile-page-spec {:target 'writ.spec-demo.profile-page-steps-swap}))))))
+  (testing "any, raced in a step's own code"
+    (is (:ok (check 'writ.spec-demo.mirror-spec {:target 'writ.spec-demo.mirror-steps}))))
+  (testing "a step that starts only some of the steps any races"
+    ;; regression: where the steps call each other, an edge to (all ..) or (any ..) was never checked
+    (is (re-find #"the graph sends ask's :ok to \(any mirror-a mirror-b\), but no path of `ask` calls `mirror-b`"
+                 (:error (:static (check 'writ.spec-demo.mirror-spec {:target 'writ.spec-demo.mirror-steps-half})))))))
 
 (deftest the-laws-after-a-join-are-kernel-checked
   (let [r (check 'writ.spec-demo.profile-page-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})]

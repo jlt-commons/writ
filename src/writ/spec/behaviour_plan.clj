@@ -158,6 +158,8 @@
     (:loop-root r) (str "laws over any " (pr-str (:type r))
                         (when (:hyp (ffirst (:paths r))) " that meets its `at`")
                         ", what reaches it from :in and round its loop, composed, so they may be proved")
+    (:chained r) (str "laws read from the code of " (:chained r) ", which starts the steps it joins and joins them"
+                      " itself, over what reaches " (:chained r) ", composed, so they may be proved")
     (:by r) (joined-shown e step r)
     (:walk r) (str "laws walk runs from :in through the real fns, as " (:walk r)
                    ", so they are only tested; a run cut off at :depth " depth " is inconclusive, which fails")
