@@ -199,8 +199,10 @@
 (deftest a-conjunction-in-a-predicate-is-tested-as-written
   ;; the kernel route answers a seq inside and/or by its truthiness (translate/truthy-form),
   ;; so the law keeps the predicate whole; composed-pattern-laws-are-kernel-checked proves it
+  (require 'writ.spec-demo.signup-runs-spec)
   (let [e (get @spec/registry 'writ.spec-demo.signup-runs-spec)
         prop (:prop (first (filter #(= 'signup#once (:name %)) (bh/behaviour-laws nil e))))]
+    (is (some? prop))
     (is (some #(and (seq? %) (= 'if (first %)) (seq? (second %)) (= 'and (first (second %)))
                     (some #{'(seq (:token in__1))} (second %)))
               (tree-seq coll? seq prop)))))
