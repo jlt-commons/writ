@@ -9,7 +9,8 @@
             [writ.spec.static :refer [refines-of]]
             [writ.spec.surface :refer [registry]]
             [writ.spec.temporal :as temporal]
-            [writ.spec.vars :as vars]))
+            [writ.spec.vars :as vars]
+            [writ.trace :as trace]))
 
 (defn outcome-of
   "The outcome among outcomes that result r is tagged with: the head of a
@@ -305,20 +306,22 @@
   ([spec-ns x depth] (walk-from spec-ns x depth {}))
   ([spec-ns x depth fs] (first (walks-from spec-ns x depth fs))))
 
-(defn run-shown
-  "The run of spec-ns's graph from x as it reads: each step and its
-  outcome, then the outcome of the spec it ends in.  For pattern nm, of
-  a graph with steps at once, the order of a run that breaks it."
-  ([spec-ns x depth] (run-shown spec-ns x depth nil))
+(defn run-trace
+  "The run of spec-ns's graph from x, cut off at depth, as a writ.trace:
+  each step entered with its value, its outcome, and the outcome of the
+  spec it ends in.  For pattern nm, of a graph with steps at once, the
+  order of a run that breaks it (meta :order true)."
+  ([spec-ns x depth] (run-trace spec-ns x depth nil))
   ([spec-ns x depth nm]
    (let [ws (walks-from spec-ns x depth)
          p (when nm (some (fn [[n p]] (when (= nm n) p)) (pattern-names (get @registry (symbol spec-ns)))))
          pred #(try ((pred-fn (symbol spec-ns) %1) %2) (catch Throwable _ false))
          broken (when (and p (some #(some :par (:trace %)) ws))
-                  (first (keep #(temporal/breaking-order p % pred) ws)))]
+                  (first (keep #(temporal/breaking-order p % pred) ws)))
+         meta (cond-> {:spec (symbol spec-ns) :in x :depth depth} nm (assoc :pattern nm))]
      (if broken
-       (str (temporal/show-order broken) " (one order the steps run at once may take)")
-       (temporal/show-walk (first ws) depth)))))
+       (trace/order broken (cond-> (assoc meta :order true) (:end (first ws)) (assoc :end (:end (first ws)))))
+       (trace/of-walk (first ws) meta)))))
 
 (defn pattern-holds?
   "In a law: does the run of spec-ns's graph from x, each step named in

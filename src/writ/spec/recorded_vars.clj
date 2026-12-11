@@ -27,13 +27,22 @@
   (when-let [why (:unread (get (bvars/step-effects e) step))]
     (str "`" step "` touches the spec's vars in a way writ does not model (" why ")")))
 
+(defn vars-at
+  "The values of e's vars a run recorded at position p, each under its
+  name as a symbol key of the state (writ.trace), as the laws read them
+  ({:cash 100}); nil when it recorded not all of them."
+  [e p]
+  (let [names (map first (bvars/declared e))]
+    (when (and (seq names) (every? #(contains? p %) names))
+      (into {} (for [n names] [(keyword (name n)) (get p n)])))))
+
 (defn- touches? [fx step] (not= :pure (:mode (get fx step) :pure)))
 
 (defn unkept
   "Why the run did not keep the vars step reads or updates, at its entry
   position ep or its outcome position p, else nil; fx is step-effects."
-  [fx step ep p]
-  (when (and (touches? fx step) (not (and (contains? ep :vars) (contains? p :vars))))
+  [e fx step ep p]
+  (when (and (touches? fx step) (not (and (vars-at e ep) (vars-at e p))))
     (str "the run did not keep the values of the spec's vars `" step "` touches")))
 
 (defn replayed
@@ -47,11 +56,11 @@
     (if-not (touches? fx step)
       [(f) nil]
       (vars/with-vars*
-        (mapv (fn [v] [v (get (:vars ep) (keyword (name (symbol v))))]) vs)
+        (mapv (fn [v] [v (get (vars-at e ep) (keyword (name (symbol v))))]) vs)
         (fn []
           (let [now (f)
                 ks (map keyword (keys (:updates (get fx step))))
                 left (select-keys (vars/values-of vs) ks)
-                want (select-keys (:vars p) ks)]
+                want (select-keys (vars-at e p) ks)]
             [now (when (not= want left)
                    (str "leaves the vars at " (pr-str left) ", not " (pr-str want)))]))))))

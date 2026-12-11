@@ -12,15 +12,17 @@
   to *resources* while the run is, branches included, for the steps
   that need a connection, a clock or a config.
 
-  Every run makes a trace, the run as the graph reads it, which rides on
-  the result (trace-of) and goes to the :record fn, else *record*.  A
+  Every run makes a trace, the run as the graph reads it in writ's one
+  trace format (writ.trace), which rides on the result (trace-of) and
+  goes to the :record fn, else *record*.  A
   spec's `recorded` holds such traces to the graph and its temporal
   patterns.  Nothing in writ needs this namespace: a program that routes
   its own graph is checked as it is."
   (:require [clojure.edn :as edn]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-run :as brun]
-            [writ.spec.vars :as vars]))
+            [writ.spec.vars :as vars]
+            [writ.trace :as trace]))
 
 (def ^:dynamic *resources*
   "The resources of the run under way: what `run` was given."
@@ -32,15 +34,18 @@
   nil)
 
 (defn trace-of
-  "The trace of the run whose result is r: {:run target :in input
-  :trace [position ...] :end [outcome value]}, and :digested true when
-  its values went through a :digest fn.  A position is
-  {:step s :v x} (s entered on x), {:step s :outcome o :v v} (s gave o,
-  passing on v; with :own, s's own value, where `passes` makes v of it), {:out o :v v} (the run ended in o), or {:par [trace
-  ...]}, the branches `all` ran at once, or the steps `any` raced, each
-  a vector of positions.  A nested spec's outcome carries its own run
-  as :nested.  Where the spec declares `vars`, a step's positions carry
-  :vars, their values as it was entered and as it gave its outcome."
+  "The trace of the run whose result is r, a writ.trace: meta {:source
+  :writ.run :kind :run :target target :in input :end [outcome value]},
+  :digested true when its values went through a :digest fn, :error
+  when it stopped short; states each step entered with the value it
+  was given, the outcome it gave with the value passed on, the outcome
+  the run ended in, and {:kind :par :branches [...]} for the branches
+  `all` ran at once or the steps `any` raced.  Where `passes` makes
+  what an edge hands on, an outcome state's :own is the step's own
+  value.  A nested spec's outcome state carries its own run's trace as
+  :nested.  Where the spec declares `vars`, the trace's :vars names
+  them and each step's states carry their values, each under its name,
+  as the step was entered and as it gave its outcome."
   [r]
   (:writ.run/trace (meta r)))
 
@@ -87,13 +92,15 @@
   ((or (:digest opts) identity) v))
 
 (defn- pos
-  "Position p of a run, its value v kept unless the digest is :none, and
-  with the values of the spec's vars now as :vars, when it declares any."
+  "Position p of a run, its value v kept unless the digest is :none, and,
+  for a step's, the values of the spec's vars now, each under its name,
+  when it declares any."
   [m p v]
   (if (= :none (get-in m [:opts :digest]))
     p
     (cond-> (assoc p :v (digest m v))
-      (and (:step p) (seq (:vars m))) (assoc :vars (digest m (vars/values-of (:vars m)))))))
+      (and (:step p) (seq (:vars m)))
+      (into (for [[k x] (vars/values-of (:vars m))] [(symbol (name k)) (digest m x)])))))
 
 (defn- count-up
   "Run w with one more step taken; stops it past the depth limit."
@@ -186,6 +193,8 @@
   [{:keys [entry steps target] :as m} x]
   (let [d (get-in m [:opts :digest])
         w (cond-> {:run target :trace [] :n 0}
+            ;; the names of the vars each step's positions carry
+            (seq (:vars m)) (assoc :vars (mapv #(symbol (name (symbol %))) (:vars m)))
             (not= :none d) (assoc :in (digest m x))
             (and d (not= :none d)) (assoc :digested true))
         [w o v] (take-step m w entry x false)]
@@ -206,14 +215,14 @@
   :depth, the most steps a run may take (no limit by default); :record,
   a fn given the trace of every run, finished or not (default
   *record*); :digest, a fn of each value the trace keeps, or :none to
-  keep none."
+  keep none.  A trace is a writ.trace (trace-of)."
   ([target resources input] (run target resources input {}))
   ([target resources input opts]
    (let [[spec-ns e] (or (bgraph/spec-of target)
                          (throw (ex-info (str "writ.run: " (bgraph/spec-problem target)) {:writ.run/of target})))
          m (assoc (brun/machine-of spec-ns e #{}) :target target :opts opts)
          record (or (:record opts) *record*)
-         done #(when record (record (dissoc % :n)))]
+         done #(when record (record (trace/from-run %)))]
      (binding [*resources* resources]
        (let [w (try (execute m input)
                     (catch Throwable ex
@@ -221,11 +230,12 @@
                         (done (assoc (or w {:run target :trace []}) :run target :error (or (ex-message ex) (str ex))))
                         (throw ex))))]
          (done w)
-         (with-meta (:end w) {:writ.run/trace (dissoc w :n)}))))))
+         (with-meta (:end w) {:writ.run/trace (trace/from-run w)}))))))
 
 (defn record-runs
-  "Call thunk with every run it makes appended to the EDN vector at
-  path, for a spec's `recorded` to check; returns what thunk returns."
+  "Call thunk with every run it makes appended, as a writ.trace, to the
+  EDN vector at path, for a spec's `recorded` to check; returns what
+  thunk returns."
   [path thunk]
   (let [log (atom [])]
     (try

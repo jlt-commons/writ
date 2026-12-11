@@ -10,7 +10,8 @@
             [writ.spec.behaviour-run :as brun]
             [writ.spec.temporal :as temporal]
             [writ.spec.returns :as returns]
-            [writ.spec.surface :refer [registry]]))
+            [writ.spec.surface :refer [registry]]
+            [writ.trace :as trace]))
 
 (def ^:private n (atom 0))
 
@@ -319,7 +320,9 @@
       (is (= :failed (:status (law r 'profile-page#before))))
       (testing "the failure shows the order that breaks it"
         (is (re-find #"start :ok -> fetch-orders starts -> fetch-user :ok -> fetch-orders :ok .* \(one order the steps run at once may take\)"
-                     (:run (law r 'profile-page#before))))))))
+                     (trace/show (:run (law r 'profile-page#before)))))
+        (is (= :counterexample (get-in (law r 'profile-page#before) [:run :meta :kind])))
+        (is (true? (get-in (law r 'profile-page#before) [:run :meta :order])))))))
 
 ;; --- any: the first to finish goes on --------------------------------------------------
 

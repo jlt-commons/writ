@@ -22,7 +22,8 @@
   pattern over the graph alone where it can (analyze); writ.spec.behaviour
   makes the laws for the rest."
   (:require [clojure.string :as str]
-            [writ.spec.calls :refer [find-cycle reachable]]))
+            [writ.spec.calls :refer [find-cycle reachable]]
+            [writ.trace :as trace]))
 
 ;; --- the forms ----------------------------------------------------------------------
 
@@ -430,17 +431,6 @@
       (recur prev (if label (cons label acc) acc))
       (vec acc))))
 
-(defn show-run
-  "A run as it reads: each step and its outcome, then where the last
-  outcome leads, `parse-request :ok -> validate-session :authorized ->
-  :done`; a step that gives one outcome several times running is shown
-  once, with the count."
-  [hops end]
-  (str/join " -> " (concat (for [run (partition-by identity hops)
-                                 :let [[s o] (first run)]]
-                             (str s " " o (when (next run) (str " (" (count run) " times)"))))
-                           (when end [(str end)]))))
-
 (defn- pending-cycle
   "A loop of the product whose window waits on every node: a run that
   goes round it forever never meets leads-to's second event."
@@ -448,6 +438,15 @@
   (let [pending? (fn [[_ st]] (and (not (:bad st)) (end-bad? p st)))
         es (for [[a o b] edges :when (and (pending? a) (pending? b))] [a o b])]
     (first (keep #(find-cycle es %) (filter pending? (keys nodes))))))
+
+(defn- lasso
+  "The trace of a run that comes to the loop of nodes cyc ([n .. n]) of
+  product x and goes round it forever."
+  [{:keys [nodes edges]} cyc]
+  (let [labels (keep (fn [[a b]] (some (fn [[x l y]] (when (and (= x a) (= y b)) l)) edges))
+                     (partition 2 1 cyc))
+        pre (path-to nodes (first cyc))]
+    (trace/path (into pre labels) nil {:loop (count pre)})))
 
 (defn analyze
   "Pattern p over graph {step {outcome target}} from step entry, the
@@ -460,7 +459,11 @@
                                       the outcome a step gives
                                       (:start true when the first step's
                                       input may), :loop when leads-to may
-                                      wait forever round a loop
+                                      wait forever round a loop, and
+                                      :lasso, the run that does (a
+                                      writ.trace with :loop)
+
+  :run is s as text, and :trace the same run as a writ.trace.
 
   :broken is only claimed of an edge whose step gives that outcome for
   some input that reaches it, which its edge law checks: every way to
@@ -473,17 +476,17 @@
                             :when (and (symbol? s) (plain? s) (every? second rs))]
                         [s o (ffirst rs)]))
         some-broken (for [[[s o] rs] broken :when (some second rs)] (if (= :enter s) [o nil] [s o]))
-        loop* (when (= :leads-to (:kind p)) (pending-cycle p x))]
+        loop* (when (= :leads-to (:kind p)) (pending-cycle p x))
+        broken (fn [t] {:verdict :broken :trace t :run (trace/show t)})]
     (cond
       (and (seq start-broken) (every? true? start-broken))
-      {:verdict :broken :run (show-run [] entry)}
+      (broken (trace/path [] entry))
       forced (let [[s o node] forced
                    t (get-in graph [s o])]
-               {:verdict :broken
-                :run (show-run (conj (path-to nodes node) [s o]) (when-not (join? t) t))})
+               (broken (trace/path (conj (path-to nodes node) [s o]) (when-not (join? t) t))))
       (or (seq some-broken) (some true? start-broken) loop*)
       (cond-> {:verdict :law :steps (set (map first some-broken)) :start (boolean (some true? start-broken))}
-        loop* (assoc :loop (mapv first loop*)))
+        loop* (assoc :loop (mapv first loop*) :lasso (lasso x loop*)))
       :else {:verdict :holds}))))
 
 (defn static-errors
@@ -769,7 +772,7 @@
       chained? {:none "the steps call each other, so a run is not a walk of the graph"}
       (:concurrent env) {:walk (str "steps run at once on its runs, and " (:concurrent env)
                                     ", so it is read on every order they may run in")}
-      (:loop a) {:walk (str "leads-to may wait round the loop " (str/join " -> " (:loop a)))}
+      (:loop a) {:walk (str "leads-to may wait forever round a loop, " (trace/show (:lasso a)))}
       (some :walk reached) {:walk (some :walk reached)}
       :else (let [f (try (law-form p (assoc env :steps steps))
                          (catch clojure.lang.ExceptionInfo x
@@ -816,14 +819,6 @@
   (for [{:keys [name p how why analysis]} readings]
     {:name name :form (:form p) :how how :why why :run (:run analysis)}))
 
-(defn show-walk
-  "A walk of a behaviour graph, cut off at depth, as show-run reads it,
-  and where it stopped if not at an outcome of the spec."
-  [w depth]
-  (str (show-run (:visits w) (first (:end w)))
-       (cond (:cut-off w) (str " -> " (:cut-off w) " ... (cut off at " depth " steps)")
-             (not (:end w)) " (a result in none of the step's outcomes)")))
-
 (defn interleavings
   "The position sequences trace (a walk's :trace) stands for: each
   {:par [trace ...]} of steps run at once read in every order its
@@ -839,21 +834,6 @@
                   (concat h r)))
               [()]))]
     (take max-orders (orders trace))))
-
-(defn show-order
-  "Positions ps of a run as they read, where steps run at once: a step
-  entered and its outcome next to it as `s o`, one entered with another's
-  between as `s starts`, then the outcome it ends in."
-  [ps]
-  (loop [ps (seq ps) acc []]
-    (if-let [[x & more] ps]
-      (case (:kind x)
-        :step (if (and (= :outcome (:kind (first more))) (= (:step x) (:step (first more))))
-                (recur (rest more) (conj acc (str (:step x) " " (:outcome (first more)))))
-                (recur more (conj acc (str (:step x) " starts"))))
-        :outcome (recur more (conj acc (str (:step x) " " (:outcome x))))
-        :end (recur more (conj acc (str (:out x)))))
-      (str/join " -> " acc))))
 
 (defn breaking-order
   "The first order of walk w's positions (interleavings) that breaks

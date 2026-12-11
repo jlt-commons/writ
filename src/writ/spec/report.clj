@@ -4,7 +4,8 @@
             [clojure.string :as str]
             [writ.arity :as arity]
             [writ.lean.clj-model.reasons :as reasons]
-            [writ.spec.plan :refer [sig-str]]))
+            [writ.spec.plan :refer [sig-str]]
+            [writ.trace :as trace]))
 
 ;; --- check ---------------------------------------------------------------------
 
@@ -36,7 +37,7 @@
            "")
          "\n"
          (when explain (str "  " explain "\n"))
-         (when run (str "  the run: " run))
+         (when run (str "  the run: " (trace/show run)))
          (str/join "\n" (map (fn [[t v]] (str "  " (pr-str t) " => " v)) detail))
          (when error (str "  " error))
          (when (and original (not= original counterexample))

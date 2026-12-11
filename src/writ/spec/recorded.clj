@@ -7,8 +7,9 @@
   still gives that result.
 
   A recording may also hold whole runs of a behaviour spec's graph, as
-  writ.run makes them or the user writes them ({:run target :trace
-  [...]}, writ.run/trace-of): each run is held to the graph, every
+  writ.run makes them or the user writes them, each a writ.trace
+  (writ.run/trace-of; the map {:run target :trace [...]} writ.run made
+  before is read too): each run is held to the graph, every
   transition an edge, and to the spec's temporal patterns, a run cut
   short decided only where every continuation agrees."
   (:require [clojure.edn :as edn]
@@ -22,7 +23,8 @@
             [writ.spec.laws :refer [eval-in qualify]]
             [writ.spec.instrument :refer [unwrap! wrap!]]
             [writ.spec.surface :refer [source-url]]
-            [writ.spec.temporal :as temporal]))
+            [writ.spec.temporal :as temporal]
+            [writ.trace :as trace]))
 
 (def ^:dynamic ^:private *depth* 0)
 
@@ -328,7 +330,7 @@
                         :else :holds)]]
       [nm (:form p) v
        (case v
-         :violated (temporal/show-order (first bad))
+         :violated (trace/show (trace/order (first bad) {}))
          :inconclusive (if end
                          "the run keeps no values for its predicates, and they decide it"
                          "the run is cut short, and how it would go on decides it")
@@ -390,9 +392,9 @@
 (defn- unkept
   "Why a run keeps no value that what at outcome position p, entered
   at entry, reads (needs, of :in and :out); nil when it keeps them."
-  [digested? needs p [ep :as entry]]
+  [e digested? needs p [ep :as entry]]
   (let [missing (remove {:in (and entry (contains? ep :v)) :out (contains? p :v)
-                         :vars (and entry (contains? ep :vars) (contains? p :vars))}
+                         :vars (and entry (rvars/vars-at e ep) (rvars/vars-at e p))}
                         needs)]
     (cond digested? "the run keeps its values digested (:digest)"
           (and (= [:out] missing) (::passes-only p))
@@ -408,11 +410,11 @@
   "What law l says of outcome position p, at where, entered at entry
   [position where]: {:error msg}, {:unchecked [shown where why]} when the
   run did not keep the values it reads, or nil when it holds."
-  [digested? l p where [ep ewhere :as entry]]
+  [e digested? l p where [ep ewhere :as entry]]
   (let [at (if (= :at (:kind l)) (or ewhere where) where)]
-    (if-let [why (unkept digested? (:needs l) p entry)]
+    (if-let [why (unkept e digested? (:needs l) p entry)]
       {:unchecked [(str "`" (:name l) "`") at why]}
-      (when-let [why (value-verdict l (:outcome p) (:v ep) (:v p) (:vars ep) (:vars p))]
+      (when-let [why (value-verdict l (:outcome p) (:v ep) (:v p) (rvars/vars-at e ep) (rvars/vars-at e p))]
         {:error (str "breaks `" (:name l) "` at " at ": " (value-shown l p entry) "; " why)}))))
 
 ;; --- replaying a step on the value that entered it -----------------------------------------
@@ -477,9 +479,9 @@
   [{:keys [cache sns e digested?]} st own p where [ep :as entry]]
   (let [s (:step p)
         fx (cached cache [:var-effects sns] #(bvars/step-effects e))
-        why (or (unkept digested? #{:in} p entry)
+        why (or (unkept e digested? #{:in} p entry)
                 (cached cache [:unreplayable sns s] #(unreplayable e s))
-                (rvars/unkept fx s ep p))]
+                (rvars/unkept e fx s ep p))]
     (if why
       {:unchecked [(str "the replay of `" s "`") where why]}
       (when-let [differs (let [[now vs] (rvars/replayed e fx s ep p #(replayed st (:v ep)))]
@@ -536,7 +538,7 @@
         mine (own-view st p)
         ls (filter #(or (nil? (:outcome %)) (= o (:outcome %)))
                    (cached cache [:laws sns s] #(vec (step-value-laws cache sns e s))))
-        found (concat (map #(law-finding digested? % (if (= :out (:kind %)) p mine) where entry) ls)
+        found (concat (map #(law-finding e digested? % (if (= :out (:kind %)) p mine) where entry) ls)
                       (when fn-step?
                         [(replay-finding ctx st (when (contains? mine :v) {:v (:v mine)}) p where entry)
                          ;; a digest of the own value says nothing of what passes makes of it
@@ -639,7 +641,8 @@
      :unchecked (vec (unchecked-shown shown (:unchecked vals)))}))
 
 (defn check-runs
-  "Each run recorded of behaviour spec e's graph: [{:run {:run :in}
+  "Each run recorded of behaviour spec e's graph, a writ.trace or the
+  run map writ.run made before it: [{:run {:run :in}
   :status :errors :unchecked}], :status :ok, :failed (a transition that
   is no edge, a pattern broken, or a value that breaks its step's law)
   or :inconclusive (a pattern a run cut short does not decide);
@@ -649,7 +652,7 @@
   (let [cache (atom {})
         target (:target e)]
     (vec
-      (for [r runs
+      (for [r (map trace/as-run runs)
             :let [{:keys [errors open unchecked]}
                   (if (= target (:run r target))
                     (run-errors e r cache)
@@ -665,8 +668,12 @@
   [{:keys [recordings] :as e}]
   (when (seq recordings)
     (let [all (vec (mapcat #(edn/read-string (slurp %)) recordings))
-          {runs true calls false} (group-by #(contains? % :trace) all)]
-      (into (vec (check-calls e calls))
+          {runs true calls false} (group-by #(or (trace/trace? %) (contains? % :trace)) all)
+          {bad true runs false} (group-by #(boolean (and (trace/trace? %) (seq (trace/problems %)))) runs)]
+      (into (into (vec (check-calls e calls))
+                  (for [t bad]
+                    {:run (select-keys (trace/as-run t) [:run :in]) :status :failed
+                     :errors [(str "a recorded trace is not one: " (str/join "; " (trace/problems t)))]}))
             (when (seq runs)
               (if (bgraph/behaviour? e)
                 (check-runs e runs)

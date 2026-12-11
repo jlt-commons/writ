@@ -411,12 +411,14 @@
 
 (defn- with-run
   "Result r of a law about the runs of a behaviour graph, run-of its
-  spec and depth: when it fails, the run its counterexample takes, as
-  steps and outcomes, in place of the law's own terms."
+  spec and depth: when it fails, the run its counterexample takes, a
+  writ.trace (:run), in place of the law's own terms."
   [r {:keys [spec depth pattern]}]
   (let [x (some (fn [[k v]] (when (= "in" (str k)) v)) (:counterexample r))]
     (if (and (= :failed (:status r)) x spec)
-      (-> r (assoc :run (brun/run-shown spec x depth pattern)) (dissoc :detail))
+      (-> r (assoc :run (update (brun/run-trace spec x depth pattern) :meta assoc
+                                  :kind :counterexample :law (:law r)))
+          (dissoc :detail))
       r)))
 
 (defn- law-tested
