@@ -1063,7 +1063,9 @@ A position is a step entered (`{:step s}`), the outcome it gave
 (`{:out o}`), or `{:par [trace ...]}`, the branches of an `all` (each
 a vector of positions) or the steps an `any` raced. A join's outcome
 follows its branches as `{:step a&b :outcome o}`, and a nested spec's
-outcome carries its own run as `:nested`. `:v` is the value there: the
+outcome carries its own run as `:nested`. Where `passes` changes what
+an edge hands on, an outcome's `:v` is what the edge passes on and
+`:own` the step's own value. `:v` is the value there: the
 `:digest` option maps each value kept (to a hash or an id, say), and
 the trace then carries `:digested true`; `:digest :none` keeps none. A step that throws, or a run past
 `:depth`, records the trace so far with `:error` and no `:end`.
@@ -2000,7 +2002,10 @@ given the outcome its predicates read of its result. These are the
 predicates the step's laws use, so a recorded value is checked against
 the same definition. The steps of a nested spec's run are held to that
 spec's laws, and the steps on each branch of an `all` or `any` to
-theirs. From `test/writ/spec_demo/signup_recorded_spec.clj`:
+theirs. What a step hands to an outcome of the spec, a join's included,
+must have the shape `:out` gives that outcome (the `g:step:o:out`
+laws, with the shapes writ infers where `:out` gives none). From
+`test/writ/spec_demo/signup_recorded_spec.clj`:
 
 ```
 recorded run of writ.spec-demo.signup from {:request {:user-id 1, :token "t"}} breaks `signup:fetch-profile:found:ensures` at position 6: fetch-profile, given {:user-id 1, :token "t"}, gave :found with {:user-id 1, :token "t", :profile {:id 2}}; every input that reaches fetch-profile and gives :found must meet its ensures, ...
@@ -2016,6 +2021,42 @@ recorded run of writ.spec-demo.signup from 1: `signup:fetch-profile:found:ensure
 A digested value is no value to a predicate, so a digested run decides
 only the patterns its values do not matter to, as a run kept without
 values does.
+
+The run is replayed against the code. Each step it entered with a kept
+value is called again on that value, and must give the outcome and
+value the run recorded, so a recording taken before a change shows
+where the code now goes otherwise:
+
+```
+recorded run of writ.spec-demo.ticket-graph from {:seat 5, :paid 60} `pay` replays otherwise at position 4: given {:seat 5, :paid 60} it gave :paid with {:seat 5, :receipt 99}, but the code now gives :paid with {:seat 5, :receipt 60}
+```
+
+A step is replayed as the check runs it: a step a `step` form maps to
+other fns runs them in turn, and a step that is a state runs the
+header's `:step` fn, its outcome the state the result is in.
+
+Only a pure step is replayed. A step that does an effect (writ's
+effect inference: `:io`, `:state`, `:time`, `:random`, `:host`), that
+reads `writ.run/*resources*`, which a recording does not keep, or whose
+source writ cannot read, is not (for a mapped step, any of its fns),
+and the report says why (from
+`test/writ/spec_demo/ticket_stall.clj`):
+
+```
+recorded run of writ.spec-demo.ticket-stall from {:seat 3}: the replay of `stamp` is not checked at position 4: `stamp` does :time (stamp -> currentTimeMillis)
+```
+
+Its calls can still be held to the code through call recording, above.
+Where `passes` changes what an edge hands on, the step's laws other
+than `:out` read its own value (`:own`), the replay must give it, and
+what the edge passed on must be what `passes` makes of it; a run that
+keeps only what the edge passed on leaves the step's own laws
+unchecked, and is replayed through `passes`.
+Nested spec runs are replayed step by step; a join has no code. Last,
+the values must pass along the edges as they are: the first step is
+given the run's input, each step what the one before it passed on
+(each branch of an `all` or `any` what the step before the fork passed
+on), and the run ends with what its last step passed on.
 
 ### Effects as values
 
