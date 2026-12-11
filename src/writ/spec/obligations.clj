@@ -501,7 +501,9 @@
         (let [r (test-law ctx {:name name :prop qp} {:trials trials :seed seed :max-size max-size})]
           (if (= :failed (:status r))
             (assoc r :assumption name)
-            {:assumption name :status :held :prop qp :evidence (:status r)}))))
+            ;; the seed its trials drew, so they can be run again alike
+            (cond-> {:assumption name :status :held :prop qp :evidence (:status r)}
+              (:seed r) (assoc :seed (:seed r)))))))
     (catch Throwable ex
       {:assumption name :status :failed :why (str "assumption `" name "`: " (or (ex-message ex) (str ex)))})))
 
@@ -511,8 +513,9 @@
   them must not call the target, and is tested against the real fns.
   Each {:fn q :sig} or {:assumption name}, with :status :held or :failed
   and, when it failed, :why or a law's failure.  A law that held carries
-  :prop, qualified, for the prover to cite."
-  [e ctx publics interns target spec-ns {:keys [trials seed max-size]}]
+  :prop, qualified, for the prover to cite, and the seed its trials drew.
+  :seeds {name seed} runs a law's trials with the seed given it."
+  [e ctx publics interns target spec-ns {:keys [trials seed max-size seeds]}]
   (let [forms-of #(book/read-forms (source-url %))
         graph (delay (try (wide-graph spec-ns (forms-of spec-ns) forms-of) (catch Throwable _ {})))
         env {:ctx ctx :publics publics :interns interns :target target :spec-ns spec-ns
@@ -521,7 +524,7 @@
            (for [qs (sort-by (comp str key) (:assumes e))]
              (assumed-sig-result e target qs))
            (for [a (:assumptions e)]
-             (assumption-law-result env a))))))
+             (assumption-law-result (assoc env :seed (get seeds (:name a) seed)) a))))))
 
 (defn- reachable-from
   "Every fn of graph g that f reaches through calls."
