@@ -93,7 +93,7 @@
     (is (= {:verdict :broken :run "parse-request :bad -> :error"}
            (analyze '(once fetch-profile)))))
   (testing "left to the values: a law"
-    (is (= {:verdict :law :steps '#{fetch-profile} :start false}
+    (is (= {:verdict :law :steps '#{validate-session} :start false}
            (analyze '(never (fetch-profile (fn [s] (neg? (:user-id s))))))))))
 
 (deftest leads-to-waits-on-loops
@@ -101,3 +101,87 @@
     (is (= {:verdict :holds} (t/analyze (t/parse '(after a :done)) g 'a (constantly true))))
     (is (= :law (:verdict (t/analyze (t/parse '(leads-to a :done)) g 'a (constantly true)))))
     (is (= '[a a] (:loop (t/analyze (t/parse '(leads-to a :done)) g 'a (constantly true)))))))
+
+;; --- in a spec --------------------------------------------------------------------------
+
+(defn- check [spec-ns]
+  (require spec-ns)
+  (spec/check spec-ns {:seed 42 :adequacy false}))
+
+(defn- law [r nm] (first (filter #(= nm (:law %)) (:laws r))))
+
+(deftest what-the-graph-keeps-is-no-law-and-the-rest-are-composed
+  (let [r (check 'writ.spec-demo.signup-runs-spec)]
+    (is (:ok r))
+    (testing "kept by the graph: a note, no law"
+      (doseq [nm ["signup#before.1" "signup#never.1" "signup#leads-to.1"]]
+        (is (nil? (law r (symbol nm))))
+        (is (some #(str/starts-with? % (str "pattern `" nm "`")) (:behaviour-notes r)))))
+    (testing "decided by the values: laws composed from :in, which writ proves"
+      (doseq [nm '[signup#never.2 signup#once signup#before.2 signup#after signup#leads-to.2]]
+        (is (= :proved (:status (law r nm))) (str nm)))
+      (is (contains? #{:proved :tested} (:status (law r 'signup#always)))))))
+
+(deftest a-law-the-values-break-fails-with-its-run
+  (let [r (check 'writ.spec-demo.signup-runs-slip-spec)
+        runs {'signup#never #"^parse-request :ok -> validate-session :authorized -> fetch-profile :"
+              'signup#always #"^parse-request :ok -> "
+              'signup#once #"^parse-request :ok -> validate-session :authorized -> fetch-profile :found -> :done$"
+              'signup#before #"-> fetch-profile :"
+              'signup#after #"^parse-request :ok -> validate-session :unauthorized -> :error$"
+              'signup#leads-to #"-> fetch-profile :not-found -> :error$"}]
+    (is (not (:ok r)))
+    (doseq [[nm re] runs]
+      (testing (str nm)
+        (is (= :failed (:status (law r nm))))
+        (is (re-find re (str (:run (law r nm)))))))
+    (is (re-find #"law `signup#once` fails for\n  in = .*\n  every run must meet \(once .*\n  the run: parse-request :ok"
+                 (:message r)))))
+
+(deftest a-pattern-the-graph-breaks-is-a-static-error
+  (require 'writ.spec-demo.signup-runs-broken-spec)
+  (let [r (spec/check 'writ.spec-demo.signup-runs-broken-spec {:seed 42 :adequacy false})
+        err (:error (:static r))]
+    (is (not (:ok r)))
+    (is (str/includes? err (str "pattern `signup#never`, (never :error (after :validate-session/authorized)), is broken "
+                                "by the graph whatever the values: parse-request :ok -> validate-session :authorized "
+                                "-> fetch-profile :not-found -> :error")))
+    (is (str/includes? err "pattern `signup#once`, (once fetch-profile), is broken by the graph whatever the values: parse-request :bad -> :error"))))
+
+(deftest a-loop-makes-a-walked-law-and-a-cut-off-run-is-inconclusive
+  (let [r (check 'writ.spec-demo.descent-spec)]
+    (is (:ok r))
+    (is (= :tested (:status (law r 'descent#leads-to))))
+    (is (= :tested (:status (law r 'descent#never))))
+    (is (some #(str/includes? % "leads-to may wait round the loop circle -> circle, so its law walks runs") (:behaviour-notes r))))
+  (let [r (check 'writ.spec-demo.spiral-runs-spec)]
+    (is (= :inconclusive (:status (law r 'spiral#leads-to))))
+    (is (re-find #"took 50 steps without reaching an outcome in :out" (:why (law r 'spiral#leads-to))))
+    (testing "a cut-off run that has already broken the pattern breaks it"
+      (is (= :failed (:status (law r 'spiral#never))))
+      (is (re-find #"^launch :ok -> circle :again \(\d+ times\) -> circle \.\.\. \(cut off at 50 steps\)$"
+                   (:run (law r 'spiral#never)))))))
+
+(deftest a-pattern-belongs-in-a-behaviour-spec
+  (is (re-find #"a temporal pattern ranges over the runs of a behaviour graph"
+               (try (eval '(do (ns writ.behaviour-temporal-test.plain (:require [writ.spec :refer [spec never]]))
+                               (spec writ.spec-demo.signup {:test false})
+                               (never :error)))
+                    nil
+                    (catch Throwable e (ex-message e)))))
+  (in-ns 'writ.behaviour-temporal-test))
+
+(deftest patterns-are-obligations
+  (let [os (spec/obligations 'writ.spec-demo.signup-runs-spec)]
+    (is (some #(= "behaviour.signup.pattern.once" (:id %)) os))
+    (is (some #(= "behaviour.signup.pattern.before.1" (:id %)) os))))
+
+(deftest the-plan-shows-each-pattern-and-how-it-is-checked
+  (let [txt (spec/plan 'writ.spec-demo.signup-runs-spec)]
+    (is (str/includes? txt "\n  patterns\n    signup#before.1    (before validate-session fetch-profile)\n      holds over the graph"))
+    (is (str/includes? txt "    signup#after       (after (fetch-profile (fn [s] (= 1 (:user-id s)))) :done)\n      a law over the runs, composed from :in, so it may be proved")))
+  (require 'writ.spec-demo.descent-spec)
+  (is (str/includes? (spec/plan 'writ.spec-demo.descent-spec)
+                     "a law that walks runs from :in, as a run may break it at `circle`, and a loop leads to it, circle -> circle, so it is only tested"))
+  (is (str/includes? (spec/plan 'writ.spec-demo.signup-runs-broken-spec)
+                     "    signup#once   (once fetch-profile)\n      broken by the graph, whatever the values: parse-request :bad -> :error")))

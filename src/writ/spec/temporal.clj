@@ -222,12 +222,11 @@
 (defn- open [p st m]
   (assoc st :sc :in :w (w-step (:kind p) (w-init (:kind p)) m)))
 
-(defn step
-  "The monitor of pattern p after a position where m holds (truths)."
+(defn- scoped
+  "The monitor of pattern p after a position where m holds, by its scope."
   [p st m]
-  (let [k (:kind p)
-        in? (= :in (:sc st))
-        inside (assoc st :w (w-step k (:w st) m))]
+  (let [in? (= :in (:sc st))
+        inside (assoc st :w (w-step (:kind p) (:w st) m))]
     (case (:kind (:scope p))
       :globally inside
       :before (cond (not in?) st (:r m) (close p st :spent) :else inside)
@@ -236,6 +235,22 @@
                               in? inside
                               (and (:q m) (not (:r m))) (open p st m)
                               :else st))))
+
+(defn- settled-bad?
+  "Is the open window of st violated whatever follows: a pattern whose
+  violation nothing undoes, in a scope that counts a window left open?"
+  [p st]
+  (and (= :in (:sc st))
+       (contains? #{:never :always :before} (:kind p))
+       (contains? #{:globally :after :until} (:kind (:scope p)))
+       (w-bad? (:kind p) (:w st))))
+
+(defn step
+  "The monitor of pattern p after a position where m holds (truths).  A
+  violation is marked :bad as soon as nothing that follows can undo it."
+  [p st m]
+  (let [st' (scoped p st m)]
+    (cond-> st' (settled-bad? p st') (assoc :bad true))))
 
 (defn end-bad?
   "Is a run that ends with monitor st violated?  A window still open at
@@ -340,9 +355,13 @@
 (defn show-run
   "A run as it reads: each step and its outcome, then where the last
   outcome leads, `parse-request :ok -> validate-session :authorized ->
-  :done`."
+  :done`; a step that gives one outcome several times running is shown
+  once, with the count."
   [hops end]
-  (str/join " -> " (concat (for [[s o] hops] (str s " " o)) (when end [(str end)]))))
+  (str/join " -> " (concat (for [run (partition-by identity hops)
+                                 :let [[s o] (first run)]]
+                             (str s " " o (when (next run) (str " (" (count run) " times)"))))
+                           (when end [(str end)]))))
 
 (defn- pending-cycle
   "A loop of the product whose window waits on every node: a run that
