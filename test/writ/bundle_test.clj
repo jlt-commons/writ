@@ -51,7 +51,7 @@
 (deftest an-exported-proof-bundle-replays-independently
   (let [value (exported)
         result (bundle/verify value)]
-    (is (= 2 (:writ.bundle/schema-version value)))
+    (is (= 3 (:writ.bundle/schema-version value)))
     (is (:ok result) (pr-str result))
     (is (seq (:laws result)))
     (is (every? #(= :replayed (:status %)) (:laws result)))
@@ -90,7 +90,7 @@
 
 (deftest malformed-but-identified-bundles-are-rejected
   (is (= :invalid-bundle
-         (:error (bundle/verify (reidentify {:writ.bundle/schema-version 2})))))
+         (:error (bundle/verify (reidentify {:writ.bundle/schema-version 3})))))
   (let [value (exported)
         duplicated (reidentify (update value :laws #(conj (vec %) (first %))))]
     (is (= :invalid-bundle (:error (bundle/verify duplicated))))))
@@ -110,44 +110,82 @@
              checkout:total checkout:keeps-requires]
            (mapv :law (:laws result))))))
 
-(deftest alpha-equivalent-alias-laws-are-checked-references
-  (let [value (exported)
-        referenced (get-in value [:laws 0])
-        alias {:law 'alias/of-first
-               :kind :alias
-               :of (:law referenced)
-               :prop (:prop (:args referenced))
-               :assumptions-used []}
-        accepted (bundle/verify (reidentify (update value :laws #(conj (vec %) alias))))]
-    (is (:ok accepted) (pr-str accepted))
-    (let [rejected (bundle/verify
-                    (reidentify
-                     (update value :laws
-                             #(conj (vec %) (assoc alias :law 'alias/unknown :of 'unknown/law)))))]
-      (is (not (:ok rejected)))
-      (is (= :alias-rejected (:error rejected))))))
+(defn- checked-bundle [spec-ns]
+  (let [path (str ".target/bundle-" spec-ns "-" (System/nanoTime) ".edn")]
+    (spec/check spec-ns {:seed 42 :cache false :parallel false :bundle path})
+    (edn/read-string (slurp path))))
 
-(deftest aliases-accept-renamed-assumption-backed-and-refined-propositions
-  (let [path (str ".target/alias-assumptions-" (System/nanoTime) ".edn")
-        _ (spec/check 'writ.spec-demo.slug-spec
-                      {:seed 42 :cache false :parallel false :bundle path})
-        value (edn/read-string (slurp path))
-        referenced (get-in value [:laws 0])
-        prop (get-in referenced [:args :prop])
-        x (first (second prop))
-        alias {:law 'alias/renamed :kind :alias :of (:law referenced)
-               :prop (proposition/subst-var prop x 'renamed)
-               :assumptions-used (:assumptions-used referenced)}]
-    (is (:ok (bundle/verify (reidentify (update value :laws #(conj (vec %) alias)))))))
-  (let [path (str ".target/alias-refined-" (System/nanoTime) ".edn")
-        _ (spec/check 'writ.spec-demo.member-spec
-                      {:seed 42 :cache false :parallel false :bundle path})
-        value (edn/read-string (slurp path))
-        referenced (get-in value [:laws 0])
-        alias {:law 'alias/refined :kind :alias :of (:law referenced)
-               :prop (get-in referenced [:args :prop])
-               :assumptions-used (:assumptions-used referenced)}]
-    (is (:ok (bundle/verify (reidentify (update value :laws #(conj (vec %) alias))))))))
+(deftest alias-laws-are-checked-references
+  ;; loop-lemma-spec's steps:loop-decreases:1 is proved as a lemma that
+  ;; says the same
+  (let [value (checked-bundle 'writ.spec-demo.loop-lemma-spec)
+        i (first (keep-indexed (fn [i e] (when (= :alias (:kind e)) i)) (:laws value)))
+        alias (get-in value [:laws i])
+        prop (:prop alias)]
+    (is (some? alias) (pr-str (mapv (juxt :law :kind) (:laws value))))
+    (is (:ok (bundle/verify value)) (pr-str (bundle/verify value)))
+    (testing "its bound variables renamed"
+      (let [x (first (second prop))
+            renamed (reidentify (assoc-in value [:laws i :prop] (proposition/subst-var prop x 'renamed)))]
+        (is (= 'forall (first prop)) (pr-str prop))
+        (is (:ok (bundle/verify renamed)) (pr-str (bundle/verify renamed)))))
+    (testing "an alias of a law that is not there"
+      (let [v (bundle/verify (reidentify (assoc-in value [:laws i :of] 'unknown/law)))]
+        (is (= :alias-rejected (:error v)) (pr-str v))))
+    (testing "an alias stating another law"
+      (let [v (bundle/verify (reidentify (assoc-in value [:laws i :prop] '(forall [n Nat] (= n n)))))]
+        (is (= :law-mismatch (:error v)) (pr-str v))))))
+
+(deftest an-alias-under-a-name-the-spec-does-not-give-is-refused
+  (doseq [spec-ns '[writ.spec-demo.slug-spec writ.spec-demo.member-spec]]
+    (let [value (checked-bundle spec-ns)
+          referenced (get-in value [:laws 0])
+          alias {:law 'alias/extra :kind :alias :of (:law referenced)
+                 :prop (get-in referenced [:args :prop])
+                 :assumptions-used (:assumptions-used referenced)}
+          v (bundle/verify (reidentify (update value :laws #(conj (vec %) alias))))]
+      (is (:ok (bundle/verify value)) (str spec-ns))
+      (is (= :law-mismatch (:error v)) (pr-str v))
+      (is (= 'alias/extra (get-in v [:detail :law])) (pr-str v)))))
+
+(deftest a-check-that-proves-nothing-makes-a-bundle-that-verifies
+  ;; calc-spec's laws are only tested: its bundle has no proof, and no
+  ;; context the proofs share
+  (let [value (checked-bundle 'writ.spec-demo.calc-spec)
+        v (bundle/verify value)]
+    (is (empty? (:laws value)))
+    (is (:ok v) (pr-str v))
+    (is (every? #{:tested} (vals (:statuses v))) (pr-str v))))
+
+(deftest a-bundle-with-contracts-and-no-law-proved-replays-its-contracts
+  ;; binders-spec proves its fns' contracts but none of its laws: the
+  ;; contracts replay in the context the check would give a law
+  (let [value (checked-bundle 'writ.spec-demo.binders-spec)
+        v (bundle/verify value)]
+    (is (empty? (:laws value)))
+    (is (seq (get-in value [:contracts :traces])))
+    (is (:ok v) (pr-str v))))
+
+(deftest termination-laws-are-needed-where-a-fn-is-taken-at-its-totality
+  (testing "nothing proved rests on an unproved termination law"
+    (let [value (checked-bundle 'writ.spec-demo.termination-false-spec)
+          v (bundle/verify value)]
+      (is (not= :proved (get-in value [:statuses 'walk:decreases:1])))
+      (is (:ok v) (pr-str v))))
+  (testing "a law taking walk at its totality stands on walk's termination laws"
+    (let [value (checked-bundle 'writ.spec-demo.termination-square-no-assumption-spec)
+          v (bundle/verify value)]
+      (is (some #(= 'walk:total (:law %)) (:laws value)))
+      (is (= :law-mismatch (:error v)) (pr-str v))
+      (is (= 'walk:decreases:1 (get-in v [:detail :law])) (pr-str v)))))
+
+(deftest a-law-a-test-refutes-carries-no-proof
+  ;; frame-unknown-spec's award-adds throws on a test, though the prover
+  ;; proves it: the bundle holds no proof of a law the check fails
+  (let [value (checked-bundle 'writ.spec-demo.frame-unknown-spec)]
+    (is (= :failed (get-in value [:statuses 'award-adds])))
+    (is (not-any? #(= 'award-adds (:law %)) (:laws value)))
+    (is (:ok (bundle/verify value)) (pr-str (bundle/verify value)))))
 
 (deftest alpha-equivalence-respects-sequential-and-destructured-bindings
   (is (proposition/alpha= '(forall [x Nat] (let [x x] x))

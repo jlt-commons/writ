@@ -58,25 +58,6 @@
    (qualify* form {:bound bound :publics target-publics :interns spec-interns
                    :target target :spec-ns spec-ns :own own})))
 
-(defn qualify-with
-  "qualify a law with no bound names, by names (spec-names, as data) in
-  place of the loaded namespaces: a bundle's law is read so."
-  [form names target spec-ns]
-  (qualify* form (assoc (select-keys names [:publics :interns :privates :aliases])
-                        :bound #{} :target target :spec-ns spec-ns :own {}
-                        :privates (set (:privates names)))))
-
-(defn spec-names
-  "What qualify reads off the loaded spec and target namespaces, as data:
-  the target's publics, the spec ns's interns, the target's private names
-  the spec ns does not resolve, and the spec's aliases."
-  [target spec-ns]
-  {:publics (set (keys (ns-publics (the-ns target))))
-   :interns (set (keys (ns-interns (the-ns spec-ns))))
-   :privates (set (filter #(nil? (try (ns-resolve (the-ns spec-ns) %) (catch Throwable _ nil)))
-                          (private-names target)))
-   :aliases (into {} (for [[a n] (ns-aliases (the-ns spec-ns))] [a (ns-name n)]))})
-
 (defn- private-var?
   "Does qualified symbol s name a private var?"
   [s]

@@ -3061,12 +3061,45 @@ A check can also write a standalone proof bundle:
 ```
 
 The bundle holds the translated prover inputs and proof traces, shared once,
-plus the contracts and the evidence of specs this one uses. Verification
-replays every contract and law through the checker. It does not load the
-project, run tests, or search for a proof or counterexample, and it rejects a
-cited lemma that was not verified earlier or named as an assumption. The
-content id detects edits, but is not itself evidence: a changed bundle with a
-recomputed id still has to replay.
+plus the contracts, the evidence of specs this one uses, what the check said
+of each law it ran (`:statuses`) and the sha256 of every source the check
+loads (`:sources`). Verification has two halves:
+
+1. It loads the spec. First each source the bundle names is held to the one
+   on the classpath (`:source-changed`, `:source-missing`), so nothing is
+   loaded that is not the code the bundle was made from. Then it requires the
+   spec namespace, its target and proof namespace, and makes every law a check
+   of the spec runs, through the check's own code
+   (`writ.spec.check/law-statements`): the written laws, lemmas, examples and
+   law families; the generated termination, `f:ensures`, `f:total` and
+   `f:keeps-requires` laws; graph obligations; and a behaviour spec's step,
+   outcome, route, loop, pattern, nested-interface, join and data-chain laws.
+   The bundle must match: its `:sources` are every namespace the check loads,
+   no more, no fewer (`:sources-mismatch`); its `:statuses` name exactly the
+   laws the check runs; each law it proves is one of them, said to be proved
+   and stating what the spec gives; each law said to be proved has a proof;
+   its assumptions are ones the spec makes, and its dependencies specs the
+   spec uses. Each proof must also replay with the arguments a check gives the
+   prover for that law, made again from the loaded code: the definitions,
+   signatures, types and flags, so a proof of other code, or of the law with
+   its totality dropped, is not passed off as this one. Any mismatch is
+   refused by name (`:law-mismatch`, `:assumption-mismatch`,
+   `:dependency-mismatch`).
+2. It replays every contract and law through the checker, as before, without
+   running a test or searching for a proof or counterexample, and rejects a
+   cited lemma that was not verified earlier or named as an assumption.
+
+Loading the spec runs its code and its target's, the way a check does:
+verify a bundle only where you would run its check. What it buys is that the
+bundle's claims are about the spec and code on the classpath, checked against
+them, not taken from the bundle. A law the check only tested is in
+`:statuses` with its status and carries no proof; verify reports it, and a
+bundle that says such a law is proved is refused. A step law the prover could
+prove only with its no-throw part dropped (the report says "it threw on no
+test (that it never throws is not proved)") replays so and is marked
+`:total-unproved` in the result. The content id detects edits, but is not
+itself evidence: a changed bundle with a recomputed id still has to match the
+spec and replay.
 
 #### Laws checked by writ's kernel
 
@@ -3237,27 +3270,23 @@ proved ones only).
 A positional shared-EDN encoding was measured on five real exports in
 `bench/bundle-baseline.edn`. It replayed correctly with comparable
 verification time, but grew the corpus from 59,487 to 137,991 bytes instead of
-meeting the 50% reduction gate, so the bundle format stayed plain EDN. Schema 2
-adds `:static`, what the generated laws are made from again (below); verify
-refuses a schema-1 bundle.
+meeting the 50% reduction gate, so the bundle format stayed plain EDN. Schema 3
+drops schema 2's `:static` (the target's source text and part of the spec,
+carried so verify could rebuild the generated laws without loading anything)
+for `:sources` of every loaded namespace, `:statuses`, `:proof` and `:depth`;
+verify refuses an earlier schema.
 
 Assumed signatures and laws are listed as assumptions, not upgraded to proofs.
 Closed or witnessed runtime evidence is listed separately as
-`:runtime-evidence`, not as a replayed proof. `:dependencies` and `:sources`
-make the evidence's origin auditable; verification rests on the bundled
-semantic inputs and traces. Where the target's, spec's or proof namespace's
-source is on the classpath, verify refuses a bundle made from another version
-of it (`:source-changed`), and reports `:sources-checked` and
-`:sources-unchecked`.
+`:runtime-evidence`, not as a replayed proof. The result lists the
+`:sources` it checked and the bundle's `:statuses`.
 
 A law writ generates says what it says by its name: `f:decreases:1` that f's
-self-call decreases its measure, `f:total` that f returns. So a bundle carries
-the target's source text (hashed as `:sources :target`) and the part of the
-spec's entry the generated laws are made from, and verify makes them again
-with the check's own static check and generators: each termination law, each
-`f:ensures` and `f:total`, each graph obligation, and each loop's evidence must
-be what they give, and no other law may take one of their names
-(`:generated-law-mismatch`, naming the law).
+self-call decreases its measure, `f:total` that f returns. Since verify makes
+every law again from the loaded spec, no law may take a generated name the
+spec does not give, and each loop's evidence must be the loop the target's
+source has. A law that takes a fn at its totality stands on that fn's
+termination laws, so each of them must be proved in the bundle.
 
 A report's `:timings` says where the check's time went, in milliseconds:
 `{:static :tests :prover :more-trials :adequacy :graphs :total}`. Each

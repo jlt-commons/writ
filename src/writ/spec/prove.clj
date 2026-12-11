@@ -114,7 +114,7 @@
   [t]
   (let [made? #(and (symbol? %) (re-find #"(%|\$loop)\d+$" (name %)))
         order (distinct (filter made? (tree-seq coll? seq t)))
-        ren (zipmap order (map-indexed (fn [i s] (symbol (str "n%" i))) order))]
+        ren (zipmap order (map-indexed (fn [i _] (symbol (str "n%" i))) order))]
     (walk/postwalk #(if (made? %) (get ren % %) %) t)))
 
 (defn- reach
@@ -557,8 +557,10 @@
       pr
       (let [pr2 (attempt-law st (dissoc r :total) lemmas replay)]
         (if (:proved pr2)
-          (update pr2 :summary str
-                  ", and it threw on no test (that it never throws is not proved)")
+          ;; proved as the law with :total dropped, which its evidence says
+          (-> (update pr2 :summary str
+                      ", and it threw on no test (that it never throws is not proved)")
+              (assoc :total-unproved true))
           (assoc pr :asked (merged-asked pr pr2)))))))
 
 (defn- law-proof-args
@@ -568,6 +570,29 @@
                [:prop :defs :tenv :own :sigs :contracts :lemmas :rets
                 :trusted-rets :component-requires :guards :hint :fuel :total :allow-vacuous :lemma :target
                 :spec-ns :assumption-contracts :assumption-lemmas :params :total-fns]))
+
+(def replayed-arg-keys
+  "The prover's arguments a law's replay is held to, as prove-laws makes
+  them from the code: all a bundle records but what a proof's search
+  picks (its lemmas, hint and fuel, and the fns its lemmas take at their
+  totality) and the contracts, which are replayed in their own right."
+  [:prop :defs :tenv :own :sigs :rets :trusted-rets :component-requires :guards
+   :total :allow-vacuous :lemma :target :spec-ns :assumption-contracts
+   :assumption-lemmas :params])
+
+(defn replay-args
+  "{law args}: what prove-laws gives the prover for each law of rs
+  ({:law :prop …}, the prop as a check runs it), as replayed-arg-keys
+  names, made from in as prove-laws is given it (but :results and :ctx)
+  and assumed, the assumptions that held ({:sigs :lemmas})."
+  [in assumed rs]
+  (let [st (-> (proof-state (assoc-in in [:opts :writ.spec/assumed] assumed))
+               ;; the contracts are not among the arguments compared
+               (assoc :contracts (delay {:rules []})))]
+    (into {} (for [r rs]
+               [(:law r) (-> (law-prover-args st r [] nil nil)
+                             (select-keys replayed-arg-keys)
+                             (update :tenv dissoc :writ.spec/refines))]))))
 
 (defn- search-repeats?
   "Would law r, citing lemmas, search as its last failed search (prior,
@@ -762,6 +787,8 @@
   says the same, or its trace; nil when it is not proved."
   [{:keys [refs spec-ns] :as st} lemmas r pr same? same]
   (when (:proved pr)
+    ;; a law proved with its :total dropped replays so
+    (let [r (cond-> r (:total-unproved pr) (dissoc :total))]
     (cond-> (cond
               (:loop-proof pr)
               {:law (:law r) :kind :loop
@@ -780,7 +807,7 @@
                :args (law-proof-args st r (vec (remove same? lemmas)))
                :trace (:trace pr)
                :assumptions-used (:assumptions-used pr)})
-      (:termination r) (assoc :termination true))))
+      (:termination r) (assoc :termination true)))))
 
 (defn- proved-step
   "A tested law r the prover proved, and the lemma it becomes."
@@ -877,8 +904,13 @@
           same (first (filter same? lemmas))
           pr (step-search st lemmas r same?)
           r (cond-> r (:profile pr) (assoc :profile (:profile pr)))
-          pr (cited-proof lemmas r same pr)]
-      (conj (step-outcome st r pr) (proof-evidence-entry st lemmas r pr same? same)))))
+          pr (cited-proof lemmas r same pr)
+          ;; evidence only of a law the outcome proves: a proof of a law a
+          ;; test refuted by a throw, or of one the prover got wrong, proves
+          ;; nothing the check stands on
+          [r* :as outcome] (step-outcome st r pr)]
+      (conj outcome (when (= :proved (:status r*))
+                      (proof-evidence-entry st lemmas r pr same? same))))))
 
 (defn- lemma-helps?
   "Can one of the lemmas fresh help prove law r?  A lemma is a rewrite
@@ -968,13 +1000,17 @@
 (defn- proof-evidence
   "The evidence of the proofs: the context they share, once, and each
   law's own."
-  [{:keys [opts evidence contracts assumed]} final]
+  [{:keys [opts evidence contracts assumed] :as st} final]
+  ;; a law's :component-requires is its own: a law taken at its totality
+  ;; has the target's :requires among them, which another law has not
   (let [context-keys [:defs :tenv :own :sigs :contracts :rets
-                      :trusted-rets :component-requires :guards :target
+                      :trusted-rets :guards :target
                       :spec-ns :assumption-contracts :assumption-lemmas]
-        context (some-> (first (filter :args @evidence))
-                        :args (select-keys context-keys)
-                        (update :tenv dissoc :writ.spec/refines))
+        ;; with no law proved, the context the contracts replay in
+        context (-> (or (:args (first (filter :args @evidence)))
+                        (law-prover-args st {:prop true} [] nil nil))
+                    (select-keys context-keys)
+                    (update :tenv dissoc :writ.spec/refines))
         laws (mapv (fn [entry]
                      (if (:args entry)
                        (update entry :args #(apply dissoc % context-keys))

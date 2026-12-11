@@ -387,10 +387,14 @@
     (is (contains? kinds 'steps:loop-decreases:1))
     (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))
     (let [dropped (update evidence :laws (fn [ls] (vec (remove #(= 'steps:loop-decreases:1 (:law %)) ls))))
-          dropped (assoc dropped :id (canonical/content-id (dissoc dropped :id)))
-          v (bundle/verify dropped)]
+          reid #(assoc % :id (canonical/content-id (dissoc % :id)))
+          v (bundle/verify (reid dropped))]
       (is (not (:ok v)))
-      (is (re-find #"steps:loop-decreases:1.*not in the bundle" (pr-str v))))))
+      (is (re-find #"steps:loop-decreases:1.*holds no proof" (pr-str v)) (pr-str v))
+      (testing "said to be only tested, the loop's measure stands on nothing"
+        (let [v (bundle/verify (reid (assoc-in dropped [:statuses 'steps:loop-decreases:1] :tested)))]
+          (is (not (:ok v)))
+          (is (re-find #"steps:loop-decreases:1.*does not hold" (pr-str v)) (pr-str v)))))))
 
 (deftest a-loop-binding-that-shadows-a-param-is-not-bound-by-its-requires
   ;; the loop's n climbs for ever; :requires bounds only the param n

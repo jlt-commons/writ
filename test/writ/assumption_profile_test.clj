@@ -83,7 +83,11 @@
         tampered (assoc tampered :id (canonical/content-id (dissoc tampered :id)))
         result (bundle/verify tampered)]
     (is (not (:ok result)))
-    (is (= :assumptions-mismatch (:error result)))))
+    ;; the context is held to the one a check gives the prover before
+    ;; anything replays
+    (is (= :law-mismatch (:error result)) (pr-str result))
+    (is (some #{:assumption-contracts :assumption-lemmas :spec-ns} (get-in result [:detail :keys]))
+        (pr-str result))))
 
 (deftest trusted-return-signatures-are-profiled-and-attested
   (let [r (spec/check 'writ.spec-demo.slug-spec

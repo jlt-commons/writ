@@ -7,8 +7,7 @@
             [writ.bundle :as bundle]
             [writ.canonical :as canonical]
             [writ.hash :as hash]
-            [writ.spec :as spec]
-            [writ.spec.generated :as generated]))
+            [writ.spec :as spec]))
 
 (defn- reidentify [value]
   (assoc value :id (canonical/content-id (dissoc value :id))))
@@ -64,27 +63,6 @@
         extra (assoc (entry b 'walk:total) :law 'walk:decreases:2)
         v (bundle/verify (reidentify (update b :laws conj extra)))]
     (is (refused-naming? v 'walk:decreases:2) (pr-str v))))
-
-(deftest the-carried-source-is-the-one-the-bundle-hashes
-  (let [b (evidence 'writ.spec-demo.termination-square-spec)
-        text (get-in b [:static :source])
-        edited (str/replace text "(walk 0)" "(walk n)")
-        v (bundle/verify (reidentify (assoc-in b [:static :source] edited)))]
-    (is (string? text))
-    (is (not= text edited))
-    (is (= :source-mismatch (:error v)) (pr-str v))
-    (testing "rehashed, the source no longer gives the bundle's law"
-      (let [v (bundle/verify (reidentify (-> b
-                                             (assoc-in [:static :source] edited)
-                                             (assoc-in [:sources :target] (hash/sha256 edited)))))
-            gen (generated/regenerate (assoc (:static b) :source edited)
-                                      {:target (:target b) :spec-ns (:spec b)
-                                       :source-hash (hash/sha256 edited)
-                                       :defs (keys (get-in b [:context :defs]))})]
-        (is (not (:ok v)) (pr-str v))
-        (is (:ok gen) (pr-str gen))
-        (is (not= (get-in gen [:deferred 'walk:decreases:1])
-                  (:prop (entry b 'walk:decreases:1))))))))
 
 (deftest totality-and-ensures-laws-must-state-what-the-spec-gives
   (let [b (evidence 'writ.spec-demo.termination-square-spec)]
@@ -145,13 +123,28 @@
 
 (deftest a-bundle-is-refused-once-its-sources-change
   (let [b (evidence 'writ.spec-demo.termination-square-spec)
-        v (bundle/verify b)]
-    (is (= [:proof :spec :target] (:sources-checked v)) (pr-str v))
-    (doseq [k [:target :spec :proof]]
-      (testing (str "the " (name k) " on the classpath is not the one hashed")
-        (let [v (bundle/verify (reidentify (assoc-in b [:sources k] (hash/sha256 "an earlier text"))))]
+        v (bundle/verify b)
+        nss '[writ.spec-demo.termination-square writ.spec-demo.termination-square-proof
+              writ.spec-demo.termination-square-spec]]
+    (is (= nss (:sources v)) (pr-str v))
+    (doseq [n nss]
+      (testing (str "the source of " n " on the classpath is not the one hashed")
+        (let [v (bundle/verify (reidentify (assoc-in b [:sources n] (hash/sha256 "an earlier text"))))]
           (is (= :source-changed (:error v)) (pr-str v))
-          (is (= k (get-in v [:detail :source])) (pr-str v)))))))
+          (is (= n (get-in v [:detail :ns])) (pr-str v)))))
+    (testing "a source the check loads, left out"
+      (let [v (bundle/verify (reidentify (update b :sources dissoc 'writ.spec-demo.termination-square-proof)))]
+        (is (= :sources-mismatch (:error v)) (pr-str v))
+        (is (= '[writ.spec-demo.termination-square-proof] (get-in v [:detail :missing])) (pr-str v))))
+    (testing "a source the check does not load"
+      (let [v (bundle/verify (reidentify (assoc-in b [:sources 'writ.spec-demo.account]
+                                                    (get (bundle/loaded-sources '[writ.spec-demo.account])
+                                                         'writ.spec-demo.account))))]
+        (is (= :sources-mismatch (:error v)) (pr-str v))
+        (is (= '[writ.spec-demo.account] (get-in v [:detail :extra])) (pr-str v))))
+    (testing "a source not on the classpath"
+      (let [v (bundle/verify (reidentify (assoc-in b [:sources 'writ.spec-demo.no-such-ns] (hash/sha256 "x"))))]
+        (is (= :source-missing (:error v)) (pr-str v))))))
 
 (deftest a-loop-law-must-carry-the-loop-the-source-has
   (let [b (evidence 'writ.spec-demo.loop-lemma-spec)
