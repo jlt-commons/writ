@@ -8,6 +8,7 @@
   is run."
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-chain :as chain]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.interface :as iface]
             [writ.spec.returns :as returns]
@@ -165,6 +166,21 @@
     (str "laws over its ann's type, " (pr-str (:type r)) ", so they may be proved")
     :else (composed-shown (:paths r))))
 
+(defn- frame-shown
+  "The lines of a step's plan for what the code says it reads and
+  changes: the keys of its input it reads, and whether what reaches it
+  brings them; per outcome, its frame (writ.spec.behaviour-chain)."
+  [{:keys [frame reads]}]
+  (str (when (seq (:keys reads))
+         (str "\n      reads " (chain/shown-keys (:keys reads))
+              (if (seq (:unshaped reads))
+                (str "; not checked against what " (str/join " and " (:unshaped reads))
+                     " passes on, whose shape writ does not know")
+                ", each brought by something that reaches it")))
+       (when (seq frame)
+         (apply str "\n      frame, what it changes of the map it is given, read from its code"
+                (for [[o f] frame] (str "\n        " o ": " (chain/show-frame f)))))))
+
 ;; --- the plan ---------------------------------------------------------------------
 
 (defn- plan-routing
@@ -231,6 +247,7 @@
            (str ", a step " (bgraph/join-shown e j) " waits for; it runs at once with the others"))
          (apply str (for [[o t] edges] (str "\n      " o " -> " t)))
          "\n      outcomes: " (step-reading e defns step edges)
+         (frame-shown st)
          (when nested?
            (str "\n      its interface, :in and :out, is checked by " (first (bgraph/spec-of step))
                 ", and what this spec says of what it hands on rests on that check: it holds only as that check does"))

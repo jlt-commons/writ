@@ -1,0 +1,127 @@
+(ns writ.behaviour-data-chain-test
+  "A behaviour spec's data chain and its steps' frames: what each step
+  changes of the map it is given, read from its code and held to its
+  `changes`; the keys each step reads, and a nested spec's :in, against
+  what reaches it; and what a driver hands on between the steps, which
+  must be a step's result as it is."
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [writ.spec :as spec]
+            [writ.spec.behaviour :as bh]
+            [writ.spec.returns :as returns]))
+
+(def ^:private n (atom 0))
+
+(defn- load-spec
+  "A fresh spec namespace holding forms; its name."
+  [& forms]
+  (let [nm (symbol (str "writ.behaviour-data-chain-test.s" (swap! n inc) "-spec"))]
+    (binding [*ns* *ns*]
+      (eval `(do (ns ~nm (:require [writ.spec :refer [~'spec ~'graph ~'outcomes ~'changes]]))
+                 ~@forms)))
+    nm))
+
+(defn- static-error [spec-ns]
+  (let [r (spec/check spec-ns {:seed 42 :adequacy false :prove false :trials 5})]
+    (when-not (:ok (:static r)) (:error (:static r)))))
+
+(defn- reads-clean?
+  "Does the code of spec-ns's target pass every static check of its
+  graph, its outcomes, its routing and its data chain?"
+  [spec-ns]
+  (let [e (get @spec/registry spec-ns)]
+    (empty? (:errors (bh/code-reading e (set (keys (returns/target-defns (:target e)))))))))
+
+(defn- step-of [spec-ns step]
+  (require spec-ns)
+  (first (filter #(= step (:step %)) (:steps (bh/describe spec-ns (get @spec/registry spec-ns))))))
+
+(def ^:private ticket-graph
+  '(graph reserve {:held pay, :taken :refused}
+          pay     {:paid issue, :short :refused}
+          issue   {:issued :booked}))
+
+(defn- ticket [target & {:as opts}]
+  (load-spec (list 'spec target (merge '{:in {:seat Int, :paid Int} :out {:booked Any, :refused Any}} opts))
+             ticket-graph))
+
+;; --- frames -------------------------------------------------------------------------
+
+(deftest a-steps-frame-is-read-from-its-code
+  (testing "per outcome, the keys a step changes of the map it is given"
+    (is (= {:found {:keys #{:profile}} :not-found {:keys #{:user-id :token :error}}}
+           (:frame (step-of 'writ.spec-demo.signup-spec 'fetch-profile))))
+    (is (= {:authorized {:keys #{}} :unauthorized {:keys #{:user-id :token :error}}}
+           (:frame (step-of 'writ.spec-demo.signup-spec 'validate-session)))))
+  (testing "a value writ cannot read leaves the frame whole, with why"
+    (is (re-find #"writ cannot read what it changes of its input from \(merge session \(record-of "
+                 (str (:whole (:found (:frame (step-of 'writ.spec-demo.signup-blend-spec 'fetch-profile)))))))))
+
+(deftest the-plan-shows-frames-and-reads
+  (let [p (str/replace (spec/plan 'writ.spec-demo.signup-spec) #"(\S) {2,}" "$1 ")]
+    (is (str/includes? p "\n      reads :user-id, each brought by something that reaches it") p)
+    (is (str/includes? p "\n      frame, what it changes of the map it is given, read from its code\n        :found: :profile\n        :not-found: :error, :token, :user-id") p)
+    (is (str/includes? p "\n        :authorized: nothing: it passes on its input as it was") p)))
+
+(deftest a-changes-cap-the-code-breaks-is-a-static-error
+  (is (re-find #"`changes fetch-profile` lets it change only :profile when it gives :found, but its code changes :token: \[:found \(assoc \(dissoc session :token\) :profile p\)\]"
+               (str (static-error 'writ.spec-demo.signup-slip-changes-spec))))
+  (testing "a cap the frame keeps is no error, and its law still runs"
+    (let [r (spec/check 'writ.spec-demo.signup-spec {:seed 42 :adequacy false})]
+      (is (:ok r) (:message r))
+      (is (contains? #{:proved :tested} (:status (first (filter #(= 'signup:fetch-profile:found:changes (:law %)) (:laws r)))))))))
+
+(deftest a-frame-writ-cannot-read-is-left-to-the-law
+  (let [s 'writ.spec-demo.signup-blend-spec
+        r (spec/check s {:seed 42 :adequacy false})]
+    (is (:ok (:static r)) (:message r))
+    (is (= :failed (:status (first (filter #(= 'signup-blend:fetch-profile:found:changes (:law %)) (:laws r)))))
+        (:message r))))
+
+;; --- the keys a step reads -------------------------------------------------------------
+
+(deftest a-key-nothing-brings-is-a-static-error
+  (testing "a step that reads what the step before it dropped"
+    (is (re-find #"step `pay` reads :paid of its input, but nothing that reaches it brings :paid: reserve's :held passes on \{:seat Int\}; it reads it in"
+                 (str (static-error (ticket 'writ.spec-demo.ticket-dropped))))))
+  (testing "the first step reads what :in does not give"
+    (let [s (load-spec '(spec writ.spec-demo.ticket-forged {:in {:seat Int} :out {:booked Any, :refused Any} :entry sell})
+                       ticket-graph)]
+      (is (re-find #"step `reserve` reads :paid of its input, but nothing that reaches it brings :paid: :in passes on \{:seat Int\}"
+                   (str (static-error s))))))
+  (testing "a key some path brings is not an error"
+    (is (reads-clean? (ticket 'writ.spec-demo.ticket-forged :entry 'sell)))))
+
+(deftest nested-specs-in-the-chain
+  (let [s (load-spec '(spec writ.spec-demo.enrol-misfed
+                        {:in {:request {:user-id Int, :token String}} :out {:done Any, :refused Any}})
+                     '(graph intake                    {:ok writ.spec-demo.onboarding}
+                             writ.spec-demo.onboarding {:done greet, :error :refused}
+                             greet                     {:greeted :done}))
+        err (str (static-error s))]
+    (testing "what reaches a nested spec must bring the keys of its :in"
+      (is (str/includes? err "`writ.spec-demo.onboarding` takes :request, by its :in, but nothing that reaches it brings :request: intake's :ok passes on {:req {:user-id Int, :token String}}") err))
+    (testing "a step after a nested spec reads only what its :out carries"
+      (is (str/includes? err "step `greet` reads :account of its input, but nothing that reaches it brings :account: writ.spec-demo.onboarding's :done passes on {:profile {:email String, :name String}}") err))))
+
+;; --- what a driver hands on ------------------------------------------------------------
+
+(deftest a-driver-hands-on-each-steps-result-as-it-is
+  (testing "invented"
+    (let [err (str (static-error (ticket 'writ.spec-demo.ticket-forged :entry 'forge)))]
+      (is (str/includes? err "`forge` passes `pay` {:seat (:seat order), :paid 100}, which holds no step's result: it invents the value the graph passes on to `pay`: ") err)))
+  (testing "altered"
+    (let [err (str (static-error (ticket 'writ.spec-demo.ticket-forged :entry 'pad)))]
+      (is (str/includes? err "`pad` passes `pay` (assoc v :paid 100), which alters the outcome value of (reserve order), where the graph passes it on as it is: ") err)
+      (is (not (str/includes? err "no path of `pad` does")) err)))
+  (testing "part of it dropped, with the code path"
+    (let [err (str (static-error (ticket 'writ.spec-demo.ticket-forged :entry 'trim)))]
+      (is (str/includes? err "`trim` returns [:refused (select-keys p [:seat])], whose value drops part of the outcome value of (pay v), where the graph passes it on as it is: [:refused (select-keys p [:seat])], when (= o :held) and (= o2 :short)") err)))
+  (testing "altered on the way round a loop"
+    (let [err (str (static-error (ticket 'writ.spec-demo.ticket-forged :entry 'spin)))]
+      (is (str/includes? err "`spin` passes `pay` (assoc v :paid 100), which alters the outcome value of (reserve order)") err)))
+  (testing "the first step is given the input as it was"
+    (let [err (str (static-error (ticket 'writ.spec-demo.ticket-forged :entry 'skim)))]
+      (is (str/includes? err "`skim` passes `reserve`, the first step, (assoc order :paid 0), not its input as it was") err)))
+  (testing "passed on as it is"
+    (is (reads-clean? (ticket 'writ.spec-demo.ticket-forged :entry 'sell)))))

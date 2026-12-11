@@ -121,9 +121,12 @@
     (let [r (check 'writ.spec-demo.signup-slip-when-spec)]
       (is (= :failed (:status (law r 'signup-slip:validate-session:authorized:when))) (:message r))
       (is (str/includes? (:message r) "validate-session may give :authorized only when (seq (:token s)) holds") (:message r))))
-  (testing "a step that changes a key outside its frame"
-    (let [r (check 'writ.spec-demo.signup-slip-changes-spec)]
-      (is (= :failed (:status (law r 'signup-slip:fetch-profile:found:changes))) (:message r))
+  (testing "a step that changes a key outside its frame, which its code shows"
+    (is (re-find #"`changes fetch-profile` lets it change only :profile when it gives :found, but its code changes :token"
+                 (str (static-error 'writ.spec-demo.signup-slip-changes-spec)))))
+  (testing "a step that changes a key outside its frame, which only the law sees"
+    (let [r (check 'writ.spec-demo.signup-blend-spec)]
+      (is (= :failed (:status (law r 'signup-blend:fetch-profile:found:changes))) (:message r))
       (is (str/includes? (:message r) "when it gives :found, fetch-profile may change only :profile of the map it is given, and must pass on everything else as it was")
           (:message r))))
   (testing "a broken invariant"

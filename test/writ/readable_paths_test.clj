@@ -53,7 +53,7 @@
       (is (str/includes? msg "(not (contains? taken seat))") msg)
       (is (str/includes? msg "(>= paid 50)") msg)))
   (testing "the step laws of #77 stay as they read"
-    (doseq [s '[writ.spec-demo.signup-slip-at-spec writ.spec-demo.signup-slip-changes-spec
+    (doseq [s '[writ.spec-demo.signup-slip-at-spec writ.spec-demo.signup-blend-spec
                 writ.spec-demo.signup-slip-ensures-spec writ.spec-demo.signup-slip-when-spec]]
       (let [msg (report s)]
         (is (str/includes? msg "fails for") msg)
