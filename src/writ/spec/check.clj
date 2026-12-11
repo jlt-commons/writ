@@ -977,7 +977,9 @@
                           ;; what verify loads, by its sha256
                           :sources (bundle/loaded-sources (source-roots e spec-ns laws))
                           ;; what the check said of each law it ran
-                          :statuses (into (sorted-map) (map (juxt :law :status)) (:laws r))
+                          :statuses (into (sorted-map)
+                                          (concat (map (juxt :lemma :status) (:lemmas r))
+                                                  (map (juxt :law :status) (:laws r))))
                           ;; the proof namespace the check read, false for none
                           :proof (or (:ns (:writ.spec/proof e)) false))
                    (cond-> (:depth opts) (assoc :depth (:depth opts))))

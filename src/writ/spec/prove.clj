@@ -557,8 +557,10 @@
       pr
       (let [pr2 (attempt-law st (dissoc r :total) lemmas replay)]
         (if (:proved pr2)
-          (update pr2 :summary str
-                  ", and it threw on no test (that it never throws is not proved)")
+          ;; proved as the law with :total dropped, which its evidence says
+          (-> (update pr2 :summary str
+                      ", and it threw on no test (that it never throws is not proved)")
+              (assoc :total-unproved true))
           (assoc pr :asked (merged-asked pr pr2)))))))
 
 (defn- law-proof-args
@@ -785,6 +787,8 @@
   says the same, or its trace; nil when it is not proved."
   [{:keys [refs spec-ns] :as st} lemmas r pr same? same]
   (when (:proved pr)
+    ;; a law proved with its :total dropped replays so
+    (let [r (cond-> r (:total-unproved pr) (dissoc :total))]
     (cond-> (cond
               (:loop-proof pr)
               {:law (:law r) :kind :loop
@@ -803,7 +807,7 @@
                :args (law-proof-args st r (vec (remove same? lemmas)))
                :trace (:trace pr)
                :assumptions-used (:assumptions-used pr)})
-      (:termination r) (assoc :termination true))))
+      (:termination r) (assoc :termination true)))))
 
 (defn- proved-step
   "A tested law r the prover proved, and the lemma it becomes."
@@ -901,7 +905,12 @@
           pr (step-search st lemmas r same?)
           r (cond-> r (:profile pr) (assoc :profile (:profile pr)))
           pr (cited-proof lemmas r same pr)]
-      (conj (step-outcome st r pr) (proof-evidence-entry st lemmas r pr same? same)))))
+      ;; evidence only of a law the outcome proves: a proof of a law a
+      ;; test refuted by a throw, or of one the prover got wrong, proves
+      ;; nothing the check stands on
+      (let [[r* :as outcome] (step-outcome st r pr)]
+        (conj outcome (when (= :proved (:status r*))
+                        (proof-evidence-entry st lemmas r pr same? same)))))))
 
 (defn- lemma-helps?
   "Can one of the lemmas fresh help prove law r?  A lemma is a rewrite

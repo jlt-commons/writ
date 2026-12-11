@@ -82,8 +82,11 @@
        (or (not (contains? bundle :depth)) (nat-int? (:depth bundle)))))
 
 (defn- valid-context? [bundle]
-  (and (map? (:context bundle))
-       (every? #(map? (get-in bundle [:context %])) [:defs :tenv :own :sigs])
+  ;; a check that proved nothing shares no context
+  (and (if (and (nil? (:context bundle)) (not-any? :args (:laws bundle)))
+         true
+         (and (map? (:context bundle))
+              (every? #(map? (get-in bundle [:context %])) [:defs :tenv :own :sigs])))
        (map? (:contracts bundle))
        (map? (get-in bundle [:contracts :traces]))))
 
@@ -501,6 +504,14 @@
                                 (not= (:loop e) (get (:loops st) (get-in e [:loop :spec :fn]))))]
                  (refuse (:law e) (str "law " (:law e) "'s loop is not the loop the target's source has")))))))
 
+(defn- total-unproved?
+  "Is entry e a proof of law l, which may not throw, as the law with
+  that dropped? The check proves a step law so when it cannot prove the
+  step never throws, and says so; only a law that is not a fn's totality
+  may be."
+  [l e]
+  (and (:total l) (not (:totality l)) (not (get-in e [:args :total]))))
+
 (defn- args-mismatch
   "nil when each proof of the bundle replays with the arguments a check
   of its spec gives the prover for its law, made from the loaded code
@@ -511,8 +522,9 @@
         entries (filter :args (:laws bundle))
         rs (for [e entries
                  :let [l (get by-name (:law e))]]
-             (assoc (select-keys l [:lemma :termination :totality :total :fn])
-                    :law (:law e) :prop (:qp l)))
+             (cond-> (assoc (select-keys l [:lemma :termination :totality :total :fn])
+                            :law (:law e) :prop (:qp l))
+               (total-unproved? l e) (dissoc :total)))
         expected (spec-prove/replay-args (:prover-in st) (:assumptions bundle) rs)
         context (update (:context bundle) :tenv dissoc :writ.spec/refines)]
     (first (for [e entries
@@ -549,8 +561,9 @@
                     {:spec (:spec d) :reason (str "the bundle replays " (:spec d) ", which its spec does not use")}))))
 
 (defn- verify-statements
-  "nil when the bundle is what a check of its spec, loaded, makes: its
-  sources, assumptions, dependencies and laws; else the refusal."
+  "The laws a check of the bundle's spec, loaded, runs, when the bundle
+  is what that check makes: its sources, assumptions, dependencies and
+  laws; else the refusal."
   [bundle]
   (let [st (statements bundle)]
     (if-not (:ok st)
@@ -559,7 +572,18 @@
           (assumption-mismatch bundle st)
           (dependency-mismatch bundle st)
           (law-mismatch bundle st)
-          (args-mismatch bundle st)))))
+          (args-mismatch bundle st)
+          st))))
+
+(defn- noting-total-unproved
+  "Result r's laws, each proved with its :total dropped noted so: that
+  it never throws is not proved."
+  [r bundle st]
+  (let [by-name (into {} (map (juxt :name identity)) (:laws st))
+        dropped (set (for [e (:laws bundle)
+                           :when (and (:args e) (total-unproved? (get by-name (:law e)) e))]
+                       (:law e)))]
+    (update r :laws (fn [ls] (mapv #(cond-> % (contains? dropped (:law %)) (assoc :total-unproved true)) ls)))))
 
 (defn- verify-laws [bundle dependencies assumptions contracts context]
   (let [initial {:ok true :laws []
@@ -589,8 +613,9 @@
               :actual-id (:id bundle)})
     ;; the sources first: nothing is loaded that is not the source the
     ;; bundle was made from
-    (or (verify-sources bundle)
-        (verify-statements bundle)
+    (let [st (or (verify-sources bundle) (verify-statements bundle))]
+      (if-not (:ok st)
+        st
         (let [dependencies (verify-dependencies bundle)]
           (if-not (:ok dependencies)
             dependencies
@@ -600,8 +625,9 @@
                 (let [r (verify-laws bundle dependencies (assumed-lemmas bundle) contracts
                                      (replay-context bundle))]
                   (cond-> r
-                    (:ok r) (assoc :sources (vec (keys (:sources bundle)))
-                                   :statuses (:statuses bundle)))))))))))
+                    (:ok r) (-> (noting-total-unproved bundle st)
+                                (assoc :sources (vec (keys (:sources bundle)))
+                                       :statuses (:statuses bundle)))))))))))))
 
 (defn verify
   "Replay the bundle at a path, or a bundle value, and check its kernel

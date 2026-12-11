@@ -28,10 +28,14 @@
   (and (not (:ok v)) (str/includes? (pr-str (:detail v)) (str law))))
 
 (defn- forged
-  "b with law's entry replaced by another proved law's, under law's name."
+  "b with law's entry replaced by another proved law's, under law's name;
+  with no other, law's own entry stating something else."
   [b law]
-  (let [other (first (remove #(or (= law (:law %)) (= :alias (:kind %))) (:laws b)))]
-    (update-laws b (fn [ls] (map #(if (= law (:law %)) (assoc other :law law) %) ls)))))
+  (let [other (first (remove #(or (= law (:law %)) (= :alias (:kind %))) (:laws b)))
+        forgery (if other
+                  (assoc other :law law)
+                  (assoc-in (entry b law) [:args :prop] '(forall [n Int] (= n n))))]
+    (update-laws b (fn [ls] (map #(if (= law (:law %)) forgery %) ls)))))
 
 (defn- dropped
   "b without law's proof, still saying it is proved."
@@ -74,6 +78,75 @@
         (let [n (symbol (str law "-renamed"))
               v (bundle/verify (renamed b law n))]
           (is (refused-naming? v n) (pr-str v)))))))
+
+(defn- refused-as-status
+  "law, which spec-ns's check runs but does not prove, is refused by name
+  when its status is dropped, renamed, or said to be proved."
+  [spec-ns law]
+  (let [b (evidence spec-ns)]
+    (is (:ok (bundle/verify b)) (pr-str (select-keys (bundle/verify b) [:error :detail])))
+    (is (contains? (:statuses b) law) (str law " is not run by " spec-ns ": " (pr-str (:statuses b))))
+    (is (not= :proved (get (:statuses b) law)))
+    (testing (str law "'s status dropped")
+      (let [v (bundle/verify (reidentify (update b :statuses dissoc law)))]
+        (is (refused-naming? v law) (pr-str v))))
+    (testing (str law "'s status renamed")
+      (let [n (symbol (str law "-renamed"))
+            v (bundle/verify (renamed b law n))]
+        (is (refused-naming? v n) (pr-str v))))
+    (testing (str law " said to be proved")
+      (let [v (bundle/verify (reidentify (assoc-in b [:statuses law] :proved)))]
+        (is (refused-naming? v law) (pr-str v))))))
+
+(deftest behaviour-step-and-route-laws-are-held-to-the-spec
+  (doseq [law '[ticket-desk:pay ticket-desk:pay#cases ticket-desk:pay#route.1
+                ticket-desk:pay:paid:ensures ticket-desk:pay:short:when]]
+    (refused-every-way 'writ.spec-demo.ticket-desk-laws-spec law)))
+
+(deftest behaviour-loop-laws-are-held-to-the-spec
+  (refused-every-way 'writ.spec-demo.loiter-spec 'loiter:circle:again#same))
+
+(deftest temporal-pattern-laws-are-held-to-the-spec
+  (doseq [law '[ticket-desk#after ticket-desk#never ticket-desk#once]]
+    (refused-every-way 'writ.spec-demo.ticket-desk-runs-spec law))
+  (refused-every-way 'writ.spec-demo.ticket-hunt-laws-spec 'ticket-hunt:reserve:at))
+
+(deftest nested-interface-laws-are-held-to-the-spec
+  (refused-every-way 'writ.spec-demo.front-desk-spec 'front-desk:writ.spec-demo.onboarding:at))
+
+(deftest data-chain-laws-are-held-to-the-spec
+  (refused-every-way 'writ.spec-demo.signup-spec 'signup:fetch-profile:found:changes)
+  (refused-every-way 'writ.spec-demo.signup-spec 'signup:validate-session:authorized:when))
+
+(deftest keeps-requires-laws-are-held-to-the-spec
+  (refused-every-way 'writ.spec-demo.shop-spec 'checkout:keeps-requires))
+
+(deftest example-laws-are-held-to-the-spec
+  ;; an example is a closed law, evaluated, never in the bundle's proofs
+  (refused-as-status 'writ.spec-demo.bulk-example-named-spec 'example:price:1))
+
+(deftest join-out-and-loop-laws-are-held-to-the-spec
+  ;; tested and witnessed laws: the bundle proves none, and says so
+  (doseq [law '[profile-page:fetch-user&fetch-orders:error profile-page:fetch-user&fetch-orders:ok
+                profile-page:start:bad:out]]
+    (refused-as-status 'writ.spec-demo.profile-page-spec law))
+  (refused-as-status 'writ.spec-demo.ticket-hunt-spec 'ticket-hunt:reserve#loop))
+
+(deftest a-step-law-proved-without-its-totality-replays-and-says-so
+  ;; receive:mailbox:scan may not throw, which writ cannot prove; the law
+  ;; is proved with that dropped, and its replay must drop it too
+  (let [b (evidence 'writ.spec-demo.mailbox-spec)
+        v (bundle/verify b)]
+    (is (:ok v) (pr-str (select-keys v [:error :detail])))
+    (is (= [{:law 'receive:mailbox:scan :status :replayed :total-unproved true}]
+           (filter :total-unproved (:laws v))))
+    (testing "a fn's totality law may not drop it"
+      (let [s (evidence 'writ.spec-demo.shop-spec)
+            v (bundle/verify (update-laws s (fn [ls] (map #(if (= 'checkout:total (:law %))
+                                                              (update % :args dissoc :total)
+                                                              %)
+                                                           ls))))]
+        (is (refused-naming? v 'checkout:total) (pr-str v))))))
 
 (deftest family-laws-are-held-to-the-spec
   (refused-every-way 'writ.spec-demo.algebra-spec 'equivalence:same-parity?:reflexive)
