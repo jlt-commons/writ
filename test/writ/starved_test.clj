@@ -225,7 +225,7 @@
 
 (deftest a-path-frame-names-only-the-steps-arguments
   (is (re-find #"\(arg i\)"
-               (str (graph-error '(refine A [x Nat] true) '(ann f [A Nat -> A] {:changes [[:k (arg 3)]]}))))))
+               (str (graph-error '(refine A [x Nat] true) '(ann f [A Nat -> A]) '(changes f [[:k (arg 3)]]))))))
 
 ;; --- a guard named once, for the graph and the laws -------------------------------
 

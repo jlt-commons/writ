@@ -1,7 +1,7 @@
 (ns writ.spec-demo.shelf-q-guard-spec
   "The guard of lend named once, lendable?, and used by the graph's edge
   and by the law alike."
-  (:require [writ.spec :refer [spec ann refine graph law]]))
+  (:require [writ.spec :refer [spec ann refine graph law when]]))
 
 (spec writ.spec-demo.shelf-q {:test false})
 
@@ -23,8 +23,8 @@
 
 (refine Lib [l {:copies (Index :id Copy), :members (Index :id Member)}] (consistent? l) {:build settle})
 
-(ann lend [Lib Nat Nat -> Lib]
-  {:when lendable?})
+(ann lend [Lib Nat Nat -> Lib])
+(when lend lendable?)
 
 (defn lendable? [l m c] (and (contains? (:members l) m) (= :shelf (get-in l [:copies c :status]))))
 

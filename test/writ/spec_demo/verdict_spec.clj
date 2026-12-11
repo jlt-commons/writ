@@ -21,10 +21,9 @@
 ;; the marker is stale
 (refine All (Vec Nat))
 
-(ann keep-if [All 'small? -> Small]
-  {:tested "a vector of unknown length is outside the prover"})
+(ann keep-if [All 'small? -> Small])
 
-(graph {:name keeping})
+(graph {:name keeping, :tested {[All keep-if] "a vector of unknown length is outside the prover"}})
 
 ;; proved over every value of any type, through a call into another namespace
 (law permanent-always-restarts (forall [r Any] (restart? :permanent r)))

@@ -3,7 +3,7 @@
   balance covers pays out and changes only the balance; one it does not
   overdraws the account and changes only the status and the fee. The
   cases must not overlap."
-  (:require [writ.spec :refer [spec ann refine graph]]))
+  (:require [writ.spec :refer [spec ann refine graph when changes]]))
 
 (spec writ.spec-demo.bank {:test false})
 
@@ -12,8 +12,9 @@
 (refine Open [a Account] (and (= :open (:status a)) (zero? (:fee a))))
 (refine Overdrawn [a Account] (and (= :overdrawn (:status a)) (pos? (:fee a))))
 
-(ann withdraw [Open Nat -> (Or Open Overdrawn)]
-  {:cases [{:when covered?, :changes [:balance], :to Open} {:when short?, :changes [:status :fee], :to Overdrawn}]})
+(ann withdraw [Open Nat -> (Or Open Overdrawn)])
+(when withdraw {Open covered?, Overdrawn short?})
+(changes withdraw {Open [:balance], Overdrawn [:status :fee]})
 
 (defn covered? [a amt] (<= amt (:balance a)))
 (defn short? [a amt] (< (:balance a) amt))

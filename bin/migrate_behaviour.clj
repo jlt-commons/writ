@@ -19,7 +19,8 @@
   Text outside the rewritten forms is left as it is.  What it cannot
   rewrite it leaves with a TODO comment, and prints.  See
   docs/migrating-to-behaviour-graphs.md."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [clojure.walk :as walk]))
 
 ;; bin/migrate_graph.clj, loaded without running it on our arguments
 (binding [*command-line-args* nil]
@@ -111,16 +112,89 @@
       [nil (str "(invariant ... " state " ...): no one declared type is named " state
                 "; write (at Type (fn [" v "] " (pr-str pred) ")) with the state's type")])))
 
+;; --- an ann's step options --------------------------------------------------------
+
+(def ^:private step-keys #{:when :else :changes :by :cases :tested})
+
+(defn- members [t] (if (and (seq? t) (= 'Or (first t))) (mapcat members (rest t)) [t]))
+
+(defn- state-type
+  "The type of the state an ann's signature steps from: its first
+  parameter of a declared type, else its first, its first member when
+  it is an (Or ...)."
+  [sig types]
+  (let [ps (vec (take-while #(not= '-> %) sig))
+        p (or (first (filter #(some types (members %)) ps)) (first ps))]
+    (first (filter #(or (contains? types %) (symbol? %)) (members p)))))
+
+(defn- show
+  "x as text, a quoted name written 'name, as a spec writes it."
+  [x]
+  (pr-str (walk/postwalk #(if (and (seq? %) (= 'quote (first %)) (symbol? (second %)))
+                            (symbol (str "'" (second %)))
+                            %)
+                         x)))
+
+(defn- step-option-forms
+  "[forms tested todo]: the step forms (when, changes, by) that say what
+  the ann's options said, the graph's :tested entry its :tested makes,
+  and why it cannot, if it cannot.  step names the step, as the forms
+  do."
+  [step state f opts]
+  (let [{guard :when else :else changes :changes by :by cases :cases tested :tested} opts
+        fm (fn [& xs] (str "(" (str/join " " xs) ")"))
+        p show
+        tmap (fn [kvs] (str "{" (str/join ", " (for [[k v] kvs] (str (p k) " " (p v)))) "}"))]
+    (if (and cases (not (apply distinct? (map :to cases))))
+      [nil nil (str "(ann " f " ...): two cases land in one target; a step's `when` gives one guard per"
+                    " target, so write the cases by hand")]
+      [(vec (concat
+              (cond
+                cases [(fm "when" (p step) (tmap (for [c cases] [(:to c) (:when c)])))]
+                guard [(apply fm "when" (p step) (p guard) (if (some? else) [":else" (p else)] []))])
+              (cond
+                (and cases (some :changes cases)) [(fm "changes" (p step) (tmap (for [c cases :when (:changes c)] [(:to c) (:changes c)])))]
+                changes [(fm "changes" (p step) (p changes))])
+              (cond
+                (and cases (some :by cases)) [(fm "by" (p step) (tmap (for [c cases :when (:by c)] [(:to c) (:by c)])))]
+                by [(fm "by" (p step) (p by))])))
+       (when tested [[state f] tested])
+       nil])))
+
+(defn- convert-ann
+  "[text tested todo]: ann form f, whose options map has step options,
+  as the ann without them and the step forms after it.  several? says
+  the file has more than one ann of the fn, so the step is named
+  [State f]."
+  [[_ f sig opts] types several?]
+  (let [state (state-type sig types)
+        step (if several? [state f] f)
+        [forms tested todo] (step-option-forms step state f (select-keys opts step-keys))
+        rest-opts (apply dissoc opts step-keys)]
+    (if todo
+      [nil nil todo]
+      [(str/join "\n" (cons (str "(ann " f " " (show sig) (when (seq rest-opts) (str " " (pr-str rest-opts))) ")")
+                            forms))
+       tested nil])))
+
+(defn- with-tested
+  "Graph rules map m with the :tested entries ts merged in."
+  [m ts]
+  (if (seq ts) (update m :tested #(merge (or % {}) (into {} ts))) m))
+
 (defn- refer-vector
   "s with the writ.spec :refer vector following the forms used."
   [s used]
   (if-let [[m pre names] (re-find #"(\[writ\.spec\s+:refer\s+\[)([^\]]*)" s)]
     (let [old (str/split (str/trim names) #"\s+")
           kept (remove #{"machine" "flow" "invariant"} old)
-          order ["graph" "never" "before" "at" "calls"]
+          order ["graph" "never" "before" "at" "calls" "when" "changes" "by"]
           added (filter (set (map name used)) (remove (set kept) order))]
       (str/replace-first s m (str pre (str/join " " (concat kept added)))))
     s))
+
+(defn- step-ann? [f]
+  (and (= 'ann (head f)) (= 4 (count f)) (map? (nth f 3)) (some step-keys (keys (nth f 3)))))
 
 (defn migrate
   "[text todos]: spec text s rewritten, and what it could not rewrite."
@@ -134,29 +208,59 @@
         ;; in a behaviour spec (graph f {..}) is a graph of one step
         behaviour? (some #(and (= 'spec (head %)) (map? (last %)) (some (last %) [:in :out])) fs)
         types (declared-types fs)
+        anns-of (frequencies (for [f fs :when (= 'ann (head f))] (second f)))
+        ;; each ann with step options, converted: [text tested todo]
+        converted (into {} (for [[a _ f] forms :when (and (not behaviour?) (step-ann? f))]
+                             [a (convert-ann f types (< 1 (get anns-of (second f) 0)))]))
+        tested (vec (keep second (vals converted)))
+        type-graph? (fn [f] (and (= 'graph (head f))
+                                 (or (and (= 2 (count f)) (map? (second f)) (not (:step (second f))))
+                                     (and (= 3 (count f)) (symbol? (second f)) (map? (nth f 2))))))
+        tested-home (when (seq tested)
+                      (if-let [[a] (first (filter #(type-graph? (nth % 2)) forms))]
+                        a
+                        (apply max (keys converted))))
         todos (atom [])
         used (atom #{})
         edit (fn [[a b f]]
-               (case (head f)
-                 graph (when (and (not behaviour?) (= 3 (count f)) (symbol? (second f)) (map? (nth f 2)))
-                         (swap! used into (cond-> ['graph]
-                                            (seq (:never (nth f 2))) (conj 'never)
-                                            (seq (:before (nth f 2))) (conj 'before)))
-                         [a b (convert-rules f default)])
-                 machine (do (swap! used into (cond-> ['graph]
+               (cond
+                 (contains? converted a)
+                 (let [[t _ todo] (get converted a)]
+                   (if todo
+                     (do (swap! todos conj todo)
+                         [a b (str ";; TODO(migrate): " todo "\n" (subs s a b))])
+                     (do (swap! used into (for [w ["when" "changes" "by"] :when (str/includes? t (str "\n(" w " "))]
+                                            (symbol w)))
+                         [a b (cond-> t
+                                (and (= a tested-home) (not (type-graph? f)))
+                                (str "\n(graph " (map-text (with-tested {} tested) 7) ")"))])))
+
+                 (and (not behaviour?) (= a tested-home) (= 2 (count f)) (type-graph? f))
+                 [a b (str "(graph " (map-text (vec (with-tested (second f) tested)) 7) ")")]
+
+                 :else
+                 (case (head f)
+                   graph (when (and (not behaviour?) (= 3 (count f)) (symbol? (second f)) (map? (nth f 2)))
+                           (let [f (if (= a tested-home) (update f 2 with-tested tested) f)]
+                             (swap! used into (cond-> ['graph]
                                                 (seq (:never (nth f 2))) (conj 'never)
                                                 (seq (:before (nth f 2))) (conj 'before)))
-                             [a b (convert-machine f)])
-                 invariant (let [[t todo] (convert-invariant f types)]
-                             (if t
-                               (do (swap! used conj 'at) [a b t])
-                               (do (swap! todos conj todo)
-                                   [a b (str ";; TODO(migrate): " todo "\n"
-                                             (str/join "\n" (map #(str ";; " %) (str/split-lines (subs s a b)))))])))
-                 flow (do (swap! used conj 'calls)
-                          [a b (str "(calls" (subs s (+ a (count "(flow")) b))])
-                 nil))
+                             [a b (convert-rules f default)]))
+                   machine (do (swap! used into (cond-> ['graph]
+                                                  (seq (:never (nth f 2))) (conj 'never)
+                                                  (seq (:before (nth f 2))) (conj 'before)))
+                               [a b (convert-machine f)])
+                   invariant (let [[t todo] (convert-invariant f types)]
+                               (if t
+                                 (do (swap! used conj 'at) [a b t])
+                                 (do (swap! todos conj todo)
+                                     [a b (str ";; TODO(migrate): " todo "\n"
+                                               (str/join "\n" (map #(str ";; " %) (str/split-lines (subs s a b)))))])))
+                   flow (do (swap! used conj 'calls)
+                            [a b (str "(calls" (subs s (+ a (count "(flow")) b))])
+                   nil)))
         edits (sort-by first > (keep edit forms))
+        _ (when (and (seq tested) (not-any? #(type-graph? (nth % 2)) forms)) (swap! used conj 'graph))
         t (reduce (fn [s [a b t]] (str (subs s 0 a) t (subs s b))) s edits)]
     [(if (seq edits) (refer-vector t @used) t) @todos]))
 

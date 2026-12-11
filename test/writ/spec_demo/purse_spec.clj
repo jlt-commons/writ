@@ -2,15 +2,14 @@
   "A step whose fn requires a positive amount, guarded by the purse
   covering it: the step's laws, its refusal among them, are under the
   :requires, so they never call spend with nothing to spend."
-  (:require [writ.spec :refer [spec ann law graph refine]]))
+  (:require [writ.spec :refer [spec ann law graph refine when]]))
 
 (spec writ.spec-demo.purse {:test false})
 
 (refine Purse [p Int] (<= 0 p 1000))
 
-(ann spend [Purse Nat -> Purse]
-  {:requires (fn [p amt] (pos? amt))
-   :when (fn [p amt] (and (pos? amt) (<= amt p)))})
+(ann spend [Purse Nat -> Purse] {:requires (fn [p amt] (pos? amt))})
+(when spend (fn [p amt] (and (pos? amt) (<= amt p))))
 
 (graph {:name wallet})
 

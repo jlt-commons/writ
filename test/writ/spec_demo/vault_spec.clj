@@ -1,7 +1,7 @@
 (ns writ.spec-demo.vault-spec
   "Who may take each step: a step anyone else tries is refused, and the
   vault stays as it was."
-  (:require [writ.spec :refer [spec ann refine graph law]]))
+  (:require [writ.spec :refer [spec ann refine graph law by]]))
 
 (spec writ.spec-demo.vault)
 
@@ -10,10 +10,10 @@
 (refine Open   [v (Tuple Keyword Nat)] (= :Open (first v)))
 (refine Closed [v (Tuple Keyword Nat)] (= :Closed (first v)))
 
-(ann deposit [Open User Nat -> Open]
-  {:by #{:clerk :owner}})
-(ann close [Open User -> Closed]
-  {:by #{:owner}})
+(ann deposit [Open User Nat -> Open])
+(by deposit #{:clerk :owner})
+(ann close [Open User -> Closed])
+(by close #{:owner})
 
 (graph {:actors {:type User, :role :role}, :final [Closed], :start [Open [:Open 0]]})
 
