@@ -3,8 +3,9 @@
   is made from what check reads (writ.spec.behaviour/describe): the
   interface, each step with the fn or spec it binds to, its edges, how
   its outcomes are read and the laws it gets, composed or walked and
-  why; the routing; the loops and how each is shown to stop; and the
-  static errors.  Nothing is run."
+  why; the temporal patterns and how each is checked; the routing; the
+  loops and how each is shown to stop; and the static errors.  Nothing
+  is run."
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-graph :as bgraph]
@@ -41,7 +42,7 @@
   whether some paths compute the tag."
   [e defns step edges]
   (let [ps (returns/step-returns (:target e) step defns {:steps (bgraph/step-fns e)})
-        tags (sort-by str (distinct (keep #(bh/tagged-as (keys edges) (:tag %)) ps)))
+        tags (sort-by str (distinct (keep #(bgraph/tagged-as (keys edges) (:tag %)) ps)))
         called (set (keep :call ps))
         by-call (for [[o t] (sort-by (comp str key) edges)
                       :when (and (contains? called t) (not (some #{o} tags)))]
@@ -57,7 +58,7 @@
   "How step's outcomes are read, as a phrase: by its spec's :out, the
   `outcomes` predicates, types, or the tags its code returns."
   [e defns step edges]
-  (let [given (get (bh/outcomes-given e) step)
+  (let [given (get (bgraph/outcomes-given e) step)
         refs (refines-of e)]
     (cond
       (bgraph/nested? step) (str "its spec's :out, " (outcomes-shown (sort (keys (:out (second (bgraph/spec-of step)))))))
@@ -242,6 +243,28 @@
                         (str "\n    " (format (str "%-" w "s") (str o)) (pr-str shape)
                              (shape-source d shape derived?))))))))
 
+(defn- pattern-how
+  "How a temporal pattern is checked, as the plan says it."
+  [depth {:keys [how why run]}]
+  (case how
+    :holds (str "holds over the graph: " (or why "no path of it breaks it") "; no law")
+    :broken (str "broken by the graph, whatever the values: " run)
+    :composed "a law over the runs, composed from :in, so it may be proved"
+    :walked (str "a law that walks runs from :in, as " why ", so it is only tested; a run cut off at :depth "
+                 depth " before it decides the pattern is inconclusive, which fails")
+    :law "a law over the runs, once there is code"
+    :none (str "not checked: " why)))
+
+(defn- plan-patterns
+  "The temporal patterns of a behaviour graph's plan, d (describe)."
+  [{:keys [patterns depth]}]
+  (when (seq patterns)
+    (let [w (+ 2 (apply max (map (comp count :name) patterns)))]
+      (str "\n  patterns"
+           (apply str (for [pt patterns]
+                        (str "\n    " (format (str "%-" w "s") (:name pt)) (pr-str (:form pt))
+                             "\n      " (pattern-how depth pt))))))))
+
 (defn plan-text
   "Behaviour spec e of spec-ns as a section of its plan: its interface,
   its steps with how their outcomes are read and the laws they get, the
@@ -256,6 +279,7 @@
            (when (:no-code? d) (str "\n  `" (:target e) "` has no code yet: the steps are not read, and the laws not made"))
            "\n  steps"
            (apply str (map #(plan-step e d %) (:steps d)))
+           (plan-patterns d)
            (plan-routing d)
            (plan-loops d)
            (when (seq (:errors d))

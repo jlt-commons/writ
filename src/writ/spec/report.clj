@@ -21,7 +21,7 @@
                         x))]
     (walk/prewalk (fn [x] (pattern-let (if (seq? x) (get names x x) x))) t)))
 
-(defn- format-failure [{:keys [law counterexample detail original trial seed error prover-bug proof explain found-by shown]}]
+(defn- format-failure [{:keys [law counterexample detail original trial seed error prover-bug proof explain found-by shown run]}]
   (let [detail (if shown (map (fn [[t v]] [(as-shown shown t) v]) detail) detail)
         pad (apply max 0 (map (comp count str) (keys counterexample)))]
     (str (when prover-bug
@@ -36,6 +36,7 @@
            "")
          "\n"
          (when explain (str "  " explain "\n"))
+         (when run (str "  the run: " run))
          (str/join "\n" (map (fn [[t v]] (str "  " (pr-str t) " => " v)) detail))
          (when error (str "  " error))
          (when (and original (not= original counterexample))

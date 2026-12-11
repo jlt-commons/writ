@@ -4,7 +4,8 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
-            [writ.spec.behaviour :as bh]))
+            [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-run :as brun]))
 
 (def ^:private n (atom 0))
 
@@ -114,7 +115,7 @@
       (is (nil? walked))
       (is (= '[in {:request {:user-id Int, :token String}}] (second prop)))
       (is (mentions? prop 'parse-request))
-      (is (not (mentions? prop `bh/visits-tagged?)))))
+      (is (not (mentions? prop `brun/visits-tagged?)))))
   (testing "where the steps call each other, the hop is the caller's code path"
     (let [{:keys [prop]} (law-of 'writ.spec-demo.ticket-chain-spec 'ticket-chain:issue)]
       (is (mentions? prop 'taken))
@@ -124,7 +125,7 @@
     (let [{:keys [prop walked]} (law-of 'writ.spec-demo.orbit-spec 'orbit:circle)]
       (is (nil? walked))
       (is (mentions? prop 'launch))
-      (is (not (mentions? prop `bh/visits-tagged?)))
+      (is (not (mentions? prop `brun/visits-tagged?)))
       (is (not-any? #(str/includes? % "circle") (bh/reach-notes (entry 'writ.spec-demo.orbit-spec)))))
     (testing "and that it passes it on is a law"
       (let [{:keys [prop]} (law-of 'writ.spec-demo.orbit-spec 'orbit:circle:again#same)]
@@ -134,7 +135,7 @@
     (let [{:keys [prop walked]} (law-of 'writ.spec-demo.ticket-spin-spec 'ticket-spin:pay)]
       (is (nil? walked))
       (is (= '[reserve__in {:seat Int, :paid Int}] (second prop)))
-      (is (not (mentions? prop `bh/visits-tagged?)))
+      (is (not (mentions? prop `brun/visits-tagged?)))
       (is (empty? (bh/reach-notes (entry 'writ.spec-demo.ticket-spin-spec)))))
     (testing "and that the loop keeps that type is a law"
       (let [{:keys [prop]} (law-of 'writ.spec-demo.ticket-spin-spec 'ticket-spin:reserve#loop)]
@@ -143,7 +144,7 @@
   (testing "a loop whose values writ cannot read still walks, and the report says so"
     (let [{:keys [prop walked]} (law-of 'writ.spec-demo.drift-spec 'drift:circle)]
       (is (= "a loop leads to it, circle -> circle" walked))
-      (is (mentions? prop `bh/visits-tagged?))
+      (is (mentions? prop `brun/visits-tagged?))
       (is (some #(str/includes? % "step `circle`: a loop leads to it, circle -> circle, so its laws walk the graph")
                 (bh/reach-notes (entry 'writ.spec-demo.drift-spec)))))))
 

@@ -6,6 +6,7 @@
             [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-run :as brun]
             [writ.spec.returns :as returns]))
 
 (def ^:private n (atom 0))
@@ -153,7 +154,7 @@
 
 (deftest a-walk-stops-at-its-depth
   (let [m {:entry 'a :steps {'a {:edges {:again 'a} :run (fn [x] [:again x])}}}
-        w (bh/walk m 0 7)]
+        w (brun/walk m 0 7)]
     (is (= 7 (count (:visits w))))
     (is (nil? (:end w)))
     (is (= 'a (:cut-off w)))))

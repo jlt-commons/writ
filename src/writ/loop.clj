@@ -1,6 +1,7 @@
 (ns writ.loop
   "Certified entry, preservation, termination, and exit checks for one loop."
-  (:require [clojure.walk :as walk]
+  (:require [clojure.string :as str]
+            [clojure.walk :as walk]
             [writ.lower :as l]
             [writ.measure :as measure]
             [writ.solve :as solve]
@@ -112,13 +113,14 @@
   (:form (measure/term form env)))
 
 (defn- guard-formula
-  "The loop guard's formula, or true when it is outside the linear
-  fragment: a path predicate the solver cannot read is left out, which
-  only weakens what the obligation assumes."
+  "A path test's formula, or true when the solver cannot read it -- it is
+  outside the linear fragment, or reads a binding that is not an integer,
+  such as (= state :idle): leaving it out only weakens what the
+  obligation assumes."
   [env test]
   (try (formula env test)
        (catch clojure.lang.ExceptionInfo e
-         (if (:measure/unsupported (ex-data e)) true (throw e)))))
+         (if (:writ/error (ex-data e)) true (throw e)))))
 
 (def ^:dynamic *collect-obligations*
   "Build obligation formulas without invoking the solver."
@@ -150,16 +152,16 @@
 
     "Simplify the obligation to the documented linear integer fragment."))
 
-(defn- prove [& [stage formula decls model]]
+(defn- prove [& [stage formula decls model where]]
   (if *collect-obligations*
     {:stage stage :formula formula :decls decls :model model}
     (let [r (measure/valid? formula decls)]
       (case (:result r)
         :valid {:formula formula :decls decls :certificate (:certificate r)}
-        :invalid (fail! stage (str " is not satisfied; obligation " (pr-str formula)
+        :invalid (fail! stage (str where (when where ",") " is not satisfied; obligation " (pr-str formula)
                                    ". " (guidance stage))
                         (:model r))
-        (fail! stage (str " could not be proved: " (:reason r)
+        (fail! stage (str where (when where ",") " could not be proved: " (:reason r)
                           ". " (guidance stage))
                {})))))
 
@@ -170,8 +172,55 @@
                     [[:>= (nth new k) 0] [:< (nth new k) (nth old k)]])))
         (range (count old))))
 
+;; A loop's body is a tree of `if`, `case`, `let` and `do` (and the macros
+;; that expand to them: `cond`, `when`, `if-let`, ...) whose leaves are
+;; either a `recur` to the loop or an exit expression. Each leaf carries
+;; its path: the tests on the way to it, each as it reads there.
+
 (defn- ast-not [test]
   {:op :invoke :fn {:op :ref :name 'not} :args [test]})
+
+(defn- ast-eq [scrut c]
+  {:op :invoke :fn {:op :ref :name '=} :args [scrut {:op :lit :val c}]})
+
+(defn- case-test
+  "The test a `case` clause matches on: a list of constants matches any."
+  [scrut c]
+  (if (seq? c)
+    {:op :invoke :fn {:op :ref :name 'or} :args (mapv #(ast-eq scrut %) c)}
+    (ast-eq scrut c)))
+
+(defn- inline
+  "ast with each let-bound name of binds replaced by what it is bound to.
+  The names are unique (the lets are uniquified), so nothing is captured."
+  [ast binds]
+  (if (empty? binds)
+    ast
+    (walk/postwalk #(if (and (map? %) (= :ref (:op %)) (contains? binds (:name %)))
+                      (get binds (:name %))
+                      %)
+                   ast)))
+
+(defn- leaves
+  "The recur and exit leaves of a loop body, in order, each with its path."
+  [ast path binds]
+  (case (:op ast)
+    :if (let [t (inline (:test ast) binds)]
+          (concat (leaves (:then ast) (conj path t) binds)
+                  (leaves (:else ast) (conj path (ast-not t)) binds)))
+    :case (let [s (inline (:scrut ast) binds)
+                tests (mapv #(case-test s (:test %)) (:clauses ast))]
+            ;; a case no clause matches throws, so with no default that
+            ;; path leaves the loop without a value
+            (concat (mapcat (fn [c t] (leaves (:body c) (conj path t) binds)) (:clauses ast) tests)
+                    (when (:default ast)
+                      (leaves (:default ast) (into path (map ast-not tests)) binds))))
+    :let (let [u (l/uniquify ast)
+               binds (reduce (fn [b [x init]] (assoc b x (inline init b))) binds (:bindings u))]
+           (leaves (:body u) path binds))
+    :do (leaves (:ret ast) path binds)
+    :recur [{:path path :recur ast :args (mapv #(inline % binds) (:args ast))}]
+    [{:path path :exit (inline ast binds)}]))
 
 (defn- frame-recurs
   "The recur nodes in ast that rebind the loop it sits in -- after
@@ -187,24 +236,38 @@
     :else nil))
 
 (defn- loop-body
-  "The loop's guard, exit and recur, read off its expanded body, which
-  must be an `if` with exactly one recur to this loop: the whole of one
-  branch. The source-level shape check alone can be fooled by a macro, so
-  this is what the obligations rest on."
-  [if-ast]
-  (let [rs (frame-recurs if-ast)
-        then? (= :recur (:op (:then if-ast)))
-        else? (= :recur (:op (:else if-ast)))]
-    (when-not (and (= :if (:op if-ast)) (= 1 (count rs)) (or then? else?))
-      (fail! "loop shape" (str ": after macroexpansion the loop body must be an `if` with exactly one"
-                               " `recur` to the loop, forming the whole of one branch; found "
-                               (count rs) " recur(s)")
+  "The loop's recur sites and exits, read off its expanded body: every
+  recur to this loop must be a leaf of the body's `if`/`case`/`let`/`do`
+  tree, and there must be at least one of each. The source-level shape
+  check alone can be fooled by a macro, so this is what the obligations
+  rest on."
+  [body-ast]
+  (let [rs (frame-recurs body-ast)
+        ls (leaves body-ast [] {})
+        sites (vec (filter :recur ls))
+        exits (vec (filter #(contains? % :exit) ls))]
+    (when-not (and (seq sites) (seq exits) (= (count rs) (count sites)))
+      (fail! "loop shape" (str ": after macroexpansion every `recur` to the loop must be in tail position,"
+                               " at the end of a path through `if`, `cond`, `case`, `let` or `do`, with"
+                               " at least one path that exits the loop; found "
+                               (count rs) " recur(s), " (count sites) " in tail position, and "
+                               (count exits) " exit(s)")
              {}))
-    (let [test (:test if-ast)]
-      {:test (if then? test (ast-not test))
-       :exit-test (if then? (ast-not test) test)
-       :recurred (if then? (:then if-ast) (:else if-ast))
-       :exit-expr (if then? (:else if-ast) (:then if-ast))})))
+    {:sites sites :exits exits}))
+
+(defn- show [ast]
+  (let [f (fn [a] (if (= :recur (:op a))
+                    (apply list 'recur (map termination/form (:args a)))
+                    (termination/form a)))]
+    (str/replace (try (pr-str (f ast)) (catch Exception _ "...")) #"__\d+" "")))
+
+(defn- where
+  "Which of a loop's n leaves leaf i of kind is, and its path, or nil
+  when it is the only one."
+  [kind i n {:keys [path recur exit]}]
+  (when (< 1 n)
+    (str " at " kind " " (inc i) " of " n ", " (show (or recur exit))
+         (when (seq path) (str " when " (str/join " and " (map show path)))))))
 
 (defn- entry-obligation [env invariant-form req]
   (let [hyps (vec (concat (nat-facts (:value-types env)) (optional req)))]
@@ -213,57 +276,57 @@
            @(:decls env) {})))
 
 ;; The preservation, termination and Nat obligations all reason about one
-;; trip round the loop: `step` holds its :invariant, guard :test, the
-;; caller's :req formula, the :recurred node, the loop's :bindings and the
-;; :recur-args they are rebound to.
+;; trip round the loop through one recur site: `step` holds its
+;; :invariant, the tests on its :path, the caller's :req formula, the
+;; loop's :bindings, the :recur-args they are rebound to, and :where, the
+;; site as a report names it.
 
-(defn- preservation-obligation [env {:keys [invariant test req recurred bindings recur-args]}]
-  (when recurred
-    (let [current-inv (formula env invariant)
-          test-form (guard-formula env test)
-          next-env (assoc env :subst (zipmap bindings recur-args))
-          hyps (vec (concat (nat-facts (:value-types env)) (optional req) [current-inv test-form]))]
-      (prove "loop invariant is not preserved"
-             [:=> (and-form hyps) (formula next-env invariant)]
-             @(:decls env) {}))))
+(defn- step-hyps [env {:keys [invariant path req]}]
+  (vec (concat (nat-facts (:value-types env)) (optional req)
+               [(formula env invariant)] (map #(guard-formula env %) path))))
 
-(defn- termination-obligation [env measures {:keys [invariant test req recurred bindings recur-args]}]
-  (when recurred
-    (let [old (mapv #(term env %) measures)
-          next-env (assoc env :subst (zipmap bindings recur-args))
-          new (mapv #(term next-env %) measures)
-          cases (lex-cases old new)
-          goal (if (= 1 (count cases)) (first cases) (into [:or] cases))
-          current-inv (formula env invariant)
-          test-form (guard-formula env test)
-          hyps (vec (concat (nat-facts (:value-types env)) (optional req) [current-inv test-form]))]
-      (prove "recur does not decrease the loop measure"
-             [:=> (and-form hyps) goal]
-             @(:decls env) {}))))
+(defn- preservation-obligation [env {:keys [invariant bindings recur-args where] :as step}]
+  (let [next-env (assoc env :subst (zipmap bindings recur-args))]
+    (prove "loop invariant is not preserved"
+           [:=> (and-form (step-hyps env step)) (formula next-env invariant)]
+           @(:decls env) {} where)))
 
-(defn- nat-preservation-obligation [env {:keys [invariant test req recurred bindings recur-args]}]
-  (when recurred
-    (let [next-env (assoc env :subst (zipmap bindings recur-args))
-          current-inv (formula env invariant)
-          test-form (guard-formula env test)
-          hyps (vec (concat (nat-facts (:value-types env)) (optional req) [current-inv test-form]))]
-      (mapv (fn [[b _]]
-              (prove "recur does not keep a Nat binding nonnegative"
-                     [:=> (and-form hyps) [:>= (term next-env {:op :ref :name b}) 0]]
-                     @(:decls next-env) {}))
-            (filter #(= 'Nat (second %)) (:value-types env))))))
+(defn- termination-obligation [env measures {:keys [bindings recur-args where] :as step}]
+  (let [old (mapv #(term env %) measures)
+        next-env (assoc env :subst (zipmap bindings recur-args))
+        new (mapv #(term next-env %) measures)
+        cases (lex-cases old new)
+        goal (if (= 1 (count cases)) (first cases) (into [:or] cases))]
+    (prove "recur does not decrease the loop measure"
+           [:=> (and-form (step-hyps env step)) goal]
+           @(:decls env) {} where)))
 
-(defn- exit-obligation [env ensures-form invariant-form test req exit-expr]
+(defn- nat-preservation-obligation [env {:keys [bindings recur-args where] :as step}]
+  (let [next-env (assoc env :subst (zipmap bindings recur-args))
+        hyps (step-hyps env step)]
+    (mapv (fn [[b _]]
+            (prove "recur does not keep a Nat binding nonnegative"
+                   [:=> (and-form hyps) [:>= (term next-env {:op :ref :name b}) 0]]
+                   @(:decls next-env) {} where))
+          (filter #(= 'Nat (second %)) (:value-types env)))))
+
+(defn- exit-obligation [env ensures-form invariant-form path req exit-expr where]
   (when ensures-form
     (let [exit-env (assoc env :subst {'result exit-expr}
                           :values (conj (:values env) 'result)
                           :value-types (assoc (:value-types env) 'result (:return-type env)))
-          current-inv (formula env invariant-form)
-          test-form (guard-formula env test)
-          hyps (vec (concat (nat-facts (:value-types env)) (optional req) [current-inv test-form]))]
+          hyps (step-hyps env {:invariant invariant-form :path path :req req})]
       (prove "loop exit does not satisfy :ensures"
              [:=> (and-form hyps) (formula exit-env ensures-form)]
-             @(:decls exit-env) {}))))
+             @(:decls exit-env) {} where))))
+
+(defn- per-leaf
+  "The obligations f builds at each leaf: one leaf's as it always was, so
+  the evidence of a loop with one recur and one exit is unchanged, and
+  several leaves' as a vector in leaf order."
+  [f xs]
+  (let [os (mapv f xs)]
+    (if (= 1 (count os)) (first os) os)))
 
 (defn- check-fn [spec anns contracts]
   (let [{:keys [bindings opts body]} spec
@@ -277,24 +340,31 @@
         ensures (get-in contracts [(:fn spec) :ensures])
         requires-form (when requires (lower (positional requires params) (set params)))
         invariant-form (lower (positional (:invariant opts) actual-bindings) (into (set params) actual-bindings))
-        {:keys [test exit-test recurred exit-expr]} (loop-body (:body loop-ast))
-        recur-args (when recurred (:args recurred))
+        {:keys [sites exits]} (loop-body (:body loop-ast))
         entry-env (assoc env :subst (zipmap actual-bindings (mapv second (:bindings loop-ast))))
         ensures-form (when ensures (lower (positional ensures (conj params 'result)) (into (set params) actual-bindings)))
         ;; each stage reads the :requires formula afresh, as it always has
-        step #(assoc {:invariant invariant-form :test test :recurred recurred
-                      :bindings actual-bindings :recur-args recur-args}
-                     :req (when requires-form (formula env requires-form)))]
+        req #(when requires-form (formula env requires-form))
+        steps (fn [] (map-indexed (fn [i site]
+                                    {:invariant invariant-form :path (:path site) :req (req)
+                                     :bindings actual-bindings :recur-args (:args site)
+                                     :where (where "recur" i (count sites) site)})
+                                  sites))
+        measures #(mapv (fn [d] (lower (loop-expression d bindings actual-bindings) (into (set params) actual-bindings)))
+                        (:decreases opts))]
     {:entry (when (stage? :entry)
-              (entry-obligation entry-env invariant-form (when requires-form (formula env requires-form))))
+              (entry-obligation entry-env invariant-form (req)))
      :termination (when (and (stage? :termination) (not (:deferred-termination spec)))
-                    (termination-obligation env (mapv #(lower (loop-expression % bindings actual-bindings) (into (set params) actual-bindings)) (:decreases opts)) (step)))
+                    (let [ms (measures)] (per-leaf #(termination-obligation env ms %) (steps))))
      :preservation (when (stage? :preservation)
-                     (preservation-obligation env (step)))
+                     (per-leaf #(preservation-obligation env %) (steps)))
      :nat-preservation (when (stage? :nat-preservation)
-                         (nat-preservation-obligation env (step)))
-     :exit (when (stage? :exit)
-             (exit-obligation env ensures-form invariant-form exit-test (when requires-form (formula env requires-form)) exit-expr))}))
+                         (per-leaf #(nat-preservation-obligation env %) (steps)))
+     :exit (when (and (stage? :exit) ensures-form)
+             (per-leaf (fn [[i x]]
+                         (exit-obligation env ensures-form invariant-form (:path x) (req) (:exit x)
+                                          (where "exit" i (count exits) x)))
+                       (map-indexed vector exits)))}))
 
 (defn- closed-type
   "Binding b's type t, when every trip round the loop keeps b a t, so a
@@ -313,37 +383,57 @@
     t
     :else nil))
 
-(defn- termination-law*
-  "The deferred termination law of a loop-spec whose measure is proved
-  as an ordinary law (writ.termination/loop-law)."
-  [spec anns contracts]
-  (let [{:keys [bindings opts body]} spec
-        f (:fn spec)
-        sig (get anns f)
+(defn- loop-parts
+  "The lowered loop of a spec completed with its fn's form: its params,
+  sig, binding names, typing context, and its recur sites and exits."
+  [spec anns]
+  (let [{:keys [body]} spec
+        sig (get anns (:fn spec))
         params (vec (get spec :params))
         raw-bindings (vec (take-nth 2 (second body)))
         loop-ast (lower body (into (set params) raw-bindings))
-        actual (mapv first (:bindings loop-ast))
-        env (context params actual (mapv second (:bindings loop-ast)) sig)
+        actual (mapv first (:bindings loop-ast))]
+    (merge {:sig sig :params params :actual actual
+            :env (context params actual (mapv second (:bindings loop-ast)) sig)}
+           (loop-body (:body loop-ast)))))
+
+(defn- termination-laws*
+  "The deferred termination laws of a loop-spec whose measure is proved
+  as ordinary laws (writ.termination/loop-law), one per recur site."
+  [spec anns contracts]
+  (let [{:keys [bindings opts]} spec
+        f (:fn spec)
+        {:keys [sig params actual env sites]} (loop-parts spec anns)
         locals (into (set params) actual)
         requires (get-in contracts [f :requires])
-        {:keys [test recurred]} (loop-body (:body loop-ast))
-        args (:args recurred)
-        types (into {} (keep (fn [[b arg]]
-                               (when-let [t (closed-type env b (get (:value-types env) b) arg)]
-                                 [b t])))
-                    (map vector actual args))
-        render termination/form]
-    (termination/loop-law
-      {:fn f :params params :param-types (vec (:params sig))
-       :bindings actual :binding-types types
-       ;; the contract's own forms, in the loop's names, as a law
-       ;; would state them; lowering checks they read
-       :requires (when requires (doto (positional requires params) (lower (set params))))
-       :invariant (doto (positional (:invariant opts) actual) (lower locals))
-       :test (render test)
-       :measures (mapv #(doto (loop-expression % bindings actual) (lower locals)) (:decreases opts))
-       :recur-args (mapv render args)})))
+        ;; a binding keeps its type only if every site keeps it
+        types (into {} (keep (fn [[i b]]
+                               (let [t (get (:value-types env) b)]
+                                 (when (every? #(closed-type env b t (nth (:args %) i)) sites)
+                                   [b t]))))
+                    (map-indexed vector actual))
+        render termination/form
+        base {:fn f :params params :param-types (vec (:params sig))
+              :bindings actual :binding-types types
+              ;; the contract's own forms, in the loop's names, as a law
+              ;; would state them; lowering checks they read
+              :requires (when requires (doto (positional requires params) (lower (set params))))
+              :invariant (doto (positional (:invariant opts) actual) (lower locals))
+              :measures (mapv #(doto (loop-expression % bindings actual) (lower locals)) (:decreases opts))}]
+    (vec (map-indexed (fn [i {:keys [path args]}]
+                        ;; a path test on a binding the law cannot
+                        ;; quantify, such as (= state :idle), is left
+                        ;; out: it only weakens what the law assumes
+                        (let [untyped (set (remove types actual))
+                              reads? (fn [t] (some #(and (map? %) (= :ref (:op %)) (contains? untyped (:name %)))
+                                                   (tree-seq (some-fn map? sequential?) #(if (map? %) (vals %) (seq %)) t)))
+                              ts (mapv render (remove reads? path))]
+                          (termination/loop-law
+                            (assoc base
+                                   :ordinal (inc i)
+                                   :test (case (count ts) 0 nil 1 (first ts) (apply list 'and ts))
+                                   :recur-args (mapv render args)))))
+                      sites))))
 
 (defn- defn-parts
   "A defn form's params and body, past its docstring and attribute map."
@@ -357,50 +447,48 @@
   (and (seq? x) (= 'recur (first x))))
 
 (defn- layout-problem
-  "Why the loop is not one tail `loop` over one `if`, or nil."
-  [body loops lp if-form bvec n]
+  "Why the loop is not one tail `loop` with one body expression, or nil."
+  [body loops lp]
   (cond
     (empty? loops) "names no loop in the implementation"
     (< 1 (count loops)) (str "supports exactly one loop, found " (count loops))
     (not (and (= 1 (count body)) (seq? lp) (= 'loop (first lp))))
     "needs the loop to be the fn's tail expression"
-    (not (and (= 3 (count lp)) (seq? if-form) (= 'if (first if-form)) (= 4 (count if-form))))
-    "needs one `if` as the loop body, with the continue branch and a normal exit expression"
-    (and n (not= (* 2 n) (count bvec)))
-    (str "has " n " positional binding(s), but the loop has " (quot (count bvec) 2)
-         "; make the spec binding vector match the loop's binding order")
+    (not= 3 (count lp))
+    "needs one expression as the loop body, branching with `if`, `cond` or `case` to its `recur`s and exits"
     :else nil))
 
 (defn- recur-problem
-  "Why the `if`'s branches are not one tail `recur` and a recur-free exit,
-  or nil."
-  [test continue exit]
-  (let [recurs? (fn [x] (some recur-form? (tree-seq coll? seq x)))]
+  "Why the loop body plainly cannot be a tree of branches ending in tail
+  `recur`s and exits, or nil. Where each `recur` sits is decided on the
+  expanded body (loop-body), which a macro cannot fool."
+  [loop-body]
+  (let [recurs (filter recur-form? (tree-seq coll? seq loop-body))]
     (cond
-      (recurs? test) "needs a recur-free loop test"
-      (and (recurs? continue) (recurs? exit))
-      "needs all `recur` forms in the continue branch, and a normal exit expression in the other"
-      (not (or (recurs? continue) (recurs? exit)))
-      "needs a continue branch containing `recur` and a normal exit expression in the other branch"
-      (not (recur-form? (if (recurs? continue) continue exit)))
-      "currently needs the continue branch to be one tail `recur`; nested or multiple `recur` forms are not supported"
-      (some recurs? (rest (if (recurs? continue) continue exit)))
+      (empty? recurs)
+      "needs a continue branch with a tail `recur`, and a normal exit expression on another path"
+      (recur-form? loop-body)
+      "needs a tail `recur` and an exit, the loop body branching between them with `if`, `cond` or `case`; this body only recurs"
+      (some (fn [r] (some #(some recur-form? (tree-seq coll? seq %)) (rest r))) recurs)
       "needs `recur` arguments free of `recur`"
       :else nil)))
 
 (defn shape-problem
-  "Why f's defn form is outside the one loop shape writ certifies -- one
-  tail `loop` whose body is an `if`, one branch a single `recur`, the other
-  a recur-free exit -- or nil when it fits. n is the binding count a
-  loop-spec gives, or nil."
+  "Why f's defn form is outside the loop shape writ certifies -- one tail
+  `loop` whose body branches, through `if`, `cond`, `case`, `let` and
+  `do`, to tail `recur`s and recur-free exits -- or nil when it fits as
+  far as its source shows. n is the binding count a loop-spec gives, or
+  nil."
   [form n]
   (let [{:keys [body]} (defn-parts form)
         loops (filter #(and (seq? %) (= 'loop (first %))) (tree-seq coll? seq body))
         lp (first body)
-        [_ bvec if-form] (when (seq? lp) lp)
-        [_ test continue exit] (when (seq? if-form) if-form)]
-    (or (layout-problem body loops lp if-form bvec n)
-        (recur-problem test continue exit))))
+        [_ bvec loop-body] (when (seq? lp) lp)]
+    (or (layout-problem body loops lp)
+        (recur-problem loop-body)
+        (when (and n (not= (* 2 n) (count bvec)))
+          (str "has " n " positional binding(s), but the loop has " (quot (count bvec) 2)
+               "; make the spec binding vector match the loop's binding order")))))
 
 (defn- unshadow
   "The loop form with each binding that shadows one of params renamed,
@@ -484,11 +572,20 @@
             true))))
     (catch Exception _ nil)))
 
-(defn termination-law
-  "The law a loop-spec's deferred measure decrease is proved by; the
-  spec's form is f's defn form."
+(defn termination-laws
+  "The laws a loop-spec's deferred measure decrease is proved by, one per
+  recur site, f:loop-decreases:1 on; the spec's form is f's defn form."
   [spec anns contracts form]
-  (termination-law* (with-form spec form) anns contracts))
+  (termination-laws* (with-form spec form) anns contracts))
+
+(defn deferred-law-names
+  "The names of the laws a loop's deferred measure decrease is proved by,
+  read off its source: one per recur site. loop is a bundle's loop
+  evidence, {:target :form :spec}."
+  [{:keys [target form spec]}]
+  (binding [*target* target]
+    (let [n (count (:sites (loop-parts (with-form spec form) {})))]
+      (mapv #(symbol (str (:fn spec) ":loop-decreases:" %)) (range 1 (inc n))))))
 
 (defn linear-measure?
   "Whether the loop-spec's measure is in the linear fragment the solver
@@ -557,3 +654,16 @@
            (every? true? (map #(replay-obligation (get expected %) (get certificates %))
                               (keys expected)))))
     (catch Throwable _ false)))
+
+(defn deferred-laws
+  "{name prop} of the laws a loop's deferred measure decrease is proved
+  by, regenerated from its bundle evidence {:target :form :spec :sig} and
+  prop, the law its certificates prove; nil when they cannot be."
+  [{:keys [target form spec sig prop]}]
+  (try
+    (when-not (find-ns target) (require target))
+    (let [f (second form)
+          {:keys [contracts]} (law-contracts prop target f)]
+      (binding [*target* target]
+        (into {} (map (juxt :name :prop)) (termination-laws spec {f sig} {f contracts} form))))
+    (catch Throwable _ nil)))

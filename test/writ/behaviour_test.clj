@@ -4,7 +4,8 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
-            [writ.spec.behaviour :as bh]))
+            [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-run :as brun]))
 
 (def ^:private n (atom 0))
 
@@ -220,10 +221,10 @@
 ;; --- reading a step's outcome ----------------------------------------------------
 
 (deftest an-outcome-is-read-from-a-tagged-return
-  (is (= :ok (bh/outcome-of [:ok :bad] [:ok 1])))
-  (is (= :not-found (bh/outcome-of [:found :not-found] [:NotFound])))
-  (is (nil? (bh/outcome-of [:ok] [:expired 1])))
-  (is (nil? (bh/outcome-of [:ok] {:ok 1})))
-  (is (= 1 (bh/value-of [:ok 1])))
-  (is (nil? (bh/value-of [:Leaf])))
-  (is (= [1 2] (bh/value-of [:Node 1 2]))))
+  (is (= :ok (brun/outcome-of [:ok :bad] [:ok 1])))
+  (is (= :not-found (brun/outcome-of [:found :not-found] [:NotFound])))
+  (is (nil? (brun/outcome-of [:ok] [:expired 1])))
+  (is (nil? (brun/outcome-of [:ok] {:ok 1})))
+  (is (= 1 (brun/value-of [:ok 1])))
+  (is (nil? (brun/value-of [:Leaf])))
+  (is (= [1 2] (brun/value-of [:Node 1 2]))))

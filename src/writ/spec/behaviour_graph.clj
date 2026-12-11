@@ -6,8 +6,9 @@
   writ.spec.behaviour reads the code and makes the laws."
   (:require [clojure.string :as str]
             [writ.arity :as arity]
-            [writ.spec.surface :refer [fail! registry simple-sym?]]
-            [writ.spec.calls :refer [find-cycle reachable]]))
+            [writ.spec.surface :refer [fail! registry simple-sym? subst-var]]
+            [writ.spec.calls :refer [find-cycle reachable]]
+            [writ.spec.temporal :as temporal]))
 
 ;; --- the header and the form ------------------------------------------------
 
@@ -260,6 +261,22 @@
                           (str where " gives " o ", which is not an outcome of the step in the graph")))]
         err))))
 
+(defn pattern-names
+  "[name pattern] for each temporal pattern of e (writ.spec.temporal/names)."
+  [e]
+  (temporal/names (graph-name e) (:behaviour-patterns e)))
+
+(defn pattern-analysis
+  "Pattern p of e over its graph alone (writ.spec.temporal/analyze)."
+  [e p]
+  (temporal/analyze p (into {} (:behaviour-graph e)) (ffirst (:behaviour-graph e)) (complement nested?)))
+
+(defn pattern-errors
+  "A pattern naming what the graph lacks, or one the graph breaks."
+  [e]
+  (temporal/static-errors (pattern-names e) (into {} (:behaviour-graph e)) (set (outs-of e))
+                          #(pattern-analysis e %)))
+
 (defn shape-errors
   "What is wrong with behaviour spec e's graph that needs no code to see:
   its edges' targets, the outcomes in :out no edge reaches, soundness,
@@ -284,4 +301,79 @@
                  (nesting-errors e)
                  (nested-outcome-errors e)
                  (input-errors e)
-                 (step-law-errors e)))))
+                 (step-law-errors e)
+                 (pattern-errors e)))))
+
+;; --- outcomes given by the spec ---------------------------------------------------
+
+(defn ctor-of
+  "The data constructor named for outcome o: :NotFound for :not-found."
+  [o]
+  (keyword (apply str (map str/capitalize (str/split (name o) #"-")))))
+
+(defn pred-fn-form
+  "Predicate p, a (fn [x] body) or a spec fn's name, as a form of out."
+  [p out]
+  (if (and (seq? p) (contains? '#{fn fn*} (first p)) (vector? (second p)) (= 1 (count (second p))))
+    (subst-var (nth p 2) (first (second p)) out)
+    (list p out)))
+
+(defn outcomes-given
+  "step -> {outcome pred} from the spec's `outcomes` forms."
+  [e]
+  (into {} (:behaviour-outcomes e)))
+
+(defn predicates
+  "step -> {outcome pred} for each step whose outcome is read by
+  predicates on its result: one with `outcomes`, or one with a state,
+  a refinement's name, among its outcomes, whose predicate is the
+  refinement's.  refs is the spec's refinements by name."
+  [e refs]
+  (let [given (outcomes-given e)]
+    (into {} (for [[step edges] (:behaviour-graph e)
+                   :let [states (for [o (keys edges) :when (symbol? o) :let [r (get refs o)] :when r]
+                                  [o (list 'fn [(:var r)] (:pred r))])]
+                   :when (or (contains? given step) (some symbol? (keys edges)))]
+               [step (merge (into {} states) (get given step))]))))
+
+(defn outcomes-form-errors
+  "An `outcomes` of no step, of a nested spec, given twice, or whose
+  outcomes are not the step's."
+  [e]
+  (let [graph (into {} (:behaviour-graph e))]
+    (concat
+      (for [[s c] (frequencies (map first (:behaviour-outcomes e))) :when (> c 1)]
+        (str "`outcomes " s "` is given twice; a step's predicates go in one map"))
+      (for [[step preds] (:behaviour-outcomes e)
+            :let [edges (get graph step)]
+            err (cond
+                  (nil? edges) [(str "`outcomes " step "`: the graph has no step `" step "`")]
+                  (nested? step) [(str "`outcomes " step "`: `" step "` is a spec, and its outcomes are its :out")]
+                  :else (concat
+                          (for [o (sort-by str (keys preds)) :when (not (contains? edges o))]
+                            (str "`outcomes " step "` gives " o ", which is not an outcome of the step in the graph"))
+                          (for [o (sort-by str (keys edges)) :when (and (keyword? o) (not (contains? preds o)))]
+                            (str "`outcomes " step "` leaves out " o ", an outcome of the step in the graph"))))]
+        err))))
+
+(defn state-errors
+  "A state outcome that names no refinement, and a keyword outcome beside
+  states with no predicate."
+  [e refs]
+  (let [given (outcomes-given e)]
+    (for [[step edges] (:behaviour-graph e)
+          :when (some symbol? (keys edges))
+          o (sort-by str (keys edges))
+          :let [err (cond
+                      (and (symbol? o) (not (contains? refs o)))
+                      (str "step `" step "` names outcome `" o "`, which is no refinement or data constructor of the spec")
+                      (and (keyword? o) (not (contains? given step)))
+                      (str "step `" step "` names states as outcomes, so " o " needs a predicate too: (outcomes "
+                           step " {" o " pred})"))]
+          :when err]
+      err)))
+
+(defn tagged-as
+  "The outcome among outcomes tag reads as: itself, or its constructor's."
+  [outcomes tag]
+  (some #(when (or (= tag %) (and (keyword? %) (= tag (ctor-of %)))) %) outcomes))

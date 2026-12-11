@@ -28,88 +28,20 @@
   `changes` and `at`, over what reaches the step."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
-            [writ.spec.behaviour-graph :refer [graph-errors graph-name nested? outs-of shape-errors spec-of step-fns]]
-            [writ.spec.surface :refer [guard-of registry subst-var]]
+            [writ.spec.behaviour-graph :refer [ctor-of graph-errors graph-name nested? outcomes-form-errors outs-of
+                                                pattern-analysis pattern-errors pattern-names pred-fn-form predicates
+                                                shape-errors spec-of state-errors step-fns tagged-as]]
+            [writ.spec.behaviour-run :as brun :refer [default-depth]]
+            [writ.spec.surface :refer [guard-of]]
             [writ.spec.calls :refer [find-cycle reachable]]
             [writ.spec.graph :refer [frame-test]]
             [writ.spec.interface :as iface]
             [writ.spec.returns :as returns]
             [writ.spec.routing :as routing]
-            [writ.spec.static :refer [refines-of]]))
+            [writ.spec.static :refer [refines-of]]
+            [writ.spec.temporal :as temporal]))
 
 ;; --- outcomes: read from the code, or given by predicates ----------------------------
-
-(defn ctor-of
-  "The data constructor named for outcome o: :NotFound for :not-found."
-  [o]
-  (keyword (apply str (map str/capitalize (str/split (name o) #"-")))))
-
-(defn- pred-fn-form
-  "Predicate p, a (fn [x] body) or a spec fn's name, as a form of out."
-  [p out]
-  (if (and (seq? p) (contains? '#{fn fn*} (first p)) (vector? (second p)) (= 1 (count (second p))))
-    (subst-var (nth p 2) (first (second p)) out)
-    (list p out)))
-
-(defn outcomes-given
-  "step -> {outcome pred} from the spec's `outcomes` forms."
-  [e]
-  (into {} (:behaviour-outcomes e)))
-
-(defn predicates
-  "step -> {outcome pred} for each step whose outcome is read by
-  predicates on its result: one with `outcomes`, or one with a state,
-  a refinement's name, among its outcomes, whose predicate is the
-  refinement's.  refs is the spec's refinements by name."
-  [e refs]
-  (let [given (outcomes-given e)]
-    (into {} (for [[step edges] (:behaviour-graph e)
-                   :let [states (for [o (keys edges) :when (symbol? o) :let [r (get refs o)] :when r]
-                                  [o (list 'fn [(:var r)] (:pred r))])]
-                   :when (or (contains? given step) (some symbol? (keys edges)))]
-               [step (merge (into {} states) (get given step))]))))
-
-(defn- outcomes-form-errors
-  "An `outcomes` of no step, of a nested spec, given twice, or whose
-  outcomes are not the step's."
-  [e]
-  (let [graph (into {} (:behaviour-graph e))]
-    (concat
-      (for [[s c] (frequencies (map first (:behaviour-outcomes e))) :when (> c 1)]
-        (str "`outcomes " s "` is given twice; a step's predicates go in one map"))
-      (for [[step preds] (:behaviour-outcomes e)
-            :let [edges (get graph step)]
-            err (cond
-                  (nil? edges) [(str "`outcomes " step "`: the graph has no step `" step "`")]
-                  (nested? step) [(str "`outcomes " step "`: `" step "` is a spec, and its outcomes are its :out")]
-                  :else (concat
-                          (for [o (sort-by str (keys preds)) :when (not (contains? edges o))]
-                            (str "`outcomes " step "` gives " o ", which is not an outcome of the step in the graph"))
-                          (for [o (sort-by str (keys edges)) :when (and (keyword? o) (not (contains? preds o)))]
-                            (str "`outcomes " step "` leaves out " o ", an outcome of the step in the graph"))))]
-        err))))
-
-(defn- state-errors
-  "A state outcome that names no refinement, and a keyword outcome beside
-  states with no predicate."
-  [e refs]
-  (let [given (outcomes-given e)]
-    (for [[step edges] (:behaviour-graph e)
-          :when (some symbol? (keys edges))
-          o (sort-by str (keys edges))
-          :let [err (cond
-                      (and (symbol? o) (not (contains? refs o)))
-                      (str "step `" step "` names outcome `" o "`, which is no refinement or data constructor of the spec")
-                      (and (keyword? o) (not (contains? given step)))
-                      (str "step `" step "` names states as outcomes, so " o " needs a predicate too: (outcomes "
-                           step " {" o " pred})"))]
-          :when err]
-      err)))
-
-(defn tagged-as
-  "The outcome among outcomes tag reads as: itself, or its constructor's."
-  [outcomes tag]
-  (some #(when (or (= tag %) (and (keyword? %) (= tag (ctor-of %)))) %) outcomes))
 
 (defn- read-step
   "What the return paths ps of step, with edges, say: :errors, and :open,
@@ -170,7 +102,8 @@
   (when (:behaviour-graph e)
     (vec (concat (shape-errors e)
                  (outcomes-form-errors e)
-                 (state-errors e refs)))))
+                 (state-errors e refs)
+                 (pattern-errors e)))))
 
 ;; --- routing: where the code routes the graph, and how --------------------------------
 
@@ -194,177 +127,6 @@
   defns are the target's lowered defns (writ.spec.returns/target-defns)."
   ([e] (routing e (returns/target-defns (:target e))))
   ([e defns] (routing/extract (graph-info e defns))))
-
-;; --- running the graph ------------------------------------------------------------
-
-(defn outcome-of
-  "The outcome among outcomes that result r is tagged with: the head of a
-  vector, the outcome itself or the constructor named for it.  nil when r
-  is tagged with none of them."
-  [outcomes r]
-  (when (and (vector? r) (keyword? (first r)))
-    (tagged-as outcomes (first r))))
-
-(defn value-of
-  "The value a tagged result r passes along its edge: what follows the tag,
-  nil for nothing, the item for one, a vector of them for more."
-  [r]
-  (case (count r) 1 nil 2 (second r) (subvec r 1)))
-
-(def default-depth
-  "The steps a walked run may take before it is cut off, unless the spec
-  or the check gives :depth."
-  10000)
-
-(defn- step-fn
-  "The fn of step of target, read through its var at each call, so a
-  stand-in put in its place is the one run."
-  [target step]
-  (let [s (symbol (str target) (str step))
-        v (do (require target) (find-var s))]
-    (fn [x] ((deref v) x))))
-
-(def ^:private compiled
-  "[spec-ns pred] -> the predicate as a fn, made once."
-  (atom {}))
-
-(defn- pred-fn
-  "Predicate p of spec-ns, a fn form or a spec fn's name, as a fn."
-  [spec-ns p]
-  (or (get @compiled [spec-ns p])
-      (let [f (binding [*ns* (the-ns spec-ns)]
-                (if (symbol? p) (deref (ns-resolve spec-ns p)) (eval p)))]
-        (swap! compiled assoc [spec-ns p] f)
-        f)))
-
-(defn- machine-of
-  "The machine of spec entry e, of spec-ns, as {:entry step :steps {step
-  {:edges {outcome target} :run f :preds {outcome f}}}}, a nested step's
-  :run its spec's machine.  seen guards a spec that contains itself."
-  [spec-ns e seen]
-  (let [preds (predicates e (refines-of e))]
-    {:entry (ffirst (:behaviour-graph e))
-     :steps (into {} (for [[step edges] (:behaviour-graph e)]
-                       [step (cond-> {:edges edges
-                                      :run (if (nested? step)
-                                             (when-let [[ins ie] (when-not (contains? seen step) (spec-of step))]
-                                               (machine-of ins ie (conj seen (:target e))))
-                                             (step-fn (:target e) step))}
-                               (contains? preds step)
-                               (assoc :preds (into {} (for [[o p] (get preds step)] [o (pred-fn spec-ns p)]))))]))}))
-
-(declare walk)
-
-(defn- by-preds
-  "[outcome r r] of result r, the one outcome whose predicate holds; nil
-  when none or several do."
-  [preds r]
-  (let [os (for [[o p] preds :when (try (p r) (catch Throwable _ false))] o)]
-    (when (= 1 (count os)) [(first os) r r])))
-
-(defn- take-step
-  "[outcome value result] of step st run on x, [nil nil result] when its
-  result is in none of its outcomes, or {:cut-off step} when a nested
-  spec's run was cut off.  A nested spec's result is its [outcome value]."
-  [{:keys [run edges preds]} x depth]
-  (cond (map? run) (let [w (walk run x depth)] (if (:cut-off w) (select-keys w [:cut-off]) (:end w)))
-        preds (or (by-preds preds (run x)) [nil nil nil])
-        run (let [r (run x)]
-              (if-let [o (outcome-of (keys edges) r)] [o (value-of r) r] [nil nil r]))))
-
-(defn walk
-  "A run of machine m from x of at most depth steps: {:visits [[step
-  outcome] ...] :seen [[step input result] ...] :end [outcome value]},
-  :end nil when a step's result is in none of its outcomes, and :cut-off,
-  the step the run was at, when it took depth steps and reached no
-  outcome of the spec."
-  ([m x] (walk m x default-depth))
-  ([{:keys [entry steps]} x depth]
-   (loop [s entry, x x, visits [], seen []]
-     (let [st (get steps s)
-           r (take-step st x depth)]
-       (if (map? r)
-         {:visits visits :seen (conj seen [s x nil]) :cut-off (:cut-off r)}
-         (let [[o v res] r
-               visits (conj visits [s o])
-               seen (conj seen [s x (if (map? (:run st)) r res)])
-               nxt (when o (get (:edges st) o))]
-           (cond (keyword? nxt) {:visits visits :seen seen :end [nxt v]}
-                 (nil? nxt) {:visits visits :seen seen}
-                 (< (count visits) depth) (recur nxt v visits seen)
-                 :else {:visits visits :seen seen :cut-off nxt})))))))
-
-(def ^:dynamic *cut-offs*
-  "While a law runs, an atom the walk adds each run it cut off to."
-  nil)
-
-(def cut-off-note
-  "What a cut-off run's message says, by which it is told apart."
-  "without reaching an outcome in :out")
-
-(defn- cut-off-message [x depth step]
-  (str "the run from " (pr-str x) " took " depth " steps " cut-off-note ", at step `" step
-       "` (raise :depth or check for a loop)"))
-
-(defn- visits
-  "A walk of spec-ns's graph from x, step s run as f, cut off at depth."
-  [spec-ns s f x depth]
-  (let [s (symbol s)
-        m (cond-> (machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{})
-            f (assoc-in [:steps s :run] f))
-        w (walk m x depth)]
-    (when-let [c (:cut-off w)]
-      (when *cut-offs* (swap! *cut-offs* conj (cut-off-message x depth c))))
-    w))
-
-(defn visits-tagged?
-  "In a law: does every visit of step s, run as f, on the run of spec-ns's
-  graph from x give one of its outcomes?  A run cut off before it ends
-  says neither: it throws, and the law is inconclusive."
-  ([spec-ns s f x] (visits-tagged? spec-ns s f x default-depth))
-  ([spec-ns s f x depth]
-   (let [s (symbol s)
-         w (visits spec-ns s f x depth)
-         ok? (every? (fn [[s' o]] (or (not= s s') (some? o))) (:visits w))]
-     (if (and ok? (:cut-off w))
-       (throw (ex-info (cut-off-message x depth (:cut-off w)) {:writ/cut-off true}))
-       ok?))))
-
-(defn visits-meet?
-  "In a law: does every visit of step s, run as f (or as it is, for nil),
-  on the run of spec-ns's graph from x meet check, a fn of the step's
-  input and its result?  A run cut off before it ends throws, as for
-  visits-tagged?."
-  [spec-ns s f x depth check]
-  (let [s (symbol s)
-        w (visits spec-ns s f x depth)
-        ok? (every? (fn [[s' in r]] (or (not= s s') (check in r))) (:seen w))]
-    (if (and ok? (:cut-off w))
-      (throw (ex-info (cut-off-message x depth (:cut-off w)) {:writ/cut-off true}))
-      ok?)))
-
-(defn takes?
-  "In a law: does the run of spec-ns's graph from x, step s run as f, take
-  s's outcome o?"
-  ([spec-ns s f o x] (takes? spec-ns s f o x default-depth))
-  ([spec-ns s f o x depth]
-   (boolean (some #(= [(symbol s) o] %) (:visits (visits spec-ns s f x depth))))))
-
-(defn inconclusive
-  "Law result r, inconclusive when a run it rests on was cut off: a
-  universal law that failed on one, or an existential one whose witness
-  was not found while runs were (cut-offs, the messages)."
-  [r cut-offs]
-  (let [thrown (some (fn [[_ v]] (when (and (string? v) (str/includes? v cut-off-note))
-                                   (str/replace-first v #"^threw: " "")))
-                     (:detail r))]
-    (cond
-      (not= :failed (:status r)) r
-      thrown (-> r (assoc :status :inconclusive :why thrown) (dissoc :counterexample :detail :original))
-      (seq cut-offs) (-> r (assoc :status :inconclusive
-                                  :why (str "no run that finished took it, and " (first cut-offs)))
-                         (dissoc :counterexample :detail))
-      :else r)))
 
 ;; --- the laws ----------------------------------------------------------------------
 
@@ -427,8 +189,8 @@
   it, test the result for o, pass on its value."
   [{:keys [preds pairs]} from o]
   (if-let [p (get-in preds [from o])]
-    {:from from :run (fn [r] (pred-fn-form p r)) :value identity}
-    {:from from :run (fn [r] (tag-test [o] r)) :value (fn [r] (value-form (get pairs from) r))}))
+    {:from from :o o :run (fn [r] (pred-fn-form p r)) :value identity}
+    {:from from :o o :run (fn [r] (tag-test [o] r)) :value (fn [r] (value-form (get pairs from) r))}))
 
 (defn- show-closed [p] (routing/show p))
 
@@ -515,9 +277,9 @@
   (for [[from edges] (:behaviour-graph e)
         [o t] (sort-by (comp str key) edges)
         :when (= t step)
-        h (cond (nested? from) [(nested-root ctx from o)]
+        h (cond (nested? from) [(assoc (nested-root ctx from o) :to t)]
                 (chained? ctx from) (distinct (code-hops ctx from step))
-                :else [(outcome-hop ctx from o)])]
+                :else [(assoc (outcome-hop ctx from o) :to t)])]
     h))
 
 (defn- passes-on?
@@ -767,8 +529,8 @@
   [spec-ns ctx step {:keys [type paths walk binders]} depth]
   (if walk
     (let [t (entry-type (:e ctx))]
-      [(fn [_] (list 'forall ['in t] (list `visits-tagged? (str spec-ns) (str step) step 'in depth)))
-       (fn [o] (list 'exists ['in t] (list `takes? (str spec-ns) (str step) step o 'in depth)))])
+      [(fn [_] (list 'forall ['in t] (list `brun/visits-tagged? (str spec-ns) (str step) step 'in depth)))
+       (fn [o] (list 'exists ['in t] (list `brun/takes? (str spec-ns) (str step) step o 'in depth)))])
     (let [end (fn [test] (if (fn? test) test (fn [x] (list 'let ['out (list step x)] test))))
           body (fn [test mode]
                  (let [fs (map #(run-hops % 'in (end test) mode 1) paths)]
@@ -1137,7 +899,7 @@
       (and (nested? step) (contains? #{:ensures :out} (:kind it))) {:laws (interface-laws gname step outs it)}
       (:none r) {:note (:none r)}
       (:walk r) {:laws [(assoc (law (list 'forall ['in (entry-type e)]
-                                          (list `visits-meet? (str spec-ns) (str step) (when-not (nested? step) step)
+                                          (list `brun/visits-meet? (str spec-ns) (str step) (when-not (nested? step) step)
                                                 'in depth (list 'fn ['in__0 'out] (body 'in__0)))))
                                :walked (:walk r))]}
       (= :at (:kind it)) {:laws [(cond-> (law (closure body))
@@ -1233,6 +995,70 @@
         [closure] (step-props spec-ns ctx step r depth)]
     (update (step-law-laws spec-ns ctx depth step edges r closure) :laws #(with-relies r %))))
 
+;; --- temporal patterns: the laws for what the values decide ----------------------------
+;;
+;; A pattern the graph neither keeps nor breaks (pattern-analysis) is a
+;; law.  Where every step a run may break it at has a finite set of paths
+;; from the first step, as the step laws compose, the law runs each path
+;; with the pattern's monitor beside it: the monitor is stepped as the law
+;; is made, a predicate on a value becomes a test of that value, and the
+;; law asks that no edge the path takes breaks the pattern.  It names the
+;; target's fns and the spec's predicates only, so it may be proved and
+;; the kernel can check it.  Where a loop or a nested spec leads to such a
+;; step, or leads-to may wait round a loop, the law walks runs instead.
+
+(defn- paths-to
+  "The paths from the first step to s, for a pattern law: {:paths [..]}
+  or {:walk why}."
+  [ctx s]
+  (let [entry (ffirst (:behaviour-graph (:e ctx)))
+        r (cond (nested? s) {:walk (str "a run may break it at `" s "`, a nested spec")}
+                (= s entry) (if-let [c (loop-into ctx s)]
+                              {:walk (str "a loop leads to `" s "`, " (str/join " -> " c))}
+                              {:paths [[]]})
+                :else (paths-into ctx s))]
+    (cond (:none r) {:walk (:none r)}
+          (and (:walk r) (not (nested? s)) (not= s entry)) {:walk (str "a run may break it at `" s "`, and " (:walk r))}
+          ;; a path from a nested spec's interface or a loop's root starts mid-run,
+          ;; where the pattern's monitor cannot be stepped from the first step
+          (some #(:root (first %)) (:paths r))
+          (let [h (first (first (filter #(:root (first %)) (:paths r))))]
+            {:walk (str "a run may break it at `" s "`, and "
+                        (if (= :nested (:root h))
+                          (str "a nested spec, `" (:from h) "`, leads to it")
+                          (str "a loop that changes what it passes on leads to it through `" (:from h) "`")))})
+          (some #(some (complement :o) %) (:paths r)) {:walk "the steps call each other"}
+          :else r)))
+
+(defn- pattern-env
+  "What writ.spec.temporal makes e's pattern laws from, ctx's."
+  [{:keys [e] :as ctx}]
+  {:named (pattern-names e) :analysis-of #(pattern-analysis e %) :graph (into {} (:behaviour-graph e))
+   :entry (ffirst (:behaviour-graph e)) :paths-to #(paths-to ctx %) :chained? (any-chained? ctx)
+   :in-type (entry-type e) :hop-of #(outcome-hop ctx %1 %2) :nested? nested?
+   :pred-form #(apply-pred %1 [%2] 1)})
+
+(defn pattern-readings
+  "How each temporal pattern of ctx's spec is checked (writ.spec.temporal/readings)."
+  [ctx]
+  (temporal/readings (pattern-env ctx)))
+
+(defn pattern-obligations
+  "An obligation for each temporal pattern of e: its id, and what the
+  graph alone makes of it."
+  [e]
+  (for [[nm p] (pattern-names e)]
+    {:id (temporal/oid (graph-name e) nm) :law (symbol nm)
+     :text (temporal/obligation-text p (try (pattern-analysis e p) (catch Throwable _ {:verdict :law})))}))
+
+(defn- pattern-laws
+  "The laws of ctx's patterns the values decide: composed from :in, or
+  walking runs from it, each at most depth steps."
+  [spec-ns {:keys [e gname] :as ctx} depth]
+  (temporal/laws (pattern-readings ctx) gname (entry-type e) {:spec spec-ns :depth depth}
+                 (fn [nm] (list `brun/pattern-holds? (str spec-ns) nm 'in depth
+                                (into {} (for [st (sort (step-fns e))] [(str st) st]))))))
+
 (defn- law-ctx
   "What behaviour spec e's laws are made from: its graph, the target's
   lowered defns, the predicates and the routing."
@@ -1269,7 +1095,8 @@
                note)
              (for [{:keys [path why]} (:open (:routing ctx))]
                (str "`" (:fn (:routing ctx)) "` takes a path whose route writ cannot check, " why ": "
-                    (routing/show path))))))))
+                    (routing/show path)))
+             (keep temporal/note (pattern-readings ctx)))))))
 
 (defn- own-gives
   "The test that step call c's own code, not a step it calls, gives
@@ -1375,7 +1202,8 @@
                                    (:laws (nested-laws spec-ns ctx depth entry))
                                    (step-laws spec-ns ctx depth entry))]
                          law)
-                       (route-laws ctx)))
+                       (route-laws ctx)
+                       (pattern-laws spec-ns ctx depth)))
          shown (mapv #(assoc % :shown shown)))))))
 
 ;; --- what check reads of the code, for check and for the plan ------------------------
@@ -1397,6 +1225,15 @@
           :else {:errors [] :open (vec (:open reading)) :routing routed :defns defns})))
 
 ;; --- the plan: what check reads, gathered for writ.spec.behaviour-plan -----------------
+
+(defn- pattern-plan
+  "Each temporal pattern of e as the plan shows it: {:name :form :how
+  :why :run}, read with ctx when there is code, else by the graph alone."
+  [e ctx]
+  (temporal/plan-items (if ctx
+                         (pattern-readings ctx)
+                         (temporal/readings {:named (pattern-names e)
+                                             :analysis-of #(try (pattern-analysis e %) (catch Throwable _ {:verdict :law}))}))))
 
 (defn- graph-loops
   "The loops of e's graph, each [cycle passes? root at?]: passes? when
@@ -1439,7 +1276,8 @@
   (interface-shapes) :in-type (entry-type) :defns :routing
   :steps [{:step :i :nested? :edges :reach (reach-of) :laws :items (the
   step law items by name) :notes :chained? :run-outcomes}] :graph-loops
-  [[cycle passes?]] :code-loops [[fn (returns/loop-bound)]]}.  With no
+  [[cycle passes?]] :code-loops [[fn (returns/loop-bound)]] :patterns
+  [{:name :form :how :why :run}]}.  With no
   code, or static errors, the steps carry no reach and no laws."
   [spec-ns e]
   (let [defn-names (try (set (keys (returns/target-defns (:target e)))) (catch Throwable _ nil))
@@ -1457,6 +1295,7 @@
      :route-laws (when ctx (mapv :name (route-laws ctx)))
      :steps (mapv #(describe-step spec-ns e ctx depth %) (map-indexed vector (:behaviour-graph e)))
      :graph-loops (graph-loops e ctx)
+     :patterns (pattern-plan e ctx)
      :code-loops (vec (for [f loop-fns
                             :let [b (returns/loop-bound (:target e) f (:defns cr))]
                             :when b]

@@ -12,9 +12,11 @@
    by `clojure.core/destructure` itself and checked (`destructure-bindings`: the keyword-argument
    conversion's Java interop becomes no claim). `loop` is expanded by `clojure.core/loop`.
    An `if` whose test is `(seq x)` is translated as `(if (empty? x) …)` with its branches
-   swapped (seq-test), and a test that calls seq has its own if or let moved outward when the
-   branches are small closed forms (pushed-test): the model answers empty? for every string,
-   seq only for one in the Basic Multilingual Plane.
+   swapped, and any other test, or argument of not or boolean, that calls seq is rewritten to
+   a form of the same truthiness (writ.lean.clj-model.truthy): a `(seq x)` whose value is only
+   tested, through and, or, when, cond, not and the ifs and lets they expand to, is `(not
+   (empty? x))`. The model answers empty? for every string, seq only for one in the Basic
+   Multilingual Plane.
 
    Functions are a second sort `CljM.V → … → Option CljM.V`, never a value: a fn literal, a
    let-bound function, a core function, `partial`, `comp`, `complement`, `constantly` or
@@ -59,7 +61,8 @@
    Ported from Ansatz's src/ansatz/clj_model/translate.clj (Apache 2.0). See NOTICE."
   (:require [clojure.string :as str]
             [clojure.walk]
-            [writ.lean.clj-model :as m]))
+            [writ.lean.clj-model :as m]
+            [writ.lean.clj-model.truthy :as truthy]))
 
 (def refusal-reasons
   "reason → what it means. A closed set: the model contract lists it."
@@ -1208,56 +1211,26 @@
     ;; a fn literal in value position (calls and function arguments are handled before)
     fn* :escaping-fn, fn :escaping-fn})
 
-(defn- seq-arg
-  "`x` when `c` is clojure.core's `(seq x)`."
-  [locals c]
-  (when (and (seq? c) (= 2 (count c)) (= 'seq (core-name locals (first c)))) (second c)))
+(defn- form-head
+  "The name of `f`'s head, for writ.lean.clj-model.truthy: a special form, an intercepted let,
+   or a clojure.core var's name; nil when `f` is no call or its head a local."
+  [locals f]
+  (when (and (seq? f) (symbol? (first f)) (not (contains? locals (first f))))
+    (let [h (first f)
+          c (core-macro-name h)]
+      (cond (special-symbol? h) h
+            (not= c h) c
+            :else (core-name locals h)))))
 
-(defn- seq-test
-  "`(if (seq x) t e)` is `(if (empty? x) e t)`, and `(if (not (seq x)) t e)` is
-   `(if (empty? x) t e)`: whether `(seq x)` is nil is whether x is empty, which the model
-   answers for every string (its elements past the BMP it does not). nil when `c` is neither."
-  [locals c t e]
-  (let [neg (and (seq? c) (= 2 (count c)) (= 'not (core-name locals (first c))))
-        x (seq-arg locals (if neg (second c) c))]
-    (when x (list 'if (list 'clojure.core/empty? x) (if neg t e) (if neg e t)))))
-
-(defn- closed-branch?
-  "Is `x` a small form naming only clojure.core vars and special forms (a constant, or a throw
-   of one), so that it means the same under any binding and copying it costs little?"
-  [locals x]
-  (let [nodes (tree-seq coll? seq x)]
-    (and (<= (count nodes) 32)
-         (every? #(or (not (symbol? %)) (special-symbol? %) (core-name locals %)) nodes))))
-
-(defn- pushed-test
-  "When t and e are closed (closed-branch?), the test's own if or let moved outward:
-   `(if (let [b x] c2) t e)` is `(let [b x] (if c2 t e))` and `(if (if p a b) t e)` is
-   `(if p (if a t e) (if b t e))`; and, or, when, when-not and if-not are expanded first. Only
-   the truthiness of the inner branches then matters, so a `(seq x)` there is a test seq-test
-   takes. Only a test that calls seq is rewritten. nil when `c` is none of these."
-  [locals c t e]
-  (when (and (seq? c) (symbol? (first c)) (not (contains? locals (first c)))
-             (closed-branch? locals t) (closed-branch? locals e)
-             (some #(and (seq? %) (= 'seq (core-name locals (first %)))) (tree-seq coll? seq c)))
-    (let [h (core-macro-name (first c))
-          syms (set (filter symbol? (tree-seq coll? seq [t e])))]
-      (case h
-        if (let [[_ p a b] c] (when (<= 3 (count c) 4) (list 'if p (list 'if a t e) (list 'if b t e))))
-        (let* let) (let [[_ bv & body] c]
-                     (when (and (vector? bv) (= 1 (count body))
-                                (not-any? syms (filter symbol? (tree-seq coll? seq (take-nth 2 bv)))))
-                       (list h bv (list 'if (first body) t e))))
-        (let [v (resolve-var h)]
-          (when (and (var? v) (:macro (meta v)) (= "clojure.core" (var-ns v))
-                     ('#{and or when when-not if-not} (:name (meta v))))
-            (let [m (binding [*ns* (:ns *ctx*)] (macroexpand-1 c))]
-              (when-not (identical? m c) (list 'if m t e)))))))))
+(def ^:private truthy-view
+  {:head form-head
+   :expand (fn [f] (let [m (binding [*ns* (:ns *ctx*)] (macroexpand-1 f))] (when-not (identical? m f) m)))})
 
 (defn- tr-if [locals form args tail?]
   (let [[c t e] args]
     (when-not (<= 2 (count args) 3) (refuse! :unmodelled-form form))
-    (if-let [f (or (seq-test locals c t e) (pushed-test locals c t e))]
+    (if-let [f (or (truthy/seq-test truthy-view locals c t e)
+                   (when-let [c' (truthy/truthy-test truthy-view locals c)] (list 'if c' t e)))]
       (in-tail tail? #(tr locals f))
       (with-atom locals c
         (fn [ca] (list 'if (list 'CljM.truthy ca) (in-tail tail? #(tr locals t)) (in-tail tail? #(tr locals e))))))))
@@ -1281,7 +1254,11 @@
                 (refuse! :recursion form "recur outside a loop or a fn"))
         (letfn* letfn) (tr-letfn locals form h args)
         case (tr-case locals form args)
-        (tr-call locals head args form tail?)))))
+        ;; not and boolean answer their argument's truthiness only
+        (if-let [f (and ('#{not boolean} (core-name locals head)) (= 1 (count args))
+                        (truthy/truthy-test truthy-view locals form))]
+          (tr locals f)
+          (tr-call locals head args form tail?))))))
 
 (def record-head
   "The head of `(record* tag [k …] m)`, a form no source spells: a defrecord's map->R on m, its

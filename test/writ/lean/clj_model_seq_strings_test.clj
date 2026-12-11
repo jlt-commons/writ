@@ -17,9 +17,10 @@
     present-in (fn [s] (if (let [t s] (and (string? t) (seq t))) 1 0))
     blank (fn [s] (empty? s))
     seq-bool (fn [s] (boolean (seq s)))
+    seq-count (fn [s] (count (seq s)))
     len (fn [s] (count s))})
 
-(def ^:private types '{present Int present-when (Option Int) present-not Int present-in Int blank Bool seq-bool Bool len Int})
+(def ^:private types '{present Int present-when (Option Int) present-not Int present-in Int blank Bool seq-bool Bool seq-count Int len Int})
 
 (defn- setup [f]
   (s/setup
@@ -52,13 +53,13 @@
     (is (m/strict= expected (apply run-op k args)) (str k " " (pr-str args)))))
 
 (deftest seq-truthiness-and-empty?-are-faithful-on-every-string
-  (doseq [k '[present present-when present-not present-in blank]]
+  (doseq [k '[present present-when present-not present-in blank seq-bool]]
     (let [{:keys [counts] :as r} (s/check-model k (eval (srcs k)) (map vector strings))]
       (is (zero? (:model-bug counts)) (str k " " (pr-str r)))
       (is (= (count strings) (:agree counts)) (str k " " (pr-str r))))))
 
 (deftest seq-as-a-value-and-count-stay-unclaimed-past-the-bmp
-  (doseq [k '[seq-bool len]]
+  (doseq [k '[seq-count len]]
     (let [{:keys [counts] :as r} (s/check-model k (eval (srcs k)) (map vector strings))]
       (is (zero? (:model-bug counts)) (str k " " (pr-str r)))
       (is (= (count bmp) (:agree counts)) (str k " " (pr-str r)))

@@ -16,7 +16,7 @@
             [writ.spec.calls :refer [reach-path wide-graph]]
             [writ.spec.graph :refer [ensures-laws graph-edges graph-obligations total-laws]]
             [writ.spec.plan :refer [sig-str]]
-            [writ.spec.behaviour :refer [behaviour-laws]]
+            [writ.spec.behaviour :refer [behaviour-laws pattern-obligations]]
             [writ.spec.behaviour-graph :refer [graph-name]]
             [writ.spec.instrument :refer [assumed-var]]))
 
@@ -213,7 +213,8 @@
         signed (set (keys (:anns e)))
         fns-of (fn [form] (into (sorted-set) (filter signed) (names-in form)))
         glaws (concat (ensures-laws e) (total-laws e) (mapcat #(graph-obligations % refs (:invariants e) (:contracts e)) (:graphs e)))
-        law-oids (set (keep :oid glaws))]
+        law-oids (set (keep :oid glaws))
+        blaws (behaviour-laws nil e)]
     (vec (concat
            (for [{:keys [name prop]} (:laws e)]
              {:id (str "law." name) :kind :law :of name :law name :fns (fns-of prop) :text (pr-str prop)})
@@ -229,8 +230,12 @@
              o)
            ;; the laws' names and texts are the spec's own; their props, which
            ;; name the spec namespace, are only read for the fns they call
-           (for [{:keys [name oid prop explain]} (behaviour-laws nil e)]
+           (for [{:keys [name oid prop explain]} blaws]
              {:id oid :kind :behaviour :of (graph-name e) :law name :fns (fns-of prop) :text explain})
+           ;; a pattern the graph decides is no law, but still an obligation
+           (let [ids (set (map :oid blaws))]
+             (for [{:keys [id law text]} (pattern-obligations e) :when (not (contains? ids id))]
+               {:id id :kind :behaviour-pattern :of (graph-name e) :law law :fns #{} :text text}))
            (for [f (distinct (map first (:flows e)))]
              {:id (str "flow." f) :kind :flow :of f :fns #{f} :text (str "the path data takes through " f)})
            (for [[f gs] (:calls e)]
@@ -253,6 +258,7 @@
   frame.graph.state.f, ensures.f,
   invariant.graph.state, reach.graph, start.graph, final.graph,
   never.graph.a.b, before.graph.a.b, runs.graph, behaviour.graph.step(.outcome),
+  behaviour.graph.pattern.kind(.k),
   flow.f, calls.f,
   machine.m, question.q, assume.ns/f and assume.name.  :fns are the
   signed fns it names.  The target

@@ -1,8 +1,9 @@
 # A behaviour-graph DSL for writ
 
-Status: design agreed 2026-12-10 (see "Decided"). Parts 1 to 3 of "What
-has to be built" are built (#68, #69, #71, #72, #73, #74); see "As built"
-for what they do and where they differ from this design.
+Status: design agreed 2026-12-10 (see "Decided"). Parts 1 to 5 of "What
+has to be built" are built (#68, #69, #71, #72, #73, #74, and the
+temporal patterns); see "As built" for what they do and where they
+differ from this design.
 
 ## The idea
 
@@ -350,8 +351,10 @@ header, the graph, the static checks, nesting), #69 (outcomes read from
 the code, `outcomes`, states as outcomes, `:depth`), #71 (routing and
 composed step laws), #72 (step laws through tagged vectors in the kernel
 route), #73 (laws over a target's private vars), #74 (routing shared by a
-driver and the steps, loops bounded by their states). The README's
-"Behaviour specs" section is the user's account.
+driver and the steps, loops bounded by their states). Part 4, the step
+laws, is the README's "Step laws: ensures, when, changes, at"; part 5,
+the temporal patterns, is below and in its "Properties over whole
+runs". The README's "Behaviour specs" section is the user's account.
 
 **The form.** `(spec target "doc" {:in .. :out .. :entry f :depth n})`;
 `:in` or `:out` makes a behaviour spec. `(graph step {outcome target}
@@ -451,11 +454,43 @@ gives it: the called step's own return paths tagged so, or their
 negation. Three steps sharing a tag still count the driver's test as a
 transition from each.
 
+**Temporal patterns** (writ.spec.temporal, writ.spec.behaviour). `(never
+p)`, `(never a b)` (b never after a), `(always p)`, `(once p)`, `(before
+a b)`, `(after a b)` and `(leads-to a b)`, each with an optional scope
+as its last argument: `(globally)`, `(before r)`, `(after q)`, `(between
+q r)`, `(after q :until r)`. An event is a step (entering it),
+`:step/outcome` (a nested spec's `:ns/outcome`), an outcome in `:out`
+(the run ending there), `(or e ...)`, `(e pred)` or `(fn [v] ...)`, a
+predicate of the value at that point. `always` ranges over the steps a
+run enters; `after` is response on runs that finish, and `leads-to` the
+same, except that a loop that may avoid its second event leaves it to
+a walked law. A window of `between` and `after .. :until` opens at a `q`
+and closes at the next `r`; a second `q` inside it opens nothing. Each
+pattern is a finite monitor. It is first run over the product of the
+graph and the monitor, any predicate taken both ways: no path breaks it,
+and it holds (a note and an obligation, no law); every way to some edge
+of a fn step breaks it, and it is a static error naming the run (the
+edge law says some input takes that edge); else it is a law,
+`g#kind` (`g#kind.k` with several of a kind). The law is composed from
+`:in` where every step a run may break it at composes, as the step laws
+do: one tree of the paths that come to no step twice, each step called
+once, the monitor stepped as the law is made and each predicate a test
+of a value, so writ may prove it and the kernel checks it (all six
+kinds on the demos). A loop that changes its value, a nested spec, or
+`leads-to` waiting round a loop makes it walk runs from `:in` instead
+(tested only); a walked run cut off at `:depth` is decided only when
+every continuation agrees (LTL3), else the law is `:inconclusive`.
+Where the steps call each other, only what the graph decides is
+checked. A failure shows the run its input takes, as steps and
+outcomes. `plan` lists each pattern and how it is checked.
+
 **Differences from the design, so far.** There is no step mapping
 (`(step charge [..])`) and no state-predicate steps for code with no fn
 per step, though a loop over states is read; `writ split` does not exist.
-`plan` and `mermaid` show a behaviour graph. The temporal patterns,
-the data chain, `writ.run`, migration and concurrency are not built.
+`plan` and `mermaid` show a behaviour graph. The patterns have no
+measure for `leads-to` over a loop: such a law is walked, not proved,
+and a pattern law that a nested spec or a loop root leads to walks too.
+The data chain, `writ.run`, migration and concurrency are not built.
 
 ## Sources
 

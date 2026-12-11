@@ -83,7 +83,8 @@
             [writ.spec.values :as values]
             [writ.spec.behaviour :as behaviour]
             [writ.spec.behaviour-graph :as bgraph]
-            [writ.spec.behaviour-plan :as behaviour-plan]))
+            [writ.spec.behaviour-plan :as behaviour-plan]
+            [writ.spec.temporal :as temporal]))
 
 ;; --- when: a step law in a behaviour spec, clojure.core/when anywhere else ------
 
@@ -845,6 +846,74 @@
   A law, `g:step:at`, over the inputs that reach the step."
   ([pred] (step-law-form :at :all pred))
   ([step pred] (step-law-form :at step pred)))
+
+;; --- temporal patterns: properties over whole runs ------------------------------------
+
+(defn- inline-preds
+  "Pattern form f with each predicate that names a one-line spec fn of
+  one argument given as that fn's (fn [v] body)."
+  [where f]
+  (let [pred? (fn [x] (and (seq? x) (= 2 (count x)) (symbol? (second x)) (not= 'or (first x))))]
+    (walk/prewalk #(if (pred? %) (list (first %) (named-guard where (second %) 1)) %) f)))
+
+(defn- pattern-form
+  "What a temporal pattern form expands to: its registration, once its
+  shape is checked (writ.spec.temporal/parse)."
+  [form]
+  (when-not (bgraph/behaviour? (get @registry (ns-name *ns*)))
+    (fail! "`" (pr-str form) "`: a temporal pattern ranges over the runs of a behaviour graph, "
+           "so it belongs in a spec whose header gives :in or :out"))
+  (let [form (inline-preds (str "`" (first form) "`") form)]
+    (try (temporal/parse form)
+         (catch clojure.lang.ExceptionInfo x (fail! (ex-message x))))
+    `(-register! '~(ns-name *ns*) :pattern '~form)))
+
+(defmacro never
+  "In a behaviour spec, an event no run meets: (never :error), or within a
+  scope, (never :error (after :fetch-profile/found)).  (never a b) is b
+  never after a.  An event is a step (entering it), :step/outcome, an
+  outcome in :out (the run ending there), (or e ...), (e pred) or
+  (fn [v] ...), a predicate of the value at any point.  A scope is
+  (globally), (before r), (after q), (between q r) or (after q :until r).
+  Decided over the graph where it can be; else a law, `g#never`, over
+  the runs."
+  [& args]
+  (pattern-form (cons 'never args)))
+
+(defmacro always
+  "In a behaviour spec, an event every step a run enters meets, in its
+  scope: (always (fn [s] (some? (:user-id s))) (after validate-session)).
+  See `never` for events and scopes.  Law `g#always`."
+  [& args]
+  (pattern-form (cons 'always args)))
+
+(defmacro once
+  "In a behaviour spec, an event every run meets, in its scope:
+  (once validate-session).  See `never`.  Law `g#once`."
+  [& args]
+  (pattern-form (cons 'once args)))
+
+(defmacro before
+  "In a behaviour spec, a comes before b: no run meets b, in its scope,
+  without having met a first.  (before validate-session fetch-profile).
+  See `never`.  Law `g#before`."
+  [& args]
+  (pattern-form (cons 'before args)))
+
+(defmacro after
+  "In a behaviour spec, b comes after a: every a, in its scope, is
+  followed by a b on every run that finishes.  (after :pay/paid issue).
+  See `never`.  Law `g#after`."
+  [& args]
+  (pattern-form (cons 'after args)))
+
+(defmacro leads-to
+  "In a behaviour spec, every run that meets a goes on to meet b: as
+  `after`, and a loop that may avoid b forever breaks it, so it needs
+  the runs to finish.  (leads-to parse-request (or :done :error)).  See
+  `never`.  Law `g#leads-to`."
+  [& args]
+  (pattern-form (cons 'leads-to args)))
 
 (defn- state-graph
   "What (graph nm rules) expands to in a spec with no :in or :out."
