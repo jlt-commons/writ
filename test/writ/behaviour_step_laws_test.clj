@@ -56,7 +56,10 @@
   (is (re-find #"`changes fetch-profile` takes the keys the step may change"
                (str (load-error '(changes fetch-profile :profile)))))
   (is (re-find #"`at fetch-profile` takes a predicate of the value entering the step, \(fn \[s\] test\)"
-               (str (apply load-error (conj signup-forms '(at fetch-profile (fn [s s'] true))))))))
+               (str (apply load-error (conj signup-forms '(at fetch-profile (fn [s s' v] true)))))))
+  ;; (fn [s v] ..) is of the input and the spec's vars, which a spec without `vars` has none of
+  (is (re-find #"`at fetch-profile` takes \(fn \[s v\] ...\), the vars as well, but the spec declares no `vars`"
+               (str (static-error (signup '(at fetch-profile (fn [s s'] true))))))))
 
 (deftest when-is-still-clojure-when-elsewhere
   (let [s (load-spec '(def a (when true 1))
