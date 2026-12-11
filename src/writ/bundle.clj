@@ -1,5 +1,10 @@
 (ns writ.bundle
-  "Self-contained, replay-only Writ proof evidence. A bundle may also name
+  "Writ proof evidence, checked against the spec it is about. verify holds
+  the sources a bundle names to the classpath, loads the spec, makes every
+  law a check of it runs with the check's own code and holds the bundle's
+  laws, statuses and proof arguments to them, then replays each proof
+  without search. Loading the spec runs project code, as a check does. A
+  bundle may also name
   kernel evidence: theorems about writ's model of Clojure, in a file of
   their own next to the bundle, that writ.bundle.kernel admits again with
   writ's kernel. The bundle's :kernel is {:file name :sha256 hex :laws

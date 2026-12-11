@@ -70,7 +70,6 @@
                                        ;; component is noted by this check
                                        (assoc :adequacy false :coverage false))))
                     proved (:writ.spec/proved-props r)
-                    de (get @registry dep)
                     ;; a law that holds but is closed, or only witnessed, has
                     ;; nothing to instantiate: only an unproved forall is missed
                     skipped (vec (for [l (:laws r) :when (contains? #{:tested :unproved :failed} (:status l))]
@@ -190,8 +189,9 @@
   goals a tested law's proof got stuck on) and :parallel (false runs the
   laws one at a time, on the calling thread). :depth caps the steps a run
   of a behaviour graph walks, over the spec's own. :bundle is a path to write
-  replayable proof evidence to; writ.bundle/verify checks it without
-  loading the project or searching. :kernel (true, or {:budget-ms n}, the
+  replayable proof evidence to; writ.bundle/verify loads the spec, holds
+  the bundle to the laws a check of it runs, and replays it without
+  searching. :kernel (true, or {:budget-ms n}, the
   time each law may take, default 60000, and :attempt :proved to take only
   the proved laws) also takes each law writ proved or tested to
   writ's Lean kernel: the law becomes a theorem about writ's model of

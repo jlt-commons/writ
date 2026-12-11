@@ -118,33 +118,42 @@ The manifest covers these parts of an end-to-end code claim:
   (`writ.bundle.kernel`).
 - **Portable evidence:** `writ.bundle`, `writ.bundle.kernel`, `writ.canonical`,
   `writ.hash` and `writ.spec.generated`.
-  Bundle decoding and content identity are checked, but replay remains the
-  evidence. Retrieval, cache metadata, benchmarks, and content IDs by themselves
+  Bundle decoding and content identity are checked, but matching the loaded
+  spec and replaying remain the evidence. Retrieval, cache metadata, benchmarks, and content IDs by themselves
   are not trusted evidence.
-  A law writ generates is claimed by its name (`f:decreases:N` that f's
-  self-call terminates, `f:total` that f returns), so a bundle carries what
-  those laws are made from: the target's source text, whose sha256 must be the
-  bundle's `:sources :target`, and the part of the spec's entry the static check
-  and the generators read (`writ.spec.generated/env`), with the names a law is
-  qualified by. `writ.bundle/verify` runs the check's own static check over that
-  source (`writ.spec.static/static-check`, requiring the target's namespace for
-  its macros, as loop replay does) and the check's own generators
-  (`writ.spec.generated`), and holds each generated law of the bundle to the one
-  made again, exactly: every deferred termination law (`f:decreases:N`, its
-  `:requires` and `:nat` companions, `f:loop-decreases:N`) must be there, an
-  `f:ensures`, `f:total` or graph law that is there must state what the spec
-  gives, a loop's evidence must be the loop the source has, and no other law
-  may take such a name. A law's `:total-fns`, the fns it takes at their
-  totality, are made again from its lemmas and name, not read from it. The
-  spec's entry is the one the bundle states, not made again from the spec's
-  text, which would mean loading the spec: the laws of a behaviour graph
-  (steps, routes, patterns, `#cases`, `#same`, nested interfaces) and the
-  `:keeps-requires` laws of components, which read the spec registry and the
-  specs a spec uses, are replayed under the names the bundle gives them, as a
-  spec author's laws are. When the target's, the spec's or the proof
-  namespace's source is on the classpath, verify refuses a bundle that was not
-  made from it (`:source-changed`) and reports the ones it checked
-  (`:sources-checked`) and could not find (`:sources-unchecked`).
+  Verifying a bundle loads the code it is about. `writ.bundle/verify` first
+  holds every source the bundle names by its sha256 (`:sources`: the spec,
+  its target and proof namespace, the specs it uses, the nested specs its laws
+  rely on, their targets, and the project namespaces each requires) to the one
+  on the classpath, and refuses a bundle when one is changed or missing. Only
+  then does it require the spec namespace and make every law a check of it
+  runs, through the check's own code (`writ.spec.check/law-statements`, which
+  shares its entry, static check and law generators with `check`): written
+  laws, lemmas, examples and law families, the generated termination,
+  `f:ensures`, `f:total` and `:keeps-requires` laws, graph obligations, and a
+  behaviour spec's step, route, `#cases`, `#same`, `#loop`, pattern,
+  nested-interface, join and data-chain laws. It recomputes the set of loaded
+  sources from the loaded spec and requires the bundle's to be that set. The
+  bundle's `:statuses` must name exactly those laws; each law it proves must
+  be one of them, said to be proved, stating exactly what the spec gives; each
+  law said to be proved must have a proof; its assumptions must be ones the
+  spec makes, and its dependencies specs the spec uses. Each proof must replay
+  with the prover arguments a check would give that law, made again from the
+  loaded code (`writ.spec.prove/replay-args`): the target's definitions as the
+  prover reads them, the signatures, types and flags such as `:total` and
+  `:allow-vacuous`. A law's `:total-fns` are made again from its lemmas and
+  name, and a law that takes a fn at its totality needs the fn's termination
+  laws proved in the bundle. Only after all that are the contracts and laws
+  replayed.
+
+  What this means for trust: verify runs the spec's and the target's code
+  (their namespaces' top-level forms), so verify a bundle only where you would
+  run its check. In exchange, the bundle no longer says what it proves: the
+  spec and code on the classpath do, through the same law-making code `check`
+  uses, and the bundle's proofs are held to them. A fault in that law-making
+  code would mislead `check` and verify alike; it is pinned (`writ.spec.*`)
+  for that reason. Verification no longer works without the project: a bundle
+  whose spec is not on the classpath is refused, not replayed.
 
 ## Kernel-checked laws
 

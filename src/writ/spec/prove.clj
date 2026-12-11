@@ -114,7 +114,7 @@
   [t]
   (let [made? #(and (symbol? %) (re-find #"(%|\$loop)\d+$" (name %)))
         order (distinct (filter made? (tree-seq coll? seq t)))
-        ren (zipmap order (map-indexed (fn [i s] (symbol (str "n%" i))) order))]
+        ren (zipmap order (map-indexed (fn [i _] (symbol (str "n%" i))) order))]
     (walk/postwalk #(if (made? %) (get ren % %) %) t)))
 
 (defn- reach
@@ -904,13 +904,13 @@
           same (first (filter same? lemmas))
           pr (step-search st lemmas r same?)
           r (cond-> r (:profile pr) (assoc :profile (:profile pr)))
-          pr (cited-proof lemmas r same pr)]
-      ;; evidence only of a law the outcome proves: a proof of a law a
-      ;; test refuted by a throw, or of one the prover got wrong, proves
-      ;; nothing the check stands on
-      (let [[r* :as outcome] (step-outcome st r pr)]
-        (conj outcome (when (= :proved (:status r*))
-                        (proof-evidence-entry st lemmas r pr same? same)))))))
+          pr (cited-proof lemmas r same pr)
+          ;; evidence only of a law the outcome proves: a proof of a law a
+          ;; test refuted by a throw, or of one the prover got wrong, proves
+          ;; nothing the check stands on
+          [r* :as outcome] (step-outcome st r pr)]
+      (conj outcome (when (= :proved (:status r*))
+                      (proof-evidence-entry st lemmas r pr same? same))))))
 
 (defn- lemma-helps?
   "Can one of the lemmas fresh help prove law r?  A lemma is a rewrite

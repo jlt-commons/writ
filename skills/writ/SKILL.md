@@ -1544,6 +1544,20 @@ whose source it can't read. The first law of a process waits about a
 minute while the kernel admits Lean's Init. It is slow; use it to firm
 up a spec that already passes, not while drafting.
 
+### Proof bundles
+
+`(spec/check 'my.spec {:bundle "my-proof.edn"})` writes the check's proofs
+to a file; `(writ.bundle/verify "my-proof.edn")` checks them again. Verify
+loads the spec: it first refuses the bundle if any source it names (the
+spec, target, proof namespace, used and nested specs and what they require)
+differs from the classpath, then requires the spec, makes every law the check
+runs with the check's own code, and refuses by name a law the bundle proves
+that the spec does not give, states differently, or replays against other
+code, assumptions or flags than the check would give it. `:statuses` says
+what the check said of every law; a law only tested carries no proof. So
+verify runs project code, like a check: run it only where you would run the
+check, and with the project on the classpath.
+
 ## Reading a report
 
 Only `:ok` (the check's exit status) says pass or fail. The first line
