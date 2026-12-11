@@ -4,10 +4,20 @@
   `recorded` form names such a file, and the check holds each call to the
   spec: its fn is signed, its arguments and result fit the ann and its
   contracts, its result agrees with the fn's fails forms, and the code
-  still gives that result."
+  still gives that result.
+
+  A recording may also hold whole runs of a behaviour spec's graph, as
+  writ.run makes them or the user writes them ({:run target :trace
+  [...]}, writ.run/trace-of): each run is held to the graph, every
+  transition an edge, and to the spec's temporal patterns, a run cut
+  short decided only where every continuation agrees."
   (:require [clojure.edn :as edn]
+            [clojure.string :as str]
+            [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.behaviour-run :as brun]
             [writ.spec.laws :refer [eval-in qualify]]
-            [writ.spec.instrument :refer [unwrap! wrap!]]))
+            [writ.spec.instrument :refer [unwrap! wrap!]]
+            [writ.spec.temporal :as temporal]))
 
 (def ^:dynamic ^:private *depth* 0)
 
@@ -95,12 +105,11 @@
                    (str shown " returned " (pr-str (:result c)) ", but `" f "` now returns "
                         (pr-str (:result now))))]))))))
 
-(defn check-recorded
-  "Each call of the spec's recorded files: [{:call c :status :errors}]."
-  [{:keys [recordings] :as e}]
-  (when (seq recordings)
-    (let [calls (vec (mapcat #(edn/read-string (slurp %)) recordings))
-          wrapped (wrap! e)]
+(defn- check-calls
+  "Each recorded call cs: [{:call c :status :errors}]."
+  [e calls]
+  (when (seq calls)
+    (let [wrapped (wrap! e)]
       (try
         (mapv (fn [c]
                 (let [errs (vec (call-errors e c))]
@@ -108,3 +117,258 @@
                     (seq errs) (assoc :errors errs))))
               calls)
         (finally (unwrap! wrapped))))))
+
+;; --- whole runs of a behaviour graph -------------------------------------------------------
+
+(defn- normal
+  "Trace positions as writ.spec.behaviour-run's walks keep them, each
+  with its :kind: {:step s} entered, {:step s :outcome o}, {:out o} the
+  end, {:par [trace ...]}."
+  [trace]
+  (mapv (fn [p]
+          (cond (:par p) {:par (mapv normal (:par p))}
+                (:kind p) p
+                (contains? p :outcome) (assoc p :kind :outcome)
+                (contains? p :out) (assoc p :kind :end)
+                (contains? p :step) (assoc p :kind :step)
+                :else p))
+        trace))
+
+(defn- show-pos [p]
+  (case (:kind p)
+    :step (str "goes to `" (:step p) "`")
+    :outcome (str "has " (:step p) " give " (:outcome p))
+    :end (str "ends in " (:out p))
+    (if (:par p) "starts steps at once" (str "has " (pr-str p)))))
+
+(defn- show-target [t] (if (symbol? t) (str "`" t "`") (pr-str t)))
+
+(declare conform)
+
+(defn- after-outcome
+  "What a run expects after step s gives o, in graph."
+  [graph s o branch?]
+  (let [t (get-in graph [s o])]
+    (cond
+      (nil? t) {:error (str s " gave " o ", which has no edge")}
+      (keyword? t) {:ex [:end t s o]}
+      (bgraph/join-step? t) (if branch?
+                              {:ex [:joined {:join t :member s :o o}]}
+                              {:error (str s "'s " o " goes to join " t " outside the branches of an `all`")})
+      (and (seq? t) (= 'all (first t))) {:ex [:fork t s o]}
+      (and (seq? t) (= 'any (first t))) {:ex [:race t s o]}
+      :else {:ex [:enter t s o]})))
+
+(defn- nested-errors
+  "What is wrong with the run of a nested spec recorded with position p."
+  [p]
+  (when-let [nw (:nested p)]
+    (let [[_ ne] (bgraph/spec-of (:step p))
+          {:keys [errors ex]} (if ne
+                                (conform ne (normal (:trace nw)) false)
+                                {:errors [(str "no behaviour spec of " (:step p) " is loaded")]})]
+      (cond (seq errors) (map #(str "in its run of " (:step p) ", " %) errors)
+            (not= [:done (:outcome p)] [(first ex) (second ex)])
+            [(str "its run of " (:step p) " ends " (if (= :done (first ex)) (str "in " (second ex)) "nowhere")
+                  ", not in " (:outcome p))]))))
+
+(defn- fork-errors
+  "Branches bs of fork, read each to the join it reaches: {:errors
+  :joined [{:join :member :o} ...] :cut? bool}."
+  [e graph fork bs]
+  (let [starts (set (rest fork))
+        firsts (map (comp :step first) bs)]
+    (if-not (and (= (count starts) (count bs)) (= starts (set firsts)))
+      {:errors [(str "starts the branches " (vec firsts) ", but the graph starts " (vec (rest fork)))]}
+      (let [rs (map (fn [b] (conform e b true (:step (first b)))) bs)]
+        {:errors (vec (mapcat :errors rs))
+         :joined (keep #(when (= :joined (first (:ex %))) (second (:ex %))) rs)
+         :cut? (some #(not= :joined (first (:ex %))) rs)}))))
+
+(defn- moved
+  "What a run expects after step s gives o: {:ex ex'} or {:error msg}."
+  [{:keys [graph branch?]} s o]
+  (let [r (after-outcome graph s o branch?)]
+    (if (:error r) r {:ex (:ex r)})))
+
+(defn- read-enter [_ [_ a from o] p]
+  (cond (and (= :step (:kind p)) (= a (:step p))) {:ex [:outcome #{a}]}
+        (nil? from) {:error (str "the run starts at " (show-target (or (:step p) (:out p)))
+                                 ", but the graph's first step is `" a "`")}
+        :else {:error (str "the run " (show-pos p) ", but the graph sends " from "'s " o " to `" a "`")}))
+
+(defn- read-outcome [ctx [_ a] p]
+  (if (and (= :outcome (:kind p)) (contains? a (:step p)))
+    (if-let [errs (seq (nested-errors p))]
+      {:error (str (:step p) " gave " (:outcome p) ": " (first errs))}
+      (moved ctx (:step p) (:outcome p)))
+    {:error (str "after entering " (str/join " or " (map show-target (sort-by str a)))
+                 " the run " (show-pos p) ", not an outcome of it")}))
+
+(defn- read-end [_ [_ a from o] p]
+  (if (and (= :end (:kind p)) (= a (:out p)))
+    {:ex [:done a]}
+    {:error (str "the run " (show-pos p) ", but the graph sends " from "'s " o " to " (show-target a))}))
+
+(defn- read-fork [{:keys [e graph]} [_ a from o] p more?]
+  (if-not (:par p)
+    {:error (str "the run " (show-pos p) ", but the graph sends " from "'s " o " to " (pr-str a))}
+    (let [{:keys [errors joined cut?]} (fork-errors e graph a (:par p))
+          js (distinct (map :join joined))]
+      (cond (seq errors) {:error (first errors)}
+            (and cut? more?) {:error (str "a branch of " (pr-str a) " stops before its join, and the run goes on")}
+            cut? {:cut true}
+            (not= 1 (count js)) {:error (str "the branches of " (pr-str a) " reach " (vec js) ", not one join")}
+            :else {:ex [:join-out (first js) joined]}))))
+
+(defn- read-join-out [{:keys [e] :as ctx} [_ a joined] p]
+  (let [by (into {} (map (juxt :member :o) joined))
+        os (mapv by (get-in e [:behaviour-joins a :members]))
+        c (bgraph/combined e a os)]
+    (cond (not (and (= :outcome (:kind p)) (= a (:step p))))
+          {:error (str "after its branches the run " (show-pos p) ", not an outcome of join " a)}
+          (not= c (:outcome p))
+          {:error (str a " gave " (:outcome p) ", but its steps' outcomes " os " combine to " c)}
+          :else (moved ctx a (:outcome p)))))
+
+(defn- read-race [_ [_ a from o] p]
+  (let [ss (map (comp :step first) (:par p))]
+    (if (and (:par p) (every? #(= 1 (count %)) (:par p)) (= (set (rest a)) (set ss)))
+      {:ex [:outcome (set ss)]}
+      {:error (str "the run " (show-pos p) ", but the graph sends " from "'s " o " to " (pr-str a))})))
+
+(defn- read-after [_ [k a] p]
+  {:error (str "the run " (show-pos p) " after it "
+               (if (= :done k) (str "ended in " a) (str "reached join " (:join a))))})
+
+(defn- read-pos
+  "What position p of a run does where the run expects ex: {:ex ex'},
+  {:error msg}, or {:cut true} when a branch stopped short and nothing
+  follows.  more? when positions follow p."
+  [ctx ex p more?]
+  (case (first ex)
+    :enter (read-enter ctx ex p)
+    :outcome (read-outcome ctx ex p)
+    :end (read-end ctx ex p)
+    :fork (read-fork ctx ex p more?)
+    :join-out (read-join-out ctx ex p)
+    :race (read-race ctx ex p)
+    (read-after ctx ex p)))
+
+(defn- conform
+  "{:errors [msg] :ex expect} of positions ps of a run of e, ex where
+  the run stands at their end: [:done o] when it ended in o, [:joined
+  ..] when a branch (branch?) reached its join, else what comes next.
+  Reading stops at the first error."
+  ([e ps branch?] (conform e ps branch? (ffirst (:behaviour-graph e))))
+  ([e ps branch? start]
+   (let [ctx {:e e :graph (into {} (:behaviour-graph e)) :branch? branch?}]
+     (loop [ps (seq ps), ex [:enter start nil nil]]
+       (if-let [p (first ps)]
+         (let [r (read-pos ctx ex p (some? (next ps)))]
+           (cond (:error r) {:errors [(:error r)] :ex ex}
+                 (:cut r) {:errors [] :ex ex}
+                 :else (recur (next ps) (:ex r))))
+         {:errors [] :ex ex})))))
+
+(defn- without-nested [trace]
+  (mapv #(if (:par %) {:par (mapv without-nested (:par %))} (dissoc % :nested)) trace))
+
+(defn- valuations
+  "Every map of the predicate ids ids to true or false."
+  [ids]
+  (reduce (fn [acc id] (for [m acc, b [true false]] (assoc m id b))) [{}] ids))
+
+(defn- order-verdict
+  "The verdict of pattern p on positions ps, pred a fn of a predicate and
+  a value, finished? when the run ended.  A position that keeps no value
+  takes its predicates every way, so a verdict is given only when they
+  all agree (as LTL3 does for a run cut short)."
+  [p ps pred finished?]
+  (let [sts (reduce (fn [sts pos]
+                      (let [ids (temporal/pred-ids-at p pos)
+                            vs (if (or (empty? ids) (contains? pos :v))
+                                 [(into {} (for [id ids] [id (boolean (pred (nth (:preds p) id) (:v pos)))]))]
+                                 (valuations ids))]
+                        (set (for [st sts, v vs] (temporal/step p st (temporal/truths p pos v))))))
+                    #{(temporal/init p)} ps)
+        vs (set (for [st sts]
+                  (if finished? (if (temporal/end-bad? p st) :violated :holds) (temporal/verdict p st))))]
+    (cond (= #{:violated} vs) :violated
+          (= #{:holds} vs) :holds
+          :else :inconclusive)))
+
+(defn- pattern-verdicts
+  "[name form verdict why] of each temporal pattern of e on run trace ps,
+  finished at end or cut short.  Where steps ran at once, each order
+  they may have run in is read (writ.spec.temporal/interleavings): one
+  that breaks the pattern breaks it."
+  [e ps end]
+  (let [spec-ns (:writ.spec/ns e)
+        pred #(try ((brun/pred-fn spec-ns %1) %2) (catch Throwable _ false))
+        orders (temporal/interleavings (without-nested ps))]
+    (for [[nm p] (bgraph/pattern-names e)
+          :let [vs (map (fn [o] [o (order-verdict p o pred (some? end))]) orders)
+                bad (first (filter #(= :violated (second %)) vs))
+                v (cond bad :violated
+                        (some #(= :inconclusive (second %)) vs) :inconclusive
+                        :else :holds)]]
+      [nm (:form p) v
+       (case v
+         :violated (temporal/show-order (first bad))
+         :inconclusive (if end
+                         "the run keeps no values for its predicates, and they decide it"
+                         "the run is cut short, and how it would go on decides it")
+         nil)])))
+
+(defn- run-shown [{:keys [run in]} target]
+  (str "recorded run of " (or run target) (when (some? in) (str " from " (pr-str in)))))
+
+(defn- run-errors
+  "What is wrong with run r of e's graph, and its pattern verdicts:
+  {:errors [msg] :open [msg]}, open the patterns it does not decide."
+  [e r]
+  (let [target (:target e)
+        shown (run-shown r target)
+        ps (normal (:trace r))
+        {:keys [errors ex]} (conform e ps false)
+        done? (= :done (first ex))
+        pv (when (empty? errors) (pattern-verdicts e ps (when done? [(second ex) (:v (peek ps))])))
+        cut (when-not done? (str " (cut short" (when (:error r) (str " by " (pr-str (:error r)))) ")"))]
+    {:errors (vec (concat (map #(str shown ": " %) errors)
+                          (for [[nm form v why] pv :when (= :violated v)]
+                            (str shown " breaks `" nm "`, " (pr-str form) ": " why))))
+     :open (vec (for [[nm form v why] pv :when (= :inconclusive v)]
+                  (str shown " is inconclusive for `" nm "`, " (pr-str form) ": " why cut
+                       ". A run that does not finish neither passes nor fails a pattern.")))}))
+
+(defn check-runs
+  "Each run recorded of behaviour spec e's graph: [{:run {:run :in}
+  :status :errors}], :status :ok, :failed (a transition that is no
+  edge, or a pattern broken) or :inconclusive (a pattern a run cut
+  short does not decide)."
+  [e runs]
+  (vec
+    (for [r runs
+          :let [target (:target e)
+                {:keys [errors open]}
+                (if (= target (:run r target))
+                  (run-errors e r)
+                  {:errors [(str (run-shown r target) " is of `" (:run r) "`, not of `" target "`, the spec's target")]})
+                st (cond (seq errors) :failed (seq open) :inconclusive :else :ok)]]
+      (cond-> {:run (select-keys r [:run :in]) :status st}
+        (not= :ok st) (assoc :errors (into errors open))))))
+
+(defn check-recorded
+  "Each call of the spec's recorded files, [{:call c :status :errors}],
+  and each run of its graph (check-runs)."
+  [{:keys [recordings] :as e}]
+  (when (seq recordings)
+    (let [all (vec (mapcat #(edn/read-string (slurp %)) recordings))
+          {runs true calls false} (group-by #(contains? % :trace) all)]
+      (into (vec (check-calls e calls))
+            (when (seq runs)
+              (if (bgraph/behaviour? e)
+                (check-runs e runs)
+                [{:run {} :status :failed
+                  :errors ["the recording holds runs of a graph, and the spec is no behaviour spec"]}]))))))

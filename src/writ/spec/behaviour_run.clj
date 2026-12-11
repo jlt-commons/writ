@@ -41,7 +41,7 @@
   "[spec-ns pred] -> the predicate as a fn, made once."
   (atom {}))
 
-(defn- pred-fn
+(defn pred-fn
   "Predicate p of spec-ns, a fn form or a spec fn's name, as a fn."
   [spec-ns p]
   (or (get @compiled [spec-ns p])
@@ -50,7 +50,7 @@
         (swap! compiled assoc [spec-ns p] f)
         f)))
 
-(defn- machine-of
+(defn machine-of
   "The machine of spec entry e, of spec-ns, as {:entry step :steps {step
   {:edges {outcome target} :run f :preds {outcome f}}}}, a nested step's
   :run its spec's machine.  seen guards a spec that contains itself."
