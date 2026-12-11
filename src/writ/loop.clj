@@ -305,8 +305,7 @@
   (cond
     (nil? t) nil
     (= {:op :ref :name b} (select-keys arg [:op :name])) t
-    (= 'Nat t) (when (try (term env arg) true (catch clojure.lang.ExceptionInfo _ false)) t)
-    (= 'Int t) (when (try (term env arg) true (catch clojure.lang.ExceptionInfo _ false)) t)
+    (contains? '#{Nat Int} t) (when (try (term env arg) true (catch clojure.lang.ExceptionInfo _ false)) t)
     (and (seq? t) (= 'List (first t))
          (= :invoke (:op arg)) (contains? '#{rest next} (core-op arg (:bound env)))
          (= 1 (count (:args arg)))
