@@ -2030,25 +2030,47 @@ lexicographic and use the same linear integer fragment as `ann :decreases`.
 Invariants support integer comparisons and arithmetic, booleans, `and`, `or`,
 `not`, `if`, and `let` in that fragment.
 
-The supported shape is one tail `loop` whose body is one `if`. The continue
-branch must be one tail `recur`, and the other branch must be the normal return
-expression. This shape must hold after macroexpansion too: a `doseq` in the exit
-branch, or a macro that writes a `recur`, takes the loop outside it. A loop
-binding gets an integer measure only when its initial value is an integer
-literal, an integer parameter, or core integer arithmetic on those, never
-`/`, `double` or a user fn. Nested or multiple loops, nested or multiple `recur` forms, local
-fns, early returns, and nonlinear invariants are rejected explicitly rather
-than sampled or skipped. A loop guard outside the linear fragment, such as
-`(seq ys)`, is left out of what the certificates assume, which only makes
-them harder to prove.
+The supported shape is one tail `loop` whose body branches, through `if`,
+`cond`, `when`, `case`, `let` and `do`, to tail `recur`s and normal return
+expressions. Each `recur` and each exit has its path: the tests on the way
+to it, a `case` arm's as `(= scrutinee constant)` and its default's as the
+negation of every arm's. A loop can branch to as many `recur`s as it needs:
+
+```clojure
+(defn pairs [n]
+  (loop [i n k 0]
+    (if (pos? i)
+      (if (>= i 2)
+        (recur (- i 2) (inc k))
+        (recur (dec i) (inc k)))
+      k)))
+
+(loop-spec pairs [i k]
+  {:invariant (fn [i k] (<= k (- n i)))
+   :decreases [i]})
+```
+
+Every `recur` must be in tail position, at the end of its path, and there
+must be at least one path that exits. This must hold after macroexpansion
+too: a `doseq` in an exit, or a macro that writes a `recur` somewhere else,
+takes the loop outside it. A `case` with no default throws when no arm
+matches, so that path has no exit to prove. A loop binding gets an integer
+measure only when its initial value is an integer literal, an integer
+parameter, or core integer arithmetic on those, never `/`, `double` or a
+user fn. Nested or multiple loops, local fns, early returns, and nonlinear
+invariants are rejected explicitly rather than sampled or skipped. A path
+test the solver cannot read, such as `(seq ys)` or `(= state :idle)` on a
+keyword binding, is left out of what the certificates assume, which only
+makes them harder to prove.
 
 A `:decreases` outside the linear fragment, such as `(count ys)` or
 `(* i i)`, or any measure of a fn named by `decreases-via`, is proved as the
-law `f:loop-decreases:1` instead of a certificate, exactly like a recursive
-fn's `f:decreases:N`: proof-required, hinted by `decreases-via f` or
-`hint f:loop-decreases:1`, and never downgraded to tests. The law quantifies
-over the fn's parameters and the loop bindings the measure reads, under
-`:requires`, the invariant and the loop guard:
+laws `f:loop-decreases:N` instead of certificates, one per `recur` in the
+order they appear, exactly like a recursive fn's `f:decreases:N`:
+proof-required, hinted by `decreases-via f` or `hint f:loop-decreases:2`,
+and never downgraded to tests. Each law quantifies over the fn's parameters
+and the loop bindings the measure reads, under `:requires`, the invariant
+and the tests on the way to its `recur`:
 
 ```clojure
 (loop-spec steps [i k]
@@ -2066,26 +2088,57 @@ over the fn's parameters and the loop bindings the measure reads, under
 
 A binding the law reads must keep one type round the loop: a `Nat` or `Int`
 binding rebound to integer arithmetic, a list rebound to its `rest` or
-`next`, or any binding left as it is; anything else is refused. If the law
-fails on a value, the fn may not terminate, so writ does not run it in the
-other laws' trials (they fail with "not run"). See
-`test/writ/spec_demo/loop_lemma_spec.clj` and
-`test/writ/spec_demo/loop_lemma_count_spec.clj`.
+`next`, or any binding left as it is, at every `recur`; anything else is
+refused. A path test on a binding the law cannot quantify is left out. If
+a law fails on a value, the fn may not terminate, so writ does not run it
+in the other laws' trials (they fail with "not run"). An event loop over a
+list of keywords gets a law per arm, with no lemma:
+
+```clojure
+(defn tally [events]
+  (loop [evs events n 0]
+    (if (seq evs)
+      (case (first evs)
+        :inc (recur (rest evs) (inc n))
+        :add2 (recur (rest evs) (+ n 2))
+        :reset (recur (rest evs) 0)
+        (recur (rest evs) n))
+      n)))
+
+(loop-spec tally [evs n]
+  {:decreases [(count evs)]})
+;; tally:loop-decreases:3 is
+;; (forall [evs (List Keyword)]
+;;   (=> (and (seq evs) (= (first evs) :reset))
+;;       (and (<= 0 (count (rest evs))) (< (count (rest evs)) (count evs)))))
+```
+
+See `test/writ/spec_demo/loop_lemma_spec.clj`,
+`test/writ/spec_demo/loop_lemma_count_spec.clj` and
+`test/writ/spec_demo/loop_events_spec.clj`.
 
 Writ proves four things with replaying solver certificates:
 
 - **Entry:** the initial bindings and the fn's `:requires` establish the
   invariant.
-- **Preservation:** the current invariant and loop guard imply the invariant
-  on the recurred values. Every inferred `Nat` binding is separately proved to
-  stay nonnegative, so later iterations may rely on that fact.
-- **Termination:** the measure decreases lexicographically and its decreasing
-  component stays nonnegative (or, as above, the law `f:loop-decreases:1`
-  says so).
-- **Exit:** the invariant and negated guard imply the fn's `:ensures`, with the
-  return expression substituted for its result.
+- **Preservation:** at each `recur`, the current invariant and the tests on
+  its path imply the invariant on the recurred values. Every inferred `Nat`
+  binding is separately proved to stay nonnegative there, so later
+  iterations may rely on that fact.
+- **Termination:** at each `recur`, under the same hypotheses, the measure
+  decreases lexicographically and its decreasing component stays
+  nonnegative (or, as above, the law `f:loop-decreases:N` says so).
+- **Exit:** at each exit, the invariant and the tests on its path imply the
+  fn's `:ensures`, with that return expression substituted for its result.
 
-A failure names its stage, shows the obligation and solver counterexample when
+A failure names its stage, and in a loop with several `recur`s or exits,
+which one and its path:
+
+```text
+Writ: recur does not decrease the loop measure at recur 1 of 2, (recur i (inc k)) when (pos? i) and (>= i 2), is not satisfied; obligation ...
+```
+
+It shows the obligation and solver counterexample when
 one exists, and says what to inspect. In particular, an exit counterexample
 does not uniquely blame the guard, invariant, return expression, or
 postcondition. Unsupported formulas and unknown solver results fail the static
@@ -2096,7 +2149,9 @@ its generated runtime tests and impostor checks still run. Bundles carry the
 loop source, the contract (with any inferred measure), and every stage's
 certificate. Replay regenerates the obligations from the law proposition and
 implementation, then checks the certificates without proof search. `plan`
-prints the loop contract.
+prints the loop contract. A bundle whose loop measure is proved by laws
+must hold every `f:loop-decreases:N` the loop's source gives, each stating
+what writ regenerates from it.
 
 ### Refinements
 

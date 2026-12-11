@@ -123,12 +123,14 @@
      :new-measures new}))
 
 (defn loop-law
-  "The proof-required law that a loop-spec's measure decreases at the
-  loop's `recur`: for all the fn's params and the loop bindings it reads,
-  of the types given, under :requires, the invariant and the loop guard,
-  each a form (nil when absent), the measures, rebound to the recur
-  args, decrease lexicographically and stay nonnegative."
-  [{:keys [fn params param-types bindings binding-types requires invariant test measures recur-args]}]
+  "The proof-required law that a loop-spec's measure decreases at one of
+  the loop's `recur`s, the :ordinal'th: for all the fn's params and the
+  loop bindings it reads, of the types given, under :requires, the
+  invariant and the tests on the way to that recur, each a form (nil
+  when absent), the measures, rebound to the recur args, decrease
+  lexicographically and stay nonnegative."
+  [{:keys [fn params param-types bindings binding-types requires invariant test measures recur-args ordinal]
+    :or {ordinal 1}}]
   (let [locals (into (vec params) bindings)
         new (mapv #(substitute % bindings recur-args locals) measures)
         hyps (vec (remove #(or (nil? %) (true? %)) [requires invariant test]))
@@ -145,8 +147,8 @@
                            " one of the fn's parameters, and rebind it to integer arithmetic"
                            " (a list to its `rest`)")
                       {:writ/error true})))
-    {:name (symbol (str fn ":loop-decreases:1"))
-     :fn fn :kind :loop-decreases :ordinal 1
+    {:name (symbol (str fn ":loop-decreases:" ordinal))
+     :fn fn :kind :loop-decreases :ordinal ordinal
      ;; only the names the law reads: a quantifier over an unread one
      ;; says nothing, and keeps a lemma stated without it from matching
      :prop (let [ps (filterv (comp free first) (map vector params param-types))]
@@ -154,6 +156,7 @@
                       (into (mapv second ps) (map binding-types used))
                       body))
      :explain (str "the loop's recur " (pr-str (apply list 'recur recur-args))
+                   (when (some? test) (str " when " (pr-str test)))
                    " must decrease " (pr-str measures) " to " (pr-str new))
      :guard-law true
      :termination true

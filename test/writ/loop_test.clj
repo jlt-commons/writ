@@ -1,9 +1,12 @@
 (ns writ.loop-test
   (:require [clojure.edn :as edn]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
+            [writ.book]
             [writ.bundle :as bundle]
             [writ.canonical :as canonical]
-            [writ.spec :as spec]))
+            [writ.loop]
+            [writ.spec :as spec]
+            [writ.spec.surface]))
 
 (defn- report [target]
   (spec/check 'writ.spec-demo.loop-count-spec {:target target :seed 42}))
@@ -74,10 +77,11 @@
     (is (not (:ok r)))
     (is (re-find #"continue branch.*recur" (get-in r [:static :error])))))
 
-(deftest nested-recur-is-rejected-rather-than-skipped
+(deftest a-nested-recur-is-certified-under-its-path
+  ;; the invariant (= sum i) makes the second arm unreachable, so both
+  ;; arms preserve it
   (let [r (report 'writ.spec-demo.loop-nested-recur)]
-    (is (not (:ok r)))
-    (is (re-find #"one tail `recur`" (get-in r [:static :error])))))
+    (is (:ok r) (:message r))))
 
 (deftest recur-in-the-else-branch-uses-the-negated-guard
   (let [r (report 'writ.spec-demo.loop-reversed)]
@@ -187,3 +191,119 @@
     (require s)
     (let [r (spec/check s {:seed 42})]
       (is (not (:ok (:static r))) (str s)))))
+
+
+;; --- a continue part with several recurs -------------------------------------
+
+(defn- arms-report [target]
+  (spec/check 'writ.spec-demo.loop-arms-spec {:target target :seed 42}))
+
+(deftest two-recur-arms-that-both-decrease-are-certified
+  (let [r (arms-report 'writ.spec-demo.loop-arms)
+        evidence (:writ.spec/proof-evidence r)]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status (first (filter #(= 'pairs:ensures (:law %)) (:laws r))))))
+    (is (= 2 (count (get-in evidence [:laws 0 :certificates :termination]))))
+    (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))))
+
+(deftest an-arm-whose-recur-does-not-decrease-fails-and-is-named
+  (let [r (arms-report 'writ.spec-demo.loop-arms-stall)
+        error (get-in r [:static :error])]
+    (is (not (:ok r)))
+    (is (re-find #"recur does not decrease the loop measure" error))
+    (is (re-find #"recur 1 of 2" error) error)
+    (is (re-find #"\(recur i \(inc k\)\)" error) error)
+    (is (re-find #"\(>= i 2\)" error) error)))
+
+(deftest an-arm-that-breaks-the-invariant-fails-and-is-named
+  (let [r (arms-report 'writ.spec-demo.loop-arms-break)
+        error (get-in r [:static :error])]
+    (is (not (:ok r)))
+    (is (re-find #"loop invariant is not preserved" error))
+    (is (re-find #"recur 2 of 2" error) error)
+    (is (re-find #"\(not \(>= i 2\)\)" error) error)))
+
+(deftest a-recur-under-a-let-in-an-arm-is-certified
+  (let [r (spec/check 'writ.spec-demo.loop-arms-let-spec {:seed 42})
+        evidence (:writ.spec/proof-evidence r)]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status (first (filter #(= 'drain:ensures (:law %)) (:laws r))))))
+    (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))))
+
+(deftest a-case-event-loop-proves-a-decrease-law-per-arm
+  (let [r (spec/check 'writ.spec-demo.loop-events-spec {:seed 42})
+        names (set (map :law (:laws r)))]
+    (is (:ok r) (:message r))
+    (is (= '#{tally:loop-decreases:1 tally:loop-decreases:2
+              tally:loop-decreases:3 tally:loop-decreases:4}
+           (set (filter #(re-find #"loop-decreases" (str %)) names))))
+    (is (every? #(= :proved (:status %))
+                (filter #(re-find #"loop-decreases" (str (:law %))) (:laws r))))
+    (is (:ok (bundle/verify (:writ.spec/proof-evidence r))))))
+
+(deftest multi-recur-loops-terminate-with-no-spec
+  (doseq [t '[writ.spec-demo.loop-arms writ.spec-demo.loop-arms-let]
+          :let [form (last (writ.book/read-forms (writ.spec.surface/source-url t)))]]
+    (require t)
+    (binding [writ.loop/*target* t]
+      (is (true? (writ.loop/terminates? form {:params '[Nat] :ret 'Nat})) (str t))))
+  (let [t 'writ.spec-demo.loop-arms-stall]
+    (require t)
+    (binding [writ.loop/*target* t]
+      (is (not (writ.loop/terminates? (last (writ.book/read-forms (writ.spec.surface/source-url t)))
+                                      {:params '[Nat] :ret 'Nat}))))))
+
+(deftest an-event-loop-arm-that-breaks-a-nat-binding-fails-and-is-named
+  (let [r (spec/check 'writ.spec-demo.loop-events-spec {:target 'writ.spec-demo.loop-events-dec :seed 42})
+        error (get-in r [:static :error])]
+    (is (not (:ok r)))
+    (is (re-find #"does not keep a Nat binding nonnegative at recur 2 of 4" error) error)
+    (is (re-find #"\(= \(first evs\) :dec\)" error) error)))
+
+(deftest multi-recur-loops-with-no-loop-spec-pass-the-static-check
+  (doseq [s '[writ.spec-demo.loop-arms-bare-spec writ.spec-demo.loop-events-bare-spec]]
+    (require s)
+    (let [r (spec/check s {:seed 42})]
+      (is (:ok r) (str s " " (:message r)))))
+  (let [r (spec/check 'writ.spec-demo.loop-arms-bare-spec
+                      {:target 'writ.spec-demo.loop-arms-stall :seed 42})]
+    (is (not (:ok r)))
+    (is (re-find #"does not descend" (get-in r [:static :error])))))
+
+(deftest a-loop-switching-on-a-state-keyword-is-certified
+  ;; (= state :idle) reads a binding the solver cannot type; that path
+  ;; test is left out of the hypotheses rather than failing the loop
+  (let [r (spec/check 'writ.spec-demo.loop-states-spec {:seed 42})]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status (first (filter #(= 'busy-trips:ensures (:law %)) (:laws r))))))))
+
+(deftest a-deferred-measure-leaves-out-a-test-on-a-state-binding
+  (let [r (spec/check 'writ.spec-demo.loop-states-via-spec {:seed 42})
+        evidence (:writ.spec/proof-evidence r)
+        laws (filter #(re-find #"loop-decreases" (str (:law %))) (:laws evidence))]
+    (is (:ok r) (:message r))
+    (is (= '[busy-trips:loop-decreases:1 busy-trips:loop-decreases:2] (sort (map :law laws))))
+    (is (not (re-find #"state" (pr-str (map #(get-in % [:args :prop]) laws)))))
+    (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))
+    (testing "a bundle missing one arm's law is refused"
+      (let [dropped (update evidence :laws (fn [ls] (vec (remove #(= 'busy-trips:loop-decreases:2 (:law %)) ls))))
+            dropped (assoc dropped :id (canonical/content-id (dissoc dropped :id)))
+            v (bundle/verify dropped)]
+        (is (not (:ok v)))
+        (is (re-find #"loop-decreases:2" (pr-str v)))))))
+
+(deftest a-bundle-must-state-the-loop-measure-law-the-loop-gives
+  ;; tally-counts' proof filed under the measure law's name replays, but
+  ;; it does not say the measure decreases
+  (let [evidence (:writ.spec/proof-evidence (spec/check 'writ.spec-demo.loop-lemma-count-spec {:seed 42}))
+        counts (first (filter #(= 'tally-counts (:law %)) (:laws evidence)))
+        forged (update evidence :laws
+                       (fn [ls] (mapv #(if (= 'tally:loop-decreases:1 (:law %))
+                                         (assoc counts :law 'tally:loop-decreases:1)
+                                         %)
+                                      ls)))
+        forged (assoc forged :id (canonical/content-id (dissoc forged :id)))
+        v (bundle/verify forged)]
+    (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))
+    (is (not (:ok v)))
+    (is (re-find #"states differently" (pr-str v)))))
