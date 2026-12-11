@@ -55,6 +55,16 @@
       :else (str "the tags its code returns, " (outcomes-shown (concat (map str tags) by-call))
                  (when (seq open) "; some paths compute the tag, and the laws test those")))))
 
+(defn- state-outcomes-shown
+  "The outcomes of a step that is a state: the state each edge's result
+  is in."
+  [given edges]
+  (str "the state its result is in, "
+       (outcomes-shown (for [[o t] (sort-by (comp str key) edges)]
+                         (str o " " (cond (not (keyword? t)) (str "in " t)
+                                          (get given o) (pred-shown (get given o))
+                                          :else "in none of the graph's states"))))))
+
 (defn- step-reading
   "How step's outcomes are read, as a phrase: by its spec's :out, the
   `outcomes` predicates, types, or the tags its code returns."
@@ -76,12 +86,7 @@
                                        (if-let [r (get refs o)]
                                          (str o ", a " (pr-str (:base r)) " where " (pr-str (:pred r)))
                                          (str o " " (pred-shown (get given o)))))))
-      (contains? (bgraph/step-states e) step)
-      (str "the state its result is in, "
-           (outcomes-shown (for [[o t] (sort-by (comp str key) edges)]
-                             (str o " " (if (keyword? t)
-                                          (if-let [p (get given o)] (pred-shown p) "in none of the graph's states")
-                                          (str "in " t))))))
+      (contains? (bgraph/step-states e) step) (state-outcomes-shown given edges)
       given (str "`outcomes` predicates, "
                  (outcomes-shown (for [[o p] (sort-by (comp str key) given)] (str o " " (pred-shown p)))))
       (nil? defns) "the tags its code returns"

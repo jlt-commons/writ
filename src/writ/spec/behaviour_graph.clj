@@ -462,26 +462,33 @@
 
 ;; --- static checks ----------------------------------------------------------------
 
+(defn- defines? [defns step]
+  (or (contains? defns step) (contains? defns (arity/arity-name step 1))))
+
+(defn- mapped-step-error
+  "Why step, which a `step` form maps to fns fs, is not bound: the target
+  defines the step itself, or one of fs is not there."
+  [e defns step fs]
+  (if (defines? defns step)
+    (str "step `" step "`: `" (:target e) "` defines `" step "`, so the step is that fn;"
+         " a `step` form maps a step only to fns of other names")
+    (first (for [f fs
+                 :when (if (namespace f)
+                         (nil? (try (find-var f) (catch Throwable _ nil)))
+                         (not (contains? defns f)))]
+             (str "step `" step "` is done by `" f "`, which "
+                  (if (namespace f) "is no var" (str "`" (:target e) "` does not define")))))))
+
 (defn- binding-errors
   "A step names no fn of the target, nor a behaviour spec."
   [e defns]
   (for [[step] (:behaviour-graph e)
         :when (not (join-step? step))
-        :let [err (if (nested? step)
-                    (when-let [p (spec-problem step)]
-                      (str "step `" step "`: " p))
-                    (if-let [fs (get (step-maps e) step)]
-                      (or (when (or (contains? defns step) (contains? defns (arity/arity-name step 1)))
-                            (str "step `" step "`: `" (:target e) "` defines `" step "`, so the step is that fn;"
-                                 " a `step` form maps a step only to fns of other names"))
-                          (first (for [f fs
-                                       :when (if (namespace f)
-                                               (nil? (try (find-var f) (catch Throwable _ nil)))
-                                               (not (contains? defns f)))]
-                                   (str "step `" step "` is done by `" f "`, which "
-                                        (if (namespace f) "is no var" (str "`" (:target e) "` does not define"))))))
-                      (when-not (or (contains? defns step) (contains? defns (arity/arity-name step 1)))
-                        (str "step `" step "`: `" (:target e) "` defines no fn `" step "`"))))]
+        :let [fs (get (step-maps e) step)
+              err (cond
+                    (nested? step) (when-let [p (spec-problem step)] (str "step `" step "`: " p))
+                    fs (mapped-step-error e defns step fs)
+                    (not (defines? defns step)) (str "step `" step "`: `" (:target e) "` defines no fn `" step "`"))]
         :when err]
     err))
 

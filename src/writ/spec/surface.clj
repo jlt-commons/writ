@@ -736,6 +736,27 @@
       (fail! where " names " (pr-str t) ", which `" f "` does not land in; its targets are "
              (str/join ", " (map pr-str (sort-by str ts)))))))
 
+(defn- check-step-guard!
+  "Fail unless guard w of the step forms of f (labelled by its form ws),
+  for a fn of n arguments landing in ts, is well formed."
+  [f ws w n ts]
+  (if (map? w)
+    (do (when-not (seq w) (fail! (step-label :when ws) " gives no guard"))
+        (per-target! (step-label :when ws) f ts w)
+        (doseq [g (vals w)] (step-guard! (step-label :when ws) g n)))
+    (when w (step-guard! (step-label :when ws) w n))))
+
+(defn- check-per-target!
+  "Fail where a frame or a set of roles is given per target without the
+  step's cases, or for a target the guard map w gives no guard."
+  [w per-target]
+  (doseq [[what lbl x] per-target :when (map? x)]
+    (when-not (map? w)
+      (fail! lbl ": a " what " per target needs the step's cases,"
+             " a `when` that maps each target to its guard"))
+    (doseq [t (keys x) :when (not (contains? w t))]
+      (fail! lbl " names " (pr-str t) ", which the step's `when` gives no guard"))))
+
 (defn- type-step-edge
   "The edge options of ann clause {:keys [sig]} of f that its step forms
   ops, each [kind step v opts], give: a guard and its :else, the step's
@@ -745,23 +766,10 @@
     (fail! (step-label k (second (first xs))) ": `" f "` has two `" (name k) "`s for one step;"
            " give one, a map of its targets for a step of cases"))
   (let [{[[_ ws w {el :else}]] :when [[_ cs ch]] :changes [[_ bs by]] :by} (group-by first ops)
-        n (count (:params sig))
-        ts (set (members (:ret sig)))
         per (fn [x t] (if (map? x) (get x t) x))]
-    (when (map? w)
-      (when-not (seq w) (fail! (step-label :when ws) " gives no guard"))
-      (per-target! (step-label :when ws) f ts w)
-      (doseq [g (vals w)] (step-guard! (step-label :when ws) g n)))
-    (when (and w (not (map? w))) (step-guard! (step-label :when ws) w n))
-    (doseq [[what lbl x] [["frame" (when ch (step-label :changes cs)) ch]
-                          ["set of roles" (when by (step-label :by bs)) by]]
-            :when (map? x)]
-      (when-not (map? w)
-        (fail! lbl ": a " what " per target needs the step's cases,"
-               " a `when` that maps each target to its guard"))
-      (doseq [t (keys x)]
-        (when-not (contains? w t)
-          (fail! lbl " names " (pr-str t) ", which the step's `when` gives no guard"))))
+    (check-step-guard! f ws w (count (:params sig)) (set (members (:ret sig))))
+    (check-per-target! w [["frame" (when ch (step-label :changes cs)) ch]
+                          ["set of roles" (when by (step-label :by bs)) by]])
     (when (and (some? el) (not (or (= :keep el) (simple-sym? el))))
       (fail! (step-label :when ws) ": :else is :keep, the state unchanged when the guard fails,"
              " or the state it lands in instead; had " (pr-str el)))
