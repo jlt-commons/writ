@@ -125,19 +125,38 @@
     (is (= 'n (last (t/form (first (:args (nth obligations 2)))))))
     (is (every? #(= '[(* n n)] (:measures %)) obligations))))
 
-(deftest rejects-decreases-via-with-loop-spec
+(deftest decreases-via-hints-a-loop-spec-measure
+  ;; a linear loop measure decreases-via names is proved as a law too
   (let [r (#'writ.spec.static/static-check
             {:target 'writ.spec-demo.loop-count
              :data []
              :anns {'count-to {:params '[Nat] :ret 'Nat}}
-             :contracts {'count-to {:decreases '[(- n i)]}}
+             :contracts {}
              :loop-specs [{:fn 'count-to :bindings '[i sum]
                            :opts {:invariant '(fn [i sum] (and (<= 0 i n) (= sum i)))
                                   :decreases '[(- n i)]}}]
+             :writ.spec/proof {:decreases-via {'count-to {}}}})
+        [o] (:decreases-obligations r)]
+    (is (:ok r) (:error r))
+    (is (= 'count-to:loop-decreases:1 (:name o)))
+    (is (= '(forall [n Nat] (forall [i Nat] (forall [sum Nat]
+              (=> (and (and (<= 0 i n) (= sum i)) (< i n))
+                  (and (<= 0 (- n (inc i))) (< (- n (inc i)) (- n i)))))))
+           (:prop o)))
+    (is (:deferred-termination (get-in r [:loop-evidence 'count-to :spec])))))
+
+(deftest decreases-via-with-a-loop-spec-needs-a-measure
+  (let [r (#'writ.spec.static/static-check
+            {:target 'writ.spec-demo.loop-count
+             :data []
+             :anns {'count-to {:params '[Nat] :ret 'Nat}}
+             :contracts {}
+             :loop-specs [{:fn 'count-to :bindings '[i sum]
+                           :opts {:invariant '(fn [i sum] (<= 0 i n))}}]
              :writ.spec/proof {:decreases-via {'count-to {}}}})]
     (is (not (:ok r)))
-    (is (re-find #"decreases-via" (:error r)))
-    (is (re-find #"loop-spec" (:error r)))))
+    (is (re-find #"needs an `ann count-to` :decreases measure, or a :decreases in `loop-spec count-to`"
+                 (:error r)))))
 
 (deftest invalid-companions-fail-immediately
   (let [requires (via-static 'writ.spec-demo.termination-bad-requires
@@ -318,3 +337,76 @@
          (t/form (l/lower '(f 'xs '(1 2) :k 3)))))
   (let [r (spec/check 'writ.spec-demo.termination-quoted-spec {:seed 42})]
     (is (not= :proved (:status (law-result r 'spin:decreases:1))))))
+
+
+;; --- a loop-spec measure proved as a law ---------------------------------------
+
+(deftest a-loop-measure-is-proved-by-a-termination-lemma
+  (let [r (spec/check 'writ.spec-demo.loop-lemma-spec {:seed 42})
+        law (law-result r 'steps:loop-decreases:1)]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status law)))
+    (is (= ["assume.writ.spec-demo.loop-lemma-spec/square-shrinks"] (:assumptions-used law)))
+    (is (re-find #"its termination is law `steps:loop-decreases:1`" (:message r)))))
+
+(deftest a-loop-over-a-list-needs-no-linear-guard
+  (let [r (spec/check 'writ.spec-demo.loop-lemma-count-spec {:seed 42})]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status (law-result r 'tally:loop-decreases:1))))
+    (is (= :proved (:status (law-result r 'tally:ensures))))))
+
+(deftest a-lemma-that-does-not-give-the-decrease-leaves-the-loop-unproved
+  (let [r (spec/check 'writ.spec-demo.loop-lemma-weak-spec {:seed 42})]
+    (is (not (:ok r)))
+    (is (= :unproved (:status (law-result r 'steps:loop-decreases:1))))
+    (is (re-find #"law `steps:loop-decreases:1` \(termination\) is not proved" (:message r)))
+    (is (re-find #"\(decreases-via steps" (:message r)))))
+
+(deftest a-loop-that-never-stops-fails-and-is-not-run
+  (let [r (spec/check 'writ.spec-demo.loop-lemma-spin-spec {:seed 42})]
+    (is (not (:ok r)))
+    (is (= :failed (:status (law-result r 'steps:loop-decreases:1))))
+    (is (re-find #"must decrease \[\(\* i i\)\] to \[\(\* i i\)\]" (:message r)))
+    (is (re-find #"`steps` may not terminate" (:error (law-result r 'steps:total))))))
+
+(deftest a-loop-binding-that-changes-type-is-refused
+  (let [r (#'writ.spec.static/static-check
+            {:target 'writ.spec-demo.loop-lemma-retype :data []
+             :anns {'chars-left {:params '[(List Nat)] :ret 'Nat}}
+             :contracts {}
+             :loop-specs [{:fn 'chars-left :bindings '[ys k] :opts {:decreases '[(count ys)]}}]})]
+    (is (not (:ok r)))
+    (is (re-find #"cannot tell that `ys` keeps one type round the loop" (:error r)))))
+
+(deftest a-deferred-loop-measure-replays-in-a-bundle
+  (let [r (spec/check 'writ.spec-demo.loop-lemma-spec {:seed 42})
+        evidence (:writ.spec/proof-evidence r)
+        kinds (into {} (map (juxt :law :kind) (:laws evidence)))]
+    (is (:ok r) (:message r))
+    (is (= :loop (get kinds 'steps:ensures)))
+    (is (contains? kinds 'steps:loop-decreases:1))
+    (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))
+    (let [dropped (update evidence :laws (fn [ls] (vec (remove #(= 'steps:loop-decreases:1 (:law %)) ls))))
+          dropped (assoc dropped :id (canonical/content-id (dissoc dropped :id)))
+          v (bundle/verify dropped)]
+      (is (not (:ok v)))
+      (is (re-find #"does not hold" (pr-str v))))))
+
+(deftest a-loop-binding-that-shadows-a-param-is-not-bound-by-its-requires
+  ;; the loop's n climbs for ever; :requires bounds only the param n
+  (let [linear (spec/check 'writ.spec-demo.loop-lemma-shadow-spec {:seed 42 :proof false})
+        via (spec/check 'writ.spec-demo.loop-lemma-shadow-spec {:seed 42})]
+    (is (not (:ok linear)))
+    (is (re-find #"recur does not decrease the loop measure" (:message linear)))
+    (is (not (:ok via)))
+    (is (= :failed (:status (law-result via 'climb:loop-decreases:1))))
+    (is (re-find #"n-loop" (:message via)))
+    (is (re-find #"`climb` may not terminate" (:error (law-result via 'climb:total))))))
+
+(deftest a-loop-spec-fn-that-calls-itself-gets-both-laws
+  ;; the self-call sits past the loop: the negated loop guard reads a
+  ;; loop binding the law cannot quantify, so it is left out of the path
+  (let [r (spec/check 'writ.spec-demo.loop-lemma-mixed-spec {:seed 42})]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status (law-result r 'rounds:decreases:1))))
+    (is (= :proved (:status (law-result r 'rounds:loop-decreases:1))))))
