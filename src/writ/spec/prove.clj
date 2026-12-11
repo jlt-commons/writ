@@ -569,6 +569,29 @@
                 :trusted-rets :component-requires :guards :hint :fuel :total :allow-vacuous :lemma :target
                 :spec-ns :assumption-contracts :assumption-lemmas :params :total-fns]))
 
+(def replayed-arg-keys
+  "The prover's arguments a law's replay is held to, as prove-laws makes
+  them from the code: all a bundle records but what a proof's search
+  picks (its lemmas, hint and fuel, and the fns its lemmas take at their
+  totality) and the contracts, which are replayed in their own right."
+  [:prop :defs :tenv :own :sigs :rets :trusted-rets :component-requires :guards
+   :total :allow-vacuous :lemma :target :spec-ns :assumption-contracts
+   :assumption-lemmas :params])
+
+(defn replay-args
+  "{law args}: what prove-laws gives the prover for each law of rs
+  ({:law :prop …}, the prop as a check runs it), as replayed-arg-keys
+  names, made from in as prove-laws is given it (but :results and :ctx)
+  and assumed, the assumptions that held ({:sigs :lemmas})."
+  [in assumed rs]
+  (let [st (-> (proof-state (assoc-in in [:opts :writ.spec/assumed] assumed))
+               ;; the contracts are not among the arguments compared
+               (assoc :contracts (delay {:rules []})))]
+    (into {} (for [r rs]
+               [(:law r) (-> (law-prover-args st r [] nil nil)
+                             (select-keys replayed-arg-keys)
+                             (update :tenv dissoc :writ.spec/refines))]))))
+
 (defn- search-repeats?
   "Would law r, citing lemmas, search as its last failed search (prior,
   citing before) did: no lemma dropped and none added that it asked for."
@@ -969,8 +992,10 @@
   "The evidence of the proofs: the context they share, once, and each
   law's own."
   [{:keys [opts evidence contracts assumed]} final]
+  ;; a law's :component-requires is its own: a law taken at its totality
+  ;; has the target's :requires among them, which another law has not
   (let [context-keys [:defs :tenv :own :sigs :contracts :rets
-                      :trusted-rets :component-requires :guards :target
+                      :trusted-rets :guards :target
                       :spec-ns :assumption-contracts :assumption-lemmas]
         context (some-> (first (filter :args @evidence))
                         :args (select-keys context-keys)

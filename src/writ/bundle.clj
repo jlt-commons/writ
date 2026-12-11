@@ -18,17 +18,20 @@
             [writ.loop :as loop]
             [writ.proposition :as proposition]
             [writ.prove :as prover]
-            [writ.spec.generated :as generated]
+            [writ.arity :as arity]
             [writ.spec.prove :as spec-prove]))
 
 (def schema-version
-  "2: a bundle carries :static, what its generated laws are made from again."
-  2)
+  "3: verify loads the spec and holds the bundle's laws, every one, to
+  the laws a check of it runs; the bundle carries every source it loads
+  by its sha256 (:sources) and what the check said of each law
+  (:statuses)."
+  3)
 
 (defn artifact [evidence]
   (let [value (-> evidence
-                  (select-keys [:spec :target :sources :static :context :contracts :dependencies
-                                :laws :assumptions :runtime-evidence :kernel])
+                  (select-keys [:spec :target :proof :depth :sources :statuses :context :contracts
+                                :dependencies :laws :assumptions :runtime-evidence :kernel])
                   (assoc :writ.bundle/schema-version schema-version))]
     (assoc value :id (canonical/content-id value))))
 
@@ -74,7 +77,9 @@
        (= schema-version (:writ.bundle/schema-version bundle))
        (string? (:id bundle))
        (symbol? (:spec bundle))
-       (symbol? (:target bundle))))
+       (symbol? (:target bundle))
+       (or (false? (:proof bundle)) (symbol? (:proof bundle)))
+       (or (not (contains? bundle :depth)) (nat-int? (:depth bundle)))))
 
 (defn- valid-context? [bundle]
   (and (map? (:context bundle))
@@ -109,8 +114,10 @@
 
 (defn- valid-extras? [bundle]
   (and (map? (:sources bundle))
-       (string? (get-in bundle [:sources :target]))
-       (map? (:static bundle))
+       (every? (fn [[n h]] (and (symbol? n) (string? h) (re-matches #"[0-9a-f]{64}" h)))
+               (:sources bundle))
+       (map? (:statuses bundle))
+       (every? (fn [[n st]] (and (symbol? n) (keyword? st))) (:statuses bundle))
        (or (nil? (:runtime-evidence bundle)) (vector? (:runtime-evidence bundle)))
        (or (nil? (:kernel bundle)) (kernel-reference? (:kernel bundle)))))
 
@@ -342,75 +349,217 @@
   [bundle]
   (into {} (map (fn [e] [(:law e) (or (get-in e [:args :prop]) (:prop e))])) (:laws bundle)))
 
-(defn- generated-mismatch
-  "The first law of the bundle that is not what the generated laws gen
-  say, as a refusal, or nil. Each deferred termination law must be there,
-  stating what the target's source gives; an :ensures or totality law
-  need not be, but where it is it must state what the spec gives; and no
-  other law may take a generated law's name."
-  [bundle gen]
-  (let [props (law-props bundle)
-        expected (merge (:spec gen) (:deferred gen))
-        refuse (fn [law why] (failure :generated-law-mismatch {:law law :reason why}))
-        env (get-in bundle [:static :env])]
-    (or (first (for [[n p] (:deferred gen)
-                     :when (not= p (get props n ::none))]
-                 (refuse n (if (contains? props n)
-                             (str "law " n " does not state the termination law the target's source gives")
-                             (str "law " n ", a termination law the target's source gives, is not in the bundle")))))
-        (first (for [[n p] (:spec gen)
-                     :when (and (contains? props n) (not= p (get props n)))]
-                 (refuse n (str "law " n " does not state the law the spec gives"))))
-        (first (for [e (:laws bundle)
-                     :when (and (= :loop (:kind e))
-                                (not= (:loop e) (get (:loops gen) (get-in e [:loop :spec :fn]))))]
-                 (refuse (:law e) (str "law " (:law e) "'s loop is not the loop the target's source has"))))
-        (first (for [n (keys props)
-                     :when (and (not (contains? expected n))
-                                (or (generated/generated-name? env n) (re-matches #".+:total" (str n))))]
-                 (refuse n (str "law " n " takes the name of a generated law the source and spec do not give")))))))
+;; Sources. A bundle names every namespace verify loads that is not
+;; writ's own, by the sha256 of its text: the spec, its target and proof
+;; namespace, the specs it uses and the nested specs its laws rely on,
+;; their targets, and the project namespaces each requires. They are held
+;; to the classpath before any is loaded.
 
-(defn- source-text
-  "The text of namespace ns's source on the classpath, or nil."
+(def ^:private writ-root
+  "Where writ's own sources are: a namespace found there is the verifier's."
+  (let [u (str (io/resource "writ/bundle.clj"))]
+    (subs u 0 (- (count u) (count "writ/bundle.clj")))))
+
+(defn- source-resource
+  "The source of namespace ns on the classpath, or nil."
   [ns]
-  (when ns
-    (let [base (-> (name ns) (str/replace "-" "_") (str/replace "." "/"))]
-      (some-> (or (io/resource (str base ".clj")) (io/resource (str base ".cljc"))) slurp))))
+  (let [base (-> (name ns) (str/replace "-" "_") (str/replace "." "/"))]
+    (or (io/resource (str base ".clj")) (io/resource (str base ".cljc")))))
+
+(defn- libspec-names
+  "The namespaces a :require or :use libspec names, prefix lists read out."
+  [spec]
+  (cond (symbol? spec) [spec]
+        (and (sequential? spec) (symbol? (first spec)))
+        (let [[h & more] spec]
+          (if (or (empty? more) (keyword? (first more)))
+            [h]
+            (mapcat (fn [s] (map #(symbol (str h "." %)) (libspec-names s))) more)))
+        :else []))
+
+(defn- ns-requires
+  "The namespaces source text's ns form requires or uses."
+  [text]
+  (let [form (try (binding [*read-eval* false] (read-string {:read-cond :allow} text))
+                  (catch Throwable _ nil))]
+    (when (and (seq? form) (= 'ns (first form)))
+      (distinct (for [clause (rest form)
+                      :when (and (seq? clause) (contains? #{:require :use} (first clause)))
+                      spec (rest clause)
+                      n (libspec-names spec)]
+                  n)))))
+
+(defn loaded-sources
+  "{ns sha256} of each namespace among roots, and those their ns forms
+  require, transitively, that has its source on the classpath and is not
+  writ's, clojure's or jolt's."
+  [roots]
+  (loop [todo (vec roots), seen #{}, out (sorted-map)]
+    (if (empty? todo)
+      out
+      (let [n (first todo), todo (subvec todo 1)
+            url (when-not (contains? seen n) (source-resource n))]
+        (if (or (nil? url)
+                (re-find #"^(clojure|jolt)\." (str n))
+                (str/starts-with? (str url) writ-root))
+          (recur todo (conj seen n) out)
+          (let [text (slurp url)]
+            (recur (into todo (ns-requires text)) (conj seen n) (assoc out n (hash/sha256 text)))))))))
 
 (defn- verify-sources
-  "The bundle's sources held to the ones on the classpath: {:checked [k
-  …] :unchecked [k …]}, k :target, :spec or :proof, those found and those
-  not; or the refusal, when one found is not the source the bundle was
-  made from (its sha256 is not the bundle's)."
+  "nil when each source the bundle names is on the classpath with the
+  sha256 the bundle gives it; else the refusal, naming the first that is
+  missing or changed."
   [bundle]
-  (let [nss {:target (:target bundle) :spec (:spec bundle)
-             :proof (get-in bundle [:static :env :writ.spec/proof :ns])}
-        found (into {} (for [[k h] (sort-by key (:sources bundle))
-                             :when h
-                             :let [text (source-text (get nss k))]
-                             :when text]
-                         [k (hash/sha256 text)]))
-        changed (first (filter (fn [[k h]] (not= h (get-in bundle [:sources k]))) found))]
-    (if changed
-      (failure :source-changed
-               {:source (key changed) :ns (get nss (key changed))
-                :reason (str "the source of " (get nss (key changed))
-                             " is not the one the bundle was made from")})
-      {:checked (vec (sort (keys found)))
-       :unchecked (vec (sort (remove (set (keys found))
-                                     (keep (fn [[k h]] (when h k)) (:sources bundle)))))})))
+  (first (for [[n h] (sort-by (comp str key) (:sources bundle))
+               :let [url (source-resource n)
+                     actual (some-> url slurp hash/sha256)]
+               :when (not= h actual)]
+           (if url
+             (failure :source-changed {:ns n :expected h :actual actual
+                                       :reason (str "the source of " n " is not the one the bundle was made from")})
+             (failure :source-missing {:ns n :reason (str "the source of " n " is not on the classpath")})))))
 
-(defn- verify-generated
-  "nil when the bundle's generated laws are the ones its target's source
-  and spec give, made again by writ.spec.generated; else the refusal."
+(defn- sources-complete
+  "nil when the bundle names every source the loaded spec's check loads
+  (statements' :roots); else the refusal."
+  [bundle statements]
+  (let [want (loaded-sources (:roots statements))
+        have (:sources bundle)
+        missing (vec (sort-by str (remove #(contains? have %) (keys want))))
+        extra (vec (sort-by str (remove #(contains? want %) (keys have))))]
+    (when (or (seq missing) (seq extra))
+      (failure :sources-mismatch
+               {:missing missing :extra extra
+                :reason (str "the bundle's sources are not the ones its spec's check loads"
+                             (when (seq missing) (str "; it leaves out " (str/join ", " missing)))
+                             (when (seq extra) (str "; it names " (str/join ", " extra) ", which the check does not load")))}))))
+
+;; Laws. verify loads the spec and makes every law a check of it runs,
+;; with writ.spec.check's own code (law-statements), then holds the
+;; bundle to them: each law the check ran is in :statuses and no other;
+;; each law the bundle proves is one of them, said to be proved, stating
+;; what the spec gives; each law said to be proved is proved here.
+
+(defn- statements
+  "The laws a check of the bundle's spec runs (writ.spec.check/law-statements),
+  the spec loaded with the target and proof namespace the bundle names."
   [bundle]
-  (let [gen (generated/regenerate (:static bundle)
-                                  {:target (:target bundle) :spec-ns (:spec bundle)
-                                   :source-hash (get-in bundle [:sources :target])
-                                   :defs (keys (get-in bundle [:context :defs]))})]
-    (if (:ok gen)
-      (generated-mismatch bundle gen)
-      gen)))
+  ((requiring-resolve 'writ.spec.check/law-statements)
+   (:spec bundle)
+   (cond-> {:target (:target bundle) :proof (:proof bundle)}
+     (contains? bundle :depth) (assoc :depth (:depth bundle)))))
+
+(defn- stated-props
+  "{name {:proof p :alias a}}: each law of statements st as a proof entry
+  states it (writ.spec.prove/prover-prop) and as an alias does (erased,
+  its calls not sent to an arity)."
+  [bundle st]
+  (let [{:keys [refs target]} st
+        spec-ns (:spec bundle)
+        arities (arity/call-arities target (keys (get-in bundle [:context :defs])))]
+    (into {} (for [{:keys [name qp]} (:laws st)]
+               [name (when qp
+                       {:proof (spec-prove/prover-prop qp refs spec-ns target arities)
+                        :alias (spec-prove/erase-law qp refs spec-ns)})]))))
+
+(defn- law-mismatch
+  "The first way the bundle's laws are not the laws its spec's check
+  runs, as a refusal naming the law, or nil."
+  [bundle st]
+  (let [stated (stated-props bundle st)
+        statuses (:statuses bundle)
+        entries (into {} (map (juxt :law identity)) (:laws bundle))
+        refuse (fn [law why] (failure :law-mismatch {:law law :reason why}))
+        stated-prop (fn [e] (get-in stated [(:law e) (if (= :alias (:kind e)) :alias :proof)]))
+        entry-prop (fn [e] (if (= :alias (:kind e)) (:prop e) (get-in e [:args :prop])))]
+    (or (first (for [n (sort-by str (concat (keys entries) (keys statuses)))
+                     :when (not (contains? stated n))]
+                 (refuse n (str "law " n " is not a law the spec gives"))))
+        (first (for [{n :name} (:laws st)
+                     :when (not (contains? statuses n))]
+                 (refuse n (str "law " n ", which the spec gives, is not in the bundle's statuses"))))
+        (first (for [e (:laws bundle)
+                     :when (not= :proved (get statuses (:law e)))]
+                 (refuse (:law e) (str "the bundle proves law " (:law e) " but says it is "
+                                       (some-> (get statuses (:law e)) name)))))
+        (first (for [[n status] (sort-by (comp str key) statuses)
+                     :when (and (= :proved status) (not (contains? entries n)))]
+                 (refuse n (str "the bundle says law " n " is proved but holds no proof of it"))))
+        ;; an alias states its law as the law it is an alias of does, up
+        ;; to the names of its bound variables
+        (first (for [e (:laws bundle)
+                     :when (not (if (= :alias (:kind e))
+                                  (and (some? (stated-prop e)) (proposition/alpha= (entry-prop e) (stated-prop e)))
+                                  (= (entry-prop e) (stated-prop e))))]
+                 (refuse (:law e) (str "law " (:law e) " does not state what the spec gives"))))
+        (first (for [n (sort-by str (:deferred st))
+                     :when (not (contains? entries n))]
+                 (refuse n (str "law " n ", a termination law the target's source gives, is not proved in the bundle"))))
+        (first (for [e (:laws bundle)
+                     :when (and (= :loop (:kind e))
+                                (not= (:loop e) (get (:loops st) (get-in e [:loop :spec :fn]))))]
+                 (refuse (:law e) (str "law " (:law e) "'s loop is not the loop the target's source has")))))))
+
+(defn- args-mismatch
+  "nil when each proof of the bundle replays with the arguments a check
+  of its spec gives the prover for its law, made from the loaded code
+  (writ.spec.prove/replay-args): the definitions, signatures, types and
+  flags; else the refusal, naming the law and what differs."
+  [bundle st]
+  (let [by-name (into {} (map (juxt :name identity)) (:laws st))
+        entries (filter :args (:laws bundle))
+        rs (for [e entries
+                 :let [l (get by-name (:law e))]]
+             (assoc (select-keys l [:lemma :termination :totality :total :fn])
+                    :law (:law e) :prop (:qp l)))
+        expected (spec-prove/replay-args (:prover-in st) (:assumptions bundle) rs)
+        context (update (:context bundle) :tenv dissoc :writ.spec/refines)]
+    (first (for [e entries
+                 :let [actual (select-keys (merge context (:args e)) spec-prove/replayed-arg-keys)
+                       want (get expected (:law e))
+                       ks (filter #(not= (get actual %) (get want %)) spec-prove/replayed-arg-keys)]
+                 :when (seq ks)]
+             (failure :law-mismatch
+                      {:law (:law e) :keys (vec ks)
+                       :reason (str "law " (:law e) " replays with " (str/join ", " (map name ks))
+                                    " other than a check of its spec gives the prover")})))))
+
+(defn- assumption-mismatch
+  "nil when each assumption the bundle carries is one the spec makes,
+  as the spec states it; else the refusal."
+  [bundle st]
+  (let [{:keys [sigs lemmas]} (:assumptions bundle)]
+    (or (first (for [[q sig] (sort-by (comp str key) sigs)
+                     :when (not= sig (get (:assumes st) q ::none))]
+                 (failure :assumption-mismatch
+                          {:assumption q :reason (str "the bundle assumes " q " where the spec does not, or not so")})))
+        (first (for [{:keys [name prop]} lemmas
+                     :when (not= prop (get (:assumptions st) name ::none))]
+                 (failure :assumption-mismatch
+                          {:assumption name :reason (str "the bundle assumes " name " where the spec does not, or not so")}))))))
+
+(defn- dependency-mismatch
+  "nil when each dependency the bundle replays is of a spec its spec
+  uses; else the refusal."
+  [bundle st]
+  (first (for [d (:dependencies bundle)
+               :when (not (contains? (set (get-in st [:e :uses])) (:spec d)))]
+           (failure :dependency-mismatch
+                    {:spec (:spec d) :reason (str "the bundle replays " (:spec d) ", which its spec does not use")}))))
+
+(defn- verify-statements
+  "nil when the bundle is what a check of its spec, loaded, makes: its
+  sources, assumptions, dependencies and laws; else the refusal."
+  [bundle]
+  (let [st (statements bundle)]
+    (if-not (:ok st)
+      st
+      (or (sources-complete bundle st)
+          (assumption-mismatch bundle st)
+          (dependency-mismatch bundle st)
+          (law-mismatch bundle st)
+          (args-mismatch bundle st)))))
 
 (defn- verify-laws [bundle dependencies assumptions contracts context]
   (let [initial {:ok true :laws []
@@ -438,21 +587,21 @@
              {:schema (:writ.bundle/schema-version bundle)
               :expected-id (canonical/content-id (dissoc bundle :id))
               :actual-id (:id bundle)})
-    (let [dependencies (verify-dependencies bundle)
-          assumptions (assumed-lemmas bundle)
-          context (replay-context bundle)]
-      (if-not (:ok dependencies)
-        dependencies
-        (let [sources (verify-sources bundle)
-              contracts (when-not (false? (:ok sources)) (verify-contracts bundle))]
-          (cond
-            (false? (:ok sources)) sources
-            (not (:ok contracts)) contracts
-            :else (or (verify-generated bundle)
-                      (let [r (verify-laws bundle dependencies assumptions contracts context)]
-                        (cond-> r
-                          (:ok r) (assoc :sources-checked (:checked sources)
-                                         :sources-unchecked (:unchecked sources)))))))))))
+    ;; the sources first: nothing is loaded that is not the source the
+    ;; bundle was made from
+    (or (verify-sources bundle)
+        (verify-statements bundle)
+        (let [dependencies (verify-dependencies bundle)]
+          (if-not (:ok dependencies)
+            dependencies
+            (let [contracts (verify-contracts bundle)]
+              (if-not (:ok contracts)
+                contracts
+                (let [r (verify-laws bundle dependencies (assumed-lemmas bundle) contracts
+                                     (replay-context bundle))]
+                  (cond-> r
+                    (:ok r) (assoc :sources (vec (keys (:sources bundle)))
+                                   :statuses (:statuses bundle)))))))))))
 
 (defn verify
   "Replay the bundle at a path, or a bundle value, and check its kernel

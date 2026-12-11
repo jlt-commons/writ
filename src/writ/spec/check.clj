@@ -15,7 +15,7 @@
             [writ.spec.surface :refer [*unprobed* check-level! defn-parts fail! registry source-url]]
             [writ.spec.prop :refer [desugar eliminate-exists head? plain quant? try-prove]]
             [writ.spec.gen :refer [*parallel* par-map type->gen]]
-            [writ.spec.laws :refer [calls-target? eval-in evaluator leading-foralls proof-own qualify spec-names test-law]]
+            [writ.spec.laws :refer [calls-target? eval-in evaluator leading-foralls proof-own qualify test-law]]
             [writ.spec.static :refer [erase-data refines-of static-check]]
             [writ.spec.outcomes :refer [unsaid]]
             [writ.spec.effects :refer [check-effects]]
@@ -45,7 +45,12 @@
             [writ.spec.probe :refer [component-reach coverage-notes install-check-probes probe-tie-sorts
              tie-flips tie-trials with-coverage-notes]]))
 
-(declare check)
+(declare check prover-inputs)
+
+(defn- uses-tenv
+  "The types of the specs deps, which a spec that uses them may name."
+  [deps]
+  (into {} (map #(type-env-of (get @registry %) %)) deps))
 
 (defn- imports-of
   "What spec-ns imports from the specs its :uses names: {:lemmas [{:name
@@ -72,7 +77,7 @@
                                    [(:law l) (or (:unproved l) (name (:status l)))]))]
                 (-> acc
                     (update :lemmas into proved)
-                    (update :tenv merge (type-env-of de dep))
+                    (update :tenv merge (uses-tenv [dep]))
                     (update :evidence into (when-let [ev (:writ.spec/proof-evidence r)] [ev]))
                     (update :report conj {:spec dep :imported (count proved) :skipped skipped})
                     ;; what is built on a component that fails its own spec stands on nothing
@@ -256,19 +261,25 @@
   [e nm]
   (contains? (bgraph/step-fns e) (or (first (arity/split-name nm)) nm)))
 
+(defn- spec-start
+  "The spec's entry, as a check of spec-ns with opts reads it, its laws,
+  lemmas first, and its static check, timed by timed."
+  [spec-ns opts timed]
+  (let [e (entry spec-ns (:target opts) (:proof opts))
+        proof-e (:writ.spec/proof e)]
+    {:e e :target (:target e) :anns (:anns e) :data (:data e) :proof-e proof-e
+     :lemma-names (set (map :name (:lemmas proof-e)))
+     ;; lemmas first, so a law proved after them may cite them
+     :laws (into (mapv #(assoc % :lemma true) (:lemmas proof-e)) (:laws e))
+     :static (timed :static #(with-graph-errors (static-check e) e))}))
+
 (defn- check-start
   "The state a check of spec-ns starts from: its clock, the spec's entry,
   its laws, lemmas first, and its static check, with the report's :base."
   [spec-ns opts]
   (let [{:keys [trials seed max-size] :or {trials 100 max-size 50}} opts
         {:keys [timed] :as clock} (check-clock)
-        e (entry spec-ns (:target opts) (:proof opts))
-        {:keys [target anns data laws]} e
-        proof-e (:writ.spec/proof e)
-        lemma-names (set (map :name (:lemmas proof-e)))
-        ;; lemmas first, so a law proved after them may cite them
-        laws (into (mapv #(assoc % :lemma true) (:lemmas proof-e)) laws)
-        static (timed :static #(with-graph-errors (static-check e) e))
+        {:keys [e target anns data proof-e lemma-names laws static]} (spec-start spec-ns opts timed)
         ambiguous (when (:ok static) (ambiguous-names e spec-ns))
         base (cond-> {:spec spec-ns :target target
                       :open-outcomes (vec (:open-outcomes static))
@@ -342,36 +353,39 @@
                     (re-matches #".+:total" (str name)))]
     (fail! "law `" name "` takes the name of a law writ generates; name it otherwise")))
 
+(defn- law-env
+  "State st with every law a check runs, its deferred termination laws,
+  and the names the laws' propositions are read with."
+  [{:keys [e spec-ns target proof-e static laws opts] :as st}]
+  (let [refs (refines-of e)
+        deferred (generated/termination-laws e static)
+        laws (all-laws spec-ns e deferred laws refs opts)
+        _ (validate-law-names! laws)
+        _ (reserved-law-names! e (into (vec (:lemmas proof-e)) (:laws e)))
+        publics (set (keys (ns-publics (the-ns target))))]
+    (assoc st :refs refs :deferred deferred :laws laws :publics publics
+           :interns (set (keys (ns-interns (the-ns spec-ns))))
+           :proof-own* (proof-own (:ns proof-e))
+           :helpers (spec-helpers spec-ns publics))))
+
 (defn- with-check-env
   "State st with what the laws are run in: the types, every law, the
   names they may call and the context their trials draw in."
-  [{:keys [e spec-ns target anns data proof-e static laws opts] :as st}]
-  (let [refs (refines-of e)
+  [{:keys [e spec-ns target anns data proof-e] :as st}]
+  (let [{:keys [deferred publics interns] :as st} (law-env st)
         tenv (type-env-of e spec-ns)
-        data-tenv (tenv-of data)
-        deferred (generated/termination-laws e static)
         ;; decreases-via's hint for each of its fn's laws; a law's own
         ;; hint, by its generated name, wins
         deferred-hints (into {} (for [{:keys [name fn]} deferred
                                       :let [h (get-in proof-e [:decreases-via fn])]
                                       :when h]
                                   [name h]))
-        laws (all-laws spec-ns e deferred laws refs opts)
-        _ (validate-law-names! laws)
-        _ (reserved-law-names! e (into (vec (:lemmas proof-e)) (:laws e)))
-        publics (set (keys (ns-publics (the-ns target))))
-        interns (set (keys (ns-interns (the-ns spec-ns))))
-        proof-own* (proof-own (:ns proof-e))
-        opaque (into (set publics) interns)
-        numeric-fns (numeric-fns-of anns)
         seeds (check-seeds target spec-ns)
         ctx {:ev (evaluator spec-ns) :tenv (assoc tenv :writ.spec/seeds seeds)
              ;; the values drawn with a fixed seed, made once a check
              :draws (atom {})}]
-    (assoc st :refs refs :tenv tenv :data-tenv data-tenv :deferred-hints deferred-hints
-           :laws laws :publics publics :interns interns :proof-own* proof-own*
-           :opaque opaque :numeric-fns numeric-fns :ctx ctx
-           :helpers (spec-helpers spec-ns publics))))
+    (assoc st :tenv tenv :data-tenv (tenv-of data) :deferred-hints deferred-hints
+           :opaque (into (set publics) interns) :numeric-fns (numeric-fns-of anns) :ctx ctx)))
 
 (defn- with-run
   "Result r of a law about the runs of a behaviour graph, run-of its
@@ -416,16 +430,22 @@
     totality (assoc :totality true :fn f)
     lemma (assoc :lemma true)))
 
+(defn- qualified-prop
+  "Law's proposition as a check runs and proves it: read through the
+  spec's helpers, its names qualified."
+  [{:keys [helpers publics interns target spec-ns proof-own*]} {:keys [prop lemma]}]
+  (qualify (eliminate-exists (desugar prop) helpers) #{} publics interns target spec-ns
+           (if lemma proof-own* {})))
+
 (defn- checked-law
   "What law came to: vacuous when it calls no fn of the target or holds
   of any code, else its trials."
-  [{:keys [helpers publics interns target spec-ns proof-own* data-tenv opaque numeric-fns] :as st}
+  [{:keys [helpers target data-tenv opaque numeric-fns] :as st}
    {:keys [name prop lemma guard-law totality] :as law}]
   (let [p (eliminate-exists (desugar prop) helpers)]
     (try
       (lw/check-prop-shape! p)
-      (let [qp (qualify p #{} publics interns target spec-ns
-                        (if lemma proof-own* {}))]
+      (let [qp (qualified-prop st law)]
         ;; a lemma is proof, not contract: one about
         ;; clojure.core alone is a fact the proof uses
         (cond
@@ -452,6 +472,53 @@
       (catch Throwable ex
         {:law name :status :failed :counterexample {} :detail []
          :error (or (ex-message ex) (str ex))}))))
+
+(defn- source-roots
+  "The namespaces a check of spec entry e (spec-ns's) loads that are not
+  writ's own: the spec, its target and proof namespace, the specs it
+  uses and the nested specs its laws rely on, and their targets. Each
+  one's project requires come with it (writ.bundle/loaded-sources)."
+  [e spec-ns laws]
+  (let [nested (distinct (mapcat :relies laws))
+        specs (concat [spec-ns] (:uses e) (keep #(first (bgraph/spec-of %)) nested))]
+    (vec (distinct (remove nil? (concat [(:target e) (:ns (:writ.spec/proof e))]
+                                        nested specs
+                                        (map #(:target (get @registry %)) specs)))))))
+
+(defn law-statements
+  "Every law a check of spec-ns with opts (:target, :proof, :depth) runs,
+  made as the check makes them, for writ.bundle/verify to hold a bundle's
+  laws to: {:ok true :e e :refs refs :deferred #{name} :loops {fn loop}
+  :laws [{:name :qp …}]}, :qp the law's proposition as the check runs it
+  (nil for one that cannot be read, which is never proved), :loops each
+  loop as the static check certified it; or {:ok false :error k :detail
+  d} when the spec does not pass its static check. Loads the spec and
+  its target; runs no law."
+  [spec-ns opts]
+  (let [st (assoc (spec-start spec-ns opts (fn [_ f] (f))) :spec-ns spec-ns :opts opts)]
+    (if-not (:ok (:static st))
+      {:ok false :error :static-check-failed :detail {:message (:error (:static st))}}
+      (let [{:keys [e publics interns target] :as st} (law-env st)]
+        {:ok true :e e :refs (:refs st) :target target
+         ;; what the spec may assume: each fn's signature, and each
+         ;; assumption law as the check states it to the prover
+         :assumes (:assumes e)
+         :assumptions (into {} (for [{:keys [name prop]} (:assumptions e)]
+                                 [name (try (qualify (desugar prop) #{} publics interns target spec-ns)
+                                            (catch Throwable _ nil))]))
+         :roots (source-roots (:e st) spec-ns (:laws st))
+         :deferred (set (map :name (:deferred st)))
+         :loops (get-in st [:static :loop-evidence])
+         ;; what the prover is given, for the laws' replay arguments (replay-args)
+         :prover-in (assoc (prover-inputs st (uses-tenv (:uses e)))
+                           :opts {:cache false
+                                  :writ.spec/proof-ns (:ns (:proof-e st))
+                                  :writ.spec/components (:writ.spec/components e)
+                                  :writ.spec/uses (:uses e)})
+         :laws (mapv (fn [l]
+                       (assoc (select-keys l [:name :lemma :termination :totality :total :fn :opts :relies])
+                              :qp (try (qualified-prop st l) (catch Throwable _ nil))))
+                     (:laws st))}))))
 
 (defn- termination-first
   "The laws' results, the generated termination laws tried first: they
@@ -510,25 +577,32 @@
                                        :when (and a (= :held st))]
                                    {:name a :prop p}))}))
 
+(defn- prover-inputs
+  "What prove-laws is given of check state st, but the results, the opts
+  and the trials' context, with uses-tenv the types of the specs it uses."
+  [{:keys [e spec-ns target data refs anns]} uses-tenv]
+  {:target target :spec-ns spec-ns
+   ;; a refined field is read as its base type: the
+   ;; prover knows no refinement by name
+   :tenv (merge uses-tenv (tenv-of (mapv (fn [d] (erase-data d refs)) data)))
+   :anns anns :refs refs
+   ;; each signed fn's :requires, which a call
+   ;; taken at its totality must meet
+   :requires (into {} (for [[f c] (:contracts e)
+                            :when (:requires c)]
+                        [f (:requires c)]))})
+
 (defn- with-proof-run
   "State st with the evidence level it holds the laws to, its imports,
   and the prover's run over the results."
-  [{:keys [opts e lemma-names results spec-ns target data refs anns ctx timed laws] :as st}]
+  [{:keys [opts e lemma-names results spec-ns ctx timed laws] :as st}]
   (let [level (or (:require opts) (:require e) :tested)
         _ (check-level! "`check`" level)
         results (mapv #(cond-> % (contains? lemma-names (:law %)) (assoc :lemma true)) results)
         imports (imports-of spec-ns e opts)
-        proof-run (timed :prover #(prove-laws {:results results :opts (prover-opts st imports)
-                                               :target target :spec-ns spec-ns
-                                               ;; a refined field is read as its base type: the
-                                               ;; prover knows no refinement by name
-                                               :tenv (merge (:tenv imports) (tenv-of (mapv (fn [d] (erase-data d refs)) data)))
-                                               :anns anns :refs refs :ctx ctx
-                                               ;; each signed fn's :requires, which a call
-                                               ;; taken at its totality must meet
-                                               :requires (into {} (for [[f c] (:contracts e)
-                                                                        :when (:requires c)]
-                                                                    [f (:requires c)]))}))]
+        proof-run (timed :prover #(prove-laws (assoc (prover-inputs st (:tenv imports))
+                                                     :results results :opts (prover-opts st imports)
+                                                     :ctx ctx)))]
     (assoc st :level level :results results :imports imports :proof-run proof-run
            :interfaces (interfaces-of spec-ns laws opts))))
 
@@ -894,16 +968,19 @@
 (defn- with-record
   "Report r with the prover's reuse, the obligations, the record of the
   check and its proof evidence, and the text of its kernel evidence file."
-  [r {:keys [proof-run e spec-ns laws level target kernel-evidence opts helpers]}]
+  [r {:keys [proof-run e spec-ns laws level target kernel-evidence opts]}]
   (let [r (cond-> r (:reuse proof-run) (assoc :reuse (:reuse proof-run)))
         r (assoc r :obligations (obligation-status (obligations* e) r))
         r (assoc r :writ.spec/record (record-of e spec-ns laws r level))
         ev (some-> (:evidence proof-run)
                    (assoc :spec spec-ns :target target
-                          :sources (:hashes (:writ.spec/record r))
-                          ;; what the generated laws are made from again
-                          :static (generated/evidence e (slurp (source-url target))
-                                                      (spec-names target spec-ns) helpers)))
+                          ;; what verify loads, by its sha256
+                          :sources (bundle/loaded-sources (source-roots e spec-ns laws))
+                          ;; what the check said of each law it ran
+                          :statuses (into (sorted-map) (map (juxt :law :status)) (:laws r))
+                          ;; the proof namespace the check read, false for none
+                          :proof (or (:ns (:writ.spec/proof e)) false))
+                   (cond-> (:depth opts) (assoc :depth (:depth opts))))
         [kref ktext] (when ev (kernel-evidence-of kernel-evidence (:laws r) spec-ns opts))]
     (cond-> (assoc r :writ.spec/proof-evidence
                    (some-> ev (cond-> kref (assoc :kernel kref)) bundle/artifact))
