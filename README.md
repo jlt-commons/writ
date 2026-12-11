@@ -218,11 +218,12 @@ work as in any spec.
   ...)
 ```
 
-A step is a fn of the target (public or private; an arity of a
-multi-arity fn counts), or another behaviour spec named by its target
-namespace. An outcome is a keyword, or a state (below). A target is the
-next step or an outcome in `:out`. A step needs no `ann`, and a fn the
-graph names, or the fn that routes it, is not reported as unspecified.
+A step is a fn of the target (public or private; a multi-arity fn counts
+by its one-argument arity), or another behaviour spec named by its
+target namespace. An outcome is a keyword, or a state (below). A target
+is the next step or an outcome in `:out`. A step needs no `ann`, and a
+fn the graph names, or the fn that routes it, is not reported as
+unspecified.
 
 These are checked before anything runs, each reported by the step it is
 about:

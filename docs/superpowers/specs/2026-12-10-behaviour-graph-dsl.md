@@ -355,13 +355,14 @@ driver and the steps, loops bounded by their states). The README's
 
 **The form.** `(spec target "doc" {:in .. :out .. :entry f :depth n})`;
 `:in` or `:out` makes a behaviour spec. `(graph step {outcome target}
-...)`: the first step is the entry, a step is a fn of the target (an
-arity counts, private is fine) or a behaviour spec named by its target,
-a target is a step or a key of `:out`. Static checks: binding, targets,
-every `:out` key reached, every step reached and able to finish, no spec
-containing itself, a nested step mapping exactly its spec's `:out`. Those
-that need no code also run when the target has no source yet. `all`,
-`any` and `join` parse and are refused.
+...)`: the first step is the entry, a step is a fn of the target (a
+multi-arity fn by its one-argument arity; private is fine) or a
+behaviour spec named by its target, a target is a step or a key of
+`:out`. Static checks: binding, targets, every `:out` key reached, every
+step reached and able to finish, no spec containing itself, a nested
+step mapping exactly its spec's `:out`. Those that need no code also run
+when the target has no source yet. `all`, `any` and `join` parse and are
+refused.
 
 **Outcomes** (writ.spec.returns, writ.spec.behaviour). A step's return
 paths are read from its lowered source, through `if`, `cond`, `case`,

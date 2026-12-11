@@ -166,14 +166,14 @@ code does, private or not:
   keywords to types; `:out` maps each outcome to a shape (the shapes are
   not checked yet). `:entry`, `:depth`, and the usual `:require`,
   `:uses`, `:test`, `:baseline`.
-- **Graph.** A step is a fn of the target (an arity of a multi-arity fn
-  counts) or another behaviour spec named by its target namespace, whose
-  outcomes are its `:out` keys (the edges must map exactly those; the
-  outer spec checks only its own steps). A step, and the fn that routes
-  the graph, need no `ann`. Static checks: every step is a fn, every edge
-  goes to a step or an `:out` key, every `:out` key is reached, every
-  step is reached from the first and can reach an `:out` key, no spec
-  contains itself.
+- **Graph.** A step is a fn of the target (a multi-arity fn counts by
+  its one-argument arity) or another behaviour spec named by its target
+  namespace, whose outcomes are its `:out` keys (the edges must map
+  exactly those; the outer spec checks only its own steps). A step, and
+  the fn that routes the graph, need no `ann`. Static checks: every step
+  is a fn, every edge goes to a step or an `:out` key, every `:out` key
+  is reached, every step is reached from the first and can reach an
+  `:out` key, no spec contains itself.
 - **Outcomes, read from the code.** A step tags its result: `[:found
   v]`, `(vector :found v)`, or a `data` constructor named for the
   outcome (`[:NotFound]` for `:not-found`). The value after the tag goes
