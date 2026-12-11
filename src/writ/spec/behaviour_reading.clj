@@ -9,6 +9,7 @@
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-chain :as chain]
+            [writ.spec.behaviour-route :as broute]
             [writ.spec.behaviour-graph :refer [graph-errors graph-name nested? pattern-analysis pattern-names
                                                 spec-of step-fns tagged-as]
              :as bgraph]
@@ -105,7 +106,7 @@
   [{:keys [e] :as ctx} may step]
   (let [{:keys [in values]} may]
     (concat
-      (when (= step (ffirst (:behaviour-graph e))) [[":in" (or (bh/entry-type e) 'Any)]])
+      (when (= step (ffirst (:behaviour-graph e))) [[":in" (or (broute/entry-type e) 'Any)]])
       (for [[s edges] (:behaviour-graph e)
             :when (contains? in s)
             [o t] (sort-by (comp str key) edges)
@@ -171,7 +172,7 @@
   [{:keys [e] :as ctx} may]
   (for [[step] (:behaviour-graph e)
         :when (nested? step)
-        :let [in-t (bh/entry-type (second (spec-of step)))
+        :let [in-t (broute/entry-type (second (spec-of step)))
               arrivals (arrivals-of ctx may step)]
         :when (map? in-t)
         [k t] (sort-by (comp str key) in-t)
@@ -267,7 +268,7 @@
                              join? (bh/join-laws spec-ns ctx depth step edges)
                              :else (bh/step-laws spec-ns ctx depth [i [step edges]]))
                        (filter #(str/starts-with? (str (:name %)) (str gname ":" step "#route"))
-                               (bh/route-laws ctx))))]
+                               (broute/route-laws ctx))))]
     {:step step :i i :nested? (nested? step) :edges edges :reach r :laws (vec laws)
      :items (into {} (map (juxt :name identity)) (concat (bh/step-law-items e gname step) (when ctx (bh/out-items ctx step))))
      :notes (if (and ctx (not (:none r)) (not join?))
@@ -283,7 +284,7 @@
 (defn describe
   "What check reads of behaviour spec e of spec-ns, gathered for its plan,
   and nothing run: {:gname :depth :errors [msg] :no-code? :interface
-  (bh/interface-shapes) :in-type (bh/entry-type) :defns :routing
+  (bh/interface-shapes) :in-type (broute/entry-type) :defns :routing
   :steps [{:step :i :nested? :edges :reach (bh/reach-of) :laws :items (the
   step law items by name) :notes :chained? :run-outcomes}] :graph-loops
   [[cycle passes?]] :code-loops [[fn (returns/loop-bound)]] :patterns
@@ -292,7 +293,7 @@
   [spec-ns e]
   (let [defn-names (try (set (keys (returns/target-defns (:target e)))) (catch Throwable _ nil))
         cr (if defn-names (code-reading e defn-names) {:errors (bh/spec-errors e (refines-of e))})
-        ctx (when (and defn-names (empty? (:errors cr)) (bh/entry-type e))
+        ctx (when (and defn-names (empty? (:errors cr)) (broute/entry-type e))
               (let [c (assoc (bh/law-ctx e (:defns cr) (:routing cr)) :spec-ns spec-ns)]
                 (assoc c :frames (delay (frames c)) :reads (delay (step-reads c)))))
         depth (bh/depth-of e {})
@@ -301,9 +302,9 @@
                                              (sort (step-fns e)))))]
     {:gname (graph-name e) :depth depth :errors (vec (:errors cr)) :no-code? (nil? defn-names)
      :interface (if ctx @(:interface ctx) (bh/interface-shapes {:e e}))
-     :in-type (bh/entry-type e)
+     :in-type (broute/entry-type e)
      :defns (:defns cr) :routing routed
-     :route-laws (when ctx (mapv :name (bh/route-laws ctx)))
+     :route-laws (when ctx (mapv :name (broute/route-laws ctx)))
      :steps (mapv #(describe-step spec-ns e ctx depth %) (map-indexed vector (:behaviour-graph e)))
      :graph-loops (graph-loops e ctx)
      :patterns (pattern-plan e ctx)

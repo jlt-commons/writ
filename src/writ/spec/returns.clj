@@ -144,67 +144,92 @@
                   :else []))]
     (go f)))
 
+(defn- promise-binding?
+  "Whether init is (promise)."
+  [target init]
+  (and (seq? init) (= 1 (count init)) (= 'clojure.core/promise (resolved target (first init)))))
+
+(defn- unit-kind
+  "What unit [kind b x] of a let does with promise p: [:deliver value],
+  [:deref form], [:none] or [:bad]."
+  [target p [kd b x]]
+  (let [x (if (= :body kd) b x)
+        uses (uses-of target p x)]
+    (if-let [d (delivery target p x)]
+      [:deliver d]
+      (cond (empty? uses) [:none]
+            (and (= 1 (count uses)) (= :deref (ffirst uses))) [:deref (second (first uses))]
+            :else [:bad]))))
+
+(defn- indexes-of [kind kinds] (keep-indexed (fn [i [kd]] (when (= kind kd) i)) kinds))
+
+(defn- rebinds?
+  "Whether a :bind unit among units binds a name in names."
+  [units names]
+  (some (fn [[kd b]] (and (= :bind kd) (some names (binder-names b)))) units))
+
+(defn- race-read?
+  "Whether the units after promise p, of kinds, are a race: deliveries,
+  then one deref after them all, nothing else touching p, p not bound
+  again, and nothing a delivered value reads bound again before the
+  deref."
+  [p units kinds]
+  (let [di (indexes-of :deliver kinds)
+        ri (indexes-of :deref kinds)
+        r (first ri)]
+    (and (seq di) (= 1 (count ri)) (not-any? #(= :bad (first %)) kinds)
+         (every? #(< % r) di)
+         (not (rebinds? units #{p}))
+         (every? (fn [i]
+                   (let [reads (set (filter symbol? (tree-seq coll? seq (second (nth kinds i)))))]
+                     (not (rebinds? (subvec units (inc i) r) reads))))
+                 di))))
+
+(defn- raced-let
+  "Let f rebuilt with promise p, its k-th binding, read as a race over
+  units of kinds (race-read? holds)."
+  [f k p units kinds race?]
+  (let [pairs (partition 2 (second f))
+        di (set (indexes-of :deliver kinds))
+        r (first (indexes-of :deref kinds))
+        xs (map #(second (nth kinds %)) (sort di))
+        bound (if race? (apply list `first-delivered xs) (apply list 'do (concat (rest xs) [(first xs)])))
+        deref-form (second (nth kinds r))
+        unit-form (fn [i]
+                    (let [[kd b x] (nth units i)]
+                      (cond (contains? di i) (when (= :bind kd) [:bind b nil])
+                            (= i r) (if (= :bind kd)
+                                      [:bind b (walk/prewalk-replace {deref-form p} x)]
+                                      [:body (walk/prewalk-replace {deref-form p} b)])
+                            :else (nth units i))))
+        out (keep identity (concat (map unit-form (range r)) [[:bind p bound]]
+                                   (map unit-form (range r (count units)))))]
+    (apply list (first f)
+           (vec (concat (mapcat identity (take k pairs)) (mapcat rest (filter #(= :bind (first %)) out))))
+           ;; a body statement before the deref stays in the body
+           (map second (filter #(= :body (first %)) out)))))
+
 (defn- promise-race
   "Let form f with a promise read as a race (see above): the promise's
   binding gone, each delivery's binding nil and each delivering statement
   dropped, and the promise's name bound, just before the binding or
-  statement that derefs it, to (race x ..) of the values delivered, in
-  order (with race?, (first-delivered x ..)), else to (do x2 .. x1),
-  each read and the first the
-  value; nil when f is no such let."
+  statement that derefs it, to (first-delivered x ..) of the values
+  delivered, in order, with race?, else to (do x2 .. x1), each read and
+  the first the value; nil when f is no such let."
   [target f race?]
   (when (and (seq? f) (= 'clojure.core/let (resolved target (first f))) (vector? (second f))
              (even? (count (second f))))
-    (let [pairs (partition 2 (second f))
-          body (drop 2 f)]
+    (let [pairs (vec (partition 2 (second f)))]
       (first
         (for [k (range (count pairs))
               :let [[p init] (nth pairs k)]
-              :when (and (symbol? p) (seq? init) (= 1 (count init))
-                         (= 'clojure.core/promise (resolved target (first init))))
+              :when (and (symbol? p) (promise-binding? target init))
               ;; the units after it: [:bind name init] and [:body form]
-              :let [units (vec (concat (for [[b i] (drop (inc k) pairs)] [:bind b i])
-                                       (for [x body] [:body x])))
-                    kinds (mapv (fn [[kd b x]]
-                                  (let [x (if (= :body kd) b x)
-                                        d (delivery target p x)
-                                        uses (uses-of target p x)]
-                                    (cond d [:deliver d]
-                                          (empty? uses) [:none]
-                                          (and (= 1 (count uses)) (= :deref (ffirst uses))) [:deref (second (first uses))]
-                                          :else [:bad])))
-                                units)
-                    di (keep-indexed (fn [i [kd]] (when (= :deliver kd) i)) kinds)
-                    ri (keep-indexed (fn [i [kd]] (when (= :deref kd) i)) kinds)
-                    r (first ri)]
-              :when (and (seq di) (= 1 (count ri)) (not-any? #(= :bad (first %)) kinds)
-                         (every? #(< % r) di)
-                         ;; p is not bound again in the let
-                         (not-any? (fn [[kd b]] (and (= :bind kd) (contains? (binder-names b) p))) units)
-                         ;; nothing a delivered value reads is bound again before the deref
-                         (every? (fn [i]
-                                   (let [reads (set (filter symbol? (tree-seq coll? seq (second (nth kinds i)))))]
-                                     (not-any? (fn [[kd b]] (and (= :bind kd) (some reads (binder-names b))))
-                                               (subvec units (inc i) r))))
-                                 di))]
-          (let [xs (map #(second (nth kinds %)) di)
-                bound (if race? (apply list `first-delivered xs) (apply list 'do (concat (rest xs) [(first xs)])))
-                deref-form (second (nth kinds r))
-                unit-form (fn [i] (let [[kd b x] (nth units i)]
-                                    (cond (contains? (set di) i) (when (= :bind kd) [:bind b nil])
-                                          (= i r) (if (= :bind kd)
-                                                    [:bind b (walk/prewalk-replace {deref-form p} x)]
-                                                    [:body (walk/prewalk-replace {deref-form p} b)])
-                                          :else (if (= :bind kd) [:bind b x] [:body b]))))
-                race-unit [:bind p bound]
-                out (keep identity (concat (for [i (range r)] (unit-form i)) [race-unit]
-                                           (for [i (range r (count units))] (unit-form i))))
-                ;; a body statement before the deref stays in the body
-                binds (filter #(= :bind (first %)) out)
-                stmts (map second (filter #(= :body (first %)) out))]
-            (apply list (first f)
-                   (vec (concat (mapcat identity (take k pairs)) (mapcat rest binds)))
-                   stmts)))))))
+              :let [units (vec (concat (for [[b i] (subvec pairs (inc k))] [:bind b i])
+                                       (for [x (drop 2 f)] [:body x])))
+                    kinds (mapv #(unit-kind target p %) units)]
+              :when (race-read? p units kinds)]
+          (raced-let f k p units kinds race?))))))
 
 (defn unscheduled
   "Form f, of namespace target, with its scheduling read away: (future

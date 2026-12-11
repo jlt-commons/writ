@@ -33,6 +33,7 @@
                                                 shape-errors spec-of state-errors step-fns tagged-as]
              :as bgraph]
             [writ.spec.behaviour-join :as bjoin]
+            [writ.spec.behaviour-route :refer [as-law-form entry-type passes-laws route-laws tag-test]]
             [writ.spec.behaviour-run :as brun :refer [default-depth]]
             [writ.spec.surface :refer [guard-of]]
             [writ.spec.calls :refer [find-cycle reachable]]
@@ -202,17 +203,6 @@
    (routing/extract (update (graph-info e (with-nested-calls e defns)) :steps
                             into (filter nested? (map first (:behaviour-graph e)))))))
 
-;; --- the laws ----------------------------------------------------------------------
-
-(defn entry-type
-  "The type of the input the graph starts from: :in, or the first step's
-  ann, or its nested spec's :in."
-  [e]
-  (let [entry (ffirst (:behaviour-graph e))]
-    (cond (contains? e :in) (:in e)
-          (nested? entry) (:in (second (spec-of entry)))
-          :else (first (:params (get (:anns e) entry))))))
-
 ;; --- the inputs that reach a step ------------------------------------------------------
 ;;
 ;; A step's laws range over the values that reach it.  The first step's are
@@ -230,12 +220,6 @@
 (def ^:private max-paths
   "The most paths into a step its law runs before it walks the graph."
   16)
-
-(defn- tag-test
-  "The test that form r is tagged with one of outcomes."
-  [outcomes r]
-  (list 'and (list 'vector? r)
-        (list 'contains? (set (mapcat (juxt identity ctor-of) outcomes)) (list 'first r))))
 
 (defn- tagged
   "The test that out is tagged with one of outcomes."
@@ -269,24 +253,6 @@
       {:from from :o o :run (fn [r] (tag-test [o] r)) :value (fn [r] (pass (value-form (get pairs from) r)))})))
 
 (defn- show-closed [p] (routing/show p))
-
-(defn- as-law-form
-  "Closed form f of the target's code as a law may say it, or nil when it
-  cannot: one that holds a value the code does not show (a loop's own
-  binding).  A private var of the target is named as the code names it,
-  and evaluated through its var (laws/eval-in).  A map pattern's conversion of a seq, which
-  calls apply, is a throw: a law's values are maps there, never seqs."
-  [f]
-  (let [conv? (fn [x] (and (seq? x) (= 'if (first x)) (= 4 (count x))
-                           (= (list 'clojure.core/seq? (nth x 3)) (second x))
-                           (some #(= % (list 'clojure.core/apply 'clojure.core/hash-map (nth x 3)))
-                                 (tree-seq coll? seq (nth x 2)))))
-        g (walk/prewalk (fn [x] (if (conv? x)
-                                  (list 'if (second x) '(throw (ex-info "a seq read as a map" {})) (nth x 3))
-                                  x))
-                        f)]
-    (when-not (some #(= returns/opaque %) (tree-seq coll? seq g))
-      g)))
 
 (defn code-hops
   "The hops from step `from` to step `to` that the steps' own code makes:
@@ -1400,91 +1366,6 @@
                (str "`" (:fn (:routing ctx)) "` takes a path whose route writ cannot check, " why ": "
                     (routing/show path)))
              (keep temporal/note (pattern-readings ctx)))))))
-
-(defn- own-gives
-  "The test that step call c's own code, not a step it calls, gives
-  outcome o, by the conds of its return paths tagged o; nil when none
-  writ reads, or the step takes other than one argument."
-  [{:keys [e]} c o]
-  (let [defns (returns/target-defns (:target e))
-        called (returns/step-of c)
-        [param :as ps] (returns/params-of defns called)
-        own (filter #(and (= o (:tag %)) (not (:call %)))
-                    (returns/step-returns (:target e) called defns {:steps (step-fns e)}))
-        cs (map #(as-law-form (cons 'and (:conds %))) own)]
-    (when (and (= 1 (count ps)) (seq own) (every? some? cs))
-      (list 'let [param (second c)] (if (next cs) (cons 'or cs) (first cs))))))
-
-(defn- gives-from
-  "The test that step call c's result in outcome o came from step, where
-  two steps the call can give it back from share o (the routing's
-  :exits): from the called step's own code, or from a step it calls when
-  not; nil when they do not share it, or when it cannot be told."
-  [{:keys [routing] :as ctx} c step o]
-  (let [called (returns/step-of c)
-        froms (set (keep (fn [[s o']] (when (= o o') s)) (get-in routing [:exits called])))]
-    (when (and (next froms) (= 2 (count froms)) (contains? froms called))
-      (when-let [t (own-gives ctx c o)]
-        (if (= step called) t (list 'not t))))))
-
-(defn route-laws
-  "The laws the routing leaves to them (writ.spec.routing): for every
-  input of the driver that takes the path, the step's result there is
-  not in the outcome whose edge the path does not take.  Where the call
-  can give that outcome back from two steps, the called one and one it
-  calls, the law is of the step's own: the result came from it
-  (gives-from)."
-  [{:keys [e gname preds routing] :as ctx}]
-  (let [d (:fn routing)
-        [param :as ps] (when d (returns/params-of (returns/target-defns (:target e)) d))
-        by-step (group-by :from (:laws routing))]
-    (when (= 1 (count ps))
-      (for [[step ls] (sort-by (comp str key) by-step)
-            [k {:keys [outcome to path call]}] (map-indexed vector ls)
-            :let [is-o (if-let [p (get-in preds [step outcome])] (pred-fn-form p call) (tag-test [outcome] call))
-                  from (gives-from ctx call step outcome)
-                  is-o (if from (list 'and is-o from) is-o)
-                  f (as-law-form (list 'if (cons 'and (:conds path)) (list 'not is-o) true))]
-            :when f]
-        {:name (symbol (str gname ":" step "#route" (when (next ls) (str "." (inc k)))))
-         :oid (str "behaviour." gname "." step ".route" (when (next ls) (str "." (inc k))))
-         :prop (list 'forall ['in (entry-type e)]
-                     (list 'let [param 'in] f))
-         :explain (str "`" d "` sends " step "'s result to " (if (symbol? to) (str "`" to "`") to)
-                       " on this path, so it must not be in " outcome
-                       ", whose edge goes elsewhere: " (routing/show path))}))))
-
-(defn passes-laws
-  "The laws of the edges a `passes` gives a fn, where a driver routes
-  them (writ.spec.routing's :passes): for every input of the driver that
-  takes the path and gets the outcome there, what it passes on is what
-  the fn makes of the step's value.  One per edge and path,
-  `g:step:o#passes`, `.k` where an edge has several."
-  [{:keys [e gname preds routing] :as ctx}]
-  (let [d (:fn routing)
-        [param :as ps] (when d (returns/params-of (returns/target-defns (:target e)) d))
-        by-edge (group-by (juxt :from :outcome) (:passes routing))]
-    (when (= 1 (count ps))
-      (for [[[step o] ls] (sort-by (comp str key) by-edge)
-            :let [ls (vals (into (sorted-map) (map (fn [l] [(pr-str [(:conds (:path l)) (:arg l)]) l]) ls)))]
-            [k {:keys [to path call arg value f]}] (map-indexed vector ls)
-            :let [is-o (if-let [p (get-in preds [step o])] (pred-fn-form p call) (tag-test [o] call))
-                  from (gives-from ctx call step o)
-                  is-o (if from (list 'and is-o from) is-o)
-                  law (as-law-form (list 'if (cons 'and (concat (:conds path) [is-o]))
-                                         (list '= arg (pred-fn-form f value))
-                                         true))]]
-        (if law
-          {:name (symbol (str gname ":" step ":" (name o) "#passes" (when (next ls) (str "." (inc k)))))
-           :oid (str "behaviour." gname "." step "." (name o) ".passes" (when (next ls) (str "." (inc k))))
-           :prop (list 'forall ['in (entry-type e)] (list 'let [param 'in] law))
-           :explain (str "`passes " step "` says its " o " passes on " (pr-str (nth f 2)) ", " (first (second f))
-                         " its value, but `" d "` passes " (if (symbol? to) (str "`" to "` ") (str to ", "))
-                         "something else: " (routing/show path))}
-          ;; routing refuses a path a law cannot state (passed-on)
-          (throw (ex-info (str "writ cannot state what `" d "` passes on along " step "'s " o " as a law: "
-                               (routing/show path))
-                          {:writ/passes [step o]})))))))
 
 (defn- law-shown
   "How a law of ctx's is shown in a report, as its code reads it: the
