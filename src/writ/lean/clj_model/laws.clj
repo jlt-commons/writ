@@ -13,7 +13,12 @@
    opaque axiom). A closed multimethod is read as the one defn writ.multi makes of it, while
    its methods are the ones its source defines; a defrecord as its constructors ->R and map->R
    over the model's record (`record-defns`). A var defined as data, `(def rates {:a 1})`, is that data
-   (`find-constant`), when its value loaded is the data its source gives. It is defined with `boundary/define-modelled!` at result type Bool, and its
+   (`find-constant`), when its value loaded is the data its source gives. A law of a
+   behaviour spec that declares `vars` sets them with `with-vars` and reads them with
+   `vars-now`; its body is rewritten (writ.lean.clj-model.state) so the atoms, refs and
+   volatiles it and the fns it calls read and update are a map passed along in order, each
+   such fn modelled from its rewritten source, and anything that rewrite cannot model is
+   refused. It is defined with `boundary/define-modelled!` at result type Bool, and its
    conformance theorem
 
      law.conforms : ∀ p…, Option.isSome (Option.bind (law.clj (enc p)…) decBool) = true

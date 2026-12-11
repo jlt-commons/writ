@@ -63,6 +63,16 @@ The manifest covers these parts of an end-to-end code claim:
   law, an outcome read from the code gets none of its own, and a step law
   composed over the wrong paths would check something other than what the
   graph says.
+  A spec's `vars` (the atoms, refs and volatiles its steps share) are read
+  by `writ.spec.behaviour-vars`: what each step reads and updates of them,
+  the frames and relations over them, and the refusal of steps at once
+  that interfere through them; a verdict there that passed a fork it
+  should refuse would let a law over one interleaving stand for all.
+  `writ.spec.vars` sets the vars for a law's run and gives the static
+  check the code with each op on a declared var read as the value it
+  computes (`purified`); `writ.spec.behaviour-explain` words a step law's
+  failure, and `writ.spec.recorded-vars` replays a recorded step with
+  the vars it was entered with.
 - **Law names:** `writ.spec.laws` resolves a law's free names (a proof
   namespace's own defns, the target's publics, the spec's helpers, then
   the target's private vars the spec's namespace does not resolve itself),
@@ -100,7 +110,9 @@ The manifest covers these parts of an end-to-end code claim:
   ops), `.throws` (the throw-mode result and `throws?`), `.boundary` (the
   codecs and the conformance statement), `.translate`, `.truthy` and `.callees`
   (the target's source as a model, a test asked by its truthiness, and which
-  sources are read), and `.laws` (a law
+  sources are read), `.state` (a fn that reads or updates a spec's declared
+  vars rewritten to pass their values as a map, `(f args.. st)` giving
+  `[value st']`, refusing what it cannot rewrite faithfully), and `.laws` (a law
   as a Clojure function, its types' representations, the hypotheses, and the
   axioms a checked law may use). `.callees` models each arity of a fn as a
   callee of its own, a closed multimethod as `writ.multi`'s one defn only
