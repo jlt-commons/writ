@@ -2,8 +2,13 @@
   "Writ proof evidence, checked against the spec it is about. verify holds
   the sources a bundle names to the classpath, loads the spec, makes every
   law a check of it runs with the check's own code and holds the bundle's
-  laws, statuses and proof arguments to them, then replays each proof
-  without search. Loading the spec runs project code, as a check does. A
+  laws, statuses and proof arguments to them, checks each assumption the
+  bundle says held again (reporting it :trusted: trials are not proof),
+  verifies the bundle of each nested spec a law relies on with it, then
+  replays each proof without search. A proof's hint, fuel and cited
+  lemmas are search guidance and are not compared with a fresh check:
+  replay searches nothing, and each cited lemma must itself be verified.
+  Loading the spec runs project code, as a check does. A
   bundle may also name
   kernel evidence: theorems about writ's model of Clojure, in a file of
   their own next to the bundle, that writ.bundle.kernel admits again with
@@ -412,14 +417,27 @@
               {:ok true :nested []}
               have))))
 
+(def ^:private default-trials
+  "The trials a check gives each law unless told otherwise."
+  100)
+
+(def ^:private default-max-size
+  "The size a check's trials grow to unless told otherwise."
+  50)
+
 (defn- assumption-failure
   "nil when each assumption the bundle says held holds when checked again
   as the check checks it (statements' :assumption-results): a signature
   of a fn that resolves outside the target, a law that does not call the
-  target and passes its trials, run with the seed the check drew; else
-  the refusal."
+  target and passes its trials, run with the seed the check drew, at
+  least as many and as large as a check's defaults; else the refusal."
   [bundle st]
-  (let [rs ((:assumption-results st) (:assumptions bundle) (:assumption-trials bundle))
+  (let [tried (-> (:assumption-trials bundle)
+                  ;; never fewer trials, or smaller values, than a check's
+                  ;; defaults: a bundle may not shrink the test it is held to
+                  (update :trials max default-trials)
+                  (update :max-size max default-max-size))
+        rs ((:assumption-results st) (:assumptions bundle) tried)
         seeds (get-in bundle [:assumption-trials :seeds])]
     (if-let [bad (first (remove #(= :held (:status %)) rs))]
       (let [n (or (:assumption bad) (:fn bad))]
@@ -789,7 +807,10 @@
 
 (defn verify
   "Replay the bundle at a path, or a bundle value, and check its kernel
-  evidence again when it names some. {:ok true :laws […] …, and
+  evidence again when it names some. {:ok true :laws […] :trusted […]
+  :nested […] …, :trusted each assumption the proofs may rest on, checked
+  again, with the laws resting on it, :nested each nested spec verified
+  with the bundle, and
   :kernel-checked […] for a bundle with kernel evidence, :kernel-tested
   the ones among them writ only tested, which the bundle does not replay,
   :kernel-required those whose required proof is the kernel's}

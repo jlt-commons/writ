@@ -146,6 +146,47 @@ The manifest covers these parts of an end-to-end code claim:
   laws proved in the bundle. Only after all that are the contracts and laws
   replayed.
 
+  Assumptions are checked again, not taken from the bundle. Each one the
+  bundle says held is checked as `check` checks it
+  (`writ.spec.obligations/assumption-results`, through `law-statements`): an
+  assumed signature must name a fn that resolves and is not the target's; an
+  assumption law must not reach the target, directly or through the spec's
+  helpers, and its trials are run again with the assumed fns wrapped, seeded
+  as the check's were (the bundle's `:assumption-trials` keeps each law's
+  seed, the trial count and the size; verify never runs fewer trials, or
+  smaller ones, than a check's defaults, so a bundle cannot shrink the test
+  it is held to). A bundle claiming an assumption the
+  check found failing is refused (`:assumption-failed`). Trials are not
+  proof, so a verified bundle lists every assumption under `:trusted`, with
+  what checked it again (`:resolved` for a signature, the trials' verdict
+  for a law) and the laws whose proofs rest on it: an assumption is a
+  trusted input of those proofs, never counted as verified.
+
+  Nested specs come with their own evidence. A law over a behaviour graph
+  that composes a nested spec relies on that spec's `:out` interface, which
+  only the nested spec's own check establishes. The bundle carries that
+  check's bundle under `:nested`, one per nested spec its laws rely on (the
+  set `law-statements` gives, as `check` would check them, cycles left out);
+  verify requires exactly that set, verifies each one recursively, and
+  refuses the bundle when one is missing, extra or does not verify
+  (`:nested-mismatch`, `:nested-rejected`), or when its statuses say its
+  check failed, left vacuous, inconclusive or unproved some law
+  (`:nested-failed`). A used spec's bundle (`:dependencies`) is held to the
+  same statuses (`:dependency-failed`), as `check` fails a spec built on one
+  that fails its own check. Neither may name kernel evidence, which no check
+  of a spec built on writes.
+
+  A proof's search guidance is not compared with a fresh check: the
+  `:hint`, the `:fuel` and the lemmas a proof cites are what its search
+  picked, and replay runs no search (`replay-only` tries no strategy, so a
+  hint changes nothing, and fuel can only make a replay fail). A proof that
+  replays is valid whichever guidance found it. What a cited lemma brings
+  in is held instead: each must already be verified, earlier in the bundle,
+  in a dependency, or as an assumption, stating exactly what it states
+  there, and its assumptions are carried into the citing law's
+  `:assumptions-used`. The fns a law takes at their totality are made again
+  from its lemmas and name.
+
   What this means for trust: verify runs the spec's and the target's code
   (their namespaces' top-level forms), so verify a bundle only where you would
   run its check. In exchange, the bundle no longer says what it proves: the
@@ -260,7 +301,8 @@ runtime instrumentation, and sampled counterexamples provide separate evidence;
 they never become a proof link merely by increasing coverage.
 
 A proof also rests on the assumptions named by its `:assumptions-used` closure.
-Those assumptions are explicit external trust, not silently upgraded facts.
+Those assumptions are explicit external trust, not silently upgraded facts:
+bundle verification checks them again but reports them under `:trusted`.
 Closed evaluation and witnessed values are runtime evidence and are labelled
 separately in proof bundles.
 

@@ -43,7 +43,12 @@
       (is (not-any? #(= 'trim-empties (:name %)) (get-in b [:assumptions :lemmas])))
       (let [v (bundle/verify (with-assumed-lemma b 'trim-empties))]
         (is (= :assumption-failed (:error v)) (pr-str v))
-        (is (refused-naming? v 'trim-empties)))))
+        (is (refused-naming? v 'trim-empties)))
+      (testing ", its trials cut down to one small one"
+        (let [v (bundle/verify (reidentify (assoc (with-assumed-lemma b 'trim-empties)
+                                                  :assumption-trials {:trials 1 :max-size 1
+                                                                      :seeds {'trim-empties 42}})))]
+          (is (= :assumption-failed (:error v)) (pr-str v))))))
   (testing "an assumption law about the target"
     (let [b (evidence 'writ.spec-demo.slug-cheat-spec)
           v (bundle/verify (with-assumed-lemma b 'clean-is-idempotent))]
