@@ -826,10 +826,10 @@ variables.
   vars' laws to them, and replays a step whose only effects are on
   declared vars with the entry values set, comparing what it leaves in
   the vars it updates; a run without `:vars` leaves those unchecked.
-- *Not built.* Agents; a var read through `when`-style guards over
-  vars in the kernel route beyond what the rewrite takes; nested specs
-  sharing a var with their outer spec; inductive invariants over vars
-  (writ-c7d.4). Filed under writ-c7d.
+- *Not built.* Agents; `when` guards that read the vars; nested specs
+  sharing a var with their outer spec; a var's laws over a walked run
+  or a step another calls (noted, not claimed); inductive invariants
+  over vars (writ-c7d.4). Filed under writ-c7d.
 
 ## Sources
 
