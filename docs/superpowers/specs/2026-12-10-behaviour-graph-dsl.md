@@ -804,8 +804,19 @@ variables.
   leaves it of its shape. Static: undeclared references of the target,
   non-references, agents, validators and values not of their shape.
   The static check reads the target with each op on a declared var
-  replaced by the value it computes (`purified`), so the code is still
-  type- and purity-checked; any other effect is refused as before.
+  replaced by the value it computes (`purified`; an op on a local that
+  shadows a var's name is left alone), so the code is still type- and
+  purity-checked; any other effect is refused as before.
+- *Independence.* The state map takes each var to be a cell only its
+  ops change. A var with a validator or a watch, two vars holding the
+  identical reference, and a reference inside a var's value break that
+  (`independence-problems`, in the trusted rewrite) and are refused
+  statically, by the kernel route's `with-vars`, and for a recorded
+  replay. A step whose code changes state the vars do not name, through
+  any namespace (an alias of a declared atom elsewhere, a watch added at
+  run time), is `:unread`: refused in a fork and never taken to pass its
+  state on round a loop. `add-watch`, `set-validator!` and the other ops
+  that change what later updates do count as `:state` effects.
 - *Kernel.* A law's body is rewritten so each fn that reaches a var
   takes the vars as a trailing map and returns `[value map']`, in
   evaluation order (ANF), and the target's fns are modelled from their

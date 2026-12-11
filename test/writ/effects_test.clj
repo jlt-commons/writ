@@ -14,6 +14,13 @@
   (is (= #{:random} (set (keys (spec/effects-of 'writ.spec-demo.fx-shell/pick)))))
   (is (= {} (spec/effects-of 'writ.spec-demo.fx-shell/quiet))))
 
+(deftest a-watch-or-validator-is-state
+  ;; it changes what every later update of the reference does
+  (is (= {:state ['writ.spec-demo.drawer-mirror/watch! 'add-watch]}
+         (spec/effects-of 'writ.spec-demo.drawer-mirror/watch!)))
+  (is (= {:state ['writ.spec-demo.drawer-mirror/guard! 'set-validator!]}
+         (spec/effects-of 'writ.spec-demo.drawer-mirror/guard!))))
+
 (deftest pinned-effect-sets-that-hold-pass
   (let [r (spec/check 'writ.spec-demo.fx-spec {:seed 42})]
     (is (:ok r) (:message r))

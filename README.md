@@ -1053,6 +1053,13 @@ as a TLA+ spec's state is its variables:
   error; one per outcome leaves the var to the law. A var the target
   holds and `vars` leaves out, a name that is no reference, or a value
   not of its shape is an error too.
+- Each var must be a cell of its own, which only the ops on it change:
+  a reference with a validator or a watch (one added as the namespace
+  loads counts), two vars holding the same reference, or a reference
+  inside a var's value is refused, by the static check, the kernel
+  route and a recorded run's replay alike. A step that changes state
+  the vars do not name (an atom elsewhere, even one a var aliases) is
+  read as touching the vars in a way writ cannot say.
 - With `{:kernel true}` a law over the vars is stated of the code
   rewritten to pass the vars as a map (`(f x st)` gives `[value st']`)
   and checked by writ's kernel like any other; what the rewrite cannot

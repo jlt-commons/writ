@@ -31,7 +31,9 @@
             [clojure.walk :as walk]
             [writ.lean.clj-model.state :as st]
             [writ.spec.behaviour-graph :as bgraph]
-            [writ.spec.interface :as iface]))
+            [writ.spec.effects :as effects]
+            [writ.spec.interface :as iface]
+            [writ.spec.vars :as vars]))
 
 ;; --- the declared vars ---------------------------------------------------------------------
 
@@ -78,10 +80,13 @@
 
 (defn declaration-errors
   "What is wrong with e's `vars`: a name that is no var of the target, one that holds no
-  atom, ref or volatile, an agent, a validator, a value not of its shape; and a reference of
-  the target they leave out."
+  atom, ref or volatile, an agent, one that is not a cell of its own (a validator, a watch,
+  the same reference as another, a reference in its value), a value not of its shape; and a
+  reference of the target they leave out."
   [spec-ns e]
-  (concat
+  (let [indep (into {} (reverse (st/independence-problems
+                                  (filter st/kind-of (keep #(var-of e (first %)) (declared e))))))]
+   (concat
    (undeclared-errors e)
    (for [[sym t] (declared e)
         :let [v (var-of e sym)
@@ -92,12 +97,12 @@
                (nil? k) (str where " holds no atom, ref or volatile, so it is no state a step updates")
                (= :agent k) (str where " is an agent, whose actions run later on another thread;"
                                  " writ models atoms, refs and volatiles")
-               (get-validator @v) (str where " has a validator, which may refuse an update; writ models"
-                                        " the vars it can say the updates of")
+               (get indep v) (str where " is not a cell of its own: " (get indep v)
+                                  "; writ models the vars whose updates it can say")
                (not (value-shape-ok? spec-ns t v))
                (str where " holds " (pr-str @@v) ", which is not of its shape " (pr-str t)))]
         :when err]
-    err)))
+    err))))
 
 ;; --- effects (after Quint's effect inference) ----------------------------------------------
 
@@ -126,10 +131,34 @@
   [{:keys [reads updates]}]
   (cond (seq updates) :action (seq reads) :view :else :pure))
 
+(defn other-effects
+  "effects/effects-of q, with what the code of e's target does to e's declared vars read as
+  the values it computes (vars/purified), so only its other effects count."
+  [e q]
+  (let [names (set (map first (declared e)))]
+    (if (empty? names)
+      (effects/effects-of q)
+      (effects/effects-of q (fn [n]
+                              (cond->> (effects/default-forms-of n)
+                                (= n (:target e)) (map #(vars/purified names %))))))))
+
+(defn- state-beyond
+  "Why the fns roots, of e, may change state other than e's declared vars, through state or
+  interop anywhere they reach (an atom of another namespace, one that is a declared var's
+  alias there): writ cannot then say which vars they change.  nil when they do not."
+  [e roots]
+  (first (for [r (sort-by str roots)
+               :let [q (symbol r)
+                     found (try (select-keys (other-effects e q) [:state :host])
+                                (catch Throwable _ nil))]
+               :when (seq found)]
+           (str "it does " (effects/effects-shown found) ", state the vars do not name"))))
+
 (defn step-effects
   "{step {:reads #{sym} :updates {sym n} :mode m}} of each fn step of e that touches a
-  declared var, with :unread why where writ cannot read what it does; a step that touches
-  none is :pure.  Through every fn the step calls."
+  declared var, with :unread why where writ cannot read what it does, or it changes state
+  the vars do not name (state-beyond); a step that touches none is :pure.  Through every fn
+  the step calls."
   [e]
   (let [refs (refs-of e)
         by-key (into {} (for [[v {:keys [key]}] refs] [key (symbol (str (:name (meta v))))]))]
@@ -143,7 +172,8 @@
                                    (if-let [f (peek todo)]
                                      (recur (into (pop todo) (remove seen (get-in fx [f :calls]))) (conj seen f))
                                      seen))
-                           unread (first (keep #(get-in fx [% :unread]) (sort-by str reach)))
+                           unread (or (first (keep #(get-in fx [% :unread]) (sort-by str reach)))
+                                      (state-beyond e roots))
                            eff {:reads (set (map by-key (mapcat #(get-in fx [% :reads]) reach)))
                                 :updates (apply merge-with + (map #(update-keys (get-in fx [% :updates]) by-key) reach))}
                            eff (update eff :updates #(or % {}))]]

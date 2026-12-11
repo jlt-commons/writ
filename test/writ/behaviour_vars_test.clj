@@ -3,11 +3,14 @@
   writ reads what each step reads and updates of them, checks the declarations, the frames
   over them and the steps that run at once, and every law ranges over the vars' values."
   (:require [clojure.test :refer [deftest is testing]]
+            [clojure.walk :as walk]
+            [writ.lean.clj-model.laws :as kl]
             [writ.run :as run]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-reading :as breading]
             [writ.spec.recorded :as recorded]
+            [writ.spec.vars :as sv]
             [writ.spec.static :as static]
             [writ.spec.behaviour-vars :as bvars]
             [writ.spec-demo.drawer]
@@ -16,6 +19,8 @@
             [writ.spec-demo.drawer-retry]
             [writ.spec-demo.drawer-retry-spec]
             [writ.spec-demo.drawer-spec]
+            [writ.spec-demo.drawer-watched]
+            [writ.spec-demo.drawer-watched-spec]
             [writ.spec-demo.ticket-desk]
             [writ.trace :as trace]))
 
@@ -93,6 +98,17 @@
                (str (static-error (apply load-spec (conj drawer-forms '(vars {cash Int, sales Nat, classify Int})))))))
   (is (re-find #"`vars`: `cash` holds \d+, which is not of its shape String"
                (str (static-error (apply load-spec (conj drawer-forms '(vars {cash String, sales Nat})))))))
+  (testing "a reference that is not a cell of its own: a watch, an alias, a reference inside the value"
+    (let [err (str (static-error 'writ.spec-demo.drawer-watched-spec))]
+      (is (re-find #"`vars`: `cash` is not a cell of its own: it has a watch" err) err)
+      (is (re-find #"`vars`: `till` is not a cell of its own: it holds the same reference as" err) err)
+      (is (re-find #"`vars`: `box` is not a cell of its own: its value holds a reference" err) err)
+      (is (not (re-find #"`(spare|plain)`" err)) err)))
+  (testing "an alias the vars leave out is an undeclared reference"
+    (is (re-find #"`till` of writ.spec-demo.drawer-watched holds an atom the spec's `vars` do not declare"
+                 (str (static-error (load-spec '(spec writ.spec-demo.drawer-watched {:in {:n Int} :out {:done Any}})
+                                               '(graph bump {:ok :done})
+                                               '(vars {cash Nat, spare Nat, plain Nat, box Any})))))))
   (is (re-find #"`sales` of writ.spec-demo.drawer holds an atom the spec's `vars` do not declare"
                (str (static-error (apply load-spec (conj drawer-forms '(vars {cash Int})))))))
   (is (re-find #"`vars` declares the state a behaviour spec's steps share"
@@ -131,7 +147,7 @@
                 'start {:ok edge, :bad :bad}
                 (cons 'join (rest edge)) {:ok 'total}
                 'total {:ok :done})
-          '(vars {cash Int})]))
+          '(vars {cash Int, mirror Int})]))
 
 (deftest steps-at-once-may-share-a-var-only-to-read-it
   (testing "two branches that update one var interfere: the order they run in is not erased"
@@ -139,6 +155,16 @@
                  (str (static-error (pair '(all ring-a ring-b)))))))
   (testing "a branch that reads what another updates interferes too"
     (is (re-find #"both touch `cash`" (str (static-error (pair '(all ring-a look-b)))))))
+  (testing "an update through an alias in another namespace is state the vars do not name, so the
+            fork is refused, not taken for a pure step beside a reader"
+    (let [s (apply load-spec
+                   ['(spec writ.spec-demo.drawer-pair {:in {:amount Int} :out {:done Any, :bad Any}})
+                    '(graph start {:ok (all look-mirror poke), :bad :bad}
+                            (join look-mirror poke) {:ok total}
+                            total {:ok :done})
+                    '(vars {cash Int, mirror Int})])]
+      (is (re-find #"step `poke`, which `\(all look-mirror poke\)` runs at once with others, touches the spec's vars in a way writ does not model \(it does :state"
+                   (str (static-error s))))))
   (testing "two that only read do not"
     (is (nil? (static-error (pair '(all look-a look-b)))))))
 
@@ -147,7 +173,7 @@
                      '(graph start {:ok (any refund-a refund-b), :bad :bad}
                              refund-a {:ok :done}
                              refund-b {:ok :done})
-                     '(vars {cash Int}))]
+                     '(vars {cash Int, mirror Int}))]
     (is (re-find #"races `refund-a`, which updates `cash`; the steps that lose the race run on"
                  (str (static-error s))))))
 
@@ -187,3 +213,36 @@
         (is (= :ok (:status r)))
         (is (= 3 (count (:unchecked r))) (:unchecked r))
         (is (every? #(re-find #"vars" %) (:unchecked r)))))))
+
+(deftest the-kernel-certifies-no-law-over-a-watched-var
+  ;; drawer-watched's ensures is false in Jolt (cash's watch sets spare), and the static
+  ;; check refuses its vars; the kernel route, asked on its own, refuses it too
+  (let [sn 'writ.spec-demo.drawer-watched-spec
+        l (first (filter #(= 'drawer-watched:bump:ensures (:name %))
+                         (bh/behaviour-laws sn (get @spec/registry sn))))
+        p (walk/postwalk #(if (= % 'bump) 'writ.spec-demo.drawer-watched/bump %) (:prop l))
+        r (kl/check-law sn 'drawer-watched:bump:ensures p {} {:budget-ms 60000})]
+    (is (= :not-checked (:kernel r)) r)
+    (is (re-find #"has a watch" (str (:detail r))))))
+
+(deftest a-recorded-run-is-not-replayed-over-a-watched-var
+  (let [sn 'writ.spec-demo.drawer-watched-spec
+        t (run/trace-of (run/run 'writ.spec-demo.drawer-watched nil {:n 1}))
+        [r] (recorded/check-runs (assoc (get @spec/registry sn) :writ.spec/ns sn) [t])]
+    (testing "the run's own values show the watch at work: the ensures is broken"
+      (is (some #(re-find #"breaks `drawer-watched:bump:ensures`" %) (:errors r)) r))
+    (testing "and setting the vars to replay bump would not be the run"
+      (is (some #(re-find #"replay of `bump` is not checked .* has a watch" %) (:unchecked r)) r))))
+
+(deftest the-static-check-reads-ops-on-the-vars-not-on-locals-of-their-names
+  (testing "an op on a declared var is the value it computes"
+    (is (= '(defn g [x] (+ cash x) cash) (sv/purified '#{cash} '(defn g [x] (swap! cash + x) @cash)))))
+  (testing "a parameter or local that shadows the name is no var: its op stays effect code"
+    (is (= '(defn f [cash] (swap! cash inc)) (sv/purified '#{cash} '(defn f [cash] (swap! cash inc)))))
+    (is (= '(let [cash (atom 1)] (swap! cash inc)) (sv/purified '#{cash} '(let [cash (atom 1)] (swap! cash inc)))))
+    (is (= '(for [x xs :let [cash (atom x)]] (swap! cash inc))
+           (sv/purified '#{cash} '(for [x xs :let [cash (atom x)]] (swap! cash inc)))))
+    (is (= '(defmethod m [:a] [cash] (swap! cash inc)) (sv/purified '#{cash} '(defmethod m [:a] [cash] (swap! cash inc)))))
+    (is (= ''(swap! cash inc) (sv/purified '#{cash} ''(swap! cash inc)))))
+  (testing "a vector in a fn's body binds nothing"
+    (is (= '(defn h [o] [:paid (+ cash o)]) (sv/purified '#{cash} '(defn h [o] [:paid (swap! cash + o)]))))))

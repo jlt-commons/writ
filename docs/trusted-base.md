@@ -112,7 +112,9 @@ The manifest covers these parts of an end-to-end code claim:
   (the target's source as a model, a test asked by its truthiness, and which
   sources are read), `.state` (a fn that reads or updates a spec's declared
   vars rewritten to pass their values as a map, `(f args.. st)` giving
-  `[value st']`, refusing what it cannot rewrite faithfully), and `.laws` (a law
+  `[value st']`, refusing what it cannot rewrite faithfully, and every var
+  that is not a cell of its own: a validator, a watch, an alias of another
+  var, a reference in its value), and `.laws` (a law
   as a Clojure function, its types' representations, the hypotheses, and the
   axioms a checked law may use). `.callees` models each arity of a fn as a
   callee of its own, a closed multimethod as `writ.multi`'s one defn only

@@ -31,7 +31,9 @@
      `commute` of a ref inside `dosync`) apply the fn to it, `reset!`, `vreset!` (`ref-set`)
      set it, `swap-vals!`/`reset-vals!` give `[old new]`; each op is accepted only on the kind
      of reference it works on (`alter` outside `dosync` throws in Jolt, `swap!` on a ref
-     throws), and only on a reference with no validator, which could refuse the update;
+     throws), and only on references that are cells of their own: no validator (it may
+     refuse an update), no watch (it runs code on every update), no two vars holding the
+     same reference, no reference inside a var's value (independence-problems);
    - refused: a declared var used as a value (passed, returned, watched), an agent's `send`
      (its action runs later, on another thread), a fn literal, `letfn`, `loop`, `try` or
      `locking` that touches the state (it runs when called, or rolls back), a touching fn used
@@ -74,6 +76,32 @@
           (instance? clojure.lang.Ref x) :ref
           (instance? clojure.lang.Volatile x) :volatile
           (instance? clojure.lang.Agent x) :agent)))
+
+(defn- reference? [x]
+  (or (instance? clojure.lang.Atom x) (instance? clojure.lang.Ref x)
+      (instance? clojure.lang.Volatile x) (instance? clojure.lang.Agent x)))
+
+(defn independence-problems
+  "[[var why] ...]: why each of the declared reference vars vs is not a cell of its own that
+   only the ops on it change, as the state map takes it to be.  A validator may refuse an
+   update; a watch runs code of its own on every update (it may set another var, or anything);
+   two vars holding the identical reference are one cell, updated through either; a reference
+   inside a var's value is a cell the map does not have.  Each makes the model of an update
+   other than what Jolt does, so a var with any of them is refused."
+  [vs]
+  (let [cell? #(contains? #{:atom :ref} (kind-of %))]
+    (concat
+      (for [v vs :when (and (cell? v) (get-validator @v))]
+        [v "it has a validator, which may refuse an update"])
+      (for [v vs :when (and (cell? v) (seq (.getWatches @v)))]
+        [v "it has a watch, which runs code of its own on every update"])
+      (for [[i v] (map-indexed vector vs)
+            u (take i vs)
+            :when (and (kind-of v) (identical? @v @u))]
+        [v (str "it holds the same reference as " (symbol u) ", so an update through either changes both")])
+      (for [v vs :when (and (kind-of v) (not= :agent (kind-of v))
+                            (some reference? (take 100000 (rest (tree-seq coll? seq @@v)))))]
+        [v "its value holds a reference, a cell the state does not have"]))))
 
 (defn var-key
   "The key of var v in the state: its name as a keyword."
@@ -275,9 +303,10 @@
                             :let [v (resolve-in (:ns ctx) x)
                                   kind (kind-of v)]]
                         (do (when-not (and (var? v) kind) (refuse! "with-vars of something that is no reference var" x))
-                            (when (get-validator @v) (refuse! "a var with a validator, which may refuse an update" x))
                             [v {:key (var-key v) :kind kind}])))
         _ (when-not (= (count vars) (count pairs)) (refuse! "a var given twice" form))
+        _ (when-let [[v why] (first (independence-problems (map #(resolve-in (:ns ctx) (first %)) pairs)))]
+            (refuse! (str "a var that is not a cell of its own: " why) (symbol v)))
         roots (set (keep #(when (symbol? %) (let [v (resolve-in (:ns ctx) %)] (when (var? v) v)))
                          (tree-seq coll? seq body)))
         ctx' (assoc ctx :vars vars :touches ((:touching ctx) (set (keys vars)) roots))]

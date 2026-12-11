@@ -7,7 +7,8 @@
             [writ.lean.clj-model.state :as st]
             [writ.spec.vars :as sv]
             [writ.spec-demo.drawer]
-            [writ.spec-demo.drawer-odd]))
+            [writ.spec-demo.drawer-odd]
+            [writ.spec-demo.drawer-watched]))
 
 (defn- v [ns nm] (ns-resolve (the-ns ns) nm))
 
@@ -91,3 +92,34 @@
     (is (contains? touches #'writ.spec-demo.drawer/take-cash))
     (is (not (re-find #"with-vars|vars-now|swap!" (pr-str form))))
     (is (re-find #"take-cash \{:kind :sale, :amount 5\} st__\d+\)" (pr-str form)))))
+
+(defn- refused-why [form]
+  (try (st/rewrite-law-body form 'writ.lean.clj-model-state-test ml/find-source)
+       nil
+       (catch clojure.lang.ExceptionInfo e (:why (ex-data e)))))
+
+(deftest a-reference-that-is-not-a-cell-of-its-own-is-refused
+  (testing "a watch runs code on every update: here it copies cash into spare, which the
+            model of (swap! cash inc) would leave as it was, so a law that spare is kept
+            would be proved and false"
+    (let [cash @#'writ.spec-demo.drawer-watched/cash
+          spare @#'writ.spec-demo.drawer-watched/spare]
+      (sv/with-vars* [[#'writ.spec-demo.drawer-watched/cash 0] [#'writ.spec-demo.drawer-watched/spare 0]]
+        #(do (writ.spec-demo.drawer-watched/bump {:n 1})
+             (is (= [1 1] [@cash @spare]) "the real run changes spare")))
+      (is (re-find #"watch"
+                   (str (refused-why '(writ.spec.vars/with-vars [writ.spec-demo.drawer-watched/cash 0
+                                                                 writ.spec-demo.drawer-watched/spare 0]
+                                        (clojure.core/let [pre (writ.spec.vars/vars-now [writ.spec-demo.drawer-watched/spare])
+                                                           out (writ.spec-demo.drawer-watched/bump {:n 1})
+                                                           post (writ.spec.vars/vars-now [writ.spec-demo.drawer-watched/spare])]
+                                          (= pre post)))))))))
+  (testing "two vars holding one reference are one cell"
+    (is (re-find #"same reference as writ.spec-demo.drawer-watched/plain"
+                 (str (refused-why '(writ.spec.vars/with-vars [writ.spec-demo.drawer-watched/plain 0
+                                                               writ.spec-demo.drawer-watched/till 0]
+                                      (writ.spec-demo.drawer-watched/ring {:n 1})))))))
+  (testing "a reference inside a var's value is a cell the state has not"
+    (is (re-find #"value holds a reference"
+                 (str (refused-why '(writ.spec.vars/with-vars [writ.spec-demo.drawer-watched/box {}]
+                                      (clojure.core/deref writ.spec-demo.drawer-watched/box))))))))

@@ -4,28 +4,25 @@
   records the vars' values at each step (writ.run), so the step is called
   again with them set as they were when it was entered, and what it
   leaves in the vars it updates is held to what the run recorded."
-  (:require [writ.spec.behaviour-vars :as bvars]
-            [writ.spec.effects :as effects]
+  (:require [writ.lean.clj-model.state :as st]
+            [writ.spec.behaviour-vars :as bvars]
             [writ.spec.vars :as vars]))
 
 (defn effects-of
-  "effects/effects-of q, with what the code of e's target does to e's
-  declared vars read as the values it computes (vars/purified), so only
-  its other effects count."
+  "What fn q of e does beyond the declared vars (bvars/other-effects)."
   [e q]
-  (let [names (set (map first (bvars/declared e)))]
-    (if (empty? names)
-      (effects/effects-of q)
-      (effects/effects-of q (fn [n]
-                              (cond->> (effects/default-forms-of n)
-                                (= n (:target e)) (map #(vars/purified names %))))))))
+  (bvars/other-effects e q))
 
 (defn unmodelled
-  "Why step of e cannot be replayed for what it does to the vars, which
-  writ cannot read (step-effects' :unread), else nil."
+  "Why step of e cannot be replayed for what it does to the vars: writ
+  cannot read it (step-effects' :unread), or a var it touches is not a
+  cell of its own (a validator, a watch, an alias, a reference inside its
+  value: setting the vars and replaying would not be the run); else nil."
   [e step]
-  (when-let [why (:unread (get (bvars/step-effects e) step))]
-    (str "`" step "` touches the spec's vars in a way writ does not model (" why ")")))
+  (let [fx (get (bvars/step-effects e) step)
+        [v why] (when (not= :pure (:mode fx :pure)) (first (st/independence-problems (vars/refs-of e))))]
+    (cond v (str "the spec's var `" (name (symbol v)) "` is not a cell of its own (" why ")")
+          (:unread fx) (str "`" step "` touches the spec's vars in a way writ does not model (" (:unread fx) ")"))))
 
 (defn vars-at
   "The values of e's vars a run recorded at position p, each under its

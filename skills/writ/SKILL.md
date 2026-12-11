@@ -528,7 +528,9 @@ shape of its value; then the laws range over them:
   2-arity `at` is a static error.
 - Declare every atom/ref/volatile the target holds; an undeclared one,
   a name that is no reference, an agent or a value not of its shape is
-  an error. Each var is drawn from its shape for every law and put back
+  an error. So is a var that is not a cell of its own: a validator or
+  watch on it, two vars holding one reference, a reference inside its
+  value. Remove the watch, or keep that state out of the steps. Each var is drawn from its shape for every law and put back
   after. `g:step:vars`: a step that updates a var leaves it of its shape.
 - A frame must name every var the step's code updates (static error
   otherwise). Updates are read through the call graph; code writ can't

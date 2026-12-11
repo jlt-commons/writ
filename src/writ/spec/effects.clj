@@ -22,7 +22,10 @@
                    load-file load-string]
                  (repeat :io))
          (zipmap '[swap! reset! swap-vals! reset-vals! vswap! vreset! alter-var-root
-                   ref-set alter commute send send-off deliver set! intern]
+                   ref-set alter commute send send-off deliver set! intern
+                   compare-and-set! var-set send-via restart-agent
+                   ;; a watch or validator changes what every later update does
+                   add-watch remove-watch set-validator! alter-meta! reset-meta!]
                  (repeat :state))
          (zipmap '[rand rand-int rand-nth shuffle random-uuid random-sample]
                  (repeat :random))))
