@@ -1,0 +1,25 @@
+(ns writ.spec-demo.drawer-odd
+  "References and the uses of them the state rewrite takes or refuses.")
+
+(def ^:private n (atom 0))
+(def ^:private ledger (ref []))
+(def ^:private hits (volatile! 0))
+(def ^:private mail (agent 0))
+(def ^:private checked (atom 0 :validator nat-int?))
+
+(defn- bump [x] (swap! n + x))
+(defn- both [x] (let [a (bump x) b (bump x)] [a b @n]))
+(defn- logged [x] (dosync (alter ledger conj x) (count @ledger)))
+(defn- hit [] (vswap! hits inc))
+(defn- olds [x] (let [[o v] (swap-vals! n + x)] [o v (reset-vals! n 7)]))
+(defn- reads [x] (if (pos? @n) (+ x @n) (do (reset! n x) 0)))
+(defn- reset-then [x] (reset! n x) (inc @n))
+
+(defn- escapes [] n)
+(defn- lazily [xs] (map (fn [x] (+ x @n)) xs))
+(defn- unsynced [x] (alter ledger conj x))
+(defn- mailed [x] (send mail + x))
+(defn- validated [x] (reset! checked x))
+(defn- two-in-a-map [x] {:a (bump x) :b (bump x)})
+(defn- counts-down [x] (if (pos? x) (do (swap! n inc) (recur (dec x))) @n))
+(defn- wrong-kind [x] (swap! ledger conj x))
