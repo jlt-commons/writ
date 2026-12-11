@@ -148,6 +148,24 @@
                                                            ls))))]
         (is (refused-naming? v 'checkout:total) (pr-str v))))))
 
+(deftest graph-of-types-laws-are-held-to-the-spec
+  ;; (graph {...}) over refined types: a step per ann, its refusal under
+  ;; :when, and an (at State pred) invariant as each edge's obligation
+  (doseq [law '[account:open:withdraw account:open:withdraw:refused account:open:close]]
+    (refused-every-way 'writ.spec-demo.account-spec law))
+  (doseq [law '[account:open:withdraw->open account:open:withdraw:when]]
+    (refused-as-status 'writ.spec-demo.account-spec law))
+  (refused-every-way 'writ.spec-demo.gauge-spec 'gauge:hot:cool))
+
+(deftest a-state-graph-gives-no-law-of-its-own
+  ;; (graph {:step f ...} state {event state} ...) is run, not proved: its
+  ;; spec's laws are the fn's, and a law in the graph's name is not one
+  (let [b (evidence 'writ.spec-demo.turnstile-spec)]
+    (is (= '{step:total :proved} (:statuses b)) (pr-str (:statuses b)))
+    (refused-every-way 'writ.spec-demo.turnstile-spec 'step:total)
+    (let [v (bundle/verify (renamed b 'step:total 'turnstile:locked:coin))]
+      (is (refused-naming? v 'turnstile:locked:coin) (pr-str v)))))
+
 (deftest family-laws-are-held-to-the-spec
   (refused-every-way 'writ.spec-demo.algebra-spec 'equivalence:same-parity?:reflexive)
   (refused-every-way 'writ.spec-demo.algebra-spec 'lens:get-name:set-name:put-get))
