@@ -105,6 +105,26 @@
     (testing "a step after a nested spec reads only what its :out carries"
       (is (str/includes? err "step `greet` reads :account of its input, but nothing that reaches it brings :account: writ.spec-demo.onboarding's :done passes on {:profile {:email String, :name String}}") err))))
 
+(deftest what-a-join-passes-on-has-a-shape
+  (require 'writ.spec-demo.profile-page-spec)
+  (let [page (fn [target] (load-spec (list 'spec target '{:in  {:user-id Int}
+                                                          :out {:done Any, :failed Any}})
+                                     '(graph start                          {:ok (all fetch-user fetch-orders), :bad :failed}
+                                             (join fetch-user fetch-orders) {:ok render, :error :failed}
+                                             render                         {:ok :done})))]
+    (testing "a key of a joined step's value that it does not pass on"
+      (let [err (str (static-error (page 'writ.spec-demo.profile-page-misread)))]
+        (is (str/includes? err "step `render` reads :email of item 0 of its input, but nothing that reaches it brings it: (join fetch-user fetch-orders)'s :ok passes on (Tuple {:name Any} Any); it reads it in [:ok {:name (:email user), :count (count os)}]") err)))
+    (testing "the vector of the joined values, read item by item"
+      (let [s (page 'writ.spec-demo.profile-page-steps)]
+        (is (reads-clean? s))
+        (testing "unchecked where a step's value has no shape writ knows"
+          (is (= {:keys [[0 :name]] :unshaped ["(join fetch-user fetch-orders)'s :ok"]} (:reads (step-of s 'render)))))))
+    (testing "the shape is the joined steps' :ok values, in the join's order"
+      (let [e (assoc (get @spec/registry 'writ.spec-demo.profile-page-spec) :target 'writ.spec-demo.profile-page-misread)]
+        (is (= '(Tuple {:name Any} Any) (get-in (bh/edge-shapes (bh/law-ctx e)) [:values ['fetch-user&fetch-orders :ok]])))
+        (is (= '{:error Keyword} (get-in (bh/edge-shapes (bh/law-ctx e)) [:values ['fetch-user&fetch-orders :error]])))))))
+
 ;; --- what a driver hands on ------------------------------------------------------------
 
 (deftest a-driver-hands-on-each-steps-result-as-it-is

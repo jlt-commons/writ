@@ -805,6 +805,26 @@
         (reduce iface/join nil (map #(iface/type-of (:arg %) env) hops))))
     v))
 
+(defn- join-shape
+  "The shape join j of e passes on with outcome o, given vals, the shapes
+  each step's edges carry: with no combination, for :ok the Tuple of its
+  steps' :ok values, else what the first step not :ok gives with o; with
+  a combination, the Tuple of its steps' values, each the shape of every
+  outcome its column allows there.  Any where a step's is not known."
+  [e j o vals]
+  (let [{:keys [members combine]} (get-in e [:behaviour-joins j])
+        graph (into {} (:behaviour-graph e))
+        of (fn [m oc] (get vals [m oc]))
+        joined (fn [ts] (let [t (reduce iface/join nil ts)] (or t 'Any)))
+        item (fn [ts] (if (some nil? ts) 'Any (joined ts)))]
+    (cond
+      combine (cons 'Tuple (for [[i m] (map-indexed vector members)]
+                             (item (for [w (sort-by str (get combine o))
+                                         oc (if (= '_ (nth w i)) (sort-by str (keys (get graph m))) [(nth w i)])]
+                                     (of m oc)))))
+      (= :ok o) (cons 'Tuple (for [m members] (item [(of m :ok)])))
+      :else (item (for [m members :when (contains? (get graph m) o)] (of m o))))))
+
 (defn edge-shapes
   "What behaviour spec ctx's edges carry, inferred from its code: {:in
   {step shape} :values {[step outcome] shape}}, from the first step's
@@ -815,13 +835,17 @@
         start {(ffirst graph) (or (entry-type e) 'Any)}
         ;; a step nothing has reached yet hands nothing on
         values (fn [ins]
-                 (into {} (for [[s edges] graph
-                                :when (contains? ins s)
-                                [o t] (cond (nested? s) (for [o (keys edges)] [o (inner-shape s o)])
-                                            ;; what a join passes on is not shaped yet
-                                            (bgraph/join-step? s) (for [o (keys edges)] [o 'Any])
-                                            :else (step-values ctx s edges (get ins s)))]
-                            [[s o] t])))
+                 (let [vs (into {} (for [[s edges] graph
+                                         :when (and (contains? ins s) (not (bgraph/join-step? s)))
+                                         [o t] (if (nested? s)
+                                                 (for [o (keys edges)] [o (inner-shape s o)])
+                                                 (step-values ctx s edges (get ins s)))]
+                                     [[s o] t]))]
+                   ;; what a join passes on, from what its steps pass it
+                   (into vs (for [[s edges] graph
+                                  :when (and (contains? ins s) (bgraph/join-step? s))
+                                  o (keys edges)]
+                              [[s o] (join-shape e s o vs)]))))
         ins-of (fn [vals ins]
                  (reduce (fn [acc [s edges]]
                            (reduce (fn [acc [o t]]

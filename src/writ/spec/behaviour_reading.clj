@@ -110,20 +110,47 @@
             :when (contains? in s)
             [o t] (sort-by (comp str key) edges)
             :when (some #{step} (bgraph/targets t))]
-        [(str s "'s " o)
+        [(str (if (bgraph/join-step? s) (bgraph/join-shown e s) s) "'s " o)
          (binding [iface/*may* true] (bh/carried ctx s step (get in s) (get values [s o])))]))))
 
+(defn- tuple? [t] (and (seq? t) (= 'Tuple (first t))))
+
+(defn- shaped?
+  "Is shape t one whose keys writ knows: a map, no value, or a Tuple,
+  what a join passes on?"
+  [t]
+  (or (map? t) (= 'Unit t) (tuple? t)))
+
+(defn- brings
+  "Does a value of shape t bring k, a key or [i key], key of item i:
+  true, false, or nil when writ cannot tell."
+  [t k]
+  (if (vector? k)
+    (let [[i kk] k
+          item (when (tuple? t) (nth (rest t) i nil))]
+      (cond (= 'Unit t) false
+            (map? item) (contains? item kk)
+            (and (tuple? t) (>= i (count (rest t)))) false
+            :else nil))
+    (cond (map? t) (contains? t k)
+          (or (= 'Unit t) (tuple? t)) false
+          :else nil)))
+
 (defn- lacks
-  "The sources of arrivals that bring no key k, when every one is a
-  shape writ knows (a map, or no value) and none brings it; else nil."
+  "The sources of arrivals that bring no key k (or [i key]), when writ
+  knows of every one whether it brings it and none does; else nil."
   [arrivals k]
   (when (and (seq arrivals)
-             (every? (fn [[_ t]] (or (map? t) (= 'Unit t))) arrivals)
-             (not-any? (fn [[_ t]] (and (map? t) (contains? t k))) arrivals))
+             (every? (fn [[_ t]] (false? (brings t k))) arrivals))
     (map first arrivals)))
 
 (defn- shown-arrivals [arrivals]
   (str/join "; " (for [[s t] arrivals] (str s " passes on " (if (= 'Unit t) "no value" (pr-str t))))))
+
+(defn- shown-read
+  "Key k a step reads, as a message says it: :k, or :k of item i."
+  [k]
+  (if (vector? k) (str (second k) " of item " (first k)) (str k)))
 
 (defn- read-errors
   "Each key a fn step of ctx reads that nothing reaching it brings."
@@ -136,8 +163,8 @@
               rs (chain/reads param (returns/step-returns (:target e) step defns {:steps (step-fns e)}))]
         [k p] (sort-by (comp str key) rs)
         :when (lacks arrivals k)]
-    (str "step `" step "` reads " k " of its input, but nothing that reaches it brings " k ": "
-         (shown-arrivals arrivals) "; it reads it in " (chain/path-shown p))))
+    (str "step `" step "` reads " (shown-read k) " of its input, but nothing that reaches it brings "
+         (if (vector? k) "it" k) ": " (shown-arrivals arrivals) "; it reads it in " (chain/path-shown p))))
 
 (defn- nested-in-errors
   "Each key of a nested step's :in that nothing reaching it brings."
@@ -175,8 +202,11 @@
                    :when (= 1 (count ps))
                    :let [rs (chain/reads param (returns/step-returns (:target e) step defns {:steps (step-fns e)}))]]
                [step {:keys (vec (sort-by str (keys rs)))
+                      ;; an arrival writ cannot tell brings a key the step reads
                       :unshaped (vec (for [[src t] (arrivals-of ctx may step)
-                                           :when (not (or (map? t) (= 'Unit t)))]
+                                           :when (if (seq rs)
+                                                   (some #(nil? (brings t %)) (keys rs))
+                                                   (not (shaped? t)))]
                                        src))}]))))
 
 ;; --- what check reads of the code, for check and for the plan ------------------------
