@@ -2,13 +2,20 @@
   "The state-passing rewrite of fns that touch declared vars (writ.lean.clj-model.state): run
   beside the real fns, the rewritten ones give the same value and leave the same state, and
   what the rewrite cannot model faithfully it refuses."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.walk :as walk]
             [writ.lean.clj-model.laws :as ml]
+            [writ.lean.core-support :as core-support]
+            [writ.spec :as spec]
+            [writ.spec.behaviour :as bh]
             [writ.lean.clj-model.state :as st]
             [writ.spec.vars :as sv]
             [writ.spec-demo.drawer]
             [writ.spec-demo.drawer-odd]
-            [writ.spec-demo.drawer-watched]))
+            [writ.spec-demo.drawer-watched]
+            [writ.spec-demo.drawer-watched-spec]))
+
+(use-fixtures :once core-support/isolated-session)
 
 (defn- v [ns nm] (ns-resolve (the-ns ns) nm))
 
@@ -123,3 +130,15 @@
     (is (re-find #"value holds a reference"
                  (str (refused-why '(writ.spec.vars/with-vars [writ.spec-demo.drawer-watched/box {}]
                                       (clojure.core/deref writ.spec-demo.drawer-watched/box))))))))
+
+(deftest the-kernel-certifies-no-law-over-a-watched-var
+  ;; drawer-watched's ensures is false in Jolt (cash's watch sets spare), and the static
+  ;; check refuses its vars; the kernel route, asked on its own, refuses it too
+  (ml/ensure-session!)
+  (let [sn 'writ.spec-demo.drawer-watched-spec
+        l (first (filter #(= 'drawer-watched:bump:ensures (:name %))
+                         (bh/behaviour-laws sn (get @spec/registry sn))))
+        p (walk/postwalk #(if (= % 'bump) 'writ.spec-demo.drawer-watched/bump %) (:prop l))
+        r (ml/check-law sn 'drawer-watched:bump:ensures p {} {:budget-ms 60000})]
+    (is (= :not-checked (:kernel r)) r)
+    (is (re-find #"has a watch" (str (:detail r))) r)))

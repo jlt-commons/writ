@@ -3,8 +3,6 @@
   writ reads what each step reads and updates of them, checks the declarations, the frames
   over them and the steps that run at once, and every law ranges over the vars' values."
   (:require [clojure.test :refer [deftest is testing]]
-            [clojure.walk :as walk]
-            [writ.lean.clj-model.laws :as kl]
             [writ.run :as run]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
@@ -213,17 +211,6 @@
         (is (= :ok (:status r)))
         (is (= 3 (count (:unchecked r))) (:unchecked r))
         (is (every? #(re-find #"vars" %) (:unchecked r)))))))
-
-(deftest the-kernel-certifies-no-law-over-a-watched-var
-  ;; drawer-watched's ensures is false in Jolt (cash's watch sets spare), and the static
-  ;; check refuses its vars; the kernel route, asked on its own, refuses it too
-  (let [sn 'writ.spec-demo.drawer-watched-spec
-        l (first (filter #(= 'drawer-watched:bump:ensures (:name %))
-                         (bh/behaviour-laws sn (get @spec/registry sn))))
-        p (walk/postwalk #(if (= % 'bump) 'writ.spec-demo.drawer-watched/bump %) (:prop l))
-        r (kl/check-law sn 'drawer-watched:bump:ensures p {} {:budget-ms 60000})]
-    (is (= :not-checked (:kernel r)) r)
-    (is (re-find #"has a watch" (str (:detail r))))))
 
 (deftest a-recorded-run-is-not-replayed-over-a-watched-var
   (let [sn 'writ.spec-demo.drawer-watched-spec
