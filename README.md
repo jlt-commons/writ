@@ -1865,7 +1865,10 @@ given the outcome its predicates read of its result. These are the
 predicates the step's laws use, so a recorded value is checked against
 the same definition. The steps of a nested spec's run are held to that
 spec's laws, and the steps on each branch of an `all` or `any` to
-theirs. From `test/writ/spec_demo/signup_recorded_spec.clj`:
+theirs. What a step hands to an outcome of the spec, a join's included,
+must have the shape `:out` gives that outcome (the `g:step:o:out`
+laws, with the shapes writ infers where `:out` gives none). From
+`test/writ/spec_demo/signup_recorded_spec.clj`:
 
 ```
 recorded run of writ.spec-demo.signup from {:request {:user-id 1, :token "t"}} breaks `signup:fetch-profile:found:ensures` at position 6: fetch-profile, given {:user-id 1, :token "t"}, gave :found with {:user-id 1, :token "t", :profile {:id 2}}; every input that reaches fetch-profile and gives :found must meet its ensures, ...
@@ -1881,6 +1884,32 @@ recorded run of writ.spec-demo.signup from 1: `signup:fetch-profile:found:ensure
 A digested value is no value to a predicate, so a digested run decides
 only the patterns its values do not matter to, as a run kept without
 values does.
+
+The run is replayed against the code. Each step it entered with a kept
+value is called again on that value, and must give the outcome and
+value the run recorded, so a recording taken before a change shows
+where the code now goes otherwise:
+
+```
+recorded run of writ.spec-demo.ticket-graph from {:seat 5, :paid 60} `pay` replays otherwise at position 4: given {:seat 5, :paid 60} it gave :paid with {:seat 5, :receipt 99}, but the code now gives :paid with {:seat 5, :receipt 60}
+```
+
+Only a pure step is replayed. A step that does an effect (writ's
+effect inference: `:io`, `:state`, `:time`, `:random`, `:host`), that
+reads `writ.run/*resources*`, which a recording does not keep, or whose
+source writ cannot read, is not, and the report says why (from
+`test/writ/spec_demo/ticket_stall.clj`):
+
+```
+recorded run of writ.spec-demo.ticket-stall from {:seat 3}: the replay of `stamp` is not checked at position 4: `stamp` does :time (stamp -> currentTimeMillis)
+```
+
+Its calls can still be held to the code through call recording, above.
+Nested spec runs are replayed step by step; a join has no code. Last,
+the values must pass along the edges as they are: the first step is
+given the run's input, each step what the one before it passed on
+(each branch of an `all` or `any` what the step before the fork passed
+on), and the run ends with what its last step passed on.
 
 ### Effects as values
 
