@@ -50,7 +50,13 @@
   the code calls is given by that call."
   [step edges ps]
   (let [outs (keys edges)
-        called (set (keep :call ps))
+        ;; a step that starts steps at once calls them anywhere on a path
+        called (into (set (keep :call ps))
+                     (when (some bgraph/fork? (vals edges))
+                       (for [p ps, f (cons (:closed p) (:conds p))
+                             x (tree-seq coll? seq f)
+                             :when (and (seq? x) (symbol? (first x)))]
+                         (symbol (name (first x))))))
         tagged (filter :tag ps)
         plain (filter :plain ps)
         open (filter :open ps)
@@ -69,7 +75,7 @@
                        ": " fix)])
                (when (and (empty? open) (seq tagged))
                  (for [o (sort-by str outs)
-                       :when (not (contains? called (get edges o)))
+                       :when (not-any? called (bgraph/targets (get edges o)))
                        :when (not-any? #(= o (tagged-as outs (:tag %))) tagged)]
                    (str "step `" step "` maps " o ", but no return path of its code gives it"))))}))
 

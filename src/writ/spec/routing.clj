@@ -92,7 +92,8 @@
                         tagged (set (for [p ps :when (:tag p), o os
                                           :when (or (= o (:tag p)) (= (:tag p) (ctor-of o)))]
                                       o))]
-                    {:own (set (remove #(and (contains? called (get-in g [:graph s %]))
+                    {:own (set (remove #(and (some called (let [t (get-in g [:graph s %])]
+                                                            (if (seq? t) (rest t) [t])))
                                              (not (contains? tagged %)))
                                        os))
                      :tails (set (keep :call ps))}))))
@@ -506,6 +507,11 @@
                    :laws (:laws v)
                    :open (vec (concat (:open read) (:open v)))))))
       :steps
+      (if (seq (:joins g))
+        (assoc r :transitions [] :laws [] :open []
+               :errors [(str "the steps call each other, and the graph joins steps run at once: writ reads a join"
+                             " only in a driver, a fn that calls the steps (named run, handle or "
+                             (:gname g) ", or by :entry), so it cannot check this routing")])
       (let [read (apply merge-with into {:transitions [] :errors [] :open []}
                         (for [s (sort (:steps g)) :when (has-fn? g s) p (fn-paths g s true)]
                           (step-path g s p)))
@@ -516,4 +522,4 @@
                                     (missing g ts (fn [s o t]
                                                     (when (and (symbol? t) (not (contains? called [s t])))
                                                       (str "the graph sends " s "'s " o " to `" t "`, but `" s
-                                                           "` does not call it, and no fn of the target routes it")))))))))))
+                                                           "` does not call it, and no fn of the target routes it"))))))))))))

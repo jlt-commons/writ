@@ -461,6 +461,11 @@
                         [x t'] (:forks r)]
                     (str "`" (pr-str t') "` starts steps at once inside " (where b) ", from `" x
                          "`; a branch runs one step at a time"))
+                  (when (= 'all kind)
+                    (for [[b r] (map vector branches regions)
+                          x (sort (:steps r))
+                          :when (nested? x)]
+                      (str "step `" x "`, on " (where b) ", is a spec; a branch of all runs fns of the target")))
                   (for [[b r] (map vector branches regions)
                         x (sort (:steps r))
                         [p po q] es

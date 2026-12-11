@@ -306,3 +306,21 @@
     (is (str/includes? d "all_start_ok --> fetch_orders"))
     (is (str/includes? d "fetch_user_fetch_orders --> render : ok")))
   (is (str/includes? (spec/mermaid 'writ.spec-demo.mirror-spec) "state any_ask_ok <<choice>>")))
+
+(deftest a-branch-of-all-runs-fns
+  (is (some #(re-find #"step `app.payment`, on the branch `\(all fetch-user app.payment\)` starts at `app.payment`, is a spec" %)
+            (errors-of header '(graph start {:ok (all fetch-user app.payment)}
+                                      app.payment {:paid fetch-orders}
+                                      (join fetch-user fetch-orders) {:ok :done, :error :failed})))))
+
+(deftest a-test-of-a-steps-tag-keeps-its-paths-when-its-outcomes-are-not-given
+  ;; regression: read with no :outcomes, a case on a step's tag left that
+  ;; step no outcome on each arm, and dropped every path through it
+  (let [ps (returns/returns-of '(fn [x] (case (nth (other x) 0 nil) :a [:yes 1] :b [:no 2])))]
+    (is (= 2 (count ps))))
+  (let [defns (returns/forms-defns 'user '[(defn other [x] [:a x])
+                                           (defn f [x] (case (nth (other x) 0 nil) :a [:yes 1] :b [:no 2]))])]
+    (is (= #{:yes :no} (set (map :tag (returns/step-returns 'user 'f defns {:steps '#{other}}))))))
+  (testing "a step that starts steps at once and runs the join itself"
+    (is (re-find #"the steps call each other, and the graph joins steps run at once: writ reads a join only in a driver"
+                 (:error (:static (check 'writ.spec-demo.profile-page-spec {:target 'writ.spec-demo.profile-page-chain})))))))

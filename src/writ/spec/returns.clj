@@ -410,7 +410,10 @@
   "ctx on the branch where closed test c is truthy (yes) or not, or nil
   when that leaves a step call no outcome: the branch is not taken."
   [ctx c yes]
-  (if-let [[call os] (or (tag-test ctx c) (pred-test ctx c))]
+  (if-let [[call os] (and (or (tag-test ctx c) (pred-test ctx c))
+                          ;; a step whose outcomes the reading is not given is not narrowed
+                          (let [[call :as r] (or (tag-test ctx c) (pred-test ctx c))]
+                            (when (some? (narrowed ctx call)) r)))]
     (let [now (narrowed ctx call)
           left (if yes (set (filter os now)) (set (remove os now)))]
       (when (seq left) (assoc-in ctx [:narrow call] left)))
@@ -612,7 +615,7 @@
   whose tag c is no outcome."
   [ctx c ks yes t]
   (let [[call i] (item-of ctx c)
-        ctx (if (and call (= 0 i))
+        ctx (if (and call (= 0 i) (some? (narrowed ctx call)))
               (let [os (set (filter (fn [o] (some #(tagged-as? ctx o %) ks)) (get (:outcomes ctx) (step-of call))))
                     now (narrowed ctx call)
                     left (if yes (set (filter os now)) (set (remove os now)))]
