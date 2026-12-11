@@ -533,6 +533,69 @@ Write them as for any fn, naming the step by its name, private or not:
       (=> (= :paid tag) (= (:receipt v) (:paid o))))))
 ```
 
+### Step laws: ensures, when, changes, at
+
+A step can be given more than its outcomes. Each of these forms is
+optional, and each is a law over the inputs that reach the step, the
+same ones its outcome laws range over: composed from `:in` through the
+steps before it, or walked where those laws walk.
+
+```clojure
+(ns writ.spec-demo.signup-spec
+  (:require [writ.spec :refer [spec graph ensures when changes at]]))
+
+;; on :found, the profile is the requesting user's
+(ensures fetch-profile {:found (fn [s s'] (= (:user-id s) (-> s' :profile :id)))})
+
+;; a session is authorized only when it has a token
+(when validate-session {:authorized (fn [s] (seq (:token s)))})
+
+;; finding a profile adds it, and changes nothing else
+(changes fetch-profile {:found [:profile]})
+
+;; no request with a negative user id gets as far as the lookup
+(at fetch-profile (fn [s] (not (neg? (:user-id s)))))
+```
+
+- `ensures` relates the step's input `s` to what it passes on along its
+  edge `s'` (the value after the tag, or the result itself for a step
+  read by `outcomes`). Give one relation for every outcome,
+  `(ensures step (fn [s s'] ...))`, or a map of outcomes to them. Laws:
+  `signup:fetch-profile:found:ensures`, or `signup:fetch-profile:ensures`.
+- `when` is a guard: the step may give the outcome, and so take its
+  edge, only when the guard holds of its input, `(fn [s] ...)`, or of its
+  input and result, `(fn [s s'] ...)`. An input that reaches the step
+  and gives the outcome while the guard is false is a counterexample.
+  It is one way, not an iff, so the code may still refuse where the guard
+  holds. Law: `signup:validate-session:authorized:when`.
+- `changes` is a frame: the keys, or paths to keys, of the map the step
+  is given that it may change; everything else it passes on as it was.
+  A vector for every outcome, or a map of outcomes to vectors. Laws:
+  `signup:fetch-profile:found:changes`, or `signup:fetch-profile:changes`.
+- `at` says what holds of every value that reaches a step, and
+  `(at pred)` with no step says it of every step but the first, whose
+  input is `:in` (say that in `:in`'s type). Law: `signup:fetch-profile:at`.
+
+A predicate is a fn form or the name of a spec fn, as for `outcomes`.
+`when` is still `clojure.core/when` everywhere but the top level of a
+behaviour spec, so referring it costs nothing. A step that breaks one
+fails with the input that reaches it:
+
+```
+law `signup-slip:validate-session:authorized:when` fails for
+  in = {:request {:token "", :user-id -1}}
+  validate-session may give :authorized only when (seq (:token s)) holds, but an input that reaches it gives it while the guard is false
+```
+
+Where the steps call each other, the laws are read off the code path
+that takes each edge: the test of the input on that path, and the
+argument it passes on. On a nested spec, `ensures` is checked against
+that spec's interface alone, over every value of its `:in` and of the
+outcome's `:out` shape: if the interface does not promise it, the
+outer spec cannot rely on it. `at` on a nested spec is checked over
+what reaches it in the outer graph. A guard or frame on a nested spec
+belongs in that spec, and is refused here.
+
 ### Steps that run at once
 
 `(all a b)`, `(any a b)` and `(join a b)`, steps that run at once and the
@@ -545,8 +608,7 @@ step that waits for them, are part of the form but refused for now:
 ### Still to come
 
 The rest of the design in
-`docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`: `ensures`,
-`when`, `changes` and `at` on steps, properties over whole runs, the
+`docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`: properties over whole runs, the
 shapes `:out` gives, the data chain between steps, an executor and run
 traces, `plan` and `mermaid` for behaviour graphs, steps that run at
 once, and the move of the older `graph`, `machine` and `flow` forms onto

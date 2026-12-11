@@ -51,7 +51,7 @@
   trials and vet in writ.spec.trials, test probes in writ.spec.probe, and
   check in writ.spec.check.  This namespace holds the macros a spec is
   written in, and names the public vars of the others."
-  (:refer-clojure :exclude [indexed?])
+  (:refer-clojure :exclude [indexed? when])
   (:require [clojure.walk :as walk]
             [clojure.string :as str]
             [clojure.test]
@@ -81,6 +81,31 @@
             [writ.spec.recorded :as recorded-ns]
             [writ.spec.values :as values]
             [writ.spec.behaviour :as behaviour]))
+
+;; --- when: a step law in a behaviour spec, clojure.core/when anywhere else ------
+
+(declare step-law-form)
+
+(defmacro when
+  "In a behaviour spec, at its top level, a guard on a step's edges: the
+  step may give an outcome, and so take its edge, only when the guard
+  holds of the step's input, (fn [s] test), or of its input and result,
+  (fn [s s'] test).
+
+    (when validate-session {:authorized (fn [s] (seq (:token s)))})
+
+  A law, `g:step:outcome:when`, over the inputs that reach the step: one
+  that gives the outcome while the guard is false is a counterexample.
+  Anywhere else, inside a fn or outside a behaviour spec, it is
+  clojure.core/when, so a spec that refers it loses nothing."
+  [test & body]
+  (let [e (get @surface/registry (ns-name *ns*))
+        step? (and (empty? &env) (= 1 (count body)) (simple-sym? test) (behaviour/behaviour? e)
+                   (or (and (map? (first body)) (seq (first body)) (every? keyword? (keys (first body))))
+                       (some #(= test (first %)) (:behaviour-graph e))))]
+    (if step?
+      (step-law-form :when test (first body))
+      `(clojure.core/when ~test ~@body))))
 
 ;; --- the public vars of the namespaces this one is split into ----------------
 
@@ -716,6 +741,96 @@
              "{:found (fn [r] ...)}, had " (pr-str preds)))
     `(-register! '~(ns-name *ns*) :outcomes
                  '~[step (into {} (for [[o p] preds] [o (named-guard where p 1)]))])))
+
+;; --- step laws: ensures, when, changes, at ------------------------------------------
+
+(defn- params-of-pred
+  "The number of parameters predicate p takes: a (fn [..] test) form's, a
+  one-line spec fn's, or nil for another fn's name."
+  [p]
+  (cond (and (seq? p) (= 'fn (first p)) (= 3 (count p)) (vector? (second p))
+             (every? simple-sym? (second p)))
+        (count (second p))
+        (symbol? p) (some-> (get (surface/one-line-helpers (ns-name *ns*)) p) first count)))
+
+(defn- step-pred
+  "Predicate p of a step law, checked to take one of the counts ns of
+  parameters (a fn of another namespace is taken at its word), and a
+  one-line spec fn inlined as its (fn [..] body); nil when it is neither."
+  [p ns]
+  (when (or (and (seq? p) (= 'fn (first p))) (symbol? p))
+    (let [k (params-of-pred p)]
+      (cond (and k (contains? ns k)) (if (symbol? p) (named-guard "" p k) p)
+            (and (nil? k) (symbol? p)) p))))
+
+(defn- frame-keys?
+  "Is ks what a frame names: a vector of keys and paths to keys?"
+  [ks]
+  (and (vector? ks) (seq ks)
+       (every? #(or (keyword? %) (and (vector? %) (seq %) (every? keyword? %))) ks)))
+
+(defn- step-law-form
+  "What a step law of kind k on step expands to: its registration, after
+  checking its shape.  v is a step's predicate, or a map of its outcomes
+  to them."
+  [k step v]
+  (let [where (str "`" (name k) " " step "`")
+        one (fn [x] (case k
+                      :ensures (step-pred x #{2})
+                      :when (step-pred x #{1 2})
+                      :changes (when (frame-keys? x) x)
+                      :at (step-pred x #{1})))
+        what (case k
+               :ensures " takes a relation of the step's input and result, (fn [s s'] test), or a map of outcomes to them, {:found (fn [s s'] ...)}"
+               :when " takes a map of outcomes to guards, each of the step's input, (fn [s] test), or of its input and result, (fn [s s'] test): {:authorized (fn [s] ...)}"
+               :changes " takes the keys the step may change, [:profile :error], or a map of outcomes to them, {:found [:profile]}"
+               :at " takes a predicate of the value entering the step, (fn [s] test)")
+        bad! #(fail! where what ", had " (pr-str v))]
+    (when-not (or (simple-sym? step) (= :all step))
+      (fail! "`" (name k) "` names a step of the graph, had " (pr-str step)))
+    (let [law (cond
+                (and (map? v) (contains? #{:ensures :when :changes} k))
+                (do (when-not (and (seq v) (every? keyword? (keys v))) (bad!))
+                    {:by (into {} (for [[o x] v] [o (or (one x) (bad!))]))})
+                (= :when k) (bad!)
+                :else {:all (or (one v) (bad!))})]
+      `(-register! '~(ns-name *ns*) :step-law '~(assoc law :kind k :step step)))))
+
+(defmacro ensures
+  "In a behaviour spec, what a step guarantees: a relation of the input it
+  is given, s, and what it passes on along its edge, s', for every
+  outcome or per outcome.
+
+    (ensures fetch-profile {:found (fn [s s'] (= (:user-id s) (-> s' :profile :id)))})
+    (ensures fetch-profile (fn [s s'] (map? s')))
+
+  A law, `g:step:outcome:ensures` (`g:step:ensures` for every outcome),
+  that every input that reaches the step and gives the outcome meets it.
+  On a nested spec it is checked against that spec's :in and :out alone:
+  the interface must promise it."
+  [step v]
+  (step-law-form :ensures step v))
+
+(defmacro changes
+  "In a behaviour spec, the frame of a step: the keys, or paths to keys, of
+  the map it is given that it may change, for every outcome or per
+  outcome; every other key it passes on as it was.
+
+    (changes fetch-profile {:found [:profile]})
+
+  A law, `g:step:outcome:changes` (`g:step:changes`)."
+  [step v]
+  (step-law-form :changes step v))
+
+(defmacro at
+  "In a behaviour spec, what holds of every value that reaches a step, or,
+  with no step, every step.
+
+    (at fetch-profile (fn [s] (pos? (:user-id s))))
+
+  A law, `g:step:at`, over the inputs that reach the step."
+  ([pred] (step-law-form :at :all pred))
+  ([step pred] (step-law-form :at step pred)))
 
 (defn- state-graph
   "What (graph nm rules) expands to in a spec with no :in or :out."
