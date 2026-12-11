@@ -18,7 +18,7 @@
   [& forms]
   (let [nm (symbol (str "writ.behaviour-data-chain-test.s" (swap! n inc) "-spec"))]
     (binding [*ns* *ns*]
-      (eval `(do (ns ~nm (:require [writ.spec :refer [~'spec ~'graph ~'outcomes ~'changes]]))
+      (eval `(do (ns ~nm (:require [writ.spec :refer [~'spec ~'graph ~'outcomes ~'changes ~'passes]]))
                  ~@forms)))
     nm))
 
@@ -175,3 +175,61 @@
       (is (str/includes? err "alters the outcome value of (desk/sell v), where") err)
       (is (str/includes? err "[o2 b] is (desk/sell v)") err)
       (is (not (str/includes? err "(writ.spec-demo.ticket-desk v)")) err))))
+
+;; --- a transformation the spec allows between steps --------------------------------------
+
+(defn- fee [entry & more]
+  (apply load-spec (list 'spec 'writ.spec-demo.ticket-fee {:in '{:seat Int, :paid Int} :out '{:booked Any, :refused Any}
+                                                            :entry entry})
+         ticket-graph more))
+
+(defn- passes-law [r] (first (filter #(= 'ticket-fee:reserve:held#passes (:law %)) (:laws r))))
+
+(deftest passes-lets-a-driver-hand-on-what-the-spec-allows
+  (testing "without it, adding the fee alters what reserve passes on"
+    (is (re-find #"`sell` passes `pay` \(assoc v :fee 5\), which alters the outcome value of \(reserve order\)"
+                 (str (static-error (fee 'sell))))))
+  (testing "with it, the driver must hand on what the fn makes"
+    (require 'writ.spec-demo.ticket-fee-spec)
+    (let [s 'writ.spec-demo.ticket-fee-spec
+          r (spec/check s {:seed 42 :adequacy false})]
+      (is (:ok r) (:message r))
+      (is (= :proved (:status (passes-law r))) (:message r))
+      (testing "and pay, which reads :fee, is given what the fn makes, in its laws and the shapes"
+        (is (= :tested (:status (first (filter #(= 'ticket-fee:pay (:law %)) (:laws r))))))
+        (is (reads-clean? s))
+        (is (= '{:seat Int, :paid Int, :fee Int}
+               (get-in (bh/edge-shapes (bh/law-ctx (get @spec/registry s))) [:in 'pay]))))))
+  (testing "the plan shows what the edge passes on"
+    (is (str/includes? (spec/plan 'writ.spec-demo.ticket-fee-spec) ":held -> pay, passing on (assoc v :fee 5), v its value")))
+  (testing "writ.run hands on what the fn makes"
+    (require 'writ.run)
+    (is (= [:booked {:seat 5 :receipt 25}] ((resolve 'writ.run/run) 'writ.spec-demo.ticket-fee {} {:seat 5 :paid 30}))))
+  (testing "more than it allows"
+    (require 'writ.spec-demo.ticket-fee-over-spec)
+    (let [r (spec/check 'writ.spec-demo.ticket-fee-over-spec {:seed 42 :adequacy false})]
+      (is (not (:ok r)))
+      (is (= :failed (:status (passes-law r))))))
+  (testing "less: the value as it is, where the fn changes it"
+    (require 'writ.spec-demo.ticket-fee-plain-spec)
+    (let [r (spec/check 'writ.spec-demo.ticket-fee-plain-spec {:seed 42 :adequacy false})]
+      (is (= :failed (:status (passes-law r))))))
+  (testing "an edge with no fn still passes its value on as it is"
+    (is (re-find #"`skip` returns \[:refused \(assoc p :fee 5\)\], whose value alters the outcome value of \(pay"
+                 (str (static-error (fee 'skip '(passes reserve {:held (fn [v] (assoc v :fee 5))}))))))))
+
+(deftest passes-is-checked-as-it-loads
+  (let [s (fee 'sell '(passes reserve {:gone (fn [v] v)}))]
+    (is (some #(str/includes? % "`passes reserve` gives :gone, which is not an outcome of the step in the graph")
+              (bh/spec-errors (get @spec/registry s) {}))))
+  (is (re-find #"`passes reserve`: :held takes a fn of one argument"
+               (try (fee 'sell '(passes reserve {:held (fn [a b] a)})) nil (catch Throwable e (ex-message e)))))
+  (testing "where a step routes the edge in its own code, nothing applies the fn"
+    (let [s (load-spec '(spec writ.spec-demo.profile-page-steps {:in {:user-id Int} :out {:done Any, :failed Any}})
+                       '(graph start                          {:ok (all fetch-user fetch-orders), :bad :failed}
+                               (join fetch-user fetch-orders) {:ok render, :error :failed}
+                               render                         {:ok :done})
+                       '(passes render {:ok (fn [v] (dissoc v :count))}))]
+      (is (re-find #"`passes render` gives a fn for :ok, but `render` routes that edge in its own code"
+                   (str (static-error s)))))))
+

@@ -230,7 +230,8 @@
   {:calls :calls :flow :flows :value-graph :value-graphs :state-rule :state-rules :state-at :state-ats
    :loop-spec :loop-specs :question :questions :assume-law :assumptions :reject :rejects
    :effects :effects :fake :fakes :shell-law :shell-laws :fault :faults :recorded :recordings :runner :runners
-   :outcomes :behaviour-outcomes :step-law :behaviour-step-laws :pattern :behaviour-patterns})
+   :outcomes :behaviour-outcomes :step-law :behaviour-step-laws :pattern :behaviour-patterns
+   :passes :behaviour-passes})
 
 (defn- register-refine
   "e with refinement v: one the spec writes stands over a constructor's."

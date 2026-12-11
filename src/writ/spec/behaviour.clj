@@ -147,6 +147,7 @@
                        [s (into {} (for [[o p] ps] [o (fn [c] (pred-fn-form p c))]))]))
      :ctor-of ctor-of :gname (graph-name e) :entry (:entry e)
      :joins (:behaviour-joins e) :combined (fn [j os] (bgraph/combined e j os))
+     :passes (bgraph/passes-of e)
      ;; join -> the step whose edge starts the steps it joins
      :join-forks (into {} (for [j (keys (:behaviour-joins e)) :let [f (bgraph/fork-of e j)] :when f] [j (:from f)]))}))
 
@@ -259,11 +260,13 @@
 
 (defn- outcome-hop
   "The hop along edge (from, o) when from's result is its outcome: run
-  it, test the result for o, pass on its value."
-  [{:keys [preds pairs]} from o]
-  (if-let [p (get-in preds [from o])]
-    {:from from :o o :run (fn [r] (pred-fn-form p r)) :value identity}
-    {:from from :o o :run (fn [r] (tag-test [o] r)) :value (fn [r] (value-form (get pairs from) r))}))
+  it, test the result for o, pass on its value, or what `passes` makes
+  of it."
+  [{:keys [preds pairs e]} from o]
+  (let [pass #(bgraph/passing e from o %)]
+    (if-let [p (get-in preds [from o])]
+      {:from from :o o :run (fn [r] (pred-fn-form p r)) :value pass}
+      {:from from :o o :run (fn [r] (tag-test [o] r)) :value (fn [r] (pass (value-form (get pairs from) r)))})))
 
 (defn- show-closed [p] (routing/show p))
 
@@ -391,6 +394,7 @@
                         (and (seq? v) (= 'if (first v)) (= 4 (count v)) (= param (nth v 3))
                              (= (list 'clojure.core/seq? param) (second v)))))]
     (and (= 1 (count ps)) (get pairs step) (not (get preds step)) (not (chained? ctx step))
+         (not (contains? (bgraph/passes-of e) [step o]))
          (let [os (filter #(or (= o (:tag %)) (= (:tag %) (ctor-of o)))
                           (returns/step-returns (:target e) step defns {:steps (step-fns e)}))]
            (and (seq os) (every? #(in? (second (:closed %))) os))))))
@@ -779,8 +783,11 @@
         open? (or (empty? paths) (some :open paths))]
     (into {} (for [o (keys edges)
                    :let [own (if by-preds? paths (filter #(= o (tagged-as (keys edges) (:tag %))) paths))
-                         t (reduce iface/join nil (map #(path-shape % env by-preds?) own))]]
-               [o (if (or open? (nil? t)) 'Any t)]))))
+                         t (reduce iface/join nil (map #(path-shape % env by-preds?) own))
+                         t (if (or open? (nil? t)) 'Any t)
+                         ;; what `passes` makes of the value
+                         f (get (bgraph/passes-of e) [step o])]]
+               [o (if f (iface/type-of (nth f 2) {(first (second f)) t}) t)]))))
 
 (declare interface-shapes)
 
@@ -980,6 +987,8 @@
   (if (= :at (:kind it))
     (let [ts (map #(apply-pred % [x] 1) (:preds it))] (if (next ts) (cons 'and ts) (first ts)))
     (let [[t v] (outcome-test ctx step outcomes (:outcome it))
+          ;; an :out law is of what the edge passes on
+          v (if (= :out (:kind it)) (bgraph/passing (:e ctx) step (:outcome it) v) v)
           c (check-of it (:pred it) x v)]
       (if (true? t) c (list 'if t c true)))))
 
@@ -1287,14 +1296,46 @@
           (some #(some (complement :o) %) (:paths r)) {:walk "the steps call each other"}
           :else r)))
 
+(defn- pattern-forks
+  "{[step outcome] {:join j :branches [[b m] ..] :paths [[hops ..] ..]}}
+  of the edges of ctx's graph to (all ..): each branch's paths of hops to
+  the step of the join it reaches (bjoin/branch-paths); and why a pattern
+  law cannot be composed over them, or nil: a branch with more than
+  max-paths paths, or one that loops."
+  [{:keys [e] :as ctx}]
+  (let [graph (into {} (:behaviour-graph e))
+        es (step-edges e)
+        forks (into {} (for [j (keys (:behaviour-joins e))
+                             :let [{:keys [from o branches]} (bgraph/fork-of e j)]
+                             :when from]
+                         [[from o] {:join j :branches branches
+                                    :paths (vec (for [[b m] branches]
+                                                  (bjoin/branch-paths e #(outcome-hop ctx %1 %2) b m max-paths)))}]))
+        on-branch (for [[_ {:keys [branches]}] forks
+                        [b m] branches
+                        s (filter #(contains? (reachable es %) m) (reachable es b))]
+                    s)]
+    {:forks forks
+     :why (cond (some (fn [[_ {:keys [paths]}]] (some #(> (count %) max-paths) paths)) forks)
+                (str "a branch has more than " max-paths " paths")
+                ;; a branch's step that comes back to itself before the join
+                (let [inner (remove (fn [[a _ b]] (or (bgraph/join-step? a) (bgraph/join-step? b))) es)]
+                  (some #(find-cycle inner %) on-branch))
+                "a branch loops"
+                (some (fn [[_ t]] (and (bgraph/fork? t) (= 'any (first t)) (> (count (rest t)) 4)))
+                      (mapcat second (:behaviour-graph e)))
+                "an `any` races more than 4 steps")}))
+
 (defn- pattern-env
   "What writ.spec.temporal makes e's pattern laws from, ctx's."
   [{:keys [e] :as ctx}]
-  {:named (pattern-names e) :analysis-of #(pattern-analysis e %) :graph (into {} (:behaviour-graph e))
-   :entry (ffirst (:behaviour-graph e)) :paths-to #(paths-to ctx %) :chained? (any-chained? ctx)
-   :in-type (entry-type e) :hop-of #(outcome-hop ctx %1 %2) :nested? nested?
-   :concurrent? (boolean (some bgraph/fork? (mapcat (comp vals second) (:behaviour-graph e))))
-   :pred-form #(apply-pred %1 [%2] 1)})
+  (let [{:keys [forks why]} (pattern-forks ctx)]
+    {:named (pattern-names e) :analysis-of #(pattern-analysis e %) :graph (into {} (:behaviour-graph e))
+     :entry (ffirst (:behaviour-graph e)) :paths-to #(paths-to ctx %) :chained? (any-chained? ctx)
+     :in-type (entry-type e) :hop-of #(outcome-hop ctx %1 %2) :nested? nested?
+     :forks forks :joins (:behaviour-joins e) :combine #(bgraph/combined e %1 %2)
+     :concurrent why
+     :pred-form #(apply-pred %1 [%2] 1)}))
 
 (defn pattern-readings
   "How each temporal pattern of ctx's spec is checked (writ.spec.temporal/readings)."
@@ -1413,6 +1454,38 @@
                        " on this path, so it must not be in " outcome
                        ", whose edge goes elsewhere: " (routing/show path))}))))
 
+(defn passes-laws
+  "The laws of the edges a `passes` gives a fn, where a driver routes
+  them (writ.spec.routing's :passes): for every input of the driver that
+  takes the path and gets the outcome there, what it passes on is what
+  the fn makes of the step's value.  One per edge and path,
+  `g:step:o#passes`, `.k` where an edge has several."
+  [{:keys [e gname preds routing] :as ctx}]
+  (let [d (:fn routing)
+        [param :as ps] (when d (returns/params-of (returns/target-defns (:target e)) d))
+        by-edge (group-by (juxt :from :outcome) (:passes routing))]
+    (when (= 1 (count ps))
+      (for [[[step o] ls] (sort-by (comp str key) by-edge)
+            :let [ls (vals (into (sorted-map) (map (fn [l] [(pr-str [(:conds (:path l)) (:arg l)]) l]) ls)))]
+            [k {:keys [to path call arg value f]}] (map-indexed vector ls)
+            :let [is-o (if-let [p (get-in preds [step o])] (pred-fn-form p call) (tag-test [o] call))
+                  from (gives-from ctx call step o)
+                  is-o (if from (list 'and is-o from) is-o)
+                  law (as-law-form (list 'if (cons 'and (concat (:conds path) [is-o]))
+                                         (list '= arg (pred-fn-form f value))
+                                         true))]]
+        (if law
+          {:name (symbol (str gname ":" step ":" (name o) "#passes" (when (next ls) (str "." (inc k)))))
+           :oid (str "behaviour." gname "." step "." (name o) ".passes" (when (next ls) (str "." (inc k))))
+           :prop (list 'forall ['in (entry-type e)] (list 'let [param 'in] law))
+           :explain (str "`passes " step "` says its " o " passes on " (pr-str (nth f 2)) ", " (first (second f))
+                         " its value, but `" d "` passes " (if (symbol? to) (str "`" to "` ") (str to ", "))
+                         "something else: " (routing/show path))}
+          ;; routing refuses a path a law cannot state (passed-on)
+          (throw (ex-info (str "writ cannot state what `" d "` passes on along " step "'s " o " as a law: "
+                               (routing/show path))
+                          {:writ/passes [step o]})))))))
+
 (defn- law-shown
   "How a law of ctx's is shown in a report, as its code reads it: the
   closed form of each destructured name on the routing's paths, as a law
@@ -1465,5 +1538,6 @@
                                        :else (step-laws spec-ns ctx depth entry))]
                          law)
                        (route-laws ctx)
+                       (passes-laws ctx)
                        (pattern-laws spec-ns ctx depth)))
          shown (mapv #(assoc % :shown shown)))))))

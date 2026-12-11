@@ -403,6 +403,33 @@
              (and (seq? a) (= 'if (first a)) (= 4 (count a)) (= param (nth a 3))
                   (= (list 'clojure.core/seq? param) (second a)))))))
 
+(defn- passed-on
+  "What passing on closed form v, built from step call c's result, along
+  the transitions ts does, where `passes` gives some of their edges a fn:
+  {:transitions ts :passes [..]}, a law entry per edge with one (what is
+  passed must be what its fn makes of the value), and an error where v
+  is not the value as it is (ok? false) on an edge with none.  nil where
+  no edge of ts has one."
+  [g p c v ts ok? shown-v bad]
+  (when (some #(get (:passes g) [(:from %) (:outcome %)]) ts)
+    (let [;; the path's tests of what is done with the value after it is passed say
+          ;; nothing of what is passed
+          later (fn [t] (some (fn [x] (and (seq? x) (= v (second x)) (returns/step-call? (ctx-of g) x)))
+                              (tree-seq coll? seq t)))
+          conds (vec (remove later (:conds p)))
+          opaque? (some #(= returns/opaque %) (tree-seq coll? seq (cons v conds)))]
+      (reduce (fn [acc {:keys [from outcome to] :as t}]
+                (if-let [f (get (:passes g) [from outcome])]
+                  (if opaque?
+                    (update acc :errors conj (str shown-v ", along " from "'s " outcome ", which `passes` gives a fn,"
+                                                  " but writ cannot state what it passes as a law: " (show p)))
+                    (update acc :passes conj {:from from :outcome outcome :to to :f f :call c :arg v
+                                              :path (assoc p :conds conds)
+                                              :value (if (pred-exit? g [from outcome]) c (list 'nth c 1))}))
+                  (if ok? acc (update acc :errors conj (bad)))))
+              {:transitions (vec ts) :passes [] :errors []}
+              ts))))
+
 (defn- arrive-of
   "What call c of path p of a driver d says of how the run gets to its
   step: from the start, with the driver's input as it was, or from the
@@ -427,13 +454,18 @@
            :transitions [{:from :start :outcome nil :to to :call c :path p}]}
           :else {:transitions [{:from :start :outcome nil :to to :call c :path p}]}))
       (let [[s ok? kind] (source-of g arg)
-            js (join-source g arg)]
+            js (join-source g arg)
+            bad #(str "passes `" to "` " shown-arg ", which " (how-changed g s arg)
+                      " the outcome value of " (pr-str (shown p s))
+                      ", where the graph passes it on as it is: " (show p))
+            passed (when (and s (not js))
+                     (passed-on g p s arg (if ok? (transition g p s to :call kind) (transition g p s to :call))
+                                ok? (str "passes `" to "` " shown-arg) bad))]
         (cond
           js (join-transitions g p js to :call (str shown-arg " to `" to "`"))
+          passed passed
           ok? {:transitions (transition g p s to :call kind)}
-          :else {:errors [(str "passes `" to "` " shown-arg ", which " (how-changed g s arg)
-                               " the outcome value of " (pr-str (shown p s))
-                               ", where the graph passes it on as it is: " (show p))]
+          :else {:errors [(bad)]
                  ;; the route is still the one the code takes: no missing-edge noise
                  :tampered (vec (transition g p s to :call))})))))
 
@@ -444,10 +476,17 @@
   (let [v (:closed p)
         item (when (and (vector? v) (= 2 (count v))) (second v))
         [s ok? kind] (when item (source-of g item))
-        js (when item (join-source g item))]
+        js (when item (join-source g item))
+        passed (when (and s (not js))
+                 (passed-on g p s item (if ok? (transition g p s (:tag p) :returns kind) (transition g p s (:tag p) :returns))
+                            ok? (str "`" d "` returns " (pr-str (shown p v)))
+                            #(str "`" d "` returns " (pr-str (shown p v)) ", whose value " (how-changed g s item)
+                                  " the outcome value of " (pr-str (shown p s)) ", where the graph passes it on as it is: "
+                                  (show p))))]
     (cond
       js (update (join-transitions g p js (:tag p) :returns (pr-str (shown p item)))
                  :errors #(vec (for [m %] (str "`" d "` " m))))
+      passed passed
       ok? {:transitions (transition g p s (:tag p) :returns kind)}
       s (merge (err "returns " (pr-str (shown p v)) ", whose value " (how-changed g s item) " the outcome value of "
                     (pr-str (shown p s)) ", where the graph passes it on as it is: " (show p))
@@ -469,7 +508,7 @@
               (:tag p) (tagged-end g d p err)
               (:plain p) (err "returns " (pr-str (shown p v)) ", which is tagged with no outcome in :out: " (show p))
               (:open p) {:open [{:path p :why (:open p)}]})]
-    (update (apply merge-with into {:transitions [] :errors [] :open [] :tampered []} end arrive)
+    (update (apply merge-with into {:transitions [] :errors [] :open [] :tampered [] :passes []} end arrive)
             :transitions (fn [ts] (mapv #(assoc % :by d) ts)))))
 
 (defn- forked-join
@@ -643,6 +682,16 @@
     (str from "'s " o " goes to " (show-target (:to a)) " in `" (:by a) "`, " (show (:path a))
          ", and to " (show-target (:to b)) " in `" (:by b) "`, " (show (:path b)))))
 
+(defn- own-passes-errors
+  "A `passes` on an edge a step routes in its own code, calling the next
+  step or returning the run's end: what it passes on is its call's
+  argument, or its value, never the fn's."
+  [g ts]
+  (for [[[st o] _] (sort-by (comp str key) (:passes g))
+        :when (some #(and (= st (:from %) (:by %)) (= o (:outcome %))) ts)]
+    (str "`passes " st "` gives a fn for " o ", but `" st "` routes that edge in its own code, so what it"
+         " passes on is what its code hands on; `passes` is for a value a driver hands on")))
+
 (defn extract
   "The routing of graph info g, a map of :target, :defns (the target's,
   lowered), :graph {step {outcome target}}, :entry-step, :steps (the fn
@@ -663,7 +712,7 @@
           (assoc r :transitions [] :laws [] :open []
                  :errors [(str "`:entry " d "`: `" (:target g) "` defines no fn `" d "`")])
           (let [g (with-exits g)
-                read (apply merge-with into {:transitions [] :errors [] :open [] :tampered []}
+                read (apply merge-with into {:transitions [] :errors [] :open [] :tampered [] :passes []}
                             (map #(driver-path g d %) (fn-paths g d true)))
                 own (step-calls g)
                 ts (:transitions read)
@@ -671,7 +720,9 @@
                 all (into (vec (:transitions own)) ts)
                 by-steps? (seq (:transitions own))]
             (assoc r :transitions all
+                   :passes (:passes read)
                    :errors (vec (concat (:errors own) (:errors read) (clashes all) (:errors v)
+                                        (own-passes-errors g (:transitions own))
                                         (missing g (into all (:tampered read)) (fn [s o t] (str "the graph sends " s "'s " o " to "
                                                                         (show-target t) ", but no path of `" d "`"
                                                                         (when by-steps? " or of the steps' own code")
@@ -687,6 +738,7 @@
             member? (set (mapcat :members (vals (:joins g))))]
         (assoc r :transitions ts :laws [] :open (:open read)
                :errors (vec (concat (:errors read)
+                                    (own-passes-errors g ts)
                                     (missing g ts (fn [s o t]
                                                     (cond
                                                       ;; a step a join waits for hands its result to the join

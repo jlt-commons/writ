@@ -691,7 +691,33 @@ steps is a static error naming the code path and how it changes it
 The same holds round a loop, into and out of a nested spec, and through
 a join (see [Steps that run at once](#steps-that-run-at-once)). If a
 step needs something the step before it doesn't pass on, that step
-should pass it on, or the graph needs a step that computes it.
+should pass it on, the graph needs a step that computes it, or the spec
+lets the driver change it on the way with `passes`.
+
+**What an edge passes on: `passes`.** A driver may change the value
+along an edge only as the spec says:
+
+```clojure
+;; reserve's hold is handed on with the booking fee added
+(passes reserve {:held (fn [v] (assoc v :fee 5))})
+```
+
+Per outcome of the step, a fn of its value (or a one-line spec fn of
+one argument). The edge then passes on `(f v)`: the next step's laws
+range over it, walks and `writ.run` hand it on, and the data chain
+reads its shape (`pay` may read `:fee`). A driver that routes the edge
+must pass on exactly that, a law per path, `g:reserve:held#passes`,
+that for every input taking the path what it passes is `(f v)`; it is
+proved where writ's prover can, else tested (`ticket_fee.clj`: `sell`
+proves it, `overcharge` and `plain` fail it). An edge with no `passes`
+still passes its value on as it is. `ensures` and `changes` stay about
+the step's own value; an `:out` law is about what the edge passes on.
+`passes` names a fn step's outcome whose edge goes to a step or an
+`:out` outcome, not a join (a join's steps hand it their values as they
+are). Where a step routes the edge in its own code, calling the next
+step or ending the run, it passes on what its code hands on, so a
+`passes` there is a static error. The plan shows it on the edge,
+`:held -> pay, passing on (assoc v :fee 5), v its value`.
 
 **What a step reads.** Every key a step reads of its input, `(:k in)`,
 `(get in :k)`, `(get-in in [:k ...])` or through destructuring, must be
@@ -707,8 +733,18 @@ step `pay` reads :paid of its input, but nothing that reaches it brings :paid: r
 ```
 
 A key only some paths bring is taken to be optional. A read with a
-default, `(get in :k 0)`, needs nothing. What comes after a join, or a
-value writ cannot shape, is not checked, and the plan says which.
+default, `(get in :k 0)`, needs nothing. A join passes on a shape too:
+`(Tuple U O)` of its steps' `:ok` values (each column's, for a
+combination), else the value of the step whose outcome it gives, so a
+read of an item of a vector input, `(:k (nth in 0))` as `[[user os]]`
+destructures it, is checked against it:
+
+```
+step `render` reads :email of item 0 of its input, but nothing that reaches it brings it: (join fetch-user fetch-orders)'s :ok passes on (Tuple {:name Any} Any); ...
+```
+
+A value writ cannot shape (an item it cannot tell, a call it does not
+read) leaves the reads of it unchecked, and the plan says which.
 
 **Frames.** A step's frame, per outcome, is what it changes of the map
 it is given, read from each return path tagged with that outcome: the
@@ -917,18 +953,50 @@ same way: how the code schedules the steps is read away, and what it
 does with their results is checked against the join. Code that passes on
 both values where the join can give `:error` with one step's value, or
 swaps them, is refused. `alts!!` over a vector of channels is read as a
-race, the code going on from each step in turn. A join is read only in
-a driver; where the steps call each other around a join, the routing is
-refused as unreadable.
+race, the code going on from each step in turn, and so are futures that
+deliver to one promise and a deref of it:
+
+```clojure
+(let [answer (promise)]
+  (future (deliver answer (mirror-a v)))
+  (future (deliver answer (mirror-b v)))
+  (let [[o v] @answer] ...))
+```
+
+That is read as a race only when nothing else can happen: the promise
+is a `let`'s, every delivery is the whole of a future (or core.async
+`thread`/`go`) that is a binding or a statement of the `let`, and it is
+derefed once, plainly, after every delivery. A promise delivered to
+outside a future, derefed twice or with a timeout, or passed elsewhere
+is effect code, and refused as before. A deref with a timeout is never
+read as the value it waits for.
+
+A join is read in a driver, or in the step whose edge starts its steps
+where the steps call each other: that step calls each step it joins,
+and then either calls the step after the join with what the join passes
+on, or returns `[o value]` tagged with the join's outcome `o`, ending
+the run where the graph sends it (`profile_page_steps.clj`). What it
+passes on is held to the join as a driver's is, the join's edge laws
+are read off its code paths, and the steps after the join compose
+through its call of them. A step must start every step an `all` or
+`any` on its edge names.
 
 The laws of the steps after a join compose from `:in` through each
 branch, run one after another, and their results combined, so the kernel
 route can prove them; the order the branches run in does not change what
 pure steps give. Walked runs fan out over `any`, one run per step that
 may finish first. A temporal pattern in a graph with steps at once is
-read on every order the branches may run in: statically over the
-interleavings, and on walked runs (tested only) over every merge of the
-branches' steps, up to 512 orders. A failure shows one breaking order.
+read on every order the branches may run in. Statically, over the
+interleavings of the graph. As a law, composed from `:in` as in a graph
+without them: each branch runs once on the fork's value, every way
+through it, and the monitor is stepped over every merge of the
+branches' positions that keeps each branch's order, then the join's
+outcome; for `any`, each step as the first to finish, over every order
+of the steps it may have started by then. The law names the steps and
+the predicates only, so writ may prove it and the kernel can check it.
+Where that is more than 512 orders, a branch loops, or an `any` races
+more than 4 steps, the law walks runs instead (tested only), each read
+over every merge of its branches. A failure shows one breaking order.
 `plan` and `mermaid` show forks, races and joins.
 
 ### Running the graph: writ.run

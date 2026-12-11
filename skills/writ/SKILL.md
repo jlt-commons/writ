@@ -259,10 +259,15 @@ code does, private or not:
   `(any a b)` races them; the run goes on by the winner's own edges.
   Every branch must reach its join; a branch runs fns, not specs.
   Routing reads futures, pmap, pcalls/pvalues, core.async thread/go,
-  `alts!!` races and sequential calls alike, checking what the code does
-  with the results, in a driver only. Laws after a join compose through
-  each branch (kernel route); patterns are read on every order the
-  branches may run in, and walk (tested only).
+  `alts!!` races, futures delivering to one `let` promise derefed once
+  after them, and sequential calls alike, checking what the code does
+  with the results, in a driver or in the step whose edge forks (it must
+  call every step it starts, then the next step with what the join
+  passes on, or return `[o v]` tagged with the join's outcome). Laws
+  after a join compose through each branch (kernel route); a pattern's
+  law composes over every order the branches may run in (so it may be
+  proved), and walks (tested only) where a branch loops or the orders
+  pass 512.
 - **The data chain.** A driver must pass each step the previous step's
   outcome value as it is (the first step the driver's input as it
   was), and return it tagged with an `:out` key; one that alters,
@@ -272,8 +277,15 @@ code does, private or not:
   a step reads of its input, and every key of a nested spec's `:in`,
   must be brought by something that reaches it (`:in`, or what an
   upstream edge passes on): a key no path brings is a static error. A
-  key only some paths bring is taken to be optional; what comes after a
-  join, or from code writ can't read, is not checked (the plan says so).
+  key only some paths bring is taken to be optional. A join passes on
+  `(Tuple ...)` of its steps' values, so `[[user orders]]` reads are
+  checked; what comes from code writ can't read is not (the plan says
+  so).
+- **`passes`.** `(passes reserve {:held (fn [v] (assoc v :fee 5))})`
+  lets a driver hand on `(f v)` along that edge, and only that: a law
+  per driver path, `g:reserve:held#passes`. The next step's laws, the
+  shapes, walks and writ.run all see `(f v)`. Not on an edge into a
+  join, a nested step, or an edge a step routes itself.
 - **Frames.** Each step's frame, per outcome, is read from its code:
   the keys it `assoc`s/`dissoc`s/`update`s, the paths it `assoc-in`s,
   and for a new map the keys it changes or leaves out of the input's

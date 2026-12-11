@@ -249,7 +249,10 @@
          (when (zero? i) ", the first step")
          (when-let [j (bgraph/joined-by e step)]
            (str ", a step " (bgraph/join-shown e j) " waits for; it runs at once with the others"))
-         (apply str (for [[o t] edges] (str "\n      " o " -> " t)))
+         (apply str (for [[o t] edges
+                          :let [f (get (bgraph/passes-of e) [step o])]]
+                      (str "\n      " o " -> " t
+                           (when f (str ", passing on " (pr-str (nth f 2)) ", " (first (second f)) " its value")))))
          "\n      outcomes: " (step-reading e defns step edges)
          (frame-shown st)
          (when nested?

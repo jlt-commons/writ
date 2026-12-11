@@ -64,13 +64,13 @@
       (let [r (run x)
             os (for [[o p] preds :when (try (p r) (catch Throwable _ false))] o)]
         (case (count os)
-          1 [(first os) r]
+          1 [(first os) (brun/passed (get steps s) (first os) r)]
           0 (fail! (str (shown target s) " returned " (pr-str r) ", which meets none of its outcomes' predicates") w)
           (fail! (str (shown target s) " returned " (pr-str r) ", which meets the predicates of " (vec os)) w)))
       :else
       (let [r (run x)]
         (if-let [o (brun/outcome-of (keys edges) r)]
-          [o (brun/value-of r)]
+          [o (brun/passed (get steps s) o (brun/value-of r))]
           (if (and (vector? r) (keyword? (first r)))
             (fail! (str (shown target s) " returned " (pr-str r) ": outcome " (first r)
                         " has no edge in the graph, whose edges from it are " (vec (keys edges))) w)
