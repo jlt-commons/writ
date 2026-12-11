@@ -12,7 +12,7 @@
   {:path "src/writ/brand.clj"
    :sha256 "a0b38395abad8f3f6dcdd566903d4607ab3a0dfee47abcfe166ad4d277898636"}
   {:path "src/writ/bundle.clj"
-   :sha256 "c3ad4767d9e812c8f929ff4ab20174893577b1844a2ef8dc860b82c6ae5466ce"}
+   :sha256 "c607b87022d8e241884bd612529e6d0cef103a71a6f6f3e8b0bb543f48f83ae7"}
   {:path "src/writ/bundle/kernel.clj"
    :sha256 "6370796d356834e7bd4007579da92263b5f5c83d2eeb62299f0254a8e270a891"}
   {:path "src/writ/canonical.clj"
@@ -72,7 +72,7 @@
   {:path "src/writ/lean/clj_model/translate.clj"
    :sha256 "9cc0dd04891e781c8684241c069fb6ffd64bc9ca350b243c0cea646ae9c9e512"}
   {:path "src/writ/loop.clj"
-   :sha256 "9d44b7672530922192ddefd3d9b18fbf2f2c45cd15e4ab9b195655cc3c1227d3"}
+   :sha256 "3a96035a51359c9fa68c539e14bec6741ddcb931f2179779d3ae9dd343333e36"}
   {:path "src/writ/lower.clj"
    :sha256 "59718b736da2e1032e6a49e286acdbe60fa3000f308e8036d0cb51fbf894e74b"}
   {:path "src/writ/match.clj"

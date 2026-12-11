@@ -211,14 +211,24 @@
                                 :certificates (:certificates entry)))
       (failure :law-rejected {:law (:law entry) :reason "loop certificate did not replay"})
       ;; a measure proved as laws has no certificate here: the laws, one
-      ;; per recur the loop's source has, must be in the bundle, replayed
-      ;; like any other
-      (let [deferred (when (:deferred-termination spec) (loop/deferred-law-names (:loop entry)))
-            missing (first (remove #(contains? (:law-names state) %) deferred))]
-        (if missing
+      ;; per recur the loop's source has, must be in the bundle, each
+      ;; stating what the loop regenerates, replayed like any other
+      (let [expected (when (:deferred-termination spec)
+                       (loop/deferred-laws (assoc (:loop entry) :prop (:prop args))))
+            wrong (first (remove (fn [[n p]] (= p (get (:law-props state) n ::none))) expected))]
+        (cond
+          (and (:deferred-termination spec) (empty? expected))
           (failure :law-rejected {:law (:law entry)
-                                  :reason (str "the loop's measure is proved by law " missing
-                                               ", which the bundle does not hold")})
+                                  :reason "the loop's measure laws could not be regenerated"})
+
+          wrong
+          (failure :law-rejected {:law (:law entry)
+                                  :reason (str "the loop's measure is proved by law " (first wrong)
+                                               (if (contains? (:law-props state) (first wrong))
+                                                 ", which the bundle states differently"
+                                                 ", which the bundle does not hold"))})
+
+          :else
           (record-law state entry (:prop args) (:assumptions-used entry) true))))))
 
 (defn- replay-proof
@@ -302,6 +312,9 @@
 (defn- verify-laws [bundle dependencies assumptions contracts context]
   (let [initial {:ok true :laws []
                  :law-names (set (map :law (:laws bundle)))
+                 ;; what each law of the bundle states
+                 :law-props (into {} (map (fn [e] [(:law e) (or (get-in e [:args :prop]) (:prop e))]))
+                                  (:laws bundle))
                  :verified (into (:verified dependencies) assumptions)
                  :rules (:rules contracts)
                  :context context}
@@ -310,7 +323,7 @@
                            (reduced state)
                            (verify-law state entry)))
                        initial (:laws bundle))
-        result (dissoc result :law-names)]
+        result (dissoc result :law-names :law-props)]
     (if (:ok result)
       (assoc result :contracts (:count contracts)
              :assumptions (:assumptions bundle))

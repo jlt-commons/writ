@@ -291,3 +291,19 @@
             v (bundle/verify dropped)]
         (is (not (:ok v)))
         (is (re-find #"loop-decreases:2" (pr-str v)))))))
+
+(deftest a-bundle-must-state-the-loop-measure-law-the-loop-gives
+  ;; tally-counts' proof filed under the measure law's name replays, but
+  ;; it does not say the measure decreases
+  (let [evidence (:writ.spec/proof-evidence (spec/check 'writ.spec-demo.loop-lemma-count-spec {:seed 42}))
+        counts (first (filter #(= 'tally-counts (:law %)) (:laws evidence)))
+        forged (update evidence :laws
+                       (fn [ls] (mapv #(if (= 'tally:loop-decreases:1 (:law %))
+                                         (assoc counts :law 'tally:loop-decreases:1)
+                                         %)
+                                      ls)))
+        forged (assoc forged :id (canonical/content-id (dissoc forged :id)))
+        v (bundle/verify forged)]
+    (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))
+    (is (not (:ok v)))
+    (is (re-find #"states differently" (pr-str v)))))

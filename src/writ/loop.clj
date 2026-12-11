@@ -654,3 +654,16 @@
            (every? true? (map #(replay-obligation (get expected %) (get certificates %))
                               (keys expected)))))
     (catch Throwable _ false)))
+
+(defn deferred-laws
+  "{name prop} of the laws a loop's deferred measure decrease is proved
+  by, regenerated from its bundle evidence {:target :form :spec :sig} and
+  prop, the law its certificates prove; nil when they cannot be."
+  [{:keys [target form spec sig prop]}]
+  (try
+    (when-not (find-ns target) (require target))
+    (let [f (second form)
+          {:keys [contracts]} (law-contracts prop target f)]
+      (binding [*target* target]
+        (into {} (map (juxt :name :prop)) (termination-laws spec {f sig} {f contracts} form))))
+    (catch Throwable _ nil)))
