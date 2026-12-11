@@ -340,10 +340,10 @@
                             :join true}))})))
 
 (defn- arrive-of
-  "What call c of path p of driver d says of how the run gets to its
+  "What call c of path p of a driver says of how the run gets to its
   step: from the start, or from the step or join whose result it is
   passed."
-  [g d p c]
+  [g p c]
   (let [arg (second c)
         to (returns/step-of c)]
     (if (empty? (returns/step-calls (ctx-of g) arg))
@@ -379,7 +379,7 @@
   (let [v (:closed p)
         err (fn [& msg] {:errors [(apply str "`" d "` " msg)]})
         arrive (for [c (calls-of g p)]
-                 (update (arrive-of g d p c) :errors
+                 (update (arrive-of g p c) :errors
                          #(vec (for [m %] (if (str/starts-with? m "`") m (str "`" d "` " m))))))
         end (cond
               (:call p) {:transitions (transition g p v :as-is :returns)}

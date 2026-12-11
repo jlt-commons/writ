@@ -97,7 +97,7 @@
 (defn- join-form? [x]
   (and (seq? x) (= 'join (first x))))
 
-(defn- fork! [step t]
+(defn- fork! [t]
   (let [bs (rest t)]
     (when (< (count bs) 2)
       (fail! "`graph`: `" (pr-str t) "` starts two steps or more, each a fn's name"))
@@ -228,7 +228,7 @@
       (fail! "`graph`: `" step "` names an outcome by a keyword, or a state by its type, had "
              (pr-str o)))
     (if (fork? t)
-      (fork! step t)
+      (fork! t)
       (when-not (target-ok? t)
         (fail! "`graph`: `" step "` sends " o " to " (pr-str t)
                ", which is neither a step nor an outcome keyword")))))
@@ -472,7 +472,7 @@
   "What is wrong inside the branches of fork f, each with its region rs:
   steps at once, a nested spec under all, and a step entered from
   outside its branch."
-  [es {:keys [from o t kind]} where brs]
+  [es {:keys [from o kind]} where brs]
   (concat
     (for [[b r] brs, [x t'] (:forks r)]
       (str "`" (pr-str t') "` starts steps at once inside " (where b) ", from `" x

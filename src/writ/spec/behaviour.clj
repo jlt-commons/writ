@@ -30,8 +30,8 @@
             [clojure.walk :as walk]
             [writ.spec.behaviour-graph :refer [ctor-of graph-errors graph-name nested? outcomes-form-errors outs-of
                                                 pattern-analysis pattern-errors pattern-names pred-fn-form predicates
-                                                shape-errors spec-of state-errors step-fns tagged-as]]
-            [writ.spec.behaviour-graph :as bgraph]
+                                                shape-errors spec-of state-errors step-fns tagged-as]
+             :as bgraph]
             [writ.spec.behaviour-join :as bjoin]
             [writ.spec.behaviour-run :as brun :refer [default-depth]]
             [writ.spec.surface :refer [guard-of]]
