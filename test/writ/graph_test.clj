@@ -189,9 +189,11 @@
     (is (not (:ok r)))
     (is (str/includes? (:message r) "invariant"))))
 
-(deftest an-invariant-is-checked-for-shape
-  (is (str/includes? (expansion-error '(writ.spec/invariant gauge hot [g] (even? (second g))))
-                     "keyword")))
+(deftest an-at-of-a-state-is-checked-for-shape
+  (is (str/includes? (expansion-error '(writ.spec/at (Or Hot Cold) (fn [g] (even? (second g)))))
+                     "names a state of the graph by its type"))
+  (is (str/includes? (expansion-error '(writ.spec/at Hot (fn [a b] (= a b))))
+                     "a predicate of the state's value")))
 
 (deftest runs-walk-the-graph-from-its-start
   (let [r (spec/check 'writ.spec-demo.counter-spec {:seed 42})]

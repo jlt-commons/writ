@@ -926,10 +926,12 @@
      (:graph opts)
      (let [e (get @registry ns-sym)
            by-name #(first (filter (fn [g] (= (:graph opts) (first g))) %))]
-       (if-let [g (by-name (:graphs e))]
-         (graph-diagram g)
-         (state-diagram (second (or (by-name (:machines e))
-                                    (fail! "`" ns-sym "` has no graph `" (:graph opts) "`"))))))
+       ;; a graph of values is named in the spec; the graph of types the
+       ;; anns make may take the same name, its target's, unasked
+       (if-let [m (by-name (:machines e))]
+         (state-diagram (second m))
+         (graph-diagram (or (by-name (:graphs e))
+                            (fail! "`" ns-sym "` has no graph `" (:graph opts) "`")))))
 
      :else
    (let [e (get @registry ns-sym)
