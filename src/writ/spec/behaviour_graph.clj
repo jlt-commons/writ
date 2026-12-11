@@ -174,6 +174,8 @@
   [e s]
   (first (for [[j {:keys [members]}] (:behaviour-joins e) :when (some #{s} members)] j)))
 
+(declare region)
+
 (defn fork-of
   "{:from :o :branches [[branch member] ..]} of the `all` of e whose
   branches join join j, each branch with the step of j it reaches."
@@ -546,7 +548,8 @@
 (defn pattern-analysis
   "Pattern p of e over its graph alone (writ.spec.temporal/analyze)."
   [e p]
-  (temporal/analyze p (into {} (:behaviour-graph e)) (ffirst (:behaviour-graph e)) (complement nested?)))
+  (temporal/analyze p (into {} (:behaviour-graph e)) (ffirst (:behaviour-graph e)) (complement nested?)
+                    {:joins (:behaviour-joins e) :combine #(combined e %1 %2)}))
 
 (defn pattern-errors
   "A pattern naming what the graph lacks, or one the graph breaks."

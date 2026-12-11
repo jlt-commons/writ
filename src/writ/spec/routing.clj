@@ -163,85 +163,6 @@
             {:kind :steps})
           {:kind :none}))))
 
-;; --- a join: what the code does with the results of the steps it joins ----------------
-;;
-;; A join has no code of its own.  The code calls each step it joins, in
-;; futures, core.async, pmap or one after another (writ reads the
-;; scheduling away, returns/unscheduled), tests their tags, and passes on
-;; what the join says: the vector of their values where it gives every
-;; step's, or, by the default combination, the value of the first step
-;; that is not :ok where the join gives that step's outcome.  The join's
-;; outcome on a path is worked out from the outcomes each step's call can
-;; still have there; a step the path does not call can have any of its
-;; outcomes.
-
-(defn- member-of
-  "[join index] of step s, a step a join of g names, or nil."
-  [g s]
-  (first (for [[j {:keys [members]}] (:joins g)
-               [i m] (map-indexed vector members)
-               :when (= s m)]
-           [j i])))
-
-(defn- join-source
-  "What closed form v passes on of a join's steps' results:
-  {:join j :kind :all :calls [c ..]} for the vector of each one's value,
-  in the join's order, {:join j :kind :item :i i :call c} for one's
-  value; nil when it is neither."
-  [g v]
-  (let [ctx (assoc (reader-opts g true) :target (:target g))
-        item (fn [f] (let [[c i] (returns/item-of ctx f)] (when (and c (= 1 i)) c)))]
-    (cond
-      (and (vector? v) (seq v) (every? item v))
-      (let [cs (mapv item v)
-            ms (map #(member-of g (returns/step-of %)) cs)
-            j (first (first ms))]
-        (when (and j (every? #(= j (first %)) ms)
-                   (= (get-in g [:joins j :members]) (mapv returns/step-of cs)))
-          {:join j :kind :all :calls cs}))
-      (item v)
-      (let [c (item v)]
-        (when-let [[j i] (member-of g (returns/step-of c))]
-          {:join j :kind :item :i i :call c})))))
-
-(defn- join-transitions
-  "The transitions of path p that passes on js (join-source) to `to`
-  (:as-is, the outcome a return is tagged with): the join's outcomes
-  the outcomes its steps' calls can still have give, each a transition
-  from the join; or an error where what is passed on is not what the
-  join passes on for some of them."
-  [g p {:keys [join kind i calls call]} to how shown-v]
-  (let [{:keys [members combine]} (get-in g [:joins join])
-        ctx (assoc (ctx-of g) :narrow (:narrow p))
-        on-path (concat calls (when call [call]) (calls-of g p))
-        call-of (fn [m] (first (filter #(= m (returns/step-of %)) on-path)))
-        sets (for [m members
-                   :let [c (call-of m)]]
-               (sort-by str (if c (returns/narrowed ctx c) (get-in g [:outcomes m]))))
-        combos (reduce (fn [acc os] (for [xs acc, o os] (conj xs o))) [[]] sets)
-        jo-of #((:combined g) join %)
-        jos (sort-by str (distinct (map jo-of combos)))
-        join-shown (if combine (str "(join " (pr-str members) " ...)") (pr-str (cons 'join members)))
-        bad (case kind
-              :all (when-not combine
-                     (when-let [o (first (remove #(= :ok %) jos))]
-                       (str "passes on " shown-v ", every step's value, where `" join-shown "` may give " o
-                            ", which passes on the value of the first step it joins that is not :ok: " (show p))))
-              :item (if combine
-                      (str "passes on " shown-v ", the value of `" (nth members i) "` alone, but `" join-shown
-                           "` passes on the vector of its steps' values: " (show p))
-                      (let [first-other (fn [os] (first (keep-indexed (fn [k o] (when (not= :ok o) k)) os)))]
-                        (when-let [os (first (remove #(= i (first-other %)) combos))]
-                          (str "passes on " shown-v ", the value of `" (nth members i) "`, where `" join-shown
-                               "` may give " (jo-of os) " from " (pr-str os) ", which passes on "
-                               (if (first-other os) "the value of the first step that is not :ok" "every step's value")
-                               ": " (show p))))))]
-    (if bad
-      {:errors [bad]}
-      {:transitions (vec (for [jo jos]
-                           {:from join :outcome jo :to (if (= :as-is to) jo to) :path p :how how :residual []
-                            :join true}))})))
-
 ;; --- reading a path ------------------------------------------------------------------
 
 (defn- shown
@@ -320,6 +241,85 @@
                    [called])]
       {:from from :outcome o :to (if (= :as-is to) o to) :call c :path p
        :how how :residual (residual g p c)}))))
+
+;; --- a join: what the code does with the results of the steps it joins ----------------
+;;
+;; A join has no code of its own.  The code calls each step it joins, in
+;; futures, core.async, pmap or one after another (writ reads the
+;; scheduling away, returns/unscheduled), tests their tags, and passes on
+;; what the join says: the vector of their values where it gives every
+;; step's, or, by the default combination, the value of the first step
+;; that is not :ok where the join gives that step's outcome.  The join's
+;; outcome on a path is worked out from the outcomes each step's call can
+;; still have there; a step the path does not call can have any of its
+;; outcomes.
+
+(defn- member-of
+  "[join index] of step s, a step a join of g names, or nil."
+  [g s]
+  (first (for [[j {:keys [members]}] (:joins g)
+               [i m] (map-indexed vector members)
+               :when (= s m)]
+           [j i])))
+
+(defn- join-source
+  "What closed form v passes on of a join's steps' results:
+  {:join j :kind :all :calls [c ..]} for the vector of each one's value,
+  in the join's order, {:join j :kind :item :i i :call c} for one's
+  value; nil when it is neither."
+  [g v]
+  (let [ctx (assoc (reader-opts g true) :target (:target g))
+        item (fn [f] (let [[c i] (returns/item-of ctx f)] (when (and c (= 1 i)) c)))]
+    (cond
+      (and (vector? v) (seq v) (every? item v))
+      (let [cs (mapv item v)
+            ms (map #(member-of g (returns/step-of %)) cs)
+            j (first (first ms))]
+        (when (and j (every? #(= j (first %)) ms)
+                   (= (get-in g [:joins j :members]) (mapv returns/step-of cs)))
+          {:join j :kind :all :calls cs}))
+      (item v)
+      (let [c (item v)]
+        (when-let [[j i] (member-of g (returns/step-of c))]
+          {:join j :kind :item :i i :call c})))))
+
+(defn- join-transitions
+  "The transitions of path p that passes on js (join-source) to `to`
+  (:as-is, the outcome a return is tagged with): the join's outcomes
+  the outcomes its steps' calls can still have give, each a transition
+  from the join; or an error where what is passed on is not what the
+  join passes on for some of them."
+  [g p {:keys [join kind i calls call]} to how shown-v]
+  (let [{:keys [members combine]} (get-in g [:joins join])
+        ctx (assoc (ctx-of g) :narrow (:narrow p))
+        on-path (concat calls (when call [call]) (calls-of g p))
+        call-of (fn [m] (first (filter #(= m (returns/step-of %)) on-path)))
+        sets (for [m members
+                   :let [c (call-of m)]]
+               (sort-by str (if c (returns/narrowed ctx c) (get-in g [:outcomes m]))))
+        combos (reduce (fn [acc os] (for [xs acc, o os] (conj xs o))) [[]] sets)
+        jo-of #((:combined g) join %)
+        jos (sort-by str (distinct (map jo-of combos)))
+        join-shown (if combine (str "(join " (pr-str members) " ...)") (pr-str (cons 'join members)))
+        bad (case kind
+              :all (when-not combine
+                     (when-let [o (first (remove #(= :ok %) jos))]
+                       (str "passes on " shown-v ", every step's value, where `" join-shown "` may give " o
+                            ", which passes on the value of the first step it joins that is not :ok: " (show p))))
+              :item (if combine
+                      (str "passes on " shown-v ", the value of `" (nth members i) "` alone, but `" join-shown
+                           "` passes on the vector of its steps' values: " (show p))
+                      (let [first-other (fn [os] (first (keep-indexed (fn [k o] (when (not= :ok o) k)) os)))]
+                        (when-let [os (first (remove #(= i (first-other %)) combos))]
+                          (str "passes on " shown-v ", the value of `" (nth members i) "`, where `" join-shown
+                               "` may give " (jo-of os) " from " (pr-str os) ", which passes on "
+                               (if (first-other os) "the value of the first step that is not :ok" "every step's value")
+                               ": " (show p))))))]
+    (if bad
+      {:errors [bad]}
+      {:transitions (vec (for [jo jos]
+                           {:from join :outcome jo :to (if (= :as-is to) jo to) :path p :how how :residual []
+                            :join true}))})))
 
 (defn- driver-path
   "What path p of driver d does: {:transitions [...] :errors [...]

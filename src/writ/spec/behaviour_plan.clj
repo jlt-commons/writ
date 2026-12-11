@@ -61,6 +61,14 @@
   (let [given (get (bgraph/outcomes-given e) step)
         refs (refines-of e)]
     (cond
+      (bgraph/join-step? step)
+      (let [{:keys [members combine]} (get-in e [:behaviour-joins step])]
+        (if combine
+          (str "its steps' combined, by its combination, "
+               (outcomes-shown (for [[o vs] (sort-by (comp str key) combine)]
+                                 (str o " when they give " (either (map pr-str (sort-by str vs)))))))
+          (str "its steps' combined: :ok when " (outcomes-shown members)
+               " each give :ok, else the first other outcome, in that order")))
       (bgraph/nested? step) (str "its spec's :out, " (outcomes-shown (sort (keys (:out (second (bgraph/spec-of step)))))))
       (some symbol? (keys edges))
       (str "types, " (outcomes-shown (for [o (keys edges)]
@@ -125,6 +133,11 @@
     (:loop-root r) (str "laws over any " (pr-str (:type r))
                         (when (:hyp (ffirst (:paths r))) " that meets its `at`")
                         ", what reaches it from :in and round its loop, composed, so they may be proved")
+    (:by r) (let [ps (:paths (val (first (sort-by (comp str key) (:by r)))))
+                  {:keys [from]} (bgraph/fork-of e step)]
+              (str "laws over what " from " passes on, each step it joins run on it, branch by branch, and their"
+                   " results combined, composed from :in (" (count ps) (if (next ps) " paths" " path")
+                   "), so they may be proved; the order the branches run in does not change what they give"))
     (:walk r) (str "laws walk runs from :in through the real fns, as " (:walk r)
                    ", so they are only tested; a run cut off at :depth " depth " is inconclusive, which fails")
     (zero? i) "laws over :in, composed, so they may be proved"
@@ -200,8 +213,12 @@
   [e {:keys [gname routing depth defns]} {:keys [step i nested? edges reach laws notes] :as st}]
   (let [w (+ 2 (apply max 0 (map (comp count str :name) laws)))]
     (str "\n    " step "  "
-         (if nested? (str "the spec " (first (bgraph/spec-of step)) ", by its interface") (str "fn `" step "`"))
+         (cond nested? (str "the spec " (first (bgraph/spec-of step)) ", by its interface")
+               (bgraph/join-step? step) (str "the join " (bgraph/join-shown e step) ", which has no code")
+               :else (str "fn `" step "`"))
          (when (zero? i) ", the first step")
+         (when-let [j (bgraph/joined-by e step)]
+           (str ", a step " (bgraph/join-shown e j) " waits for; it runs at once with the others"))
          (apply str (for [[o t] edges] (str "\n      " o " -> " t)))
          "\n      outcomes: " (step-reading e defns step edges)
          (when nested?
@@ -303,14 +320,25 @@
     (str (line (str "[*] --> " (id (ffirst graph))))
          (apply str (for [[step] graph]
                       (let [[_ ie] (when (and (bgraph/nested? step) (not (contains? seen step))) (bgraph/spec-of step))]
-                        (if ie
-                          (str (line (str "state \"" step "\" as " (id step) " {"))
-                               (diagram-lines ie (str (id step) "__") (str pad "  ") (conj seen (:target e)))
-                               (line "}"))
-                          (line (str "state \"" step "\" as " (id step)))))))
+                        (cond
+                          ie (str (line (str "state \"" step "\" as " (id step) " {"))
+                                  (diagram-lines ie (str (id step) "__") (str pad "  ") (conj seen (:target e)))
+                                  (line "}"))
+                          ;; a join waits for the steps it names
+                          (bgraph/join-step? step) (line (str "state " (id step) " <<join>>"))
+                          :else (line (str "state \"" step "\" as " (id step)))))))
          (apply str (for [o (bgraph/outs-of e)] (line (str "state \"" o "\" as " (id o)))))
-         (apply str (for [[step edges] graph, [o t] edges]
-                      (line (str (id step) " --> " (id t) " : " (if (keyword? o) (name o) (str o))))))
+         ;; all starts its steps at once at a fork; any races them, the first to finish going on
+         (apply str (for [[step edges] graph, [o t] (sort-by (comp str key) edges) :when (bgraph/fork? t)]
+                      (line (str "state " (id (str (first t) "_" step "_" (name o)))
+                                 (if (= 'all (first t)) " <<fork>>" " <<choice>>")))))
+         (apply str (for [[step edges] graph, [o t] edges
+                          :let [lbl (if (keyword? o) (name o) (str o))]]
+                      (if (bgraph/fork? t)
+                        (let [f (id (str (first t) "_" step "_" (name o)))]
+                          (str (line (str (id step) " --> " f " : " lbl))
+                               (apply str (for [b (rest t)] (line (str f " --> " (id b)))))))
+                        (line (str (id step) " --> " (id t) " : " lbl)))))
          (apply str (for [o (bgraph/outs-of e)] (line (str (id o) " --> [*]")))))))
 
 (defn diagram

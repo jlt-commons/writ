@@ -1196,6 +1196,7 @@
   {:named (pattern-names e) :analysis-of #(pattern-analysis e %) :graph (into {} (:behaviour-graph e))
    :entry (ffirst (:behaviour-graph e)) :paths-to #(paths-to ctx %) :chained? (any-chained? ctx)
    :in-type (entry-type e) :hop-of #(outcome-hop ctx %1 %2) :nested? nested?
+   :concurrent? (boolean (some bgraph/fork? (mapcat (comp vals second) (:behaviour-graph e))))
    :pred-form #(apply-pred %1 [%2] 1)})
 
 (defn pattern-readings
@@ -1415,20 +1416,21 @@
   "Step at index i of the graph, with edges, as describe gives it."
   [spec-ns e ctx depth [i [step edges]]]
   (let [gname (graph-name e)
-        r (when ctx (reach-of ctx i step))
+        join? (bgraph/join-step? step)
+        r (when ctx (if join? (join-reach ctx step) (reach-of ctx i step)))
         laws (when ctx
-               (concat (if (nested? step)
-                         (:laws (nested-laws spec-ns ctx depth [i [step edges]]))
-                         (step-laws spec-ns ctx depth [i [step edges]]))
+               (concat (cond (nested? step) (:laws (nested-laws spec-ns ctx depth [i [step edges]]))
+                             join? (join-laws spec-ns ctx depth step edges)
+                             :else (step-laws spec-ns ctx depth [i [step edges]]))
                        (filter #(str/starts-with? (str (:name %)) (str gname ":" step "#route"))
                                (route-laws ctx))))]
     {:step step :i i :nested? (nested? step) :edges edges :reach r :laws (vec laws)
      :items (into {} (map (juxt :name identity)) (concat (step-law-items e gname step) (when ctx (out-items ctx step))))
-     :notes (if (and ctx (not (:none r)))
+     :notes (if (and ctx (not (:none r)) (not join?))
               (let [[closure] (step-props nil ctx step r 1)]
                 (vec (:notes (step-law-laws nil ctx 1 step edges r closure))))
               [])
-     :chained? (boolean (and ctx (chained? ctx step)))
+     :chained? (boolean (and ctx (not join?) (chained? ctx step)))
      :run-outcomes (when ctx (run-outcomes ctx step))}))
 
 (defn describe

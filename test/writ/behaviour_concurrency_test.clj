@@ -7,6 +7,8 @@
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.behaviour-run :as brun]
+            [writ.spec.temporal :as temporal]
             [writ.spec.returns :as returns]
             [writ.spec.surface :refer [registry]]))
 
@@ -32,11 +34,16 @@
   [& forms]
   (try (apply load-spec forms) nil (catch Throwable e (ex-message e))))
 
+(defn- entry-of
+  "The registry entry of a fresh spec of forms."
+  [& forms]
+  (let [nm (apply load-spec forms)]
+    (get @registry nm)))
+
 (defn- errors-of
   "The static errors of the spec forms make, by the graph alone."
   [& forms]
-  (let [e (get @registry (apply load-spec forms))]
-    (bh/spec-errors e {})))
+  (bh/spec-errors (apply entry-of forms) {}))
 
 (def ^:private page-graph
   '(graph
@@ -47,7 +54,7 @@
 ;; --- the form ----------------------------------------------------------------------
 
 (deftest a-join-is-a-step-of-the-graph
-  (let [e (get @registry (load-spec header page-graph))]
+  (let [e (entry-of header page-graph)]
     (testing "the steps a join names take their outcomes to it; they have no edges of their own"
       (is (= '[[start {:ok (all fetch-user fetch-orders), :bad :failed}]
                [fetch-user {:ok fetch-user&fetch-orders, :error fetch-user&fetch-orders}]
@@ -61,13 +68,12 @@
     (is (empty? (bh/spec-errors e {})))))
 
 (deftest a-join-may-give-its-combination
-  (let [e (get @registry
-               (load-spec header
+  (let [e (entry-of header
                           '(graph
                              start {:ok (all fetch-user fetch-orders), :bad :failed}
                              (join [fetch-user fetch-orders] {:ok [:ok :ok], :partial [:ok :error]})
                              {:ok render, :partial render}
-                             render {:ok :done})))]
+                             render {:ok :done}))]
     (testing "each step's outcomes are the ones its column of the combination names"
       (is (= '{:ok fetch-user&fetch-orders} (get (into {} (:behaviour-graph e)) 'fetch-user)))
       (is (= '{:ok fetch-user&fetch-orders, :error fetch-user&fetch-orders}
@@ -157,8 +163,7 @@
 
 (deftest step-laws-and-outcomes-name-no-join
   (is (some #(re-find #"`ensures fetch-user&fetch-orders`: `fetch-user&fetch-orders` is a join" %)
-            (bgraph/graph-errors (get @registry (load-spec header page-graph
-                                                           '(ensures fetch-user&fetch-orders (fn [s s'] true))))
+            (bgraph/graph-errors (entry-of header page-graph '(ensures fetch-user&fetch-orders (fn [s s'] true)))
                                  #{}))))
 
 ;; --- the code: what it does with the results, not how it schedules them -----------------
@@ -178,3 +183,126 @@
   (testing "a collection the code shows is mapped over item by item"
     (is (= '[(f x) (g x)]
            (:closed (first (returns/returns-of '(fn [x] (vec (map (fn [s] (s x)) [f g]))))))))))
+
+(defn- check
+  ([spec-ns] (check spec-ns {}))
+  ([spec-ns opts] (spec/check spec-ns (merge {:seed 42 :adequacy false :prove false} opts))))
+
+(defn- law [r nm] (first (filter #(= nm (:law %)) (:laws r))))
+
+(deftest the-join-is-read-from-the-code-however-it-schedules
+  (doseq [t '[writ.spec-demo.profile-page writ.spec-demo.profile-page-async writ.spec-demo.profile-page-pmap
+              writ.spec-demo.profile-page-seq]]
+    (testing (str t)
+      (is (= {:ok true} (:static (check 'writ.spec-demo.profile-page-spec {:target t})))))))
+
+(deftest the-code-must-do-what-the-join-says
+  (testing "rendering where the join fails"
+    (is (re-find #"`run` passes on \[uv ov\] to `render`, every step's value, where `\(join fetch-user fetch-orders\)` may give :error, which passes on the value of the first step it joins that is not :ok"
+                 (:error (:static (check 'writ.spec-demo.profile-page-spec {:target 'writ.spec-demo.profile-page-lost}))))))
+  (testing "failing with another step's value"
+    (is (re-find #"`run` passes on uv, the value of `fetch-user`, where `\(join fetch-user fetch-orders\)` may give :error from \[:ok :error\]"
+                 (:error (:static (check 'writ.spec-demo.profile-page-spec {:target 'writ.spec-demo.profile-page-swap}))))))
+  (testing "a combination: the code's routes by the outcomes it gives"
+    (is (= {:ok true} (:static (check 'writ.spec-demo.profile-page-partial-spec))))))
+
+(deftest a-step-after-a-join-composes-through-it
+  (let [r (check 'writ.spec-demo.profile-page-spec)]
+    (is (:ok r))
+    (is (empty? (:behaviour-notes r)))
+    (testing "the joined steps range over what start passes on, and give the join's outcomes"
+      (is (= :tested (:status (law r 'profile-page:fetch-user))))
+      (is (nil? (law r 'profile-page:fetch-user:error)) "a step the join combines by default need not give each"))
+    (testing "the join's edges, each given by some input"
+      (is (= :witnessed (:status (law r 'profile-page:fetch-user&fetch-orders:ok))))
+      (is (= :witnessed (:status (law r 'profile-page:fetch-user&fetch-orders:error))))
+      (is (= :tested (:status (law r 'profile-page:fetch-user&fetch-orders:error:out)))))
+    (testing "render's law runs both fetches on start's value and renders their values"
+      (let [p (pr-str (:prop (first (filter #(= 'profile-page:render (:name %))
+                                            (bh/behaviour-laws 'writ.spec-demo.profile-page-spec
+                                                               (get @registry 'writ.spec-demo.profile-page-spec))))))]
+        (is (str/includes? p "(fetch-user f__1)"))
+        (is (str/includes? p "(fetch-orders f__1)"))
+        (is (str/includes? p "[(nth m__1_0 1) (nth m__1_1 1)]"))
+        (is (not (str/includes? p "brun")))))
+    (is (= :tested (:status (law r 'profile-page:render))))))
+
+(deftest a-combination-gives-each-steps-outcomes
+  (let [r (check 'writ.spec-demo.profile-page-partial-spec)]
+    (is (:ok r))
+    (is (= :witnessed (:status (law r 'profile-page-partial:fetch-orders:error))))
+    (is (= :witnessed (:status (law r 'profile-page-partial:fetch-user&fetch-orders:partial))))
+    (is (= :tested (:status (law r 'profile-page-partial:render))))))
+
+;; --- runs: walked, and read in every order the steps may run in ---------------------------
+
+(deftest a-walk-runs-the-branches-and-joins-them
+  (let [m (#'brun/machine-of 'writ.spec-demo.profile-page-spec (get @registry 'writ.spec-demo.profile-page-spec) #{})
+        [w :as ws] (brun/walks m {:user-id 1})]
+    (is (= 1 (count ws)))
+    (is (= '[[start :ok] [fetch-user :ok] [fetch-orders :ok] [fetch-user&fetch-orders :ok] [render :ok]] (:visits w)))
+    (is (= [:done {:name "Ada" :count 1}] (:end w)))
+    (testing "the join fails with the first step that is not :ok, and passes on its value"
+      (is (= [:failed {:error :no-orders}] (:end (brun/walk m {:user-id 2}))))
+      (is (= [:failed {:error :no-user}] (:end (brun/walk m {:user-id 3})))))
+    (testing "the trace keeps the branches apart, so each order is read"
+      (is (= 6 (count (temporal/interleavings (:trace w))))))))
+
+(deftest patterns-range-over-every-order
+  (testing "what holds whatever order the branches run in"
+    (let [r (check 'writ.spec-demo.profile-page-runs-spec)]
+      (is (:ok r))
+      (is (some #(re-find #"profile-page#before.*holds over the graph" %) (:behaviour-notes r)))
+      (is (some #(re-find #"profile-page#leads-to.*holds over the graph" %) (:behaviour-notes r)))
+      (testing "a value pattern, walked over every order"
+        (is (= :tested (:status (law r 'profile-page#never))))
+        (is (some #(re-find #"profile-page#never.*steps run at once on its runs, so it is read on every order they may run in" %)
+                  (:behaviour-notes r))))))
+  (testing "an order the branches may run in breaks it"
+    (let [r (check 'writ.spec-demo.profile-page-order-spec)]
+      (is (not (:ok r)))
+      (is (= :failed (:status (law r 'profile-page#before))))
+      (testing "the failure shows the order that breaks it"
+        (is (re-find #"start :ok -> fetch-orders starts -> fetch-user :ok -> fetch-orders :ok .* \(one order the steps run at once may take\)"
+                     (:run (law r 'profile-page#before))))))))
+
+;; --- any: the first to finish goes on --------------------------------------------------
+
+(deftest any-goes-on-with-the-first-to-finish
+  (testing "a race of alts!! is read as each step finishing first in turn"
+    (let [r (check 'writ.spec-demo.mirror-spec)]
+      (is (:ok r))
+      (is (= :witnessed (:status (law r 'mirror:mirror-b:found))))
+      (is (= :tested (:status (law r 'mirror:mirror-b:found:out))))))
+  (testing "code that never goes on from one of the steps any starts"
+    (is (re-find #"the graph sends ask's :ok to \(any mirror-a mirror-b\), but no path of `run` does"
+                 (:error (:static (check 'writ.spec-demo.mirror-spec {:target 'writ.spec-demo.mirror-first}))))))
+  (testing "a walk goes on from each step in turn"
+    (let [m (#'brun/machine-of 'writ.spec-demo.mirror-spec (get @registry 'writ.spec-demo.mirror-spec) #{})]
+      (is (= [[:served {:body "from a"}] [:served {:body "from b"}]]
+             (map :end (brun/walks m {:path 2}))))
+      (is (= [[:failed {:error :not-on-a}] [:failed {:error :not-on-b}]]
+             (map :end (brun/walks m {:path 101})))))))
+
+;; --- the plan and the diagram ------------------------------------------------------------
+
+(deftest the-plan-shows-the-join
+  (let [p (spec/plan 'writ.spec-demo.profile-page-spec)]
+    (is (str/includes? p ":ok -> (all fetch-user fetch-orders)"))
+    (is (str/includes? p "fetch-user  fn `fetch-user`, a step (join fetch-user fetch-orders) waits for"))
+    (is (str/includes? p "fetch-user&fetch-orders  the join (join fetch-user fetch-orders), which has no code"))
+    (is (str/includes? p "outcomes: its steps' combined: :ok when fetch-user and fetch-orders each give :ok, else the first other outcome"))
+    (is (str/includes? p "laws over what start passes on, each step it joins run on it"))
+    (is (str/includes? p "profile-page:fetch-user&fetch-orders:ok         some input gives :ok")))
+  (testing "a combination"
+    (is (str/includes? (spec/plan 'writ.spec-demo.profile-page-partial-spec)
+                       "by its combination, :error when they give [:error _], :ok when they give [:ok :ok] and :partial when they give [:ok :error]"))))
+
+(deftest the-diagram-forks-and-joins
+  (let [d (spec/mermaid 'writ.spec-demo.profile-page-spec)]
+    (is (str/includes? d "state fetch_user_fetch_orders <<join>>"))
+    (is (str/includes? d "state all_start_ok <<fork>>"))
+    (is (str/includes? d "start --> all_start_ok : ok"))
+    (is (str/includes? d "all_start_ok --> fetch_orders"))
+    (is (str/includes? d "fetch_user_fetch_orders --> render : ok")))
+  (is (str/includes? (spec/mermaid 'writ.spec-demo.mirror-spec) "state any_ask_ok <<choice>>")))

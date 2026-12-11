@@ -5,7 +5,7 @@
   visits-meet?, takes?, pattern-holds?).  A run cut off at :depth makes
   its law inconclusive."
   (:require [clojure.string :as str]
-            [writ.spec.behaviour-graph :refer [nested? pattern-names predicates spec-of tagged-as]]
+            [writ.spec.behaviour-graph :as bgraph :refer [nested? pattern-names predicates spec-of tagged-as]]
             [writ.spec.static :refer [refines-of]]
             [writ.spec.surface :refer [registry]]
             [writ.spec.temporal :as temporal]))
@@ -57,39 +57,131 @@
   [spec-ns e seen]
   (let [preds (predicates e (refines-of e))]
     {:entry (ffirst (:behaviour-graph e))
+     :combine (fn [j os] (bgraph/combined e j os))
      :steps (into {} (for [[step edges] (:behaviour-graph e)]
                        [step (cond-> {:edges edges
-                                      :run (if (nested? step)
+                                      :run (cond
+                                             (bgraph/join-step? step) nil
+                                             (nested? step)
                                              (when-let [[ins ie] (when-not (contains? seen step) (spec-of step))]
                                                (machine-of ins ie (conj seen (:target e))))
-                                             (step-fn (:target e) step))}
+                                             :else (step-fn (:target e) step))}
+                               (bgraph/join-step? step)
+                               (merge (select-keys (get-in e [:behaviour-joins step]) [:members :combine]))
                                (contains? preds step)
                                (assoc :preds (into {} (for [[o p] (get preds step)] [o (pred-fn spec-ns p)]))))]))}))
 
 (declare take-step)
 
+(def ^:private max-runs
+  "The most runs a walk from one input fans out to, one per choice of
+  the first to finish among the steps an `any` starts."
+  64)
+
+(defn- run-step
+  "Run state w (a walk so far) after step s, of machine steps, runs on
+  x: [w' o v], o nil when its result is in none of its outcomes, or [w'
+  :cut-off] when a nested spec's run was cut off.  The step is entered
+  in w's :trace unless entered? says it already was."
+  [steps w s x depth entered?]
+  (let [st (get steps s)
+        r (take-step st x depth)
+        w (cond-> w (not entered?) (update :trace conj {:kind :step :step s :v x}))]
+    (if (map? r)
+      [(-> w (update :seen conj [s x nil]) (assoc :cut-off (:cut-off r))) :cut-off]
+      (let [[o v res] r]
+        [(cond-> (-> w
+                     (update :visits conj [s o])
+                     (update :seen conj [s x (if (map? (:run st)) r res)])
+                     (update :passed conj v))
+           o (update :trace conj {:kind :outcome :step s :outcome o :v v}))
+         o v]))))
+
+(defn- branch
+  "The run of the branch that starts at step b on x, one step at a time,
+  to the step of a join it reaches: {:w :member :o :v}, or {:w} when it
+  stopped first (cut off, or a result in none of a step's outcomes)."
+  [{:keys [steps]} b x depth n]
+  (loop [s b, x x, w {:visits [] :seen [] :passed [] :trace []}]
+    (let [[w o v] (run-step steps w s x depth false)
+          nxt (when (and o (not= :cut-off o)) (get-in steps [s :edges o]))]
+      (cond (= :cut-off o) {:w w}
+            (nil? nxt) {:w w}
+            (bgraph/join-step? nxt) {:w w :member s :o o :v v :join nxt}
+            (not (symbol? nxt)) {:w w}
+            (< (+ n (count (:visits w))) depth) (recur nxt v w)
+            :else {:w (assoc w :cut-off nxt)}))))
+
+(defn- joined
+  "The run state w with the branches bs, run at once from one value, as
+  run: their steps in the order the branches are named, and the join's
+  outcome from theirs, :par in the trace for the orders they may run
+  in.  [w' join o v], o nil when a branch stopped."
+  [{:keys [combine steps]} w bs]
+  (let [w' (-> w
+               (update :visits into (mapcat (comp :visits :w) bs))
+               (update :seen into (mapcat (comp :seen :w) bs))
+               (update :passed into (mapcat (comp :passed :w) bs))
+               (update :trace conj {:par (mapv (comp :trace :w) bs)}))
+        cut (some (comp :cut-off :w) bs)]
+    (cond
+      cut [(assoc w' :cut-off cut) nil nil nil]
+      (some #(nil? (:member %)) bs) [w' nil nil nil]
+      :else
+      (let [j (:join (first bs))
+            members (:members (get steps j))
+            by (into {} (map (juxt :member identity) bs))
+            os (mapv #(:o (get by %)) members)
+            vs (mapv #(:v (get by %)) members)
+            o (combine j os)
+            v (cond (nil? o) nil
+                    (:combine (get steps j)) vs
+                    (= :ok o) vs
+                    :else (:v (get by (nth members (first (keep-indexed (fn [i x] (when (not= :ok x) i)) os))))))]
+        [(cond-> (-> w' (update :visits conj [j o]) (update :seen conj [j vs nil]) (update :passed conj v))
+           o (update :trace conj {:kind :outcome :step j :outcome o :v v}))
+         j o v]))))
+
+(defn walks
+  "The runs of machine m from x, each of at most depth steps: one, or
+  one per choice of the first to finish where an `any` starts steps at
+  once (at most max-runs).  A run is {:visits [[step outcome] ...]
+  :seen [[step input result] ...] :passed [value ...] :end [outcome
+  value] :trace [position ...]}, :end nil when a step's result is in
+  none of its outcomes, and :cut-off, the step the run was at, when it
+  took depth steps and reached no outcome of the spec.  Steps `all`
+  starts run one branch after another, on the value its edge passes on,
+  each to the step of the join it reaches; :trace keeps them apart,
+  {:par [trace ...]}, so a pattern can be read on every order they may
+  run in (interleavings)."
+  ([m x] (walks m x default-depth))
+  ([{:keys [entry steps] :as m} x depth]
+   (letfn [(go [s x w entered?]
+             (let [[w o v] (run-step steps w s x depth entered?)]
+               (if (= :cut-off o)
+                 [w]
+                 (follow s o v w))))
+           (follow [s o v w]
+             (let [nxt (when o (get-in steps [s :edges o]))]
+               (cond
+                 (keyword? nxt) [(-> w (assoc :end [nxt v]) (update :trace conj {:kind :end :out nxt :v v}))]
+                 (nil? nxt) [w]
+                 (>= (count (:visits w)) depth) [(assoc w :cut-off (if (seq? nxt) (second nxt) nxt))]
+                 (and (seq? nxt) (= 'all (first nxt)))
+                 (let [bs (mapv #(branch m % v depth (count (:visits w))) (rest nxt))
+                       [w j o' v'] (joined m w bs)]
+                   (if (and o' (not (:cut-off w))) (follow j o' v' w) [w]))
+                 (and (seq? nxt) (= 'any (first nxt)))
+                 (let [w (update w :trace conj {:par (mapv (fn [b] [{:kind :step :step b :v v}]) (rest nxt))})]
+                   (mapcat #(go % v w true) (rest nxt)))
+                 :else (go nxt v w false))))]
+     (vec (take max-runs (go entry x {:visits [] :seen [] :passed [] :trace []} false))))))
+
 (defn walk
-  "A run of machine m from x of at most depth steps: {:visits [[step
-  outcome] ...] :seen [[step input result] ...] :end [outcome value]},
-  :end nil when a step's result is in none of its outcomes, and :cut-off,
-  the step the run was at, when it took depth steps and reached no
-  outcome of the spec."
+  "A run of machine m from x of at most depth steps (walks): the first,
+  where an `any` gives several."
   ([m x] (walk m x default-depth))
-  ([{:keys [entry steps]} x depth]
-   (loop [s entry, x x, visits [], seen [], passed []]
-     (let [st (get steps s)
-           r (take-step st x depth)]
-       (if (map? r)
-         {:visits visits :seen (conj seen [s x nil]) :passed passed :cut-off (:cut-off r)}
-         (let [[o v res] r
-               visits (conj visits [s o])
-               seen (conj seen [s x (if (map? (:run st)) r res)])
-               passed (conj passed v)
-               nxt (when o (get (:edges st) o))]
-           (cond (keyword? nxt) {:visits visits :seen seen :passed passed :end [nxt v]}
-                 (nil? nxt) {:visits visits :seen seen :passed passed}
-                 (< (count visits) depth) (recur nxt v visits seen passed)
-                 :else {:visits visits :seen seen :passed passed :cut-off nxt})))))))
+  ([m x depth] (first (walks m x depth))))
 
 (defn- by-preds
   "[outcome r r] of result r, the one outcome whose predicate holds; nil
@@ -121,15 +213,17 @@
        "` (raise :depth or check for a loop)"))
 
 (defn- visits
-  "A walk of spec-ns's graph from x, step s run as f, cut off at depth."
+  "The walks of spec-ns's graph from x, step s run as f, cut off at
+  depth (walks)."
   [spec-ns s f x depth]
   (let [s (symbol s)
         m (cond-> (machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{})
             f (assoc-in [:steps s :run] f))
-        w (walk m x depth)]
-    (when-let [c (:cut-off w)]
-      (when *cut-offs* (swap! *cut-offs* conj (cut-off-message x depth c))))
-    w))
+        ws (walks m x depth)]
+    (doseq [w ws]
+      (when-let [c (:cut-off w)]
+        (when *cut-offs* (swap! *cut-offs* conj (cut-off-message x depth c)))))
+    ws))
 
 (defn visits-tagged?
   "In a law: does every visit of step s, run as f, on the run of spec-ns's
@@ -138,9 +232,9 @@
   ([spec-ns s f x] (visits-tagged? spec-ns s f x default-depth))
   ([spec-ns s f x depth]
    (let [s (symbol s)
-         w (visits spec-ns s f x depth)
-         ok? (every? (fn [[s' o]] (or (not= s s') (some? o))) (:visits w))]
-     (if (and ok? (:cut-off w))
+         ws (visits spec-ns s f x depth)
+         ok? (every? (fn [w] (every? (fn [[s' o]] (or (not= s s') (some? o))) (:visits w))) ws)]
+     (if-let [w (and ok? (first (filter :cut-off ws)))]
        (throw (ex-info (cut-off-message x depth (:cut-off w)) {:writ/cut-off true}))
        ok?))))
 
@@ -151,9 +245,9 @@
   visits-tagged?."
   [spec-ns s f x depth check]
   (let [s (symbol s)
-        w (visits spec-ns s f x depth)
-        ok? (every? (fn [[s' in r]] (or (not= s s') (check in r))) (:seen w))]
-    (if (and ok? (:cut-off w))
+        ws (visits spec-ns s f x depth)
+        ok? (every? (fn [w] (every? (fn [[s' in r]] (or (not= s s') (check in r))) (:seen w))) ws)]
+    (if-let [w (and ok? (first (filter :cut-off ws)))]
       (throw (ex-info (cut-off-message x depth (:cut-off w)) {:writ/cut-off true}))
       ok?)))
 
@@ -162,7 +256,7 @@
   s's outcome o?"
   ([spec-ns s f o x] (takes? spec-ns s f o x default-depth))
   ([spec-ns s f o x depth]
-   (boolean (some #(= [(symbol s) o] %) (:visits (visits spec-ns s f x depth))))))
+   (boolean (some (fn [w] (some #(= [(symbol s) o] %) (:visits w))) (visits spec-ns s f x depth)))))
 
 (defn inconclusive
   "Law result r, inconclusive when a run it rests on was cut off: a
@@ -180,21 +274,35 @@
                          (dissoc :counterexample :detail))
       :else r)))
 
-(defn- walk-from
-  "The walk of spec-ns's graph from x, cut off at depth, each step named
+(defn- walks-from
+  "The walks of spec-ns's graph from x, cut off at depth, each step named
   in fs, by name, run as its fn there."
-  ([spec-ns x depth] (walk-from spec-ns x depth {}))
+  ([spec-ns x depth] (walks-from spec-ns x depth {}))
   ([spec-ns x depth fs]
-   (walk (reduce (fn [m [s f]] (assoc-in m [:steps (symbol s) :run] f))
-                 (machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{})
-                 fs)
-         x depth)))
+   (walks (reduce (fn [m [s f]] (assoc-in m [:steps (symbol s) :run] f))
+                  (machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{})
+                  fs)
+          x depth)))
+
+(defn- walk-from
+  "The first of walks-from."
+  ([spec-ns x depth] (walk-from spec-ns x depth {}))
+  ([spec-ns x depth fs] (first (walks-from spec-ns x depth fs))))
 
 (defn run-shown
   "The run of spec-ns's graph from x as it reads: each step and its
-  outcome, then the outcome of the spec it ends in."
-  [spec-ns x depth]
-  (temporal/show-walk (walk-from spec-ns x depth) depth))
+  outcome, then the outcome of the spec it ends in.  For pattern nm, of
+  a graph with steps at once, the order of a run that breaks it."
+  ([spec-ns x depth] (run-shown spec-ns x depth nil))
+  ([spec-ns x depth nm]
+   (let [ws (walks-from spec-ns x depth)
+         p (when nm (some (fn [[n p]] (when (= nm n) p)) (pattern-names (get @registry (symbol spec-ns)))))
+         pred #(try ((pred-fn (symbol spec-ns) %1) %2) (catch Throwable _ false))
+         broken (when (and p (some #(some :par (:trace %)) ws))
+                  (first (keep #(temporal/breaking-order p % pred) ws)))]
+     (if broken
+       (str (temporal/show-order broken) " (one order the steps run at once may take)")
+       (temporal/show-walk (first ws) depth)))))
 
 (defn pattern-holds?
   "In a law: does the run of spec-ns's graph from x, each step named in
@@ -204,9 +312,11 @@
   outcomes breaks that step's laws, not this one, unless it already
   broke the pattern (writ.spec.temporal/walk-verdict)."
   [spec-ns nm x depth fs]
-  (let [w (walk-from spec-ns x depth fs)
+  (let [ws (walks-from spec-ns x depth fs)
         p (some (fn [[n p]] (when (= nm n) p)) (pattern-names (get @registry (symbol spec-ns))))
-        v (temporal/walk-verdict p w #(try ((pred-fn (symbol spec-ns) %1) %2) (catch Throwable _ false)))]
-    (when (and (= :inconclusive v) (:cut-off w))
-      (throw (ex-info (cut-off-message x depth (:cut-off w)) {:writ/cut-off true})))
-    (not= :violated v)))
+        vs (map (fn [w] [w (temporal/walk-verdict p w #(try ((pred-fn (symbol spec-ns) %1) %2) (catch Throwable _ false)))])
+                ws)]
+    (if-let [[w] (and (not-any? #(= :violated (second %)) vs)
+                      (first (filter #(and (= :inconclusive (second %)) (:cut-off (first %))) vs)))]
+      (throw (ex-info (cut-off-message x depth (:cut-off w)) {:writ/cut-off true}))
+      (not-any? #(= :violated (second %)) vs))))

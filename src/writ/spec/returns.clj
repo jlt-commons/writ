@@ -56,6 +56,13 @@
       (when (and q (contains? #{"clojure.core" "clojure.core.async"} (namespace q)))
         q))))
 
+(defn race
+  "What a race of core.async's alts!! reads as, (race a b ..): the value
+  of the first of a, b, .. to finish, any of them.  writ follows the code
+  on with each (paths)."
+  [& xs]
+  (first xs))
+
 (def ^:private takes
   "The fns whose call is the value it waits for."
   '#{clojure.core/deref clojure.core.async/<!! clojure.core.async/<!})
@@ -65,9 +72,15 @@
   e) as (do e), (future-call g) as (g), (deref x) as x, pmap as map,
   (pcalls g ..) as (vector (g) ..), (pvalues e ..) as (vector e ..),
   core.async's thread and go as do, and its <!! and <! as the value
-  taken; a deref passed as a fn is identity."
-  [target f]
-  (let [go (fn go [x]
+  taken; a deref passed as a fn is identity.  alts!! over a vector of
+  channels is a race: with race?, (race [a nil] ..), each of which the
+  paths follow; else the first, [a nil], for the static check."
+  ([target f] (unscheduled target f {}))
+  ([target f {:keys [race?]}]
+  (let [called (fn [g] (if (and (seq? g) (contains? '#{fn fn* clojure.core/fn} (first g)) (= [] (second g)) (= 3 (count g)))
+                         (nth g 2)
+                         (list g)))
+        go (fn go [x]
              (cond
                (and (seq? x) (= 'quote (first x))) x
                (seq? x)
@@ -78,10 +91,15 @@
                    (contains? '#{clojure.core/future clojure.core.async/thread clojure.core.async/go} q)
                    (apply list 'do args')
                    (contains? '#{clojure.core/future-call clojure.core.async/thread-call} q)
-                   (list (first args'))
+                   (called (first args'))
                    (and (contains? takes q) (seq args)) (first args')
+                   (and (contains? '#{clojure.core.async/alts!! clojure.core.async/alts!} q)
+                        (vector? (first args')) (seq (first args')))
+                   (if race?
+                     (apply list `race (map #(vector % nil) (first args')))
+                     [(ffirst args') nil])
                    (= 'clojure.core/pmap q) (apply list 'map args')
-                   (= 'clojure.core/pcalls q) (apply list 'vector (map list args'))
+                   (= 'clojure.core/pcalls q) (apply list 'vector (map called args'))
                    (= 'clojure.core/pvalues q) (apply list 'vector args')
                    :else (apply list (go h) args')))
                (vector? x) (mapv go x)
@@ -89,7 +107,7 @@
                (set? x) (set (map go x))
                (and (symbol? x) (contains? takes (resolved target x))) 'identity
                :else x))]
-    (go f)))
+    (go f))))
 
 ;; --- the AST back as a form, to name a path -----------------------------------------
 
@@ -266,7 +284,8 @@
         (cond (= ::no v) f
               (or (seq? v) (symbol? v)) (list 'quote v)
               :else v))
-      (if-let [[v] (shaped f)] v f))))
+      (cond (= 'vector (core-sym h)) (vec (rest f))
+            :else (if-let [[v] (shaped f)] v f)))))
 
 (defn closed
   "Lowered ast as a form over the inputs of the fn it is in: each local
@@ -723,12 +742,25 @@
                (= [else] (:args test)))
       else)))
 
+(defn- race?
+  "Is lowered ast a race, (race a b ..) (unscheduled)?"
+  [ast]
+  (and (= :invoke (:op ast)) (= :ref (:op (:fn ast)))
+       (= `race (:name (:fn ast)))))
+
 (defn- paths*
   [ctx ast]
   (case (:op ast)
     :if (if-paths ctx ast)
     :do (paths ctx (:ret ast))
-    :let (paths (bind ctx (:bindings ast)) (:body ast))
+    :let (if-let [k (first (keep-indexed (fn [k [_ init]] (when (race? init) k)) (:bindings ast)))]
+           ;; a race: the code goes on with whichever finishes first, each in turn
+           (let [[b init] (nth (:bindings ast) k)]
+             (mapcat (fn [alt]
+                       (paths (update ctx :when (fnil conj []) (list 'finishes-first (form-of (first (:items alt)))))
+                              (assoc-in ast [:bindings k] [b alt])))
+                     (:args init)))
+           (paths (bind ctx (:bindings ast)) (:body ast)))
     :loop (loop-paths ctx ast)
     :recur (if-let [lp (and (:unroll ctx) (:loop ctx))]
              (do (when-let [log (when-not (:in ctx) (:log ctx))]
@@ -772,7 +804,7 @@
   multi-arity fn's arities by their arity names."
   [target]
   (require target)
-  (forms-defns target (map #(unscheduled target %)
+  (forms-defns target (map #(unscheduled target % {:race? true})
                           (arity/split-forms (book/read-forms (source-url target)) target))))
 
 (defn returns-of
