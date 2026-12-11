@@ -1025,8 +1025,9 @@
           (let [h (first (first (filter #(:root (first %)) (:paths r))))]
             {:walk (str "a run may break it at `" s "`, and "
                         (if (= :nested (:root h))
-                          (str "a nested spec, `" (:from h) "`, leads to it")
-                          (str "a loop that changes what it passes on leads to it through `" (:from h) "`")))})
+                          "a nested spec leads to it"
+                          (str "a loop leads to it, "
+                               (str/join " -> " (find-cycle (step-edges (:e ctx)) (:from h))))))})
           (some #(some (complement :o) %) (:paths r)) {:walk "the steps call each other"}
           :else r)))
 

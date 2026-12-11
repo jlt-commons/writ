@@ -136,7 +136,7 @@
   {:path "src/writ/spec/adequacy.clj"
    :sha256 "fc41a41f9703787f4e76bd5761b9b9624b7716ac66f477f791608bc67d0fdba6"}
   {:path "src/writ/spec/behaviour.clj"
-   :sha256 "92cf718f8b281063d2b12ff98ce6ee6ad258010159459bdda165f1e1ce298e21"}
+   :sha256 "4f6b86d4d6ae12313b946791ac09ef1dff4ed78fb2ae56d42d7bb5a66336ca66"}
   {:path "src/writ/spec/behaviour_graph.clj"
    :sha256 "912609cc56e6e4a61c2bc07fb70b8af8b90e8b3c3b5b87e3a951f14b9de7c915"}
   {:path "src/writ/spec/behaviour_plan.clj"
