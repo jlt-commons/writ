@@ -581,27 +581,174 @@
             (if (some #{v} (tree-seq coll? seq inner)) (list 'let [v ((:value h) r)] inner) inner)
             true))))
 
+(def ^:private max-orders
+  "The most orders of a run's positions a walked pattern is read on,
+  where steps run at once; and the most a composed law spells out."
+  512)
+
+(defn- merges
+  "Every merge of position sequences xs and ys that keeps the order of
+  each."
+  [xs ys]
+  (cond (empty? xs) [ys]
+        (empty? ys) [xs]
+        :else (concat (map #(cons (first xs) %) (merges (rest xs) ys))
+                      (map #(cons (first ys) %) (merges xs (rest ys))))))
+
+(defn- all-merges
+  "Every merge of the position sequences xss keeping each one's order;
+  throws ::orders past max-orders."
+  [xss]
+  (let [ms (reduce (fn [acc xs] (let [m (doall (take (inc max-orders) (for [a acc, b (merges a xs)] b)))]
+                                  (if (> (count m) max-orders)
+                                    (throw (ex-info "orders" {::orders true}))
+                                    m)))
+                   [()] xss)]
+    ms))
+
+(defn- orderings
+  "Every order of every subset of xs that holds x: what `any` may have
+  entered when x gives its outcome."
+  [xs x]
+  (letfn [(perms [ys] (if (empty? ys) [()] (for [y ys, r (perms (remove #{y} ys))] (cons y r))))
+          (subsets [ys] (if (empty? ys) [()] (let [r (subsets (rest ys))] (concat r (map #(cons (first ys) %) r)))))]
+    (for [ss (subsets (remove #{x} xs)), o (perms (cons x ss))] o)))
+
+(defn- procs
+  "Form stepping monitor st of p over positions [[pos vform] ..] in turn,
+  then (k st'); false where one breaks p."
+  [p pred-form st pvs k]
+  (if-let [[pos v] (first pvs)]
+    (proc p pred-form st pos v #(procs p pred-form % (rest pvs) k))
+    (k st)))
+
+(defn- and-of
+  "The conjunction of forms fs, true dropped, false kept."
+  [fs]
+  (let [fs (distinct (remove true? fs))]
+    (cond (some false? fs) false
+          (empty? fs) true
+          (next fs) (cons 'and fs)
+          :else (first fs))))
+
 (defn law-form
   "The body of pattern p's law over in: every path from step entry of
   graph that comes to no step twice and leads to one of steps, as one
   tree, each step called once, false where the run breaks p; true when
   none can.  hop-of gives the test and value of a step's outcome
   ({:run f :value f}, fns of the result's form), nested? the steps not
-  to call, and pred-form a predicate's test of a value form."
-  [p {:keys [graph entry steps hop-of nested? pred-form]}]
-  (let [es (for [[s edges] graph, [o t] edges :when (symbol? t)] [s o t])
+  to call, and pred-form a predicate's test of a value form.
+
+  Where steps run at once, forks gives each edge to (all ..) its join and
+  each branch's paths of hops to the step of the join it reaches
+  ({:join j :branches [[b m] ..] :paths [[hops ..] ..]}), joins the
+  joins' steps and combination, and combine a join's outcome of its
+  steps': each branch is run on the value the fork passes on, each step
+  called once, every way through each branch, and the monitor stepped
+  over every order the branches' positions may take (every merge that
+  keeps each branch's own), then the join's outcome; `any` runs each of
+  its steps as the first to finish, the monitor stepped over every order
+  of the steps it may have started by then.  This is the run the graph
+  allows, whatever order the steps run in, so the law holds of every
+  interleaving.  Throws ::orders where they are more than max-orders."
+  [p {:keys [graph entry steps hop-of nested? pred-form forks joins combine]}]
+  (let [fork? #(and (seq? %) (contains? '#{all any} (first %)))
+        es (for [[s edges] graph, [o t] edges, t (if (fork? t) (rest t) [t]) :when (symbol? t)] [s o t])
         toward (set (filter #(some (reachable es %) steps) (keys graph)))
-        sym #(symbol (str %1 "__" %2))
+        toward? #(if (fork? %) (some toward (rest %)) (toward %))
+        n (atom 0)
+        fresh #(symbol (str % "__" (swap! n inc)))
         and* #(if (next %) (cons 'and %) (first %))]
-    (letfn [(at [st s x n seen]
-              (let [fs (remove true? (for [[o t] (sort-by (comp str key) (get graph s))]
-                                       (edge-form p pred-form st [s o t] (hop-of s o) [(sym "r" n) (sym "in" n)]
-                                                  (fn [st2] (if (or (contains? seen t) (not (toward t)) (nested? t))
-                                                              true
-                                                              (at st2 t (sym "in" n) (inc n) (conj seen t)))))))]
-                (if (empty? fs) true (list 'let [(sym "r" n) (list s x)] (and* fs)))))]
+    (letfn [(arrive-k [t seen x]
+              ;; what follows entering t on x: the rest of the run, unless it can break nothing there
+              (fn [st2] (if (or (not (symbol? t)) (contains? seen t) (not (toward t)) (nested? t))
+                          true
+                          (at st2 t x (conj seen t)))))
+            (at [st s x seen]
+              (let [r (fresh "r")
+                    fs (remove true? (for [[o t] (sort-by (comp str key) (get graph s))
+                                           :let [vin (fresh "in")]]
+                                       (if (fork? t)
+                                         (fork-form st s o t r seen)
+                                         (edge-form p pred-form st [s o t] (hop-of s o) [r vin]
+                                                    (arrive-k t seen vin)))))]
+                (if (empty? fs) true (list 'let [r (list s x)] (and* fs)))))
+            (fork-form [st s o t r seen]
+              (let [h (hop-of s o)
+                    v (fresh "in")
+                    inner (proc p pred-form st {:kind :outcome :step s :outcome o} v
+                                (fn [st1] (if (= 'all (first t))
+                                            (all-form st1 s o t v seen)
+                                            (any-form st1 t v seen))))]
+                (if (true? inner)
+                  true
+                  (list 'if ((:run h) r) (list 'let [v ((:value h) r)] inner) true))))
+            (branch [x hops m k]
+              ;; run one way through a branch from x, then its step of the join m:
+              ;; (k positions m's-outcome m's-value) per outcome m gives the join
+              (if-let [h (first hops)]
+                (let [r (fresh "r") x' (fresh "in")]
+                  (list 'let [r (list (:from h) x)]
+                        (list 'if ((:run h) r)
+                              (list 'let [x' ((:value h) r)]
+                                    (branch x' (rest hops) m
+                                            (fn [ps om vm] (k (concat [[{:kind :step :step (:from h)} x]
+                                                                       [{:kind :outcome :step (:from h) :outcome (:o h)} x']]
+                                                                      ps)
+                                                              om vm))))
+                              true)))
+                (let [r (fresh "r")
+                      os (sort-by str (keys (get graph m)))]
+                  (list 'let [r (list m x)]
+                        (and-of (for [om os
+                                      :let [hm (hop-of m om) vm (fresh "v")
+                                            f (k [[{:kind :step :step m} x] [{:kind :outcome :step m :outcome om} vm]] om vm)]
+                                      :when (not (true? f))]
+                                  (list 'if ((:run hm) r) (list 'let [vm ((:value hm) r)] f) true)))))))
+            (all-form [st1 s o t v seen]
+              (let [{:keys [join branches paths]} (get forks [s o])
+                    {:keys [members] comb :combine} (get joins join)
+                    nb (count branches)]
+                (letfn [(go [i acc]
+                          ;; acc: per branch so far, [positions outcome value]
+                          (if (= i nb)
+                            (finish acc)
+                            (let [[_ m] (nth branches i)]
+                              (and-of (for [hops (nth paths i)]
+                                        (branch v hops m (fn [ps om vm] (go (inc i) (conj acc [ps om vm])))))))))
+                        (finish [acc]
+                          (let [oms (mapv second acc)
+                                vms (mapv #(nth % 2) acc)
+                                jo (combine join oms)
+                                t2 (when jo (get-in graph [join jo]))]
+                            (if (nil? t2)
+                              true
+                              (let [jv (fresh "jv")
+                                    first-other (first (keep-indexed (fn [k x] (when (not= :ok x) k)) oms))
+                                    jval (if (or comb (= :ok jo)) vms (nth vms first-other))
+                                    end? (keyword? t2)
+                                    after (fn [st] (procs p pred-form st
+                                                          (concat [[{:kind :outcome :step join :outcome jo} jv]]
+                                                                  [[(if end? {:kind :end :out t2} {:kind :step :step t2}) jv]])
+                                                          (fn [st3] (if end? true ((arrive-k t2 (into seen (concat (map first branches) members [join])) jv) st3)))))
+                                    f (and-of (for [order (all-merges (map first acc))]
+                                                (procs p pred-form st1 order after)))]
+                                (if (true? f) true (list 'let [jv jval] f))))))]
+                  (go 0 []))))
+            (any-form [st1 t v seen]
+              (and-of (for [w (rest t)
+                            :let [rw (fresh "r")
+                                  f (and-of (for [order (orderings (vec (rest t)) w)]
+                                              (procs p pred-form st1 (for [b order] [{:kind :step :step b} v])
+                                                     (fn [st2]
+                                                       (and-of (for [[ow tw] (sort-by (comp str key) (get graph w))
+                                                                     :let [vin (fresh "in")]]
+                                                                 (edge-form p pred-form st2 [w ow tw] (hop-of w ow) [rw vin]
+                                                                            (arrive-k tw (into seen (rest t)) vin))))))))]
+                            :when (not (true? f))]
+                        (list 'let [rw (list w v)] f))))]
       (proc p pred-form (init p) {:kind :step :step entry} 'in
-            #(if (toward entry) (at % entry 'in 1 #{entry}) true)))))
+            #(if (toward entry) (at % entry 'in #{entry}) true)))))
 
 ;; --- how each pattern is checked ---------------------------------------------------------------
 
@@ -620,13 +767,18 @@
         reached (map paths-to steps)]
     (cond
       chained? {:none "the steps call each other, so a run is not a walk of the graph"}
-      (:concurrent? env) {:walk "steps run at once on its runs, so it is read on every order they may run in"}
+      (:concurrent env) {:walk (str "steps run at once on its runs, and " (:concurrent env)
+                                    ", so it is read on every order they may run in")}
       (:loop a) {:walk (str "leads-to may wait round the loop " (str/join " -> " (:loop a)))}
       (some :walk reached) {:walk (some :walk reached)}
-      :else (let [f (law-form p (assoc env :steps steps))]
-              (if (true? f)
-                {:holds "no run that finishes reaches where it could break it"}
-                {:prop (list 'forall ['in in-type] f)})))))
+      :else (let [f (try (law-form p (assoc env :steps steps))
+                         (catch clojure.lang.ExceptionInfo x
+                           (if (::orders (ex-data x)) ::orders (throw x))))]
+              (cond
+                (= ::orders f) {:walk (str "the steps run at once may run in more than " max-orders
+                                           " orders, so it is read on every order they may run in")}
+                (true? f) {:holds "no run that finishes reaches where it could break it"}
+                :else {:prop (list 'forall ['in in-type] f)})))))
 
 (defn readings
   "How each pattern of env is checked: [{:name :p :analysis :how :prop
@@ -671,20 +823,6 @@
   (str (show-run (:visits w) (first (:end w)))
        (cond (:cut-off w) (str " -> " (:cut-off w) " ... (cut off at " depth " steps)")
              (not (:end w)) " (a result in none of the step's outcomes)")))
-
-(def ^:private max-orders
-  "The most orders of a run's positions a walked pattern is read on,
-  where steps run at once."
-  512)
-
-(defn- merges
-  "Every merge of position sequences xs and ys that keeps the order of
-  each."
-  [xs ys]
-  (cond (empty? xs) [ys]
-        (empty? ys) [xs]
-        :else (concat (map #(cons (first xs) %) (merges (rest xs) ys))
-                      (map #(cons (first ys) %) (merges xs (rest ys))))))
 
 (defn interleavings
   "The position sequences trace (a walk's :trace) stands for: each

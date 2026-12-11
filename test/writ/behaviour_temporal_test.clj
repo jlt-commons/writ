@@ -204,7 +204,9 @@
         prop (:prop (first (filter #(= 'signup#once (:name %)) (bh/behaviour-laws nil e))))]
     (is (some? prop))
     (is (some #(and (seq? %) (= 'if (first %)) (seq? (second %)) (= 'and (first (second %)))
-                    (some #{'(seq (:token in__1))} (second %)))
+                    (some (fn [x] (and (seq? x) (= 'seq (first x)) (seq? (second x)) (= :token (first (second x)))
+                                       (str/starts-with? (str (second (second x))) "in__")))
+                          (second %)))
               (tree-seq coll? seq prop)))))
 
 (deftest a-nested-spec-is-one-step-with-its-out-outcomes

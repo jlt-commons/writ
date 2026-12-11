@@ -14,8 +14,9 @@
   its law.
 
   The keys a step reads are its input's: `(:k in)`, `(get in :k)`,
-  `(get-in in [:k ..])`, through destructuring, on any return path and
-  in any test.  A read with a default, `(get in :k d)`, is not a need.
+  `(get-in in [:k ..])`, and, of an input that is a vector, as a join
+  passes on, `(:k (nth in i))`, [i :k], through destructuring, on any
+  return path and in any test.  A read with a default, `(get in :k d)`, is not a need.
 
   Both are pure: the shapes they are read against, and what is wrong
   with the chain, are writ.spec.behaviour's."
@@ -35,14 +36,25 @@
 
 ;; --- the keys a step reads -------------------------------------------------------------
 
+(defn- item-index
+  "The index i when closed form x is item i of the input, (nth in i) or
+  (nth in i d); else nil."
+  [param x]
+  (when (and (= 'nth (head x)) (<= 3 (count x) 4) (int? (nth x 2)) (input-form? param (second x)))
+    (nth x 2)))
+
 (defn- read-key
-  "The key closed form f reads of the input, or nil."
+  "The key closed form f reads of the input, or nil: a keyword, or [i k],
+  key k of the input's item i, where the input is a vector (what a join
+  passes on)."
   [param f]
   (when (seq? f)
-    (let [in? #(input-form? param %)]
+    (let [in? #(input-form? param %)
+          of (fn [x] (cond (in? x) identity
+                           (item-index param x) (let [i (item-index param x)] (fn [k] [i k]))))]
       (cond
-        (and (keyword? (first f)) (= 2 (count f)) (in? (second f))) (first f)
-        (and (= 'get (head f)) (= 3 (count f)) (keyword? (nth f 2)) (in? (second f))) (nth f 2)
+        (and (keyword? (first f)) (= 2 (count f)) (of (second f))) ((of (second f)) (first f))
+        (and (= 'get (head f)) (= 3 (count f)) (keyword? (nth f 2)) (of (second f))) ((of (second f)) (nth f 2))
         (and (= 'get-in (head f)) (= 3 (count f)) (vector? (nth f 2)) (keyword? (first (nth f 2)))
              (in? (second f)))
         (first (nth f 2))))))
