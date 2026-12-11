@@ -16,7 +16,7 @@
 (refine N Nat)
 (refine S String)
 
-(graph tagging {})
+(graph {:name tagging})
 
 (law total-counts (forall [xs (List Nat)] (= (count xs) (total xs))))
 (law added-last (forall [xs (List Nat), x Nat] (= x (last (add-item xs x)))))

@@ -10,7 +10,7 @@
 (refine Answer Int)
 (refine N Nat)
 
-(graph parity {})
+(graph {:name parity})
 
 (law parity
   (forall [n Nat, i Nat]

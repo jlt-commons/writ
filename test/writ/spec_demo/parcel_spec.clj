@@ -22,9 +22,7 @@
   {:changes [:status :paid]
    :when (fn [o amt] (= amt (:total o)))})
 
-(graph parcel
-  {:final [Paid]
-   :start [Placed {:status :placed, :total 30, :paid 0, :refunded 0}]})
+(graph {:final [Paid], :start [Placed {:status :placed, :total 30, :paid 0, :refunded 0}]})
 
 (law only-a-placed-parcel-is-paid
   (forall [o Parcel, amt Nat] (=> (not= :placed (:status o)) (= o (pay o amt)))))

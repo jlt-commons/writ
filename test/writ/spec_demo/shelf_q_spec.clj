@@ -26,7 +26,7 @@
 
 (ann lend [Lib Nat Nat -> Lib])
 
-(graph desk {})
+(graph {:name desk})
 
 (law lending-marks-the-copy
   (forall [l Lib, m Nat, c Nat]

@@ -13,7 +13,7 @@
 
 (refine Swapped Pair)
 
-(graph pairs {})
+(graph {:name pairs})
 
 (law swapping-twice-is-the-pair (forall [p] (= p (swap-pair (swap-pair p)))))
 

@@ -17,7 +17,7 @@
 (refine Listed (List Nat))
 (refine Size Nat)
 
-(graph tree {})
+(graph {})
 
 (defn strictly-ascending? [xs]
   (or (empty? xs) (apply < xs)))

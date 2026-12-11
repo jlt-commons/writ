@@ -18,7 +18,7 @@
 (refine Unsorted (List Nat))
 (refine Sorted [xs (List Nat)] (ascending? xs))
 
-(graph sorting {})
+(graph {:name sorting})
 
 (defn occurrences [x xs]
   (count (filter #(= x %) xs)))

@@ -16,7 +16,7 @@
                                        '[(ann tick [Green -> (Or Green Yellow)])
                                          (ann tick [Yellow -> Red])
                                          (ann tick [Red -> Green])
-                                         (graph signal {:start [Green [:Green 0]]})]))]
+                                         (graph {:name signal :start [Green [:Green 0]]})]))]
     (is (= 'signal nm))
     (is (= '{:green Green :yellow Yellow :red Red} (:states m)))
     (is (= {:green {'[tick] #{:green :yellow}} :yellow {'[tick] #{:red}} :red {'[tick] #{:green}}}
@@ -72,7 +72,7 @@
            (dissoc (get-in @spec/registry [nm :anns 'close]) :clauses)))))
 
 (deftest a-rule-names-a-declared-type
-  (is (str/includes? (str (apply graph-error (concat lights '[(ann tick [Red -> Green]) (graph g {:final [Blue]})])))
+  (is (str/includes? (str (apply graph-error (concat lights '[(ann tick [Red -> Green]) (graph {:name g :final [Blue]})])))
                      ":final names Blue, which no `ann` steps from or into and the spec does not declare")))
 
 ;; --- a data type's constructors as states -------------------------------------

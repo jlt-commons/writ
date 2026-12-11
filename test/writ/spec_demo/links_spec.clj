@@ -10,8 +10,7 @@
 (refine Added (Tuple (Map String String) String))
 (refine Links (Map String String))
 
-(graph store
-  {:start [Links {}]})
+(graph {:name store, :start [Links {}]})
 
 (law add-keeps-the-url
   (forall [links (Map String String), url String]

@@ -17,7 +17,7 @@
 
 (refine Raw String)
 
-(graph slugging {})
+(graph {:name slugging})
 
 (law a-string-has-its-own-slug
   (forall [s String] (same-slug? s s)))

@@ -19,11 +19,10 @@
 (refine High HighBand)
 (refine Low LowBand)
 
-(graph counter
-  {:depth 30
-   :runs 50
-   :start [Low [:Low 0]]
-   :tested {High "the climb is long; proof of every multiple of five is left to runs"}})
+(graph {:depth 30
+        :runs 50
+        :start [Low [:Low 0]]
+        :tested {High "the climb is long; proof of every multiple of five is left to runs"}})
 
 (law a-low-count-climbs (forall [c LowBand] (< (second c) (second (step c)))))
 (law a-high-count-climbs (forall [c HighBand] (< (second c) (second (step c)))))

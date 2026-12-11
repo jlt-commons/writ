@@ -8,7 +8,7 @@
   the table against the rules a screen flow should keep: every screen
   leads back to the title, the logo shows only at startup, and there is no
   ending without play."
-  (:require [writ.spec :refer [spec data ann machine]]))
+  (:require [writ.spec :refer [spec data ann graph never before]]))
 
 (spec screens.core)
 
@@ -17,16 +17,15 @@
 
 (ann next-screen [Screen Event -> Screen])
 
-(machine screens
-  {:step next-screen
-   :start [:Logo]
-   :transitions {[:Logo]     {[:Timeout] [:Title]}
-                 [:Title]    {[:Confirm] [:Gameplay], [:Configure] [:Options]}
-                 [:Options]  {[:Back] [:Title]}
-                 [:Gameplay] {[:Pause] [:Paused], [:Finish] [:Ending]}
-                 [:Paused]   {[:Pause] [:Gameplay], [:Back] [:Gameplay], [:Quit] [:Title]}
-                 [:Ending]   {[:Confirm] [:Title]}}
-   :final [[:Title]]
-   :never [[[:Title] [:Logo]]]
-   :before [[[:Gameplay] [:Ending]]
-            [[:Title] [:Gameplay]]]})
+(graph {:name screens :step next-screen
+        :final [[:Title]]}                        ; every screen leads back
+  [:Logo]     {[:Timeout] [:Title]}
+  [:Title]    {[:Confirm] [:Gameplay], [:Configure] [:Options]}
+  [:Options]  {[:Back] [:Title]}
+  [:Gameplay] {[:Pause] [:Paused], [:Finish] [:Ending]}
+  [:Paused]   {[:Pause] [:Gameplay], [:Back] [:Gameplay], [:Quit] [:Title]}
+  [:Ending]   {[:Confirm] [:Title]})
+
+(never [:Title] [:Logo])                          ; the logo shows once
+(before [:Gameplay] [:Ending])
+(before [:Title] [:Gameplay])

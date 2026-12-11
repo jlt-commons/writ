@@ -15,7 +15,7 @@
 (refine Creds (Map String String))
 (refine Paid Nat)
 
-(graph auth {})
+(graph {})
 
 (law a-charge-takes-a-fee
   (forall [s Session, amount Nat] (=> (authed? s) (= (inc amount) (charge s amount)))))

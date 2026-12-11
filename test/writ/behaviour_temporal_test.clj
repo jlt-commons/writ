@@ -163,7 +163,7 @@
                    (:run (law r 'spiral#never)))))))
 
 (deftest a-pattern-belongs-in-a-behaviour-spec
-  (is (re-find #"a temporal pattern ranges over the runs of a behaviour graph"
+  (is (re-find #"in a spec without :in or :out, a pattern is \(never a b\) or \(before a b\)"
                (try (eval '(do (ns writ.behaviour-temporal-test.plain (:require [writ.spec :refer [spec never]]))
                                (spec writ.spec-demo.signup {:test false})
                                (never :error)))

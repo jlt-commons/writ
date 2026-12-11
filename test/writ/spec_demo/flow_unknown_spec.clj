@@ -1,6 +1,6 @@
 (ns writ.spec-demo.flow-unknown-spec
   "Flows that name what the target does not have."
-  (:require [writ.spec :refer [spec ann law flow graph refine]]))
+  (:require [writ.spec :refer [spec ann law graph refine calls]]))
 
 (spec writ.spec-demo.pipeline)
 
@@ -11,9 +11,9 @@
 (refine Raw String)
 (refine Response (Tuple Keyword String))
 
-(graph request {})
+(graph {:name request})
 
-(flow handle [s] [s sanitize respond])
-(flow handle [s t] [s normalize])
+(calls handle [s] [s sanitize respond])
+(calls handle [s t] [s normalize])
 
 (law answers (forall [s String] (keyword? (first (handle s)))))

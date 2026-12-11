@@ -20,7 +20,7 @@
 
 (ann add [Day Slot -> Day])
 
-(graph day {})
+(graph {:name day})
 
 (law a-free-slot-is-added
   (forall [d Day, s Slot]

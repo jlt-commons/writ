@@ -15,7 +15,7 @@
 
 (refine Answer Bool)
 
-(graph till {})
+(graph {:name till})
 
 (law spending-stays-within-the-limit
   (forall [a Account, x Nat]

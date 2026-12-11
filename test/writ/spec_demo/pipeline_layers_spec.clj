@@ -15,7 +15,7 @@
 (refine Raw String)
 (refine Response (Tuple Keyword String))
 
-(graph request {})
+(graph {:name request})
 
 (calls handle {:through [normalize respond valid?] :not [str/upper-case]})
 

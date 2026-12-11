@@ -15,10 +15,7 @@
 (ann close [Open User -> Closed]
   {:by #{:owner}})
 
-(graph vault
-  {:actors {:type User, :role :role}
-   :final [Closed]
-   :start [Open [:Open 0]]})
+(graph {:actors {:type User, :role :role}, :final [Closed], :start [Open [:Open 0]]})
 
 (law a-deposit-adds-the-amount
   (forall [v Open, u User, n Nat]

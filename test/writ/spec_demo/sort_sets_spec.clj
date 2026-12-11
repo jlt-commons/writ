@@ -15,7 +15,7 @@
 
 (refine Unsorted (List Nat))
 
-(graph sorting {})
+(graph {:name sorting})
 
 (law same-elements (forall [xs (List Nat)] (= (set (isort xs)) (set xs))))
 (law same-length (forall [xs (List Nat)] (= (count (isort xs)) (count xs))))

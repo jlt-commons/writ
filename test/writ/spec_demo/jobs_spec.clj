@@ -27,7 +27,7 @@
 
 (refine Taken (Opt Nat))
 
-(graph desk {})
+(graph {:name desk})
 
 (law the-next-job-is-due
   (forall [q Queue, now Nat]

@@ -1,6 +1,6 @@
 (ns writ.spec-demo.turnstile-graph-spec
   "A table with a trap in it, and path constraints it breaks."
-  (:require [writ.spec :refer [spec data ann machine]]))
+  (:require [writ.spec :refer [spec data ann graph never before]]))
 
 (spec writ.spec-demo.turnstile-no-repair)
 
@@ -9,11 +9,8 @@
 
 (ann step [State Event -> State])
 
-(machine turnstile
-  {:step step
-   :start [:Locked]
-   :transitions {[:Locked] {[:Coin] [:Unlocked], [:Kick] [:Broken]}
-                 [:Unlocked] {[:Push] [:Locked], [:Kick] [:Broken]}}
-   :final [[:Locked]]
-   :never [[[:Unlocked] [:Broken]]]
-   :before [[[:Unlocked] [:Broken]]]})
+(graph {:name turnstile, :step step, :final [[:Locked]]}
+  [:Locked]   {[:Coin] [:Unlocked], [:Kick] [:Broken]}
+  [:Unlocked] {[:Push] [:Locked], [:Kick] [:Broken]})
+(never [:Unlocked] [:Broken])
+(before [:Unlocked] [:Broken])

@@ -11,7 +11,7 @@
 (refine X Any)
 (refine Xs (List Nat))
 
-(graph seqy {})
+(graph {})
 
 (law head-and-second-agree-on-nil
   (forall [xs (List Nat)] (= (nil? (head-or xs)) (nil? (second-or xs)))))

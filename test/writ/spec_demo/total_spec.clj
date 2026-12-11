@@ -10,7 +10,7 @@
 (refine Items (List Nat))
 (refine Number Nat)
 
-(graph summing {})
+(graph {:name summing})
 
 (law total-of-two (forall [a Nat, b Nat] (= (+ a b) (total (list a b)))))
 (law total-sums (forall [xs (List Nat)] (= (total xs) (apply + xs))))

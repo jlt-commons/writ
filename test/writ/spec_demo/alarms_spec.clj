@@ -12,7 +12,7 @@
 
 (refine T (Vec Alarm))
 
-(graph alarms {})
+(graph {})
 
 (law cancelling-what-is-not-there-changes-nothing
   (forall [t (Vec Alarm), r Any]

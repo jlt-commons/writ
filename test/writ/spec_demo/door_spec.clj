@@ -10,7 +10,7 @@
 (ann open-door [Shut -> Opened])
 (ann close-door [Opened -> Shut])
 
-(graph door {:start [Shut [:Shut 0]]})
+(graph {:start [Shut [:Shut 0]]})
 
 (law opening-counts
   (forall [d Shut] (= (inc (second d)) (second (open-door d)))))

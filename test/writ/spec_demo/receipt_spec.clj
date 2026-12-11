@@ -13,7 +13,7 @@
 
 (ann add-item [Receipt Nat -> Receipt])
 
-(graph till {})
+(graph {:name till})
 
 (law adding-adds-the-price
   (forall [r Receipt, p Nat] (= (+ p (:total r)) (:total (add-item r p)))))

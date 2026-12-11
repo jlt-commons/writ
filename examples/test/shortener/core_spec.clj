@@ -13,7 +13,7 @@
   `store-of` shortens a generated list of URLs into an empty store."
   (:require [clojure.string :as str]
             [shortener.core :refer [alphabet handle]]
-            [writ.spec :refer [spec data ann refine graph flow law calls assume]]))
+            [writ.spec :refer [spec data ann refine graph law calls assume]]))
 
 (spec shortener.core)
 
@@ -58,7 +58,7 @@
 (refine Url Trimmed)
 (refine Verdict Bool)
 
-(graph shortener {})
+(graph {:name shortener})
 
 ;; --- the call graph ------------------------------------------------------------
 
@@ -75,7 +75,7 @@
 
 ;; handle routes the request, and the route decides the reply: a new link
 ;; is made from the body, a code from the path is followed in the links
-(flow handle [links method path body]
+(calls handle [links method path body]
   [method route :result]
   [path route follow :result]
   [body shorten :result]
@@ -86,11 +86,11 @@
 ;; with handle, run against the store, and turns handle's reply into the
 ;; response. Its source is read, never loaded.
 (calls shortener.server/app {:through [shortener.core/handle shortener.store/transact!]})
-(flow shortener.server/app [req] [req shortener.core/handle response :result])
+(calls shortener.server/app [req] [req shortener.core/handle response :result])
 
 ;; the body is normalized, the normalized URL is what is validated and
 ;; stored, and a new code comes from the store's size
-(flow shorten [links body]
+(calls shorten [links body]
   [body normalize-url valid-url? :result]
   [normalize-url :result]
   [links encode-id :result])

@@ -12,7 +12,7 @@
 
 (refine Unsorted (List Nat))
 
-(graph sorting {})
+(graph {:name sorting})
 
 (law smallest-first
   (forall [xs (List Nat)]

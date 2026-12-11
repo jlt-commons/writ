@@ -19,7 +19,7 @@
 
 (refine R Racks)
 
-(graph racks {})
+(graph {})
 
 (law a-put-fills-an-empty-slot
   (forall [r Racks, s Slot, n Nat]

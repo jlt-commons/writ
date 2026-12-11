@@ -16,7 +16,7 @@
 
 (refine Status Nat)
 
-(graph statuses {})
+(graph {:name statuses})
 
 (law ok-is-done (= [:Done] (classify 200)))
 (law moved-is-a-redirect (= [:Redirect] (classify 301)))

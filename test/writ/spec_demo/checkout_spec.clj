@@ -14,9 +14,6 @@
 (refine Paid    [o (Tuple Keyword Nat)] (and (= :paid (first o)) (pos? (second o))))
 (refine Shipped [o (Tuple Keyword Nat)] (and (= :shipped (first o)) (pos? (second o))))
 
-(graph checkout
-  {:final [Shipped]
-   :runs 10
-   :start [Placed [:placed 437]]})
+(graph {:final [Shipped], :runs 10, :start [Placed [:placed 437]]})
 
 (law shipping-keeps-the-total (forall [o Paid] (= (second (ship o)) (second o))))

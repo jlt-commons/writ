@@ -11,7 +11,7 @@
 
 (refine Raw String)
 
-(graph answering {})
+(graph {:name answering})
 
 (law answering-is-idempotent
   (forall [s String] (= (answer (answer s)) (answer s))))

@@ -3,7 +3,7 @@
   to the pipeline's `handle`, and never answers it with `respond` alone."
   (:require [writ.spec-demo.shell :as shell]
             [writ.spec-demo.pipeline :as p]
-            [writ.spec :refer [spec ann law calls graph flow refine]]))
+            [writ.spec :refer [spec ann law calls graph refine]]))
 
 (spec writ.spec-demo.pipeline)
 
@@ -15,11 +15,11 @@
 (refine Raw String)
 (refine Response (Tuple Keyword String))
 
-(graph request {})
+(graph {:name request})
 
 (calls shell/serve     {:through [p/handle]})
 (calls shell/serve-raw {:through [p/handle]})
-(flow shell/serve [line] [line p/handle show :result])
+(calls shell/serve [line] [line p/handle show :result])
 
 (law answers (forall [s String] (keyword? (first (handle s)))))
 (law ok-exactly-when-short

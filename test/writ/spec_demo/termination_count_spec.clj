@@ -10,4 +10,4 @@
 (refine Done Nat)
 (refine Items (List Nat))
 
-(graph counting {})
+(graph {:name counting})

@@ -14,8 +14,7 @@
 
 (refine Names AnyNames)
 
-(graph binders
-  {:tested {Binder "a tuple form of unknown length needs induction"}})
+(graph {:tested {Binder "a tuple form of unknown length needs induction"}})
 
 (law a-repeated-binder-is-named-once
   (= (vec (bound-syms '[a a b])) '[a b]))

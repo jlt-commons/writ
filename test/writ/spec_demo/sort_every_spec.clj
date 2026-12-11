@@ -12,7 +12,7 @@
 
 (refine Unsorted (List Nat))
 
-(graph sorting {})
+(graph {:name sorting})
 
 (law every-prefix-starts-low
   (forall [xs (List Nat)]
