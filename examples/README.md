@@ -22,6 +22,14 @@ Each example is built around a different kind of mistake writ catches:
 | [shortener](#shortener) | [ring-chez-adapter](https://github.com/jolt-lang/ring-chez-adapter), [http-client](https://github.com/jolt-lang/http-client) | the call graph: `calls`, `scan`, `call-graph`, `mermaid`; round trips; purity |
 | [fetch](#fetch) | [http-client](https://github.com/jolt-lang/http-client) | constraints as laws, values a generator never reaches, a spec made of examples |
 
+These specs predate behaviour specs, writ's main way to specify a
+program of steps (see [Behaviour specs](../README.md#behaviour-specs)).
+pong's state graph, the screens `machine` and the shortener's `flow`
+forms are the older forms, which behaviour specs are to replace; a
+migration doc is coming. The behaviour-spec examples are the demos in
+`test/writ/spec_demo/` (`onboarding`, `signin`, `invoice`, `enrol` and
+the `ticket-*` sales).
+
 ## Running
 
 This is a standalone jolt project. It depends on writ through
