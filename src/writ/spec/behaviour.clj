@@ -1093,15 +1093,29 @@
   [{:keys [base oid closure exists]} ctx step edges]
   (let [outs (run-outcomes ctx step)
         [param :as ps] (returns/params-of (:defns ctx) step)
-        own (set (keep (fn [[s o]] (when (= s step) o)) (get-in ctx [:routing :exits step])))]
+        exits (get-in ctx [:routing :exits step])
+        own (set (keep (fn [[s o]] (when (= s step) o)) exits))
+        ;; an outcome of a step read by predicates is the result itself
+        by-pred (sort-by str (distinct (for [[s o] exits :when (get-in ctx [:preds s o])] [s o])))
+        tags (sort-by str (distinct (for [[s o] exits :when (not (get-in ctx [:preds s o]))] o)))
+        test (let [ts (concat (when (seq tags) [(tagged tags)])
+                              (map (fn [[s o]] (pred-fn-form (get-in ctx [:preds s o]) 'out)) by-pred))]
+               (if (next ts) (cons 'or ts) (first ts)))]
     (cons {:name (symbol base) :oid oid
-           :prop (closure (tagged outs))
+           :prop (closure test)
            :explain (str "every input that reaches " step " must end its run in one of "
-                         (str/join " or " outs) ", as [outcome value]")}
+                         (str/join " or " outs)
+                         (cond (empty? by-pred) ", as [outcome value]"
+                               (empty? tags) ", by their predicates"
+                               :else (str ", as [outcome value] or, for "
+                                          (str/join " and " (distinct (map second by-pred)))
+                                          ", by their predicates")))}
           (for [o (sort-by str (keys edges))
                 :let [t (path-test ctx step o)
                       ;; an outcome it gives back for another fn to route
-                      t (cond t (when (= 1 (count ps)) (fn [x] (list 'let [param x] t)))
+                      ;; the run is bound so the law says what the step's code does,
+                      ;; though the path's tests may call no fn of the target
+                      t (cond t (when (= 1 (count ps)) (fn [x] (list 'let [param x 'run__out (list step x)] t)))
                               (contains? own o) (tagged [o]))]
                 :when t]
             {:name (symbol (str base ":" (name o))) :oid (str oid "." (name o))
@@ -1527,11 +1541,40 @@
                (str "`" (:fn (:routing ctx)) "` takes a path whose route writ cannot check, " why ": "
                     (routing/show path))))))))
 
+(defn- own-gives
+  "The test that step call c's own code, not a step it calls, gives
+  outcome o, by the conds of its return paths tagged o; nil when none
+  writ reads, or the step takes other than one argument."
+  [{:keys [e]} c o]
+  (let [defns (returns/target-defns (:target e))
+        called (returns/step-of c)
+        [param :as ps] (returns/params-of defns called)
+        own (filter #(and (= o (:tag %)) (not (:call %)))
+                    (returns/step-returns (:target e) called defns {:steps (step-fns e)}))
+        cs (map #(as-law-form (cons 'and (:conds %))) own)]
+    (when (and (= 1 (count ps)) (seq own) (every? some? cs))
+      (list 'let [param (second c)] (if (next cs) (cons 'or cs) (first cs))))))
+
+(defn- gives-from
+  "The test that step call c's result in outcome o came from step, where
+  two steps the call can give it back from share o (the routing's
+  :exits): from the called step's own code, or from a step it calls when
+  not; nil when they do not share it, or when it cannot be told."
+  [{:keys [routing] :as ctx} c step o]
+  (let [called (returns/step-of c)
+        froms (set (keep (fn [[s o']] (when (= o o') s)) (get-in routing [:exits called])))]
+    (when (and (next froms) (= 2 (count froms)) (contains? froms called))
+      (when-let [t (own-gives ctx c o)]
+        (if (= step called) t (list 'not t))))))
+
 (defn- route-laws
   "The laws the routing leaves to them (writ.spec.routing): for every
   input of the driver that takes the path, the step's result there is
-  not in the outcome whose edge the path does not take."
-  [{:keys [e gname preds routing]}]
+  not in the outcome whose edge the path does not take.  Where the call
+  can give that outcome back from two steps, the called one and one it
+  calls, the law is of the step's own: the result came from it
+  (gives-from)."
+  [{:keys [e gname preds routing] :as ctx}]
   (let [d (:fn routing)
         [param :as ps] (when d (returns/params-of (returns/target-defns (:target e)) d))
         by-step (group-by :from (:laws routing))]
@@ -1539,6 +1582,8 @@
       (for [[step ls] (sort-by (comp str key) by-step)
             [k {:keys [outcome to path call]}] (map-indexed vector ls)
             :let [is-o (if-let [p (get-in preds [step outcome])] (pred-fn-form p call) (tag-test [outcome] call))
+                  from (gives-from ctx call step outcome)
+                  is-o (if from (list 'and is-o from) is-o)
                   f (as-law-form (list 'if (cons 'and (:conds path)) (list 'not is-o) true))]
             :when f]
         {:name (symbol (str gname ":" step "#route" (when (next ls) (str "." (inc k)))))
