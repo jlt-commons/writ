@@ -396,6 +396,10 @@
            :why (str "writ.norm proves it without looking at the "
                      "implementation, so any code satisfies it")}
 
+          ;; a fn that may not terminate is not run (termination-first)
+          (and (:not-run st) (or totality (calls-target? qp target)))
+          {:law name :status :failed :counterexample {} :detail [] :error (:not-run st)}
+
           :else
           (law-tested st law qp)))
       ;; a law that cannot be run (a malformed
@@ -404,6 +408,27 @@
       (catch Throwable ex
         {:law name :status :failed :counterexample {} :detail []
          :error (or (ex-message ex) (str ex))}))))
+
+(defn- termination-first
+  "The laws' results, the generated termination laws tried first: they
+  never run the target, and once one fails on a value, a law that does
+  run the target could run it forever (a loop does not run out of
+  stack), so those are not run."
+  [st laws]
+  (let [term? :termination
+        firsts (par-map (fn [law] (checked-law st law)) (filter term? laws))
+        diverging (vec (for [[law r] (map vector (filter term? laws) firsts)
+                             :when (= :failed (:status r))]
+                         [(:fn law) (:name law)]))
+        st (cond-> st
+             (seq diverging)
+             (assoc :not-run (str "not run: " (str/join ", " (for [[f n] diverging]
+                                                               (str "`" f "` may not terminate (law `" n "` fails)")))
+                                  "; running the target could hang")))
+        rest-results (par-map (fn [law] (checked-law st law)) (remove term? laws))
+        by-name (into {} (map (fn [r] [(:law r) r]) (concat firsts rest-results)))]
+    ;; in the laws' own order
+    (mapv #(get by-name (:name %)) laws)))
 
 (defn- with-law-results
   "State st with what the assumptions and the laws came to, run while
@@ -417,7 +442,7 @@
                                                  {:trials trials :seed seed :max-size max-size})
                              (catch Throwable ex (unwrap! wrapped) (throw ex))))
         results (timed :tests #(try
-                                 (par-map (fn [law] (checked-law st law)) laws)
+                                 (termination-first st laws)
                                  (finally (unwrap! wrapped))))]
     (assoc st :assumed assumed :results results)))
 

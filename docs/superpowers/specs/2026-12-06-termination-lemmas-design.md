@@ -278,3 +278,23 @@ all. An unproved termination law's report names the stuck goal and both ways
 to cite a lemma; it never suggests `:require :tested`, which cannot apply.
 Outside `writ.spec` (plain `writ.check`), unsupported measures are still
 rejected, since nothing would prove the deferred laws.
+
+## Revision (2026-12-10): `loop-spec` measures
+
+The `loop-spec` combination is no longer rejected. A `loop-spec` `:decreases`
+outside the linear fragment, or any measure of a fn named by `decreases-via`,
+is no longer certified by the solver; it becomes one proof-required law
+`f:loop-decreases:1`, the same kind of guard law as `f:decreases:N`. It
+quantifies the fn's parameters and the loop bindings it reads and has the
+shape `(=> (and requires invariant guard) lexicographic-decrease)`, the
+measures rebound to the `recur` arguments. Entry, preservation, Nat
+preservation and exit keep their certificates, and the invariant they prove
+is what lets the law assume it. A binding is quantified over its initial
+value's type only when every trip keeps that type (integer arithmetic on an
+integer binding, `rest`/`next` on a list, or unchanged); otherwise the law is
+refused. The completed loop contract records `:deferred-termination`, and a
+bundle whose loop evidence says so must also hold the law. A loop guard the
+solver cannot read is dropped from the certificates' hypotheses. Generated
+termination laws are tested before any law that runs the target, and when one
+fails on a value those laws are not run, since a loop that does not stop
+would hang the trials.

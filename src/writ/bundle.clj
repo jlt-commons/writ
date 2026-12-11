@@ -204,11 +204,24 @@
       (record-law state entry (:prop entry) (:assumptions-used earlier) false))))
 
 (defn- verify-loop-law [state entry]
-  (let [args (merge (:context state) (:args entry))]
-    (if-not (loop/replay (assoc (:loop entry)
-                                :prop (:prop args)
-                                :certificates (:certificates entry)))
+  (let [args (merge (:context state) (:args entry))
+        spec (get-in entry [:loop :spec])
+        ;; a measure proved as a law has no certificate here: the law
+        ;; itself must be in the bundle, replayed like any other
+        deferred (when (:deferred-termination spec)
+                   (symbol (str (:fn spec) ":loop-decreases:1")))]
+    (cond
+      (not (loop/replay (assoc (:loop entry)
+                               :prop (:prop args)
+                               :certificates (:certificates entry))))
       (failure :law-rejected {:law (:law entry) :reason "loop certificate did not replay"})
+
+      (and deferred (not (contains? (:law-names state) deferred)))
+      (failure :law-rejected {:law (:law entry)
+                              :reason (str "the loop's measure is proved by law " deferred
+                                           ", which the bundle does not hold")})
+
+      :else
       (record-law state entry (:prop args) (:assumptions-used entry) true))))
 
 (defn- replay-proof
@@ -291,6 +304,7 @@
 
 (defn- verify-laws [bundle dependencies assumptions contracts context]
   (let [initial {:ok true :laws []
+                 :law-names (set (map :law (:laws bundle)))
                  :verified (into (:verified dependencies) assumptions)
                  :rules (:rules contracts)
                  :context context}
@@ -298,7 +312,8 @@
                          (if-not (:ok state)
                            (reduced state)
                            (verify-law state entry)))
-                       initial (:laws bundle))]
+                       initial (:laws bundle))
+        result (dissoc result :law-names)]
     (if (:ok result)
       (assoc result :contracts (:count contracts)
              :assumptions (:assumptions bundle))
