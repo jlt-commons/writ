@@ -2,12 +2,12 @@
   "A guard no amount meets from the start: an odd amount equal to an even
   total. No run gets past :placed, and the report says which guard kept
   refusing."
-  (:require [writ.spec :refer [spec ann refine graph]]))
+  (:require [writ.spec :refer [spec ann refine graph when]]))
 
 (spec writ.spec-demo.checkout {:test false})
 
-(ann pay [Placed Nat -> Paid]
-  {:when (fn [o amt] (and (= amt (second o)) (odd? amt)))})
+(ann pay [Placed Nat -> Paid])
+(when pay (fn [o amt] (and (= amt (second o)) (odd? amt))))
 (ann ship [Paid -> Shipped])
 
 (refine Placed  [o (Tuple Keyword Nat)] (and (= :placed (first o)) (pos? (second o))))

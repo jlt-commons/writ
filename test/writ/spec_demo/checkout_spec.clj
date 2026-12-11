@@ -2,12 +2,12 @@
   "An exact guard: pay goes through only with the order's own total. A
   random amount is almost never that, so a run has to look for an amount
   the guard takes to get past :placed."
-  (:require [writ.spec :refer [spec ann refine graph law]]))
+  (:require [writ.spec :refer [spec ann refine graph law when]]))
 
 (spec writ.spec-demo.checkout {:test false})
 
-(ann pay [Placed Nat -> Paid]
-  {:when (fn [o amt] (= amt (second o)))})
+(ann pay [Placed Nat -> Paid])
+(when pay (fn [o amt] (= amt (second o))))
 (ann ship [Paid -> Shipped])
 
 (refine Placed  [o (Tuple Keyword Nat)] (and (= :placed (first o)) (pos? (second o))))

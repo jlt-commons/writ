@@ -2,7 +2,7 @@
   "A spec over private fns: ensures, an arity's contract, the state
   graph's steps and its guarded edges, a declared failure, an example,
   a termination measure and the spec's own laws all call them."
-  (:require [writ.spec :refer [spec data ann law graph example fails]]))
+  (:require [writ.spec :refer [spec data ann law graph example fails when]]))
 
 (spec {:test false})
 
@@ -15,7 +15,8 @@
    :ensures  (fn [n r] (<= r 9))})
 (ann open-hatch [Shut -> Opened])
 (ann close-hatch [Opened -> Shut])
-(ann shove [Shut Int -> Shut] {:when (fn [h n] (pos? n))})
+(ann shove [Shut Int -> Shut])
+(when shove (fn [h n] (pos? n)))
 
 (data Result (Ok Int) (Zero) (Insufficient))
 (ann take-out [Nat Nat -> Result])

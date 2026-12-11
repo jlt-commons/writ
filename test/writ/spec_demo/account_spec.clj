@@ -1,13 +1,13 @@
 (ns writ.spec-demo.account-spec
   "An account's graph with a guarded edge: a withdrawal is taken only
   when the account holds the amount, and otherwise leaves it as it was."
-  (:require [writ.spec :refer [spec ann refine graph law question]]
+  (:require [writ.spec :refer [spec ann refine graph law question when]]
             [writ.spec-demo.account :refer [withdraw close]]))
 
 (spec writ.spec-demo.account)
 
-(ann withdraw [Open Nat -> Open]
-  {:when (fn [a amt] (<= amt (second a)))})
+(ann withdraw [Open Nat -> Open])
+(when withdraw (fn [a amt] (<= amt (second a))))
 (ann close [Open -> Closed])
 
 (refine Open   [a (Tuple Keyword Int)] (and (= :Open (first a)) (<= 0 (second a))))

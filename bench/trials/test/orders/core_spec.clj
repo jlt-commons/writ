@@ -1,7 +1,7 @@
 (ns orders.core-spec
   "The contract for orders.core: an order moves from cart to delivered, or
   is cancelled before it ships, and money only moves the way the steps say."
-  (:require [writ.spec :refer [spec ann law graph refine never]]))
+  (:require [writ.spec :refer [spec ann law graph refine never when changes]]))
 
 (spec orders.core)
 
@@ -19,27 +19,27 @@
 (refine Delivered [o Order] (and (= :delivered (:status o)) (paid-in-full? o)))
 (refine Cancelled [o Order] (and (= :cancelled (:status o)) (= (:paid o) (:refunded o))))
 
-(ann place [Cart -> Placed]
-  {:changes [:status]
-   :when (fn [o] (pos? (:total o)))})
-(ann pay [Placed Nat -> Paid]
-  {:changes [:status :paid]
-   :when (fn [o amt] (= amt (:total o)))})
-(ann ship [Paid -> Shipped]
-  {:changes [:status]})
-(ann deliver [Shipped -> Delivered]
-  {:changes [:status]})
-(ann cancel [Cart -> Cancelled]
-  {:changes [:status]})
+(ann place [Cart -> Placed])
+(when place (fn [o] (pos? (:total o))))
+(changes place [:status])
+(ann pay [Placed Nat -> Paid])
+(when pay (fn [o amt] (= amt (:total o))))
+(changes pay [:status :paid])
+(ann ship [Paid -> Shipped])
+(changes ship [:status])
+(ann deliver [Shipped -> Delivered])
+(changes deliver [:status])
+(ann cancel [Cart -> Cancelled])
+(changes [Cart cancel] [:status])
 
-(ann cancel [Placed -> Cancelled]
-  {:changes [:status]})
+(ann cancel [Placed -> Cancelled])
+(changes [Placed cancel] [:status])
 
-(ann cancel [Paid -> Cancelled]
-  {:changes [:status :refunded]})
-(ann refund [Delivered Nat -> Delivered]
-  {:changes [:refunded]
-   :when (fn [o amt] (and (pos? amt) (<= (+ amt (:refunded o)) (:paid o))))})
+(ann cancel [Paid -> Cancelled])
+(changes [Paid cancel] [:status :refunded])
+(ann refund [Delivered Nat -> Delivered])
+(when refund (fn [o amt] (and (pos? amt) (<= (+ amt (:refunded o)) (:paid o)))))
+(changes refund [:refunded])
 (ann balance [Order -> Int])
 
 (graph {:name order, :final [Delivered Cancelled], :start [Cart {:status :cart, :total 30, :paid 0, :refunded 0}]})

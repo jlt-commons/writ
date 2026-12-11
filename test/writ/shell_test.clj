@@ -46,4 +46,4 @@
 
 (deftest a-graph-tested-reason-must-be-given
   (is (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(graph {:name g :tested {A ""}})))
-  (is (graph-error '(refine A [x Nat] true) '(ann f [A -> A] {:tested ""}))))
+  (is (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(graph {:name g :tested {[A f] ""}}))))

@@ -637,7 +637,14 @@ steps before it, or walked where those laws walk.
   input and result, `(fn [s s'] ...)`. An input that reaches the step
   and gives the outcome while the guard is false is a counterexample.
   It is one way, not an iff, so the code may still refuse where the guard
-  holds. Law: `signup:validate-session:authorized:when`.
+  holds. Law: `signup:validate-session:authorized:when`. A guard whose
+  test is an `and` also gets a law per clause, `...:authorized:when.1`,
+  `.2`, ...: some input that reaches the step fails the clause while the
+  others hold. A clause that never does rules out nothing the others and
+  the graph do not, and fails it. The law itself is the refusal (where
+  the guard fails the step does not take the edge), and the edge's own
+  law, `g:step:o`, that some input takes it, is the some-value-passes law
+  a graph of types' guard has.
 - `changes` is a frame: the keys, or paths to keys, of the map the step
   is given that it may change; everything else it passes on as it was.
   A vector for every outcome, or a map of outcomes to vectors. Laws:
@@ -999,14 +1006,74 @@ appends every run the thunk makes to an EDN vector, for `recorded`
 written by hand, or by code that routes its own graph, in the same
 shape is checked the same way; only `:trace` is needed.
 
+### Which code does a step
+
+A step is the target's fn of its name. Where the code calls it something
+else, or does it in several fns, `step` says so:
+
+```clojure
+(step hold reserve)
+(step charge [price settle])   ; charge is (settle (price s))
+```
+
+Each name is a fn of the target, or of another namespace through the
+spec's aliases; each fn is given the one before's result. The step is
+then read and checked as a fn step: its outcomes are read from the code
+of `(settle (price s))`, a driver's call `(settle (price held))` is read
+as a call of `charge`, and every law of the step runs that call, so it
+is tested and proved over the real fns (`ticket-counter-spec`). The fns a
+step maps to need no `ann`. A step the target defines a fn for cannot be
+mapped.
+
+Code with no fn per step, one fn that moves the program's state, names
+that fn with the header's `:step`, and a step may then be a state, a
+predicate of it:
+
+```clojure
+(spec app.gate
+  {:in   {:phase Start, :coins Nat, :pushes Nat}
+   :out  {:done Any}
+   :step turn})
+
+(graph
+  locked   {:coin unlocked, :empty :done}
+  unlocked {:push locked})
+
+(step locked (fn [s] (= :locked (:phase s))))
+(step unlocked (fn [s] (= :unlocked (:phase s))))
+```
+
+The step is `turn` on a value in its state, and its outcomes are the
+states it lands in: an edge to a step that is a state is taken when the
+result is in that state, and the one edge to `:out` when it is in none
+of the graph's states (several edges to `:out` take `outcomes`). So the
+step's laws are the design's refinement check: `gate:locked`, every move
+of `turn` from a locked gate is an edge the graph has; `gate:locked:coin`,
+each edge is one `turn` makes; `#cases`, no result is in two states; and
+`gate:locked:at`, what reaches the step is in its state. A run round
+the loop composes from the loop's root, as for any step (`gate-run-spec`).
+`plan` shows each step as its state and the fn that steps it.
+
+### Cutting a graph in two
+
+`(spec/split 'my.spec)` proposes where a graph that has grown can be
+cut: each part that one step dominates (every run into it passes that
+step first) can be a nested spec, its outcomes the edges that leave the
+part, and the outer graph names it as one step. Each proposal has the
+nested spec's text, with the `:in` writ infers for what reaches the
+entry, the outer graph's new rows, the step laws, outcomes and patterns
+that name a moved step, and what is left to do: moving the steps' code
+into the nested spec's namespace, and calling its entry where the code
+called the step. `split` writes nothing. A part with a fork or a join in
+it is not proposed.
+
 ### Still to come
 
 What the design in
 `docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md` leaves for
-later: step mappings and state-predicate steps for code with no fn per
-step, `writ split`, and a measure for `leads-to` over a loop. A spec
-without `:in` or `:out` has a graph whose states are types or values (see
-[The state graph](#the-state-graph)).
+later: a measure for `leads-to` over a loop, and a `split` that moves
+the code as well as the spec. A spec without `:in` or `:out` has a graph
+whose states are types or values (see [The state graph](#the-state-graph)).
 
 ## An example
 
@@ -2652,17 +2719,32 @@ that the type does not.
 (at Hot (fn [g] (even? (second g))))
 ```
 
-**Guards.** A step can be taken only under a test. The ann's `:when` is
-a `(fn [state arg ...] test)` taking the fn's own arguments in the fn's
+**The step forms.** The anns are the graph's edges: `(ann withdraw [Open
+Nat -> Open])` is the edge from `Open` to `Open` by `withdraw`, with a
+`Nat` beside the state. Writing the graph as rows instead would say each
+ann's types again, and a step of a graph of types is any fn on a state,
+with any arguments, not one routed step of one input. So the edges stay
+anns, and what a step does beyond its types is said by three forms, the
+same ones a behaviour spec uses: `when` (a guard), `changes` (a frame)
+and `by` (who may take it). Each names the step by its fn, every ann of
+it that is a step, or by `[State fn]`, the ann that steps from `State`,
+and takes one value for the step or a map of its targets to values.
+
+**Guards.** A step can be taken only under a test. `when` gives it as a
+`(fn [state arg ...] test)` taking the fn's own arguments in the fn's
 order, and `:else` says what the step does when the test fails: `:keep`
 (the default) leaves the state as it was, and a type lands there instead:
 
 ```clojure
-(ann withdraw [Open Nat -> Open]
-  {:when (fn [a amt] (<= amt (second a)))})
+(ann withdraw [Open Nat -> Open])
+(when withdraw (fn [a amt] (<= amt (second a))))
 (ann close [Open -> Closed])
 
 (graph {:name account :start [Open [:Open 10]] :final [Closed]})
+```
+
+```clojure
+(when [Green stop] (fn [l n] (pos? n)) :else Yellow)
 ```
 
 The step law, `account:open:withdraw`, holds under the test, and so do
@@ -2675,15 +2757,21 @@ that is an `and`, `:when.1`, `:when.2`, ... say each clause fails while
 the others hold. A clause that never fails on its own rules out nothing
 the others do not: `(<= 0 amt)` on a `Nat` amount is such a clause.
 
+`when` is still `clojure.core/when` inside a fn, and at the top level
+wherever its first argument is not a step: an ann's fn, `[State fn]`, or
+a name nothing resolves yet (an ann that comes later).
+
 **Actors.** Who may take a step is a guard on who is taking it. A graph
 names the argument that acts, by its type, and the key of it that holds
-its role; each ann says which roles may take it:
+its role; `by` says which roles may take a step:
 
 ```clojure
 (refine User [u {:id Nat, :role Role}] true)
 
-(ann deposit [Open User Nat -> Open] {:by #{:owner :clerk}})
-(ann close   [Open User -> Closed]   {:by #{:owner}})
+(ann deposit [Open User Nat -> Open])
+(by deposit #{:owner :clerk})
+(ann close [Open User -> Closed])
+(by close #{:owner})
 
 (graph {:name vault
         :start  [Open [:Open 0]]
@@ -2691,7 +2779,7 @@ its role; each ann says which roles may take it:
         :final  [Closed]})
 ```
 
-`:by` is a guard, joined with the ann's own `:when` if it has one (the
+`by` is a guard, joined with the step's own `when` if it has one (the
 own guard's clauses come first, and the role test is the last clause), so
 the laws of a guard come with it: a step by one of the roles lands where
 the ann says, and one by anyone else is refused and leaves the state as
@@ -2708,13 +2796,14 @@ law `vault:open:close:refused` fails for
 `plan` prints, per role, the steps it may take. Without `:role` the
 acting value is the role itself.
 
-**Frames.** On a record state, a step can say which keys it may change.
-Every other key must come through as it was, whether the record names it
-or not:
+**Frames.** On a record state, `changes` says which keys a step may
+change. Every other key must come through as it was, whether the record
+names it or not:
 
 ```clojure
-(ann award [Fresh Pos -> Active] {:changes [:points]})
-(ann award [Active Nat -> Active] {:changes [:points]})
+(ann award [Fresh Pos -> Active])
+(ann award [Active Nat -> Active])
+(changes award [:points])
 ```
 
 `membership:fresh:award:frame` is the law `(= (dissoc (award m pos)
@@ -2730,40 +2819,48 @@ law `membership:fresh:award:frame` fails for
   (dissoc m :points) => {:email "", :id 0, :nick ""}
 ```
 
-An entry of `:changes` may also be a path into the state, whose parts
+An entry of `changes` may also be a path into the state, whose parts
 can be the step's own arguments, `(arg 1)` the first after the state:
 
 ```clojure
-(ann lend [Lib Nat Nat -> Lib] {:changes [[:copies (arg 2)] [:members (arg 1)]]})
+(ann lend [Lib Nat Nat -> Lib])
+(changes lend [[:copies (arg 2)] [:members (arg 1)]])
 ```
 
 says `lend` changes only the copy it lends and the member it lends to.
 Everything else in the library, the other copies and members included,
 stays as it was.
 
-A `:when` may also name a fn of the spec, of one expression, that takes
-the step's arguments in its order: `(ann lend [Lib Nat Nat -> Lib]
-{:when lendable?})`. The laws then use the same `lendable?`, so the guard
-is said once, and each clause of its `and` still gets its own law.
+A guard may also name a fn of the spec, of one expression, that takes
+the step's arguments in its order: `(when lend lendable?)`. The laws
+then use the same `lendable?`, so the guard is said once, and each
+clause of its `and` still gets its own law.
 
-A step whose outcome depends on its inputs may give its cases, each with
-its own guard, target and frame:
+A step whose outcome depends on its inputs gives a guard per target, and
+`changes` a frame per target (or one for all of them):
 
 ```clojure
-(ann withdraw [Open Nat -> (Or Open Overdrawn)]
-  {:cases [{:when covered? :to Open :changes [:balance]}
-           {:when short? :to Overdrawn :changes [:status :fee]}]})
+(ann withdraw [Open Nat -> (Or Open Overdrawn)])
+(when withdraw {Open covered?, Overdrawn short?})
+(changes withdraw {Open [:balance], Overdrawn [:status :fee]})
 ```
 
-Each case has its own laws, `bank:open:withdraw#1` and `#2` with their
-frames. Where no case holds the step is refused and keeps the state,
-`bank:open:withdraw:refused`. No two cases may hold at once,
-`bank:open:withdraw:cases`, so a spec that leaves a withdrawal of
-exactly the balance to both fails at that input.
+Each case, in the order the map gives them, has its own laws,
+`bank:open:withdraw#1` and `#2` with their frames. Where no case holds
+the step is refused and keeps the state, `bank:open:withdraw:refused`.
+No two cases may hold at once, `bank:open:withdraw:cases`, so a spec
+that leaves a withdrawal of exactly the balance to both fails at that
+input. A target takes one guard, so two cases into one state are one
+case whose guard is the `or` of theirs.
 
-`:tested "why"` on an ann lets its step off proof, with the reason, as a
-law's `{:require :tested :because "why"}` does; `:tested {State "why"}` in
-the graph does it for every step out of a state.
+`:tested {[State f] "why"}` in the graph lets a step off proof, with the
+reason, as a law's `{:require :tested :because "why"}` does; `:tested
+{State "why"}` does it for every step out of a state.
+
+An ann's old options (`{:when .. :else .. :cases .. :changes .. :by ..
+:tested ..}`) are refused, pointing at [the migration
+doc](docs/migrating-to-behaviour-graphs.md); `jolt
+bin/migrate_behaviour.clj` rewrites them as these forms.
 
 A graph may also give a model of its states: `:model {:view items
 :steps {enqueue put, dequeue take-one}}`, where `items` is a spec fn
@@ -2773,7 +2870,7 @@ that does the same to that value. Each such step gets one law,
 the model's step. A queue kept as two vectors is then said once, as one
 vector, and a `dequeue` that takes from the wrong end fails it.
 
-`:changes` goes with `:when` too, and then the frame holds under the
+`changes` goes with `when` too, and then the frame holds under the
 guard. It needs a record state and names only the record's keys.
 
 **Runs.** `:runs N` walks N runs through the real fns from a `[state
@@ -4205,8 +4302,9 @@ of forms, and `writ.book/check-files` checks source files as one book.
 - `writ.spec`: spec namespaces, law checking, the call graph, instrument;
   `writ.spec.behaviour` behaviour specs, with `writ.spec.returns`, which
   reads a step's return paths, `writ.spec.routing`, which reads the
-  routing between steps, and `writ.spec.behaviour-plan`, which prints
-  and draws a behaviour graph
+  routing between steps, `writ.spec.behaviour-plan`, which prints
+  and draws a behaviour graph, and `writ.spec.behaviour-split`, which
+  proposes where one can be cut
 - `writ.prove`: the proof search; `writ.prove.term`, `writ.prove.rewrite`
   and `writ.prove.translate` hold the terms, the rewrite rules and the
   translation from Clojure; `writ.prove.scheme` the steps a proof is made
