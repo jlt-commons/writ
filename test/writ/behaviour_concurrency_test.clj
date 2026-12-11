@@ -324,3 +324,12 @@
   (testing "a step that starts steps at once and runs the join itself"
     (is (re-find #"the steps call each other, and the graph joins steps run at once: writ reads a join only in a driver"
                  (:error (:static (check 'writ.spec-demo.profile-page-spec {:target 'writ.spec-demo.profile-page-chain})))))))
+
+(deftest the-laws-after-a-join-are-kernel-checked
+  (let [r (check 'writ.spec-demo.profile-page-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})]
+    (doseq [nm '[profile-page:fetch-user profile-page:fetch-user&fetch-orders:error:out
+                 profile-page:render profile-page:render:ok:out]
+            :let [l (law r nm)]]
+      (is (= :kernel-checked (get-in l [:kernel :status])) (str nm " " (get-in l [:kernel :detail]))))
+    (testing "an exists law is witnessed, not proved"
+      (is (= :not-checked (get-in (law r 'profile-page:fetch-user&fetch-orders:ok) [:kernel :status]))))))

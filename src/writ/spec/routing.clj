@@ -284,82 +284,106 @@
         (when-let [[j i] (member-of g (returns/step-of c))]
           {:join j :kind :item :i i :call c})))))
 
+(defn- join-combos
+  "Every combination of the outcomes the steps of join can have on path
+  p: a step's call on p (calls, or the path's own) narrows it, a step p
+  does not call can have any of its outcomes."
+  [g p join calls]
+  (let [ctx (assoc (ctx-of g) :narrow (:narrow p))
+        on-path (concat calls (calls-of g p))
+        sets (for [m (get-in g [:joins join :members])
+                   :let [c (first (filter #(= m (returns/step-of %)) on-path))]]
+               (sort-by str (if c (returns/narrowed ctx c) (get-in g [:outcomes m]))))]
+    (reduce (fn [acc os] (for [xs acc, o os] (conj xs o))) [[]] sets)))
+
+(defn- first-other
+  "The index of the first outcome of os that is not :ok, or nil."
+  [os]
+  (first (keep-indexed (fn [k o] (when (not= :ok o) k)) os)))
+
+(defn- join-mismatch
+  "Why passing on shown-v, js (join-source), on path p is not what the
+  join passes on for some combination of combos, or nil."
+  [g p {:keys [join kind i]} combos shown-v]
+  (let [{:keys [members combine]} (get-in g [:joins join])
+        jo-of #((:combined g) join %)
+        join-shown (if combine (str "(join " (pr-str members) " ...)") (pr-str (cons 'join members)))]
+    (cond
+      (and (= :all kind) (not combine))
+      (when-let [o (first (remove #(= :ok %) (map jo-of combos)))]
+        (str "passes on " shown-v ", every step's value, where `" join-shown "` may give " o
+             ", which passes on the value of the first step it joins that is not :ok: " (show p)))
+      (= :all kind) nil
+      combine
+      (str "passes on " shown-v ", the value of `" (nth members i) "` alone, but `" join-shown
+           "` passes on the vector of its steps' values: " (show p))
+      :else
+      (when-let [os (first (remove #(= i (first-other %)) combos))]
+        (str "passes on " shown-v ", the value of `" (nth members i) "`, where `" join-shown
+             "` may give " (jo-of os) " from " (pr-str os) ", which passes on "
+             (if (first-other os) "the value of the first step that is not :ok" "every step's value")
+             ": " (show p))))))
+
 (defn- join-transitions
   "The transitions of path p that passes on js (join-source) to `to`
   (:as-is, the outcome a return is tagged with): the join's outcomes
   the outcomes its steps' calls can still have give, each a transition
   from the join; or an error where what is passed on is not what the
   join passes on for some of them."
-  [g p {:keys [join kind i calls call]} to how shown-v]
-  (let [{:keys [members combine]} (get-in g [:joins join])
-        ctx (assoc (ctx-of g) :narrow (:narrow p))
-        on-path (concat calls (when call [call]) (calls-of g p))
-        call-of (fn [m] (first (filter #(= m (returns/step-of %)) on-path)))
-        sets (for [m members
-                   :let [c (call-of m)]]
-               (sort-by str (if c (returns/narrowed ctx c) (get-in g [:outcomes m]))))
-        combos (reduce (fn [acc os] (for [xs acc, o os] (conj xs o))) [[]] sets)
-        jo-of #((:combined g) join %)
-        jos (sort-by str (distinct (map jo-of combos)))
-        join-shown (if combine (str "(join " (pr-str members) " ...)") (pr-str (cons 'join members)))
-        bad (case kind
-              :all (when-not combine
-                     (when-let [o (first (remove #(= :ok %) jos))]
-                       (str "passes on " shown-v ", every step's value, where `" join-shown "` may give " o
-                            ", which passes on the value of the first step it joins that is not :ok: " (show p))))
-              :item (if combine
-                      (str "passes on " shown-v ", the value of `" (nth members i) "` alone, but `" join-shown
-                           "` passes on the vector of its steps' values: " (show p))
-                      (let [first-other (fn [os] (first (keep-indexed (fn [k o] (when (not= :ok o) k)) os)))]
-                        (when-let [os (first (remove #(= i (first-other %)) combos))]
-                          (str "passes on " shown-v ", the value of `" (nth members i) "`, where `" join-shown
-                               "` may give " (jo-of os) " from " (pr-str os) ", which passes on "
-                               (if (first-other os) "the value of the first step that is not :ok" "every step's value")
-                               ": " (show p))))))]
-    (if bad
+  [g p {:keys [join calls call] :as js} to how shown-v]
+  (let [combos (join-combos g p join (concat calls (when call [call])))
+        jos (sort-by str (distinct (map #((:combined g) join %) combos)))]
+    (if-let [bad (join-mismatch g p js combos shown-v)]
       {:errors [bad]}
       {:transitions (vec (for [jo jos]
                            {:from join :outcome jo :to (if (= :as-is to) jo to) :path p :how how :residual []
                             :join true}))})))
 
+(defn- arrive-of
+  "What call c of path p of driver d says of how the run gets to its
+  step: from the start, or from the step or join whose result it is
+  passed."
+  [g d p c]
+  (let [arg (second c)
+        to (returns/step-of c)]
+    (if (empty? (returns/step-calls (ctx-of g) arg))
+      {:transitions [{:from :start :outcome nil :to to :call c :path p}]}
+      (let [[s ok? kind] (source-of g arg)
+            js (join-source g arg)]
+        (cond
+          js (join-transitions g p js to :call (str (pr-str (shown p arg)) " to `" to "`"))
+          ok? {:transitions (transition g p s to :call kind)}
+          :else {:errors [(str "passes " (pr-str (shown p arg)) " to `" to "`, not the outcome value of "
+                               (pr-str (shown p s)) ": " (show p))]})))))
+
+(defn- tagged-end
+  "What the tagged return of path p of driver d says: its value is the
+  outcome value of a step, or what a join passes on."
+  [g d p err]
+  (let [v (:closed p)
+        item (when (and (vector? v) (= 2 (count v))) (second v))
+        [s ok? kind] (when item (source-of g item))
+        js (when item (join-source g item))]
+    (cond
+      js (update (join-transitions g p js (:tag p) :returns (pr-str (shown p item)))
+                 :errors #(vec (for [m %] (str "`" d "` " m))))
+      ok? {:transitions (transition g p s (:tag p) :returns kind)}
+      s (err "returns " (pr-str (shown p v)) ", whose value is not the outcome value of " (pr-str (shown p s)))
+      (empty? (calls-of g p)) (err "returns " (pr-str (shown p v)) " without running a step: " (show p))
+      :else (err "returns " (pr-str (shown p v)) ", whose value is no step's outcome value: " (show p)))))
+
 (defn- driver-path
   "What path p of driver d does: {:transitions [...] :errors [...]
   :open [...]}."
   [g d p]
-  (let [ctx (ctx-of g)
-        calls (calls-of g p)
-        v (:closed p)
+  (let [v (:closed p)
         err (fn [& msg] {:errors [(apply str "`" d "` " msg)]})
-        arrive (for [c calls]
-                 (let [[_ & args] c
-                       arg (first args)]
-                   (if (empty? (returns/step-calls ctx arg))
-                     {:transitions [{:from :start :outcome nil :to (returns/step-of c) :call c :path p}]}
-                     (let [[s ok? kind] (source-of g arg)
-                           js (join-source g arg)]
-                       (cond
-                         js (join-transitions g p js (returns/step-of c) :call
-                                              (str (pr-str (shown p arg)) " to `" (returns/step-of c) "`"))
-                         ok?
-                         {:transitions (transition g p s (returns/step-of c) :call kind)}
-                         :else
-                         (err "passes " (pr-str (shown p arg)) " to `" (returns/step-of c) "`, not the outcome value of "
-                              (pr-str (shown p s)) ": " (show p)))))))
-        arrive (map (fn [r] (update r :errors #(vec (for [m %] (if (str/starts-with? m "`") m (str "`" d "` " m))))))
-                    arrive)
+        arrive (for [c (calls-of g p)]
+                 (update (arrive-of g d p c) :errors
+                         #(vec (for [m %] (if (str/starts-with? m "`") m (str "`" d "` " m))))))
         end (cond
               (:call p) {:transitions (transition g p v :as-is :returns)}
-              (:tag p)
-              (let [item (when (and (vector? v) (= 2 (count v))) (second v))
-                    [s ok? kind] (when item (source-of g item))
-                    js (when item (join-source g item))]
-                (cond
-                  js (update (join-transitions g p js (:tag p) :returns (pr-str (shown p item)))
-                             :errors #(vec (for [m %] (str "`" d "` " m))))
-                  ok? {:transitions (transition g p s (:tag p) :returns kind)}
-                  s (err "returns " (pr-str (shown p v)) ", whose value is not the outcome value of " (pr-str (shown p s)))
-                  (empty? calls) (err "returns " (pr-str (shown p v)) " without running a step: " (show p))
-                  :else (err "returns " (pr-str (shown p v)) ", whose value is no step's outcome value: " (show p))))
+              (:tag p) (tagged-end g d p err)
               (:plain p) (err "returns " (pr-str (shown p v)) ", which is tagged with no outcome in :out: " (show p))
               (:open p) {:open [{:path p :why (:open p)}]})]
     (update (apply merge-with into {:transitions [] :errors [] :open []} end arrive)

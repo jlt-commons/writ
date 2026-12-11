@@ -67,6 +67,30 @@
   "The fns whose call is the value it waits for."
   '#{clojure.core/deref clojure.core.async/<!! clojure.core.async/<!})
 
+(defn- called
+  "The call a thunk g makes: (fn [] e) as e, else (g)."
+  [g]
+  (if (and (seq? g) (contains? '#{fn fn* clojure.core/fn} (first g)) (= [] (second g)) (= 3 (count g)))
+    (nth g 2)
+    (list g)))
+
+(defn- unscheduled-call
+  "Call (h & args) read away, its args already read away as args': the
+  form it reads as, or nil for a call that schedules nothing."
+  [q args args' race?]
+  (cond
+    (contains? '#{clojure.core/future clojure.core.async/thread clojure.core.async/go} q) (apply list 'do args')
+    (contains? '#{clojure.core/future-call clojure.core.async/thread-call} q) (called (first args'))
+    (and (contains? takes q) (seq args)) (first args')
+    (and (contains? '#{clojure.core.async/alts!! clojure.core.async/alts!} q)
+         (vector? (first args')) (seq (first args')))
+    (if race?
+      (apply list `race (map #(vector % nil) (first args')))
+      [(ffirst args') nil])
+    (= 'clojure.core/pmap q) (apply list 'map args')
+    (= 'clojure.core/pcalls q) (apply list 'vector (map called args'))
+    (= 'clojure.core/pvalues q) (apply list 'vector args')))
+
 (defn unscheduled
   "Form f, of namespace target, with its scheduling read away: (future
   e) as (do e), (future-call g) as (g), (deref x) as x, pmap as map,
@@ -77,37 +101,19 @@
   paths follow; else the first, [a nil], for the static check."
   ([target f] (unscheduled target f {}))
   ([target f {:keys [race?]}]
-  (let [called (fn [g] (if (and (seq? g) (contains? '#{fn fn* clojure.core/fn} (first g)) (= [] (second g)) (= 3 (count g)))
-                         (nth g 2)
-                         (list g)))
-        go (fn go [x]
-             (cond
-               (and (seq? x) (= 'quote (first x))) x
-               (seq? x)
-               (let [[h & args] x
-                     q (resolved target h)
-                     args' (map go args)]
-                 (cond
-                   (contains? '#{clojure.core/future clojure.core.async/thread clojure.core.async/go} q)
-                   (apply list 'do args')
-                   (contains? '#{clojure.core/future-call clojure.core.async/thread-call} q)
-                   (called (first args'))
-                   (and (contains? takes q) (seq args)) (first args')
-                   (and (contains? '#{clojure.core.async/alts!! clojure.core.async/alts!} q)
-                        (vector? (first args')) (seq (first args')))
-                   (if race?
-                     (apply list `race (map #(vector % nil) (first args')))
-                     [(ffirst args') nil])
-                   (= 'clojure.core/pmap q) (apply list 'map args')
-                   (= 'clojure.core/pcalls q) (apply list 'vector (map called args'))
-                   (= 'clojure.core/pvalues q) (apply list 'vector args')
-                   :else (apply list (go h) args')))
-               (vector? x) (mapv go x)
-               (map? x) (into (empty x) (map (fn [[k v]] [(go k) (go v)])) x)
-               (set? x) (set (map go x))
-               (and (symbol? x) (contains? takes (resolved target x))) 'identity
-               :else x))]
-    (go f))))
+   (let [go (fn go [x]
+              (cond
+                (and (seq? x) (= 'quote (first x))) x
+                (seq? x) (let [[h & args] x
+                               args' (map go args)]
+                           (or (unscheduled-call (resolved target h) args args' race?)
+                               (apply list (go h) args')))
+                (vector? x) (mapv go x)
+                (map? x) (into (empty x) (map (fn [[k v]] [(go k) (go v)])) x)
+                (set? x) (set (map go x))
+                (and (symbol? x) (contains? takes (resolved target x))) 'identity
+                :else x))]
+     (go f))))
 
 ;; --- the AST back as a form, to name a path -----------------------------------------
 
@@ -751,19 +757,24 @@
   (and (= :invoke (:op ast)) (= :ref (:op (:fn ast)))
        (= `race (:name (:fn ast)))))
 
+(defn- let-paths
+  "The paths of let ast.  A binding to a race, (race a b ..), goes on
+  with whichever finishes first, each in turn."
+  [ctx ast]
+  (if-let [k (first (keep-indexed (fn [k [_ init]] (when (race? init) k)) (:bindings ast)))]
+    (let [[b init] (nth (:bindings ast) k)]
+      (mapcat (fn [alt]
+                (paths (update ctx :when (fnil conj []) (list 'finishes-first (form-of (first (:items alt)))))
+                       (assoc-in ast [:bindings k] [b alt])))
+              (:args init)))
+    (paths (bind ctx (:bindings ast)) (:body ast))))
+
 (defn- paths*
   [ctx ast]
   (case (:op ast)
     :if (if-paths ctx ast)
     :do (paths ctx (:ret ast))
-    :let (if-let [k (first (keep-indexed (fn [k [_ init]] (when (race? init) k)) (:bindings ast)))]
-           ;; a race: the code goes on with whichever finishes first, each in turn
-           (let [[b init] (nth (:bindings ast) k)]
-             (mapcat (fn [alt]
-                       (paths (update ctx :when (fnil conj []) (list 'finishes-first (form-of (first (:items alt)))))
-                              (assoc-in ast [:bindings k] [b alt])))
-                     (:args init)))
-           (paths (bind ctx (:bindings ast)) (:body ast)))
+    :let (let-paths ctx ast)
     :loop (loop-paths ctx ast)
     :recur (if-let [lp (and (:unroll ctx) (:loop ctx))]
              (do (when-let [log (when-not (:in ctx) (:log ctx))]

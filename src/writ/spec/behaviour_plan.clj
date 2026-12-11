@@ -125,6 +125,30 @@
       (str "some input gives " (or (some #(when (= suffix (str ":" (name %))) (str %)) outs) suffix))
       :else (:explain l))))
 
+(defn- paths-shown [ps] (str (count ps) (if (next ps) " paths" " path")))
+
+(defn- joined-shown
+  "How join step's laws range over what reaches it, r (join-reach)."
+  [e step r]
+  (str "laws over what " (:from (bgraph/fork-of e step)) " passes on, each step it joins run on it, branch by"
+       " branch, and their results combined, composed from :in ("
+       (paths-shown (:paths (val (first (sort-by (comp str key) (:by r))))))
+       "), so they may be proved; the order the branches run in does not change what they give"))
+
+(defn- composed-shown
+  "How a step's laws range over what reaches it by paths ps, composed."
+  [ps]
+  (let [ups (distinct (map (comp :from last) ps))
+        roots (distinct (keep #(when (= :nested (:root (first %))) (:from (first %))) ps))
+        loops (distinct (keep #(when (= :loop (:root (first %))) (:from (first %))) ps))
+        from-in? (some #(not (:root (first %))) ps)
+        shown (str/join " and " (concat (when from-in? [":in"])
+                                        (when (seq roots)
+                                          [(str "the interface of " (outcomes-shown roots) ", not its code")])
+                                        (for [l loops] (str "what reaches " l ", the root of its loop"))))]
+    (str "laws over what " (outcomes-shown ups) (if (next ups) " pass" " passes") " on, composed from " shown
+         " (" (paths-shown ps) "), so they may be proved")))
+
 (defn- reach-shown
   "How step's laws range over what reaches it, r (reach-of), a phrase."
   [e depth i step r]
@@ -133,27 +157,13 @@
     (:loop-root r) (str "laws over any " (pr-str (:type r))
                         (when (:hyp (ffirst (:paths r))) " that meets its `at`")
                         ", what reaches it from :in and round its loop, composed, so they may be proved")
-    (:by r) (let [ps (:paths (val (first (sort-by (comp str key) (:by r)))))
-                  {:keys [from]} (bgraph/fork-of e step)]
-              (str "laws over what " from " passes on, each step it joins run on it, branch by branch, and their"
-                   " results combined, composed from :in (" (count ps) (if (next ps) " paths" " path")
-                   "), so they may be proved; the order the branches run in does not change what they give"))
+    (:by r) (joined-shown e step r)
     (:walk r) (str "laws walk runs from :in through the real fns, as " (:walk r)
                    ", so they are only tested; a run cut off at :depth " depth " is inconclusive, which fails")
     (zero? i) "laws over :in, composed, so they may be proved"
     (= 1 (count (:params (get (:anns e) step))))
     (str "laws over its ann's type, " (pr-str (:type r)) ", so they may be proved")
-    :else (let [ps (:paths r)
-                ups (distinct (map (comp :from last) ps))
-                roots (distinct (keep #(when (= :nested (:root (first %))) (:from (first %))) ps))
-                loops (distinct (keep #(when (= :loop (:root (first %))) (:from (first %))) ps))
-                from-in? (some #(not (:root (first %))) ps)
-                shown (str/join " and " (concat (when from-in? [":in"])
-                                                (when (seq roots)
-                                                  [(str "the interface of " (outcomes-shown roots) ", not its code")])
-                                                (for [l loops] (str "what reaches " l ", the root of its loop"))))]
-            (str "laws over what " (outcomes-shown ups) (if (next ups) " pass" " passes") " on, composed from " shown " ("
-                 (count ps) (if (next ps) " paths" " path") "), so they may be proved"))))
+    :else (composed-shown (:paths r))))
 
 ;; --- the plan ---------------------------------------------------------------------
 

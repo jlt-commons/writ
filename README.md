@@ -802,12 +802,13 @@ run goes on from the first to finish, by that step's own edges.
 
 ```clojure
 (graph
-  start        {:ok (all fetch-user fetch-orders), :bad :failed}
-  fetch-user   {:ok (join fetch-user fetch-orders), :error (join fetch-user fetch-orders)}
-  fetch-orders {:ok (join fetch-user fetch-orders), :error (join fetch-user fetch-orders)}
+  start                          {:ok (all fetch-user fetch-orders), :bad :failed}
   (join fetch-user fetch-orders) {:ok render, :error :failed}
-  render       {:ok :done})
+  render                         {:ok :done})
 ```
+
+A step a join names has no edges of its own: each of its outcomes leads
+to the join.
 
 By default a join gives `:ok` when every step it joins gives `:ok`, and
 passes on the vector of their values; else it gives the first other

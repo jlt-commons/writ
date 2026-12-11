@@ -32,6 +32,7 @@
                                                 pattern-analysis pattern-errors pattern-names pred-fn-form predicates
                                                 shape-errors spec-of state-errors step-fns tagged-as]]
             [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.behaviour-join :as bjoin]
             [writ.spec.behaviour-run :as brun :refer [default-depth]]
             [writ.spec.surface :refer [guard-of]]
             [writ.spec.calls :refer [find-cycle reachable]]
@@ -44,19 +45,24 @@
 
 ;; --- outcomes: read from the code, or given by predicates ----------------------------
 
+(defn- called-by
+  "The steps return paths ps call; a step that starts steps at once, by
+  edges, calls them anywhere on a path."
+  [edges ps]
+  (into (set (keep :call ps))
+        (when (some bgraph/fork? (vals edges))
+          (for [p ps, f (cons (:closed p) (:conds p))
+                x (tree-seq coll? seq f)
+                :when (and (seq? x) (symbol? (first x)))]
+            (symbol (name (first x)))))))
+
 (defn- read-step
   "What the return paths ps of step, with edges, say: :errors, and :open,
   the paths the code does not show.  An outcome whose edge goes to a step
   the code calls is given by that call."
   [step edges ps]
   (let [outs (keys edges)
-        ;; a step that starts steps at once calls them anywhere on a path
-        called (into (set (keep :call ps))
-                     (when (some bgraph/fork? (vals edges))
-                       (for [p ps, f (cons (:closed p) (:conds p))
-                             x (tree-seq coll? seq f)
-                             :when (and (seq? x) (symbol? (first x)))]
-                         (symbol (name (first x))))))
+        called (called-by edges ps)
         tagged (filter :tag ps)
         plain (filter :plain ps)
         open (filter :open ps)
@@ -294,62 +300,7 @@
                 :else [(assoc (outcome-hop ctx from o) :to step)])]
     h))
 
-;; --- through a join ----------------------------------------------------------------
-;;
-;; A join hop starts where the steps `all` starts are started: it runs the
-;; step whose edge is the fork, tests its outcome and takes its value; runs
-;; each branch from that value to the step of the join it reaches, hop by
-;; hop; tests the join's outcome from those steps' results, as its
-;; combination gives it; and passes on what the join passes on.  So a step
-;; after a join composes from :in as any other does, and the order the
-;; branches run in does not matter: each runs on the same value.
-
-(defn- branch-paths
-  "The paths from branch step b to the join's step m on its branch, each
-  a vector of hops, b to m: at most max-paths, none coming to a step
-  twice."
-  [{:keys [e] :as ctx} b m]
-  (let [graph (into {} (:behaviour-graph e))]
-    (letfn [(go [s seen]
-              (if (= s m)
-                [[]]
-                (for [[o t] (sort-by (comp str key) (get graph s))
-                      :when (and (symbol? t) (not (contains? seen t)) (not (bgraph/join-step? t)))
-                      p (go t (conj seen t))]
-                  (vec (cons (assoc (outcome-hop ctx s o) :to t) p)))))]
-      (vec (take (inc max-paths) (go b #{b}))))))
-
-(defn- join-outcome
-  "{:test f :value f}, fns of the forms of the joined steps' results,
-  in the join's order: the test that join j gives outcome o, and what it
-  then passes on."
-  [{:keys [e] :as ctx} j o]
-  (let [{:keys [members combine]} (get-in e [:behaviour-joins j])
-        hop #(outcome-hop ctx %1 %2)
-        is (fn [m oc r] ((:run (hop m oc)) r))
-        val (fn [m r] ((:value (hop m :ok)) r))
-        and* #(if (next %) (cons 'and %) (first %))
-        or* #(if (next %) (cons 'or %) (first %))]
-    (cond
-      combine
-      {:test (fn [rs] (or* (for [w (sort-by str (get combine o))]
-                             (let [ts (for [[m oc r] (map vector members w rs) :when (keyword? oc)] (is m oc r))]
-                               (if (seq ts) (and* ts) true)))))
-       :value (fn [rs] (mapv (fn [m r] ((:value (hop m (first (keys (get (into {} (:behaviour-graph e)) m))))) r))
-                             members rs))}
-      (= :ok o)
-      {:test (fn [rs] (and* (map #(is %1 :ok %2) members rs)))
-       :value (fn [rs] (mapv val members rs))}
-      :else
-      {:test (fn [rs] (or* (for [i (range (count members))
-                                 :when (contains? (get (into {} (:behaviour-graph e)) (nth members i)) o)]
-                             (and* (concat (map #(is %1 :ok %2) (take i members) (take i rs))
-                                           [(is (nth members i) o (nth rs i))])))))
-       :value (fn [rs] (reduce (fn [inner [m r]]
-                                 (list 'if (list 'not (is m :ok r))
-                                       ((:value (hop m o)) r)
-                                       inner))
-                               nil (reverse (map vector members rs))))})))
+;; --- through a join (writ.spec.behaviour-join) ----------------------------------------
 
 (defn- join-hops
   "The hops through join j that give outcome o: one per choice of a path
@@ -357,8 +308,9 @@
   :fork-from s :fork-hop h :branches [[path step] ..] :test :value}."
   [{:keys [e] :as ctx} j o]
   (when-let [{:keys [from branches] fo :o} (bgraph/fork-of e j)]
-    (let [{:keys [test value]} (join-outcome ctx j o)
-          per (for [[b m] branches] (map #(vector % m) (branch-paths ctx b m)))
+    (let [hop #(outcome-hop ctx %1 %2)
+          {:keys [test value]} (bjoin/join-outcome e hop j o)
+          per (for [[b m] branches] (map #(vector % m) (bjoin/branch-paths e hop b m max-paths)))
           combos (reduce (fn [acc xs] (for [c acc, x xs] (conj c x))) [[]] per)]
       (for [c (take (inc max-paths) combos)]
         {:from j :o o :join true :fork-from from :fork-hop (outcome-hop ctx from fo)
@@ -518,41 +470,48 @@
                 (> (count ps) max-paths) {:walk (str "more than " max-paths " paths lead to it")}
                 :else {:paths ps}))))))
 
+(declare run-hops)
+
+(defn- guarded
+  "test guarding then, in mode :all (if it fails, the law holds) or
+  :some (it must pass)."
+  [mode test then]
+  (if (= :all mode) (list 'if test then true) (list 'and test then)))
+
+(defn- join-run
+  "Form running join hop h, the rest after it, from input x: the fork
+  step on x, each branch on its value with the step it joins, then the
+  join's combined test and value."
+  [h more x end mode n]
+  (let [{:keys [fork-from fork-hop branches test value]} h
+        r (symbol (str "r__" n))
+        f (symbol (str "f__" n))
+        ms (vec (for [i (range (count branches))] (symbol (str "m__" n "_" i))))
+        x' (symbol (str "in__" n))
+        then (list 'let [x' (value ms)] (run-hops more x' end mode (inc n)))
+        nest (reduce (fn [inner [i [path m]]]
+                       (run-hops path f (fn [y] (list 'let [(nth ms i) (list m y)] inner))
+                                 mode (+ (* 1000 n) (* 100 (inc i)))))
+                     (guarded mode (test ms) then)
+                     (reverse (map-indexed vector branches)))]
+    (list 'let [r (list fork-from x)]
+          (guarded mode ((:run fork-hop) r) (list 'let [f ((:value fork-hop) r)] nest)))))
+
 (defn- run-hops
   "Form running hops from input x to (end x'), in mode :all (each path's
   arrival meets end) or :some (one does)."
   [hops x end mode n]
-  (if-let [{:keys [from run value param conds arg root]} (first hops)]
+  (if-let [{:keys [from run value param conds arg root var hyp] :as h} (first hops)]
     (cond
-      (:join (first hops))
-      (let [{:keys [fork-from fork-hop branches test value]} (first hops)
-            r (symbol (str "r__" n))
-            f (symbol (str "f__" n))
-            ms (vec (for [i (range (count branches))] (symbol (str "m__" n "_" i))))
-            x' (symbol (str "in__" n))
-            then (list 'let [x' (value ms)] (run-hops (rest hops) x' end mode (inc n)))
-            combined (if (= :all mode) (list 'if (test ms) then true) (list 'and (test ms) then))
-            nest (reduce (fn [inner [i [path m]]]
-                           (run-hops path f (fn [y] (list 'let [(nth ms i) (list m y)] inner))
-                                     mode (+ (* 1000 n) (* 100 (inc i)))))
-                         combined
-                         (reverse (map-indexed vector branches)))
-            body (list 'let [f ((:value fork-hop) r)] nest)]
-        (list 'let [r (list fork-from x)]
-              (if (= :all mode) (list 'if ((:run fork-hop) r) body true) (list 'and ((:run fork-hop) r) body))))
-      root
-      (let [{:keys [var hyp]} (first hops)
-            next* (run-hops (rest hops) var end mode (inc n))]
-        (cond (nil? hyp) next*
-              (= :all mode) (list 'if hyp next* true)
-              :else (list 'and hyp next*)))
+      (:join h) (join-run h (rest hops) x end mode n)
+      root (let [next* (run-hops (rest hops) var end mode (inc n))]
+             (if (nil? hyp) next* (guarded mode hyp next*)))
       :else
       (let [x' (symbol (str "in__" n))
-          next* (list 'let [x' (if run (value (symbol (str "r__" n))) arg)]
-                      (run-hops (rest hops) x' end mode (inc n)))
-          test (if run (run (symbol (str "r__" n))) (cons 'and conds))]
-      (list 'let (if run [(symbol (str "r__" n)) (list from x)] [param x])
-            (if (= :all mode) (list 'if test next* true) (list 'and test next*)))))
+            r (symbol (str "r__" n))
+            next* (list 'let [x' (if run (value r) arg)] (run-hops (rest hops) x' end mode (inc n)))]
+        (list 'let (if run [r (list from x)] [param x])
+              (guarded mode (if run (run r) (cons 'and conds)) next*))))
     (end x)))
 
 (defn- binders-of

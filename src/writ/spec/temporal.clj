@@ -335,6 +335,37 @@
           (and (seq? t) (= 'any (first t))) [[out] {:any t :entered #{}}]
           :else [[out {:kind :step :step t}] t])))
 
+(defn- step-moves
+  "The moves from step s of graph: each outcome along its edge."
+  [graph s]
+  (for [[o t] (sort-by (comp str key) (get graph s))
+        :let [[ps to] (arrive s o t)]]
+    {:ps ps :to to :label [s o] :key [s o]}))
+
+(defn- join-move
+  "The move once every branch of all-node node is at its join: the join
+  gives its steps' combined outcome (combine) along its edge."
+  [graph joins combine bs]
+  (let [[_ m o] (first bs)
+        j (get-in graph [m o])
+        by (into {} (map (fn [[_ m o]] [m o]) bs))
+        jo (combine j (mapv by (:members (get joins j))))
+        t (get-in graph [j jo])]
+    (when (and jo t)
+      (let [[ps to] (arrive j jo t)]
+        [{:ps ps :to to :label [j jo] :key [j jo]}]))))
+
+(defn- branch-moves
+  "The moves of one branch, in state [k x]: enter its next step x, or
+  its running step x gives an outcome; each with :st, its next state."
+  [graph [k x]]
+  (case k
+    :enter [{:ps [{:kind :step :step x}] :st [:run x] :key [:enter x]}]
+    :run (for [[o t] (sort-by (comp str key) (get graph x))]
+           {:ps [{:kind :outcome :step x :outcome o}] :st (if (join? t) [:done x o] [:enter t])
+            :label [x o] :key [x o]})
+    :done []))
+
 (defn- moves
   "The moves a run can make from node of graph: a step, or, where steps
   run at once, the state of each branch ({:all t :bs [[:enter s] | [:run
@@ -346,36 +377,14 @@
   to give an outcome goes on by its edges."
   [graph joins combine node]
   (cond
-    (symbol? node)
-    (for [[o t] (sort-by (comp str key) (get graph node))
-          :let [[ps to] (arrive node o t)]]
-      {:ps ps :to to :label [node o] :key [node o]})
-    (:all node)
-    (let [bs (:bs node)]
-      (if (every? #(= :done (first %)) bs)
-        (let [[_ m o] (first bs)
-              j (get-in graph [m o])
-              by (into {} (map (fn [[_ m o]] [m o]) bs))
-              jo (combine j (mapv by (:members (get joins j))))
-              t (get-in graph [j jo])]
-          (when (and jo t)
-            (let [[ps to] (arrive j jo t)]
-              [{:ps ps :to to :label [j jo] :key [j jo]}])))
-        (for [[i [k x]] (map-indexed vector bs)
-              mv (case k
-                   :enter [{:ps [{:kind :step :step x}] :st [:run x] :key [:enter x]}]
-                   :run (for [[o t] (sort-by (comp str key) (get graph x))]
-                          {:ps [{:kind :outcome :step x :outcome o}] :st (if (join? t) [:done x o] [:enter t])
-                           :label [x o] :key [x o]})
-                   :done [])]
-          (-> mv (dissoc :st) (assoc :to (assoc-in node [:bs i] (:st mv)))))))
-    (:any node)
-    (concat (for [b (rest (:any node)) :when (not (contains? (:entered node) b))]
-              {:ps [{:kind :step :step b}] :to (update node :entered conj b) :key [:enter b]})
-            (for [b (sort (:entered node))
-                  [o t] (sort-by (comp str key) (get graph b))
-                  :let [[ps to] (arrive b o t)]]
-              {:ps ps :to to :label [b o] :key [b o]}))))
+    (symbol? node) (step-moves graph node)
+    (and (:all node) (every? #(= :done (first %)) (:bs node))) (join-move graph joins combine (:bs node))
+    (:all node) (for [[i b] (map-indexed vector (:bs node))
+                      mv (branch-moves graph b)]
+                  (-> mv (dissoc :st) (assoc :to (assoc-in node [:bs i] (:st mv)))))
+    (:any node) (concat (for [b (rest (:any node)) :when (not (contains? (:entered node) b))]
+                          {:ps [{:kind :step :step b}] :to (update node :entered conj b) :key [:enter b]})
+                        (mapcat #(step-moves graph %) (sort (:entered node))))))
 
 (defn- move-outcomes
   "The monitors p may be in after the positions ps of a move from st,
