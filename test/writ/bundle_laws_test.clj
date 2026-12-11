@@ -177,6 +177,11 @@
     (testing "a law the spec does not give"
       (let [v (bundle/verify (reidentify (assoc-in b [:statuses 'made-up-law] :tested)))]
         (is (refused-naming? v 'made-up-law) (pr-str v))))
+    (testing "runtime evidence of a law the check did not find so"
+      (let [law (:law (first (:laws b)))
+            v (bundle/verify (reidentify (update b :runtime-evidence conj {:law law :status :witnessed :witness {}})))]
+        (is (seq (:runtime-evidence b)) (pr-str (:runtime-evidence b)))
+        (is (refused-naming? v law) (pr-str v))))
     (testing "a law left only tested is reported so"
       (let [v (bundle/verify b)]
         (is (= (get (:statuses b) unproved) (get (:statuses v) unproved)))))))

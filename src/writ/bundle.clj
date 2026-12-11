@@ -494,6 +494,10 @@
         (first (for [[n status] (sort-by (comp str key) statuses)
                      :when (and (= :proved status) (not (contains? entries n)))]
                  (refuse n (str "the bundle says law " n " is proved but holds no proof of it"))))
+        ;; runtime evidence is of a law the check ran and did not prove
+        (first (for [{n :law} (:runtime-evidence bundle)
+                     :when (contains? #{nil :proved} (get statuses n))]
+                 (refuse n (str "the bundle lists runtime evidence of law " n " the check did not find"))))
         ;; an alias states its law as the law it is an alias of does, up
         ;; to the names of its bound variables
         (first (for [e (:laws bundle)
