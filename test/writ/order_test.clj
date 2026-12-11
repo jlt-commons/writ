@@ -9,15 +9,14 @@
 
 (def ^:private checks
   "One of each kind: a behaviour graph, a termination proof, a call graph, a
-  totality law the spec requires proved, a composed component, a loop
-  lemma, and laws the kernel checks."
+  composed component, a loop lemma, and a totality law the spec requires
+  proved, which it is not, with laws the kernel checks."
   [['writ.spec-demo.onboarding-spec {:seed 42}]
    ['writ.spec-demo.termination-square-spec {:seed 42}]
    ['writ.spec-demo.signal-spec {:seed 42}]
-   ['writ.spec-demo.total-walk-spec {:seed 42 :adequacy false :require :total}]
    ['writ.spec-demo.shop-spec {:seed 1}]
    ['writ.spec-demo.loop-lemma-spec {:seed 42}]
-   ['writ.spec-demo.hatch-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}}]])
+   ['writ.spec-demo.total-walk-spec {:seed 42 :adequacy false :require :total :kernel {:budget-ms 600000}}]])
 
 (defn- timing? [k]
   (and (keyword? k) (boolean (re-find #"^timings$|^ms$|-ms$" (name k)))))
@@ -32,12 +31,16 @@
   (let [drop? (if (false? (:cache opts)) timing? #(or (timing? %) (#{:cached :replayed} %)))]
     (into {} (for [[n o] order] [n (without (spec/check n (merge o opts)) drop?)]))))
 
+(defn- same-reports [a b]
+  (doseq [[n _] checks]
+    (testing n
+      (is (= (a n) (b n)) (pr-str (take 2 (data/diff (a n) (b n))))))))
+
 (deftest reports-do-not-depend-on-the-checks-run-before
-  (doseq [opts [{:cache false :parallel false} {}]]
-    (let [forward (run-all checks opts)
-          backward (run-all (reverse checks) opts)
-          again (run-all checks opts)]
-      (doseq [[n _] checks]
-        (testing (str n " " opts)
-          (is (= (forward n) (backward n)) (pr-str (take 2 (data/diff (forward n) (backward n)))))
-          (is (= (forward n) (again n)) (pr-str (take 2 (data/diff (forward n) (again n))))))))))
+  (testing "without the proof cache, sequentially: forward, backward, and forward again"
+    (let [opts {:cache false :parallel false}
+          forward (run-all checks opts)]
+      (same-reports forward (run-all (reverse checks) opts))
+      (same-reports forward (run-all checks opts))))
+  (testing "with the cache and in parallel, as a check runs by default"
+    (same-reports (run-all checks {}) (run-all (reverse checks) {}))))

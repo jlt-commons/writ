@@ -41,7 +41,7 @@
     writ.lean.clj-core-conformance-test 180, writ.lean.clj-model-colls-test 170,
     writ.lean.clj-model-sources-test 140, writ.lean.clj-model-test 140,
     writ.starved-test 430, writ.prove-test 320, writ.proof-test 190, writ.spec-test 180,
-    writ.graph-test 170, writ.compose-test 125})
+    writ.graph-test 170, writ.compose-test 125, writ.order-test 200})
 
 (def ^:private lean-ns?
   "A namespace that admits Lean's Init (writ.kernel.init-env), half a minute or more of work a
