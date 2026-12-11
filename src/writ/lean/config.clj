@@ -37,6 +37,18 @@
     (when (> (System/nanoTime) d)
       (throw (ex-info "the proof's time budget ran out" {:kind :writ.lean/budget})))))
 
+(defn off-the-clock
+  "f's value, run with no deadline; the deadline is then moved on by the time f took, so work
+  that is not the proof's own (a model's lemmas, made once for every check) is not charged to
+  its budget."
+  [f]
+  (if-let [d *deadline*]
+    (let [t0 (System/nanoTime)
+          v (binding [*deadline* nil] (f))]
+      (set! *deadline* (+ d (- (System/nanoTime) t0)))
+      v)
+    (f)))
+
 ;; --- the surface elaborator ----------------------------------------------------------
 
 (def ^:dynamic *lean-matchers*

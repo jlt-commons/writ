@@ -12,6 +12,8 @@
             [writ.canonical :as canonical]
             [writ.hash]
             [writ.lean.clj-model.laws :as kl]
+            [writ.lean.clj-model.proof :as proof]
+            [writ.lean.env :as env]
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec-demo.kernel-consts]
@@ -277,12 +279,39 @@
         rs [{:law 'a-map :status :proved :prop '(forall [m (Map Keyword Int)] (map? m))}
             {:law 'a-tree :status :proved :prop '(forall [t Tree] (keyword? (first t)))}
             {:law 'any :status :proved :prop '(forall [x Any] (some? x))}]
-        {:keys [results evidence]} (kl/check-laws K rs tenv {})]
+        {:keys [results evidence]} (kl/check-laws K rs tenv budget)]
     (is (every? #(= :kernel-checked (get-in % [:kernel :status])) results) (pr-str (map :kernel results)))
     (testing "the export carries the codecs' inductives and encoders, and writ.bundle.kernel
               admits them on Init and holds each theorem to its conformance statement"
       (is (= {:ok true :kernel-checked '[a-map a-tree any]}
              ((requiring-resolve 'writ.bundle.kernel/verify) evidence '#{a-map a-tree any}))))))
+
+;; ── The session's base ───────────────────────────────────────────────────────────────
+
+(deftest a-models-lemmas-are-made-once-for-every-check
+  (kl/ensure-session!)
+  (let [base @#'kl/base-env
+        p (list 'forall '[a Nat, b Nat] (list '= (list (f 'add) 'a 'b) (list (f 'add) 'b 'a)))
+        rs [{:law 'add-commutes :status :proved :prop p}]
+        made (atom [])
+        orig @#'proof/with-op-lemmas
+        run #(with-redefs [proof/with-op-lemmas (fn [env ops] (swap! made into ops) (orig env ops))]
+               (kl/check-laws K rs {} budget))
+        verdicts (fn [r] (map #(dissoc (:kernel %) :ms) (:results r)))
+        _ (reset! base @@#'kl/model-env)
+        cold (run)
+        made-cold @made
+        _ (reset! made [])
+        warm (run)]
+    (testing "the first check makes the model's lemmas in the session's base"
+      (is (some #{"CljM.add"} made-cold) (pr-str made-cold))
+      (is (contains? (env/get-extension @base :clj-model-lemmas {}) "CljM.add")))
+    (testing "a later check takes them from there"
+      (is (empty? @made) (pr-str @made)))
+    (testing "with the same verdict and evidence"
+      (is (= [:kernel-checked] (map :status (verdicts cold))))
+      (is (= (verdicts cold) (verdicts warm)))
+      (is (= (:evidence cold) (:evidence warm))))))
 
 ;; ── Graph, step and termination laws ───────────────────────────────────────────────────
 
@@ -297,7 +326,7 @@
             {:law 'g:s:add->t :status :proved :step-of 'g :prop '(exists [a Nat] (= a 3))}
             {:law 'f:keeps-requires :status :proved :guard-law true :total true
              :prop (list 'forall '[a Nat] (list 'vector? [(list (f 'add) 'a 'a)]))}]
-        by (into {} (map (juxt :law :kernel)) (:results (kl/check-laws K rs {} {})))]
+        by (into {} (map (juxt :law :kernel)) (:results (kl/check-laws K rs {} budget)))]
     (testing "a graph obligation, a guard's cases, a termination obligation and a law with a
               hypothesis witness are each checked as the law they state"
       (doseq [l '[g:s:add g:s:add:cases add:decreases:1 held-at]]
@@ -309,7 +338,7 @@
       (is (re-find #":requires" (:detail (by 'f:keeps-requires)))))))
 
 (deftest a-check-takes-its-graph-obligations-and-refinements
-  (let [r (spec/check 'writ.spec-demo.account-spec {:seed 1 :kernel true})
+  (let [r (spec/check 'writ.spec-demo.account-spec {:seed 1 :kernel budget})
         by (into {} (map (juxt :law identity)) (:laws r))
         k #(:kernel (by %))]
     (testing "a law over a refinement of the spec (its predicate a form in the check's type env)"
@@ -410,7 +439,7 @@
   (str (System/getProperty "java.io.tmpdir") "/writ-kernel-laws-" (System/nanoTime) ".bundle"))
 
 (def ^:private report
-  (delay (spec/check 'writ.spec-demo.kernel-laws-spec {:kernel true :bundle bundle-path})))
+  (delay (spec/check 'writ.spec-demo.kernel-laws-spec {:kernel budget :bundle bundle-path})))
 
 (deftest a-check-reports-each-law-the-kernel-checked
   (let [by (into {} (map (juxt :law identity)) (:laws @report))
@@ -451,7 +480,7 @@
       (is (not (contains? plain :kernel))))))
 
 (deftest attempt-proved-takes-only-the-proved-laws
-  (let [r (spec/check 'writ.spec-demo.kernel-laws-spec {:kernel {:attempt :proved}})
+  (let [r (spec/check 'writ.spec-demo.kernel-laws-spec {:kernel (merge budget {:attempt :proved})})
         by (into {} (map (juxt :law :kernel)) (:laws r))]
     (is (= [:not-checked :not-proved] ((juxt :status :reason) (by 'a-label-is-a-string))))
     (is (= {:checked 3 :tested-checked 0 :laws 6 :not-checked {:not-proved 2 :script-failed 1}
@@ -463,7 +492,7 @@
 
 (deftest a-law-writ-did-not-hold-is-not-attempted
   (kl/ensure-session!)
-  (let [{:keys [results]} (kl/check-laws K [{:law 'broken :status :failed :prop '(forall [x Nat] (= x x))}] {} {})]
+  (let [{:keys [results]} (kl/check-laws K [{:law 'broken :status :failed :prop '(forall [x Nat] (= x x))}] {} budget)]
     (is (= [:not-checked :not-attempted] ((juxt :status :reason) (:kernel (first results)))))))
 
 (defn- reid [b] (assoc b :id (canonical/content-id (dissoc b :id))))
@@ -576,7 +605,7 @@
 
 (def ^:private total-report
   (delay (spec/check 'writ.spec-demo.kernel-total-spec
-                     {:adequacy false :kernel true :bundle total-bundle-path})))
+                     {:adequacy false :kernel budget :bundle total-bundle-path})))
 
 (deftest a-kernel-checked-totality-law-meets-require-total
   (testing "without the kernel, two fns writ only tested fail :require :total"
@@ -598,7 +627,7 @@
       (is (str/includes? (:message r) "6 of 6 signed fns proved total (2 by the kernel, though writ only tested them: double-all, label)")
           (:message r))))
   (testing "a kernel that does not take them leaves them unmet"
-    (let [r (spec/check 'writ.spec-demo.kernel-total-spec {:adequacy false :kernel {:attempt :proved}})]
+    (let [r (spec/check 'writ.spec-demo.kernel-total-spec {:adequacy false :kernel (merge budget {:attempt :proved})})]
       (is (not (:ok r)))
       (is (= :unproved (:status (first (filter #(= 'label:total (:law %)) (:laws r)))))))))
 
@@ -659,7 +688,7 @@
       (is (= :script-failed (:reason r)) (pr-str r))))
   (testing "its evidence is checked again by the bundle's verifier"
     (let [prop (list 'forall '[p (-> Nat Bool), xs (List Nat)] (list 'every? 'p (list keep-where 'p 'xs)))
-          {:keys [results evidence]} (kl/check-laws K [{:law 'kept :status :tested :prop prop}] {} {})]
+          {:keys [results evidence]} (kl/check-laws K [{:law 'kept :status :tested :prop prop}] {} budget)]
       (is (= :kernel-checked (get-in (first results) [:kernel :status])) (pr-str (:kernel (first results))))
       (is (= {:ok true :kernel-checked ['kept]}
              ((requiring-resolve 'writ.bundle.kernel/verify) evidence #{'kept}))))))
@@ -667,7 +696,7 @@
 ;; ── A component's :requires kept at each call ──────────────────────────────────────────
 
 (deftest a-components-requires-kept-at-each-call-is-checked
-  (let [r (spec/check 'writ.spec-demo.wallet-spec {:seed 1 :kernel true})
+  (let [r (spec/check 'writ.spec-demo.wallet-spec {:seed 1 :kernel budget})
         by (into {} (map (juxt :law identity)) (:laws r))]
     (testing "a call that meets spend's :requires on every input"
       (is (= :kernel-checked (get-in (by 'pay-one:keeps-requires) [:kernel :status]))
@@ -680,6 +709,6 @@
           prop '(forall [p Int, amt Nat] (vector? [(writ.spec-demo.wallet/pay p amt)]))
           {:keys [results]} (kl/check-laws 'writ.spec-demo.wallet-spec
                                            [{:law 'pay:keeps-requires :status :tested :guard-law true :total true :prop prop}]
-                                           {} {:writ.spec/components cs})]
+                                           {} (merge budget {:writ.spec/components cs}))]
       (is (= [:not-checked :script-failed] ((juxt :status :reason) (:kernel (first results))))
           (pr-str (:kernel (first results)))))))
