@@ -13,7 +13,7 @@
   (let [nm (symbol (str "writ.graph-util.g" (swap! n inc) "-spec"))]
     (try
       (binding [*ns* *ns*]
-        (eval `(do (ns ~nm (:require [writ.spec :refer [~'spec ~'ann ~'graph ~'refine ~'data]]))
+        (eval `(do (ns ~nm (:require [writ.spec :refer [~'spec ~'ann ~'graph ~'refine ~'data ~'when ~'changes ~'by]]))
                    (~'spec ~'writ.nothing)
                    ~@forms)))
       (:graph-error (get @spec/registry nm))
@@ -25,7 +25,7 @@
   [& forms]
   (let [nm (symbol (str "writ.graph-util.g" (swap! n inc) "-spec"))]
     (binding [*ns* *ns*]
-      (eval `(do (ns ~nm (:require [writ.spec :refer [~'spec ~'ann ~'graph ~'refine ~'data]]))
+      (eval `(do (ns ~nm (:require [writ.spec :refer [~'spec ~'ann ~'graph ~'refine ~'data ~'when ~'changes ~'by]]))
                  (~'spec ~'writ.nothing)
                  ~@forms)))
     (first (:graphs (get @spec/registry nm)))))
@@ -35,7 +35,7 @@
   [& forms]
   (let [nm (symbol (str "writ.graph-util.g" (swap! n inc) "-spec"))]
     (binding [*ns* *ns*]
-      (eval `(do (ns ~nm (:require [writ.spec :refer [~'spec ~'ann ~'graph ~'refine ~'data]]))
+      (eval `(do (ns ~nm (:require [writ.spec :refer [~'spec ~'ann ~'graph ~'refine ~'data ~'when ~'changes ~'by]]))
                  (~'spec ~'writ.nothing)
                  ~@forms)))
     (get @spec/registry nm)))

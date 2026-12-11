@@ -1,7 +1,7 @@
 (ns writ.spec-demo.parcel-spec
   "States that are a record with a status and amounts that must agree: a
   random record is rarely one, so its values are built to fit."
-  (:require [writ.spec :refer [spec ann refine graph law]]))
+  (:require [writ.spec :refer [spec ann refine graph law when changes]]))
 
 (spec writ.spec-demo.parcel)
 
@@ -18,9 +18,9 @@
 
 (ann pay [Parcel Nat -> Parcel])
 
-(ann pay [Placed Nat -> Paid]
-  {:changes [:status :paid]
-   :when (fn [o amt] (= amt (:total o)))})
+(ann pay [Placed Nat -> Paid])
+(when [Placed pay] (fn [o amt] (= amt (:total o))))
+(changes [Placed pay] [:status :paid])
 
 (graph {:final [Paid], :start [Placed {:status :placed, :total 30, :paid 0, :refunded 0}]})
 

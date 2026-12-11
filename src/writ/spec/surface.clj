@@ -139,7 +139,7 @@
             (assoc law :raw-prop raw :pending (ex-message e))
             (throw (ex-info (str (ex-message e) ", in law `" (:name law) "`") (ex-data e)))))))))
 
-(declare derive-graph members state-name)
+(declare derive-graph members state-name with-type-steps)
 
 (defn default-graph-name
   "The name of a state graph that gives none: its target's last part."
@@ -206,6 +206,13 @@
   the spec is checked, since the forms that complete it may come later."
   [e]
   (let [decl (into (set (map :name (:refines e))) (map second (:data e)))
+        ;; the step forms give the anns' edges; one that fails leaves the
+        ;; graph unmade, said when the spec is checked
+        [e step-error] (try [(with-type-steps e (-> decl
+                                                    (into (map :name (:writ.spec/uses-refines e)))
+                                                    (into (map second (:writ.spec/uses-data e)))))
+                             nil]
+                            (catch clojure.lang.ExceptionInfo x [e (ex-message x)]))
         e (update e :anns merge
                   (into {} (for [[f cls] (:clauses e)
                                  :let [sigs (distinct (map #(clause-sig decl %) cls))
@@ -215,7 +222,8 @@
                              [f (cond-> (join-sigs sigs)
                                   (< 1 (count typed)) (assoc :clauses (vec typed)))])))
         e (update e :laws (fn [ls] (mapv #(if (:pending %) (resolve-law % (:anns e)) %) ls)))]
-    (try (let [g (derive-graph e)
+    (try (let [_ (when step-error (fail! step-error))
+               g (derive-graph e)
                ;; an `at` of a type is an invariant of that state of the graph
                invs (vec (for [[t b p] (:state-ats e)]
                            [(or (first g) (default-graph-name e)) (state-name t) b p t]))
@@ -230,7 +238,8 @@
   {:calls :calls :flow :flows :value-graph :value-graphs :state-rule :state-rules :state-at :state-ats
    :loop-spec :loop-specs :question :questions :assume-law :assumptions :reject :rejects
    :effects :effects :fake :fakes :shell-law :shell-laws :fault :faults :recorded :recordings :runner :runners
-   :outcomes :behaviour-outcomes :step-law :behaviour-step-laws :pattern :behaviour-patterns})
+   :outcomes :behaviour-outcomes :step-law :behaviour-step-laws :pattern :behaviour-patterns
+   :type-step :type-steps :step-map :behaviour-step-maps :step-state :behaviour-step-states})
 
 (defn- register-refine
   "e with refinement v: one the spec writes stands over a constructor's."
@@ -320,7 +329,7 @@
   (swap! registry update spec-ns
          (fn [e]
            (cond-> (register-one e k v)
-             (contains? #{:clause :graph-rules :refine :brand :data :value-graph :state-rule :state-at} k)
+             (contains? #{:clause :graph-rules :refine :brand :data :value-graph :state-rule :state-at :type-step} k)
              rederive)))
   nil)
 
@@ -696,6 +705,114 @@
           {:keys [edge] :as c} cls
           :when (and (step? c) (not (and (empty? edge) (wide? c))))]
       [f c])))
+
+;; --- the step forms of a graph of types: when, changes, by ----------------------------
+
+(defn step-label
+  "How a step form names itself in a message: `when withdraw`, `changes
+  [Open withdraw]`."
+  [kind step]
+  (str "`" (name kind) " " (if (vector? step) (str "[" (str/join " " step) "]") step) "`"))
+
+(defn- step-fn-of [step] (if (vector? step) (second step) step))
+
+(defn- base-name [f] (or (first (arity/split-name f)) f))
+
+(defn- step-guard!
+  "Fail unless guard g of form `where` is (fn [state arg ...] test)
+  taking the fn's n arguments, or the name of a fn."
+  [where g n]
+  ;; any other shape is the graph's to refuse, as for any guard
+  (when (and (seq? g) (= 'fn (first g)) (= 3 (count g)) (vector? (second g))
+             (not= n (count (second g))))
+    (fail! where ": the guard takes the fn's " n " argument(s), in the fn's order, the state"
+           " among them; had " (pr-str (second g)))))
+
+(defn- per-target!
+  "Fail unless map m of form `where` keys only targets ts of the step of f."
+  [where f ts m]
+  (doseq [t (keys m)]
+    (when-not (contains? ts t)
+      (fail! where " names " (pr-str t) ", which `" f "` does not land in; its targets are "
+             (str/join ", " (map pr-str (sort-by str ts)))))))
+
+(defn- check-step-guard!
+  "Fail unless guard w of the step forms of f (labelled by its form ws),
+  for a fn of n arguments landing in ts, is well formed."
+  [f ws w n ts]
+  (if (map? w)
+    (do (when-not (seq w) (fail! (step-label :when ws) " gives no guard"))
+        (per-target! (step-label :when ws) f ts w)
+        (doseq [g (vals w)] (step-guard! (step-label :when ws) g n)))
+    (when w (step-guard! (step-label :when ws) w n))))
+
+(defn- check-per-target!
+  "Fail where a frame or a set of roles is given per target without the
+  step's cases, or for a target the guard map w gives no guard."
+  [w per-target]
+  (doseq [[what lbl x] per-target :when (map? x)]
+    (when-not (map? w)
+      (fail! lbl ": a " what " per target needs the step's cases,"
+             " a `when` that maps each target to its guard"))
+    (doseq [t (keys x) :when (not (contains? w t))]
+      (fail! lbl " names " (pr-str t) ", which the step's `when` gives no guard"))))
+
+(defn- type-step-edge
+  "The edge options of ann clause {:keys [sig]} of f that its step forms
+  ops, each [kind step v opts], give: a guard and its :else, the step's
+  :cases when the guard is a map of targets, its frame and its roles."
+  [f {:keys [sig]} ops]
+  (doseq [[k xs] (group-by first ops) :when (next xs)]
+    (fail! (step-label k (second (first xs))) ": `" f "` has two `" (name k) "`s for one step;"
+           " give one, a map of its targets for a step of cases"))
+  (let [{[[_ ws w {el :else}]] :when [[_ cs ch]] :changes [[_ bs by]] :by} (group-by first ops)
+        per (fn [x t] (if (map? x) (get x t) x))]
+    (check-step-guard! f ws w (count (:params sig)) (set (members (:ret sig))))
+    (check-per-target! w [["frame" (when ch (step-label :changes cs)) ch]
+                          ["set of roles" (when by (step-label :by bs)) by]])
+    (when (and (some? el) (not (or (= :keep el) (simple-sym? el))))
+      (fail! (step-label :when ws) ": :else is :keep, the state unchanged when the guard fails,"
+             " or the state it lands in instead; had " (pr-str el)))
+    (if (map? w)
+      {:cases (vec (for [[t g] w]
+                     (cond-> {:when g :to t}
+                       (some? (per ch t)) (assoc :changes (per ch t))
+                       (some? (per by t)) (assoc :by (per by t)))))}
+      (cond-> {}
+        w (assoc :when w)
+        (some? el) (assoc :else el)
+        ch (assoc :changes ch)
+        by (assoc :by by)))))
+
+(declare step-clauses)
+
+(defn- with-type-steps
+  "e with each ann clause's edge options the step forms (`when`,
+  `changes`, `by`) give it.  A form names a step by its fn, every ann of
+  it that is a step, or [State fn], the ann that steps from State; one
+  that names no step fails."
+  [e decl]
+  (let [e (update e :clauses update-vals (fn [cls] (mapv #(assoc % :edge {}) cls)))
+        ops (:type-steps e)
+        natural (set (for [[f c] (step-clauses e decl)] [f (:sig c)]))
+        src-of (fn [sig] (set (members (nth (:params sig) (state-param decl (:params sig))))))
+        names? (fn [[_ step] f c]
+                 (and (= (step-fn-of step) (base-name f))
+                      (or (symbol? step) (contains? (src-of (:sig c)) (first step)))
+                      ;; a signature over the states' base is not the step, unless
+                      ;; the fn has no other
+                      (or (contains? natural [f (:sig c)])
+                          (not-any? (fn [[g _]] (= (base-name g) (step-fn-of step))) natural))))
+        named (fn [f c] (filter #(names? % f c) ops))]
+    (doseq [[k step :as op] ops
+            :when (not-any? (fn [[f cls]] (some #(names? op f %) cls)) (:clauses e))]
+      (fail! (step-label k step) " names no step of the graph: no `ann` of `" (step-fn-of step) "` steps"
+             (if (vector? step) (str " from " (first step)) " from a state")))
+    (update e :clauses
+            (fn [cs] (into {} (for [[f cls] cs]
+                                [f (mapv #(let [os (named f %)]
+                                            (if (seq os) (assoc % :edge (type-step-edge f % os)) %))
+                                         cls)]))))))
 
 (defn- edge-value
   "What an edge maps to: its target states, or its guard and frame with

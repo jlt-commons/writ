@@ -32,8 +32,8 @@
     (is (contains? ids "frame.membership.fresh.award"))))
 
 (deftest changes-names-keywords
-  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A] {:changes :x})))
-                     ":changes is a vector of the keys the step may change")))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(changes f :x)))
+                     "`changes f` takes the keys of a record state the step may change")))
 
 (deftest changes-needs-a-record-state-with-those-keys
   (let [r (spec/check 'writ.spec-demo.frame-tuple-spec {:seed 42})]

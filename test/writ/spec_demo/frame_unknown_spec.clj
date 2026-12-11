@@ -1,6 +1,6 @@
 (ns writ.spec-demo.frame-unknown-spec
   "A frame naming a key the record does not have."
-  (:require [writ.spec :refer [spec ann refine graph law]]))
+  (:require [writ.spec :refer [spec ann refine graph law changes]]))
 
 (spec writ.spec-demo.member {:test false})
 
@@ -10,11 +10,11 @@
 (refine Pos    [n Nat] (pos? n))
 
 (ann join     [Nat String -> Member])
-(ann award [Fresh Pos -> Active]
-  {:changes [:pointz]})
+(ann award [Fresh Pos -> Active])
+(changes [Fresh award] [:pointz])
 
-(ann award [Active Nat -> Active]
-  {:changes [:points]})
+(ann award [Active Nat -> Active])
+(changes [Active award] [:points])
 (ann nickname [Member -> String])
 
 (graph {:name membership})

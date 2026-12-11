@@ -1,6 +1,6 @@
 (ns writ.spec-demo.till-spec
   "Who may take a step and when: a role and a guard of the edge's own."
-  (:require [writ.spec :refer [spec ann refine graph law]]))
+  (:require [writ.spec :refer [spec ann refine graph law when by]]))
 
 (spec writ.spec-demo.till)
 
@@ -8,9 +8,9 @@
 (refine User [u {:id Nat, :role Role}] true)
 (refine Open [t (Tuple Keyword Nat)] (= :Open (first t)))
 
-(ann pay-in [Open User Nat -> Open]
-  {:by #{:clerk :owner}
-   :when (fn [t u amt] (and (pos? amt) (<= amt 100)))})
+(ann pay-in [Open User Nat -> Open])
+(when pay-in (fn [t u amt] (and (pos? amt) (<= amt 100))))
+(by pay-in #{:clerk :owner})
 
 (graph {:actors {:type User, :role :role}, :final [Open], :start [Open [:Open 0]]})
 
