@@ -1578,6 +1578,19 @@ what the check said of every law; a law only tested carries no proof. So
 verify runs project code, like a check: run it only where you would run the
 check, and with the project on the classpath.
 
+Verify also checks each assumption the bundle says held again: an assumed
+signature must resolve outside the target, and an assumption law must stay
+off the target and pass its trials again, seeded as the check's were; one
+that does not is refused (`:assumption-failed`). Trials are not proof, so the
+result lists every assumption under `:trusted`, with the laws resting on it.
+A behaviour spec over a nested spec carries that spec's own bundle under
+`:nested`, verified with it; a missing, extra or forged one, or one whose
+check failed a law, is refused (`:nested-mismatch`, `:nested-rejected`,
+`:nested-failed`), and so is a used spec's bundle whose check failed a law
+(`:dependency-failed`). A proof's `:hint`, `:fuel` and cited lemmas are not
+compared with a fresh check: replay runs no search, so they cannot make a
+wrong proof pass; each cited lemma must itself be verified.
+
 ## Reading a report
 
 Only `:ok` (the check's exit status) says pass or fail. The first line
