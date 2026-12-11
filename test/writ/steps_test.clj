@@ -42,8 +42,8 @@
     (is (= {:green {'[tick] #{:red}}} (:edges m)))))
 
 (deftest a-guarded-step-keeps-its-state-or-goes-to-its-else
-  (let [[_ m] (apply graph-of (concat lights '[(ann stop [Green Nat -> Red]
-                                                  {:when (fn [l n] (pos? n)) :else Yellow})]))]
+  (let [[_ m] (apply graph-of (concat lights '[(ann stop [Green Nat -> Red])
+                                                (when stop (fn [l n] (pos? n)) :else Yellow)]))]
     (is (= {:to #{:red} :when '(fn [l n] (pos? n)) :else :yellow} (get-in m [:edges :green '[stop Nat]])))))
 
 (deftest a-fn-of-several-anns-is-checked-by-the-one-a-call-fits

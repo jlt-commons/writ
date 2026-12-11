@@ -9,9 +9,16 @@
   of the step's value.  Both range over the driver's input, :in, and name
   the target's fns and the spec's predicates only."
   (:require [clojure.walk :as walk]
-            [writ.spec.behaviour-graph :refer [ctor-of nested? pred-fn-form spec-of step-fns]]
+            [writ.spec.behaviour-graph :as bgraph :refer [ctor-of nested? pred-fn-form spec-of step-fns]]
             [writ.spec.returns :as returns]
             [writ.spec.routing :as routing]))
+
+(defn defns-of
+  "The lowered defns of e's target that its graph is read against: the
+  target's own, with each step a `step` form maps to other fns read as a
+  fn of its own (writ.spec.behaviour-graph/with-step-maps)."
+  [e]
+  (bgraph/with-step-maps e (returns/target-defns (:target e))))
 
 (defn entry-type
   "The type of the input the graph starts from: :in, or the first step's
@@ -51,7 +58,7 @@
   outcome o, by the conds of its return paths tagged o; nil when none
   writ reads, or the step takes other than one argument."
   [{:keys [e]} c o]
-  (let [defns (returns/target-defns (:target e))
+  (let [defns (defns-of e)
         called (returns/step-of c)
         [param :as ps] (returns/params-of defns called)
         own (filter #(and (= o (:tag %)) (not (:call %)))
@@ -81,7 +88,7 @@
   (gives-from)."
   [{:keys [e gname preds routing] :as ctx}]
   (let [d (:fn routing)
-        [param :as ps] (when d (returns/params-of (returns/target-defns (:target e)) d))
+        [param :as ps] (when d (returns/params-of (defns-of e) d))
         by-step (group-by :from (:laws routing))]
     (when (= 1 (count ps))
       (for [[step ls] (sort-by (comp str key) by-step)
@@ -107,7 +114,7 @@
   `g:step:o#passes`, `.k` where an edge has several."
   [{:keys [e gname preds routing] :as ctx}]
   (let [d (:fn routing)
-        [param :as ps] (when d (returns/params-of (returns/target-defns (:target e)) d))
+        [param :as ps] (when d (returns/params-of (defns-of e) d))
         by-edge (group-by (juxt :from :outcome) (:passes routing))]
     (when (= 1 (count ps))
       (for [[[step o] ls] (sort-by (comp str key) by-edge)

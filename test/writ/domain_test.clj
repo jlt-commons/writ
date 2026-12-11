@@ -71,12 +71,12 @@
     (is (has? r "never fails on its own"))))
 
 (deftest a-guarded-edge-is-checked-for-shape
-  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A] {:when true})))
-                     ":when (fn [state arg ...] test)"))
-  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A Nat -> A] {:when (fn [s] true)})))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(when f true)))
+                     "takes a guard, (fn [state arg ...] test)"))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A Nat -> A]) '(when f (fn [s] true))))
                      "takes the fn's 2 argument(s)"))
-  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A] {:else :keep})))
-                     ":else says what a refused step does, so it needs :when")))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A -> A]) '(when f {A (fn [a] true)} :else A)))
+                     ":else goes with one guard")))
 
 ;; --- open questions ---------------------------------------------------------------
 

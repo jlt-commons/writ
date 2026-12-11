@@ -1,7 +1,7 @@
 (ns writ.spec-demo.member-frame-spec
   "The member graph with frames: an award changes a member's points and
   nothing else."
-  (:require [writ.spec :refer [spec ann refine graph law]]))
+  (:require [writ.spec :refer [spec ann refine graph law changes]]))
 
 (spec writ.spec-demo.member)
 
@@ -11,11 +11,11 @@
 (refine Pos    [n Nat] (pos? n))
 
 (ann join     [Nat String -> Member])
-(ann award [Fresh Pos -> Active]
-  {:changes [:points]})
+(ann award [Fresh Pos -> Active])
+(changes [Fresh award] [:points])
 
-(ann award [Active Nat -> Active]
-  {:changes [:points]})
+(ann award [Active Nat -> Active])
+(changes [Active award] [:points])
 (ann nickname [Member -> String])
 
 (graph {:name membership})

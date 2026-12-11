@@ -56,6 +56,7 @@
   (:require [clojure.walk :as walk]
             [clojure.string :as str]
             [clojure.test]
+            [writ.arity :as arity]
             [writ.data :as dt]
             [writ.family :as fam]
             [writ.kind :as kind]
@@ -82,13 +83,24 @@
             [writ.spec.recorded :as recorded-ns]
             [writ.spec.values :as values]
             [writ.spec.behaviour :as behaviour]
+            [writ.spec.behaviour-split :as split]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-plan :as behaviour-plan]
             [writ.spec.temporal :as temporal]))
 
 ;; --- when: a step law in a behaviour spec, clojure.core/when anywhere else ------
 
-(declare step-law-form)
+(declare step-law-form type-step-form type-step-name?)
+
+(defn- names-type-step?
+  "Does (when test ...) in spec e, at the top level, name a step of its
+  graph of types: [State fn], a fn some ann gives, or a name nothing
+  resolves (an ann still to come)?"
+  [e test env]
+  (and (empty? env) e (not (bgraph/behaviour? e)) (type-step-name? test)
+       (or (vector? test)
+           (some #(= test (or (first (arity/split-name %)) %)) (keys (:clauses e)))
+           (nil? (resolve test)))))
 
 (defmacro when
   "In a behaviour spec, at its top level, a guard on a step's edges: the
@@ -100,16 +112,31 @@
 
   A law, `g:step:outcome:when`, over the inputs that reach the step: one
   that gives the outcome while the guard is false is a counterexample.
-  Anywhere else, inside a fn or outside a behaviour spec, it is
+
+  In a spec whose graph's states are types, the guard of a step: the
+  step is taken only where it holds of the fn's arguments, (fn [state
+  arg ...] test) in the fn's order, and elsewhere it is refused and
+  keeps the state, or lands in the :else state.  A map of the step's
+  targets to guards makes a step of cases.  The step is named by its fn,
+  or [State fn] for the ann that steps from State:
+
+    (when withdraw (fn [a amt] (<= amt (second a))))
+    (when [Green stop] (fn [l n] (pos? n)) :else Yellow)
+    (when withdraw {Open covered?, Overdrawn short?})
+
+  Anywhere else, inside a fn or outside a spec's top level, it is
   clojure.core/when, so a spec that refers it loses nothing."
   [test & body]
   (let [e (get @surface/registry (ns-name *ns*))
         step? (and (empty? &env) (= 1 (count body)) (simple-sym? test) (bgraph/behaviour? e)
                    (or (and (map? (first body)) (seq (first body)) (every? keyword? (keys (first body))))
-                       (some #(= test (first %)) (:behaviour-graph e))))]
-    (if step?
-      (step-law-form :when test (first body))
-      `(clojure.core/when ~test ~@body))))
+                       (some #(= test (first %)) (:behaviour-graph e))))
+        type-step? (and (names-type-step? e test &env)
+                        (or (= 1 (count body)) (and (= 3 (count body)) (= :else (second body)))))]
+    (cond
+      step? (step-law-form :when test (first body))
+      type-step? (type-step-form :when test (first body) (apply hash-map (rest body)))
+      :else `(clojure.core/when ~test ~@body))))
 
 ;; --- the public vars of the namespaces this one is split into ----------------
 
@@ -136,6 +163,23 @@
 (def call-graph calls/call-graph)
 (def effects-of effects-ns/effects-of)
 (def without graph/without)
+(defn split
+  "Where behaviour spec spec-ns's graph can be cut in two, for a graph
+  grown past what a reader can hold: each part with one entry, of
+  :min-steps steps or more (2), as a proposal (writ.spec.behaviour-split/
+  proposal) of the nested spec it would be, named for the entry step
+  under the target's namespace, and the outer graph with the part as one
+  step.  Nothing is written: moving the steps' code is the taker's."
+  ([spec-ns] (split spec-ns {}))
+  ([spec-ns {:keys [min-steps] :or {min-steps 2}}]
+   (require spec-ns)
+   (let [e (get @registry spec-ns)
+         _ (when-not (:behaviour-graph e)
+             (fail! "`" spec-ns "` has no behaviour graph to split"))
+         shapes (try (:in (behaviour/edge-shapes (behaviour/law-ctx e))) (catch Throwable _ nil))]
+     (vec (for [r (split/regions e) :when (<= min-steps (count (:steps r)))]
+            (split/proposal e r (symbol (str (:target e) "." (:entry r))) (get shapes (:entry r))))))))
+
 (defn mermaid
   "A mermaid diagram (writ.spec.graph/mermaid).  A behaviour spec's graph,
   given its namespace alone or with {:graph g}, g its graph's name, is
@@ -194,9 +238,9 @@
     (fail! "`spec` names a namespace symbol, had: `" (pr-str target) "`"))
   (when-not (map? opts)
     (fail! "`spec " target "` takes an options map after the namespace, had: " (pr-str opts)))
-  (when-let [bad (seq (remove #{:require :uses :test :baseline :in :out :depth :entry} (keys opts)))]
+  (when-let [bad (seq (remove #{:require :uses :test :baseline :in :out :depth :entry :step} (keys opts)))]
     (fail! "`spec " target "` has unknown options: " (pr-str bad)
-           "; it takes :require, :uses, :test, :baseline, :in, :out, :depth and :entry"))
+           "; it takes :require, :uses, :test, :baseline, :in, :out, :depth, :entry and :step"))
   (when (and (contains? opts :baseline) (not (string? (:baseline opts))))
     (fail! "`spec " target "` :baseline is the path of a record the check compares the spec with, had: "
            (pr-str (:baseline opts))))
@@ -255,7 +299,8 @@
   :depth caps the steps a run of its graph walks, 10000 unless given; a
   check's own :depth wins over it.  :entry names the target's fn that
   routes the graph, when it is not called run, handle or for the graph
-  (see writ.spec.routing)."
+  (see writ.spec.routing).  :step names the fn that takes the program's
+  state one step on, for steps named by a state (see `step`)."
   ([] `(spec ~(default-target) {}))
   ([target] (cond (map? target) `(spec ~(default-target) ~target)
                   (string? target) `(spec ~(default-target) ~target {})
@@ -315,21 +360,6 @@
         ps (fail! where ": :when " w " takes " (count ps) " argument(s); the fn takes " n)
         :else w))))
 
-(defn- step-opts!
-  "Check an ann's step options: :else, :tested and :cases."
-  [where opts]
-  (when (and (contains? opts :else) (not (contains? opts :when)))
-    (fail! where ": :else says what a refused step does, so it needs :when"))
-  (when (and (contains? opts :tested) (not (and (string? (:tested opts)) (not (str/blank? (:tested opts))))))
-    (fail! where ": :tested is the reason the step cannot be proved yet, a string"))
-  (when (and (contains? opts :cases)
-             (not (and (vector? (:cases opts)) (seq (:cases opts))
-                       (every? #(and (map? %) (contains? % :when) (contains? % :to)
-                                     (every? #{:when :to :changes :by} (keys %)))
-                               (:cases opts)))))
-    (fail! where ": :cases is a vector of {:when f :to Type}, each with :changes or :by if it"
-           " needs them, had " (pr-str (:cases opts)))))
-
 (defmacro ann
   "Give a target fn its signature: (ann f [A B -> R]).  An options map may
   say more than the types:
@@ -344,24 +374,17 @@
   result may be in, (Or A B) for more than one.  A fn that steps from
   several states has an ann for each:
 
-    (ann withdraw [Open Nat -> Open]
-      {:when (fn [a amt] (<= amt (second a))) :else :keep})
+    (ann withdraw [Open Nat -> Open])
     (ann close [Open -> Closed])
     (ann close [Frozen -> Closed])
 
   Each step is checked and proved like a law: the fn takes every value of
   its state, with any arguments of the other types, into one of the
-  states its result names, and never throws.  A step's options:
-
-  :when (fn [state arg ...] test), or the name of a spec fn of one
-  expression, is a guard: the step is taken where it holds; :else :keep
-  says that elsewhere the state is returned unchanged.
-  :cases [{:when f :to T} ...] are guards, each with its own targets; where
-  none holds the state is kept.
-  :changes [:k ...] says the step changes only those keys of a record
-  state, or the paths [:k (arg 1)] into it.
-  :by #{:role} says who may take it, with the graph's :actors.
-  :tested \"why\" lets the step off proof, with the reason.
+  states its result names, and never throws.  What a step does beyond
+  its types is said by the step forms, `when` (a guard, or cases),
+  `changes` (a frame) and `by` (who may take it), which name the step by
+  its fn, or [State fn]; :tested goes in the graph.  An ann's old step
+  options fail, naming the migration doc.
 
   :decreases is a nonempty vector of expressions giving a recursive fn its
   lexicographic termination measure, for when structural descent and the
@@ -382,9 +405,15 @@
          n (count (:params s))]
      (when-not (map? opts)
        (fail! where " takes an options map after the signature, had " (pr-str opts)))
-     (when-let [bad (seq (remove (into contract-keys step-keys) (keys opts)))]
+     (when-let [st (seq (filter step-keys (keys opts)))]
+       (retired! (list 'ann nm sig opts)
+                 (str "an ann's step options " (str/join ", " (map str (sort-by str st)))
+                      " are now step forms of their own: (when f guard), (when f {Target guard} ...) for"
+                      " :cases, (changes f [:k]), (by f #{:role}), and :tested in the graph,"
+                      " (graph {:tested {[State f] \"why\"}})")))
+     (when-let [bad (seq (remove contract-keys (keys opts)))]
        (fail! where " has unknown options " (pr-str bad) "; it takes "
-              (str/join ", " (map str (sort (into contract-keys step-keys))))))
+              (str/join ", " (map str (sort contract-keys)))))
      (when (and (contains? opts :decreases)
                 (not (and (vector? (:decreases opts)) (seq (:decreases opts)))))
        (fail! where " :decreases must be a nonempty vector of integer expressions, had "
@@ -394,12 +423,8 @@
      (when (contains? opts :ensures)
        (contract-fn! where :ensures (:ensures opts) (inc n)
                      (str "the fn's " n " argument(s) and its result, " (inc n) " in all")))
-     (step-opts! where opts)
-     (let [edge (cond-> (select-keys opts step-keys)
-                  (contains? opts :when) (update :when #(named-guard where % n))
-                  (contains? opts :cases) (update :cases (fn [cs] (mapv #(update % :when (fn [w] (named-guard where w n))) cs))))
-           contract (select-keys opts contract-keys)]
-       `(-register! '~(ns-name *ns*) :clause '~[nm s edge contract])))))
+     (let [contract (select-keys opts contract-keys)]
+       `(-register! '~(ns-name *ns*) :clause '~[nm s {} contract])))))
 
 (defn- flow-form
   "What (calls f [param ...] chain ...) expands to: the paths data takes
@@ -847,6 +872,130 @@
                 :else {:all (or (one v) (bad!))})]
       `(-register! '~(ns-name *ns*) :step-law '~(assoc law :kind k :step step)))))
 
+;; --- the step forms of a graph of types --------------------------------------------
+
+(defn- type-step-name?
+  "Is x how a step of a graph of types is named: its fn, or [State fn]?"
+  [x]
+  (or (simple-sym? x) (and (vector? x) (= 2 (count x)) (every? simple-sym? x))))
+
+(defn- inline-guard
+  "Guard g, a fn form, or the name of a one-line spec fn as its own
+  (fn [params] body), so the step and its laws share one guard and each
+  clause of it is seen; any other name as it is."
+  [g]
+  (if-let [[ps body] (when (symbol? g) (get (surface/one-line-helpers (ns-name *ns*)) g))]
+    (list 'fn ps body)
+    g))
+
+(defn- map-vals-in-order
+  "Map m with f applied to each value, its keys in the order written."
+  [f m]
+  (reduce (fn [acc [k v]] (assoc acc k (f v))) m m))
+
+(defn- type-step-form
+  "What a step form of kind k (:when, :changes, :by) of a graph of types
+  expands to: its registration, once its shape is checked.  v is its
+  value for the step, or a map of the step's targets to values; opts
+  carry a guard's :else."
+  [k step v opts]
+  (let [where (surface/step-label k step)
+        target-map? (and (map? v) (seq v) (every? simple-sym? (keys v)))
+        bad! (fn [what] (fail! where " takes " what ", had " (pr-str v)))]
+    (when-not (type-step-name? step)
+      (fail! "`" (name k) "` names a step of the graph by its fn, or [State fn] for the ann that"
+             " steps from State, had " (pr-str step)))
+    (when-let [bad (seq (remove #{:else} (keys opts)))]
+      (fail! where " has unknown options " (pr-str bad) "; a guard takes :else"))
+    (when (and (contains? opts :else) (map? v))
+      (fail! where ": :else goes with one guard; where no case of a step of cases holds, the state is kept"))
+    (let [v (case k
+              :when (cond target-map? (map-vals-in-order inline-guard v)
+                          (or (symbol? v) (and (seq? v) (= 'fn (first v)))) (inline-guard v)
+                          :else (bad! "a guard, (fn [state arg ...] test) or the name of a fn of the spec, or a map of the step's targets to guards"))
+              :changes (if (or (vector? v) target-map?)
+                         v
+                         (bad! "the keys of a record state the step may change, or paths into it, [:k [:k (arg 1)]], or a map of the step's targets to them"))
+              :by (if (or (set? v) (and target-map? (every? set? (vals v))))
+                    v
+                    (bad! "the set of roles that may take the step, #{:owner}, or a map of the step's targets to them")))]
+      `(-register! '~(ns-name *ns*) :type-step '~[k step v opts]))))
+
+(defmacro by
+  "In a spec whose graph's states are types, who may take a step: the set
+  of roles, with the graph's :actors naming the argument that acts and
+  the key of it that holds its role.  Anyone else is refused, and the
+  state kept, as by a guard; with the step's own `when`, both must hold.
+
+    (by close #{:owner})
+    (graph {:actors {:type User :role :role}})"
+  [step roles]
+  (when (bgraph/behaviour? (get @registry (ns-name *ns*)))
+    (fail! "`by " step "`: who may take a step is said of a graph of types; a behaviour spec's steps"
+           " are not taken by anyone"))
+  (type-step-form :by step roles {}))
+
+;; --- which code does a step ---------------------------------------------------------
+
+(declare step-map-form)
+
+(defmacro step
+  "In a behaviour spec, the code that does a step the target has no fn of
+  that name for: another fn, or several, each given the one before's
+  result, the first the step's input.  A name is a fn of the target, or
+  of another namespace through the spec's aliases.
+
+    (step hold reserve)
+    (step charge [price settle])        ; the step is (settle (price s))
+
+  The step is then read, routed and checked as a fn step would be: its
+  outcomes from the code of (settle (price s)), a call of them nested so
+  as a call of the step, and its laws over that call.
+
+  For code with no fn per step, one fn that takes the program's state one
+  step on (the header's :step), a step may be a state instead, a
+  predicate of that state:
+
+    (spec app.door {:in {:door Door} :out {:gone Any} :step turn})
+    (step locked (fn [s] (= :locked (:phase s))))
+
+  The step is then the header's fn on a value in that state, and its
+  outcomes are the states its edges lead to: an edge to a step that is a
+  state is taken when the result is in that state, and an edge to an
+  outcome in :out when it is in none of the graph's states (with more
+  than one such edge, `outcomes` says which is which).  Every value that
+  reaches it must be in the state, a law `g:step:at`."
+  [nm fns]
+  (let [where (str "`step " nm "`")
+        fs (if (vector? fns) fns [fns])
+        e (get @registry (ns-name *ns*))]
+    (when (and (seq? fns) (= 'fn (first fns)))
+      (when-not (and (bgraph/behaviour? e) (simple-sym? (:step e)))
+        (fail! where ": a step named by a state, a predicate of the program's state, is a step of the"
+               " fn the spec's header names with :step, the one that takes the state one step on;"
+               " give it, (spec target {:in .. :out .. :step f})"))
+      (when-not (and (= 3 (count fns)) (vector? (second fns)) (= 1 (count (second fns))))
+        (fail! where " takes a predicate of the state, (fn [s] test), had " (pr-str fns))))
+    (if (and (seq? fns) (= 'fn (first fns)))
+      `(-register! '~(ns-name *ns*) :step-state '~[nm fns])
+      (step-map-form where e nm fs fns))))
+
+(defn- step-map-form
+  "What (step nm f) or (step nm [f ...]) expands to, once checked."
+  [where e nm fs fns]
+  (do
+    (when-not (bgraph/behaviour? e)
+      (fail! where ": a step form maps a step of a behaviour spec's graph, one whose header gives :in or :out,"
+             " to the code that does it"))
+    (when-not (simple-sym? nm)
+      (fail! "`step` names a step of the graph, had " (pr-str nm)))
+    (when-not (and (seq fs) (every? symbol? fs))
+      (fail! where " takes the fn that does the step, or a vector of fns each given the one before's"
+             " result, had " (pr-str fns)))
+    (when (some #{nm} fs)
+      (fail! where " maps the step to itself"))
+    `(-register! '~(ns-name *ns*) :step-map '~[nm (mapv surface/resolve-callee fs)])))
+
 (defmacro ensures
   "In a behaviour spec, what a step guarantees: a relation of the input it
   is given, s, and what it passes on along its edge, s', for every
@@ -869,9 +1018,21 @@
 
     (changes fetch-profile {:found [:profile]})
 
-  A law, `g:step:outcome:changes` (`g:step:changes`)."
+  A law, `g:step:outcome:changes` (`g:step:changes`).
+
+  In a spec whose graph's states are types, the frame of a step from a
+  record state: the keys it may change, or paths into the state whose
+  parts may be the step's arguments, (arg 1) the first after the state;
+  a map of targets to them gives each case of a step of cases its own.
+  The step is named as `when` names it.  Law `g:state:f:frame`.
+
+    (changes award [:points])
+    (changes lend [[:copies (arg 2)] [:members (arg 1)]])"
   [step v]
-  (step-law-form :changes step v))
+  (let [e (get @registry (ns-name *ns*))]
+    (if (and e (not (bgraph/behaviour? e)))
+      (type-step-form :changes step v {})
+      (step-law-form :changes step v))))
 
 (defn- state-at-form
   "What (at State pred) expands to in a spec without :in or :out: what

@@ -34,9 +34,9 @@
     (is (str/includes? p ":clerk  deposit from open"))))
 
 (deftest by-needs-actors-and-an-actor-argument
-  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A User -> A] {:by #{:x}})))
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A User -> A]) '(by f #{:x})))
                      ":by needs the graph's :actors"))
-  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A Nat -> A] {:by #{:x}})
+  (is (str/includes? (str (graph-error '(refine A [x Nat] true) '(ann f [A Nat -> A]) '(by f #{:x})
                                        '(graph {:name g :actors {:type User :role :role}})))
                      "takes no User, so no one is there to act")))
 
@@ -50,8 +50,8 @@
 
 (deftest the-edge-s-own-guard-is-checked-before-it-is-joined
   (let [g (fn [w] (graph-error '(refine A [x Nat] true)
-                               (list 'ann 'f '[A User Nat -> A] {:by #{:x} :when w})
+                               '(ann f [A User Nat -> A]) '(by f #{:x}) (list 'when 'f w)
                                '(graph {:name g :actors {:type User :role :role}})))]
-    (is (str/includes? (str (g '(fn [s amt] (pos? amt)))) "its :when takes the fn's 3 argument(s)"))
+    (is (str/includes? (str (g '(fn [s amt] (pos? amt)))) "the guard takes the fn's 3 argument(s)"))
     (is (str/includes? (str (g 'pos?)) "needs :when (fn [state arg ...] test)"))
     (is (str/includes? (str (g '(fn [s u amt] (prn amt) (pos? amt)))) "needs :when (fn [state arg ...] test)"))))

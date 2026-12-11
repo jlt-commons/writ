@@ -8,7 +8,7 @@
   so `settle` makes any library one that does, and Lib is built through it."
   (:require [library.core :refer [loan-days renew-days max-renewals max-loans
                                   fine-per-day fine-cap fine-block pickup-days]]
-            [writ.spec :refer [spec ann law graph refine]]))
+            [writ.spec :refer [spec ann law graph refine changes]]))
 
 (spec library.core)
 
@@ -109,19 +109,19 @@
   (consistent? l)
   {:build settle})
 
-(ann checkout [Lib MemberId CopyId Nat -> Lib]
-  {:changes [:copies :members]})
+(ann checkout [Lib MemberId CopyId Nat -> Lib])
+(changes checkout [:copies :members])
 (ann return-copy [Lib CopyId Nat -> Lib])
-(ann renew [Lib CopyId Nat -> Lib]
-  {:changes [:copies]})
-(ann place-hold [Lib MemberId Title -> Lib]
-  {:changes [:holds]})
-(ann cancel-hold [Lib MemberId Title -> Lib]
-  {:changes [:holds]})
-(ann expire-holds [Lib Nat -> Lib]
-  {:changes [:copies :holds]})
-(ann pay [Lib MemberId Nat -> Lib]
-  {:changes [:members]})
+(ann renew [Lib CopyId Nat -> Lib])
+(changes renew [:copies])
+(ann place-hold [Lib MemberId Title -> Lib])
+(changes place-hold [:holds])
+(ann cancel-hold [Lib MemberId Title -> Lib])
+(changes cancel-hold [:holds])
+(ann expire-holds [Lib Nat -> Lib])
+(changes expire-holds [:copies :holds])
+(ann pay [Lib MemberId Nat -> Lib])
+(changes pay [:members])
 
 ;; --- the steps: each keeps the library's rules, and touches only its part ---------
 

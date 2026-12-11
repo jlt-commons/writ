@@ -135,7 +135,7 @@
   [s]
   (let [spans (form-spans s)
         forms (mapv (fn [[a b]] [a b (read-string (subs s a b))]) spans)
-        g (first (filter #(and (= 'graph (head (nth % 2))) (map? (nth (nth % 2) 2))
+        g (first (filter #(and (= 'graph (head (nth % 2))) (map? (nth (nth % 2) 2 nil))
                                (contains? (nth (nth % 2) 2) :edges))
                          forms))]
     (if-not g

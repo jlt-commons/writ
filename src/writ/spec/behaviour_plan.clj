@@ -55,6 +55,16 @@
       :else (str "the tags its code returns, " (outcomes-shown (concat (map str tags) by-call))
                  (when (seq open) "; some paths compute the tag, and the laws test those")))))
 
+(defn- state-outcomes-shown
+  "The outcomes of a step that is a state: the state each edge's result
+  is in."
+  [given edges]
+  (str "the state its result is in, "
+       (outcomes-shown (for [[o t] (sort-by (comp str key) edges)]
+                         (str o " " (cond (not (keyword? t)) (str "in " t)
+                                          (get given o) (pred-shown (get given o))
+                                          :else "in none of the graph's states"))))))
+
 (defn- step-reading
   "How step's outcomes are read, as a phrase: by its spec's :out, the
   `outcomes` predicates, types, or the tags its code returns."
@@ -76,6 +86,7 @@
                                        (if-let [r (get refs o)]
                                          (str o ", a " (pr-str (:base r)) " where " (pr-str (:pred r)))
                                          (str o " " (pred-shown (get given o)))))))
+      (contains? (bgraph/step-states e) step) (state-outcomes-shown given edges)
       given (str "`outcomes` predicates, "
                  (outcomes-shown (for [[o p] (sort-by (comp str key) given)] (str o " " (pred-shown p)))))
       (nil? defns) "the tags its code returns"
@@ -83,11 +94,12 @@
 
 (defn- step-law-about
   "What step law item it says, in a few words."
-  [{:keys [kind outcome pred preds to derived]}]
+  [{:keys [kind outcome pred preds to derived clause]}]
   (let [on (when outcome (str "on " outcome ", "))]
     (case kind
       :ensures (str on "ensures " (pred-shown pred))
       :when (str "gives " outcome " only when " (pred-shown pred))
+      :when-clause (str "clause " (inc clause) " of its guard for " outcome " fails on its own for some input")
       :changes (str on "changes only " (str/join ", " (map pr-str pred)))
       :at (str "at it, " (str/join " and " (map pred-shown preds)))
       :out (str "on " outcome ", what it passes on has the shape " (if derived "inferred for " ":out gives ")
@@ -110,7 +122,9 @@
         suffix (subs nm (count (str gname ":" step)))
         outs (sort-by str (keys edges))]
     (cond
-      (get items nm) (str (step-law-about (get items nm)) (when (:guard-law l) ", against its interface alone"))
+      (get items nm) (str (step-law-about (get items nm))
+                          (when (and (:guard-law l) (not= :when-clause (:kind (get items nm))))
+                            ", against its interface alone"))
       (:guard-law l)
       (str "on :" (second (re-find #"^:(.*):ensures$" suffix)) ", ensures "
            (pred-shown (:pred (some #(when (= :ensures (:kind %)) %) (vals items))))
@@ -245,6 +259,10 @@
     (str "\n    " step "  "
          (cond nested? (str "the spec " (first (bgraph/spec-of step)) ", by its interface")
                (bgraph/join-step? step) (str "the join " (bgraph/join-shown e step) ", which has no code")
+               (contains? (bgraph/step-states e) step)
+               (str "the state " (pred-shown (get (bgraph/step-states e) step)) ", stepped by `" (:step e) "`")
+               (get (bgraph/step-maps e) step)
+               (str "done by " (pr-str (bgraph/mapped-call e step 's)))
                :else (str "fn `" step "`"))
          (when (zero? i) ", the first step")
          (when-let [j (bgraph/joined-by e step)]

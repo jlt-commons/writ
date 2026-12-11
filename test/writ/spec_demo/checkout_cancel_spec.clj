@@ -2,12 +2,12 @@
   "Every state before shipping can be cancelled, which ends a run, and
   pay takes only the exact total: few random runs ship. writ walks runs
   toward a final state the random ones missed."
-  (:require [writ.spec :refer [spec ann refine graph law]]))
+  (:require [writ.spec :refer [spec ann refine graph law when]]))
 
 (spec writ.spec-demo.checkout-cancel {:test false})
 
-(ann pay [Placed Nat -> Paid]
-  {:when (fn [o amt] (= amt (second o)))})
+(ann pay [Placed Nat -> Paid])
+(when pay (fn [o amt] (= amt (second o))))
 (ann ship [Paid -> Shipped])
 (ann cancel [Placed -> Cancelled])
 

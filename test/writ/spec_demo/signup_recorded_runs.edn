@@ -1,0 +1,17 @@
+[{:run writ.spec-demo.signup
+  :in {:request {:user-id 1, :token "t"}}
+  :trace [{:step parse-request :v {:request {:user-id 1, :token "t"}}}
+          {:step parse-request :outcome :ok :v {:user-id 1, :token "t"}}
+          {:step validate-session :v {:user-id 1, :token "t"}}
+          {:step validate-session :outcome :authorized :v {:user-id 1, :token "t"}}
+          {:step fetch-profile :v {:user-id 1, :token "t"}}
+          {:step fetch-profile :outcome :found :v {:user-id 1, :token "t", :profile {:id 2}}}
+          {:out :done :v {:user-id 1, :token "t", :profile {:id 2}}}]
+  :end [:done {:user-id 1, :token "t", :profile {:id 2}}]} {:run writ.spec-demo.signup
+  :in 1
+  :digested true
+  :trace [{:step parse-request :v 1} {:step parse-request :outcome :ok :v 2}
+          {:step validate-session :v 2} {:step validate-session :outcome :authorized :v 2}
+          {:step fetch-profile :v 2} {:step fetch-profile :outcome :found :v 3}
+          {:out :done :v 3}]
+  :end [:done 3]}]

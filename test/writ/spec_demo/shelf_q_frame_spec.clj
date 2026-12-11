@@ -2,7 +2,7 @@
   "lend touches only the copy it lends and the member it lends to: a frame
   of paths named by the step's own arguments, (arg 1) the member and
   (arg 2) the copy."
-  (:require [writ.spec :refer [spec ann refine graph law]]))
+  (:require [writ.spec :refer [spec ann refine graph law changes]]))
 
 (spec writ.spec-demo.shelf-q {:test false})
 
@@ -24,8 +24,8 @@
 
 (refine Lib [l {:copies (Index :id Copy), :members (Index :id Member)}] (consistent? l) {:build settle})
 
-(ann lend [Lib Nat Nat -> Lib]
-  {:changes [[:copies (arg 2)] [:members (arg 1)]]})
+(ann lend [Lib Nat Nat -> Lib])
+(changes lend [[:copies (arg 2)] [:members (arg 1)]])
 
 (graph {:name desk})
 

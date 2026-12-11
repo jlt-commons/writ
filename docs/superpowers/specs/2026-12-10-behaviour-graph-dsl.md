@@ -485,9 +485,9 @@ Where the steps call each other, only what the graph decides is
 checked. A failure shows the run its input takes, as steps and
 outcomes. `plan` lists each pattern and how it is checked.
 
-**Differences from the design, so far.** There is no step mapping
-(`(step charge [..])`) and no state-predicate steps for code with no fn
-per step, though a loop over states is read; `writ split` does not exist.
+**Differences from the design, so far.** Step mappings, steps named by
+a state and `split` are built (see "Graphs of types, step mappings,
+states and split, as built"); `split` proposes cuts and writes nothing.
 `plan` and `mermaid` show a behaviour graph. The patterns have no
 measure for `leads-to` over a loop: such a law is walked, not proved,
 and a pattern law that a nested spec or a loop root leads to walks too.
@@ -637,9 +637,24 @@ outcome given. Then each temporal pattern runs on every interleaving
 predicates every way (a set of monitor states), so a verdict needs
 every valuation to agree: on a finished run `:holds` or `:violated`, on
 one cut short LTL3 (`verdict`). Any disagreement is `:inconclusive`,
-which fails the check. Not built: recorded step values are not
-replayed against the code or checked against step laws (`ensures`,
-`at`) — calls are, through the older call recording.
+which fails the check. Then the values (writ.spec.behaviour/value-laws,
+built from the same step-law items, predicates and frames as the laws):
+at each outcome position the value that entered the step and the one
+it passed on meet the step's `ensures`, `when` and `changes` for that
+outcome and its `at` (an `at` of every step included), and a step read
+by `outcomes` gave the one outcome its predicates read of its result
+(law `g:step`). Inputs are paired with outcomes per branch, a race's
+winner by the entry in its `{:par ..}`; a `:nested` run is held to its
+own spec's laws, its messages prefixed with the outer position; join
+steps have no step laws. A failure names the run, the position (with
+branch), the law and the values. A law whose values the run did not
+keep (no `:v`, `:digest :none`) or digested (writ.run now marks the
+trace `:digested true`) is listed as not checked with why, in the
+result's `:unchecked` and the report, and does not pass or fail the
+check; a digested run's values no longer feed pattern predicates (they
+were read as the values, deciding patterns on hashes). Not built:
+recorded values are not replayed against the code, and the `:out`
+shape laws are not checked on them.
 
 **Migration, as built** (writ.spec, writ.spec.surface,
 bin/migrate_behaviour.clj, docs/migrating-to-behaviour-graphs.md).
@@ -671,18 +686,75 @@ check got weaker and law names are kept:
 - `flow` is `(calls f [param ...] chain ...)`: the chains, checked by
   calls/flow-facts as before.
 
-Where this differs from "The one model": the ann step options (`:when`,
-`:else`, `:cases`, `:changes`, `:by`, `:tested`) stay on the anns. A
-behaviour step law (`when`, `changes`) is an implication over the
-inputs that reach a step, while an ann guard also makes the refusal,
-some-value-passes and per-clause laws; moving them would have weakened
-the graph of types, so they are left as they are. A graph of types
-remains a different thing from a behaviour graph (its steps are any of
-the fns on a state, with arguments, not one routed run), and it is not
-written as edges. `bin/migrate_behaviour.clj` rewrote every spec in the
+Where this first differed from "The one model": the ann step options
+stayed on the anns, and a graph of types was not written as edges. The
+first is closed, below; the second is a decision. `bin/migrate_behaviour.clj` rewrote every spec in the
 repo, the examples and the trial projects mechanically, with no TODO; it
 runs `bin/migrate_graph.clj` first, and leaves a TODO only for an
 `invariant` whose keyword names no type the file declares.
+
+**Graphs of types, step mappings, states and split, as built**
+(writ.spec, writ.spec.surface, writ.spec.behaviour-graph,
+writ.spec.behaviour, writ.spec.behaviour-split).
+
+- *The ann step options are step forms.* `when`, `changes` and a new
+  `by` say what a graph of types' step does beyond its types; `:tested`
+  is the graph's `{[State f] "why"}`. A form names its step by its fn
+  (every ann of it that is a step, or every ann of it when none is one
+  without options) or by `[State fn]`, the ann that steps from State, and
+  takes one value or a map of the step's targets to values. A guard map
+  is a step of cases, in the map's order; `changes` and `by` then take
+  one value for all cases or a map per target. `rederive` folds the forms
+  into the anns' edges before the graph is made, so the edges, and with
+  them every law (step, `->target`, `:refused`, `:when`, `:when.N`,
+  `#k`, `:cases`, `:frame`, `:model`), are those the options made: the
+  migrated demo and trial specs give the same law names and the same
+  propositions. An ann's step options fail, pointing at the migration
+  doc. One thing the options said that a guard map does not: two cases
+  into one target; the script leaves such an ann with a TODO (none
+  exists).
+- *A graph of types is not written as edges, by decision.* Its edges are
+  its anns: `(ann withdraw [Open Nat -> Open])` is the edge Open to Open
+  by withdraw, with a Nat beside the state. Rows would restate each
+  ann's types, and its steps are fns of any arity on a state, not one
+  routed step of one input. What the design asked of the edges, the
+  behaviour forms, is what the step forms give.
+- *A behaviour guard's clauses.* A behaviour `when` whose guard is an
+  `and` gets `g:step:o:when.N`, some input reaching the step fails clause
+  N while the others hold (composed, so proved or witnessed; a walked or
+  chained step notes it is not checked). The refusal and
+  some-value-passes laws of a graph of types' guard are, for a behaviour
+  step, the `when` law itself (where the guard fails the edge is not
+  taken) and the edge law `g:step:o` (some input that reaches it takes
+  the edge, and so passes the guard). No law name changed.
+- *Step mappings.* `(step charge f)` or `(step charge [f g])`: the step
+  is `(g (f s))`. The lowered defns the graph is read against
+  (`behaviour/defns-of`) gain the step as a defn of that body, and every
+  call `(g (f x))` in the target's code is read as `(charge x)`, so the
+  outcomes, routing and data chain read it as a fn step; each behaviour
+  law's call of the step is rewritten to the chain
+  (`bgraph/with-mapped-calls`), so laws run and are proved over the real
+  fns; walks and `writ.run` run the chain. A driver that binds the
+  intermediate result (`(let [r (f x)] (g r))`) is not read as a call of
+  the step.
+- *Steps named by a state.* The header's `:step f` names the fn that
+  moves the program's state; `(step s (fn [v] ...))` makes s a state.
+  It is a step mapped to f whose outcomes are predicates: an edge to a
+  state step is the target's predicate, the one edge to `:out` is "in no
+  state" (several need `outcomes`), and its own predicate is an `at` of
+  it, on the first step too (then over `:in`). So the laws are the
+  refinement check: every move from the state is an edge, each edge is
+  taken, no result is in two states, what reaches it is in it. Calls of
+  f are not rewritten (f is every state's), so a driver that loops over
+  f is read as no routing, a caller's.
+- *Split.* `spec/split` proposes each region a step dominates (two or
+  more steps, not the whole graph, no fork or join) as a nested spec:
+  its rows, its `:out` (the edges leaving it, an outcome in `:out` kept,
+  a step named as a keyword), the `:in` edge-shapes infers for its entry,
+  the outer graph's rows with the region as one step, and the forms that
+  name a moved step. What the design leaves undefined, and `split` does
+  not do: moving the steps' code into the nested spec's namespace, and
+  rewriting the routing so the outer code calls the nested entry.
 
 ## Sources
 
