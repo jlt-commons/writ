@@ -4,8 +4,7 @@
   records the vars' values at each step (writ.run), so the step is called
   again with them set as they were when it was entered, and what it
   leaves in the vars it updates is held to what the run recorded."
-  (:require [clojure.string :as str]
-            [writ.spec.behaviour-vars :as bvars]
+  (:require [writ.spec.behaviour-vars :as bvars]
             [writ.spec.effects :as effects]
             [writ.spec.vars :as vars]))
 
