@@ -205,24 +205,21 @@
 
 (defn- verify-loop-law [state entry]
   (let [args (merge (:context state) (:args entry))
-        spec (get-in entry [:loop :spec])
-        ;; a measure proved as a law has no certificate here: the law
-        ;; itself must be in the bundle, replayed like any other
-        deferred (when (:deferred-termination spec)
-                   (symbol (str (:fn spec) ":loop-decreases:1")))]
-    (cond
-      (not (loop/replay (assoc (:loop entry)
-                               :prop (:prop args)
-                               :certificates (:certificates entry))))
+        spec (get-in entry [:loop :spec])]
+    (if-not (loop/replay (assoc (:loop entry)
+                                :prop (:prop args)
+                                :certificates (:certificates entry)))
       (failure :law-rejected {:law (:law entry) :reason "loop certificate did not replay"})
-
-      (and deferred (not (contains? (:law-names state) deferred)))
-      (failure :law-rejected {:law (:law entry)
-                              :reason (str "the loop's measure is proved by law " deferred
-                                           ", which the bundle does not hold")})
-
-      :else
-      (record-law state entry (:prop args) (:assumptions-used entry) true))))
+      ;; a measure proved as laws has no certificate here: the laws, one
+      ;; per recur the loop's source has, must be in the bundle, replayed
+      ;; like any other
+      (let [deferred (when (:deferred-termination spec) (loop/deferred-law-names (:loop entry)))
+            missing (first (remove #(contains? (:law-names state) %) deferred))]
+        (if missing
+          (failure :law-rejected {:law (:law entry)
+                                  :reason (str "the loop's measure is proved by law " missing
+                                               ", which the bundle does not hold")})
+          (record-law state entry (:prop args) (:assumptions-used entry) true))))))
 
 (defn- replay-proof
   "Replay a proof entry's trace; the prover's result and the assumptions its

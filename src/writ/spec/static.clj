@@ -165,8 +165,8 @@
                             (assoc :deferred-termination true))))
                       (:loop-specs e)))
         loop-laws (binding [loop/*target* target]
-                    (vec (for [spec specs :when (:deferred-termination spec)]
-                           (loop/termination-law spec anns (:contracts e) (form-of (:fn spec))))))
+                    (vec (mapcat #(loop/termination-laws % anns (:contracts e) (form-of (:fn %)))
+                                 (filter :deferred-termination specs))))
         obligations (into @ck/*decreases-obligations* loop-laws)
         _ (doseq [[f _] via]
             (when-not (some #(and (= f (:fn %)) (#{:decreases :loop-decreases} (:kind %))) obligations)
