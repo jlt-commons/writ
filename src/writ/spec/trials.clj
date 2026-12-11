@@ -418,7 +418,8 @@
         {:keys [anns]} e
         made? (not (find-ns target))
         tns (create-ns target)
-        tables (into {} (for [[nm _] anns] [nm (atom {})]))
+        ;; a behaviour graph's steps need no ann, and laws may call them
+        tables (into {} (for [nm (concat (keys anns) (behaviour/step-fns e))] [nm (atom {})]))
         _ (doseq [[nm table] tables
                   :when (or made? (not (ns-resolve tns nm)))]
             (intern tns nm (stub-fn nm table)))

@@ -126,6 +126,17 @@
       (is (not (:spec-ok r)))
       (is (str/includes? (:message r) "step `audit` cannot be reached from `reserve`, the first step")
           (:message r))))
+  (testing "a law may call a step, which needs no ann"
+    (let [r (spec/check (load-spec '(spec writ.behaviour-test.unwritten
+                                      {:in {:seat Int} :out {:booked Any :refused Any} :test false})
+                                   '(graph reserve {:held pay, :taken :refused}
+                                           pay     {:paid :booked, :short :refused})
+                                   '(writ.spec/law pay-keeps-the-seat
+                                      (forall [o {:seat Int}]
+                                        (= (:seat o) (:seat (second (pay o)))))))
+                        {:seed 42})]
+      (is (:no-code r))
+      (is (:spec-ok r) (:message r))))
   (testing "a sound graph is no problem"
     (let [r (spec/check (load-spec '(spec writ.behaviour-test.unwritten
                                       {:in {:seat Int} :out {:booked Any :refused Any} :test false})
