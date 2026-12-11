@@ -751,31 +751,30 @@
                               (mapcat :assumptions-used
                                       (filter #(contains? (set (:lemmas pr)) (:name %)) lemmas)))))))))
 
-(defn- record-proof-evidence!
-  "Note the evidence of law r's proof pr: its loop certificates, the law
-  that says the same, or its trace."
-  [{:keys [evidence refs spec-ns] :as st} lemmas r pr same? same]
+(defn- proof-evidence-entry
+  "The evidence of law r's proof pr: its loop certificates, the law that
+  says the same, or its trace; nil when it is not proved."
+  [{:keys [refs spec-ns] :as st} lemmas r pr same? same]
   (when (:proved pr)
-    (swap! evidence conj
-           (cond-> (cond
-                     (:loop-proof pr)
-                     {:law (:law r) :kind :loop
-                      :args (law-proof-args st r (vec (remove same? lemmas)))
-                      :loop (:replay (:loop-proof pr))
-                      :certificates (:proofs (:loop-proof pr))
-                      :assumptions-used (:assumptions-used pr)}
+    (cond-> (cond
+              (:loop-proof pr)
+              {:law (:law r) :kind :loop
+               :args (law-proof-args st r (vec (remove same? lemmas)))
+               :loop (:replay (:loop-proof pr))
+               :certificates (:proofs (:loop-proof pr))
+               :assumptions-used (:assumptions-used pr)}
 
-                     (and same (not (:trace pr)))
-                     {:law (:law r) :kind :alias :of (:name same)
-                      :prop (erase-law (:prop r) refs spec-ns)
-                      :assumptions-used (:assumptions-used same)}
+              (and same (not (:trace pr)))
+              {:law (:law r) :kind :alias :of (:name same)
+               :prop (erase-law (:prop r) refs spec-ns)
+               :assumptions-used (:assumptions-used same)}
 
-                     :else
-                     {:law (:law r) :kind :proof
-                      :args (law-proof-args st r (vec (remove same? lemmas)))
-                      :trace (:trace pr)
-                      :assumptions-used (:assumptions-used pr)})
-             (:termination r) (assoc :termination true)))))
+              :else
+              {:law (:law r) :kind :proof
+               :args (law-proof-args st r (vec (remove same? lemmas)))
+               :trace (:trace pr)
+               :assumptions-used (:assumptions-used pr)})
+      (:termination r) (assoc :termination true))))
 
 (defn- proved-step
   "A tested law r the prover proved, and the lemma it becomes."
@@ -854,9 +853,9 @@
 (declare prove-step*)
 
 (defn- prove-step
-  "One law in a pass: its result, and the lemma it becomes when it is
-  proved.  It cites only the laws proved before the pass began, so the
-  laws of a pass are tried at once."
+  "One law in a pass: its result, the lemma it becomes when it is proved,
+  and its proof's evidence.  It cites only the laws proved before the pass
+  began, so the laws of a pass are tried at once."
   [st lemmas r]
   (binding [*unprobed* (boolean (:totality r))]
     (prove-step* st lemmas r)))
@@ -873,8 +872,7 @@
           pr (step-search st lemmas r same?)
           r (cond-> r (:profile pr) (assoc :profile (:profile pr)))
           pr (cited-proof lemmas r same pr)]
-      (record-proof-evidence! st lemmas r pr same? same)
-      (step-outcome st r pr))))
+      (conj (step-outcome st r pr) (proof-evidence-entry st lemmas r pr same? same)))))
 
 (defn- lemma-helps?
   "Can one of the lemmas fresh help prove law r?  A lemma is a rewrite
@@ -891,9 +889,11 @@
   "One pass over the laws rs citing lemmas: the laws and the lemmas with
   those it proved.  A later pass tries again only the laws a lemma proved
   in the pass before it (fresh) might help: the rest would search as
-  before."
-  [st [rs lemmas] fresh]
+  before.  The evidence is noted in the laws' order, not the order the
+  searches finished in, so it is the same each run."
+  [{:keys [evidence] :as st} [rs lemmas] fresh]
   (let [steps (par-map #(if (and fresh (not (lemma-helps? st fresh %))) [% nil] (prove-step st lemmas %)) rs)]
+    (swap! evidence into (keep #(nth % 2 nil) steps))
     [(mapv first steps) (into lemmas (keep second steps))]))
 
 (defn- run-proof-passes

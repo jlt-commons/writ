@@ -777,9 +777,14 @@
 
 (defonce ^:private counter (atom 0))
 
+(def ^:private ^:dynamic *names*
+  "The counter that numbers a law's model names: a check's own (check-laws, which starts
+  from Init each time, so its names are the same whatever ran before), else the process's."
+  nil)
+
 (defn- kname [spec-ns law i]
   (let [m #(str/replace (str %) #"[^A-Za-z0-9]" "_")]
-    (str "law." (m spec-ns) "." (m law) "." i "_" (swap! counter inc))))
+    (str "law." (m spec-ns) "." (m law) "." i "_" (swap! (or *names* counter) inc))))
 
 (defn- outcome [kind detail] {:kernel :not-checked :reason kind :detail detail})
 
@@ -996,12 +1001,22 @@
    attempts only the proved ones (:not-proved for the rest). A tested law the kernel checks
    keeps writ's :status: the kernel's verdict is its :kernel entry alone. opts: :budget-ms
    per law (default 60000). Returns {:results … :evidence {:export s :laws […]}} (:evidence
-   nil when no law was checked). Runs in this process's writ.lean session: the first call
+   nil when no law was checked). Runs in a session of its own, from Init with the model and
+   codecs installed, so its outcome is the same whatever ran before it; the first call
    admits Init (about a minute)."
   [spec-ns results tenv opts]
-  ;; one check at a time: the session is this process's writ.lean environment
+  ;; one check at a time: the session is this process's writ.lean environment.  Each
+  ;; check starts from Init with the model and codecs installed, and the env is put back
+  ;; after it, so no model, callee or install an earlier check made, nor the names it
+  ;; took, can change this one's outcome or evidence.
   (locking base-env
-    (check-laws* spec-ns results tenv opts)))
+    (ensure-session!)
+    (let [before @state/lean-env]
+      (a/init! @base-env)
+      (try
+        (binding [*names* (atom 0)]
+          (check-laws* spec-ns results tenv opts))
+        (finally (a/init! before))))))
 
 (defn- coverage*
   "The kernel's counts over results: :checked, :tested-checked (of those, the ones writ
