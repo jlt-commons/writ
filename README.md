@@ -182,7 +182,7 @@ and checked with `(spec/check 'shop.tickets-spec {:target
 ```
 writ.spec: shop.tickets-spec against shop.tickets-lost: FAILED
 
-`sell` sends reserve's :taken to `pay`, but the graph sends it to :refused: [:refused (clojure.core/nth (pay (clojure.core/nth (reserve order) 1 nil)) 1 nil)], when (= (clojure.core/nth (pay (clojure.core/nth (reserve order) 1 nil)) 0 nil) :short)
+`sell` sends reserve's :taken to `pay`, but the graph sends it to :refused: [:refused p], when (= o2 :short), where [_ v] is (reserve order) and [o2 p] is (pay v)
 the graph sends reserve's :taken to :refused, but no path of `sell` does
 ```
 

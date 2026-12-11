@@ -8,8 +8,22 @@
 
 ;; --- check ---------------------------------------------------------------------
 
-(defn- format-failure [{:keys [law counterexample detail original trial seed error prover-bug proof explain found-by]}]
-  (let [pad (apply max 0 (map (comp count str) (keys counterexample)))]
+(defn- as-shown
+  "Law term t as the code it was made from reads: each destructured
+  name by its name, and a step's parameter bound by let as the pattern
+  its parameter list takes it apart with, so the names mean what they
+  do there.  shown is the law's :shown (writ.spec.behaviour)."
+  [{:keys [names params]} t]
+  (let [pattern-let (fn [x]
+                      (if (and (seq? x) (= 'let (first x)) (vector? (second x)) (= 2 (count (second x)))
+                               (contains? params (first (second x))))
+                        (apply list 'let [(get params (first (second x))) (second (second x))] (drop 2 x))
+                        x))]
+    (walk/prewalk (fn [x] (pattern-let (if (seq? x) (get names x x) x))) t)))
+
+(defn- format-failure [{:keys [law counterexample detail original trial seed error prover-bug proof explain found-by shown]}]
+  (let [detail (if shown (map (fn [[t v]] [(as-shown shown t) v]) detail) detail)
+        pad (apply max 0 (map (comp count str) (keys counterexample)))]
     (str (when prover-bug
            (str "writ bug: law `" law "` was proved (" proof ") but a test refutes it; "
                 "please report this with the seed below.\n"))
