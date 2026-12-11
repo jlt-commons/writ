@@ -83,6 +83,7 @@
             [writ.spec.recorded :as recorded-ns]
             [writ.spec.values :as values]
             [writ.spec.behaviour :as behaviour]
+            [writ.spec.behaviour-split :as split]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-plan :as behaviour-plan]
             [writ.spec.temporal :as temporal]))
@@ -162,6 +163,23 @@
 (def call-graph calls/call-graph)
 (def effects-of effects-ns/effects-of)
 (def without graph/without)
+(defn split
+  "Where behaviour spec spec-ns's graph can be cut in two, for a graph
+  grown past what a reader can hold: each part with one entry, of
+  :min-steps steps or more (2), as a proposal (writ.spec.behaviour-split/
+  proposal) of the nested spec it would be, named for the entry step
+  under the target's namespace, and the outer graph with the part as one
+  step.  Nothing is written: moving the steps' code is the taker's."
+  ([spec-ns] (split spec-ns {}))
+  ([spec-ns {:keys [min-steps] :or {min-steps 2}}]
+   (require spec-ns)
+   (let [e (get @registry spec-ns)
+         _ (when-not (:behaviour-graph e)
+             (fail! "`" spec-ns "` has no behaviour graph to split"))
+         shapes (try (:in (behaviour/edge-shapes (behaviour/law-ctx e))) (catch Throwable _ nil))]
+     (vec (for [r (split/regions e) :when (<= min-steps (count (:steps r)))]
+            (split/proposal e r (symbol (str (:target e) "." (:entry r))) (get shapes (:entry r))))))))
+
 (defn mermaid
   "A mermaid diagram (writ.spec.graph/mermaid).  A behaviour spec's graph,
   given its namespace alone or with {:graph g}, g its graph's name, is
