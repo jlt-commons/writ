@@ -410,12 +410,11 @@ step's result can still have there. Then:
   ```
 
 - the driver's first call of a step must be of the first step;
-- the driver passes each step the outcome value of the step before it
-  (the result itself, for a step read by predicates), and returns
-  `[outcome value]`, an outcome in `:out` with a step's outcome value,
-  else a static error such as `` `sell` passes ... to `pay`, not the
-  outcome value of ... `` or `` `sell` returns ..., which is tagged with
-  no outcome in :out ``;
+- the driver passes the first step its input as it was, each later step
+  the outcome value of the step before it (the result itself, for a
+  step read by predicates), and returns `[outcome value]`, an outcome in
+  `:out` with a step's outcome value, else a static error that says how
+  it fails (see [The data chain](#the-data-chain-and-frames));
 - a test that doesn't decide the outcome, such as a driver's `(if
   (:receipt p) ...)` over a step read by predicates, leaves the route to
   a law, `g:step#route`: over the driver's input, the path's tests never
@@ -449,6 +448,13 @@ retries `reserve` on the next seat, is a static error:
 ```
 Writ: `recur` in `run` does not descend: no argument is a structurally smaller part of its own parameter (destructure it, or use dec/rest/next of it under a test); its loop comes back to a state it was in, its bindings [state x] read as before, so its states do not bound it; or give it a :decreases measure (in the fn's `ann`, or a `loop-spec` for a `loop`)
 ```
+
+**Nested specs.** A driver calls a nested spec by the fn that runs it:
+that spec's own driver, or its first step where its steps call each
+other. In `test/writ/spec_demo/box_office.clj`, `run` calls
+`(desk/sell v)`, the driver of `writ.spec-demo.ticket-desk`, and the
+call is the nested step `writ.spec-demo.ticket-desk` of the graph; its
+result is tagged with that spec's `:out` keys.
 
 `test/writ/spec_demo/ticket_*.clj` has the ticket sale routed each of
 these ways, with its spec beside each: a driver with `case` (`desk`,
@@ -549,7 +555,7 @@ law `drift:circle` is inconclusive: the run from {:n -1} took 50 steps without r
 
 The check stops at the static checks first: the graph's own (targets,
 soundness, nesting), then the outcomes of the steps' code, then the
-routing. Each error names the step or the fn, and the code path. No law
+routing, then the data chain. Each error names the step or the fn, and the code path. No law
 runs until they pass.
 
 Then each law gets a status as any law does (see [Running the
@@ -662,6 +668,81 @@ outer spec cannot rely on it. `at` on a nested spec is checked over
 what reaches it in the outer graph. A guard or frame on a nested spec
 belongs in that spec, and is refused here.
 
+### The data chain and frames
+
+What passes between the steps is checked from the code too, before any
+law runs.
+
+**What a driver hands on.** The value passed along an edge is the
+step's result: the first step gets the driver's input as it was, each
+later step the outcome value of the step before it, and the driver
+returns an outcome value as it is. A driver that changes it between the
+steps is a static error naming the code path and how it changes it
+(`test/writ/spec_demo/ticket_forged.clj`):
+
+```
+`pad` passes `pay` (assoc v :paid 100), which alters the outcome value of (reserve order), where the graph passes it on as it is: ...
+`trim` returns [:refused (select-keys p [:seat])], whose value drops part of the outcome value of (pay v), where the graph passes it on as it is: ...
+`forge` passes `pay` {:seat (:seat order), :paid 100}, which holds no step's result: it invents the value the graph passes on to `pay`: ...
+`skim` passes `reserve`, the first step, (assoc order :paid 0), not its input as it was: ...
+```
+
+The same holds round a loop, into and out of a nested spec, and through
+a join (see [Steps that run at once](#steps-that-run-at-once)). If a
+step needs something the step before it doesn't pass on, that step
+should pass it on, or the graph needs a step that computes it.
+
+**What a step reads.** Every key a step reads of its input, `(:k in)`,
+`(get in :k)`, `(get-in in [:k ...])` or through destructuring, must be
+brought by something that reaches it: `:in`, for the first step, or the
+value an edge into it passes on, whose shape writ infers from the
+upstream step's code, or takes from a nested spec's `:out`. So must
+every key of a nested spec's `:in`. A key that nothing reaching the step
+brings is a static error (`ticket_dropped.clj`'s `reserve` passes on the
+seat alone):
+
+```
+step `pay` reads :paid of its input, but nothing that reaches it brings :paid: reserve's :held passes on {:seat Int}; it reads it in ...
+```
+
+A key only some paths bring is taken to be optional. A read with a
+default, `(get in :k 0)`, needs nothing. What comes after a join, or a
+value writ cannot shape, is not checked, and the plan says which.
+
+**Frames.** A step's frame, per outcome, is what it changes of the map
+it is given, read from each return path tagged with that outcome: the
+keys it `assoc`s, `dissoc`s or `update`s, the paths it `assoc-in`s or
+`update-in`s, the keys a `merge` of a literal map writes, and, for a new
+map, the keys whose value is not the input's own and the keys of the
+input's inferred shape it leaves out. The plan shows it:
+
+```
+    fetch-profile  fn `fetch-profile`
+      ...
+      reads :user-id, each brought by something that reaches it
+      frame, what it changes of the map it is given, read from its code
+        :found: :profile
+        :not-found: :error, :token, :user-id
+```
+
+A `changes` cap is held to the frame: a step whose code changes a key
+the cap does not let it is a static error, here for
+`signup-slip-changes`:
+
+```
+`changes fetch-profile` lets it change only :profile when it gives :found, but its code changes :token: [:found (assoc (dissoc session :token) :profile p)], when ...
+```
+
+and its law, `g:step:o:changes`, still runs, composed from `:in`, so
+writ may prove it and the kernel route can check it. Where writ cannot
+read the frame (a `merge` of a map a helper builds, a value from a
+call), the frame is the whole value, the plan says why, and the law
+alone checks the cap (`signup_blend_spec.clj`). Without `changes` the
+frame is shown, not checked: cap it where it matters.
+
+`flow`, the older form, still checks the path data takes inside one
+fn, a step's own code included.
+
 ### Properties over whole runs
 
 A run of the graph goes from the first step to an outcome in `:out`,
@@ -760,7 +841,8 @@ a note. The plan lists each pattern and how it is checked.
 reads, and runs nothing: the interface; each step, with the fn or spec
 it binds to, where each outcome leads, how its outcomes are read (the
 tags its code returns, `outcomes` predicates, types, or computed and so
-left to the laws), and the laws it gets, each with what it says and
+left to the laws), the keys it reads and its frame per outcome (see [The
+data chain](#the-data-chain-and-frames)), and the laws it gets, each with what it says and
 whether it is composed from `:in` (so it may be proved) or walks runs
 (so it is only tested), and why; the routing (a driver, the steps
 calling each other, both, or nowhere) and the routes it leaves to laws;
@@ -919,10 +1001,9 @@ shape is checked the same way; only `:trace` is needed.
 ### Still to come
 
 The rest of the design in
-`docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`: the data
-chain between steps, and the move of the older `graph`, `machine` and
-`flow` forms onto this one, with a migration doc. A spec without `:in`
-or `:out` keeps the older forms.
+`docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`: the move
+of the older `graph`, `machine` and `flow` forms onto this one, with a
+migration doc. A spec without `:in` or `:out` keeps the older forms.
 
 ## An example
 

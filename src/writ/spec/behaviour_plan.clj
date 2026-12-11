@@ -1,14 +1,15 @@
 (ns writ.spec.behaviour-plan
   "A behaviour spec as `plan` prints it and `mermaid` draws it.  The plan
-  is made from what check reads (writ.spec.behaviour/describe): the
+  is made from what check reads (writ.spec.behaviour-reading/describe): the
   interface, each step with the fn or spec it binds to, its edges, how
   its outcomes are read and the laws it gets, composed or walked and
   why; the temporal patterns and how each is checked; the routing; the
   loops and how each is shown to stop; and the static errors.  Nothing
   is run."
   (:require [clojure.string :as str]
-            [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-chain :as chain]
             [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.behaviour-reading :as breading]
             [writ.spec.interface :as iface]
             [writ.spec.returns :as returns]
             [writ.spec.routing :as routing]
@@ -165,6 +166,21 @@
     (str "laws over its ann's type, " (pr-str (:type r)) ", so they may be proved")
     :else (composed-shown (:paths r))))
 
+(defn- frame-shown
+  "The lines of a step's plan for what the code says it reads and
+  changes: the keys of its input it reads, and whether what reaches it
+  brings them; per outcome, its frame (writ.spec.behaviour-chain)."
+  [{:keys [frame reads]}]
+  (str (when (seq (:keys reads))
+         (str "\n      reads " (chain/shown-keys (:keys reads))
+              (if (seq (:unshaped reads))
+                (str "; not checked against what " (str/join " and " (:unshaped reads))
+                     " passes on, whose shape writ does not know")
+                ", each brought by something that reaches it")))
+       (when (seq frame)
+         (apply str "\n      frame, what it changes of the map it is given, read from its code"
+                (for [[o f] frame] (str "\n        " o ": " (chain/show-frame f)))))))
+
 ;; --- the plan ---------------------------------------------------------------------
 
 (defn- plan-routing
@@ -233,6 +249,7 @@
            (str ", a step " (bgraph/join-shown e j) " waits for; it runs at once with the others"))
          (apply str (for [[o t] edges] (str "\n      " o " -> " t)))
          "\n      outcomes: " (step-reading e defns step edges)
+         (frame-shown st)
          (when nested?
            (str "\n      its interface, :in and :out, is checked by " (first (bgraph/spec-of step))
                 ", and what this spec says of what it hands on rests on that check: it holds only as that check does"))
@@ -300,7 +317,7 @@
   routing, the loops and the static errors.  Nothing is run."
   [spec-ns e]
   (when (:behaviour-graph e)
-    (let [d (cond-> (bh/describe spec-ns e)
+    (let [d (cond-> (breading/describe spec-ns e)
               (:entry e) (assoc-in [:routing :entry-named] true))]
       (str "\n\nbehaviour graph `" (:gname d) "`"
            (plan-in e d)

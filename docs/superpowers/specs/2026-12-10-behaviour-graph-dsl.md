@@ -1,10 +1,10 @@
 # A behaviour-graph DSL for writ
 
-Status: design agreed 2026-12-10 (see "Decided"). Parts 1 to 5 of "What
-has to be built" are built (#68, #69, #71, #72, #73, #74, and the
-temporal patterns), and so are concurrency (#89) and `writ.run` with
-recorded runs; see "As built" for what they do and where they
-differ from this design.
+Status: design agreed 2026-12-10 (see "Decided"). Parts 1 to 8 and 10
+of "What has to be built" are built (#68, #69, #71, #72, #73, #74, the
+temporal patterns, nesting, the data chain, `writ.run` with recorded
+runs, and concurrency, #89); see "As built" for what they do and where
+they differ from this design.
 
 ## The idea
 
@@ -491,7 +491,48 @@ per step, though a loop over states is read; `writ split` does not exist.
 `plan` and `mermaid` show a behaviour graph. The patterns have no
 measure for `leads-to` over a loop: such a law is walked, not proved,
 and a pattern law that a nested spec or a loop root leads to walks too.
-The data chain and migration are not built.
+Migration is not built.
+
+**The data chain and frames** (writ.spec.behaviour-chain,
+writ.spec.behaviour, writ.spec.routing). Static checks, run after the
+routing, before any law. A step's frame, per outcome, is read off the
+value each return path tagged with it passes on (the argument of the
+call, where the step calls the next), against the shape edge-shapes
+infers for its input: the keys `assoc`ed, `dissoc`ed and `update`d,
+the paths `assoc-in`ed and `update-in`ed, the keys of a literal map
+`merge`d, and, for a new map, its keys whose value is not the input's
+own plus the keys of the input's shape it leaves out (an optional key
+not counted). Anything else, or a new map over an input of unknown
+shape, makes the frame the whole value, with why. `describe` carries it
+per step (`:frame`) and the plan shows it. A `changes` cap the frame
+breaks is a static error naming the path; the `changes` law still runs
+(composed, so proved and kernel-checked where the step laws are), and
+is the only check where the frame is whole. No law is made of an
+inferred frame. The data chain: the keys a step reads of its input
+(`(:k in)`, `(get in :k)`, `(get-in in [:k ..])`, destructuring; not a
+read with a default), and the keys of a nested step's `:in`, are held
+against what arrives: `:in` for the first step, and per edge into it
+the value the upstream step hands on, its shape inferred with maps
+joined by the keys either may have (`iface/*may*`), or a nested spec's
+`:out` shape. A key no arrival brings, when every arrival's shape is
+known, is a static error naming the read; a key some arrivals bring is
+taken to be optional. An arrival of unknown shape (after a join, an
+unread path) leaves the reads unchecked, which the plan says (`:reads`
+`:unshaped`). For a driver, routing's reading already holds each value
+passed to be a step's outcome value, the join's value, or, for the
+first step, the driver's input as it was; it now says how one fails
+(alters, drops part of, invents), and a tampered return names its
+path. The routing reads a call of a nested spec's entry fn (its
+driver, or its first step where its steps call each other) as a call
+of the nested step, so a driver can route a graph with a nested spec
+(before, any such driver failed). The data chain uses the routing's
+closed forms, which track per path where a value came from; `flow`'s
+coarser provenance (calls/flow-facts) is left as it was, and still
+checks a fn's own data path, a step's included. Not built: a shape for
+what a join passes on (so no reads are checked after a join), a law for
+a read whose arrivals are unshaped, and a transformation the spec
+allows between steps (none is allowed: a driver passes values on as
+they are).
 
 **Concurrency, as built.** `all`, `any` and `join` parse into the graph:
 a join is a synthetic step named by its members joined with `&`

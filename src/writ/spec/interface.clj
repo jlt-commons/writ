@@ -113,16 +113,25 @@
 
 ;; --- shapes inferred from the code ---------------------------------------------------
 
+(def ^:dynamic *may*
+  "When true, `join` of two maps keeps the keys either has: the keys a
+  value may have, not the ones it must (writ.spec.behaviour's data
+  chain)."
+  false)
+
 (defn join
   "The shape values of shape a and of shape b both have: the one shape
-  when they are the same, a map of the keys both have for two maps, and
-  Any otherwise.  nil is no value yet."
+  when they are the same, a map of the keys both have for two maps (of
+  the keys either has, under *may*), and Any otherwise.  nil is no value
+  yet."
   [a b]
   (cond (nil? a) b
         (nil? b) a
         (= a b) a
         (and (map? a) (map? b))
-        (into {} (for [k (keys a) :when (contains? b k)] [k (join (get a k) (get b k))]))
+        (if *may*
+          (merge-with join a b)
+          (into {} (for [k (keys a) :when (contains? b k)] [k (join (get a k) (get b k))])))
         (and (contains? '#{Int Nat} a) (contains? '#{Int Nat} b)) 'Int
         :else 'Any))
 
