@@ -1063,7 +1063,9 @@ A position is a step entered (`{:step s}`), the outcome it gave
 (`{:out o}`), or `{:par [trace ...]}`, the branches of an `all` (each
 a vector of positions) or the steps an `any` raced. A join's outcome
 follows its branches as `{:step a&b :outcome o}`, and a nested spec's
-outcome carries its own run as `:nested`. `:v` is the value there: the
+outcome carries its own run as `:nested`. Where `passes` changes what
+an edge hands on, an outcome's `:v` is what the edge passes on and
+`:own` the step's own value. `:v` is the value there: the
 `:digest` option maps each value kept (to a hash or an id, say), and
 the trace then carries `:digested true`; `:digest :none` keeps none. A step that throws, or a run past
 `:depth`, records the trace so far with `:error` and no `:end`.
@@ -2045,6 +2047,11 @@ recorded run of writ.spec-demo.ticket-stall from {:seat 3}: the replay of `stamp
 ```
 
 Its calls can still be held to the code through call recording, above.
+Where `passes` changes what an edge hands on, the step's laws other
+than `:out` read its own value (`:own`), the replay must give it, and
+what the edge passed on must be what `passes` makes of it; a run that
+keeps only what the edge passed on leaves the step's own laws
+unchecked, and is replayed through `passes`.
 Nested spec runs are replayed step by step; a join has no code. Last,
 the values must pass along the edges as they are: the first step is
 given the run's input, each step what the one before it passed on

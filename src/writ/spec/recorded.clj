@@ -389,6 +389,9 @@
   [digested? needs p [ep :as entry]]
   (let [missing (remove {:in (and entry (contains? ep :v)) :out (contains? p :v)} needs)]
     (cond digested? "the run keeps its values digested (:digest)"
+          (and (= [:out] missing) (::passes-only p))
+          (str "the run keeps only what " (:step p) "'s " (:outcome p) " edge passes on (`passes`), not "
+               (:step p) "'s own value")
           (seq missing) (str "the run keeps no value "
                              (if (= [:out] missing)
                                (str (:step p) " gave with " (:outcome p))
@@ -446,25 +449,46 @@
               [o (brun/value-of (:r r))]
               {:now (str "returns " (pr-str (:r r)) ", tagged with none of its outcomes")}))))
 
+(defn- replay-mismatch
+  "How what step st gives now, now ([outcome own-value] or {:now ..}),
+  differs from outcome position p, whose own value is own ({:v} or nil
+  when the run does not keep it): nil when it does not."
+  [st p own now]
+  (let [o (:outcome p)]
+    (cond
+      (not (vector? now)) (:now now)
+      (not= o (first now)) (str "gives " (first now) " with " (pr-str (second now)))
+      (and own (not= (:v own) (second now))) (str "gives " o " with " (pr-str (second now)))
+      (and (contains? p :v) (not= (:v p) (brun/passed st o (second now))))
+      (str "gives " o " passing on " (pr-str (brun/passed st o (second now)))))))
+
 (defn- replay-finding
-  "What calling fn step s again on the value that entered it says of
-  outcome position p, at where: {:error msg}, {:unchecked [shown where
-  why]} when it cannot be replayed, or nil when the code gives what the
-  run recorded."
-  [{:keys [cache sns e digested?]} p where [ep :as entry]]
+  "What calling fn step s, st of the spec's machine, again on the value
+  that entered it says of outcome position p, at where, whose own value
+  is own: {:error msg}, {:unchecked [shown where why]} when it cannot be
+  replayed, or nil when the code gives what the run recorded."
+  [{:keys [cache sns e digested?]} st own p where [ep :as entry]]
   (let [s (:step p)
         why (or (unkept digested? #{:in} p entry)
                 (cached cache [:unreplayable sns s] #(unreplayable e s)))]
     (if why
       {:unchecked [(str "the replay of `" s "`") where why]}
-      (let [m (cached cache [:machine sns] #(brun/machine-of sns e #{}))
-            now (replayed (get-in m [:steps s]) (:v ep))
-            gave (str (:outcome p) (when (contains? p :v) (str " with " (pr-str (:v p)))))]
-        (when-not (and (vector? now) (= (:outcome p) (first now))
-                       (or (not (contains? p :v)) (= (:v p) (second now))))
-          {:error (str "`" s "` replays otherwise at " where ": given " (pr-str (:v ep)) " it gave " gave
-                       ", but the code now "
-                       (if (vector? now) (str "gives " (first now) " with " (pr-str (second now))) (:now now)))})))))
+      (when-let [differs (replay-mismatch st p own (replayed st (:v ep)))]
+        {:error (str "`" s "` replays otherwise at " where ": given " (pr-str (:v ep)) " it gave " (:outcome p)
+                     (cond own (str " with " (pr-str (:v own)))
+                           (contains? p :v) (str " passing on " (pr-str (:v p))))
+                     ", but the code now " differs)}))))
+
+(defn- passes-finding
+  "Where `passes` makes what step st's edge for outcome position p's
+  outcome passes on, and the run keeps the step's own value too: an
+  {:error msg} when what it passes on is not that."
+  [st p where]
+  (when (and (get-in st [:passes (:outcome p)]) (contains? p :own) (contains? p :v))
+    (let [want (try (brun/passed st (:outcome p) (:own p)) (catch Throwable ex {::threw (ex-message ex)}))]
+      (when (not= want (:v p))
+        {:error (str "passes values on otherwise at " where ": " (:step p) "'s " (:outcome p) " edge passes on "
+                     (pr-str (:v p)) ", but `passes` makes " (pr-str want) " of its value " (pr-str (:own p)))}))))
 
 ;; --- a run's positions, read in turn ----------------------------------------------------
 
@@ -481,17 +505,32 @@
     {:errors (vec (for [m (:errors r)] (str "in its run of " s " (" where "), " m)))
      :unchecked (vec (for [[n w why] (:unchecked r)] [n (str w " of its run of " s " (" where ")") why]))}))
 
+(defn- own-view
+  "Outcome position p as the step's own laws read it, :v its own value:
+  :own where `passes` (st's) makes what its edge passes on, and kept
+  only when the run keeps it."
+  [st p]
+  (cond (contains? p :own) (assoc p :v (:own p))
+        (get-in st [:passes (:outcome p)]) (assoc (dissoc p :v) ::passes-only true)
+        :else p))
+
 (defn- outcome-values
   "{:errors :unchecked} of outcome position p, at where, of a step
-  entered at entry [position where], of the run of e: its laws, its
-  replay, and a nested spec's run."
+  entered at entry [position where], of the run of e: its laws (each on
+  the step's own value but :out, on what the edge passes on), its
+  replay, what `passes` makes, and a nested spec's run."
   [{:keys [cache sns e digested?] :as ctx} p where entry]
   (let [s (:step p), o (:outcome p)
         fn-step? (not (or (bgraph/nested? s) (bgraph/join-step? s)))
+        st (when fn-step? (get-in (cached cache [:machine sns] #(brun/machine-of sns e #{})) [:steps s]))
+        mine (own-view st p)
         ls (filter #(or (nil? (:outcome %)) (= o (:outcome %)))
                    (cached cache [:laws sns s] #(vec (step-value-laws cache sns e s))))
-        found (concat (map #(law-finding digested? % p where entry) ls)
-                      (when fn-step? [(replay-finding ctx p where entry)]))]
+        found (concat (map #(law-finding digested? % (if (= :out (:kind %)) p mine) where entry) ls)
+                      (when fn-step?
+                        [(replay-finding ctx st (when (contains? mine :v) {:v (:v mine)}) p where entry)
+                         ;; a digest of the own value says nothing of what passes makes of it
+                         (when-not digested? (passes-finding st p where))]))]
     (reduce (fn [acc {:keys [error unchecked]}]
               (cond error (update acc :errors conj error)
                     unchecked (update acc :unchecked conj unchecked)

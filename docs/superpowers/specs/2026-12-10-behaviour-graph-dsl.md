@@ -669,7 +669,14 @@ and no read of `writ.run/*resources*` on any chain of calls
 replay is listed as not checked with why. The values must also pass
 along the edges as they are: the first step's input is the run's `:in`,
 each entry the value the outcome before it passed on (a fork's branches
-the value before the fork), the end the last outcome's value.
+the value before the fork), the end the last outcome's value. With
+`passes`, writ.run's outcome position keeps what the edge passes on as
+`:v`, as walks do (so a pattern's outcome predicate reads the same
+value), and the step's own value as `:own`: the step laws but `:out`,
+and the replay, read `:own`, and `:v` must be `passes`' fn of it (not
+checked on a digested run, whose digest of `:own` says nothing of it).
+A run without `:own` there leaves those laws unchecked, and is replayed
+by comparing `passes` of the code's value with `:v`.
 
 **Migration, as built** (writ.spec, writ.spec.surface,
 bin/migrate_behaviour.clj, docs/migrating-to-behaviour-graphs.md).

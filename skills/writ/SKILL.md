@@ -1275,7 +1275,10 @@ or bypasses passes every law and still fails `calls`.
   recorded outcome and value (``pay` replays otherwise at position 4:
   ... but the code now gives ..`). A step with effects, one reading
   `writ.run/*resources*`, or one whose source writ cannot read, is not
-  replayed, and the report says why.
+  replayed, and the report says why (a `step`-mapped step by its fns, a
+  state by the `:step` fn). With `passes`, an outcome's `:v` is what the
+  edge hands on and `:own` the step's value: laws but `:out` read
+  `:own`, and `:v` must be what `passes` makes of it.
 - Effects as values: the core's `start` gives `[:Do request state]` or
   `[:Done result]`, its `step` takes `[state reply]` and gives the next.
   Laws use `(drive (start x) step (fn [req] reply))`, which gives

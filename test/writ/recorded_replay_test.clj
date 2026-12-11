@@ -6,6 +6,7 @@
   they are."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [clojure.walk]
             [writ.run :as run]
             [writ.spec :as spec]
             [writ.spec.recorded :as recorded]
@@ -13,6 +14,7 @@
             [writ.spec-demo.gate-run-spec]
             [writ.spec-demo.profile-page-spec]
             [writ.spec-demo.ticket-counter-spec]
+            [writ.spec-demo.ticket-fee-spec]
             [writ.spec-demo.ticket-graph]
             [writ.spec-demo.ticket-graph-spec]
             [writ.spec-demo.ticket-stall]
@@ -132,6 +134,52 @@
       (is (empty? (:unchecked ok)) (:unchecked ok))
       (is (has? (:errors bad) "`locked` replays otherwise at position 2: given {:phase :locked, :coins 1, :pushes 0} it gave :coin with {:phase :unlocked, :coins 7, :pushes 0}, but the code now gives :coin with {:phase :unlocked, :coins 0, :pushes 0}")
           (:errors bad)))))
+
+(def ^:private n (atom 0))
+
+(defn- load-spec
+  "A spec of a fresh target holding target-forms (with no source, so
+  nothing of it is replayed), its header naming the target `T`; its
+  name."
+  [target-forms & spec-forms]
+  (let [i (swap! n inc)
+        t (symbol (str "writ.recorded-replay-test.t" i))
+        nm (symbol (str "writ.recorded-replay-test.t" i "-spec"))]
+    (binding [*ns* *ns*]
+      (eval `(do (ns ~t) ~@target-forms))
+      (eval `(do (ns ~nm (:require [writ.spec :refer [~'spec ~'graph ~'ensures ~'passes]]))
+                 ~@(clojure.walk/postwalk-replace {'T t} spec-forms))))
+    nm))
+
+(deftest an-edge-passes-on-what-passes-makes
+  (let [t (run/trace-of (run/run 'writ.spec-demo.ticket-fee nil {:seat 5 :paid 30}))]
+    (testing "writ.run keeps the step's own value beside what its edge passes on"
+      (is (= {:step 'reserve :outcome :held :v {:seat 5 :paid 30 :fee 5} :own {:seat 5 :paid 30}}
+             (get-in t [:trace 1]))))
+    (let [[ok bad] (checked 'writ.spec-demo.ticket-fee-spec
+                            [t (-> t (assoc-in [:trace 1 :v] {:seat 5 :paid 30 :fee 9})
+                                   (assoc-in [:trace 2 :v] {:seat 5 :paid 30 :fee 9}))])]
+      (is (= :ok (:status ok)) (:errors ok))
+      (is (empty? (:unchecked ok)) (:unchecked ok))
+      (is (has? (:errors bad) "passes values on otherwise at position 2: reserve's :held edge passes on {:seat 5, :paid 30, :fee 9}, but `passes` makes {:seat 5, :paid 30, :fee 5} of its value {:seat 5, :paid 30}")
+          (:errors bad))
+      (is (has? (:errors bad) "`reserve` replays otherwise at position 2") (:errors bad))))
+  (testing "a run that keeps only what the edge passes on is replayed through `passes`"
+    (let [t (run/trace-of (run/run 'writ.spec-demo.ticket-fee nil {:seat 5 :paid 30}))
+          [r] (checked 'writ.spec-demo.ticket-fee-spec [(update-in t [:trace 1] dissoc :own)])]
+      (is (= :ok (:status r)) (:errors r))))
+  (testing "a law of the step's own value, where the run keeps only what the edge passes on"
+    (let [s (load-spec '[(defn a [x] [:ok x])]
+                       '(spec T {:in {:x Int} :out {:fin Any}})
+                       '(graph a {:ok :fin})
+                       '(ensures a (fn [s s'] (= s s')))
+                       '(passes a {:ok (fn [v] (inc v))}))
+          [kept only] (checked s [{:trace '[{:step a :v 1} {:step a :outcome :ok :v 2 :own 1} {:out :fin :v 2}]}
+                                  {:trace '[{:step a :v 1} {:step a :outcome :ok :v 2} {:out :fin :v 2}]}])]
+      (is (= :ok (:status kept)) (:errors kept))
+      (is (not (has? (:unchecked kept) ":ensures")) (:unchecked kept))
+      (is (has? (:unchecked only) ":a:ensures` is not checked at position 2: the run keeps only what a's :ok edge passes on (`passes`), not a's own value")
+          (:unchecked only)))))
 
 (deftest the-check-replays-recorded-runs
   (let [r (spec/check ticket {:seed 42})]
