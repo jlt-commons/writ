@@ -1,6 +1,6 @@
 (ns writ.loop-test
   (:require [clojure.edn :as edn]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [writ.book]
             [writ.bundle :as bundle]
             [writ.canonical :as canonical]
@@ -269,3 +269,25 @@
                       {:target 'writ.spec-demo.loop-arms-stall :seed 42})]
     (is (not (:ok r)))
     (is (re-find #"does not descend" (get-in r [:static :error])))))
+
+(deftest a-loop-switching-on-a-state-keyword-is-certified
+  ;; (= state :idle) reads a binding the solver cannot type; that path
+  ;; test is left out of the hypotheses rather than failing the loop
+  (let [r (spec/check 'writ.spec-demo.loop-states-spec {:seed 42})]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status (first (filter #(= 'busy-trips:ensures (:law %)) (:laws r))))))))
+
+(deftest a-deferred-measure-leaves-out-a-test-on-a-state-binding
+  (let [r (spec/check 'writ.spec-demo.loop-states-via-spec {:seed 42})
+        evidence (:writ.spec/proof-evidence r)
+        laws (filter #(re-find #"loop-decreases" (str (:law %))) (:laws evidence))]
+    (is (:ok r) (:message r))
+    (is (= '[busy-trips:loop-decreases:1 busy-trips:loop-decreases:2] (sort (map :law laws))))
+    (is (not (re-find #"state" (pr-str (map #(get-in % [:args :prop]) laws)))))
+    (is (:ok (bundle/verify evidence)) (pr-str (bundle/verify evidence)))
+    (testing "a bundle missing one arm's law is refused"
+      (let [dropped (update evidence :laws (fn [ls] (vec (remove #(= 'busy-trips:loop-decreases:2 (:law %)) ls))))
+            dropped (assoc dropped :id (canonical/content-id (dissoc dropped :id)))
+            v (bundle/verify dropped)]
+        (is (not (:ok v)))
+        (is (re-find #"loop-decreases:2" (pr-str v)))))))

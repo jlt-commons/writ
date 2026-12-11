@@ -113,13 +113,14 @@
   (:form (measure/term form env)))
 
 (defn- guard-formula
-  "The loop guard's formula, or true when it is outside the linear
-  fragment: a path predicate the solver cannot read is left out, which
-  only weakens what the obligation assumes."
+  "A path test's formula, or true when the solver cannot read it -- it is
+  outside the linear fragment, or reads a binding that is not an integer,
+  such as (= state :idle): leaving it out only weakens what the
+  obligation assumes."
   [env test]
   (try (formula env test)
        (catch clojure.lang.ExceptionInfo e
-         (if (:measure/unsupported (ex-data e)) true (throw e)))))
+         (if (:writ/error (ex-data e)) true (throw e)))))
 
 (def ^:dynamic *collect-obligations*
   "Build obligation formulas without invoking the solver."
@@ -420,7 +421,13 @@
               :invariant (doto (positional (:invariant opts) actual) (lower locals))
               :measures (mapv #(doto (loop-expression % bindings actual) (lower locals)) (:decreases opts))}]
     (vec (map-indexed (fn [i {:keys [path args]}]
-                        (let [ts (mapv render path)]
+                        ;; a path test on a binding the law cannot
+                        ;; quantify, such as (= state :idle), is left
+                        ;; out: it only weakens what the law assumes
+                        (let [untyped (set (remove types actual))
+                              reads? (fn [t] (some #(and (map? %) (= :ref (:op %)) (contains? untyped (:name %)))
+                                                   (tree-seq (some-fn map? sequential?) #(if (map? %) (vals %) (seq %)) t)))
+                              ts (mapv render (remove reads? path))]
                           (termination/loop-law
                             (assoc base
                                    :ordinal (inc i)

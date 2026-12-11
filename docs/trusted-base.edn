@@ -72,7 +72,7 @@
   {:path "src/writ/lean/clj_model/translate.clj"
    :sha256 "9cc0dd04891e781c8684241c069fb6ffd64bc9ca350b243c0cea646ae9c9e512"}
   {:path "src/writ/loop.clj"
-   :sha256 "ad968c3402c7c5c69ca72ab8d7b70c1b7a47a5d3a4a9bb3ab94c8811e2283f81"}
+   :sha256 "9d44b7672530922192ddefd3d9b18fbf2f2c45cd15e4ab9b195655cc3c1227d3"}
   {:path "src/writ/lower.clj"
    :sha256 "59718b736da2e1032e6a49e286acdbe60fa3000f308e8036d0cb51fbf894e74b"}
   {:path "src/writ/match.clj"
