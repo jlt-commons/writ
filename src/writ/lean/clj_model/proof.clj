@@ -31,6 +31,7 @@
   (:require [clojure.string :as str]
             [writ.kernel.tc :as ktc]
             [writ.lean.attrs :as attrs]
+            [writ.lean.config :as config]
             [writ.lean.state :as state]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.lists :as lists]
@@ -277,37 +278,116 @@
   [env op]
   (vec (take-while #(env/lookup env (nm %)) (map #(str op ".eq_" %) (iterate inc 1)))))
 
+(defn- with-op-lemmas
+  "`env` with the constructor lemmas (a recursive op: the equation lemmas) of the ops `todo`
+   made, added to `clj_model` and recorded in :clj-model-lemmas."
+  [env todo]
+  (let [{rec true plain false} (group-by #(recursive-op? env %) todo)
+        ;; a recursive op's equations are realized on request (Lean getEqnsFor?)
+        env (reduce (requiring-resolve 'writ.lean.elab.eqns/realize-eqns) env rec)
+        allow (delta-allow-set env)
+        made (into {} (map (fn [op] [op (op-lemmas env allow op 2)])) plain)
+        eqns (into {} (map (fn [op] [op (equation-lemmas env op)])) rec)]
+    (as-> env env
+      (reduce (fn [env [op ls]]
+                (-> (reduce (fn [env [_ ci]] (env/check-constant env ci)) env ls)
+                    (attrs/add-to-simp-set simp-set (map first ls))
+                    (env/update-extension :clj-model-lemmas {} assoc op (mapv first ls))))
+              env made)
+      (reduce (fn [env [op ls]]
+                (-> (attrs/add-to-simp-set env simp-set ls)
+                    (env/update-extension :clj-model-lemmas {} assoc op ls)))
+              env eqns))))
+
+(def ^:dynamic *shared*
+  "An atom of the env the lemmas of the model's own ops are made in and kept, once for every
+   check (writ.lean.clj-model.laws binds it to its session's base: Init, the model and its
+   codecs), or nil. An op's lemmas depend on the model alone, so where they were made first
+   cannot change them; each check takes them into its own env through the kernel."
+  nil)
+
+(defn- shared-op?
+  "Is op a constant of `base` as it is in `env` (the model's, not one a check defined)?"
+  [base env op]
+  (let [c (env/lookup base (nm op))]
+    (boolean (and c (identical? c (env/lookup env (nm op)))))))
+
+(defn- ci-constants
+  "The constants declaration `ci` mentions in its type and value."
+  [ci]
+  (let [acc (java.util.LinkedHashSet.)
+        seen (java.util.IdentityHashMap.)]
+    (letfn [(walk [x]
+              (when-not (.containsKey seen x)
+                (.put seen x true)
+                (case (e/tag x)
+                  :const (.add acc (e/const-name x))
+                  :app (do (walk (e/app-fn x)) (walk (e/app-arg x)))
+                  :lam (do (walk (e/lam-type x)) (walk (e/lam-body x)))
+                  :forall (do (walk (e/forall-type x)) (walk (e/forall-body x)))
+                  :let (do (walk (e/let-type x)) (walk (e/let-value x)) (walk (e/let-body x)))
+                  :mdata (walk (e/mdata-expr x))
+                  :proj (walk (e/proj-struct x))
+                  nil)))]
+      (walk (:type ci))
+      (when (:value ci) (walk (:value ci)))
+      (vec acc))))
+
+(defn- copy-decls
+  "`env` with the declarations named `names` of `from`, and those they use that `env` lacks,
+   each checked again by the kernel (dependencies first)."
+  [env from names]
+  (letfn [(add [env n]
+            (if (env/lookup env n)
+              env
+              (let [ci (env/lookup! from n)]
+                (when-not (#{:thm :def} (:kind ci))
+                  (throw (ex-info "clj-model: a shared lemma needs a declaration that is no theorem or definition"
+                                  {:name (name/->string n) :kind (:kind ci)})))
+                (env/check-constant (reduce add env (remove #(= n %) (ci-constants ci))) ci))))]
+    (reduce add env (map nm names))))
+
+(defn- take-shared
+  "`env` with the lemmas `base` holds for the ops `ops`: their declarations, checked again,
+   in `clj_model`, recorded in :clj-model-lemmas, and a recursive op's equation inventory."
+  [env base ops]
+  (let [lemmas (env/get-extension base :clj-model-lemmas {})]
+    (reduce (fn [env op]
+              (let [ls (get lemmas op)
+                    n (nm op)
+                    inv (fn [env k] (if-some [v (get (env/get-extension base k {}) n)]
+                                      (env/update-extension env k {} #(if (contains? % n) % (assoc % n v)))
+                                      env))]
+                (-> (copy-decls env base ls)
+                    (inv :eqns)
+                    (inv :eqns-errors)
+                    (attrs/add-to-simp-set simp-set ls)
+                    (env/update-extension :clj-model-lemmas {} assoc op ls))))
+            env ops)))
+
 (defn ensure-op-lemmas!
   "Install the constructor lemmas of the model ops `ops` (names) not yet done, and add them to
    the `clj_model` simp set. Ops already handled are recorded in the :clj-model-lemmas
    extension, so each op is evaluated once per environment. A recursive op (`recursive-op?`)
-   contributes its equation lemmas instead."
+   contributes its equation lemmas instead. With `*shared*` bound, the lemmas of the model's
+   own ops are made once in its env, off the proof's clock (config/off-the-clock), and taken
+   from there."
   [ops]
   (locking #'ensure-op-lemmas!
     (let [done (env/get-extension @state/lean-env :clj-model-lemmas {})
           todo (remove #(or (contains? done %) (fix-op? %)) (distinct ops))]
       (when (seq todo)
-        (let [{rec true plain false} (group-by #(recursive-op? @state/lean-env %) todo)
-              ;; a recursive op's equations are realized on request (Lean getEqnsFor?)
-              _ (when (seq rec)
-                  (swap! state/lean-env
-                         #(reduce (requiring-resolve 'writ.lean.elab.eqns/realize-eqns) % rec)))
-              env @state/lean-env
-              allow (delta-allow-set env)
-              made (into {} (map (fn [op] [op (op-lemmas env allow op 2)])) plain)
-              eqns (into {} (map (fn [op] [op (equation-lemmas env op)])) rec)]
-          (swap! state/lean-env
-                 (fn [env]
-                   (as-> env env
-                     (reduce (fn [env [op ls]]
-                               (-> (reduce (fn [env [_ ci]] (env/check-constant env ci)) env ls)
-                                   (attrs/add-to-simp-set simp-set (map first ls))
-                                   (env/update-extension :clj-model-lemmas {} assoc op (mapv first ls))))
-                             env made)
-                     (reduce (fn [env [op ls]]
-                               (-> (attrs/add-to-simp-set env simp-set ls)
-                                   (env/update-extension :clj-model-lemmas {} assoc op ls)))
-                             env eqns))))))
+        (let [env @state/lean-env
+              {shared true own false} (group-by #(boolean (and *shared* (shared-op? @*shared* env %))) todo)]
+          (when (seq shared)
+            (let [base @*shared*
+                  base-done (env/get-extension base :clj-model-lemmas {})
+                  missing (remove #(contains? base-done %) shared)
+                  base (if (seq missing) (config/off-the-clock #(with-op-lemmas base missing)) base)]
+              (reset! *shared* base)
+              (swap! state/lean-env take-shared base shared)))
+          (when (seq own)
+            (swap! state/lean-env with-op-lemmas own))))
       (select-keys (env/get-extension @state/lean-env :clj-model-lemmas {}) ops))))
 
 (def ^:private non-ops
@@ -438,6 +518,18 @@
                          env)))
                    env lemmas))))
 
+(defn install-library!
+  "Put into the current env what every proof's `clj_model` simp set has, whatever the model:
+   the helpers, the list and map lemmas (writ.lean.clj-model.lists, maps) whose constants are
+   defined, and the spelling lemmas. Idempotent."
+  []
+  (locking #'ensure-op-lemmas!
+    (swap! state/lean-env attrs/add-to-simp-set simp-set helper-defs)
+    (lists/install! simp-set)
+    (maps/install! simp-set)
+    (let [env @state/lean-env]
+      (add-lemmas! (concat (spelling-lemmas env) (init-lemmas env))))))
+
 (defn prepare!
   "Make the `clj_model` simp set ready for a proof about the model `model-name` whose arguments
    cross the boundary by `codecs` and whose result by `ret-codec` (writ.lean.clj-model.boundary/
@@ -445,13 +537,8 @@
    its constructor), the codecs' `dec (enc x) = some x`, the helpers and the spelling lemmas."
   [model-name codecs ret-codec]
   (locking #'ensure-op-lemmas!
-    (swap! state/lean-env attrs/add-to-simp-set simp-set helper-defs)
-    (lists/install! simp-set)
-    (maps/install! simp-set)
-    (let [env @state/lean-env]
-      (add-lemmas! (concat (spelling-lemmas env)
-                           (init-lemmas env)
-                           (map #(dec-enc-lemma env %) (filter :dec (distinct (conj (vec codecs) ret-codec))))))))
+    (install-library!)
+    (add-lemmas! (map #(dec-enc-lemma @state/lean-env %) (filter :dec (distinct (conj (vec codecs) ret-codec))))))
   (ensure-lemmas! model-name (conj (mapv :enc codecs) (:dec ret-codec))))
 
 (def lift-tactics
