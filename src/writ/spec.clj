@@ -731,7 +731,9 @@
       fetch-profile    {:found :done, :not-found :error})"
   [& args]
   (if (bgraph/behaviour? (get @registry (ns-name *ns*)))
-    `(-register! '~(ns-name *ns*) :behaviour-graph '~(bgraph/parse-graph args))
+    (let [[pairs joins] (bgraph/parse args)]
+      `(do (-register! '~(ns-name *ns*) :behaviour-graph '~pairs)
+           ~@(when (seq joins) [`(-register! '~(ns-name *ns*) :behaviour-joins '~joins)])))
     (apply state-graph args)))
 
 ;; --- outcome predicates ----------------------------------------------------------

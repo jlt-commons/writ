@@ -100,6 +100,10 @@
   [{:keys [target] :as e}]
   (cond->> (arity/split-forms (multi/expand-forms (record/expand-forms (book/read-forms (source-url target))))
                               target)
+    ;; steps that run at once: the code is checked as the calls it runs,
+    ;; its futures, pmap and core.async read away (returns/unscheduled)
+    (some #(and (seq? %) (contains? '#{all any} (first %))) (mapcat (comp vals second) (:behaviour-graph e)))
+    (mapv #(returns/unscheduled target %))
     ;; a mutant's source in place of the fn's own
     (:writ.spec/forms-override e)
     (mapv #(if (and (ck/defn-form? %) (contains? (:writ.spec/forms-override e) (second %)))

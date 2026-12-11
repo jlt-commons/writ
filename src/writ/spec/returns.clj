@@ -39,6 +39,58 @@
             [writ.lower :as l]
             [writ.spec.surface :refer [defn-parts source-url]]))
 
+;; --- scheduling, read away -------------------------------------------------------------
+;;
+;; Steps that run at once may be scheduled by futures, pmap, pcalls,
+;; pvalues or core.async.  writ checks what the code does with the
+;; results, not how it schedules them, so the code is read as the calls
+;; it runs: (future e) as e, a deref of it as the value, pmap as map.
+
+(defn- resolved
+  "The qualified name symbol h names in namespace target: clojure.core's
+  or clojure.core.async's fn, or nil."
+  [target h]
+  (when (symbol? h)
+    (let [v (try (ns-resolve (or (find-ns target) (the-ns 'clojure.core)) h) (catch Throwable _ nil))
+          q (when (var? v) (symbol v))]
+      (when (and q (contains? #{"clojure.core" "clojure.core.async"} (namespace q)))
+        q))))
+
+(def ^:private takes
+  "The fns whose call is the value it waits for."
+  '#{clojure.core/deref clojure.core.async/<!! clojure.core.async/<!})
+
+(defn unscheduled
+  "Form f, of namespace target, with its scheduling read away: (future
+  e) as (do e), (future-call g) as (g), (deref x) as x, pmap as map,
+  (pcalls g ..) as (vector (g) ..), (pvalues e ..) as (vector e ..),
+  core.async's thread and go as do, and its <!! and <! as the value
+  taken; a deref passed as a fn is identity."
+  [target f]
+  (let [go (fn go [x]
+             (cond
+               (and (seq? x) (= 'quote (first x))) x
+               (seq? x)
+               (let [[h & args] x
+                     q (resolved target h)
+                     args' (map go args)]
+                 (cond
+                   (contains? '#{clojure.core/future clojure.core.async/thread clojure.core.async/go} q)
+                   (apply list 'do args')
+                   (contains? '#{clojure.core/future-call clojure.core.async/thread-call} q)
+                   (list (first args'))
+                   (and (contains? takes q) (seq args)) (first args')
+                   (= 'clojure.core/pmap q) (apply list 'map args')
+                   (= 'clojure.core/pcalls q) (apply list 'vector (map list args'))
+                   (= 'clojure.core/pvalues q) (apply list 'vector args')
+                   :else (apply list (go h) args')))
+               (vector? x) (mapv go x)
+               (map? x) (into (empty x) (map (fn [[k v]] [(go k) (go v)])) x)
+               (set? x) (set (map go x))
+               (and (symbol? x) (contains? takes (resolved target x))) 'identity
+               :else x))]
+    (go f)))
+
 ;; --- the AST back as a form, to name a path -----------------------------------------
 
 (defn form-of
@@ -168,6 +220,23 @@
             (when (and (literal-keys? x) (even? (count kvs)) (every? lit-key? (take-nth 2 kvs)))
               [(apply assoc x kvs)]))})
 
+(defn- applied
+  "Closed form of fn form g applied to closed form x: a (fn [p] body)'s
+  body with x for p, else (g x)."
+  [g x]
+  (if (and (seq? g) (= 'fn (first g)) (vector? (second g)) (= 1 (count (second g))) (= 3 (count g)))
+    (walk/prewalk-replace {(first (second g)) x} (nth g 2))
+    (list g x)))
+
+(defn- mapped
+  "[(map g xs)] worked out over the items of xs when its shape is known
+  and they are few, as a seq (or a vector, for mapv); else nil."
+  [core g xs]
+  (when-let [is (items xs)]
+    (when (<= (count is) max-items)
+      (let [ys (mapv #(applied g %) is)]
+        [(if (= 'mapv core) ys (or (as-seq ys) (list 'quote ())))]))))
+
 (defn- shaped
   "Closed call form f worked out by the shape of a collection it is
   given, when that alone decides it, whatever the items are: (first
@@ -178,6 +247,7 @@
         core (core-sym h)]
     (cond
       (keyword? h) (when (and (literal-keys? x) (<= (count args) 1)) [(get x h (first args))])
+      (and (contains? '#{map mapv} core) (= 1 (count args))) (mapped core x (first args))
       (seq args) (when-let [g (get by-args core)] (g x args))
       (contains? '#{seq? map? vector?} core) (kind-test core x)
       :else (when-let [g (and (items x) (get by-items core))] (g (items x))))))
@@ -702,7 +772,8 @@
   multi-arity fn's arities by their arity names."
   [target]
   (require target)
-  (forms-defns target (arity/split-forms (book/read-forms (source-url target)) target)))
+  (forms-defns target (map #(unscheduled target %)
+                          (arity/split-forms (book/read-forms (source-url target)) target))))
 
 (defn returns-of
   "The return paths of fn form (fn [params] body), read on its own."

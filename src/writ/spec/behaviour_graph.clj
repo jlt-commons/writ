@@ -4,7 +4,8 @@
   what is wrong with a graph that needs no run to see (binding, targets,
   soundness, nesting, the step laws' steps and outcomes).
   writ.spec.behaviour reads the code and makes the laws."
-  (:require [clojure.string :as str]
+  (:require [clojure.set]
+            [clojure.string :as str]
             [writ.arity :as arity]
             [writ.spec.surface :refer [fail! registry simple-sym? subst-var]]
             [writ.spec.calls :refer [find-cycle reachable]]
@@ -51,13 +52,153 @@
                          :when (keyword? t)]
                      t)))))
 
-(defn- concurrent?
-  "Is x one of the concurrency forms, (all ...), (any ...) or (join ...)?"
-  [x]
-  (and (seq? x) (contains? '#{all any join} (first x))))
+;; --- steps at once: all, any and join -----------------------------------------------
+;;
+;; `(all a b ...)` as an edge's target starts each step on the value the
+;; edge passes on, and the join that names them waits for all of them.
+;; `(any a b ...)` starts them and goes on with the first to finish, by
+;; that step's own edges.  `(join a b ...)` is a step with no code: its
+;; input is the results of the steps it names, and its outcome is theirs
+;; combined, :ok when every one is :ok and else the first other outcome,
+;; in the order it names them, or as its combination gives,
+;; `(join [a b] {:ok [:ok :ok], :partial [:ok :error]})`.  It is kept in
+;; the graph as a step named by its steps joined with &, `a&b`, and each
+;; step it joins as a step whose every outcome leads to it.
 
-(defn- refuse-concurrent! [x]
-  (fail! "`graph`: `" (pr-str x) "` runs steps at once; all, any and join are not supported yet"))
+(defn fork?
+  "Is edge target t a fork, (all ...) or (any ...)?"
+  [t]
+  (and (seq? t) (contains? '#{all any} (first t))))
+
+(defn join-step?
+  "Is step s a join, named by the steps it joins with &?"
+  [s]
+  (and (symbol? s) (str/includes? (name s) "&")))
+
+(defn targets
+  "The steps edge target t leads to: itself, a fork's branches, none for
+  an outcome of the spec."
+  [t]
+  (cond (fork? t) (vec (rest t)) (symbol? t) [t] :else []))
+
+(defn join-name
+  "The step a join of members is kept as: their names joined with &."
+  [members]
+  (symbol (str/join "&" members)))
+
+(defn join-shown
+  "Join step j as the spec writes it, (join a b)."
+  [e j]
+  (let [{:keys [members combine]} (get-in e [:behaviour-joins j])]
+    (if combine
+      (str "(join " (pr-str (vec members)) " ...)")
+      (pr-str (cons 'join members)))))
+
+(defn- join-form? [x]
+  (and (seq? x) (= 'join (first x))))
+
+(defn- fork! [step t]
+  (let [bs (rest t)]
+    (when (< (count bs) 2)
+      (fail! "`graph`: `" (pr-str t) "` starts two steps or more, each a fn's name"))
+    (doseq [b bs]
+      (when-not (simple-sym? b)
+        (fail! "`graph`: `" (pr-str t) "`: a step it starts is a fn's name, had " (pr-str b))))
+    (when-let [d (first (for [[b c] (frequencies bs) :when (> c 1)] b))]
+      (fail! "`graph`: `" (pr-str t) "` names `" d "` twice"))))
+
+(defn- combination!
+  "{outcome #{[o ...]}} of join form x's combination c, of n steps, each
+  given as a vector or a set of vectors; fail when it is not one."
+  [x c n]
+  (when-not (and (map? c) (seq c) (every? keyword? (keys c)))
+    (fail! "`graph`: `" (pr-str x) "` gives its combination as a map of its outcomes to the steps' "
+           "outcomes, {:ok [:ok :ok], :partial [:ok :error]}, had " (pr-str c)))
+  (into {} (for [[o v] c
+                 :let [vs (if (set? v) v #{v})]]
+             (do (doseq [w vs]
+                   (when-not (and (vector? w) (every? #(or (keyword? %) (= '_ %)) w))
+                     (fail! "`graph`: `(join " (pr-str (second x)) " ...)`: " o " is given by a vector of"
+                            " the steps' outcomes, a keyword or _ for each, had " (pr-str w)))
+                   (when (not= n (count w))
+                     (fail! "`graph`: `(join " (pr-str (second x)) " ...)`: " o " is " (pr-str w)
+                            ", but the join has " n " steps")))
+                 [o vs]))))
+
+(defn- parse-join
+  "{:name :members :combine :outcomes [#{o} per member]} of join form x,
+  whose outcome map is edges."
+  [x edges]
+  (let [[_ a & more] x
+        [members combine] (if (vector? a) [a (first more)] [(cons a more) nil])
+        members (vec members)
+        shown (if (vector? a) (str "(join " (pr-str a) " ...)") (pr-str x))]
+    (when (or (< (count members) 2) (and (vector? a) (not= 3 (count x))))
+      (fail! "`graph`: `" (pr-str x) "` joins two steps or more: (join a b), or (join [a b] combination)"))
+    (doseq [m members]
+      (when-not (and (simple-sym? m) (not (str/includes? (name m) ".")))
+        (fail! "`graph`: `" shown "`: a step it joins is a fn's name, had " (pr-str m))))
+    (when-let [d (first (for [[m c] (frequencies members) :when (> c 1)] m))]
+      (fail! "`graph`: `" shown "` names `" d "` twice"))
+    (let [comb (when combine (combination! x combine (count members)))
+          n (count members)]
+      (if comb
+        (let [cols (vec (for [i (range n)]
+                          (set (for [vs (vals comb), w vs :let [o (nth w i)] :when (keyword? o)] o))))]
+          (doseq [o (sort (keys edges)) :when (not (contains? comb o))]
+            (fail! "`graph`: `" shown "` maps " o ", which its combination does not give"))
+          (doseq [o (sort (keys comb)) :when (not (contains? edges o))]
+            (fail! "`graph`: `" shown "` gives " o " by its combination, but maps it nowhere"))
+          (doseq [[i c] (map-indexed vector cols) :when (empty? c)]
+            (fail! "`graph`: `" shown "` names no outcome of `" (nth members i) "`"))
+          (let [combos (reduce (fn [acc c] (for [xs acc, o (sort c)] (conj xs o))) [[]] cols)
+                fits? (fn [w combo] (every? true? (map #(or (= '_ %1) (= %1 %2)) w combo)))]
+            (when (> (count combos) 4096)
+              (fail! "`graph`: `" shown "` has more than 4096 combinations of its steps' outcomes"))
+            (doseq [combo combos
+                    :let [os (sort (for [[o vs] comb :when (some #(fits? % combo) vs)] o))]]
+              (cond (empty? os)
+                    (fail! "`graph`: `" shown "` leaves out " (pr-str combo)
+                           ", a combination of the outcomes its steps give")
+                    (next os)
+                    (fail! "`graph`: `" shown "`: " (pr-str combo) " is both " (first os) " and " (second os)))))
+          {:name (join-name members) :members members :combine comb :outcomes cols})
+        (do (when-not (contains? edges :ok)
+              (fail! "`graph`: `" shown "` gives :ok when every step it joins gives :ok, so it maps :ok;"
+                     " give its combination, (join [a b] {:ok [:ok :ok], ...}), for other outcomes"))
+            {:name (join-name members) :members members :combine nil
+             :outcomes (vec (repeat n (set (keys edges))))})))))
+
+(defn joined-by
+  "The join of e that step s is a step of, or nil."
+  [e s]
+  (first (for [[j {:keys [members]}] (:behaviour-joins e) :when (some #{s} members)] j)))
+
+(defn fork-of
+  "{:from :o :branches [[branch member] ..]} of the `all` of e whose
+  branches join join j, each branch with the step of j it reaches."
+  [e j]
+  (let [graph (into {} (:behaviour-graph e))
+        ms (get-in e [:behaviour-joins j :members])]
+    (first (for [[s edges] (:behaviour-graph e)
+                 [o t] (sort-by (comp str key) edges)
+                 :when (and (fork? t) (= 'all (first t)))
+                 :let [bs (for [m ms] (first (filter #(contains? (:steps (region graph %)) m) (rest t))))]
+                 :when (every? some? bs)]
+             {:from s :o o :branches (mapv vector bs ms)}))))
+
+(defn combined
+  "The outcome join j of e gives when its steps give outcomes os, in its
+  order: its combination's, or :ok when each is :ok and else the first
+  other; nil when it gives none."
+  [e j os]
+  (let [{:keys [combine]} (get-in e [:behaviour-joins j])]
+    (if combine
+      (first (for [[o vs] (sort-by (comp str key) combine)
+                   w vs
+                   :when (every? true? (map #(or (= '_ %1) (= %1 %2)) w os))]
+               o))
+      (or (first (remove #(= :ok %) os)) :ok))))
 
 (defn- target-ok? [t]
   (or (keyword? t) (simple-sym? t)))
@@ -72,28 +213,54 @@
     (when-not (or (keyword? o) (simple-sym? o))
       (fail! "`graph`: `" step "` names an outcome by a keyword, or a state by its type, had "
              (pr-str o)))
-    (when (concurrent? t) (refuse-concurrent! t))
-    (when-not (target-ok? t)
-      (fail! "`graph`: `" step "` sends " o " to " (pr-str t)
-             ", which is neither a step nor an outcome keyword"))))
+    (if (fork? t)
+      (fork! step t)
+      (when-not (target-ok? t)
+        (fail! "`graph`: `" step "` sends " o " to " (pr-str t)
+               ", which is neither a step nor an outcome keyword")))))
 
-(defn parse-graph
-  "The entries of a behaviour `graph` form as [[step {outcome target}] ...],
-  in order; the first is the entry."
+(defn parse
+  "A behaviour `graph` form's entries as [pairs joins]: pairs
+  [[step {outcome target}] ...], in order, the first the entry, each
+  join a step named by its steps joined with & (join-name) and each step
+  it joins one whose every outcome leads to it, placed before it; joins
+  {join {:members [..] :combine {o #{[o ..]}} or nil}}."
   [entries]
   (when (or (empty? entries) (odd? (count entries)))
     (fail! "`graph` takes a step and its outcome map, then the next: "
            "(graph parse {:ok check, :bad :error} check {:ok :done}), had "
            (pr-str (cons 'graph entries))))
-  (let [pairs (mapv vec (partition 2 entries))]
-    (doseq [[step edges] pairs]
-      (when (concurrent? step) (refuse-concurrent! step))
-      (when-not (simple-sym? step)
-        (fail! "`graph`: a step is a fn's name or a spec's namespace, had " (pr-str step)))
-      (edges! step edges))
+  (let [raw (mapv vec (partition 2 entries))
+        _ (doseq [[step edges] raw]
+            (when-not (or (simple-sym? step) (join-form? step))
+              (fail! "`graph`: a step is a fn's name, a spec's namespace or a join, (join a b), had "
+                     (pr-str step)))
+            (edges! (if (join-form? step) (pr-str step) step) edges))
+        js (for [[step edges] raw :when (join-form? step)] [step (parse-join step edges)])
+        own (set (for [[step] raw :when (simple-sym? step)] step))
+        _ (doseq [[x {:keys [members]}] js, m members :when (contains? own m)]
+            (fail! "`graph`: `" m "` is joined by `" (pr-str x) "`, which takes its outcomes;"
+                   " a step a join names has no edges of its own"))
+        _ (when-let [d (first (for [[m c] (frequencies (mapcat (comp :members second) js)) :when (> c 1)] m))]
+            (fail! "`graph`: `" d "` is joined twice; a step is joined by one join"))
+        pairs (vec (mapcat (fn [[step edges]]
+                             (if (join-form? step)
+                               (let [{:keys [name members outcomes]} (parse-join step edges)]
+                                 (concat (for [[m os] (map vector members outcomes)]
+                                           [m (into (sorted-map) (for [o os] [o name]))])
+                                         [[name edges]]))
+                               [[step edges]]))
+                           raw))]
     (when-let [d (first (for [[s c] (frequencies (map first pairs)) :when (> c 1)] s))]
       (fail! "`graph`: `" d "` is given twice; a step's outcomes go in one map"))
-    pairs))
+    [pairs (into {} (for [[_ {:keys [name members combine]}] js]
+                      [name {:members members :combine combine}]))]))
+
+(defn parse-graph
+  "The entries of a behaviour `graph` form as [[step {outcome target}] ...],
+  in order; the first is the entry (parse)."
+  [entries]
+  (first (parse entries)))
 
 ;; --- steps and the specs they nest ---------------------------------------------
 
@@ -123,7 +290,7 @@
 (defn step-fns
   "The fns of the target the graph's steps name."
   [e]
-  (set (remove nested? (map first (:behaviour-graph e)))))
+  (set (remove #(or (nested? %) (join-step? %)) (map first (:behaviour-graph e)))))
 
 ;; --- static checks ----------------------------------------------------------------
 
@@ -131,6 +298,7 @@
   "A step names no fn of the target, nor a behaviour spec."
   [e defns]
   (for [[step] (:behaviour-graph e)
+        :when (not (join-step? step))
         :let [err (if (nested? step)
                     (when-not (spec-of step)
                       (str "step `" step "`: no behaviour spec has `" step "` as its target"))
@@ -145,6 +313,7 @@
   (let [steps (set (map first (:behaviour-graph e)))
         outs (set (outs-of e))]
     (for [[step edges] (:behaviour-graph e), [o t] edges
+          t (if (fork? t) (targets t) [t])
           :let [err (cond
                       (keyword? t) (when-not (contains? outs t)
                                      (str "step `" step "` sends " o " to " t ", which is not an outcome in :out"))
@@ -153,8 +322,11 @@
           :when err]
       err)))
 
-(defn- edge-list [e]
-  (vec (for [[step edges] (:behaviour-graph e), [o t] edges] [step o t])))
+(defn edge-list
+  "The edges of e's graph as [step outcome target], a fork's once per
+  step it starts."
+  [e]
+  (vec (for [[step edges] (:behaviour-graph e), [o t] edges, t (if (fork? t) (targets t) [t])] [step o t])))
 
 (defn- out-errors
   "An outcome in :out that no edge reaches."
@@ -224,6 +396,109 @@
                 (str "step `" step "` leaves out " o ", an outcome of `" step "`")))]
     err))
 
+;; proper completion: every step `all` starts reaches its join
+
+(defn- forks
+  "Each fork of e's graph: {:from :o :t :kind :branches}."
+  [e]
+  (for [[s edges] (:behaviour-graph e), [o t] (sort-by (comp str key) edges) :when (fork? t)]
+    {:from s :o o :t t :kind (first t) :branches (vec (rest t))}))
+
+(defn region
+  "The steps of branch b: those b leads to before a join, b among them,
+  as {:steps #{..} :escapes [[step o out]] :forks [[step t]] :joins
+  {join #{member}}}, given graph."
+  [graph b]
+  (loop [todo [b] acc {:steps #{} :escapes [] :forks [] :joins {}}]
+    (if-let [x (first todo)]
+      (if (or (contains? (:steps acc) x) (not (contains? graph x)))
+        (recur (rest todo) acc)
+        (let [es (sort-by (comp str key) (get graph x))
+              acc (reduce (fn [acc [o t]]
+                            (cond (keyword? t) (update acc :escapes conj [x o t])
+                                  (fork? t) (update acc :forks conj [x t])
+                                  (join-step? t) (update-in acc [:joins t] (fnil conj #{}) x)
+                                  :else acc))
+                          (update acc :steps conj x) es)]
+          (recur (concat (rest todo) (for [[_ t] es :when (and (symbol? t) (not (join-step? t)))] t)) acc)))
+      acc)))
+
+(defn concurrency-errors
+  "What is wrong with the steps e's graph runs at once: a branch of
+  `all` that ends the run, or never reaches its join, or reaches another
+  join than its fellows; a step on a branch reached from outside it; a
+  join no `all` starts, or one that joins what `any` starts; steps at
+  once inside a branch."
+  [e]
+  (let [graph (into {} (:behaviour-graph e))
+        joins (:behaviour-joins e)
+        es (edge-list e)
+        fs (forks e)
+        shown #(join-shown e %)]
+    (concat
+      (for [{:keys [kind t branches]} fs :when (= 'any kind)
+            b branches
+            [j {:keys [members]}] (sort-by (comp str key) joins)
+            :when (some #{b} members)]
+        (str "`" (shown j) "` joins `" b "`, which `" (pr-str t) "` starts; any continues with the first"
+             " step to finish, and only all is joined"))
+      (for [[j {:keys [members]}] (sort-by (comp str key) joins)
+            :when (not-any? (fn [{:keys [kind branches]}]
+                              (and (= 'all kind) (some #(contains? (get-in (region graph %) [:joins j]) (first members))
+                                                       branches)))
+                            fs)
+            :when (not-any? (fn [{:keys [kind branches]}] (and (= 'any kind) (some (set members) branches))) fs)]
+        (str "`" (shown j) "` joins steps no `(all ...)` starts"))
+      (for [[s _ t] es :when (and (join-step? t) (not (some #{s} (get-in joins [t :members]))))]
+        (str "step `" s "` leads to `" (shown t) "`, but only the steps a join names lead to it"))
+      (for [{:keys [from o t branches kind]} fs
+            :let [regions (map #(region graph %) branches)
+                  where #(str "the branch `" (pr-str t) "` starts at `" %1 "`")]
+            err (concat
+                  (for [[b r] (map vector branches regions)
+                        [x t'] (:forks r)]
+                    (str "`" (pr-str t') "` starts steps at once inside " (where b) ", from `" x
+                         "`; a branch runs one step at a time"))
+                  (for [[b r] (map vector branches regions)
+                        x (sort (:steps r))
+                        [p po q] es
+                        :when (and (= q x) (not (contains? (:steps r) p)) (not (and (= p from) (= po o) (= x b))))]
+                    (str "step `" x "` is on " (where b) ", but `" p "` leads to it from outside the branch"))
+                  (when (= 'all kind)
+                    (concat
+                      (for [[b r] (map vector branches regions)
+                            [x o out] (:escapes r)
+                            :when (not (contains? (set (keys joins)) x))]
+                        (str "step `" x "`, on " (where b) ", sends " o " to " out
+                             "; every branch must reach its join"))
+                      (for [[b r] (map vector branches regions)
+                            x (sort (:steps r))
+                            :when (not-any? join-step? (reachable es x))]
+                        (str (where b) " reaches no join from `" x "`"
+                             (when-let [c (find-cycle es x)] (str ": it loops " (str/join " -> " c)))))
+                      (let [js (distinct (mapcat (comp keys :joins) regions))]
+                        (cond
+                          (next js) [(str "the branches of `" (pr-str t) "` reach different joins, "
+                                          (str/join " and " (map #(str "`" (shown %) "`") (sort-by str js)))
+                                          "; the steps all starts are joined by one")]
+                          (empty? js) []
+                          :else
+                          (let [j (first js)
+                                members (get-in joins [j :members])
+                                reached (map #(get-in % [:joins j]) regions)]
+                            (concat
+                              (for [[b ms] (map vector branches reached) :when (next ms)]
+                                (str (where b) " reaches " (str/join " and " (map #(str "`" % "`") (sort ms)))
+                                     ", each a step of `" (shown j) "`; a branch reaches one"))
+                              (for [m members :when (not-any? #(contains? % m) reached)]
+                                (str "`" (shown j) "` joins `" m "`, which no branch of `" (pr-str t) "` reaches"))
+                              (for [[[b1 m1] [b2 m2]] (for [[i x] (map-indexed vector (map vector branches reached))
+                                                           y (drop (inc i) (map vector branches reached))] [x y])
+                                    :when (seq (clojure.set/intersection m1 m2))]
+                                (str "the branches `" (pr-str t) "` starts at `" b1 "` and `" b2 "` reach the same step of `"
+                                     (shown j) "`; each reaches its own")))))))))]
+        err))))
+
 (defn- input-errors
   "A first step with nothing to say what it takes."
   [e]
@@ -243,7 +518,7 @@
         sls (:behaviour-step-laws e)]
     (concat
       (for [{:keys [kind step]} sls
-            :when (and (= :at kind) (= entry step) (not-any? #(= entry %) (mapcat vals (vals graph))))]
+            :when (and (= :at kind) (= entry step) (not-any? #(= entry %) (mapcat targets (mapcat vals (vals graph)))))]
         (str "`at " step "`: `" step "` is the first step, and what reaches it is the spec's input, "
              "which no code makes; say it in :in instead"))
       (for [[[k st] c] (frequencies (map (juxt :kind :step) sls)) :when (> c 1)]
@@ -254,6 +529,8 @@
                   edges (get graph step)]
             err (cond
                   (nil? edges) [(str where ": the graph has no step `" step "`")]
+                  (join-step? step) [(str where ": `" step "` is a join, which has no code; say it of the steps it joins"
+                                          " or of the step after it")]
                   (and (nested? step) (contains? #{:when :changes} kind))
                   [(str where ": `" step "` is a spec, so its "
                         (if (= :when kind) "guards are" "frame is") " said in it, not here")]
@@ -285,6 +562,7 @@
   (concat (target-errors e)
           (out-errors e)
           (soundness-errors e)
+          (concurrency-errors e)
           (nesting-errors e)
           (nested-outcome-errors e)
           (input-errors e)))
@@ -298,6 +576,7 @@
                  (target-errors e)
                  (out-errors e)
                  (soundness-errors e)
+                 (concurrency-errors e)
                  (nesting-errors e)
                  (nested-outcome-errors e)
                  (input-errors e)
@@ -349,6 +628,7 @@
             err (cond
                   (nil? edges) [(str "`outcomes " step "`: the graph has no step `" step "`")]
                   (nested? step) [(str "`outcomes " step "`: `" step "` is a spec, and its outcomes are its :out")]
+                  (join-step? step) [(str "`outcomes " step "`: `" step "` is a join, whose outcomes are its steps' combined")]
                   :else (concat
                           (for [o (sort-by str (keys preds)) :when (not (contains? edges o))]
                             (str "`outcomes " step "` gives " o ", which is not an outcome of the step in the graph"))
