@@ -12,7 +12,7 @@
   {:path "src/writ/brand.clj"
    :sha256 "a0b38395abad8f3f6dcdd566903d4607ab3a0dfee47abcfe166ad4d277898636"}
   {:path "src/writ/bundle.clj"
-   :sha256 "32f683ba4c795d82f7d9d72601e8db9835cfea3e5a48eb6d31808c5178d2bea1"}
+   :sha256 "c607b87022d8e241884bd612529e6d0cef103a71a6f6f3e8b0bb543f48f83ae7"}
   {:path "src/writ/bundle/kernel.clj"
    :sha256 "6370796d356834e7bd4007579da92263b5f5c83d2eeb62299f0254a8e270a891"}
   {:path "src/writ/canonical.clj"
@@ -72,7 +72,7 @@
   {:path "src/writ/lean/clj_model/translate.clj"
    :sha256 "9cc0dd04891e781c8684241c069fb6ffd64bc9ca350b243c0cea646ae9c9e512"}
   {:path "src/writ/loop.clj"
-   :sha256 "7b2289d078cc4c44e5a5d6726078e815142d908d9c8e10e227d6a79482e84f8e"}
+   :sha256 "3a96035a51359c9fa68c539e14bec6741ddcb931f2179779d3ae9dd343333e36"}
   {:path "src/writ/lower.clj"
    :sha256 "8203caec026b0947be1367bef8bea906bb5dacce825ebd05f3c9d37eb5766246"}
   {:path "src/writ/match.clj"
@@ -130,17 +130,17 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "358457fd0a1dcefabeff96b5b0ba47ee1b38532ac3d0e3161fde3b550af52745"}
   {:path "src/writ/spec.clj"
-   :sha256 "94273bfdda65a9ede15141784ea42fdce46fae0e3c2d7f2830cbeee223d88101"}
+   :sha256 "d8ea0502eab74ad1ec7a6dfcc6b1e653fc744e3887802f1d921ab82d3d0b6354"}
   {:path "src/writ/spec/adequacy.clj"
    :sha256 "fc41a41f9703787f4e76bd5761b9b9624b7716ac66f477f791608bc67d0fdba6"}
   {:path "src/writ/spec/behaviour.clj"
-   :sha256 "78bd95fb691873cb4bcfc4f08492ad270adcb63fa5be743faa826c28f603961f"}
+   :sha256 "e25df776bcae049eb91f6212b688666950729cb69a574f136fb3ae4a1bdbd4ff"}
   {:path "src/writ/spec/behaviour_plan.clj"
-   :sha256 "bc141194a516dc079d7cdd4f44ae200f565423fbc79b585471e095ae962b799a"}
+   :sha256 "f58ae0304e6804ac0a1b3d5c965643cc50ebe019b0a308ab9d9a20c625cb035c"}
   {:path "src/writ/spec/calls.clj"
    :sha256 "516a392f9cee6f290963ac9e9c780dd096036ef0bb5de668e4c33692a25112e9"}
   {:path "src/writ/spec/check.clj"
-   :sha256 "14208181307cd3560ea9d1d8158e15962be9550718db61f272c2ff568a802ff3"}
+   :sha256 "7d254ec3267493f53e5dfecd66abc39eca0000945d37a98cc304d193fc95f5c0"}
   {:path "src/writ/spec/effects.clj"
    :sha256 "67daf04c4e1646c1d16852e516af574079627b08112508b76c4f172aca382004"}
   {:path "src/writ/spec/fakes.clj"
@@ -156,7 +156,7 @@
   {:path "src/writ/spec/laws.clj"
    :sha256 "9a5d1a98c87cbbf683e9a7f2354513d2ca86d5dc14a1ab9d50e33031620bd1ff"}
   {:path "src/writ/spec/obligations.clj"
-   :sha256 "c80cf240e9f2475149b78c5d5b977a4687c98ee523640a296a9651d809897cbd"}
+   :sha256 "37fa16a39d367086a12b5450b8c1b8145929bf7aee70bc7c720bbb0b1d6bf47d"}
   {:path "src/writ/spec/outcomes.clj"
    :sha256 "53705e135eebdc9f5665b2ef1c33e0327cd91655e5d540fdcf6cf7c378273075"}
   {:path "src/writ/spec/plan.clj"
@@ -166,25 +166,27 @@
   {:path "src/writ/spec/prop.clj"
    :sha256 "3f18b26a10c78bf322ff9e590a591658c3ebaa590f9091c17a13caa7b89211d0"}
   {:path "src/writ/spec/prove.clj"
-   :sha256 "414e828cffcc84a2443dfe98d09ebea71e331843d25bb9b7453be0dc3469c6d5"}
+   :sha256 "f44acc3b90c4d2e6616e2f8e29bc06a08745d15faa9d1edb1955c1dc305e1e09"}
   {:path "src/writ/spec/recorded.clj"
    :sha256 "9b07706e46a4cbd95bb816dc53216e0df7eb70d5c4c4a1536b8d883ec2e91d5c"}
   {:path "src/writ/spec/report.clj"
-   :sha256 "191863b8530368d6ceef5649fea8ec1919aea825a51a87d6638f1eabac7b5fb3"}
+   :sha256 "7b89b9c9eb7d6165396fbaf23b13edb08166ae404dab74c9dff9c059a2c0e9fa"}
   {:path "src/writ/spec/returns.clj"
    :sha256 "49b510a636901b73e6fdc0cd8c7d1e57b1dacd7cd8086945d966f2dd42fa06cc"}
   {:path "src/writ/spec/routing.clj"
    :sha256 "b94d1f64a837b19d061918d927065cbe54db8ccbdc8e74bf9c674e0ba206fda9"}
   {:path "src/writ/spec/static.clj"
-   :sha256 "73ad75f5b59f5697f620735e2349cbc90eada69f4beec0c2474e2f15ce779920"}
+   :sha256 "cb3fb09f19fd61e62088628c3d36b4bb30f1b61bf08d848dd494b95556f1928e"}
   {:path "src/writ/spec/surface.clj"
-   :sha256 "5b1bd4ef4bcbf577f0a0553b72d50e51d6405cd11aee1389bb82c4baa06b6e28"}
+   :sha256 "fba9a607feced6cd9496d57da367aaf77805d39c67ccec47de26bc19408148c7"}
+  {:path "src/writ/spec/temporal.clj"
+   :sha256 "61652391d3eabbad527635f744a5466e2e1e0971e204b4cfe04ee10a7018b038"}
   {:path "src/writ/spec/trials.clj"
    :sha256 "edd1f07aa90eb39fac0679036cbac3731da82863f9d2f87d6662c00000400faf"}
   {:path "src/writ/spec/values.clj"
    :sha256 "844903e9201dba23b0c2723431bcb5354a3ff98872ae5417f02d855f5d95bc18"}
   {:path "src/writ/termination.clj"
-   :sha256 "f38df045b557c7f547b45165420b500fc4d2bad96c900d20facc2665e56abf26"}
+   :sha256 "bf2b984c6c2d367aa1a3dcd830403813d475f20c6e28c86c015e4010f19dc961"}
   {:path "src/writ/types.clj"
    :sha256 "c54f586631b1696f185d2affd3f9d9ae93823944bc37a978314a1591a8b39733"}
   {:path "src/writ/uses.clj"

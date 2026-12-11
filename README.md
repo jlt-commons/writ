@@ -596,6 +596,98 @@ outer spec cannot rely on it. `at` on a nested spec is checked over
 what reaches it in the outer graph. A guard or frame on a nested spec
 belongs in that spec, and is refused here.
 
+### Properties over whole runs
+
+A run of the graph goes from the first step to an outcome in `:out`,
+step by step. A temporal pattern says what every run must do: the
+Dwyer patterns, each read as English.
+
+```clojure
+(ns writ.spec-demo.signup-runs-spec
+  (:require [writ.spec :refer [spec graph never always once before after leads-to]]))
+
+;; the spec and graph of signup, as in the step laws above
+
+;; every run to fetch-profile passes validate-session first
+(before validate-session fetch-profile)
+;; once a profile is found, the run does not err
+(never :error (after :fetch-profile/found))
+;; every run ends
+(leads-to parse-request (or :done :error))
+;; no negative user id reaches the lookup
+(never (fetch-profile (fn [s] (neg? (:user-id s)))))
+;; a run that looks up user 1 ends in :done
+(after (fetch-profile (fn [s] (= 1 (:user-id s)))) :done)
+```
+
+- `(never p)`: no run meets `p`. `(never a b)` is `b` never after `a`.
+- `(always p)`: every step a run enters meets `p`.
+- `(once p)`: every run meets `p`.
+- `(before a b)`: no run meets `b` without having met `a` first.
+- `(after a b)`: every `a` is followed by a `b`, on every run that
+  finishes.
+- `(leads-to a b)`: as `after`, and the run must get there: where a loop
+  may avoid `b` for ever, the graph can't keep it, and its law walks
+  runs, where one that goes round until `:depth` is inconclusive.
+
+An event names points of a run: a step, entering it (`fetch-profile`);
+a step's outcome, `:fetch-profile/found` (for a nested spec,
+`:app.payment/paid`); an outcome in `:out`, the run ending there
+(`:done`); `(or e ...)`; `(e pred)`, where `pred` holds of the value
+there (the step's input, the value an outcome passes on, or the value
+the run ends with); and `(fn [v] ...)`, any point whose value meets it.
+A predicate is a fn form or the name of a spec fn, as for `outcomes`.
+
+A pattern takes a scope as its last argument: `(globally)`, the
+default; `(before r)`, the part of a run before its first `r`, counted
+only if `r` comes; `(after q)`, from the first `q` on; `(between q r)`,
+each part from a `q` to the next `r`, counted when `r` comes; and
+`(after q :until r)`, the same, counted also when no `r` comes.
+
+**What the graph decides.** writ first runs each pattern over the graph
+alone, a predicate taken to be either true or false wherever it is
+asked. A pattern no path of the graph breaks holds, and the report
+notes it; it is no law, but it is an obligation. One that every way to
+an edge breaks, whatever the values, is a static error with the run,
+since the edge's own law says some input takes it:
+
+```
+pattern `signup#never`, (never :error (after :validate-session/authorized)), is broken by the graph whatever the values: parse-request :ok -> validate-session :authorized -> fetch-profile :not-found -> :error
+```
+
+**What the values decide** is a law, `g#kind` (`g#kind.1`, `g#kind.2`,
+... with more than one of a kind). Where the steps a run may break the
+pattern at compose from `:in`, as the step laws do, the law runs each
+path from `:in` with the pattern's monitor beside it, made when the law
+is: a predicate becomes a test of the value, and the law asks that no
+edge on the path breaks the pattern. It names the target's fns and the
+spec's predicates only, so writ may prove it and the kernel can check
+it. Where a loop that changes its value, or a nested spec, leads to such
+a step, or `leads-to` may wait round a loop, the law walks runs from
+`:in`, at most `:depth` steps, and is only tested; the report says
+which. A law that fails shows the run its input takes:
+
+```
+law `signup#after` fails for
+  in = {:request {:token "", :user-id 1}}
+  every run must meet (after (validate-session (fn [s] (pos? (:user-id s)))) :done), and one does not
+  the run: parse-request :ok -> validate-session :unauthorized -> :error
+```
+
+The verdict on a walked run has three values. A run that finishes
+holds the pattern or breaks it. A run cut off at `:depth` is decided
+only if every way it could go on agrees: one that has already met
+`(never p)`'s `p` breaks it, one still waiting on `leads-to`'s second
+event is `:inconclusive`, which fails, and is never a pass:
+
+```
+law `spiral#leads-to` is inconclusive: the run from {:n -1} took 50 steps without reaching an outcome in :out, at step `circle` (raise :depth or check for a loop)
+```
+
+Where the steps call each other, a run is not a walk of the graph:
+what the graph decides still holds, and the rest are not checked, with
+a note. The plan lists each pattern and how it is checked.
+
 ### The plan and the diagram
 
 `(spec/plan 'my.spec)` prints a behaviour graph from what the check
@@ -606,8 +698,10 @@ left to the laws), and the laws it gets, each with what it says and
 whether it is composed from `:in` (so it may be proved) or walks runs
 (so it is only tested), and why; the routing (a driver, the steps
 calling each other, both, or nowhere) and the routes it leaves to laws;
-the loops in the graph and in the routing code, and how each is shown
-to stop; and the static errors, if any. With no code yet it shows the
+the temporal patterns, and whether each holds over the graph, is a law
+composed from `:in`, or walks runs; the loops in the graph and in the
+routing code, and how each is shown to stop; and the static errors, if
+any. With no code yet it shows the
 graph alone. For the ticket graph routed by a loop over its state:
 
 ```
@@ -1936,25 +2030,47 @@ lexicographic and use the same linear integer fragment as `ann :decreases`.
 Invariants support integer comparisons and arithmetic, booleans, `and`, `or`,
 `not`, `if`, and `let` in that fragment.
 
-The supported shape is one tail `loop` whose body is one `if`. The continue
-branch must be one tail `recur`, and the other branch must be the normal return
-expression. This shape must hold after macroexpansion too: a `doseq` in the exit
-branch, or a macro that writes a `recur`, takes the loop outside it. A loop
-binding gets an integer measure only when its initial value is an integer
-literal, an integer parameter, or core integer arithmetic on those, never
-`/`, `double` or a user fn. Nested or multiple loops, nested or multiple `recur` forms, local
-fns, early returns, and nonlinear invariants are rejected explicitly rather
-than sampled or skipped. A loop guard outside the linear fragment, such as
-`(seq ys)`, is left out of what the certificates assume, which only makes
-them harder to prove.
+The supported shape is one tail `loop` whose body branches, through `if`,
+`cond`, `when`, `case`, `let` and `do`, to tail `recur`s and normal return
+expressions. Each `recur` and each exit has its path: the tests on the way
+to it, a `case` arm's as `(= scrutinee constant)` and its default's as the
+negation of every arm's. A loop can branch to as many `recur`s as it needs:
+
+```clojure
+(defn pairs [n]
+  (loop [i n k 0]
+    (if (pos? i)
+      (if (>= i 2)
+        (recur (- i 2) (inc k))
+        (recur (dec i) (inc k)))
+      k)))
+
+(loop-spec pairs [i k]
+  {:invariant (fn [i k] (<= k (- n i)))
+   :decreases [i]})
+```
+
+Every `recur` must be in tail position, at the end of its path, and there
+must be at least one path that exits. This must hold after macroexpansion
+too: a `doseq` in an exit, or a macro that writes a `recur` somewhere else,
+takes the loop outside it. A `case` with no default throws when no arm
+matches, so that path has no exit to prove. A loop binding gets an integer
+measure only when its initial value is an integer literal, an integer
+parameter, or core integer arithmetic on those, never `/`, `double` or a
+user fn. Nested or multiple loops, local fns, early returns, and nonlinear
+invariants are rejected explicitly rather than sampled or skipped. A path
+test the solver cannot read, such as `(seq ys)` or `(= state :idle)` on a
+keyword binding, is left out of what the certificates assume, which only
+makes them harder to prove.
 
 A `:decreases` outside the linear fragment, such as `(count ys)` or
 `(* i i)`, or any measure of a fn named by `decreases-via`, is proved as the
-law `f:loop-decreases:1` instead of a certificate, exactly like a recursive
-fn's `f:decreases:N`: proof-required, hinted by `decreases-via f` or
-`hint f:loop-decreases:1`, and never downgraded to tests. The law quantifies
-over the fn's parameters and the loop bindings the measure reads, under
-`:requires`, the invariant and the loop guard:
+laws `f:loop-decreases:N` instead of certificates, one per `recur` in the
+order they appear, exactly like a recursive fn's `f:decreases:N`:
+proof-required, hinted by `decreases-via f` or `hint f:loop-decreases:2`,
+and never downgraded to tests. Each law quantifies over the fn's parameters
+and the loop bindings the measure reads, under `:requires`, the invariant
+and the tests on the way to its `recur`:
 
 ```clojure
 (loop-spec steps [i k]
@@ -1972,26 +2088,57 @@ over the fn's parameters and the loop bindings the measure reads, under
 
 A binding the law reads must keep one type round the loop: a `Nat` or `Int`
 binding rebound to integer arithmetic, a list rebound to its `rest` or
-`next`, or any binding left as it is; anything else is refused. If the law
-fails on a value, the fn may not terminate, so writ does not run it in the
-other laws' trials (they fail with "not run"). See
-`test/writ/spec_demo/loop_lemma_spec.clj` and
-`test/writ/spec_demo/loop_lemma_count_spec.clj`.
+`next`, or any binding left as it is, at every `recur`; anything else is
+refused. A path test on a binding the law cannot quantify is left out. If
+a law fails on a value, the fn may not terminate, so writ does not run it
+in the other laws' trials (they fail with "not run"). An event loop over a
+list of keywords gets a law per arm, with no lemma:
+
+```clojure
+(defn tally [events]
+  (loop [evs events n 0]
+    (if (seq evs)
+      (case (first evs)
+        :inc (recur (rest evs) (inc n))
+        :add2 (recur (rest evs) (+ n 2))
+        :reset (recur (rest evs) 0)
+        (recur (rest evs) n))
+      n)))
+
+(loop-spec tally [evs n]
+  {:decreases [(count evs)]})
+;; tally:loop-decreases:3 is
+;; (forall [evs (List Keyword)]
+;;   (=> (and (seq evs) (= (first evs) :reset))
+;;       (and (<= 0 (count (rest evs))) (< (count (rest evs)) (count evs)))))
+```
+
+See `test/writ/spec_demo/loop_lemma_spec.clj`,
+`test/writ/spec_demo/loop_lemma_count_spec.clj` and
+`test/writ/spec_demo/loop_events_spec.clj`.
 
 Writ proves four things with replaying solver certificates:
 
 - **Entry:** the initial bindings and the fn's `:requires` establish the
   invariant.
-- **Preservation:** the current invariant and loop guard imply the invariant
-  on the recurred values. Every inferred `Nat` binding is separately proved to
-  stay nonnegative, so later iterations may rely on that fact.
-- **Termination:** the measure decreases lexicographically and its decreasing
-  component stays nonnegative (or, as above, the law `f:loop-decreases:1`
-  says so).
-- **Exit:** the invariant and negated guard imply the fn's `:ensures`, with the
-  return expression substituted for its result.
+- **Preservation:** at each `recur`, the current invariant and the tests on
+  its path imply the invariant on the recurred values. Every inferred `Nat`
+  binding is separately proved to stay nonnegative there, so later
+  iterations may rely on that fact.
+- **Termination:** at each `recur`, under the same hypotheses, the measure
+  decreases lexicographically and its decreasing component stays
+  nonnegative (or, as above, the law `f:loop-decreases:N` says so).
+- **Exit:** at each exit, the invariant and the tests on its path imply the
+  fn's `:ensures`, with that return expression substituted for its result.
 
-A failure names its stage, shows the obligation and solver counterexample when
+A failure names its stage, and in a loop with several `recur`s or exits,
+which one and its path:
+
+```text
+Writ: recur does not decrease the loop measure at recur 1 of 2, (recur i (inc k)) when (pos? i) and (>= i 2), is not satisfied; obligation ...
+```
+
+It shows the obligation and solver counterexample when
 one exists, and says what to inspect. In particular, an exit counterexample
 does not uniquely blame the guard, invariant, return expression, or
 postcondition. Unsupported formulas and unknown solver results fail the static
@@ -2002,7 +2149,9 @@ its generated runtime tests and impostor checks still run. Bundles carry the
 loop source, the contract (with any inferred measure), and every stage's
 certificate. Replay regenerates the obligations from the law proposition and
 implementation, then checks the certificates without proof search. `plan`
-prints the loop contract.
+prints the loop contract. A bundle whose loop measure is proved by laws
+must hold every `f:loop-decreases:N` the loop's source gives, each stating
+what writ regenerates from it.
 
 ### Refinements
 

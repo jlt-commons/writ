@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [writ.arity :as arity]
             [writ.book :as book]
+            [writ.loop :as loop]
             [writ.prove :as prover]
             [writ.prove.symbolic :as sym]
             [writ.proposition :as proposition]
@@ -725,10 +726,11 @@
   [{:keys [loops] :as st} lemmas r same?]
   (if-let [loop-proof (get loops (:law r))]
     {:proved true :replayed true :assumptions-used []
-     :summary (if-let [f (when (get-in loop-proof [:replay :spec :deferred-termination])
-                           (get-in loop-proof [:replay :spec :fn]))]
-                (str "by the loop's entry, preservation, and exit certificates; its termination is law `"
-                     f ":loop-decreases:1`")
+     :summary (if (get-in loop-proof [:replay :spec :deferred-termination])
+                (let [names (loop/deferred-law-names (:replay loop-proof))]
+                  (str "by the loop's entry, preservation, and exit certificates; its termination is "
+                       (if (= 1 (count names)) "law " "laws ")
+                       (str/join ", " (map #(str "`" % "`") names))))
                 "by the loop's entry, termination, preservation, and exit certificates")
      :loop-proof loop-proof}
     (attempt-law-cached st r (vec (remove same? lemmas)))))

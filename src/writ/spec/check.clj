@@ -330,10 +330,20 @@
            :opaque opaque :numeric-fns numeric-fns :ctx ctx
            :helpers (spec-helpers spec-ns publics))))
 
+(defn- with-run
+  "Result r of a law about the runs of a behaviour graph, run-of its
+  spec and depth: when it fails, the run its counterexample takes, as
+  steps and outcomes, in place of the law's own terms."
+  [r {:keys [spec depth]}]
+  (let [x (some (fn [[k v]] (when (= "in" (str k)) v)) (:counterexample r))]
+    (if (and (= :failed (:status r)) x spec)
+      (-> r (assoc :run (behaviour/run-shown spec x depth)) (dissoc :detail))
+      r)))
+
 (defn- law-tested
   "Law's trials, qp its proposition qualified, with its flags carried."
   [{:keys [ctx trials seed max-size]}
-   {:keys [name explain graph total totality lemma step-of witness guard-law example termination shown] f :fn} qp]
+   {:keys [name explain graph total totality lemma step-of witness guard-law example termination shown run-of] f :fn} qp]
   (cond-> (let [t (System/nanoTime)
                 cut-offs (atom [])
                 ;; a law whose walk of a behaviour graph was cut off
@@ -351,6 +361,7 @@
                     r)]
             (assoc r :prop qp :test-ms (quot (- (System/nanoTime) t) 1000000)))
     explain (assoc :explain explain)
+    run-of (with-run run-of)
     shown (assoc :shown shown)
     graph (assoc :graph graph)
     step-of (assoc :step-of step-of)

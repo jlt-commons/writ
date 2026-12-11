@@ -373,6 +373,43 @@ say more about a step than its outcomes only where the graph doesn't:
 - Each law kind, the step and its outcomes are checked statically: a
   step the graph lacks, an outcome the step lacks, a form given twice.
 
+### Properties over runs: never, always, once, before, after, leads-to
+
+Say what every run of the graph must do only where the graph doesn't
+already show it:
+
+```clojure
+(:require [writ.spec :refer [spec graph never always once before after leads-to]])
+
+(before validate-session fetch-profile)            ; b only after a
+(never :error (after :fetch-profile/found))        ; with a scope
+(never (fetch-profile (fn [s] (neg? (:user-id s))))) ; a value predicate
+(after (fetch-profile (fn [s] (= 1 (:user-id s)))) :done)
+(leads-to parse-request (or :done :error))
+```
+
+- Events: `step` (entering it), `:step/outcome` (`:app.payment/paid`
+  for a nested spec), `:out-key` (the run ending there), `(or e ...)`,
+  `(e pred)` (pred of the value there), `(fn [v] ...)` (any point).
+- Patterns: `(never p)`, `(never a b)` = `(never b (after a))`,
+  `(always p)` (every step entered), `(once p)`, `(before a b)`,
+  `(after a b)` (every a followed by b on finished runs), `(leads-to a
+  b)` (as after; a loop that may avoid b makes it a walked law).
+- Scope, last argument: `(globally)` (default), `(before r)`, `(after
+  q)`, `(between q r)`, `(after q :until r)`.
+- The graph decides first: a pattern no path breaks holds (a note, no
+  law); one every way to an edge breaks is a static error naming the run
+  (`pattern `g#never` ... is broken by the graph whatever the values:
+  ...`). Fix the graph or the pattern.
+- Otherwise a law `g#kind` (`g#kind.k` with several of a kind):
+  composed from `:in` where the steps compose (provable,
+  kernel-checkable), else walked (tested; cut-off runs are
+  `:inconclusive` unless already decided). A failure shows `the run:
+  step :outcome -> ... -> :out`: read the run, then fix the step whose
+  outcome breaks the pattern, or the pattern.
+- Where the steps call each other only the graph-decided patterns are
+  checked; the rest get a note.
+
 ## What to ask
 
 Code decides every case one way or another; a spec should say which way
@@ -778,32 +815,42 @@ optional, but at least one must be given. `:invariant` defaults to `true`.
 otherwise the error asks for one. Measures use the linear fragment above.
 Invariants use it plus comparisons, `and`, `or`, `not`, `if` and `let`.
 
-Supported shape: one tail `loop`, an `if` body, one branch a single tail
-`recur`, and the other a recur-free return, both before and after
-macroexpansion. A `doseq` in the exit branch or a macro that writes `recur`
-breaks the shape. A binding gets an integer measure only when it starts at an
-integer literal, an integer parameter, or core integer arithmetic on those. Binding counts must match. Nested
-or multiple loops and `recur`s, early exits, local fns and nonlinear
-invariants produce a clear error, not a skipped proof. A guard outside the
-linear fragment (`(seq ys)`) is left out of the certificates' hypotheses.
+Supported shape: one tail `loop` whose body branches through `if`, `cond`,
+`when`, `case`, `let` and `do` to tail `recur`s and recur-free returns, at
+least one of each, both before and after macroexpansion. Each `recur` and
+exit carries its path (the tests on the way; a `case` arm's as
+`(= scrutinee constant)`), so `(if (pos? i) (if (even? i) (recur ...) (recur
+...)) acc)` and a `case` event loop with a `recur` per arm are fine. A
+`recur` anywhere else (a test, a `let` init, a `do` statement, inside an
+exit), a `doseq` in an exit or a macro that writes `recur` breaks the shape.
+A binding gets an integer measure only when it starts at an integer literal,
+an integer parameter, or core integer arithmetic on those. Binding counts
+must match. Nested or multiple loops, early exits, local fns and nonlinear
+invariants produce a clear error, not a skipped proof. A path test the
+solver can't read (`(seq ys)`, `(= state :idle)`) is left out of the
+certificates' hypotheses.
 
 A `:decreases` outside the linear fragment (`(count ys)`, `(* i i)`), or any
-measure of a fn named by `decreases-via`, becomes the proof-required law
-`f:loop-decreases:1` (under `:requires`, the invariant and the guard), hinted
-by `decreases-via f` or `hint f:loop-decreases:1` like `f:decreases:N`. A
-binding it reads must keep its type round the loop (integer arithmetic on a
-`Nat`/`Int`, `rest`/`next` on a list, or unchanged), else it is refused. If
-the law fails on a value, the fn's other laws are not run ("may not
-terminate"). Example: `test/writ/spec_demo/loop_lemma_spec.clj`.
+measure of a fn named by `decreases-via`, becomes proof-required laws
+`f:loop-decreases:N`, one per `recur` in source order (each under
+`:requires`, the invariant and that `recur`'s path tests), hinted by
+`decreases-via f` or `hint f:loop-decreases:N` like `f:decreases:N`. A
+binding they read must keep its type round the loop at every `recur`
+(integer arithmetic on a `Nat`/`Int`, `rest`/`next` on a list, or
+unchanged), else it is refused; a path test on a binding they can't
+quantify is left out. If a law fails on a value, the fn's other laws are
+not run ("may not terminate"). Examples:
+`test/writ/spec_demo/loop_lemma_spec.clj`, `loop_events_spec.clj`.
 
-Writ certifies **entry**, **preservation** (including every inferred `Nat`
-binding staying nonnegative), **termination** (unless deferred to the law
-above) and **exit** (the invariant plus
-the negated guard imply `:ensures`, with the return expression substituted for
-the result). Then `f:ensures` is `:proved`; runtime trials and impostors still
+Writ certifies **entry**, and at every `recur` under its path
+**preservation** (including every inferred `Nat` binding staying
+nonnegative) and **termination** (unless deferred to the laws above), and at
+every exit **exit** (the invariant plus its path imply `:ensures`, with that
+return expression substituted for the result). Then `f:ensures` is `:proved`; runtime trials and impostors still
 run. Bundles carry the source form, the completed contract (including an
 inferred measure) and every certificate, and replay them without search.
-Diagnostics name the stage:
+Diagnostics name the stage, and with several `recur`s or exits which one
+and its path (`at recur 1 of 2, (recur i (inc k)) when (pos? i) and (>= i 2)`):
 
 - `loop invariant fails on entry`: initial bindings vs. invariant.
 - `loop invariant is not preserved`: the `recur` arguments vs. the invariant.
@@ -815,7 +862,8 @@ Diagnostics name the stage:
   expression or postcondition; the counterexample blames none uniquely.
 
 Examples: `test/writ/spec_demo/loop_count_spec.clj`,
-`loop_inferred_spec.clj`, `loop_stride_spec.clj`, and `test/writ/loop_test.clj`.
+`loop_inferred_spec.clj`, `loop_stride_spec.clj`, `loop_arms_spec.clj`,
+`loop_arms_let_spec.clj`, and `test/writ/loop_test.clj`.
 
 ## Building on another spec
 
