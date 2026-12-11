@@ -68,6 +68,29 @@
       (when (or (nil? (namespace h)) (= "clojure.core" (namespace h)))
         (symbol (name h))))))
 
+(defn- var-def?
+  "Is f the def of a var named in names to (atom x), (ref x) or (volatile! x)?"
+  [names f]
+  (and (seq? f) (= 'def (first f)) (contains? names (second f))
+       (= 3 (count f)) (seq? (nth f 2)) (= 2 (count (nth f 2)))
+       (contains? ref-makers (symbol (name (first (nth f 2)))))))
+
+(defn- core-head? [h nm]
+  (and (symbol? h) (= nm (name h)) (contains? #{nil "clojure.core"} (namespace h))))
+
+(defn- purified-call
+  "Call g, its parts purified, with an op on a named var read as the value it gives."
+  [names g]
+  (let [[_ x & args] g
+        one? (= 1 (count args))]
+    (case (op-of g names)
+      deref (if (empty? args) x g)
+      (swap! vswap! alter commute) (if (seq args) (list* (first args) x (rest args)) g)
+      (reset! vreset! ref-set) (if one? (first args) g)
+      swap-vals! (if (seq args) [x (list* (first args) x (rest args))] g)
+      reset-vals! (if one? [x (first args)] g)
+      (if (core-head? (first g) "dosync") (cons 'do (rest g)) g))))
+
 (defn purified
   "Target form f as the static check reads it when the spec declares the vars named by
   `names` (simple symbols): each such var's def of (atom x), (ref x) or (volatile! x) is the
@@ -77,23 +100,8 @@
   as it is, effect code the check refuses."
   [names f]
   (cond
-    (and (seq? f) (= 'def (first f)) (contains? names (second f))
-         (= 3 (count f)) (seq? (nth f 2)) (= 2 (count (nth f 2)))
-         (contains? ref-makers (symbol (name (first (nth f 2))))))
-    (list 'def (second f) (purified names (second (nth f 2))))
-    (seq? f)
-    (let [g (apply list (map #(purified names %) f))
-          [_ x & args] g]
-      (case (op-of g names)
-        deref (if (empty? args) x g)
-        (swap! vswap! alter commute) (if (seq args) (list* (first args) x (rest args)) g)
-        (reset! vreset! ref-set) (if (= 1 (count args)) (first args) g)
-        swap-vals! (if (seq args) [x (list* (first args) x (rest args))] g)
-        reset-vals! (if (= 1 (count args)) [x (first args)] g)
-        (if (and (symbol? (first g)) (= "dosync" (name (first g)))
-                 (contains? #{nil "clojure.core"} (namespace (first g))))
-          (cons 'do (rest g))
-          g)))
+    (var-def? names f) (list 'def (second f) (purified names (second (nth f 2))))
+    (seq? f) (purified-call names (apply list (map #(purified names %) f)))
     (vector? f) (mapv #(purified names %) f)
     (map? f) (into (empty f) (map (fn [[k v]] [(purified names k) (purified names v)])) f)
     (set? f) (into (empty f) (map #(purified names %)) f)

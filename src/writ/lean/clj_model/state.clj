@@ -303,37 +303,49 @@
     (chain ctx s args (fn [s' xs] (note! ctx [:call v]) [:st (list* h (conj (vec xs) s'))]))
     (chain ctx s form (fn [_ xs] [:pure (apply list xs)]))))
 
+(defn- tr-special
+  "A special form h of form, else nil."
+  [ctx s h args form]
+  (case h
+    quote [:pure form]
+    if (tr-if ctx s args form)
+    do (tr-do ctx s args)
+    let* (tr-let ctx s (first args) (rest args))
+    throw (chain ctx s args (fn [_ xs] [:pure (list* 'throw xs)]))
+    var (if (declared ctx (first args)) (refuse! "a declared var used as a value" form) [:pure form])
+    recur (chain ctx s args (fn [_ xs] [:pure (list* 'recur xs)]))
+    (fn* letfn* loop* try case*) (opaque ctx form "a fn, loop or try that reads or updates the state")
+    (opaque ctx form "a special form that touches the state")))
+
+(defn- tr-core
+  "A call of v, core name c, in form: the writ forms, an op on a declared var, the core
+  macros read as such; nil for any other."
+  [ctx s v c args form]
+  (cond
+    (= with-vars-name (vname v)) (tr-with-vars ctx s form)
+    (= vars-now-name (vname v)) (tr-vars-now ctx s form)
+    (and (get ops c) (declared ctx (first args))) (tr-op ctx s (get ops c) (declared ctx (first args)) form form)
+    (= 'let c) (tr-let ctx s (first args) (rest args))
+    (= 'case c) (tr-case ctx s args)
+    (= 'dosync c) (tr-do (assoc ctx :tx true) s args)
+    (#{'fn 'letfn 'loop 'locking 'lazy-seq 'delay 'future 'binding 'with-redefs} c)
+    (opaque ctx form "a fn, loop, lazy or deferred form that reads or updates the state")))
+
 (defn- tr-seq [ctx s form]
   (let [[h & args] form]
     (if (or (not (symbol? h)) (contains? (:locals ctx) h))
       (chain ctx s form (fn [_ xs] [:pure (apply list xs)]))
       (let [sp (special-symbol? h)
-            v (when-not sp (resolve-in (:ns ctx) h))
-            c (core-name v)]
+            v (when-not sp (resolve-in (:ns ctx) h))]
         (cond
           (= h (:self ctx)) (tr-call ctx s form (:self-var ctx))
-          (= 'quote h) [:pure form]
-          (= 'if h) (tr-if ctx s args form)
-          (= 'do h) (tr-do ctx s args)
-          (= 'let* h) (tr-let ctx s (first args) (rest args))
-          (= 'throw h) (chain ctx s args (fn [_ xs] [:pure (list* 'throw xs)]))
-          (= 'var h) (if (declared ctx (first args)) (refuse! "a declared var used as a value" form) [:pure form])
-          (= 'recur h) (chain ctx s args (fn [_ xs] [:pure (list* 'recur xs)]))
-          (#{'fn* 'letfn* 'loop* 'try 'case*} h)
-          (opaque ctx form "a fn, loop or try that reads or updates the state")
-          sp (opaque ctx form "a special form that touches the state")
-          (= with-vars-name (vname v)) (tr-with-vars ctx s form)
-          (= vars-now-name (vname v)) (tr-vars-now ctx s form)
-          (and (get ops c) (declared ctx (first args))) (tr-op ctx s (get ops c) (declared ctx (first args)) form form)
-          (= 'let c) (tr-let ctx s (first args) (rest args))
-          (= 'case c) (tr-case ctx s args)
-          (= 'dosync c) (tr-do (assoc ctx :tx true) s args)
-          (#{'fn 'letfn 'loop 'locking 'lazy-seq 'delay 'future 'binding 'with-redefs} c)
-          (opaque ctx form "a fn, loop, lazy or deferred form that reads or updates the state")
-          (and (var? v) (:macro (meta v)))
-          (let [ex (binding [*ns* (:ns ctx)] (macroexpand-1 form))]
-            (if (identical? ex form) (opaque ctx form "a macro writ cannot expand") (tr ctx s ex)))
-          :else (tr-call ctx s form v))))))
+          sp (tr-special ctx s h args form)
+          :else
+          (or (tr-core ctx s v (core-name v) args form)
+              (if (and (var? v) (:macro (meta v)))
+                (let [ex (binding [*ns* (:ns ctx)] (macroexpand-1 form))]
+                  (if (identical? ex form) (opaque ctx form "a macro writ cannot expand") (tr ctx s ex)))
+                (tr-call ctx s form v))))))))
 
 (defn- tr [ctx s form]
   (cond
