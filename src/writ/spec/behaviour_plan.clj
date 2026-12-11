@@ -7,6 +7,7 @@
   static errors.  Nothing is run."
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.interface :as iface]
             [writ.spec.returns :as returns]
             [writ.spec.routing :as routing]
@@ -39,7 +40,7 @@
   return paths carry, the outcomes its calls of other steps give, and
   whether some paths compute the tag."
   [e defns step edges]
-  (let [ps (returns/step-returns (:target e) step defns {:steps (bh/step-fns e)})
+  (let [ps (returns/step-returns (:target e) step defns {:steps (bgraph/step-fns e)})
         tags (sort-by str (distinct (keep #(bh/tagged-as (keys edges) (:tag %)) ps)))
         called (set (keep :call ps))
         by-call (for [[o t] (sort-by (comp str key) edges)
@@ -59,7 +60,7 @@
   (let [given (get (bh/outcomes-given e) step)
         refs (refines-of e)]
     (cond
-      (bh/nested? step) (str "its spec's :out, " (outcomes-shown (sort (keys (:out (second (bh/spec-of step)))))))
+      (bgraph/nested? step) (str "its spec's :out, " (outcomes-shown (sort (keys (:out (second (bgraph/spec-of step)))))))
       (some symbol? (keys edges))
       (str "types, " (outcomes-shown (for [o (keys edges)]
                                        (if-let [r (get refs o)]
@@ -198,17 +199,48 @@
   [e {:keys [gname routing depth defns]} {:keys [step i nested? edges reach laws notes] :as st}]
   (let [w (+ 2 (apply max 0 (map (comp count str :name) laws)))]
     (str "\n    " step "  "
-         (if nested? (str "the spec " (first (bh/spec-of step)) ", by its interface") (str "fn `" step "`"))
+         (if nested? (str "the spec " (first (bgraph/spec-of step)) ", by its interface") (str "fn `" step "`"))
          (when (zero? i) ", the first step")
          (apply str (for [[o t] edges] (str "\n      " o " -> " t)))
          "\n      outcomes: " (step-reading e defns step edges)
          (when nested?
-           (str "\n      its interface, :in and :out, is checked by " (first (bh/spec-of step))
+           (str "\n      its interface, :in and :out, is checked by " (first (bgraph/spec-of step))
                 ", and what this spec says of what it hands on rests on that check: it holds only as that check does"))
          (when (and reach (seq laws) (or (not nested?) (some (complement :guard-law) laws))) (str "\n      " (reach-shown e depth i step reach)))
          (apply str (for [l laws]
                       (str "\n        " (format (str "%-" w "s") (str (:name l))) (law-about gname routing st l))))
          (apply str (for [n notes] (str "\n      " n))))))
+
+(defn- plan-in
+  "The line of the plan that says what the first step takes: :in, the
+  nested spec's :in, or its ann's type."
+  [e d]
+  (let [entry (ffirst (:behaviour-graph e))]
+    (cond (contains? e :in) (str "\n  in: " (pr-str (:in e)))
+          (bgraph/nested? entry) (str "\n  in: " (pr-str (:in (second (bgraph/spec-of entry))))
+                                      ", the :in of " entry ", the first step")
+          (:in-type d) (str "\n  in: " (pr-str (:in-type d)) ", from the ann of " entry ", the first step"))))
+
+(defn- shape-source
+  "How the plan says where a shape of :out comes from."
+  [d shape derived?]
+  (cond (not derived?) ""
+        (:no-code? d) ", inferred once there is code"
+        (iface/any?* shape) ", not inferred: writ cannot tell from the code what reaches it"
+        (iface/shown-any? shape) ", inferred from the code (Any where writ cannot tell)"
+        :else ", inferred from the code"))
+
+(defn- plan-out
+  "The lines of the plan for :out: each outcome with its shape, given or
+  inferred."
+  [e d]
+  (let [iface (:interface d)
+        w (+ 2 (apply max 0 (map (comp count str) (keys iface))))]
+    (when (seq iface)
+      (str "\n  out" (when-not (seq (:out e)) ", its outcomes the ones the edges reach")
+           (apply str (for [[o {:keys [shape derived?]}] iface]
+                        (str "\n    " (format (str "%-" w "s") (str o)) (pr-str shape)
+                             (shape-source d shape derived?))))))))
 
 (defn plan-text
   "Behaviour spec e of spec-ns as a section of its plan: its interface,
@@ -217,24 +249,10 @@
   [spec-ns e]
   (when (:behaviour-graph e)
     (let [d (cond-> (bh/describe spec-ns e)
-              (:entry e) (assoc-in [:routing :entry-named] true))
-          iface (:interface d)
-          w (+ 2 (apply max 0 (map (comp count str) (keys iface))))
-          entry (ffirst (:behaviour-graph e))]
+              (:entry e) (assoc-in [:routing :entry-named] true))]
       (str "\n\nbehaviour graph `" (:gname d) "`"
-           (cond (contains? e :in) (str "\n  in: " (pr-str (:in e)))
-                 (bh/nested? entry) (str "\n  in: " (pr-str (:in (second (bh/spec-of entry))))
-                                         ", the :in of " entry ", the first step")
-                 (:in-type d) (str "\n  in: " (pr-str (:in-type d)) ", from the ann of " entry ", the first step"))
-           (when (seq iface)
-             (str "\n  out" (when-not (seq (:out e)) ", its outcomes the ones the edges reach")
-                  (apply str (for [[o {:keys [shape derived?]}] iface]
-                               (str "\n    " (format (str "%-" w "s") (str o)) (pr-str shape)
-                                    (cond (not derived?) ""
-                                          (:no-code? d) ", inferred once there is code"
-                                          (iface/any?* shape) ", not inferred: writ cannot tell from the code what reaches it"
-                                          (iface/shown-any? shape) ", inferred from the code (Any where writ cannot tell)"
-                                          :else ", inferred from the code"))))))
+           (plan-in e d)
+           (plan-out e d)
            (when (:no-code? d) (str "\n  `" (:target e) "` has no code yet: the steps are not read, and the laws not made"))
            "\n  steps"
            (apply str (map #(plan-step e d %) (:steps d)))
@@ -260,16 +278,16 @@
         line #(str "\n" pad %)]
     (str (line (str "[*] --> " (id (ffirst graph))))
          (apply str (for [[step] graph]
-                      (let [[_ ie] (when (and (bh/nested? step) (not (contains? seen step))) (bh/spec-of step))]
+                      (let [[_ ie] (when (and (bgraph/nested? step) (not (contains? seen step))) (bgraph/spec-of step))]
                         (if ie
                           (str (line (str "state \"" step "\" as " (id step) " {"))
                                (diagram-lines ie (str (id step) "__") (str pad "  ") (conj seen (:target e)))
                                (line "}"))
                           (line (str "state \"" step "\" as " (id step)))))))
-         (apply str (for [o (keys (:out e))] (line (str "state \"" o "\" as " (id o)))))
+         (apply str (for [o (bgraph/outs-of e)] (line (str "state \"" o "\" as " (id o)))))
          (apply str (for [[step edges] graph, [o t] edges]
                       (line (str (id step) " --> " (id t) " : " (if (keyword? o) (name o) (str o))))))
-         (apply str (for [o (keys (:out e))] (line (str (id o) " --> [*]")))))))
+         (apply str (for [o (bgraph/outs-of e)] (line (str (id o) " --> [*]")))))))
 
 (defn diagram
   "Behaviour spec e's graph as a mermaid stateDiagram-v2: each step a

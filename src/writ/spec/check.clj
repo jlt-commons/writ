@@ -39,6 +39,7 @@
              written-weakenings]]
             [writ.spec.trials :refer [more-trials vet]]
             [writ.spec.behaviour :as behaviour]
+            [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.probe :refer [component-reach coverage-notes install-check-probes probe-tie-sorts
              tie-flips tie-trials with-coverage-notes]]))
 
@@ -89,7 +90,7 @@
   that rest on its interface standing on nothing, so this spec fails too."
   [spec-ns laws opts]
   (reduce (fn [acc t]
-            (let [[ins] (behaviour/spec-of t)
+            (let [[ins] (bgraph/spec-of t)
                   r (when (and ins (not (contains? (conj *using* spec-ns) ins)))
                       (binding [*using* (conj *using* spec-ns)]
                         (check ins (-> (select-keys opts [:cache :cache-dir :seed :fuel :require])
@@ -251,7 +252,7 @@
   "Is defn nm, or the fn it is an arity of, a step of e's behaviour graph?
   A step needs no ann: the graph says what it does."
   [e nm]
-  (contains? (behaviour/step-fns e) (or (first (arity/split-name nm)) nm)))
+  (contains? (bgraph/step-fns e) (or (first (arity/split-name nm)) nm)))
 
 (defn- check-start
   "The state a check of spec-ns starts from: its clock, the spec's entry,

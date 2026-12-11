@@ -6,7 +6,8 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
-            [writ.spec.behaviour :as bh]))
+            [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-graph :as bgraph]))
 
 (def ^:private n (atom 0))
 
@@ -62,7 +63,7 @@
 (deftest an-interface-left-out-is-inferred
   (let [e (entry 'writ.spec-demo.cloakroom-spec)]
     (testing "its outcomes are the ones its edges reach"
-      (is (= [:turned-away :done] (bh/outs-of e))))
+      (is (= [:turned-away :done] (bgraph/outs-of e))))
     (testing "each shape is what the edges to it carry, Any where the code does not say"
       (is (= {:turned-away {:shape 'Any :derived? true}
               :done {:shape '{:ticket String, :coat String, :tip Int} :derived? true}}
@@ -83,7 +84,7 @@
                              tag-coat  {:tagged :done}))
         e (entry s)]
     (is (= {:done nil :turned-away nil} (:out e)))
-    (is (= [:done :turned-away] (bh/outs-of e)))
+    (is (= [:done :turned-away] (bgraph/outs-of e)))
     (is (= '{:ticket String, :coat String, :tip Int}
            (:shape (:done (bh/interface-shapes (#'bh/law-ctx e))))))
     (testing "an outcome no edge reaches is still an error"
@@ -128,3 +129,8 @@
     (is (= [true] (map :ok (:interfaces r))))
     (is (str/includes? (:message r) "relies on the interface of writ.spec-demo.onboarding, which writ.spec-demo.onboarding-spec checks: it passes")
         (:message r))))
+
+(deftest the-diagram-draws-a-derived-interface
+  (let [m (spec/mermaid 'writ.spec-demo.cloakroom-spec)]
+    (is (str/includes? m "state \":done\" as out_done") m)
+    (is (str/includes? m "out_turned_away --> [*]") m)))

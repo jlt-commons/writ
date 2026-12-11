@@ -82,6 +82,7 @@
             [writ.spec.recorded :as recorded-ns]
             [writ.spec.values :as values]
             [writ.spec.behaviour :as behaviour]
+            [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-plan :as behaviour-plan]))
 
 ;; --- when: a step law in a behaviour spec, clojure.core/when anywhere else ------
@@ -102,7 +103,7 @@
   clojure.core/when, so a spec that refers it loses nothing."
   [test & body]
   (let [e (get @surface/registry (ns-name *ns*))
-        step? (and (empty? &env) (= 1 (count body)) (simple-sym? test) (behaviour/behaviour? e)
+        step? (and (empty? &env) (= 1 (count body)) (simple-sym? test) (bgraph/behaviour? e)
                    (or (and (map? (first body)) (seq (first body)) (every? keyword? (keys (first body))))
                        (some #(= test (first %)) (:behaviour-graph e))))]
     (if step?
@@ -143,7 +144,7 @@
    (require ns-sym)
    (let [e (get @registry ns-sym)]
      (if (and (:behaviour-graph e) (not (:machine opts)) (not (:target opts))
-              (or (nil? (:graph opts)) (= (:graph opts) (behaviour/graph-name e))))
+              (or (nil? (:graph opts)) (= (:graph opts) (bgraph/graph-name e))))
        (behaviour-plan/diagram e)
        (graph/mermaid ns-sym opts)))))
 (def elicit plan/elicit)
@@ -201,7 +202,7 @@
   (when (contains? opts :require) (check-level! (str "`spec " target "`") (:require opts)))
   (when (and (contains? opts :uses) (not (and (vector? (:uses opts)) (every? simple-sym? (:uses opts)))))
     (fail! "`spec " target "` :uses takes a vector of spec namespaces, had: " (pr-str (:uses opts))))
-  (behaviour/interface! (str "`spec " target "`") opts)
+  (bgraph/interface! (str "`spec " target "`") opts)
   (let [t (get opts :test true)]
     (when-not (or (boolean? t) (map? t))
       (fail! "`spec " target "` :test takes true, false or a map of `check` options, had: " (pr-str t)))))
@@ -212,7 +213,7 @@
   (spec-opts! target opts)
   (let [t (get opts :test true)
         spec-ns (ns-name *ns*)]
-    `(do (-register! '~spec-ns :target '~[target (cond-> (dissoc (behaviour/header-out opts) :test) doc (assoc :doc doc))])
+    `(do (-register! '~spec-ns :target '~[target (cond-> (dissoc (bgraph/header-out opts) :test) doc (assoc :doc doc))])
          ~(when t
             `(clojure.test/deftest ~'writ-check
                (let [r# (check '~spec-ns ~(if (map? t) t {}))]
@@ -728,8 +729,8 @@
       validate-session {:authorized fetch-profile, :unauthorized :error}
       fetch-profile    {:found :done, :not-found :error})"
   [& args]
-  (if (behaviour/behaviour? (get @registry (ns-name *ns*)))
-    `(-register! '~(ns-name *ns*) :behaviour-graph '~(behaviour/parse-graph args))
+  (if (bgraph/behaviour? (get @registry (ns-name *ns*)))
+    `(-register! '~(ns-name *ns*) :behaviour-graph '~(bgraph/parse-graph args))
     (apply state-graph args)))
 
 ;; --- outcome predicates ----------------------------------------------------------

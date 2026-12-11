@@ -45,6 +45,43 @@
   (let [ts (mapcat #(if (and (seq? %) (= 'and (first %))) (rest %) [%]) (remove true? ts))]
     (cond (empty? ts) true (next ts) (cons 'and ts) :else (first ts))))
 
+(declare shape-test)
+
+(defn- map-shape-test
+  "The test that value form v has map shape t: each key present with its
+  shape, an Opt key absent or nil or of its shape."
+  [st t v]
+  (conj-test (cons (list 'map? v)
+                   (for [[k kt] (sort-by (comp str key) t)
+                         :let [g (list 'get v k)]]
+                     (if (prop/opt-type? kt)
+                       (let [inner (st (second kt) g)]
+                         (if (true? inner) true (list 'or (list 'nil? g) inner)))
+                       (conj-test [(list 'contains? v k) (st kt g)]))))))
+
+(defn- every-test
+  "kind? of v, and inner of each item, named x, unless inner is true."
+  [kind x inner v]
+  (conj-test [kind (when-not (true? inner) (list 'every? (list 'fn [x] inner) v))]))
+
+(defn- form-shape-test
+  "The test that value form v has shape t, a form (Opt a), (Vec a),
+  (Set a), (List a), (Map k a), (Tuple ...) or (Or ...); nil for any
+  other.  st tests a part, x names an item."
+  [st x t v]
+  (let [[h a b] t]
+    (case h
+      Opt (let [inner (st a v)] (if (true? inner) true (list 'or (list 'nil? v) inner)))
+      Vec (every-test (list 'vector? v) x (st a x) v)
+      Set (every-test (list 'set? v) x (st a x) v)
+      List (every-test (list 'or (list 'nil? v) (list 'sequential? v)) x (st a x) v)
+      Map (let [kt (st a (list 'key x)) vt (st b (list 'val x))]
+            (every-test (list 'map? v) x (if (and (true? kt) (true? vt)) true (conj-test [kt vt])) v))
+      (Tuple &) (conj-test (concat [(list 'vector? v) (list '= (count (rest t)) (list 'count v))]
+                                   (map-indexed (fn [i a] (st a (list 'nth v i))) (rest t))))
+      Or (let [ts (map #(st % v) (rest t))] (if (some true? ts) true (cons 'or ts)))
+      nil)))
+
 (defn shape-test
   "The test that the value form v has shape t, of spec spec-ns: true for
   Any; base types, map shapes, Opt, Vec, List, Set, Map, Tuple, Or and
@@ -52,42 +89,15 @@
   conforms-in?, at the spec's types."
   ([spec-ns t v] (shape-test spec-ns t v 1))
   ([spec-ns t v depth]
-  (let [t (prop/plain t)
-        st #(shape-test spec-ns %1 %2 (inc depth))
-        fresh #(symbol (str "x__" depth))
-        each (fn [kind? a] (let [x (fresh) inner (st a x)]
-                             (conj-test [(list kind? v)
-                                         (when-not (true? inner) (list 'every? (list 'fn [x] inner) v))])))]
-    (cond
-      (any?* t) true
-      (and (symbol? t) (contains? base-tests t)) ((get base-tests t) v)
-      (kind/literal-type? t) (list '= t v)
-      (map? t)
-      (conj-test (cons (list 'map? v)
-                       (for [[k kt] (sort-by (comp str key) t)
-                             :let [g (list 'get v k)]]
-                         (if (prop/opt-type? kt)
-                           (let [inner (st (second kt) g)]
-                             (if (true? inner) true (list 'or (list 'nil? g) inner)))
-                           (conj-test [(list 'contains? v k) (st kt g)])))))
-      (and (seq? t) (= 'Opt (first t)))
-      (let [inner (st (second t) v)] (if (true? inner) true (list 'or (list 'nil? v) inner)))
-      (and (seq? t) (= 'Vec (first t))) (each 'vector? (second t))
-      (and (seq? t) (= 'Set (first t))) (each 'set? (second t))
-      (and (seq? t) (= 'List (first t)))
-      (let [x (fresh) inner (st (second t) x)]
-        (conj-test [(list 'or (list 'nil? v) (list 'sequential? v))
-                    (when-not (true? inner) (list 'every? (list 'fn [x] inner) v))]))
-      (and (seq? t) (= 'Map (first t)))
-      (let [x (fresh) kt (st (second t) (list 'key x)) vt (st (nth t 2) (list 'val x))]
-        (conj-test [(list 'map? v)
-                    (when-not (and (true? kt) (true? vt)) (list 'every? (list 'fn [x] (conj-test [kt vt])) v))]))
-      (and (seq? t) (contains? '#{Tuple &} (first t)))
-      (conj-test (concat [(list 'vector? v) (list '= (count (rest t)) (list 'count v))]
-                         (map-indexed (fn [i a] (st a (list 'nth v i))) (rest t))))
-      (and (seq? t) (= 'Or (first t)))
-      (let [ts (map #(st % v) (rest t))] (if (some true? ts) true (cons 'or ts)))
-      :else (list `conforms-in? (list 'quote spec-ns) (list 'quote t) v)))))
+   (let [t (prop/plain t)
+         st #(shape-test spec-ns %1 %2 (inc depth))]
+     (or (cond
+           (any?* t) true
+           (and (symbol? t) (contains? base-tests t)) ((get base-tests t) v)
+           (kind/literal-type? t) (list '= t v)
+           (map? t) (map-shape-test st t v)
+           (and (seq? t) (symbol? (first t))) (form-shape-test st (symbol (str "x__" depth)) t v))
+         (list `conforms-in? (list 'quote spec-ns) (list 'quote t) v)))))
 
 (def ^:private tenvs (atom {}))
 
@@ -144,6 +154,23 @@
     (let [kt (get t k 'Any)] (if (prop/opt-type? kt) 'Any kt))
     'Any))
 
+(declare type-of)
+
+(defn- call-type
+  "The shape of call form f, headed h, the names in env having their
+  shapes; Any where it cannot tell."
+  [h f env]
+  (let [ty #(type-of % env)]
+    (cond
+      (and (= 'get h) (= 3 (count f)) (keyword? (nth f 2))) (key-of (ty (second f)) (nth f 2))
+      (and (= 'assoc h) (even? (count f)) (map? (ty (second f))) (every? keyword? (take-nth 2 (drop 2 f))))
+      (into (ty (second f)) (for [[k x] (partition 2 (drop 2 f))] [k (ty x)]))
+      (and (= 'if h) (<= 3 (count f) 4)) (join (ty (nth f 2)) (if (= 4 (count f)) (ty (nth f 3)) 'Unit))
+      (contains? int-ops h) (if (every? #(contains? '#{Int Nat} (ty %)) (rest f)) 'Int 'Any)
+      (contains? bool-ops h) 'Bool
+      (= 'str h) 'String
+      :else 'Any)))
+
 (defn type-of
   "The shape of the closed form f of the code, the names in env having
   their shapes; Any where it cannot tell."
@@ -156,17 +183,7 @@
       (seq-conversion f) (ty (seq-conversion f))
       (not (seq? f)) 'Any
       (keyword? (first f)) (if (<= 2 (count f) 3) (key-of (ty (second f)) (first f)) 'Any)
-      :else
-      (let [h (head f)]
-        (cond
-          (and (= 'get h) (= 3 (count f)) (keyword? (nth f 2))) (key-of (ty (second f)) (nth f 2))
-          (and (= 'assoc h) (even? (count f)) (map? (ty (second f))) (every? keyword? (take-nth 2 (drop 2 f))))
-          (into (ty (second f)) (for [[k x] (partition 2 (drop 2 f))] [k (ty x)]))
-          (and (= 'if h) (<= 3 (count f) 4)) (join (ty (nth f 2)) (if (= 4 (count f)) (ty (nth f 3)) 'Unit))
-          (contains? int-ops h) (if (every? #(contains? '#{Int Nat} (ty %)) (rest f)) 'Int 'Any)
-          (contains? bool-ops h) 'Bool
-          (= 'str h) 'String
-          :else 'Any)))))
+      :else (call-type (head f) f env))))
 
 (defn shown-any?
   "Is any part of shape t Any: does it fall short of saying what the
