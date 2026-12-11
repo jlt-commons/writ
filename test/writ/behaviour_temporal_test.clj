@@ -6,7 +6,8 @@
             [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
-            [writ.spec.temporal :as t]))
+            [writ.spec.temporal :as t]
+            [writ.trace :as trace]))
 
 ;; --- the monitor -------------------------------------------------------------------
 
@@ -88,10 +89,15 @@
   (is (= {:verdict :holds} (analyze '(leads-to parse-request (or :done :error)))))
   (is (= {:verdict :holds} (analyze '(never :error :done))))
   (testing "broken whatever the values: every way to the edge breaks it"
-    (is (= {:verdict :broken :run "parse-request :ok -> validate-session :authorized -> fetch-profile :not-found -> :error"}
-           (analyze '(never :error (after :validate-session/authorized)))))
+    (let [a (analyze '(never :error (after :validate-session/authorized)))]
+      (is (= {:verdict :broken :run "parse-request :ok -> validate-session :authorized -> fetch-profile :not-found -> :error"}
+             (dissoc a :trace)))
+      (testing "the run is a trace too, with no values"
+        (is (= [] (trace/problems (:trace a))))
+        (is (= :path (get-in a [:trace :meta :kind])))
+        (is (= (:run a) (trace/show (:trace a))))))
     (is (= {:verdict :broken :run "parse-request :bad -> :error"}
-           (analyze '(once fetch-profile)))))
+           (dissoc (analyze '(once fetch-profile)) :trace))))
   (testing "left to the values: a law"
     (is (= {:verdict :law :steps '#{validate-session} :start false}
            (analyze '(never (fetch-profile (fn [s] (neg? (:user-id s))))))))))
@@ -100,7 +106,13 @@
   (let [g '{a {:again a, :on b} b {:ok :done}}]
     (is (= {:verdict :holds} (t/analyze (t/parse '(after a :done)) g 'a (constantly true))))
     (is (= :law (:verdict (t/analyze (t/parse '(leads-to a :done)) g 'a (constantly true)))))
-    (is (= '[a a] (:loop (t/analyze (t/parse '(leads-to a :done)) g 'a (constantly true)))))))
+    (is (= '[a a] (:loop (t/analyze (t/parse '(leads-to a :done)) g 'a (constantly true)))))
+    (testing "the run that waits forever is a lasso"
+      (let [l (:lasso (t/analyze (t/parse '(leads-to a :done)) g 'a (constantly true)))]
+        (is (= [] (trace/problems l)))
+        (is (= :lasso (get-in l [:meta :kind])))
+        (is (= 0 (:loop l)))
+        (is (= "then forever: a :again" (trace/show l)))))))
 
 ;; --- in a spec --------------------------------------------------------------------------
 
@@ -134,7 +146,9 @@
     (doseq [[nm re] runs]
       (testing (str nm)
         (is (= :failed (:status (law r nm))))
-        (is (re-find re (str (:run (law r nm)))))))
+        (is (re-find re (trace/show (:run (law r nm)))))
+        (is (= [] (trace/problems (:run (law r nm)))))
+        (is (= nm (get-in (law r nm) [:run :meta :law])))))
     (is (re-find #"law `signup#once` fails for\n  in = .*\n  every run must meet \(once .*\n  the run: parse-request :ok"
                  (:message r)))))
 
@@ -153,14 +167,14 @@
     (is (:ok r))
     (is (= :tested (:status (law r 'descent#leads-to))))
     (is (= :tested (:status (law r 'descent#never))))
-    (is (some #(str/includes? % "leads-to may wait round the loop circle -> circle, so its law walks runs") (:behaviour-notes r))))
+    (is (some #(str/includes? % "leads-to may wait forever round a loop, launch :ok -> then forever: circle :again, so its law walks runs") (:behaviour-notes r))))
   (let [r (check 'writ.spec-demo.spiral-runs-spec)]
     (is (= :inconclusive (:status (law r 'spiral#leads-to))))
     (is (re-find #"took 50 steps without reaching an outcome in :out" (:why (law r 'spiral#leads-to))))
     (testing "a cut-off run that has already broken the pattern breaks it"
       (is (= :failed (:status (law r 'spiral#never))))
       (is (re-find #"^launch :ok -> circle :again \(\d+ times\) -> circle \.\.\. \(cut off at 50 steps\)$"
-                   (:run (law r 'spiral#never)))))))
+                   (trace/show (:run (law r 'spiral#never))))))))
 
 (deftest a-pattern-belongs-in-a-behaviour-spec
   (is (re-find #"in a spec without :in or :out, a pattern is \(never a b\) or \(before a b\)"

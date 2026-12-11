@@ -301,10 +301,22 @@ code does, private or not:
   and result when an outcome has no edge. Steps stay one-argument fns;
   `resources` is bound to `writ.run/*resources*`. The routing check
   sees the call and reports the routing is the graph (nothing to
-  check). Each run's trace rides on the result (`writ.run/trace-of`)
-  and goes to `:record` or `writ.run/*record*`; `:digest f` maps the
-  values kept (the trace says `:digested true`), `:digest :none` drops
-  them, `:depth n` caps a run.
+  check). Each run's trace, a `writ.trace` (below), rides on the
+  result (`writ.run/trace-of`) and goes to `:record` or
+  `writ.run/*record*`; `:digest f` maps the values kept (the meta says
+  `:digested true`), `:digest :none` drops them, `:depth n` caps a run.
+- **Traces.** One EDN format, `writ.trace`, ITF's shape: `{:writ/trace 1
+  :meta {:source :kind :target :in :end :error ...} :vars [sym ...]
+  :states [{:kind :step :step s :value x} {:kind :outcome :step s
+  :outcome o :value v} {:kind :end :out o :value v} {:kind :par
+  :branches [[state ...] ...]} ...] :loop nil-or-index}` (`:loop i`: a
+  lasso, states i.. repeat forever; a state var is a symbol key named
+  in `:vars`; `:nested` a nested spec's trace; `:own` a step's own
+  value where `passes` changes it). writ.run's runs, a failing law's
+  run (the law result's `:run`), a pattern the graph breaks, a leads-to
+  loop, and `recorded` runs are all in it. `writ.trace/problems`
+  validates, `read-traces` reads EDN, `show` prints `a :ok -> b :paid
+  -> :booked`.
   `(writ.run/record-runs "runs.edn" #(...))` appends runs for
   `recorded`. Never make code use writ.run to satisfy writ.
 - **Plan and diagram.** `(spec/plan 'my.spec)` shows a behaviour graph
@@ -1253,10 +1265,10 @@ or bypasses passes every law and still fails `calls`.
   signed calls as `{:fn :args :result}`; `(recorded "calls.edn")` in the
   spec checks each against the ann, contracts and fails forms, and
   replays it: a different result now fails. Re-record to accept a change.
-  In a behaviour spec the file may also hold whole runs, `{:run target
-  :trace [{:step s} {:step s :outcome o} ... {:out o}]}` (`:v` values
-  optional, `{:par [trace ...]}` for `all`/`any`, `:nested` for a nested
-  spec's run), from writ.run or written by hand: every move must be an
+  In a behaviour spec the file may also hold whole runs, each a
+  `writ.trace` (`:value` optional; the older `{:run target :trace
+  [{:step s :v x} ...]}` shape is read too), from writ.run or written
+  by hand; a trace that does not validate fails: every move must be an
   edge (`recorded run of T: the run goes to `issue`, but the graph sends
   reserve's :held to `pay``), and each temporal pattern is checked on
   it, three-valued: a run cut short, or one whose missing values decide

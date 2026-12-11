@@ -7,8 +7,9 @@
   still gives that result.
 
   A recording may also hold whole runs of a behaviour spec's graph, as
-  writ.run makes them or the user writes them ({:run target :trace
-  [...]}, writ.run/trace-of): each run is held to the graph, every
+  writ.run makes them or the user writes them, each a writ.trace
+  (writ.run/trace-of; the map {:run target :trace [...]} writ.run made
+  before is read too): each run is held to the graph, every
   transition an edge, and to the spec's temporal patterns, a run cut
   short decided only where every continuation agrees."
   (:require [clojure.edn :as edn]
@@ -20,7 +21,8 @@
             [writ.spec.laws :refer [eval-in qualify]]
             [writ.spec.instrument :refer [unwrap! wrap!]]
             [writ.spec.surface :refer [source-url]]
-            [writ.spec.temporal :as temporal]))
+            [writ.spec.temporal :as temporal]
+            [writ.trace :as trace]))
 
 (def ^:dynamic ^:private *depth* 0)
 
@@ -326,7 +328,7 @@
                         :else :holds)]]
       [nm (:form p) v
        (case v
-         :violated (temporal/show-order (first bad))
+         :violated (trace/show (trace/order (first bad) {}))
          :inconclusive (if end
                          "the run keeps no values for its predicates, and they decide it"
                          "the run is cut short, and how it would go on decides it")
@@ -629,7 +631,8 @@
      :unchecked (vec (unchecked-shown shown (:unchecked vals)))}))
 
 (defn check-runs
-  "Each run recorded of behaviour spec e's graph: [{:run {:run :in}
+  "Each run recorded of behaviour spec e's graph, a writ.trace or the
+  run map writ.run made before it: [{:run {:run :in}
   :status :errors :unchecked}], :status :ok, :failed (a transition that
   is no edge, a pattern broken, or a value that breaks its step's law)
   or :inconclusive (a pattern a run cut short does not decide);
@@ -639,7 +642,7 @@
   (let [cache (atom {})
         target (:target e)]
     (vec
-      (for [r runs
+      (for [r (map trace/as-run runs)
             :let [{:keys [errors open unchecked]}
                   (if (= target (:run r target))
                     (run-errors e r cache)
@@ -655,8 +658,12 @@
   [{:keys [recordings] :as e}]
   (when (seq recordings)
     (let [all (vec (mapcat #(edn/read-string (slurp %)) recordings))
-          {runs true calls false} (group-by #(contains? % :trace) all)]
-      (into (vec (check-calls e calls))
+          {runs true calls false} (group-by #(or (trace/trace? %) (contains? % :trace)) all)
+          {bad true runs false} (group-by #(boolean (and (trace/trace? %) (seq (trace/problems %)))) runs)]
+      (into (into (vec (check-calls e calls))
+                  (for [t bad]
+                    {:run (select-keys (trace/as-run t) [:run :in]) :status :failed
+                     :errors [(str "a recorded trace is not one: " (str/join "; " (trace/problems t)))]}))
             (when (seq runs)
               (if (bgraph/behaviour? e)
                 (check-runs e runs)

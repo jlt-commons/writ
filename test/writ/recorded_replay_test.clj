@@ -121,7 +121,7 @@
   (testing "a step done by other fns (`step`)"
     (let [t (run/trace-of (run/run 'writ.spec-demo.ticket-counter nil {:seat 5 :paid 60}))
           [ok bad] (checked 'writ.spec-demo.ticket-counter-spec
-                            [t (assoc-in t [:trace 3 :v] {:seat 5 :receipt 1})])]
+                            [t (assoc-in t [:states 3 :value] {:seat 5 :receipt 1})])]
       (is (= :ok (:status ok)) (:errors ok))
       (is (empty? (:unchecked ok)) (:unchecked ok))
       (is (has? (:errors bad) "`charge` replays otherwise at position 4: given {:seat 5, :paid 60} it gave :paid with {:seat 5, :receipt 1}, but the code now gives :paid with {:seat 5, :receipt 60}")
@@ -129,7 +129,7 @@
   (testing "a step that is a state of the :step fn's value"
     (let [t (run/trace-of (run/run 'writ.spec-demo.gate-run nil {:phase :locked :coins 1 :pushes 0}))
           [ok bad] (checked 'writ.spec-demo.gate-run-spec
-                            [t (assoc-in t [:trace 1 :v] {:phase :unlocked :coins 7 :pushes 0})])]
+                            [t (assoc-in t [:states 1 :value] {:phase :unlocked :coins 7 :pushes 0})])]
       (is (= :ok (:status ok)) (:errors ok))
       (is (empty? (:unchecked ok)) (:unchecked ok))
       (is (has? (:errors bad) "`locked` replays otherwise at position 2: given {:phase :locked, :coins 1, :pushes 0} it gave :coin with {:phase :unlocked, :coins 7, :pushes 0}, but the code now gives :coin with {:phase :unlocked, :coins 0, :pushes 0}")
@@ -154,11 +154,11 @@
 (deftest an-edge-passes-on-what-passes-makes
   (let [t (run/trace-of (run/run 'writ.spec-demo.ticket-fee nil {:seat 5 :paid 30}))]
     (testing "writ.run keeps the step's own value beside what its edge passes on"
-      (is (= {:step 'reserve :outcome :held :v {:seat 5 :paid 30 :fee 5} :own {:seat 5 :paid 30}}
-             (get-in t [:trace 1]))))
+      (is (= {:kind :outcome :step 'reserve :outcome :held :value {:seat 5 :paid 30 :fee 5} :own {:seat 5 :paid 30}}
+             (get-in t [:states 1]))))
     (let [[ok bad] (checked 'writ.spec-demo.ticket-fee-spec
-                            [t (-> t (assoc-in [:trace 1 :v] {:seat 5 :paid 30 :fee 9})
-                                   (assoc-in [:trace 2 :v] {:seat 5 :paid 30 :fee 9}))])]
+                            [t (-> t (assoc-in [:states 1 :value] {:seat 5 :paid 30 :fee 9})
+                                   (assoc-in [:states 2 :value] {:seat 5 :paid 30 :fee 9}))])]
       (is (= :ok (:status ok)) (:errors ok))
       (is (empty? (:unchecked ok)) (:unchecked ok))
       (is (has? (:errors bad) "passes values on otherwise at position 2: reserve's :held edge passes on {:seat 5, :paid 30, :fee 9}, but `passes` makes {:seat 5, :paid 30, :fee 5} of its value {:seat 5, :paid 30}")
@@ -166,7 +166,7 @@
       (is (has? (:errors bad) "`reserve` replays otherwise at position 2") (:errors bad))))
   (testing "a run that keeps only what the edge passes on is replayed through `passes`"
     (let [t (run/trace-of (run/run 'writ.spec-demo.ticket-fee nil {:seat 5 :paid 30}))
-          [r] (checked 'writ.spec-demo.ticket-fee-spec [(update-in t [:trace 1] dissoc :own)])]
+          [r] (checked 'writ.spec-demo.ticket-fee-spec [(update-in t [:states 1] dissoc :own)])]
       (is (= :ok (:status r)) (:errors r))))
   (testing "a law of the step's own value, where the run keeps only what the edge passes on"
     (let [s (load-spec '[(defn a [x] [:ok x])]

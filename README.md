@@ -1046,35 +1046,67 @@ Nothing in writ requires `writ.run`, and a spec never asks for it.
 
 **Traces.** Every run makes a trace. It rides on the result,
 `(writ.run/trace-of r)`, and is given to the `:record` option, a fn,
-else to `writ.run/*record*`:
-
-```clojure
-{:run shop.tickets :in {:seat 5 :paid 60}
- :trace [{:step reserve :v {:seat 5 :paid 60}}
-         {:step reserve :outcome :held :v {:seat 5 :paid 60}}
-         {:step pay :v ...} {:step pay :outcome :paid :v ...}
-         {:step issue :v ...} {:step issue :outcome :issued :v ...}
-         {:out :booked :v {:seat 5 :receipt 60}}]
- :end [:booked {:seat 5 :receipt 60}]}
-```
-
-A position is a step entered (`{:step s}`), the outcome it gave
-(`{:step s :outcome o}`), the outcome of the spec the run ended in
-(`{:out o}`), or `{:par [trace ...]}`, the branches of an `all` (each
-a vector of positions) or the steps an `any` raced. A join's outcome
-follows its branches as `{:step a&b :outcome o}`, and a nested spec's
-outcome carries its own run as `:nested`. Where `passes` changes what
-an edge hands on, an outcome's `:v` is what the edge passes on and
-`:own` the step's own value. `:v` is the value there: the
-`:digest` option maps each value kept (to a hash or an id, say), and
-the trace then carries `:digested true`; `:digest :none` keeps none. A step that throws, or a run past
-`:depth`, records the trace so far with `:error` and no `:end`.
+else to `writ.run/*record*`. A trace is in writ's one trace format
+(below), the same one a failing law's run and a recorded run are in.
 
 `(writ.run/record-runs "test/runs/tickets.edn" #(run-the-app))`
 appends every run the thunk makes to an EDN vector, for `recorded`
 (see [Recorded calls](#recorded-calls)) to hold to the spec. A run
 written by hand, or by code that routes its own graph, in the same
-shape is checked the same way; only `:trace` is needed.
+format is checked the same way.
+
+### The trace format
+
+Wherever writ shows or reads a run of a behaviour graph, it is one EDN
+value, `writ.trace`: a run `writ.run` made, the run a failing law's
+counterexample takes (a law result's `:run`), the path through the
+graph that breaks a pattern whatever the values, the loop a `leads-to`
+may wait round forever, and the runs a `recorded` file holds. Its shape
+is that of the Informal Trace Format Apalache and Quint write, in EDN
+rather than JSON, so values keep their own types and need no encoding:
+
+```clojure
+{:writ/trace 1
+ :meta {:source :writ.run, :kind :run, :target shop.tickets,
+        :in {:seat 5, :paid 60}, :end [:booked {:seat 5, :receipt 60}]}
+ :vars []
+ :states [{:kind :step, :step reserve, :value {:seat 5, :paid 60}}
+          {:kind :outcome, :step reserve, :outcome :held, :value {:seat 5, :paid 60}}
+          {:kind :step, :step pay, :value {:seat 5, :paid 60}}
+          {:kind :outcome, :step pay, :outcome :paid, :value {:seat 5, :receipt 60}}
+          {:kind :end, :out :booked, :value {:seat 5, :receipt 60}}]
+ :loop nil}
+```
+
+A state is a step entered (`:kind :step`), the outcome it gave
+(`:kind :outcome`), the outcome of the spec the run ended in
+(`:kind :end`, `:out o`), or `{:kind :par :branches [[state ...] ...]}`,
+the branches of an `all` or the steps an `any` raced. A join's outcome
+follows its branches as `{:kind :outcome :step a&b :outcome o}`; a
+nested spec's outcome carries its own run's trace as `:nested`, and
+where `passes` makes what an edge hands on, `:own` is the step's own
+value. `:value` is the value there, left out where the trace keeps none:
+the `:digest` option of `writ.run/run` maps each value kept (to a hash
+or an id, say) and the meta then says `:digested true`; `:digest :none`
+keeps none. A step that throws, or a run past `:depth`, is recorded
+with `:error` in its meta and no `:end`.
+
+`:vars` names the state variables a trace's states carry, each a key
+of the state (a symbol, so it never meets a field), as ITF keeps them.
+`:loop i` makes the trace a lasso: the states from index `i` on repeat
+forever. `:meta` says what the trace is of: `:source` (`:writ.run`,
+`:walk`, `:graph`), `:kind` (`:run`, `:counterexample`, `:path`,
+`:lasso`), `:target` or `:spec`, `:law`, `:pattern`, `:in`, `:end`,
+`:error`, `:digested`, `:depth` and `:cut-off`.
+
+`writ.trace/problems` says what is wrong with a value as a trace,
+`writ.trace/read-traces` reads them from EDN text and refuses one that
+is not, and `writ.trace/show` reads one as a report prints it:
+`reserve :held -> pay :paid -> :booked`, steps at once as
+`[a :ok | b :ok]`, a lasso's loop after `then forever:`. A recorded file
+may still hold runs in the shape `writ.run` wrote before the format,
+`{:run target :in x :trace [{:step s :v x} ...] :end [o v]}`; they are
+read as they were.
 
 ### Which code does a step
 
