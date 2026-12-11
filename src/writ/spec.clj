@@ -45,7 +45,8 @@
   writ.spec.laws, the target's source in writ.spec.static, adequacy in
   writ.spec.adequacy, call graphs and machines in writ.spec.calls, state
   graphs in writ.spec.graph and writ.spec.plan, behaviour specs in
-  writ.spec.behaviour, instrument in
+  writ.spec.behaviour (their plan and diagram in
+  writ.spec.behaviour-plan), instrument in
   writ.spec.instrument, the report in writ.spec.report, proofs in
   writ.spec.prove, obligations and records in writ.spec.obligations, more
   trials and vet in writ.spec.trials, test probes in writ.spec.probe, and
@@ -80,7 +81,8 @@
             [writ.spec.fakes :as fakes]
             [writ.spec.recorded :as recorded-ns]
             [writ.spec.values :as values]
-            [writ.spec.behaviour :as behaviour]))
+            [writ.spec.behaviour :as behaviour]
+            [writ.spec.behaviour-plan :as behaviour-plan]))
 
 ;; --- when: a step law in a behaviour spec, clojure.core/when anywhere else ------
 
@@ -132,7 +134,18 @@
 (def call-graph calls/call-graph)
 (def effects-of effects-ns/effects-of)
 (def without graph/without)
-(def mermaid graph/mermaid)
+(defn mermaid
+  "A mermaid diagram (writ.spec.graph/mermaid).  A behaviour spec's graph,
+  given its namespace alone or with {:graph g}, g its graph's name, is
+  drawn as a stateDiagram-v2 (writ.spec.behaviour-plan/diagram)."
+  ([ns-sym] (mermaid ns-sym {}))
+  ([ns-sym opts]
+   (require ns-sym)
+   (let [e (get @registry ns-sym)]
+     (if (and (:behaviour-graph e) (not (:machine opts)) (not (:target opts))
+              (or (nil? (:graph opts)) (= (:graph opts) (behaviour/graph-name e))))
+       (behaviour-plan/diagram e)
+       (graph/mermaid ns-sym opts)))))
 (def elicit plan/elicit)
 (def plan plan/plan)
 (def sample fit/sample)

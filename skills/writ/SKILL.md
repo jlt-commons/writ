@@ -227,8 +227,26 @@ code does, private or not:
   tested. A run cut off at `:depth` makes its law `:inconclusive`, which
   fails the check.
 - **Not yet.** `(all a b)`, `(any a b)`, `(join a b)` parse and are
-  refused. `:out` shapes, the data chain, properties over runs, an
-  executor, and `plan`/`mermaid` for behaviour graphs are still to come.
+  refused. `:out` shapes, the data chain, properties over runs and an
+  executor are still to come.
+- **Plan and diagram.** `(spec/plan 'my.spec)` shows a behaviour graph
+  without running a law: the interface, each step's binding, edges and
+  how its outcomes are read, the laws each step gets with whether they
+  compose from `:in` or walk runs and why, the routing and the routes
+  left to laws, the loops and how each stops, and any static errors:
+
+  ```
+  validate-session  fn `validate-session`
+    :authorized -> fetch-profile
+    :unauthorized -> :error
+    outcomes: the tags its code returns, :authorized and :unauthorized
+    laws over what parse-request passes on, composed from :in (1 path), so they may be proved
+      onboarding:validate-session             every result is in one of its outcomes, :authorized or :unauthorized
+      onboarding:validate-session:authorized  some input gives :authorized
+  ```
+
+  `(spec/mermaid 'my.spec)` draws it as a `stateDiagram-v2`, a nested
+  spec as a composite state.
 
 ### When to use `outcomes`, `:entry` or `:depth`
 
@@ -1321,7 +1339,7 @@ never to throw.
 (spec/sample 'my.spec/Order 5)                    ; ... one the spec declares, refinements built
 (spec/scan 'my.ns)                                ; which fns a spec could cover
 (spec/call-graph 'my.ns)                          ; {f #{g ...}}, read from source
-(spec/mermaid 'my.spec)                           ; the graph, with the spec's calls
+(spec/mermaid 'my.spec)                           ; the graph, with the spec's calls; a behaviour graph
 (spec/mermaid 'my.spec {:machine 'm})             ; a machine's table as a state diagram
 (spec/mermaid 'my.spec {:graph 'g})               ; a state graph as a state diagram
 (spec/plan 'my.spec)                              ; the plan, for a person to confirm

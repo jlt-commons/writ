@@ -7,7 +7,8 @@
             [writ.spec.surface :refer [fail! registry]]
             [writ.spec.prop :refer [plain]]
             [writ.spec.static :refer [erase refines-of]]
-            [writ.spec.graph :refer [graph-edges]]))
+            [writ.spec.graph :refer [graph-edges]]
+            [writ.spec.behaviour-plan :as behaviour-plan]))
 
 (defn tenv-of [data]
   (into {} (map (fn [f] (let [d (dt/parse f)] [(:name d) (dt/env d)]))) data))
@@ -243,6 +244,7 @@
            :proved " (every law must be proved)"
            :total " (every law, and every signed fn's totality, must be proved)"
            nil)
+         (behaviour-plan/plan-text spec-ns e)
          (apply str (map #(plan-graph refs %) (:graphs e)))
          (plan-fns e flows calls)
          (plan-recommends e)

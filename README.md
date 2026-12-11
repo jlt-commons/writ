@@ -596,6 +596,49 @@ outer spec cannot rely on it. `at` on a nested spec is checked over
 what reaches it in the outer graph. A guard or frame on a nested spec
 belongs in that spec, and is refused here.
 
+### The plan and the diagram
+
+`(spec/plan 'my.spec)` prints a behaviour graph from what the check
+reads, and runs nothing: the interface; each step, with the fn or spec
+it binds to, where each outcome leads, how its outcomes are read (the
+tags its code returns, `outcomes` predicates, types, or computed and so
+left to the laws), and the laws it gets, each with what it says and
+whether it is composed from `:in` (so it may be proved) or walks runs
+(so it is only tested), and why; the routing (a driver, the steps
+calling each other, both, or nowhere) and the routes it leaves to laws;
+the loops in the graph and in the routing code, and how each is shown
+to stop; and the static errors, if any. With no code yet it shows the
+graph alone. For the ticket graph routed by a loop over its state:
+
+```
+behaviour graph `ticket-state`
+  in: {:seat Int, :paid Int}
+  out
+    :booked   Any
+    :refused  Any
+  steps
+    reserve  fn `reserve`, the first step
+      :held -> pay
+      :taken -> :refused
+      outcomes: the tags its code returns, :held and :taken
+      laws over :in, composed, so they may be proved
+        ticket-state:reserve        every result is in one of its outcomes, :held or :taken
+        ticket-state:reserve:held   some input gives :held
+        ticket-state:reserve:taken  some input gives :taken
+    pay  fn `pay`
+      ...
+      laws over what reserve passes on, composed from :in (1 path), so they may be proved
+      ...
+  routing: the driver `run`, found by its name; every edge is a route it takes, and it takes no other
+  loops
+    `run` loops over its states, which bound it: no path through it comes back to a state, so it stops
+```
+
+`(spec/mermaid 'my.spec)` draws a behaviour graph as a mermaid
+`stateDiagram-v2`: each step a state, each edge labelled with its
+outcome, each `:out` outcome a final state, and a nested spec a
+composite state holding its own graph.
+
 ### Steps that run at once
 
 `(all a b)`, `(any a b)` and `(join a b)`, steps that run at once and the
@@ -610,8 +653,7 @@ step that waits for them, are part of the form but refused for now:
 The rest of the design in
 `docs/superpowers/specs/2026-12-10-behaviour-graph-dsl.md`: properties over whole runs, the
 shapes `:out` gives, the data chain between steps, an executor and run
-traces, `plan` and `mermaid` for behaviour graphs, steps that run at
-once, and the move of the older `graph`, `machine` and `flow` forms onto
+traces, steps that run at once, and the move of the older `graph`, `machine` and `flow` forms onto
 this one, with a migration doc. A spec without `:in` or `:out` keeps the
 older forms.
 
@@ -3291,7 +3333,8 @@ fns
 ```
 
 `(spec/mermaid 'my.spec {:graph 'g})` draws graph `g` as a mermaid
-`stateDiagram-v2`.
+`stateDiagram-v2`. A behaviour spec's plan and diagram are described
+under [The plan and the diagram](#the-plan-and-the-diagram).
 
 ### Assumptions
 
@@ -3608,8 +3651,9 @@ of forms, and `writ.book/check-files` checks source files as one book.
 
 - `writ.spec`: spec namespaces, law checking, the call graph, instrument;
   `writ.spec.behaviour` behaviour specs, with `writ.spec.returns`, which
-  reads a step's return paths, and `writ.spec.routing`, which reads the
-  routing between steps
+  reads a step's return paths, `writ.spec.routing`, which reads the
+  routing between steps, and `writ.spec.behaviour-plan`, which prints
+  and draws a behaviour graph
 - `writ.prove`: the proof search; `writ.prove.term`, `writ.prove.rewrite`
   and `writ.prove.translate` hold the terms, the rewrite rules and the
   translation from Clojure; `writ.prove.scheme` the steps a proof is made

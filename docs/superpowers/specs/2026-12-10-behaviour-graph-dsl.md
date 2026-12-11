@@ -421,8 +421,8 @@ and defs.
 **Differences from the design, so far.** `:out` is not derived for a
 nested spec and its shapes are not checked; there is no step mapping
 (`(step charge [..])`) and no state-predicate steps for code with no fn
-per step, though a loop over states is read; `writ split` does not exist;
-`plan` and `mermaid` do not show a behaviour graph. Parts 4 to 10
+per step, though a loop over states is read; `writ split` does not exist.
+`plan` and `mermaid` show a behaviour graph. Parts 4 to 10
 (`ensures`/`when`/`changes`/`at`, the temporal patterns, derived
 interfaces, the data chain, `writ.run`, migration, concurrency) are not
 built.
