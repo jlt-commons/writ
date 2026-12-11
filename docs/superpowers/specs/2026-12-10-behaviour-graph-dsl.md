@@ -652,9 +652,31 @@ keep (no `:v`, `:digest :none`) or digested (writ.run now marks the
 trace `:digested true`) is listed as not checked with why, in the
 result's `:unchecked` and the report, and does not pass or fail the
 check; a digested run's values no longer feed pattern predicates (they
-were read as the values, deciding patterns on hashes). Not built:
-recorded values are not replayed against the code, and the `:out`
-shape laws are not checked on them.
+were read as the values, deciding patterns on hashes). The `:out` laws
+are checked on the values too: value-laws, given the law context the
+check makes (law-ctx, read once per recording; without the code when
+writ cannot read it, so only `:out`'s own shapes count), adds out-items
+for the step's edges to the spec's outcomes, a join's included. Each
+fn step with a kept input is replayed: its fn, as the walked laws'
+machine runs it, is called on the input and its outcome read as the
+machine reads it, and must equal the recorded outcome and value (a
+throw, or a result in none of its outcomes, is a failure). A step is
+replayed only when writ can read its fns' source and finds them pure
+(its fn, the fns a `step` form maps it to, or a state's header `:step`
+fn, as the machine runs them): no effect (writ.spec.effects/effects-of)
+and no read of `writ.run/*resources*` on any chain of calls
+(effects/uses); else the
+replay is listed as not checked with why. The values must also pass
+along the edges as they are: the first step's input is the run's `:in`,
+each entry the value the outcome before it passed on (a fork's branches
+the value before the fork), the end the last outcome's value. With
+`passes`, writ.run's outcome position keeps what the edge passes on as
+`:v`, as walks do (so a pattern's outcome predicate reads the same
+value), and the step's own value as `:own`: the step laws but `:out`,
+and the replay, read `:own`, and `:v` must be `passes`' fn of it (not
+checked on a digested run, whose digest of `:own` says nothing of it).
+A run without `:own` there leaves those laws unchecked, and is replayed
+by comparing `passes` of the code's value with `:v`.
 
 **Migration, as built** (writ.spec, writ.spec.surface,
 bin/migrate_behaviour.clj, docs/migrating-to-behaviour-graphs.md).

@@ -16,10 +16,11 @@
             [clojure.string :as str]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.effects :as effects]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.laws :refer [eval-in qualify]]
             [writ.spec.instrument :refer [unwrap! wrap!]]
-            [writ.spec.static :refer [refines-of]]
+            [writ.spec.surface :refer [source-url]]
             [writ.spec.temporal :as temporal]
             [writ.trace :as trace]))
 
@@ -335,18 +336,32 @@
 
 ;; --- the values a run kept, held to the step laws ----------------------------------------
 
+(defn- cached
+  "The value under key k of the atom cache, made by (f) the first time."
+  [cache k f]
+  (if-let [[_ v] (find @cache k)] v (get (swap! cache assoc k (f)) k)))
+
+(defn- law-ctx
+  "The context behaviour spec e's laws are made in (writ.spec.behaviour/
+  law-ctx, of spec-ns sns), as the check makes it; without the target's
+  code when writ cannot read it, so only :out's own shapes count."
+  [sns e]
+  (assoc (try (bh/law-ctx e) (catch Throwable _ (bh/law-ctx e nil nil))) :spec-ns sns))
+
 (defn- step-value-laws
   "The laws of step of e (of spec-ns sns) a recorded value is held to:
-  its step laws (writ.spec.behaviour/value-laws), each with :f its test
-  as a fn, and, for a step read by `outcomes` predicates, `g:step`, that
-  the outcome given is the one its predicates read of the value."
-  [sns e step]
-  (concat
-    (for [l (bh/value-laws e step)]
-      (assoc l :f (brun/pred-fn sns (:test l))))
-    (when-let [ps (get (bgraph/predicates e (refines-of e)) step)]
-      [{:name (str (bgraph/graph-name e) ":" step) :kind :outcomes :needs #{:out}
-        :preds (for [[o p] (sort-by (comp str key) ps)] [o (brun/pred-fn sns p)])}])))
+  its step laws and the :out laws of its edges to the spec's outcomes
+  (writ.spec.behaviour/value-laws), each with :f its test as a fn, and,
+  for a step read by `outcomes` predicates, `g:step`, that the outcome
+  given is the one its predicates read of the value."
+  [cache sns e step]
+  (let [ctx (cached cache [:ctx sns] #(law-ctx sns e))]
+    (concat
+      (for [l (bh/value-laws e step ctx)]
+        (assoc l :f (brun/pred-fn sns (:test l))))
+      (when-let [ps (get (:preds ctx) step)]
+        [{:name (str (bgraph/graph-name e) ":" step) :kind :outcomes :needs #{:out}
+          :preds (for [[o p] (sort-by (comp str key) ps)] [o (brun/pred-fn sns p)])}]))))
 
 (defn- value-verdict
   "nil when law l holds of input x and value v, which a step gave with
@@ -370,22 +385,114 @@
          (str (when entry (str ", given " (pr-str (:v ep)) ",")) " gave " (:outcome p)
               (when (contains? p :v) (str " with " (pr-str (:v p))))))))
 
+(defn- unkept
+  "Why a run keeps no value that what at outcome position p, entered
+  at entry, reads (needs, of :in and :out); nil when it keeps them."
+  [digested? needs p [ep :as entry]]
+  (let [missing (remove {:in (and entry (contains? ep :v)) :out (contains? p :v)} needs)]
+    (cond digested? "the run keeps its values digested (:digest)"
+          (and (= [:out] missing) (::passes-only p))
+          (str "the run keeps only what " (:step p) "'s " (:outcome p) " edge passes on (`passes`), not "
+               (:step p) "'s own value")
+          (seq missing) (str "the run keeps no value "
+                             (if (= [:out] missing)
+                               (str (:step p) " gave with " (:outcome p))
+                               (str "entering " (:step p)))))))
+
 (defn- law-finding
   "What law l says of outcome position p, at where, entered at entry
-  [position where]: {:error msg}, {:unchecked [law where why]} when the
+  [position where]: {:error msg}, {:unchecked [shown where why]} when the
   run did not keep the values it reads, or nil when it holds."
   [digested? l p where [ep ewhere :as entry]]
-  (let [at (if (= :at (:kind l)) (or ewhere where) where)
-        has? {:in (and entry (contains? ep :v)) :out (contains? p :v)}
-        missing (remove has? (:needs l))]
+  (let [at (if (= :at (:kind l)) (or ewhere where) where)]
+    (if-let [why (unkept digested? (:needs l) p entry)]
+      {:unchecked [(str "`" (:name l) "`") at why]}
+      (when-let [why (value-verdict l (:outcome p) (:v ep) (:v p))]
+        {:error (str "breaks `" (:name l) "` at " at ": " (value-shown l p entry) "; " why)}))))
+
+;; --- replaying a step on the value that entered it -----------------------------------------
+
+(defn- unreplayable
+  "Why fn step of e cannot be replayed from a recording: writ cannot read
+  the source of a fn that does it, one does an effect, or one reads the
+  resources of the run (writ.run/*resources*), which a recording does
+  not keep; nil when it is pure.  A step is its fn, the fns a `step`
+  form maps it to, or, named by a state, the header's :step fn."
+  [e step]
+  (let [t (:target e)
+        qs (for [f (or (get (bgraph/step-maps e) step) [step])]
+             (if (namespace f) f (symbol (str t) (str f))))
+        why (fn [q]
+              ;; effects-of reads no namespace it cannot find, so a fn
+              ;; with no source would look pure
+              (let [found (when (try (source-url (symbol (namespace q))) (catch Throwable _ nil))
+                            (try (effects/effects-of q) (catch Throwable _ nil)))
+                    shown (str "`" step "`" (when-not (= (name q) (str step)) (str ", done by `" (name q) "`,")))]
+                (cond
+                  (nil? found) (str "writ cannot read the source of " (namespace q) ", so cannot tell what `" step "` does")
+                  (seq found) (str shown " does " (effects/effects-shown found))
+                  :else (when-let [path (effects/uses q 'writ.run/*resources*)]
+                          (str shown " reads writ.run/*resources*, which the run does not keep ("
+                               (str/join " -> " (map #(symbol (name %)) path)) ")")))))]
+    (some why qs)))
+
+(defn- replayed
+  "[outcome value] step st of a machine (writ.spec.behaviour-run/machine-of)
+  gives on x now, or {:now what it gives that is in none of its outcomes}."
+  [{:keys [run edges preds]} x]
+  (let [r (try {:r (run x)} (catch Throwable ex {:now (str "throws " (pr-str (or (ex-message ex) (str ex))))}))]
     (cond
-      digested? {:unchecked [(:name l) at "the run keeps its values digested (:digest)"]}
-      (seq missing) {:unchecked [(:name l) at (str "the run keeps no value "
-                                                   (if (= [:out] missing)
-                                                     (str (:step p) " gave with " (:outcome p))
-                                                     (str "entering " (:step p))))]}
-      :else (when-let [why (value-verdict l (:outcome p) (:v ep) (:v p))]
-              {:error (str "breaks `" (:name l) "` at " at ": " (value-shown l p entry) "; " why)}))))
+      (:now r) r
+      preds (let [os (vec (for [[o p] preds :when (try (p (:r r)) (catch Throwable _ false))] o))]
+              (if (= 1 (count os))
+                [(first os) (:r r)]
+                {:now (str "returns " (pr-str (:r r)) ", which meets the predicates of " (if (seq os) os "none of its outcomes"))}))
+      :else (if-let [o (brun/outcome-of (keys edges) (:r r))]
+              [o (brun/value-of (:r r))]
+              {:now (str "returns " (pr-str (:r r)) ", tagged with none of its outcomes")}))))
+
+(defn- replay-mismatch
+  "How what step st gives now, now ([outcome own-value] or {:now ..}),
+  differs from outcome position p, whose own value is own ({:v} or nil
+  when the run does not keep it): nil when it does not."
+  [st p own now]
+  (let [o (:outcome p)]
+    (cond
+      (not (vector? now)) (:now now)
+      (not= o (first now)) (str "gives " (first now) " with " (pr-str (second now)))
+      (and own (not= (:v own) (second now))) (str "gives " o " with " (pr-str (second now)))
+      (and (contains? p :v) (not= (:v p) (brun/passed st o (second now))))
+      (str "gives " o " passing on " (pr-str (brun/passed st o (second now)))))))
+
+(defn- replay-finding
+  "What calling fn step s, st of the spec's machine, again on the value
+  that entered it says of outcome position p, at where, whose own value
+  is own: {:error msg}, {:unchecked [shown where why]} when it cannot be
+  replayed, or nil when the code gives what the run recorded."
+  [{:keys [cache sns e digested?]} st own p where [ep :as entry]]
+  (let [s (:step p)
+        why (or (unkept digested? #{:in} p entry)
+                (cached cache [:unreplayable sns s] #(unreplayable e s)))]
+    (if why
+      {:unchecked [(str "the replay of `" s "`") where why]}
+      (when-let [differs (replay-mismatch st p own (replayed st (:v ep)))]
+        {:error (str "`" s "` replays otherwise at " where ": given " (pr-str (:v ep)) " it gave " (:outcome p)
+                     (cond own (str " with " (pr-str (:v own)))
+                           (contains? p :v) (str " passing on " (pr-str (:v p))))
+                     ", but the code now " differs)}))))
+
+(defn- passes-finding
+  "Where `passes` makes what step st's edge for outcome position p's
+  outcome passes on, and the run keeps the step's own value too: an
+  {:error msg} when what it passes on is not that."
+  [st p where]
+  (when (and (get-in st [:passes (:outcome p)]) (contains? p :own) (contains? p :v))
+    (let [want (try (brun/passed st (:outcome p) (:own p)) (catch Throwable ex {::threw (ex-message ex)}))]
+      (when (not= want (:v p))
+        {:error (str "passes values on otherwise at " where ": " (:step p) "'s " (:outcome p) " edge passes on "
+                     (pr-str (:v p)) ", but `passes` makes " (pr-str want) " of its value " (pr-str (:own p)))}))))
+
+;; --- a run's positions, read in turn ----------------------------------------------------
 
 (declare values-of)
 
@@ -396,62 +503,101 @@
   (let [s (:step p), nw (:nested p)
         [ins ie] (when nw (bgraph/spec-of s))
         r (when ie (values-of (assoc ctx :sns ins :e ie :digested? (or digested? (boolean (:digested nw))))
-                              (:trace nw) ""))]
+                              (:trace nw) "" (if (contains? nw :in) {:v (:in nw) :input true} nil)))]
     {:errors (vec (for [m (:errors r)] (str "in its run of " s " (" where "), " m)))
      :unchecked (vec (for [[n w why] (:unchecked r)] [n (str w " of its run of " s " (" where ")") why]))}))
 
+(defn- own-view
+  "Outcome position p as the step's own laws read it, :v its own value:
+  :own where `passes` (st's) makes what its edge passes on, and kept
+  only when the run keeps it."
+  [st p]
+  (cond (contains? p :own) (assoc p :v (:own p))
+        (get-in st [:passes (:outcome p)]) (assoc (dissoc p :v) ::passes-only true)
+        :else p))
+
 (defn- outcome-values
   "{:errors :unchecked} of outcome position p, at where, of a step
-  entered at entry [position where], of the run of e."
-  [{:keys [sns e digested? laws] :as ctx} p where entry]
-  (let [o (:outcome p)
-        k [sns (:step p)]
-        all (or (get @laws k) (get (swap! laws assoc k (vec (step-value-laws sns e (:step p)))) k))
-        ls (filter #(or (nil? (:outcome %)) (= o (:outcome %))) all)]
-    (reduce (fn [acc l]
-              (let [{:keys [error unchecked]} (law-finding digested? l p where entry)]
-                (cond error (update acc :errors conj error)
-                      unchecked (update acc :unchecked conj unchecked)
-                      :else acc)))
+  entered at entry [position where], of the run of e: its laws (each on
+  the step's own value but :out, on what the edge passes on), its
+  replay, what `passes` makes, and a nested spec's run."
+  [{:keys [cache sns e digested?] :as ctx} p where entry]
+  (let [s (:step p), o (:outcome p)
+        fn-step? (not (or (bgraph/nested? s) (bgraph/join-step? s)))
+        st (when fn-step? (get-in (cached cache [:machine sns] #(brun/machine-of sns e #{})) [:steps s]))
+        mine (own-view st p)
+        ls (filter #(or (nil? (:outcome %)) (= o (:outcome %)))
+                   (cached cache [:laws sns s] #(vec (step-value-laws cache sns e s))))
+        found (concat (map #(law-finding digested? % (if (= :out (:kind %)) p mine) where entry) ls)
+                      (when fn-step?
+                        [(replay-finding ctx st (when (contains? mine :v) {:v (:v mine)}) p where entry)
+                         ;; a digest of the own value says nothing of what passes makes of it
+                         (when-not digested? (passes-finding st p where))]))]
+    (reduce (fn [acc {:keys [error unchecked]}]
+              (cond error (update acc :errors conj error)
+                    unchecked (update acc :unchecked conj unchecked)
+                    :else acc))
             (nested-values ctx p where)
-            ls)))
+            found)))
+
+(defn- passed-error
+  "What is wrong where a run at where gives what (shown) the value v,
+  when the step before passed on passed ({:v :input}): nil when they
+  are one."
+  [passed shown v where]
+  (when (and passed (not= (:v passed) v))
+    (str "passes values on otherwise at " where ": the run " shown " " (pr-str v) ", but "
+         (if (:input passed) "its input is " "the step before passed on ") (pr-str (:v passed)))))
+
+(defn- read-position
+  "acc (values-of's) after position p at where."
+  [ctx acc p where]
+  (cond
+    (:par p)
+    (-> (reduce (fn [acc [j b]]
+                  (let [r (values-of ctx b (str where ", branch " (inc j) ", ") (:passed acc) {})]
+                    (-> acc
+                        (update :errors into (:errors r))
+                        (update :unchecked into (:unchecked r))
+                        (update :entered merge (:entered r)))))
+                acc (map-indexed vector (:par p)))
+        (assoc :passed nil))
+    (and (contains? p :outcome) (contains? p :step))
+    (let [r (outcome-values ctx p where (get-in acc [:entered (:step p)]))]
+      (-> acc
+          (update :entered dissoc (:step p))
+          (update :errors into (:errors r))
+          (update :unchecked into (:unchecked r))
+          (assoc :passed (when (contains? p :v) {:v (:v p)}))))
+    (contains? p :step)
+    (-> acc
+        (assoc-in [:entered (:step p)] [p where])
+        (update :errors into (when (contains? p :v)
+                               (keep identity [(passed-error (:passed acc) (str "gives `" (:step p) "`") (:v p) where)])))
+        (assoc :passed nil))
+    (contains? p :out)
+    (update acc :errors into (when (contains? p :v)
+                               (keep identity [(passed-error (:passed acc) (str "ends in " (:out p) " with") (:v p) where)])))
+    :else acc))
 
 (defn- values-of
-  "{:errors [msg] :unchecked [[law where why]] :entered} of positions ps
-  of a run of e (ctx: :sns :e :digested?, and :laws, an atom of each
-  step's laws as they are made), where prefix places them."
-  ([ctx ps prefix] (dissoc (values-of ctx ps prefix {}) :entered))
-  ([ctx ps prefix entered]
-   (reduce
-     (fn [acc [i p]]
-       (let [where (str prefix "position " (inc i))]
-         (cond
-           (:par p)
-           (reduce (fn [acc [j b]]
-                     (let [r (values-of ctx b (str where ", branch " (inc j) ", ") {})]
-                       (-> acc
-                           (update :errors into (:errors r))
-                           (update :unchecked into (:unchecked r))
-                           (update :entered merge (:entered r)))))
-                   acc (map-indexed vector (:par p)))
-           (and (contains? p :outcome) (contains? p :step) (not (bgraph/join-step? (:step p))))
-           (let [r (outcome-values ctx p where (get-in acc [:entered (:step p)]))]
-             (-> acc
-                 (update :entered dissoc (:step p))
-                 (update :errors into (:errors r))
-                 (update :unchecked into (:unchecked r))))
-           (and (contains? p :step) (not (contains? p :outcome)))
-           (assoc-in acc [:entered (:step p)] [p where])
-           :else acc)))
-     {:errors [] :unchecked [] :entered entered}
-     (map-indexed vector ps))))
+  "{:errors [msg] :unchecked [[shown where why]] :entered :passed} of
+  positions ps of a run of e (ctx: :sns :e :digested?, and :cache, an
+  atom of what is made once per recording), where prefix places them.
+  passed ({:v :input}) is the value the run hands the first of them,
+  when it keeps it."
+  ([ctx ps prefix passed] (dissoc (values-of ctx ps prefix passed {}) :entered :passed))
+  ([ctx ps prefix passed entered]
+   (reduce (fn [acc [i p]] (read-position ctx acc p (str prefix "position " (inc i))))
+           {:errors [] :unchecked [] :entered entered :passed passed}
+           (map-indexed vector ps))))
 
 (defn- unchecked-shown
-  "What the report says of the laws a run's values leave unchecked, one
-  line per law and reason."
+  "What the report says of the laws and replays a run's values leave
+  unchecked, one line per law and reason."
   [shown unchecked]
   (for [[[n why] us] (sort-by (comp str key) (group-by (fn [[n _ why]] [n why]) unchecked))]
-    (str shown ": `" n "` is not checked at " (str/join "; " (distinct (map second us))) ": " why)))
+    (str shown ": " n " is not checked at " (str/join "; " (distinct (map second us))) ": " why)))
 
 (defn- run-shown [{:keys [run in]} target]
   (str "recorded run of " (or run target) (when (some? in) (str " from " (pr-str in)))))
@@ -461,9 +607,9 @@
   step laws its values break: {:errors [msg] :open [msg] :unchecked
   [msg]}, open the patterns it does not decide, unchecked the laws on
   values it did not keep.  A digested run's values are no values to a
-  predicate: patterns take them every way, and laws leave them.  laws
-  is an atom of the step laws made so far, shared across runs."
-  [e r laws]
+  predicate: patterns take them every way, and laws leave them.  cache
+  is an atom of what is made once per recording (values-of)."
+  [e r cache]
   (let [target (:target e)
         shown (run-shown r target)
         ps (normal (:trace r))
@@ -472,7 +618,8 @@
         pv (when (empty? errors)
              (pattern-verdicts e (if (:digested r) (without-values ps) ps)
                                (when done? [(second ex) (:v (peek ps))])))
-        vals (values-of {:sns (:writ.spec/ns e) :e e :digested? (boolean (:digested r)) :laws laws} ps "")
+        vals (values-of {:sns (:writ.spec/ns e) :e e :digested? (boolean (:digested r)) :cache cache} ps ""
+                        (when (contains? r :in) {:v (:in r) :input true}))
         cut (when-not done? (str " (cut short" (when (:error r) (str " by " (pr-str (:error r)))) ")"))]
     {:errors (vec (concat (map #(str shown ": " %) errors)
                           (for [[nm form v why] pv :when (= :violated v)]
@@ -492,13 +639,13 @@
   :unchecked the step laws on values the run did not keep, which are
   not passed."
   [e runs]
-  (let [laws (atom {})
+  (let [cache (atom {})
         target (:target e)]
     (vec
       (for [r (map trace/as-run runs)
             :let [{:keys [errors open unchecked]}
                   (if (= target (:run r target))
-                    (run-errors e r laws)
+                    (run-errors e r cache)
                     {:errors [(str (run-shown r target) " is of `" (:run r) "`, not of `" target "`, the spec's target")]})
                   st (cond (seq errors) :failed (seq open) :inconclusive :else :ok)]]
         (cond-> {:run (select-keys r [:run :in]) :status st}

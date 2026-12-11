@@ -87,7 +87,8 @@
         (is (has? (:errors r) "breaks `signup:fetch-profile:at`") (:errors r))
         (is (has? (:errors r) "at position 5") (:errors r))))
     (testing "a law on another outcome does not apply"
-      (let [[r] (checked signup [{:trace [{:step 'parse-request :v {:request {:user-id 1 :token "t"}}}
+      (let [s {:user-id 3 :token "t"}
+            [r] (checked signup [{:trace [{:step 'parse-request :v {:request {:user-id 3 :token "t"}}}
                                           {:step 'parse-request :outcome :ok :v s}
                                           {:step 'validate-session :v s}
                                           {:step 'validate-session :outcome :authorized :v s}
@@ -105,7 +106,7 @@
 (deftest an-outcome-is-the-one-its-predicates-read
   (let [trace (fn [v] {:trace [{:step 'find-account :v {:user-id 1 :pin 1}}
                                {:step 'find-account :outcome :found :v v}]})
-        [ok bad] (checked 'writ.spec-demo.signin-spec [(trace {:account "a"}) (trace {:error :nope})])]
+        [ok bad] (checked 'writ.spec-demo.signin-spec [(trace {:account {:name "Ada"} :pin 1}) (trace {:error :nope})])]
     (is (not (has? (:errors ok) "find-account`")) (:errors ok))
     (is (= :failed (:status bad)))
     (is (has? (:errors bad) "breaks `signin:find-account`") (:errors bad))
@@ -128,7 +129,8 @@
                                          {:step validate-session} {:step validate-session :outcome :unauthorized}
                                          {:out :error}]}])]
       (is (= :ok (:status r)) (:errors r))
-      (is (empty? (:unchecked r)) "no law applies to these steps and outcomes")))
+      (is (not (has? (:unchecked r) "fetch-profile")) "no law of fetch-profile applies")
+      (is (has? (:unchecked r) "the replay of `validate-session` is not checked") (:unchecked r))))
   (testing "a value kept on one side only"
     (let [[r] (checked signup [(update (signup-run {:user-id 1 :token "t"} nil) :trace
                                        (fn [ps] (mapv #(if (= :found (:outcome %)) (dissoc % :v) %) ps)))])]
@@ -160,8 +162,9 @@
                              :nested nested}
                             {:out :in :v (:v (last (:trace nested)))}]})
           sess {:user-id 1 :token "t"}
-          [ok bad-at bad-inner] (checked s [(run-of in (inner sess (assoc sess :profile {:id 1})))
-                                            (run-of {:request {:user-id -1}} (inner sess (assoc sess :profile {:id 1})))
+          ada {:id 1 :email "ada@example.com" :name "Ada"}
+          [ok bad-at bad-inner] (checked s [(run-of in (inner sess (assoc sess :profile ada)))
+                                            (run-of {:request {:user-id -1}} (inner sess (assoc sess :profile ada)))
                                             (run-of in (inner sess (assoc sess :profile {:id 9})))])]
       (is (= :ok (:status ok)) (:errors ok))
       (is (has? (:errors bad-at) (str "breaks `" (last (str/split (name (target-of s)) #"\.")) ":writ.spec-demo.signup:at`")) (:errors bad-at))
