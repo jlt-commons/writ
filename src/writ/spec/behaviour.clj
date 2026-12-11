@@ -1025,53 +1025,56 @@
       :else (let [fs (mapcat :fs obs)]
               {:f (fn [x] (let [ts (map #(% x) fs)] (if (next ts) (cons 'and ts) (first ts))))}))))
 
+(defn- interface-laws
+  "The laws of item it, an ensures on nested step, against that spec's
+  interface alone: for every value of its :in and of each outcome's :out
+  shape, the relation holds.  One per outcome."
+  [gname step outs it]
+  (let [[_ ie] (spec-of step)
+        in-t (entry-type ie)
+        shown (pr-str (if (seq? (:pred it)) (nth (:pred it) 2) (:pred it)))]
+    (for [o (if (:outcome it) [(:outcome it)] outs)]
+      {:name (symbol (if (:outcome it) (:name it) (str gname ":" step ":" (name o) ":ensures")))
+       :oid (str "behaviour." gname "." step "." (name o) ".ensures")
+       :prop (list 'forall ['in in-t 'out (get (:out ie) o)] (check-of it (:pred it) 'in 'out))
+       ;; about the nested spec's interface, not the code
+       :guard-law true :step-of gname
+       :explain (str "the graph relies on " step "'s ensures for " o ", " shown
+                     ", but its :out interface does not promise it: some value of its :in and of "
+                     o "'s shape break it")})))
+
+(defn- item-laws
+  "{:laws [...]} of step law item it of step, over what reaches it, r,
+  closed by closure; or {:note why} when it is not checked."
+  [{:keys [e gname] :as ctx} {:keys [spec-ns depth step edges r closure]} it]
+  (let [outs (sort-by str (keys edges))
+        law (fn [prop] {:name (symbol (:name it)) :oid (:oid it) :prop prop
+                        :explain (step-law-explain it step)})
+        body (fn [x] (result-body ctx step outs it x))]
+    (cond
+      (and (nested? step) (= :ensures (:kind it))) {:laws (interface-laws gname step outs it)}
+      (:none r) {:note (:none r)}
+      (:walk r) {:laws [(assoc (law (list 'forall ['in (entry-type e)]
+                                          (list `visits-meet? (str spec-ns) (str step) (when-not (nested? step) step)
+                                                'in depth (list 'fn ['in__0 'out] (body 'in__0)))))
+                               :walked (:walk r))]}
+      (= :at (:kind it)) {:laws [(law (closure body))]}
+      (chained? ctx step) (let [{:keys [f why]} (chained-body ctx step edges it)]
+                            (if f {:laws [(law (closure f))]} {:note why}))
+      :else {:laws [(law (closure (fn [x] (list 'let ['out (list step x)] (body x)))))]})))
+
 (defn- step-law-laws
   "The step laws of fn or nested step over what reaches it, r (reach-of),
   closed by closure: {:laws [...] :notes [why ...]}."
   [spec-ns {:keys [e gname] :as ctx} depth step edges r closure]
-  (let [items (step-law-items e gname step)
-        outs (sort-by str (keys edges))
-        law (fn [it prop] {:name (symbol (:name it)) :oid (:oid it) :prop prop
-                           :explain (step-law-explain it step)})
-        walk-law (fn [it body-of]
-                   (assoc (law it (list 'forall ['in (entry-type e)]
-                                        (list `visits-meet? (str spec-ns) (str step) (when-not (nested? step) step)
-                                              'in depth (list 'fn ['in__0 'out] (body-of 'in__0)))))
-                          :walked (:walk r)))]
-    (reduce
-      (fn [acc it]
-        (let [skip #(update acc :notes conj (str "`" (:name it) "` is not checked: " %))]
-          (cond
-            ;; a nested spec's ensures is checked against its interface
-            (and (nested? step) (= :ensures (:kind it)))
-            (let [[_ ie] (spec-of step)
-                  in-t (entry-type ie)]
-              (update acc :laws into
-                      (for [o (if (:outcome it) [(:outcome it)] outs)
-                            :let [nm (if (:outcome it) (:name it) (str gname ":" step ":" (name o) ":ensures"))]]
-                        {:name (symbol nm)
-                         :oid (str "behaviour." gname "." step "." (name o) ".ensures")
-                         :prop (list 'forall ['in in-t 'out (get (:out ie) o)]
-                                     (check-of it (:pred it) 'in 'out))
-                         ;; about the nested spec's interface, not the code
-                         :guard-law true :step-of gname
-                         :explain (str "the graph relies on " step "'s ensures for " o ", " (pr-str (if (seq? (:pred it)) (nth (:pred it) 2) (:pred it)))
-                                       ", but its :out interface does not promise it: some value of its :in and of "
-                                       o "'s shape break it")})))
-            (:none r) (skip (:none r))
-            (= :at (:kind it))
-            (update acc :laws conj (if (:walk r)
-                                     (walk-law it #(result-body ctx step outs it %))
-                                     (law it (closure (fn [x] (result-body ctx step outs it x))))))
-            (:walk r) (update acc :laws conj (walk-law it #(result-body ctx step outs it %)))
-            (chained? ctx step)
-            (let [{:keys [f why]} (chained-body ctx step edges it)]
-              (if f (update acc :laws conj (law it (closure f))) (skip why)))
-            :else
-            (update acc :laws conj
-                    (law it (closure (fn [x] (list 'let ['out (list step x)] (result-body ctx step outs it x)))))))))
-      {:laws [] :notes []}
-      items)))
+  (reduce (fn [acc it]
+            (let [{:keys [laws note]} (item-laws ctx {:spec-ns spec-ns :depth depth :step step :edges edges
+                                                      :r r :closure closure}
+                                                 it)]
+              (cond-> (update acc :laws into laws)
+                note (update :notes conj (str "`" (:name it) "` is not checked: " note)))))
+          {:laws [] :notes []}
+          (step-law-items e gname step)))
 
 (defn- step-laws
   "The laws of fn step: its result is one of its outcomes, and each is given."

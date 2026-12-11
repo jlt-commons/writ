@@ -134,7 +134,7 @@
   {:path "src/writ/spec/adequacy.clj"
    :sha256 "fc41a41f9703787f4e76bd5761b9b9624b7716ac66f477f791608bc67d0fdba6"}
   {:path "src/writ/spec/behaviour.clj"
-   :sha256 "a40eb88823852ae9630bf7ce9dcab64f183eb530e08da18d3f3e2370e14442e4"}
+   :sha256 "0cc19d538f52faf73d14c21991fe2ae8655394b1f0c0352ba98bed0c284986aa"}
   {:path "src/writ/spec/calls.clj"
    :sha256 "516a392f9cee6f290963ac9e9c780dd096036ef0bb5de668e4c33692a25112e9"}
   {:path "src/writ/spec/check.clj"
