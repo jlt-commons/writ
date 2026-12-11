@@ -1705,8 +1705,9 @@ confirm it, then without one.
 - ``a macro's loop in `f`, such as a `doseq`, does not descend`` - the loop
   is the macro's, not yours; the message names the collection it walks.
   Usually that collection needs a finite type from `ann`.
-- ``is not supported: in the code a spec covers, writ checks def and defn
-  forms only`` - a `defprotocol`, `deftype`, `defmacro`, a defrecord with
+- ``is not supported: in the code a spec covers, writ checks def, defn
+  and declare forms, defrecords of fields and closed multimethods`` - a
+  `defprotocol`, `deftype`, `defmacro`, a defrecord with
   methods, an open multimethod or a bare expression cannot sit in the
   target (`declare`, a fields-only defrecord and a closed multimethod
   can); `scan` lists them. Move them out, or leave that namespace

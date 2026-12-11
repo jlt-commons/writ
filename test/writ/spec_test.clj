@@ -444,6 +444,12 @@
       (is (str/includes? message "\n  shout (private): "))
       (is (str/includes? message "\n  Conn (defrecord): ")))))
 
+(deftest scan-names-the-forms-a-spec-covers
+  (let [why (into {} (map (juxt :name :why)) (:forms (spec/scan 'writ.spec-demo.scan-forms)))]
+    (is (re-find #"`defmacro` is not supported: in the code a spec covers, writ checks def, defn and declare forms, defrecords of fields and closed multimethods"
+                 (str (why 'twice)))
+        (pr-str why))))
+
 (deftest scan-reads-a-namespace-without-its-spec
   (testing "pure code that needs no types passes as it is"
     (is (every? #(= :ok (:status %)) (:forms (spec/scan 'writ.spec-demo.tree)))))

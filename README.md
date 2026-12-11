@@ -3184,7 +3184,7 @@ cannot be checked:
   shout (private): `.toUpperCase` is host interop or effect code; writ checks pure data-and-functions code only
   log!: `println` in `log!` is effect code (...); writ checks pure data-and-functions code only
   loud-classify: it uses `shout`, which writ cannot check
-  Conn (defrecord): `defrecord` is not supported: in the code a spec covers, writ checks def and defn forms only (...)
+  Conn (defrecord): `defrecord Conn` has methods or protocols; writ reads a defrecord of fields only
 ```
 
 The report map has the same in `:forms`, one entry per form with
