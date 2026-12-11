@@ -166,7 +166,7 @@
     (let [[_ ne] (bgraph/spec-of (:step p))
           {:keys [errors ex]} (if ne
                                 (conform ne (normal (:trace nw)) false)
-                                {:errors [(str "no behaviour spec of " (:step p) " is loaded")]})]
+                                {:errors [(bgraph/spec-problem (:step p))]})]
       (cond (seq errors) (map #(str "in its run of " (:step p) ", " %) errors)
             (not= [:done (:outcome p)] [(first ex) (second ex)])
             [(str "its run of " (:step p) " ends " (if (= :done (first ex)) (str "in " (second ex)) "nowhere")

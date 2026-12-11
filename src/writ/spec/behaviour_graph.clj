@@ -293,18 +293,55 @@
   [step]
   (str/includes? (name step) "."))
 
-(defn spec-of
-  "[spec-ns entry] of the behaviour spec whose target is ns-sym: the one
-  named ns-sym-spec if it is one, else any loaded; nil when none is."
+(defn- own-spec
+  "The namespace a nested step's spec lives in: its target's name with -spec."
   [ns-sym]
-  (let [own (symbol (str ns-sym "-spec"))
-        find* #(let [e (get @registry own)]
-                 (if (and (behaviour? e) (= ns-sym (:target e)))
-                   [own e]
-                   (first (for [[k e] @registry :when (and (behaviour? e) (= ns-sym (:target e)))] [k e]))))]
-    (or (find*)
-        (do (try (require own) (catch Throwable _ nil))
-            (find*)))))
+  (symbol (str ns-sym "-spec")))
+
+(defn- missing-ns?
+  "Is ex the error of requiring ns-sym when no file holds it, and not
+  one raised loading its file?"
+  [ex ns-sym]
+  (let [path (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))]
+    (boolean (some-> (ex-message ex) (str/includes? (str "Could not locate " path "."))))))
+
+(defn- resolve-spec
+  "{:found [spec-ns entry]} or {:problem msg} for the behaviour spec of
+  ns-sym. Only ns-sym-spec counts, loaded first if it is not: the specs
+  of ns-sym already loaded elsewhere are named in the refusal, never
+  taken, so the answer does not depend on what this process loaded."
+  [ns-sym]
+  (let [own (own-spec ns-sym)
+        load-error (when-not (contains? @registry own)
+                     (try (require own) nil
+                          (catch Throwable ex (when-not (missing-ns? ex own) ex))))
+        e (get @registry own)
+        others (sort (for [[k x] @registry :when (and (not= k own) (behaviour? x) (= ns-sym (:target x)))] k))
+        why (str "no behaviour spec has `" ns-sym "` as its target")]
+    (cond
+      (and (behaviour? e) (= ns-sym (:target e))) {:found [own e]}
+      load-error {:problem (str why ": " own " fails to load: "
+                                (str/join ": " (keep ex-message (take-while some? (iterate ex-cause load-error)))))}
+      (and e (not= ns-sym (:target e))) {:problem (str why ": " own " is the spec of " (:target e) ", not of " ns-sym)}
+      e {:problem (str why ": " own " gives no :in or :out, so it is no behaviour spec")}
+      (seq others) {:problem (str why ": writ reads it from " own ", which is not on the source roots;"
+                                  " it takes no other spec of " ns-sym " in its place, and these are loaded: "
+                                  (str/join ", " others))}
+      :else {:problem (str why ": writ reads it from " own ", which is not on the source roots")})))
+
+(defn spec-of
+  "[spec-ns entry] of the behaviour spec of ns-sym, a nested step: the
+  one in ns-sym-spec, loaded if it is not yet; nil when that is not a
+  behaviour spec of ns-sym (spec-problem says why). No other spec of
+  ns-sym is taken, so the answer does not depend on load order."
+  [ns-sym]
+  (:found (resolve-spec ns-sym)))
+
+(defn spec-problem
+  "Why spec-of finds no spec for ns-sym, naming the specs of ns-sym that
+  are loaded under another name; nil when it finds one."
+  [ns-sym]
+  (:problem (resolve-spec ns-sym)))
 
 (defn graph-name
   "The short name of a spec's graph, for its laws: its target's last part."
@@ -324,8 +361,8 @@
   (for [[step] (:behaviour-graph e)
         :when (not (join-step? step))
         :let [err (if (nested? step)
-                    (when-not (spec-of step)
-                      (str "step `" step "`: no behaviour spec has `" step "` as its target"))
+                    (when-let [p (spec-problem step)]
+                      (str "step `" step "`: " p))
                     (when-not (or (contains? defns step) (contains? defns (arity/arity-name step 1)))
                       (str "step `" step "`: `" (:target e) "` defines no fn `" step "`")))]
         :when err]

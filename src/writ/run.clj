@@ -196,7 +196,7 @@
   ([target resources input] (run target resources input {}))
   ([target resources input opts]
    (let [[spec-ns e] (or (bgraph/spec-of target)
-                         (throw (ex-info (str "writ.run: no behaviour spec of " target " is loaded") {})))
+                         (throw (ex-info (str "writ.run: " (bgraph/spec-problem target)) {:writ.run/of target})))
          m (assoc (brun/machine-of spec-ns e #{}) :target target :opts opts)
          record (or (:record opts) *record*)
          done #(when record (record (dissoc % :n)))]
