@@ -880,11 +880,18 @@
 
 ;; ── The session ─────────────────────────────────────────────────────────────────────────
 
-(defonce ^:private base-env (atom nil))
+(defonce ^:private model-env
+  ;; Init with the model, its codecs and the proofs' lemma library installed
+  (atom nil))
+
+(defonce ^:private base-env
+  ;; model-env with the lemmas of the model's ops the checks so far needed (proof/*shared*)
+  (atom nil))
 
 (defn ensure-session!
-  "Make the current env writ's Init with the model and codecs installed, once per process
-   (admitting Init takes about a minute); later calls keep the env the earlier laws grew."
+  "Make the current env writ's Init with the model, codecs and lemma library installed, once
+   per process (admitting Init takes about a minute); later calls keep the env the earlier
+   laws grew."
   []
   (locking base-env
     (when-not (and @state/lean-env (env/lookup @state/lean-env (name/from-string "CljM.decSym")))
@@ -893,7 +900,9 @@
         (do (a/init!)
             (binding [a/*verbose* false]
               (m/install-model!)
-              (b/install-codecs!))
+              (b/install-codecs!)
+              (proof/install-library!))
+            (reset! model-env @state/lean-env)
             (reset! base-env @state/lean-env))))
     :ready))
 
@@ -1006,15 +1015,18 @@
    admits Init (about a minute)."
   [spec-ns results tenv opts]
   ;; one check at a time: the session is this process's writ.lean environment.  Each
-  ;; check starts from Init with the model and codecs installed, and the env is put back
-  ;; after it, so no model, callee or install an earlier check made, nor the names it
-  ;; took, can change this one's outcome or evidence.
+  ;; check starts from the base, Init with the model and codecs installed, and the env is
+  ;; put back after it, so no model, callee or install an earlier check made, nor the names
+  ;; it took, can change this one's outcome or evidence.  The base keeps only what depends
+  ;; on the model alone, the lemmas of its ops (proof/*shared*), made off the clock the
+  ;; first time a check needs them: the same whichever check made them.
   (locking base-env
     (ensure-session!)
     (let [before @state/lean-env]
       (a/init! @base-env)
       (try
-        (binding [*names* (atom 0)]
+        (binding [*names* (atom 0)
+                  proof/*shared* base-env]
           (check-laws* spec-ns results tenv opts))
         (finally (a/init! before))))))
 
