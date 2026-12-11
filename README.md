@@ -367,6 +367,12 @@ step's result can still have there. Then:
   ```
 
 - the driver's first call of a step must be of the first step;
+- the driver passes each step the outcome value of the step before it
+  (the result itself, for a step read by predicates), and returns
+  `[outcome value]`, an outcome in `:out` with a step's outcome value,
+  else a static error such as `` `sell` passes ... to `pay`, not the
+  outcome value of ... `` or `` `sell` returns ..., which is tagged with
+  no outcome in :out ``;
 - a test that doesn't decide the outcome, such as a driver's `(if
   (:receipt p) ...)` over a step read by predicates, leaves the route to
   a law, `g:step#route`: over the driver's input, the path's tests never

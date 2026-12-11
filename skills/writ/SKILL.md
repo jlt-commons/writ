@@ -285,6 +285,11 @@ attempted, and walked laws are not kernel-checked. Notes under the first line, n
   driver and a step both route `:o`, differently. Route it in one place.
 - `` `f` calls `t` first, but the graph starts at `s` `` - call the
   first step first.
+- `` `f` passes x to `t`, not the outcome value of ... `` / `` `f`
+  returns v, whose value is no step's outcome value `` / `` `f` returns
+  v, which is tagged with no outcome in :out `` - pass along, and
+  return, the value after the step's tag (`(let [[o v] (step x)] ...)`),
+  tagged with an `:out` key; don't rebuild it.
 - `` the graph sends s's :o to `t`, but `s` does not call it, and no fn
   of the target routes it `` - steps that call each other must make every
   edge themselves, or a driver must route the rest.
