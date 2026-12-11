@@ -57,9 +57,17 @@
         q))))
 
 (defn race
-  "What a race of core.async's alts!! reads as, (race a b ..): the value
-  of the first of a, b, .. to finish, any of them.  writ follows the code
+  "What a race of core.async's alts!!, or of futures delivering to one
+  promise, reads as, (race a b ..): the value of the first of a, b, ..
+  to finish, any of them.  writ follows the code
   on with each (paths)."
+  [& xs]
+  (first xs))
+
+(defn first-delivered
+  "What futures delivering to one promise, and a deref of it, read as,
+  (first-delivered a b ..): the first of a, b, .. delivered, any of
+  them (promise-race).  writ follows the code on with each (paths)."
   [& xs]
   (first xs))
 
@@ -81,15 +89,122 @@
   (cond
     (contains? '#{clojure.core/future clojure.core.async/thread clojure.core.async/go} q) (apply list 'do args')
     (contains? '#{clojure.core/future-call clojure.core.async/thread-call} q) (called (first args'))
-    (and (contains? takes q) (seq args)) (first args')
+    ;; a deref with a timeout may give its default instead: not read away
+    (and (contains? takes q) (= 1 (count args))) (first args')
     (and (contains? '#{clojure.core.async/alts!! clojure.core.async/alts!} q)
          (vector? (first args')) (seq (first args')))
     (if race?
       (apply list `race (map #(vector % nil) (first args')))
-      [(ffirst args') nil])
+      ;; each channel's code is read, the first's value taken
+      [(apply list 'do (concat (rest (first args')) [(ffirst args')])) nil])
     (= 'clojure.core/pmap q) (apply list 'map args')
     (= 'clojure.core/pcalls q) (apply list 'vector (map called args'))
     (= 'clojure.core/pvalues q) (apply list 'vector args')))
+
+;; A race may also be written with a promise: futures each deliver a
+;; value to it, and a deref of it takes the first delivered.  Read as a
+;; race only where nothing else can happen: the promise is a let's
+;; binding; every other use of it in that let is a delivery, each the
+;; whole of a future (or core.async thread or go) that is a binding's
+;; init or a statement of the body, or the one deref, plain, after
+;; every delivery; and no name a delivered value reads is bound again
+;; between its delivery and the deref.  Anything else is left as it is,
+;; and the effect check refuses it.
+
+(defn- binder-names
+  "The symbols binding form b binds, destructuring included."
+  [b]
+  (set (filter symbol? (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) b))))
+
+(defn- delivery
+  "The value form f delivers to promise p, when f is (future (deliver p
+  x)) (or core.async's thread or go) and x does not name p; else nil."
+  [target p f]
+  (when (and (seq? f) (= 2 (count f))
+             (contains? '#{clojure.core/future clojure.core.async/thread clojure.core.async/go}
+                        (resolved target (first f))))
+    (let [d (second f)]
+      (when (and (seq? d) (= 3 (count d)) (= 'clojure.core/deliver (resolved target (first d)))
+                 (= p (second d))
+                 (not-any? #(= p %) (tree-seq coll? seq (nth d 2))))
+        (nth d 2)))))
+
+(defn- uses-of
+  "The forms in f that mention p: [:deref form] for (deref p), [:other x]
+  for any other mention."
+  [target p f]
+  (letfn [(go [x]
+            (cond (= p x) [[:other x]]
+                  (and (seq? x) (= 'quote (first x))) []
+                  (and (seq? x) (= 2 (count x)) (= p (second x))
+                       (= 'clojure.core/deref (resolved target (first x))))
+                  [[:deref x]]
+                  (map? x) (mapcat go (mapcat identity x))
+                  (coll? x) (mapcat go x)
+                  :else []))]
+    (go f)))
+
+(defn- promise-race
+  "Let form f with a promise read as a race (see above): the promise's
+  binding gone, each delivery's binding nil and each delivering statement
+  dropped, and the promise's name bound, just before the binding or
+  statement that derefs it, to (race x ..) of the values delivered, in
+  order (with race?, (first-delivered x ..)), else to (do x2 .. x1),
+  each read and the first the
+  value; nil when f is no such let."
+  [target f race?]
+  (when (and (seq? f) (= 'clojure.core/let (resolved target (first f))) (vector? (second f))
+             (even? (count (second f))))
+    (let [pairs (partition 2 (second f))
+          body (drop 2 f)]
+      (first
+        (for [k (range (count pairs))
+              :let [[p init] (nth pairs k)]
+              :when (and (symbol? p) (seq? init) (= 1 (count init))
+                         (= 'clojure.core/promise (resolved target (first init))))
+              ;; the units after it: [:bind name init] and [:body form]
+              :let [units (vec (concat (for [[b i] (drop (inc k) pairs)] [:bind b i])
+                                       (for [x body] [:body x])))
+                    kinds (mapv (fn [[kd b x]]
+                                  (let [x (if (= :body kd) b x)
+                                        d (delivery target p x)
+                                        uses (uses-of target p x)]
+                                    (cond d [:deliver d]
+                                          (empty? uses) [:none]
+                                          (and (= 1 (count uses)) (= :deref (ffirst uses))) [:deref (second (first uses))]
+                                          :else [:bad])))
+                                units)
+                    di (keep-indexed (fn [i [kd]] (when (= :deliver kd) i)) kinds)
+                    ri (keep-indexed (fn [i [kd]] (when (= :deref kd) i)) kinds)
+                    r (first ri)]
+              :when (and (seq di) (= 1 (count ri)) (not-any? #(= :bad (first %)) kinds)
+                         (every? #(< % r) di)
+                         ;; p is not bound again in the let
+                         (not-any? (fn [[kd b]] (and (= :bind kd) (contains? (binder-names b) p))) units)
+                         ;; nothing a delivered value reads is bound again before the deref
+                         (every? (fn [i]
+                                   (let [reads (set (filter symbol? (tree-seq coll? seq (second (nth kinds i)))))]
+                                     (not-any? (fn [[kd b]] (and (= :bind kd) (some reads (binder-names b))))
+                                               (subvec units (inc i) r))))
+                                 di))]
+          (let [xs (map #(second (nth kinds %)) di)
+                bound (if race? (apply list `first-delivered xs) (apply list 'do (concat (rest xs) [(first xs)])))
+                deref-form (second (nth kinds r))
+                unit-form (fn [i] (let [[kd b x] (nth units i)]
+                                    (cond (contains? (set di) i) (when (= :bind kd) [:bind b nil])
+                                          (= i r) (if (= :bind kd)
+                                                    [:bind b (walk/prewalk-replace {deref-form p} x)]
+                                                    [:body (walk/prewalk-replace {deref-form p} b)])
+                                          :else (if (= :bind kd) [:bind b x] [:body b]))))
+                race-unit [:bind p bound]
+                out (keep identity (concat (for [i (range r)] (unit-form i)) [race-unit]
+                                           (for [i (range r (count units))] (unit-form i))))
+                ;; a body statement before the deref stays in the body
+                binds (filter #(= :bind (first %)) out)
+                stmts (map second (filter #(= :body (first %)) out))]
+            (apply list (first f)
+                   (vec (concat (mapcat identity (take k pairs)) (mapcat rest binds)))
+                   stmts)))))))
 
 (defn unscheduled
   "Form f, of namespace target, with its scheduling read away: (future
@@ -98,16 +213,20 @@
   core.async's thread and go as do, and its <!! and <! as the value
   taken; a deref passed as a fn is identity.  alts!! over a vector of
   channels is a race: with race?, (race [a nil] ..), each of which the
-  paths follow; else the first, [a nil], for the static check."
+  paths follow; else [(do b .. a) nil], every channel's code read and
+  the first's value taken, for the static check.  Futures that deliver
+  to one promise, and a deref of it, are a race too (promise-race)."
   ([target f] (unscheduled target f {}))
   ([target f {:keys [race?]}]
    (let [go (fn go [x]
               (cond
                 (and (seq? x) (= 'quote (first x))) x
+                (and (seq? x) (promise-race target x race?)) (go (promise-race target x race?))
                 (seq? x) (let [[h & args] x
                                args' (map go args)]
                            (or (unscheduled-call (resolved target h) args args' race?)
-                               (apply list (go h) args')))
+                               ;; a head is a call's fn, not a deref passed as one
+                               (apply list (if (symbol? h) h (go h)) args')))
                 (vector? x) (mapv go x)
                 (map? x) (into (empty x) (map (fn [[k v]] [(go k) (go v)])) x)
                 (set? x) (set (map go x))
@@ -756,10 +875,11 @@
       else)))
 
 (defn- race?
-  "Is lowered ast a race, (race a b ..) (unscheduled)?"
+  "Is lowered ast a race, (race a b ..) or (first-delivered a b ..)
+  (unscheduled)?"
   [ast]
   (and (= :invoke (:op ast)) (= :ref (:op (:fn ast)))
-       (= `race (:name (:fn ast)))))
+       (contains? #{`race `first-delivered} (:name (:fn ast)))))
 
 (defn- let-paths
   "The paths of let ast.  A binding to a race, (race a b ..), goes on
@@ -768,7 +888,9 @@
   (if-let [k (first (keep-indexed (fn [k [_ init]] (when (race? init) k)) (:bindings ast)))]
     (let [[b init] (nth (:bindings ast) k)]
       (mapcat (fn [alt]
-                (paths (update ctx :when (fnil conj []) (list 'finishes-first (form-of (first (:items alt)))))
+                ;; an alts!! alternative is [value channel]; a promise's is the value
+                (paths (update ctx :when (fnil conj [])
+                               (list 'finishes-first (form-of (if (= `race (:name (:fn init))) (first (:items alt)) alt))))
                        (assoc-in ast [:bindings k] [b alt])))
               (:args init)))
     (paths (bind ctx (:bindings ast)) (:body ast))))

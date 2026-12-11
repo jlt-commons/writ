@@ -178,8 +178,55 @@
     (is (= '(vector a b) (returns/unscheduled 'clojure.core '(pvalues a b))))
     (is (= '(map identity xs) (returns/unscheduled 'clojure.core '(map deref xs))))
     (is (= '(do (f x)) (returns/unscheduled 'clojure.core.async '(clojure.core.async/<!! (clojure.core.async/thread (f x))))))
+    (testing "for the static check, every channel of alts!! is read, the first's value taken"
+      ;; regression: only the first channel's code was read, so a wrong call in another went unseen
+      (require 'writ.spec-demo.mirror)
+      (is (= '[(do (do (g x)) (do (f x))) nil]
+             (returns/unscheduled 'writ.spec-demo.mirror '(async/alts!! [(async/thread (f x)) (async/thread (g x))])))))
+    (testing "a deref with a timeout may give its default, so it is not read as the value"
+      ;; regression: (deref f 10 :late) was read as f's value
+      (is (= '(deref (do (f x)) 10 :late) (returns/unscheduled 'clojure.core '(deref (future (f x)) 10 :late)))))
     (testing "a quoted form is left as it is"
       (is (= ''(future x) (returns/unscheduled 'clojure.core ''(future x))))))
+  (testing "futures that deliver to one promise, then a deref of it, race"
+    (is (= (list 'let ['p (list (quote writ.spec.returns/first-delivered) '(f x) '(g x))] '(let [r p] r))
+           (returns/unscheduled 'clojure.core '(let [p (promise)]
+                                                 (future (deliver p (f x)))
+                                                 (future (deliver p (g x)))
+                                                 (let [r @p] r))
+                                {:race? true})))
+    (testing "as bindings, the deref in a later one"
+      (is (= (list 'let ['a 1 '_ nil '_ nil 'p (list (quote writ.spec.returns/first-delivered) '(f a) '(g a)) 'r 'p] 'r)
+             (returns/unscheduled 'clojure.core '(let [a 1
+                                                       p (promise)
+                                                       _ (future (deliver p (f a)))
+                                                       _ (future (deliver p (g a)))
+                                                       r (deref p)]
+                                                   r)
+                                  {:race? true}))))
+    (testing "for the static check, every delivery is read, the first the value"
+      (is (= '(let [p (do (g x) (f x))] (let [r p] r))
+             (returns/unscheduled 'clojure.core '(let [p (promise)]
+                                                   (future (deliver p (f x)))
+                                                   (future (deliver p (g x)))
+                                                   (let [r @p] r))))))
+    (testing "what is not such a race is left as it is"
+      (doseq [f '[;; delivered in order, not at once: the first always wins
+                  (let [p (promise)] (deliver p (f x)) (future (deliver p (g x))) @p)
+                  ;; read twice
+                  (let [p (promise)] (future (deliver p (f x))) (future (deliver p (g x))) [@p @p])
+                  ;; read before a delivery
+                  (let [p (promise) r @p] (future (deliver p (f x))) r)
+                  ;; delivered where it is not seen
+                  (let [p (promise)] (future (deliver p (f x))) (h p) @p)
+                  ;; a deref with a timeout
+                  (let [p (promise)] (future (deliver p (f x))) (deref p 10 nil))
+                  ;; a delivery that reads what a later binding rebinds
+                  (let [p (promise) _ (future (deliver p (f x))) x 2] @p)]]
+        (let [u (returns/unscheduled 'clojure.core f {:race? true})
+              syms (set (filter symbol? (tree-seq coll? seq u)))]
+          (is (not (contains? syms (quote writ.spec.returns/first-delivered))) (pr-str f))
+          (is (contains? syms 'deliver) (pr-str f))))))
   (testing "a collection the code shows is mapped over item by item"
     (is (= '[(f x) (g x)]
            (:closed (first (returns/returns-of '(fn [x] (vec (map (fn [s] (s x)) [f g]))))))))))
@@ -274,6 +321,14 @@
       (is (:ok r))
       (is (= :witnessed (:status (law r 'mirror:mirror-b:found))))
       (is (= :tested (:status (law r 'mirror:mirror-b:found:out))))))
+  (testing "a race of futures delivering to one promise is read as alts!! is"
+    (let [r (check 'writ.spec-demo.mirror-spec {:target 'writ.spec-demo.mirror-promise})]
+      (is (:ok r) (:message r))
+      (is (= :witnessed (:status (law r 'mirror-promise:mirror-a:found))))
+      (is (= :witnessed (:status (law r 'mirror-promise:mirror-b:missing))))))
+  (testing "a promise one step is delivered to before the other starts is no race"
+    (is (re-find #"in `run` is effect code"
+                 (str (:error (:static (check 'writ.spec-demo.mirror-spec {:target 'writ.spec-demo.mirror-promise-first})))))))
   (testing "code that never goes on from one of the steps any starts"
     (is (re-find #"the graph sends ask's :ok to \(any mirror-a mirror-b\), but no path of `run` does"
                  (:error (:static (check 'writ.spec-demo.mirror-spec {:target 'writ.spec-demo.mirror-first}))))))
