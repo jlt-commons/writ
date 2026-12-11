@@ -228,6 +228,45 @@ failures: a law over every input may already answer one.
   the guard cannot hold from the states a run reaches: check the guard
   and the start value.
 
+## Behaviour step laws: ensures, when, changes, at
+
+In a behaviour spec (a header with `:in`/`:out` and a `graph` of steps),
+say more about a step than its outcomes only where the graph doesn't:
+
+```clojure
+(:require [writ.spec :refer [spec graph ensures when changes at]])
+
+(ensures fetch-profile {:found (fn [s s'] (= (:user-id s) (-> s' :profile :id)))})
+(when validate-session {:authorized (fn [s] (seq (:token s)))})
+(changes fetch-profile {:found [:profile]})
+(at fetch-profile (fn [s] (not (neg? (:user-id s)))))
+```
+
+- `s` is the step's input, `s'` what it passes on along the edge (the
+  value after the tag; the result itself under `outcomes`).
+- `ensures`: `(fn [s s'] ...)` for every outcome, or `{outcome rel}`.
+  Law `g:step:ensures` / `g:step:outcome:ensures`.
+- `when`: `{outcome guard}`, guard `(fn [s] ...)` or `(fn [s s'] ...)`.
+  One way: giving the outcome while the guard is false fails. Law
+  `g:step:outcome:when`. Outside a behaviour spec's top level it is
+  `clojure.core/when`.
+- `changes`: `[:k [:path :k]]` for every outcome or `{outcome [...]}`; every
+  other key of the input map passes through unchanged. Law
+  `g:step:changes` / `g:step:outcome:changes`.
+- `at`: `(at step pred)`, or `(at pred)` for every step but the first.
+  `at` on the first step is refused: its input is `:in`, which no code
+  makes, so narrow `:in` instead. Law `g:step:at`.
+- Every law ranges over the inputs that reach the step, composed from
+  `:in`, or walked (tested only) where the step's outcome laws walk.
+  Steps that call each other are checked on the code path taking each
+  edge.
+- Nested spec step: `ensures` is checked against its `:in`/`:out`
+  interface only (`g:N:outcome:ensures`, one per outcome); if it fails,
+  the inner spec's `:out` doesn't promise it. `at` is checked over what
+  reaches it. `when`/`changes` on it are refused; put them in that spec.
+- Each law kind, the step and its outcomes are checked statically: a
+  step the graph lacks, an outcome the step lacks, a form given twice.
+
 ## A spec
 
 ```clojure
