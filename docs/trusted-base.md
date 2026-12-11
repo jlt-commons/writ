@@ -116,10 +116,34 @@ The manifest covers these parts of an end-to-end code claim:
   conformance statement of their model and codecs when a bundle is verified
   (`writ.bundle.kernel`).
 - **Portable evidence:** `writ.bundle`, `writ.bundle.kernel`, `writ.canonical`,
-  and `writ.hash`.
+  `writ.hash` and `writ.spec.generated`.
   Bundle decoding and content identity are checked, but replay remains the
   evidence. Retrieval, cache metadata, benchmarks, and content IDs by themselves
   are not trusted evidence.
+  A law writ generates is claimed by its name (`f:decreases:N` that f's
+  self-call terminates, `f:total` that f returns), so a bundle carries what
+  those laws are made from: the target's source text, whose sha256 must be the
+  bundle's `:sources :target`, and the part of the spec's entry the static check
+  and the generators read (`writ.spec.generated/env`), with the names a law is
+  qualified by. `writ.bundle/verify` runs the check's own static check over that
+  source (`writ.spec.static/static-check`, requiring the target's namespace for
+  its macros, as loop replay does) and the check's own generators
+  (`writ.spec.generated`), and holds each generated law of the bundle to the one
+  made again, exactly: every deferred termination law (`f:decreases:N`, its
+  `:requires` and `:nat` companions, `f:loop-decreases:N`) must be there, an
+  `f:ensures`, `f:total` or graph law that is there must state what the spec
+  gives, a loop's evidence must be the loop the source has, and no other law
+  may take such a name. A law's `:total-fns`, the fns it takes at their
+  totality, are made again from its lemmas and name, not read from it. The
+  spec's entry is the one the bundle states, not made again from the spec's
+  text, which would mean loading the spec: the laws of a behaviour graph
+  (steps, routes, patterns, `#cases`, `#same`, nested interfaces) and the
+  `:keeps-requires` laws of components, which read the spec registry and the
+  specs a spec uses, are replayed under the names the bundle gives them, as a
+  spec author's laws are. When the target's, the spec's or the proof
+  namespace's source is on the classpath, verify refuses a bundle that was not
+  made from it (`:source-changed`) and reports the ones it checked
+  (`:sources-checked`) and could not find (`:sources-unchecked`).
 
 ## Kernel-checked laws
 

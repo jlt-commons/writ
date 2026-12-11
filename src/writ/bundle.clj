@@ -361,6 +361,10 @@
         (first (for [[n p] (:spec gen)
                      :when (and (contains? props n) (not= p (get props n)))]
                  (refuse n (str "law " n " does not state the law the spec gives"))))
+        (first (for [e (:laws bundle)
+                     :when (and (= :loop (:kind e))
+                                (not= (:loop e) (get (:loops gen) (get-in e [:loop :spec :fn]))))]
+                 (refuse (:law e) (str "law " (:law e) "'s loop is not the loop the target's source has"))))
         (first (for [n (keys props)
                      :when (and (not (contains? expected n))
                                 (or (generated/generated-name? env n) (re-matches #".+:total" (str n))))]

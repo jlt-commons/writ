@@ -152,3 +152,15 @@
         (let [v (bundle/verify (reidentify (assoc-in b [:sources k] (hash/sha256 "an earlier text"))))]
           (is (= :source-changed (:error v)) (pr-str v))
           (is (= k (get-in v [:detail :source])) (pr-str v)))))))
+
+(deftest a-loop-law-must-carry-the-loop-the-source-has
+  (let [b (evidence 'writ.spec-demo.loop-lemma-spec)
+        law (:law (first (filter #(= :loop (:kind %)) (:laws b))))
+        forged (reidentify (update b :laws (fn [ls] (mapv #(if (= law (:law %))
+                                                             (assoc-in % [:loop :form] '(defn steps [n] 0))
+                                                             %)
+                                                          ls))))
+        v (bundle/verify forged)]
+    (is (:ok (bundle/verify b)) (pr-str (bundle/verify b)))
+    (is (refused-naming? v law) (pr-str v))
+    (is (re-find #"not the loop the target's source has" (pr-str v)) (pr-str v))))

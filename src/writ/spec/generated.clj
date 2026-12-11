@@ -68,7 +68,8 @@
 
 (defn regenerate
   "The generated laws of a bundle, {:ok true :deferred {name prop} :spec
-  {name prop}}, made from its :static evidence ev, its target and spec
+  {name prop} :loops {fn loop}}, its loops as the static check reads
+  them, made from its :static evidence ev, its target and spec
   namespace, the sha256 of the target's source it was made from, and its
   defs (the multi-arity fns a call is sent to); or {:ok false :error k
   :detail d} when the source is not the one hashed or does not pass the
@@ -97,6 +98,8 @@
                    :arities (arity/call-arities target defs)}
               props (fn [laws] (into {} (map (fn [l] [(:name l) (stated-prop (:prop l) ctx)])) laws))]
           {:ok true
+           ;; each loop as the check certified it: fn -> {:target :form :spec :sig}
+           :loops (:loop-evidence static)
            :deferred (props (termination-laws e static))
            :spec (props (into (spec-laws e) (graph-laws e refs)))})))))
 
