@@ -51,6 +51,11 @@
   (vec (keep (fn [[sym]] (try (ns-resolve (the-ns (:target e)) sym) (catch Throwable _ nil)))
              (:behaviour-vars e))))
 
+(defn values-of
+  "{:name value} of the vars vs now, each keyed as vars-now keys it."
+  [vs]
+  (into {} (for [v vs] [(keyword (name (symbol v))) @@v])))
+
 (defn isolated
   "(f) with the vars vs put back as they were after it, and no other law's run on them
   meanwhile: a law's terms, run alone to see what they give, must not leave the program's

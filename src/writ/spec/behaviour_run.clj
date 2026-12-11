@@ -8,7 +8,8 @@
             [writ.spec.behaviour-graph :as bgraph :refer [nested? pattern-names predicates spec-of tagged-as]]
             [writ.spec.static :refer [refines-of]]
             [writ.spec.surface :refer [registry]]
-            [writ.spec.temporal :as temporal]))
+            [writ.spec.temporal :as temporal]
+            [writ.spec.vars :as vars]))
 
 (defn outcome-of
   "The outcome among outcomes that result r is tagged with: the head of a
@@ -53,14 +54,17 @@
         f)))
 
 (defn machine-of
-  "The machine of spec entry e, of spec-ns, as {:entry step :steps {step
-  {:edges {outcome target} :run f :preds {outcome f}}}}, a nested step's
-  :run its spec's machine.  seen guards a spec that contains itself."
+  "The machine of spec entry e, of spec-ns, as {:entry step :vars [var]
+  :steps {step {:edges {outcome target} :run f :preds {outcome f}}}}, a
+  nested step's :run its spec's machine.  seen guards a spec that
+  contains itself."
   [spec-ns e seen]
   (let [preds (predicates e (refines-of e))
         passes (into {} (:behaviour-passes e))]
     {:entry (ffirst (:behaviour-graph e))
      :combine (fn [j os] (bgraph/combined e j os))
+     ;; the references of the spec's `vars`, whose values a run records per step
+     :vars (vars/refs-of e)
      :steps (into {} (for [[step edges] (:behaviour-graph e)]
                        [step (cond-> {:edges edges
                                       :run (cond

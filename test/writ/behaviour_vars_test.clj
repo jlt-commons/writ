@@ -3,9 +3,11 @@
   writ reads what each step reads and updates of them, checks the declarations, the frames
   over them and the steps that run at once, and every law ranges over the vars' values."
   (:require [clojure.test :refer [deftest is testing]]
+            [writ.run :as run]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-reading :as breading]
+            [writ.spec.recorded :as recorded]
             [writ.spec.static :as static]
             [writ.spec.behaviour-vars :as bvars]
             [writ.spec-demo.drawer]
@@ -154,3 +156,31 @@
   (let [r (spec/check 'writ.spec-demo.drawer-retry-spec {:seed 42 :adequacy false})]
     (is (= :failed (:status (law r 'drawer-retry:poll:at))) (:message r))
     (is (not-any? #(= 'drawer-retry:poll:again#same (:law %)) (:laws r)))))
+
+(defn- runs-checked [runs]
+  (recorded/check-runs (assoc (get @spec/registry 'writ.spec-demo.drawer-spec) :writ.spec/ns 'writ.spec-demo.drawer-spec)
+                       runs))
+
+(deftest a-run-records-the-vars-and-replays-the-steps-that-update-them
+  (let [tr (run/trace-of (run/run 'writ.spec-demo.drawer nil {:kind :sale :amount 7}))
+        [entered paid] (filter #(= 'take-cash (:step %)) (:trace tr))
+        has? (fn [r s] (some #(.contains ^String % s) (:errors r)))]
+    (testing "each step's positions carry the vars as it was entered and as it gave its outcome"
+      (is (= {:cash (- (:cash (:vars paid)) 7) :sales (dec (:sales (:vars paid)))} (:vars entered))))
+    (testing "a step that only updates declared vars is replayed, not skipped as effect code"
+      (let [[r] (runs-checked [tr])]
+        (is (= :ok (:status r)) (:errors r))
+        (is (empty? (:unchecked r)) (:unchecked r))))
+    (testing "vars recorded otherwise than the code leaves them fail the replay and the ensures"
+      (let [[r] (runs-checked [(update-in tr [:trace 3 :vars :sales] inc)])]
+        (is (= :failed (:status r)))
+        (is (has? r "but the code now leaves the vars at"))
+        (is (has? r "breaks `drawer:take-cash:paid:ensures`"))))
+    (testing "vars recorded otherwise as it was entered make it give another value"
+      (let [[r] (runs-checked [(assoc-in tr [:trace 2 :vars :cash] 50)])]
+        (is (has? r (str "but the code now gives :paid with " (pr-str {:kind :sale :amount 7 :drawer 57}))))))
+    (testing "a run that kept no vars leaves the laws over them and the replay unchecked"
+      (let [[r] (runs-checked [(update tr :trace (fn [ps] (mapv #(dissoc % :vars) ps)))])]
+        (is (= :ok (:status r)))
+        (is (= 3 (count (:unchecked r))) (:unchecked r))
+        (is (every? #(re-find #"vars" %) (:unchecked r)))))))

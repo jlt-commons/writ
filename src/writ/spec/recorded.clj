@@ -17,6 +17,8 @@
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.effects :as effects]
             [writ.spec.behaviour-run :as brun]
+            [writ.spec.behaviour-vars :as bvars]
+            [writ.spec.recorded-vars :as rvars]
             [writ.spec.laws :refer [eval-in qualify]]
             [writ.spec.instrument :refer [unwrap! wrap!]]
             [writ.spec.surface :refer [source-url]]
@@ -363,13 +365,15 @@
 
 (defn- value-verdict
   "nil when law l holds of input x and value v, which a step gave with
-  outcome o, else why it does not."
-  [l o x v]
+  outcome o, the spec's vars pre as it was entered and post after, else
+  why it does not."
+  [l o x v pre post]
   (if (= :outcomes (:kind l))
     (let [os (vec (for [[o' p] (:preds l) :when (try (p v) (catch Throwable _ false))] o'))]
       (when-not (= [o] os)
         (str "its outcomes' predicates read " (if (seq os) os "none of them") " of what it gave, not " o)))
-    (let [r (try {:ok ((:f l) x v)} (catch Throwable ex {:threw (or (ex-message ex) (str ex))}))]
+    (let [r (try {:ok (if (:vars? l) ((:f l) x v pre post) ((:f l) x v))}
+                 (catch Throwable ex {:threw (or (ex-message ex) (str ex))}))]
       (cond (:threw r) (str "the law threw " (pr-str (:threw r)) "; " (:explain l))
             (not (:ok r)) (:explain l)))))
 
@@ -387,11 +391,14 @@
   "Why a run keeps no value that what at outcome position p, entered
   at entry, reads (needs, of :in and :out); nil when it keeps them."
   [digested? needs p [ep :as entry]]
-  (let [missing (remove {:in (and entry (contains? ep :v)) :out (contains? p :v)} needs)]
+  (let [missing (remove {:in (and entry (contains? ep :v)) :out (contains? p :v)
+                         :vars (and entry (contains? ep :vars) (contains? p :vars))}
+                        needs)]
     (cond digested? "the run keeps its values digested (:digest)"
           (and (= [:out] missing) (::passes-only p))
           (str "the run keeps only what " (:step p) "'s " (:outcome p) " edge passes on (`passes`), not "
                (:step p) "'s own value")
+          (some #{:vars} missing) (str "the run keeps no values of the spec's vars at " (:step p))
           (seq missing) (str "the run keeps no value "
                              (if (= [:out] missing)
                                (str (:step p) " gave with " (:outcome p))
@@ -405,7 +412,7 @@
   (let [at (if (= :at (:kind l)) (or ewhere where) where)]
     (if-let [why (unkept digested? (:needs l) p entry)]
       {:unchecked [(str "`" (:name l) "`") at why]}
-      (when-let [why (value-verdict l (:outcome p) (:v ep) (:v p))]
+      (when-let [why (value-verdict l (:outcome p) (:v ep) (:v p) (:vars ep) (:vars p))]
         {:error (str "breaks `" (:name l) "` at " at ": " (value-shown l p entry) "; " why)}))))
 
 ;; --- replaying a step on the value that entered it -----------------------------------------
@@ -424,7 +431,7 @@
               ;; effects-of reads no namespace it cannot find, so a fn
               ;; with no source would look pure
               (let [found (when (try (source-url (symbol (namespace q))) (catch Throwable _ nil))
-                            (try (effects/effects-of q) (catch Throwable _ nil)))
+                            (try (rvars/effects-of e q) (catch Throwable _ nil)))
                     shown (str "`" step "`" (when-not (= (name q) (str step)) (str ", done by `" (name q) "`,")))]
                 (cond
                   (nil? found) (str "writ cannot read the source of " (namespace q) ", so cannot tell what `" step "` does")
@@ -432,7 +439,7 @@
                   :else (when-let [path (effects/uses q 'writ.run/*resources*)]
                           (str shown " reads writ.run/*resources*, which the run does not keep ("
                                (str/join " -> " (map #(symbol (name %)) path)) ")")))))]
-    (some why qs)))
+    (or (rvars/unmodelled e step) (some why qs))))
 
 (defn- replayed
   "[outcome value] step st of a machine (writ.spec.behaviour-run/machine-of)
@@ -469,11 +476,14 @@
   replayed, or nil when the code gives what the run recorded."
   [{:keys [cache sns e digested?]} st own p where [ep :as entry]]
   (let [s (:step p)
+        fx (cached cache [:var-effects sns] #(bvars/step-effects e))
         why (or (unkept digested? #{:in} p entry)
-                (cached cache [:unreplayable sns s] #(unreplayable e s)))]
+                (cached cache [:unreplayable sns s] #(unreplayable e s))
+                (rvars/unkept fx s ep p))]
     (if why
       {:unchecked [(str "the replay of `" s "`") where why]}
-      (when-let [differs (replay-mismatch st p own (replayed st (:v ep)))]
+      (when-let [differs (let [[now vs] (rvars/replayed e fx s ep p #(replayed st (:v ep)))]
+                           (or (replay-mismatch st p own now) vs))]
         {:error (str "`" s "` replays otherwise at " where ": given " (pr-str (:v ep)) " it gave " (:outcome p)
                      (cond own (str " with " (pr-str (:v own)))
                            (contains? p :v) (str " passing on " (pr-str (:v p))))

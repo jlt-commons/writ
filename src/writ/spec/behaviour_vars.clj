@@ -28,6 +28,7 @@
   shape, `g:step:vars`, so the shapes are an invariant of every run."
   (:require [clojure.set :as set]
             [clojure.string :as str]
+            [clojure.walk :as walk]
             [writ.lean.clj-model.state :as st]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.interface :as iface]))
@@ -280,6 +281,17 @@
         kept (vec (for [[sym] (declared e) :when (not (contains? cap sym))] (keyword (str sym))))]
     (when (seq kept)
       (list '= (list 'select-keys 'vars__pre kept) (list 'select-keys 'vars__post kept)))))
+
+(defn value-test
+  "The fn form a recorded run holds step law item it of e to: body over the input x and the
+  value v and, where e declares vars, their values as the step was entered (vars__pre, the
+  vars it reads) and as it gave its outcome (vars__post), with a frame's test of the vars."
+  [e it x v body]
+  (if (empty? (declared e))
+    (list 'fn [x v] body)
+    (let [b (walk/prewalk-replace {(vars-now e) 'vars__pre} body)
+          vt (when (= :changes (:kind it)) (var-frame-test e (:pred it)))]
+      (list 'fn [x v 'vars__pre 'vars__post] (if vt (list 'and b vt) b)))))
 
 (defn var-item?
   "Does step law item it read the vars of e: an ensures of four arguments, an at of two,

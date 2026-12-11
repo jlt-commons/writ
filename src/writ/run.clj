@@ -19,7 +19,8 @@
   its own graph is checked as it is."
   (:require [clojure.edn :as edn]
             [writ.spec.behaviour-graph :as bgraph]
-            [writ.spec.behaviour-run :as brun]))
+            [writ.spec.behaviour-run :as brun]
+            [writ.spec.vars :as vars]))
 
 (def ^:dynamic *resources*
   "The resources of the run under way: what `run` was given."
@@ -38,7 +39,8 @@
   passing on v; with :own, s's own value, where `passes` makes v of it), {:out o :v v} (the run ended in o), or {:par [trace
   ...]}, the branches `all` ran at once, or the steps `any` raced, each
   a vector of positions.  A nested spec's outcome carries its own run
-  as :nested."
+  as :nested.  Where the spec declares `vars`, a step's positions carry
+  :vars, their values as it was entered and as it gave its outcome."
   [r]
   (:writ.run/trace (meta r)))
 
@@ -85,9 +87,13 @@
   ((or (:digest opts) identity) v))
 
 (defn- pos
-  "Position p of a run, its value v kept unless the digest is :none."
+  "Position p of a run, its value v kept unless the digest is :none, and
+  with the values of the spec's vars now as :vars, when it declares any."
   [m p v]
-  (if (= :none (get-in m [:opts :digest])) p (assoc p :v (digest m v))))
+  (if (= :none (get-in m [:opts :digest]))
+    p
+    (cond-> (assoc p :v (digest m v))
+      (and (:step p) (seq (:vars m))) (assoc :vars (digest m (vars/values-of (:vars m)))))))
 
 (defn- count-up
   "Run w with one more step taken; stops it past the depth limit."

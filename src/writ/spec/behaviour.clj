@@ -1091,12 +1091,13 @@
   [e step ctx]
   (for [it (concat (when-not (bgraph/join-step? step) (step-law-items e (graph-name e) step)) (out-items ctx step))
         :let [{:keys [kind pred]} it, [x v] ['in__rec 'out__rec]]]
-    {:name (:name it) :kind kind :outcome (:outcome it)
-     :needs (cond (= :out kind) #{:out}
-                  (or (= :at kind) (and (= :when kind) (< (if (seq? pred) (count (second pred)) 1) 2))) #{:in}
-                  :else #{:in :out})
+    {:name (:name it) :kind kind :outcome (:outcome it) :vars? (boolean (seq (:behaviour-vars e)))
+     :needs (cond-> (cond (= :out kind) #{:out}
+                          (or (= :at kind) (and (= :when kind) (< (if (seq? pred) (count (second pred)) 1) 2))) #{:in}
+                          :else #{:in :out})
+              (bvars/var-item? e it) (conj :vars))
      :explain (step-law-explain it (if (bgraph/join-step? step) (bgraph/join-shown e step) step))
-     :test (list 'fn [x v] (if (= :at kind) (result-body nil step nil it x) (check-of it pred x v)))}))
+     :test (bvars/value-test e it x v (if (= :at kind) (result-body ctx step nil it x) (check-of it pred x v)))}))
 
 (defn- loop-laws
   "The law of loop root step, of reach r, that the loop keeps its type:
