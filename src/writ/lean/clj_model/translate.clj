@@ -164,7 +164,7 @@
    (update-vals
     '{nil? "CljM.nilQ" some? "CljM.someQ" not "CljM.not" identity "CljM.identity" inc "CljM.inc"
       dec "CljM.dec" zero? "CljM.zeroQ" pos? "CljM.posQ" neg? "CljM.negQ" count "CljM.count"
-      string? "CljM.stringQ" keyword? "CljM.keywordQ" number? "CljM.numberQ" int? "CljM.intQ"
+      string? "CljM.stringQ" keyword? "CljM.keywordQ" number? "CljM.numberQ" int? "CljM.intQ" integer? "CljM.integerQ"
       map? "CljM.mapQ" vector? "CljM.vectorQ"
       seq "CljM.seq" first "CljM.first" rest "CljM.rest" next "CljM.next" second "CljM.second"
       last "CljM.last" empty? "CljM.emptyQ" vec "CljM.vec" set "CljM.set" reverse "CljM.reverse"

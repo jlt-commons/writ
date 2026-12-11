@@ -6,7 +6,8 @@
 
 (spec writ.spec-demo.enrol
   {:in  {:request {:user-id Int, :token String}}
-   :out {:enrolled {:email String} :refused {:reason Keyword}}})
+   :out {:enrolled {:email String}
+         :refused  (Or {:reason Keyword} {:error Keyword})}})
 
 (graph
   writ.spec-demo.onboarding {:done seat, :error :refused}

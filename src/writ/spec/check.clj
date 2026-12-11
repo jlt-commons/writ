@@ -39,6 +39,8 @@
              written-weakenings]]
             [writ.spec.trials :refer [more-trials vet]]
             [writ.spec.behaviour :as behaviour]
+            [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.behaviour-run :as brun]
             [writ.spec.probe :refer [component-reach coverage-notes install-check-probes probe-tie-sorts
              tie-flips tie-trials with-coverage-notes]]))
 
@@ -79,6 +81,37 @@
                                    (str/join "\n" (map #(str "    " %) (str/split-lines (str (:message r)))))))))))
             {:lemmas [] :tenv {} :evidence [] :report []}
             deps)))
+
+(defn- interfaces-of
+  "What spec-ns's laws rely on of the nested specs its behaviour graph
+  composes over (each law's :relies): each such spec is checked, as one
+  its :uses names is, and the laws resting on its interface are listed.
+  {:report [{:spec :target :ok :interface [[law status]] :laws [law]}]
+  :failed [msg]}: a nested spec that fails its own check leaves the laws
+  that rest on its interface standing on nothing, so this spec fails too."
+  [spec-ns laws opts]
+  (reduce (fn [acc t]
+            (let [[ins] (bgraph/spec-of t)
+                  r (when (and ins (not (contains? (conj *using* spec-ns) ins)))
+                      (binding [*using* (conj *using* spec-ns)]
+                        (check ins (-> (select-keys opts [:cache :cache-dir :seed :fuel :require])
+                                       (assoc :adequacy false :coverage false)))))
+                  relying (vec (sort-by str (map :name (filter #(contains? (:relies %) t) laws))))]
+              (if-not r
+                acc
+                (-> acc
+                    (update :report conj
+                            {:spec ins :target t :ok (boolean (:ok r)) :laws relying
+                             :interface (vec (for [l (:laws r) :when (str/ends-with? (str (:law l)) ":out")]
+                                               [(:law l) (:status l)]))})
+                    (cond-> (not (:ok r))
+                      (update :failed conj
+                              (str "the spec relies on the interface of " t ", which " ins
+                                   " checks, and that check fails, so what rests on it ("
+                                   (str/join ", " relying) ") stands on nothing; fix it first:\n"
+                                   (str/join "\n" (map #(str "    " %) (str/split-lines (str (:message r))))))))))))
+          {:report [] :failed []}
+          (sort-by str (distinct (mapcat :relies laws)))))
 
 (defn- as-record
   "A record from what `attest` is given: a record, a path to one, or a
@@ -220,7 +253,7 @@
   "Is defn nm, or the fn it is an arity of, a step of e's behaviour graph?
   A step needs no ann: the graph says what it does."
   [e nm]
-  (contains? (behaviour/step-fns e) (or (first (arity/split-name nm)) nm)))
+  (contains? (bgraph/step-fns e) (or (first (arity/split-name nm)) nm)))
 
 (defn- check-start
   "The state a check of spec-ns starts from: its clock, the spec's entry,
@@ -346,20 +379,20 @@
   [r {:keys [spec depth]}]
   (let [x (some (fn [[k v]] (when (= "in" (str k)) v)) (:counterexample r))]
     (if (and (= :failed (:status r)) x spec)
-      (-> r (assoc :run (behaviour/run-shown spec x depth)) (dissoc :detail))
+      (-> r (assoc :run (brun/run-shown spec x depth)) (dissoc :detail))
       r)))
 
 (defn- law-tested
   "Law's trials, qp its proposition qualified, with its flags carried."
   [{:keys [ctx trials seed max-size]}
-   {:keys [name explain graph total totality lemma step-of witness guard-law example termination shown run-of] f :fn} qp]
+   {:keys [name explain graph total totality lemma step-of witness guard-law example termination shown relies run-of] f :fn} qp]
   (cond-> (let [t (System/nanoTime)
                 cut-offs (atom [])
                 ;; a law whose walk of a behaviour graph was cut off
                 ;; is neither passed nor failed
                 r (binding [*unprobed* (boolean totality)
-                            behaviour/*cut-offs* cut-offs]
-                    (behaviour/inconclusive
+                            brun/*cut-offs* cut-offs]
+                    (brun/inconclusive
                       (test-law ctx {:name name :prop qp :witness witness :termination termination}
                                 {:trials trials :seed seed :max-size max-size})
                       @cut-offs))
@@ -372,6 +405,7 @@
     explain (assoc :explain explain)
     run-of (with-run run-of)
     shown (assoc :shown shown)
+    (seq relies) (assoc :relies (vec (sort-by str relies)))
     graph (assoc :graph graph)
     step-of (assoc :step-of step-of)
     guard-law (assoc :guard-law true)
@@ -478,7 +512,7 @@
 (defn- with-proof-run
   "State st with the evidence level it holds the laws to, its imports,
   and the prover's run over the results."
-  [{:keys [opts e lemma-names results spec-ns target data refs anns ctx timed] :as st}]
+  [{:keys [opts e lemma-names results spec-ns target data refs anns ctx timed laws] :as st}]
   (let [level (or (:require opts) (:require e) :tested)
         _ (check-level! "`check`" level)
         results (mapv #(cond-> % (contains? lemma-names (:law %)) (assoc :lemma true)) results)
@@ -494,7 +528,8 @@
                                                :requires (into {} (for [[f c] (:contracts e)
                                                                         :when (:requires c)]
                                                                     [f (:requires c)]))}))]
-    (assoc st :level level :results results :imports imports :proof-run proof-run)))
+    (assoc st :level level :results results :imports imports :proof-run proof-run
+           :interfaces (interfaces-of spec-ns laws opts))))
 
 (defn- unqualify-detail
   "Each result's :detail with the target's and the spec's names written
@@ -524,7 +559,7 @@
                                  (seq (:writ.spec/tie-sorts opts))
                                  (tie-trials ctx anns target (:writ.spec/tie-sorts opts) (or seed 42)))
                                (finally (unwrap! wrapped)))))]
-    (assoc st :results (mapv #(behaviour/inconclusive % nil) (unqualify-detail target spec-ns results)))))
+    (assoc st :results (mapv #(brun/inconclusive % nil) (unqualify-detail target spec-ns results)))))
 
 (defn- with-kernel
   "State st with, when opts ask (:kernel), each proved or tested law taken to writ's
@@ -786,16 +821,17 @@
 
 (defn- check-report
   "The report of state st, before its record."
-  [{:keys [base results gaps call-results flow-results imports proved-props lemma-results
+  [{:keys [base results gaps call-results flow-results imports interfaces proved-props lemma-results
            contras e assumed graph-results level machine-results per-fn publics anns named-only?
            kernel-summary unsaid effect-results shell-results recorded-results runner-results] :as state}]
   (let [graphless (and (empty? (:graphs e)) (empty? (:machines e)))
         problems (into (vec (for [[g st] (:invariants e)
                                   :when (not-any? #(= g (first %)) (:graphs e))]
                               (str "invariant `" g " " st "` names a graph the spec does not have")))
-                       (:failed imports))]
+                       (concat (:failed imports) (:failed interfaces)))]
     (cond-> (assoc base :laws results :gaps gaps :calls call-results :flows flow-results
                    :uses (:report imports)
+                   :interfaces (vec (:report interfaces))
                    ;; the proved laws, erased and qualified, for a spec that uses this one
                    :writ.spec/proved-props proved-props
                    :lemmas lemma-results

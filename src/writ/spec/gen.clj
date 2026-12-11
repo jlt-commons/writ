@@ -290,10 +290,13 @@
                                       [1 (gen/return nil)]
                                       [3 (type->gen (second kt) tenv)]])
                       (let [g (type->gen kt tenv)
-                            fs (get-in tenv [:writ.spec/seeds :writ.spec/fields k])]
-                        (if (and (seq fs) (= 'Keyword (plain kt)))
-                          (gen/frequency [[1 g] [3 (gen/elements (vec (sort fs)))]])
-                          g)))))]
+                            fs (get-in tenv [:writ.spec/seeds :writ.spec/fields k])
+                            ss (get-in tenv [:writ.spec/seeds :writ.spec/strings k])]
+                        (cond
+                          (and (seq fs) (= 'Keyword (plain kt))) (gen/frequency [[1 g] [3 (gen/elements (vec (sort fs)))]])
+                          ;; the strings the code tests the field against
+                          (and (seq ss) (= 'String (plain kt))) (gen/frequency [[3 g] [1 (gen/elements (vec (sort ss)))]])
+                          :else g)))))]
     (gen/fmap (fn [vs] (into {} (remove #(= :writ.spec/absent (second %))) (map vector ks vs)))
               (apply gen/tuple (map key-gen ks)))))
 

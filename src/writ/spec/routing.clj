@@ -99,16 +99,31 @@
 
 (defn- with-exits
   "Graph info g with :exits, and :outcomes, per step, the outcomes a
-  call of it can give back (step-exits)."
+  call of it can give back (step-exits); and :exit-preds, per step, the
+  predicates of the outcomes a call of it gives back from a step read by
+  predicates, so a test of one on the call decides it."
   [g]
   (let [ex (step-exits g)]
     (assoc g :exits ex
-           :outcomes (into {} (for [[s os] ex] [s (set (map second os))])))))
+           :outcomes (into {} (for [[s os] ex] [s (set (map second os))]))
+           :exit-preds (into {} (for [[s os] ex
+                                      :let [ps (into {} (for [[t o] os
+                                                              :let [p (get-in g [:preds t o])]
+                                                              :when p]
+                                                          [o p]))]
+                                      :when (seq ps)]
+                                  [s ps])))))
+
+(defn- pred-exit?
+  "Is [s o], an exit of a step call, an outcome of a step read by
+  predicates, whose value is the result itself, not item 1 of it?"
+  [g [s _]]
+  (contains? (:preds g) s))
 
 (defn- reader-opts
   "The reader's options for routing code of graph info g."
   [g unroll?]
-  {:steps (:steps g) :outcomes (:outcomes g) :preds (:preds g)
+  {:steps (:steps g) :outcomes (:outcomes g) :preds (or (:exit-preds g) (:preds g))
    :ctor-of (:ctor-of g) :unroll unroll?})
 
 (defn- fn-paths [g nm unroll?]
@@ -162,17 +177,26 @@
 
 (defn- ctx-of [g] (assoc (reader-opts g true) :target (:target g)))
 
+(defn- exits-of
+  "The exits of step call c: what a call of its step gives back, [s o]
+  each (step-exits), or its own outcomes where g has no exits."
+  [g c]
+  (let [s (returns/step-of c)]
+    (or (seq (get (:exits g) s)) (map (fn [o] [s o]) (get-in g [:outcomes s])) [[s nil]])))
+
 (defn- source-of
-  "The step call whose outcome value closed form v is, as [call ok?]:
-  ok? when v is that value (item 1 of a tagged result, the result itself
-  of a step read by predicates); [call false] when v is built from one
-  call's result otherwise; nil when v holds no step's result."
+  "The step call whose outcome value closed form v is, as [call ok?
+  kind]: ok? when v is that value, item 1 of a tagged result (kind
+  :item) or the result itself of a step read by predicates (kind
+  :whole), of the step the call gives it back from (exits-of); [call
+  false] when v is built from one call's result otherwise; nil when v
+  holds no step's result."
   [g v]
   (let [ctx (ctx-of g)
         [c i] (returns/item-of ctx v)]
     (cond
-      (and c (= 1 i) (not (contains? (:preds g) (returns/step-of c)))) [c true]
-      (and (returns/step-call? ctx v) (contains? (:preds g) (returns/step-of v))) [v true]
+      (and c (= 1 i) (some #(not (pred-exit? g %)) (exits-of g c))) [c true :item]
+      (and (returns/step-call? ctx v) (some #(pred-exit? g %) (exits-of g v))) [v true :whole]
       :else (when-let [c (first (returns/step-calls ctx v))] [c false]))))
 
 (defn- residual
@@ -197,14 +221,20 @@
 
 (defn- transition
   "The transition step call c on path p makes to `to`: one per outcome c
-  can have there, of whichever step gives it back (step-exits)."
-  [g p c to how]
-  (let [called (returns/step-of c)]
+  can have there, of whichever step gives it back (step-exits), of the
+  kind the value passed on is (source-of): item 1 of a tagged result, or
+  the result itself of a step read by predicates."
+  ([g p c to how] (transition g p c to how nil))
+  ([g p c to how kind]
+  (let [called (returns/step-of c)
+        fits? (fn [x] (case kind :item (not (pred-exit? g x)) :whole (pred-exit? g x) true))]
     (for [o (sort-by str (returns/narrowed (assoc (ctx-of g) :narrow (:narrow p)) c))
-          from (or (seq (sort-by str (keep (fn [[s o']] (when (= o o') s)) (get (:exits g) called))))
+          :let [exits (filter #(= o (second %)) (get (:exits g) called))]
+          :when (or (empty? exits) (some fits? exits))
+          from (or (seq (sort-by str (keep (fn [[s :as x]] (when (fits? x) s)) exits)))
                    [called])]
       {:from from :outcome o :to (if (= :as-is to) o to) :call c :path p
-       :how how :residual (residual g p c)})))
+       :how how :residual (residual g p c)}))))
 
 (defn- driver-path
   "What path p of driver d does: {:transitions [...] :errors [...]
@@ -219,18 +249,18 @@
                        arg (first args)]
                    (if (empty? (returns/step-calls ctx arg))
                      {:transitions [{:from :start :outcome nil :to (returns/step-of c) :call c :path p}]}
-                     (let [[s ok?] (source-of g arg)]
+                     (let [[s ok? kind] (source-of g arg)]
                        (if ok?
-                         {:transitions (transition g p s (returns/step-of c) :call)}
+                         {:transitions (transition g p s (returns/step-of c) :call kind)}
                          (err "passes " (pr-str (shown p arg)) " to `" (returns/step-of c) "`, not the outcome value of "
                               (pr-str (shown p s)) ": " (show p)))))))
         end (cond
               (:call p) {:transitions (transition g p v :as-is :returns)}
               (:tag p)
               (let [item (when (and (vector? v) (= 2 (count v))) (second v))
-                    [s ok?] (when item (source-of g item))]
+                    [s ok? kind] (when item (source-of g item))]
                 (cond
-                  ok? {:transitions (transition g p s (:tag p) :returns)}
+                  ok? {:transitions (transition g p s (:tag p) :returns kind)}
                   s (err "returns " (pr-str (shown p v)) ", whose value is not the outcome value of " (pr-str (shown p s)))
                   (empty? calls) (err "returns " (pr-str (shown p v)) " without running a step: " (show p))
                   :else (err "returns " (pr-str (shown p v)) ", whose value is no step's outcome value: " (show p))))
