@@ -373,6 +373,43 @@ say more about a step than its outcomes only where the graph doesn't:
 - Each law kind, the step and its outcomes are checked statically: a
   step the graph lacks, an outcome the step lacks, a form given twice.
 
+### Properties over runs: never, always, once, before, after, leads-to
+
+Say what every run of the graph must do only where the graph doesn't
+already show it:
+
+```clojure
+(:require [writ.spec :refer [spec graph never always once before after leads-to]])
+
+(before validate-session fetch-profile)            ; b only after a
+(never :error (after :fetch-profile/found))        ; with a scope
+(never (fetch-profile (fn [s] (neg? (:user-id s))))) ; a value predicate
+(after (fetch-profile (fn [s] (= 1 (:user-id s)))) :done)
+(leads-to parse-request (or :done :error))
+```
+
+- Events: `step` (entering it), `:step/outcome` (`:app.payment/paid`
+  for a nested spec), `:out-key` (the run ending there), `(or e ...)`,
+  `(e pred)` (pred of the value there), `(fn [v] ...)` (any point).
+- Patterns: `(never p)`, `(never a b)` = `(never b (after a))`,
+  `(always p)` (every step entered), `(once p)`, `(before a b)`,
+  `(after a b)` (every a followed by b on finished runs), `(leads-to a
+  b)` (as after; a loop that may avoid b makes it a walked law).
+- Scope, last argument: `(globally)` (default), `(before r)`, `(after
+  q)`, `(between q r)`, `(after q :until r)`.
+- The graph decides first: a pattern no path breaks holds (a note, no
+  law); one every way to an edge breaks is a static error naming the run
+  (`pattern `g#never` ... is broken by the graph whatever the values:
+  ...`). Fix the graph or the pattern.
+- Otherwise a law `g#kind` (`g#kind.k` with several of a kind):
+  composed from `:in` where the steps compose (provable,
+  kernel-checkable), else walked (tested; cut-off runs are
+  `:inconclusive` unless already decided). A failure shows `the run:
+  step :outcome -> ... -> :out`: read the run, then fix the step whose
+  outcome breaks the pattern, or the pattern.
+- Where the steps call each other only the graph-decided patterns are
+  checked; the rest get a note.
+
 ## What to ask
 
 Code decides every case one way or another; a spec should say which way

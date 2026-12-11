@@ -34,7 +34,8 @@
             [writ.spec.graph :refer [frame-test]]
             [writ.spec.returns :as returns]
             [writ.spec.routing :as routing]
-            [writ.spec.static :refer [refines-of]]))
+            [writ.spec.static :refer [refines-of]]
+            [writ.spec.temporal :as temporal]))
 
 ;; --- the header and the form ------------------------------------------------
 
@@ -267,6 +268,22 @@
                           (str where " gives " o ", which is not an outcome of the step in the graph")))]
         err))))
 
+(defn pattern-names
+  "[name pattern] for each temporal pattern of e (writ.spec.temporal/names)."
+  [e]
+  (temporal/names (graph-name e) (:behaviour-patterns e)))
+
+(defn pattern-analysis
+  "Pattern p of e over its graph alone (writ.spec.temporal/analyze)."
+  [e p]
+  (temporal/analyze p (into {} (:behaviour-graph e)) (ffirst (:behaviour-graph e)) (complement nested?)))
+
+(defn- pattern-errors
+  "A pattern naming what the graph lacks, or one the graph breaks."
+  [e]
+  (temporal/static-errors (pattern-names e) (into {} (:behaviour-graph e)) (set (keys (:out e)))
+                          #(pattern-analysis e %)))
+
 (defn graph-errors
   "What is wrong with behaviour spec e's graph, given the target's defns,
   each a short message naming the step and the problem."
@@ -279,7 +296,8 @@
                  (nesting-errors e)
                  (nested-outcome-errors e)
                  (input-errors e)
-                 (step-law-errors e)))))
+                 (step-law-errors e)
+                 (pattern-errors e)))))
 
 ;; --- outcomes: read from the code, or given by predicates ----------------------------
 
@@ -419,7 +437,8 @@
                  (nested-outcome-errors e)
                  (input-errors e)
                  (outcomes-form-errors e)
-                 (state-errors e refs)))))
+                 (state-errors e refs)
+                 (pattern-errors e)))))
 
 ;; --- routing: where the code routes the graph, and how --------------------------------
 
@@ -529,19 +548,20 @@
   outcome of the spec."
   ([m x] (walk m x default-depth))
   ([{:keys [entry steps]} x depth]
-   (loop [s entry, x x, visits [], seen []]
+   (loop [s entry, x x, visits [], seen [], passed []]
      (let [st (get steps s)
            r (take-step st x depth)]
        (if (map? r)
-         {:visits visits :seen (conj seen [s x nil]) :cut-off (:cut-off r)}
+         {:visits visits :seen (conj seen [s x nil]) :passed passed :cut-off (:cut-off r)}
          (let [[o v res] r
                visits (conj visits [s o])
                seen (conj seen [s x (if (map? (:run st)) r res)])
+               passed (conj passed v)
                nxt (when o (get (:edges st) o))]
-           (cond (keyword? nxt) {:visits visits :seen seen :end [nxt v]}
-                 (nil? nxt) {:visits visits :seen seen}
-                 (< (count visits) depth) (recur nxt v visits seen)
-                 :else {:visits visits :seen seen :cut-off nxt})))))))
+           (cond (keyword? nxt) {:visits visits :seen seen :passed passed :end [nxt v]}
+                 (nil? nxt) {:visits visits :seen seen :passed passed}
+                 (< (count visits) depth) (recur nxt v visits seen passed)
+                 :else {:visits visits :seen seen :passed passed :cut-off nxt})))))))
 
 (def ^:dynamic *cut-offs*
   "While a law runs, an atom the walk adds each run it cut off to."
@@ -615,6 +635,39 @@
                          (dissoc :counterexample :detail))
       :else r)))
 
+;; --- temporal patterns over walked runs ----------------------------------------------
+
+(defn- walk-from
+  "The walk of spec-ns's graph from x, cut off at depth, each step named
+  in fs, by name, run as its fn there."
+  ([spec-ns x depth] (walk-from spec-ns x depth {}))
+  ([spec-ns x depth fs]
+   (walk (reduce (fn [m [s f]] (assoc-in m [:steps (symbol s) :run] f))
+                 (machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{})
+                 fs)
+         x depth)))
+
+(defn run-shown
+  "The run of spec-ns's graph from x as it reads: each step and its
+  outcome, then the outcome of the spec it ends in."
+  [spec-ns x depth]
+  (temporal/show-walk (walk-from spec-ns x depth) depth))
+
+(defn pattern-holds?
+  "In a law: does the run of spec-ns's graph from x, each step named in
+  fs run as its fn there, meet its pattern nm?  A run cut off at depth
+  that no continuation would decide throws, and the law is
+  inconclusive; a run stopped by a result in none of its step's
+  outcomes breaks that step's laws, not this one, unless it already
+  broke the pattern (writ.spec.temporal/walk-verdict)."
+  [spec-ns nm x depth fs]
+  (let [w (walk-from spec-ns x depth fs)
+        p (some (fn [[n p]] (when (= nm n) p)) (pattern-names (get @registry (symbol spec-ns))))
+        v (temporal/walk-verdict p w #(try ((pred-fn (symbol spec-ns) %1) %2) (catch Throwable _ false)))]
+    (when (and (= :inconclusive v) (:cut-off w))
+      (throw (ex-info (cut-off-message x depth (:cut-off w)) {:writ/cut-off true})))
+    (not= :violated v)))
+
 ;; --- the laws ----------------------------------------------------------------------
 
 (defn- entry-type
@@ -676,8 +729,8 @@
   it, test the result for o, pass on its value."
   [{:keys [preds pairs]} from o]
   (if-let [p (get-in preds [from o])]
-    {:from from :run (fn [r] (pred-fn-form p r)) :value identity}
-    {:from from :run (fn [r] (tag-test [o] r)) :value (fn [r] (value-form (get pairs from) r))}))
+    {:from from :o o :run (fn [r] (pred-fn-form p r)) :value identity}
+    {:from from :o o :run (fn [r] (tag-test [o] r)) :value (fn [r] (value-form (get pairs from) r))}))
 
 (defn- show-closed [p] (routing/show p))
 
@@ -737,7 +790,7 @@
         :when (= t step)
         h (if (chained? ctx from)
             (distinct (code-hops ctx from step))
-            [(outcome-hop ctx from o)])]
+            [(assoc (outcome-hop ctx from o) :to t)])]
     h))
 
 (defn- passes-on?
@@ -1131,6 +1184,62 @@
         [closure] (step-props spec-ns ctx step r depth)]
     (step-law-laws spec-ns ctx depth step edges r closure)))
 
+;; --- temporal patterns: the laws for what the values decide ----------------------------
+;;
+;; A pattern the graph neither keeps nor breaks (pattern-analysis) is a
+;; law.  Where every step a run may break it at has a finite set of paths
+;; from the first step, as the step laws compose, the law runs each path
+;; with the pattern's monitor beside it: the monitor is stepped as the law
+;; is made, a predicate on a value becomes a test of that value, and the
+;; law asks that no edge the path takes breaks the pattern.  It names the
+;; target's fns and the spec's predicates only, so it may be proved and
+;; the kernel can check it.  Where a loop or a nested spec leads to such a
+;; step, or leads-to may wait round a loop, the law walks runs instead.
+
+(defn- paths-to
+  "The paths from the first step to s, for a pattern law: {:paths [..]}
+  or {:walk why}."
+  [ctx s]
+  (let [entry (ffirst (:behaviour-graph (:e ctx)))
+        r (cond (nested? s) {:walk (str "a run may break it at `" s "`, a nested spec")}
+                (= s entry) (if-let [c (loop-into ctx s)]
+                              {:walk (str "a loop leads to `" s "`, " (str/join " -> " c))}
+                              {:paths [[]]})
+                :else (paths-into ctx s))]
+    (cond (:none r) {:walk (:none r)}
+          (and (:walk r) (not (nested? s)) (not= s entry)) {:walk (str "a run may break it at `" s "`, and " (:walk r))}
+          (some #(some (complement :o) %) (:paths r)) {:walk "the steps call each other"}
+          :else r)))
+
+(defn- pattern-env
+  "What writ.spec.temporal makes e's pattern laws from, ctx's."
+  [{:keys [e] :as ctx}]
+  {:named (pattern-names e) :analysis-of #(pattern-analysis e %) :graph (into {} (:behaviour-graph e))
+   :entry (ffirst (:behaviour-graph e)) :paths-to #(paths-to ctx %) :chained? (any-chained? ctx)
+   :in-type (entry-type e) :hop-of #(outcome-hop ctx %1 %2) :nested? nested?
+   :pred-form #(apply-pred %1 [%2] 1)})
+
+(defn pattern-readings
+  "How each temporal pattern of ctx's spec is checked (writ.spec.temporal/readings)."
+  [ctx]
+  (temporal/readings (pattern-env ctx)))
+
+(defn pattern-obligations
+  "An obligation for each temporal pattern of e: its id, and what the
+  graph alone makes of it."
+  [e]
+  (for [[nm p] (pattern-names e)]
+    {:id (temporal/oid (graph-name e) nm) :law (symbol nm)
+     :text (temporal/obligation-text p (try (pattern-analysis e p) (catch Throwable _ {:verdict :law})))}))
+
+(defn- pattern-laws
+  "The laws of ctx's patterns the values decide: composed from :in, or
+  walking runs from it, each at most depth steps."
+  [spec-ns {:keys [e gname] :as ctx} depth]
+  (temporal/laws (pattern-readings ctx) gname (entry-type e) {:spec spec-ns :depth depth}
+                 (fn [nm] (list `pattern-holds? (str spec-ns) nm 'in depth
+                                (into {} (for [st (sort (step-fns e))] [(str st) st]))))))
+
 (defn- law-ctx
   "What behaviour spec e's laws are made from: its graph, the target's
   lowered defns, the predicates and the routing."
@@ -1164,7 +1273,8 @@
                note)
              (for [{:keys [path why]} (:open (:routing ctx))]
                (str "`" (:fn (:routing ctx)) "` takes a path whose route writ cannot check, " why ": "
-                    (routing/show path))))))))
+                    (routing/show path)))
+             (keep temporal/note (pattern-readings ctx)))))))
 
 (defn- route-laws
   "The laws the routing leaves to them (writ.spec.routing): for every
@@ -1239,7 +1349,8 @@
                                    (:laws (nested-laws spec-ns ctx depth entry))
                                    (step-laws spec-ns ctx depth entry))]
                          law)
-                       (route-laws ctx)))
+                       (route-laws ctx)
+                       (pattern-laws spec-ns ctx depth)))
          shown (mapv #(assoc % :shown shown)))))))
 
 ;; --- what check reads of the code, for check and for the plan ------------------------
@@ -1261,6 +1372,15 @@
           :else {:errors [] :open (vec (:open reading)) :routing routed :defns defns})))
 
 ;; --- the plan: what check reads, gathered for writ.spec.behaviour-plan -----------------
+
+(defn- pattern-plan
+  "Each temporal pattern of e as the plan shows it: {:name :form :how
+  :why :run}, read with ctx when there is code, else by the graph alone."
+  [e ctx]
+  (temporal/plan-items (if ctx
+                         (pattern-readings ctx)
+                         (temporal/readings {:named (pattern-names e)
+                                             :analysis-of #(try (pattern-analysis e %) (catch Throwable _ {:verdict :law}))}))))
 
 (defn- graph-loops
   "The loops of e's graph, each [cycle passes?]: passes? when every edge
@@ -1297,7 +1417,8 @@
   and nothing run: {:gname :depth :errors [msg] :no-code? :defns :routing
   :steps [{:step :i :nested? :edges :reach (reach-of) :laws :items (the
   step law items by name) :notes :chained? :run-outcomes}] :graph-loops
-  [[cycle passes?]] :code-loops [[fn (returns/loop-bound)]]}.  With no
+  [[cycle passes?]] :code-loops [[fn (returns/loop-bound)]] :patterns
+  [{:name :form :how :why :run}]}.  With no
   code, or static errors, the steps carry no reach and no laws."
   [spec-ns e]
   (let [defn-names (try (set (keys (returns/target-defns (:target e)))) (catch Throwable _ nil))
@@ -1313,6 +1434,7 @@
      :route-laws (when ctx (mapv :name (route-laws ctx)))
      :steps (mapv #(describe-step spec-ns e ctx depth %) (map-indexed vector (:behaviour-graph e)))
      :graph-loops (graph-loops e ctx)
+     :patterns (pattern-plan e ctx)
      :code-loops (vec (for [f loop-fns
                             :let [b (returns/loop-bound (:target e) f (:defns cr))]
                             :when b]
