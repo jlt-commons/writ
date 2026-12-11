@@ -11,5 +11,4 @@
 (refine Open [s (Tuple Keyword Int)] (and (= :Open (first s)) (<= 0 (second s)) (<= (second s) 2)))
 (refine Done [s (Tuple Keyword Int)] (and (= :Done (first s)) (zero? (second s))))
 
-(graph shelf
-  {:start [Open [:Open 0]]})
+(graph {:start [Open [:Open 0]]})

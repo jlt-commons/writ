@@ -8,7 +8,7 @@
 
 (refine N Int)
 
-(graph signs {})
+(graph {:name signs})
 
 (law a-positive-is-1 (forall [n Nat] (= 1 (sign (inc n)))))
 (law a-negative-is-minus-1 (forall [n Nat] (= -1 (sign (- -1 n)))))

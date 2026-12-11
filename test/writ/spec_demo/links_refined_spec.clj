@@ -12,7 +12,7 @@
 
 (refine Added (Tuple Links String))
 
-(graph store {})
+(graph {:name store})
 
 (law add-keeps-the-url
   (forall [links Links, url String]

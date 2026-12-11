@@ -15,7 +15,7 @@
 
 (refine Red (Tuple Keyword Nat))
 
-(graph signal {})
+(graph {})
 
 (law a-light-counts-up-while-it-shows
   (forall [l Green] (=> (< (second l) GREEN) (= (tick l) [:Green (inc (second l))]))))

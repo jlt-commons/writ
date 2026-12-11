@@ -10,7 +10,7 @@
 (refine Age Nat)
 (refine Answer Keyword)
 
-(graph door {})
+(graph {:name door})
 
 (law a-non-member-stays-out (forall [age Nat] (= :out (admit age false))))
 (law an-adult-member-comes-in (forall [age Nat] (=> (<= 18 age) (= :in (admit age true)))))

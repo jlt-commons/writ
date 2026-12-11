@@ -17,7 +17,7 @@
 
 (refine W Waits)
 
-(graph desk {})
+(graph {:name desk})
 
 (law joining-puts-the-member-last
   (forall [w Waits, t Nat, m Nat]

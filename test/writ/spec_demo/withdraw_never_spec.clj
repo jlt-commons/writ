@@ -10,7 +10,7 @@
 
 (refine Balance Nat)
 
-(graph withdrawing {})
+(graph {:name withdrawing})
 
 (fails withdraw :Zero (fn [bal amt] (zero? amt)))
 (fails withdraw :Broke (fn [bal amt] (and (zero? amt) (< bal 3))))

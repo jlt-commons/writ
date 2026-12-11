@@ -4,7 +4,7 @@
   forgot that the options screen needs a way back. The code does neither,
   so it fails the table too; the point here is what writ says about the
   table itself."
-  (:require [writ.spec :refer [spec data ann machine]]))
+  (:require [writ.spec :refer [spec data ann graph never before]]))
 
 ;; it is meant to fail, so a test runner does not check it
 (spec screens.core {:test false})
@@ -14,15 +14,12 @@
 
 (ann next-screen [Screen Event -> Screen])
 
-(machine screens
-  {:step next-screen
-   :start [:Logo]
-   :transitions {[:Logo]     {[:Timeout] [:Title]}
-                 [:Title]    {[:Confirm] [:Gameplay], [:Configure] [:Options]}
-                 [:Gameplay] {[:Pause] [:Paused], [:Finish] [:Ending]}
-                 [:Paused]   {[:Pause] [:Gameplay], [:Back] [:Gameplay], [:Quit] [:Logo]}
-                 [:Ending]   {[:Confirm] [:Title]}}
-   :final [[:Title]]
-   :never [[[:Title] [:Logo]]]
-   :before [[[:Gameplay] [:Ending]]
-            [[:Title] [:Gameplay]]]})
+(graph {:name screens, :step next-screen, :final [[:Title]]}
+  [:Logo]     {[:Timeout] [:Title]}
+  [:Title]    {[:Confirm] [:Gameplay], [:Configure] [:Options]}
+  [:Gameplay] {[:Pause] [:Paused], [:Finish] [:Ending]}
+  [:Paused]   {[:Pause] [:Gameplay], [:Back] [:Gameplay], [:Quit] [:Logo]}
+  [:Ending]   {[:Confirm] [:Title]})
+(never [:Title] [:Logo])
+(before [:Gameplay] [:Ending])
+(before [:Title] [:Gameplay])

@@ -11,6 +11,6 @@
 
 (ann add-hits [Hits Nat -> Hits])
 
-(graph hits {})
+(graph {})
 
 (law adding-adds (forall [h Hits, n Nat] (= (+ (:count h) n) (:count (add-hits h n)))))

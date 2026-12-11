@@ -15,7 +15,7 @@
 
 (refine Unsorted (List Nat))
 
-(graph sorting {})
+(graph {:name sorting})
 
 (law permutation (forall [x Nat, xs (List Nat)] (= (occurrences x (isort xs)) (occurrences x xs))))
 (law insert-keeps-sorted (forall [x Nat, xs (List Nat)] (=> (ascending? xs) (ascending? (insert x xs)))))

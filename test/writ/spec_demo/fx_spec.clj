@@ -14,7 +14,7 @@
 (refine Raw String)
 (refine Response (Tuple Keyword String))
 
-(graph request {})
+(graph {:name request})
 
 (effects shell/serve #{:io})
 (effects shell/serve-counted #{:io :state})

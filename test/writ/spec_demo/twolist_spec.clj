@@ -15,5 +15,4 @@
 
 (refine Q {:front (Vec Nat), :back (Vec Nat)})
 
-(graph queue
-  {:model {:view items, :steps {enqueue put, dequeue take-one}}})
+(graph {:name queue, :model {:view items, :steps {enqueue put, dequeue take-one}}})

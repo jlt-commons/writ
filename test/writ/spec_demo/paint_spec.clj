@@ -9,7 +9,7 @@
 
 (refine Tins Nat)
 
-(graph g {})
+(graph {:name g})
 
 (law a-circle-takes-one-more
   (forall [n Nat] (= (inc (writ.spec-demo.shape/area [:circle n])) (tins [:circle n]))))

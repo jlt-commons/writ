@@ -13,7 +13,7 @@
 
 (refine Pats (Vec Pattern))
 
-(graph walk {})
+(graph {})
 
 (def pair [:Cons [:Lit :a] [:Cons [:Bind 'x] [:Nil]]])
 

@@ -13,7 +13,7 @@
 
 (refine Raw String)
 
-(graph slugging {})
+(graph {:name slugging})
 
 (law cleaning-twice-is-cleaning-once
   (forall [s String] (= (clean (clean s)) (clean s))))

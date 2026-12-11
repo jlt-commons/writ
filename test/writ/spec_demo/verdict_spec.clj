@@ -24,7 +24,7 @@
 (ann keep-if [All 'small? -> Small]
   {:tested "a vector of unknown length is outside the prover"})
 
-(graph keeping {})
+(graph {:name keeping})
 
 ;; proved over every value of any type, through a call into another namespace
 (law permanent-always-restarts (forall [r Any] (restart? :permanent r)))

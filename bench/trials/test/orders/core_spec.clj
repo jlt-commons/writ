@@ -1,7 +1,7 @@
 (ns orders.core-spec
   "The contract for orders.core: an order moves from cart to delivered, or
   is cancelled before it ships, and money only moves the way the steps say."
-  (:require [writ.spec :refer [spec ann law graph refine]]))
+  (:require [writ.spec :refer [spec ann law graph refine never]]))
 
 (spec orders.core)
 
@@ -42,10 +42,8 @@
    :when (fn [o amt] (and (pos? amt) (<= (+ amt (:refunded o)) (:paid o))))})
 (ann balance [Order -> Int])
 
-(graph order
-  {:final [Delivered Cancelled]
-   :never [[Shipped Cancelled]]
-   :start [Cart {:status :cart, :total 30, :paid 0, :refunded 0}]})
+(graph {:name order, :final [Delivered Cancelled], :start [Cart {:status :cart, :total 30, :paid 0, :refunded 0}]})
+(never Shipped Cancelled)
 
 ;; a step taken from a state the graph gives it no edge from changes nothing
 

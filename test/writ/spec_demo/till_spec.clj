@@ -12,10 +12,7 @@
   {:by #{:clerk :owner}
    :when (fn [t u amt] (and (pos? amt) (<= amt 100)))})
 
-(graph till
-  {:actors {:type User, :role :role}
-   :final [Open]
-   :start [Open [:Open 0]]})
+(graph {:actors {:type User, :role :role}, :final [Open], :start [Open [:Open 0]]})
 
 (law paying-in-adds-the-amount
   (forall [t Open, u User, n Nat]

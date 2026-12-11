@@ -21,15 +21,15 @@
 
 ;; --- invariants and runs ----------------------------------------------------------
 
-(deftest an-invariant-must-name-a-graph-of-the-spec
+(deftest an-at-must-name-a-state-of-the-graph
   (let [r (spec/check 'writ.spec-demo.gauge-stray-spec {:seed 42})]
     (is (not (:ok r)))
-    (is (has? r "invariant `gauges :hot` names a graph the spec does not have"))))
+    (is (has? r "`(at Lukewarm ...)` names no state of graph `gauge`"))))
 
 (deftest an-invariant-the-state-already-says-is-vacuous
   (let [r (spec/check 'writ.spec-demo.gauge-vacuous-spec {:seed 42})]
     (is (not (:ok r)))
-    (is (has? r "invariant `gauge :hot` is vacuous"))))
+    (is (has? r "`(at Hot ...)` is vacuous"))))
 
 (deftest runs-must-reach-every-final-state
   (let [r (spec/check 'writ.spec-demo.gauge-shallow-spec {:seed 42})]

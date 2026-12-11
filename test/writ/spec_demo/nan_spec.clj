@@ -10,7 +10,7 @@
 
 (refine X Any!)
 
-(graph passing {})
+(graph {:name passing})
 
 (law a-wrap-holds-its-value
   (forall [x Any!] (same (wrap x) [:v x])))

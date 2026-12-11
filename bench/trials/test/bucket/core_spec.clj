@@ -19,9 +19,7 @@
 
 (refine Taken (Tuple Bool Bucket))
 
-(graph limiter
-  {:runs 30
-   :start [Bucket {:tokens 10, :last 0}]})
+(graph {:name limiter, :runs 30, :start [Bucket {:tokens 10, :last 0}]})
 
 (defn after
   "d whole intervals and r ms after b's last refill."

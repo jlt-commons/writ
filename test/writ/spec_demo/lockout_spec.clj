@@ -11,7 +11,7 @@
 
 (refine Store (Map String Account))
 
-(graph accounts {})
+(graph {:name accounts})
 
 (law an-unknown-user-changes-nothing
   (forall [s (Map String Account), u String, p String]

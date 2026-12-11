@@ -10,7 +10,7 @@
 (refine Out String)
 (refine Raw String)
 
-(graph slugging {})
+(graph {:name slugging})
 
 (law cleaning-keeps-the-length
   (forall [s String] (= (count (clean s)) (count s))))

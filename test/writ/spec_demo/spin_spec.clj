@@ -13,6 +13,4 @@
 (refine B    [s (Tuple Keyword Int)] (= :B (first s)))
 (refine Done [s (Tuple Keyword Int)] (= :Done (first s)))
 
-(graph spin
-  {:final [Done]
-   :start A})
+(graph {:final [Done], :start A})

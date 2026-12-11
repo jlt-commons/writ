@@ -14,7 +14,7 @@
 (refine Counts (Map Nat Nat))
 (refine Xs (List Nat))
 
-(graph tallying {})
+(graph {:name tallying})
 
 (law every-value-is-counted
   (forall [xs (List Nat)] (= (count xs) (apply + (vals (tally xs))))))

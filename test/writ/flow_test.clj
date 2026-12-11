@@ -1,5 +1,5 @@
 (ns writ.flow-test
-  "`flow`: how data moves through a fn.  Each chain says a value reaches a
+  "`calls` with chains (once `flow`): how data moves through a fn.  Each chain says a value reaches a
   step: a parameter, or what a step returns, is passed (maybe through
   other calls) to the next step, and the last may be the fn's result.
   The check reads the fn's source, so code that calls every layer the
@@ -56,12 +56,15 @@
               (:calls fl)))))
 
 (deftest a-flow-form-is-checked-when-it-is-read
-  (is (str/includes? (expansion-error '(writ.spec/flow handle [s] [s]))
+  (is (str/includes? (expansion-error '(writ.spec/calls handle [s] [s]))
                      "a chain needs at least two links"))
-  (is (str/includes? (expansion-error '(writ.spec/flow handle [s] [:result s]))
+  (is (str/includes? (expansion-error '(writ.spec/calls handle [s] [:result s]))
                      "`:result` can only end a chain"))
-  (is (str/includes? (expansion-error '(writ.spec/flow handle s [s normalize]))
-                     "(flow f [param ...] [link link ...] ...)")))
+  (is (str/includes? (expansion-error '(writ.spec/calls handle s [s normalize]))
+                     "(calls f [param ...] [link link ...] ...)"))
+  (is (str/includes? (expansion-error '(writ.spec/flow handle [s] [s normalize :result]))
+                     "docs/migrating-to-behaviour-graphs.md")
+      "the retired form says where it went"))
 
 (deftest a-flow-names-only-params-and-fns
   (let [r (spec/check 'writ.spec-demo.flow-unknown-spec {:seed 42})]

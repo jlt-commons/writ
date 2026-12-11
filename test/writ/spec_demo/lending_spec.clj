@@ -16,7 +16,7 @@
 
 (refine Answer Bool)
 
-(graph desk {})
+(graph {:name desk})
 
 (law owing-less-than-the-block-may-borrow
   (forall [m Member] (= (may-borrow? m) (< (:fines m) 500))))

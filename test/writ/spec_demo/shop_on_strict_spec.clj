@@ -9,7 +9,7 @@
 (refine Accounts (Map String String))
 (refine Paid Nat)
 
-(graph shopping {})
+(graph {:name shopping})
 
 (law a-wrong-password-pays-nothing
   (forall [accounts (Map String String), user String, password String, total Nat]

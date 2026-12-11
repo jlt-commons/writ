@@ -9,7 +9,7 @@
 
 (refine Showing (Tuple Light Nat))
 
-(graph light {})
+(graph {})
 
 (law a-light-holds-for-three-ticks
   (forall [n Nat] (= [[:Red] (inc n)] (tick [[:Red] n]))))

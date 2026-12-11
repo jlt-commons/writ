@@ -12,7 +12,7 @@
 
 (refine Prog (Vec Instr))
 
-(graph g {})
+(graph {:name g})
 
 (law a-number-is-pushed (forall [n Int] (= [[:push n]] (compile-expr [:num n]))))
 

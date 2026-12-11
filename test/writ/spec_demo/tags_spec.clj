@@ -11,7 +11,7 @@
 
 (refine Items (Vec Item))
 
-(graph tagging {})
+(graph {:name tagging})
 
 (law one-tag-per-item (forall [xs (Vec Item)] (= (count xs) (count (tag xs)))))
 

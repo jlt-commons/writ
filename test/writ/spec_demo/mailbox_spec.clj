@@ -20,7 +20,7 @@
 
 (ann scan [Mailbox (Vec Any) 'yes Nat -> (Or Missed Taken)])
 
-(graph receive {})
+(graph {:name receive})
 
 ;; no clauses: clause-of opens on its empty clause list, whatever the message
 (law nothing-matches

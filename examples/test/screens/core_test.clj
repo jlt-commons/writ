@@ -12,7 +12,7 @@
 (deftest the-screen-flow-follows-its-table
   (let [r (spec/check 'screens.core-spec)]
     (is (:ok r) (:message r))
-    (is (str/includes? (:message r) "machine `screens`: 42 transitions checked"))))
+    (is (str/includes? (:message r) "graph `screens`: 42 transitions checked"))))
 
 (deftest back-must-resume-not-quit
   (let [m (first (:machines (check 'screens.broken.back-quits)))]
@@ -36,7 +36,7 @@
                               "[:Gameplay] -[:Pause]-> [:Paused] -[:Quit]-> [:Logo]"))))))
 
 (deftest the-table-draws-as-a-state-diagram
-  (let [d (spec/mermaid 'screens.core-spec {:machine 'screens})]
+  (let [d (spec/mermaid 'screens.core-spec {:graph 'screens})]
     (is (str/includes? d "[*] --> Logo"))
     (is (str/includes? d "Paused --> Title : Quit"))
     (is (str/includes? d "Title --> [*]"))))

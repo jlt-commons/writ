@@ -139,7 +139,37 @@
             (assoc law :raw-prop raw :pending (ex-message e))
             (throw (ex-info (str (ex-message e) ", in law `" (:name law) "`") (ex-data e)))))))))
 
-(declare derive-graph members)
+(declare derive-graph members state-name)
+
+(defn default-graph-name
+  "The name of a state graph that gives none: its target's last part."
+  [e]
+  (symbol (last (str/split (str (:target e)) #"\."))))
+
+(defn- value-state? [x] (not (symbol? x)))
+
+(defn- value-machines
+  "The graphs of spec e whose states are values, each [name m] with m
+  {:step :start :transitions :final :never :before :states :events}, the
+  `never` and `before` of values each going to every such graph that has
+  both its states; and the errors of those that name a state no such
+  graph has."
+  [e]
+  (let [gs (vec (for [[nm m] (:value-graphs e)] [nm m]))
+        states-of (fn [{:keys [start transitions final states]}]
+                    (set (concat [start] (keys transitions) (mapcat vals (vals transitions)) final states)))
+        rules (filter (fn [[_ a b]] (and (value-state? a) (value-state? b))) (:state-rules e))
+        errs (for [[k a b] rules
+                   :when (not-any? (fn [[_ m]] (every? (states-of m) [a b])) gs)]
+               (str "`(" (name k) " " (pr-str a) " " (pr-str b) ")` names a state no `graph` of values has"))]
+    [(mapv (fn [[nm m]]
+             (let [st (states-of m)
+                   mine (fn [kind] (vec (for [[k a b] rules :when (and (= kind k) (st a) (st b))] [a b])))]
+               [nm (cond-> m
+                     (seq (mine :never)) (assoc :never (mine :never))
+                     (seq (mine :before)) (assoc :before (mine :before)))]))
+           gs)
+     (vec errs)]))
 
 (defn- join-sigs
   "One signature for a fn of several ann clauses: at each position the
@@ -185,14 +215,19 @@
                              [f (cond-> (join-sigs sigs)
                                   (< 1 (count typed)) (assoc :clauses (vec typed)))])))
         e (update e :laws (fn [ls] (mapv #(if (:pending %) (resolve-law % (:anns e)) %) ls)))]
-    (try (let [g (derive-graph e)]
-           (assoc e :graphs (if g [g] []) :graph-error nil))
+    (try (let [g (derive-graph e)
+               ;; an `at` of a type is an invariant of that state of the graph
+               invs (vec (for [[t b p] (:state-ats e)]
+                           [(or (first g) (default-graph-name e)) (state-name t) b p t]))
+               [machines errs] (value-machines e)]
+           (when (seq errs) (fail! (str/join "\n" errs)))
+           (assoc e :graphs (if g [g] []) :graph-error nil :invariants invs :machines machines))
          (catch clojure.lang.ExceptionInfo x
-           (assoc e :graphs [] :graph-error (ex-message x))))))
+           (assoc e :graphs [] :graph-error (ex-message x) :machines [])))))
 
 (def ^:private appended
   "Registry kinds that each append the value to a vector of the entry."
-  {:calls :calls :flow :flows :machine :machines :invariant :invariants
+  {:calls :calls :flow :flows :value-graph :value-graphs :state-rule :state-rules :state-at :state-ats
    :loop-spec :loop-specs :question :questions :assume-law :assumptions :reject :rejects
    :effects :effects :fake :fakes :shell-law :shell-laws :fault :faults :recorded :recordings :runner :runners
    :outcomes :behaviour-outcomes :step-law :behaviour-step-laws :pattern :behaviour-patterns})
@@ -285,7 +320,8 @@
   (swap! registry update spec-ns
          (fn [e]
            (cond-> (register-one e k v)
-             (contains? #{:clause :graph-rules :refine :brand :data} k) rederive)))
+             (contains? #{:clause :graph-rules :refine :brand :data :value-graph :state-rule :state-at} k)
+             rederive)))
   nil)
 
 (def ^:dynamic *unprobed*
@@ -733,21 +769,25 @@
   step, and its graph rules; nil when it has neither."
   [e]
   (let [rules-entry (:graph-rules e)]
-    (when (or rules-entry (seq (:clauses e)))
+    (when (or rules-entry (seq (:clauses e)) (seq (:state-ats e))
+              (some (fn [[_ a b]] (and (symbol? a) (symbol? b))) (:state-rules e)))
       (let [decl (-> (set (map :name (concat (:refines e) (:writ.spec/uses-refines e))))
                      (into (map second (concat (:data e) (:writ.spec/uses-data e)))))
             b (graph-builder decl)]
         (doseq [[f c] (step-clauses e decl)] (add-step! b f c))
         (add-projections! e b)
         (let [;; unnamed, the graph takes its target's name
-              [nm rules] (or rules-entry [(symbol (last (str/split (str (:target e)) #"\."))) {}])
+              [nm rules] (or rules-entry [(default-graph-name e) {}])
+              ;; a `never` or `before` of types is a rule of this graph
+              type-rules (filter (fn [[_ a b]] (and (symbol? a) (symbol? b))) (:state-rules e))
+              rules (reduce (fn [r [k a b]] (update r k (fnil conj []) [a b])) rules type-rules)
               rules (resolve-rules nm rules b)
               m (cond-> (assoc rules :states @(:states b) :edges @(:edges b))
                   (seq @(:tested b)) (update :tested merge @(:tested b)))
               m (by->when (str "`graph " nm "`") m)]
           (validate-graph! nm m)
           ;; anns of no step and no graph form: no graph
-          (when (or rules-entry (seq (:edges m)))
+          (when (or rules-entry (seq type-rules) (seq (:state-ats e)) (seq (:edges m)))
             [nm m]))))))
 
 (def ^:private strategies #{:symbolic :induction :rewriting})

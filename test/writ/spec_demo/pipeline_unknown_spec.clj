@@ -9,7 +9,7 @@
 (refine Raw String)
 (refine Response (Tuple Keyword String))
 
-(graph request {})
+(graph {:name request})
 
 (calls handle [normalise respond])
 (calls render [respond])

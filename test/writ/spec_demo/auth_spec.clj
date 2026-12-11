@@ -16,7 +16,7 @@
 (refine Creds (Map String String))
 (refine Paid Nat)
 
-(graph auth {})
+(graph {})
 
 (law the-right-password-authenticates
   (forall [accounts (Map String String), user String]

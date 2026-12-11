@@ -15,7 +15,6 @@
 
 (refine Raw String)
 
-(graph dashing
-  {:final [Dashed]})
+(graph {:name dashing, :final [Dashed]})
 
 (law same-length (forall [s String] (= (count s) (count (dashes s)))))

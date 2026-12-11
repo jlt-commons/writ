@@ -900,10 +900,7 @@
            contras e assumed graph-results level machine-results per-fn publics anns named-only?
            kernel-summary unsaid effect-results shell-results recorded-results runner-results] :as state}]
   (let [graphless (and (empty? (:graphs e)) (empty? (:machines e)))
-        problems (into (vec (for [[g st] (:invariants e)
-                                  :when (not-any? #(= g (first %)) (:graphs e))]
-                              (str "invariant `" g " " st "` names a graph the spec does not have")))
-                       (concat (:failed imports) (:failed interfaces)))]
+        problems (vec (concat (:failed imports) (:failed interfaces)))]
     (cond-> (assoc base :laws results :gaps gaps :calls call-results :flows flow-results
                    :uses (:report imports)
                    :interfaces (vec (:report interfaces))

@@ -12,7 +12,7 @@
 
 (refine Unsorted (List Nat))
 
-(graph sorting {})
+(graph {:name sorting})
 
 ;; restates itself: true whatever isort does
 (law sort-refl (forall [xs (List Nat)] (= (isort xs) (isort xs))))

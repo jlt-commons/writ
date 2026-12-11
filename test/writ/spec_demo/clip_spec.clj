@@ -16,7 +16,7 @@
 
 (refine Digit [d Int] (<= 0 d 9))
 
-(graph digits {})
+(graph {:name digits})
 
 (law taking-all-of-a-short-list
   (forall [xs (List Nat)] (= (count xs) (count (take-upto xs (count xs))))))

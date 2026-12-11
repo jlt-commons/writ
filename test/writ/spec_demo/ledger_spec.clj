@@ -21,7 +21,7 @@
 
 (refine L Ledger)
 
-(graph books {})
+(graph {:name books})
 
 (law a-deposit-adds-to-the-balance
   (forall [l Ledger, a Nat, n Int]

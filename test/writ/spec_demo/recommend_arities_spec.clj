@@ -21,4 +21,4 @@
 
 (refine Items (List Nat))
 
-(graph walking {})
+(graph {:name walking})

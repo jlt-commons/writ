@@ -15,7 +15,7 @@
 ;; a draft: the ball goes on being a ball, and nothing more is said here
 (refine Ball (Tuple Int Int Int Int))
 
-(graph ball {})
+(graph {:name ball})
 
 (defn court-paddle [y] (mod y (inc (- H PH))))
 

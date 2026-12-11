@@ -11,7 +11,7 @@
 (refine Count Int)
 (refine Status Keyword)
 
-(graph reading {})
+(graph {:name reading})
 
 (law zero-is-decided-by-the-eof-flag
   (forall [e Bool] (= (classify-read 0 e) (if e :eof :idle))))

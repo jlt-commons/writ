@@ -10,7 +10,7 @@
 
 (refine N Nat)
 
-(graph dividing {})
+(graph {:name dividing})
 
 (law half-halves (forall [n Nat] (= (half n) (quot n 2))))
 (law parity-is-mod-2 (forall [n Nat] (= (parity n) (mod n 2))))

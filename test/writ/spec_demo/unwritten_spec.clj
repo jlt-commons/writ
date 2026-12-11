@@ -13,7 +13,7 @@
 (refine P Price)
 (refine Q Nat)
 
-(graph pricing {})
+(graph {:name pricing})
 
 (law the-price (forall [q Nat] (=> (pos? q) (= (price q) (* 3 q)))))
 

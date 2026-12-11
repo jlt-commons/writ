@@ -12,7 +12,7 @@
   three live neighbours. `packed` folds a generated world into a 6x6 box,
   and one law, tested on crowded worlds, compares whole generations with
   a model of the rule, so a broken rule is caught with a small world."
-  (:require [writ.spec :refer [spec ann refine graph flow law]]))
+  (:require [writ.spec :refer [spec ann refine graph law calls]]))
 
 (spec life.core {:require :proved})
 
@@ -27,10 +27,10 @@
 (refine Cell (Tuple Int Int))
 (refine World (Set (Tuple Int Int)))
 
-(graph life {})
+(graph {:name life})
 
 ;; a step looks at the live cells and the cells around them
-(flow step [world] [world neighbours :result])
+(calls step [world] [world neighbours :result])
 
 ;; --- the rule, cell by cell ------------------------------------------------------
 

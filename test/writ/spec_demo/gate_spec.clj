@@ -12,7 +12,7 @@
 (refine Age Nat)
 (refine Verdict Keyword)
 
-(graph door {})
+(graph {:name door})
 
 (law strangers-stay-out (forall [age Nat] (= :out (admit age false))))
 

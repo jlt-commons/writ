@@ -11,7 +11,7 @@
 (refine R Scan)
 (refine Xs (Vec Any))
 
-(graph finding {})
+(graph {:name finding})
 
 (law a-find-is-a-match
   (forall [xs (Vec Any), k Any]

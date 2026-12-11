@@ -18,10 +18,10 @@
 (refine Shipped   [o (Tuple Keyword Nat)] (and (= :shipped (first o)) (pos? (second o))))
 (refine Cancelled [o (Tuple Keyword Nat)] (and (= :cancelled (first o)) (pos? (second o))))
 
-(graph checkout
-  {:final [Shipped Cancelled]
-   :runs 3
-   :start [Placed [:placed 437]]})
+(graph {:name checkout
+        :final [Shipped Cancelled]
+        :runs 3
+        :start [Placed [:placed 437]]})
 
 (law shipping-keeps-the-total (forall [o Paid] (= (second (ship o)) (second o))))
 (law cancelling-keeps-the-total
