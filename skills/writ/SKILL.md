@@ -497,6 +497,40 @@ say more about a step than its outcomes only where the graph doesn't:
 - Each law kind, the step and its outcomes are checked statically: a
   step the graph lacks, an outcome the step lacks, a form given twice.
 
+### State vars: vars
+
+Steps that share atoms, refs or volatiles declare them, each with the
+shape of its value; then the laws range over them:
+
+```clojure
+(:require [writ.spec :refer [spec graph vars ensures changes at]])
+
+(vars {cash Nat, sales Nat})
+(ensures take-cash {:paid (fn [s s' v v'] (= (:cash v') (+ (:cash v) (:amount s))))})
+(changes take-cash {:paid [:drawer cash sales]})   ; keys and the vars it may update
+(at give-cash (fn [s v] (pos? (:cash v))))         ; v: the vars as the step is entered
+```
+
+- `v`/`v'` are maps of the vars' values keyed by name (`:cash`),
+  before and after the step. Without `vars`, a 4-arity `ensures` or a
+  2-arity `at` is a static error.
+- Declare every atom/ref/volatile the target holds; an undeclared one,
+  a name that is no reference, an agent or a value not of its shape is
+  an error. Each var is drawn from its shape for every law and put back
+  after. `g:step:vars`: a step that updates a var leaves it of its shape.
+- A frame must name every var the step's code updates (static error
+  otherwise). Updates are read through the call graph; code writ can't
+  read (a var used as a value, a fn literal or loop over one) is noted
+  in the report and gets no kernel check.
+- `all` branches may share a var only to read it; an `any`-raced step
+  may update none. Anything else is refused: put the shared update in a
+  step after the join.
+- With `{:kernel true}` a law over vars is checked by the kernel on the
+  code rewritten to pass the vars as a map; it is slow (tens of
+  seconds to minutes per law), so give `:budget-ms` room.
+- `writ.run` records `:vars` per step; `recorded` replays a step that
+  only updates declared vars with them set as recorded.
+
 ### Properties over runs: never, always, once, before, after, leads-to
 
 Say what every run of the graph must do only where the graph doesn't
@@ -1404,7 +1438,8 @@ the laws say everything the problem statement says.
 
 Plain Clojure, with no writ require and no annotations. writ rejects:
 
-- Effects and interop: I/O, atoms and refs, futures, `eval`, `throw`,
+- Effects and interop: I/O, atoms and refs (but a behaviour spec's
+  declared `vars`), futures, `eval`, `throw`,
   `new`, `.method`, `reify`, static members such as `System/getenv` or
   `Math/abs` (use `abs`), reflection. A pure static member writ knows
   (`Math/sqrt`) or the spec assumes a signature for, `(assume Math/abs

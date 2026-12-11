@@ -1006,6 +1006,71 @@ more than 4 steps, the law walks runs instead (tested only), each read
 over every merge of its branches. A failure shows one breaking order.
 `plan` and `mermaid` show forks, races and joins.
 
+### State the steps share
+
+Steps that keep state in atoms, refs or volatiles declare them with
+`vars`, a map of each var of the target to the shape of its value. The
+graph's state is then the step, the value it was given and the vars,
+as a TLA+ spec's state is its variables:
+
+```clojure
+(ns shop.drawer-spec
+  (:require [writ.spec :refer [spec graph vars ensures changes at]]))
+
+(spec shop.drawer {:in {:kind Keyword, :amount Int} :out {:done Any, :rejected Any} :entry ring})
+
+(graph
+  classify  {:sale take-cash, :refund give-cash, :bad :rejected}
+  take-cash {:paid :done}
+  give-cash {:refunded :done, :short :rejected})
+
+(vars {cash Nat, sales Nat})
+
+;; of four arguments, an ensures relates the vars before (v) and after (v')
+(ensures take-cash {:paid (fn [s s' v v'] (and (= (:cash v') (+ (:cash v) (:amount s)))
+                                               (= (:sales v') (inc (:sales v)))))})
+
+;; a frame names the vars the step may update as well as the keys
+(changes take-cash {:paid [:drawer cash sales]})
+(changes give-cash {:refunded [:drawer cash], :short []})
+
+;; of two arguments, an at reads the vars as the step is entered
+(at give-cash (fn [s v] (pos? (:amount s))))
+```
+
+- writ reads, through the call graph, what each step reads and updates
+  of the vars (quint's effect modes: pure, view, action). A step that
+  updates a var twice is read in order, as one step that composes the
+  updates. Code it cannot read that way (a var passed as a value, a
+  watch, a loop or a fn literal that touches a var, an agent) is named
+  in the report; its laws are still tested, but the kernel route does
+  not check them.
+- Every law ranges over the vars too: they are drawn from their shapes,
+  set for the law's run, and put back after, so a check leaves the
+  program's state as it found it. Each step that may update a var gets
+  `g:step:vars`, that it leaves each var of its shape.
+- A frame that leaves out a var the step's code updates is a static
+  error; one per outcome leaves the var to the law. A var the target
+  holds and `vars` leaves out, a name that is no reference, or a value
+  not of its shape is an error too.
+- With `{:kernel true}` a law over the vars is stated of the code
+  rewritten to pass the vars as a map (`(f x st)` gives `[value st']`)
+  and checked by writ's kernel like any other; what the rewrite cannot
+  model is refused, so the law keeps writ's status.
+- Steps at once: two branches of an `all` may share a var only to read
+  it, and a step an `any` races may update none. Laws over one
+  interleaving of the branches then hold of every interleaving; anything
+  else is refused, as is a fork whose steps touch the vars in a way writ
+  cannot read.
+- A loop whose steps pass their input on unchanged but update a var
+  does not count as passing its state on: the steps on it range over
+  every round.
+- `writ.run` records the vars at each step (`:vars` on a step's
+  positions), and `recorded` holds the vars' laws to those values and
+  replays a step that only updates declared vars, with the vars set as
+  they were when it was entered, rather than skipping it as effect
+  code.
+
 ### Running the graph: writ.run
 
 `writ.run` is an executor for code that would rather not write routing.
@@ -1065,7 +1130,8 @@ a vector of positions) or the steps an `any` raced. A join's outcome
 follows its branches as `{:step a&b :outcome o}`, and a nested spec's
 outcome carries its own run as `:nested`. Where `passes` changes what
 an edge hands on, an outcome's `:v` is what the edge passes on and
-`:own` the step's own value. `:v` is the value there: the
+`:own` the step's own value. A step's positions carry `:vars`, the
+values of the spec's `vars` there, when it declares any. `:v` is the value there: the
 `:digest` option maps each value kept (to a hash or an id, say), and
 the trace then carries `:digested true`; `:digest :none` keeps none. A step that throws, or a run past
 `:depth`, records the trace so far with `:error` and no `:end`.
