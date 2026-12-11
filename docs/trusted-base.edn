@@ -136,13 +136,13 @@
   {:path "src/writ/spec/adequacy.clj"
    :sha256 "fc41a41f9703787f4e76bd5761b9b9624b7716ac66f477f791608bc67d0fdba6"}
   {:path "src/writ/spec/behaviour.clj"
-   :sha256 "5ccd26bd9eab7bd666bc38cf60b908bb3f9a43c6d26c4a67ec5cc00cf569e98f"}
+   :sha256 "4216039fbd81dd975fddc332525d3b583bb25c2a40a297ad9cc41b852236a70e"}
   {:path "src/writ/spec/behaviour_chain.clj"
    :sha256 "ee33e8b474a34ae482ed41f7e4ab40b271c5c483d7183715355981b62f6747dd"}
   {:path "src/writ/spec/behaviour_graph.clj"
    :sha256 "bc062bfc3e7e77af630a244f94bd40861ff5844a5af67ec03ecc8b077d4c4ae7"}
   {:path "src/writ/spec/behaviour_join.clj"
-   :sha256 "2890b7cc502cafb02eed09e7cb0544efdf6e1f846ba5cd7f4f3dad68b1dfb55b"}
+   :sha256 "24589bd3b63866833bd4294c605f62759a10d19a4033998194f5633d815450d8"}
   {:path "src/writ/spec/behaviour_plan.clj"
    :sha256 "23cb8d1cb5e4e68a610f391e79390e416ce14b19d5d94b95100c36799f82008c"}
   {:path "src/writ/spec/behaviour_reading.clj"

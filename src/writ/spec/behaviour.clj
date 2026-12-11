@@ -1328,40 +1328,10 @@
           (some #(some (complement :o) %) (:paths r)) {:walk "the steps call each other"}
           :else r)))
 
-(defn- pattern-forks
-  "{[step outcome] {:join j :branches [[b m] ..] :paths [[hops ..] ..]}}
-  of the edges of ctx's graph to (all ..): each branch's paths of hops to
-  the step of the join it reaches (bjoin/branch-paths); and why a pattern
-  law cannot be composed over them, or nil: a branch with more than
-  max-paths paths, or one that loops."
-  [{:keys [e] :as ctx}]
-  (let [graph (into {} (:behaviour-graph e))
-        es (step-edges e)
-        forks (into {} (for [j (keys (:behaviour-joins e))
-                             :let [{:keys [from o branches]} (bgraph/fork-of e j)]
-                             :when from]
-                         [[from o] {:join j :branches branches
-                                    :paths (vec (for [[b m] branches]
-                                                  (bjoin/branch-paths e #(outcome-hop ctx %1 %2) b m max-paths)))}]))
-        on-branch (for [[_ {:keys [branches]}] forks
-                        [b m] branches
-                        s (filter #(contains? (reachable es %) m) (reachable es b))]
-                    s)]
-    {:forks forks
-     :why (cond (some (fn [[_ {:keys [paths]}]] (some #(> (count %) max-paths) paths)) forks)
-                (str "a branch has more than " max-paths " paths")
-                ;; a branch's step that comes back to itself before the join
-                (let [inner (remove (fn [[a _ b]] (or (bgraph/join-step? a) (bgraph/join-step? b))) es)]
-                  (some #(find-cycle inner %) on-branch))
-                "a branch loops"
-                (some (fn [[_ t]] (and (bgraph/fork? t) (= 'any (first t)) (> (count (rest t)) 4)))
-                      (mapcat second (:behaviour-graph e)))
-                "an `any` races more than 4 steps")}))
-
 (defn- pattern-env
   "What writ.spec.temporal makes e's pattern laws from, ctx's."
   [{:keys [e] :as ctx}]
-  (let [{:keys [forks why]} (pattern-forks ctx)]
+  (let [{:keys [forks why]} (bjoin/pattern-forks e #(outcome-hop ctx %1 %2) max-paths)]
     {:named (pattern-names e) :analysis-of #(pattern-analysis e %) :graph (into {} (:behaviour-graph e))
      :entry (ffirst (:behaviour-graph e)) :paths-to #(paths-to ctx %) :chained? (any-chained? ctx)
      :in-type (entry-type e) :hop-of #(outcome-hop ctx %1 %2) :nested? nested?
