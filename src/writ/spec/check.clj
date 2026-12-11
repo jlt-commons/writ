@@ -40,6 +40,7 @@
             [writ.spec.trials :refer [more-trials vet]]
             [writ.spec.behaviour :as behaviour]
             [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.behaviour-reading :as breading]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.probe :refer [component-reach coverage-notes install-check-probes probe-tie-sorts
              tie-flips tie-trials with-coverage-notes]]))
@@ -243,7 +244,7 @@
   show, and :router, the driver fn that routes the graph."
   [st e]
   (let [{:keys [errors open routing]} (when (and (:ok st) (:behaviour-graph e))
-                                        (behaviour/code-reading e (set (keys (:defns st)))))]
+                                        (breading/code-reading e (set (keys (:defns st)))))]
     (cond (seq errors) {:ok false :error (str/join "\n" errors)}
           :else (cond-> st
                   (seq open) (assoc :open-outcomes open)

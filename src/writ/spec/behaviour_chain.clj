@@ -75,6 +75,30 @@
 
 (defn- whole [why] {:whole why})
 
+(defn- lit-map? [m] (and (map? m) (every? keyword? (keys m))))
+
+(def ^:private updates
+  "Per fn that makes a new map from its first argument, the keys or
+  paths a call of it, f, writes over that argument, given whether a form
+  is the input's own value at a key (own?); nil where the call's other
+  arguments are not ones writ reads."
+  {'assoc (fn [f own?] (when (and (even? (count f)) (< 2 (count f)) (every? keyword? (take-nth 2 (drop 2 f))))
+                         (for [[k x] (partition 2 (drop 2 f)) :when (not (own? k x))] k)))
+   'dissoc (fn [f _] (when (and (< 1 (count f)) (every? keyword? (drop 2 f))) (drop 2 f)))
+   'update (fn [f _] (when (and (<= 3 (count f)) (keyword? (nth f 2))) [(nth f 2)]))
+   'assoc-in (fn [f _] (let [ks (when (<= 4 (count f)) (nth f 2))]
+                         (when (and (vector? ks) (seq ks) (every? keyword? ks)) [(path-of ks)])))
+   'merge (fn [f own?] (when (and (< 1 (count f)) (every? lit-map? (drop 2 f)))
+                         (for [m (drop 2 f), [k x] m :when (not (own? k x))] k)))})
+
+(defn- new-map-frame
+  "The frame of map literal m, over an input of shape `shape`."
+  [own? shape m]
+  (if (map? shape)
+    {:keys (into (set (for [[k x] m :when (not (own? k x))] k))
+                 (for [[k t] shape :when (and (not (contains? m k)) (not (prop/opt-type? t)))] k))}
+    (whole "it passes on a new map, and writ does not know the shape of what reaches the step")))
+
 (defn frame-of
   "What closed form v, a value a step passes on, changes of the step's
   input, param, of shape `shape` (nil, unknown): {:keys #{k or [k ..]}},
@@ -82,36 +106,15 @@
   the source reads it, for why."
   ([param shape v] (frame-of param shape v v))
   ([param shape v shown]
-  (let [h (head v)
-        lit? #(and (map? %) (every? keyword? (keys %)))
-        base (fn [] (frame-of param shape (second v)))
-        plus (fn [ks] (let [b (base)] (if (:keys b) (update b :keys into ks) b)))]
-    (cond
-      (input-form? param v) {:keys #{}}
-
-      (and (= 'assoc h) (even? (count v)) (< 2 (count v)) (every? keyword? (take-nth 2 (drop 2 v))))
-      (plus (for [[k x] (partition 2 (drop 2 v)) :when (not (own-value? param k x))] k))
-
-      (and (= 'dissoc h) (< 1 (count v)) (every? keyword? (drop 2 v)))
-      (plus (drop 2 v))
-
-      (and (= 'update h) (<= 3 (count v)) (keyword? (nth v 2)))
-      (plus [(nth v 2)])
-
-      (and (contains? '#{assoc-in update-in} h) (<= 4 (count v)) (vector? (nth v 2)) (seq (nth v 2))
-           (every? keyword? (nth v 2)))
-      (plus [(path-of (nth v 2))])
-
-      (and (= 'merge h) (< 1 (count v)) (every? lit? (drop 2 v)))
-      (plus (for [m (drop 2 v), [k x] m :when (not (own-value? param k x))] k))
-
-      (lit? v)
-      (if (map? shape)
-        {:keys (into (set (for [[k x] v :when (not (own-value? param k x))] k))
-                     (for [[k t] shape :when (and (not (contains? v k)) (not (prop/opt-type? t)))] k))}
-        (whole "it passes on a new map, and writ does not know the shape of what reaches the step"))
-
-      :else (whole (str "writ cannot read what it changes of its input from " (pr-str shown)))))))
+   (let [own? #(own-value? param %1 %2)
+         h (head v)
+         h (if (= 'update-in h) 'assoc-in h)
+         ks (when-let [u (get updates h)] (u v own?))]
+     (cond
+       (input-form? param v) {:keys #{}}
+       ks (let [b (frame-of param shape (second v))] (if (:keys b) (update b :keys into ks) b))
+       (lit-map? v) (new-map-frame own? shape v)
+       :else (whole (str "writ cannot read what it changes of its input from " (pr-str shown)))))))
 
 (defn join-frames
   "The frame of an edge whose paths' frames are fs: the keys any of them

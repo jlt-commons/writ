@@ -1,15 +1,15 @@
 (ns writ.spec.behaviour-plan
   "A behaviour spec as `plan` prints it and `mermaid` draws it.  The plan
-  is made from what check reads (writ.spec.behaviour/describe): the
+  is made from what check reads (writ.spec.behaviour-reading/describe): the
   interface, each step with the fn or spec it binds to, its edges, how
   its outcomes are read and the laws it gets, composed or walked and
   why; the temporal patterns and how each is checked; the routing; the
   loops and how each is shown to stop; and the static errors.  Nothing
   is run."
   (:require [clojure.string :as str]
-            [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-chain :as chain]
             [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.behaviour-reading :as breading]
             [writ.spec.interface :as iface]
             [writ.spec.returns :as returns]
             [writ.spec.routing :as routing]
@@ -315,7 +315,7 @@
   routing, the loops and the static errors.  Nothing is run."
   [spec-ns e]
   (when (:behaviour-graph e)
-    (let [d (cond-> (bh/describe spec-ns e)
+    (let [d (cond-> (breading/describe spec-ns e)
               (:entry e) (assoc-in [:routing :entry-named] true))]
       (str "\n\nbehaviour graph `" (:gname d) "`"
            (plan-in e d)

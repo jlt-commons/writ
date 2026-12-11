@@ -260,10 +260,29 @@ code does, private or not:
   with the results, in a driver only. Laws after a join compose through
   each branch (kernel route); patterns are read on every order the
   branches may run in, and walk (tested only).
-- **Not yet.** The data chain and an executor are still to come.
+- **The data chain.** A driver must pass each step the previous step's
+  outcome value as it is (the first step the driver's input as it
+  was), and return it tagged with an `:out` key; one that alters,
+  drops part of or invents it is a static error naming the path. A
+  driver may call a nested spec by the fn that runs it (that spec's
+  driver, or its first step where its steps call each other). Every key
+  a step reads of its input, and every key of a nested spec's `:in`,
+  must be brought by something that reaches it (`:in`, or what an
+  upstream edge passes on): a key no path brings is a static error. A
+  key only some paths bring is taken to be optional; what comes after a
+  join, or from code writ can't read, is not checked (the plan says so).
+- **Frames.** Each step's frame, per outcome, is read from its code:
+  the keys it `assoc`s/`dissoc`s/`update`s, the paths it `assoc-in`s,
+  and for a new map the keys it changes or leaves out of the input's
+  inferred shape. The plan shows it. A `changes` cap the frame breaks is
+  a static error naming the path; where writ can't read the frame
+  (a `merge` of a computed map, a value from a call) the `changes` law
+  alone checks it.
+- **Not yet.** An executor (`writ.run`) is still to come.
 - **Plan and diagram.** `(spec/plan 'my.spec)` shows a behaviour graph
   without running a law: the interface, each step's binding, edges and
-  how its outcomes are read, the laws each step gets with whether they
+  how its outcomes are read, the keys it reads and its frame per
+  outcome, the laws each step gets with whether they
   compose from `:in` or walk runs and why, the routing and the routes
   left to laws, the loops and how each stops, and any static errors:
 
@@ -298,7 +317,9 @@ code does, private or not:
 ### Reading a behaviour report
 
 Static errors come first, one per line, and no law runs until they are
-fixed: the graph's own, then the steps' outcomes, then the routing. Then
+fixed: the graph's own, then the steps' outcomes, then the routing, then
+the data chain (frames against `changes`, keys read against what
+arrives). Then
 the laws, as in [Reading a report](#reading-a-report): step laws are
 `:proved` or `:tested`, edge laws are `exists` and `:witnessed`, and a
 cut-off walk is `:inconclusive`. With `{:kernel true}`, composed step
@@ -338,11 +359,26 @@ attempted, and walked laws are not kernel-checked. Notes under the first line, n
   driver and a step both route `:o`, differently. Route it in one place.
 - `` `f` calls `t` first, but the graph starts at `s` `` - call the
   first step first.
-- `` `f` passes x to `t`, not the outcome value of ... `` / `` `f`
-  returns v, whose value is no step's outcome value `` / `` `f` returns
-  v, which is tagged with no outcome in :out `` - pass along, and
-  return, the value after the step's tag (`(let [[o v] (step x)] ...)`),
-  tagged with an `:out` key; don't rebuild it.
+- `` `f` passes `t` x, which alters the outcome value of ... `` /
+  ``... which drops part of the outcome value of ...`` / `` `f` passes
+  `t` x, which holds no step's result: it invents ... `` / `` `f` passes
+  `s`, the first step, x, not its input as it was `` / `` `f` returns
+  v, whose value is no step's outcome value `` / `` `f` returns v, which
+  is tagged with no outcome in :out `` - pass along, and return, the
+  value after the step's tag (`(let [[o v] (step x)] ...)`), tagged with
+  an `:out` key; don't rebuild it. If the next step needs something
+  else, the step before it should pass it on, or the graph needs a step
+  that computes it.
+- `` step `s` reads :k of its input, but nothing that reaches it brings
+  :k: ... `` - an upstream step dropped `:k`, or `:in` lacks it. Pass it
+  on in the step before (or add it to `:in`); if the read is a typo,
+  fix the read.
+- `` `N` takes :k, by its :in, but nothing that reaches it brings :k ``
+  - what reaches nested spec `N` must carry its `:in` keys.
+- `` `changes s` lets it change only ... when it gives :o, but its code
+  changes :k: <path> `` - the step writes or drops a key outside its
+  frame. Keep it (`(assoc in :new v)` instead of a new map); if the
+  cap is wrong, it is the spec owner's to change.
 - `` the graph sends s's :o to `t`, but `s` does not call it, and no fn
   of the target routes it `` - steps that call each other must make every
   edge themselves, or a driver must route the rest.
@@ -398,7 +434,9 @@ say more about a step than its outcomes only where the graph doesn't:
   `clojure.core/when`.
 - `changes`: `[:k [:path :k]]` for every outcome or `{outcome [...]}`; every
   other key of the input map passes through unchanged. Law
-  `g:step:changes` / `g:step:outcome:changes`.
+  `g:step:changes` / `g:step:outcome:changes`, and a static error where
+  the frame read from the code already breaks it. Without `changes` the
+  frame is inferred and shown in the plan; cap it only where it matters.
 - `at`: `(at step pred)`, or `(at pred)` for every step but the first.
   `at` on the first step is refused unless an edge leads back to it: its
   input is `:in`, which no code makes, so narrow `:in` instead. On a

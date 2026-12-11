@@ -8,6 +8,7 @@
             [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-reading :as breading]
             [writ.spec.returns :as returns]))
 
 (def ^:private n (atom 0))
@@ -30,11 +31,11 @@
   graph, its outcomes, its routing and its data chain?"
   [spec-ns]
   (let [e (get @spec/registry spec-ns)]
-    (empty? (:errors (bh/code-reading e (set (keys (returns/target-defns (:target e)))))))))
+    (empty? (:errors (breading/code-reading e (set (keys (returns/target-defns (:target e)))))))))
 
 (defn- step-of [spec-ns step]
   (require spec-ns)
-  (first (filter #(= step (:step %)) (:steps (bh/describe spec-ns (get @spec/registry spec-ns))))))
+  (first (filter #(= step (:step %)) (:steps (breading/describe spec-ns (get @spec/registry spec-ns))))))
 
 (def ^:private ticket-graph
   '(graph reserve {:held pay, :taken :refused}
@@ -125,3 +126,22 @@
       (is (str/includes? err "`skim` passes `reserve`, the first step, (assoc order :paid 0), not its input as it was") err)))
   (testing "passed on as it is"
     (is (reads-clean? (ticket 'writ.spec-demo.ticket-forged :entry 'sell)))))
+
+(deftest a-driver-calls-a-nested-spec-by-the-fn-that-runs-it
+  (testing "the nested spec's driver is the nested step"
+    (require 'writ.spec-demo.box-office-spec)
+    (is (= '#{[:start nil admit] [admit :in writ.spec-demo.ticket-desk] [admit :out :turned-away]
+              [writ.spec-demo.ticket-desk :booked print-ticket] [writ.spec-demo.ticket-desk :refused :turned-away]
+              [print-ticket :printed :done]}
+           (set (map (juxt :from :outcome :to)
+                     (:transitions (bh/routing (get @spec/registry 'writ.spec-demo.box-office-spec)))))))
+    (let [r (spec/check 'writ.spec-demo.box-office-spec {:seed 42 :adequacy false})]
+      (is (:ok r) (:message r))))
+  (testing "and is handed what the step before it passes on, as it is"
+    (let [s (load-spec '(spec writ.spec-demo.box-office
+                          {:in {:seat Int, :paid Int} :out {:done Any, :turned-away Any} :entry meddle})
+                       '(graph admit                      {:in writ.spec-demo.ticket-desk, :out :turned-away}
+                               writ.spec-demo.ticket-desk {:booked print-ticket, :refused :turned-away}
+                               print-ticket               {:printed :done}))]
+      (is (re-find #"`meddle` passes `writ.spec-demo.ticket-desk` \(assoc v :paid 100\), which alters the outcome value of \(admit buyer\)"
+                   (str (static-error s)))))))
