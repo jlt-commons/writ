@@ -153,7 +153,7 @@
   "Does fn nm of the target hand the target's graph to writ.run: call
   writ.run/run with the target, quoted?"
   [g nm]
-  (let [run-var (find-var 'writ.run/run)
+  (let [run-var (when (find-ns 'writ.run) (find-var 'writ.run/run))
         calls-run? (fn [{:keys [op args] f :fn}]
                      (and (= :invoke op) (= :ref (:op f)) (symbol? (:name f))
                           (= run-var (try (ns-resolve (the-ns (:target g)) (:name f)) (catch Throwable _ nil)))
