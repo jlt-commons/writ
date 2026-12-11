@@ -114,6 +114,27 @@
                                        validate-session {:authorized fetch-profile}
                                        fetch-profile {:found validate-session}))))))
 
+(deftest the-graph-is-checked-before-the-code
+  (testing "with no source for the target, the checks that need no code still run"
+    (let [r (spec/check (load-spec '(spec writ.behaviour-test.unwritten
+                                      {:in {:seat Int} :out {:booked Any :refused Any} :test false})
+                                   '(graph reserve {:held pay, :taken :refused}
+                                           pay     {:paid :booked, :short :refused}
+                                           audit   {:ok :booked}))
+                        {:seed 42})]
+      (is (:no-code r))
+      (is (not (:spec-ok r)))
+      (is (str/includes? (:message r) "step `audit` cannot be reached from `reserve`, the first step")
+          (:message r))))
+  (testing "a sound graph is no problem"
+    (let [r (spec/check (load-spec '(spec writ.behaviour-test.unwritten
+                                      {:in {:seat Int} :out {:booked Any :refused Any} :test false})
+                                   '(graph reserve {:held pay, :taken :refused}
+                                           pay     {:paid :booked, :short :refused}))
+                        {:seed 42})]
+      (is (:no-code r))
+      (is (:spec-ok r) (:message r)))))
+
 (deftest a-spec-may-not-contain-itself
   (testing "directly"
     (is (re-find #"`writ.spec-demo.onboarding` contains itself: writ.spec-demo.onboarding -> writ.spec-demo.onboarding"

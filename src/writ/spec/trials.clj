@@ -9,6 +9,7 @@
             [writ.spec.laws :refer [calls-target? eval-in evaluator holds law-atoms leading-foralls qualify
              test-law]]
             [writ.spec.static :refer [refines-of]]
+            [writ.spec.behaviour :as behaviour]
             [writ.spec.adequacy :refer [pin-sites]]
             [writ.spec.graph :refer [ensures-laws graph-flow-errors graph-obligations]]
             [writ.spec.fit :refer [lib-pairs type-env-of]]
@@ -404,7 +405,8 @@
   "The spec checked alone, when its target has no source yet: what can be
   said of it before any code is written.  Each type it names is drawn and
   conforms; each example fits its fn's signature and :requires; each
-  graph is wired by the signatures; each law calls the target; and each
+  graph is wired by the signatures; a behaviour graph passes the checks
+  that need no code (behaviour/spec-errors); each law calls the target; and each
   law that calls a fn on its own variables is run at that fn's examples,
   the target's fns answering there and nowhere else, so a law that
   contradicts an example fails now, not after the code is written.  A
@@ -444,6 +446,9 @@
         (doseq [x ex-vals] (check-example-fit! e anns tenv ev problem! x))
         ;; each graph is wired by the signatures
         (doseq [g (:graphs e), err (graph-flow-errors g anns refs)]
+          (problem! err))
+        ;; a behaviour graph is sound, and its targets and outcomes are its own
+        (doseq [err (behaviour/spec-errors e refs)]
           (problem! err))
         ;; a guard's own laws are about the spec's test, not the code
         (doseq [law laws :when (not (or (:example law) (:guard-law law)))]

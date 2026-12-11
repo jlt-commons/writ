@@ -373,6 +373,23 @@
                     {:step step :law (symbol (str (graph-name e) ":" step))
                      :paths open :partly (boolean (seq (:read r)))}))})))
 
+(defn spec-errors
+  "What is wrong with behaviour spec e's graph that needs no code to see,
+  given the spec's refinements: its edges' targets, the outcomes in :out
+  no edge reaches, soundness, nesting, the first step's input, and the
+  `outcomes` and state outcomes.  A spec is checked alone with these
+  before its target is written."
+  [e refs]
+  (when (:behaviour-graph e)
+    (vec (concat (target-errors e)
+                 (out-errors e)
+                 (soundness-errors e)
+                 (nesting-errors e)
+                 (nested-outcome-errors e)
+                 (input-errors e)
+                 (outcomes-form-errors e)
+                 (state-errors e refs)))))
+
 ;; --- routing: where the code routes the graph, and how --------------------------------
 
 (defn graph-info
@@ -562,12 +579,6 @@
           (nested? entry) (:in (second (spec-of entry)))
           :else (first (:params (get (:anns e) entry))))))
 
-(defn- tagged
-  "The test that out is tagged with one of outcomes."
-  [outcomes]
-  (list 'and '(vector? out)
-        (list (quote contains?) (set (mapcat (juxt identity ctor-of) outcomes)) (quote (first out)))))
-
 ;; --- the inputs that reach a step ------------------------------------------------------
 ;;
 ;; A step's laws range over the values that reach it.  The first step's are
@@ -645,7 +656,7 @@
   "The hops from step `from` to step `to` that the steps' own code makes:
   one per call path, its tests and the argument it passes, closed over
   from's parameter."
-  [{:keys [routing defns] :as ctx} from to]
+  [{:keys [routing defns]} from to]
   (let [[param :as ps] (returns/params-of defns from)]
     (when (= 1 (count ps))
       (for [{:keys [path call by] f :from t :to how :how} (:transitions routing)
