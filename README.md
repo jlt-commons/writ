@@ -990,7 +990,7 @@ a vector of positions) or the steps an `any` raced. A join's outcome
 follows its branches as `{:step a&b :outcome o}`, and a nested spec's
 outcome carries its own run as `:nested`. `:v` is the value there: the
 `:digest` option maps each value kept (to a hash or an id, say), and
-`:digest :none` keeps none. A step that throws, or a run past
+the trace then carries `:digested true`; `:digest :none` keeps none. A step that throws, or a run past
 `:depth`, records the trace so far with `:error` and no `:end`.
 
 `(writ.run/record-runs "test/runs/tickets.edn" #(run-the-app))`
@@ -1855,6 +1855,32 @@ only where every way it could go on agrees, else it is inconclusive,
 which fails the check and is never a pass. A position with no `:v`
 takes the pattern's predicates both ways, so a run kept without values
 decides only the patterns its values do not matter to.
+
+The values a run kept are held to the step laws too (see [Step
+laws](#step-laws-ensures-when-changes-at)). At each step the run gave
+an outcome, the value that entered it and the value it passed on must
+meet the step's `ensures`, `when` and `changes` for that outcome, and
+the value entering it its `at`; a step read by `outcomes` must have
+given the outcome its predicates read of its result. These are the
+predicates the step's laws use, so a recorded value is checked against
+the same definition. The steps of a nested spec's run are held to that
+spec's laws, and the steps on each branch of an `all` or `any` to
+theirs. From `test/writ/spec_demo/signup_recorded_spec.clj`:
+
+```
+recorded run of writ.spec-demo.signup from {:request {:user-id 1, :token "t"}} breaks `signup:fetch-profile:found:ensures` at position 6: fetch-profile, given {:user-id 1, :token "t"}, gave :found with {:user-id 1, :token "t", :profile {:id 2}}; every input that reaches fetch-profile and gives :found must meet its ensures, ...
+```
+
+A law whose values the run did not keep is not checked, and the
+report says so rather than counting it as passed:
+
+```
+recorded run of writ.spec-demo.signup from 1: `signup:fetch-profile:found:ensures` is not checked at position 6: the run keeps its values digested (:digest)
+```
+
+A digested value is no value to a predicate, so a digested run decides
+only the patterns its values do not matter to, as a run kept without
+values does.
 
 ### Effects as values
 

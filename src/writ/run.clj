@@ -32,7 +32,8 @@
 
 (defn trace-of
   "The trace of the run whose result is r: {:run target :in input
-  :trace [position ...] :end [outcome value]}.  A position is
+  :trace [position ...] :end [outcome value]}, and :digested true when
+  its values went through a :digest fn.  A position is
   {:step s :v x} (s entered on x), {:step s :outcome o :v v} (s gave o,
   passing on v), {:out o :v v} (the run ended in o), or {:par [trace
   ...]}, the branches `all` ran at once, or the steps `any` raced, each
@@ -172,8 +173,10 @@
   "The run of machine m (writ.spec.behaviour-run/machine-of, with
   :target and :opts) from x: {:run :in :trace :end}."
   [{:keys [entry steps target] :as m} x]
-  (let [w (cond-> {:run target :trace [] :n 0}
-            (not= :none (get-in m [:opts :digest])) (assoc :in (digest m x)))
+  (let [d (get-in m [:opts :digest])
+        w (cond-> {:run target :trace [] :n 0}
+            (not= :none d) (assoc :in (digest m x))
+            (and d (not= :none d)) (assoc :digested true))
         [w o v] (take-step m w entry x false)]
     (loop [s entry, o o, v v, w w]
       (let [nxt (get-in steps [s :edges o])]
