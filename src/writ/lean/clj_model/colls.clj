@@ -19,7 +19,8 @@
    value invoked as a function (`CljM.invoke`).
 
    Strings. Lean counts code points, Java UTF-16 units: string ops that index or count answer
-   only for strings in the Basic Multilingual Plane; case conversion and blank? only for ASCII.
+   only for strings in the Basic Multilingual Plane; empty? answers for every string, as an `if`
+   on `(seq s)` does (the translator reads it as empty?); case conversion and blank? only for ASCII.
    Sorting compares longs, strings, simple keywords, chars, booleans and nil (Clojure's
    `compare`); any other comparison is none, so ties are always between identical values.
 
@@ -174,7 +175,9 @@
                   (vm 'v OV (someV (c 'vlseq true '(CljM.tl it))) {'vlist [['x] (someV (c 'vlist '(CljM.tl it)))]}))))
    (defm 'CljM.second '[[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (someV '(CljM.hd (CljM.tl it)))))
    (defm 'CljM.last '[[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (someV '(CljM.lastC it))))
-   (defm 'CljM.emptyQ '[[v CljM.V]] OV (bindV '(CljM.elems v) ['it] (boolV '(CljM.isNil it))))
+   ;; a string is empty or not whatever its code points, though its elements past the BMP are no claim
+   (defm 'CljM.emptyQ '[[v CljM.V]] OV
+     (vm 'v OV (bindV '(CljM.elems v) ['it] (boolV '(CljM.isNil it))) {'vstr [['s] (boolV '(== s ""))]}))
    ;; nth: an index is read as an int (no claim outside int range or for a double); maps and
    ;; sets throw; nil gives nil (or the default)
    (defm 'CljM.nthAt ['[it CljM.V] '[k CljM.V] ['d OV]] OV
