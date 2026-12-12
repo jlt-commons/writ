@@ -172,13 +172,19 @@
 
 (declare evaluate)
 
-(defn- eval-elems [e env]
-  (case (head e)
-    :enil ()
-    :econs (cons (evaluate (nth e 1) env) (eval-elems (nth e 2) env))
-    :eapp (concat (eval-elems (nth e 1) env) (eval-elems (nth e 2) env))
-    :elems (seq (evaluate (nth e 1) env))
-    (if (symbol? e) (seq (get env e)) (throw (ex-info "not elements" {:term e})))))
+(defn- eval-elems
+  "The elements e stands for, as a lazy seq: nothing is computed, an
+  element included, until its place is reached, so a seq term is no less
+  lazy than the seq it stands for -- (cons nil (filter odd? [##NaN])) is a
+  value until it is realised, and so is its term."
+  [e env res]
+  (lazy-seq
+    (case (head e)
+      :enil nil
+      :econs (cons (evaluate (nth e 1) env res) (eval-elems (nth e 2) env res))
+      :eapp (concat (eval-elems (nth e 1) env res) (eval-elems (nth e 2) env res))
+      :elems (seq (evaluate (nth e 1) env res))
+      (if (symbol? e) (seq (get env e)) (throw (ex-info "not elements" {:term e}))))))
 
 (defn- eval-node
   "Run a term that is a node, not a symbol or a constant."
@@ -187,9 +193,11 @@
     (case (head t)
       :nil nil
       :lit (second t)
-      :sq (let [xs (eval-elems (second t) env)]
-            (if (= :vector (nth t 2 nil)) (vec xs) (apply list xs)))
-      (:enil :econs :eapp :elems) (apply list (eval-elems t env))
+      ;; a vector is built at once, as a vector literal is; any other
+      ;; sequential is as lazy as a seq can be
+      :sq (let [xs (eval-elems (second t) env res)]
+            (if (= :vector (nth t 2 nil)) (vec xs) xs))
+      (:enil :econs :eapp :elems) (eval-elems t env res)
       ;; a qualified head is writ's own, same
       :call (apply @(resolve (if (namespace (second t)) (second t) (symbol "clojure.core" (name (second t)))))
                    (map ev (drop 2 t)))

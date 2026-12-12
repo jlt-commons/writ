@@ -256,6 +256,14 @@ The manifest covers these parts of an end-to-end code claim:
   the same elements equal, as Clojure does. A closed `str` is computed
   only when the kind of every sequential in it is known, as a vector
   prints `[..]` and a list `(..)`.
+  A term's meaning, `writ.prove.term/evaluate`, which the rule self-test
+  and the normaliser's ground check run, makes a sequential that is not a
+  vector a lazy seq, an element computed when its place is reached, so a
+  term is no less lazy than the Clojure it stands for. `(apply + xs)`
+  sums from the left, as Clojure does, so a sum of doubles rounds as it
+  does and `(apply + [nil])` is `(+ nil)`; it is re-associated only over
+  integers. `(drop n (seq v))` is read as `(drop n v)` only for an integer
+  `n`, as a vector's `drop` tests `n` before it is walked.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected
