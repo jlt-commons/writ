@@ -570,6 +570,10 @@ shape of its value; then the laws range over them:
 - A step with no carrier (looping step with inferred `Any`): add an
   `ann` or the invariant stays `:unproved`. Same for a nested spec when
   `vars` are declared, and a fork whose branches update vars.
+- `:proved` needs the routing laws it rests on proved too (`g:step`,
+  `#route`, `#cases`, `#loop`, `#same`, `#passes`); tested routing or no
+  `:entry` caps it at `:tested`; a driver updating a var outside the
+  steps makes it `:unproved`.
 - `{:kernel true}`: the composition is checked as Quint's `holds%`
   (`writ.lean.reachable`); kernel-checked only when every obligation is.
 - Outside a behaviour spec `invariant` is retired: use `at`.

@@ -80,7 +80,11 @@ The manifest covers these parts of an end-to-end code claim:
   obligation weaker than the one the transition needs, would let an
   invariant pass that a run breaks, so it is trusted. It needs six helpers of
   `writ.spec.behaviour` public (`outcome-hop`, `join-hops`, `carrier`,
-  `run-hops`, `inner-shape`, `apply-pred`), unchanged otherwise.
+  `run-hops`, `inner-shape`, `apply-pred`), unchanged otherwise. Its
+  verdict rests on the routing laws and on
+  `writ.spec.behaviour-vars/outside-updates`, which reads what the driver
+  does to the vars outside the steps; a route or an update it missed would
+  let the induction claim a transition system the code does not have.
   `writ.lean.reachable` holds the Lean library (Veil's `reachable` and its
   soundness theorems) and builds each invariant's system, Quint's `Step`
   with a constructor per transition and `holds%`, whose theorem is held to

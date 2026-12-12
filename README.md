@@ -1131,6 +1131,14 @@ that runs a thousand times is covered by one law per transition:
   Veil's reachable states (`writ.lean.reachable`). It is kernel-checked
   only when each obligation is as well; otherwise the report names the
   ones that are not.
+- The induction is over the graph's transitions, so it says something of
+  the code only if the code takes those and no other. An invariant is
+  `:proved` only when its obligations are and so are the routing laws it
+  rests on (a step giving only its outcomes, `#route`, `#cases`,
+  `#loop`, `#same`, `#passes`); the summary lists them. A tested one, or
+  a spec with no `:entry`, makes it at most `:tested`; a failed or
+  unreadable route, or a driver that updates a var outside the steps,
+  leaves it `:unproved`.
 - What it cannot state it leaves unproved, saying why: a step with no
   type to range over (give it an `ann`), a nested spec in a spec with
   vars, a fork whose branches update the vars.
