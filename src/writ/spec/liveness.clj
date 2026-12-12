@@ -115,6 +115,8 @@
                          (mapcat #(pred-errors e (str "temporal `" (:name p) "`") %) (cons q (cond-> rs p (conj p)))))
                        (when (:within p) (pred-errors e (str "temporal `" (:name p) "`'s :within") (:within p)))
                        (when (:via p) (action-errors e (str "temporal `" (:name p) "`'s :via") (:via p)))
+                       (for [i (:invariants p) :when (not (some #(= i (:name %)) (:behaviour-invariants e)))]
+                         (str "temporal `" (:name p) "`'s :invariant names `" i "`, which is no invariant of the spec"))
                        (when (seq (:behaviour-vars e))
                          [(str "temporal `" (:name p) "`: a spec with vars, whose states the search does not keep, is not built")]))]
              msg)))))

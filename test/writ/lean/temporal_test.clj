@@ -25,7 +25,8 @@
   (is (= :installed (tl/install-library!)))
   (doseq [t ["Writ.Liveness.eventually_of_leads_to_not" "Writ.Liveness.leads_to_by_rank"
              "Writ.Liveness.wf1_inv" "Writ.Liveness.wf_of_sf" "Writ.Liveness.leads_to_mono"
-             "Writ.Liveness.always_eventually_of_leads_to_true" "Writ.Liveness.rank_wf"]]
+             "Writ.Liveness.always_eventually_of_leads_to_true" "Writ.Liveness.rank_wf"
+             "Writ.Liveness.always_inv" "Writ.Liveness.leads_to_mono_inv" "Writ.Liveness.rank_wf_inv"]]
     (testing t
       (is (some? (rch/statement t)))
       (is (every? tl/allowed-axioms (a/collect-axioms t))))))

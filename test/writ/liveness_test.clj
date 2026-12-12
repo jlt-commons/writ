@@ -19,7 +19,9 @@
             writ.spec-demo.quint-leads-rank-spec
             writ.spec-demo.quint-leads-spec
             writ.spec-demo.quint-strong-fairness-spec
-            writ.spec-demo.quint-weak-fairness-spec))
+            writ.spec-demo.quint-weak-fairness-spec
+            writ.spec-demo.rank-carrier-spec
+            writ.spec-demo.rank-region-spec))
 
 (use-fixtures :once core-support/isolated-session)
 
@@ -151,3 +153,33 @@
     (is (= (count explored) (count (:order g))))
     (is (some #(not (explored (:to %))) (mapcat val (:succ g))))
     (is (= (:init g) (first (:order g))))))
+
+(deftest a-rank-asks-that-each-step-keeps-the-type
+  ;; regression: the obligations range over a position's type, so a step that leaves it
+  ;; reached values no obligation spoke of, and a false property was proved
+  (let [r (check 'writ.spec-demo.rank-carrier-spec)
+        p (temporal r 'eventually-done)]
+    (is (not= :proved (:verdict p)))
+    (is (= :failed (:status (first (filter #(str/ends-with? (str (:law %)) "keep:sys:finish") (:obligations p))))))
+    (is (some #(re-find #"keep:sys:finish fails" %) (:reasons p)))))
+
+(deftest an-invariant-as-the-rank's-region
+  ;; writ-c7d.23: 5 - n is a natural number only where the invariant bounded holds
+  (let [s 'writ.spec-demo.rank-region-spec
+        r (spec/check s {:seed 42 :adequacy false :cache false :more-trials false})
+        p (temporal r 'reaches-five)]
+    (is (= :proved (:verdict (first (:invariants r)))))
+    (is (= :proved (:verdict p)))
+    (is (= :kernel-checked (get-in p [:kernel :status])))
+    (testing "the same rank with no region fails past 5"
+      (is (not= :proved (:verdict (temporal r 'reaches-five-unbounded)))))
+    (testing "a region whose invariant is only tested proves nothing"
+      (let [e (get @spec/registry s)
+            ps (rank/results-with s e (:laws r) [{:invariant 'bounded :verdict :tested}])
+            p (temporal {:temporals ps} 'reaches-five)]
+        (is (= :tested (:verdict p)))
+        (is (some #(re-find #"region's invariant `bounded` is tested" %) (:reasons p)))))
+    (testing "an :invariant that names no invariant is an error"
+      (let [e (get @spec/registry s)
+            bad (update e :behaviour-temporals conj (forms/parse-temporal 'q '(eventually (fn [s] true)) [:rank '(fn [s] 0) :invariant 'nope]))]
+        (is (some #(re-find #"names `nope`" %) (lv/errors bad)))))))

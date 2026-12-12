@@ -132,11 +132,13 @@
                                  "(eventually (always p)) or (leads-to (infinitely-often r) q)")
                             {::bad f})))))
 
-(def option-keys #{:fair :rank :within :via})
+(def option-keys #{:fair :rank :within :via :invariant})
 
 (defn parse-temporal
   "The registration of (temporal name formula & opts): {:name :formula :form :fair [..]
-  :rank :within :via}."
+  :rank :within :via :invariants [name ..]}.  :invariant names the spec's invariants a
+  rank's proof may assume of every state (writ-c7d.23), each one established by its own
+  proof."
   [nm formula opts]
   (when-not (simple-symbol? nm)
     (throw (ex-info (str "`temporal` is named by a symbol, had " (pr-str nm)) {::bad nm})))
@@ -152,11 +154,16 @@
         (throw (ex-info (str "`temporal " nm "` is no leads-to, eventually or infinitely-often, which a rank proves") {::bad formula})))
       (when (and (contains? o :within) (not (contains? o :rank)))
         (throw (ex-info (str "`temporal " nm "` gives :within, the region a rank stays in, without :rank") {::bad (:within o)})))
+      (when (and (contains? o :invariant) (not (contains? o :rank)))
+        (throw (ex-info (str "`temporal " nm "` gives :invariant, the region a rank's proof assumes, without :rank") {::bad (:invariant o)})))
+      (when (and (contains? o :invariant) (not (or (simple-symbol? (:invariant o)) (and (vector? (:invariant o)) (every? simple-symbol? (:invariant o))))))
+        (throw (ex-info (str "`temporal " nm "` takes :invariant as an invariant's name or a vector of them, had " (pr-str (:invariant o))) {::bad (:invariant o)})))
       (cond-> {:name nm :form formula :formula p
                :fair (mapv (fn [[k a]] (parse-fair k a)) (:fair o))}
         (contains? o :rank) (assoc :rank (:rank o))
         (contains? o :within) (assoc :within (parse-pred formula (:within o)))
-        (contains? o :via) (assoc :via (parse-action (:via o)))))))
+        (contains? o :via) (assoc :via (parse-action (:via o)))
+        (contains? o :invariant) (assoc :invariants (let [i (:invariant o)] (if (symbol? i) [i] i)))))))
 
 (defn event-fairness
   "The fairness an `on`'s event declares with :fair, one per `on` form's event: {:kind

@@ -36,6 +36,7 @@
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-induction :as induction]
             [writ.spec.behaviour-route :refer [entry-type]]
+            [writ.spec.interface :as iface]
             [writ.spec.liveness :as lv]))
 
 ;; --- the proof's parts ---------------------------------------------------------------------
@@ -50,7 +51,8 @@
     (:or p) (cons 'or (map #(pred-form % pos x) (:or p)))
     (:and p) (cons 'and (map #(pred-form % pos x) (:and p)))
     (:not p) (list 'not (pred-form (:not p) pos x))
-    (:of p) (list 'and (pred-form (:of p) pos x) (bh/apply-pred (:pred p) [x] 1))
+    (:of p) (let [at (pred-form (:of p) pos x)]
+              (if (false? at) false (list 'and at (bh/apply-pred (:pred p) [x] 1))))
     (:pred p) (list 'boolean (bh/apply-pred (:pred p) [x] 1))
     (:step p) (= (:step p) pos)
     (:out p) (= (:out p) pos)))
@@ -104,10 +106,30 @@
     (= :all mode) (benv/transition-form tr 'in arrival)
     :else (env-some tr arrival)))
 
+(defn- conj-form [ts]
+  (let [ts (remove true? ts)]
+    (cond (some false? ts) false
+          :else (case (count ts) 0 true 1 (first ts) (cons 'and ts)))))
+
+(defn- implies-form
+  "h => body, true when h is false (a hypothesis at a position it cannot hold at)."
+  [h body]
+  (if (false? h) true (list '=> h body)))
+
+(defn- region
+  "The region the proof assumes, as forms of a position and a value: T, that the value
+  has the position's type (its carrier), and J, that it meets the invariants :invariant
+  names there."
+  [{:keys [e spec-ns] :as ctx} p]
+  (let [invs (keep (fn [n] (some #(when (= n (:name %)) %) (induction/invariants e))) (:invariants p))]
+    {:T (fn [pos x] (let [t (carrier ctx pos)]
+                      (if (iface/any?* t) true (iface/shape-test spec-ns t x))))
+     :J (fn [pos x] (conj-form (for [inv invs, pr (induction/preds-at inv pos)] (bh/apply-pred pr [x] 1))))}))
+
 (defn- shape
   "Property p's parts as forms of a position and a value: P, Q, R, the rank m and that it
-  is a natural number."
-  [p]
+  is a natural number, and the region T and J."
+  [ctx p]
   (let [f (:formula p)
         Q #(pred-form (:q f) %1 %2)
         P (case (:kind f)
@@ -118,12 +140,14 @@
         m (fn [pos x] (if (map? rank)
                         (if-let [r (get rank pos)] (bh/apply-pred r [x] 1) 0)
                         (bh/apply-pred rank [x] 1)))]
-    {:P P :Q Q :R (if (:within p) #(pred-form (:within p) %1 %2) P) :m m
+    (merge
+     (region ctx p)
+     {:P P :Q Q :R (if (:within p) #(pred-form (:within p) %1 %2) P) :m m
      ;; a natural number, as the prover reads one (nat-int? is outside it); a literal is checked here
      :nat (fn [pos x] (let [r (m pos x)]
                         (if (number? r)
                           (nat-int? r)
-                          (list 'let ['r__rank r] '(and (integer? r__rank) (<= 0 r__rank))))))}))
+                          (list 'let ['r__rank r] '(and (integer? r__rank) (<= 0 r__rank))))))})))
 
 (defn- with-values? [a] (boolean (or (:with a) (some with-values? (:or a)))))
 
@@ -158,34 +182,56 @@
     ;; guard's own laws are, so it need not call the target
     spec-only? (assoc :guard-law true :step-of gname :spec-fact true)))
 
+(defn- keep-obligations
+  "Each transition from a state of the region reaches a value of the type of the position
+  it goes to (T), so every state of a behaviour from the first is in T."
+  [ctx p {:keys [T J]} ts]
+  (for [tr ts
+        :let [{:keys [from to]} tr
+              arrive (fn [x'] (T to x'))]]
+    (if (true? (arrive 'x))
+      (obligation ctx p (str "keep:" (:id tr)) from true true)
+      (obligation ctx p (str "keep:" (:id tr)) from
+                  (let [run (run-form ctx tr arrive :all)] (if (true? (J from 'in)) run (list '=> (J from 'in) run)))
+                  ;; an event with no code keeps the value: a fact of the types alone
+                  (and (= :env (:kind tr)) (nil? (:by tr)))))))
+
+(defn- in-region
+  "The test that the state at position pos of value x is in the region, T and J."
+  [{:keys [T J]} pos x]
+  (conj-form [(T pos x) (J pos x)]))
+
 (defn- step-obligations
-  "From R ∧ ¬Q, each transition reaches Q or R with a rank no greater; a fair one that
-  changes the state, a smaller one."
-  [ctx p {:keys [Q R m nat]} ts fair]
+  "From R ∧ ¬Q in the region, each transition reaches Q or R with a rank no greater, or
+  leaves the region (which the keep obligations and the invariants rule out); a fair one
+  that changes the state, a smaller one."
+  [ctx p {:keys [Q R m nat J] :as sh} ts fair]
   (for [[i tr] (map-indexed vector ts)
         fair? (if (contains? fair i) [false true] [false])
         :let [{:keys [from to]} tr
               ;; each rank compared is a natural number, checked where it is
               arrival (fn [x']
                         (list 'or
+                              (list 'not (in-region sh to x'))
                               (if fair? (list 'and (= to from) (list '= x' 'in)) false)
                               (Q to x')
                               (list 'and (R to x') (nat to x') (nat from 'in)
                                     (list (if fair? '< '<=) (m to x') (m from 'in)))))]]
-    (obligation ctx p (str (if fair? "fair:" "rank:") (:id tr)) from
-                (list '=> (list 'and (R from 'in) (list 'not (Q from 'in))) (run-form ctx tr arrival :all))
-                false)))
+    (let [h (conj-form [(J from 'in) (R from 'in) (list 'not (Q from 'in))])]
+      (obligation ctx p (str (if fair? "fair:" "rank:") (:id tr)) from
+                  (implies-form h (run-form ctx tr arrival :all))
+                  (false? h)))))
 
 (defn- enabled-obligations
   "From R ∧ ¬Q, a fair transition is enabled that changes the state."
-  [ctx p {:keys [Q R]} ps ts fair]
+  [ctx p {:keys [Q R J]} ps ts fair]
   (for [pos ps
         :let [moves (for [[i tr] (map-indexed vector ts)
                           :when (and (contains? fair i) (= pos (:from tr)))]
                       (run-form ctx tr (fn [x'] (list 'not (list 'and (= (:to tr) pos) (list '= x' 'in)))) :some))]]
     (obligation ctx p (str "enabled:" pos) pos
-                (list '=> (list 'and (R pos 'in) (list 'not (Q pos 'in))) (if (seq moves) (cons 'or moves) false))
-                (empty? moves))))
+                (implies-form (conj-form [(J pos 'in) (R pos 'in) (list 'not (Q pos 'in))]) (if (seq moves) (cons 'or moves) false))
+                (or (empty? moves) (false? (conj-form [(J pos 'in) (R pos 'in) (list 'not (Q pos 'in))]))))))
 
 (defn plan
   "The ranking proof of property p of ctx's spec: {:ps :ts :fair #{i} :strong? :kind
@@ -196,14 +242,15 @@
           ts (induction/transitions ctx)
           A (helpful e p)
           fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (label-of tr))) i)) ts))
-          {:keys [P Q R] :as sh} (shape p)
+          {:keys [P Q R J] :as sh} (shape ctx p)
           why (unstated ctx p A ps ts)
           laws (when (empty? why)
                  (concat
                    (when (:within p)
                      (for [pos ps]
                        (obligation ctx p (str "within:" pos) pos
-                                   (list '=> (P pos 'in) (list 'or (R pos 'in) (Q pos 'in))) true)))
+                                   (implies-form (conj-form [(J pos 'in) (P pos 'in)]) (list 'or (R pos 'in) (Q pos 'in))) true)))
+                   (keep-obligations ctx p sh ts)
                    (step-obligations ctx p sh ts fair)
                    (enabled-obligations ctx p sh ps ts fair)))]
       {:ps ps :ts (mapv #(select-keys % [:from :to]) ts) :fair fair :strong? (= :strong (:kind A))
@@ -257,13 +304,22 @@
         (contains? #{:tested :proved} (:status search)) :tested
         :else :unproved))
 
+(defn- region-reasons
+  "Why the invariants p's region assumes (:invariant) do not hold of every reachable state
+  for certain: each must be proved, by induction or by a model check's certificate."
+  [{:keys [invariant-verdicts]} p]
+  (for [i (:invariants p)
+        :let [v (get invariant-verdicts i)]
+        :when (not= :proved v)]
+    (str "the region's invariant `" i "` is " (if v (name v) "not checked") ", not proved")))
+
 (defn- summary
   [{:keys [e gname] :as ctx} p by-name basis]
   (let [search (get by-name (lv/law-name gname p))
         pl (plan ctx p)
         rs (map #(get by-name (:name %)) (:laws pl))
         ;; the routing ties the code's transitions to the graph's; events need none
-        basis (if (:code? pl) basis {:laws [] :unproved [] :capped []})
+        basis (update (if (:code? pl) basis {:laws [] :unproved [] :capped []}) :unproved into (region-reasons ctx p))
         obligations-proved? (and pl (empty? (:unstated pl)) (seq rs) (every? #(= :proved (:status %)) rs))
         kernel (when (and obligations-proved? (empty? (:unproved basis)) (empty? (:capped basis)))
                  (kernel-system e p pl))
@@ -299,9 +355,11 @@
          (str "\n    " (if (= :tested verdict) "not proved: " "") (str/join "; " reasons)))))
 
 (defn results-with
-  "A summary of each of e's properties (:text among its keys), given the check's results."
-  [spec-ns e results]
-  (let [ctx (assoc (bh/law-ctx e) :spec-ns spec-ns)
+  "A summary of each of e's properties (:text among its keys), given the check's results
+  and the summaries of e's invariants (their verdicts, which a region rests on)."
+  [spec-ns e results & [invariant-results]]
+  (let [ctx (assoc (bh/law-ctx e) :spec-ns spec-ns
+                   :invariant-verdicts (into {} (map (juxt :invariant :verdict) invariant-results)))
         by-name (into {} (map (juxt :law identity) results))
         basis (induction/routing-basis ctx results)]
     (mapv #(let [s (summary ctx % by-name basis)] (assoc s :text (verdict-text s))) (lv/properties e))))

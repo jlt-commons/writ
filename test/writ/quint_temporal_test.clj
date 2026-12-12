@@ -4,8 +4,14 @@
   integration-tests/veil.md, the .qnt's comments, or the theorem the example is of.
   temporalTest.qnt, ReadersWriters Liveness, DiningPhilosophers5's DeadlockProperty,
   DeadlockFreedom and LivelockFreedom, ewd840's liveness and falseLiveness,
-  two_phase_commit's commitStays, and ewd426's convergence, closure and persistence."
+  two_phase_commit's commitStays, and ewd426's convergence, closure and persistence; and
+  lean/Tests/TemporalProofs.lean, ewd840's liveness by a ranking."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.walk :as walk]
+            [writ.lean.clj-model.laws :as laws]
+            [writ.lean.temporal :as tl]
+            [writ.spec.behaviour :as bh]
+            [writ.spec.liveness-rank :as rank]
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec.liveness :as lv]
@@ -17,6 +23,7 @@
             writ.spec-demo.ewd426-4-spec
             writ.spec-demo.ewd426-spec
             [writ.spec-demo.ewd840-live-spec :as ewd]
+            writ.spec-demo.ewd840-proof-spec
             writ.spec-demo.quint-eventually-spec
             writ.spec-demo.readers-writers-live-spec))
 
@@ -122,3 +129,35 @@
           g (lv/state-graph s {} 20 {})]
       (is (= :violated (:verdict (lv/violation s g p (lv/fairness e p)))))
       (is (= :holds (:verdict (lv/violation s g (forms/parse-temporal 'q '(eventually (always (fn [s] (< (:n s 0) 6)))) []) [])))))))
+
+(defn- clj-of
+  "A law's body as Clojure: writ's (=> a b) as (or (not a) b)."
+  [body]
+  (walk/postwalk #(if (and (seq? %) (= '=> (first %))) (list 'or (list 'not (second %)) (nth % 2)) %) body))
+
+(deftest ewd840-liveness-by-its-rank
+  ;; TemporalProofs.lean proves it; writ states the same proof, Typed as the region's type,
+  ;; and the kernel checks the composition, but writ's prover does not discharge the
+  ;; obligations over the ring's maps, so the property is tested, not proved
+  (let [s 'writ.spec-demo.ewd840-proof-spec
+        e (get @spec/registry s)
+        pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))
+        states (for [a (tuples [true false] 3) c (tuples [:white :black] 3) t [0 1 2] tc [:white :black]]
+                 {:active a :color c :tpos t :tcolor tc})]
+    (is (= [] (:unstated pl)))
+    (testing "each obligation holds of every one of the 384 states of the type"
+      (doseq [l (:laws pl)
+              :let [[_ [_ t] body] (:prop l)
+                    f (binding [*ns* (find-ns s)] (eval (list 'fn ['in] (clj-of body))))]
+              :when (not= 'Any t)]
+        (is (every? #(boolean (f %)) states) (str (:name l)))))
+    (testing "the kernel checks the composition: the obligations give liveness"
+      (laws/ensure-session!)
+      (let [{:keys [ps ts fair kind within? strong?]} pl]
+        (is (every? tl/allowed-axioms (:axioms (tl/spec-system! 'ewd840.liveness ps ts fair kind within? strong?))))))
+    (testing "the check: tested, not proved, with the reason"
+      (let [r (spec/check s {:seed 42 :adequacy false :cache false})
+            p (first (:temporals r))]
+        (is (= :tested (:verdict p)))
+        (is (seq (:reasons p)))
+        (is (not-any? #(= :failed (:status %)) (remove #(re-find #"rank:system:finish" (str (:law %))) (:obligations p))))))))
