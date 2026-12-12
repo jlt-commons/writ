@@ -156,7 +156,9 @@
                      :enil out
                      :econs (let [v (closed-value (nth e 1))] (if (= ::none v) nil (recur (nth e 2) (conj out v))))
                      nil))]
-          (if (nil? vs) ::none (apply list vs)))
+          (cond (nil? vs) ::none
+                (= :vector (t/sq-kind x)) vs
+                :else (apply list vs)))
     :call (if (= 'hash-set (second x))
             (let [vs (map closed-value (drop 2 x))] (if (some #{::none} vs) ::none (set vs)))
             ::none)
@@ -165,7 +167,10 @@
 (defn- value-term
   "The term for a plain value: a literal, a sequential or a set of them."
   [v]
-  (cond (sequential? v) (let [ts (map value-term v)] (when (every? some? ts) (t/seq-term ts)))
+  ;; a closed sequential of unknown kind is computed as a list, so only a
+  ;; vector's kind is known from its value
+  (cond (sequential? v) (let [ts (map value-term v)]
+                          (when (every? some? ts) (if (vector? v) (t/seq-term ts :vector) (t/seq-term ts))))
         (set? v) (let [ts (map value-term (t/sort-printed v))] (when (every? some? ts) (into [:call 'hash-set] ts)))
         (or (map? v) (fn? v)) nil
         :else (t/lit v)))
@@ -174,7 +179,11 @@
   "A pure core fn applied to closed values, computed: the code is pure,
   so running it is its meaning.  nil when it is not closed or throws."
   [x]
-  (when (and (= :call (head x)) (contains? pure-fns (second x)))
+  (when (and (= :call (head x)) (contains? pure-fns (second x))
+             ;; str prints a vector as [..] and a seq as (..): it is
+             ;; computed only when every sequential's kind is known
+             (or (not= 'str (second x))
+                 (not-any? #(and (= :sq (head %)) (nil? (t/sq-kind %))) (t/subterms x))))
     (let [vs (map closed-value (drop 2 x))]
       (when (not-any? #{::none} vs)
         (try (value-term (let [r (apply @(resolve (symbol "clojure.core" (name (second x)))) vs)]
@@ -330,6 +339,41 @@
               (and (= :call (head a)) (contains? '#{hash-map hash-set assoc} (second a))))
           [:lit false]
           :else nil)))
+
+(defn- built-map?
+  "Is term t a map, never nil: built by hash-map, or an assoc or dissoc
+  onto nil or such a map, or typed (Map K V)?  An assoc onto a vector is
+  a vector, so an assoc's base must be known."
+  [ctx t]
+  (or (and (= :call (head t)) (= 'hash-map (second t)))
+      (and (= :call (head t)) (contains? '#{assoc dissoc} (second t)) (<= 3 (count t))
+           (or (and (= 'assoc (second t)) (= t/tnil (nth t 2))) (built-map? ctx (nth t 2))))
+      (let [ty (term-type ctx t)] (and (seq? ty) (= 'Map (first ty))))))
+
+(defn- not-a-collection?
+  "Is term t nil, a scalar, an integer or a fn: never a vector or a map?"
+  [ctx t]
+  (or (contains? #{:nil :fn :cfn :dfn} (head t))
+      (and (= :lit (head t)) (not (coll? (second t))))
+      (int-term? ctx t)))
+
+(defn- kind-rule
+  "vector? and map? of a value whose kind is known: a sequential of known
+  kind, a map built as one, a set, or a value that is no collection.  A
+  sequential whose kind is not known -- the rest of a vector, a (List T)
+  -- is left undecided."
+  [ctx f [a :as args]]
+  (when (= 1 (count args))
+    (let [k (t/sq-kind a)
+          a-set? (and (= :call (head a)) (= 'hash-set (second a)))]
+      (case f
+        vector? (cond (= :vector k) [:lit true]
+                      (= :seq k) [:lit false]
+                      (or a-set? (built-map? ctx a) (not-a-collection? ctx a)) [:lit false]
+                      :else nil)
+        map? (cond (built-map? ctx a) [:lit true]
+                   (or (= :sq (head a)) a-set? (not-a-collection? ctx a)) [:lit false]
+                   :else nil)))))
 
 (defn- number?-rule
   "An integer is a number, and a seq, nil or a fn is not."
@@ -505,9 +549,11 @@
    'number? number?-rule
    'some? nil-test-rule
    'nil? nil-test-rule
-   'list (fn [_ _ args] (t/seq-term args))
-   'vector (fn [_ _ args] (t/seq-term args))
-   'vec (fn [_ _ [a :as args]] (when (= 1 (count args)) [:sq [:elems a]]))
+   'list (fn [_ _ args] (t/seq-term args :seq))
+   'vector (fn [_ _ args] (t/seq-term args :vector))
+   'vec (fn [_ _ [a :as args]] (when (= 1 (count args)) [:sq [:elems a] :vector]))
+   'vector? kind-rule
+   'map? kind-rule
    'concat concat-rule
    'identity (fn [_ _ [a :as args]] (when (= 1 (count args)) a))
    'first first-rule
@@ -566,7 +612,7 @@
     :ieq (let [d (decide ctx x)] (when (some? d) [:lit d]))
     ;; the elements of a value that is always a seq, as a seq, are it
     :sq (let [e (second x)]
-          (when (and (= :elems (head e)) (= :call (head (second e)))
+          (when (and (not= :vector (t/sq-kind x)) (= :elems (head e)) (= :call (head (second e)))
                      (contains? seq-makers (second (second e)))
                      (not (contains? '#{hash-map hash-set assoc} (second (second e)))))
             (second e)))
@@ -1089,7 +1135,7 @@
           [leaf
            (gen/fmap (fn [[f x]] [:call f x]) (gen/tuple (gen/elements unary) sub))
            (gen/fmap (fn [[f x y]] [:call f x y])
-                     (gen/tuple (gen/elements '[cons concat list = writ.prove.term/same]) sub sub))
+                     (gen/tuple (gen/elements '[cons concat list vector = writ.prove.term/same]) sub sub))
            (gen/fmap (fn [[f x y]] [:call f x y])
                      (gen/tuple (gen/elements '[+ - < <= = max]) int-leaf int-leaf))
            (gen/fmap (fn [[x i]] [:call 'nth x [:lit i] [:nil]]) (gen/tuple sub (gen/choose -1 3)))
@@ -1108,7 +1154,17 @@
                                                [:fn '[a b] [:call '+ 'a [:lit 1]]]
                                                [:fn '[a b] [:call 'cons 'b 'a]]])
                                 int-leaf sub))
-           (gen/fmap (fn [x] [:call 'integer? x]) sub)])))))
+           (gen/fmap (fn [x] [:call 'integer? x]) sub)
+           ;; the ops that read a sequential's kind, on values built from
+           ;; literals: an unrealised seq that throws once realised is no
+           ;; value the model has
+           (gen/fmap (fn [[f x]] [:call f x])
+                     (gen/tuple (gen/elements '[vector? map? str])
+                                (gen/one-of [leaf
+                                             (gen/fmap (fn [[f x y]] [:call f x y])
+                                                       (gen/tuple (gen/elements '[list vector cons]) leaf leaf))
+                                             (gen/fmap (fn [[f x]] [:call f x])
+                                                       (gen/tuple (gen/elements '[vec seq rest first]) leaf))])))])))))
 
 (defn ground-check
   "Normalise random closed terms and run both: wherever the original

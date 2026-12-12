@@ -155,9 +155,10 @@
     [reverse-cons  [:call reverse [:sq [:econs ?h ?E]]]
                    [:sq [:eapp [:elems [:call reverse [:sq ?E]]] [:econs ?h [:enil]]]]]
     [reverse-elems [:call reverse [:sq [:elems ?v]]]    [:call reverse ?v]]
-    ;; vec, mapv and filterv are their seq's elements; remove and not-any?
+    ;; vec, mapv and filterv are their seq's elements, vec's as a vector (mapv
+    ;; and filterv read as map and filter leave the kind unknown); remove and not-any?
     ;; are filter and some, negated
-    [vec-def       [:call vec ?x]                       [:sq [:elems ?x]]]
+    [vec-def       [:call vec ?x]                       [:sq [:elems ?x] :vector]]
     [mapv-def      [:call mapv ?f ?x]                   [:call map ?f ?x]]
     [filterv-def   [:call filterv ?f ?x]                [:call filter ?f ?x]]
     [remove-def    [:call remove ?f ?x]                 [:call filter [:fn [%rm] [:call not [:ap ?f %rm]]] ?x]]
@@ -194,9 +195,19 @@
 (defn- match
   "The bindings m extended so that pattern pat is term t, or nil.  A
   pattern variable binds the subterm where it stands; every rule's left
-  side names each of its variables once."
+  side names each of its variables once.  A rule reads a sequential's
+  elements, never its kind, so its [:sq ?E] matches [:sq E k] too."
   [pat t m]
-  (p/match pvar? rule-parts? pat t m))
+  (cond
+    (nil? m) nil
+    (pvar? pat) (p/bind m pat t)
+    (rule-parts? pat t)
+    (p/match-parts match pat
+                   (if (and (= :sq (first pat)) (= 2 (count pat)) (= :sq (head t)) (= 3 (count t)))
+                     (subvec (vec t) 0 2)
+                     t)
+                   m)
+    :else (when (= pat t) m)))
 
 (defn match-rule
   "Rewrite t by one pattern rule, or nil: the rule's left side matched

@@ -48,6 +48,14 @@
     (testing "a law decided on particular values is not called tested"
       (is (not (re-find #"only tested them \([^)]*\): [^\n]*#model" (:message r)))))))
 
+(deftest a-constant-init-step-is-proved-without-the-kernel
+  ;; init returns [:ready 0]: the prover reads the literal as a vector (writ-c7d.40)
+  (let [r (check 'writ.spec-demo.counter-mc-bounded-spec {:cache false})
+        s (inv r)]
+    (is (= :proved (:status (first (filter #(= 'counter-mc:init (:law %)) (:laws r))))))
+    (is (= :proved (:verdict s)) (:text s))
+    (is (empty? (:capped s)))))
+
 ;; the certificate of the bounded counter with R in blocks of `chunk` states
 (defn- counter-certificate [chunk]
   (let [sn 'writ.spec-demo.counter-mc-bounded-spec

@@ -262,6 +262,18 @@ The manifest covers these parts of an end-to-end code claim:
   (`writ.prove.scheme/goal`), the binding taken inside a nested such
   `every?` and an `and` so they come apart too; each goal is the body at
   its item, as `every?` is true when the body is at each.
+  A sequential term carries its kind when it is known, as a part of the
+  term rather than metadata, so terms that differ in kind are never one
+  term to the rewriter's memo or a fact: `[:sq E :vector]` for a vector
+  literal, `vector`, `vec`, and `conj` or `into` onto a vector;
+  `[:sq E :seq]` for `list` and a quoted list; `[:sq E]` when it is not
+  known. `vector?` and `map?` are decided only on a known kind, a map or
+  set built as one, or a value that is no collection; everything else
+  reads only the elements, so a rule's `[:sq ?E]` matches each kind and
+  builds a term of unknown kind, and `=` compares a vector and a list of
+  the same elements equal, as Clojure does. A closed `str` is computed
+  only when the kind of every sequential in it is known, as a vector
+  prints `[..]` and a list `(..)`.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected
