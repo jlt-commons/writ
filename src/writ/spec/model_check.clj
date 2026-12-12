@@ -314,7 +314,11 @@
 
 (defn- decided? [r] (contains? #{:proved :evaluated :tested} (status-of r)))
 
-(defn- proved? [r] (contains? #{:proved :evaluated} (status-of r)))
+(defn- proved?
+  "Is law result r proved: by writ (or decided by evaluation), or by the kernel though writ
+  only tested it?"
+  [r]
+  (or (contains? #{:proved :evaluated} (status-of r)) (= :kernel-checked (get-in r [:kernel :status]))))
 
 (defn- kernel-checked? [r] (= :kernel-checked (get-in r [:kernel :status])))
 
@@ -394,13 +398,13 @@
     (cond-> {:verdict verdict
              :laws (vec (for [[l r] (map vector laws rs)]
                           {:law (:name l) :status (status-of r) :kernel (get-in r [:kernel :status])}))
-             :routing (select-keys basis [:laws :capped])
+             :routing (select-keys basis [:laws :capped :about])
              :capped capped}
       (seq why) (assoc :why (str/join "; " why))
       kernel (assoc :kernel kernel))))
 
 (defn- verdict-text
-  [{:keys [invariant verdict why laws kernel capped trace states]}]
+  [{:keys [invariant verdict why laws kernel capped trace states routing]}]
   (str "  invariant `" invariant "`: "
        (case verdict
          :proved (str "holds in each of the " states " states the runs reach; the " (count laws)
@@ -413,6 +417,8 @@
          :unproved (str "unproved: " why))
        (when (and (= :tested verdict) (seq capped))
          (str "\n    at most tested: " (str/join "; " capped)))
+       (when (and (= :proved verdict) (:about routing))
+         (str "\n    proved " (:about routing)))
        (when kernel
          (str "\n    kernel: " (if (= :kernel-checked (:status kernel))
                                  (str "holds% checked (" (:theorem kernel) ")")

@@ -37,8 +37,10 @@
 (deftest bakery-at-domain-0..2
   ;; quint's examples dashboard verifies Bakery's correctness; at N = 2, tickets 0..2, writ
   ;; explores every reachable state (1863, 3 s).  With :kernel its certificate's 30
-  ;; transition laws are kernel-checked (767 s, 4.4 GB); the verdict stays :tested, as the
-  ;; spec names no :entry (writ-c7d.27)
+  ;; transition laws are kernel-checked (767 s, 4.4 GB); the verdict stays :tested, as its
+  ;; init step's law is neither proved nor kernel-checked: the kernel models no `processes`,
+  ;; a set computed by (range ..), nor `zipmap` (writ-c7d.43).  No :entry no longer caps it
+  ;; (writ-c7d.27)
   (when (slow?)
     (let [r (check 'writ.spec-demo.bakery-wide-spec)]
       (is (= 1863 (get-in r [:model-check :states])))

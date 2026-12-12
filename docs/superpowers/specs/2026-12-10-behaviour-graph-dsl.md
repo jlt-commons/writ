@@ -947,6 +947,79 @@ states per input bound it instead. The Dwyer-pattern `leads-to` of
   SF-specific rule (SF1), so a rank's helpful action is WF-used even when
   declared strong (`wf_of_sf`). Filed under writ-c7d.
 
+### A spec the environment drives, as built (writ-c7d.27)
+
+Before this, an induction (#104), a model check's certificate (#106, #108)
+or a rank (#105, #109) of a spec with `on` events and no `:entry` was
+capped at `:tested`: "no :entry, so routing is unchecked". For a spec
+the environment drives, that cap asked for something that is not there.
+
+- *What is proved.* When the spec has events and nothing in the target
+  routes its steps (routing kind `:none`: no `:entry`, no fn named `run`,
+  `handle` or the graph's name that calls a step, no step calling a
+  step), the graph is the routing, as a TLA+ spec's Next is: the
+  environment, not code, picks which enabled event fires, and the code
+  steps (an `init`, a step an event leads to) are run where the graph's
+  edges put them. A `:proved` verdict is about that system: the spec's
+  model of an environment-driven system, with its event fns and step
+  code proved. It says nothing of some other code that might call the
+  same fns in another order, and the report says so ("proved about the
+  spec's model of an environment-driven system ...").
+- *What it rests on* (writ.spec.event-basis, called from
+  `behaviour-induction/routing-basis`, which the model check and the
+  rank share):
+  (a) the events' guards and effects, which are code: every obligation
+  over an event runs its `:when`, `:by` and `:with` through the real
+  fns, so each must be proved, as before; and each must be a function of
+  the state, since the model takes it as one: writ.spec.effects reads the
+  target fns the events call and the event forms themselves (read as a
+  fn of the spec's namespace), and an effect (`swap!`, I/O, the clock)
+  leaves the verdict `:unproved`;
+  (b) every fn step giving only its declared outcomes and passing what
+  its edges say: its step law (`g:step`, `#same`, `#passes`) proved, as
+  an `:entry`'s routing laws are; a fn step with no `g:step` law among
+  the results is `:unproved`, not passed over;
+  (c) nothing outside the steps and events changing the vars: with no
+  driver no code outside the steps runs; events over vars are not built
+  (their transitions are unstated), and a spec with vars and events is
+  `:unproved` here as well, so (c) holds of every spec this proves.
+  A fn of the target that calls a step (by `writ.spec.calls/call-graph`)
+  is a driver the spec names no `:entry` for: `:unproved`, its routing
+  unchecked. A target whose source writ cannot read is `:unproved` too.
+- *Mixed and driven specs* keep #104's basis: an `:entry`, or a driver
+  writ finds by name, has its routing laws (`#route`, `#cases`) and the
+  outside-updates check. A spec with no events and no `:entry` keeps the
+  cap: code nothing in the target is seen routing could be routed any
+  way.
+- *Kernel-checked laws.* Under `{:kernel true}` a law writ only tested
+  that the kernel checked is a proof, of the same statement, so a
+  routing law, an induction or rank obligation, or a certificate law
+  that is kernel-checked counts as proved for the verdict (its `:status`
+  stays writ's). This is what takes the demos over: the prover does not
+  prove a constant `init` step's law (`g:init`, stuck on `vector?` of
+  the literal it returns), and the kernel does.
+- *Bug fixed on the way.* With no `:entry`, a driver writ found by its
+  name (`run`) was never read for updates of the vars outside the steps
+  (`outside-updates` looked only at `:entry`), so an invariant the driver
+  breaks between steps could be proved. It now reads the routing's fn.
+- *Demos.* `:proved`, kernel-checked: counter-mc-bounded (model check),
+  event-counter-inv (induction), event-counter-rank (rank, the bound as
+  its region), two-phase-mc (289 states, 150 s). Bakery at N = 2 is no
+  longer capped, but stays `:tested` on its init step's law, which the
+  kernel cannot model yet (writ-c7d.43). Never `:proved`: a start step giving an
+  outcome its graph lacks, a `:by` the prover cannot read
+  (event-counter-tested), an event that logs to an atom, a target fn
+  driving the start step, a driver named `run` updating a var
+  (test/writ/event_basis_test.clj).
+- *Not built.* Quint's lock, semaphore and ballot inductions stay
+  `:tested`: their obligations are neither proved nor kernel-checked
+  (the prover stops at `writ.spec.nondet/items` and `set?`, the kernel
+  model has no `(Or :a :b :c)` type, `conforms-in?` or `zipmap`;
+  writ-c7d.39). The prover's proof of a constant step's law
+  (writ-c7d.40), so that no kernel is needed. Events over vars
+  (writ-c7d.16). Drivers in other namespaces than the target
+  (writ-c7d.42).
+
 ## Sources
 
 Mycelium and Maestro (github.com/yogthos/mycelium,

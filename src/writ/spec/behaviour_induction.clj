@@ -47,6 +47,7 @@
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-env :as benv]
             [writ.spec.env-run :as env-run]
+            [writ.spec.event-basis :as event-basis]
             [writ.spec.behaviour-graph :as bgraph :refer [nested? spec-of]]
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-run :as brun]
@@ -574,32 +575,38 @@
 (defn routing-basis
   "What an induction over ctx's graph rests on for it to say something of the code: that
   the code takes the graph's transitions and no other, and changes the vars only in its
-  steps.  {:laws [{:law :status :kernel}] :unproved [why] :capped [why]}: the routing laws of
-  results; why the induction does not hold of the code (a law of them failed, a route writ
-  cannot read, the driver updating a var outside the steps); why it is at most tested."
-  [{:keys [e gname routing]} results]
+  steps.  {:laws [{:law :status :kernel}] :unproved [why] :capped [why]}, with :about, what
+  a proof resting on it is about, for a spec the environment drives
+  (writ.spec.event-basis): the routing laws of results; why the induction does not hold
+  of the code (a law of them failed, a route writ cannot read, the driver updating a var
+  outside the steps); why it is at most tested.  A routing law the kernel checked is
+  proved, though writ only tested it."
+  [{:keys [e gname routing] :as ctx} results]
   (let [laws (vec (for [r results :when (routing-law? gname (:law r))]
-                    {:law (:law r) :status (:status r) :kernel (get-in r [:kernel :status])}))
-        outside (bvars/outside-updates e)]
-    {:laws laws
-     :unproved (vec (concat
-                      (for [l laws :when (not (contains? #{:proved :tested} (:status l)))]
-                        (str "the routing law " (:law l) " is " (name (or (:status l) :not-run))))
-                      (when (seq (:open routing))
-                        [(str "`" (:fn routing) "` takes a path whose route writ cannot check")])
-                      (when (seq (:errors routing))
-                        [(str "the routing is wrong: " (first (:errors routing)))])
-                      (when-let [ups (seq (:updates outside))]
-                        [(str "`" (:entry e) "` updates " (str/join ", " (map #(str "`" % "`") (sort ups)))
-                              " outside the steps, a change of the vars the graph has no transition for")])
-                      (when-let [why (:unread outside)]
-                        [(str "`" (:entry e) "` touches the vars outside the steps in a way writ cannot read: " why)])))
-     :capped (vec (concat
-                    (when (= :none (:kind routing))
-                      [(str "the spec names no :entry, so that the code takes only the graph's transitions"
-                            " is not checked")])
-                    (for [l laws :when (= :tested (:status l))]
-                      (str "the routing law " (:law l) " is tested, not proved"))))}))
+                    {:law (:law r) :status (status-of r) :kernel (get-in r [:kernel :status])}))
+        driver (or (:entry e) (when (contains? #{:driver :graph} (:kind routing)) (:fn routing)))
+        outside (bvars/outside-updates e driver)
+        event? (event-basis/applies? e routing)
+        base {:laws laws
+              :unproved (vec (concat
+                               (for [l laws :when (not (contains? #{:proved :tested} (:status l)))]
+                                 (str "the routing law " (:law l) " is " (name (or (:status l) :not-run))))
+                               (when (seq (:open routing))
+                                 [(str "`" (:fn routing) "` takes a path whose route writ cannot check")])
+                               (when (seq (:errors routing))
+                                 [(str "the routing is wrong: " (first (:errors routing)))])
+                               (when-let [ups (seq (:updates outside))]
+                                 [(str "`" driver "` updates " (str/join ", " (map #(str "`" % "`") (sort ups)))
+                                       " outside the steps, a change of the vars the graph has no transition for")])
+                               (when-let [why (:unread outside)]
+                                 [(str "`" driver "` touches the vars outside the steps in a way writ cannot read: " why)])))
+              :capped (vec (concat
+                             (when (and (= :none (:kind routing)) (not event?))
+                               [(str "the spec names no :entry, so that the code takes only the graph's transitions"
+                                     " is not checked")])
+                             (for [l laws :when (and (= :tested (:status l)) (not= :kernel-checked (:kernel l)))]
+                               (str "the routing law " (:law l) " is tested, not proved"))))}]
+    (if event? (event-basis/basis ctx results base) base)))
 
 (defn- summary
   "What invariant inv of ctx's spec came to, given the check's results by law name."
@@ -617,7 +624,9 @@
         verdict (cond (= :failed (status-of runs)) :violated
                       (seq failed) :not-inductive
                       (or (seq unstated) (seq undecided) (seq (:unproved basis))) :unproved
-                      (and (every? #(= :proved (status-of %)) rs) (empty? (:capped basis))) :proved
+                      ;; a tested obligation the kernel checked is proved
+                      (and (every? #(or (= :proved (status-of %)) (kernel-checked? %)) rs)
+                           (empty? (:capped basis))) :proved
                       :else :tested)
         unstated (-> unstated
                      (into (for [r undecided] (str (:law r) " is not decided")))
@@ -641,7 +650,7 @@
                                  {:law (:name l) :status (status-of r) :cti? (boolean (cx? r))
                                   :kernel (get-in r [:kernel :status])}))
              :unstated unstated
-             :routing (select-keys basis [:laws :capped])}
+             :routing (select-keys basis [:laws :capped :about])}
       kernel (assoc :kernel kernel))))
 
 (defn- verdict-text
@@ -662,6 +671,8 @@
          :unproved (str "unproved: " (str/join "; " unstated)))
        (when (seq (:laws routing))
          (str "\n    rests on the routing laws " (str/join ", " (map :law (:laws routing)))))
+       (when (and (= :proved verdict) (:about routing))
+         (str "\n    proved " (:about routing)))
        (when (and (= :tested verdict) (seq (:capped routing)))
          (str "\n    at most tested: " (str/join "; " (:capped routing))))
        (when kernel

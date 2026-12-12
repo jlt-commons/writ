@@ -40,8 +40,10 @@
     (testing "every law of the certificate decided by evaluation, and checked by the kernel"
       (is (every? #(contains? #{:proved :evaluated} (:status %)) (:laws s)))
       (is (every? #(= :kernel-checked (:kernel %)) (:laws s))))
-    (testing "the spec names no :entry, so the verdict is at most tested, as #104's"
-      (is (= :tested (:verdict s))))
+    (testing "the events drive it and its init step's law is kernel-checked: proved, of its model
+              (writ-c7d.27)"
+      (is (= :proved (:verdict s)))
+      (is (re-find #"environment-driven system" (:text s))))
     (is (= :kernel-checked (get-in s [:kernel :status])))
     (testing "a law decided on particular values is not called tested"
       (is (not (re-find #"only tested them \([^)]*\): [^\n]*#model" (:message r)))))))
