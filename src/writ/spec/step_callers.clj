@@ -30,7 +30,9 @@
   A string \"t/f\" counts too.
 
   What makes a verdict unproved.  A fn that reaches a step and is not the spec's driver or
-  reached from it; a fn that names a declared var other than to deref it; a fn that
+  reached from it; where the spec has a driver, a fn of the target itself that calls a
+  step and that neither the driver nor the steps reach (read from the target's call graph,
+  writ.spec.calls; with no driver, writ.spec.event-basis reads the target); a fn that names a declared var other than to deref it; a fn that
   resolves a name at run time (resolve, ns-resolve, requiring-resolve, find-var, intern,
   ns-publics, ns-interns, ns-map, eval, load-string, load-file, load) with an argument that
   is not a quoted symbol, in a form that names the target; a file that names the target and
@@ -299,6 +301,17 @@
                    (set (map #(if (namespace %) % (symbol (str t) (name %))) cs))]))
        (catch Throwable _ {})))
 
+(defn- second-drivers
+  "{f {:steps #{step}}} of each fn of the target's call graph tg, not in ok (the driver,
+  the steps and what they reach), that calls a step: a driver of the target's own the
+  routing does not read."
+  [tg ok steps]
+  (into {} (for [[f cs] tg
+                 :when (not (contains? ok f))
+                 :let [st (set (filter steps cs))]
+                 :when (seq st)]
+             [f {:steps st}])))
+
 (defn- named-files
   "The analysed source files under target t's roots whose text names one of libs: each
   analyse's map with :path, or {:path :unread why} for one that cannot be read."
@@ -339,41 +352,51 @@
                      :when (not (or (:unread f) (:skip f) (contains? skip-ns (:ns f))))
                      o owners]
                  o)
-        g (into (target-graph t) (for [[o {:keys [refs]}] owners] [o (set (map first refs))]))
-        ok (if driver (reach g [(symbol (str t) (name driver))]) #{})
-        found (into {} (for [[o facts] owners
-                             :when (not (contains? ok o))
-                             :let [f (caller-facts facts steps vars (set (map str libs)))]
-                             :when (seq f)]
-                         [o f]))]
+        tg (target-graph t)
+        g (into tg (for [[o {:keys [refs]}] owners] [o (set (map first refs))]))
+        ok (if driver (reach g (cons (symbol (str t) (name driver)) steps)) #{})
+        found (into (if driver (second-drivers tg ok steps) {})
+                    (for [[o facts] owners
+                          :when (not (contains? ok o))
+                          :let [f (caller-facts facts steps vars (set (map str libs)))]
+                          :when (seq f)]
+                      [o f]))]
     (cond-> found (seq unread) (assoc :unread unread))))
 
 (defn- shown [syms t]
   (str/join ", " (map #(str "`" (if (= (namespace %) (str t)) (name %) %) "`") (sort-by str syms))))
 
+(defn- steps-line [e driver o steps]
+  (let [t (:target e)]
+    (str "`" o "` calls the step" (when (< 1 (count steps)) "s") " " (shown steps t) " of `" t "`"
+         (when-not (= (namespace o) (str t)) " from outside it")
+         ", "
+         (if driver
+           (str "a second driver the spec's " (if (:entry e) ":entry" "driver") " `" driver
+                "` does not reach, a routing the spec does not describe")
+           "a driver the spec names no :entry for, so its routing is not checked"))))
+
+(defn- caller-lines
+  "What the report says of caller o, by its find-callers facts."
+  [e driver o {:keys [steps vars dynamic]}]
+  (let [t (:target e)]
+    (cond-> []
+      steps (conj (steps-line e driver o steps))
+      vars (conj (str "`" o "` updates the var" (when (< 1 (count vars)) "s") " " (shown vars t)
+                      " of `" t "` outside the steps, a change of the vars the graph has no transition for"))
+      dynamic (conj (str "`" o "` resolves a name at run time (" (pr-str (first dynamic))
+                         ") in code that names `" t "`, which writ cannot read to see that it calls no step")))))
+
 (defn reasons
   "Why a proof resting on e's routing says nothing of the code, by find-callers: one line
-  per caller, and per file writ cannot read."
+  per caller, and per file writ cannot read.  driver is the fn of the target that routes
+  e's graph (its :entry, or the driver writ found by name), nil when none does."
   [e spec-ns driver]
   (let [t (:target e)]
     (try
       (let [found (find-callers e spec-ns driver)]
         (concat
-          (for [[o {:keys [steps vars dynamic]}] (sort-by (comp str key) (dissoc found :unread))
-                line [(when steps
-                        (str "`" o "` calls the step" (when (< 1 (count steps)) "s") " " (shown steps t)
-                             " of `" t "` from outside it, "
-                             (if driver
-                               (str "a second driver the spec's :entry `" driver "` does not reach, a routing the spec does not describe")
-                               "a driver the spec names no :entry for, so its routing is not checked")))
-                      (when vars
-                        (str "`" o "` updates the var" (when (< 1 (count vars)) "s") " " (shown vars t)
-                             " of `" t "` outside the steps, a change of the vars the graph has no transition for"))
-                      (when dynamic
-                        (str "`" o "` resolves a name at run time (" (pr-str (first dynamic))
-                             ") in code that names `" t "`, which writ cannot read to see that it calls no step"))]
-                :when line]
-            line)
+          (mapcat (fn [[o facts]] (caller-lines e driver o facts)) (sort-by (comp str key) (dissoc found :unread)))
           (for [[p why] (sort (:unread found))]
             (str "writ cannot read " p ", which names `" t "`, to see that it calls no step: " why))))
       (catch Throwable x

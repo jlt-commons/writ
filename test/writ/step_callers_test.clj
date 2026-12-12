@@ -48,6 +48,9 @@
     (testing "a second driver, taking the steps out of the graph's order"
       (is (re-find #"`writ.spec-demo.route-outside-driver/backwards` calls the steps `bump`, `start`" rs))
       (is (re-find #"the spec's :entry `go` does not reach" rs)))
+    (testing "a second driver of the target's own, which the :entry does not reach"
+      (is (re-find #"`writ.spec-demo.route-outside/again` calls the step `start` of `writ.spec-demo.route-outside`, a second driver" rs))
+      (is (not (re-find #"`writ.spec-demo.route-outside/go`" rs))))
     (testing "a fn updating a declared var outside the steps"
       (is (re-find #"`writ.spec-demo.route-outside-driver/poke` updates the var `total`" rs)))))
 

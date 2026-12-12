@@ -104,7 +104,9 @@ The manifest covers these parts of an end-to-end code claim:
   project for it, and `routing-basis` holds the verdict back for every
   routing (an `:entry`, a driver found by name, or none) when a fn outside
   the target, not reached from the spec's driver, names a step or uses a
-  declared var other than by deref; when a form that names the target
+  declared var other than by deref; when, where a driver routes the graph,
+  a fn of the target that neither the driver nor the steps reach calls a
+  step (a second driver); when a form that names the target
   resolves a name at run time from anything but a quoted symbol; or when
   a file naming the target cannot be read. It reads the deps.edn `:paths`
   and the target's own source root, never loading a file, and leaves out
