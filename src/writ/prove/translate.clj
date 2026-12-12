@@ -34,7 +34,7 @@
   "Is term t, as translated, a vector: a vector literal, a call of a fn
   that makes one, conj or into onto one, or an if of two?"
   [t]
-  (boolean (or (:vector (meta t))
+  (boolean (or (:vector (meta t)) (= :vector (t/sq-kind t))
                (and (= :if (t/head t)) (vector-term? (nth t 2)) (vector-term? (nth t 3))))))
 
 (def value-fns
@@ -167,11 +167,10 @@
       ;; conj and into add at the end of a vector: to the
       ;; model, its elements then theirs
       (and (= 'conj v) (seq (rest args)) (vector-term? a))
-      (with-meta [:sq (reduce (fn [e x] [:eapp e [:econs x t/enil]]) [:elems a] (rest args))]
-        {:vector true})
+      [:sq (reduce (fn [e x] [:eapp e [:econs x t/enil]]) [:elems a] (rest args)) :vector]
       (= 'conj v) (outside! "conj onto a value not known to be a vector")
       (and (= 'into v) (= 2 (count args)) (vector-term? a))
-      (with-meta [:sq [:eapp [:elems a] [:elems (second args)]]] {:vector true})
+      [:sq [:eapp [:elems a] [:elems (second args)]] :vector]
       :else (into [:call v] args))))
 
 (defn- constant-call-term
@@ -263,7 +262,7 @@
 
 (defn- lit-term [v]
   (cond (nil? v) t/tnil
-        (and (seq? v) (empty? v)) [:sq t/enil]
+        (and (seq? v) (empty? v)) [:sq t/enil :seq]
         (sequential? v) (t/value->term v)
         (and (set? v) (every? scalar? v)) (into [:call 'hash-set] (map t/lit (t/sort-printed v)))
         (and (map? v) (plain-data? v)) (t/value->term v)
@@ -378,7 +377,7 @@
     :invoke (call-term ctx env ast)
     ;; a vector literal says it is a vector, for vector?; the rest of the
     ;; prover reads it as any sequence
-    :vec (with-meta (t/seq-term (mapv #(term-of ctx env %) (:items ast))) {:vector true})
+    :vec (t/seq-term (mapv #(term-of ctx env %) (:items ast)) :vector)
     :set (into [:call 'hash-set] (map #(term-of ctx env %) (:items ast)))
     :map (into [:call 'hash-map] (mapcat (fn [k v] [(term-of ctx env k) (term-of ctx env v)])
                                          (:keys ast) (:vals ast)))
