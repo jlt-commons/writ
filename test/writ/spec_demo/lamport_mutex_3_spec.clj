@@ -3,8 +3,10 @@
   2022 Informal Systems) at LamportMutex_3_10, the instance quint's examples dashboard
   verifies: three processes, runs of up to 10 steps (`quint verify --main=LamportMutex_3_10`,
   Apalache's default --max-steps 10).  quint finds no violation of Mutex, and neither does
-  writ, in the states those runs reach; the bound leaves it inconclusive.  Out of the default
-  suite for its size (WRIT_SLOW=1 runs it)."
+  writ, in the 18650 states those runs reach (35 s, 3.3 GB); the bound leaves it
+  inconclusive.  writ's longer random runs also reach a state where no event is enabled,
+  which its deadlock law reports; quint verify does not check for deadlock.  Out of the
+  default suite for its size (WRIT_SLOW=1 runs it)."
   (:require [writ.spec :refer [spec graph on invariant model-check]]
             [writ.spec-demo.lamport-mutex-3 :as lm]))
 

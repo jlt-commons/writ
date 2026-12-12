@@ -2,8 +2,10 @@
   "quint's examples/classic/distributed/ReadersWriters/ReadersWriters.qnt (Apache-2.0,
   Copyright 2022 Informal Systems) model checked at ReadersWriters_5, the instance the
   examples' dashboard verifies (`quint verify --main=ReadersWriters_5`): five actors.  quint
-  verifies TypeOK and Safety; writ finds both hold in every reachable state.  Out of the
-  default suite for its size (WRIT_SLOW=1 runs it)."
+  verifies TypeOK and Safety by Apalache, symbolically, to --max-steps 10.  writ's explicit
+  search finds neither broken but cannot cover those runs: 20000 states (its default bound)
+  in about 15 s; a bound of 1000000 states takes 109 s and 8.6 GB and still stops short of
+  10 steps.  Both stay inconclusive.  Out of the default suite (WRIT_SLOW=1 runs it)."
   (:require [writ.spec :refer [spec graph on invariant model-check]]
             [writ.spec-demo.readers-writers-5 :as rw]))
 
@@ -40,4 +42,4 @@
 (invariant safety {system (fn [s] (safe? s))})
 
 ;; the move from `init` and 10 steps of quint's Next, Apalache's default --max-steps
-(model-check {:max-steps 11 :max-states 1000000})
+(model-check {:max-steps 11})

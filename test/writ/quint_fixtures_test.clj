@@ -7,6 +7,10 @@
             [writ.spec :as spec]
             [writ.spec-demo.quint-values-spec]))
 
+(when (= "1" (System/getenv "WRIT_SLOW"))
+  (require 'writ.spec-demo.bakery-wide-spec 'writ.spec-demo.lamport-mutex-3-spec
+           'writ.spec-demo.readers-writers-5-spec))
+
 (defn- slow? [] (= "1" (System/getenv "WRIT_SLOW")))
 
 (defn- check [spec-ns] (spec/check spec-ns {:seed 1 :adequacy false}))
@@ -29,3 +33,32 @@
              (mapv :value at-system))))
     (testing "the trace reads back as it was written"
       (is (= (:trace s) (edn/read-string (pr-str (:trace s))))))))
+
+(deftest bakery-at-domain-0..2
+  ;; quint's examples dashboard verifies Bakery's correctness; at N = 2, tickets 0..2, writ
+  ;; explores every reachable state (1863, 3 s).  With :kernel its certificate's 30
+  ;; transition laws are kernel-checked (767 s, 4.4 GB); the verdict stays :tested, as the
+  ;; spec names no :entry (writ-c7d.27)
+  (when (slow?)
+    (let [r (check 'writ.spec-demo.bakery-wide-spec)]
+      (is (= 1863 (get-in r [:model-check :states])))
+      (is (= :explored-all-reachable-states (get-in r [:model-check :termination :kind])))
+      (is (= :tested (:verdict (inv r 'correctness)))))))
+
+(deftest lamport-mutex-3-10
+  ;; quint verifies Mutex at LamportMutex_3_10 to Apalache's --max-steps 10, no violation;
+  ;; writ searches the 18650 states of those runs (35 s, 3.3 GB) and finds none either
+  (when (slow?)
+    (let [r (check 'writ.spec-demo.lamport-mutex-3-spec)
+          s (inv r 'mutex)]
+      (is (= 18650 (get-in r [:model-check :states])))
+      (is (= :inconclusive (:verdict s)))
+      (is (= :reached-depth-bound (get-in r [:model-check :termination :kind]))))))
+
+(deftest readers-writers-5
+  ;; quint verifies TypeOK and Safety at ReadersWriters_5; writ's explicit search finds no
+  ;; violation in the states it can hold (20000, 15 s), and says inconclusive
+  (when (slow?)
+    (let [r (check 'writ.spec-demo.readers-writers-5-spec)]
+      (is (not-any? #(= :violated (:verdict %)) (:invariants r)))
+      (is (every? #(= :inconclusive (:verdict %)) (:invariants r))))))

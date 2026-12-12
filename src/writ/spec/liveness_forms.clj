@@ -134,6 +134,26 @@
 
 (def option-keys #{:fair :rank :within :via :invariant})
 
+(defn- check-options!
+  "Throws when temporal nm's options o are malformed."
+  [nm o]
+  (when-let [bad (seq (remove option-keys (keys o)))]
+    (throw (ex-info (str "`temporal " nm "` has unknown options " (pr-str bad) "; it takes " (pr-str (sort option-keys))) {::bad bad})))
+  (when (and (contains? o :fair) (not (and (vector? (:fair o)) (every? #(and (vector? %) (= 2 (count %))) (:fair o)))))
+    (throw (ex-info (str "`temporal " nm "` takes :fair as a vector of [kind action], [[:weak tick]], had " (pr-str (:fair o))) {::bad (:fair o)}))))
+
+(defn- check-rank-options!
+  "Throws when temporal nm's rank options o do not fit its parsed formula p."
+  [nm formula p o]
+  (when (and (some o [:rank :within :via]) (not (contains? #{:eventually :leads-to :infinitely-often} (:kind p))))
+    (throw (ex-info (str "`temporal " nm "` is no leads-to, eventually or infinitely-often, which a rank proves") {::bad formula})))
+  (when (and (contains? o :within) (not (contains? o :rank)))
+    (throw (ex-info (str "`temporal " nm "` gives :within, the region a rank stays in, without :rank") {::bad (:within o)})))
+  (when (and (contains? o :invariant) (not (contains? o :rank)))
+    (throw (ex-info (str "`temporal " nm "` gives :invariant, the region a rank's proof assumes, without :rank") {::bad (:invariant o)})))
+  (when (and (contains? o :invariant) (not (or (simple-symbol? (:invariant o)) (and (vector? (:invariant o)) (every? simple-symbol? (:invariant o))))))
+    (throw (ex-info (str "`temporal " nm "` takes :invariant as an invariant's name or a vector of them, had " (pr-str (:invariant o))) {::bad (:invariant o)}))))
+
 (defn parse-temporal
   "The registration of (temporal name formula & opts): {:name :formula :form :fair [..]
   :rank :within :via :invariants [name ..]}.  :invariant names the spec's invariants a
@@ -144,26 +164,16 @@
     (throw (ex-info (str "`temporal` is named by a symbol, had " (pr-str nm)) {::bad nm})))
   (when (odd? (count opts))
     (throw (ex-info (str "`temporal " nm "` takes its formula, then options " (pr-str (sort option-keys))) {::bad opts})))
-  (let [o (apply hash-map opts)]
-    (when-let [bad (seq (remove option-keys (keys o)))]
-      (throw (ex-info (str "`temporal " nm "` has unknown options " (pr-str bad) "; it takes " (pr-str (sort option-keys))) {::bad bad})))
-    (when (and (contains? o :fair) (not (and (vector? (:fair o)) (every? #(and (vector? %) (= 2 (count %))) (:fair o)))))
-      (throw (ex-info (str "`temporal " nm "` takes :fair as a vector of [kind action], [[:weak tick]], had " (pr-str (:fair o))) {::bad (:fair o)})))
-    (let [p (parse-formula formula)]
-      (when (and (some o [:rank :within :via]) (not (contains? #{:eventually :leads-to :infinitely-often} (:kind p))))
-        (throw (ex-info (str "`temporal " nm "` is no leads-to, eventually or infinitely-often, which a rank proves") {::bad formula})))
-      (when (and (contains? o :within) (not (contains? o :rank)))
-        (throw (ex-info (str "`temporal " nm "` gives :within, the region a rank stays in, without :rank") {::bad (:within o)})))
-      (when (and (contains? o :invariant) (not (contains? o :rank)))
-        (throw (ex-info (str "`temporal " nm "` gives :invariant, the region a rank's proof assumes, without :rank") {::bad (:invariant o)})))
-      (when (and (contains? o :invariant) (not (or (simple-symbol? (:invariant o)) (and (vector? (:invariant o)) (every? simple-symbol? (:invariant o))))))
-        (throw (ex-info (str "`temporal " nm "` takes :invariant as an invariant's name or a vector of them, had " (pr-str (:invariant o))) {::bad (:invariant o)})))
-      (cond-> {:name nm :form formula :formula p
-               :fair (mapv (fn [[k a]] (parse-fair k a)) (:fair o))}
-        (contains? o :rank) (assoc :rank (:rank o))
-        (contains? o :within) (assoc :within (parse-pred formula (:within o)))
-        (contains? o :via) (assoc :via (parse-action (:via o)))
-        (contains? o :invariant) (assoc :invariants (let [i (:invariant o)] (if (symbol? i) [i] i)))))))
+  (let [o (apply hash-map opts)
+        _ (check-options! nm o)
+        p (parse-formula formula)]
+    (check-rank-options! nm formula p o)
+    (cond-> {:name nm :form formula :formula p
+             :fair (mapv (fn [[k a]] (parse-fair k a)) (:fair o))}
+      (contains? o :rank) (assoc :rank (:rank o))
+      (contains? o :within) (assoc :within (parse-pred formula (:within o)))
+      (contains? o :via) (assoc :via (parse-action (:via o)))
+      (contains? o :invariant) (assoc :invariants (let [i (:invariant o)] (if (symbol? i) [i] i))))))
 
 (defn event-fairness
   "The fairness an `on`'s event declares with :fair, one per `on` form's event: {:kind
