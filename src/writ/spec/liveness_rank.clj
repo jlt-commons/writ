@@ -1,0 +1,258 @@
+(ns writ.spec.liveness-rank
+  "A behaviour spec's `temporal` properties as a check takes them: the search's law
+  (writ.spec.liveness), and for a property with a ranking (:rank), its proof by Quint's
+  rules (lean/Quint/Liveness.lean, Apache-2.0, Copyright 2022 Informal Systems, by way of
+  writ.lean.temporal): a law per obligation over the code, and the kernel's check that the
+  obligations make the property hold of every fair behaviour.
+
+  The obligations, over the same transitions an invariant's induction reads
+  (writ.spec.behaviour-induction/transitions: each edge of a step's code, each event of
+  an `on`), each ranging over the type of the position it starts from (an ann, :in, or
+  for an outcome in :out its type in :out).  R is the region the rank stays in, :within or
+  the property's P (P for leads-to, ¬q for eventually, everything for infinitely-often),
+  m the rank, a natural number, A the fair action that makes progress (:via, or the one
+  fairness the property assumes):
+
+    g#temporal:n:within:pos      P implies R or Q                          (leads_to_mono)
+    g#temporal:n:rank:tr         from R ∧ ¬Q, the transition reaches Q,
+                                 or R with a rank no greater                (wf1_inv's first)
+    g#temporal:n:fair:tr         from R ∧ ¬Q, a transition of A that
+                                 changes the state reaches Q, or R with a
+                                 smaller rank                               (its second)
+    g#temporal:n:enabled:pos     from R ∧ ¬Q, a transition of A is enabled
+                                 and changes the state                      (its third)
+
+  A stutter keeps the state, so it needs none.  The property is :proved only when every
+  obligation is, the routing laws the transitions rest on are (the same basis an
+  invariant's induction has), and the kernel has checked the composition
+  (writ.lean.temporal/spec-system!, Quint's prove_temporal_by and holds_temporal%).  What
+  writ cannot state leaves it :unproved, with the reason: a fork, a join or a nested spec
+  (their interleavings and nested runs are not transitions here), a position with no
+  type, an event drawn from an infinite set, (enabled a) in P, Q or R, a spec with vars,
+  several fairness and no :via."
+  (:require [clojure.string :as str]
+            [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-env :as benv]
+            [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.behaviour-induction :as induction]
+            [writ.spec.behaviour-route :refer [entry-type]]
+            [writ.spec.liveness :as lv]))
+
+;; --- the proof's parts ---------------------------------------------------------------------
+
+(defn- enabled-in? [p]
+  (boolean (or (:enabled p) (some enabled-in? (concat (:or p) (:and p) (keep p [:not :of]))))))
+
+(defn- pred-form
+  "The test that state predicate p holds at position pos (a step or an outcome) of value x."
+  [p pos x]
+  (cond
+    (:or p) (cons 'or (map #(pred-form % pos x) (:or p)))
+    (:and p) (cons 'and (map #(pred-form % pos x) (:and p)))
+    (:not p) (list 'not (pred-form (:not p) pos x))
+    (:of p) (list 'and (pred-form (:of p) pos x) (bh/apply-pred (:pred p) [x] 1))
+    (:pred p) (list 'boolean (bh/apply-pred (:pred p) [x] 1))
+    (:step p) (= (:step p) pos)
+    (:out p) (= (:out p) pos)))
+
+(defn- helpful
+  "The fair action that makes the rank's progress, {:kind :action}, or {:why ..}."
+  [e p]
+  (let [fs (lv/fairness e p)]
+    (cond
+      (:via p) (or (first (filter #(= (:via p) (:action %)) fs))
+                   {:why (str ":via " (pr-str (:via p)) " is none of the fairness the property assumes")})
+      (= 1 (count fs)) (first fs)
+      (empty? fs) {:why "the property assumes no fairness, so a behaviour may stutter forever: no rank proves it"}
+      :else {:why (str "the property assumes " (count fs) " fairness; name the one whose steps lower the rank with :via")})))
+
+(defn- outs-of [e] (vec (sort-by str (distinct (for [[_ edges] (:behaviour-graph e), [_ t] edges :when (keyword? t)] t)))))
+
+(defn positions
+  "The positions of e's states: every step but a join's, the first first, then the outcomes in :out."
+  [e]
+  (into (induction/positions e) (outs-of e)))
+
+(defn- carrier
+  "The type the values at position pos range over, or nil."
+  [{:keys [e] :as ctx} pos]
+  (if (keyword? pos) (get (:out e) pos) (induction/carrier-of ctx pos)))
+
+(defn- label-of [{:keys [from o kind]}]
+  (if (= :env kind) [:event from o] [:step from]))
+
+(defn plan
+  "The ranking proof of property p of ctx's spec: {:ps :ts :fair #{i} :strong? :kind
+  :within? :laws [{:id :law}] :unstated [why]}, or nil for a property with no :rank."
+  [{:keys [e gname] :as ctx} p]
+  (when (contains? p :rank)
+    (let [f (:formula p)
+          kind (:kind f)
+          ps (positions e)
+          ts (induction/transitions ctx)
+          A (helpful e p)
+          fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (label-of tr))) i)) ts))
+          Q #(pred-form (:q f) %1 %2)
+          Pk (case kind
+               :leads-to #(pred-form (:p f) %1 %2)
+               :eventually #(list 'not (Q %1 %2))
+               :infinitely-often (constantly true))
+          Rk (if (:within p) #(pred-form (:within p) %1 %2) Pk)
+          rank (:rank p)
+          m (fn [pos x] (if (map? rank)
+                          (if-let [r (get rank pos)] (bh/apply-pred r [x] 1) 0)
+                          (bh/apply-pred rank [x] 1)))
+          ;; a natural number, as the prover reads one (nat-int? is outside it); a literal is checked here
+          nat (fn [pos x] (let [r (m pos x)]
+                            (if (number? r)
+                              (nat-int? r)
+                              (list 'let ['r__rank r] '(and (integer? r__rank) (<= 0 r__rank))))))
+          base (str gname "#temporal:" (:name p))
+          pending (fn [pos x] (list 'and (Rk pos x) (list 'not (Q pos x))))
+          law (fn [id pos body]
+                {:name (symbol (str base ":" id))
+                 :oid (str "behaviour." gname ".temporal." (:name p) "." (str/replace id ":" "."))
+                 :prop (bgraph/with-mapped-calls e (list 'forall ['in (carrier ctx pos)] body))
+                 :explain (str "an obligation of `" (:name p) "`'s ranking, " id)})
+          run (fn [tr arrival mode]
+                (if (= :env (:kind tr))
+                  (if (= :all mode)
+                    (benv/transition-form tr 'in arrival)
+                    (let [mp (into {} (for [[k] (:with tr)] [k (symbol (str "p__" (name k)))]))
+                          after (if (:by tr) (list (:by tr) 'in mp) 'in)
+                          body (list 'let ['in__1 after] (arrival 'in__1))
+                          body (if (:when tr) (list 'and (list (:when tr) 'in mp) body) body)]
+                      (reduce (fn [inner [k s]]
+                                (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get mp k')]))
+                                      s (if (and (seq? s) (= 'fn (first s))) (list s 'in drawn) s)]
+                                  (list 'boolean (list 'some (list 'fn [(get mp k)] inner)
+                                                       (list 'writ.spec.nondet/items (list 'writ.spec.env-run/with-sets s))))))
+                              body (reverse (:with tr)))))
+                  (bh/run-hops [(bh/outcome-hop ctx (:from tr) (:o tr))] 'in arrival mode 1)))
+          unstated (vec (distinct
+                          (concat
+                            (when (:why A) [(:why A)])
+                            (when (seq (:behaviour-vars e)) ["a spec with vars: events and steps over vars are not transitions here"])
+                            (for [x [(:p f) (:q f) (:within p)] :when (and x (enabled-in? x))]
+                              "(enabled a) in a ranked property's predicates is not stated over the code")
+                            (for [tr ts :when (contains? #{:fork :join :nested} (:kind tr))]
+                              (str "`" (:from tr) "`'s " (name (:kind tr)) " is no single transition a rank can follow"))
+                            (for [tr ts :when (= :env (:kind tr)) :let [why (benv/transition-unstated e tr)] :when why] why)
+                            (for [pos ps :when (nil? (carrier ctx pos))]
+                              (if (keyword? pos)
+                                (str "the outcome " pos " has no type in :out to range over")
+                                (str "step `" pos "` has no type its values range over (give it an ann of one parameter)"))))))
+          laws (when (empty? unstated)
+                 (vec (concat
+                        (when (:within p)
+                          (for [pos ps]
+                            (law (str "within:" pos) pos (list '=> (Pk pos 'in) (list 'or (Rk pos 'in) (Q pos 'in))))))
+                        (for [[i tr] (map-indexed vector ts)
+                              fair? (if (contains? fair i) [false true] [false])
+                              :let [{:keys [from to]} tr
+                                    ;; each rank compared is a natural number, checked where it is
+                                    arrival (fn [x']
+                                              (list 'or
+                                                    (if fair? (list 'and (= to from) (list '= x' 'in)) false)
+                                                    (Q to x')
+                                                    (list 'and (Rk to x') (nat to x') (nat from 'in)
+                                                          (list (if fair? '< '<=) (m to x') (m from 'in)))))]]
+                          (law (str (if fair? "fair:" "rank:") (:id tr)) from
+                               (list '=> (pending from 'in) (run tr arrival :all))))
+                        (for [pos ps
+                              :let [mine (filter (fn [[i tr]] (and (contains? fair i) (= pos (:from tr)))) (map-indexed vector ts))
+                                    moves (for [[_ tr] mine]
+                                            (run tr (fn [x'] (list 'not (list 'and (= (:to tr) pos) (list '= x' 'in)))) :some))]]
+                          (law (str "enabled:" pos) pos
+                               (list '=> (pending pos 'in) (if (seq moves) (cons 'or moves) false)))))))]
+      {:ps ps :ts (mapv #(select-keys % [:from :to]) ts) :fair fair :strong? (= :strong (:kind A))
+       ;; does the code move any transition (else no routing law ties it to the graph's)
+       :code? (boolean (some #(not= :env (:kind %)) ts))
+       :kind kind :within? (contains? p :within) :laws (or laws []) :unstated unstated})))
+
+;; --- the laws a check runs --------------------------------------------------------------------
+
+(defn spec-laws
+  "The laws of e's `temporal` properties: each one's search, and its ranking's obligations."
+  [spec-ns e opts]
+  (if (and (:behaviour-graph e) (entry-type e) (seq (lv/properties e)))
+    (let [ctx (assoc (bh/law-ctx e) :spec-ns spec-ns)
+          depth (bh/depth-of e opts)]
+      (vec (concat (mapv #(update % :prop (fn [p] (bgraph/with-mapped-calls e p)))
+                         (lv/laws spec-ns e (:gname ctx) depth (benv/uses spec-ns e)))
+                   (mapcat #(:laws (plan ctx %)) (lv/properties e)))))
+    []))
+
+;; --- what the check makes of them ---------------------------------------------------------------
+
+(defn- kernel-system [e p {:keys [ps ts fair kind within? strong?]}]
+  (try
+    ((requiring-resolve 'writ.lean.clj-model.laws/ensure-session!))
+    (assoc ((requiring-resolve 'writ.lean.temporal/spec-system!)
+            (str (:target e) "." (:name p)) ps ts fair kind within? strong?)
+           :status :kernel-checked)
+    (catch Throwable t {:status :not-checked :reason (ex-message t)})))
+
+(defn- summary
+  [{:keys [e gname] :as ctx} p by-name basis]
+  (let [search (get by-name (lv/law-name gname p))
+        pl (plan ctx p)
+        rs (map #(get by-name (:name %)) (:laws pl))
+        st :status
+        failed (filter #(= :failed (st %)) rs)
+        undecided (remove #(contains? #{:proved :tested :failed} (st %)) rs)
+        all-proved? (and pl (empty? (:unstated pl)) (seq rs) (every? #(= :proved (st %)) rs))
+        ;; the routing ties the code's transitions to the graph's; events need none
+        basis (if (:code? pl) basis {:laws [] :unproved [] :capped []})
+        basis-ok? (and (empty? (:unproved basis)) (empty? (:capped basis)))
+        kernel (when (and all-proved? basis-ok?) (kernel-system e p pl))
+        reasons (vec (concat
+                       (when pl (:unstated pl))
+                       (for [r failed] (str "the ranking's obligation " (:law r) " fails"))
+                       (for [r undecided] (str (:law r) " is not decided"))
+                       (when (and pl (seq rs) (not (every? #(= :proved (st %)) rs)) (empty? failed) (empty? undecided))
+                         [(str "the ranking's obligations are tested, not proved: "
+                               (str/join ", " (map :law (remove #(= :proved (st %)) rs))))])
+                       (when pl (:unproved basis))
+                       (when pl (:capped basis))
+                       (when (and kernel (not= :kernel-checked (:status kernel)))
+                         [(str "the kernel did not check the composition: " (:reason kernel))])))
+        verdict (cond (= :failed (st search)) :violated
+                      (= :kernel-checked (:status kernel)) :proved
+                      (= :tested (st search)) :tested
+                      (= :proved (st search)) :tested
+                      :else :unproved)
+        reasons (cond-> reasons
+                  (and (= :unproved verdict) (not= :failed (st search)))
+                  (conj (str "the search " (if search (str "is " (name (or (st search) :not-run))) "did not run")
+                             (when-let [d (:error search)] (str ": " d)))))]
+    (cond-> {:property (:name p) :formula (:form p) :verdict verdict
+             :fairness (mapv (fn [f] [(:kind f) (:form f)]) (lv/fairness e p))
+             :search (lv/law-name gname p)
+             :obligations (vec (for [[l r] (map vector (:laws pl) rs)] {:law (:name l) :status (st r)}))
+             :reasons (if (= :proved verdict) [] reasons)
+             :routing (when pl (select-keys basis [:laws :capped]))}
+      kernel (assoc :kernel kernel))))
+
+(defn- verdict-text [{:keys [property formula verdict fairness obligations reasons kernel]}]
+  (str "  temporal `" property "` " (pr-str formula)
+       (if (seq fairness)
+         (str ", under " (str/join ", " (map (fn [[k a]] (str (name k) " " (pr-str a))) fairness)))
+         ", with no fairness")
+       ": "
+       (case verdict
+         :proved (str "proved by its ranking, " (count obligations) " obligations proved and the composition"
+                      " kernel-checked (" (:theorem kernel) ")")
+         :tested "no fair lasso breaks it in the states searched from each input: tested, not proved"
+         :violated "broken by a fair lasso (the law's run)"
+         :unproved "unproved")
+       (when (and (seq reasons) (not= :violated verdict))
+         (str "\n    " (if (= :tested verdict) "not proved: " "") (str/join "; " reasons)))))
+
+(defn results-with
+  "A summary of each of e's properties (:text among its keys), given the check's results."
+  [spec-ns e results]
+  (let [ctx (assoc (bh/law-ctx e) :spec-ns spec-ns)
+        by-name (into {} (map (juxt :law identity) results))
+        basis (induction/routing-basis ctx results)]
+    (mapv #(let [s (summary ctx % by-name basis)] (assoc s :text (verdict-text s))) (lv/properties e))))

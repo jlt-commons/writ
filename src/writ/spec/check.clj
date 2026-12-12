@@ -41,6 +41,8 @@
             [writ.spec.trials :refer [more-trials vet]]
             [writ.spec.behaviour :as behaviour]
             [writ.spec.behaviour-induction :as induction]
+            [writ.spec.liveness :as liveness]
+            [writ.spec.liveness-rank :as liveness-rank]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-reading :as breading]
             [writ.spec.behaviour-run :as brun]
@@ -338,7 +340,8 @@
       (into (component-laws e))
       (into (generated/graph-laws e refs))
       (into (behaviour/behaviour-laws spec-ns e opts))
-      (into (induction/spec-laws spec-ns e opts))))
+      (into (induction/spec-laws spec-ns e opts))
+      (into (liveness-rank/spec-laws spec-ns e opts))))
 
 (defn- numeric-fns-of
   "The fns anns signs as giving a number."
@@ -418,13 +421,17 @@
   "Result r of a law about the runs of a behaviour graph, run-of its
   spec and depth: when it fails, the run its counterexample takes, a
   writ.trace (:run), in place of the law's own terms."
-  [r {:keys [spec depth pattern]}]
+  [r {:keys [spec depth pattern temporal]}]
   (let [x (some (fn [[k v]] (when (= "in" (str k)) v)) (:counterexample r))]
-    (if (and (= :failed (:status r)) x spec)
-      (-> r (assoc :run (update (brun/run-trace spec x depth pattern) :meta assoc
-                                  :kind :counterexample :law (:law r)))
-          (dissoc :detail))
-      r)))
+    (cond
+      (not (and (= :failed (:status r)) x spec)) r
+      ;; a temporal property's violation is the fair lasso the search found (writ.spec.liveness)
+      temporal (if-let [t (liveness/lasso-trace spec temporal x depth)]
+                 (-> r (assoc :run (update t :meta assoc :law (:law r))) (dissoc :detail))
+                 r)
+      :else (-> r (assoc :run (update (brun/run-trace spec x depth pattern) :meta assoc
+                                      :kind :counterexample :law (:law r)))
+                (dissoc :detail)))))
 
 (defn- law-tested
   "Law's trials, qp its proposition qualified, with its flags carried."
@@ -699,10 +706,14 @@
   (writ.spec.behaviour-induction), the kernel's check of its composition among them when
   opts ask for the kernel."
   [{:keys [e spec-ns results opts] :as st}]
-  (if (seq (induction/invariants e))
-    (let [{:keys [results summaries]} (induction/results-with spec-ns e results opts)]
-      (assoc st :results results :invariant-results summaries))
-    st))
+  (let [st (if (seq (induction/invariants e))
+             (let [{:keys [results summaries]} (induction/results-with spec-ns e results opts)]
+               (assoc st :results results :invariant-results summaries))
+             st)]
+    ;; and each temporal property's verdict: its search, its ranking's proof (writ.spec.liveness-rank)
+    (if (seq (liveness/properties e))
+      (assoc st :temporal-results (liveness-rank/results-with spec-ns e (:results st)))
+      st)))
 
 (defn- with-required-evidence
   "State st with each law held to the evidence its level asks, once the
@@ -953,7 +964,7 @@
   [{:keys [base results gaps call-results flow-results imports interfaces proved-props lemma-results
            contras e assumed graph-results level machine-results per-fn publics anns named-only?
            kernel-summary unsaid effect-results shell-results recorded-results runner-results
-           invariant-results] :as state}]
+           invariant-results temporal-results] :as state}]
   (let [graphless (and (empty? (:graphs e)) (empty? (:machines e)))
         problems (vec (concat (:failed imports) (:failed interfaces)))]
     (cond-> (assoc base :laws results :gaps gaps :calls call-results :flows flow-results
@@ -985,7 +996,8 @@
                                                           (filter #(contains? publics %) (keys anns))))))
                    :ok (check-ok? state problems))
       kernel-summary (assoc :kernel kernel-summary)
-      (seq invariant-results) (assoc :invariants invariant-results))))
+      (seq invariant-results) (assoc :invariants invariant-results)
+      (seq temporal-results) (assoc :temporals temporal-results))))
 
 (defn- kernel-evidence-name
   "The name of the kernel evidence file of a check's bundle: the bundle's
