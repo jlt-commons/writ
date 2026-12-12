@@ -27,11 +27,14 @@
   is the reachable set as an inductive invariant: Init ⊆ R, R closed under Next, Inv on R.
   The first step's position is all of its carrier (so Init ⊆ R is the first step's law over
   its type, as #104 states it); every other position's R is the finite set the search
-  found, written into each law as a literal and tested by Clojure's `=`, and each law ranges
-  over a chunk of :chunk states of its start (`every?` over a literal), so the laws for one
-  transition together range over all of R there.  Membership up to `=` takes a state the
-  code builds otherwise (a list for a vector) as the one R holds; the search keys states
-  so that it never merges two such, so each one it reached has its own law."
+  found, one value per position held by a var (writ.spec.model-states) that the model makes
+  a single kernel constant every law reads, and membership is Clojure's `=` (with its fast
+  path for the same term).  R is a vector of blocks of :chunk states; the law for block i
+  of a transition states that R has nb blocks and ranges over every state of block i, so
+  the kernel checks that each law covers its block and that there are nb of them, and
+  `coverage-problems` that the transition has a law for each of 0 .. nb-1.  Membership up
+  to `=` takes a state the code builds otherwise (a list for a vector) as the one R holds;
+  the search keys states so that it never merges two such, so each one it reached is in R."
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-induction :as ind]
@@ -39,6 +42,7 @@
             [writ.spec.behaviour-vars :as bvars]
             [writ.spec.env-run :as env-run]
             [writ.spec.model-search :as ms]
+            [writ.spec.model-states :as ss]
             [writ.spec.nondet :as nd]
             [writ.trace :as trace]))
 
@@ -123,50 +127,50 @@
 
 ;; --- the certificate ------------------------------------------------------------------------
 
-(defn- vars-of
-  "The vars of state st in the order e declares them."
-  [e st]
-  (mapv #(get (:vars st) (keyword (str (first %)))) (bvars/declared e)))
-
 (defn- as-r
   "State st as a membership predicate compares it: its value, or [value vars]."
   [e st]
   (if (seq (bvars/declared e)) [(:value st) (:vars st)] (:value st)))
 
+(def ^:private reach-sets
+  ;; [g k R] of the R built lately: one value per search, position and chunk, so its var
+  ;; (writ.spec.model-states/shared) is interned once however often the certificate is stated
+  (atom ()))
+
+(defn- r-at
+  "R at position p of g: the states there in blocks of `chunk` (model-states), without, when
+  drop?, those whose vars are as they start (vs0; J at the first step takes them in by the
+  vars alone).  {:R sym :nb blocks :states [st ..] :index {state-id [block k]}}."
+  [e g p chunk drop? vs0]
+  (let [k [p chunk drop? vs0]]
+    (or (some (fn [[g' k' r]] (when (and (identical? g g') (= k k')) r)) @reach-sets)
+        (let [sts (filterv #(and (= p (:step %)) (not (and drop? (= vs0 (:vars %))))) (:states g))
+              rv (ss/blocks chunk (map #(as-r e %) sts))
+              r {:R (ss/shared rv) :nb (count rv) :states sts
+                 :index (into {} (map-indexed (fn [i st] [(:id st) [(quot i chunk) (rem i chunk)]]) sts))}]
+          (swap! reach-sets #(take 32 (cons [g k r] %)))
+          r))))
+
 (defn- member-pred
-  "Membership of position p's states R in g, as a predicate (fn [s] ..), or (fn [s v] ..)
-  with vars, v the vars by name.  :scan tries each state of R; :witness only those whose
-  indices in R the law binds to js__m (the successors the search found of the state a law
-  starts from), which says no more: a state equal to R's j-th is in R.  At the first step
-  there is none without vars (any value is a state there); with vars, a state there has the
-  vars as they start (vs0), or is one of R's."
-  [e g p first? vs0 how]
+  "Membership of R (its var `R`) at position p, as a predicate (fn [s] ..), or (fn [s v] ..)
+  with vars, v the vars by name: :scan R's blocks, or :witness the [block index] pairs a
+  law binds to js__m (writ.spec.model-states).  At the first step there is none without
+  vars (any value is a state there); with vars, a state there has the vars as they start
+  (vs0), or is one of R's."
+  [e R first? vs0 how]
   (let [vars? (seq (bvars/declared e))
-        rs (vec (for [st (:states g) :when (= p (:step st))
-                      :when (not (and first? (= vs0 (:vars st))))]
-                  (as-r e st)))
         x (if vars? '[s__m v__m] 's__m)
-        in-r (if (and (= :witness how) (not first?))
-               (list 'clojure.core/some (list 'clojure.core/fn '[j__m] (list 'clojure.core/= x (list 'clojure.core/nth (list 'quote rs) 'j__m)))
-                     'js__m)
-               (list 'clojure.core/some (list 'clojure.core/fn '[r__m] (list 'clojure.core/= 'r__m x)) (list 'quote rs)))]
+        in-r (if (and (= :witness how) (not first?)) (ss/witness R x) (ss/scan R x))]
     (cond (and first? (not vars?)) nil
           first? (list 'fn '[s__m v__m] (list 'clojure.core/or (list 'clojure.core/= 'v__m (list 'quote vs0)) in-r))
           vars? (list 'fn '[s__m v__m] in-r)
           :else (list 'fn '[s__m] in-r))))
 
-(defn- domain
-  "The states of g at the start of transition tr, as a law ranges over them: [value var ..
-  js], js the indices, among the states at tr's target, of the state's successors there."
-  [e g tr first? vs0]
-  (let [at-to (vec (for [st (:states g) :when (= (:to tr) (:step st))
-                         :when (not (and first? (= vs0 (:vars st))))]
-                     (:id st)))
-        index (zipmap at-to (range))
-        succs (group-by :from (:edges g))]
-    (vec (for [st (:states g) :when (= (:from tr) (:step st))]
-           (-> (into [(:value st)] (vars-of e st))
-               (conj (vec (distinct (keep #(index (:to %)) (get succs (:id st)))))))))))
+(defn- hints
+  "Per state of source set src, the [block index] in target set dst of its successors."
+  [g src dst]
+  (let [succs (group-by :from (:edges g))]
+    (mapv (fn [st] (vec (distinct (keep #((:index dst) (:to %)) (get succs (:id st)))))) (:states src))))
 
 (defn- unstated
   "Why the model checker cannot state transition tr's law, or nil."
@@ -199,23 +203,56 @@
   {:name (law-name ctx inv suffix) :oid (str "behaviour.model." (:gname ctx) "." (:name inv) (str/replace suffix ":" "."))
    :prop prop :explain explain :certificate true :invariant (:name inv)})
 
+(defn- block-laws
+  "The laws of transition tr over each block of R at its start src ({:R :nb}): R has nb
+  blocks, and the obligation holds of each state of block i.  An empty R: the law that it is."
+  [{:keys [ctx chunk g target law where Jw kws]} tr src suffix]
+  (let [{:keys [R nb]} src
+        hs (vec (partition-all chunk (hints g src (target (:to tr)))))
+        tr' (resolved-sets ctx tr)]
+    (if (zero? nb)
+      [(assoc (law tr suffix (ss/count-form R 0) (where tr)) :blocks 0)]
+      (vec (for [i (range nb)]
+             (assoc (law tr (str suffix (when (< 1 nb) (str "." (inc i))))
+                         (list 'and (ss/count-form R nb)
+                               (ind/obligation-prop ctx Jw tr' {:domain-form (ss/block-form R i kws (nth hs i))
+                                                                :extra '[js__m]}))
+                         (where tr))
+                    :block i :blocks nb))))))
+
+(defn- first-step-laws
+  "The laws of tr from the first step without :inputs: over its carrier, and with initial
+  vars vs0, over each block of R there again."
+  [{:keys [ctx inv J at law vs0] :as k} tr]
+  (let [src (at (:from tr) true)]
+    {:tr tr
+     :nb (when vs0 (:nb src))
+     :laws (cond-> [(law tr "" (if vs0
+                                 (ind/obligation-prop ctx J (resolved-sets ctx tr) {:vars vs0})
+                                 (ind/obligation-prop ctx J (resolved-sets ctx tr)))
+                         (str "from any input of the first step `" (:from tr) "` that meets invariant `" (:name inv)
+                              "`, the transition " (:id tr) " must reach a state the search reached, that meets it"))]
+             vs0 (into (block-laws k tr src ".again")))}))
+
 (defn certificate
-  "The laws of invariant inv's certificate from graph g: {:init law :transitions [{:tr
-  :laws [..]} | {:tr :unstated why}]}."
+  "The laws of invariant inv's certificate from graph g: {:init law :transitions [{:tr :nb
+  :laws [..]} | {:tr :unstated why}]}; a law over a block of R carries :block."
   [{:keys [e] :as ctx} inv g]
   (let [first-step (ffirst (:behaviour-graph e))
         vs0 (ms/initial-vars e)
         chunk (or (:chunk (options e)) default-chunk)
         claimed (set (ind/claimed-positions e inv))
-        J-of (fn [how] (let [A (into {} (for [p claimed] [p (member-pred e g p (= p first-step) vs0 how)]))]
+        at (fn [p drop?] (r-at e g p chunk drop? vs0))
+        target (fn [p] (at p (= p first-step)))
+        J-of (fn [how] (let [A (into {} (for [p claimed] [p (member-pred e (:R (target p)) (= p first-step) vs0 how)]))]
                          (fn [p] (vec (concat (ind/preds-at inv p) (when-let [a (get A p)] [a]))))))
         J (J-of :scan)
-        Jw (J-of :witness)
-        law (fn [tr suffix prop explain] (cert-law ctx inv (str ":" (:id tr) suffix) prop explain))
-        where (fn [tr] (str "from each state the search reached at `" (:from tr) "`, the transition " (:id tr)
-                            " must reach one at " (pr-str (:to tr)) " that it reached too, and that meets invariant `"
-                            (:name inv) "`"))
-        over (fn [tr d] (ind/obligation-prop ctx Jw (resolved-sets ctx tr) {:domain d :extra '[js__m]}))]
+        k {:ctx ctx :inv inv :g g :chunk chunk :vs0 vs0 :at at :target target :J J :Jw (J-of :witness)
+           :kws (map (comp keyword str first) (bvars/declared e))
+           :law (fn [tr suffix prop explain] (cert-law ctx inv (str ":" (:id tr) suffix) prop explain))
+           :where (fn [tr] (str "from each state the search reached at `" (:from tr) "`, the transition " (:id tr)
+                                " must reach one at " (pr-str (:to tr)) " that it reached too, and that meets invariant `"
+                                (:name inv) "`"))}]
     {:init (when (seq (J first-step))
              (cert-law ctx inv ":init" (ind/init-prop ctx J)
                        (str "the first step's inputs, with the vars as the target's source gives them, must meet invariant `"
@@ -223,24 +260,20 @@
      :transitions
      (vec (for [tr (ind/transitions ctx)
                 :when (claimed (:to tr))
-                :let [why (unstated ctx first-step tr)
-                      d (when-not why (domain e g tr (= first-step (:to tr)) vs0))]]
+                :let [why (unstated ctx first-step tr)]]
             (cond
               why {:tr tr :unstated why}
-              (and (= first-step (:from tr)) (not (:inputs (options e))))
-              (let [again (filterv #(not= vs0 (zipmap (map (comp keyword str first) (bvars/declared e)) (subvec % 1 (dec (count %))))) d)]
-                {:tr tr
-                 :laws (cond-> [(law tr "" (if vs0
-                                             (ind/obligation-prop ctx J (resolved-sets ctx tr) {:vars vs0})
-                                             (ind/obligation-prop ctx J (resolved-sets ctx tr)))
-                                     (str "from any input of the first step `" (:from tr) "` that meets invariant `" (:name inv)
-                                          "`, the transition " (:id tr) " must reach a state the search reached, that meets it"))]
-                         (and vs0 (seq again)) (conj (law tr ".again" (over tr again) (where tr))))})
-              :else
-              (let [parts (partition-all chunk d)]
-                {:tr tr
-                 :laws (vec (map-indexed (fn [i part] (law tr (when (< 1 (count parts)) (str "." (inc i))) (over tr part) (where tr)))
-                                         parts))}))))}))
+              (and (= first-step (:from tr)) (not (:inputs (options e)))) (first-step-laws k tr)
+              :else (let [src (at (:from tr) false)]
+                      {:tr tr :nb (:nb src) :laws (block-laws k tr src "")}))))}))
+
+(defn coverage-problems
+  "Why the laws of certificate c do not range over all of R at each transition's start:
+  a block without its law, or one with two."
+  [{:keys [transitions]}]
+  (for [{:keys [tr nb laws]} transitions
+        :when (and nb (not (ss/covers? laws nb)))]
+    (str "the laws of transition " (:id tr) " do not range over each of the " nb " blocks of R at `" (:from tr) "` once")))
 
 ;; --- the laws a check runs ------------------------------------------------------------------
 
@@ -356,7 +389,7 @@
   "The verdict of invariant inv from its certificate's law results (by name) and the routing
   basis, and the kernel's, when opts ask for it."
   [ctx inv g by-name basis opts]
-  (let [{:keys [init transitions]} (certificate ctx inv g)
+  (let [{:keys [init transitions] :as c} (certificate ctx inv g)
         laws (concat (when init [init]) (mapcat :laws transitions))
         rs (map #(get by-name (:name %)) laws)
         ;; from the :inputs given, R is closed, but the runs from the first step's other
@@ -364,7 +397,8 @@
         from-inputs (when (:inputs (options (:e ctx)))
                       [(str "the search started from the :inputs given, not from every input of the first step `"
                             (ffirst (:behaviour-graph (:e ctx))) "`")])
-        why (-> (vec (keep :unstated transitions)) (into (law-problems rs)) (into (:unproved basis)))
+        why (-> (vec (keep :unstated transitions)) (into (coverage-problems c)) (into (law-problems rs))
+                (into (:unproved basis)))
         capped (into (vec (:capped basis)) from-inputs)
         verdict (cond (seq why) :unproved
                       (and (every? proved? rs) (empty? capped)) :proved

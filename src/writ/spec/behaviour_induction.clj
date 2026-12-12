@@ -275,6 +275,8 @@
                 need not meet J: the law asks more than the obligation.  With :extra
                 [sym ..], each state of d is [value var .. x ..], each x bound to its sym
                 for J's predicates to read.
+    :domain-form f  as :domain, the states those form f evaluates to (writ.spec.model-states
+                `block-form`: a block of the reachable set the laws share by name).
     :vars vs    from every value of the carrier, the vars set to vs ({:name value}): the
                 obligation where J at the start says the vars are vs."
   ([ctx J tr] (obligation-prop ctx J tr nil))
@@ -292,13 +294,13 @@
                 {:form (bh/run-hops [(bh/outcome-hop ctx from o)] x #(arrival ctx J to %) :all 1)})
          binders (vec (concat [x t] (:binders body) (bvars/binders e)))]
      (cond
-       (contains? opts :domain)
+       (or (contains? opts :domain) (contains? opts :domain-form))
        (let [vs (into (vec (take-nth 2 (bvars/binders e))) (:extra opts))]
          (when (seq (:binders body))
            (throw (ex-info (str "transition " (:id tr) " ranges over more than its start's states") {})))
          (list 'clojure.core/every?
                (list 'clojure.core/fn [(if (seq vs) (into [x] vs) x)] (with-vars-form e (:form body)))
-               (list 'quote (vec domain))))
+               (if (contains? opts :domain-form) (:domain-form opts) (list 'quote (vec domain)))))
        (contains? opts :vars)
        (let [inner (fixed-vars-form e (:vars opts) (:form body))
              hyp (apply-to (J from) x (when vm (:vars opts)))]

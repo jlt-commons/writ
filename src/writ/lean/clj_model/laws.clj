@@ -233,16 +233,20 @@
   "{:value v} of a var defined by `(def name data)` in its namespace's source file, `data` a
    literal or a vector, map or set of them, when the value loaded is that data; else nil. A
    def computed by code, or one whose source no longer gives the value loaded, is not read.
-   writ's own namespaces are not modelled."
+   writ's own namespaces are not modelled. A var marked `:writ.lean.clj-model.literal/shared`
+   (the model checker's reachable set, writ.spec.model-states) is its value, {:shared true}:
+   the translator defines it once as a constant (writ.lean.clj-model.literal)."
   [v]
   (let [nsym (ns-name (:ns (meta v)))]
-    (when-not (re-matches writ-own (str nsym))
-      (let [defns (read-ns-defns nsym)
-            f (get defns (:name (meta v)))]
-        (when (and (seq? f) (= 'def (first f)) (<= 3 (count f) 4))
-          (let [init (last f)]
-            (when (and (data-form? init) (= init @v))
-              {:value @v})))))))
+    (if (:writ.lean.clj-model.literal/shared (meta v))
+      {:value @v :shared true}
+      (when-not (re-matches writ-own (str nsym))
+        (let [defns (read-ns-defns nsym)
+              f (get defns (:name (meta v)))]
+          (when (and (seq? f) (= 'def (first f)) (<= 3 (count f) 4))
+            (let [init (last f)]
+              (when (and (data-form? init) (= init @v))
+                {:value @v}))))))))
 
 (defn- guarded-source
   "Source `src` ({:form (fn …) :ns}) of a fn whose calls must meet `requires`, a form `(fn
@@ -824,8 +828,8 @@
     (throw (ex-info "the script argues recursion over lists, not over a recursive data value" {})))
   (try (if (empty? (:params (b/info n)))
          ;; a law with no binders is closed: the kernel decides it by evaluating its model
-         ;; (rfl, kernel reduction alone), a model checker's certificate law among them
-         (try (b/prove-conforms! n '[(rfl)])
+         ;; (Eq.refl, kernel reduction alone, once), a model checker's certificate law among them
+         (try (b/check-closed-conforms! n)
               (catch Throwable _ (b/prove-conforms! n [])))
          (b/prove-conforms! n []))
        (catch Throwable t

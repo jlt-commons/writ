@@ -138,22 +138,37 @@
                   nil)))]
       (go x))))
 
+(def ^:private ^java.util.IdentityHashMap direct-deps-cache
+  ;; declaration → the constants its type, value and constructors name: a declaration is
+  ;; immutable, so walking its terms once serves every later collect-axioms (a law's
+  ;; theorems reach the same model and, for a model check, the same reachable set)
+  (java.util.IdentityHashMap.))
+
+(clojure.core/defn- direct-deps [ci]
+  (locking direct-deps-cache
+    (or (.get direct-deps-cache ci)
+        (let [acc (volatile! #{})]
+          (when (:type ci) (const-names acc (:type ci)))
+          (when (and (#{:def :thm :opaque} (:kind ci)) (:value ci)) (const-names acc (:value ci)))
+          (when (= :induct (:kind ci)) (vswap! acc into (:ctors ci)))
+          (when (> (.size direct-deps-cache) 200000) (.clear direct-deps-cache))
+          (.put direct-deps-cache ci @acc)
+          @acc))))
+
 (clojure.core/defn collect-axioms
   "Lean's CollectAxioms.collect (`#print axioms`): the axioms the constant `n` (string or
   symbol) depends on, through types, values and constructors, as sorted name strings.  A proof
   that used `sorry` lists `sorryAx`."
   ([n] (collect-axioms (env) n))
   ([environment n]
+   ;; todo is a stack: popping it is O(1), where copying the rest at each step made the
+   ;; walk quadratic in the constants it reaches
    (loop [todo [(name/from-string (str n))] visited #{} axioms #{}]
-     (if-let [[c & more] (seq todo)]
+     (if-let [c (peek todo)]
        (if (contains? visited c)
-         (recur more visited axioms)
-         (let [ci (env/lookup! environment c)
-               acc (volatile! #{})]
-           (when (:type ci) (const-names acc (:type ci)))
-           (when (and (#{:def :thm :opaque} (:kind ci)) (:value ci)) (const-names acc (:value ci)))
-           (when (= :induct (:kind ci)) (vswap! acc into (:ctors ci)))
-           (recur (into (vec more) @acc) (conj visited c)
+         (recur (pop todo) visited axioms)
+         (let [ci (env/lookup! environment c)]
+           (recur (into (pop todo) (remove visited) (direct-deps ci)) (conj visited c)
                   (cond-> axioms (= :axiom (:kind ci)) (conj (name/->string c))))))
        (vec (sort axioms))))))
 
