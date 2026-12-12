@@ -44,6 +44,7 @@
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.translate :as translate]
             [writ.lean.env :as env]
+            [writ.lean.expr :as e]
             [writ.lean.name :as name]
             [writ.lean.surface.elaborate :as elab]
             [writ.lean.surface.ingest :as ingest]))
@@ -565,6 +566,25 @@
        (proof/compute-script (mapv (fn [[p t]] [p t]) pairs) (proof/model-unfold cname) true)
        (proof/model-unfold cname) cname)
       ((if (= :throw mode) proof/throw-script proof/default-script) cname (mapv (fn [[p t]] [p t]) pairs)))))
+
+(defn check-closed-conforms!
+  "Admit `f.conforms` for an `f` of no parameters with the proof `Eq.refl true`, which the
+  kernel checks by reducing the statement's left side (`decide` by kernel reduction, as
+  Lean's `by decide`/`rfl` on a closed Bool equation leaves it to the kernel).  Nothing but
+  the kernel decides it: the `rfl` tactic would reduce the term too, and the extracted
+  proof would be checked twice more (extract/verify, then the env), three reductions of a
+  model checker's certificate law where one is the check.  No `f.spec`: a law's theorem is
+  `f.conforms`.  Throws when the kernel rejects it; `f` is then left :tested."
+  [f]
+  (let [{:keys [pairs statement] :as i} (info f)]
+    (when (seq pairs)
+      (throw (ex-info "clj-model: a closed conformance has no parameters" {:fn f})))
+    (let [goal (:type-ansatz (a/elab-signature (a/env) [] statement))
+          [head args] (e/get-app-fn-args goal)
+          proof (e/app (e/app (e/const' (name/from-string "Eq.refl") (e/const-levels head)) (nth args 0)) (nth args 2))]
+      (swap! state/lean-env env/check-constant (env/mk-thm (name/from-string (str f ".conforms")) [] goal proof))
+      (reset! (:status i) :proved)
+      :proved)))
 
 (defn prove-conforms!
   "Prove `f.conforms` with `tactics` (default `conformance-script`), derive `f.spec`, and mark

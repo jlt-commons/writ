@@ -275,6 +275,38 @@
    (defm 'CljM.cnth '[[c CljM.V] [n Nat]] 'CljM.V
      '(match-as n Nat CljM.V (zero (CljM.hd c)) (succ [j] (CljM.cnth (CljM.tl c) j))))])
 
+(def ^:private ident-fuel
+  "The fuel `CljM.ident` starts with: past the depth of any term a law builds.  A Nat
+   literal, which the kernel takes apart a step at a time with no traversal of the terms."
+  1000000)
+
+(defn- ident-forms
+  "`CljM.ident a b`: are a and b the same term, constructor for constructor, with no double
+   and no seq of unknown order in it?  Then Clojure's `=` holds of them (the encoding is a
+   function of the value: the same term is the same value, and every value but a NaN, which
+   is a double, equals itself; an ordered seq compares in its order), so `CljM.eqS` may answer
+   true without the semantic comparison.  False says nothing: `CljM.eqS` asks `CljM.eq`.
+   Recursion on Nat fuel (`ident-fuel`, false when it runs out), a step per constructor of a,
+   where `CljM.eq` sizes both sides for its fuel and looks each map key up in the other map."
+  []
+  (let [rec (fn [x y] (list 'CljM.identF 'n x y))
+        and* (fn [& xs] (reduce (fn [acc x] (list 'Bool.and x acc)) (reverse xs)))
+        scalar (fn [ct] [['x] (vm 'b 'Bool false {ct [['y] '(== x y)]})])
+        one (fn [ct] [['it] (vm 'b 'Bool false {ct [['it2] (rec 'it 'it2)]})])
+        body (vm 'a 'Bool false
+                 {'vnil [[] '(CljM.isNil b)]
+                  'vbool (scalar 'vbool) 'vlong (scalar 'vlong) 'vchar (scalar 'vchar)
+                  'vstr (scalar 'vstr) 'vkw (scalar 'vkw) 'vsym (scalar 'vsym)
+                  'vcons [['h 't] (vm 'b 'Bool false {'vcons [['h2 't2] (and* (rec 'h 'h2) (rec 't 't2))]})]
+                  'ventry [['k 'w 'r] (vm 'b 'Bool false {'ventry [['k2 'w2 'r2] (and* (rec 'k 'k2) (rec 'w 'w2) (rec 'r 'r2))]})]
+                  'vlist (one 'vlist) 'vvec (one 'vvec) 'vmap (one 'vmap) 'vset (one 'vset)
+                  'vlseq [['o 'it] (vm 'b 'Bool false {'vlseq [['o2 'it2] (and* 'o 'o2 (rec 'it 'it2))]})]
+                  'vment [['k 'w] (vm 'b 'Bool false {'vment [['k2 'w2] (and* (rec 'k 'k2) (rec 'w 'w2))]})]
+                  'vrec [['t 'e] (vm 'b 'Bool false {'vrec [['t2 'e2] (and* '(== t t2) (rec 'e 'e2))]})]})]
+    [(defm 'CljM.identF '[[fuel Nat] [a CljM.V] [b CljM.V]] 'Bool
+       (list 'match-as 'fuel 'Nat 'Bool (list 'zero false) (list 'succ '[n] body)))
+     (defm 'CljM.ident '[[a CljM.V] [b CljM.V]] 'Bool (list 'CljM.identF ident-fuel 'a 'b))]))
+
 (defn- equality-forms
   "Equality, truthiness and identity."
   []
@@ -293,6 +325,10 @@
    (defm 'CljM.keq '[[a CljM.V] [b CljM.V]] OB '(CljM.eqF (CljM.fuel a b) 3 a b))
    (defm 'CljM.eq '[[a CljM.V] [b CljM.V]] OV (bindB '(CljM.eqF (CljM.fuel a b) 0 a b) ['q] (boolV 'q)))
    (defm 'CljM.neq '[[a CljM.V] [b CljM.V]] OV (bindB '(CljM.eqF (CljM.fuel a b) 0 a b) ['q] (boolV '(Bool.not q))))
+   ;; `=` of two values, the same term answered at once (writ.spec.model-states/same?)
+   (first (ident-forms))
+   (second (ident-forms))
+   (defm 'CljM.eqS '[[a CljM.V] [b CljM.V]] OV (list 'if '(CljM.ident a b) (boolV true) '(CljM.eq a b)))
    ;; truthiness and identity
    (defm 'CljM.nilQ '[[a CljM.V]] OV (boolV '(CljM.isNil a)))
    (defm 'CljM.someQ '[[a CljM.V]] OV (boolV '(Bool.not (CljM.isNil a))))

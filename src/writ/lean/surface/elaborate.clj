@@ -71,6 +71,7 @@
     :meta-mctx (atom (meta/with-synthetic-opaque-assignment
                        initial-meta-mctx
                        holes-as-synthetic-opaque?))
+    :synced (atom nil)       ;; what sync-meta-decls! last left instantiated
     :collect-from-index (or collect-from-index (:mvar-counter initial-meta-mctx 0))
     :initial-level-mvar-ids (set (keys (:level-depth initial-meta-mctx)))
     :holes-as-synthetic-opaque? holes-as-synthetic-opaque?
@@ -215,15 +216,30 @@
   [est id]
   (meta-mvar-type est id))
 
+(defn- assignments [mctx]
+  [(:level-assignment mctx) (:expr-assignment mctx) (:delayed-assignment mctx)])
+
 (defn- sync-meta-decls!
   "Keep the mirrored metacontext declarations readable after legacy zonking by
-   instantiating assigned mvars in their types/local contexts."
+   instantiating assigned mvars in their types/local contexts.  A declaration this did
+   under the same assignments (the same maps) is kept as it is: instantiating it again
+   gives it back.  So a sync with no new assignment rewrites only the declarations added
+   or changed since, where rewriting all of them at each sync made elaborating a large
+   term quadratic in its metavariables."
   [est]
-  (swap! (:meta-mctx est)
-         (fn [mctx]
-           ;; one memo per sync: the assignment is fixed while the declarations are rewritten
-           (let [memo (java.util.IdentityHashMap.)]
-             (reduce #(meta/instantiate-mvar-decl-mvars %1 %2 memo) mctx (keys (:decls mctx)))))))
+  (let [synced (:synced est)]
+    (swap! (:meta-mctx est)
+           (fn [mctx]
+             ;; one memo per sync: the assignment is fixed while the declarations are rewritten
+             (let [memo (java.util.IdentityHashMap.)
+                   now (assignments mctx)
+                   {done :decls as :assign} (some-> synced deref)
+                   ids (if (and as (every? true? (map identical? as now)))
+                         (keep (fn [[id d]] (when-not (identical? d (get done id)) id)) (:decls mctx))
+                         (keys (:decls mctx)))
+                   out (reduce #(meta/instantiate-mvar-decl-mvars %1 %2 memo) mctx ids)]
+               (when synced (reset! synced {:assign now :decls (:decls out)}))
+               out)))))
 
 (defn- unsolved-mvars [est]
   (let [mctx @(:meta-mctx est)]

@@ -62,6 +62,7 @@
   (:require [clojure.string :as str]
             [clojure.walk]
             [writ.lean.clj-model :as m]
+            [writ.lean.clj-model.literal :as lit]
             [writ.lean.clj-model.truthy :as truthy]))
 
 (def refusal-reasons
@@ -655,6 +656,10 @@
                (if (and (= 2 (count atoms)) (seq? r) (= 'CljM.V.vstr (first r)) (string? (second r)))
                  (op-app "CljM.recordOfQ" [x (second r)])
                  (refuse! :unmodelled-fn form))))}
+    ;; the model checker's membership test (writ.spec.model-states/same?): `=`, modelled
+    ;; with its structural fast path, CljM.eqS
+    (and (= "writ.spec.model-states" (var-ns v)) (= 'same? (:name (meta v))))
+    {:fixed {2 "CljM.eqS"}}
     (= (var-ns v) "clojure.core") (core-call (:name (meta v)) form)
     (= (var-ns v) "clojure.string") (string-call (:name (meta v)) form)
     (:macro (meta v)) (refuse! :unmodelled-form form)
@@ -1137,7 +1142,8 @@
 
 (defn- tr-symbol
   "A symbol not a local in value position: a def of constant data is its value
-   (callees/constant-of); anything else is refused, by why."
+   (callees/constant-of), a shared one the constant it is defined as; anything else is
+   refused, by why."
   [form]
   (if (class-qualified? form)
     (refuse! :interop form)
@@ -1149,8 +1155,10 @@
             (and (var? v) (fn? @v)) (refuse! :escaping-fn form)
             ;; a def of constant data: its value
             (and (var? v) (not (.isDynamic ^clojure.lang.Var v)))
+            ;; a shared one (the model checker's reachable set) is the constant its value
+            ;; is defined as once (writ.lean.clj-model.literal), not a literal per use
             (if-let [c ((requiring-resolve 'writ.lean.clj-model.callees/constant-of) v)]
-              (some-of (literal (:value c)))
+              (some-of (if (:shared c) (symbol (lit/shared! (:value c))) (literal (:value c))))
               (refuse! :unmodelled-form form))
             :else (refuse! :unmodelled-form form)))))
 
