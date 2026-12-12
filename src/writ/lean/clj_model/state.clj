@@ -170,6 +170,16 @@
 
 (defn- note! [ctx x] (when-let [l (:log ctx)] (swap! l conj x)))
 
+(defn- branches
+  "fs, fns of a ctx each translating one branch of a choice, called in order, each with a log
+   of its own, noted in ctx's log as one [:alt [log ...]]: only one branch runs."
+  [ctx fs]
+  (if-let [l (:log ctx)]
+    (let [rs (mapv (fn [f] (let [sub (atom [])] [(f (assoc ctx :log sub)) @sub])) fs)]
+      (swap! l conj [:alt (mapv second rs)])
+      (mapv first rs))
+    (mapv #(% ctx) fs)))
+
 (defn- lift
   "The [value st] form of result r over state s."
   [[kind f] s]
@@ -255,7 +265,7 @@
   (when-not (<= 2 (count args) 3) (refuse! "an if of other than two or three forms" form))
   (chain ctx s [test]
          (fn [s' [t]]
-           (let [a (tr ctx s' then) b (tr ctx s' else)]
+           (let [[a b] (branches ctx [#(tr % s' then) #(tr % s' else)])]
              (if (and (= :pure (first a)) (= :pure (first b)))
                [:pure (list 'if t (second a) (second b))]
                [:st (list 'if t (lift a s') (lift b s'))])))))
@@ -265,9 +275,10 @@
          (fn [s' [x]]
            (let [pairs (partition 2 clauses)
                  default (when (odd? (count clauses)) (last clauses))
-                 rs (map #(tr ctx s' (second %)) pairs)
-                 rd (when (odd? (count clauses)) (tr ctx s' default))
-                 all (cond-> (vec rs) rd (conj rd))
+                 all (branches ctx (cond-> (mapv (fn [[_ b]] #(tr % s' b)) pairs)
+                                     (odd? (count clauses)) (conj #(tr % s' default))))
+                 rs (subvec all 0 (count pairs))
+                 rd (when (odd? (count clauses)) (peek all))
                  pure? (every? #(= :pure (first %)) all)
                  out (fn [r] (if pure? (second r) (lift r s')))]
              [(if pure? :pure :st)
@@ -319,6 +330,9 @@
                         (do (when-not (and (var? v) kind) (refuse! "with-vars of something that is no reference var" x))
                             [v {:key (var-key v) :kind kind}])))
         _ (when-not (= (count vars) (count pairs)) (refuse! "a var given twice" form))
+        ;; the state keys a var by its name: two of one name, in two namespaces, would be one
+        _ (when-not (= (count vars) (count (set (map :key (vals vars)))))
+            (refuse! "two vars of one name, which the state, keyed by name, cannot tell apart" form))
         _ (when-let [[v why] (first (independence-problems (map #(resolve-in (:ns ctx) (first %)) pairs)))]
             (refuse! (str "a var that is not a cell of its own: " why) (symbol v)))
         roots (set (keep #(when (symbol? %) (let [v (resolve-in (:ns ctx) %)] (when (var? v) v)))
@@ -390,6 +404,25 @@
                   (if (identical? ex form) (opaque ctx form "a macro writ cannot expand") (tr ctx s ex)))
                 (tr-call ctx s form v))))))))
 
+(defn- tr-literal
+  "A map or set literal: at most one item may change the state, for their order is
+   unspecified."
+  [ctx s form]
+  (let [items (if (map? form) (mapcat identity form) (seq form))
+        ;; read once to see which items change the state, under a log of its own: an item
+        ;; chain reads again is noted then, not twice
+        seen (atom [])
+        rs (doall (map #(tr (assoc ctx :log seen) s %) items))]
+    (when (< 1 (count (filter #(= :st (first %)) rs)))
+      (refuse! "a map or set literal with more than one form that changes the state" form))
+    (if (some #(= :st (first %)) rs)
+      (chain ctx s items (fn [_ xs] [:pure (if (map? form) (apply list 'clojure.core/array-map xs)
+                                                (apply list 'clojure.core/hash-set xs))]))
+      [:pure (do (when-let [l (:log ctx)] (swap! l into @seen))
+                 (if (map? form)
+                   (into {} (map vec (partition 2 (map second rs))))
+                   (set (map second rs))))])))
+
 (defn- tr [ctx s form]
   (cond
     (symbol? form)
@@ -400,17 +433,7 @@
           :else [:pure form])
     (and (seq? form) (seq form)) (tr-seq ctx s form)
     (vector? form) (chain ctx s form (fn [_ xs] [:pure (vec xs)]))
-    (or (map? form) (set? form))
-    (let [items (if (map? form) (mapcat identity form) (seq form))
-          rs (map #(tr ctx s %) items)]
-      (when (< 1 (count (filter #(= :st (first %)) rs)))
-        (refuse! "a map or set literal with more than one form that changes the state" form))
-      (if (some #(= :st (first %)) rs)
-        (chain ctx s items (fn [_ xs] [:pure (if (map? form) (apply list 'clojure.core/array-map xs)
-                                                  (apply list 'clojure.core/hash-set xs))]))
-        [:pure (if (map? form)
-                 (into {} (map vec (partition 2 (map second rs))))
-                 (set (map second rs)))]))
+    (or (map? form) (set? form)) (tr-literal ctx s form)
     :else [:pure form]))
 
 ;; ── Entry points ────────────────────────────────────────────────────────────────────────
@@ -447,7 +470,8 @@
   "The state-passing source of fn var v, whose source is src ({:form (fn name? [params] body…)
    :ns}), under declared vars `vars` ({var {:key :kind}}) and touching fns `touches`:
    {:form (fn name [params… st] [value-form st']) :ns}, with :log, what it reads, updates and
-   calls ([:read k] [:update k form] [:call var])."
+   calls in order ([:read k] [:update k form] [:call var]), a choice of branches as one
+   [:alt [log ...]], the log of each branch, of which one runs."
   [v src vars touches]
   (let [[_ & more :as form] (:form src)
         [nm more] (if (symbol? (first more)) [(first more) (rest more)] [nil more])]
