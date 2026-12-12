@@ -440,7 +440,7 @@
 (defn- law-tested
   "Law's trials, qp its proposition qualified, with its flags carried."
   [{:keys [ctx trials seed max-size]}
-   {:keys [name explain graph total totality lemma step-of witness guard-law example termination shown relies run-of spec-fact certificate] f :fn} qp]
+   {:keys [name explain graph total totality lemma step-of witness guard-law example termination shown relies run-of spec-fact certificate vacuous-ok] f :fn} qp]
   (cond-> (let [t (System/nanoTime)
                 cut-offs (atom [])
                 ;; a law whose walk of a behaviour graph was cut off
@@ -451,7 +451,10 @@
                       (test-law ctx {:name name :prop qp :witness witness :termination termination}
                                 {:trials trials :seed seed :max-size max-size})
                       @cut-offs))
-                r (if (and termination (:no-hypothesis r))
+                ;; a termination law, or an obligation a hypothesis no input meets
+                ;; proves (a transition the region never takes), is not refuted by
+                ;; trials that never meet it: the prover decides it
+                r (if (and (or termination vacuous-ok) (:no-hypothesis r))
                     (-> r
                         (assoc :status :tested :held 0 :unreachable-path true)
                         (dissoc :no-hypothesis :counterexample :detail :error))
@@ -467,6 +470,7 @@
     ;; a model check's certificate law, decided by running it over the states it names
     certificate (assoc :certificate true)
     spec-fact (assoc :spec-fact true)
+    vacuous-ok (assoc :vacuous-ok true)
     termination (assoc :termination true)
     example (assoc :example example)
     total (assoc :total true)

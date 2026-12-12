@@ -20,9 +20,40 @@
       (let [[_ [x ty] body] p] (recur body (conj bs [x ty])))
       [bs p])))
 
+(defn- literal-items
+  "The items of collection form c when it is a literal of scalars: a
+  vector, or a quoted vector or set; else nil."
+  [c]
+  (let [v (if (op? c "quote") (second c) c)]
+    (when (and (or (vector? v) (and (set? v) (op? c "quote")))
+               (every? #(or (nil? %) (boolean? %) (integer? %) (keyword? %) (string? %)) v))
+      (vec v))))
+
+(defn- every-items
+  "[x body items] of (every? (fn [x] body) c), c a literal collection;
+  else nil."
+  [p]
+  (when (and (op? p "every?") (= 3 (count p)))
+    (let [[_ f c] p]
+      (when (and (seq? f) (contains? #{"fn" "fn*"} (name (first f))) (= 3 (count f))
+                 (vector? (second f)) (= 1 (count (second f))) (symbol? (first (second f))))
+        (when-let [xs (literal-items c)]
+          [(first (second f)) (nth f 2) xs])))))
+
+(defn- bind-item
+  "body with x bound to literal e: the binding taken inside an every? over a
+  literal and an `and`, so that they come apart too."
+  [x e body]
+  (if-let [[y inner xs] (every-items body)]
+    (if (= x y) body (list 'clojure.core/every? (list 'fn [y] (bind-item x e inner)) (list 'quote xs)))
+    (if (op? body "and")
+      (cons 'and (map #(bind-item x e %) (rest body)))
+      (list 'clojure.core/let [x (list 'quote e)] body))))
+
 (defn goal
   "{:hyps [term] :goals [term]} for a law body: `=>` adds its hypothesis,
-  `and` asks for each part, anything else is a term that must be truthy."
+  `and` asks for each part, an every? over a literal collection for each
+  item, anything else is a term that must be truthy."
   [tctx vars p]
   (let [tm #(tr/lower-term tctx vars %)]
     (cond
@@ -31,6 +62,11 @@
       (op? p "and") (let [gs (map #(goal tctx vars %) (rest p))]
                       (when (some (comp seq :hyps) gs) (tr/outside! "an `=>` inside `and`"))
                       {:hyps [] :goals (vec (mapcat :goals gs))})
+      ;; true of each item: the body at each, a goal apart
+      (every-items p) (let [[x body xs] (every-items p)]
+                        (if (empty? xs)
+                          {:hyps [] :goals [(tm true)]}
+                          (goal tctx vars (cons 'and (map #(bind-item x % body) xs)))))
       (or (op? p "forall") (op? p "exists")) (tr/outside! (str "a nested `" (first p) "`"))
       :else {:hyps [] :goals [(tm p)]})))
 

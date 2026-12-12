@@ -368,6 +368,17 @@
 ;; a fn value is one; a law's values are data, so no other is
 (defn- core-fn? [st _ [a]] (lift st (fn [x] {:bool (contains? x :fn)}) a))
 
+(defn- core-seq?
+  "seq?: a sequential value not known to be a vector is one, as a list or
+  a lazy seq is; one that may be either answers as vector? does, negated."
+  [st _ [a]]
+  (lift st (fn [x] {:bool (cond (:seqv x) (if-let [k (:kind (:seqv x))] (not= :vector k) [:not (unknown! st 'vector? x :bool)])
+                                (:view x) (not= :vector (:kind (:view x)))
+                                (:vec x) (if-let [k (:kind x)] (not= :vector k) [:not (unknown! st 'vector? x :bool)])
+                                (opaque? x) (unknown! st 'seq? x :bool)
+                                :else false)})
+        a))
+
 (defn- core-sequential? [st _ [a]]
   (lift st (fn [x] {:bool (if (or (:seqv x) (:view x)) true (sequential-value? st x))}) a))
 
@@ -379,8 +390,26 @@
 (defn- core-hash-map [st _ args]
   (reduce (fn [m [k v]] (map-assoc st m k v true)) {:map []} (partition 2 args)))
 
+(defn- vector-assoc
+  "(assoc x i v) of a vector of known elements: v at i, or after the last
+  when i is its count; at any other index Clojure throws."
+  [st x i v]
+  (let [k (int-of i)
+        xs (:vec x)
+        n (count xs)
+        at (fn [j] (assoc x :vec (if (= j n) (conj xs v) (assoc xs j v))))]
+    (if (integer? k)
+      (if (<= 0 k n) (at k) (throws!))
+      (do (record-throw! st [:not (into [:or false] (for [j (range (inc n))] [:= k j]))])
+          (reduce (fn [acc j] (merge-values st (define! st :bool [:= k j]) (at j) acc))
+                  :bottom (reverse (range (inc n))))))))
+
 (defn- core-assoc [st _ [a :as args]]
-  (reduce (fn [m [k v]] (lift st (fn [mm] (if (:amap mm) (amap-store mm k true v) (map-assoc st (as-map mm) k v true))) m))
+  (reduce (fn [m [k v]] (lift st (fn [mm] (cond (:amap mm) (amap-store mm k true v)
+                                                (and (:vec mm) (= :vector (:kind mm)))
+                                                (lift st (fn [kk] (vector-assoc st mm kk v)) k)
+                                                :else (map-assoc st (as-map mm) k v true)))
+                              m))
           a (partition 2 (rest args))))
 
 (defn- core-dissoc [st _ [a :as args]]
@@ -643,6 +672,8 @@
   "(nth x i) of a value whose elements are known, i an integer value."
   [st x i n c]
   (let [k (int-of i)
+        ;; nth of a map or a set is not supported: Clojure throws
+        _ (when (or (:map x) (:amap x) (:set x)) (throws!))
         xs (seq-of x)
         past (if (= 3 n) c :bottom)]
     (cond
@@ -705,7 +736,7 @@
    'keep core-keep, 'map core-map, 'mapcat core-map, 'map-indexed core-map-indexed,
    'list core-list, 'vector core-vector, 'vec core-vec, 'vector? core-vector?,
    'nil? core-nil?, 'keyword? core-const?, 'symbol? core-const?, 'string? core-const?,
-   'char? core-const?, 'boolean? core-boolean?, 'some? core-some?, 'integer? core-integer?,
+   'char? core-const?, 'seq? core-seq?, 'boolean? core-boolean?, 'some? core-some?, 'integer? core-integer?,
    'fn? core-fn?, 'sequential? core-sequential?, 'map? core-map?, 'hash-map core-hash-map,
    'assoc core-assoc, 'dissoc core-dissoc, 'merge core-merge, 'repeat core-repeat,
    'zipmap core-zipmap, 'merge-with core-merge-with, 'keys core-keys, 'vals core-vals,

@@ -65,9 +65,10 @@
   can hold: a scalar, a sequential of plain data, or a set of scalars.  Code is pure, so a
   def's value is fixed once its namespace is loaded; nil otherwise."
   [ctx s]
-  (let [v (try (if (namespace s)
-                 (resolve s)
-                 (some-> (:ns ctx) find-ns (ns-resolve s)))
+  (let [v (try (if-let [n (some-> (:ns ctx) find-ns)]
+                 ;; in the code's namespace, so an alias (ewd/nodes) reads as there
+                 (ns-resolve n s)
+                 (when (namespace s) (resolve s)))
                (catch Throwable _ nil))]
     (when (and (var? v) (bound? v) (not (:dynamic (meta v))))
       (let [x @v]
