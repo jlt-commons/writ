@@ -35,6 +35,8 @@
             [writ.spec.behaviour-join :as bjoin]
             [writ.spec.behaviour-route :refer [as-law-form defns-of entry-type passes-laws route-laws tag-test]]
             [writ.spec.behaviour-run :as brun :refer [default-depth]]
+            [writ.spec.behaviour-explain :refer [guard-clauses step-law-explain]]
+            [writ.spec.behaviour-vars :as bvars]
             [writ.spec.surface :refer [guard-of]]
             [writ.spec.calls :refer [find-cycle reachable]]
             [writ.spec.graph :refer [frame-test]]
@@ -361,6 +363,8 @@
                              (= (list 'clojure.core/seq? param) (second v)))))]
     (and (= 1 (count ps)) (get pairs step) (not (get preds step)) (not (chained? ctx step))
          (not (contains? (bgraph/passes-of e) [step o]))
+         ;; a step that updates the spec's vars changes the state going round, if not its input
+         (not (bvars/may-update? ctx step))
          (let [os (filter #(or (= o (:tag %)) (= (:tag %) (ctor-of o)))
                           (returns/step-returns (:target e) step defns {:steps (step-fns e)}))]
            (and (seq os) (every? #(in? (second (:closed %))) os))))))
@@ -457,7 +461,7 @@
   [ctx step]
   (let [v (symbol (str step "__in"))
         inv (invariant ctx step)
-        hyps (map #(apply-pred % [v] 1) inv)]
+        hyps (map #(apply-pred % [v (bvars/vars-now (:e ctx))] 1) inv)]
     (cond-> {:from step :root :loop :var v :type (get (loop-roots ctx) step)}
       (seq hyps) (assoc :hyp (if (next hyps) (cons 'and hyps) (first hyps))))))
 
@@ -894,18 +898,9 @@
   of input x and value v."
   [{:keys [kind spec-ns]} pred x v]
   (case kind
-    :changes (frame-test pred v x)
+    :changes (frame-test (vec (remove symbol? pred)) v x)
     :out (iface/shape-test spec-ns pred v)
-    (apply-pred pred [x v] (arity-of kind))))
-
-(defn- guard-clauses
-  "The clauses of guard p's test, (fn [..] (and a b ..)), two or more;
-  nil for any other guard."
-  [p]
-  (when (and (seq? p) (= 'fn (first p)) (= 3 (count p)))
-    (let [body (nth p 2)]
-      (when (and (seq? body) (= 'and (first body)) (< 2 (count body)))
-        (vec (rest body))))))
+    (apply-pred pred [x v 'vars__pre 'vars__post] (arity-of kind))))
 
 (defn step-law-items
   "[{:kind k :outcome o :pred p :name law-name}] for step: one per outcome
@@ -943,26 +938,6 @@
       (when (seq ats)
         [{:kind :at :preds ats :name (str base ":at") :oid (str "behaviour." gname "." step ".at")}]))))
 
-(defn- step-law-explain
-  "What a step law's failure says, in the voice of the step's own laws."
-  [{:keys [kind outcome pred preds] :as it} step]
-  (let [show #(pr-str (if (seq? %) (nth % 2) %))
-        on (if outcome (str " and gives " outcome) "")]
-    (case kind
-      :ensures (str "every input that reaches " step on " must meet its ensures, " (show pred)
-                    (when (seq? pred)
-                      (let [[a b] (second pred)] (str ", where " a " is its input and " b " what it passes on"))))
-      :when (str step " may give " outcome " only when " (show pred)
-                 " holds, but an input that reaches it gives it while the guard is false")
-      :changes (str (if outcome (str "when it gives " outcome ", ") "") step " may change only "
-                    (str/join ", " (map pr-str pred)) " of the map it is given, and must pass on everything else as it was")
-      :at (str "every value that reaches " step " must meet " (str/join " and " (map show preds)))
-      :when-clause (str "clause " (pr-str (nth (guard-clauses pred) (:clause it))) " of the guard of " step
-                        " for " outcome " never fails on its own: over every input that reaches " step
-                        ", whenever the other clauses hold, so does it, and it rules out nothing they do not")
-      :out (str "what " step " passes on with " outcome " ends the run in " (:to it) ", so it must have the shape "
-                (if (:derived it) "writ infers for " "the spec's :out gives ") (:to it) ", " (pr-str pred)))))
-
 (defn- outcome-test
   "[test value] for outcome o (nil, any of outcomes) of step's result
   `out`: by its predicate or its tag."
@@ -975,11 +950,13 @@
   "Step law item it as a test of input x and the step's result `out`."
   [ctx step outcomes it x]
   (if (= :at (:kind it))
-    (let [ts (map #(apply-pred % [x] 1) (:preds it))] (if (next ts) (cons 'and ts) (first ts)))
+    (let [ts (map #(apply-pred % [x (bvars/vars-now (:e ctx))] 1) (:preds it))] (if (next ts) (cons 'and ts) (first ts)))
     (let [[t v] (outcome-test ctx step outcomes (:outcome it))
           ;; an :out law is of what the edge passes on
           v (if (= :out (:kind it)) (bgraph/passing (:e ctx) step (:outcome it) v) v)
-          c (check-of it (:pred it) x v)]
+          c (check-of it (:pred it) x v)
+          ;; a frame lets change only the vars it names
+          c (if-let [vt (when (= :changes (:kind it)) (bvars/var-frame-test (:e ctx) (:pred it)))] (list 'and c vt) c)]
       (if (true? t) c (list 'if t c true)))))
 
 (defn- chained-body
@@ -1069,6 +1046,8 @@
       (and (nested? step) (contains? #{:ensures :out} (:kind it))) {:laws (interface-laws gname step outs it)}
       (:none r) {:note (:none r)}
       (= :when-clause (:kind it)) (clause-law ctx step outs r exists it (law nil))
+      (and (or (:walk r) (chained? ctx step)) (bvars/var-item? (:e ctx) it))
+      {:note "it reads the spec's vars, which a walked run or a step called by another does not keep per step"}
       (:walk r) {:laws [(assoc (law (list 'forall ['in (entry-type e)]
                                           (list `brun/visits-meet? (str spec-ns) (str step) (when-not (nested? step) step)
                                                 'in depth (list 'fn ['in__0 'out] (body 'in__0)))))
@@ -1080,7 +1059,7 @@
                                    (assoc :guard-law true :step-of gname))]}
       (chained? ctx step) (let [{:keys [f why]} (chained-body ctx step edges it)]
                             (if f {:laws [(law (closure f))]} {:note why}))
-      :else {:laws [(law (closure (fn [x] (list 'let ['out (list step x)] (body x)))))]})))
+      :else {:laws [(law (closure (fn [x] (bvars/call-step e step x (body x)))))]})))
 
 (defn step-law-laws
   "The step laws of fn or nested step over what reaches it, r (reach-of),
@@ -1112,12 +1091,13 @@
   [e step ctx]
   (for [it (concat (when-not (bgraph/join-step? step) (step-law-items e (graph-name e) step)) (out-items ctx step))
         :let [{:keys [kind pred]} it, [x v] ['in__rec 'out__rec]]]
-    {:name (:name it) :kind kind :outcome (:outcome it)
-     :needs (cond (= :out kind) #{:out}
-                  (or (= :at kind) (and (= :when kind) (< (if (seq? pred) (count (second pred)) 1) 2))) #{:in}
-                  :else #{:in :out})
+    {:name (:name it) :kind kind :outcome (:outcome it) :vars? (boolean (seq (:behaviour-vars e)))
+     :needs (cond-> (cond (= :out kind) #{:out}
+                          (or (= :at kind) (and (= :when kind) (< (if (seq? pred) (count (second pred)) 1) 2))) #{:in}
+                          :else #{:in :out})
+              (bvars/var-item? e it) (conj :vars))
      :explain (step-law-explain it (if (bgraph/join-step? step) (bgraph/join-shown e step) step))
-     :test (list 'fn [x v] (if (= :at kind) (result-body nil step nil it x) (check-of it pred x v)))}))
+     :test (bvars/value-test e it x v (if (= :at kind) (result-body ctx step nil it x) (check-of it pred x v)))}))
 
 (defn- loop-laws
   "The law of loop root step, of reach r, that the loop keeps its type:
@@ -1179,6 +1159,7 @@
       (concat (cond walk (map #(assoc % :walked walk) laws)
                     (:none r) laws
                     :else (concat laws (same-laws ctx step closure)
+                                  (bvars/shape-laws ctx step closure)
                                   (when (:loop-root r) (loop-laws spec-ns ctx depth step r))))
               (:laws (step-law-laws spec-ns ctx depth step edges r closure))))))
 
@@ -1370,7 +1351,8 @@
               :pairs (into {} (for [s (step-fns e)] [s (pairs? e defns s)]))}
          ctx (assoc ctx :shapes (delay (edge-shapes ctx)))]
      (assoc ctx :interface (delay (interface-shapes ctx))
-                :loop-roots (delay (loop-roots* ctx))))))
+                :loop-roots (delay (loop-roots* ctx))
+                :var-effects (delay (bvars/step-effects e))))))
 
 (defn reach-notes
   "What the report says of behaviour spec e's steps whose laws do not
@@ -1400,7 +1382,8 @@
              (for [{:keys [path why]} (:open (:routing ctx))]
                (str "`" (:fn (:routing ctx)) "` takes a path whose route writ cannot check, " why ": "
                     (routing/show path)))
-             (keep temporal/note (pattern-readings ctx)))))))
+             (keep temporal/note (pattern-readings ctx))
+             (bvars/effect-notes e))))))
 
 (defn- law-shown
   "How a law of ctx's is shown in a report, as its code reads it: the
@@ -1457,4 +1440,6 @@
                        (passes-laws ctx)
                        (pattern-laws spec-ns ctx depth)))
          shown (mapv #(assoc % :shown shown))
-         true (mapv #(update % :prop (fn [p] (bgraph/with-mapped-calls e p)))))))))
+         true (mapv #(update % :prop (fn [p] (bgraph/with-mapped-calls e p))))
+         ;; every law ranges over the spec's vars too, set before it runs
+         true (mapv #(if (:guard-law %) % (update % :prop (fn [p] (bvars/with-vars e p))))))))))

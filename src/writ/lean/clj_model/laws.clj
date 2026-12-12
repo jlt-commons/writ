@@ -13,7 +13,12 @@
    opaque axiom). A closed multimethod is read as the one defn writ.multi makes of it, while
    its methods are the ones its source defines; a defrecord as its constructors ->R and map->R
    over the model's record (`record-defns`). A var defined as data, `(def rates {:a 1})`, is that data
-   (`find-constant`), when its value loaded is the data its source gives. It is defined with `boundary/define-modelled!` at result type Bool, and its
+   (`find-constant`), when its value loaded is the data its source gives. A law of a
+   behaviour spec that declares `vars` sets them with `with-vars` and reads them with
+   `vars-now`; its body is rewritten (writ.lean.clj-model.state) so the atoms, refs and
+   volatiles it and the fns it calls read and update are a map passed along in order, each
+   such fn modelled from its rewritten source, and anything that rewrite cannot model is
+   refused. It is defined with `boundary/define-modelled!` at result type Bool, and its
    conformance theorem
 
      law.conforms : ∀ p…, Option.isSome (Option.bind (law.clj (enc p)…) decBool) = true
@@ -113,6 +118,7 @@
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :as callees]
             [writ.lean.clj-model.proof :as proof]
+            [writ.lean.clj-model.state :as st]
             [writ.lean.clj-model.translate :as tr]
             [writ.lower :as lower]
             [writ.multi :as multi]
@@ -766,12 +772,17 @@
           :let [binders (vec (mapcat :binders cs))
                 hyps (vec (mapcat :hyps cs))
                 lets (vec (mapcat (fn [[x _] c] [x (:form c)]) bs cs))
-                checked (list 'if (body-form (if throw-mode? body (throws-free body))) true
-                              '(throw (ex-info "the law does not hold" {})))
+                ;; declared vars a law sets with with-vars are state passed through the
+                ;; fns that touch them (writ.lean.clj-model.state)
+                {test :form state :touches vars :vars}
+                (st/rewrite-law-body (body-form (if throw-mode? body (throws-free body)))
+                                     (or *spec-ns* (ns-name *ns*)) find-source)
+                checked (list 'if test true '(throw (ex-info "the law does not hold" {})))
                 guarded (if (seq hyps) (list 'if (cons 'clojure.core/and hyps) checked true) checked)]]
       {:params (vec (mapcat (fn [[p t _]] [p :- t]) binders))
        :codecs (mapv #(nth % 2) binders)
-       :fn (list 'fn (mapv first binders) (if (seq lets) (list 'clojure.core/let lets guarded) guarded))})))
+       :fn (list 'fn (mapv first binders) (if (seq lets) (list 'clojure.core/let lets guarded) guarded))
+       :state (when (seq state) {:vars vars :touches state})})))
 
 ;; ── Proving ─────────────────────────────────────────────────────────────────────────────
 
@@ -821,6 +832,17 @@
                   (catch Throwable _ (throw t)))
              (throw t))))))
 
+(defn- state-override
+  "The callees source override for a law case's declared vars (`law-fn`'s :state): each fn
+   that touches them modelled by its state-passing source (writ.lean.clj-model.state), any
+   other as `outer` models it."
+  [{:keys [vars touches]} outer]
+  (if (empty? touches)
+    outer
+    (let [o (st/source-override vars touches find-source)]
+      {:variant (str (:variant o) (some->> (:variant outer) (str "+")))
+       :source (fn [v] (or ((:source o) v) (when-let [f (:source outer)] (f v))))})))
+
 (defn- prove-cases
   "Define and prove the law's model for each case `fns` (law-fn's), in `mode` (nil or :throw);
    the checked outcome, or an :axioms one. Throws when a case fails."
@@ -833,8 +855,9 @@
           (outcome :axioms (str/join ", " bad))
           (cond-> {:kernel :checked :theorems thms :axioms axioms} mode (assoc :mode mode))))
       (let [n (kname spec-ns law-name i)]
-        (b/define-modelled! n (:params f) 'Bool (:fn f) spec-ns (cond-> {:codecs (:codecs f)} mode (assoc :mode mode)))
-        (prove-case! n mode)
+        (binding [callees/*source-override* (state-override (:state f) callees/*source-override*)]
+          (b/define-modelled! n (:params f) 'Bool (:fn f) spec-ns (cond-> {:codecs (:codecs f)} mode (assoc :mode mode)))
+          (prove-case! n mode))
         (recur more (inc i) (conj thms {:name (str n ".conforms") :model (str n ".clj")
                                         :codecs (mapv :enc (:codecs f))}))))))
 

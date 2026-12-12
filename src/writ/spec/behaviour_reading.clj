@@ -10,6 +10,7 @@
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-chain :as chain]
             [writ.spec.behaviour-route :as broute]
+            [writ.spec.behaviour-vars :as bvars]
             [writ.spec.behaviour-graph :refer [graph-errors graph-name nested? pattern-analysis pattern-names
                                                 spec-of step-fns tagged-as]
              :as bgraph]
@@ -219,16 +220,18 @@
   each stopping the next, then its data chain (chain-errors); else
   {:errors [] :open [..] :routing r}, :open
   the steps whose outcomes the code does not show (bh/outcome-reading)."
-  [e defn-names]
+  [e defn-names & [spec-ns]]
   (let [errs (seq (graph-errors e defn-names))
         defns (when (and (not errs) (:behaviour-graph e)) (broute/defns-of e))
         reading (when defns (bh/outcome-reading e defns (refines-of e)))
         routed (when (and defns (empty? (:errors reading))) (bh/routing e defns))
-        chained (when (and routed (empty? (:errors routed))) (chain-errors (bh/law-ctx e defns routed)))]
+        chained (when (and routed (empty? (:errors routed))) (chain-errors (bh/law-ctx e defns routed)))
+        stated (when (and routed (empty? (:errors routed)) (empty? chained)) (bvars/var-errors spec-ns e))]
     (cond errs {:errors (vec errs)}
           (seq (:errors reading)) {:errors (vec (:errors reading))}
           (seq (:errors routed)) {:errors (vec (:errors routed))}
           (seq chained) {:errors chained}
+          (seq stated) {:errors stated}
           :else {:errors [] :open (vec (:open reading)) :routing routed :defns defns})))
 
 ;; --- the plan: what check reads, gathered for writ.spec.behaviour-plan -----------------
@@ -292,7 +295,7 @@
   code, or static errors, the steps carry no reach and no laws."
   [spec-ns e]
   (let [defn-names (try (set (keys (returns/target-defns (:target e)))) (catch Throwable _ nil))
-        cr (if defn-names (code-reading e defn-names) {:errors (bh/spec-errors e (refines-of e))})
+        cr (if defn-names (code-reading e defn-names spec-ns) {:errors (bh/spec-errors e (refines-of e))})
         ctx (when (and defn-names (empty? (:errors cr)) (broute/entry-type e))
               (let [c (assoc (bh/law-ctx e (:defns cr) (:routing cr)) :spec-ns spec-ns)]
                 (assoc c :frames (delay (frames c)) :reads (delay (step-reads c)))))

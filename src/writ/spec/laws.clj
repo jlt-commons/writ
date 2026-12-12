@@ -7,7 +7,9 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [writ.spec.prop :refer [head? plain quant? refinement]]
-            [writ.spec.gen :refer [type->gen]]))
+            [writ.spec.gen :refer [type->gen]]
+            [writ.spec.surface :refer [registry]]
+            [writ.spec.vars :as sv]))
 
 ;; --- evaluating laws ---------------------------------------------------------
 
@@ -111,7 +113,9 @@
   variables bound from env."
   [spec-ns]
   ;; keyed by the printed term: '(a b) and '[a b] are =, but not the same term
-  (let [cache (atom {})]
+  (let [cache (atom {})
+        ;; a behaviour spec's vars: each term runs with them put back after it
+        state (sv/refs-of (get @registry spec-ns))]
     (fn [vars term env]
       (let [k (pr-str [vars term])
             f (or (get @cache k)
@@ -119,7 +123,8 @@
                     (swap! cache assoc k f)
                     f))]
         ;; compiling the term is writ's; running it is the law's
-        (binding [*in-code* true] (apply f (map #(get env %) vars)))))))
+        (binding [*in-code* true]
+          (sv/isolated state #(apply f (map (fn [x] (get env x)) vars))))))))
 
 (defn- run-term
   "{:ok v} or {:thrown msg}."
@@ -280,6 +285,9 @@
   alone or as a part of an `and`."
   [f lets]
   (cond (head? f "and") (mapcat #(asserted-atoms % lets) (rest f))
+        ;; (if test then true), a composed law's guard: then is what it asserts
+        (and (head? f "if") (= 4 (count f)) (true? (nth f 3)))
+        (concat (atom-walk (nth f 1) lets) (asserted-atoms (nth f 2) lets))
         (let-head? f) (let [bv (second f)]
                         (concat (mapcat #(atom-walk % lets) (take-nth 2 (rest bv)))
                                 (mapcat #(asserted-atoms % (conj lets bv)) (drop 2 f))))
@@ -294,6 +302,8 @@
   [f]
   (if (and (seq? f) (contains? '#{and or not} (first f))) (mapcat connective-parts (rest f)) [f]))
 
+(declare law-atom-parts*)
+
 (defn- law-atom-parts
   "The clauses of a law whose outcome a test should see both ways: each
   comparison in it, and each part of its hypotheses, that mentions one of
@@ -301,6 +311,16 @@
   bind, and not a comparison the conclusion asserts, alone or as a part
   of an `and`: that one is false only where the law fails, so seeing it
   one way is the law holding.  At most 8."
+  [body vars]
+  (if (head? body "with-vars")
+    ;; a law over a behaviour spec's vars: its clauses, each run with the vars set as the law sets them
+    (let [[h bv & forms] body
+          {:keys [atoms hyp-atoms]} (law-atom-parts (last forms) vars)
+          wrap #(list h bv %)]
+      {:atoms (mapv wrap atoms) :hyp-atoms (set (map wrap hyp-atoms))})
+    (law-atom-parts* body vars)))
+
+(defn- law-atom-parts*
   [body vars]
   (let [vars (set vars)
         mentions? (fn [f] (some vars (tree-seq coll? seq f)))

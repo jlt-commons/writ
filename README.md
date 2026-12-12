@@ -1006,6 +1006,78 @@ more than 4 steps, the law walks runs instead (tested only), each read
 over every merge of its branches. A failure shows one breaking order.
 `plan` and `mermaid` show forks, races and joins.
 
+### State the steps share
+
+Steps that keep state in atoms, refs or volatiles declare them with
+`vars`, a map of each var of the target to the shape of its value. The
+graph's state is then the step, the value it was given and the vars,
+as a TLA+ spec's state is its variables:
+
+```clojure
+(ns shop.drawer-spec
+  (:require [writ.spec :refer [spec graph vars ensures changes at]]))
+
+(spec shop.drawer {:in {:kind Keyword, :amount Int} :out {:done Any, :rejected Any} :entry ring})
+
+(graph
+  classify  {:sale take-cash, :refund give-cash, :bad :rejected}
+  take-cash {:paid :done}
+  give-cash {:refunded :done, :short :rejected})
+
+(vars {cash Nat, sales Nat})
+
+;; of four arguments, an ensures relates the vars before (v) and after (v')
+(ensures take-cash {:paid (fn [s s' v v'] (and (= (:cash v') (+ (:cash v) (:amount s)))
+                                               (= (:sales v') (inc (:sales v)))))})
+
+;; a frame names the vars the step may update as well as the keys
+(changes take-cash {:paid [:drawer cash sales]})
+(changes give-cash {:refunded [:drawer cash], :short []})
+
+;; of two arguments, an at reads the vars as the step is entered
+(at give-cash (fn [s v] (pos? (:amount s))))
+```
+
+- writ reads, through the call graph, what each step reads and updates
+  of the vars (quint's effect modes: pure, view, action). A step that
+  updates a var twice is read in order, as one step that composes the
+  updates. Code it cannot read that way (a var passed as a value, a
+  watch, a loop or a fn literal that touches a var, an agent) is named
+  in the report; its laws are still tested, but the kernel route does
+  not check them.
+- Every law ranges over the vars too: they are drawn from their shapes,
+  set for the law's run, and put back after, so a check leaves the
+  program's state as it found it. Each step that may update a var gets
+  `g:step:vars`, that it leaves each var of its shape.
+- A frame that leaves out a var the step's code updates is a static
+  error; one per outcome leaves the var to the law. A var the target
+  holds and `vars` leaves out, a name that is no reference, or a value
+  not of its shape is an error too.
+- Each var must be a cell of its own, which only the ops on it change:
+  a reference with a validator or a watch (one added as the namespace
+  loads counts), two vars holding the same reference, or a reference
+  inside a var's value is refused, by the static check, the kernel
+  route and a recorded run's replay alike. A step that changes state
+  the vars do not name (an atom elsewhere, even one a var aliases) is
+  read as touching the vars in a way writ cannot say.
+- With `{:kernel true}` a law over the vars is stated of the code
+  rewritten to pass the vars as a map (`(f x st)` gives `[value st']`)
+  and checked by writ's kernel like any other; what the rewrite cannot
+  model is refused, so the law keeps writ's status.
+- Steps at once: two branches of an `all` may share a var only to read
+  it, and a step an `any` races may update none. Laws over one
+  interleaving of the branches then hold of every interleaving; anything
+  else is refused, as is a fork whose steps touch the vars in a way writ
+  cannot read.
+- A loop whose steps pass their input on unchanged but update a var
+  does not count as passing its state on: the steps on it range over
+  every round.
+- `writ.run` records the vars at each step (named in the trace's
+  `:vars`, each a symbol key of a step's states), and `recorded` holds the vars' laws to those values and
+  replays a step that only updates declared vars, with the vars set as
+  they were when it was entered, rather than skipping it as effect
+  code.
+
 ### Running the graph: writ.run
 
 `writ.run` is an executor for code that would rather not write routing.
@@ -1092,7 +1164,9 @@ keeps none. A step that throws, or a run past `:depth`, is recorded
 with `:error` in its meta and no `:end`.
 
 `:vars` names the state variables a trace's states carry, each a key
-of the state (a symbol, so it never meets a field), as ITF keeps them.
+of the state (a symbol, so it never meets a field), as ITF keeps them:
+`writ.run` names a spec's `vars` there and puts their values on each
+step's states, `{:kind :step :step take-cash :value .. cash 100 sales 0}`.
 `:loop i` makes the trace a lasso: the states from index `i` on repeat
 forever. `:meta` says what the trace is of: `:source` (`:writ.run`,
 `:walk`, `:graph`), `:kind` (`:run`, `:counterexample`, `:path`,

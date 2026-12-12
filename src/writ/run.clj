@@ -21,6 +21,7 @@
   (:require [clojure.edn :as edn]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-run :as brun]
+            [writ.spec.vars :as vars]
             [writ.trace :as trace]))
 
 (def ^:dynamic *resources*
@@ -42,7 +43,9 @@
   `all` ran at once or the steps `any` raced.  Where `passes` makes
   what an edge hands on, an outcome state's :own is the step's own
   value.  A nested spec's outcome state carries its own run's trace as
-  :nested."
+  :nested.  Where the spec declares `vars`, the trace's :vars names
+  them and each step's states carry their values, each under its name,
+  as the step was entered and as it gave its outcome."
   [r]
   (:writ.run/trace (meta r)))
 
@@ -89,9 +92,15 @@
   ((or (:digest opts) identity) v))
 
 (defn- pos
-  "Position p of a run, its value v kept unless the digest is :none."
+  "Position p of a run, its value v kept unless the digest is :none, and,
+  for a step's, the values of the spec's vars now, each under its name,
+  when it declares any."
   [m p v]
-  (if (= :none (get-in m [:opts :digest])) p (assoc p :v (digest m v))))
+  (if (= :none (get-in m [:opts :digest]))
+    p
+    (cond-> (assoc p :v (digest m v))
+      (and (:step p) (seq (:vars m)))
+      (into (for [[k x] (vars/values-of (:vars m))] [(symbol (name k)) (digest m x)])))))
 
 (defn- count-up
   "Run w with one more step taken; stops it past the depth limit."
@@ -184,6 +193,8 @@
   [{:keys [entry steps target] :as m} x]
   (let [d (get-in m [:opts :digest])
         w (cond-> {:run target :trace [] :n 0}
+            ;; the names of the vars each step's positions carry
+            (seq (:vars m)) (assoc :vars (mapv #(symbol (name (symbol %))) (:vars m)))
             (not= :none d) (assoc :in (digest m x))
             (and d (not= :none d)) (assoc :digested true))
         [w o v] (take-step m w entry x false)]

@@ -293,11 +293,22 @@
     (cond-> (assoc-in e [:clauses k] cls)
       (seq contract) (assoc-in [:contracts k] contract))))
 
+(defn- once
+  "What a second form of kind k says, for the kinds a spec gives once; nil for any other."
+  [k v]
+  (case k
+    :graph-rules (str "a spec has one `graph`; `" (first v) "` is its second")
+    :behaviour-graph "a spec has one `graph`; this is its second"
+    :behaviour-vars "a spec has one `vars`; this is its second"
+    nil))
+
 (defn- register-one
   "Registry entry e with value v of kind k."
   [e k v]
-  (if-let [ek (appended k)]
-    (update e ek (fnil conj []) v)
+  (cond
+    (appended k) (update e (appended k) (fnil conj []) v)
+    (once k v) (if (get e k) (fail! (once k v)) (assoc e k v))
+    :else
     (case k
       :target (merge {:target (first v) :data [] :anns {} :laws [] :calls [] :machines []
                       :refines [] :graphs []}
@@ -316,12 +327,6 @@
                     (assoc-in e [:recommends f] opts))
       :assume-fn (assoc-in e [:assumes (first v)] (second v))
       :clause (register-clause e v)
-      :graph-rules (do (when (:graph-rules e)
-                         (fail! "a spec has one `graph`; `" (first v) "` is its second"))
-                       (assoc e :graph-rules v))
-      :behaviour-graph (do (when (:behaviour-graph e)
-                             (fail! "a spec has one `graph`; this is its second"))
-                           (assoc e :behaviour-graph v))
       :behaviour-joins (assoc e :behaviour-joins v)
       :brand (update e :refines (fn [rs] (mapv #(if (= v (:name %)) (assoc % :brand true) %) rs)))
       :law (update e :laws conj (resolve-law v (:anns e))))))

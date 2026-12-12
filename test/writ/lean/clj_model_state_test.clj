@@ -1,0 +1,148 @@
+(ns writ.lean.clj-model-state-test
+  "The state-passing rewrite of fns that touch declared vars (writ.lean.clj-model.state): run
+  beside the real fns, the rewritten ones give the same value and leave the same state, and
+  what the rewrite cannot model faithfully it refuses."
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.walk :as walk]
+            [writ.lean.clj-model.laws :as ml]
+            [writ.lean.core-support :as core-support]
+            [writ.spec :as spec]
+            [writ.spec.behaviour :as bh]
+            [writ.lean.clj-model.state :as st]
+            [writ.spec.vars :as sv]
+            [writ.spec-demo.drawer]
+            [writ.spec-demo.drawer-odd]
+            [writ.spec-demo.drawer-watched]
+            [writ.spec-demo.drawer-watched-spec]))
+
+(use-fixtures :once core-support/isolated-session)
+
+(defn- v [ns nm] (ns-resolve (the-ns ns) nm))
+
+(defn- vars-of [ns nms]
+  (into {} (for [nm nms :let [x (v ns nm)]] [x {:key (st/var-key x) :kind (st/kind-of x)}])))
+
+(defn- rewritten
+  "The rewritten fn of ns/nm, evaluated in its namespace, with every touching fn it calls
+  bound to its own rewrite by a letfn."
+  [ns nms nm]
+  (let [vars (vars-of ns nms)
+        t (st/touching (set (keys vars)) ml/find-source #{(v ns nm)})
+        srcs (for [f t] [(:name (meta f)) (:form (st/state-source f (ml/find-source f) vars t))])]
+    (binding [*ns* (the-ns ns)]
+      (eval (list 'letfn (vec (for [[n [_ _ ps body]] srcs] (list n ps body))) nm)))))
+
+(defn- real-run
+  "[value state'] of the real fn on args, from state s."
+  [ns nms nm s args]
+  (let [vs (mapv #(v ns %) nms)]
+    (sv/with-vars* (mapv (fn [x] [x (get s (st/var-key x))]) vs)
+      (fn [] (let [r (apply @(v ns nm) args)]
+               [(if (seq? r) (doall r) r) (into {} (for [x vs] [(st/var-key x) @@x]))])))))
+
+(defn- outcome [f] (try (f) (catch Throwable _ :threw)))
+
+(defn- agrees? [ns nms nm states argss]
+  (let [f (rewritten ns nms nm)]
+    (every? true? (for [s states, args argss]
+                    (= (outcome #(real-run ns nms nm s args)) (outcome #(apply f (concat args [s]))))))))
+
+(deftest the-rewrite-runs-as-the-real-fns-do
+  (testing "the drawer's steps"
+    (let [states (for [c [0 5 100] s [0 3]] {:cash c :sales s})
+          orders (for [k [:sale :refund] a [-1 0 4 50 200]] [{:kind k :amount a}])]
+      (doseq [nm '[take-cash give-cash ring]]
+        (is (agrees? 'writ.spec-demo.drawer '[cash sales] nm states orders) (str nm)))
+      (is (agrees? 'writ.spec-demo.drawer '[cash sales] 'record-sale! states [[]]))))
+  (testing "reads after updates, refs in dosync, volatiles, swap-vals!"
+    (let [ns 'writ.spec-demo.drawer-odd]
+      (is (agrees? ns '[n] 'both (for [x [-2 0 3]] {:n x}) [[1] [5]]))
+      (is (agrees? ns '[n] 'reads (for [x [-2 0 3]] {:n x}) [[1] [5]]))
+      (is (agrees? ns '[n] 'olds (for [x [-2 0 3]] {:n x}) [[1] [5]]))
+      (is (agrees? ns '[n] 'reset-then (for [x [-2 0 3]] {:n x}) [[1] [5]]))
+      (is (agrees? ns '[ledger] 'logged [{:ledger []} {:ledger [1 2]}] [[1] [:x]]))
+      (is (agrees? ns '[hits] 'hit [{:hits 0} {:hits 9}] [[]]))
+      (testing "a statement after the update still throws where it did"
+        (is (agrees? ns '[n] 'asserts [{:n 0}] [[1] [-1]]))
+        (is (= :threw (outcome #((rewritten ns '[n] 'asserts) -1 {:n 0}))))))))
+
+(defn- refusal [ns nms nm]
+  (try (rewritten ns nms nm) nil
+       (catch clojure.lang.ExceptionInfo e (:why (ex-data e)))))
+
+(deftest what-it-cannot-model-it-refuses
+  (let [ns 'writ.spec-demo.drawer-odd]
+    (is (re-find #"used as a value" (str (refusal ns '[n] 'escapes))))
+    (is (re-find #"a fn, loop" (str (refusal ns '[n] 'lazily))))
+    (is (re-find #"outside dosync" (str (refusal ns '[ledger] 'unsynced))))
+    (is (re-find #"agent" (str (refusal ns '[mail] 'mailed))))
+    (is (re-find #"map or set literal" (str (refusal ns '[n] 'two-in-a-map))))
+    (is (re-find #"recur" (str (refusal ns '[n] 'counts-down))))
+    (is (re-find #"does not work on ref" (str (refusal ns '[ledger] 'wrong-kind)))))
+  (testing "a validator may refuse an update, so a var with one is not modelled"
+    (is (re-find #"validator"
+                 (try (st/rewrite-law-body '(writ.spec.vars/with-vars [writ.spec-demo.drawer-odd/checked 1]
+                                             (writ.spec-demo.drawer-odd/validated 2))
+                                           'writ.lean.clj-model-state-test ml/find-source)
+                      nil
+                      (catch clojure.lang.ExceptionInfo e (:why (ex-data e))))))))
+
+(deftest a-law-body-reads-with-vars-as-state-passing
+  (let [{:keys [form vars touches]}
+        (st/rewrite-law-body '(writ.spec.vars/with-vars [writ.spec-demo.drawer/cash c0 writ.spec-demo.drawer/sales s0]
+                                (clojure.core/let [pre (writ.spec.vars/vars-now [writ.spec-demo.drawer/cash writ.spec-demo.drawer/sales])
+                                                   out (writ.spec-demo.drawer/take-cash {:kind :sale :amount 5})
+                                                   post (writ.spec.vars/vars-now [writ.spec-demo.drawer/cash writ.spec-demo.drawer/sales])]
+                                  [pre out post]))
+                             'writ.lean.clj-model-state-test ml/find-source)]
+    (is (= #{:cash :sales} (set (map :key (vals vars)))))
+    (is (contains? touches #'writ.spec-demo.drawer/take-cash))
+    (is (not (re-find #"with-vars|vars-now|swap!" (pr-str form))))
+    (is (re-find #"take-cash \{:kind :sale, :amount 5\} st__\d+\)" (pr-str form)))))
+
+(defn- refused-why [form]
+  (try (st/rewrite-law-body form 'writ.lean.clj-model-state-test ml/find-source)
+       nil
+       (catch clojure.lang.ExceptionInfo e (:why (ex-data e)))))
+
+(deftest a-reference-that-is-not-a-cell-of-its-own-is-refused
+  (testing "a watch runs code on every update: here it copies cash into spare, which the
+            model of (swap! cash inc) would leave as it was, so a law that spare is kept
+            would be proved and false"
+    (let [cash @#'writ.spec-demo.drawer-watched/cash
+          spare @#'writ.spec-demo.drawer-watched/spare]
+      (sv/with-vars* [[#'writ.spec-demo.drawer-watched/cash 0] [#'writ.spec-demo.drawer-watched/spare 0]]
+        #(do (writ.spec-demo.drawer-watched/bump {:n 1})
+             (is (= [1 1] [@cash @spare]) "the real run changes spare")))
+      (is (re-find #"watch"
+                   (str (refused-why '(writ.spec.vars/with-vars [writ.spec-demo.drawer-watched/cash 0
+                                                                 writ.spec-demo.drawer-watched/spare 0]
+                                        (clojure.core/let [pre (writ.spec.vars/vars-now [writ.spec-demo.drawer-watched/spare])
+                                                           out (writ.spec-demo.drawer-watched/bump {:n 1})
+                                                           post (writ.spec.vars/vars-now [writ.spec-demo.drawer-watched/spare])]
+                                          (= pre post)))))))))
+  (testing "two vars holding one reference are one cell"
+    (is (re-find #"same reference as writ.spec-demo.drawer-watched/plain"
+                 (str (refused-why '(writ.spec.vars/with-vars [writ.spec-demo.drawer-watched/plain 0
+                                                               writ.spec-demo.drawer-watched/till 0]
+                                      (writ.spec-demo.drawer-watched/ring {:n 1})))))))
+  (testing "a reference inside a var's value is a cell the state has not"
+    (is (re-find #"value holds a reference"
+                 (str (refused-why '(writ.spec.vars/with-vars [writ.spec-demo.drawer-watched/box {}]
+                                      (clojure.core/deref writ.spec-demo.drawer-watched/box)))))))
+  (testing "a reference past any bound on how much of a value is searched is still found, or
+            the value is refused as too large to search: never taken as holding none"
+    (let [deep (atom (conj (vec (range 200000)) (atom 0)))]
+      (is (seq (st/independence-problems [(intern *ns* 'deep-cell deep)]))))))
+
+(deftest the-kernel-certifies-no-law-over-a-watched-var
+  ;; drawer-watched's ensures is false in Jolt (cash's watch sets spare), and the static
+  ;; check refuses its vars; the kernel route, asked on its own, refuses it too
+  (ml/ensure-session!)
+  (let [sn 'writ.spec-demo.drawer-watched-spec
+        l (first (filter #(= 'drawer-watched:bump:ensures (:name %))
+                         (bh/behaviour-laws sn (get @spec/registry sn))))
+        p (walk/postwalk #(if (= % 'bump) 'writ.spec-demo.drawer-watched/bump %) (:prop l))
+        r (ml/check-law sn 'drawer-watched:bump:ensures p {} {:budget-ms 60000})]
+    (is (= :not-checked (:kernel r)) r)
+    (is (re-find #"has a watch" (str (:detail r))) r)))

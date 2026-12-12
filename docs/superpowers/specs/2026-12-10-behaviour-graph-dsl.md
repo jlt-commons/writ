@@ -778,6 +778,70 @@ writ.spec.behaviour, writ.spec.behaviour-split).
   not do: moving the steps' code into the nested spec's namespace, and
   rewriting the routing so the outer code calls the nested entry.
 
+**State vars, as built** (writ.spec.behaviour-vars, writ.spec.vars,
+writ.lean.clj-model.state, writ.spec.recorded-vars; writ-c7d.1).
+`(vars {cash Nat, sales Nat})` declares the target's atoms, refs and
+volatiles the steps share, with the shape of each value; the graph's
+state is the step, its value and the vars, as a TLA+ spec's state is its
+variables.
+
+- *Effects.* Each step's reads and updates of the vars are read through
+  the call graph, from the same rewrite the kernel route uses, after
+  quint's effect system (src/effects: the reads/updates effects, the
+  pure/view/action modes, the multiple-updates check; Apache-2.0,
+  Copyright 2022 Informal Systems). Several updates of one var in a step
+  are sequential composition, not an error: the step's update is the
+  composite. What the rewrite cannot model (a var as a value, a fn
+  literal, loop, try, lazy or deferred form over one, an agent) is the
+  step's `:unread`, noted in the report.
+- *Laws.* Every behaviour law also binds `v__var` of the var's shape and
+  runs its body in `(with-vars [var v__var ..] ..)`, which sets the vars
+  under a global lock and puts them back. `ensures` of four arguments
+  relates the vars before and after; `at` of two reads them as the step
+  is entered; `changes` names vars beside keys, and a frame that leaves
+  out a var the code updates is a static error (the frame inferred from
+  the code caps it). `g:step:vars` is that a step that may update a var
+  leaves it of its shape. Static: undeclared references of the target,
+  non-references, agents, validators and values not of their shape.
+  The static check reads the target with each op on a declared var
+  replaced by the value it computes (`purified`; an op on a local that
+  shadows a var's name is left alone), so the code is still type- and
+  purity-checked; any other effect is refused as before.
+- *Independence.* The state map takes each var to be a cell only its
+  ops change. A var with a validator or a watch, two vars holding the
+  identical reference, and a reference inside a var's value break that
+  (`independence-problems`, in the trusted rewrite) and are refused
+  statically, by the kernel route's `with-vars`, and for a recorded
+  replay. A step whose code changes state the vars do not name, through
+  any namespace (an alias of a declared atom elsewhere, a watch added at
+  run time), is `:unread`: refused in a fork and never taken to pass its
+  state on round a loop. `add-watch`, `set-validator!` and the other ops
+  that change what later updates do count as `:state` effects.
+- *Kernel.* A law's body is rewritten so each fn that reaches a var
+  takes the vars as a trailing map and returns `[value map']`, in
+  evaluation order (ANF), and the target's fns are modelled from their
+  rewritten source. The rewrite refuses rather than approximates; such a
+  law is `:not-checked`. Checks are slow: 30 s to 2 min per law on the
+  drawer demo, more than the default 60 s budget for several.
+- *Concurrency.* The pure-branch argument (a law over one interleaving
+  of an `all` holds of all of them) is kept by refusing, statically, any
+  fork it does not cover: Bernstein's conditions between `all` branches
+  (no branch updates a var another reads or updates), no update in a
+  step an `any` races (the losers run on), and no unreadable effects in
+  either. Modelling interleavings is not built.
+- *Loops.* A loop that passes its input on unchanged but whose steps
+  update a var is not taken to bring nothing new (`passes-on?`), so its
+  steps range over every round, not only the first.
+- *Runs.* `writ.run` records `:vars` on each step position, the values
+  as it was entered and as it gave its outcome. `recorded` holds the
+  vars' laws to them, and replays a step whose only effects are on
+  declared vars with the entry values set, comparing what it leaves in
+  the vars it updates; a run without `:vars` leaves those unchecked.
+- *Not built.* Agents; `when` guards that read the vars; nested specs
+  sharing a var with their outer spec; a var's laws over a walked run
+  or a step another calls (noted, not claimed); inductive invariants
+  over vars (writ-c7d.4). Filed under writ-c7d.
+
 ## Sources
 
 Mycelium and Maestro (github.com/yogthos/mycelium,

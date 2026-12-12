@@ -161,10 +161,12 @@
 
 (defn from-run
   "The trace of r, a run map as writ.run keeps one ({:run target :in x
-  :trace [position ...] :end [o v] :error msg :digested true})."
+  :trace [position ...] :end [o v] :error msg :digested true :vars
+  [name ...]})."
   [r]
-  (trace (merge {:source :writ.run :kind :run :target (:run r)} (dissoc r :run :trace :n))
-         (states-of (:trace r))))
+  (trace (merge {:source :writ.run :kind :run :target (:run r)} (dissoc r :run :trace :n :vars))
+         (states-of (:trace r))
+         {:vars (:vars r)}))
 
 (defn as-run
   "x, a trace or a run map of the shape writ.run kept before this format
