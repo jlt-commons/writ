@@ -20,7 +20,9 @@
         (events over vars are not built), so this holds of every spec it proves.
 
   A target fn that calls a step is a driver the spec names no :entry for: its routing is
-  not checked here, so the proof is not taken to say anything of the code."
+  not checked here, so the proof is not taken to say anything of the code.  So is a fn
+  anywhere else in the project that calls one, or code there writ cannot read
+  (writ.spec.step-callers, which routing-basis adds to the base this extends)."
   (:require [clojure.string :as str]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-vars :as bvars]

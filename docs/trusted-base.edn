@@ -152,7 +152,7 @@
   {:path "src/writ/spec/behaviour_graph.clj"
    :sha256 "f607348f72779dd88c30445fba95be152e2961cbb9d4e4a91970f2514e19a5d6"}
   {:path "src/writ/spec/behaviour_induction.clj"
-   :sha256 "2991a95b3a76452b43a8dd1ac36733f048e59935bd458906f20f7ff31e4916e0"}
+   :sha256 "ff791e1f628931954c523db0fe5e28b59a20226d39d9010dec38a066a250780e"}
   {:path "src/writ/spec/behaviour_join.clj"
    :sha256 "24589bd3b63866833bd4294c605f62759a10d19a4033998194f5633d815450d8"}
   {:path "src/writ/spec/behaviour_plan.clj"
@@ -174,7 +174,7 @@
   {:path "src/writ/spec/effects.clj"
    :sha256 "98af6f29f5b53e9b2c996217b51b205b467e61da00d0d12bf0888ca7d9100c5d"}
   {:path "src/writ/spec/event_basis.clj"
-   :sha256 "eddfe55f7cb8869de487bc448ce5cff5e478cd193dfc5bdb46f9406cc49e2ef7"}
+   :sha256 "e097d74b2ab8440f23571268403816372d42ee081a8bd560fe68b1551a0c86e9"}
   {:path "src/writ/spec/fakes.clj"
    :sha256 "d31f6081598cf091a2cb5702bf4ebcb534ea8b8040183f21f46db71a50a41fab"}
   {:path "src/writ/spec/fit.clj"
@@ -227,6 +227,8 @@
    :sha256 "ba811f177edfb21ed911e56044a010fbeed987ccdfc7547c3784884c3afa9799"}
   {:path "src/writ/spec/static.clj"
    :sha256 "46eb5f670c1cf5837fd1a3396476c930df93959faf11af5496673ab7b151c48a"}
+  {:path "src/writ/spec/step_callers.clj"
+   :sha256 "1f70d8829e4a97653c82686dfbfa79aef7a95ebcafa72f9abc117602986f6e72"}
   {:path "src/writ/spec/surface.clj"
    :sha256 "a934afde088ae830796d874a8eb3819f91e0273d0a14e3ecfbf5ad95e51e09f1"}
   {:path "src/writ/spec/temporal.clj"
