@@ -171,6 +171,73 @@
           (list '=> (list 'Writ.RTS.reachable Th St 'Unit (sym G ".rts") 'th 's)
                 (list (sym G ".Theory.I") 'th (list (sym St ".pos") 's) (list (sym St ".v") 's) (list (sym St ".st") 's))))))
 
+(defn- reachable-induction-form
+  "Quint's reachable_induction for system G, by invariant_of_inductive."
+  [G]
+  (let [Th (sym G ".Theory") St (sym G ".State")
+        rts-args [Th St 'Unit (sym G ".rts")]]
+    (list 'a/theorem (sym G ".reachable_induction")
+          ['P :- (list '=> Th St 'Prop)
+           'h0 :- (list 'forall ['th :- Th, 's :- St]
+                        (list '=> (list (sym G ".assumptions") 'th) (list (sym G ".Initial") 'th 's) '(P th s)))
+           'hs :- (list 'forall ['th :- Th, 's :- St, 's' :- St]
+                        (list '=> (list (sym G ".assumptions") 'th) '(P th s) (list (sym G ".Step") 'th 's 's') '(P th s')))
+           'th :- Th, 'st :- St, 'hr :- (list* 'Writ.RTS.reachable (conj rts-args 'th 'st))]
+          '(P th st)
+          (list 'exact (list* 'Writ.RTS.invariant_of_inductive
+                              (concat rts-args
+                                      ['P
+                                       (list 'fn ['th :- Th, 's :- St, 'has :- (list (sym G ".assumptions") 'th),
+                                                  'h :- (list (sym G ".Initial") 'th 's)]
+                                             '(h0 th s has h))
+                                       (list 'fn ['th :- Th, 's :- St, 'lbl :- 'Unit, 's' :- St,
+                                                  'has :- (list (sym G ".assumptions") 'th), 'hP :- '(P th s),
+                                                  'h :- (list (sym G ".Step") 'th 's 's')]
+                                             '(hs th s s' has hP h))
+                                       'th 'st 'hr]))))))
+
+(defn- holds-theorem-form
+  "holds% I of system G with transitions ts, by Quint's holds_by_invariants: Invariant.mono of
+  invariant_of_inductive over I ∧ A, each case of Step closed by its transition's obligation,
+  the n conjuncts of G.assumptions."
+  [G ts n]
+  (let [Th (sym G ".Theory") St (sym G ".State")
+        I (sym G ".Theory.I") A (sym G ".Theory.A")
+        rts-args [Th St 'Unit (sym G ".rts")]
+        at-s (fn [f s] (list f 'th (list (sym St ".pos") s) (list (sym St ".v") s) (list (sym St ".st") s)))
+        p-ia (list 'fn ['th :- Th, 's :- St] (list 'And (at-s I 's) (at-s A 's)))
+        p-i (list 'fn ['th :- Th, 's :- St] (at-s I 's))]
+    (list* 'a/theorem (sym G ".holds") [] (holds-form G)
+           (list 'apply (list* 'Writ.RTS.Invariant.mono (concat rts-args [p-ia p-i])))
+           (list 'apply (list* 'Writ.RTS.invariant_of_inductive (concat rts-args [p-ia])))
+           (list 'intro 'th 's 'has0 'h0)
+           ;; the system's projections, read as G's own: Quint's dsimp of the assembled RTS
+           (list 'have 'has (list (sym G ".assumptions") 'th) := 'has0)
+           (list 'have 'h (list (sym G ".Initial") 'th 's) := 'h0)
+           (list 'cases 'h :with ['(init v st h) (list 'exact (list (proj 'has 0 n) 'v 'st 'h))])
+           (list 'intro 'th 's 'lbl 's' 'has0 'hp 'h0)
+           (list 'have 'has (list (sym G ".assumptions") 'th) := 'has0)
+           (list 'have 'h (list (sym G ".Step") 'th 's 's') := 'h0)
+           (list* 'cases 'h :with
+                  (for [i (range (count ts))]
+                    [(list (sym "t" i) 'v 'st 'v' 'st' 'h)
+                     (list 'exact (list (proj 'has (inc i) n) 'v 'st 'v' 'st' 'hp 'h))]))
+           (list 'intro 'th 's 'h)
+           '[(exact (And.left h))])))
+
+(defn- obligation-forms
+  "The obligations of system G: the first step's inputs meet I ∧ A, and each transition of
+  ts keeps it."
+  [G ps ts P]
+  (let [I (sym G ".Theory.I") A (sym G ".Theory.A")
+        ia (fn [p v st] (list 'And (list I 'th (P p) v st) (list A 'th (P p) v st)))]
+    (vec (cons (list 'forall '[v :- CljM.V, st :- CljM.V]
+                     (list '=> (list (sym G ".Theory.init") 'th 'v 'st) (ia (first ps) 'v 'st)))
+               (for [[i {:keys [from to]}] (map-indexed vector ts)]
+                 (list 'forall '[v :- CljM.V, st :- CljM.V, v' :- CljM.V, st' :- CljM.V]
+                       (list '=> (ia from 'v 'st) (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st')
+                             (ia to 'v' 'st'))))))))
+
 (defn system-forms
   "The declaration forms of the system G (system-name) of positions ps (the first the first
   step), the transitions ts ([{:from p :to q}], in order) and the obligations that make I a
@@ -180,29 +247,14 @@
   (let [pn (position-names ps)
         P #(sym G ".Pos." (pn %))
         Th (sym G ".Theory") St (sym G ".State")
-        I (sym G ".Theory.I") A (sym G ".Theory.A")
-        ia (fn [p v st] (list 'And (list I 'th (P p) v st) (list A 'th (P p) v st)))
-        tname #(sym "t" %)
-        init-ob (list 'forall '[v :- CljM.V, st :- CljM.V]
-                      (list '=> (list (sym G ".Theory.init") 'th 'v 'st) (ia (first ps) 'v 'st)))
-        step-obs (for [[i {:keys [from to]}] (map-indexed vector ts)]
-                   (list 'forall '[v :- CljM.V, st :- CljM.V, v' :- CljM.V, st' :- CljM.V]
-                         (list '=> (ia from 'v 'st) (list (sym G ".Theory." (tname i)) 'th 'v 'st 'v' 'st')
-                               (ia to 'v' 'st'))))
-        obs (vec (cons init-ob step-obs))
-        n (count obs)
-        rts-args [Th St 'Unit (sym G ".rts")]
-        state-ia (fn [s] (list 'And (list I 'th (list (sym St ".pos") s) (list (sym St ".v") s) (list (sym St ".st") s))
-                               (list A 'th (list (sym St ".pos") s) (list (sym St ".v") s) (list (sym St ".st") s))))
-        p-ia (list 'fn ['th :- Th, 's :- St] (state-ia 's))
-        p-i (list 'fn ['th :- Th, 's :- St] (list I 'th (list (sym St ".pos") 's) (list (sym St ".v") 's) (list (sym St ".st") 's)))]
+        obs (obligation-forms G ps ts P)]
     [(list* 'a/inductive (sym G ".Pos") [] (map #(list (pn %)) ps))
      (list 'a/structure St [] (list 'pos (sym G ".Pos")) '(v CljM.V) '(st CljM.V))
      (list* 'a/structure Th []
             '(init (=> CljM.V CljM.V Prop))
             (list 'I (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
             (list 'A (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
-            (for [i (range (count ts))] (list (tname i) '(=> CljM.V CljM.V CljM.V CljM.V Prop))))
+            (for [i (range (count ts))] (list (sym "t" i) '(=> CljM.V CljM.V CljM.V CljM.V Prop))))
      ;; Quint's `Initial`: the first step, entered on a value the theory allows
      (list 'a/inductive (sym G ".Initial") ['th Th] :in 'Prop :indices ['s St]
            (list 'init '[v CljM.V] '[st CljM.V] [(symbol "h") (list (sym G ".Theory.init") 'th 'v 'st)]
@@ -210,52 +262,15 @@
      ;; Quint's `Step`: one constructor per transition of the graph
      (list* 'a/inductive (sym G ".Step") ['th Th] :in 'Prop :indices ['s St 's' St]
             (for [[i {:keys [from to]}] (map-indexed vector ts)]
-              (list (tname i) '[v CljM.V] '[st CljM.V] '[v' CljM.V] '[st' CljM.V]
-                    ['h (list (sym G ".Theory." (tname i)) 'th 'v 'st 'v' 'st')]
+              (list (sym "t" i) '[v CljM.V] '[st CljM.V] '[v' CljM.V] '[st' CljM.V]
+                    ['h (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st')]
                     :where [(list (sym St ".mk") (P from) 'v 'st) (list (sym St ".mk") (P to) 'v' 'st')])))
      (list 'a/defn (sym G ".assumptions") ['th :- Th] 'Prop (conj-of obs))
      (list 'a/defn (sym G ".rts") [] (list 'Writ.RTS Th St 'Unit)
            (list 'Writ.RTS.mk (sym G ".assumptions") (sym G ".Initial")
                  (list 'fn ['th :- Th, 's :- St, 'l :- 'Unit, 's' :- St] (list (sym G ".Step") 'th 's 's'))))
-     ;; Quint's reachable_induction
-     (list 'a/theorem (sym G ".reachable_induction")
-           ['P :- (list '=> Th St 'Prop)
-            'h0 :- (list 'forall ['th :- Th, 's :- St]
-                         (list '=> (list (sym G ".assumptions") 'th) (list (sym G ".Initial") 'th 's) '(P th s)))
-            'hs :- (list 'forall ['th :- Th, 's :- St, 's' :- St]
-                         (list '=> (list (sym G ".assumptions") 'th) '(P th s) (list (sym G ".Step") 'th 's 's') '(P th s')))
-            'th :- Th, 'st :- St, 'hr :- (list* 'Writ.RTS.reachable (conj rts-args 'th 'st))]
-           '(P th st)
-           (list 'exact (list* 'Writ.RTS.invariant_of_inductive
-                               (concat rts-args
-                                       ['P
-                                        (list 'fn ['th :- Th, 's :- St, 'has :- (list (sym G ".assumptions") 'th),
-                                                   'h :- (list (sym G ".Initial") 'th 's)]
-                                              '(h0 th s has h))
-                                        (list 'fn ['th :- Th, 's :- St, 'lbl :- 'Unit, 's' :- St,
-                                                   'has :- (list (sym G ".assumptions") 'th), 'hP :- '(P th s),
-                                                   'h :- (list (sym G ".Step") 'th 's 's')]
-                                              '(hs th s s' has hP h))
-                                        'th 'st 'hr]))))
-     ;; holds% I, by Quint's holds_by_invariants: Invariant.mono of invariant_of_inductive
-     ;; over I ∧ A, each case of Step closed by the obligation of its transition
-     (list* 'a/theorem (sym G ".holds") [] (holds-form G)
-            (list 'apply (list* 'Writ.RTS.Invariant.mono (concat rts-args [p-ia p-i])))
-            (list 'apply (list* 'Writ.RTS.invariant_of_inductive (concat rts-args [p-ia])))
-            (list 'intro 'th 's 'has0 'h0)
-            ;; the system's projections, read as G's own: Quint's dsimp of the assembled RTS
-            (list 'have 'has (list (sym G ".assumptions") 'th) := 'has0)
-            (list 'have 'h (list (sym G ".Initial") 'th 's) := 'h0)
-            (list 'cases 'h :with ['(init v st h) (list 'exact (list (proj 'has 0 n) 'v 'st 'h))])
-            (list 'intro 'th 's 'lbl 's' 'has0 'hp 'h0)
-            (list 'have 'has (list (sym G ".assumptions") 'th) := 'has0)
-            (list 'have 'h (list (sym G ".Step") 'th 's 's') := 'h0)
-            (list* 'cases 'h :with
-                   (for [i (range (count ts))]
-                     [(list (tname i) 'v 'st 'v' 'st' 'h)
-                      (list 'exact (list (proj 'has (inc i) n) 'v 'st 'v' 'st' 'hp 'h))]))
-            (list 'intro 'th 's 'h)
-            '[(exact (And.left h))])]))
+     (reachable-induction-form G)
+     (holds-theorem-form G ts (count obs))]))
 
 (def allowed-axioms
   "The axioms a kernel-checked invariant may rest on: Lean's standard three."

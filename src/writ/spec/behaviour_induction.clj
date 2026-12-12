@@ -75,34 +75,40 @@
 (defn- arity [p]
   (when (and (seq? p) (= 'fn (first p)) (vector? (second p))) (count (second p))))
 
+(defn- position-errors [e invs]
+  (let [steps (steps-of e)
+        outs (outs-of e)]
+    (for [{n :name :keys [preds]} invs
+          p (keys preds)
+          :when (not= :all p)
+          :let [why (cond (bgraph/join-step? p) "a join, which no run enters with a value of its own"
+                          (and (symbol? p) (not (contains? steps p))) "no step of the graph"
+                          (and (keyword? p) (not (contains? outs p))) "no outcome in :out the graph reaches"
+                          (not (or (symbol? p) (keyword? p))) "neither a step nor an outcome")]
+          :when why]
+      (str "invariant `" n "` names " (pr-str p) ", " why))))
+
+(defn- by-errors [invs]
+  (let [names (set (map :name invs))]
+    (concat
+      (for [{n :name :keys [by]} invs, b by
+            :when (and (symbol? b) (not (contains? names b)))]
+        (str "invariant `" n "` is strengthened :by `" b "`, which is no invariant of the spec"))
+      (for [{n :name :keys [by]} invs, b by :when (= b n)]
+        (str "invariant `" n "` is strengthened :by itself")))))
+
 (defn errors
   "What is wrong with e's invariants, as messages: a position that is no step of the graph
   nor an outcome in :out, a join named, a `:by` that names no invariant of the spec, a
   predicate of the vars in a spec without them."
   [e]
-  (let [invs (invariants e)
-        names (set (map :name invs))
-        steps (steps-of e)
-        outs (outs-of e)
-        has-vars (seq (bvars/declared e))]
+  (let [invs (invariants e)]
     (vec (concat
            (for [[n fs] (frequencies (map :name invs)) :when (< 1 fs)]
              (str "invariant `" n "` is declared more than once"))
-           (for [{n :name :keys [preds]} invs
-                 p (keys preds)
-                 :when (not= :all p)
-                 :let [why (cond (bgraph/join-step? p) "a join, which no run enters with a value of its own"
-                                 (and (symbol? p) (not (contains? steps p))) "no step of the graph"
-                                 (and (keyword? p) (not (contains? outs p))) "no outcome in :out the graph reaches"
-                                 (not (or (symbol? p) (keyword? p))) "neither a step nor an outcome")]
-                 :when why]
-             (str "invariant `" n "` names " (pr-str p) ", " why))
-           (for [{n :name :keys [by]} invs, b by
-                 :when (and (symbol? b) (not (contains? names b)))]
-             (str "invariant `" n "` is strengthened :by `" b "`, which is no invariant of the spec"))
-           (for [{n :name :keys [by]} invs, b by :when (= b n)]
-             (str "invariant `" n "` is strengthened :by itself"))
-           (when-not has-vars
+           (position-errors e invs)
+           (by-errors invs)
+           (when-not (seq (bvars/declared e))
              (for [{n :name :keys [preds by]} invs
                    p (concat (vals preds) (remove symbol? by))
                    :when (= 2 (arity p))]
@@ -339,6 +345,24 @@
 
 ;; --- the runs: a real violation -------------------------------------------------------------
 
+(defn- meets?
+  "Does value v at position p, the vars vm (symbol keys), meet invariant inv of spec-ns?"
+  [spec-ns inv p v vm]
+  (let [kvm (into {} (for [[k x] vm] [(keyword (str k)) x]))]
+    (every? #(let [f (brun/pred-fn (symbol spec-ns) %)]
+               (if (= 2 (arity %)) (f v kvm) (f v)))
+            (preds-at inv p))))
+
+(defn- watched
+  "Machine m with each step's run calling (on-entry step value) first."
+  [m on-entry]
+  (update m :steps
+          (fn [steps]
+            (into {} (for [[s st] steps]
+                       [s (if (fn? (:run st))
+                            (let [f (:run st)] (assoc st :run (fn [v] (on-entry s v) (f v))))
+                            st)])))))
+
 (defn- violation
   "The first state of a run of spec-ns's graph from x, up to depth steps, the vars as they are
   now, that breaks invariant nm: {:walk w :at position :value v :vars {..}}, or nil."
@@ -347,28 +371,17 @@
         inv (first (filter #(= (symbol (str nm)) (:name %)) (invariants e)))
         refs (vars/refs-of e)
         now #(when (seq refs) (into {} (for [[k v] (vars/values-of refs)] [(symbol (name k)) v])))
-        check (fn [p v vm]
-                (every? #(let [f (brun/pred-fn (symbol spec-ns) %)
-                               kvm (into {} (for [[k x] vm] [(keyword (str k)) x]))]
-                           (if (= 2 (arity %)) (f v kvm) (f v)))
-                        (preds-at inv p)))
         bad (atom nil)
-        m (update (brun/machine-of (symbol spec-ns) e #{}) :steps
-                  (fn [steps]
-                    (into {} (for [[s st] steps]
-                               [s (if (fn? (:run st))
-                                    (let [f (:run st)]
-                                      (assoc st :run (fn [v]
-                                                       (let [vm (now)]
-                                                         (when (and (nil? @bad) (not (check s v vm)))
-                                                           (reset! bad {:at s :value v :vars vm})))
-                                                       (f v))))
-                                    st)]))))
-        ws (brun/walks m x depth)]
-    (doseq [w ws :let [[o v] (:end w)]]
-      (when (and o (nil? @bad) (not (check o v (now))))
-        (reset! bad {:at o :value v :vars (now)})))
-    (when-let [b @bad] (assoc b :walk (first ws)))))
+        note! (fn [p v vm] (when (and (nil? @bad) (not (meets? spec-ns inv p v vm)))
+                             (reset! bad {:at p :value v :vars vm})))
+        ws (doall (brun/walks (watched (brun/machine-of (symbol spec-ns) e #{}) #(note! %1 %2 (now))) x depth))
+        step-bad (some? @bad)]
+    (doseq [w ws :let [[o v] (:end w)] :when o]
+      (when (and (nil? @bad) (note! o v (now)))
+        (swap! bad assoc :walk w)))
+    (when-let [b @bad]
+      ;; a step's breach is seen as the walks run, not which of them ran it: the first
+      (cond-> b step-bad (assoc :walk (first ws))))))
 
 (defn holds-on-runs?
   "In a law: does every state of each run of spec-ns's graph from x, the vars as with-vars set
