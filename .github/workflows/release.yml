@@ -1,0 +1,96 @@
+name: release
+
+# Publish a GitHub release when a v* tag is pushed. Its notes are that
+# version's section of CHANGELOG.md, so cut the release by moving the
+# Unreleased entries under a "## vX.Y.Z - YYYY-MM-DD" heading, merging that,
+# and tagging the merge commit. workflow_dispatch runs the same tests and
+# prints the notes the newest CHANGELOG section would publish, without
+# publishing anything.
+#
+# The tests run before the publish job, so a tag whose tree fails them gets
+# no release. The tag stays, and the run can be retried once it is fixed.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Same pin as ci.yml, for the same reasons.
+env:
+  JOLT_VERSION: v0.8.34
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.notes.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      # A tag with no CHANGELOG section fails here, before the tests start.
+      - name: Release notes from CHANGELOG.md
+        id: notes
+        run: |
+          case "${GITHUB_REF}" in
+            refs/tags/*) version="${GITHUB_REF_NAME}" ;;
+            *) version=$(sed -n 's/^## \(v[0-9][^ ]*\) - .*/\1/p' CHANGELOG.md | head -1) ;;
+          esac
+          [ -n "$version" ] || { echo "::error::no version heading in CHANGELOG.md"; exit 1; }
+          awk -v v="$version" '
+            $0 ~ "^## " { if (found) exit; if (index($0, "## " v " - ") == 1) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md has no entries under ## ${version}"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "notes for ${version}:"; cat notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: notes.md
+
+  test:
+    needs: notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    name: test (${{ matrix.part }}/3)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install jolt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblz4-1 zlib1g libtinfo6
+          curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version "$JOLT_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.jolt/gitlibs
+          key: deps-${{ hashFiles('**/deps.edn') }}
+          restore-keys: deps-
+      - name: writ tests
+        run: jolt -M:test
+        env:
+          WRIT_TEST_PART: ${{ matrix.part }}/3
+
+  publish:
+    needs: [notes, test]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.notes.outputs.version }}
+        run: |
+          gh release create "$VERSION" -R "$GITHUB_REPOSITORY" \
+            --title "writ $VERSION" --verify-tag --notes-file notes.md \
+            || gh release edit "$VERSION" -R "$GITHUB_REPOSITORY" --notes-file notes.md
