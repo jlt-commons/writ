@@ -86,7 +86,8 @@
             [writ.spec.behaviour-split :as split]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-plan :as behaviour-plan]
-            [writ.spec.temporal :as temporal]))
+            [writ.spec.temporal :as temporal]
+            [writ.spec.liveness-forms :as live-forms]))
 
 ;; --- when: a step law in a behaviour spec, clojure.core/when anywhere else ------
 
@@ -924,11 +925,13 @@
   (cond
     (or (keyword? v) (simple-sym? v)) {:to v}
     (map? v)
-    (do (when-let [bad (seq (remove #{:to :with :when :by} (keys v)))]
-          (fail! where ": " e " takes :to, :with, :when and :by, had " (pr-str bad)))
+    (do (when-let [bad (seq (remove #{:to :with :when :by :fair} (keys v)))]
+          (fail! where ": " e " takes :to, :with, :when, :by and :fair, had " (pr-str bad)))
+        (when (and (contains? v :fair) (not (contains? live-forms/kinds (:fair v))))
+          (fail! where ": " e "'s :fair is :weak or :strong, had " (pr-str (:fair v))))
         (when (and (contains? v :to) (not (or (keyword? (:to v)) (simple-sym? (:to v)))))
           (fail! where ": " e "'s :to is a step or an outcome keyword, had " (pr-str (:to v))))
-        (cond-> (select-keys v [:to])
+        (cond-> (select-keys v [:to :fair])
           (:with v) (assoc :with (env-with where (:with v)))
           (:when v) (assoc :when (env-fn where e :when (:when v)))
           (:by v) (assoc :by (env-fn where e :by (:by v)))))
@@ -971,6 +974,42 @@
           events (vec (for [[e v] evs] [e (env-event where e v)]))]
       `(-register! '~(ns-name *ns*) :on
                    '~(cond-> {:from from :events events} shared (assoc :with shared))))))
+
+;; --- liveness: fairness and temporal properties ----------------------------------------
+
+(defn- live-form!
+  "f's value, or a failure with its message when it throws (writ.spec.liveness-forms)."
+  [f]
+  (when-not (bgraph/behaviour? (get @registry (ns-name *ns*)))
+    (fail! "`fair` and `temporal` belong to a behaviour spec, after its `graph`"))
+  (try (f) (catch clojure.lang.ExceptionInfo x (fail! (ex-message x)))))
+
+(defmacro fair
+  "In a behaviour spec, TLA+'s fairness of an action: (fair :weak a), WF, a fair
+  behaviour does not leave a continuously enabled a untaken forever; (fair :strong a),
+  SF, nor one enabled infinitely often.  a is a step (its code), an :event (wherever it
+  arrives), [step :event], or (or a ..), one action.  Only a step of a that changes the
+  state counts as taking it.  Without fairness a behaviour may stutter at any state, so
+  a `temporal` property that needs progress fails with a lasso that stutters.  An `on`'s
+  event may say {:fair :weak} itself."
+  [kind a]
+  (let [f (live-form! #(live-forms/parse-fair kind a))]
+    `(-register! '~(ns-name *ns*) :fair-decl '~f)))
+
+(defmacro temporal
+  "In a behaviour spec, a property of its behaviours under its fairness, as a TLA+ or
+  quint `temporal`: (eventually p), (leads-to p q), (infinitely-often p) or (always p);
+  p a step, an outcome in :out, (fn [v] ..) of the value, (e pred), (or ..), (and ..),
+  (not ..) or (enabled a).  Searched over every state from each input: a fair lasso that
+  breaks it is a failure, shown as the lasso; none within the bounds is tested, never
+  proved.  Options: :fair [[:weak a] ..], fairness this property alone assumes; :rank, a
+  ranking, (fn [v] nat) or {step (fn [v] nat)}, that every step keeps or lowers and a
+  fair step lowers until q, its obligations laws and its composition checked by the
+  kernel (writ.lean.temporal); :within, the region the rank stays in; :via, the fair
+  action that makes progress when the spec declares several."
+  [nm formula & opts]
+  (let [t (live-form! #(live-forms/parse-temporal nm formula opts))]
+    `(-register! '~(ns-name *ns*) :temporal-decl '~t)))
 
 ;; --- step laws: ensures, when, changes, at ------------------------------------------
 

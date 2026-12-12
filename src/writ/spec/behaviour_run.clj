@@ -393,8 +393,9 @@
        (trace/order broken (cond-> (assoc meta :order true) (:end (first ws)) (assoc :end (:end (first ws)))))
        (trace/of-walk (first ws) meta)))))
 
-(defn- env-moves
-  "The moves of machine m from step s on x, for writ.spec.env-run/search:
+(defn env-moves
+  "The moves of machine m from step s on x, for writ.spec.env-run/search and
+  writ.spec.liveness's state graph:
   the step's code, when it has some, and every event enabled there, each
   {:ps positions :to [step value] | nil}; :stuck when the step's result is
   in none of its outcomes and nothing else is enabled."
