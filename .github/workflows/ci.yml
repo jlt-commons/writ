@@ -1,6 +1,8 @@
 name: ci
 
-on: push
+on:
+  push:
+    branches-ignore: [sli-repro]
 
 # pinned: "latest" is looked up on the GitHub API, which rate-limits the
 # parallel jobs, and a new release would change what CI runs on
