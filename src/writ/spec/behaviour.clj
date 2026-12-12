@@ -1328,10 +1328,9 @@
   (let [{:keys [forks why]} (bjoin/pattern-forks e #(outcome-hop ctx %1 %2) max-paths)]
     {:named (pattern-names e) :analysis-of #(pattern-analysis e %) :graph (into {} (:behaviour-graph e))
      :entry (ffirst (:behaviour-graph e))
-     :paths-to (if (env/env? e)
-                 (constantly {:walk (str "events from outside move its runs, so every state a run reaches"
-                                         " is searched from each input, or runs are sampled")})
-                 #(paths-to ctx %))
+     :paths-to #(paths-to ctx %)
+     ;; the environment moves every run, whichever steps a pattern names
+     :walk-all (when (env/env? e) {:walk "events from outside move its runs" :searched true})
      :chained? (any-chained? ctx)
      :in-type (entry-type e) :hop-of #(outcome-hop ctx %1 %2) :nested? nested?
      :forks forks :joins (:behaviour-joins e) :combine #(bgraph/combined e %1 %2)

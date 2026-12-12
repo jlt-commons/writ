@@ -191,3 +191,12 @@
                      '(always (fn [x] true)))]
     (is (= :holds (:verdict (search s {:n 0} (str (bgraph/graph-name (get @registry s)) "#always")))))
     (is (:deadlock (brun/env-search (str s) {:n 0} 20 nil {})))))
+
+(deftest plan-and-mermaid-show-the-environment
+  (let [m (spec/mermaid 'writ.spec-demo.courier-spec)
+        p (spec/plan 'writ.spec-demo.courier-spec)]
+    (is (str/includes? m "state \"await (waits)\" as await"))
+    (is (str/includes? m "await --> ship : collected (event)"))
+    (is (str/includes? m "pack --> out_cancelled : cancel (event)"))
+    (is (str/includes? p "a wait step: no code, every outcome an event from outside"))
+    (is (str/includes? p "courier#deadlock"))))

@@ -392,10 +392,13 @@
   "The lines of behaviour spec e's graph as a stateDiagram-v2 body, ids
   prefixed by prefix, indented by pad: each step a state, a nested spec
   a composite state holding its own graph, each :out outcome a final
-  state.  seen holds the targets drawn around it."
+  state, an event from outside an edge labelled `(event)`, and a wait
+  step named `(waits)`.  seen holds the targets drawn around it."
   [e prefix pad seen]
   (let [id #(diagram-id prefix %)
         graph (:behaviour-graph e)
+        events (set (for [[s ev] (env/env-edges e)] [s ev]))
+        waits (env/wait-steps e)
         line #(str "\n" pad %)]
     (str (line (str "[*] --> " (id (ffirst graph))))
          (apply str (for [[step] graph]
@@ -406,14 +409,16 @@
                                   (line "}"))
                           ;; a join waits for the steps it names
                           (bgraph/join-step? step) (line (str "state " (id step) " <<join>>"))
+                          (contains? waits step) (line (str "state \"" step " (waits)\" as " (id step)))
                           :else (line (str "state \"" step "\" as " (id step)))))))
          (apply str (for [o (bgraph/outs-of e)] (line (str "state \"" o "\" as " (id o)))))
          ;; all starts its steps at once at a fork; any races them, the first to finish going on
          (apply str (for [[step edges] graph, [o t] (sort-by (comp str key) edges) :when (bgraph/fork? t)]
                       (line (str "state " (id (str (first t) "_" step "_" (name o)))
                                  (if (= 'all (first t)) " <<fork>>" " <<choice>>")))))
-         (apply str (for [[step edges] graph, [o t] edges
-                          :let [lbl (if (keyword? o) (name o) (str o))]]
+         (apply str (for [[step edges] (concat graph (sort-by (comp str key) (env/extra-edges e))), [o t] edges
+                          :let [lbl (str (if (keyword? o) (name o) (str o))
+                                         (when (contains? events [step o]) " (event)"))]]
                       (if (bgraph/fork? t)
                         (let [f (id (str (first t) "_" step "_" (name o)))]
                           (str (line (str (id step) " --> " f " : " lbl))
