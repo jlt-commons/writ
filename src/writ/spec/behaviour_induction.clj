@@ -499,9 +499,48 @@
       (assoc r :status :kernel-checked))
     (catch Throwable t {:status :not-checked :reason (ex-message t)})))
 
+(defn- routing-law?
+  "Is law name nm, of graph gname, one that ties the code's transitions to the graph's: a
+  step giving only its outcomes (g:step), the routing's laws (#route, #cases), a loop's
+  (#loop) and what an edge passes on (#same, #passes)?"
+  [gname nm]
+  (let [q (java.util.regex.Pattern/quote (str gname))]
+    (boolean (re-matches (re-pattern (str q ":[^:#]+(#(route|cases|loop)(\\.\\d+)?|:[^:#]+#(same|passes)(\\.\\d+)?)?"))
+                         (str nm)))))
+
+(defn routing-basis
+  "What an induction over ctx's graph rests on for it to say something of the code: that
+  the code takes the graph's transitions and no other, and changes the vars only in its
+  steps.  {:laws [{:law :status :kernel}] :unproved [why] :capped [why]}: the routing laws of
+  results; why the induction does not hold of the code (a law of them failed, a route writ
+  cannot read, the driver updating a var outside the steps); why it is at most tested."
+  [{:keys [e gname routing]} results]
+  (let [laws (vec (for [r results :when (routing-law? gname (:law r))]
+                    {:law (:law r) :status (:status r) :kernel (get-in r [:kernel :status])}))
+        outside (bvars/outside-updates e)]
+    {:laws laws
+     :unproved (vec (concat
+                      (for [l laws :when (not (contains? #{:proved :tested} (:status l)))]
+                        (str "the routing law " (:law l) " is " (name (or (:status l) :not-run))))
+                      (when (seq (:open routing))
+                        [(str "`" (:fn routing) "` takes a path whose route writ cannot check")])
+                      (when (seq (:errors routing))
+                        [(str "the routing is wrong: " (first (:errors routing)))])
+                      (when-let [ups (seq (:updates outside))]
+                        [(str "`" (:entry e) "` updates " (str/join ", " (map #(str "`" % "`") (sort ups)))
+                              " outside the steps, a change of the vars the graph has no transition for")])
+                      (when-let [why (:unread outside)]
+                        [(str "`" (:entry e) "` touches the vars outside the steps in a way writ cannot read: " why)])))
+     :capped (vec (concat
+                    (when (= :none (:kind routing))
+                      [(str "the spec names no :entry, so that the code takes only the graph's transitions"
+                            " is not checked")])
+                    (for [l laws :when (= :tested (:status l))]
+                      (str "the routing law " (:law l) " is tested, not proved"))))}))
+
 (defn- summary
   "What invariant inv of ctx's spec came to, given the check's results by law name."
-  [{:keys [e] :as ctx} inv by-name opts]
+  [{:keys [e] :as ctx} inv by-name basis opts]
   (let [obs (obligations ctx inv)
         laws (concat (when (:init obs) [(:init obs)]) (keep :law (:transitions obs)))
         rs (map #(get by-name (:name %)) laws)
@@ -514,37 +553,42 @@
         undecided (remove #(or (cx? %) (contains? #{:proved :tested} (status-of %))) rs)
         verdict (cond (= :failed (status-of runs)) :violated
                       (seq failed) :not-inductive
-                      (or (seq unstated) (seq undecided)) :unproved
-                      (every? #(= :proved (status-of %)) rs) :proved
+                      (or (seq unstated) (seq undecided) (seq (:unproved basis))) :unproved
+                      (and (every? #(= :proved (status-of %)) rs) (empty? (:capped basis))) :proved
                       :else :tested)
-        unstated (into unstated (for [r undecided] (str (:law r) " is not decided")))
+        unstated (-> unstated
+                     (into (for [r undecided] (str (:law r) " is not decided")))
+                     (into (:unproved basis)))
         kernel (when (:kernel opts)
                  (cond (seq unstated) {:status :not-checked :reason (first unstated)}
                        (seq failed) {:status :not-checked :reason "an obligation fails"}
                        :else
                        (let [sys (kernel-system e inv obs)
-                             unchecked (remove kernel-checked? rs)]
+                             unchecked (concat (remove kernel-checked? rs)
+                                               (remove #(= :kernel-checked (:kernel %)) (:laws basis)))]
                          (cond (not= :kernel-checked (:status sys)) sys
                                (seq unchecked)
                                (assoc sys :status :not-checked
                                       :reason (str "the kernel checks the composition (" (:theorem sys)
-                                                   "), but not every obligation: "
+                                                   "), but not every obligation and routing law it rests on: "
                                                    (str/join ", " (map :law unchecked))))
                                :else sys))))]
     (cond-> {:invariant (:name inv) :verdict verdict :by (:by inv)
              :obligations (vec (for [[l r] (map vector laws rs)]
                                  {:law (:name l) :status (status-of r) :cti? (boolean (cx? r))
                                   :kernel (get-in r [:kernel :status])}))
-             :unstated unstated}
+             :unstated unstated
+             :routing (select-keys basis [:laws :capped])}
       kernel (assoc :kernel kernel))))
 
 (defn- verdict-text
-  [{:keys [invariant verdict by obligations unstated kernel]}]
+  [{:keys [invariant verdict by obligations unstated kernel routing]}]
   (str "  invariant `" invariant "`"
        (when (seq by) (str ", strengthened by " (str/join ", " (map pr-str by))))
        ": "
        (case verdict
-         :proved (str "inductive, its " (count obligations) " obligations proved")
+         :proved (str "inductive, its " (count obligations) " obligations proved"
+                      (when (seq (:laws routing)) ", as are the routing laws it rests on"))
          :tested (str "inductive by test, its " (count obligations) " obligations tested, "
                       (count (filter #(= :proved (:status %)) obligations)) " of them proved")
          :not-inductive (str "not inductive: "
@@ -553,6 +597,10 @@
                              (when-not (seq by) "; strengthen it with :by"))
          :violated "broken by a run from :in"
          :unproved (str "unproved: " (str/join "; " unstated)))
+       (when (seq (:laws routing))
+         (str "\n    rests on the routing laws " (str/join ", " (map :law (:laws routing)))))
+       (when (and (= :tested verdict) (seq (:capped routing)))
+         (str "\n    at most tested: " (str/join "; " (:capped routing))))
        (when kernel
          (str "\n    kernel: " (if (= :kernel-checked (:status kernel))
                                   (str "holds% checked (" (:theorem kernel) ")")
@@ -583,5 +631,6 @@
                           :else r))
                       results)
         by-name (into {} (map (juxt :law identity) results))
-        sums (mapv #(let [s (summary ctx % by-name opts)] (assoc s :text (verdict-text s))) invs)]
+        basis (routing-basis ctx results)
+        sums (mapv #(let [s (summary ctx % by-name basis opts)] (assoc s :text (verdict-text s))) invs)]
     {:results results :summaries sums}))

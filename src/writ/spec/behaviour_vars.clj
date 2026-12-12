@@ -179,6 +179,31 @@
                            eff (update eff :updates #(or % {}))]]
                  [step (cond-> (assoc eff :mode (mode-of eff)) unread (assoc :unread unread))])))))
 
+(defn outside-updates
+  "What the code e's :entry runs, other than its steps, does to e's declared vars: the driver
+  and the fns it calls, not through a step.  {:updates #{sym}} of the vars it updates, with
+  :unread why where writ cannot read it; {} when it touches none, or e has no :entry."
+  [e]
+  (let [refs (refs-of e)
+        entry (some->> (:entry e) (var-of e))]
+    (if (or (empty? refs) (nil? entry))
+      {}
+      (let [by-key (into {} (for [[v {:keys [key]}] refs] [key (symbol (str (:name (meta v))))]))
+            steps (set (mapcat #(step-roots e %) (bgraph/step-fns e)))
+            touches (st/touching (set (keys refs)) find-source #{entry})
+            fx (select-keys (fn-effects refs touches) (remove steps touches))
+            reach (loop [todo (if (contains? fx entry) [entry] []) seen #{}]
+                    (if-let [f (peek todo)]
+                      (recur (into (pop todo) (remove #(or (seen %) (steps %) (not (contains? fx %)))
+                                                      (get-in fx [f :calls])))
+                             (conj seen f))
+                      seen))
+            unread (first (keep #(get-in fx [% :unread]) (sort-by str reach)))
+            ups (set (map by-key (mapcat #(keys (get-in fx [% :updates])) reach)))]
+        (cond-> {}
+          (seq ups) (assoc :updates ups)
+          unread (assoc :unread unread))))))
+
 (defn effect-notes
   "What the report says of the steps of e whose effects on the vars writ cannot read."
   [e]
