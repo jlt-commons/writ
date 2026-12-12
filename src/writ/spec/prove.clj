@@ -489,7 +489,9 @@
      :hint hint
      :fuel (or (:fuel hint) (:fuel opts))
      :total (:total r)
-     :allow-vacuous (:termination r)
+     ;; a termination law, or a fact of the spec's own predicates (a ranking's region),
+     ;; is proved of no code by design
+     :allow-vacuous (or (:termination r) (:spec-fact r))
      :lemma (:lemma r)
      :sigs sigs :contracts (:rules @contracts)
      :defs ds :tenv tenv

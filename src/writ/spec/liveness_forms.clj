@@ -1,0 +1,136 @@
+(ns writ.spec.liveness-forms
+  "The forms of a behaviour spec's liveness, read as data: `fair`, an `on` event's
+  :fair, and `temporal` properties.  Pure; writ.spec.liveness checks them.
+
+  Fairness is TLA+'s, as quint's lean/Quint/Temporal.lean has it (Apache-2.0, Copyright
+  2022 Informal Systems): `(fair :weak a)` is WF_v(a), `◇□ ENABLED ⟨a⟩_v → □◇ ⟨a⟩_v`,
+  `(fair :strong a)` SF_v(a), `□◇` on the left, where ⟨a⟩_v is a step of a that changes
+  the state (the position and the value).  An action a is
+
+    step            the step's code, at that step
+    :event          the event, at every step an `on` gives it
+    [step :event]   the event at that step
+    (or a ...)      one action, the disjunction of them
+
+  A property is a formula over states, each a step entered with a value or an outcome in
+  :out a run ended in (which then stutters forever):
+
+    (eventually p)            ◇p, on every fair behaviour
+    (leads-to p q)            p ↝ q, □(p → ◇q)
+    (infinitely-often p)      □◇p, also written (always (eventually p))
+    (always p)                □p, an invariant, where p may say (enabled a)
+
+  and p a state predicate: a step (the run is there), an outcome in :out (it ended there),
+  (fn [v] ...) of the value, (e pred), (or p ..), (and p ..), (not p), or (enabled a).  A
+  formula about steps, as quint's `next`, `orKeep` or `mustChange`, is not one of them:
+  quint refuses them too, but as fairness and `enabled`.")
+
+(def kinds #{:weak :strong})
+
+(defn- fn-form? [x] (and (seq? x) (contains? '#{fn fn*} (first x))))
+
+(defn parse-action
+  "Action form a as data: {:step s}, {:event ev}, {:event ev :at s} or {:or [..]};
+  throws ex-info with ::bad on any other form."
+  [a]
+  (cond
+    (simple-symbol? a) {:step a}
+    (and (keyword? a) (nil? (namespace a))) {:event a}
+    (and (vector? a) (= 2 (count a)) (simple-symbol? (first a)) (keyword? (second a)))
+    {:event (second a) :at (first a)}
+    (and (seq? a) (= 'or (first a)) (next a)) {:or (mapv parse-action (rest a))}
+    :else (throw (ex-info (str (pr-str a) " is no action: a step (its code), an :event, [step :event] or (or a ..)")
+                          {::bad a}))))
+
+(defn parse-fair
+  "The registration of (fair kind a): {:kind :action :form}."
+  [kind a]
+  (when-not (contains? kinds kind)
+    (throw (ex-info (str "`fair` takes :weak or :strong, then an action, had " (pr-str kind)) {::bad kind})))
+  {:kind kind :action (parse-action a) :form a})
+
+(defn- bad! [form x why]
+  (throw (ex-info (str "`" (pr-str form) "`: " (pr-str x) " " why) {::bad x})))
+
+(declare parse-pred)
+
+(defn- parse-compound
+  "Compound state predicate x of property form, or nil when x is none."
+  [form x]
+  (let [[h a] (when (seq? x) x)
+        n (when (seq? x) (count x))]
+    (cond
+      (not (seq? x)) nil
+      (and (= 'or h) (> n 1)) {:or (mapv #(parse-pred form %) (rest x))}
+      (and (= 'and h) (> n 1)) {:and (mapv #(parse-pred form %) (rest x))}
+      (not= 2 n) nil
+      (= 'not h) {:not (parse-pred form a)}
+      (= 'enabled h) {:enabled (try (parse-action a) (catch clojure.lang.ExceptionInfo ex (bad! form a (ex-message ex))))}
+      (or (fn-form? a) (symbol? a)) {:pred a :of (parse-pred form h)})))
+
+(defn parse-pred
+  "State predicate form x of property form as data: {:step s}, {:out o}, {:pred f},
+  {:pred f :of p}, {:or [..]}, {:and [..]}, {:not p} or {:enabled action}."
+  [form x]
+  (cond
+    (simple-symbol? x) {:step x}
+    (and (keyword? x) (nil? (namespace x))) {:out x}
+    (keyword? x) (bad! form x "is a step's outcome, a step from one state to the next; a property is over states")
+    (fn-form? x) {:pred x}
+    :else (or (parse-compound form x)
+              (bad! form x "is no state predicate: a step, an outcome in :out, (fn [v] ..), (e pred), (or ..), (and ..), (not ..) or (enabled a)"))))
+
+(defn parse-formula
+  "Formula f as {:kind :eventually|:leads-to|:infinitely-often|:always :p :q}."
+  [f]
+  (let [h (when (seq? f) (first f))
+        n (when (seq? f) (count f))]
+    (cond
+      (and (= 'eventually h) (= 2 n)) {:kind :eventually :q (parse-pred f (second f))}
+      (and (= 'leads-to h) (= 3 n)) {:kind :leads-to :p (parse-pred f (second f)) :q (parse-pred f (nth f 2))}
+      (and (= 'infinitely-often h) (= 2 n)) {:kind :infinitely-often :q (parse-pred f (second f))}
+      (and (= 'always h) (= 2 n) (seq? (second f)) (= 'eventually (first (second f))) (= 2 (count (second f))))
+      {:kind :infinitely-often :q (parse-pred f (second (second f)))}
+      (and (= 'always h) (= 2 n)) {:kind :always :q (parse-pred f (second f))}
+      :else (throw (ex-info (str "`" (pr-str f) "` is no property: (eventually p), (leads-to p q), "
+                                 "(infinitely-often p), (always (eventually p)) or (always p)")
+                            {::bad f})))))
+
+(def option-keys #{:fair :rank :within :via})
+
+(defn parse-temporal
+  "The registration of (temporal name formula & opts): {:name :formula :form :fair [..]
+  :rank :within :via}."
+  [nm formula opts]
+  (when-not (simple-symbol? nm)
+    (throw (ex-info (str "`temporal` is named by a symbol, had " (pr-str nm)) {::bad nm})))
+  (when (odd? (count opts))
+    (throw (ex-info (str "`temporal " nm "` takes its formula, then options " (pr-str (sort option-keys))) {::bad opts})))
+  (let [o (apply hash-map opts)]
+    (when-let [bad (seq (remove option-keys (keys o)))]
+      (throw (ex-info (str "`temporal " nm "` has unknown options " (pr-str bad) "; it takes " (pr-str (sort option-keys))) {::bad bad})))
+    (when (and (contains? o :fair) (not (and (vector? (:fair o)) (every? #(and (vector? %) (= 2 (count %))) (:fair o)))))
+      (throw (ex-info (str "`temporal " nm "` takes :fair as a vector of [kind action], [[:weak tick]], had " (pr-str (:fair o))) {::bad (:fair o)})))
+    (let [p (parse-formula formula)]
+      (when (and (some o [:rank :within :via]) (= :always (:kind p)))
+        (throw (ex-info (str "`temporal " nm "` is an invariant, (always p): a rank proves leads-to, eventually and infinitely-often") {::bad formula})))
+      (when (and (contains? o :within) (not (contains? o :rank)))
+        (throw (ex-info (str "`temporal " nm "` gives :within, the region a rank stays in, without :rank") {::bad (:within o)})))
+      (cond-> {:name nm :form formula :formula p
+               :fair (mapv (fn [[k a]] (parse-fair k a)) (:fair o))}
+        (contains? o :rank) (assoc :rank (:rank o))
+        (contains? o :within) (assoc :within (parse-pred formula (:within o)))
+        (contains? o :via) (assoc :via (parse-action (:via o)))))))
+
+(defn event-fairness
+  "The fairness an `on`'s event declares with :fair, one per `on` form's event: {:kind
+  :action :form :on true}; from the `on`'s steps, or the event anywhere for :any."
+  [ons]
+  (vec (for [{:keys [from events]} ons
+             [ev spec] events
+             :when (:fair spec)
+             :let [steps (cond (= :any from) nil (vector? from) from :else [from])
+                   a (if steps
+                       (if (= 1 (count steps)) [(first steps) ev] (cons 'or (map #(vector % ev) steps)))
+                       ev)]]
+         (assoc (parse-fair (:fair spec) a) :on true))))

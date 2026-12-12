@@ -275,6 +275,11 @@
   "What a cut-off run's message says, by which it is told apart."
   "without reaching an outcome in :out")
 
+(def search-cut-off-note
+  "What a law's message says when a search of a graph's states could not finish
+  (writ.spec.liveness), by which it is told apart."
+  "could not finish its search")
+
 (defn- cut-off-message [x depth step]
   (str "the run from " (pr-str x) " took " depth " steps " cut-off-note ", at step `" step
        "` (raise :depth or check for a loop)"))
@@ -332,7 +337,7 @@
   universal law that failed on one, or an existential one whose witness
   was not found while runs were (cut-offs, the messages)."
   [r cut-offs]
-  (let [thrown (some (fn [[_ v]] (when (and (string? v) (str/includes? v cut-off-note))
+  (let [thrown (some (fn [[_ v]] (when (and (string? v) (or (str/includes? v cut-off-note) (str/includes? v search-cut-off-note)))
                                    (str/replace-first v #"^threw: " "")))
                      (:detail r))]
     (cond
@@ -393,8 +398,9 @@
        (trace/order broken (cond-> (assoc meta :order true) (:end (first ws)) (assoc :end (:end (first ws)))))
        (trace/of-walk (first ws) meta)))))
 
-(defn- env-moves
-  "The moves of machine m from step s on x, for writ.spec.env-run/search:
+(defn env-moves
+  "The moves of machine m from step s on x, for writ.spec.env-run/search and
+  writ.spec.liveness's state graph:
   the step's code, when it has some, and every event enabled there, each
   {:ps positions :to [step value] | nil}; :stuck when the step's result is
   in none of its outcomes and nothing else is enabled."
