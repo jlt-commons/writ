@@ -4,12 +4,16 @@
   The value model follows Typed Clojure: nil and an empty collection are
   different values, and `seq` is the only way between them.  Every
   sequential value -- list, vector, cons, lazy seq -- is one term,
-  [:sq E], since the ops the prover models treat them alike; the ops that
-  tell them apart (conj, peek, vector?, ...) are outside the model.
+  [:sq E], since the ops the prover models treat them alike, = among
+  them.  A third part says its kind when that is known, for the ops that
+  tell them apart (vector?, str): [:sq E :vector] is a vector, [:sq E
+  :seq] a sequential that is not one, and [:sq E] either.  A rule that
+  reads only the elements matches all three; what it builds has no kind.
 
     [:nil]                 nil
     [:lit v]               a number, string, keyword, char or boolean
     [:sq E]                a sequential value with elements E
+    [:sq E k]              one of kind k, :vector or :seq
     [:enil]                no elements
     [:econs h E]           h, then E
     [:eapp E1 E2]          E1's elements, then E2's
@@ -70,7 +74,17 @@
 
 (defn elems-of [xs] (reduce (fn [e x] [:econs x e]) enil (reverse xs)))
 
-(defn seq-term [xs] [:sq (elems-of xs)])
+(defn seq-term
+  "The sequential term of elements xs, of kind k (:vector or :seq) when
+  given."
+  ([xs] [:sq (elems-of xs)])
+  ([xs k] [:sq (elems-of xs) k]))
+
+(defn sq-kind
+  "The kind of sequential term t, :vector or :seq, or nil when it is not
+  known or t is no sequential term."
+  [t]
+  (when (= :sq (head t)) (nth t 2 nil)))
 
 (defn elems-list
   "The elements of e, a chain of :econs ending in :enil, as a vector; nil
@@ -87,13 +101,13 @@
   [v]
   (cond
     (nil? v) tnil
-    (vector? v) (with-meta (seq-term (map value->term v)) {:vector true})
+    (vector? v) (seq-term (map value->term v) :vector)
     ;; a map literal is the map built from its entries, in an order fixed by
     ;; how they print, so the term is always the same
     (map? v) (into [:call 'hash-map]
                    (mapcat (fn [[k x]] [(value->term k) (value->term x)])
                            (sort-by (comp pr-str key) v)))
-    (sequential? v) (seq-term (map value->term v))
+    (sequential? v) (seq-term (map value->term v) :seq)
     :else [:lit v]))
 
 (defn sort-printed
@@ -173,7 +187,8 @@
     (case (head t)
       :nil nil
       :lit (second t)
-      :sq (apply list (eval-elems (second t) env))
+      :sq (let [xs (eval-elems (second t) env)]
+            (if (= :vector (nth t 2 nil)) (vec xs) (apply list xs)))
       (:enil :econs :eapp :elems) (apply list (eval-elems t env))
       ;; a qualified head is writ's own, same
       :call (apply @(resolve (if (namespace (second t)) (second t) (symbol "clojure.core" (name (second t)))))
@@ -229,7 +244,9 @@
                 :elems (show (second tail))
                 :eapp (list 'concat (show [:sq (nth tail 1)]) (show [:sq (nth tail 2)]))
                 tail)]
-    (cond (nil? tail*) (apply list 'list xs)
+    (cond (and (nil? tail*) (= :vector (sq-kind t))) xs
+          (nil? tail*) (apply list 'list xs)
+          (= :vector (sq-kind t)) (list 'vec (if (empty? xs) tail* (list 'concat (apply list 'list xs) tail*)))
           (empty? xs) tail*
           :else (list 'concat (apply list 'list xs) tail*))))
 

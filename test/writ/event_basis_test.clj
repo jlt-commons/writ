@@ -40,9 +40,18 @@
     (testing "the verdict says what it is about"
       (is (= event-basis/about (get-in s [:routing :about])))
       (is (str/includes? (:text s) "environment-driven system")))
-    (testing "without the kernel the start step's law is only tested, and that, not a missing
-              :entry, holds it at tested"
-      (let [rs (mapv #(dissoc % :kernel) (:laws r))
+    (testing "without the kernel the prover proves the start step's constant law: proved
+              (writ-c7d.40)"
+      (let [r (check 'writ.spec-demo.event-counter-inv-spec {:cache false})
+            s (inv r 'bounded)]
+        (is (= :proved (:status (first (filter #(= 'event-counter:start (:law %)) (:laws r))))))
+        (is (= :proved (:verdict s)) (:text s))
+        (is (empty? (get-in s [:routing :capped])))))
+    (testing "the start step's law only tested, and that, not a missing :entry, holds it at
+              tested"
+      (let [rs (mapv #(cond-> (dissoc % :kernel)
+                        (= 'event-counter:start (:law %)) (assoc :status :tested))
+                     (:laws r))
             s (first (summaries 'writ.spec-demo.event-counter-inv-spec rs))]
         (is (= :tested (:verdict s)))
         (is (= ["the routing law event-counter:start is tested, not proved"] (get-in s [:routing :capped])))))))

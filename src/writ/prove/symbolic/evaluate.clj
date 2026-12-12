@@ -433,10 +433,11 @@
 (defn- ev-sq
   "The value of a sequence literal under env."
   [st env x]
-  (lift st (fn [v] (cond (:vec v) (cond-> {:vec (:vec v)} (:vector (meta x)) (assoc :kind :vector))
-                         (:seqv v) (cond-> v (:vector (meta x)) (assoc-in [:seqv :kind] :vector))
-                         :else v))
-        (elems st env (second x))))
+  (let [k (or (t/sq-kind x) (when (:vector (meta x)) :vector))]
+    (lift st (fn [v] (cond (:vec v) (cond-> {:vec (:vec v)} k (assoc :kind k))
+                           (:seqv v) (cond-> v k (assoc-in [:seqv :kind] k))
+                           :else v))
+          (elems st env (second x)))))
 
 (defn- ev-arith
   "The value of the terms linear arithmetic and its tests are read as, or
