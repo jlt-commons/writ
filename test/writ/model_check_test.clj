@@ -7,7 +7,8 @@
             [writ.spec.model-search :as ms]
             [writ.spec-demo.two-phase-bug-mc-spec]
             [writ.spec-demo.counter-mc-spec]
-            [writ.spec-demo.counter-mc-bounded-spec]))
+            [writ.spec-demo.counter-mc-bounded-spec]
+            [writ.spec-demo.quint-lock-mc-spec]))
 
 (defn- check [spec-ns & [opts]] (spec/check spec-ns (merge {:seed 1 :adequacy false} opts)))
 
@@ -61,3 +62,14 @@
                         (eval '(writ.spec/model-check {:max-steps 0}))))
   (is (thrown-with-msg? Exception #":constraint"
                         (eval '(writ.spec/model-check {:constraint 3})))))
+
+(deftest an-invariant-that-is-not-inductive-holds-of-the-reachable-set
+  (let [r (check 'writ.spec-demo.quint-lock-mc-spec)
+        s (inv r)]
+    (is (:ok r))
+    (is (= 28 (get-in r [:model-check :states])))
+    (testing "R is closed, but only the runs from :inputs were searched"
+      (is (= :tested (:verdict s)))
+      (is (some #(re-find #"started from the :inputs given" %) (:capped s))))
+    (testing "the first state's membership is one-sided by design, and not reported"
+      (is (not (re-find #"model:mutex:init`: " (:message r)))))))

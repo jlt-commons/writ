@@ -224,13 +224,16 @@
 (defn- report-one-sided
   "Each clause a test saw come out one way only, so it tests one side of it."
   [laws]
-  (apply str (for [{:keys [law one-sided trials evidence totality]} laws
+  (apply str (for [{:keys [law one-sided trials evidence totality certificate]} laws
                    ;; a totality law's clause is the fn's call, true or not:
                    ;; only that it returns is tested
                    :when (and (= :test evidence) (not totality)
                               ;; an invariant's obligation means its conclusion to hold
                               ;; whenever its hypothesis does
-                              (not (str/includes? (str law) "#invariant:")))
+                              (not (str/includes? (str law) "#invariant:"))
+                              ;; a model check's certificate: membership of the reachable set
+                              ;; is one side by design at the first step
+                              (not certificate))
                    [a side] one-sided]
                (str "\n  law `" law "`: " (pr-str a) " was never " side " in " trials
                     " trials, nor at an input the solver found. A clause that never turns"

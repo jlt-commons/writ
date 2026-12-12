@@ -232,7 +232,7 @@
                       d (when-not why (domain e g tr (= first-step (:to tr)) vs0))]]
             (cond
               why {:tr tr :unstated why}
-              (= first-step (:from tr))
+              (and (= first-step (:from tr)) (not (:inputs (options e))))
               (let [again (filterv #(not= vs0 (zipmap (map (comp keyword str first) (bvars/declared e)) (subvec % 1 (dec (count %))))) d)]
                 {:tr tr
                  :laws (cond-> [(law tr "" (if vs0
@@ -328,6 +328,11 @@
         laws (concat (when init [init]) (mapcat :laws transitions))
         rs (map #(get by-name (:name %)) laws)
         unstated (vec (keep :unstated transitions))
+        ;; from the :inputs given, R is closed, but the runs from the first step's other
+        ;; inputs are not searched: what holds is of these runs, not of the spec's
+        from-inputs (when (:inputs (options (:e ctx)))
+                      [(str "the search started from the :inputs given, not from every input of the first step `"
+                            (ffirst (:behaviour-graph (:e ctx))) "`")])
         failed (filter #(= :failed (status-of %)) rs)
         undecided (remove #(or (decided? %) (= :failed (status-of %))) rs)
         why (-> unstated
@@ -335,12 +340,13 @@
                                            " under the transition, or a state of it breaks the invariant")))
                 (into (for [r undecided] (str (:law r) " is not decided")))
                 (into (:unproved basis)))
+        capped (into (vec (:capped basis)) from-inputs)
         verdict (cond (seq why) :unproved
-                      (and (every? proved? rs) (empty? (:capped basis))) :proved
+                      (and (every? proved? rs) (empty? capped)) :proved
                       :else :tested)
         kernel (when (:kernel opts)
-                 (if (seq why)
-                   {:status :not-checked :reason (first why)}
+                 (if (seq (concat why from-inputs))
+                   {:status :not-checked :reason (first (concat why from-inputs))}
                    (let [sys (ind/kernel-system (:e ctx) inv {:transitions (mapv #(select-keys % [:tr]) transitions)})
                          unchecked (concat (remove kernel-checked? rs)
                                            (remove #(= :kernel-checked (:kernel %)) (:laws basis)))]
@@ -354,12 +360,13 @@
     (cond-> {:verdict verdict
              :laws (vec (for [[l r] (map vector laws rs)]
                           {:law (:name l) :status (status-of r) :kernel (get-in r [:kernel :status])}))
-             :routing (select-keys basis [:laws :capped])}
+             :routing (select-keys basis [:laws :capped])
+             :capped capped}
       (seq why) (assoc :why (str/join "; " why))
       kernel (assoc :kernel kernel))))
 
 (defn- verdict-text
-  [{:keys [invariant verdict why laws kernel routing trace states]}]
+  [{:keys [invariant verdict why laws kernel capped trace states]}]
   (str "  invariant `" invariant "`: "
        (case verdict
          :proved (str "holds in each of the " states " states the runs reach; the " (count laws)
@@ -370,14 +377,12 @@
                         " states: " (trace/show trace))
          :inconclusive (str "inconclusive: " why)
          :unproved (str "unproved: " why))
-       (when (and (= :tested verdict) (seq (:capped routing)))
-         (str "
-    at most tested: " (str/join "; " (:capped routing))))
+       (when (and (= :tested verdict) (seq capped))
+         (str "\n    at most tested: " (str/join "; " capped)))
        (when kernel
-         (str "
-    kernel: " (if (= :kernel-checked (:status kernel))
-                                  (str "holds% checked (" (:theorem kernel) ")")
-                                  (str "not checked, " (:reason kernel)))))))
+         (str "\n    kernel: " (if (= :kernel-checked (:status kernel))
+                                 (str "holds% checked (" (:theorem kernel) ")")
+                                 (str "not checked, " (:reason kernel)))))))
 
 (defn results-with
   "The model check of spec-ns's e from the check's results: {:summaries [per invariant]
