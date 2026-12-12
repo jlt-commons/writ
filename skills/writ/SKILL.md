@@ -545,6 +545,39 @@ shape of its value; then the laws range over them:
 - `writ.run` records `:vars` per step; `recorded` replays a step that
   only updates declared vars with them set as recorded.
 
+### Inductive invariants: invariant
+
+```clojure
+(:require [writ.spec :refer [spec graph vars invariant ann]])
+
+(invariant even-total (fn [s v] (even? (:total v))))      ; every step entered
+(invariant counting {tick (fn [s] (<= 0 (:n s)))          ; per step,
+                     :done (fn [r] (= 0 (:n r)))})         ; and per :out outcome
+(invariant never-three (fn [s v] (not= 3 (mod (:total v) 4))) :by [even-total])
+```
+
+- Laws: `g#invariant:n:init` (first step's inputs, vars from the
+  target's `(def x (atom <data>))`), `g#invariant:n:step:outcome` per
+  transition into a claimed position (fork branch `src:o->branch`, join
+  `a&b:o`, nested spec over its interface's outcome shape), and
+  `g#invariant:n` (runs from `:in`, within `:depth`).
+- An obligation failing is NOT INDUCTIVE: the report shows `a
+  counterexample to induction` trace (`:cti`, `:reachable :unknown`).
+  Strengthen with `:by [other-invariant (fn [s v] ..)]`, or fix the
+  code if the state is reachable. The runs law failing is a REAL
+  VIOLATION (`the run: ...`, `it reaches ... which breaks it`): fix the
+  code or the invariant.
+- A step with no carrier (looping step with inferred `Any`): add an
+  `ann` or the invariant stays `:unproved`. Same for a nested spec when
+  `vars` are declared, and a fork whose branches update vars.
+- `:proved` needs the routing laws it rests on proved too (`g:step`,
+  `#route`, `#cases`, `#loop`, `#same`, `#passes`); tested routing or no
+  `:entry` caps it at `:tested`; a driver updating a var outside the
+  steps makes it `:unproved`.
+- `{:kernel true}`: the composition is checked as Quint's `holds%`
+  (`writ.lean.reachable`); kernel-checked only when every obligation is.
+- Outside a behaviour spec `invariant` is retired: use `at`.
+
 ### Properties over runs: never, always, once, before, after, leads-to
 
 Say what every run of the graph must do only where the graph doesn't

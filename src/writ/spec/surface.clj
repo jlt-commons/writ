@@ -240,7 +240,7 @@
    :effects :effects :fake :fakes :shell-law :shell-laws :fault :faults :recorded :recordings :runner :runners
    :outcomes :behaviour-outcomes :step-law :behaviour-step-laws :pattern :behaviour-patterns
    :type-step :type-steps :step-map :behaviour-step-maps :step-state :behaviour-step-states
-   :passes :behaviour-passes})
+   :passes :behaviour-passes :invariant-decl :behaviour-invariants})
 
 (defn- register-refine
   "e with refinement v: one the spec writes stands over a constructor's."
