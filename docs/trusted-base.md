@@ -171,6 +171,23 @@ The manifest covers these parts of an end-to-end code claim:
   run to be its lasso, and puts each verdict in the report's `:temporals`
   (`writ.spec.report` prints them); `writ.spec.behaviour-reading` reports a
   property or fairness naming a step, event or outcome the spec lacks.
+  The lasso search's graph algorithms (Tarjan's SCCs, the fair part of a
+  component, paths) are in `writ.spec.lasso`; a fair action may name an
+  event's parameter values (`[step :event {p v}]`), which `takes?` matches
+  against the edge's label. Besides eventually, leads-to and
+  infinitely-often, the search reads `(always (=> p (always q)))` (a lasso
+  is a finite run to a p state, then to a ¬q one), `(eventually (always
+  q))`, and a leads-to whose left side is a conjunction of
+  infinitely-often's (`fair-part` then asks the fair part to hold a state of
+  each): a wrong negation would pass a broken property as tested. A rank's
+  obligations range over each position's type, so writ also asks that each
+  transition from a state of the type keeps it (`keep:` laws, the region T),
+  and the hypotheses of the rest add the invariants `:invariant` names (J),
+  which must be proved for the rank to prove anything; `writ.lean.temporal`
+  takes T(e 0) and □J as premises, carries T by Quint's `always_inv`, and
+  ports `leads_to_mono_inv` and `rank_wf_inv` for the obligations' region.
+  Without T a step that left the type reached values no obligation spoke
+  of, and a false property was proved.
 - **Law names:** `writ.spec.laws` resolves a law's free names (a proof
   namespace's own defns, the target's publics, the spec's helpers, then
   the target's private vars the spec's namespace does not resolve itself),
