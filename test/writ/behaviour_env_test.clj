@@ -19,6 +19,7 @@
             [writ.spec-demo.courier-spec]
             [writ.spec-demo.lock-spec]
             [writ.spec-demo.lock-few-spec]
+            [writ.spec-demo.semaphore-spec]
             [writ.spec-demo.ticker-spec]
             [writ.spec-demo.tictactoe-spec]
             [writ.spec-demo.tictactoe-x-spec]
@@ -200,3 +201,10 @@
     (is (str/includes? m "pack --> out_cancelled : cancel (event)"))
     (is (str/includes? p "a wait step: no code, every outcome an event from outside"))
     (is (str/includes? p "courier#deadlock"))))
+
+(deftest quint-semaphore
+  ;; Veil's semaphore.qnt: mutex and freeWhenEmpty hold
+  (let [e (get @registry 'writ.spec-demo.semaphore-spec)]
+    (doseq [[nm p] (bgraph/pattern-names e)]
+      (is (= :holds (:verdict (brun/env-search "writ.spec-demo.semaphore-spec" {} 20 p {}))) nm))
+    (is (:ok (spec/check 'writ.spec-demo.semaphore-spec {:adequacy false})))))
