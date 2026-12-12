@@ -229,8 +229,18 @@
       (is (= :checked (:kernel (check-kc '(forall [x Nat] (= 2 (writ.spec-demo.kernel-consts/rate :b)))))))
       (is (= :checked (:kernel (check-kc '(forall [d Nat] (= (writ.spec-demo.kernel-consts/open? d)
                                                              (contains? #{1 2 3} d))))))))
-    (testing "a def computed by code is not data the model reads"
-      (is (= :unsupported-form (:reason (check-kc '(forall [x Nat] (= 1 (writ.spec-demo.kernel-consts/via-computed :a))))))))
+    (testing "a def computed by code is the data it loaded, while its source computes that still"
+      (is (= :checked (:kernel (check-kc '(forall [x Nat] (= 1 (writ.spec-demo.kernel-consts/via-computed :a)))))))
+      (is (not= :checked (:kernel (check-kc '(forall [x Nat] (= 2 (writ.spec-demo.kernel-consts/via-computed :a)))))))
+      (let [ns-forms @#'kl/ns-forms]
+        (try
+          (kl/forget-sources!)
+          (check-kc '(forall [x Nat] (= 1 (writ.spec-demo.kernel-consts/via-computed :a))))
+          (swap! ns-forms update KC assoc 'computed '(def ^:private computed (into {} [[:a 3]])))
+          (is (= :unsupported-form (:reason (check-kc '(forall [x Nat] (= 1 (writ.spec-demo.kernel-consts/via-computed :a)))))))
+          (finally (kl/forget-sources!))))
+      (testing "and a def whose value is no data is not read"
+        (is (= :unsupported-form (:reason (check-kc '(forall [x Nat] (= 1 (writ.spec-demo.kernel-consts/via-fn :a)))))))))
     (testing "a constant whose source is not the value loaded is refused, not modelled from either"
       (let [ns-forms @#'kl/ns-forms]
         (try

@@ -188,6 +188,18 @@ The manifest covers these parts of an end-to-end code claim:
   ports `leads_to_mono_inv` and `rank_wf_inv` for the obligations' region.
   Without T a step that left the type reached values no obligation spoke
   of, and a false property was proved.
+  A rank's transitions take an event's constant sets as the literal vector
+  of their items (`behaviour-env/resolved-sets`, moved there from
+  `writ.spec.model-check`, which calls it), in its `every?` (`keep:`, `rank:`,
+  `fair:`) and its `some` (`enabled:`) alike; a literal that were not the
+  items the search draws would let an obligation range over other values. An
+  obligation is marked `:vacuous-ok`: trials that never meet its hypothesis
+  leave it `:tested` with no inputs held (`writ.spec.check`, as a
+  termination law), and the prover may prove it without the target
+  (`writ.spec.prove`'s `:allow-vacuous`). A transition that cannot fire from
+  the region is one `wf1_inv` need not follow, so a hypothesis no input
+  meets proves such an obligation; a spec's own law with one is still
+  refused, as before, unless the solver finds an input that meets it.
 - **Law names:** `writ.spec.laws` resolves a law's free names (a proof
   namespace's own defns, the target's publics, the spec's helpers, then
   the target's private vars the spec's namespace does not resolve itself),
@@ -201,6 +213,21 @@ The manifest covers these parts of an end-to-end code claim:
   some value of the callee's return type only once its arguments are
   shown to fit the callee's parameter types and `:requires`. The recursive
   case rests on the static check's descent proof.
+  Symbolic evaluation reads a variable of a choice of literals of one kind,
+  `(Or :white :black)` or `(Or 0 1 2)`, as one solver variable that is one
+  of them, and a choice of other types as one of its parts; a tuple as a
+  vector, as writ draws it and its shape test asks; `seq?` as a sequential
+  value not known to be a vector; a vector applied to an index as its `nth`
+  (a seq or nil applied throws); `assoc` on a vector at an index up to its
+  count (past it, Clojure throws); and `nth` of a map or a set as a throw.
+  An `assoc` that removes an entry whose key is known to be, or not to be,
+  the key assoc'd defines no fresh guard for it. The translator resolves a
+  def in the code's namespace, so an alias (`ewd/nodes`) reads the var the
+  code does. A law's goal `(every? (fn [x] body) c)`, `c` a literal vector
+  or quoted set of scalars, is a goal per item, `x` bound to it
+  (`writ.prove.scheme/goal`), the binding taken inside a nested such
+  `every?` and an `and` so they come apart too; each goal is the body at
+  its item, as `every?` is true when the body is at each.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected
@@ -235,7 +262,16 @@ The manifest covers these parts of an end-to-end code claim:
   callee of its own, a closed multimethod as `writ.multi`'s one defn only
   while its methods at run time are the ones its source defines, and a def
   of constant data as its literal only when the value loaded is the data
-  its source gives (`constant-of`). They are trusted for meaning, not for the
+  its source gives (`constant-of`), or, for a def computed by code, when
+  the value loaded is data and its source, evaluated again in its
+  namespace, gives that value (`laws/find-constant`). A choice of literals
+  `(Or l1 … lk)` is k-1 Bool parameters and the value `(if c1 l1 … lk)`,
+  which is each literal for some choice and nothing else; a choice of other
+  types the cases of each (`laws/cases`). A law over a few Bool parameters
+  alone is checked by `boundary/check-finite-conforms!`: the proof a
+  `Bool.casesOn` on each and `Eq.refl` at each closed statement, which the
+  kernel reduces, as `check-closed-conforms!` does the one of a closed law;
+  if the kernel rejects it the script is tried. They are trusted for meaning, not for the
   kernel's soundness: a fault here cannot make the kernel accept a false
   theorem, but it can make a checked theorem say something other than the law
   (a wrong `some` in an op, a missed representation, a mistranslated form), and

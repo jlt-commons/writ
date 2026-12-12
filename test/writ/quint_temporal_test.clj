@@ -136,9 +136,9 @@
   (walk/postwalk #(if (and (seq? %) (= '=> (first %))) (list 'or (list 'not (second %)) (nth % 2)) %) body))
 
 (deftest ewd840-liveness-by-its-rank
-  ;; TemporalProofs.lean proves it; writ states the same proof, Typed as the region's type,
-  ;; and the kernel checks the composition, but writ's prover does not discharge the
-  ;; obligations over the ring's maps, so the property is tested, not proved
+  ;; TemporalProofs.lean proves it for every N; writ states the same proof at the N the spec
+  ;; fixes, Typed as the region's type: its prover proves each obligation, the kernel checks
+  ;; each and the composition
   (let [s 'writ.spec-demo.ewd840-proof-spec
         e (get @spec/registry s)
         pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))
@@ -155,9 +155,12 @@
       (laws/ensure-session!)
       (let [{:keys [ps ts fair kind within? strong?]} pl]
         (is (every? tl/allowed-axioms (:axioms (tl/spec-system! 'ewd840.liveness ps ts fair kind within? strong?))))))
-    (testing "the check: tested, not proved, with the reason"
-      (let [r (spec/check s {:seed 42 :adequacy false :cache false})
+    (testing "the check: proved, each obligation by writ's prover and checked by the kernel"
+      (let [r (spec/check s {:seed 42 :adequacy false :cache false :kernel true})
             p (first (:temporals r))]
-        (is (= :tested (:verdict p)))
-        (is (seq (:reasons p)))
-        (is (not-any? #(= :failed (:status %)) (remove #(re-find #"rank:system:finish" (str (:law %))) (:obligations p))))))))
+        (is (= :proved (:verdict p)) (str (:reasons p)))
+        (is (= 14 (count (:obligations p))))
+        (is (every? #(= :proved (:status %)) (:obligations p)) (str (:obligations p)))
+        (is (every? #(= :kernel-checked (:kernel %)) (:obligations p)) (str (:obligations p)))
+        (is (= :kernel-checked (get-in p [:kernel :status])))
+        (is (re-find #"obligations proved and kernel-checked" (:text p)))))))

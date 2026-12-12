@@ -13,7 +13,9 @@
    opaque axiom). A closed multimethod is read as the one defn writ.multi makes of it, while
    its methods are the ones its source defines; a defrecord as its constructors ->R and map->R
    over the model's record (`record-defns`). A var defined as data, `(def rates {:a 1})`, is that data
-   (`find-constant`), when its value loaded is the data its source gives. A law of a
+   (`find-constant`), when its value loaded is the data its source gives; one computed by code,
+   `(def nodes (set (range n)))`, is the data it loaded while its source, evaluated again,
+   gives that value. A law of a
    behaviour spec that declares `vars` sets them with `with-vars` and reads them with
    `vars-now`; its body is rewritten (writ.lean.clj-model.state) so the atoms, refs and
    volatiles it and the fns it calls read and update are a map passed along in order, each
@@ -25,7 +27,9 @@
 
    says that on every input the model answers `some true`: the law's body runs without
    throwing and is truthy (`=>`'s hypothesis false is true, as writ skips it). The model's
-   default script proves it (boundary/prove-conforms!); every theorem goes through the kernel
+   default script proves it (boundary/prove-conforms!), or, over a few Bool parameters alone
+   (finite values), the kernel's reduction at each of their values
+   (boundary/check-finite-conforms!); every theorem goes through the kernel
    and its axioms are collected: a law is kernel-checked only when its theorems rest on no
    axiom beyond propext, Quot.sound and Classical.choice.
 
@@ -38,6 +42,10 @@
      (Vec T)           a vector of T
      (List T)          a vector, a list, a lazy seq, or nil (writ's generator draws all four)
      (Tuple A …)       a vector of its parts' cases
+     a literal         itself, no parameter
+     (Or l1 … lk)      literals: k-1 Bool parameters c…, the value `(if c1 l1 (if c2 l2 … lk))`,
+                       each literal for some choice and no other value
+     (Or A …)          of other types: the cases of each
      (Opt T)           nil, or T's cases
      {:k T …}          a record (at most 8 keys: an array map in the order writ builds it,
                        sorted keys); an (Opt T) field is absent, nil or a T
@@ -120,6 +128,7 @@
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.state :as st]
             [writ.lean.clj-model.translate :as tr]
+            [writ.kind :as kind]
             [writ.lower :as lower]
             [writ.multi :as multi]
             [writ.record :as record]
@@ -231,8 +240,10 @@
 
 (defn find-constant
   "{:value v} of a var defined by `(def name data)` in its namespace's source file, `data` a
-   literal or a vector, map or set of them, when the value loaded is that data; else nil. A
-   def computed by code, or one whose source no longer gives the value loaded, is not read.
+   literal or a vector, map or set of them, when the value loaded is that data; or by `(def
+   name init)`, init code, when the value loaded is such data and init, evaluated in the
+   namespace, gives it still; else nil. A def whose value is not data, or whose source no
+   longer gives the value loaded, is not read.
    writ's own namespaces are not modelled. A var marked `:writ.lean.clj-model.literal/shared`
    (the model checker's reachable set, writ.spec.model-states) is its value, {:shared true}:
    the translator defines it once as a constant (writ.lean.clj-model.literal)."
@@ -245,8 +256,12 @@
               f (get defns (:name (meta v)))]
           (when (and (seq? f) (= 'def (first f)) (<= 3 (count f) 4))
             (let [init (last f)]
-              (when (and (data-form? init) (= init @v))
-                {:value @v}))))))))
+              (cond (data-form? init) (when (= init @v) {:value @v})
+                    ;; data computed by code, `(def nodes (set (range n)))`: its value, while
+                    ;; the source computes that value still
+                    (data-form? @v) (when (= @v (try (binding [*ns* (the-ns nsym)] (eval init))
+                                                     (catch Throwable _ ::unread)))
+                                      {:value @v})))))))))
 
 (defn- guarded-source
   "Source `src` ({:form (fn …) :ns}) of a fn whose calls must meet `requires`, a form `(fn
@@ -651,6 +666,19 @@
                                     (fn [vs] (into [(keyword (name c))] vs))))
                    ctors)))))
 
+(defn- choice-cases
+  "The cases of (Or A …): of literals l1 … lk, one case of k-1 Bool parameters, the value
+   `(if c1 l1 (if c2 l2 … lk))`, which is each literal for some choice and no other value;
+   else the cases of each part."
+  [t tenv counter]
+  (let [as (rest t)]
+    (if (every? kind/literal-type? as)
+      (let [[kty codec] (scalar 'Bool)
+            ps (vec (repeatedly (dec (count as)) #(fresh counter "c")))]
+        [{:binders (mapv (fn [p] [p kty codec]) ps) :hyps []
+          :form (reduce (fn [acc [p l]] (list 'if p l acc)) (last as) (reverse (map vector ps (butlast as))))}])
+      (vec (mapcat #(cases % tenv counter) as)))))
+
 (defn cases
   "The cases of writ type `t`: [{:binders [[sym kernel-type codec] …] :hyps [form …] :form
    form}]. `tenv` is the spec's type environment (data types, :writ.spec/refines)."
@@ -659,6 +687,9 @@
         head (when (seq? t) (first t))]
     (cond
       (refinement-of t tenv) (refinement-cases (refinement-of t tenv) tenv counter)
+      ;; a literal is the one value it is
+      (kind/literal-type? t) [{:binders [] :hyps [] :form t}]
+      (= 'Or head) (choice-cases t tenv counter)
       (and (symbol? t) (scalar t))
       (let [[kty codec] (scalar t) p (fresh counter (str/lower-case (str t)))]
         [{:binders [[p kty codec]] :hyps [] :form p}])
@@ -826,12 +857,19 @@
   ;; without end (out of memory before the budget is looked at), so the script is not run
   (when (and (some :recursive-data? (:codecs (b/info n))) (proof/recursive-model? n))
     (throw (ex-info "the script argues recursion over lists, not over a recursive data value" {})))
-  (try (if (empty? (:params (b/info n)))
+  (try (cond
          ;; a law with no binders is closed: the kernel decides it by evaluating its model
          ;; (Eq.refl, kernel reduction alone, once), a model checker's certificate law among them
+         (empty? (:params (b/info n)))
          (try (b/check-closed-conforms! n)
               (catch Throwable _ (b/prove-conforms! n [])))
-         (b/prove-conforms! n []))
+         ;; one over a few Bool parameters (finite values: tuples, records, choices of
+         ;; literals): the kernel evaluates it at each of their values
+         (and (<= (count (:pairs (b/info n))) b/max-finite-params)
+              (every? #(= 'Bool (second %)) (:pairs (b/info n))))
+         (try (b/check-finite-conforms! n)
+              (catch Throwable _ (b/prove-conforms! n [])))
+         :else (b/prove-conforms! n []))
        (catch Throwable t
          (let [{:keys [pairs codecs]} (b/info n)
                pairs (mapv (fn [[p ty]] [p ty]) pairs)]

@@ -341,7 +341,10 @@
     (cond-> {:property (:name p) :formula (:form p) :verdict verdict
              :fairness (mapv (fn [f] [(:kind f) (:form f)]) (lv/fairness e p))
              :search (lv/law-name gname p)
-             :obligations (vec (for [[l r] (map vector (:laws pl) rs)] {:law (:name l) :status (:status r)}))
+             :obligations (vec (for [[l r] (map vector (:laws pl) rs)]
+                                 (cond-> {:law (:name l) :status (:status r)}
+                                   ;; when the check took its laws to the kernel
+                                   (:kernel r) (assoc :kernel (get-in r [:kernel :status])))))
              :reasons (if (= :proved verdict) [] reasons)
              :routing (when pl (select-keys basis [:laws :capped]))}
       kernel (assoc :kernel kernel))))
@@ -353,8 +356,10 @@
          ", with no fairness")
        ": "
        (case verdict
-         :proved (str "proved by its ranking, " (count obligations) " obligations proved and the composition"
-                      " kernel-checked (" (:theorem kernel) ")")
+         :proved (str "proved by its ranking, " (count obligations) " obligations proved"
+                      (when (and (seq obligations) (every? #(= :kernel-checked (:kernel %)) obligations))
+                        " and kernel-checked")
+                      " and the composition kernel-checked (" (:theorem kernel) ")")
          :tested "no fair lasso breaks it in the states searched from each input: tested, not proved"
          :violated "broken by a fair lasso (the law's run)"
          :unproved "unproved")

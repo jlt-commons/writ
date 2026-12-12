@@ -872,19 +872,24 @@
         (union-of st (map-indexed (fn [i a] [(guard i) (if (kind/literal-type? a) (lit-value st a) (var-value st facts a tenv v))])
                                   as))))))
 
-(defn- coll-var-value
-  "var-value, for a type that is a list, a choice, or a data type."
+(defn- headed-var-value
+  "var-value, for a type `(Head ...)`: a tuple, a choice or an optional, or
+  nil when the head is none of those."
+  [st facts ty tenv v]
+  (case (first ty)
+    ;; writ draws a tuple as a vector, and its shape test asks for one
+    Tuple {:vec (mapv #(var-value st facts % tenv v) (rest ty)) :kind :vector}
+    Or (when (next ty) (or-var-value st facts ty tenv v))
+    ;; a T or nil
+    Opt (when (= 2 (count ty))
+          (let [c (fresh! st :bool)]
+            (union-of st [[c {:nil true}] [[:not c] (var-value st facts (second ty) tenv v)]])))
+    nil))
+
+(defn- other-var-value
+  "var-value, for a vector, list, map or set type, or a data type."
   [st facts ty tenv v]
   (cond
-    ;; writ draws a tuple as a vector, and its shape test asks for one
-    (and (seq? ty) (= 'Tuple (first ty)))
-    {:vec (mapv #(var-value st facts % tenv v) (rest ty)) :kind :vector}
-    (and (seq? ty) (= 'Or (first ty)) (next ty))
-    (or-var-value st facts ty tenv v)
-    ;; a T or nil
-    (and (seq? ty) (= 'Opt (first ty)) (= 2 (count ty)))
-    (let [c (fresh! st :bool)]
-      (union-of st [[c {:nil true}] [[:not c] (var-value st facts (second ty) tenv v)]]))
     ;; a vector of unknown length: opaque, but known to be a vector, so
     ;; (vector? v) is true of it and a law that only passes it along is
     ;; decided without its elements; reading them gives up, as for Any
@@ -903,6 +908,12 @@
     (and (symbol? ty) (get-in tenv [ty :ctors]) (empty? (:params (get tenv ty))))
     (data-var-value st facts ty tenv v)
     :else (give-up! (str "a variable `" v "` of type " (pr-str ty)))))
+
+(defn- coll-var-value
+  "var-value, for a type that is a list, a choice, or a data type."
+  [st facts ty tenv v]
+  (or (when (seq? ty) (headed-var-value st facts ty tenv v))
+      (other-var-value st facts ty tenv v)))
 
 (defn var-value
   "The value of a variable of type ty: fresh solver variables, and the
