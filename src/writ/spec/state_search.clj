@@ -1,0 +1,207 @@
+(ns writ.spec.state-search
+  "The breadth-first search of every state a behaviour spec's runs reach (writ.spec.env-run
+  /search calls it): explicit-state, untrusted, as proof search is.  A node is [step value
+  monitor], the monitor a pattern's state (nil without one); a move is {:ps [position ..]
+  :to [step value] | nil}.
+
+  Over #103's search it adds what a model checker needs, translated from Veil's concrete
+  model checker (Apache-2.0, Veil/Core/Tools/ModelChecker/Interface.lean and
+  Concrete/Core.lean, by way of quint's `--state-constraints` and `--max-steps`):
+
+    :starts       several initial states, Veil's initStates (else :entry and :x)
+    :constraint   (fn [step value]) a state constraint: a state it is false of is neither
+                  explored nor kept, nor are its successors (Veil's
+                  restrictSystemByStateConstraints; quint's --state-constraints)
+    :max-steps    the depth bound (Veil's reachedDepthBound, quint's --max-steps): a state
+                  that many moves from a start is kept but not expanded; when one of them
+                  has a successor not seen, the search says so (:bounded)
+    :key          (fn [value]) the key a value is told apart by (default the value): two
+                  states are one when their steps, keys and monitors are equal
+    :graph?       keep the graph: every node, its depth, and the moves between them
+
+  The result's :stats are Veil's metrics: :distinct-states, :states-found (the successors
+  generated, before deduplication; Veil's statesFound), :diameter (the completed depth),
+  :constrained (successors a constraint dropped).")
+
+(defn- node-key
+  "The key node [s v st] is told apart by."
+  [key [s v st]]
+  [s (key v) st])
+
+(defn path-to
+  "The positions of the run to the node keyed k, from parents ({k [prev-k ps]}): the start's
+  positions, then each move's."
+  [parents k start-ps]
+  (loop [n k acc ()]
+    (let [[prev ps] (get parents n)]
+      (if prev
+        (recur prev (concat ps acc))
+        (vec (concat (get start-ps n) acc))))))
+
+(defn- adv
+  "Monitor st after position pos, as ctx's :advance makes it."
+  [{:keys [advance]} st pos]
+  (if advance (advance st pos) st))
+
+(defn- pending-loop
+  "A loop of node keys, each one whose open window counts if the run stays there forever
+  (leads-to, once): what is left of the pending nodes once those with no pending successor
+  are taken away, again and again, is a loop or leads to one."
+  [{:keys [pending?]} succs ks]
+  (let [pend (set (filter (fn [k] (pending? (nth k 2))) ks))
+        core (loop [s pend]
+               (let [s' (set (filter (fn [n] (some s (keys (get succs n)))) s))]
+                 (if (= s' s) s (recur s'))))]
+    (when (seq core)
+      (loop [n (first (sort-by pr-str core)), seen []]
+        (if-let [i (first (keep-indexed (fn [i m] (when (= m n) i)) seen))]
+          (subvec seen i)
+          (recur (first (sort-by pr-str (filter core (keys (get succs n))))) (conj seen n)))))))
+
+(defn- stats [{:keys [parents found constrained depth-done]}]
+  {:distinct-states (count parents) :states-found found :diameter depth-done :constrained constrained})
+
+(defn- violated
+  "The violation of a search at node key k, ps the positions past it."
+  [{:keys [start-ps]} {:keys [parents]} k ps]
+  {:verdict :violated :positions (into (path-to parents k start-ps) ps)})
+
+(defn- verdict-at
+  "The search's verdict at node [s v st] (key k), whose moves are ms, before any move from it:
+  found, deadlocked, a run that ends badly; else nil."
+  [{:keys [goal wait? p end-bad?] :as ctx} sch k [s v st] ms]
+  (cond
+    (and goal (not= :stuck ms) (goal s v ms))
+    {:verdict :found :positions (path-to (:parents sch) k (:start-ps ctx)) :key k}
+    (= :stuck ms) nil
+    (and (empty? ms) (wait? s) (not p) (not goal) (not (:graph? ctx)))
+    (assoc (violated ctx sch k []) :deadlock s)
+    (and (empty? ms) p (end-bad? st))
+    (assoc (violated ctx sch k []) :deadlock (when (wait? s) s))))
+
+(defn- bad-move
+  "The positions of the first of steps ([ps to st']) that breaks the pattern, a move that
+  stays bad or ends the run with it bad."
+  [{:keys [p bad? end-bad?]} steps]
+  (when p
+    (first (for [[ps to st'] steps
+                 :when (if to (bad? st') (end-bad? st'))]
+             ps))))
+
+(defn- kept?
+  "Does the state a move reaches pass the state constraint?"
+  [{:keys [constraint]} [s v]]
+  (or (nil? constraint) (boolean (constraint s v))))
+
+(defn- expanded
+  "Search state sch after node (key k, depth d)'s moves ms are taken, or {:result r} for a
+  violation."
+  [{:keys [key max-steps graph?] :as ctx} sch k [_ _ st] ms]
+  (let [d (get-in sch [:depth k])
+        steps (for [{:keys [ps to]} ms] [ps to (reduce #(adv ctx %1 %2) st ps)])]
+    (if-let [bad (bad-move ctx steps)]
+      {:result (violated ctx sch k bad)}
+      (let [nodes (for [[ps to st'] steps :when to] [(conj (vec to) st') ps])
+            kept (filter #(kept? ctx (first %)) nodes)
+            via (into {} (for [[n ps] kept] [(node-key key n) ps]))
+            ;; [key node] of each node first reached here, once each
+            fresh (vec (into (array-map) (for [[n] kept :let [nk (node-key key n)]
+                                               :when (not (contains? (:parents sch) nk))]
+                                           [nk n])))
+            stop? (and max-steps (>= d max-steps))]
+        (cond-> (-> sch
+                    (update :found + (count nodes))
+                    (update :constrained + (- (count nodes) (count kept)))
+                    (update :todo pop))
+          stop? (cond-> (seq fresh) (assoc :bounded true))
+          (not stop?) (-> (update :todo into (map first fresh))
+                          (update :parents into (for [[nk] fresh] [nk [k (get via nk)]]))
+                          (update :depth into (for [[nk] fresh] [nk (inc d)]))
+                          (update :nodes into fresh))
+          graph? (assoc-in [:succs k] (into {} (for [[n ps] kept] [(node-key key n) ps])))
+          (not graph?) (assoc-in [:succs k] via)
+          true (update :depth-done max d))))))
+
+(defn- searched-all
+  "The verdict once every state is seen: a loop that keeps leads-to or once waiting violates
+  it, else it holds."
+  [{:keys [p start-ps] :as ctx} {:keys [parents succs]}]
+  (if-let [cyc (and p (contains? #{:leads-to :once} (:kind p))
+                    (pending-loop ctx succs (keys parents)))]
+    (let [pre (path-to parents (first cyc) start-ps)
+          loop-ps (vec (mapcat (fn [[a b]] (get-in succs [a b]))
+                               (partition 2 1 (conj cyc (first cyc)))))]
+      ;; the run: to the loop's first state, then round it forever
+      {:verdict :violated :positions (into pre loop-ps) :loop (count pre)})
+    {:verdict :holds}))
+
+(defn- finish
+  "Result r of a search in state sch, with its stats and, asked for, its graph.  :states
+  counts the states [step value] apart from the monitor's."
+  [{:keys [graph?]} sch r]
+  (cond-> (assoc r :states (count (distinct (map #(subvec % 0 2) (keys (:parents sch))))) :stats (stats sch))
+    (:bounded sch) (assoc :bounded true)
+    graph? (assoc :graph (select-keys sch [:nodes :parents :succs :depth :stuck]))))
+
+(defn- explore
+  "Search from search state sch to the end."
+  [{:keys [moves cap] :as ctx} sch]
+  (loop [sch sch]
+    (if-let [k (peek (:todo sch))]
+      (let [[s v :as node] (get (:nodes sch) k)
+            ms (moves s v)]
+        (if (> (count (:parents sch)) cap)
+          (finish ctx sch {:verdict :open :why (str "more than " cap " states") :cap cap})
+          (if-let [r (verdict-at ctx sch k node ms)]
+            (finish ctx sch r)
+            (if (= :stuck ms)
+              (recur (-> sch (update :todo pop) (update :stuck (fnil conj []) k)))
+              (let [nxt (expanded ctx sch k node ms)]
+                (if (:result nxt) (finish ctx sch (:result nxt)) (recur nxt)))))))
+      (finish ctx sch (searched-all ctx sch)))))
+
+(def max-states
+  "The most states a search explores before it gives up."
+  20000)
+
+(defn search
+  "Every state a run reaches, breadth first.  opts: :moves (fn [step x] [{:ps [position ..]
+  :to [step x'] | nil}] or :stuck), :wait? (fn [step]), :entry and :x or :starts [[step x]
+  ..], and the monitor of a pattern, if any: :p, :init-st, :advance (fn [st position]),
+  :bad? and :end-bad? (fns of a monitor state), :pending? (a state whose open window a loop
+  keeps open); :goal, :constraint, :max-steps, :max-states, :key and :graph? (see the
+  namespace doc).  Returns
+
+    {:verdict :holds}
+    {:verdict :violated :positions [..] :loop i? :deadlock s?}
+    {:verdict :found :positions [..] :key k}  the first state :goal holds of
+    {:verdict :open :why msg}                 past :max-states, or a move it cannot take
+
+  each with :states, :stats and, past :max-steps, :bounded; with :graph?, :graph {:nodes
+  {k node} :parents {k [prev-k positions]} :succs {k {k' positions}} :depth {k d} :stuck
+  [k]}.  With :graph? a wait step where nothing is enabled is kept, not reported: the
+  caller reads deadlocks off the graph."
+  [{:keys [entry x starts init-st bad?] :as opts}]
+  (let [key (or (:key opts) identity)
+        starts (or starts [[entry x]])
+        ctx (assoc opts :key key :cap (or (:max-states opts) max-states))
+        roots (for [[s x] starts
+                    :let [ps [{:kind :step :step s :v x}]
+                          st (reduce #(adv ctx %1 %2) init-st ps)]]
+                [[s x st] ps])
+        kept (filter #(kept? ctx (first %)) roots)
+        ks (mapv #(node-key key (first %)) kept)
+        sch {:todo (into clojure.lang.PersistentQueue/EMPTY (distinct ks))
+             :parents (into {} (for [k ks] [k nil]))
+             :nodes (into {} (map (fn [k [n]] [k n]) ks kept))
+             :depth (into {} (for [k ks] [k 0]))
+             :succs {} :found (count roots) :constrained (- (count roots) (count kept)) :depth-done 0}
+        ctx (assoc ctx :start-ps (into {} (map (fn [k [_ ps]] [k ps]) ks kept)))]
+    (if-let [[k] (first (filter (fn [[_ [[_ _ st]]]] (and bad? (bad? st))) (map vector ks kept)))]
+      (finish ctx sch {:verdict :violated :positions (get (:start-ps ctx) k)})
+      (try
+        (explore ctx sch)
+        (catch clojure.lang.ExceptionInfo ex
+          (if (:writ.spec.env-run/open (ex-data ex))
+            (finish ctx sch {:verdict :open :why (ex-message ex)})
+            (throw ex)))))))
