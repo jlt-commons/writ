@@ -22,7 +22,10 @@
             [writ.spec-demo.quint-semaphore-unfinished-spec]
             [writ.spec-demo.quint-semaphore-broken-spec]
             [writ.spec-demo.quint-token-spec]
-            [writ.spec-demo.quint-token-alone-spec]))
+            [writ.spec-demo.quint-token-alone-spec]
+            [writ.spec-demo.inv-route-spec]
+            [writ.spec-demo.inv-route-extra-spec]
+            [writ.spec-demo.inv-route-vars-spec]))
 
 (def ^:private n (atom 0))
 
@@ -181,3 +184,38 @@
         (is (false? (get st 'stopped))))))
   (testing "strengthened by an existential, inductive"
     (is (:ok (check 'writ.spec-demo.quint-token-spec)))))
+
+(deftest the-verdict-rests-on-the-routing
+  ;; induction over the graph says something of the code only if the code takes the
+  ;; graph's transitions and no other, and changes the vars only in its steps
+  (testing "obligations all proved, a routing law only tested: at most tested"
+    (let [r (check 'writ.spec-demo.inv-route-spec)
+          s (summary r 'positive)]
+      (is (every? #(= :proved (:status %)) (:obligations s)))
+      (is (= :tested (:verdict s)))
+      (is (some #{'inv-route:bump} (map :law (get-in s [:routing :laws]))))
+      (is (re-find #"inv-route:bump is tested" (str/join (get-in s [:routing :capped]))))
+      (testing "with the routing laws proved too, proved"
+        (let [e (get @spec/registry 'writ.spec-demo.inv-route-spec)
+              proved (mapv #(assoc % :status :proved) (:laws r))
+              {:keys [summaries]} (ind/results-with 'writ.spec-demo.inv-route-spec e proved {})]
+          (is (= :proved (:verdict (first summaries))))))
+      (testing "a routing law failed: unproved"
+        (let [e (get @spec/registry 'writ.spec-demo.inv-route-spec)
+              rs (mapv #(cond-> (assoc % :status :proved)
+                          (= 'inv-route:bump (:law %)) (assoc :status :failed))
+                       (:laws r))
+              {:keys [summaries]} (ind/results-with 'writ.spec-demo.inv-route-spec e rs {})]
+          (is (= :unproved (:verdict (first summaries))))))))
+  (testing "code that takes a transition the graph lacks fails the check, never proved"
+    (let [r (check 'writ.spec-demo.inv-route-extra-spec)]
+      (is (false? (:ok r)))
+      (is (not-any? #(= :proved (:verdict %)) (:invariants r)))))
+  (testing "a driver that updates a var between the steps: unproved, whatever the obligations"
+    (let [r (check 'writ.spec-demo.inv-route-vars-spec)
+          s (summary r 'even-total)
+          e (get @spec/registry 'writ.spec-demo.inv-route-vars-spec)
+          proved (mapv #(assoc % :status :proved) (:laws r))]
+      (is (= :unproved (:verdict s)))
+      (is (re-find #"`go` updates `total` outside the steps" (str/join (:unstated s))))
+      (is (= :unproved (:verdict (first (:summaries (ind/results-with 'writ.spec-demo.inv-route-vars-spec e proved {})))))))))

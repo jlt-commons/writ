@@ -148,7 +148,7 @@
   {:path "src/writ/spec/behaviour_graph.clj"
    :sha256 "bc062bfc3e7e77af630a244f94bd40861ff5844a5af67ec03ecc8b077d4c4ae7"}
   {:path "src/writ/spec/behaviour_induction.clj"
-   :sha256 "8de57bb4b42861f7425562078c688f0b7bf759cd8117a4083cc5cc058d8c5496"}
+   :sha256 "e70eff2172441c5a0fbf361d832f6a57ec853ad6976deda471038e4ef0f6752d"}
   {:path "src/writ/spec/behaviour_join.clj"
    :sha256 "24589bd3b63866833bd4294c605f62759a10d19a4033998194f5633d815450d8"}
   {:path "src/writ/spec/behaviour_plan.clj"
@@ -162,7 +162,7 @@
   {:path "src/writ/spec/behaviour_split.clj"
    :sha256 "c9ac657fc576fa6607303a30b9a099dbd029246832aa63a4d350fe716540d7a0"}
   {:path "src/writ/spec/behaviour_vars.clj"
-   :sha256 "cc251fe8227fb4a1799e9883cc5cd19ff5b2cec55814d6f45a23e5ab719daedf"}
+   :sha256 "e84910735124506ff6c8a41062eda4fdaec2aa8d84b3b24ac7b1328cd7c68f84"}
   {:path "src/writ/spec/calls.clj"
    :sha256 "516a392f9cee6f290963ac9e9c780dd096036ef0bb5de668e4c33692a25112e9"}
   {:path "src/writ/spec/check.clj"
