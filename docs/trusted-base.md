@@ -100,13 +100,28 @@ The manifest covers these parts of an end-to-end code claim:
   `:all-moves?`, its moves per state in turn), and a successor it missed
   would let a broken temporal property pass as tested. The certificate is
   trusted: it states #104's obligations for the invariant strengthened by
-  membership in R (`behaviour-induction/obligation-prop` with `:domain`,
-  an `every?` over a quoted chunk of R's states, or `:vars`, the vars fixed
-  at their initial values for the first step's law), and the chunks of one
-  transition must together cover R at its source, or the kernel's `holds%`
-  would rest on obligations the laws do not state. Membership is Clojure's
-  `=` as the CljM model has it; the search keys states finer than `=`
-  (`state-key`), so it never drops a representation the code reaches. An
+  membership in R (`behaviour-induction/obligation-prop` with
+  `:domain-form`, an `every?` over a block of R, or `:vars`, the vars fixed
+  at their initial values for the first step's law). R at a position is
+  one value, a vector of blocks, held by a var of `writ.spec.model-states`
+  (pinned) marked `:writ.lean.clj-model.literal/shared`; the laws name the
+  var, and the model defines its value once as a kernel constant,
+  `CljM.lit.<sha256>`, that every law reads (`writ.lean.clj-model.literal`,
+  pinned: it writes the value's `CljM.V` term directly, which must be the
+  term `encode` elaborates to; `clj_model_literal_test` checks the two are
+  definitionally equal). The law for block i of a transition states that R
+  has nb blocks (`count-form`) and ranges over `(range (count block))`, so
+  the kernel checks that the law covers its whole block and that R has nb
+  of them. What stays in Clojure: that a transition has one law for each
+  block 0 .. nb-1 (`model-check/coverage-problems`, `model-states/covers?`),
+  and that each law is the obligation its theorem stands for in `holds%`
+  (the law/hypothesis link, as before). Membership is Clojure's `=` as the
+  CljM model has it: the block laws test it with `model-states/same?`,
+  which the translator models as `CljM.eqS`, `CljM.eq` with a structural
+  fast path (`CljM.ident`, true only for the same term with no double and
+  no seq of unknown order in it; `clj_model_same_test` checks it answers
+  as `CljM.eq` on every pair it tries); the search keys states finer than
+  `=` (`state-key`), so it never drops a representation the code reaches. An
   env parameter's constant set is written into the law as the literal of
   its items (`behaviour-env/transition-form` takes a quoted literal as its
   items), which must be the items the search drew. For this,
@@ -116,8 +131,12 @@ The manifest covers these parts of an end-to-end code claim:
   public for the search. `writ.spec.check` runs the certificate's laws in
   place of the induction's for such a spec and does not call them vacuous
   for not calling the target (`checked-law`); `writ.lean.clj-model.laws`
-  takes a binder-free certificate law, decided by evaluation, to the kernel,
-  trying `rfl` (kernel reduction) before the usual script. The verdict rests
+  takes a binder-free certificate law, decided by evaluation, to the kernel
+  as `f.conforms` with the proof `Eq.refl` (`boundary/check-closed-conforms!`,
+  pinned): the kernel reduces the law once, as Lean's `by decide` leaves a
+  closed Bool equation to it, where the `rfl` tactic reduced it, then the
+  extracted proof was checked twice more; no `f.spec` is derived. A law the
+  kernel rejects falls back to the usual script. The verdict rests
   on the routing laws exactly as the induction's does, and a search started
   from given `:inputs` is at most tested, since it says nothing of the first
   step's other inputs. `writ.spec.report` no longer lists a kernel-checked

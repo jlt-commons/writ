@@ -5,6 +5,8 @@
             [writ.spec :as spec]
             [writ.spec.model-check :as mc]
             [writ.spec.model-search :as ms]
+            [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-induction :as ind]
             [writ.spec-demo.two-phase-bug-mc-spec]
             [writ.spec-demo.counter-mc-spec]
             [writ.spec-demo.counter-mc-bounded-spec]
@@ -43,6 +45,31 @@
     (is (= :kernel-checked (get-in s [:kernel :status])))
     (testing "a law decided on particular values is not called tested"
       (is (not (re-find #"only tested them \([^)]*\): [^\n]*#model" (:message r)))))))
+
+;; the certificate of the bounded counter with R in blocks of `chunk` states
+(defn- counter-certificate [chunk]
+  (let [sn 'writ.spec-demo.counter-mc-bounded-spec
+        e (:e (ms/machine sn))
+        e (update e :behaviour-model-checks (fn [cs] (conj (vec (butlast cs)) (assoc (last cs) :chunk chunk))))
+        g (mc/search sn e)]
+    (mc/certificate (assoc (bh/law-ctx e) :spec-ns sn) (first (ind/invariants e)) g)))
+
+(deftest every-law-reads-one-shared-r-and-covers-its-block
+  (let [c (counter-certificate 2)
+        {:keys [nb laws]} (first (filter :nb (:transitions c)))
+        refs (fn [law] (set (re-seq #"writ\.spec\.model-states\.r/r\d+" (pr-str (:prop law)))))]
+    (testing "R in blocks: a law per block, each stating R's count of blocks"
+      (is (< 1 nb))
+      (is (= (range nb) (map :block laws)))
+      (is (every? #(re-find (re-pattern (str "\\(clojure.core/= " nb " \\(clojure.core/count ")) (pr-str (:prop %))) laws)))
+    (testing "the laws name one var for R"
+      (is (= 1 (count (into #{} (mapcat refs) laws)))))
+    (is (empty? (mc/coverage-problems c)))
+    (testing "a block left without its law, or with two, is a coverage problem"
+      (let [drop1 (update-in c [:transitions] (fn [ts] (mapv #(if (:nb %) (update % :laws (comp vec rest)) %) ts)))
+            twice (update-in c [:transitions] (fn [ts] (mapv #(if (:nb %) (update % :laws (fn [ls] (conj ls (first ls)))) %) ts)))]
+        (is (seq (mc/coverage-problems drop1)))
+        (is (seq (mc/coverage-problems twice)))))))
 
 (deftest a-certificate-that-is-not-closed-fails
   (let [g (mc/search 'writ.spec-demo.counter-mc-bounded-spec

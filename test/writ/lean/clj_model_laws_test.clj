@@ -124,6 +124,30 @@
     (is (= :not-checked (:kernel r)))
     (is (= :script-failed (:reason r)))))
 
+(deftest a-closed-law-is-decided-by-the-kernel-alone
+  (testing "a closed law that holds: one theorem, conforms, by Eq.refl"
+    (let [r (check 'closed-true (list '= (list (f 'add) 2 3) 5))]
+      (is (= :checked (:kernel r)) (pr-str r))
+      (is (= 1 (count (:theorems r))))))
+  (testing "a closed law that does not hold is not checked"
+    (let [r (check 'closed-false (list '= (list (f 'add) 2 3) 6))]
+      (is (= :not-checked (:kernel r)))
+      (is (= :script-failed (:reason r))))))
+
+(def shared-r
+  "A shared value, as the model checker's reachable set is (writ.spec.model-states)."
+  [[0 1 2] [3 4]])
+(alter-meta! #'shared-r assoc :writ.lean.clj-model.literal/shared true)
+
+(deftest a-shared-value-is-one-constant-the-laws-read
+  (let [q 'writ.lean.clj-model-laws-test/shared-r
+        r1 (check 'shared-1 (list '= 4 (list 'nth (list 'nth q 1) 1)))
+        r2 (check 'shared-2 (list 'every? 'int? (list 'nth q 0)))
+        r3 (check 'shared-3 (list '= 5 (list 'nth (list 'nth q 1) 1)))]
+    (is (= [:checked :checked :not-checked] (map :kernel [r1 r2 r3])))
+    (testing "the value is a constant of its own, defined once"
+      (is (= 1 (count (filter #(re-matches #"CljM\.lit\.[0-9a-f]+" (str (:name %))) (env/all-constants (writ.lean.core/env)))))))))
+
 (deftest a-law-past-its-budget-is-not-checked
   (let [r (check 'slow (list 'forall '[xs (List Nat)] (list '= (list 'count (list (f 'double-all) 'xs)) '(count xs)))
                  {} {:budget-ms 1})]
