@@ -77,6 +77,8 @@
    :sha256 "7effe9e0d50fab37f8f5917be4c442f0ff09deb080b840f4945f420a459b0b9b"}
   {:path "src/writ/lean/reachable.clj"
    :sha256 "0058910d3671abf28e5d1e2e50a087574be9d9101f4cb414c8822039b8ef0dbb"}
+  {:path "src/writ/lean/temporal.clj"
+   :sha256 "0"}
   {:path "src/writ/loop.clj"
    :sha256 "3a96035a51359c9fa68c539e14bec6741ddcb931f2179779d3ae9dd343333e36"}
   {:path "src/writ/lower.clj"
@@ -185,6 +187,12 @@
    :sha256 "84f856dd6ef80c66978eec7d05d2a96eceae9ebd88df6b649f856dee783f2f75"}
   {:path "src/writ/spec/laws.clj"
    :sha256 "8160dd5db022cc40f3b585585adb06041d7b01786b8474c0b0d9885d3a7cd22d"}
+  {:path "src/writ/spec/liveness.clj"
+   :sha256 "0"}
+  {:path "src/writ/spec/liveness_forms.clj"
+   :sha256 "0"}
+  {:path "src/writ/spec/liveness_rank.clj"
+   :sha256 "0"}
   {:path "src/writ/spec/obligations.clj"
    :sha256 "6f34fa0afede40309493c27e95ee04844df84b4b32e1cb8bf3fe138fb9f588de"}
   {:path "src/writ/spec/outcomes.clj"

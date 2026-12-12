@@ -29,3 +29,14 @@ writ.spec.behaviour-induction follows Quint's counterexample-to-induction
 reporting. The demos test/writ/spec_demo/quint_lock*, quint_semaphore* and quint_token*
 translate Quint's testFixture/veil/lock.qnt, semaphore.qnt and token.qnt to
 Clojure.
+
+writ.lean.temporal ports Quint's temporal library and liveness rules
+(lean/Quint/Temporal.lean and Liveness.lean, https://github.com/informalsystems/quint,
+Copyright 2022 Informal Systems, Apache License 2.0), Lentil's wf1_inv,
+leads_to_by_rank and eventually_of_leads_to_not as Quint carries them, and
+writ.spec.liveness follows Quint's fairness semantics and its Veil backend's
+lasso convention (src/veilItf.ts). The demos test/writ/spec_demo/quint_kettle*,
+quint_leads*, quint_fairness*, quint_weak_fairness*, quint_strong_fairness* and
+quint_counter* translate Quint's testFixture/veil/kettle.qnt, fairness.qnt and
+counter.qnt, testFixture/apalache/tlcLeadsTo.qnt, and
+examples/language-features/weakFairness.qnt and strongFairness.qnt to Clojure.

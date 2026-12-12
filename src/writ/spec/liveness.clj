@@ -192,36 +192,53 @@
 
 ;; --- strongly connected components and fair ones -------------------------------------------
 
+(defn- tarjan-visit
+  "Tarjan's state t with node n entered: indexed, on the stack."
+  [t n]
+  (let [i (:counter t)]
+    (-> t (assoc-in [:index n] i) (assoc-in [:low n] i) (update :counter inc)
+        (update :stack conj n) (update :on conj n))))
+
+(defn- tarjan-close
+  "Tarjan's state t once node n's successors are done: its component popped when n is its
+  root (found from root r)."
+  [t n r]
+  (if (= (get-in t [:low n]) (get-in t [:index n]))
+    (let [st (:stack t)
+          i (loop [i (dec (count st))] (if (= (nth st i) n) i (recur (dec i))))
+          c (subvec st i)]
+      (-> t (assoc :stack (subvec st 0 i)) (update :on #(reduce disj % c)) (update :out conj [r c])))
+    t))
+
+(defn- tarjan-from
+  "Tarjan's state t with the search from root r done, iteratively: work holds [node
+  successors-left] frames."
+  [t r succs keep]
+  (let [frame (fn [n] [n (filterv keep (succs n))])]
+    (loop [t (tarjan-visit t r) work [(frame r)]]
+      (if-let [[n ws] (peek work)]
+        (if-let [w (first ws)]
+          (let [work (conj (pop work) [n (subvec ws 1)])]
+            (cond (not (contains? (:index t) w)) (recur (tarjan-visit t w) (conj work (frame w)))
+                  ((:on t) w) (recur (update-in t [:low n] min (get-in t [:index w])) work)
+                  :else (recur t work)))
+          (let [work (pop work)
+                t (tarjan-close t n r)
+                t (if-let [[p] (peek work)] (update-in t [:low p] min (get-in t [:low n])) t)]
+            (recur t work)))
+        t))))
+
 (defn sccs
   "The strongly connected components of the graph succs (node -> [node]) restricted to
   keep, from roots in order, as Tarjan's search completes them: [[root component] ..],
   root the root whose search found it."
   [roots succs keep]
-  (let [index (atom {}) low (atom {}) on (atom #{}) stack (atom []) out (atom []) counter (atom 0)]
-    (doseq [r roots :when (and (keep r) (not (contains? @index r)))]
-      (let [visit (fn [n]
-                    (swap! index assoc n @counter) (swap! low assoc n @counter) (swap! counter inc)
-                    (swap! stack conj n) (swap! on conj n)
-                    [n (filterv keep (succs n))])]
-        (loop [work [(visit r)]]
-          (when-let [[n ws] (peek work)]
-            (if-let [w (first ws)]
-              (let [work (conj (pop work) [n (subvec ws 1)])]
-                (cond (not (contains? @index w)) (recur (conj work (visit w)))
-                      (@on w) (do (swap! low update n min (@index w)) (recur work))
-                      :else (recur work)))
-              (let [work (pop work)]
-                (when (= (@low n) (@index n))
-                  (let [st @stack
-                        i (loop [i (dec (count st))] (if (= (nth st i) n) i (recur (dec i))))
-                        c (subvec st i)]
-                    (reset! stack (subvec st 0 i))
-                    (swap! on #(reduce disj % c))
-                    (swap! out conj [r c])))
-                (when-let [[p] (peek work)]
-                  (swap! low update p min (@low n)))
-                (recur work)))))))
-    @out))
+  (:out (reduce (fn [t r]
+                  (if (and (keep r) (not (contains? (:index t) r)))
+                    (tarjan-from t r succs keep)
+                    t))
+                {:index {} :low {} :on #{} :stack [] :out [] :counter 0}
+                roots)))
 
 (defn- taken-edge
   "A step of action a inside component cs (a set) that changes the state, [u edge], or nil."
@@ -257,6 +274,12 @@
 
 ;; --- the lasso ------------------------------------------------------------------------------
 
+(defn- path-to
+  "The edges from the start to node m, by parent (node -> [prev edge])."
+  [parent m]
+  (loop [m m acc ()]
+    (if-let [[prev ed] (get parent m)] (recur prev (cons ed acc)) (vec acc))))
+
 (defn- path
   "The edges of a shortest path in g from node a to one for which goal holds, through
   nodes keep holds of (a too): [edge ..] (empty when goal holds of a), or nil."
@@ -266,10 +289,10 @@
     (loop [q (conj clojure.lang.PersistentQueue/EMPTY a) parent {a nil}]
       (when-let [n (peek q)]
         (let [eds (filter #(and (keep (:to %)) (not (contains? parent (:to %)))) (get-in g [:succ n]))
-              parent (into parent (map (fn [ed] [(:to ed) [n ed]]) eds))]
-          (if-let [hit (first (filter #(goal (:to %)) eds))]
-            (loop [m (:to hit) acc ()]
-              (if-let [[prev ed] (get parent m)] (recur prev (cons ed acc)) (vec acc)))
+              parent (into parent (map (fn [ed] [(:to ed) [n ed]]) eds))
+              hit (first (filter #(goal (:to %)) eds))]
+          (if hit
+            (path-to parent (:to hit))
             (recur (into (pop q) (map :to eds)) parent)))))))
 
 (defn- loop-edges
@@ -281,7 +304,7 @@
              (let [p (path g cur target-pred in?)]
                [(into acc p) (if (seq p) (:to (peek p)) cur)]))
         [acc cur] (reduce (fn [st [u ed]]
-                            (let [[acc cur] (go st #(= u %))]
+                            (let [[acc _] (go st #(= u %))]
                               [(conj acc ed) (:to ed)]))
                           [[] c0] edges)
         visited (atom (into #{c0} (map :to acc)))

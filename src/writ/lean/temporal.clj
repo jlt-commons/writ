@@ -344,6 +344,45 @@
                       (list '=> (list 'forall '[n :- Nat] (list (sym G ".Next") 'th '(e n) '(e (+ n 1))))
                             fairness concl))))))
 
+(defn- by-position
+  "Tactics closing a goal over a state s by cases on its position, at p by (exact (f p))."
+  [ps f]
+  (let [pn (into {} (map-indexed (fn [i p] [p (sym "p" i)]) ps))]
+    [(list 'cases 's :with [(list 'mk 'pos 'v)
+                            (list* 'cases 'pos :with (for [p ps] [(list (pn p)) (list 'exact (f p))]))])]))
+
+(defn- sf-tactics
+  "SF's premise, hw0, weakened to WF's, hw, by wf_of_sf."
+  [G St]
+  (let [tl #(sym "Writ.TL." %)
+        En (list (sym G ".En") 'th)
+        D (list (sym G ".D") 'th)]
+    [(list 'have 'hw (list (tl "timp") St
+                           (list (tl "eventually") St (list (tl "always") St (list (tl "sp") St En)))
+                           (list (tl "always") St (list (tl "eventually") St (list (tl "act") St D)))
+                           'e 0)
+           := (list 'Writ.Liveness.wf_of_sf St En D 'e 0 'hw0))]))
+
+(defn- rank-tactics
+  "rank_wf's first two premises: no step raises the rank (a transition by its obligation,
+  a stutter keeps it), and a fair step that changes the state lowers it."
+  [ts fair ob]
+  (let [fair-ts (filter #(contains? fair %) (range (count ts)))]
+    ['(intro s s' hP hQ hns)
+     (list 'cases 'hns :with
+           ['(inl hst)
+            (list* 'cases 'hst :with
+                   (for [i (range (count ts))]
+                     [(list (sym "t" i) 'v 'v' 'h) (list 'exact (list (ob [:step i]) 'v 'v' 'hP 'hQ 'h))]))]
+           ['(inr heq) '(subst heq) '(right) '(exact (And.intro hP (Nat.le_refl _)))])
+     '(intro s s' hP hQ hd)
+     '(obtain [hf hne] := hd)
+     (if (seq fair-ts)
+       (list* 'cases 'hf :with
+              (for [i fair-ts]
+                [(list (sym "f" i) 'v 'v' 'h) (list 'exact (list (ob [:fair i]) 'v 'v' 'hP 'hQ 'h 'hne))]))
+       '(cases hf))]))
+
 (defn- live-theorem-form
   "G.live, by Quint's rules: the property's leads-to (◇q from ¬q ↝ q, □◇q from True ↝ q),
   :within's region by leads_to_mono, then rank_wf, its three premises split by cases on
@@ -351,55 +390,25 @@
   [G ps ts fair kind within? strong?]
   (let [{:keys [St Q Pk Rk m on-s]} (forms-ctx G kind within?)
         obs (obligation-forms G ps ts fair kind within?)
-        n (count obs)
         idx (into {} (map-indexed (fn [i [id]] [id i]) obs))
-        ob #(proj 'has (idx %) n)
-        Qs (on-s Q) Rs (on-s Rk) Ps (on-s Pk) ms (on-s m)
-        pn (into {} (map-indexed (fn [i p] [p (sym "p" i)]) ps))
-        by-pos (fn [k]
-                 [(list 'cases 's :with [(list 'mk 'pos 'v)
-                                         (list* 'cases 'pos :with
-                                                (for [p ps] [(list (pn p)) (list 'exact (list (ob [k p]) 'v 'hP 'hQ))]))])])
-        fair-ts (filter #(contains? fair %) (range (count ts)))]
+        ob #(proj 'has (idx %) (count obs))
+        Qs (on-s Q) Rs (on-s Rk) Ps (on-s Pk) ms (on-s m)]
     (list* 'a/theorem (sym G ".live") [] (live-form G kind strong?)
            (concat
              ['(intro th has e hn hw0)]
-             (when strong?
-               [(list 'have 'hw (list (sym "Writ.TL.timp") St
-                                      (list (sym "Writ.TL.eventually") St (list (sym "Writ.TL.always") St (list (sym "Writ.TL.sp") St (list (sym G ".En") 'th))))
-                                      (list (sym "Writ.TL.always") St (list (sym "Writ.TL.eventually") St (list (sym "Writ.TL.act") St (list (sym G ".D") 'th))))
-                                      'e 0)
-                      := (list 'Writ.Liveness.wf_of_sf St (list (sym G ".En") 'th) (list (sym G ".D") 'th) 'e 0 'hw0))])
+             (when strong? (sf-tactics G St))
              (case kind
                :leads-to []
                :eventually [(list 'apply (list 'Writ.Liveness.eventually_of_leads_to_not St Qs 'e 0))]
                :infinitely-often [(list 'apply (list 'Writ.Liveness.always_eventually_of_leads_to_true St Qs 'e 0))])
              (when within?
-               (concat [(list 'apply (list 'Writ.Liveness.leads_to_mono St Ps Rs Qs 'e 0))
-                        '(intro s hP)]
-                       [(list 'cases 's :with [(list 'mk 'pos 'v)
-                                               (list* 'cases 'pos :with
-                                                      (for [p ps] [(list (pn p)) (list 'exact (list (ob [:within p]) 'v 'hP))]))])]))
-             [(list 'apply (list 'Writ.Liveness.rank_wf St Rs Qs ms (list (sym G ".En") 'th) (list (sym G ".D") 'th) (list (sym G ".Next") 'th)))
-              ;; no step raises the rank: a step of a transition by its obligation, a stutter keeps it
-              '(intro s s' hP hQ hns)
-              (list 'cases 'hns :with
-                    ['(inl hst)
-                     (list* 'cases 'hst :with
-                            (for [i (range (count ts))]
-                              [(list (sym "t" i) 'v 'v' 'h) (list 'exact (list (ob [:step i]) 'v 'v' 'hP 'hQ 'h))]))]
-                    ['(inr heq) '(subst heq) '(right) '(exact (And.intro hP (Nat.le_refl _)))])
-              ;; a fair step that changes the state lowers it
-              '(intro s s' hP hQ hd)
-              '(obtain [hf hne] := hd)
-              (if (seq fair-ts)
-                (list* 'cases 'hf :with
-                       (for [i fair-ts]
-                         [(list (sym "f" i) 'v 'v' 'h) (list 'exact (list (ob [:fair i]) 'v 'v' 'hP 'hQ 'h 'hne))]))
-                '(cases hf))
-              ;; the fair action is enabled
-              '(intro s hP hQ)]
-             (by-pos :enabled)
+               (concat [(list 'apply (list 'Writ.Liveness.leads_to_mono St Ps Rs Qs 'e 0)) '(intro s hP)]
+                       (by-position ps (fn [p] (list (ob [:within p]) 'v 'hP)))))
+             [(list 'apply (list 'Writ.Liveness.rank_wf St Rs Qs ms (list (sym G ".En") 'th) (list (sym G ".D") 'th) (list (sym G ".Next") 'th)))]
+             (rank-tactics ts fair ob)
+             ;; the fair action is enabled
+             ['(intro s hP hQ)]
+             (by-position ps (fn [p] (list (ob [:enabled p]) 'v 'hP 'hQ)))
              ['(exact hn)
               (if strong? '(exact hw) '(exact hw0))]))))
 

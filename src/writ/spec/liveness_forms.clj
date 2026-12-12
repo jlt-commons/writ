@@ -52,6 +52,22 @@
 (defn- bad! [form x why]
   (throw (ex-info (str "`" (pr-str form) "`: " (pr-str x) " " why) {::bad x})))
 
+(declare parse-pred)
+
+(defn- parse-compound
+  "Compound state predicate x of property form, or nil when x is none."
+  [form x]
+  (let [[h a] (when (seq? x) x)
+        n (when (seq? x) (count x))]
+    (cond
+      (not (seq? x)) nil
+      (and (= 'or h) (> n 1)) {:or (mapv #(parse-pred form %) (rest x))}
+      (and (= 'and h) (> n 1)) {:and (mapv #(parse-pred form %) (rest x))}
+      (not= 2 n) nil
+      (= 'not h) {:not (parse-pred form a)}
+      (= 'enabled h) {:enabled (try (parse-action a) (catch clojure.lang.ExceptionInfo ex (bad! form a (ex-message ex))))}
+      (or (fn-form? a) (symbol? a)) {:pred a :of (parse-pred form h)})))
+
 (defn parse-pred
   "State predicate form x of property form as data: {:step s}, {:out o}, {:pred f},
   {:pred f :of p}, {:or [..]}, {:and [..]}, {:not p} or {:enabled action}."
@@ -61,14 +77,8 @@
     (and (keyword? x) (nil? (namespace x))) {:out x}
     (keyword? x) (bad! form x "is a step's outcome, a step from one state to the next; a property is over states")
     (fn-form? x) {:pred x}
-    (and (seq? x) (= 'or (first x)) (next x)) {:or (mapv #(parse-pred form %) (rest x))}
-    (and (seq? x) (= 'and (first x)) (next x)) {:and (mapv #(parse-pred form %) (rest x))}
-    (and (seq? x) (= 'not (first x)) (= 2 (count x))) {:not (parse-pred form (second x))}
-    (and (seq? x) (= 'enabled (first x)) (= 2 (count x)))
-    {:enabled (try (parse-action (second x)) (catch clojure.lang.ExceptionInfo ex (bad! form (second x) (ex-message ex))))}
-    (and (seq? x) (= 2 (count x)) (or (fn-form? (second x)) (symbol? (second x))))
-    {:pred (second x) :of (parse-pred form (first x))}
-    :else (bad! form x "is no state predicate: a step, an outcome in :out, (fn [v] ..), (e pred), (or ..), (and ..), (not ..) or (enabled a)")))
+    :else (or (parse-compound form x)
+              (bad! form x "is no state predicate: a step, an outcome in :out, (fn [v] ..), (e pred), (or ..), (and ..), (not ..) or (enabled a)"))))
 
 (defn parse-formula
   "Formula f as {:kind :eventually|:leads-to|:infinitely-often|:always :p :q}."

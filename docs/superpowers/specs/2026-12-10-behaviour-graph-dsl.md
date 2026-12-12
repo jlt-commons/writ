@@ -904,8 +904,48 @@ variables.
   inductive; with the keys of votes the participants it is) are ported.
 - *Not built.* Event guards and effects over `vars`; a search over specs
   with vars; `g:s:e:out` shape laws for events; composed or
-  kernel-checked event laws; fairness (writ-c7d.5); events at fork
+  kernel-checked event laws; events at fork
   branches; a driver-routed graph with wait steps. Filed under writ-c7d.
+
+**Fairness and liveness, as built** (writ.spec.liveness-forms,
+writ.spec.liveness, writ.spec.liveness-rank, writ.lean.temporal).
+`(fair :weak a)` and `(temporal name formula :fair .. :rank .. :within ..
+:via ..)`, and `:fair` on an `on` event. Translated from Quint, not
+designed afresh:
+
+| writ | source |
+|---|---|
+| `Writ.TL.*` (sp, act, always, eventually, leads_to) | lean/Quint/Temporal.lean |
+| `Writ.Liveness.eventually_of_leads_to_not`, `leads_to_by_rank`, `wf1_inv`, `leads_to_mono` | lean/Quint/Liveness.lean (Lentil's rules) |
+| `G.live` held to `holds_temporal%` shape and the three axioms | lean/Quint/Liveness.lean, Tests/TemporalProofs.lean |
+| WF/SF, ⟨A⟩_v needs s' ≠ s | Quint's `weakFair`/`strongFair` (TLA+) |
+| fair-lasso search: Tarjan SCCs, Emerson–Lei for SF | TLC, Veil's checker |
+| lasso `:loop` convention | src/veilItf.ts |
+
+Divergences, each forced by writ's shape: formulas are over state
+predicates and step relations, not arbitrary temporal formulas, so the
+rules are stated for those (`wf1_inv`'s premises at absolute indices);
+`or_and_implies` is not ported, cases on `Step`/`Fair` do its work;
+`wf_of_sf` and `always_eventually_of_leads_to_true` are added to get SF
+and infinitely-often from WF1; rank obligations range over a position's
+type with Quint's invariant `inv := True` (no reachability invariant
+yet); fairness is declared on the spec and per property rather than in
+the formula's antecedent; writ's `init` is a step, so a port declares
+`(fair :weak init)` where Quint's init is no step; Quint's state
+constraint (counter.qnt's `belowFive`) has no form, the search's 1000
+states per input bound it instead. The Dwyer-pattern `leads-to` of
+`writ.spec.temporal` is unchanged: the new forms live in `temporal`.
+
+- *Conformance.* kettle.qnt's lasso (kettle_lasso.out), tlcLeadsTo's
+  four verdicts and its lasso, fairness.qnt's three, fairness_proofs
+  (stepFairDone proved, noopFairDone refused), weakFairness and
+  strongFairness (SF holds, WF alone and WF of the sensor fail), and
+  counter.qnt (unbounded: tested within the bound, proved by a rank) are
+  writ tests (test/writ/liveness_test.clj, test/writ/lean/temporal_test.clj).
+- *Not built.* A rank writ finds itself; reachability invariants as the
+  rank's region; liveness over vars, forks, joins and nested specs; an
+  SF-specific rule (SF1), so a rank's helpful action is WF-used even when
+  declared strong (`wf_of_sf`). Filed under writ-c7d.
 
 ## Sources
 

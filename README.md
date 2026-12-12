@@ -1224,6 +1224,74 @@ that runs a thousand times is covered by one law per transition:
   (`safe`), semaphore (`mutex` by `freeWhenEmpty`) and ballot are ported
   this way (`test/writ/spec_demo/*_inv_spec.clj`).
 
+### Fairness and liveness: temporal
+
+`temporal` states what every behaviour eventually does, with TLA+'s
+meaning as Quint gives it: a behaviour is an infinite sequence of
+states (a step entered with a value, or an outcome in `:out` it ended
+in), each the one before's successor by a step's code or an `on` event,
+or the same state again. Any state may stutter forever unless fairness
+forbids it, so a property that needs progress names the fairness it
+assumes:
+
+```clojure
+(ns writ.spec-demo.quint-leads-rank-spec
+  (:require [writ.spec :refer [spec graph ann fair temporal]]))
+
+(spec writ.spec-demo.quint-leads-rank {:in {:n Int} :out {} :entry count-round})
+
+(graph
+  init {:ready tick}
+  tick {:next tick})
+
+(ann tick [{:n Int} -> Any])
+
+;; every property assumes these: WF of the init step
+(fair :weak init)
+
+(temporal zero-leads-to-two
+  (leads-to (fn [s] (= 0 (:n s))) (fn [s] (= 2 (:n s))))
+  ;; this one's own fairness: WF of a step, an event, or an or of them
+  :fair [[:weak (or init tick)]]
+  ;; and its proof: a rank, a natural number, that no step raises, that a
+  ;; step of :via lowers, within a region the behaviour stays in until q
+  :via (or init tick)
+  :within (fn [s] (contains? #{0 1} (:n s)))
+  :rank {init (fn [s] 2) tick (fn [s] (- 1 (:n s)))})
+```
+
+- Formulas: `(eventually q)`, `(leads-to p q)`, `(infinitely-often q)`
+  (or `(always (eventually q))`) and `(always p)`. A predicate is a step
+  (the run is at it), an outcome in `:out`, `(fn [s] ..)`, `(step pred)`,
+  `(or ..)`, `(and ..)`, `(not ..)` or `(enabled a)`.
+- Fairness is `:weak` (WF: an action enabled from some point on is taken
+  infinitely often) or `:strong` (SF: one enabled infinitely often is).
+  An action is a step (its code), an event `:e` (from any wait step),
+  `[step :e]`, or `(or a b ..)`. A step that leaves the state as it was
+  is no step of the action, so a no-op's fairness forces nothing. `(fair
+  :weak a)` holds for every property, and so does an event's own,
+  `{:when .. :by .. :fair :weak}` in its `on` map.
+- `g#temporal:name` searches every state the fair behaviours reach from
+  each input (each event with every value of its parameters), as TLC and
+  Veil's checker do. A fair lasso that breaks the property is a real
+  failure: the law's run is the lasso (`:meta {:source :search :kind
+  :lasso :reachable true}`, `:loop` the index of the state it returns
+  to). None, within the 1000 states searched from an input, leaves it
+  tested, never proved.
+- With `:rank` it is proved by Quint's rules (`wf1_inv`,
+  `leads_to_by_rank`, `eventually_of_leads_to_not`), one law per
+  obligation: `g#temporal:name:rank:t` and `:fair:t` per transition,
+  `:enabled:pos` per position, `:within:pos` when it gives a region. The
+  kernel checks that they make the property hold of every fair behaviour
+  (`writ.lean.temporal`), and it is `:proved` only when every obligation
+  is, and the routing laws it rests on, as an invariant's induction. The
+  report's `:temporals` gives each one's verdict: `:proved`, `:tested`,
+  `:violated` or `:unproved`, with the reasons.
+- What a rank cannot state leaves it unproved, saying why: a fork, join
+  or nested spec, a spec with vars, `(enabled a)` in its predicates, a
+  position with no type, no fairness, or several and no `:via`. The rank
+  ranges over every value of a position's type, not only reachable ones.
+
 ### Running the graph: writ.run
 
 `writ.run` is an executor for code that would rather not write routing.
