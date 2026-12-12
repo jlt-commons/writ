@@ -20,7 +20,9 @@
   once do not interfere: no branch of an `all` updates a var another branch reads or
   updates, and no step an `any` races updates a var (the losers run on).  Under those
   conditions the order the branches run in changes no var and no value, so the composed
-  laws' reading of the branches one after the other (writ.spec.behaviour) still holds.
+  laws' reading of the branches one after the other (writ.spec.behaviour) still holds.  A
+  law's predicate (an `at`, `ensures` or `when`, a temporal pattern's) may read the vars but
+  update none, as a Quint invariant may only read state variables.
 
   Laws.  Every law of the graph quantifies the vars as well, over their shapes, and sets
   them before it runs (writ.spec.vars/with-vars), so a law ranges over every state of the
@@ -113,17 +115,44 @@
     (keep #(try (find-var %) (catch Throwable _ nil)) fs)
     (keep identity [(var-of e step)])))
 
+(defn- flat-log
+  "The entries of state-source log `log`, those of every branch of a choice as well."
+  [log]
+  (mapcat (fn [[op x :as entry]] (if (= :alt op) (mapcat flat-log x) [entry])) log))
+
+(defn- path-updates
+  "{k n} of the most times each var is updated on one path through log, a call counting the
+  updates (callee v) gives of the fn it calls, and a choice its branch that updates it most."
+  [log callee]
+  (reduce (fn [acc [op x]]
+            (case op
+              :update (update acc x (fnil inc 0))
+              :call (merge-with + acc (callee x))
+              :alt (merge-with + acc (apply merge-with max {} (map #(path-updates % callee) x)))
+              acc))
+          {} log))
+
 (defn- fn-effects
-  "{var {:reads #{k} :updates {k n} :calls #{var} :unread why}} of each fn of touches."
+  "{var {:reads #{k} :log log :calls #{var} :unread why}} of each fn of touches."
   [refs touches]
   (into {} (for [f touches]
-             [f (try (let [{:keys [log]} (st/state-source f (find-source f) refs touches)]
-                       {:reads (set (for [[op k] log :when (= :read op)] k))
-                        :updates (frequencies (for [[op k] log :when (= :update op)] k))
-                        :calls (set (for [[op v] log :when (= :call op)] v))})
+             [f (try (let [{:keys [log]} (st/state-source f (find-source f) refs touches)
+                           flat (flat-log log)]
+                       {:reads (set (for [[op k] flat :when (= :read op)] k))
+                        :log log
+                        :calls (set (for [[op v] flat :when (= :call op)] v))})
                      (catch clojure.lang.ExceptionInfo x
                        {:unread (or (some-> (ex-data x) :why (str ": " (pr-str (:form (ex-data x)))))
                                     (ex-message x))}))])))
+
+(defn- updates-of
+  "{k n} of fn f of fx on its longest path, through the fns it calls (a call back into a fn
+  already on the way counts nothing more)."
+  ([fx f] (updates-of fx f #{}))
+  ([fx f on-way]
+   (if (contains? on-way f)
+     {}
+     (path-updates (get-in fx [f :log]) #(updates-of fx % (conj on-way f))))))
 
 (defn- mode-of
   "Quint's modes, of a step: :pure reads and updates no var, :view only reads, :action
@@ -175,8 +204,8 @@
                            unread (or (first (keep #(get-in fx [% :unread]) (sort-by str reach)))
                                       (state-beyond e roots))
                            eff {:reads (set (map by-key (mapcat #(get-in fx [% :reads]) reach)))
-                                :updates (apply merge-with + (map #(update-keys (get-in fx [% :updates]) by-key) reach))}
-                           eff (update eff :updates #(or % {}))]]
+                                :updates (update-keys (apply merge-with + {} (map #(updates-of fx %) (filter touches roots)))
+                                                      by-key)}]]
                  [step (cond-> (assoc eff :mode (mode-of eff)) unread (assoc :unread unread))])))))
 
 (defn outside-updates
@@ -288,6 +317,61 @@
            (str/join ", " (map #(str "`" % "`") clash))
            ", and one updates it: steps at once may share a var only to read it"))))
 
+(defn- fn-forms
+  "The (fn ...) forms in x, not those inside another."
+  [x]
+  (cond (and (seq? x) (contains? '#{fn fn*} (first x))) [x]
+        (coll? x) (mapcat fn-forms x)
+        :else nil))
+
+(defn- law-preds
+  "[[where (fn ...)] ..]: the predicates of e's step laws and temporal patterns."
+  [e]
+  (concat
+    (for [{:keys [kind all by] st :step} (:behaviour-step-laws e)
+          p (fn-forms (if by (vals by) [all]))]
+      [(str "`" (name kind) (when (symbol? st) (str " " st)) "`") p])
+    (for [pat (:behaviour-patterns e)
+          p (fn-forms (rest pat))]
+      [(str "`" (pr-str pat) "`") p])))
+
+(def ^:private update-ops
+  '#{swap! reset! swap-vals! reset-vals! vswap! vreset! alter commute ref-set})
+
+(defn- pred-updates
+  "The keys of the vars predicate p, read in spec-ns, updates, itself or through the fns it
+  calls; or, where writ cannot read what it does to them, :maybe when p names an update op."
+  [e spec-ns p]
+  (let [refs (refs-of e)
+        sns (the-ns (or spec-ns 'user))
+        roots (set (keep #(when (symbol? %) (let [v (try (ns-resolve sns %) (catch Throwable _ nil))]
+                                              (when (var? v) v)))
+                         (tree-seq coll? seq p)))
+        touches (st/touching (set (keys refs)) find-source roots)
+        fx (fn-effects refs touches)]
+    (try (let [{:keys [log]} (st/state-source nil {:form p :ns (ns-name sns)} refs touches)]
+           (set (keys (path-updates log #(updates-of fx %)))))
+         (catch clojure.lang.ExceptionInfo _
+           (when (some #(and (var? %) (= "clojure.core" (str (ns-name (:ns (meta %)))))
+                             (contains? update-ops (:name (meta %))))
+                       roots)
+             :maybe)))))
+
+(defn pred-errors
+  "A law of e whose predicate updates a var: as a Quint invariant may only read state
+  variables, a law may read the vars, not change them, for it runs while the law checks the
+  state it would change."
+  [spec-ns e]
+  (let [by-key (into {} (for [[v {:keys [key]}] (refs-of e)] [key (symbol (str (:name (meta v))))]))]
+    (for [[where p] (law-preds e)
+          :let [ups (pred-updates e spec-ns p)]
+          :when (seq ups)]
+      (str where " updates "
+           (if (= :maybe ups)
+             "the state in its predicate"
+             (str/join ", " (map #(str "`" % "`") (sort (map by-key ups)))))
+           ": a law may read the vars, not change them"))))
+
 (defn var-errors
   "Every static error of e's vars, run with the code's other static checks."
   [spec-ns e]
@@ -296,7 +380,7 @@
     (if (or (seq decl) (seq rel) (empty? (declared e)))
       (into decl rel)
       (let [fx (step-effects e)]
-        (vec (concat (changes-errors e fx) (concurrency-errors e fx)))))))
+        (vec (concat (changes-errors e fx) (concurrency-errors e fx) (pred-errors spec-ns e)))))))
 
 ;; --- the laws carry the vars ---------------------------------------------------------------
 

@@ -43,7 +43,12 @@
 (defmacro vars-now
   "The map of the vars' values now, each keyed by its name: (vars-now [cash sales])."
   [vs]
-  (into {} (for [v vs] [(keyword (name (var-sym v))) `(deref (deref (var ~(var-sym v))))])))
+  (let [ks (map #(keyword (name (var-sym %))) vs)]
+    (when-not (apply distinct? nil ks)
+      (throw (ex-info (str "writ: vars-now of two vars of one name, which its map, keyed by name,"
+                           " cannot tell apart: " (pr-str vs))
+                      {:vars vs})))
+    (into {} (map (fn [k v] [k `(deref (deref (var ~(var-sym v))))]) ks vs))))
 
 (defn refs-of
   "The vars behaviour spec entry e declares, resolved in its target."
