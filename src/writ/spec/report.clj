@@ -22,7 +22,7 @@
                         x))]
     (walk/prewalk (fn [x] (pattern-let (if (seq? x) (get names x x) x))) t)))
 
-(defn- format-failure [{:keys [law counterexample detail original trial seed error prover-bug proof explain found-by shown run]}]
+(defn- format-failure [{:keys [law counterexample detail original trial seed error prover-bug proof explain found-by shown run cti]}]
   (let [detail (if shown (map (fn [[t v]] [(as-shown shown t) v]) detail) detail)
         pad (apply max 0 (map (comp count str) (keys counterexample)))]
     (str (when prover-bug
@@ -37,7 +37,22 @@
            "")
          "\n"
          (when explain (str "  " explain "\n"))
-         (when run (str "  the run: " (trace/show run)))
+         (when run (str "  the run: " (trace/show run)
+                        (when-let [{:keys [at value vars]} (get-in run [:meta :breaks])]
+                          (str "\n  it reaches " (pr-str at) " with " (pr-str value)
+                               (when (seq vars) (str ", the vars " (pr-str vars))) ", which breaks it"))
+                        "\n"))
+         (when cti (str "  a counterexample to induction, a state that meets the invariant, which no run is shown to reach:\n"
+                        "    " (trace/show cti) "\n"
+                        (let [st (first (:states cti))
+                              vs (select-keys st (:vars cti))]
+                          (str "    from " (:step st) " entered on " (pr-str (:value st))
+                               (when (seq vs) (str ", the vars " (pr-str vs)))
+                               (when-let [l (let [l (last (:states cti))] (when (#{:step :end} (:kind l)) l))]
+                                 (str ", to " (or (:step l) (:out l)) " on " (pr-str (:value l))
+                                      (let [ws (select-keys l (:vars cti))] (when (seq ws) (str ", the vars " (pr-str ws))))
+                                      ", which breaks it"))
+                               "\n"))))
          (str/join "\n" (map (fn [[t v]] (str "  " (pr-str t) " => " v)) detail))
          (when error (str "  " error))
          (when (and original (not= original counterexample))
@@ -203,7 +218,10 @@
   (apply str (for [{:keys [law one-sided trials evidence totality]} laws
                    ;; a totality law's clause is the fn's call, true or not:
                    ;; only that it returns is tested
-                   :when (and (= :test evidence) (not totality))
+                   :when (and (= :test evidence) (not totality)
+                              ;; an invariant's obligation means its conclusion to hold
+                              ;; whenever its hypothesis does
+                              (not (str/includes? (str law) "#invariant:")))
                    [a side] one-sided]
                (str "\n  law `" law "`: " (pr-str a) " was never " side " in " trials
                     " trials, nor at an input the solver found. A clause that never turns"
@@ -673,6 +691,11 @@
                     " checks it.\n  Sign it with `ann` if the plan has it; if it is a helper,"
                     " make it private with defn-."))))
 
+(defn- report-invariants
+  "What each invariant of a behaviour spec came to (writ.spec.behaviour-induction)."
+  [{:keys [invariants]}]
+  (apply str (for [{:keys [text]} invariants] (str "\n" text))))
+
 (defn format-report
   "The report as text for an agent or a person: what failed and why.  An
   arity of a multi-arity fn, f%n to the checker, is written `f` (arity n)."
@@ -686,6 +709,7 @@
        (report-law-notes report)
        (report-open-outcomes report)
        (report-behaviour-notes report)
+       (report-invariants report)
        (report-open-questions report)
        (report-assumes report)
        (report-uses report)
