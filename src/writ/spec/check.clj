@@ -15,6 +15,7 @@
             [writ.spec.surface :refer [*unprobed* check-level! defn-parts fail! registry source-url]]
             [writ.spec.prop :refer [desugar eliminate-exists head? plain quant? try-prove]]
             [writ.spec.gen :refer [*parallel* par-map type->gen]]
+            [writ.spec.env-graph :as env]
             [writ.spec.laws :refer [calls-target? eval-in evaluator leading-foralls proof-own qualify test-law]]
             [writ.spec.static :refer [erase-data refines-of static-check]]
             [writ.spec.outcomes :refer [unsaid]]
@@ -274,9 +275,11 @@
   "Is defn nm, or the fn it is an arity of, a step of e's behaviour graph,
   or one of the fns a step is mapped to?  A step needs no ann: the graph
   says what it does."
-  [e nm]
+  [spec-ns e nm]
   (let [f (or (first (arity/split-name nm)) nm)]
     (or (contains? (bgraph/step-fns e) f)
+        ;; a fn an event's guard, effect or set calls: the `on` says what it does
+        (contains? (set (map (comp symbol name) (env/target-fns spec-ns e))) f)
         ;; a fn a `step` form says does a step, alone or in turn with others
         (some #(contains? (set %) f) (vals (bgraph/step-maps e))))))
 
@@ -309,7 +312,7 @@
                       :static (if (:ok static) {:ok true} (dissoc static :open-outcomes))
                       :unspecified (vec (sort (for [[nm private?] (:defns static)
                                                      :when (and (not private?) (not (contains? anns nm))
-                                                                (not (step-fn? e nm))
+                                                                (not (step-fn? spec-ns e nm))
                                                                 (not= nm (:router static)))]
                                                  nm)))}
                (seq ambiguous) (assoc :ambiguous (mapv :name ambiguous) :writ.spec/ambiguous ambiguous))]

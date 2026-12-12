@@ -1,0 +1,267 @@
+(ns writ.spec.env-run
+  "Running a behaviour spec's environment: which actions are enabled at a
+  step, choosing one as quint's simulator does, every one as a model
+  checker does, and the search of every state a run can reach from an
+  input, for a pattern or for a deadlock.
+
+  The choice is quint's (Apache-2.0, Copyright 2022 Informal Systems),
+  translated: an `on`'s events are actions, a shared :with is `nondet p
+  = S.oneOf()` around `any { .. }` (evaluator/src/nondet.rs, builtins.rs
+  actionAny, by writ.spec.nondet), an event's own :with a nondet inside
+  it, and its :when the guard that makes the action false.  The step's
+  own code is one more action, always enabled.  quint's simulator ends a
+  run whose step is not enabled and says nothing (simulator.rs: it may
+  be bad luck in the picks); here that is a deadlock only when every
+  pick was tried (each set below nondet.rs's retry threshold), else the
+  run is stuck, and says so.
+
+  The search is new (quint leaves it to Apalache and TLC): a breadth-first
+  walk of the states [step value monitor] from one input, each event with
+  every value of its parameters, the steps' code run as it is.  It is
+  complete when every parameter's set is small and the states are few;
+  then a pattern's verdict on that input is decided, and a violation
+  comes with the shortest run to it."
+  (:require [writ.spec.env-graph :as env]
+            [writ.spec.nondet :as nd]
+            [writ.spec.temporal :as temporal]))
+
+;; --- the spec's forms, as fns and sets ----------------------------------------------------------
+
+(def ^:private compiled
+  "[spec-ns form] -> its value, made once."
+  (atom {}))
+
+(defn eval-in
+  "Form, of spec-ns, evaluated there once."
+  [spec-ns form]
+  (let [k [spec-ns form]]
+    (if (contains? @compiled k)
+      (get @compiled k)
+      (let [v (binding [*ns* (the-ns spec-ns)] (eval form))]
+        (swap! compiled assoc k v)
+        v))))
+
+(def ^:private set-names
+  "The names a :with's set may use."
+  '[interval writ.spec.nondet/interval cross writ.spec.nondet/cross powerset writ.spec.nondet/powerset
+    maps-of writ.spec.nondet/maps-of Int (quote Int) Nat (quote Nat)])
+
+(defn set-of
+  "The set :with form of spec-ns draws from; throws when it is no set."
+  [spec-ns form]
+  (let [s (eval-in spec-ns (list 'let set-names form))]
+    (when-not (nd/set-form? s)
+      (throw (ex-info (str "a :with draws from a set, " (pr-str form) " is " (pr-str s)) {:writ/env-set form})))
+    s))
+
+(defn- compiled-params [spec-ns ps]
+  (vec (for [[k f] ps] [k (set-of spec-ns f)])))
+
+(defn groups
+  "The actions of the environment at step of e (env/groups-at), compiled
+  in spec-ns: sets evaluated, :when and :by as fns."
+  [spec-ns e step]
+  (vec (for [{:keys [with events]} (env/groups-at e step)]
+         {:with (compiled-params spec-ns with)
+          :events (vec (for [ev events]
+                         (cond-> (assoc ev :with (compiled-params spec-ns (:with ev)))
+                           (:when ev) (assoc :when (eval-in spec-ns (:when ev)))
+                           (:by ev) (assoc :by (eval-in spec-ns (:by ev))))))})))
+
+(defn- fire
+  "Event ev at value x with parameters p: {:event :to :with p :value x'},
+  or false when its guard does not hold."
+  [ev x p]
+  (if (or (nil? (:when ev)) ((:when ev) x p))
+    (cond-> {:event (:event ev) :to (:to ev) :value (if (:by ev) ((:by ev) x p) x)}
+      (seq p) (assoc :with p))
+    false))
+
+;; --- choosing, as quint's simulator does -------------------------------------------------------
+
+(defn- draw
+  "nondet k = S.oneOf() for each [k S] of params in turn, then (body
+  picks); undecided is set when some oneOf gave false without trying
+  every value."
+  [r params acc body undecided]
+  (if-let [[k s] (first params)]
+    (let [ex (atom nil)
+          res (nd/one-of r s #(draw r (rest params) (assoc acc k %) body undecided) ex)]
+      (when (and (false? res) (not @ex)) (reset! undecided true))
+      res)
+    (body acc)))
+
+(defn- event-action [r x ev shared undecided]
+  (fn [] (draw r (:with ev) shared #(fire ev x %) undecided)))
+
+(defn choose
+  "One enabled action at a step whose environment is gs (groups), x the
+  value there, code? whether the step has code (an action always
+  enabled): {:step true}, an event {:event :to :with :value}, or {:none
+  true :decided? b} when nothing is enabled, decided? when every pick
+  was tried."
+  [r gs x code?]
+  (let [undecided (atom false)
+        actions (concat
+                  (when code? [(constantly {:step true})])
+                  (mapcat (fn [{:keys [with events]}]
+                            (if (seq with)
+                              [(fn [] (draw r with {}
+                                            (fn [sp] (nd/action-any r (map #(event-action r x % sp undecided) events)))
+                                            undecided))]
+                              (map #(event-action r x % {} undecided) events)))
+                          gs))
+        res (nd/action-any r actions)]
+    (if (false? res) {:none true :decided? (not @undecided)} res)))
+
+;; --- every action, as a model checker takes them ----------------------------------------------
+
+(def max-values
+  "The most values a parameter's set may have for the search to take
+  each: quint's retry threshold, the size it tries every value of."
+  nd/retry-threshold)
+
+(defn- every-value
+  "Each map of params' values, or throws ::open when a set is infinite or
+  past max-values."
+  [params]
+  (reduce (fn [acc [k s]]
+            (let [n (try (nd/cardinality s) (catch Throwable _ nil))]
+              (when-not (and n (<= n max-values))
+                (throw (ex-info (str "parameter " (name k) " is drawn from " (nd/shown s)
+                                     (if n (str ", " n " values, more than " max-values) ", an infinite set"))
+                                {::open true})))
+              (for [a acc, v (nd/items s)] (assoc a k v))))
+          [{}] params))
+
+(defn enabled
+  "Every event enabled at value x of a step whose environment is gs: each
+  {:event :to :with :value}, once per values of its parameters."
+  [gs x]
+  (for [{:keys [with events]} gs
+        sp (every-value with)
+        ev events
+        p (every-value (:with ev))
+        :let [f (fire ev x (merge sp p))]
+        :when f]
+    f))
+
+;; --- the search ----------------------------------------------------------------------------------
+
+(def max-states
+  "The most states a search explores before it gives up and leaves the
+  input to sampled runs."
+  20000)
+
+(defn- adv
+  "Monitor st of pattern p (nil: no pattern) after position pos; pred a
+  fn of a predicate and a value."
+  [p pred st pos]
+  (if-not p
+    st
+    (let [vals (into {} (for [id (temporal/pred-ids-at p pos)]
+                          [id (boolean (pred (nth (:preds p) id) (:v pos)))]))]
+      (temporal/step p st (temporal/truths p pos vals)))))
+
+(defn- path-to
+  "The positions of the run to node, from parents ({node [prev ps]})."
+  [parents node start-ps]
+  (loop [n node acc ()]
+    (if-let [[prev ps] (get parents n)]
+      (recur prev (concat ps acc))
+      (vec (concat start-ps acc)))))
+
+(defn- pending-loop
+  "A loop of nodes, each one whose open window counts if the run stays
+  there forever (leads-to, once), as [nodes-on-it]: what is left of the
+  pending nodes once those with no pending successor are taken away,
+  again and again, is a loop or leads to one."
+  [p succs nodes]
+  (let [pend (set (filter (fn [[_ _ st]] (and (not (:bad st)) (temporal/end-bad? p st))) nodes))
+        core (loop [s pend]
+               (let [s' (set (filter (fn [n] (some s (keys (get succs n)))) s))]
+                 (if (= s' s) s (recur s'))))]
+    (when (seq core)
+      (loop [n (first (sort-by pr-str core)), seen []]
+        (if-let [i (first (keep-indexed (fn [i m] (when (= m n) i)) seen))]
+          (subvec seen i)
+          (recur (first (sort-by pr-str (filter core (keys (get succs n))))) (conj seen n)))))))
+
+(defn search
+  "Every state a run reaches from x, breadth first: {:entry step, :moves
+  (fn [step x] [{:ps [position ..] :to [step' x'] | nil}] or :stuck),
+  :wait? (fn [step]) , :p pattern or nil, :pred, :max-states}.  Returns
+
+    {:verdict :holds :states n}
+    {:verdict :violated :states n :positions [..] :loop i? :deadlock s?}
+    {:verdict :open :why msg}           the search could not finish
+
+  With a pattern, a run that ends (an outcome of the spec, or a step
+  where nothing is enabled, which stays there forever) is judged by
+  end-bad?, a violation found as soon as the monitor is bad, and, for
+  leads-to and once, a loop the run may stay in with the window open is
+  a lasso that violates it.  With none, a reachable wait step where
+  nothing is enabled is the violation: a deadlock.  With :goal, a fn of a
+  step, its value and its moves, the first state it holds of is
+  {:verdict :found}."
+  [{:keys [entry moves wait? p pred x goal] :or {pred (constantly false)} :as opts}]
+  (let [cap (or (:max-states opts) max-states)
+        start-ps [{:kind :step :step entry :v x}]
+        st0 (reduce #(adv p pred %1 %2) (when p (temporal/init p)) start-ps)
+        violated (fn [parents node ps & [extra]]
+                   (merge {:verdict :violated :positions (into (path-to parents node start-ps) ps)} extra))]
+    (if (and p (:bad st0))
+      {:verdict :violated :states 1 :positions start-ps}
+      (try
+        (loop [todo (conj clojure.lang.PersistentQueue/EMPTY [entry x st0])
+               parents {[entry x st0] nil}
+               succs {}
+               seen #{[entry x]}]
+          (if-let [[s v st :as node] (peek todo)]
+            (let [ms (moves s v)]
+              (cond
+                (> (count seen) cap)
+                {:verdict :open :why (str "more than " cap " states")}
+
+                ;; a state the search looks for
+                (and goal (not= :stuck ms) (goal s v ms))
+                {:verdict :found :states (count seen) :positions (path-to parents node start-ps)}
+
+                (= :stuck ms)
+                (recur (pop todo) parents succs seen)
+
+                (and (empty? ms) (wait? s) (not p) (not goal))
+                (assoc (violated parents node []) :deadlock s :states (count seen))
+
+                (and (empty? ms) p (temporal/end-bad? p st))
+                (assoc (violated parents node []) :states (count seen) :deadlock (when (wait? s) s))
+
+                :else
+                (let [steps (for [{:keys [ps to]} ms]
+                              [ps to (reduce #(adv p pred %1 %2) st ps)])
+                      bad (first (for [[ps to st'] steps
+                                       :when (and p (if to (:bad st') (temporal/end-bad? p st')))]
+                                   ps))]
+                  (if bad
+                    (assoc (violated parents node bad) :states (count seen))
+                    (let [nxt (distinct (for [[_ to st'] steps :when to] (conj (vec to) st')))
+                          fresh (remove #(contains? parents %) nxt)
+                          via (into {} (for [[ps to st'] steps :when to] [(conj (vec to) st') ps]))]
+                      (recur (into (pop todo) fresh)
+                             (into parents (for [n fresh] [n [node (get via n)]]))
+                             (assoc succs node via)
+                             (into seen (map #(vec (take 2 %)) fresh))))))))
+            ;; every state seen: a loop that keeps leads-to or once waiting
+            (if-let [cyc (and p (contains? #{:leads-to :once} (:kind p))
+                              (pending-loop p succs (keys parents)))]
+              (let [pre (path-to parents (first cyc) start-ps)
+                    loop-ps (vec (mapcat (fn [[a b]] (get-in succs [a b]))
+                                         (partition 2 1 (conj cyc (first cyc)))))]
+                ;; the run: to the loop's first state, then round it forever
+                {:verdict :violated :states (count seen) :positions (into pre loop-ps)
+                 :loop (count pre)})
+              {:verdict :holds :states (count seen)})))
+        (catch clojure.lang.ExceptionInfo x
+          (if (::open (ex-data x))
+            {:verdict :open :why (ex-message x)}
+            (throw x)))))))

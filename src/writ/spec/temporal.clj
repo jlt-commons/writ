@@ -473,7 +473,8 @@
   ([p graph entry plain? conc]
   (let [{:keys [nodes broken start-broken] :as x} (explore p graph entry conc)
         forced (first (for [[[s o] rs] (sort-by (comp str key) broken)
-                            :when (and (symbol? s) (plain? s) (every? second rs))]
+                            :when (and (symbol? s) (plain? s) (every? second rs)
+                                       (not (contains? (:env conc) [s o])))]
                         [s o (ffirst rs)]))
         some-broken (for [[[s o] rs] broken :when (some second rs)] (if (= :enter s) [o nil] [s o]))
         loop* (when (= :leads-to (:kind p)) (pending-cycle p x))

@@ -35,7 +35,13 @@
   :violation, :path, :lasso), :target, :spec, :law, :pattern, :in,
   :end [outcome value], :error, :digested, :depth, :cut-off (the step a
   walk was cut off before), :stuck (a step's result was in none of its
-  outcomes).  Readers ignore meta keys they do not know."
+  outcomes), :deadlock (the wait step a run stopped at, no action enabled
+  there), :states (how many states a search explored).  Readers ignore
+  meta keys they do not know.
+
+  An outcome state with :env true is an event the environment brought
+  (a spec's `on`), :with the parameters it drew, not an outcome of the
+  step's code."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]))
 
@@ -44,7 +50,7 @@
 (def fields
   "The keys of a state that are the format's own; any other key must be
   a state variable named in :vars."
-  #{:kind :step :outcome :out :value :own :nested :branches})
+  #{:kind :step :outcome :out :value :own :nested :branches :env :with})
 
 (def kinds #{:step :outcome :end :par})
 
@@ -223,17 +229,17 @@
     (if-let [[x & more] (seq ss)]
       (case (:kind x)
         :step (if (and (= :outcome (:kind (first more))) (= (:step x) (:step (first more))))
-                (recur (rest more) (conj acc [:hop (:step x) (:outcome (first more))]))
+                (recur (rest more) (conj acc [:hop (:step x) (:outcome (first more)) (:env (first more))]))
                 (recur more (conj acc (if (seq more) [:starts (:step x)] [:at (:step x)]))))
-        :outcome (recur more (conj acc [:hop (:step x) (:outcome x)]))
+        :outcome (recur more (conj acc [:hop (:step x) (:outcome x) (:env x)]))
         :end (recur more (conj acc [:end (:out x)]))
         :par (recur more (conj acc [:par (mapv show-states (:branches x))]))
         (recur more (conj acc [:other x])))
       acc)))
 
-(defn- item-text [[k a b]]
+(defn- item-text [[k a b env]]
   (case k
-    :hop (str a " " b)
+    :hop (str a " " b (when env " (from outside)"))
     :starts (str a " starts")
     :at (str a)
     :end (str a)
@@ -263,5 +269,6 @@
     (str body
          (cond (:cut-off meta) (str sep (:cut-off meta) " ... (cut off at " (:depth meta) " steps)")
                (:error meta) (str " (stopped by " (pr-str (:error meta)) ")")
+               (:deadlock meta) (str " (deadlocked at `" (:deadlock meta) "`: no action is enabled there)")
                (:stuck meta) " (a result in none of the step's outcomes)")
          (when (:order meta) " (one order the steps run at once may take)"))))

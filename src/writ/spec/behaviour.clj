@@ -37,8 +37,10 @@
             [writ.spec.behaviour-run :as brun :refer [default-depth]]
             [writ.spec.behaviour-explain :refer [guard-clauses step-law-explain]]
             [writ.spec.behaviour-vars :as bvars]
+            [writ.spec.behaviour-env :as benv]
             [writ.spec.surface :refer [guard-of]]
             [writ.spec.calls :refer [find-cycle reachable]]
+            [writ.spec.env-graph :as env]
             [writ.spec.graph :refer [frame-test]]
             [writ.spec.interface :as iface]
             [writ.spec.returns :as returns]
@@ -112,7 +114,8 @@
     {:errors [] :open []}
     (let [pred-steps (predicates e refs)
           read (for [[step edges] (:behaviour-graph e)
-                     :when (and (not (nested? step)) (not (contains? pred-steps step)))
+                     :when (and (not (nested? step)) (not (contains? pred-steps step))
+                                (not (env/wait-step? e step)))
                      :let [ps (returns/step-returns (:target e) step defns {:steps (step-fns e)})]
                      :when ps]
                  (assoc (read-step step edges ps (joined-outcomes e step)) :step step :read (set (keep :tag ps))))]
@@ -374,7 +377,7 @@
   [e]
   (for [[s edges] (:behaviour-graph e), [o t] edges, t (bgraph/targets t)] [s o t]))
 
-(declare edge-shapes)
+(declare edge-shapes env-reached)
 
 (defn- carrier
   "The type the inputs of step range over when it is a loop's root: :in
@@ -402,7 +405,8 @@
                            x (reachable es b)
                            :when (contains? (reachable es x) a)]
                        x))]
-    (into {} (for [x on-loop :let [t (carrier ctx x)] :when t] [x t]))))
+    ;; a step an event leads to is sampled, not composed from a root
+    (into {} (for [x on-loop :when (not (contains? (env-reached e) x)) :let [t (carrier ctx x)] :when t] [x t]))))
 
 (defn loop-roots
   "loop-roots*, read once a ctx (law-ctx keeps it)."
@@ -588,6 +592,13 @@
       bad
       {:paths ps :binders (binders-of e ps) :type (entry-type e)})))
 
+(defn env-reached
+  "The steps an event of e's environment leads to, and every step after
+  them: what reaches them is more than the paths of the code's edges."
+  [e]
+  (let [es (bgraph/edge-list e)]
+    (set (for [[_ _ t] (env/env-edges e) :when (symbol? t), x (cons t (reachable es t))] x))))
+
 (defn- reach
   "How step's laws range over what reaches it: {:type T} for the first
   step and one with an ann, {:paths [...] :type :in-type} for one whose
@@ -595,6 +606,9 @@
   [ctx i step]
   (let [{:keys [e]} ctx]
     (cond
+      ;; an event from outside changes what reaches it: runs are sampled
+      (contains? (env-reached e) step)
+      {:walk "an event from outside leads to it, so what reaches it is sampled from runs"}
       ;; a loop's root: any value of its type that meets its invariant
       (and (contains? (loop-roots ctx) step)
            (:paths (binding [*rooting* (conj *rooting* step)] (arrivals ctx step))))
@@ -1313,7 +1327,12 @@
   [{:keys [e] :as ctx}]
   (let [{:keys [forks why]} (bjoin/pattern-forks e #(outcome-hop ctx %1 %2) max-paths)]
     {:named (pattern-names e) :analysis-of #(pattern-analysis e %) :graph (into {} (:behaviour-graph e))
-     :entry (ffirst (:behaviour-graph e)) :paths-to #(paths-to ctx %) :chained? (any-chained? ctx)
+     :entry (ffirst (:behaviour-graph e))
+     :paths-to (if (env/env? e)
+                 (constantly {:walk (str "events from outside move its runs, so every state a run reaches"
+                                         " is searched from each input, or runs are sampled")})
+                 #(paths-to ctx %))
+     :chained? (any-chained? ctx)
      :in-type (entry-type e) :hop-of #(outcome-hop ctx %1 %2) :nested? nested?
      :forks forks :joins (:behaviour-joins e) :combine #(bgraph/combined e %1 %2)
      :concurrent why
@@ -1337,8 +1356,10 @@
   walking runs from it, each at most depth steps."
   [spec-ns {:keys [e gname] :as ctx} depth]
   (temporal/laws (pattern-readings ctx) gname (entry-type e) {:spec spec-ns :depth depth}
-                 (fn [nm] (list `brun/pattern-holds? (str spec-ns) nm 'in depth
-                                (into {} (for [st (sort (step-fns e))] [(str st) st]))))))
+                 (fn [nm] (cond-> (list `brun/pattern-holds? (str spec-ns) nm 'in depth
+                                        (into {} (for [st (sort (step-fns e))] [(str st) st])))
+                            ;; the target's fns the events call, which the runs depend on
+                            (env/env? e) (concat [(benv/uses spec-ns e)])))))
 
 (defn law-ctx
   "What behaviour spec e's laws are made from: its graph, the target's
@@ -1365,6 +1386,7 @@
       (vec (concat
              (for [[i [step]] (map-indexed vector (:behaviour-graph e))
                    :when (not (nested? step))
+                   :when (not (env/wait-step? e step))
                    :let [r (if (bgraph/join-step? step) (join-reach ctx step) (reach-of ctx i step))]
                    :when (or (:walk r) (:none r))]
                (if (:walk r)
@@ -1372,6 +1394,7 @@
                  (str "step `" step "`: " (:none r) ", so it has no laws over what reaches it; an ann of its input gives it some")))
              (for [[i [step edges]] (map-indexed vector (:behaviour-graph e))
                    :when (not (bgraph/join-step? step))
+                   :when (not (env/wait-step? e step))
                    :let [r (reach-of ctx i step)
                          [closure] (when-not (:none r) (step-props nil ctx step r 1))]
                    note (:notes (step-law-laws nil ctx 1 step edges r closure))]
@@ -1405,11 +1428,16 @@
     (when (or (seq names) (seq params))
       {:names names :params params})))
 
+(def reactive-depth
+  "The steps a sampled run of a spec whose runs never end takes, unless
+  the spec or the check gives :depth: quint's --max-steps default."
+  20)
+
 (defn depth-of
   "The most steps a walked run of behaviour spec e takes: the check's
   :depth, else the spec's, else default-depth."
   [e opts]
-  (or (:depth opts) (:depth e) default-depth))
+  (or (:depth opts) (:depth e) (if (env/reactive? e) reactive-depth default-depth)))
 
 (defn behaviour-laws
   "The laws of behaviour spec e's graph: per fn step, `g:step`, that every
@@ -1432,13 +1460,15 @@
            shown (law-shown ctx)]
        (cond->> (vec (concat
                        (for [[_ [step edges] :as entry] (map-indexed vector (:behaviour-graph e))
+                             :when (not (env/wait-step? e step))
                              law (cond (nested? step) (:laws (nested-laws spec-ns ctx depth entry))
                                        (bgraph/join-step? step) (join-laws spec-ns ctx depth step edges)
                                        :else (step-laws spec-ns ctx depth entry))]
                          law)
                        (route-laws ctx)
                        (passes-laws ctx)
-                       (pattern-laws spec-ns ctx depth)))
+                       (pattern-laws spec-ns ctx depth)
+                       (benv/env-laws spec-ns e (graph-name e) depth)))
          shown (mapv #(assoc % :shown shown))
          true (mapv #(update % :prop (fn [p] (bgraph/with-mapped-calls e p))))
          ;; every law ranges over the spec's vars too, set before it runs

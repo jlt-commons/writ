@@ -10,6 +10,8 @@
             [writ.spec.behaviour-chain :as chain]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-reading :as breading]
+            [writ.spec.behaviour-env :as benv]
+            [writ.spec.env-graph :as env]
             [writ.spec.interface :as iface]
             [writ.spec.returns :as returns]
             [writ.spec.routing :as routing]
@@ -228,7 +230,7 @@
 (defn- plan-loops
   "The loops of a behaviour graph, in the graph and in the code that
   routes it, and how each is shown to stop."
-  [{:keys [graph-loops code-loops depth]}]
+  [{:keys [graph-loops code-loops depth env?]}]
   (if (and (empty? graph-loops) (empty? code-loops))
     "\n  loops: none"
     (str "\n  loops"
@@ -243,6 +245,9 @@
                                   " any value of its type" (when at? " that meets its `at`")
                                   ", so the steps after it compose from there, and " root "#loop"
                                   (when at? " and its `at` law") " show" (when-not at? "s") " the loop keeps that")
+                             env?
+                             (str ", which events from outside move round: the steps on it are read from runs,"
+                                  " every state they reach searched, or runs sampled")
                              :else
                              (str ", which changes what it passes on, and no step on it has a type to range over"
                                   " (the first step, or one with an ann): the steps it leads to walk runs, each cut off at :depth "
@@ -252,12 +257,31 @@
                         (str "\n    `" f "` loops over its states, which bound it: no path through it comes back to a state, so it stops")
                         (str "\n    `" f "` loops: " why "; check passes it only if it descends or has a :decreases measure")))))))
 
+(defn- env-lines
+  "The events that may arrive at step, as the plan shows them: each with
+  where it leads, its guard, the sets its parameters are drawn from, and
+  its effect."
+  [e step]
+  (let [row (get (into {} (:behaviour-graph e)) step)]
+    (apply str
+           (for [{:keys [with events]} (env/groups-at e step)
+                 {event :event to :to guard :when by :by :as ev} events]
+             (str "
+      " (if (contains? row event) "" (str event " -> " to ", "))
+                  "event " event " from outside"
+                  (when (seq with) (str ", with " (str/join ", " (for [[k f] with] (str (name k) " drawn from " (pr-str f))))
+                                        " shared by the `on`'s events"))
+                  (when (seq (:with ev)) (str ", with " (str/join ", " (for [[k f] (:with ev)] (str (name k) " drawn from " (pr-str f))))))
+                  (when guard (str ", when " (pr-str (nth guard 2))))
+                  (when by (str ", passing on " (pr-str (nth by 2)))))))))
+
 (defn- plan-step
   "One step of a behaviour graph's plan."
   [e {:keys [gname routing depth defns]} {:keys [step i nested? edges reach laws notes] :as st}]
   (let [w (+ 2 (apply max 0 (map (comp count str :name) laws)))]
     (str "\n    " step "  "
-         (cond nested? (str "the spec " (first (bgraph/spec-of step)) ", by its interface")
+         (cond (:wait? st) "a wait step: no code, every outcome an event from outside"
+               nested? (str "the spec " (first (bgraph/spec-of step)) ", by its interface")
                (bgraph/join-step? step) (str "the join " (bgraph/join-shown e step) ", which has no code")
                (contains? (bgraph/step-states e) step)
                (str "the state " (pred-shown (get (bgraph/step-states e) step)) ", stepped by `" (:step e) "`")
@@ -271,7 +295,8 @@
                           :let [f (get (bgraph/passes-of e) [step o])]]
                       (str "\n      " o " -> " t
                            (when f (str ", passing on " (pr-str (nth f 2)) ", " (first (second f)) " its value")))))
-         "\n      outcomes: " (step-reading e defns step edges)
+         (env-lines e step)
+         (when-not (:wait? st) (str "\n      outcomes: " (step-reading e defns step edges)))
          (frame-shown st)
          (when nested?
            (str "\n      its interface, :in and :out, is checked by " (first (bgraph/spec-of step))
@@ -314,25 +339,27 @@
 
 (defn- pattern-how
   "How a temporal pattern is checked, as the plan says it."
-  [depth {:keys [how why run]}]
+  [depth env? {:keys [how why run]}]
   (case how
     :holds (str "holds over the graph: " (or why "no path of it breaks it") "; no law")
     :broken (str "broken by the graph, whatever the values: " run)
     :composed "a law over the runs, composed from :in, so it may be proved"
-    :walked (str "a law that walks runs from :in, as " why ", so it is only tested; a run cut off at :depth "
-                 depth " before it decides the pattern is inconclusive, which fails")
+    :walked (if env?
+              (str "a law over the runs from :in, as " why "; tested, not proved")
+              (str "a law that walks runs from :in, as " why ", so it is only tested; a run cut off at :depth "
+                   depth " before it decides the pattern is inconclusive, which fails"))
     :law "a law over the runs, once there is code"
     :none (str "not checked: " why)))
 
 (defn- plan-patterns
   "The temporal patterns of a behaviour graph's plan, d (describe)."
-  [{:keys [patterns depth]}]
+  [{:keys [patterns depth env?]}]
   (when (seq patterns)
     (let [w (+ 2 (apply max (map (comp count :name) patterns)))]
       (str "\n  patterns"
            (apply str (for [pt patterns]
                         (str "\n    " (format (str "%-" w "s") (:name pt)) (pr-str (:form pt))
-                             "\n      " (pattern-how depth pt))))))))
+                             "\n      " (pattern-how depth env? pt))))))))
 
 (defn plan-text
   "Behaviour spec e of spec-ns as a section of its plan: its interface,
@@ -340,7 +367,7 @@
   routing, the loops and the static errors.  Nothing is run."
   [spec-ns e]
   (when (:behaviour-graph e)
-    (let [d (cond-> (breading/describe spec-ns e)
+    (let [d (cond-> (assoc (breading/describe spec-ns e) :env? (env/env? e))
               (:entry e) (assoc-in [:routing :entry-named] true))]
       (str "\n\nbehaviour graph `" (:gname d) "`"
            (plan-in e d)
@@ -349,6 +376,7 @@
            "\n  steps"
            (apply str (map #(plan-step e d %) (:steps d)))
            (plan-patterns d)
+           (benv/plan-lines e (:gname d))
            (plan-routing d)
            (plan-loops d)
            (when (seq (:errors d))
