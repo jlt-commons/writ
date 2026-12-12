@@ -126,11 +126,12 @@
   (refused-as-status 'writ.spec-demo.bulk-example-named-spec 'example:price:1))
 
 (deftest join-out-and-loop-laws-are-held-to-the-spec
-  ;; tested and witnessed laws: the bundle proves none, and says so
-  (doseq [law '[profile-page:fetch-user&fetch-orders:error profile-page:fetch-user&fetch-orders:ok
-                profile-page:start:bad:out]]
+  ;; witnessed laws: the bundle proves none, and says so
+  (doseq [law '[profile-page:fetch-user&fetch-orders:error profile-page:fetch-user&fetch-orders:ok]]
     (refused-as-status 'writ.spec-demo.profile-page-spec law))
-  (refused-as-status 'writ.spec-demo.ticket-hunt-spec 'ticket-hunt:reserve#loop))
+  ;; an :out law and a loop law, proved: held to the spec as any proved law
+  (refused-every-way 'writ.spec-demo.profile-page-spec 'profile-page:start:bad:out)
+  (refused-every-way 'writ.spec-demo.ticket-hunt-spec 'ticket-hunt:reserve#loop))
 
 (deftest a-step-law-proved-without-its-totality-replays-and-says-so
   ;; receive:mailbox:scan may not throw, which writ cannot prove; the law

@@ -45,6 +45,7 @@
             [writ.lean.clj-model.translate :as translate]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
+            [writ.lean.level :as lvl]
             [writ.lean.name :as name]
             [writ.lean.surface.elaborate :as elab]
             [writ.lean.surface.ingest :as ingest]))
@@ -583,6 +584,50 @@
           [head args] (e/get-app-fn-args goal)
           proof (e/app (e/app (e/const' (name/from-string "Eq.refl") (e/const-levels head)) (nth args 0)) (nth args 2))]
       (swap! state/lean-env env/check-constant (env/mk-thm (name/from-string (str f ".conforms")) [] goal proof))
+      (reset! (:status i) :proved)
+      :proved)))
+
+(defn- refl-proof
+  "`Eq.refl` of the right side of closed Eq statement `goal`: the kernel checks it by
+   reducing the left side to the right."
+  [goal]
+  (let [[head args] (e/get-app-fn-args goal)]
+    (e/app (e/app (e/const' (name/from-string "Eq.refl") (e/const-levels head)) (nth args 0)) (nth args 2))))
+
+(defn- bool-cases-proof
+  "A proof of `T`, `∀ b : Bool, …` down to a closed Eq: `Bool.casesOn` on each binder, and
+   `Eq.refl` at each of the closed statements it leaves."
+  [T]
+  (if (e/forall? T)
+    (let [nm (e/forall-name T)
+          body (e/forall-body T)
+          bool (e/const' (name/from-string "Bool") [])
+          at (fn [c] (bool-cases-proof (e/instantiate1 body (e/const' (name/from-string c) []))))]
+      (e/lam nm bool
+             (e/app* (e/const' (name/from-string "Bool.casesOn") [lvl/zero])
+                     (e/lam nm bool body :default) (e/bvar 0) (at "Bool.false") (at "Bool.true"))
+             :default))
+    (refl-proof T)))
+
+(def max-finite-params
+  "The most Bool parameters `check-finite-conforms!` takes: 2^n closed statements to reduce."
+  12)
+
+(defn check-finite-conforms!
+  "Admit `f.conforms` for an `f` whose parameters are all Bool, at most `max-finite-params` of
+   them, with the proof a `Bool.casesOn` on each and `Eq.refl true` at every leaf: the kernel
+   checks it by reducing each of the 2^n closed statements, as `check-closed-conforms!` does
+   the one of a closed law (Lean's `decide` over Bool, by kernel reduction).  A law over
+   finite values (tuples and records of Bool and choices of literals,
+   writ.lean.clj-model.laws/cases) is so; reducing it whole is cheaper than the script's
+   simp and splits.  Throws when the kernel rejects it, which leaves the script to try."
+  [f]
+  (let [{:keys [pairs statement] :as i} (info f)]
+    (when-not (and (seq pairs) (<= (count pairs) max-finite-params) (every? #(= 'Bool (second %)) pairs))
+      (throw (ex-info "clj-model: a finite conformance has Bool parameters only, a few of them" {:fn f})))
+    (let [goal (:type-ansatz (a/elab-signature (a/env) pairs statement))]
+      (swap! state/lean-env env/check-constant
+             (env/mk-thm (name/from-string (str f ".conforms")) [] goal (bool-cases-proof goal)))
       (reset! (:status i) :proved)
       :proved)))
 

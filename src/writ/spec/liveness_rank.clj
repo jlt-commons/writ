@@ -94,7 +94,10 @@
                (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get mp k')]))
                      s (if (and (seq? s) (= 'fn (first s))) (list s 'in drawn) s)]
                  (list 'boolean (list 'some (list 'fn [(get mp k)] inner)
-                                      (list 'writ.spec.nondet/items (list 'writ.spec.env-run/with-sets s))))))]
+                                      ;; a set given as the literal of its items is its items
+                                      (if (and (seq? s) (= 'quote (first s)))
+                                        s
+                                        (list 'writ.spec.nondet/items (list 'writ.spec.env-run/with-sets s)))))))]
     (reduce draw body (reverse (:with tr)))))
 
 (defn- run-form
@@ -177,7 +180,10 @@
   (cond-> {:name (symbol (str gname "#temporal:" (:name p) ":" id))
            :oid (str "behaviour." gname ".temporal." (:name p) "." (str/replace id ":" "."))
            :prop (bgraph/with-mapped-calls e (list 'forall ['in (carrier ctx pos)] body))
-           :explain (str "an obligation of `" (:name p) "`'s ranking, " id)}
+           :explain (str "an obligation of `" (:name p) "`'s ranking, " id)
+           ;; a transition that cannot fire from the region is one it need not follow:
+           ;; a hypothesis no input meets proves the obligation, as Quint's wf1_inv takes it
+           :vacuous-ok true}
     ;; of the spec's predicates alone, no code: a fact the proof needs, as a
     ;; guard's own laws are, so it need not call the target
     spec-only? (assoc :guard-law true :step-of gname :spec-fact true)))
@@ -239,7 +245,8 @@
   [{:keys [e] :as ctx} p]
   (when (contains? p :rank)
     (let [ps (positions e)
-          ts (induction/transitions ctx)
+          ;; an event's constant sets as the literals of their items, which the prover reads
+          ts (mapv #(benv/resolved-sets (:spec-ns ctx) %) (induction/transitions ctx))
           A (helpful e p)
           fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (label-of tr))) i)) ts))
           {:keys [P Q R J] :as sh} (shape ctx p)
@@ -341,7 +348,10 @@
     (cond-> {:property (:name p) :formula (:form p) :verdict verdict
              :fairness (mapv (fn [f] [(:kind f) (:form f)]) (lv/fairness e p))
              :search (lv/law-name gname p)
-             :obligations (vec (for [[l r] (map vector (:laws pl) rs)] {:law (:name l) :status (:status r)}))
+             :obligations (vec (for [[l r] (map vector (:laws pl) rs)]
+                                 (cond-> {:law (:name l) :status (:status r)}
+                                   ;; when the check took its laws to the kernel
+                                   (:kernel r) (assoc :kernel (get-in r [:kernel :status])))))
              :reasons (if (= :proved verdict) [] reasons)
              :routing (when pl (select-keys basis [:laws :capped :about]))}
       kernel (assoc :kernel kernel))))
@@ -353,8 +363,10 @@
          ", with no fairness")
        ": "
        (case verdict
-         :proved (str "proved by its ranking, " (count obligations) " obligations proved and the composition"
-                      " kernel-checked (" (:theorem kernel) ")"
+         :proved (str "proved by its ranking, " (count obligations) " obligations proved"
+                      (when (and (seq obligations) (every? #(= :kernel-checked (:kernel %)) obligations))
+                        " and kernel-checked")
+                      " and the composition kernel-checked (" (:theorem kernel) ")"
                       (when (:about routing) (str "\n    proved " (:about routing))))
          :tested "no fair lasso breaks it in the states searched from each input: tested, not proved"
          :violated "broken by a fair lasso (the law's run)"

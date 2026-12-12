@@ -188,18 +188,21 @@
 (deftest the-verdict-rests-on-the-routing
   ;; induction over the graph says something of the code only if the code takes the
   ;; graph's transitions and no other, and changes the vars only in its steps
-  (testing "obligations all proved, a routing law only tested: at most tested"
+  (testing "obligations and routing laws all proved: proved"
     (let [r (check 'writ.spec-demo.inv-route-spec)
           s (summary r 'positive)]
       (is (every? #(= :proved (:status %)) (:obligations s)))
-      (is (= :tested (:verdict s)))
       (is (some #{'inv-route:bump} (map :law (get-in s [:routing :laws]))))
-      (is (re-find #"inv-route:bump is tested" (str/join (get-in s [:routing :capped]))))
-      (testing "with the routing laws proved too, proved"
+      (is (= :proved (:verdict s)) (str (:routing s)))
+      (testing "a routing law only tested: at most tested"
         (let [e (get @spec/registry 'writ.spec-demo.inv-route-spec)
-              proved (mapv #(assoc % :status :proved) (:laws r))
-              {:keys [summaries]} (ind/results-with 'writ.spec-demo.inv-route-spec e proved {})]
-          (is (= :proved (:verdict (first summaries))))))
+              rs (mapv #(cond-> (assoc % :status :proved)
+                          (= 'inv-route:bump (:law %)) (assoc :status :tested))
+                       (:laws r))
+              {:keys [summaries]} (ind/results-with 'writ.spec-demo.inv-route-spec e rs {})
+              s (first summaries)]
+          (is (= :tested (:verdict s)))
+          (is (re-find #"inv-route:bump is tested" (str/join (get-in s [:routing :capped]))))))
       (testing "a routing law failed: unproved"
         (let [e (get @spec/registry 'writ.spec-demo.inv-route-spec)
               rs (mapv #(cond-> (assoc % :status :proved)

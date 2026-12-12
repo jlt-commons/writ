@@ -37,13 +37,12 @@
   the search keys states so that it never merges two such, so each one it reached is in R."
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-env :as benv]
             [writ.spec.behaviour-induction :as ind]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.behaviour-vars :as bvars]
-            [writ.spec.env-run :as env-run]
             [writ.spec.model-search :as ms]
             [writ.spec.model-states :as ss]
-            [writ.spec.nondet :as nd]
             [writ.trace :as trace]))
 
 ;; --- what the spec asks ----------------------------------------------------------------------
@@ -183,19 +182,7 @@
     (and (= :env (:kind tr)) (some (fn [[_ f]] (contains? '#{Int Nat} f)) (:with tr)))
     (ind/why-unstated ctx tr)))
 
-(defn- resolved-sets
-  "Env transition tr with each parameter's set that is a constant written as the literal
-  vector of its items, in the order the search draws them, so a law over it reads no set
-  of writ's (the kernel models no writ fn); a set that depends on the state is kept."
-  [{:keys [spec-ns]} tr]
-  (if (= :env (:kind tr))
-    (update tr :with (fn [ps] (mapv (fn [[k f]]
-                                      (let [s (try (env-run/set-of (symbol spec-ns) f) (catch Throwable _ nil))]
-                                        (if (and s (not (fn? s)) (not (contains? '#{Int Nat} s)))
-                                          [k (list 'quote (vec (nd/items s)))]
-                                          [k f])))
-                                    ps)))
-    tr))
+(defn- resolved-sets [{:keys [spec-ns]} tr] (benv/resolved-sets spec-ns tr))
 
 (defn- law-name [ctx inv & parts] (symbol (apply str (:gname ctx) "#model:" (:name inv) parts)))
 

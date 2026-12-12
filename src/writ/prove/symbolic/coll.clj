@@ -193,8 +193,13 @@
   "m with the entry for k gone, when present-if holds."
   [st m k present-if]
   (named! m k)
-  (assoc m :map (vec (for [[p k2 v] (:map m)]
-                       [(define! st :bool (conj-f p [:not (conj-f present-if (same-key st k k2))])) k2 v]))))
+  (assoc m :map (vec (for [[p k2 v] (:map m)
+                           :let [gone (conj-f present-if (same-key st k k2))]]
+                       ;; a key known to be k, or known not to be, needs no definition
+                       [(cond (true? gone) false
+                              (false? gone) p
+                              :else (define! st :bool (conj-f p [:not gone])))
+                        k2 v]))))
 
 (defn map-assoc
   "m with k -> v, when present-if holds: the old entry for k, if any, gone."

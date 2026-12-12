@@ -3,11 +3,11 @@
   defn of the target or the spec applied to values, and the clojure.core
   fns that call back into evaluation."
   (:require [writ.prove.term :as t :refer [head]]
-            [writ.prove.symbolic.value :refer [as-view concrete conj-f define! flat fold
+            [writ.prove.symbolic.value :refer [alts as-view concrete conj-f define! flat fold
                                                give-up! guarded-elems int-of lift lift2
                                                lit-value merge-values on-path opaque-rest
                                                opaque? plain-type plus? pruned record-throw! seq-append
-                                               seq-of seq-rest shape step! template truth]]
+                                               seq-of seq-rest shape step! template throws! truth]]
             [writ.prove.symbolic.coll :refer [apply-fn from-concrete negated ordered
                                               view-agg]]
             [writ.prove.symbolic.fns :refer [handlers path-of reduced-whole]]))
@@ -449,6 +449,18 @@
     :bottom (do (record-throw! st true) :bottom)
     (give-up! (str "the term " (pr-str (t/show x))))))
 
+(defn- apply-value
+  "Value fv applied to values vs: a vector is a fn of its indices, its nth
+  there, throwing past its end; a seq or nil applied throws."
+  [st fv vs]
+  (if (and (= 1 (count vs)) (some (fn [[_ x]] (or (:vec x) (:seqv x))) (alts fv)))
+    (lift st (fn [x] (cond (or (and (:vec x) (= :vector (:kind x))) (and (:seqv x) (= :vector (:kind (:seqv x)))))
+                           (core* st 'nth [x (first vs)])
+                           (or (:vec x) (:seqv x) (:nil x)) (throws!)
+                           :else (apply-fn st x vs)))
+          fv)
+    (apply-fn st fv vs)))
+
 (defn ev
   "The value of term x under env, symbol -> value."
   [st env x]
@@ -467,5 +479,5 @@
       :cfn (let [f (second x)] {:fn (fn [vs] (folded (core st f vs))) :named x})
       :dfn (let [f (second x)] {:fn (fn [vs] (app st f vs)) :named x})
       :ap (let [[_ f & args] x]
-            (apply-fn st (ev st env f) (mapv #(ev st env %) args)))
+            (apply-value st (ev st env f) (mapv #(ev st env %) args)))
       (ev-arith st env x))))

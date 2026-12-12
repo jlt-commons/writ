@@ -19,7 +19,8 @@
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.env-graph :as env]
-            [writ.spec.env-run :as env-run]))
+            [writ.spec.env-run :as env-run]
+            [writ.spec.nondet :as nd]))
 
 (defn uses
   "The target's fns e's events call, as a vector of the qualified names:
@@ -129,6 +130,21 @@
             (:with tr))
       (when (seq (:behaviour-vars e))
         (str "event " (:o tr) " at `" (:from tr) "` is a transition of a spec with vars, and events over vars are not built"))))
+
+(defn resolved-sets
+  "Env transition tr with each parameter's set that is a constant written as the literal
+  vector of its items, in the order the search draws them, so a law over it reads no set
+  of writ's (neither the prover nor the kernel models writ's sets); a set that depends on
+  the state, or Int or Nat, is kept."
+  [spec-ns tr]
+  (if (= :env (:kind tr))
+    (update tr :with (fn [ps] (mapv (fn [[k f]]
+                                      (let [s (try (env-run/set-of (symbol spec-ns) f) (catch Throwable _ nil))]
+                                        (if (and s (not (fn? s)) (not (contains? '#{Int Nat} s)))
+                                          [k (list 'quote (vec (nd/items s)))]
+                                          [k f])))
+                                    ps)))
+    tr))
 
 (defn transition-form
   "The body of env transition tr's obligation from value x: for every
