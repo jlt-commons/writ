@@ -110,8 +110,10 @@ The manifest covers these parts of an end-to-end code claim:
   resolves a name at run time from anything but a quoted symbol; or when
   a file naming the target cannot be read. It reads the deps.edn `:paths`
   and the target's own source root, never loading a file, and leaves out
-  writ's own source root (`writ.run`, the sanctioned executor), spec
-  namespaces and test namespaces. A caller it missed would let the proof
+  writ's own source root (`writ.run`, the sanctioned executor), the
+  writ.spec forms (`spec`, `graph`, `on`, the laws) of a namespace that
+  defines a spec with them (its other code is read), and test namespaces
+  outside the `:paths` (under `:paths`, one named like a test is read). A caller it missed would let the proof
   claim a routing the code does not keep to; a file it reads only when its
   text names the target's namespace (its last segment), so a name built
   from pieces by code that never names it is outside what it can see.

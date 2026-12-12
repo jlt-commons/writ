@@ -14,10 +14,13 @@
   a project's tests are not code that runs in it.  writ's own source root (the one holding
   writ.run, the executor that is the sanctioned driver of a graph) is left out, as are:
 
-    the spec's namespace, and any namespace requiring writ.spec: a spec describes the code,
-      and its helpers and laws are run by writ;
-    test namespaces: one requiring clojure.test, or whose name has a segment `test` or
-      ending in `-test`.
+    the forms of writ.spec (`spec`, `graph`, `on`, the laws ..) in a namespace that
+      defines a spec with them: they describe the code, and writ runs them.  The rest of
+      such a namespace, a defn calling a step, say, is read as any code is, and a
+      namespace that requires writ.spec but defines no spec is read whole;
+    test namespaces outside the project's :paths: one requiring clojure.test, or whose
+      name has a segment `test` or ending in `-test`.  Under :paths such a namespace is
+      code of the project, and is read.
 
   How.  Each file is read, never loaded: with *read-eval* off, reader conditionals for
   :clj, unknown tags as tagged literals and ::alias/k through a resolver that invents the
@@ -63,7 +66,7 @@
       (when i (subs p 0 i)))
     (catch Throwable _ nil)))
 
-(defn- project-paths
+(defn project-paths
   "The :paths of the deps.edn in the working directory, as canonical paths of directories
   that exist."
   []
@@ -245,25 +248,50 @@
     (symbol (str n) "<load>")))
 
 (defn- test-ns? [n {:keys [requires]}]
-  (or (contains? requires 'clojure.test)
-      (some #(or (= "test" %) (str/ends-with? % "-test")) (str/split (str n) #"\."))))
+  (boolean (or (contains? requires 'clojure.test)
+               (some #(or (= "test" %) (str/ends-with? % "-test")) (str/split (str n) #"\.")))))
+
+(defn- spec-names
+  "The public names of writ.spec, its forms; a few by name when it is not loaded."
+  []
+  (if-let [n (find-ns 'writ.spec)]
+    (set (map name (keys (ns-publics n))))
+    #{"spec" "graph" "on" "invariant" "ann" "vars" "law" "step" "outcomes" "temporal"}))
+
+(defn- spec-form?
+  "Is top-level form f, of a namespace with refs, a form of writ.spec's?"
+  [{:keys [aliases refers all]} names f]
+  (let [h (when (seq? f) (first f))]
+    (boolean
+      (and (symbol? h)
+           (if-let [q (namespace h)]
+             (and (= 'writ.spec (get aliases (symbol q) (symbol q))) (contains? names (name h)))
+             (or (= 'writ.spec (some-> (get refers h) namespace symbol))
+                 (and (contains? all 'writ.spec) (contains? names (name h)))))))))
+
+(defn- defines-spec?
+  "Does a namespace with refs define a spec: has it a top-level writ.spec/spec form?"
+  [refs forms]
+  (boolean (some #(spec-form? refs #{"spec"} %) forms)))
 
 (defn- analyse
-  "{:ns n :skip why :owners {owner facts}} of the file at path; facts merged over each
-  owner's forms.  Throws when the file cannot be read."
+  "{:ns n :test? bool :owners {owner facts}} of the file at path; facts merged over each
+  owner's forms, writ.spec's forms left out where it defines a spec.  Throws when the file
+  cannot be read."
   [path]
   (cached :facts path
           (fn []
             (let [forms (read-all path)
                   nsf (first (filter #(and (seq? %) (= 'ns (first %))) forms))
-                  n (second nsf)
-                  refs (ns-refs nsf)]
+                  n (if (symbol? (second nsf)) (second nsf) 'user)
+                  refs (ns-refs nsf)
+                  spec? (defines-spec? refs forms)
+                  names (spec-names)]
               {:ns n
-               :skip (cond (not (symbol? n)) "it has no ns form"
-                           (contains? (:requires refs) 'writ.spec) "a spec namespace"
-                           (test-ns? n refs) "a test namespace")
+               :test? (test-ns? n refs)
                :owners (reduce (fn [m f]
-                                 (if (or (identical? f nsf) (and (seq? f) (= 'comment (first f))))
+                                 (if (or (identical? f nsf) (and (seq? f) (= 'comment (first f)))
+                                         (and spec? (spec-form? refs names f)))
                                    m
                                    (update m (owner n f) #(merge-with into (or % {:refs #{} :mentions #{} :dynamic []})
                                                                       (form-facts n refs f)))))
@@ -339,17 +367,20 @@
   "Code outside e's target, in the project's sources, that drives e's steps or touches its
   vars: {caller {:steps #{step} :vars #{var} :dynamic form}} with {:unread {path why}} for
   a file naming the target that cannot be read.  driver, a fn of the target (the :entry or
-  the routing's), and what it reaches are the sanctioned drivers.  {} when none."
-  [e spec-ns driver]
+  the routing's), and what it reaches are the sanctioned drivers.  {} when none.  The
+  spec's namespace is read as any other: its writ.spec forms are left out, its other code
+  is not."
+  [e _spec-ns driver]
   (let [t (:target e)
         steps (step-syms e)
         vars (set (bvars/qualified e))
         libs (conj (set (map #(symbol (namespace %)) (into steps vars))) t)
         files (named-files t libs)
         unread (into {} (for [{:keys [path unread]} files :when unread] [path unread]))
-        skip-ns #{(some-> spec-ns symbol) t}
+        src (project-paths)
+        in-src? (fn [p] (some #(str/starts-with? p (str % "/")) src))
         owners (for [{:keys [owners] :as f} files
-                     :when (not (or (:unread f) (:skip f) (contains? skip-ns (:ns f))))
+                     :when (not (or (:unread f) (= t (:ns f)) (and (:test? f) (not (in-src? (:path f))))))
                      o owners]
                  o)
         tg (target-graph t)
