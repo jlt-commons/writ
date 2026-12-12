@@ -591,8 +591,7 @@
         (assoc :passed nil))
     (and (:env p) (contains? p :step))
     (let [[ep] (get-in acc [:entered (:step p)])
-          err (env-run/recorded-problem (:sns ctx) (:e ctx) (:step p) (:outcome p) (:v ep) (contains? ep :v)
-                                        (:with p) (:v p) (contains? p :v))]
+          err (env-run/recorded-problem (:sns ctx) (:e ctx) ep p)]
       (-> acc
           (update :entered dissoc (:step p))
           (update :errors into (when err [(str "at " where ", " err)]))

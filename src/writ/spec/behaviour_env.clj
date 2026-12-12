@@ -14,6 +14,7 @@
   are drawn from small sets and the states are few, else by sampled
   runs (quint's simulator), so they are tested, never proved."
   (:require [clojure.string :as str]
+            [writ.spec.calls :refer [reachable]]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-run :as brun]
@@ -26,6 +27,13 @@
   says what those fns do."
   [spec-ns e]
   (vec (sort (env/target-fns spec-ns e))))
+
+(defn env-reached
+  "The steps an event of e's environment leads to, and every step after
+  them: what reaches them is more than the paths of the code's edges."
+  [e]
+  (let [es (bgraph/edge-list e)]
+    (set (for [[_ _ t] (env/env-edges e) :when (symbol? t), x (cons t (reachable es t))] x))))
 
 (defn set-errors
   "A :with of spec-ns's e that draws from no set: quint's NondetChecker

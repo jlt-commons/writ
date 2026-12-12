@@ -205,6 +205,76 @@
           (subvec seen i)
           (recur (first (sort-by pr-str (filter core (keys (get succs n))))) (conj seen n)))))))
 
+(defn- violated
+  "The violation of a search, ctx's, at node, ps the positions past it."
+  [{:keys [start-ps]} parents node ps]
+  {:verdict :violated :positions (into (path-to parents node start-ps) ps)})
+
+(defn- verdict-at
+  "The search's verdict at node [s v st], whose moves are ms, before
+  any move from it: found, deadlocked, a run that ends badly; else nil."
+  [{:keys [p goal wait? start-ps] :as ctx} {:keys [parents seen]} [s v st :as node] ms]
+  (let [n (count seen)]
+    (cond
+      (and goal (not= :stuck ms) (goal s v ms))
+      {:verdict :found :states n :positions (path-to parents node start-ps)}
+      (= :stuck ms) nil
+      (and (empty? ms) (wait? s) (not p) (not goal))
+      (assoc (violated ctx parents node []) :deadlock s :states n)
+      (and (empty? ms) p (temporal/end-bad? p st))
+      (assoc (violated ctx parents node []) :states n :deadlock (when (wait? s) s)))))
+
+(defn- bad-move
+  "The positions of the first of steps ([ps to st']) that breaks the
+  pattern p, a move that stays bad or ends the run with it bad."
+  [p steps]
+  (when p
+    (first (for [[ps to st'] steps
+                 :when (if to (:bad st') (temporal/end-bad? p st'))]
+             ps))))
+
+(defn- expanded
+  "Search state sch after node's moves ms are taken, or a violation."
+  [{:keys [p pred] :as ctx} {:keys [todo parents succs seen] :as sch} [_ _ st :as node] ms]
+  (let [steps (for [{:keys [ps to]} ms] [ps to (reduce #(adv p pred %1 %2) st ps)])]
+    (if-let [bad (bad-move p steps)]
+      {:result (assoc (violated ctx parents node bad) :states (count seen))}
+      (let [via (into {} (for [[ps to st'] steps :when to] [(conj (vec to) st') ps]))
+            fresh (remove #(contains? parents %) (distinct (for [[_ to st'] steps :when to] (conj (vec to) st'))))]
+        {:todo (into (pop todo) fresh)
+         :parents (into parents (for [n fresh] [n [node (get via n)]]))
+         :succs (assoc succs node via)
+         :seen (into seen (map #(vec (take 2 %)) fresh))}))))
+
+(defn- searched-all
+  "The verdict once every state is seen: a loop that keeps leads-to or
+  once waiting violates it, else it holds."
+  [{:keys [p start-ps]} {:keys [parents succs seen]}]
+  (if-let [cyc (and p (contains? #{:leads-to :once} (:kind p))
+                    (pending-loop p succs (keys parents)))]
+    (let [pre (path-to parents (first cyc) start-ps)
+          loop-ps (vec (mapcat (fn [[a b]] (get-in succs [a b]))
+                               (partition 2 1 (conj cyc (first cyc)))))]
+      ;; the run: to the loop's first state, then round it forever
+      {:verdict :violated :states (count seen) :positions (into pre loop-ps) :loop (count pre)})
+    {:verdict :holds :states (count seen)}))
+
+(defn- explore
+  "Search from search state sch (:todo :parents :succs :seen) to the end."
+  [{:keys [moves cap] :as ctx} sch]
+  (loop [sch sch]
+    (if-let [[s v :as node] (peek (:todo sch))]
+      (let [ms (moves s v)]
+        (if (> (count (:seen sch)) cap)
+          {:verdict :open :why (str "more than " cap " states")}
+          (if-let [r (verdict-at ctx sch node ms)]
+            r
+            (if (= :stuck ms)
+              (recur (update sch :todo pop))
+              (let [nxt (expanded ctx sch node ms)]
+                (or (:result nxt) (recur nxt)))))))
+      (searched-all ctx sch))))
+
 (defn search
   "Every state a run reaches from x, breadth first: {:entry step, :moves
   (fn [step x] [{:ps [position ..] :to [step' x'] | nil}] or :stuck),
@@ -222,67 +292,20 @@
   nothing is enabled is the violation: a deadlock.  With :goal, a fn of a
   step, its value and its moves, the first state it holds of is
   {:verdict :found}."
-  [{:keys [entry moves wait? p pred x goal] :or {pred (constantly false)} :as opts}]
-  (let [cap (or (:max-states opts) max-states)
-        start-ps [{:kind :step :step entry :v x}]
+  [{:keys [entry p pred x] :or {pred (constantly false)} :as opts}]
+  (let [start-ps [{:kind :step :step entry :v x}]
+        ctx (assoc opts :pred pred :start-ps start-ps :cap (or (:max-states opts) max-states))
         st0 (reduce #(adv p pred %1 %2) (when p (temporal/init p)) start-ps)
-        violated (fn [parents node ps & [extra]]
-                   (merge {:verdict :violated :positions (into (path-to parents node start-ps) ps)} extra))]
+        node [entry x st0]]
     (if (and p (:bad st0))
       {:verdict :violated :states 1 :positions start-ps}
       (try
-        (loop [todo (conj clojure.lang.PersistentQueue/EMPTY [entry x st0])
-               parents {[entry x st0] nil}
-               succs {}
-               seen #{[entry x]}]
-          (if-let [[s v st :as node] (peek todo)]
-            (let [ms (moves s v)]
-              (cond
-                (> (count seen) cap)
-                {:verdict :open :why (str "more than " cap " states")}
-
-                ;; a state the search looks for
-                (and goal (not= :stuck ms) (goal s v ms))
-                {:verdict :found :states (count seen) :positions (path-to parents node start-ps)}
-
-                (= :stuck ms)
-                (recur (pop todo) parents succs seen)
-
-                (and (empty? ms) (wait? s) (not p) (not goal))
-                (assoc (violated parents node []) :deadlock s :states (count seen))
-
-                (and (empty? ms) p (temporal/end-bad? p st))
-                (assoc (violated parents node []) :states (count seen) :deadlock (when (wait? s) s))
-
-                :else
-                (let [steps (for [{:keys [ps to]} ms]
-                              [ps to (reduce #(adv p pred %1 %2) st ps)])
-                      bad (first (for [[ps to st'] steps
-                                       :when (and p (if to (:bad st') (temporal/end-bad? p st')))]
-                                   ps))]
-                  (if bad
-                    (assoc (violated parents node bad) :states (count seen))
-                    (let [nxt (distinct (for [[_ to st'] steps :when to] (conj (vec to) st')))
-                          fresh (remove #(contains? parents %) nxt)
-                          via (into {} (for [[ps to st'] steps :when to] [(conj (vec to) st') ps]))]
-                      (recur (into (pop todo) fresh)
-                             (into parents (for [n fresh] [n [node (get via n)]]))
-                             (assoc succs node via)
-                             (into seen (map #(vec (take 2 %)) fresh))))))))
-            ;; every state seen: a loop that keeps leads-to or once waiting
-            (if-let [cyc (and p (contains? #{:leads-to :once} (:kind p))
-                              (pending-loop p succs (keys parents)))]
-              (let [pre (path-to parents (first cyc) start-ps)
-                    loop-ps (vec (mapcat (fn [[a b]] (get-in succs [a b]))
-                                         (partition 2 1 (conj cyc (first cyc)))))]
-                ;; the run: to the loop's first state, then round it forever
-                {:verdict :violated :states (count seen) :positions (into pre loop-ps)
-                 :loop (count pre)})
-              {:verdict :holds :states (count seen)})))
-        (catch clojure.lang.ExceptionInfo x
-          (if (::open (ex-data x))
-            {:verdict :open :why (ex-message x)}
-            (throw x)))))))
+        (explore ctx {:todo (conj clojure.lang.PersistentQueue/EMPTY node) :parents {node nil}
+                      :succs {} :seen #{[entry x]}})
+        (catch clojure.lang.ExceptionInfo ex
+          (if (::open (ex-data ex))
+            {:verdict :open :why (ex-message ex)}
+            (throw ex)))))))
 
 ;; --- a recorded event ----------------------------------------------------------------------
 
@@ -293,29 +316,45 @@
       Nat (and (integer? v) (not (neg? v)))
       (boolean (some #(= v %) (nd/items s))))))
 
+(defn event-at
+  "[group event] of event ev among groups gs (groups), or nil."
+  [gs ev]
+  (first (for [g gs, spec (:events g) :when (= ev (:event spec))] [g spec])))
+
+(defn drawn-problem
+  "Why event spec of group g at step s cannot come with parameters p at
+  value x: a parameter not drawn from its set, or its guard false; nil
+  when it can."
+  [g spec s x p]
+  (let [ev (:event spec)]
+    (or (first (for [[k st] (concat (:with g) (:with spec))
+                     :when (not (and (contains? p k) (try (member? st (get p k) x p) (catch Throwable _ false))))]
+                 (str ev " at " s " has " k " " (pr-str (get p k)) ", which is not drawn from its set")))
+        (when-not (or (nil? (:when spec)) (try ((:when spec) x p) (catch Throwable _ false)))
+          (str ev " came at " s " given " (pr-str x) ", where its guard does not hold")))))
+
+(defn- made-problem
+  "Why event spec at s, given x with p, did not pass on v: what its :by
+  makes is not v; nil when it is."
+  [spec s x p v]
+  (let [want (try (if (:by spec) ((:by spec) x p) x) (catch Throwable t {::threw (ex-message t)}))]
+    (when (not= want v)
+      (str (:event spec) " at " s " given " (pr-str x) " passes on " (pr-str v) ", but the spec's `on` makes "
+           (pr-str want)))))
+
 (defn recorded-problem
-  "What is wrong with event ev a run recorded at step s of e (of spec-ns),
-  given x, with parameters p, passing on v (has-v? when the run keeps
-  it): nil when the spec's `on` has it there, its parameters are drawn
-  from their sets, its guard holds of x, and what its :by makes of x is
-  v.  has-x? when the run keeps the value the step was given."
-  [spec-ns e s ev x has-x? p v has-v?]
-  (let [gs (groups spec-ns e s)
-        g (first (filter #(some (fn [x] (= ev (:event x))) (:events %)) gs))
-        spec (first (filter #(= ev (:event %)) (:events g)))
-        p (or p {})]
+  "What is wrong with the event at outcome position out (:step :outcome
+  :with, :v when the run keeps it) of a run of e (of spec-ns), the step
+  entered at position in (:v when kept, or nil): nil when the spec's
+  `on` has it there, its parameters are drawn from their sets, its guard
+  holds, and what its :by makes is what the run passed on."
+  [spec-ns e in out]
+  (let [s (:step out), ev (:outcome out), p (or (:with out) {})
+        gs (groups spec-ns e s)
+        [g spec] (event-at gs ev)]
     (cond
       (nil? spec) (str ev " is no event from outside at " s
                        (when-let [evs (seq (map :event (mapcat :events gs)))] (str ", whose events are " (vec evs))))
-      (not has-x?) nil
-      :else
-      (or (first (for [[k st] (concat (:with g) (:with spec))
-                       :when (not (and (contains? p k) (try (member? st (get p k) x p) (catch Throwable _ false))))]
-                   (str ev " at " s " has " k " " (pr-str (get p k)) ", which is not drawn from its set")))
-          (when-not (or (nil? (:when spec)) (try ((:when spec) x p) (catch Throwable _ false)))
-            (str ev " came at " s " given " (pr-str x) ", where its guard does not hold"))
-          (when has-v?
-            (let [want (try (if (:by spec) ((:by spec) x p) x) (catch Throwable t {::threw (ex-message t)}))]
-              (when (not= want v)
-                (str ev " at " s " given " (pr-str x) " passes on " (pr-str v) ", but the spec's `on` makes "
-                     (pr-str want)))))))))
+      (not (contains? in :v)) nil
+      :else (or (drawn-problem g spec s (:v in) p)
+                (when (contains? out :v) (made-problem spec s (:v in) p (:v out)))))))

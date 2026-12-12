@@ -866,6 +866,39 @@
                         (env-fn where p :with s)
                         s)])))
 
+(defn- on-shape!
+  "Fail unless an `on` (at where) names its steps, takes its events, and
+  opens, if at all, with {:with ..}."
+  [where from args opts evs]
+  (when-not (or (= :any from) (simple-sym? from)
+                (and (vector? from) (seq from) (every? simple-sym? from)))
+    (fail! where ": names a step, a vector of steps or :any, had " (pr-str from)))
+  (when-not (contains? #{1 2} (count args))
+    (fail! where " takes its events, and may open with {:with {p set}}: (on step {:event target})"))
+  (when (and opts (not (and (map? opts) (= [:with] (keys opts)))))
+    (fail! where ": the map before its events takes only :with, the parameters its events share, had "
+           (pr-str opts)))
+  (when-not (and (map? evs) (seq evs) (every? keyword? (keys evs)))
+    (fail! where " takes a map of event keywords to targets or {:to .. :with .. :when .. :by ..}, had "
+           (pr-str evs))))
+
+(defn- env-event
+  "Event e of an `on` (at where), given v, a target or a map, as
+  registered: {:to :with :when :by}."
+  [where e v]
+  (cond
+    (or (keyword? v) (simple-sym? v)) {:to v}
+    (map? v)
+    (do (when-let [bad (seq (remove #{:to :with :when :by} (keys v)))]
+          (fail! where ": " e " takes :to, :with, :when and :by, had " (pr-str bad)))
+        (when (and (contains? v :to) (not (or (keyword? (:to v)) (simple-sym? (:to v)))))
+          (fail! where ": " e "'s :to is a step or an outcome keyword, had " (pr-str (:to v))))
+        (cond-> (select-keys v [:to])
+          (:with v) (assoc :with (env-with where (:with v)))
+          (:when v) (assoc :when (env-fn where e :when (:when v)))
+          (:by v) (assoc :by (env-fn where e :by (:by v)))))
+    :else (fail! where ": " e " maps to its target or to {:to .. :with .. :when .. :by ..}, had " (pr-str v))))
+
 (defmacro on
   "In a behaviour spec, events the environment may bring at a step: a
   request, a timeout, a failure, anything the code does not choose.
@@ -898,32 +931,9 @@
   [from & args]
   (let [where (str "`on " (pr-str from) "`")
         [opts evs] (if (= 2 (count args)) args [nil (first args)])]
-    (when-not (or (= :any from) (simple-sym? from)
-                  (and (vector? from) (seq from) (every? simple-sym? from)))
-      (fail! where ": names a step, a vector of steps or :any, had " (pr-str from)))
-    (when-not (contains? #{1 2} (count args))
-      (fail! where " takes its events, and may open with {:with {p set}}: (on step {:event target})"))
-    (when (and opts (not (and (map? opts) (= [:with] (keys opts)))))
-      (fail! where ": the map before its events takes only :with, the parameters its events share, had "
-             (pr-str opts)))
-    (when-not (and (map? evs) (seq evs) (every? keyword? (keys evs)))
-      (fail! where " takes a map of event keywords to targets or {:to .. :with .. :when .. :by ..}, had "
-             (pr-str evs)))
+    (on-shape! where from args opts evs)
     (let [shared (when opts (env-with where (:with opts)))
-          events (vec (for [[e v] evs]
-                        (cond
-                          (or (keyword? v) (simple-sym? v)) [e {:to v}]
-                          (map? v)
-                          (do (when-let [bad (seq (remove #{:to :with :when :by} (keys v)))]
-                                (fail! where ": " e " takes :to, :with, :when and :by, had " (pr-str bad)))
-                              (when (and (contains? v :to) (not (or (keyword? (:to v)) (simple-sym? (:to v)))))
-                                (fail! where ": " e "'s :to is a step or an outcome keyword, had " (pr-str (:to v))))
-                              [e (cond-> (select-keys v [:to])
-                                   (:with v) (assoc :with (env-with where (:with v)))
-                                   (:when v) (assoc :when (env-fn where e :when (:when v)))
-                                   (:by v) (assoc :by (env-fn where e :by (:by v))))])
-                          :else (fail! where ": " e " maps to its target or to {:to .. :with .. :when .. :by ..}, had "
-                                       (pr-str v)))))]
+          events (vec (for [[e v] evs] [e (env-event where e v)]))]
       `(-register! '~(ns-name *ns*) :on
                    '~(cond-> {:from from :events events} shared (assoc :with shared))))))
 

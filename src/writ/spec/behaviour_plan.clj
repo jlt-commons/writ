@@ -227,6 +227,28 @@
          (apply str (for [{:keys [path why]} open]
                       (str "\n    a path whose route writ cannot check, " why ": " (routing/show path)))))))
 
+(defn- graph-loop-how
+  "How the plan says a loop of the graph is shown to stop: passes? when
+  it passes its input on, root its root, at? when that has an `at`, env?
+  when events move round it."
+  [passes? root at? env? depth]
+  (cond
+    passes?
+    (str ", which passes on its input unchanged (the #same laws), so the steps on it"
+         " compose over the paths that do not go round it")
+    root
+    (str ", which changes what it passes on; at `" root "`, its root, what comes round is"
+         " any value of its type" (when at? " that meets its `at`")
+         ", so the steps after it compose from there, and " root "#loop"
+         (when at? " and its `at` law") " show" (when-not at? "s") " the loop keeps that")
+    env?
+    (str ", which events from outside move round: the steps on it are read from runs,"
+         " every state they reach searched, or runs sampled")
+    :else
+    (str ", which changes what it passes on, and no step on it has a type to range over"
+         " (the first step, or one with an ann): the steps it leads to walk runs, each cut off at :depth "
+         depth ", and a law a cut-off run decides is inconclusive")))
+
 (defn- plan-loops
   "The loops of a behaviour graph, in the graph and in the code that
   routes it, and how each is shown to stop."
@@ -235,23 +257,7 @@
     "\n  loops: none"
     (str "\n  loops"
          (apply str (for [[c passes? root at?] graph-loops]
-                      (str "\n    " (str/join " -> " c)
-                           (cond
-                             passes?
-                             (str ", which passes on its input unchanged (the #same laws), so the steps on it"
-                                  " compose over the paths that do not go round it")
-                             root
-                             (str ", which changes what it passes on; at `" root "`, its root, what comes round is"
-                                  " any value of its type" (when at? " that meets its `at`")
-                                  ", so the steps after it compose from there, and " root "#loop"
-                                  (when at? " and its `at` law") " show" (when-not at? "s") " the loop keeps that")
-                             env?
-                             (str ", which events from outside move round: the steps on it are read from runs,"
-                                  " every state they reach searched, or runs sampled")
-                             :else
-                             (str ", which changes what it passes on, and no step on it has a type to range over"
-                                  " (the first step, or one with an ann): the steps it leads to walk runs, each cut off at :depth "
-                                  depth ", and a law a cut-off run decides is inconclusive")))))
+                      (str "\n    " (str/join " -> " c) (graph-loop-how passes? root at? env? depth))))
          (apply str (for [[f {:keys [bounded why]}] code-loops]
                       (if bounded
                         (str "\n    `" f "` loops over its states, which bound it: no path through it comes back to a state, so it stops")

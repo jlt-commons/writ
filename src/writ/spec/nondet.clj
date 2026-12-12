@@ -250,6 +250,22 @@
           (< (nth ps i) (dec (nth bs i))) (assoc ps i (inc (nth ps i)))
           :else (recur (dec i) (assoc ps i 0)))))
 
+(defn- mark! [exhausted? v] (when exhausted? (reset! exhausted? v)))
+
+(defn- retried
+  "The loop of eval_nondet_one_of over a set s of bounds bs: (body x) at
+  positions from original on, while it gives false and again?, until
+  every position was tried."
+  [r s bs body exhausted?]
+  (let [original (mapv #(next! r %) bs)
+        again? (retry? bs)]
+    (loop [ps original]
+      (let [result (body (pick-value s ps))
+            ps' (when (and (false? result) again?) (increment-positions ps bs))]
+        (cond (nil? ps') (do (when (false? result) (mark! exhausted? false)) result)
+              (= ps' original) (do (mark! exhausted? true) result)
+              :else (recur ps'))))))
+
 (defn one-of
   "eval_nondet_one_of: `nondet x = S.oneOf() body`.  Picks x from S at
   random positions and runs (body x); while it gives false and S is
@@ -267,18 +283,8 @@
        (body (powerset-at (:writ.set/powerset s) i)))
      (let [bs (bounds s)]
        (if (some zero? bs)
-         (do (when exhausted? (reset! exhausted? true)) false)
-         (let [original (mapv #(next! r %) bs)
-               again? (retry? bs)]
-           (loop [ps original]
-             (let [result (body (pick-value s ps))]
-               (if (and (false? result) again?)
-                 (let [ps' (increment-positions ps bs)]
-                   (if (= ps' original)
-                     (do (when exhausted? (reset! exhausted? true)) result)
-                     (recur ps')))
-                 (do (when (and exhausted? (false? result)) (reset! exhausted? false))
-                     result))))))))))
+         (do (mark! exhausted? true) false)
+         (retried r s bs body exhausted?))))))
 
 ;; --- any (builtins.rs actionAny) -----------------------------------------------------------
 

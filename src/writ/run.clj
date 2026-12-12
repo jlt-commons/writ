@@ -131,48 +131,38 @@
                              (assoc :own (digest m v))))
      o (brun/passed (get-in m [:steps s]) o v)]))
 
-(defn- member?
-  "Is v a value of set s (writ.spec.nondet), at value x with parameters p
-  drawn before it?"
-  [s v x p]
-  (let [s (if (fn? s) (s x p) s)]
-    (case s
-      Int (integer? v)
-      Nat (and (integer? v) (not (neg? v)))
-      (boolean (some #(= v %) (nd/items s))))))
+(defn- simulated
+  "What quint's simulator chooses at step s on x, from m's generator: nil
+  (the code runs) or [event params]; nothing enabled stops the run."
+  [{:keys [target waits] :as m} w s x gs]
+  (let [c (env-run/choose (:rng m) gs x (not (contains? waits s)))]
+    (cond (:step c) nil
+          (:none c) (fail! (str (shown target s) " is deadlocked: no event is enabled there on " (pr-str x)) w)
+          :else [(:event c) (or (:with c) {})])))
+
+(defn- brought
+  "The event the :env fn how brings at step s on x, checked against the
+  spec's `on` (groups gs): nil or [event params]."
+  [{:keys [target]} w s x gs how]
+  (when-let [r (how {:step s :value x :events (mapv :event (mapcat :events gs))})]
+    (let [[ev p] (if (keyword? r) [r {}] r)
+          [g spec] (env-run/event-at gs ev)]
+      (when-not spec
+        (fail! (str "the environment brought " ev " at " (shown target s) ", which has no such event; its events are "
+                    (mapv :event (mapcat :events gs))) w))
+      (when-let [why (env-run/drawn-problem g spec s x (or p {}))]
+        (fail! (str "the environment brought " ev " at " (shown target s) ": " why) w))
+      [ev (or p {})])))
 
 (defn- event-of
   "What the :env of m brings at step s on x: nil, else [event params],
   checked against the spec's `on`: an event of s, its parameters drawn
   from their sets, its guard holding.  :simulate chooses one as quint's
   simulator does, from the run's generator."
-  [{:keys [target opts env waits] :as m} w s x]
-  (let [gs (get env s)
-        how (:env opts)]
-    (cond
-      (= :simulate how)
-      (let [c (env-run/choose (:rng m) gs x (not (contains? waits s)))]
-        (cond (:step c) nil
-              (:none c) (fail! (str (shown target s) " is deadlocked: no event is enabled there on "
-                                    (pr-str x)) w)
-              :else [(:event c) (or (:with c) {})]))
-      (fn? how)
-      (when-let [r (how {:step s :value x :events (mapv :event (mapcat :events gs))})]
-        (let [[ev p] (if (keyword? r) [r {}] r)
-              {:keys [with events]} (first (filter #(some (fn [e] (= ev (:event e))) (:events %)) gs))
-              spec (first (filter #(= ev (:event %)) events))]
-          (when-not spec
-            (fail! (str "the environment brought " ev " at " (shown target s) ", which has no such event; its events are "
-                        (mapv :event (mapcat :events gs))) w))
-          (doseq [[k st] (concat with (:with spec))]
-            (when-not (and (contains? p k) (member? st (get p k) x p))
-              (fail! (str "the environment brought " ev " at " (shown target s) " with " k " "
-                          (pr-str (get p k)) ", which is not drawn from its set") w)))
-          (when-not (or (nil? (:when spec)) ((:when spec) x p))
-            (fail! (str "the environment brought " ev " at " (shown target s) " on " (pr-str x)
-                        ", where its guard does not hold") w))
-          [ev p]))
-      :else nil)))
+  [{:keys [env opts] :as m} w s x]
+  (let [gs (get env s), how (:env opts)]
+    (cond (= :simulate how) (simulated m w s x gs)
+          (fn? how) (brought m w s x gs how))))
 
 (defn- act
   "Run w after the action at step s of m on x: an event from outside, when

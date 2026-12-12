@@ -377,7 +377,7 @@
   [e]
   (for [[s edges] (:behaviour-graph e), [o t] edges, t (bgraph/targets t)] [s o t]))
 
-(declare edge-shapes env-reached)
+(declare edge-shapes)
 
 (defn- carrier
   "The type the inputs of step range over when it is a loop's root: :in
@@ -406,7 +406,7 @@
                            :when (contains? (reachable es x) a)]
                        x))]
     ;; a step an event leads to is sampled, not composed from a root
-    (into {} (for [x on-loop :when (not (contains? (env-reached e) x)) :let [t (carrier ctx x)] :when t] [x t]))))
+    (into {} (for [x on-loop :when (not (contains? (benv/env-reached e) x)) :let [t (carrier ctx x)] :when t] [x t]))))
 
 (defn loop-roots
   "loop-roots*, read once a ctx (law-ctx keeps it)."
@@ -592,13 +592,6 @@
       bad
       {:paths ps :binders (binders-of e ps) :type (entry-type e)})))
 
-(defn env-reached
-  "The steps an event of e's environment leads to, and every step after
-  them: what reaches them is more than the paths of the code's edges."
-  [e]
-  (let [es (bgraph/edge-list e)]
-    (set (for [[_ _ t] (env/env-edges e) :when (symbol? t), x (cons t (reachable es t))] x))))
-
 (defn- reach
   "How step's laws range over what reaches it: {:type T} for the first
   step and one with an ann, {:paths [...] :type :in-type} for one whose
@@ -607,7 +600,7 @@
   (let [{:keys [e]} ctx]
     (cond
       ;; an event from outside changes what reaches it: runs are sampled
-      (contains? (env-reached e) step)
+      (contains? (benv/env-reached e) step)
       {:walk "an event from outside leads to it, so what reaches it is sampled from runs"}
       ;; a loop's root: any value of its type that meets its invariant
       (and (contains? (loop-roots ctx) step)
@@ -1427,16 +1420,11 @@
     (when (or (seq names) (seq params))
       {:names names :params params})))
 
-(def reactive-depth
-  "The steps a sampled run of a spec whose runs never end takes, unless
-  the spec or the check gives :depth: quint's --max-steps default."
-  20)
-
 (defn depth-of
   "The most steps a walked run of behaviour spec e takes: the check's
   :depth, else the spec's, else default-depth."
   [e opts]
-  (or (:depth opts) (:depth e) (if (env/reactive? e) reactive-depth default-depth)))
+  (or (:depth opts) (:depth e) (if (env/reactive? e) env/reactive-depth default-depth)))
 
 (defn behaviour-laws
   "The laws of behaviour spec e's graph: per fn step, `g:step`, that every

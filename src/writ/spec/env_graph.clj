@@ -102,6 +102,11 @@
   [e]
   (merge-with merge (into {} (:behaviour-graph e)) (extra-edges e)))
 
+(def reactive-depth
+  "The steps a sampled run of a spec whose runs never end takes, unless
+  the spec or the check gives :depth: quint's --max-steps default."
+  20)
+
 (defn reactive?
   "Does e's header give :out as empty, a spec whose runs never end, as a
   TLA+ spec's do?"
@@ -121,6 +126,26 @@
              :when (and (var? v) (= (:target e) (ns-name (:ns (meta v)))))]
          (symbol (str (:target e)) (str (:name (meta v)))))))
 
+(defn- event-error
+  "What is wrong with event ev (spec) of an `on` from step s, row its row
+  of the graph, waits the wait steps; nil when nothing is."
+  [from s row waits ev spec]
+  (cond
+    (and (not (contains? spec :to)) (not (contains? row ev)) (not= :any from))
+    (str "event " ev " at `" s "` leads nowhere: give it :to, or put it in `" s "`'s row")
+    (and (contains? spec :to) (contains? row ev))
+    (str "event " ev " at `" s "` has :to, but " ev " is an outcome in `" s
+         "`'s row; an event the row names leads where the row says")
+    (and (contains? row ev) (not (contains? waits s)))
+    (str "step `" s "` mixes events from outside (" ev ") with outcomes of its code;"
+         " an event at a step of code goes in `on` with :to")))
+
+(defn- unknown-steps [e rows]
+  (for [{:keys [from]} (ons e)
+        s (if (= :any from) [] (if (vector? from) from [from]))
+        :when (not (contains? rows s))]
+    (str "`on " (pr-str from) "` names `" s "`, which is no step of the graph")))
+
 (defn env-errors
   "What is wrong with e's `on` forms: a step the graph lacks, an event
   with nowhere to go, one that is also an outcome of the step's code, a
@@ -132,24 +157,12 @@
         waits (wait-steps e)]
     (vec
       (concat
-        (for [{:keys [from]} (ons e)
-              s (if (= :any from) [] (if (vector? from) from [from]))
-              :when (not (contains? rows s))]
-          (str "`on " (pr-str from) "` names `" s "`, which is no step of the graph"))
+        (unknown-steps e rows)
         (for [{:keys [from events]} (ons e)
               s (named e from)
               :when (contains? rows s)
               [ev spec] events
-              :let [row (get rows s)
-                    err (cond
-                          (and (not (contains? spec :to)) (not (contains? row ev)) (not= :any from))
-                          (str "event " ev " at `" s "` leads nowhere: give it :to, or put it in `" s "`'s row")
-                          (and (contains? spec :to) (contains? row ev))
-                          (str "event " ev " at `" s "` has :to, but " ev " is an outcome in `" s
-                               "`'s row; an event the row names leads where the row says")
-                          (and (contains? row ev) (not (contains? waits s)))
-                          (str "step `" s "` mixes events from outside (" ev ") with outcomes of its code;"
-                               " an event at a step of code goes in `on` with :to"))]
+              :let [err (event-error from s (get rows s) waits ev spec)]
               :when err]
           err)
         (for [s (sort (env-steps e)) :when (contains? joined s)]
