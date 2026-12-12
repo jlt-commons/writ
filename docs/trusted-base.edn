@@ -148,7 +148,7 @@
   {:path "src/writ/spec/behaviour_graph.clj"
    :sha256 "bc062bfc3e7e77af630a244f94bd40861ff5844a5af67ec03ecc8b077d4c4ae7"}
   {:path "src/writ/spec/behaviour_induction.clj"
-   :sha256 "033609eff0a82700e66d5095d848466c1133d3bdbb0e9309d14edc71a93b29e6"}
+   :sha256 "09cb375b4f5d8061122409fd413a55fefa286d7775fd3583be0bf8ac90a9d271"}
   {:path "src/writ/spec/behaviour_join.clj"
    :sha256 "24589bd3b63866833bd4294c605f62759a10d19a4033998194f5633d815450d8"}
   {:path "src/writ/spec/behaviour_plan.clj"

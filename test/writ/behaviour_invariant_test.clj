@@ -20,7 +20,9 @@
             [writ.spec-demo.quint-semaphore-spec]
             [writ.spec-demo.quint-semaphore-mutex-spec]
             [writ.spec-demo.quint-semaphore-unfinished-spec]
-            [writ.spec-demo.quint-semaphore-broken-spec]))
+            [writ.spec-demo.quint-semaphore-broken-spec]
+            [writ.spec-demo.quint-token-spec]
+            [writ.spec-demo.quint-token-alone-spec]))
 
 (def ^:private n (atom 0))
 
@@ -165,3 +167,17 @@
     (let [r (check 'writ.spec-demo.quint-semaphore-broken-spec)]
       (is (false? (:ok r)))
       (is (re-find #"no invariant of the spec" (:message r))))))
+
+(deftest quint-token
+  ;; token_updr.out: no universal strengthening proves neverStopped; the existential one,
+  ;; some node holds the token, does
+  (testing "neverStopped alone is not inductive: finish, from a state with no holder"
+    (let [r (check 'writ.spec-demo.quint-token-alone-spec)
+          cti (:cti (get (by-law r) 'quint-token#invariant:never-stopped:finish:ok))
+          st (first (:states cti))]
+      (is (= :not-inductive (:verdict (summary r 'never-stopped))))
+      (is (= #{} (get st 'holders)))
+      (testing "a var false in the counterexample is false in the CTI, not nil"
+        (is (false? (get st 'stopped))))))
+  (testing "strengthened by an existential, inductive"
+    (is (:ok (check 'writ.spec-demo.quint-token-spec)))))

@@ -391,16 +391,21 @@
   [spec-ns nm x depth & _steps]
   (nil? (violation spec-ns nm x depth)))
 
+(defn- cx-get
+  "The value counterexample cx gives binder named nm, false and nil included."
+  [cx nm]
+  (some (fn [[k v]] (when (= nm (str k)) [v])) cx))
+
 (defn violation-trace
   "The run from x that reaches a state breaking invariant nm, as a writ.trace of kind
   :violation, the vars set as the runs law sets them (inits, else the counterexample's)."
   [spec-ns e nm cx depth]
-  (let [x (some (fn [[k v]] (when (= "in" (str k)) v)) cx)
+  (let [x (first (cx-get cx "in"))
         inits (init-values e)
         refs (vars/refs-of e)
         vs (mapv (fn [r [sym]] [r (if (contains? inits sym)
                                     (get inits sym)
-                                    (some (fn [[k v]] (when (= (str "v__" sym) (str k)) v)) cx))])
+                                    (first (cx-get cx (str "v__" sym))))])
                  refs (bvars/declared e))
         b (vars/with-vars* vs #(violation spec-ns nm x depth))]
     (when b
@@ -446,10 +451,10 @@
   nil when it cannot be replayed."
   [spec-ns e inv-name {:keys [from to] :as tr} cx]
   (try
-    (let [x (some (fn [[k v]] (when (= "in" (str k)) v)) cx)
+    (let [x (first (cx-get cx "in"))
           refs (vars/refs-of e)
           var-syms (mapv first (bvars/declared e))
-          pre (into {} (for [sym var-syms] [sym (some (fn [[k v]] (when (= (str "v__" sym) (str k)) v)) cx)]))
+          pre (into {} (for [sym var-syms] [sym (first (cx-get cx (str "v__" sym)))]))
           kw->sym (fn [m] (into {} (for [[k v] m] [(symbol (name k)) v])))
           m (brun/machine-of (symbol spec-ns) e #{})
           step (get-in m [:steps from])

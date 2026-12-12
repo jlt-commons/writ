@@ -26,5 +26,6 @@ Apache License 2.0) and the structure of Quint's Lean layer
 https://github.com/informalsystems/quint, Apache License 2.0):
 reachable_induction, Initial and Step, holds% and holds_by_invariants.
 writ.spec.behaviour-induction follows Quint's counterexample-to-induction
-reporting. The demos test/writ/spec_demo/quint_lock* and quint_semaphore*
-translate Quint's testFixture/veil/lock.qnt and semaphore.qnt to Clojure.
+reporting. The demos test/writ/spec_demo/quint_lock*, quint_semaphore* and quint_token*
+translate Quint's testFixture/veil/lock.qnt, semaphore.qnt and token.qnt to
+Clojure.
