@@ -328,11 +328,17 @@
         from-inputs (when (:inputs (options (:e ctx)))
                       [(str "the search started from the :inputs given, not from every input of the first step `"
                             (ffirst (:behaviour-graph (:e ctx))) "`")])
-        failed (filter #(= :failed (status-of %)) rs)
+        ;; a law that threw (out of memory, say) is no evidence R is not closed
+        threw (fn [r] (or (some->> (:error r) (str "threw: "))
+                          (some (fn [[_ d]] (when (and (string? d) (str/starts-with? d "threw:")) d)) (:detail r))))
+        threw? (comp some? threw)
+        failed (filter #(and (= :failed (status-of %)) (not (threw? %))) rs)
+        errors (filter #(and (= :failed (status-of %)) (threw? %)) rs)
         undecided (remove #(or (decided? %) (= :failed (status-of %))) rs)
         why (-> unstated
                 (into (for [r failed] (str (:law r) " fails: R, the states the search reached, is not closed"
                                            " under the transition, or a state of it breaks the invariant")))
+                (into (for [r errors] (str (:law r) " is not decided: it " (str/replace-first (threw r) #"^threw:" "throws:"))))
                 (into (for [r undecided] (str (:law r) " is not decided")))
                 (into (:unproved basis)))
         capped (into (vec (:capped basis)) from-inputs)

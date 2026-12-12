@@ -58,6 +58,9 @@
     (set? x) [(if (sorted? x) :sorted-set :set) (mapv state-key x)]
     (vector? x) [:vector (mapv state-key x)]
     (seq? x) [:seq (mapv state-key x)]
+    ;; a long, the common number, stands for itself; another number is tagged with its
+    ;; class, so 1 and 1.0 stay apart
+    (instance? Long x) x
     (number? x) [(str (class x)) x]
     :else x))
 

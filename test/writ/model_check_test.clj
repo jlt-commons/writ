@@ -55,6 +55,17 @@
         (is (re-find #"not closed" (:why (inv r))))
         (is (not (:ok r)))))))
 
+(deftest a-certificate-law-that-throws-is-undecided-not-open
+  (let [g (mc/search 'writ.spec-demo.counter-mc-bounded-spec
+                     (:e (ms/machine 'writ.spec-demo.counter-mc-bounded-spec)))
+        ;; a state the guards cannot compare: the law throws on it
+        odd (update g :states conj {:id (count (:states g)) :step 'system :value "a" :vars nil :depth 1})]
+    (with-redefs [mc/search (fn [_ _] odd)]
+      (let [{:keys [verdict why]} (inv (check 'writ.spec-demo.counter-mc-bounded-spec))]
+        (is (= :unproved verdict))
+        (is (re-find #"is not decided: it throws" why))
+        (is (not (re-find #"not closed" why)))))))
+
 (deftest the-form-checks-its-options
   (is (thrown-with-msg? Exception #"unknown options"
                         (eval '(writ.spec/model-check {:depth 3}))))
