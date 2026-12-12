@@ -102,7 +102,7 @@
   {:path "src/writ/prove/check.clj"
    :sha256 "a106fdeef3f4d7260d80ddd6c82b3814cdbbb2a922cf354bae366a703c89e1f8"}
   {:path "src/writ/prove/rewrite.clj"
-   :sha256 "f57ab5db076ffba20f5d74f07880618cff6f0943418e0e22e87c775bef80e7ff"}
+   :sha256 "f7e822080b5863e1f472e41cf88671acc0b13383e774fe9329b8141cded00a2f"}
   {:path "src/writ/prove/rewrite/known.clj"
    :sha256 "20aaf7cb5c936a8b050250d2670ce864701b1e2e9b0a7be6b1a9bdf062f2cc51"}
   {:path "src/writ/prove/rewrite/linear.clj"
@@ -110,7 +110,7 @@
   {:path "src/writ/prove/rewrite/maps.clj"
    :sha256 "ac9b4919f5fe91ea75d1e22686dd7fda4231caa536404dcf29269cf849ee830d"}
   {:path "src/writ/prove/rewrite/rules.clj"
-   :sha256 "198081a8c3e467bd99d0bf94a95d3673bc7389751c22b01eaaff9fb487f93b7b"}
+   :sha256 "26faa304b0c6bcf65040c2ddbc85e89762435cb3da5ad3497089767b5c8b3fca"}
   {:path "src/writ/prove/scheme.clj"
    :sha256 "918b5d0f15999ac4b6df22d17315119b58c766f30b8261b9c904d26a1de3aa73"}
   {:path "src/writ/prove/smt.clj"
@@ -126,7 +126,7 @@
   {:path "src/writ/prove/symbolic/value.clj"
    :sha256 "11e437b9e17190244d574b364af5ff521c71bf2493f6d5422138780132a6a4a7"}
   {:path "src/writ/prove/term.clj"
-   :sha256 "e21206ad6eb04eae916f6af188c3f19bdba27b2397605dada423431931e74885"}
+   :sha256 "50b29a1e3c2eb1c6a7cf493ce6494879afea6de6a12dabde81564328f333b3ab"}
   {:path "src/writ/prove/translate.clj"
    :sha256 "570d4e3b90382e436f0cff297f1cdd49d8f06f35861b3a17c6a8744e4d573963"}
   {:path "src/writ/quant.clj"

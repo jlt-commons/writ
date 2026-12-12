@@ -134,7 +134,10 @@
     [drop-empty    [:call drop ?n [:sq [:enil]]]        [:sq [:enil]]]
     [drop-cons     [:call drop ?n [:sq [:econs ?h ?E]]]
                    [:if [:call pos? ?n] [:call drop [:call dec ?n] [:sq ?E]] [:sq [:econs ?h ?E]]]]
-    [drop-elems    [:call drop ?n [:sq [:elems ?v]]]    [:call drop ?n ?v]]
+    ;; drop of a value's elements is drop of it only for an integer n: a
+    ;; vector's drop tests n at once, a seq's not before it is walked,
+    ;; so (drop nil []) throws and (drop nil (seq [])) is () -- the
+    ;; rewriter's drop-rule
     ;; keep is map then filter some?, in one walk
     [keep-nil      [:call keep ?f [:nil]]               [:sq [:enil]]]
     [keep-empty    [:call keep ?f [:sq [:enil]]]        [:sq [:enil]]]
@@ -163,10 +166,15 @@
     [filterv-def   [:call filterv ?f ?x]                [:call filter ?f ?x]]
     [remove-def    [:call remove ?f ?x]                 [:call filter [:fn [%rm] [:call not [:ap ?f %rm]]] ?x]]
     [not-any-def   [:call not-any? ?f ?x]               [:call not [:call some ?f ?x]]]
-    ;; apply + sums; of nothing it is 0
+    ;; apply + sums from the left, as + of more than two does: of nothing
+    ;; it is 0, of one (+ a), which is a itself even when a is nil, and of
+    ;; more the sum of the first two then the rest -- in that order, so a
+    ;; sum of doubles rounds as Clojure's does
     [apply-sum-nil     [:call apply [:cfn +] [:nil]]                [:lit 0]]
     [apply-sum-empty   [:call apply [:cfn +] [:sq [:enil]]]         [:lit 0]]
-    [apply-sum-cons    [:call apply [:cfn +] [:sq [:econs ?a ?E]]]  [:call + ?a [:call apply [:cfn +] [:sq ?E]]]]
+    [apply-sum-one     [:call apply [:cfn +] [:sq [:econs ?a [:enil]]]]  [:call + ?a]]
+    [apply-sum-more    [:call apply [:cfn +] [:sq [:econs ?a [:econs ?b ?E]]]]
+                       [:call apply [:cfn +] [:sq [:econs [:call + ?a ?b] ?E]]]]
     [apply-sum-elems   [:call apply [:cfn +] [:sq [:elems ?v]]]     [:call apply [:cfn +] ?v]]])
 
 (defn pvar? [x] (and (symbol? x) (str/starts-with? (name x) "?")))

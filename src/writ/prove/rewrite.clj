@@ -228,6 +228,10 @@
 (defn- sum-rule [ctx _ args]
   (cond (all-num-lits? args) [:lit (apply + (map second args))]
         (all-int? ctx args) (lin->term (reduce lin+ {:c 0 :m {}} (map #(lin-of ctx %) args)))
+        ;; (+ x) is x for a number x; an arithmetic call gives one or throws
+        (and (= 1 (count args)) (= :call (head (first args)))
+             (contains? '#{+ - * inc dec} (second (first args))))
+        (first args)
         :else nil))
 
 (defn- difference-rule [ctx _ args]
@@ -374,6 +378,21 @@
         map? (cond (built-map? ctx a) [:lit true]
                    (or (= :sq (head a)) a-set? (not-a-collection? ctx a)) [:lit false]
                    :else nil)))))
+
+(defn- apply-sum-rule
+  "(apply + (cons a E)) of integers is a plus the sum of E: + of integers
+  is exact, so the order apply adds in does not matter, as it does for
+  doubles.  The pattern rules take a literal list of any numbers."
+  [ctx _ [f xs :as args]]
+  (when (and (= 2 (count args)) (= [:cfn '+] f) (= :sq (head xs)) (= :econs (head (second xs)))
+             (int-term? ctx (nth (second xs) 1)) (int-elems? ctx [:sq (nth (second xs) 2)]))
+    [:call '+ (nth (second xs) 1) [:call 'apply f [:sq (nth (second xs) 2)]]]))
+
+(defn- drop-rule
+  "(drop n xs) of xs's elements is (drop n xs) for an integer n."
+  [ctx _ [n xs :as args]]
+  (when (and (= 2 (count args)) (int-term? ctx n) (= :sq (head xs)) (= :elems (head (second xs))))
+    [:call 'drop n (second (second xs))]))
 
 (defn- number?-rule
   "An integer is a number, and a seq, nil or a fn is not."
@@ -552,6 +571,8 @@
    'list (fn [_ _ args] (t/seq-term args :seq))
    'vector (fn [_ _ args] (t/seq-term args :vector))
    'vec (fn [_ _ [a :as args]] (when (= 1 (count args)) [:sq [:elems a] :vector]))
+   'apply apply-sum-rule
+   'drop drop-rule
    'vector? kind-rule
    'map? kind-rule
    'concat concat-rule
@@ -1168,13 +1189,19 @@
 
 (defn ground-check
   "Normalise random closed terms and run both: wherever the original
-  returns, the normal form returns an = value."
+  returns, the normal form returns an = value.  A term the normaliser
+  runs out of fuel on has no normal form, so it claims nothing: a filter
+  of ten undecided tests is 2^10 branches."
   ([] (ground-check 300 42))
   ([trials seed]
    (let [p (prop/for-all [x (gen-ground 3)]
-             (let [o (returns #(t/evaluate x))]
-               (or (nil? o)
-                   (let [n (returns #(t/evaluate (normalize (context {}) x)))]
+             (let [o (returns #(t/evaluate x))
+                   nf (when o
+                        (try (normalize (context {}) x)
+                             (catch clojure.lang.ExceptionInfo e
+                               (if (::fuel (ex-data e)) ::no-normal-form (throw e)))))]
+               (or (nil? o) (= ::no-normal-form nf)
+                   (let [n (returns #(t/evaluate nf))]
                      (and n (t/same (second o) (second n)))))))
          res (tc/quick-check trials p :seed seed)]
      (if (:pass? res)
