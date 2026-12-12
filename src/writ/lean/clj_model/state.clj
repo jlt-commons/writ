@@ -81,6 +81,19 @@
   (or (instance? clojure.lang.Atom x) (instance? clojure.lang.Ref x)
       (instance? clojure.lang.Volatile x) (instance? clojure.lang.Agent x)))
 
+(def ^:private search-limit
+  "How many nodes of a var's value are searched for a reference inside it."
+  1000000)
+
+(defn- inner-reference
+  "Why value x is not a plain value the state can hold, or nil: it holds a reference, or it is
+   too large (or infinite) to search for one, which is not taken as holding none."
+  [x]
+  (let [nodes (take (inc search-limit) (rest (tree-seq coll? seq x)))]
+    (cond (some reference? nodes) "its value holds a reference, a cell the state does not have"
+          (< search-limit (count nodes)) (str "its value is too large to search for a reference inside it (over "
+                                              search-limit " nodes)"))))
+
 (defn independence-problems
   "[[var why] ...]: why each of the declared reference vars vs is not a cell of its own that
    only the ops on it change, as the state map takes it to be.  A validator may refuse an
@@ -99,9 +112,10 @@
             u (take i vs)
             :when (and (kind-of v) (identical? @v @u))]
         [v (str "it holds the same reference as " (symbol u) ", so an update through either changes both")])
-      (for [v vs :when (and (kind-of v) (not= :agent (kind-of v))
-                            (some reference? (take 100000 (rest (tree-seq coll? seq @@v)))))]
-        [v "its value holds a reference, a cell the state does not have"]))))
+      (for [v vs :when (and (kind-of v) (not= :agent (kind-of v)))
+            :let [why (inner-reference @@v)]
+            :when why]
+        [v why]))))
 
 (defn var-key
   "The key of var v in the state: its name as a keyword."

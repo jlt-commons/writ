@@ -129,7 +129,11 @@
   (testing "a reference inside a var's value is a cell the state has not"
     (is (re-find #"value holds a reference"
                  (str (refused-why '(writ.spec.vars/with-vars [writ.spec-demo.drawer-watched/box {}]
-                                      (clojure.core/deref writ.spec-demo.drawer-watched/box))))))))
+                                      (clojure.core/deref writ.spec-demo.drawer-watched/box)))))))
+  (testing "a reference past any bound on how much of a value is searched is still found, or
+            the value is refused as too large to search: never taken as holding none"
+    (let [deep (atom (conj (vec (range 200000)) (atom 0)))]
+      (is (seq (st/independence-problems [(intern *ns* 'deep-cell deep)]))))))
 
 (deftest the-kernel-certifies-no-law-over-a-watched-var
   ;; drawer-watched's ensures is false in Jolt (cash's watch sets spare), and the static
