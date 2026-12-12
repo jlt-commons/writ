@@ -187,10 +187,10 @@
    :sha256 "a345029d2643adee44e56fd34cf2c40d136b81edc4c015cf9dc4a3ab92a2c799"}
   {:path "src/writ/spec/interface.clj"
    :sha256 "84f856dd6ef80c66978eec7d05d2a96eceae9ebd88df6b649f856dee783f2f75"}
-  {:path "src/writ/spec/laws.clj"
-   :sha256 "8160dd5db022cc40f3b585585adb06041d7b01786b8474c0b0d9885d3a7cd22d"}
   {:path "src/writ/spec/lasso.clj"
    :sha256 "5223fc955e71cc1d109b17a85d2de987eaa03ab7d8908c56c39fa5ba93fe4b27"}
+  {:path "src/writ/spec/laws.clj"
+   :sha256 "8160dd5db022cc40f3b585585adb06041d7b01786b8474c0b0d9885d3a7cd22d"}
   {:path "src/writ/spec/liveness.clj"
    :sha256 "1bb42b2c0e731f5ddd7199c8d436875e47b7d401629515e90dec78e3bba2e712"}
   {:path "src/writ/spec/liveness_forms.clj"
