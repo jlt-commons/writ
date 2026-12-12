@@ -20,6 +20,7 @@
             [writ.spec-demo.lock-spec]
             [writ.spec-demo.lock-few-spec]
             [writ.spec-demo.semaphore-spec]
+            [writ.spec-demo.ballot-spec]
             [writ.spec-demo.ticker-spec]
             [writ.spec-demo.tictactoe-spec]
             [writ.spec-demo.tictactoe-x-spec]
@@ -208,3 +209,45 @@
     (doseq [[nm p] (bgraph/pattern-names e)]
       (is (= :holds (:verdict (brun/env-search "writ.spec-demo.semaphore-spec" {} 20 p {}))) nm))
     (is (:ok (spec/check 'writ.spec-demo.semaphore-spec {:adequacy false})))))
+
+(deftest quint-ballot
+  ;; Veil's ballot.qnt: a :with drawn from the keys of a map in the state;
+  ;; counted holds (integration-tests/veil.md). Every participant votes,
+  ;; then nothing is enabled: writ reports that as a deadlock.
+  (let [e (get @registry 'writ.spec-demo.ballot-spec)
+        [[_ p]] (bgraph/pattern-names e)
+        r (brun/env-search "writ.spec-demo.ballot-spec" {} 20 p {})]
+    (is (= :holds (:verdict r)))
+    (is (= 'system (:deadlock (brun/env-search "writ.spec-demo.ballot-spec" {} 20 nil {}))))))
+
+;; quint test/effects/NondetChecker.test.ts, in writ's terms: a nondet is
+;; an `on`'s :with, so its value is always drawn from a set (no oneOf
+;; outside a nondet, QNT203, and no top-level nondet, QNT206, can be
+;; written), and an event's scope is its guard (QNT205 has no analog: a
+;; guard is any fn, read for truth)
+
+(deftest nondet-checker-no-problems
+  ;; 'returns empty map for effects with no problems'
+  (let [s (load-spec '[(defn a [x] [:ok x])]
+                     '(spec T "t" {:in {:n Int} :out {:done {:n Int}}})
+                     '(graph a {:ok :done})
+                     '(on a {:poke {:with {bar #{1 2}} :to :done :by (fn [x {:keys [bar]}] (assoc x :n bar))}}))]
+    (is (empty? (benv/set-errors s (get @registry s))))))
+
+(deftest nondet-checker-outermost-is-a-set
+  ;; 'finds an error when oneOf is not the outermost expression' (QNT204):
+  ;; Set(1,2).oneOf() + 1
+  (let [s (load-spec '[(defn a [x] [:ok x])]
+                     '(spec T "t" {:in {:n Int} :out {:done {:n Int}}})
+                     '(graph a {:ok :done})
+                     '(on a {:poke {:with {bar (+ (count #{1 2}) 1)} :to :done}}))]
+    (is (has? (benv/set-errors s (get @registry s)) "draws from a set"))))
+
+(deftest nondet-checker-survives-what-it-cannot-read
+  ;; 'can survive missing types and lookup table entries': a set naming
+  ;; nothing is an error, not a crash
+  (let [s (load-spec '[(defn a [x] [:ok x])]
+                     '(spec T "t" {:in {:n Int} :out {:done {:n Int}}})
+                     '(graph a {:ok :done})
+                     '(on a {:poke {:with {bar no-such-set} :to :done}}))]
+    (is (seq (benv/set-errors s (get @registry s))))))
