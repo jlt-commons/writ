@@ -70,28 +70,49 @@
 (defn- refinement [e t]
   (some #(when (= t (:name %)) %) (:refines e)))
 
+(defn- cross
+  "Every vector of one item from each of xss, or nil when one of them is nil."
+  [xss]
+  (when (every? some? xss) (reduce (fn [acc xs] (for [a acc x xs] (conj a x))) [[]] xss)))
+
+(declare finite-values)
+
+(defn- map-values
+  "Every value of map type t: a field of type (Opt T) left out where it is nil."
+  [spec-ns e t]
+  (let [ks (keys t)
+        opt? #(and (seq? (get t %)) (= 'Opt (first (get t %))))]
+    (some->> (cross (map #(finite-values spec-ns e (get t %)) ks))
+             (map (fn [vs] (into {} (remove (fn [[k v]] (and (nil? v) (opt? k))) (map vector ks vs))))))))
+
+(defn- refined-values
+  "Every value of the refinement named t whose predicate holds."
+  [spec-ns e t]
+  (let [{:keys [base pred var]} (refinement e t)]
+    (when-let [xs (finite-values spec-ns e base)]
+      (if (true? pred) xs (filter (brun/pred-fn (symbol spec-ns) (list 'fn [var] pred)) xs)))))
+
+(defn- form-values
+  "Every value of the type form t, (Or ..), (Opt T) or (Tuple ..), or nil."
+  [spec-ns e t]
+  (let [parts (map #(finite-values spec-ns e %) (rest t))]
+    (case (first t)
+      Or (when (every? some? parts) (distinct (apply concat parts)))
+      Opt (some->> (first parts) (cons nil))
+      Tuple (cross parts)
+      nil)))
+
 (defn finite-values
   "Every value of type t of spec e (of spec-ns), when t is finite and small: a literal, (Or ..), Bool,
   (Opt T), a (Tuple ..), a map type of such fields, a refinement of one (its predicate
   held); nil when it is not."
   [spec-ns e t]
-  (let [cross (fn [xss] (when (every? some? xss) (reduce (fn [acc xs] (for [a acc x xs] (conj a x))) [[]] xss)))
-        r (cond
+  (let [r (cond
             (or (keyword? t) (string? t) (integer? t) (boolean? t) (nil? t)) [t]
             (= 'Bool t) [false true]
-            (and (seq? t) (= 'Or (first t))) (let [xs (map #(finite-values spec-ns e %) (rest t))] (when (every? some? xs) (distinct (apply concat xs))))
-            (and (seq? t) (= 'Opt (first t))) (some->> (finite-values spec-ns e (second t)) (cons nil))
-            (and (seq? t) (= 'Tuple (first t))) (cross (map #(finite-values spec-ns e %) (rest t)))
-            (map? t) (let [ks (keys t)
-                           opt? #(and (seq? (get t %)) (= 'Opt (first (get t %))))]
-                       (some->> (cross (map #(finite-values spec-ns e (get t %)) ks))
-                                (map (fn [vs] (into {} (remove (fn [[k v]] (and (nil? v) (opt? k))) (map vector ks vs)))))))
-            (and (symbol? t) (refinement e t))
-            (let [{:keys [base pred var]} (refinement e t)]
-              (when-let [xs (finite-values spec-ns e base)]
-                (if (true? pred) xs
-                    (let [f (brun/pred-fn (symbol spec-ns) (list 'fn [var] pred))]
-                      (filter f xs))))))]
+            (seq? t) (form-values spec-ns e t)
+            (map? t) (map-values spec-ns e t)
+            (and (symbol? t) (refinement e t)) (refined-values spec-ns e t))]
     (when (and r (<= (count r) max-inputs)) (vec r))))
 
 (defn initial-vars

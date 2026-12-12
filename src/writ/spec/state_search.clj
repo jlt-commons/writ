@@ -96,10 +96,35 @@
   [{:keys [constraint]} [s v]]
   (or (nil? constraint) (boolean (constraint s v))))
 
+(defn- counted
+  "Search state sch with node k's successors nodes counted ([node positions] each), kept of
+  them the ones the constraint keeps: Veil's statesFound, per-label statesGenerated, and the
+  constrained ones."
+  [ctx sch k nodes kept]
+  (cond-> (-> sch
+              (update :found + (count nodes))
+              (update :constrained + (- (count nodes) (count kept)))
+              (update :todo pop))
+    (:label ctx) (update :generated #(reduce (fn [m [_ ps]] (update m ((:label ctx) ps) (fnil inc 0))) % nodes))
+    ;; a state whose every successor the constraint left out is not deadlocked
+    (and (:graph? ctx) (seq nodes) (empty? kept)) (update :cut (fnil conj #{}) k)))
+
+(defn- enqueued
+  "Search state sch with the nodes fresh ([key node] each) first reached from node k at
+  depth d by positions via, queued; past :max-steps, only noted as cut off."
+  [sch {:keys [max-steps]} k d fresh via]
+  (if (and max-steps (>= d max-steps))
+    (cond-> sch (seq fresh) (assoc :bounded true))
+    (-> sch
+        (update :todo into (map first fresh))
+        (update :parents into (for [[nk] fresh] [nk [k (get via nk)]]))
+        (update :depth into (for [[nk] fresh] [nk (inc d)]))
+        (update :nodes into fresh))))
+
 (defn- expanded
   "Search state sch after node (key k, depth d)'s moves ms are taken, or {:result r} for a
   violation."
-  [{:keys [key max-steps graph?] :as ctx} sch k [_ _ st] ms]
+  [{:keys [key] :as ctx} sch k [_ _ st] ms]
   (let [d (get-in sch [:depth k])
         steps (for [{:keys [ps to]} ms] [ps to (reduce #(adv ctx %1 %2) st ps)])]
     (if-let [bad (bad-move ctx steps)]
@@ -110,23 +135,11 @@
             ;; [key node] of each node first reached here, once each
             fresh (vec (into (array-map) (for [[n] kept :let [nk (node-key key n)]
                                                :when (not (contains? (:parents sch) nk))]
-                                           [nk n])))
-            stop? (and max-steps (>= d max-steps))]
-        (cond-> (-> sch
-                    (update :found + (count nodes))
-                    (cond-> (:label ctx) (update :generated #(reduce (fn [m [_ ps]] (update m ((:label ctx) ps) (fnil inc 0))) % nodes)))
-                    (update :constrained + (- (count nodes) (count kept)))
-                    (update :todo pop))
-          stop? (cond-> (seq fresh) (assoc :bounded true))
-          (not stop?) (-> (update :todo into (map first fresh))
-                          (update :parents into (for [[nk] fresh] [nk [k (get via nk)]]))
-                          (update :depth into (for [[nk] fresh] [nk (inc d)]))
-                          (update :nodes into fresh))
-          graph? (assoc-in [:succs k] (into {} (for [[n ps] kept] [(node-key key n) ps])))
-          ;; a state whose every successor the constraint left out is not deadlocked
-          (and graph? (seq nodes) (empty? kept)) (update :cut (fnil conj #{}) k)
-          (not graph?) (assoc-in [:succs k] via)
-          true (update :depth-done max d))))))
+                                           [nk n])))]
+        (-> (counted ctx sch k nodes kept)
+            (enqueued ctx k d fresh via)
+            (assoc-in [:succs k] via)
+            (update :depth-done max d))))))
 
 (defn- searched-all
   "The verdict once every state is seen: a loop that keeps leads-to or once waiting violates

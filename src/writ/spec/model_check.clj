@@ -133,11 +133,6 @@
   [e st]
   (if (seq (bvars/declared e)) [(:value st) (:vars st)] (:value st)))
 
-(defn- reached
-  "The states of g at position p, as membership compares them, in order."
-  [e g p]
-  (vec (for [st (:states g) :when (= p (:step st))] (as-r e st))))
-
 (defn- member-pred
   "Membership of position p's states R in g, as a predicate (fn [s] ..), or (fn [s v] ..)
   with vars, v the vars by name.  :scan tries each state of R; :witness only those whose
@@ -179,7 +174,7 @@
   (cond
     (contains? #{:fork :join} (:kind tr)) (str "`" (:from tr) "` starts steps at once, which the model checker does not take")
     (= :nested (:kind tr)) (str "`" (:from tr) "` is a nested spec, which the model checker does not take")
-    (and (= first-step (:from tr)) (nil? (ind/carrier-of ctx first-step)))
+    (and (= first-step (:from tr)) (not (:inputs (options e))) (nil? (ind/carrier-of ctx first-step)))
     (str "the first step `" first-step "` has no type its inputs range over (give it an ann of one parameter)")
     (and (= :env (:kind tr)) (some (fn [[_ f]] (contains? '#{Int Nat} f)) (:with tr)))
     (ind/why-unstated ctx tr)))
