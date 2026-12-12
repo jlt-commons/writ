@@ -162,7 +162,7 @@
   {:path "src/writ/spec/behaviour_split.clj"
    :sha256 "c9ac657fc576fa6607303a30b9a099dbd029246832aa63a4d350fe716540d7a0"}
   {:path "src/writ/spec/behaviour_vars.clj"
-   :sha256 "e84910735124506ff6c8a41062eda4fdaec2aa8d84b3b24ac7b1328cd7c68f84"}
+   :sha256 "005b09206e8134bf6fae84320a5add4925a6e88cc833aad03c70a8a40113454f"}
   {:path "src/writ/spec/calls.clj"
    :sha256 "516a392f9cee6f290963ac9e9c780dd096036ef0bb5de668e4c33692a25112e9"}
   {:path "src/writ/spec/check.clj"

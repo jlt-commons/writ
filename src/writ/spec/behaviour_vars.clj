@@ -228,7 +228,7 @@
                              (conj seen f))
                       seen))
             unread (first (keep #(get-in fx [% :unread]) (sort-by str reach)))
-            ups (set (map by-key (mapcat #(keys (get-in fx [% :updates])) reach)))]
+            ups (set (for [f reach, [op k] (flat-log (get-in fx [f :log])) :when (= :update op)] (by-key k)))]
         (cond-> {}
           (seq ups) (assoc :updates ups)
           unread (assoc :unread unread))))))
