@@ -1,7 +1,8 @@
 (ns writ.spec.static
   "The target's source: reading it, giving its defns the spec's
   signatures, writ's static check over it, and `scan`."
-  (:require [clojure.walk :as walk]
+  (:require [writ.spec.env-graph :as env]
+            [clojure.walk :as walk]
             [clojure.string :as str]
             [writ.arity :as arity]
             [writ.multi :as multi]
@@ -221,13 +222,19 @@
                    :when (and (seq ms) (every? #(:ctor (get refs %)) ms))]
                [f {i (set ms)}]))))
 
+(defn- fn-anns
+  "e's anns of fns: a wait step's ann types the values it holds, and it
+  has no fn to check."
+  [e]
+  (into {} (remove #(env/wait-step? e (key %))) (:anns e)))
+
 (defn static-check
   "Run writ's rules over the target's source with the spec's types, each
   refinement read as its base type.  Returns {:ok true :defns {name
   private?}} or {:ok false :error msg}."
-  [{:keys [target data anns] :as e}]
+  [{:keys [target data] :as e}]
   (try
-    (let [forms (static-forms e)
+    (let [anns (fn-anns e), forms (static-forms e)
           defns (defn-privacy forms)
           missing (remove #(contains? defns %) (sort (keys anns)))
           refs (refines-of e)

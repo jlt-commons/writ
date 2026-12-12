@@ -1078,6 +1078,79 @@ as a TLA+ spec's state is its variables:
   they were when it was entered, rather than skipping it as effect
   code.
 
+### Events from outside: on
+
+A graph so far says what the code does. A system also waits on things
+it does not choose: a courier collects a parcel, a customer cancels, a
+process asks for a lock. `on` declares them, the way a TLA+ spec's Next
+is a disjunction of actions, each a guard and an effect:
+
+```clojure
+(ns shop.courier-spec
+  (:require [writ.spec :refer [spec graph on never before]]))
+
+(spec shop.courier
+  {:in  {:items Int}
+   :out {:delivered {:items Int, :courier Keyword, :shipped Bool}
+         :refused Any, :cancelled Any}})
+
+(graph
+  pack  {:packed await, :empty :refused}
+  await {:collected ship, :lost :refused}   ; a wait step: no fn, only events
+  ship  {:shipped :delivered})
+
+(on await
+  {:collected {:with {courier #{:post :van}}
+               :by   (fn [v {:keys [courier]}] (assoc v :courier courier))}
+   :lost      {:when (fn [v] (> (:items v) 10))}})
+
+(on [pack await] {:cancel :cancelled})     ; from a set of steps; :any for all
+
+(never (ship (fn [v] (nil? (:courier v)))))
+```
+
+`(on from {:with {p set}}? {event target-or-spec})`, `from` a step, a
+vector of steps or `:any` (statecharts' root-level `:on`). An event is
+`{:to :when :by :with}`: `:to` where it leads (an outcome of `:out` or a
+step), `:when` its guard, a fn of the value (and of the parameters),
+`:by` what it passes on, `:with` its parameters, each drawn from a set:
+`#{...}`, `(interval a b)`, `(cross s t)`, `(powerset s)`, `(maps-of s
+t)`, `Int`, `Nat`, or a `(fn [v] set)` of the state, quint's `nondet x
+= S.oneOf()`. An `on`'s own `:with` is drawn once for all its events,
+as quint's `nondet p = procs.oneOf(); any { a(p), b(p) }`.
+
+A step whose every outcome is an event of an `on` naming it, with no
+`:to`, is a wait step: it has no code, and the graph's row says where
+each event leads. An event at a step with code is one more action
+there: the run takes the step's code or the event. A header with `:out
+{}` is a spec whose runs never end, as a TLA+ spec's do; its `:in` may
+be a literal state (`{:at :idle :entries 0}`), quint's `init`.
+
+The check adds:
+
+- `g:step:event`, some input's run takes the event there (witnessed);
+- `g#deadlock`, when the graph has wait steps: no run reaches one where
+  no event is enabled (tested);
+- the patterns over runs the environment moves: for each input every
+  state a run reaches is searched, breadth first, when every parameter
+  is drawn from a set of at most 100 values and there are at most 20000
+  states, and a failure shows the shortest run; otherwise 16 runs per
+  input are sampled, each event chosen as quint's simulator chooses
+  (`any` shuffles the actions and takes the first enabled, `oneOf`
+  retries other values when the body is false). Both are tested, not
+  proved. The steps' own laws stay proved where they were; a step an
+  event leads to has what reaches it sampled from runs, so its laws are
+  walked.
+
+`writ.run` takes `:env`, a fn of `{:step :value :events}` giving nil
+(the step's code runs) or `[event params]`, checked against the `on`
+(the event is there, its parameters are in their sets, its guard
+holds), or `:simulate` with a `:seed`. The trace marks an event
+`:env true` with its `:with`. `recorded` checks the same of each event
+a run holds, and that what it passed on is what `:by` makes; it does
+not replay an event. `plan` lists the events under `environment`;
+`mermaid` labels an event's edge `(event)` and a wait step `(waits)`.
+
 ### Invariants by induction
 
 `invariant` says what holds in every state a run reaches: the value a
@@ -1142,6 +1215,14 @@ that runs a thousand times is covered by one law per transition:
 - What it cannot state it leaves unproved, saying why: a step with no
   type to range over (give it an `ann`), a nested spec in a spec with
   vars, a fork whose branches update the vars.
+- An event from outside (`on`) is a transition too,
+  `g#invariant:name:step:event`: for every value of its parameters, each
+  drawn from its set, where its guard holds, what its `:by` makes meets
+  the invariant. A wait step has no fn, so `(ann wait [State -> Any])`
+  gives the type its states range over. An event drawing from `Int` or
+  `Nat`, or a spec with vars, leaves the invariant unproved. Veil's lock
+  (`safe`), semaphore (`mutex` by `freeWhenEmpty`) and ballot are ported
+  this way (`test/writ/spec_demo/*_inv_spec.clj`).
 
 ### Running the graph: writ.run
 

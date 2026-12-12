@@ -17,6 +17,8 @@
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.effects :as effects]
+            [writ.spec.env-graph :as env]
+            [writ.spec.env-run :as env-run]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.behaviour-vars :as bvars]
             [writ.spec.recorded-vars :as rvars]
@@ -204,11 +206,26 @@
                                  ", but the graph's first step is `" a "`")}
         :else {:error (str "the run " (show-pos p) ", but the graph sends " from "'s " o " to `" a "`")}))
 
-(defn- read-outcome [ctx [_ a] p]
+(defn- event-error
+  "What is wrong with outcome position p as an event from outside (:env)
+  or the step's own outcome, by the spec e's `on` forms; nil when right."
+  [e p]
+  (let [evs (set (map :event (env/events-at e (:step p))))
+        s (:step p), o (:outcome p)]
+    (cond (and (:env p) (not (contains? evs o)))
+          (str o " came from outside at " s ", where no `on` of the spec has it")
+          (and (not (:env p)) (env/wait-step? e s))
+          (str s " gave " o " of its own, but it is a wait step: only an event from outside moves it")
+          (and (not (:env p)) (contains? evs o) (not (contains? (get (into {} (:behaviour-graph e)) s) o)))
+          (str s " gave " o " of its own, but " o " is an event from outside there"))))
+
+(defn- read-outcome [{:keys [e] :as ctx} [_ a] p]
   (if (and (= :outcome (:kind p)) (contains? a (:step p)))
-    (if-let [errs (seq (nested-errors p))]
-      {:error (str (:step p) " gave " (:outcome p) ": " (first errs))}
-      (moved ctx (:step p) (:outcome p)))
+    (if-let [err (event-error e p)]
+      {:error err}
+      (if-let [errs (seq (nested-errors p))]
+        {:error (str (:step p) " gave " (:outcome p) ": " (first errs))}
+        (moved ctx (:step p) (:outcome p))))
     {:error (str "after entering " (str/join " or " (map show-target (sort-by str a)))
                  " the run " (show-pos p) ", not an outcome of it")}))
 
@@ -269,7 +286,7 @@
   Reading stops at the first error."
   ([e ps branch?] (conform e ps branch? (ffirst (:behaviour-graph e))))
   ([e ps branch? start]
-   (let [ctx {:e e :graph (into {} (:behaviour-graph e)) :branch? branch?}]
+   (let [ctx {:e e :graph (env/full-graph e) :branch? branch?}]
      (loop [ps (seq ps), ex [:enter start nil nil]]
        (if-let [p (first ps)]
          (let [r (read-pos ctx ex p (some? (next ps)))]
@@ -572,6 +589,13 @@
                         (update :entered merge (:entered r)))))
                 acc (map-indexed vector (:par p)))
         (assoc :passed nil))
+    (and (:env p) (contains? p :step))
+    (let [[ep] (get-in acc [:entered (:step p)])
+          err (env-run/recorded-problem (:sns ctx) (:e ctx) ep p)]
+      (-> acc
+          (update :entered dissoc (:step p))
+          (update :errors into (when err [(str "at " where ", " err)]))
+          (assoc :passed (when (contains? p :v) {:v (:v p)}))))
     (and (contains? p :outcome) (contains? p :step))
     (let [r (outcome-values ctx p where (get-in acc [:entered (:step p)]))]
       (-> acc

@@ -18,6 +18,10 @@
               composed laws run them
     :nested   a nested spec's outcome to the next step: any value of the shape its
               interface gives that outcome
+    :env      an event from outside (an `on`) at a step: for every value of its
+              parameters, drawn in turn from their sets, where its guard holds, what
+              its :by makes (writ.spec.behaviour-env/transition-form); an event that
+              draws from an infinite set, or a spec with vars, leaves it unstated
 
   Each is an obligation, an ordinary law (`g#invariant:n:<transition>`), over every value of
   the type the step at its start ranges over (behaviour/carrier: :in, an ann, the shape
@@ -41,6 +45,8 @@
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-env :as benv]
+            [writ.spec.env-run :as env-run]
             [writ.spec.behaviour-graph :as bgraph :refer [nested? spec-of]]
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-run :as brun]
@@ -168,6 +174,8 @@
               :when (not (bgraph/join-step? from))
               [o t] (sort-by (comp str key) edges)
               :when (not (bgraph/join-step? t))
+              ;; an event's edge is the environment's, below
+              :when (not (benv/edge? e from o))
               to (if (bgraph/fork? t) (rest t) [t])]
           (cond-> {:id (str from ":" (name o) (when (bgraph/fork? t) (str "->" to)))
                    :from from :o o :to to
@@ -178,7 +186,8 @@
               [o t] (sort-by (comp str key) edges)
               [i h] (map-indexed vector (bh/join-hops ctx j o))]
           {:id (str j ":" (name o) (when (pos? i) (str "." (inc i))))
-           :from (:fork-from h) :o o :to t :kind :join :join j :hop h})))))
+           :from (:fork-from h) :o o :to t :kind :join :join j :hop h})
+        (benv/transitions e)))))
 
 ;; --- the obligations -----------------------------------------------------------------------
 
@@ -243,6 +252,7 @@
 
 (defn- why-unstated [ctx tr]
   (or (unstated ctx tr)
+      (when (= :env (:kind tr)) (benv/transition-unstated (:e ctx) tr))
       (when (and (seq (bvars/declared (:e ctx))) (contains? #{:fork :join} (:kind tr))
                  (fork-updates? ctx (:from tr) (if (= :join (:kind tr)) (get-in tr [:hop :fork-hop :o]) (:o tr))))
         (str "the steps `" (:from tr) "`'s fork starts update the vars, and an invariant over the vars "
@@ -250,7 +260,7 @@
 
 (defn- obligation-prop
   "The law of transition tr of ctx's graph for J (position -> preds)."
-  [{:keys [e] :as ctx} J {:keys [from o to kind hop]}]
+  [{:keys [e] :as ctx} J {:keys [from o to kind hop] :as tr}]
   (let [x 'in
         vm (vars-map e)
         t (carrier-of ctx from)
@@ -260,6 +270,7 @@
                          {:binders [y (bh/inner-shape from o)]
                           :form (list 'let ['in__1 (bgraph/passing e from o y)] (arrival ctx J to 'in__1))})
                :join {:form (bh/run-hops [hop] x #(arrival ctx J to %) :all 1)}
+               :env {:form (benv/transition-form tr x #(arrival ctx J to %))}
                {:form (bh/run-hops [(bh/outcome-hop ctx from o)] x #(arrival ctx J to %) :all 1)})
         binders (vec (concat [x t] (:binders body) (bvars/binders e)))
         inner (with-vars-form e (:form body))]
@@ -444,6 +455,23 @@
 
 ;; --- a counterexample to induction ----------------------------------------------------------
 
+(defn- env-cti
+  "The counterexample to induction of env transition tr from x: the first
+  firing of its event that leaves a state breaking invariant inv-name
+  (or the first enabled one), a writ.trace of kind :cti."
+  [spec-ns e inv-name {:keys [from to o] :as tr} x]
+  (let [inv (first (filter #(= (str inv-name) (str (:name %))) (invariants e)))
+        fs (filter #(= o (:event %)) (env-run/enabled (env-run/groups (symbol spec-ns) e from) x))
+        f (or (first (remove #(and inv (meets? spec-ns inv to (:value %) nil)) fs)) (first fs))]
+    (trace/trace {:source :induction :kind :cti :spec (symbol spec-ns) :invariant inv-name
+                  :transition (:id tr) :reachable :unknown}
+                 (cond-> [{:kind :step :step from :value x}]
+                   f (conj (cond-> {:kind :outcome :step from :outcome o :env true :value (:value f)}
+                             (:with f) (assoc :with (:with f))))
+                   (and f (symbol? to)) (conj {:kind :step :step to :value (:value f)})
+                   (and f (keyword? to)) (conj {:kind :end :out to :value (:value f)}))
+                 {})))
+
 (defn cti
   "The counterexample to induction a failing obligation's counterexample cx gives, a
   writ.trace of kind :cti: the state at the transition's start, which meets the invariant
@@ -451,6 +479,8 @@
   nil when it cannot be replayed."
   [spec-ns e inv-name {:keys [from to] :as tr} cx]
   (try
+    (if (= :env (:kind tr))
+      (env-cti spec-ns e inv-name tr (first (cx-get cx "in")))
     (let [x (first (cx-get cx "in"))
           refs (vars/refs-of e)
           var-syms (mapv first (bvars/declared e))
@@ -469,7 +499,7 @@
                      oc (conj (merge {:kind :outcome :step from :outcome oc :value v'} post))
                      (and oc (symbol? to)) (conj (merge {:kind :step :step to :value v'} post))
                      (and oc (keyword? to)) (conj (merge {:kind :end :out to :value v'} post)))
-                   {:vars var-syms}))
+                   {:vars var-syms})))
     (catch Throwable _ nil)))
 
 (defn spec-laws

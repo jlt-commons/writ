@@ -859,6 +859,54 @@ variables.
   (`quint_lock*`, `quint_semaphore*`), over a script of moves in place
   of nondet choice.
 
+### Environment and nondeterminism, as built (writ-c7d.3)
+
+- *Form.* `(on from {:with {p S}}? {event target-or-{:to :when :by :with}})`,
+  `from` a step, a vector or `:any`. Next is the disjunction of the
+  steps' code and the enabled events, each guarded over the step (the
+  position), the value and its parameters. A wait step is a row whose
+  every outcome is an event of an `on` naming it explicitly, with no
+  `:to`; it has no fn. `:out {}` makes a spec whose runs never end, its
+  default depth 20 (quint's `--max-steps`).
+- *Decision.* Events are graph edges, so the graph-decided patterns, the
+  soundness of :out and the diagram see them, but they are not code: no
+  step law, routing or replay applies to them, and a step an event leads
+  to has what reaches it sampled from runs.
+- *Choice.* Ported from quint (writ.spec.nondet, writ.spec.env-run):
+  squares-rnd's generator, the picker's bounds and pick, `oneOf`'s
+  retries over mixed-radix positions when every bound is below 100,
+  `false` on an empty set, a large powerset picked once, and
+  `actionAny`'s shuffle-then-first-enabled. Divergences: writ iterates
+  sets in sorted order where quint uses hash order; a nested `maps-of`
+  range is picked by its own bounds; a bigint is built from 32-bit draws.
+- *Checks.* Patterns over runs the environment moves are tested, never
+  composed: per input a breadth-first search of every [step value]
+  state, when each parameter set has at most 100 values and there are
+  at most 20000 states (lassos for `leads-to`/`once`), giving the
+  shortest violating run; else 16 sampled runs per input. `g#deadlock`
+  (no enabled event at a wait step, not at an end) and `g:step:event`
+  (some run takes it) are the environment's own laws. quint's simulator
+  does not report deadlock; writ does, since a wait step that no event
+  can leave is a stuck system.
+- *Conformance.* quint's picker_tests, stateful action_any, the
+  NondetChecker rule (a `:with` must be a set), oneOf_empty_test,
+  tictactoe ok and violation, Veil's lock, two_phase_commit ok (288
+  states, as Veil counts them, plus the state before init) and bug
+  (consistencyInv broken) are writ tests (test/writ/nondet_test.clj,
+  test/writ/behaviour_env_test.clj).
+- *Invariants.* Each event is a transition of kind `:env` in
+  writ.spec.behaviour-induction: its obligation ranges over the step's
+  type (a wait step's `ann`) and, by `every?`, over every value of its
+  parameters drawn in turn, guard => the invariant after `:by`. An
+  infinite parameter set or vars leave it unstated, so the invariant is
+  `:unproved`; a failing one gives a CTI showing the event. Lock `safe`,
+  semaphore `mutex`/`freeWhenEmpty` and ballot (`counted` alone is not
+  inductive; with the keys of votes the participants it is) are ported.
+- *Not built.* Event guards and effects over `vars`; a search over specs
+  with vars; `g:s:e:out` shape laws for events; composed or
+  kernel-checked event laws; fairness (writ-c7d.5); events at fork
+  branches; a driver-routed graph with wait steps. Filed under writ-c7d.
+
 ## Sources
 
 Mycelium and Maestro (github.com/yogthos/mycelium,

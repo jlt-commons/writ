@@ -21,6 +21,8 @@
   (:require [clojure.edn :as edn]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-run :as brun]
+            [writ.spec.env-run :as env-run]
+            [writ.spec.nondet :as nd]
             [writ.spec.vars :as vars]
             [writ.trace :as trace]))
 
@@ -129,6 +131,61 @@
                              (assoc :own (digest m v))))
      o (brun/passed (get-in m [:steps s]) o v)]))
 
+(defn- simulated
+  "What quint's simulator chooses at step s on x, from m's generator: nil
+  (the code runs) or [event params]; nothing enabled stops the run."
+  [{:keys [target waits] :as m} w s x gs]
+  (let [c (env-run/choose (:rng m) gs x (not (contains? waits s)))]
+    (cond (:step c) nil
+          (:none c) (fail! (str (shown target s) " is deadlocked: no event is enabled there on " (pr-str x)) w)
+          :else [(:event c) (or (:with c) {})])))
+
+(defn- brought
+  "The event the :env fn how brings at step s on x, checked against the
+  spec's `on` (groups gs): nil or [event params]."
+  [{:keys [target]} w s x gs how]
+  (when-let [r (how {:step s :value x :events (mapv :event (mapcat :events gs))})]
+    (let [[ev p] (if (keyword? r) [r {}] r)
+          [g spec] (env-run/event-at gs ev)]
+      (when-not spec
+        (fail! (str "the environment brought " ev " at " (shown target s) ", which has no such event; its events are "
+                    (mapv :event (mapcat :events gs))) w))
+      (when-let [why (env-run/drawn-problem g spec s x (or p {}))]
+        (fail! (str "the environment brought " ev " at " (shown target s) ": " why) w))
+      [ev (or p {})])))
+
+(defn- event-of
+  "What the :env of m brings at step s on x: nil, else [event params],
+  checked against the spec's `on`: an event of s, its parameters drawn
+  from their sets, its guard holding.  :simulate chooses one as quint's
+  simulator does, from the run's generator."
+  [{:keys [env opts] :as m} w s x]
+  (let [gs (get env s), how (:env opts)]
+    (cond (= :simulate how) (simulated m w s x gs)
+          (fn? how) (brought m w s x gs how))))
+
+(defn- act
+  "Run w after the action at step s of m on x: an event from outside, when
+  the :env brings one, else the step's code.  [w o v next-target]."
+  [{:keys [steps target env waits] :as m} w s x]
+  (if-let [gs (get env s)]
+    (let [w (count-up m w s)
+          w (update w :trace conj (pos m {:step s} x))
+          [ev p] (event-of m w s x)]
+      (if ev
+        (let [spec (first (filter #(= ev (:event %)) (mapcat :events gs)))
+              v (if (:by spec) ((:by spec) x p) x)]
+          [(update w :trace conj (cond-> (pos m {:step s :outcome ev :env true} v) (seq p) (assoc :with p)))
+           ev v (or (:to spec) (get-in steps [s :edges ev]))])
+        (if (contains? waits s)
+          (fail! (str (shown target s) " waits for an event from outside, and none came"
+                      (when-not (get-in m [:opts :env]) " (give writ.run an :env)"))
+                 w)
+          (let [[w o v] (take-step m (update w :n dec) s x true)]
+            [w o v (get-in steps [s :edges o])]))))
+    (let [[w o v] (take-step m w s x false)]
+      [w o v (get-in steps [s :edges o])])))
+
 (defn- in-future
   "f run in a future with this run's resources, its throw kept to rethrow."
   [f]
@@ -197,14 +254,14 @@
             (seq (:vars m)) (assoc :vars (mapv #(symbol (name (symbol %))) (:vars m)))
             (not= :none d) (assoc :in (digest m x))
             (and d (not= :none d)) (assoc :digested true))
-        [w o v] (take-step m w entry x false)]
-    (loop [s entry, o o, v v, w w]
-      (let [nxt (get-in steps [s :edges o])]
+        [w o v nxt] (act m w entry x)]
+    (loop [s entry, o o, v v, w w, nxt nxt]
+      (let [nxt (if (= ::edge nxt) (get-in steps [s :edges o]) nxt)]
         (cond
           (keyword? nxt) (-> w (update :trace conj (pos m {:out nxt} v)) (assoc :end [nxt v]))
-          (and (seq? nxt) (= 'all (first nxt))) (let [[w j o' v'] (all-of m w nxt v)] (recur j o' v' w))
-          (and (seq? nxt) (= 'any (first nxt))) (let [[w s' o' v'] (any-of m w nxt v)] (recur s' o' v' w))
-          :else (let [[w o' v'] (take-step m w nxt v false)] (recur nxt o' v' w)))))))
+          (and (seq? nxt) (= 'all (first nxt))) (let [[w j o' v'] (all-of m w nxt v)] (recur j o' v' w ::edge))
+          (and (seq? nxt) (= 'any (first nxt))) (let [[w s' o' v'] (any-of m w nxt v)] (recur s' o' v' w ::edge))
+          :else (let [[w o' v' nxt'] (act m w nxt v)] (recur nxt o' v' w nxt')))))))
 
 (defn run
   "Run behaviour spec target's graph on input, with resources bound to
@@ -215,12 +272,18 @@
   :depth, the most steps a run may take (no limit by default); :record,
   a fn given the trace of every run, finished or not (default
   *record*); :digest, a fn of each value the trace keeps, or :none to
-  keep none.  A trace is a writ.trace (trace-of)."
+  keep none; :env, what the environment brings at a step some `on` of
+  the spec names: a fn of {:step :value :events} giving nil (no event:
+  the step's code runs) or [event params] (or the event alone), checked
+  against the spec, or :simulate, an event or the code chosen as quint's
+  simulator does, from :seed.  A wait step needs an event.  A trace is a
+  writ.trace (trace-of)."
   ([target resources input] (run target resources input {}))
   ([target resources input opts]
    (let [[spec-ns e] (or (bgraph/spec-of target)
                          (throw (ex-info (str "writ.run: " (bgraph/spec-problem target)) {:writ.run/of target})))
-         m (assoc (brun/machine-of spec-ns e #{}) :target target :opts opts)
+         m (assoc (brun/machine-of spec-ns e #{}) :target target :opts opts
+                  :rng (nd/rng (or (:seed opts) (rand-int 2147483647))))
          record (or (:record opts) *record*)
          done #(when record (record (trace/from-run %)))]
      (binding [*resources* resources]

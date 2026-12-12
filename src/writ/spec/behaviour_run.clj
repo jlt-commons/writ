@@ -6,6 +6,9 @@
   its law inconclusive."
   (:require [clojure.string :as str]
             [writ.spec.behaviour-graph :as bgraph :refer [nested? pattern-names predicates spec-of tagged-as]]
+            [writ.spec.env-graph :as env]
+            [writ.spec.env-run :as env-run]
+            [writ.spec.nondet :as nd]
             [writ.spec.static :refer [refines-of]]
             [writ.spec.surface :refer [registry]]
             [writ.spec.temporal :as temporal]
@@ -66,10 +69,15 @@
      :combine (fn [j os] (bgraph/combined e j os))
      ;; the references of the spec's `vars`, whose values a run records per step
      :vars (vars/refs-of e)
+     ;; the environment: per step, the events that may arrive there (writ.spec.env-run)
+     :env (into {} (for [s (env/env-steps e)] [s (env-run/groups spec-ns e s)]))
+     :waits (env/wait-steps e)
+     :reactive (env/reactive? e)
      :steps (into {} (for [[step edges] (:behaviour-graph e)]
                        [step (cond-> {:edges edges
                                       :run (cond
                                              (bgraph/join-step? step) nil
+                                             (env/wait-step? e step) nil
                                              (nested? step)
                                              (when-let [[ins ie] (when-not (contains? seen step) (spec-of step))]
                                                (machine-of ins ie (conj seen (:target e))))
@@ -89,6 +97,25 @@
   (if-let [f (get (:passes st) o)] (f v) v))
 
 (declare take-step)
+
+(def env-samples
+  "The runs a walk samples from one input of a spec with events, each
+  choosing among the actions enabled as quint's simulator does."
+  16)
+
+(def ^:private samples-drawn (atom 0))
+
+(defn- sample-seed
+  "A seed for a sampled run from x: x and how many runs this process has
+  sampled, so the same input sampled again runs other choices, and a
+  process replays its samples in order."
+  [x]
+  (bit-and (hash [x (swap! samples-drawn inc)]) 0x7fffffff))
+
+(defn- moves
+  "The actions walk w has taken: its steps' outcomes and its events."
+  [w]
+  (+ (count (:visits w)) (count (:env-visits w))))
 
 (def ^:private max-runs
   "The most runs a walk from one input fans out to, one per choice of
@@ -172,18 +199,36 @@
   {:par [trace ...]}, so a pattern can be read on every order they may
   run in (interleavings)."
   ([m x] (walks m x default-depth))
-  ([{:keys [entry steps] :as m} x depth]
+  ([{:keys [entry steps env waits] :as m} x depth]
    (letfn [(go [s x w entered?]
-             (let [[w o v] (run-step steps w s x depth entered?)]
-               (if (= :cut-off o)
-                 [w]
-                 (follow s o v w))))
+             (if-let [gs (get env s)]
+               ;; the step or an event: one enabled action, chosen as quint's simulator does
+               (let [w (cond-> w (not entered?) (update :trace conj {:kind :step :step s :v x}))
+                     c (env-run/choose (:rng w) gs x (not (contains? waits s)))]
+                 (cond
+                   (:step c) (let [[w o v] (run-step steps w s x depth true)]
+                               (if (= :cut-off o) [w] (follow s o v w)))
+                   (:none c) [(assoc w (if (:decided? c) :deadlock :stuck-at) s)]
+                   :else (follow-to (:to c) (:value c)
+                                    (-> w (update :env-visits (fnil conj []) [s (:event c)])
+                                        (update :trace conj (cond-> {:kind :outcome :step s :outcome (:event c)
+                                                                     :env true :v (:value c)}
+                                                              (:with c) (assoc :with (:with c))))))))
+               (let [[w o v] (run-step steps w s x depth entered?)]
+                 (if (= :cut-off o)
+                   [w]
+                   (follow s o v w)))))
+           (follow-to [nxt v w]
+             (cond
+               (keyword? nxt) [(-> w (assoc :end [nxt v]) (update :trace conj {:kind :end :out nxt :v v}))]
+               (>= (moves w) depth) [(assoc w :cut-off nxt)]
+               :else (go nxt v w false)))
            (follow [s o v w]
              (let [nxt (when o (get-in steps [s :edges o]))]
                (cond
                  (keyword? nxt) [(-> w (assoc :end [nxt v]) (update :trace conj {:kind :end :out nxt :v v}))]
                  (nil? nxt) [w]
-                 (>= (count (:visits w)) depth) [(assoc w :cut-off (if (seq? nxt) (second nxt) nxt))]
+                 (>= (moves w) depth) [(assoc w :cut-off (if (seq? nxt) (second nxt) nxt))]
                  (and (seq? nxt) (= 'all (first nxt)))
                  (let [bs (mapv #(branch m % v depth (count (:visits w))) (rest nxt))
                        [w j o' v'] (joined m w bs)]
@@ -192,7 +237,12 @@
                  (let [w (update w :trace conj {:par (mapv (fn [b] [{:kind :step :step b :v v}]) (rest nxt))})]
                    (mapcat #(go % v w true) (rest nxt)))
                  :else (go nxt v w false))))]
-     (vec (take max-runs (go entry x {:visits [] :seen [] :passed [] :trace []} false))))))
+     (let [w0 {:visits [] :seen [] :passed [] :trace []}]
+       (if (seq env)
+         ;; samples of the environment's choices, each run with its own seed
+         (vec (take max-runs (mapcat (fn [_] (go entry x (assoc w0 :rng (nd/rng (sample-seed x))) false))
+                                     (range env-samples))))
+         (vec (take max-runs (go entry x w0 false))))))))
 
 (defn walk
   "A run of machine m from x of at most depth steps (walks): the first,
@@ -236,7 +286,9 @@
   (let [s (symbol s)
         m (cond-> (machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{})
             f (assoc-in [:steps s :run] f))
-        ws (walks m x depth)]
+        ;; the runs of a spec that never ends are bounded by depth, by design
+        ws (cond->> (walks m x depth)
+             (:reactive m) (mapv #(cond-> % (:cut-off %) (-> (dissoc :cut-off) (assoc :bounded true)))))]
     (doseq [w ws]
       (when-let [c (:cut-off w)]
         (when *cut-offs* (swap! *cut-offs* conj (cut-off-message x depth c)))))
@@ -306,12 +358,30 @@
   ([spec-ns x depth] (walk-from spec-ns x depth {}))
   ([spec-ns x depth fs] (first (walks-from spec-ns x depth fs))))
 
+(declare run-trace* env-search)
+
 (defn run-trace
   "The run of spec-ns's graph from x, cut off at depth, as a writ.trace:
   each step entered with its value, its outcome, and the outcome of the
   spec it ends in.  For pattern nm, of a graph with steps at once, the
   order of a run that breaks it (meta :order true)."
   ([spec-ns x depth] (run-trace spec-ns x depth nil))
+  ([spec-ns x depth nm]
+   (let [e (get @registry (symbol spec-ns))
+         p (when (string? nm) (some (fn [[n p]] (when (= nm n) p)) (pattern-names e)))
+         r (when (and (env/env? e) (or p (= :deadlock nm))) (env-search spec-ns x depth p {}))]
+     (if (= :violated (:verdict r))
+       ;; the shortest run the search found to the violation
+       (trace/trace (cond-> {:source :search :kind (if (:loop r) :lasso :run) :spec (symbol spec-ns) :in x
+                             :states (:states r)}
+                      (string? nm) (assoc :pattern nm)
+                      (:deadlock r) (assoc :deadlock (:deadlock r))
+                      (= :end (:kind (peek (:positions r)))) (assoc :end [(:out (peek (:positions r))) (:v (peek (:positions r)))]))
+                    (trace/states-of (:positions r))
+                    {:loop (:loop r)})
+       (run-trace* spec-ns x depth nm)))))
+
+(defn- run-trace*
   ([spec-ns x depth nm]
    (let [ws (walks-from spec-ns x depth)
          p (when nm (some (fn [[n p]] (when (= nm n) p)) (pattern-names (get @registry (symbol spec-ns)))))
@@ -323,6 +393,95 @@
        (trace/order broken (cond-> (assoc meta :order true) (:end (first ws)) (assoc :end (:end (first ws)))))
        (trace/of-walk (first ws) meta)))))
 
+(defn- env-moves
+  "The moves of machine m from step s on x, for writ.spec.env-run/search:
+  the step's code, when it has some, and every event enabled there, each
+  {:ps positions :to [step value] | nil}; :stuck when the step's result is
+  in none of its outcomes and nothing else is enabled."
+  [{:keys [steps env waits] :as m} depth s x]
+  (let [st (get steps s)
+        along (fn [out nxt v]
+                (cond (keyword? nxt) {:ps [out {:kind :end :out nxt :v v}] :to nil}
+                      (seq? nxt) (throw (ex-info "steps run at once" {:writ.spec.env-run/open true}))
+                      :else {:ps [out {:kind :step :step nxt :v v}] :to [nxt v]}))
+        code (when-not (contains? waits s)
+               (let [r (take-step st x depth)]
+                 (cond (map? r) (throw (ex-info (str "a nested spec's run was cut off at " depth " steps")
+                                                {:writ.spec.env-run/open true}))
+                       (nil? (first r)) :stuck
+                       :else (let [[o v] r]
+                               [(along {:kind :outcome :step s :outcome o :v v} (get-in st [:edges o]) v)]))))
+        evs (for [{:keys [event to value] p :with} (env-run/enabled (get env s) x)]
+              (along (cond-> {:kind :outcome :step s :outcome event :env true :v value} p (assoc :with p))
+                     to value))]
+    (if (and (= :stuck code) (empty? evs))
+      :stuck
+      (vec (concat (when (vector? code) code) evs)))))
+
+(declare env-search*)
+
+(def ^:private searched-already
+  "[spec-ns x depth p fs goal-key] -> a search's result: the steps are pure,
+  so a law that meets one input again need not search again."
+  (atom {}))
+
+(defn env-search
+  "writ.spec.env-run/search of spec-ns's graph from x: every state a run
+  reaches, for pattern p (nil: a deadlock), or a state goal holds of."
+  ([spec-ns x depth p fs] (env-search spec-ns x depth p fs nil nil))
+  ([spec-ns x depth p fs goal-key goal]
+   (let [k [spec-ns x depth p fs goal-key]]
+     (or (get @searched-already k)
+         (let [r (env-search* spec-ns x depth p fs goal)]
+           (when (< (count @searched-already) 4096) (swap! searched-already assoc k r))
+           r)))))
+
+(defn- env-search*
+  [spec-ns x depth p fs goal]
+  (let [m (reduce (fn [m [s f]] (assoc-in m [:steps (symbol s) :run] f))
+                  (machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{}) fs)]
+    (if (seq (:vars m))
+      {:verdict :open :why "the spec has vars, which the search does not keep in its states"}
+      (env-run/search {:entry (:entry m) :x x :p p :goal goal
+                       :moves #(env-moves m depth %1 %2)
+                       :wait? #(contains? (:waits m) %)
+                       :pred #(try ((pred-fn (symbol spec-ns) %1) %2) (catch Throwable _ false))}))))
+
+(def ^:dynamic *searches*
+  "While a law runs, an atom the searches it made are added to, so its
+  report can say how many states each explored and give a violation's run."
+  nil)
+
+(defn- searched [r]
+  (when *searches* (swap! *searches* conj r))
+  r)
+
+(defn no-deadlock?
+  "In a law: is no run of spec-ns's graph from x deadlocked, at a wait
+  step where no event is enabled?  Every state searched when that can
+  be done (env-search), else sampled runs, where a run quint's picks may
+  have left stuck is not counted as one."
+  [spec-ns x depth fs & _uses]
+  (let [r (searched (env-search spec-ns x depth nil fs))]
+    (case (:verdict r)
+      :holds true
+      :violated false
+      (not-any? :deadlock (walks-from spec-ns x depth fs)))))
+
+(defn env-takes?
+  "In a law: does some run of spec-ns's graph from x take event ev at
+  step s?  Searched, else sampled."
+  [spec-ns s ev x depth fs & _uses]
+  (let [s (symbol s)
+        r (env-search spec-ns x depth nil fs [s ev]
+                      (fn [s' _ ms] (and (= s s') (some (fn [{:keys [ps]}] (let [o (first ps)] (and (:env o) (= ev (:outcome o))))) ms))))]
+    (case (:verdict r)
+      :found true
+      (:holds :violated) false
+      (boolean (some (fn [w] (some #(= [s ev] %) (:env-visits w))) (walks-from spec-ns x depth fs))))))
+
+(declare sampled-pattern-holds?)
+
 (defn pattern-holds?
   "In a law: does the run of spec-ns's graph from x, each step named in
   fs run as its fn there, meet its pattern nm?  A run cut off at depth
@@ -330,12 +489,24 @@
   inconclusive; a run stopped by a result in none of its step's
   outcomes breaks that step's laws, not this one, unless it already
   broke the pattern (writ.spec.temporal/walk-verdict)."
-  [spec-ns nm x depth fs]
+  [spec-ns nm x depth fs & _uses]
+  (let [e (get @registry (symbol spec-ns))
+        p (some (fn [[n p]] (when (= nm n) p)) (pattern-names e))
+        r (when (env/env? e) (searched (assoc (env-search spec-ns x depth p fs) :pattern nm)))]
+    (case (:verdict r)
+      :holds true
+      :violated false
+      (sampled-pattern-holds? spec-ns e p x depth fs))))
+
+(defn- sampled-pattern-holds?
+  "pattern-holds? over the runs walked from x: of a spec that never ends,
+  each a run of at most depth steps that breaks the pattern or not."
+  [spec-ns e p x depth fs]
   (let [ws (walks-from spec-ns x depth fs)
-        p (some (fn [[n p]] (when (= nm n) p)) (pattern-names (get @registry (symbol spec-ns))))
         vs (map (fn [w] [w (temporal/walk-verdict p w #(try ((pred-fn (symbol spec-ns) %1) %2) (catch Throwable _ false)))])
                 ws)]
     (if-let [[w] (and (not-any? #(= :violated (second %)) vs)
+                      (not (env/reactive? e))
                       (first (filter #(and (= :inconclusive (second %)) (:cut-off (first %))) vs)))]
       (throw (ex-info (cut-off-message x depth (:cut-off w)) {:writ/cut-off true}))
       (not-any? #(= :violated (second %)) vs))))

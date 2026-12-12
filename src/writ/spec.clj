@@ -876,6 +876,102 @@
                                            (fail! where ": " o " takes a fn of one argument, (fn [v] ...), "
                                                   "or a one-line spec fn of one, had " (pr-str f))))]))])))
 
+;; --- the environment: events from outside --------------------------------------------
+
+(defn- env-fn
+  "Guard or effect f of event e of an `on`, as a fn of the value at the
+  step and the event's parameters, (fn [v p] ...): a (fn [v] ...) is
+  given the parameters too, a spec fn's name is called with both."
+  [where e k f]
+  (cond
+    (and (seq? f) (= 'fn (first f)) (vector? (second f)) (= 3 (count f)) (#{1 2} (count (second f))))
+    (if (= 1 (count (second f))) (list 'fn (conj (second f) '_params) (nth f 2)) f)
+    (symbol? f) (list 'fn '[v params] (list f 'v 'params))
+    :else (fail! where ": " e "'s " k " is a fn of the value and the event's parameters,"
+                 " (fn [v] ...) or (fn [v params] ...), had " (pr-str f))))
+
+(defn- env-with
+  "The :with of an `on` or its event: parameter name -> the set it is drawn from."
+  [where w]
+  (when-not (and (map? w) (seq w) (every? simple-sym? (keys w)))
+    (fail! where ": :with takes a map of parameter names to the sets they are drawn from,"
+           " {p #{:a :b}}, had " (pr-str w)))
+  (vec (for [[p s] w]
+         [(keyword p) (if (and (seq? s) (= 'fn (first s)))
+                        (env-fn where p :with s)
+                        s)])))
+
+(defn- on-shape!
+  "Fail unless an `on` (at where) names its steps, takes its events, and
+  opens, if at all, with {:with ..}."
+  [where from args opts evs]
+  (when-not (or (= :any from) (simple-sym? from)
+                (and (vector? from) (seq from) (every? simple-sym? from)))
+    (fail! where ": names a step, a vector of steps or :any, had " (pr-str from)))
+  (when-not (contains? #{1 2} (count args))
+    (fail! where " takes its events, and may open with {:with {p set}}: (on step {:event target})"))
+  (when (and opts (not (and (map? opts) (= [:with] (keys opts)))))
+    (fail! where ": the map before its events takes only :with, the parameters its events share, had "
+           (pr-str opts)))
+  (when-not (and (map? evs) (seq evs) (every? keyword? (keys evs)))
+    (fail! where " takes a map of event keywords to targets or {:to .. :with .. :when .. :by ..}, had "
+           (pr-str evs))))
+
+(defn- env-event
+  "Event e of an `on` (at where), given v, a target or a map, as
+  registered: {:to :with :when :by}."
+  [where e v]
+  (cond
+    (or (keyword? v) (simple-sym? v)) {:to v}
+    (map? v)
+    (do (when-let [bad (seq (remove #{:to :with :when :by} (keys v)))]
+          (fail! where ": " e " takes :to, :with, :when and :by, had " (pr-str bad)))
+        (when (and (contains? v :to) (not (or (keyword? (:to v)) (simple-sym? (:to v)))))
+          (fail! where ": " e "'s :to is a step or an outcome keyword, had " (pr-str (:to v))))
+        (cond-> (select-keys v [:to])
+          (:with v) (assoc :with (env-with where (:with v)))
+          (:when v) (assoc :when (env-fn where e :when (:when v)))
+          (:by v) (assoc :by (env-fn where e :by (:by v)))))
+    :else (fail! where ": " e " maps to its target or to {:to .. :with .. :when .. :by ..}, had " (pr-str v))))
+
+(defmacro on
+  "In a behaviour spec, events the environment may bring at a step: a
+  request, a timeout, a failure, anything the code does not choose.
+  `from` is a step, a vector of steps, or :any for every step (the
+  root-level transitions of a statechart).  Each event maps to its
+  target, or to a map:
+
+    (on await {:paid    {:with {amount (interval 1 100)}
+                         :by   (fn [v {:keys [amount]}] (assoc v :paid amount))}
+               :timeout {:when (fn [v] (:deadline v))}})
+    (on :any  {:cancel :cancelled})
+
+  :to is where the event leads, a step or an outcome in :out; an event
+  the step's own row in the graph names leads where the row says.  A step
+  whose every outcome is an event is a wait step: it has no code, and the
+  environment alone moves the run on from it.  :with draws parameters,
+  each from a set (a collection, (interval lo hi), (cross s ..),
+  (powerset s), (maps-of d r), Int or Nat), as quint's `nondet p =
+  S.oneOf()`; :when is the guard, a fn of the value at the step and the
+  parameters, which says when the event may happen; :by is its effect,
+  the value it passes on (the value as it was, without one).  An `on`
+  may open with a map of shared parameters, {:with {p procs}}, drawn
+  once for all its events, as quint's `nondet p = procs.oneOf() any {
+  a(p), b(p) }`.
+
+  A run at a step does any action enabled there: the step itself, when
+  it has code, or one of its events whose guard holds for some
+  parameters.  A run at a wait step where none is enabled is deadlocked,
+  which the check reports."
+  [from & args]
+  (let [where (str "`on " (pr-str from) "`")
+        [opts evs] (if (= 2 (count args)) args [nil (first args)])]
+    (on-shape! where from args opts evs)
+    (let [shared (when opts (env-with where (:with opts)))
+          events (vec (for [[e v] evs] [e (env-event where e v)]))]
+      `(-register! '~(ns-name *ns*) :on
+                   '~(cond-> {:from from :events events} shared (assoc :with shared))))))
+
 ;; --- step laws: ensures, when, changes, at ------------------------------------------
 
 (defn- params-of-pred

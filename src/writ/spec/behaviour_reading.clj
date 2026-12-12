@@ -16,6 +16,8 @@
                                                 spec-of step-fns tagged-as]
              :as bgraph]
             [writ.spec.calls :refer [find-cycle]]
+            [writ.spec.behaviour-env :as benv]
+            [writ.spec.env-graph :as env]
             [writ.spec.interface :as iface]
             [writ.spec.prop :as prop]
             [writ.spec.returns :as returns]
@@ -222,7 +224,7 @@
   {:errors [] :open [..] :routing r}, :open
   the steps whose outcomes the code does not show (bh/outcome-reading)."
   [e defn-names & [spec-ns]]
-  (let [errs (seq (graph-errors e defn-names))
+  (let [errs (seq (concat (graph-errors e defn-names) (when spec-ns (benv/set-errors spec-ns e))))
         defns (when (and (not errs) (:behaviour-graph e)) (broute/defns-of e))
         reading (when defns (bh/outcome-reading e defns (refines-of e)))
         routed (when (and defns (empty? (:errors reading))) (bh/routing e defns))
@@ -266,6 +268,8 @@
   [spec-ns e ctx depth [i [step edges]]]
   (let [gname (graph-name e)
         join? (bgraph/join-step? step)
+        wait? (env/wait-step? e step)
+        ctx (when-not wait? ctx)
         r (when ctx (if join? (bh/join-reach ctx step) (bh/reach-of ctx i step)))
         laws (when ctx
                (concat (cond (nested? step) (:laws (bh/nested-laws spec-ns ctx depth [i [step edges]]))
@@ -273,7 +277,7 @@
                              :else (bh/step-laws spec-ns ctx depth [i [step edges]]))
                        (filter #(str/starts-with? (str (:name %)) (str gname ":" step "#route"))
                                (broute/route-laws ctx))))]
-    {:step step :i i :nested? (nested? step) :edges edges :reach r :laws (vec laws)
+    {:step step :i i :nested? (nested? step) :wait? wait? :edges edges :reach r :laws (vec laws)
      :items (into {} (map (juxt :name identity)) (concat (bh/step-law-items e gname step) (when ctx (bh/out-items ctx step))))
      :notes (if (and ctx (not (:none r)) (not join?))
               (let [[closure] (bh/step-props nil ctx step r 1)]

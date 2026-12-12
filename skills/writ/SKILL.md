@@ -615,6 +615,40 @@ already show it:
 - Where the steps call each other only the graph-decided patterns are
   checked; the rest get a note.
 
+### Events from outside: on
+
+```clojure
+(:require [writ.spec :refer [spec graph on always]])
+
+(graph pack {:packed await, :empty :refused}
+       await {:collected ship, :lost :refused}   ; wait step: no fn
+       ship {:shipped :delivered})
+(on await {:collected {:with {courier #{:post :van}}
+                       :by (fn [v {:keys [courier]}] (assoc v :courier courier))}
+           :lost {:when (fn [v] (> (:items v) 10))}})
+(on [pack await] {:cancel :cancelled})   ; or (on :any ...)
+(on system {:with {p procs}} {...})       ; one draw shared by its events
+```
+
+- An event: `{:to :when :by :with}`; `:when`/`:by` take `(fn [v])` or
+  `(fn [v params])`. `:with` sets: `#{}`, `(interval a b)`, `(cross s t)`,
+  `(powerset s)`, `(maps-of s t)`, `Int`, `Nat`, or `(fn [v] set)`.
+- A wait step: a graph row whose every outcome is an event of an `on`
+  naming it, no `:to`. `:out {}`: runs never end (TLA+-style); depth 20.
+- Laws: `g:step:event` (witnessed), `g#deadlock` (tested, when there are
+  wait steps), patterns searched over every state per input (sets of at
+  most 100, 20000 states), else sampled as quint's simulator does.
+- `writ.run` `:env` fn of `{:step :value :events}` → nil or `[event
+  params]`, or `:simulate` + `:seed`. Traces mark events `:env true`
+  `:with`; `recorded` checks event, sets, guard and `:by`.
+- Invariants: each event is a transition, `g#invariant:n:step:event`
+  (every parameter value, guard => `:by` keeps it); type a wait step with
+  `(ann wait [State -> Any])`. A `:with` over `Int`/`Nat` or a spec with
+  vars leaves the invariant `:unproved`.
+- Static errors: unknown step, an event that leads nowhere, `:to` on a
+  wait row's event, a step mixing events into code outcomes, events at a
+  fork or join, an event twice at a step, a `:with` that is no set.
+
 ## What to ask
 
 Code decides every case one way or another; a spec should say which way

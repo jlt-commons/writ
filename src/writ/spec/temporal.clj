@@ -473,7 +473,8 @@
   ([p graph entry plain? conc]
   (let [{:keys [nodes broken start-broken] :as x} (explore p graph entry conc)
         forced (first (for [[[s o] rs] (sort-by (comp str key) broken)
-                            :when (and (symbol? s) (plain? s) (every? second rs))]
+                            :when (and (symbol? s) (plain? s) (every? second rs)
+                                       (not (contains? (:env conc) [s o])))]
                         [s o (ffirst rs)]))
         some-broken (for [[[s o] rs] broken :when (some second rs)] (if (= :enter s) [o nil] [s o]))
         loop* (when (= :leads-to (:kind p)) (pending-cycle p x))
@@ -523,12 +524,16 @@
 (defn note
   "What a report says of a pattern reading {:name :p :how :why} that is
   not a composed law, or nil."
-  [{:keys [name p how why]}]
+  [{:keys [name p how why searched]}]
   (let [f (pr-str (:form p))]
     (case how
       :holds (str "pattern `" name "`, " f ", holds over the graph"
                   (if why (str ": " why) ": no path of it breaks it"))
-      :walked (str "pattern `" name "`, " f ": " why ", so its law walks runs from :in and is only tested")
+      :walked (str "pattern `" name "`, " f ": " why
+                   (if searched
+                     (str ", so its law searches every state a run from each input reaches, or samples runs"
+                          " where the states are too many, and is only tested")
+                     ", so its law walks runs from :in and is only tested"))
       :none (str "pattern `" name "`, " f ", is not checked: " why)
       :broken (str "pattern `" name "`, " f ", is broken by the graph")
       nil)))
@@ -770,6 +775,7 @@
         reached (map paths-to steps)]
     (cond
       chained? {:none "the steps call each other, so a run is not a walk of the graph"}
+      (:walk-all env) (:walk-all env)
       (:concurrent env) {:walk (str "steps run at once on its runs, and " (:concurrent env)
                                     ", so it is read on every order they may run in")}
       (:loop a) {:walk (str "leads-to may wait forever round a loop, " (trace/show (:lasso a)))}
@@ -799,7 +805,8 @@
           :how (cond (or (not= :law (:verdict a)) (nil? r)) (:verdict a)
                      (:holds r) :holds (:prop r) :composed (:walk r) :walked :else :none)
           :prop (:prop r)
-          :why (or (:holds r) (:walk r) (:none r))})))
+          :why (or (:holds r) (:walk r) (:none r))
+          :searched (:searched r)})))
 
 (defn laws
   "The laws of the readings that are laws, of graph gname over in-type:

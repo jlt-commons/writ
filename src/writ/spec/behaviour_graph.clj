@@ -11,6 +11,7 @@
             [writ.arity :as arity]
             [writ.spec.surface :refer [fail! registry simple-sym? subst-var]]
             [writ.spec.calls :refer [find-cycle reachable]]
+            [writ.spec.env-graph :as env]
             [writ.spec.temporal :as temporal]))
 
 ;; --- the header and the form ------------------------------------------------
@@ -25,10 +26,10 @@
   [where opts]
   (when (and (contains? opts :in) (not (and (map? (:in opts)) (every? keyword? (keys (:in opts))))))
     (fail! where " :in takes a map of keywords to types, the input's keys, had " (pr-str (:in opts))))
-  (when (and (contains? opts :out) (not (and (or (map? (:out opts)) (vector? (:out opts))) (seq (:out opts))
+  (when (and (contains? opts :out) (not (and (or (map? (:out opts)) (vector? (:out opts)))
                                              (every? keyword? (if (map? (:out opts)) (keys (:out opts)) (:out opts))))))
     (fail! where " :out takes a map of outcome keywords to shapes (nil for one writ infers),"
-           " or a vector of outcome keywords, had " (pr-str (:out opts))))
+           " or a vector of outcome keywords (empty for runs that never end), had " (pr-str (:out opts))))
   (when (and (contains? opts :entry) (not (simple-sym? (:entry opts))))
     (fail! where " :entry names the fn that routes the graph, a symbol, had " (pr-str (:entry opts))))
   (when (and (contains? opts :depth) (not (and (int? (:depth opts)) (pos? (:depth opts)))))
@@ -353,7 +354,8 @@
 (defn step-fns
   "The fns of the target the graph's steps name."
   [e]
-  (set (remove #(or (nested? %) (join-step? %)) (map first (:behaviour-graph e)))))
+  (let [waits (env/wait-steps e)]
+    (set (remove #(or (nested? %) (join-step? %) (contains? waits %)) (map first (:behaviour-graph e))))))
 
 ;; --- step mappings: a step the code does under another name ------------------
 
@@ -484,6 +486,7 @@
   [e defns]
   (for [[step] (:behaviour-graph e)
         :when (not (join-step? step))
+        :when (not (env/wait-step? e step))
         :let [fs (get (step-maps e) step)
               err (cond
                     (nested? step) (when-let [p (spec-problem step)] (str "step `" step "`: " p))
@@ -497,7 +500,7 @@
   [e]
   (let [steps (set (map first (:behaviour-graph e)))
         outs (set (outs-of e))]
-    (for [[step edges] (:behaviour-graph e), [o t] edges
+    (for [[step edges] (concat (:behaviour-graph e) (env/extra-edges e)), [o t] edges
           t (if (fork? t) (targets t) [t])
           :let [err (cond
                       (keyword? t) (when-not (contains? outs t)
@@ -511,7 +514,9 @@
   "The edges of e's graph as [step outcome target], a fork's once per
   step it starts."
   [e]
-  (vec (for [[step edges] (:behaviour-graph e), [o t] edges, t (if (fork? t) (targets t) [t])] [step o t])))
+  (vec (for [[step edges] (concat (:behaviour-graph e) (env/extra-edges e))
+             [o t] edges, t (if (fork? t) (targets t) [t])]
+         [step o t])))
 
 (defn- out-errors
   "An outcome in :out that no edge reaches."
@@ -533,6 +538,7 @@
       (for [s steps :when (not (contains? from-entry s))]
         (str "step `" s "` cannot be reached from `" entry "`, the first step"))
       (for [s steps
+            :when (not (env/reactive? e))
             :when (and (contains? from-entry s) (not-any? outs (reachable es s)))]
         (str "from step `" s "` no outcome in :out can be reached"
              (when-let [c (find-cycle es s)] (str ": it loops " (str/join " -> " c))))))))
@@ -788,14 +794,23 @@
 (defn pattern-analysis
   "Pattern p of e over its graph alone (writ.spec.temporal/analyze)."
   [e p]
-  (temporal/analyze p (into {} (:behaviour-graph e)) (ffirst (:behaviour-graph e)) (complement nested?)
-                    {:joins (:behaviour-joins e) :combine #(combined e %1 %2)}))
+  (let [waits (env/wait-steps e)]
+    (temporal/analyze p (env/full-graph e) (ffirst (:behaviour-graph e))
+                      #(not (or (nested? %) (contains? waits %)))
+                      {:joins (:behaviour-joins e) :combine #(combined e %1 %2)
+                       ;; an event's edge is the environment's: no edge law says it is taken
+                       :env (set (map (fn [[s o]] [s o]) (env/env-edges e)))})))
 
 (defn pattern-errors
   "A pattern naming what the graph lacks, or one the graph breaks."
   [e]
-  (temporal/static-errors (pattern-names e) (into {} (:behaviour-graph e)) (set (outs-of e))
+  (temporal/static-errors (pattern-names e) (env/full-graph e) (set (outs-of e))
                           #(pattern-analysis e %)))
+
+(defn- joined-steps
+  "The joins of e and the steps they join: steps that run at once."
+  [e]
+  (set (concat (keys (:behaviour-joins e)) (mapcat :members (vals (:behaviour-joins e))))))
 
 (defn shape-errors
   "What is wrong with behaviour spec e's graph that needs no code to see:
@@ -809,7 +824,8 @@
           (nesting-errors e)
           (nested-outcome-errors e)
           (input-errors e)
-          (passes-errors e)))
+          (passes-errors e)
+          (env/env-errors e (joined-steps e))))
 
 (defn graph-errors
   "What is wrong with behaviour spec e's graph, given the target's defns,
@@ -826,6 +842,7 @@
                  (input-errors e)
                  (step-law-errors e)
                  (passes-errors e)
+                 (env/env-errors e (joined-steps e))
                  (pattern-errors e)))))
 
 ;; --- outcomes given by the spec ---------------------------------------------------
