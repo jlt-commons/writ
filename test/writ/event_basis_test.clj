@@ -103,3 +103,13 @@
         s (first (summaries 'writ.spec-demo.inv-route-run-spec (proved-all r)))]
     (is (= :unproved (:verdict s)))
     (is (some #(re-find #"`run` updates `total` outside the steps" %) (:unstated s)))))
+
+(deftest quint-two-phase-commit-is-proved
+  ;; Veil's two_phase_commit_ok model checked: 289 states, the certificate's laws decided by
+  ;; evaluation and kernel-checked with the init step's law (150 s on an M-series laptop)
+  (when (= "1" (System/getenv "WRIT_SLOW"))
+    (require 'writ.spec-demo.two-phase-mc-spec)
+    (let [r (check 'writ.spec-demo.two-phase-mc-spec {:kernel {:budget-ms 120000}})
+          s (inv r 'consistent)]
+      (is (= :proved (:verdict s)) (:text s))
+      (is (= :kernel-checked (get-in s [:kernel :status]))))))

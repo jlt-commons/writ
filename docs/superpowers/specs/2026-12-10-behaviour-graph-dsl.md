@@ -1012,8 +1012,11 @@ the environment drives, that cap asked for something that is not there.
 - *Not built.* Quint's lock, semaphore and ballot inductions stay
   `:tested`: their obligations are neither proved nor kernel-checked
   (the prover stops at `writ.spec.nondet/items` and `set?`, the kernel
-  model has no `(Or :a :b :c)` type, `conforms-in?` or `zipmap`). Events
-  over vars. Filed under writ-c7d.
+  model has no `(Or :a :b :c)` type, `conforms-in?` or `zipmap`;
+  writ-c7d.39). The prover's proof of a constant step's law
+  (writ-c7d.40), so that no kernel is needed. Events over vars
+  (writ-c7d.16). Drivers in other namespaces than the target
+  (writ-c7d.42).
 
 ## Sources
 
