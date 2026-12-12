@@ -95,3 +95,53 @@
          "\n    each is checked per input by searching every state a run reaches, when every parameter is"
          " drawn from a small set and the states are few, else by runs sampled as quint's simulator does;"
          " tested, not proved")))
+
+;; --- events as transitions of an inductive invariant ------------------------------------------
+
+(defn transitions
+  "Each event of e as a transition of an inductive invariant
+  (writ.spec.behaviour-induction): {:id \"step:event\" :from :o :to :kind
+  :env :with [[k set] ..] :when :by}, its parameters the `on`'s shared
+  ones, then its own."
+  [e]
+  (vec (for [s (map first (:behaviour-graph e))
+             {:keys [with events]} (env/groups-at e s)
+             {:keys [event to] :as ev} events
+             :when (or (symbol? to) (keyword? to))]
+         {:id (str s ":" (name event)) :from s :o event :to to :kind :env
+          :with (vec (concat with (:with ev))) :when (:when ev) :by (:by ev)})))
+
+(defn edge?
+  "Is the edge (from, o) of e's graph an event's, not its code's?"
+  [e from o]
+  (boolean (some (fn [[s ev]] (and (= s from) (= ev o))) (env/env-edges e))))
+
+(defn- unbounded? [form] (contains? '#{Int Nat} form))
+
+(defn transition-unstated
+  "Why env transition tr cannot be stated as an obligation, or nil: a
+  parameter drawn from an infinite set, or vars the event's guard and
+  effect do not see."
+  [e tr]
+  (or (some (fn [[k f]] (when (unbounded? f)
+                          (str "event " (:o tr) " at `" (:from tr) "` draws " (name k) " from " f
+                               ", an infinite set, so its obligation cannot range over every value of it")))
+            (:with tr))
+      (when (seq (:behaviour-vars e))
+        (str "event " (:o tr) " at `" (:from tr) "` is a transition of a spec with vars, and events over vars are not built"))))
+
+(defn transition-form
+  "The body of env transition tr's obligation from value x: for every
+  value of its parameters, drawn in turn, where its guard holds, what its
+  :by makes of x meets arrival, a fn of the form of the value after it."
+  [tr x arrival]
+  (let [m (into {} (for [[k] (:with tr)] [k (symbol (str "p__" (name k)))]))
+        after (if (:by tr) (list (:by tr) x m) x)
+        body (list 'let ['in__1 after] (arrival 'in__1))
+        body (if (:when tr) (list '=> (list (:when tr) x m) body) body)]
+    (reduce (fn [inner [k f]]
+              (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get m k')]))
+                    s (if (and (seq? f) (= 'fn (first f))) (list f x drawn) f)]
+                (list 'every? (list 'fn [(get m k)] inner)
+                      (list 'writ.spec.nondet/items (list 'writ.spec.env-run/with-sets s)))))
+            body (reverse (:with tr)))))

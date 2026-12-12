@@ -358,3 +358,9 @@
       (not (contains? in :v)) nil
       :else (or (drawn-problem g spec s (:v in) p)
                 (when (contains? out :v) (made-problem spec s (:v in) p (:v out)))))))
+
+(defmacro with-sets
+  "Form s, a :with's set, with the names a set may use bound: interval,
+  cross, powerset, maps-of."
+  [s]
+  `(let ~(vec (take 8 set-names)) ~s))

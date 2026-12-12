@@ -627,10 +627,45 @@
    `(do (refine ~nm ~binder ~pred)
         (-register! '~(ns-name *ns*) :brand '~nm))))
 
+(declare step-pred)
+
+(defn- invariant-form
+  "The registration of a behaviour spec's `invariant`, once its parts are checked."
+  [[nm pred & opts :as args]]
+  (let [where (str "`invariant " nm "`")
+        one (fn [p] (or (step-pred p #{1 2})
+                        (fail! where " takes a predicate of the value at a state, (fn [s] test), or of it "
+                               "and the spec's vars, (fn [s v] test), had " (pr-str p))))
+        _ (when-not (even? (count opts))
+            (fail! where " takes its predicate, then :by [..], had " (pr-str (drop 2 args))))
+        {:keys [by] :as o} (apply hash-map opts)
+        _ (when-let [bad (seq (remove #{:by} (keys o)))]
+            (fail! where " has unknown options " (pr-str bad) "; it takes :by"))
+        _ (when (and (contains? o :by) (not (and (vector? by) (seq by))))
+            (fail! where " takes :by as a vector of invariants of the spec, or predicates, had " (pr-str by)))
+        preds (if (map? pred)
+                (do (when (empty? pred) (fail! where " takes a map of steps and outcomes to predicates, had {}"))
+                    (into {} (for [[k p] pred] [k (one p)])))
+                {:all (one pred)})]
+    `(-register! '~(ns-name *ns*) :invariant-decl
+                 '~{:name nm :preds preds :by (mapv #(if (symbol? %) % (one %)) by)})))
+
 (defmacro invariant
-  "Retired: what holds of a state's values is (at State (fn [v] test))."
+  "In a behaviour spec, what holds in every state a run reaches, proved by
+  induction: (invariant name pred), pred of the value entering each step,
+  (fn [s] test), or of it and the spec's vars, (fn [s v] test); or
+  (invariant name {step pred, :outcome pred, ...}) per step and per outcome
+  in :out.  The first step's inputs, with the vars as the target's source
+  gives them, must meet it, and every transition of the graph keep it: a
+  law per transition, `g#invariant:name:step:outcome`, and `g#invariant:name`
+  over the runs.  When it is not inductive on its own, (invariant name pred
+  :by [other ...]) proves it over its conjunction with other invariants of
+  the spec, or predicates.  Outside a behaviour spec, retired: what holds of
+  a state's values is (at State (fn [v] test))."
   [& args]
-  (retired! (cons 'invariant args) "`invariant` is now `at` of the state's type, (at State (fn [v] test))"))
+  (if (and (bgraph/behaviour? (get @registry (ns-name *ns*))) (simple-sym? (first args)) (<= 2 (count args)))
+    (invariant-form args)
+    (retired! (cons 'invariant args) "`invariant` is now `at` of the state's type, (at State (fn [v] test))")))
 
 (defn- question*
   "The registration of a `question`, once its parts are checked."

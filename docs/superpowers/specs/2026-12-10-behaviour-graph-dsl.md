@@ -839,8 +839,25 @@ variables.
   the vars it updates; a run without `:vars` leaves those unchecked.
 - *Not built.* Agents; `when` guards that read the vars; nested specs
   sharing a var with their outer spec; a var's laws over a walked run
-  or a step another calls (noted, not claimed); inductive invariants
-  over vars (writ-c7d.4). Filed under writ-c7d.
+  or a step another calls (noted, not claimed). Filed under writ-c7d.
+- *Inductive invariants* (writ-c7d.4). `(invariant name pred-or-map
+  :by [...])` is a new form rather than an extension of `at` or
+  `always`: `at` is a step's precondition, checked where the step is
+  entered from its predecessor's laws, and `always` a run property
+  over walked or composed runs; neither carries a strengthening or a
+  per-transition proof. An invariant is proved by induction over the
+  graph's transitions (`writ.spec.behaviour-induction`, which reads
+  them off the hops the step laws use, so a new kind of transition
+  adds a case there): an obligation law per transition, one for the
+  first state, and a bounded runs law that tells a real violation from
+  a counterexample to induction. The composition is checked by the
+  kernel as Quint's `holds%` (`writ.lean.reachable`, Veil's
+  reachable-state library and Quint's `#gen_steps`, `holds_by_invariants`).
+  Not stated, so left unproved with the reason: a step with no carrier,
+  a nested spec when vars are declared, a fork whose branches update
+  vars. Quint's lock and semaphore fixtures are conformance demos
+  (`quint_lock*`, `quint_semaphore*`), over a script of moves in place
+  of nondet choice.
 
 ### Environment and nondeterminism, as built (writ-c7d.3)
 
@@ -877,6 +894,14 @@ variables.
   states, as Veil counts them, plus the state before init) and bug
   (consistencyInv broken) are writ tests (test/writ/nondet_test.clj,
   test/writ/behaviour_env_test.clj).
+- *Invariants.* Each event is a transition of kind `:env` in
+  writ.spec.behaviour-induction: its obligation ranges over the step's
+  type (a wait step's `ann`) and, by `every?`, over every value of its
+  parameters drawn in turn, guard => the invariant after `:by`. An
+  infinite parameter set or vars leave it unstated, so the invariant is
+  `:unproved`; a failing one gives a CTI showing the event. Lock `safe`,
+  semaphore `mutex`/`freeWhenEmpty` and ballot (`counted` alone is not
+  inductive; with the keys of votes the participants it is) are ported.
 - *Not built.* Event guards and effects over `vars`; a search over specs
   with vars; `g:s:e:out` shape laws for events; composed or
   kernel-checked event laws; fairness (writ-c7d.5); events at fork

@@ -247,7 +247,7 @@
     (list 'if (list '= 2 (list 'count r)) (list 'nth r 1)
           (list 'if (list '= 1 (list 'count r)) nil (list 'vec (list 'rest r))))))
 
-(defn- outcome-hop
+(defn outcome-hop
   "The hop along edge (from, o) when from's result is its outcome: run
   it, test the result for o, pass on its value, or what `passes` makes
   of it."
@@ -340,7 +340,7 @@
 
 ;; --- through a join (writ.spec.behaviour-join) ----------------------------------------
 
-(defn- join-hops
+(defn join-hops
   "The hops through join j that give outcome o: one per choice of a path
   along each branch (branch-paths), each {:from j :o o :join true
   :fork-from s :fork-hop h :branches [[path step] ..] :test :value}."
@@ -379,7 +379,7 @@
 
 (declare edge-shapes)
 
-(defn- carrier
+(defn carrier
   "The type the inputs of step range over when it is a loop's root: :in
   for the first step, else the parameter of its ann of one, else the
   shape inferred for what reaches it (edge-shapes), when that says more
@@ -539,7 +539,7 @@
     (list 'let [r (list fork-from x)]
           (guarded mode ((:run fork-hop) r) (list 'let [f ((:value fork-hop) r)] nest)))))
 
-(defn- run-hops
+(defn run-hops
   "Form running hops from input x to (end x'), in mode :all (each path's
   arrival meets end) or :some (one does)."
   [hops x end mode n]
@@ -768,7 +768,7 @@
 
 (declare interface-shapes)
 
-(defn- inner-shape
+(defn inner-shape
   "The shape nested step's interface gives its outcome o: its :out's, or
   the one inferred for it where :out leaves it out."
   [step o]
@@ -875,7 +875,7 @@
 ;; arriving input x and the step's result `out`: on the outcome it names,
 ;; the predicate holds of x and of what the step passes on.
 
-(defn- apply-pred
+(defn apply-pred
   "Form applying predicate p to the forms args, as many as it takes: a fn
   form's parameters replaced by them, all at once, or a call of a fn's
   name with as many as its kind gives (n)."

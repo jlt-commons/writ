@@ -73,6 +73,24 @@ The manifest covers these parts of an end-to-end code claim:
   computes (`purified`); `writ.spec.behaviour-explain` words a step law's
   failure, and `writ.spec.recorded-vars` replays a recorded step with
   the vars it was entered with.
+  A behaviour spec's `invariant` is proved by `writ.spec.behaviour-induction`:
+  it reads the graph's transitions off the hops the step laws use and states
+  an obligation law for each, and for the first state, from the vars'
+  initial values in the target's source. A transition it missed, or an
+  obligation weaker than the one the transition needs, would let an
+  invariant pass that a run breaks, so it is trusted. It needs six helpers of
+  `writ.spec.behaviour` public (`outcome-hop`, `join-hops`, `carrier`,
+  `run-hops`, `inner-shape`, `apply-pred`), unchanged otherwise. Its
+  verdict rests on the routing laws and on
+  `writ.spec.behaviour-vars/outside-updates`, which reads what the driver
+  does to the vars outside the steps; a route or an update it missed would
+  let the induction claim a transition system the code does not have.
+  `writ.lean.reachable` holds the Lean library (Veil's `reachable` and its
+  soundness theorems) and builds each invariant's system, Quint's `Step`
+  with a constructor per transition and `holds%`, whose theorem is held to
+  that statement exactly and to the three standard axioms; a system with a
+  transition the graph lacks, or a statement weaker than `holds%`, would
+  make the kernel's check say less than the report claims.
 - **Law names:** `writ.spec.laws` resolves a law's free names (a proof
   namespace's own defns, the target's publics, the spec's helpers, then
   the target's private vars the spec's namespace does not resolve itself),

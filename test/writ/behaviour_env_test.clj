@@ -21,6 +21,12 @@
             [writ.spec-demo.lock-few-spec]
             [writ.spec-demo.semaphore-spec]
             [writ.spec-demo.ballot-spec]
+            [writ.spec-demo.ballot-inv-spec]
+            [writ.spec-demo.ballot-keys-inv-spec]
+            [writ.spec-demo.lock-inv-spec]
+            [writ.spec-demo.semaphore-inv-spec]
+            [writ.spec-demo.semaphore-mutex-inv-spec]
+            [writ.spec-demo.ticker-inv-spec]
             [writ.spec-demo.ticker-spec]
             [writ.spec-demo.tictactoe-spec]
             [writ.spec-demo.tictactoe-x-spec]
@@ -251,3 +257,42 @@
                      '(graph a {:ok :done})
                      '(on a {:poke {:with {bar no-such-set} :to :done}}))]
     (is (seq (benv/set-errors s (get @registry s))))))
+
+;; --- events as transitions of inductive invariants ------------------------------------------
+
+(defn- invariants-of [spec-ns]
+  (into {} (for [i (:invariants (spec/check spec-ns {:adequacy false}))] [(:invariant i) i])))
+
+(defn- obligation-laws [inv] (set (map (comp str :law) (:obligations inv))))
+
+(deftest events-are-transitions-of-an-invariant
+  ;; Veil's semaphore: mutex and freeWhenEmpty, each by the other
+  (let [is (invariants-of 'writ.spec-demo.semaphore-inv-spec)]
+    (is (= :tested (get-in is ['mutex :verdict])) (pr-str (get is 'mutex)))
+    (is (= :tested (get-in is ['free-when-empty :verdict])))
+    (is (contains? (obligation-laws (get is 'mutex)) "semaphore#invariant:mutex:system:enter"))
+    (is (contains? (obligation-laws (get is 'mutex)) "semaphore#invariant:mutex:system:leave")))
+  ;; mutex alone is not inductive: entering from a state with one in and the lock free
+  (let [inv (get (invariants-of 'writ.spec-demo.semaphore-mutex-inv-spec) 'mutex)]
+    (is (= :not-inductive (:verdict inv)))
+    (is (some #(and (:cti? %) (= "semaphore#invariant:mutex:system:enter" (str (:law %)))) (:obligations inv)))))
+
+(deftest quint-lock-safe-is-inductive
+  (let [inv (get (invariants-of 'writ.spec-demo.lock-inv-spec) 'safe)]
+    (is (= :tested (:verdict inv)) (pr-str inv))
+    (is (= #{"lock#invariant:safe:start:ready" "lock#invariant:safe:system:request"
+             "lock#invariant:safe:system:enter" "lock#invariant:safe:system:leave"}
+           (obligation-laws inv)))))
+
+(deftest quint-ballot-by-induction
+  ;; counted alone breaks at a key that is no participant; with the keys
+  ;; the participants it is inductive
+  (is (= :not-inductive (get-in (invariants-of 'writ.spec-demo.ballot-inv-spec) ['counted :verdict])))
+  (let [is (invariants-of 'writ.spec-demo.ballot-keys-inv-spec)]
+    (is (= :tested (get-in is ['counted :verdict])))
+    (is (= :tested (get-in is ['keys-ok :verdict])))))
+
+(deftest an-event-the-induction-cannot-state-leaves-the-invariant-unproved
+  (let [inv (get (invariants-of 'writ.spec-demo.ticker-inv-spec) 'non-negative)]
+    (is (= :unproved (:verdict inv)) (pr-str inv))
+    (is (some #(str/includes? % "infinite set") (:unstated inv)) (pr-str (:unstated inv)))))

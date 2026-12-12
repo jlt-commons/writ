@@ -24,3 +24,8 @@
 
 (defn can-leave? [s p] (= [:held-by p] (:lock s)))
 (defn leave [s p] (-> s (assoc-in [:stage p :at] :idle) (assoc :lock :free)))
+
+(defn- start
+  "quint's `init`, as a step: the state it makes."
+  [_]
+  [:ready init])

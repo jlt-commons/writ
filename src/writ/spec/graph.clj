@@ -2,6 +2,7 @@
   "State graphs: the laws a graph's edges give, its shape and type
   checks, runs from its start, and its diagram."
   (:require [clojure.string :as str]
+            [writ.spec.env-graph :as env]
             [writ.arity :as arity]
             [writ.kind :as kind]
             [clojure.test.check.generators :as gen]
@@ -437,6 +438,8 @@
                :let [base (callee f)
                      v (some-> (:target e) find-ns (ns-resolve base))]
                :when (and (symbol? f) (nil? (namespace f)) (vector? params)
+                          ;; a wait step's ann types what it holds; it has no fn
+                          (not (env/wait-step? e f))
                           (not (contains? partial f)) (not (contains? partial base))
                           ;; a private helper is no law's to call: its
                           ;; callers' totality covers what it is given

@@ -1151,6 +1151,79 @@ a run holds, and that what it passed on is what `:by` makes; it does
 not replay an event. `plan` lists the events under `environment`;
 `mermaid` labels an event's edge `(event)` and a wait step `(waits)`.
 
+### Invariants by induction
+
+`invariant` says what holds in every state a run reaches: the value a
+step is entered on, the vars, and the value a run ends with in an
+outcome of `:out`. It is proved by induction over the graph, so a loop
+that runs a thousand times is covered by one law per transition:
+
+```clojure
+(ns writ.spec-demo.inv-tick-spec
+  (:require [writ.spec :refer [spec graph vars invariant ann]]))
+
+(spec writ.spec-demo.inv-tick {:in {:n Int} :out {:done Any, :refused Any} :entry count-down})
+
+(graph
+  start {:go tick, :bad :refused}
+  tick  {:more tick, :stop :done})
+
+(vars {total Nat})
+(ann tick [{:n Int} -> Any])
+
+;; of every step entered: of the value, (fn [s] ..), or of it and the vars, (fn [s v] ..)
+(invariant even-total (fn [s v] (even? (:total v))))
+;; per position: steps, and outcomes in :out
+(invariant counting {tick (fn [s] (<= 0 (:n s)))})
+;; not inductive alone: proved over its conjunction with even-total
+(invariant never-three (fn [s v] (not= 3 (mod (:total v) 4))) :by [even-total])
+```
+
+- The obligations, one law each: `g#invariant:name:init`, that the first
+  step's inputs, with the vars as the target's source gives them
+  (`(def total (atom 0))`), meet it; and `g#invariant:name:step:outcome`
+  for each transition into a position it claims, that from any value and
+  vars meeting it (and its `:by`) at the step, the transition reaches a
+  state meeting it. A fork has one per branch, a join one for the whole
+  join from the fork's source, an `any` one per step it races, and a
+  nested spec one over every value of the outcome's shape its interface
+  gives. `:by` names other invariants of the spec, or predicates.
+- `g#invariant:name` runs the graph from generated inputs, within
+  `:depth` steps, and checks every state the run enters. It finds a real
+  violation; the obligations prove the rest.
+- A failing obligation is a counterexample to induction: a state that
+  meets the invariant, from which the transition breaks it, which no run
+  is shown to reach. The report shows it as a trace (`:meta {:source
+  :induction :kind :cti :reachable :unknown}`) and says to strengthen it
+  with `:by`. A failing runs law is a real violation, shown as the run
+  (`:kind :violation :reachable true`). The report's `:invariants` gives
+  each one's verdict: `:proved`, `:tested`, `:not-inductive`,
+  `:violated` or `:unproved`.
+- With `{:kernel true}`, writ's kernel checks that the obligations make
+  it an invariant of every reachable state: Quint's `holds%`, over
+  Veil's reachable states (`writ.lean.reachable`). It is kernel-checked
+  only when each obligation is as well; otherwise the report names the
+  ones that are not.
+- The induction is over the graph's transitions, so it says something of
+  the code only if the code takes those and no other. An invariant is
+  `:proved` only when its obligations are and so are the routing laws it
+  rests on (a step giving only its outcomes, `#route`, `#cases`,
+  `#loop`, `#same`, `#passes`); the summary lists them. A tested one, or
+  a spec with no `:entry`, makes it at most `:tested`; a failed or
+  unreadable route, or a driver that updates a var outside the steps,
+  leaves it `:unproved`.
+- What it cannot state it leaves unproved, saying why: a step with no
+  type to range over (give it an `ann`), a nested spec in a spec with
+  vars, a fork whose branches update the vars.
+- An event from outside (`on`) is a transition too,
+  `g#invariant:name:step:event`: for every value of its parameters, each
+  drawn from its set, where its guard holds, what its `:by` makes meets
+  the invariant. A wait step has no fn, so `(ann wait [State -> Any])`
+  gives the type its states range over. An event drawing from `Int` or
+  `Nat`, or a spec with vars, leaves the invariant unproved. Veil's lock
+  (`safe`), semaphore (`mutex` by `freeWhenEmpty`) and ballot are ported
+  this way (`test/writ/spec_demo/*_inv_spec.clj`).
+
 ### Running the graph: writ.run
 
 `writ.run` is an executor for code that would rather not write routing.
