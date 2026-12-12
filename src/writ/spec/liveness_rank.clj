@@ -281,6 +281,11 @@
            :status :kernel-checked)
     (catch Throwable t {:status :not-checked :reason (ex-message t)})))
 
+(defn- proved?
+  "Is law result r proved: by writ, or by the kernel though writ only tested it?"
+  [r]
+  (or (= :proved (:status r)) (= :kernel-checked (get-in r [:kernel :status]))))
+
 (defn- obligation-reasons
   "Why the obligations rs of plan pl leave the property unproved, if they do."
   [pl rs]
@@ -294,9 +299,9 @@
       (for [r failed] (str "the ranking's obligation " (:law r) " fails"))
       (for [r undecided :when r] (str (:law r) " is not decided"))
       (when (pos? missing) [(str missing " of the ranking's obligations did not run")])
-      (when (and (seq rs) (empty? failed) (empty? undecided) (not-every? #(= :proved (st %)) rs))
+      (when (and (seq rs) (empty? failed) (empty? undecided) (not-every? proved? rs))
         [(str "the ranking's obligations are tested, not proved: "
-              (str/join ", " (map :law (remove #(= :proved (st %)) rs))))]))))
+              (str/join ", " (map :law (remove proved? rs))))]))))
 
 (defn- verdict-of [search kernel]
   (cond (= :failed (:status search)) :violated
@@ -318,9 +323,11 @@
   (let [search (get by-name (lv/law-name gname p))
         pl (plan ctx p)
         rs (map #(get by-name (:name %)) (:laws pl))
-        ;; the routing ties the code's transitions to the graph's; events need none
-        basis (update (if (:code? pl) basis {:laws [] :unproved [] :capped []}) :unproved into (region-reasons ctx p))
-        obligations-proved? (and pl (empty? (:unstated pl)) (seq rs) (every? #(= :proved (:status %)) rs))
+        ;; the routing ties the code's transitions to the graph's; events need none, but
+        ;; why the basis does not hold (a driver, an event with an effect) holds of them too
+        basis (update (if (:code? pl) basis (assoc basis :laws [] :capped []))
+                      :unproved into (region-reasons ctx p))
+        obligations-proved? (and pl (empty? (:unstated pl)) (seq rs) (every? proved? rs))
         kernel (when (and obligations-proved? (empty? (:unproved basis)) (empty? (:capped basis)))
                  (kernel-system e p pl))
         verdict (verdict-of search kernel)
@@ -336,10 +343,10 @@
              :search (lv/law-name gname p)
              :obligations (vec (for [[l r] (map vector (:laws pl) rs)] {:law (:name l) :status (:status r)}))
              :reasons (if (= :proved verdict) [] reasons)
-             :routing (when pl (select-keys basis [:laws :capped]))}
+             :routing (when pl (select-keys basis [:laws :capped :about]))}
       kernel (assoc :kernel kernel))))
 
-(defn- verdict-text [{:keys [property formula verdict fairness obligations reasons kernel]}]
+(defn- verdict-text [{:keys [property formula verdict fairness obligations reasons kernel routing]}]
   (str "  temporal `" property "` " (pr-str formula)
        (if (seq fairness)
          (str ", under " (str/join ", " (map (fn [[k a]] (str (name k) " " (pr-str a))) fairness)))
@@ -347,7 +354,8 @@
        ": "
        (case verdict
          :proved (str "proved by its ranking, " (count obligations) " obligations proved and the composition"
-                      " kernel-checked (" (:theorem kernel) ")")
+                      " kernel-checked (" (:theorem kernel) ")"
+                      (when (:about routing) (str "\n    proved " (:about routing))))
          :tested "no fair lasso breaks it in the states searched from each input: tested, not proved"
          :violated "broken by a fair lasso (the law's run)"
          :unproved "unproved")
