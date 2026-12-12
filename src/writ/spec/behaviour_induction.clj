@@ -292,7 +292,7 @@
 
 (defn- init-prop
   "The law that the first step's inputs, with the vars as the source gives them, meet J."
-  [{:keys [e] :as ctx} J]
+  [{:keys [e]} J]
   (let [first-step (ffirst (:behaviour-graph e))
         inits (init-values e)
         declared (bvars/declared e)
@@ -565,7 +565,6 @@
   [spec-ns e results opts]
   (let [ctx (assoc (bh/law-ctx e) :spec-ns spec-ns)
         depth (bh/depth-of e opts)
-        by-name (into {} (map (juxt :law identity) results))
         invs (invariants e)
         tr-of (into {} (for [inv invs, {:keys [tr law]} (:transitions (obligations ctx inv)) :when law]
                          [(:name law) [inv tr]]))
