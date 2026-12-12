@@ -15,14 +15,15 @@
   pick was tried (each set below nondet.rs's retry threshold), else the
   run is stuck, and says so.
 
-  The search is new (quint leaves it to Apalache and TLC): a breadth-first
-  walk of the states [step value monitor] from one input, each event with
-  every value of its parameters, the steps' code run as it is.  It is
-  complete when every parameter's set is small and the states are few;
-  then a pattern's verdict on that input is decided, and a violation
-  comes with the shortest run to it."
+  The search (writ.spec.state-search) is a breadth-first walk of the
+  states [step value monitor] from one input, each event with every value
+  of its parameters, the steps' code run as it is.  It is complete when
+  every parameter's set is small and the states are few; then a pattern's
+  verdict on that input is decided, and a violation comes with the
+  shortest run to it."
   (:require [writ.spec.env-graph :as env]
             [writ.spec.nondet :as nd]
+            [writ.spec.state-search :as ss]
             [writ.spec.temporal :as temporal]))
 
 ;; --- the spec's forms, as fns and sets ----------------------------------------------------------
@@ -169,116 +170,21 @@
 (def max-states
   "The most states a search explores before it gives up and leaves the
   input to sampled runs."
-  20000)
+  ss/max-states)
 
 (defn- adv
-  "Monitor st of pattern p (nil: no pattern) after position pos; pred a
-  fn of a predicate and a value."
+  "Monitor st of pattern p after position pos; pred a fn of a predicate
+  and a value."
   [p pred st pos]
-  (if-not p
-    st
-    (let [vals (into {} (for [id (temporal/pred-ids-at p pos)]
-                          [id (boolean (pred (nth (:preds p) id) (:v pos)))]))]
-      (temporal/step p st (temporal/truths p pos vals)))))
-
-(defn- path-to
-  "The positions of the run to node, from parents ({node [prev ps]})."
-  [parents node start-ps]
-  (loop [n node acc ()]
-    (if-let [[prev ps] (get parents n)]
-      (recur prev (concat ps acc))
-      (vec (concat start-ps acc)))))
-
-(defn- pending-loop
-  "A loop of nodes, each one whose open window counts if the run stays
-  there forever (leads-to, once), as [nodes-on-it]: what is left of the
-  pending nodes once those with no pending successor are taken away,
-  again and again, is a loop or leads to one."
-  [p succs nodes]
-  (let [pend (set (filter (fn [[_ _ st]] (and (not (:bad st)) (temporal/end-bad? p st))) nodes))
-        core (loop [s pend]
-               (let [s' (set (filter (fn [n] (some s (keys (get succs n)))) s))]
-                 (if (= s' s) s (recur s'))))]
-    (when (seq core)
-      (loop [n (first (sort-by pr-str core)), seen []]
-        (if-let [i (first (keep-indexed (fn [i m] (when (= m n) i)) seen))]
-          (subvec seen i)
-          (recur (first (sort-by pr-str (filter core (keys (get succs n))))) (conj seen n)))))))
-
-(defn- violated
-  "The violation of a search, ctx's, at node, ps the positions past it."
-  [{:keys [start-ps]} parents node ps]
-  {:verdict :violated :positions (into (path-to parents node start-ps) ps)})
-
-(defn- verdict-at
-  "The search's verdict at node [s v st], whose moves are ms, before
-  any move from it: found, deadlocked, a run that ends badly; else nil."
-  [{:keys [p goal wait? start-ps] :as ctx} {:keys [parents seen]} [s v st :as node] ms]
-  (let [n (count seen)]
-    (cond
-      (and goal (not= :stuck ms) (goal s v ms))
-      {:verdict :found :states n :positions (path-to parents node start-ps)}
-      (= :stuck ms) nil
-      (and (empty? ms) (wait? s) (not p) (not goal))
-      (assoc (violated ctx parents node []) :deadlock s :states n)
-      (and (empty? ms) p (temporal/end-bad? p st))
-      (assoc (violated ctx parents node []) :states n :deadlock (when (wait? s) s)))))
-
-(defn- bad-move
-  "The positions of the first of steps ([ps to st']) that breaks the
-  pattern p, a move that stays bad or ends the run with it bad."
-  [p steps]
-  (when p
-    (first (for [[ps to st'] steps
-                 :when (if to (:bad st') (temporal/end-bad? p st'))]
-             ps))))
-
-(defn- expanded
-  "Search state sch after node's moves ms are taken, or a violation."
-  [{:keys [p pred] :as ctx} {:keys [todo parents succs seen] :as sch} [_ _ st :as node] ms]
-  (let [steps (for [{:keys [ps to]} ms] [ps to (reduce #(adv p pred %1 %2) st ps)])]
-    (if-let [bad (bad-move p steps)]
-      {:result (assoc (violated ctx parents node bad) :states (count seen))}
-      (let [via (into {} (for [[ps to st'] steps :when to] [(conj (vec to) st') ps]))
-            fresh (remove #(contains? parents %) (distinct (for [[_ to st'] steps :when to] (conj (vec to) st'))))]
-        {:todo (into (pop todo) fresh)
-         :parents (into parents (for [n fresh] [n [node (get via n)]]))
-         :succs (assoc succs node via)
-         :seen (into seen (map #(vec (take 2 %)) fresh))}))))
-
-(defn- searched-all
-  "The verdict once every state is seen: a loop that keeps leads-to or
-  once waiting violates it, else it holds."
-  [{:keys [p start-ps]} {:keys [parents succs seen]}]
-  (if-let [cyc (and p (contains? #{:leads-to :once} (:kind p))
-                    (pending-loop p succs (keys parents)))]
-    (let [pre (path-to parents (first cyc) start-ps)
-          loop-ps (vec (mapcat (fn [[a b]] (get-in succs [a b]))
-                               (partition 2 1 (conj cyc (first cyc)))))]
-      ;; the run: to the loop's first state, then round it forever
-      {:verdict :violated :states (count seen) :positions (into pre loop-ps) :loop (count pre)})
-    {:verdict :holds :states (count seen)}))
-
-(defn- explore
-  "Search from search state sch (:todo :parents :succs :seen) to the end."
-  [{:keys [moves cap] :as ctx} sch]
-  (loop [sch sch]
-    (if-let [[s v :as node] (peek (:todo sch))]
-      (let [ms (moves s v)]
-        (if (> (count (:seen sch)) cap)
-          {:verdict :open :why (str "more than " cap " states")}
-          (if-let [r (verdict-at ctx sch node ms)]
-            r
-            (if (= :stuck ms)
-              (recur (update sch :todo pop))
-              (let [nxt (expanded ctx sch node ms)]
-                (or (:result nxt) (recur nxt)))))))
-      (searched-all ctx sch))))
+  (let [vals (into {} (for [id (temporal/pred-ids-at p pos)]
+                        [id (boolean (pred (nth (:preds p) id) (:v pos)))]))]
+    (temporal/step p st (temporal/truths p pos vals))))
 
 (defn search
-  "Every state a run reaches from x, breadth first: {:entry step, :moves
-  (fn [step x] [{:ps [position ..] :to [step' x'] | nil}] or :stuck),
-  :wait? (fn [step]) , :p pattern or nil, :pred, :max-states}.  Returns
+  "Every state a run reaches from x, breadth first (writ.spec.state-search):
+  {:entry step, :moves (fn [step x] [{:ps [position ..] :to [step x'] | nil}]
+  or :stuck), :wait? (fn [step]) , :p pattern or nil, :pred, :max-states}.
+  Returns
 
     {:verdict :holds :states n}
     {:verdict :violated :states n :positions [..] :loop i? :deadlock s?}
@@ -291,21 +197,15 @@
   a lasso that violates it.  With none, a reachable wait step where
   nothing is enabled is the violation: a deadlock.  With :goal, a fn of a
   step, its value and its moves, the first state it holds of is
-  {:verdict :found}."
-  [{:keys [entry p pred x] :or {pred (constantly false)} :as opts}]
-  (let [start-ps [{:kind :step :step entry :v x}]
-        ctx (assoc opts :pred pred :start-ps start-ps :cap (or (:max-states opts) max-states))
-        st0 (reduce #(adv p pred %1 %2) (when p (temporal/init p)) start-ps)
-        node [entry x st0]]
-    (if (and p (:bad st0))
-      {:verdict :violated :states 1 :positions start-ps}
-      (try
-        (explore ctx {:todo (conj clojure.lang.PersistentQueue/EMPTY node) :parents {node nil}
-                      :succs {} :seen #{[entry x]}})
-        (catch clojure.lang.ExceptionInfo ex
-          (if (::open (ex-data ex))
-            {:verdict :open :why (ex-message ex)}
-            (throw ex)))))))
+  {:verdict :found}.  The model checker's options (:starts, :constraint,
+  :max-steps, :key, :graph?) pass through to writ.spec.state-search."
+  [{:keys [p pred] :or {pred (constantly false)} :as opts}]
+  (ss/search (cond-> opts
+               p (assoc :init-st (temporal/init p)
+                        :advance #(adv p pred %1 %2)
+                        :bad? :bad
+                        :end-bad? #(temporal/end-bad? p %)
+                        :pending? #(and (not (:bad %)) (temporal/end-bad? p %))))))
 
 ;; --- a recorded event ----------------------------------------------------------------------
 

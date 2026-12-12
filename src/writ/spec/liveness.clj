@@ -41,6 +41,7 @@
             [writ.spec.behaviour-run :as brun]
             [writ.spec.env-graph :as env]
             [writ.spec.liveness-forms :as forms]
+            [writ.spec.state-search :as ss]
             [writ.spec.surface :refer [registry]]
             [writ.trace :as trace]))
 
@@ -126,11 +127,23 @@
 (defn end-node? [n] (= ::end (first n)))
 
 (defn- move-node [s {:keys [ps to]}]
-  (let [o (first ps)
-        l (peek ps)]
-    {:to (if to (vec to) [::end (:out l) (:v l)])
+  (let [o (first ps)]
+    {:to (vec to)
      :label (if (:env o) [:event s (:outcome o)] [:step s])
      :ps ps}))
+
+(defn- end-move
+  "Move m of the env search, its end ([::end out v], none for the search) a state of the
+  shared search: [::end [out v]]."
+  [m]
+  (if (:to m)
+    m
+    (let [l (peek (:ps m))] (assoc m :to [::end [(:out l) (:v l)]]))))
+
+(defn- node-of
+  "The node of the shared search's [step value nil] k: [step value], or [::end out v]."
+  [[s v]]
+  (if (= ::end s) (into [::end] v) [s v]))
 
 (defn state-graph
   "Every state a behaviour of spec-ns's graph reaches from x, each step in fs (name ->
@@ -138,28 +151,31 @@
   :label :ps}]} :start-ps [position]}, a node [step value] or [::end outcome value], a
   label [:step s] or [:event s ev]; or {:open why}.  Past `max-states` the graph is
   partial, :open among its keys: the states it reached and did not explore have no :succ,
-  and are not in :order."
+  and are not in :order.  The search is writ.spec.state-search's, the model checker's."
   [spec-ns x depth fs]
   (let [m (reduce (fn [m [s f]] (assoc-in m [:steps (symbol s) :run] f))
                   (brun/machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{}) fs)]
     (if (seq (:vars m))
       {:open "the spec has vars, which the search does not keep in its states"}
-      (let [init [(:entry m) x]]
-        (try
-          (loop [q (conj clojure.lang.PersistentQueue/EMPTY init) seen #{init} order [] succ {}]
-            (if-let [[s v :as n] (peek q)]
-              (if (> (count seen) max-states)
-                {:init init :order order :succ succ :start-ps [{:kind :step :step (:entry m) :v x}]
-                 :open (str "more than " max-states " states")}
-                (let [ms (if (end-node? n) [] (brun/env-moves m depth s v))
-                      ms (if (= :stuck ms) [] (mapv #(move-node s %) ms))
-                      fresh (distinct (remove seen (map :to ms)))]
-                  (recur (into (pop q) fresh) (into seen fresh) (conj order n) (assoc succ n ms))))
-              {:init init :order order :succ succ :start-ps [{:kind :step :step (:entry m) :v x}]}))
-          (catch clojure.lang.ExceptionInfo ex
-            (if (:writ.spec.env-run/open (ex-data ex))
-              {:open (ex-message ex)}
-              (throw ex))))))))
+      (let [init [(:entry m) x]
+            moves (fn [s v] (if (= ::end s)
+                              []
+                              (let [ms (brun/env-moves m depth s v)]
+                                (if (= :stuck ms) ms (mapv end-move ms)))))
+            r (ss/search {:entry (:entry m) :x x :moves moves :wait? (constantly false)
+                          :graph? true :all-moves? true :max-states max-states})
+            {:keys [order] ms :moves} (:graph r)
+            start-ps [{:kind :step :step (:entry m) :v x}]]
+        (if (and (= :open (:verdict r)) (not (:cap r)))
+          {:open (:why r)}
+          (cond-> {:init init
+                   :order (mapv node-of order)
+                   :succ (into {} (for [k order :let [mv (get ms k)]]
+                                    [(node-of k) (if (= :stuck mv)
+                                                   []
+                                                   (mapv #(move-node (first k) (update % :to node-of)) mv))]))
+                   :start-ps start-ps}
+            (:cap r) (assoc :open (:why r))))))))
 
 ;; --- actions, fairness, predicates ----------------------------------------------------------
 

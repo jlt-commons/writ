@@ -91,6 +91,39 @@ The manifest covers these parts of an end-to-end code claim:
   that statement exactly and to the three standard axioms; a system with a
   transition the graph lacks, or a statement weaker than `holds%`, would
   make the kernel's check say less than the report claims.
+  A spec that declares `model-check` proves its invariants by
+  `writ.spec.model-check` instead. For the model check the search
+  (`writ.spec.model-search` over `writ.spec.state-search`) is untrusted,
+  like proof search: it only proposes R, the states it reached per
+  position. `writ.spec.state-search` is pinned all the same, as
+  `writ.spec.liveness` builds its state graph with it (`state-graph`, with
+  `:all-moves?`, its moves per state in turn), and a successor it missed
+  would let a broken temporal property pass as tested. The certificate is
+  trusted: it states #104's obligations for the invariant strengthened by
+  membership in R (`behaviour-induction/obligation-prop` with `:domain`,
+  an `every?` over a quoted chunk of R's states, or `:vars`, the vars fixed
+  at their initial values for the first step's law), and the chunks of one
+  transition must together cover R at its source, or the kernel's `holds%`
+  would rest on obligations the laws do not state. Membership is Clojure's
+  `=` as the CljM model has it; the search keys states finer than `=`
+  (`state-key`), so it never drops a representation the code reaches. An
+  env parameter's constant set is written into the law as the literal of
+  its items (`behaviour-env/transition-form` takes a quoted literal as its
+  items), which must be the items the search drew. For this,
+  `behaviour-induction` makes `obligation-prop`, `init-prop`, `carrier-of`,
+  `preds-at`, `meets?`, `why-unstated`, `kernel-system` and `J-of` public
+  and `obligation-prop` takes those options; `behaviour-run/take-step` is
+  public for the search. `writ.spec.check` runs the certificate's laws in
+  place of the induction's for such a spec and does not call them vacuous
+  for not calling the target (`checked-law`); `writ.lean.clj-model.laws`
+  takes a binder-free certificate law, decided by evaluation, to the kernel,
+  trying `rfl` (kernel reduction) before the usual script. The verdict rests
+  on the routing laws exactly as the induction's does, and a search started
+  from given `:inputs` is at most tested, since it says nothing of the first
+  step's other inputs. `writ.spec.report` no longer lists a kernel-checked
+  `:evaluated` law as only tested, nor a certificate law's one-sided clause.
+  `writ.spec` adds the `model-check` form, which checks its options, and
+  `writ.spec.surface` its registry kind, `:behaviour-model-checks`.
   A behaviour spec's `temporal` properties and `fair` declarations are read
   by `writ.spec.liveness-forms` (with the `fair` and `temporal` macros in
   `writ.spec`, the `:fair` key of an `on` event, and their registry keys in

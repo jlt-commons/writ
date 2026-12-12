@@ -1224,6 +1224,68 @@ that runs a thousand times is covered by one law per transition:
   (`safe`), semaphore (`mutex` by `freeWhenEmpty`) and ballot are ported
   this way (`test/writ/spec_demo/*_inv_spec.clj`).
 
+### Invariants by model checking
+
+An invariant that is true of every run but not inductive, such as Quint's
+`lockMutexOnly`, fails induction. `model-check` proves it another way: it
+searches every state the runs reach, then checks that set as the
+inductive invariant.
+
+```clojure
+(ns writ.spec-demo.two-phase-mc-spec
+  (:require [writ.spec :refer [spec graph on invariant model-check]]
+            [writ.spec-demo.two-phase :as tp]))
+
+;; spec, graph and `on` events as in two_phase_spec.clj, then:
+(invariant consistent {system (fn [s] (not (and (some #{:committed} (vals (:rm s)))
+                                                (some #{:aborted} (vals (:rm s))))))})
+
+(model-check {})
+```
+
+- The search runs in Jolt and is untrusted, as proof search is. It is a
+  breadth-first search over the graph's transitions. Each step runs its
+  code, and each `on` event runs with every value its parameters draw.
+  The vars are part of the state. It starts from the first step entered
+  on each value of `:in` (or on `:inputs`), with the vars set to their
+  initial values. Options:
+  - `:constraint`: Quint's state constraint. It is `(fn [s] ..)`,
+    `(fn [s v] ..)`, or a map of them by step.
+  - `:max-steps`: Quint's `--max-steps`.
+  - `:max-states`: a cap on the number of states.
+  - `:chunk`: how many states each certificate law covers. The default
+    is 64.
+- Each invariant gets one of these verdicts:
+  - `:violated`: a reachable state breaks it. The report gives the
+    shortest run to that state as a writ trace. Before the run is
+    reported, every move is replayed against the spec: an event by its
+    `on`, a step by running its code again.
+  - `:inconclusive`: the search was cut short, by a bound or by a
+    constraint that left out a successor. The invariant holds of every
+    state the search saw.
+  - `:proved` or `:tested`: the search saw every state, and the laws of
+    the certificate hold. The certificate laws are `g#model:inv:..`,
+    which are #104's obligations with the invariant strengthened by
+    membership in R. There is one law for the first step over its type,
+    and one per transition and chunk of R, an `every?` over the chunk.
+    With `{:kernel true}`, the kernel checks each law by evaluation
+    (`rfl`) and checks that together they give `holds%` over the same
+    transition system as the induction. The verdict rests on the routing
+    laws exactly as the induction's does.
+  - `:unproved`: a fork, a nested spec, a law that failed, or a search
+    with nothing to start from. The report says which.
+- A search started from `:inputs` says nothing of the first step's other
+  inputs, so its verdict is at most `:tested`.
+- The report's `:model-check` gives the state count, Veil's metrics
+  (`:distinct-states`, `:states-found`, `:diameter` and per-action
+  `:states-generated`), how the search ended, and deadlocks as traces.
+- Each part is ported from Quint (Apache-2.0, Copyright 2022 Informal
+  Systems): the state constraints, the bounds and the metrics from its
+  Veil model checker, and the certificate from Veil's
+  `invariant_of_inductive`. `test/writ/spec_demo/*_mc_spec.clj` holds the
+  ports. two_phase_commit_ok gives Veil's 288 states and its per-action
+  counts (writ also counts the state before `init`, so 289). The bug
+  version gives Veil's violation, a commit and an abort.
 ### Fairness and liveness: temporal
 
 `temporal` states what every behaviour eventually does, with TLA+'s

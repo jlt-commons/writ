@@ -257,7 +257,7 @@
   (let [os (for [[o p] preds :when (try (p r) (catch Throwable _ false))] o)]
     (when (= 1 (count os)) [(first os) r r])))
 
-(defn- take-step
+(defn take-step
   "[outcome value result] of step st run on x, [nil nil result] when its
   result is in none of its outcomes, or {:cut-off step} when a nested
   spec's run was cut off.  A nested spec's result is its [outcome value]."

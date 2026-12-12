@@ -140,3 +140,14 @@
     (let [e (get @spec/registry 'writ.spec-demo.quint-leads-spec)
           bad (update e :behaviour-temporals conj (forms/parse-temporal 'q '(eventually (fn [s] true)) [:fair [[:weak 'nope]]]))]
       (is (some #(re-find #"nope" %) (lv/errors bad))))))
+
+(deftest the-state-graph-past-its-bound
+  ;; the graph is writ.spec.state-search's: past max-states it is :open, the states it
+  ;; reached and did not explore with no :succ and out of :order
+  (let [g (lv/state-graph 'writ.spec-demo.quint-counter-spec {:n 0} 20 {})
+        explored (set (:order g))]
+    (is (re-find #"more than 1000 states" (:open g)))
+    (is (= explored (set (keys (:succ g)))))
+    (is (= (count explored) (count (:order g))))
+    (is (some #(not (explored (:to %))) (mapcat val (:succ g))))
+    (is (= (:init g) (first (:order g))))))

@@ -32,6 +32,7 @@
             [writ.spec.fit :refer [code-seeds compared-fields field-literals type-env-of]]
             [writ.spec.instrument :refer [component-laws entry unwrap! unwritten? wrap!]]
             [writ.spec.report :refer [format-report]]
+            [writ.spec.model-check :as model-check]
             [writ.spec.prove :refer [*using* ambiguous-names erase-law proof-coverage prove-laws
              kernel-proved-total? require-evidence spit-whole! step-fns validate-law-names! writ-version]]
             [writ.spec.obligations :refer [assumption-results assumption-weakenings
@@ -340,7 +341,10 @@
       (into (component-laws e))
       (into (generated/graph-laws e refs))
       (into (behaviour/behaviour-laws spec-ns e opts))
-      (into (induction/spec-laws spec-ns e opts))
+      ;; a spec that asks for a model check proves its invariants by the reachable set
+      (into (if (model-check/declared? e)
+              (model-check/spec-laws spec-ns e opts)
+              (induction/spec-laws spec-ns e opts)))
       (into (liveness-rank/spec-laws spec-ns e opts))))
 
 (defn- numeric-fns-of
@@ -436,7 +440,7 @@
 (defn- law-tested
   "Law's trials, qp its proposition qualified, with its flags carried."
   [{:keys [ctx trials seed max-size]}
-   {:keys [name explain graph total totality lemma step-of witness guard-law example termination shown relies run-of spec-fact] f :fn} qp]
+   {:keys [name explain graph total totality lemma step-of witness guard-law example termination shown relies run-of spec-fact certificate] f :fn} qp]
   (cond-> (let [t (System/nanoTime)
                 cut-offs (atom [])
                 ;; a law whose walk of a behaviour graph was cut off
@@ -460,6 +464,8 @@
     graph (assoc :graph graph)
     step-of (assoc :step-of step-of)
     guard-law (assoc :guard-law true)
+    ;; a model check's certificate law, decided by running it over the states it names
+    certificate (assoc :certificate true)
     spec-fact (assoc :spec-fact true)
     termination (assoc :termination true)
     example (assoc :example example)
@@ -478,8 +484,11 @@
   "What law came to: vacuous when it calls no fn of the target or holds
   of any code, else its trials."
   [{:keys [helpers target data-tenv opaque numeric-fns] :as st}
-   {:keys [name prop lemma guard-law totality] :as law}]
-  (let [p (eliminate-exists (desugar prop) helpers)]
+   {:keys [name prop lemma guard-law totality certificate] :as law}]
+  (let [p (eliminate-exists (desugar prop) helpers)
+        ;; a model check's certificate law is about the spec's transition system, whose
+        ;; events need not call the code
+        own? (or lemma guard-law totality certificate)]
     (try
       (lw/check-prop-shape! p)
       (let [qp (qualified-prop st law)]
@@ -488,11 +497,11 @@
         (cond
           ;; a guard's own laws are about the spec's
           ;; test, not the code: that some value passes it
-          (and (not lemma) (not guard-law) (not totality) (not (calls-target? qp target)))
+          (and (not own?) (not (calls-target? qp target)))
           {:law name :status :vacuous
            :why (str "it calls no fn of " target)}
 
-          (and (not lemma) (not guard-law) (not totality) (try-prove p data-tenv opaque numeric-fns))
+          (and (not own?) (try-prove p data-tenv opaque numeric-fns))
           {:law name :status :vacuous
            :why (str "writ.norm proves it without looking at the "
                      "implementation, so any code satisfies it")}
@@ -707,10 +716,14 @@
   (writ.spec.behaviour-induction), the kernel's check of its composition among them when
   opts ask for the kernel."
   [{:keys [e spec-ns results opts] :as st}]
-  (let [st (if (seq (induction/invariants e))
+  (let [st (cond
+             (and (model-check/declared? e) (seq (induction/invariants e)))
+             (let [{:keys [summaries] :as mc} (model-check/results-with spec-ns e results opts)]
+               (assoc st :invariant-results summaries :model-check (dissoc mc :summaries)))
+             (seq (induction/invariants e))
              (let [{:keys [results summaries]} (induction/results-with spec-ns e results opts)]
                (assoc st :results results :invariant-results summaries))
-             st)]
+             :else st)]
     ;; and each temporal property's verdict: its search, its ranking's proof (writ.spec.liveness-rank)
     (if (seq (liveness/properties e))
       (assoc st :temporal-results (liveness-rank/results-with spec-ns e (:results st)))
@@ -943,7 +956,8 @@
 (defn- check-ok?
   "Did everything in state st hold, problems aside?"
   [{:keys [sound? gaps base results lemma-results call-results flow-results
-           machine-results graph-results e assumed unsaid effect-results shell-results recorded-results runner-results]} problems]
+           machine-results graph-results e assumed unsaid effect-results shell-results recorded-results runner-results
+           invariant-results]} problems]
   (and sound? (empty? gaps) (empty? (:unspecified base))
        (not-any? #(contains? #{:unproved :inconclusive} (:status %)) results)
        (every? #(= :proved (:status %)) lemma-results)
@@ -958,14 +972,16 @@
        (every? #(= :ok (:status %)) effect-results)
        (every? #(= :ok (:status %)) shell-results)
        (every? #(= :ok (:status %)) recorded-results)
-       (every? #(= :ok (:status %)) runner-results)))
+       (every? #(= :ok (:status %)) runner-results)
+       ;; a run the model checker found that breaks an invariant
+       (not-any? #(= :violated (:verdict %)) invariant-results)))
 
 (defn- check-report
   "The report of state st, before its record."
   [{:keys [base results gaps call-results flow-results imports interfaces proved-props lemma-results
            contras e assumed graph-results level machine-results per-fn publics anns named-only?
            kernel-summary unsaid effect-results shell-results recorded-results runner-results
-           invariant-results temporal-results] :as state}]
+           invariant-results temporal-results model-check] :as state}]
   (let [graphless (and (empty? (:graphs e)) (empty? (:machines e)))
         problems (vec (concat (:failed imports) (:failed interfaces)))]
     (cond-> (assoc base :laws results :gaps gaps :calls call-results :flows flow-results
@@ -998,7 +1014,8 @@
                    :ok (check-ok? state problems))
       kernel-summary (assoc :kernel kernel-summary)
       (seq invariant-results) (assoc :invariants invariant-results)
-      (seq temporal-results) (assoc :temporals temporal-results))))
+      (seq temporal-results) (assoc :temporals temporal-results)
+      model-check (assoc :model-check model-check))))
 
 (defn- kernel-evidence-name
   "The name of the kernel evidence file of a check's bundle: the bundle's
