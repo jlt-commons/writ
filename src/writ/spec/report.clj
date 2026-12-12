@@ -708,6 +708,11 @@
   [{:keys [invariants]}]
   (apply str (for [{:keys [text]} invariants] (str "\n" text))))
 
+(defn- report-temporals
+  "What each temporal property of a behaviour spec came to (writ.spec.liveness-rank)."
+  [{:keys [temporals]}]
+  (apply str (for [{:keys [text]} temporals] (str "\n" text))))
+
 (defn format-report
   "The report as text for an agent or a person: what failed and why.  An
   arity of a multi-arity fn, f%n to the checker, is written `f` (arity n)."
@@ -722,6 +727,7 @@
        (report-open-outcomes report)
        (report-behaviour-notes report)
        (report-invariants report)
+       (report-temporals report)
        (report-open-questions report)
        (report-assumes report)
        (report-uses report)

@@ -160,7 +160,15 @@
   [{:keys [graph? start-ps]} sch r]
   (cond-> (assoc r :states (count (distinct (map #(subvec % 0 2) (keys (:parents sch))))) :stats (stats sch))
     (:bounded sch) (assoc :bounded true)
-    graph? (assoc :graph (assoc (select-keys sch [:nodes :parents :succs :depth :stuck :cut]) :start-ps start-ps))))
+    graph? (assoc :graph (assoc (select-keys sch [:nodes :parents :succs :depth :stuck :cut :order :moves]) :start-ps start-ps))))
+
+(defn- seen
+  "Search state sch with node k explored, its moves ms: kept in order, and ms with them,
+  when ctx asks for :all-moves?."
+  [sch {:keys [all-moves?]} k ms]
+  (cond-> sch
+    all-moves? (-> (update :order (fnil conj []) k)
+                   (assoc-in [:moves k] ms))))
 
 (defn- explore
   "Search from search state sch to the end."
@@ -174,8 +182,8 @@
           (if-let [r (verdict-at ctx sch k node ms)]
             (finish ctx sch r)
             (if (= :stuck ms)
-              (recur (-> sch (update :todo pop) (update :stuck (fnil conj []) k)))
-              (let [nxt (expanded ctx sch k node ms)]
+              (recur (-> sch (update :todo pop) (update :stuck (fnil conj []) k) (seen ctx k ms)))
+              (let [nxt (expanded ctx (seen sch ctx k ms) k node ms)]
                 (if (:result nxt) (finish ctx sch (:result nxt)) (recur nxt)))))))
       (finish ctx sch (searched-all ctx sch)))))
 
@@ -199,7 +207,8 @@
   each with :states, :stats and, past :max-steps, :bounded; with :graph?, :graph {:nodes
   {k node} :parents {k [prev-k positions]} :succs {k {k' positions}} :depth {k d} :stuck
   [k] :cut #{k} :start-ps {k positions}}, :cut the nodes whose every successor the
-  constraint left out.  With :graph? a wait step where nothing is enabled is kept, not
+  constraint left out; with :all-moves? too, :order [k ..], the nodes explored in turn,
+  and :moves {k moves}, each one's moves as :moves gave them.  With :graph? a wait step where nothing is enabled is kept, not
   reported: the caller reads deadlocks off the graph."
   [{:keys [entry x starts init-st bad?] :as opts}]
   (let [key (or (:key opts) identity)

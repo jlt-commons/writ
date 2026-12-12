@@ -92,9 +92,13 @@ The manifest covers these parts of an end-to-end code claim:
   transition the graph lacks, or a statement weaker than `holds%`, would
   make the kernel's check say less than the report claims.
   A spec that declares `model-check` proves its invariants by
-  `writ.spec.model-check` instead. The search (`writ.spec.model-search`
-  over `writ.spec.state-search`) is untrusted, like proof search: it only
-  proposes R, the states it reached per position. The certificate is
+  `writ.spec.model-check` instead. For the model check the search
+  (`writ.spec.model-search` over `writ.spec.state-search`) is untrusted,
+  like proof search: it only proposes R, the states it reached per
+  position. `writ.spec.state-search` is pinned all the same, as
+  `writ.spec.liveness` builds its state graph with it (`state-graph`, with
+  `:all-moves?`, its moves per state in turn), and a successor it missed
+  would let a broken temporal property pass as tested. The certificate is
   trusted: it states #104's obligations for the invariant strengthened by
   membership in R (`behaviour-induction/obligation-prop` with `:domain`,
   an `every?` over a quoted chunk of R's states, or `:vars`, the vars fixed
@@ -120,6 +124,34 @@ The manifest covers these parts of an end-to-end code claim:
   `:evaluated` law as only tested, nor a certificate law's one-sided clause.
   `writ.spec` adds the `model-check` form, which checks its options, and
   `writ.spec.surface` its registry kind, `:behaviour-model-checks`.
+  A behaviour spec's `temporal` properties and `fair` declarations are read
+  by `writ.spec.liveness-forms` (with the `fair` and `temporal` macros in
+  `writ.spec`, the `:fair` key of an `on` event, and their registry keys in
+  `writ.spec.surface`). `writ.spec.liveness` searches every state a spec's
+  fair behaviours reach from an input (`writ.spec.behaviour-run/env-moves`,
+  now public, unchanged otherwise) for a fair lasso that breaks a property,
+  TLA+'s semantics as Quint's `Temporal.lean` gives it: a search that missed
+  a successor, or judged fairness wrong, would let a broken property pass as
+  tested. A search past its state bound passes a law only as tested, and
+  `writ.spec.behaviour-run/inconclusive` takes a search that cannot run as a
+  cut-off (`search-cut-off-note`). `writ.spec.liveness-rank` proves a property
+  with a `:rank`: an obligation law per transition and position, over the
+  transitions `writ.spec.behaviour-induction` reads, and the same routing
+  basis an invariant's induction rests on; an obligation weaker than Quint's
+  `wf1_inv` and `leads_to_by_rank` need, or a transition it missed, would let
+  a property be proved that a fair behaviour breaks. Its obligations of the
+  spec's predicates alone are proved of no code (`:spec-fact`, which
+  `writ.spec.check` carries and `writ.spec.prove` lets prove without the
+  target, as a termination law). `writ.lean.temporal` ports Quint's
+  `Liveness.lean` rules into the kernel's library and builds each property's
+  fair system, a `Step` constructor per transition and a `Fair` one per
+  transition of the action that lowers the rank; its theorem is held to the
+  property's statement exactly (`always (Next) → fairness → property`, WF or
+  SF as the action's fairness is) and to the three standard axioms.
+  `writ.spec.check` adds the properties' laws, takes a failing search law's
+  run to be its lasso, and puts each verdict in the report's `:temporals`
+  (`writ.spec.report` prints them); `writ.spec.behaviour-reading` reports a
+  property or fairness naming a step, event or outcome the spec lacks.
 - **Law names:** `writ.spec.laws` resolves a law's free names (a proof
   namespace's own defns, the target's publics, the spec's helpers, then
   the target's private vars the spec's namespace does not resolve itself),

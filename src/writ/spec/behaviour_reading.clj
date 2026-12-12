@@ -11,6 +11,7 @@
             [writ.spec.behaviour-chain :as chain]
             [writ.spec.behaviour-route :as broute]
             [writ.spec.behaviour-induction :as induction]
+            [writ.spec.liveness :as liveness]
             [writ.spec.behaviour-vars :as bvars]
             [writ.spec.behaviour-graph :refer [graph-errors graph-name nested? pattern-analysis pattern-names
                                                 spec-of step-fns tagged-as]
@@ -229,7 +230,7 @@
         reading (when defns (bh/outcome-reading e defns (refines-of e)))
         routed (when (and defns (empty? (:errors reading))) (bh/routing e defns))
         chained (when (and routed (empty? (:errors routed))) (chain-errors (bh/law-ctx e defns routed)))
-        stated (when (and routed (empty? (:errors routed)) (empty? chained)) (concat (bvars/var-errors spec-ns e) (induction/errors e)))]
+        stated (when (and routed (empty? (:errors routed)) (empty? chained)) (concat (bvars/var-errors spec-ns e) (induction/errors e) (liveness/errors e)))]
     (cond errs {:errors (vec errs)}
           (seq (:errors reading)) {:errors (vec (:errors reading))}
           (seq (:errors routed)) {:errors (vec (:errors routed))}

@@ -241,7 +241,8 @@
    :outcomes :behaviour-outcomes :step-law :behaviour-step-laws :pattern :behaviour-patterns
    :type-step :type-steps :step-map :behaviour-step-maps :step-state :behaviour-step-states
    :passes :behaviour-passes :on :behaviour-ons :invariant-decl :behaviour-invariants
-   :model-check :behaviour-model-checks})
+   :model-check :behaviour-model-checks
+   :fair-decl :behaviour-fair :temporal-decl :behaviour-temporals})
 
 (defn- register-refine
   "e with refinement v: one the spec writes stands over a constructor's."
