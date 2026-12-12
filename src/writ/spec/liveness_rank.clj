@@ -125,6 +125,8 @@
                           (nat-int? r)
                           (list 'let ['r__rank r] '(and (integer? r__rank) (<= 0 r__rank))))))}))
 
+(defn- with-values? [a] (boolean (or (:with a) (some with-values? (:or a)))))
+
 (defn- unstated
   "Why ctx's spec's ranking proof of p cannot be stated, given the helpful action A."
   [{:keys [e] :as ctx} p A ps ts]
@@ -132,6 +134,8 @@
     (vec (distinct
            (concat
              (when (:why A) [(:why A)])
+             (when (with-values? (:action A))
+               ["the fair action names an event's parameter values, which the transitions a rank follows do not carry"])
              (when (seq (:behaviour-vars e)) ["a spec with vars: events and steps over vars are not transitions here"])
              (for [x [(:p f) (:q f) (:within p)] :when (and x (enabled-in? x))]
                "(enabled a) in a ranked property's predicates is not stated over the code")
