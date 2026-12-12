@@ -346,12 +346,6 @@
   (let [inner (nth (iterate #(list 'And.right %) h) i)]
     (if (< i (dec n)) (list 'And.left inner) inner)))
 
-(defn- disj-of [props]
-  (case (count props)
-    0 'False
-    1 (first props)
-    (reduce (fn [acc p] (list 'Or p acc)) (last props) (reverse (butlast props)))))
-
 ;; The region (writ-c7d.23).  Each obligation assumes the state is in the region, before
 ;; and after a step, as Quint's wf1_inv lets it: T, the values a position's type allows,
 ;; which the keep obligations show every step keeps, so it holds of the first state on

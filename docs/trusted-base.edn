@@ -80,7 +80,7 @@
   {:path "src/writ/lean/reachable.clj"
    :sha256 "0058910d3671abf28e5d1e2e50a087574be9d9101f4cb414c8822039b8ef0dbb"}
   {:path "src/writ/lean/temporal.clj"
-   :sha256 "42e47220d3e1042cd81e7dc1357f9fb4ebf4a530ea2a18de21e38199d2f1cb44"}
+   :sha256 "3b0a8ce9399732032c0e7f766de43919d5c6b52b8eb74981761338c652083a44"}
   {:path "src/writ/loop.clj"
    :sha256 "3a96035a51359c9fa68c539e14bec6741ddcb931f2179779d3ae9dd343333e36"}
   {:path "src/writ/lower.clj"
@@ -194,7 +194,7 @@
   {:path "src/writ/spec/liveness.clj"
    :sha256 "1bb42b2c0e731f5ddd7199c8d436875e47b7d401629515e90dec78e3bba2e712"}
   {:path "src/writ/spec/liveness_forms.clj"
-   :sha256 "cda2130b97d53310dc502b6375c2c8beb533302968baed872914e78e46daf2bd"}
+   :sha256 "fb43bb83b0334364e89be05709b2a34af4722228678e02506fba3095c2d42499"}
   {:path "src/writ/spec/liveness_rank.clj"
    :sha256 "a277a3f88d71eb905de2ad6944afd9e63ac435a348e1520bcd2d81e898384ae3"}
   {:path "src/writ/spec/model_check.clj"
