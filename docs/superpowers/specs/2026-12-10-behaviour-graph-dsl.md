@@ -1004,7 +1004,9 @@ the environment drives, that cap asked for something that is not there.
   breaks between steps could be proved. It now reads the routing's fn.
 - *Demos.* `:proved`, kernel-checked: counter-mc-bounded (model check),
   event-counter-inv (induction), event-counter-rank (rank, the bound as
-  its region), two-phase-mc. Never `:proved`: a start step giving an
+  its region), two-phase-mc (289 states, 150 s). Bakery at N = 2 is no
+  longer capped, but stays `:tested` on its init step's law, which the
+  kernel cannot model yet (writ-c7d.43). Never `:proved`: a start step giving an
   outcome its graph lacks, a `:by` the prover cannot read
   (event-counter-tested), an event that logs to an atom, a target fn
   driving the start step, a driver named `run` updating a var
