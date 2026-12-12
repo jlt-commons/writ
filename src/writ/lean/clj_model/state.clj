@@ -404,6 +404,25 @@
                   (if (identical? ex form) (opaque ctx form "a macro writ cannot expand") (tr ctx s ex)))
                 (tr-call ctx s form v))))))))
 
+(defn- tr-literal
+  "A map or set literal: at most one item may change the state, for their order is
+   unspecified."
+  [ctx s form]
+  (let [items (if (map? form) (mapcat identity form) (seq form))
+        ;; read once to see which items change the state, under a log of its own: an item
+        ;; chain reads again is noted then, not twice
+        seen (atom [])
+        rs (doall (map #(tr (assoc ctx :log seen) s %) items))]
+    (when (< 1 (count (filter #(= :st (first %)) rs)))
+      (refuse! "a map or set literal with more than one form that changes the state" form))
+    (if (some #(= :st (first %)) rs)
+      (chain ctx s items (fn [_ xs] [:pure (if (map? form) (apply list 'clojure.core/array-map xs)
+                                                (apply list 'clojure.core/hash-set xs))]))
+      [:pure (do (when-let [l (:log ctx)] (swap! l into @seen))
+                 (if (map? form)
+                   (into {} (map vec (partition 2 (map second rs))))
+                   (set (map second rs))))])))
+
 (defn- tr [ctx s form]
   (cond
     (symbol? form)
@@ -414,21 +433,7 @@
           :else [:pure form])
     (and (seq? form) (seq form)) (tr-seq ctx s form)
     (vector? form) (chain ctx s form (fn [_ xs] [:pure (vec xs)]))
-    (or (map? form) (set? form))
-    (let [items (if (map? form) (mapcat identity form) (seq form))
-          ;; read once to see which items change the state, under a log of its own: an item
-          ;; chain reads again is noted then, not twice
-          seen (atom [])
-          rs (doall (map #(tr (assoc ctx :log seen) s %) items))]
-      (when (< 1 (count (filter #(= :st (first %)) rs)))
-        (refuse! "a map or set literal with more than one form that changes the state" form))
-      (if (some #(= :st (first %)) rs)
-        (chain ctx s items (fn [_ xs] [:pure (if (map? form) (apply list 'clojure.core/array-map xs)
-                                                  (apply list 'clojure.core/hash-set xs))]))
-        [:pure (do (when-let [l (:log ctx)] (swap! l into @seen))
-                   (if (map? form)
-                 (into {} (map vec (partition 2 (map second rs))))
-                 (set (map second rs))))]))
+    (or (map? form) (set? form)) (tr-literal ctx s form)
     :else [:pure form]))
 
 ;; ── Entry points ────────────────────────────────────────────────────────────────────────

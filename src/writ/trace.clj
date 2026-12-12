@@ -84,25 +84,31 @@
   (when-let [[part] (uncarried x)]
     (str what " holds " (pr-str part) ", which EDN cannot carry, so the trace would not read back")))
 
+(declare state-problems)
+
+(defn- kind-problems
+  "What is wrong with state st, at where, for its kind."
+  [vars where st]
+  (case (:kind st)
+    :step (when-not (symbol? (:step st)) [(str where " enters no step (:step a symbol)")])
+    :outcome (concat (when-not (symbol? (:step st)) [(str where " is the outcome of no step (:step a symbol)")])
+                     (when-not (keyword? (:outcome st)) [(str where " gives no :outcome (a keyword)")]))
+    :end (when-not (keyword? (:out st)) [(str where " ends in no :out (a keyword)")])
+    :par (if (and (vector? (:branches st)) (every? sequential? (:branches st)))
+           (apply concat (map-indexed (fn [j b]
+                                        (apply concat (map-indexed (fn [i s] (state-problems vars (str where ", branch " (inc j) ", state " (inc i)) s)) b)))
+                                      (:branches st)))
+           [(str where " has no :branches, a vector of state vectors")])
+    [(str where " is of kind " (pr-str (:kind st)) ", not one of " (vec (sort kinds)))]))
+
 (defn- state-problems
   "What is wrong with state st, at where, of a trace whose vars are vars."
   [vars where st]
   (if-not (map? st)
     [(str where " is " (pr-str st) ", not a map")]
-    (let [k (:kind st)
-          extra (remove #(or (contains? fields %) (contains? vars %)) (keys st))]
+    (let [extra (remove #(or (contains? fields %) (contains? vars %)) (keys st))]
       (concat
-        (case k
-          :step (when-not (symbol? (:step st)) [(str where " enters no step (:step a symbol)")])
-          :outcome (concat (when-not (symbol? (:step st)) [(str where " is the outcome of no step (:step a symbol)")])
-                           (when-not (keyword? (:outcome st)) [(str where " gives no :outcome (a keyword)")]))
-          :end (when-not (keyword? (:out st)) [(str where " ends in no :out (a keyword)")])
-          :par (if (and (vector? (:branches st)) (every? sequential? (:branches st)))
-                 (apply concat (map-indexed (fn [j b]
-                                              (apply concat (map-indexed (fn [i s] (state-problems vars (str where ", branch " (inc j) ", state " (inc i)) s)) b)))
-                                            (:branches st)))
-                 [(str where " has no :branches, a vector of state vectors")])
-          [(str where " is of kind " (pr-str k) ", not one of " (vec (sort kinds)))])
+        (kind-problems vars where st)
         (when (contains? st :nested)
           (map #(str where ", its nested run: " %) (problems (:nested st))))
         (for [[k x] st
