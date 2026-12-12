@@ -315,6 +315,43 @@
                                            (str/join ", " (map #(str "`" % "`") (broken spec-ns e at))))}
       (bound g) {:verdict :inconclusive :why (:why (bound g)) :bound (:kind (bound g))})))
 
+(defn- threw
+  "What law result r threw, \"threw: ..\", or nil: a law that threw (out of memory, say) is
+  no evidence R is not closed."
+  [r]
+  (or (some->> (:error r) (str "threw: "))
+      (some (fn [[_ d]] (when (and (string? d) (str/starts-with? d "threw:")) d)) (:detail r))))
+
+(defn- law-problems
+  "Why the certificate's law results rs do not prove it, one reason each."
+  [rs]
+  (let [failed? #(= :failed (status-of %))]
+    (concat
+      (for [r rs :when (and (failed? r) (not (threw r)))]
+        (str (:law r) " fails: R, the states the search reached, is not closed"
+             " under the transition, or a state of it breaks the invariant"))
+      (for [r rs :when (and (failed? r) (threw r))]
+        (str (:law r) " is not decided: it " (str/replace-first (threw r) #"^threw:" "throws:")))
+      (for [r rs :when (not (or (decided? r) (failed? r)))]
+        (str (:law r) " is not decided")))))
+
+(defn- kernel-verdict
+  "The kernel's check of invariant inv's certificate, its laws' results rs, transitions
+  ts: the composition, and every law it rests on kernel-checked; or why not."
+  [ctx inv ts rs basis blocked]
+  (if (seq blocked)
+    {:status :not-checked :reason (first blocked)}
+    (let [sys (ind/kernel-system (:e ctx) inv {:transitions (mapv #(select-keys % [:tr]) ts)})
+          unchecked (concat (remove kernel-checked? rs)
+                            (remove #(= :kernel-checked (:kernel %)) (:laws basis)))]
+      (cond (not= :kernel-checked (:status sys)) sys
+            (seq unchecked)
+            (assoc sys :status :not-checked
+                   :reason (str "the kernel checks the composition (" (:theorem sys)
+                                "), but not every law it rests on: "
+                                (str/join ", " (map :law unchecked))))
+            :else sys))))
+
 (defn- certificate-summary
   "The verdict of invariant inv from its certificate's law results (by name) and the routing
   basis, and the kernel's, when opts ask for it."
@@ -322,42 +359,17 @@
   (let [{:keys [init transitions]} (certificate ctx inv g)
         laws (concat (when init [init]) (mapcat :laws transitions))
         rs (map #(get by-name (:name %)) laws)
-        unstated (vec (keep :unstated transitions))
         ;; from the :inputs given, R is closed, but the runs from the first step's other
         ;; inputs are not searched: what holds is of these runs, not of the spec's
         from-inputs (when (:inputs (options (:e ctx)))
                       [(str "the search started from the :inputs given, not from every input of the first step `"
                             (ffirst (:behaviour-graph (:e ctx))) "`")])
-        ;; a law that threw (out of memory, say) is no evidence R is not closed
-        threw (fn [r] (or (some->> (:error r) (str "threw: "))
-                          (some (fn [[_ d]] (when (and (string? d) (str/starts-with? d "threw:")) d)) (:detail r))))
-        threw? (comp some? threw)
-        failed (filter #(and (= :failed (status-of %)) (not (threw? %))) rs)
-        errors (filter #(and (= :failed (status-of %)) (threw? %)) rs)
-        undecided (remove #(or (decided? %) (= :failed (status-of %))) rs)
-        why (-> unstated
-                (into (for [r failed] (str (:law r) " fails: R, the states the search reached, is not closed"
-                                           " under the transition, or a state of it breaks the invariant")))
-                (into (for [r errors] (str (:law r) " is not decided: it " (str/replace-first (threw r) #"^threw:" "throws:"))))
-                (into (for [r undecided] (str (:law r) " is not decided")))
-                (into (:unproved basis)))
+        why (-> (vec (keep :unstated transitions)) (into (law-problems rs)) (into (:unproved basis)))
         capped (into (vec (:capped basis)) from-inputs)
         verdict (cond (seq why) :unproved
                       (and (every? proved? rs) (empty? capped)) :proved
                       :else :tested)
-        kernel (when (:kernel opts)
-                 (if (seq (concat why from-inputs))
-                   {:status :not-checked :reason (first (concat why from-inputs))}
-                   (let [sys (ind/kernel-system (:e ctx) inv {:transitions (mapv #(select-keys % [:tr]) transitions)})
-                         unchecked (concat (remove kernel-checked? rs)
-                                           (remove #(= :kernel-checked (:kernel %)) (:laws basis)))]
-                     (cond (not= :kernel-checked (:status sys)) sys
-                           (seq unchecked)
-                           (assoc sys :status :not-checked
-                                  :reason (str "the kernel checks the composition (" (:theorem sys)
-                                               "), but not every law it rests on: "
-                                               (str/join ", " (map :law unchecked))))
-                           :else sys))))]
+        kernel (when (:kernel opts) (kernel-verdict ctx inv transitions rs basis (concat why from-inputs)))]
     (cond-> {:verdict verdict
              :laws (vec (for [[l r] (map vector laws rs)]
                           {:law (:name l) :status (status-of r) :kernel (get-in r [:kernel :status])}))

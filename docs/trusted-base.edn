@@ -194,7 +194,7 @@
   {:path "src/writ/spec/liveness_rank.clj"
    :sha256 "cfc076d0abc499293fe9be74b7937d5085a037fe123fbb86e722a9c16179931b"}
   {:path "src/writ/spec/model_check.clj"
-   :sha256 "db2cf3fdf06906f4b5e80cf390a621ad1b6784f62aa87fe5340644e9d819e547"}
+   :sha256 "602601e348a6cdf8efcbabc08cef3dd9e1aa68b7893ef6a981b9f69db3ee1d91"}
   {:path "src/writ/spec/obligations.clj"
    :sha256 "6f34fa0afede40309493c27e95ee04844df84b4b32e1cb8bf3fe138fb9f588de"}
   {:path "src/writ/spec/outcomes.clj"
