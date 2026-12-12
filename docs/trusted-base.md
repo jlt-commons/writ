@@ -85,6 +85,22 @@ The manifest covers these parts of an end-to-end code claim:
   `writ.spec.behaviour-vars/outside-updates`, which reads what the driver
   does to the vars outside the steps; a route or an update it missed would
   let the induction claim a transition system the code does not have.
+  `outside-updates` reads the routing's fn when the spec names no `:entry`
+  but writ finds a driver by its name; before, it read nothing then.
+  For a spec with `on` events and nothing in the target routing its steps,
+  `writ.spec.event-basis` (pinned) gives the basis in place of the cap a
+  spec with no `:entry` gets: the graph is the routing, and the verdict is
+  about the spec's model of an environment-driven system. It holds the
+  verdict back when a fn step has no step law among the results, when a
+  fn of the target calls a step (`writ.spec.calls/call-graph`), when an
+  event's forms or the target fns they call do an effect
+  (`writ.spec.effects/effects-of`), or when the spec has vars. A driver it
+  missed, or an effect it did not see, would let the proof claim a system
+  the code is not; a step law it passed over would let a step give an
+  outcome the graph lacks. The verdicts of the induction, the model
+  check's certificate and a rank now take a law the kernel checked as
+  proved though writ only tested it (its `:status` is unchanged), since
+  the kernel's theorem is the law itself.
   `writ.lean.reachable` holds the Lean library (Veil's `reachable` and its
   soundness theorems) and builds each invariant's system, Quint's `Step`
   with a constructor per transition and `holds%`, whose theorem is held to

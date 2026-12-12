@@ -1,6 +1,7 @@
 (ns writ.spec-demo.event-counter-inv-spec
-  "A counter the environment drives, its bound proved by induction: nothing but the events moves it, and the first step's code gives only :ready (writ-c7d.27)."
-  (:require [writ.spec :refer [spec graph on invariant ann fair temporal]]
+  "A counter the environment drives, its bound proved by induction: nothing but the
+  events moves it, and the first step's code gives only :ready (writ-c7d.27)."
+  (:require [writ.spec :refer [spec graph on invariant ann]]
             [writ.spec-demo.event-counter :as c]))
 
 (spec writ.spec-demo.event-counter

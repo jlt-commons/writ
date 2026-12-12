@@ -1,6 +1,7 @@
 (ns writ.spec-demo.event-counter-bad-start-spec
-  "The event counter whose first step gives an outcome its graph lacks: the bound is not proved of the code (writ-c7d.27)."
-  (:require [writ.spec :refer [spec graph on invariant ann fair temporal]]
+  "The event counter whose first step gives an outcome its graph lacks: the bound is not
+  proved of the code (writ-c7d.27)."
+  (:require [writ.spec :refer [spec graph on invariant ann]]
             [writ.spec-demo.event-counter :as c]))
 
 (spec writ.spec-demo.event-counter

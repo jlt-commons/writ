@@ -1,6 +1,7 @@
 (ns writ.spec-demo.event-counter-logged-spec
-  "The event counter whose :step event logs the count, an effect the model leaves out: not proved (writ-c7d.27)."
-  (:require [writ.spec :refer [spec graph on invariant ann fair temporal]]
+  "The event counter whose :step event logs the count, an effect the model leaves out:
+  not proved (writ-c7d.27)."
+  (:require [writ.spec :refer [spec graph on invariant ann]]
             [writ.spec-demo.event-counter :as c]))
 
 (spec writ.spec-demo.event-counter

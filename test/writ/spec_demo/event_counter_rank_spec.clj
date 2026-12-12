@@ -1,6 +1,8 @@
 (ns writ.spec-demo.event-counter-rank-spec
-  "The event counter, which may also hold its count, reaches 3, under weak fairness: proved by its rank, with the bound as its region; the first step is code (writ-c7d.27)."
-  (:require [writ.spec :refer [spec graph on invariant ann fair temporal]]
+  "The event counter, which may also hold its count, reaches 3, under weak fairness:
+  proved by its rank, with the bound as its region; the first step is code
+  (writ-c7d.27)."
+  (:require [writ.spec :refer [spec graph on invariant ann temporal]]
             [writ.spec-demo.event-counter :as c]))
 
 (spec writ.spec-demo.event-counter

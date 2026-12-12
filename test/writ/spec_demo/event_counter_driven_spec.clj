@@ -1,6 +1,7 @@
 (ns writ.spec-demo.event-counter-driven-spec
-  "The event counter with a target fn that drives its first step, a driver the spec names no :entry for: not proved (writ-c7d.27)."
-  (:require [writ.spec :refer [spec graph on invariant ann fair temporal]]
+  "The event counter with a target fn that drives its first step, a driver the spec names
+  no :entry for: not proved (writ-c7d.27)."
+  (:require [writ.spec :refer [spec graph on invariant ann]]
             [writ.spec-demo.event-counter-driven :as c]))
 
 (spec writ.spec-demo.event-counter-driven
