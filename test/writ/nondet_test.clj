@@ -84,3 +84,12 @@
   (is (= (repeatedly 5 #(nd/next! (nd/rng 9) 1000)) (repeatedly 5 #(nd/next! (nd/rng 9) 1000))))
   (let [r (nd/rng 9) xs (doall (repeatedly 5 #(nd/next! r 1000)))]
     (is (< 1 (count (distinct xs))))))
+
+(deftest stateful-any
+  ;; stateful_tests.rs action_any_test, state 123456: init = any { x' = 1, x' = 2 },
+  ;; step = any { x' = x * 3, x' = x * 4 }, read 2, 8, 32
+  (let [r (nd/rng 123456)
+        x0 (nd/action-any r [(constantly 1) (constantly 2)])
+        x1 (nd/action-any r [#(* x0 3) #(* x0 4)])
+        x2 (nd/action-any r [#(* x1 3) #(* x1 4)])]
+    (is (= [2 8 32] [x0 x1 x2]))))

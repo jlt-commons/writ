@@ -807,6 +807,11 @@
   (temporal/static-errors (pattern-names e) (env/full-graph e) (set (outs-of e))
                           #(pattern-analysis e %)))
 
+(defn- joined-steps
+  "The joins of e and the steps they join: steps that run at once."
+  [e]
+  (set (concat (keys (:behaviour-joins e)) (mapcat :members (vals (:behaviour-joins e))))))
+
 (defn shape-errors
   "What is wrong with behaviour spec e's graph that needs no code to see:
   its edges' targets, the outcomes in :out no edge reaches, soundness,
@@ -819,7 +824,8 @@
           (nesting-errors e)
           (nested-outcome-errors e)
           (input-errors e)
-          (passes-errors e)))
+          (passes-errors e)
+          (env/env-errors e (joined-steps e))))
 
 (defn graph-errors
   "What is wrong with behaviour spec e's graph, given the target's defns,
@@ -836,6 +842,7 @@
                  (input-errors e)
                  (step-law-errors e)
                  (passes-errors e)
+                 (env/env-errors e (joined-steps e))
                  (pattern-errors e)))))
 
 ;; --- outcomes given by the spec ---------------------------------------------------

@@ -1,0 +1,193 @@
+(ns writ.behaviour-env-test
+  "Events from outside a behaviour spec (`on`): the forms and their static
+  errors, writ.run's :env, recorded runs that hold events, and the
+  checked laws, a pattern searched over every state a run reaches, and
+  deadlock.  The conformance cases come from quint's own tests and
+  fixtures (Apache-2.0, Copyright 2022 Informal Systems): two_phase_commit
+  ok and bug, tictactoe ok and violation, lock and oneOf_empty_test."
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [clojure.walk]
+            [writ.run :as run]
+            [writ.spec :as spec]
+            [writ.spec.behaviour-env :as benv]
+            [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.behaviour-run :as brun]
+            [writ.spec.recorded :as recorded]
+            [writ.spec.surface :refer [registry]]
+            [writ.trace :as trace]
+            [writ.spec-demo.courier-spec]
+            [writ.spec-demo.lock-spec]
+            [writ.spec-demo.lock-few-spec]
+            [writ.spec-demo.ticker-spec]
+            [writ.spec-demo.tictactoe-spec]
+            [writ.spec-demo.tictactoe-x-spec]
+            [writ.spec-demo.two-phase-spec]
+            [writ.spec-demo.two-phase-bug-spec]))
+
+(def ^:private n (atom 0))
+
+(defn- load-spec
+  "A fresh target namespace holding target-forms and a spec of it holding
+  spec-forms, whose header names the target `T`; the spec's name."
+  [target-forms & spec-forms]
+  (let [i (swap! n inc)
+        t (symbol (str "writ.behaviour-env-test.t" i))
+        nm (symbol (str "writ.behaviour-env-test.t" i "-spec"))]
+    (binding [*ns* *ns*]
+      (eval `(do (ns ~t) ~@target-forms))
+      (eval `(do (ns ~nm (:require [writ.spec :refer [~'spec ~'graph ~'on ~'always ~'never]]))
+                 ~@(clojure.walk/postwalk-replace {'T t} spec-forms))))
+    nm))
+
+(defn- errors-of [spec-ns]
+  (let [e (get @registry spec-ns)]
+    (bgraph/graph-errors e (set (keys (ns-interns (:target e)))))))
+
+(defn- has? [msgs s] (some #(str/includes? % s) msgs))
+
+(defn- search [spec-ns x pattern]
+  (let [e (get @registry spec-ns)
+        p (some (fn [[nm p]] (when (= pattern nm) p)) (bgraph/pattern-names e))]
+    (brun/env-search (str spec-ns) x 20 p {})))
+
+;; --- the forms -----------------------------------------------------------------------------
+
+(deftest an-on-names-its-steps-and-events
+  (let [e (get @registry 'writ.spec-demo.courier-spec)]
+    (is (empty? (errors-of 'writ.spec-demo.courier-spec)))
+    (is (= 2 (count (:behaviour-ons e))))))
+
+(deftest static-errors-of-on
+  (testing "an `on` naming no step"
+    (let [s (load-spec '[(defn a [x] [:ok x])]
+                       '(spec T "t" {:in {:n Int} :out {:done {:n Int}}})
+                       '(graph a {:ok :done})
+                       '(on nowhere {:poke :done}))]
+      (is (has? (errors-of s) "nowhere") (errors-of s))))
+  (testing "an event at a wait step with its own :to"
+    (let [s (load-spec '[(defn a [x] [:ok x])]
+                       '(spec T "t" {:in {:n Int} :out {:done {:n Int}}})
+                       '(graph a {:ok w} w {:poke :done})
+                       '(on w {:poke {:to :done}}))]
+      (is (seq (errors-of s)))))
+  (testing "an event named twice at a step"
+    (let [s (load-spec '[(defn a [x] [:ok x])]
+                       '(spec T "t" {:in {:n Int} :out {:done {:n Int}}})
+                       '(graph a {:ok :done})
+                       '(on a {:poke :done})
+                       '(on a {:poke :done}))]
+      (is (has? (errors-of s) ":poke") (errors-of s)))))
+
+(deftest a-with-must-draw-from-a-set
+  ;; quint's NondetChecker: nondet's value must be a oneOf over a set (QNT204)
+  (let [s (load-spec '[(defn a [x] [:ok x])]
+                     '(spec T "t" {:in {:n Int} :out {:done {:n Int}}})
+                     '(graph a {:ok :done})
+                     '(on a {:with {k 5}} {:poke :done}))]
+    (is (has? (benv/set-errors s (get @registry s)) "draws from a set"))))
+
+;; --- writ.run -----------------------------------------------------------------------------
+
+(deftest writ-run-takes-events-from-its-env
+  (let [r (run/run 'writ.spec-demo.courier {} {:items 3}
+                   {:env (fn [{:keys [step]}] (when (= step 'await) [:collected {:courier :van}]))})]
+    (is (= [:delivered {:items 3 :courier :van :shipped true}] r))
+    (is (= {:courier :van} (:with (first (filter :env (:states (run/trace-of r))))))
+        (pr-str (run/trace-of r))))
+  (testing "a wait step with no :env stops the run"
+    (is (thrown-with-msg? Exception #"waits for an event" (run/run 'writ.spec-demo.courier {} {:items 3}))))
+  (testing "an event whose guard does not hold"
+    (is (thrown-with-msg? Exception #"guard does not hold"
+                          (run/run 'writ.spec-demo.courier {} {:items 3}
+                                   {:env (fn [{:keys [step]}] (when (= step 'await) :lost))}))))
+  (testing "a parameter not drawn from its set"
+    (is (thrown-with-msg? Exception #"not drawn from its set"
+                          (run/run 'writ.spec-demo.courier {} {:items 3}
+                                   {:env (fn [{:keys [step]}] (when (= step 'await) [:collected {:courier :bike}]))}))))
+  (testing "an event at a step with code takes the place of its code"
+    (is (= [:cancelled {:items 3}]
+           (run/run 'writ.spec-demo.courier {} {:items 3} {:env (fn [{:keys [step]}] (when (= step 'pack) :cancel))}))))
+  (testing ":simulate picks as quint's simulator does, and a seed replays it"
+    (let [go #(run/run 'writ.spec-demo.courier {} {:items 30} {:env :simulate :seed %})]
+      (is (= (go 7) (go 7)))
+      (is (contains? #{:delivered :refused :cancelled} (first (go 7)))))))
+
+;; --- recorded runs --------------------------------------------------------------------------
+
+(defn- checked [spec-ns runs]
+  (recorded/check-runs (assoc (get @registry spec-ns) :writ.spec/ns spec-ns) runs))
+
+(deftest a-recorded-run-with-events-is-checked-against-on
+  (let [s 'writ.spec-demo.courier-spec
+        good (run/trace-of (run/run 'writ.spec-demo.courier {} {:items 3}
+                                    {:env (fn [{:keys [step]}] (when (= step 'await) [:collected {:courier :van}]))}))]
+    (is (= [:ok] (map :status (checked s [good]))) (pr-str (checked s [good])))
+    (let [run {:run 'writ.spec-demo.courier :in {:items 3}
+               :trace [{:step 'pack :v {:items 3}} {:step 'pack :outcome :packed :v {:items 3}}
+                       {:step 'await :v {:items 3}}
+                       {:step 'await :outcome :collected :env true :with {:courier :van} :v {:items 3 :courier :post}}
+                       {:step 'ship :v {:items 3 :courier :post}}
+                       {:step 'ship :outcome :shipped :v {:items 3 :courier :post :shipped true}}
+                       {:out :delivered :v {:items 3 :courier :post :shipped true}}]}]
+      (testing "what an event passes on is what its :by makes"
+        (is (has? (:errors (first (checked s [run]))) "the spec's `on` makes")))
+      (testing "a parameter not drawn from its set"
+        (is (has? (:errors (first (checked s [(assoc-in run [:trace 3 :with] {:courier :bike})]))) "not drawn")))
+      (testing "a wait step that gives an outcome of its own"
+        (is (has? (:errors (first (checked s [(update-in run [:trace 3] dissoc :env)]))) "wait step")))
+      (testing "an event no `on` has"
+        (is (has? (:errors (first (checked s [(assoc-in run [:trace 3 :outcome] :stolen)]))) "stolen"))))))
+
+;; --- the checks ---------------------------------------------------------------------------
+
+(deftest quint-lock-holds-and-a-weaker-lock-fails
+  ;; quint testFixture/veil/lock.qnt: mutual exclusion holds
+  (let [x (:in (get @registry 'writ.spec-demo.lock-spec))
+        x {:stage {:a {:at :idle, :visits 0}, :b {:at :idle, :visits 0}, :c {:at :idle, :visits 0}}
+           :lock :free, :entries 0}]
+    (is (not= :violated (:verdict (search 'writ.spec-demo.lock-spec x "lock#always"))))
+    (is (= :violated (:verdict (search 'writ.spec-demo.lock-few-spec x "lock#always"))))
+    (is (:ok (spec/check 'writ.spec-demo.lock-spec {:adequacy false})))
+    (is (not (:ok (spec/check 'writ.spec-demo.lock-few-spec {:adequacy false}))))))
+
+(deftest quint-two-phase-commit
+  ;; two_phase_commit_ok.out: 288 states, no violation; _bug.out: consistencyInv broken
+  (let [x (second (#'writ.spec-demo.two-phase/init {}))
+        ok (brun/env-search "writ.spec-demo.two-phase-spec" x 20
+                            (some (fn [[nm p]] (when (= "two-phase#always" nm) p))
+                                  (bgraph/pattern-names (get @registry 'writ.spec-demo.two-phase-spec))) {})
+        bug (brun/env-search "writ.spec-demo.two-phase-bug-spec" x 20
+                             (some (fn [[nm p]] (when (= "two-phase#always" nm) p))
+                                   (bgraph/pattern-names (get @registry 'writ.spec-demo.two-phase-bug-spec))) {})]
+    ;; the 288 states Veil counts, and the one before init runs
+    (is (= [:holds 289] [(:verdict ok) (:states ok)]))
+    (is (= :violated (:verdict bug)))))
+
+(deftest quint-tictactoe
+  ;; simulator_tests.rs tictactoe_ok (inv = OHasNotWon holds) and
+  ;; tictactoe_violation (XHasNotWon is broken)
+  (let [x {:board (into {} (for [r (range 1 4) c (range 1 4)] [[r c] :empty])) :next :x}]
+    (is (= :holds (:verdict (search 'writ.spec-demo.tictactoe-spec x "tictactoe#always"))))
+    (is (= :violated (:verdict (search 'writ.spec-demo.tictactoe-x-spec x "tictactoe#always"))))))
+
+(deftest deadlock-is-reported
+  (is (= :violated (:verdict (brun/env-search "writ.spec-demo.ticker-spec" {} 20 nil {}))))
+  (is (= 'wait (:deadlock (brun/env-search "writ.spec-demo.ticker-spec" {} 20 nil {}))))
+  (let [r (spec/check 'writ.spec-demo.ticker-spec {:adequacy false})]
+    (is (not (:ok r)))
+    (is (str/includes? (:message r) "ticker#deadlock") (:message r))
+    (is (str/includes? (:message r) "deadlocked at `wait`") (:message r))))
+
+(deftest one-of-an-empty-set-is-a-disabled-event
+  ;; quint evaluator/fixtures/oneOf_empty_test.qnt, simulator_tests.rs
+  ;; one_of_empty_set_ok: oneOf on an empty set is false, not an error; at
+  ;; x = 0 the only action draws from Set(), so nothing is enabled, which
+  ;; quint's simulator reports as no violation and writ as a deadlock
+  (let [s (load-spec '[(defn init [_] [:ok {:n 0}])]
+                     '(spec T "t" {:in {:n Int} :out {}})
+                     '(graph init {:ok w} w {:step w})
+                     '(on w {:step {:with {v #{}} :by (fn [x {:keys [v]}] {:n v})}})
+                     '(always (fn [x] true)))]
+    (is (= :holds (:verdict (search s {:n 0} (str (bgraph/graph-name (get @registry s)) "#always")))))
+    (is (:deadlock (brun/env-search (str s) {:n 0} 20 nil {})))))

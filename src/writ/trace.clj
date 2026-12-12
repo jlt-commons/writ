@@ -229,17 +229,17 @@
     (if-let [[x & more] (seq ss)]
       (case (:kind x)
         :step (if (and (= :outcome (:kind (first more))) (= (:step x) (:step (first more))))
-                (recur (rest more) (conj acc [:hop (:step x) (:outcome (first more)) (:env (first more))]))
+                (recur (rest more) (conj acc [:hop (:step x) (:outcome (first more)) (:env (first more)) (:with (first more))]))
                 (recur more (conj acc (if (seq more) [:starts (:step x)] [:at (:step x)]))))
-        :outcome (recur more (conj acc [:hop (:step x) (:outcome x) (:env x)]))
+        :outcome (recur more (conj acc [:hop (:step x) (:outcome x) (:env x) (:with x)]))
         :end (recur more (conj acc [:end (:out x)]))
         :par (recur more (conj acc [:par (mapv show-states (:branches x))]))
         (recur more (conj acc [:other x])))
       acc)))
 
-(defn- item-text [[k a b env]]
+(defn- item-text [[k a b env with]]
   (case k
-    :hop (str a " " b (when env " (from outside)"))
+    :hop (str a " " b (when with (str " " (pr-str with))) (when env " (from outside)"))
     :starts (str a " starts")
     :at (str a)
     :end (str a)

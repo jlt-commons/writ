@@ -15,6 +15,7 @@
                                                 spec-of step-fns tagged-as]
              :as bgraph]
             [writ.spec.calls :refer [find-cycle]]
+            [writ.spec.behaviour-env :as benv]
             [writ.spec.env-graph :as env]
             [writ.spec.interface :as iface]
             [writ.spec.prop :as prop]
@@ -222,7 +223,7 @@
   {:errors [] :open [..] :routing r}, :open
   the steps whose outcomes the code does not show (bh/outcome-reading)."
   [e defn-names & [spec-ns]]
-  (let [errs (seq (graph-errors e defn-names))
+  (let [errs (seq (concat (graph-errors e defn-names) (when spec-ns (benv/set-errors spec-ns e))))
         defns (when (and (not errs) (:behaviour-graph e)) (broute/defns-of e))
         reading (when defns (bh/outcome-reading e defns (refines-of e)))
         routed (when (and defns (empty? (:errors reading))) (bh/routing e defns))

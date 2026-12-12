@@ -46,13 +46,27 @@
   '[interval writ.spec.nondet/interval cross writ.spec.nondet/cross powerset writ.spec.nondet/powerset
     maps-of writ.spec.nondet/maps-of Int (quote Int) Nat (quote Nat)])
 
+(defn- a-set! [form s]
+  (when-not (nd/set-form? s)
+    (throw (ex-info (str "a :with draws from a set, " (pr-str form) " is " (pr-str s)) {:writ/env-set form})))
+  s)
+
 (defn set-of
-  "The set :with form of spec-ns draws from; throws when it is no set."
+  "The set :with form of spec-ns draws from; throws when it is no set.  A
+  (fn [v params] ...) is a set that depends on the state, quint's `nondet
+  x = f(state).oneOf()`: a fn of the value and the parameters drawn
+  before it, whose result is checked when it is drawn from."
   [spec-ns form]
   (let [s (eval-in spec-ns (list 'let set-names form))]
-    (when-not (nd/set-form? s)
-      (throw (ex-info (str "a :with draws from a set, " (pr-str form) " is " (pr-str s)) {:writ/env-set form})))
-    s))
+    (if (fn? s)
+      (fn [v acc] (a-set! form (s v acc)))
+      (a-set! form s))))
+
+(defn- at
+  "Set s as it is at value x with parameters acc drawn: s, or what it
+  makes of them."
+  [s x acc]
+  (if (fn? s) (s x acc) s))
 
 (defn- compiled-params [spec-ns ps]
   (vec (for [[k f] ps] [k (set-of spec-ns f)])))
@@ -80,19 +94,19 @@
 ;; --- choosing, as quint's simulator does -------------------------------------------------------
 
 (defn- draw
-  "nondet k = S.oneOf() for each [k S] of params in turn, then (body
-  picks); undecided is set when some oneOf gave false without trying
-  every value."
-  [r params acc body undecided]
+  "nondet k = S.oneOf() for each [k S] of params in turn, at value x,
+  then (body picks); undecided is set when some oneOf gave false without
+  trying every value."
+  [r x params acc body undecided]
   (if-let [[k s] (first params)]
     (let [ex (atom nil)
-          res (nd/one-of r s #(draw r (rest params) (assoc acc k %) body undecided) ex)]
+          res (nd/one-of r (at s x acc) #(draw r x (rest params) (assoc acc k %) body undecided) ex)]
       (when (and (false? res) (not @ex)) (reset! undecided true))
       res)
     (body acc)))
 
 (defn- event-action [r x ev shared undecided]
-  (fn [] (draw r (:with ev) shared #(fire ev x %) undecided)))
+  (fn [] (draw r x (:with ev) shared #(fire ev x %) undecided)))
 
 (defn choose
   "One enabled action at a step whose environment is gs (groups), x the
@@ -106,7 +120,7 @@
                   (when code? [(constantly {:step true})])
                   (mapcat (fn [{:keys [with events]}]
                             (if (seq with)
-                              [(fn [] (draw r with {}
+                              [(fn [] (draw r x with {}
                                             (fn [sp] (nd/action-any r (map #(event-action r x % sp undecided) events)))
                                             undecided))]
                               (map #(event-action r x % {} undecided) events)))
@@ -122,27 +136,31 @@
   nd/retry-threshold)
 
 (defn- every-value
-  "Each map of params' values, or throws ::open when a set is infinite or
-  past max-values."
-  [params]
-  (reduce (fn [acc [k s]]
-            (let [n (try (nd/cardinality s) (catch Throwable _ nil))]
-              (when-not (and n (<= n max-values))
-                (throw (ex-info (str "parameter " (name k) " is drawn from " (nd/shown s)
-                                     (if n (str ", " n " values, more than " max-values) ", an infinite set"))
-                                {::open true})))
-              (for [a acc, v (nd/items s)] (assoc a k v))))
-          [{}] params))
+  "Each map of params' values at value x, the parameters before them in
+  base, or throws ::open when a set is infinite or past max-values."
+  ([params] (every-value params nil {}))
+  ([params x base]
+   (reduce (fn [accs [k s]]
+             (mapcat (fn [a]
+                       (let [s (at s x a)
+                             n (try (nd/cardinality s) (catch Throwable _ nil))]
+                         (when-not (and n (<= n max-values))
+                           (throw (ex-info (str "parameter " (name k) " is drawn from " (nd/shown s)
+                                                (if n (str ", " n " values, more than " max-values) ", an infinite set"))
+                                           {::open true})))
+                         (for [v (nd/items s)] (assoc a k v))))
+                     accs))
+           [base] params)))
 
 (defn enabled
   "Every event enabled at value x of a step whose environment is gs: each
   {:event :to :with :value}, once per values of its parameters."
   [gs x]
   (for [{:keys [with events]} gs
-        sp (every-value with)
+        sp (every-value with x {})
         ev events
-        p (every-value (:with ev))
-        :let [f (fire ev x (merge sp p))]
+        p (every-value (:with ev) x sp)
+        :let [f (fire ev x p)]
         :when f]
     f))
 
@@ -265,3 +283,39 @@
           (if (::open (ex-data x))
             {:verdict :open :why (ex-message x)}
             (throw x)))))))
+
+;; --- a recorded event ----------------------------------------------------------------------
+
+(defn- member? [s v x p]
+  (let [s (at s x p)]
+    (case s
+      Int (integer? v)
+      Nat (and (integer? v) (not (neg? v)))
+      (boolean (some #(= v %) (nd/items s))))))
+
+(defn recorded-problem
+  "What is wrong with event ev a run recorded at step s of e (of spec-ns),
+  given x, with parameters p, passing on v (has-v? when the run keeps
+  it): nil when the spec's `on` has it there, its parameters are drawn
+  from their sets, its guard holds of x, and what its :by makes of x is
+  v.  has-x? when the run keeps the value the step was given."
+  [spec-ns e s ev x has-x? p v has-v?]
+  (let [gs (groups spec-ns e s)
+        g (first (filter #(some (fn [x] (= ev (:event x))) (:events %)) gs))
+        spec (first (filter #(= ev (:event %)) (:events g)))
+        p (or p {})]
+    (cond
+      (nil? spec) (str ev " is no event from outside at " s
+                       (when-let [evs (seq (map :event (mapcat :events gs)))] (str ", whose events are " (vec evs))))
+      (not has-x?) nil
+      :else
+      (or (first (for [[k st] (concat (:with g) (:with spec))
+                       :when (not (and (contains? p k) (try (member? st (get p k) x p) (catch Throwable _ false))))]
+                   (str ev " at " s " has " k " " (pr-str (get p k)) ", which is not drawn from its set")))
+          (when-not (or (nil? (:when spec)) (try ((:when spec) x p) (catch Throwable _ false)))
+            (str ev " came at " s " given " (pr-str x) ", where its guard does not hold"))
+          (when has-v?
+            (let [want (try (if (:by spec) ((:by spec) x p) x) (catch Throwable t {::threw (ex-message t)}))]
+              (when (not= want v)
+                (str ev " at " s " given " (pr-str x) " passes on " (pr-str v) ", but the spec's `on` makes "
+                     (pr-str want)))))))))

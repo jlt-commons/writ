@@ -861,7 +861,10 @@
   (when-not (and (map? w) (seq w) (every? simple-sym? (keys w)))
     (fail! where ": :with takes a map of parameter names to the sets they are drawn from,"
            " {p #{:a :b}}, had " (pr-str w)))
-  (vec (for [[p s] w] [(keyword p) s])))
+  (vec (for [[p s] w]
+         [(keyword p) (if (and (seq? s) (= 'fn (first s)))
+                        (env-fn where p :with s)
+                        s)])))
 
 (defmacro on
   "In a behaviour spec, events the environment may bring at a step: a

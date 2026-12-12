@@ -17,7 +17,8 @@
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-run :as brun]
-            [writ.spec.env-graph :as env]))
+            [writ.spec.env-graph :as env]
+            [writ.spec.env-run :as env-run]))
 
 (defn uses
   "The target's fns e's events call, as a vector of the qualified names:
@@ -26,43 +27,18 @@
   [spec-ns e]
   (vec (sort (env/target-fns spec-ns e))))
 
-(defn env-errors
-  "What is wrong with e's `on` forms: a step the graph lacks, an event
-  with nowhere to go, one that is also an outcome of the step's code, a
-  step whose row mixes events and outcomes of its code, an event at a
-  step that runs at once with others, and two events of one name at a
-  step.  joined is the set of steps on the branches of a fork or joins."
-  [e joined]
-  (let [rows (into {} (:behaviour-graph e))
-        waits (env/wait-steps e)]
-    (vec
-      (concat
-        (for [{:keys [from]} (env/ons e)
-              s (if (= :any from) [] (if (vector? from) from [from]))
-              :when (not (contains? rows s))]
-          (str "`on " (pr-str from) "` names `" s "`, which is no step of the graph"))
-        (for [{:keys [from events]} (env/ons e)
-              s (env/named e from)
-              :when (contains? rows s)
-              [ev spec] events
-              :let [row (get rows s)
-                    err (cond
-                          (and (not (contains? spec :to)) (not (contains? row ev)) (not= :any from))
-                          (str "event " ev " at `" s "` leads nowhere: give it :to, or put it in `" s "`'s row")
-                          (and (contains? spec :to) (contains? row ev))
-                          (str "event " ev " at `" s "` has :to, but " ev " is an outcome in `" s
-                               "`'s row; an event the row names leads where the row says")
-                          (and (contains? row ev) (not (contains? waits s)))
-                          (str "step `" s "` mixes events from outside (" ev ") with outcomes of its code;"
-                               " an event at a step of code goes in `on` with :to"))]
-              :when err]
-          err)
-        (for [s (sort (env/env-steps e)) :when (contains? joined s)]
-          (str "step `" s "` runs at once with others (or joins them), and an event from outside at it is not built"))
-        (for [s (sort (env/env-steps e))
-              [ev n] (frequencies (map :event (env/events-at e s)))
-              :when (> n 1)]
-          (str "event " ev " arrives at `" s "` from " n " `on` forms; an event is given once per step"))))))
+(defn set-errors
+  "A :with of spec-ns's e that draws from no set: quint's NondetChecker
+  asks the same of `nondet` (QNT204, its value must be a oneOf).  A set
+  that depends on the state is checked when it is drawn from."
+  [spec-ns e]
+  (vec (for [{:keys [from events with]} (env/ons e)
+             [where ps] (cons ["the `on`" with] (for [[ev spec] events] [(str "event " ev) (:with spec)]))
+             [k f] ps
+             :let [err (try (env-run/set-of spec-ns f) nil
+                            (catch Throwable x (ex-message x)))]
+             :when err]
+         (str "`on " (pr-str from) "`, " where ", parameter " (name k) ": " err))))
 
 (defn- step-fns
   "The steps' fns, by name, as a law over runs hands them to the fn that
