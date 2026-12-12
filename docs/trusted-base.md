@@ -115,6 +115,10 @@ The manifest covers these parts of an end-to-end code claim:
   transition of the action that lowers the rank; its theorem is held to the
   property's statement exactly (`always (Next) → fairness → property`, WF or
   SF as the action's fairness is) and to the three standard axioms.
+  `writ.spec.check` adds the properties' laws, takes a failing search law's
+  run to be its lasso, and puts each verdict in the report's `:temporals`
+  (`writ.spec.report` prints them); `writ.spec.behaviour-reading` reports a
+  property or fairness naming a step, event or outcome the spec lacks.
 - **Law names:** `writ.spec.laws` resolves a law's free names (a proof
   namespace's own defns, the target's publics, the spec's helpers, then
   the target's private vars the spec's namespace does not resolve itself),
