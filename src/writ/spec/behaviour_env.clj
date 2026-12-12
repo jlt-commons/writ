@@ -143,5 +143,8 @@
               (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get m k')]))
                     s (if (and (seq? f) (= 'fn (first f))) (list f x drawn) f)]
                 (list 'every? (list 'fn [(get m k)] inner)
-                      (list 'writ.spec.nondet/items (list 'writ.spec.env-run/with-sets s)))))
+                      ;; a set given as the literal of its items is its items
+                      (if (and (seq? s) (= 'quote (first s)))
+                        s
+                        (list 'writ.spec.nondet/items (list 'writ.spec.env-run/with-sets s))))))
             body (reverse (:with tr)))))

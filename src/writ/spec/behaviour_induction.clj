@@ -122,7 +122,7 @@
 
 ;; --- what holds where ---------------------------------------------------------------------
 
-(defn- preds-at
+(defn preds-at
   "The predicates invariant inv says of position p: its own, nil for none."
   [inv p]
   (let [{:keys [preds]} inv]
@@ -250,7 +250,7 @@
     (when (bgraph/fork? t)
       (some #(bvars/may-update? ctx %) (reduce (fn [acc b] (region b acc)) #{} (rest t))))))
 
-(defn- why-unstated [ctx tr]
+(defn why-unstated [ctx tr]
   (or (unstated ctx tr)
       (when (= :env (:kind tr)) (benv/transition-unstated (:e ctx) tr))
       (when (and (seq (bvars/declared (:e ctx))) (contains? #{:fork :join} (:kind tr))
@@ -258,23 +258,54 @@
         (str "the steps `" (:from tr) "`'s fork starts update the vars, and an invariant over the vars "
              "is not stated of the interleavings of its branches"))))
 
-(defn- obligation-prop
-  "The law of transition tr of ctx's graph for J (position -> preds)."
-  [{:keys [e] :as ctx} J {:keys [from o to kind hop] :as tr}]
-  (let [x 'in
-        vm (vars-map e)
-        t (carrier-of ctx from)
-        hyp (apply-to (J from) x vm)
-        body (case kind
-               :nested (let [y (symbol "out__nested")]
-                         {:binders [y (bh/inner-shape from o)]
-                          :form (list 'let ['in__1 (bgraph/passing e from o y)] (arrival ctx J to 'in__1))})
-               :join {:form (bh/run-hops [hop] x #(arrival ctx J to %) :all 1)}
-               :env {:form (benv/transition-form tr x #(arrival ctx J to %))}
-               {:form (bh/run-hops [(bh/outcome-hop ctx from o)] x #(arrival ctx J to %) :all 1)})
-        binders (vec (concat [x t] (:binders body) (bvars/binders e)))
-        inner (with-vars-form e (:form body))]
-    (list 'forall binders (if (true? hyp) inner (list '=> hyp inner)))))
+(defn- fixed-vars-form
+  "body with e's vars set to the values of vs ({:name value})."
+  [e vs body]
+  (list 'writ.spec.vars/with-vars
+        (vec (interleave (bvars/qualified e) (map (fn [[sym]] (get vs (keyword (str sym)))) (bvars/declared e))))
+        body))
+
+(defn obligation-prop
+  "The law of transition tr of ctx's graph for J (position -> preds): from every value of the
+  carrier of its start, and every value of the vars' shapes, that meets J there.  The model
+  checker (writ.spec.model-check) states it two more ways, opts:
+
+    :domain d   from each state of d, a finite set: [value ..], or [[value var ..] ..], the
+                vars in the order `vars` declares them, where e has vars.  The states of d
+                need not meet J: the law asks more than the obligation.  With :extra
+                [sym ..], each state of d is [value var .. x ..], each x bound to its sym
+                for J's predicates to read.
+    :vars vs    from every value of the carrier, the vars set to vs ({:name value}): the
+                obligation where J at the start says the vars are vs."
+  ([ctx J tr] (obligation-prop ctx J tr nil))
+  ([{:keys [e] :as ctx} J {:keys [from o to kind hop] :as tr} {:keys [domain] :as opts}]
+   (let [x 'in
+         vm (vars-map e)
+         t (carrier-of ctx from)
+         hyp (apply-to (J from) x vm)
+         body (case kind
+                :nested (let [y (symbol "out__nested")]
+                          {:binders [y (bh/inner-shape from o)]
+                           :form (list 'let ['in__1 (bgraph/passing e from o y)] (arrival ctx J to 'in__1))})
+                :join {:form (bh/run-hops [hop] x #(arrival ctx J to %) :all 1)}
+                :env {:form (benv/transition-form tr x #(arrival ctx J to %))}
+                {:form (bh/run-hops [(bh/outcome-hop ctx from o)] x #(arrival ctx J to %) :all 1)})
+         binders (vec (concat [x t] (:binders body) (bvars/binders e)))]
+     (cond
+       (contains? opts :domain)
+       (let [vs (into (vec (take-nth 2 (bvars/binders e))) (:extra opts))]
+         (when (seq (:binders body))
+           (throw (ex-info (str "transition " (:id tr) " ranges over more than its start's states") {})))
+         (list 'clojure.core/every?
+               (list 'clojure.core/fn [(if (seq vs) (into [x] vs) x)] (with-vars-form e (:form body)))
+               (list 'quote (vec domain))))
+       (contains? opts :vars)
+       (let [inner (fixed-vars-form e (:vars opts) (:form body))
+             hyp (apply-to (J from) x (when vm (:vars opts)))]
+         (list 'forall (vec (concat [x t] (:binders body))) (if (true? hyp) inner (list '=> hyp inner))))
+       :else
+       (let [inner (with-vars-form e (:form body))]
+         (list 'forall binders (if (true? hyp) inner (list '=> hyp inner))))))))
 
 (def ^:private init-heads '#{atom ref volatile!})
 
@@ -301,7 +332,7 @@
                    :when (and (seq? init) (contains? init-heads (first init)) (= 2 (count init)) (data? (second init)))]
                [(second f) (second init)]))))
 
-(defn- init-prop
+(defn init-prop
   "The law that the first step's inputs, with the vars as the source gives them, meet J."
   [{:keys [e]} J]
   (let [first-step (ffirst (:behaviour-graph e))
@@ -316,7 +347,7 @@
                (apply-to (J first-step) 'in nil))]
     (list 'forall (into ['in (entry-type e)] free) body)))
 
-(defn- J-of
+(defn J-of
   "position -> the preds of inv and its strengthening there."
   [e inv]
   (fn [p] (vec (concat (preds-at inv p) (by-preds e inv p)))))
@@ -356,7 +387,7 @@
 
 ;; --- the runs: a real violation -------------------------------------------------------------
 
-(defn- meets?
+(defn meets?
   "Does value v at position p, the vars vm (symbol keys), meet invariant inv of spec-ns?"
   [spec-ns inv p v vm]
   (let [kvm (into {} (for [[k x] vm] [(keyword (str k)) x]))]
@@ -517,7 +548,7 @@
 
 (defn- kernel-checked? [r] (= :kernel-checked (get-in r [:kernel :status])))
 
-(defn- kernel-system
+(defn kernel-system
   "The kernel's check of the composition of invariant inv's obligations (writ.lean.reachable):
   {:status :kernel-checked :theorem .. :axioms ..} or {:status :not-checked :reason ..}."
   [e inv obs]

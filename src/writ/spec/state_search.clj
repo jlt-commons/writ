@@ -18,6 +18,8 @@
     :key          (fn [value]) the key a value is told apart by (default the value): two
                   states are one when their steps, keys and monitors are equal
     :graph?       keep the graph: every node, its depth, and the moves between them
+    :label        (fn [positions]) a move's label: :stats :generated counts the successors
+                  each label generated (Veil's actionStats statesGenerated)
 
   The result's :stats are Veil's metrics: :distinct-states, :states-found (the successors
   generated, before deduplication; Veil's statesFound), :diameter (the completed depth),
@@ -58,8 +60,9 @@
           (subvec seen i)
           (recur (first (sort-by pr-str (filter core (keys (get succs n))))) (conj seen n)))))))
 
-(defn- stats [{:keys [parents found constrained depth-done]}]
-  {:distinct-states (count parents) :states-found found :diameter depth-done :constrained constrained})
+(defn- stats [{:keys [parents found constrained depth-done generated]}]
+  (cond-> {:distinct-states (count parents) :states-found found :diameter depth-done :constrained constrained}
+    generated (assoc :generated generated)))
 
 (defn- violated
   "The violation of a search at node key k, ps the positions past it."
@@ -111,6 +114,7 @@
             stop? (and max-steps (>= d max-steps))]
         (cond-> (-> sch
                     (update :found + (count nodes))
+                    (cond-> (:label ctx) (update :generated #(reduce (fn [m [_ ps]] (update m ((:label ctx) ps) (fnil inc 0))) % nodes)))
                     (update :constrained + (- (count nodes) (count kept)))
                     (update :todo pop))
           stop? (cond-> (seq fresh) (assoc :bounded true))
@@ -119,6 +123,8 @@
                           (update :depth into (for [[nk] fresh] [nk (inc d)]))
                           (update :nodes into fresh))
           graph? (assoc-in [:succs k] (into {} (for [[n ps] kept] [(node-key key n) ps])))
+          ;; a state whose every successor the constraint left out is not deadlocked
+          (and graph? (seq nodes) (empty? kept)) (update :cut (fnil conj #{}) k)
           (not graph?) (assoc-in [:succs k] via)
           true (update :depth-done max d))))))
 
@@ -138,10 +144,10 @@
 (defn- finish
   "Result r of a search in state sch, with its stats and, asked for, its graph.  :states
   counts the states [step value] apart from the monitor's."
-  [{:keys [graph?]} sch r]
+  [{:keys [graph? start-ps]} sch r]
   (cond-> (assoc r :states (count (distinct (map #(subvec % 0 2) (keys (:parents sch))))) :stats (stats sch))
     (:bounded sch) (assoc :bounded true)
-    graph? (assoc :graph (select-keys sch [:nodes :parents :succs :depth :stuck]))))
+    graph? (assoc :graph (assoc (select-keys sch [:nodes :parents :succs :depth :stuck :cut]) :start-ps start-ps))))
 
 (defn- explore
   "Search from search state sch to the end."
@@ -179,8 +185,9 @@
 
   each with :states, :stats and, past :max-steps, :bounded; with :graph?, :graph {:nodes
   {k node} :parents {k [prev-k positions]} :succs {k {k' positions}} :depth {k d} :stuck
-  [k]}.  With :graph? a wait step where nothing is enabled is kept, not reported: the
-  caller reads deadlocks off the graph."
+  [k] :cut #{k} :start-ps {k positions}}, :cut the nodes whose every successor the
+  constraint left out.  With :graph? a wait step where nothing is enabled is kept, not
+  reported: the caller reads deadlocks off the graph."
   [{:keys [entry x starts init-st bad?] :as opts}]
   (let [key (or (:key opts) identity)
         starts (or starts [[entry x]])
@@ -195,7 +202,7 @@
              :parents (into {} (for [k ks] [k nil]))
              :nodes (into {} (map (fn [k [n]] [k n]) ks kept))
              :depth (into {} (for [k ks] [k 0]))
-             :succs {} :found (count roots) :constrained (- (count roots) (count kept)) :depth-done 0}
+             :succs {} :found (count roots) :generated (when (:label opts) {}) :constrained (- (count roots) (count kept)) :depth-done 0}
         ctx (assoc ctx :start-ps (into {} (map (fn [k [_ ps]] [k ps]) ks kept)))]
     (if-let [[k] (first (filter (fn [[_ [[_ _ st]]]] (and bad? (bad? st))) (map vector ks kept)))]
       (finish ctx sch {:verdict :violated :positions (get (:start-ps ctx) k)})

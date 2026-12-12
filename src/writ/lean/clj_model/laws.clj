@@ -822,7 +822,12 @@
   ;; without end (out of memory before the budget is looked at), so the script is not run
   (when (and (some :recursive-data? (:codecs (b/info n))) (proof/recursive-model? n))
     (throw (ex-info "the script argues recursion over lists, not over a recursive data value" {})))
-  (try (b/prove-conforms! n [])
+  (try (if (empty? (:params (b/info n)))
+         ;; a law with no binders is closed: the kernel decides it by evaluating its model
+         ;; (rfl, kernel reduction alone), a model checker's certificate law among them
+         (try (b/prove-conforms! n '[(rfl)])
+              (catch Throwable _ (b/prove-conforms! n [])))
+         (b/prove-conforms! n []))
        (catch Throwable t
          (let [{:keys [pairs codecs]} (b/info n)
                pairs (mapv (fn [[p ty]] [p ty]) pairs)]
@@ -1011,7 +1016,9 @@
                          (cond (:lemma r) nil
                                (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
                                                              :detail (out-of-scope-kind r guards)}
-                               (not (taken (:status r))) (skipped (:status r) taken)
+                               ;; a model check's certificate law is decided by evaluation
+                               (not (or (taken (:status r)) (and (:certificate r) (= :evaluated (:status r)))))
+                               (skipped (:status r) taken)
                                :else (check-law spec-ns (:law r) (:prop r) tenv
                                                 (cond-> opts (keeps-requires? r) (assoc ::guards guards)))))
                        results)

@@ -667,6 +667,50 @@
     (invariant-form args)
     (retired! (cons 'invariant args) "`invariant` is now `at` of the state's type, (at State (fn [v] test))")))
 
+(defn- model-check-form
+  "The registration of a behaviour spec's `model-check`, once its options are checked."
+  [opts]
+  (let [where "`model-check`"
+        known #{:inputs :constraint :max-steps :max-states :chunk}
+        nat? #(and (integer? %) (pos? %))]
+    (when-not (map? opts)
+      (fail! where " takes a map of options, had " (pr-str opts)))
+    (when-let [bad (seq (remove known (keys opts)))]
+      (fail! where " has unknown options " (pr-str bad) "; it takes " (str/join ", " (sort known))))
+    (doseq [k [:max-steps :max-states :chunk] :when (contains? opts k)]
+      (when-not (nat? (get opts k))
+        (fail! where " takes " k " as a positive integer, had " (pr-str (get opts k)))))
+    (when (and (contains? opts :inputs) (not (and (vector? (:inputs opts)) (seq (:inputs opts)))))
+      (fail! where " takes :inputs as a vector of the values the first step is entered on, had "
+             (pr-str (:inputs opts))))
+    (when (contains? opts :constraint)
+      (let [c (:constraint opts)]
+        (when-not (if (map? c)
+                    (and (seq c) (every? symbol? (keys c)) (every? #(step-pred % #{1 2}) (vals c)))
+                    (step-pred c #{1 2}))
+          (fail! where " takes :constraint as a predicate of the value at a state, (fn [s] test), or of it"
+                 " and the vars, (fn [s v] test), or a map of them by step, had " (pr-str c)))))
+    `(-register! '~(ns-name *ns*) :model-check '~opts)))
+
+(defmacro model-check
+  "In a behaviour spec, check its invariants in every state its runs reach, by an
+  explicit-state search (writ.spec.model-check), in place of induction:
+
+    (model-check {})
+    (model-check {:inputs [{:n 3}] :max-steps 20 :constraint (fn [s] (< (:n s) 5))})
+
+  The search starts from the first step entered on each of :inputs (by default every value
+  of :in, when :in is a finite type), with the vars as the target's source gives them, and
+  takes every action enabled at each state: the step's code, or an event of an `on` with
+  every value of its parameters.  :constraint is quint's state constraint: a state it is
+  false of is not explored; a map {step predicate} constrains the states at those steps.  :max-steps bounds the moves from a start and :max-states the
+  states.  An invariant a reachable state breaks is :violated, with the shortest run to it;
+  one the search saw every state of is proved by a certificate, the reachable set as an
+  inductive invariant, whose laws (:chunk states each, default 64) writ checks and, with
+  :kernel, the Lean kernel; a bound that cut the search leaves it :inconclusive."
+  ([] (model-check-form {}))
+  ([opts] (model-check-form opts)))
+
 (defn- question*
   "The registration of a `question`, once its parts are checked."
   [id text opts]

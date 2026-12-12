@@ -185,7 +185,7 @@
   "How many of laws, of which summary counts n, writ's kernel checked, the
   ones among them writ only tested, and why the others were not."
   [summary laws n what]
-  (let [only-tested (keep #(when (and (kernel-checked? %) (not= :proved (:status %))) (:law %)) laws)]
+  (let [only-tested (keep #(when (and (kernel-checked? %) (not (contains? #{:proved :evaluated} (:status %)))) (:law %)) laws)]
     (str "\n  " (:checked summary) " of " n " " what " checked by writ's kernel"
          (when (seq only-tested)
            (str "\n    proved by the kernel, though writ only tested them (" (count only-tested)
