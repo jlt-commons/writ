@@ -839,8 +839,25 @@ variables.
   the vars it updates; a run without `:vars` leaves those unchecked.
 - *Not built.* Agents; `when` guards that read the vars; nested specs
   sharing a var with their outer spec; a var's laws over a walked run
-  or a step another calls (noted, not claimed); inductive invariants
-  over vars (writ-c7d.4). Filed under writ-c7d.
+  or a step another calls (noted, not claimed). Filed under writ-c7d.
+- *Inductive invariants* (writ-c7d.4). `(invariant name pred-or-map
+  :by [...])` is a new form rather than an extension of `at` or
+  `always`: `at` is a step's precondition, checked where the step is
+  entered from its predecessor's laws, and `always` a run property
+  over walked or composed runs; neither carries a strengthening or a
+  per-transition proof. An invariant is proved by induction over the
+  graph's transitions (`writ.spec.behaviour-induction`, which reads
+  them off the hops the step laws use, so a new kind of transition
+  adds a case there): an obligation law per transition, one for the
+  first state, and a bounded runs law that tells a real violation from
+  a counterexample to induction. The composition is checked by the
+  kernel as Quint's `holds%` (`writ.lean.reachable`, Veil's
+  reachable-state library and Quint's `#gen_steps`, `holds_by_invariants`).
+  Not stated, so left unproved with the reason: a step with no carrier,
+  a nested spec when vars are declared, a fork whose branches update
+  vars. Quint's lock and semaphore fixtures are conformance demos
+  (`quint_lock*`, `quint_semaphore*`), over a script of moves in place
+  of nondet choice.
 
 ## Sources
 
