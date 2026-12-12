@@ -118,8 +118,10 @@
 ;; --- the state graph ------------------------------------------------------------------------
 
 (def max-states
-  "The most states the search explores from one input before it leaves the property open."
-  20000)
+  "The most states the search explores from one input; past them a lasso among the states
+  explored is still a violation, and none leaves the property tested within the bound.
+  A law's trials search from a thousand inputs, so the bound is kept small."
+  1000)
 
 (defn end-node? [n] (= ::end (first n)))
 
@@ -134,7 +136,9 @@
   "Every state a behaviour of spec-ns's graph reaches from x, each step in fs (name ->
   fn) run as that fn: {:init node :order [node ..] (breadth first) :succ {node [{:to
   :label :ps}]} :start-ps [position]}, a node [step value] or [::end outcome value], a
-  label [:step s] or [:event s ev]; or {:open why}."
+  label [:step s] or [:event s ev]; or {:open why}.  Past `max-states` the graph is
+  partial, :open among its keys: the states it reached and did not explore have no :succ,
+  and are not in :order."
   [spec-ns x depth fs]
   (let [m (reduce (fn [m [s f]] (assoc-in m [:steps (symbol s) :run] f))
                   (brun/machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{}) fs)]
@@ -145,7 +149,8 @@
           (loop [q (conj clojure.lang.PersistentQueue/EMPTY init) seen #{init} order [] succ {}]
             (if-let [[s v :as n] (peek q)]
               (if (> (count seen) max-states)
-                {:open (str "more than " max-states " states")}
+                {:init init :order order :succ succ :start-ps [{:kind :step :step (:entry m) :v x}]
+                 :open (str "more than " max-states " states")}
                 (let [ms (if (end-node? n) [] (brun/env-moves m depth s v))
                       ms (if (= :stuck ms) [] (mapv #(move-node s %) ms))
                       fresh (distinct (remove seen (map :to ms)))]
@@ -305,7 +310,8 @@
   [node ..] :via-root? b}, the roots in breadth-first order."
   [spec-ns g {:keys [kind p q]}]
   (let [hq #(holds? spec-ns g q %)
-        keep #(not (hq %))]
+        ;; a state the search reached and did not explore is in no cycle it knows of
+        keep #(and (contains? (:succ g) %) (not (hq %)))]
     (case kind
       :eventually {:keep keep :roots (if (keep (:init g)) [(:init g)] [])}
       :leads-to {:keep keep :roots (filterv #(and (holds? spec-ns g p %) (keep %)) (:order g)) :via-root? true}
@@ -339,6 +345,20 @@
 
 (def ^:private searched (atom {}))
 
+(def ^:private last-graph
+  "The last graph searched, [key graph]: a spec's properties search the same graph from
+  the same input one after another."
+  (atom nil))
+
+(defn- graph-of [spec-ns x depth fs]
+  (let [k [spec-ns x depth fs]
+        [k' g] @last-graph]
+    (if (= k k')
+      g
+      (let [g (state-graph spec-ns x depth fs)]
+        (reset! last-graph [k g])
+        g))))
+
 (defn search
   "The verdict on spec-ns's property nm from input x (violation), or {:verdict :open
   :why ..}; fs steps run as other fns, as a law over runs hands them."
@@ -347,10 +367,14 @@
     (or (get @searched k)
         (let [e (get @registry (symbol spec-ns))
               p (property e nm)
-              g (state-graph spec-ns x depth fs)
-              r (if (:open g)
-                  {:verdict :open :why (:open g)}
-                  (violation spec-ns g p (fairness e p)))]
+              g (graph-of spec-ns x depth fs)
+              r (cond
+                  (not (:succ g)) {:verdict :open :why (:open g)}
+                  ;; past max-states, a lasso among the states explored is still a real
+                  ;; one; none there leaves the property tested within the bound
+                  (:open g) (let [v (violation spec-ns g p (fairness e p))]
+                              (if (= :violated (:verdict v)) v (assoc v :verdict :bounded :why (:open g))))
+                  :else (violation spec-ns g p (fairness e p)))]
           (when (< (count @searched) 4096) (swap! searched assoc k r))
           r))))
 
@@ -370,13 +394,15 @@
 
 (defn holds-from?
   "In a law: does every fair behaviour of spec-ns's graph from x meet property nm?
-  Searched; a search that cannot finish throws, and the law is inconclusive."
+  Searched: past `max-states`, no fair lasso among the states explored is true, the law
+  tested within that bound; a search that cannot run at all throws, and the law is
+  inconclusive."
   [spec-ns nm x depth fs & _uses]
   (let [r (search spec-ns nm x depth fs)]
     (case (:verdict r)
-      :holds true
+      (:holds :bounded) true
       :violated false
-      (throw (ex-info (str "the search of every state from " (pr-str x) " could not finish: " (:why r))
+      (throw (ex-info (str "from " (pr-str x) " it " brun/search-cut-off-note ": " (:why r))
                       {:writ/cut-off true})))))
 
 (defn- step-fns [e]

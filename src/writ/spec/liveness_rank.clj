@@ -109,11 +109,14 @@
                               (list 'let ['r__rank r] '(and (integer? r__rank) (<= 0 r__rank))))))
           base (str gname "#temporal:" (:name p))
           pending (fn [pos x] (list 'and (Rk pos x) (list 'not (Q pos x))))
-          law (fn [id pos body]
-                {:name (symbol (str base ":" id))
-                 :oid (str "behaviour." gname ".temporal." (:name p) "." (str/replace id ":" "."))
-                 :prop (bgraph/with-mapped-calls e (list 'forall ['in (carrier ctx pos)] body))
-                 :explain (str "an obligation of `" (:name p) "`'s ranking, " id)})
+          law (fn [id pos body & [spec-only?]]
+                (cond-> {:name (symbol (str base ":" id))
+                         :oid (str "behaviour." gname ".temporal." (:name p) "." (str/replace id ":" "."))
+                         :prop (bgraph/with-mapped-calls e (list 'forall ['in (carrier ctx pos)] body))
+                         :explain (str "an obligation of `" (:name p) "`'s ranking, " id)}
+                  ;; of the spec's predicates alone, no code: a fact the proof needs, as a
+                  ;; guard's own laws are, so it need not call the target
+                  spec-only? (assoc :guard-law true :step-of gname :spec-fact true)))
           run (fn [tr arrival mode]
                 (if (= :env (:kind tr))
                   (if (= :all mode)
@@ -146,7 +149,7 @@
                  (vec (concat
                         (when (:within p)
                           (for [pos ps]
-                            (law (str "within:" pos) pos (list '=> (Pk pos 'in) (list 'or (Rk pos 'in) (Q pos 'in))))))
+                            (law (str "within:" pos) pos (list '=> (Pk pos 'in) (list 'or (Rk pos 'in) (Q pos 'in))) true)))
                         (for [[i tr] (map-indexed vector ts)
                               fair? (if (contains? fair i) [false true] [false])
                               :let [{:keys [from to]} tr
@@ -164,7 +167,8 @@
                                     moves (for [[_ tr] mine]
                                             (run tr (fn [x'] (list 'not (list 'and (= (:to tr) pos) (list '= x' 'in)))) :some))]]
                           (law (str "enabled:" pos) pos
-                               (list '=> (pending pos 'in) (if (seq moves) (cons 'or moves) false)))))))]
+                               (list '=> (pending pos 'in) (if (seq moves) (cons 'or moves) false))
+                               (empty? moves))))))]
       {:ps ps :ts (mapv #(select-keys % [:from :to]) ts) :fair fair :strong? (= :strong (:kind A))
        ;; does the code move any transition (else no routing law ties it to the graph's)
        :code? (boolean (some #(not= :env (:kind %)) ts))
@@ -199,8 +203,9 @@
         pl (plan ctx p)
         rs (map #(get by-name (:name %)) (:laws pl))
         st :status
-        failed (filter #(= :failed (st %)) rs)
-        undecided (remove #(contains? #{:proved :tested :failed} (st %)) rs)
+        ;; a law whose hypothesis never held is undecided, not broken
+        failed (filter #(and (= :failed (st %)) (not (:no-hypothesis %))) rs)
+        undecided (remove #(or (contains? #{:proved :tested} (st %)) (some #{%} failed)) rs)
         all-proved? (and pl (empty? (:unstated pl)) (seq rs) (every? #(= :proved (st %)) rs))
         ;; the routing ties the code's transitions to the graph's; events need none
         basis (if (:code? pl) basis {:laws [] :unproved [] :capped []})

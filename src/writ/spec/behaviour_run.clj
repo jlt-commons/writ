@@ -275,6 +275,11 @@
   "What a cut-off run's message says, by which it is told apart."
   "without reaching an outcome in :out")
 
+(def search-cut-off-note
+  "What a law's message says when a search of a graph's states could not finish
+  (writ.spec.liveness), by which it is told apart."
+  "could not finish its search")
+
 (defn- cut-off-message [x depth step]
   (str "the run from " (pr-str x) " took " depth " steps " cut-off-note ", at step `" step
        "` (raise :depth or check for a loop)"))
@@ -332,7 +337,7 @@
   universal law that failed on one, or an existential one whose witness
   was not found while runs were (cut-offs, the messages)."
   [r cut-offs]
-  (let [thrown (some (fn [[_ v]] (when (and (string? v) (str/includes? v cut-off-note))
+  (let [thrown (some (fn [[_ v]] (when (and (string? v) (or (str/includes? v cut-off-note) (str/includes? v search-cut-off-note)))
                                    (str/replace-first v #"^threw: " "")))
                      (:detail r))]
     (cond
