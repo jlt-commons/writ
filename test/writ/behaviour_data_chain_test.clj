@@ -196,7 +196,7 @@
       (is (:ok r) (:message r))
       (is (= :proved (:status (passes-law r))) (:message r))
       (testing "and pay, which reads :fee, is given what the fn makes, in its laws and the shapes"
-        (is (= :tested (:status (first (filter #(= 'ticket-fee:pay (:law %)) (:laws r))))))
+        (is (= :proved (:status (first (filter #(= 'ticket-fee:pay (:law %)) (:laws r))))))
         (is (reads-clean? s))
         (is (= '{:seat Int, :paid Int, :fee Int}
                (get-in (bh/edge-shapes (bh/law-ctx (get @spec/registry s))) [:in 'pay]))))))

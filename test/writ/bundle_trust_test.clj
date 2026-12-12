@@ -124,7 +124,8 @@
       (let [v (bundle/verify (reidentify (assoc-in b [:nested 0 :statuses] {})))]
         (is (= :nested-rejected (:error v)) (pr-str v))))
     (testing "its check failed"
-      (let [law 'onboarding:fetch-profile:found:out
+      ;; a law it did not prove: one it proved said to fail is a forgery (rejected, above)
+      (let [law 'onboarding:fetch-profile:found
             failed (reidentify (assoc-in nested [:statuses law] :failed))
             v (bundle/verify (reidentify (assoc b :nested [failed])))]
         (is (= :nested-failed (:error v)) (pr-str v))

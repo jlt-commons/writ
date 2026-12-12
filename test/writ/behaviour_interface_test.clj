@@ -42,7 +42,7 @@
   (testing "they hold where the code keeps the promise"
     (let [r (check 'writ.spec-demo.onboarding-spec)]
       (is (:ok r) (:message r))
-      (is (= :tested (:status (law r 'onboarding:fetch-profile:found:out))) (:message r)))))
+      (is (= :proved (:status (law r 'onboarding:fetch-profile:found:out))) (:message r)))))
 
 (deftest a-broken-promise-fails
   (let [r (check 'writ.spec-demo.badge-spec)]
