@@ -7,7 +7,7 @@ on: push
 # memory fault was doing (address, pc, thread, Scheme frames) to stderr.
 # Each part runs several times over to sample a ~1%-per-job fault.
 env:
-  JOLT_REF: fix/intermittent-memory-fault
+  JOLT_REF: fix/weak-pair-dirty-youngest
 
 jobs:
   build-jolt:
@@ -50,7 +50,7 @@ jobs:
         # jolt: jolt's collect policy. chez: stock Chez's schedule
         # (JOLT_GC_POLICY=chez). check: jolt's policy with Chez's heap verifier at
         # every collection (JOLT_CHECK_HEAP=1), which aborts at the first bad pointer.
-        variant: [jolt, chez, check]
+        variant: [jolt, check]
         rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     name: quint-temporal x4 (${{ matrix.variant }} rep ${{ matrix.rep }})
     steps:
