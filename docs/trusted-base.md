@@ -235,6 +235,38 @@ The manifest covers these parts of an end-to-end code claim:
   ports `leads_to_mono_inv` and `rank_wf_inv` for the obligations' region.
   Without T a step that left the type reached values no obligation spoke
   of, and a false property was proved.
+  An action property, TLA+'s `[][A]_v` (`always-action`), is read by
+  `writ.spec.action`, which also says what one step meets (A of the values
+  before and after, or the view, the value's entries under `:keep` or a fn
+  of it, the same; with no view the whole state, position and value) and
+  searches the state graph for the first step that breaks it, or for a
+  `◇□[A]_v` premise a fair lasso whose loop takes only steps that meet it
+  (`restrict`; `writ.spec.lasso/enabled?` reads a restricted graph's moves
+  before the restriction, `:enabled-succ`, so a fairness is enabled by any
+  step and taken only by the loop's). A wrong stutter, or a fairness judged
+  on the restricted moves, would pass a broken property as tested.
+  `writ.spec.action-proof` proves `[][A]_v` by induction: per transition
+  a `keep:` law (the region T, as a rank's) and an `act:` law (from the
+  region, every way the transition goes reaches a state out of it or one
+  the step to which meets `[A]_v`), the same routing basis, and the
+  `:invariant` region proved by its own proof; `writ.lean.action` ports
+  the step hypothesis of Quint's `wf1_inv` under `□⟨next⟩ ∧ □⌜inv⌝` as the
+  rule `always_action_inv` and builds each property's system, a `Step`
+  constructor per transition, `Ok` its `[A]_v`; its theorem is held to its
+  statement exactly and to the three standard axioms. An `act:` law weaker
+  than `O_i`, or a transition missed, would prove a property a step
+  breaks. `writ.spec.action-model` proves it by a model check's reachable
+  set instead, with `writ.spec.model-check`'s `r-at`, `member-pred`,
+  `unstated`, `block-laws` and `first-step-laws` (now public, unchanged):
+  each law over a block of R says R is closed under the transition and
+  the step meets `[A]_v`, the same system with R for T.
+  `writ.spec.liveness-rank` hands action properties to it, and takes a
+  search law that failed by throwing (no counterexample, an `:error`) as
+  no verdict: it reported such a law as a property broken by a lasso it
+  never found. `writ.spec.behaviour-induction` marks an invariant's law
+  over an event with no code a fact of the spec (`:spec-fact`), as a
+  rank's `keep:` law of one is: it was left `:vacuous`, calling no target
+  fn, and the invariant unproved.
   A rank's transitions take an event's constant sets as the literal vector
   of their items (`behaviour-env/resolved-sets`, moved there from
   `writ.spec.model-check`, which calls it), in its `every?` (`keep:`, `rank:`,

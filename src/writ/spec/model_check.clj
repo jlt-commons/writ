@@ -136,7 +136,7 @@
   ;; (writ.spec.model-states/shared) is interned once however often the certificate is stated
   (atom ()))
 
-(defn- r-at
+(defn r-at
   "R at position p of g: the states there in blocks of `chunk` (model-states), without, when
   drop?, those whose vars are as they start (vs0; J at the first step takes them in by the
   vars alone).  {:R sym :nb blocks :states [st ..] :index {state-id [block k]}}."
@@ -150,7 +150,7 @@
           (swap! reach-sets #(take 32 (cons [g k r] %)))
           r))))
 
-(defn- member-pred
+(defn member-pred
   "Membership of R (its var `R`) at position p, as a predicate (fn [s] ..), or (fn [s v] ..)
   with vars, v the vars by name: :scan R's blocks, or :witness the [block index] pairs a
   law binds to js__m (writ.spec.model-states).  At the first step there is none without
@@ -171,7 +171,7 @@
   (let [succs (group-by :from (:edges g))]
     (mapv (fn [st] (vec (distinct (keep #((:index dst) (:to %)) (get succs (:id st)))))) (:states src))))
 
-(defn- unstated
+(defn unstated
   "Why the model checker cannot state transition tr's law, or nil."
   [{:keys [e] :as ctx} first-step tr]
   (cond
@@ -190,7 +190,7 @@
   {:name (law-name ctx inv suffix) :oid (str "behaviour.model." (:gname ctx) "." (:name inv) (str/replace suffix ":" "."))
    :prop prop :explain explain :certificate true :invariant (:name inv)})
 
-(defn- block-laws
+(defn block-laws
   "The laws of transition tr over each block of R at its start src ({:R :nb}): R has nb
   blocks, and the obligation holds of each state of block i.  An empty R: the law that it is."
   [{:keys [ctx chunk g target law where Jw kws]} tr src suffix]
@@ -207,7 +207,7 @@
                          (where tr))
                     :block i :blocks nb))))))
 
-(defn- first-step-laws
+(defn first-step-laws
   "The laws of tr from the first step without :inputs: over its carrier, and with initial
   vars vs0, over each block of R there again."
   [{:keys [ctx inv J at law vs0] :as k} tr]
