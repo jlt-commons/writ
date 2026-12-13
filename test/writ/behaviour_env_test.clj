@@ -268,8 +268,8 @@
 (deftest events-are-transitions-of-an-invariant
   ;; Veil's semaphore: mutex and freeWhenEmpty, each by the other
   (let [is (invariants-of 'writ.spec-demo.semaphore-inv-spec)]
-    (is (= :tested (get-in is ['mutex :verdict])) (pr-str (get is 'mutex)))
-    (is (= :tested (get-in is ['free-when-empty :verdict])))
+    (is (= :proved (get-in is ['mutex :verdict])) (pr-str (get is 'mutex)))
+    (is (= :proved (get-in is ['free-when-empty :verdict])))
     (is (contains? (obligation-laws (get is 'mutex)) "semaphore#invariant:mutex:system:enter"))
     (is (contains? (obligation-laws (get is 'mutex)) "semaphore#invariant:mutex:system:leave")))
   ;; mutex alone is not inductive: entering from a state with one in and the lock free
@@ -279,7 +279,7 @@
 
 (deftest quint-lock-safe-is-inductive
   (let [inv (get (invariants-of 'writ.spec-demo.lock-inv-spec) 'safe)]
-    (is (= :tested (:verdict inv)) (pr-str inv))
+    (is (= :proved (:verdict inv)) (pr-str inv))
     (is (= #{"lock#invariant:safe:start:ready" "lock#invariant:safe:system:request"
              "lock#invariant:safe:system:enter" "lock#invariant:safe:system:leave"}
            (obligation-laws inv)))))
@@ -289,8 +289,8 @@
   ;; the participants it is inductive
   (is (= :not-inductive (get-in (invariants-of 'writ.spec-demo.ballot-inv-spec) ['counted :verdict])))
   (let [is (invariants-of 'writ.spec-demo.ballot-keys-inv-spec)]
-    (is (= :tested (get-in is ['counted :verdict])))
-    (is (= :tested (get-in is ['keys-ok :verdict])))))
+    (is (= :proved (get-in is ['counted :verdict])))
+    (is (= :proved (get-in is ['keys-ok :verdict])))))
 
 (deftest an-event-the-induction-cannot-state-leaves-the-invariant-unproved
   (let [inv (get (invariants-of 'writ.spec-demo.ticker-inv-spec) 'non-negative)]

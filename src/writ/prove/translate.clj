@@ -4,8 +4,7 @@
   Definitions and law terms are lowered by writ.lower (so cond, when,
   if-let, and, or and destructuring are already let and if), then read
   into terms.  Only the fragment the rewrite rules model is accepted:
-  anything else -- a core fn not in `core-fns`, conj onto a value not
-  known to be a vector, host calls, named or variadic local fns, a
+  anything else -- a core fn not in `core-fns`, host calls, named or variadic local fns, a
   computed value called as a fn -- raises `outside`, and a law that
   needs it is left to testing.  A
   loop becomes a recursive definition of its own, over its bindings and
@@ -24,7 +23,8 @@
      keyword? symbol? string? char? boolean?
      hash-map assoc dissoc merge keys vals get-in assoc-in update update-in
      subvec mapv filterv keep remove not-any? range conj number? fn?
-     complement comp key val even? odd? map-indexed repeat true? false? merge-with zipmap})
+     complement comp key val even? odd? map-indexed repeat true? false? merge-with zipmap
+     set? disj})
 
 (def ^:private vector-fns
   "The clojure.core fns whose value is always a vector."
@@ -40,7 +40,7 @@
 (def value-fns
   "The clojure.core fns that may be passed as values: the modelled ones,
   and pure predicates the prover keeps opaque."
-  (-> core-fns (disj 'conj) (into '#{odd? even? nil? some? true? false?})))
+  (into core-fns '#{odd? even? nil? some? true? false?}))
 
 (defn outside!
   "Signal a form the prover does not model."
@@ -53,16 +53,16 @@
   (or (nil? x) (number? x) (string? x) (keyword? x) (char? x) (boolean? x) (symbol? x)))
 
 (defn- plain-data?
-  "A scalar, a sequential or a map of plain data, or a set of scalars."
+  "A scalar, or a sequential, map or set of plain data."
   [x]
   (or (scalar? x)
       (and (sequential? x) (every? plain-data? x))
       (and (map? x) (every? plain-data? (keys x)) (every? plain-data? (vals x)))
-      (and (set? x) (every? scalar? x))))
+      (and (set? x) (every? plain-data? x))))
 
 (defn- constant
   "The value of a def the name refers to, when it is plain data the prover
-  can hold: a scalar, a sequential of plain data, or a set of scalars.  Code is pure, so a
+  can hold: a scalar, or a sequential, map or set of plain data.  Code is pure, so a
   def's value is fixed once its namespace is loaded; nil otherwise."
   [ctx s]
   (let [v (try (if-let [n (some-> (:ns ctx) find-ns)]
@@ -84,7 +84,7 @@
     :set (when (every? #(and (= :lit (:op %)) (scalar? (:val %))) (:items ast))
            (set (map :val (:items ast))))
     :ref (when-not (or (contains? env (:name ast)) (contains? (:own ctx) (:name ast)))
-           (when-let [[x] (constant ctx (:name ast))] (when (set? x) x)))
+           (when-let [[x] (constant ctx (:name ast))] (when (and (set? x) (every? scalar? x)) x)))
     nil))
 
 (defn- fresh [ctx base]
@@ -165,10 +165,10 @@
     (cond
       (contains? vector-fns v) (with-meta (into [:call v] args) {:vector true})
       ;; conj and into add at the end of a vector: to the
-      ;; model, its elements then theirs
+      ;; model, its elements then theirs.  conj onto anything else (a set, a
+      ;; list) is a call, which symbolic evaluation reads by the value's shape
       (and (= 'conj v) (seq (rest args)) (vector-term? a))
       [:sq (reduce (fn [e x] [:eapp e [:econs x t/enil]]) [:elems a] (rest args)) :vector]
-      (= 'conj v) (outside! "conj onto a value not known to be a vector")
       (and (= 'into v) (= 2 (count args)) (vector-term? a))
       [:sq [:eapp [:elems a] [:elems (second args)]] :vector]
       :else (into [:call v] args))))
@@ -179,9 +179,7 @@
   [ctx env f args]
   (if-let [[x] (when-not (contains? env (:name f)) (constant ctx (:name f)))]
     (if (and (or (map? x) (set? x)) (<= 1 (count args) 2))
-      (into [:call 'get (if (set? x)
-                          (into [:call 'hash-set] (map t/lit (t/sort-printed x)))
-                          (t/value->term x))]
+      (into [:call 'get (t/value->term x)]
             args)
       (outside! (str "`" (:name f) "`")))
     (outside! (str "`" (:name f) "`"))))
@@ -264,7 +262,7 @@
   (cond (nil? v) t/tnil
         (and (seq? v) (empty? v)) [:sq t/enil :seq]
         (sequential? v) (t/value->term v)
-        (and (set? v) (every? scalar? v)) (into [:call 'hash-set] (map t/lit (t/sort-printed v)))
+        (and (set? v) (plain-data? v)) (t/value->term v)
         (and (map? v) (plain-data? v)) (t/value->term v)
         (coll? v) (outside! (str "the literal " (pr-str v)))
         :else [:lit v]))
@@ -279,9 +277,7 @@
         (call-head ctx env s)
         (outside! (str "`" s "` passed as a value"))
         :else (if-let [[x] (constant ctx s)]
-                (if (set? x)
-                  (into [:call 'hash-set] (map t/lit (t/sort-printed x)))
-                  (t/value->term x))
+                (t/value->term x)
                 (outside! (str "the name `" s "`")))))
 
 (defn- if-term [ctx env ast]

@@ -257,6 +257,13 @@
                            'vvec [['it] (list 'if '(== (CljM.clen it) 2) '(CljM.assoc v (CljM.hd it) (CljM.hd (CljM.tl it))) noneV)]
                            'vmap [['e2] '(CljM.assocAll v e2)]})]}))
    (chain-fold 'CljM.conjC '[[v CljM.V] [cs CljM.V]] OV (someV 'v) (bindV '(CljM.conj1 v h) ['v2] '(CljM.conjC v2 t)))
+   ;; a chain without the elements equal to x (none where equality is not decided)
+   (chain-fold 'CljM.removeC '[[x CljM.V] [cs CljM.V]] OV (someV vnil*)
+               (bindB '(CljM.keq x h) ['q] (list 'if 'q '(CljM.removeC x t) (bindV '(CljM.removeC x t) ['r] (someV (vcons* 'h 'r))))))
+   ;; (disj s x): a set without x, nil stays nil; on anything else Clojure throws
+   (defm 'CljM.disj1 '[[v CljM.V] [x CljM.V]] OV
+     (vm 'v OV noneV {'vnil [[] (someV vnil*)]
+                      'vset [['it] (bindV '(CljM.removeC x it) ['r] (someV (c 'vset 'r)))]}))
    ;; the keys of a chain of [k v] vectors are pairwise distinct (none: not pairs, or undecided)
    (chain-fold 'CljM.pairKeys '[[cs CljM.V]] OV (someV vnil*)
                (vm 'h OV noneV {'vvec [['it] (list 'if '(== (CljM.clen it) 2)

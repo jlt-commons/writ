@@ -12,7 +12,7 @@
             [writ.solve :as solve]
             [writ.work :as work]))
 
-(declare merge-values template amap-of merge-amaps seqv-of var-value fold unknown!)
+(declare merge-values template amap-of merge-amaps seqv-of var-value fold unknown! opaque?)
 
 (defn give-up! [why]
   (throw (ex-info (str "outside symbolic evaluation: " why) {:writ.prove.symbolic/outside why})))
@@ -201,6 +201,7 @@
                   (vec (concat (for [[g v] (:elems sa)] [(conj-f c g) v])
                                (for [[g v] (:elems sb)] [(conj-f [:not c] g) v]))))
          :distinct (and (:distinct sa) (:distinct sb))
+         :clj-set (and (:clj-set sa) (:clj-set sb))
          :elem (or (:elem sa) (:elem sb))}})
 
 (defn- merge-shaped
@@ -436,6 +437,29 @@
   "Give up on walking every entry of a record's value."
   [m what]
   (when (:rest m) (give-up! (str what " of a record, which may hold keys it does not name"))))
+
+(defn set-elems
+  "The guarded elements of set s, or nil when they are not known.  The
+  keys of a record's value (:closed-elems) are its named keys where it
+  holds no others: taken so only where walk! may note that."
+  [st s]
+  (or (:elems s)
+      (when (and (contains? s :closed-elems) (:walks @st))
+        (swap! st update :walks conj (:closed s))
+        (:closed-elems s))))
+
+(defn walk!
+  "Before walking every entry of map m: a record's value may hold keys it
+  does not name, so where the hypothesis or goal being evaluated takes
+  note (:walks, a set, in st), the walk is of the keys it names, and that
+  it holds no others (:none) is what it rests on: a hypothesis then says
+  its value only where that holds, and a goal asks for it too.  Elsewhere
+  the walk gives up, as open! does."
+  [st m what]
+  (when (:rest m)
+    (if (and (contains? m :none) (:walks @st))
+      (swap! st update :walks conj (:none m))
+      (open! m what))))
 
 (defn as-map
   "A map value, nil as the empty map; anything else is outside."
@@ -816,9 +840,46 @@
                [(if opt? (fresh! st :bool) true)
                 {:const (code! st k) :ctype :keyword}
                 (var-value st facts kt tenv v)]))
-   :rest (fresh! st :int)})
+   :rest (fresh! st :int)
+   ;; true when it holds no key it does not name: a walk of every entry
+   ;; is exact under it (walk!)
+   :none (fresh! st :bool)})
 
-(defn- set-var-value
+(defn- finite-literals
+  "The values of a type that has finitely many, each a literal: Bool, a
+  literal, or a choice of literals; nil for any other type."
+  [ty]
+  (cond (= 'Bool ty) [true false]
+        (kind/literal-type? ty) [ty]
+        (and (seq? ty) (= 'Or (first ty)) (next ty) (every? kind/literal-type? (rest ty))) (vec (distinct (rest ty)))
+        :else nil))
+
+(defn- literal-equal
+  "The formula for (= x l), l the value of a literal, x a value of any shape."
+  [x l]
+  (cond (opaque? x) (give-up! "comparing a value of type Any with a set's literal")
+        (contains? l :const) (if (and (contains? x :const) (or (nil? (:ctype x)) (= (:ctype x) (:ctype l))))
+                               [:= (:const x) (:const l)]
+                               false)
+        (contains? l :int) (if (contains? x :int) [:= (:int x) (:int l)] false)
+        (contains? l :bool) (if (contains? x :bool) [:iff (:bool x) (:bool l)] false)
+        (:nil l) (boolean (:nil x))
+        :else (give-up! "a set's literal")))
+
+(defn- literal-set-var-value
+  "A variable of type (Set T), T a type of finitely many literals: each of
+  them in it or not, a Boolean apiece, so a set of them is exactly the
+  values it may hold, and its count, its members and what it is after a
+  conj or a disj are all known."
+  [st ls]
+  (let [es (mapv (fn [l] [(fresh! st :bool) (lit-value st l)]) ls)]
+    {:set {:mem (fn [x] (into [:or false] (for [[g l] es] (conj-f g (literal-equal x l)))))
+           :elems es
+           :distinct true
+           :clj-set true
+           :elem (second (first es))}}))
+
+(defn- set-var-value*
   "A variable of type (Set T): a predicate the solver knows nothing about."
   [st ty tenv v]
   (let [tmpl (var-value st (atom []) (second ty) tenv v)
@@ -826,10 +887,19 @@
         p (fresh! st :pred)]
     (swap! st assoc-in [:decls p] [:pred n])
     {:set {:pred p
+           :clj-set true
            :mem (fn [x] (if-let [ts (flat x)]
                           (if (= n (count ts)) (into [:papp p] ts) false)
                           false))
            :elem tmpl}}))
+
+(defn- set-var-value
+  "A variable of type (Set T): a predicate the solver knows nothing about,
+  or, of finitely many literals, which of them it holds."
+  [st ty tenv v]
+  (if-let [ls (finite-literals (second ty))]
+    (literal-set-var-value st ls)
+    (set-var-value* st ty tenv v)))
 
 (defn- data-var-value
   "A variable of data type ty, one with no parameters: one of its
@@ -862,15 +932,22 @@
 
 (defn- or-var-value
   "A variable of type (Or A ...): a literal choice when its parts are
-  literals of one kind, else one of its parts, the solver choosing which."
+  literals of one kind, else one of its parts, the solver choosing which.
+  A part symbolic evaluation cannot hold makes it a value of type Any,
+  which takes in every value of the parts."
   [st facts ty tenv v]
   (let [as (rest ty)]
     (if (some (fn [p] (every? p as)) [integer? keyword? string?])
       (literal-choice st facts as)
       (let [gs (mapv (fn [_] (fresh! st :bool)) (butlast as))
-            guard (fn [i] (conj-f (get gs i true) (reduce conj-f true (map (fn [g] [:not g]) (take i gs)))))]
-        (union-of st (map-indexed (fn [i a] [(guard i) (if (kind/literal-type? a) (lit-value st a) (var-value st facts a tenv v))])
-                                  as))))))
+            guard (fn [i] (conj-f (get gs i true) (reduce conj-f true (map (fn [g] [:not g]) (take i gs)))))
+            parts (try (vec (map-indexed (fn [i a] [(guard i) (if (kind/literal-type? a) (lit-value st a) (var-value st facts a tenv v))])
+                                         as))
+                       (catch clojure.lang.ExceptionInfo e
+                         (if (:writ.prove.symbolic/outside (ex-data e)) nil (throw e))))]
+        (if parts
+          (union-of st parts)
+          (any-var-value st facts))))))
 
 (defn- headed-var-value
   "var-value, for a type `(Head ...)`: a tuple, a choice or an optional, or
@@ -900,6 +977,11 @@
     ;; it gives up
     (and (seq? ty) (= 'List (first ty)))
     {:opaque (fresh! st :int)}
+    ;; a map whose keys are of finitely many literals: each of them there or
+    ;; not, a Boolean apiece, with a value of its type; no other key
+    (and (seq? ty) (= 'Map (first ty)) (= 3 (count ty)) (finite-literals (second ty)))
+    {:map (vec (for [k (finite-literals (second ty))]
+                 [(fresh! st :bool) (lit-value st k) (var-value st facts (nth ty 2) tenv v)]))}
     ;; a map of unknown size: a base of its own
     (and (seq? ty) (or (and (= 'Map (first ty)) (= 3 (count ty))) (kind/index-type? ty)))
     (amap-of st {:id (symbol (str "%map" (:n (swap! st update :n inc)))) :args []} ty)
@@ -931,8 +1013,10 @@
       (contains? '#{Keyword String Char Symbol} ty)
       {:const (fresh! st :int) :ctype ('{Keyword :keyword String :string Char :char Symbol :symbol} ty)}
       (= 'Any ty) (any-var-value st facts)
-      ;; a record
-      (and (map? ty) (seq ty) (every? keyword? (keys ty)))
+      ;; a literal type holds its one value
+      (kind/literal-type? ty) (lit-value st ty)
+      ;; a record; {} names no key, so it is any map
+      (and (map? ty) (every? keyword? (keys ty)))
       (record-var-value st facts ty tenv v)
       :else (coll-var-value st facts ty tenv v))))
 
@@ -1065,6 +1149,8 @@
 
 (defn sequential-value? [st v]
   (cond (:vec v) true
+        ;; a seq drawn from a set -- a range, a filter, a map's keys -- is one; a set is not
+        (:set v) (not (:clj-set (:set v)))
         (contains? v :opaque) (unknown! st 'sequential? v :bool)
         :else false))
 

@@ -146,6 +146,35 @@
                                     ps)))
     tr))
 
+(def ^:private coll-makers
+  "The clojure.core fns whose value is always a Clojure collection, or nil, and never a map:
+  what they make, drawn from, is its items, as writ.spec.nondet/items takes them."
+  '#{set hash-set sorted-set vec vector keys vals filter filterv remove map mapv range distinct
+     sort sort-by concat disj})
+
+(defn- plain-coll-fn?
+  "Is f a (fn [..] body) whose value is always a Clojure collection that is no map: a set,
+  vector or seq literal, or a call of one of coll-makers?"
+  [f]
+  (and (seq? f) (= 'fn (first f)) (vector? (second f)) (= 3 (count f))
+       (let [b (nth f 2)]
+         (or (set? b) (vector? b)
+             (and (seq? b) (symbol? (first b))
+                  (contains? #{nil "clojure.core"} (namespace (first b)))
+                  (contains? coll-makers (symbol (name (first b)))))))))
+
+(defn items-form
+  "The form of the items a :with's set s, at value x with drawn the parameters drawn
+  before it, is drawn from, for a law to range over: a set given as the literal of its
+  items is its items; a set the state makes as a Clojure collection is that collection,
+  which every? and some read as they read its items in writ.spec.nondet's order; any other
+  is writ.spec.nondet/items of it."
+  [s x drawn]
+  (cond (and (seq? s) (= 'quote (first s))) s
+        (plain-coll-fn? s) (list s x drawn)
+        :else (let [s (if (and (seq? s) (= 'fn (first s))) (list s x drawn) s)]
+                (list 'writ.spec.nondet/items (list 'writ.spec.env-run/with-sets s)))))
+
 (defn transition-form
   "The body of env transition tr's obligation from value x: for every
   value of its parameters, drawn in turn, where its guard holds, what its
@@ -156,11 +185,6 @@
         body (list 'let ['in__1 after] (arrival 'in__1))
         body (if (:when tr) (list '=> (list (:when tr) x m) body) body)]
     (reduce (fn [inner [k f]]
-              (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get m k')]))
-                    s (if (and (seq? f) (= 'fn (first f))) (list f x drawn) f)]
-                (list 'every? (list 'fn [(get m k)] inner)
-                      ;; a set given as the literal of its items is its items
-                      (if (and (seq? s) (= 'quote (first s)))
-                        s
-                        (list 'writ.spec.nondet/items (list 'writ.spec.env-run/with-sets s))))))
+              (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get m k')]))]
+                (list 'every? (list 'fn [(get m k)] inner) (items-form f x drawn))))
             body (reverse (:with tr)))))

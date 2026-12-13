@@ -87,6 +87,17 @@ The manifest covers these parts of an end-to-end code claim:
   let the induction claim a transition system the code does not have.
   `outside-updates` reads the routing's fn when the spec names no `:entry`
   but writ finds a driver by its name; before, it read nothing then.
+  An event's `:with` set that names a constant def is written into each
+  obligation as the quoted literal of its items (`behaviour-env/resolved-sets`),
+  and one built by a plain collection fn of the state (`keys`, `disj`, `map`,
+  `filter` and the rest, `behaviour-env/items-form`) is read as that call,
+  so the obligation is over exactly the items the event draws. An obligation
+  states its carrier through `writ.spec.prove/erase-law`, which keeps a choice
+  of literals (`static/erase-keeping-choices`) where it erased it to `Any`
+  before, and the carrier's shape test reads an alias refinement with no
+  predicate of its own as its base (`interface/shape-test`), as the conform
+  check does; either narrows what the law is over only to values the spec's
+  types already admit.
   For a spec with `on` events and nothing in the target routing its steps,
   `writ.spec.event-basis` (pinned) gives the basis in place of the cap a
   spec with no `:entry` gets: the graph is the routing, and the verdict is
@@ -264,6 +275,24 @@ The manifest covers these parts of an end-to-end code claim:
   (`writ.prove.scheme/goal`), the binding taken inside a nested such
   `every?` and an `and` so they come apart too; each goal is the body at
   its item, as `every?` is true when the body is at each.
+  A set variable of a choice of literals, `(Set (Or :a :b :c))`, is one
+  Bool per literal, its element when it holds: each subset and no other
+  value; a map variable of literal keys, `(Map (Or :a :b) V)`, one guarded
+  entry per key. A set built by `hash-set`, `set`, `conj`, `disj`, `into`
+  or a literal is marked a Clojure set; two such sets are `=` when they
+  hold the same elements, and a set is never `=` to a seq or vector, nor
+  are two seqs whose order is not known (the `vals` of two maps), which
+  are compared only when both are known in order. `some` over a set is
+  any one of its truthy answers, picked by fresh Bools for each
+  evaluation, as the set's order is not known. `keys` and `vals` of a map
+  whose entries may all be absent are nil there, as `(keys {})` is; a
+  record type's value may hold keys it does not name, so reading all of
+  its keys, its count or its emptiness rests on `:none` (it holds no
+  others), which a hypothesis then states only where that holds and a
+  goal asks for. `zipmap` pairs a vector of keys with a vector of values
+  in order, and a set or vector of keys with `(repeat v)`. A def's value
+  is a constant of the prover when it is plain data: a scalar, or a
+  vector, seq, map or set of plain data.
   A sequential term carries its kind when it is known, as a part of the
   term rather than metadata, so terms that differ in kind are never one
   term to the rewriter's memo or a fact: `[:sq E :vector]` for a vector
@@ -323,7 +352,12 @@ The manifest covers these parts of an end-to-end code claim:
   namespace, gives that value (`laws/find-constant`). A choice of literals
   `(Or l1 … lk)` is k-1 Bool parameters and the value `(if c1 l1 … lk)`,
   which is each literal for some choice and nothing else; a choice of other
-  types the cases of each (`laws/cases`). A law over a few Bool parameters
+  types the cases of each (`laws/cases`). A set of such a choice,
+  `(Set (Or l1 … lk))` or `(Set Bool)` (through aliases), is k Bool
+  parameters and `#{}` with each li `conj`'d where ci holds: each subset
+  and no other set, in an order the model never claims. `disj` is
+  `CljM.disj1`: the set without the elements `=` to x, nil for nil, no
+  claim on anything else (Clojure throws). A law over a few Bool parameters
   alone is checked by `boundary/check-finite-conforms!`: the proof a
   `Bool.casesOn` on each and `Eq.refl` at each closed statement, which the
   kernel reduces, as `check-closed-conforms!` does the one of a closed law;

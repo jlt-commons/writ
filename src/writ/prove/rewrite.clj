@@ -362,8 +362,8 @@
       (int-term? ctx t)))
 
 (defn- kind-rule
-  "vector? and map? of a value whose kind is known: a sequential of known
-  kind, a map built as one, a set, or a value that is no collection.  A
+  "vector?, map? and set? of a value whose kind is known: a sequential of
+  known kind, a map built as one, a set, or a value that is no collection.  A
   sequential whose kind is not known -- the rest of a vector, a (List T)
   -- is left undecided."
   [ctx f [a :as args]]
@@ -377,6 +377,9 @@
                       :else nil)
         map? (cond (built-map? ctx a) [:lit true]
                    (or (= :sq (head a)) a-set? (not-a-collection? ctx a)) [:lit false]
+                   :else nil)
+        set? (cond a-set? [:lit true]
+                   (or (= :sq (head a)) (built-map? ctx a) (not-a-collection? ctx a)) [:lit false]
                    :else nil)))))
 
 (defn- apply-sum-rule
@@ -575,6 +578,7 @@
    'drop drop-rule
    'vector? kind-rule
    'map? kind-rule
+   'set? kind-rule
    'concat concat-rule
    'identity (fn [_ _ [a :as args]] (when (= 1 (count args)) a))
    'first first-rule
@@ -1180,10 +1184,10 @@
            ;; literals: an unrealised seq that throws once realised is no
            ;; value the model has
            (gen/fmap (fn [[f x]] [:call f x])
-                     (gen/tuple (gen/elements '[vector? map? str])
+                     (gen/tuple (gen/elements '[vector? map? set? str])
                                 (gen/one-of [leaf
                                              (gen/fmap (fn [[f x y]] [:call f x y])
-                                                       (gen/tuple (gen/elements '[list vector cons]) leaf leaf))
+                                                       (gen/tuple (gen/elements '[list vector cons hash-set]) leaf leaf))
                                              (gen/fmap (fn [[f x]] [:call f x])
                                                        (gen/tuple (gen/elements '[vec seq rest first]) leaf))])))])))))
 

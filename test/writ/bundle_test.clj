@@ -148,14 +148,15 @@
       (is (= :law-mismatch (:error v)) (pr-str v))
       (is (= 'alias/extra (get-in v [:detail :law])) (pr-str v)))))
 
-(deftest a-check-that-proves-nothing-makes-a-bundle-that-verifies
-  ;; calc-spec's laws are only tested: its bundle has no proof, and no
-  ;; context the proofs share
+(deftest a-check-that-proves-little-makes-a-bundle-that-verifies
+  ;; calc-spec proves one law (a number compiles to its push); the rest are only tested and
+  ;; carry no proof in the bundle
   (let [value (checked-bundle 'writ.spec-demo.calc-spec)
         v (bundle/verify value)]
-    (is (empty? (:laws value)))
+    (is (= '[a-number-is-pushed] (mapv :law (:laws value))))
     (is (:ok v) (pr-str v))
-    (is (every? #{:tested} (vals (:statuses v))) (pr-str v))))
+    (is (= :proved (get-in v [:statuses 'a-number-is-pushed])) (pr-str v))
+    (is (every? #{:tested} (vals (dissoc (:statuses v) 'a-number-is-pushed))) (pr-str v))))
 
 (deftest a-bundle-with-contracts-and-no-law-proved-replays-its-contracts
   ;; binders-spec proves its fns' contracts but none of its laws: the

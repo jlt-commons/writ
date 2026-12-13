@@ -83,17 +83,36 @@
       Or (let [ts (map #(st % v) (rest t))] (if (some true? ts) true (cons 'or ts)))
       nil)))
 
+(def ^:private max-alias-depth
+  "How deep shape-test reads refinements that are aliases before it leaves
+  the rest to conforms-in?: a type that names itself stops there."
+  8)
+
+(defn- alias-base
+  "The base of refinement t of spec spec-ns when t is an alias, a
+  refinement with no predicate and no builder of its own: a value is of t
+  exactly when it is of its base, as prop/conforms? reads it.  nil else."
+  [spec-ns t]
+  (when (symbol? t)
+    (let [r (some #(when (= (symbol (name t)) (:name %)) %) (:refines (get @registry spec-ns)))]
+      (when (and r (true? (:pred r)) (not (contains? r :build)))
+        (:base r)))))
+
 (defn shape-test
   "The test that the value form v has shape t, of spec spec-ns: true for
   Any; base types, map shapes, Opt, Vec, List, Set, Map, Tuple, Or and
-  literal types by clojure.core's predicates; anything else by
-  conforms-in?, at the spec's types."
+  literal types by clojure.core's predicates, and a refinement that is an
+  alias of one of these as its base is; anything else by conforms-in?, at
+  the spec's types."
   ([spec-ns t v] (shape-test spec-ns t v 1))
   ([spec-ns t v depth]
    (let [t (prop/plain t)
-         st #(shape-test spec-ns %1 %2 (inc depth))]
+         st #(shape-test spec-ns %1 %2 (inc depth))
+         base (when (<= depth max-alias-depth) (alias-base spec-ns t))]
      (or (cond
            (any?* t) true
+           ;; a refinement is read before a name of writ's, as conforms? reads it
+           base (shape-test spec-ns base v (inc depth))
            (and (symbol? t) (contains? base-tests t)) ((get base-tests t) v)
            (kind/literal-type? t) (list '= t v)
            (map? t) (map-shape-test st t v)

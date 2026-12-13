@@ -222,6 +222,13 @@
 
 ;; --- goals ------------------------------------------------------------------------
 
+(declare and-form?)
+
+(defn- and-parts
+  "Hypothesis h as the parts of the ands it is made of: each holds when h does."
+  [h]
+  (if (and-form? h) (concat (and-parts (nth h 1)) (and-parts (nth h 2))) [h]))
+
 (defn formula
   "{:formula :decls} saying that under hyps, goal g is truthy, for every
   value of the typed variables -- and, when opts has :total, that its
@@ -243,16 +250,28 @@
           ;; holds with it -- assuming less proves more -- and what a search
           ;; for a counterexample finds is run on the code before it is
           ;; believed
-          hs (vec (keep #(try (truth (ev st env %))
+          ;; a walk of every entry of a record's value is exact where it holds no
+          ;; key it does not name (value/walk!): a hypothesis says its value
+          ;; only there, and the goal asks for that too
+          walked (fn [f] (swap! st assoc :walks #{})
+                   (let [r (f) ws (:walks @st)]
+                     (swap! st assoc :walks nil)
+                     [r (sort-by pr-str ws)]))
+          hs (vec (keep #(try (let [[h ws] (walked (fn [] (truth (ev st env %))))]
+                                (if (seq ws) [:=> (into [:and] ws) h] h))
                               (catch clojure.lang.ExceptionInfo e
+                                (swap! st assoc :walks nil)
                                 (if (::outside (ex-data e)) nil (throw e))))
-                        hyps))
+                        ;; each part of an and on its own, so that one walk's
+                        ;; assumption is not made of the parts that need none
+                        (mapcat and-parts hyps)))
           ;; what the goal may assume when it prunes a branch
           _ (swap! st assoc :assumed (into (vec @facts) hs))
           ;; only what the goal throws on counts: a hypothesis that throws
           ;; is one the law does not assume
           _ (swap! st assoc :throws [])
-          goal (truth (ev st env g))
+          goal (let [[gl ws] (walked (fn [] (truth (ev st env g))))]
+                 (if (seq ws) (into [:and] (concat ws [gl])) gl))
           ;; the quantified facts, at the keys the formula reads
           _ (instantiate! st)
           throws (into [:or false] (:throws @st))

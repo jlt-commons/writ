@@ -2,17 +2,17 @@
   "The clojure.core fns symbolic evaluation runs on values: a handler each,
   by name, in handlers.  Those here run no term of their own; the ones
   that call back into evaluation are in writ.prove.symbolic.evaluate."
-  (:require [writ.prove.symbolic.value :refer [amap-store as-map as-view compare-int conj-f
+  (:require [writ.prove.symbolic.value :refer [alts amap-store as-map as-view compare-int conj-f
                                                define! fold fresh! give-up! guarded-elems
                                                int-of interval kind-is? lift lift2
                                                literal-ite? map-value? merge-values named!
                                                num-test one-if opaque-count opaque-rest
-                                               opaque? open! plus? ranks record-throw!
+                                               opaque? open! plus? ranks record-throw! set-elems walk!
                                                scale-ite seq-count seq-first seq-last seq-nth
                                                seq-of seq-rest sequential-value? through-defs
                                                throws! truth union-of unknown! unknown-value
                                                view-of view-step]]
-            [writ.prove.symbolic.coll :refer [amap-lookup apply-fn core-get equal exists! finite-set
+            [writ.prove.symbolic.coll :refer [amap-lookup apply-fn clj-set core-get equal exists! finite-set
                                               for-all! image map-assoc map-without member-of
                                               mlookup ordered run-steps same-key some-in!
                                               view-agg view-count]]))
@@ -163,16 +163,70 @@
 
 (defn- core-identity [_ _ [a]] a)
 
-(defn- core-hash-set [st _ args] (finite-set st (map (fn [x] [true x]) args) true))
+(defn- core-hash-set [st _ args] (clj-set (finite-set st (map (fn [x] [true x]) args) true)))
 
 (defn- core-set [st _ [a]]
-  (lift st (fn [x] (cond (:set x) {:set (assoc (:set x) :distinct true)}
-                         (as-view x)
-                         (let [v (as-view x)]
-                           {:set {:mem (fn [y] (exists! st v {:fn (fn [[e]] {:bool (equal st e y)})}))
-                                  :distinct true}})
-                         :else (finite-set st (map (fn [e] [true e]) (seq-of x)) true)))
+  (lift st (fn [x] (clj-set
+                     (cond (:set x) {:set (assoc (:set x) :distinct true)}
+                           (as-view x)
+                           (let [v (as-view x)]
+                             {:set {:mem (fn [y] (exists! st v {:fn (fn [[e]] {:bool (equal st e y)})}))
+                                    :distinct true}})
+                           :else (finite-set st (map (fn [e] [true e]) (seq-of x)) true))))
         a))
+
+(defn- core-set?
+  "set?: true of a Clojure set, false of a seq drawn from one and of any
+  other shape; of a value of type Any, a boolean the solver may choose."
+  [st _ [a]]
+  (lift st (fn [x] {:bool (cond (:set x) (boolean (:clj-set (:set x)))
+                                (opaque? x) (unknown! st 'set? x :bool)
+                                :else false)})
+        a))
+
+(defn- set-conj
+  "Set s with x in it."
+  [st s x]
+  {:set (cond-> (assoc s :mem (fn [e] [:or ((:mem s) e) (truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x))]))
+          (:elems s) (update :elems conj [true x])
+          true (update :elem #(or % x)))})
+
+(defn- set-disj
+  "Set s without x."
+  [st s x]
+  (let [differs (fn [e] [:not (truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x))])]
+    {:set (cond-> (assoc s :mem (fn [e] [:and ((:mem s) e) (differs e)]))
+            (:elems s) (update :elems (fn [es] (mapv (fn [[g e]] [(conj-f g (differs e)) e]) es))))}))
+
+(defn- core-conj
+  "conj onto a set, nil, a list or seq, a vector of known elements, or a
+  map of known entries; translation already reads conj onto a value known
+  to be a vector.  Other values are outside."
+  [st _ [a & xs :as args]]
+  (reduce
+    (fn [acc x]
+      (lift st (fn [c]
+                 (cond (and (:set c) (:clj-set (:set c))) (set-conj st (:set c) x)
+                       (:nil c) {:vec [x] :kind :seq}
+                       (and (:vec c) (= :vector (:kind c))) (update c :vec conj x)
+                       (and (:vec c) (= :seq (:kind c))) {:vec (into [x] (:vec c)) :kind :seq}
+                       :else (give-up! "conj onto a value not known to be a set, a seq or a vector")))
+            acc))
+    ;; (conj) is []
+    (if (seq args) a {:vec [] :kind :vector}) xs))
+
+(defn- core-disj
+  "disj from a set, or from nil, which stays nil; Clojure throws on any
+  other value, which is outside."
+  [st _ [a & xs]]
+  (reduce
+    (fn [acc x]
+      (lift st (fn [c]
+                 (cond (and (:set c) (:clj-set (:set c))) (set-disj st (:set c) x)
+                       (:nil c) c
+                       :else (give-up! "disj from a value not known to be a set")))
+            acc))
+    a xs))
 
 (defn- core-range
   "The integers from a up to b: a set by membership, its bounds kept, so
@@ -194,7 +248,7 @@
     (lift2 st (fn [x y]
                 (when-not (and (:set x) (:set y)) (give-up! "intersection of values that are not sets"))
                 (let [sx (:set x) sy (:set y)]
-                  {:set (cond-> {:mem (fn [e] [:and ((:mem sx) e) ((:mem sy) e)]) :distinct true}
+                  {:set (cond-> {:mem (fn [e] [:and ((:mem sx) e) ((:mem sy) e)]) :distinct true :clj-set true}
                           (and (:interval sx) (:interval sy))
                           (assoc :interval [[:max (first (:interval sx)) (first (:interval sy))]
                                             [:min (second (:interval sx)) (second (:interval sy))]]))}))
@@ -211,7 +265,8 @@
                   {:set {:mem (if (= 'set-union f)
                                 (fn [e] [:or ((:mem sx) e) ((:mem sy) e)])
                                 (fn [e] [:and ((:mem sx) e) [:not ((:mem sy) e)]]))
-                         :distinct true}}))
+                         :distinct true
+                         :clj-set true}}))
            a b)
     (give-up! (str (name f) " of other than two sets"))))
 
@@ -230,7 +285,8 @@
   "(into x y): y's elements added to set x, or a map's entries, filtered,
   into an empty map."
   [st x y]
-  (when-not (or (:set x)
+  ;; into a seq drawn from a set (a range, a filter) conjes onto a list, which is no set
+  (when-not (or (and (:set x) (:clj-set (:set x)))
                 ;; a map's entries, filtered, into an empty map
                 (and (= [] (:map x)) (:view y) (= :entries (:proj (:view y)))
                      (:amap (:src (:view y)))
@@ -243,6 +299,7 @@
       {:set {:mem (fn [e] [:or ((:mem sx) e) ((:mem sy) e)])
              :elems (when (and (:elems sx) (:elems sy)) (into (:elems sx) (:elems sy)))
              :distinct true
+             :clj-set (:clj-set sx)
              :elem (or (:elem sx) (:elem sy))}})))
 
 (defn- core-into [st _ [a b]]
@@ -425,7 +482,7 @@
     (some #(or (:amap %) (:mmap %)) [mm nn])
     {:mmap {:op :merge :a mm :b nn}}
     :else
-    (do (open! nn "merging in the entries")
+    (do (walk! st nn "merging in the entries")
         (reduce (fn [acc [p k v]] (map-assoc st acc k v p))
                 (as-map mm) (:map (as-map nn))))))
 
@@ -439,13 +496,33 @@
 (defn- core-repeat [_ _ [a :as args]]
   (if (= 1 (count args)) {:repeat a} (give-up! "repeat of a count")))
 
+(defn- zipped
+  "(zipmap ks vs) of keys whose elements are known: each key holding x
+  when vs repeats x, whatever their order; else the keys and values in
+  order, as many as the shorter has, a later key's value winning."
+  [st ks vs]
+  (cond
+    (contains? vs :repeat)
+    (let [es (cond (:vec ks) (mapv (fn [k] [true k]) (:vec ks))
+                   (:set ks) (set-elems st (:set ks))
+                   (:nil ks) []
+                   :else nil)]
+      (when es
+        (reduce (fn [m [g k]] (map-assoc st m k (:repeat vs) g)) {:map []} es)))
+    (and (:vec ks) (or (:vec vs) (:nil vs)))
+    (reduce (fn [m [k v]] (map-assoc st m k v true)) {:map []} (map vector (:vec ks) (:vec vs)))
+    (:nil ks) {:map []}
+    :else nil))
+
 ;; (zipmap (keys m) (repeat x)): m's keys, each holding x
 (defn- core-zipmap [st _ [a b]]
   (lift2 st (fn [ks vs]
               (let [{:keys [src proj steps]} (:view ks)]
-                (if (and (:view ks) (= :keys proj) (empty? steps) (:amap src) (contains? vs :repeat))
+                (cond
+                  (and (:view ks) (= :keys proj) (empty? steps) (:amap src) (contains? vs :repeat))
                   {:mmap {:op :keys-of :a src :x (:repeat vs)}}
-                  (give-up! "zipmap of other than a map's keys and one value"))))
+                  :else (or (zipped st ks vs)
+                            (give-up! "zipmap of keys whose elements are not known")))))
          a b))
 
 ;; two maps merged with f where both hold a key, read by lookup
@@ -458,18 +535,45 @@
            b c)
     (give-up! "merge-with of other than two maps")))
 
+(defn- or-nil-when-empty
+  "The keys or vals s of a map of guarded entries: nil where no entry is
+  there, as (keys {}) is."
+  [st s]
+  (let [gs (map first (:elems (:set s)))]
+    (cond (every? false? gs) {:nil true}
+          (some true? gs) s
+          :else (let [some-there (define! st :bool (into [:or false] gs))]
+                  (union-of st [[some-there s] [[:not some-there] {:nil true}]])))))
+
+(defn- record-keys
+  "The keys of record value m, which may hold keys it does not name: its
+  named keys where it holds no others (:none), else those and some more.
+  Membership says so; its elements, :closed-elems, are read only under
+  :none (set-elems); and nil when it holds none at all."
+  [st m]
+  (let [es (mapv (fn [[p k _]] [p k]) (:map m))
+        n (:none m)
+        named (:mem (:set (finite-set st es true)))
+        ks {:set {:mem (fn [x] [:or (named x) [:and [:not n] (unknown! st 'extra-key? [(:rest m) x] :bool)]])
+                  :closed-elems es :closed n :distinct true :elem (second (first es))}}
+        some-there (into [:or [:not n]] (map first es))]
+    (if (some true? (map first es))
+      ks
+      (let [c (define! st :bool some-there)]
+        (union-of st [[c ks] [[:not c] {:nil true}]])))))
+
 (defn- core-keys [st _ [a]]
   (lift st (fn [x] (if (:amap x) (view-of x :keys) (let [m (as-map x)]
-                                                      (open! m "the keys")
-                                                      (if (empty? (:map m)) {:nil true}
-                                                          (finite-set st (map (fn [[p k _]] [p k]) (:map m)) true)))))
+                                                      (if (and (:rest m) (contains? m :none))
+                                                        (record-keys st m)
+                                                        (do (open! m "the keys")
+                                                            (or-nil-when-empty st (finite-set st (map (fn [[p k _]] [p k]) (:map m)) true)))))))
         a))
 
 (defn- core-vals [st _ [a]]
   (lift st (fn [x] (if (:amap x) (view-of x :vals) (let [m (as-map x)]
-                                                      (open! m "the vals")
-                                                      (if (empty? (:map m)) {:nil true}
-                                                          (finite-set st (map (fn [[p _ v]] [p v]) (:map m)) false)))))
+                                                      (walk! st m "the vals")
+                                                      (or-nil-when-empty st (finite-set st (map (fn [[p _ v]] [p v]) (:map m)) false)))))
         a))
 
 (defn- core-distinct
@@ -533,6 +637,32 @@
 
 ;; some over a seq of known length: the first element's value that is
 ;; truthy, an if for each, nil when none is
+(defn- some-of-unordered
+  "(some f xs) for xs in an order not known, `answers` the [g v] of each element: element
+   present when g, f's answer v. The first truthy answer is any one of the truthy answers:
+   fresh f_i pick it, the i-th taken when it is truthy, no earlier one was taken, and f_i
+   holds or no later one is truthy, so exactly one is taken when any is, and each truthy
+   one is taken for some choice of the f_i. nil when none is. Each evaluation draws its own
+   f_i: a term the translation repeats (a let inlined) may pick differently in each copy,
+   which claims less, never more."
+  [st answers]
+  (let [ts (mapv (fn [[g v]] (define! st :bool (conj-f g (truth v)))) answers)
+        fs (mapv (fn [_] (fresh! st :bool)) answers)
+        n (count ts)
+        taken (mapv (fn [i]
+                      (let [later (reduce conj-f true (for [j (range (inc i) n)] [:not (ts j)]))]
+                        (define! st :bool
+                          (reduce conj-f (ts i)
+                                  (cons (if (true? later) true [:or (fs i) later])
+                                        (for [j (range i)] [:not [:and (ts j) (fs j)]]))))))
+                    (range n))
+        any (define! st :bool (into [:or false] ts))]
+    (union-of st (conj (vec (for [i (range n) [g x] (alts (second (nth answers i)))
+                                  :when (not (or (:nil x) (false? (:bool x))))]
+                              [(conj-f (taken i) (conj-f g (truth x)))
+                               (if (contains? x :bool) {:bool true} x)]))
+                       [[:not any] {:nil true}]))))
+
 (defn- core-some [st _ [a b]]
   (lift st (fn [xs]
              (cond
@@ -542,6 +672,10 @@
                                             (let [v (apply-fn st a [e])]
                                               (merge-values st (conj-f g (truth v)) v acc)))
                                           {:nil true} (reverse (guarded-elems xs)))
+               ;; a set's elements, in an order not known: the first truthy
+               ;; answer is some element's truthy answer, any one of them
+               (and (:set xs) (set-elems st (:set xs)))
+               (some-of-unordered st (for [[g e] (set-elems st (:set xs))] [g (apply-fn st a [e])]))
                :else (give-up! "some over a collection of unknown size")))
         b))
 
@@ -551,8 +685,12 @@
                (:nil xs) {:bool true}
                (or (:amap xs) (:seqv xs) (:view xs)) {:bool (for-all! st (as-view xs) a)}
                (:vec xs) {:bool (reduce conj-f true (map #(truth (apply-fn st a [%])) (:vec xs)))}
-               (and (:set xs) (:elems (:set xs)))
-               {:bool (reduce conj-f true (for [[g e] (:elems (:set xs))]
+               ;; a map's entries, each a [k v] vector, in no order every? needs
+               (:map xs) (do (walk! st xs "every entry")
+                             {:bool (reduce conj-f true (for [[p k v] (:map xs)]
+                                                          [:or [:not p] (truth (apply-fn st a [{:vec [k v] :kind :vector}]))]))})
+               (and (:set xs) (set-elems st (:set xs)))
+               {:bool (reduce conj-f true (for [[g e] (set-elems st (:set xs))]
                                             [:or [:not g] (truth (apply-fn st a [e]))]))}
                :else (give-up! "every? over a collection of unknown size")))
         b))
@@ -611,9 +749,12 @@
                {:bool [:not (exists! st (as-view x) {:fn (fn [_] {:bool true})})]}
                (:interval (:set x)) (let [[lo hi] (:interval (:set x))] {:bool [:<= hi lo]})
                (:set x)
-               (let [es (or (:elems (:set x)) (give-up! "whether a set of unknown size is empty"))]
+               (let [es (or (set-elems st (:set x)) (give-up! "whether a set of unknown size is empty"))]
                  {:bool [:not (into [:or false] (map first es))]})
                (opaque? x) {:bool [:= (opaque-count st x) 0]}
+               ;; a map of guarded entries: empty where none is there
+               (:map x) (do (walk! st x "whether it is empty")
+                            {:bool [:not (into [:or false] (map first (:map x)))]})
                :else {:bool (empty? (seq-of x))}))
         a))
 
@@ -623,7 +764,8 @@
   [st x]
   (if-let [[lo hi] (:interval (:set x))]
     {:int [:max 0 [:- hi lo]]}
-    (let [{:keys [elems distinct]} (:set x)]
+    (let [{:keys [distinct]} (:set x)
+          elems (set-elems st (:set x))]
       (when-not elems (give-up! "the count of a set of unknown size"))
       {:int (into [:+ 0]
                   (map-indexed
@@ -646,7 +788,7 @@
          (every? #(contains? #{:map :map-indexed} (first %)) (:steps (:view x))))
     {:int (seq-count (:src (:view x)))}
     (and (:view x) (:seqv (:src (:view x)))) {:int (view-agg st x :count)}
-    (:map x) (do (open! x "the count")
+    (:map x) (do (walk! st x "the count")
                  {:int (into [:+ 0] (map (fn [[p _ _]] [:ite p 1 0]) (:map x)))})
     (opaque? x) {:int (opaque-count st x)}
     (:set x) (set-count st x)
@@ -731,7 +873,7 @@
    'even? core-even?, 'odd? core-odd?, 'true? core-true?, 'false? core-true?,
    'identity core-identity, 'hash-set core-hash-set, 'set core-set, 'range core-range,
    'set-intersection core-intersection, 'set-union core-union, 'set-difference core-union,
-   'contains? core-contains?, 'into core-into, 'filter core-filter,
+   'contains? core-contains?, 'set? core-set?, 'conj core-conj, 'disj core-disj, 'into core-into, 'filter core-filter,
    'complement core-complement, 'comp core-comp, 'key core-key, 'val core-val,
    'keep core-keep, 'map core-map, 'mapcat core-map, 'map-indexed core-map-indexed,
    'list core-list, 'vector core-vector, 'vec core-vec, 'vector? core-vector?,

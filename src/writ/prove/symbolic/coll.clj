@@ -30,6 +30,12 @@
          :distinct distinct
          :elem (second (first elems))}})
 
+(defn clj-set
+  "Set value v as a Clojure set, which set? is true of: a :set value is
+  otherwise a seq drawn from one (a range, a filter, a map's keys)."
+  [v]
+  (assoc-in v [:set :clj-set] true))
+
 (defn ordered
   "A seq of guarded elements es, in order: each element there when its
   guard holds.  It compares with a seq as a seq does."
@@ -54,15 +60,53 @@
               [:or [:not (conj-f (conj-f (first (nth as i)) (first (nth bs j))) [:= (nth ra i) (nth rb j)])]
                (elems-equal st (second (nth as i)) (second (nth bs j)))]))))
 
+(defn- finite-sets-equal
+  "Two sets of known elements es and fs, as [guard v], are equal when each
+  holds every element of the other."
+  [st es fs]
+  (reduce conj-f true
+          (concat (for [[g e] es] [:or [:not g] (member-of st fs e)])
+                  (for [[g f] fs] [:or [:not g] (member-of st es f)]))))
+
+(defn- named-key?
+  "Is element value e one of the literal keys of ks, as [guard key]?"
+  [e ks]
+  (and (contains? e :const) (integer? (:const e))
+       (some (fn [[_ k]] (and (= (:const e) (:const k)) (= (:ctype e) (:ctype k)))) ks)))
+
+(defn- closed-equal
+  "Set of known elements es equal to the keys of a record's value, s (its
+  named keys :closed-elems, and others unless :closed holds): equal to its
+  named keys and holding no others.  When every element of es is a key it
+  names, a key it does not name is in it and not in es, so they are equal
+  exactly then; else, where it holds others, a boolean the solver may
+  choose."
+  [st a b es s]
+  (let [e (finite-sets-equal st es (:closed-elems s))
+        n (:closed s)]
+    (if (every? (fn [[_ x]] (named-key? x (:closed-elems s))) es)
+      (conj-f n e)
+      [:or (conj-f n e) [:and [:not n] (unknown! st '= [a b] :bool)]])))
+
 (defn- sets-equal
-  "Two sets are equal when an element the solver may choose freely is in
-  both or in neither."
+  "Two sets are equal when each holds every element of the other: of two
+  of known elements, element by element; of the keys of a record's value,
+  as closed-equal says; otherwise when an element the solver may choose
+  freely is in both or in neither.  A set is never equal to a seq drawn
+  from one, and two seqs of an order not known are not compared."
   [st a b]
-  (let [tmpl (or (:elem (:set a)) (:elem (:set b)))]
-    (if (nil? tmpl)
-      true
-      (let [x (fresh-like st tmpl)]
-        [:iff ((:mem (:set a)) x) ((:mem (:set b)) x)]))))
+  (let [sa (:set a) sb (:set b)
+        tmpl (or (:elem sa) (:elem sb))]
+    (cond
+      (not= (boolean (:clj-set sa)) (boolean (:clj-set sb))) false
+      (not (or (:clj-set sa) (and (:interval sa) (:interval sb))))
+      (give-up! "comparing two seqs of an order not known")
+      (and (:elems sa) (contains? sb :closed-elems)) (closed-equal st a b (:elems sa) sb)
+      (and (:elems sb) (contains? sa :closed-elems)) (closed-equal st b a (:elems sb) sa)
+      (and (:elems sa) (:elems sb)) (finite-sets-equal st (:elems sa) (:elems sb))
+      (nil? tmpl) true
+      :else (let [x (fresh-like st tmpl)]
+              [:iff ((:mem sa) x) ((:mem sb) x)]))))
 
 (defn- equal-same
   "The formula for (= a b) of two values of one shape sa."
@@ -528,7 +572,7 @@
   (cond (sequential? x) (let [vs (map #(from-concrete st %) x)]
                           (when (every? some? vs) {:vec (vec vs) :kind (if (vector? x) :vector :seq)}))
         (set? x) (let [vs (map #(from-concrete st %) x)]
-                   (when (every? some? vs) (finite-set st (map (fn [v] [true v]) vs) true)))
+                   (when (every? some? vs) (clj-set (finite-set st (map (fn [v] [true v]) vs) true))))
         (map? x) (let [es (map (fn [[k v]] [(from-concrete st k) (from-concrete st v)]) (sort-by (comp pr-str key) x))]
                    (when (every? #(every? some? %) es)
                      {:map (mapv (fn [[k v]] [true k v]) es)}))

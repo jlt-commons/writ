@@ -446,6 +446,24 @@
     (map? t) (into {} (map (fn [[k v]] [k (erase v refines)])) t)
     :else t))
 
+(defn erase-keeping-choices
+  "As erase, but a choice of types stays the choice of their erasures, so a
+  binder the prover ranges over is one of the types it names, and not Any:
+  a binder of the refinements' bases ranges over every value writ draws, and
+  no fewer."
+  [t refines]
+  (let [er #(erase-keeping-choices % refines)]
+    (cond
+      (and (symbol? t) (contains? refines (symbol (name t))))
+      (er (:base (get refines (symbol (name t)))))
+      (and (seq? t) (= 'Or (first t)))
+      (let [bs (distinct (map er (rest t)))]
+        (if (= 1 (count bs)) (first bs) (apply list 'Or bs)))
+      (seq? t) (apply list (map er t))
+      (vector? t) (mapv er t)
+      (map? t) (into {} (map (fn [[k v]] [k (er v)])) t)
+      :else t)))
+
 (defn- unbang
   "t with each ! type as the type it adds NaN to."
   [t]
