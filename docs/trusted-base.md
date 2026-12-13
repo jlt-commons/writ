@@ -547,6 +547,21 @@ entry, and `:require` is judged on writ's status alone. What a
   not proved, as the rest of the model. The model's `throws?` is about plain
   Clojure: a call that breaks a signature throws a writ error under writ, and
   the model counts it a throw; laws writ did not prove or test are not attempted.
+- **Maps of unknown order:** Clojure's `=` on maps ignores order, while `keys`,
+  `vals` and `seq` iterate in an order Clojure does not specify. The model's
+  `CljM.V.vumap` is a map whose entries are distinct keys in some chain order
+  the model does not claim; it comes from a map built from a seq of unknown
+  order (`(into {} #{…})`, `zipmap` of a set). `get`, `assoc`, `dissoc`,
+  `count`, `=`, `every?` and the like answer on it, since they read no order;
+  `keys`, `vals` and `seq` of it are a tainted seq, on which `first`, `nth`,
+  `vec` and the other order-observing ops answer `none`, so a law that reads the
+  order is not checked. A law binder `(Map (Or l…) T)`, keys finitely many
+  literals, is one case per choice of keys present, each built as `(into {}
+  (hash-set [l v] …))`: the case's map is a `vumap`, so the theorem holds in
+  every order. `zipmap` pairs keys and vals in their seq order: of two ordered
+  seqs it is modelled, of a set and `(repeat x)` (`CljM.V.vrep`, the infinite
+  lazy seq, read only by `take` and `zipmap`) every key gets x whatever the
+  order, and a set with any other vals is `none`.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the
@@ -560,8 +575,9 @@ entry, and `:require` is judged on writ's status alone. What a
   checked, but a wrong `some` in the model, or a wrong translation, would make a
   wrong law checked. The model's claims are about Jolt, not the JVM (Jolt's boxed
   arithmetic promotes past long range).
-- **Untrusted:** the tactics and the model's proof script, and the export
-  writer `writ.lean.export`. They only produce terms; the kernel checks them.
+- **Untrusted:** the tactics and the model's proof script, the proof by
+  reduction split at stuck decisions (`writ.lean.clj-model.split`), and the
+  export writer `writ.lean.export`. They only produce terms; the kernel checks them.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init

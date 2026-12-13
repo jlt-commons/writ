@@ -74,7 +74,7 @@
    :dynamic-var "A dynamic var or `var`: its value depends on the binding in force."
    :try-catch "`try`: catching would turn a no-claim into a value."
    :dispatch "Protocols, a multimethod not read as one fn from its namespace's source (writ.multi: methods elsewhere, a hierarchy, dispatch values that are not literals), and a raw `case*`: not modelled."
-   :lazy-infinite "An infinite sequence (`iterate`, `cycle`, `repeat`/`range` without a bound)."
+   :lazy-infinite "An infinite sequence (`iterate`, `cycle`, `range` without a bound). `(repeat x)` is modelled, though only `take` and `zipmap` read it."
    :regex "Regular expressions: not modelled."
    :eval "`eval` and reading code at runtime."
    :no-source "The function's source is not available: the law route reads a `defn` from its namespace's source file (a fn defined at the REPL, or in writ's own namespaces, has none); elsewhere define it with `defmodel` (writ.lean.clj-model.callees) or pass the fn form."
@@ -141,6 +141,7 @@
     'take {:fixed {2 "CljM.take"}} 'drop {:fixed {2 "CljM.drop"}}
     'get-in {:fixed {2 "CljM.getIn" 3 "CljM.getIn3"}} 'assoc-in {:fixed {3 "CljM.assocIn"}}
     'select-keys {:fixed {2 "CljM.selectKeys"}} 'find {:fixed {2 "CljM.findV"}}
+    'zipmap {:fixed {2 "CljM.zipmap"}} 'repeat {:fixed {1 "CljM.repeat" 2 "CljM.repeatN"}}
     'subs {:fixed {2 "CljM.subs" 3 "CljM.subs3"}} 'keyword {:fixed {1 "CljM.keyword" 2 "CljM.keyword2"}}
     'merge {:args "CljM.merge"} 'concat {:args "CljM.concat"} 'str {:args "CljM.str"}
     'max {:args "CljM.max"} 'min {:args "CljM.min"} 'hash-set {:args "CljM.hashSet"}

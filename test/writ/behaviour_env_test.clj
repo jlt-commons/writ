@@ -292,6 +292,18 @@
     (is (= :proved (get-in is ['counted :verdict])))
     (is (= :proved (get-in is ['keys-ok :verdict])))))
 
+(deftest quint-ballot-keys-inv-is-kernel-checked
+  ;; the votes map is a (Map (Or lits) Bool) case per literal key, and the vote step's
+  ;; obligations close by reduction split at the stuck Int tests (clj-model.split)
+  (let [r (spec/check 'writ.spec-demo.ballot-keys-inv-spec {:seed 42 :adequacy false :cache false :kernel true})
+        is (into {} (map (juxt :invariant identity)) (:invariants r))]
+    (doseq [i '[keys-ok counted]]
+      (is (= :proved (get-in is [i :verdict])) (pr-str (get is i)))
+      (is (= :kernel-checked (get-in is [i :kernel :status])) (pr-str (get is i))))
+    (doseq [l (:laws r) :when (str/includes? (str (:law l)) "#invariant:")
+            :when (str/includes? (str (:law l)) ":system:vote")]
+      (is (= :kernel-checked (get-in l [:kernel :status])) (str (:law l))))))
+
 (deftest an-event-the-induction-cannot-state-leaves-the-invariant-unproved
   (let [inv (get (invariants-of 'writ.spec-demo.ticker-inv-spec) 'non-negative)]
     (is (= :unproved (:verdict inv)) (pr-str inv))
