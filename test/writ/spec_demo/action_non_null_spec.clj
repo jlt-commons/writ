@@ -2,7 +2,7 @@
   "actionProperties.qnt's module nonNull: the value goes from None to 0 and up to 3,
   then stays.  staysNonNull holds; frozenOnceSetViolated does not.  At 3 quint's step
   leaves it as it is; writ's run ends there by :halt."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

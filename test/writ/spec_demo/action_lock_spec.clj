@@ -1,7 +1,7 @@
 (ns writ.spec-demo.action-lock-spec
   "actionProperties.qnt's module lock with step: a thread takes the lock only when it
   is free, so lockRelease holds."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

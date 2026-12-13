@@ -3,7 +3,7 @@
   takes one of its Transitions at a time.  validTransitions holds; neverBackToAViolated
   does not.  D has no transition (TLC, as quint runs it, does not check deadlock); writ's
   run ends there by :halt."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

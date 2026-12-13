@@ -5,7 +5,7 @@
   does not: World runs once and the behaviour stutters, unsafe, forever.  The two of
   []<><<Machine>>_x, a formula about steps that are taken infinitely often, writ does not
   state."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on fair temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

@@ -2,7 +2,7 @@
   "actionProperties.qnt's module creditsUnguarded: Accept does not check that the
   offer's source still owns the credit, so changeProp fails: a offers credit 1 to b and
   to c, c accepts, and b's stale offer then moves it from c to b."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

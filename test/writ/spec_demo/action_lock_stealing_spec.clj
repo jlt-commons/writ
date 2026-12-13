@@ -1,7 +1,7 @@
 (ns writ.spec-demo.action-lock-stealing-spec
   "actionProperties.qnt's module lock with --step=stealingStep: a thread may take the
   lock from another, so lockRelease fails."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

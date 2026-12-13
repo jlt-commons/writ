@@ -1,7 +1,7 @@
 (ns writ.spec-demo.action-client-queue-spec
   "actionProperties.qnt's module clientQueue with step: the current client changes only
   when its queue is empty, so stickyClient holds."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

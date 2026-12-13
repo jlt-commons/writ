@@ -2,7 +2,7 @@
   "actionProperties.qnt's module stickyFlag: n counts to 3 and the flag is set once n
   has been 1.  flagSticks holds; neverSetViolated does not.  Its step is disabled at 3;
   writ's run ends there by :halt."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

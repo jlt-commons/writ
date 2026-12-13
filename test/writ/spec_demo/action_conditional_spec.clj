@@ -2,7 +2,7 @@
   "actionProperties.qnt's module conditional: Machine steps x up while the kill
   switch is off, World sets x to 5 whatever it is, Toggle flips the switch.  lockstep and
   machineKeepsInv hold; killSwitchViolated and worldKeepsInvViolated do not."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

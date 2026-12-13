@@ -1,7 +1,7 @@
 (ns writ.spec-demo.action-server-status-spec
   "actionProperties.qnt's module serverStatus: Offline, Booting, Online, round again.
   noSkipBoot holds; neverOnlineViolated does not."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

@@ -1,7 +1,7 @@
 (ns writ.spec-demo.action-client-queue-impatient-spec
   "actionProperties.qnt's module clientQueue with --step=impatientStep: the client
   may switch at any time, so stickyClient fails."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

@@ -1,7 +1,7 @@
 (ns writ.spec-demo.action-concurrent-adversary-spec
   "actionProperties.qnt's module concurrentTransitions with --step=adversarialStep:
   an adversary moves any machine to any state, so machinesTransitions fails."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

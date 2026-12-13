@@ -15,7 +15,6 @@
             [writ.spec.liveness :as lv]
             [writ.spec.liveness-forms :as forms]
             [writ.spec.liveness-rank :as rank]
-            [writ.spec.model-check :as mc]
             [writ.trace :as trace]
             writ.spec-demo.action-conditional-transitions-spec
             writ.spec-demo.action-intro-spec

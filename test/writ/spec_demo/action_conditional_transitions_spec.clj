@@ -5,7 +5,7 @@
   inductive alone (at A with x at 3 the step to B leaves x as it is, a state no run
   reaches): its induction assumes the invariant that x is at most 0 at A and C, which
   is proved by its own."
-  (:require [writ.spec :refer [spec graph on ann fair temporal invariant]]
+  (:require [writ.spec :refer [spec graph on ann temporal invariant]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

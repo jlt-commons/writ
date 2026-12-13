@@ -2,7 +2,7 @@
   "actionProperties.qnt's module credits: a credit's owner changes only by an Accept
   of an offer of it, so changeProp holds; Accept checks that the offer's source still
   owns the credit."
-  (:require [writ.spec :refer [spec graph on ann fair temporal model-check]]
+  (:require [writ.spec :refer [spec graph on temporal model-check]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props

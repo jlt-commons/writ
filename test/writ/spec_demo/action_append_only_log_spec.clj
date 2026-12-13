@@ -2,7 +2,7 @@
   "actionProperties.qnt's module appendOnlyLog: the log grows to three entries.
   appendOnly holds; logFrozenViolated does not.  Its step is disabled at three (TLC, as
   quint runs it, does not check deadlock); writ's run ends there by :halt."
-  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props
