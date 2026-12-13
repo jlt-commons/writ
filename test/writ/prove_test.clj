@@ -646,8 +646,10 @@
 (deftest conj-onto-a-vector-adds-at-the-end
   (let [ctx {:types '{xs (List Int)}}]
     (is (= [:lit true] (norm ctx (lowered '[xs] '(= (conj (vec xs) 1) (concat xs [1]))))))
-    (is (thrown? clojure.lang.ExceptionInfo (lowered '[xs] '(conj xs 1)))
-        "onto a value not known to be a vector, conj is outside the model")))
+    (testing "onto a value not known to be a vector, conj is a call the rewriter does not
+              read as adding at the end (onto a list it adds at the front)"
+      (is (= [:call 'conj 'xs [:lit 1]] (lowered '[xs] '(conj xs 1))))
+      (is (not= [:lit true] (norm ctx (lowered '[xs] '(= (conj xs 1) (concat xs [1])))))))))
 
 (deftest a-seq-is-sequential
   (is (= [:lit true] (norm [:call 'sequential? [:sq [:econs [:lit 1] t/enil]]])))
