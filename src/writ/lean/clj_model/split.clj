@@ -293,37 +293,43 @@
     (by-fact st r fact)
     (split-decision st r d)))
 
+(defn- bool-in
+  "A Bool parameter of the branch that occurs in x, as its local, or nil."
+  [{:keys [bools]} x]
+  (some #(when (contains? bools %) (e/fvar %)) (fvar-ids x)))
+
+(defn- at-decision
+  "The stuck `r` blocked by the decision `d`: [:reduced r'] when the parameters in it do not
+  decide it (a count of a list whose elements hold them), r' with it reduced in place; else
+  [:proof p], a Bool parameter it reads split, failing that the decision itself."
+  [st r d]
+  (let [v (whnf-full st d)]
+    (cond (#{btrue bfalse} v) [:reduced (replace-term r d v)]
+          (bool-in st d) [:proof (split-bool st r (bool-in st d))]
+          (seq (fvar-ids d)) (let [d' (decision-normal st d)]
+                               [:proof (split-at st (if (= d d') r (replace-term r d d')) d')])
+          :else (fail! "a closed decision does not reduce"))))
+
 (defn- prove
   "A proof of `lhs = true` in the branch `st`."
   [st lhs]
   (when (neg? (swap! (:steps st) dec)) (fail! "past the step budget"))
-  (let [bools (:bools st)
-        bool-in (fn [x] (some #(when (contains? bools %) (e/fvar %)) (fvar-ids x)))]
-    (loop [r (whnf st lhs)]
-      (config/check-deadline!)
-      (cond
-        (= r btrue) (refl-bool btrue)
-        (= r bfalse) (e/app* (const "False.elim" [lvl/zero]) (eq-bool lhs btrue) (refute st))
-        :else
-        (let [[r blk bs] (expose st r)]
-          (cond
-            (and (e/fvar? blk) (contains? bools (e/fvar-id blk))) (split-bool st r blk)
-            (decide-app? blk)
-            ;; a decision the parameters in it do not decide (a count of a list whose
-            ;; elements hold them) is reduced where it is; else a Bool parameter it reads
-            ;; is split, and failing that the decision itself
-            (let [v (whnf-full st blk)]
-              (cond (#{btrue bfalse} v) (recur (whnf st (replace-term r blk v)))
-                    (bool-in blk) (split-bool st r (bool-in blk))
-                    (seq (fvar-ids blk))
-                    (let [d (decision-normal st blk)]
-                      (split-at st (if (= d blk) r (replace-term r blk d)) d))
-                    :else (fail! "a closed decision does not reduce")))
-            ;; stuck on something else (a match on a parameter of another type): the
-            ;; innermost Bool on the way to it
-            (and bs (bool-in bs)) (split-bool st r (bool-in bs))
-            (and bs (seq (fvar-ids bs))) (split-at st r bs)
-            :else (fail! "stuck on no Bool")))))))
+  (loop [r (whnf st lhs)]
+    (config/check-deadline!)
+    (cond
+      (= r btrue) (refl-bool btrue)
+      (= r bfalse) (e/app* (const "False.elim" [lvl/zero]) (eq-bool lhs btrue) (refute st))
+      :else
+      (let [[r blk bs] (expose st r)]
+        (cond
+          (and (e/fvar? blk) (contains? (:bools st) (e/fvar-id blk))) (split-bool st r blk)
+          (decide-app? blk) (let [[k x] (at-decision st r blk)]
+                              (if (= :reduced k) (recur (whnf st x)) x))
+          ;; stuck on something else (a match on a parameter of another type): the
+          ;; innermost Bool on the way to it
+          (and bs (bool-in st bs)) (split-bool st r (bool-in st bs))
+          (and bs (seq (fvar-ids bs))) (split-at st r bs)
+          :else (fail! "stuck on no Bool"))))))
 
 (defn proof
   "A proof term of `goal` (`∀ p…, lhs = true`, closed) by reduction and splits (see the
