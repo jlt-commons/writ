@@ -97,7 +97,27 @@ The manifest covers these parts of an end-to-end code claim:
   (`writ.spec.effects/effects-of`), or when the spec has vars. A driver it
   missed, or an effect it did not see, would let the proof claim a system
   the code is not; a step law it passed over would let a step give an
-  outcome the graph lacks. The verdicts of the induction, the model
+  outcome the graph lacks.
+  Both read only the target: a fn in another namespace calling the steps
+  in an order of its own, or changing a declared var between them, was
+  not seen. `writ.spec.step-callers` (pinned) reads the rest of the
+  project for it, and `routing-basis` holds the verdict back for every
+  routing (an `:entry`, a driver found by name, or none) when a fn outside
+  the target, not reached from the spec's driver, names a step or uses a
+  declared var other than by deref; when, where a driver routes the graph,
+  a fn of the target that neither the driver nor the steps reach calls a
+  step (a second driver); when a form that names the target
+  resolves a name at run time from anything but a quoted symbol; or when
+  a file naming the target cannot be read. It reads the deps.edn `:paths`
+  and the target's own source root, never loading a file, and leaves out
+  writ's own source root (`writ.run`, the sanctioned executor), the
+  writ.spec forms (`spec`, `graph`, `on`, the laws) of a namespace that
+  defines a spec with them (its other code is read), and test namespaces
+  outside the `:paths` (under `:paths`, one named like a test is read). A caller it missed would let the proof
+  claim a routing the code does not keep to; a file it reads only when its
+  text names the target's namespace (its last segment), so a name built
+  from pieces by code that never names it is outside what it can see.
+  The verdicts of the induction, the model
   check's certificate and a rank now take a law the kernel checked as
   proved though writ only tested it (its `:status` is unchanged), since
   the kernel's theorem is the law itself.

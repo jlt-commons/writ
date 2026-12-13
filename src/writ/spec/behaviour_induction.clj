@@ -48,6 +48,7 @@
             [writ.spec.behaviour-env :as benv]
             [writ.spec.env-run :as env-run]
             [writ.spec.event-basis :as event-basis]
+            [writ.spec.step-callers :as step-callers]
             [writ.spec.behaviour-graph :as bgraph :refer [nested? spec-of]]
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-run :as brun]
@@ -579,7 +580,8 @@
   a proof resting on it is about, for a spec the environment drives
   (writ.spec.event-basis): the routing laws of results; why the induction does not hold
   of the code (a law of them failed, a route writ cannot read, the driver updating a var
-  outside the steps); why it is at most tested.  A routing law the kernel checked is
+  outside the steps, code elsewhere in the project driving the steps or updating the vars,
+  writ.spec.step-callers); why it is at most tested.  A routing law the kernel checked is
   proved, though writ only tested it."
   [{:keys [e gname routing] :as ctx} results]
   (let [laws (vec (for [r results :when (routing-law? gname (:law r))]
@@ -599,7 +601,8 @@
                                  [(str "`" driver "` updates " (str/join ", " (map #(str "`" % "`") (sort ups)))
                                        " outside the steps, a change of the vars the graph has no transition for")])
                                (when-let [why (:unread outside)]
-                                 [(str "`" driver "` touches the vars outside the steps in a way writ cannot read: " why)])))
+                                 [(str "`" driver "` touches the vars outside the steps in a way writ cannot read: " why)])
+                               (step-callers/reasons e (:spec-ns ctx) driver)))
               :capped (vec (concat
                              (when (and (= :none (:kind routing)) (not event?))
                                [(str "the spec names no :entry, so that the code takes only the graph's transitions"
