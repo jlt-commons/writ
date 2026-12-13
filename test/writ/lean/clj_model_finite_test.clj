@@ -54,8 +54,10 @@
                                             (= false (get-in (assoc-in s [:active (get s :tpos)] false)
                                                              [:active (get s :tpos)])))))))
   (is (= :checked (check-reduced 'colour (list 'forall ['s T] '(contains? #{:white :black} ((get s :color) 1))))))
-  (is (not= :checked (check-reduced 'over-ints '(forall [n Int] (= n n))))
-      "a law over integers is left to the script, which these tests do not run")
+  (is (not= :checked (check-reduced 'over-strings '(forall [s String] (= s s))))
+      "a law over strings is left to the script, which these tests do not run")
+  ;; one over integers the split closes, omega refuting the branch where n = n is false
+  (is (= :checked (check-reduced 'over-ints '(forall [n Int] (= n n)))))
   (testing "and a law false at one of the values is not"
     (is (not= :checked (check-reduced 'colour-white (list 'forall ['s T] '(= :white ((get s :color) 0))))))
     (is (not= :checked (check-reduced 'not-all-passive (list 'forall ['s T] '(some true? (get s :active))))))))

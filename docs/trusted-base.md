@@ -398,7 +398,7 @@ The manifest covers these parts of an end-to-end code claim:
   theorem, but it can make a checked theorem say something other than the law
   (a wrong `some` in an op, a missed representation, a mistranslated form), and
   nothing checks that but the tests. The rest of `src/writ/lean/` is not
-  pinned: the proof producers (`.proof`, `.recursion`, `.lists` and the
+  pinned: the proof producers (`.proof`, `.recursion`, `.lists`, `.split` and the
   tactics) only make terms the kernel checks, `.reasons` only words why a law
   was not checked, and the elaborator's statements are held to the
   conformance statement of their model and codecs when a bundle is verified
