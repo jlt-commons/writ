@@ -18,9 +18,12 @@
         :else (and (= :event k) (= (:event a) ev))))
 
 (defn enabled?
-  "Is ⟨a⟩_v enabled at node n of g: a step of a from n to another state?"
+  "Is ⟨a⟩_v enabled at node n of g: a step of a from n to another state?  Where g keeps
+  the moves of each state before a restriction (:enabled-succ, writ.spec.action/restrict),
+  any of them enables it."
   [g a n]
-  (boolean (some (fn [{:keys [to label]}] (and (not= to n) (takes? a label))) (get-in g [:succ n]))))
+  (boolean (some (fn [{:keys [to label]}] (and (not= to n) (takes? a label)))
+                 (get-in g [(if (:enabled-succ g) :enabled-succ :succ) n]))))
 
 
 ;; --- strongly connected components and fair ones -------------------------------------------

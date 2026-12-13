@@ -1,0 +1,247 @@
+(ns writ.spec.action-proof
+  "An action property's proof, [][A]_v (writ.spec.action), by induction over the
+  transitions, as an invariant's is (writ.spec.behaviour-induction, #104): a law per
+  transition over the code, and the kernel's check that the laws make □[A]_v hold of
+  every behaviour (writ.lean.action).
+
+  The transitions are the ones an invariant's induction reads (each edge of a step's
+  code, each event of an `on`), each law ranging over the type of the position it starts
+  from (an ann, :in, or for an outcome in :out its type in :out), the region:
+
+    g#temporal:n:keep:tr    from the region, the transition reaches a value of the
+                            type of the position it goes to (T)
+    g#temporal:n:act:tr     from the region, every way the transition goes reaches a
+                            state out of the region, or one the step to which meets
+                            A, or leaves the view as it was
+
+  The region is T, the types, which the keep laws carry from the first state on, and J,
+  the invariants :invariant names, assumed of every state: each must be proved itself
+  (by induction or by a model check's certificate), as a ranking's region is.  A stutter
+  keeps the state, so it needs no law.  The property is :proved only when every law is,
+  the routing laws the transitions rest on are (the basis an invariant's induction has),
+  the region's invariants are, and the kernel has checked the composition.  What writ
+  cannot state leaves it :unproved, with the reason: a fork, a join or a nested spec, a
+  position with no type, an event drawn from an infinite set, a spec with vars.
+
+  A spec that asks for a model check proves it by the reachable set R instead
+  (writ.spec.action-model): R closed under every transition and each step from R
+  meeting [A]_v, the same system with R for T."
+  (:require [clojure.string :as str]
+            [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-env :as benv]
+            [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.behaviour-induction :as induction]
+            [writ.spec.interface :as iface]))
+
+(defn- outs-of [e] (vec (sort-by str (distinct (for [[_ edges] (:behaviour-graph e), [_ t] edges :when (keyword? t)] t)))))
+
+(defn positions
+  "The positions of e's states: every step but a join's, the first first, then the
+  outcomes in :out."
+  [e]
+  (into (induction/positions e) (outs-of e)))
+
+(defn carrier
+  "The type the values at position pos range over, or nil."
+  [{:keys [e] :as ctx} pos]
+  (if (keyword? pos) (get (:out e) pos) (induction/carrier-of ctx pos)))
+
+(defn transitions
+  "ctx's spec's transitions, an event's constant sets as the literals of their items."
+  [ctx]
+  (mapv #(benv/resolved-sets (:spec-ns ctx) %) (induction/transitions ctx)))
+
+(defn- conj-form [ts]
+  (let [ts (remove true? ts)]
+    (cond (some false? ts) false
+          :else (case (count ts) 0 true 1 (first ts) (cons 'and ts)))))
+
+(defn region
+  "The region property p assumes, as fns of a position and a value's form: T, the value
+  has the position's type, and J, it meets the invariants :invariant names there."
+  [{:keys [e spec-ns] :as ctx} p]
+  (let [invs (keep (fn [n] (some #(when (= n (:name %)) %) (induction/invariants e))) (:invariants p))]
+    {:T (fn [pos x] (let [t (carrier ctx pos)]
+                      (if (iface/any?* t) true (iface/shape-test spec-ns t x))))
+     :J (fn [pos x] (conj-form (for [inv invs, pr (induction/preds-at inv pos)] (bh/apply-pred pr [x] 1))))}))
+
+(defn ok-form
+  "The test that the step from value `in` at position from to value x' at to meets
+  [A]_v of action property f: the view the same, or A."
+  [{:keys [act keep]} from to x']
+  (let [same (cond (nil? keep) (if (= from to) (list '= 'in x') false)
+                   (vector? keep) (conj-form (for [k keep] (list '= (list 'get 'in k) (list 'get x' k))))
+                   :else (list '= (bh/apply-pred keep ['in] 1) (bh/apply-pred keep [x'] 1)))
+        a (list 'boolean (bh/apply-pred act ['in x'] 2))]
+    (if (false? same) a (list 'or same a))))
+
+(defn run-form
+  "Every way transition tr goes from `in` reaches a state arrival holds of."
+  [ctx tr arrival]
+  (if (= :env (:kind tr))
+    (benv/transition-form tr 'in arrival)
+    (bh/run-hops [(bh/outcome-hop ctx (:from tr) (:o tr))] 'in arrival :all 1)))
+
+(defn unstated
+  "Why the induction for an action property of ctx's spec cannot be stated over
+  positions ps and transitions ts."
+  [{:keys [e] :as ctx} ps ts]
+  (vec (distinct
+         (concat
+           (when (seq (:behaviour-vars e)) ["a spec with vars: events and steps over vars are not transitions here"])
+           (for [tr ts :when (contains? #{:fork :join :nested} (:kind tr))]
+             (str "`" (:from tr) "`'s " (name (:kind tr)) " is no single transition the induction follows"))
+           (for [tr ts :when (= :env (:kind tr)) :let [why (benv/transition-unstated e tr)] :when why] why)
+           (for [pos ps :when (nil? (carrier ctx pos))]
+             (if (keyword? pos)
+               (str "the outcome " pos " has no type in :out to range over")
+               (str "step `" pos "` has no type its values range over (give it an ann of one parameter)")))))))
+
+(defn- law
+  "The law of p's obligation id, over the values at position pos."
+  [{:keys [e gname] :as ctx} p id pos body spec-only?]
+  (cond-> {:name (symbol (str gname "#temporal:" (:name p) ":" id))
+           :oid (str "behaviour." gname ".temporal." (:name p) "." (str/replace id ":" "."))
+           :prop (bgraph/with-mapped-calls e (list 'forall ['in (carrier ctx pos)] body))
+           :explain (str "an obligation of `" (:name p) "`'s induction, " id)
+           ;; a transition that cannot fire from the region is one it need not follow
+           :vacuous-ok true}
+    spec-only? (assoc :guard-law true :step-of gname :spec-fact true)))
+
+(defn- under [h body] (if (true? h) body (list '=> h body)))
+
+(defn- keep-law [ctx p {:keys [T J]} tr]
+  (let [{:keys [from to]} tr]
+    (if (true? (T to 'x))
+      (law ctx p (str "keep:" (:id tr)) from true true)
+      (law ctx p (str "keep:" (:id tr)) from (under (J from 'in) (run-form ctx tr #(T to %)))
+           ;; an event with no code keeps the value: a fact of the types alone
+           (and (= :env (:kind tr)) (nil? (:by tr)))))))
+
+(defn- act-law [ctx p {:keys [T J]} tr]
+  (let [{:keys [from to]} tr
+        f (:formula p)
+        arrival (fn [x'] (list 'or (list 'not (conj-form [(T to x') (J to x')])) (ok-form f from to x')))]
+    (law ctx p (str "act:" (:id tr)) from (under (J from 'in) (run-form ctx tr arrival))
+         ;; an event with no code keeps the value: a fact of A and the types alone
+         (and (= :env (:kind tr)) (nil? (:by tr))))))
+
+(defn plan
+  "The induction of action property p of ctx's spec: {:ps :ts :whole? :code? :laws
+  [law] :unstated [why]}, or nil for a property that is no [][A]_v."
+  [{:keys [e] :as ctx} p]
+  (when (= :always-action (get-in p [:formula :kind]))
+    (let [ps (positions e)
+          ts (transitions ctx)
+          why (unstated ctx ps ts)
+          sh (region ctx p)]
+      {:ps ps :ts (mapv #(select-keys % [:from :to]) ts)
+       :whole? (nil? (get-in p [:formula :keep]))
+       :code? (boolean (some #(not= :env (:kind %)) ts))
+       :laws (if (seq why) [] (vec (concat (map #(keep-law ctx p sh %) ts) (map #(act-law ctx p sh %) ts))))
+       :unstated why})))
+
+;; --- what the check makes of it ----------------------------------------------------------------
+
+(defn- proved?
+  "Is law result r proved: by writ, or by the kernel though writ only tested it?"
+  [r]
+  (or (contains? #{:proved :evaluated} (:status r)) (= :kernel-checked (get-in r [:kernel :status]))))
+
+(defn law-reasons
+  "Why law results rs (nil for one that did not run) do not prove the property."
+  [rs]
+  (let [failed (filter #(and (= :failed (:status %)) (not (:no-hypothesis %))) rs)
+        undecided (remove #(or (nil? %) (contains? #{:proved :evaluated :tested} (:status %)) (some #{%} failed)) rs)
+        missing (count (filter nil? rs))]
+    (concat
+      (for [r failed] (str "the obligation " (:law r) " fails"))
+      (for [r undecided] (str (:law r) " is not decided"))
+      (when (pos? missing) [(str missing " of the obligations did not run")])
+      (when (and (seq rs) (empty? failed) (empty? undecided) (zero? missing) (not-every? proved? rs))
+        [(str "the obligations are tested, not proved: " (str/join ", " (map :law (remove proved? rs))))]))))
+
+(defn kernel-system
+  "The kernel's check of the composition: {:status :kernel-checked :theorem ..} or
+  {:status :not-checked :reason ..}."
+  [e p {:keys [ps ts whole?]}]
+  (try
+    ((requiring-resolve 'writ.lean.clj-model.laws/ensure-session!))
+    (assoc ((requiring-resolve 'writ.lean.action/spec-system!) (str (:target e) "." (:name p)) ps ts whole?)
+           :status :kernel-checked)
+    (catch Throwable t {:status :not-checked :reason (ex-message t)})))
+
+(defn region-reasons
+  "Why the invariants p's region assumes do not hold of every reachable state for
+  certain."
+  [{:keys [invariant-verdicts]} p]
+  (for [i (:invariants p)
+        :let [v (get invariant-verdicts i)]
+        :when (not= :proved v)]
+    (str "the region's invariant `" i "` is " (if v (name v) "not checked") ", not proved")))
+
+(defn broken?
+  "Did the search's law result fail on a value, a run that breaks the property?  A law
+  that threw (a type writ cannot generate values of, say) failed with no counterexample,
+  which is no verdict."
+  [r]
+  (and (= :failed (:status r)) (seq (:counterexample r)) (not (:error r))))
+
+(defn verdict
+  "The verdict from the search's law result and the kernel's check, given the reasons
+  the proof does not stand."
+  [search kernel reasons]
+  (cond (broken? search) :violated
+        (and (empty? reasons) (= :kernel-checked (:status kernel))) :proved
+        (contains? #{:tested :proved} (:status search)) :tested
+        :else :unproved))
+
+(defn summary
+  "What action property p of ctx's spec came to, given the check's results by law
+  name, the routing basis and, from writ.spec.liveness, the search's law name."
+  [{:keys [e] :as ctx} p by-name basis search-law]
+  (let [search (get by-name search-law)
+        pl (plan ctx p)
+        rs (map #(get by-name (:name %)) (:laws pl))
+        basis (update (if (:code? pl) basis (assoc basis :laws [] :capped []))
+                      :unproved into (region-reasons ctx p))
+        pre (vec (concat (:unstated pl) (law-reasons rs) (:unproved basis) (:capped basis)))
+        kernel (when (empty? pre) (kernel-system e p pl))
+        reasons (cond-> pre
+                  (and kernel (not= :kernel-checked (:status kernel)))
+                  (conj (str "the kernel did not check the composition: " (:reason kernel))))
+        v (verdict search kernel reasons)]
+    (cond-> {:property (:name p) :formula (:form p) :verdict v :route :induction
+             :search search-law
+             :obligations (vec (for [[l r] (map vector (:laws pl) rs)]
+                                 (cond-> {:law (:name l) :status (:status r)}
+                                   (:kernel r) (assoc :kernel (get-in r [:kernel :status])))))
+             :reasons (if (= :proved v) [] reasons)
+             :routing (select-keys basis [:laws :capped :about])}
+      kernel (assoc :kernel kernel))))
+
+(defn verdict-text [{:keys [property formula verdict obligations reasons kernel routing route]}]
+  (str "  temporal `" property "` " (pr-str formula) ": "
+       (case verdict
+         :proved (str "proved by " (if (= :model-check route) "the reachable set's certificate, " "induction over the transitions, ")
+                      (count obligations) " obligations proved"
+                      (when (and (seq obligations) (every? #(= :kernel-checked (:kernel %)) obligations))
+                        " and kernel-checked")
+                      " and the composition kernel-checked (" (:theorem kernel) ")"
+                      (when (:about routing) (str "\n    proved " (:about routing))))
+         :tested "no step the search reached from each input breaks it: tested, not proved"
+         :violated "broken by a step (the law's run)"
+         :unproved "unproved")
+       (when (and (seq reasons) (not= :violated verdict))
+         (str "\n    " (if (= :tested verdict) "not proved: " "") (str/join "; " reasons)))))
+
+(defn spec-laws
+  "The laws of the action properties of ctx's spec e."
+  [ctx e]
+  (mapcat #(:laws (plan ctx %)) (:behaviour-temporals e)))
+
+(defn results-of
+  "The summary of action property p, its :text among its keys."
+  [ctx p by-name basis search-law]
+  (let [s (summary ctx p by-name basis search-law)]
+    (assoc s :text (verdict-text s))))
