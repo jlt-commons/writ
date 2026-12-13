@@ -1044,9 +1044,16 @@
   "In a behaviour spec, a property of its behaviours under its fairness, as a TLA+ or
   quint `temporal`: (eventually p), (leads-to p q), (infinitely-often p) or (always p);
   p a step, an outcome in :out, (fn [v] ..) of the value, (e pred), (or ..), (and ..),
-  (not ..) or (enabled a).  Searched over every state from each input: a fair lasso that
-  breaks it is a failure, shown as the lasso; none within the bounds is tested, never
-  proved.  Options: :fair [[:weak a] ..], fairness this property alone assumes; :rank, a
+  (not ..) or (enabled a).  Or an action property, TLA+'s [][A]_v, quint's
+  always(A.orKeep(v)): (always-action (fn [s s'] ..) :keep [:k ..]), every step either
+  meets A, of its state before and after, or leaves the view, the value's entries under
+  those keys (or (fn [s] ..) of it; the whole state without :keep), as it was; and
+  (=> (eventually (always-action ..)) (eventually p)) or (.. (infinitely-often p))
+  (writ.spec.action).  Searched over every state from each input: a fair lasso that
+  breaks it is a failure, shown as the lasso, or for an action property the run to the
+  step that breaks it; none within the bounds is tested.  An action property is proved
+  by induction over the transitions, or by a model check's reachable set, with :invariant
+  its region as a rank's.  Options: :fair [[:weak a] ..], fairness this property alone assumes; :rank, a
   ranking, (fn [v] nat) or {step (fn [v] nat)}, that every step keeps or lowers and a
   fair step lowers until q, its obligations laws and its composition checked by the
   kernel (writ.lean.temporal); :within, the region the rank stays in; :via, the fair

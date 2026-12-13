@@ -25,6 +25,9 @@
     (always (=> p (always q)))  no cycle: the first state where q fails at or after p
     (eventually (always q))     every state, the loop to visit a ¬q one
     (leads-to R q)        as infinitely-often, the loop to visit each premise r of R
+    (always-action A)     no cycle: the first step, breadth first, that breaks [A]_v
+    ◇□[A]_v → ◇p, → □◇p   a fair lasso whose loop's steps meet [A]_v and states are ¬p
+                          (writ.spec.action)
 
   Tarjan's search, from those roots in the order breadth-first search reaches them, each
   state's actions in their order and the stutter last, completes the components; the

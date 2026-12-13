@@ -1354,6 +1354,32 @@ assumes:
   position with no type, no fairness, or several and no `:via`. The rank
   ranges over every value of a position's type, not only reachable ones.
 
+An action property, TLA+'s `[][A]_v` (quint's `always(A.orKeep(v))`),
+relates each step's state before to its state after:
+
+```clojure
+;; quint's ewd840 NeverChangeColor, [](color' = color)_vars
+(temporal never-change-color
+  (always-action (fn [s t] (= (:color t) (:color s))) :keep [:active :color :tpos :tcolor]))
+```
+
+- Every step meets A, or leaves the view as it was (a stutter). The view
+  is the value's entries under `:keep`'s keys, or `(fn [s] ..)` of the
+  value; without `:keep` it is the whole state, the position and the
+  value. A is `(fn [s s'] ..)` or a fn's name; an outcome in `:out` is
+  read by the value the run ended with.
+- `g#temporal:name` searches for a step that breaks it, fairness aside;
+  the law's run ends with that step, its two states in `:meta :breaks`.
+- It is proved by induction: `g#temporal:name:keep:t` (the step keeps
+  the type) and `:act:t` (from the type, and the invariants `:invariant`
+  names, the step meets `[A]_v`) per transition, and the kernel's check of
+  the composition (`writ.lean.action`). A spec with `model-check` proves
+  it by the reachable set instead, `g#model:temporal:name:t`.
+- `(=> (eventually (always-action A ..)) (eventually p))`, or with
+  `(infinitely-often p)`, is a liveness property with `◇□[A]_v` as its
+  premise: a fair lasso whose loop takes only steps that meet `[A]_v`
+  breaks it. It is searched, not proved.
+
 ### Running the graph: writ.run
 
 `writ.run` is an executor for code that would rather not write routing.

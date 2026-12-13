@@ -118,6 +118,12 @@
   for a fair lasso (Tarjan SCCs, Emerson-Lei for strong fairness) and
   reports it as a `writ.trace` with `:loop`. With `:rank`, each obligation of
   Quint's `wf1_inv` and `leads_to_by_rank` is a law the kernel composes. (#105)
+- `(temporal n (always-action (fn [s s'] ..) :keep [:k ..]))` states an action
+  property, TLA+'s `[][A]_v`: every step meets A or leaves the view as it was.
+  The search reports the run to the first step that breaks it. It is proved by
+  induction, a `keep:` and an `act:` law per transition, or by a model check's
+  reachable set, and the kernel checks the composition (`writ.lean.action`).
+  `(=> (eventually (always-action ..)) (eventually p))` is searched too.
 
 ### Running and recording
 
