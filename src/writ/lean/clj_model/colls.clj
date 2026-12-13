@@ -10,7 +10,8 @@
    seq (first, nth, reduce, vec, a vector or list built from it, str, `=` against a sequential)
    are none; order-free uses (count, empty?, set, sort, every?, frequencies, into a set) answer.
    A map built from a tainted source has an unknown insertion order: with 2 to 8 entries it is
-   none (it would be an array map whose order the model cannot state).
+   a `vumap` (an array map whose order the model does not state), on which only order-free
+   uses answer.
    `hash-map` builds a hash map, so it answers only with 0 or 9+ entries. A small hash map
    passed in from outside is outside the model's domain (a map passed in is encoded in its iteration order).
 
@@ -103,10 +104,12 @@
    (defm 'CljM.elems '[[v CljM.V]] OV
      (vm 'v OV noneV {'vnil [[] (someV vnil*)] 'vlist [['it] (someV 'it)] 'vlseq [['o 'it] (someV 'it)]
                       'vvec [['it] (someV 'it)] 'vmap [['e] (someV '(CljM.entriesC e))] 'vset [['it] (someV 'it)]
+                      'vumap [['e] (someV '(CljM.entriesC e))]
                       'vstr [['s] (list 'if '(CljM.bmpL (String.toList s)) (someV '(CljM.charsC (String.toList s))) noneV)]}))
    ;; is the iteration order known? (a hash map or hash set of 2+ elements, or a tainted seq: no)
    (defm 'CljM.ord '[[v CljM.V]] 'Bool
-     (vm 'v 'Bool true {'vlseq [['o 'it] 'o] 'vmap [['e] '(<= (CljM.clen e) 8)] 'vset [['it] '(<= (CljM.clen it) 1)]}))
+     (vm 'v 'Bool true {'vlseq [['o 'it] 'o] 'vmap [['e] '(<= (CljM.clen e) 8)] 'vset [['it] '(<= (CljM.clen it) 1)]
+                        'vumap [['e] '(<= (CljM.clen e) 1)]}))
    (defm 'CljM.oelems '[[v CljM.V]] OV (list 'if '(CljM.ord v) '(CljM.elems v) noneV))
    ;; a sequential's elements (nth works on it): nil, list, vector, ordered seq, BMP string
    (defm 'CljM.selems '[[v CljM.V]] OV
@@ -124,6 +127,9 @@
            (list 'succ '[j] (vm 'cs 'CljM.V vnil* {'vcons [['h 't] (vcons* 'h '(CljM.takeC j t))]}))))
    (defm 'CljM.dropC '[[n Nat] [cs CljM.V]] 'CljM.V
      (list 'match-as 'n 'Nat 'CljM.V '(zero cs) (list 'succ '[j] '(CljM.dropC j (CljM.tl cs)))))
+   ;; n copies of x
+   (defm 'CljM.repC '[[n Nat] [x CljM.V]] 'CljM.V
+     (list 'match-as 'n 'Nat 'CljM.V (list 'zero vnil*) (list 'succ '[j] (vcons* 'x '(CljM.repC j x)))))
    (defm 'CljM.rangeC '[[i Int] [step Int] [n Nat]] 'CljM.V
      (list 'match-as 'n 'Nat 'CljM.V (list 'zero vnil*) (list 'succ '[j] (vcons* (c 'vlong 'i) '(CljM.rangeC (+ i step) step j)))))
    ;; membership by hashed-key equivalence (as a hash set / map lookup): none = undecided
@@ -140,9 +146,10 @@
    (defm 'CljM.dedupO '[[o Bool] [cs CljM.V]] OV
      (bindV '(CljM.dedupC cs CljM.V.vnil) ['r]
             (list 'if '(Bool.or o (== (CljM.clen r) (CljM.clen cs))) (someV 'r) noneV)))
-   ;; map entries built from a source of order `o`: an array map (2-8 entries) needs a known order
+   ;; map entries built from a source of order `o`: an array map (2-8 entries) of an unknown
+   ;; order is a map whose order the model does not claim (`vumap`)
    (defm 'CljM.mapOk '[[o Bool] [e CljM.V]] OV
-     (list 'if '(Bool.or o (Bool.or (<= (CljM.clen e) 1) (<= 9 (CljM.clen e)))) (someV (c 'vmap 'e)) noneV))
+     (list 'if '(Bool.or o (Bool.or (<= (CljM.clen e) 1) (<= 9 (CljM.clen e)))) (someV (c 'vmap 'e)) (someV (c 'vumap 'e))))
    ;; structural equality of scalars (false for anything else): agreement of unordered results
    (defm 'CljM.same '[[a CljM.V] [b CljM.V]] 'Bool
      (vm 'a 'Bool false {'vnil [[] '(CljM.isNil b)]
@@ -177,7 +184,7 @@
    (defm 'CljM.last '[[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (someV '(CljM.lastC it))))
    ;; a string is empty or not whatever its code points, though its elements past the BMP are no claim
    (defm 'CljM.emptyQ '[[v CljM.V]] OV
-     (vm 'v OV (bindV '(CljM.elems v) ['it] (boolV '(CljM.isNil it))) {'vstr [['s] (boolV '(== s ""))]}))
+     (vm 'v OV (bindV '(CljM.elems v) ['it] (boolV '(CljM.isNil it))) {'vstr [['s] (boolV '(== s ""))] 'vrep [['x] (boolV false)]}))
    ;; nth: an index is read as an int (no claim outside int range or for a double); maps and
    ;; sets throw; nil gives nil (or the default)
    (defm 'CljM.nthAt ['[it CljM.V] '[k CljM.V] ['d OV]] OV
@@ -202,19 +209,25 @@
    ;; keys/vals of any empty seqable are nil; of a non-empty non-map they throw
    (defm 'CljM.keys '[[m CljM.V]] OV
      (vm 'm OV (bindV '(CljM.elems m) ['it] (list 'if '(CljM.isNil it) (someV vnil*) noneV))
-         {'vmap [['e] (list 'if '(CljM.isNil e) (someV vnil*) (someV '(CljM.mkSeq (<= (CljM.clen e) 8) (CljM.keysC e))))]}))
+         {'vmap [['e] (list 'if '(CljM.isNil e) (someV vnil*) (someV '(CljM.mkSeq (<= (CljM.clen e) 8) (CljM.keysC e))))]
+          'vumap [['e] (list 'if '(CljM.isNil e) (someV vnil*) (someV '(CljM.mkSeq false (CljM.keysC e))))]}))
    (defm 'CljM.vals '[[m CljM.V]] OV
      (vm 'm OV (bindV '(CljM.elems m) ['it] (list 'if '(CljM.isNil it) (someV vnil*) noneV))
-         {'vmap [['e] (list 'if '(CljM.isNil e) (someV vnil*) (someV '(CljM.mkSeq (<= (CljM.clen e) 8) (CljM.valsC e))))]}))
+         {'vmap [['e] (list 'if '(CljM.isNil e) (someV vnil*) (someV '(CljM.mkSeq (<= (CljM.clen e) 8) (CljM.valsC e))))]
+          'vumap [['e] (list 'if '(CljM.isNil e) (someV vnil*) (someV '(CljM.mkSeq false (CljM.valsC e))))]}))
    ;; take/drop: lazy seqs; of a hash-ordered seq only the whole or nothing is known.
    ;; drop on a vector (clojure.lang.IDrop) is () when nothing remains; on another seq it may
    ;; be () or an empty lazy seq: no claim
+   ;; of (repeat x), a prefix of n copies (at most 100000, as range)
    (defm 'CljM.take '[[n CljM.V] [v CljM.V]] OV
      (bindI '(CljM.longOf n) ['i]
-            (bindV '(CljM.elems v) ['it]
-                   (list 'if '(<= i 0) (someV (c 'vlseq true vnil*))
-                         (list 'if '(<= (Int.ofNat (CljM.clen it)) i) (someV '(CljM.mkSeq (CljM.ord v) it))
-                               (list 'if '(CljM.ord v) (someV (c 'vlseq true '(CljM.takeC (Int.toNat i) it))) noneV))))))
+            (vm 'v OV
+                (bindV '(CljM.elems v) ['it]
+                       (list 'if '(<= i 0) (someV (c 'vlseq true vnil*))
+                             (list 'if '(<= (Int.ofNat (CljM.clen it)) i) (someV '(CljM.mkSeq (CljM.ord v) it))
+                                   (list 'if '(CljM.ord v) (someV (c 'vlseq true '(CljM.takeC (Int.toNat i) it))) noneV))))
+                {'vrep [['x] (list 'if '(<= i 0) (someV (c 'vlseq true vnil*))
+                                   (list 'if '(< 100000 i) noneV (someV (c 'vlseq true '(CljM.repC (Int.toNat i) x)))))]})))
    (defm 'CljM.drop '[[n CljM.V] [v CljM.V]] OV
      ;; IDrop takes an int: a count outside int range throws there (no claim anywhere)
      (bindI '(CljM.intOf n) ['i]
@@ -225,8 +238,17 @@
                           ['r]
                           (list 'if '(CljM.isNil (CljM.items r))
                                 (vm 'v OV (someV 'r) {'vvec [['x] (someV (c 'vlist vnil*))] 'vlseq [['o 'x] noneV]
-                                                      'vmap [['e] (list 'if '(<= (CljM.clen e) 8) (someV (c 'vlist vnil*)) (someV 'r))]})
+                                                      'vmap [['e] (list 'if '(<= (CljM.clen e) 8) (someV (c 'vlist vnil*)) (someV 'r))]
+                                                      ;; an array map or a hash map: () or an empty lazy seq
+                                                      'vumap [['e] (list 'if '(<= 9 (CljM.clen e)) (someV 'r) noneV)]})
                                 (someV 'r))))))
+   ;; (repeat x): an infinite lazy seq, which the model takes only a prefix of (take, zipmap);
+   ;; (repeat n x): n copies, () when n is not positive (at most 100000, as range)
+   (defm 'CljM.repeat '[[x CljM.V]] OV (someV (c 'vrep 'x)))
+   (defm 'CljM.repeatN '[[n CljM.V] [x CljM.V]] OV
+     (bindI '(CljM.longOf n) ['i]
+            (list 'if '(<= i 0) (someV (c 'vlist vnil*))
+                  (list 'if '(< 100000 i) noneV (someV (c 'vlseq true '(CljM.repC (Int.toNat i) x)))))))
    (defm 'CljM.rangeN '[[i Int] [j Int] [k Int]] 'Nat
      '(Nat.div (+ (Int.natAbs (- j i)) (- (Int.natAbs k) 1)) (Int.natAbs k)))
    (defm 'CljM.range '[[a CljM.V] [b CljM.V] [s CljM.V]] OV
@@ -255,7 +277,14 @@
           'vmap [['e] (vm 'x OV noneV
                           {'vnil [[] (someV 'v)]
                            'vvec [['it] (list 'if '(== (CljM.clen it) 2) '(CljM.assoc v (CljM.hd it) (CljM.hd (CljM.tl it))) noneV)]
-                           'vmap [['e2] '(CljM.assocAll v e2)]})]}))
+                           'vmap [['e2] '(CljM.assocAll v e2)]
+                           ;; its new keys go last in an order the model does not know
+                           'vumap [['e2] (bindV '(CljM.assocAll v e2) ['r] '(CljM.mapOk (CljM.ord x) (CljM.items r)))]})]
+          'vumap [['e] (vm 'x OV noneV
+                           {'vnil [[] (someV 'v)]
+                            'vvec [['it] (list 'if '(== (CljM.clen it) 2) '(CljM.assoc v (CljM.hd it) (CljM.hd (CljM.tl it))) noneV)]
+                            'vmap [['e2] '(CljM.assocAll v e2)]
+                            'vumap [['e2] '(CljM.assocAll v e2)]})]}))
    (chain-fold 'CljM.conjC '[[v CljM.V] [cs CljM.V]] OV (someV 'v) (bindV '(CljM.conj1 v h) ['v2] '(CljM.conjC v2 t)))
    ;; a chain without the elements equal to x (none where equality is not decided)
    (chain-fold 'CljM.removeC '[[x CljM.V] [cs CljM.V]] OV (someV vnil*)
@@ -274,7 +303,8 @@
                   (vm 'to OV noneV
                       {'vset [['e] (bindV '(CljM.dedupO false it) ['u] '(CljM.conjC to u))]
                        'vmap [['e] (bindV '(CljM.pairKeys it) ['ks] (bindV '(CljM.dedupO false ks) ['u]
-                                                                           (bindV '(CljM.conjC to it) ['r] '(CljM.mapOk false (CljM.items r)))))]}))))
+                                                                           (bindV '(CljM.conjC to it) ['r] '(CljM.mapOk false (CljM.items r)))))]
+                       'vumap [['e] (bindV '(CljM.pairKeys it) ['ks] (bindV '(CljM.dedupO false ks) ['u] '(CljM.conjC to it)))]}))))
    (chain-fold 'CljM.anyTruthy '[[cs CljM.V]] 'Bool false '(Bool.or (CljM.truthy h) (CljM.anyTruthy t)))
    (chain-fold 'CljM.mergeC '[[acc CljM.V] [cs CljM.V]] OV (someV 'acc)
                (bindV (list 'CljM.conj1 (list 'if '(CljM.truthy acc) 'acc (c 'vmap vnil*)) 'h) ['a2] '(CljM.mergeC a2 t)))
@@ -294,6 +324,7 @@
      (vm 'm OV noneV
          {'vnil [[] (someV vnil*)]
           'vmap [['e] '(CljM.findEC k e)]
+          'vumap [['e] '(CljM.findEC k e)]
           'vvec [['it] (vm 'k OV (someV vnil*)
                            {'vlong [['i] (list 'if '(CljM.inInt i)
                                                (list 'if '(Bool.and (<= 0 i) (< i (Int.ofNat (CljM.clen it))))
@@ -313,6 +344,7 @@
 ;; does (get m k) find k? (as a V boolean; none where get's answer is not modelled)
    (defm 'CljM.has '[[m CljM.V] [k CljM.V]] OV
      (vm 'm OV (boolV false) {'vmap [['e] '(CljM.containsQ m k)] 'vset [['e] '(CljM.containsQ m k)]
+                              'vumap [['e] '(CljM.containsQ m k)]
                               'vvec [['it] '(CljM.containsQ m k)]
                               'vstr [['s] (vm 'k OV (boolV false) {'vlong [['i] noneV] 'vdouble [['f] noneV]})]
                               'vcons [['h 't] noneV] 'ventry [['x 'y 'z] noneV]}))
@@ -338,7 +370,25 @@
                                                                             (someV (c 'ventry 'k 'y 'r2))))]}))
    (defm 'CljM.updateVals [['m 'CljM.V] ['f F1]] OV
      (vm 'm OV noneV {'vnil [[] (someV (c 'vmap vnil*))]
-                      'vmap [['e] (bindV '(CljM.updValsC f e) ['r] (someV (c 'vmap 'r)))]}))])
+                      'vmap [['e] (bindV '(CljM.updValsC f e) ['r] (someV (c 'vmap 'r)))]
+                      'vumap [['e] (bindV '(CljM.updValsC f e) ['r] (someV (c 'vumap 'r)))]}))
+   ;; (zipmap ks vs): assoc each key of ks to the value of vs in the same place, until either
+   ;; runs out. Of (repeat x) every value is x: any order of ks gives the same map, built in
+   ;; ks's order (one the model does not claim when ks's is unknown). Otherwise both orders
+   ;; must be known, or one side empty: which key meets which value would depend on them.
+   (chain-fold 'CljM.zipConstC '[[x CljM.V] [acc CljM.V] [cs CljM.V]] OV (someV 'acc)
+               (bindV '(CljM.assoc acc h x) ['a2] '(CljM.zipConstC x a2 t)))
+   (defm 'CljM.zipPairC '[[acc CljM.V] [ks CljM.V] [vs CljM.V]] OV
+     (vm 'ks OV (someV 'acc)
+         {'vcons [['h 't] (vm 'vs OV (someV 'acc)
+                              {'vcons [['h2 't2] (bindV '(CljM.assoc acc h h2) ['a2] '(CljM.zipPairC a2 t t2))]})]}))
+   (defm 'CljM.zipmap '[[ks CljM.V] [vs CljM.V]] OV
+     (bindV '(CljM.elems ks) ['it]
+            (vm 'vs OV
+                (bindV '(CljM.elems vs) ['ws]
+                       (list 'if '(Bool.or (CljM.isNil it) (CljM.isNil ws)) (someV (c 'vmap vnil*))
+                             (list 'if '(Bool.and (CljM.ord ks) (CljM.ord vs)) (list 'CljM.zipPairC (c 'vmap vnil*) 'it 'ws) noneV)))
+                {'vrep [['x] (bindV (list 'CljM.zipConstC 'x (c 'vmap vnil*) 'it) ['r] '(CljM.mapOk (CljM.ord ks) (CljM.items r)))]})))])
 
 ;; ── Higher-order functions ──────────────────────────────────────────────────────────────
 
@@ -522,7 +572,7 @@
 ;; ── Predicates and invocation ───────────────────────────────────────────────────────────
 
 (def ^:private misc-forms
-  [(m/pred 'CljM.seqQ '{vlist [[it] true] vlseq [[o it] true]})
+  [(m/pred 'CljM.seqQ '{vlist [[it] true] vlseq [[o it] true] vrep [[x] true]})
    (m/pred 'CljM.listQ '{vlist [[it] true]})
    (m/pred 'CljM.mapEntryQ '{vment [[k w] true]})
    (m/pred 'CljM.recordQ '{vrec [[t e] true]})
@@ -540,10 +590,12 @@
      (vm 'v OV (someV vnil*) {'vcons [['h 't] noneV] 'ventry [['k 'w 'r] noneV]
                               'vlist [['it] (someV (c 'vlist vnil*))] 'vlseq [['o 'it] (someV (c 'vlist vnil*))]
                               'vvec [['it] (someV (c 'vvec vnil*))] 'vmap [['it] (someV (c 'vmap vnil*))]
-                              'vset [['it] (someV (c 'vset vnil*))] 'vment [['k 'w] (someV vnil*)]}))
+                              'vset [['it] (someV (c 'vset vnil*))] 'vment [['k 'w] (someV vnil*)]
+                              'vumap [['it] (someV (c 'vmap vnil*))] 'vrep [['x] (someV (c 'vlist vnil*))]}))
    (m/pred 'CljM.setQ '{vset [[it] true]})
-   (m/pred 'CljM.collQ '{vlist [[it] true] vlseq [[o it] true] vvec [[it] true] vmap [[it] true] vset [[it] true]})
-   (m/pred 'CljM.sequentialQ '{vlist [[it] true] vlseq [[o it] true] vvec [[it] true]})
+   (m/pred 'CljM.collQ '{vlist [[it] true] vlseq [[o it] true] vvec [[it] true] vmap [[it] true] vset [[it] true]
+                         vumap [[it] true] vrep [[x] true]})
+   (m/pred 'CljM.sequentialQ '{vlist [[it] true] vlseq [[o it] true] vvec [[it] true] vrep [[x] true]})
    (m/pred 'CljM.booleanQ '{vbool [[b] true]})
    (m/pred 'CljM.symbolQ '{vsym [[s] true]})
    (m/pred 'CljM.charQ '{vchar [[x] true]})
@@ -556,13 +608,13 @@
    ;; look the argument up, a vector indexes (throwing out of range)
    (defm 'CljM.invoke '[[f CljM.V] [x CljM.V]] OV
      (vm 'f OV noneV {'vkw [['s] '(CljM.get x f)] 'vsym [['s] '(CljM.get x f)]
-                      'vmap [['e] '(CljM.get f x)] 'vset [['e] '(CljM.get f x)]
+                      'vmap [['e] '(CljM.get f x)] 'vset [['e] '(CljM.get f x)] 'vumap [['e] '(CljM.get f x)]
                       'vvec [['it] (list 'CljM.nthAt 'it 'x noneV)]}))
    ;; case: the value against a group of literal tests, by hashed-key equality (case* hashes)
    (defm 'CljM.caseIn '[[x CljM.V] [cs CljM.V]] OV (bindB '(CljM.memC x cs) ['q] (boolV 'q)))
    (defm 'CljM.invoke3 '[[f CljM.V] [x CljM.V] [d CljM.V]] OV
      (vm 'f OV noneV {'vkw [['s] '(CljM.get3 x f d)] 'vsym [['s] '(CljM.get3 x f d)]
-                      'vmap [['e] '(CljM.get3 f x d)]}))])
+                      'vmap [['e] '(CljM.get3 f x d)] 'vumap [['e] '(CljM.get3 f x d)]}))])
 
 (defn model-forms
   "The G2 model forms, in dependency order (after writ.lean.clj-model's G1 forms)."

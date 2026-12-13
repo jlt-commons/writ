@@ -35,11 +35,11 @@
 ;; ── The model ───────────────────────────────────────────────────────────────────────────
 
 (deftest constructors-are-fixed
-  (is (= 17 (count m/ctors)))
-  (is (= '[vnil vbool vlong vdouble vchar vstr vkw vsym vcons ventry vlist vlseq vvec vmap vset vment vrec]
+  (is (= 19 (count m/ctors)))
+  (is (= '[vnil vbool vlong vdouble vchar vstr vkw vsym vcons ventry vlist vlseq vvec vmap vset vment vrec vumap vrep]
          (mapv first m/ctors))
       "append-only: every exhaustive match depends on this order")
-  (is (= 17 (count (:ctors (s/lookup "CljM.V"))))))
+  (is (= 19 (count (:ctors (s/lookup "CljM.V"))))))
 
 (deftest ops-in-the-kernel
   (doseq [[k args expected]
@@ -123,7 +123,7 @@
           '[[(fn [x] (mapcat inc x)) :higher-order] [(fn [x] (let [[a & b c] x] a)) :destructuring] [(fn [x] (let [a/b x] a)) :destructuring]
             [(fn [x] (println x) x) :multi-form-body]
             [(fn [x] (Math/abs x)) :interop] [(fn [x] (.length x)) :interop] [(fn [x] Long/MAX_VALUE) :interop]
-            [(fn f [a b c d e g h i j] (f a b c d e g h i j)) :recursion] [(fn [x] (self x)) :recursion] [(fn [x] (zipmap x x)) :unmodelled-fn]
+            [(fn f [a b c d e g h i j] (f a b c d e g h i j)) :recursion] [(fn [x] (self x)) :recursion] [(fn [x] (interleave x x)) :unmodelled-fn]
             [(fn [x] (swap! x inc)) :mutable-state] [(fn [x] (try x (catch Exception e nil))) :try-catch]
             [(fn [x] (print-method x nil)) :dispatch] [(fn ([x] x) ([x y] y)) :multi-arity] [(fn [x] (re-find #"a" x)) :regex]
             [(fn [x] (iterate inc x)) :lazy-infinite] [(fn [x] (eval x)) :eval] [(fn [x] *out*) :dynamic-var]
@@ -182,7 +182,7 @@
     (is (proves? '(= String (not-a-string -1) "") '[(rfl)]))))
 
 (deftest an-untranslatable-source-is-refused-at-definition
-  (let [data (try (b/define-modelled! 'bad-model '[x :- Int] 'Int '(fn [x] (zipmap x x)) this-ns) nil
+  (let [data (try (b/define-modelled! 'bad-model '[x :- Int] 'Int '(fn [x] (interleave x x)) this-ns) nil
                   (catch clojure.lang.ExceptionInfo ex (ex-data ex)))]
     (is (= :unmodelled-fn (:reason data)))))
 

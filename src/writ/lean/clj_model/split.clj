@@ -1,40 +1,48 @@
 (ns writ.lean.clj-model.split
-  "A conformance statement `∀ ps, lhs = true` over Bool and Int parameters, proved by
-  reduction and case splits on what blocks it, the kernel checking the whole term.
+  "A conformance proof by reduction, split where it is stuck.
 
-  The left side is put in weak head normal form, a decision about a parameter
-  (`Decidable.decide p inst`, p reading one) left folded.  If that is `true` the leaf is
-  `Eq.refl true` (the kernel reduces the left side to check it, as `decide` leaves a
-  closed Bool equation to the kernel).  Else the term is stuck, and the major premise that
-  blocks it is found (`expose`):
+  A law's conformance statement `∀ p…, Option.isSome (Option.bind (law.clj (enc p)…) decBool)
+  = true` (writ.lean.clj-model.boundary) is reduced with its parameters free: whnf, a
+  decision about a parameter (`Decidable.decide p inst`, p reading one) left folded.  A
+  branch that reduces to `true` is closed by `Eq.refl` (the kernel reduces the left side to
+  check it, as `decide` leaves a closed Bool equation to the kernel).  Else the term is
+  stuck, and the major premise that blocks it is found (`expose`):
   - a Bool parameter `c`: `Bool.casesOn (motive := fun c => r[c] = true) c P_false P_true`,
-    each branch the same search on `r` with `c` a constructor (check-finite-conforms!'s
-    proof, taken one blocking parameter at a time, so only the cases the model reads are
-    split);
+    each branch the same search with `c` a constructor (check-finite-conforms!'s proof,
+    taken one blocking parameter at a time, so only the cases the model reads are split);
   - a decision: reduced in place when the parameters in it do not decide it (a count of a
     list whose elements hold them); else a Bool parameter it reads is split; else, over the
-    Int parameters, its Int operands are reduced to numerals where they have one, and its
-    Bool generalised, `Bool.casesOn (motive := fun b => decide p inst = b → r[b] = true)
+    Int parameters, its Int operands are reduced to numerals where they have one and its
+    Bool cased, `Bool.casesOn (motive := fun b => decide p inst = b → r[b] = true)
     (decide p inst) (fun h => P_false) (fun h => P_true) rfl` (Lean's `generalize h :
-    decide p = b` then `cases b`), each branch keeping `h`.  Met again in that branch it is
-    rewritten by its `h` (`h ▸`), not split again.
-  A leaf where the left side is `false` is closed by `False.elim` of omega's proof that
-  the branch's facts (`of_decide_eq_true h : p`, `of_decide_eq_false h : ¬p`) are
-  contradictory: only that linear arithmetic is left to a tactic.  Anything else blocking
-  (a match on an Int, a decision omega cannot refute) throws, and the script is left to
-  try.
+    decide p = b` then `cases b`), each branch keeping `h`;
+  - anything else (a match on a parameter of another type): the innermost Bool on the way
+    to it, a `Bool.rec`'s major or a Bool projection of a stuck structure, cased the same.
+  A Bool cased above and met again in a branch is rewritten by its `h` (`h ▸`), not cased
+  again.  A branch that reduces to `false` is closed by `False.elim` of omega's proof that
+  the branch's decisions that are Int comparisons (`of_decide_eq_true h : p`,
+  `of_decide_eq_false h : ¬p`) contradict each other: only that linear arithmetic is left
+  to a tactic.  Only the branches a reduction reaches are split, so a law whose hypothesis
+  fails on a case costs one reduction (the default script's `simp` normalises every branch
+  of every `if`, the dead ones included, and over quint's lock's eight Bool choices ran out
+  of memory).
 
-  Reduction is writ.lean.reduce's whnf (Lean's whnf at default transparency) with a cache
-  for the search (Lean's whnfCache); nothing here is trusted: the term goes to the kernel
-  (writ.kernel.tc via env/check-constant)."
+  Reduction is writ.lean.reduce's whnf (Lean's Meta whnf) with a cache for the search
+  (Lean's whnfCache).  The proof term is checked by the kernel against the statement
+  boundary/define-modelled! made, like any other: this namespace is untrusted.  It throws
+  where omega cannot refute a false branch, where the reduction is stuck on no Bool, or past
+  its step budget; the caller then runs the default script."
   (:require [writ.kernel.expr :as k]
+            [writ.kernel.tc :as ktc]
             [writ.lean.config :as config]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
             [writ.lean.name :as name]
-            [writ.lean.reduce :as red]))
+            [writ.lean.reduce :as red]
+            [writ.lean.state :as state]
+            [writ.lean.clj-model.boundary :as b]))
 
 (defn- nm [s] (name/from-string s))
 (defn- const
@@ -56,8 +64,11 @@
 
 (defn- new-id [] (swap! fresh inc))
 
-(def max-nodes
-  "The most branches one statement may take before the search gives up."
+(defn- fail! [msg] (throw (ex-info (str "clj-model split: " msg) {::failed true})))
+
+(def max-steps
+  "The most branches one proof takes: a split, a rewrite of a decision taken above, or a
+   leaf each cost one (quint's ballot takes about 1500)."
   4096)
 
 (defn- decide-app?
@@ -97,28 +108,35 @@
   [{:keys [env lctx full-cache]} x]
   (red/whnf env x lctx {:cache full-cache}))
 
+(defn- bool-typed? [{:keys [tc]} x]
+  (try (= bool-ty (ktc/whnf tc (ktc/infer-type tc x))) (catch Throwable _ false)))
+
 (defn- expose
-  "[x' b]: the stuck whnf `x` with the major premise that keeps it from reducing put in
-  whnf, down to the term `b` that blocks it (a free variable or a decision when the search
-  can split it), x' defeq x and holding b.  The whnf reduces a stuck recursor's
-  major only to test it, so the blocking term is not in x until it is put back."
+  "[x' b s]: the stuck whnf `x` with the major premise that keeps it from reducing put in
+  whnf, down to the term `b` that blocks it, x' defeq x and holding b; and s the innermost
+  Bool on that chain (a `Bool.rec`'s major, or a Bool projection of a stuck structure),
+  which the search splits when b is no Bool parameter or decision.  The whnf reduces a
+  stuck recursor's major only to test it, so the blocking term is not in x until it is put
+  back."
   [{:keys [env] :as st} x]
   (let [[h args] (e/get-app-fn-args x)]
     (cond
-      (or (e/fvar? x) (decide-app? x)) [x x]
-      (e/proj? x) (let [[s' b] (expose st (whnf st (e/proj-struct x)))]
-                    [(e/proj (e/proj-type-name x) (e/proj-idx x) s') b])
-      (e/proj? h) (let [[h' b] (expose st h)]
-                    [(apply e/app* h' args) b])
+      (or (e/fvar? x) (decide-app? x)) [x x nil]
+      (e/proj? x) (let [[s' b bs] (expose st (whnf st (e/proj-struct x)))
+                        x' (e/proj (e/proj-type-name x) (e/proj-idx x) s')]
+                    [x' b (or bs (when (bool-typed? st x') x'))])
+      (e/proj? h) (let [[h' b bs] (expose st h)]
+                    [(apply e/app* h' args) b bs])
       (e/const? h)
       (let [ci (env/lookup env (e/const-name h))
             i (when (and ci (env/recursor? ci))
                 (+ (:num-params ci) (:num-motives ci) (:num-minors ci) (:num-indices ci)))]
         (if (and i (< i (count args)))
-          (let [[m' b] (expose st (whnf st (nth args i)))]
-            [(apply e/app* h (assoc (vec args) i m')) b])
-          [x x]))
-      :else [x x])))
+          (let [[m' b bs] (expose st (whnf st (nth args i)))]
+            [(apply e/app* h (assoc (vec args) i m')) b
+             (or bs (when (= (nm "Bool.rec") (e/const-name h)) m'))])
+          [x x nil]))
+      :else [x x nil])))
 
 (defn- numeral
   "The Nat a whnf'd Nat term `x` is, when it reduces to a literal: `Nat.succ` chains folded."
@@ -156,19 +174,27 @@
               (if-let [n (numeral st (first wargs))] (e/app wh (e/lit-nat n)) x)
               :else x)))))
 
-(def ^:private comparisons
-  "Decidable Int comparisons, by their instances: `decide (Int.le a b) (Int.decLe a b)`."
-  #{(nm "Int.decLe") (nm "Int.decLt") (nm "Int.decEq")})
+(defn- int-operands
+  "The two Int operands of comparison p (`Int.le a b`, `Int.lt a b`, `@LE.le Int _ a b`,
+  `@LT.lt Int _ a b`, `@Eq Int a b`, under a `Not`), or nil when p is no Int comparison."
+  [p]
+  (let [[h args] (e/get-app-fn-args p)
+        hn (when (e/const? h) (name/->string (e/const-name h)))
+        int (const "Int")]
+    (case hn
+      ("Int.le" "Int.lt") (when (= 2 (count args)) args)
+      ("LE.le" "LT.lt") (when (and (= 4 (count args)) (= int (first args))) (drop 2 args))
+      "Eq" (when (and (= 3 (count args)) (= int (first args))) (rest args))
+      "Not" (when (= 1 (count args)) (int-operands (first args)))
+      nil)))
 
 (defn- decision-normal
   "The decision d with the operands of an Int comparison in `int-normal` form: defeq d."
   [st d]
-  (let [[_ [_ inst]] (e/get-app-fn-args d)
-        [ih iargs] (e/get-app-fn-args inst)]
-    (if (and (e/const? ih) (comparisons (e/const-name ih)) (= 2 (count iargs)))
-      (reduce (fn [d a] (let [a' (int-normal st a)] (if (= a a') d (replace-term d a a'))))
-              d iargs)
-      d)))
+  (if-let [ops (when (decide-app? d) (int-operands (first (e/get-app-args d))))]
+    (reduce (fn [d a] (let [a' (int-normal st a)] (if (= a a') d (replace-term d a a'))))
+            d ops)
+    d))
 
 (declare prove)
 
@@ -242,24 +268,35 @@
       [(e/app (const "Not") (omega-spelling p)) (e/app* (const "of_decide_eq_false") p inst (e/fvar h))])))
 
 (defn- refute
-  "A proof of `False` from the branch's facts, by omega over the Int parameters they read."
+  "A proof of `False` from the branch's facts that are Int comparisons, by omega over the
+  Int parameters they read; throws when omega finds none."
   [{:keys [facts params omega-cache]}]
-  (let [fs (mapv fact-proof facts)
+  (let [fs (mapv fact-proof (filter (fn [[_ d]] (and (decide-app? d) (int-operands (first (e/get-app-args d)))))
+                                    facts))
         mentioned (reduce into #{} (map (comp fvar-ids first) fs))
         ints (filterv (fn [[id _ _]] (contains? mentioned id)) params)
         body (reduce (fn [acc [p _]] (e/arrow p acc)) (const "False") (rseq fs))
         goal (reduce (fn [acc [id n ty]] (e/forall' n ty (e/abstract1 acc id) :default)) body (rseq ints))
         pf (or (get @omega-cache goal)
-               (let [[_ pf] (a/prove-law (mapv (comp str second) ints) goal '[(intros) (omega)])]
+               (let [[_ pf] (try (a/prove-law (mapv (comp str second) ints) goal '[(intros) (omega)])
+                                 (catch clojure.lang.ExceptionInfo t
+                                   (when (= :writ.lean/budget (:kind (ex-data t))) (throw t))
+                                   (fail! "a branch reduces to false, and omega does not refute its decisions")))]
                  (swap! omega-cache assoc goal pf)
                  pf))]
     (reduce e/app pf (concat (map (comp e/fvar first) ints) (map second fs)))))
 
+(defn- split-at
+  "Split the open Bool `d` blocking `r`: decided by the branch's fact when it has one."
+  [st r d]
+  (if-let [fact (some #(when (= d (second %)) %) (:facts st))]
+    (by-fact st r fact)
+    (split-decision st r d)))
+
 (defn- prove
   "A proof of `lhs = true` in the branch `st`."
   [st lhs]
-  (when (> (swap! (:nodes st) inc) max-nodes)
-    (throw (ex-info "clj-model: the split takes too many cases" {::reason :too-many})))
+  (when (neg? (swap! (:steps st) dec)) (fail! "past the step budget"))
   (let [bools (:bools st)
         bool-in (fn [x] (some #(when (contains? bools %) (e/fvar %)) (fvar-ids x)))]
     (loop [r (whnf st lhs)]
@@ -268,15 +305,10 @@
         (= r btrue) (refl-bool btrue)
         (= r bfalse) (e/app* (const "False.elim" [lvl/zero]) (eq-bool lhs btrue) (refute st))
         :else
-        (let [[r blk] (expose st r)]
+        (let [[r blk bs] (expose st r)]
           (cond
-            (not (or (e/fvar? blk) (decide-app? blk)))
-            (throw (ex-info (str "clj-model: the statement is stuck on " (let [t (e/->string blk)] (subs t 0 (min 300 (count t)))))
-                            {::reason :stuck}))
-            (e/fvar? blk) (if (contains? bools (e/fvar-id blk))
-                            (split-bool st r blk)
-                            (throw (ex-info "clj-model: the statement is stuck on a parameter" {::reason :stuck})))
-            :else
+            (and (e/fvar? blk) (contains? bools (e/fvar-id blk))) (split-bool st r blk)
+            (decide-app? blk)
             ;; a decision the parameters in it do not decide (a count of a list whose
             ;; elements hold them) is reduced where it is; else a Bool parameter it reads
             ;; is split, and failing that the decision itself
@@ -284,32 +316,52 @@
               (cond (#{btrue bfalse} v) (recur (whnf st (replace-term r blk v)))
                     (bool-in blk) (split-bool st r (bool-in blk))
                     (seq (fvar-ids blk))
-                    (let [d (decision-normal st blk)
-                          r (if (= d blk) r (replace-term r blk d))]
-                      (if-let [fact (some #(when (= d (second %)) %) (:facts st))]
-                        (by-fact st r fact)
-                        (split-decision st r d)))
-                    :else (throw (ex-info "clj-model: a closed decision does not reduce" {::reason :stuck}))))))))))
+                    (let [d (decision-normal st blk)]
+                      (split-at st (if (= d blk) r (replace-term r blk d)) d))
+                    :else (fail! "a closed decision does not reduce")))
+            ;; stuck on something else (a match on a parameter of another type): the
+            ;; innermost Bool on the way to it
+            (and bs (bool-in bs)) (split-bool st r (bool-in bs))
+            (and bs (seq (fvar-ids bs))) (split-at st r bs)
+            :else (fail! "stuck on no Bool")))))))
 
 (defn proof
-  "A proof of `goal`, `∀ ps, lhs = true` over Bool and Int binders, by reduction and splits
-  (see the namespace doc), or a throw."
-  [env goal]
-  (loop [T goal params []]
-    (if (e/forall? T)
-      (let [id (new-id)]
-        (recur (e/instantiate1 (e/forall-body T) (e/fvar id))
-               (conj params [id (e/forall-name T) (e/forall-type T)])))
-      (let [[_ args] (e/get-app-fn-args T)
-            st {:env env
-                :lctx (reduce (fn [l [id n ty]] (red/lctx-add-local l id n ty)) (red/empty-lctx) params)
-                :bools (set (keep (fn [[id _ ty]] (when (= ty bool-ty) id)) params))
-                :params params
-                :facts []
-                :nodes (atom 0)
-                ;; the locals have no values, and a branch's hypotheses only add locals
-                :cache (java.util.HashMap.)
-                :full-cache (java.util.HashMap.)
-                :omega-cache (atom {})}
-            body (prove st (nth args 1))]
-        (reduce (fn [acc [id n ty]] (abstract-lam n ty acc id)) body (rseq params))))))
+  "A proof term of `goal` (`∀ p…, lhs = true`, closed) by reduction and splits (see the
+  namespace doc), or a throw.  opts: :steps, the most branches (default `max-steps`);
+  :deadline, a System/nanoTime past which it gives up (default config/*deadline*)."
+  [env goal & [{:keys [steps deadline] :or {steps max-steps}}]]
+  (binding [config/*deadline* (or deadline config/*deadline*)]
+    (let [tc (ktc/mk-tc env)]
+      (loop [T goal params []]
+        (if (e/forall? T)
+          (let [id (new-id)]
+            (ktc/add-local! tc id (e/forall-name T) (e/forall-type T))
+            (recur (e/instantiate1 (e/forall-body T) (e/fvar id))
+                   (conj params [id (e/forall-name T) (e/forall-type T)])))
+          (let [[h args] (e/get-app-fn-args T)
+                _ (when-not (and (= (const "Eq" [one]) h) (= 3 (count args)) (= btrue (nth args 2)))
+                    (fail! "not a statement `… = true`"))
+                st {:env env
+                    :tc tc
+                    :lctx (reduce (fn [l [id n ty]] (red/lctx-add-local l id n ty)) (red/empty-lctx) params)
+                    :bools (set (keep (fn [[id _ ty]] (when (= ty bool-ty) id)) params))
+                    :params params
+                    :facts []
+                    :steps (atom steps)
+                    ;; the locals have no values, and a branch's hypotheses only add locals
+                    :cache (java.util.HashMap.)
+                    :full-cache (java.util.HashMap.)
+                    :omega-cache (atom {})}
+                body (prove st (nth args 1))]
+            (reduce (fn [acc [id n ty]] (abstract-lam n ty acc id)) body (rseq params))))))))
+
+(defn check-split-conforms!
+  "Admit `f.conforms` with a `proof` the kernel checks; mark f :proved. Throws when no proof is
+   found or the kernel rejects it."
+  [f]
+  (let [{:keys [pairs statement] :as i} (b/info f)
+        goal (:type-ansatz (a/elab-signature (a/env) pairs statement))
+        p (proof (a/env) goal {:deadline config/*deadline*})]
+    (swap! state/lean-env env/check-constant (env/mk-thm (name/from-string (str f ".conforms")) [] goal p))
+    (reset! (:status i) :proved)
+    :proved))

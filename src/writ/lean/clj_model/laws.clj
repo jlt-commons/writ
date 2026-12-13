@@ -67,6 +67,8 @@
                        target's fns inlines that fn (translate: a recursive one is refused);
                        a law over fns the script does not prove is tried again by induction
                        on its lists.
+     (Map K T), K literals  each key absent or one of T's cases, the map `(into {} (hash-set
+                       [k v] …))`, whose order the model does not claim (colls: vumap)
    A value inside a collection, and a type whose values one case cannot spell (a Map, a Set,
    an Index, a record of 9+ keys, a recursive data type, Any), is one parameter of a value
    codec (boundary/value-codec, from `value-desc`): a kernel type whose encodings take in
@@ -126,6 +128,7 @@
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :as callees]
             [writ.lean.clj-model.proof :as proof]
+            [writ.lean.clj-model.split :as split]
             [writ.lean.clj-model.state :as st]
             [writ.lean.clj-model.translate :as tr]
             [writ.kind :as kind]
@@ -706,13 +709,36 @@
     [{:binders (mapv (fn [p] [p kty codec]) ps) :hyps []
       :form (list 'clojure.core/let binds (peek ss))}]))
 
+(defn- literal-map-cases
+  "The cases of (Map K T), K finitely many literals l1 … lk: each key absent or one of T's
+   cases, so each map of them for some case and no other value. A case's map is built from a
+   hash set of its entries, `(into {} (hash-set [li vi] …))`, a map whose order the model
+   does not claim (colls: `CljM.V.vumap`, any order of its entries), so a case says nothing
+   of the order writ's map iterates in: a law that reads it is not checked."
+  [ls t tenv counter]
+  (product (mapv (fn [_] (into [{:binders [] :hyps [] :form ::absent}] (cases t tenv counter))) ls)
+           (fn [vs] (list 'clojure.core/into {}
+                          (cons 'clojure.core/hash-set
+                                (keep (fn [[l v]] (when-not (= ::absent v) [l v])) (map vector ls vs)))))))
+
+(defn- literal-keys
+  "The literal keys of map type `t` when they are finitely many literals other than Bool's,
+   whose plain value case already takes them: else nil."
+  [t head tenv]
+  (when (and head (= 'Map (plain head)) (not= 'Bool (plain (nth t 1))))
+    (finite-literals (nth t 1) tenv)))
+
 (defn- value-cases
   "The cases of a set, map or index type `t` (head `head`), or one writ describes as a
-   value: a set of finitely many literals as each subset of them, else one value case."
+   value: a set of finitely many literals as each subset of them, a map keyed by finitely
+   many literals as each choice of its keys and values (`literal-map-cases`), else one
+   value case."
   [t head tenv counter]
   (if-let [ls (and head (= 'Set (plain head)) (finite-literals (second t) tenv))]
     (literal-set-cases ls counter)
-    [(value-case t tenv counter)]))
+    (if-let [ls (literal-keys t head tenv)]
+      (literal-map-cases ls (nth t 2) tenv counter)
+      [(value-case t tenv counter)])))
 
 (defn cases
   "The cases of writ type `t`: [{:binders [[sym kernel-type codec] …] :hyps [form …] :form
@@ -904,15 +930,10 @@
               (every? #(= 'Bool (second %)) (:pairs (b/info n))))
          (try (b/check-finite-conforms! n)
               (catch Throwable _ (b/prove-conforms! n [])))
-         ;; one over Bool and Int parameters: reduced, split where it is blocked, the
-         ;; arithmetic left to omega (the script's simp over the whole model with its
-         ;; Bools open can run out of memory)
-         (b/split-params? n)
-         (try (b/check-split-conforms! n)
-              (catch Throwable t
-                (when (= :writ.lean/budget (:kind (ex-data t))) (throw t))
-                (b/prove-conforms! n [])))
-         :else (b/prove-conforms! n []))
+         ;; else the kernel reduces it, split where a decision is stuck (writ.lean.clj-model.split),
+         ;; and the script proves what that cannot
+         :else (try (split/check-split-conforms! n)
+                    (catch Throwable _ (b/prove-conforms! n []))))
        (catch Throwable t
          (let [{:keys [pairs codecs]} (b/info n)
                pairs (mapv (fn [[p ty]] [p ty]) pairs)]

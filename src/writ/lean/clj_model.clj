@@ -13,12 +13,20 @@
 
    The model is written as `a/defn ^:lean` forms generated below and installed lazily by
    `install-model!`; every one goes through the kernel like any other declaration.
-   Binary ops match the first argument, then a per-constructor helper (17 + 17 arms).
+   Binary ops match the first argument, then a per-constructor helper (19 + 19 arms).
    Recursive equality takes Nat fuel (sized from the operands); running out is `none`.
    The ops are specified on encodings of Clojure values; on an ill-formed `V` (a bare chain
    cell used as a value) they answer `none` where that is cheap and are otherwise unspecified.
    Map order: a map of 9+ entries is a hash map in Clojure, so `dissoc` on one is `none`
    (its result's iteration order is the hash order, which the model does not know).
+   `vumap` is a map whose iteration order the model does not claim (built from a seq of unknown
+   order, as `(into {} #{…})` or `zipmap` of a set is): its keys are distinct, its chain is in
+   some order, and only what holds in every order answers. `get`, `assoc`, `dissoc`, `count`,
+   `=`, `every?` and a set of its keys do; `keys`, `vals` and `seq` are a tainted seq, so `first`
+   or `vec` of them is `none`. It may be a hash map with few entries, so dropping all of it
+   (`()` from an array map, an empty lazy seq from a hash map) answers only from 9 entries.
+   `vrep x` is `(repeat x)`, the infinite lazy seq: `take` reads a prefix of it and `zipmap`
+   pairs each key with x; it has no EDN and nothing compares it (`=` is `none`).
 
    The runtime is Jolt. Where Jolt differs from the JVM the model's claims were checked against
    Jolt (`jolt -e`): boxed `+ - * inc dec` and unary `-` promote a result past long range to a
@@ -75,7 +83,9 @@
     [vmap [[entries CljM.V]]]            ;; insertion order, no duplicate keys
     [vset [[items CljM.V]]]
     [vment [[k CljM.V] [v CljM.V]]]       ;; a map entry (map-entry? true): [k v] as a vector
-    [vrec [[tag String] [entries CljM.V]]]]) ;; a defrecord value: its class, its entries (fields first)
+    [vrec [[tag String] [entries CljM.V]]] ;; a defrecord value: its class, its entries (fields first)
+    [vumap [[entries CljM.V]]]           ;; a map of unknown iteration order: distinct keys, the chain's order not claimed
+    [vrep [[x CljM.V]]]])                ;; (repeat x): the infinite lazy seq of x
 
 (def ctor-index (into {} (map-indexed (fn [i [c _]] [c i]) ctors)))
 
@@ -206,11 +216,10 @@
                                          (bindB (rec 'mode 'h '(CljM.hd b)) ['q]
                                                 (list 'if 'q (rec 'mode 't '(CljM.tl b)) someF))
                                          someF)]
-                   'vlist [['it] (seq-arm 'it)]
-                   'vvec [['it] (seq-arm 'it)]
+                   'vlist [['it] (seq-arm 'it)], 'vvec [['it] (seq-arm 'it)]
                    'vlseq [['o 'it] (list 'if 'o (seq-arm 'it)
                                           (list 'if '(== (CljM.seqKind b) 0) someF noneB))]
-                   'vmap [['e] (coll-arm 'CljM.isMap)]
+                   'vmap [['e] (coll-arm 'CljM.isMap)], 'vumap [['e] (coll-arm 'CljM.isMap)]
                    'vset [['e] (coll-arm 'CljM.isSet)]
                    ;; a record equals a record of its class with the same entries, nothing else;
                    ;; hashed (mode 3): no claim
@@ -250,15 +259,18 @@
    ;; structural helpers
    (defm 'CljM.isNil '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vnil [[] true]}))
    (defm 'CljM.isCons '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vcons [[h t] true]}))
-   (defm 'CljM.isMap '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vmap [[e] true]}))
+   (defm 'CljM.isMap '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vmap [[e] true] vumap [[e] true]}))
    (defm 'CljM.isSet '[[v CljM.V]] 'Bool (vm 'v 'Bool false '{vset [[e] true]}))
    (defm 'CljM.hd '[[v CljM.V]] 'CljM.V (vm 'v 'CljM.V (c 'vnil) '{vcons [[h t] h] ventry [[k w r] k]}))
    (defm 'CljM.tl '[[v CljM.V]] 'CljM.V (vm 'v 'CljM.V (c 'vnil) '{vcons [[h t] t] ventry [[k w r] r]}))
    (defm 'CljM.ev '[[v CljM.V]] 'CljM.V (vm 'v 'CljM.V (c 'vnil) '{ventry [[k w r] w]}))
    (defm 'CljM.items '[[v CljM.V]] 'CljM.V
-     (vm 'v 'CljM.V (c 'vnil) '{vlist [[it] it] vlseq [[o it] it] vvec [[it] it] vmap [[it] it] vset [[it] it]}))
+     (vm 'v 'CljM.V (c 'vnil) '{vlist [[it] it] vlseq [[o it] it] vvec [[it] it] vmap [[it] it] vset [[it] it]
+                                vumap [[it] it]}))
+   ;; 0 not sequential, 1 sequential of known order, 2 sequential of unknown order or length
+   ;; (`=` against it is no claim: an infinite seq never finishes comparing)
    (defm 'CljM.seqKind '[[v CljM.V]] 'Nat
-     (vm 'v 'Nat 0 '{vlist [[it] 1] vvec [[it] 1] vlseq [[o it] (if o 1 2)]}))
+     (vm 'v 'Nat 0 '{vlist [[it] 1] vvec [[it] 1] vlseq [[o it] (if o 1 2)] vrep [[x] 2]}))
    (defm 'CljM.clen '[[v CljM.V]] 'Nat
      (vm 'v 'Nat 0 '{vcons [[h t] (+ 1 (CljM.clen t))] ventry [[k w r] (+ 1 (CljM.clen r))]}))
    (defm 'CljM.size '[[v CljM.V]] 'Nat
@@ -268,7 +280,8 @@
                      vvec [[it] (+ 1 (CljM.size it))] vmap [[it] (+ 1 (CljM.size it))]
                      vset [[it] (+ 1 (CljM.size it))]
                      vment [[k w] (+ 4 (+ (CljM.size k) (CljM.size w)))]
-                     vrec [[t it] (+ 1 (CljM.size it))]}))
+                     vrec [[t it] (+ 1 (CljM.size it))]
+                     vumap [[it] (+ 1 (CljM.size it))] vrep [[x] (+ 1 (CljM.size x))]}))
    ;; a string in the Basic Multilingual Plane: code points = Java's UTF-16 units
    (defm 'CljM.bmpL '[[cs (List Char)]] 'Bool
      '(match-as cs (List Char) Bool (nil true) (cons [h t] (Bool.and (< (Char.toNat h) 65536) (CljM.bmpL t)))))
@@ -282,7 +295,7 @@
 
 (defn- ident-forms
   "`CljM.ident a b`: are a and b the same term, constructor for constructor, with no double
-   and no seq of unknown order in it?  Then Clojure's `=` holds of them (the encoding is a
+   and no seq of unknown order in it (a `vumap` may be: `=` on maps ignores order)?  Then Clojure's `=` holds of them (the encoding is a
    function of the value: the same term is the same value, and every value but a NaN, which
    is a double, equals itself; an ordered seq compares in its order), so `CljM.eqS` may answer
    true without the semantic comparison.  False says nothing: `CljM.eqS` asks `CljM.eq`.
@@ -299,7 +312,7 @@
                   'vstr (scalar 'vstr) 'vkw (scalar 'vkw) 'vsym (scalar 'vsym)
                   'vcons [['h 't] (vm 'b 'Bool false {'vcons [['h2 't2] (and* (rec 'h 'h2) (rec 't 't2))]})]
                   'ventry [['k 'w 'r] (vm 'b 'Bool false {'ventry [['k2 'w2 'r2] (and* (rec 'k 'k2) (rec 'w 'w2) (rec 'r 'r2))]})]
-                  'vlist (one 'vlist) 'vvec (one 'vvec) 'vmap (one 'vmap) 'vset (one 'vset)
+                  'vlist (one 'vlist) 'vvec (one 'vvec) 'vmap (one 'vmap) 'vset (one 'vset) 'vumap (one 'vumap)
                   'vlseq [['o 'it] (vm 'b 'Bool false {'vlseq [['o2 'it2] (and* 'o 'o2 (rec 'it 'it2))]})]
                   'vment [['k 'w] (vm 'b 'Bool false {'vment [['k2 'w2] (and* (rec 'k 'k2) (rec 'w 'w2))]})]
                   'vrec [['t 'e] (vm 'b 'Bool false {'vrec [['t2 'e2] (and* '(== t t2) (rec 'e 'e2))]})]})]
@@ -365,7 +378,7 @@
     (pred 'CljM.intQ '{vlong [[i] (CljM.inLong i)]})
     ;; a long or a big integer, which the model's vlong is either way
     (pred 'CljM.integerQ '{vlong [[i] true]})
-    (pred 'CljM.mapQ '{vmap [[e] true] vrec [[t e] true]})
+    (pred 'CljM.mapQ '{vmap [[e] true] vrec [[t e] true] vumap [[e] true]})
     (pred 'CljM.vectorQ '{vvec [[e] true]})]))
 
 (defn- lookup-forms
@@ -398,6 +411,7 @@
                              noneV)]}))
    (defm 'CljM.get3 '[[m CljM.V] [k CljM.V] [d CljM.V]] OV
      (vm 'm OV (someV 'd) {'vmap [['e] '(CljM.lookD (CljM.find k e) d)]
+                           'vumap [['e] '(CljM.lookD (CljM.find k e) d)]
                            'vrec [['t 'e] '(CljM.lookD (CljM.find k e) d)]
                            'vset [['e] '(CljM.lookD (CljM.sfind k e) d)]
                            'vvec [['it] '(CljM.vecGet it k d)]
@@ -408,6 +422,7 @@
    (defm 'CljM.containsQ '[[m CljM.V] [k CljM.V]] OV
      (vm 'm OV noneV {'vnil [[] (boolV false)]
                       'vmap [['e] '(CljM.found (CljM.find k e))]
+                      'vumap [['e] '(CljM.found (CljM.find k e))]
                       'vrec [['t 'e] '(CljM.found (CljM.find k e))]
                       'vset [['e] '(CljM.found (CljM.sfind k e))]
                       'vvec [['it] '(CljM.vecHas it k)]}))])
@@ -436,6 +451,8 @@
    (defm 'CljM.assoc '[[m CljM.V] [k CljM.V] [v CljM.V]] OV
      (vm 'm OV noneV {'vnil [[] (someV (c 'vmap (c 'ventry 'k 'v (c 'vnil))))]
                       'vmap [['e] (bindV '(CljM.assocC k v e) ['e2] (someV (c 'vmap 'e2)))]
+                      ;; a map of unknown order stays one, whatever its size
+                      'vumap [['e] (bindV '(CljM.assocC k v e) ['e2] (someV (c 'vumap 'e2)))]
                       ;; a record stays one of its class; past 8 entries its order is not claimed
                       'vrec [['t 'e] (bindV '(CljM.assocC k v e) ['e2]
                                             (list 'if '(<= 9 (CljM.clen e2)) noneV (someV (c 'vrec 't 'e2))))]
@@ -450,12 +467,13 @@
    (defm 'CljM.dissoc '[[m CljM.V] [k CljM.V]] OV
      (vm 'm OV noneV {'vnil [[] (someV (c 'vnil))]
                       'vmap [['e] (list 'if '(<= 9 (CljM.clen e)) noneV
-                                        (bindV '(CljM.dissocC k e) ['e2] (someV (c 'vmap 'e2))))]}))
+                                        (bindV '(CljM.dissocC k e) ['e2] (someV (c 'vmap 'e2))))]
+                      'vumap [['e] (bindV '(CljM.dissocC k e) ['e2] (someV (c 'vumap 'e2)))]}))
    (defm 'CljM.count '[[m CljM.V]] OV
      (let [n (someV (c 'vlong '(Int.ofNat (CljM.clen it))))]
        (vm 'm OV noneV {'vnil [[] (someV (c 'vlong 0))]
                         'vlist [['it] n] 'vlseq [['o 'it] n] 'vvec [['it] n] 'vmap [['it] n] 'vset [['it] n]
-                        'vrec [['t 'it] n]
+                        'vrec [['t 'it] n] 'vumap [['it] n]
                         ;; a string: UTF-16 units, which are code points in the BMP
                         'vstr [['s] (list 'if '(CljM.bmpL (String.toList s))
                                           (someV (c 'vlong '(Int.ofNat (List.length (String.toList s))))) noneV)]})))])
@@ -552,7 +570,8 @@
                       vvec [[it] (+ (CljM.weight it) 1)] vmap [[it] (+ (CljM.weight it) 1)]
                       vset [[it] (+ (CljM.weight it) 1)]
                       vment [[k w] (+ (+ (CljM.weight k) (CljM.weight w)) 4)]
-                      vrec [[t it] (+ (CljM.weight it) 1)]}))
+                      vrec [[t it] (+ (CljM.weight it) 1)]
+                      vumap [[it] (+ (CljM.weight it) 1)]}))
     (defm 'CljM.toFuel [['r OV]] 'Nat
       (list 'Option.getD (list 'Option.bind 'r (list 'fn '[v :- CljM.V]
                                                      (vm 'v '(Option Nat) (none-of 'Nat)
@@ -717,6 +736,8 @@
       "CljM.V.vvec" (vec (unchain t (nth args 0)))
       "CljM.V.vmap" (reduce (fn [m [k v]] (assoc m k v)) {} (unchain t (nth args 0)))
       "CljM.V.vset" (set (unchain t (nth args 0)))
+      "CljM.V.vumap" (reduce (fn [m [k v]] (assoc m k v)) {} (unchain t (nth args 0)))
+      "CljM.V.vrep" (throw (ex-info "clj-model: an infinite seq, (repeat x), has no EDN" {:expr (e/->string r)}))
       "CljM.V.vment" (first {(decode-v t (nth args 0)) (decode-v t (nth args 1))})
       "CljM.V.vrec" (let [tag (decode-string t (nth args 0))
                           ;; "class a.b_c.R": map->R of namespace a.b-c
