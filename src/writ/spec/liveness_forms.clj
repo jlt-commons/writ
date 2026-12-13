@@ -29,7 +29,9 @@
   and p a state predicate: a step (the run is there), an outcome in :out (it ended there),
   (fn [v] ...) of the value, (e pred), (or p ..), (and p ..), (not p), or (enabled a).  A
   formula about steps, as quint's `next`, `orKeep` or `mustChange`, is not one of them:
-  quint refuses them too, but as fairness and `enabled`.")
+  quint refuses them too, but as fairness and `enabled`; writ states [][A]_v, a formula
+  about every step, as (always-action A :keep v) (writ.spec.action)."
+  (:require [writ.spec.action :as action]))
 
 (def kinds #{:weak :strong})
 
@@ -120,6 +122,7 @@
   (let [h (when (seq? f) (first f))
         n (when (seq? f) (count f))]
     (cond
+      (action/parse f parse-pred) (action/parse f parse-pred)
       (parse-nested f) (parse-nested f)
       (and (= 'eventually h) (= 2 n)) {:kind :eventually :q (parse-pred f (second f))}
       (and (= 'leads-to h) (= 3 n)) {:kind :leads-to :p (parse-pred f (second f)) :q (parse-pred f (nth f 2))}
@@ -129,7 +132,7 @@
       (and (= 'always h) (= 2 n)) {:kind :always :q (parse-pred f (second f))}
       :else (throw (ex-info (str "`" (pr-str f) "` is no property: (eventually p), (leads-to p q), "
                                  "(infinitely-often p), (always (eventually p)), (always p), (always (=> p (always q))), "
-                                 "(eventually (always p)) or (leads-to (infinitely-often r) q)")
+                                 "(eventually (always p)), (leads-to (infinitely-often r) q) or (always-action A :keep v)")
                             {::bad f})))))
 
 (def option-keys #{:fair :rank :within :via :invariant})
@@ -149,7 +152,7 @@
     (throw (ex-info (str "`temporal " nm "` is no leads-to, eventually or infinitely-often, which a rank proves") {::bad formula})))
   (when (and (contains? o :within) (not (contains? o :rank)))
     (throw (ex-info (str "`temporal " nm "` gives :within, the region a rank stays in, without :rank") {::bad (:within o)})))
-  (when (and (contains? o :invariant) (not (contains? o :rank)))
+  (when (and (contains? o :invariant) (not (contains? o :rank)) (not= :always-action (:kind p)))
     (throw (ex-info (str "`temporal " nm "` gives :invariant, the region a rank's proof assumes, without :rank") {::bad (:invariant o)})))
   (when (and (contains? o :invariant) (not (or (simple-symbol? (:invariant o)) (and (vector? (:invariant o)) (every? simple-symbol? (:invariant o))))))
     (throw (ex-info (str "`temporal " nm "` takes :invariant as an invariant's name or a vector of them, had " (pr-str (:invariant o))) {::bad (:invariant o)}))))

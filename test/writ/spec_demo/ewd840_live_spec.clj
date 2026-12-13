@@ -6,7 +6,8 @@
   for every N, lean/Tests/TemporalProofs.lean); `falseLiveness`, whose premise is that each
   node is passive infinitely often, does not (the .qnt says so): a node may wake another
   behind the token forever.  NeverChangeColor and AllNodesTerminateIfNoMessages* are
-  formulas about steps (`orKeep`), which quint's Veil backend refuses and writ cannot state."
+  formulas about steps (`orKeep`), which quint's Veil backend refuses; writ states them as
+  action properties, writ.spec-demo.ewd840-action-spec."
   (:require [writ.spec :refer [spec graph on temporal]]
             [writ.spec-demo.ewd840 :as ewd]
             [writ.spec-demo.ewd840-spec :as e3]))

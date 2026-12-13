@@ -390,7 +390,11 @@
                                    " that meets it too")}
                      ;; a nested spec's transition is about its interface, the code it
                      ;; runs being that spec's: it holds as that spec's check does
-                     (= :nested (:kind tr)) (assoc :guard-law true :relies #{(:from tr)}))})))}))
+                     (= :nested (:kind tr)) (assoc :guard-law true :relies #{(:from tr)})
+                     ;; an event with no code keeps the value: a fact of the spec's
+                     ;; predicates alone, as a ranking's keep law of it is, so it need
+                     ;; not call the target
+                     (and (= :env (:kind tr)) (nil? (:by tr))) (assoc :guard-law true :step-of (:gname ctx) :spec-fact true))})))}))
 
 ;; --- the runs: a real violation -------------------------------------------------------------
 
