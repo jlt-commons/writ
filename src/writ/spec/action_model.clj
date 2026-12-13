@@ -1,0 +1,148 @@
+(ns writ.spec.action-model
+  "An action property, [][A]_v (writ.spec.action), in a spec that asks for a model check
+  (writ.spec.model-check): the search's reachable set R is the certificate, as it is
+  for an invariant.  Its laws, `g#model:temporal:n:tr`, say that from each state of R
+  at a transition's start, every way the transition goes reaches a state of R, and
+  that the step meets [A]_v: R is closed under Next (the first step's R is all of its
+  type, so Init ⊆ R), and each step from R meets [A]_v, so □[A]_v holds of every
+  behaviour.  The kernel checks that composition over the same transition system as
+  the induction's (writ.lean.action, R for T: each law is both of K_i and O_i there).
+
+  A step of the search's graph that breaks [A]_v is a violation, shown as the run to
+  it; a search a bound cut leaves the property tested by the state search alone.
+  Without a model check the property's proof is the induction's
+  (writ.spec.action-proof)."
+  (:require [clojure.string :as str]
+            [writ.spec.action :as action]
+            [writ.spec.action-proof :as ap]
+            [writ.spec.behaviour-induction :as ind]
+            [writ.spec.behaviour-run :as brun]
+            [writ.spec.behaviour-vars :as bvars]
+            [writ.spec.model-check :as mc]
+            [writ.spec.model-search :as ms]
+            [writ.trace :as trace]))
+
+(defn- action? [p] (= :always-action (get-in p [:formula :kind])))
+
+(defn- complete?
+  "Did the model check's search g see every reachable state?"
+  [g]
+  (not (or (:refused g) (mc/bound g) (= :found (get-in g [:termination :kind])))))
+
+(defn- law-name [ctx p tr suffix] (symbol (str (:gname ctx) "#model:temporal:" (:name p) ":" (:id tr) suffix)))
+
+(defn certificate
+  "The laws of action property p's certificate from graph g: {:transitions [{:tr :nb
+  :laws [..]} | {:tr :unstated why}]}.  For transition tr, R at each position, and at
+  tr's target the step from `in` meeting [A]_v too."
+  [{:keys [e] :as ctx} p g]
+  (let [first-step (ffirst (:behaviour-graph e))
+        vs0 (ms/initial-vars e)
+        chunk (or (:chunk (mc/options e)) mc/default-chunk)
+        at (fn [pos drop?] (mc/r-at e g pos chunk drop? vs0))
+        target (fn [pos] (at pos (= pos first-step)))
+        f (:formula p)
+        J-of (fn [tr how]
+               (fn [pos] (vec (concat (when-let [m (mc/member-pred e (:R (target pos)) (= pos first-step) vs0 how)] [m])
+                                      (when (= pos (:to tr))
+                                        [(list 'fn '[s__act] (ap/ok-form f (:from tr) (:to tr) 's__act))])))))
+        k {:ctx ctx :inv {:name (:name p)} :g g :chunk chunk :vs0 vs0 :at at :target target
+           :kws (map (comp keyword str first) (bvars/declared e))
+           :law (fn [tr suffix prop explain]
+                  {:name (law-name ctx p tr suffix)
+                   :oid (str "behaviour.model." (:gname ctx) ".temporal." (:name p) "." (str/replace (str (:id tr) suffix) ":" "."))
+                   :prop prop :explain explain :certificate true})
+           :where (fn [tr] (str "from each state the search reached at `" (:from tr) "`, the transition " (:id tr)
+                                " must reach one it reached too, by a step that meets `" (:name p) "`, " (pr-str (:form p))))}]
+    {:transitions
+     (vec (for [tr (ind/transitions ctx)
+                :let [why (mc/unstated ctx first-step tr)
+                      k (assoc k :J (J-of tr :scan) :Jw (J-of tr :witness))]]
+            (cond
+              why {:tr tr :unstated why}
+              (and (= first-step (:from tr)) (not (:inputs (mc/options e)))) (mc/first-step-laws k tr)
+              :else (let [src (at (:from tr) false)]
+                      {:tr tr :nb (:nb src) :laws (mc/block-laws k tr src "")}))))}))
+
+(defn spec-laws
+  "The laws of e's action properties: the certificate's where e asks for a model check
+  whose search saw every state, else the induction's."
+  [ctx e]
+  (let [ps (filter action? (:behaviour-temporals e))]
+    (cond
+      (empty? ps) []
+      (not (mc/declared? e)) (ap/spec-laws ctx e)
+      :else (let [g (mc/search (:spec-ns ctx) e)]
+              (if (complete? g)
+                (vec (for [p ps, t (:transitions (certificate ctx p g)), l (:laws t)] l))
+                [])))))
+
+;; --- a step of the search that breaks it -------------------------------------------------------
+
+(defn- node [{:keys [step value]}] [step value])
+
+(defn bad-step-trace
+  "The run of graph g to the first step (in the order of g's edges) that breaks action
+  property p, as a writ.trace of kind :violation, or nil."
+  [spec-ns g p]
+  (let [ok? (action/step-ok-fn (:formula p) #(brun/pred-fn (symbol spec-ns) %))
+        st #(nth (:states g) %)]
+    (when-let [{:keys [from to label]} (first (filter #(not (ok? (node (st (:from %))) (node (st (:to %))))) (:edges g)))]
+      (let [{s :step v :value} (st to)
+            mv (cond-> {:kind :outcome :step (:step label) :v v}
+                 (:env label) (assoc :outcome (:event label) :env true)
+                 (not (:env label)) (assoc :outcome (:outcome label))
+                 (:with label) (assoc :with (:with label)))
+            arrive (if (keyword? s) {:kind :end :out s :v v} {:kind :step :step s :v v})]
+        (trace/trace {:source :model-check :kind :violation :spec (symbol spec-ns) :reachable true
+                      :property (:name p) :states (count (:states g))
+                      :breaks {:before (:value (st from)) :after v}}
+                     (trace/states-of (conj ((:path g) from) mv arrive))
+                     {:vars (:vars g)})))))
+
+;; --- the verdict --------------------------------------------------------------------------------
+
+(defn- summary
+  [{:keys [e spec-ns] :as ctx} p by-name basis search-law]
+  (let [g (mc/search spec-ns e)
+        search (get by-name search-law)
+        bad (when-not (:refused g) (bad-step-trace spec-ns g p))
+        c (when (complete? g) (certificate ctx p g))
+        laws (mapcat :laws (:transitions c))
+        rs (map #(get by-name (:name %)) laws)
+        why (vec (concat
+                   (cond (:refused g) [(str "the model check refused: " (:refused g))]
+                         (mc/bound g) [(str "the model check's search is cut: " (:why (mc/bound g)))]
+                         (not c) ["the model check's search stopped at a state that breaks an invariant"])
+                   (keep :unstated (:transitions c))
+                   (when c (mc/coverage-problems c))
+                   (ap/law-reasons rs)
+                   (:unproved basis) (:capped basis)
+                   (when (:inputs (mc/options e))
+                     [(str "the search started from the :inputs given, not from every input of the first step `"
+                           (ffirst (:behaviour-graph e)) "`")])))
+        kernel (when (and c (empty? why) (not bad))
+                 (ap/kernel-system e p {:ps (ap/positions e) :ts (mapv #(select-keys (:tr %) [:from :to]) (:transitions c))
+                                        :whole? (nil? (get-in p [:formula :keep]))}))
+        reasons (cond-> why
+                  (and kernel (not= :kernel-checked (:status kernel)))
+                  (conj (str "the kernel did not check the composition: " (:reason kernel))))
+        v (if bad :violated (ap/verdict search kernel reasons))]
+    (cond-> {:property (:name p) :formula (:form p) :verdict v :route :model-check
+             :search search-law :states (count (:states g))
+             :obligations (vec (for [[l r] (map vector laws rs)]
+                                 (cond-> {:law (:name l) :status (:status r)}
+                                   (:kernel r) (assoc :kernel (get-in r [:kernel :status])))))
+             :reasons (if (= :proved v) [] reasons)
+             :routing (select-keys basis [:laws :capped :about])}
+      bad (assoc :trace bad)
+      kernel (assoc :kernel kernel))))
+
+(defn results-of
+  "The summary of action property p of ctx's spec, its :text among its keys: by the
+  model check's certificate where the spec asks for one, else by induction."
+  [{:keys [e] :as ctx} p by-name basis search-law]
+  (if (mc/declared? e)
+    (let [s (summary ctx p by-name basis search-law)]
+      (assoc s :text (ap/verdict-text s)))
+    (ap/results-of ctx p by-name basis search-law)))

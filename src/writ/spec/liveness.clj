@@ -42,6 +42,7 @@
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-run :as brun]
+            [writ.spec.action :as action]
             [writ.spec.env-graph :as env]
             [writ.spec.lasso :as ls :refer [enabled? fair-part loop-edges path positions-of sccs]]
             [writ.spec.liveness-forms :as forms]
@@ -240,8 +241,14 @@
   [spec-ns g prop fs]
   (let [f (:formula prop)
         n (count (:order g))]
-    (if (contains? #{:always :stable} (:kind f))
+    (cond
+      (action/kind? (:kind f))
+      (assoc (action/violation g f fs (action/step-ok-fn f #(brun/pred-fn (symbol spec-ns) %))
+                               #(holds? spec-ns g (:q f) %))
+             :states n)
+      (contains? #{:always :stable} (:kind f))
       (finite-violation spec-ns g f n)
+      :else
       (let [{:keys [keep roots via-root? musts]} (negation spec-ns g f)
             succs (fn [x] (map :to (get-in g [:succ x])))
             found (some (fn [[r c]] (when-let [part (fair-part g fs c musts)] [r part]))
@@ -302,7 +309,9 @@
       (trace/trace (cond-> {:source :search :kind (if (:loop r) :lasso :run) :spec (symbol spec-ns) :in x
                             :property (symbol (str nm)) :states (:states r) :reachable true
                             :fair (mapv (fn [f] [(:kind f) (:form f)]) (fairness e (property e nm)))}
-                     (= :end (:kind (peek (:positions r)))) (assoc :end [(:out (peek (:positions r))) (:v (peek (:positions r)))]))
+                     (= :end (:kind (peek (:positions r)))) (assoc :end [(:out (peek (:positions r))) (:v (peek (:positions r)))])
+                     ;; the step that breaks an action property: the two states it relates
+                     (:step r) (assoc :breaks (let [[u w] (:step r)] {:before (action/value-of u) :after (action/value-of w)})))
                    (trace/states-of (:positions r))
                    {:loop (:loop r)}))))
 
@@ -334,8 +343,11 @@
           :run-of {:spec spec-ns :depth depth :temporal (str (:name p))}
           :prop (list 'forall ['in (entry-type e)]
                       (list `holds-from? (str spec-ns) (str (:name p)) 'in depth (step-fns e) us))
-          :explain (str "a fair behaviour breaks `" (:name p) "`, " (pr-str (:form p))
-                        (let [fs (fairness e p)]
-                          (if (seq fs)
-                            (str ", under " (str/join ", " (map #(str (name (:kind %)) " " (pr-str (:form %))) fs)))
-                            ", with no fairness, so a behaviour may stutter forever at any state")))})))
+          :explain (if (= :always-action (get-in p [:formula :kind]))
+                     ;; a step that breaks it does so whatever the fairness
+                     (str "a step a behaviour reaches breaks `" (:name p) "`, " (pr-str (:form p)))
+                     (str "a fair behaviour breaks `" (:name p) "`, " (pr-str (:form p))
+                          (let [fs (fairness e p)]
+                            (if (seq fs)
+                              (str ", under " (str/join ", " (map #(str (name (:kind %)) " " (pr-str (:form %))) fs)))
+                              ", with no fairness, so a behaviour may stutter forever at any state"))))})))

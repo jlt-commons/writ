@@ -31,6 +31,8 @@
   type, an event drawn from an infinite set, (enabled a) in P, Q or R, a spec with vars,
   several fairness and no :via."
   (:require [clojure.string :as str]
+            [writ.spec.action-model :as action-model]
+            [writ.spec.action-proof :as action-proof]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-env :as benv]
             [writ.spec.behaviour-graph :as bgraph]
@@ -270,7 +272,8 @@
           depth (bh/depth-of e opts)]
       (vec (concat (mapv #(update % :prop (fn [p] (bgraph/with-mapped-calls e p)))
                          (lv/laws spec-ns e (:gname ctx) depth (benv/uses spec-ns e)))
-                   (mapcat #(:laws (plan ctx %)) (lv/properties e)))))
+                   (mapcat #(:laws (plan ctx %)) (lv/properties e))
+                   (action-model/spec-laws ctx e))))
     []))
 
 ;; --- what the check makes of them ---------------------------------------------------------------
@@ -306,7 +309,8 @@
               (str/join ", " (map :law (remove proved? rs))))]))))
 
 (defn- verdict-of [search kernel]
-  (cond (= :failed (:status search)) :violated
+  ;; a search law that threw failed on no run: no verdict
+  (cond (action-proof/broken? search) :violated
         (= :kernel-checked (:status kernel)) :proved
         (contains? #{:tested :proved} (:status search)) :tested
         :else :unproved))
@@ -377,4 +381,7 @@
                    :invariant-verdicts (into {} (map (juxt :invariant :verdict) invariant-results)))
         by-name (into {} (map (juxt :law identity) results))
         basis (induction/routing-basis ctx results)]
-    (mapv #(let [s (summary ctx % by-name basis)] (assoc s :text (verdict-text s))) (lv/properties e))))
+    (mapv #(if (= :always-action (get-in % [:formula :kind]))
+             (action-model/results-of ctx % by-name basis (lv/law-name (:gname ctx) %))
+             (let [s (summary ctx % by-name basis)] (assoc s :text (verdict-text s))))
+          (lv/properties e))))

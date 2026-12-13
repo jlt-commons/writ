@@ -1,0 +1,36 @@
+(ns writ.spec-demo.action-notes-spec
+  "actionProperties.qnt's module notes: Machine counts x round 0, 1, 2 and makes it
+  safe, World makes it unsafe.  rareWorldResilient, <>[][World => safe']_vars => []<>safe,
+  holds under Machine's weak fairness; rareWorldResilientViolated, the same without it,
+  does not: World runs once and the behaviour stutters, unsafe, forever.  The two of
+  []<><<Machine>>_x, a formula about steps that are taken infinitely often, writ does not
+  state."
+  (:require [writ.spec :refer [spec graph on ann fair temporal]]
+            [writ.spec-demo.action-props :as a]))
+
+(spec writ.spec-demo.action-props
+  "A machine the world interrupts."
+  {:in {:x (Or 0) :safe (Or true)} :out {}})
+
+(graph
+  init   {:begin system}
+  system {:machine system, :world system})
+
+(fair :weak :begin)
+
+(on init {:begin {}})
+
+(on system
+  {:machine {:by (fn [s] (a/notes-machine s))}
+   :world   {:by (fn [s] (a/notes-world s))}})
+
+;; WF_vars(Machine) => (<>[][World => safe']_vars => []<>safe)
+(temporal rare-world-resilient
+  (=> (eventually (always-action (fn [s t] (or (not (a/notes-world? s t)) (:safe t))) :keep [:x :safe]))
+      (infinitely-often (fn [s] (:safe s))))
+  :fair [[:weak :machine]])
+
+;; <>[][World => safe']_vars => []<>safe
+(temporal rare-world-resilient-violated
+  (=> (eventually (always-action (fn [s t] (or (not (a/notes-world? s t)) (:safe t))) :keep [:x :safe]))
+      (infinitely-often (fn [s] (:safe s)))))
