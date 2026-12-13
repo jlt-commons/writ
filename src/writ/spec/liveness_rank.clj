@@ -91,13 +91,8 @@
         body (list 'let ['in__1 after] (arrival 'in__1))
         body (if (:when tr) (list 'and (list (:when tr) 'in mp) body) body)
         draw (fn [inner [k s]]
-               (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get mp k')]))
-                     s (if (and (seq? s) (= 'fn (first s))) (list s 'in drawn) s)]
-                 (list 'boolean (list 'some (list 'fn [(get mp k)] inner)
-                                      ;; a set given as the literal of its items is its items
-                                      (if (and (seq? s) (= 'quote (first s)))
-                                        s
-                                        (list 'writ.spec.nondet/items (list 'writ.spec.env-run/with-sets s)))))))]
+               (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get mp k')]))]
+                 (list 'boolean (list 'some (list 'fn [(get mp k)] inner) (benv/items-form s 'in drawn)))))]
     (reduce draw body (reverse (:with tr)))))
 
 (defn- run-form

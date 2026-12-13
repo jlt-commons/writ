@@ -57,11 +57,14 @@
            ["CljM.get" [[1 2 3] 1] 2] ["CljM.get" [[1 2 3] 4294967297] :none] ["CljM.get" [5 :a] nil]
            ["CljM.assoc" [{:a 1 :b 2} :a 3] {:a 3 :b 2}] ["CljM.assoc" [[1 2] 2 9] [1 2 9]] ["CljM.assoc" [[1 2] 3 9] :none]
            ["CljM.dissoc" [{:a 1 :b 2} :a] {:b 2}] ["CljM.count" [nil] 0] ["CljM.count" ["ab"] 2] ["CljM.count" ["😀"] :none]
-           ["CljM.not" [0] false] ["CljM.not" [nil] true] ["CljM.intQ" [9223372036854775808N] false]]]
+           ["CljM.not" [0] false] ["CljM.not" [nil] true] ["CljM.intQ" [9223372036854775808N] false]
+           ["CljM.disj1" [#{1 2} 1] #{2}] ["CljM.disj1" [#{1 2} 3] #{1 2}] ["CljM.disj1" [nil 1] nil]
+           ["CljM.disj1" [#{[1] 2} '(1)] #{2}] ["CljM.disj1" [[1 2] 1] :none] ["CljM.disj1" [{:a 1} :a] :none]]]
     (is (m/strict= expected (apply run-op k args)) (str k " " (pr-str args))))
   (testing "a claim agrees with Jolt"
     (doseq [[k f args] [["CljM.add" + [1 2]] ["CljM.mul" * [3 4]] ["CljM.inc" inc [1.5]] ["CljM.eq" = [[1 2] '(1 2)]]
-                        ["CljM.get" get [[1 2 3] 1]] ["CljM.assoc" assoc [{:a 1 :b 2} :a 3]] ["CljM.count" count ["ab"]]]]
+                        ["CljM.get" get [[1 2 3] 1]] ["CljM.assoc" assoc [{:a 1 :b 2} :a 3]] ["CljM.count" count ["ab"]]
+                        ["CljM.disj1" disj [#{1 2 :a} :a]] ["CljM.disj1" disj [nil 1]]]]
       (is (m/agree? (apply m/evaluate-op k args) #(apply f args)) k))))
 
 (deftest kernel-spot-checks

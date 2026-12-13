@@ -17,7 +17,7 @@
             [writ.spec.prop :refer [conforms? ctor-refines desugar head? plain]]
             [writ.spec.gen :refer [par-map type->gen]]
             [writ.spec.laws :refer [holds law-atoms leading-foralls proof-own test-law]]
-            [writ.spec.static :refer [erase ns-names]]
+            [writ.spec.static :refer [erase erase-keeping-choices ns-names]]
             [writ.spec.graph :refer [graph-edges guard]]
             [writ.spec.fit :refer [assumed-names lib-pairs]]))
 
@@ -225,7 +225,7 @@
         gs (vec (keep (fn [[x t]] (guard t x refs spec-ns)) bs))]
     ;; a refinement with nothing to guard, (refine Account [a {...}] true), is
     ;; still erased: the prover reads base types, a refinement's name it does not
-    (reduce (fn [acc [x t]] (list 'forall [x (erase t refs)] acc))
+    (reduce (fn [acc [x t]] (list 'forall [x (erase-keeping-choices t refs)] acc))
             (if (empty? gs) body (list '=> (if (next gs) (cons 'and gs) (first gs)) body))
             (reverse bs))))
 

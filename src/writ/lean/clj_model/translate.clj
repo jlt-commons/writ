@@ -145,7 +145,7 @@
     'merge {:args "CljM.merge"} 'concat {:args "CljM.concat"} 'str {:args "CljM.str"}
     'max {:args "CljM.max"} 'min {:args "CljM.min"} 'hash-set {:args "CljM.hashSet"}
     'list {:build "vlist"} 'vector {:build "vvec"} 'hash-map {:hash-map true}
-    'conj {:conj true} 'range {:range true} 'into {:into true}
+    'conj {:conj true} 'disj {:disj true} 'range {:range true} 'into {:into true}
     ;; higher-order
     'map {:hof {2 {:op "CljM.map" :fns {0 1}} 3 {:op "CljM.map2" :fns {0 2}}}}
     'mapv {:hof {2 {:op "CljM.mapv" :fns {0 1}}}}
@@ -464,6 +464,8 @@
       (:build spec) (some-of (vctor (symbol (:build spec)) (chain-of atoms)))
       (:hash-map spec) (hash-map-op n atoms)
       (:conj spec) (by-arity n {0 empty-vec 1 one} #(fold-call "CljM.conj1" atoms))
+      ;; (disj x) is x, whatever it is
+      (:disj spec) (by-arity n {0 no-claim 1 one} #(fold-call "CljM.disj1" atoms))
       (:range spec) (by-arity n {1 #(op-app "CljM.range" [(literal 0) (first atoms) (literal 1)])
                                  2 #(op-app "CljM.range" [(first atoms) (second atoms) (literal 1)])
                                  3 #(op-app "CljM.range" atoms)}

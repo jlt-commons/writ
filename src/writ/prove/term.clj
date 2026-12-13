@@ -96,8 +96,10 @@
       :econs (recur (nth e 2) (conj out (nth e 1)))
       nil)))
 
+(declare sort-printed)
+
 (defn value->term
-  "The term for a Clojure value: nil, a literal, or a sequential of them."
+  "The term for a Clojure value: nil, a literal, or a sequential, map or set of them."
   [v]
   (cond
     (nil? v) tnil
@@ -108,6 +110,8 @@
                    (mapcat (fn [[k x]] [(value->term k) (value->term x)])
                            (sort-by (comp pr-str key) v)))
     (sequential? v) (seq-term (map value->term v) :seq)
+    ;; a set is the set built from its elements, in the order they print
+    (set? v) (into [:call 'hash-set] (map value->term (sort-printed v)))
     :else [:lit v]))
 
 (defn sort-printed

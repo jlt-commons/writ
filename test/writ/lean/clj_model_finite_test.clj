@@ -59,3 +59,19 @@
   (testing "and a law false at one of the values is not"
     (is (not= :checked (check-reduced 'colour-white (list 'forall ['s T] '(= :white ((get s :color) 0))))))
     (is (not= :checked (check-reduced 'not-all-passive (list 'forall ['s T] '(some true? (get s :active))))))))
+
+(deftest a-set-of-literals-is-each-subset-of-them
+  (is (= 1 (count (kl/law-fn '(forall [s (Set (Or :a :b :c))] (= s s)) {}))))
+  (is (= #{#{} #{:a} #{:b} #{:c} #{:a :b} #{:a :c} #{:b :c} #{:a :b :c}}
+         (values-of '(Set (Or :a :b :c)))))
+  (is (= #{#{} #{true} #{false} #{true false}} (values-of '(Set Bool))))
+  (testing "set ops over them are checked by reduction"
+    (is (= :checked (check-reduced 'disj-drops (list 'forall '[s (Set (Or :a :b :c))]
+                                                    '(not (contains? (disj s :a) :a))))))
+    (is (= :checked (check-reduced 'conj-adds (list 'forall '[s (Set (Or :a :b :c))]
+                                                   '(and (set? (conj s :b)) (contains? (conj s :b) :b)
+                                                         (<= (count s) 3) (every? #{:a :b :c} s))))))
+    (is (not= :checked (check-reduced 'disj-keeps (list 'forall '[s (Set (Or :a :b :c))]
+                                                       '(contains? (disj s :a) :b)))))
+    (is (not= :checked (check-reduced 'never-full (list 'forall '[s (Set (Or :a :b :c))]
+                                                       '(< (count s) 3)))))))

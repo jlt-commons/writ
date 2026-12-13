@@ -679,6 +679,33 @@
           :form (reduce (fn [acc [p l]] (list 'if p l acc)) (last as) (reverse (map vector ps (butlast as))))}])
       (vec (mapcat #(cases % tenv counter) as)))))
 
+(defn- finite-literals
+  "The values of type t when they are finitely many literals (through refinements that are
+   aliases, no predicate of their own): Bool, a literal, or a choice of literals; else nil."
+  [t tenv]
+  (let [t (if (symbol? t) (plain t) t)
+        r (refinement-of t tenv)]
+    (cond (and r (true? (refinement-pred r)) (not (:build r))) (finite-literals (:base r) tenv)
+          r nil
+          (= 'Bool t) [true false]
+          (kind/literal-type? t) [t]
+          (and (seq? t) (= 'Or (first t)) (next t) (every? kind/literal-type? (rest t))) (vec (distinct (rest t)))
+          :else nil)))
+
+(defn- literal-set-cases
+  "The cases of (Set T), T of finitely many literals l1 … lk: one case of k Bool parameters,
+   the set `#{}` with each li conj'd where ci holds, which is each subset of them for some
+   choice and no other value. The model claims no order of a set's elements, so building it
+   in one order says nothing of any other."
+  [ls counter]
+  (let [[kty codec] (scalar 'Bool)
+        ps (vec (repeatedly (count ls) #(fresh counter "c")))
+        ss (vec (repeatedly (count ls) #(fresh counter "s")))
+        binds (vec (mapcat (fn [p s prev l] [s (list 'if p (list 'clojure.core/conj prev l) prev)])
+                           ps ss (cons #{} ss) ls))]
+    [{:binders (mapv (fn [p] [p kty codec]) ps) :hyps []
+      :form (list 'clojure.core/let binds (peek ss))}]))
+
 (defn cases
   "The cases of writ type `t`: [{:binders [[sym kernel-type codec] …] :hyps [form …] :form
    form}]. `tenv` is the spec's type environment (data types, :writ.spec/refines)."
@@ -699,6 +726,8 @@
       ('#{Double Float Double! Float!} t)
       (let [p (fresh counter "d")]
         [{:binders [[p 'Float {:enc "CljM.encFloat"}]] :hyps [] :form p}])
+      (and (= 'Set (plain head)) (finite-literals (second t) tenv))
+      (literal-set-cases (finite-literals (second t) tenv) counter)
       (or (any-desc t) (and head ('#{Set Map Index} (plain head)))) [(value-case t tenv counter)]
       (= 'Tuple head) (product (mapv #(cases % tenv counter) (rest t)) vec)
       (= 'Opt head) (into [{:binders [] :hyps [] :form nil}] (cases (second t) tenv counter))

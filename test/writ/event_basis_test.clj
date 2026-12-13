@@ -113,6 +113,22 @@
     (is (= :unproved (:verdict s)))
     (is (some #(re-find #"`run` updates `total` outside the steps" %) (:unstated s)))))
 
+(deftest quint-semaphore-is-kernel-checked
+  ;; Veil's semaphore: each invariant's obligations, over a set of processes drawn from
+  ;; (Or :p1 :p2 :p3), kernel-checked
+  (let [r (check 'writ.spec-demo.semaphore-inv-spec {:kernel {:budget-ms 120000}})]
+    (doseq [n '[mutex free-when-empty]]
+      (let [s (inv r n)]
+        (is (= :proved (:verdict s)) (:text s))
+        (is (= :kernel-checked (get-in s [:kernel :status])) (pr-str (:kernel s)))))))
+
+(deftest the-init-law-reads-the-model-states-sets
+  ;; writ-c7d.45: the reachable states are sets of maps; the prover holds them as constants
+  (require 'writ.spec-demo.two-phase-mc-spec)
+  (let [r (check 'writ.spec-demo.two-phase-mc-spec)
+        law (first (filter #(= "two-phase#model:consistent:init:ready" (str (:law %))) (:laws r)))]
+    (is (= :proved (:status law)) (pr-str (select-keys law [:status :unproved])))))
+
 (deftest quint-two-phase-commit-is-proved
   ;; Veil's two_phase_commit_ok model checked: 289 states, the certificate's laws decided by
   ;; evaluation and kernel-checked with the init step's law (150 s on an M-series laptop)
