@@ -58,23 +58,23 @@
   {:path "src/writ/law.clj"
    :sha256 "c488492722ea45740b602c6055ddb1a06f528d6b65eeb0c3d8a578b5379e5d8b"}
   {:path "src/writ/lean/clj_model.clj"
-   :sha256 "939b93516946b4ab6996e2c16702ee5d2c2424d62822b1cd81c8c9cee7840fca"}
+   :sha256 "e9d40c40ef664f5ca6317992c185dbab14105448ad254777fb3c1aa8274a163f"}
   {:path "src/writ/lean/clj_model/boundary.clj"
    :sha256 "f4ed15bc9eed02e5e373627c29a10928f8997517c48b8ba749213e045ba6aaf1"}
   {:path "src/writ/lean/clj_model/callees.clj"
    :sha256 "aba7255efbeba9915b56b432f46227320ddc99ce945c8fdd3b759d6c8f4072ad"}
   {:path "src/writ/lean/clj_model/colls.clj"
-   :sha256 "85214482fdb351ea94fd5b85a71ae126e1f53a1322f66864393a81fe87e6129b"}
+   :sha256 "a97e7a0965d3e675738277a32d1888c9c60d45b42ed2eb9fecb1a481b84cc14c"}
   {:path "src/writ/lean/clj_model/laws.clj"
-   :sha256 "5bcc3a0018d80cef93d58a4bb13352a5d652bf4ef3178f17dcc1833533bc64dc"}
+   :sha256 "b69cc0339e22db908ff3ef503a9de9d482bd9e8b7dc289fdc6382cf7a40f400c"}
   {:path "src/writ/lean/clj_model/literal.clj"
    :sha256 "68b8ad86a3ae7d73745a584235320f9cd68631e247739c76c8de502a63d9cb22"}
   {:path "src/writ/lean/clj_model/state.clj"
    :sha256 "feb8be432bc8709ed9d6fa2ec7e45c486acbc6003ed51a324758c84fbc99e4ff"}
   {:path "src/writ/lean/clj_model/throws.clj"
-   :sha256 "f22caaae861b213f74f38adec271028de9adb715a1f0e14ba8d4286ce67edfe2"}
+   :sha256 "e2ee2742fa6cd3f713cf9da153b3defa54c24a3c09436b01771d75a2efe6efa5"}
   {:path "src/writ/lean/clj_model/translate.clj"
-   :sha256 "0bbc666abc52d993244038553bb87696d5bb741314dd3323322bffde842bb5a0"}
+   :sha256 "2876beaad2c901070c02b5fc862dfb5e0a33b3b16109f69cb777795d1481b7e8"}
   {:path "src/writ/lean/clj_model/truthy.clj"
    :sha256 "7effe9e0d50fab37f8f5917be4c442f0ff09deb080b840f4945f420a459b0b9b"}
   {:path "src/writ/lean/reachable.clj"

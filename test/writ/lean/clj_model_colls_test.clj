@@ -31,7 +31,7 @@
           [["CljM.seq" [[]] nil] ["CljM.seq" ['(1 2)] '(1 2)] ["CljM.first" [{:a 1}] [:a 1]]
            ["CljM.first" [#{1 2}] :none] ["CljM.first" [#{1}] 1] ["CljM.rest" [[1]] ()]
            ["CljM.conj1" [nil 1] '(1)] ["CljM.conj1" [[1] 2] [1 2]] ["CljM.conj1" [{} [:a 1]] {:a 1}]
-           ["CljM.into" [{} #{[:a 1] [:b 2]}] :none] ["CljM.into" [#{} [1 1 2]] #{1 2}]
+           ["CljM.into" [{} #{[:a 1] [:b 2]}] {:a 1 :b 2}] ["CljM.into" [#{} [1 1 2]] #{1 2}]
            ["CljM.range" [0 3 1] (seq [0 1 2])] ["CljM.range" [0 10 0] :none] ["CljM.take" [2 [1 2 3]] (seq [1 2])]
            ["CljM.nth3" [{} -1 :nf] :nf] ["CljM.sort" [#{3 1 2}] (seq [1 2 3])] ["CljM.sort" [[1 "a"]] :none]
            ["CljM.subs3" ["abc" 1 2] "b"] ["CljM.subs" ["😀" 0] :none]

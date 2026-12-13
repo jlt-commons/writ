@@ -94,7 +94,9 @@
                           'vlist [['it] (outside '(Int.ofNat (CljM.clen it)))]
                           'vvec [['it] (outside '(Int.ofNat (CljM.clen it)))]
                           'vlseq [['o 'it] (outside '(Int.ofNat (CljM.clen it)))]
-                          'vstr [['s] (outside '(Int.ofNat (List.length (String.toList s))))]}))
+                          'vstr [['s] (outside '(Int.ofNat (List.length (String.toList s))))]
+                          ;; (repeat x) has every index but a negative one
+                          'vrep [['x] '(< i 0)]}))
    (m/defm 'CljM.thrNotNil '[[v CljM.V]] 'Bool (m/vm 'v 'Bool true '{vnil [[] false] vcons [[h t] false] ventry [[k w r] false]}))
    ;; nth's index: an integer as thrNthAt; a double is truncated (no claim); nil throws on any
    ;; collection, nil included; any other index throws on everything but nil
@@ -106,13 +108,13 @@
    ;; (or map entry) throws unless it is an integer index inside it; nil, a boolean, number,
    ;; character, string or seq is no function
    (m/defm 'CljM.thrInvoke '[[f CljM.V] [x CljM.V]] 'Bool
-     (m/vm 'f 'Bool true {'vkw [['s] false] 'vsym [['s] false] 'vmap [['e] false] 'vset [['e] false]
+     (m/vm 'f 'Bool true {'vkw [['s] false] 'vsym [['s] false] 'vmap [['e] false] 'vset [['e] false] 'vumap [['e] false]
                           'vcons [['h 't] false] 'ventry [['k 'w 'r] false]
                           'vvec [['it] (m/vm 'x 'Bool true {'vlong [['i] (list 'if '(CljM.inInt i)
                                                                                 (outside '(Int.ofNat (CljM.clen it))) true)]})]}))
    ;; with two arguments only keywords, symbols and maps are functions (a set takes one)
    (m/defm 'CljM.thrInvoke3 '[[f CljM.V] [x CljM.V] [d CljM.V]] 'Bool
-     (m/vm 'f 'Bool true '{vkw [[s] false] vsym [[s] false] vmap [[e] false]
+     (m/vm 'f 'Bool true '{vkw [[s] false] vsym [[s] false] vmap [[e] false] vumap [[e] false]
                            vcons [[h t] false] ventry [[k w r] false]}))
  (m/defm 'CljM.R.soft '[[x CljM.R]] R
      '(match-as x CljM.R CljM.R (ret [v] (CljM.R.ret v)) (thr CljM.R.nc) (nc CljM.R.nc)))
