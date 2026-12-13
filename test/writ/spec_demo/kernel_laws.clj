@@ -17,11 +17,3 @@
     :rect (let [[_ a b] s] (* a b))))
 
 (defn clamp [x lo hi] (cond (< x lo) lo (> x hi) hi :else x))
-
-(defn bump
-  "n stepped up when on, else kept: a law over it mixes a Bool and an Int."
-  [on n] (if on (inc n) n))
-
-(defn tally
-  "The visits of the stages that are on, over a count of them (quint's lock's `entered`)."
-  [a b va vb] (count (filter pos? [(if a va 0) (if b vb 0)])))

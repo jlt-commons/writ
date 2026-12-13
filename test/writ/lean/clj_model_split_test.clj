@@ -6,11 +6,11 @@
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.core-support :as core-support]
-            [writ.spec-demo.kernel-laws]))
+            [writ.spec-demo.kernel-split]))
 
 (use-fixtures :once core-support/isolated-session)
 
-(def ^:private K 'writ.spec-demo.kernel-laws)
+(def ^:private K 'writ.spec-demo.kernel-split)
 
 (defn- f [s] (symbol (str K) (str s)))
 

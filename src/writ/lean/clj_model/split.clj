@@ -75,9 +75,11 @@
     @ids))
 
 (defn- replace-term
-  "x with every occurrence of the closed-but-for-fvars term `t` replaced by `v`."
+  "x with every occurrence of the term `t`, which has no loose bound variable, replaced by
+  `v`; a part with no free variable is skipped when t has one."
   [x t v]
-  (k/replace x (fn [y _] (not (e/has-fvar-flag y))) (fn [y _] (when (= y t) v))))
+  (let [open? (e/has-fvar-flag t)]
+    (k/replace x (fn [y _] (and open? (not (e/has-fvar-flag y)))) (fn [y _] (when (= y t) v)))))
 
 (defn- open-decision?
   "Is x a decision about a free variable (a parameter)?  The search splits it; a closed one
