@@ -393,12 +393,20 @@ The manifest covers these parts of an end-to-end code claim:
   alone is checked by `boundary/check-finite-conforms!`: the proof a
   `Bool.casesOn` on each and `Eq.refl` at each closed statement, which the
   kernel reduces, as `check-closed-conforms!` does the one of a closed law;
-  if the kernel rejects it the script is tried. They are trusted for meaning, not for the
+  if the kernel rejects it the script is tried. A law over Bool and Int
+  parameters, some of each, is first given to `boundary/check-split-conforms!`,
+  which admits `f.conforms` with the proof `writ.lean.clj-model.split` builds:
+  `Bool.casesOn` on each Bool parameter and Int decision that blocks the
+  statement's reduction, `Eq.refl` where it reduces to `true`, omega's
+  refutation of the branch's decisions where it reduces to `false`. The
+  statement is the same conformance statement, and the kernel checks the whole
+  term; `.split` only builds it, so it is not pinned. If the search or the
+  kernel rejects it the script is tried. They are trusted for meaning, not for the
   kernel's soundness: a fault here cannot make the kernel accept a false
   theorem, but it can make a checked theorem say something other than the law
   (a wrong `some` in an op, a missed representation, a mistranslated form), and
   nothing checks that but the tests. The rest of `src/writ/lean/` is not
-  pinned: the proof producers (`.proof`, `.recursion`, `.lists` and the
+  pinned: the proof producers (`.proof`, `.recursion`, `.lists`, `.split` and the
   tactics) only make terms the kernel checks, `.reasons` only words why a law
   was not checked, and the elaborator's statements are held to the
   conformance statement of their model and codecs when a bundle is verified

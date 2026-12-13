@@ -62,13 +62,13 @@
   {:path "src/writ/lean/clj_model.clj"
    :sha256 "939b93516946b4ab6996e2c16702ee5d2c2424d62822b1cd81c8c9cee7840fca"}
   {:path "src/writ/lean/clj_model/boundary.clj"
-   :sha256 "f4ed15bc9eed02e5e373627c29a10928f8997517c48b8ba749213e045ba6aaf1"}
+   :sha256 "9a0a57a6bb6f4c12d6487c97b2fa45f447225e627710a989a426839abcf6758f"}
   {:path "src/writ/lean/clj_model/callees.clj"
    :sha256 "aba7255efbeba9915b56b432f46227320ddc99ce945c8fdd3b759d6c8f4072ad"}
   {:path "src/writ/lean/clj_model/colls.clj"
    :sha256 "85214482fdb351ea94fd5b85a71ae126e1f53a1322f66864393a81fe87e6129b"}
   {:path "src/writ/lean/clj_model/laws.clj"
-   :sha256 "5bcc3a0018d80cef93d58a4bb13352a5d652bf4ef3178f17dcc1833533bc64dc"}
+   :sha256 "a3175374e2e4934cd93f9bc6490af53e816df4eb5a63350730ffd1ac6b0a1196"}
   {:path "src/writ/lean/clj_model/literal.clj"
    :sha256 "68b8ad86a3ae7d73745a584235320f9cd68631e247739c76c8de502a63d9cb22"}
   {:path "src/writ/lean/clj_model/state.clj"
