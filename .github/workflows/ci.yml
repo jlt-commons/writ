@@ -43,16 +43,16 @@ jobs:
   test:
     needs: build-jolt
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2]
-        rep: [1, 2, 3, 4, 5, 6, 7, 8]
-        # jolt's collect policy vs stock Chez's (JOLT_GC_POLICY=chez: no in-place
-        # marking, no young schedule, no heap ceiling)
-        policy: [jolt, chez]
-    name: test (${{ matrix.part }}/3 rep ${{ matrix.rep }} ${{ matrix.policy }})
+        # jolt: jolt's collect policy. chez: stock Chez's schedule
+        # (JOLT_GC_POLICY=chez). check: jolt's policy with Chez's heap verifier at
+        # every collection (JOLT_CHECK_HEAP=1), which aborts at the first bad pointer.
+        variant: [jolt, chez, check]
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    name: quint-temporal x4 (${{ matrix.variant }} rep ${{ matrix.rep }})
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -74,31 +74,42 @@ jobs:
             ~/.jolt/gitlibs
           key: deps-${{ hashFiles('**/deps.edn') }}
           restore-keys: deps-
-      - name: writ tests
-        id: tests
+      # warm the AOT cache once, so the four runs below start alike
+      - name: warm
+        run: jolt -M:test --run writ.values-test > /dev/null 2>&1 || true
+      # four processes at once, as WRIT_TEST_PART runs its tasks: the faults in
+      # #2266 all began in this namespace's ewd840-liveness-by-its-rank
+      - name: quint-temporal-test x4
         run: |
-          set -o pipefail
-          jolt -M:test 2> >(tee "$RUNNER_TEMP/stderr.txt" >&2) | tee "$RUNNER_TEMP/stdout.txt"
+          for k in 1 2 3 4; do
+            ( jolt -M:test --run writ.quint-temporal-test > "$RUNNER_TEMP/out-$k.txt" 2>&1; echo "exit $?" >> "$RUNNER_TEMP/out-$k.txt" ) &
+          done
+          wait
+          for k in 1 2 3 4; do echo "== $k: $(grep -o 'WRIT-RESULT.*' "$RUNNER_TEMP/out-$k.txt") $(tail -1 "$RUNNER_TEMP/out-$k.txt")"; done
         env:
-          WRIT_TEST_PART: ${{ matrix.part }}/3
-          JOLT_GC_POLICY: ${{ matrix.policy == 'chez' && 'chez' || '' }}
+          JOLT_GC_POLICY: ${{ matrix.variant == 'chez' && 'chez' || '' }}
+          JOLT_CHECK_HEAP: ${{ matrix.variant == 'check' && '1' || '' }}
       - name: Memory fault report
         if: always()
         run: |
-          if grep -q 'invalid memory' "$RUNNER_TEMP/stderr.txt" "$RUNNER_TEMP/stdout.txt"; then
-            echo "FAULT_HIT=1" >> "$GITHUB_ENV"
-            { echo '### invalid memory reference'; echo '```'
-              grep -h -m1 -A45 'invalid memory reference (SIG' "$RUNNER_TEMP/stderr.txt" || grep -h -m3 -B2 -A10 'invalid memory' "$RUNNER_TEMP/stdout.txt"
-              echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            grep -h -m1 -A45 'invalid memory reference (SIG' "$RUNNER_TEMP/stderr.txt" || true
-          else
-            echo "no memory fault"
-          fi
+          hit=0
+          for k in 1 2 3 4; do
+            f="$RUNNER_TEMP/out-$k.txt"
+            if grep -q 'jolt: invalid memory\|Some debugging context lost\|heap check failed\|^!!!' "$f"; then
+              hit=1
+              { echo "### process $k"; echo '```'
+                grep -m40 '^!!!\|heap check failed' "$f" || true
+                grep -m1 -A45 'invalid memory reference (SIG' "$f" || true
+                echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+              echo "FAULT in process $k"; grep -m40 '^!!!\|heap check failed' "$f" || true
+              grep -m1 -A45 'invalid memory reference (SIG' "$f" || true
+            fi
+          done
+          echo "FAULT_HIT=$hit" >> "$GITHUB_ENV"
+          [ $hit = 1 ] || echo "no memory fault"
       - uses: actions/upload-artifact@v4
         if: always() && env.FAULT_HIT == '1'
         with:
-          name: fault-${{ matrix.part }}-${{ matrix.rep }}-${{ matrix.policy }}
-          path: |
-            ${{ runner.temp }}/stderr.txt
-            ${{ runner.temp }}/stdout.txt
+          name: fault-${{ matrix.variant }}-${{ matrix.rep }}
+          path: ${{ runner.temp }}/out-*.txt
           retention-days: 14
