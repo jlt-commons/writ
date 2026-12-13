@@ -904,6 +904,14 @@
               (every? #(= 'Bool (second %)) (:pairs (b/info n))))
          (try (b/check-finite-conforms! n)
               (catch Throwable _ (b/prove-conforms! n [])))
+         ;; one over Bool and Int parameters: reduced, split where it is blocked, the
+         ;; arithmetic left to omega (the script's simp over the whole model with its
+         ;; Bools open can run out of memory)
+         (b/split-params? n)
+         (try (b/check-split-conforms! n)
+              (catch Throwable t
+                (when (= :writ.lean/budget (:kind (ex-data t))) (throw t))
+                (b/prove-conforms! n [])))
          :else (b/prove-conforms! n []))
        (catch Throwable t
          (let [{:keys [pairs codecs]} (b/info n)

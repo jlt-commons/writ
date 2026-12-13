@@ -181,6 +181,14 @@
 
 (defn- find-rule [rules cn] (some #(when (= cn (:ctor %)) %) rules))
 
+(defn- str-lit->ctor
+  "x, or when it is a string literal its constructor application (Lean's Expr.toCtorIfLit,
+  the kernel's string_lit_to_constructor), put in whnf by whnf-fn when given."
+  [env x whnf-fn]
+  (if (e/lit-str? x)
+    (let [c (kr/string-lit->constructor x)] (if whnf-fn (whnf-fn env c) c))
+    x))
+
 (defn- try-reduce-recursor
   "Iota: a recursor applied to a constructor, reduced; else nil."
   [env head args whnf-fn infer-fn is-def-eq-fn opts]
@@ -195,6 +203,8 @@
             (let [args (vec args)
                   major-idx (+ num-params num-motives num-minors num-indices)
                   major (if whnf-fn (whnf-fn env (nth args major-idx)) (nth args major-idx))
+                  ;; Lean's toCtorIfLit: a string literal is `String.ofList` of its characters
+                  major (str-lit->ctor env major whnf-fn)
                   major (to-ctor-when-structure env ci major whnf-fn infer-fn opts)
                   extra-args (subvec args (inc major-idx))
                   [ctor-head ctor-args] (e/get-app-fn-args major)
@@ -254,7 +264,7 @@
   "A projection of a constructor of its own structure, reduced; else nil."
   [env x whnf-fn]
   (when (and (e/proj? x) (<= 0 (e/proj-idx x) 0xffffffff))
-    (let [struct (whnf-fn env (e/proj-struct x))
+    (let [struct (str-lit->ctor env (whnf-fn env (e/proj-struct x)) whnf-fn)
           [head args] (e/get-app-fn-args struct)]
       (when (e/const? head)
         ;; reduce_proj_core: an unknown head constant is an error
@@ -429,7 +439,9 @@
           (recur (whnf-core env nat-result lctx opts))
           ;; (:can-unfold? opts) restricts delta like Lean's withCanUnfoldPred
           (let [can-unfold? (:can-unfold? opts)
-                unfolded (when (or (nil? can-unfold?) (and (e/const? head) (can-unfold? (e/const-name head))))
+                keep? (:keep-folded? opts)
+                unfolded (when (and (or (nil? can-unfold?) (and (e/const? head) (can-unfold? (e/const-name head))))
+                                    (not (and keep? (keep? x))))
                            (try-unfold-def env head))]
             (if unfolded
               (do (check-fuel!) (recur (whnf-core env (reduce e/app unfolded args) lctx opts)))
@@ -443,7 +455,11 @@
 (defn whnf
   "x in weak head normal form.  opts: :infer-fn and :is-def-eq-fn (for
   K-like reduction and structure eta), :proj-whnf-fn, :can-unfold? (a
-  predicate on constant names restricting delta), :eta-struct."
+  predicate on constant names restricting delta), :keep-folded? (a predicate on the whole
+  application: one it holds of is not unfolded, as writ.lean.clj-model.split keeps a decision
+  about a free variable), :eta-struct, :cache (a java.util.HashMap the results are kept in,
+  for a caller whose env, locals and opts stay the same: none of the locals may have a value
+  that changes)."
   ([env x] (whnf env x nil))
   ([env x lctx] (whnf env x lctx nil))
   ([env x lctx opts]
@@ -453,6 +469,12 @@
        (when (>= d config/*max-whnf-depth*)
          (throw (ex-info "WHNF depth limit exceeded" {:cause :depth-exceeded})))
        (vreset! depth (inc d))
-       (try (whnf* env x lctx opts) (finally (vreset! depth d))))
+       (try (if-let [^java.util.Map cache (:cache opts)]
+              ;; Lean's whnf cache (Meta.Basic whnfCache): a term reduced once in this
+              ;; reduction is not reduced again
+              (or (.get cache x)
+                  (let [r (whnf* env x lctx opts)] (.put cache x r) r))
+              (whnf* env x lctx opts))
+            (finally (vreset! depth d))))
      (binding [*whnf-depth* (volatile! 0)]
        (whnf env x lctx opts)))))

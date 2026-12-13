@@ -37,7 +37,7 @@
   '{writ.lean.clj-model-laws-test 1600, writ.lean.clj-model-rec-test 1000,
     writ.lean.clj-model-contract-test 550, writ.lean.clj-model-values-test 400,
     writ.lean.clj-model-lists-test 330, writ.lean.clj-model-maps-test 270,
-    writ.lean.clj-model-proof-test 220, writ.lean.clj-model-throws-test 190,
+    writ.lean.clj-model-proof-test 220, writ.quint-lock-kernel-test 200, writ.lean.clj-model-throws-test 190,
     writ.lean.clj-core-conformance-test 180, writ.lean.clj-model-colls-test 170,
     writ.lean.clj-model-sources-test 140, writ.lean.clj-model-test 140,
     writ.starved-test 430, writ.prove-test 320, writ.proof-test 190, writ.spec-test 180,

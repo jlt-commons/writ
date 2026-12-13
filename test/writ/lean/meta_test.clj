@@ -693,3 +693,14 @@
         lam (e/lam "x" nat (e/app* (e/fvar 9102) (e/mvar 1) (e/bvar 0)) :default)
         app (reduce (fn [x _] (e/app x (e/lit-nat 0))) (e/fvar 9101) (range n))]
     (is (nil? (meta/is-def-eq mctx st lam app)))))
+
+(deftest whnf-takes-a-string-literal-as-its-constructor
+  ;; Lean's toCtorIfLit: a recursor's major or a projected structure that is a string
+  ;; literal reduces as `String.ofList` of its characters, as the kernel's does
+  (let [env @test-env/env
+        c (fn [s & [l]] (e/const' (name/from-string s) (or l [])))
+        dec (fn [a b] (e/app* (c "Decidable.decide") (e/app* (c "Eq" [(lvl/succ lvl/zero)]) (c "String") a b)
+                              (e/app* (c "String.decEq") a b)))]
+    (is (= (c "Bool.true") (red/whnf env (dec (e/lit-str "ab") (e/lit-str "ab")))))
+    (is (= (c "Bool.false") (red/whnf env (dec (e/lit-str "ab") (e/lit-str "ac")))))
+    (is (not (e/proj? (red/whnf env (e/proj (name/from-string "String") 0 (e/lit-str "a"))))))))

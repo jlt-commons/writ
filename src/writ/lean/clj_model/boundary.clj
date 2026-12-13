@@ -42,6 +42,7 @@
             [writ.lean.state :as state]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.proof :as proof]
+            [writ.lean.clj-model.split :as split]
             [writ.lean.clj-model.translate :as translate]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
@@ -628,6 +629,30 @@
     (let [goal (:type-ansatz (a/elab-signature (a/env) pairs statement))]
       (swap! state/lean-env env/check-constant
              (env/mk-thm (name/from-string (str f ".conforms")) [] goal (bool-cases-proof goal)))
+      (reset! (:status i) :proved)
+      :proved)))
+
+(defn split-params?
+  "Are `f`'s parameters Bool and Int, some of each: the statements `check-split-conforms!`
+  takes before the script."
+  [f]
+  (let [tys (map second (:pairs (info f)))]
+    (and (every? #{'Bool 'Int} tys) (some #{'Bool} tys) (some #{'Int} tys))))
+
+(defn check-split-conforms!
+  "Admit `f.conforms` for an `f` of Bool and Int parameters with writ.lean.clj-model.split's
+  proof: `Bool.casesOn` on each Bool parameter and Int decision that blocks the statement's
+  reduction, `Eq.refl true` where it reduces to `true`, and omega's refutation of the
+  branch's facts where it reduces to `false`.  The kernel checks the term, reducing the
+  statement as `check-finite-conforms!`'s leaves do.  Throws when the search or the
+  kernel rejects it, which leaves the script to try."
+  [f]
+  (let [{:keys [pairs statement] :as i} (info f)]
+    (when-not (split-params? f)
+      (throw (ex-info "clj-model: a split conformance has Bool and Int parameters" {:fn f})))
+    (let [goal (:type-ansatz (a/elab-signature (a/env) pairs statement))]
+      (swap! state/lean-env env/check-constant
+             (env/mk-thm (name/from-string (str f ".conforms")) [] goal (split/proof (a/env) goal)))
       (reset! (:status i) :proved)
       :proved)))
 
