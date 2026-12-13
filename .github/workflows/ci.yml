@@ -2,28 +2,67 @@ name: ci
 
 on: push
 
-# pinned: "latest" is looked up on the GitHub API, which rate-limits the
-# parallel jobs, and a new release would change what CI runs on
+# Hunting jolt#2266: the suite on a jolt built from jolt's
+# fix/intermittent-memory-fault branch, whose Chez patch 0016 writes what a
+# memory fault was doing (address, pc, thread, Scheme frames) to stderr.
+# Each part runs several times over to sample a ~1%-per-job fault.
 env:
-  JOLT_VERSION: v0.8.34
+  JOLT_REF: fix/intermittent-memory-fault
 
 jobs:
+  build-jolt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jolt-lang/jolt
+          ref: ${{ env.JOLT_REF }}
+          submodules: recursive
+      - name: Build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses-dev liblz4-dev zlib1g-dev uuid-dev
+      - name: Build jolt (provisions Chez 10.4.1 with jolt's patches)
+        run: make build
+      - name: The fault report is in this build
+        run: |
+          ./target/release/jolt -e '(println (+ 1 2))'
+          out="$(./target/release/jolt run test/chez/fault-trace.clj 2>/dev/null)"
+          echo "$out"
+          echo "$out" | grep -q 'FAULT-TRACE OK'
+          git rev-parse HEAD > target/release/jolt-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jolt-bin
+          path: |
+            target/release/jolt
+            target/release/jolt-commit.txt
+          retention-days: 7
+
   test:
+    needs: build-jolt
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2]
-    name: test (${{ matrix.part }}/3)
+        rep: [1, 2, 3, 4, 5, 6, 7, 8]
+    name: test (${{ matrix.part }}/3 rep ${{ matrix.rep }})
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: jolt-bin
+          path: ${{ runner.temp }}/jolt-bin
       - name: Install jolt
         run: |
           sudo apt-get update
           sudo apt-get install -y liblz4-1 zlib1g libtinfo6
-          curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version "$JOLT_VERSION"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          chmod +x "$RUNNER_TEMP/jolt-bin/jolt"
+          echo "$RUNNER_TEMP/jolt-bin" >> "$GITHUB_PATH"
+          echo "jolt commit: $(cat "$RUNNER_TEMP/jolt-bin/jolt-commit.txt")"
       # Maven Central rate-limits shared runners (HTTP 429); fetch deps once per deps.edn
       - uses: actions/cache@v4
         with:
@@ -33,75 +72,29 @@ jobs:
           key: deps-${{ hashFiles('**/deps.edn') }}
           restore-keys: deps-
       - name: writ tests
-        run: jolt -M:test
+        id: tests
+        run: |
+          set -o pipefail
+          jolt -M:test 2> >(tee "$RUNNER_TEMP/stderr.txt" >&2) | tee "$RUNNER_TEMP/stdout.txt"
         env:
           WRIT_TEST_PART: ${{ matrix.part }}/3
-
-  # jolt-metrics from its latest release, so new rules apply as they ship.
-  # A critical finding, or a file it can't read, fails the build.
-  metrics:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
+      - name: Memory fault report
+        if: always()
+        run: |
+          if grep -q 'invalid memory' "$RUNNER_TEMP/stderr.txt" "$RUNNER_TEMP/stdout.txt"; then
+            echo "FAULT_HIT=1" >> "$GITHUB_ENV"
+            { echo '### invalid memory reference'; echo '```'
+              grep -h -m1 -A45 'invalid memory reference (SIG' "$RUNNER_TEMP/stderr.txt" || grep -h -m3 -B2 -A10 'invalid memory' "$RUNNER_TEMP/stdout.txt"
+              echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            grep -h -m1 -A45 'invalid memory reference (SIG' "$RUNNER_TEMP/stderr.txt" || true
+          else
+            echo "no memory fault"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && env.FAULT_HIT == '1'
         with:
-          fetch-depth: 0 # hotspots come from the git history
-      - name: Install jolt-metrics
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y liblz4-1 zlib1g libtinfo6
-          cd "$RUNNER_TEMP"
-          gh release download -R jlt-commons/jolt-metrics --pattern '*-x86_64-linux.tar.gz'
-          tar xzf jolt-metrics-*-x86_64-linux.tar.gz
-          echo "$RUNNER_TEMP/$(ls -d jolt-metrics-*-x86_64-linux/ | head -1)" >> "$GITHUB_PATH"
-      - name: jolt-metrics
-        run: |
-          # the kernel and the meta layer ported from Ansatz are left out (docs/trusted-base.md);
-          # writ/lean/clj_model* stays in
-          lean=(); for d in elab meta surface tactic; do lean+=(--exclude "writ/lean/$d/**"); done
-          for f in attrs config core discr_tree env eqns export expr inductive level matchers meta name reduce state tc wf; do
-            lean+=(--exclude "writ/lean/$f.clj")
-          done
-          jolt-metrics src "$RUNNER_TEMP/metrics.json" --no-abstractions --exclude 'writ/kernel/**' "${lean[@]}"
-          jq -r '.summary | "critical: \(.critical), warnings: \(.warnings), files not analyzed: \(.files_not_analyzed)"' "$RUNNER_TEMP/metrics.json"
-          jq -r '.errors[] | "not analyzed: \(.path): \(.error)"' "$RUNNER_TEMP/metrics.json"
-          jq -r '.findings[] | select(.severity == "critical")
-                 | "\(.path):\(.line) \(.kind) \(.name): \([.violations[] | select(.band == "critical") | "\(.rule) \(.value) (limit \(.limit))"] | join(", "))"' \
-            "$RUNNER_TEMP/metrics.json"
-          jq -e '.summary.critical == 0 and .summary.files_not_analyzed == 0' "$RUNNER_TEMP/metrics.json" > /dev/null
-
-  # one job per example, so they run side by side
-  examples:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        example: [fetch, life, pong, screens, shortener]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install jolt
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y liblz4-1 zlib1g libtinfo6
-          curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version "$JOLT_VERSION"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      # Maven Central rate-limits shared runners (HTTP 429); fetch deps once per deps.edn
-      - uses: actions/cache@v4
-        with:
+          name: fault-${{ matrix.part }}-${{ matrix.rep }}
           path: |
-            ~/.m2/repository
-            ~/.jolt/gitlibs
-          key: deps-${{ hashFiles('**/deps.edn') }}
-          restore-keys: deps-
-      # proofs found before; writ takes one only when writ, the spec and the
-      # code are all unchanged, so an older cache is safe to start from
-      - uses: actions/cache@v4
-        with:
-          path: examples/.writ-cache
-          key: writ-cache-${{ matrix.example }}-${{ hashFiles('src/**', 'examples/src/**', 'examples/test/**') }}
-          restore-keys: writ-cache-${{ matrix.example }}-
-      - name: ${{ matrix.example }}
-        run: cd examples && jolt -M:test ${{ matrix.example }}.core-test
+            ${{ runner.temp }}/stderr.txt
+            ${{ runner.temp }}/stdout.txt
+          retention-days: 14
