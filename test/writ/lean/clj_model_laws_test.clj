@@ -13,6 +13,7 @@
             [writ.hash]
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.clj-model.proof :as proof]
+            [writ.lean.clj-model.split :as split]
             [writ.lean.env :as env]
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
@@ -329,7 +330,10 @@
         rs [{:law 'add-commutes :status :proved :prop p}]
         made (atom [])
         orig @#'proof/with-op-lemmas
-        run #(with-redefs [proof/with-op-lemmas (fn [env ops] (swap! made into ops) (orig env ops))]
+        ;; the script makes the lemmas: the split, which proves this law without them, is
+        ;; left out
+        run #(with-redefs [proof/with-op-lemmas (fn [env ops] (swap! made into ops) (orig env ops))
+                           split/check-split-conforms! (fn [_] (throw (ex-info "no split here" {})))]
                (kl/check-laws K rs {} budget))
         verdicts (fn [r] (map #(dissoc (:kernel %) :ms) (:results r)))
         _ (reset! base @@#'kl/model-env)
