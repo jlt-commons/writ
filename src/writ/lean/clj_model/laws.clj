@@ -706,6 +706,14 @@
     [{:binders (mapv (fn [p] [p kty codec]) ps) :hyps []
       :form (list 'clojure.core/let binds (peek ss))}]))
 
+(defn- value-cases
+  "The cases of a set, map or index type `t` (head `head`), or one writ describes as a
+   value: a set of finitely many literals as each subset of them, else one value case."
+  [t head tenv counter]
+  (if-let [ls (and head (= 'Set (plain head)) (finite-literals (second t) tenv))]
+    (literal-set-cases ls counter)
+    [(value-case t tenv counter)]))
+
 (defn cases
   "The cases of writ type `t`: [{:binders [[sym kernel-type codec] …] :hyps [form …] :form
    form}]. `tenv` is the spec's type environment (data types, :writ.spec/refines)."
@@ -726,9 +734,7 @@
       ('#{Double Float Double! Float!} t)
       (let [p (fresh counter "d")]
         [{:binders [[p 'Float {:enc "CljM.encFloat"}]] :hyps [] :form p}])
-      (and (= 'Set (plain head)) (finite-literals (second t) tenv))
-      (literal-set-cases (finite-literals (second t) tenv) counter)
-      (or (any-desc t) (and head ('#{Set Map Index} (plain head)))) [(value-case t tenv counter)]
+      (or (any-desc t) (and head ('#{Set Map Index} (plain head)))) (value-cases t head tenv counter)
       (= 'Tuple head) (product (mapv #(cases % tenv counter) (rest t)) vec)
       (= 'Opt head) (into [{:binders [] :hyps [] :form nil}] (cases (second t) tenv counter))
       (map? t) (record-cases t tenv counter)
