@@ -103,7 +103,7 @@
     (testing (str s " passes through all, any and a nested spec")
       (is (:ok (check s)))))
   (testing "proved obligations make a proved invariant"
-    (let [r (spec/check 'writ.spec-demo.inv-count-spec {:seed 42 :adequacy false :kernel {:budget-ms 180000}})
+    (let [r (spec/check 'writ.spec-demo.inv-count-spec {:seed 42 :adequacy false :kernel true})
           s (summary r 'counting)]
       (is (contains? #{:proved :tested} (:verdict s)))
       (testing "the kernel checks holds% of the composition"

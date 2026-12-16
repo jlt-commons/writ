@@ -161,7 +161,7 @@
       (is (every? #(contains? % :a) ms)))
     (is (not-any? #(contains? % wgen/other-key) (gen/sample (wgen/type->gen '{:a Int} {}) 200))
         "other values, a behaviour's inputs say, are drawn as before"))
-  (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false :kernel {:budget-ms 180000}})
+  (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false :kernel true})
         by (into {} (map (juxt :law identity) (:laws r)))]
     (testing "and so refutes one that counts a record's keys"
       (is (= :failed (get-in by ['size-is-two :status])))
@@ -200,7 +200,7 @@
                                                    (fit/type-env-of (get @surface/registry s) s)
                                                    {:budget-ms 600000})))))))
   (testing "over quint's closed initial state it holds, and Progress is proved"
-    (let [p (temporal (spec/check 'writ.spec-demo.bin-search-spec {:seed 42 :adequacy false :cache false :kernel {:budget-ms 180000}})
+    (let [p (temporal (spec/check 'writ.spec-demo.bin-search-spec {:seed 42 :adequacy false :cache false :kernel true})
                       'progress)]
       (is (= :proved (:verdict p)))
       (is (= :kernel-checked (get-in p [:kernel :status]))))))

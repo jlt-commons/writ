@@ -179,7 +179,7 @@
 
 (deftest proved-by-the-model-check's-certificate
   (let [s 'writ.spec-demo.bin-search-spec
-        r (check s {:kernel {:budget-ms 180000}})
+        r (check s {:kernel true})
         p (temporal r 'progress)
         bad (temporal r 'low-rises-violated)]
     (is (= :proved (:verdict p)) (str (:reasons p)))
