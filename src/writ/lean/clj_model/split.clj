@@ -16,6 +16,11 @@
     Bool cased, `Bool.casesOn (motive := fun b => decide p inst = b → r[b] = true)
     (decide p inst) (fun h => P_false) (fun h => P_true) rfl` (Lean's `generalize h :
     decide p = b` then `cases b`), each branch keeping `h`;
+  - a match on a local of an Option, Prod or List type (a record's value codec matches its
+    Opt fields, a collection its elements): `I.casesOn` on it, each branch the search with
+    it a constructor of fresh locals; a Prod parameter is taken in its parts from the start,
+    so a value codec's other entries are a local of their own; a list's tail is not cased
+    (that is induction, left to the script);
   - anything else (a match on a parameter of another type): the innermost Bool on the way
     to it, a `Bool.rec`'s major or a Bool projection of a stuck structure, cased the same.
   A Bool cased above and met again in a branch is rewritten by its `h` (`h ▸`), not cased
@@ -149,7 +154,8 @@
 
 (defn- rest-folded?
   "Is x an application the search keeps folded at an open record's other entries: a `dropK`
-  of a chain whose whnf is no constructor, an `appendE` of such a chain, or a lookup, assoc or
+  of a chain whose whnf is no constructor, an `appendE`, `keysC`, `valsC` or `entriesC` of
+  such a chain, or a lookup, assoc or
   dissoc on a chain that holds them, which writ.lean.clj-model.open's lemmas step through
   (`rest-step`)? The op's own reduction would walk the chain by projections of its structural
   recursion, and stop at the other entries with no call of the op left to rewrite."
@@ -160,6 +166,7 @@
       (case n
         "CljM.dropK" (and (= 2 (count args)) (not (ctor-app? (whnf st (second args)))))
         "CljM.appendE" (and (= 2 (count args)) (rest-chain? (whnf st (first args))))
+        ("CljM.keysC" "CljM.valsC" "CljM.entriesC") (and (= 1 (count args)) (rest-chain? (whnf st (first args))))
         (when-let [[arity i] (chain-ops n)]
           (and (= arity (count args)) (reaches-rest? st (first args) (nth args i))))))))
 
@@ -219,23 +226,44 @@
   {(nm "HAdd.hAdd") [4 5] (nm "HSub.hSub") [4 5] (nm "HMul.hMul") [4 5] (nm "Neg.neg") [2]
    (nm "Int.add") [0 1] (nm "Int.sub") [0 1] (nm "Int.mul") [0 1] (nm "Int.neg") [0]})
 
+(def ^:private seq-of-entries
+  "The ops that take a chain of entries to the chain of their keys, values or entries, one
+  element for each."
+  #{"CljM.keysC" "CljM.valsC" "CljM.entriesC"})
+
 (defn- clen-normal
   "Nat term n, a `CljM.clen` of a chain that ends in an open record's other entries, as
-  `1 + (1 + … clen rest)` (CljM.clen_ventry, by rfl), so omega reads a count of a record's
-  named entries and its others; defeq n. Any other n unchanged."
+  `1 + (1 + … clen rest)` (CljM.clen_ventry, CljM.clen_vcons, by rfl), so omega reads a count
+  of a record's named entries and its others; of their keys, values or entries the same,
+  `1 + … clen (keysC rest)` (`count-facts` relates the last two); defeq n. Any other n
+  unchanged."
   [st n]
-  (let [[h [c :as args]] (e/get-app-fn-args n)]
-    (if-not (and (= "CljM.clen" (head-name h)) (= 1 (count args)))
-      n
+  (let [[h [c :as args]] (e/get-app-fn-args n)
+        clen (const "CljM.clen")
+        ;; `1 + clen t`, as CljM.clen_vcons states it
+        succ (fn [t] (let [[_ [_ _ rhs]] (e/get-app-fn-args (ktc/infer-type (:tc st) (e/app* (const "CljM.clen_vcons") t t)))
+                           [rh rargs] (e/get-app-fn-args rhs)]
+                       (apply e/app* rh (conj (pop (vec rargs)) (clen-normal st (e/app clen t))))))
+        [f [x :as fargs]] (e/get-app-fn-args c)]
+    (cond
+      (not (and (= "CljM.clen" (head-name h)) (= 1 (count args)))) n
+      ;; keys, vals or seq of a chain: one element for each of its entries, walked here as
+      ;; the op's own reduction would (its recursive call is a projection, not a call)
+      (and (seq-of-entries (head-name f)) (= 1 (count fargs)))
+      (let [x' (whnf st x)]
+        (case (head-name x')
+          "CljM.V.vnil" (e/lit-nat 0)
+          "CljM.V.ventry" (succ (e/app f (nth (e/get-app-args x') 2)))
+          (if (rest-chain? x') (e/app clen (e/app f x')) n)))
+      :else
       (let [c' (whnf st c)
             [_ cargs] (e/get-app-fn-args c')]
         (case (head-name c')
           "CljM.V.vnil" (e/lit-nat 0)
-          "CljM.V.ventry" (let [[k w t] cargs
-                                [_ [_ _ rhs]] (e/get-app-fn-args (ktc/infer-type (:tc st) (e/app* (const "CljM.clen_ventry") k w t)))
-                                [rh rargs] (e/get-app-fn-args rhs)]
-                            (apply e/app* rh (conj (pop (vec rargs)) (clen-normal st (peek (vec rargs))))))
-          n)))))
+          "CljM.V.ventry" (succ (nth cargs 2))
+          "CljM.V.vcons" (succ (nth cargs 1))
+          ;; the other entries: one atom for omega however the model reached them
+          (if (rest-chain? c') (e/app clen c') n))))))
 
 (defn- int-normal
   "Int term x with each part that is no parameter and no arithmetic omega reads reduced to
@@ -353,12 +381,38 @@
       [(omega-spelling p) (e/app* (const "of_decide_eq_true") p inst (e/fvar h))]
       [(e/app (const "Not") (omega-spelling p)) (e/app* (const "of_decide_eq_false") p inst (e/fvar h))])))
 
+(def ^:private count-lemmas
+  {"CljM.keysC" "CljM.clen_keysC_dropK" "CljM.valsC" "CljM.clen_valsC_dropK" "CljM.entriesC" "CljM.clen_entriesC_dropK"})
+
+(defn- count-facts
+  "[prop proof] of `clen (keysC (dropK k c)) = clen (dropK k c)` (writ.lean.clj-model.open),
+  and of valsC and entriesC, for each such count in the props `ps`: the keys of a record's
+  other entries number its entries."
+  [st ps]
+  (let [found (volatile! #{})]
+    (doseq [p ps]
+      (k/replace p (fn [y _] (not (e/has-fvar-flag y)))
+                 (fn [y _]
+                   (let [[h [x :as args]] (e/get-app-fn-args y)]
+                     (when (and (= "CljM.clen" (head-name h)) (= 1 (count args)))
+                       (let [[f [d :as fargs]] (e/get-app-fn-args x)]
+                         (when (and (count-lemmas (head-name f)) (= 1 (count fargs))
+                                    (= "CljM.dropK" (head-name d)) (= 2 (count (e/get-app-args d))))
+                           (vswap! found conj [(head-name f) d])))))
+                   nil)))
+    (mapv (fn [[f d]]
+            (let [pf (apply e/app* (const (count-lemmas f)) (e/get-app-args d))]
+              [(ktc/infer-type (:tc st) pf) pf]))
+          @found)))
+
 (defn- refute
   "A proof of `False` from the branch's facts that are Int comparisons, by omega over the
-  Int parameters they read; throws when omega finds none."
+  Int parameters they read, and the counts of a record's keys those read (`count-facts`);
+  throws when omega finds none."
   [{:keys [facts params omega-cache] :as st}]
   (let [fs (mapv fact-proof (filter (fn [[_ d]] (and (decide-app? d) (int-operands (first (e/get-app-args d)))))
                                     facts))
+        fs (into (count-facts st (map first fs)) fs)
         mentioned (reduce into #{} (map (comp fvar-ids first) fs))
         ints (filterv (fn [[id _ _]] (contains? mentioned id)) params)
         body (reduce (fn [acc [p _]] (e/arrow p acc)) (const "False") (rseq fs))
@@ -506,6 +560,62 @@
                                [:proof (split-at st (if (= d d') r (replace-term r d d')) d')])
           :else (fail! "a closed decision does not reduce"))))
 
+(defn- add-local
+  "st with the local `id : ty` a field of a cased parameter: a Bool one split as a parameter
+  is, a `CljM.V` one an open record's other entries (`rest-ids`)."
+  [st id n ty]
+  (ktc/add-local! (:tc st) id n ty)
+  (cond-> (-> st
+              (update :lctx red/lctx-add-local id n ty)
+              (update :params conj [id n ty]))
+    (= ty bool-ty) (update :bools conj id)
+    (= ty (const "CljM.V")) (update :rest conj id)))
+
+(defn- caseable
+  "The inductive (\"Option\", \"Prod\" or \"List\") of local x the search may case, its
+  type's head and args, or nil. A list's tail is not cased (that is induction, the script's)."
+  [st x]
+  (when (and (e/fvar? x) (not (contains? (:tails st) (e/fvar-id x))))
+    (let [ty (try (ktc/whnf (:tc st) (ktc/infer-type (:tc st) x)) (catch Throwable _ nil))
+          [h args] (some-> ty e/get-app-fn-args)]
+      (when (and h (e/const? h))
+        (when-let [i (#{"Option" "Prod" "List"} (name/->string (e/const-name h)))]
+          [i ty h args])))))
+
+(declare split-local)
+
+(defn- prove-flat
+  "`prove`, the Prod locals `prods` cased into their parts first: a record's value codec is a
+  Prod whose last part is its other entries, which the search knows only as a local."
+  [st lhs prods]
+  (if-let [[p & more] (seq prods)]
+    (split-local st lhs (caseable st p) p more)
+    (prove st lhs)))
+
+(defn- split-local
+  "`I.casesOn` on the local `x` of an Option, Prod or List type that blocks `r` (a record's
+  value codec matches its Opt fields, a collection its elements): each branch the search
+  with x the constructor of fresh locals, as split-bool does a Bool parameter, a Prod among
+  them cased at once, and then the Prod locals `prods`. A Prod has one case, its parts."
+  [st r [i ty h targs] x & [prods]]
+  (let [id (e/fvar-id x)
+        lv (e/const-levels h)
+        motive (e/lam (nm "z") ty (e/abstract1 (eq-bool r btrue) id) :default)
+        body (e/abstract1 r id)
+        branch (fn [ctor fields & [tail]]
+                 (let [fs (mapv (fn [t] [(new-id) t]) fields)
+                       st (reduce (fn [s [fid t]] (add-local s fid (nm "y") t)) st fs)
+                       st (cond-> st tail (update :tails conj (first (peek fs))))
+                       v (apply e/app* (const ctor lv) (concat targs (map (comp e/fvar first) fs)))
+                       more (concat (keep (fn [[fid t]] (when (= "Prod" (head-name t)) (e/fvar fid))) fs) prods)]
+                   (reduce (fn [acc [fid t]] (abstract-lam (nm "y") t acc fid))
+                           (prove-flat st (e/instantiate1 body v) more) (rseq fs))))
+        cases (fn [& minors] (apply e/app* (const (str i ".casesOn") (cons lvl/zero lv)) (concat targs [motive x] minors)))]
+    (case i
+      "Option" (cases (branch "Option.none" []) (branch "Option.some" [(first targs)]))
+      "Prod" (cases (branch "Prod.mk" targs))
+      "List" (cases (branch "List.nil" []) (branch "List.cons" [(first targs) ty] true)))))
+
 (defn- prove
   "A proof of `lhs = true` in the branch `st`."
   [st lhs]
@@ -524,6 +634,10 @@
           (and (on-rest? st blk) (not (decide-app? blk))) (fail-rest! "on a match")
           (decide-app? blk) (let [[k x] (at-decision st r blk)]
                               (if (= :reduced k) (recur (whnf st x)) x))
+          ;; a match on a local of an Option, Prod or List: its cases
+          ;; (lhs, not its whnf: an op its reduction unfolded is folded again where the
+          ;; case makes an open record's other entries a local)
+          (caseable st blk) (split-local st lhs (caseable st blk) blk)
           ;; stuck on something else (a match on a parameter of another type): the
           ;; innermost Bool on the way to it
           (and bs (bool-in st bs)) (split-bool st r (bool-in st bs))
@@ -551,6 +665,7 @@
                     :lctx (reduce (fn [l [id n ty]] (red/lctx-add-local l id n ty)) (red/empty-lctx) params)
                     :bools (set (keep (fn [[id _ ty]] (when (= ty bool-ty) id)) params))
                     :params params
+                    :tails #{}
                     :facts []
                     :steps (atom steps)
                     ;; the locals have no values, and a branch's hypotheses only add locals
@@ -559,7 +674,8 @@
                     :omega-cache (atom {})
                     ;; no open record, nothing for `rest-folded?` to look at
                     :rest (rest-ids params)}
-                body (prove st (nth args 1))]
+                ;; a Prod parameter (a value codec's) in its parts from the start
+                body (prove-flat st (nth args 1) (keep (fn [[id _ ty]] (when (= "Prod" (head-name ty)) (e/fvar id))) params))]
             (reduce (fn [acc [id n ty]] (abstract-lam n ty acc id)) body (rseq params))))))))
 
 (defn check-split-conforms!
