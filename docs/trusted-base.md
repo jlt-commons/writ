@@ -700,6 +700,23 @@ entry, and `:require` is judged on writ's status alone. What a
 - **Untrusted:** the tactics and the model's proof script, the proof by
   reduction split at stuck decisions (`writ.lean.clj-model.split`), and the
   export writer `writ.lean.export`. They only produce terms; the kernel checks them.
+- **The time budget** (`:budget-ms` a law, default 60 s) is wall-clock time and
+  bounds every part of an attempt, as Lean's `maxHeartbeats` bounds elaboration
+  and the kernel. `writ.lean.config/with-deadline` binds the deadline for the
+  meta layer and hands it to the kernel (`writ.kernel.reduce/*deadline*`), as
+  Lean's elaborator hands its limit to `Kernel.addDecl`. The kernel counts a
+  heartbeat (`check-system!`, Lean's `check_system`) at every step of whnf and
+  definitional equality (`check-fuel!`) and every inference step, and on every
+  1024th reads the clock: past the deadline the check throws
+  `{:kernel/error :deadline}` without a verdict, so nothing is admitted. The meta
+  layer does the same in its whnf steps, `is-def-eq`, simp's loop and omega's
+  work (`config/check-system!`), besides its check before each tactic and each
+  whnf. A law past its budget is `:not-checked` with reason `:budget` (or
+  `:open-record`, when an open record is what the script failed on), never
+  checked, and the session's env is put back as it was before the law, so a
+  stopped check leaves no declaration; the session's base (Init, the model,
+  codecs and lemma library) is built off the clock and all or nothing. The
+  deadline only ever stops a check: no check passes because of it.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init

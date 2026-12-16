@@ -65,7 +65,8 @@
             [writ.lean.meta.app-builder :as app-builder]
             [writ.lean.meta.constructions.util :as construction]
             [writ.lean.tactic.simp.simp-theorems :as simp-theorems]
-            [writ.kernel.tc :as ktc]))
+            [writ.kernel.tc :as ktc]
+            [writ.lean.config :as config]))
 
 (def ^:dynamic *max-simp-steps*
   "Maximum number of simplification steps before erroring out (Ansatz's *max-simp-steps*)."
@@ -3771,6 +3772,8 @@
     cached
     ;; The merged entry accounts for simpImpl and simpLoop's two frames.
     (with-inc-rec-depth 2 expr
+      ;; Lean's simpLoop calls checkSystem "simp": a heartbeat
+      (config/check-system!)
       (if-let [on-step (:on-step config)]
         (on-step)
         (when-let [steps (:max-steps config)]

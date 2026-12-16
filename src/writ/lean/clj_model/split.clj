@@ -280,7 +280,7 @@
         pf (or (get @omega-cache goal)
                (let [[_ pf] (try (a/prove-law (mapv (comp str second) ints) goal '[(intros) (omega)])
                                  (catch clojure.lang.ExceptionInfo t
-                                   (when (= :writ.lean/budget (:kind (ex-data t))) (throw t))
+                                   (when (config/budget-error? t) (throw t))
                                    (fail! "a branch reduces to false, and omega does not refute its decisions")))]
                  (swap! omega-cache assoc goal pf)
                  pf))]
@@ -336,7 +336,7 @@
   namespace doc), or a throw.  opts: :steps, the most branches (default `max-steps`);
   :deadline, a System/nanoTime past which it gives up (default config/*deadline*)."
   [env goal & [{:keys [steps deadline] :or {steps max-steps}}]]
-  (binding [config/*deadline* (or deadline config/*deadline*)]
+  (config/with-deadline deadline
     (let [tc (ktc/mk-tc env)]
       (loop [T goal params []]
         (if (e/forall? T)

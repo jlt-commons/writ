@@ -51,6 +51,7 @@
     :handed-out (HashSet.)
     :public-types (HashMap.)
     :fuel (or fuel-cell (volatile! fuel))
+    :heartbeat (volatile! 0)
     :whnf-core-cache (r/em-new)
     :whnf-cache (r/em-new)
     :unfold-cache (r/em-new)
@@ -315,6 +316,7 @@
       (finally (pop-locals! tc @ids)))))
 
 (defn- infer* [tc x infer-only?]
+  (r/check-system! tc)
   (when (pos? (e/loose-range x))
     (throw (kernel-error :loose-bvar "the type checker does not take terms with loose bound variables" {:expr x})))
   (let [cache (if infer-only? (:infer-only-cache tc) (:infer-cache tc))]

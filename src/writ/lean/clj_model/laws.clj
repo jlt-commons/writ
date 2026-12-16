@@ -968,7 +968,7 @@
   [t over?]
   (let [d (ex-data t)]
     (cond (::reason d) (outcome (::reason d) (ex-message t))
-          (or over? (= :writ.lean/budget (:kind d))) (outcome :budget (ex-message t))
+          (or over? (config/budget-error? t)) (outcome :budget (ex-message t))
           (= :clj/refused (:kind d)) (outcome :unsupported-form (str (name (:reason d)) ": " (pr-str (:form d))))
           (= :clj-model/no-codec (:kind d)) (outcome :unsupported-type (ex-message t))
           ;; the meta layer and tactics fail with ex-info; anything else (a missing
@@ -976,16 +976,21 @@
           (not (instance? clojure.lang.ExceptionInfo t)) (outcome :error (or (ex-message t) (str t)))
           :else (outcome :script-failed (first (str/split-lines (or (ex-message t) (str t))))))))
 
+(defn- refuse-recursive-data!
+  "Throw when law model `n` recurses over a recursive data value: the recursion templates read
+   lists, so the script cannot argue it, and on such a value it only unfolds the encoding, until
+   the budget runs out (the deadline is polled throughout; before it was, until the heap did)."
+  [n]
+  (when (and (some :recursive-data? (:codecs (b/info n))) (proof/recursive-model? n))
+    (throw (ex-info "the script argues recursion over lists, not over a recursive data value" {}))))
+
 (defn- prove-case!
   "Prove the conformance of law model `n` by the model's script; in throw mode, or over a fn
    binder, a law over a list the script does not prove is tried again by induction on its
    lists (proof/throw-induction-script: a throw inside a callback, or what an unknown fn
    answers, depends on the elements in order)."
   [n mode]
-  ;; the recursion templates read lists; on a recursive data value they unfold its encoding
-  ;; without end (out of memory before the budget is looked at), so the script is not run
-  (when (and (some :recursive-data? (:codecs (b/info n))) (proof/recursive-model? n))
-    (throw (ex-info "the script argues recursion over lists, not over a recursive data value" {})))
+  (refuse-recursive-data! n)
   (try (cond
          ;; a law with no binders is closed: the kernel decides it by evaluating its model
          ;; (Eq.refl, kernel reduction alone, once), a model checker's certificate law among them
@@ -1055,6 +1060,47 @@
                {::reason :open-record} t)
       t)))
 
+(defn- attempt-law
+  "check-law's attempt, under `deadline` (`over?` past it): the outcome, without :ms."
+  [spec-ns law-name prop tenv opts deadline over?]
+  (binding [*spec-ns* spec-ns
+            callees/*find-source* find-source
+            callees/*find-constant* find-constant
+            callees/*source-override* (some-> (::guards opts) requires-override)
+            a/*verbose* false]
+    (config/with-deadline deadline
+      (try
+        (let [fns (vec (law-fn prop tenv))]
+          (try (prove-cases spec-ns law-name fns nil)
+               (catch Throwable t (throw (open-records-failure t fns)))))
+        (catch Throwable t
+          (let [o (classify t (over?))]
+            (if-not (and (#{:script-failed :open-record} (:reason o)) (says-throws? prop))
+              o
+              (try
+                (prove-cases spec-ns law-name (vec (law-fn prop tenv true)) :throw)
+                (catch Throwable t2
+                  (let [o2 (classify t2 (over?))]
+                    (if (#{:script-failed :unsupported-form} (:reason o2))
+                      (outcome :throws (str "it uses throws?, and the script proved it neither"
+                                            " throws-free nor in throw mode (a throw where the"
+                                            " model makes no claim: a lazy seq not realised in"
+                                            " full, a hash-ordered collection, out of fuel); "
+                                            (:detail o2)))
+                      o2)))))))))))
+
+(defn- without-partial-state
+  "Outcome `o` of a law's attempt, with the session's env put back as it was before it when
+   the attempt ran past its deadline (`over?`): a check stopped by its budget leaves none of
+   its declarations, as a Lean command that fails adds none. Run where nothing else changes
+   the env meanwhile (check-laws holds its lock): a restore would drop what did."
+  [over? o-thunk]
+  (let [before @state/lean-env
+        o (o-thunk)]
+    (when (and (not= :checked (:kernel o)) (over?))
+      (reset! state/lean-env before))
+    o))
+
 (defn check-law
   "Try to kernel-check law `law-name` of `spec-ns`, its proposition `prop` qualified, under the
    spec's type environment `tenv`, in the current session (the model and codecs installed).
@@ -1067,35 +1113,9 @@
   [spec-ns law-name prop tenv {:keys [budget-ms] :or {budget-ms 60000} :as opts}]
   (let [t0 (System/nanoTime)
         deadline (+ t0 (* 1000000 (long budget-ms)))
-        ms #(quot (- (System/nanoTime) t0) 1000000)
         over? #(> (System/nanoTime) deadline)]
-    (assoc
-     (binding [*spec-ns* spec-ns
-               callees/*find-source* find-source
-               callees/*find-constant* find-constant
-               callees/*source-override* (some-> (::guards opts) requires-override)
-               config/*deadline* deadline
-               a/*verbose* false]
-       (try
-         (let [fns (vec (law-fn prop tenv))]
-           (try (prove-cases spec-ns law-name fns nil)
-                (catch Throwable t (throw (open-records-failure t fns)))))
-         (catch Throwable t
-           (let [o (classify t (over?))]
-             (if-not (and (#{:script-failed :open-record} (:reason o)) (says-throws? prop))
-               o
-               (try
-                 (prove-cases spec-ns law-name (vec (law-fn prop tenv true)) :throw)
-                 (catch Throwable t2
-                   (let [o2 (classify t2 (over?))]
-                     (if (#{:script-failed :unsupported-form} (:reason o2))
-                       (outcome :throws (str "it uses throws?, and the script proved it neither"
-                                             " throws-free nor in throw mode (a throw where the"
-                                             " model makes no claim: a lazy seq not realised in"
-                                             " full, a hash-ordered collection, out of fuel); "
-                                             (:detail o2)))
-                       o2)))))))))
-     :ms (ms))))
+    (assoc (without-partial-state over? #(attempt-law spec-ns law-name prop tenv opts deadline over?))
+           :ms (quot (- (System/nanoTime) t0) 1000000))))
 
 ;; ── The session ─────────────────────────────────────────────────────────────────────────
 
@@ -1107,6 +1127,27 @@
   ;; model-env with the lemmas of the model's ops the checks so far needed (proof/*shared*)
   (atom nil))
 
+(defn- build-session!
+  "Admit Init and install the model, codecs and lemma library: the session's base. Off the
+   clock (it is no law's work, and Init is admitted once), and all or nothing: when it throws,
+   the env is put back as it was, so no later call takes a half-built session for a ready one
+   (ensure-session! knows one by the model's CljM.decSym)."
+  []
+  (let [before @state/lean-env]
+    (try
+      (config/off-the-clock
+       (fn []
+         (a/init!)
+         (binding [a/*verbose* false]
+           (m/install-model!)
+           (b/install-codecs!)
+           (proof/install-library!))))
+      (catch Throwable t
+        (reset! state/lean-env before)
+        (throw t)))
+    (reset! model-env @state/lean-env)
+    (reset! base-env @state/lean-env)))
+
 (defn ensure-session!
   "Make the current env writ's Init with the model, codecs and lemma library installed, once
    per process (admitting Init takes about a minute); later calls keep the env the earlier
@@ -1116,13 +1157,7 @@
     (when-not (and @state/lean-env (env/lookup @state/lean-env (name/from-string "CljM.decSym")))
       (if-let [e @base-env]
         (a/init! e)
-        (do (a/init!)
-            (binding [a/*verbose* false]
-              (m/install-model!)
-              (b/install-codecs!)
-              (proof/install-library!))
-            (reset! model-env @state/lean-env)
-            (reset! base-env @state/lean-env))))
+        (build-session!)))
     :ready))
 
 ;; ── A check's laws ──────────────────────────────────────────────────────────────────────

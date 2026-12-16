@@ -2,7 +2,8 @@
   "Limits of the meta layer (reduction depth, the bounds of instance
   synthesis) and the switches of the surface elaborator.
 
-  Ported from Ansatz's src/ansatz/config.clj (Apache 2.0).  See NOTICE.")
+  Ported from Ansatz's src/ansatz/config.clj (Apache 2.0).  See NOTICE."
+  (:require [writ.kernel.reduce :as kr]))
 
 (def ^:dynamic *default-fuel*
   "Step budget of a kernel check started by the meta layer."
@@ -24,10 +25,13 @@
   10000)
 
 (def ^:dynamic *deadline*
-  "A System/nanoTime past which the meta layer gives up: nil for none. Checked
-  (`check-deadline!`) before each tactic and each meta-layer whnf, so a proof
-  search over budget ends with an ex-info of :kind :writ.lean/budget. A kernel
-  check already started runs to its end."
+  "A System/nanoTime past which the meta layer gives up: nil for none. Bind it with
+  `with-deadline`, which hands it to the kernel too (writ.kernel.reduce/*deadline*, Lean's
+  maxHeartbeats passed to Kernel.addDecl). Checked (`check-deadline!`) before each tactic and
+  each meta-layer whnf, and polled by the heartbeats (`check-system!`) of whnf's steps,
+  is-def-eq, simp's steps and omega's work, so a proof search over budget ends with an
+  ex-info of :kind :writ.lean/budget; the kernel's own heartbeats end a check over budget
+  with {:kernel/error :deadline} (`budget-error?` is true of both)."
   nil)
 
 (defn check-deadline!
@@ -37,15 +41,45 @@
     (when (> (System/nanoTime) d)
       (throw (ex-info "the proof's time budget ran out" {:kind :writ.lean/budget})))))
 
+(def ^:private heartbeats
+  "The meta layer's heartbeat count (Lean's IO.heartbeats). Unsynchronised: it only spaces
+  out the polls of the clock."
+  (volatile! 0))
+
+(defn check-system!
+  "Lean's Core.checkSystem: count a heartbeat and, every 1024th, `check-deadline!`. Cheap
+  enough for the inner loops of reduction and search; with no deadline it reads one var."
+  []
+  (when *deadline*
+    (when (zero? (bit-and (vswap! heartbeats unchecked-inc) 1023))
+      (check-deadline!))))
+
+(defn budget-error?
+  "Is t the meta layer's or the kernel's budget error?"
+  [t]
+  (let [d (ex-data t)]
+    (or (= :writ.lean/budget (:kind d)) (= :deadline (:kernel/error d)))))
+
+(defmacro with-deadline
+  "body with deadline d (a System/nanoTime) bound for the meta layer and the kernel alike; a
+  nil d keeps the deadline in force."
+  [d & body]
+  `(let [d# (or ~d *deadline*)]
+     (binding [*deadline* d#
+               writ.kernel.reduce/*deadline* d#]
+       ~@body)))
+
 (defn off-the-clock
   "f's value, run with no deadline; the deadline is then moved on by the time f took, so work
   that is not the proof's own (a model's lemmas, made once for every check) is not charged to
-  its budget."
+  its budget. The kernel's deadline is moved with it."
   [f]
   (if-let [d *deadline*]
     (let [t0 (System/nanoTime)
-          v (binding [*deadline* nil] (f))]
-      (set! *deadline* (+ d (- (System/nanoTime) t0)))
+          v (binding [*deadline* nil kr/*deadline* nil] (f))
+          d' (+ d (- (System/nanoTime) t0))]
+      (set! *deadline* d')
+      (when (thread-bound? #'kr/*deadline*) (set! kr/*deadline* d'))
       v)
     (f)))
 

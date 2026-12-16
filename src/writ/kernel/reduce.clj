@@ -30,12 +30,39 @@
   ([kind msg] (kernel-error kind msg {}))
   ([kind msg data] (ex-info msg (assoc data :kernel/error kind))))
 
+;; --- heartbeats ------------------------------------------------------------------
+
+(def ^:dynamic *deadline*
+  "Lean's maxHeartbeats for the kernel (Kernel.Environment.addDecl's maxHeartbeat), here a
+  System/nanoTime past which a check stops: nil, the default, for none. The caller binds it
+  around a check, as Lean's elaborator hands its limit to the kernel. Polled by
+  check-system!."
+  nil)
+
+(def ^:private heartbeat-mask
+  "check-system! reads the clock on every 1024th heartbeat of a checker."
+  1023)
+
+(defn check-system!
+  "Lean's check_system: count one heartbeat of tc; every 1024th, past `*deadline*`, throw
+  {:kernel/error :deadline}. The check then ends without a verdict, so nothing is admitted.
+  Called wherever Lean's kernel calls check_system (whnf, is_def_eq_core, infer_type_core),
+  here through check-fuel! and infer."
+  [tc]
+  (when-let [h (:heartbeat tc)]
+    (when (zero? (bit-and (vswap! h unchecked-inc) heartbeat-mask))
+      (when-let [d *deadline*]
+        (when (> (System/nanoTime) d)
+          (throw (kernel-error :deadline "the kernel's time budget ran out")))))))
+
 ;; --- fuel ------------------------------------------------------------------------
 
 (defn check-fuel!
   "Spend one step of tc's budget; out of fuel throws {:kernel/error :out-of-fuel}.
-  A tc without a budget (:fuel holding nil) never runs out."
+  A tc without a budget (:fuel holding nil) never runs out. Each step is a heartbeat
+  (check-system!)."
   [tc]
+  (check-system! tc)
   (let [f (:fuel tc)]
     (when-let [k @f]
       (when (neg? (vreset! f (dec k)))

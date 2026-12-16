@@ -15,6 +15,7 @@
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.split :as split]
             [writ.lean.env :as env]
+            [writ.lean.state :as state]
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec-demo.kernel-consts]
@@ -260,6 +261,22 @@
       (is (= [:not-checked :script-failed] [(:kernel r) (:reason r)]) (pr-str r))
       (is (re-find #"recursive data" (str (:detail r))))
       (is (< (:ms r) 30000)))))
+
+(def ^:private tree-tenv {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}})
+
+(deftest recursion-over-a-recursive-data-value-stops-at-its-budget
+  (testing "the script run on a recursive data value, its refusal skipped (writ-ofz: it unfolded
+            the encoding past a 60 s budget until the heap ran out): it stops at the budget,
+            not checked, and leaves no declaration behind"
+    (kl/ensure-session!)
+    (let [before @state/lean-env
+          r (with-redefs-fn {#'kl/refuse-recursive-data! (fn [_] nil)}
+              #(kl/check-law K 'depth (list 'forall '[t Tree] '(<= 0 (writ.spec-demo.kernel-trees/depth t)))
+                             tree-tenv {:budget-ms 2000}))]
+      (is (= :not-checked (:kernel r)) (pr-str r))
+      (is (= :budget (:reason r)) (pr-str r))
+      (is (< (:ms r) 4000) (pr-str r))
+      (is (identical? before @state/lean-env) "a check stopped by its budget adds nothing"))))
 
 (def ^:private RL 'writ.spec-demo.kernel-rec-lit)
 (defn- rl [s] (symbol (str RL) (str s)))

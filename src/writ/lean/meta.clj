@@ -20,7 +20,8 @@
             [writ.lean.level :as lvl]
             [writ.lean.name :as name]
             [writ.lean.reduce :as red]
-            [writ.lean.tc :as tc]))
+            [writ.lean.tc :as tc]
+            [writ.lean.config :as config]))
 
 (def empty-context
   {:depth 0
@@ -1268,6 +1269,8 @@
 
 (defn- is-def-eq-core
   [mctx st bound a b]
+  ;; Lean's isExprDefEqAuxImpl calls checkSystem: a heartbeat
+  (config/check-system!)
   ;; NOTE: closed terms are handled by the both-closed fast path in `is-def-eq`
   ;; before reaching here, so this runs only when at least one side has an
   ;; unresolved metavariable. We must NOT re-run a full kernel defeq at every
