@@ -72,7 +72,7 @@
                                                              {:seed % :target 'writ.spec-demo.span-naive
                                                               :more-trials false})
                                                'overlap-is-a-shared-unit)))
-        s (first (filter miss? (range 1 40)))
+        s (first (filter miss? (range 1 100)))
         l (law-result (spec/check 'writ.spec-demo.span-count-spec {:seed s :target 'writ.spec-demo.span-naive})
                       'overlap-is-a-shared-unit)]
     (is (some? s) "some seed misses it in the first hundred trials")

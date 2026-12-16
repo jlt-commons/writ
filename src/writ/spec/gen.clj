@@ -228,15 +228,19 @@
               (keys-first (type->gen kt tenv) (element-gen r tenv) tenv))
     (capped-vector (element-gen r tenv) tenv nil)))
 
+(declare with-other-keys-of)
+
 (defn- refinement-gen
-  "The generator of refinement r's values."
+  "The generator of refinement r's values; a refined record's, drawing a
+  law's values, now and then with a key it does not name."
   [r tenv]
   ;; the keywords only: a number inside a refined value is set to
   ;; the code's own at its boundaries, and a filter fed the code's
   ;; small numbers would pass on all-zero values rather than starve
-  (if-let [seeds (and (:gen-for r) (not-empty (into {} (filter (comp seq val)) (select-keys (:writ.spec/seeds tenv) ['Keyword :writ.spec/fields]))))]
-    ((:gen-for r) seeds)
-    (:gen r)))
+  (with-other-keys-of r
+    (if-let [seeds (and (:gen-for r) (not-empty (into {} (filter (comp seq val)) (select-keys (:writ.spec/seeds tenv) ['Keyword :writ.spec/fields]))))]
+      ((:gen-for r) seeds)
+      (:gen r))))
 
 (defn- seeded-gen
   "A law's own values of named type t: now and then, one of the scalars
@@ -278,9 +282,45 @@
       (data-gen d args t tenv)
       (fail! "cannot generate values of type `" t "`: declare it with `data`"))))
 
+(def ^:dynamic *other-keys*
+  "Whether a record drawn now and then holds a key it does not name, as
+  a value of its type may (a record type is open): a law's values are so
+  drawn (writ.spec.laws), so one that reads a record's other keys meets
+  one.  Read when the generator is built."
+  false)
+
+(def other-key
+  "The key a record drawn with a key it does not name holds."
+  :writ.spec/other)
+
+(defn- with-other-keys
+  "Record generator g, now and then with `other-key` assoc'd, unless the
+  record names it."
+  [t g]
+  (if (or (not *other-keys*) (contains? t other-key))
+    g
+    (gen/frequency [[5 g] [1 (gen/fmap (fn [[m v]] (assoc m other-key v)) (gen/tuple g gen/small-integer))]])))
+
+(defn- with-other-keys-of
+  "Refinement r's generator g, now and then with `other-key` assoc'd when r
+  refines a record: its generator is built with the spec's types, apart
+  from a law's draws, so its records, a record-type's say, held no other
+  key.  A value the key takes out of r (a Closed record's) is drawn
+  without it."
+  [r g]
+  (let [base (plain (:base r))
+        pred (:pred r)]
+    (if (or (not *other-keys*) (not (map? base)) (contains? base other-key) (not (fn? pred)))
+      g
+      (gen/frequency [[5 g] [1 (gen/fmap (fn [[m v]]
+                                           (let [m' (assoc m other-key v)]
+                                             (if (try (pred m') (catch Throwable _ false)) m' m)))
+                                         (gen/tuple g gen/small-integer))]]))))
+
 (defn- record-gen
   "A record: a map with its keys, an (Opt T) key now absent, now nil,
-  now set."
+  now set; and, drawing a law's values, now and then a key it does not
+  name (`*other-keys*`)."
   [t tenv]
   (let [ks (vec (sort-by str (keys t)))
         key-gen (fn [k]
@@ -297,8 +337,9 @@
                           ;; the strings the code tests the field against
                           (and (seq ss) (= 'String (plain kt))) (gen/frequency [[3 g] [1 (gen/elements (vec (sort ss)))]])
                           :else g)))))]
-    (gen/fmap (fn [vs] (into {} (remove #(= :writ.spec/absent (second %))) (map vector ks vs)))
-              (apply gen/tuple (map key-gen ks)))))
+    (with-other-keys t
+      (gen/fmap (fn [vs] (into {} (remove #(= :writ.spec/absent (second %))) (map vector ks vs)))
+                (apply gen/tuple (map key-gen ks))))))
 
 (defn- index-gen
   "An index: records, each kept under its key, and one that would share

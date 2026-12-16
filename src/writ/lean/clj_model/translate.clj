@@ -1277,6 +1277,12 @@
    (`CljM.mapToRec`). writ.lean.clj-model.laws builds a defrecord's constructors from it."
   'writ.lean.clj-model.translate/record*)
 
+(def open-head
+  "The head of `(open* m r)`, a form no source spells: the open record of map m's entries and
+   the other entries of r (`CljM.openRec`), as writ.lean.clj-model.laws builds a record a law
+   ranges over."
+  'writ.lean.clj-model.translate/open*)
+
 (defn- tr-seq
   "A non-empty list form."
   [locals form tail?]
@@ -1288,6 +1294,9 @@
         (when-not (and (= 3 (count args)) (string? tag) (vector? ks) (every? keyword? ks))
           (refuse! :unmodelled-form form))
         (with-atom locals m (fn [a] (op-app "CljM.mapToRec" [tag (chain-of (map literal ks)) a]))))
+      (= open-head head)
+      (do (when-not (= 2 (count args)) (refuse! :unmodelled-form form))
+          (with-atoms locals args (fn [[m r]] (op-app "CljM.openRec" [m r]))))
       ;; a function or a value in function position (head first, as Clojure evaluates it)
       (or (not (symbol? head)) (contains? locals head))
       (with-fn locals head (fn [f] (with-atoms locals args (fn [as] (f as)))))

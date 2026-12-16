@@ -361,6 +361,28 @@
       (qualified-in form (:spec-ns r) (:var r))
       form)))
 
+(defn- conjuncts-of [f] (if (and (seq? f) (= 'and (first f))) (mapcat conjuncts-of (rest f)) [f]))
+
+(defn- closed-record
+  "Refinement r of a closed record, `(refine R (Closed {...}))`: {:base the record :pred the
+   rest of its predicate (true when none)}, when its predicate says, as a conjunct, that its
+   value has no keys but the record's (`(writ.spec/closed? v #{k ...})`, the keys exactly the
+   record's); else nil. Its values are the record's closed ones, which the kernel reads closed
+   (no other entries), as writ's check of it does."
+  [r tenv]
+  (let [base (let [b (:base r)] (if (symbol? b) (plain b) b))
+        v (:var r)
+        form (or (:pred-form r) (:pred r))
+        cs (when-not (fn? form) (conjuncts-of form))
+        own? (fn [c] (and (seq? c) (= 'writ.spec/closed? (first c)) (= v (second c))
+                          (map? base) (= (set (keys base)) (nth c 2 nil))))]
+    (when (and (map? base) (not (:build r)) (some own? cs))
+      (let [more (remove own? cs)]
+        {:base base
+         :pred (cond (empty? more) true
+                     (next more) (cons 'and more)
+                     :else (first more))}))))
+
 (defn- opt-fields
   "The keys of the optional fields of record type t (through refinements)."
   [t tenv]
@@ -427,23 +449,38 @@
 
 (declare value-desc keyed)
 
-(defn- record-desc [t tenv self]
+(def ^:private ^:dynamic *opened*
+  "An atom law-fn binds, set when a binder's type reads a record open."
+  nil)
+
+(defn- opened! [] (some-> *opened* (reset! true)))
+
+(defn- record-desc
+  "[:record fields], an open record; [:record fields :closed], a closed one (`closed-record`)."
+  [t tenv self & [closed?]]
+  (when-not closed? (opened!))
   (let [ks (vec (sort-by str (keys t)))]
-    [:record (mapv (fn [k] (let [ft (plain (get t k))
-                                 opt? (and (seq? ft) (= 'Opt (first ft)))]
-                             [k (value-desc (if opt? (second ft) ft) tenv self) opt?]))
-                   ks)]))
+    (cond-> [:record (mapv (fn [k] (let [ft (plain (get t k))
+                                         opt? (and (seq? ft) (= 'Opt (first ft)))]
+                                     [k (value-desc (if opt? (second ft) ft) tenv self) opt?]))
+                           ks)]
+      closed? (conj :closed))))
 
 (defn- index-desc
   "An (Index :k R): R a record (or a refinement of one, its predicate a hypothesis of the
    law's caller), keyed by its field k."
   [t tenv self]
   (let [[_ k r] t
+        closed? (atom false)
         base (loop [r (if (symbol? r) (plain r) r)]
-               (if-let [ref (refinement-of r tenv)] (do (refinement-drawn! ref tenv) (recur (plain (:base ref)))) r))]
+               (if-let [ref (refinement-of r tenv)]
+                 (if-let [c (closed-record ref tenv)]
+                   (do (reset! closed? true) (:base c))
+                   (do (refinement-drawn! ref tenv) (recur (plain (:base ref)))))
+                 r))]
     (when-not (and (map? base) (contains? base k) (not (and (seq? (get base k)) (= 'Opt (plain (first (get base k)))))))
       (unsupported! :unsupported-type (str "an index of " (pr-str r) " (an index of a record keyed by a field it always has)")))
-    (let [[_ fields :as rd] (record-desc base tenv self)
+    (let [[_ fields :as rd] (record-desc base tenv self @closed?)
           i (first (keep-indexed (fn [i [fk]] (when (= fk k) i)) fields))]
       [:index i rd (keyed (second (nth fields i)) t)])))
 
@@ -492,8 +529,10 @@
   (let [t (if (symbol? t) (plain t) t)
         head (when (seq? t) (plain (first t)))]
     (cond
-      (refinement-of t tenv) (do (refinement-drawn! (refinement-of t tenv) tenv)
-                                 (value-desc (:base (refinement-of t tenv)) tenv self))
+      (refinement-of t tenv) (if-let [c (closed-record (refinement-of t tenv) tenv)]
+                               (record-desc (:base c) tenv self true)
+                               (do (refinement-drawn! (refinement-of t tenv) tenv)
+                                   (value-desc (:base (refinement-of t tenv)) tenv self)))
       (and (symbol? t) (scalar-desc t)) (scalar-desc t)
       (any-desc t) (any-desc t)
       ('#{Double Float Double! Float!} t) [:scalar 'Float "CljM.encFloat" nil]
@@ -554,7 +593,9 @@
 
 (defn- conform-refinement [r x tenv]
   (let [{v :var base :base} r
-        own (list 'clojure.core/let [v x] (refinement-pred r))]
+        c (closed-record r tenv)
+        ;; a closed record's codec has no other entries: what remains is the rest of its predicate
+        own (list 'clojure.core/let [v x] (if c (:pred c) (refinement-pred r)))]
     (if-let [c (conform-form base x tenv)] (list 'clojure.core/and c own) own)))
 
 (defn- conform-form
@@ -609,7 +650,7 @@
                        h (conform-form (list 'List elem) p tenv)]
                    {:binders [[p ty codec]] :hyps (if h [h] []) :form p}))))))))
 
-(declare cases)
+(declare cases record-cases)
 
 (defn- record-built?
   "Is refinement r a defrecord's record type (writ.spec/record-type): its values `(map->R m)`
@@ -627,9 +668,13 @@
         (mapv (fn [c] (let [c (update c :form #(list (:build r) %))]
                         (cond-> c (not own?) (update :hyps conj (list 'clojure.core/let [v (:form c)] pred)))))
               (cases base tenv counter)))
-      (do (refinement-drawn! r tenv)
-          (mapv (fn [c] (update c :hyps conj (list 'clojure.core/let [v (:form c)] pred)))
-                (cases base tenv counter))))))
+      (if-let [cr (closed-record r tenv)]
+        ;; a closed record: its named entries alone, the rest of its predicate a hypothesis
+        (mapv (fn [c] (cond-> c (not (true? (:pred cr))) (update :hyps conj (list 'clojure.core/let [v (:form c)] (:pred cr)))))
+              (record-cases (:base cr) tenv counter true))
+        (do (refinement-drawn! r tenv)
+            (mapv (fn [c] (update c :hyps conj (list 'clojure.core/let [v (:form c)] pred)))
+                  (cases base tenv counter)))))))
 
 (defn- fn-cases [t counter]
   (let [ts (mapv plain (rest t))
@@ -643,20 +688,41 @@
     [{:binders [[p (reduce (fn [acc k] (list '=> k acc)) (peek kts) (rseq (pop kts))) codec]]
       :hyps [] :form p}]))
 
-(defn- record-cases [t tenv counter]
+(def ^:private any-value
+  "The codec of a parameter that is any value of the model (`CljM.encV`, the identity)."
+  {:enc "CljM.encV"})
+
+(defn- open-record
+  "Case c of a record's named entries (its :form a map form) as an open record: those
+   entries and any others, a parameter r of any value whose entries are the others
+   (translate/open-head, `CljM.openRec`), in an order the model does not claim. writ reads a
+   record type as open (README, Records): a map with keys the record does not name conforms."
+  [c counter]
+  (opened!)
+  (let [r (fresh counter "rest")]
+    (-> c
+        (update :binders conj [r 'CljM.V any-value])
+        (update :form #(list tr/open-head % r)))))
+
+(defn- record-cases
+  "The cases of record type t: open (its named entries and any others, `open-record`), or,
+   `closed?`, its named entries alone. Either is a map whose order the model does not claim
+   (`CljM.openRec`): writ draws a record in key order, but a value of its type built by code
+   may have its keys in any order."
+  [t tenv counter & [closed?]]
   (let [ks (vec (sort-by str (keys t)))]
     (if (> (count ks) 8)
-      ;; a hash map once it has 9 entries, an array map in key order below: one parameter,
-      ;; encoded in key order, whose order the model claims only for 8 entries or fewer
-      [(value-case t tenv counter)]
-      (product (mapv (fn [k] (let [ft (get t k)]
-                               (if (and (seq? ft) (= 'Opt (plain (first ft))))
-                                 (into [{:binders [] :hyps [] :form ::absent}
-                                        {:binders [] :hyps [] :form nil}]
-                                       (cases (second ft) tenv counter))
-                                 (cases ft tenv counter))))
-                     ks)
-               (fn [vs] (apply array-map (mapcat (fn [k v] (when-not (= ::absent v) [k v])) ks vs)))))))
+      ;; one parameter of the record's value codec (boundary, [:record …])
+      [(value-case t tenv counter (record-desc t tenv nil closed?))]
+      (mapv #(if closed? (update % :form (fn [m] (list tr/open-head m nil))) (open-record % counter))
+            (product (mapv (fn [k] (let [ft (get t k)]
+                                     (if (and (seq? ft) (= 'Opt (plain (first ft))))
+                                       (into [{:binders [] :hyps [] :form ::absent}
+                                              {:binders [] :hyps [] :form nil}]
+                                             (cases (second ft) tenv counter))
+                                       (cases ft tenv counter))))
+                           ks)
+                     (fn [vs] (apply array-map (mapcat (fn [k v] (when-not (= ::absent v) [k v])) ks vs))))))))
 
 (defn- data-cases [t tenv counter]
   (let [[d args] (data-of t tenv)
@@ -860,7 +926,8 @@
         _ (check-scope! body)
         body (mark-throws body (map first bs))
         counter (atom 0)
-        per-binder (mapv (fn [[_ t]] (cases t tenv counter)) bs)
+        opened (atom false)
+        per-binder (binding [*opened* opened] (mapv (fn [[_ t]] (cases t tenv counter)) bs))
         combos (reduce (fn [acc cs] (for [xs acc c cs] (conj xs c))) [[]] per-binder)
         _ (when (> (count combos) max-cases)
             (unsupported! :unsupported-type (str "more than " max-cases " representations to cover")))]
@@ -878,7 +945,8 @@
       {:params (vec (mapcat (fn [[p t _]] [p :- t]) binders))
        :codecs (mapv #(nth % 2) binders)
        :fn (list 'fn (mapv first binders) (if (seq lets) (list 'clojure.core/let lets guarded) guarded))
-       :state (when (seq state) {:vars vars :touches state})})))
+       :state (when (seq state) {:vars vars :touches state})
+       :open-records? @opened})))
 
 ;; ── Proving ─────────────────────────────────────────────────────────────────────────────
 
@@ -972,6 +1040,21 @@
         (recur more (inc i) (conj thms {:name (str n ".conforms") :model (str n ".clj")
                                         :codecs (mapv :enc (:codecs f))}))))))
 
+(defn- open-records-failure
+  "Failure t of the script on law cases fns, as :open-record when a binder's type reads a
+   record open and the script failed or ran out of time: the law may hold of a record's named
+   keys alone, but the model reads it with any other keys too."
+  [t fns]
+  (let [d (ex-data t)]
+    (if (and (some :open-records? fns)
+             (not (::reason d)) (instance? clojure.lang.ExceptionInfo t)
+             (not (#{:clj/refused :clj-model/no-codec} (:kind d))))
+      (ex-info (str "a record type is open, so the law ranges over records with keys they do not name, and"
+                    " the script did not show it whatever those are (" (first (str/split-lines (or (ex-message t) "")))
+                    "); a record whose values have no other keys is (refine R (Closed {...}))")
+               {::reason :open-record} t)
+      t)))
+
 (defn check-law
   "Try to kernel-check law `law-name` of `spec-ns`, its proposition `prop` qualified, under the
    spec's type environment `tenv`, in the current session (the model and codecs installed).
@@ -994,10 +1077,12 @@
                config/*deadline* deadline
                a/*verbose* false]
        (try
-         (prove-cases spec-ns law-name (vec (law-fn prop tenv)) nil)
+         (let [fns (vec (law-fn prop tenv))]
+           (try (prove-cases spec-ns law-name fns nil)
+                (catch Throwable t (throw (open-records-failure t fns)))))
          (catch Throwable t
            (let [o (classify t (over?))]
-             (if-not (and (= :script-failed (:reason o)) (says-throws? prop))
+             (if-not (and (#{:script-failed :open-record} (:reason o)) (says-throws? prop))
                o
                (try
                  (prove-cases spec-ns law-name (vec (law-fn prop tenv true)) :throw)

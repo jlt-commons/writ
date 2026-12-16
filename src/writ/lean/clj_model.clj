@@ -245,7 +245,7 @@
             (list 'zero noneB)
             (list 'succ '[n] (list 'if '(== mode 1) sub (list 'if '(== mode 2) mem equiv)))))))
 
-(declare recursion-forms record-forms)
+(declare recursion-forms record-forms open-record-forms)
 
 (defn- value-forms
   "CljM.V, its structural helpers and literals."
@@ -489,6 +489,7 @@
    (lookup-forms)
    (assoc-forms)
    (record-forms)
+   (open-record-forms)
    ;; G2: sequences, maps, sets, higher-order functions, strings
    ((requiring-resolve 'writ.lean.clj-model.colls/model-forms))
    ;; G3: recursion
@@ -551,6 +552,25 @@
      (vm 'm OV noneV {'vnil [[] '(CljM.recFromC t ks CljM.V.vnil)]
                       'vmap [['e] '(CljM.recFromC t ks e)]
                       'vrec [['t2 'e] '(CljM.recFromC t ks e)]}))])
+
+(defn- open-record-forms
+  "An open record, as a law quantifies over one (writ.lean.clj-model.laws): its named
+   entries, then the entries of any value `r` (a map's, nothing for any other value), in a
+   map whose order the model does not claim (`vumap`). Not a clojure.core op: it states which
+   values a law ranges over. Every map with the named entries is one for some `r` (its other
+   entries), in some order, so a law over it covers writ's open records; `r` may also repeat
+   a named key or hold an ill-formed chain, values no map has, over which the law must hold
+   too (a stronger claim). `CljM.encV` is the identity, the codec of a parameter that is any
+   value."
+  []
+  [(defm 'CljM.restOf '[[r CljM.V]] 'CljM.V
+     (vm 'r 'CljM.V (c 'vnil) '{vmap [[e] e] vumap [[e] e]}))
+   (defm 'CljM.appendE '[[e CljM.V] [x CljM.V]] 'CljM.V
+     (vm 'e 'CljM.V 'x {'ventry [['k 'v 't] (c 'ventry 'k 'v '(CljM.appendE t x))]}))
+   (defm 'CljM.openRec '[[m CljM.V] [r CljM.V]] OV
+     (vm 'm OV noneV {'vnil [[] (someV (c 'vumap '(CljM.restOf r)))]
+                      'vmap [['e] (someV (c 'vumap '(CljM.appendE e (CljM.restOf r))))]}))
+   '(writ.lean.core/defn CljM.encV [v :- CljM.V] CljM.V v)])
 
 (defn recursion-forms
   "`CljM.weight` (the default fuel measure), `CljM.toFuel` (a user `:fuel` value) and the

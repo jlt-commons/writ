@@ -1,0 +1,22 @@
+(ns writ.spec-demo.open-records-spec
+  "A record type is open: a map with keys it does not name is one of its values.  A law
+  that holds of a record's named keys alone holds of every value; one that counts or
+  compares the whole map does not, unless the record is closed, (Closed {...})."
+  (:require [writ.spec :refer [spec ann refine law]]))
+
+(spec writ.spec-demo.open-records {})
+
+(refine AB (Closed {:a Int :b Int}))
+
+(ann bump [{:a Int :b Int} -> {:a Int :b Int}])
+(ann size [{:a Int :b Int} -> Nat])
+
+;; true of every value: bump reads and writes :a alone
+(law bump-adds-one (forall [m {:a Int :b Int}] (= (inc (:a m)) (:a (bump m)))))
+(law bump-keeps-b (forall [m {:a Int :b Int}] (= (:b m) (:b (bump m)))))
+
+;; false: {:a 0 :b 0 :c 0} is a value of the type, of three keys
+(law size-is-two (forall [m {:a Int :b Int}] (= 2 (size m))))
+
+;; true: a closed record has its two keys and no others
+(law closed-size-is-two (forall [m AB] (= 2 (size m))))

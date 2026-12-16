@@ -18,8 +18,10 @@
 (law shift-keeps-y
   (forall [p Point, d Int] (= (:y p) (:y (shift p d)))))
 
+;; a Point may hold other keys, which mirror, building a fresh one, drops: twice is the
+;; point's fields (writ.spec-demo.points-open-spec has the law of the whole point, false)
 (law mirror-twice-is-the-point
-  (forall [p Point] (= p (mirror (mirror p)))))
+  (forall [p Point] (= (->Point (:x p) (:y p)) (mirror (mirror p)))))
 
 (law mirror-swaps
   (forall [p Point] (and (= (:x p) (:y (mirror p))) (= (:y p) (:x (mirror p))))))

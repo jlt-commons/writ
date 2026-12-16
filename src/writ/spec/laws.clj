@@ -7,7 +7,7 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [writ.spec.prop :refer [head? plain quant? refinement]]
-            [writ.spec.gen :refer [type->gen]]
+            [writ.spec.gen :as wgen :refer [type->gen]]
             [writ.spec.surface :refer [registry]]
             [writ.spec.vars :as sv]))
 
@@ -592,7 +592,8 @@
         discards (atom 0)
         {:keys [atoms hyp-atoms]} (law-atom-parts body vars)
         counts (atom {})
-        gens (related-gen bs (:tenv ctx))
+        ;; a record type is open: its values now and then hold a key it does not name
+        gens (binding [wgen/*other-keys* true] (related-gen bs (:tenv ctx)))
         ;; drawn together, the values come as one vector
         together? (not= (count gens) (count bs))
         st {:atoms atoms :hyp-atoms hyp-atoms :counts counts :discards discards

@@ -1,7 +1,8 @@
 (ns writ.spec-demo.exact-spec
-  "Laws that hold of every generated record, which carries only the keys
-  the record names, but not of every record: a record is open, and a
-  value may hold more keys.  No proof may claim them."
+  "Laws that hold of a record that carries only the keys it names, but
+  not of every record: a record is open, and a value may hold more keys.
+  No proof may claim them, and the tester, drawing a record now and then
+  with a key it does not name, refutes them."
   (:require [writ.spec :refer [spec ann graph law refine]]))
 
 (spec writ.spec-demo.member {:test false})

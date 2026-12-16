@@ -2,12 +2,18 @@
   "actionProperties.qnt's module credits: a credit's owner changes only by an Accept
   of an offer of it, so changeProp holds; Accept checks that the offer's source still
   owns the credit."
-  (:require [writ.spec :refer [spec graph on temporal model-check]]
+  (:require [writ.spec :refer [spec graph on ann refine temporal model-check]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props
   "Users offer the credits they own, and accept offers."
-  {:in {:owner {1 (Or "a") 2 (Or "b")}} :out {}})
+  {:out {}})
+
+;; quint's initial state, what the first step takes: owner a map of the credits 1 and 2,
+;; and no others
+(refine Owners (Closed {1 (Or "a") 2 (Or "b")}))
+(refine Start (Closed {:owner Owners}))
+(ann init [Start -> Any])
 
 (graph
   init   {:begin system}
