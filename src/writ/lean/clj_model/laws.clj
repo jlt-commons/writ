@@ -694,15 +694,17 @@
 
 (defn- open-record
   "Case c of a record's named entries (its :form a map form) as an open record: those
-   entries and any others, a parameter r of any value whose entries are the others
-   (translate/open-head, `CljM.openRec`), in an order the model does not claim. writ reads a
-   record type as open (README, Records): a map with keys the record does not name conforms."
-  [c counter]
+   entries and any others, a parameter r of any value whose entries, those with none of the
+   record's keys ks, are the others (translate/open-head, `CljM.openRec`), in an order the
+   model does not claim. writ reads a record type as open (README, Records): a map with keys
+   the record does not name conforms, and holds each key it names among its named entries or
+   not at all (an Opt key absent)."
+  [c ks counter]
   (opened!)
   (let [r (fresh counter "rest")]
     (-> c
         (update :binders conj [r 'CljM.V any-value])
-        (update :form #(list tr/open-head % r)))))
+        (update :form #(list tr/open-head % r ks)))))
 
 (defn- record-cases
   "The cases of record type t: open (its named entries and any others, `open-record`), or,
@@ -714,7 +716,7 @@
     (if (> (count ks) 8)
       ;; one parameter of the record's value codec (boundary, [:record …])
       [(value-case t tenv counter (record-desc t tenv nil closed?))]
-      (mapv #(if closed? (update % :form (fn [m] (list tr/open-head m nil))) (open-record % counter))
+      (mapv #(if closed? (update % :form (fn [m] (list tr/open-head m nil ks))) (open-record % ks counter))
             (product (mapv (fn [k] (let [ft (get t k)]
                                      (if (and (seq? ft) (= 'Opt (plain (first ft))))
                                        (into [{:binders [] :hyps [] :form ::absent}
@@ -992,6 +994,21 @@
   (when (config/budget-error? t) (throw t))
   (b/prove-conforms! n []))
 
+(defn- open-rest?
+  "Did the proof stop on an open record's other entries (writ.lean.clj-model.split)?"
+  [t]
+  (boolean (::split/open-rest (ex-data t))))
+
+(defn- split-or-script!
+  "Prove law model `n` by reduction, split where a decision is stuck (writ.lean.clj-model.split),
+   and by the script what that cannot; not when the reduction is stuck on an open record's
+   other entries, which the script knows no more of (it would spend the budget, or the
+   memory, before it gave up)."
+  [n]
+  (try (split/check-split-conforms! n)
+       (catch Throwable t
+         (if (open-rest? t) (throw t) (script-after! n t)))))
+
 (defn- prove-case!
   "Prove the conformance of law model `n` by the model's script; in throw mode, or over a fn
    binder, a law over a list the script does not prove is tried again by induction on its
@@ -1011,14 +1028,13 @@
               (every? #(= 'Bool (second %)) (:pairs (b/info n))))
          (try (b/check-finite-conforms! n)
               (catch Throwable t (script-after! n t)))
-         ;; else the kernel reduces it, split where a decision is stuck (writ.lean.clj-model.split),
-         ;; and the script proves what that cannot
-         :else (try (split/check-split-conforms! n)
-                    (catch Throwable t (script-after! n t))))
+         ;; else by reduction and splits, or the script
+         :else (split-or-script! n))
        (catch Throwable t
          (let [{:keys [pairs codecs]} (b/info n)
                pairs (mapv (fn [[p ty]] [p ty]) pairs)]
            (if (and (not (config/budget-error? t))
+                    (not (open-rest? t))
                     (or (= :throw mode) (some :fn-arity codecs))
                     (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
              (try (b/prove-conforms! n (proof/throw-induction-script n pairs))
@@ -1064,7 +1080,7 @@
              (not (::reason d)) (instance? clojure.lang.ExceptionInfo t)
              (not (#{:clj/refused :clj-model/no-codec} (:kind d))))
       (ex-info (str "a record type is open, so the law ranges over records with keys they do not name, and"
-                    " the script did not show it whatever those are (" (first (str/split-lines (or (ex-message t) "")))
+                    " the proof did not show it whatever those are (" (first (str/split-lines (or (ex-message t) "")))
                     "); a record whose values have no other keys is (refine R (Closed {...}))")
                {::reason :open-record} t)
       t)))
