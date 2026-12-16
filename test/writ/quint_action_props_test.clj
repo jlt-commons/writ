@@ -68,7 +68,8 @@
   ;; at max-states, 1000.  The spec asks for a model check, whose search sees every state,
   ;; so the temporal search from the input is that search's graph from it, complete: its
   ;; verdict holds, not bounded.  The model check's certificate is closed and each step
-  ;; from it meets changeProp; the first step's law, over every input, is tested.
+  ;; from it meets changeProp; the first step's law, over every input, is tested: it is
+  ;; false over open records (writ-c7d.62).
   (let [s 'writ.spec-demo.action-credits-spec
         r (lv/search (str s) "change-prop" '{:owner {1 "a" 2 "b"}} 20 {})]
     (is (= :holds (:verdict r)))
