@@ -3317,10 +3317,6 @@
       (walk expr depth))
     @result))
 
-;; Per-env cache to avoid stale entries across environments
-(def ^:private fun-info-cache (atom {}))
-(def ^:private fun-info-cache-env (atom nil))
-
 (defn- get-fun-info
   "Compute FunInfo for a function applied to nargs arguments.
    Returns {:param-infos [{:binder-info :back-deps :has-fwd-deps :is-prop :is-instance} ...]
@@ -3329,66 +3325,66 @@
   [st env fn-expr nargs]
   ;; Only a constant head is cached: Ansatz keyed every non-constant head (an fvar, a lambda)
   ;; as [nil nargs], so two different local functions shared one FunInfo.
-  (let [cache-key (when (e/const? fn-expr) [(e/const-name fn-expr) (e/const-levels fn-expr) nargs])]
-    ;; Invalidate cache if env changed
-    (when-not (identical? env @fun-info-cache-env)
-      (reset! fun-info-cache {})
-      (reset! fun-info-cache-env env))
-    (or (when cache-key (get @fun-info-cache cache-key))
-        (let [fn-type (safe-infer st fn-expr)]
-          (when fn-type
-            (let [;; Walk forall telescope up to nargs
-                  info
-                  (loop [ty fn-type i 0 params [] xs [] local-st st]
-                    (if (or (>= i nargs) (not (e/forall? ty)))
-                      ;; Done — compute result-deps from remaining type
-                      ;; Convert raw bvar indices to param indices:
-                      ;; at depth i (nargs stripped), bvar k → param (i-1-k)
-                      (let [result-deps-raw (collect-bvar-deps ty 0)
-                            result-deps (into #{} (keep (fn [bv]
-                                                          (let [p (- i 1 bv)]
-                                                            (when (>= p 0) p))))
-                                              result-deps-raw)
-                            ;; Update has-fwd-deps: param j has fwd-deps if any later
-                            ;; param's back-deps contains j, or result-deps contains j
-                            params (reduce
-                                    (fn [ps j]
-                                      (let [has-fwd (or (contains? result-deps j)
-                                                        (some (fn [p]
-                                                                (contains? (:back-deps p) j))
-                                                              (subvec ps (inc j))))]
-                                        (if has-fwd
-                                          (assoc-in ps [j :has-fwd-deps] true)
-                                          ps)))
-                                    params
-                                    (range (count params)))]
-                        {:param-infos params :result-deps result-deps})
-                      ;; Process param i
-                      (let [param-type (e/forall-type ty)
-                            binfo (e/forall-info ty)
-                            ;; back-deps: which earlier params does this type reference?
-                            ;; In the telescope at depth i, bvar k (k < i) refers to param (i-1-k)
-                            raw-deps (collect-bvar-deps param-type 0)
-                            back-deps (into #{} (keep (fn [bv] (let [p (- i 1 bv)]
-                                                                 (when (>= p 0) p))))
-                                            raw-deps)
-                            ;; Lean Meta/FunInfo.lean getFunInfoAux opens the telescope.
-                            opened-type (e/instantiate param-type xs)
-                            xid (swap! (:next-id st) inc)
-                            is-prop (let [s (tc/infer-type local-st opened-type)
-                                          sw (tc/cached-whnf local-st s)]
-                                      (and (e/sort? sw) (= (e/sort-level sw) lvl/zero)))
-                            is-inst (= binfo :inst-implicit)]
-                        (recur (e/forall-body ty) (inc i)
-                               (conj params {:binder-info binfo
-                                             :back-deps back-deps
-                                             :has-fwd-deps false  ;; computed in post-pass
-                                             :is-prop is-prop
-                                             :is-instance is-inst})
-                               (conj xs (e/fvar xid))
-                               (update local-st :lctx red/lctx-add-local xid nil opened-type)))))]
-              (when cache-key (swap! fun-info-cache assoc cache-key info))
-              info))))))
+  ;; Cached in env's own store (env/memo), not in one cache reset whenever the env differs:
+  ;; with two envs in use at once (two builds on threads of their own, writ.lean.core/
+  ;; atomically) that one could take an entry computed in the other env.
+  (let [cache-key (when (e/const? fn-expr) [(e/const-name fn-expr) (e/const-levels fn-expr) nargs])
+        compute
+        (fn []
+          (let [fn-type (safe-infer st fn-expr)]
+            (when fn-type
+              (let [;; Walk forall telescope up to nargs
+                    info
+                    (loop [ty fn-type i 0 params [] xs [] local-st st]
+                      (if (or (>= i nargs) (not (e/forall? ty)))
+                        ;; Done — compute result-deps from remaining type
+                        ;; Convert raw bvar indices to param indices:
+                        ;; at depth i (nargs stripped), bvar k → param (i-1-k)
+                        (let [result-deps-raw (collect-bvar-deps ty 0)
+                              result-deps (into #{} (keep (fn [bv]
+                                                            (let [p (- i 1 bv)]
+                                                              (when (>= p 0) p))))
+                                                result-deps-raw)
+                              ;; Update has-fwd-deps: param j has fwd-deps if any later
+                              ;; param's back-deps contains j, or result-deps contains j
+                              params (reduce
+                                      (fn [ps j]
+                                        (let [has-fwd (or (contains? result-deps j)
+                                                          (some (fn [p]
+                                                                  (contains? (:back-deps p) j))
+                                                                (subvec ps (inc j))))]
+                                          (if has-fwd
+                                            (assoc-in ps [j :has-fwd-deps] true)
+                                            ps)))
+                                      params
+                                      (range (count params)))]
+                          {:param-infos params :result-deps result-deps})
+                        ;; Process param i
+                        (let [param-type (e/forall-type ty)
+                              binfo (e/forall-info ty)
+                              ;; back-deps: which earlier params does this type reference?
+                              ;; In the telescope at depth i, bvar k (k < i) refers to param (i-1-k)
+                              raw-deps (collect-bvar-deps param-type 0)
+                              back-deps (into #{} (keep (fn [bv] (let [p (- i 1 bv)]
+                                                                   (when (>= p 0) p))))
+                                              raw-deps)
+                              ;; Lean Meta/FunInfo.lean getFunInfoAux opens the telescope.
+                              opened-type (e/instantiate param-type xs)
+                              xid (swap! (:next-id st) inc)
+                              is-prop (let [s (tc/infer-type local-st opened-type)
+                                            sw (tc/cached-whnf local-st s)]
+                                        (and (e/sort? sw) (= (e/sort-level sw) lvl/zero)))
+                              is-inst (= binfo :inst-implicit)]
+                          (recur (e/forall-body ty) (inc i)
+                                 (conj params {:binder-info binfo
+                                               :back-deps back-deps
+                                               :has-fwd-deps false  ;; computed in post-pass
+                                               :is-prop is-prop
+                                               :is-instance is-inst})
+                                 (conj xs (e/fvar xid))
+                                 (update local-st :lctx red/lctx-add-local xid nil opened-type)))))]
+                info))))]
+    (if cache-key (env/memo env ::fun-info cache-key compute) (compute))))
 
 (defn- get-congr-simp-kinds
   "Compute CongrArgKind for each argument of a function application.
