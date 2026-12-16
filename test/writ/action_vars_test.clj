@@ -11,6 +11,7 @@
             [writ.spec.liveness-forms :as forms]
             [writ.spec.model-check :as mc]
             [writ.trace :as trace]
+            writ.spec-demo.action-tally
             writ.spec-demo.action-tally-spec
             writ.spec-demo.action-tally-mc-spec))
 
