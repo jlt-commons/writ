@@ -33,6 +33,7 @@
   `cases` on Step and Fair, one case per transition closed by its obligation, and is held
   to its statement exactly and to the three standard axioms."
   (:require [clojure.string :as str]
+            [writ.lean.config :as config]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.name :as name]
@@ -501,8 +502,7 @@
   installed (writ.lean.clj-model.laws/ensure-session!).  {:system G :theorem :axioms};
   throws when the kernel refuses."
   [pname ps ts fair whole? strong?]
-  (rch/install-library!)
-  (install-library!)
+  (config/off-the-clock #(do (rch/install-library!) (install-library!)))
   (let [G (system-name pname [ps ts (sort fair) whole? strong? :recurrent])]
     (tl/build-system! G (str G ".live") (recurrent-forms G ps ts (set fair) whole? strong?))
     (assoc (check-live! G (str G ".live") (str "recurrent_statement" (when strong? "_sf")) (recurrent-form G ps strong?))
@@ -514,8 +514,7 @@
   :strong?} (premise-forms), and its theorem.  {:system G :theorem :axioms}; throws when
   the kernel refuses."
   [pname {:keys [ps ts fair kind within? whole? strong?] :as sh}]
-  (rch/install-library!)
-  (install-library!)
+  (config/off-the-clock #(do (rch/install-library!) (install-library!)))
   (let [G (system-name pname [ps ts (sort fair) kind within? whole? strong? :premise])]
     (tl/build-system! G (str G ".live") (premise-forms G (update sh :fair set)))
     (assoc (check-live! G (str G ".live") (str "premise_statement_" (name kind) (when strong? "_sf"))

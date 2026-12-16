@@ -30,6 +30,7 @@
   meets [A]_v by rfl.  The obligations are hypotheses of the theory, each discharged as
   an ordinary writ law over the code (writ.spec.action-proof)."
   (:require [clojure.string :as str]
+            [writ.lean.config :as config]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.name :as name]
@@ -231,8 +232,7 @@
   Needs the model installed (writ.lean.clj-model.laws/ensure-session!).  {:system G
   :theorem :axioms}; throws when the kernel refuses."
   [pname ps ts whole?]
-  (rch/install-library!)
-  (install-library!)
+  (config/off-the-clock #(do (rch/install-library!) (install-library!)))
   (let [G (system-name pname [ps ts whole? :action-st])]
     (tl/build-system! G (str G ".always") (system-forms G ps ts whole?))
     (assoc (check-always! G ps (str G ".always")) :system G)))

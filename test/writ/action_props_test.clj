@@ -115,6 +115,20 @@
       (is (ls/enabled? g' {:step 'go} :a))
       (is (nil? (ls/fair-part g' [{:kind :weak :action {:step 'go}}] [:a]))))))
 
+(deftest the-composition's-check-has-the-kernel-budget
+  ;; writ-c7d.70: the system's build and check run under the :kernel options' budget, and one
+  ;; past it is not checked, its reason :budget as a law's
+  (let [s 'writ.spec-demo.action-intro-spec
+        r (check s)
+        e (get @spec/registry s)
+        within (temporal {:temporals (rank/results-with s e (:laws r) nil {:kernel {:budget-ms 600000}})} 'increasing)
+        past (temporal {:temporals (rank/results-with s e (:laws r) nil {:kernel {:budget-ms 0}})} 'increasing)]
+    (is (= :kernel-checked (get-in within [:kernel :status])) (pr-str (:kernel within)))
+    (is (<= (get-in within [:kernel :charged-ms]) (get-in within [:kernel :ms])))
+    (is (= [:not-checked :budget] [(get-in past [:kernel :status]) (get-in past [:kernel :reason])]))
+    (is (not= :proved (:verdict past)))
+    (is (re-find #"out of time" (:text past)) (:text past))))
+
 (deftest proved-by-induction
   (let [r (check 'writ.spec-demo.action-intro-spec)
         p (temporal r 'increasing)

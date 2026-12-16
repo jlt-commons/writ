@@ -1086,34 +1086,41 @@
                {::reason :open-record} t)
       t)))
 
+(defn- attempt
+  "check-law's attempt, once its deadline is bound: the outcome."
+  [spec-ns law-name prop tenv over?]
+  (try
+    (let [fns (vec (law-fn prop tenv))]
+      (try (prove-cases spec-ns law-name fns nil)
+           (catch Throwable t (throw (open-records-failure t fns)))))
+    (catch Throwable t
+      (let [o (classify t (over?))]
+        (if-not (and (#{:script-failed :open-record} (:reason o)) (says-throws? prop))
+          o
+          (try
+            (prove-cases spec-ns law-name (vec (law-fn prop tenv true)) :throw)
+            (catch Throwable t2
+              (let [o2 (classify t2 (over?))]
+                (if (#{:script-failed :unsupported-form} (:reason o2))
+                  (outcome :throws (str "it uses throws?, and the script proved it neither"
+                                        " throws-free nor in throw mode (a throw where the"
+                                        " model makes no claim: a lazy seq not realised in"
+                                        " full, a hash-ordered collection, out of fuel); "
+                                        (:detail o2)))
+                  o2)))))))))
+
 (defn- attempt-law
-  "check-law's attempt, under `deadline` (`over?` past it): the outcome, without :ms."
-  [spec-ns law-name prop tenv opts deadline over?]
+  "check-law's attempt, under `deadline` (`over?` past it): the outcome, without :ms. `off`
+  (a volatile) gets the time of the attempt's work off the clock, in nanoseconds."
+  [spec-ns law-name prop tenv opts deadline over? off]
   (binding [*spec-ns* spec-ns
             callees/*find-source* find-source
             callees/*find-constant* find-constant
             callees/*source-override* (some-> (::guards opts) requires-override)
             a/*verbose* false]
     (config/with-deadline deadline
-      (try
-        (let [fns (vec (law-fn prop tenv))]
-          (try (prove-cases spec-ns law-name fns nil)
-               (catch Throwable t (throw (open-records-failure t fns)))))
-        (catch Throwable t
-          (let [o (classify t (over?))]
-            (if-not (and (#{:script-failed :open-record} (:reason o)) (says-throws? prop))
-              o
-              (try
-                (prove-cases spec-ns law-name (vec (law-fn prop tenv true)) :throw)
-                (catch Throwable t2
-                  (let [o2 (classify t2 (over?))]
-                    (if (#{:script-failed :unsupported-form} (:reason o2))
-                      (outcome :throws (str "it uses throws?, and the script proved it neither"
-                                            " throws-free nor in throw mode (a throw where the"
-                                            " model makes no claim: a lazy seq not realised in"
-                                            " full, a hash-ordered collection, out of fuel); "
-                                            (:detail o2)))
-                      o2)))))))))))
+      (try (attempt spec-ns law-name prop tenv over?)
+           (finally (vreset! off (config/off-clock-ns deadline)))))))
 
 (defn- committed-if-checked
   "The outcome of `attempt` (a fn), its declarations committed to the session only when it is
@@ -1140,14 +1147,17 @@
    its model is `R.toOpt` of a result that tells a throw from no claim, so the conformance
    statement is the same). Returns {:kernel :checked :theorems [{:name :model :codecs [enc
    …]}] :axioms […] :ms n} (:mode :throw when proved in throw mode) or {:kernel :not-checked
-   :reason k :detail s :ms n}."
+   :reason k :detail s :ms n}; :ms is wall time, and :charged-ms the part of it charged to
+   the budget, without the work off the clock (config/off-the-clock: the model's lemmas)."
   [spec-ns law-name prop tenv {:keys [budget-ms] :or {budget-ms 60000} :as opts}]
   (let [t0 (System/nanoTime)
         deadline (+ t0 (* 1000000 (long budget-ms)))
         ;; past the deadline as work off the clock moved it on (config/off-the-clock)
-        over? #(> (System/nanoTime) (or config/*deadline* deadline))]
-    (assoc (committed-if-checked #(attempt-law spec-ns law-name prop tenv opts deadline over?))
-           :ms (quot (- (System/nanoTime) t0) 1000000))))
+        over? #(> (System/nanoTime) (or config/*deadline* deadline))
+        off (volatile! 0)
+        o (committed-if-checked #(attempt-law spec-ns law-name prop tenv opts deadline over? off))
+        ms (quot (- (System/nanoTime) t0) 1000000)]
+    (assoc o :ms ms :charged-ms (max 0 (- ms (quot @off 1000000))))))
 
 ;; ── The session ─────────────────────────────────────────────────────────────────────────
 
@@ -1249,10 +1259,12 @@
   "A law's :kernel entry from check-law's outcome."
   [o]
   (if (= :checked (:kernel o))
-    {:status :kernel-checked :theorems (count (:theorems o)) :axioms (:axioms o) :ms (:ms o)}
+    {:status :kernel-checked :theorems (count (:theorems o)) :axioms (:axioms o) :ms (:ms o)
+     :charged-ms (:charged-ms o)}
     (cond-> {:status :not-checked :reason (:reason o)}
       (:detail o) (assoc :detail (:detail o))
-      (:ms o) (assoc :ms (:ms o)))))
+      (:ms o) (assoc :ms (:ms o))
+      (:charged-ms o) (assoc :charged-ms (:charged-ms o)))))
 
 (def ^:private attempted
   "writ's statuses of the laws each :attempt takes to the kernel."

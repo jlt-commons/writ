@@ -135,10 +135,11 @@
                            (ffirst (:behaviour-graph e)) "`")])))
         kernel (when (and c (empty? why) (not bad))
                  (ap/kernel-system e p {:ps (ap/positions e) :ts (mapv #(select-keys (:tr %) [:from :to]) (:transitions c))
-                                        :whole? (nil? (get-in p [:formula :keep]))}))
+                                        :whole? (nil? (get-in p [:formula :keep]))}
+                                   (:kernel-opts ctx)))
         reasons (cond-> why
                   (and kernel (not= :kernel-checked (:status kernel)))
-                  (conj (str "the kernel did not check the composition: " (:reason kernel))))
+                  (conj (str "the kernel did not check the composition: " (ind/kernel-reason kernel))))
         v (if bad :violated (ap/verdict search kernel reasons))]
     (cond-> {:property (:name p) :formula (:form p) :verdict v :route :model-check
              :search search-law :states (count (:states g))

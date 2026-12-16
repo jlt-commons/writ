@@ -203,14 +203,12 @@
         [(str "the obligations are tested, not proved: " (str/join ", " (map :law (remove proved? rs))))]))))
 
 (defn kernel-system
-  "The kernel's check of the composition: {:status :kernel-checked :theorem ..} or
+  "The kernel's check of the composition, under kernel options kopts
+  (writ.spec.behaviour-induction/system-check): {:status :kernel-checked :theorem ..} or
   {:status :not-checked :reason ..}."
-  [e p {:keys [ps ts whole?]}]
-  (try
-    ((requiring-resolve 'writ.lean.clj-model.laws/ensure-session!))
-    (assoc ((requiring-resolve 'writ.lean.action/spec-system!) (str (:target e) "." (:name p)) ps ts whole?)
-           :status :kernel-checked)
-    (catch Throwable t {:status :not-checked :reason (ex-message t)})))
+  [e p {:keys [ps ts whole?]} kopts]
+  (induction/system-check
+   kopts #((requiring-resolve 'writ.lean.action/spec-system!) (str (:target e) "." (:name p)) ps ts whole?)))
 
 (defn region-reasons
   "Why the invariants p's region assumes do not hold of every reachable state for
@@ -247,10 +245,10 @@
         basis (update (if (:code? pl) basis (assoc basis :laws [] :capped []))
                       :unproved into (region-reasons ctx p))
         pre (vec (concat (:unstated pl) (law-reasons rs) (:unproved basis) (:capped basis)))
-        kernel (when (empty? pre) (kernel-system e p pl))
+        kernel (when (empty? pre) (kernel-system e p pl (:kernel-opts ctx)))
         reasons (cond-> pre
                   (and kernel (not= :kernel-checked (:status kernel)))
-                  (conj (str "the kernel did not check the composition: " (:reason kernel))))
+                  (conj (str "the kernel did not check the composition: " (induction/kernel-reason kernel))))
         v (verdict search kernel reasons)]
     (cond-> {:property (:name p) :formula (:form p) :verdict v :route :induction
              :search search-law

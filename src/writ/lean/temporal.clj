@@ -50,6 +50,7 @@
   ordinary writ law over the code (writ.spec.liveness-rank); the kernel checks that they,
   with the fairness the spec declares, make the property hold of every behaviour."
   (:require [clojure.string :as str]
+            [writ.lean.config :as config]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.name :as name]
@@ -605,8 +606,7 @@
   Needs the model, writ.lean.reachable's library and this one installed (installs them
   but the model).  {:system G :theorem :axioms}; throws when the kernel refuses."
   [pname ps ts fair kind within? strong?]
-  (rch/install-library!)
-  (install-library!)
+  (config/off-the-clock #(do (rch/install-library!) (install-library!)))
   (let [G (system-name pname [ps ts (sort fair) kind within? strong? :region])]
     (build-system! G (str G ".live") (system-forms G ps ts (set fair) kind within? strong?))
     (assoc (check-live! G (str G ".live") kind strong?) :system G)))

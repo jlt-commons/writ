@@ -730,7 +730,7 @@
              :else st)]
     ;; and each temporal property's verdict: its search, its ranking's proof (writ.spec.liveness-rank)
     (if (seq (liveness/properties e))
-      (assoc st :temporal-results (liveness-rank/results-with spec-ns e (:results st) (:invariant-results st)))
+      (assoc st :temporal-results (liveness-rank/results-with spec-ns e (:results st) (:invariant-results st) opts))
       st)))
 
 (defn- with-required-evidence

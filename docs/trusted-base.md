@@ -815,7 +815,13 @@ entry, and `:require` is judged on writ's status alone. What a
   another thread commits meanwhile is kept; a check of a spec's laws runs in a
   session of its own, started from the base and dropped after it. The base
   (Init, the model, codecs and lemma library) is built off the clock and as one
-  build. The deadline only ever stops a check: no check passes because of it.
+  build. A law's `:ms` is its wall time and `:charged-ms` the part charged to the
+  budget, without work off the clock. A spec's composition (the systems of
+  `writ.lean.reachable`, `.temporal`, `.action` and `.action-live`) is built and
+  checked the same way (`writ.lean.reachable/budgeted!`): under the `:kernel`
+  options' budget, as one build, its shared libraries off the clock, and past the
+  budget `:not-checked` with reason `:budget`, none of its declarations kept. The
+  deadline only ever stops a check: no check passes because of it.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init

@@ -160,6 +160,16 @@
                  {} {:budget-ms 1})]
     (is (= [:not-checked :budget] [(:kernel r) (:reason r)]))))
 
+(deftest a-law's-charged-time-is-reported-apart-from-work-off-the-clock
+  ;; writ-c7d.71: :ms is wall time; :charged-ms leaves out work off the clock (the model's
+  ;; shared lemmas), so a law's time reads against its budget
+  (let [law-fn @#'kl/law-fn
+        r (with-redefs [kl/law-fn (fn [& args] (config/off-the-clock #(Thread/sleep 400)) (apply law-fn args))]
+            (check 'closed-true-off-clock (list '= (list (f 'add) 2 3) 5)))]
+    (is (= :checked (:kernel r)) (pr-str r))
+    (is (integer? (:charged-ms r)) (pr-str r))
+    (is (>= (- (:ms r) (:charged-ms r)) 400) (pr-str r))))
+
 (deftest a-failure-before-the-proof-is-an-error-not-a-script-failure
   (let [r (do (kl/ensure-session!)
               (kl/check-law 'writ.spec-demo.no-such-spec 'missing '(forall [x Nat] (= x x)) {} {}))]
