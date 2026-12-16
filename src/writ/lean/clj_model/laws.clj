@@ -978,6 +978,21 @@
           (not (instance? clojure.lang.ExceptionInfo t)) (outcome :error (or (ex-message t) (str t)))
           :else (outcome :script-failed (first (str/split-lines (or (ex-message t) (str t))))))))
 
+(defn- open-rest?
+  "Did the proof stop on an open record's other entries (writ.lean.clj-model.split)?"
+  [t]
+  (boolean (::split/open-rest (ex-data t))))
+
+(defn- split-or-script!
+  "Prove law model `n` by reduction, split where a decision is stuck (writ.lean.clj-model.split),
+   and by the script what that cannot; not when the reduction is stuck on an open record's
+   other entries, which the script knows no more of (it would spend the budget, or the
+   memory, before it gave up)."
+  [n]
+  (try (split/check-split-conforms! n)
+       (catch Throwable t
+         (if (open-rest? t) (throw t) (b/prove-conforms! n [])))))
+
 (defn- prove-case!
   "Prove the conformance of law model `n` by the model's script; in throw mode, or over a fn
    binder, a law over a list the script does not prove is tried again by induction on its
@@ -1000,17 +1015,12 @@
               (every? #(= 'Bool (second %)) (:pairs (b/info n))))
          (try (b/check-finite-conforms! n)
               (catch Throwable _ (b/prove-conforms! n [])))
-         ;; else the kernel reduces it, split where a decision is stuck (writ.lean.clj-model.split),
-         ;; and the script proves what that cannot; not when the reduction is stuck on an
-         ;; open record's other entries, which the script knows no more of (it would spend
-         ;; the budget, or the memory, before it gave up)
-         :else (try (split/check-split-conforms! n)
-                    (catch Throwable t
-                      (if (::split/open-rest (ex-data t)) (throw t) (b/prove-conforms! n [])))))
+         ;; else by reduction and splits, or the script
+         :else (split-or-script! n))
        (catch Throwable t
          (let [{:keys [pairs codecs]} (b/info n)
                pairs (mapv (fn [[p ty]] [p ty]) pairs)]
-           (if (and (not (::split/open-rest (ex-data t)))
+           (if (and (not (open-rest? t))
                     (or (= :throw mode) (some :fn-arity codecs))
                     (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
              (try (b/prove-conforms! n (proof/throw-induction-script n pairs))
