@@ -344,6 +344,49 @@
         [(into [(first v)] ys) ds])
       [v ds])))
 
+(defn- other-keys-in-seq
+  "Elements of a Vec or List value v with other keys put in, v's kind kept."
+  [et tenv v ds]
+  (if (sequential? v)
+    (let [[ys ds] (other-keys-in-elems et tenv v ds)]
+      [(cond (vector? v) ys (list? v) (apply list ys) :else (seq ys)) ds])
+    [v ds]))
+
+(defn- other-keys-in-set
+  "A Set value's elements with other keys put in; as drawn where two
+  became one."
+  [et tenv v ds]
+  (if (set? v)
+    (let [[ys ds] (other-keys-in-elems et tenv v ds)]
+      [(if (= (count v) (count (set ys))) (set ys) v) ds])
+    [v ds]))
+
+(defn- other-keys-in-vals
+  "A map value's vals, each of type vt, with other keys put in."
+  [vt tenv v ds]
+  (if (map? v)
+    (let [[ys ds] (other-keys-in-elems vt tenv (vals v) ds)] [(zipmap (keys v) ys) ds])
+    [v ds]))
+
+(defn- other-keys-in-tuple
+  [as tenv v ds]
+  (if (and (vector? v) (= (count v) (count as)))
+    (reduce (fn [[out ds] [a x]] (let [[y ds] (other-keys a tenv x ds)] [(conj out y) ds]))
+            [[] ds] (map vector as v))
+    [v ds]))
+
+(defn- other-keys-in-compound
+  "other-keys of a value of a type applied to arguments, (h a ...)."
+  [[h & as] tenv v ds]
+  (case h
+    Opt (if (nil? v) [v ds] (other-keys (first as) tenv v ds))
+    Or (if-let [a (first (filter #(conforms? % v tenv) as))] (other-keys a tenv v ds) [v ds])
+    (Vec List) (other-keys-in-seq (first as) tenv v ds)
+    Set (other-keys-in-set (first as) tenv v ds)
+    Map (other-keys-in-vals (second as) tenv v ds)
+    Tuple (other-keys-in-tuple as tenv v ds)
+    [v ds]))
+
 (defn- other-keys
   "Value v of type t with `other-key` put now and then in a record it
   holds, at any depth: a record's field, an element of a Vec, List, Set,
@@ -359,35 +402,10 @@
       (refinement t tenv) (other-keys-in-refinement (refinement t tenv) tenv v ds)
       (and (map? t) (seq t)) (other-keys-in-record t tenv v ds true)
       (and (symbol? t) (data-decl t tenv)) (other-keys-in-data t tenv v ds)
-      (and (kind/index-type? t) (map? v) (not (data-decl t tenv)))
-      (let [r (:of (kind/index-parts t))
-            [ys ds] (other-keys-in-elems r tenv (vals v) ds)]
-        [(zipmap (keys v) ys) ds])
-      (not (seq? t)) [v ds]
-      :else
-      (let [[h & as] t]
-        (case h
-          Opt (if (nil? v) [v ds] (other-keys (first as) tenv v ds))
-          Or (if-let [a (first (filter #(conforms? % v tenv) as))] (other-keys a tenv v ds) [v ds])
-          (Vec List) (cond (vector? v) (other-keys-in-elems (first as) tenv v ds)
-                           (sequential? v) (let [[ys ds] (other-keys-in-elems (first as) tenv v ds)]
-                                             [(if (list? v) (apply list ys) (seq ys)) ds])
-                           :else [v ds])
-          Set (if (set? v)
-                (let [[ys ds] (other-keys-in-elems (first as) tenv v ds)]
-                  ;; two records made one by the same key: as drawn
-                  [(if (= (count v) (count (set ys))) (set ys) v) ds])
-                [v ds])
-          Map (if (map? v)
-                (let [[ys ds] (other-keys-in-elems (second as) tenv (vals v) ds)]
-                  [(zipmap (keys v) ys) ds])
-                [v ds])
-          Tuple (if (and (vector? v) (= (count v) (count as)))
-                  (let [[ys ds] (reduce (fn [[out ds] [a x]] (let [[y ds] (other-keys a tenv x ds)] [(conj out y) ds]))
-                                        [[] ds] (map vector as v))]
-                    [ys ds])
-                  [v ds])
-          [v ds])))))
+      (and (kind/index-type? t) (not (data-decl t tenv)))
+      (other-keys-in-vals (:of (kind/index-parts t)) tenv v ds)
+      (seq? t) (other-keys-in-compound t tenv v ds)
+      :else [v ds])))
 
 (defn- with-other-keys
   "Generator g of type t's values, each record in a value now and then

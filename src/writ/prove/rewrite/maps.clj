@@ -19,6 +19,14 @@
   past it."
   64)
 
+(defn- put-entry
+  "Entries es with k -> v: in k's place when es has it, else after the
+  others, as assoc puts it on an array map."
+  [es k v]
+  (if-let [i (first (keep-indexed (fn [i [k2]] (when (= k k2) i)) es))]
+    (assoc es i [k v])
+    (conj es [k v])))
+
 (defn- map-build
   "[head [[k v] ...]] of a map term on exact literal keys: its head,
   array-map or hash-map, and its entries in the order it holds them, a
@@ -34,11 +42,7 @@
       (when (every? (comp exact-key? first) kvs)
         ;; hash-map of nothing is an array map on Jolt
         [(if (empty? kvs) 'array-map (second x))
-         (reduce (fn [es [k v]]
-                   (if-let [i (first (keep-indexed (fn [i [k2]] (when (= k k2) i)) es))]
-                     (assoc es i [k v])
-                     (conj es [k v])))
-                 [] kvs)]))))
+         (reduce (fn [es [k v]] (put-entry es k v)) [] kvs)]))))
 
 (defn- map-entries
   "The entries of a map term on exact literal keys, as [[k v] ...], or nil."
@@ -246,9 +250,7 @@
         ;; in place, or after the others: the order the map holds them
         (map-build m)
         (let [[h es] (map-build m)]
-          (build->term h (if-let [i (first (keep-indexed (fn [i [k2]] (when (= k k2) i)) es))]
-                           (assoc es i [k (nth args 2)])
-                           (conj es [k (nth args 2)]))))
+          (build->term h (put-entry es k (nth args 2))))
         :else nil)
       :else nil)))
 
