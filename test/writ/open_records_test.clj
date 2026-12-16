@@ -54,7 +54,7 @@
                       ['destructure '(forall [m {:a Int :b Int}] (let [{:keys [a b]} m] (= (+ a b) (+ (:a m) (:b m)))))]
                       ['has-a '(forall [m {:a Int :b Int}] (contains? m :a))]
                       ['nested '(forall [s {:in {:a Int}}, x Int] (= x (get-in (assoc-in s [:in :a] x) [:in :a])))]
-                      ['opt-read '(forall [m {:a (Opt Int) :b Int}, x Int] (= (:b m) (:b (assoc m :b x))))]
+                      ['opt-read '(forall [m {:a (Opt Int) :b Int}, x Int] (= x (:b (assoc m :b x))))]
                       ['nine-keys '(forall [m {:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int}, x Int]
                                      (= x (:i (assoc m :i x))))]]]
     (is (= :checked (kernel law prop)) (str law)))
