@@ -956,12 +956,26 @@
           (apply str (for [[f arrow g] edges]
                        (str "\n  " (mermaid-id f) " " arrow " " (mermaid-id g)))))))))
 
+(defn- guard-all
+  "The form saying each of the values coll gives, el standing for one,
+  meets guard g of el, or nil when g is nil."
+  [el g coll]
+  (when g (list 'every? (list 'fn [el] g) coll)))
+
+(defn- conj-guards [gs]
+  (when (seq gs) (if (next gs) (cons 'and gs) (first gs))))
+
 (defn guard
   "The form saying value `x` meets the refinements inside type `t`, or
   nil when `t` has none.  A refinement's predicate is called in
-  spec-ns, or with spec-ns nil written out in place."
+  spec-ns, or with spec-ns nil written out in place.  Only what writ's
+  check of the type says of a value of it (prop/conforms?) is guarded: a
+  record's fields, nil or absent where (Opt T); an Opt's value unless nil;
+  each element, key and value of a collection; and not a choice of types,
+  whose value need meet one alone."
   [t x refs spec-ns]
-  (let [t (plain t)]
+  (let [t (plain t)
+        g #(guard %1 %2 refs spec-ns)]
     (cond
       (and (symbol? t) (contains? refs t))
       (let [r (get refs t)
@@ -978,10 +992,17 @@
                   (subst-var (:pred r) (:var r) x)))]
         (cond (and g p) (list 'and g p) g g :else p))
       (and (seq? t) (= 'Tuple (first t)))
-      (let [gs (vec (keep-indexed (fn [i ct] (guard ct (list 'nth x i) refs spec-ns)) (rest t)))]
-        (when (seq gs) (if (next gs) (cons 'and gs) (first gs))))
-      (and (seq? t) (contains? '#{List Vec} (first t)))
-      (let [el (symbol (str x "-el"))]
-        (when-let [g (guard (second t) el refs spec-ns)]
-          (list 'every? (list 'fn [el] g) x)))
+      (conj-guards (vec (keep-indexed (fn [i ct] (g ct (list 'nth x i))) (rest t))))
+      ;; a field absent reads nil, which an (Opt T) field's guard allows
+      (map? t)
+      (conj-guards (vec (keep (fn [[k ft]] (g ft (list 'get x k))) (sort-by (comp str key) t))))
+      (and (seq? t) (= 'Opt (first t)) (= 2 (count t)))
+      (when-let [gv (g (second t) x)] (list 'or (list 'nil? x) gv))
+      (and (seq? t) (contains? '#{List Vec Set} (first t)) (= 2 (count t)))
+      (let [el (symbol (str (if (seq? x) "x" x) "-el"))]
+        (guard-all el (g (second t) el) x))
+      (and (seq? t) (= 'Map (first t)) (= 3 (count t)))
+      (let [b (if (seq? x) "x" x) k (symbol (str b "-k")) v (symbol (str b "-v"))]
+        (conj-guards (vec (keep identity [(guard-all k (g (second t) k) (list 'keys x))
+                                          (guard-all v (g (nth t 2) v) (list 'vals x))]))))
       :else nil)))

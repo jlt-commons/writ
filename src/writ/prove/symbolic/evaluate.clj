@@ -4,7 +4,7 @@
   fns that call back into evaluation."
   (:require [writ.prove.term :as t :refer [head]]
             [writ.prove.symbolic.value :refer [alts as-view concrete conj-f define! flat fold
-                                               give-up! guarded-elems int-of lift lift2
+                                               give-up! guarded-elems note-walk! int-of lift lift2
                                                lit-value merge-values on-path opaque-rest
                                                opaque? plain-type plus? pruned record-throw! seq-append
                                                seq-of seq-rest shape step! template throws! truth]]
@@ -366,19 +366,21 @@
   [st f vs d]
     (swap! st update :used (fnil conj #{}) f)
     (let [k [f vs]
-          [r tau] (or (get-in @st [:memo k])
+          [r tau ws] (or (get-in @st [:memo k])
                       ;; the body on a path of its own: what it throws on is
-                      ;; noted once, and at each call under the call's path
-                      (let [{:keys [path throws]} @st
-                            _ (swap! st assoc :path [] :throws [])
+                      ;; noted once, and at each call under the call's path;
+                      ;; so are the walks of records it rests on (value/walk!)
+                      (let [{:keys [path throws walks]} @st
+                            _ (swap! st assoc :path [] :throws [] :walks (when walks #{}))
                             ;; restored however the body ends: a give-up in
                             ;; it must not leave the caller's path emptied
                             _ (when (:recursive? d)
                                 (swap! st #(-> % (update :depth (fnil inc 0))
                                                (update :calls conj [f (mapv sig vs)]))))
-                            [r tau] (try
+                            [r tau ws] (try
                                       (let [r (ev st (zipmap (:params d) vs) (:body d))]
-                                        [r (let [ts (:throws @st)] (if (seq ts) (into [:or false] ts) false))])
+                                        [r (let [ts (:throws @st)] (if (seq ts) (into [:or false] ts) false))
+                                         (sort-by pr-str (:walks @st))])
                                       ;; the body ran on a path of its own, so a
                                       ;; give-up found reachable there may not be
                                       ;; on the caller's path: the caller asks again
@@ -387,12 +389,17 @@
                                                  (ex-info (ex-message e) (dissoc (ex-data e) :writ.prove.symbolic/reachable) e)
                                                  e)))
                                       (finally
-                                        (swap! st assoc :path path :throws throws)
+                                        (swap! st assoc :path path :throws throws :walks walks)
                                         (when (:recursive? d)
                                           (swap! st #(-> % (update :depth dec) (update :calls pop))))))]
-                        (swap! st assoc-in [:memo k] [r tau])
-                        [r tau]))]
+                        (swap! st assoc-in [:memo k] [r tau ws])
+                        [r tau ws]))]
       (record-throw! st tau)
+      ;; a value that rests on a walk, reused where no walk may be noted:
+      ;; outside, as the walk itself would be
+      (when (seq ws)
+        (when-not (:walks @st) (give-up! "the entries of a record, which may hold keys it does not name"))
+        (doseq [w ws] (note-walk! st w)))
       r))
 
 (defn- ev-if
