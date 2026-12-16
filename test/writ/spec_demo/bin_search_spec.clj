@@ -9,12 +9,16 @@
   [][~isTerminated' => low' > low \\/ high' < high]_vars, which holds: the model check's
   reachable set is its certificate.  StutterOnTermination keeps every variable; writ's
   run ends there by :halt."
-  (:require [writ.spec :refer [spec graph on ann temporal model-check]]
+  (:require [writ.spec :refer [spec graph on ann refine temporal model-check]]
             [writ.spec-demo.bin-search :as b]))
 
 (spec writ.spec-demo.bin-search
   "Search a sorted sequence for a key, halving the interval."
-  {:in {:low (Or 0) :high (Or 9) :terminated (Or false) :ret (Or 0) :steps (Or 0)} :out {:done Any}})
+  {:out {:done Any}})
+
+;; quint's initial state, a record of these fields and no others: what the first step takes
+(refine Start (Closed {:low (Or 0) :high (Or 9) :terminated (Or false) :ret (Or 0) :steps (Or 0)}))
+(ann init [Start -> Any])
 
 (graph
   init   {:begin system}

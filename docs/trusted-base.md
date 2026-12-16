@@ -562,7 +562,7 @@ entry, and `:require` is judged on writ's status alone. What a
   is not marked checked.
 - **What the theorem says:** for every input of the law's types, in every
   representation writ's generator draws (a list as a vector, a list, a lazy
-  seq or nil, for instance), writ's model of Clojure, run on the law's
+  seq or nil, for instance; a record with any other keys, below), writ's model of Clojure, run on the law's
   translation, answers `some true`: the law's body runs without throwing and is
   truthy. It is a claim about the model, and a stronger one than a writ proof,
   which holds on the inputs where the law's terms return. A binder of fn type
@@ -622,6 +622,33 @@ entry, and `:require` is judged on writ's status alone. What a
   seqs it is modelled, of a set and `(repeat x)` (`CljM.V.vrep`, the infinite
   lazy seq, read only by `take` and `zipmap`) every key gets x whatever the
   order, and a set with any other vals is `none`.
+- **Records are open:** writ reads a record type `{:k T …}` as open (README,
+  Records): a map with keys the record does not name conforms to it, and so
+  does one whose keys come in any order. A law's theorem covers every such
+  value, not only the closed ones in key order that writ's generator once drew
+  alone. A record case of a law is `(open* m r)` (`translate/open-head`), the
+  model op `CljM.openRec` (`clj_model.clj`, `open-record-forms`): the named
+  entries of the map `m` the case builds, then the entries of `r`, a parameter
+  that is any `CljM.V` (codec `CljM.encV`, the identity), in a `CljM.V.vumap`,
+  whose order the model does not claim. Every open record is one for some `r`
+  (a map of its other entries), so the theorem covers them all; `r` may also
+  repeat a named key, or be no map at all (its entries are then none), values
+  no map has, over which the law must hold too, a stronger claim. Inside a
+  collection, and for a record of 9 or more keys, the value codec of
+  `[:record fields]` (`boundary/record-codec`) is the same: the fields, then a
+  last `CljM.V` part whose entries are the others, in a `vumap`. So a law that
+  reads only a record's named keys (`get`, `assoc`, `update`, destructuring)
+  is checked as before, while one that counts, compares or iterates the whole
+  map is checked only if it holds whatever other entries the map has, which in
+  practice means it is not checked: the model's `=`, `count`, `keys` and the
+  rest do not reduce past the unknown entries. A closed record is a refinement
+  `(refine R (Closed {:k T …}))` (`writ.spec/refine`): its predicate is
+  `(writ.spec/closed? x #{:k …})`, which writ's check of the type (`writ.spec.prop`)
+  tests, so a map with other keys is no value of it. Only for such a refinement
+  (`laws/closed-record`: the conjunct names exactly the record's keys) does
+  the law route read the record closed, `(open* m nil)`, the named entries
+  alone, still in a `vumap`; the conjunct is then true of every case and is
+  left out, the rest of the predicate stays a hypothesis.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the

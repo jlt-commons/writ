@@ -243,6 +243,13 @@
        (every? (fn [[i x]] (= i (get x k))) db)
        (every? #(unique-by? % (vals db)) unique)))
 
+(defn closed?
+  "Has map v no keys but those of set ks?  What a refinement of a
+  (Closed {...}) record says beyond the record: a record type is open,
+  keys it does not name may be there; a closed one has only its own."
+  [v ks]
+  (and (map? v) (every? #(contains? ks %) (keys v))))
+
 (defn refinement [t tenv]
   (when (symbol? t) (get-in tenv [:writ.spec/refines (symbol (name t))])))
 

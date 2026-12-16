@@ -3,8 +3,9 @@
   (writ.lean.clj-model.boundary/value-codec, writ.lean.clj-model.laws/value-desc): for each
   type, values drawn by writ's own generator are read as a term of the codec's kernel type,
   the kernel evaluates the encoder on it, and the encoding must be the value (strict =, a map
-  of at most 8 entries in its order), and the model's ops on it must agree with Jolt's on the
-  value. So the codec's image takes in what writ draws, and the model reads it as Jolt does."
+  of at most 8 entries in its order; a record is open, its other entries a last part, in a map
+  whose order the model does not claim), and the model's ops on it must agree with Jolt's on
+  the value. So the codec's image takes in what writ draws, and the model reads it as Jolt does."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.test.check.generators :as gen]
             [writ.lean.clj-model :as m]
@@ -56,7 +57,11 @@
                                         :else (some-t inner (some-t (second inner) (kterm fd (get v k))))))
                                 (kterm fd (get v k))))
                             fs tys)]
-                (prod-t tys xs))
+                (if (= :closed (nth d 2 nil))
+                  (prod-t tys xs)
+                  ;; an open record: its other entries, a map, the last part
+                  (prod-t (concat tys ['CljM.V])
+                          (concat xs [(m/encode (apply dissoc v (map first fs)))]))))
       :list (let [et (:ty (b/value-codec (second d)))
                   rt (list 'Prod 'Bool (list 'Prod 'Bool (list 'List et)))
                   xs (list-t et (elem-terms (second d) v))
@@ -112,8 +117,10 @@
     (Set Int) (Set Keyword) (Set (Tuple Int Keyword)) (Map (Tuple Nat String) Int) (Index :id {:id Int :name String}) Tree
     {:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i (Opt Int)}])
 
-(defn- samples [t n]
-  (gen/sample (wgen/type->gen t tenv) n))
+(defn- samples
+  "n values of t, drawn as a law's are: a record now and then with a key it does not name."
+  [t n]
+  (gen/sample (binding [wgen/*other-keys* true] (wgen/type->gen t tenv)) n))
 
 (deftest encodings-are-the-values-writ-draws
   (doseq [t types
