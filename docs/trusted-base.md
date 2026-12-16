@@ -746,10 +746,12 @@ entry, and `:require` is judged on writ's status alone. What a
   work (`config/check-system!`), besides its check before each tactic and each
   whnf. A law past its budget is `:not-checked` with reason `:budget` (or
   `:open-record`, when an open record is what the script failed on), never
-  checked, and the session's env is put back as it was before the law, so a
-  stopped check leaves no declaration; the session's base (Init, the model,
-  codecs and lemma library) is built off the clock and all or nothing. The
-  deadline only ever stops a check: no check passes because of it.
+  checked. A law's declarations commit to the session only when it is checked
+  (`writ.lean.core/atomically`), so a stopped check leaves none, and a build
+  another thread commits meanwhile is kept; a check of a spec's laws runs in a
+  session of its own, started from the base and dropped after it. The base
+  (Init, the model, codecs and lemma library) is built off the clock and as one
+  build. The deadline only ever stops a check: no check passes because of it.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init

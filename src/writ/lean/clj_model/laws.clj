@@ -124,6 +124,7 @@
             [writ.lean.env :as env]
             [writ.lean.name :as name]
             [writ.lean.state :as state]
+            [writ.lean.surface.ingest :as ingest]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :as callees]
@@ -1114,17 +1115,22 @@
                                             (:detail o2)))
                       o2)))))))))))
 
-(defn- without-partial-state
-  "Outcome `o` of a law's attempt, with the session's env put back as it was before it when
-   the attempt ran past its deadline (`over?`): a check stopped by its budget leaves none of
-   its declarations, as a Lean command that fails adds none. Run where nothing else changes
-   the env meanwhile (check-laws holds its lock): a restore would drop what did."
-  [over? o-thunk]
-  (let [before @state/lean-env
-        o (o-thunk)]
-    (when (and (not= :checked (:kernel o)) (over?))
-      (reset! state/lean-env before))
-    o))
+(defn- committed-if-checked
+  "The outcome of `attempt` (a fn), its declarations committed to the session only when it is
+   :checked, as a Lean command adds its declarations to the env only when it succeeds
+   (writ.lean.core/atomically): any other outcome, a check stopped by its budget among them,
+   leaves none of its declarations, and nothing another thread committed meanwhile is lost."
+  [attempt]
+  (try
+    (a/atomically #(let [o (attempt)]
+                     (if (= :checked (:kernel o))
+                       o
+                       (throw (ex-info "not checked: nothing to commit" {::uncommitted o})))))
+    (catch clojure.lang.ExceptionInfo e
+      (let [d (ex-data e)]
+        (cond (contains? d ::uncommitted) (::uncommitted d)
+              (= :commit-conflict (:kind d)) (outcome :commit-conflict (ex-message e))
+              :else (throw e))))))
 
 (defn check-law
   "Try to kernel-check law `law-name` of `spec-ns`, its proposition `prop` qualified, under the
@@ -1138,8 +1144,9 @@
   [spec-ns law-name prop tenv {:keys [budget-ms] :or {budget-ms 60000} :as opts}]
   (let [t0 (System/nanoTime)
         deadline (+ t0 (* 1000000 (long budget-ms)))
-        over? #(> (System/nanoTime) deadline)]
-    (assoc (without-partial-state over? #(attempt-law spec-ns law-name prop tenv opts deadline over?))
+        ;; past the deadline as work off the clock moved it on (config/off-the-clock)
+        over? #(> (System/nanoTime) (or config/*deadline* deadline))]
+    (assoc (committed-if-checked #(attempt-law spec-ns law-name prop tenv opts deadline over?))
            :ms (quot (- (System/nanoTime) t0) 1000000))))
 
 ;; ── The session ─────────────────────────────────────────────────────────────────────────
@@ -1153,25 +1160,25 @@
   (atom nil))
 
 (defn- build-session!
-  "Admit Init and install the model, codecs and lemma library: the session's base. Off the
-   clock (it is no law's work, and Init is admitted once), and all or nothing: when it throws,
-   the env is put back as it was, so no later call takes a half-built session for a ready one
-   (ensure-session! knows one by the model's CljM.decSym)."
+  "Admit Init and install the model, codecs and lemma library in the current session: the
+   session's base. Off the clock (it is no law's work, and Init is admitted once), and as one
+   build (writ.lean.core/atomically): when it throws, none of it is in the session, so no later
+   call takes a half-built session for a ready one (ensure-session! knows one by the model's
+   CljM.decSym)."
   []
-  (let [before @state/lean-env]
-    (try
-      (config/off-the-clock
-       (fn []
-         (a/init!)
-         (binding [a/*verbose* false]
-           (m/install-model!)
-           (b/install-codecs!)
-           (proof/install-library!))))
-      (catch Throwable t
-        (reset! state/lean-env before)
-        (throw t)))
-    (reset! model-env @state/lean-env)
-    (reset! base-env @state/lean-env)))
+  (let [e (config/off-the-clock
+           #(a/atomically
+             (fn []
+               (a/init!)
+               (binding [a/*verbose* false]
+                 (m/install-model!)
+                 (b/install-codecs!)
+                 (proof/install-library!))
+               @state/lean-env)))]
+    (reset! model-env e)
+    (reset! base-env e)))
+
+(defn- model-session? [e] (boolean (and e (env/lookup e (name/from-string "CljM.decSym")))))
 
 (defn ensure-session!
   "Make the current env writ's Init with the model, codecs and lemma library installed, once
@@ -1179,11 +1186,24 @@
    laws grew."
   []
   (locking base-env
-    (when-not (and @state/lean-env (env/lookup @state/lean-env (name/from-string "CljM.decSym")))
+    (when-not (model-session? @state/lean-env)
       (if-let [e @base-env]
-        (a/init! e)
+        (swap! state/lean-env #(if (model-session? %) % e))
         (build-session!)))
     :ready))
+
+(defn- in-own-session
+  "f's value, f run in a session of its own that starts from env `e`: its env and structure
+   registry are private, so none of f's declarations reaches the process's session, and no
+   build another thread commits there meanwhile is lost or seen."
+  [e f]
+  (let [env (atom e)
+        structs (atom @ingest/structure-registry)]
+    (binding [state/lean-env env
+              a/ansatz-env env
+              ingest/structure-registry structs
+              a/structure-registry structs]
+      (f))))
 
 ;; ── A check's laws ──────────────────────────────────────────────────────────────────────
 
@@ -1295,21 +1315,18 @@
    codecs installed, so its outcome is the same whatever ran before it; the first call
    admits Init (about a minute)."
   [spec-ns results tenv opts]
-  ;; one check at a time: the session is this process's writ.lean environment.  Each
-  ;; check starts from the base, Init with the model and codecs installed, and the env is
-  ;; put back after it, so no model, callee or install an earlier check made, nor the names
-  ;; it took, can change this one's outcome or evidence.  The base keeps only what depends
+  ;; one check at a time, each in a session of its own that starts from the base, Init with
+  ;; the model and codecs installed, and is dropped after it: no model, callee or install an
+  ;; earlier check made, nor the names it took, can change this one's outcome or evidence, and
+  ;; the process's session, where other builds commit meanwhile, is not touched.  The base keeps only what depends
   ;; on the model alone, the lemmas of its ops (proof/*shared*), made off the clock the
   ;; first time a check needs them: the same whichever check made them.
   (locking base-env
-    (ensure-session!)
-    (let [before @state/lean-env]
-      (a/init! @base-env)
-      (try
-        (binding [*names* (atom 0)
-                  proof/*shared* base-env]
-          (check-laws* spec-ns results tenv opts))
-        (finally (a/init! before))))))
+    (when-not @base-env (in-own-session nil build-session!))
+    (in-own-session @base-env
+                    #(binding [*names* (atom 0)
+                               proof/*shared* base-env]
+                       (check-laws* spec-ns results tenv opts)))))
 
 (defn- coverage*
   "The kernel's counts over results: :checked, :tested-checked (of those, the ones writ
