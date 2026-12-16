@@ -260,6 +260,31 @@ The manifest covers these parts of an end-to-end code claim:
   `unstated`, `block-laws` and `first-step-laws` (now public, unchanged):
   each law over a block of R says R is closed under the transition and
   the step meets `[A]_v`, the same system with R for T.
+  In a spec with vars an action property's state carries them, as an
+  invariant's does (#102, #104): A may read them, `(fn [s s' v v'] ..)`,
+  and the view, `(fn [s v] ..)`; the whole state is the position, the value
+  and the vars. `writ.spec.action-proof`'s laws range over the vars' shapes
+  too and set them before the transition runs, T says the vars are of
+  their shapes (so a `keep:` law asks each step to leave them so), and the
+  `act:` law reads them before (the binders) and after (`vars-now`); in
+  `writ.spec.action-model` a first step's law reads them as the search
+  starts them. `writ.lean.action`'s state is now `pos`, `v` and `st`, as
+  `writ.lean.reachable`'s is, every transition, T, J, A and w of all
+  three; a spec without vars leaves `st` alone. A law that set the vars
+  other than its binders, or read them other than after the run, would
+  make an `act:` law weaker than `O_i`. The search keeps the vars in its
+  states (`writ.spec.liveness`, `[step value vars]`, by
+  `writ.spec.model-search/moves-of`); a step that changed only the vars
+  read as a stutter would pass a broken property as tested.
+  Where the spec asks for a model check whose search saw every state, the
+  temporal search from an input is that search's graph from it
+  (`writ.spec.liveness/shared-graph`, every move kept,
+  `writ.spec.model-search`'s `:moves`), not one of its own cut at
+  `max-states`: it is used only when the search was complete, the input is
+  one of its initial states, and the code it ran is the code the law runs
+  (`:code`, the target's vars by identity; `writ.spec.model-check/search`
+  searches again when they differ). A graph of other code, or a partial
+  one taken as complete, would let a search law hold of a run it never saw.
   `writ.spec.liveness-rank` hands action properties to it, and takes a
   search law that failed by throwing (no counterexample, an `:error`) as
   no verdict: it reported such a law as a property broken by a lasso it

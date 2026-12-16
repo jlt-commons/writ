@@ -20,7 +20,8 @@
   every transition keeps (Writ.Liveness.always_inv gives □T from the first state), and
   J, invariants the spec proves elsewhere, assumed of every state.
 
-  A spec's system (`system-forms`) is writ.lean.temporal's, positions, `G.State`, a
+  A spec's system (`system-forms`) is writ.lean.temporal's, positions, `G.State` (the
+  position, the value passed and the vars' map, as writ.lean.reachable's state is), a
   theory whose transitions `t_i`, T, J, the action A and the view w are left abstract,
   `G.Step` and `G.Next` (a step or a stutter), and `G.Ok`, [A]_v: A of the two states
   or w the same of both; with no view, the whole state the same.  The theorem
@@ -87,27 +88,28 @@
         St (sym G ".State")]
     {:Th (sym G ".Theory") :St St
      :P #(sym G ".Pos." (pn %))
-     :mk (fn [p v] (list (sym St ".mk") (sym G ".Pos." (pn p)) v))
-     :T (fn [p v] (list (sym G ".Theory.T") 'th p v))
-     :J (fn [p v] (list (sym G ".Theory.J") 'th p v))
-     :on-s (fn [f] (list 'fn ['s :- St] (f (list (sym St ".pos") 's) (list (sym St ".v") 's))))
+     :mk (fn [p v st] (list (sym St ".mk") (sym G ".Pos." (pn p)) v st))
+     :T (fn [p v st] (list (sym G ".Theory.T") 'th p v st))
+     :J (fn [p v st] (list (sym G ".Theory.J") 'th p v st))
+     :on-s (fn [f] (list 'fn ['s :- St] (f (list (sym St ".pos") 's) (list (sym St ".v") 's) (list (sym St ".st") 's))))
      :Ok (list (sym G ".Ok") 'th)}))
 
 (defn obligation-forms
   "The obligations of system G, in order, each [id form]: per transition i, `K_i` (the
   step keeps T) and `O_i` (from a state in the region, to one in it, the step meets
-  [A]_v)."
+  [A]_v).  v is the value, st the vars' map, primed after the step."
   [G ps ts]
   (let [{:keys [P mk T J Ok]} (ctx G ps)
-        t-of (fn [i] (list (sym G ".Theory." (sym "t" i)) 'th 'v 'v'))]
+        t-of (fn [i] (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st'))
+        vs '[v :- CljM.V, st :- CljM.V, v' :- CljM.V, st' :- CljM.V]]
     (vec (concat
            (for [[i {:keys [from to]}] (map-indexed vector ts)]
-             [[:keep i] (list 'forall '[v :- CljM.V, v' :- CljM.V]
-                              (list '=> (T (P from) 'v) (J (P from) 'v) (t-of i) (T (P to) 'v')))])
+             [[:keep i] (list 'forall vs
+                              (list '=> (T (P from) 'v 'st) (J (P from) 'v 'st) (t-of i) (T (P to) 'v' 'st')))])
            (for [[i {:keys [from to]}] (map-indexed vector ts)]
-             [[:act i] (list 'forall '[v :- CljM.V, v' :- CljM.V]
-                             (list '=> (T (P from) 'v) (J (P from) 'v) (t-of i) (T (P to) 'v') (J (P to) 'v')
-                                   (concat Ok [(mk from 'v) (mk to 'v')])))])))))
+             [[:act i] (list 'forall vs
+                             (list '=> (T (P from) 'v 'st) (J (P from) 'v 'st) (t-of i) (T (P to) 'v' 'st') (J (P to) 'v' 'st')
+                                   (concat Ok [(mk from 'v 'st) (mk to 'v' 'st')])))])))))
 
 (defn always-form
   "The statement of G.always: under every theory that meets G's obligations, every
@@ -135,7 +137,7 @@
                 ['(inl hst)
                  (list* 'cases 'hst :with
                         (for [i (range (count ts))]
-                          [(list (sym "t" i) 'v 'v' 'h) (list 'exact (list (ob [:keep i]) 'v 'v' 'hT 'hJ 'h))]))]
+                          [(list (sym "t" i) 'v 'st 'v' 'st' 'h) (list 'exact (list (ob [:keep i]) 'v 'st 'v' 'st' 'hT 'hJ 'h))]))]
                 ['(inr heq) '(subst heq) '(exact hT)]))))
 
 (defn- always-theorem-form
@@ -159,8 +161,8 @@
                 ['(inl hst)
                  (list* 'cases 'hst :with
                         (for [i (range (count ts))]
-                          [(list (sym "t" i) 'v 'v' 'h)
-                           (list 'exact (list (ob [:act i]) 'v 'v' '(And.left hiv) '(And.right hiv) 'h
+                          [(list (sym "t" i) 'v 'st 'v' 'st' 'h)
+                           (list 'exact (list (ob [:act i]) 'v 'st 'v' 'st' '(And.left hiv) '(And.right hiv) 'h
                                               '(And.left hiv2) '(And.right hiv2)))]))]
                 (if whole?
                   ['(inr heq) (list 'unfold (sym G ".Ok")) '(exact heq)]
@@ -170,35 +172,37 @@
 
 (defn system-forms
   "The declaration forms of action system G: positions ps, transitions ts ([{:from
-  :to}], in order), whole? when the view is the whole state (else a view w of each
-  state the theory leaves abstract)."
+  :to}], in order), whole? when the view is the whole state, the position, the value
+  and the vars (else a view w of each state the theory leaves abstract).  A spec
+  without vars has its st unused: no t_i reads or changes it."
   [G ps ts whole?]
   (let [{:keys [Th St mk]} (ctx G ps)
         pn (into {} (map-indexed (fn [i p] [p (sym "p" i)]) ps))
         obs (obligation-forms G ps ts)
         idx (into {} (map-indexed (fn [i [id]] [id i]) obs))
         ob #(proj 'has (idx %) (count obs))
-        on2 (fn [f] (f (list (sym St ".pos") 's) (list (sym St ".v") 's) (list (sym St ".pos") 's') (list (sym St ".v") 's')))]
+        on2 (fn [f] (f (list (sym St ".pos") 's) (list (sym St ".v") 's) (list (sym St ".st") 's)
+                       (list (sym St ".pos") 's') (list (sym St ".v") 's') (list (sym St ".st") 's')))]
     [(list* 'a/inductive (sym G ".Pos") [] (map #(list (pn %)) ps))
-     (list 'a/structure St [] (list 'pos (sym G ".Pos")) '(v CljM.V))
+     (list 'a/structure St [] (list 'pos (sym G ".Pos")) '(v CljM.V) '(st CljM.V))
      (list* 'a/structure Th []
-            (list 'T (list '=> (sym G ".Pos") 'CljM.V 'Prop))
-            (list 'J (list '=> (sym G ".Pos") 'CljM.V 'Prop))
-            (list 'A (list '=> (sym G ".Pos") 'CljM.V (sym G ".Pos") 'CljM.V 'Prop))
-            (list 'w (list '=> (sym G ".Pos") 'CljM.V 'CljM.V))
-            (for [i (range (count ts))] (list (sym "t" i) '(=> CljM.V CljM.V Prop))))
+            (list 'T (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
+            (list 'J (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
+            (list 'A (list '=> (sym G ".Pos") 'CljM.V 'CljM.V (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
+            (list 'w (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'CljM.V))
+            (for [i (range (count ts))] (list (sym "t" i) '(=> CljM.V CljM.V CljM.V CljM.V Prop))))
      (list* 'a/inductive (sym G ".Step") ['th Th] :in 'Prop :indices ['s St 's' St]
             (for [[i {:keys [from to]}] (map-indexed vector ts)]
-              (list (sym "t" i) '[v CljM.V] '[v' CljM.V]
-                    ['h (list (sym G ".Theory." (sym "t" i)) 'th 'v 'v')]
-                    :where [(mk from 'v) (mk to 'v')])))
+              (list (sym "t" i) '[v CljM.V] '[st CljM.V] '[v' CljM.V] '[st' CljM.V]
+                    ['h (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st')]
+                    :where [(mk from 'v 'st) (mk to 'v' 'st')])))
      (list 'a/defn (sym G ".Next") ['th :- Th 's :- St 's' :- St] 'Prop
            (list 'Or (list (sym G ".Step") 'th 's 's') '(Eq s' s)))
      (list 'a/defn (sym G ".Ok") ['th :- Th 's :- St 's' :- St] 'Prop
            (if whole?
              '(Eq s' s)
-             (list 'Or (on2 (fn [p v p' v'] (list (sym G ".Theory.A") 'th p v p' v')))
-                   (on2 (fn [p v p' v'] (list 'Eq (list (sym G ".Theory.w") 'th p' v') (list (sym G ".Theory.w") 'th p v)))))))
+             (list 'Or (on2 (fn [p v st p' v' st'] (list (sym G ".Theory.A") 'th p v st p' v' st')))
+                   (on2 (fn [p v st p' v' st'] (list 'Eq (list (sym G ".Theory.w") 'th p' v' st') (list (sym G ".Theory.w") 'th p v st)))))))
      (list 'a/defn (sym G ".assumptions") ['th :- Th] 'Prop (conj-of (map second obs)))
      (keep-theorem-form G ps ts ob)
      (always-theorem-form G ps ts ob whole?)]))
@@ -229,7 +233,7 @@
   [pname ps ts whole?]
   (rch/install-library!)
   (install-library!)
-  (let [G (system-name pname [ps ts whole? :action])]
+  (let [G (system-name pname [ps ts whole? :action-st])]
     (when-not (declared? (str G ".always"))
       (rch/eval-forms! (system-forms G ps ts whole?)))
     (assoc (check-always! G ps (str G ".always")) :system G)))

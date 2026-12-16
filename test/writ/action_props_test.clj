@@ -47,7 +47,7 @@
   (doseq [[why f opts] [["an action of one state" '(always-action (fn [s] true)) []]
                         ["an action of three" '(always-action (fn [s t u] true)) []]
                         ["a view of no keys" '(always-action ok? :keep []) []]
-                        ["a view of two states" '(always-action ok? :keep (fn [s t] s)) []]
+                        ["a view of three" '(always-action ok? :keep (fn [s t u] s)) []]
                         ["an unknown option" '(always-action ok? :view [:x]) []]
                         ["nested where writ reads none" '(always (always-action ok?)) []]
                         ["a premise with no conclusion it reads" '(=> (eventually (always-action ok?)) (always (fn [s] true))) []]

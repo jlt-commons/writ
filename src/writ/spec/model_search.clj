@@ -24,6 +24,11 @@
         :stats       Veil's metrics, and :action-stats per label
         :path        (fn [id] [position ..])      the shortest run to a state
         :chain       (fn [id] [id ..])            the states along it, from an initial one
+        :moves       [[{:to id :ps [position ..]} ..] | :stuck | nil ..]
+                     per state, every move from it in the order the search took them,
+                     several to one state apart (an :edges entry is one per pair); nil
+                     for a state not explored
+        :code        {sym value} the target's vars as the search ran its code
         :vars        [sym ..]}
 
   quint's simulator (evaluator/src/simulator.rs, Apache-2.0, Copyright 2022 Informal
@@ -218,12 +223,19 @@
       (into (assoc p :v x) (for [[k v] vs] [(symbol (name k)) v])))
     p))
 
+(defn code-of
+  "The values of target's vars now, {sym value}: what a search ran as the code."
+  [target]
+  (into {} (for [[sym v] (try (ns-interns (the-ns target)) (catch Throwable _ {}))]
+             [sym (try (deref v) (catch Throwable _ ::unbound))])))
+
 (defn graph-of
   "The public graph (see the namespace doc) of search result r."
   [r opts var-syms]
-  (let [{:keys [nodes parents succs depth stuck cut]} (:graph r)
+  (let [{:keys [nodes parents succs depth stuck cut moves]} (:graph r)
         order (sort-by (fn [k] [(get depth k) (pr-str k)]) (keys parents))
         id (zipmap order (range))
+        kf (or (:key opts) identity)
         state (fn [k] (let [[s [x vs]] (get nodes k)]
                         {:id (id k) :step s :value x :vars vs :depth (get depth k)}))]
     {:states (mapv state order)
@@ -235,6 +247,16 @@
                                       ((:wait? opts) s))]
                        (id k)))
      :stuck (vec (keep id stuck))
+     :moves (when moves
+              (mapv (fn [k] (let [ms (get moves k)]
+                              (if (= :stuck ms)
+                                :stuck
+                                (when ms
+                                  (vec (for [{:keys [ps to]} ms
+                                             :let [[s v] to i (when to (id [s (kf v) nil]))]
+                                             :when i]
+                                         {:to i :ps ps}))))))
+                    order))
      :termination (cond-> (termination r opts) (:key r) (assoc :id (id (:key r))))
      :constrained (get-in r [:stats :constrained] 0)
      :stats (-> (:stats r) (dissoc :generated) (assoc :action-stats (action-stats (:graph r) (get-in r [:stats :generated]))))
@@ -261,16 +283,19 @@
         wait? #(contains? (:waits m) %)
         con (:constraint opts)
         goal (:goal opts)
+        skey (fn [[x vs]] [(state-key x) (state-key vs)])
+        code (code-of (:target e))
         r (ss/search {:starts (for [x (inputs-of spec-ns e opts)] [entry [x vs0]])
                       :moves #(moves-of m refs depth %1 %2)
                       :wait? wait?
-                      :key (fn [[x vs]] [(state-key x) (state-key vs)])
+                      :key skey
                       :graph? true
+                      :all-moves? true
                       :label #(dissoc (label-of %) :with)
                       :max-steps (:max-steps opts)
                       :max-states (:max-states opts)
                       :constraint (when con (fn [s [x vs]] (con s x vs)))
                       :goal (when goal (fn [s [x vs] _] (goal {:step s :value x :vars vs})))})]
-    (assoc (graph-of r (assoc opts :wait? wait?)
+    (assoc (graph-of r (assoc opts :wait? wait? :key skey)
                      (mapv first (bvars/declared e)))
-           :spec (symbol spec-ns))))
+           :spec (symbol spec-ns) :depth depth :code code)))

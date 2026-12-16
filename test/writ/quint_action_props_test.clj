@@ -63,15 +63,26 @@
         (is (= [] (trace/problems (lv/lasso-trace s (str p) x 20))))))))
 
 (deftest credits-past-the-search's-bound
-  ;; TLC explores the 1200-odd states of credits; the state search stops at 1000, finding
-  ;; no step that breaks changeProp there, and the model check sees every one, its
-  ;; certificate closed and each step from it meeting changeProp
-  (let [s 'writ.spec-demo.action-credits-spec]
-    (is (= :bounded (:verdict (lv/search (str s) "change-prop" '{:owner {1 "a" 2 "b"}} 20 {}))))
+  ;; TLC explores the 1200-odd states of credits; a search of its own from the input stops
+  ;; at max-states, 1000.  The spec asks for a model check, whose search sees every state,
+  ;; so the temporal search from the input is that search's graph from it, complete: its
+  ;; verdict holds, not bounded.  The model check's certificate is closed and each step
+  ;; from it meets changeProp; the first step's law, over every input, is tested.
+  (let [s 'writ.spec-demo.action-credits-spec
+        r (lv/search (str s) "change-prop" '{:owner {1 "a" 2 "b"}} 20 {})]
+    (is (= :holds (:verdict r)))
+    (is (= :model-check (:shared r)))
+    (is (< lv/max-states (:states r)))
+    (testing "without the model check's graph the search of its own is cut at max-states"
+      (with-redefs [lv/shared-graph (constantly nil)]
+        (is (= :bounded (:verdict (lv/search (str s) "change-prop" '{:owner {1 "a" 2 "b"}} 21 {}))))))
     (let [r (spec/check s {:seed 42 :adequacy false :cache false})
-          p (first (:temporals r))]
+          p (first (:temporals r))
+          search (first (filter #(= (:search p) (:law %)) (:laws r)))]
+      (is (= :tested (:status search)))
       (is (= :tested (:verdict p)))
       (is (= :model-check (:route p)))
+      (is (= ["the obligations are tested, not proved: action-props#model:temporal:change-prop:init:begin"] (:reasons p)))
       (is (every? #(contains? #{:proved :evaluated :tested} (:status %)) (:obligations p))))))
 
 (def ^:private proved
