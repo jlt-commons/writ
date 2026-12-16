@@ -8,7 +8,7 @@
   {:unsupported-type "a type the model has no codec for"
    :unsupported-form "a form the translator refuses"
    :script-failed "the model's script did not prove it"
-   :open-record "a record type is open, and the script did not prove it whatever other keys a record holds"
+   :open-record "a record type is open, and the proof did not show it whatever other keys a record holds"
    :budget "out of time"
    :out-of-scope "a kind of law not taken to the kernel"
    :axioms "an axiom beyond propext, Quot.sound and Classical.choice"

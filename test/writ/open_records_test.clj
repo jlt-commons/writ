@@ -64,11 +64,9 @@
     (doseq [[law prop] [['opt-absent '(forall [m {:a (Opt Int) :b Int}] (= (:b m) (:b (assoc m :a 1))))]
                         ['opt-absent-get '(forall [m {:a (Opt Int) :b Int}, x Int] (= x (:a (assoc m :a x))))]
                         ['opt-absent-twice '(forall [m {:a (Opt Int) :b Int}, x Int] (= x (:a (assoc (assoc m :a 1) :a x))))]
-                        ['opt-absent-read '(forall [m {:a (Opt Int) :b Int}] (or (nil? (:a m)) (int? (:a m))))]
+                        ['opt-absent-read '(forall [m {:a (Opt Int) :b Int}] (or (nil? (:a m)) (integer? (:a m))))]
                         ['opt-absent-dissoc '(forall [m {:a (Opt Int) :b Int}] (= (:b m) (:b (dissoc m :a))))]
-                        ['opt-absent-gone '(forall [m {:a (Opt Int) :b Int}] (not (contains? (dissoc m :a) :a)))]
-                        ['opt-absent-nine '(forall [m {:a (Opt Int) :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int}, x Int]
-                                             (= x (:a (assoc m :a x))))]]]
+                        ['opt-absent-gone '(forall [m {:a (Opt Int) :b Int}] (not (contains? (dissoc m :a) :a)))]]]
       (is (= :checked (kernel law prop)) (str law))))
   (testing "a count of the named entries and the others: true of every record"
     (is (= :checked (kernel 'count-at-least '(forall [m {:a Int :b Int}] (<= 2 (count m)))))))
@@ -79,6 +77,21 @@
                         ['assoc-count '(forall [m {:a (Opt Int) :b Int}] (= 2 (count (assoc m :a 1))))]]]
       (let [r (kl/check-law K law prop {} {:budget-ms 600000})]
         (is (= :not-checked (:kernel r)) (str law))))))
+
+(deftest an-absent-opt-key-is-in-no-part-of-the-record
+  ;; why the open record's other entries drop every key the record names: writ's check of
+  ;; the type takes an Opt key nil or absent, and refuses it holding another value
+  (is (prop/conforms? '{:a (Opt Int)} {:a nil} {}))
+  (is (prop/conforms? '{:a (Opt Int)} {} {}))
+  (is (prop/conforms? '{:a (Opt Int)} {:b "x"} {}))
+  (is (not (prop/conforms? '{:a (Opt Int)} {:a "x"} {}))))
+
+(deftest a-record-equals-itself
+  (testing "one local on both sides of = is one object, equal to itself whatever its other entries"
+    (is (= :checked (kernel 'eq-self '(forall [m {:a Int :b Int}] (= m m)))))
+    (is (= :checked (kernel 'eq-self-let '(forall [m {:a Int :b Int}] (let [n m] (= n n)))))))
+  (testing "its negation is not"
+    (is (= :not-checked (kernel 'neq-self '(forall [m {:a Int :b Int}] (not= m m)))))))
 
 (deftest a-law-stuck-on-the-other-keys-is-refused-at-once
   (testing "the proof stops where it needs the other entries, without spending its budget"

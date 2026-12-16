@@ -1056,7 +1056,7 @@
              (not (::reason d)) (instance? clojure.lang.ExceptionInfo t)
              (not (#{:clj/refused :clj-model/no-codec} (:kind d))))
       (ex-info (str "a record type is open, so the law ranges over records with keys they do not name, and"
-                    " the script did not show it whatever those are (" (first (str/split-lines (or (ex-message t) "")))
+                    " the proof did not show it whatever those are (" (first (str/split-lines (or (ex-message t) "")))
                     "); a record whose values have no other keys is (refine R (Closed {...}))")
                {::reason :open-record} t)
       t)))

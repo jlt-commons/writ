@@ -202,6 +202,24 @@
   {(nm "HAdd.hAdd") [4 5] (nm "HSub.hSub") [4 5] (nm "HMul.hMul") [4 5] (nm "Neg.neg") [2]
    (nm "Int.add") [0 1] (nm "Int.sub") [0 1] (nm "Int.mul") [0 1] (nm "Int.neg") [0]})
 
+(defn- clen-normal
+  "Nat term n, a `CljM.clen` of a chain that ends in an open record's other entries, as
+  `1 + (1 + … clen rest)` (CljM.clen_ventry, by rfl), so omega reads a count of a record's
+  named entries and its others; defeq n. Any other n unchanged."
+  [st n]
+  (let [[h [c :as args]] (e/get-app-fn-args n)]
+    (if-not (and (= "CljM.clen" (head-name h)) (= 1 (count args)))
+      n
+      (let [c' (whnf st c)
+            [_ cargs] (e/get-app-fn-args c')]
+        (case (head-name c')
+          "CljM.V.vnil" (e/lit-nat 0)
+          "CljM.V.ventry" (let [[k w t] cargs
+                                [_ [_ _ rhs]] (e/get-app-fn-args (ktc/infer-type (:tc st) (e/app* (const "CljM.clen_ventry") k w t)))
+                                [rh rargs] (e/get-app-fn-args rhs)]
+                            (apply e/app* rh (conj (pop (vec rargs)) (clen-normal st (peek (vec rargs))))))
+          n)))))
+
 (defn- int-normal
   "Int term x with each part that is no parameter and no arithmetic omega reads reduced to
   its numeral where it has one (`Int.ofNat (CljM.clen …)` of a list whose length the
@@ -218,7 +236,9 @@
       (let [w (whnf-full st x)
             [wh wargs] (e/get-app-fn-args w)]
         (cond (and (= (const "Int.ofNat") wh) (= 1 (count wargs)))
-              (if-let [n (numeral st (first wargs))] (e/app wh (e/lit-nat n)) x)
+              (if-let [n (numeral st (first wargs))]
+                (e/app wh (e/lit-nat n))
+                (let [n' (clen-normal st (first wargs))] (if (= n' (first wargs)) x (e/app wh n'))))
               (and (= (const "Int.negSucc") wh) (= 1 (count wargs)))
               (if-let [n (numeral st (first wargs))] (e/app wh (e/lit-nat n)) x)
               :else x)))))

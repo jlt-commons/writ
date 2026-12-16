@@ -9,7 +9,7 @@
    is all a lookup, an assoc or a dissoc of k needs:
 
      find k c = some none                       (k is absent from c)
-     CljM.find_ventry …     an op's step at an entry, by rfl (find, assocC, dissocC)
+     CljM.find_ventry …     an op's step at an entry, by rfl (find, assocC, dissocC, clen)
      CljM.find_dropK_self   find k (dropK k c) = some none
      CljM.find_dropK        k absent from c → k absent from dropK j c
      CljM.find_appendE      k absent from c → find k (appendE c x) = find k x
@@ -80,6 +80,9 @@
                           (fn [q :- Bool] (if q (Option.some t)
                                             (Option.bind (CljM.dissocC k t) (fn [r2 :- CljM.V] (Option.some (CljM.V.ventry k2 w r2))))))))
          '[(rfl)])]
+   ['CljM.clen_ventry
+    (thm 'CljM.clen_ventry '[k :- CljM.V, w :- CljM.V, t :- CljM.V]
+         '(= Nat (CljM.clen (CljM.V.ventry k w t)) (+ 1 (CljM.clen t))) '[(rfl)])]
    ['CljM.find_dropK_self
     (thm 'CljM.find_dropK_self '[k :- CljM.V, c :- CljM.V]
          (list '= '(Option (Option CljM.V)) '(CljM.find k (CljM.dropK k c)) some-none)
