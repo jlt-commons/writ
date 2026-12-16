@@ -43,10 +43,10 @@
 
 ;; --- the proof's parts ---------------------------------------------------------------------
 
-(defn- enabled-in? [p]
+(defn enabled-in? [p]
   (boolean (or (:enabled p) (some enabled-in? (concat (:or p) (:and p) (keep p [:not :of]))))))
 
-(defn- pred-form
+(defn pred-form
   "The test that state predicate p holds at position pos (a step or an outcome) of value x."
   [p pos x]
   (cond
@@ -59,7 +59,7 @@
     (:step p) (= (:step p) pos)
     (:out p) (= (:out p) pos)))
 
-(defn- helpful
+(defn helpful
   "The fair action that makes the rank's progress, {:kind :action}, or {:why ..}."
   [e p]
   (let [fs (lv/fairness e p)]
@@ -82,10 +82,10 @@
   [{:keys [e] :as ctx} pos]
   (if (keyword? pos) (get (:out e) pos) (induction/carrier-of ctx pos)))
 
-(defn- label-of [{:keys [from o kind]}]
+(defn label-of [{:keys [from o kind]}]
   (if (= :env kind) [:event from o] [:step from]))
 
-(defn- env-some
+(defn env-some
   "Some value of event transition tr's parameters takes it to a state arrival holds of."
   [tr arrival]
   (let [mp (into {} (for [[k] (:with tr)] [k (symbol (str "p__" (name k)))]))
@@ -97,7 +97,7 @@
                  (list 'boolean (list 'some (list 'fn [(get mp k)] inner) (benv/items-form s 'in drawn)))))]
     (reduce draw body (reverse (:with tr)))))
 
-(defn- run-form
+(defn run-form
   "Transition tr from `in` reaches a state arrival holds of: every way it goes (:all), or
   some way (:some)."
   [ctx tr arrival mode]
@@ -106,17 +106,17 @@
     (= :all mode) (benv/transition-form tr 'in arrival)
     :else (env-some tr arrival)))
 
-(defn- conj-form [ts]
+(defn conj-form [ts]
   (let [ts (remove true? ts)]
     (cond (some false? ts) false
           :else (case (count ts) 0 true 1 (first ts) (cons 'and ts)))))
 
-(defn- implies-form
+(defn implies-form
   "h => body, true when h is false (a hypothesis at a position it cannot hold at)."
   [h body]
   (if (false? h) true (list '=> h body)))
 
-(defn- region
+(defn region
   "The region the proof assumes, as forms of a position and a value: T, that the value
   has the position's type (its carrier), and J, that it meets the invariants :invariant
   names there."
@@ -126,7 +126,7 @@
                       (if (iface/any?* t) true (iface/shape-test spec-ns t x))))
      :J (fn [pos x] (conj-form (for [inv invs, pr (induction/preds-at inv pos)] (bh/apply-pred pr [x] 1))))}))
 
-(defn- shape
+(defn shape
   "Property p's parts as forms of a position and a value: P, Q, R, the rank m and that it
   is a natural number, and the region T and J."
   [ctx p]
@@ -149,9 +149,9 @@
                           (nat-int? r)
                           (list 'let ['r__rank r] '(and (integer? r__rank) (<= 0 r__rank))))))})))
 
-(defn- with-values? [a] (boolean (or (:with a) (some with-values? (:or a)))))
+(defn with-values? [a] (boolean (or (:with a) (some with-values? (:or a)))))
 
-(defn- unstated
+(defn unstated
   "Why ctx's spec's ranking proof of p cannot be stated, given the helpful action A."
   [{:keys [e] :as ctx} p A ps ts]
   (let [f (:formula p)]
@@ -171,7 +171,7 @@
                  (str "the outcome " pos " has no type in :out to range over")
                  (str "step `" pos "` has no type its values range over (give it an ann of one parameter)"))))))))
 
-(defn- obligation
+(defn obligation
   "The law of p's obligation id, over the values at position pos."
   [{:keys [e gname] :as ctx} p id pos body spec-only?]
   (cond-> {:name (symbol (str gname "#temporal:" (:name p) ":" id))
@@ -185,7 +185,7 @@
     ;; guard's own laws are, so it need not call the target
     spec-only? (assoc :guard-law true :step-of gname :spec-fact true)))
 
-(defn- keep-obligations
+(defn keep-obligations
   "Each transition from a state of the region reaches a value of the type of the position
   it goes to (T), so every state of a behaviour from the first is in T."
   [ctx p {:keys [T J]} ts]
@@ -199,12 +199,12 @@
                   ;; an event with no code keeps the value: a fact of the types alone
                   (and (= :env (:kind tr)) (nil? (:by tr)))))))
 
-(defn- in-region
+(defn in-region
   "The test that the state at position pos of value x is in the region, T and J."
   [{:keys [T J]} pos x]
   (conj-form [(T pos x) (J pos x)]))
 
-(defn- step-obligations
+(defn step-obligations
   "From R ∧ ¬Q in the region, each transition reaches Q or R with a rank no greater, or
   leaves the region (which the keep obligations and the invariants rule out); a fair one
   that changes the state, a smaller one."
@@ -213,19 +213,22 @@
         fair? (if (contains? fair i) [false true] [false])
         :let [{:keys [from to]} tr
               ;; each rank compared is a natural number, checked where it is
+              ok (:ok sh)
               arrival (fn [x']
-                        (list 'or
-                              (list 'not (in-region sh to x'))
-                              (if fair? (list 'and (= to from) (list '= x' 'in)) false)
-                              (Q to x')
-                              (list 'and (R to x') (nat to x') (nat from 'in)
-                                    (list (if fair? '< '<=) (m to x') (m from 'in)))))]]
+                        (list* 'or
+                               (list 'not (in-region sh to x'))
+                               ;; under a ◇□[A]_v premise, only a step that meets it counts
+                               (concat (when ok [(list 'not (ok from to x'))])
+                                       [(if fair? (list 'and (= to from) (list '= x' 'in)) false)
+                                        (Q to x')
+                                        (list 'and (R to x') (nat to x') (nat from 'in)
+                                              (list (if fair? '< '<=) (m to x') (m from 'in)))])))]]
     (let [h (conj-form [(J from 'in) (R from 'in) (list 'not (Q from 'in))])]
       (obligation ctx p (str (if fair? "fair:" "rank:") (:id tr)) from
                   (implies-form h (run-form ctx tr arrival :all))
                   (false? h)))))
 
-(defn- enabled-obligations
+(defn enabled-obligations
   "From R ∧ ¬Q, a fair transition is enabled that changes the state."
   [ctx p {:keys [Q R J]} ps ts fair]
   (for [pos ps
@@ -236,31 +239,43 @@
                 (implies-form (conj-form [(J pos 'in) (R pos 'in) (list 'not (Q pos 'in))]) (if (seq moves) (cons 'or moves) false))
                 (or (empty? moves) (false? (conj-form [(J pos 'in) (R pos 'in) (list 'not (Q pos 'in))]))))))
 
+(declare plan-with)
+
 (defn plan
   "The ranking proof of property p of ctx's spec: {:ps :ts :fair #{i} :strong? :kind
-  :within? :code? :laws [law] :unstated [why]}, or nil for a property with no :rank."
-  [{:keys [e] :as ctx} p]
+  :within? :code? :laws [law] :unstated [why]}, or nil for a property with no :rank.  A
+  property about steps, □◇⟨A⟩_v or a ◇□[A]_v premise, is writ.spec.action-live-rank's,
+  whose plan names the kernel's check of it (:system!)."
+  [ctx p]
   (when (contains? p :rank)
-    (let [ps (positions e)
-          ;; an event's constant sets as the literals of their items, which the prover reads
-          ts (mapv #(benv/resolved-sets (:spec-ns ctx) %) (induction/transitions ctx))
-          A (helpful e p)
-          fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (label-of tr))) i)) ts))
-          {:keys [P Q R J] :as sh} (shape ctx p)
-          why (unstated ctx p A ps ts)
-          laws (when (empty? why)
-                 (concat
-                   (when (:within p)
-                     (for [pos ps]
-                       (obligation ctx p (str "within:" pos) pos
-                                   (implies-form (conj-form [(J pos 'in) (P pos 'in)]) (list 'or (R pos 'in) (Q pos 'in))) true)))
-                   (keep-obligations ctx p sh ts)
-                   (step-obligations ctx p sh ts fair)
-                   (enabled-obligations ctx p sh ps ts fair)))]
-      {:ps ps :ts (mapv #(select-keys % [:from :to]) ts) :fair fair :strong? (= :strong (:kind A))
-       ;; does the code move any transition (else no routing law ties it to the graph's)
-       :code? (boolean (some #(not= :env (:kind %)) ts))
-       :kind (:kind (:formula p)) :within? (contains? p :within) :laws (vec laws) :unstated why})))
+    (if (contains? #{:eventually :leads-to :infinitely-often} (get-in p [:formula :kind]))
+      (plan-with ctx p (shape ctx p))
+      ((requiring-resolve 'writ.spec.action-live-rank/plan) ctx p))))
+
+(defn plan-with
+  "plan, with the property's parts as forms given (shape, and :ok, the test that a step
+  meets [A]_v, when only such steps count)."
+  [{:keys [e] :as ctx} p sh]
+  (let [ps (positions e)
+        ;; an event's constant sets as the literals of their items, which the prover reads
+        ts (mapv #(benv/resolved-sets (:spec-ns ctx) %) (induction/transitions ctx))
+        A (helpful e p)
+        fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (label-of tr))) i)) ts))
+        {:keys [P Q R J]} sh
+        why (unstated ctx p A ps ts)
+        laws (when (empty? why)
+               (concat
+                 (when (:within p)
+                   (for [pos ps]
+                     (obligation ctx p (str "within:" pos) pos
+                                 (implies-form (conj-form [(J pos 'in) (P pos 'in)]) (list 'or (R pos 'in) (Q pos 'in))) true)))
+                 (keep-obligations ctx p sh ts)
+                 (step-obligations ctx p sh ts fair)
+                 (enabled-obligations ctx p sh ps ts fair)))]
+    {:ps ps :ts (mapv #(select-keys % [:from :to]) ts) :fair fair :strong? (= :strong (:kind A))
+     ;; does the code move any transition (else no routing law ties it to the graph's)
+     :code? (boolean (some #(not= :env (:kind %)) ts))
+     :kind (:kind (:formula p)) :within? (contains? p :within) :laws (vec laws) :unstated why}))
 
 ;; --- the laws a check runs --------------------------------------------------------------------
 
@@ -278,11 +293,13 @@
 
 ;; --- what the check makes of them ---------------------------------------------------------------
 
-(defn- kernel-system [e p {:keys [ps ts fair kind within? strong?]}]
+(defn- kernel-system [e p {:keys [ps ts fair kind within? strong? system!]}]
   (try
     ((requiring-resolve 'writ.lean.clj-model.laws/ensure-session!))
-    (assoc ((requiring-resolve 'writ.lean.temporal/spec-system!)
-            (str (:target e) "." (:name p)) ps ts fair kind within? strong?)
+    (assoc (if system!
+             (system! (str (:target e) "." (:name p)))
+             ((requiring-resolve 'writ.lean.temporal/spec-system!)
+              (str (:target e) "." (:name p)) ps ts fair kind within? strong?))
            :status :kernel-checked)
     (catch Throwable t {:status :not-checked :reason (ex-message t)})))
 
