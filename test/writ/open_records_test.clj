@@ -5,7 +5,9 @@
   refinement of (Closed {...}) is the record with no other keys, which it reads closed.
   The tester draws a record now and then with a key it does not name."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [writ.lean.clj-model :as m]
             [writ.lean.clj-model.laws :as kl]
+            [writ.lean.clj-model.split :as split]
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec.fit :as fit]
@@ -59,12 +61,81 @@
                       ['nine-keys '(forall [m {:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int}, x Int]
                                      (= x (:i (assoc m :i x))))]]]
     (is (= :checked (kernel law prop)) (str law)))
-  (testing "not yet one that reads an optional key the record lacks: the model reads past its named
-            entries, into the others, which it does not know lack that key"
-    (let [r (kl/check-law K 'opt-absent '(forall [m {:a (Opt Int) :b Int}] (= (:b m) (:b (assoc m :a 1)))) {}
-                          {:budget-ms 600000})]
-      (is (= :not-checked (:kernel r)))
-      (is (= :open-record (:reason r))))))
+  (testing "and one that reads or changes an optional key the record lacks: its other entries hold
+            none of its keys (writ.lean.clj-model.open)"
+    (doseq [[law prop] [['opt-absent '(forall [m {:a (Opt Int) :b Int}] (= (:b m) (:b (assoc m :a 1))))]
+                        ['opt-absent-get '(forall [m {:a (Opt Int) :b Int}, x Int] (= x (:a (assoc m :a x))))]
+                        ['opt-absent-twice '(forall [m {:a (Opt Int) :b Int}, x Int] (= x (:a (assoc (assoc m :a 1) :a x))))]
+                        ['opt-absent-read '(forall [m {:a (Opt Int) :b Int}] (or (nil? (:a m)) (integer? (:a m))))]
+                        ['opt-absent-dissoc '(forall [m {:a (Opt Int) :b Int}] (= (:b m) (:b (dissoc m :a))))]
+                        ['opt-absent-gone '(forall [m {:a (Opt Int) :b Int}] (not (contains? (dissoc m :a) :a)))]]]
+      (is (= :checked (kernel law prop)) (str law))))
+  (testing "a count of the named entries and the others: true of every record"
+    (is (= :checked (kernel 'count-at-least '(forall [m {:a Int :b Int}] (<= 2 (count m)))))))
+  (testing "but not one that holds only when the record lacks a key it does not name"
+    (doseq [[law prop] [['opt-absent-c '(forall [m {:a (Opt Int) :b Int}] (nil? (:c (assoc m :a 1))))]
+                        ['opt-absent-nil '(forall [m {:a (Opt Int) :b Int}] (nil? (:a m)))]
+                        ['dissoc-c '(forall [m {:a Int :b Int}] (= 2 (count (dissoc m :c))))]
+                        ['assoc-count '(forall [m {:a (Opt Int) :b Int}] (= 2 (count (assoc m :a 1))))]]]
+      (let [r (kl/check-law K law prop {} {:budget-ms 600000})]
+        (is (= :not-checked (:kernel r)) (str law))))))
+
+(deftest a-record-held-in-a-record-is-walked-by-reduction
+  ;; regression: a lookup on a closed map whose values are open records was left folded
+  ;; and stepped by lemmas, as though it walked their other entries; quint's lock ran
+  ;; out of its budget so
+  (let [tenv {:writ.spec/refines {'S {:var 'x :base '{:x {:at Int} :y {:at Int}}
+                                      :pred-form '(writ.spec/closed? x #{:x :y})}}}
+        rest-folded? @#'split/rest-folded?
+        folded (atom 0)]
+    (with-redefs [split/rest-folded? (fn [st x] (let [r (rest-folded? st x)] (when r (swap! folded inc)) r))]
+      (is (= :checked (kernel 'nested-at '(forall [s S, p (Or :x :y), v Int]
+                                             (= v (get-in (assoc-in s [p :at] v) [p :at])))
+                              tenv))))
+    (is (zero? @folded))))
+
+(deftest an-absent-opt-key-is-in-no-part-of-the-record
+  ;; why the open record's other entries drop every key the record names: writ's check of
+  ;; the type takes an Opt key nil or absent, and refuses it holding another value
+  (is (prop/conforms? '{:a (Opt Int)} {:a nil} {}))
+  (is (prop/conforms? '{:a (Opt Int)} {} {}))
+  (is (prop/conforms? '{:a (Opt Int)} {:b "x"} {}))
+  (is (not (prop/conforms? '{:a (Opt Int)} {:a "x"} {}))))
+
+(deftest an-open-record's-other-entries-hold-none-of-its-keys
+  (kl/ensure-session!)
+  (let [ks '(CljM.V.vcons (CljM.V.vkw "a") (CljM.V.vcons (CljM.V.vkw "b") CljM.V.vnil))]
+    (testing "the rest's entries of the record's keys are dropped, an absent one's too"
+      (is (= {:some {:a 1 :c 3}} (m/evaluate (list 'CljM.openRec (m/encode {:a 1}) ks (m/encode {:a 5 :b 4 :c 3})))))
+      (is (= {:some {:c 3}} (m/evaluate (list 'CljM.openRec (m/encode nil) ks (m/encode {:b 4 :c 3}))))))
+    (testing "a key that compares with none of them is kept"
+      (is (= {:some {:a 1 "a" 2 ['a] 3}}
+             (m/evaluate (list 'CljM.openRec (m/encode {:a 1}) ks (m/encode {"a" 2 ['a] 3}))))))))
+
+(deftest a-record-equals-itself
+  (testing "one local on both sides of = is one object, equal to itself whatever its other entries"
+    (is (= :checked (kernel 'eq-self '(forall [m {:a Int :b Int}] (= m m)))))
+    (is (= :checked (kernel 'eq-self-let '(forall [m {:a Int :b Int}] (let [n m] (= n n)))))))
+  (testing "in the model: true of any value but a number, which is compared"
+    (kl/ensure-session!)
+    (doseq [v [{:a 1} [1.5] nil "s" 2 1.5]]
+      (is (= {:some true} (m/evaluate (list 'CljM.eqSelf (m/encode v)))) (pr-str v))))
+  (testing "its negation is not"
+    (is (= :not-checked (kernel 'neq-self '(forall [m {:a Int :b Int}] (not= m m)))))))
+
+(deftest a-law-stuck-on-the-other-keys-is-refused-at-once
+  (testing "the proof stops where it needs the other entries, without spending its budget"
+    (doseq [[law prop] [['count-two '(forall [m {:a Int :b Int}] (= 2 (count m)))]
+                        ['eq-built '(forall [m {:a Int :b Int}] (= m {:a (:a m) :b (:b m)}))]
+                        ['no-c '(forall [m {:a Int :b Int}] (not (contains? m :c)))]
+                        ['keys-two '(forall [m {:a Int :b Int}] (= #{:a :b} (set (keys m))))]]]
+      (let [r (kl/check-law K law prop {} {:budget-ms 600000})]
+        (is (= :open-record (:reason r)) (str law))
+        (is (< (:ms r) 60000) (str law " took " (:ms r) " ms")))))
+  (testing "an assoc of the same key twice equals itself only if the other entries do: a NaN among
+            them is unequal to itself on Jolt, so the law is false and is not checked"
+    (is (false? (let [n ##NaN m {:a 1 :z n}] (= (assoc m :a 2) (assoc m :a 2)))))
+    (is (= :not-checked (kernel 'assoc-eq '(forall [m {:a Int :b Int}, x Int] (= (assoc m :a x) (assoc m :a x))))))))
 
 (deftest a-closed-record-is-read-closed
   (doseq [[law prop] [['count-two '(forall [m AB] (= 2 (count m)))]

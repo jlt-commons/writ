@@ -1185,8 +1185,14 @@
   "A call of a core function (or a function outside clojure.core: resolve-call) `head`."
   [locals head args form tail?]
   (let [spec (resolve-call locals head form)]
-    (if (and (:into spec) (= 3 (count args)))
+    (cond
+      (and (:into spec) (= 3 (count args)))
       (tr locals (rewrite-into locals form))
+      ;; (= x x) of one local: one object, which = finds equal to itself (CljM.eqSelf)
+      (and (= "CljM.eq" (:chain spec)) (= 2 (count args)) (symbol? (first args))
+           (= (first args) (second args)) (contains? locals (first args)))
+      (with-atom locals (first args) (fn [a] (cond-> (op-app "CljM.eqSelf" [a]) (:negate spec) negated)))
+      :else
       (let [n (count args)
             fn-pos (cond-> (set (keys (get-in spec [:hof n :fns])))
                      (:update spec) (conj 2)
@@ -1278,9 +1284,9 @@
   'writ.lean.clj-model.translate/record*)
 
 (def open-head
-  "The head of `(open* m r)`, a form no source spells: the open record of map m's entries and
-   the other entries of r (`CljM.openRec`), as writ.lean.clj-model.laws builds a record a law
-   ranges over."
+  "The head of `(open* m r [k …])`, a form no source spells: the open record of map m's
+   entries and the other entries of r, those whose key is none of the record's keys k
+   (`CljM.openRec`), as writ.lean.clj-model.laws builds a record a law ranges over."
   'writ.lean.clj-model.translate/open*)
 
 (defn- tr-seq
@@ -1295,8 +1301,10 @@
           (refuse! :unmodelled-form form))
         (with-atom locals m (fn [a] (op-app "CljM.mapToRec" [tag (chain-of (map literal ks)) a]))))
       (= open-head head)
-      (do (when-not (= 2 (count args)) (refuse! :unmodelled-form form))
-          (with-atoms locals args (fn [[m r]] (op-app "CljM.openRec" [m r]))))
+      (let [[m r ks] args]
+        (when-not (and (= 3 (count args)) (vector? ks) (every? keyword? ks))
+          (refuse! :unmodelled-form form))
+        (with-atoms locals [m r] (fn [[m r]] (op-app "CljM.openRec" [m (chain-of (map literal ks)) r]))))
       ;; a function or a value in function position (head first, as Clojure evaluates it)
       (or (not (symbol? head)) (contains? locals head))
       (with-fn locals head (fn [f] (with-atoms locals args (fn [as] (f as)))))
