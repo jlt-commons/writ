@@ -12,16 +12,20 @@
   init and starts from any Typed state.  At ewd840_3; Quint proves it for every N.  Once termination is
   detected no action of quint's is enabled; writ ends the run there by `:finish`, as
   writ.spec-demo.ewd840-spec does."
-  (:require [writ.spec :refer [spec graph on temporal]]
+  (:require [writ.spec :refer [spec graph on temporal refine ann]]
             [writ.spec-demo.ewd840 :as ewd]))
 
 (spec writ.spec-demo.ewd840
   "Detect that every node of a ring of three went passive."
-  {:in  {:active (Tuple Bool Bool Bool)
-         :color  (Tuple (Or :white :black) (Or :white :black) (Or :white :black))
-         :tpos   (Or 0 1 2)
-         :tcolor (Or :white :black)}
-   :out {:done Any}})
+  {:out {:done Any}})
+
+;; Typed, the states the ring's variables make and no other keys: quint's state is its
+;; variables, and the proof compares whole states (a step that changes none stutters)
+(refine Typed (Closed {:active (Tuple Bool Bool Bool)
+                       :color  (Tuple (Or :white :black) (Or :white :black) (Or :white :black))
+                       :tpos   (Or 0 1 2)
+                       :tcolor (Or :white :black)}))
+(ann system [Typed -> Any])
 
 (graph
   system {:initiate-probe system, :pass-token system, :send-msg system, :deactivate system,

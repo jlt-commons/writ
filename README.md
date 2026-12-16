@@ -2057,10 +2057,26 @@ is a record type, each key with the type of its value:
 
 A value of the record is a map with every key whose type is not `(Opt T)`,
 each holding a value of its type. An `(Opt T)` key may be absent or nil.
-The map is open: keys the record does not name may be there too, though
-generated values carry only the named ones, an `(Opt T)` key now absent,
-now nil, now set. `refine` names a record, as `Member` above, and carves
-states out of it, as `Fresh`.
+The map is open: keys the record does not name may be there too, in any
+order. Generated values carry the named keys, an `(Opt T)` key now absent,
+now nil, now set, and a law's values now and then one key more,
+`:writ.spec/other`, so a law that counts or compares a whole record meets
+one with a key it did not expect. `refine` names a record, as `Member`
+above, and carves states out of it, as `Fresh`.
+
+A record whose values have no other keys, quint's and TLA+'s records, a map
+over a fixed set of keys, is closed:
+
+```clojure
+(refine Stages (Closed {:a Stage, :b Stage, :c Stage}))
+```
+
+`Stages` is the record with the predicate `(writ.spec/closed? x #{:a :b
+:c})`: writ's check of the type refuses a map with another key, and a law
+over it may count its keys. The static check, the generator and the prover
+read it as the record it closes. The kernel route reads every other record
+open, its named entries and any others, so it does not check a law that
+holds only of the closed ones (see docs/trusted-base.md).
 
 The code builds records as map literals and reads them with `(:k m)`,
 `get`, `assoc`, `dissoc` and `{:keys [...]}` destructuring. The static

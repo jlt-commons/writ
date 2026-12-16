@@ -11,12 +11,14 @@
 
 (refine Proc (Or :a :b :c))
 (refine Stage {:at (Or :idle :waiting :critical), :visits Int})
+;; quint's map from procs: its keys are the procs and no others
+(refine Stages (Closed {:a Stage, :b Stage, :c Stage}))
 
 (graph
   start  {:ready system}
   system {:request system, :enter system, :leave system})
 
-(ann system [{:stage {:a Stage, :b Stage, :c Stage}, :lock (Or :free (Tuple :held-by Proc)), :entries Int} -> Any])
+(ann system [{:stage Stages, :lock (Or :free (Tuple :held-by Proc)), :entries Int} -> Any])
 
 (on system {:with {p lock/procs}}
   {:request {:when (fn [s {:keys [p]}] (lock/can-request? s p)) :by (fn [s {:keys [p]}] (lock/request s p))}

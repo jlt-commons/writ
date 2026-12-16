@@ -1,0 +1,135 @@
+(ns writ.open-records-test
+  "A record type is open (README, Records): a map with keys the record does not name is
+  one of its values.  The kernel route reads it so, its named entries and any others
+  (`CljM.openRec`), so it never checks a law that holds of closed records alone; a
+  refinement of (Closed {...}) is the record with no other keys, which it reads closed.
+  The tester draws a record now and then with a key it does not name."
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [writ.lean.clj-model.laws :as kl]
+            [writ.lean.core-support :as core-support]
+            [writ.spec :as spec]
+            [writ.spec.fit :as fit]
+            [writ.spec.gen :as wgen]
+            [writ.spec.prop :as prop]
+            [writ.spec.surface :as surface]
+            [clojure.test.check.generators :as gen]
+            writ.spec-demo.bin-search-open-spec
+            writ.spec-demo.bin-search-spec
+            writ.spec-demo.kernel-laws
+            writ.spec-demo.open-records-spec
+            writ.spec-demo.points-open-spec))
+
+(use-fixtures :once core-support/isolated-session)
+
+(def ^:private K 'writ.spec-demo.kernel-laws)
+
+(def ^:private ab
+  {:writ.spec/refines {'AB {:var 'x :base '{:a Int :b Int} :pred-form '(writ.spec/closed? x #{:a :b})}
+                       'ABPos {:var 'x :base '{:a Int :b Int} :pred-form '(and (writ.spec/closed? x #{:a :b}) (pos? (:a x)))}}})
+
+(defn- kernel [law prop & [tenv]]
+  (kl/ensure-session!)
+  (:kernel (kl/check-law K law prop (or tenv {}) {:budget-ms 600000})))
+
+(deftest a-law-of-closed-records-alone-is-not-checked
+  (testing "true of {:a .. :b ..} but not of {:a .. :b .. :c ..}"
+    (doseq [[law prop] [['count-two '(forall [m {:a Int :b Int}] (= 2 (count m)))]
+                        ['keys-two '(forall [m {:a Int :b Int}] (= #{:a :b} (set (keys m))))]
+                        ['eq-built '(forall [m {:a Int :b Int}] (= m {:a (:a m) :b (:b m)}))]
+                        ['no-c '(forall [m {:a Int :b Int}] (not (contains? m :c)))]
+                        ['nested '(forall [s {:in {:a Int}}] (= 1 (count (:in s))))]
+                        ['in-a-list '(forall [ms (List {:a Int})] (= (count ms) (count (filter #(= 1 (count %)) ms))))]
+                        ['nine-keys '(forall [m {:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int}]
+                                       (= 9 (count m)))]]]
+      (is (= :not-checked (kernel law prop)) (str law))))
+  (testing "nor one that reads the order of a record's keys, which code may build in any"
+    (is (= :not-checked (kernel 'first-a '(forall [m {:a Int :b Int}] (= :a (first (keys m))))))))
+  (testing "nor of a closed one"
+    (is (= :not-checked (kernel 'closed-first-a '(forall [m AB] (= :a (first (keys m)))) ab)))))
+
+(deftest a-law-of-the-named-keys-is-checked
+  (doseq [[law prop] [['in-a-list '(forall [xs (List {:id Nat :tag Keyword})] (= (count xs) (count (map :id xs))))]
+                      ['get-assoc '(forall [m {:a Int :b Int}, x Int] (= x (:a (assoc m :a x))))]
+                      ['get-other '(forall [m {:a Int :b Int}, x Int] (= (:b m) (:b (assoc m :a x))))]
+                      ['update '(forall [m {:a Int :b Int}] (= (inc (:a m)) (:a (update m :a inc))))]
+                      ['destructure '(forall [m {:a Int :b Int}] (let [{:keys [a b]} m] (= (+ a b) (+ (:a m) (:b m)))))]
+                      ['has-a '(forall [m {:a Int :b Int}] (contains? m :a))]
+                      ['nested '(forall [s {:in {:a Int}}, x Int] (= x (get-in (assoc-in s [:in :a] x) [:in :a])))]
+                      ['opt-read '(forall [m {:a (Opt Int) :b Int}, x Int] (= x (:b (assoc m :b x))))]
+                      ['nine-keys '(forall [m {:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int}, x Int]
+                                     (= x (:i (assoc m :i x))))]]]
+    (is (= :checked (kernel law prop)) (str law)))
+  (testing "not yet one that reads an optional key the record lacks: the model reads past its named
+            entries, into the others, which it does not know lack that key"
+    (let [r (kl/check-law K 'opt-absent '(forall [m {:a (Opt Int) :b Int}] (= (:b m) (:b (assoc m :a 1)))) {}
+                          {:budget-ms 600000})]
+      (is (= :not-checked (:kernel r)))
+      (is (= :open-record (:reason r))))))
+
+(deftest a-closed-record-is-read-closed
+  (doseq [[law prop] [['count-two '(forall [m AB] (= 2 (count m)))]
+                      ['keys-two '(forall [m AB] (= #{:a :b} (set (keys m))))]
+                      ['eq-built '(forall [m AB] (= m {:a (:a m) :b (:b m)}))]
+                      ['rest-of-pred '(forall [m ABPos] (and (= 2 (count m)) (pos? (:a m))))]]]
+    (is (= :checked (kernel law prop ab)) (str law)))
+  (testing "its predicate is writ's check of it: no other keys"
+    (let [tenv {:writ.spec/refines {'AB {:var 'x :base '{:a Int :b Int} :pred #(prop/closed? % #{:a :b})}}}]
+      (is (prop/conforms? 'AB {:a 1 :b 2} tenv))
+      (is (not (prop/conforms? 'AB {:a 1 :b 2 :c 3} tenv)))
+      (is (prop/conforms? '{:a Int :b Int} {:a 1 :b 2 :c 3} tenv))))
+  (testing "refine reads (Closed {...}) as the record and that predicate"
+    (let [r (some #(when (= 'AB (:name %)) %) (:refines (get @surface/registry 'writ.spec-demo.open-records-spec)))]
+      (is (= '{:a Int :b Int} (:base r)))
+      (is (= (list 'writ.spec/closed? (:var r) #{:a :b}) (:pred r))))))
+
+(deftest the-tester-draws-other-keys
+  (testing "a law's records hold a key they do not name now and then"
+    (let [g (binding [wgen/*other-keys* true] (wgen/type->gen '{:a Int} {}))
+          ms (gen/sample g 200)]
+      (is (some #(contains? % wgen/other-key) ms))
+      (is (every? #(contains? % :a) ms)))
+    (is (not-any? #(contains? % wgen/other-key) (gen/sample (wgen/type->gen '{:a Int} {}) 200))
+        "other values, a behaviour's inputs say, are drawn as before"))
+  (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false :kernel true})
+        by (into {} (map (juxt :law identity) (:laws r)))]
+    (testing "and so refutes one that counts a record's keys"
+      (is (= :failed (get-in by ['size-is-two :status])))
+      (is (contains? (get-in by ['size-is-two :counterexample 'm]) wgen/other-key)))
+    (testing "the laws of its named keys are proved and checked"
+      (doseq [l '[bump-adds-one bump-keeps-b]]
+        (is (= :proved (get-in by [l :status])) (str l))
+        (is (= :kernel-checked (get-in by [l :kernel :status])) (str l))))
+    (testing "a closed record's count holds, and is checked"
+      (is (= :tested (get-in by ['closed-size-is-two :status])))
+      (is (= :kernel-checked (get-in by ['closed-size-is-two :kernel :status])))))
+  (testing "a refined record, a record-type's say, holds one too"
+    ;; regression: a refinement's generator is built with the spec's types, outside the
+    ;; law's draws, so a Point never held another key and (= p (mirror (mirror p))),
+    ;; false of (assoc p :z 1), was tested, and kernel-checked over the closed reading
+    (let [r (spec/check 'writ.spec-demo.points-open-spec {:seed 42 :adequacy false :cache false})
+          l (first (filter #(= 'mirror-twice-is-the-point (:law %)) (:laws r)))]
+      (is (= :failed (:status l)) (:message r))
+      (is (contains? (get-in l [:counterexample 'p]) wgen/other-key))
+      (is (record? (get-in l [:counterexample 'p])) "drawn as a Point, by map->Point"))))
+
+(defn- temporal [r nm] (first (filter #(= nm (:property %)) (:temporals r))))
+
+(deftest a-certificate's-first-law-is-of-every-input
+  (testing "over an open input, the first step's law is false: refuted, and not checked"
+    (let [s 'writ.spec-demo.bin-search-open-spec
+          r (spec/check s {:seed 42 :adequacy false :cache false :kernel true})
+          p (temporal r 'progress)
+          l (first (filter #(re-find #"#model:temporal:progress:init:begin" (str (:law %))) (:laws r)))]
+      (is (not= :proved (:verdict p)))
+      (is (= :failed (:status l)))
+      (is (contains? (get-in l [:counterexample 'in]) wgen/other-key))
+      (is (not= :kernel-checked (get-in p [:kernel :status])))
+      (testing "and the kernel does not prove it either"
+        (is (= :not-checked (:kernel (kl/check-law s (:law l) (:prop l)
+                                                   (fit/type-env-of (get @surface/registry s) s)
+                                                   {:budget-ms 600000})))))))
+  (testing "over quint's closed initial state it holds, and Progress is proved"
+    (let [p (temporal (spec/check 'writ.spec-demo.bin-search-spec {:seed 42 :adequacy false :cache false :kernel true})
+                      'progress)]
+      (is (= :proved (:verdict p)))
+      (is (= :kernel-checked (get-in p [:kernel :status]))))))

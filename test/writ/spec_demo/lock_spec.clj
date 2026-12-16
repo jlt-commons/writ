@@ -5,14 +5,17 @@
   any { request(p), enter(p), leave(p) } }` as an `on` with a shared
   :with.  Its runs never end (:out is empty), as a TLA+ spec's do, and its
   :in is the one state quint's `init` makes."
-  (:require [writ.spec :refer [spec graph on always]]
+  (:require [writ.spec :refer [spec graph on always refine]]
             [writ.spec-demo.lock :as lock]))
 
 (spec writ.spec-demo.lock
   "Processes take a lock in turn."
-  {:in  {:stage {:a {:at :idle, :visits 0}, :b {:at :idle, :visits 0}, :c {:at :idle, :visits 0}}
-         :lock :free, :entries 0}
+  {:in  {:stage Idle, :lock :free, :entries 0}
    :out {}})
+
+;; quint's map from procs, each idle: its keys are the procs and no others (an extra key
+;; breaks safe? from the start)
+(refine Idle (Closed {:a {:at :idle, :visits 0}, :b {:at :idle, :visits 0}, :c {:at :idle, :visits 0}}))
 
 (graph
   system {:request system, :enter system, :leave system})

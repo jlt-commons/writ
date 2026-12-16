@@ -98,21 +98,42 @@
       (when (and r (true? (:pred r)) (not (contains? r :build)))
         (:base r)))))
 
+(defn- closed-base
+  "The record of refinement t of spec spec-ns when t closes it, `(refine
+  T (Closed {...}))` with no other predicate and no builder: a value is of
+  t exactly when it has the record's shape and no keys but its own.  nil
+  else."
+  [spec-ns t]
+  (when (symbol? t)
+    (let [r (some #(when (= (symbol (name t)) (:name %)) %) (:refines (get @registry spec-ns)))
+          b (:base r)]
+      (when (and r (map? b) (not (contains? r :build))
+                 (= (:pred r) (list 'writ.spec/closed? (:var r) (set (keys b)))))
+        b))))
+
+(defn- closed-test
+  "The test that map form v has no keys but those of record b."
+  [b x v]
+  (list 'every? (list 'fn [[x '_]] (list 'contains? (set (keys b)) x)) v))
+
 (defn shape-test
   "The test that the value form v has shape t, of spec spec-ns: true for
   Any; base types, map shapes, Opt, Vec, List, Set, Map, Tuple, Or and
-  literal types by clojure.core's predicates, and a refinement that is an
-  alias of one of these as its base is; anything else by conforms-in?, at
-  the spec's types."
+  literal types by clojure.core's predicates, a refinement that is an
+  alias of one of these as its base is, and one that closes a record (its
+  shape, and no keys but its own); anything else by conforms-in?, at the
+  spec's types."
   ([spec-ns t v] (shape-test spec-ns t v 1))
   ([spec-ns t v depth]
    (let [t (prop/plain t)
          st #(shape-test spec-ns %1 %2 (inc depth))
-         base (when (<= depth max-alias-depth) (alias-base spec-ns t))]
+         base (when (<= depth max-alias-depth) (alias-base spec-ns t))
+         closed (when (<= depth max-alias-depth) (closed-base spec-ns t))]
      (or (cond
            (any?* t) true
            ;; a refinement is read before a name of writ's, as conforms? reads it
            base (shape-test spec-ns base v (inc depth))
+           closed (conj-test [(map-shape-test st closed v) (closed-test closed (symbol (str "k__" depth)) v)])
            (and (symbol? t) (contains? base-tests t)) ((get base-tests t) v)
            (kind/literal-type? t) (list '= t v)
            (map? t) (map-shape-test st t v)

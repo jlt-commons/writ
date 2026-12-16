@@ -155,6 +155,7 @@
 (def desugar prop/desugar)
 (def unique-by? prop/unique-by?)
 (def indexed? prop/indexed?)
+(def closed? prop/closed?)
 (def conforms? prop/conforms?)
 (def type->gen gen/type->gen)
 (def holds laws/holds)
@@ -550,12 +551,25 @@
   A value a random one of the base type rarely meets -- a receipt whose
   total is the sum of its items -- is built rather than filtered for:
   (refine Receipt [r ...] pred {:build settle}) generates base values and
-  hands each to the spec's fn `settle`, which makes it one that meets pred."
+  hands each to the spec's fn `settle`, which makes it one that meets pred.
+
+  A record type is open; (refine Stages (Closed {:a Int, :b Int})) is the
+  record with no other keys, its predicate (writ.spec/closed? x #{:a :b})."
   [nm binder & [pred opts]]
   (if-not (vector? binder)
     ;; (refine Name Base) or (refine Name Base {:build f}): every value of Base
     `(refine ~nm [~'x ~binder] true ~@(when pred [pred]))
     (refine* nm binder pred opts)))
+
+(defn- closed-base
+  "The record of base `(Closed {:k T ...})`, a record with no keys but its
+  own, or nil when base is no such form."
+  [nm base]
+  (when (and (seq? base) (= 'Closed (first base)))
+    (when-not (and (= 2 (count base)) (map? (second base)) (seq (second base)))
+      (fail! "`refine " nm "`: (Closed {:k T ...}) closes a record type, a map of its keys' types, had: "
+             (pr-str base)))
+    (second base)))
 
 (defn- refine*
   [nm binder pred opts]
@@ -569,13 +583,17 @@
     (fail! "`refine " nm "`: " nm " is a built-in type; give the refinement a name of its own"))
   (let [[v base] binder
         pred-name (symbol (str nm "?"))
+        closed (closed-base nm base)
+        base (or closed base)
         ;; an Index's keys and unique fields are part of what a value of it
         ;; is, so a landing in a refinement of one must keep them
-        pred (if (and (kind/index-type? base) (keyword? (second base)))
-               (let [{k :key u :unique} (kind/index-parts base)
-                     own (list 'writ.spec/indexed? k u v)]
-                 (if (true? pred) own (list 'and own pred)))
-               pred)]
+        own (cond closed (list 'writ.spec/closed? v (set (keys closed)))
+                  (and (kind/index-type? base) (keyword? (second base)))
+                  (let [{k :key u :unique} (kind/index-parts base)]
+                    (list 'writ.spec/indexed? k u v)))
+        pred (cond (nil? own) pred
+                   (true? pred) own
+                   :else (list 'and own pred))]
     `(do (defn ~pred-name ~(str "Is `" v "` a " nm "?") [~v] ~pred)
          (-register! '~(ns-name *ns*) :refine '~(cond-> {:name nm :var v :base base :pred pred
                                                          :pred-name pred-name}

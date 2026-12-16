@@ -229,8 +229,10 @@
 ;;   [:scalar kty enc eq]       a scalar codec; `eq` a kernel equality fn form, or nil
 ;;   [:opt d]                   Option: none is nil
 ;;   [:tuple d …]               nested Prod, a vector
-;;   [:record [[k d opt?] …]]   nested Prod, a map in the order of its keys (writ's order); an
-;;                              optional field is Option (Option T): absent, nil, a value
+;;   [:record [[k d opt?] …]]   nested Prod, an open record: its fields, then any value whose
+;;                              entries are its others, a map of no claimed order (vumap); an
+;;                              optional field is Option (Option T): absent, nil, a value;
+;;                              [:record fields :closed] its fields alone (vumap too)
 ;;   [:list d]                  Option (Prod Bool (Prod Bool (List T))): nil, or a vector, a
 ;;                              list or an ordered seq of T
 ;;   [:vec d]                   List T, a vector ([:plist d] a list, [:lseq d] an ordered seq)
@@ -338,14 +340,26 @@
               (list 'some [y] (list 'CljM.V.ventry kw (list 'CljM.encOption (symbol (:enc c)) y) acc))))
       (list 'CljM.V.ventry kw (enc-app c part) acc))))
 
-(defn- record-codec [d define!]
+(defn- closed-record? [d] (= :closed (nth d 2 nil)))
+
+(defn- record-codec
+  "An open record: its fields, then any value whose entries are the record's others
+   (`CljM.restOf`), in a map whose order the model does not claim (`vumap`), as writ reads a
+   record type (README, Records); the last part of the product is that value, a `CljM.V`. A
+   closed one ([:record fields :closed], a refinement of (Closed {...})): its fields alone, in
+   a map whose order is not claimed either (code may build it in any order)."
+  [d define!]
   (let [fields (second d)
+        closed? (closed-record? d)
         cs (mapv (fn [[_ fd opt?]] (let [c (value-codec fd)]
                                      (assoc c :fty (if opt? (list 'Option (list 'Option (:ty c))) (:ty c)))))
                  fields)
-        parts (prod-parts 'x (count cs))
-        entries (reduce record-entry 'CljM.V.vnil (reverse (map vector fields cs parts)))]
-    (define! (prod-type (map :fty cs)) (list 'CljM.V.vmap entries))))
+        parts (prod-parts 'x (cond-> (count cs) (not closed?) inc))
+        entries (reduce record-entry (if closed? 'CljM.V.vnil (list 'CljM.restOf (peek parts)))
+                        (reverse (map vector fields cs (if closed? parts (pop parts)))))]
+    (if closed?
+      (define! (prod-type (map :fty cs)) (list 'CljM.V.vumap entries))
+      (define! (prod-type (conj (mapv :fty cs) 'CljM.V)) (list 'CljM.V.vumap entries)))))
 
 (defn- set-codec [d define!]
   (let [c (value-codec (second d))
@@ -369,7 +383,8 @@
   (let [[_ i drec dk] d
         ;; i: the key field's place among the record's parts, n of them
         cr (value-codec drec) ck (value-codec dk)
-        n (count (second drec))
+        ;; and the record's other entries, its last part
+        n (cond-> (count (second drec)) (not (closed-record? drec)) inc)
         key-of #(nth (prod-parts % n) i)]
     (when-not (:eq ck) (no-codec! (str "an index keyed by " (pr-str dk)) d))
     (define! (list 'List (:ty cr))

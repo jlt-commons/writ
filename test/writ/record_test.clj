@@ -197,10 +197,13 @@
     (is (str/includes? (:message r) "law `membership:fresh:award` proved by symbolic evaluation, with the solver, and it never throws")
         (:message r))))
 
-(deftest a-law-true-only-of-exact-maps-is-not-proved
+(deftest a-law-true-only-of-exact-maps-is-refuted
+  ;; a law's records now and then hold a key they do not name, so these fail
   (let [r (spec/check 'writ.spec-demo.exact-spec {:seed 42 :adequacy false :cache false})]
-    (is (= :tested (:status (law-result r 'an-award-has-its-keys-and-no-more))) (:message r))
-    (is (= :tested (:status (law-result r 'an-award-is-its-keys))) (:message r))))
+    (doseq [l '[an-award-has-its-keys-and-no-more an-award-is-its-keys]
+            :let [lr (law-result r l)]]
+      (is (= :failed (:status lr)) (:message r))
+      (is (contains? (get-in lr [:counterexample 'm]) :writ.spec/other) (str l)))))
 
 (deftest the-solver-finds-a-record-no-test-does
   ;; one trial: generation reaches the code's 1000 now and then, so the
