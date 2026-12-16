@@ -100,7 +100,16 @@
         (is (= :kernel-checked (get-in by [l :kernel :status])) (str l))))
     (testing "a closed record's count holds, and is checked"
       (is (= :tested (get-in by ['closed-size-is-two :status])))
-      (is (= :kernel-checked (get-in by ['closed-size-is-two :kernel :status]))))))
+      (is (= :kernel-checked (get-in by ['closed-size-is-two :kernel :status])))))
+  (testing "a refined record, a record-type's say, holds one too"
+    ;; regression: a refinement's generator is built with the spec's types, outside the
+    ;; law's draws, so a Point never held another key and (= p (mirror (mirror p))),
+    ;; false of (assoc p :z 1), was tested, and kernel-checked over the closed reading
+    (let [r (spec/check 'writ.spec-demo.points-spec {:seed 42 :adequacy false :cache false})
+          l (first (filter #(= 'mirror-twice-is-the-point (:law %)) (:laws r)))]
+      (is (= :failed (:status l)) (:message r))
+      (is (contains? (get-in l [:counterexample 'p]) wgen/other-key))
+      (is (record? (get-in l [:counterexample 'p])) "drawn as a Point, by map->Point"))))
 
 (defn- temporal [r nm] (first (filter #(= nm (:property %)) (:temporals r))))
 

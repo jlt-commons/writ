@@ -551,7 +551,10 @@
   A value a random one of the base type rarely meets -- a receipt whose
   total is the sum of its items -- is built rather than filtered for:
   (refine Receipt [r ...] pred {:build settle}) generates base values and
-  hands each to the spec's fn `settle`, which makes it one that meets pred."
+  hands each to the spec's fn `settle`, which makes it one that meets pred.
+
+  A record type is open; (refine Stages (Closed {:a Int, :b Int})) is the
+  record with no other keys, its predicate (writ.spec/closed? x #{:a :b})."
   [nm binder & [pred opts]]
   (if-not (vector? binder)
     ;; (refine Name Base) or (refine Name Base {:build f}): every value of Base

@@ -67,10 +67,15 @@
       (is (= :checked (:kernel (check P 'law prop))) (pr-str prop)))))
 
 (deftest a-records-spec-is-taken-to-the-kernel
+  ;; a Point is any Point record, its fields and any other entries (a record type is open:
+  ;; (assoc p :z 1) is a Point); the model does not reach past entries it does not know
+  ;; (assoc on a record asks its size), so these laws, true of every Point, are not checked
+  ;; yet, and say why
   (let [r (spec/check 'writ.spec-demo.points-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})
-        k (into {} (for [l (:laws r)] [(:law l) (get-in l [:kernel :status])]))]
+        k (into {} (for [l (:laws r)] [(:law l) (:kernel l)]))]
     (doseq [l '[shift-moves-x shift-keeps-y mirror-swaps moving:point:mirror moving:point:shift]]
-      (is (= :kernel-checked (k l)) (str l)))))
+      (is (= :not-checked (:status (k l))) (str l))
+      (is (= :open-record (:reason (k l))) (str l)))))
 
 (def ^:private M 'writ.spec-demo.kernel-multi)
 
