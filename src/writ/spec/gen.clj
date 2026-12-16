@@ -407,13 +407,34 @@
       (seq? t) (other-keys-in-compound t tenv v ds)
       :else [v ds])))
 
+(defn- holds-records?
+  "May a value of type t hold a record, at any depth?  seen, the named
+  types on the way, so a recursive data type is walked once."
+  ([t tenv] (holds-records? t tenv #{}))
+  ([t tenv seen]
+   (let [t (plain t)
+         in? #(holds-records? % tenv (conj seen t))]
+     (cond
+       (contains? seen t) false
+       (refinement t tenv) (in? (:base (refinement t tenv)))
+       (map? t) (boolean (seq t))
+       (and (symbol? t) (data-decl t tenv))
+       (let [[d args] (data-decl t tenv)]
+         (boolean (some (fn [c] (some in? (:fields (ctor-info d args c)))) (keys (:ctors d)))))
+       (kind/index-type? t) true
+       (seq? t) (boolean (some in? (rest t)))
+       :else false))))
+
 (defn- with-other-keys
   "Generator g of type t's values, each record in a value now and then
   with `other-key`, at any depth (other-keys).  The draws come beside the
-  value, so they shrink as it does and toward none."
+  value, so they shrink as it does and toward none.  A type that holds no
+  record keeps g, and so its draws."
   [t tenv g]
-  (gen/fmap (fn [[v ds]] (first (other-keys t tenv v (seq ds))))
-            (gen/tuple g (gen/vector other-key-draw))))
+  (if (holds-records? t tenv)
+    (gen/fmap (fn [[v ds]] (first (other-keys t tenv v (seq ds))))
+              (gen/tuple g (gen/vector other-key-draw)))
+    g))
 
 (defn- record-gen
   "A record: a map with its keys, an (Opt T) key now absent, now nil,
