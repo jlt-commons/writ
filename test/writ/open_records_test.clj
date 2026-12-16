@@ -5,6 +5,7 @@
   refinement of (Closed {...}) is the record with no other keys, which it reads closed.
   The tester draws a record now and then with a key it does not name."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [writ.lean.clj-model :as m]
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
@@ -86,10 +87,24 @@
   (is (prop/conforms? '{:a (Opt Int)} {:b "x"} {}))
   (is (not (prop/conforms? '{:a (Opt Int)} {:a "x"} {}))))
 
+(deftest an-open-record's-other-entries-hold-none-of-its-keys
+  (kl/ensure-session!)
+  (let [ks '(CljM.V.vcons (CljM.V.vkw "a") (CljM.V.vcons (CljM.V.vkw "b") CljM.V.vnil))]
+    (testing "the rest's entries of the record's keys are dropped, an absent one's too"
+      (is (= {:some {:a 1 :c 3}} (m/evaluate (list 'CljM.openRec (m/encode {:a 1}) ks (m/encode {:a 5 :b 4 :c 3})))))
+      (is (= {:some {:c 3}} (m/evaluate (list 'CljM.openRec (m/encode nil) ks (m/encode {:b 4 :c 3}))))))
+    (testing "a key that compares with none of them is kept"
+      (is (= {:some {:a 1 "a" 2 ['a] 3}}
+             (m/evaluate (list 'CljM.openRec (m/encode {:a 1}) ks (m/encode {"a" 2 ['a] 3}))))))))
+
 (deftest a-record-equals-itself
   (testing "one local on both sides of = is one object, equal to itself whatever its other entries"
     (is (= :checked (kernel 'eq-self '(forall [m {:a Int :b Int}] (= m m)))))
     (is (= :checked (kernel 'eq-self-let '(forall [m {:a Int :b Int}] (let [n m] (= n n)))))))
+  (testing "in the model: true of any value but a number, which is compared"
+    (kl/ensure-session!)
+    (doseq [v [{:a 1} [1.5] nil "s" 2 1.5]]
+      (is (= {:some true} (m/evaluate (list 'CljM.eqSelf (m/encode v)))) (pr-str v))))
   (testing "its negation is not"
     (is (= :not-checked (kernel 'neq-self '(forall [m {:a Int :b Int}] (not= m m)))))))
 
