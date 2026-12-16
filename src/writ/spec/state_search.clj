@@ -131,11 +131,18 @@
       {:result (violated ctx sch k bad)}
       (let [nodes (for [[ps to st'] steps :when to] [(conj (vec to) st') ps])
             kept (filter #(kept? ctx (first %)) nodes)
-            via (into {} (for [[n ps] kept] [(node-key key n) ps]))
-            ;; [key node] of each node first reached here, once each
-            fresh (vec (into (array-map) (for [[n] kept :let [nk (node-key key n)]
-                                               :when (not (contains? (:parents sch) nk))]
-                                           [nk n])))]
+            ;; the first move to reach each node, as `fresh` keeps it
+            via (reduce (fn [m [n ps]] (let [nk (node-key key n)] (if (contains? m nk) m (assoc m nk ps))))
+                        {} kept)
+            ;; [key node] of each node first reached here, once each, in the order of the
+            ;; moves: an array map turns into a hash map past 8 entries, which queued them
+            ;; in its keys' hash order, so which shortest run was found hung on the hashes
+            fresh (first (reduce (fn [[acc ks] [n]]
+                                   (let [nk (node-key key n)]
+                                     (if (or (contains? ks nk) (contains? (:parents sch) nk))
+                                       [acc ks]
+                                       [(conj acc [nk n]) (conj ks nk)])))
+                                 [[] #{}] kept))]
         (-> (counted ctx sch k nodes kept)
             (enqueued ctx k d fresh via)
             (assoc-in [:succs k] via)

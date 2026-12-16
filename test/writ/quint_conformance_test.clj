@@ -65,3 +65,13 @@
       (is (= :violated (:verdict s)))
       (is (= 10 (count (filter #(and (:outcome %) (:env %)) (:states (:trace s))))))
       (is (true? (get-in s [:trace :meta :replayed]))))))
+
+(deftest lamport-mutex-on-an-empty-cache
+  ;; on an empty cache the check ran the code through its probes, and init's map came back
+  ;; in another order when the violation was replayed than when the search reached it, so
+  ;; the run did not replay and the verdict was :unproved (writ-r5m)
+  (let [dir (str (System/getProperty "java.io.tmpdir") "/writ-r5m-" (System/nanoTime))
+        r (spec/check 'writ.spec-demo.lamport-mutex-spec {:seed 1 :adequacy false :cache-dir dir})
+        s (first (:invariants r))]
+    (is (= :violated (:verdict s)) (pr-str (:why s)))
+    (is (true? (get-in s [:trace :meta :replayed])))))

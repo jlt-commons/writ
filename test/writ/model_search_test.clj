@@ -7,6 +7,8 @@
             [writ.spec-demo.counter-mc-spec]
             [writ.spec-demo.counter-mc-bounded-spec]))
 
+(defrecord Pt [a b])
+
 (deftest two-phase-commit-matches-veil
   (let [g (ms/explore 'writ.spec-demo.two-phase-mc-spec {})]
     (testing "Veil explores 288 states (two_phase_commit_ok.out); writ one more, the input at `init`"
@@ -43,6 +45,26 @@
 (deftest the-key-tells-apart-what-equality-merges
   (is (not= (ms/state-key [1 2]) (ms/state-key '(1 2))))
   (is (not= (ms/state-key 1) (ms/state-key 1.0)))
-  (testing "a map's order is the code's to see, so two orders are two states"
-    (is (not= (ms/state-key (array-map :a 1 :b 2)) (ms/state-key (array-map :b 2 :a 1)))))
+  (is (not= (ms/state-key {:a 1}) (ms/state-key (sorted-map :a 1))))
+  (is (not= (ms/state-key #{1}) (ms/state-key (sorted-set 1))))
   (is (= (ms/state-key {:a [1 #{2}]}) (ms/state-key {:a [1 #{2}]}))))
+
+(deftest the-key-of-an-unordered-collection-is-its-entries-not-their-order
+  ;; Jolt need not give one map the same iteration order twice (writ-r5m: an eval'd fn's map
+  ;; literal came back in another order later in the run), so a state's key is = on maps and
+  ;; sets, not the order they happen to iterate in
+  (let [m1 (array-map :clock 0 :req 1 :ack 2 :network 3 :crit #{})
+        m2 (array-map :req 1 :crit #{} :ack 2 :clock 0 :network 3)]
+    (is (= m1 m2))
+    (is (not= (keys m1) (keys m2)))
+    (is (= (ms/state-key m1) (ms/state-key m2)))
+    (is (= (ms/state-key [:ready m1]) (ms/state-key [:ready m2])))
+    (is (= (ms/state-key {1 m1, "x" [m2]}) (ms/state-key (array-map "x" [m1] 1 m2)))))
+  (testing "a hash map and an array map of the same entries"
+    (let [big (zipmap (range 20) (range 20))]
+      (is (= (ms/state-key big) (ms/state-key (apply array-map (mapcat identity (reverse (seq big)))))))
+      (is (not= (ms/state-key big) (ms/state-key (into (sorted-map) big))) "a sorted map stays apart")))
+  (testing "sets, with mixed kinds of items"
+    (is (= (ms/state-key (hash-set :a 1 "b" [2] nil 1.5)) (ms/state-key (set (reverse [:a 1 "b" [2] nil 1.5]))))))
+  (testing "a record's extra keys"
+    (is (= (ms/state-key (assoc (->Pt 1 2) :z 3 :y 4)) (ms/state-key (assoc (->Pt 1 2) :y 4 :z 3))))))
