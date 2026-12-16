@@ -504,8 +504,7 @@
   (rch/install-library!)
   (install-library!)
   (let [G (system-name pname [ps ts (sort fair) whole? strong? :recurrent])]
-    (when-not (declared? (str G ".live"))
-      (rch/eval-forms! (recurrent-forms G ps ts (set fair) whole? strong?)))
+    (tl/build-system! G (str G ".live") (recurrent-forms G ps ts (set fair) whole? strong?))
     (assoc (check-live! G (str G ".live") (str "recurrent_statement" (when strong? "_sf")) (recurrent-form G ps strong?))
            :system G)))
 
@@ -518,8 +517,7 @@
   (rch/install-library!)
   (install-library!)
   (let [G (system-name pname [ps ts (sort fair) kind within? whole? strong? :premise])]
-    (when-not (declared? (str G ".live"))
-      (rch/eval-forms! (premise-forms G (update sh :fair set))))
+    (tl/build-system! G (str G ".live") (premise-forms G (update sh :fair set)))
     (assoc (check-live! G (str G ".live") (str "premise_statement_" (name kind) (when strong? "_sf"))
                         (premise-form G ps kind strong?))
            :system G)))

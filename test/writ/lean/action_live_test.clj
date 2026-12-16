@@ -8,7 +8,8 @@
             [writ.lean.clj-model.laws :as laws]
             [writ.lean.core :as a]
             [writ.lean.core-support :as core-support]
-            [writ.lean.reachable :as rch]))
+            [writ.lean.reachable :as rch]
+            [writ.lean.temporal :as tl]))
 
 (use-fixtures :once core-support/isolated-session)
 
@@ -88,3 +89,16 @@
                          (al/premise-obligation-forms G ps ts #{1} :eventually false) [:step 0])]
       (is (thrown? Exception (binding [*out* (java.io.StringWriter.)] (rch/eval-forms! forms))))
       (is (nil? (rch/statement (str G ".live")))))))
+
+(deftest a-build-that-failed-part-way-is-refused-as-that
+  ;; before, building it again failed on its first declaration, "G.Pos: already declared"
+  (laws/ensure-session!)
+  (rch/install-library!)
+  (al/install-library!)
+  (let [G (al/system-name 'half [ps ts :recurrent])
+        forms (without (al/recurrent-forms G ps ts #{0} false false) G (al/recurrent-obligation-forms G ps ts #{0}) [:fair 0])
+        build #(binding [*out* (java.io.StringWriter.)] (tl/build-system! G (str G ".live") forms))]
+    (is (thrown? Exception (build)))
+    (is (= :writ.lean.temporal/refused
+           (some-> (try (build) nil (catch Exception e (ex-data e))) keys first)))
+    (is (re-find #"failed part way" (try (build) "" (catch Exception e (ex-message e)))))))

@@ -572,6 +572,18 @@
      (keep-theorem-form G ts ob)
      (live-theorem-form G ps ts fair kind within? strong?)]))
 
+(defn build-system!
+  "Declare system G's forms, unless its theorem thm is declared already.  A build that
+  failed part way leaves G.Pos declared and thm not; building again would fail on the
+  first declaration, so that is refused as what it is."
+  [G thm forms]
+  (cond
+    (declared? thm) nil
+    (declared? (str G ".Pos"))
+    (throw (ex-info (str "an earlier build of " G " failed part way, its declarations kept; it is not built again")
+                    {::refused :failed-before}))
+    :else (rch/eval-forms! forms)))
+
 (def allowed-axioms rch/allowed-axioms)
 
 (defn check-live!
@@ -600,6 +612,5 @@
   (rch/install-library!)
   (install-library!)
   (let [G (system-name pname [ps ts (sort fair) kind within? strong? :region])]
-    (when-not (declared? (str G ".live"))
-      (rch/eval-forms! (system-forms G ps ts (set fair) kind within? strong?)))
+    (build-system! G (str G ".live") (system-forms G ps ts (set fair) kind within? strong?))
     (assoc (check-live! G (str G ".live") kind strong?) :system G)))

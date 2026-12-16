@@ -295,7 +295,10 @@ The manifest covers these parts of an end-to-end code claim:
   `by-position`, `sf-tactics`, `keep-theorem-form`, `conj-of` and `proj`
   now public, unchanged), with `G.Goal` (`⟨A⟩_v`) or `G.Ok` (`[A]_v`), and
   holds the theorem to its statement exactly and to the three standard
-  axioms. An obligation weaker than the theory's hypothesis, a fairness
+  axioms. All four system builders declare through
+  `writ.lean.temporal/build-system!`, which refuses a system an earlier
+  build left half declared (it was retried and failed on its first
+  declaration, with the wrong reason). An obligation weaker than the theory's hypothesis, a fairness
   judged on the restricted moves, or a transition missed would let a
   property be proved that a fair behaviour breaks.
   A rank's transitions take an event's constant sets as the literal vector
