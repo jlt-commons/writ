@@ -229,6 +229,16 @@
   (into {} (for [[sym v] (try (ns-interns (the-ns target)) (catch Throwable _ {}))]
              [sym (try (deref v) (catch Throwable _ ::unbound))])))
 
+(defn- moves-by-id
+  "A state's moves ms as the search took them, each {:to id :ps}, id the state's id
+  (key kf of a value); :stuck, or nil for a state not explored."
+  [ms id kf]
+  (cond (= :stuck ms) :stuck
+        ms (vec (for [{:keys [ps to]} ms
+                      :let [[s v] to i (when to (id [s (kf v) nil]))]
+                      :when i]
+                  {:to i :ps ps}))))
+
 (defn graph-of
   "The public graph (see the namespace doc) of search result r."
   [r opts var-syms]
@@ -247,16 +257,7 @@
                                       ((:wait? opts) s))]
                        (id k)))
      :stuck (vec (keep id stuck))
-     :moves (when moves
-              (mapv (fn [k] (let [ms (get moves k)]
-                              (if (= :stuck ms)
-                                :stuck
-                                (when ms
-                                  (vec (for [{:keys [ps to]} ms
-                                             :let [[s v] to i (when to (id [s (kf v) nil]))]
-                                             :when i]
-                                         {:to i :ps ps}))))))
-                    order))
+     :moves (when moves (mapv #(moves-by-id (get moves %) id kf) order))
      :termination (cond-> (termination r opts) (:key r) (assoc :id (id (:key r))))
      :constrained (get-in r [:stats :constrained] 0)
      :stats (-> (:stats r) (dissoc :generated) (assoc :action-stats (action-stats (:graph r) (get-in r [:stats :generated]))))

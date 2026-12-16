@@ -211,51 +211,66 @@
                    :start-ps start-ps}
             (:cap r) (assoc :open (:why r))))))))
 
+(defn- same-code?
+  "Did model check graph g of spec e run the code the target and fs (name -> fn) hold
+  now, with a nested spec's run as deep as depth?"
+  [e g depth fs]
+  (and (= (:code g) (ms/code-of (:target e)))
+       (every? (fn [[nm f]] (identical? f (get (:code g) (symbol nm)))) fs)
+       ;; the depth bounds only a nested spec's run
+       (or (= depth (:depth g)) (not-any? bgraph/nested? (map first (:behaviour-graph e))))))
+
+(defn- reached-ids
+  "The ids of model check graph g's states reached from state root, breadth first."
+  [g root]
+  (loop [q (conj clojure.lang.PersistentQueue/EMPTY root) seen #{root} out []]
+    (if-let [i (peek q)]
+      (let [mv (nth (:moves g) i)
+            ws (if (sequential? mv) (distinct (remove seen (map :to mv))) [])]
+        (recur (into (pop q) ws) (into seen ws) (conj out i)))
+      out)))
+
+(defn- graph-from
+  "The state graph (as state-graph gives it) of model check graph g's states reached
+  from state root, input x."
+  [g root x]
+  (let [vars? (seq (:vars g))
+        st (:states g)
+        node (fn [{:keys [step value vars]}]
+               (if vars? (var-node step value vars) (if (keyword? step) [::end step value] [step value])))
+        at (fn [ps {:keys [vars]}] (if vars? (with-vars-at ps vars) ps))
+        ids (reached-ids g root)
+        ;; states the model check tells apart that = does not are one node here, as
+        ;; the search of its own would have them: the first one reached
+        first-of (reduce (fn [m i] (let [n (node (nth st i))] (if (contains? m n) m (assoc m n i)))) {} ids)
+        moves (fn [i] (let [mv (nth (:moves g) i)]
+                        (if (= :stuck mv)
+                          []
+                          (mapv (fn [{:keys [to ps]}]
+                                  (let [w (nth st to)]
+                                    (move-node (:step (nth st i)) {:ps (at ps w) :to (node w)})))
+                                mv))))]
+    {:init (node (nth st root))
+     :order (vec (distinct (map #(node (nth st %)) ids)))
+     :succ (into {} (for [[n i] first-of :when (some? (nth (:moves g) i))] [n (moves i)]))
+     :start-ps (at [{:kind :step :step (:step (nth st root)) :v x}] (nth st root))
+     :shared :model-check}))
+
 (defn shared-graph
   "The state graph from x (as state-graph gives it) that the model check of spec-ns's
   spec e found, when e asks for one, its search saw every reachable state, x is one of
   its inputs, and the code it ran is the code fs and the target hold now (and a nested
-  spec's run had the same depth); else nil.  Its
-  nodes are the model check's states reached from x, each move of the search kept, so
-  however many there are the graph is complete."
+  spec's run had the same depth); else nil.  Its nodes are the model check's states
+  reached from x, each move of the search kept, so however many there are the graph is
+  complete."
   [spec-ns e x depth fs]
   (when (mc/declared? e)
-    (let [g (mc/search spec-ns e)]
-      (when (and (not (or (:refused g) (mc/bound g) (= :found (get-in g [:termination :kind])))) (:moves g)
-                 ;; the depth bounds only a nested spec's run
-                 (or (= depth (:depth g)) (not-any? bgraph/nested? (map first (:behaviour-graph e))))
-                 (= (:code g) (ms/code-of (:target e)))
-                 (every? (fn [[nm f]] (identical? f (get (:code g) (symbol nm)))) fs))
-        (let [vars? (seq (:vars g))
-              st (:states g)
-              node (fn [{:keys [step value vars]}]
-                     (if vars? (var-node step value vars) (if (keyword? step) [::end step value] [step value])))
-              at (fn [ps {:keys [vars]}] (if vars? (with-vars-at ps vars) ps))
-              k (ms/state-key x)
-              root (first (filter #(= k (ms/state-key (:value (nth st %)))) (:init g)))]
-          (when root
-            (let [ids (loop [q (conj clojure.lang.PersistentQueue/EMPTY root) seen #{root} out []]
-                        (if-let [i (peek q)]
-                          (let [mv (nth (:moves g) i)
-                                ws (if (sequential? mv) (distinct (remove seen (map :to mv))) [])]
-                            (recur (into (pop q) ws) (into seen ws) (conj out i)))
-                          out))
-                  ;; states the model check tells apart that = does not are one node here,
-                  ;; as the search of its own would have them: the first one reached
-                  first-of (reduce (fn [m i] (let [n (node (nth st i))] (if (contains? m n) m (assoc m n i)))) {} ids)]
-              {:init (node (nth st root))
-               :order (vec (distinct (map #(node (nth st %)) ids)))
-               :succ (into {} (for [[n i] first-of
-                                    :let [mv (nth (:moves g) i)]
-                                    :when (some? mv)]
-                                [n (if (= :stuck mv)
-                                     []
-                                     (mapv (fn [{:keys [to ps]}]
-                                             (let [w (nth st to)]
-                                               (move-node (:step (nth st i)) {:ps (at ps w) :to (node w)})))
-                                           mv))]))
-               :start-ps (at [{:kind :step :step (:step (nth st root)) :v x}] (nth st root))
-               :shared :model-check})))))))
+    (let [g (mc/search spec-ns e)
+          complete? (not (or (:refused g) (mc/bound g) (= :found (get-in g [:termination :kind]))))]
+      (when (and complete? (:moves g) (same-code? e g depth fs))
+        (let [k (ms/state-key x)]
+          (when-let [root (first (filter #(= k (ms/state-key (:value (nth (:states g) %)))) (:init g)))]
+            (graph-from g root x)))))))
 
 (defn state-graph
   "Every state a behaviour of spec-ns's graph reaches from x, each step in fs (name ->

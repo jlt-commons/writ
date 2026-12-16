@@ -202,7 +202,7 @@
   {:path "src/writ/spec/laws.clj"
    :sha256 "8160dd5db022cc40f3b585585adb06041d7b01786b8474c0b0d9885d3a7cd22d"}
   {:path "src/writ/spec/liveness.clj"
-   :sha256 "9d4a2f72e12d660aa241fa188d506bf0eb010b1c2bc3ebbc6f4cd55e323a508d"}
+   :sha256 "ae40d293d9419c85b9a3bc660f22d88cbca340f7979ed32e446d73f879dbbd70"}
   {:path "src/writ/spec/liveness_forms.clj"
    :sha256 "3c9333f46f3bef0fe6edfd99ca01aa5e8ad9be5f7882526e25cb0679355688a5"}
   {:path "src/writ/spec/liveness_rank.clj"
