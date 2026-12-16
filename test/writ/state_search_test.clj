@@ -53,3 +53,17 @@
   (let [r (ss/search {:entry 'step :x 0 :moves counter-moves :wait? (constantly false)
                       :constraint (fn [_ n] (< n 5))})]
     (is (= {:distinct-states 5 :states-found 6 :diameter 4 :constrained 1} (:stats r)))))
+
+(deftest states-are-explored-in-the-order-of-the-moves-that-reach-them
+  ;; with more than 8 new states from one, they were queued in their keys' hash order (an
+  ;; array map turned hash map), so which of two shortest runs a goal search found hung on
+  ;; the hashes; and a state two moves reach is reached by the first of them
+  (let [succ (vec (range 100 88 -1))
+        moves (fn [s n] (if (zero? n)
+                          (vec (concat (for [m succ] {:ps [{:kind :step :step s :v m :by m}] :to [s m]})
+                                       [{:ps [{:kind :step :step s :v 100 :by :again}] :to [s 100]}]))
+                          []))
+        r (ss/search {:entry 'step :x 0 :moves moves :wait? (constantly false) :graph? true :all-moves? true})
+        g (:graph r)]
+    (is (= (cons 0 succ) (map second (:order g))))
+    (is (= 100 (:by (first (get-in g [:succs ['step 0 nil] ['step 100 nil]])))))))

@@ -153,7 +153,9 @@ The manifest covers these parts of an end-to-end code claim:
   position. It tells states apart by `state-key`, which keeps what `=`
   forgets (a vector from a list, 1 from 1.0, a sorted map from a hash map)
   but not the iteration order of an unsorted map or set, the same states
-  the certificate's `=` membership test (`writ.spec.model-states`) sees. `writ.spec.state-search` is pinned all the same, as
+  the certificate's `=` membership test (`writ.spec.model-states`) sees. `writ.spec.state-search` queues the states a state's moves reach first
+  in the order of those moves, each by the first move to reach it, so the
+  run a goal search reports does not hang on the states' hashes. `writ.spec.state-search` is pinned all the same, as
   `writ.spec.liveness` builds its state graph with it (`state-graph`, with
   `:all-moves?`, its moves per state in turn), and a successor it missed
   would let a broken temporal property pass as tested. The certificate is
