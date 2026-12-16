@@ -1368,8 +1368,17 @@ relates each step's state before to its state after:
   value; without `:keep` it is the whole state, the position and the
   value. A is `(fn [s s'] ..)` or a fn's name; an outcome in `:out` is
   read by the value the run ended with.
+- In a spec with `vars` the state carries them: A may read them,
+  `(fn [s s' v v'] ..)` with the vars before and after the step (as an
+  `ensures` of four), the view may, `(fn [s v] ..)`, and the whole state
+  is the position, the value and the vars. Other temporal properties are
+  not yet built for a spec with vars.
 - `g#temporal:name` searches for a step that breaks it, fairness aside;
-  the law's run ends with that step, its two states in `:meta :breaks`.
+  the law's run ends with that step, its two states in `:meta :breaks`
+  (and the vars in `:breaks :vars`). Where the spec asks for a
+  `model-check` whose search saw every state, the search from an input is
+  that search's graph, however many states it has; else a search of its
+  own stops at 1000 states and leaves the law tested within that bound.
 - It is proved by induction: `g#temporal:name:keep:t` (the step keeps
   the type) and `:act:t` (from the type, and the invariants `:invariant`
   names, the step meets `[A]_v`) per transition, and the kernel's check of
