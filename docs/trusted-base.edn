@@ -70,7 +70,7 @@
   {:path "src/writ/lean/clj_model/colls.clj"
    :sha256 "a97e7a0965d3e675738277a32d1888c9c60d45b42ed2eb9fecb1a481b84cc14c"}
   {:path "src/writ/lean/clj_model/laws.clj"
-   :sha256 "56250c37e84a473adb13568b90ad30724c9a57f489fba83a7c3ab0527829dde6"}
+   :sha256 "4e73ec9727d62c3fee1afffd1b6f3fe64c3f2fc1fc15c3f62713ac6c8709505d"}
   {:path "src/writ/lean/clj_model/literal.clj"
    :sha256 "68b8ad86a3ae7d73745a584235320f9cd68631e247739c76c8de502a63d9cb22"}
   {:path "src/writ/lean/clj_model/state.clj"

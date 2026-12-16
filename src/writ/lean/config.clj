@@ -83,10 +83,12 @@
 (defn off-the-clock
   "f's value, run with no deadline; the deadline is then moved on by the time f took, so work
   that is not the proof's own (a model's lemmas, made once for every check) is not charged to
-  its budget. The kernel's deadline is moved with it."
+  its budget. The kernel's deadline is moved with it. Past the deadline f is not started: the
+  budget error is thrown, as by `check-deadline!`."
   [f]
   (if-let [d *deadline*]
-    (let [t0 (System/nanoTime)
+    (let [_ (check-deadline!)
+          t0 (System/nanoTime)
           v (binding [*deadline* nil kr/*deadline* nil] (f))
           d' (+ d (- (System/nanoTime) t0))]
       (set! *deadline* d')

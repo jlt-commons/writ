@@ -14,6 +14,7 @@
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.split :as split]
+            [writ.lean.config :as config]
             [writ.lean.env :as env]
             [writ.lean.state :as state]
             [writ.lean.core-support :as core-support]
@@ -25,6 +26,7 @@
             [writ.spec-demo.kernel-trees]
             [writ.spec-demo.kernel-throws]
             [writ.spec-demo.kernel-unreadable]
+            [writ.spec-demo.ewd840-open]
             [writ.spec-demo.ref]))
 
 (use-fixtures :once core-support/isolated-session)
@@ -277,6 +279,45 @@
       (is (= :budget (:reason r)) (pr-str r))
       (is (< (:ms r) 4000) (pr-str r))
       (is (identical? before @state/lean-env) "a check stopped by its budget adds nothing"))))
+
+(deftest a-decision-stopped-by-the-budget-does-not-start-the-script
+  (testing "the split runs out of time: the law is :budget, and the script, which would build
+            the model's lemmas off the clock first, is not run (it ran 10 s past a 5 s budget)"
+    (kl/ensure-session!)
+    (let [scripts (atom 0)
+          r (with-redefs-fn {#'split/check-split-conforms!
+                             (fn [& _] (throw (ex-info "the proof's time budget ran out" {:kind :writ.lean/budget})))
+                             #'writ.lean.clj-model.boundary/prove-conforms!
+                             (fn [& _] (swap! scripts inc) nil)}
+              #(check 'law '(forall [x Int] (= x x))))]
+      (is (= [:not-checked :budget] [(:kernel r) (:reason r)]) (pr-str r))
+      (is (zero? @scripts)))))
+
+(deftest every-law-over-an-open-record-stops-at-its-budget
+  ;; ewd840's rank proof over an open record of states (writ.spec-demo.ewd840-open): its laws
+  ;; grind to the budget; at 5 s one ran 80 s, a kernel check and the script's fallback past
+  ;; it. A law's time less its work off the clock (the model's lemmas, made once for every
+  ;; law, not charged to it) stays under twice the budget, and none is checked past it.
+  (let [budget-ms 3000
+        off (atom 0)
+        seen (atom [])
+        clock config/off-the-clock
+        check-law kl/check-law]
+    (with-redefs-fn {#'config/off-the-clock
+                     (fn [f] (let [t0 (System/nanoTime)]
+                               (try (clock f)
+                                    (finally (swap! off + (quot (- (System/nanoTime) t0) 1000000))))))
+                     #'kl/check-law
+                     (fn [& args]
+                       (reset! off 0)
+                       (let [o (apply check-law args)]
+                         (swap! seen conj [(second args) (:kernel o) (:reason o) (- (:ms o) @off)])
+                         o))}
+      #(spec/check 'writ.spec-demo.ewd840-open
+                   {:seed 42 :adequacy false :cache false :kernel {:budget-ms budget-ms}}))
+    (is (< 5 (count @seen)))
+    (doseq [[law kernel reason charged] @seen]
+      (is (< charged (* 2 budget-ms)) (pr-str [law kernel reason charged])))))
 
 (def ^:private RL 'writ.spec-demo.kernel-rec-lit)
 (defn- rl [s] (symbol (str RL) (str s)))

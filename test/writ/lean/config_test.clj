@@ -6,9 +6,14 @@
             [writ.lean.config :as config]))
 
 (deftest work-off-the-clock-is-not-charged-to-the-budget
-  (testing "inside, there is no deadline, so a passed one does not stop the work"
-    (binding [config/*deadline* (- (System/nanoTime) 1000)]
-      (is (= :done (config/off-the-clock #(do (config/check-deadline!) :done))))))
+  (testing "inside, there is no deadline, so one that passes meanwhile does not stop the work"
+    (binding [config/*deadline* (+ (System/nanoTime) 10000000)]
+      (is (= :done (config/off-the-clock #(do (Thread/sleep 30) (config/check-deadline!) :done))))))
+  (testing "past the deadline, work off the clock is not started"
+    (let [ran (volatile! false)]
+      (binding [config/*deadline* (- (System/nanoTime) 1000)]
+        (is (thrown? clojure.lang.ExceptionInfo (config/off-the-clock #(vreset! ran true)))))
+      (is (false? @ran))))
   (testing "after, the deadline has moved on by the time the work took"
     (binding [config/*deadline* (+ (System/nanoTime) 1000000000)]
       (let [d config/*deadline*]

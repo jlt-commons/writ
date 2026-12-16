@@ -984,6 +984,14 @@
   (when (and (some :recursive-data? (:codecs (b/info n))) (proof/recursive-model? n))
     (throw (ex-info "the script argues recursion over lists, not over a recursive data value" {}))))
 
+(defn- script-after!
+  "The script's proof of law model `n`, after the kernel's decision of it failed with `t`; when
+   `t` is the budget running out, `t` again: the script is not started past the deadline (it
+   would have done work off the clock, the model's lemmas, before its first look at it)."
+  [n t]
+  (when (config/budget-error? t) (throw t))
+  (b/prove-conforms! n []))
+
 (defn- prove-case!
   "Prove the conformance of law model `n` by the model's script; in throw mode, or over a fn
    binder, a law over a list the script does not prove is tried again by induction on its
@@ -996,21 +1004,22 @@
          ;; (Eq.refl, kernel reduction alone, once), a model checker's certificate law among them
          (empty? (:params (b/info n)))
          (try (b/check-closed-conforms! n)
-              (catch Throwable _ (b/prove-conforms! n [])))
+              (catch Throwable t (script-after! n t)))
          ;; one over a few Bool parameters (finite values: tuples, records, choices of
          ;; literals): the kernel evaluates it at each of their values
          (and (<= (count (:pairs (b/info n))) b/max-finite-params)
               (every? #(= 'Bool (second %)) (:pairs (b/info n))))
          (try (b/check-finite-conforms! n)
-              (catch Throwable _ (b/prove-conforms! n [])))
+              (catch Throwable t (script-after! n t)))
          ;; else the kernel reduces it, split where a decision is stuck (writ.lean.clj-model.split),
          ;; and the script proves what that cannot
          :else (try (split/check-split-conforms! n)
-                    (catch Throwable _ (b/prove-conforms! n []))))
+                    (catch Throwable t (script-after! n t))))
        (catch Throwable t
          (let [{:keys [pairs codecs]} (b/info n)
                pairs (mapv (fn [[p ty]] [p ty]) pairs)]
-           (if (and (or (= :throw mode) (some :fn-arity codecs))
+           (if (and (not (config/budget-error? t))
+                    (or (= :throw mode) (some :fn-arity codecs))
                     (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
              (try (b/prove-conforms! n (proof/throw-induction-script n pairs))
                   (catch Throwable _ (throw t)))
