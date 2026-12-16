@@ -9,6 +9,7 @@
             [writ.spec.action :as action]
             [writ.spec.liveness :as lv]
             [writ.spec.liveness-forms :as forms]
+            [writ.spec.model-check :as mc]
             [writ.trace :as trace]
             writ.spec-demo.action-tally-spec
             writ.spec-demo.action-tally-mc-spec))
@@ -86,3 +87,22 @@
     (is (= [] (trace/problems (:trace bad))))
     (let [{:keys [before after]} (get-in bad [:trace :meta :breaks :vars])]
       (is (< (:total before) (:total after))))))
+
+(deftest the-model-check's-search-follows-the-code
+  ;; regression: the search was kept per spec alone, so after a step was redefined the
+  ;; model check, and a temporal search sharing its graph, read the old code's states
+  (let [e (get @spec/registry (symbol tally-mc))
+        g (mc/search tally-mc e)
+        v #'writ.spec-demo.action-tally/tick
+        f @v]
+    (is (identical? g (mc/search tally-mc e)))
+    (is (= :model-check (:shared (lv/search tally-mc "total-frozen-violated" {:n 2} 30 {}))))
+    (try
+      (alter-var-root v (constantly (fn [{:keys [n] :as s}] (if (pos? n) [:more (update s :n dec)] [:stop s]))))
+      (let [g' (mc/search tally-mc e)]
+        (is (not (identical? g g')))
+        (is (every? #(zero? (get-in % [:vars :total])) (:states g')))
+        (let [r (lv/search tally-mc "total-frozen-violated" {:n 2} 31 {})]
+          (is (= :holds (:verdict r)))
+          (is (= :model-check (:shared r)))))
+      (finally (alter-var-root v (constantly f))))))
