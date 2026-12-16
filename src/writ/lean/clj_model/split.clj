@@ -32,7 +32,8 @@
   boundary/define-modelled! made, like any other: this namespace is untrusted.  It throws
   where omega cannot refute a false branch, where the reduction is stuck on no Bool, or past
   its step budget; the caller then runs the default script."
-  (:require [writ.kernel.expr :as k]
+  (:require [clojure.string :as str]
+            [writ.kernel.expr :as k]
             [writ.kernel.tc :as ktc]
             [writ.lean.config :as config]
             [writ.lean.core :as a]
@@ -66,6 +67,13 @@
 
 (defn- fail! [msg] (throw (ex-info (str "clj-model split: " msg) {::failed true})))
 
+(defn- fail-rest!
+  "The proof is stuck on an open record's other entries, which no lemma speaks of: the law
+  depends on them (it compares, counts or walks the whole record). ::open-rest tells the
+  caller not to run the default script, which would be stuck there too, after its budget."
+  [msg]
+  (throw (ex-info (str "clj-model split: stuck on a record's other entries, " msg) {::failed true ::open-rest true})))
+
 (def max-steps
   "The most branches one proof takes: a split, a rewrite of a decision taken above, or a
    leaf each cost one (quint's ballot takes about 1500)."
@@ -98,10 +106,68 @@
   [x]
   (and (decide-app? x) (e/has-fvar-flag x)))
 
+(declare whnf)
+
+(defn- head-name
+  "The name of x's head constant, or nil."
+  [x]
+  (let [h (e/get-app-fn x)] (when (e/const? h) (name/->string (e/const-name h)))))
+
+(defn- ctor-app?
+  "Is x (a whnf) a constructor of `CljM.V`?"
+  [x]
+  (boolean (some-> (head-name x) (str/starts-with? "CljM.V.v"))))
+
+(defn- rest-chain?
+  "Is the whnf x an open record's other entries (writ.lean.clj-model.open): a `dropK`, or an
+  `appendE` whose chain is one, left folded on a chain it cannot walk?"
+  [x]
+  (contains? #{"CljM.dropK" "CljM.appendE"} (head-name x)))
+
+(def ^:private chain-ops
+  "The chain ops writ.lean.clj-model.open's lemmas speak of, by the index of their chain."
+  {"CljM.find" [2 1] "CljM.assocC" [3 2] "CljM.dissocC" [2 1]})
+
+(declare on-rest? reads-rest?)
+
+(defn- reaches-rest?
+  "Does an op on key k, as written, walk chain c down to an open record's other entries
+  (a `dropK`, `dropAll` or `restOf` of one)? Not when c names k first (a `ventry`, the first
+  chain of an `appendE`: the op finds it by reduction alone), nor when c ends at no other
+  entries: a parameter in an entry's value (a record held in a record) is no part of the
+  chain the op walks."
+  [st k c]
+  (loop [cs [c] whnfd #{}]
+    (when-let [[c & more] (seq cs)]
+      (case (head-name c)
+        "CljM.V.ventry" (let [[k2 _ t] (e/get-app-args c)] (when-not (= k k2) (recur (cons t more) whnfd)))
+        "CljM.appendE" (recur (concat (e/get-app-args c) more) whnfd)
+        ("CljM.dropK" "CljM.dropAll" "CljM.restOf") (on-rest? st c)
+        (cond (and (e/fvar? c) ((:rest st) (e/fvar-id c))) true
+              (or (whnfd c) (not (e/has-fvar-flag c))) (recur more whnfd)
+              :else (let [w (whnf st c)] (recur (cons w more) (conj whnfd c w))))))))
+
+(defn- rest-folded?
+  "Is x an application the search keeps folded at an open record's other entries: a `dropK`
+  of a chain whose whnf is no constructor, an `appendE` of such a chain, or a lookup, assoc or
+  dissoc on a chain that holds them, which writ.lean.clj-model.open's lemmas step through
+  (`rest-step`)? The op's own reduction would walk the chain by projections of its structural
+  recursion, and stop at the other entries with no call of the op left to rewrite."
+  [st x]
+  (when (and (seq (:rest st)) (e/has-fvar-flag x))
+    (let [n (head-name x)
+          args (e/get-app-args x)]
+      (case n
+        "CljM.dropK" (and (= 2 (count args)) (not (ctor-app? (whnf st (second args)))))
+        "CljM.appendE" (and (= 2 (count args)) (rest-chain? (whnf st (first args))))
+        (when-let [[arity i] (chain-ops n)]
+          (and (= arity (count args)) (reaches-rest? st (first args) (nth args i))))))))
+
 (defn- whnf
-  "x's whnf, decisions about the parameters left folded."
-  [{:keys [env lctx cache]} x]
-  (red/whnf env x lctx {:keep-folded? open-decision? :cache cache}))
+  "x's whnf, decisions about the parameters left folded, and the ops on an open record's
+  other entries (`rest-folded?`)."
+  [{:keys [env lctx cache] :as st} x]
+  (red/whnf env x lctx {:keep-folded? #(or (open-decision? %) (rest-folded? st %)) :cache cache}))
 
 (defn- whnf-full
   "x's whnf."
@@ -153,6 +219,24 @@
   {(nm "HAdd.hAdd") [4 5] (nm "HSub.hSub") [4 5] (nm "HMul.hMul") [4 5] (nm "Neg.neg") [2]
    (nm "Int.add") [0 1] (nm "Int.sub") [0 1] (nm "Int.mul") [0 1] (nm "Int.neg") [0]})
 
+(defn- clen-normal
+  "Nat term n, a `CljM.clen` of a chain that ends in an open record's other entries, as
+  `1 + (1 + … clen rest)` (CljM.clen_ventry, by rfl), so omega reads a count of a record's
+  named entries and its others; defeq n. Any other n unchanged."
+  [st n]
+  (let [[h [c :as args]] (e/get-app-fn-args n)]
+    (if-not (and (= "CljM.clen" (head-name h)) (= 1 (count args)))
+      n
+      (let [c' (whnf st c)
+            [_ cargs] (e/get-app-fn-args c')]
+        (case (head-name c')
+          "CljM.V.vnil" (e/lit-nat 0)
+          "CljM.V.ventry" (let [[k w t] cargs
+                                [_ [_ _ rhs]] (e/get-app-fn-args (ktc/infer-type (:tc st) (e/app* (const "CljM.clen_ventry") k w t)))
+                                [rh rargs] (e/get-app-fn-args rhs)]
+                            (apply e/app* rh (conj (pop (vec rargs)) (clen-normal st (peek (vec rargs))))))
+          n)))))
+
 (defn- int-normal
   "Int term x with each part that is no parameter and no arithmetic omega reads reduced to
   its numeral where it has one (`Int.ofNat (CljM.clen …)` of a list whose length the
@@ -169,7 +253,9 @@
       (let [w (whnf-full st x)
             [wh wargs] (e/get-app-fn-args w)]
         (cond (and (= (const "Int.ofNat") wh) (= 1 (count wargs)))
-              (if-let [n (numeral st (first wargs))] (e/app wh (e/lit-nat n)) x)
+              (if-let [n (numeral st (first wargs))]
+                (e/app wh (e/lit-nat n))
+                (let [n' (clen-normal st (first wargs))] (if (= n' (first wargs)) x (e/app wh n'))))
               (and (= (const "Int.negSucc") wh) (= 1 (count wargs)))
               (if-let [n (numeral st (first wargs))] (e/app wh (e/lit-nat n)) x)
               :else x)))))
@@ -270,7 +356,7 @@
 (defn- refute
   "A proof of `False` from the branch's facts that are Int comparisons, by omega over the
   Int parameters they read; throws when omega finds none."
-  [{:keys [facts params omega-cache]}]
+  [{:keys [facts params omega-cache] :as st}]
   (let [fs (mapv fact-proof (filter (fn [[_ d]] (and (decide-app? d) (int-operands (first (e/get-app-args d)))))
                                     facts))
         mentioned (reduce into #{} (map (comp fvar-ids first) fs))
@@ -281,10 +367,120 @@
                (let [[_ pf] (try (a/prove-law (mapv (comp str second) ints) goal '[(intros) (omega)])
                                  (catch clojure.lang.ExceptionInfo t
                                    (when (= :writ.lean/budget (:kind (ex-data t))) (throw t))
-                                   (fail! "a branch reduces to false, and omega does not refute its decisions")))]
+                                   (if (some #(reads-rest? st (second %)) facts)
+                                     (fail-rest! "a branch reduces to false on a decision about them")
+                                     (fail! "a branch reduces to false, and omega does not refute its decisions"))))]
                  (swap! omega-cache assoc goal pf)
                  pf))]
     (reduce e/app pf (concat (map (comp e/fvar first) ints) (map second fs)))))
+
+(defn- rest-ids
+  "The ids of `params` of type `CljM.V`: an open record's other entries
+  (writ.lean.clj-model.laws, `CljM.encV`)."
+  [params]
+  (set (keep (fn [[id _ ty]] (when (= (const "CljM.V") ty) id)) params)))
+
+(defn- on-rest?
+  "Does x read an open record's other entries?"
+  [{:keys [rest]} x]
+  (boolean (and (seq rest) (e/has-fvar-flag x) (some rest (fvar-ids x)))))
+
+(defn- reads-rest?
+  "Does x read an open record's other entries themselves (a `restOf`, or an op left folded
+  on them), not only a parameter of a record held in one of its named entries?"
+  [st x]
+  (let [hit (volatile! false)]
+    (when (on-rest? st x)
+      (k/replace x (fn [y _] (or @hit (not (e/has-fvar-flag y))))
+                 (fn [y _] (when (and (or (= "CljM.restOf" (head-name y)) (rest-folded? st y))
+                                      (on-rest? st y))
+                             (vreset! hit true) y))))
+    @hit))
+
+(defn- lemma [s & args] (apply e/app* (const s) args))
+
+(defn- some-none?
+  "Is x (a whnf) `some none`?"
+  [x]
+  (let [[h [_ o]] (e/get-app-fn-args x)]
+    (and (= "Option.some" (head-name h)) o (= "Option.none" (head-name o)))))
+
+(defn- absent
+  "A proof of `find k c = some none` (key k is not in chain c), or nil: c a `dropK` of k
+  (CljM.find_dropK_self) or of another key over a chain k is absent from
+  (CljM.find_dropK), an `appendE` of two such chains (CljM.find_appendE), or a chain the
+  reduction finds k absent from (`Eq.refl`)."
+  [st k c]
+  (let [c (whnf st c)
+        [_ args] (e/get-app-fn-args c)]
+    (case (head-name c)
+      "CljM.dropK" (let [[j y] args]
+                     (if (= j k)
+                       (lemma "CljM.find_dropK_self" k y)
+                       (some->> (absent st k y) (lemma "CljM.find_dropK" k j y))))
+      "CljM.appendE" (let [[d x] args]
+                       (when-let [pd (absent st k d)]
+                         (when-let [px (absent st k x)]
+                           (let [ty (ktc/infer-type (:tc st) px)
+                                 [_ [t _ rhs]] (e/get-app-fn-args ty)
+                                 step (lemma "CljM.find_appendE" k d x pd)]
+                             (e/app* (const "Eq.trans" [one]) t (e/app* (const "CljM.find") k c)
+                                     (e/app* (const "CljM.find") k x) rhs step px)))))
+      (let [f (e/app* (const "CljM.find") k c)]
+        (when (some-none? (whnf st f))
+          (let [ty (ktc/infer-type (:tc st) f)]
+            (e/app* (const "Eq.refl" [one]) ty f)))))))
+
+(defn- rest-equation
+  "A proof of `blk = rhs`, blk a lookup, assoc or dissoc of key k on an open record's other
+  entries (`rest-folded?`), by writ.lean.clj-model.open's lemmas, or nil when k is not
+  known absent from them (a key the record does not name)."
+  [st blk]
+  (let [n (head-name blk)
+        args (vec (e/get-app-args blk))
+        [_ i] (chain-ops n)
+        c (whnf st (nth args i))
+        [_ [d x :as cargs]] (e/get-app-fn-args c)
+        appended? (= "CljM.appendE" (head-name c))
+        k (first args)]
+    (if (= "CljM.V.ventry" (head-name c))
+      ;; a named entry before the others: the op's step, by rfl
+      (let [[k2 w t] cargs]
+        (case n
+          "CljM.find" (lemma "CljM.find_ventry" k k2 w t)
+          "CljM.assocC" (lemma "CljM.assocC_ventry" k (args 1) k2 w t)
+          "CljM.dissocC" (lemma "CljM.dissocC_ventry" k k2 w t)))
+     (when-let [h (and (rest-chain? c) (absent st k (if appended? d c)))]
+      (case n
+        "CljM.find" (if appended? (lemma "CljM.find_appendE" k d x h) h)
+        "CljM.assocC" (if appended?
+                        (lemma "CljM.assocC_appendE" k (args 1) d x h)
+                        (lemma "CljM.assocC_absent" k (args 1) c h))
+        "CljM.dissocC" (if appended?
+                         (lemma "CljM.dissocC_appendE" k d x h)
+                         (lemma "CljM.dissocC_absent" k c h)))))))
+
+(defn- by-equation
+  "`r = true` from `eq : blk = rhs` and a proof of `r[blk := rhs] = true`: Lean's `eq ▸ p`,
+  `@Eq.rec T rhs (fun z _ => r[blk := z] = true) p blk (Eq.symm eq)`."
+  [st r blk eq]
+  (let [[_ [t lhs rhs]] (e/get-app-fn-args (ktc/whnf (:tc st) (ktc/infer-type (:tc st) eq)))
+        z (new-id)
+        u (new-id)
+        body (eq-bool (replace-term r blk (e/fvar z)) btrue)
+        motive (abstract-lam (nm "z") t (abstract-lam (nm "t") (e/app* (const "Eq" [one]) t rhs (e/fvar z)) body u) z)
+        p (prove st (replace-term r blk rhs))]
+    (e/app* (const "Eq.rec" [lvl/zero one]) t rhs motive p blk
+            (e/app* (const "Eq.symm" [one]) t lhs rhs eq))))
+
+(defn- rest-step
+  "The stuck `r` blocked by `blk` on an open record's other entries: rewritten by
+  writ.lean.clj-model.open's lemmas where blk is a lookup, assoc or dissoc of a key the
+  record names, else refused (`fail-rest!`)."
+  [st r blk]
+  (if-let [eq (when (chain-ops (head-name blk)) (rest-equation st blk))]
+    (by-equation st r blk eq)
+    (fail-rest! (str "at " (head-name blk)))))
 
 (defn- split-at
   "Split the open Bool `d` blocking `r`: decided by the branch's fact when it has one."
@@ -323,6 +519,9 @@
       (let [[r blk bs] (expose st r)]
         (cond
           (and (e/fvar? blk) (contains? (:bools st) (e/fvar-id blk))) (split-bool st r blk)
+          ;; an open record's other entries: a lemma, or no proof
+          (or (rest-folded? st blk) (rest-chain? blk)) (rest-step st r blk)
+          (and (on-rest? st blk) (not (decide-app? blk))) (fail-rest! "on a match")
           (decide-app? blk) (let [[k x] (at-decision st r blk)]
                               (if (= :reduced k) (recur (whnf st x)) x))
           ;; stuck on something else (a match on a parameter of another type): the
@@ -357,7 +556,9 @@
                     ;; the locals have no values, and a branch's hypotheses only add locals
                     :cache (java.util.HashMap.)
                     :full-cache (java.util.HashMap.)
-                    :omega-cache (atom {})}
+                    :omega-cache (atom {})
+                    ;; no open record, nothing for `rest-folded?` to look at
+                    :rest (rest-ids params)}
                 body (prove st (nth args 1))]
             (reduce (fn [acc [id n ty]] (abstract-lam n ty acc id)) body (rseq params))))))))
 

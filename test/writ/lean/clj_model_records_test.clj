@@ -12,6 +12,9 @@
             [writ.lean.core :as a]
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
+            [writ.spec.fit :as fit]
+            [writ.spec.surface :as surface]
+            [writ.spec-demo.points-open-spec]
             [writ.spec-demo.figures]
             [writ.spec-demo.kernel-multi]
             [writ.spec-demo.points :as pts]))
@@ -68,14 +71,24 @@
 
 (deftest a-records-spec-is-taken-to-the-kernel
   ;; a Point is any Point record, its fields and any other entries (a record type is open:
-  ;; (assoc p :z 1) is a Point); the model does not reach past entries it does not know
-  ;; (assoc on a record asks its size), so these laws, true of every Point, are not checked
-  ;; yet, and say why
+  ;; (assoc p :z 1) is a Point); a law that reads and changes its fields holds whatever the
+  ;; others are, and is checked (map->R of an open map, writ.lean.clj-model.open)
   (let [r (spec/check 'writ.spec-demo.points-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})
-        k (into {} (for [l (:laws r)] [(:law l) (:kernel l)]))]
-    (doseq [l '[shift-moves-x shift-keeps-y mirror-swaps moving:point:mirror moving:point:shift]]
-      (is (= :not-checked (:status (k l))) (str l))
-      (is (= :open-record (:reason (k l))) (str l)))))
+        k (into {} (for [l (:laws r)] [(:law l) (get-in l [:kernel :status])]))]
+    (doseq [l '[shift-moves-x shift-keeps-y mirror-twice-is-the-point mirror-swaps moving:point:mirror moving:point:shift]]
+      (is (= :kernel-checked (k l)) (str l))))
+  (testing "one true of a Point's fields alone is not: mirror drops the other entries"
+    (let [s 'writ.spec-demo.points-open-spec
+          r (kl/check-law s 'mirror-twice-is-the-point
+                          (list 'forall '[q Point] (list '= 'q (list (p 'mirror) (list (p 'mirror) 'q))))
+                          (fit/type-env-of (get @surface/registry s) s) {:budget-ms 600000})]
+      (is (= :not-checked (:kernel r)) (pr-str r))))
+  (testing "an open map made a record: its fields, and its other entries kept"
+    (doseq [[law prop ok?] [['from-open (list 'forall '[m {:x Int :y Int}] (list '= '(:x m) (list :x (list (p 'map->Point) 'm)))) true]
+                            ['from-open-opt (list 'forall '[m {:x (Opt Int) :y Int}] (list '= '(:x m) (list :x (list (p 'map->Point) 'm)))) true]
+                            ['from-open-count (list 'forall '[m {:x Int :y Int}] (list '= 2 (list 'count (list (p 'map->Point) 'm)))) false]
+                            ['from-open-z (list 'forall '[m {:x Int :y Int}] (list 'nil? (list :z (list (p 'map->Point) 'm)))) false]]]
+      (is (= (if ok? :checked :not-checked) (:kernel (check P law prop))) (str law)))))
 
 (def ^:private M 'writ.spec-demo.kernel-multi)
 
