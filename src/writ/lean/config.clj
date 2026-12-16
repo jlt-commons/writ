@@ -43,16 +43,27 @@
 
 (def ^:private heartbeats
   "The meta layer's heartbeat count (Lean's IO.heartbeats). Unsynchronised: it only spaces
-  out the polls of the clock."
+  out the clock reads."
   (volatile! 0))
 
+(def ^:private passed
+  "The last deadline found past, or nil: until the deadline changes every heartbeat throws, so
+  a search that catches each alternative's failure is stopped at its next heartbeat."
+  (volatile! nil))
+
 (defn check-system!
-  "Lean's Core.checkSystem: count a heartbeat and, every 1024th, `check-deadline!`. Cheap
-  enough for the inner loops of reduction and search; with no deadline it reads one var."
+  "Lean's Core.checkSystem: count a heartbeat and, every 1024th, `check-deadline!`; once the
+  deadline is found past, every heartbeat throws until it changes. Cheap enough for the inner
+  loops of reduction and search; with no deadline it reads one var."
   []
-  (when *deadline*
-    (when (zero? (bit-and (vswap! heartbeats unchecked-inc) 1023))
-      (check-deadline!))))
+  (when-let [d *deadline*]
+    (let [n (vswap! heartbeats unchecked-inc)]
+      (cond
+        (= d @passed) (check-deadline!)
+        (zero? (bit-and n 1023)) (do (vreset! passed nil)
+                                     (when (> (System/nanoTime) d)
+                                       (vreset! passed d)
+                                       (check-deadline!)))))))
 
 (defn budget-error?
   "Is t the meta layer's or the kernel's budget error?"

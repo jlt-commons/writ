@@ -45,3 +45,15 @@
     (is (config/budget-error? (ex-info "x" {:kernel/error :deadline})))
     (is (not (config/budget-error? (ex-info "x" {:kernel/error :out-of-fuel}))))
     (is (not (config/budget-error? (RuntimeException. "x"))))))
+
+(deftest a-passed-deadline-stays-passed
+  ;; a loop that catches each attempt's failure (a tactic's alternatives, a try of the kernel)
+  ;; is stopped at its next heartbeat, not let run on until the next clock read
+  (config/with-deadline (- (System/nanoTime) 1)
+    (is (thrown? clojure.lang.ExceptionInfo (dotimes [_ 5000] (config/check-system!))))
+    (is (thrown? clojure.lang.ExceptionInfo (config/check-system!)) "the very next heartbeat")
+    (is (thrown? clojure.lang.ExceptionInfo (dotimes [_ 5000] (kr/check-system!))) "the kernel's")
+    (is (thrown? clojure.lang.ExceptionInfo (kr/check-system!)) "its very next heartbeat"))
+  (testing "a later deadline not reached is not taken for it"
+    (config/with-deadline (+ (System/nanoTime) 60000000000)
+      (is (nil? (dotimes [_ 5000] (config/check-system!) (kr/check-system!)))))))

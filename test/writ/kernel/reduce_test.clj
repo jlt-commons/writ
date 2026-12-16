@@ -323,3 +323,12 @@
       (is (some? (tc/check (tc/mk-tc @init/env) chain)))
       (is (some? (binding [r/*deadline* (+ (System/nanoTime) 60000000000)]
                    (tc/check (tc/mk-tc @init/env) chain)))))))
+
+(deftest many-small-checks-past-the-deadline-stop
+  ;; each check is short, on a fresh checker: the heartbeats are counted across checkers, so
+  ;; a loop of them, each failure caught, stops all the same
+  (binding [r/*deadline* (- (System/nanoTime) 1)]
+    (let [outcomes (vec (repeatedly 2000 #(refusal (fn [] (def-eq? @init/env (ap (c "Nat.add") (lit 1) (lit 1)) (lit 2))))))
+          first-stop (count (take-while nil? outcomes))]
+      (is (< first-stop 1024) "the first stop comes within a clock read's 1024 heartbeats")
+      (is (every? #{:deadline} (drop first-stop outcomes)) "and every check after it stops"))))

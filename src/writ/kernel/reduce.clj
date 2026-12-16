@@ -39,21 +39,33 @@
   check-system!."
   nil)
 
-(def ^:private heartbeat-mask
-  "check-system! reads the clock on every 1024th heartbeat of a checker."
-  1023)
+(def ^:private heartbeats
+  "The heartbeat count (Lean's thread-local heartbeats), across checkers, so a run of short
+  checks is counted as one long one. Unsynchronised: it only spaces out the clock reads."
+  (volatile! 0))
+
+(def ^:private passed
+  "The last deadline found past, or nil: until the deadline changes, every heartbeat throws, so
+  a caller that catches a check's failure and starts another is stopped at once."
+  (volatile! nil))
 
 (defn check-system!
-  "Lean's check_system: count one heartbeat of tc; every 1024th, past `*deadline*`, throw
-  {:kernel/error :deadline}. The check then ends without a verdict, so nothing is admitted.
-  Called wherever Lean's kernel calls check_system (whnf, is_def_eq_core, infer_type_core),
-  here through check-fuel! and infer."
-  [tc]
-  (when-let [h (:heartbeat tc)]
-    (when (zero? (bit-and (vswap! h unchecked-inc) heartbeat-mask))
-      (when-let [d *deadline*]
-        (when (> (System/nanoTime) d)
-          (throw (kernel-error :deadline "the kernel's time budget ran out")))))))
+  "Lean's check_system: count one heartbeat; on every 1024th, past `*deadline*`, throw
+  {:kernel/error :deadline}, and on every one after that until the deadline changes. The check
+  then ends without a verdict, so nothing is admitted. Called wherever Lean's kernel calls
+  check_system (whnf, is_def_eq_core, infer_type_core): here through check-fuel! and infer."
+  []
+  (let [n (vswap! heartbeats unchecked-inc)
+        p @passed]
+    (when (or p (zero? (bit-and n 1023)))
+      (let [d *deadline*]
+        (cond
+          (nil? d) (vreset! passed nil)
+          (= d p) (throw (kernel-error :deadline "the kernel's time budget ran out"))
+          :else (do (when p (vreset! passed nil))
+                    (when (and (zero? (bit-and n 1023)) (> (System/nanoTime) d))
+                      (vreset! passed d)
+                      (throw (kernel-error :deadline "the kernel's time budget ran out")))))))))
 
 ;; --- fuel ------------------------------------------------------------------------
 
@@ -62,7 +74,7 @@
   A tc without a budget (:fuel holding nil) never runs out. Each step is a heartbeat
   (check-system!)."
   [tc]
-  (check-system! tc)
+  (check-system!)
   (let [f (:fuel tc)]
     (when-let [k @f]
       (when (neg? (vreset! f (dec k)))
