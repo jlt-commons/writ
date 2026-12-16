@@ -41,7 +41,15 @@
 
   The counterexample is a writ.trace with :loop (quint's veilItf lasso: the stem ends at
   the state the loop starts from, the states after it the rest of the loop, and the last
-  state steps back to it), :meta :kind :lasso :reachable true."
+  state steps back to it), :meta :kind :lasso :reachable true.
+
+  A spec with vars keeps them in its states, [step value vars] (writ.spec.action), set
+  before a step's code runs and read after it as the model checker's search does
+  (writ.spec.model-search); its action properties, [][A]_v, are searched, the other
+  temporal properties not yet.  Where the spec asks for a model check whose search saw
+  every reachable state, the search from an input is that search's graph from it
+  (`shared-graph`), complete however many states it has, rather than one of its own cut
+  at `max-states`."
   (:require [clojure.string :as str]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-route :refer [entry-type]]
@@ -51,7 +59,10 @@
             [writ.spec.env-graph :as env]
             [writ.spec.lasso :as ls :refer [enabled? fair-part loop-edges path positions-of sccs]]
             [writ.spec.liveness-forms :as forms]
+            [writ.spec.model-check :as mc]
+            [writ.spec.model-search :as ms]
             [writ.spec.state-search :as ss]
+            [writ.spec.vars :as vars]
             [writ.spec.surface :refer [registry]]
             [writ.trace :as trace]))
 
@@ -123,8 +134,13 @@
                        (when (:via p) (action-errors e (str "temporal `" (:name p) "`'s :via") (:via p)))
                        (for [i (:invariants p) :when (not (some #(= i (:name %)) (:behaviour-invariants e)))]
                          (str "temporal `" (:name p) "`'s :invariant names `" i "`, which is no invariant of the spec"))
-                       (when (seq (:behaviour-vars e))
-                         [(str "temporal `" (:name p) "`: a spec with vars, whose states the search does not keep, is not built")]))]
+                       (when (and (seq (:behaviour-vars e)) (not= :always-action (get-in p [:formula :kind])))
+                         [(str "temporal `" (:name p) "`: a spec with vars is built for an action property, (always-action ..), "
+                               "and not yet for this one")])
+                       (when (and (empty? (:behaviour-vars e)) (action/kind? (get-in p [:formula :kind]))
+                                  (action/reads-vars? (:formula p)))
+                         [(str "temporal `" (:name p) "` reads the vars, (fn [s s' v v'] ..) or a view (fn [s v] ..), "
+                               "but the spec declares none")]))]
              msg)))))
 
 ;; --- the state graph ------------------------------------------------------------------------
@@ -156,6 +172,112 @@
   [[s v]]
   (if (= ::end s) (into [::end] v) [s v]))
 
+(defn- var-node
+  "The node of a state of a spec with vars, step s (an outcome in :out where the run
+  ended) entered on value x with vars vs: [s x vs], or [::end out x vs]."
+  [s x vs]
+  (if (keyword? s) [::end s x vs] [s x vs]))
+
+(defn- with-vars-at
+  "Positions ps, each with the vars vs on it by name, as a trace's states carry them."
+  [ps vs]
+  (mapv #(into % (for [[k v] vs] [(symbol (name k)) v])) ps))
+
+(defn- var-state-graph
+  "state-graph of a spec with vars, machine m: each state [step value vars], the vars
+  set before a step's code runs and read after it (writ.spec.model-search/moves-of),
+  from x with the vars as the target's source gives them."
+  [spec-ns m x depth]
+  (let [e (get @registry (symbol spec-ns))
+        refs (vars/refs-of e)
+        vs0 (try (ms/initial-vars e) (catch clojure.lang.ExceptionInfo t t))]
+    (if (instance? Throwable vs0)
+      {:open (ex-message vs0)}
+      (let [moves (fn [s v] (ms/moves-of m refs depth s v))
+            r (ss/search {:entry (:entry m) :x [x vs0] :moves moves :wait? (constantly false)
+                          :graph? true :all-moves? true :max-states max-states})
+            {:keys [order] mvs :moves} (:graph r)
+            node (fn [[s [y vs]]] (var-node s y vs))
+            start-ps (with-vars-at [{:kind :step :step (:entry m) :v x}] vs0)]
+        (if (and (= :open (:verdict r)) (not (:cap r)))
+          {:open (:why r)}
+          (cond-> {:init (var-node (:entry m) x vs0)
+                   :order (mapv node order)
+                   :succ (into {} (for [k order :let [mv (get mvs k)]]
+                                    [(node k) (if (= :stuck mv)
+                                                []
+                                                (mapv (fn [{:keys [ps to]}]
+                                                        (let [[s' [y vs]] to]
+                                                          (move-node (first k) {:ps (with-vars-at ps vs) :to (var-node s' y vs)})))
+                                                      mv))]))
+                   :start-ps start-ps}
+            (:cap r) (assoc :open (:why r))))))))
+
+(defn- same-code?
+  "Did model check graph g of spec e run the code the target and fs (name -> fn) hold
+  now, with a nested spec's run as deep as depth?"
+  [e g depth fs]
+  (and (= (:code g) (ms/code-of (:target e)))
+       (every? (fn [[nm f]] (identical? f (get (:code g) (symbol nm)))) fs)
+       ;; the depth bounds only a nested spec's run
+       (or (= depth (:depth g)) (not-any? bgraph/nested? (map first (:behaviour-graph e))))))
+
+(defn- reached-ids
+  "The ids of model check graph g's states reached from states roots, breadth first."
+  [g roots]
+  (loop [q (into clojure.lang.PersistentQueue/EMPTY roots) seen (set roots) out []]
+    (if-let [i (peek q)]
+      (let [mv (nth (:moves g) i)
+            ws (if (sequential? mv) (distinct (remove seen (map :to mv))) [])]
+        (recur (into (pop q) ws) (into seen ws) (conj out i)))
+      out)))
+
+(defn model-graph
+  "Model check graph g's states reached from states roots (ids) as a state graph's
+  nodes and moves, every move of its search kept (several to one state apart) and, in
+  a spec with vars, the vars in each node and on each position: {:order [node ..] :succ
+  {node [{:to :label :ps}]} :node (fn [id] node) :at (fn [id] position)}, :at the
+  position of entering state id.  States the model check tells apart that = does not
+  are one node, as a search of its own has them: the first one reached."
+  [g roots]
+  (let [vars? (seq (:vars g))
+        st (:states g)
+        node (fn [{:keys [step value vars]}]
+               (if vars? (var-node step value vars) (if (keyword? step) [::end step value] [step value])))
+        on (fn [ps {:keys [vars]}] (if vars? (with-vars-at ps vars) ps))
+        ids (reached-ids g roots)
+        first-of (reduce (fn [m i] (let [n (node (nth st i))] (if (contains? m n) m (assoc m n i)))) {} ids)
+        moves (fn [i] (let [mv (nth (:moves g) i)]
+                        (if (= :stuck mv)
+                          []
+                          (mapv (fn [{:keys [to ps]}]
+                                  (let [w (nth st to)]
+                                    (move-node (:step (nth st i)) {:ps (on ps w) :to (node w)})))
+                                mv))))]
+    {:order (vec (distinct (map #(node (nth st %)) ids)))
+     :succ (into {} (for [[n i] first-of :when (some? (nth (:moves g) i))] [n (moves i)]))
+     :node #(node (nth st %))
+     :at (fn [i] (let [{:keys [step value] :as w} (nth st i)]
+                   (first (on [(if (keyword? step) {:kind :end :out step :v value} {:kind :step :step step :v value})] w))))}))
+
+(defn shared-graph
+  "The state graph from x (as state-graph gives it) that the model check of spec-ns's
+  spec e found, when e asks for one, its search saw every reachable state, x is one of
+  its inputs, and the code it ran is the code fs and the target hold now (and a nested
+  spec's run had the same depth); else nil.  Its nodes are the model check's states
+  reached from x, each move of the search kept, so however many there are the graph is
+  complete."
+  [spec-ns e x depth fs]
+  (when (mc/declared? e)
+    (let [g (mc/search spec-ns e)
+          complete? (not (or (:refused g) (mc/bound g) (= :found (get-in g [:termination :kind]))))]
+      (when (and complete? (:moves g) (same-code? e g depth fs))
+        (let [k (ms/state-key x)]
+          (when-let [root (first (filter #(= k (ms/state-key (:value (nth (:states g) %)))) (:init g)))]
+            (let [{:keys [order succ node at]} (model-graph g [root])]
+              {:init (node root) :order order :succ succ
+               :start-ps [(assoc (at root) :v x)] :shared :model-check})))))))
+
 (defn state-graph
   "Every state a behaviour of spec-ns's graph reaches from x, each step in fs (name ->
   fn) run as that fn: {:init node :order [node ..] (breadth first) :succ {node [{:to
@@ -167,7 +289,7 @@
   (let [m (reduce (fn [m [s f]] (assoc-in m [:steps (symbol s) :run] f))
                   (brun/machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{}) fs)]
     (if (seq (:vars m))
-      {:open "the spec has vars, which the search does not keep in its states"}
+      (var-state-graph spec-ns m x depth)
       (let [init [(:entry m) x]
             moves (fn [s v] (if (= ::end s)
                               []
@@ -283,7 +405,8 @@
         [k' g] @last-graph]
     (if (= k k')
       g
-      (let [g (state-graph spec-ns x depth fs)]
+      (let [g (or (shared-graph spec-ns (get @registry (symbol spec-ns)) x depth fs)
+                  (state-graph spec-ns x depth fs))]
         (reset! last-graph [k g])
         g))))
 
@@ -302,7 +425,9 @@
                   ;; one; none there leaves the property tested within the bound
                   (:open g) (let [v (violation spec-ns g p (fairness e p))]
                               (if (= :violated (:verdict v)) v (assoc v :verdict :bounded :why (:open g))))
-                  :else (violation spec-ns g p (fairness e p)))]
+                  :else (cond-> (violation spec-ns g p (fairness e p))
+                          ;; complete: the model check's search, from this input
+                          (:shared g) (assoc :shared (:shared g))))]
           (when (< (count @searched) 4096) (swap! searched assoc k r))
           r))))
 
@@ -318,9 +443,11 @@
                             :fair (mapv (fn [f] [(:kind f) (:form f)]) (fairness e (property e nm)))}
                      (= :end (:kind (peek (:positions r)))) (assoc :end [(:out (peek (:positions r))) (:v (peek (:positions r)))])
                      ;; the step that breaks an action property: the two states it relates
-                     (:step r) (assoc :breaks (let [[u w] (:step r)] {:before (action/value-of u) :after (action/value-of w)})))
+                     (:step r) (assoc :breaks (let [[u w] (:step r)]
+                                                (cond-> {:before (action/value-of u) :after (action/value-of w)}
+                                                  (action/vars-of u) (assoc :vars {:before (action/vars-of u) :after (action/vars-of w)})))))
                    (trace/states-of (:positions r))
-                   {:loop (:loop r)}))))
+                   {:loop (:loop r) :vars (mapv first (:behaviour-vars e))}))))
 
 (defn holds-from?
   "In a law: does every fair behaviour of spec-ns's graph from x meet property nm?

@@ -10,6 +10,10 @@
 
   A step of the search's graph that breaks [A]_v is a violation, shown as the run to
   it; a search a bound cut leaves the property tested by the state search alone.
+
+  With vars a state of R is its value and the vars, and A and the view read the vars
+  before the step (the law's binders, or the vars the first step starts with) and after
+  it, as the induction's laws do (writ.spec.action-proof).
   Without a model check the property's proof is the induction's
   (writ.spec.action-proof)."
   (:require [clojure.string :as str]
@@ -42,10 +46,15 @@
         at (fn [pos drop?] (mc/r-at e g pos chunk drop? vs0))
         target (fn [pos] (at pos (= pos first-step)))
         f (:formula p)
+        ;; the vars before the step: the law's binders over a block of R, or those the
+        ;; first step starts with in its law over every input
+        pre-of (fn [how] (when vs0 (if (= :scan how) (list 'quote vs0) (ap/vars-map e))))
         J-of (fn [tr how]
                (fn [pos] (vec (concat (when-let [m (mc/member-pred e (:R (target pos)) (= pos first-step) vs0 how)] [m])
                                       (when (= pos (:to tr))
-                                        [(list 'fn '[s__act] (ap/ok-form f (:from tr) (:to tr) 's__act))])))))
+                                        [(if vs0
+                                           (list 'fn '[s__act v__act] (ap/ok-form f (:from tr) (:to tr) 's__act (pre-of how) 'v__act))
+                                           (list 'fn '[s__act] (ap/ok-form f (:from tr) (:to tr) 's__act)))])))))
         k {:ctx ctx :inv {:name (:name p)} :g g :chunk chunk :vs0 vs0 :at at :target target
            :kws (map (comp keyword str first) (bvars/declared e))
            :law (fn [tr suffix prop explain]
@@ -79,7 +88,7 @@
 
 ;; --- a step of the search that breaks it -------------------------------------------------------
 
-(defn- node [{:keys [step value]}] [step value])
+(defn- node [{:keys [step value vars]}] (action/node step value vars))
 
 (defn bad-step-trace
   "The run of graph g to the first step (in the order of g's edges) that breaks action
@@ -88,15 +97,18 @@
   (let [ok? (action/step-ok-fn (:formula p) #(brun/pred-fn (symbol spec-ns) %))
         st #(nth (:states g) %)]
     (when-let [{:keys [from to label]} (first (filter #(not (ok? (node (st (:from %))) (node (st (:to %))))) (:edges g)))]
-      (let [{s :step v :value} (st to)
-            mv (cond-> {:kind :outcome :step (:step label) :v v}
-                 (:env label) (assoc :outcome (:event label) :env true)
-                 (not (:env label)) (assoc :outcome (:outcome label))
-                 (:with label) (assoc :with (:with label)))
-            arrive (if (keyword? s) {:kind :end :out s :v v} {:kind :step :step s :v v})]
+      (let [{s :step v :value vs :vars} (st to)
+            ;; the vars after the step, on the two positions it adds, by name
+            on (fn [m] (into m (for [[k x] vs] [(symbol (name k)) x])))
+            mv (on (cond-> {:kind :outcome :step (:step label) :v v}
+                     (:env label) (assoc :outcome (:event label) :env true)
+                     (not (:env label)) (assoc :outcome (:outcome label))
+                     (:with label) (assoc :with (:with label))))
+            arrive (on (if (keyword? s) {:kind :end :out s :v v} {:kind :step :step s :v v}))]
         (trace/trace {:source :model-check :kind :violation :spec (symbol spec-ns) :reachable true
                       :property (:name p) :states (count (:states g))
-                      :breaks {:before (:value (st from)) :after v}}
+                      :breaks (cond-> {:before (:value (st from)) :after v}
+                                (seq (:vars g)) (assoc :vars {:before (:vars (st from)) :after (:vars (st to))}))}
                      (trace/states-of (conj ((:path g) from) mv arrive))
                      {:vars (:vars g)})))))
 
