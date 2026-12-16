@@ -124,7 +124,7 @@
   {:path "src/writ/prove/symbolic/evaluate.clj"
    :sha256 "0e1538848dc5675323ac106aff4e57110c770555ad08d628f8c850ba94d64f44"}
   {:path "src/writ/prove/symbolic/fns.clj"
-   :sha256 "5ad83855383e026aad5901ae40847fd0d7224c8f5c84642be30ad55996be99db"}
+   :sha256 "0d2fffd9761afd79dde7fcbcec983dbd63431e2550603f4296b1440c79024e18"}
   {:path "src/writ/prove/symbolic/value.clj"
    :sha256 "2671451c5bc5c9c54b486fa5a62de8c7085e7e7343b20bc4e0b8774a8ae4e3f3"}
   {:path "src/writ/prove/term.clj"

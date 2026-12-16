@@ -869,45 +869,64 @@
   is read as each slice that fits: n elements have (n+1)(n+2)/2."
   6)
 
+(defn- slice-fits
+  "The formula for 'subvec at i up to j fits n elements'."
+  [i j n]
+  [:and [:<= 0 i] [:<= i j] [:<= j n]])
+
+(defn- sliced
+  "v where subvec at i up to j fits n elements; a throw where it does not."
+  [st i j n v]
+  (let [ok (slice-fits i j n)]
+    (record-throw! st [:not ok])
+    (merge-values st (define! st :bool ok) v :bottom)))
+
+(defn- seqv-subvec
+  "subvec of a vector of unknown length x: a slice of its base, when the
+  elements conj'd after it are all dropped, or x whole."
+  [st x i j]
+  (let [{:keys [off len sfx]} (:seqv x)
+        n (seq-count x)
+        ok (slice-fits i j n)]
+    (cond
+      (and (empty? sfx) (= 0 i) (= len j)) (sliced st i j n x)
+      (or (empty? sfx) (forced? st [:or [:not ok] [:<= j len]]))
+      (sliced st i j n {:seqv (assoc (:seqv x) :off (fold [:+ off i]) :len (fold [:- j i]) :sfx [])})
+      (or (and (= 0 i) (= n j)) (forced? st [:or [:not ok] [:and [:= i 0] [:= j n]]])) (sliced st i j n x)
+      :else (give-up! "a subvec of a vector of unknown length that keeps part of what was conj'd after it"))))
+
+(defn- known-subvec
+  "subvec of a vector of known elements es; at indexes not known, one
+  slice per pair of them that fits, each where i and j are those, and a
+  throw where none is."
+  [st es i j]
+  (let [n (count es)]
+    (cond
+      (and (integer? i) (integer? j))
+      (if (<= 0 i j n) {:vec (subvec es i j) :kind :vector} (throws!))
+      (<= n max-known-slices)
+      (do (record-throw! st [:not (slice-fits i j n)])
+          (union-of st (for [a (range (inc n)) b (range a (inc n))]
+                         [(define! st :bool [:and [:= i a] [:= j b]]) {:vec (subvec es a b) :kind :vector}])))
+      :else (give-up! "a subvec of a long vector of known elements at an index not known"))))
+
+(defn- no-vector?
+  "Is x a list or seq, nil, a set, a map or a scalar: no vector?"
+  [x]
+  (boolean (or (and (or (:vec x) (:seqv x)) (= :seq (:kind (or (:seqv x) x))))
+               (:nil x) (:set x) (:map x) (:amap x) (:mmap x) (:fn x)
+               (contains? x :int) (contains? x :bool) (contains? x :const))))
+
 (defn- subvec-value
   "(subvec x i j) of a value x, i and j integer terms: the elements of a
-  vector from i up to j, which throws unless 0 <= i <= j <= its count.
-  Of a vector of unknown length, a slice of its base, when the elements
-  conj'd after it are all kept or all dropped; of other than a vector,
-  Clojure throws."
+  vector from i up to j, which throws unless 0 <= i <= j <= its count; of
+  other than a vector, Clojure throws."
   [st x i j]
-  (let [vector-kind? (fn [k] (= :vector k))
-        ok (fn [n] [:and [:<= 0 i] [:<= i j] [:<= j n]])
-        sliced (fn [n v] (record-throw! st [:not (ok n)]) (merge-values st (define! st :bool (ok n)) v :bottom))]
-    (cond
-      (and (:seqv x) (vector-kind? (:kind (:seqv x))))
-      (let [{:keys [off len sfx]} (:seqv x)
-            n (seq-count x)]
-        (cond
-          ;; the whole of it
-          (and (empty? sfx) (= 0 i) (= len j)) (sliced n x)
-          (or (empty? sfx) (forced? st [:or [:not (ok n)] [:<= j len]]))
-          (sliced n {:seqv (assoc (:seqv x) :off (fold [:+ off i]) :len (fold [:- j i]) :sfx [])})
-          (or (and (= 0 i) (= n j)) (forced? st [:or [:not (ok n)] [:and [:= i 0] [:= j n]]])) (sliced n x)
-          :else (give-up! "a subvec of a vector of unknown length that keeps part of what was conj'd after it")))
-      (and (:vec x) (vector-kind? (:kind x)))
-      (let [es (:vec x) n (count es)]
-        (cond
-          (and (integer? i) (integer? j))
-          (if (<= 0 i j n) {:vec (subvec es i j) :kind :vector} (throws!))
-          ;; indexes not known: one slice per pair of them that fits, each
-          ;; where i and j are those, and a throw where none is
-          (<= n max-known-slices)
-          (do (record-throw! st [:not (ok n)])
-              (union-of st (for [a (range (inc n)) b (range a (inc n))]
-                             [(define! st :bool [:and [:= i a] [:= j b]]) {:vec (subvec es a b) :kind :vector}])))
-          :else (give-up! "a subvec of a long vector of known elements at an index not known")))
-      ;; a list or seq, nil, a set, a map or a scalar is no vector
-      (or (and (or (:vec x) (:seqv x)) (= :seq (:kind (or (:seqv x) x))))
-          (:nil x) (:set x) (:map x) (:amap x) (:mmap x) (:fn x)
-          (contains? x :int) (contains? x :bool) (contains? x :const))
-      (throws!)
-      :else (give-up! "a subvec of a value not known to be a vector or not"))))
+  (cond
+    (and (:seqv x) (= :vector (:kind (:seqv x)))) (seqv-subvec st x i j)
+    (and (:vec x) (= :vector (:kind x))) (known-subvec st (:vec x) i j)
+    (no-vector? x) (throws!)
+    :else (give-up! "a subvec of a value not known to be a vector or not")))
 
 (defn- core-subvec [st _ [a b c :as args]]
   (when-not (<= 2 (count args) 3) (throws!))
