@@ -65,11 +65,11 @@
 
 ;; --- the session ------------------------------------------------------------------------
 
-(def ansatz-env
+(def ^:dynamic ansatz-env
   "The current environment, as an atom (writ.lean.state/lean-env)."
   state/lean-env)
 
-(def structure-registry ingest/structure-registry)
+(def ^:dynamic structure-registry ingest/structure-registry)
 
 (clojure.core/defn init!
   "Make env (default: writ's Init, admitted by the kernel, with Lean's bundled Init
@@ -96,6 +96,49 @@
   "The current env's instance table."
   []
   (or (some-> @ansatz-env (env/get-extension :instances nil)) {}))
+
+(def ^:private max-commit-tries
+  "How many times `atomically` runs a build whose commit another thread's change beat."
+  16)
+
+(clojure.core/defn- changed-entries
+  "The entries of map m' not in m, or changed from it."
+  [m m']
+  (into {} (remove (fn [[k v]] (identical? v (get m k ::none)))) m'))
+
+(clojure.core/defn atomically
+  "Run f, a build of several declarations, on a private copy of the session (its env and
+  structure registry) and commit the copy at once when f returns, as a Lean command adds its
+  declarations to the env it returns only when it succeeds: when f throws, the session is left
+  as it was, none of f's declarations in it. The env is persistent, so the copy costs nothing.
+
+  The commit is a compare-and-set of the session's env against the one f started from. When
+  another thread changed the session meanwhile, f runs again on the changed env, so a commit
+  never drops a declaration made alongside it; restoring a saved env on failure would. A build
+  inside a build stages on the outer one's copy and commits with it. Returns f's value."
+  [f]
+  (let [session state/lean-env
+        structs ingest/structure-registry]
+    (loop [tries 1]
+      (let [base @session
+            structs-base @structs
+            staged (atom base)
+            staged-structs (atom structs-base)
+            v (binding [state/lean-env staged
+                        ansatz-env staged
+                        ingest/structure-registry staged-structs
+                        structure-registry staged-structs]
+                (f))]
+        (cond
+          (compare-and-set! session base @staged)
+          (do (swap! structs merge (changed-entries structs-base @staged-structs))
+              v)
+
+          (< tries max-commit-tries) (recur (inc tries))
+
+          :else
+          (throw (ex-info (str "the session changed under a build " max-commit-tries " times; it is not committed")
+                          {:kind :commit-conflict})))))))
 
 (def ^:private session-lock (Object.))
 

@@ -114,12 +114,13 @@
       (let [n (create-ns lean-ns)] (binding [*ns* n] (refer-clojure) (require '[writ.lean.core :as a])) n)))
 
 (defn eval-forms!
-  "Evaluate generated declaration forms quietly, Lean-style, in a namespace of their own."
+  "Evaluate generated declaration forms quietly, Lean-style, in a namespace of their own,
+  as one build (a/atomically): when a form fails, none of the forms' declarations is kept."
   [forms]
   (binding [a/*verbose* false
             config/*clj-surface* false
             *ns* (the-lean-ns)]
-    (doseq [f forms] (eval f))))
+    (a/atomically #(doseq [f forms] (eval f)))))
 
 (defn- declared? [n] (some? (env/lookup (a/env) (name/from-string (str n)))))
 

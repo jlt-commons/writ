@@ -5,5 +5,8 @@
 
   Ported from Ansatz's src/ansatz/state.clj (Apache 2.0).  See NOTICE.")
 
-(defonce ^{:doc "The current environment (a value), or nil."} lean-env (atom nil))
+(defonce ^{:dynamic true
+           :doc "The current environment (a value), or nil.  Dynamic so a build of several
+  declarations can run on a private copy and commit it at once (writ.lean.core/atomically)."}
+  lean-env (atom nil))
 (defonce ^{:doc "The current instance index, or nil."} instance-index (atom nil))
