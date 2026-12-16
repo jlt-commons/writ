@@ -30,8 +30,11 @@
   (fn [v] ...) of the value, (e pred), (or p ..), (and p ..), (not p), or (enabled a).  A
   formula about steps, as quint's `next`, `orKeep` or `mustChange`, is not one of them:
   quint refuses them too, but as fairness and `enabled`; writ states [][A]_v, a formula
-  about every step, as (always-action A :keep v) (writ.spec.action)."
-  (:require [writ.spec.action :as action]))
+  about every step, as (always-action A :keep v) (writ.spec.action), and □◇⟨A⟩_v, a step
+  of A that changes v infinitely often, as (infinitely-often (must-change A v))
+  (writ.spec.action-live)."
+  (:require [writ.spec.action :as action]
+            [writ.spec.action-live :as action-live]))
 
 (def kinds #{:weak :strong})
 
@@ -122,6 +125,7 @@
   (let [h (when (seq? f) (first f))
         n (when (seq? f) (count f))]
     (cond
+      (action-live/parse f) (action-live/parse f)
       (action/parse f parse-pred) (action/parse f parse-pred)
       (parse-nested f) (parse-nested f)
       (and (= 'eventually h) (= 2 n)) {:kind :eventually :q (parse-pred f (second f))}
@@ -132,7 +136,8 @@
       (and (= 'always h) (= 2 n)) {:kind :always :q (parse-pred f (second f))}
       :else (throw (ex-info (str "`" (pr-str f) "` is no property: (eventually p), (leads-to p q), "
                                  "(infinitely-often p), (always (eventually p)), (always p), (always (=> p (always q))), "
-                                 "(eventually (always p)), (leads-to (infinitely-often r) q) or (always-action A :keep v)")
+                                 "(eventually (always p)), (leads-to (infinitely-often r) q), (always-action A :keep v) "
+                                 "or (infinitely-often (must-change A v))")
                             {::bad f})))))
 
 (def option-keys #{:fair :rank :within :via :invariant})
@@ -145,11 +150,18 @@
   (when (and (contains? o :fair) (not (and (vector? (:fair o)) (every? #(and (vector? %) (= 2 (count %))) (:fair o)))))
     (throw (ex-info (str "`temporal " nm "` takes :fair as a vector of [kind action], [[:weak tick]], had " (pr-str (:fair o))) {::bad (:fair o)}))))
 
+(def ranked
+  "The kinds of property a rank proves: a leads-to, eventually or infinitely-often (the
+  last two also under a ◇□[A]_v premise), and □◇⟨A⟩_v."
+  #{:eventually :leads-to :infinitely-often :action-eventually :action-infinitely-often :action-recurrent})
+
 (defn- check-rank-options!
   "Throws when temporal nm's rank options o do not fit its parsed formula p."
   [nm formula p o]
-  (when (and (some o [:rank :within :via]) (not (contains? #{:eventually :leads-to :infinitely-often} (:kind p))))
+  (when (and (some o [:rank :within :via]) (not (contains? ranked (:kind p))))
     (throw (ex-info (str "`temporal " nm "` is no leads-to, eventually or infinitely-often, which a rank proves") {::bad formula})))
+  (when (and (contains? o :within) (= :action-recurrent (:kind p)))
+    (throw (ex-info (str "`temporal " nm "` gives :within, a region of states, to □◇⟨A⟩_v, whose rank ranges over every state") {::bad (:within o)})))
   (when (and (contains? o :within) (not (contains? o :rank)))
     (throw (ex-info (str "`temporal " nm "` gives :within, the region a rank stays in, without :rank") {::bad (:within o)})))
   (when (and (contains? o :invariant) (not (contains? o :rank)) (not= :always-action (:kind p)))

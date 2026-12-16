@@ -124,6 +124,12 @@
   induction, a `keep:` and an `act:` law per transition, or by a model check's
   reachable set, and the kernel checks the composition (`writ.lean.action`).
   `(=> (eventually (always-action ..)) (eventually p))` is searched too.
+- `(infinitely-often (must-change A v))` states `[]<><<A>>_v`, quint's
+  `always(eventually(A.mustChange(v)))`. The search looks for a fair lasso
+  whose loop takes no `<<A>>_v` step, over the model check's graph too when the
+  spec has one. A `:rank` proves it, and proves the `◇□[A]_v` premise forms,
+  their step obligations taken only over steps that meet `[A]_v`; the kernel
+  checks both compositions (`writ.lean.action-live`).
 
 ### Running and recording
 

@@ -51,7 +51,8 @@
     action-non-null-spec [{:value :none} stays-non-null :holds frozen-once-set-violated :violated]
     action-client-queue-spec [{:curr "c1" :queue {"c1" 2 "c2" 2}} sticky-client :holds]
     action-client-queue-impatient-spec [{:curr "c1" :queue {"c1" 2 "c2" 2}} sticky-client :violated]
-    action-notes-spec [{:x 0 :safe true} rare-world-resilient :holds rare-world-resilient-violated :violated]})
+    action-notes-spec [{:x 0 :safe true} rare-world-resilient :holds rare-world-resilient-violated :violated
+                     machine-infinitely-often :holds machine-infinitely-often-violated :violated]})
 
 (deftest action-properties-qnt
   (doseq [[m [x & pvs]] action-properties
