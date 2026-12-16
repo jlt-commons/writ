@@ -73,3 +73,15 @@
     (is (not (proved-total? '(forall [v (Vec Int)] (forall [x Int] (vector? (subvec (conj v x) 0 (+ 2 (count v)))))))))
     (is (proved-total? '(forall [i (Or 0 2)] (vector? (subvec [7 8] i)))))
     (is (not (proved-total? '(forall [i (Or 0 3)] (vector? (subvec [7 8] i))))))))
+
+(deftest a-map-literal-against-a-record
+  ;; writ-c7d.59: equal maps agree at the keys both name, though the record may hold others
+  (is (proved? '(forall [in {:x (Or 0 1 2) :safe Bool}]
+                  (not (= (hash-map :x (mod (inc (get in :x)) 3) :safe true) in)))))
+  (is (proved? '(forall [in {:x Int}] (=> (= {:x 1} in) (= 1 (:x in))))))
+  (is (proved? '(forall [in {:x Int :y (Opt Int)}] (=> (= {:x 1} in) (nil? (:y in))))))
+  (testing "and may be equal by the keys the record does not name"
+    (is (not (proved? '(forall [in {:x Int}] (not (= {:x 1 :y 2} in))))))
+    (is (not (proved? '(forall [in {:x Int}] (not (= {:x 1} in))))))
+    (is (not (proved? '(forall [in {:x (Or 0 1 2) :safe Bool}]
+                         (not (= (hash-map :x (get in :x) :safe true) in))))))))
