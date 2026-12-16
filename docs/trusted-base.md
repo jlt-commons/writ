@@ -679,7 +679,11 @@ entry, and `:require` is judged on writ's status alone. What a
   (`laws/closed-record`: the conjunct names exactly the record's keys) does
   the law route read the record closed, `(open* m nil)`, the named entries
   alone, still in a `vumap`; the conjunct is then true of every case and is
-  left out, the rest of the predicate stays a hypothesis.
+  left out, the rest of the predicate stays a hypothesis. The tester agrees:
+  a law's draws (`writ.spec.laws`, `writ.spec.gen/*other-keys*`) now and then
+  give a record, a refined one and a record-type's included, the key
+  `:writ.spec/other`, unless that takes the value out of its refinement (a
+  Closed one), so a law that holds only of closed records fails there too.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the
