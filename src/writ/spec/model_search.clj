@@ -38,8 +38,8 @@
   the step's code or an event.  Veil's state constraints and depth bound are
   writ.spec.state-search's.  New, with no quint counterpart: a state carries the vars, set
   before the step's code runs and read after it, and states are told apart by `state-key`,
-  which keeps what Clojure's = forgets (a vector from a list, a map's order of entries),
-  so no two states the code could tell apart are merged."
+  which keeps what Clojure's = forgets (a vector from a list, 1 from 1.0, a sorted map from
+  a hash map) but not the iteration order of an unsorted map or set."
   (:require [writ.spec.behaviour-induction :as ind]
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-run :as brun]
@@ -51,23 +51,52 @@
 
 ;; --- telling states apart --------------------------------------------------------------------
 
+(defn- key-rank
+  "Where a key's kind sorts among the others, so keys of mixed kinds have one order."
+  [k]
+  (cond (nil? k) 0 (boolean? k) 1 (number? k) 2 (char? k) 3 (string? k) 4
+        (keyword? k) 5 (symbol? k) 6 (vector? k) 7 :else 8))
+
+(defn- key-compare
+  "A total order on state keys: by kind, then by value, a vector item by item."
+  [a b]
+  (let [ra (key-rank a) rb (key-rank b)]
+    (cond
+      (not= ra rb) (compare ra rb)
+      (= 7 ra) (loop [i 0]
+                 (cond (= i (count a)) (compare (count a) (count b))
+                       (= i (count b)) 1
+                       :else (let [c (key-compare (nth a i) (nth b i))]
+                               (if (zero? c) (recur (inc i)) c))))
+      (= 8 ra) (let [c (compare (str (type a)) (str (type b)))]
+                 (if (zero? c) (compare (pr-str a) (pr-str b)) c))
+      :else (compare a b))))
+
+(defn- in-key-order
+  "Keys xs of a collection's items, sorted: the collection's order is not part of the key."
+  [xs]
+  (vec (sort key-compare xs)))
+
 (defn state-key
-  "A key of value x that tells apart what the code could: each collection tagged with its
-  kind (vector, list or seq, map, sorted map, set, sorted set, record type) and its items in
-  the order it gives them, each number with its class.  Two values with one key are the same
-  value to any code."
+  "A key of value x that tells apart what Clojure's = merges and code could see: each
+  collection tagged with its kind (vector, list or seq, map, sorted map, set, sorted set,
+  record type), each number with its class.  A vector's, a seq's and a sorted collection's
+  items are kept in their order; an unsorted map's or set's are not, as their iteration
+  order is not the value's: two = maps are one state whatever order they iterate in.  Jolt
+  can even give one map literal back in another order later in a run (writ-r5m)."
   [x]
-  (cond
-    (record? x) [:record (str (type x)) (mapv (fn [[k v]] [(state-key k) (state-key v)]) x)]
-    (map? x) [(if (sorted? x) :sorted-map :map) (mapv (fn [[k v]] [(state-key k) (state-key v)]) x)]
-    (set? x) [(if (sorted? x) :sorted-set :set) (mapv state-key x)]
-    (vector? x) [:vector (mapv state-key x)]
-    (seq? x) [:seq (mapv state-key x)]
-    ;; a long, the common number, stands for itself; another number is tagged with its
-    ;; class, so 1 and 1.0 stay apart
-    (instance? Long x) x
-    (number? x) [(str (class x)) x]
-    :else x))
+  (let [entries (fn [m] (mapv (fn [[k v]] [(state-key k) (state-key v)]) m))]
+    (cond
+      (record? x) [:record (str (type x)) (in-key-order (entries x))]
+      (map? x) (if (sorted? x) [:sorted-map (entries x)] [:map (in-key-order (entries x))])
+      (set? x) (if (sorted? x) [:sorted-set (mapv state-key x)] [:set (in-key-order (map state-key x))])
+      (vector? x) [:vector (mapv state-key x)]
+      (seq? x) [:seq (mapv state-key x)]
+      ;; a long, the common number, stands for itself; another number is tagged with its
+      ;; class, so 1 and 1.0 stay apart
+      (instance? Long x) x
+      (number? x) [(str (class x)) x]
+      :else x)))
 
 ;; --- the initial states ----------------------------------------------------------------------
 

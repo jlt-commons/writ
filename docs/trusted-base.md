@@ -142,11 +142,18 @@ The manifest covers these parts of an end-to-end code claim:
   build (`eval-forms!` there and in `writ.lean.clj-model`, through
   `writ.lean.core/atomically`): when one fails none is kept, so a theorem
   is never checked against a system left half built by an earlier attempt.
+  The session the kernel checks laws in (`writ.lean.clj-model.laws/
+  ensure-session!`) is built the same way: the model, its codecs and the
+  lemma library go in together or not at all, so a failed install is never
+  taken for a ready session.
   A spec that declares `model-check` proves its invariants by
   `writ.spec.model-check` instead. For the model check the search
   (`writ.spec.model-search` over `writ.spec.state-search`) is untrusted,
   like proof search: it only proposes R, the states it reached per
-  position. `writ.spec.state-search` is pinned all the same, as
+  position. It tells states apart by `state-key`, which keeps what `=`
+  forgets (a vector from a list, 1 from 1.0, a sorted map from a hash map)
+  but not the iteration order of an unsorted map or set, the same states
+  the certificate's `=` membership test (`writ.spec.model-states`) sees. `writ.spec.state-search` is pinned all the same, as
   `writ.spec.liveness` builds its state graph with it (`state-graph`, with
   `:all-moves?`, its moves per state in turn), and a successor it missed
   would let a broken temporal property pass as tested. The certificate is
