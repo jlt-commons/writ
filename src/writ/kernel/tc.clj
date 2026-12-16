@@ -315,6 +315,7 @@
       (finally (pop-locals! tc @ids)))))
 
 (defn- infer* [tc x infer-only?]
+  (r/check-system!)
   (when (pos? (e/loose-range x))
     (throw (kernel-error :loose-bvar "the type checker does not take terms with loose bound variables" {:expr x})))
   (let [cache (if infer-only? (:infer-only-cache tc) (:infer-cache tc))]

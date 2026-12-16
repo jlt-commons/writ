@@ -14,7 +14,12 @@
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.split :as split]
+            [writ.lean.config :as config]
+            [writ.lean.core :as a]
             [writ.lean.env :as env]
+            [writ.lean.name :as name]
+            [writ.lean.reachable :as rch]
+            [writ.lean.state :as state]
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec-demo.kernel-consts]
@@ -24,6 +29,7 @@
             [writ.spec-demo.kernel-trees]
             [writ.spec-demo.kernel-throws]
             [writ.spec-demo.kernel-unreadable]
+            [writ.spec-demo.ewd840-open]
             [writ.spec-demo.ref]))
 
 (use-fixtures :once core-support/isolated-session)
@@ -260,6 +266,126 @@
       (is (= [:not-checked :script-failed] [(:kernel r) (:reason r)]) (pr-str r))
       (is (re-find #"recursive data" (str (:detail r))))
       (is (< (:ms r) 30000)))))
+
+(def ^:private tree-tenv {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}})
+
+(deftest recursion-over-a-recursive-data-value-stops-at-its-budget
+  (testing "the script run on a recursive data value, its refusal skipped (writ-ofz: it unfolded
+            the encoding past a 60 s budget until the heap ran out): it stops at the budget,
+            not checked, and leaves no declaration behind"
+    (kl/ensure-session!)
+    (let [before @state/lean-env
+          r (with-redefs-fn {#'kl/refuse-recursive-data! (fn [_] nil)}
+              #(kl/check-law K 'depth (list 'forall '[t Tree] '(<= 0 (writ.spec-demo.kernel-trees/depth t)))
+                             tree-tenv {:budget-ms 2000}))]
+      (is (= :not-checked (:kernel r)) (pr-str r))
+      (is (= :budget (:reason r)) (pr-str r))
+      (is (< (:ms r) 4000) (pr-str r))
+      (is (identical? before @state/lean-env) "a check stopped by its budget adds nothing"))))
+
+(deftest a-failure-after-work-off-the-clock-is-not-the-budget
+  (testing "work off the clock moves the deadline on: a law that fails after it, inside its
+            budget once that work is not charged, fails for its own reason, not :budget"
+    (kl/ensure-session!)
+    (let [r (with-redefs-fn {#'split/check-split-conforms!
+                             (fn [& _]
+                               (config/off-the-clock #(Thread/sleep 1500))
+                               (throw (ex-info "the decision failed" {})))
+                             #'writ.lean.clj-model.boundary/prove-conforms!
+                             (fn [& _] (throw (ex-info "the script failed" {})))}
+              #(kl/check-law K 'law '(forall [x Int] (= x x)) {} {:budget-ms 1000}))]
+      (is (= :not-checked (:kernel r)) (pr-str r))
+      (is (not= :budget (:reason r)) (pr-str r)))))
+
+(defn- declared? [s] (some? (env/lookup @state/lean-env (name/from-string s))))
+
+(defn- law-alongside-build
+  "Run law (a fn) over the tree depth, its script's refusal of recursive data skipped, and
+   build (a fn) on a thread of its own while the law is half way: its model declared, its
+   script not yet run. [the law's outcome, the build's (:ok or the exception), the law model's
+   name, was it declared where the law ran]."
+  [law build]
+  (let [midway (promise)
+        done (promise)
+        seen (atom nil)
+        fb (future (try (deref midway 60000 nil) (build) :ok
+                        (catch Throwable t t)
+                        (finally (deliver done true))))
+        r (with-redefs-fn {#'kl/refuse-recursive-data!
+                           (fn [n]
+                             (when-not @seen (reset! seen [(str n ".clj") (declared? (str n ".clj"))]))
+                             (deliver midway true)
+                             (deref done 60000 nil)
+                             nil)}
+            law)]
+    (into [r @fb] @seen)))
+
+(def ^:private depth-law (list 'forall '[t Tree] '(<= 0 (writ.spec-demo.kernel-trees/depth t))))
+
+(deftest a-law-stopped-by-its-budget-keeps-a-build-made-alongside-it
+  (testing "a system build commits while a law runs, and the law then runs out of time: the
+            build's declarations stay in the session, the law's do not (a law's declarations
+            commit only when it is checked, writ.lean.core/atomically)"
+    (kl/ensure-session!)
+    (let [[r b model inside?] (law-alongside-build
+                               #(kl/check-law K 'depth depth-law tree-tenv {:budget-ms 2000})
+                               #(rch/eval-forms! '[(a/defn LawAlong.b1 [] Nat 1)]))]
+      (is (= [:not-checked :budget] [(:kernel r) (:reason r)]) (pr-str r))
+      (is (= :ok b))
+      (is inside? "the law's model was declared where the law ran")
+      (is (declared? "LawAlong.b1") "the build's declaration stays")
+      (is (not (declared? model)) "the law's does not")))
+  (testing "check-laws runs in a session of its own: a build made alongside it stays, and none
+            of its laws' declarations reaches the session"
+    (kl/ensure-session!)
+    (let [[out b model inside?] (law-alongside-build
+                                 #(kl/check-laws K [{:law 'depth :prop depth-law :status :proved}]
+                                                 tree-tenv {:budget-ms 2000})
+                                 #(rch/eval-forms! '[(a/defn LawAlong.b2 [] Nat 1)]))]
+      (is (= :not-checked (get-in out [:results 0 :kernel :status])) (pr-str out))
+      (is (= :ok b))
+      (is inside?)
+      (is (declared? "LawAlong.b2") "the build's declaration stays")
+      (is (not (declared? model)) "the check's does not"))))
+
+(deftest a-decision-stopped-by-the-budget-does-not-start-the-script
+  (testing "the split runs out of time: the law is :budget, and the script, which would build
+            the model's lemmas off the clock first, is not run (it ran 10 s past a 5 s budget)"
+    (kl/ensure-session!)
+    (let [scripts (atom 0)
+          r (with-redefs-fn {#'split/check-split-conforms!
+                             (fn [& _] (throw (ex-info "the proof's time budget ran out" {:kind :writ.lean/budget})))
+                             #'writ.lean.clj-model.boundary/prove-conforms!
+                             (fn [& _] (swap! scripts inc) nil)}
+              #(check 'law '(forall [x Int] (= x x))))]
+      (is (= [:not-checked :budget] [(:kernel r) (:reason r)]) (pr-str r))
+      (is (zero? @scripts)))))
+
+(deftest every-law-over-an-open-record-stops-at-its-budget
+  ;; ewd840's rank proof over an open record of states (writ.spec-demo.ewd840-open): its laws
+  ;; grind to the budget; at 5 s one ran 80 s, a kernel check and the script's fallback past
+  ;; it. A law's time less its work off the clock (the model's lemmas, made once for every
+  ;; law, not charged to it) stays under twice the budget, and none is checked past it.
+  (let [budget-ms 3000
+        off (atom 0)
+        seen (atom [])
+        clock config/off-the-clock
+        check-law kl/check-law]
+    (with-redefs-fn {#'config/off-the-clock
+                     (fn [f] (let [t0 (System/nanoTime)]
+                               (try (clock f)
+                                    (finally (swap! off + (quot (- (System/nanoTime) t0) 1000000))))))
+                     #'kl/check-law
+                     (fn [& args]
+                       (reset! off 0)
+                       (let [o (apply check-law args)]
+                         (swap! seen conj [(second args) (:kernel o) (:reason o) (- (:ms o) @off)])
+                         o))}
+      #(spec/check 'writ.spec-demo.ewd840-open
+                   {:seed 42 :adequacy false :cache false :kernel {:budget-ms budget-ms}}))
+    (is (< 5 (count @seen)))
+    (doseq [[law kernel reason charged] @seen]
+      (is (< charged (* 2 budget-ms)) (pr-str [law kernel reason charged])))))
 
 (def ^:private RL 'writ.spec-demo.kernel-rec-lit)
 (defn- rl [s] (symbol (str RL) (str s)))

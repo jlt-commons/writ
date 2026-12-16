@@ -2182,6 +2182,14 @@
 ;; Tactic combinators — Lean 4: try, <|>, repeat, all_goals
 ;; ============================================================
 
+(defn- runtime-ex!
+  "Rethrow e when it is the time budget running out: Lean's try, <|>, first and repeat catch a
+   tactic's failure but not a runtime exception (Core.tryCatch leaves maxHeartbeats to
+   tryCatchRuntimeEx), so a search past its budget stops instead of trying the next
+   alternative."
+  [e]
+  (when (config/budget-error? e) (throw e)))
+
 (defn try-tac
   "Try a tactic; if it fails, return the proof state unchanged.
    Lean 4: try tac.
@@ -2189,7 +2197,7 @@
   [ps tac-fn]
   (try
     (tac-fn ps)
-    (catch Exception _ ps)))
+    (catch Exception e (runtime-ex! e) ps)))
 
 (defn or-else
   "Try first tactic; if it fails, try second.
@@ -2197,7 +2205,8 @@
   [ps tac1 tac2]
   (try
     (tac1 ps)
-    (catch Exception _
+    (catch Exception e
+      (runtime-ex! e)
       (tac2 ps))))
 
 (defn first-tac
@@ -2209,7 +2218,7 @@
       (if (empty? remaining)
         (tactic-error! "first: all tactics failed" {})
         (let [tac (first remaining)]
-          (if-let [result (try (tac ps) (catch Exception _ nil))]
+          (if-let [result (try (tac ps) (catch Exception e (runtime-ex! e) nil))]
             result
             (recur (rest remaining))))))))
 
@@ -2220,7 +2229,7 @@
   ([ps tac-fn max-iters]
    (loop [ps ps n 0]
      (if (>= n max-iters) ps
-         (let [result (try (tac-fn ps) (catch Exception _ nil))]
+         (let [result (try (tac-fn ps) (catch Exception e (runtime-ex! e) nil))]
            (if (and result (not= (:goals result) (:goals ps)))
              (recur result (inc n))
              ps))))))

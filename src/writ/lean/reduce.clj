@@ -312,7 +312,11 @@
         (recur (e/lam-body b) (inc n))
         (reduce e/app (e/instantiate b (subvec args 0 n)) (subvec args n))))))
 
-(defn- check-fuel! []
+(defn- check-fuel!
+  "A step of reduction: a heartbeat (config/check-system!, which polls the deadline), and one
+  of *whnf-fuel* when it is bound."
+  []
+  (config/check-system!)
   (when *whnf-fuel*
     (when (neg? (swap! *whnf-fuel* dec))
       (throw (ex-info "WHNF reduction fuel exhausted" {:cause :fuel-exhausted})))))
