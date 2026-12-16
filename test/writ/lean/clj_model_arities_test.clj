@@ -19,11 +19,23 @@
   (kl/check-law K law prop {} {:budget-ms 600000}))
 
 (defn- records
-  "{[var-name arity-index] record} of the modelled arities of K's fns."
-  []
-  (into {} (for [[[q i] r] (env/get-extension @state/lean-env :clj-model-vars {})
+  "{[var-name arity-index] record} of the modelled arities of K's fns, in env `e` (default the
+   session's)."
+  ([] (records @state/lean-env))
+  ([e]
+   (into {} (for [[[q i] r] (env/get-extension e :clj-model-vars {})
                  :when (and (string? q) (.startsWith ^String q (str K "/")))]
-             [[(symbol (subs q (inc (count (str K))))) i] r])))
+              [[(symbol (subs q (inc (count (str K))))) i] r]))))
+
+(defn- check-seen
+  "check's outcome and the env the law's script started in: a law not checked commits nothing
+   to the session, so what it modelled is seen only there."
+  [law prop]
+  (let [seen (atom nil)
+        refuse @#'kl/refuse-recursive-data!
+        r (with-redefs-fn {#'kl/refuse-recursive-data! (fn [n] (reset! seen @state/lean-env) (refuse n))}
+            #(check law prop))]
+    [r @seen]))
 
 (deftest a-short-arity-calling-a-long-one-is-no-recursion
   (let [r (check 'defaults (list 'forall '[x Int] (list '= (list (f 'clamp) 'x) (list (f 'clamp) 'x 0 10))))]
@@ -49,7 +61,7 @@
       (is (not (re-find #"recursive call is not closed" (str (:detail r)))) (pr-str r)))))
 
 (deftest arities-that-call-each-other-stay-a-recursion
-  (check 'cycle (list 'forall '[n Nat] (list '= 0 (list (f 'countdown) 'n))))
-  (let [rs (records)]
+  (let [[_ e] (check-seen 'cycle (list 'forall '[n Nat] (list '= 0 (list (f 'countdown) 'n))))
+        rs (records e)]
     (is (= [true true] [(:recursive? (rs '[countdown 0])) (:recursive? (rs '[countdown 1]))]) (pr-str rs)))
   (is (= :not-checked (:kernel (check 'cycle-wrong (list 'forall '[n Nat] (list '= 1 (list (f 'countdown) 'n))))))))

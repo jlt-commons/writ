@@ -4,7 +4,8 @@
   "Lean/Elab/Tactic/Omega/OmegaM.lean: the atom table, lookup and transactions, and
   the work/depth budgets that stand in for MetaM heartbeats.
 
-  Ported from Ansatz's src/ansatz/tactic/omega/omega_m.clj (Apache 2.0). See NOTICE.")
+  Ported from Ansatz's src/ansatz/tactic/omega/omega_m.clj (Apache 2.0). See NOTICE."
+  (:require [writ.lean.config :as config]))
 
 (defn mk-state []
   {:atoms {} :expr->idx {} :idx->expr {} :idx->int-expr {} :next-idx 0 :cache {}})
@@ -49,7 +50,11 @@
   (throw (ex-info (str "Tactic error: omega " (name limit) " budget exhausted (" value ")")
                   {:kind :tactic-error :tactic :omega :limit limit :value value})))
 
-(defn charge! []
+(defn charge!
+  "A unit of omega's work: a heartbeat (config/check-system!, which polls the deadline), and
+  one of *work-limit*."
+  []
+  (config/check-system!)
   (when (and *work* (> (swap! *work* inc) *work-limit*))
     (limit! :work *work-limit*)))
 
