@@ -110,11 +110,12 @@
   (cond
     (nil? v) tnil
     (vector? v) (seq-term (map value->term v) :vector)
-    ;; a map literal is the map built from its entries, in an order fixed by
-    ;; how they print, so the term is always the same
-    (map? v) (into [:call 'hash-map]
-                   (mapcat (fn [[k x]] [(value->term k) (value->term x)])
-                           (sort-by (comp pr-str key) v)))
+    ;; a map is the map built from its entries in the order it holds them:
+    ;; on Jolt a map literal, or one assoc'd onto, keeps them in the order
+    ;; they went in (an array map), and hash-map's are in hash order, so a
+    ;; map's own order is how it was built (writ.prove.rewrite.maps)
+    (map? v) (into [:call (if (instance? clojure.lang.PersistentHashMap v) 'hash-map 'array-map)]
+                   (mapcat (fn [[k x]] [(value->term k) (value->term x)]) v))
     (sequential? v) (seq-term (map value->term v) :seq)
     ;; a set is the set built from its elements, in the order they print
     (set? v) (into [:call 'hash-set] (map value->term (sort-printed v)))

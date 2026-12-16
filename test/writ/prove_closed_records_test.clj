@@ -101,3 +101,19 @@
     (is (= '(defn T? [x] (writ.spec/indexed? :id [] x)) (defn-of '(refine T (Index :id {:id Int})))))
     (is (= '(defn T? [x] true) (defn-of '(refine T {:a Int}))))
     (is (= '(defn T? [s] (pos? (:a s))) (defn-of '(refine T [s {:a Int}] (pos? (:a s))))))))
+
+(deftest a-maps-order-is-how-it-was-built
+  ;; on Jolt a map literal or an assoc'd map keeps its keys in the order they went in (an
+  ;; array map, up to 64 keys), and hash-map's in hash order: the rewriter read both as
+  ;; hash-map, its keys sorted, so two maps of one set of keys were one term, and a law
+  ;; on the order of their keys, false, was proved (found by the ground check over seq
+  ;; ops on assoc'd maps)
+  (is (not (proved? '(forall [x Int] (= (keys (assoc {:a x} "a" nil)) (keys {"a" nil :a x}))))))
+  (is (not (proved? '(forall [x Int] (= (keys {:a x :b 1}) (keys {:b 1 :a x}))))))
+  (is (not (proved? '(forall [x Int] (= (first (keys (assoc (hash-map :a x) "a" nil))) :a)))))
+  (testing "a map is still = to one of the same entries, in any order"
+    (is (proved? '(forall [x Int] (= {:b x :a 1} (assoc {:a 1} :b x)))))
+    (is (proved? '(forall [x Int] (= (keys {:a x :b 1}) (keys (assoc {:a 0 :b 1} :a x))))))
+    (is (proved? '(forall [x Int] (= (dissoc {:a x :b 1 :c 2} :b) {:c 2 :a x}))))
+    (is (proved? '(forall [x Int] (not (= {:a x} {:a x :b 1})))))
+    (is (proved? '(forall [x Int] (= x (get (assoc {:b 1} :a x) :a)))))))

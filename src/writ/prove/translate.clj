@@ -21,7 +21,7 @@
      sort sort-by distinct reverse last butlast take drop str name keyword
      vector? sequential? map? get nil? some?
      keyword? symbol? string? char? boolean?
-     hash-map assoc dissoc merge keys vals get-in assoc-in update update-in
+     hash-map array-map assoc dissoc merge keys vals get-in assoc-in update update-in
      subvec mapv filterv keep remove not-any? range conj number? fn?
      complement comp key val even? odd? map-indexed repeat true? false? merge-with zipmap
      set? disj})
@@ -378,8 +378,11 @@
     ;; prover reads it as any sequence
     :vec (t/seq-term (mapv #(term-of ctx env %) (:items ast)) :vector)
     :set (into [:call 'hash-set] (map #(term-of ctx env %) (:items ast)))
-    :map (into [:call 'hash-map] (mapcat (fn [k v] [(term-of ctx env k) (term-of ctx env v)])
-                                         (:keys ast) (:vals ast)))
+    ;; a map literal keeps its keys in the order written, as on Jolt (an
+    ;; array map), and past 64 of them in hash order
+    :map (into [:call (if (< 64 (count (:keys ast))) 'hash-map 'array-map)]
+               (mapcat (fn [k v] [(term-of ctx env k) (term-of ctx env v)])
+                       (:keys ast) (:vals ast)))
     :case (case-term ctx env ast)
     (outside! (str "`" (name (:op ast)) "`"))))
 

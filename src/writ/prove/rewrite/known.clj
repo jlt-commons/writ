@@ -408,7 +408,7 @@
   truthy whatever it holds.  A lazy one is truthy before it is realised,
   so its elements must not be computed to decide it."
   '#{filter map concat rest cons list vector vec mapcat keep take drop reverse range
-     mapv filterv subvec hash-map hash-set assoc})
+     mapv filterv subvec hash-map array-map hash-set assoc})
 
 (def ^:private number-makers
   "clojure.core fns that return a number or throw: never nil or false."
@@ -516,7 +516,7 @@
   which parts."
   '#{filter remove concat list vector vec cons rest next seq take drop reverse
      sort distinct butlast first second last nth subvec filterv
-     get keys vals hash-map assoc dissoc merge})
+     get keys vals hash-map array-map assoc dissoc merge})
 
 (defn- int-valued?
   "Is term t an integer: int-term? knows it, or it is integer arithmetic,

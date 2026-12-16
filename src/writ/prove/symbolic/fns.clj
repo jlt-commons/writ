@@ -989,7 +989,7 @@
    'list core-list, 'vector core-vector, 'vec core-vec, 'vector? core-vector?,
    'nil? core-nil?, 'keyword? core-const?, 'symbol? core-const?, 'string? core-const?,
    'char? core-const?, 'seq? core-seq?, 'boolean? core-boolean?, 'some? core-some?, 'integer? core-integer?,
-   'fn? core-fn?, 'sequential? core-sequential?, 'map? core-map?, 'hash-map core-hash-map,
+   'fn? core-fn?, 'sequential? core-sequential?, 'map? core-map?, 'hash-map core-hash-map, 'array-map core-hash-map,
    'assoc core-assoc, 'dissoc core-dissoc, 'merge core-merge, 'repeat core-repeat,
    'zipmap core-zipmap, 'merge-with core-merge-with, 'keys core-keys, 'vals core-vals,
    'distinct core-distinct, 'sort-by core-sort-by, 'some core-some, 'every? core-every?,
