@@ -343,8 +343,9 @@
 (defn- closed-record? [d] (= :closed (nth d 2 nil)))
 
 (defn- record-codec
-  "An open record: its fields, then any value whose entries are the record's others
-   (`CljM.restOf`), in a map whose order the model does not claim (`vumap`), as writ reads a
+  "An open record: its fields, then any value whose entries, those whose key is none of the
+   record's (`CljM.dropAll`), are the record's others (`CljM.restOf`), in a map whose order
+   the model does not claim (`vumap`), as writ reads a
    record type (README, Records); the last part of the product is that value, a `CljM.V`. A
    closed one ([:record fields :closed], a refinement of (Closed {...})): its fields alone, in
    a map whose order is not claimed either (code may build it in any order)."
@@ -355,7 +356,8 @@
                                      (assoc c :fty (if opt? (list 'Option (list 'Option (:ty c))) (:ty c)))))
                  fields)
         parts (prod-parts 'x (cond-> (count cs) (not closed?) inc))
-        entries (reduce record-entry (if closed? 'CljM.V.vnil (list 'CljM.restOf (peek parts)))
+        ks (chain-form (map (fn [[k]] (list 'CljM.V.vkw (subs (str k) 1))) fields))
+        entries (reduce record-entry (if closed? 'CljM.V.vnil (list 'CljM.dropAll ks (list 'CljM.restOf (peek parts))))
                         (reverse (map vector fields cs (if closed? parts (pop parts)))))]
     (if closed?
       (define! (prod-type (map :fty cs)) (list 'CljM.V.vumap entries))

@@ -59,12 +59,40 @@
                       ['nine-keys '(forall [m {:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int}, x Int]
                                      (= x (:i (assoc m :i x))))]]]
     (is (= :checked (kernel law prop)) (str law)))
-  (testing "not yet one that reads an optional key the record lacks: the model reads past its named
-            entries, into the others, which it does not know lack that key"
-    (let [r (kl/check-law K 'opt-absent '(forall [m {:a (Opt Int) :b Int}] (= (:b m) (:b (assoc m :a 1)))) {}
-                          {:budget-ms 600000})]
-      (is (= :not-checked (:kernel r)))
-      (is (= :open-record (:reason r))))))
+  (testing "and one that reads or changes an optional key the record lacks: its other entries hold
+            none of its keys (writ.lean.clj-model.open)"
+    (doseq [[law prop] [['opt-absent '(forall [m {:a (Opt Int) :b Int}] (= (:b m) (:b (assoc m :a 1))))]
+                        ['opt-absent-get '(forall [m {:a (Opt Int) :b Int}, x Int] (= x (:a (assoc m :a x))))]
+                        ['opt-absent-twice '(forall [m {:a (Opt Int) :b Int}, x Int] (= x (:a (assoc (assoc m :a 1) :a x))))]
+                        ['opt-absent-read '(forall [m {:a (Opt Int) :b Int}] (or (nil? (:a m)) (int? (:a m))))]
+                        ['opt-absent-dissoc '(forall [m {:a (Opt Int) :b Int}] (= (:b m) (:b (dissoc m :a))))]
+                        ['opt-absent-gone '(forall [m {:a (Opt Int) :b Int}] (not (contains? (dissoc m :a) :a)))]
+                        ['opt-absent-nine '(forall [m {:a (Opt Int) :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int}, x Int]
+                                             (= x (:a (assoc m :a x))))]]]
+      (is (= :checked (kernel law prop)) (str law))))
+  (testing "a count of the named entries and the others: true of every record"
+    (is (= :checked (kernel 'count-at-least '(forall [m {:a Int :b Int}] (<= 2 (count m)))))))
+  (testing "but not one that holds only when the record lacks a key it does not name"
+    (doseq [[law prop] [['opt-absent-c '(forall [m {:a (Opt Int) :b Int}] (nil? (:c (assoc m :a 1))))]
+                        ['opt-absent-nil '(forall [m {:a (Opt Int) :b Int}] (nil? (:a m)))]
+                        ['dissoc-c '(forall [m {:a Int :b Int}] (= 2 (count (dissoc m :c))))]
+                        ['assoc-count '(forall [m {:a (Opt Int) :b Int}] (= 2 (count (assoc m :a 1))))]]]
+      (let [r (kl/check-law K law prop {} {:budget-ms 600000})]
+        (is (= :not-checked (:kernel r)) (str law))))))
+
+(deftest a-law-stuck-on-the-other-keys-is-refused-at-once
+  (testing "the proof stops where it needs the other entries, without spending its budget"
+    (doseq [[law prop] [['count-two '(forall [m {:a Int :b Int}] (= 2 (count m)))]
+                        ['eq-built '(forall [m {:a Int :b Int}] (= m {:a (:a m) :b (:b m)}))]
+                        ['no-c '(forall [m {:a Int :b Int}] (not (contains? m :c)))]
+                        ['keys-two '(forall [m {:a Int :b Int}] (= #{:a :b} (set (keys m))))]]]
+      (let [r (kl/check-law K law prop {} {:budget-ms 600000})]
+        (is (= :open-record (:reason r)) (str law))
+        (is (< (:ms r) 60000) (str law " took " (:ms r) " ms")))))
+  (testing "an assoc of the same key twice equals itself only if the other entries do: a NaN among
+            them is unequal to itself on Jolt, so the law is false and is not checked"
+    (is (false? (let [n ##NaN m {:a 1 :z n}] (= (assoc m :a 2) (assoc m :a 2)))))
+    (is (= :not-checked (kernel 'assoc-eq '(forall [m {:a Int :b Int}, x Int] (= (assoc m :a x) (assoc m :a x))))))))
 
 (deftest a-closed-record-is-read-closed
   (doseq [[law prop] [['count-two '(forall [m AB] (= 2 (count m)))]

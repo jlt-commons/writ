@@ -694,15 +694,17 @@
 
 (defn- open-record
   "Case c of a record's named entries (its :form a map form) as an open record: those
-   entries and any others, a parameter r of any value whose entries are the others
-   (translate/open-head, `CljM.openRec`), in an order the model does not claim. writ reads a
-   record type as open (README, Records): a map with keys the record does not name conforms."
-  [c counter]
+   entries and any others, a parameter r of any value whose entries, those with none of the
+   record's keys ks, are the others (translate/open-head, `CljM.openRec`), in an order the
+   model does not claim. writ reads a record type as open (README, Records): a map with keys
+   the record does not name conforms, and holds each key it names among its named entries or
+   not at all (an Opt key absent)."
+  [c ks counter]
   (opened!)
   (let [r (fresh counter "rest")]
     (-> c
         (update :binders conj [r 'CljM.V any-value])
-        (update :form #(list tr/open-head % r)))))
+        (update :form #(list tr/open-head % r ks)))))
 
 (defn- record-cases
   "The cases of record type t: open (its named entries and any others, `open-record`), or,
@@ -714,7 +716,7 @@
     (if (> (count ks) 8)
       ;; one parameter of the record's value codec (boundary, [:record …])
       [(value-case t tenv counter (record-desc t tenv nil closed?))]
-      (mapv #(if closed? (update % :form (fn [m] (list tr/open-head m nil))) (open-record % counter))
+      (mapv #(if closed? (update % :form (fn [m] (list tr/open-head m nil ks))) (open-record % ks counter))
             (product (mapv (fn [k] (let [ft (get t k)]
                                      (if (and (seq? ft) (= 'Opt (plain (first ft))))
                                        (into [{:binders [] :hyps [] :form ::absent}
@@ -999,13 +1001,17 @@
          (try (b/check-finite-conforms! n)
               (catch Throwable _ (b/prove-conforms! n [])))
          ;; else the kernel reduces it, split where a decision is stuck (writ.lean.clj-model.split),
-         ;; and the script proves what that cannot
+         ;; and the script proves what that cannot; not when the reduction is stuck on an
+         ;; open record's other entries, which the script knows no more of (it would spend
+         ;; the budget, or the memory, before it gave up)
          :else (try (split/check-split-conforms! n)
-                    (catch Throwable _ (b/prove-conforms! n []))))
+                    (catch Throwable t
+                      (if (::split/open-rest (ex-data t)) (throw t) (b/prove-conforms! n [])))))
        (catch Throwable t
          (let [{:keys [pairs codecs]} (b/info n)
                pairs (mapv (fn [[p ty]] [p ty]) pairs)]
-           (if (and (or (= :throw mode) (some :fn-arity codecs))
+           (if (and (not (::split/open-rest (ex-data t)))
+                    (or (= :throw mode) (some :fn-arity codecs))
                     (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
              (try (b/prove-conforms! n (proof/throw-induction-script n pairs))
                   (catch Throwable _ (throw t)))

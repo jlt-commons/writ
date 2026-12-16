@@ -342,6 +342,12 @@
    (first (ident-forms))
    (second (ident-forms))
    (defm 'CljM.eqS '[[a CljM.V] [b CljM.V]] OV (list 'if '(CljM.ident a b) (boolV true) '(CljM.eq a b)))
+   ;; `(= x x)`, x one local: the same object on both sides, which Jolt's = finds equal by
+   ;; identity unless it is a number (jolt=2: `eq?` on a non-number), whatever it holds (a
+   ;; NaN inside a collection, an infinite seq); a number is compared (a NaN is unequal to
+   ;; itself: no claim)
+   (defm 'CljM.eqSelf '[[a CljM.V]] OV
+     (vm 'a OV (boolV true) {'vdouble [['f] '(CljM.eqS a a)] 'vrec [['t 'e] (boolV true)]}))
    ;; truthiness and identity
    (defm 'CljM.nilQ '[[a CljM.V]] OV (boolV '(CljM.isNil a)))
    (defm 'CljM.someQ '[[a CljM.V]] OV (boolV '(Bool.not (CljM.isNil a))))
@@ -453,9 +459,9 @@
                       'vmap [['e] (bindV '(CljM.assocC k v e) ['e2] (someV (c 'vmap 'e2)))]
                       ;; a map of unknown order stays one, whatever its size
                       'vumap [['e] (bindV '(CljM.assocC k v e) ['e2] (someV (c 'vumap 'e2)))]
-                      ;; a record stays one of its class; past 8 entries its order is not claimed
-                      'vrec [['t 'e] (bindV '(CljM.assocC k v e) ['e2]
-                                            (list 'if '(<= 9 (CljM.clen e2)) noneV (someV (c 'vrec 't 'e2))))]
+                      ;; a record stays one of its class, whatever its size: no op reads the
+                      ;; order of a record's entries (`record-forms`)
+                      'vrec [['t 'e] (bindV '(CljM.assocC k v e) ['e2] (someV (c 'vrec 't 'e2)))]
                       'vvec [['it] '(CljM.vecAssoc it k v)]}))
    (defm 'CljM.dissocC '[[k CljM.V] [c CljM.V]] OV
      (vm 'c OV noneV {'vnil [[] (someV (c 'vnil))]
@@ -488,8 +494,8 @@
    (number-forms)
    (lookup-forms)
    (assoc-forms)
-   (record-forms)
    (open-record-forms)
+   (record-forms)
    ;; G2: sequences, maps, sets, higher-order functions, strings
    ((requiring-resolve 'writ.lean.clj-model.colls/model-forms))
    ;; G3: recursion
@@ -531,7 +537,11 @@
   "A defrecord's map->R (Jolt's: the fields ks, each `(get m k)`, then m's other entries in its
    order, each assoc'd): a record of class t; ->R is it on the map of its arguments. m a map (a
    hash map of 9+ entries, in hash order: no claim), a record or nil; past 8 entries the
-   record's order is not claimed."
+   record's order is not claimed. m a map of unknown order (`vumap`, an open record among
+   them): the record's other entries are m's in some order. No op of the model reads the
+   order of a record's entries (seq, keys, vals and the rest answer none on a record, `=`
+   compares them as a set, `identF` only claims a term equal to itself), so the chain's order
+   past the fields is not claimed either way."
   []
   [(defm 'CljM.recFieldsC '[[ks CljM.V] [e CljM.V] [more CljM.V]] OV
      (vm 'ks OV noneV {'vnil [[] (someV 'more)]
@@ -551,25 +561,39 @@
    (defm 'CljM.mapToRec '[[t String] [ks CljM.V] [m CljM.V]] OV
      (vm 'm OV noneV {'vnil [[] '(CljM.recFromC t ks CljM.V.vnil)]
                       'vmap [['e] '(CljM.recFromC t ks e)]
-                      'vrec [['t2 'e] '(CljM.recFromC t ks e)]}))])
+                      'vrec [['t2 'e] '(CljM.recFromC t ks e)]
+                      ;; a map of unknown order: its fields, then its other entries (`dropAll`,
+                      ;; the fields are keywords, which keq compares with any key), in its order
+                      'vumap [['e] (bindV '(CljM.recFieldsC ks e (CljM.dropAll ks e)) ['r] (someV (c 'vrec 't 'r)))]}))])
 
 (defn- open-record-forms
   "An open record, as a law quantifies over one (writ.lean.clj-model.laws): its named
-   entries, then the entries of any value `r` (a map's, nothing for any other value), in a
-   map whose order the model does not claim (`vumap`). Not a clojure.core op: it states which
-   values a law ranges over. Every map with the named entries is one for some `r` (its other
-   entries), in some order, so a law over it covers writ's open records; `r` may also repeat
-   a named key or hold an ill-formed chain, values no map has, over which the law must hold
-   too (a stronger claim). `CljM.encV` is the identity, the codec of a parameter that is any
-   value."
+   entries, then the entries of any value `r` (a map's, nothing for any other value) whose
+   keys are none of the record's keys `ks`, in a map whose order the model does not claim
+   (`vumap`). Not a clojure.core op: it states which values a law ranges over. A map that
+   conforms to the record holds each of its keys among the named entries or not at all (an
+   absent Opt key), so its other entries are some `r` with those keys dropped (`dropAll`),
+   in some order, and a law over the open record covers writ's open records; `r` may also
+   hold an ill-formed chain, or repeat a key the record does not name, values no map has,
+   over which the law must hold too (a stronger claim). `CljM.dropK k c` is chain c without
+   the entries whose key is k, or whose key the model cannot compare with k (none of a
+   keyword: keq of a keyword answers for every key). `CljM.encV` is the identity, the codec
+   of a parameter that is any value."
   []
   [(defm 'CljM.restOf '[[r CljM.V]] 'CljM.V
      (vm 'r 'CljM.V (c 'vnil) '{vmap [[e] e] vumap [[e] e]}))
    (defm 'CljM.appendE '[[e CljM.V] [x CljM.V]] 'CljM.V
      (vm 'e 'CljM.V 'x {'ventry [['k 'v 't] (c 'ventry 'k 'v '(CljM.appendE t x))]}))
-   (defm 'CljM.openRec '[[m CljM.V] [r CljM.V]] OV
-     (vm 'm OV noneV {'vnil [[] (someV (c 'vumap '(CljM.restOf r)))]
-                      'vmap [['e] (someV (c 'vumap '(CljM.appendE e (CljM.restOf r))))]}))
+   (defm 'CljM.dropK '[[k CljM.V] [e CljM.V]] 'CljM.V
+     (vm 'e 'CljM.V (c 'vnil)
+         {'ventry [['k2 'w 't] '(match-as (CljM.keq k k2) (Option Bool) CljM.V
+                                          (none (CljM.dropK k t))
+                                          (some [q] (if q (CljM.dropK k t) (CljM.V.ventry k2 w (CljM.dropK k t)))))]}))
+   (defm 'CljM.dropAll '[[ks CljM.V] [e CljM.V]] 'CljM.V
+     (vm 'ks 'CljM.V 'e '{vcons [[k t] (CljM.dropK k (CljM.dropAll t e))]}))
+   (defm 'CljM.openRec '[[m CljM.V] [ks CljM.V] [r CljM.V]] OV
+     (vm 'm OV noneV {'vnil [[] (someV (c 'vumap '(CljM.dropAll ks (CljM.restOf r))))]
+                      'vmap [['e] (someV (c 'vumap '(CljM.appendE e (CljM.dropAll ks (CljM.restOf r)))))]}))
    '(writ.lean.core/defn CljM.encV [v :- CljM.V] CljM.V v)])
 
 (defn recursion-forms

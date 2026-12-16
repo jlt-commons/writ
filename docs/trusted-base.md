@@ -660,19 +660,45 @@ entry, and `:require` is judged on writ's status alone. What a
   alone. A record case of a law is `(open* m r)` (`translate/open-head`), the
   model op `CljM.openRec` (`clj_model.clj`, `open-record-forms`): the named
   entries of the map `m` the case builds, then the entries of `r`, a parameter
-  that is any `CljM.V` (codec `CljM.encV`, the identity), in a `CljM.V.vumap`,
-  whose order the model does not claim. Every open record is one for some `r`
-  (a map of its other entries), so the theorem covers them all; `r` may also
-  repeat a named key, or be no map at all (its entries are then none), values
-  no map has, over which the law must hold too, a stronger claim. Inside a
-  collection, and for a record of 9 or more keys, the value codec of
-  `[:record fields]` (`boundary/record-codec`) is the same: the fields, then a
-  last `CljM.V` part whose entries are the others, in a `vumap`. So a law that
-  reads only a record's named keys (`get`, `assoc`, `update`, destructuring)
-  is checked as before, while one that counts, compares or iterates the whole
-  map is checked only if it holds whatever other entries the map has, which in
-  practice means it is not checked: the model's `=`, `count`, `keys` and the
-  rest do not reduce past the unknown entries. A closed record is a refinement
+  that is any `CljM.V` (codec `CljM.encV`, the identity), with every key of the
+  record dropped from them (`CljM.dropAll`, a `CljM.dropK k` per key: the
+  entries whose key is not `=` to k by the model's key test, which answers for
+  every key when k is a keyword), in a `CljM.V.vumap`, whose order the model
+  does not claim. A map that conforms to the record holds each key the record
+  names among those named entries or not at all (an `(Opt T)` key absent:
+  writ's check of the type refuses `{:a "x"}` for `{:a (Opt Int)}`, and takes
+  `{:a nil}` and `{}`), so its other entries hold none of the record's keys,
+  and every open record is one for some `r` (a map of its other entries), so
+  the theorem covers them all; `r` may also repeat a key the record does not
+  name, or be no map at all (its entries are then none), values no map has,
+  over which the law must hold too, a stronger claim. Inside a collection, and
+  for a record of 9 or more keys, the value codec of `[:record fields]`
+  (`boundary/record-codec`) is the same: the fields, then a last `CljM.V` part
+  whose entries, the record's keys dropped, are the others, in a `vumap`. So a
+  law that reads or changes only a record's named keys (`get`, `assoc`,
+  `dissoc`, `update`, destructuring), an `(Opt T)` key it lacks among them, is
+  checked: the proof by reduction (`writ.lean.clj-model.split`, untrusted)
+  steps a lookup, assoc or dissoc through the other entries by kernel-checked
+  lemmas over the model's own ops (`writ.lean.clj-model.open`: a key dropped
+  from a chain is absent from it, an absent key's lookup, assoc and dissoc on
+  a chain and on a chain appended to another), which hold of every chain and
+  so claim nothing the model does not. A law that counts, compares or iterates
+  the whole
+  map is checked only if it holds whatever other entries the map has: the
+  model's `=`, `count`, `keys` and the rest do not reduce past the unknown
+  entries, and a proof stuck there is refused at once (`:open-record`) rather
+  than handed to the default script. A count is the named entries' plus the
+  others', so `(<= 2 (count m))` over `{:a Int :b Int}` is checked and `(= 2
+  (count m))` is not. `(= m m)` of one local is true (`CljM.eqSelf`): it is one
+  object, which Jolt's `=` finds equal to itself by identity whatever it holds,
+  unless it is a number (a NaN is not); but `(= (assoc m :a x) (assoc m :a
+  x))` is two maps, equal only if their other entries are, and a NaN among
+  them is not, on Jolt, so it is not checked. A defrecord's `map->R` of such a
+  map (a record-type's values, `CljM.mapToRec`) is a record of its fields, read
+  from the map, and of the map's entries with the fields dropped; no op of the
+  model reads the order of a record's entries (seq, keys and vals answer none
+  on one, `=` compares them as a set), so a record's `assoc` answers whatever
+  its size. A closed record is a refinement
   `(refine R (Closed {:k T …}))` (`writ.spec/refine`): its predicate is
   `(writ.spec/closed? x #{:k …})`, which writ's check of the type (`writ.spec.prop`)
   tests, so a map with other keys is no value of it. Only for such a refinement
