@@ -123,7 +123,7 @@
 
 (defn- arity [f] (when (fn-form? f) (count (second f))))
 
-(defn- view-fn
+(defn view-fn
   "The view of a state node, as a fn, for :keep v (pred-fn makes a fn of a form)."
   [keep pred-fn]
   (cond (nil? keep) identity

@@ -336,13 +336,13 @@
   [pname shape]
   (str "WritLive." (str/replace (str pname) #"[^A-Za-z0-9_]" "_") "_" (Integer/toHexString (bit-and (hash shape) 0x7fffffff))))
 
-(defn- conj-of [props]
+(defn conj-of [props]
   (case (count props)
     0 'True
     1 (first props)
     (reduce (fn [acc p] (list 'And p acc)) (last props) (reverse (butlast props)))))
 
-(defn- proj [h i n]
+(defn proj [h i n]
   (let [inner (nth (iterate #(list 'And.right %) h) i)]
     (if (< i (dec n)) (list 'And.left inner) inner)))
 
@@ -353,7 +353,7 @@
 ;; every state (Quint's □⌜inv⌝, from holds%).  writ reads T as the position's type and J
 ;; as the conjunction of the invariants :invariant names (True for none).
 
-(defn- forms-ctx
+(defn forms-ctx
   "The names and the predicate forms of system G of kind (:leads-to, :eventually,
   :infinitely-often), within? whether a region R is given."
   [G kind within?]
@@ -431,14 +431,14 @@
                             (list 'forall '[n :- Nat] (list (on-s J) '(e n)))
                             fairness concl))))))
 
-(defn- by-position
+(defn by-position
   "Tactics closing a goal over a state s by cases on its position, at p by (exact (f p))."
   [ps f]
   (let [pn (into {} (map-indexed (fn [i p] [p (sym "p" i)]) ps))]
     [(list 'cases 's :with [(list 'mk 'pos 'v)
                             (list* 'cases 'pos :with (for [p ps] [(list (pn p)) (list 'exact (f p))]))])]))
 
-(defn- sf-tactics
+(defn sf-tactics
   "SF's premise, hw0, weakened to WF's, hw, by wf_of_sf."
   [G St]
   (let [tl #(sym "Writ.TL." %)
@@ -477,7 +477,7 @@
                  (list 'exact (list (ob [:fair i]) 'v 'v' in-T in-J 'hP 'hQ 'h 'hne in-T' in-J'))]))
        '(cases hf))]))
 
-(defn- keep-theorem-form
+(defn keep-theorem-form
   "G.keep: under the obligations, a step or a stutter from a state in T and J reaches one
   in T, a transition by its keep obligation."
   [G ts ob]
@@ -572,6 +572,18 @@
      (keep-theorem-form G ts ob)
      (live-theorem-form G ps ts fair kind within? strong?)]))
 
+(defn build-system!
+  "Declare system G's forms, unless its theorem thm is declared already.  A build that
+  failed part way leaves G.Pos declared and thm not; building again would fail on the
+  first declaration, so that is refused as what it is."
+  [G thm forms]
+  (cond
+    (declared? thm) nil
+    (declared? (str G ".Pos"))
+    (throw (ex-info (str "an earlier build of " G " failed part way, its declarations kept; it is not built again")
+                    {::refused :failed-before}))
+    :else (rch/eval-forms! forms)))
+
 (def allowed-axioms rch/allowed-axioms)
 
 (defn check-live!
@@ -600,6 +612,5 @@
   (rch/install-library!)
   (install-library!)
   (let [G (system-name pname [ps ts (sort fair) kind within? strong? :region])]
-    (when-not (declared? (str G ".live"))
-      (rch/eval-forms! (system-forms G ps ts (set fair) kind within? strong?)))
+    (build-system! G (str G ".live") (system-forms G ps ts (set fair) kind within? strong?))
     (assoc (check-live! G (str G ".live") kind strong?) :system G)))

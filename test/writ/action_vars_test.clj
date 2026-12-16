@@ -7,6 +7,7 @@
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec.action :as action]
+            [writ.spec.action-live-model :as alm]
             [writ.spec.liveness :as lv]
             [writ.spec.liveness-forms :as forms]
             [writ.spec.model-check :as mc]
@@ -107,3 +108,19 @@
           (is (= :holds (:verdict r)))
           (is (= :model-check (:shared r)))))
       (finally (alter-var-root v (constantly f))))))
+
+(deftest every-move-of-the-model-check's-search-is-a-move
+  ;; regression: action-live-model read the graph's :edges, one per pair of states, so of
+  ;; a step's code and an event that reach the same next state only one was a move, and a
+  ;; fairness on the other was judged never taken
+  (let [to {:kind :step :step 'b :v 1}
+        g {:states [{:id 0 :step 'a :value 0} {:id 1 :step 'b :value 1}] :init [0] :vars []
+           :moves [[{:to 1 :ps [{:kind :outcome :step 'a :outcome :x :v 1} to]}
+                    {:to 1 :ps [{:kind :outcome :step 'a :outcome :e :env true :v 1} to]}]
+                   []]}]
+    (is (= '[[:step a] [:event a :e nil]] (mapv :label (get (:succ (alm/state-graph g)) '[a 0]))))
+    (testing "and the vars ride on each node and position"
+      (let [g (-> g (assoc :vars '[total]) (assoc-in [:states 0 :vars] {:total 0}) (assoc-in [:states 1 :vars] {:total 2}))
+            {:keys [succ]} (lv/model-graph g [0])]
+        (is (= '[b 1 {:total 2}] (:to (first (get succ '[a 0 {:total 0}])))))
+        (is (= 2 (get (last (:ps (first (get succ '[a 0 {:total 0}])))) 'total)))))))

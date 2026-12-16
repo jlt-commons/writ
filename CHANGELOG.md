@@ -124,6 +124,19 @@
   induction, a `keep:` and an `act:` law per transition, or by a model check's
   reachable set, and the kernel checks the composition (`writ.lean.action`).
   `(=> (eventually (always-action ..)) (eventually p))` is searched too.
+- `(infinitely-often (must-change A v))` states `[]<><<A>>_v`, quint's
+  `always(eventually(A.mustChange(v)))`. The search looks for a fair lasso
+  whose loop takes no `<<A>>_v` step, over the model check's graph too when the
+  spec has one. A `:rank` proves it, and proves the `◇□[A]_v` premise forms,
+  their step obligations taken only over steps that meet `[A]_v`; the kernel
+  checks both compositions (`writ.lean.action-live`).
+- Action properties work in a spec with `vars`: A may read them,
+  `(fn [s s' v v'] ..)`, and so may the view, `(fn [s v] ..)`. The search keeps
+  the vars in its states, the induction's laws range over their shapes, and
+  `writ.lean.action`'s state carries them. Where a spec's model check saw
+  every state, the temporal search from an input reuses its graph instead of
+  stopping at 1000 states, so credits' `changeProp` holds rather than being
+  bounded. (#120)
 
 ### Running and recording
 

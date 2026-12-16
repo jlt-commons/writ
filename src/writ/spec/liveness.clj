@@ -28,6 +28,7 @@
     (always-action A)     no cycle: the first step, breadth first, that breaks [A]_v
     ◇□[A]_v → ◇p, → □◇p   a fair lasso whose loop's steps meet [A]_v and states are ¬p
                           (writ.spec.action)
+    □◇⟨A⟩_v               a fair lasso whose loop takes no ⟨A⟩_v step (writ.spec.action-live)
 
   Tarjan's search, from those roots in the order breadth-first search reaches them, each
   state's actions in their order and the stutter last, completes the components; the
@@ -54,6 +55,7 @@
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.action :as action]
+            [writ.spec.action-live :as action-live]
             [writ.spec.env-graph :as env]
             [writ.spec.lasso :as ls :refer [enabled? fair-part loop-edges path positions-of sccs]]
             [writ.spec.liveness-forms :as forms]
@@ -221,40 +223,42 @@
        (or (= depth (:depth g)) (not-any? bgraph/nested? (map first (:behaviour-graph e))))))
 
 (defn- reached-ids
-  "The ids of model check graph g's states reached from state root, breadth first."
-  [g root]
-  (loop [q (conj clojure.lang.PersistentQueue/EMPTY root) seen #{root} out []]
+  "The ids of model check graph g's states reached from states roots, breadth first."
+  [g roots]
+  (loop [q (into clojure.lang.PersistentQueue/EMPTY roots) seen (set roots) out []]
     (if-let [i (peek q)]
       (let [mv (nth (:moves g) i)
             ws (if (sequential? mv) (distinct (remove seen (map :to mv))) [])]
         (recur (into (pop q) ws) (into seen ws) (conj out i)))
       out)))
 
-(defn- graph-from
-  "The state graph (as state-graph gives it) of model check graph g's states reached
-  from state root, input x."
-  [g root x]
+(defn model-graph
+  "Model check graph g's states reached from states roots (ids) as a state graph's
+  nodes and moves, every move of its search kept (several to one state apart) and, in
+  a spec with vars, the vars in each node and on each position: {:order [node ..] :succ
+  {node [{:to :label :ps}]} :node (fn [id] node) :at (fn [id] position)}, :at the
+  position of entering state id.  States the model check tells apart that = does not
+  are one node, as a search of its own has them: the first one reached."
+  [g roots]
   (let [vars? (seq (:vars g))
         st (:states g)
         node (fn [{:keys [step value vars]}]
                (if vars? (var-node step value vars) (if (keyword? step) [::end step value] [step value])))
-        at (fn [ps {:keys [vars]}] (if vars? (with-vars-at ps vars) ps))
-        ids (reached-ids g root)
-        ;; states the model check tells apart that = does not are one node here, as
-        ;; the search of its own would have them: the first one reached
+        on (fn [ps {:keys [vars]}] (if vars? (with-vars-at ps vars) ps))
+        ids (reached-ids g roots)
         first-of (reduce (fn [m i] (let [n (node (nth st i))] (if (contains? m n) m (assoc m n i)))) {} ids)
         moves (fn [i] (let [mv (nth (:moves g) i)]
                         (if (= :stuck mv)
                           []
                           (mapv (fn [{:keys [to ps]}]
                                   (let [w (nth st to)]
-                                    (move-node (:step (nth st i)) {:ps (at ps w) :to (node w)})))
+                                    (move-node (:step (nth st i)) {:ps (on ps w) :to (node w)})))
                                 mv))))]
-    {:init (node (nth st root))
-     :order (vec (distinct (map #(node (nth st %)) ids)))
+    {:order (vec (distinct (map #(node (nth st %)) ids)))
      :succ (into {} (for [[n i] first-of :when (some? (nth (:moves g) i))] [n (moves i)]))
-     :start-ps (at [{:kind :step :step (:step (nth st root)) :v x}] (nth st root))
-     :shared :model-check}))
+     :node #(node (nth st %))
+     :at (fn [i] (let [{:keys [step value] :as w} (nth st i)]
+                   (first (on [(if (keyword? step) {:kind :end :out step :v value} {:kind :step :step step :v value})] w))))}))
 
 (defn shared-graph
   "The state graph from x (as state-graph gives it) that the model check of spec-ns's
@@ -270,7 +274,9 @@
       (when (and complete? (:moves g) (same-code? e g depth fs))
         (let [k (ms/state-key x)]
           (when-let [root (first (filter #(= k (ms/state-key (:value (nth (:states g) %)))) (:init g)))]
-            (graph-from g root x)))))))
+            (let [{:keys [order succ node at]} (model-graph g [root])]
+              {:init (node root) :order order :succ succ
+               :start-ps [(assoc (at root) :v x)] :shared :model-check})))))))
 
 (defn state-graph
   "Every state a behaviour of spec-ns's graph reaches from x, each step in fs (name ->
@@ -363,6 +369,8 @@
   (let [f (:formula prop)
         n (count (:order g))]
     (cond
+      (= :action-recurrent (:kind f))
+      (assoc (action-live/violation g f fs #(brun/pred-fn (symbol spec-ns) %)) :states n)
       (action/kind? (:kind f))
       (assoc (action/violation g f fs (action/step-ok-fn f #(brun/pred-fn (symbol spec-ns) %))
                                #(holds? spec-ns g (:q f) %))

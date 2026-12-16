@@ -82,17 +82,25 @@
                                                        (iface/shape-test spec-ns t (list (keyword (str sym)) vm))))))))
      :J (fn [pos x vm] (conj-form (for [inv invs, pr (induction/preds-at inv pos)] (bh/apply-pred pr [x vm] 1))))}))
 
+(defn same-form
+  "The test that the step from value `in` at position from to value x' at to leaves the
+  view :keep v as it was (with no view, the whole state: position, value and, with
+  vars, pre and post the forms of their maps before and after it, the vars)."
+  ([keep from to x'] (same-form keep from to x' nil nil))
+  ([keep from to x' pre post]
+   (cond (nil? keep) (cond (not= from to) false
+                           pre (list 'and (list '= 'in x') (list '= pre post))
+                           :else (list '= 'in x'))
+         (vector? keep) (conj-form (for [k keep] (list '= (list 'get 'in k) (list 'get x' k))))
+         :else (list '= (bh/apply-pred keep ['in pre] 1) (bh/apply-pred keep [x' post] 1)))))
+
 (defn ok-form
   "The test that the step from value `in` at position from to value x' at to meets
   [A]_v of action property f: the view the same, or A.  With vars, pre and post are
   the forms of their maps before and after the step."
   ([f from to x'] (ok-form f from to x' nil nil))
   ([{:keys [act keep]} from to x' pre post]
-   (let [same (cond (nil? keep) (cond (not= from to) false
-                                      pre (list 'and (list '= 'in x') (list '= pre post))
-                                      :else (list '= 'in x'))
-                    (vector? keep) (conj-form (for [k keep] (list '= (list 'get 'in k) (list 'get x' k))))
-                    :else (list '= (bh/apply-pred keep ['in pre] 1) (bh/apply-pred keep [x' post] 1)))
+   (let [same (same-form keep from to x' pre post)
          a (list 'boolean (bh/apply-pred act ['in x' pre post] 2))]
      (if (false? same) a (list 'or same a)))))
 
