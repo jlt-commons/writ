@@ -161,9 +161,9 @@
         (is (= :proved (:verdict p)) (str (:reasons p)))
         (is (= 14 (count (:obligations p))))
         ;; the states are Typed, a closed record (the proof compares whole states): writ's
-        ;; prover does not read Closed, so it proves the obligations that need not, and the
-        ;; kernel checks every one
-        (is (every? #(#{:proved :tested} (:status %)) (:obligations p)) (str (:obligations p)))
+        ;; prover reads Closed (writ-c7d.68), so it proves every obligation, and the kernel
+        ;; checks every one
+        (is (every? #(= :proved (:status %)) (:obligations p)) (str (:obligations p)))
         (is (every? #(= :kernel-checked (:kernel %)) (:obligations p)) (str (:obligations p)))
         (is (= :kernel-checked (get-in p [:kernel :status])))
         (is (re-find #"obligations proved and kernel-checked" (:text p)))))))

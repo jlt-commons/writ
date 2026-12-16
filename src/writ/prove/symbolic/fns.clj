@@ -446,6 +446,40 @@
                                 (or (:seqv x) (:view x)) false
                                 :else (map-value? st x))}) a))
 
+(defn- closed-map
+  "The formula for (closed? m ks), m a map of guarded entries, ks a set of
+  known elements: each entry present is at a key of ks, and a record's
+  value holds no key it does not name (:none).  Those keys are apart
+  from its named ones, so where ks holds only named keys that is all it
+  takes; where ks holds others, a record's other keys may be among them,
+  and closed? is a boolean the solver may choose but only where each
+  entry present is at a key of ks, and true where there are no others."
+  [st m ks]
+  (let [es (or (set-elems st (:set ks)) (give-up! "closed? over a set of unknown elements"))
+        mem (:mem (:set ks))
+        named-ok (reduce conj-f true (for [[p k _] (:map m)] [:or [:not p] (mem k)]))
+        n (:none m)]
+    (cond
+      (not (:rest m)) named-ok
+      (and (some? n) (every? (fn [[g l]] (and (true? g) (some #(= l (second %)) (:map m)))) es))
+      (conj-f named-ok n)
+      :else (let [u (unknown! st 'closed? [(mapv (fn [[_ k _]] k) (:map m)) (:rest m) (mapv second es)] :bool)]
+              (swap! st update :defs conj [:=> u named-ok])
+              (when (some? n) (swap! st update :defs conj [:=> (conj-f n named-ok) u]))
+              u))))
+
+(defn- core-closed?
+  "writ.spec/closed?: is the value a map with no keys but those of ks?
+  Nothing but a map is: a vector, a seq, a set or nil is not."
+  [st _ [a b]]
+  (lift2 st (fn [x ks]
+              (when-not (:set ks) (give-up! "closed? over keys that are not a set"))
+              (cond (:map x) {:bool (closed-map st x ks)}
+                    (or (:amap x) (:mmap x)) (give-up! "closed? of a map of unknown size")
+                    (opaque? x) (give-up! "closed? of a value of type Any")
+                    :else {:bool false}))
+         a b))
+
 (defn- core-hash-map [st _ args]
   (reduce (fn [m [k v]] (map-assoc st m k v true)) {:map []} (partition 2 args)))
 
@@ -955,10 +989,10 @@
    'list core-list, 'vector core-vector, 'vec core-vec, 'vector? core-vector?,
    'nil? core-nil?, 'keyword? core-const?, 'symbol? core-const?, 'string? core-const?,
    'char? core-const?, 'seq? core-seq?, 'boolean? core-boolean?, 'some? core-some?, 'integer? core-integer?,
-   'fn? core-fn?, 'sequential? core-sequential?, 'map? core-map?, 'hash-map core-hash-map,
+   'fn? core-fn?, 'sequential? core-sequential?, 'map? core-map?, 'hash-map core-hash-map, 'array-map core-hash-map,
    'assoc core-assoc, 'dissoc core-dissoc, 'merge core-merge, 'repeat core-repeat,
    'zipmap core-zipmap, 'merge-with core-merge-with, 'keys core-keys, 'vals core-vals,
    'distinct core-distinct, 'sort-by core-sort-by, 'some core-some, 'every? core-every?,
    'get core-get, 'first core-first, 'rest core-rest, 'seq core-seq, 'empty? core-empty?,
    'count core-count, 'cons core-cons, 'concat core-concat, 'nth core-nth, 'last core-last,
-   'peek core-peek, 'subvec core-subvec})
+   'peek core-peek, 'subvec core-subvec, 'writ.prove.term/closed? core-closed?})

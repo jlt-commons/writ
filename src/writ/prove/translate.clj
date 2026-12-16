@@ -21,7 +21,7 @@
      sort sort-by distinct reverse last butlast take drop str name keyword
      vector? sequential? map? get nil? some?
      keyword? symbol? string? char? boolean?
-     hash-map assoc dissoc merge keys vals get-in assoc-in update update-in
+     hash-map array-map assoc dissoc merge keys vals get-in assoc-in update update-in
      subvec mapv filterv keep remove not-any? range conj number? fn?
      complement comp key val even? odd? map-indexed repeat true? false? merge-with zipmap
      set? disj})
@@ -140,6 +140,9 @@
     (contains? (:own ctx) s) [:own (get (:own ctx) s)]
     ;; writ's own =, with NaN the same as NaN
     (contains? '#{same writ.spec/same writ.prove.term/same} s) [:core 'writ.prove.term/same]
+    ;; a Closed record's predicate: a map with no keys but these
+    (contains? '#{writ.spec/closed? writ.spec.prop/closed? writ.prove.term/closed?} s)
+    [:core 'writ.prove.term/closed?]
     (and (contains? #{nil "clojure.core"} (namespace s))
          (contains? core-fns (symbol (name s)))) [:core (symbol (name s))]
     ;; the set operations, as the prover reads sets: by membership
@@ -375,8 +378,11 @@
     ;; prover reads it as any sequence
     :vec (t/seq-term (mapv #(term-of ctx env %) (:items ast)) :vector)
     :set (into [:call 'hash-set] (map #(term-of ctx env %) (:items ast)))
-    :map (into [:call 'hash-map] (mapcat (fn [k v] [(term-of ctx env k) (term-of ctx env v)])
-                                         (:keys ast) (:vals ast)))
+    ;; a map literal keeps its keys in the order written, as on Jolt (an
+    ;; array map), and past 64 of them in hash order
+    :map (into [:call (if (< 64 (count (:keys ast))) 'hash-map 'array-map)]
+               (mapcat (fn [k v] [(term-of ctx env k) (term-of ctx env v)])
+                       (:keys ast) (:vals ast)))
     :case (case-term ctx env ast)
     (outside! (str "`" (name (:op ast)) "`"))))
 
