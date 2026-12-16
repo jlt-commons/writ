@@ -36,6 +36,7 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.lists :as lists]
             [writ.lean.clj-model.maps :as maps]
+            [writ.lean.clj-model.open :as open]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
@@ -521,12 +522,15 @@
 (defn install-library!
   "Put into the current env what every proof's `clj_model` simp set has, whatever the model:
    the helpers, the list and map lemmas (writ.lean.clj-model.lists, maps) whose constants are
-   defined, and the spelling lemmas. Idempotent."
+   defined, the open-record lemmas (writ.lean.clj-model.open), and the spelling lemmas.
+   Idempotent."
   []
   (locking #'ensure-op-lemmas!
     (swap! state/lean-env attrs/add-to-simp-set simp-set helper-defs)
     (lists/install! simp-set)
     (maps/install! simp-set)
+    ;; not simp lemmas: writ.lean.clj-model.split applies them to an open record's rest
+    (open/install!)
     (let [env @state/lean-env]
       (add-lemmas! (concat (spelling-lemmas env) (init-lemmas env))))))
 
