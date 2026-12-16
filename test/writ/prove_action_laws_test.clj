@@ -25,7 +25,11 @@
     (is (not (proved? '(forall [m {"a" Int}] (integer? (get m :a)))))))
   (testing "it may hold keys it does not name"
     (is (not (proved? '(forall [m {"a" Int}] (nil? (get m "b"))))))
-    (is (not (proved? '(forall [m {"a" Int}] (= 1 (count m))))))))
+    (is (not (proved? '(forall [m {"a" Int}] (= 1 (count m))))))
+    ;; so a model check's first step, from every input of a record type, does not
+    ;; reach only the states its search drew: {:low 0 :x 1} is an input too
+    (is (not (proved? '(forall [in {:low 0}] (some (fn [r] (= r in)) [{:low 0}])))))
+    (is (not (proved? '(forall [in {1 "a"}] (= in {1 "a"})))))))
 
 (deftest a-key-the-path-makes-one-of-the-records
   (is (proved? '(forall [k (Or "a" "b")] (forall [m {"a" Int "b" Int}] (integer? (get m k))))))

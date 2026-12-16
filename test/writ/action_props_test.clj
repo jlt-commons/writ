@@ -192,6 +192,8 @@
       (let [{:keys [before after]} (get-in bad [:trace :meta :breaks])]
         (is (not (:terminated after)))
         (is (<= (:low after) (:low before)))))
+    ;; the prover reads a record type as open: an input with a key it does not name,
+    ;; {:low 0 ... :x 1}, is one the search never drew, so that law is not its to prove
     (testing "without the kernel the first step's law is tested: tested, not proved"
       (is (= :tested (:verdict (temporal (check s) 'progress)))))
     (testing "a search a bound cut proves nothing"
