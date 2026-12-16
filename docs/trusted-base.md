@@ -686,7 +686,10 @@ entry, and `:require` is judged on writ's status alone. What a
   lemmas over the model's own ops (`writ.lean.clj-model.open`: a key dropped
   from a chain is absent from it, an absent key's lookup, assoc and dissoc on
   a chain and on a chain appended to another), which hold of every chain and
-  so claim nothing the model does not. A law that counts, compares or iterates
+  so claim nothing the model does not. Only an op whose walk reaches the
+  other entries is stepped so: one that finds its key among the named entries,
+  or walks a map that holds open records only in its values, is left to
+  reduction. A law that counts, compares or iterates
   the whole
   map is checked only if it holds whatever other entries the map has: the
   model's `=`, `count`, `keys` and the rest do not reduce past the unknown
