@@ -566,7 +566,7 @@
       (= 'Bool ty) {:bool (uf-at st b path :pred args)}
       (contains? '#{Keyword String Char Symbol} ty)
       {:const (uf-at st b path :fn args) :ctype ('{Keyword :keyword String :string Char :char Symbol :symbol} ty)}
-      (and (seq ty) (record-type? ty))
+      (and (record-type? ty) (seq ty))
       (record-template st b path ty args)
       :else (seq-template st b path ty args))))
 

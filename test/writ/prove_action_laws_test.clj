@@ -31,6 +31,10 @@
     (is (not (proved? '(forall [in {:low 0}] (some (fn [r] (= r in)) [{:low 0}])))))
     (is (not (proved? '(forall [in {1 "a"}] (= in {1 "a"})))))))
 
+(deftest a-map-of-unknown-size-of-values-named-by-a-symbol
+  ;; regression: reading its values as a record took (seq 'Any) and threw
+  (is (not (proved? '(forall [m (Map Int Any)] (forall [k Int] (=> (contains? m k) (some? (get m k)))))))))
+
 (deftest a-key-the-path-makes-one-of-the-records
   (is (proved? '(forall [k (Or "a" "b")] (forall [m {"a" Int "b" Int}] (integer? (get m k))))))
   (is (proved? '(forall [k (Or "a" "b")] (forall [m {"a" Int "b" Int}]
