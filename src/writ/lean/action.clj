@@ -230,6 +230,5 @@
   (rch/install-library!)
   (install-library!)
   (let [G (system-name pname [ps ts whole? :action])]
-    (when-not (declared? (str G ".always"))
-      (rch/eval-forms! (system-forms G ps ts whole?)))
+    (tl/build-system! G (str G ".always") (system-forms G ps ts whole?))
     (assoc (check-always! G ps (str G ".always")) :system G)))

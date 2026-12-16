@@ -1378,7 +1378,33 @@ relates each step's state before to its state after:
 - `(=> (eventually (always-action A ..)) (eventually p))`, or with
   `(infinitely-often p)`, is a liveness property with `◇□[A]_v` as its
   premise: a fair lasso whose loop takes only steps that meet `[A]_v`
-  breaks it. It is searched, not proved.
+  breaks it. With `:rank` it is proved as `(eventually p)` or
+  `(infinitely-often p)` would be, but its `:rank:t` and `:fair:t`
+  obligations range only over steps that meet `[A]_v`: from the point the
+  premise holds on, every step does (`writ.lean.action-live`).
+
+`(infinitely-often (must-change A v))`, also `(always (eventually ..))`,
+is TLA+'s `[]<><<A>>_v` (quint's `always(eventually(A.mustChange(v)))`):
+a step that meets A and changes the view happens infinitely often.
+
+```clojure
+;; quint's actionProperties.qnt notes, WF_vars(Machine) => []<><<Machine>>_x
+(temporal machine-infinitely-often
+  (infinitely-often (must-change (fn [s t] (machine? s t)) [:x]))
+  :fair [[:weak :machine]])
+```
+
+- The view is as for `always-action`, without one the whole state.
+- `g#temporal:name` searches for a fair lasso whose loop takes no
+  `<<A>>_v` step. In a spec with `model-check` the same search also runs
+  over the model check's graph, every state reachable from every input;
+  finding no lasso there still leaves it tested.
+- With `:rank` (and `:via` to pick the fair action H) it is proved:
+  `:rank:t` (every step is an `<<A>>_v` step or raises no rank), `:fair:t`
+  (an H step that changes the state is one, or lowers the rank),
+  `:enabled:pos` (H is enabled at every position) and `:keep:t`. The
+  kernel checks the composition, `Writ.Action.recurrent_by_rank`. H must
+  be enabled at every position, the first step's included.
 
 ### Running the graph: writ.run
 

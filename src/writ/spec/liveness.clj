@@ -28,6 +28,7 @@
     (always-action A)     no cycle: the first step, breadth first, that breaks [A]_v
     ◇□[A]_v → ◇p, → □◇p   a fair lasso whose loop's steps meet [A]_v and states are ¬p
                           (writ.spec.action)
+    □◇⟨A⟩_v               a fair lasso whose loop takes no ⟨A⟩_v step (writ.spec.action-live)
 
   Tarjan's search, from those roots in the order breadth-first search reaches them, each
   state's actions in their order and the stutter last, completes the components; the
@@ -46,6 +47,7 @@
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.action :as action]
+            [writ.spec.action-live :as action-live]
             [writ.spec.env-graph :as env]
             [writ.spec.lasso :as ls :refer [enabled? fair-part loop-edges path positions-of sccs]]
             [writ.spec.liveness-forms :as forms]
@@ -245,6 +247,8 @@
   (let [f (:formula prop)
         n (count (:order g))]
     (cond
+      (= :action-recurrent (:kind f))
+      (assoc (action-live/violation g f fs #(brun/pred-fn (symbol spec-ns) %)) :states n)
       (action/kind? (:kind f))
       (assoc (action/violation g f fs (action/step-ok-fn f #(brun/pred-fn (symbol spec-ns) %))
                                #(holds? spec-ns g (:q f) %))

@@ -9,6 +9,7 @@
 
 (defn below-3? [{:keys [x]}] (< x 3))
 (defn inc-x [s] (update s :x inc))
+(defn reset-x [s] (assoc s :x 0))
 
 ;; --- conditional ----------------------------------------------------------------------------
 
@@ -124,6 +125,7 @@
 
 ;; --- notes -----------------------------------------------------------------------------------------------
 
-(defn notes-machine [{:keys [x]}] {:x (mod (inc x) 3) :safe true})
+(defn notes-machine [s] (assoc s :x (mod (inc (:x s)) 3) :safe true))
 (defn notes-world [{:keys [x]}] {:x x :safe false})
 (defn notes-world? [s t] (= t (notes-world s)))
+(defn notes-machine? [s t] (= t (notes-machine s)))
