@@ -140,6 +140,9 @@
     (contains? (:own ctx) s) [:own (get (:own ctx) s)]
     ;; writ's own =, with NaN the same as NaN
     (contains? '#{same writ.spec/same writ.prove.term/same} s) [:core 'writ.prove.term/same]
+    ;; a Closed record's predicate: a map with no keys but these
+    (contains? '#{writ.spec/closed? writ.spec.prop/closed? writ.prove.term/closed?} s)
+    [:core 'writ.prove.term/closed?]
     (and (contains? #{nil "clojure.core"} (namespace s))
          (contains? core-fns (symbol (name s)))) [:core (symbol (name s))]
     ;; the set operations, as the prover reads sets: by membership

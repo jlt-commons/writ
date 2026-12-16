@@ -68,6 +68,12 @@
          (every? (fn [[k v]] (and (contains? b k) (same v (get b k)))) a))
     :else (= a b)))
 
+(defn closed?
+  "writ.spec/closed?, as the prover reads it: is v a map with no keys but
+  those of set ks?  A Closed record's refinement says so of its value."
+  [v ks]
+  (and (map? v) (every? #(contains? ks %) (keys v))))
+
 (defn lit? [t] (= :lit (head t)))
 
 (defn int-lit? [t] (and (lit? t) (integer? (second t))))

@@ -230,6 +230,15 @@
           (for [[p k v] (:map a), [q k2 w] (:map b) :when (= k k2)]
             (conj-f [:or [:not p] q] (conj-f [:or [:not q] p] [:or [:not p] (value-equal st v w)])))))
 
+(defn- holds-no-others
+  "The formula for 'map m holds no key but its entries' keys': always, but
+  of a record's value, where it says so (:none); false where that is not
+  known."
+  [m]
+  (cond (not (:rest m)) true
+        (contains? m :none) (:none m)
+        :else false))
+
 (defn- map-equal
   "Two maps are equal when each has every entry the other has.  A record's
   value and a map that may not hold the same other keys are equal or not
@@ -239,8 +248,14 @@
   never matters."
   [st a b]
   (if (not= (:rest a) (:rest b))
-    (let [u (unknown! st '= [a b] :bool)]
+    (let [u (unknown! st '= [a b] :bool)
+          ;; where each holds no key it does not name (a Closed record's
+          ;; value, writ.spec/closed?), its entries are all it holds
+          closed (conj-f (holds-no-others a) (holds-no-others b))]
       (swap! st update :defs conj [:=> u (named-agree st a b)])
+      (when-not (false? closed)
+        (swap! st update :defs conj
+               [:=> closed [:iff u (conj-f (map-covers st a b) (map-covers st b a))]]))
       u)
     (conj-f (map-covers st a b) (map-covers st b a))))
 

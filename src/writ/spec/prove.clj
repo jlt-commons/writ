@@ -14,7 +14,7 @@
             [writ.reuse :as reuse]
             [clojure.test.check.generators :as gen]
             [writ.spec.surface :refer [*unprobed* fail! registry source-url]]
-            [writ.spec.prop :refer [conforms? ctor-refines desugar head? plain]]
+            [writ.spec.prop :refer [conforms? ctor-refines desugar head? plain refine-pred]]
             [writ.spec.gen :refer [par-map type->gen]]
             [writ.spec.laws :refer [holds law-atoms leading-foralls proof-own test-law]]
             [writ.spec.static :refer [erase erase-keeping-choices ns-names]]
@@ -198,11 +198,14 @@
   "A refine form read as the defn of its predicate, which it defines."
   [f]
   (if (head? f "refine")
-    (let [[_ nm b pred] f]
-      ;; (refine Name Base), an alias, holds of every value of its base
-      (if (vector? b)
-        (list 'defn (symbol (str nm "?")) [(first b)] pred)
-        (list 'defn (symbol (str nm "?")) ['_] true)))
+    (let [[_ nm b pred] f
+          ;; (refine Name Base), an alias, holds of every value of its base,
+          ;; but for what the base itself says: a (Closed {...}) record has no
+          ;; other keys, an Index keeps its records under their key, as the
+          ;; refine macro's predicate says (prop/refine-pred)
+          [v base pred] (if (vector? b) [(first b) (second b) pred] ['x b true])
+          [_ pred] (refine-pred v base pred)]
+      (list 'defn (symbol (str nm "?")) [v] pred))
     f))
 
 (defn- spec-defns
