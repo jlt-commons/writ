@@ -583,17 +583,12 @@
     (fail! "`refine " nm "`: " nm " is a built-in type; give the refinement a name of its own"))
   (let [[v base] binder
         pred-name (symbol (str nm "?"))
-        closed (closed-base nm base)
-        base (or closed base)
+        _ (closed-base nm base)
         ;; an Index's keys and unique fields are part of what a value of it
-        ;; is, so a landing in a refinement of one must keep them
-        own (cond closed (list 'writ.spec/closed? v (set (keys closed)))
-                  (and (kind/index-type? base) (keyword? (second base)))
-                  (let [{k :key u :unique} (kind/index-parts base)]
-                    (list 'writ.spec/indexed? k u v)))
-        pred (cond (nil? own) pred
-                   (true? pred) own
-                   :else (list 'and own pred))]
+        ;; is, so a landing in a refinement of one must keep them; a Closed
+        ;; record's, that it has no other keys (prop/refine-pred, which the
+        ;; prover's reading of the refinement shares)
+        [base pred] (prop/refine-pred v base pred)]
     `(do (defn ~pred-name ~(str "Is `" v "` a " nm "?") [~v] ~pred)
          (-register! '~(ns-name *ns*) :refine '~(cond-> {:name nm :var v :base base :pred pred
                                                          :pred-name pred-name}

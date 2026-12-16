@@ -13,17 +13,50 @@
 
 (defn exact-key? [k] (and (= :lit (head k)) (exact-scalar? (second k))))
 
-(defn- map-entries
-  "The entries of a hash-map term on exact literal keys, last one winning,
-  as [[k v] ...] in the order they print, or nil."
+(def ^:private array-map-limit
+  "The most keys a map keeps in the order they went in, on Jolt: a map
+  literal, or assoc onto one, is an array map up to this many, a hash map
+  past it."
+  64)
+
+(defn- put-entry
+  "Entries es with k -> v: in k's place when es has it, else after the
+  others, as assoc puts it on an array map."
+  [es k v]
+  (if-let [i (first (keep-indexed (fn [i [k2]] (when (= k k2) i)) es))]
+    (assoc es i [k v])
+    (conj es [k v])))
+
+(defn- map-build
+  "[head [[k v] ...]] of a map term on exact literal keys: its head,
+  array-map or hash-map, and its entries in the order it holds them, a
+  key given twice where it went first, with its last value, as assoc puts
+  it.  nil for any other term.  On Jolt a map literal and what assoc
+  builds on one keep their keys in the order they went in, and hash-map's
+  are in hash order: two maps of one set of keys are = but their keys may
+  come in another order, so a rule keeps the order and the head a map is
+  built with, and a term is one value."
   [x]
-  (when (and (= :call (head x)) (= 'hash-map (second x)) (even? (count (drop 2 x))))
+  (when (and (= :call (head x)) (contains? '#{hash-map array-map} (second x)) (even? (count (drop 2 x))))
     (let [kvs (partition 2 (drop 2 x))]
       (when (every? (comp exact-key? first) kvs)
-        (sort-by (comp pr-str second first)
-                 (vals (reduce (fn [m [k v]] (assoc m (second k) [k v])) {} kvs)))))))
+        ;; hash-map of nothing is an array map on Jolt
+        [(if (empty? kvs) 'array-map (second x))
+         (reduce (fn [es [k v]] (put-entry es k v)) [] kvs)]))))
 
-(defn- entries->term [es] (into [:call 'hash-map] (mapcat identity es)))
+(defn- map-entries
+  "The entries of a map term on exact literal keys, as [[k v] ...], or nil."
+  [x]
+  (second (map-build x)))
+
+(defn- build->term
+  "The map term of head h and entries es: an array map past its limit is
+  a hash map, and hash-map of nothing is an array map, as on Jolt."
+  [h es]
+  (let [h (cond (and (= 'array-map h) (< array-map-limit (count es))) 'hash-map
+                (empty? es) 'array-map
+                :else h)]
+    (into [:call h] (mapcat identity es))))
 
 (defn- map-lookup
   "(get m k d) on an exact key k, when m's make-up decides it: `found` of
@@ -44,7 +77,7 @@
   "Is term m a map, never nil: built by hash-map or assoc, a dissoc of
   one, or of a record or Map type?"
   [ctx m]
-  (or (and (= :call (head m)) (contains? '#{hash-map assoc} (second m)))
+  (or (and (= :call (head m)) (contains? '#{hash-map array-map assoc} (second m)))
       (and (= :call (head m)) (= 'dissoc (second m)) (non-nil-map? ctx (nth m 2)))
       (let [ty (term-type ctx m)]
         (or (record-type? ty) (and (seq? ty) (= 'Map (first ty)))))))
@@ -106,7 +139,7 @@
   entries that pass f.  nil otherwise."
   [ctx m]
   (when (and (= :call (head m)) (= 'into (second m)) (= 4 (count m))
-             (= [:call 'hash-map] (nth m 2)) (= :call (head (nth m 3))) (= 'filter (second (nth m 3)))
+             (contains? #{[:call 'hash-map] [:call 'array-map]} (nth m 2)) (= :call (head (nth m 3))) (= 'filter (second (nth m 3)))
              (= 4 (count (nth m 3))) (a-map? ctx (nth (nth m 3) 3)))
     (let [[_ _ f src] (nth m 3)] [f src])))
 
@@ -214,9 +247,10 @@
       (cond
         (and (= :call (head m)) (= 'assoc (second m)) (= 5 (count m)) (= k (nth m 3)))
         [:call 'assoc (nth m 2) k (nth args 2)]
-        (map-entries m)
-        (entries->term (sort-by (comp pr-str second first)
-                                (conj (remove #(= k (first %)) (map-entries m)) [k (nth args 2)])))
+        ;; in place, or after the others: the order the map holds them
+        (map-build m)
+        (let [[h es] (map-build m)]
+          (build->term h (put-entry es k (nth args 2))))
         :else nil)
       :else nil)))
 
@@ -244,9 +278,49 @@
         (dissoc-of-assoc ctx m k)
         (and (= :call (head m)) (= 'dissoc (second m)) (= 4 (count m)) (= k (nth m 3)))
         m
-        (map-entries m) (entries->term (remove #(= k (first %)) (map-entries m)))
+        ;; a hash map left empty stays one, which hash-map of nothing is not
+        (and (map-build m) (not (and (= 'hash-map (first (map-build m))) (every? #(= k (first %)) (second (map-build m))))))
+        (let [[h es] (map-build m)] (build->term h (vec (remove #(= k (first %)) es))))
         :else nil)
       :else nil)))
+
+(defn- closed-rule
+  "(closed? m ks), ks a set of exact literals: decided by m's make-up.  nil
+  is no map; a literal map's keys are known; an assoc of a key of ks is
+  closed when what it is assoc'd onto is (or is nil, which it makes a map
+  of that key alone), of another key never; a dissoc of a key of ks is
+  closed when what it is dissoc'd from is."
+  [m ks n]
+  (let [vs (when (and (= 2 n) (= :call (head ks)) (= 'hash-set (second ks)) (every? exact-key? (drop 2 ks)))
+             (set (map second (drop 2 ks))))
+        self 'writ.prove.term/closed?]
+    (when vs
+      (cond
+        (= t/tnil m) [:lit false]
+        (and (= :call (head m)) (= 'assoc (second m)) (= 5 (count m)) (exact-key? (nth m 3)))
+        (if (contains? vs (second (nth m 3)))
+          [:if [:call 'nil? (nth m 2)] [:lit true] [:call self (nth m 2) ks]]
+          [:lit false])
+        (and (= :call (head m)) (= 'dissoc (second m)) (= 4 (count m)) (exact-key? (nth m 3))
+             (contains? vs (second (nth m 3))))
+        [:call self (nth m 2) ks]
+        (map-entries m) [:lit (every? #(contains? vs (second (first %))) (map-entries m))]
+        :else nil))))
+
+(defn- map-equal-rule
+  "(= a b) or (same a b) of two map terms on exact literal keys: maps are
+  equal by their entries, in whatever order they hold them, so of other
+  keys they differ, and of the same keys they are equal when each key's
+  values are."
+  [f [a b :as args]]
+  (when (= 2 (count args))
+    (let [ea (map-entries a) eb (map-entries b)]
+      (when (and ea eb)
+        (let [mb (into {} eb)]
+          (if (not= (set (map first ea)) (set (keys mb)))
+            [:lit false]
+            (reduce (fn [acc [k v]] [:if [:call f v (get mb k)] acc [:lit false]])
+                    [:lit true] (reverse ea))))))))
 
 (defn map-rule
   "get, contains?, assoc and dissoc on literal keys; an assoc or dissoc of
@@ -260,4 +334,6 @@
       ;; a map is not a seq, and nor is nil
       seq? (when (and (= 1 n) (or (= t/tnil m) (non-nil-map? ctx m))) [:lit false])
       dissoc (dissoc-rule ctx m k args)
+      writ.prove.term/closed? (closed-rule m k n)
+      (= writ.prove.term/same) (map-equal-rule f args)
       nil)))

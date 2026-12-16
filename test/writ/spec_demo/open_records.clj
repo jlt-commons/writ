@@ -5,3 +5,5 @@
 (defn bump [m] (update m :a inc))
 
 (defn size [m] (count m))
+
+(defn inner-size [o] (count (:in o)))

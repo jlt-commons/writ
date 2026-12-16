@@ -66,3 +66,24 @@
                                           [:call 'subvec 'v 'i 'j]))))
   (is (= [:ok "[2]"] (returns (norm [:call 'str [:call 'subvec (t/value->term [1 2]) [:lit 1]]]))))
   (is (:ok (rw/ground-check 300 5))))
+
+(deftest a-maps-keys-keep-the-order-it-was-built-in
+  ;; seeds 6, 10, 12, once the ground check drew keys of assoc'd maps: assoc onto a map
+  ;; literal rebuilt it as hash-map, its keys sorted, but on Jolt a map literal and an
+  ;; assoc onto it keep the order the keys went in
+  (let [x [:call 'keys [:call 'assoc [:call 'array-map [:lit :a] [:lit 0]] [:lit "a"] t/tnil]]]
+    (is (= (returns x) (returns (norm x)))))
+  (is (= [:call 'array-map [:lit :b] [:lit 1] [:lit :a] [:lit 2]]
+         (norm [:call 'assoc [:call 'array-map [:lit :b] [:lit 1]] [:lit :a] [:lit 2]])))
+  (is (= [:lit true] (norm [:call '= [:call 'array-map [:lit :b] [:lit 1] [:lit :a] [:lit 2]]
+                            [:call 'array-map [:lit :a] [:lit 2] [:lit :b] [:lit 1]]])))
+  (doseq [s [6 10 12]] (is (:ok (rw/ground-check 200 s)) (str "seed " s))))
+
+(deftest closed?-of-a-map-by-its-make-up
+  (is (= [:lit true] (norm [:call 'writ.prove.term/closed? (t/value->term {:a 1}) (t/value->term #{:a :b})])))
+  (is (= [:lit false] (norm [:call 'writ.prove.term/closed? (t/value->term {:a 1 :c 2}) (t/value->term #{:a :b})])))
+  (is (= [:lit false] (norm [:call 'writ.prove.term/closed? t/tnil (t/value->term #{:a})])))
+  (is (= [:call 'writ.prove.term/closed? 'm (t/value->term #{:a})]
+         (norm [:call 'writ.prove.term/closed? [:call 'dissoc 'm [:lit :a]] (t/value->term #{:a})]))
+      "a dissoc of a key ks names leaves it as closed as before")
+  (is (= [:lit false] (norm [:call 'writ.prove.term/closed? [:call 'assoc 'm [:lit :c] [:lit 1]] (t/value->term #{:a})]))))

@@ -250,6 +250,22 @@
   [v ks]
   (and (map? v) (every? #(contains? ks %) (keys v))))
 
+(defn refine-pred
+  "[base pred] of a refinement of base (as written) over variable v whose
+  own predicate is pred: a (Closed {...}) base is its record, and pred
+  then says it has no other keys; a refinement of an Index says its
+  records are kept under their key."
+  [v base pred]
+  (let [closed (when (and (seq? base) (= 'Closed (first base)) (map? (second base))) (second base))
+        base (or closed base)
+        own (cond closed (list 'writ.spec/closed? v (set (keys closed)))
+                  (and (kind/index-type? base) (keyword? (second base)))
+                  (let [{k :key u :unique} (kind/index-parts base)]
+                    (list 'writ.spec/indexed? k u v)))]
+    [base (cond (nil? own) pred
+                (true? pred) own
+                :else (list 'and own pred))]))
+
 (defn refinement [t tenv]
   (when (symbol? t) (get-in tenv [:writ.spec/refines (symbol (name t))])))
 
