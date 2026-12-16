@@ -429,6 +429,51 @@ The manifest covers these parts of an end-to-end code claim:
   of the closed one is in the open one (`named-agree`): a key the record
   does not name may still hold one of the other's entries, so nothing is
   asked of those (writ-c7d.59).
+  A Closed record's predicate, `(writ.spec/closed? m ks)`, is the
+  prover's `writ.prove.term/closed?` (the same test as writ's,
+  `writ.spec.prop/closed?`), and a refinement's predicate as the prover
+  reads it is the one `refine` defines (`writ.spec.prop/refine-pred`):
+  it read `(refine T (Closed {...}))` as `T?` true of every value, which
+  left out that it has no other keys, and an Index's that its records are
+  kept under their key, so a landing in T was proved of any map
+  (writ-c7d.68). Of a map of guarded entries, `closed?` is each entry
+  present at a key of ks, and of a record's value also `:none`, where ks
+  holds only keys the record names (its other keys are apart from those);
+  where ks holds others, a boolean the solver may choose, but true only
+  where each entry is at a key of ks, and true where it holds no others.
+  Of anything but a map it is false; of a map of unknown size or a value
+  of type Any it gives up. A hypothesis `closed?` so says `:none`, under
+  which the walks of a record's entries (count, keys, every entry) are
+  exact, and two maps each holding no keys but their entries
+  (`holds-no-others`: a map built whole, or a record's value under
+  `:none`) are `=` exactly when each covers the other, where before they
+  were `=` or not as the solver chose, as an open record still is.
+  Merging two values of one record keeps its `:none`. A counterexample's
+  record whose `:none` the model makes false is given `:writ.spec/other`,
+  a key no record names, before it is run. The rewriter decides
+  `closed?` of nil (false), a map term of literal keys, an `assoc` of a
+  key of ks (closed where what it is assoc'd onto is, or is nil) or of
+  another (false), and a `dissoc` of a key of ks (as closed as what it is
+  dissoc'd from).
+  A map term keeps the order its keys went in, and how it was built: on
+  Jolt a map literal and an `assoc` onto one keep their keys in the order
+  they went in (an array map, up to 64 keys), and `hash-map`'s are in
+  hash order. The rewriter read a map literal as `hash-map` and rebuilt an
+  `assoc` or `dissoc` onto one with its keys sorted, so two maps of one
+  set of keys built in different orders were one term, and a law on the
+  order of their keys, `(= (keys (assoc {:a x} "a" nil)) (keys {"a" nil
+  :a x}))`, false, was proved (ground check, seeds 6, 10, 12, once it drew
+  `keys` of `assoc`'d maps). A map literal is now an `array-map` term in
+  the order written (`hash-map` past 64 keys), a map value's term is
+  `array-map` or `hash-map` as the value is, in its own order
+  (`writ.prove.term/value->term`), and the rules (`writ.prove.rewrite.maps`)
+  `assoc` a key in its place or after the others, `dissoc` it in place,
+  past 64 keys make an array map a hash map, and leave a hash map that a
+  `dissoc` empties alone (`(hash-map)` is an array map). `=` and `same` of
+  two map terms of literal keys compare their entries, in any order. The
+  ground check draws `closed?` of maps, with `assoc` and `dissoc` of keys
+  they do not name, and `count`, `keys`, `vals`, `empty?`, `map?`, `=` and
+  `same` of them.
   A sequential term carries its kind when it is known, as a part of the
   term rather than metadata, so terms that differ in kind are never one
   term to the rewriter's memo or a fact: `[:sq E :vector]` for a vector
@@ -723,9 +768,19 @@ entry, and `:require` is judged on writ's status alone. What a
   alone, still in a `vumap`; the conjunct is then true of every case and is
   left out, the rest of the predicate stays a hypothesis. The tester agrees:
   a law's draws (`writ.spec.laws`, `writ.spec.gen/*other-keys*`) now and then
-  give a record, a refined one and a record-type's included, the key
-  `:writ.spec/other`, unless that takes the value out of its refinement (a
-  Closed one), so a law that holds only of closed records fails there too.
+  give a record the key `:writ.spec/other`, about one record in six, at any
+  depth of the value (`writ.spec.gen/with-other-keys`): a record's fields, the
+  elements of a Vec, List, Set, Map or Tuple, an Opt's or an Or's value, a
+  data value's fields, and a refinement's value, a record-type's included,
+  and the records inside it. A refinement's generator is built with the
+  spec's types, apart from a law's draws, so the key is put in after the
+  value is drawn, and only where the refinement's predicate still holds of
+  it: with the key at the refinement's own record, else only deeper (a
+  Closed record gets none of its own), else as drawn. Before, only a law's
+  own record and the top of a refined one got it, so a record nested in a
+  refinement's fields never did (writ-c7d.69). A type that can hold no
+  record keeps its draws as they were. So a law that holds only of
+  closed records fails there too.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the

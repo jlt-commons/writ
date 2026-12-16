@@ -170,8 +170,8 @@
       (doseq [l '[bump-adds-one bump-keeps-b]]
         (is (= :proved (get-in by [l :status])) (str l))
         (is (= :kernel-checked (get-in by [l :kernel :status])) (str l))))
-    (testing "a closed record's count holds, and is checked"
-      (is (= :tested (get-in by ['closed-size-is-two :status])))
+    (testing "a closed record's count holds, proved by writ's prover (writ-c7d.68), and is checked"
+      (is (= :proved (get-in by ['closed-size-is-two :status])))
       (is (= :kernel-checked (get-in by ['closed-size-is-two :kernel :status])))))
   (testing "a refined record, a record-type's say, holds one too"
     ;; regression: a refinement's generator is built with the spec's types, outside the
@@ -182,6 +182,53 @@
       (is (= :failed (:status l)) (:message r))
       (is (contains? (get-in l [:counterexample 'p]) wgen/other-key))
       (is (record? (get-in l [:counterexample 'p])) "drawn as a Point, by map->Point"))))
+
+(defn- other-keys-sample
+  "200 values of type t a law draws."
+  [t tenv]
+  (gen/sample (binding [wgen/*other-keys* true] (wgen/type->gen t tenv)) 200))
+
+(deftest the-tester-draws-other-keys-at-every-depth
+  ;; writ-c7d.69: a refinement's generator is built at type-env time, so records nested in
+  ;; its fields never drew a key they do not name
+  (let [has? #(and (map? %) (contains? % wgen/other-key))
+        tenv (fit/type-env-of (get @surface/registry 'writ.spec-demo.open-records-spec)
+                              'writ.spec-demo.open-records-spec)]
+    (testing "in a record's field, a collection's elements, an Opt's or an Or's value"
+      (is (some (comp has? :in) (other-keys-sample '{:in {:a Int}} {})))
+      (is (some #(some has? %) (other-keys-sample '(Vec {:a Int}) {})))
+      (is (some #(some has? %) (other-keys-sample '(List {:a Int}) {})))
+      (is (some #(some has? %) (other-keys-sample '(Set {:a Int}) {})))
+      (is (some #(some has? (vals %)) (other-keys-sample '(Map Int {:a Int}) {})))
+      (is (some #(some has? %) (other-keys-sample '(Tuple Int {:a Int}) {})))
+      (is (some has? (other-keys-sample '(Opt {:a Int}) {})))
+      (is (some has? (other-keys-sample '(Or Int {:a Int}) {}))))
+    (testing "inside a refinement, at its top and deeper"
+      (let [os (other-keys-sample 'Outer tenv)]
+        (is (some has? os))
+        (is (some (comp has? :in) os))
+        (is (every? #(prop/conforms? 'Outer % tenv) os))))
+    (testing "a Closed record never gets one, at any depth"
+      (is (not-any? has? (other-keys-sample 'Inner tenv)))
+      (is (not-any? has? (other-keys-sample 'AB tenv)))
+      (let [os (other-keys-sample 'OuterClosed tenv)]
+        (is (some has? os) "the open record around it does")
+        (is (not-any? (comp has? :in) os))
+        (is (every? #(prop/conforms? 'OuterClosed % tenv) os)))
+      (is (not-any? #(some (comp has? :in) %) (other-keys-sample '(Vec OuterClosed) tenv))))
+    (testing "about one record in six, as before"
+      (let [ms (other-keys-sample '{:a Int} {})
+            n (count (filter has? ms))]
+        (is (< 15 n 60) (str n " of 200")))))
+  (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false})
+        by (into {} (map (juxt :law identity) (:laws r)))]
+    (testing "so a law true only of closed nested records is refuted"
+      (is (= :failed (get-in by ['outer-in-size-is-one :status])))
+      (is (contains? (get-in by ['outer-in-size-is-one :counterexample 'o :in]) wgen/other-key))
+      (is (= :failed (get-in by ['outers-in-size-is-one :status]))))
+    (testing "and one of a Closed nested record holds"
+      (is (contains? #{:proved :tested} (get-in by ['outer-closed-in-size-is-one :status]))
+          (str (get by 'outer-closed-in-size-is-one))))))
 
 (defn- temporal [r nm] (first (filter #(= nm (:property %)) (:temporals r))))
 

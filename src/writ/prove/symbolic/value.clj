@@ -185,7 +185,9 @@
   (cond-> {:map (mapv (fn [[p k v] [q _ w]]
                         [(define! st :bool [:or [:and c p] [:and [:not c] q]]) k (merge-values st c v w)])
                       (:map a) (:map b))}
-    (:rest a) (assoc :rest (:rest a))))
+    (:rest a) (assoc :rest (:rest a))
+    ;; one rest is one record's other keys, and whether it holds any
+    (and (contains? a :none) (= (:none a) (:none b))) (assoc :none (:none a))))
 
 (defn- merge-consts
   "Two constants merged under c, of their kind when both are of one."

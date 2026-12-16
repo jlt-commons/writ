@@ -20,3 +20,18 @@
 
 ;; true: a closed record has its two keys and no others
 (law closed-size-is-two (forall [m AB] (= 2 (size m))))
+
+;; records nested in a refinement's fields (writ-c7d.69): Outer's generator is built with
+;; the spec's types, so its :in never held another key, and a law of a closed :in held
+(refine Outer [o {:in {:a Int}}] (integer? (:a (:in o))))
+(refine Inner (Closed {:a Int}))
+(refine OuterClosed [o {:in Inner}] (integer? (:a (:in o))))
+
+(ann inner-size [{:in {:a Int}} -> Nat])
+
+;; false: {:in {:a 0 :c 0}} is an Outer
+(law outer-in-size-is-one (forall [o Outer] (= 1 (inner-size o))))
+;; false too, in a vector of them
+(law outers-in-size-is-one (forall [os (Vec Outer)] (every? #(= 1 (inner-size %)) os)))
+;; true: Inner is closed, so :in has :a alone
+(law outer-closed-in-size-is-one (forall [o OuterClosed] (= 1 (inner-size o))))

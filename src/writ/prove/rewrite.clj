@@ -340,7 +340,7 @@
   (when (= 1 (count args))
     (cond (contains? #{:fn :cfn :dfn} (head a)) [:lit true]
           (or (int-term? ctx a) (contains? #{:lit :nil :sq} (head a))
-              (and (= :call (head a)) (contains? '#{hash-map hash-set assoc} (second a))))
+              (and (= :call (head a)) (contains? '#{hash-map array-map hash-set assoc} (second a))))
           [:lit false]
           :else nil)))
 
@@ -349,7 +349,7 @@
   onto nil or such a map, or typed (Map K V)?  An assoc onto a vector is
   a vector, so an assoc's base must be known."
   [ctx t]
-  (or (and (= :call (head t)) (= 'hash-map (second t)))
+  (or (and (= :call (head t)) (contains? '#{hash-map array-map} (second t)))
       (and (= :call (head t)) (contains? '#{assoc dissoc} (second t)) (<= 3 (count t))
            (or (and (= 'assoc (second t)) (= t/tnil (nth t 2))) (built-map? ctx (nth t 2))))
       (let [ty (term-type ctx t)] (and (seq? ty) (= 'Map (first ty))))))
@@ -642,7 +642,7 @@
     :sq (let [e (second x)]
           (when (and (not= :vector (t/sq-kind x)) (= :elems (head e)) (= :call (head (second e)))
                      (contains? seq-makers (second (second e)))
-                     (not (contains? '#{hash-map hash-set assoc} (second (second e)))))
+                     (not (contains? '#{hash-map array-map hash-set assoc} (second (second e)))))
             (second e)))
     nil))
 
@@ -1161,6 +1161,24 @@
   "A map of literal keys, as a term: the shapes a spec's state takes, {\"c1\" 2}."
   (gen/fmap t/value->term (gen/map gen-key (gen/one-of [gen-int (gen/vector gen-int)]) {:max-elements 3})))
 
+(def ^:private gen-keys
+  "A set of keys, as a term: the keys a Closed record names."
+  (gen/fmap t/value->term (gen/set gen-key {:max-elements 4})))
+
+(defn- gen-record
+  "A map as a record's value, as a term: a map of literal keys, a key
+  assoc'd onto one or dissoc'd from one (another key than it names, now
+  and then), nil, or a value of another kind."
+  [sub]
+  (let [m (gen/one-of [gen-map
+                       (gen/fmap (fn [[m k v]] [:call 'assoc m (t/value->term k) v]) (gen/tuple gen-map gen-key sub))
+                       (gen/fmap (fn [[m k]] [:call 'dissoc m (t/value->term k)]) (gen/tuple gen-map gen-key))])]
+    (gen/one-of [m
+                 (gen/fmap (fn [[m k v]] [:call 'assoc m (t/value->term k) v]) (gen/tuple m gen-key sub))
+                 (gen/fmap (fn [[m k]] [:call 'dissoc m (t/value->term k)]) (gen/tuple m gen-key))
+                 (gen/return t/tnil)
+                 (gen/fmap t/value->term (gen/vector gen-int 0 2))])))
+
 (defn- gen-ground [depth]
   (let [leaf (gen/fmap t/value->term gen-value)
         int-leaf (gen/fmap #(vector :lit %) gen-int)
@@ -1201,6 +1219,12 @@
            (gen/fmap (fn [[m k]] [:call 'get m (t/value->term k)]) (gen/tuple gen-map gen-key))
            (gen/fmap (fn [[m k v]] [:call 'get [:call 'assoc m (t/value->term k) v] (t/value->term k)])
                      (gen/tuple gen-map gen-key sub))
+           ;; a Closed record's predicate, and what reads a whole map, of
+           ;; maps that hold keys beyond those named
+           (gen/fmap (fn [[m ks]] [:call 'writ.prove.term/closed? m ks]) (gen/tuple (gen-record sub) gen-keys))
+           (gen/fmap (fn [[f m]] [:call f m]) (gen/tuple (gen/elements '[count keys vals empty? map?]) (gen-record sub)))
+           (gen/fmap (fn [[f a b]] [:call f a b])
+                     (gen/tuple (gen/elements '[= writ.prove.term/same]) (gen-record sub) (gen-record sub)))
            ;; the ops that read a sequential's kind, on values built from
            ;; literals: an unrealised seq that throws once realised is no
            ;; value the model has

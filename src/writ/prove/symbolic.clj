@@ -395,7 +395,10 @@
              [(dec k) (dec x)])]
     (if (some #(= ::none (first %)) es)
       ::none
-      (into {} (remove #(= ::none (second %))) es))))
+      (cond-> (into {} (remove #(= ::none (second %))) es)
+        ;; a record's value the model gives other keys: one, a key no
+        ;; record names, as the tester draws (writ.spec.gen/*other-keys*)
+        (and (contains? v :none) (not (holds? (:none v) model))) (assoc :writ.spec/other 0)))))
 
 (defn- decode-amap
   "A map of unknown size's value in the model: the keys the model's
