@@ -16,7 +16,8 @@
             writ.spec-demo.bin-search-open-spec
             writ.spec-demo.bin-search-spec
             writ.spec-demo.kernel-laws
-            writ.spec-demo.open-records-spec))
+            writ.spec-demo.open-records-spec
+            writ.spec-demo.points-open-spec))
 
 (use-fixtures :once core-support/isolated-session)
 
@@ -105,7 +106,7 @@
     ;; regression: a refinement's generator is built with the spec's types, outside the
     ;; law's draws, so a Point never held another key and (= p (mirror (mirror p))),
     ;; false of (assoc p :z 1), was tested, and kernel-checked over the closed reading
-    (let [r (spec/check 'writ.spec-demo.points-spec {:seed 42 :adequacy false :cache false})
+    (let [r (spec/check 'writ.spec-demo.points-open-spec {:seed 42 :adequacy false :cache false})
           l (first (filter #(= 'mirror-twice-is-the-point (:law %)) (:laws r)))]
       (is (= :failed (:status l)) (:message r))
       (is (contains? (get-in l [:counterexample 'p]) wgen/other-key))
