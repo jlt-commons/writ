@@ -1110,17 +1110,14 @@
                   o2)))))))))
 
 (defn- attempt-law
-  "check-law's attempt, under `deadline` (`over?` past it): the outcome, without :ms. `off`
-  (a volatile) gets the time of the attempt's work off the clock, in nanoseconds."
-  [spec-ns law-name prop tenv opts deadline over? off]
+  "check-law's attempt, its deadline bound (`over?` past it): the outcome, without :ms."
+  [spec-ns law-name prop tenv opts over?]
   (binding [*spec-ns* spec-ns
             callees/*find-source* find-source
             callees/*find-constant* find-constant
             callees/*source-override* (some-> (::guards opts) requires-override)
             a/*verbose* false]
-    (config/with-deadline deadline
-      (try (attempt spec-ns law-name prop tenv over?)
-           (finally (vreset! off (config/off-clock-ns deadline)))))))
+    (attempt spec-ns law-name prop tenv over?)))
 
 (defn- committed-if-checked
   "The outcome of `attempt` (a fn), its declarations committed to the session only when it is
@@ -1155,7 +1152,10 @@
         ;; past the deadline as work off the clock moved it on (config/off-the-clock)
         over? #(> (System/nanoTime) (or config/*deadline* deadline))
         off (volatile! 0)
-        o (committed-if-checked #(attempt-law spec-ns law-name prop tenv opts deadline over? off))
+        ;; off: the time of the attempt's work off the clock, in nanoseconds
+        o (committed-if-checked #(config/with-deadline deadline
+                                   (try (attempt-law spec-ns law-name prop tenv opts over?)
+                                        (finally (vreset! off (config/off-clock-ns deadline))))))
         ms (quot (- (System/nanoTime) t0) 1000000)]
     (assoc o :ms ms :charged-ms (max 0 (- ms (quot @off 1000000))))))
 
