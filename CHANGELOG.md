@@ -130,6 +130,13 @@
   spec has one. A `:rank` proves it, and proves the `◇□[A]_v` premise forms,
   their step obligations taken only over steps that meet `[A]_v`; the kernel
   checks both compositions (`writ.lean.action-live`).
+- Action properties work in a spec with `vars`: A may read them,
+  `(fn [s s' v v'] ..)`, and so may the view, `(fn [s v] ..)`. The search keeps
+  the vars in its states, the induction's laws range over their shapes, and
+  `writ.lean.action`'s state carries them. Where a spec's model check saw
+  every state, the temporal search from an input reuses its graph instead of
+  stopping at 1000 states, so credits' `changeProp` holds rather than being
+  bounded. (#120)
 
 ### Running and recording
 

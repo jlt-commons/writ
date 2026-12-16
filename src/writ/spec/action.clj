@@ -17,8 +17,13 @@
   an outcome in :out the run ended in, the value it ended with), or the name of a fn of
   two.  The view v is a vector of keys, [:color], the value's entries under them, as
   quint's orKeep((x, y)) names variables; or (fn [s] ..) of the value, any expression
-  of the state.  Without :keep the view is the whole state.  The vars a spec declares
-  are no part of it: a spec with vars is refused, as every temporal property is.
+  of the state.  Without :keep the view is the whole state.
+
+  In a spec with vars the state carries them too: A may read them, (fn [s s' v v'] ..),
+  v the vars before the step and v' after it, each a map by name, as an `ensures` of
+  four reads them; the view may, (fn [s v] ..); and the whole state, the view without
+  :keep, is the position, the value and the vars.  A node of a state graph is then
+  [step value vars] or [::end outcome value vars].
 
   Pure: the forms, and what [A]_v says of one step of a state graph
   (writ.spec.liveness/state-graph); writ.spec.liveness searches, writ.spec.action-proof
@@ -39,14 +44,22 @@
 (defn- check-act! [form a]
   (cond
     (simple-symbol? a) a
-    (and (fn-form? a) (vector? (second a)) (= 2 (count (second a))) (every? simple-symbol? (second a)) (= 3 (count a))) a
-    :else (bad! form (str (pr-str a) " is no action: (fn [s s'] ..) of one expression, s the value before a step and s' after it, or a fn's name"))))
+    (and (fn-form? a) (vector? (second a)) (contains? #{2 4} (count (second a))) (every? simple-symbol? (second a)) (= 3 (count a))) a
+    :else (bad! form (str (pr-str a) " is no action: (fn [s s'] ..) of one expression, s the value before a step and s' after it,"
+                          " (fn [s s' v v'] ..) with the vars before and after it, or a fn's name"))))
 
 (defn- check-keep! [form v]
   (cond
     (and (vector? v) (seq v) (every? keyword? v)) v
-    (and (fn-form? v) (vector? (second v)) (= 1 (count (second v))) (simple-symbol? (first (second v))) (= 3 (count v))) v
-    :else (bad! form (str ":keep " (pr-str v) " is no view: a vector of the value's keys, [:x :y], or (fn [s] ..) of one expression"))))
+    (and (fn-form? v) (vector? (second v)) (contains? #{1 2} (count (second v))) (every? simple-symbol? (second v)) (= 3 (count v))) v
+    :else (bad! form (str ":keep " (pr-str v) " is no view: a vector of the value's keys, [:x :y], or (fn [s] ..) of one expression,"
+                          " (fn [s v] ..) with the vars"))))
+
+(defn reads-vars?
+  "Does action property f (parsed) read the vars: A of four, or a view of two?"
+  [{:keys [act keep]}]
+  (let [n #(when (fn-form? %) (count (second %)))]
+    (boolean (or (= 4 (n act)) (= 2 (n keep))))))
 
 (defn always-action?
   "Is x an (always-action A ..) form?"
@@ -88,26 +101,47 @@
 
 ;; --- one step ---------------------------------------------------------------------------------
 
+(defn- end? [n] (keyword? (first n)))
+
 (defn value-of
-  "The value of state graph node n: [step value] or [::end outcome value]."
+  "The value of state graph node n: [step value], [::end outcome value], or with the
+  vars [step value vars], [::end outcome value vars]."
   [n]
-  (if (= 3 (count n)) (nth n 2) (second n)))
+  (if (end? n) (nth n 2) (second n)))
+
+(defn vars-of
+  "The vars of state graph node n, a map by name, or nil for a spec without vars."
+  [n]
+  (nth n (if (end? n) 3 2) nil))
+
+(defn node
+  "The state graph node of a state at step (an outcome in :out where a run ended) with
+  value and, in a spec with vars, vars (nil without)."
+  [step value vars]
+  (cond-> (if (keyword? step) [::end step value] [step value])
+    (some? vars) (conj vars)))
+
+(defn- arity [f] (when (fn-form? f) (count (second f))))
 
 (defn view-fn
   "The view of a state node, as a fn, for :keep v (pred-fn makes a fn of a form)."
   [keep pred-fn]
   (cond (nil? keep) identity
         (vector? keep) (fn [n] (let [v (value-of n)] (mapv #(get v %) keep)))
+        (= 2 (arity keep)) (let [f (pred-fn keep)] (fn [n] (f (value-of n) (vars-of n))))
         :else (let [f (pred-fn keep)] (fn [n] (f (value-of n))))))
 
 (defn step-ok-fn
   "Does the step from node u to node w meet [A]_v?  A fn of u and w; A or the view
   throwing is a step that does not.  pred-fn makes a fn of a form."
   [{:keys [act keep]} pred-fn]
-  (let [a (pred-fn act)
+  (let [f (pred-fn act)
+        a (if (= 4 (arity act))
+            (fn [u w] (f (value-of u) (value-of w) (vars-of u) (vars-of w)))
+            (fn [u w] (f (value-of u) (value-of w))))
         view (view-fn keep pred-fn)]
     (fn [u w]
-      (boolean (try (or (= (view u) (view w)) (a (value-of u) (value-of w)))
+      (boolean (try (or (= (view u) (view w)) (a u w))
                     (catch Throwable _ false))))))
 
 (defn bad-step

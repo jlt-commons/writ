@@ -21,7 +21,14 @@
   the routing laws the transitions rest on are (the basis an invariant's induction has),
   the region's invariants are, and the kernel has checked the composition.  What writ
   cannot state leaves it :unproved, with the reason: a fork, a join or a nested spec, a
-  position with no type, an event drawn from an infinite set, a spec with vars.
+  position with no type, an event drawn from an infinite set or in a spec with vars.
+
+  In a spec with vars the state carries them, as an invariant's induction carries them
+  (#102, #104): each law ranges over the vars' shapes too and sets them before the
+  transition runs (writ.spec.vars/with-vars), reads them after it, and T says the vars
+  are of their shapes as well, which the keep laws carry; A and the view read the vars
+  before and after the step (writ.spec.action), and the kernel's system's state is the
+  position, the value and the vars (writ.lean.action).
 
   A spec that asks for a model check proves it by the reachable set R instead
   (writ.spec.action-model): R closed under every transition and each step from R
@@ -31,6 +38,7 @@
             [writ.spec.behaviour-env :as benv]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-induction :as induction]
+            [writ.spec.behaviour-vars :as bvars]
             [writ.spec.interface :as iface]))
 
 (defn- outs-of [e] (vec (sort-by str (distinct (for [[_ edges] (:behaviour-graph e), [_ t] edges :when (keyword? t)] t)))))
@@ -56,30 +64,45 @@
     (cond (some false? ts) false
           :else (case (count ts) 0 true 1 (first ts) (cons 'and ts)))))
 
+(defn vars-map
+  "The form of e's vars as the law binds them, {:total v__total ..}, or nil without vars."
+  [e]
+  (when (seq (bvars/declared e))
+    (into {} (for [[sym] (bvars/declared e)] [(keyword (str sym)) (symbol (str "v__" sym))]))))
+
 (defn region
-  "The region property p assumes, as fns of a position and a value's form: T, the value
-  has the position's type, and J, it meets the invariants :invariant names there."
+  "The region property p assumes, as fns of a position, a value's form and the form of
+  the vars' map (nil without vars): T, the value has the position's type and the vars
+  their shapes, and J, they meet the invariants :invariant names there."
   [{:keys [e spec-ns] :as ctx} p]
   (let [invs (keep (fn [n] (some #(when (= n (:name %)) %) (induction/invariants e))) (:invariants p))]
-    {:T (fn [pos x] (let [t (carrier ctx pos)]
-                      (if (iface/any?* t) true (iface/shape-test spec-ns t x))))
-     :J (fn [pos x] (conj-form (for [inv invs, pr (induction/preds-at inv pos)] (bh/apply-pred pr [x] 1))))}))
+    {:T (fn [pos x vm] (let [t (carrier ctx pos)]
+                         (conj-form (concat (when-not (iface/any?* t) [(iface/shape-test spec-ns t x)])
+                                            (when vm (for [[sym t] (bvars/declared e)]
+                                                       (iface/shape-test spec-ns t (list (keyword (str sym)) vm))))))))
+     :J (fn [pos x vm] (conj-form (for [inv invs, pr (induction/preds-at inv pos)] (bh/apply-pred pr [x vm] 1))))}))
 
 (defn same-form
   "The test that the step from value `in` at position from to value x' at to leaves the
-  view :keep v as it was (with no view, the whole state: position and value)."
-  [keep from to x']
-  (cond (nil? keep) (if (= from to) (list '= 'in x') false)
-        (vector? keep) (conj-form (for [k keep] (list '= (list 'get 'in k) (list 'get x' k))))
-        :else (list '= (bh/apply-pred keep ['in] 1) (bh/apply-pred keep [x'] 1))))
+  view :keep v as it was (with no view, the whole state: position, value and, with
+  vars, pre and post the forms of their maps before and after it, the vars)."
+  ([keep from to x'] (same-form keep from to x' nil nil))
+  ([keep from to x' pre post]
+   (cond (nil? keep) (cond (not= from to) false
+                           pre (list 'and (list '= 'in x') (list '= pre post))
+                           :else (list '= 'in x'))
+         (vector? keep) (conj-form (for [k keep] (list '= (list 'get 'in k) (list 'get x' k))))
+         :else (list '= (bh/apply-pred keep ['in pre] 1) (bh/apply-pred keep [x' post] 1)))))
 
 (defn ok-form
   "The test that the step from value `in` at position from to value x' at to meets
-  [A]_v of action property f: the view the same, or A."
-  [{:keys [act keep]} from to x']
-  (let [same (same-form keep from to x')
-        a (list 'boolean (bh/apply-pred act ['in x'] 2))]
-    (if (false? same) a (list 'or same a))))
+  [A]_v of action property f: the view the same, or A.  With vars, pre and post are
+  the forms of their maps before and after the step."
+  ([f from to x'] (ok-form f from to x' nil nil))
+  ([{:keys [act keep]} from to x' pre post]
+   (let [same (same-form keep from to x' pre post)
+         a (list 'boolean (bh/apply-pred act ['in x' pre post] 2))]
+     (if (false? same) a (list 'or same a)))))
 
 (defn run-form
   "Every way transition tr goes from `in` reaches a state arrival holds of."
@@ -94,7 +117,6 @@
   [{:keys [e] :as ctx} ps ts]
   (vec (distinct
          (concat
-           (when (seq (:behaviour-vars e)) ["a spec with vars: events and steps over vars are not transitions here"])
            (for [tr ts :when (contains? #{:fork :join :nested} (:kind tr))]
              (str "`" (:from tr) "`'s " (name (:kind tr)) " is no single transition the induction follows"))
            (for [tr ts :when (= :env (:kind tr)) :let [why (benv/transition-unstated e tr)] :when why] why)
@@ -104,11 +126,12 @@
                (str "step `" pos "` has no type its values range over (give it an ann of one parameter)")))))))
 
 (defn- law
-  "The law of p's obligation id, over the values at position pos."
+  "The law of p's obligation id, over the values at position pos and, with vars, every
+  value of the vars' shapes."
   [{:keys [e gname] :as ctx} p id pos body spec-only?]
   (cond-> {:name (symbol (str gname "#temporal:" (:name p) ":" id))
            :oid (str "behaviour." gname ".temporal." (:name p) "." (str/replace id ":" "."))
-           :prop (bgraph/with-mapped-calls e (list 'forall ['in (carrier ctx pos)] body))
+           :prop (bgraph/with-mapped-calls e (list 'forall (into ['in (carrier ctx pos)] (bvars/binders e)) body))
            :explain (str "an obligation of `" (:name p) "`'s induction, " id)
            ;; a transition that cannot fire from the region is one it need not follow
            :vacuous-ok true}
@@ -116,19 +139,31 @@
 
 (defn- under [h body] (if (true? h) body (list '=> h body)))
 
-(defn- keep-law [ctx p {:keys [T J]} tr]
-  (let [{:keys [from to]} tr]
-    (if (true? (T to 'x))
+(defn- with-vars
+  "The run of transition tr from `in` reaching a state arrival holds of, arrival a fn of
+  the value's form and the form of the vars' map after the run: with vars, set first to
+  the law's binders and read after it as vars__post."
+  [{:keys [e] :as ctx} tr arrival]
+  (if (seq (bvars/declared e))
+    (list 'writ.spec.vars/with-vars (vec (interleave (bvars/qualified e) (take-nth 2 (bvars/binders e))))
+          (run-form ctx tr (fn [x'] (list 'let ['vars__post (bvars/vars-now e)] (arrival x' 'vars__post)))))
+    (run-form ctx tr #(arrival % nil))))
+
+(defn- keep-law [{:keys [e] :as ctx} p {:keys [T J]} tr]
+  (let [{:keys [from to]} tr
+        pre (vars-map e)]
+    (if (true? (T to 'x (when pre 'vars__post)))
       (law ctx p (str "keep:" (:id tr)) from true true)
-      (law ctx p (str "keep:" (:id tr)) from (under (J from 'in) (run-form ctx tr #(T to %)))
+      (law ctx p (str "keep:" (:id tr)) from (under (J from 'in pre) (with-vars ctx tr #(T to %1 %2)))
            ;; an event with no code keeps the value: a fact of the types alone
            (and (= :env (:kind tr)) (nil? (:by tr)))))))
 
-(defn- act-law [ctx p {:keys [T J]} tr]
+(defn- act-law [{:keys [e] :as ctx} p {:keys [T J]} tr]
   (let [{:keys [from to]} tr
         f (:formula p)
-        arrival (fn [x'] (list 'or (list 'not (conj-form [(T to x') (J to x')])) (ok-form f from to x')))]
-    (law ctx p (str "act:" (:id tr)) from (under (J from 'in) (run-form ctx tr arrival))
+        pre (vars-map e)
+        arrival (fn [x' post] (list 'or (list 'not (conj-form [(T to x' post) (J to x' post)])) (ok-form f from to x' pre post)))]
+    (law ctx p (str "act:" (:id tr)) from (under (J from 'in pre) (with-vars ctx tr arrival))
          ;; an event with no code keeps the value: a fact of A and the types alone
          (and (= :env (:kind tr)) (nil? (:by tr))))))
 

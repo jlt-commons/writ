@@ -18,34 +18,15 @@
 
 (def ^:private root [::root nil])
 
-(defn- node [{:keys [step value]}]
-  (if (keyword? step) [:writ.spec.liveness/end step value] [step value]))
-
-(defn- arrival [{:keys [step value]}]
-  (if (keyword? step) {:kind :end :out step :v value} {:kind :step :step step :v value}))
-
-(defn- move [l w]
-  (cond-> {:kind :outcome :step (:step l) :v (:value w)}
-    (:env l) (assoc :outcome (:event l) :env true)
-    (not (:env l)) (assoc :outcome (:outcome l))
-    (:with l) (assoc :with (:with l))))
-
 (defn state-graph
   "Model-check graph g (writ.spec.model-search/explore) as writ.spec.liveness's state
-  graph, its first state a root that steps to each initial state."
+  graph (writ.spec.liveness/model-graph, every move of the search), its first state a
+  root that steps to each initial state."
   [g]
-  (let [st #(nth (:states g) %)
-        edge (fn [{:keys [to label]}]
-               (let [w (st to)]
-                 {:to (node w)
-                  :label (if (:env label) [:event (:step label) (:event label) (:with label)] [:step (:step label)])
-                  :ps [(move label w) (arrival w)]}))
-        succ (reduce (fn [m {:keys [from] :as ed}] (update m (node (st from)) conj (edge ed)))
-                     (into {} (for [s (:states g)] [(node s) []]))
-                     (:edges g))]
+  (let [{:keys [order succ node at]} (lv/model-graph g (:init g))]
     {:init root
-     :order (into [root] (distinct (map node (:states g))))
-     :succ (assoc succ root (mapv (fn [i] {:to (node (st i)) :label [:root] :ps [(arrival (st i))]}) (:init g)))
+     :order (into [root] order)
+     :succ (assoc succ root (mapv (fn [i] {:to (node i) :label [:root] :ps [(at i)]}) (:init g)))
      :start-ps []}))
 
 (defn search

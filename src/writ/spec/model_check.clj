@@ -101,18 +101,23 @@
 (defn search
   "The search of spec-ns's spec e for its model check: the state graph, stopped at the first
   state that breaks an invariant; or {:refused why}.  Kept per spec and options, as the
-  laws and the summary both read it."
+  laws and the summary both read it, and while the target's code is the same: a fn
+  redefined, or one the check wraps, is searched again."
   [spec-ns e]
   (let [o (options e)
-        k [(symbol spec-ns) o (ind/invariants e) (:behaviour-graph e) (:behaviour-ons e)]]
-    (or (get @searched k)
-        (let [r (try (ms/explore spec-ns (assoc (select-keys o [:inputs :max-steps :max-states])
-                                                :constraint (constraint-fn spec-ns (:constraint o))
-                                                :goal #(seq (broken spec-ns e %))))
-                     (catch clojure.lang.ExceptionInfo x
-                       (if (::ms/refused (ex-data x)) {:refused (ex-message x)} (throw x))))]
-          (swap! searched assoc k r)
-          r))))
+        k [(symbol spec-ns) o (ind/invariants e) (:behaviour-graph e) (:behaviour-ons e)]
+        code (ms/code-of (:target e))
+        [code' g] (get @searched k)]
+    (if (and g (= code code'))
+      g
+      (let [r (try (ms/explore spec-ns (assoc (select-keys o [:inputs :max-steps :max-states])
+                                              :constraint (constraint-fn spec-ns (:constraint o))
+                                              :goal #(seq (broken spec-ns e %))))
+                   (catch clojure.lang.ExceptionInfo x
+                     (if (::ms/refused (ex-data x)) {:refused (ex-message x)} (throw x))))]
+        ;; one search per spec: the last code's
+        (swap! searched assoc k [code r])
+        r))))
 
 (defn bound
   "Why graph g does not hold every reachable state, or nil when it does."
