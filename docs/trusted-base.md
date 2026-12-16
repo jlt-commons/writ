@@ -267,6 +267,37 @@ The manifest covers these parts of an end-to-end code claim:
   over an event with no code a fact of the spec (`:spec-fact`), as a
   rank's `keep:` law of one is: it was left `:vacuous`, calling no target
   fn, and the invariant unproved.
+  `□◇⟨A⟩_v`, `(infinitely-often (must-change A v))`, is read by
+  `writ.spec.action-live` (`liveness-forms/parse-formula` asks it first):
+  a step meets `⟨A⟩_v` when A holds of it and the view changes, a throwing
+  A or view meaning it does not, and the search for it is the one for a
+  `◇□[B]_v` premise with B the steps that are no `⟨A⟩_v` step
+  (`action/violation`, `view-fn` now public): a wrong dual would pass a
+  broken property as tested. In a spec with `model-check`,
+  `writ.spec.action-live-model` runs that search over the model check's
+  graph from a root stepping to each initial state; it can make a property
+  violated, never proved. `writ.spec.action-live-rank` states a rank's
+  obligations for it (`keep:`, `rank:` a step is `⟨A⟩_v` or raises no
+  rank, `fair:` a fair step that changes the state is `⟨A⟩_v` or lowers it,
+  `enabled:` at every position), and for the premise forms `◇□[A]_v → ◇p`,
+  `→ □◇p` a ranking of `◇p` (`□◇p`) whose `rank:` and `fair:` laws also
+  hold of a step that breaks `[A]_v`; `writ.spec.liveness-rank`'s builders
+  are public for it, `plan` hands these kinds to it, `plan-with` takes the
+  forms (`:ok` adding the premise's disjunct), and `kernel-system` calls
+  the plan's own `:system!`. `writ.spec.action-proof/same-form` is
+  `ok-form`'s view test, split out unchanged. `writ.lean.action-live`
+  proves the rules: `recurrent_by_rank` (wf1_inv's argument by
+  contradiction and leads_to_by_rank's induction on the rank, with a step
+  as the goal), `premise_suffix` (from `◇□⟨Ok⟩`, the suffix whose steps
+  are `Next ∧ Ok` and which is fair to `D ∧ Ok`), and
+  `eventually_of_suffix`/`always_eventually_of_suffix`; it builds each
+  property's system as `writ.lean.temporal` does (`forms-ctx`,
+  `by-position`, `sf-tactics`, `keep-theorem-form`, `conj-of` and `proj`
+  now public, unchanged), with `G.Goal` (`⟨A⟩_v`) or `G.Ok` (`[A]_v`), and
+  holds the theorem to its statement exactly and to the three standard
+  axioms. An obligation weaker than the theory's hypothesis, a fairness
+  judged on the restricted moves, or a transition missed would let a
+  property be proved that a fair behaviour breaks.
   A rank's transitions take an event's constant sets as the literal vector
   of their items (`behaviour-env/resolved-sets`, moved there from
   `writ.spec.model-check`, which calls it), in its `every?` (`keep:`, `rank:`,

@@ -31,6 +31,7 @@
   type, an event drawn from an infinite set, (enabled a) in P, Q or R, a spec with vars,
   several fairness and no :via."
   (:require [clojure.string :as str]
+            [writ.spec.action-live-model :as action-live-model]
             [writ.spec.action-model :as action-model]
             [writ.spec.action-proof :as action-proof]
             [writ.spec.behaviour :as bh]
@@ -400,5 +401,6 @@
         basis (induction/routing-basis ctx results)]
     (mapv #(if (= :always-action (get-in % [:formula :kind]))
              (action-model/results-of ctx % by-name basis (lv/law-name (:gname ctx) %))
-             (let [s (summary ctx % by-name basis)] (assoc s :text (verdict-text s))))
+             (let [s (action-live-model/with-model-check spec-ns e % (summary ctx % by-name basis))]
+               (assoc s :text (verdict-text s))))
           (lv/properties e))))

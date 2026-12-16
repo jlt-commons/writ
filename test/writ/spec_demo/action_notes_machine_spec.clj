@@ -4,8 +4,9 @@
   []<><<Machine>>_x: Machine is enabled at every state and each of its steps changes x,
   so under its weak fairness rank 0 does.
   <<Machine>>_safe need not recur (Machine keeps safe as it is once true), and World's
-  fairness forces no Machine step."
-  (:require [writ.spec :refer [spec graph on temporal]]
+  fairness forces no Machine step.  The model check's search covers every state from
+  every input, and its lasso search agrees."
+  (:require [writ.spec :refer [spec graph on temporal model-check]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props
@@ -25,6 +26,11 @@
   :fair [[:weak :machine]]
   :rank (fn [s] 0))
 
+;; the same with no rank: searched, by the state search and the model check's, not proved
+(temporal machine-changes-x-searched
+  (infinitely-often (must-change (fn [s t] (a/notes-machine? s t)) [:x]))
+  :fair [[:weak :machine]])
+
 ;; WF_vars(Machine) => []<><<Machine>>_safe: Machine from a safe state leaves safe as it is
 (temporal machine-changes-safe-violated
   (infinitely-often (must-change (fn [s t] (a/notes-machine? s t)) [:safe]))
@@ -40,3 +46,5 @@
   (infinitely-often (must-change (fn [s t] (a/notes-machine? s t)) [:x]))
   :fair [[:weak :world]]
   :rank (fn [s] 0))
+
+(model-check {})

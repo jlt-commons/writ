@@ -108,7 +108,7 @@
            :kind (:kind f)
            :system! (fn [pname]
                       ((requiring-resolve 'writ.lean.action-live/premise-system!)
-                       pname (:ps pl) (:ts pl) (:fair pl) base (:within? pl) whole? (:strong? pl))))))
+                       pname (assoc (select-keys pl [:ps :ts :fair :within? :strong?]) :kind base :whole? whole?))))))
 
 (defn plan
   "The ranking proof of property p about steps, with :rank: {:ps :ts :fair :strong? :kind

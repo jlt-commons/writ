@@ -101,3 +101,18 @@
         (is (= :proved (:verdict t)) (:text t))))
     (testing "without the premise, Reset may undo every Inc: a fair lasso, and no proof"
       (is (= :violated (:verdict (temporal r 'reaches-three-without-premise-violated)))))))
+
+(deftest the-model-check's-search
+  (let [r (check 'writ.spec-demo.action-notes-machine-spec)]
+    (testing "every property is searched over the model check's 6 states too"
+      (is (every? #(= 6 (:model-states %)) (:temporals r))))
+    (testing "with no rank, a search that found no lasso leaves it tested"
+      (let [t (temporal r 'machine-changes-x-searched)]
+        (is (= :tested (:verdict t)))
+        (is (some #(re-find #"no fair lasso among the 6 states the model check reached" %) (:reasons t)))))
+    (testing "a broken one carries the model check's lasso, which replays"
+      (let [t (:trace (temporal r 'machine-changes-safe-violated))]
+        (is (= :model-check (get-in t [:meta :source])))
+        (is (= :lasso (get-in t [:meta :kind])))
+        (is (= [] (trace/problems t)))
+        (is (= [:machine :machine :machine] (keep :outcome (:states t))))))))

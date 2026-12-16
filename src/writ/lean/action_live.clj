@@ -401,7 +401,7 @@
                  :eventually (list 'Writ.TL.eventually St Qs 'e 0)
                  :infinitely-often (list 'Writ.TL.always St (list 'Writ.TL.eventually St Qs) 'e 0)))))
 
-(defn- premise-theorem-form [G ps ts fair kind within? strong? ob]
+(defn- premise-theorem-form [G {:keys [ps ts fair kind within? strong?]} ob]
   (let [{:keys [St Q Pk Rk m on-s] :as n} (names G ps kind within?)
         fair-ts (filter #(contains? fair %) (range (count ts)))
         Qs (on-s Q) Ok (list (sym G ".Ok") 'th) Next (list (sym G ".Next") 'th)
@@ -455,10 +455,11 @@
              ['(exact hn2) '(exact hi2) '(exact hw2)]))))
 
 (defn premise-forms
-  "The declaration forms of premise system G: as writ.lean.temporal/system-forms for kind
-  (:eventually or :infinitely-often), with the action A and view w in the theory and
-  `G.Ok`, [A]_v (whole? when the view is the whole state)."
-  [G ps ts fair kind within? whole? strong?]
+  "The declaration forms of premise system G of shape {:ps :ts :fair :kind :within?
+  :whole? :strong?}: as writ.lean.temporal/system-forms for kind (:eventually or
+  :infinitely-often), with the action A and view w in the theory and `G.Ok`, [A]_v
+  (whole? when the view is the whole state)."
+  [G {:keys [ps ts fair kind within? whole?] :as sh}]
   (let [F (pos-fields G)
         {:keys [Th St on2 A] :as n} (names G ps kind within?)
         obs (premise-obligation-forms G ps ts fair kind within?)
@@ -472,7 +473,7 @@
                 (if whole? '(Eq s' s) (list 'Or (on2 A) (view-same n false))))
           (list 'a/defn (sym G ".assumptions") ['th :- Th] 'Prop (tl/conj-of (map second obs)))
           (tl/keep-theorem-form G ts ob)
-          (premise-theorem-form G ps ts fair kind within? strong? ob))))
+          (premise-theorem-form G sh ob))))
 
 ;; ── Checking a theorem ────────────────────────────────────────────────────────────────────
 
@@ -510,14 +511,15 @@
 
 (defn premise-system!
   "Build and check the system of ◇□[A]_v → ◇p (kind :eventually) or → □◇p
-  (:infinitely-often) of property pname and its theorem.  {:system G :theorem :axioms};
-  throws when the kernel refuses."
-  [pname ps ts fair kind within? whole? strong?]
+  (:infinitely-often) of property pname, of shape {:ps :ts :fair :kind :within? :whole?
+  :strong?} (premise-forms), and its theorem.  {:system G :theorem :axioms}; throws when
+  the kernel refuses."
+  [pname {:keys [ps ts fair kind within? whole? strong?] :as sh}]
   (rch/install-library!)
   (install-library!)
   (let [G (system-name pname [ps ts (sort fair) kind within? whole? strong? :premise])]
     (when-not (declared? (str G ".live"))
-      (rch/eval-forms! (premise-forms G ps ts (set fair) kind within? whole? strong?)))
+      (rch/eval-forms! (premise-forms G (update sh :fair set))))
     (assoc (check-live! G (str G ".live") (str "premise_statement_" (name kind) (when strong? "_sf"))
                         (premise-form G ps kind strong?))
            :system G)))

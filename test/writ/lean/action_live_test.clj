@@ -43,7 +43,7 @@
   (laws/ensure-session!)
   (doseq [kind [:eventually :infinitely-often] within? [false true] whole? [false true] strong? [false true]]
     (testing [kind within? whole? strong?]
-      (let [r (al/premise-system! 'prem ps ts #{1} kind within? whole? strong?)]
+      (let [r (al/premise-system! 'prem {:ps ps :ts ts :fair #{1} :kind kind :within? within? :whole? whole? :strong? strong?})]
         (is (= (str (:system r) ".live") (:theorem r)))
         (is (every? al/allowed-axioms (:axioms r))))))
   (testing "a step obligation assumes the step meets [A]_v, right after its transition"
@@ -84,7 +84,7 @@
       (is (nil? (rch/statement (str G ".live"))))))
   (testing "◇□[A]_v → ◇p without a step's obligation"
     (let [G (al/system-name 'gap [ps ts :premise])
-          forms (without (al/premise-forms G ps ts #{1} :eventually false false false) G
+          forms (without (al/premise-forms G {:ps ps :ts ts :fair #{1} :kind :eventually :within? false :whole? false :strong? false}) G
                          (al/premise-obligation-forms G ps ts #{1} :eventually false) [:step 0])]
       (is (thrown? Exception (binding [*out* (java.io.StringWriter.)] (rch/eval-forms! forms))))
       (is (nil? (rch/statement (str G ".live")))))))
