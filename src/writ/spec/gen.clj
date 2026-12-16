@@ -228,19 +228,15 @@
               (keys-first (type->gen kt tenv) (element-gen r tenv) tenv))
     (capped-vector (element-gen r tenv) tenv nil)))
 
-(declare with-other-keys-of)
-
 (defn- refinement-gen
-  "The generator of refinement r's values; a refined record's, drawing a
-  law's values, now and then with a key it does not name."
+  "The generator of refinement r's values."
   [r tenv]
   ;; the keywords only: a number inside a refined value is set to
   ;; the code's own at its boundaries, and a filter fed the code's
   ;; small numbers would pass on all-zero values rather than starve
-  (with-other-keys-of r
-    (if-let [seeds (and (:gen-for r) (not-empty (into {} (filter (comp seq val)) (select-keys (:writ.spec/seeds tenv) ['Keyword :writ.spec/fields]))))]
-      ((:gen-for r) seeds)
-      (:gen r))))
+  (if-let [seeds (and (:gen-for r) (not-empty (into {} (filter (comp seq val)) (select-keys (:writ.spec/seeds tenv) ['Keyword :writ.spec/fields]))))]
+    ((:gen-for r) seeds)
+    (:gen r)))
 
 (defn- seeded-gen
   "A law's own values of named type t: now and then, one of the scalars
@@ -293,34 +289,118 @@
   "The key a record drawn with a key it does not name holds."
   :writ.spec/other)
 
-(defn- with-other-keys
-  "Record generator g, now and then with `other-key` assoc'd, unless the
-  record names it."
-  [t g]
-  (if (or (not *other-keys*) (contains? t other-key))
-    g
-    (gen/frequency [[5 g] [1 (gen/fmap (fn [[m v]] (assoc m other-key v)) (gen/tuple g gen/small-integer))]])))
+(def ^:private other-key-draw
+  "Whether one record gets `other-key`, and its value there: about one
+  record in six does.  Shrinks toward none."
+  (gen/frequency [[5 (gen/return nil)] [1 gen/small-integer]]))
 
-(defn- with-other-keys-of
-  "Refinement r's generator g, now and then with `other-key` assoc'd when r
-  refines a record: its generator is built with the spec's types, apart
-  from a law's draws, so its records, a record-type's say, held no other
-  key.  A value the key takes out of r (a Closed record's) is drawn
-  without it."
-  [r g]
+(declare other-keys)
+
+(defn- other-keys-in-record
+  "Record value v of record type t with other keys put in its fields, and
+  in it unless top? is false or t names other-key.  [value draws-left]."
+  [t tenv v ds top?]
+  (if-not (map? v)
+    [v ds]
+    (let [[v ds] (reduce (fn [[m ds] k]
+                           (if (contains? m k)
+                             (let [[x ds] (other-keys (get t k) tenv (get m k) ds)] [(assoc m k x) ds])
+                             [m ds]))
+                         [v ds] (sort-by str (keys t)))
+          d (first ds)]
+      [(if (and top? (some? d) (not (contains? t other-key))) (assoc v other-key d) v) (rest ds)])))
+
+(defn- other-keys-in-refinement
+  "Value v of refinement r with other keys put in, where r's predicate
+  still holds of it: with one in v itself, or else only deeper (a Closed
+  record has none of its own), or else as drawn.  [value draws-left]."
+  [r tenv v ds]
   (let [base (plain (:base r))
-        pred (:pred r)]
-    (if (or (not *other-keys*) (not (map? base)) (contains? base other-key) (not (fn? pred)))
-      g
-      (gen/frequency [[5 g] [1 (gen/fmap (fn [[m v]]
-                                           (let [m' (assoc m other-key v)]
-                                             (if (try (pred m') (catch Throwable _ false)) m' m)))
-                                         (gen/tuple g gen/small-integer))]]))))
+        pred (:pred r)
+        ok? #(try (boolean (pred %)) (catch Throwable _ false))
+        walk (fn [top?] (if (and (map? base) (every? #(or (keyword? %) (kind/literal-type? %)) (keys base)))
+                          (other-keys-in-record base tenv v ds top?)
+                          (other-keys base tenv v ds)))
+        [v1 ds1] (walk true)]
+    (cond (not (fn? pred)) [v ds1]
+          (ok? v1) [v1 ds1]
+          :else (let [[v2] (walk false)] [(if (ok? v2) v2 v) ds1]))))
+
+(defn- other-keys-in-elems
+  "Each of xs, of type t, with other keys put in.  [values draws-left]."
+  [t tenv xs ds]
+  (reduce (fn [[out ds] x] (let [[y ds] (other-keys t tenv x ds)] [(conj out y) ds])) [[] ds] xs))
+
+(defn- other-keys-in-data
+  "Data value v, [:Ctor fields...], of a data type of no parameters, with
+  other keys put in its fields.  [value draws-left]."
+  [t tenv v ds]
+  (let [[d args] (data-decl t tenv)
+        c (when (and (vector? v) (keyword? (first v))) (symbol (name (first v))))
+        fs (when (and c (contains? (:ctors d) c)) (:fields (ctor-info d args c)))]
+    (if (and fs (= (count fs) (count (rest v))))
+      (let [[ys ds] (reduce (fn [[out ds] [ft x]] (let [[y ds] (other-keys ft tenv x ds)] [(conj out y) ds]))
+                            [[] ds] (map vector fs (rest v)))]
+        [(into [(first v)] ys) ds])
+      [v ds])))
+
+(defn- other-keys
+  "Value v of type t with `other-key` put now and then in a record it
+  holds, at any depth: a record's field, an element of a Vec, List, Set,
+  Map or Tuple, an Opt's or an Or's value, a refinement's and a data
+  value's.  A record type is open, so each is still a value of its type;
+  a refinement's predicate must still hold, so a Closed record never
+  gets one.  ds are the draws, one per record met, in order.  [value
+  draws-left]."
+  [t tenv v ds]
+  (let [t (plain t)]
+    (cond
+      (empty? ds) [v ds]
+      (refinement t tenv) (other-keys-in-refinement (refinement t tenv) tenv v ds)
+      (and (map? t) (seq t)) (other-keys-in-record t tenv v ds true)
+      (and (symbol? t) (data-decl t tenv)) (other-keys-in-data t tenv v ds)
+      (and (kind/index-type? t) (map? v) (not (data-decl t tenv)))
+      (let [r (:of (kind/index-parts t))
+            [ys ds] (other-keys-in-elems r tenv (vals v) ds)]
+        [(zipmap (keys v) ys) ds])
+      (not (seq? t)) [v ds]
+      :else
+      (let [[h & as] t]
+        (case h
+          Opt (if (nil? v) [v ds] (other-keys (first as) tenv v ds))
+          Or (if-let [a (first (filter #(conforms? % v tenv) as))] (other-keys a tenv v ds) [v ds])
+          (Vec List) (cond (vector? v) (other-keys-in-elems (first as) tenv v ds)
+                           (sequential? v) (let [[ys ds] (other-keys-in-elems (first as) tenv v ds)]
+                                             [(if (list? v) (apply list ys) (seq ys)) ds])
+                           :else [v ds])
+          Set (if (set? v)
+                (let [[ys ds] (other-keys-in-elems (first as) tenv v ds)]
+                  ;; two records made one by the same key: as drawn
+                  [(if (= (count v) (count (set ys))) (set ys) v) ds])
+                [v ds])
+          Map (if (map? v)
+                (let [[ys ds] (other-keys-in-elems (second as) tenv (vals v) ds)]
+                  [(zipmap (keys v) ys) ds])
+                [v ds])
+          Tuple (if (and (vector? v) (= (count v) (count as)))
+                  (let [[ys ds] (reduce (fn [[out ds] [a x]] (let [[y ds] (other-keys a tenv x ds)] [(conj out y) ds]))
+                                        [[] ds] (map vector as v))]
+                    [ys ds])
+                  [v ds])
+          [v ds])))))
+
+(defn- with-other-keys
+  "Generator g of type t's values, each record in a value now and then
+  with `other-key`, at any depth (other-keys).  The draws come beside the
+  value, so they shrink as it does and toward none."
+  [t tenv g]
+  (gen/fmap (fn [[v ds]] (first (other-keys t tenv v (seq ds))))
+            (gen/tuple g (gen/vector other-key-draw))))
 
 (defn- record-gen
   "A record: a map with its keys, an (Opt T) key now absent, now nil,
-  now set; and, drawing a law's values, now and then a key it does not
-  name (`*other-keys*`)."
+  now set.  A law's draws put in, now and then, a key it does not name
+  (with-other-keys)."
   [t tenv]
   (let [ks (vec (sort-by str (keys t)))
         key-gen (fn [k]
@@ -337,9 +417,8 @@
                           ;; the strings the code tests the field against
                           (and (seq ss) (= 'String (plain kt))) (gen/frequency [[3 g] [1 (gen/elements (vec (sort ss)))]])
                           :else g)))))]
-    (with-other-keys t
-      (gen/fmap (fn [vs] (into {} (remove #(= :writ.spec/absent (second %))) (map vector ks vs)))
-                (apply gen/tuple (map key-gen ks))))))
+    (gen/fmap (fn [vs] (into {} (remove #(= :writ.spec/absent (second %))) (map vector ks vs)))
+              (apply gen/tuple (map key-gen ks)))))
 
 (defn- index-gen
   "An index: records, each kept under its key, and one that would share
@@ -400,8 +479,18 @@
         (data-gen d args h tenv)
         (fail! "cannot generate values of type `" (pr-str t) "`")))))
 
+(declare type->gen*)
+
 (defn type->gen
-  "The test.check generator for values of type `t`."
+  "The test.check generator for values of type `t`; drawing a law's
+  values (`*other-keys*`), each record in one now and then holds a key it
+  does not name, at any depth."
+  [t tenv]
+  (if *other-keys*
+    (with-other-keys t tenv (binding [*other-keys* false] (type->gen* t tenv)))
+    (type->gen* t tenv)))
+
+(defn- type->gen*
   [t tenv]
   (let [t (plain t)]
     (cond
