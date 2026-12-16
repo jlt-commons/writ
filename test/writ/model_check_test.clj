@@ -21,8 +21,14 @@
         {:keys [verdict trace]} (inv r)]
     (is (= :violated verdict))
     (is (not (:ok r)))
-    (testing "the shortest run: a commit and an abort, as Veil's two_phase_commit_bug.out"
-      (is (= [:ready :commit :abort] (keep :outcome (:states trace))))
+    (testing "a shortest run: a commit and an abort, as Veil's two_phase_commit_bug.out"
+      ;; which of the two comes first is the search's order of moves (the `on` declares
+      ;; :abort before :commit); it was the hash order of the states' keys, which put the
+      ;; commit first as Veil's run has it
+      (let [[ready & moves] (keep :outcome (:states trace))]
+        (is (= :ready ready))
+        (is (= #{:commit :abort} (set moves)))
+        (is (= 2 (count moves))))
       (is (true? (get-in trace [:meta :replayed]))))
     (is (= :found (get-in r [:model-check :termination :kind])))))
 

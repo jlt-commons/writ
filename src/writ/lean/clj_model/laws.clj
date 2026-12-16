@@ -1132,13 +1132,19 @@
     (when-not (and @state/lean-env (env/lookup @state/lean-env (name/from-string "CljM.decSym")))
       (if-let [e @base-env]
         (a/init! e)
-        (do (a/init!)
-            (binding [a/*verbose* false]
-              (m/install-model!)
-              (b/install-codecs!)
-              (proof/install-library!))
-            (reset! model-env @state/lean-env)
-            (reset! base-env @state/lean-env))))
+        ;; one build (a/atomically): a library that fails after the model went in leaves
+        ;; the session as it was, not with CljM.decSym and no library, which the test
+        ;; above would take for a ready session
+        (let [e (a/atomically
+                 (fn []
+                   (a/init!)
+                   (binding [a/*verbose* false]
+                     (m/install-model!)
+                     (b/install-codecs!)
+                     (proof/install-library!))
+                   @state/lean-env))]
+          (reset! model-env e)
+          (reset! base-env e))))
     :ready))
 
 ;; ── A check's laws ──────────────────────────────────────────────────────────────────────
