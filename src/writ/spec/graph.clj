@@ -963,7 +963,45 @@
   (when g (list 'every? (list 'fn [el] g) coll)))
 
 (defn- conj-guards [gs]
-  (when (seq gs) (if (next gs) (cons 'and gs) (first gs))))
+  (let [gs (vec (remove nil? gs))]
+    (when (seq gs) (if (next gs) (cons 'and gs) (first gs)))))
+
+(defn- bound-name
+  "A name for the parts of x a guard binds, with suffix sfx."
+  [x sfx]
+  (symbol (str (if (seq? x) "x" x) sfx)))
+
+(defn- refined-guard
+  "guard of x of refinement r: its base's, and its own predicate."
+  [r x g spec-ns]
+  (let [gb (g (:base r) x)
+        ;; a refinement that only names its base guards nothing of its own;
+        ;; a record's, that the value is one, is the runtime's to check:
+        ;; the prover reads a record as its fields, and a law proved
+        ;; with no such hypothesis holds with it
+        d (or (:spec-ns r) spec-ns)
+        ;; with no namespace to name the predicate in, its own test
+        p (when-not (or (true? (:pred r)) (:record r))
+            (if d
+              (list (symbol (str d) (str (:pred-name r))) x)
+              (subst-var (:pred r) (:var r) x)))]
+    (conj-guards [gb p])))
+
+(defn- applied-guard
+  "guard of x of a type applied to arguments, (h a ...), with g the
+  guard of a part: a choice of types guards nothing."
+  [[h & as :as t] x g]
+  (case (when (symbol? h) h)
+    Tuple (conj-guards (map-indexed (fn [i ct] (g ct (list 'nth x i))) as))
+    Opt (when (= 1 (count as))
+          (when-let [gv (g (first as) x)] (list 'or (list 'nil? x) gv)))
+    (List Vec Set) (when (= 1 (count as))
+                     (let [el (bound-name x "-el")] (guard-all el (g (first as) el) x)))
+    Map (when (= 2 (count as))
+          (let [k (bound-name x "-k") v (bound-name x "-v")]
+            (conj-guards [(guard-all k (g (first as) k) (list 'keys x))
+                          (guard-all v (g (second as) v) (list 'vals x))])))
+    nil))
 
 (defn guard
   "The form saying value `x` meets the refinements inside type `t`, or
@@ -977,32 +1015,8 @@
   (let [t (plain t)
         g #(guard %1 %2 refs spec-ns)]
     (cond
-      (and (symbol? t) (contains? refs t))
-      (let [r (get refs t)
-            g (guard (:base r) x refs spec-ns)
-            ;; a refinement that only names its base guards nothing of its own;
-            ;; a record's, that the value is one, is the runtime's to check:
-            ;; the prover reads a record as its fields, and a law proved
-            ;; with no such hypothesis holds with it
-            d (or (:spec-ns r) spec-ns)
-            ;; with no namespace to name the predicate in, its own test
-            p (when-not (or (true? (:pred r)) (:record r))
-                (if d
-                  (list (symbol (str d) (str (:pred-name r))) x)
-                  (subst-var (:pred r) (:var r) x)))]
-        (cond (and g p) (list 'and g p) g g :else p))
-      (and (seq? t) (= 'Tuple (first t)))
-      (conj-guards (vec (keep-indexed (fn [i ct] (g ct (list 'nth x i))) (rest t))))
+      (and (symbol? t) (contains? refs t)) (refined-guard (get refs t) x g spec-ns)
       ;; a field absent reads nil, which an (Opt T) field's guard allows
-      (map? t)
-      (conj-guards (vec (keep (fn [[k ft]] (g ft (list 'get x k))) (sort-by (comp str key) t))))
-      (and (seq? t) (= 'Opt (first t)) (= 2 (count t)))
-      (when-let [gv (g (second t) x)] (list 'or (list 'nil? x) gv))
-      (and (seq? t) (contains? '#{List Vec Set} (first t)) (= 2 (count t)))
-      (let [el (symbol (str (if (seq? x) "x" x) "-el"))]
-        (guard-all el (g (second t) el) x))
-      (and (seq? t) (= 'Map (first t)) (= 3 (count t)))
-      (let [b (if (seq? x) "x" x) k (symbol (str b "-k")) v (symbol (str b "-v"))]
-        (conj-guards (vec (keep identity [(guard-all k (g (second t) k) (list 'keys x))
-                                          (guard-all v (g (nth t 2) v) (list 'vals x))]))))
+      (map? t) (conj-guards (map (fn [[k ft]] (g ft (list 'get x k))) (sort-by (comp str key) t)))
+      (seq? t) (applied-guard t x g)
       :else nil)))
