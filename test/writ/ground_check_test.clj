@@ -57,3 +57,12 @@
   (doseq [s (range 1 201 7)]
     (is (:ok (rw/ground-check 200 s)) (str "ground-check, seed " s))
     (is (:ok (rw/self-test rules/pattern-rules 100 s)) (str "self-test, seed " s))))
+
+(deftest subvec-is-a-vector
+  ;; seed 5, once the ground check drew subvec: the rule gave take and drop's
+  ;; elements, a seq, so (vector? (subvec [] 0 0)) ran to false
+  (is (= [:lit true] (norm [:call 'vector? [:call 'subvec (t/value->term []) [:lit 0] [:lit 0]]])))
+  (is (= :vector (t/sq-kind (rw/normalize (rw/context {:types '{v (Vec Int) i Int j Int}})
+                                          [:call 'subvec 'v 'i 'j]))))
+  (is (= [:ok "[2]"] (returns (norm [:call 'str [:call 'subvec (t/value->term [1 2]) [:lit 1]]]))))
+  (is (:ok (rw/ground-check 300 5))))

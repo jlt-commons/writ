@@ -3,12 +3,12 @@
   by name, in handlers.  Those here run no term of their own; the ones
   that call back into evaluation are in writ.prove.symbolic.evaluate."
   (:require [writ.prove.symbolic.value :refer [alts amap-store as-map as-view compare-int conj-f
-                                               define! fold fresh! give-up! guarded-elems
+                                               define! fold forced? fresh! give-up! guarded-elems
                                                int-of interval kind-is? lift lift2
                                                literal-ite? map-value? merge-values named!
                                                num-test one-if opaque-count opaque-rest
                                                opaque? open! plus? ranks record-throw! set-elems walk!
-                                               scale-ite seq-count seq-first seq-last seq-nth
+                                               scale-ite seq-append seq-count seq-first seq-last seq-nth
                                                seq-of seq-rest sequential-value? through-defs
                                                throws! truth union-of unknown! unknown-value
                                                view-of view-step]]
@@ -199,9 +199,10 @@
             (:elems s) (update :elems (fn [es] (mapv (fn [[g e]] [(conj-f g (differs e)) e]) es))))}))
 
 (defn- core-conj
-  "conj onto a set, nil, a list or seq, a vector of known elements, or a
-  map of known entries; translation already reads conj onto a value known
-  to be a vector.  Other values are outside."
+  "conj onto a set, nil, a list or seq, a vector of known elements or of
+  unknown length (after its last), or a map of known entries; translation
+  already reads conj onto a value known to be a vector.  Other values are
+  outside."
   [st _ [a & xs :as args]]
   (reduce
     (fn [acc x]
@@ -209,6 +210,7 @@
                  (cond (and (:set c) (:clj-set (:set c))) (set-conj st (:set c) x)
                        (:nil c) {:vec [x] :kind :seq}
                        (and (:vec c) (= :vector (:kind c))) (update c :vec conj x)
+                       (and (:seqv c) (= :vector (:kind (:seqv c)))) (seq-append c [x])
                        (and (:vec c) (= :seq (:kind c))) {:vec (into [x] (:vec c)) :kind :seq}
                        :else (give-up! "conj onto a value not known to be a set, a seq or a vector")))
             acc))
@@ -275,7 +277,7 @@
               (cond (:set sv) {:bool ((:mem (:set sv)) x)}
                     (:amap sv) {:bool (first (amap-lookup st sv x))}
                     (:mmap sv) {:bool (first (mlookup st sv x))}
-                    (:map sv) (do (named! sv x)
+                    (:map sv) (do (named! st sv x same-key)
                                   {:bool (into [:or false] (for [[p k _] (:map sv)] (conj-f p (same-key st x k))))})
                     (:nil sv) {:bool false}
                     :else (give-up! "contains? on a value that is not a set or map")))
@@ -862,6 +864,61 @@
                          (:nil x) {:nil true}
                          :else (give-up! "peek of a value not known to be a vector"))) a))
 
+(def ^:private max-known-slices
+  "The longest vector of known elements whose subvec at indexes not known
+  is read as each slice that fits: n elements have (n+1)(n+2)/2."
+  6)
+
+(defn- subvec-value
+  "(subvec x i j) of a value x, i and j integer terms: the elements of a
+  vector from i up to j, which throws unless 0 <= i <= j <= its count.
+  Of a vector of unknown length, a slice of its base, when the elements
+  conj'd after it are all kept or all dropped; of other than a vector,
+  Clojure throws."
+  [st x i j]
+  (let [vector-kind? (fn [k] (= :vector k))
+        ok (fn [n] [:and [:<= 0 i] [:<= i j] [:<= j n]])
+        sliced (fn [n v] (record-throw! st [:not (ok n)]) (merge-values st (define! st :bool (ok n)) v :bottom))]
+    (cond
+      (and (:seqv x) (vector-kind? (:kind (:seqv x))))
+      (let [{:keys [off len sfx]} (:seqv x)
+            n (seq-count x)]
+        (cond
+          ;; the whole of it
+          (and (empty? sfx) (= 0 i) (= len j)) (sliced n x)
+          (or (empty? sfx) (forced? st [:or [:not (ok n)] [:<= j len]]))
+          (sliced n {:seqv (assoc (:seqv x) :off (fold [:+ off i]) :len (fold [:- j i]) :sfx [])})
+          (or (and (= 0 i) (= n j)) (forced? st [:or [:not (ok n)] [:and [:= i 0] [:= j n]]])) (sliced n x)
+          :else (give-up! "a subvec of a vector of unknown length that keeps part of what was conj'd after it")))
+      (and (:vec x) (vector-kind? (:kind x)))
+      (let [es (:vec x) n (count es)]
+        (cond
+          (and (integer? i) (integer? j))
+          (if (<= 0 i j n) {:vec (subvec es i j) :kind :vector} (throws!))
+          ;; indexes not known: one slice per pair of them that fits, each
+          ;; where i and j are those, and a throw where none is
+          (<= n max-known-slices)
+          (do (record-throw! st [:not (ok n)])
+              (union-of st (for [a (range (inc n)) b (range a (inc n))]
+                             [(define! st :bool [:and [:= i a] [:= j b]]) {:vec (subvec es a b) :kind :vector}])))
+          :else (give-up! "a subvec of a long vector of known elements at an index not known")))
+      ;; a list or seq, nil, a set, a map or a scalar is no vector
+      (or (and (or (:vec x) (:seqv x)) (= :seq (:kind (or (:seqv x) x))))
+          (:nil x) (:set x) (:map x) (:amap x) (:mmap x) (:fn x)
+          (contains? x :int) (contains? x :bool) (contains? x :const))
+      (throws!)
+      :else (give-up! "a subvec of a value not known to be a vector or not"))))
+
+(defn- core-subvec [st _ [a b c :as args]]
+  (when-not (<= 2 (count args) 3) (throws!))
+  (lift st (fn [x]
+             (if c
+               (lift2 st (fn [i j] (subvec-value st x (int-of i) (int-of j))) b c)
+               ;; (subvec v i) is up to its count; of other than a vector it throws
+               (let [n (cond (:seqv x) (seq-count x) (:vec x) (count (:vec x)) :else 0)]
+                 (lift st (fn [i] (subvec-value st x (int-of i) n)) b))))
+        a))
+
 (def handlers
   "Each clojure.core fn symbolic evaluation knows that runs no term of
   its own, by name, and its handler: a fn of [st f args]."
@@ -885,4 +942,4 @@
    'distinct core-distinct, 'sort-by core-sort-by, 'some core-some, 'every? core-every?,
    'get core-get, 'first core-first, 'rest core-rest, 'seq core-seq, 'empty? core-empty?,
    'count core-count, 'cons core-cons, 'concat core-concat, 'nth core-nth, 'last core-last,
-   'peek core-peek})
+   'peek core-peek, 'subvec core-subvec})

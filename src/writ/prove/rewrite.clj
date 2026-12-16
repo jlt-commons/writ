@@ -525,14 +525,17 @@
       :else nil))))
 
 (defn- subvec-rule
-  "(subvec v i j) is j - i elements from i on, on integer indexes; it
-  throws where those would not fit, and a rule holds where its left side
-  returns."
+  "(subvec v i j) is j - i elements from i on, on integer indexes, as a
+  vector: (subvec [] 0 0) is a vector and (take 0 []) is not, so the
+  elements alone would leave vector? and str of it open to the wrong
+  answer.  It throws where those would not fit, and a rule holds where
+  its left side returns."
   [ctx _ [a b :as args]]
   (when (and (every? #(int-term? ctx %) (rest args)) (<= 2 (count args) 3))
-    (if (= 2 (count args))
-      [:call 'drop b a]
-      [:call 'take [:call '- (nth args 2) b] [:call 'drop b a]])))
+    [:sq [:elems (if (= 2 (count args))
+                   [:call 'drop b a]
+                   [:call 'take [:call '- (nth args 2) b] [:call 'drop b a]])]
+     :vector]))
 
 (defn- range-rule
   "(range a b) on integers, one element at a time, once the facts say
@@ -1150,9 +1153,19 @@
 
 (def ^:private unary '[seq first rest next second empty? count not vec])
 
+(def ^:private gen-key
+  "A map's key: a keyword, or another literal, a string or an integer."
+  (gen/elements [:a :b "a" "b" 1 2]))
+
+(def ^:private gen-map
+  "A map of literal keys, as a term: the shapes a spec's state takes, {\"c1\" 2}."
+  (gen/fmap t/value->term (gen/map gen-key (gen/one-of [gen-int (gen/vector gen-int)]) {:max-elements 3})))
+
 (defn- gen-ground [depth]
   (let [leaf (gen/fmap t/value->term gen-value)
-        int-leaf (gen/fmap #(vector :lit %) gen-int)]
+        int-leaf (gen/fmap #(vector :lit %) gen-int)
+        vec-leaf (gen/fmap t/value->term (gen/vector gen-int 0 3))
+        index (gen/fmap #(vector :lit %) (gen/choose -1 3))]
     (if (zero? depth)
       (gen/one-of [leaf int-leaf])
       (let [sub (gen-ground (dec depth))]
@@ -1180,6 +1193,14 @@
                                                [:fn '[a b] [:call 'cons 'b 'a]]])
                                 int-leaf sub))
            (gen/fmap (fn [x] [:call 'integer? x]) sub)
+           ;; conj onto a vector adds at its end; subvec of one, its elements
+           ;; from i up to j, a vector; a lookup in a map of literal keys
+           (gen/fmap (fn [[v x]] [:call 'conj v x]) (gen/tuple (gen/one-of [vec-leaf sub]) sub))
+           (gen/fmap (fn [[v i]] [:call 'subvec v i]) (gen/tuple (gen/one-of [vec-leaf sub]) index))
+           (gen/fmap (fn [[v i j]] [:call 'subvec v i j]) (gen/tuple (gen/one-of [vec-leaf sub]) index index))
+           (gen/fmap (fn [[m k]] [:call 'get m (t/value->term k)]) (gen/tuple gen-map gen-key))
+           (gen/fmap (fn [[m k v]] [:call 'get [:call 'assoc m (t/value->term k) v] (t/value->term k)])
+                     (gen/tuple gen-map gen-key sub))
            ;; the ops that read a sequential's kind, on values built from
            ;; literals: an unrealised seq that throws once realised is no
            ;; value the model has
@@ -1189,7 +1210,9 @@
                                              (gen/fmap (fn [[f x y]] [:call f x y])
                                                        (gen/tuple (gen/elements '[list vector cons hash-set]) leaf leaf))
                                              (gen/fmap (fn [[f x]] [:call f x])
-                                                       (gen/tuple (gen/elements '[vec seq rest first]) leaf))])))])))))
+                                                       (gen/tuple (gen/elements '[vec seq rest first]) leaf))
+                                             (gen/fmap (fn [[v x]] [:call 'conj v x]) (gen/tuple vec-leaf leaf))
+                                             (gen/fmap (fn [[v i j]] [:call 'subvec v i j]) (gen/tuple vec-leaf index index))])))])))))
 
 (defn ground-check
   "Normalise random closed terms and run both: wherever the original

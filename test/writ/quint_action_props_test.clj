@@ -85,7 +85,9 @@
     action-concurrent-transitions-spec [machines-transitions]
     action-lock-spec [lock-release]
     action-sticky-flag-spec [flag-sticks]
-    action-non-null-spec [stays-non-null]})
+    action-non-null-spec [stays-non-null]
+    action-client-queue-spec [sticky-client]
+    action-append-only-log-spec [append-only]})
 
 (deftest the-ones-writ-proves
   (doseq [[m ps] proved

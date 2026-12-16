@@ -426,11 +426,22 @@
   [es]
   (mapv (fn [i] (into [:+ 0] (map (comp one-if first) (take i es)))) (range (count es))))
 
+(defn forced?
+  "Does formula c hold wherever the evaluation reaches the current path:
+  is the path with c false one no model reaches?"
+  [st c]
+  (or (true? c)
+      (and (not (false? c)) (= :unsat (on-path st [:not c] #(unreachable? st))))))
+
 (defn named!
   "Give up on key k of a record's value when its record does not name it:
-  the keys it does not name may hold it."
-  [m k]
-  (when (and (:rest m) (not-any? #(= k (second %)) (:map m)))
+  the keys it does not name may hold it.  A key that is no named key as a
+  term, such as a variable of (Or \"c1\" \"c2\") looked up in a record of
+  those keys, is named when the path forces it to equal one of them,
+  same-key giving the formula for two keys being equal."
+  [st m k same-key]
+  (when (and (:rest m) (not-any? #(= k (second %)) (:map m))
+             (not (forced? st (into [:or false] (for [[_ k2 _] (:map m)] (same-key st k k2))))))
     (give-up! "a key a record does not name")))
 
 (defn open!
@@ -523,13 +534,21 @@
     (amap-of st {:id [(:id b) path] :args args} ty)
     :else (give-up! (str "a map of unknown size holding values of type " (pr-str ty)))))
 
+(defn record-type?
+  "Is ty a record type, a map of its keys to their types?  A key is a
+  keyword, or another literal: {\"c1\" Int \"c2\" Int} is a record of two
+  string keys, and {1 String} one of an integer key, read as the keys a
+  writ type names (writ.spec.prop's conformer).  {} names none."
+  [ty]
+  (and (map? ty) (every? #(or (keyword? %) (kind/literal-type? %)) (keys ty))))
+
 (defn- record-template
   "template, for a record type ty."
   [st b path ty args]
   {:map (vec (for [[k kt] (sort-by (comp str key) ty)
                    :let [opt? (and (seq? kt) (= 'Opt (first (plain-type kt))))]]
                [(if opt? (uf-at st b (conj path k :in) :pred args) true)
-                {:const (code! st k) :ctype :keyword}
+                (lit-value st k)
                 (template st b (conj path k) kt args)]))
    ;; the keys its record does not name, the same at the same key
    :rest (uf-at st b (conj path :rest) :fn args)})
@@ -547,7 +566,7 @@
       (= 'Bool ty) {:bool (uf-at st b path :pred args)}
       (contains? '#{Keyword String Char Symbol} ty)
       {:const (uf-at st b path :fn args) :ctype ('{Keyword :keyword String :string Char :char Symbol :symbol} ty)}
-      (and (map? ty) (seq ty) (every? keyword? (keys ty)))
+      (and (seq ty) (record-type? ty))
       (record-template st b path ty args)
       :else (seq-template st b path ty args))))
 
@@ -838,7 +857,7 @@
   {:map (vec (for [[k kt] (sort-by (comp str key) ty)
                    :let [opt? (and (seq? kt) (= 'Opt (first kt)))]]
                [(if opt? (fresh! st :bool) true)
-                {:const (code! st k) :ctype :keyword}
+                (lit-value st k)
                 (var-value st facts kt tenv v)]))
    :rest (fresh! st :int)
    ;; true when it holds no key it does not name: a walk of every entry
@@ -1016,7 +1035,7 @@
       ;; a literal type holds its one value
       (kind/literal-type? ty) (lit-value st ty)
       ;; a record; {} names no key, so it is any map
-      (and (map? ty) (every? keyword? (keys ty)))
+      (record-type? ty)
       (record-var-value st facts ty tenv v)
       :else (coll-var-value st facts ty tenv v))))
 

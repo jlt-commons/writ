@@ -228,7 +228,7 @@
 (defn- map-lookup
   "The value of key k in map m, or dflt."
   [st m k dflt]
-  (named! m k)
+  (named! st m k same-key)
   (reduce (fn [acc [p k2 v]]
             (merge-values st (define! st :bool (conj-f p (same-key st k k2))) v acc))
           dflt (reverse (:map m))))
@@ -236,7 +236,7 @@
 (defn map-without
   "m with the entry for k gone, when present-if holds."
   [st m k present-if]
-  (named! m k)
+  (named! st m k same-key)
   (assoc m :map (vec (for [[p k2 v] (:map m)
                            :let [gone (conj-f present-if (same-key st k k2))]]
                        ;; a key known to be k, or known not to be, needs no definition
@@ -293,7 +293,7 @@
   [st m x]
   (cond
     (:amap m) (amap-lookup st m x)
-    (:map m) (do (named! m x)
+    (:map m) (do (named! st m x same-key)
                  [(into [:or false] (for [[p k _] (:map m)] (conj-f p (same-key st x k))))
                   (map-lookup st m x {:nil true})])
     (:nil m) [false {:nil true}]
