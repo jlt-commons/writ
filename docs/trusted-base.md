@@ -138,6 +138,10 @@ The manifest covers these parts of an end-to-end code claim:
   that statement exactly and to the three standard axioms; a system with a
   transition the graph lacks, or a statement weaker than `holds%`, would
   make the kernel's check say less than the report claims.
+  A system's declarations, and a library's, go into the session as one
+  build (`eval-forms!` there and in `writ.lean.clj-model`, through
+  `writ.lean.core/atomically`): when one fails none is kept, so a theorem
+  is never checked against a system left half built by an earlier attempt.
   A spec that declares `model-check` proves its invariants by
   `writ.spec.model-check` instead. For the model check the search
   (`writ.spec.model-search` over `writ.spec.state-search`) is untrusted,
