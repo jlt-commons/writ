@@ -7,6 +7,7 @@
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.laws :as kl]
+            [writ.lean.clj-model.split :as split]
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec.fit :as fit]
@@ -78,6 +79,20 @@
                         ['assoc-count '(forall [m {:a (Opt Int) :b Int}] (= 2 (count (assoc m :a 1))))]]]
       (let [r (kl/check-law K law prop {} {:budget-ms 600000})]
         (is (= :not-checked (:kernel r)) (str law))))))
+
+(deftest a-record-held-in-a-record-is-walked-by-reduction
+  ;; regression: a lookup on a closed map whose values are open records was left folded
+  ;; and stepped by lemmas, as though it walked their other entries; quint's lock ran
+  ;; out of its budget so
+  (let [tenv {:writ.spec/refines {'S {:var 'x :base '{:x {:at Int} :y {:at Int}}
+                                      :pred-form '(writ.spec/closed? x #{:x :y})}}}
+        rest-folded? @#'split/rest-folded?
+        folded (atom 0)]
+    (with-redefs [split/rest-folded? (fn [st x] (let [r (rest-folded? st x)] (when r (swap! folded inc)) r))]
+      (is (= :checked (kernel 'nested-at '(forall [s S, p (Or :x :y), v Int]
+                                             (= v (get-in (assoc-in s [p :at] v) [p :at])))
+                              tenv))))
+    (is (zero? @folded))))
 
 (deftest an-absent-opt-key-is-in-no-part-of-the-record
   ;; why the open record's other entries drop every key the record names: writ's check of

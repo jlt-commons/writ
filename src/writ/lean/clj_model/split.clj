@@ -128,7 +128,24 @@
   "The chain ops writ.lean.clj-model.open's lemmas speak of, by the index of their chain."
   {"CljM.find" [2 1] "CljM.assocC" [3 2] "CljM.dissocC" [2 1]})
 
-(declare on-rest?)
+(declare on-rest? reads-rest?)
+
+(defn- reaches-rest?
+  "Does an op on key k, as written, walk chain c down to an open record's other entries
+  (a `dropK`, `dropAll` or `restOf` of one)? Not when c names k first (a `ventry`, the first
+  chain of an `appendE`: the op finds it by reduction alone), nor when c ends at no other
+  entries: a parameter in an entry's value (a record held in a record) is no part of the
+  chain the op walks."
+  [st k c]
+  (loop [cs [c] whnfd #{}]
+    (when-let [[c & more] (seq cs)]
+      (case (head-name c)
+        "CljM.V.ventry" (let [[k2 _ t] (e/get-app-args c)] (when-not (= k k2) (recur (cons t more) whnfd)))
+        "CljM.appendE" (recur (concat (e/get-app-args c) more) whnfd)
+        ("CljM.dropK" "CljM.dropAll" "CljM.restOf") (on-rest? st c)
+        (cond (and (e/fvar? c) ((:rest st) (e/fvar-id c))) true
+              (or (whnfd c) (not (e/has-fvar-flag c))) (recur more whnfd)
+              :else (let [w (whnf st c)] (recur (cons w more) (conj whnfd c w))))))))
 
 (defn- rest-folded?
   "Is x an application the search keeps folded at an open record's other entries: a `dropK`
@@ -137,14 +154,14 @@
   (`rest-step`)? The op's own reduction would walk the chain by projections of its structural
   recursion, and stop at the other entries with no call of the op left to rewrite."
   [st x]
-  (when (e/has-fvar-flag x)
+  (when (and (seq (:rest st)) (e/has-fvar-flag x))
     (let [n (head-name x)
           args (e/get-app-args x)]
       (case n
         "CljM.dropK" (and (= 2 (count args)) (not (ctor-app? (whnf st (second args)))))
         "CljM.appendE" (and (= 2 (count args)) (rest-chain? (whnf st (first args))))
         (when-let [[arity i] (chain-ops n)]
-          (and (= arity (count args)) (on-rest? st (nth args i))))))))
+          (and (= arity (count args)) (reaches-rest? st (first args) (nth args i))))))))
 
 (defn- whnf
   "x's whnf, decisions about the parameters left folded, and the ops on an open record's
@@ -350,7 +367,7 @@
                (let [[_ pf] (try (a/prove-law (mapv (comp str second) ints) goal '[(intros) (omega)])
                                  (catch clojure.lang.ExceptionInfo t
                                    (when (= :writ.lean/budget (:kind (ex-data t))) (throw t))
-                                   (if (some #(on-rest? st (second %)) facts)
+                                   (if (some #(reads-rest? st (second %)) facts)
                                      (fail-rest! "a branch reduces to false on a decision about them")
                                      (fail! "a branch reduces to false, and omega does not refute its decisions"))))]
                  (swap! omega-cache assoc goal pf)
@@ -358,15 +375,27 @@
     (reduce e/app pf (concat (map (comp e/fvar first) ints) (map second fs)))))
 
 (defn- rest-ids
-  "The ids of the branch's parameters of type `CljM.V`: an open record's other entries
+  "The ids of `params` of type `CljM.V`: an open record's other entries
   (writ.lean.clj-model.laws, `CljM.encV`)."
-  [{:keys [params]}]
+  [params]
   (set (keep (fn [[id _ ty]] (when (= (const "CljM.V") ty) id)) params)))
 
 (defn- on-rest?
   "Does x read an open record's other entries?"
+  [{:keys [rest]} x]
+  (boolean (and (seq rest) (e/has-fvar-flag x) (some rest (fvar-ids x)))))
+
+(defn- reads-rest?
+  "Does x read an open record's other entries themselves (a `restOf`, or an op left folded
+  on them), not only a parameter of a record held in one of its named entries?"
   [st x]
-  (boolean (some (rest-ids st) (fvar-ids x))))
+  (let [hit (volatile! false)]
+    (when (on-rest? st x)
+      (k/replace x (fn [y _] (or @hit (not (e/has-fvar-flag y))))
+                 (fn [y _] (when (and (or (= "CljM.restOf" (head-name y)) (rest-folded? st y))
+                                      (on-rest? st y))
+                             (vreset! hit true) y))))
+    @hit))
 
 (defn- lemma [s & args] (apply e/app* (const s) args))
 
@@ -527,7 +556,9 @@
                     ;; the locals have no values, and a branch's hypotheses only add locals
                     :cache (java.util.HashMap.)
                     :full-cache (java.util.HashMap.)
-                    :omega-cache (atom {})}
+                    :omega-cache (atom {})
+                    ;; no open record, nothing for `rest-folded?` to look at
+                    :rest (rest-ids params)}
                 body (prove st (nth args 1))]
             (reduce (fn [acc [id n ty]] (abstract-lam n ty acc id)) body (rseq params))))))))
 
