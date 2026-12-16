@@ -390,6 +390,32 @@ The manifest covers these parts of an end-to-end code claim:
   in order, and a set or vector of keys with `(repeat v)`. A def's value
   is a constant of the prover when it is plain data: a scalar, or a
   vector, seq, map or set of plain data.
+  A record type's keys may be literals other than keywords,
+  `{"c1" Int "c2" Int}` or `{1 String}`, as writ's conformer reads any
+  map type of literal keys: each key is its literal's value, so a string
+  key is never the keyword of its name, and the record stays open (it
+  may hold keys it does not name). A lookup, `assoc` or `dissoc` of a
+  key that is none of a record's keys as a term, a variable of
+  `(Or "c1" "c2")` say, gives up unless the path forces it to equal one
+  of them (`named!`: the path with that equality false is one the solver
+  refutes), so a key that may be another is never read as one it names.
+  `conj` onto a vector of unknown length adds after its last element.
+  `subvec` of a vector is its elements from i up to j, a vector, and
+  throws unless 0 <= i <= j <= its count: of a vector of unknown length a
+  slice of its base, when the path keeps all or none of what was
+  `conj`'d after it; of a vector of known elements at indexes not known,
+  each slice that fits under the indexes it is at; of a list, nil, a set,
+  a map or a scalar, a throw. The rewriter's `subvec` rule keeps its
+  value a vector, `[:sq (take ...) :vector]`: it gave the elements of
+  `take` and `drop`, a seq, so the normal form of `(vector? (subvec [] 0
+  0))` ran to false (ground check, seed 5). The ground check draws
+  `conj` onto vectors, `subvec` and lookups in maps of literal keys.
+  A map whose keys are all named and an open record are equal or not
+  as a boolean the solver may choose (`map-equal`), but only where at
+  each key both name they agree in presence and value, and every entry
+  of the closed one is in the open one (`named-agree`): a key the record
+  does not name may still hold one of the other's entries, so nothing is
+  asked of those (writ-c7d.59).
   A sequential term carries its kind when it is known, as a part of the
   term rather than metadata, so terms that differ in kind are never one
   term to the rewriter's memo or a fact: `[:sq E :vector]` for a vector

@@ -1,19 +1,21 @@
 (ns writ.spec-demo.action-append-only-log-spec
   "actionProperties.qnt's module appendOnlyLog: the log grows to three entries.
   appendOnly holds; logFrozenViolated does not.  Its step is disabled at three (TLC, as
-  quint runs it, does not check deadlock); writ's run ends there by :halt."
+  quint runs it, does not check deadlock); writ's run ends there by :halt.  The log is
+  typed, a vector of integers or absent, as quint's Seq(int): of any map, a log holding
+  ##NaN, which is not = to itself, would break appendOnly at the first step."
   (:require [writ.spec :refer [spec graph on ann temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props
   "An append-only log."
-  {:in {} :out {:done Any}})
+  {:in {:log (Opt (Vec Int))} :out {:done Any}})
 
 (graph
   init   {:begin system}
   system {:step system, :halt :done})
 
-(ann system [{} -> Any])
+(ann system [{:log (Opt (Vec Int))} -> Any])
 
 (on init {:begin {}})
 

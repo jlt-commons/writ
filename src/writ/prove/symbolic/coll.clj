@@ -203,32 +203,51 @@
   [st k1 k2]
   (if (= k1 k2) true (truth (lift2 st (fn [p q] {:bool (equal st p q)}) k1 k2))))
 
+(defn- value-equal [st v w]
+  (if (= v w) true (truth (lift2 st (fn [x y] {:bool (equal st x y)}) v w))))
+
+(defn- map-covers
+  "The formula for 'each entry m holds, n holds too'."
+  [st m n]
+  (reduce conj-f true
+          (for [[p k v] (:map m)]
+            [:or [:not p]
+             (into [:or false]
+                   (for [[q k2 w] (:map n)
+                         :let [sk (same-key st k k2)]
+                         ;; keys that differ: their values are never compared
+                         :when (not (false? sk))]
+                     (conj-f q (conj-f sk (value-equal st v w)))))])))
+
+(defn- named-agree
+  "What two equal maps must have in common where one or both may hold keys
+  they do not name: at each key both name, the same presence and value, and
+  each entry of a map that names all its keys is in the other.  A key one
+  names and the other does not may be in the other's unnamed keys."
+  [st a b]
+  (reduce conj-f
+          (conj-f (if (:rest b) true (map-covers st a b)) (if (:rest a) true (map-covers st b a)))
+          (for [[p k v] (:map a), [q k2 w] (:map b) :when (= k k2)]
+            (conj-f [:or [:not p] q] (conj-f [:or [:not q] p] [:or [:not p] (value-equal st v w)])))))
+
 (defn- map-equal
   "Two maps are equal when each has every entry the other has.  A record's
   value and a map that may not hold the same other keys are equal or not
-  as a boolean the solver may choose: that adds models, so a formula valid
-  over them holds, and where the two meet only on paths that cannot both
-  be taken, it never matters."
+  as a boolean the solver may choose, but only where they agree at the keys
+  both name (named-agree): that adds models, so a formula valid over them
+  holds, and where the two meet only on paths that cannot both be taken, it
+  never matters."
   [st a b]
   (if (not= (:rest a) (:rest b))
-    (unknown! st '= [a b] :bool)
-  (let [covers (fn [m n]
-                 (reduce conj-f true
-                         (for [[p k v] (:map m)]
-                           [:or [:not p]
-                            (into [:or false]
-                                  (for [[q k2 w] (:map n)
-                                        :let [sk (same-key st k k2)]
-                                        ;; keys that differ: their values are never compared
-                                        :when (not (false? sk))]
-                                    (conj-f q (conj-f sk
-                                                      (if (= v w) true (truth (lift2 st (fn [x y] {:bool (equal st x y)}) v w)))))))])))]
-    (conj-f (covers a b) (covers b a)))))
+    (let [u (unknown! st '= [a b] :bool)]
+      (swap! st update :defs conj [:=> u (named-agree st a b)])
+      u)
+    (conj-f (map-covers st a b) (map-covers st b a))))
 
 (defn- map-lookup
   "The value of key k in map m, or dflt."
   [st m k dflt]
-  (named! m k)
+  (named! st m k same-key)
   (reduce (fn [acc [p k2 v]]
             (merge-values st (define! st :bool (conj-f p (same-key st k k2))) v acc))
           dflt (reverse (:map m))))
@@ -236,7 +255,7 @@
 (defn map-without
   "m with the entry for k gone, when present-if holds."
   [st m k present-if]
-  (named! m k)
+  (named! st m k same-key)
   (assoc m :map (vec (for [[p k2 v] (:map m)
                            :let [gone (conj-f present-if (same-key st k k2))]]
                        ;; a key known to be k, or known not to be, needs no definition
@@ -293,7 +312,7 @@
   [st m x]
   (cond
     (:amap m) (amap-lookup st m x)
-    (:map m) (do (named! m x)
+    (:map m) (do (named! st m x same-key)
                  [(into [:or false] (for [[p k _] (:map m)] (conj-f p (same-key st x k))))
                   (map-lookup st m x {:nil true})])
     (:nil m) [false {:nil true}]
