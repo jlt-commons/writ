@@ -149,6 +149,8 @@
    :sha256 "92c4ce26564c5163fc54c78a3fb24fd17ccb257fc93d95d151a631ba135ec48f"}
   {:path "src/writ/spec/action_live.clj"
    :sha256 "bee5fca08aded7621d8667e0d0de85fa54c28a19a6534fe4e9d5a265adbba1ae"}
+  {:path "src/writ/spec/action_live_model.clj"
+   :sha256 "84c36db53b79838281c72894bc8c92cd66d3730c6ca1fd7cfb0ccebc62e3d333"}
   {:path "src/writ/spec/action_live_rank.clj"
    :sha256 "8ae087a870d53048f2ac2e60007832922bd58c7435d42b7a39e0781bac6dcc6c"}
   {:path "src/writ/spec/action_model.clj"
