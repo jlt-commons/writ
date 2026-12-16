@@ -12,7 +12,9 @@
 ;; ── Structure-field registry ────────────────────────────────────────────────────────────
 ;; type-name → {:fields [field-name …], :ctor-sym symbol}. Populated by the front end's
 ;; `structure` machinery; read by keyword projection in the elaborator.
-(defonce ^{:doc "Structure field registry for defrecord compilation."}
+(defonce ^{:dynamic true
+           :doc "Structure field registry for defrecord compilation.  Dynamic, as
+  writ.lean.state/lean-env is, for writ.lean.core/atomically."}
   structure-registry (atom {}))
 
 ;; ── Refusals ────────────────────────────────────────────────────────────────────────────
