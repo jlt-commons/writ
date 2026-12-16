@@ -244,12 +244,12 @@
         succ (fn [t] (let [[_ [_ _ rhs]] (e/get-app-fn-args (ktc/infer-type (:tc st) (e/app* (const "CljM.clen_vcons") t t)))
                            [rh rargs] (e/get-app-fn-args rhs)]
                        (apply e/app* rh (conj (pop (vec rargs)) (clen-normal st (e/app clen t))))))
-        [f [x :as fargs]] (e/get-app-fn-args c)]
+        [f [x :as fargs]] (when c (e/get-app-fn-args c))]
     (cond
       (not (and (= "CljM.clen" (head-name h)) (= 1 (count args)))) n
       ;; keys, vals or seq of a chain: one element for each of its entries, walked here as
       ;; the op's own reduction would (its recursive call is a projection, not a call)
-      (and (seq-of-entries (head-name f)) (= 1 (count fargs)))
+      (and f (seq-of-entries (head-name f)) (= 1 (count fargs)))
       (let [x' (whnf st x)]
         (case (head-name x')
           "CljM.V.vnil" (e/lit-nat 0)
