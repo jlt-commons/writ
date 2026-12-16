@@ -66,7 +66,7 @@
     (is (= [0 2] (map #(get-in t [:meta :breaks :vars % :total]) [:before :after])))))
 
 (deftest proved-by-induction-with-the-vars-in-the-state
-  (let [r (check tally {:kernel true})
+  (let [r (check tally {:kernel {:budget-ms 180000}})
         p (temporal r 'total-rises)]
     (is (= :proved (:verdict p)) (str (:reasons p)))
     (is (= :induction (:route p)))
@@ -79,7 +79,7 @@
     (is (= :violated (:verdict (temporal r 'total-frozen-violated))))))
 
 (deftest the-model-check-over-the-vars
-  (let [r (check tally-mc {:kernel true})
+  (let [r (check tally-mc {:kernel {:budget-ms 180000}})
         p (temporal r 'total-rises)
         bad (temporal r 'total-frozen-violated)]
     (is (= :proved (:verdict p)) (str (:reasons p)))

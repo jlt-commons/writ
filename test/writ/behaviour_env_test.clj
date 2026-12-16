@@ -295,7 +295,7 @@
 (deftest quint-ballot-keys-inv-is-kernel-checked
   ;; the votes map is a (Map (Or lits) Bool) case per literal key, and the vote step's
   ;; obligations close by reduction split at the stuck Int tests (clj-model.split)
-  (let [r (spec/check 'writ.spec-demo.ballot-keys-inv-spec {:seed 42 :adequacy false :cache false :kernel true})
+  (let [r (spec/check 'writ.spec-demo.ballot-keys-inv-spec {:seed 42 :adequacy false :cache false :kernel {:budget-ms 180000}})
         is (into {} (map (juxt :invariant identity)) (:invariants r))]
     (doseq [i '[keys-ok counted]]
       (is (= :proved (get-in is [i :verdict])) (pr-str (get is i)))

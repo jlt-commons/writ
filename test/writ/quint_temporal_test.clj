@@ -156,7 +156,7 @@
       (let [{:keys [ps ts fair kind within? strong?]} pl]
         (is (every? tl/allowed-axioms (:axioms (tl/spec-system! 'ewd840.liveness ps ts fair kind within? strong?))))))
     (testing "the check: proved, each obligation checked by the kernel"
-      (let [r (spec/check s {:seed 42 :adequacy false :cache false :kernel true})
+      (let [r (spec/check s {:seed 42 :adequacy false :cache false :kernel {:budget-ms 180000}})
             p (first (:temporals r))]
         (is (= :proved (:verdict p)) (str (:reasons p)))
         (is (= 14 (count (:obligations p))))
