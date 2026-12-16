@@ -124,6 +124,7 @@
             [writ.lean.env :as env]
             [writ.lean.name :as name]
             [writ.lean.state :as state]
+            [writ.lean.surface.ingest :as ingest]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :as callees]
@@ -970,13 +971,29 @@
   [t over?]
   (let [d (ex-data t)]
     (cond (::reason d) (outcome (::reason d) (ex-message t))
-          (or over? (= :writ.lean/budget (:kind d))) (outcome :budget (ex-message t))
+          (or over? (config/budget-error? t)) (outcome :budget (ex-message t))
           (= :clj/refused (:kind d)) (outcome :unsupported-form (str (name (:reason d)) ": " (pr-str (:form d))))
           (= :clj-model/no-codec (:kind d)) (outcome :unsupported-type (ex-message t))
           ;; the meta layer and tactics fail with ex-info; anything else (a missing
           ;; namespace, a host error) is not the script's failure
           (not (instance? clojure.lang.ExceptionInfo t)) (outcome :error (or (ex-message t) (str t)))
           :else (outcome :script-failed (first (str/split-lines (or (ex-message t) (str t))))))))
+
+(defn- refuse-recursive-data!
+  "Throw when law model `n` recurses over a recursive data value: the recursion templates read
+   lists, so the script cannot argue it, and on such a value it only unfolds the encoding, until
+   the budget runs out (the deadline is polled throughout; before it was, until the heap did)."
+  [n]
+  (when (and (some :recursive-data? (:codecs (b/info n))) (proof/recursive-model? n))
+    (throw (ex-info "the script argues recursion over lists, not over a recursive data value" {}))))
+
+(defn- script-after!
+  "The script's proof of law model `n`, after the kernel's decision of it failed with `t`; when
+   `t` is the budget running out, `t` again: the script is not started past the deadline (it
+   would have done work off the clock, the model's lemmas, before its first look at it)."
+  [n t]
+  (when (config/budget-error? t) (throw t))
+  (b/prove-conforms! n []))
 
 (defn- open-rest?
   "Did the proof stop on an open record's other entries (writ.lean.clj-model.split)?"
@@ -991,7 +1008,7 @@
   [n]
   (try (split/check-split-conforms! n)
        (catch Throwable t
-         (if (open-rest? t) (throw t) (b/prove-conforms! n [])))))
+         (if (open-rest? t) (throw t) (script-after! n t)))))
 
 (defn- prove-case!
   "Prove the conformance of law model `n` by the model's script; in throw mode, or over a fn
@@ -999,28 +1016,26 @@
    lists (proof/throw-induction-script: a throw inside a callback, or what an unknown fn
    answers, depends on the elements in order)."
   [n mode]
-  ;; the recursion templates read lists; on a recursive data value they unfold its encoding
-  ;; without end (out of memory before the budget is looked at), so the script is not run
-  (when (and (some :recursive-data? (:codecs (b/info n))) (proof/recursive-model? n))
-    (throw (ex-info "the script argues recursion over lists, not over a recursive data value" {})))
+  (refuse-recursive-data! n)
   (try (cond
          ;; a law with no binders is closed: the kernel decides it by evaluating its model
          ;; (Eq.refl, kernel reduction alone, once), a model checker's certificate law among them
          (empty? (:params (b/info n)))
          (try (b/check-closed-conforms! n)
-              (catch Throwable _ (b/prove-conforms! n [])))
+              (catch Throwable t (script-after! n t)))
          ;; one over a few Bool parameters (finite values: tuples, records, choices of
          ;; literals): the kernel evaluates it at each of their values
          (and (<= (count (:pairs (b/info n))) b/max-finite-params)
               (every? #(= 'Bool (second %)) (:pairs (b/info n))))
          (try (b/check-finite-conforms! n)
-              (catch Throwable _ (b/prove-conforms! n [])))
+              (catch Throwable t (script-after! n t)))
          ;; else by reduction and splits, or the script
          :else (split-or-script! n))
        (catch Throwable t
          (let [{:keys [pairs codecs]} (b/info n)
                pairs (mapv (fn [[p ty]] [p ty]) pairs)]
-           (if (and (not (open-rest? t))
+           (if (and (not (config/budget-error? t))
+                    (not (open-rest? t))
                     (or (= :throw mode) (some :fn-arity codecs))
                     (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
              (try (b/prove-conforms! n (proof/throw-induction-script n pairs))
@@ -1071,6 +1086,52 @@
                {::reason :open-record} t)
       t)))
 
+(defn- attempt-law
+  "check-law's attempt, under `deadline` (`over?` past it): the outcome, without :ms."
+  [spec-ns law-name prop tenv opts deadline over?]
+  (binding [*spec-ns* spec-ns
+            callees/*find-source* find-source
+            callees/*find-constant* find-constant
+            callees/*source-override* (some-> (::guards opts) requires-override)
+            a/*verbose* false]
+    (config/with-deadline deadline
+      (try
+        (let [fns (vec (law-fn prop tenv))]
+          (try (prove-cases spec-ns law-name fns nil)
+               (catch Throwable t (throw (open-records-failure t fns)))))
+        (catch Throwable t
+          (let [o (classify t (over?))]
+            (if-not (and (#{:script-failed :open-record} (:reason o)) (says-throws? prop))
+              o
+              (try
+                (prove-cases spec-ns law-name (vec (law-fn prop tenv true)) :throw)
+                (catch Throwable t2
+                  (let [o2 (classify t2 (over?))]
+                    (if (#{:script-failed :unsupported-form} (:reason o2))
+                      (outcome :throws (str "it uses throws?, and the script proved it neither"
+                                            " throws-free nor in throw mode (a throw where the"
+                                            " model makes no claim: a lazy seq not realised in"
+                                            " full, a hash-ordered collection, out of fuel); "
+                                            (:detail o2)))
+                      o2)))))))))))
+
+(defn- committed-if-checked
+  "The outcome of `attempt` (a fn), its declarations committed to the session only when it is
+   :checked, as a Lean command adds its declarations to the env only when it succeeds
+   (writ.lean.core/atomically): any other outcome, a check stopped by its budget among them,
+   leaves none of its declarations, and nothing another thread committed meanwhile is lost."
+  [attempt]
+  (try
+    (a/atomically #(let [o (attempt)]
+                     (if (= :checked (:kernel o))
+                       o
+                       (throw (ex-info "not checked: nothing to commit" {::uncommitted o})))))
+    (catch clojure.lang.ExceptionInfo e
+      (let [d (ex-data e)]
+        (cond (contains? d ::uncommitted) (::uncommitted d)
+              (= :commit-conflict (:kind d)) (outcome :commit-conflict (ex-message e))
+              :else (throw e))))))
+
 (defn check-law
   "Try to kernel-check law `law-name` of `spec-ns`, its proposition `prop` qualified, under the
    spec's type environment `tenv`, in the current session (the model and codecs installed).
@@ -1083,35 +1144,10 @@
   [spec-ns law-name prop tenv {:keys [budget-ms] :or {budget-ms 60000} :as opts}]
   (let [t0 (System/nanoTime)
         deadline (+ t0 (* 1000000 (long budget-ms)))
-        ms #(quot (- (System/nanoTime) t0) 1000000)
-        over? #(> (System/nanoTime) deadline)]
-    (assoc
-     (binding [*spec-ns* spec-ns
-               callees/*find-source* find-source
-               callees/*find-constant* find-constant
-               callees/*source-override* (some-> (::guards opts) requires-override)
-               config/*deadline* deadline
-               a/*verbose* false]
-       (try
-         (let [fns (vec (law-fn prop tenv))]
-           (try (prove-cases spec-ns law-name fns nil)
-                (catch Throwable t (throw (open-records-failure t fns)))))
-         (catch Throwable t
-           (let [o (classify t (over?))]
-             (if-not (and (#{:script-failed :open-record} (:reason o)) (says-throws? prop))
-               o
-               (try
-                 (prove-cases spec-ns law-name (vec (law-fn prop tenv true)) :throw)
-                 (catch Throwable t2
-                   (let [o2 (classify t2 (over?))]
-                     (if (#{:script-failed :unsupported-form} (:reason o2))
-                       (outcome :throws (str "it uses throws?, and the script proved it neither"
-                                             " throws-free nor in throw mode (a throw where the"
-                                             " model makes no claim: a lazy seq not realised in"
-                                             " full, a hash-ordered collection, out of fuel); "
-                                             (:detail o2)))
-                       o2)))))))))
-     :ms (ms))))
+        ;; past the deadline as work off the clock moved it on (config/off-the-clock)
+        over? #(> (System/nanoTime) (or config/*deadline* deadline))]
+    (assoc (committed-if-checked #(attempt-law spec-ns law-name prop tenv opts deadline over?))
+           :ms (quot (- (System/nanoTime) t0) 1000000))))
 
 ;; ── The session ─────────────────────────────────────────────────────────────────────────
 
@@ -1123,29 +1159,51 @@
   ;; model-env with the lemmas of the model's ops the checks so far needed (proof/*shared*)
   (atom nil))
 
+(defn- build-session!
+  "Admit Init and install the model, codecs and lemma library in the current session: the
+   session's base. Off the clock (it is no law's work, and Init is admitted once), and as one
+   build (writ.lean.core/atomically): when it throws, none of it is in the session, so no later
+   call takes a half-built session for a ready one (ensure-session! knows one by the model's
+   CljM.decSym)."
+  []
+  (let [e (config/off-the-clock
+           #(a/atomically
+             (fn []
+               (a/init!)
+               (binding [a/*verbose* false]
+                 (m/install-model!)
+                 (b/install-codecs!)
+                 (proof/install-library!))
+               @state/lean-env)))]
+    (reset! model-env e)
+    (reset! base-env e)))
+
+(defn- model-session? [e] (boolean (and e (env/lookup e (name/from-string "CljM.decSym")))))
+
 (defn ensure-session!
   "Make the current env writ's Init with the model, codecs and lemma library installed, once
    per process (admitting Init takes about a minute); later calls keep the env the earlier
    laws grew."
   []
   (locking base-env
-    (when-not (and @state/lean-env (env/lookup @state/lean-env (name/from-string "CljM.decSym")))
+    (when-not (model-session? @state/lean-env)
       (if-let [e @base-env]
-        (a/init! e)
-        ;; one build (a/atomically): a library that fails after the model went in leaves
-        ;; the session as it was, not with CljM.decSym and no library, which the test
-        ;; above would take for a ready session
-        (let [e (a/atomically
-                 (fn []
-                   (a/init!)
-                   (binding [a/*verbose* false]
-                     (m/install-model!)
-                     (b/install-codecs!)
-                     (proof/install-library!))
-                   @state/lean-env))]
-          (reset! model-env e)
-          (reset! base-env e))))
+        (swap! state/lean-env #(if (model-session? %) % e))
+        (build-session!)))
     :ready))
+
+(defn- in-own-session
+  "f's value, f run in a session of its own that starts from env `e`: its env and structure
+   registry are private, so none of f's declarations reaches the process's session, and no
+   build another thread commits there meanwhile is lost or seen."
+  [e f]
+  (let [env (atom e)
+        structs (atom @ingest/structure-registry)]
+    (binding [state/lean-env env
+              a/ansatz-env env
+              ingest/structure-registry structs
+              a/structure-registry structs]
+      (f))))
 
 ;; ── A check's laws ──────────────────────────────────────────────────────────────────────
 
@@ -1257,21 +1315,18 @@
    codecs installed, so its outcome is the same whatever ran before it; the first call
    admits Init (about a minute)."
   [spec-ns results tenv opts]
-  ;; one check at a time: the session is this process's writ.lean environment.  Each
-  ;; check starts from the base, Init with the model and codecs installed, and the env is
-  ;; put back after it, so no model, callee or install an earlier check made, nor the names
-  ;; it took, can change this one's outcome or evidence.  The base keeps only what depends
+  ;; one check at a time, each in a session of its own that starts from the base, Init with
+  ;; the model and codecs installed, and is dropped after it: no model, callee or install an
+  ;; earlier check made, nor the names it took, can change this one's outcome or evidence, and
+  ;; the process's session, where other builds commit meanwhile, is not touched.  The base keeps only what depends
   ;; on the model alone, the lemmas of its ops (proof/*shared*), made off the clock the
   ;; first time a check needs them: the same whichever check made them.
   (locking base-env
-    (ensure-session!)
-    (let [before @state/lean-env]
-      (a/init! @base-env)
-      (try
-        (binding [*names* (atom 0)
-                  proof/*shared* base-env]
-          (check-laws* spec-ns results tenv opts))
-        (finally (a/init! before))))))
+    (when-not @base-env (in-own-session nil build-session!))
+    (in-own-session @base-env
+                    #(binding [*names* (atom 0)
+                               proof/*shared* base-env]
+                       (check-laws* spec-ns results tenv opts)))))
 
 (defn- coverage*
   "The kernel's counts over results: :checked, :tested-checked (of those, the ones writ

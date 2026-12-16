@@ -300,3 +300,35 @@
     (is (def-eq? E (ap (c "Nat.add") (lit 2) (lit 3)) (lit 5)))
     (is (def-eq? E (ap (c "Nat.mul") (lit 3) (lit 4)) (lit 12)))
     (is (not (def-eq? E (lit 1) (lit 2))))))
+
+;; --- heartbeats: the deadline, Lean's maxHeartbeats ---------------------------------------
+
+(defn- ms-since [t0] (quot (- (System/nanoTime) t0) 1000000))
+
+(deftest a-check-past-its-deadline-stops
+  (let [cyc (env/add-constant @init/env (defn* "kcycd" nat (c "kcycd")))
+        chain (reduce (fn [x _] (ap (c "Nat.succ") x)) (lit 0) (range 20000))]
+    (testing "an unchecked cyclic alias with no fuel runs until the deadline, then stops"
+      (let [t0 (System/nanoTime)]
+        (is (= :deadline (binding [r/*deadline* (+ t0 300000000)]
+                           (refusal #(def-eq? cyc (c "kcycd") (c "Nat.zero"))))))
+        (is (< (ms-since t0) 600) "within twice the budget")))
+    (testing "inference over a large term polls it too (Lean's infer_type_core)"
+      (is (= :deadline (binding [r/*deadline* (- (System/nanoTime) 1)]
+                         (refusal #(tc/check (tc/mk-tc @init/env) chain))))))
+    (testing "an admission past its deadline adds nothing"
+      (is (= :deadline (binding [r/*deadline* (- (System/nanoTime) 1)]
+                         (refusal #(tc/add-decl cyc (defn* "kdl" nat (ap (c "Nat.add") chain chain))))))))
+    (testing "with no deadline, or one not reached, the same checks run as before"
+      (is (some? (tc/check (tc/mk-tc @init/env) chain)))
+      (is (some? (binding [r/*deadline* (+ (System/nanoTime) 60000000000)]
+                   (tc/check (tc/mk-tc @init/env) chain)))))))
+
+(deftest many-small-checks-past-the-deadline-stop
+  ;; each check is short, on a fresh checker: the heartbeats are counted across checkers, so
+  ;; a loop of them, each failure caught, stops all the same
+  (binding [r/*deadline* (- (System/nanoTime) 1)]
+    (let [outcomes (vec (repeatedly 2000 #(refusal (fn [] (def-eq? @init/env (ap (c "Nat.add") (lit 1) (lit 1)) (lit 2))))))
+          first-stop (count (take-while nil? outcomes))]
+      (is (< first-stop 1024) "the first stop comes within a clock read's 1024 heartbeats")
+      (is (every? #{:deadline} (drop first-stop outcomes)) "and every check after it stops"))))
