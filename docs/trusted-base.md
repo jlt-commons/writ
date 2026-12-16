@@ -736,7 +736,8 @@ entry, and `:require` is judged on writ's status alone. What a
   it: with the key at the refinement's own record, else only deeper (a
   Closed record gets none of its own), else as drawn. Before, only a law's
   own record and the top of a refined one got it, so a record nested in a
-  refinement's fields never did (writ-c7d.69). So a law that holds only of
+  refinement's fields never did (writ-c7d.69). A type that can hold no
+  record keeps its draws as they were. So a law that holds only of
   closed records fails there too.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
