@@ -573,16 +573,12 @@
      (live-theorem-form G ps ts fair kind within? strong?)]))
 
 (defn build-system!
-  "Declare system G's forms, unless its theorem thm is declared already.  A build that
-  failed part way leaves G.Pos declared and thm not; building again would fail on the
-  first declaration, so that is refused as what it is."
+  "Declare system G's forms, unless its theorem thm is declared already.  The forms go in as
+  one build (rch/eval-forms!): a build that fails leaves none of them, so building again
+  fails for the reason it failed the first time, or succeeds once that is fixed."
   [G thm forms]
-  (cond
-    (declared? thm) nil
-    (declared? (str G ".Pos"))
-    (throw (ex-info (str "an earlier build of " G " failed part way, its declarations kept; it is not built again")
-                    {::refused :failed-before}))
-    :else (rch/eval-forms! forms)))
+  (when-not (declared? thm)
+    (rch/eval-forms! forms)))
 
 (def allowed-axioms rch/allowed-axioms)
 

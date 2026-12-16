@@ -637,12 +637,13 @@
 
 (defn eval-forms!
   "Evaluate generated declaration forms (`a/defn`, `a/inductive`, `a/theorem`) in the model's
-   namespace, Lean-style (`config/*clj-surface*` false), quietly."
+   namespace, Lean-style (`config/*clj-surface*` false), quietly, as one build (a/atomically):
+   when a form fails, none of the forms' declarations is kept."
   [forms]
   (binding [a/*verbose* false
             config/*clj-surface* false
             *ns* (the-model-ns)]
-    (doseq [f forms] (eval f))))
+    (a/atomically #(doseq [f forms] (eval f)))))
 
 (defn install-model!
   "Define `CljM.V` and the model's ops on the current env (an Init env: Int, Float, Char, String,
