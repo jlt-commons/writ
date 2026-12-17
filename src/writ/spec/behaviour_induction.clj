@@ -20,8 +20,9 @@
               interface gives that outcome
     :env      an event from outside (an `on`) at a step: for every value of its
               parameters, drawn in turn from their sets, where its guard holds, what
-              its :by makes (writ.spec.behaviour-env/transition-form); an event that
-              draws from an infinite set, or a spec with vars, leaves it unstated
+              its :by makes (writ.spec.behaviour-env/transition-form), the vars set
+              for each value; an event that draws from an infinite set leaves it
+              unstated
 
   Each is an obligation, an ordinary law (`g#invariant:n:<transition>`), over every value of
   the type the step at its start ranges over (behaviour/carrier: :in, an ann, the shape

@@ -319,8 +319,9 @@ The manifest covers these parts of an end-to-end code claim:
   says they are of their shapes and a stutter keeps them too.
   `writ.lean.temporal`'s and `writ.lean.action-live`'s states now carry
   `st`, as `writ.lean.action`'s does; P, Q, R, T, J and the rank take it.
-  A rank of a property about steps (`writ.spec.action-live-rank`) over a
-  spec with vars is still not stated. Sampled runs from one input each
+  `writ.spec.action-proof` sets an event's vars inside the per-value body
+  the same way. A rank of a property about steps
+  (`writ.spec.action-live-rank`) over a spec with vars is still not stated. Sampled runs from one input each
   start from the vars as the walk found them, not as the run before left
   them.
   Where the spec asks for a model check whose search saw every state, the

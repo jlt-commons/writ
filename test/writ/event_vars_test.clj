@@ -19,6 +19,7 @@
             [writ.spec-demo.quint-semaphore-env :as s]
             [writ.spec-demo.quint-semaphore-env-mc-spec]
             [writ.spec-demo.quint-semaphore-env-live-spec]
+            [writ.spec-demo.quint-semaphore-env-action-spec]
             [writ.spec-demo.event-tally :as t]
             [writ.spec-demo.event-tally-rank-spec]))
 
@@ -153,3 +154,16 @@
     (is (every? #(= :kernel-checked (:kernel %)) (:obligations p)) (pr-str (:obligations p)))
     (is (= :proved (:verdict p)) (pr-str (:reasons p)))
     (is (= :kernel-checked (get-in p [:kernel :status])))))
+
+(deftest an-action-property-over-event-vars
+  ;; [][#critical' <= #critical + 1]_critical: proved by induction, each value of the
+  ;; event's parameter run from the law's vars (set inside the per-value body)
+  (let [r (check 'writ.spec-demo.quint-semaphore-env-action-spec {:kernel {:budget-ms 120000}})
+        t (fn [nm] (first (filter #(= nm (:property %)) (:temporals r))))
+        law (fn [nm] (first (filter #(= nm (:law %)) (:laws r))))
+        enter (law 'quint-semaphore-env#temporal:one-at-a-time:act:system:enter)]
+    (is (= :proved (:verdict (t 'one-at-a-time))))
+    (is (= :kernel-checked (get-in (t 'one-at-a-time) [:kernel :status])))
+    (is (= :kernel-checked (get-in enter [:kernel :status])))
+    (is (= :violated (:verdict (t 'never-leaves-violated))))
+    (is (some #(re-find #"act:system:leave" %) (:reasons (t 'never-leaves-violated))))))
