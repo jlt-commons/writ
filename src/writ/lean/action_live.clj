@@ -145,28 +145,7 @@
          '(have ho (Ok (e (+ (+ 0 k0) (+ (+ 0 j) l))) (e (+ (+ (+ 0 k0) (+ (+ 0 j) l)) 1))) := (hk0 (+ (+ 0 j) l)))
          '(have heq2 (= (+ (+ 0 k0) (+ (+ 0 j) l)) (+ k0 (+ (+ 0 j) l)))) '(omega)
          '(rw [heq2] at ho)
-         '(exact (And.intro hl ho)))
-   (list 'a/theorem 'Writ.Action.eventually_of_suffix
-         '[σ :- Type, q :- (=> σ Prop), e :- (=> Nat σ), k0 :- Nat,
-           h :- (Writ.TL.eventually σ (Writ.TL.sp σ q) (fn [n :- Nat] (e (+ k0 n))) 0)]
-         '(Writ.TL.eventually σ (Writ.TL.sp σ q) e 0)
-         '(unfold Writ.TL.eventually Writ.TL.sp at h)
-         '(unfold Writ.TL.eventually Writ.TL.sp)
-         '(obtain [l hl] := h)
-         '(refine' (Exists.intro (+ k0 l) _))
-         '(have heq (= (+ 0 (+ k0 l)) (+ k0 (+ 0 l)))) '(omega)
-         '(rw [heq]) '(exact hl))
-   (list 'a/theorem 'Writ.Action.always_eventually_of_suffix
-         '[σ :- Type, q :- (=> σ Prop), e :- (=> Nat σ), k0 :- Nat,
-           h :- (Writ.TL.always σ (Writ.TL.eventually σ (Writ.TL.sp σ q)) (fn [n :- Nat] (e (+ k0 n))) 0)]
-         '(Writ.TL.always σ (Writ.TL.eventually σ (Writ.TL.sp σ q)) e 0)
-         '(unfold Writ.TL.always Writ.TL.eventually Writ.TL.sp at h)
-         '(unfold Writ.TL.always Writ.TL.eventually Writ.TL.sp)
-         '(intro k)
-         '(obtain [l hl] := (h k))
-         '(refine' (Exists.intro (+ k0 l) _))
-         '(have heq (= (+ (+ 0 k) (+ k0 l)) (+ k0 (+ (+ 0 k) l)))) '(omega)
-         '(rw [heq]) '(exact hl))])
+         '(exact (And.intro hl ho)))])
 
 (def library-forms (into recurrent-rule-forms premise-rule-forms))
 
@@ -177,7 +156,7 @@
   []
   (tl/install-library!)
   (locking #'install-library!
-    (when-not (declared? "Writ.Action.always_eventually_of_suffix")
+    (when-not (declared? "Writ.Action.premise_suffix")
       (rch/eval-forms! (remove #(declared? (second %)) library-forms))))
   :installed)
 
