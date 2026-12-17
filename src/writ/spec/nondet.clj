@@ -129,6 +129,16 @@
   [a b]
   (try (compare a b) (catch Throwable _ (compare (pr-str a) (pr-str b)))))
 
+(defn- increasing-numbers?
+  "Is s a sequence of numbers, each greater than the one before?"
+  [s]
+  (and (sequential? s)
+       (loop [prev nil, xs (seq s)]
+         (if xs
+           (let [x (first xs)]
+             (and (number? x) (or (nil? prev) (< prev x)) (recur x (next xs))))
+           true))))
+
 (defn items
   "The items of a set S in the order quint iterates them: sorted."
   [s]
@@ -146,6 +156,8 @@
                                (map #(zipmap ks %) (items (apply cross (repeat (count ks) r)))))
           :else (throw (ex-info (str "not a set: " (pr-str s)) {})))
     (#{'Int 'Nat} s) (throw (ex-info (str "the set " s " is infinite") {}))
+    ;; numbers already in increasing order, as a range draws them: sorted and distinct
+    (increasing-numbers? s) s
     :else (sort compare-values (distinct s))))
 
 (declare cardinality)

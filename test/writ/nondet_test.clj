@@ -122,3 +122,11 @@
     ;; next! draws rand64(key, counter), the crate's argument order
     (is (= (mod (rand64-ref nd/squares-key s) b) (nd/next! (nd/rng s) b)) (str b " " s))
     (is (= (rand64-ref s nd/squares-key) (nd/rand64 s nd/squares-key)))))
+
+(deftest items-of-numbers-in-order-are-themselves
+  ;; a range a draw is made from is sorted and distinct already: it is not sorted again
+  (is (= [0 1 2 3] (nd/items (range 4))))
+  (is (= [1 2 3] (nd/items [3 1 2 2])))
+  (is (= [1 2 5] (nd/items '(1 2 5))))
+  (is (= [:a :b] (nd/items [:b :a])))
+  (is (= (init-pick #{3 2 1 0}) (init-pick (range 4)))))
