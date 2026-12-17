@@ -6,6 +6,7 @@
   The tester draws a record now and then with a key it does not name."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.clj-model :as m]
+            [writ.lean.config :as config]
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.clj-model.split :as split]
             [writ.lean.core-support :as core-support]
@@ -125,13 +126,20 @@
 
 (deftest a-law-stuck-on-the-other-keys-is-refused-at-once
   (testing "the proof stops where it needs the other entries, without spending its budget"
+    ;; counted in the meta layer's heartbeats, not timed: :ms also holds the work done off the
+    ;; clock (the session, the model's lemmas), and a loaded machine stretches both. A law
+    ;; refused at once beats about ten thousand times; its budget would run to millions.
+    (kl/ensure-session!)
     (doseq [[law prop] [['count-two '(forall [m {:a Int :b Int}] (= 2 (count m)))]
                         ['eq-built '(forall [m {:a Int :b Int}] (= m {:a (:a m) :b (:b m)}))]
                         ['no-c '(forall [m {:a Int :b Int}] (not (contains? m :c)))]
                         ['keys-two '(forall [m {:a Int :b Int}] (= #{:a :b} (set (keys m))))]]]
-      (let [r (kl/check-law K law prop {} {:budget-ms 600000})]
+      (let [heartbeats @#'config/heartbeats
+            h0 @heartbeats
+            r (kl/check-law K law prop {} {:budget-ms 600000})
+            beats (- @heartbeats h0)]
         (is (= :open-record (:reason r)) (str law))
-        (is (< (:ms r) 60000) (str law " took " (:ms r) " ms")))))
+        (is (< beats 100000) (str law " took " beats " heartbeats")))))
   (testing "an assoc of the same key twice equals itself only if the other entries do: a NaN among
             them is unequal to itself on Jolt, so the law is false and is not checked"
     (is (false? (let [n ##NaN m {:a 1 :z n}] (= (assoc m :a 2) (assoc m :a 2)))))
