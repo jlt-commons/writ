@@ -230,7 +230,11 @@ The manifest covers these parts of an end-to-end code claim:
   search past `max-states`. `writ.spec.behaviour-run/env-search` keeps no
   result a budget cut short. `env-run`'s `every-value` sorts the items of
   a set once per call, and `enabled` builds its result eagerly; neither
-  changes which events or values it gives, or their order. The certificate is
+  changes which events or values it gives, or their order.
+  `writ.spec.nondet/one-of` sorts a collection's items once per draw and
+  takes its bound from their count, where `pick` sorted them at every
+  position tried: the same item at each position, so a sampled run makes
+  the same choices. The certificate is
   trusted: it states #104's obligations for the invariant strengthened by
   membership in R (`behaviour-induction/obligation-prop` with
   `:domain-form`, an `every?` over a block of R, or `:vars`, the vars fixed
