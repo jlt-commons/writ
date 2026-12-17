@@ -186,8 +186,13 @@
   [nm overrides]
   (defm nm '[[a CljM.V]] OV (vm 'a OV (boolV false) (update-vals overrides (fn [[bs b]] [bs (boolV b)])))))
 
-(defn- scalar-eq [nm ty ct]
-  (defm nm [['x ty] '[b CljM.V]] OB (vm 'b OB someF {ct [['y] '(Option.some (== x y))]})))
+(defn- scalar-eq
+  "`=` of a scalar and any value: false unless b is a scalar of its kind. A record is no
+   scalar, so it is false of one too (Jolt: `(= :a (->R 1))` is false, and so is a hashed
+   lookup of :a among a map's record keys): an open record's other entries keep any record
+   keys (writ.lean.clj-model.open), where `none` would have dropped them."
+  [nm ty ct]
+  (defm nm [['x ty] '[b CljM.V]] OB (vm 'b OB someF {ct [['y] '(Option.some (== x y))] 'vrec [['_t '_e] someF]})))
 
 (defn- eqF-form
   "Clojure `=` with fuel. Modes: 0 equiv; 3 hashed-key equivalence (as 0, but doubles, maps
