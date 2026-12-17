@@ -324,7 +324,7 @@
 (def ^:private arithmetic-heads
   "Head constants `reify-term` can decompose. Used to decide when to STOP delta-unfolding."
   (into #{} (map omega-names)
-        [:nat-add :nat-sub :nat-mul :nat-div :nat-mod :nat-succ :nat-zero
+        [:nat-add :nat-sub :nat-mul :nat-div :nat-mod :int-emod :nat-succ :nat-zero
          :hadd :hsub :hmul :hdiv :hmod :ofnat :neg-name :int-ofnat :int-negsucc
          :min-name :max-name]))
 
@@ -722,6 +722,14 @@
             ;; (`intern-atom` keys on cached-whnf, which agrees for both).
             (and (= head-name (:nat-mod omega-names)) (= 2 (count args)))
             (reify-mod-atom st table expr (nth args 0) (nth args 1))
+
+            ;; Int.emod a b (BARE, as the Clojure model's even?/odd? spell it) → emod_def,
+            ;; as the HMod spelling; `HMod.hMod Int Int Int _ a b` unfolds to it
+            (and (= head-name (:int-emod omega-names)) (= 2 (count args)))
+            (let [T op/int-type]
+              (reify-mod-decomp st table (nth args 0) (nth args 1)
+                                (fn [a b] (mk-hdiv-expr st T T T a b))
+                                (fn [b d] (mk-hmul-expr st T T T b d))))
 
             ;; Neg.neg α inst a → -a (pre-WHNF to avoid unfolding)
             (and (= head-name (:neg-name omega-names)) (= 3 (count args)))

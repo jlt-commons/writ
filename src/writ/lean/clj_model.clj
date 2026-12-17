@@ -380,6 +380,21 @@
                (someV (c 'vdouble '(+ f 1.0))))
     (unary-num 'CljM.dec (someV (c 'vlong '(- i 1)))
                (someV (c 'vdouble '(- f 1.0))))
+    ;; mod and rem on longs (exact, BigInt included); a zero divisor throws (no claim), and
+    ;; so does a double (no claim either). mod takes the divisor's sign, rem the dividend's;
+    ;; Int.emod is in [0, |j|)
+    (defm 'CljM.modL '[[i Int] [b CljM.V]] OV
+      (vm 'b OV noneV {'vlong [['j] (list 'if '(== j 0) noneV
+                                          (list 'if '(< 0 j)
+                                                (someV (c 'vlong '(Int.emod i j)))
+                                                (someV (c 'vlong '(- (Int.emod (- i) (- j)))))))]}))
+    (defm 'CljM.mod '[[a CljM.V] [b CljM.V]] OV (vm 'a OV noneV {'vlong [['i] '(CljM.modL i b)]}))
+    (defm 'CljM.remL '[[i Int] [b CljM.V]] OV
+      (vm 'b OV noneV {'vlong [['j] (list 'if '(== j 0) noneV
+                                          (list 'if '(<= 0 i)
+                                                (someV (c 'vlong '(Int.emod i j)))
+                                                (someV (c 'vlong '(- (Int.emod (- i) j))))))]}))
+    (defm 'CljM.rem '[[a CljM.V] [b CljM.V]] OV (vm 'a OV noneV {'vlong [['i] '(CljM.remL i b)]}))
     (unary-num 'CljM.zeroQ (boolV '(== i 0)) (boolV '(Float.beq f 0.0)))
     (unary-num 'CljM.posQ (boolV '(< 0 i)) (boolV '(< 0.0 f)))
     (unary-num 'CljM.negQ (boolV '(< i 0)) (boolV '(< f 0.0)))
