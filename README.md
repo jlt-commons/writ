@@ -2064,7 +2064,7 @@ each holding a value of its type. An `(Opt T)` key may be absent or nil.
 The map is open: keys the record does not name may be there too, in any
 order, holding any value. Generated values carry the named keys, an `(Opt
 T)` key now absent, now nil, now set, and a law's values, about one record
-in three, a key or two more: most often `:writ.spec/other`, else another
+in five, a key or two more: most often `:writ.spec/other`, else another
 keyword, a string or an integer, holding any value, a NaN often, nil, an
 infinity, an empty or nested collection, a record or a fn. So a law that
 counts or compares a whole record meets one with a key it did not expect.

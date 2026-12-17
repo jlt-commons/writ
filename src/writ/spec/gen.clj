@@ -343,11 +343,10 @@
 
 (def ^:private other-key-draw
   "Whether one record gets keys it does not name, and the entries: about
-  one record in three does, one or two of them, each value any value at
-  all (any-value, NaN among them).  A law's guard may pass few of its
-  trials, so a record that holds a NaN is drawn often.  Shrinks toward
-  none, and toward one entry under `other-key`."
-  (gen/frequency [[2 (gen/return nil)]
+  one record in five does, one or two of them, each value any value at
+  all (any-value, NaN among them, often).  Shrinks toward none, and
+  toward one entry under `other-key`."
+  (gen/frequency [[4 (gen/return nil)]
                   [1 (gen/vector (gen/tuple other-key-name (any-value true)) 1 2)]]))
 
 (declare other-keys)

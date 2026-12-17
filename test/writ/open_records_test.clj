@@ -365,10 +365,10 @@
         (is (not-any? (comp has? :in) os))
         (is (every? #(prop/conforms? 'OuterClosed % tenv) os)))
       (is (not-any? #(some (comp has? :in) %) (other-keys-sample '(Vec OuterClosed) tenv))))
-    (testing "about one record in three"
+    (testing "about one record in five"
       (let [ms (other-keys-sample '{:a Int} {})
             n (count (filter has? ms))]
-        (is (< 40 n 100) (str n " of 200")))))
+        (is (< 20 n 65) (str n " of 200")))))
   (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false})
         by (into {} (map (juxt :law identity) (:laws r)))]
     (testing "so a law true only of closed nested records is refuted"
