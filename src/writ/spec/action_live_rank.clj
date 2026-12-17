@@ -38,6 +38,13 @@
         a (list 'boolean (bh/apply-pred act ['in x'] 2))]
     (if (false? same) a (list 'and (list 'not same) a))))
 
+(defn- vars-unstated
+  "Why a rank of a property about steps is not stated over e: its vars, which these
+  obligations do not carry yet (writ.spec.liveness-rank's do)."
+  [e]
+  (when (seq (:behaviour-vars e))
+    ["a rank of a property about steps, over a spec with vars, is not stated yet: its steps' A and view over the vars are not carried into these obligations"]))
+
 (defn- under [h body] (if (true? h) body (list '=> h body)))
 
 (defn- step-obligations
@@ -48,7 +55,7 @@
     (for [[i tr] (map-indexed vector ts)
           fair? (if (contains? fair i) [false true] [false])
           :let [{:keys [from to]} tr
-                arrival (fn [x']
+                arrival (fn [x' _]
                           (list 'or
                                 (list 'not (lr/in-region sh to x'))
                                 (if fair? (list 'and (= to from) (list '= x' 'in)) false)
@@ -65,7 +72,7 @@
   (for [pos ps
         :let [moves (for [[i tr] (map-indexed vector ts)
                           :when (and (contains? fair i) (= pos (:from tr)))]
-                      (lr/run-form ctx tr (fn [x'] (list 'not (list 'and (= (:to tr) pos) (list '= x' 'in)))) :some))]]
+                      (lr/run-form ctx tr (fn [x' _] (list 'not (list 'and (= (:to tr) pos) (list '= x' 'in)))) :some))]]
     (lr/obligation ctx p (str "enabled:" pos) pos
                    (under (J pos 'in) (if (seq moves) (cons 'or moves) false))
                    (empty? moves))))
@@ -79,7 +86,7 @@
         fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (lr/label-of tr))) i)) ts))
         ;; the rank, that it is a natural number, and the region, as a ranking of □◇q has them
         sh (lr/shape ctx (assoc p :formula {:kind :infinitely-often}))
-        why (lr/unstated ctx p A ps ts)
+        why (into (lr/unstated ctx p A ps ts) (vars-unstated e))
         laws (when (empty? why)
                (concat (lr/keep-obligations ctx p sh ts)
                        (step-obligations ctx p sh ts fair)
@@ -103,8 +110,9 @@
         base (base-kind (:kind f))
         p' (assoc-in p [:formula :kind] base)
         pl (lr/plan-with ctx p' (assoc (lr/shape ctx p') :ok (fn [from to x'] (ap/ok-form f from to x'))))
-        whole? (nil? (:keep f))]
-    (assoc pl
+        whole? (nil? (:keep f))
+        why (vars-unstated (:e ctx))]
+    (assoc (cond-> pl (seq why) (-> (update :unstated into why) (assoc :laws [])))
            :kind (:kind f)
            :system! (fn [pname]
                       ((requiring-resolve 'writ.lean.action-live/premise-system!)

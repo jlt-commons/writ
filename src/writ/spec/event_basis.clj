@@ -16,8 +16,10 @@
         outcomes and passing what its edges say: its step law (g:step, #same, #passes)
         proved, as for an :entry's routing;
     (c) nothing outside the steps and events changing the spec's vars: with no driver
-        no code outside the steps runs; a spec with vars and events is not taken
-        (events over vars are not built), so this holds of every spec it proves.
+        no code outside the steps and events runs.  An event's guard and effect may read
+        the declared vars and its effect update them: the model has those reads and
+        updates (writ.lean.clj-model.state), so they are no effect of its own here; any
+        other state is.
 
   A target fn that calls a step is a driver the spec names no :entry for: its routing is
   not checked here, so the proof is not taken to say anything of the code.  So is a fn
@@ -28,7 +30,8 @@
             [writ.spec.behaviour-vars :as bvars]
             [writ.spec.calls :as calls]
             [writ.spec.effects :as effects]
-            [writ.spec.env-graph :as env]))
+            [writ.spec.env-graph :as env]
+            [writ.spec.vars :as vars]))
 
 (defn applies?
   "Is routing (writ.spec.routing/find-routing) of e one this basis is for: e has events,
@@ -82,15 +85,20 @@
                   :when (seq forms)]
               [(str "event " ev " at `" from "`") (symbol (str "writ-event__" i "__" (name ev))) forms])
         extra (into {} (for [[_ nm forms] own] [nm (list* 'defn nm [] forms)]))
+        ;; what they do to the spec's declared vars is read as the values it computes
+        ;; (writ.spec.vars/purified): the model has those updates, so only other effects count
+        names (set (map first (bvars/declared e)))
+        pure (fn [forms] (if (seq names) (map #(vars/purified names %) forms) forms))
         forms-of (fn [n] (cond-> (effects/default-forms-of n)
-                           (= n spec-ns) (concat (vals extra))))]
+                           (= n (:target e)) pure
+                           (= n spec-ns) (-> (concat (vals extra)) pure)))]
     (into {} (concat
                (for [[shown nm] own
                      :let [fx (effects/effects-of (symbol (str spec-ns) (str nm)) forms-of)]
                      :when (seq fx)]
                  [shown fx])
                (for [q (sort (env/target-fns spec-ns e))
-                     :let [fx (effects/effects-of q)]
+                     :let [fx (effects/effects-of q forms-of)]
                      :when (seq fx)]
                  [(str "`" q "`") fx])))))
 
@@ -116,6 +124,5 @@
                         (if sn
                           (effect-reasons sn e)
                           ["writ does not know the spec's namespace, to read what its events run"])
-                        (when (seq (bvars/declared e))
-                          ["the spec has vars and events, and that nothing outside its steps and events changes the vars is not checked"])))
+))
         (assoc :about about))))

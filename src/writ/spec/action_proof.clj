@@ -21,7 +21,7 @@
   the routing laws the transitions rest on are (the basis an invariant's induction has),
   the region's invariants are, and the kernel has checked the composition.  What writ
   cannot state leaves it :unproved, with the reason: a fork, a join or a nested spec, a
-  position with no type, an event drawn from an infinite set or in a spec with vars.
+  position with no type or an event drawn from an infinite set.
 
   In a spec with vars the state carries them, as an invariant's induction carries them
   (#102, #104): each law ranges over the vars' shapes too and sets them before the
@@ -145,8 +145,13 @@
   the law's binders and read after it as vars__post."
   [{:keys [e] :as ctx} tr arrival]
   (if (seq (bvars/declared e))
-    (list 'writ.spec.vars/with-vars (vec (interleave (bvars/qualified e) (take-nth 2 (bvars/binders e))))
-          (run-form ctx tr (fn [x'] (list 'let ['vars__post (bvars/vars-now e)] (arrival x' 'vars__post)))))
+    (let [state #(list 'writ.spec.vars/with-vars (vec (interleave (bvars/qualified e) (take-nth 2 (bvars/binders e)))) %)
+          arr (fn [x'] (list 'let ['vars__post (bvars/vars-now e)] (arrival x' 'vars__post)))]
+      ;; an event's vars are set again for each value of its parameters, inside the
+      ;; per-value body, so one value's effect is not the next one's start
+      (if (= :env (:kind tr))
+        (benv/transition-form tr 'in arr {:state state})
+        (state (run-form ctx tr arr))))
     (run-form ctx tr #(arrival % nil))))
 
 (defn- keep-law [{:keys [e] :as ctx} p {:keys [T J]} tr]

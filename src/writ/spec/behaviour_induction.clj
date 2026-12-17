@@ -20,8 +20,9 @@
               interface gives that outcome
     :env      an event from outside (an `on`) at a step: for every value of its
               parameters, drawn in turn from their sets, where its guard holds, what
-              its :by makes (writ.spec.behaviour-env/transition-form); an event that
-              draws from an infinite set, or a spec with vars, leaves it unstated
+              its :by makes (writ.spec.behaviour-env/transition-form), the vars set
+              for each value; an event that draws from an infinite set leaves it
+              unstated
 
   Each is an obligation, an ordinary law (`g#invariant:n:<transition>`), over every value of
   the type the step at its start ranges over (behaviour/carrier: :in, an ann, the shape
@@ -287,12 +288,20 @@
          vm (vars-map e)
          t (carrier-of ctx from)
          hyp (apply-to (J from) x vm)
+         ;; an event over the vars sets them for each value of its parameters, so each
+         ;; starts from the state the transition starts in; no form sets them around it
+         inner? (and (= :env kind) (seq (bvars/declared e)))
+         state (fn [vs] (if inner? identity (if vs #(fixed-vars-form e vs %) #(with-vars-form e %))))
          body (case kind
                 :nested (let [y (symbol "out__nested")]
                           {:binders [y (bh/inner-shape from o)]
                            :form (list 'let ['in__1 (bgraph/passing e from o y)] (arrival ctx J to 'in__1))})
                 :join {:form (bh/run-hops [hop] x #(arrival ctx J to %) :all 1)}
-                :env {:form (benv/transition-form tr x #(arrival ctx J to %))}
+                :env {:form (benv/transition-form tr x #(arrival ctx J to %)
+                                                  (when inner?
+                                                    {:state (if (contains? opts :vars)
+                                                              #(fixed-vars-form e (:vars opts) %)
+                                                              #(with-vars-form e %))}))}
                 {:form (bh/run-hops [(bh/outcome-hop ctx from o)] x #(arrival ctx J to %) :all 1)})
          binders (vec (concat [x t] (:binders body) (bvars/binders e)))]
      (cond
@@ -301,40 +310,19 @@
          (when (seq (:binders body))
            (throw (ex-info (str "transition " (:id tr) " ranges over more than its start's states") {})))
          (list 'clojure.core/every?
-               (list 'clojure.core/fn [(if (seq vs) (into [x] vs) x)] (with-vars-form e (:form body)))
+               (list 'clojure.core/fn [(if (seq vs) (into [x] vs) x)] ((state nil) (:form body)))
                (if (contains? opts :domain-form) (:domain-form opts) (list 'quote (vec domain)))))
        (contains? opts :vars)
-       (let [inner (fixed-vars-form e (:vars opts) (:form body))
+       (let [inner ((state (:vars opts)) (:form body))
              hyp (apply-to (J from) x (when vm (:vars opts)))]
          (list 'forall (vec (concat [x t] (:binders body))) (if (true? hyp) inner (list '=> hyp inner))))
        :else
-       (let [inner (with-vars-form e (:form body))]
+       (let [inner ((state nil) (:form body))]
          (list 'forall binders (if (true? hyp) inner (list '=> hyp inner))))))))
 
-(def ^:private init-heads '#{atom ref volatile!})
-
-(defn- data? [x]
-  (let [ok (atom true)]
-    (walk/postwalk #(do (when (and (symbol? %) (not (contains? '#{true false nil} %))) (reset! ok false)) %) x)
-    @ok))
-
-(defn init-values
-  "sym -> the value the target's source gives var sym, (def sym (atom <data>)), for each of
-  e's vars whose source gives data; the others are left out (the first step's obligation
-  then ranges over every value of their shapes)."
-  [e]
-  (let [target (:target e)
-        forms (try (let [f (some-> (str (str/replace (str target) "." "/") ".clj") (str/replace "-" "_"))
-                             url (or (clojure.java.io/resource f)
-                                     (clojure.java.io/resource (str/replace f #"\.clj$" ".cljc")))]
-                         (when url (read-string (str "[" (slurp url) "]"))))
-                   (catch Throwable _ nil))
-        declared (set (map first (bvars/declared e)))]
-    (into {} (for [f forms
-                   :when (and (seq? f) (= 'def (first f)) (contains? declared (second f)))
-                   :let [init (last f)]
-                   :when (and (seq? init) (contains? init-heads (first init)) (= 2 (count init)) (data? (second init)))]
-               [(second f) (second init)]))))
+(def init-values
+  "sym -> the value the target's source gives var sym (writ.spec.behaviour-vars/init-values)."
+  bvars/init-values)
 
 (defn init-prop
   "The law that the first step's inputs, with the vars as the source gives them, meet J."
@@ -498,21 +486,26 @@
 ;; --- a counterexample to induction ----------------------------------------------------------
 
 (defn- env-cti
-  "The counterexample to induction of env transition tr from x: the first
-  firing of its event that leaves a state breaking invariant inv-name
-  (or the first enabled one), a writ.trace of kind :cti."
-  [spec-ns e inv-name {:keys [from to o] :as tr} x]
+  "The counterexample to induction of env transition tr from x, the vars pre ({sym value})
+  in a spec with them: the first firing of its event that leaves a state breaking invariant
+  inv-name (or the first enabled one), a writ.trace of kind :cti."
+  [spec-ns e inv-name {:keys [from to o] :as tr} x pre]
   (let [inv (first (filter #(= (str inv-name) (str (:name %))) (invariants e)))
-        fs (filter #(= o (:event %)) (env-run/enabled (env-run/groups (symbol spec-ns) e from) x))
-        f (or (first (remove #(and inv (meets? spec-ns inv to (:value %) nil)) fs)) (first fs))]
+        refs (vars/refs-of e)
+        vs (into {} (for [[sym v] pre] [(keyword (str sym)) v]))
+        fs (filter #(= o (:event %)) (env-run/enabled (env-run/groups (symbol spec-ns) e from) x refs vs))
+        post (fn [f] (into {} (for [[k v] (:vars f)] [(symbol (name k)) v])))
+        f (or (first (remove #(and inv (meets? spec-ns inv to (:value %) (post %))) fs)) (first fs))
+        on (fn [p m] (merge p m))]
     (trace/trace {:source :induction :kind :cti :spec (symbol spec-ns) :invariant inv-name
                   :transition (:id tr) :reachable :unknown}
-                 (cond-> [{:kind :step :step from :value x}]
-                   f (conj (cond-> {:kind :outcome :step from :outcome o :env true :value (:value f)}
-                             (:with f) (assoc :with (:with f))))
-                   (and f (symbol? to)) (conj {:kind :step :step to :value (:value f)})
-                   (and f (keyword? to)) (conj {:kind :end :out to :value (:value f)}))
-                 {})))
+                 (cond-> [(on {:kind :step :step from :value x} pre)]
+                   f (conj (on (cond-> {:kind :outcome :step from :outcome o :env true :value (:value f)}
+                                 (:with f) (assoc :with (:with f)))
+                               (post f)))
+                   (and f (symbol? to)) (conj (on {:kind :step :step to :value (:value f)} (post f)))
+                   (and f (keyword? to)) (conj (on {:kind :end :out to :value (:value f)} (post f))))
+                 (if (seq pre) {:vars (mapv first (bvars/declared e))} {}))))
 
 (defn cti
   "The counterexample to induction a failing obligation's counterexample cx gives, a
@@ -522,7 +515,8 @@
   [spec-ns e inv-name {:keys [from to] :as tr} cx]
   (try
     (if (= :env (:kind tr))
-      (env-cti spec-ns e inv-name tr (first (cx-get cx "in")))
+      (env-cti spec-ns e inv-name tr (first (cx-get cx "in"))
+               (into {} (for [[sym] (bvars/declared e)] [sym (first (cx-get cx (str "v__" sym)))])))
     (let [x (first (cx-get cx "in"))
           refs (vars/refs-of e)
           var-syms (mapv first (bvars/declared e))

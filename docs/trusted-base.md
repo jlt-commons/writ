@@ -324,6 +324,34 @@ The manifest covers these parts of an end-to-end code claim:
   states (`writ.spec.liveness`, `[step value vars]`, by
   `writ.spec.model-search/moves-of`); a step that changed only the vars
   read as a stutter would pass a broken property as tested.
+  An event's guard and effect read and update the vars (writ-c7d.16):
+  `writ.spec.env-run/vars-fire` sets them, runs the guard (a guard that
+  changes them throws), runs `:by` and reads them after; `enabled` sets them
+  again before each value of the event's parameters, so one value's effect
+  is not the next one's start. The state search, the model check and the
+  induction keep them in their states (`writ.spec.behaviour-run/var-moves`,
+  the root position from `:start-position`). An event transition's law
+  (`writ.spec.behaviour-env/transition-form`, `:state`) sets the vars to the
+  law's binders inside the per-parameter body, the guard and effect inlined
+  (`applied`); a law over runs starts the vars at their defs' values, as
+  TLA+'s Init does (`writ.spec.behaviour-vars/with-init-vars`). A reset
+  missed between parameter values, or a law whose vars were set outside
+  the run, would let a step that breaks an invariant pass. The state
+  rewrite (`writ.lean.clj-model.state`, trusted) now reads a fn literal
+  outside any `with-vars` by its body, which must leave the state alone
+  (`tr-fn`); one that changes it is still refused. Liveness over the vars
+  (writ-c7d.24): the temporal search reads every kind over them, a state
+  predicate may read them (`(fn [s v] ..)`, an error in a spec without
+  vars), and `writ.spec.liveness-rank`'s obligations range over their shapes,
+  set them before the transition runs and read them after (`vars__post`), T
+  says they are of their shapes and a stutter keeps them too.
+  `writ.lean.temporal`'s and `writ.lean.action-live`'s states now carry
+  `st`, as `writ.lean.action`'s does; P, Q, R, T, J and the rank take it.
+  `writ.spec.action-proof` sets an event's vars inside the per-value body
+  the same way. A rank of a property about steps
+  (`writ.spec.action-live-rank`) over a spec with vars is still not stated. Sampled runs from one input each
+  start from the vars as the walk found them, not as the run before left
+  them.
   Where the spec asks for a model check whose search saw every state, the
   temporal search from an input is that search's graph from it
   (`writ.spec.liveness/shared-graph`, every move kept,

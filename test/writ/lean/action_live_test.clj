@@ -49,7 +49,7 @@
         (is (every? al/allowed-axioms (:axioms r))))))
   (testing "a step obligation assumes the step meets [A]_v, right after its transition"
     (let [[_ [_ _ [_ & hs]]] (first (filter #(= [:step 0] (first %)) (al/premise-obligation-forms "G" ps ts #{} :eventually false)))]
-      (is (= '(G.Ok th (G.State.mk G.Pos.p0 v) (G.State.mk G.Pos.p1 v')) (nth hs 5))))))
+      (is (= '(G.Ok th (G.State.mk G.Pos.p0 v st) (G.State.mk G.Pos.p1 v' st')) (nth hs 5))))))
 
 (deftest a-theorem-of-anything-else-is-refused
   (laws/ensure-session!)

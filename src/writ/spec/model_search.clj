@@ -177,45 +177,11 @@
 
 ;; --- the moves -------------------------------------------------------------------------------
 
-(defn- along
-  "The move from step s by position out to nxt with value v and vars vs."
-  [out nxt v vs]
-  (cond (keyword? nxt) {:ps [out {:kind :end :out nxt :v v}] :to [nxt [v vs]]}
-        (seq? nxt) (throw (ex-info "steps run at once, which the model checker does not take"
-                                   {:writ.spec.env-run/open true}))
-        :else {:ps [out {:kind :step :step nxt :v v}] :to [nxt [v vs]]}))
-
-(defn- code-move
-  "The move of step s's code from value x, the vars vs set as it runs: a move, :stuck, or
-  nil for a wait step."
-  [{:keys [steps waits]} refs depth s x vs]
-  (when-not (contains? waits s)
-    (let [st (get steps s)
-          [r vs'] (if (seq refs)
-                    (vars/with-vars* (mapv (fn [r] [r (get vs (keyword (name (symbol r))))]) refs)
-                                     (fn [] (let [r (brun/take-step st x depth)] [r (vars/values-of refs)])))
-                    [(brun/take-step st x depth) vs])]
-      (cond (map? r) (throw (ex-info (str "a nested spec's run was cut off at " depth " steps")
-                                     {:writ.spec.env-run/open true}))
-            (nil? (first r)) :stuck
-            :else (let [[o v] r]
-                    (along {:kind :outcome :step s :outcome o :v v} (get-in st [:edges o]) v vs'))))))
-
-(defn moves-of
-  "The moves of machine m from step s on [x vs], x the value and vs the vars: the step's
-  code, when it has some, and every event enabled there (an event leaves the vars as they
-  are); :stuck when the code's result is in none of its outcomes and nothing else is
-  enabled; none from an outcome in :out, where a run ends."
-  [m refs depth s [x vs]]
-  (if (keyword? s)
-    []
-    (let [code (code-move m refs depth s x vs)
-          evs (for [{:keys [event to value] p :with} (env-run/enabled (get (:env m) s) x)]
-                (along (cond-> {:kind :outcome :step s :outcome event :env true :v value} p (assoc :with p))
-                       to value vs))]
-      (if (and (= :stuck code) (empty? evs))
-        :stuck
-        (vec (concat (when (map? code) [code]) evs))))))
+(def moves-of
+  "The moves of machine m from step s on [x vs], x the value and vs the vars
+  (writ.spec.behaviour-run/var-moves): the step's code and every event enabled there, each
+  run with the vars set to vs and read after it."
+  brun/var-moves)
 
 ;; --- the graph -------------------------------------------------------------------------------
 
@@ -244,13 +210,10 @@
         (:bounded r) {:kind :reached-depth-bound :depth (:max-steps opts)}
         :else {:kind :explored-all-reachable-states}))
 
-(defn- position
-  "Position p with its value [x vs] split: :v the value, the vars on it by symbol."
-  [p]
-  (if (and (contains? p :v) (vector? (:v p)) (= 2 (count (:v p))))
-    (let [[x vs] (:v p)]
-      (into (assoc p :v x) (for [[k v] vs] [(symbol (name k)) v])))
-    p))
+(defn start-position
+  "The position a run starts at, step s entered on x with the vars vs, on it by symbol."
+  [s [x vs]]
+  (brun/with-vars-on {:kind :step :step s :v x} vs))
 
 (defn code-of
   "The values of target's vars now, {sym value}: what a search ran as the code."
@@ -290,7 +253,7 @@
      :termination (cond-> (termination r opts) (:key r) (assoc :id (id (:key r))))
      :constrained (get-in r [:stats :constrained] 0)
      :stats (-> (:stats r) (dissoc :generated) (assoc :action-stats (action-stats (:graph r) (get-in r [:stats :generated]))))
-     :path (fn [i] (mapv position (ss/path-to parents (nth order i) (:start-ps (:graph r)))))
+     :path (fn [i] (ss/path-to parents (nth order i) (:start-ps (:graph r))))
      :chain (fn [i] (loop [k (nth order i) acc ()]
                       (if k (recur (first (get parents k)) (cons (id k) acc)) (vec acc))))
      :vars var-syms}))
@@ -316,6 +279,7 @@
         skey (fn [[x vs]] [(state-key x) (state-key vs)])
         code (code-of (:target e))
         r (ss/search {:starts (for [x (inputs-of spec-ns e opts)] [entry [x vs0]])
+                      :start-position start-position
                       :moves #(moves-of m refs depth %1 %2)
                       :wait? wait?
                       :key skey

@@ -34,9 +34,12 @@
      throws), and only on references that are cells of their own: no validator (it may
      refuse an update), no watch (it runs code on every update), no two vars holding the
      same reference, no reference inside a var's value (independence-problems);
+   - a fn literal outside any with-vars (a law's `(every? (fn [p] (with-vars [..] ..)) ..)`)
+     is read with its body: no state is bound there, so its with-vars forms each set the
+     vars, run and put them back, a pure value;
    - refused: a declared var used as a value (passed, returned, watched), an agent's `send`
-     (its action runs later, on another thread), a fn literal, `letfn`, `loop`, `try` or
-     `locking` that touches the state (it runs when called, or rolls back), a touching fn used
+     (its action runs later, on another thread), a fn literal inside a with-vars, `letfn`,
+     `loop`, `try` or `locking` that touches the state (it runs when called, or rolls back), a touching fn used
      as a value or of several arities or a variadic one, `recur` in code that changes the
      state, and a `with-vars` inside another.
 
@@ -374,12 +377,29 @@
     (fn* letfn* loop* try case*) (opaque ctx form "a fn, loop or try that reads or updates the state")
     (opaque ctx form "a special form that touches the state")))
 
+(defn- tr-fn
+  "A fn literal outside any with-vars, (fn name? [params] body ..): no state is bound there,
+  so its body touches the vars only through with-vars forms of its own, each of which sets
+  them, runs and puts them back, a pure value (tr-with-vars).  Its body is read so; one that
+  would change the state, or a fn of several arities, is refused."
+  [ctx form]
+  (let [more (rest form)
+        nm (when (symbol? (first more)) (first more))
+        [ps & body] (if nm (rest more) more)]
+    (if-not (vector? ps)
+      (opaque ctx form "a fn, loop, lazy or deferred form that reads or updates the state")
+      (let [ctx' (update ctx :locals into (concat (lower/binding-names ps) (when nm [nm])))
+            [kind b] (tr-do ctx' nil body)]
+        (when-not (= :pure kind) (refuse! "a fn that changes the state" form))
+        [:pure (apply list 'clojure.core/fn (concat (when nm [nm]) [ps b]))]))))
+
 (defn- tr-core
   "A call of v, core name c, in form: the writ forms, an op on a declared var, the core
   macros read as such; nil for any other."
   [ctx s v c args form]
   (cond
     (= with-vars-name (vname v)) (tr-with-vars ctx s form)
+    (and (= 'fn c) (not (:vars ctx))) (tr-fn ctx form)
     (= vars-now-name (vname v)) (tr-vars-now ctx s form)
     (and (get ops c) (declared ctx (first args))) (tr-op ctx s (get ops c) (declared ctx (first args)) form form)
     (= 'let c) (tr-let ctx s (first args) (rest args))

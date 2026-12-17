@@ -28,8 +28,15 @@
   (writ.lean.temporal/spec-system!, Quint's prove_temporal_by and holds_temporal%).  What
   writ cannot state leaves it :unproved, with the reason: a fork, a join or a nested spec
   (their interleavings and nested runs are not transitions here), a position with no
-  type, an event drawn from an infinite set, (enabled a) in P, Q or R, a spec with vars,
-  several fairness and no :via."
+  type, an event drawn from an infinite set, (enabled a) in P, Q or R, several fairness
+  and no :via.
+
+  In a spec with vars a state is the position, the value and the vars, as an invariant's
+  induction has it: each obligation ranges over the vars' shapes too and sets them before
+  the transition runs (an event's guard and effect read and update them), reads them
+  after it, and T says they are of their shapes; P, Q, R and the rank may read them,
+  (fn [s v] ..), and a stutter keeps them as well (writ.lean.temporal's state carries
+  them)."
   (:require [clojure.string :as str]
             [writ.spec.action-live-model :as action-live-model]
             [writ.spec.action-model :as action-model]
@@ -39,6 +46,7 @@
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-induction :as induction]
             [writ.spec.behaviour-route :refer [entry-type]]
+            [writ.spec.behaviour-vars :as bvars]
             [writ.spec.interface :as iface]
             [writ.spec.liveness :as lv]))
 
@@ -48,17 +56,19 @@
   (boolean (or (:enabled p) (some enabled-in? (concat (:or p) (:and p) (keep p [:not :of]))))))
 
 (defn pred-form
-  "The test that state predicate p holds at position pos (a step or an outcome) of value x."
-  [p pos x]
-  (cond
-    (:or p) (cons 'or (map #(pred-form % pos x) (:or p)))
-    (:and p) (cons 'and (map #(pred-form % pos x) (:and p)))
-    (:not p) (list 'not (pred-form (:not p) pos x))
-    (:of p) (let [at (pred-form (:of p) pos x)]
-              (if (false? at) false (list 'and at (bh/apply-pred (:pred p) [x] 1))))
-    (:pred p) (list 'boolean (bh/apply-pred (:pred p) [x] 1))
-    (:step p) (= (:step p) pos)
-    (:out p) (= (:out p) pos)))
+  "The test that state predicate p holds at position pos (a step or an outcome) of value x
+  and, in a spec with vars, the vars' map vm (a predicate (fn [s v] ..) reads it)."
+  ([p pos x] (pred-form p pos x nil))
+  ([p pos x vm]
+   (cond
+     (:or p) (cons 'or (map #(pred-form % pos x vm) (:or p)))
+     (:and p) (cons 'and (map #(pred-form % pos x vm) (:and p)))
+     (:not p) (list 'not (pred-form (:not p) pos x vm))
+     (:of p) (let [at (pred-form (:of p) pos x vm)]
+               (if (false? at) false (list 'and at (bh/apply-pred (:pred p) [x vm] 1))))
+     (:pred p) (list 'boolean (bh/apply-pred (:pred p) [x vm] 1))
+     (:step p) (= (:step p) pos)
+     (:out p) (= (:out p) pos))))
 
 (defn helpful
   "The fair action that makes the rank's progress, {:kind :action}, or {:why ..}."
@@ -87,25 +97,46 @@
   (if (= :env kind) [:event from o] [:step from]))
 
 (defn env-some
-  "Some value of event transition tr's parameters takes it to a state arrival holds of."
-  [tr arrival]
+  "Some value of event transition tr's parameters takes it to a state arrival holds of.
+  state, for a spec with vars, sets them around each try, as benv/transition-form's does."
+  ([tr arrival] (env-some tr arrival nil))
+  ([tr arrival state]
   (let [mp (into {} (for [[k] (:with tr)] [k (symbol (str "p__" (name k)))]))
-        after (if (:by tr) (list (:by tr) 'in mp) 'in)
+        inline? (some? state)
+        after (if (:by tr) (benv/applied (:by tr) 'in mp inline?) 'in)
         body (list 'let ['in__1 after] (arrival 'in__1))
-        body (if (:when tr) (list 'and (list (:when tr) 'in mp) body) body)
+        body (if (:when tr) (list 'and (benv/applied (:when tr) 'in mp inline?) body) body)
+        body (if state (state body) body)
         draw (fn [inner [k s]]
                (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get mp k')]))]
                  (list 'boolean (list 'some (list 'fn [(get mp k)] inner) (benv/items-form s 'in drawn)))))]
-    (reduce draw body (reverse (:with tr)))))
+    (reduce draw body (reverse (:with tr))))))
+
+(defn vars-map
+  "The form of e's vars as a rank's law binds them, {:total v__total ..}, or nil without."
+  [e]
+  (when (seq (bvars/declared e))
+    (into {} (for [[sym] (bvars/declared e)] [(keyword (str sym)) (symbol (str "v__" sym))]))))
 
 (defn run-form
   "Transition tr from `in` reaches a state arrival holds of: every way it goes (:all), or
-  some way (:some)."
-  [ctx tr arrival mode]
-  (cond
-    (not= :env (:kind tr)) (bh/run-hops [(bh/outcome-hop ctx (:from tr) (:o tr))] 'in arrival mode 1)
-    (= :all mode) (benv/transition-form tr 'in arrival)
-    :else (env-some tr arrival)))
+  some way (:some).  arrival is a fn of the value's form and the form of the vars' map
+  after the step: in a spec with vars, they are set to the law's binders before the
+  transition runs (for an event, before each value of its parameters is tried) and read
+  after it, vars__post; nil without vars."
+  [{:keys [e] :as ctx} tr arrival mode]
+  (if-not (seq (bvars/declared e))
+    (let [arr #(arrival % nil)]
+      (cond
+        (not= :env (:kind tr)) (bh/run-hops [(bh/outcome-hop ctx (:from tr) (:o tr))] 'in arr mode 1)
+        (= :all mode) (benv/transition-form tr 'in arr)
+        :else (env-some tr arr)))
+    (let [state #(list 'writ.spec.vars/with-vars (vec (interleave (bvars/qualified e) (take-nth 2 (bvars/binders e)))) %)
+          arr (fn [x'] (list 'let ['vars__post (bvars/vars-now e)] (arrival x' 'vars__post)))]
+      (cond
+        (not= :env (:kind tr)) (state (bh/run-hops [(bh/outcome-hop ctx (:from tr) (:o tr))] 'in arr mode 1))
+        (= :all mode) (benv/transition-form tr 'in arr {:state state})
+        :else (env-some tr arr state)))))
 
 (defn conj-form [ts]
   (let [ts (remove true? ts)]
@@ -118,34 +149,37 @@
   (if (false? h) true (list '=> h body)))
 
 (defn region
-  "The region the proof assumes, as forms of a position and a value: T, that the value
-  has the position's type (its carrier), and J, that it meets the invariants :invariant
-  names there."
+  "The region the proof assumes, as forms of a position, a value and, in a spec with vars,
+  the vars' map: T, that the value has the position's type (its carrier) and the vars
+  their shapes, and J, that they meet the invariants :invariant names there."
   [{:keys [e spec-ns] :as ctx} p]
   (let [invs (keep (fn [n] (some #(when (= n (:name %)) %) (induction/invariants e))) (:invariants p))]
-    {:T (fn [pos x] (let [t (carrier ctx pos)]
-                      (if (iface/any?* t) true (iface/shape-test spec-ns t x))))
-     :J (fn [pos x] (conj-form (for [inv invs, pr (induction/preds-at inv pos)] (bh/apply-pred pr [x] 1))))}))
+    {:T (fn [pos x & [vm]]
+          (let [t (carrier ctx pos)]
+            (conj-form (concat (when-not (iface/any?* t) [(iface/shape-test spec-ns t x)])
+                               (when vm (for [[sym t] (bvars/declared e)]
+                                          (iface/shape-test spec-ns t (list (keyword (str sym)) vm))))))))
+     :J (fn [pos x & [vm]] (conj-form (for [inv invs, pr (induction/preds-at inv pos)] (bh/apply-pred pr [x vm] 1))))}))
 
 (defn shape
   "Property p's parts as forms of a position and a value: P, Q, R, the rank m and that it
   is a natural number, and the region T and J."
   [ctx p]
   (let [f (:formula p)
-        Q #(pred-form (:q f) %1 %2)
+        Q (fn [pos x & [vm]] (pred-form (:q f) pos x vm))
         P (case (:kind f)
-            :leads-to #(pred-form (:p f) %1 %2)
-            :eventually #(list 'not (Q %1 %2))
+            :leads-to (fn [pos x & [vm]] (pred-form (:p f) pos x vm))
+            :eventually (fn [pos x & [vm]] (list 'not (Q pos x vm)))
             :infinitely-often (constantly true))
         rank (:rank p)
-        m (fn [pos x] (if (map? rank)
-                        (if-let [r (get rank pos)] (bh/apply-pred r [x] 1) 0)
-                        (bh/apply-pred rank [x] 1)))]
+        m (fn [pos x & [vm]] (if (map? rank)
+                               (if-let [r (get rank pos)] (bh/apply-pred r [x vm] 1) 0)
+                               (bh/apply-pred rank [x vm] 1)))]
     (merge
      (region ctx p)
-     {:P P :Q Q :R (if (:within p) #(pred-form (:within p) %1 %2) P) :m m
+     {:P P :Q Q :R (if (:within p) (fn [pos x & [vm]] (pred-form (:within p) pos x vm)) P) :m m
      ;; a natural number, as the prover reads one (nat-int? is outside it); a literal is checked here
-     :nat (fn [pos x] (let [r (m pos x)]
+     :nat (fn [pos x & [vm]] (let [r (m pos x vm)]
                         (if (number? r)
                           (nat-int? r)
                           (list 'let ['r__rank r] '(and (integer? r__rank) (<= 0 r__rank))))))})))
@@ -161,7 +195,6 @@
              (when (:why A) [(:why A)])
              (when (with-values? (:action A))
                ["the fair action names an event's parameter values, which the transitions a rank follows do not carry"])
-             (when (seq (:behaviour-vars e)) ["a spec with vars: events and steps over vars are not transitions here"])
              (for [x [(:p f) (:q f) (:within p)] :when (and x (enabled-in? x))]
                "(enabled a) in a ranked property's predicates is not stated over the code")
              (for [tr ts :when (contains? #{:fork :join :nested} (:kind tr))]
@@ -177,7 +210,8 @@
   [{:keys [e gname] :as ctx} p id pos body spec-only?]
   (cond-> {:name (symbol (str gname "#temporal:" (:name p) ":" id))
            :oid (str "behaviour." gname ".temporal." (:name p) "." (str/replace id ":" "."))
-           :prop (bgraph/with-mapped-calls e (list 'forall ['in (carrier ctx pos)] body))
+           ;; with vars, over every value of their shapes too
+           :prop (bgraph/with-mapped-calls e (list 'forall (into ['in (carrier ctx pos)] (bvars/binders e)) body))
            :explain (str "an obligation of `" (:name p) "`'s ranking, " id)
            ;; a transition that cannot fire from the region is one it need not follow:
            ;; a hypothesis no input meets proves the obligation, as Quint's wf1_inv takes it
@@ -189,56 +223,64 @@
 (defn keep-obligations
   "Each transition from a state of the region reaches a value of the type of the position
   it goes to (T), so every state of a behaviour from the first is in T."
-  [ctx p {:keys [T J]} ts]
+  [{:keys [e] :as ctx} p {:keys [T J]} ts]
   (for [tr ts
         :let [{:keys [from to]} tr
-              arrive (fn [x'] (T to x'))]]
-    (if (true? (arrive 'x))
+              vm (vars-map e)
+              arrive (fn [x' post] (T to x' post))]]
+    (if (true? (arrive 'x (when vm 'vars__post)))
       (obligation ctx p (str "keep:" (:id tr)) from true true)
       (obligation ctx p (str "keep:" (:id tr)) from
-                  (let [run (run-form ctx tr arrive :all)] (if (true? (J from 'in)) run (list '=> (J from 'in) run)))
+                  (let [run (run-form ctx tr arrive :all)] (if (true? (J from 'in vm)) run (list '=> (J from 'in vm) run)))
                   ;; an event with no code keeps the value: a fact of the types alone
                   (and (= :env (:kind tr)) (nil? (:by tr)))))))
 
 (defn in-region
-  "The test that the state at position pos of value x is in the region, T and J."
-  [{:keys [T J]} pos x]
-  (conj-form [(T pos x) (J pos x)]))
+  "The test that the state at position pos of value x (and vars' map vm) is in the
+  region, T and J."
+  [{:keys [T J]} pos x & [vm]]
+  (conj-form [(T pos x vm) (J pos x vm)]))
 
 (defn step-obligations
   "From R ∧ ¬Q in the region, each transition reaches Q or R with a rank no greater, or
   leaves the region (which the keep obligations and the invariants rule out); a fair one
   that changes the state, a smaller one."
-  [ctx p {:keys [Q R m nat J] :as sh} ts fair]
+  [{:keys [e] :as ctx} p {:keys [Q R m nat J] :as sh} ts fair]
   (for [[i tr] (map-indexed vector ts)
         fair? (if (contains? fair i) [false true] [false])
         :let [{:keys [from to]} tr
+              vm (vars-map e)
               ;; each rank compared is a natural number, checked where it is
               ok (:ok sh)
-              arrival (fn [x']
+              arrival (fn [x' post]
                         (list* 'or
-                               (list 'not (in-region sh to x'))
+                               (list 'not (in-region sh to x' post))
                                ;; under a ◇□[A]_v premise, only a step that meets it counts
                                (concat (when ok [(list 'not (ok from to x'))])
-                                       [(if fair? (list 'and (= to from) (list '= x' 'in)) false)
-                                        (Q to x')
-                                        (list 'and (R to x') (nat to x') (nat from 'in)
-                                              (list (if fair? '< '<=) (m to x') (m from 'in)))])))]]
-    (let [h (conj-form [(J from 'in) (R from 'in) (list 'not (Q from 'in))])]
+                                       ;; a stutter: the same position, value and vars
+                                       [(if fair? (conj-form [(= to from) (list '= x' 'in) (if vm (list '= post vm) true)]) false)
+                                        (Q to x' post)
+                                        (list 'and (R to x' post) (nat to x' post) (nat from 'in vm)
+                                              (list (if fair? '< '<=) (m to x' post) (m from 'in vm)))])))]]
+    (let [h (conj-form [(J from 'in vm) (R from 'in vm) (list 'not (Q from 'in vm))])]
       (obligation ctx p (str (if fair? "fair:" "rank:") (:id tr)) from
                   (implies-form h (run-form ctx tr arrival :all))
                   (false? h)))))
 
 (defn enabled-obligations
   "From R ∧ ¬Q, a fair transition is enabled that changes the state."
-  [ctx p {:keys [Q R J]} ps ts fair]
+  [{:keys [e] :as ctx} p {:keys [Q R J]} ps ts fair]
   (for [pos ps
-        :let [moves (for [[i tr] (map-indexed vector ts)
+        :let [vm (vars-map e)
+              moves (for [[i tr] (map-indexed vector ts)
                           :when (and (contains? fair i) (= pos (:from tr)))]
-                      (run-form ctx tr (fn [x'] (list 'not (list 'and (= (:to tr) pos) (list '= x' 'in)))) :some))]]
+                      (run-form ctx tr (fn [x' post] (list 'not (list* 'and (= (:to tr) pos) (list '= x' 'in)
+                                                                     (when vm [(list '= post vm)]))))
+                                :some))
+              h (conj-form [(J pos 'in vm) (R pos 'in vm) (list 'not (Q pos 'in vm))])]]
     (obligation ctx p (str "enabled:" pos) pos
-                (implies-form (conj-form [(J pos 'in) (R pos 'in) (list 'not (Q pos 'in))]) (if (seq moves) (cons 'or moves) false))
-                (or (empty? moves) (false? (conj-form [(J pos 'in) (R pos 'in) (list 'not (Q pos 'in))]))))))
+                (implies-form h (if (seq moves) (cons 'or moves) false))
+                (or (empty? moves) (false? h)))))
 
 (declare plan-with)
 
@@ -267,9 +309,10 @@
         laws (when (empty? why)
                (concat
                  (when (:within p)
-                   (for [pos ps]
-                     (obligation ctx p (str "within:" pos) pos
-                                 (implies-form (conj-form [(J pos 'in) (P pos 'in)]) (list 'or (R pos 'in) (Q pos 'in))) true)))
+                   (let [vm (vars-map e)]
+                     (for [pos ps]
+                       (obligation ctx p (str "within:" pos) pos
+                                   (implies-form (conj-form [(J pos 'in vm) (P pos 'in vm)]) (list 'or (R pos 'in vm) (Q pos 'in vm))) true))))
                  (keep-obligations ctx p sh ts)
                  (step-obligations ctx p sh ts fair)
                  (enabled-obligations ctx p sh ps ts fair)))]
