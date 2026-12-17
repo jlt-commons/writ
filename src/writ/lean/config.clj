@@ -96,6 +96,12 @@
       v)
     (f)))
 
+(defn off-clock-ns
+  "How far work off the clock (`off-the-clock`) has moved deadline d on, in nanoseconds: the
+  time of that work, not charged to the budget. 0 when no deadline is bound."
+  [d]
+  (if-let [d' *deadline*] (- d' d) 0))
+
 ;; --- the surface elaborator ----------------------------------------------------------
 
 (def ^:dynamic *lean-matchers*

@@ -375,10 +375,10 @@
 (defn- kernel-verdict
   "The kernel's check of invariant inv's certificate, its laws' results rs, transitions
   ts: the composition, and every law it rests on kernel-checked; or why not."
-  [ctx inv ts rs basis blocked]
+  [ctx inv ts rs basis blocked kopts]
   (if (seq blocked)
     {:status :not-checked :reason (first blocked)}
-    (let [sys (ind/kernel-system (:e ctx) inv {:transitions (mapv #(select-keys % [:tr]) ts)})
+    (let [sys (ind/kernel-system (:e ctx) inv {:transitions (mapv #(select-keys % [:tr]) ts)} kopts)
           unchecked (concat (remove kernel-checked? rs)
                             (remove #(= :kernel-checked (:kernel %)) (:laws basis)))]
       (cond (not= :kernel-checked (:status sys)) sys
@@ -407,7 +407,7 @@
         verdict (cond (seq why) :unproved
                       (and (every? proved? rs) (empty? capped)) :proved
                       :else :tested)
-        kernel (when (:kernel opts) (kernel-verdict ctx inv transitions rs basis (concat why from-inputs)))]
+        kernel (when (:kernel opts) (kernel-verdict ctx inv transitions rs basis (concat why from-inputs) (ind/kernel-options opts)))]
     (cond-> {:verdict verdict
              :laws (vec (for [[l r] (map vector laws rs)]
                           {:law (:name l) :status (status-of r) :kernel (get-in r [:kernel :status])}))
@@ -435,7 +435,7 @@
        (when kernel
          (str "\n    kernel: " (if (= :kernel-checked (:status kernel))
                                  (str "holds% checked (" (:theorem kernel) ")")
-                                 (str "not checked, " (:reason kernel)))))))
+                                 (str "not checked, " (ind/kernel-reason kernel)))))))
 
 (defn results-with
   "The model check of spec-ns's e from the check's results: {:summaries [per invariant]

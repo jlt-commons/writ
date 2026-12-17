@@ -124,6 +124,28 @@
 
 (defn- declared? [n] (some? (env/lookup (a/env) (name/from-string (str n)))))
 
+(defn budgeted!
+  "Run build!, a spec's system built and kernel-checked (`spec-system!`, writ.lean.temporal's,
+  writ.lean.action's, writ.lean.action-live's), as check-law runs a law: under a deadline
+  budget-ms from now, the meta layer's and the kernel's (config/with-deadline), and as one
+  build (a/atomically), so a build that throws, its budget running out among the reasons,
+  leaves none of its declarations in the session. Work off the clock (config/off-the-clock:
+  the libraries every system shares) is not charged to the budget. Never throws: {:value v}
+  or {:thrown t :budget? b}, with :ms, its wall time, and :charged-ms, the part of it
+  charged to the budget."
+  [budget-ms build!]
+  (let [t0 (System/nanoTime)
+        d (+ t0 (* 1000000 (long budget-ms)))
+        off (volatile! 0)
+        r (try {:value (a/atomically
+                        #(config/with-deadline d
+                           (try (build!) (finally (vreset! off (config/off-clock-ns d))))))}
+               (catch Throwable t
+                 {:thrown t
+                  :budget? (or (config/budget-error? t) (> (System/nanoTime) (+ d @off)))}))
+        ms (quot (- (System/nanoTime) t0) 1000000)]
+    (assoc r :ms ms :charged-ms (max 0 (- ms (quot @off 1000000))))))
+
 (defn install-library!
   "Admit the library on the current env (it needs CljM.V for the specs' systems, so install
   the model first).  Idempotent."
@@ -311,7 +333,7 @@
   model and the library installed.  {:system G :theorem .. :axioms ..}; throws when the
   kernel refuses a declaration or the theorem is not holds% I."
   [gname ps ts]
-  (install-library!)
+  (config/off-the-clock install-library!)
   (let [G (system-name gname [ps ts])]
     (when-not (declared? (str G ".holds"))
       (eval-forms! (system-forms G ps ts)))
