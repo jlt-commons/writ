@@ -40,11 +40,14 @@
 
 (deftest a-stack-overflow-is-reported-as-max-rec-depth
   ;; Lean's maxRecDepth error (Core.lean throwMaxRecDepthAt) has a message and the goals; the
-  ;; JVM's StackOverflowError has neither.
-  (let [deep (fn deep [n] (inc (deep (inc n))))
-        registry @a/tactic-registry]
+  ;; JVM's StackOverflowError has neither. The tactic throws the Error rather than recursing
+  ;; until Jolt does: at the default JOLT_STACK_LIMIT (80% of the heap ceiling, ~13 GB) a real
+  ;; overflow takes minutes and the whole memory budget, and the tests after it in the same
+  ;; process ran short (writ-83t). Jolt's own overflow is the same class, raised the same way.
+  (let [registry @a/tactic-registry]
     (try
-      (swap! a/tactic-registry assoc 'overflow_for_test (fn [_ps _args] (deep 0)))
+      (swap! a/tactic-registry assoc 'overflow_for_test
+             (fn [_ps _args] (throw (StackOverflowError. "the stack limit was exceeded"))))
       (let [ex (failure '[n :- Nat] '(= Nat n n) '[(overflow_for_test)])]
         (is (re-find #"maximum recursion depth has been reached" (ex-message ex)))
         (is (re-find #"⊢ " (ex-message ex)))
