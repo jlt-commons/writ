@@ -100,7 +100,7 @@
   {:path "src/writ/lean/clj_model/literal.clj"
    :sha256 "68b8ad86a3ae7d73745a584235320f9cd68631e247739c76c8de502a63d9cb22"}
   {:path "src/writ/lean/clj_model/state.clj"
-   :sha256 "a95c33c0116fdfd8c64acd7bc323cb341fa77ad9f890c23d0775a630a07b2530"}
+   :sha256 "6804ae7a265015ed2b575b405a14ec24ca8e34243cfe83f69458b49cc1d44e06"}
   {:path "src/writ/lean/clj_model/throws.clj"
    :sha256 "bf0721b18c6aeda39bdefb7238ef58b747dc650736e900eb0dd066b03d368244"}
   {:path "src/writ/lean/clj_model/translate.clj"

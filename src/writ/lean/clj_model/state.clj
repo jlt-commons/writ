@@ -1,5 +1,5 @@
 (ns writ.lean.clj-model.state
-  "State variables as state passing: the atoms, refs and volatiles a behaviour spec declares
+  "State variables as state passing: the atoms, refs, volatiles and agents a behaviour spec declares
    with `vars` (writ.spec.vars), modelled as one map `st` of their values, keyed by each var's
    name as a keyword, passed into and out of the code that reads or updates them.
 
@@ -37,8 +37,15 @@
    - a fn literal outside any with-vars (a law's `(every? (fn [p] (with-vars [..] ..)) ..)`)
      is read with its body: no state is bound there, so its with-vars forms each set the
      vars, run and put them back, a pure value;
-   - refused: a declared var used as a value (passed, returned, watched), an agent's `send`
-     (its action runs later, on another thread), a fn literal inside a with-vars, `letfn`,
+   - an agent var's state is `{:value x :pending [[action arg ..] ..]}`: its deref is the
+     value; `send` and `send-off` of a fn held by a var, in discard position, append
+     `[action-keyword ..args]` to the pending queue and run nothing, as Clojure runs the
+     action later, on another thread (the agent running it is a move of the environment's,
+     not of this rewrite); a with-vars body whose top-level calls touch one agent in more
+     than one of them is refused (agent-problem): each step is then one atomic move over
+     the agent, reading it at most once and never after it sends to it;
+   - refused: a declared var used as a value (passed, returned, watched), `send-via`, a send
+     whose value is used, a fn literal inside a with-vars, `letfn`,
      `loop`, `try` or `locking` that touches the state (it runs when called, or rolls back), a touching fn used
      as a value or of several arities or a variadic one, `recur` in code that changes the
      state, and a `with-vars` inside another.
