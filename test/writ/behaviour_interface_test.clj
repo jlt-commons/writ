@@ -7,7 +7,8 @@
             [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
-            [writ.spec.behaviour-graph :as bgraph]))
+            [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.interface :as iface]))
 
 (def ^:private n (atom 0))
 
@@ -134,3 +135,12 @@
   (let [m (spec/mermaid 'writ.spec-demo.cloakroom-spec)]
     (is (str/includes? m "state \":done\" as out_done") m)
     (is (str/includes? m "out_turned_away --> [*]") m)))
+
+(deftest a-collection-of-anything-tests-only-its-kind
+  ;; (Set Any) once read as (and (set? v) nil): an induction over a state with such a
+  ;; field found every state a counterexample
+  (doseq [[t v] '[[(Set Any) #{1 :a}] [(Vec Any) [1 :a]] [(List Any) (1 :a)] [(Map Any Any) {1 :a}]
+                  [{:m (Set Any) :n Int} {:m #{[:x 1]} :n 2}]]]
+    (let [f (iface/shape-test 'no.such-spec t (list 'quote v))]
+      (is (not (mentions? f nil)) (pr-str t f))
+      (is (true? (eval f)) (pr-str t f)))))

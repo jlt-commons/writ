@@ -53,10 +53,14 @@
     (is (every? holds? (vals (verdicts r))))))
 
 (deftest bakery
-  (let [r (check 'writ.spec-demo.bakery-spec)]
+  ;; the reachable set's certificate G.mc kernel-checked, its init written out (writ-c7d.43)
+  (let [r (spec/check 'writ.spec-demo.bakery-spec {:seed 1 :adequacy false :kernel {}})
+        c (first (:invariants r))]
     (is (:ok r))
     (is (= 428 (get-in r [:model-check :states])))
-    (is (holds? ('correctness (verdicts r))))))
+    (is (= :proved (:verdict c)) (pr-str (:kernel c)))
+    (is (= :kernel-checked (get-in c [:kernel :status])) (pr-str (:kernel c)))
+    (is (re-find #"\.mc$" (str (get-in c [:kernel :certificate]))))))
 
 (deftest lamport-mutex
   (testing "the .qnt's departures from the TLA+ spec break Mutex at two processes in 10 steps"

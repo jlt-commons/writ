@@ -156,6 +156,14 @@ The manifest covers these parts of an end-to-end code claim:
   builder is read the same way as its base's shape test and then
   `(let [x v] pred)`, which is what `conforms?` checks of it, so the prover
   reads a landing in T where it gave up on `conforms-in?` (writ-c7d.36).
+  A `(Vec Any)`, `(Set Any)`, `(List Any)` or `(Map Any Any)` shape tested
+  its kind and then `nil` in place of its items' test (`interface/every-test`),
+  so every obligation landing in such a shape was false and an inductive
+  invariant was reported not inductive; the items' test is now `true`
+  (writ-c7d.15). A law no trial met the hypothesis of was given the brief
+  solver budget of a law a trial refuted (`spec.prove/law-opts`
+  `:sym-budget`); it now gets the full budget, and still stands only with
+  the solver's witness of its hypothesis.
   For a spec with `on` events and nothing in the target routing its steps,
   `writ.spec.event-basis` (pinned) gives the basis in place of the cap a
   spec with no `:entry` gets: the graph is the routing, and the verdict is
