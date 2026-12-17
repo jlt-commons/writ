@@ -411,6 +411,35 @@ The manifest covers these parts of an end-to-end code claim:
   declaration, with the wrong reason). An obligation weaker than the theory's hypothesis, a fairness
   judged on the restricted moves, or a transition missed would let a
   property be proved that a fair behaviour breaks.
+  Strong fairness (writ-c7d.25): a rank whose `:via` is strongly fair may
+  give `:enable-rank` (and `:enable-via`, the action that lowers it), and is
+  then proved by SF1, ported from Lentil's `Rules/SF.lean` (`sf1`, with an
+  invariant as Quint's `wf1_inv` has one) into `writ.lean.temporal` as
+  `sf1_inv`, composed by `rank_sf_inv`; its third premise, that while
+  `R ∧ ¬Q` holds the action is enabled again and again, comes from the
+  second rank by `enabled_by_rank` and `rank_down`. `writ.spec.liveness-rank`
+  states the second rank's laws (`lead-step:`, `lead-fair:`,
+  `lead-enabled:`, and `enabled:` only where it is 0, each also asking it be
+  a natural number), and the system's statement carries the lead action's
+  fairness as a premise of its own. Without `:enable-rank` a strong
+  fairness is still weakened to the weak one (`wf_of_sf`) and WF1 runs.
+  A first wait step (writ-c7d.58): a position no transition enters, which
+  the helpful action does not leave, is skipped by the rank's laws. For `◇`
+  and `□◇` (and `□◇⟨A⟩_v`) an `entry-enabled:` law asks that a fairness
+  the property assumes leave it, and the kernel takes that fairness as a
+  premise, leaves the entry positions by WF1 (`entry_left`), and runs the
+  rank over the suffix past them (`always_from`, `wf_from`, `sf_from`,
+  `eventually_of_suffix`, `always_eventually_of_suffix`, now in
+  `writ.lean.temporal`, and `writ.lean.action-live`'s
+  `recurrent_of_suffix`); a leads-to asks `entry:` that P imply Q there
+  (`leads_to_of_suffixes`). A state past the entry is `G.Out`, an inductive
+  predicate of its position, and a transition from an entry position is
+  closed by `G.out_p`, no state there being past it. A statement probe's
+  name carries a hash of these options, so a theorem of one system is never
+  held to another's statement. The `◇□[A]_v` premise forms take no entry
+  route: their laws still range over every position. A missed entry
+  position, or a law weaker than the kernel's premise, would prove a
+  property a fair behaviour breaks.
   A rank's transitions take an event's constant sets as the literal vector
   of their items (`behaviour-env/resolved-sets`, moved there from
   `writ.spec.model-check`, which calls it), in its `every?` (`keep:`, `rank:`,
@@ -982,7 +1011,9 @@ that misses a strengthening or a rank costs only a verdict that stays
 reads a `:by` map, `writ.spec.liveness-forms` takes `:within` and `:invariant`
 without `:rank` (the region of a rank the search finds), and
 `writ.spec.check`, `writ.spec.behaviour-induction` and
-`writ.spec.liveness-rank` report `:synthesized`.
+`writ.spec.liveness-rank` report `:synthesized`. The rank search runs past
+an entry position as the proof does, and finds SF1's `:enable-rank` too;
+`writ.spec.liveness-rank/synthesis-text` names it in the rank to paste.
 
 Pinning a namespace means any change there gets an explicit trust review, even
 when the changed function is an untrusted search helper sharing the file.
