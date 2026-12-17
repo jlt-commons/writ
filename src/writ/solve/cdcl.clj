@@ -76,7 +76,9 @@
    ;; the theory, and the place on the trail up to which it has the literals
    :lra (lra/make max-pivots) :apos (volatile! 0)
    :inc (volatile! 1.0) :conflicts (volatile! 0) :decisions (volatile! 0) :cuts (volatile! 0)
-   :budget budget :max-pivots max-pivots})
+   ;; a search goes on over rounds (solve!): the budget is of this round's, and :limit the
+   ;; decisions and conflicts, counted from the start, at which it is spent
+   :budget (volatile! budget) :limit (volatile! budget) :max-pivots max-pivots})
 
 (defn- grow!
   "Make the array in volatile v at least n long."
@@ -181,10 +183,10 @@
     (vreset! (:tsize s) (inc n))))
 
 (defn- budget! [s]
-  (when (or (> (+ @(:conflicts s) @(:decisions s)) (:budget s))
+  (when (or (> (+ @(:conflicts s) @(:decisions s)) @(:limit s))
             ;; or the law's allowance
             (work/spend! 1))
-    (throw (ex-info (str "the budget of " (:budget s) " decisions is exhausted")
+    (throw (ex-info (str "the budget of " @(:budget s) " decisions is exhausted")
                     {:writ.solve.search/budget true}))))
 
 (defn- trail [s] (let [^objects t @(:trail s)] (map #(aget t %) (range @(:tsize s)))))
@@ -476,17 +478,47 @@
     {:sat true :assign (set (map #(literal s %) (trail s))) :values (lra/model (:lra s))
      :spent (spent)}))
 
+(defn- add-clauses!
+  "Clauses added to search s once it has found a model, at level 0, as an incremental SAT
+  solver adds them: what it learned, its phases and its activities stay, as the clauses
+  only grow and a learned clause follows from fewer.  A clause's literals that are false
+  at level 0 go last, so its watches are open ones; one with a single open literal asserts
+  it there.  True when one is false at level 0: the empty clause then follows by RUP."
+  [s clauses]
+  (backjump! s 0)
+  (reduce (fn [_ c]
+            (let [ls (mapv #(intern! s %) c)
+                  open (filterv #(not (false? (value s %))) ls)
+                  ls (into open (filter #(false? (value s %))) ls)]
+              (cond
+                (empty? open) (do (add-clause! s ls nil) (add-clause! s [] {:rup true}) (reduced true))
+                (and (nil? (next open)) (nil? (value s (first open))))
+                (let [i (add-clause! s ls nil)] (assign! s (first ls) i) nil)
+                :else (do (add-clause! s ls nil) nil))))
+          nil clauses))
+
+(declare resume!)
+
 (defn- search
   "Search one component's clauses for a model.  {:sat true :assign #{literal} :values {var
   int}} or {:lemmas [[clause justification] ...]} ending with the empty
-  clause; throws when the budget of conflicts is spent."
+  clause; throws when the budget of conflicts is spent.  Its state is :state, to go on
+  from (add-clauses!)."
   [clauses opts]
-  (let [s (start! clauses opts)
-        spent #(+ @(:conflicts s) @(:decisions s))
-        unsat #(hash-map :lemmas @(:lemmas s) :spent (spent))]
+  (let [s (start! clauses opts)]
     (if (:unsat s)
-      {:lemmas (conj @(:lemmas s) [[] {:rup true}])}
-      (loop [restarts 0, until (* 64 (luby 0))]
+      {:lemmas (conj @(:lemmas s) [[] {:rup true}]) :spent 0}
+      (assoc (resume! s (:budget opts)) :state s))))
+
+(defn- resume!
+  "Search on from state s, with budget decisions and conflicts more: search's result, its
+  :spent what this run spent."
+  [s budget]
+  (let [base (+ @(:conflicts s) @(:decisions s))
+        _ (do (vreset! (:budget s) budget) (vreset! (:limit s) (+ base budget)))
+        spent #(- (+ @(:conflicts s) @(:decisions s)) base)
+        unsat #(hash-map :lemmas @(:lemmas s) :spent (spent))]
+    (loop [restarts 0, until (+ @(:conflicts s) (* 64 (luby 0)))]
         (budget! s)
         (if-let [ci (propagate! s)]
           (if (conflict-step! s ci) (unsat) (recur restarts until))
@@ -504,7 +536,7 @@
                 (do (decide-on! s l) (recur restarts until))
                 (if-let [model (complete! s spent)]
                   model
-                  (recur restarts until))))))))))
+                  (recur restarts until)))))))))
 
 ;; --- constraint independence -------------------------------------------------------
 
@@ -544,24 +576,73 @@
                            clauses)]
       (sort-by count (vals groups)))))
 
+(defn- regroup
+  "The components of parts' clauses and clauses together (components): each {:parts [i
+  ...] :clauses [new clause ...]}, the parts it takes in by their place, and the clauses
+  in their order."
+  [parts clauses]
+  (let [parent (volatile! {})
+        find (fn find [x] (let [p (get @parent x x)] (if (= p x) x (let [r (find p)] (vswap! parent assoc x r) r))))
+        union! (fn [vs] (let [r (find (first vs))] (doseq [v (rest vs)] (let [r2 (find v)] (when (not= r r2) (vswap! parent assoc r2 r))))))]
+    (doseq [{:keys [vars]} parts :when (seq vars)] (union! (seq vars)))
+    (doseq [c clauses :let [vs (seq (mapcat vars-of c))] :when vs] (union! vs))
+    (let [root #(if (seq %) (find (first %)) ::none)
+          groups (reduce (fn [m [k f x]] (update-in m [k f] (fnil conj []) x))
+                         {}
+                         (concat (map-indexed (fn [i p] [(root (seq (:vars p))) :parts i]) parts)
+                                 (map (fn [c] [(root (seq (mapcat vars-of c))) :clauses c]) clauses)))]
+      (vals groups))))
+
+(defn session
+  "An incremental search over clauses that only grow (solve!): each component's search,
+  kept once it found a model, goes on when clauses are added to it."
+  []
+  (volatile! []))
+
+(defn solve!
+  "Search the clauses session ss has been given and clauses, new ones, for a model, as
+  solve does.  A component the new clauses do not touch keeps its model and is not searched
+  again; one they add to, alone, goes on from its search (add-clauses!); ones they join are
+  searched afresh, together.  Its lemmas are every one its search learned, in every call:
+  each still follows from the clauses before it, as those only grow."
+  [ss clauses opts]
+  (let [parts @ss
+        groups (sort-by (fn [{ps :parts cs :clauses}] (+ (count cs) (reduce + (map #(count (:clauses (parts %))) ps))))
+                        (regroup parts clauses))
+        vars (fn [cs] (into #{} (mapcat #(mapcat vars-of %)) cs))]
+    ;; one budget for every component: each searches with what the ones before it left
+    (loop [gs groups, kept [], acc {:sat true :assign #{} :values {} :spent 0}]
+      (if-let [{ps :parts cs :clauses} (first gs)]
+        (if (and (= 1 (count ps)) (empty? cs))
+          ;; untouched: its model stands
+          (let [p (parts (first ps)) m (:model p)]
+            (recur (rest gs) (conj kept p)
+                   (-> acc (update :assign into (:assign m)) (update :values merge (:values m)))))
+          (let [left (- (:budget opts) (:spent acc))
+                _ (when (neg? left)
+                    (throw (ex-info (str "the budget of " (:budget opts) " decisions is exhausted")
+                                    {:writ.solve.search/budget true})))
+                old (when (= 1 (count ps)) (parts (first ps)))
+                all (into (vec (mapcat #(:clauses (parts %)) ps)) cs)
+                r (if (and old (:state old))
+                    (let [s (:state old)]
+                      (if (add-clauses! s cs)
+                        {:lemmas @(:lemmas s) :spent 0}
+                        (assoc (resume! s left) :state s)))
+                    (search all (assoc opts :budget left)))]
+            (if (:sat r)
+              (recur (rest gs)
+                     (conj kept {:clauses all :vars (vars all) :state (:state r)
+                                 :model (select-keys r [:assign :values])})
+                     (-> acc (update :assign into (:assign r)) (update :values merge (:values r))
+                         (update :spent + (:spent r 0))))
+              (do (vreset! ss [])
+                  (-> r (dissoc :state) (update :spent (fnil + 0) (:spent acc)))))))
+        (do (vreset! ss kept) acc)))))
+
 (defn solve
   "Search clauses for a model.  {:sat true :assign #{literal} :values {var
   int}} or {:lemmas [[clause justification] ...]} ending with the empty
   clause; throws when the budget of decisions and conflicts is spent."
   [clauses opts]
-  (let [parts (components clauses)]
-    (if (<= (count parts) 1)
-      (search clauses opts)
-      ;; one budget for every component: each searches with what the ones before it left
-      (loop [parts parts, acc {:sat true :assign #{} :values {} :spent 0}]
-        (if-let [p (first parts)]
-          (let [left (- (:budget opts) (:spent acc))
-                _ (when (neg? left)
-                    (throw (ex-info (str "the budget of " (:budget opts) " decisions is exhausted")
-                                    {:writ.solve.search/budget true})))
-                r (search (vec p) (assoc opts :budget left))]
-            (if (:sat r)
-              (recur (rest parts) (-> acc (update :assign into (:assign r)) (update :values merge (:values r))
-                                      (update :spent + (:spent r 0))))
-              (update r :spent (fnil + 0) (:spent acc))))
-          acc)))))
+  (solve! (session) clauses opts))
