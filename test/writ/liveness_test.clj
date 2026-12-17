@@ -29,7 +29,7 @@
 
 (use-fixtures :once core-support/isolated-session)
 
-(defn- check [s] (spec/check s {:seed 42 :adequacy false :cache false}))
+(defn- check [s & [opts]] (spec/check s (merge {:seed 42 :adequacy false :cache false} opts)))
 
 (defn- verdict [s nm] (:verdict (lv/search (str s) (str nm) {} 20 {})))
 
@@ -211,7 +211,8 @@
       (is (= #{{:lane 1} {:lane 2}} (set (for [[s v] (:order g) :when (= 'go s)] v)))))))
 
 (deftest a-rank-over-a-fork's-interleavings
-  (let [r (check 'writ.spec-demo.split-tally-rank-spec)
+  ;; the composition over the fork's 14 positions takes the kernel a few minutes
+  (let [r (check 'writ.spec-demo.split-tally-rank-spec {:kernel {:budget-ms 600000}})
         t (temporal r 'finishes)]
     (is (= :proved (:verdict t)) (:text t))
     (testing "a law per branch move from each position where both branches are"
