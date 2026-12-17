@@ -109,7 +109,10 @@
 (defn broken
   "The invariants of e that state {:step :value :vars} breaks, by name."
   [spec-ns e {:keys [step value vars]}]
+  ;; a state at a join is a branch that reached it, its value no state of the join's: an
+  ;; invariant says nothing of it (it names no join, and one of every step skips joins)
   (vec (for [inv (ind/invariants e)
+             :when (not (bgraph/join-step? step))
              :when (seq (ind/preds-at inv step))
              :when (not (try (ind/meets? spec-ns inv step value (sym-vars vars)) (catch Throwable _ false)))]
          (:name inv))))
@@ -373,7 +376,7 @@
   (let [{:keys [m]} (ms/machine spec-ns)
         st #(nth (:states g) %)]
     (first (for [[a b] (partition 2 1 ((:chain g) id))
-                 :let [{s :step x :value vs :vars par :par} (st a)]
+                 :let [{s :step x :value par :par} (st a)]
                  :when (and (nil? par) (symbol? s) (bgraph/nested? s))
                  :let [to (set (for [{[s' [x' vs' par']] :to} (ms/run-moves m s x brun/default-depth)]
                                  (key-of {:step s' :value x' :vars vs' :par par'})))]

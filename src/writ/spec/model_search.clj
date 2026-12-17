@@ -240,12 +240,12 @@
     (finite-values ins ie (bh/inner-shape s o))))
 
 (defn- nested-moves
-  "The moves of nested step s from x: for each outcome its edges take, every value the
+  "The moves of nested step s, from any value: for each outcome its edges take, every value the
   nested spec's interface gives it, as the outer spec sees a nested one (its :in and :out
   alone).  A shape that is no finite type, or vars, leave the move to the search open.
   With ends, a fn of the outcome, the values it gives instead."
-  ([m refs s x vs] (nested-moves m refs s x vs nil))
-  ([m refs s x vs ends]
+  ([m refs s vs] (nested-moves m refs s vs nil))
+  ([m refs s vs ends]
   (when (seq refs)
     (open! (str "`" s "` is a nested spec, whose effect on the vars writ does not read")))
   (let [st (get-in m [:steps s])]
@@ -267,7 +267,7 @@
   within depth steps."
   [m s x depth]
   (let [ends (keep :end (brun/walks (get-in m [:steps s :run]) x depth))]
-    (nested-moves m nil s x nil (fn [o] (distinct (for [[o' y] ends :when (= o o')] y))))))
+    (nested-moves m nil s nil (fn [o] (distinct (for [[o' y] ends :when (= o o')] y))))))
 
 (defn- code-moves
   "The moves of step s's code from value x, the vars vs set as it runs: moves, :stuck,
@@ -275,7 +275,7 @@
   [{:keys [steps waits] :as m} refs depth s x vs]
   (cond
     (contains? waits s) nil
-    (bgraph/nested? s) (nested-moves m refs s x vs)
+    (bgraph/nested? s) (nested-moves m refs s vs)
     :else
     (let [st (get steps s)
           [r vs'] (run-code st refs depth x vs)]

@@ -159,6 +159,8 @@
         s (inv r)]
     (is (:ok r))
     (is (= :proved (:verdict s)) (:text s))
+    (testing "an invariant of every step is not asked of a branch waiting at the join"
+      (is (= :proved (:verdict (second (:invariants r)))) (:text (second (:invariants r)))))
     (testing "the fork's transitions and the join's have laws, none unstated"
       (let [names (set (map (comp str :law) (:laws s)))]
         (is (contains? names "profile-page#model:checked:start:ok->fetch-user"))
