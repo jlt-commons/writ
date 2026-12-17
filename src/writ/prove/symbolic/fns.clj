@@ -8,10 +8,10 @@
                                                literal-ite? map-value? merge-values named!
                                                num-test one-if opaque-count opaque-rest
                                                opaque? open! plus? ranks record-throw! set-elems walk!
-                                               scale-ite seq-append seq-count seq-first seq-last seq-nth
+                                               scale-ite seq-append seq-count seq-elem seq-first seq-last seq-nth
                                                seq-of seq-rest sequential-value? through-defs
                                                throws! truth union-of unknown! unknown-value
-                                               view-of view-step]]
+                                               view-of view-step range-view note-compare!]]
             [writ.prove.symbolic.coll :refer [amap-lookup apply-fn clj-set core-get equal exists! finite-set
                                               for-all! image map-assoc map-without member-of
                                               mlookup ordered run-steps same-key some-in!
@@ -117,7 +117,10 @@
   (if (= 1 (count args))
     {:bool true}
     {:bool (reduce conj-f true
-                   (map (fn [x y] (truth (lift2 st (fn [p q] {:bool (num-test st f [p q] #(compare-int (keyword (name f)) p q))}) x y)))
+                   (map (fn [x y] (truth (lift2 st (fn [p q]
+                                                     (when (and (contains? p :int) (contains? q :int))
+                                                       (note-compare! st (int-of p) (int-of q)))
+                                                     {:bool (num-test st f [p q] #(compare-int (keyword (name f)) p q))}) x y)))
                         args (rest args)))}))
 
 (defn- core-equals [st _ args]
@@ -126,7 +129,10 @@
     {:bool (reduce conj-f true
                    ;; the same symbolic value is equal to itself: no
                    ;; need to split it into its alternatives
-                   (map (fn [x y] (if (= x y) true (truth (lift2 st (fn [p q] {:bool (equal st p q)}) x y))))
+                   (map (fn [x y] (if (= x y) true (truth (lift2 st (fn [p q]
+                                                                       (when (and (contains? p :int) (contains? q :int))
+                                                                         (note-compare! st (int-of p) (int-of q)))
+                                                                       {:bool (equal st p q)}) x y))))
                         args (rest args)))}))
 
 (defn- core-not [_ _ [a]] {:bool [:not (truth a)]})
@@ -497,10 +503,34 @@
           (reduce (fn [acc j] (merge-values st (define! st :bool [:= k j]) (at j) acc))
                   :bottom (reverse (range (inc n))))))))
 
+(defn- seqv-assoc
+  "(assoc x i v) of a vector of unknown length: of an index below its count, a vector
+  over a base of its own, of the same count, whose element at each index it is read at
+  is v at i and x's element elsewhere (a frame fact, stated at each such index as a
+  prefix step is); of its count, x with v after it; at any other index Clojure throws."
+  [st x i v]
+  (if-not (contains? i :int)
+    (throws!)
+    (let [k (int-of i)
+          n (seq-count x)
+          b {:id (symbol (str "%vec" (:n (swap! st update :n inc)))) :args []}
+          y {:seqv {:base b :off 0 :len n :sfx [] :kind :vector :et (:et (:seqv x))}}]
+      (swap! st update :prefixes (fnil conj [])
+             {:base b
+              :fact (fn [j] [:=> [:and [:<= 0 j] [:< j n]]
+                             (truth (lift2 st (fn [p q] {:bool (equal st p q)})
+                                           (seq-elem st y j)
+                                           (merge-values st (define! st :bool [:= j k]) v (second (seq-nth st x j)))))])})
+      (record-throw! st [:not [:and [:<= 0 k] [:<= k n]]])
+      (merge-values st (define! st :bool [:and [:<= 0 k] [:< k n]]) y
+                    (merge-values st (define! st :bool [:= k n]) (seq-append x [v]) :bottom)))))
+
 (defn- core-assoc [st _ [a :as args]]
   (reduce (fn [m [k v]] (lift st (fn [mm] (cond (:amap mm) (amap-store mm k true v)
                                                 (and (:vec mm) (= :vector (:kind mm)))
                                                 (lift st (fn [kk] (vector-assoc st mm kk v)) k)
+                                                (and (:seqv mm) (= :vector (:kind (:seqv mm))))
+                                                (lift st (fn [kk] (seqv-assoc st mm kk v)) k)
                                                 :else (map-assoc st (as-map mm) k v true)))
                               m))
           a (partition 2 (rest args))))
@@ -712,6 +742,9 @@
                ;; answer is some element's truthy answer, any one of them
                (and (:set xs) (set-elems st (:set xs)))
                (some-of-unordered st (for [[g e] (set-elems st (:set xs))] [g (apply-fn st a [e])]))
+               ;; a range of symbolic bounds, in order: the first truthy answer is
+               ;; some element's, as of a set's, so only a test's truth is read
+               (:interval (:set xs)) (some-in! st (apply range-view (:interval (:set xs))) a)
                :else (give-up! "some over a collection of unknown size")))
         b))
 
@@ -728,6 +761,7 @@
                (and (:set xs) (set-elems st (:set xs)))
                {:bool (reduce conj-f true (for [[g e] (set-elems st (:set xs))]
                                             [:or [:not g] (truth (apply-fn st a [e]))]))}
+               (:interval (:set xs)) {:bool (for-all! st (apply range-view (:interval (:set xs))) a)}
                :else (give-up! "every? over a collection of unknown size")))
         b))
 

@@ -152,7 +152,10 @@ The manifest covers these parts of an end-to-end code claim:
   before, and the carrier's shape test reads an alias refinement with no
   predicate of its own as its base (`interface/shape-test`), as the conform
   check does; either narrows what the law is over only to values the spec's
-  types already admit.
+  types already admit. A refinement `(refine T [x base] pred)` with no
+  builder is read the same way as its base's shape test and then
+  `(let [x v] pred)`, which is what `conforms?` checks of it, so the prover
+  reads a landing in T where it gave up on `conforms-in?` (writ-c7d.36).
   For a spec with `on` events and nothing in the target routing its steps,
   `writ.spec.event-basis` (pinned) gives the basis in place of the cap a
   spec with no `:entry` gets: the graph is the routing, and the verdict is
@@ -502,6 +505,14 @@ The manifest covers these parts of an end-to-end code claim:
   (`writ.prove.scheme/goal`), the binding taken inside a nested such
   `every?` and an `and` so they come apart too; each goal is the body at
   its item, as `every?` is true when the body is at each.
+  A law's goal `(every? (fn [x] body) (range lo hi))`, after its foralls,
+  `=>`s and `let`s (`writ.prove.scheme/intro-ranges`), `lo` an integer
+  literal or absent, the range maybe a fn literal's body applied to
+  arguments, is `(forall [x' Int] (=> (<= lo x' (dec hi)) body))` with `x'`
+  a name the law has nowhere and the forall moved out past the `=>`s and
+  `let`s: universal introduction, as each element of the range is such an
+  integer and each such integer an element. A `let` passed is put over
+  each side of the `=>` it holds (writ-c7d.36).
   A set variable of a choice of literals, `(Set (Or :a :b :c))`, is one
   Bool per literal, its element when it holds: each subset and no other
   value; a map variable of literal keys, `(Map (Or :a :b) V)`, one guarded
@@ -530,6 +541,44 @@ The manifest covers these parts of an end-to-end code claim:
   of them (`named!`: the path with that equality false is one the solver
   refutes), so a key that may be another is never read as one it names.
   `conj` onto a vector of unknown length adds after its last element.
+  `assoc` onto one at an index below its count is a vector over a base of
+  its own, of the same count, whose element at each index the formula
+  reads it at is the new value at that index and the old vector's
+  elsewhere (a frame fact, stated at each such index as a prefix sum's
+  step is); at its count it is `conj`, and anywhere else it throws.
+  `(every? f (range lo hi))` and `(some f (range lo hi))` of symbolic
+  bounds quantify over the integers in [lo, hi) as over a vector's
+  indices: the test's failing side at a fresh key, its holding side
+  instantiated at the keys of the index set, which is every index a vector
+  of unknown length is read at, every key a range quantifier fails or is
+  instantiated at, and every integer the body compares its failing key
+  with (Bradley, Manna and Sipma's index guards). An instance is only an
+  assumption the quantifier gives, so fewer of them proves less, never
+  more. The quantified facts are instantiated after the prefix steps and
+  frame facts of a round, so the indices those read are instantiated at
+  the same round. An element of a vector of unknown length of a choice of
+  literals of one kind is one of them, as a variable of that type is
+  (writ-c7d.36). Two vectors of unknown length are equal exactly when
+  they are as long and equal at every index: their equality is a boolean
+  the solver chooses, true where they are as long and agree at a fresh
+  index, and where true, equal at each index of the index set (stated as a
+  prefix step is). Met while instantiating a quantifier it says only that
+  equal vectors are as long, a weaker fact. Prefix steps carry the
+  generation of the round they are taken in, as instances do, so steps
+  that read new indices stop at the same depth. `fold` reads `(+ 0 x)` as
+  `x`.
+  A goal the solver cannot settle whole is proved in parts, each its own
+  smaller formula, outside `:total` (where a value that throws counts as
+  truthy): `(or a b)` by a, or by b; `(or (and c x) b)` by x under c and b
+  under `(not c)`; `(and a b)` by a, then b alone or under a;
+  `(if c x true)` by x under c; and a fn literal applied to arguments by
+  its body with the arguments put in place of its parameters (a
+  capture-avoiding substitution of terms without effects). The
+  certificate names the parts and `verify` rebuilds each part from the
+  goal the same way, so the checker replays each part's formula. A part
+  may spend more decisions than the whole (100000, not 20000). A
+  counter-model of the whole skips the parts only when the formula has no
+  quantified facts, which an incomplete instantiation could make spurious.
   `subvec` of a vector is its elements from i up to j, a vector, and
   throws unless 0 <= i <= j <= its count: of a vector of unknown length a
   slice of its base, when the path keeps all or none of what was
@@ -940,6 +989,12 @@ entry, and `:require` is judged on writ's status alone. What a
   refinement's fields never did (writ-c7d.69). A type that can hold no
   record keeps its draws as they were. So a law that holds only of
   closed records fails there too.
+  A refinement's generator (`writ.spec.fit/fitting`) also meets a
+  conjunct on counts: `(= (count (:a x)) (count (:b x)))` cuts both
+  vectors to the shorter, `(< (:i x) (count (:a x)))` takes `:i` modulo
+  the count. It adds no field and the predicate still judges each value,
+  so it only finds values a filter would starve on (a ring of any size,
+  writ-c7d.36).
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the

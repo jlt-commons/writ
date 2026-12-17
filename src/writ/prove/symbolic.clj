@@ -162,14 +162,21 @@
     [i q x]))
 
 (defn- prefix-steps!
-  "A prefix aggregate's step at each index its vector is read at."
-  [st]
-  (doseq [[i {:keys [base fact]}] (map-indexed vector (:prefixes @st))
-          x (get-in @st [:ground (:id base) (:args base)])
-          :when (and (contains? x :int) (not (contains? (get-in @st [:prefixed i]) x)))]
-    (swap! st update-in [:prefixed i] (fnil conj #{}) x)
-    (try (let [f (fact (:int x))] (swap! st update :defs conj f))
-         (catch clojure.lang.ExceptionInfo ex (unread! ex)))))
+  "A prefix aggregate's step at each index its vector is read at.  A step taken in
+  round r reads at generation r: the indices it reads seed later steps and instances
+  only while that is within max-gen, as an instance's reads do, so steps that read new
+  indices (a vector's frame, an equality at each index) do not chain forever."
+  [st round]
+  (let [taken (atom 0)]
+    (doseq [[i {:keys [base fact]}] (map-indexed vector (:prefixes @st))
+            x (get-in @st [:ground (:id base) (:args base)])
+            :when (and (contains? x :int) (not (contains? (get-in @st [:prefixed i]) x)))]
+      (swap! taken inc)
+      (swap! st #(-> % (update-in [:prefixed i] (fnil conj #{}) x) (assoc :gen round)))
+      (try (let [f (fact (:int x))] (swap! st update :defs conj f))
+           (catch clojure.lang.ExceptionInfo ex (unread! ex))
+           (finally (swap! st assoc :gen 0))))
+    @taken))
 
 (defn- count-floors!
   "A count is at least 1 where its view has an element."
@@ -208,10 +215,13 @@
     (try
       (loop [round 0]
         (swap! st update :instantiation-rounds (fnil inc 0))
-        (let [todo (instance-todo st)]
-          (prefix-steps! st)
-          (count-floors! st)
-          (if-not (and (seq todo) (< round 6) (< (:instances @st 0) max-instances))
+        ;; the steps and floors first: what they read is where the
+        ;; quantifiers are instantiated this round
+        (let [stepped (prefix-steps! st round)
+              _ (count-floors! st)
+              todo (instance-todo st)]
+          ;; a step can read an index another step is taken at: on while either has work
+          (if-not (and (or (seq todo) (pos? stepped)) (< round 6) (< (:instances @st 0) max-instances))
             ;; what is left undone at the cap, for a profile's saturation flag
             (swap! st assoc :pending-instances (count todo))
             (do
@@ -222,7 +232,7 @@
 
 ;; --- goals ------------------------------------------------------------------------
 
-(declare and-form?)
+(declare and-form? verify-whole prove-parts)
 
 (defn- and-parts
   "Hypothesis h as the parts of the ands it is made of: each holds when h does."
@@ -364,6 +374,12 @@
   "Decisions the solver may make on a goal evaluated whole.  pong's
   win and play-step laws take more than 5000."
   20000)
+
+(def ^:private part-budget
+  "Decisions the solver may make on a part of a goal it could not settle whole: more than
+  on the whole, as the part is the smaller formula and only a hard goal is taken apart.
+  ewd840's enabled step over a ring of any size takes some 70000."
+  100000)
 
 (defn- key-of
   "[key rest-of-ints]: the value of key type kt the integers ints begin with."
@@ -509,11 +525,20 @@
           (when-not (some #{::none} (vals values))
             values))))))
 
+(def ^:private ^:dynamic *refuted*
+  "An atom set when the solver finds a counter-model of a goal that is one: then no part
+  of the goal holds either, and none is tried."
+  nil)
+
 (defn- prove-under
   [opts hyps g]
-  (when-let [{:keys [formula decls used profile]} (formula opts hyps g)]
+  (when-let [{:keys [formula decls used profile st]} (formula opts hyps g)]
     (let [r (try (solve/valid? formula decls {:budget (or (:sym-budget opts) budget)})
                  (catch clojure.lang.ExceptionInfo _ nil))]
+      ;; a counter-model refutes the goal only where no quantified fact was left out:
+      ;; one instantiated at some indices only can be met by a model no value is
+      (when (and *refuted* (= :invalid (:result r)) (empty? (:quants @st)) (empty? (:prefixes @st)))
+        (reset! *refuted* true))
       (record-profile! profile)
       (when (and *why* (not= :valid (:result r)))
         (swap! *why* conj (str "solver: " (:result r) " " (pr-str (select-keys r [:reason :model])))))
@@ -524,6 +549,17 @@
   where and's local was put back in place?"
   [h]
   (and (= :if (head h)) (or (= [:lit false] (nth h 3)) (= (nth h 1) (nth h 3)))))
+
+(defn- or-form?
+  "Is term g an (or a b), as it is read: (if a a b)?"
+  [g]
+  (and (= :if (head g)) (= (nth g 1) (nth g 2))))
+
+(defn- or-parts
+  "The parts of goal g, an or of them: each one truthy makes g truthy (the or's value is
+  its first truthy part)."
+  [g]
+  (if (or-form? g) (cons (nth g 1) (or-parts (nth g 3))) [g]))
 
 (defn- guard?
   "Is hypothesis h a refinement's predicate of a law's variable, which
@@ -562,14 +598,80 @@
         ;; they are, which a certificate without :without-hyps is replayed under
         split (if (seq (:guards opts)) (vec (mapcat conjuncts hyps)) hyps)
         gs (vec (keep-indexed (fn [i h] (when (guard? opts h) i)) split))]
-    (or (when (seq gs)
-          (when-let [[c used] (prove-under opts (without split gs) g)]
-            [(assoc c :without-hyps gs) used]))
-        (prove-under opts hyps g))))
+    (let [refuted (atom false)]
+      (or (when (seq gs)
+            (when-let [[c used] (prove-under opts (without split gs) g)]
+              [(assoc c :without-hyps gs) used]))
+          ;; a counter-model under all the hypotheses, not fewer, refutes the goal
+          (binding [*refuted* refuted] (prove-under opts hyps g))
+          ;; a goal the solver could not settle whole, in smaller parts, unless the
+          ;; whole has a counter-model (then so has a part)
+          (when-not @refuted (prove-parts opts hyps g))))))
+
+(defn- beta
+  "Term g, an application of a fn literal to as many arguments, with the arguments put
+  in place of its parameters; else nil."
+  [g]
+  (when (and (= :ap (head g)) (vector? (second g)) (= :fn (head (second g))))
+    (let [[_ [_ ps body] & args] g]
+      (when (and (every? symbol? ps) (= (count ps) (count args)))
+        (t/subst body (zipmap ps args))))))
+
+(defn- splits
+  "The ways goal g under hyps comes apart into smaller goals, each [hyps goal], whose
+  holding all makes g hold where a throw is not asked about (a value that throws counts
+  as truthy there): [{:split name :goals [[hyps goal] ...]}].
+
+    (or a b)         a, or b;
+    (or (and c x) b) x where c holds, and b where it does not;
+    (and a b)        a and b, or a and b where a holds;
+    (if c x true)    x where c holds;
+    ((fn [p] b) a)   b with a for p: the two are one value where a is one, and where a
+                     throws so does the application."
+  [hyps g]
+  (let [hyps (vec hyps)]
+    (cond
+      (or-form? g)
+      (concat (map-indexed (fn [i p] {:split [:disjunct i] :goals [[hyps p]]}) (or-parts g))
+              (when (and-form? (nth g 1))
+                (let [[_ c x] (nth g 1)]
+                  [{:split [:cases] :goals [[(conj hyps c) x] [(conj hyps [:call 'not c]) (nth g 3)]]}])))
+      (and-form? g)
+      [{:split [:apart] :goals [[hyps (nth g 1)] [hyps (nth g 2)]]}
+       {:split [:under] :goals [[hyps (nth g 1)] [(conj hyps (nth g 1)) (nth g 2)]]}]
+      (and (= :if (head g)) (= [:lit true] (nth g 3)))
+      [{:split [:implies] :goals [[(conj hyps (nth g 1)) (nth g 2)]]}]
+      (beta g)
+      [{:split [:beta] :goals [[hyps (beta g)]]}])))
+
+(defn- prove-split
+  "[certificate used] proving each goal of split s, or nil."
+  [opts {:keys [split goals]}]
+  (loop [gs goals, cs [], used #{}]
+    (if-let [[h g] (first gs)]
+      (when-let [[c u] (prove opts h g)]
+        (recur (rest gs) (conj cs c) (into used u)))
+      [{:split split :parts cs} used])))
+
+(defn- prove-parts
+  "Goal g proved in parts (splits), each a smaller formula, as [certificate used] or nil;
+  not under :total, where a throw is asked about."
+  [opts hyps g]
+  (when-not (:total opts)
+    (let [opts (update opts :sym-budget #(or % part-budget))]
+      (some #(prove-split opts %) (splits hyps g)))))
 
 (defn verify
   "Does certificate c prove goal g under hyps (less the ones it names as
-  made without)?"
+  made without)?  One made of parts proves each goal of the split it names."
+  [opts hyps g c]
+  (if-let [k (:split c)]
+    (let [s (first (filter #(= k (:split %)) (splits hyps g)))]
+      (boolean (and (not (:total opts)) s (= (count (:goals s)) (count (:parts c)))
+                    (every? identity (map (fn [[h g'] p] (verify opts h g' p)) (:goals s) (:parts c))))))
+    (verify-whole opts hyps g c)))
+
+(defn- verify-whole
   [opts hyps g c]
   (if-let [{:keys [formula decls used]}
            (formula opts (if-let [w (:without-hyps c)]
