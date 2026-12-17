@@ -109,11 +109,12 @@
           :let [opts (if (= :leads-to kind) (dissoc opts :fair0 :strong0?) opts)
                 strong? (some? (:lead opts))]]
     (testing [kind within? why]
-      (let [r (tl/spec-system! 'kettle kps kts #{3} kind within? strong? opts)]
+      (let [r (tl/shape-system! 'kettle (assoc opts :ps kps :ts kts :fair #{3} :kind kind :within? within? :strong? strong?))]
         (is (= (str (:system r) ".live") (:theorem r)))
         (is (every? tl/allowed-axioms (:axioms r))))))
   (testing "SF1's statement is not WF1's: the lead's fairness is an assumption of its own"
-    (let [{G :system} (tl/spec-system! 'kettle kps kts #{3} :eventually false true {:lead {:fair #{1 2 3 4}}})]
+    (let [{G :system} (tl/shape-system! 'kettle {:ps kps :ts kts :fair #{3} :kind :eventually :within? false :strong? true
+                                                  :lead {:fair #{1 2 3 4}}})]
       (is (= :statement (refusal #(tl/check-live! G (str G ".live") :eventually true)))))))
 
 (deftest a-missing-lead-obligation-leaves-it-unproved
@@ -123,7 +124,7 @@
   (tl/install-library!)
   (let [opts {:entry #{'init} :fair0 #{0} :lead {:fair #{1 2 3 4}}}
         G (tl/system-name 'gap-lead [kps kts])
-        forms (tl/system-forms G kps kts #{3} :eventually false true opts)
+        forms (tl/shape-forms (assoc opts :G G :ps kps :ts kts :fair #{3} :kind :eventually :within? false :strong? true))
         obs (remove #(= :lead-enabled (first (first %))) (tl/obligation-forms G kps kts #{3} :eventually false opts))
         A (symbol (str G ".assumptions"))
         weaker (list 'a/defn A ['th :- (symbol (str G ".Theory"))] 'Prop

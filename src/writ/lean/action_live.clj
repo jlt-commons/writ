@@ -347,6 +347,7 @@
              (in-region n))
         hA (if strong? 'hw 'hw0)
         no-entry (fn [p] (list 'False.elim (list (sym G ".out_" ((tl/pos-names ps) p)) 'v 'st (:in-O rn))))
+        sys {:G G :ps ps :ts ts :entry entry :rn rn :kind :action-recurrent :fair0 fair0}
         fair-ts (filter #(contains? fair %) (range (count ts)))]
     (list* 'a/theorem (sym G ".live") [] (recurrent-form G ps strong? opts)
            (concat
@@ -354,7 +355,7 @@
              (when strong? (tl/sf-tactics G St))
              (when (seq fair0) (tl/weak-of St (list (sym G ".En0") 'th) (list (sym G ".D0") 'th) strong0? 'hwe0 'hwe))
              (region-tactics G n)
-             (when entry? (tl/entry-tactics G ps ts :action-recurrent ob opts entry))
+             (when entry? (tl/entry-tactics sys ob))
              [(list 'apply (list 'Writ.Action.recurrent_by_rank St (on-s m) (list (sym G ".En") 'th) (list (sym G ".D") 'th)
                                  (list (sym G ".Goal") 'th) (list (sym G ".Next") 'th) Is))
               ;; a step is ⟨A⟩_v or raises no rank; a stutter keeps it
@@ -362,18 +363,16 @@
               (list 'cases 'hns :with
                     ['(inl hst)
                      (list* 'cases 'hst :with
-                            (tl/transition-arms G ps ts (range (count ts)) "t"
-                                                (fn [i] (list 'exact (list (ob [:step i]) 'v 'st 'v' 'st' in-T in-J 'h in-T' in-J')))
-                                                entry rn))]
+                            (tl/transition-arms sys (range (count ts)) "t"
+                                                (fn [i] (list 'exact (list (ob [:step i]) 'v 'st 'v' 'st' in-T in-J 'h in-T' in-J')))))]
                     ['(inr heq) '(subst heq) '(right) '(exact (Nat.le_refl _))])
               ;; a fair step that changes the state is ⟨A⟩_v or lowers it
               '(intro s s' hiv hd hiv2)
               '(obtain [hf hne] := hd)
               (if (seq fair-ts)
                 (list* 'cases 'hf :with
-                       (tl/transition-arms G ps ts fair-ts "f"
-                                           (fn [i] (list 'exact (list (ob [:fair i]) 'v 'st 'v' 'st' in-T in-J 'h 'hne in-T' in-J')))
-                                           entry rn))
+                       (tl/transition-arms sys fair-ts "f"
+                                           (fn [i] (list 'exact (list (ob [:fair i]) 'v 'st 'v' 'st' in-T in-J 'h 'hne in-T' in-J')))))
                 '(cases hf))
               ;; the fair action is enabled
               '(intro s hiv)]

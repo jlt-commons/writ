@@ -477,8 +477,9 @@
   (induction/system-check
    kopts #(if system!
             (system! (str (:target e) "." (:name p)))
-            ((requiring-resolve 'writ.lean.temporal/spec-system!)
-             (str (:target e) "." (:name p)) ps ts fair kind within? strong? opts))))
+            ((requiring-resolve 'writ.lean.temporal/shape-system!)
+             (str (:target e) "." (:name p))
+             (merge opts {:ps ps :ts ts :fair fair :kind kind :within? within? :strong? strong?})))))
 
 (defn- proved?
   "Is law result r proved: by writ, or by the kernel though writ only tested it?"

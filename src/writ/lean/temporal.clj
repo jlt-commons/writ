@@ -666,6 +666,101 @@
           (if strong? (tl "always" (tl "eventually" (tl "sp" En))) (tl "eventually" (tl "always" (tl "sp" En))))
           (tl "always" (tl "eventually" (tl "act" D))) 'e 0)))
 
+(defn- ob-ctx
+  "The names system sys's obligations read: forms-ctx's, with positions, states, a
+  transition's relation, SF1's second rank l, and inner? (a position past the entry)."
+  [{:keys [G ps kind within? entry]}]
+  (let [{:keys [St Q Rk T J] :as c} (forms-ctx G kind within?)
+        pn (pos-names ps)
+        P #(sym G ".Pos." (pn %))
+        l (fn [p v st] (list (sym G ".Theory.l") 'th p v st))]
+    (assoc c
+           :P P
+           :mk (fn [p v st] (list (sym St ".mk") (P p) v st))
+           :t-of (fn [i] (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st'))
+           :l l
+           :zero (fn [p v st] (list 'Eq (l (P p) v st) 0))
+           :region (fn [p v st] [(T (P p) v st) (J (P p) v st)])
+           :open (fn [p v st] [(Rk (P p) v st) (list 'Not (Q (P p) v st))])
+           :inner? #(not (contains? (set entry) %)))))
+
+(def ^:private one '[v :- CljM.V, st :- CljM.V])
+(def ^:private two '[v :- CljM.V, st :- CljM.V, v' :- CljM.V, st' :- CljM.V])
+
+(defn- within-obs [{:keys [ps within?]} {:keys [P T J Pk Rk Q inner?]}]
+  (when within?
+    (for [p ps :when (inner? p)]
+      [[:within p] (list 'forall one
+                         (list '=> (T (P p) 'v 'st) (J (P p) 'v 'st) (Pk (P p) 'v 'st)
+                               (list 'Or (Rk (P p) 'v 'st) (Q (P p) 'v 'st))))])))
+
+(defn- entry-obs
+  "At an entry position: for a leads-to, P implies Q; with :fair0, its action is enabled."
+  [{:keys [G ps kind fair0]} {:keys [P T J Pk Q mk inner?]}]
+  (concat
+    (when (= :leads-to kind)
+      (for [p ps :when (not (inner? p))]
+        [[:entry p] (list 'forall one (list '=> (T (P p) 'v 'st) (J (P p) 'v 'st) (Pk (P p) 'v 'st) (Q (P p) 'v 'st)))]))
+    (when (seq fair0)
+      (for [p ps :when (not (inner? p))]
+        [[:entry-enabled p]
+         (list 'forall one (list '=> (T (P p) 'v 'st) (J (P p) 'v 'st) (list (sym G ".En0") 'th (mk p 'v 'st))))]))))
+
+(defn- keep-obs [{:keys [ts]} {:keys [P T J t-of]}]
+  (for [[i {:keys [from to]}] (map-indexed vector ts)]
+    [[:keep i] (list 'forall two
+                     (list '=> (T (P from) 'v 'st) (J (P from) 'v 'st) (t-of i) (T (P to) 'v' 'st')))]))
+
+(defn- step-obs [{:keys [ts fair]} {:keys [P T J Rk Q m mk t-of inner?]}]
+  (for [[i {:keys [from to]}] (map-indexed vector ts)
+        :when (inner? from)
+        k (if (contains? fair i) [:step :fair] [:step])]
+    [[k i]
+     (list 'forall two
+           (concat (list '=> (T (P from) 'v 'st) (J (P from) 'v 'st) (Rk (P from) 'v 'st) (list 'Not (Q (P from) 'v 'st)) (t-of i))
+                   (when (= k :fair) [(list 'Not (list 'Eq (mk to 'v' 'st') (mk from 'v 'st)))])
+                   [(T (P to) 'v' 'st') (J (P to) 'v' 'st')
+                    (list 'Or (Q (P to) 'v' 'st')
+                          (list 'And (Rk (P to) 'v' 'st')
+                                (list (if (= k :fair) '< '<=) (m (P to) 'v' 'st') (m (P from) 'v 'st))))]))]))
+
+(defn- lead-obs
+  "SF1's second rank l: L1, L2 per transition from past the entry, L3 per position."
+  [{:keys [G ps ts lead]} {:keys [P l zero mk t-of region open inner?]}]
+  (when lead
+    (concat
+      (for [[i {:keys [from to]}] (map-indexed vector ts)
+            :when (inner? from)
+            k (if (contains? (set (:fair lead)) i) [:lead-step :lead-fair] [:lead-step])]
+        [[k i]
+         (list 'forall two
+               (concat (list '=>) (region from 'v 'st) (open from 'v 'st)
+                       [(list 'Not (zero from 'v 'st)) (t-of i)]
+                       (when (= k :lead-fair) [(list 'Not (list 'Eq (mk to 'v' 'st') (mk from 'v 'st)))])
+                       (region to 'v' 'st') (open to 'v' 'st')
+                       [(list (if (= k :lead-fair) '< '<=) (l (P to) 'v' 'st') (l (P from) 'v 'st))]))])
+      (for [p ps :when (inner? p)]
+        [[:lead-enabled p]
+         (list 'forall one (concat (list '=>) (region p 'v 'st) (open p 'v 'st)
+                                   [(list 'Not (zero p 'v 'st)) (list (sym G ".EnL") 'th (mk p 'v 'st))]))]))))
+
+(defn- enabled-obs [{:keys [G ps lead]} {:keys [zero mk region open inner?]}]
+  (for [p ps :when (inner? p)]
+    [[:enabled p]
+     (list 'forall one
+           (concat (list '=>) (region p 'v 'st) (open p 'v 'st)
+                   (when lead [(zero p 'v 'st)])
+                   [(list (sym G ".En") 'th (mk p 'v 'st))]))]))
+
+(defn shape-obligations
+  "obligation-forms of system shape sys, {:G :ps :ts :fair :kind :within? :entry :fair0
+  :lead}."
+  [sys]
+  (let [c (ob-ctx sys)]
+    (vec (concat (within-obs sys c) (when (= :leads-to (:kind sys)) (entry-obs (dissoc sys :fair0) c))
+                 (keep-obs sys c) (step-obs sys c) (lead-obs sys c) (enabled-obs sys c)
+                 (when (not= :leads-to (:kind sys)) (entry-obs sys c))))))
+
 (defn obligation-forms
   "The obligations of system G, in order, each [id form], every one assuming the state is
   in the region (T and J at it): per position a, :within's `W_a` (P implies R or Q); per
@@ -681,70 +776,7 @@
   `L2_i` (a step that changes the state lowers it); `L3_a` (the lead action is enabled
   where l > 0); and O3_a only where l = 0."
   [G ps ts fair kind within? & [opts]]
-  (let [{:keys [St Q Pk Rk m T J]} (forms-ctx G kind within?)
-        {:keys [lead fair0]} opts
-        entry (set (:entry opts))
-        inner? #(not (contains? entry %))
-        pn (pos-names ps)
-        P #(sym G ".Pos." (pn %))
-        mk (fn [p v st] (list (sym St ".mk") (P p) v st))
-        t-of (fn [i] (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st'))
-        l (fn [p v st] (list (sym G ".Theory.l") 'th p v st))
-        zero (fn [p v st] (list 'Eq (l p v st) 0))
-        one '[v :- CljM.V, st :- CljM.V]
-        two '[v :- CljM.V, st :- CljM.V, v' :- CljM.V, st' :- CljM.V]
-        region (fn [p v st] [(T (P p) v st) (J (P p) v st)])
-        open (fn [p v st] [(Rk (P p) v st) (list 'Not (Q (P p) v st))])]
-    (vec (concat
-           (when within?
-             (for [p ps :when (inner? p)]
-               [[:within p] (list 'forall one
-                                  (list '=> (T (P p) 'v 'st) (J (P p) 'v 'st) (Pk (P p) 'v 'st)
-                                        (list 'Or (Rk (P p) 'v 'st) (Q (P p) 'v 'st))))]))
-           (when (= :leads-to kind)
-             (for [p ps :when (not (inner? p))]
-               [[:entry p] (list 'forall one (list '=> (T (P p) 'v 'st) (J (P p) 'v 'st) (Pk (P p) 'v 'st) (Q (P p) 'v 'st)))]))
-           (for [[i {:keys [from to]}] (map-indexed vector ts)]
-             [[:keep i] (list 'forall two
-                              (list '=> (T (P from) 'v 'st) (J (P from) 'v 'st) (t-of i) (T (P to) 'v' 'st')))])
-           (for [[i {:keys [from to]}] (map-indexed vector ts)
-                 :when (inner? from)
-                 [k ok] (cons [:step true] (when (contains? fair i) [[:fair true]]))
-                 :when ok]
-             [[k i]
-              (list 'forall two
-                    (concat (list '=> (T (P from) 'v 'st) (J (P from) 'v 'st) (Rk (P from) 'v 'st) (list 'Not (Q (P from) 'v 'st)) (t-of i))
-                            (when (= k :fair) [(list 'Not (list 'Eq (mk to 'v' 'st') (mk from 'v 'st)))])
-                            [(T (P to) 'v' 'st') (J (P to) 'v' 'st')
-                             (list 'Or (Q (P to) 'v' 'st')
-                                   (list 'And (Rk (P to) 'v' 'st')
-                                         (list (if (= k :fair) '< '<=) (m (P to) 'v' 'st') (m (P from) 'v 'st))))]))])
-           (when lead
-             (concat
-               (for [[i {:keys [from to]}] (map-indexed vector ts)
-                     :when (inner? from)
-                     k (if (contains? (set (:fair lead)) i) [:lead-step :lead-fair] [:lead-step])]
-                 [[k i]
-                  (list 'forall two
-                        (concat (list '=>) (region from 'v 'st) (open from 'v 'st)
-                                [(list 'Not (zero (P from) 'v 'st)) (t-of i)]
-                                (when (= k :lead-fair) [(list 'Not (list 'Eq (mk to 'v' 'st') (mk from 'v 'st)))])
-                                (region to 'v' 'st') (open to 'v' 'st')
-                                [(list (if (= k :lead-fair) '< '<=) (l (P to) 'v' 'st') (l (P from) 'v 'st))]))])
-               (for [p ps :when (inner? p)]
-                 [[:lead-enabled p]
-                  (list 'forall one (concat (list '=>) (region p 'v 'st) (open p 'v 'st)
-                                            [(list 'Not (zero (P p) 'v 'st)) (list (sym G ".EnL") 'th (mk p 'v 'st))]))])))
-           (for [p ps :when (inner? p)]
-             [[:enabled p]
-              (list 'forall one
-                    (concat (list '=>) (region p 'v 'st) (open p 'v 'st)
-                            (when lead [(zero (P p) 'v 'st)])
-                            [(list (sym G ".En") 'th (mk p 'v 'st))]))])
-           (when (seq fair0)
-             (for [p ps :when (not (inner? p))]
-               [[:entry-enabled p]
-                (list 'forall one (list '=> (T (P p) 'v 'st) (J (P p) 'v 'st) (list (sym G ".En0") 'th (mk p 'v 'st))))]))))))
+  (shape-obligations (assoc opts :G G :ps ps :ts ts :fair fair :kind kind :within? within?)))
 
 (defn live-form
   "The statement `holds_temporal%` of system G: under every theory that meets G's
@@ -814,38 +846,37 @@
     {:in-T in-T :in-J in-J :in-T' in-T' :in-J' in-J'}))
 
 (defn transition-arms
-  "cases arms over relation rel's constructors (cname i) for the transitions is, each closed
-  by (close i), or by False from Out when it starts at an entry position."
-  [G ps ts is cname close entry {:keys [in-O]}]
+  "cases arms over a relation's constructors (cname i) for the transitions is of system
+  shape sys ({:G :ps :ts :entry :rn}), each closed by (close i), or by False from Out when
+  it starts at an entry position."
+  [{:keys [G ps ts entry rn]} is cname close]
   (let [pn (pos-names ps)]
     (for [i is
           :let [from (:from (nth ts i))]]
       [(list (sym cname i) 'v 'st 'v' 'st' 'h)
-       (if (contains? entry from)
-         (list 'exact (list 'False.elim (list (sym G ".out_" (pn from)) 'v 'st in-O)))
+       (if (contains? (set entry) from)
+         (list 'exact (list 'False.elim (list (sym G ".out_" (pn from)) 'v 'st (:in-O rn))))
          (close i))])))
 
 (defn- rank-tactics
   "rank_wf_inv's first two premises: no step raises the rank (a transition by its
   obligation, a stutter keeps it), and a fair step that changes the state lowers it."
-  [G ps ts fair ob entry rn]
+  [{:keys [ts fair rn] :as sys} ob]
   (let [{:keys [in-T in-J in-T' in-J']} rn
         fair-ts (filter #(contains? fair %) (range (count ts)))]
     ['(intro s s' hiv hP hQ hns hiv2)
      (list 'cases 'hns :with
            ['(inl hst)
             (list* 'cases 'hst :with
-                   (transition-arms G ps ts (range (count ts)) "t"
-                                    (fn [i] (list 'exact (list (ob [:step i]) 'v 'st 'v' 'st' in-T in-J 'hP 'hQ 'h in-T' in-J')))
-                                    entry rn))]
+                   (transition-arms sys (range (count ts)) "t"
+                                    (fn [i] (list 'exact (list (ob [:step i]) 'v 'st 'v' 'st' in-T in-J 'hP 'hQ 'h in-T' in-J')))))]
            ['(inr heq) '(subst heq) '(right) '(exact (And.intro hP (Nat.le_refl _)))])
      '(intro s s' hiv hP hQ hd hiv2)
      '(obtain [hf hne] := hd)
      (if (seq fair-ts)
        (list* 'cases 'hf :with
-              (transition-arms G ps ts fair-ts "f"
-                               (fn [i] (list 'exact (list (ob [:fair i]) 'v 'st 'v' 'st' in-T in-J 'hP 'hQ 'h 'hne in-T' in-J')))
-                               entry rn))
+              (transition-arms sys fair-ts "f"
+                               (fn [i] (list 'exact (list (ob [:fair i]) 'v 'st 'v' 'st' in-T in-J 'hP 'hQ 'h 'hne in-T' in-J')))))
        '(cases hf))]))
 
 (defn keep-theorem-form
@@ -879,38 +910,72 @@
                   (list 'Not (list (sym G ".Out") (list (sym St ".mk") (sym G ".Pos." (pn p)) 'v 'st)))
                   '(intro h) (list 'unfold (sym G ".Out") 'at 'h) '(cases h))))))
 
-(defn entry-tactics
-  "With entry positions: hkO, every step keeps Out (no transition goes back), and for ◇ and
-  □◇ (suffix?) the position k0 past them (entry_left, under the fairness of the action
-  that leaves them, hwe), then hO, hi2 and hn2: Out, the region and Next over the suffix
-  from k0.  For a leads-to (not suffix?), leads_to_of_suffixes: P implies Q at an entry
-  position, and each suffix from a position past them is the rank's."
-  [G ps ts kind ob {:keys [fair0]} entry]
-  (let [{:keys [St Q Pk T J on-s]} (forms-ctx G (if (= :leads-to kind) kind :eventually) false)
+(defn- entry-names [{:keys [G ps kind]}]
+  (let [{:keys [St T J on-s] :as c} (forms-ctx G (if (= :leads-to kind) kind :eventually) false)
         pn (pos-names ps)
-        Next (list (sym G ".Next") 'th)
-        Out (fn [s] (list (sym G ".Out") s))
-        Outf (sym G ".Out")
-        inner (fn [p] (sym G ".Inner.c_" (pn p)))
-        to-of (fn [i] (:to (nth ts i)))
-        Ib (list 'fn ['s :- St] (list 'And (list (on-s T) 's) (list (on-s J) 's)))
-        Is (list 'fn ['s :- St] (list 'And (list (on-s T) 's) (list 'And (list (on-s J) 's) (Out 's))))
-        fair0-ts (sort fair0)
-        suffix [(list 'have 'hO (list 'forall '[n :- Nat] (Out '(e (+ k0 n))))
-                      := (list 'Writ.Liveness.always_from St Outf Next 'e 'k0 'hn 'hkO 'hk0))
-                (list 'have 'hi2 (list 'forall '[n :- Nat] (list Is '(e (+ k0 n)))))
-                '(intro n) '(exact (And.intro (hT (+ k0 n)) (And.intro (hJ (+ k0 n)) (hO n))))
-                (list 'have 'hn2 (list 'forall '[n :- Nat] (list Next '(e (+ k0 n)) '(e (+ k0 (+ n 1))))))
-                '(intro n) '(exact (hn (+ k0 n)))]]
+        Out (fn [s] (list (sym G ".Out") s))]
+    (assoc c
+           :Next (list (sym G ".Next") 'th)
+           :Out Out
+           :Outf (sym G ".Out")
+           :inner (fn [p] (sym G ".Inner.c_" (pn p)))
+           :Ib (list 'fn ['s :- St] (list 'And (list (on-s T) 's) (list (on-s J) 's)))
+           :Is (list 'fn ['s :- St] (list 'And (list (on-s T) 's) (list 'And (list (on-s J) 's) (Out 's)))))))
+
+(defn- suffix-tactics
+  "hO, hi2 and hn2: Out, the region and Next over the suffix from k0, where Out holds."
+  [{:keys [St Next Out Outf Is]}]
+  [(list 'have 'hO (list 'forall '[n :- Nat] (Out '(e (+ k0 n))))
+         := (list 'Writ.Liveness.always_from St Outf Next 'e 'k0 'hn 'hkO 'hk0))
+   (list 'have 'hi2 (list 'forall '[n :- Nat] (list Is '(e (+ k0 n)))))
+   '(intro n) '(exact (And.intro (hT (+ k0 n)) (And.intro (hJ (+ k0 n)) (hO n))))
+   (list 'have 'hn2 (list 'forall '[n :- Nat] (list Next '(e (+ k0 n)) '(e (+ k0 (+ n 1))))))
+   '(intro n) '(exact (hn (+ k0 n)))])
+
+(defn- keeps-out-tactics
+  "hkO: every step keeps Out, no transition going back to an entry position."
+  [{:keys [ts]} {:keys [St Next Out inner]}]
+  [(list 'have 'hkO (list 'forall ['s :- St 's' :- St] (list '=> (Out 's) (list Next 's 's') (Out 's'))))
+   '(intro s s' ho hns)
+   (list 'cases 'hns :with
+         ['(inl hst)
+          (list* 'cases 'hst :with
+                 (for [i (range (count ts))]
+                   [(list (sym "t" i) 'v 'st 'v' 'st' 'h) (list 'exact (inner (:to (nth ts i))))]))]
+         ['(inr heq) '(subst heq) '(exact ho)])])
+
+(defn- leave-entry-tactics
+  "For ◇ and □◇: the position k0 past the entry positions, by entry_left under the
+  fairness of the action that leaves them (hwe), and the property carried back from the
+  suffix from k0."
+  [{:keys [G ps ts kind fair0 entry]} ob {:keys [St Q on-s Out Ib Next inner] :as n}]
+  (concat
+    [(list 'have 'hd0 (list 'forall ['s :- St 's' :- St] (list '=> (list (sym G ".D0") 'th 's 's') (Out 's'))))
+     '(intro s s' hd) '(obtain [hf hne] := hd)
+     (list* 'cases 'hf :with
+            (for [i (sort fair0)] [(list (sym "h" i) 'v 'st 'v' 'st' 'h) (list 'exact (inner (:to (nth ts i))))]))
+     (list 'have 'hen0 (list 'forall ['s :- St] (list '=> (list Ib 's) (list 'Not (Out 's)) (list (sym G ".En0") 'th 's))))
+     '(intro s hiv ho)]
+    (by-position ps (fn [p] (if (contains? entry p)
+                              (list (ob [:entry-enabled p]) 'v 'st '(And.left hiv) '(And.right hiv))
+                              (list 'False.elim (list 'ho (inner p))))))
+    [(list 'obtain '[k0 hk0] := (list 'Writ.Liveness.entry_left St (:Outf n) (list (sym G ".En0") 'th) (list (sym G ".D0") 'th)
+                                      Next Ib 'e 'hn 'hi 'hd0 'hen0 'hwe))]
+    (suffix-tactics n)
+    [(case kind
+       :eventually (list 'apply (list 'Writ.Action.eventually_of_suffix St (on-s Q) 'e 'k0))
+       :infinitely-often (list 'apply (list 'Writ.Action.always_eventually_of_suffix St (on-s Q) 'e 'k0))
+       :action-recurrent (list 'apply (list 'Writ.Action.recurrent_of_suffix St (list (sym G ".Goal") 'th) 'e 'k0)))]))
+
+(defn entry-tactics
+  "With entry positions (system shape sys's :entry): hkO, every step keeps Out; for ◇, □◇
+  and □◇⟨A⟩_v the suffix past them (leave-entry-tactics); for a leads-to,
+  leads_to_of_suffixes: P implies Q at an entry position, and each suffix from a
+  position past them is the rank's.  Then hO, hi2 and hn2 over the suffix from k0."
+  [{:keys [ps kind entry] :as sys} ob]
+  (let [{:keys [St Q Pk on-s Outf Ib inner] :as n} (entry-names sys)]
     (concat
-      [(list 'have 'hkO (list 'forall ['s :- St 's' :- St] (list '=> (Out 's) (list Next 's 's') (Out 's'))))
-       '(intro s s' ho hns)
-       (list 'cases 'hns :with
-             ['(inl hst)
-              (list* 'cases 'hst :with
-                     (for [i (range (count ts))]
-                       [(list (sym "t" i) 'v 'st 'v' 'st' 'h) (list 'exact (inner (to-of i)))]))]
-             ['(inr heq) '(subst heq) '(exact ho)])]
+      (keeps-out-tactics sys n)
       (if (= :leads-to kind)
         (concat
           [(list 'apply (list 'Writ.Liveness.leads_to_of_suffixes St (on-s Pk) (on-s Q) Outf Ib 'e 'hi))
@@ -919,24 +984,84 @@
                                     (list (ob [:entry p]) 'v 'st '(And.left hiv) '(And.right hiv) 'hP)
                                     (list 'False.elim (list 'ho (inner p))))))
           ['(intro k0 hk0)]
-          suffix)
-        (concat
-          [(list 'have 'hd0 (list 'forall ['s :- St 's' :- St] (list '=> (list (sym G ".D0") 'th 's 's') (Out 's'))))
-           '(intro s s' hd) '(obtain [hf hne] := hd)
-           (list* 'cases 'hf :with
-                  (for [i fair0-ts] [(list (sym "h" i) 'v 'st 'v' 'st' 'h) (list 'exact (inner (to-of i)))]))
-           (list 'have 'hen0 (list 'forall ['s :- St] (list '=> (list Ib 's) (list 'Not (Out 's)) (list (sym G ".En0") 'th 's))))
-           '(intro s hiv ho)]
-          (by-position ps (fn [p] (if (contains? entry p)
-                                    (list (ob [:entry-enabled p]) 'v 'st '(And.left hiv) '(And.right hiv))
-                                    (list 'False.elim (list 'ho (inner p))))))
-          [(list 'obtain '[k0 hk0] := (list 'Writ.Liveness.entry_left St Outf (list (sym G ".En0") 'th) (list (sym G ".D0") 'th)
-                                            Next Ib 'e 'hn 'hi 'hd0 'hen0 'hwe))]
-          suffix
-          [(case kind
-             :eventually (list 'apply (list 'Writ.Action.eventually_of_suffix St (on-s Q) 'e 'k0))
-             :infinitely-often (list 'apply (list 'Writ.Action.always_eventually_of_suffix St (on-s Q) 'e 'k0))
-             :action-recurrent (list 'apply (list 'Writ.Action.recurrent_of_suffix St (list (sym G ".Goal") 'th) 'e 'k0)))])))))
+          (suffix-tactics n))
+        (leave-entry-tactics sys ob n)))))
+
+(defn- live-names
+  "What system shape sys's theorem reads: forms-ctx's, the region Is (with Out past an
+  entry), the execution e' the rank runs on (the suffix from k0 past an entry) with its
+  hn', hi', and how a fairness hypothesis carries over to it (on-suffix)."
+  [{:keys [G kind within? entry]}]
+  (let [{:keys [St T J on-s] :as c} (forms-ctx G kind within?)
+        entry? (boolean (seq entry))]
+    (assoc c
+           :rn (region-names entry?)
+           :Is (if entry?
+                 (list 'fn ['s :- St] (list 'And (list (on-s T) 's) (list 'And (list (on-s J) 's) (list (sym G ".Out") 's))))
+                 (list 'fn ['s :- St] (list 'And (list (on-s T) 's) (list (on-s J) 's))))
+           :e' (if entry? '(fn [n :- Nat] (e (+ k0 n))) 'e)
+           :hi' (if entry? 'hi2 'hi) :hn' (if entry? 'hn2 'hn)
+           :on-suffix (fn [lemma E D h] (if entry? (list lemma St E D 'e 'k0 h) h))
+           :En (list (sym G ".En") 'th) :D (list (sym G ".D") 'th)
+           :EnL (list (sym G ".EnL") 'th) :DL (list (sym G ".DL") 'th)
+           :Next (list (sym G ".Next") 'th))))
+
+(defn- at-inner
+  "f at a position past the entry, False from Out at an entry position."
+  [{:keys [G ps entry rn]} f]
+  (fn [p] (if (contains? (set entry) p)
+            (list 'False.elim (list (sym G ".out_" ((pos-names ps) p)) 'v 'st (:in-O rn)))
+            (f p))))
+
+(defn- lead-tactics
+  "SF1's third premise by enabled_by_rank: the lead rank l reaches 0, where the fair
+  action is enabled; its premises split by cases as rank-tactics' are."
+  [{:keys [G ps ts lead] :as sys} ob {:keys [St Rk Q on-s Is e' hn' hi' on-suffix En EnL DL Next]}]
+  (let [{:keys [in-T in-J in-T' in-J']} (:rn sys)
+        lead-ts (filter #(contains? (set (:fair lead)) %) (range (count ts)))
+        l (on-s (fn [p v st] (list (sym G ".Theory.l") 'th p v st)))]
+    (concat
+      [(list 'refine' (list 'Writ.Liveness.enabled_by_rank St (on-s Rk) (on-s Q) En l EnL DL Next Is '_ '_ '_ '_ e' '_ '_ '_))
+       '(intro s s' hiv hR hQ hl hns hiv2 hR2 hQ2)
+       (list 'cases 'hns :with
+             ['(inl hst)
+              (list* 'cases 'hst :with
+                     (transition-arms sys (range (count ts)) "t"
+                                      (fn [i] (list 'exact (list (ob [:lead-step i]) 'v 'st 'v' 'st' in-T in-J 'hR 'hQ 'hl 'h
+                                                                 in-T' in-J' 'hR2 'hQ2)))))]
+             ['(inr heq) '(subst heq) '(exact (Nat.le_refl _))])
+       '(intro s s' hiv hR hQ hl hd hiv2 hR2 hQ2)
+       '(obtain [hf hne] := hd)
+       (if (seq lead-ts)
+         (list* 'cases 'hf :with
+                (transition-arms sys lead-ts "g"
+                                 (fn [i] (list 'exact (list (ob [:lead-fair i]) 'v 'st 'v' 'st' in-T in-J 'hR 'hQ 'hl 'h 'hne
+                                                            in-T' in-J' 'hR2 'hQ2)))))
+         '(cases hf))
+       '(intro s hiv hR hQ hl)]
+      (by-position ps (at-inner sys (fn [p] (list (ob [:lead-enabled p]) 'v 'st in-T in-J 'hR 'hQ 'hl))))
+      ['(intro s hiv hR hQ hl)]
+      (by-position ps (at-inner sys (fn [p] (list (ob [:enabled p]) 'v 'st in-T in-J 'hR 'hQ 'hl))))
+      [(list 'exact hn') (list 'exact hi') (list 'exact (on-suffix 'Writ.Liveness.wf_from EnL DL 'hwl))])))
+
+(defn- fairness-tactics
+  "The intro of G.live's premises, and each fairness as the proof uses it: the helpful
+  action's as WF (hw) unless SF1 takes it strong, the lead's and the entry action's as WF."
+  [{:keys [G strong? lead fair0 strong0?]} {:keys [St En D EnL DL]}]
+  (concat
+    [(list* 'intro 'th 'has 'e 'hn 'hT0 'hJ 'hw0 (concat (when lead ['hwl0]) (when (seq fair0) ['hwe0])))]
+    (when-not lead (weak-of St En D strong? 'hw0 'hw))
+    (when lead (weak-of St EnL DL (:strong? lead) 'hwl0 'hwl))
+    (when (seq fair0) (weak-of St (list (sym G ".En0") 'th) (list (sym G ".D0") 'th) strong0? 'hwe0 'hwe))))
+
+(defn- region-tactics
+  "hT, T throughout (always_inv from G.keep), and hi, T ∧ J throughout."
+  [{:keys [G]} {:keys [St T J on-s Next]}]
+  [(list 'have 'hT (list 'forall '[n :- Nat] (list (on-s T) '(e n)))
+         := (list 'Writ.Liveness.always_inv St (on-s T) (on-s J) Next 'e 'hT0
+                  (list (sym G ".keep") 'th 'has) 'hn 'hJ))
+   (list 'have 'hi (list 'forall '[n :- Nat] (list (list 'fn ['s :- St] (list 'And (list (on-s T) 's) (list (on-s J) 's))) '(e n))))
+   '(intro n) '(exact (And.intro (hT n) (hJ n)))])
 
 (defn- live-theorem-form
   "G.live, by Quint's rules: the region holds throughout (always_inv, from G.keep), the
@@ -945,99 +1070,45 @@
   the positions, each closed by its own obligation.  With :lead, rank_sf_inv (SF1) in its
   place, its third premise by enabled_by_rank; with :entry, all of it over the suffix past
   the entry positions (entry-tactics)."
-  [G ps ts fair kind within? strong? opts]
-  (let [{:keys [St Q Pk Rk m T J on-s]} (forms-ctx G kind within?)
-        {:keys [lead fair0 strong0?]} opts
-        entry (set (:entry opts))
-        entry? (boolean (seq entry))
-        rn (region-names entry?)
-        {:keys [in-T in-J in-T' in-J']} rn
-        obs (obligation-forms G ps ts fair kind within? opts)
-        idx (into {} (map-indexed (fn [i [id]] [id i]) obs))
-        ob #(proj 'has (idx %) (count obs))
-        Qs (on-s Q) Rs (on-s Rk) Ps (on-s Pk) ms (on-s m) Ts (on-s T) Js (on-s J)
-        Out (fn [s] (list (sym G ".Out") s))
-        Is (if entry?
-             (list 'fn ['s :- St] (list 'And (list Ts 's) (list 'And (list Js 's) (Out 's))))
-             (list 'fn ['s :- St] (list 'And (list Ts 's) (list Js 's))))
-        e' (if entry? '(fn [n :- Nat] (e (+ k0 n))) 'e)
-        hi' (if entry? 'hi2 'hi) hn' (if entry? 'hn2 'hn)
-        En (list (sym G ".En") 'th) D (list (sym G ".D") 'th)
-        EnL (list (sym G ".EnL") 'th) DL (list (sym G ".DL") 'th)
-        Next (list (sym G ".Next") 'th)
-        on-suffix (fn [lemma E D h] (if entry? (list lemma St E D 'e 'k0 h) h))
-        no-entry (fn [p] (list 'False.elim (list (sym G ".out_" ((pos-names ps) p)) 'v 'st (:in-O rn))))
-        at-inner (fn [f] (fn [p] (if (contains? entry p) (no-entry p) (f p))))
-        lead-ts (filter #(contains? (set (:fair lead)) %) (range (count ts)))]
-    (list* 'a/theorem (sym G ".live") [] (live-form G kind strong? opts)
+  [{:keys [G ps kind within? lead entry] :as sys} ob]
+  (let [{:keys [St Q Pk Rk m on-s Is e' hi' hn' on-suffix En D Next] :as n} (live-names sys)
+        sys (assoc sys :rn (:rn n))
+        {:keys [in-T in-J]} (:rn n)]
+    (list* 'a/theorem (sym G ".live") [] (live-form G kind (:strong? sys) sys)
            (concat
-             [(list* 'intro 'th 'has 'e 'hn 'hT0 'hJ 'hw0 (concat (when lead ['hwl0]) (when (seq fair0) ['hwe0])))]
-             (when-not lead (weak-of St En D strong? 'hw0 'hw))
-             (when lead (weak-of St EnL DL (:strong? lead) 'hwl0 'hwl))
-             (when (seq fair0) (weak-of St (list (sym G ".En0") 'th) (list (sym G ".D0") 'th) strong0? 'hwe0 'hwe))
-             [(list 'have 'hT (list 'forall '[n :- Nat] (list Ts '(e n)))
-                    := (list 'Writ.Liveness.always_inv St Ts Js Next 'e 'hT0
-                             (list (sym G ".keep") 'th 'has) 'hn 'hJ))
-              (list 'have 'hi (list 'forall '[n :- Nat] (list (list 'fn ['s :- St] (list 'And (list Ts 's) (list Js 's))) '(e n))))
-              '(intro n) '(exact (And.intro (hT n) (hJ n)))]
-             (when entry? (entry-tactics G ps ts kind ob opts entry))
+             (fairness-tactics sys n)
+             (region-tactics sys n)
+             (when (seq entry) (entry-tactics sys ob))
              (case kind
                :leads-to []
-               :eventually [(list 'apply (list 'Writ.Liveness.eventually_of_leads_to_not St Qs e' 0))]
-               :infinitely-often [(list 'apply (list 'Writ.Liveness.always_eventually_of_leads_to_true St Qs e' 0))])
+               :eventually [(list 'apply (list 'Writ.Liveness.eventually_of_leads_to_not St (on-s Q) e' 0))]
+               :infinitely-often [(list 'apply (list 'Writ.Liveness.always_eventually_of_leads_to_true St (on-s Q) e' 0))])
              (when within?
-               (concat [(list 'apply (list 'Writ.Liveness.leads_to_mono_inv St Ps Rs Qs Is e' 0 hi')) '(intro s hiv hP)]
-                       (by-position ps (at-inner (fn [p] (list (ob [:within p]) 'v 'st in-T in-J 'hP))))))
+               (concat [(list 'apply (list 'Writ.Liveness.leads_to_mono_inv St (on-s Pk) (on-s Rk) (on-s Q) Is e' 0 hi'))
+                        '(intro s hiv hP)]
+                       (by-position ps (at-inner sys (fn [p] (list (ob [:within p]) 'v 'st in-T in-J 'hP))))))
              [(list 'apply (list (if lead 'Writ.Liveness.rank_sf_inv 'Writ.Liveness.rank_wf_inv)
-                                 St Rs Qs ms En D Next Is))]
-             (rank-tactics G ps ts fair ob entry rn)
+                                 St (on-s Rk) (on-s Q) (on-s m) En D Next Is))]
+             (rank-tactics sys ob)
              (if lead
-               ;; SF1's third premise: the lead rank l reaches 0, where the fair action is enabled
-               (concat
-                 [(list 'refine' (list 'Writ.Liveness.enabled_by_rank St Rs Qs En (on-s (fn [p v st] (list (sym G ".Theory.l") 'th p v st)))
-                                       EnL DL Next Is '_ '_ '_ '_ e' '_ '_ '_))
-                  '(intro s s' hiv hR hQ hl hns hiv2 hR2 hQ2)
-                  (list 'cases 'hns :with
-                        ['(inl hst)
-                         (list* 'cases 'hst :with
-                                (transition-arms G ps ts (range (count ts)) "t"
-                                                 (fn [i] (list 'exact (list (ob [:lead-step i]) 'v 'st 'v' 'st' in-T in-J 'hR 'hQ 'hl 'h
-                                                                            in-T' in-J' 'hR2 'hQ2)))
-                                                 entry rn))]
-                        ['(inr heq) '(subst heq) '(exact (Nat.le_refl _))])
-                  '(intro s s' hiv hR hQ hl hd hiv2 hR2 hQ2)
-                  '(obtain [hf hne] := hd)
-                  (if (seq lead-ts)
-                    (list* 'cases 'hf :with
-                           (transition-arms G ps ts lead-ts "g"
-                                            (fn [i] (list 'exact (list (ob [:lead-fair i]) 'v 'st 'v' 'st' in-T in-J 'hR 'hQ 'hl 'h 'hne
-                                                                       in-T' in-J' 'hR2 'hQ2)))
-                                            entry rn))
-                    '(cases hf))
-                  '(intro s hiv hR hQ hl)]
-                 (by-position ps (at-inner (fn [p] (list (ob [:lead-enabled p]) 'v 'st in-T in-J 'hR 'hQ 'hl))))
-                 ['(intro s hiv hR hQ hl)]
-                 (by-position ps (at-inner (fn [p] (list (ob [:enabled p]) 'v 'st in-T in-J 'hR 'hQ 'hl))))
-                 [(list 'exact hn') (list 'exact hi') (list 'exact (on-suffix 'Writ.Liveness.wf_from EnL DL 'hwl))])
-               (concat
-                 ['(intro s hiv hP hQ)]
-                 (by-position ps (at-inner (fn [p] (list (ob [:enabled p]) 'v 'st in-T in-J 'hP 'hQ))))))
+               (lead-tactics sys ob n)
+               (cons '(intro s hiv hP hQ)
+                     (by-position ps (at-inner sys (fn [p] (list (ob [:enabled p]) 'v 'st in-T in-J 'hP 'hQ))))))
              [(list 'exact hn')
               (list 'exact hi')
               (if lead
                 (list 'exact (on-suffix 'Writ.Liveness.sf_from En D 'hw0))
                 (list 'exact (on-suffix 'Writ.Liveness.wf_from En D 'hw)))]))))
 
-(defn- fair-relation
-  "Relation nm of G with constructor (cname i) per transition i that (only i)."
-  [G ts nm only cname]
-  (let [Th (sym G ".Theory") St (sym G ".State")]
-    (fn [mk]
-      (list* 'a/inductive (sym G "." nm) ['th Th] :in 'Prop :indices ['s St 's' St]
-             (for [[i {:keys [from to]}] (map-indexed vector ts) :when (only i)]
-               (list (sym cname i) '[v CljM.V] '[st CljM.V] '[v' CljM.V] '[st' CljM.V]
-                     ['h (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st')]
-                     :where [(mk from 'v 'st) (mk to 'v' 'st')]))))))
+(defn fair-relation
+  "Relation nm of G with constructor (cname i) per transition i that (only i), its states
+  made by mk."
+  [G ts nm only cname mk]
+  (list* 'a/inductive (sym G "." nm) ['th (sym G ".Theory")] :in 'Prop :indices ['s (sym G ".State") 's' (sym G ".State")]
+         (for [[i {:keys [from to]}] (map-indexed vector ts) :when (only i)]
+           (list (sym cname i) '[v CljM.V] '[st CljM.V] '[v' CljM.V] '[st' CljM.V]
+                 ['h (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st')]
+                 :where [(mk from 'v 'st) (mk to 'v' 'st')]))))
 
 (defn step-defs
   "D (a fair step that changes the state) and En (ENABLED of it) over fair relation Fair<x>."
@@ -1048,38 +1119,32 @@
      (list 'a/defn (sym G ".En" x) ['th :- Th 's :- St] 'Prop
            (list 'Exists (list 'fn ['s' :- St] (list (sym G ".D" x) 'th 's 's'))))]))
 
-(defn system-forms
-  "The declaration forms of liveness system G: positions ps (the first the first step),
-  transitions ts ([{:from :to}], in order), fair the indices of the helpful fair action's
-  transitions, the property's kind, within? (a region R the rank stays in), strong?
-  (strong fairness).  opts: :entry (positions no transition enters) with :fair0 (the
-  indices of the transitions of the action that leaves them) and :strong0?, and :lead
-  {:fair :strong?}, SF1's lead action (obligation-forms)."
-  [G ps ts fair kind within? strong? & [opts]]
+(defn- theory-form [{:keys [G ts lead]}]
+  (let [F (fn [ret] (list '=> (sym G ".Pos") 'CljM.V 'CljM.V ret))]
+    (list* 'a/structure (sym G ".Theory") []
+           (concat
+             (for [f '[P Q R T J]] (list f (F 'Prop)))
+             [(list 'm (F 'Nat))]
+             (when lead [(list 'l (F 'Nat))])
+             (for [i (range (count ts))] (list (sym "t" i) '(=> CljM.V CljM.V CljM.V CljM.V Prop)))))))
+
+(defn shape-forms
+  "system-forms of system shape sys, {:G :ps :ts :fair :kind :within? :strong? :entry
+  :fair0 :strong0? :lead}."
+  [{:keys [G ps ts fair lead fair0 entry] :as sys}]
   (let [pn (pos-names ps)
-        P #(sym G ".Pos." (pn %))
         Th (sym G ".Theory") St (sym G ".State")
-        mk (fn [p v st] (list (sym St ".mk") (P p) v st))
-        {:keys [lead fair0]} opts
-        entry (set (:entry opts))
-        obs (obligation-forms G ps ts fair kind within? opts)
+        mk (fn [p v st] (list (sym St ".mk") (sym G ".Pos." (pn p)) v st))
+        sys (update sys :entry set)
+        obs (shape-obligations sys)
         idx (into {} (map-indexed (fn [i [id]] [id i]) obs))
         ob #(proj 'has (idx %) (count obs))
-        rel (fn [nm only cname] ((fair-relation G ts nm only cname) mk))]
+        rel (fn [nm only cname] (fair-relation G ts nm only cname mk))]
     (vec
       (concat
         [(list* 'a/inductive (sym G ".Pos") [] (map #(list (pn %)) ps))
          (list 'a/structure St [] (list 'pos (sym G ".Pos")) '(v CljM.V) '(st CljM.V))
-         (list* 'a/structure Th []
-                (concat
-                  [(list 'P (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
-                   (list 'Q (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
-                   (list 'R (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
-                   (list 'T (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
-                   (list 'J (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
-                   (list 'm (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Nat))]
-                  (when lead [(list 'l (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Nat))])
-                  (for [i (range (count ts))] (list (sym "t" i) '(=> CljM.V CljM.V CljM.V CljM.V Prop)))))
+         (theory-form sys)
          (rel "Step" (constantly true) "t")
          (rel "Fair" #(contains? fair %) "f")
          (list 'a/defn (sym G ".Next") ['th :- Th 's :- St 's' :- St] 'Prop
@@ -1087,10 +1152,18 @@
         (step-defs G "")
         (when lead (cons (rel "FairL" #(contains? (set (:fair lead)) %) "g") (step-defs G "L")))
         (when (seq fair0) (cons (rel "Fair0" #(contains? (set fair0) %) "h") (step-defs G "0")))
-        (when (seq entry) (entry-forms G ps entry))
+        (when (seq entry) (entry-forms G ps (set entry)))
         [(list 'a/defn (sym G ".assumptions") ['th :- Th] 'Prop (conj-of (map second obs)))
          (keep-theorem-form G ts ob)
-         (live-theorem-form G ps ts fair kind within? strong? opts)]))))
+         (live-theorem-form sys ob)]))))
+
+(defn system-forms
+  "The declaration forms of liveness system G: positions ps (the first the first step),
+  transitions ts ([{:from :to}], in order), fair the indices of the helpful fair action's
+  transitions, the property's kind, within? (a region R the rank stays in), strong?
+  (strong fairness).  shape-forms takes the entry route and SF1's lead too."
+  [G ps ts fair kind within? strong?]
+  (shape-forms {:G G :ps ps :ts ts :fair fair :kind kind :within? within? :strong? strong?}))
 
 (defn build-system!
   "Declare system G's forms, unless its theorem thm is declared already.  The forms go in as
@@ -1121,17 +1194,25 @@
       (throw (ex-info (str thm " rests on " (str/join ", " bad)) {::refused :axioms :axioms (vec bad)})))
     {:theorem (str thm) :axioms axioms}))
 
-(defn spec-system!
-  "Build and check the liveness system of property pname (system-forms) and its theorem.
-  Needs the model, writ.lean.reachable's library and this one installed (installs them
-  but the model).  opts as system-forms'.  {:system G :theorem :axioms}; throws when the
-  kernel refuses."
-  [pname ps ts fair kind within? strong? & [opts]]
+(defn shape-system!
+  "Build and check the liveness system of property pname of shape sh, {:ps :ts :fair :kind
+  :within? :strong?} with the entry route's :entry, :fair0 and :strong0? and SF1's :lead
+  when given (shape-forms), and its theorem.  Needs the model, writ.lean.reachable's
+  library and this one installed (installs them but the model).  {:system G :theorem
+  :axioms}; throws when the kernel refuses."
+  [pname {:keys [ps ts fair kind within? strong?] :as sh}]
   (config/off-the-clock #(do (rch/install-library!) (install-library!)))
-  (let [opts (not-empty (into {} (remove (comp nil? val)) (select-keys opts [:entry :fair0 :strong0? :lead])))
+  (let [opts (not-empty (into {} (remove (comp nil? val)) (select-keys sh [:entry :fair0 :strong0? :lead])))
         shape (cond-> [ps ts (sort fair) kind within? strong? :region :st]
                 opts (conj (-> opts (update :entry #(sort-by str %)) (update :fair0 sort)
                                (update :lead #(some-> % (update :fair sort))))))
         G (system-name pname shape)]
-    (build-system! G (str G ".live") (system-forms G ps ts (set fair) kind within? strong? opts))
+    (build-system! G (str G ".live") (shape-forms (assoc opts :G G :ps ps :ts ts :fair (set fair) :kind kind
+                                                         :within? within? :strong? strong?)))
     (assoc (check-live! G (str G ".live") kind strong? opts) :system G)))
+
+(defn spec-system!
+  "shape-system! of the system of property pname: positions ps, transitions ts, fair,
+  the kind, within? and strong?, with no entry route and no SF1."
+  [pname ps ts fair kind within? strong?]
+  (shape-system! pname {:ps ps :ts ts :fair fair :kind kind :within? within? :strong? strong?}))

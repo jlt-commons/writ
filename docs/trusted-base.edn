@@ -86,7 +86,7 @@
   {:path "src/writ/lean/action.clj"
    :sha256 "720df435a258ef5fd5a54279a4c38f9c2317202683a7311ab139cd309f973e5b"}
   {:path "src/writ/lean/action_live.clj"
-   :sha256 "69540981adb79bddc3588494de10c87526472d8d8f1b68c999077420947eea89"}
+   :sha256 "64c821c7f399b1042ff87afc71f7dddafce17953f119769efff2ae159a0cd004"}
   {:path "src/writ/lean/clj_model.clj"
    :sha256 "bf09cc44c3adf0670363bbec038ff1bc6d2c1deb5d6d91e70c85417ca2833148"}
   {:path "src/writ/lean/clj_model/boundary.clj"
@@ -110,7 +110,7 @@
   {:path "src/writ/lean/reachable.clj"
    :sha256 "0ea3bd5b73c7c15088f4d50c435566de99424c661c23b300c1d1c48d79f2f251"}
   {:path "src/writ/lean/temporal.clj"
-   :sha256 "ace06dcdf37196436a29c9d87eef599aefd7878de48b4b41e3573939a66f9ef8"}
+   :sha256 "35ad8c898915ca4ef660df7ffd2a764f11374c103810ef4e7314e3762c82c5d4"}
   {:path "src/writ/loop.clj"
    :sha256 "3a96035a51359c9fa68c539e14bec6741ddcb931f2179779d3ae9dd343333e36"}
   {:path "src/writ/lower.clj"
@@ -248,7 +248,7 @@
   {:path "src/writ/spec/liveness_forms.clj"
    :sha256 "07d1224a0c3e40369a03fbdc57d73810b307be5b5b48cb6487dd9aba10f7eb05"}
   {:path "src/writ/spec/liveness_rank.clj"
-   :sha256 "8748b7577f5749de19fc21476b641aecedf6060e9c0601b011489f5f9315eca4"}
+   :sha256 "c42cb4c869d1ae0ed791aa596bcee835fc8d08f7da827427e55dd213601ab8ae"}
   {:path "src/writ/spec/model_check.clj"
    :sha256 "739097a67eea73d702bd0d76e52a78c82936fcb92bc29d501cf7fb7d708931f6"}
   {:path "src/writ/spec/model_states.clj"
