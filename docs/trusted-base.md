@@ -1138,7 +1138,12 @@ entry, and `:require` is judged on writ's status alone. What a
   record's fields, the elements of a Vec, List, Set or Tuple, a Map's keys
   and values, an Opt's or an Or's value, a data value's fields, and a
   refinement's value, a record-type's included, and the records inside it,
-  and the records a drawn fn returns. The key is most often `:writ.spec/other`, else a keyword, a string or an
+  and the records a drawn fn returns. A law that searches or samples the
+  runs from its values (`no-deadlock?`, `env-takes?`, `pattern-holds?`,
+  `holds-from?`, `holds-on-runs?`) draws none: each start costs a search
+  of its own, up to its budget where the states never end, so a quint
+  state's deadlock law went from one search to a budget per trial. The
+  key is most often `:writ.spec/other`, else a keyword, a string or an
   integer, never one the record names; its value is any value
   (`writ.spec.gen/any-value`), as the kernel's open record has any value
   among its others: a NaN often, the infinities, nil, booleans, the empty

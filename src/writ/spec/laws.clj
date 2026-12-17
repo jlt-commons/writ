@@ -585,6 +585,17 @@
     {:law name :status :tested :trials (:num-tests res) :seed (:seed res)
      :discarded @discards :coverage @counts}))
 
+(def ^:private searching
+  "The fns a law calls to search or sample every run from a state (writ.spec.behaviour-run,
+  .liveness, .behaviour-induction): each start costs a search of its own, its budget's worth
+  where the states never end."
+  '#{no-deadlock? env-takes? pattern-holds? holds-from? holds-on-runs?})
+
+(defn- searches?
+  "Does law body search the runs from its values (searching)?"
+  [body]
+  (boolean (some #(and (symbol? %) (contains? searching (symbol (name %)))) (tree-seq coll? seq body))))
+
 (defn- test-forall-law
   "A universal law, tested on generated values of its variables bs."
   [ctx name bs body {:keys [trials seed max-size]}]
@@ -593,8 +604,10 @@
         discards (atom 0)
         {:keys [atoms hyp-atoms]} (law-atom-parts body vars)
         counts (atom {})
-        ;; a record type is open: its values now and then hold a key it does not name
-        gens (binding [wgen/*other-keys* true] (related-gen bs (:tenv ctx)))
+        ;; a record type is open: its values now and then hold a key it does not name.  Not
+        ;; a law that searches the runs from them: each start other keys make is a search of
+        ;; its own, where one drawn plain is the one start the trials share (writ-c7d.102)
+        gens (binding [wgen/*other-keys* (not (searches? body))] (related-gen bs (:tenv ctx)))
         ;; drawn together, the values come as one vector
         together? (not= (count gens) (count bs))
         st {:atoms atoms :hyp-atoms hyp-atoms :counts counts :discards discards

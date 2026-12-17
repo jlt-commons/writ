@@ -282,7 +282,7 @@
 (deftest the-other-keys-hold-any-value
   ;; writ-c7d.102: the other keys held only small integers, so a law false only when one
   ;; holds a NaN, the drawer's frames, was tested
-  (let [ms (gen/sample (binding [wgen/*other-keys* true] (wgen/type->gen '{:a Int} {})) 1000)
+  (let [ms (gen/sample (binding [wgen/*other-keys* true] (wgen/type->gen '{:a Int} {})) 3000)
         others (mapcat #(dissoc % :a) ms)
         ks (map key others)
         vs (map val others)]
@@ -325,6 +325,12 @@
       (is (contains? kws :sale))
       (is (contains? kws :refunded))
       (is (not-any? kws [:keys :as :else]) (pr-str kws)))))
+
+(deftest a-law-that-searches-runs-draws-no-other-keys
+  ;; each start a search is made from costs a search: lock-few's deadlock law went from one
+  ;; search to its budget's worth per trial, and a CI shard past its hour
+  (is (true? (#'writ.spec.laws/searches? '(writ.spec.behaviour-run/no-deadlock? "s" in 50 nil))))
+  (is (false? (#'writ.spec.laws/searches? '(= (dissoc (nth out 1) :drawer) (dissoc in :drawer))))))
 
 (deftest the-tester-finds-a-nan-among-the-other-keys
   ;; the drawer's frames compared two maps with =, false on Jolt when the order holds a NaN
