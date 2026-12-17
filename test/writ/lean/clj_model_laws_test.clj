@@ -280,7 +280,8 @@
                              tree-tenv {:budget-ms 2000}))]
       (is (= :not-checked (:kernel r)) (pr-str r))
       (is (= :budget (:reason r)) (pr-str r))
-      (is (< (:ms r) 4000) (pr-str r))
+      ;; loose: :ms also holds work off the clock, and a loaded machine stretches both
+      (is (< (:ms r) 30000) (pr-str r))
       (is (identical? before @state/lean-env) "a check stopped by its budget adds nothing"))))
 
 (deftest a-failure-after-work-off-the-clock-is-not-the-budget

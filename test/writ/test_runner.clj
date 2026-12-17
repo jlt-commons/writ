@@ -101,6 +101,13 @@
       (:tasks (nth parts i)))
     (vec (sort-by (comp - task-seconds) tasks))))
 
+(defn- child-env
+  "The environment of a spread test process: env with JOLT_STACK_LIMIT at 1g unless env sets
+  it. Jolt's default is 80% of the heap ceiling, and a runaway recursion takes minutes and
+  most of the machine's memory to reach it (writ-83t)."
+  [env]
+  (merge {"JOLT_STACK_LIMIT" "1g"} env))
+
 (defn- run-spread
   "Each task in a jolt process of its own, jobs at a time, the slow ones
   first; a task's output is printed whole when it fails."
@@ -121,7 +128,8 @@
                    (when (< k (count tasks))
                      (let [task (nth tasks k)
                            t0 (System/currentTimeMillis)
-                           {:keys [out err exit]} (apply sh/sh (or (System/getenv "JOLT") "jolt") "-M:test" "--run" task)
+                           {:keys [out err exit]} (apply sh/sh (or (System/getenv "JOLT") "jolt") "-M:test" "--run"
+                                                         (concat task [:env (child-env (into {} (System/getenv)))]))
                            line (last (filter #(str/starts-with? % "WRIT-RESULT ") (str/split-lines (str out))))
                            c (when line (read-string (subs line (count "WRIT-RESULT "))))
                            ok? (and c (zero? exit) (zero? (+ (:fail c) (:error c))))]

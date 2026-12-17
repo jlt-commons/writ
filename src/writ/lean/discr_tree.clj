@@ -375,10 +375,19 @@
 ;; Trie insertion
 ;; ============================================================
 
+(def ^:dynamic *steps*
+  "nil, or a volatile counting the trie's work: a node visited by trie-insert, a job popped by
+  lookup-simp-tree. Tests bind it to check how work scales without timing it."
+  nil)
+
+(defmacro ^:private step! []
+  `(when-let [s# *steps*] (vswap! s# inc)))
+
 (defn trie-insert
   "trie with value inserted at the path keys."
   [trie keys value]
   (letfn [(insert [node ks]
+            (step!)
             (if (empty? ks)
               (update node :values (fnil conj []) value)
               (let [k (first ks) child (get-in node [:children k] empty-trie)]
@@ -572,7 +581,8 @@
    (do
      (loop [jobs [[tree [[expr true]]]] result []]
        (if-let [[trie todo] (peek jobs)]
-         (let [jobs (pop jobs)]
+         (let [jobs (pop jobs)
+               _ (step!)]
            (if (empty? todo)
              (recur jobs (into result (:values trie)))
              (let [children (:children trie)

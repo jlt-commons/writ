@@ -19,7 +19,7 @@ permissions:
 
 # Same pin as ci.yml, for the same reasons.
 env:
-  JOLT_VERSION: v0.8.34
+  JOLT_VERSION: v0.8.35
 
 jobs:
   notes:
