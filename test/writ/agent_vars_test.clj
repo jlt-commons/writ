@@ -98,7 +98,8 @@
 (deftest the-agents-uses-are-checked
   (testing "an agent declared without its actions"
     (is (some #(re-find #"`jar` holds an agent: give its shape as \(Agent T" %)
-              (bvars/declaration-errors nil (get @spec/registry (load-spec '(graph tip-step {:ok :done}) '(vars {jar Nat, seen Nat})))))))
+              (let [s (load-spec '(graph tip-step {:ok :done}) '(vars {jar Nat, seen Nat}))]
+                (bvars/declaration-errors nil (get @spec/registry s))))))
   (testing "a step that reads the agent after sending to it is no single move"
     (is (some #(re-find #"step `peek-after` is no single move over agent `jar`: it reads the agent after it sends to it" %)
               (errors (load-spec '(graph peek-after {:ok :done}) '(vars {jar (Agent Int {+ [Int]}), seen Nat}))))))
