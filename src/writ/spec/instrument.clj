@@ -14,7 +14,8 @@
             [writ.spec.calls :refer [call-graph]]
             [writ.spec.graph :refer [arg-var]]
             [writ.spec.fit :refer [type-env-of]]
-            [writ.spec.plan :refer [sig-str]]))
+            [writ.spec.plan :refer [sig-str]]
+            [writ.spec.wraps :as wraps]))
 
 (declare broken-rule)
 
@@ -139,6 +140,13 @@
 ;; --- instrument --------------------------------------------------------------
 
 (def ^:private originals (atom {}))
+
+(defn- wrap-var!
+  "Put wrapper w in var v's place, noting the fn it held (writ.spec.wraps too)."
+  [v w]
+  (swap! originals assoc v @v)
+  (wraps/noted! v w @v)
+  (alter-var-root v (constantly w)))
 
 (defn- arg-names [v n]
   (let [al (first (filter #(= n (count (take-while (fn [p] (not= '& p)) %)))
@@ -473,8 +481,7 @@
                              (checked nm f sig tenv (arg-names v (count (:params sig)))
                                       {:requires (compile (:requires c))
                                        :ensures (compile (:ensures c))})))]
-                 (swap! originals assoc v f)
-                 (alter-var-root v (constantly
+                 (wrap-var! v
                                      (if (contains? by-n nil)
                                        (one (get by-n nil))
                                        ;; an arity per ann, picked by the
@@ -482,27 +489,26 @@
                                        ;; as it is
                                        (let [arities (update-vals by-n one)]
                                          (fn [& args]
-                                           (apply (get arities (count args) f) args))))))
+                                           (apply (get arities (count args) f) args)))))
                  v))
              (for [[q sig] assumes
                    :let [v (assumed-var q)]
                    :when (and (var? v) (fn? @v) (not (contains? @originals v)))]
                (let [f @v]
-                 (swap! originals assoc v f)
-                 (alter-var-root v (constantly (checked q f sig tenv (arg-names v (count (:params sig)))
-                                                        {:assumed true
-                                                         :requires (get-in e [:writ.spec/components q :requires])})))
+                 (wrap-var! v (checked q f sig tenv (arg-names v (count (:params sig)))
+                                       {:assumed true
+                                        :requires (get-in e [:writ.spec/components q :requires])}))
                  v))
              (for [[v nm params test pred] recs
                    :when (not (contains? @originals v))]
                (let [f @v]
-                 (swap! originals assoc v f)
-                 (alter-var-root v (constantly (recommended nm params test pred f)))
+                 (wrap-var! v (recommended nm params test pred f))
                  v)))))))
 
 (defn unwrap! [vars]
   (locking originals
     (doseq [v vars :when (contains? @originals v)]
+      (wraps/forgotten! v)
       (alter-var-root v (constantly (get @originals v)))
       (swap! originals dissoc v))))
 

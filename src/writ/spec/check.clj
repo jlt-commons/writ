@@ -403,6 +403,15 @@
                     (re-matches #".+:total" (str name)))]
     (fail! "law `" name "` takes the name of a law writ generates; name it otherwise")))
 
+(declare qualified-prop)
+
+(defn- define-law-fns!
+  "Define the fns the laws of st call that writ makes for them (a law's :defs {sym form}:
+  a model check's obligation of a transition), each form read as the laws are, its names
+  qualified, so that the law runs it and writ's model translates it."
+  [{:keys [laws spec-ns] :as st}]
+  (model-check/define-law-fns! laws spec-ns #(qualified-prop st {:prop %}) #(eval-in spec-ns %)))
+
 (defn- law-env
   "State st with every law a check runs, its deferred termination laws,
   and the names the laws' propositions are read with."
@@ -413,10 +422,11 @@
         _ (validate-law-names! laws)
         _ (reserved-law-names! e (into (vec (:lemmas proof-e)) (:laws e)))
         publics (set (keys (ns-publics (the-ns target))))]
-    (assoc st :refs refs :deferred deferred :laws laws :publics publics
-           :interns (set (keys (ns-interns (the-ns spec-ns))))
-           :proof-own* (proof-own (:ns proof-e))
-           :helpers (spec-helpers spec-ns publics))))
+    (doto (assoc st :refs refs :deferred deferred :laws laws :publics publics
+                 :interns (set (keys (ns-interns (the-ns spec-ns))))
+                 :proof-own* (proof-own (:ns proof-e))
+                 :helpers (spec-helpers spec-ns publics))
+      define-law-fns!)))
 
 (defn- with-check-env
   "State st with what the laws are run in: the types, every law, the
@@ -720,13 +730,17 @@
   "State st with, when opts ask (:kernel), each proved or tested law taken to writ's
   kernel (writ.lean.clj-model.laws, loaded only then): its :kernel entry,
   the report's summary and the evidence a bundle carries."
-  [{:keys [opts results spec-ns tenv timed] :as st}]
+  [{:keys [opts results spec-ns tenv timed e] :as st}]
   (if-let [k (:kernel opts)]
     (let [kopts (if (map? k) k {})
-          {:keys [results evidence]}
+          ;; a model check's certificates, which the kernel builds over the laws' theorems,
+          ;; a transition's block template read as the laws are
+          certs (model-check/kernel-certificates spec-ns e #(qualified-prop st {:prop %}))
+          {:keys [results evidence certificates]}
           (timed :kernel #((requiring-resolve 'writ.lean.clj-model.laws/check-laws)
-                           spec-ns results tenv kopts))]
-      (assoc st :results results :kernel-evidence evidence
+                           spec-ns results tenv
+                           (cond-> kopts (seq certs) (assoc :writ.lean.clj-model.laws/certificates certs))))]
+      (assoc st :results results :kernel-evidence evidence :kernel-certificates certificates
              :kernel-summary ((requiring-resolve 'writ.lean.clj-model.laws/coverage) results)))
     st))
 
@@ -735,10 +749,11 @@
   to induction, each failing runs law's run, and a summary of each invariant
   (writ.spec.behaviour-induction), the kernel's check of its composition among them when
   opts ask for the kernel."
-  [{:keys [e spec-ns results opts] :as st}]
+  [{:keys [e spec-ns results opts kernel-certificates] :as st}]
   (let [st (cond
              (and (model-check/declared? e) (seq (induction/invariants e)))
-             (let [{:keys [summaries] :as mc} (model-check/results-with spec-ns e results opts)]
+             (let [{:keys [summaries] :as mc} (model-check/results-with spec-ns e results
+                                                                       (assoc opts ::model-check/kernel kernel-certificates))]
                (assoc st :invariant-results summaries :model-check (dissoc mc :summaries)))
              (seq (induction/invariants e))
              (let [{:keys [results summaries]} (induction/results-with spec-ns e results opts)]

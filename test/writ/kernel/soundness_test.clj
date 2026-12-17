@@ -16,6 +16,9 @@
   to 2^(2^20) (bignum work too slow on Chez); a literal past 128 MiB at inference is checked through
   check-nat-size! with a small bound rather than built."
   (:require [clojure.test :refer [deftest is testing]]
+            [writ.lean.reachable :as reach]
+            [writ.spec :as spec]
+            [writ.spec-demo.counter-mc-bounded-spec]
             [writ.kernel.env :as env]
             [writ.kernel.export :as export]
             [writ.kernel.expr :as e]
@@ -591,3 +594,47 @@
     (is (nil? (env/lookup env (nm "Bool.Reflects"))))
     (is (rfl-ok? "Nat.div" 1000000000000000000007 1000000000 1000000000000))
     (is (rfl-ok? "Nat.mod" 1000000000000000000007 1000000000 7))))
+
+;; --- a model check's certificate (writ-c7d.31) ----------------------------------------------
+
+(defn- counter-mc-kernel
+  "The kernel's verdict on the bounded counter's invariant, R in blocks of two states (two
+  block laws per transition), with the kernel's certificate built as tamper says:
+  (tamper certificate!) in place of writ.lean.reachable/certificate!."
+  [tamper]
+  (let [sn 'writ.spec-demo.counter-mc-bounded-spec
+        e (get @spec/registry sn)
+        build reach/certificate!]
+    (try (swap! spec/registry update-in [sn :behaviour-model-checks]
+                (fn [cs] (conj (vec (butlast cs)) (assoc (last cs) :chunk 2))))
+         (with-redefs [reach/certificate! (tamper build)]
+           (:kernel (first (:invariants (spec/check sn {:seed 1 :adequacy false :kernel {}})))))
+         (finally (swap! spec/registry assoc sn e)))))
+
+(defn- blocks-at
+  "The index of each obligation of hyps its laws discharge block by block."
+  [hyps]
+  (vec (keep-indexed (fn [j parts] (when (some :pred parts) j)) hyps)))
+
+(deftest a-certificate-is-refused-without-each-block-law-for-its-own-obligation
+  (testing "as built, the kernel checks it"
+    (is (= :kernel-checked (:status (counter-mc-kernel identity)))))
+  (testing "a block law dropped: its block is not covered"
+    (is (= :not-checked
+           (:status (counter-mc-kernel
+                      (fn [build] (fn [G ps ts hyps]
+                                    (let [j (first (blocks-at hyps))]
+                                      (build G ps ts (update-in hyps [j 0 :theorems] (comp vec rest))))))))))
+  (testing "a transition's laws given for another's obligation"
+    (is (= :not-checked
+           (:status (counter-mc-kernel
+                      (fn [build] (fn [G ps ts hyps]
+                                    (let [[j k] (blocks-at hyps)
+                                          form reach/certificate-form]
+                                      ;; the statement as built, the proof of the obligations swapped
+                                      (with-redefs [reach/certificate-form
+                                                    (fn [G ps ts hyps]
+                                                      (let [swapped (assoc hyps j (hyps k) k (hyps j))]
+                                                        (concat (butlast (form G ps ts hyps)) [(last (form G ps ts swapped))])))]
+                                        (build G ps ts hyps)))))))))))
+)

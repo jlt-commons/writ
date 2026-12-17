@@ -232,13 +232,39 @@ The manifest covers these parts of an end-to-end code claim:
   `CljM.lit.<sha256>`, that every law reads (`writ.lean.clj-model.literal`,
   pinned: it writes the value's `CljM.V` term directly, which must be the
   term `encode` elaborates to; `clj_model_literal_test` checks the two are
-  definitionally equal). The law for block i of a transition states that R
-  has nb blocks (`count-form`) and ranges over `(range (count block))`, so
-  the kernel checks that the law covers its whole block and that R has nb
-  of them. What stays in Clojure: that a transition has one law for each
-  block 0 .. nb-1 (`model-check/coverage-problems`, `model-states/covers?`),
-  and that each law is the obligation its theorem stands for in `holds%`
-  (the law/hypothesis link, as before). Membership is Clojure's `=` as the
+  definitionally equal). A transition's obligation over R is one fn of
+  [n i] (`model-states/obligation`): R has n blocks (`count-form`), and the
+  obligation holds of each state of block i, read with `(range (count
+  block))`. `writ.spec.check` defines it (`define-law-fns!`, the form
+  qualified as a law's prop is) as a var of `writ.spec.model-states.ob`
+  whose source `writ.lean.clj-model.callees` reads off the var's
+  `::callees/source`, so the kernel translates it once, and the law for
+  block i is the call `(o n i)` (in a spec with vars, the fn's body at n and
+  i, as the kernel reads the vars' state in a law's own body). Each law
+  carries the fn as its `:template`. The kernel then builds, in the
+  session where it checked the laws (`writ.lean.clj-model.laws/check-laws`,
+  `certificate-of`), the theorem `G.mc` (`writ.lean.reachable/certificate!`):
+  for every theory, if each obligation Cⱼ of G is discharged by what its
+  laws state (Dⱼ → Cⱼ), G's assumptions hold. Dⱼ for a transition's blocks
+  is `∀ i < n, P i`, P i the conformance of the template, defined as the
+  model `G.chkⱼ`, at n and i, proved from the block laws' own theorems
+  (`Writ.MC.forall_lt_succ`, a cast the kernel checks without evaluating the
+  law again); for any other law, its theorem's statement. So the kernel now
+  checks what Clojure did: that a transition has a law for each block 0 ..
+  n-1 (each of which says R has n blocks), and that the laws discharging an
+  obligation are its own (`model-check/coverage-problems` only decides
+  writ's verdict without the kernel). `G.mc` and `G.holds` go into the
+  kernel evidence's export with the laws' theorems. What stays trusted is
+  that the template is transition j's obligation and that its laws discharge
+  Cⱼ (the hypotheses Dⱼ → Cⱼ, `model-check/kernel-certificates` pairing each
+  transition with its laws), the same link as #104's `obligation-prop`; and
+  `model-check/kernel-verdict` reads the certificate's result by invariant.
+  `writ.spec.model-search/code-of`, which keys a check's search on the
+  target's code, reads through the wrappers `writ.spec.instrument` puts in
+  the target's vars (`writ.spec.wraps`, pinned), so a check searches once
+  however often it wraps; a fn redefined is a new value, wrapped or not,
+  and `writ.spec.liveness/same-code?` reads the fns it is given the same
+  way. Membership is Clojure's `=` as the
   CljM model has it: the block laws test it with `model-states/same?`,
   which the translator models as `CljM.eqS`, `CljM.eq` with a structural
   fast path (`CljM.ident`, true only for the same term with no double and
