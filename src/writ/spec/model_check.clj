@@ -41,6 +41,7 @@
             [writ.spec.behaviour-induction :as ind]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.behaviour-vars :as bvars]
+            [writ.spec.check-scope :as scope]
             [writ.spec.model-search :as ms]
             [writ.spec.model-states :as ss]
             [writ.trace :as trace]))
@@ -96,7 +97,11 @@
 
 ;; --- the search, once per spec --------------------------------------------------------------
 
-(def ^:private searched (atom {}))
+(def ^:private searched
+  ;; outside a check; a check keeps its searches in its own scope (writ.spec.check-scope)
+  (atom {}))
+
+(defn- searches [] (or (scope/cache ::searched {}) searched))
 
 (defn search
   "The search of spec-ns's spec e for its model check: the state graph, stopped at the first
@@ -107,7 +112,8 @@
   (let [o (options e)
         k [(symbol spec-ns) o (ind/invariants e) (:behaviour-graph e) (:behaviour-ons e)]
         code (ms/code-of (:target e))
-        [code' g] (get @searched k)]
+        cache (searches)
+        [code' g] (get @cache k)]
     (if (and g (= code code'))
       g
       (let [r (try (ms/explore spec-ns (assoc (select-keys o [:inputs :max-steps :max-states])
@@ -116,7 +122,7 @@
                    (catch clojure.lang.ExceptionInfo x
                      (if (::ms/refused (ex-data x)) {:refused (ex-message x)} (throw x))))]
         ;; one search per spec: the last code's
-        (swap! searched assoc k [code r])
+        (swap! cache assoc k [code r])
         r))))
 
 (defn bound
@@ -141,18 +147,20 @@
   ;; (writ.spec.model-states/shared) is interned once however often the certificate is stated
   (atom ()))
 
+(defn- reach-cache [] (or (scope/cache ::reach-sets ()) reach-sets))
+
 (defn r-at
   "R at position p of g: the states there in blocks of `chunk` (model-states), without, when
   drop?, those whose vars are as they start (vs0; J at the first step takes them in by the
   vars alone).  {:R sym :nb blocks :states [st ..] :index {state-id [block k]}}."
   [e g p chunk drop? vs0]
   (let [k [p chunk drop? vs0]]
-    (or (some (fn [[g' k' r]] (when (and (identical? g g') (= k k')) r)) @reach-sets)
+    (or (some (fn [[g' k' r]] (when (and (identical? g g') (= k k')) r)) @(reach-cache))
         (let [sts (filterv #(and (= p (:step %)) (not (and drop? (= vs0 (:vars %))))) (:states g))
               rv (ss/blocks chunk (map #(as-r e %) sts))
               r {:R (ss/shared rv) :nb (count rv) :states sts
                  :index (into {} (map-indexed (fn [i st] [(:id st) [(quot i chunk) (rem i chunk)]]) sts))}]
-          (swap! reach-sets #(take 32 (cons [g k r] %)))
+          (swap! (reach-cache) #(take 32 (cons [g k r] %)))
           r))))
 
 (defn member-pred

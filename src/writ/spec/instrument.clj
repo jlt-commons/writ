@@ -447,60 +447,64 @@
           {} anns))
 
 (defn wrap!
-  "Wrap signed and recommended fns not already wrapped; returns newly wrapped vars."
+  "Wrap signed and recommended fns not already wrapped; returns newly wrapped vars.
+  One wrap! or unwrap! at a time: two checks wrapping one var at once would each find
+  it unwrapped, and the second would note the first's wrapper as the original fn."
   [{:keys [target anns assumes] :as e}]
   (let [tenv (type-env-of e (:writ.spec/ns e))
         recs (vec (recommended-vars e))]
-    (vec (concat
-           (for [[nm by-n] (signed-vars e anns)
-                 :let [v (ns-resolve (the-ns target) nm)]
-                 :when (and v (not (contains? @originals v)))]
-             (let [f @v
-                   ;; an ann's :requires and :ensures, read as the spec reads a
-                   ;; law: its names are the target's fns, then the spec's own
-                   compile (fn [form]
-                             (when form
-                               (let [q (qualify form (set (second form)) (set (keys (ns-publics (the-ns target))))
-                                                (set (keys (ns-interns (the-ns (:writ.spec/ns e))))) target (:writ.spec/ns e))]
-                                 {:test (nth form 2)
-                                  :f (let [g (eval-in (:writ.spec/ns e) q)]
-                                       #(apply g %))})))
-                   one (fn [[k sig]]
-                         (let [c (get (:contracts e) k)]
-                           (checked nm f sig tenv (arg-names v (count (:params sig)))
-                                    {:requires (compile (:requires c))
-                                     :ensures (compile (:ensures c))})))]
-               (swap! originals assoc v f)
-               (alter-var-root v (constantly
-                                   (if (contains? by-n nil)
-                                     (one (get by-n nil))
-                                     ;; an arity per ann, picked by the
-                                     ;; argument count; an unsigned one runs
-                                     ;; as it is
-                                     (let [arities (update-vals by-n one)]
-                                       (fn [& args]
-                                         (apply (get arities (count args) f) args))))))
-               v))
-           (for [[q sig] assumes
-                 :let [v (assumed-var q)]
-                 :when (and (var? v) (fn? @v) (not (contains? @originals v)))]
-             (let [f @v]
-               (swap! originals assoc v f)
-               (alter-var-root v (constantly (checked q f sig tenv (arg-names v (count (:params sig)))
-                                                      {:assumed true
-                                                       :requires (get-in e [:writ.spec/components q :requires])})))
-               v))
-           (for [[v nm params test pred] recs
-                 :when (not (contains? @originals v))]
-             (let [f @v]
-               (swap! originals assoc v f)
-               (alter-var-root v (constantly (recommended nm params test pred f)))
-               v))))))
+    (locking originals
+      (vec (concat
+             (for [[nm by-n] (signed-vars e anns)
+                   :let [v (ns-resolve (the-ns target) nm)]
+                   :when (and v (not (contains? @originals v)))]
+               (let [f @v
+                     ;; an ann's :requires and :ensures, read as the spec reads a
+                     ;; law: its names are the target's fns, then the spec's own
+                     compile (fn [form]
+                               (when form
+                                 (let [q (qualify form (set (second form)) (set (keys (ns-publics (the-ns target))))
+                                                  (set (keys (ns-interns (the-ns (:writ.spec/ns e))))) target (:writ.spec/ns e))]
+                                   {:test (nth form 2)
+                                    :f (let [g (eval-in (:writ.spec/ns e) q)]
+                                         #(apply g %))})))
+                     one (fn [[k sig]]
+                           (let [c (get (:contracts e) k)]
+                             (checked nm f sig tenv (arg-names v (count (:params sig)))
+                                      {:requires (compile (:requires c))
+                                       :ensures (compile (:ensures c))})))]
+                 (swap! originals assoc v f)
+                 (alter-var-root v (constantly
+                                     (if (contains? by-n nil)
+                                       (one (get by-n nil))
+                                       ;; an arity per ann, picked by the
+                                       ;; argument count; an unsigned one runs
+                                       ;; as it is
+                                       (let [arities (update-vals by-n one)]
+                                         (fn [& args]
+                                           (apply (get arities (count args) f) args))))))
+                 v))
+             (for [[q sig] assumes
+                   :let [v (assumed-var q)]
+                   :when (and (var? v) (fn? @v) (not (contains? @originals v)))]
+               (let [f @v]
+                 (swap! originals assoc v f)
+                 (alter-var-root v (constantly (checked q f sig tenv (arg-names v (count (:params sig)))
+                                                        {:assumed true
+                                                         :requires (get-in e [:writ.spec/components q :requires])})))
+                 v))
+             (for [[v nm params test pred] recs
+                   :when (not (contains? @originals v))]
+               (let [f @v]
+                 (swap! originals assoc v f)
+                 (alter-var-root v (constantly (recommended nm params test pred f)))
+                 v)))))))
 
 (defn unwrap! [vars]
-  (doseq [v vars :when (contains? @originals v)]
-    (alter-var-root v (constantly (get @originals v)))
-    (swap! originals dissoc v)))
+  (locking originals
+    (doseq [v vars :when (contains? @originals v)]
+      (alter-var-root v (constantly (get @originals v)))
+      (swap! originals dissoc v))))
 
 (defn instrument
   "Wrap every fn the spec signs with runtime checks and every helper with a

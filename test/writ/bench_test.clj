@@ -80,3 +80,36 @@
         total (first (filter #(clojure.string/starts-with? % "total") (clojure.string/split-lines t)))]
     (is (= ["total" "1" "2" "1" "1" "0" "0" "1" "0" "0" "0" "0" "0"]
            (clojure.string/split total #"\s+")))))
+
+(deftest a-check-that-wraps-a-shared-library-fn-runs-alone
+  ;; tally-spec assumes clojure.core/frequencies, so its check wraps that var for every
+  ;; thread while it runs; spend's code calls frequencies on keywords, which the wrapper
+  ;; refuses.  The two specs touch no namespace of their own in common, so only knowing
+  ;; that clojure.core is shared keeps them apart.  The stubbed checks force the overlap a
+  ;; run would allow: spend's waits until tally's has started, and tally's until spend's
+  ;; is done, so any schedule running them at once is seen.
+  (let [running (atom #{})
+        overlapped (atom false)
+        tally-started (promise)
+        spend-done (promise)
+        stub (fn [s _]
+               (swap! running conj s)
+               (if (= s 'writ.spec-demo.tally-spec)
+                 (do (deliver tally-started true) (deref spend-done 2000 nil))
+                 (do (deref tally-started 2000 nil)
+                     (when (contains? @running 'writ.spec-demo.tally-spec) (reset! overlapped true))
+                     (deliver spend-done true)))
+               (swap! running disj s)
+               [{:spec s}])]
+    (with-redefs [writ.bench/spec-rows stub]
+      (let [rows (bench/run '[writ.spec-demo.tally-spec writ.spec-demo.spend-spec] {:jobs 2})]
+        (is (= '[writ.spec-demo.tally-spec writ.spec-demo.spend-spec] (map :spec rows)))
+        (is (false? @overlapped))))))
+
+(deftest a-check-wraps-the-library-fns-its-prelude-signs
+  ;; fx-spec's code calls clojure.string fns the prelude signs, so its check wraps them,
+  ;; though the spec assumes none of them itself
+  (require 'writ.spec-demo.fx-spec 'writ.spec-demo.tally-spec 'writ.spec-demo.index-spec)
+  (is (#'writ.bench/wraps-shared? 'writ.spec-demo.fx-spec))
+  (is (#'writ.bench/wraps-shared? 'writ.spec-demo.tally-spec))
+  (is (not (#'writ.bench/wraps-shared? 'writ.spec-demo.index-spec))))

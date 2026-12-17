@@ -127,3 +127,10 @@
       (is (some #(re-find #"started from the :inputs given" %) (:capped s))))
     (testing "the first state's membership is one-sided by design, and not reported"
       (is (not (re-find #"model:mutex:init`: " (:message r)))))))
+
+(deftest a-check-keeps-no-search-once-it-returns
+  ;; a bench checks hundreds of specs in one process: a graph kept per spec adds up
+  (let [held #(count @@#'mc/searched)
+        before (held)]
+    (check 'writ.spec-demo.counter-mc-spec)
+    (is (= before (held)))))

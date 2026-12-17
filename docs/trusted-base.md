@@ -20,6 +20,9 @@ The manifest covers these parts of an end-to-end code claim:
   `writ.spec`, and `writ.proposition`. The laws a family, an `inverse` or a
   `fails` stands for are built in `writ.family`, and the brand rule of the
   static check is `writ.brand`.
+  `writ.spec.instrument/wrap!` and `unwrap!` run one at a time, so two
+  checks that wrap one var at once cannot take each other's wrapper for the
+  original fn and leave it installed after both have finished.
   Deferred recursive-call collection and proposition rendering live in
   `writ.termination`; generated termination laws use the ordinary checked proof
   and replay path.
@@ -142,6 +145,10 @@ The manifest covers these parts of an end-to-end code claim:
   build (`eval-forms!` there and in `writ.lean.clj-model`, through
   `writ.lean.core/atomically`): when one fails none is kept, so a theorem
   is never checked against a system left half built by an earlier attempt.
+  The namespace `eval-forms!` evaluates them in is made and set up once
+  (`writ.lean.state/prepared-ns`): a thread that asks for it while another
+  is still setting it up waits, rather than evaluating forms where its
+  aliases do not yet resolve.
   The session the kernel checks laws in (`writ.lean.clj-model.laws/
   ensure-session!`) is built the same way: the model, its codecs and the
   lemma library go in together or not at all, so a failed install is never
@@ -298,6 +305,9 @@ The manifest covers these parts of an end-to-end code claim:
   (`:code`, the target's vars by identity; `writ.spec.model-check/search`
   searches again when they differ). A graph of other code, or a partial
   one taken as complete, would let a search law hold of a run it never saw.
+  A check keeps its searches, the model check's graph and the temporal
+  verdicts, in a scope of its own (`writ.spec.check-scope`), dropped when it
+  returns; only a search made outside any check is kept for the process.
   `writ.spec.action-live-model` builds its graph over the model check's
   states by the same `writ.spec.liveness/model-graph`, which keeps every
   move of the search; it read the graph's `:edges`, one per pair of

@@ -27,7 +27,8 @@
   (:refer-clojure :exclude [compare])
   (:require [clojure.string :as str]
             [jolt.fs :as fs]
-            [writ.spec :as spec]))
+            [writ.spec :as spec]
+            [writ.spec.instrument :as instrument]))
 
 (defn- attempt-name [a] (pr-str (:name a)))
 
@@ -98,6 +99,18 @@
                        (keys (:assumes e)))
                  (mapcat touched (:uses e))))))
 
+(defn- wraps-shared?
+  "Does a check of spec s wrap a fn of clojure's or jolt's, one it assumes or one the
+  prelude signs that its code calls?  The wrapper holds every caller's code to the spec's
+  signature while the check runs, whatever spec that code is another's target of, so no
+  other check may run then: touched leaves those namespaces out, as every check reads them."
+  [s]
+  (let [assumed (keys (:assumes (try (instrument/entry s nil) (catch Throwable _ nil))))]
+    (boolean (some #(and (qualified-symbol? %)
+                         (re-find #"^(clojure|jolt)\." (namespace %))
+                         (var? (instrument/assumed-var %)))
+                   assumed))))
+
 (defn- disjoint-units
   "specs in groups no two of which touch a namespace in common, each in
   the order given: checks in different groups share nothing, and may run
@@ -139,7 +152,9 @@
   each check on one thread.  A check rebinds the fns of the namespaces it
   touches while it runs, so specs that touch one in common go to one
   worker, one after another; the rest share nothing, and the rows are
-  those a run one at a time gives, in the same order.  Only :ms, time on
+  those a run one at a time gives, in the same order.  A check that wraps
+  a fn of clojure's or jolt's, which every check's code may call, runs
+  after the others, alone.  Only :ms, time on
   a busy machine, may differ."
   ([specs] (run specs {}))
   ([specs opts]
@@ -149,11 +164,13 @@
          _ (doseq [s specs] (require s))]
      (if (<= jobs 1)
        (vec (mapcat #(spec-rows % opts) specs))
-       (let [groups (disjoint-units specs)
-             done (in-workers jobs
-                              (fn [ss] (into {} (for [s ss] [s (spec-rows s (assoc opts :parallel false))])))
-                              (sort-by #(- (count %)) groups))
-             by-spec (apply merge done)]
+       (let [check-unit (fn [ss] (into {} (for [s ss] [s (spec-rows s (assoc opts :parallel false))])))
+             ;; a unit with a check that wraps a fn every check reads runs after the others,
+             ;; on its own
+             {alone true together false} (group-by #(boolean (some wraps-shared? %))
+                                                   (disjoint-units specs))
+             done (in-workers jobs check-unit (sort-by #(- (count %)) together))
+             by-spec (apply merge {} (concat done (map check-unit alone)))]
          (vec (mapcat by-spec specs)))))))
 
 (defn- p95 [xs]
