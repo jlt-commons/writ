@@ -13,7 +13,10 @@
 
   With vars a state of R is its value and the vars, and A and the view read the vars
   before the step (the law's binders, or the vars the first step starts with) and after
-  it, as the induction's laws do (writ.spec.action-proof).
+  it, as the induction's laws do (writ.spec.action-proof).  A fork whose branches update
+  the vars, or take events, is its interleavings, as the invariant's certificate has it:
+  R at each position where every branch is, and A and the view there read the branch
+  that moved last (writ.spec.action-proof/focused).
   Without a model check the property's proof is the induction's
   (writ.spec.action-proof)."
   (:require [clojure.string :as str]
@@ -22,6 +25,7 @@
             [writ.spec.behaviour-induction :as ind]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.behaviour-vars :as bvars]
+            [writ.spec.liveness-par :as par]
             [writ.spec.model-check :as mc]
             [writ.spec.model-search :as ms]
             [writ.trace :as trace]))
@@ -35,12 +39,23 @@
 
 (defn- law-name [ctx p tr suffix] (symbol (str (:gname ctx) "#model:temporal:" (:name p) ":" (:id tr) suffix)))
 
+(defn- positions
+  "The positions of e's states (writ.spec.action-proof/positions), a step of a fork of fs
+  replaced by the fork's positions."
+  [e fs]
+  (let [on-branch (set (mapcat #(apply concat (:regions %)) fs))]
+    (into (vec (remove on-branch (ap/positions e))) (mapcat par/positions-of fs))))
+
 (defn certificate
   "The laws of action property p's certificate from graph g: {:transitions [{:tr :nb
   :laws [..]} | {:tr :unstated why}]}.  For transition tr, R at each position, and at
   tr's target the step from `in` meeting [A]_v too."
-  [{:keys [e] :as ctx} p g]
+  [{:keys [e] :as ctx} p g0]
   (let [first-step (ffirst (:behaviour-graph e))
+        ;; a fork whose branches update the vars, or take events, as its interleavings
+        ;; (writ.spec.model-check/par-forks): R at its positions, every branch's value
+        fs (mc/par-forks ctx)
+        g (mc/lifted g0 fs)
         vs0 (ms/initial-vars e)
         chunk (or (:chunk (mc/options e)) mc/default-chunk)
         at (fn [pos drop?] (mc/r-at e g pos chunk drop? vs0))
@@ -63,8 +78,9 @@
                    :prop prop :explain explain :certificate true})
            :where (fn [tr] (str "from each state the search reached at `" (:from tr) "`, the transition " (:id tr)
                                 " must reach one it reached too, by a step that meets `" (:name p) "`, " (pr-str (:form p))))}]
-    {:transitions
-     (vec (for [tr (ind/transitions ctx)
+    {:positions (positions e fs)
+     :transitions
+     (vec (for [tr (mc/transitions-of ctx fs)
                 :let [why (or (mc/unstated ctx first-step tr)
                               (when (= :agent (:kind tr))
                                 (str "agent `" (:agent tr) "` runs its actions between the steps, which an action"
@@ -137,7 +153,7 @@
                      [(str "the search started from the :inputs given, not from every input of the first step `"
                            (ffirst (:behaviour-graph e)) "`")])))
         kernel (when (and c (empty? why) (not bad))
-                 (ap/kernel-system e p {:ps (ap/positions e) :ts (mapv #(select-keys (:tr %) [:from :to]) (:transitions c))
+                 (ap/kernel-system e p {:ps (:positions c) :ts (mapv #(select-keys (:tr %) [:from :to]) (:transitions c))
                                         :whole? (nil? (get-in p [:formula :keep]))}
                                    (:kernel-opts ctx)))
         reasons (cond-> why

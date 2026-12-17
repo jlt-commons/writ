@@ -25,7 +25,9 @@
             [writ.spec-demo.quint-token-alone-spec]
             [writ.spec-demo.inv-route-spec]
             [writ.spec-demo.inv-route-extra-spec]
-            [writ.spec-demo.inv-route-vars-spec]))
+            [writ.spec-demo.inv-route-vars-spec]
+            [writ.spec-demo.pair-split-ind-spec]
+            [writ.spec-demo.shared-crossing-spec]))
 
 (def ^:private n (atom 0))
 
@@ -222,3 +224,22 @@
       (is (= :unproved (:verdict s)))
       (is (re-find #"`go` updates `total` outside the steps" (str/join (:unstated s))))
       (is (= :unproved (:verdict (first (:summaries (ind/results-with 'writ.spec-demo.inv-route-vars-spec e proved {})))))))))
+
+(deftest a-fork-whose-branches-update-the-vars-is-not-read-branch-by-branch
+  ;; each transition keeps a-untouched on its own, but left may run before right-again is
+  ;; reached: the induction does not state the interleavings, so it is unproved, not proved
+  ;; (the fork's target was read wrongly, so such a fork was taken as pure)
+  (let [r (spec/check 'writ.spec-demo.pair-split-ind-spec {:seed 1 :adequacy false})
+        s (summary r 'a-untouched)]
+    (is (= :unproved (:verdict s)) (:text s))
+    (is (some #(re-find #"not stated of the interleavings" %) (:unstated s)))))
+
+(deftest a-nested-spec-that-shares-a-var-is-not-taken-to-keep-it
+  ;; writ-c7d.12: the light updates the counter the crossing declares, under its own name;
+  ;; its interface says nothing of it, so its transition is unstated, not taken as keeping it
+  (let [r (spec/check 'writ.spec-demo.shared-crossing-spec {:seed 1 :adequacy false})
+        e (get @spec/registry 'writ.spec-demo.shared-crossing-spec)
+        ctx (assoc (bh/law-ctx e) :spec-ns 'writ.spec-demo.shared-crossing-spec)
+        tr (first (filter #(= :nested (:kind %)) (ind/transitions ctx)))]
+    (is (not= :proved (:verdict (summary r 'untouched))))
+    (is (re-find #"var `seen` holds a reference this spec's vars hold" (str (ind/why-unstated ctx tr))))))

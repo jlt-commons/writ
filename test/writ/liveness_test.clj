@@ -25,7 +25,10 @@
             writ.spec-demo.split-tally-live-spec
             writ.spec-demo.split-tally-rank-spec
             writ.spec-demo.crossing-live-spec
-            writ.spec-demo.crossing-rank-spec))
+            writ.spec-demo.crossing-rank-spec
+            writ.spec-demo.pair-bump-rank-spec
+            writ.spec-demo.crossing-tally-rank-spec
+            writ.spec-demo.pair-ack-mc-spec))
 
 (use-fixtures :once core-support/isolated-session)
 
@@ -260,3 +263,26 @@
       (let [t (temporal r 'through-the-light)]
         (is (not= :proved (:verdict t)))
         (is (re-find #"whose runs its interface does not say end" (:text t)))))))
+
+(deftest a-rank-over-a-fork-whose-branches-share-a-var
+  ;; writ-c7d.83: the branches' steps set and read the vars as they run, each order a path
+  (let [r (check 'writ.spec-demo.pair-bump-rank-spec {:kernel {}})
+        t (temporal r 'finishes)]
+    (is (= :proved (:verdict t)) (:text t))
+    (is (= :kernel-checked (get-in t [:kernel :status])) (:text t))
+    (testing "its region's invariant is the model checker's, over the same interleavings"
+      (is (= :proved (:verdict (first (:invariants r))))))))
+
+(deftest a-rank-through-a-nested-spec-in-a-spec-with-vars
+  ;; writ-c7d.12: the light's code touches none of the crossing's vars, so its transition
+  ;; keeps them
+  (let [t (temporal (check 'writ.spec-demo.crossing-tally-rank-spec {:kernel {}}) 'goes-across)]
+    (is (= :proved (:verdict t)) (:text t))))
+
+(deftest a-rank-over-an-event-at-a-branch's-step
+  ;; writ-c7d.83: the event is a transition of its branch from each position of the fork;
+  ;; the steps after it are sampled, so the rank is tested only
+  (let [t (temporal (check 'writ.spec-demo.pair-ack-mc-spec) 'finishes)]
+    (is (= :tested (:verdict t)) (:text t))
+    (is (some #(re-find #"waiting\+compute_\d\.waiting:ack" (str (:law %))) (:obligations t)))
+    (is (some #(re-find #"routing law pair-ack:acked is tested" %) (:reasons t)) (:text t))))

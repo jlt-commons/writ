@@ -98,3 +98,17 @@
                 (some (fn [[_ t]] (and (bgraph/fork? t) (= 'any (first t)) (> (count (rest t)) 4)))
                       (mapcat second (:behaviour-graph e)))
                 "an `any` races more than 4 steps")}))
+
+(defn join-hops
+  "The hops through join j that give outcome o, hop the hop of a step's outcome: one per
+  choice of a path along each branch (branch-paths, at most max-paths and one), each
+  {:from j :o o :join true :fork-from s :fork-hop h :branches [[path step] ..] :test
+  :value}."
+  [e hop j o max-paths]
+  (when-let [{:keys [from branches] fo :o} (bgraph/fork-of e j)]
+    (let [{:keys [test value]} (join-outcome e hop j o)
+          per (for [[b m] branches] (map #(vector % m) (branch-paths e hop b m max-paths)))
+          combos (reduce (fn [acc xs] (for [c acc, x xs] (conj c x))) [[]] per)]
+      (for [c (take (inc max-paths) combos)]
+        {:from j :o o :join true :fork-from from :fork-hop (hop from fo)
+         :branches c :test test :value value}))))
