@@ -221,7 +221,16 @@ The manifest covers these parts of an end-to-end code claim:
   run a goal search reports does not hang on the states' hashes. `writ.spec.state-search` is pinned all the same, as
   `writ.spec.liveness` builds its state graph with it (`state-graph`, with
   `:all-moves?`, its moves per state in turn), and a successor it missed
-  would let a broken temporal property pass as tested. The certificate is
+  would let a broken temporal property pass as tested. A search spends
+  heartbeats (`state-search/spend!`: a state explored, a move taken, an
+  event guard tried in `writ.spec.env-run/fire`), from a budget a law's
+  trials share (`writ.spec.laws/test-law`, the check's `:search`
+  option); past it, or past its `:timeout-ms`, the search is `:open` with
+  its `:limit`, never `:holds`, and its caller treats it as it treats a
+  search past `max-states`. `writ.spec.behaviour-run/env-search` keeps no
+  result a budget cut short. `env-run`'s `every-value` sorts the items of
+  a set once per call, and `enabled` builds its result eagerly; neither
+  changes which events or values it gives, or their order. The certificate is
   trusted: it states #104's obligations for the invariant strengthened by
   membership in R (`behaviour-induction/obligation-prop` with
   `:domain-form`, an `every?` over a block of R, or `:vars`, the vars fixed

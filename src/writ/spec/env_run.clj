@@ -88,6 +88,8 @@
   "Event ev at value x with parameters p: {:event :to :with p :value x'},
   or false when its guard does not hold."
   [ev x p]
+  ;; a guard tried is a heartbeat of a search's budget
+  (ss/spend!)
   (if (or (nil? (:when ev)) ((:when ev) x p))
     (cond-> {:event (:event ev) :to (:to ev) :value (if (:by ev) ((:by ev) x p) x)}
       (seq p) (assoc :with p))
@@ -141,22 +143,32 @@
   each: quint's retry threshold, the size it tries every value of."
   nd/retry-threshold)
 
+(defn- items-of
+  "The items of set s, parameter k's, or throws ::open when s is infinite or past
+  max-values.  cache, a volatile map of each set met to its items: a parameter drawn from
+  the same set for each value of the one before it (j from (range n) for each i) has its
+  items counted and sorted once."
+  [cache k s]
+  (or (get @cache s)
+      (let [n (try (nd/cardinality s) (catch Throwable _ nil))]
+        (when-not (and n (<= n max-values))
+          (throw (ex-info (str "parameter " (name k) " is drawn from " (nd/shown s)
+                               (if n (str ", " n " values, more than " max-values) ", an infinite set"))
+                          {::open true})))
+        (let [xs (vec (nd/items s))]
+          (vswap! cache assoc s xs)
+          xs))))
+
 (defn- every-value
   "Each map of params' values at value x, the parameters before them in
   base, or throws ::open when a set is infinite or past max-values."
   ([params] (every-value params nil {}))
   ([params x base]
-   (reduce (fn [accs [k s]]
-             (mapcat (fn [a]
-                       (let [s (at s x a)
-                             n (try (nd/cardinality s) (catch Throwable _ nil))]
-                         (when-not (and n (<= n max-values))
-                           (throw (ex-info (str "parameter " (name k) " is drawn from " (nd/shown s)
-                                                (if n (str ", " n " values, more than " max-values) ", an infinite set"))
-                                           {::open true})))
-                         (for [v (nd/items s)] (assoc a k v))))
+   (let [cache (volatile! {})]
+     (reduce (fn [accs [k s]]
+               (into [] (mapcat (fn [a] (map #(assoc a k %) (items-of cache k (at s x a)))))
                      accs))
-           [base] params)))
+             [base] params))))
 
 (defn- set-vars!
   "Set the vars refs to their values in vs ({:name value})."
@@ -169,6 +181,7 @@
   false when its guard does not hold.  A guard is a view of the state: one that changes a
   var throws."
   [refs vs ev x p]
+  (ss/spend!)
   (set-vars! refs vs)
   (let [ok (or (nil? (:when ev)) ((:when ev) x p))]
     (when (not= vs (vars/values-of refs))
@@ -187,13 +200,16 @@
   effect run, and put back after; each event comes with :vars, the vars as its :by left
   them (as they were, without one)."
   ([gs x]
-   (for [{:keys [with events]} gs
-         sp (every-value with x {})
-         ev events
-         p (every-value (:with ev) x sp)
-         :let [f (fire ev x p)]
-         :when f]
-     f))
+   ;; reduced, not a lazy for: a state of a ring of n nodes tries n*n parameters
+   (persistent!
+     (reduce (fn [out {:keys [with events]}]
+               (reduce (fn [out sp]
+                         (reduce (fn [out ev]
+                                   (reduce (fn [out p] (if-let [f (fire ev x p)] (conj! out f) out))
+                                           out (every-value (:with ev) x sp)))
+                                 out events))
+                       out (every-value with x {})))
+             (transient []) gs)))
   ([gs x refs vs]
    (if (empty? refs)
      (map #(assoc % :vars vs) (enabled gs x))

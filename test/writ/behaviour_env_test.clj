@@ -14,6 +14,7 @@
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.recorded :as recorded]
+            [writ.spec.state-search :as ss]
             [writ.spec.surface :refer [registry]]
             [writ.trace :as trace]
             [writ.spec-demo.courier-spec]
@@ -186,6 +187,14 @@
     (is (not (:ok r)))
     (is (str/includes? (:message r) "ticker#deadlock") (:message r))
     (is (str/includes? (:message r) "deadlocked at `wait`") (:message r))))
+
+(deftest a-search-its-budget-cut-short-is-open-and-not-kept
+  ;; depth 23, which no other test searches with, so no search is kept from before
+  (let [r (ss/with-budget {:max-heartbeats 1} #(brun/env-search "writ.spec-demo.ticker-spec" {} 23 nil {}))]
+    (is (= :open (:verdict r)))
+    (is (= :heartbeats (:limit r))))
+  (testing "the next search of the same input has a budget of its own: the open one was not kept"
+    (is (= 'wait (:deadlock (brun/env-search "writ.spec-demo.ticker-spec" {} 23 nil {}))))))
 
 (deftest one-of-an-empty-set-is-a-disabled-event
   ;; quint evaluator/fixtures/oneOf_empty_test.qnt, simulator_tests.rs

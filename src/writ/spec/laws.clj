@@ -8,6 +8,7 @@
             [clojure.test.check.properties :as prop]
             [writ.spec.prop :refer [head? plain quant? refinement]]
             [writ.spec.gen :as wgen :refer [type->gen]]
+            [writ.spec.state-search :as ss]
             [writ.spec.surface :refer [registry]]
             [writ.spec.vars :as sv]))
 
@@ -605,7 +606,15 @@
                             :seed seed :max-size max-size)]
     (forall-outcome ctx* name body vars res st)))
 
+(declare test-law*)
+
 (defn test-law
+  "Law's trials, its searches of a behaviour graph's states sharing one budget
+  (writ.spec.state-search/with-budget, of ctx's :search, the check's option)."
+  [ctx law opts]
+  (ss/with-budget (:search ctx) #(test-law* ctx law opts)))
+
+(defn- test-law*
   [ctx {:keys [name prop witness termination]} opts]
   (let [[bs body] (leading-foralls prop)]
     (cond
