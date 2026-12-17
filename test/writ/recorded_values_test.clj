@@ -34,6 +34,12 @@
                  ~@(clojure.walk/postwalk-replace {'T t} spec-forms))))
     nm))
 
+(def held
+  "A gate a race's slow step waits at until the run is over; the wait gives up rather than hang."
+  (atom nil))
+
+(defn wait-held [] (deref @held 30000 nil))
+
 (defn- target-of [spec-ns] (:target (get @registry spec-ns)))
 
 (defn- checked
@@ -193,13 +199,15 @@
     (is (has? (:errors r) "branch 2") (:errors r))
     (is (not (has? (:errors r) ":a:ensures`")) (:errors r)))
   (testing "the step that wins a race is checked on the value it was given"
+    ;; slow waits at a gate until the run is over, so fast wins however the threads are scheduled
     (let [s (load-spec '[(defn start [x] [:ok x])
-                         (defn slow [x] (Thread/sleep 100) [:ok x])
+                         (defn slow [x] (writ.recorded-values-test/wait-held) [:ok x])
                          (defn fast [x] [:ok (* 2 x)])]
                        '(spec T {:in {:x Int} :out {:fin Any}})
                        '(graph start {:ok (any slow fast)} slow {:ok :fin} fast {:ok :fin})
                        '(ensures fast (fn [s s'] (= s' (* 2 s)))))
-          good (run/trace-of (run/run (target-of s) nil 3))
+          _ (reset! held (promise))
+          good (run/trace-of (try (run/run (target-of s) nil 3) (finally (deliver @held true))))
           bad {:trace '[{:step start :v 3} {:step start :outcome :ok :v 3}
                         {:par [[{:step slow :v 3}] [{:step fast :v 3}]]}
                         {:step fast :outcome :ok :v 5} {:out :fin :v 5}]}

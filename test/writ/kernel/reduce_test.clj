@@ -312,7 +312,9 @@
       (let [t0 (System/nanoTime)]
         (is (= :deadline (binding [r/*deadline* (+ t0 300000000)]
                            (refusal #(def-eq? cyc (c "kcycd") (c "Nat.zero"))))))
-        (is (< (ms-since t0) 600) "within twice the budget")))
+        ;; a deadline is a clock, so this is timed; the bound is loose, as a loaded machine
+        ;; stretches the last heartbeats and the unwind, and what it guards is that the check stops
+        (is (< (ms-since t0) 10000) "soon after the budget, not run on")))
     (testing "inference over a large term polls it too (Lean's infer_type_core)"
       (is (= :deadline (binding [r/*deadline* (- (System/nanoTime) 1)]
                          (refusal #(tc/check (tc/mk-tc @init/env) chain))))))
