@@ -237,7 +237,7 @@
   {:path "src/writ/spec/instrument.clj"
    :sha256 "262b589eb47e004965961cc60fbc7a5b2e471618d9811b4396c126e49dc0e1a8"}
   {:path "src/writ/spec/interface.clj"
-   :sha256 "beabd7435ba16aa1c7850057005124fc7b3e0db8a28893baac3e141ecabae623"}
+   :sha256 "d6fa95d6041a838bf7f4542c244628562e3c418bbd6a9639584b7d80e47d991c"}
   {:path "src/writ/spec/lasso.clj"
    :sha256 "9fb33d8a604fdfdbc8d7ee0b81a4b6bfc52134a6bb91bd9037777acf720bde86"}
   {:path "src/writ/spec/laws.clj"
@@ -269,7 +269,7 @@
   {:path "src/writ/spec/prop.clj"
    :sha256 "c3755514e03e248603771c41305e18eedc6a3e35930aa8a868b013c0063b0573"}
   {:path "src/writ/spec/prove.clj"
-   :sha256 "fad073f751cbe88344a9a902490e1841457eb3409618c107e90a4c422d67c110"}
+   :sha256 "c27a5821bee828e5c7942ae6ba004ae1674d3676cf9272b526f37cb6fd7d76e8"}
   {:path "src/writ/spec/recorded.clj"
    :sha256 "eff7b3521d1bbb3fb35047be483a8b5471f9212867df7408d274ce08db36af34"}
   {:path "src/writ/spec/recorded_vars.clj"

@@ -524,8 +524,9 @@
                                (when (:total r) (target-requires target requires)))
      :guards (set (for [[_ r] refs] (symbol (str spec-ns) (str (:pred-name r)))))
      ;; a law a test refuted is tried only to catch a
-     ;; prover that would prove it: briefly
-     :sym-budget (when (= :failed (:status r)) 500)
+     ;; prover that would prove it: briefly.  One whose
+     ;; hypothesis no test met was refuted by nothing
+     :sym-budget (when (and (= :failed (:status r)) (not (:no-hypothesis r))) 500)
      ;; a law its tests passed, which the
      ;; solver's counterexample may refute
      :refutes? (when (= :tested (:status r))
