@@ -760,7 +760,12 @@ The manifest covers these parts of an end-to-end code claim:
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected
-  certificate, not an accepted false result.
+  certificate, not an accepted false result. `writ.solve/check` also counts
+  the search's budget (`:spent` sums the rounds' decisions and conflicts once,
+  and `writ.solve.cdcl`'s components share one budget), and
+  `writ.prove.symbolic` gives a goal's parts the same budget as the whole:
+  how long a search may run, which decides only whether a certificate is
+  found, never whether one is accepted.
 - **Independent kernel:** `writ.kernel.*`, a port of Lean 4's kernel (by way
   of Ansatz, see NOTICE): terms, levels, reduction, inference, definitional
   equality, and the admission of declarations and inductive types, which

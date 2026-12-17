@@ -315,6 +315,33 @@
     (is (= 1100 (count (reduce conj lims (range 75)))))
     (is (= 1100 (count (reduce conj tabs (range 74)))))))
 
+(deftest a-far-backjump-goes-back-one-level
+  ;; a learned clause asserts at every level from the one it names to the conflict's:
+  ;; a jump over more than chrono-distance levels goes back one instead of redoing them
+  (let [level @#'writ.solve.cdcl/backjump-level
+        d @#'writ.solve.cdcl/chrono-distance]
+    (is (= 3 (level 10 3)))
+    (is (= 0 (level 1 0)))
+    (is (= 269 (level 270 45)))
+    (is (= (- 270 d) (level 270 (- 270 d))))))
+
+(deftest spent-counts-the-search-once
+  ;; contradictory bounds: no decision to make, so nothing spent, not the fortieth of
+  ;; the budget a round is charged at least
+  (let [r (s/check [:and [:< 'x 'y] [:< 'y 'x]] {} {})]
+    (is (= :unsat (:result r)))
+    (is (< (:spent r) 50) (pr-str (:spent r)))))
+
+(deftest components-share-one-budget
+  ;; two independent chains, each searched alone: the budget one fits is not enough for
+  ;; both, as the components' decisions are counted together
+  (let [chain (fn [tag] (into [:and] (for [i (range 30)]
+                                       [:or (symbol (str tag "p" i)) (symbol (str tag "q" i))
+                                        (symbol (str tag "p" (inc i)))])))]
+    (is (= :sat (:result (s/check (chain "a") {} {:budget 60}))))
+    (is (= :unknown (:result (s/check [:and (chain "a") (chain "b")] {} {:budget 60}))))
+    (is (= :sat (:result (s/check [:and (chain "a") (chain "b")] {} {:budget 200}))))))
+
 (deftest constraint-components-preserve-groups-and-clause-order
   (let [components @#'writ.solve.cdcl/components
         p [:bool 'p true]

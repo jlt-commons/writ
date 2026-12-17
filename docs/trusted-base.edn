@@ -145,7 +145,7 @@
   {:path "src/writ/prove/smt.clj"
    :sha256 "001a68b29fd630abc912beeb3413416736a7c9f25fce3fb35bfb4b436eef1393"}
   {:path "src/writ/prove/symbolic.clj"
-   :sha256 "20f4c373eba4845c59416908d6b05c48e201b024df6ef1a6f23fc2380377f6ed"}
+   :sha256 "fc9994f87776d21a32cf2100931c344535968ee81e92725c9a9dd3300456ccfa"}
   {:path "src/writ/prove/symbolic/coll.clj"
    :sha256 "8d700e4d381d2a2985c6cb932d8fde59653a93966fc0760c28ca1d4c7a25effc"}
   {:path "src/writ/prove/symbolic/evaluate.clj"
@@ -163,7 +163,7 @@
   {:path "src/writ/record.clj"
    :sha256 "dd257a6c4b913193a78a15b81d0e3d8f489a3f447669935d31005aef147ad9a1"}
   {:path "src/writ/solve.clj"
-   :sha256 "2b5de53cc18c8c0a9f36e373f7cc03ce23b7d6b703cf7e03e40734be63912347"}
+   :sha256 "c3af54586cb928b41a5c661a91844668c92add0617346b36c6c91c546d60801f"}
   {:path "src/writ/solve/cert.clj"
    :sha256 "dd78169a8940fc28072493d7d843b8fe5188795ebb9a5d0734eb9bfb1a10b0d2"}
   {:path "src/writ/solve/pre.clj"
