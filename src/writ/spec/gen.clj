@@ -144,7 +144,8 @@
 (def ^:private any-values (memoize any-value*))
 
 (defn- any-value
-  "Any value at all: the edges, nil, the empty collections, the
+  "Any value at all, for the keys an open record does not name (the
+  kernel reads them as any CljM.V): the edges, nil, the empty collections, the
   infinities, now and then a NaN when nan? (Clojure's = says a NaN is not
   itself), and scalars of every kind, small nested vectors, lists, sets,
   maps and records of them, and fns.  Shrinks toward the edges."
@@ -308,15 +309,13 @@
     ;; a ! type's values take in NaN, alone and inside a vector
     (Float! Double!) (gen/frequency [[8 finite-double] [2 (gen/return ##NaN)] [1 (gen/elements [##Inf ##-Inf])]])
     Unit (gen/return nil)
-    ;; the plain values a law over Any most often wants, and any value at
-    ;; all (any-value): nil, the empty collections, nested ones, records, fns
-    Any (gen/frequency [[3 (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
-                                        (gen/vector gen/small-integer)])]
-                        [2 (any-value false)]])
-    Any! (gen/frequency [[3 (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
-                                         (gen/return ##NaN) finite-double
-                                         (gen/vector (gen/one-of [gen/small-integer (gen/return ##NaN)]))])]
-                         [2 (any-value true)]])
+    ;; no wider than the kernel's codec of Any takes in (writ.lean.clj-model.boundary,
+    ;; clj-model-values-test): a law over Any it checks is a claim about these
+    Any (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
+                     (gen/vector gen/small-integer)])
+    Any! (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
+                      (gen/return ##NaN) finite-double
+                      (gen/vector (gen/one-of [gen/small-integer (gen/return ##NaN)]))])
     (if-let [[d args] (data-decl t tenv)]
       (data-gen d args t tenv)
       (fail! "cannot generate values of type `" t "`: declare it with `data`"))))

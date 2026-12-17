@@ -109,19 +109,21 @@
 
 (defn- nan? [x] (and (number? x) (not= x x)))
 
+(defn- holds-nan? [x] (boolean (some nan? (tree-seq coll? seq x))))
+
 (defn nan-free
   "x with each NaN in it, at any depth, ::nan: a NaN is not = to itself, so a state that
   holds one, rebuilt by a step, would never be the state already seen, and a search would
   run on to its budget.  x itself when it holds none."
   [x]
-  (if (some nan? (tree-seq coll? seq x))
+  (if (holds-nan? x)
     (walk/postwalk #(if (nan? %) ::nan %) x)
     x))
 
 (defn- node-key
-  "The key node [s v st] is told apart by, a NaN in it the same as a NaN (nan-free)."
+  "The key node [s v st] is told apart by."
   [key [s v st]]
-  [s (nan-free (key v)) st])
+  [s (key v) st])
 
 (defn path-to
   "The positions of the run to the node keyed k, from parents ({k [prev-k ps]}): the start's
@@ -316,8 +318,11 @@
   and :moves {k moves}, each one's moves as :moves gave them.  With :graph? a wait step where nothing is enabled is kept, not
   reported: the caller reads deadlocks off the graph."
   [{:keys [entry x starts init-st bad?] :as opts}]
-  (let [key (or (:key opts) identity)
-        starts (or starts [[entry x]])
+  (let [starts (or starts [[entry x]])
+        ;; a start that holds a NaN keys its states nan-free, a NaN the same as a NaN; the
+        ;; walk costs a search of NaN-free states nothing
+        key (cond->> (or (:key opts) identity)
+              (some (comp holds-nan? second) starts) (comp nan-free))
         ctx (assoc opts :key key :cap (or (:max-states opts) max-states))
         roots (for [[s x] starts
                     :let [ps [(if-let [f (:start-position opts)] (f s x) {:kind :step :step s :v x})]
