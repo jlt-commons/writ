@@ -537,8 +537,12 @@
       (when (and (nil? @bad) (note! o v (now)))
         (swap! bad assoc :walk w)))
     (when-let [b @bad]
-      ;; a step's breach is seen as the walks run, not which of them ran it: the first
-      (cond-> b step-bad (assoc :walk (first ws))))))
+      ;; a step's breach is seen as the walks run, not which of them ran it: the first walk
+      ;; that entered its step on its value (an `any`'s walks each show one branch's)
+      (cond-> b step-bad (assoc :walk (or (first (filter (fn [w] (some (fn [[s v]] (and (= s (:at b)) (= v (:value b))))
+                                                                       (:seen w)))
+                                                         ws))
+                                          (first ws)))))))
 
 (defn holds-on-runs?
   "In a law: does every state of each run of spec-ns's graph from x, the vars as with-vars set

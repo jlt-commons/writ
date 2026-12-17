@@ -14,6 +14,7 @@
             [writ.spec-demo.inv-count-spec]
             [writ.spec-demo.profile-page-inv-spec]
             [writ.spec-demo.mirror-inv-spec]
+            [writ.spec-demo.mirror-inv-broken-spec]
             [writ.spec-demo.box-office-inv-spec]
             [writ.spec-demo.quint-lock-spec]
             [writ.spec-demo.quint-lock-mutex-spec]
@@ -243,3 +244,13 @@
         tr (first (filter #(= :nested (:kind %)) (ind/transitions ctx)))]
     (is (not= :proved (:verdict (summary r 'untouched))))
     (is (re-find #"var `seen` holds a reference this spec's vars hold" (str (ind/why-unstated ctx tr))))))
+
+(deftest a-breach-at-a-branch-shows-the-walk-that-took-it
+  ;; writ-c7d.21: an `any`'s walks each show the branch that answered first; a breach at
+  ;; mirror-b is shown on the walk where mirror-b answered, not on the first walk
+  (let [r (check 'writ.spec-demo.mirror-inv-broken-spec)
+        f (get (by-law r) 'mirror#invariant:short-path)]
+    (is (= :violated (:verdict (summary r 'short-path))))
+    (is (= :failed (:status f)))
+    (is (= 'mirror-b (get-in f [:run :meta :breaks :at])))
+    (is (= [:served {:body "from b"}] (get-in f [:run :meta :end])) (pr-str (:run f)))))
