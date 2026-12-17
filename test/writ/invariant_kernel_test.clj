@@ -28,9 +28,11 @@
   "spec/check of s with the kernel made to attempt every law, the failed ones among them."
   [s]
   (let [check-laws kl/check-laws]
+    ;; the failed ones taken to the kernel as if tested, then given their status back
     (with-redefs [kl/check-laws (fn [ns rs tenv opts]
-                                  (check-laws ns (mapv #(cond-> % (= :failed (:status %)) (assoc :status :tested)) rs)
-                                              tenv opts))]
+                                  (update (check-laws ns (mapv #(cond-> % (= :failed (:status %)) (assoc :status :tested)) rs)
+                                                      tenv opts)
+                                          :results #(mapv (fn [r0 r] (assoc r :status (:status r0))) rs %)))]
       (spec/check s {:seed 42 :adequacy false :kernel {}}))))
 
 (deftest the-kernel-refuses-what-the-trials-refute
