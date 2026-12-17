@@ -125,7 +125,10 @@
 
 ;; --- notes -----------------------------------------------------------------------------------------------
 
-(defn notes-machine [s] (assoc s :x (mod (inc (:x s)) 3) :safe true))
+;; quint's state is the record of x and safe and nothing else; built whole, as World's is, the
+;; next state holds no other key, so notes-machine? compares two maps of an integer and a
+;; boolean: of a state with a NaN under another key, two assocs onto it would be unequal
+(defn notes-machine [s] {:x (mod (inc (:x s)) 3) :safe true})
 (defn notes-world [{:keys [x]}] {:x x :safe false})
 (defn notes-world? [s t] (= t (notes-world s)))
 (defn notes-machine? [s t] (= t (notes-machine s)))

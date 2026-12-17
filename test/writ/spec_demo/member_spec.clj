@@ -26,8 +26,10 @@
 (law award-adds
   (forall [m Active, n Nat] (= (:points (award m n)) (+ (:points m) n))))
 
+;; compared with same: m is an open record, and a NaN under a key it does not name makes two
+;; maps dissoc builds unequal under =
 (law award-touches-only-points
-  (forall [m Active, n Nat] (= (dissoc (award m n) :points) (dissoc m :points))))
+  (forall [m Active, n Nat] (writ.spec/same (dissoc (award m n) :points) (dissoc m :points))))
 
 (law the-nick-when-set
   (forall [m Member, s String] (= s (nickname (assoc m :nick s)))))
