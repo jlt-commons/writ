@@ -1085,7 +1085,10 @@
   ranking, (fn [v] nat) or {step (fn [v] nat)}, that every step keeps or lowers and a
   fair step lowers until q, its obligations laws and its composition checked by the
   kernel (writ.lean.temporal); :within, the region the rank stays in; :via, the fair
-  action that makes progress when the spec declares several."
+  action that makes progress when the spec declares several; :enable-rank, for a strongly
+  fair :via, SF1's second rank, which the steps of :enable-via (or the one other fairness)
+  lower until :via is enabled.  A first wait step :via does not leave needs no rank: the
+  run gets past it under the fairness that leaves it."
   [nm formula & opts]
   (let [t (live-form! #(live-forms/parse-temporal nm formula opts))]
     `(-register! '~(ns-name *ns*) :temporal-decl '~t)))

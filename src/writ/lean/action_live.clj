@@ -145,30 +145,24 @@
          '(have ho (Ok (e (+ (+ 0 k0) (+ (+ 0 j) l))) (e (+ (+ (+ 0 k0) (+ (+ 0 j) l)) 1))) := (hk0 (+ (+ 0 j) l)))
          '(have heq2 (= (+ (+ 0 k0) (+ (+ 0 j) l)) (+ k0 (+ (+ 0 j) l)))) '(omega)
          '(rw [heq2] at ho)
-         '(exact (And.intro hl ho)))
-   (list 'a/theorem 'Writ.Action.eventually_of_suffix
-         '[σ :- Type, q :- (=> σ Prop), e :- (=> Nat σ), k0 :- Nat,
-           h :- (Writ.TL.eventually σ (Writ.TL.sp σ q) (fn [n :- Nat] (e (+ k0 n))) 0)]
-         '(Writ.TL.eventually σ (Writ.TL.sp σ q) e 0)
-         '(unfold Writ.TL.eventually Writ.TL.sp at h)
-         '(unfold Writ.TL.eventually Writ.TL.sp)
-         '(obtain [l hl] := h)
-         '(refine' (Exists.intro (+ k0 l) _))
-         '(have heq (= (+ 0 (+ k0 l)) (+ k0 (+ 0 l)))) '(omega)
-         '(rw [heq]) '(exact hl))
-   (list 'a/theorem 'Writ.Action.always_eventually_of_suffix
-         '[σ :- Type, q :- (=> σ Prop), e :- (=> Nat σ), k0 :- Nat,
-           h :- (Writ.TL.always σ (Writ.TL.eventually σ (Writ.TL.sp σ q)) (fn [n :- Nat] (e (+ k0 n))) 0)]
-         '(Writ.TL.always σ (Writ.TL.eventually σ (Writ.TL.sp σ q)) e 0)
-         '(unfold Writ.TL.always Writ.TL.eventually Writ.TL.sp at h)
-         '(unfold Writ.TL.always Writ.TL.eventually Writ.TL.sp)
+         '(exact (And.intro hl ho)))])
+
+(def entry-rule-forms
+  "□◇⟨G⟩ of a suffix carried back to the behaviour (writ-c7d.58)."
+  [(list 'a/theorem 'Writ.Action.recurrent_of_suffix
+         '[σ :- Type, G :- (=> σ σ Prop), e :- (=> Nat σ), k0 :- Nat,
+           h :- (Writ.TL.always σ (Writ.TL.eventually σ (Writ.TL.act σ G)) (fn [n :- Nat] (e (+ k0 n))) 0)]
+         '(Writ.TL.always σ (Writ.TL.eventually σ (Writ.TL.act σ G)) e 0)
+         '(unfold Writ.TL.always Writ.TL.eventually Writ.TL.act at h)
+         '(unfold Writ.TL.always Writ.TL.eventually Writ.TL.act)
          '(intro k)
          '(obtain [l hl] := (h k))
          '(refine' (Exists.intro (+ k0 l) _))
+         '(have hl2 (G (e (+ k0 (+ (+ 0 k) l))) (e (+ k0 (+ (+ (+ 0 k) l) 1)))) := hl)
          '(have heq (= (+ (+ 0 k) (+ k0 l)) (+ k0 (+ (+ 0 k) l)))) '(omega)
-         '(rw [heq]) '(exact hl))])
+         '(rw [heq]) '(exact hl2))])
 
-(def library-forms (into recurrent-rule-forms premise-rule-forms))
+(def library-forms (-> recurrent-rule-forms (into premise-rule-forms) (into entry-rule-forms)))
 
 (defn- declared? [n] (some? (env/lookup (a/env) (name/from-string (str n)))))
 
@@ -177,7 +171,7 @@
   []
   (tl/install-library!)
   (locking #'install-library!
-    (when-not (declared? "Writ.Action.always_eventually_of_suffix")
+    (when-not (declared? "Writ.Action.recurrent_of_suffix")
       (rch/eval-forms! (remove #(declared? (second %)) library-forms))))
   :installed)
 
@@ -219,8 +213,9 @@
                  (for [i (range (count ts))] (list (sym "t" i) '(=> CljM.V CljM.V CljM.V CljM.V Prop))))))
 
 (defn- shared-forms
-  "Positions, states, the theory, Step and Fair, Next, D and En of system G."
-  [G ps ts fair fields]
+  "Positions, states, the theory, Step and Fair, Next, D and En of system G; with opts'
+  :entry and :fair0, Fair0, D0, En0 and Out (writ.lean.temporal/entry-forms)."
+  [G ps ts fair fields & [opts]]
   (let [{:keys [pn mk]} (names G ps :leads-to false)
         Th (sym G ".Theory") St (sym G ".State")
         rel (fn [nm only cname]
@@ -229,7 +224,8 @@
                        (list (sym cname i) '[v CljM.V] '[st CljM.V] '[v' CljM.V] '[st' CljM.V]
                              ['h (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st')]
                              :where [(mk from 'v 'st) (mk to 'v' 'st')]))))]
-    [(list* 'a/inductive (sym G ".Pos") [] (map #(list (pn %)) ps))
+    (into
+     [(list* 'a/inductive (sym G ".Pos") [] (map #(list (pn %)) ps))
      (list 'a/structure St [] (list 'pos (sym G ".Pos")) '(v CljM.V) '(st CljM.V))
      (theory-form G ts fields)
      (rel "Step" (constantly true) "t")
@@ -239,7 +235,11 @@
      (list 'a/defn (sym G ".D") ['th :- Th 's :- St 's' :- St] 'Prop
            (list 'And (list (sym G ".Fair") 'th 's 's') '(Not (Eq s' s))))
      (list 'a/defn (sym G ".En") ['th :- Th 's :- St] 'Prop
-           (list 'Exists (list 'fn ['s' :- St] (list (sym G ".D") 'th 's 's'))))]))
+           (list 'Exists (list 'fn ['s' :- St] (list (sym G ".D") 'th 's 's'))))]
+    (concat
+      (when (seq (:fair0 opts))
+        (cons (rel "Fair0" #(contains? (set (:fair0 opts)) %) "h") (tl/step-defs G "0")))
+      (when (seq (:entry opts)) (tl/entry-forms G ps (set (:entry opts))))))))
 
 (defn- pos-fields [G] (let [Pos (sym G ".Pos")] (fn [ret] (list '=> Pos 'CljM.V 'CljM.V ret))))
 
@@ -253,8 +253,10 @@
           (tl "always" (tl "eventually" (tl "act" D))) 'e 0)))
 
 (defn- statement
-  "∀ th, G's obligations → ∀ e, □Next → T(e 0) → □J → fairness → premises → conclusion."
-  [G {:keys [Th St T J on-s]} strong? premises concl]
+  "∀ th, G's obligations → ∀ e, □Next → T(e 0) → □J → fairness → premises → conclusion;
+  with opts' :fair0, the fairness of the action that leaves the entry positions after the
+  fair action's."
+  [G {:keys [Th St T J on-s]} strong? premises concl & [{:keys [fair0 strong0?]}]]
   (list 'forall ['th :- Th]
         (list '=> (list (sym G ".assumptions") 'th)
               (list 'forall ['e :- (list '=> 'Nat St)]
@@ -262,6 +264,8 @@
                                   (list (on-s T) '(e 0))
                                   (list 'forall '[n :- Nat] (list (on-s J) '(e n)))
                                   (fairness-form G St strong?))
+                            (when (seq fair0)
+                              [(tl/fair-hyp St (list (sym G ".En0") 'th) (list (sym G ".D0") 'th) strong0?)])
                             premises
                             [concl])))))
 
@@ -290,8 +294,10 @@
   state is in the region: per transition i, `K_i` (the step keeps T), `S_i` (the step is
   ⟨A⟩_v or raises no rank) and, for a fair one, `F_i` (a fair step that changes the state
   is ⟨A⟩_v or lowers the rank); per position, `N_a` (the fair action is enabled)."
-  [G ps ts fair]
+  [G ps ts fair & [opts]]
   (let [{:keys [P mk T J m t-of]} (names G ps :infinitely-often false)
+        entry (set (:entry opts))
+        inner? #(not (contains? entry %))
         goal (fn [from to] (list (sym G ".Goal") 'th (mk from 'v 'st) (mk to 'v' 'st')))
         one '[v :- CljM.V, st :- CljM.V]
         two '[v :- CljM.V, st :- CljM.V, v' :- CljM.V, st' :- CljM.V]]
@@ -300,6 +306,7 @@
              [[:keep i] (list 'forall two
                               (list '=> (T (P from) 'v 'st) (J (P from) 'v 'st) (t-of i) (T (P to) 'v' 'st')))])
            (for [[i {:keys [from to]}] (map-indexed vector ts)
+                 :when (inner? from)
                  k (if (contains? fair i) [:step :fair] [:step])]
              [[k i] (list 'forall two
                           (concat (list '=> (T (P from) 'v 'st) (J (P from) 'v 'st) (t-of i))
@@ -307,71 +314,94 @@
                                   [(T (P to) 'v' 'st') (J (P to) 'v' 'st')
                                    (list 'Or (goal from to)
                                          (list (if (= k :fair) '< '<=) (m (P to) 'v' 'st') (m (P from) 'v 'st)))]))])
-           (for [p ps]
+           (for [p ps :when (inner? p)]
              [[:enabled p] (list 'forall one
-                                 (list '=> (T (P p) 'v 'st) (J (P p) 'v 'st) (list (sym G ".En") 'th (mk p 'v 'st))))])))))
+                                 (list '=> (T (P p) 'v 'st) (J (P p) 'v 'st) (list (sym G ".En") 'th (mk p 'v 'st))))])
+           (when (seq (:fair0 opts))
+             (for [p ps :when (not (inner? p))]
+               [[:entry-enabled p]
+                (list 'forall one (list '=> (T (P p) 'v 'st) (J (P p) 'v 'st) (list (sym G ".En0") 'th (mk p 'v 'st))))]))))))
 
 (defn recurrent-form
   "The statement of G.live for □◇⟨A⟩_v: under every theory that meets G's obligations,
   every behaviour of G's Next that starts in T, keeps J and is fair to the fair action
   takes a ⟨A⟩_v step infinitely often."
-  [G ps strong?]
+  [G ps strong? & [opts]]
   (let [{:keys [St] :as n} (names G ps :infinitely-often false)]
     (statement G n strong? []
-               (list 'Writ.TL.always St (list 'Writ.TL.eventually St (list 'Writ.TL.act St (list (sym G ".Goal") 'th))) 'e 0))))
+               (list 'Writ.TL.always St (list 'Writ.TL.eventually St (list 'Writ.TL.act St (list (sym G ".Goal") 'th))) 'e 0)
+               opts)))
 
-(defn- recurrent-theorem-form [G ps ts fair strong? ob]
+(defn- recurrent-theorem-form
+  "G.live by recurrent_by_rank; with opts' :entry, over the suffix past the entry
+  positions (writ.lean.temporal/entry-tactics), carried back by recurrent_of_suffix."
+  [G ps ts fair strong? ob & [opts]]
   (let [{:keys [St on-s m] :as n} (names G ps :infinitely-often false)
+        {:keys [fair0 strong0?]} opts
+        entry (set (:entry opts))
+        entry? (boolean (seq entry))
+        rn (tl/region-names entry?)
+        {:keys [in-T in-J in-T' in-J']} rn
+        Is (if entry?
+             (list 'fn ['s :- St] (list 'And (list (on-s (:T n)) 's) (list 'And (list (on-s (:J n)) 's) (list (sym G ".Out") 's))))
+             (in-region n))
+        hA (if strong? 'hw 'hw0)
+        no-entry (fn [p] (list 'False.elim (list (sym G ".out_" ((tl/pos-names ps) p)) 'v 'st (:in-O rn))))
+        sys {:G G :ps ps :ts ts :entry entry :rn rn :kind :action-recurrent :fair0 fair0}
         fair-ts (filter #(contains? fair %) (range (count ts)))]
-    (list* 'a/theorem (sym G ".live") [] (recurrent-form G ps strong?)
+    (list* 'a/theorem (sym G ".live") [] (recurrent-form G ps strong? opts)
            (concat
-             ['(intro th has e hn hT0 hJ hw0)]
+             [(list* 'intro 'th 'has 'e 'hn 'hT0 'hJ 'hw0 (when (seq fair0) ['hwe0]))]
              (when strong? (tl/sf-tactics G St))
+             (when (seq fair0) (tl/weak-of St (list (sym G ".En0") 'th) (list (sym G ".D0") 'th) strong0? 'hwe0 'hwe))
              (region-tactics G n)
+             (when entry? (tl/entry-tactics sys ob))
              [(list 'apply (list 'Writ.Action.recurrent_by_rank St (on-s m) (list (sym G ".En") 'th) (list (sym G ".D") 'th)
-                                 (list (sym G ".Goal") 'th) (list (sym G ".Next") 'th) (in-region n)))
+                                 (list (sym G ".Goal") 'th) (list (sym G ".Next") 'th) Is))
               ;; a step is ⟨A⟩_v or raises no rank; a stutter keeps it
               '(intro s s' hiv hns hiv2)
               (list 'cases 'hns :with
                     ['(inl hst)
                      (list* 'cases 'hst :with
-                            (for [i (range (count ts))]
-                              [(list (sym "t" i) 'v 'st 'v' 'st' 'h)
-                               (list 'exact (list (ob [:step i]) 'v 'st 'v' 'st' in-T in-J 'h in-T' in-J'))]))]
+                            (tl/transition-arms sys (range (count ts)) "t"
+                                                (fn [i] (list 'exact (list (ob [:step i]) 'v 'st 'v' 'st' in-T in-J 'h in-T' in-J')))))]
                     ['(inr heq) '(subst heq) '(right) '(exact (Nat.le_refl _))])
               ;; a fair step that changes the state is ⟨A⟩_v or lowers it
               '(intro s s' hiv hd hiv2)
               '(obtain [hf hne] := hd)
               (if (seq fair-ts)
                 (list* 'cases 'hf :with
-                       (for [i fair-ts]
-                         [(list (sym "f" i) 'v 'st 'v' 'st' 'h)
-                          (list 'exact (list (ob [:fair i]) 'v 'st 'v' 'st' in-T in-J 'h 'hne in-T' in-J'))]))
+                       (tl/transition-arms sys fair-ts "f"
+                                           (fn [i] (list 'exact (list (ob [:fair i]) 'v 'st 'v' 'st' in-T in-J 'h 'hne in-T' in-J')))))
                 '(cases hf))
               ;; the fair action is enabled
               '(intro s hiv)]
-             (tl/by-position ps (fn [p] (list (ob [:enabled p]) 'v 'st in-T in-J)))
-             ['(exact hn) '(exact hi) (if strong? '(exact hw) '(exact hw0))]))))
+             (tl/by-position ps (fn [p] (if (contains? entry p) (no-entry p) (list (ob [:enabled p]) 'v 'st in-T in-J))))
+             (if entry?
+               ['(exact hn2) '(exact hi2) (list 'exact (list 'Writ.Liveness.wf_from St (list (sym G ".En") 'th) (list (sym G ".D") 'th) 'e 'k0 hA))]
+               ['(exact hn) '(exact hi) (list 'exact hA)])))))
 
 (defn recurrent-forms
   "The declaration forms of □◇⟨A⟩_v system G: positions ps (the first the first step),
   transitions ts ([{:from :to}], in order), fair the indices of the helpful fair action's
-  transitions, whole? when the view is the whole state, strong? (strong fairness)."
-  [G ps ts fair whole? strong?]
+  transitions, whole? when the view is the whole state, strong? (strong fairness); opts
+  :entry, :fair0 and :strong0? as writ.lean.temporal/system-forms takes them."
+  [G ps ts fair whole? strong? & [opts]]
   (let [F (pos-fields G)
         {:keys [Th St on2 A] :as n} (names G ps :infinitely-often false)
-        obs (recurrent-obligation-forms G ps ts fair)
+        obs (recurrent-obligation-forms G ps ts fair opts)
         idx (into {} (map-indexed (fn [i [id]] [id i]) obs))
         ob #(tl/proj 'has (idx %) (count obs))]
     (conj (shared-forms G ps ts fair [['T (F 'Prop)] ['J (F 'Prop)] ['m (F 'Nat)]
                                       ['A (list '=> (sym G ".Pos") 'CljM.V 'CljM.V (sym G ".Pos") 'CljM.V 'CljM.V 'Prop)]
-                                      ['w (F 'CljM.V)]])
+                                      ['w (F 'CljM.V)]]
+                        opts)
           ;; ⟨A⟩_v: a step of A that changes the view
           (list 'a/defn (sym G ".Goal") ['th :- Th 's :- St 's' :- St] 'Prop
                 (list 'And (on2 A) (list 'Not (view-same n whole?))))
           (list 'a/defn (sym G ".assumptions") ['th :- Th] 'Prop (tl/conj-of (map second obs)))
           (tl/keep-theorem-form G ts ob)
-          (recurrent-theorem-form G ps ts fair strong? ob))))
+          (recurrent-theorem-form G ps ts fair strong? ob opts))))
 
 ;; ── ◇□[A]_v → ◇p, → □◇p ──────────────────────────────────────────────────────────────────
 
@@ -504,11 +534,16 @@
   "Build and check the □◇⟨A⟩_v system of property pname and its theorem.  Needs the model
   installed (writ.lean.clj-model.laws/ensure-session!).  {:system G :theorem :axioms};
   throws when the kernel refuses."
-  [pname ps ts fair whole? strong?]
+  [pname ps ts fair whole? strong? & [opts]]
   (config/off-the-clock #(do (rch/install-library!) (install-library!)))
-  (let [G (system-name pname [ps ts (sort fair) whole? strong? :recurrent :st])]
-    (tl/build-system! G (str G ".live") (recurrent-forms G ps ts (set fair) whole? strong?))
-    (assoc (check-live! G (str G ".live") (str "recurrent_statement" (when strong? "_sf")) (recurrent-form G ps strong?))
+  (let [opts (not-empty (into {} (remove (comp nil? val)) (select-keys opts [:entry :fair0 :strong0?])))
+        shape (cond-> [ps ts (sort fair) whole? strong? :recurrent :st]
+                opts (conj (-> opts (update :entry #(sort-by str %)) (update :fair0 sort))))
+        G (system-name pname shape)]
+    (tl/build-system! G (str G ".live") (recurrent-forms G ps ts (set fair) whole? strong? opts))
+    (assoc (check-live! G (str G ".live") (str "recurrent_statement" (when strong? "_sf")
+                                                   (when opts (str "_" (Integer/toHexString (bit-and (hash opts) 0x7fffffff)))))
+                        (recurrent-form G ps strong? opts))
            :system G)))
 
 (defn premise-system!
