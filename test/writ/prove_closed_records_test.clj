@@ -7,7 +7,9 @@
   (:require [clojure.test :refer [deftest is testing]]
             [writ.prove :as prover]
             [writ.spec :as spec]
-            writ.spec-demo.ewd840-proof-spec))
+            [writ.spec.graph :as graph]
+            writ.spec-demo.ewd840-proof-spec
+            writ.spec-demo.open-records-spec))
 
 (defn- proved? [prop]
   (boolean (:proved (prover/prove-law {:prop prop :defs {} :tenv {} :target 'none :own {}
@@ -117,3 +119,117 @@
     (is (proved? '(forall [x Int] (= (dissoc {:a x :b 1 :c 2} :b) {:c 2 :a x}))))
     (is (proved? '(forall [x Int] (not (= {:a x} {:a x :b 1})))))
     (is (proved? '(forall [x Int] (= x (get (assoc {:b 1} :a x) :a)))))))
+
+(def ^:private inner-refs
+  {'Inner {:var 'x :base '{:a Int} :pred '(writ.spec/closed? x #{:a}) :pred-name 'Inner?}
+   'Pos {:var 'n :base 'Int :pred '(pos? n) :pred-name 'Pos?}})
+
+(deftest a-guard-reaches-refinements-nested-in-a-type
+  ;; writ-c7d.74: erase-law guarded a law's top-level refined binders alone, so a Closed
+  ;; record in a record's field or a collection was read open.  A value of the type meets
+  ;; each refinement inside it, at the places writ's check of the type looks (prop/conforms?)
+  (let [g #(graph/guard % 'o inner-refs nil)]
+    (testing "a record's field, absent or nil where it is (Opt T)"
+      (is (= '(writ.spec/closed? (get o :in) #{:a}) (g '{:in Inner})))
+      (is (= '(or (nil? (get o :in)) (writ.spec/closed? (get o :in) #{:a})) (g '{:in (Opt Inner)})))
+      (is (= '(and (writ.spec/closed? (get o :in) #{:a}) (pos? (get o :n))) (g '{:in Inner :n Pos :b Int}))))
+    (testing "an Opt's value, a set's elements, a map's keys and values"
+      (is (= '(or (nil? o) (writ.spec/closed? o #{:a})) (g '(Opt Inner))))
+      (is (= '(every? (fn [o-el] (writ.spec/closed? o-el #{:a})) o) (g '(Set Inner))))
+      (is (= '(and (every? (fn [o-k] (pos? o-k)) (keys o)) (every? (fn [o-v] (writ.spec/closed? o-v #{:a})) (vals o)))
+             (g '(Map Pos Inner)))))
+    (testing "at any depth"
+      (is (= '(every? (fn [o-el] (or (nil? (get o-el :in)) (writ.spec/closed? (get o-el :in) #{:a}))) o)
+             (g '(Vec {:in (Opt Inner)})))))
+    (testing "nothing where the type holds no refinement, or holds it in one of several choices"
+      (is (nil? (g '{:in {:a Int} :b (Set Int)})))
+      (is (nil? (g '(Or Inner Int))))
+      (is (nil? (g '(Opt Int)))))))
+
+(deftest a-law-assumes-the-refinements-nested-in-its-types
+  (testing "a Closed record in a refinement's field is read closed (open-records-spec)"
+    (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false})
+          by (into {} (map (juxt :law identity) (:laws r)))]
+      (doseq [l '[outer-closed-in-size-is-one opt-closed-in-size-at-most-one]]
+        (is (= :proved (get-in by [l :status])) (str l " " (get by l))))
+      (testing "and no more than the types say: an (Opt Inner) may be nil, an Outer's :in is open"
+        (doseq [l '[opt-closed-in-size-is-one outer-in-size-is-one]]
+          (is (= :failed (get-in by [l :status])) (str l)))))))
+
+(deftest an-assoc-of-a-key-the-record-does-not-name
+  ;; writ-c7d.75: map-assoc and map-without gave up on a literal key the record does not
+  ;; name.  The key is an entry apart from the record's other keys, which may have held it
+  (testing "true of every record"
+    (is (proved? '(forall [m {:a Int :b Int}] (contains? (assoc m :c 1) :c))))
+    (is (proved? '(forall [m {:a Int :b Int}] (= 1 (:c (assoc m :c 1))))))
+    (is (proved? '(forall [m {:a Int :b Int}] (not (contains? (dissoc m :c) :c)))))
+    (is (proved? '(forall [m {:a Int :b Int}] (not (writ.spec/closed? (assoc m :c 1) #{:a :b})))))
+    (is (proved? '(forall [m {:a Int :b Int}] (= (:a m) (:a (dissoc (assoc m :c 1) :c)))))))
+  (testing "of a closed record, its keys and count"
+    (is (proved? '(forall [m {:a Int :b Int}] (=> (writ.spec/closed? m #{:a :b}) (= 3 (count (assoc m :c 1)))))))
+    (is (proved? '(forall [m {:a Int :b Int}]
+                    (=> (writ.spec/closed? m #{:a :b}) (writ.spec/closed? (assoc m :c 1) #{:a :b :c})))))
+    (is (proved? '(forall [m {:a Int :b Int}] (=> (writ.spec/closed? m #{:a :b}) (writ.spec/closed? (dissoc m :c) #{:a :b})))))
+    (is (proved? '(forall [m {:a Int :b Int}]
+                    (=> (writ.spec/closed? m #{:a :b}) (= #{:a :b :c} (set (keys (assoc m :c 1)))))))))
+  (testing "but not of an open one, which may have held :c, or hold others"
+    (is (not (proved? '(forall [m {:a Int :b Int}] (= 3 (count (assoc m :c 1)))))))
+    (is (not (proved? '(forall [m {:a Int :b Int}] (writ.spec/closed? (dissoc m :c) #{:a :b})))))
+    (is (not (proved? '(forall [m {:a Int :b Int}] (writ.spec/closed? (assoc m :c 1) #{:a :b :c})))))
+    (is (not (proved? '(forall [m {:a Int :b Int}] (= m (dissoc (assoc m :c 1) :c)))))))
+  (testing "nor of the record it came from, which may have held :c"
+    (is (not (proved? '(forall [m {:a Int :b Int}] (=> (writ.spec/closed? (dissoc m :c) #{:a :b}) (= 2 (count m)))))))))
+
+(deftest a-walk-in-a-call-is-assumed-wherever-its-value-is-used
+  ;; a fn's body is evaluated once per arguments and its value reused, but the walk of an
+  ;; open record inside it was noted only where it was first evaluated: in the hypothesis
+  ;; here, so the goal read (size m) as the count of the named keys, 2, and this false law
+  ;; was proved
+  (let [n 'writ.spec-demo.memo
+        size (symbol (str n) "size")
+        sigs {size {:params '[{:a Int :b Int}] :ret 'Nat}}
+        [defs own] (prover/definitions [[n '[(defn size [m] (count m))]]] sigs)
+        sized? (fn [body]
+                  (boolean (:proved (prover/prove-law {:prop (list 'forall '[m {:a Int :b Int}] body)
+                                                       :defs defs :own own :target n :sigs sigs :tenv {}
+                                                       :rets {size 'Nat} :allow-vacuous true}))))]
+    (is (not (sized? (list '=> (list '> (list size 'm) 5) (list '< (list size 'm) 3)))))
+    (testing "and where the record is closed, the walk is exact"
+      (is (sized? (list '=> '(writ.spec/closed? m #{:a :b}) (list '= 2 (list size 'm)))))
+      (is (sized? (list '=> (list 'and '(writ.spec/closed? m #{:a :b}) (list '> (list size 'm) 5)) (list '< (list size 'm) 3)))))
+    (testing "a walk on one branch is needed only there"
+      (is (proved? '(forall [o (Opt {:a Int})] (=> (or (nil? o) (writ.spec/closed? o #{:a})) (<= (count o) 1))))))))
+
+(deftest a-hash-maps-order-under-collisions-is-how-it-was-built
+  ;; writ-c7d.76: the rewriter keeps a hash-map term's keys in the order it was built,
+  ;; put-entry's: a new key after the others, a key given again in its first place, a
+  ;; dissoc'd one gone and the rest kept.  That is Jolt's order whatever the hashes: keys
+  ;; that differ in hash come in hash order, a function of the keys, and keys of one hash
+  ;; share a bucket kept in the order they went in, nil first (collections.ss bucket-add,
+  ;; alist-remove).  Only a transient's dissoc! moves a bucket's last key into the hole,
+  ;; and the rewriter has no transients.  "AaAa" "AaBB" "BBAa" "BBBB" share a hash
+  (let [[a b c d :as ks] ["AaAa" "AaBB" "BBAa" "BBBB"]
+        m (hash-map a 1 b 2 c 3 d 4)]
+    (is (apply = (map hash ks)))
+    (testing "on Jolt, the order they went in"
+      (is (= ks (keys m)))
+      (is (= (reverse ks) (keys (hash-map d 4 c 3 b 2 a 1))))
+      (is (= [a b c] (keys (assoc (hash-map a 1 b 2) c 3))))
+      (is (= [a b c d] (keys (assoc m a 9))) "a key given again keeps its place")
+      (is (= [a b] (keys (hash-map a 1 b 2 a 5))))
+      (is (= [b c d] (keys (dissoc m a))))
+      (is (= [c d] (keys (dissoc m a b)) (keys (dissoc (dissoc m a) b))))
+      (is (= [b c d a] (keys (assoc (dissoc m a) a 1))) "a key put back goes last")
+      (is (= [nil 0 ""] (keys (hash-map 0 :x nil :y "" :z))) "nil first, as the JVM seqs it")
+      (is (= [nil "" 0] (keys (hash-map "" :z nil :y 0 :x)))))
+    (testing "an array map past its 64 keys is a hash map in the order of its entries"
+      (let [kvs (concat [d 0 a 1 c 2] (mapcat (fn [i] [(keyword (str "k" i)) i]) (range 61)))
+            h (assoc (apply array-map kvs) :z 1)]
+        (is (instance? clojure.lang.PersistentHashMap h))
+        (is (= [d a c] (filter string? (keys h))))
+        (is (= (keys h) (keys (apply hash-map (concat kvs [:z 1])))))))
+    (testing "and the rewriter reads them so"
+      (is (proved? '(forall [x Int] (= (keys (assoc (hash-map "AaAa" 1 "AaBB" 2) "BBAa" x)) (keys (hash-map "AaAa" 1 "AaBB" 2 "BBAa" x))))))
+      (is (proved? '(forall [x Int] (= (keys (dissoc (hash-map "AaAa" 1 "AaBB" 2 "BBAa" x) "AaAa")) (keys (hash-map "AaBB" 2 "BBAa" x))))))
+      (is (not (proved? '(forall [x Int] (= (keys (hash-map "AaAa" x "AaBB" 2)) (keys (hash-map "AaBB" 2 "AaAa" x)))))))
+      (is (not (proved? '(forall [x Int] (= (first (keys (assoc (hash-map "AaAa" x) "AaBB" 2))) "AaBB"))))))))
