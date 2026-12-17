@@ -16,7 +16,7 @@
    ['writ.spec-demo.signal-spec {:seed 42}]
    ['writ.spec-demo.shop-spec {:seed 1}]
    ['writ.spec-demo.loop-lemma-spec {:seed 42}]
-   ['writ.spec-demo.total-walk-spec {:seed 42 :adequacy false :require :total :kernel {:budget-ms 600000}}]])
+   ['writ.spec-demo.total-walk-spec {:seed 42 :adequacy false :require :total :kernel {}}]])
 
 (defn- timing? [k]
   (and (keyword? k) (boolean (re-find #"^timings$|^ms$|-ms$" (name k)))))

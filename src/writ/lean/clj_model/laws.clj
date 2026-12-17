@@ -969,9 +969,10 @@
 (defn- classify
   "The outcome of a failure `t` of the route."
   [t over?]
-  (let [d (ex-data t)]
+  (let [d (ex-data t)
+        limit (or (config/stop-limit t) over?)]
     (cond (::reason d) (outcome (::reason d) (ex-message t))
-          (or over? (config/budget-error? t)) (outcome :budget (ex-message t))
+          limit (outcome (if (= :heartbeats limit) :budget :timeout) (ex-message t))
           (= :clj/refused (:kind d)) (outcome :unsupported-form (str (name (:reason d)) ": " (pr-str (:form d))))
           (= :clj-model/no-codec (:kind d)) (outcome :unsupported-type (ex-message t))
           ;; the meta layer and tactics fail with ex-info; anything else (a missing
@@ -1110,7 +1111,8 @@
                   o2)))))))))
 
 (defn- attempt-law
-  "check-law's attempt, its deadline bound (`over?` past it): the outcome, without :ms."
+  "check-law's attempt, its limits bound (`over?`: the limit past, or nil): the outcome,
+   without :ms."
   [spec-ns law-name prop tenv opts over?]
   (binding [*spec-ns* spec-ns
             callees/*find-source* find-source
@@ -1139,25 +1141,33 @@
 (defn check-law
   "Try to kernel-check law `law-name` of `spec-ns`, its proposition `prop` qualified, under the
    spec's type environment `tenv`, in the current session (the model and codecs installed).
-   `budget-ms` bounds the whole attempt. A law that uses `throws?` and whose throws-free
-   model the script does not prove is tried again in throw mode (writ.lean.clj-model.throws:
-   its model is `R.toOpt` of a result that tells a throw from no claim, so the conformance
-   statement is the same). Returns {:kernel :checked :theorems [{:name :model :codecs [enc
-   …]}] :axioms […] :ms n} (:mode :throw when proved in throw mode) or {:kernel :not-checked
-   :reason k :detail s :ms n}; :ms is wall time, and :charged-ms the part of it charged to
-   the budget, without the work off the clock (config/off-the-clock: the model's lemmas)."
-  [spec-ns law-name prop tenv {:keys [budget-ms] :or {budget-ms 60000} :as opts}]
-  (let [t0 (System/nanoTime)
-        deadline (+ t0 (* 1000000 (long budget-ms)))
-        ;; past the deadline as work off the clock moved it on (config/off-the-clock)
-        over? #(> (System/nanoTime) (or config/*deadline* deadline))
+   opts :max-heartbeats (default config/*max-heartbeats*) bounds the whole attempt, counted in
+   the meta layer's and the kernel's heartbeats, so the verdict is the same on any machine;
+   :timeout-ms (default config/*timeout-ms*) is a wall-clock safety stop for what heartbeats do
+   not count. A law that uses `throws?` and whose throws-free model the script does not prove
+   is tried again in throw mode (writ.lean.clj-model.throws: its model is `R.toOpt` of a result
+   that tells a throw from no claim, so the conformance statement is the same). Returns
+   {:kernel :checked :theorems [{:name :model :codecs [enc …]}] :axioms […]} (:mode :throw when
+   proved in throw mode) or {:kernel :not-checked :reason k :detail s}, :reason :budget when
+   the heartbeats ran out and :timeout when the safety stop did. Either carries :heartbeats,
+   those the attempt spent, :ms, its wall time, and :charged-ms, the part of it charged to the
+   safety stop; work off the clock (config/off-the-clock: the model's lemmas) spends neither."
+  [spec-ns law-name prop tenv opts]
+  (let [[max-beats timeout-ms] (config/limits opts)
+        t0 (System/nanoTime)
+        deadline (+ t0 (* 1000000 (long timeout-ms)))
+        hb (config/heartbeats-left max-beats)
+        ;; the limit past: the deadline as work off the clock moved it on (config/off-the-clock)
+        over? #(cond (neg? @hb) :heartbeats
+                     (> (System/nanoTime) (or config/*deadline* deadline)) :wall-clock)
         off (volatile! 0)
         ;; off: the time of the attempt's work off the clock, in nanoseconds
-        o (committed-if-checked #(config/with-deadline deadline
+        o (committed-if-checked #(config/with-limits hb deadline
                                    (try (attempt-law spec-ns law-name prop tenv opts over?)
                                         (finally (vreset! off (config/off-clock-ns deadline))))))
         ms (quot (- (System/nanoTime) t0) 1000000)]
-    (assoc o :ms ms :charged-ms (max 0 (- ms (quot @off 1000000))))))
+    (assoc o :ms ms :charged-ms (max 0 (- ms (quot @off 1000000)))
+           :heartbeats (config/heartbeats-spent hb max-beats))))
 
 ;; ── The session ─────────────────────────────────────────────────────────────────────────
 
@@ -1260,11 +1270,12 @@
   [o]
   (if (= :checked (:kernel o))
     {:status :kernel-checked :theorems (count (:theorems o)) :axioms (:axioms o) :ms (:ms o)
-     :charged-ms (:charged-ms o)}
+     :charged-ms (:charged-ms o) :heartbeats (:heartbeats o)}
     (cond-> {:status :not-checked :reason (:reason o)}
       (:detail o) (assoc :detail (:detail o))
       (:ms o) (assoc :ms (:ms o))
-      (:charged-ms o) (assoc :charged-ms (:charged-ms o)))))
+      (:charged-ms o) (assoc :charged-ms (:charged-ms o))
+      (:heartbeats o) (assoc :heartbeats (:heartbeats o)))))
 
 (def ^:private attempted
   "writ's statuses of the laws each :attempt takes to the kernel."
@@ -1321,8 +1332,8 @@
    :reason k :detail s}. The laws writ proved and the ones it only tested are attempted (a
    failed, vacuous, closed or witnessed one is :not-attempted); opts :attempt :proved
    attempts only the proved ones (:not-proved for the rest). A tested law the kernel checks
-   keeps writ's :status: the kernel's verdict is its :kernel entry alone. opts: :budget-ms
-   per law (default 60000). Returns {:results … :evidence {:export s :laws […]}} (:evidence
+   keeps writ's :status: the kernel's verdict is its :kernel entry alone. opts: :max-heartbeats
+   and :timeout-ms per law (check-law's). Returns {:results … :evidence {:export s :laws […]}} (:evidence
    nil when no law was checked). Runs in a session of its own, from Init with the model and
    codecs installed, so its outcome is the same whatever ran before it; the first call
    admits Init (about a minute)."

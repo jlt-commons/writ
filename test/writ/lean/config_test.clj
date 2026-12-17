@@ -62,3 +62,59 @@
   (testing "a later deadline not reached is not taken for it"
     (config/with-deadline (+ (System/nanoTime) 60000000000)
       (is (nil? (dotimes [_ 5000] (config/check-system!) (kr/check-system!)))))))
+
+(deftest the-budget-is-counted-in-heartbeats
+  (testing "the meta layer's and the kernel's heartbeats spend one budget"
+    (let [hb (config/heartbeats-left 100)]
+      (config/with-limits hb nil
+        (dotimes [_ 50] (config/check-system!))
+        (dotimes [_ 50] (kr/check-system!)))
+      (is (= 100 (config/heartbeats-spent hb 100)))
+      (testing "one more is past it: the meta layer's budget error, of limit :heartbeats"
+        (let [t (config/with-limits hb nil
+                  (try (config/check-system!) nil (catch clojure.lang.ExceptionInfo t t)))]
+          (is (config/budget-error? t))
+          (is (= :heartbeats (config/stop-limit t)))))
+      (testing "and every heartbeat after it, the kernel's among them"
+        (let [t (config/with-limits hb nil
+                  (try (kr/check-system!) nil (catch clojure.lang.ExceptionInfo t t)))]
+          (is (= :heartbeats (:kernel/error (ex-data t))))
+          (is (= :heartbeats (config/stop-limit t)))))))
+  (testing "a check before a tactic or a whnf is a heartbeat too"
+    (let [hb (config/heartbeats-left 10)]
+      (config/with-limits hb nil (dotimes [_ 10] (config/check-deadline!)))
+      (is (= 10 (config/heartbeats-spent hb 10)))
+      (is (thrown? clojure.lang.ExceptionInfo (config/with-limits hb nil (config/check-deadline!))))))
+  (testing "the same work spends the same heartbeats, however long it takes"
+    (let [run (fn [pause]
+                (let [hb (config/heartbeats-left 1000)]
+                  (config/with-limits hb nil
+                    (dotimes [i 20] (when (zero? (mod i 5)) (Thread/sleep pause)) (config/check-system!)))
+                  (config/heartbeats-spent hb 1000)))]
+      (is (= (run 0) (run 20) 20))))
+  (testing "with none bound, heartbeats never run out"
+    (is (nil? (dotimes [_ 5000] (config/check-system!) (kr/check-system!))))))
+
+(deftest the-wall-clock-is-a-separate-safety-stop
+  (let [t (config/with-limits (config/heartbeats-left 1000000) (- (System/nanoTime) 1)
+            (try (dotimes [_ 5000] (config/check-system!)) nil
+                 (catch clojure.lang.ExceptionInfo t t)))]
+    (is (config/budget-error? t))
+    (is (= :wall-clock (config/stop-limit t))))
+  (is (= :wall-clock (config/stop-limit (ex-info "x" {:kernel/error :deadline}))))
+  (is (nil? (config/stop-limit (ex-info "x" {:kernel/error :out-of-fuel})))))
+
+(deftest work-off-the-clock-spends-no-heartbeats
+  (let [hb (config/heartbeats-left 100)]
+    (config/with-limits hb nil
+      (is (= [nil nil] (config/off-the-clock
+                        (fn [] (dotimes [_ 500] (config/check-system!) (kr/check-system!))
+                          [kr/*heartbeats* config/*deadline*]))))
+      (is (identical? hb kr/*heartbeats*) "the budget is back after it"))
+    (is (zero? (config/heartbeats-spent hb 100)) "not even the look before it starts"))
+  (testing "past the budget, work off the clock is not started"
+    (let [ran (volatile! false) hb (config/heartbeats-left 0)]
+      (config/with-limits hb nil (try (config/check-system!) (catch Exception _)))
+      (is (thrown? clojure.lang.ExceptionInfo
+                   (config/with-limits hb nil (config/off-the-clock #(vreset! ran true)))))
+      (is (false? @ran)))))

@@ -391,7 +391,7 @@
 (defn results-with
   "A summary of each of e's properties (:text among its keys), given the check's results
   and the summaries of e's invariants (their verdicts, which a region rests on); opts, the
-  check's, give the kernel's checks of the compositions their budget (:kernel {:budget-ms n})."
+  check's, give the kernel's checks of the compositions their budget (:kernel {:max-heartbeats n :timeout-ms n})."
   [spec-ns e results & [invariant-results opts]]
   (let [ctx (assoc (bh/law-ctx e) :spec-ns spec-ns
                    :invariant-verdicts (into {} (map (juxt :invariant :verdict) invariant-results))

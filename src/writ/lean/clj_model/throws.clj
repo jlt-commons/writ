@@ -46,6 +46,7 @@
    Installed through the kernel like the model (`install!`), on first use."
   (:require [writ.lean.attrs :as attrs]
             [writ.lean.core :as a]
+            [writ.lean.config :as config]
             [writ.lean.env :as env]
             [writ.lean.name :as name]
             [writ.lean.state :as state]
@@ -204,12 +205,14 @@
    op's). Idempotent."
   []
   (m/install-model!)
-  (locking #'install!
-    (when-not (installed?)
-      (m/eval-forms! forms)
-      (swap! state/lean-env
-             (fn [e] (-> (attrs/add-to-simp-set e "clj_model" (into lift-lemmas bind-lemmas))
-                         (env/update-extension :clj-model-lemmas {} assoc "CljM.R.lift" lift-lemmas))))))
+  (config/off-the-clock
+   (fn []
+     (locking #'install!
+       (when-not (installed?)
+         (m/eval-forms! forms)
+         (swap! state/lean-env
+                (fn [e] (-> (attrs/add-to-simp-set e "clj_model" (into lift-lemmas bind-lemmas))
+                            (env/update-extension :clj-model-lemmas {} assoc "CljM.R.lift" lift-lemmas))))))))
   :installed)
 
 (defn evaluate

@@ -78,7 +78,7 @@
                                (row 'c :tested {:status :not-checked :reason :script-failed})
                                (row 'd :failed {:status :not-checked :reason :not-attempted})])
         total (first (filter #(clojure.string/starts-with? % "total") (clojure.string/split-lines t)))]
-    (is (= ["total" "1" "2" "1" "1" "0" "0" "1" "0" "0" "0" "0" "0"]
+    (is (= ["total" "1" "2" "1" "1" "0" "0" "1" "0" "0" "0" "0" "0" "0"]
            (clojure.string/split total #"\s+")))))
 
 (deftest a-check-that-wraps-a-shared-library-fn-runs-alone

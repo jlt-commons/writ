@@ -52,7 +52,7 @@
         (:message r))))
 
 (deftest the-out-shapes-are-kernel-checked
-  (let [r (spec/check 'writ.spec-demo.onboarding-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})
+  (let [r (spec/check 'writ.spec-demo.onboarding-spec {:seed 42 :adequacy false :kernel {}})
         outs (filter #(str/ends-with? (str (:law %)) ":out") (:laws r))]
     (is (= 4 (count outs)))
     (doseq [l outs]
