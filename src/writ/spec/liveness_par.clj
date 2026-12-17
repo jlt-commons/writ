@@ -195,7 +195,7 @@
 (defn- at-fork
   "Part k of a property's shape, f, at fork position pos of value x (the vars' map vm,
   passed on: a fork in a spec with vars is not stated)."
-  [{:keys [spec-ns e]} fs carrier-of k f pos x vm]
+  [{:keys [spec-ns e]} fs carrier-of k f [pos x vm]]
   (let [nth-of #(list 'clojure.core/nth x %)
         typed #(if (or (nil? %1) (iface/any?* %1)) true (iface/shape-test spec-ns %1 %2))]
     (case k
@@ -217,6 +217,6 @@
             (if (contains? sh k)
               (update sh k (fn [f]
                              (fn [pos x & more]
-                               (if (par? pos) (at-fork ctx fs carrier-of k f pos x (first more)) (apply f pos x more)))))
+                               (if (par? pos) (at-fork ctx fs carrier-of k f [pos x (first more)]) (apply f pos x more)))))
               sh))
           sh [:P :Q :R :T :J :m :nat]))

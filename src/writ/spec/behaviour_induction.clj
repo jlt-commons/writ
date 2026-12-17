@@ -282,6 +282,17 @@
         (vec (interleave (bvars/qualified e) (map (fn [[sym]] (get vs (keyword (str sym)))) (bvars/declared e))))
         body))
 
+(defn- domain-body
+  "The form of transition tr's body over the states of a domain: its binders (a nested
+  spec's out__nested) each of opts' :binder-values; one with binders and none given ranges
+  over more than its start's states."
+  [tr {:keys [binders form]} opts]
+  (cond
+    (empty? binders) form
+    (contains? opts :binder-values)
+    (list 'clojure.core/every? (list 'clojure.core/fn [(first binders)] form) (list 'quote (vec (:binder-values opts))))
+    :else (throw (ex-info (str "transition " (:id tr) " ranges over more than its start's states") {}))))
+
 (defn obligation-prop
   "The law of transition tr of ctx's graph for J (position -> preds): from every value of the
   carrier of its start, and every value of the vars' shapes, that meets J there.  The model
@@ -324,12 +335,7 @@
      (cond
        (or (contains? opts :domain) (contains? opts :domain-form))
        (let [vs (into (vec (take-nth 2 (bvars/binders e))) (:extra opts))
-             [y] (:binders body)
-             form (cond
-                    (empty? (:binders body)) (:form body)
-                    (contains? opts :binder-values)
-                    (list 'clojure.core/every? (list 'clojure.core/fn [y] (:form body)) (list 'quote (vec (:binder-values opts))))
-                    :else (throw (ex-info (str "transition " (:id tr) " ranges over more than its start's states") {})))]
+             form (domain-body tr body opts)]
          (list 'clojure.core/every?
                (list 'clojure.core/fn [(if (seq vs) (into [x] vs) x)] ((state nil) form))
                (if (contains? opts :domain-form) (:domain-form opts) (list 'quote (vec domain)))))

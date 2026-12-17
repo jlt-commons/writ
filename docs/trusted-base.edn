@@ -194,7 +194,7 @@
   {:path "src/writ/spec/behaviour_graph.clj"
    :sha256 "f607348f72779dd88c30445fba95be152e2961cbb9d4e4a91970f2514e19a5d6"}
   {:path "src/writ/spec/behaviour_induction.clj"
-   :sha256 "b2f7f84ec1ddd474fb4fe8dfc84ce0785a5ae3e9de696c7e13ce2720a5345778"}
+   :sha256 "ec20d4c6d142f56bf83674a5a1fba50a3e442259c979762170e16ca72d635a30"}
   {:path "src/writ/spec/behaviour_join.clj"
    :sha256 "24589bd3b63866833bd4294c605f62759a10d19a4033998194f5633d815450d8"}
   {:path "src/writ/spec/behaviour_plan.clj"
@@ -246,7 +246,7 @@
   {:path "src/writ/spec/liveness_forms.clj"
    :sha256 "97e104b4942b39108c33bb922eec7687c3cb558df1b23a791fd945bbebd5ba47"}
   {:path "src/writ/spec/liveness_par.clj"
-   :sha256 "fedda7b0e172c6fe636996515137c49a1fe82d9ad8e6b3d3539a79a3ceb1244b"}
+   :sha256 "94c653e1d55e95714f9054de4a8b9f1d00ac16f7cf7618f4c5908ef2ff27528a"}
   {:path "src/writ/spec/liveness_rank.clj"
    :sha256 "1529736dd14403099cf4155c1eb6151ca3abf30be56892b79843a3daf8136ebb"}
   {:path "src/writ/spec/model_check.clj"
