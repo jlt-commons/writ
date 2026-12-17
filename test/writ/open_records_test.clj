@@ -5,12 +5,14 @@
   refinement of (Closed {...}) is the record with no other keys, which it reads closed.
   The tester draws a record now and then with a key it does not name."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.walk :as walk]
             [writ.lean.clj-model :as m]
             [writ.lean.config :as config]
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.clj-model.split :as split]
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
+            [writ.spec.behaviour :as bh]
             [writ.spec.fit :as fit]
             [writ.spec.gen :as wgen]
             [writ.spec.prop :as prop]
@@ -18,6 +20,8 @@
             [clojure.test.check.generators :as gen]
             writ.spec-demo.bin-search-open-spec
             writ.spec-demo.bin-search-spec
+            writ.spec-demo.drawer-spec
+            writ.spec-demo.points
             writ.spec-demo.kernel-laws
             writ.spec-demo.open-records-spec
             writ.spec-demo.points-open-spec))
@@ -142,6 +146,66 @@
             them is unequal to itself on Jolt, so the law is false and is not checked"
     (is (false? (let [n ##NaN m {:a 1 :z n}] (= (assoc m :a 2) (assoc m :a 2)))))
     (is (= :not-checked (kernel 'assoc-eq '(forall [m {:a Int :b Int}, x Int] (= (assoc m :a x) (assoc m :a x))))))))
+
+(deftest a-keyword-the-record-does-not-name-is-read-whatever-the-others-hold
+  ;; writ-c7d.77, writ-c7d.92: the other entries may hold :c or not, but a keyword compares
+  ;; with any key, so an assoc, dissoc or lookup of it answers (writ.lean.clj-model.open's
+  ;; findKw, assocKw, dissocKw), and a law that holds either way is checked
+  (doseq [[law prop] [['assoc-other-map '(forall [m {:a Int :b Int}, x Int] (map? (assoc m :c x)))]
+                      ['assoc-other-get '(forall [m {:a Int :b Int}, x Int] (= x (:c (assoc m :c x))))]
+                      ['assoc-other-keeps '(forall [m {:a Int :b Int}, x Int] (= (:a m) (:a (assoc m :c x))))]
+                      ['assoc-other-opt '(forall [m {:a (Opt Int) :b Int}, x Int] (= (:a m) (:a (assoc m :c x))))]
+                      ['lookup-other '(forall [m {:a Int}] (or (nil? (:c m)) (some? (:c m))))]
+                      ['contains-other '(forall [m {:a Int}] (boolean? (contains? m :c)))]
+                      ['dissoc-other-keeps '(forall [m {:a Int}] (= (:a m) (:a (dissoc m :c))))]
+                      ['count-after-assoc '(forall [m {:a Int :b Int}, x Int] (<= 2 (count (assoc m :c x))))]]]
+    (is (= :checked (kernel law prop)) (str law)))
+  (testing "but not one that holds only of some of the values they may hold there, refused at once"
+    (kl/ensure-session!)
+    (doseq [[law prop] [['nil-c '(forall [m {:a Int}] (nil? (:c m)))]
+                        ['int-c '(forall [m {:a Int}] (or (nil? (:c m)) (integer? (:c m))))]
+                        ['count-dissoc '(forall [m {:a Int :b Int}] (= 2 (count (dissoc m :c))))]
+                        ['size '(forall [m {:a Int}] (= 1 (count m)))]]]
+      (let [r (kl/check-law K law prop {} {})]
+        (is (= :open-record (:reason r)) (str law))
+        (is (< (:heartbeats r) 100000) (str law " took " (:heartbeats r) " heartbeats")))))
+  (testing "nor a round trip compared whole: a NaN among the other entries is unequal to itself"
+    (is (false? (let [m {:a 1 :z ##NaN}] (= (dissoc (assoc m :c 1) :c) (dissoc m :c)))))
+    (is (= :not-checked (kernel 'assoc-dissoc '(forall [m {:a Int}, x Int] (= (dissoc (assoc m :c x) :c) (dissoc m :c))))))))
+
+(deftest an-open-record's-other-entries-may-have-record-keys
+  ;; a keyword is never a record: `=` of the two is false, so dropping a record's keys from
+  ;; the other entries keeps a key that is a record, and a law over an open record ranges
+  ;; over maps with one
+  (kl/ensure-session!)
+  (let [rk '(CljM.V.vrec "R" CljM.V.vnil)
+        ks '(CljM.V.vcons (CljM.V.vkw "a") CljM.V.vnil)]
+    (is (false? (= :a (writ.spec-demo.points/->Point 1 2))))
+    (is (= {:some false} (m/evaluate (list 'CljM.eq '(CljM.V.vkw "a") rk))))
+    (is (= {:some 2} (m/evaluate (list 'Option.bind (list 'CljM.openRec (m/encode {:a 1}) ks
+                                                          (list 'CljM.V.vmap (list 'CljM.V.ventry rk '(CljM.V.vlong 2) 'CljM.V.vnil)))
+                                       'CljM.count)))))
+  (is (= :not-checked (kernel 'no-record-key '(forall [m {:a Int}] (every? (fn [[k v]] (not (record? k))) m))))))
+
+(defn- drawer-law
+  "The drawer's behaviour law nm, its fns qualified."
+  [nm]
+  (let [sn 'writ.spec-demo.drawer-spec
+        l (first (filter #(= nm (:name %)) (bh/behaviour-laws sn (get @spec/registry sn))))
+        fns (ns-interns 'writ.spec-demo.drawer)]
+    (walk/postwalk #(if (and (symbol? %) (nil? (namespace %)) (contains? fns %)) (symbol "writ.spec-demo.drawer" (name %)) %)
+                   (:prop l))))
+
+(deftest the-drawer's-steps-are-checked-over-any-order
+  ;; writ-c7d.92: an order may hold keys :in does not name, :drawer among them; a step that
+  ;; assocs :drawer is checked whatever they are
+  (kl/ensure-session!)
+  (doseq [nm '[drawer:take-cash drawer:take-cash:vars drawer:take-cash:paid:ensures drawer:give-cash drawer:give-cash:vars]]
+    (is (= :checked (:kernel (kl/check-law 'writ.spec-demo.drawer-spec nm (drawer-law nm) {} {}))) (str nm)))
+  (testing "but not its :changes, false of an order that holds a NaN under another key"
+    (is (false? (let [o {:kind :sale :amount 5 :z ##NaN}] (= (dissoc (assoc o :drawer 1) :drawer) (dissoc o :drawer)))))
+    (let [r (kl/check-law 'writ.spec-demo.drawer-spec 'drawer:take-cash:paid:changes (drawer-law 'drawer:take-cash:paid:changes) {} {})]
+      (is (= :open-record (:reason r))))))
 
 (deftest a-closed-record-is-read-closed
   (doseq [[law prop] [['count-two '(forall [m AB] (= 2 (count m)))]
