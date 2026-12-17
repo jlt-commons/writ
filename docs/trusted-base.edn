@@ -215,10 +215,14 @@
    :sha256 "a2d7bdc133c71573e98c3495d09c3a2ebb8b9da80fef308f4d34b67a6fb47e53"}
   {:path "src/writ/spec/liveness_forms.clj"
    :sha256 "97e104b4942b39108c33bb922eec7687c3cb558df1b23a791fd945bbebd5ba47"}
+  {:path "src/writ/spec/liveness_par.clj"
+   :sha256 "0"}
   {:path "src/writ/spec/liveness_rank.clj"
    :sha256 "f253d8146052b3b6b9461635cb5017199b3ee9dadaa2f08414990690fb7b0602"}
   {:path "src/writ/spec/model_check.clj"
    :sha256 "739097a67eea73d702bd0d76e52a78c82936fcb92bc29d501cf7fb7d708931f6"}
+  {:path "src/writ/spec/model_search.clj"
+   :sha256 "0"}
   {:path "src/writ/spec/model_states.clj"
    :sha256 "eb17d70f13b58a85a0a4a91da8b6451b6f61ff3c873c6dcde8cfba7121119e51"}
   {:path "src/writ/spec/obligations.clj"

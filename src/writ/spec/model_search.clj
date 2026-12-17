@@ -39,7 +39,18 @@
   writ.spec.state-search's.  New, with no quint counterpart: a state carries the vars, set
   before the step's code runs and read after it, and states are told apart by `state-key`,
   which keeps what Clojure's = forgets (a vector from a list, 1 from 1.0, a sorted map from
-  a hash map) but not the iteration order of an unsorted map or set."
+  a hash map) but not the iteration order of an unsorted map or set.
+
+  Steps at once, as writ.spec.behaviour-run's walks and the temporal patterns' merges take
+  them: an `all` starts its branches together, and each moves in turn, every order taken,
+  so a fork's state is where each branch is (:par {:join j :bs [{:step :v} | {:member :o
+  :v} ..] :at i}): the state is branch i's, the one that moved last, at its step with its
+  value, or at the join it reached.  The last branch to reach the join takes the join's
+  outcome, combined as writ.run combines it, and its edge on.  An `any` goes on from each
+  of its steps, the one that wins the race.  A nested spec is taken as the outer spec
+  sees it, its :in and :out alone: from a value, each outcome its edges take with every
+  value of the shape its :out gives it, when that is a finite type (else the search is
+  open); `run-moves` are the moves its own runs make, which a violation's run is held to."
   (:require [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-induction :as ind]

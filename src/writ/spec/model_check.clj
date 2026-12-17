@@ -18,9 +18,11 @@
                    system.  Its verdict rests on the routing laws as #104's does.
     :inconclusive  a bound cut the search (:max-steps, :max-states, a state constraint that
                    left out a successor): the invariant holds of the states seen
-    :unproved      what the certificate cannot state (a fork, a nested spec, a step with no
-                   type for the first step's law), a law of it that failed, or a search the
-                   spec gave nothing to start from; with the reason
+    :unproved      what the certificate cannot state (a fork whose branches update the vars,
+                   a nested spec in a spec with vars or whose :out shape is no finite type, a
+                   step with no type for the first step's law), a law of it that failed, a
+                   search the spec gave nothing to start from, or a state that breaks it
+                   reached only through a nested spec's interface; with the reason
 
   The certificate, as Veil's model checker would have it (Apache-2.0, Veil/Core/Tools/
   ModelChecker/TransitionSystem.lean, Synthesizer/Soundness.lean: invariant_of_inductive),
@@ -34,7 +36,23 @@
   the kernel checks that each law covers its block and that there are nb of them, and
   `coverage-problems` that the transition has a law for each of 0 .. nb-1.  Membership up
   to `=` takes a state the code builds otherwise (a list for a vector) as the one R holds;
-  the search keys states so that it never merges two such, so each one it reached is in R."
+  the search keys states so that it never merges two such, so each one it reached is in R.
+
+  Steps at once (writ-c7d.28).  The search runs every interleaving of an `all`'s branches
+  (writ.spec.model-search), a state there being the branch that moved last, at its step
+  with its value, and where the others are.  R at a position holds each value (and vars)
+  once, whichever branches' positions it came with.  The certificate states the
+  induction's transitions: the fork's, from the step that forks to each branch's first
+  step; each branch's edges; and the join's, from the step that forks to the step after
+  the join, the branches run in turn (writ.spec.behaviour/join-hops), its hints the states
+  the search reached out of the fork.  Where the branches are pure and leave the vars
+  alone (else unstated, as the induction has it), each state of an interleaving is a
+  branch's own state, so these are the transitions of every state a run is in.  An `any`
+  goes on from each of its steps as the winner.  A nested spec moves as its interface
+  allows: every value of the shape its :out gives an outcome, a finite type, so its law
+  is over those values (`:binder-values`), and rests on the nested spec's check
+  (:relies).  A state that breaks an invariant reached that way is :violated only when
+  each nested move on its run is one the nested spec's own runs make (`interface-only`)."
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-env :as benv]
