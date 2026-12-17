@@ -20,9 +20,12 @@
   A position's type is the Tuple of its branches' types; the invariants
   :invariant names hold of each branch's value, as an invariant's induction
   proves them of each branch's states; a rank is the sum of each branch's
-  rank at its step (a branch at the join counts none).  The steps are pure
-  where a fork may be ranked (the vars are refused), so these are all the
-  states a behaviour can be in.  An `any` is no fork here: its race is a
+  rank at its step (a branch at the join counts none).  In a spec with vars
+  they are one state the branches share, set around a branch's step and read
+  after it (writ.spec.liveness-rank/run-form): a branch's step may change
+  what another sees, and every order of the steps is a path of transitions,
+  so these are all the states a behaviour can be in, as the model checker's
+  interleavings are (writ.spec.model-check).  An `any` is no fork here: its race is a
   choice of the step that wins, one transition each."
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
@@ -58,7 +61,10 @@
        (str/join "+" (map #(if (vector? %) (str (first %) "=" (name (second %))) (str %)) cs))
        "_" at))
 
-(defn- position [f cs at]
+(defn position
+  "Fork f's position where its branches are at cs (a step, or [member outcome] at the
+  join, each), branch at having moved last."
+  [f cs at]
   {:fork [(:from f) (:o f)] :cs cs :at at :id (id-of f cs at)})
 
 (defn positions-of
@@ -193,8 +199,8 @@
           :else (cons 'and ts))))
 
 (defn- at-fork
-  "Part k of a property's shape, f, at fork position pos of value x (the vars' map vm,
-  passed on: a fork in a spec with vars is not stated)."
+  "Part k of a property's shape, f, at fork position pos of value x and the vars' map vm,
+  the vars every branch shares."
   [{:keys [spec-ns e]} fs carrier-of k f [pos x vm]]
   (let [nth-of #(list 'clojure.core/nth x %)
         typed #(if (or (nil? %1) (iface/any?* %1)) true (iface/shape-test spec-ns %1 %2))]

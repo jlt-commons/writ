@@ -464,7 +464,7 @@
 (defn explore
   "The state graph of spec-ns's spec (see the namespace doc).  opts: :inputs, :constraint
   (fn [step value vars]), :max-steps, :max-states, :goal (fn [state] true where the search
-  stops), :depth (the steps a nested spec's run may take)."
+  stops; a state inside a fork carries :par), :depth (the steps a nested spec's run may take)."
   [spec-ns opts]
   (let [{:keys [e m refs]} (machine spec-ns)
         depth (or (:depth opts) brun/default-depth)
@@ -486,7 +486,7 @@
                       :max-steps (:max-steps opts)
                       :max-states (:max-states opts)
                       :constraint (when con (fn [s [x vs]] (con s x vs)))
-                      :goal (when goal (fn [s [x vs] _] (goal {:step s :value x :vars vs})))})]
+                      :goal (when goal (fn [s [x vs par] _] (goal (cond-> {:step s :value x :vars vs} par (assoc :par par)))))})]
     (assoc (graph-of r (assoc opts :wait? wait? :key skey)
                      (mapv first (bvars/declared e)))
            :spec (symbol spec-ns) :depth depth :code code)))

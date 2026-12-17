@@ -16,11 +16,12 @@
   Static checks: each var is a def of the target holding an atom, ref or volatile, with no
   validator, whose value has its shape; a `changes` cap lists every var the step updates
   (the vars it leaves out must stay as they were); a relation over vars (`ensures` of four
-  arguments, `at` of two) is given only where the spec declares vars; and steps that run at
-  once do not interfere: no branch of an `all` updates a var another branch reads or
-  updates, and no step an `any` races updates a var (the losers run on).  Under those
-  conditions the order the branches run in changes no var and no value, so the composed
-  laws' reading of the branches one after the other (writ.spec.behaviour) still holds.  A
+  arguments, `at` of two) is given only where the spec declares vars; and no step an `any`
+  races updates a var (the losers run on).  Branches of an `all` may interfere (one
+  updates a var another reads or updates, `interference`): where they do not, the order
+  they run in changes no var and no value, so the composed laws' reading of the branches
+  one after the other (writ.spec.behaviour) holds; where they do, those laws are not
+  stated, and the model checker and the ranks take every interleaving of their steps.  A
   law's predicate (an `at`, `ensures` or `when`, a temporal pattern's) may read the vars but
   update none, as a Quint invariant may only read state variables.
 
@@ -287,11 +288,29 @@
 (defn- touched [fx steps k]
   (set (mapcat #(if (= k :reads) (get-in fx [% :reads]) (keys (get-in fx [% :updates]))) steps)))
 
+(defn interference
+  "{fork [var ..]} of the `all` forks of e whose branches interfere through the vars: one
+  updates a var another reads or updates (Bernstein's conditions fail), so the order the
+  branches run in may change what they give.  Such a fork is no error: a law that reads its
+  branches one after the other does not hold of it (writ.spec.behaviour refuses those), and
+  the model checker and the ranks take every interleaving of their atomic steps."
+  [e fx]
+  (into {} (for [[t kind brs] (branches e)
+                 :when (= 'all kind)
+                 :let [clash (sort (set (for [[i [_ s1]] (map-indexed vector brs)
+                                              [_ s2] (drop (inc i) brs)
+                                              :let [w1 (touched fx s1 :updates) w2 (touched fx s2 :updates)]
+                                              v (set/union (set/intersection w1 (set/union w2 (touched fx s2 :reads)))
+                                                           (set/intersection w2 (touched fx s1 :reads)))]
+                                          v)))]
+                 :when (seq clash)]
+             [t (vec clash)])))
+
 (defn concurrency-errors
-  "Steps at once that interfere through the vars: a branch of an `all` that updates a var
-  another branch reads or updates, a step an `any` races that updates a var, and one whose
-  effect on the vars writ cannot read (Bernstein's conditions; the composed laws read the
-  branches one after the other, which is sound only when they do not interfere)."
+  "Steps at once whose effect on the vars writ cannot read, and a step an `any` races
+  that updates a var (the steps that lose the race run on, which no transition says).
+  Branches of an `all` that interfere through the vars (`interference`) are no error:
+  their interleavings are modelled where a law reads them."
   [e fx]
   (concat
     (for [[t _ brs] (branches e)
@@ -306,18 +325,16 @@
           :let [ups (touched fx [b] :updates)]
           :when (seq ups)]
       (str "`" (pr-str t) "` races `" b "`, which updates " (str/join ", " (map #(str "`" % "`") (sort ups)))
-           "; the steps that lose the race run on, so a raced step may not update a var"))
-    (for [[t kind brs] (branches e)
-          :when (= 'all kind)
-          [i [b1 s1]] (map-indexed vector brs)
-          [b2 s2] (drop (inc i) brs)
-          :let [w1 (touched fx s1 :updates) w2 (touched fx s2 :updates)
-                clash (sort (set/union (set/intersection w1 (set/union w2 (touched fx s2 :reads)))
-                                       (set/intersection w2 (touched fx s1 :reads))))]
-          :when (seq clash)]
-      (str "the branches `" (pr-str t) "` starts at `" b1 "` and `" b2 "` both touch "
-           (str/join ", " (map #(str "`" % "`") clash))
-           ", and one updates it: steps at once may share a var only to read it"))))
+           "; the steps that lose the race run on, so a raced step may not update a var"))))
+
+(defn interference-notes
+  "What the report says of e's forks whose branches interfere through the vars."
+  [e]
+  (when (seq (declared e))
+    (for [[t vs] (interference e (step-effects e))]
+      (str "the branches `" (pr-str t) "` starts interfere through " (str/join ", " (map #(str "`" % "`") vs))
+           ": the laws that read them one after the other are not stated; the model checker and a"
+           " rank take every order of their steps"))))
 
 (defn- fn-forms
   "The (fn ...) forms in x, not those inside another."

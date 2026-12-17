@@ -340,11 +340,29 @@
 
 ;; --- through a join (writ.spec.behaviour-join) ----------------------------------------
 
+(defn interfering
+  "Why the branches of the `all` that join j starts are not read one after the other: they
+  interfere through the vars (writ.spec.behaviour-vars/interference), so the order they run
+  in may change what reaches the join; nil when they do not."
+  [{:keys [e var-effects]} j]
+  (when (seq (bvars/declared e))
+    (let [{:keys [from o]} (bgraph/fork-of e j)
+          t (get (into {} (get (into {} (:behaviour-graph e)) from)) o)
+          vs (get (bvars/interference e (if var-effects @var-effects (bvars/step-effects e))) t)]
+      (when (seq vs)
+        (str "the branches `" (pr-str t) "` starts interfere through "
+             (str/join ", " (map #(str "`" % "`") vs)) ", so the order they run in may change what they give")))))
+
 (defn join-hops
   "The hops through join j that give outcome o: one per choice of a path
   along each branch (branch-paths), each {:from j :o o :join true
-  :fork-from s :fork-hop h :branches [[path step] ..] :test :value}."
+  :fork-from s :fork-hop h :branches [[path step] ..] :test :value}.  Where
+  the branches interfere through the vars (interfering), one hop
+  {:from j :o o :unstated why}: running them in turn is one interleaving of
+  many."
   [{:keys [e] :as ctx} j o]
+  (if-let [why (interfering ctx j)]
+    [{:from j :o o :unstated why}]
   (when-let [{:keys [from branches] fo :o} (bgraph/fork-of e j)]
     (let [hop #(outcome-hop ctx %1 %2)
           {:keys [test value]} (bjoin/join-outcome e hop j o)
@@ -352,7 +370,7 @@
           combos (reduce (fn [acc xs] (for [c acc, x xs] (conj c x))) [[]] per)]
       (for [c (take (inc max-paths) combos)]
         {:from j :o o :join true :fork-from from :fork-hop (outcome-hop ctx from fo)
-         :branches c :test test :value value}))))
+         :branches c :test test :value value})))))
 
 (defn passes-on?
   "Does step pass on, along its edge for outcome o, the input it was
@@ -588,7 +606,8 @@
                 (let [up (paths-into ctx (:from h))]
                   (if (:paths up) {:paths (mapv #(conj % h) (:paths up))} up))))
         ps (vec (concat (when (= step entry) [[]]) (mapcat :paths ups)))]
-    (if-let [bad (first (remove :paths ups))]
+    (if-let [bad (or (first (remove :paths ups))
+                     (some #(when (:unstated %) {:none (:unstated %)}) (apply concat ps)))]
       bad
       {:paths ps :binders (binders-of e ps) :type (entry-type e)})))
 
@@ -1184,6 +1203,7 @@
           (or (:walk r) (:none r)) r
           ;; the step that starts the join's steps runs it in its own code
           (chained? ctx from) (assoc r :chained from)
+          (interfering ctx j) {:none (interfering ctx j)}
           :else
           {:by (into {} (for [o (keys (get (into {} (:behaviour-graph e)) j))]
                           (let [ps (vec (for [p (:paths r), h (join-hops ctx j o)] (conj p h)))]
@@ -1327,7 +1347,7 @@
      :chained? (any-chained? ctx)
      :in-type (entry-type e) :hop-of #(outcome-hop ctx %1 %2) :nested? nested?
      :forks forks :joins (:behaviour-joins e) :combine #(bgraph/combined e %1 %2)
-     :concurrent why
+     :concurrent (or why (some #(interfering ctx %) (sort-by str (keys (:behaviour-joins e)))))
      :pred-form #(apply-pred %1 [%2] 1)}))
 
 (defn pattern-readings
@@ -1398,7 +1418,8 @@
                (str "`" (:fn (:routing ctx)) "` takes a path whose route writ cannot check, " why ": "
                     (routing/show path)))
              (keep temporal/note (pattern-readings ctx))
-             (bvars/effect-notes e))))))
+             (bvars/effect-notes e)
+             (bvars/interference-notes e))))))
 
 (defn- law-shown
   "How a law of ctx's is shown in a report, as its code reads it: the

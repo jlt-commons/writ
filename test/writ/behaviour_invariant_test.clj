@@ -25,7 +25,8 @@
             [writ.spec-demo.quint-token-alone-spec]
             [writ.spec-demo.inv-route-spec]
             [writ.spec-demo.inv-route-extra-spec]
-            [writ.spec-demo.inv-route-vars-spec]))
+            [writ.spec-demo.inv-route-vars-spec]
+            [writ.spec-demo.pair-split-ind-spec]))
 
 (def ^:private n (atom 0))
 
@@ -222,3 +223,12 @@
       (is (= :unproved (:verdict s)))
       (is (re-find #"`go` updates `total` outside the steps" (str/join (:unstated s))))
       (is (= :unproved (:verdict (first (:summaries (ind/results-with 'writ.spec-demo.inv-route-vars-spec e proved {})))))))))
+
+(deftest a-fork-whose-branches-update-the-vars-is-not-read-branch-by-branch
+  ;; each transition keeps a-untouched on its own, but left may run before right-again is
+  ;; reached: the induction does not state the interleavings, so it is unproved, not proved
+  ;; (the fork's target was read wrongly, so such a fork was taken as pure)
+  (let [r (spec/check 'writ.spec-demo.pair-split-ind-spec {:seed 1 :adequacy false})
+        s (summary r 'a-untouched)]
+    (is (= :unproved (:verdict s)) (:text s))
+    (is (some #(re-find #"not stated of the interleavings" %) (:unstated s)))))

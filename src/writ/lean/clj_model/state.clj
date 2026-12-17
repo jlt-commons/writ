@@ -478,7 +478,12 @@
     (let [log (atom [])
           seen (atom nil)
           tf (touching-fn find-source)
-          ctx (assoc (base-ctx ns (fn [vars roots] (let [t (tf vars roots)] (reset! seen [vars t]) t)))
+          ;; each with-vars of the body names its own roots: the touching fns are those of
+          ;; every one of them, so a fn one calls is modelled however many follow it
+          ctx (assoc (base-ctx ns (fn [vars roots]
+                                    (let [t (tf vars roots)]
+                                      (swap! seen (fn [[vs ts]] [(into (set vs) vars) (into (set ts) t)]))
+                                      t)))
                      :log log)
           [_ f] (tr ctx nil body)
           [vars t] @seen]

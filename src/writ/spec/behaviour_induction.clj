@@ -56,6 +56,7 @@
             [writ.spec.behaviour-run :as brun]
             [writ.spec.behaviour-vars :as bvars]
             [writ.spec.interface :as iface]
+            [writ.spec.liveness-par :as par]
             [writ.spec.surface :refer [registry]]
             [writ.spec.vars :as vars]
             [writ.trace :as trace]))
@@ -166,7 +167,7 @@
 (defn- target-of
   "The position the edge (from, o) of e leads to: a step, an outcome in :out, or a fork."
   [e from o]
-  (get (into {} (:behaviour-graph e)) from o))
+  (get-in (into {} (:behaviour-graph e)) [from o]))
 
 (defn transitions
   "The transitions of ctx's graph, each {:id :from :to :kind ...}: what moves a run from one
@@ -190,9 +191,13 @@
         (for [[j edges] graph
               :when (bgraph/join-step? j)
               [o t] (sort-by (comp str key) edges)
+              :let [fk (bgraph/fork-of e j)]
               [i h] (map-indexed vector (bh/join-hops ctx j o))]
-          {:id (str j ":" (name o) (when (pos? i) (str "." (inc i))))
-           :from (:fork-from h) :o o :to t :kind :join :join j :hop h})
+          (cond-> {:id (str j ":" (name o) (when (pos? i) (str "." (inc i))))
+                   :from (or (:fork-from h) (:from fk)) :o o :to t :kind :join :join j :hop h
+                   :fork-o (:o fk)}
+            ;; branches that interfere through the vars: no hop runs them in turn
+            (:unstated h) (assoc :unstated (:unstated h))))
         (benv/transitions e)))))
 
 ;; --- the obligations -----------------------------------------------------------------------
@@ -218,6 +223,8 @@
   "The type the values of step p range over in the obligations from it; nil when it has none."
   [ctx p]
   (cond (keyword? p) nil
+        ;; a fork's position (writ.spec.liveness-par): the Tuple of its branches' types
+        (par/par? p) (par/carrier (:e ctx) #(carrier-of ctx %) p)
         (nested? p) (some-> (spec-of p) second entry-type)
         :else (bh/carrier ctx p)))
 
@@ -243,7 +250,7 @@
     (and (seq (bvars/declared e)) (= :nested kind))
     (str "`" from "` is a nested spec, whose effect on the vars writ does not read")))
 
-(defn- fork-updates?
+(defn fork-updates?
   "Does a step a fork from `from` on o starts update the vars (or may it)?"
   [{:keys [e] :as ctx} from o]
   (let [t (target-of e from o)
@@ -263,18 +270,20 @@
   the graph declares vars; nil when neither."
   [{:keys [e] :as ctx} tr]
   (cond
+    (:unstated tr) (:unstated tr)
     (and (seq (bvars/declared e)) (= :nested (:kind tr)))
     (str "`" (:from tr) "` is a nested spec, whose effect on the vars writ does not read")
     (and (seq (bvars/declared e)) (contains? #{:fork :join} (:kind tr))
-         (fork-updates? ctx (:from tr) (if (= :join (:kind tr)) (get-in tr [:hop :fork-hop :o]) (:o tr))))
+         (fork-updates? ctx (:from tr) (if (= :join (:kind tr)) (:fork-o tr) (:o tr))))
     (str "the steps `" (:from tr) "`'s fork starts update the vars, and an invariant over the vars "
          "is not stated of the interleavings of its branches")))
 
 (defn why-unstated [ctx tr]
-  (or (unstated ctx tr)
+  (or (:unstated tr)
+      (unstated ctx tr)
       (when (= :env (:kind tr)) (benv/transition-unstated (:e ctx) tr))
       (when (and (seq (bvars/declared (:e ctx))) (contains? #{:fork :join} (:kind tr))
-                 (fork-updates? ctx (:from tr) (if (= :join (:kind tr)) (get-in tr [:hop :fork-hop :o]) (:o tr))))
+                 (fork-updates? ctx (:from tr) (if (= :join (:kind tr)) (:fork-o tr) (:o tr))))
         (str "the steps `" (:from tr) "`'s fork starts update the vars, and an invariant over the vars "
              "is not stated of the interleavings of its branches"))))
 
@@ -328,6 +337,9 @@
                           {:binders [y (bh/inner-shape from o)]
                            :form (list 'let ['in__1 (bgraph/passing e from o y)] (arrival ctx J to 'in__1))})
                 :join {:form (bh/run-hops [hop] x #(arrival ctx J to %) :all 1)}
+                ;; a fork's interleavings: its entry, and one branch's step from where
+                ;; every branch is (writ.spec.liveness-par), the vars set around it
+                (:par-enter :par-move) {:form (par/run-form ctx tr #(arrival ctx J to %) :all)}
                 :env {:form (benv/transition-form tr x #(arrival ctx J to %)
                                                   (when inner?
                                                     {:state (if (contains? opts :vars)
@@ -625,7 +637,7 @@
   under kernel options kopts (system-check)."
   [e inv obs kopts]
   (system-check kopts
-                #(let [ps (claimed-positions e inv)
+                #(let [ps (or (:positions obs) (claimed-positions e inv))
                        ts (mapv (fn [{:keys [tr]}] {:from (:from tr) :to (:to tr)}) (:transitions obs))]
                    ((requiring-resolve 'writ.lean.reachable/spec-system!) (str (:target e) "." (:name inv)) ps ts))))
 
@@ -683,7 +695,7 @@
         laws (concat (when (:init obs) [(:init obs)]) (keep :law (:transitions obs)))
         rs (map #(get by-name (:name %)) laws)
         runs (get by-name (symbol (law-base ctx inv)))
-        unstated (vec (keep :unstated (:transitions obs)))
+        unstated (vec (distinct (keep :unstated (:transitions obs))))
         ;; failed on a value: a counterexample to induction.  Failed with none, or
         ;; inconclusive (its hypothesis never met, say), is no verdict
         cx? #(and (= :failed (status-of %)) (seq (:counterexample %)))

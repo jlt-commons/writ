@@ -29,7 +29,7 @@
   writ cannot state leaves it :unproved, with the reason: a position with no type, an
   event drawn from an infinite set or at a fork's branch, (enabled a) in P, Q or R,
   several fairness and no :via, a nested spec whose :out shape is no finite type or that
-  the fair action takes, a fork or a nested spec in a spec with vars.
+  the fair action takes, a nested spec in a spec with vars.
 
   An `all`'s branches run interleaved: in place of its branches' steps, its fork and its
   join, the fork's positions and transitions (writ.spec.liveness-par), each position where
@@ -43,7 +43,9 @@
   the transition runs (an event's guard and effect read and update them), reads them
   after it, and T says they are of their shapes; P, Q, R and the rank may read them,
   (fn [s v] ..), and a stutter keeps them as well (writ.lean.temporal's state carries
-  them)."
+  them).  Inside a fork the vars are one state every branch shares: a branch's step sets
+  them as it runs, and J holds of each branch at its step with the vars as they are, which
+  another branch's step may have changed (writ-c7d.14)."
   (:require [clojure.string :as str]
             [writ.spec.action-live-model :as action-live-model]
             [writ.spec.action-model :as action-model]
@@ -147,7 +149,13 @@
   stated without vars (unstated refuses them in a spec with some)."
   [{:keys [e] :as ctx} tr arrival mode]
   (cond
-    (contains? #{:par-enter :par-move} (:kind tr)) (par/run-form ctx tr #(arrival % nil) mode)
+    ;; a fork's: one branch's step from where every branch is, the vars set around it and
+    ;; read after it, as a step's own
+    (contains? #{:par-enter :par-move} (:kind tr))
+    (if (seq (bvars/declared e))
+      (list 'writ.spec.vars/with-vars (vec (interleave (bvars/qualified e) (take-nth 2 (bvars/binders e))))
+            (par/run-form ctx tr (fn [x'] (list 'let ['vars__post (bvars/vars-now e)] (arrival x' 'vars__post))) mode))
+      (par/run-form ctx tr #(arrival % nil) mode))
     ;; a nested spec moves as its interface allows: every value of the shape its :out
     ;; gives the outcome, a finite type (unstated says so where it is not)
     (= :nested (:kind tr))
@@ -225,8 +233,8 @@
   [e A ts]
   (concat
     (keep :unstated ts)
-    (when (and (seq (bvars/declared e)) (some #(contains? #{:par-enter :par-move :nested} (:kind %)) ts))
-      ["a fork or a nested spec in a spec with vars: their transitions are stated without the vars"])
+    (when (and (seq (bvars/declared e)) (some #(= :nested (:kind %)) ts))
+      ["a nested spec in a spec with vars: its transition is stated without the vars"])
     (when (and (:ok A) (some #(contains? #{:par-enter :par-move} (:kind %)) ts))
       ["a fork's interleavings under a ◇□[A]_v premise are not stated"])
     (for [tr ts :when (= :nested (:kind tr))

@@ -16,7 +16,10 @@
             [writ.spec-demo.split-tally-odd-spec]
             [writ.spec-demo.mirror-mc-spec]
             [writ.spec-demo.crossing-mc-spec]
-            [writ.spec-demo.crossing-loose-spec]))
+            [writ.spec-demo.crossing-loose-spec]
+            [writ.spec-demo.pair-bump-mc-spec]
+            [writ.spec-demo.pair-bump-odd-spec]
+            [writ.spec-demo.pair-split-mc-spec]))
 
 (defn- check [spec-ns & [opts]] (spec/check spec-ns (merge {:seed 1 :adequacy false} opts)))
 
@@ -207,3 +210,34 @@
   (let [s (inv (check 'writ.spec-demo.crossing-loose-spec))]
     (is (= :unproved (:verdict s)))
     (is (re-find #"not on a run of the code" (:why s)))))
+
+;; --- forks whose branches update the vars (writ-c7d.14, writ-c7d.83) ------------------------
+
+(deftest a-fork-whose-branches-share-a-var-is-certified-over-its-interleavings
+  (let [r (check 'writ.spec-demo.pair-bump-mc-spec {:kernel {}})
+        s (inv r)]
+    (is (:ok r) (:message r))
+    (is (= :proved (:verdict s)) (:text s))
+    (is (= :kernel-checked (get-in s [:kernel :status])) (:text s))
+    (testing "a law per branch move from each position where both branches are"
+      (is (some #(= "pair-bump#model:settled:start:ok_bump-again+twice_1.twice:ok" (str (:law %))) (:laws s))))
+    (testing "every order of the steps is searched: doubling first, between and last"
+      (let [g (mc/search 'writ.spec-demo.pair-bump-mc-spec (:e (ms/machine 'writ.spec-demo.pair-bump-mc-spec)))]
+        (is (= #{2 3 4} (set (map #(get-in % [:vars :total]) (filter #(= 'settle (:step %)) (:states g))))))))))
+
+(deftest an-order-of-the-branches-that-breaks-it-is-a-replayed-trace
+  (let [{:keys [verdict trace]} (inv (check 'writ.spec-demo.pair-bump-odd-spec))]
+    (is (= :violated verdict))
+    (is (true? (get-in trace [:meta :replayed])))
+    (is (= 'settle (get-in trace [:meta :breaks :step])))
+    (is (not= 4 (get-in trace [:meta :breaks :vars :total])))))
+
+(deftest a-branch-waiting-at-its-step-sees-the-other-branch's-updates
+  ;; the branches do not interfere (neither reads what the other updates), but an
+  ;; invariant at right-again reads `a`, which left may update before it is reached
+  (let [r (check 'writ.spec-demo.pair-split-mc-spec)
+        [counted untouched] (:invariants r)]
+    (is (= :violated (:verdict untouched)))
+    (is (= 'right-again (get-in untouched [:trace :meta :breaks :step])))
+    (is (= 1 (get-in untouched [:trace :meta :breaks :vars :a])))
+    (is (not= :proved (:verdict counted)))))
