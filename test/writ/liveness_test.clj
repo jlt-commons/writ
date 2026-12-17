@@ -246,8 +246,8 @@
 
 (deftest a-rank-over-an-event-at-a-branch's-step
   ;; writ-c7d.83: the event is a transition of its branch from each position of the fork;
-  ;; the steps after it are sampled, so the routing they rest on is tested only
+  ;; the steps after it are sampled, so the rank is tested only
   (let [t (temporal (check 'writ.spec-demo.pair-ack-mc-spec) 'finishes)]
     (is (= :tested (:verdict t)) (:text t))
     (is (some #(re-find #"waiting\+compute_\d\.waiting:ack" (str (:law %))) (:obligations t)))
-    (is (every? #(re-find #"routing law" %) (:reasons t)) (:text t))))
+    (is (some #(re-find #"routing law pair-ack:acked is tested" %) (:reasons t)) (:text t))))
