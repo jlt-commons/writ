@@ -60,9 +60,10 @@
 (defn- step-obligations
   "Each transition is a ⟨A⟩_v step or raises no rank; a fair one that changes the state
   is a ⟨A⟩_v step or lowers it."
-  [ctx p {:keys [m nat J] :as sh} ts fair]
+  [ctx p {:keys [m nat J] :as sh} ts fair inner?]
   (let [f (:formula p)]
     (for [[i tr] (map-indexed vector ts)
+          :when (inner? (:from tr))
           fair? (if (contains? fair i) [false true] [false])
           :let [{:keys [from to]} tr
                 arrival (fn [x' _]
@@ -78,8 +79,9 @@
 
 (defn- enabled-obligations
   "At every position, a transition of the fair action is enabled and changes the state."
-  [ctx p {:keys [J]} ps ts fair]
+  [ctx p {:keys [J]} ps ts fair inner?]
   (for [pos ps
+        :when (inner? pos)
         :let [moves (for [[i tr] (map-indexed vector ts)
                           :when (and (contains? fair i) (= pos (:from tr)))]
                       (lr/run-form ctx tr (fn [x' _] (list 'not (list 'and (= (:to tr) pos) (list '= x' 'in)))) :some))]]
@@ -95,19 +97,29 @@
         fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (lr/label-of tr))) i)) ts))
         ;; the rank, that it is a natural number, and the region, as a ranking of □◇q has them
         sh (lr/lifted ctx fs (lr/shape ctx (assoc p :formula {:kind :infinitely-often})))
-        why (into (lr/unstated ctx p A ps ts) (vars-unstated e))
+        ;; a first wait step the fair action does not leave (writ-c7d.58): the rank runs
+        ;; past it, under the fairness of the action that leaves it
+        route (lr/entry-route e (assoc-in p [:formula :kind] :infinitely-often) A ps ts)
+        entry (set (:entry route))
+        inner? #(not (contains? entry %))
+        why (cond-> (into (lr/unstated ctx p A ps ts) (vars-unstated e))
+              (:why route) (conj (:why route)))
         laws (when (empty? why)
-               (lr/relying-on-nested ts (concat (lr/keep-obligations ctx p sh ts)
-                                                (step-obligations ctx p sh ts fair)
-                                                (enabled-obligations ctx p sh ps ts fair))))
+               (lr/relying-on-nested
+                ts (concat (when (seq entry) (lr/entry-obligations ctx (assoc-in p [:formula :kind] :infinitely-often) sh ts route))
+                       (lr/keep-obligations ctx p sh ts)
+                       (step-obligations ctx p sh ts fair inner?)
+                       (enabled-obligations ctx p sh ps ts fair inner?))))
         ts' (mapv #(select-keys % [:from :to]) ts)
         whole? (nil? (get-in p [:formula :keep]))
-        strong? (= :strong (:kind A))]
-    {:ps ps :ts ts' :fair fair :strong? strong?
+        strong? (= :strong (:kind A))
+        opts (when (seq entry)
+               {:entry entry :fair0 (:fair0 route) :strong0? (= :strong (get-in route [:F0 :kind]))})]
+    {:ps ps :ts ts' :fair fair :strong? strong? :opts opts
      :code? (boolean (some #(not= :env (:kind %)) ts))
      :kind :action-recurrent :within? false :laws (vec laws) :unstated why
      :system! (fn [pname]
-                ((requiring-resolve 'writ.lean.action-live/recurrent-system!) pname ps ts' fair whole? strong?))}))
+                ((requiring-resolve 'writ.lean.action-live/recurrent-system!) pname ps ts' fair whole? strong? opts))}))
 
 (def ^:private base-kind {:action-eventually :eventually :action-infinitely-often :infinitely-often})
 

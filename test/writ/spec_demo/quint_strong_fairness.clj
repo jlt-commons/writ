@@ -12,6 +12,12 @@
 (defn hot? [s] (at? :hundred-degrees s))
 (defn settling? [s] (or (at? :hundred-degrees s) (at? :cooling s)))
 
+(defn heating-distance
+  "Steps of the kettle from s to heating: 0 heating, 1 at room temperature, 2 cooling or
+  at a hundred degrees."
+  [s]
+  (cond (heating? s) 0 (room? s) 1 :else 2))
+
 (defn turn-on [s] (to :heating s))
 (defn turn-off [s] (to :cooling s))
 (defn sensor [s] (to :hundred-degrees s))

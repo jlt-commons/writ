@@ -91,6 +91,19 @@
         (is (= :violated (:verdict t)))
         (is (some #(re-find #"fair:.* fails" %) (:reasons t)) (:text t))))))
 
+(deftest proved-past-a-first-wait-step
+  ;; actionProperties.qnt's machineInfinitelyOften with quint's init: Machine is not
+  ;; enabled at init, which :begin leaves under its own weak fairness (writ-c7d.58)
+  (let [r (check 'writ.spec-demo.action-notes-spec)
+        t (temporal r 'machine-infinitely-often)]
+    (is (= :proved (:verdict t)) (:text t))
+    (is (= :kernel-checked (get-in t [:kernel :status])))
+    (is (some #(re-find #"entry-enabled:init$" (str (:law %))) (:obligations t)))
+    (is (not-any? #(re-find #"enabled:init$|(rank|fair):init:" (str (:law %)))
+                  (remove #(re-find #"entry-enabled" (str (:law %))) (:obligations t))))
+    (testing "without Machine's fairness it is still broken"
+      (is (= :violated (:verdict (temporal r 'machine-infinitely-often-violated)))))))
+
 (deftest the-premise-proved-by-a-rank
   (let [r (check 'writ.spec-demo.action-rare-reset-spec)]
     (testing "◇□[Reset ⇒ x' = x]_x → ◇(x = 3), with Inc's fairness, by rank 3 - x over the steps that meet it"
