@@ -24,7 +24,8 @@
   (rch/install-library!)
   (is (= :installed (al/install-library!)))
   (doseq [r ["Writ.Action.recurrent_by_rank" "Writ.Action.premise_suffix"
-             "Writ.Action.eventually_of_suffix" "Writ.Action.always_eventually_of_suffix"]]
+             "Writ.Action.eventually_of_suffix" "Writ.Action.always_eventually_of_suffix"
+             "Writ.Action.recurrent_of_suffix"]]
     (testing r
       (is (some? (rch/statement r)))
       (is (every? al/allowed-axioms (a/collect-axioms r))))))
@@ -39,6 +40,20 @@
   (testing "the obligations: a keep and a step per transition, a fair one per fair transition, enabled per position"
     (is (= [[:keep 0] [:keep 1] [:keep 2] [:step 0] [:fair 0] [:step 1] [:step 2] [:enabled 'a] [:enabled 'b] [:enabled :done]]
            (map first (al/recurrent-obligation-forms "G" ps ts #{0}))))))
+
+(deftest recurrent-action-past-a-first-wait-step
+  ;; action-notes-spec's shape: init, a wait step :begin leaves, then Machine and World
+  (laws/ensure-session!)
+  (let [ps '[init system]
+        ts [{:from 'init :to 'system} {:from 'system :to 'system} {:from 'system :to 'system}]]
+    (doseq [strong0? [false true] strong? [false true]]
+      (testing [strong0? strong?]
+        (let [r (al/recurrent-system! 'notes ps ts #{1} false strong? {:entry #{'init} :fair0 #{0} :strong0? strong0?})]
+          (is (= (str (:system r) ".live") (:theorem r)))
+          (is (every? al/allowed-axioms (:axioms r))))))
+    (testing "the obligations skip init but for the entry action's enabledness there"
+      (is (= [[:keep 0] [:keep 1] [:keep 2] [:step 1] [:fair 1] [:step 2] [:enabled 'system] [:entry-enabled 'init]]
+             (map first (al/recurrent-obligation-forms "G" ps ts #{1} {:entry #{'init} :fair0 #{0}})))))))
 
 (deftest premise-forms-from-their-obligations
   (laws/ensure-session!)

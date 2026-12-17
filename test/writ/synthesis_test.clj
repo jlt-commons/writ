@@ -15,6 +15,7 @@
             [writ.spec-demo.quint-token-env-spec]
             [writ.spec-demo.quint-lock-env-mutex-spec]
             [writ.spec-demo.quint-counter-spec]
+            [writ.spec-demo.quint-strong-fairness-spec]
             [writ.spec-demo.quint-counter-found-spec]
             [writ.spec-demo.event-counter-found-spec]
             [writ.spec-demo.event-tally-found-spec]
@@ -119,11 +120,20 @@
           r (rs/find-rank s e (dissoc (lv/property e 'reaches-five) :via))]
       (is (= '(or init step) (:via r)))
       (is (= '{init (fn [_] 6) step (fn [s] (- 5 (:n s)))} (:rank r)))))
-  (testing "no fair step out of init: no rank, with the reason"
-    (is (re-find #"no fair step" (:none (find-rank 'writ.spec-demo.quint-counter-spec 'reaches-five-unranked))))))
+  (testing "step's fairness, not enabled at init: the rank runs past init, which init's fairness leaves"
+    (is (= '{:rank {init (fn [_] 0) step (fn [s] (- 5 (:n s)))} :via step}
+           (select-keys (find-rank 'writ.spec-demo.quint-counter-spec 'reaches-five-unranked) [:rank :via]))))
+  (testing "strongFairness.qnt: the sensor's strong fairness, rank 0, and a lead rank by step's weak fairness (SF1)"
+    (is (= '{:rank {init (fn [_] 0) kettle (fn [_] 0)} :via :sensor
+             :enable-rank {init (fn [_] 0) kettle (fn [s] (get (quote {:cooling 2, :heating 0, :room-temperature 1}) (:kettle s) 0))}
+             :enable-via (or :turn-on :turn-off :sensor :stabilize)}
+           (dissoc (find-rank 'writ.spec-demo.quint-strong-fairness-spec 'eventually-hundred-degrees) :states))))
+  (testing "weak fairness alone, turn-off may win every time: no rank, with the reason"
+    (is (re-find #"no fair step moves" (:none (find-rank 'writ.spec-demo.quint-strong-fairness-spec 'eventually-hundred-degrees-weak-only))))))
 
 (deftest found-ranks-proved
   (doseq [[s nm] '[[writ.spec-demo.quint-counter-found-spec reaches-five]
+                   [writ.spec-demo.quint-strong-fairness-spec eventually-hundred-degrees]
                    [writ.spec-demo.event-counter-found-spec reaches-three]
                    [writ.spec-demo.event-tally-found-spec reaches-three]
                    [writ.spec-demo.quint-leads-found-spec zero-leads-to-two]]]
