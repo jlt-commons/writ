@@ -9,7 +9,7 @@
 
 (when (= "1" (System/getenv "WRIT_SLOW"))
   (require 'writ.spec-demo.bakery-wide-spec 'writ.spec-demo.lamport-mutex-3-spec
-           'writ.spec-demo.readers-writers-5-spec))
+           'writ.spec-demo.readers-writers-5-spec 'writ.spec-demo.two-layered-cache-spec))
 
 (defn- slow? [] (= "1" (System/getenv "WRIT_SLOW")))
 
@@ -64,3 +64,16 @@
     (let [r (check 'writ.spec-demo.readers-writers-5-spec)]
       (is (not-any? #(= :violated (:verdict %)) (:invariants r)))
       (is (every? #(= :inconclusive (:verdict %)) (:invariants r))))))
+
+(deftest two-layered-cache-every-state
+  ;; TLC's check (check_with_tlc.sh --invariant readAfterWrite,writeAfterWrite): writ
+  ;; explores all 98288 reachable states (80 s) and both hold
+  (when (slow?)
+    (let [s 'writ.spec-demo.two-layered-cache-spec
+          e (get @spec/registry s)
+          r (try (swap! spec/registry assoc-in [s :behaviour-model-checks] [{:max-states 100000}])
+                 (check s)
+                 (finally (swap! spec/registry assoc s e)))]
+      (is (= 98288 (get-in r [:model-check :states])))
+      (is (= :explored-all-reachable-states (get-in r [:model-check :termination :kind])))
+      (is (every? #(#{:tested :proved} (:verdict %)) (:invariants r))))))

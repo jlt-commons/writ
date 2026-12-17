@@ -4,7 +4,8 @@
   testFixture/apalache/violateOnFive.qnt and deadlock.qnt, testFixture/simulator/
   properties.qnt, the escapedName module of integration-tests/veil.md,
   examples/classic/distributed/TeachingConcurrency (mutex.qnt and teaching.qnt, by their
-  inductive invariants), and lean/Tests/TwoPhaseCommitSteps.lean (two_phase_commit's
+  inductive invariants), ReliableBroadcast/reliablebc.qnt, TwoLayeredCache, and
+  lean/Tests/TwoPhaseCommitSteps.lean (two_phase_commit's
   consistency by reachable induction)."
   (:require [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
@@ -17,7 +18,9 @@
             [writ.spec-demo.quint-properties-spec]
             [writ.spec-demo.quint-teaching-mutex-spec]
             [writ.spec-demo.quint-teaching-spec]
-            [writ.spec-demo.quint-violate-on-five-spec]))
+            [writ.spec-demo.quint-violate-on-five-spec]
+            [writ.spec-demo.reliablebc-spec]
+            [writ.spec-demo.two-layered-cache-spec]))
 
 (defn- check
   ([s] (check s {}))
@@ -131,3 +134,26 @@
       (is (= {:proved 6 :failed 1} (frequencies (vals st))) (str n st))
       (is (= :failed (st "decides-on-commit")) (str n))
       (is (:no-hypothesis (law r (str "classic-tpc-steps#invariant:" n ":system:decides-on-commit")))))))
+
+(deftest reliable-broadcast
+  ;; quint verify reliablebc.qnt --inductive-invariant IndInv: correctness and IndInv hold
+  ;; in each of the 119 states reachable from the 8 initial states, proved by the reachable
+  ;; set (the init law is not kernel-checked: its (set (map ..)), writ-c7d.43)
+  (let [r (check 'writ.spec-demo.reliablebc-spec)]
+    (is (= 119 (get-in r [:model-check :states])))
+    (is (= :explored-all-reachable-states (get-in r [:model-check :termination :kind])))
+    (is (= :proved (:verdict (inv r 'correctness))))
+    (is (= :proved (:verdict (inv r 'ind-inv))))
+    (testing "with no initial receiver no process can step: TLC's deadlock"
+      (is (= :failed (:status (law r "reliablebc#deadlock")))))))
+
+(deftest two-layered-cache
+  ;; quint verify (Apalache, --max-steps 10): readAfterWrite and writeAfterWrite hold within
+  ;; 10 steps, 3061 states; every reachable state (98288) is in writ.quint-fixtures-test
+  (let [r (check 'writ.spec-demo.two-layered-cache-spec)]
+    (is (= 3061 (get-in r [:model-check :states])))
+    (is (= {:kind :reached-depth-bound :depth 11} (get-in r [:model-check :termination])))
+    (is (= :inconclusive (:verdict (inv r 'read-after-write))))
+    (is (= :inconclusive (:verdict (inv r 'write-after-write))))
+    (testing "agreement: no lasso breaks it"
+      (is (= [:tested] (map :verdict (:temporals r)))))))
