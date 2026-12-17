@@ -229,6 +229,16 @@
 
 (declare type-of)
 
+(defn- update-type
+  "The shape of (update m :k g args..), m's with :k's what g makes of the value
+  there; Any where it cannot tell."
+  [f env]
+  (let [m (when (<= 4 (count f)) (type-of (second f) env))]
+    (if (and (map? m) (keyword? (nth f 2)) (symbol? (nth f 3)))
+      (let [x (gensym "x__update")]
+        (assoc m (nth f 2) (type-of (list* (nth f 3) x (drop 4 f)) (assoc env x (key-of m (nth f 2))))))
+      'Any)))
+
 (defn- call-type
   "The shape of call form f, headed h, the names in env having their
   shapes; Any where it cannot tell."
@@ -239,11 +249,7 @@
       (and (= 'nth h) (<= 3 (count f) 4) (int? (nth f 2))) (item-of (ty (second f)) (nth f 2))
       (and (= 'assoc h) (even? (count f)) (map? (ty (second f))) (every? keyword? (take-nth 2 (drop 2 f))))
       (into (ty (second f)) (for [[k x] (partition 2 (drop 2 f))] [k (ty x)]))
-      ;; (update m :k g args..): m with :k's shape what g makes of the value there
-      (and (= 'update h) (<= 4 (count f)) (map? (ty (second f))) (keyword? (nth f 2))
-           (symbol? (nth f 3)))
-      (let [m (ty (second f)) x (gensym "x__update")]
-        (assoc m (nth f 2) (type-of (list* (nth f 3) x (drop 4 f)) (assoc env x (key-of m (nth f 2))))))
+      (= 'update h) (update-type f env)
       (and (= 'if h) (<= 3 (count f) 4)) (join (ty (nth f 2)) (if (= 4 (count f)) (ty (nth f 3)) 'Unit))
       (contains? int-ops h) (if (every? #(contains? '#{Int Nat} (ty %)) (rest f)) 'Int 'Any)
       (contains? bool-ops h) 'Bool
