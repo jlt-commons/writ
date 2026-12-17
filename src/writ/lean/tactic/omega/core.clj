@@ -637,6 +637,7 @@
      :nat-zero               (n "Nat.zero")
      :nat-div                (n "Nat.div")
      :nat-mod                (n "Nat.mod")
+     :int-emod               (n "Int.emod")
      :hadd                   (n "HAdd.hAdd")
      :hsub                   (n "HSub.hSub")
      :hmul                   (n "HMul.hMul")
