@@ -178,6 +178,57 @@
         (:map v) [:map (mapv second (:map v)) (:rest v)]
         :else (shape v)))
 
+(def ^:dynamic *same*
+  "True while comparing with writ.spec/same, where a NaN is the same as
+  itself, rather than with =: a record's other entries, rebuilt into a new
+  map, are the same as themselves, where = finds a NaN among them unequal."
+  false)
+
+(defn ident
+  "The formula for 'map value m is the very object a law's variable of
+  record type holds' (or a record a map of unknown size or a vector of
+  unknown length holds at one place), false where it is not known to be.
+  = meets the same object first, so such a map is = to itself whatever its
+  other entries hold, a NaN among them.  The mark is kept as
+  [formula entries rest]: any change to the entries or the rest -- an
+  assoc, a dissoc -- makes a new map, and the mark no longer reads."
+  [m]
+  (let [[f es r] (:ident m)]
+    (if (and (:ident m) (= es (:map m)) (= r (:rest m))) f false)))
+
+(defn- identified
+  "Map value m marked as the variable's own object where formula f holds."
+  [m f]
+  (if (false? f) (dissoc m :ident) (assoc m :ident [f (:map m) (:rest m)])))
+
+(defn self-equal?
+  "Is value v = to itself, whatever its parts hold: no map in it that may
+  hold keys it does not name, unless the map is known to be one object (a
+  NaN among its other entries is unequal to itself once they are copied
+  into a new map).  Under writ.spec/same every value is.  A shape whose
+  parts are not all in view is taken not to be."
+  [v]
+  (or *same*
+      (cond
+        (= :bottom v) true
+        (or (contains? v :int) (contains? v :bool) (contains? v :const) (:nil v) (contains? v :opaque)) true
+        (:map v) (and (or (nil? (:rest v)) (true? (ident v)))
+                      (every? (fn [[_ k x]] (and (self-equal? k) (self-equal? x))) (:map v)))
+        (:vec v) (every? self-equal? (:vec v))
+        (:union v) (every? (comp self-equal? second) (:union v))
+        (:set v) (boolean (and (:elems (:set v)) (every? (comp self-equal? second) (:elems (:set v)))))
+        (:amap v) (every? (fn [[_ k _ w]] (and (self-equal? k) (self-equal? w))) (:stores (:amap v)))
+        (:seqv v) (every? self-equal? (:sfx (:seqv v)))
+        :else false)))
+
+(defn give-up-on-nan!
+  "Give up on a collection whose elements (keys, values) of type ty may be
+  ##NaN itself: a NaN is never = to itself, and this evaluation takes a
+  part of a value to be = to itself."
+  [& tys]
+  (when (some kind/nan-type? tys)
+    (give-up! (str "a collection of " (pr-str (first (filter kind/nan-type? tys))) ", which may hold a NaN"))))
+
 (defn- merge-maps
   "Two maps with the same keys, merged under c entry by entry."
   [st c a b]
@@ -187,7 +238,11 @@
                       (:map a) (:map b))}
     (:rest a) (assoc :rest (:rest a))
     ;; one rest is one record's other keys, and whether it holds any
-    (and (contains? a :none) (= (:none a) (:none b))) (assoc :none (:none a))))
+    (and (contains? a :none) (= (:none a) (:none b))) (assoc :none (:none a))
+    ;; the variable's own object on either side, where it is
+    (or (ident a) (ident b))
+    (identified (let [ia (ident a) ib (ident b)]
+                  [:or (conj-f c ia) (conj-f [:not c] ib)]))))
 
 (defn- merge-consts
   "Two constants merged under c, of their kind when both are of one."
@@ -539,7 +594,7 @@
       (union-of st [[[:not here] {:nil true}] [here (template st b (conj path :val) (second ty) args)]]))
     (and (seq? ty) (= 'Vec (first ty)))
     (seqv-of st {:id [(:id b) path] :args args} (second ty) :vector)
-    (and (seq? ty) (= 'List (first ty))) {:opaque (uf-at st b path :fn args)}
+    (and (seq? ty) (= 'List (first ty))) (do (give-up-on-nan! (second ty)) {:opaque (uf-at st b path :fn args)})
     (and (seq? ty) (or (= 'Map (first ty)) (kind/index-type? ty)))
     (amap-of st {:id [(:id b) path] :args args} ty)
     :else (give-up! (str "a map of unknown size holding values of type " (pr-str ty)))))
@@ -555,13 +610,16 @@
 (defn- record-template
   "template, for a record type ty."
   [st b path ty args]
-  {:map (vec (for [[k kt] (sort-by (comp str key) ty)
-                   :let [opt? (and (seq? kt) (= 'Opt (first (plain-type kt))))]]
-               [(if opt? (uf-at st b (conj path k :in) :pred args) true)
-                (lit-value st k)
-                (template st b (conj path k) kt args)]))
-   ;; the keys its record does not name, the same at the same key
-   :rest (uf-at st b (conj path :rest) :fn args)})
+  (identified
+   {:map (vec (for [[k kt] (sort-by (comp str key) ty)
+                    :let [opt? (and (seq? kt) (= 'Opt (first (plain-type kt))))]]
+                [(if opt? (uf-at st b (conj path k :in) :pred args) true)
+                 (lit-value st k)
+                 (template st b (conj path k) kt args)]))
+    ;; the keys its record does not name, the same at the same key
+    :rest (uf-at st b (conj path :rest) :fn args)}
+   ;; the object the base holds there
+   true))
 
 (defn template
   "The value of type ty that map base b holds at the key whose integer
@@ -597,7 +655,8 @@
             kt (or (record-field-type r k)
                    (give-up! (str "an index of records that do not name its key " k)))]
         {:amap {:base b :stores [] :kt kt :vt r :index k}})
-      {:amap {:base b :stores [] :kt (nth ty 1) :vt (nth ty 2)}})))
+      (do (give-up-on-nan! (nth ty 1) (nth ty 2))
+          {:amap {:base b :stores [] :kt (nth ty 1) :vt (nth ty 2)}}))))
 
 (defn key-terms
   "The integer terms of value x as a key of type kt, or nil when x is no
@@ -663,6 +722,7 @@
 (defn- seqv-of
   "A vector of unknown length of elements of type et over base b, whole."
   [st b et kind]
+  (give-up-on-nan! et)
   {:seqv {:base b :off 0 :len (seq-len st b) :sfx [] :kind kind :et et}})
 
 (defn seq-elem
@@ -899,15 +959,18 @@
   "A variable of record type ty: an entry per key, an (Opt T) key's there
   only when its flag says so; and keys the record does not name, unknown."
   [st facts ty tenv v]
-  {:map (vec (for [[k kt] (sort-by (comp str key) ty)
-                   :let [opt? (and (seq? kt) (= 'Opt (first kt)))]]
-               [(if opt? (fresh! st :bool) true)
-                (lit-value st k)
-                (var-value st facts kt tenv v)]))
-   :rest (fresh! st :int)
-   ;; true when it holds no key it does not name: a walk of every entry
-   ;; is exact under it (walk!)
-   :none (fresh! st :bool)})
+  (identified
+   {:map (vec (for [[k kt] (sort-by (comp str key) ty)
+                    :let [opt? (and (seq? kt) (= 'Opt (first kt)))]]
+                [(if opt? (fresh! st :bool) true)
+                 (lit-value st k)
+                 (var-value st facts kt tenv v)]))
+    :rest (fresh! st :int)
+    ;; true when it holds no key it does not name: a walk of every entry
+    ;; is exact under it (walk!)
+    :none (fresh! st :bool)}
+   ;; the variable's own object
+   true))
 
 (defn- finite-literals
   "The values of a type that has finitely many, each a literal: Bool, a
@@ -1040,7 +1103,7 @@
     ;; along, or a record that holds one, is decided without it; reading
     ;; it gives up
     (and (seq? ty) (= 'List (first ty)))
-    {:opaque (fresh! st :int)}
+    (do (give-up-on-nan! (second ty)) {:opaque (fresh! st :int)})
     ;; a map whose keys are of finitely many literals: each of them there or
     ;; not, a Boolean apiece, with a value of its type; no other key
     (and (seq? ty) (= 'Map (first ty)) (= 3 (count ty)) (finite-literals (second ty)))

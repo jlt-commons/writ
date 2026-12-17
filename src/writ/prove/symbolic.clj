@@ -35,7 +35,11 @@
                        may hold keys its record does not name, r standing
                        for them: a lookup, an assoc or a dissoc of a key it
                        does not name, anything that walks every entry, and
-                       equality with a map of another rest give up
+                       equality with a map of another rest give up.
+                       Those entries may hold a NaN, unequal to itself,
+                       so two maps of one rest are = only where both are
+                       the variable's own object (:ident, which = meets
+                       first) or the entries are each = to themselves
     {:set {...}}       a set, or a seq drawn from one: :mem gives the
                        formula for 'x is in it'; :elems, when it is
                        finite, its elements as [guard v]; :elem a value

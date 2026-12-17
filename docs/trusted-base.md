@@ -704,6 +704,37 @@ The manifest covers these parts of an end-to-end code claim:
   of the closed one is in the open one (`named-agree`): a key the record
   does not name may still hold one of the other's entries, so nothing is
   asked of those (writ-c7d.59).
+  `=` is not reflexive on Jolt: `##NaN` is not `=` to itself, and a
+  collection holding one is `=` to another only where `=` meets the same
+  object first. A NaN reaches a law's values under an open record's
+  other keys and as a value of a ! type (`Double!`, `Float!`, `Any!`),
+  alone or as an element. The prover took both to be NaN-free, and so
+  proved `(= (dissoc (assoc m :c 1) :c) (dissoc m :c))`, `(= (assoc m :a
+  2) (assoc m :a 2))` over a record, `(= (rest xs) (rest xs))` over a
+  `(List Double!)` and the like, each false on Jolt when a NaN is there
+  (writ-c7d.111, `test/writ/prove_nan_test.clj`). Now: the rewriter's
+  `float-free?` holds of no record type (its other keys may hold a NaN)
+  nor of any type with one in it, and a syntactically equal pair is `=`
+  only when `self-equal?`: float-free, or one of the law's variables of
+  a type never `##NaN` itself (`writ.kind/nan-type?` names the ones that
+  may be), which is one object. Symbolic evaluation gives up on a
+  collection whose elements, keys or values may be `##NaN` itself, and
+  marks a record variable's value (and a record a map of unknown size or
+  a vector of unknown length holds) as that one object (`ident`), a mark
+  an `assoc` or a `dissoc` of it drops and merging under a test keeps
+  as a formula. Two maps over one record's other keys are `=` exactly
+  where both are that object, or else a boolean the solver may choose
+  that holds no more than their named entries agreeing and holds where
+  they do and the other entries are each `=` to themselves (or there are
+  none, `:none`). One symbolic value is `=` to itself, and an equality
+  the solver chooses is the same answer for the same two values, only
+  when no map rebuilt from a record's other entries is in it
+  (`self-equal?`); else each comparison is its own Bool. A set's
+  membership and a map's keys are compared by `=` whatever compares the
+  set or the map. `writ.spec/same` is evaluated symbolically as `=` with
+  a record's other entries the same as themselves (`*same*`), sets and
+  keys still by `=`, and a fact stated later at an index a formula reads
+  is of the comparison that made it (`with-same`).
   A Closed record's predicate, `(writ.spec/closed? m ks)`, is the
   prover's `writ.prove.term/closed?` (the same test as writ's,
   `writ.spec.prop/closed?`), and a refinement's predicate as the prover

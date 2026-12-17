@@ -6,6 +6,7 @@
   (:require [writ.prove.rewrite.linear :refer [lin+ lin* lin->term lin-neg-canon infeasible?]]
             [writ.prove.rewrite.rules :refer [pvar?]]
             [writ.pattern :as p]
+            [writ.kind :as kind]
             [writ.prove.term :as t :refer [head]]))
 
 (def ^:private normalizer
@@ -482,11 +483,13 @@
 ;; --- equality ------------------------------------------------------------------
 
 (def ^:private float-free-types
-  "The types whose values hold no NaN.  That is all of them: writ's types
-  range over values without NaN, as its generators do (a Double or an Any
-  is never ##NaN), so a law over Any says nothing about a NaN.  A NaN the
-  code computes, (/ 0.0 0.0), is another matter: float-free? keeps to
-  terms that only pick and arrange parts of the law's values."
+  "The scalar types whose values hold no NaN: writ's plain types range over
+  values without NaN, as its generators do (a Double or an Any is never
+  ##NaN), so a law over Any says nothing about a NaN.  A ! type -- Double!,
+  Float!, Any! -- takes NaN in, and a record is open: the keys it does not
+  name may hold anything, a NaN among them (writ-c7d.111).  A NaN the code
+  computes, (/ 0.0 0.0), is another matter: float-free? keeps to terms that
+  only pick and arrange parts of the law's values."
   '#{Nat Int Bool String Keyword Symbol Char Unit Any Float Double})
 
 (defn- float-free-type?
@@ -501,7 +504,8 @@
      (contains? seen ty) true
      (and (seq? ty) (contains? '#{List Vec} (first ty))) (float-free-type? ctx (second ty) seen)
      (and (seq? ty) (contains? '#{Map Set Tuple Opt} (first ty))) (every? #(float-free-type? ctx % seen) (rest ty))
-     (record-type? ty) (every? #(float-free-type? ctx % seen) (vals ty))
+     ;; a record's other keys may hold a NaN
+     (record-type? ty) false
      (and (map? ty) (:writ/elems ty)) (float-free-type? ctx (:writ/elems ty) seen)
      (and (symbol? ty) (get-in ctx [:tenv ty]))
      (every? (fn [[_ c]] (every? #(float-free-type? ctx % (conj seen ty)) (:fields c)))
@@ -635,6 +639,31 @@
          :app (app-float-free? ctx x env seen)
          false)))))
 
+(defn- never-nan-type?
+  "Is no value of type ty ##NaN itself: a collection, a record, a value of
+  a data type, or a scalar of a type with no NaN?  A type this does not
+  know -- a refinement's name, a type variable -- may be a ! type."
+  [ctx ty]
+  (cond
+    (nil? ty) false
+    (kind/nan-type? ty) false
+    (symbol? ty) (or (contains? float-free-types (symbol (name ty)))
+                     (boolean (seq (:ctors (get-in ctx [:tenv ty])))))
+    (seq? ty) (and (symbol? (first ty)) (contains? '#{List Vec Set Map Tuple Index} (symbol (name (first ty)))))
+    (map? ty) true
+    :else (kind/literal-type? ty)))
+
+(defn self-equal?
+  "Is term x = to itself, wherever it is read twice?  It holds no NaN
+  (float-free?), or it is one of the law's variables, of a type that is
+  never ##NaN itself: one object, and = meets the same object first,
+  whatever it holds -- an open record's other keys included.  A value built
+  anew of a record's entries is not: (assoc m :a 2) twice is two maps, and
+  a NaN under another key makes them unequal."
+  [ctx x]
+  (or (float-free? ctx x)
+      (and (symbol? x) (never-nan-type? ctx (get-in ctx [:types x])))))
+
 (defn exact-scalar?
   "A value = compares by identity of value: two of them are = exactly when
   they are the same, and = to a third agrees with either."
@@ -672,7 +701,8 @@
   (cond
     (symbol? ty) (contains? '#{Nat Int Bool String Char Keyword Symbol Unit} ty)
     (seq? ty) (and (contains? '#{List Vec Set Map Tuple Opt} (first ty)) (every? floatless-type? (rest ty)))
-    (record-type? ty) (every? floatless-type? (vals ty))
+    ;; a record's other keys may hold a float
+    (record-type? ty) false
     (and (map? ty) (:writ/elems ty)) (floatless-type? (:writ/elems ty))
     :else false))
 
@@ -714,7 +744,7 @@
       (and (= :eapp (head ea)) (= :eapp (head eb)) (= (nth ea 1) (nth eb 1))
            (float-free? ctx (nth ea 1)))
       [:call '= [:sq (nth ea 2)] [:sq (nth eb 2)]]
-      (and (= a b) (float-free? ctx a)) [:lit true]
+      (and (= a b) (self-equal? ctx a)) [:lit true]
       :else nil)))
 
 (defn- constructor-of-known-tag?
@@ -769,7 +799,7 @@
     (cond
       (and (int-term? ctx a) (int-term? ctx b))
       [:ieq (lin-neg-canon (lin+ (lin-of ctx a) (lin* -1 (lin-of ctx b))))]
-      (and (= a b) (float-free? ctx a)) [:lit true]
+      (and (= a b) (self-equal? ctx a)) [:lit true]
       ;; no float anywhere it could come from: its variables are of types
       ;; without one, and it has no float literal and no division
       (and (= a b) (no-float-source? ctx a)) [:lit true]
