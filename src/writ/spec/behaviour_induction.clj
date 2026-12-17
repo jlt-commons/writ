@@ -559,17 +559,44 @@
 
 (defn- kernel-checked? [r] (= :kernel-checked (get-in r [:kernel :status])))
 
-(defn kernel-system
-  "The kernel's check of the composition of invariant inv's obligations (writ.lean.reachable):
-  {:status :kernel-checked :theorem .. :axioms ..} or {:status :not-checked :reason ..}."
-  [e inv obs]
+(defn kernel-options
+  "The :kernel options of a check's opts (true, or a map: {:budget-ms n}) as a map."
+  [opts]
+  (let [k (:kernel opts)] (if (map? k) k {})))
+
+(defn system-check
+  "The kernel's check of a spec's composition: build!, its system built and checked (a
+  writ.lean.*/spec-system!), once the model's session is ready, under kernel options kopts'
+  :budget-ms (default 60000, as a law's) and as one build (writ.lean.reachable/budgeted!).
+  {:status :kernel-checked :theorem .. :axioms ..} or {:status :not-checked :reason ..}, the
+  reason :budget, as a law's, when the budget ran out (:detail its message), else the error's
+  message; with :ms, its wall time, and :charged-ms, the part charged to the budget."
+  [kopts build!]
   (try
     ((requiring-resolve 'writ.lean.clj-model.laws/ensure-session!))
-    (let [ps (claimed-positions e inv)
-          ts (mapv (fn [{:keys [tr]}] {:from (:from tr) :to (:to tr)}) (:transitions obs))
-          r ((requiring-resolve 'writ.lean.reachable/spec-system!) (str (:target e) "." (:name inv)) ps ts)]
-      (assoc r :status :kernel-checked))
+    (let [{:keys [value thrown budget? ms charged-ms]}
+          ((requiring-resolve 'writ.lean.reachable/budgeted!) (:budget-ms kopts 60000) build!)
+          timing {:ms ms :charged-ms charged-ms}]
+      (cond (not thrown) (merge value {:status :kernel-checked} timing)
+            budget? (merge {:status :not-checked :reason :budget :detail (ex-message thrown)} timing)
+            :else (merge {:status :not-checked :reason (ex-message thrown)} timing)))
     (catch Throwable t {:status :not-checked :reason (ex-message t)})))
+
+(defn kernel-reason
+  "Why kernel result k (system-check's) is not checked, as the report says it."
+  [k]
+  (if (= :budget (:reason k))
+    (str "out of time (" (:charged-ms k) " ms charged to its budget): " (:detail k))
+    (:reason k)))
+
+(defn kernel-system
+  "The kernel's check of the composition of invariant inv's obligations (writ.lean.reachable),
+  under kernel options kopts (system-check)."
+  [e inv obs kopts]
+  (system-check kopts
+                #(let [ps (claimed-positions e inv)
+                       ts (mapv (fn [{:keys [tr]}] {:from (:from tr) :to (:to tr)}) (:transitions obs))]
+                   ((requiring-resolve 'writ.lean.reachable/spec-system!) (str (:target e) "." (:name inv)) ps ts))))
 
 (defn- routing-law?
   "Is law name nm, of graph gname, one that ties the code's transitions to the graph's: a
@@ -645,7 +672,7 @@
                  (cond (seq unstated) {:status :not-checked :reason (first unstated)}
                        (seq failed) {:status :not-checked :reason "an obligation fails"}
                        :else
-                       (let [sys (kernel-system e inv obs)
+                       (let [sys (kernel-system e inv obs (kernel-options opts))
                              unchecked (concat (remove kernel-checked? rs)
                                                (remove #(= :kernel-checked (:kernel %)) (:laws basis)))]
                          (cond (not= :kernel-checked (:status sys)) sys
@@ -688,7 +715,7 @@
        (when kernel
          (str "\n    kernel: " (if (= :kernel-checked (:status kernel))
                                   (str "holds% checked (" (:theorem kernel) ")")
-                                  (str "not checked, " (:reason kernel)))))))
+                                  (str "not checked, " (kernel-reason kernel)))))))
 
 (defn results-with
   "The check's results with each failing obligation of spec-ns's invariants carrying its

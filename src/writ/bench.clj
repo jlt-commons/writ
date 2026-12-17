@@ -46,7 +46,7 @@
              :test-ms (or (:test-ms l) 0)
              :attempts (mapv #(select-keys % [:name :outcome :fuel :ms]) as)}
       (:suggestion l) (assoc :suggestion (:suggestion l))
-      (:kernel l) (assoc :kernel (select-keys (:kernel l) [:status :reason :detail :ms])))))
+      (:kernel l) (assoc :kernel (select-keys (:kernel l) [:status :reason :detail :ms :charged-ms])))))
 
 (defn- spec-rows
   "The rows of one spec's check: opts over :seed 1, :adequacy false, and

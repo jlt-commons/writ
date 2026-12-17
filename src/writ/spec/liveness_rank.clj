@@ -294,15 +294,12 @@
 
 ;; --- what the check makes of them ---------------------------------------------------------------
 
-(defn- kernel-system [e p {:keys [ps ts fair kind within? strong? system!]}]
-  (try
-    ((requiring-resolve 'writ.lean.clj-model.laws/ensure-session!))
-    (assoc (if system!
-             (system! (str (:target e) "." (:name p)))
-             ((requiring-resolve 'writ.lean.temporal/spec-system!)
-              (str (:target e) "." (:name p)) ps ts fair kind within? strong?))
-           :status :kernel-checked)
-    (catch Throwable t {:status :not-checked :reason (ex-message t)})))
+(defn- kernel-system [e p {:keys [ps ts fair kind within? strong? system!]} kopts]
+  (induction/system-check
+   kopts #(if system!
+            (system! (str (:target e) "." (:name p)))
+            ((requiring-resolve 'writ.lean.temporal/spec-system!)
+             (str (:target e) "." (:name p)) ps ts fair kind within? strong?))))
 
 (defn- proved?
   "Is law result r proved: by writ, or by the kernel though writ only tested it?"
@@ -353,12 +350,12 @@
                       :unproved into (region-reasons ctx p))
         obligations-proved? (and pl (empty? (:unstated pl)) (seq rs) (every? proved? rs))
         kernel (when (and obligations-proved? (empty? (:unproved basis)) (empty? (:capped basis)))
-                 (kernel-system e p pl))
+                 (kernel-system e p pl (:kernel-opts ctx)))
         verdict (verdict-of search kernel)
         reasons (vec (concat
                        (when pl (concat (obligation-reasons pl rs) (:unproved basis) (:capped basis)))
                        (when (and kernel (not= :kernel-checked (:status kernel)))
-                         [(str "the kernel did not check the composition: " (:reason kernel))])
+                         [(str "the kernel did not check the composition: " (induction/kernel-reason kernel))])
                        (when (= :unproved verdict)
                          [(str "the search " (if search (str "is " (name (or (:status search) :not-run))) "did not run")
                                (when-let [d (:error search)] (str ": " d)))])))]
@@ -393,10 +390,12 @@
 
 (defn results-with
   "A summary of each of e's properties (:text among its keys), given the check's results
-  and the summaries of e's invariants (their verdicts, which a region rests on)."
-  [spec-ns e results & [invariant-results]]
+  and the summaries of e's invariants (their verdicts, which a region rests on); opts, the
+  check's, give the kernel's checks of the compositions their budget (:kernel {:budget-ms n})."
+  [spec-ns e results & [invariant-results opts]]
   (let [ctx (assoc (bh/law-ctx e) :spec-ns spec-ns
-                   :invariant-verdicts (into {} (map (juxt :invariant :verdict) invariant-results)))
+                   :invariant-verdicts (into {} (map (juxt :invariant :verdict) invariant-results))
+                   :kernel-opts (induction/kernel-options opts))
         by-name (into {} (map (juxt :law identity) results))
         basis (induction/routing-basis ctx results)]
     (mapv #(if (= :always-action (get-in % [:formula :kind]))
