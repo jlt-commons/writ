@@ -588,7 +588,7 @@ The manifest covers these parts of an end-to-end code claim:
   `behaviour-induction/summary` counts one it does not prove as undecided,
   never tested on nothing. A breach at a step is shown on the walk that
   entered it (`violation`). `writ.spec/step-pred` binds a destructuring
-  parameter in a `let` around the body (`plain-params`); `interface/type-of`
+  parameter in a `let` around the body (`surface/plain-params`); `interface/type-of`
   reads `(update m :k f ..)`, the shape a step's carrier is inferred from,
   so a wrong shape there would narrow what an obligation ranges over. The
   Clojure model gains `mod` and `rem` (`CljM.mod`, `CljM.rem`: a zero
