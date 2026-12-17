@@ -555,3 +555,27 @@
       (is (rfl-ok? "Nat.gcd" 1071 462 21))
       (is (rfl-ok? "Nat.land" 12 10 8))
       (is (rfl-ok? "Nat.mod" 1000000000000000000007 1000000000 7)))))
+
+(deftest lean-4-33-nat-div-and-mod-pass-and-tampered-ones-do-not
+  ;; Lean 4.33's Decidable has isTrue / isFalse and no Bool.Reflects: Nat.decLe is a dite on
+  ;; Nat.ble n m = true and Nat.decEq a match on Nat.beq n m (lean4lean's defn₁ / defn₂).
+  (let [ops #{"Nat.div" "Nat.mod"}
+        checked (volatile! #{})
+        swap-const (fn [d from to]
+                     (update d :value e/replace (fn [_ _] false)
+                             (fn [x _] (when (and (e/const? x) (= (nm from) (e/const-name x))) (c to)))))
+        env (reduce (fn [env item]
+                      (when (and (= :def (:kind item)) (ops (str (:name item))))
+                        (is (= :invalid-primitive (refusal #(tc/add-decl env (tampered item)))) (str (:name item)))
+                        (when (= "Nat.div" (str (:name item)))
+                          (is (= :invalid-primitive (refusal #(tc/add-decl env (swap-const item "Nat.div.go" "Nat.modCore.go"))))
+                              "Nat.div through Nat.modCore.go: well typed, the wrong function"))
+                        (vswap! checked conj (str (:name item))))
+                      (ind/add-item env item))
+                    env/empty-env (export/read-file "test/writ/kernel/fixtures/matcher-values.ndjson.gz"))
+        rfl-ok? (fn [op x y z] (nil? (refusal #(tc/add-decl env (thm "lit" (ap (c "Eq" [l1]) nat (ap (c op) (lit x) (lit y)) (lit z))
+                                                                   (ap (c "Eq.refl" [l1]) nat (lit z)))))))]
+    (is (= ops @checked))
+    (is (nil? (env/lookup env (nm "Bool.Reflects"))))
+    (is (rfl-ok? "Nat.div" 1000000000000000000007 1000000000 1000000000000))
+    (is (rfl-ok? "Nat.mod" 1000000000000000000007 1000000000 7))))

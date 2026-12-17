@@ -140,3 +140,16 @@
                  (a/theorem nested-conj [A :- Prop, B :- Prop, C :- Prop, D :- Prop, h :- (And (And (=> A B) C) D), ha :- A]
                             (And B (And C D)) (simp_all))]]
     (is (proves? form) (str (second form)))))
+
+(deftest head-of-nil-is-not-some
+  ;; Lean closes these with its @[simp] List.head?_nil and Option.isSome_none, which writ's Init
+  ;; subset leaves out (writ.lean.init-supplement adds them).
+  (doseq [tactic ['(simp_all [List.head?]) '(simp_all) '(simp at hc)]]
+    (is (proves? `(a/theorem ~'head-nil-some [~'xs :- (~'List ~'Nat), ~'h :- (~'= ~'xs (~'List.nil)),
+                                               ~'hc :- (~'= ~'Bool (~'Option.isSome (~'List.head? ~'xs)) ~'true)]
+                             ~'False (~'subst ~'h) ~tactic))
+        (str tactic)))
+  (is (proves? '(a/theorem getD-head-cons [x :- Nat, xs :- (List Nat), d :- Nat]
+                           (= Nat (Option.getD (List.head? (List.cons x xs)) d) x) (simp))))
+  (is (proves? '(a/theorem tail-cons [x :- Nat, xs :- (List Nat)]
+                           (= (List Nat) (List.tail (List.cons x xs)) xs) (simp)))))

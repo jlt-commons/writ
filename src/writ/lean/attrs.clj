@@ -25,6 +25,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [writ.lean.env :as env]
+            [writ.lean.init-supplement :as supplement]
             [writ.lean.matchers :as matchers]
             [writ.lean.meta :as meta]
             [writ.lean.name :as name]
@@ -204,10 +205,14 @@
   "`env` (an Init environment) with Lean's bundled Init metadata, as a proof session has it: the
   attributes, Init's matcher metadata as `:matcher-info` (writ.lean.matchers), the instance
   registry as `:instances`, and the registry's classes added to `:classes` (an instance's class
-  is a class whether or not the corpus has its row)."
+  is a class whether or not the corpus has its row), and the @[simp] lemmas of Lean's Init that
+  the subset leaves out (writ.lean.init-supplement), registered after the corpus's."
   [env]
-  (let [present? (fn [n] (some? (env/lookup env (name/from-string n))))
+  (let [[env supplemented] (supplement/add-lemmas env)
+        present? (fn [n] (some? (env/lookup env (name/from-string n))))
         [env _] (import-attr-tuples env (bundled-attrs) {:present? present?})
+        env (reduce (fn [e n] (if (simp-registered? e n false) e (add-simp-entry e n nil nil)))
+                    env supplemented)
         env (matchers/install env (into {} (filter (fn [[n _]] (present? n))) (matchers/bundled-matchers)))
         index (inst/load-bundled-instances {:present? present?})]
     (-> env
