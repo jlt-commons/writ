@@ -115,9 +115,12 @@
 ;; this does not, so a cached type or whnf keeps the binder names and info
 ;; of the term it was computed for.
 
+;; h is a stored hash, non-negative and under 2^32, so its shifts are quotients by
+;; powers of two: Jolt's bit-shift-right wraps its result to 64 bits through a
+;; bignum mask, and this runs on every cache probe
 (defn- spread ^long [^long h]
-  (let [x (bit-xor h (bit-shift-right h 13))]
-    (bit-shift-right (* (bit-and x 0x3FFFFFF) 0x9E3779B) 20)))
+  (let [x (bit-xor h (quot h 8192))]
+    (quot (* (bit-and x 0x3FFFFFF) 0x9E3779B) 1048576)))
 
 (defn- same? [x k] (or (identical? x k) (and (== (e/hash-of x) (e/hash-of k)) (e/equal? x k true))))
 
