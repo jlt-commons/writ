@@ -46,6 +46,12 @@
   own."
   nil)
 
+(def ^:dynamic *walk-budget*
+  "While a law's trials run (with-budget), what its sampled runs share (spending), in
+  *budget*'s shape: a budget of their own, the same size as the searches', so a law whose
+  searches spent theirs still has runs to sample.  nil, sampled runs are not counted."
+  nil)
+
 (def ^:private ^:dynamic *beats*
   "The budget of the search running, *budget*'s shape with :n, its heartbeats counted to
   space out reading the clock; nil outside a search."
@@ -61,9 +67,9 @@
 
 (defn with-budget
   "f called with one budget, of opts (a law's :search options, or nil for the defaults), for
-  every search it makes."
+  every search it makes, and one more of the same size for every sampled run (spending)."
   [opts f]
-  (binding [*budget* (budget opts)] (f)))
+  (binding [*budget* (budget opts) *walk-budget* (budget opts)] (f)))
 
 (defn- stopped [limit {:keys [max ms]}]
   (ex-info (if (= :heartbeats limit)
@@ -84,6 +90,21 @@
        (when (and (not= (bit-shift-right before 10) (bit-shift-right after 10))
                   (> (System/nanoTime) deadline))
          (throw (stopped :wall-clock b)))))))
+
+(defn spending
+  "f called with the sampled runs' budget of the law running (with-budget, *walk-budget*)
+  spent by spend!: a law's sampled runs, which it takes once a search could not finish,
+  spend one heartbeat a move and one a guard tried, as a search does.  Outside a law, or
+  inside a search, f as it is."
+  [f]
+  (if (and *walk-budget* (nil? *beats*))
+    (binding [*beats* (assoc *walk-budget* :n (volatile! 0))] (f))
+    (f)))
+
+(defn budget-stop?
+  "Is ex a search's or a sampled run's stop at the end of its budget (spend!)?"
+  [ex]
+  (boolean (::budget (ex-data ex))))
 
 (defn- node-key
   "The key node [s v st] is told apart by."

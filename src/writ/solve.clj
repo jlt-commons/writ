@@ -97,10 +97,13 @@
         left (atom budget)
         ;; the decisions and conflicts the rounds made, which :spent reports
         spent (atom 0)
-        run (fn [cls]
+        ;; the rounds are one search: each adds its pairs' clauses to what the one before
+        ;; learned (cdcl/solve!), rather than starting over
+        ss (cdcl/session)
+        run (fn [cls new]
               (let [b (max 1 @left)
                     sopts {:budget b :max-pivots (* 100 (max b 100))}
-                    r (if (= :dpll (:engine opts)) (search/solve cls sopts) (cdcl/solve cls sopts))]
+                    r (if (= :dpll (:engine opts)) (search/solve cls sopts) (cdcl/solve! ss new sopts))]
                 ;; each round costs at least a fortieth: a search from the
                 ;; start, so a run of cheap rounds ends too
                 (swap! left - (max (quot budget 40) (:spent r 0)))
@@ -112,8 +115,8 @@
       ;; applications of a fn equal arguments and different results, add
       ;; that pair's constraint and search again.  A certificate lists the
       ;; pairs, so the checker adds the same clauses
-      (loop [cls clauses, pairs [], seen #{}, rounds 0]
-        (let [r (run cls)]
+      (loop [cls clauses, new clauses, pairs [], seen #{}, rounds 0]
+        (let [r (run cls new)]
           (if (:sat r)
             (let [broken (if (false? (:congruence opts)) [] ((broken-pairs apps r) seen))]
               (cond
@@ -124,8 +127,8 @@
                 ;; every proof of the benches takes one round; a model that
                 ;; keeps breaking congruence is left unknown
                 (or (<= @left 0) (>= rounds max-rounds)) {:result :unknown :reason "the budget ran out adding congruence"}
-                :else (recur (into cls (mapcat (fn [[i j]] (pre/congruence-clauses (apps i) (apps j))) broken))
-                             (into pairs broken) (into seen broken) (inc rounds))))
+                :else (let [added (vec (mapcat (fn [[i j]] (pre/congruence-clauses (apps i) (apps j))) broken))]
+                        (recur (into cls added) added (into pairs broken) (into seen broken) (inc rounds)))))
             {:result :unsat :spent @spent
              :certificate {:claim :unsat
                                           :congruence pairs

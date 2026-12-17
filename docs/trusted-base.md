@@ -242,7 +242,15 @@ The manifest covers these parts of an end-to-end code claim:
   `writ.spec.nondet/one-of` sorts a collection's items once per draw and
   takes its bound from their count, where `pick` sorted them at every
   position tried: the same item at each position, so a sampled run makes
-  the same choices. The certificate is
+  the same choices. Past a search it could not finish, a law's sampled runs
+  (`behaviour-run/sampled-walks`) spend heartbeats too, a move and a guard
+  tried each, from a budget of their own the size of the searches'
+  (`state-search/spending`, `*walk-budget*`); runs that spend it throw a
+  cut-off, so the law is inconclusive, never passed. `nondet/rand64`
+  computes Squares on 64-bit words with wrapping arithmetic instead of on
+  big integers, and `nondet/items` gives numbers already in increasing order
+  as they are, without sorting them again: the same draws and the same
+  items, so a sampled run makes the same choices. The certificate is
   trusted: it states #104's obligations for the invariant strengthened by
   membership in R (`behaviour-induction/obligation-prop` with
   `:domain-form`, an `every?` over a block of R, or `:vars`, the vars fixed
@@ -812,7 +820,13 @@ The manifest covers these parts of an end-to-end code claim:
   and `writ.solve.cdcl`'s components share one budget), and
   `writ.prove.symbolic` gives a goal's parts the same budget as the whole:
   how long a search may run, which decides only whether a certificate is
-  found, never whether one is accepted.
+  found, never whether one is accepted. `writ.solve/check` keeps one
+  search across its congruence rounds (`cdcl/session`, `solve!`): a round
+  adds its pairs' clauses to the search the round before made, instead of
+  starting over. Its lemmas were learned from fewer clauses, so each still
+  follows by RUP from the clauses before it once the later pairs are there;
+  the certificate lists every pair, and `writ.solve.cert` adds the same
+  clauses and checks every lemma, as before.
 - **Independent kernel:** `writ.kernel.*`, a port of Lean 4's kernel (by way
   of Ansatz, see NOTICE): terms, levels, reduction, inference, definitional
   equality, and the admission of declarations and inductive types, which
