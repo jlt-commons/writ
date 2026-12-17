@@ -20,6 +20,19 @@
      CljM.clen_keysC_dropK  clen (keysC (dropK k c)) = clen (dropK k c), and of valsC and
                             entriesC: keys, vals and seq of a record count its entries
 
+   A keyword the record does not name may be among the other entries or not, so no lemma
+   above speaks of it; but keq of a keyword answers for every key, so on a chain of entries
+   (`CljM.chainQ`) an op of it answers, by a total op of the keyword's name:
+
+     CljM.keq_kw            keq (vkw s) k = some (kwIs s k)
+     CljM.find_kw …         chainQ c → find (vkw s) c = some (findKw s c), and assocC with
+                            assocKw, dissocC with dissocKw
+     CljM.chainQ_dropK …    a dropK of any key is a chain; appendE, assocKw and dissocKw of
+                            chains are
+     CljM.findKw_assocKw_self, _other, findKw_dissocKw_other, findKw_dropK_self, _other:
+                            a lookup past an assoc, dissoc or drop of a keyword, the same
+                            one or another
+
    Each is a kernel-checked theorem (writ.lean.core/theorem, no sorry, no axiom), by
    induction on the chain c, about the model's own ops: they hold for every c, so they say
    nothing the model does not. writ.lean.clj-model.split applies them where its reduction is
@@ -27,7 +40,8 @@
    branch compares counts of the rest and of its keys, values or entries, and refuses at once
    a law stuck there any other way (`=` of the whole record, a set of its keys): those depend
    on the other entries, and no lemma here speaks of them."
-  (:require [writ.lean.clj-model :as m]
+  (:require [clojure.walk :as walk]
+            [writ.lean.clj-model :as m]
             [writ.lean.clj-model.lists :as lists]
             [writ.lean.env :as env]
             [writ.lean.name :as name]
@@ -62,6 +76,40 @@
   ['(induction c) (list 'all_goals (list 'simp ['CljM.dropK f 'CljM.clen])) '(rename_i k2 w t ih1 ih2 ih3)
    '(cases hq (CljM.keq k k2)) (list 'all_goals (list 'simp_all ['CljM.dropK f 'CljM.clen]))
    '(rename_i q) '(cases q) (list 'all_goals (list 'simp_all ['CljM.dropK f 'CljM.clen]))])
+
+(def ^:private kw-unfolds
+  '[CljM.find CljM.assocC CljM.dissocC CljM.findKw CljM.assocKw CljM.dissocKw CljM.chainQ CljM.kwIs
+    CljM.keq_kw CljM.dropK CljM.appendE CljM.ob_none CljM.ob_some Option.bind_assoc])
+
+(defn- kw-induction
+  "Induction on the chain c (the hypothesis h on it carried when `hyp?`), then at an entry
+   `tail`, `KW` in it the ops' unfolds."
+  [tail & [hyp?]]
+  (walk/postwalk-replace
+   {'KW kw-unfolds}
+   (concat (when hyp? ['(revert h)])
+           ['(induction c) '(all_goals (simp_all KW))]
+           (when hyp? ['(all_goals (intro h))])
+           ['(rename_i k2 w t ih1 ih2 ih3)]
+           tail)))
+
+(def ^:private other-key
+  "The hypothesis that keyword j is not keyword s."
+  '[h :- (= Bool (CljM.kwIs j (CljM.V.vkw s)) false)])
+
+(def ^:private by-other-key
+  "Induction on the chain c, j not s (h); at an entry of keyword x, a case on `s = x` and on
+   `j = x`, each decision rewritten by its case."
+  (let [rws '[(all_goals (try (rw [(decide_eq_true hx)]))) (all_goals (try (rw [(decide_eq_false hx)])))
+              (all_goals (try (rw [(decide_eq_true hy)]))) (all_goals (try (rw [(decide_eq_false hy)])))]
+        simp '[(all_goals (try (simp_all KW)))]]
+    (walk/postwalk-replace
+     {'KW kw-unfolds}
+     (concat '[(simp [CljM.kwIs] at h) (induction c) (all_goals (try (simp_all KW)))
+               (all_goals (try (rw [(decide_eq_false h)]))) (all_goals (try (simp_all KW)))
+               (rename_i k2 w t ih1 ih2 ih3) (cases k2) (all_goals (try (simp_all KW))) (rename_i x)
+               (by_cases hx :- (= String s x)) (all_goals (by_cases hy :- (= String j x)))]
+             rws simp rws simp rws '[(all_goals (simp_all KW))]))))
 
 (def lemma-forms
   "[name form] in dependency order."
@@ -139,7 +187,78 @@
     (thm 'CljM.dissocC_appendE (into '[k :- CljM.V, c :- CljM.V, x :- CljM.V] absent)
          '(= (Option CljM.V) (CljM.dissocC k (CljM.appendE c x))
              (Option.bind (CljM.dissocC k x) (fn [y :- CljM.V] (Option.some (CljM.appendE c y)))))
-         (by-chain '[[hk k]]))]])
+         (by-chain '[[hk k]]))]
+   ;; a keyword key the record does not name: its other entries may hold it or not, but a
+   ;; keyword compares with every key (`CljM.keq_kw`), so an op of it on a chain answers,
+   ;; and the total ops below say what with
+   ['CljM.kwIs (m/defm 'CljM.kwIs '[[s String] [k CljM.V]] 'Bool (m/vm 'k 'Bool false '{vkw [[t] (== s t)]}))]
+   ['CljM.chainQ (m/defm 'CljM.chainQ '[[c CljM.V]] 'Bool (m/vm 'c 'Bool false '{vnil [[] true] ventry [[k w r] (CljM.chainQ r)]}))]
+   ['CljM.findKw (m/defm 'CljM.findKw '[[s String] [c CljM.V]] m/OV
+                   (m/vm 'c m/OV m/noneV '{ventry [[k w r] (if (CljM.kwIs s k) (Option.some w) (CljM.findKw s r))]}))]
+   ['CljM.assocKw (m/defm 'CljM.assocKw '[[s String] [v CljM.V] [c CljM.V]] 'CljM.V
+                    (m/vm 'c 'CljM.V '(CljM.V.ventry (CljM.V.vkw s) v CljM.V.vnil)
+                          '{ventry [[k w r] (if (CljM.kwIs s k) (CljM.V.ventry k v r) (CljM.V.ventry k w (CljM.assocKw s v r)))]}))]
+   ['CljM.dissocKw (m/defm 'CljM.dissocKw '[[s String] [c CljM.V]] 'CljM.V
+                     (m/vm 'c 'CljM.V 'CljM.V.vnil '{ventry [[k w r] (if (CljM.kwIs s k) r (CljM.V.ventry k w (CljM.dissocKw s r)))]}))]
+   ['CljM.keq_kw
+    (thm 'CljM.keq_kw '[s :- String, k :- CljM.V]
+         '(= (Option Bool) (CljM.keq (CljM.V.vkw s) k) (Option.some (CljM.kwIs s k)))
+         '[(unfold CljM.keq) (generalize f hf (CljM.fuel (CljM.V.vkw s) k)) (intro f hf) (cases f)
+           (all_goals (try (simp [CljM.fuel] at hf))) (all_goals (try (omega)))
+           (simp [CljM.eqF]) (cases k) (all_goals (simp [CljM.eqKw CljM.kwIs]))])]
+   ['CljM.findKw_ventry
+    (thm 'CljM.findKw_ventry '[s :- String, k :- CljM.V, w :- CljM.V, r :- CljM.V]
+         '(= (Option CljM.V) (CljM.findKw s (CljM.V.ventry k w r)) (if (CljM.kwIs s k) (Option.some w) (CljM.findKw s r)))
+         '[(rfl)])]
+   ['CljM.chainQ_ventry
+    (thm 'CljM.chainQ_ventry '[k :- CljM.V, w :- CljM.V, r :- CljM.V, h :- (= Bool (CljM.chainQ r) true)]
+         '(= Bool (CljM.chainQ (CljM.V.ventry k w r)) true) '[(simp [CljM.chainQ h])])]
+   ['CljM.chainQ_dropK
+    (thm 'CljM.chainQ_dropK '[k :- CljM.V, c :- CljM.V] '(= Bool (CljM.chainQ (CljM.dropK k c)) true)
+         (kw-induction '[(cases hq (CljM.keq k k2))
+                         (all_goals (simp_all KW)) (all_goals (try (rename_i q))) (all_goals (try (cases q)))
+                         (all_goals (simp_all KW))]))]
+   ['CljM.chainQ_appendE
+    (thm 'CljM.chainQ_appendE '[a :- CljM.V, b :- CljM.V, ha :- (= Bool (CljM.chainQ a) true), hb :- (= Bool (CljM.chainQ b) true)]
+         '(= Bool (CljM.chainQ (CljM.appendE a b)) true)
+         '[(revert ha) (induction a) (all_goals (simp_all [CljM.chainQ CljM.appendE]))])]
+   ['CljM.chainQ_assocKw
+    (thm 'CljM.chainQ_assocKw '[s :- String, v :- CljM.V, c :- CljM.V, h :- (= Bool (CljM.chainQ c) true)]
+         '(= Bool (CljM.chainQ (CljM.assocKw s v c)) true)
+         (kw-induction '[(cases hq (CljM.kwIs s k2)) (all_goals (simp_all KW))] true))]
+   ['CljM.chainQ_dissocKw
+    (thm 'CljM.chainQ_dissocKw '[s :- String, c :- CljM.V, h :- (= Bool (CljM.chainQ c) true)]
+         '(= Bool (CljM.chainQ (CljM.dissocKw s c)) true)
+         (kw-induction '[(cases hq (CljM.kwIs s k2)) (all_goals (simp_all KW))] true))]
+   ['CljM.find_kw
+    (thm 'CljM.find_kw '[s :- String, c :- CljM.V, h :- (= Bool (CljM.chainQ c) true)]
+         '(= (Option (Option CljM.V)) (CljM.find (CljM.V.vkw s) c) (Option.some (CljM.findKw s c)))
+         (kw-induction '[(cases hq (CljM.kwIs s k2)) (all_goals (simp_all KW))] true))]
+   ['CljM.assocC_kw
+    (thm 'CljM.assocC_kw '[s :- String, v :- CljM.V, c :- CljM.V, h :- (= Bool (CljM.chainQ c) true)]
+         '(= (Option CljM.V) (CljM.assocC (CljM.V.vkw s) v c) (Option.some (CljM.assocKw s v c)))
+         (kw-induction '[(cases hq (CljM.kwIs s k2)) (all_goals (simp_all KW))] true))]
+   ['CljM.dissocC_kw
+    (thm 'CljM.dissocC_kw '[s :- String, c :- CljM.V, h :- (= Bool (CljM.chainQ c) true)]
+         '(= (Option CljM.V) (CljM.dissocC (CljM.V.vkw s) c) (Option.some (CljM.dissocKw s c)))
+         (kw-induction '[(cases hq (CljM.kwIs s k2)) (all_goals (simp_all KW))] true))]
+   ['CljM.findKw_assocKw_self
+    (thm 'CljM.findKw_assocKw_self '[s :- String, v :- CljM.V, c :- CljM.V]
+         '(= (Option CljM.V) (CljM.findKw s (CljM.assocKw s v c)) (Option.some v))
+         (kw-induction '[(cases hq (CljM.kwIs s k2)) (all_goals (simp_all KW))]))]
+   ['CljM.findKw_assocKw_other
+    (thm 'CljM.findKw_assocKw_other (into '[j :- String, s :- String, v :- CljM.V, c :- CljM.V] other-key)
+         '(= (Option CljM.V) (CljM.findKw j (CljM.assocKw s v c)) (CljM.findKw j c)) by-other-key)]
+   ['CljM.findKw_dissocKw_other
+    (thm 'CljM.findKw_dissocKw_other (into '[j :- String, s :- String, c :- CljM.V] other-key)
+         '(= (Option CljM.V) (CljM.findKw j (CljM.dissocKw s c)) (CljM.findKw j c)) by-other-key)]
+   ['CljM.findKw_dropK_self
+    (thm 'CljM.findKw_dropK_self '[s :- String, c :- CljM.V]
+         '(= (Option CljM.V) (CljM.findKw s (CljM.dropK (CljM.V.vkw s) c)) (AT-Option.none CljM.V))
+         (kw-induction '[(cases hq (CljM.kwIs s k2)) (all_goals (simp_all KW))]))]
+   ['CljM.findKw_dropK_other
+    (thm 'CljM.findKw_dropK_other (into '[j :- String, s :- String, c :- CljM.V] other-key)
+         '(= (Option CljM.V) (CljM.findKw j (CljM.dropK (CljM.V.vkw s) c)) (CljM.findKw j c)) by-other-key)]])
 
 (defn- present? [n] (some? (env/lookup @state/lean-env (name/from-string (str n)))))
 
