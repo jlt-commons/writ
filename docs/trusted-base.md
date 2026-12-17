@@ -1051,8 +1051,10 @@ entry, and `:require` is judged on writ's status alone. What a
   that is any `CljM.V` (codec `CljM.encV`, the identity), with every key of the
   record dropped from them (`CljM.dropAll`, a `CljM.dropK k` per key: the
   entries whose key is not `=` to k by the model's key test, which answers for
-  every key when k is a keyword), in a `CljM.V.vumap`, whose order the model
-  does not claim. A map that conforms to the record holds each key the record
+  every key when k is a keyword: a scalar's `=` with a record is false, as on
+  Jolt, where it was once no claim and so dropped a key that is a record from
+  the others, leaving such maps out), in a `CljM.V.vumap`, whose order the
+  model does not claim. A map that conforms to the record holds each key the record
   names among those named entries or not at all (an `(Opt T)` key absent:
   writ's check of the type refuses `{:a "x"}` for `{:a (Opt Int)}`, and takes
   `{:a nil}` and `{}`), so its other entries hold none of the record's keys,
@@ -1070,7 +1072,17 @@ entry, and `:require` is judged on writ's status alone. What a
   lemmas over the model's own ops (`writ.lean.clj-model.open`: a key dropped
   from a chain is absent from it, an absent key's lookup, assoc and dissoc on
   a chain and on a chain appended to another), which hold of every chain and
-  so claim nothing the model does not. Only an op whose walk reaches the
+  so claim nothing the model does not. A keyword the record does not name
+  may be among the other entries or not; a keyword compares with every key
+  (`CljM.keq_kw`), so on a chain (`CljM.chainQ`, true of a `dropK` of one
+  and kept by the ops below) its lookup, assoc and dissoc answer, with the
+  total ops `CljM.findKw`, `CljM.assocKw` and `CljM.dissocKw`, and a lookup
+  past another keyword's assoc, dissoc or drop is that of the chain under it;
+  a lookup the other entries decide is cased, absent or some value the proof
+  knows nothing of, the case's equation kept for the same lookup again. So
+  `(assoc m :drawer x)` of an order is a map and `(:c (assoc m :c x))` is x,
+  but `(nil? (:c m))` and `(= (dissoc (assoc m :c x) :c) (dissoc m :c))` (a
+  NaN among the others is unequal to itself) are not checked. Only an op whose walk reaches the
   other entries is stepped so: one that finds its key among the named entries,
   or walks a map that holds open records only in its values, is left to
   reduction. A law that counts, compares or iterates
