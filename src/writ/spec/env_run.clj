@@ -113,13 +113,17 @@
 (defn choose
   "One enabled action at a step whose environment is gs (groups), x the
   value there, code? whether the step has code (an action always
-  enabled): {:step true}, an event {:event :to :with :value}, or {:none
-  true :decided? b} when nothing is enabled, decided? when every pick
-  was tried."
-  [r gs x code?]
+  enabled), agents the agent vars with an action pending (each one
+  enabled): {:step true}, {:agent var}, an event {:event :to :with
+  :value}, or {:none true :decided? b} when nothing is enabled, decided?
+  when every pick was tried."
+  ([r gs x code?] (choose r gs x code? []))
+  ([r gs x code? agents]
   (let [undecided (atom false)
         actions (concat
                   (when code? [(constantly {:step true})])
+                  ;; an agent with an action pending may run it: {:agent var}
+                  (map (fn [a] (constantly {:agent a})) agents)
                   (mapcat (fn [{:keys [with events]}]
                             (if (seq with)
                               [(fn [] (draw r x with {}
@@ -128,7 +132,7 @@
                               (map #(event-action r x % {} undecided) events)))
                           gs))
         res (nd/action-any r actions)]
-    (if (false? res) {:none true :decided? (not @undecided)} res)))
+    (if (false? res) {:none true :decided? (not @undecided)} res))))
 
 ;; --- every action, as a model checker takes them ----------------------------------------------
 

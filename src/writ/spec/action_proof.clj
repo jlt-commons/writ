@@ -81,7 +81,10 @@
     {:fs fs
      :ps (into (vec (remove on-branch (positions e))) (mapcat par/positions-of fs))
      :ts (into (vec (keep #(cond (or (= :join (:kind %)) (and (= :fork (:kind %)) (= 'all (:fork %)))) nil
-                                 (contains? on-branch (:from %)) nil
+                                 (contains? on-branch (:from %))
+                                 (when (= :agent (:kind %))
+                                   (assoc % :unstated (str "agent `" (:agent %) "` may run its actions inside the fork's"
+                                                           " branches, which its interleavings do not state yet")))
                                  :else %)
                           (transitions ctx)))
                (map #(cond-> % (:env %) (update :env (fn [ev] (benv/resolved-sets (:spec-ns ctx) ev))))
@@ -188,6 +191,9 @@
              why)
            (for [tr ts :when (= :env (:kind tr)) :let [why (benv/transition-unstated e tr)] :when why] why)
            (for [tr ts :when (= :par-env (:kind tr)) :let [why (benv/transition-unstated e (:env tr))] :when why] why)
+           (for [tr ts :when (= :agent (:kind tr))]
+             (str "agent `" (:agent tr) "` runs its actions between the steps, which an action property's"
+                  " induction does not state yet"))
            (for [pos ps :when (nil? (carrier ctx pos))]
              (cond (keyword? pos) (str "the outcome " pos " has no type in :out to range over")
                    (par/par? pos) (str "a step of " (:id pos) " has no type its values range over"

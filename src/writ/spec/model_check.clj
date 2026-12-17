@@ -330,7 +330,11 @@
              (keep (fn [tr]
                      (cond (and (= :join (:kind tr)) (contains? joins (:join tr))) nil
                            (and (= :fork (:kind tr)) (contains? enters [(:from tr) (:o tr)])) nil
-                           (contains? on-branch (:from tr)) nil
+                           ;; an agent's action inside a branch is no move the fork's positions have
+                           (contains? on-branch (:from tr))
+                           (when (= :agent (:kind tr))
+                             (assoc tr :unstated (str "agent `" (:agent tr) "` may run its actions inside the fork's branches, which its"
+                                    " interleavings do not state yet")))
                            :else tr))
                    (ind/transitions ctx))
              (filter #(contains? joins (:j (:fork %))) (par/transitions e)))))))

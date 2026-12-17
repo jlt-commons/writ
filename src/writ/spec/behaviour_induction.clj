@@ -24,6 +24,11 @@
               its :by makes (writ.spec.behaviour-env/transition-form), the vars set
               for each value; an event that draws from an infinite set leaves it
               unstated
+    :agent    an agent var running the first action pending at it, one per action its
+              shape declares, at every step: the run stays where it is, the action's
+              fn applied to the agent's value and the action's arguments, the sends it
+              makes held after the rest (writ.spec.vars/run-next!, as Clojure runs an
+              agent's actions, later, one at a time, in the order they were sent)
 
   Each is an obligation, an ordinary law (`g#invariant:n:<transition>`), over every value of
   the type the step at its start ranges over (behaviour/carrier: :in, an ann, the shape
@@ -169,6 +174,17 @@
   [e from o]
   (get-in (into {} (:behaviour-graph e)) [from o]))
 
+(defn agent-transitions
+  "Each agent var of e running an action of its shape, at each step of the graph (but a
+  join's): {:id \"step:agent.action\" :from :to :kind :agent :agent sym :action k :args
+  [shape ..]}."
+  [e]
+  (vec (for [s (map first (:behaviour-graph e))
+             :when (not (bgraph/join-step? s))
+             [a {:keys [actions]}] (sort-by key (bvars/agents e))
+             [k args] actions]
+         {:id (str s ":" a "." (name k)) :from s :to s :kind :agent :agent a :action k :args args})))
+
 (defn transitions
   "The transitions of ctx's graph, each {:id :from :to :kind ...}: what moves a run from one
   state to the next (see the namespace doc).  :to is a step or an outcome in :out; an edge to
@@ -198,7 +214,8 @@
                    :fork-o (:o fk)}
             ;; branches that interfere through the vars: no hop runs them in turn
             (:unstated h) (assoc :unstated (:unstated h))))
-        (benv/transitions e)))))
+        (benv/transitions e)
+        (agent-transitions e)))))
 
 ;; --- the obligations -----------------------------------------------------------------------
 
@@ -232,14 +249,39 @@
   "The test that value x' and the vars after the transition (vars__post, where e declares
   vars) make a state at `to` that meets J (the invariant and its strengthening there) and
   that has the type of `to`."
-  [{:keys [e spec-ns] :as ctx} J to x']
+  ([ctx J to x'] (arrival ctx J to x' nil))
+  ([{:keys [e spec-ns] :as ctx} J to x' post]
   (let [vm (when (seq (bvars/declared e)) 'vars__post)
         t (carrier-of ctx to)
         tests (concat (when (and (symbol? to) t (not (iface/any?* t))) [(iface/shape-test spec-ns t x')])
                       (when vm (var-shapes-test ctx))
                       (let [j (apply-to (J to) x' vm)] (when-not (true? j) [j])))
         body (case (count tests) 0 true 1 (first tests) (cons 'and tests))]
-    (if vm (list 'let ['vars__post (bvars/vars-now e)] body) body)))
+    (if vm (list 'let ['vars__post (or post (bvars/vars-now e))] body) body))))
+
+(defn- agent-form
+  "The body of agent transition tr's obligation from value x, the vars' values the forms of
+  src ({sym form}): where the first action pending at agent `a` is tr's, it runs on the
+  agent's value with its arguments, the rest of the queue pending, and what it leaves meets
+  arrival, the run where it was.  Any other state is none of this transition's."
+  [{:keys [e] :as ctx} J {:keys [agent action args from to]} x src]
+  (let [a (get src agent)
+        h 'h__agent
+        fv (find-var (symbol (namespace action) (name action)))
+        f (if (:private (meta fv)) (list 'deref (list 'var (symbol fv))) (symbol fv))
+        call (list* f (list :value a) (for [i (range (count args))] (list 'clojure.core/nth h (inc i))))
+        set-vars (vec (mapcat (fn [q [sym]] [q (if (= sym agent)
+                                                   (list 'clojure.core/assoc a :pending
+                                                         (list 'clojure.core/vec (list 'clojure.core/rest (list :pending a))))
+                                                   (get src sym))])
+                              (bvars/qualified e) (bvars/declared e)))
+        k (keyword (str agent))]
+    (list 'let [h (list 'clojure.core/first (list :pending a))]
+          (list 'if (list 'clojure.core/and (list 'clojure.core/vector? h) (list 'clojure.core/= action (list 'clojure.core/first h)))
+                (list 'writ.spec.vars/with-vars set-vars
+                      (list 'let ['nv__agent call]
+                            (arrival ctx J to x (list 'clojure.core/assoc-in (bvars/vars-now e) [k :value] 'nv__agent))))
+                true))))
 
 (defn- unstated
   "Why the obligation of transition tr cannot be stated, or nil."
@@ -315,9 +357,10 @@
 
 (defn- inner-state?
   "Does a transition of kind set the vars itself, for each value of its parameters: an
-  event's over the vars, each from the state the transition starts in, no form around it."
+  event's over the vars, each from the state the transition starts in, no form around it,
+  and an agent's actions."
   [e kind]
-  (boolean (and (contains? #{:env :par-env} kind) (seq (bvars/declared e)))))
+  (boolean (or (= :agent kind) (and (contains? #{:env :par-env} kind) (seq (bvars/declared e))))))
 
 (defn- transition-body
   "{:form :binders} of transition tr's obligation (obligation-prop): every way it goes from
@@ -336,6 +379,10 @@
                 {:binders [y (bh/inner-shape from o)]
                  :form (list 'let ['in__1 (bgraph/passing e from o y)] (arrival ctx J to 'in__1))})
       :join {:form (bh/run-hops [hop] x arrive :all 1)}
+      :agent {:form (agent-form ctx J tr x (into {} (for [[sym] (bvars/declared e)]
+                                                      [sym (if (contains? opts :vars)
+                                                             (list 'quote (get (:vars opts) (keyword (str sym))))
+                                                             (symbol (str "v__" sym)))])))}
       ;; a fork's interleavings: its entry, and one branch's step from where every branch
       ;; is (writ.spec.liveness-par), the vars set around it
       (:par-enter :par-move) {:form (par/run-form ctx tr arrive :all)}
@@ -361,7 +408,7 @@
     :vars vs    from every value of the carrier, the vars set to vs ({:name value}): the
                 obligation where J at the start says the vars are vs."
   ([ctx J tr] (obligation-prop ctx J tr nil))
-  ([{:keys [e] :as ctx} J {:keys [from o to kind hop] :as tr} {:keys [domain] :as opts}]
+  ([{:keys [e] :as ctx} J {:keys [from kind] :as tr} {:keys [domain] :as opts}]
    (let [x 'in
          vm (vars-map e)
          t (carrier-of ctx from)

@@ -82,6 +82,16 @@
     (nth g 2)
     (list g)))
 
+(defn- state-cell?
+  "Does symbol x name, in namespace target, a global var holding an atom, ref, agent or
+  volatile: state, whose deref is a read of it, not a wait for a value scheduled?"
+  [target x]
+  (when (and (symbol? x) (find-ns target))
+    (let [v (try (ns-resolve target x) (catch Throwable _ nil))
+          r (when (var? v) (try @v (catch Throwable _ nil)))]
+      (or (instance? clojure.lang.Atom r) (instance? clojure.lang.Ref r)
+          (instance? clojure.lang.Agent r) (instance? clojure.lang.Volatile r)))))
+
 (defn- unscheduled-call
   "Call (h & args) read away, its args already read away as args': the
   form it reads as, or nil for a call that schedules nothing."
@@ -233,7 +243,8 @@
 
 (defn unscheduled
   "Form f, of namespace target, with its scheduling read away: (future
-  e) as (do e), (future-call g) as (g), (deref x) as x, pmap as map,
+  e) as (do e), (future-call g) as (g), (deref x) as x (but for x a var
+  holding state, an atom, ref, agent or volatile), pmap as map,
   (pcalls g ..) as (vector (g) ..), (pvalues e ..) as (vector e ..),
   core.async's thread and go as do, and its <!! and <! as the value
   taken; a deref passed as a fn is identity.  alts!! over a vector of
@@ -249,7 +260,9 @@
                 (and (seq? x) (promise-race target x race?)) (go (promise-race target x race?))
                 (seq? x) (let [[h & args] x
                                args' (map go args)]
-                           (or (unscheduled-call (resolved target h) args args' race?)
+                           (or (when-not (and (contains? takes (resolved target h)) (= 1 (count args))
+                                              (state-cell? target (first args)))
+                                 (unscheduled-call (resolved target h) args args' race?))
                                ;; a head is a call's fn, not a deref passed as one
                                (apply list (if (symbol? h) h (go h)) args')))
                 (vector? x) (mapv go x)

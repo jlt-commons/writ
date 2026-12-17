@@ -93,6 +93,30 @@ The manifest covers these parts of an end-to-end code claim:
   to what the run recorded, and `writ.trace` reads a recorded run
   (`problems`, `as-run`) before `writ.spec.recorded` holds it to the spec;
   both were missing from the manifest though `recorded` was pinned.
+  An agent may be a var too (writ-c7d.10). Its state is its value and the
+  actions sent to it that have not run, `{:value x :pending [[action arg ..]
+  ..]}`. A send appends to the queue and runs nothing (`vars/with-held-sends`,
+  and `clj_model/state`'s `tr-send` in the kernel's model); the agent running
+  the head action is an environment move (`vars/run-next!`, the walks of
+  `writ.spec.behaviour-run`, `env-run/choose`, and
+  `behaviour-induction/agent-transitions`), its own sends held after the
+  rest, which is how Clojure runs them: one at a time, in the order sent,
+  after the sending action ends. `behaviour-vars/agent-use-errors` and
+  `clj_model/state`'s `law-agent-problem` refuse a step that reads an agent
+  twice or after it sends to it, so a step is one atomic move over each agent
+  (a reduction: the agent's actions between its reads would otherwise be
+  missed); a missed refusal there, or an agent move left out of the search
+  or the obligations, would let an invariant pass that a run breaks.
+  `behaviour/reach-of` gives no composed laws past a step that touches an
+  agent, since its actions may run between the steps.
+  A walked run keeps the vars each step was entered with and left
+  (`behaviour-run/*vars*`), which `visits-meet?` passes to a law over them;
+  and a step that calls the next in its own code hands on the vars it was
+  entered with, so its laws and those after it over the vars are composed
+  only where its own code updates none (`behaviour-vars/own-updates`). A
+  missed update there would compose a law over vars the run does not have.
+  `returns/unscheduled` keeps the deref of a var holding state: reading it
+  away (as for a future) made a law compare the atom, not its value.
   A spec's environment is read by `writ.spec.env-graph` (the events at each
   step and where each leads, which `writ.spec.event-basis` takes as the
   routing), run by `writ.spec.env-run` (which events are enabled at a step,

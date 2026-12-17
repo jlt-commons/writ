@@ -12,7 +12,8 @@
         :init        [id ..]                     the initial states
         :edges       [{:from id :to id :label l} ..]
                      l {:step s :outcome o} for a step's code, {:step s :event e :with p}
-                     for an event, :env true
+                     for an event, :env true, {:step s :agent a :action f} for agent var a
+                     running its next pending action, f, where the run is
         :deadlocks   [id ..]  wait steps where no event is enabled
         :stuck       [id ..]  steps whose result is in none of their outcomes
         :termination {:kind :explored-all-reachable-states}
@@ -378,22 +379,29 @@
   {:member :o :v} ..] :at i}, s the step of branch i, or the join it reached): the step's
   code, when it has some, and every event enabled there, each run with the vars set to
   vs and read after it (an event's guard reads them, its :by may update them), the vars
-  on each position by symbol; in a fork, each branch's next move.  :stuck when the code's result is in none of
+  on each position by symbol; in a fork, each branch's next move; and each agent var with
+  an action pending running it.  :stuck when the code's result is in none of
   its outcomes and nothing else is enabled; none from an outcome in :out, where a run
   ends.  A nested spec moves as its interface allows (nested-moves)."
   [m refs depth s [x vs par]]
-  (cond
-    (keyword? s) []
-    par (par-moves m refs depth par vs)
-    :else
-    (let [code (code-moves m refs depth s x vs)
-          evs (for [{:keys [event to value] p :with vs' :vars} (env-run/enabled (get (:env m) s) x refs vs)
-                    mv (along m (cond-> {:kind :outcome :step s :outcome event :env true :v value} p (assoc :with p))
-                              to value vs')]
-                mv)]
-      (if (and (= :stuck code) (empty? evs))
-        :stuck
-        (vec (concat (when (vector? code) code) evs))))))
+  (let [;; an agent with an action pending may run it at any time, the run staying where it
+        ;; is, after it ends too (writ.spec.behaviour-run/agent-moves)
+        ags (for [mv (brun/agent-moves refs s x vs)]
+              (cond-> mv par (update :to (fn [[s' [x' vs']]] [s' [x' vs' par]]))))]
+    (cond
+      (keyword? s) (vec ags)
+      par (let [ms (par-moves m refs depth par vs)]
+            (cond (seq ags) (vec (concat (when (vector? ms) ms) ags))
+                  :else ms))
+      :else
+      (let [code (code-moves m refs depth s x vs)
+            evs (for [{:keys [event to value] p :with vs' :vars} (env-run/enabled (get (:env m) s) x refs vs)
+                      mv (along m (cond-> {:kind :outcome :step s :outcome event :env true :v value} p (assoc :with p))
+                                to value vs')]
+                  mv)]
+        (if (and (= :stuck code) (empty? evs) (empty? ags))
+          :stuck
+          (vec (concat (when (vector? code) code) evs ags)))))))
 
 ;; --- the graph -------------------------------------------------------------------------------
 
@@ -401,10 +409,12 @@
   "The label of the move whose positions are ps."
   [ps]
   (let [o (first ps)]
+    (if (= :agent (:kind o))
+      {:step (or (:step o) (:out o)) :agent (:agent o) :action (:outcome o)}
     (cond-> {:step (:step o)}
       (:env o) (assoc :event (:outcome o) :env true)
       (not (:env o)) (assoc :outcome (:outcome o))
-      (:with o) (assoc :with (:with o)))))
+      (:with o) (assoc :with (:with o))))))
 
 (defn- action-stats
   "Veil's actionStats: per label (without its parameters), the successors it generated and
