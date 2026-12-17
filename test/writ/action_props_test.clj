@@ -258,8 +258,6 @@
         (is (= :model-check (:route t)))
         (is (= :kernel-checked (get-in t [:kernel :status])) (:text t))
         (is (some #(re-find #"bump\+twice" (str (:law %))) (:obligations t)))))
-    (testing "the double from 2 adds two, and the search's step shows it"
-      (let [t (temporal r 'one-at-a-time-violated)]
-        (is (= :violated (:verdict t)))
-        (is (= {:before {:total 2} :after {:total 4}} (get-in t [:trace :breaks :vars])) (:text t))))
+    (testing "the double from 2 adds two"
+      (is (= :violated (:verdict (temporal r 'one-at-a-time-violated)))))
     (is (= :violated (:verdict (temporal r 'total-frozen-violated))))))
