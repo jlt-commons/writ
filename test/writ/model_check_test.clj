@@ -46,7 +46,7 @@
     (is (:ok r))))
 
 (deftest the-reachable-set-is-a-certificate-the-kernel-checks
-  (let [r (check 'writ.spec-demo.counter-mc-bounded-spec {:kernel {:budget-ms 120000}})
+  (let [r (check 'writ.spec-demo.counter-mc-bounded-spec {:kernel {}})
         s (inv r)]
     (is (:ok r))
     (testing "every law of the certificate decided by evaluation, and checked by the kernel"
@@ -155,7 +155,7 @@
       (is (some #(= {:name "Ada" :count 1} (:value %)) (filter #(= :done (:step %)) (:states g)))))))
 
 (deftest a-fork-and-its-join-are-certified
-  (let [r (check 'writ.spec-demo.profile-page-mc-spec {:kernel {:budget-ms 180000}})
+  (let [r (check 'writ.spec-demo.profile-page-mc-spec)
         s (inv r)]
     (is (:ok r))
     (is (= :proved (:verdict s)) (:text s))
@@ -167,7 +167,7 @@
         (is (contains? names "profile-page#model:checked:fetch-user&fetch-orders:ok"))))))
 
 (deftest a-fork-past-the-first-step-is-kernel-checked
-  (let [r (check 'writ.spec-demo.split-tally-mc-spec {:kernel {:budget-ms 180000}})
+  (let [r (check 'writ.spec-demo.split-tally-mc-spec)
         s (inv r)]
     (is (:ok r))
     (is (= :proved (:verdict s)) (:text s))

@@ -41,7 +41,7 @@
   "These tests are about verdicts, not speed. The budget is wall-clock time, and CI's runners
    are two to three times slower than a laptop, so the default 60 s would make a verdict depend
    on the machine. A-law-past-its-budget-is-not-checked still checks the budget itself."
-  {:budget-ms 600000})
+  {})
 
 (defn- check [law prop & [tenv opts]]
   (kl/ensure-session!)
@@ -157,8 +157,29 @@
 
 (deftest a-law-past-its-budget-is-not-checked
   (let [r (check 'slow (list 'forall '[xs (List Nat)] (list '= (list 'count (list (f 'double-all) 'xs)) '(count xs)))
-                 {} {:budget-ms 1})]
+                 {} {:max-heartbeats 1})]
     (is (= [:not-checked :budget] [(:kernel r) (:reason r)]))))
+
+(deftest a-law's-heartbeats-are-the-same-on-every-run
+  ;; writ-49w: the budget is counted, so the verdict at its margin does not depend on the
+  ;; machine or its load; and each check runs in a session of its own, from the same base
+  (let [law (list 'forall '[a Nat, b Nat] (list '= (list (f 'add) 'a 'b) (list (f 'add) 'b 'a)))
+        run (fn [opts] (:kernel (first (:results (kl/check-laws K [{:law 'add-commutes :status :proved :prop law}]
+                                                                 {} opts)))))
+        runs (repeatedly 2 #(run budget))
+        beats (map :heartbeats runs)]
+    (is (every? #(= :kernel-checked (:status %)) runs) (pr-str runs))
+    (is (pos? (first beats)))
+    (is (apply = beats) (pr-str beats))
+    (testing "a budget of exactly those checks it, one fewer does not"
+      (let [n (first beats)]
+        (is (= :kernel-checked (:status (run {:max-heartbeats n}))))
+        (is (= [:not-checked :budget] ((juxt :status :reason) (run {:max-heartbeats (dec n)}))))))))
+
+(deftest the-safety-stop-is-not-the-budget
+  (let [r (check 'slow (list 'forall '[xs (List Nat)] (list '= (list 'count (list (f 'double-all) 'xs)) '(count xs)))
+                 {} {:timeout-ms 1})]
+    (is (= [:not-checked :timeout] [(:kernel r) (:reason r)]) (pr-str r))))
 
 (deftest a-law's-charged-time-is-reported-apart-from-work-off-the-clock
   ;; writ-c7d.71: :ms is wall time; :charged-ms leaves out work off the clock (the model's
@@ -279,6 +300,11 @@
 
 (def ^:private tree-tenv {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}})
 
+(def ^:private small-budget
+  "A budget of about a second, in heartbeats: well short of the 96,000 the script spends
+   before it fails on the tree depth, the law these tests stop."
+  20000)
+
 (deftest recursion-over-a-recursive-data-value-stops-at-its-budget
   (testing "the script run on a recursive data value, its refusal skipped (writ-ofz: it unfolded
             the encoding past a 60 s budget until the heap ran out): it stops at the budget,
@@ -287,26 +313,28 @@
     (let [before @state/lean-env
           r (with-redefs-fn {#'kl/refuse-recursive-data! (fn [_] nil)}
               #(kl/check-law K 'depth (list 'forall '[t Tree] '(<= 0 (writ.spec-demo.kernel-trees/depth t)))
-                             tree-tenv {:budget-ms 2000}))]
+                             tree-tenv {:max-heartbeats small-budget}))]
       (is (= :not-checked (:kernel r)) (pr-str r))
       (is (= :budget (:reason r)) (pr-str r))
-      ;; loose: :ms also holds work off the clock, and a loaded machine stretches both
-      (is (< (:ms r) 30000) (pr-str r))
+      (is (< (:heartbeats r) (+ small-budget 1000)) (pr-str r))
       (is (identical? before @state/lean-env) "a check stopped by its budget adds nothing"))))
 
 (deftest a-failure-after-work-off-the-clock-is-not-the-budget
-  (testing "work off the clock moves the deadline on: a law that fails after it, inside its
-            budget once that work is not charged, fails for its own reason, not :budget"
+  (testing "work off the clock spends no heartbeats and moves the deadline on: a law that
+            fails after it, inside its limits once that work is not charged, fails for its own
+            reason, not :budget or :timeout"
     (kl/ensure-session!)
     (let [r (with-redefs-fn {#'split/check-split-conforms!
                              (fn [& _]
-                               (config/off-the-clock #(Thread/sleep 1500))
+                               (config/off-the-clock #(do (Thread/sleep 1500)
+                                                          (dotimes [_ 100000] (config/check-system!))))
                                (throw (ex-info "the decision failed" {})))
                              #'writ.lean.clj-model.boundary/prove-conforms!
                              (fn [& _] (throw (ex-info "the script failed" {})))}
-              #(kl/check-law K 'law '(forall [x Int] (= x x)) {} {:budget-ms 1000}))]
+              #(kl/check-law K 'law '(forall [x Int] (= x x)) {} {:max-heartbeats 50000 :timeout-ms 1000}))]
       (is (= :not-checked (:kernel r)) (pr-str r))
-      (is (not= :budget (:reason r)) (pr-str r)))))
+      (is (not (#{:budget :timeout} (:reason r))) (pr-str r))
+      (is (< (:heartbeats r) 50000) (pr-str r)))))
 
 (defn- declared? [s] (some? (env/lookup @state/lean-env (name/from-string s))))
 
@@ -339,7 +367,7 @@
             commit only when it is checked, writ.lean.core/atomically)"
     (kl/ensure-session!)
     (let [[r b model inside?] (law-alongside-build
-                               #(kl/check-law K 'depth depth-law tree-tenv {:budget-ms 2000})
+                               #(kl/check-law K 'depth depth-law tree-tenv {:max-heartbeats small-budget})
                                #(rch/eval-forms! '[(a/defn LawAlong.b1 [] Nat 1)]))]
       (is (= [:not-checked :budget] [(:kernel r) (:reason r)]) (pr-str r))
       (is (= :ok b))
@@ -351,7 +379,7 @@
     (kl/ensure-session!)
     (let [[out b model inside?] (law-alongside-build
                                  #(kl/check-laws K [{:law 'depth :prop depth-law :status :proved}]
-                                                 tree-tenv {:budget-ms 2000})
+                                                 tree-tenv {:max-heartbeats small-budget})
                                  #(rch/eval-forms! '[(a/defn LawAlong.b2 [] Nat 1)]))]
       (is (= :not-checked (get-in out [:results 0 :kernel :status])) (pr-str out))
       (is (= :ok b))
@@ -365,7 +393,7 @@
     (kl/ensure-session!)
     (let [scripts (atom 0)
           r (with-redefs-fn {#'split/check-split-conforms!
-                             (fn [& _] (throw (ex-info "the proof's time budget ran out" {:kind :writ.lean/budget})))
+                             (fn [& _] (throw (ex-info "the proof's heartbeat budget ran out" {:kind :writ.lean/budget :limit :heartbeats})))
                              #'writ.lean.clj-model.boundary/prove-conforms!
                              (fn [& _] (swap! scripts inc) nil)}
               #(check 'law '(forall [x Int] (= x x))))]
@@ -375,21 +403,21 @@
 (deftest every-law-over-an-open-record-stops-at-its-budget
   ;; ewd840's rank proof over an open record of states (writ.spec-demo.ewd840-open): its laws
   ;; grind to the budget; at 5 s one ran 80 s, a kernel check and the script's fallback past
-  ;; it. A law's charged time, its :ms less its work off the clock (the model's lemmas, made
-  ;; once for every law, not charged to it), stays under twice the budget.
-  (let [budget-ms 3000
-        seen (atom [])
+  ;; it. What a law spends past its budget (each heartbeat after it throws, and counts) is a
+  ;; few heartbeats, not another check.
+  (let [seen (atom [])
         check-law kl/check-law]
     (with-redefs-fn {#'kl/check-law
                      (fn [& args]
                        (let [o (apply check-law args)]
-                         (swap! seen conj [(second args) (:kernel o) (:reason o) (:charged-ms o)])
+                         (swap! seen conj [(second args) (:kernel o) (:reason o) (:heartbeats o)])
                          o))}
       #(spec/check 'writ.spec-demo.ewd840-open
-                   {:seed 42 :adequacy false :cache false :kernel {:budget-ms budget-ms}}))
+                   {:seed 42 :adequacy false :cache false :kernel {:max-heartbeats small-budget}}))
     (is (< 5 (count @seen)))
-    (doseq [[law kernel reason charged] @seen]
-      (is (< charged (* 2 budget-ms)) (pr-str [law kernel reason charged])))))
+    (doseq [[law kernel reason beats] @seen]
+      (is (not= :timeout reason) (pr-str [law kernel reason beats]))
+      (is (< beats (+ small-budget 1000)) (pr-str [law kernel reason beats])))))
 
 (def ^:private RL 'writ.spec-demo.kernel-rec-lit)
 (defn- rl [s] (symbol (str RL) (str s)))

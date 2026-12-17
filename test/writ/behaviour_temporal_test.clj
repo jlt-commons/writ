@@ -202,12 +202,12 @@
 
 (deftest composed-pattern-laws-are-kernel-checked
   (testing "one law of each pattern, composed from :in, through a value predicate and a scope"
-    (let [r (spec/check 'writ.spec-demo.signup-runs-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})]
+    (let [r (spec/check 'writ.spec-demo.signup-runs-spec {:seed 42 :adequacy false :kernel {}})]
       (doseq [nm '[signup#never.2 signup#always signup#once signup#before.2 signup#after signup#leads-to.2]]
         (is (= :kernel-checked (get-in (law r nm) [:kernel :status]))
             (str nm " " (get-in (law r nm) [:kernel :detail]))))))
   (testing "a walked law calls writ's walker, which the kernel route does not model"
-    (let [r (spec/check 'writ.spec-demo.descent-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})]
+    (let [r (spec/check 'writ.spec-demo.descent-spec {:seed 42 :adequacy false :kernel {}})]
       (is (= :unsupported-form (get-in (law r 'descent#leads-to) [:kernel :reason]))))))
 
 (deftest a-conjunction-in-a-predicate-is-tested-as-written

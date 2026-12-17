@@ -19,6 +19,7 @@
             [writ.lean.name :as name]
             [writ.lean.tc :as tc]
             [writ.lean.meta :as meta]
+            [writ.lean.config :as config]
             [writ.lean.meta.reduce-matcher :as reduce-matcher]
             [writ.lean.meta.rec-ext :as rec-ext]
             [writ.lean.meta.constructions.util :as u]
@@ -415,6 +416,10 @@
 ;; its recursion argument, …). Here a definition records its `:eqn-info` (data: the elaborated
 ;; body and what its compiler chose) and the compiler that produced it registers a generator for
 ;; that `:kind`; realization runs the generator on the requesting env.
+;;
+;; Realization is off the proof's clock (writ.lean.config/off-the-clock): the equations are the
+;; definition's, the same whichever proof asks first, so a proof's heartbeats do not depend on
+;; whether an earlier one in the session realized them.
 
 (defonce ^:private eqn-generators
   ;; kind → {:eqns (fn [env n info] → {:env :added}) :unfold (fn [env n info] → {:env :added})}
@@ -489,42 +494,44 @@
       (not (eqns-realizable? environment nm)) {:env environment :added []}
       (some? (inventory/eqns-for environment nm)) {:env environment :added []}
       :else
-      (if-let [existing (inventory/already-generated? environment nm)]
-        {:env (inventory/register-eqn-thms environment nm existing []) :added []}
-        (cond
-          (eqn-info environment nm)
-          (realize-recursive-eqns environment nm (eqn-info environment nm))
-          ;; an imported recursive definition whose equations were not exported: Lean's structural
-          ;; and WF getters build them from the definition's eqnInfoExt entry, which no export
-          ;; carries; there is nothing to generate them from here
-          (rec-ext/is-recursive-definition environment nm) {:env environment :added []}
-          :else
-          (let [ci (env/lookup! environment nm)
-                lps (env/ci-level-params ci)
-                value (:value ci)
-                matchers-before (env/get-extension environment :match-eqns {})
-                fn-name (name/->string nm)
-              ;; Lean mkEqns: a matcher that cannot be split stays unsplit (splitMatch? tries the
-              ;; next one), but an equation that cannot be proved is an error (mkEqnProof: "failed
-              ;; to generate equational theorem"); there is no fallback to the unfold equation
-                result (try (or (nonrec-equations environment fn-name value lps)
-                                (unfold-equation environment fn-name value lps))
-                            (catch Exception ex
-                              {:error (ex-info (str "failed to generate equational theorem for `" fn-name "`\n"
-                                                    (ex-message ex))
-                                               {:kind :equation-generation-error
-                                                :lemma (str fn-name ".eq_1")}
-                                               ex)}))]
-            (if-let [err (:error result)]
-              {:env (inventory/register-eqn-thms environment nm [] [err]) :added []}
-              (let [env' (:env result)
-                    matchers (remove #(contains? matchers-before (key %)) (env/get-extension env' :match-eqns {}))
-                    matcher-decls (mapcat (fn [[_ {:keys [eqn-names splitter-name congr-eqn-names]}]]
-                                            (map name/from-string (concat eqn-names [splitter-name] congr-eqn-names)))
-                                          matchers)]
-                {:env (inventory/register-eqn-thms env' nm (:names result) [])
-                 :added (vec (filter #(and (env/lookup env' %) (not (env/lookup environment %)))
-                                     (concat matcher-decls (:names result))))}))))))))
+      (config/off-the-clock
+       (fn []
+         (if-let [existing (inventory/already-generated? environment nm)]
+           {:env (inventory/register-eqn-thms environment nm existing []) :added []}
+           (cond
+             (eqn-info environment nm)
+             (realize-recursive-eqns environment nm (eqn-info environment nm))
+             ;; an imported recursive definition whose equations were not exported: Lean's structural
+             ;; and WF getters build them from the definition's eqnInfoExt entry, which no export
+             ;; carries; there is nothing to generate them from here
+             (rec-ext/is-recursive-definition environment nm) {:env environment :added []}
+             :else
+             (let [ci (env/lookup! environment nm)
+                   lps (env/ci-level-params ci)
+                   value (:value ci)
+                   matchers-before (env/get-extension environment :match-eqns {})
+                   fn-name (name/->string nm)
+                 ;; Lean mkEqns: a matcher that cannot be split stays unsplit (splitMatch? tries the
+                 ;; next one), but an equation that cannot be proved is an error (mkEqnProof: "failed
+                 ;; to generate equational theorem"); there is no fallback to the unfold equation
+                   result (try (or (nonrec-equations environment fn-name value lps)
+                                   (unfold-equation environment fn-name value lps))
+                               (catch Exception ex
+                                 {:error (ex-info (str "failed to generate equational theorem for `" fn-name "`\n"
+                                                       (ex-message ex))
+                                                  {:kind :equation-generation-error
+                                                   :lemma (str fn-name ".eq_1")}
+                                                  ex)}))]
+               (if-let [err (:error result)]
+                 {:env (inventory/register-eqn-thms environment nm [] [err]) :added []}
+                 (let [env' (:env result)
+                       matchers (remove #(contains? matchers-before (key %)) (env/get-extension env' :match-eqns {}))
+                       matcher-decls (mapcat (fn [[_ {:keys [eqn-names splitter-name congr-eqn-names]}]]
+                                               (map name/from-string (concat eqn-names [splitter-name] congr-eqn-names)))
+                                             matchers)]
+                   {:env (inventory/register-eqn-thms env' nm (:names result) [])
+                    :added (vec (filter #(and (env/lookup env' %) (not (env/lookup environment %)))
+                                        (concat matcher-decls (:names result))))}))))))))))
 
 (defn realize-eqns
   "`environment` with definition `n`'s equations realized (realize-eqns*)."
@@ -560,17 +567,19 @@
       (env/lookup environment eq-def) none
       (not (eqns-realizable? environment nm)) none
       :else
-      (if-let [info (eqn-info environment nm)]
-        (if-let [unfold (:unfold (generator info))]
-          (unfold environment nm info)
-          none)
-        ;; an imported recursive definition without its exported `eq_def`: see realize-eqns*
-        (if (and non-rec? (not (rec-ext/is-recursive-definition environment nm)))
-          (let [ci (env/lookup! environment nm)]
-            {:env (simple-eq-thm environment (name-str nm) (:value ci) eq-def
-                                 (env/ci-level-params ci))
-             :added [eq-def]})
-          none)))))
+      (config/off-the-clock
+       (fn []
+         (if-let [info (eqn-info environment nm)]
+           (if-let [unfold (:unfold (generator info))]
+             (unfold environment nm info)
+             none)
+           ;; an imported recursive definition without its exported `eq_def`: see realize-eqns*
+           (if (and non-rec? (not (rec-ext/is-recursive-definition environment nm)))
+             (let [ci (env/lookup! environment nm)]
+               {:env (simple-eq-thm environment (name-str nm) (:value ci) eq-def
+                                    (env/ci-level-params ci))
+                :added [eq-def]})
+             none)))))))
 
 (defn- funext-chain
   "`proof : ∀ xs, f xs = g xs` (as `(proof xs)` over the opened `xs`) turned into `f = g` by
@@ -608,29 +617,31 @@
         eq-unfold (name/mk-str nm "eq_unfold")]
     (if (env/lookup environment eq-unfold)
       {:env environment :added []}
-      (let [{env1 :env added :added} (realize-unfold-eqn* environment nm true)
-            eq-def (name/mk-str nm "eq_def")]
-        (if-not (env/lookup env1 eq-def)
-          {:env env1 :added added}
-          (let [ctx (u/context env1)
-                info (env/lookup! env1 eq-def)
-                lps (env/ci-level-params info)
-                [xs eqn] (u/forall-telescope ctx (:type info) (loop [t (:type info) k 0]
-                                                                (if (e/forall? t) (recur (e/forall-body t) (inc k)) k)))
-                [eq-head [alpha lhs rhs]] (e/get-app-fn-args eqn)
-                f (e/get-app-fn lhs)
-                level (first (e/const-levels eq-head))
-                rhs-fn (u/mk-lambda-fvars ctx xs rhs)
-                ftype (u/infer-type ctx f)
-                flevel (u/get-level ctx ftype)
-                type (u/app (u/const' "Eq" [flevel]) [ftype f rhs-fn])
-                refl (u/app (u/const' "Eq.refl" [flevel]) [ftype f])
-                env2 (try (env/check-constant env1 (env/mk-thm eq-unfold lps type refl))
-                          (catch Exception _
-                            (env/check-constant
-                             env1 (env/mk-thm eq-unfold lps type
-                                              (funext-chain ctx xs (u/app (e/const' eq-def (mapv lvl/param lps)) xs))))))]
-            {:env env2 :added (conj (vec added) eq-unfold)}))))))
+      (config/off-the-clock
+       (fn []
+         (let [{env1 :env added :added} (realize-unfold-eqn* environment nm true)
+               eq-def (name/mk-str nm "eq_def")]
+           (if-not (env/lookup env1 eq-def)
+             {:env env1 :added added}
+             (let [ctx (u/context env1)
+                   info (env/lookup! env1 eq-def)
+                   lps (env/ci-level-params info)
+                   [xs eqn] (u/forall-telescope ctx (:type info) (loop [t (:type info) k 0]
+                                                                   (if (e/forall? t) (recur (e/forall-body t) (inc k)) k)))
+                   [eq-head [alpha lhs rhs]] (e/get-app-fn-args eqn)
+                   f (e/get-app-fn lhs)
+                   level (first (e/const-levels eq-head))
+                   rhs-fn (u/mk-lambda-fvars ctx xs rhs)
+                   ftype (u/infer-type ctx f)
+                   flevel (u/get-level ctx ftype)
+                   type (u/app (u/const' "Eq" [flevel]) [ftype f rhs-fn])
+                   refl (u/app (u/const' "Eq.refl" [flevel]) [ftype f])
+                   env2 (try (env/check-constant env1 (env/mk-thm eq-unfold lps type refl))
+                             (catch Exception _
+                               (env/check-constant
+                                env1 (env/mk-thm eq-unfold lps type
+                                                 (funext-chain ctx xs (u/app (e/const' eq-def (mapv lvl/param lps)) xs))))))]
+               {:env env2 :added (conj (vec added) eq-unfold)}))))))))
 
 (def ^:dynamic *on-realized*
   "Where an elaboration's realized declarations go (Lean: realizeConst adds them to the CoreM
@@ -645,9 +656,11 @@
   where they were realized, in another env; here the kernel checks each
   again, so nothing enters this env unchecked."
   [env cis]
-  (reduce (fn [env ci]
-            (if (env/lookup env (:name ci)) env (env/check-constant env ci)))
-          env cis))
+  (config/off-the-clock
+   (fn []
+     (reduce (fn [env ci]
+               (if (env/lookup env (:name ci)) env (env/check-constant env ci)))
+             env cis))))
 
 (defn realize-reserved-name*
   "Lean's reserved-name actions for equation names (Meta/Eqns.lean, EqUnfold.lean, and
@@ -668,14 +681,16 @@
               (cond
                 (mi/is-matcher-core environment base)
                 (when (re-matches #"eq_\d+|splitter" suffix)
-                  (let [realize (match-eqns-realizer)
-                        before (env/get-extension environment :match-eqns {})
-                        env' (realize environment base)
-                        {:keys [eqn-names splitter-name congr-eqn-names]} (get (env/get-extension env' :match-eqns {}) base)]
-                    (when-not (contains? before base)
-                      {:env env'
-                       :added (vec (filter #(and (env/lookup env' %) (not (env/lookup environment %)))
-                                           (map name/from-string (concat eqn-names [splitter-name] congr-eqn-names))))})))
+                  (config/off-the-clock
+                   (fn []
+                     (let [realize (match-eqns-realizer)
+                           before (env/get-extension environment :match-eqns {})
+                           env' (realize environment base)
+                           {:keys [eqn-names splitter-name congr-eqn-names]} (get (env/get-extension env' :match-eqns {}) base)]
+                       (when-not (contains? before base)
+                         {:env env'
+                          :added (vec (filter #(and (env/lookup env' %) (not (env/lookup environment %)))
+                                              (map name/from-string (concat eqn-names [splitter-name] congr-eqn-names))))})))))
 
                 (not (eqns-realizable? environment base-nm)) nil
                 (= suffix "eq_def") (realize-unfold-eqn* environment base-nm true)

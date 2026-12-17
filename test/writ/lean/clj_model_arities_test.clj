@@ -16,7 +16,7 @@
 
 (defn- check [law prop]
   (kl/ensure-session!)
-  (kl/check-law K law prop {} {:budget-ms 600000}))
+  (kl/check-law K law prop {} {}))
 
 (defn- records
   "{[var-name arity-index] record} of the modelled arities of K's fns, in env `e` (default the

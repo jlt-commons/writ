@@ -432,7 +432,7 @@
                  (:error (:static (check 'writ.spec-demo.mirror-spec {:target 'writ.spec-demo.mirror-steps-half})))))))
 
 (deftest the-laws-after-a-join-are-kernel-checked
-  (let [r (check 'writ.spec-demo.profile-page-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})]
+  (let [r (check 'writ.spec-demo.profile-page-spec {:seed 42 :adequacy false :kernel {}})]
     (doseq [nm '[profile-page:fetch-user profile-page:fetch-user&fetch-orders:error:out
                  profile-page:render profile-page:render:ok:out]
             :let [l (law r nm)]]

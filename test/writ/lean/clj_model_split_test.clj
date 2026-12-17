@@ -53,7 +53,7 @@
 (defn- check-split [law prop]
   (kl/ensure-session!)
   (with-redefs [b/prove-conforms! (fn [& _] (throw (ex-info "no script here" {})))]
-    (kl/check-law K law prop {} {:budget-ms 600000})))
+    (kl/check-law K law prop {} {})))
 
 (deftest a-law-over-bools-and-ints-is-checked-by-splitting
   (is (= :checked (:kernel (check-split 'bump-grows

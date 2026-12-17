@@ -126,25 +126,30 @@
 
 (defn budgeted!
   "Run build!, a spec's system built and kernel-checked (`spec-system!`, writ.lean.temporal's,
-  writ.lean.action's, writ.lean.action-live's), as check-law runs a law: under a deadline
-  budget-ms from now, the meta layer's and the kernel's (config/with-deadline), and as one
-  build (a/atomically), so a build that throws, its budget running out among the reasons,
-  leaves none of its declarations in the session. Work off the clock (config/off-the-clock:
-  the libraries every system shares) is not charged to the budget. Never throws: {:value v}
-  or {:thrown t :budget? b}, with :ms, its wall time, and :charged-ms, the part of it
-  charged to the budget."
-  [budget-ms build!]
+  writ.lean.action's, writ.lean.action-live's), as check-law runs a law: under a budget of
+  max-heartbeats, the meta layer's and the kernel's together, and a wall-clock safety stop
+  timeout-ms from now (config/with-limits), and as one build (a/atomically), so a build that
+  throws, a limit running out among the reasons, leaves none of its declarations in the
+  session. Work off the clock (config/off-the-clock: the libraries every system shares) spends
+  neither. Never throws: {:value v} or {:thrown t :budget? b :limit l}, l :heartbeats or
+  :wall-clock when b; with :heartbeats, those spent, :ms, its wall time, and :charged-ms, the
+  part of it charged to the safety stop."
+  [max-heartbeats timeout-ms build!]
   (let [t0 (System/nanoTime)
-        d (+ t0 (* 1000000 (long budget-ms)))
+        d (+ t0 (* 1000000 (long timeout-ms)))
+        hb (config/heartbeats-left max-heartbeats)
         off (volatile! 0)
         r (try {:value (a/atomically
-                        #(config/with-deadline d
+                        #(config/with-limits hb d
                            (try (build!) (finally (vreset! off (config/off-clock-ns d))))))}
                (catch Throwable t
-                 {:thrown t
-                  :budget? (or (config/budget-error? t) (> (System/nanoTime) (+ d @off)))}))
+                 (let [limit (or (config/stop-limit t)
+                                 (when (neg? @hb) :heartbeats)
+                                 (when (> (System/nanoTime) (+ d @off)) :wall-clock))]
+                   (cond-> {:thrown t :budget? (some? limit)} limit (assoc :limit limit)))))
         ms (quot (- (System/nanoTime) t0) 1000000)]
-    (assoc r :ms ms :charged-ms (max 0 (- ms (quot @off 1000000))))))
+    (assoc r :ms ms :charged-ms (max 0 (- ms (quot @off 1000000)))
+           :heartbeats (config/heartbeats-spent hb max-heartbeats))))
 
 (defn install-library!
   "Admit the library on the current env (it needs CljM.V for the specs' systems, so install

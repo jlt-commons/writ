@@ -1,9 +1,10 @@
 (ns writ.lean.system-budget-test
   "A spec's system (writ.lean.reachable, .temporal, .action, .action-live) is built and
-  kernel-checked under a time budget, as one build (writ-c7d.70): past the budget it stops and
-  commits none of its declarations. The time charged to the budget is reported apart from the
-  work off the clock, the libraries every system shares (writ-c7d.71)."
+  kernel-checked under a heartbeat budget and a wall-clock safety stop, as one build
+  (writ-c7d.70): past the budget it stops and commits none of its declarations. The work off
+  the clock, the libraries every system shares, spends neither (writ-c7d.71, writ-49w)."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [writ.kernel.reduce :as kr]
             [writ.lean.action :as act]
             [writ.lean.action-live :as al]
             [writ.lean.clj-model.laws :as laws]
@@ -23,11 +24,11 @@
 (defn- declared? [n] (some? (env/lookup (a/env) (name/from-string (str n)))))
 
 (defn- stop-at
-  "f, but with the deadline passed when it starts."
+  "f, but with the heartbeat budget spent when it starts."
   [f]
   (fn [& args]
-    (set! config/*deadline* (- (System/nanoTime) 1))
-    (config/check-deadline!)
+    (vreset! kr/*heartbeats* 0)
+    (config/check-system!)
     (apply f args)))
 
 (deftest a-system-past-its-budget-commits-nothing
@@ -39,11 +40,12 @@
            ["reachable" #(rch/spec-system! 'budget-rch ps ts) #'rch/check-holds! ".holds"]]]
     (testing label
       (let [r (with-redefs-fn {check-var (stop-at @check-var)}
-                #(rch/budgeted! 600000 build!))]
+                #(rch/budgeted! config/*max-heartbeats* config/*timeout-ms* build!))]
         (is (:budget? r) (pr-str r))
+        (is (= :heartbeats (:limit r)) (pr-str r))
         (is (config/budget-error? (:thrown r)))
         (is (integer? (:ms r)))
-        (let [ok (rch/budgeted! 600000 build!)
+        (let [ok (rch/budgeted! config/*max-heartbeats* config/*timeout-ms* build!)
               G (:system (:value ok))]
           (is (some? G) (pr-str ok))
           (testing "the stopped build left nothing: built again, within its budget, it checks"
@@ -58,7 +60,7 @@
                                            (reset! G g)
                                            (build-system! g thm forms))
                         tl/check-live! (stop-at tl/check-live!)]
-            (rch/budgeted! 600000 #(tl/spec-system! 'budget-left ps ts #{0} :eventually false false)))]
+            (rch/budgeted! config/*max-heartbeats* config/*timeout-ms* #(tl/spec-system! 'budget-left ps ts #{0} :eventually false false)))]
     (is (:budget? r))
     (is (some? @G))
     (is (not (declared? (str @G ".live"))) "the system was built, then the budget stopped its check")
@@ -68,6 +70,7 @@
   (laws/ensure-session!)
   (let [install tl/install-library!
         r (with-redefs [tl/install-library! (fn [] (Thread/sleep 400) (install))]
-            (rch/budgeted! 600000 #(tl/spec-system! 'budget-off ps ts #{0} :leads-to false false)))]
+            (rch/budgeted! config/*max-heartbeats* config/*timeout-ms* #(tl/spec-system! 'budget-off ps ts #{0} :leads-to false false)))]
     (is (some? (:value r)) (pr-str r))
-    (is (>= (- (:ms r) (:charged-ms r)) 400) (pr-str (dissoc r :value)))))
+    (is (>= (- (:ms r) (:charged-ms r)) 400) (pr-str (dissoc r :value)))
+    (is (pos? (:heartbeats r)) (pr-str (dissoc r :value)))))

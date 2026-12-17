@@ -71,7 +71,7 @@
 
 (defn- check [prop]
   (kl/ensure-session!)
-  (kl/check-law K 'law prop {} {:budget-ms 600000}))
+  (kl/check-law K 'law prop {} {}))
 
 (deftest laws-on-emptiness-are-kernel-checked-for-every-string
   (doseq [prop '[(forall [s String] (= (writ.spec-demo.kernel-strings/present? s) (not (= s ""))))

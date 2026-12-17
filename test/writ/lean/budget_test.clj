@@ -39,6 +39,18 @@
       ;; stretches the last heartbeats and the unwind, and what it guards is that whnf stops
       (is (< (ms-since t0) 10000) "soon after the budget, not run on"))))
 
+(deftest whnf-stops-when-its-heartbeats-are-spent
+  ;; writ-49w: counted, not timed, so the same call stops at the same heartbeat on any machine
+  (let [cyc (kenv/add-constant @init/env (env/mk-def (name/from-string "kcych") [] nat
+                                                     (e/const' (name/from-string "kcych") [])
+                                                     :hints 1))
+        hb (config/heartbeats-left 50000)
+        t (config/with-limits hb nil
+            (try (red/whnf cyc (e/const' (name/from-string "kcych") []) nil) nil
+                 (catch clojure.lang.ExceptionInfo t t)))]
+    (is (= :heartbeats (config/stop-limit t)))
+    (is (= 50001 (config/heartbeats-spent hb 50000)))))
+
 (deftest is-def-eq-stops-past-the-deadline
   (let [prop (e/sort' lvl/zero)
         lctx (red/lctx-add-local (red/empty-lctx) 42 "h" prop)

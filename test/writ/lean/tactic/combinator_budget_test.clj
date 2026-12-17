@@ -5,7 +5,7 @@
             [writ.lean.tactic.basic :as basic]))
 
 (defn- fails [_] (throw (ex-info "no" {:kind :tactic-error})))
-(defn- over-budget [_] (throw (ex-info "the proof's time budget ran out" {:kind :writ.lean/budget})))
+(defn- over-budget [_] (throw (ex-info "the proof's heartbeat budget ran out" {:kind :writ.lean/budget :limit :heartbeats})))
 (defn- kernel-over-budget [_] (throw (ex-info "the kernel's time budget ran out" {:kernel/error :deadline})))
 (def ^:private ps {:goals [1]})
 

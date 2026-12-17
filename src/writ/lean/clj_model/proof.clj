@@ -371,8 +371,9 @@
    the `clj_model` simp set. Ops already handled are recorded in the :clj-model-lemmas
    extension, so each op is evaluated once per environment. A recursive op (`recursive-op?`)
    contributes its equation lemmas instead. With `*shared*` bound, the lemmas of the model's
-   own ops are made once in its env, off the proof's clock (config/off-the-clock), and taken
-   from there."
+   own ops are made once in its env and taken from there. All of it is off the proof's clock
+   (config/off-the-clock): the lemmas are the ops', the same whichever proof needs them first,
+   so a proof's heartbeats do not depend on what an earlier one in the session made."
   [ops]
   (locking #'ensure-op-lemmas!
     (let [done (env/get-extension @state/lean-env :clj-model-lemmas {})
@@ -386,9 +387,9 @@
                   missing (remove #(contains? base-done %) shared)
                   base (if (seq missing) (config/off-the-clock #(with-op-lemmas base missing)) base)]
               (reset! *shared* base)
-              (swap! state/lean-env take-shared base shared)))
+              (config/off-the-clock #(swap! state/lean-env take-shared base shared))))
           (when (seq own)
-            (swap! state/lean-env with-op-lemmas own))))
+            (config/off-the-clock #(swap! state/lean-env with-op-lemmas own)))))
       (select-keys (env/get-extension @state/lean-env :clj-model-lemmas {}) ops))))
 
 (def ^:private non-ops
@@ -525,14 +526,16 @@
    defined, the open-record lemmas (writ.lean.clj-model.open), and the spelling lemmas.
    Idempotent."
   []
-  (locking #'ensure-op-lemmas!
-    (swap! state/lean-env attrs/add-to-simp-set simp-set helper-defs)
-    (lists/install! simp-set)
-    (maps/install! simp-set)
-    ;; not simp lemmas: writ.lean.clj-model.split applies them to an open record's rest
-    (open/install!)
-    (let [env @state/lean-env]
-      (add-lemmas! (concat (spelling-lemmas env) (init-lemmas env))))))
+  (config/off-the-clock
+   (fn []
+     (locking #'ensure-op-lemmas!
+       (swap! state/lean-env attrs/add-to-simp-set simp-set helper-defs)
+       (lists/install! simp-set)
+       (maps/install! simp-set)
+       ;; not simp lemmas: writ.lean.clj-model.split applies them to an open record's rest
+       (open/install!)
+       (let [env @state/lean-env]
+         (add-lemmas! (concat (spelling-lemmas env) (init-lemmas env))))))))
 
 (defn prepare!
   "Make the `clj_model` simp set ready for a proof about the model `model-name` whose arguments
@@ -540,9 +543,11 @@
    codec maps): the constructor lemmas of every op involved (an encoder's lemma unfolds it to
    its constructor), the codecs' `dec (enc x) = some x`, the helpers and the spelling lemmas."
   [model-name codecs ret-codec]
-  (locking #'ensure-op-lemmas!
-    (install-library!)
-    (add-lemmas! (map #(dec-enc-lemma @state/lean-env %) (filter :dec (distinct (conj (vec codecs) ret-codec))))))
+  (config/off-the-clock
+   (fn []
+     (locking #'ensure-op-lemmas!
+       (install-library!)
+       (add-lemmas! (map #(dec-enc-lemma @state/lean-env %) (filter :dec (distinct (conj (vec codecs) ret-codec))))))))
   (ensure-lemmas! model-name (conj (mapv :enc codecs) (:dec ret-codec))))
 
 (def lift-tactics

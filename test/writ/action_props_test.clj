@@ -7,7 +7,9 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.walk :as walk]
+            [writ.lean.clj-model.laws :as laws]
             [writ.lean.core-support :as core-support]
+            [writ.lean.state :as state]
             [writ.spec :as spec]
             [writ.spec.action :as action]
             [writ.spec.action-model :as am]
@@ -121,13 +123,21 @@
   (let [s 'writ.spec-demo.action-intro-spec
         r (check s)
         e (get @spec/registry s)
-        within (temporal {:temporals (rank/results-with s e (:laws r) nil {:kernel {:budget-ms 600000}})} 'increasing)
-        past (temporal {:temporals (rank/results-with s e (:laws r) nil {:kernel {:budget-ms 0}})} 'increasing)]
+        ;; the check built the system, and building it again is no work: start past and
+        ;; stopped from the session's base, without it
+        _ (reset! state/lean-env @@#'laws/base-env)
+        past (temporal {:temporals (rank/results-with s e (:laws r) nil {:kernel {:max-heartbeats 0}})} 'increasing)
+        _ (reset! state/lean-env @@#'laws/base-env)
+        stopped (temporal {:temporals (rank/results-with s e (:laws r) nil {:kernel {:timeout-ms 0}})} 'increasing)
+        within (temporal {:temporals (rank/results-with s e (:laws r) nil {:kernel {}})} 'increasing)]
     (is (= :kernel-checked (get-in within [:kernel :status])) (pr-str (:kernel within)))
     (is (<= (get-in within [:kernel :charged-ms]) (get-in within [:kernel :ms])))
     (is (= [:not-checked :budget] [(get-in past [:kernel :status]) (get-in past [:kernel :reason])]))
     (is (not= :proved (:verdict past)))
-    (is (re-find #"out of time" (:text past)) (:text past))))
+    (is (re-find #"out of heartbeats" (:text past)) (:text past))
+    (testing "the wall-clock safety stop is told apart from the budget"
+      (is (= [:not-checked :timeout] [(get-in stopped [:kernel :status]) (get-in stopped [:kernel :reason])]))
+      (is (re-find #"time limit" (:text stopped)) (:text stopped)))))
 
 (deftest proved-by-induction
   (let [r (check 'writ.spec-demo.action-intro-spec)
