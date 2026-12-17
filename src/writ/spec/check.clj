@@ -15,6 +15,7 @@
             [writ.spec.surface :refer [*unprobed* check-level! defn-parts fail! registry source-url]]
             [writ.spec.prop :refer [desugar eliminate-exists head? plain quant? try-prove]]
             [writ.spec.gen :refer [*parallel* par-map type->gen]]
+            [writ.spec.check-scope :as scope]
             [writ.spec.env-graph :as env]
             [writ.spec.laws :refer [calls-target? eval-in evaluator leading-foralls proof-own qualify test-law]]
             [writ.spec.static :refer [erase-data refines-of static-check]]
@@ -192,6 +193,8 @@
 
 (declare check*)
 
+(declare check-in-scope)
+
 (defn check
   "Check a spec namespace against its target (or opts :target).  Returns a
   report map; :ok says whether everything held and :message explains any
@@ -223,25 +226,31 @@
   law the kernel checks is still :tested) and nothing :require asks."
   ([spec-ns] (check spec-ns {}))
   ([spec-ns opts]
-   (binding [*parallel* (and *parallel* (not (false? (:parallel opts))))]
-     (require spec-ns)
-     (let [target (or (:target opts) (:target (get @registry spec-ns)))]
-       (if (unwritten? target)
-         (vet spec-ns opts)
-         ;; the code's tests noted while its laws run: a test that only ever
-         ;; went one way is a case no law tries
-         (let [_ (require target)
-               ;; the target, and each component it builds on: what this spec's
-               ;; laws never make a component do is a case of the workflow too
-               comps (keep #(do (require %) (:target (get @registry %))) (:uses (get @registry spec-ns)))
-               probes (install-check-probes target comps opts)]
-           (try
-             (let [r (binding [*target-originals* (into {} (mapcat :restore probes))]
-                       (check* spec-ns (assoc opts :writ.spec/tie-sorts (probe-tie-sorts probes target))))
-                   reached (delay (component-reach target comps))]
-               (with-coverage-notes r (coverage-notes probes target reached r)))
-             (finally
-               (doseq [p probes, [v f] (:restore p)] (alter-var-root v (constantly f)))))))))))
+   ;; the check's searches are kept in a scope of its own, dropped when it returns
+   (scope/within
+    (check-in-scope spec-ns opts))))
+
+(defn- check-in-scope
+  [spec-ns opts]
+  (binding [*parallel* (and *parallel* (not (false? (:parallel opts))))]
+    (require spec-ns)
+    (let [target (or (:target opts) (:target (get @registry spec-ns)))]
+      (if (unwritten? target)
+        (vet spec-ns opts)
+        ;; the code's tests noted while its laws run: a test that only ever
+        ;; went one way is a case no law tries
+        (let [_ (require target)
+              ;; the target, and each component it builds on: what this spec's
+              ;; laws never make a component do is a case of the workflow too
+              comps (keep #(do (require %) (:target (get @registry %))) (:uses (get @registry spec-ns)))
+              probes (install-check-probes target comps opts)]
+          (try
+            (let [r (binding [*target-originals* (into {} (mapcat :restore probes))]
+                      (check* spec-ns (assoc opts :writ.spec/tie-sorts (probe-tie-sorts probes target))))
+                  reached (delay (component-reach target comps))]
+              (with-coverage-notes r (coverage-notes probes target reached r)))
+            (finally
+              (doseq [p probes, [v f] (:restore p)] (alter-var-root v (constantly f))))))))))
 
 (defn- check-opts!
   "Fail on a :record or :bundle in opts that is not a path."

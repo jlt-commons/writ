@@ -54,6 +54,7 @@
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-run :as brun]
+            [writ.spec.check-scope :as scope]
             [writ.spec.action :as action]
             [writ.spec.action-live :as action-live]
             [writ.spec.env-graph :as env]
@@ -402,20 +403,27 @@
 
 (defn- graph-of [spec-ns x depth fs]
   (let [k [spec-ns x depth fs]
-        [k' g] @last-graph]
+        cache (or (scope/cache ::last-graph nil) last-graph)
+        [k' g] @cache]
     (if (= k k')
       g
       (let [g (or (shared-graph spec-ns (get @registry (symbol spec-ns)) x depth fs)
                   (state-graph spec-ns x depth fs))]
-        (reset! last-graph [k g])
+        (reset! cache [k g])
         g))))
+
+(defn- verdicts
+  "The verdicts searched so far: the running check's (writ.spec.check-scope), else the
+  process's."
+  []
+  (or (scope/cache ::searched {}) searched))
 
 (defn search
   "The verdict on spec-ns's property nm from input x (violation), or {:verdict :open
   :why ..}; fs steps run as other fns, as a law over runs hands them."
   [spec-ns nm x depth fs]
   (let [k [spec-ns (str nm) x depth fs]]
-    (or (get @searched k)
+    (or (get @(verdicts) k)
         (let [e (get @registry (symbol spec-ns))
               p (property e nm)
               g (graph-of spec-ns x depth fs)
@@ -428,7 +436,7 @@
                   :else (cond-> (violation spec-ns g p (fairness e p))
                           ;; complete: the model check's search, from this input
                           (:shared g) (assoc :shared (:shared g))))]
-          (when (< (count @searched) 4096) (swap! searched assoc k r))
+          (let [cache (verdicts)] (when (< (count @cache) 4096) (swap! cache assoc k r)))
           r))))
 
 (defn lasso-trace
