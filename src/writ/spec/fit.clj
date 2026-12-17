@@ -279,6 +279,24 @@
       (and (contains? '#{zero? nil? true? false?} h) (= 2 n) (pinned-place x a))
       [:const (pinned-place x a) (case h zero? 0 nil? nil true? true false? false)])))
 
+(defn- count-place
+  "The place whose count form f takes, (count (:k x)), else nil."
+  [x f]
+  (when (and (seq? f) (= 'count (first f)) (= 2 (count f)))
+    (pinned-place x (second f))))
+
+(defn- conjunct-size
+  "What conjunct f ties of var x's value to a count: [:same-count pa pb] for
+  (= (count a) (count b)), [:below p pa] for (< (:p x) (count a)) or (> (count a)
+  (:p x)), else nil.  Neither adds a field, so a record keeps its key order."
+  [x f]
+  (let [[h a b] f]
+    (when (= 3 (count f))
+      (cond
+        (= '= h) (let [pa (count-place x a) pb (count-place x b)] (when (and pa pb) [:same-count pa pb]))
+        (= '< h) (let [p (pinned-place x a) pa (count-place x b)] (when (and p pa) [:below p pa]))
+        (= '> h) (let [p (pinned-place x b) pa (count-place x a)] (when (and p pa) [:below p pa]))))))
+
 (defn- place-get
   "The value at place [kind k] of v."
   [v [kind k]]
@@ -291,32 +309,50 @@
         (and (= :pos kind) (vector? v) (< k (count v))) (assoc v k y)
         :else v))
 
+(defn- fit-size
+  "v with the counts conjunct-size ties met: two vectors of one length cut to the
+  shorter, an integer below a count taken modulo it (a count of 0 left alone)."
+  [v [kind p q]]
+  (case kind
+    :same-count (let [a (place-get v p) b (place-get v q)]
+                  (if (and (vector? a) (vector? b))
+                    (let [n (min (count a) (count b))]
+                      (-> v (place-put p (subvec a 0 n)) (place-put q (subvec b 0 n))))
+                    v))
+    :below (let [i (place-get v p) a (place-get v q)]
+             (if (and (integer? i) (counted? a) (pos? (count a)))
+               (place-put v p (mod i (count a)))
+               v))))
+
 (defn- fitting
   "A fn that sets the fields of a refinement's value that its predicate
   pins, or nil when it pins none: a conjunct (= :placed (:status o)) sets
   :status, (zero? (:paid o)) sets :paid to 0, (= (:paid o) (:total o))
   gives :paid the value of :total, and a tuple's (first t), (second t)
   and (nth t i) are positions.  The spec's one-line helpers are read
-  through, (unpaid? o) as its body.  A value a random one of the base
-  rarely meets is then built rather than filtered for; the predicate
-  still judges it."
+  through, (unpaid? o) as its body.  A conjunct on counts (conjunct-size)
+  is met too: (= (count (:a o)) (count (:b o))) cuts both to the shorter,
+  (< (:i o) (count (:a o))) takes :i modulo the count.  A value a random
+  one of the base rarely meets is then built rather than filtered for; the
+  predicate still judges it."
   [r tenv]
   (let [x (:var r)
         form (or (:pred-form r) (when-not (fn? (:pred r)) (:pred r)))
-        sets (for [f (pred-conjuncts x (:writ.spec/helpers tenv {}) form 0)
-                   :when (seq? f)
-                   :let [s (conjunct-pin x f)]
-                   :when s]
-               s)]
-    (when (seq sets)
+        cs (filter seq? (pred-conjuncts x (:writ.spec/helpers tenv {}) form 0))
+        sets (keep #(conjunct-pin x %) cs)
+        sizes (keep #(conjunct-size x %) cs)]
+    (when (or (seq sets) (seq sizes))
       ;; the constants first, then the copies, so a copy of a set
-      ;; field takes its set value
-      (let [ordered (concat (filter #(= :const (first %)) sets) (filter #(= :copy (first %)) sets))]
+      ;; field takes its set value; the lengths before the bounds on them
+      (let [ordered (concat (filter #(= :const (first %)) sets) (filter #(= :copy (first %)) sets))
+            sizes (concat (filter #(= :same-count (first %)) sizes) (filter #(= :below (first %)) sizes))]
         (fn [v]
           (if (or (map? v) (vector? v))
-            (reduce (fn [v [kind to from]]
-                      (place-put v to (if (= :const kind) from (place-get v from))))
-                    v ordered)
+            (as-> v v
+              (reduce (fn [v [kind to from]]
+                        (place-put v to (if (= :const kind) from (place-get v from))))
+                      v ordered)
+              (reduce fit-size v sizes))
             v))))))
 
 (defn- window-values

@@ -12,7 +12,7 @@
                                                seq-count seq-elem seq-nth seq-of seq-slice-has
                                                shape substitute template truth uf! union-of
                                                unknown! unknown-value view-base view-sig
-                                               witness-key]]))
+                                               witness-key index-base]]))
 
 (declare equal map-equal amap-equal seq-equal view-equal run-steps apply-fn map-without*)
 
@@ -438,19 +438,29 @@
                   (let [[_ v] (seq-nth st s i)]
                     [:or [:not [:= (seq-count s) n]]
                      (truth (lift2 st (fn [p q] {:bool (equal st p q)}) v (nth xs i)))]))))
-      ;; two slices of one base: equal when as long and equal at every
-      ;; index -- enough, not needed, so a boolean the solver chooses that
-      ;; follows from it at a fresh index (where they differ, if anywhere),
-      ;; and that says the counts agree
-      (and sa sb (= (:base sa) (:base sb)) (empty? (:sfx sa)) (empty? (:sfx sb)))
+      ;; two vectors of unknown length: equal exactly when as long and equal
+      ;; at every index.  A boolean r the solver chooses: true when they agree
+      ;; at a fresh index (where they differ, if anywhere) and are as long;
+      ;; and where true, as long and equal at each index the formula reads
+      ;; (stated at each such index as a prefix step is), which only assumes
+      ;; what r gives
+      ;; met while instantiating a quantifier: only that equal vectors are as long, or
+      ;; each instance's equality would read every index and make more
+      (and sa sb (pos? (:gen @st 0)))
+      (let [r (unknown! st '= [a b] :bool)]
+        (swap! st update :defs conj [:=> r [:= (seq-count a) (seq-count b)]])
+        r)
+      (and sa sb)
       (let [r (unknown! st '= [a b] :bool)
-            i (:int (witness-key st 'Int))
-            same-len [:= (:len sa) (:len sb)]
-            ea (seq-elem st a (fold [:+ (:off sa) i]))
-            eb (seq-elem st b (fold [:+ (:off sb) i]))
-            agree [:or [:not [:and [:<= 0 i] [:< i (:len sa)]]]
-                   (truth (lift2 st (fn [p q] {:bool (equal st p q)}) ea eb))]]
-        (swap! st update :defs conj-all [[:=> (conj-f same-len agree) r] [:=> r same-len]])
+            same-len [:= (seq-count a) (seq-count b)]
+            agree (fn [i]
+                    (let [[in-a ea] (seq-nth st a i)
+                          [_ eb] (seq-nth st b i)]
+                      [:or [:not in-a] (truth (lift2 st (fn [p q] {:bool (equal st p q)}) ea eb))]))
+            at-witness (agree (:int (witness-key st 'Int)))]
+        (swap! st #(-> %
+                       (update :defs conj-all [[:=> (conj-f same-len at-witness) r] [:=> r same-len]])
+                       (update :prefixes (fnil conj []) {:base index-base :fact (fn [j] [:=> r (agree j)])})))
         r)
       :else (unknown! st '= [a b] :bool))))
 
@@ -497,10 +507,18 @@
   into a vector's base -- and the element."
   [st v x]
   (let [{:keys [src proj steps]} (:view v)]
-    (if (:amap src)
+    (cond
+      (:amap src)
       (let [[pres val] (amap-lookup st src x)
             e0 (case proj :vals val :keys x :entries {:vec [x val] :kind :vector})]
         (run-steps st steps pres e0))
+      ;; a range's element at key x is x, there when x is in its bounds
+      (:range src)
+      (let [[l h] (:range src)]
+        (if (contains? x :int)
+          (run-steps st steps [:and [:<= l (:int x)] [:< (:int x) h]] x {:int [:- (:int x) l]})
+          (run-steps st steps false x nil)))
+      :else
       (run-steps st steps (seq-slice-has src x) (seq-elem st src (:int x))
                  ;; its place in the view: from the slice's start
                  (when (contains? x :int) {:int [:- (:int x) (:off (:seqv src))]})))))
@@ -531,6 +549,8 @@
         (on-path st c2 #(guarded st (fn [e] (apply-fn st f [e])) e2))))
     (let [b (fresh! st :bool)
           w (witness-key st kt)
+          ;; a range's failing key: what its body compares it with is an index
+          _ (when (:range (:src (:view v))) (swap! st update :range-keys (fnil conj #{}) (:int w)))
           [c e] (view-at st v w)
           ;; evaluated before the swap below: evaluation swaps st itself
           fails (conj-f c [:not (truth (apply-fn st f [e]))])
