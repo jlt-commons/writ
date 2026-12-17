@@ -166,10 +166,12 @@
 (clojure.core/defn- const-names
   "The constant names `x` mentions, into the volatile set `acc`."
   [acc x]
-  (let [seen (volatile! #{})]
+  ;; seen by identity, as Lean's for_each caches by pointer: a set of terms hashed and
+  ;; compared structurally made this most of collect-axioms
+  (let [seen (java.util.IdentityHashMap.)]
     (letfn [(go [x]
-              (when-not (contains? @seen x)
-                (vswap! seen conj x)
+              (when-not (.containsKey seen x)
+                (.put seen x true)
                 (case (e/tag x)
                   :const (vswap! acc conj (e/const-name x))
                   :app (do (go (e/app-fn x)) (go (e/app-arg x)))
