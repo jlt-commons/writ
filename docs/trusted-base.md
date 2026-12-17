@@ -20,6 +20,9 @@ The manifest covers these parts of an end-to-end code claim:
   `writ.spec`, and `writ.proposition`. The laws a family, an `inverse` or a
   `fails` stands for are built in `writ.family`, and the brand rule of the
   static check is `writ.brand`.
+  `writ.spec.instrument/wrap!` and `unwrap!` run one at a time, so two
+  checks that wrap one var at once cannot take each other's wrapper for the
+  original fn and leave it installed after both have finished.
   Deferred recursive-call collection and proposition rendering live in
   `writ.termination`; generated termination laws use the ordinary checked proof
   and replay path.
