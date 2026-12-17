@@ -18,6 +18,7 @@
             [writ.spec.surface :refer [registry]]
             [writ.trace :as trace]
             [writ.spec-demo.courier-spec]
+            [writ.spec-demo.ticker-forever-spec]
             [writ.spec-demo.lock-spec]
             [writ.spec-demo.lock-few-spec]
             [writ.spec-demo.semaphore-spec]
@@ -317,3 +318,23 @@
   (let [inv (get (invariants-of 'writ.spec-demo.ticker-inv-spec) 'non-negative)]
     (is (= :unproved (:verdict inv)) (pr-str inv))
     (is (some #(str/includes? % "infinite set") (:unstated inv)) (pr-str (:unstated inv)))))
+
+(deftest sampled-runs-spend-the-law's-budget
+  ;; writ-c7d.99: past a search it could not finish, a law samples runs instead, and those
+  ;; spend heartbeats too, from a budget of their own the size of the searches'.  A run cut
+  ;; short by it is no pass: the law is inconclusive, and says why
+  (let [s 'writ.spec-demo.ticker-forever-spec
+        nd? #(ss/with-budget {:max-heartbeats %} (fn [] (brun/no-deadlock? (str s) {} 100 {})))]
+    (testing "the budget runs out in the sampled runs: no verdict, the run cut off"
+      (let [ex (try (nd? 300) nil (catch clojure.lang.ExceptionInfo e e))]
+        (is (some? ex))
+        (is (:writ/cut-off (ex-data ex)))
+        (is (re-find #"sampled runs" (str (ex-message ex))) (ex-message ex))
+        (is (re-find #"heartbeats ran out" (str (ex-message ex))) (ex-message ex))))
+    (testing "with budget enough, they run"
+      (is (true? (nd? 1000000))))
+    (testing "in a check, the law is inconclusive"
+      (let [r (spec/check s {:adequacy false :cache false :search {:max-heartbeats 300}})
+            l (first (filter #(str/ends-with? (str (:law %)) "#deadlock") (:laws r)))]
+        (is (= :inconclusive (:status l)) (pr-str (select-keys l [:law :status :why])))
+        (is (re-find #"sampled runs" (str (:why l))) (pr-str (:why l)))))))

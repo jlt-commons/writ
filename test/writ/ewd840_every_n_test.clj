@@ -45,12 +45,11 @@
       (is (every? #(boolean (f %)) (rings n)) (str (:name l) " at N=" n)))))
 
 (deftest liveness-for-every-ring-size
-  ;; :max-size 4 draws rings of at most four nodes for the laws' trials: each state of a
-  ;; ring of N nodes has N*N moves.  The searches stop at their heartbeat budget
-  ;; (writ.spec.state-search), but a law whose search stops samples 16 runs of 10000 steps
-  ;; per input instead, which at the default 50 still takes minutes (writ-c7d.89's notes).
-  ;; The proofs range over every N whatever the draws.
-  (let [r (spec/check s {:seed 42 :adequacy false :cache false :max-size 4 :kernel {}})
+  ;; The laws' trials draw rings of up to the default 50 nodes, each state of a ring of N
+  ;; nodes with N*N moves.  A law's searches stop at their heartbeat budget, and the runs it
+  ;; samples instead stop at theirs (writ.spec.state-search, writ-c7d.99): such a law is
+  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.
+  (let [r (spec/check s {:seed 42 :adequacy false :cache false :kernel {}})
         p (first (:temporals r))]
     (testing "writ's prover proves every obligation over rings of every size"
       (is (= 14 (count (:obligations p))))

@@ -9,6 +9,7 @@
             [writ.spec.env-graph :as env]
             [writ.spec.env-run :as env-run]
             [writ.spec.nondet :as nd]
+            [writ.spec.state-search :as ss]
             [writ.spec.static :refer [refines-of]]
             [writ.spec.surface :refer [registry]]
             [writ.spec.temporal :as temporal]
@@ -244,6 +245,8 @@
 (defn- walks*
   [{:keys [entry steps env waits] :as m} x depth]
    (letfn [(go [s x w entered?]
+             ;; a move is a heartbeat of the law's budget, in its sampled runs (ss/spending)
+             (ss/spend!)
              (if-let [gs (get env s)]
                ;; the step or an event: one enabled action, chosen as quint's simulator does
                (let [w (cond-> w (not entered?) (update :trace conj {:kind :step :step s :v x}))
@@ -420,6 +423,19 @@
                   (machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{})
                   fs)
           x depth)))
+
+(defn- sampled-walks
+  "walks-from, for a law whose search could not finish: the sampled runs spend the law's
+  budget for them (ss/spending), and one that runs out of it throws, so the law is
+  inconclusive, never passed."
+  [spec-ns x depth fs]
+  (try (ss/spending #(walks-from spec-ns x depth fs))
+       (catch clojure.lang.ExceptionInfo ex
+         (if (ss/budget-stop? ex)
+           (throw (ex-info (str "from " (pr-str x) " it " search-cut-off-note ", nor its sampled runs: "
+                                (ex-message ex))
+                           {:writ/cut-off true}))
+           (throw ex)))))
 
 (defn- walk-from
   "The first of walks-from."
@@ -619,7 +635,7 @@
     (case (:verdict r)
       :holds true
       :violated false
-      (not-any? :deadlock (walks-from spec-ns x depth fs)))))
+      (not-any? :deadlock (sampled-walks spec-ns x depth fs)))))
 
 (defn env-takes?
   "In a law: does some run of spec-ns's graph from x take event ev at
@@ -631,7 +647,7 @@
     (case (:verdict r)
       :found true
       (:holds :violated) false
-      (boolean (some (fn [w] (some #(= [s ev] %) (:env-visits w))) (walks-from spec-ns x depth fs))))))
+      (boolean (some (fn [w] (some #(= [s ev] %) (:env-visits w))) (sampled-walks spec-ns x depth fs))))))
 
 (declare sampled-pattern-holds?)
 
@@ -655,7 +671,7 @@
   "pattern-holds? over the runs walked from x: of a spec that never ends,
   each a run of at most depth steps that breaks the pattern or not."
   [spec-ns e p x depth fs]
-  (let [ws (walks-from spec-ns x depth fs)
+  (let [ws (if (env/env? e) (sampled-walks spec-ns x depth fs) (walks-from spec-ns x depth fs))
         vs (map (fn [w] [w (temporal/walk-verdict p w #(try ((pred-fn (symbol spec-ns) %1) %2) (catch Throwable _ false)))])
                 ws)]
     (if-let [[w] (and (not-any? #(= :violated (second %)) vs)
