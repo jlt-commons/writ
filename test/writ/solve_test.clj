@@ -392,3 +392,47 @@
         f [:=> [:and [:papp 'p 'x] [:= [:app 'f 'x] 3] [:= 'x 'y]] [:and [:papp 'p 'y] [:= [:app 'f 'y] 3]]]]
     (is (valid? f d))
     (is (invalid-model [:=> [:papp 'p 'x] [:= [:app 'f 'x] 3]] d))))
+
+;; --- congruence rounds, incrementally ---------------------------------------------
+
+(defn- nested
+  "a = b and f^k(a) /= f^k(b): each congruence round can only add the pairs whose arguments
+  the model already makes equal, so it takes k rounds.  extra is more of the formula."
+  [k & extra]
+  (let [app (fn [x] (nth (iterate #(vector :app 'f %) x) k))]
+    (into [:and [:= 'a 'b] [:distinct (app 'a) (app 'b)]] extra)))
+
+(deftest a-congruence-round-keeps-the-search-it-had
+  ;; one component throughout: the rounds after the first add their pairs to the search
+  ;; already made, its learned clauses, phases and activities kept, instead of starting over
+  (let [starts (atom 0)
+        start! @#'writ.solve.cdcl/start!
+        d {'f [:fn 1]}
+        f (nested 3 [:<= [:+ 'a 'b [:app 'f 'a] [:app 'f 'b] [:app 'f [:app 'f 'a]] [:app 'f [:app 'f 'b]]
+                          [:app 'f [:app 'f [:app 'f 'a]]] [:app 'f [:app 'f [:app 'f 'b]]]]
+                     1000])
+        r (with-redefs [writ.solve.cdcl/start! (fn [& a] (swap! starts inc) (apply start! a))]
+            (s/check f d {}))]
+    (is (= :unsat (:result r)))
+    (is (< 1 (count (:congruence (:certificate r)))))
+    (is (= 1 @starts))
+    (is (s/verify f d (:certificate r)))))
+
+(deftest certificates-of-several-rounds-verify
+  ;; the lemmas of every round, learned before the later rounds' pairs were added, still
+  ;; follow from the clauses before them once those pairs are there; the checker runs no search
+  (let [d {'f [:fn 1] 'g [:fn 2]}
+        gen-extra (gen/vector (gen/elements [[:or 'p [:< 'c 'a]] [:or [:not 'p] [:< 'b 'c]]
+                                             [:= [:app 'g 'a 'c] [:app 'f 'c]] [:<= 'c [:app 'f 'a]]
+                                             [:or 'q [:= 'c [:app 'f 'b]]] [:< [:app 'g 'b 'b] 'c]])
+                              0 4)
+        r (tc/quick-check 60 (prop/for-all [k (gen/choose 1 3) extra gen-extra]
+                               (let [f (apply nested k extra)
+                                     r (s/check f d {})]
+                                 (and (= :unsat (:result r))
+                                      (<= k (count (:congruence (:certificate r))))
+                                      ;; no search while checking
+                                      (with-redefs [writ.solve.cdcl/solve (fn [& _] (throw (ex-info "searched" {})))]
+                                        (s/verify f d (:certificate r))))))
+                          :seed 11)]
+    (is (:pass? r) (pr-str (select-keys r [:shrunk :fail])))))
