@@ -1164,8 +1164,10 @@ entry, and `:require` is judged on writ's status alone. What a
   writ-c7d.36).
   A record's Keyword or String field is drawn now and then from the
   literals the code tests that key against (`writ.spec.fit/field-literals`,
-  `field-strings`), a local `{:keys [k]}` binds read as the key `:k`; this
-  only chooses which values are drawn.
+  `field-strings`), a local `{:keys [k]}` binds read as the key `:k`; and
+  a keyword the code uses only as syntax (a destructuring map's `:keys`
+  or `:as`, a cond's `:else`) is no longer among the keywords a law
+  draws (`code-seeds`). This only chooses which values are drawn.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the

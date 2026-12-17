@@ -167,6 +167,22 @@
             {}
             (mapcat pairs (tree-seq coll? seq forms)))))
 
+(defn- syntax-keywords
+  "Each keyword of forms that is Clojure's syntax rather than a value, as
+  often as it appears so: a destructuring map's :keys, :strs, :syms, :as
+  and :or, a cond's :else, a for's or doseq's :let, :when and :while."
+  [forms]
+  (frequencies
+    (for [f (tree-seq coll? seq forms)
+          k (cond
+              (and (map? f) (some #(contains? f %) [:keys :strs :syms :as]))
+              (filter #{:keys :strs :syms :as :or} (keys f))
+              (and (seq? f) (= 'cond (first f)))
+              (filter #{:else} (take-nth 2 (rest f)))
+              (and (seq? f) (contains? '#{for doseq} (first f)) (vector? (second f)))
+              (filter #{:let :when :while} (take-nth 2 (second f))))]
+      k)))
+
 (defn code-seeds
   "Per scalar type, the values a target's code mentions -- its own and that
   of the project namespaces it requires, where the prover reads it too: its
@@ -178,7 +194,12 @@
   (try
     (let [forms (remove #(head? % "ns") (mapcat second (lib-pairs target)))
           xs (tree-seq coll? seq forms)
-          kws (set (filter #(and (keyword? %) (nil? (namespace %))) xs))
+          ;; a keyword met only as syntax, {:keys [..]}'s :keys, is no value the code tests
+          syntax (syntax-keywords forms)
+          kws (->> (filter #(and (keyword? %) (nil? (namespace %))) xs)
+                   frequencies
+                   (keep (fn [[k n]] (when (> n (get syntax k 0)) k)))
+                   set)
           ints (set (filter #(and (integer? %) (<= -1000000000 % 1000000000)) xs))
           near (set (mapcat (fn [n] [(dec n) n (inc n)]) ints))]
       {'Keyword kws

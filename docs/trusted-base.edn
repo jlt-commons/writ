@@ -227,7 +227,7 @@
   {:path "src/writ/spec/fakes.clj"
    :sha256 "d31f6081598cf091a2cb5702bf4ebcb534ea8b8040183f21f46db71a50a41fab"}
   {:path "src/writ/spec/fit.clj"
-   :sha256 "4fe603ec21ad63c056355d1417c9efd6d1ee35cdd3300cb1c9240f273959e3fc"}
+   :sha256 "621e87e567d0a017478b055d2bec2729bbd05f1611ead4a029bc4a29ead3fa10"}
   {:path "src/writ/spec/gen.clj"
    :sha256 "5e378af70b1a8181d8a90173cd6977236cdf46a1b8fd51d902f5fcbb2bbf1d13"}
   {:path "src/writ/spec/generated.clj"

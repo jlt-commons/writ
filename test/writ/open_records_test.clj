@@ -308,7 +308,12 @@
   ;; the code's thirty and a sale reached take-cash in about one trial in a hundred
   (is (= {:kind #{:sale}} (fit/field-literals '[(defn classify [{:keys [kind amount] :as o}]
                                                   (cond (= kind :sale) [:sale o] :else [:refund o]))])))
-  (is (= {:name #{"Bob"}} (fit/field-strings '[(fn [{:keys [name]}] (= "Bob" name))]))))
+  (is (= {:name #{"Bob"}} (fit/field-strings '[(fn [{:keys [name]}] (= "Bob" name))])))
+  (testing "and the keywords of Clojure's syntax are no values the code tests (writ-c7d.113)"
+    (let [kws (get (fit/code-seeds 'writ.spec-demo.drawer) 'Keyword)]
+      (is (contains? kws :sale))
+      (is (contains? kws :refunded))
+      (is (not-any? kws [:keys :as :else]) (pr-str kws)))))
 
 (deftest the-tester-finds-a-nan-among-the-other-keys
   ;; the drawer's frames compared two maps with =, false on Jolt when the order holds a NaN
