@@ -129,3 +129,7 @@
 (defn notes-world [{:keys [x]}] {:x x :safe false})
 (defn notes-world? [s t] (= t (notes-world s)))
 (defn notes-machine? [s t] (= t (notes-machine s)))
+;; Machine over quint's vars, x and safe: a state is a map that may hold other keys, and a
+;; NaN under one is not = to itself, so t = Machine(s) compares the vars alone
+(defn notes-machine-vars? [s t]
+  (let [u (notes-machine s)] (and (= (:x t) (:x u)) (= (:safe t) (:safe u)))))

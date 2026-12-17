@@ -31,5 +31,6 @@
 ;; [][x' > x + 1]_x
 (temporal jumps-violated (always-action (fn [s t] (> (:x t) (inc (:x s)))) :keep [:x]))
 
-;; [][Next]_x
-(temporal next-holds (always-action (fn [s t] (and (a/below-3? s) (= t (a/inc-x s)))) :keep [:x]))
+;; [][Next]_x, over quint's one var: a state may hold other keys, and a NaN under one is not
+;; = to itself, so t = Next(s) compares x alone
+(temporal next-holds (always-action (fn [s t] (and (a/below-3? s) (= (:x t) (:x (a/inc-x s))))) :keep [:x]))
