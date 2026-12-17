@@ -42,8 +42,9 @@
   closes `holds%`.  `or_and_implies` is not ported: that `cases` is what it does.
 
   A behaviour spec's system (`system-forms`), after writ.lean.reachable's: positions,
-  `G.State` (a position and the value passed there), a theory whose transitions `t_i` and
-  whose P, Q, R and rank m are left abstract, `G.Step` with a constructor per transition,
+  `G.State` (a position, the value passed there and the vars' map, as writ.lean.action's
+  state is; a spec without vars has none, and its obligations do not read it), a theory
+  whose transitions `t_i` and whose P, Q, R and rank m are left abstract, `G.Step` with a constructor per transition,
   `G.Next` a step or a stutter, `G.Fair` with a constructor per transition of the helpful
   fair action, `G.D` (a fair step that changes the state, ⟨A⟩_v) and `G.En` (ENABLED ⟨A⟩_v).
   The obligations are hypotheses of the theory (`G.assumptions`), each discharged as an
@@ -359,14 +360,14 @@
   :infinitely-often), within? whether a region R is given."
   [G kind within?]
   (let [Th (sym G ".Theory") St (sym G ".State")
-        f (fn [field] (fn [p v] (list (sym G ".Theory." field) 'th p v)))
+        f (fn [field] (fn [p v st] (list (sym G ".Theory." field) 'th p v st)))
         Q (f "Q")
         Pk (case kind
              :leads-to (f "P")
-             :eventually (fn [p v] (list 'Not (Q p v)))
-             :infinitely-often (fn [_ _] 'True))
+             :eventually (fn [p v st] (list 'Not (Q p v st)))
+             :infinitely-often (fn [_ _ _] 'True))
         Rk (if within? (f "R") Pk)
-        on-s (fn [g] (list 'fn ['s :- St] (g (list (sym St ".pos") 's) (list (sym St ".v") 's))))]
+        on-s (fn [g] (list 'fn ['s :- St] (g (list (sym St ".pos") 's) (list (sym St ".v") 's) (list (sym St ".st") 's))))]
     {:Th Th :St St :Q Q :Pk Pk :Rk Rk :m (f "m") :T (f "T") :J (f "J") :on-s on-s}))
 
 (defn obligation-forms
@@ -380,31 +381,35 @@
   (let [{:keys [St Q Pk Rk m T J]} (forms-ctx G kind within?)
         pn (into {} (map-indexed (fn [i p] [p (sym "p" i)]) ps))
         P #(sym G ".Pos." (pn %))
-        mk (fn [p v] (list (sym St ".mk") (P p) v))
-        t-of (fn [i] (list (sym G ".Theory." (sym "t" i)) 'th 'v 'v'))]
+        mk (fn [p v st] (list (sym St ".mk") (P p) v st))
+        t-of (fn [i] (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st'))
+        one '[v :- CljM.V, st :- CljM.V]
+        two '[v :- CljM.V, st :- CljM.V, v' :- CljM.V, st' :- CljM.V]]
     (vec (concat
            (when within?
              (for [p ps]
-               [[:within p] (list 'forall '[v :- CljM.V]
-                                  (list '=> (T (P p) 'v) (J (P p) 'v) (Pk (P p) 'v) (list 'Or (Rk (P p) 'v) (Q (P p) 'v))))]))
+               [[:within p] (list 'forall one
+                                  (list '=> (T (P p) 'v 'st) (J (P p) 'v 'st) (Pk (P p) 'v 'st)
+                                        (list 'Or (Rk (P p) 'v 'st) (Q (P p) 'v 'st))))]))
            (for [[i {:keys [from to]}] (map-indexed vector ts)]
-             [[:keep i] (list 'forall '[v :- CljM.V, v' :- CljM.V]
-                              (list '=> (T (P from) 'v) (J (P from) 'v) (t-of i) (T (P to) 'v')))])
+             [[:keep i] (list 'forall two
+                              (list '=> (T (P from) 'v 'st) (J (P from) 'v 'st) (t-of i) (T (P to) 'v' 'st')))])
            (for [[i {:keys [from to]}] (map-indexed vector ts)
                  [k ok] (cons [:step true] (when (contains? fair i) [[:fair true]]))
                  :when ok]
              [[k i]
-              (list 'forall '[v :- CljM.V, v' :- CljM.V]
-                    (concat (list '=> (T (P from) 'v) (J (P from) 'v) (Rk (P from) 'v) (list 'Not (Q (P from) 'v)) (t-of i))
-                            (when (= k :fair) [(list 'Not (list 'Eq (mk to 'v') (mk from 'v)))])
-                            [(T (P to) 'v') (J (P to) 'v')
-                             (list 'Or (Q (P to) 'v')
-                                   (list 'And (Rk (P to) 'v')
-                                         (list (if (= k :fair) '< '<=) (m (P to) 'v') (m (P from) 'v))))]))])
+              (list 'forall two
+                    (concat (list '=> (T (P from) 'v 'st) (J (P from) 'v 'st) (Rk (P from) 'v 'st) (list 'Not (Q (P from) 'v 'st)) (t-of i))
+                            (when (= k :fair) [(list 'Not (list 'Eq (mk to 'v' 'st') (mk from 'v 'st)))])
+                            [(T (P to) 'v' 'st') (J (P to) 'v' 'st')
+                             (list 'Or (Q (P to) 'v' 'st')
+                                   (list 'And (Rk (P to) 'v' 'st')
+                                         (list (if (= k :fair) '< '<=) (m (P to) 'v' 'st') (m (P from) 'v 'st))))]))])
            (for [p ps]
              [[:enabled p]
-              (list 'forall '[v :- CljM.V]
-                    (list '=> (T (P p) 'v) (J (P p) 'v) (Rk (P p) 'v) (list 'Not (Q (P p) 'v)) (list (sym G ".En") 'th (mk p 'v))))])))))
+              (list 'forall one
+                    (list '=> (T (P p) 'v 'st) (J (P p) 'v 'st) (Rk (P p) 'v 'st) (list 'Not (Q (P p) 'v 'st))
+                          (list (sym G ".En") 'th (mk p 'v 'st))))])))))
 
 (defn live-form
   "The statement `holds_temporal%` of system G: under every theory that meets G's
@@ -436,7 +441,7 @@
   "Tactics closing a goal over a state s by cases on its position, at p by (exact (f p))."
   [ps f]
   (let [pn (into {} (map-indexed (fn [i p] [p (sym "p" i)]) ps))]
-    [(list 'cases 's :with [(list 'mk 'pos 'v)
+    [(list 'cases 's :with [(list 'mk 'pos 'v 'st)
                             (list* 'cases 'pos :with (for [p ps] [(list (pn p)) (list 'exact (f p))]))])]))
 
 (defn sf-tactics
@@ -466,16 +471,16 @@
            ['(inl hst)
             (list* 'cases 'hst :with
                    (for [i (range (count ts))]
-                     [(list (sym "t" i) 'v 'v' 'h)
-                      (list 'exact (list (ob [:step i]) 'v 'v' in-T in-J 'hP 'hQ 'h in-T' in-J'))]))]
+                     [(list (sym "t" i) 'v 'st 'v' 'st' 'h)
+                      (list 'exact (list (ob [:step i]) 'v 'st 'v' 'st' in-T in-J 'hP 'hQ 'h in-T' in-J'))]))]
            ['(inr heq) '(subst heq) '(right) '(exact (And.intro hP (Nat.le_refl _)))])
      '(intro s s' hiv hP hQ hd hiv2)
      '(obtain [hf hne] := hd)
      (if (seq fair-ts)
        (list* 'cases 'hf :with
               (for [i fair-ts]
-                [(list (sym "f" i) 'v 'v' 'h)
-                 (list 'exact (list (ob [:fair i]) 'v 'v' in-T in-J 'hP 'hQ 'h 'hne in-T' in-J'))]))
+                [(list (sym "f" i) 'v 'st 'v' 'st' 'h)
+                 (list 'exact (list (ob [:fair i]) 'v 'st 'v' 'st' in-T in-J 'hP 'hQ 'h 'hne in-T' in-J'))]))
        '(cases hf))]))
 
 (defn keep-theorem-form
@@ -491,7 +496,7 @@
                 ['(inl hst)
                  (list* 'cases 'hst :with
                         (for [i (range (count ts))]
-                          [(list (sym "t" i) 'v 'v' 'h) (list 'exact (list (ob [:keep i]) 'v 'v' 'hT 'hJ 'h))]))]
+                          [(list (sym "t" i) 'v 'st 'v' 'st' 'h) (list 'exact (list (ob [:keep i]) 'v 'st 'v' 'st' 'hT 'hJ 'h))]))]
                 ['(inr heq) '(subst heq) '(exact hT)]))))
 
 (defn- live-theorem-form
@@ -521,13 +526,13 @@
                :infinitely-often [(list 'apply (list 'Writ.Liveness.always_eventually_of_leads_to_true St Qs 'e 0))])
              (when within?
                (concat [(list 'apply (list 'Writ.Liveness.leads_to_mono_inv St Ps Rs Qs Is 'e 0 'hi)) '(intro s hiv hP)]
-                       (by-position ps (fn [p] (list (ob [:within p]) 'v in-T in-J 'hP)))))
+                       (by-position ps (fn [p] (list (ob [:within p]) 'v 'st in-T in-J 'hP)))))
              [(list 'apply (list 'Writ.Liveness.rank_wf_inv St Rs Qs ms (list (sym G ".En") 'th) (list (sym G ".D") 'th)
                                  (list (sym G ".Next") 'th) Is))]
              (rank-tactics ts fair ob)
              ;; the fair action is enabled
              ['(intro s hiv hP hQ)]
-             (by-position ps (fn [p] (list (ob [:enabled p]) 'v in-T in-J 'hP 'hQ)))
+             (by-position ps (fn [p] (list (ob [:enabled p]) 'v 'st in-T in-J 'hP 'hQ)))
              ['(exact hn)
               '(exact hi)
               (if strong? '(exact hw) '(exact hw0))]))))
@@ -541,26 +546,26 @@
   (let [pn (into {} (map-indexed (fn [i p] [p (sym "p" i)]) ps))
         P #(sym G ".Pos." (pn %))
         Th (sym G ".Theory") St (sym G ".State")
-        mk (fn [p v] (list (sym St ".mk") (P p) v))
+        mk (fn [p v st] (list (sym St ".mk") (P p) v st))
         obs (obligation-forms G ps ts fair kind within?)
         idx (into {} (map-indexed (fn [i [id]] [id i]) obs))
         ob #(proj 'has (idx %) (count obs))
         rel (fn [nm only cname]
               (list* 'a/inductive (sym G "." nm) ['th Th] :in 'Prop :indices ['s St 's' St]
                      (for [[i {:keys [from to]}] (map-indexed vector ts) :when (only i)]
-                       (list (sym cname i) '[v CljM.V] '[v' CljM.V]
-                             ['h (list (sym G ".Theory." (sym "t" i)) 'th 'v 'v')]
-                             :where [(mk from 'v) (mk to 'v')]))))]
+                       (list (sym cname i) '[v CljM.V] '[st CljM.V] '[v' CljM.V] '[st' CljM.V]
+                             ['h (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st')]
+                             :where [(mk from 'v 'st) (mk to 'v' 'st')]))))]
     [(list* 'a/inductive (sym G ".Pos") [] (map #(list (pn %)) ps))
-     (list 'a/structure St [] (list 'pos (sym G ".Pos")) '(v CljM.V))
+     (list 'a/structure St [] (list 'pos (sym G ".Pos")) '(v CljM.V) '(st CljM.V))
      (list* 'a/structure Th []
-            (list 'P (list '=> (sym G ".Pos") 'CljM.V 'Prop))
-            (list 'Q (list '=> (sym G ".Pos") 'CljM.V 'Prop))
-            (list 'R (list '=> (sym G ".Pos") 'CljM.V 'Prop))
-            (list 'T (list '=> (sym G ".Pos") 'CljM.V 'Prop))
-            (list 'J (list '=> (sym G ".Pos") 'CljM.V 'Prop))
-            (list 'm (list '=> (sym G ".Pos") 'CljM.V 'Nat))
-            (for [i (range (count ts))] (list (sym "t" i) '(=> CljM.V CljM.V Prop))))
+            (list 'P (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
+            (list 'Q (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
+            (list 'R (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
+            (list 'T (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
+            (list 'J (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Prop))
+            (list 'm (list '=> (sym G ".Pos") 'CljM.V 'CljM.V 'Nat))
+            (for [i (range (count ts))] (list (sym "t" i) '(=> CljM.V CljM.V CljM.V CljM.V Prop))))
      (rel "Step" (constantly true) "t")
      (rel "Fair" #(contains? fair %) "f")
      (list 'a/defn (sym G ".Next") ['th :- Th 's :- St 's' :- St] 'Prop
@@ -607,6 +612,6 @@
   but the model).  {:system G :theorem :axioms}; throws when the kernel refuses."
   [pname ps ts fair kind within? strong?]
   (config/off-the-clock #(do (rch/install-library!) (install-library!)))
-  (let [G (system-name pname [ps ts (sort fair) kind within? strong? :region])]
+  (let [G (system-name pname [ps ts (sort fair) kind within? strong? :region :st])]
     (build-system! G (str G ".live") (system-forms G ps ts (set fair) kind within? strong?))
     (assoc (check-live! G (str G ".live") kind strong?) :system G)))

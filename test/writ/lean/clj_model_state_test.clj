@@ -105,6 +105,33 @@
        nil
        (catch clojure.lang.ExceptionInfo e (:why (ex-data e)))))
 
+(deftest a-fn-that-sets-the-vars-itself-is-read
+  ;; an event's obligation tries each value of its parameters from the state the transition
+  ;; starts in: a fn, outside any with-vars, whose body sets the vars itself
+  (let [body '(clojure.core/every?
+                (clojure.core/fn [a]
+                  (writ.spec.vars/with-vars [writ.spec-demo.drawer/cash c0 writ.spec-demo.drawer/sales s0]
+                    (clojure.core/let [out (writ.spec-demo.drawer/take-cash {:kind :sale :amount a})]
+                      (clojure.core/>= (:cash (writ.spec.vars/vars-now [writ.spec-demo.drawer/cash])) 0))))
+                [1 2 3])
+        {:keys [form vars]} (st/rewrite-law-body body 'writ.lean.clj-model-state-test ml/find-source)]
+    (is (= #{:cash :sales} (set (map :key (vals vars)))))
+    (is (not (re-find #"with-vars|vars-now|swap!" (pr-str form))))
+    (testing "it runs as the real law does"
+      ;; the real body in the drawer's namespace, whose private take-cash it calls; the
+      ;; rewritten one with take-cash as its own rewrite
+      (let [real (binding [*ns* (the-ns 'writ.spec-demo.drawer)] (eval (list 'fn '[c0 s0] body)))
+            tc (rewritten 'writ.spec-demo.drawer '[cash sales] 'take-cash)
+            model (binding [*ns* (the-ns 'writ.lean.clj-model-state-test)]
+                    (eval (list 'fn '[tc c0 s0] (walk/prewalk-replace {'writ.spec-demo.drawer/take-cash 'tc} form))))]
+        (doseq [c [0 2 5 100]]
+          (is (= (real c 0) (model tc c 0)) (str c))))))
+  (testing "inside a with-vars, a fn over the state is still refused"
+    (is (re-find #"a fn, loop"
+                 (str (refused-why '(writ.spec.vars/with-vars [writ.spec-demo.drawer/cash 1]
+                                      (clojure.core/every? (clojure.core/fn [a] (writ.spec-demo.drawer/take-cash {:kind :sale :amount a}))
+                                                           [1]))))))))
+
 (deftest a-reference-that-is-not-a-cell-of-its-own-is-refused
   (testing "a watch runs code on every update: here it copies cash into spare, which the
             model of (swap! cash inc) would leave as it was, so a law that spare is kept

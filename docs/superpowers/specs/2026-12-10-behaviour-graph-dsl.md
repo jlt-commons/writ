@@ -839,7 +839,7 @@ variables.
   vars' laws to them, and replays a step whose only effects are on
   declared vars with the entry values set, comparing what it leaves in
   the vars it updates; a run without `:vars` leaves those unchecked.
-- *Not built.* Agents; `when` guards that read the vars; nested specs
+- *Not built.* Agents; nested specs
   sharing a var with their outer spec; a var's laws over a walked run
   or a step another calls (noted, not claimed). Filed under writ-c7d.
 - *Inductive invariants* (writ-c7d.4). `(invariant name pred-or-map
@@ -900,12 +900,20 @@ variables.
   writ.spec.behaviour-induction: its obligation ranges over the step's
   type (a wait step's `ann`) and, by `every?`, over every value of its
   parameters drawn in turn, guard => the invariant after `:by`. An
-  infinite parameter set or vars leave it unstated, so the invariant is
+  infinite parameter set leaves it unstated, so the invariant is
   `:unproved`; a failing one gives a CTI showing the event. Lock `safe`,
   semaphore `mutex`/`freeWhenEmpty` and ballot (`counted` alone is not
   inductive; with the keys of votes the participants it is) are ported.
-- *Not built.* Event guards and effects over `vars`; a search over specs
-  with vars; `g:s:e:out` shape laws for events; composed or
+- *Events over vars* (writ-c7d.16). An `on`'s `:when` reads the vars
+  and its `:by` updates them; the state search, model check, induction
+  and kernel certificate keep them in the state, and each value of an
+  event's parameters starts from the same vars. Quint's lock (`safe`
+  inductive, `mutex` alone not, at enter) and semaphore (model checked)
+  are ported driven by their environment. Temporal properties may read
+  the vars, `(fn [s v] ..)`, and a `:rank`'s obligations carry them
+  (writ-c7d.24); a rank of a property about steps over vars is not
+  stated yet.
+- *Not built.* `g:s:e:out` shape laws for events; composed or
   kernel-checked event laws; events at fork
   branches; a driver-routed graph with wait steps. Filed under writ-c7d.
 
@@ -982,9 +990,9 @@ the environment drives, that cap asked for something that is not there.
   an `:entry`'s routing laws are; a fn step with no `g:step` law among
   the results is `:unproved`, not passed over;
   (c) nothing outside the steps and events changing the vars: with no
-  driver no code outside the steps runs; events over vars are not built
-  (their transitions are unstated), and a spec with vars and events is
-  `:unproved` here as well, so (c) holds of every spec this proves.
+  driver no code outside the steps runs, and an event's effects on the
+  vars are read as its transition's (writ.spec.event-basis reads them with
+  the vars purified), so (c) holds of every spec this proves.
   A fn of the target that calls a step (by `writ.spec.calls/call-graph`)
   is a driver the spec names no `:entry` for: `:unproved`, its routing
   unchecked. A target whose source writ cannot read is `:unproved` too.

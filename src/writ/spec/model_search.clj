@@ -205,6 +205,12 @@
 
 (defn- entered [b v] {:kind :step :step b :v v})
 
+(defn- on
+  "Move mv with the vars vs on each of its positions, by symbol, as a trace's states
+  carry them."
+  [vs mv]
+  (update mv :ps (fn [ps] (mapv #(brun/with-vars-on % vs) ps))))
+
 (defn- along
   "The moves from position out (an outcome, its step's or a join's) to nxt with value v
   and vars vs, outside a fork's branches: to an outcome in :out, a step, each branch of
@@ -212,6 +218,7 @@
   state is its steps' positions together (`:par`), one move per branch entered last, the
   run's position: the step entered there, with the others entered before it."
   [m out nxt v vs]
+  (mapv #(on vs %)
   (cond (keyword? nxt) [{:ps [out {:kind :end :out nxt :v v}] :to [nxt [v vs]]}]
         (and (seq? nxt) (= 'any (first nxt)))
         (vec (for [b (rest nxt)] {:ps [out (entered b v)] :to [b [v vs]]}))
@@ -221,7 +228,7 @@
           (vec (for [i (range (count bs))]
                  {:ps (into [out] (map #(entered (nth bs %) v) (concat (remove #{i} (range (count bs))) [i])))
                   :to [(nth bs i) [v vs {:join j :bs (mapv (fn [b] {:step b :v v}) bs) :at i}]]})))
-        :else [{:ps [out (entered nxt v)] :to [nxt [v vs]]}]))
+        :else [{:ps [out (entered nxt v)] :to [nxt [v vs]]}])))
 
 (defn- run-code
   "Step s's code (st, its machine entry) run on x with the vars vs set: [result vars'],
@@ -325,11 +332,11 @@
                 (let [[jo jv] (joined m j bs)]
                   (if (nil? jo)
                     :stuck
-                    (mapv #(update % :ps (fn [ps] (into [out] ps)))
+                    (mapv #(update % :ps (fn [ps] (into [(brun/with-vars-on out vs')] ps)))
                           (along m {:kind :outcome :step j :outcome jo :v jv} (get-in steps [j :edges jo]) jv vs'))))
-                [{:ps [out] :to [j [v vs' (assoc par :bs bs :at i)]]}]))
+                [(on vs' {:ps [out] :to [j [v vs' (assoc par :bs bs :at i)]]})]))
             (symbol? nxt)
-            [{:ps [out (entered nxt v)] :to [nxt [v vs' (assoc par :bs (assoc (:bs par) i {:step nxt :v v}) :at i)]]}]
+            [(on vs' {:ps [out (entered nxt v)] :to [nxt [v vs' (assoc par :bs (assoc (:bs par) i {:step nxt :v v}) :at i)]]})]
             :else (open! (str "`" b "`'s outcome " o " leaves its fork's branch for " (pr-str nxt)))))))))
 
 (defn- par-moves
@@ -346,8 +353,9 @@
   "The moves of machine m from step s on [x vs par], x the value, vs the vars and par,
   inside the steps an `all` starts, their positions together ({:join j :bs [{:step :v} |
   {:member :o :v} ..] :at i}, s the step of branch i, or the join it reached): the step's
-  code, when it has some, and every event enabled there (an event leaves the vars as they
-  are); in a fork, each branch's next move.  :stuck when the code's result is in none of
+  code, when it has some, and every event enabled there, each run with the vars set to
+  vs and read after it (an event's guard reads them, its :by may update them), the vars
+  on each position by symbol; in a fork, each branch's next move.  :stuck when the code's result is in none of
   its outcomes and nothing else is enabled; none from an outcome in :out, where a run
   ends.  A nested spec moves as its interface allows (nested-moves)."
   [m refs depth s [x vs par]]
@@ -356,9 +364,9 @@
     par (par-moves m refs depth par vs)
     :else
     (let [code (code-moves m refs depth s x vs)
-          evs (for [{:keys [event to value] p :with} (env-run/enabled (get (:env m) s) x)
+          evs (for [{:keys [event to value] p :with vs' :vars} (env-run/enabled (get (:env m) s) x refs vs)
                     mv (along m (cond-> {:kind :outcome :step s :outcome event :env true :v value} p (assoc :with p))
-                              to value vs)]
+                              to value vs')]
                 mv)]
       (if (and (= :stuck code) (empty? evs))
         :stuck
@@ -391,13 +399,10 @@
         (:bounded r) {:kind :reached-depth-bound :depth (:max-steps opts)}
         :else {:kind :explored-all-reachable-states}))
 
-(defn- position
-  "Position p with its value [x vs] split: :v the value, the vars on it by symbol."
-  [p]
-  (if (and (contains? p :v) (vector? (:v p)) (= 2 (count (:v p))))
-    (let [[x vs] (:v p)]
-      (into (assoc p :v x) (for [[k v] vs] [(symbol (name k)) v])))
-    p))
+(defn start-position
+  "The position a run starts at, step s entered on x with the vars vs, on it by symbol."
+  [s [x vs]]
+  (brun/with-vars-on {:kind :step :step s :v x} vs))
 
 (defn code-of
   "The values of target's vars now, {sym value}: what a search ran as the code."
@@ -438,7 +443,7 @@
      :termination (cond-> (termination r opts) (:key r) (assoc :id (id (:key r))))
      :constrained (get-in r [:stats :constrained] 0)
      :stats (-> (:stats r) (dissoc :generated) (assoc :action-stats (action-stats (:graph r) (get-in r [:stats :generated]))))
-     :path (fn [i] (mapv position (ss/path-to parents (nth order i) (:start-ps (:graph r)))))
+     :path (fn [i] (ss/path-to parents (nth order i) (:start-ps (:graph r))))
      :chain (fn [i] (loop [k (nth order i) acc ()]
                       (if k (recur (first (get parents k)) (cons (id k) acc)) (vec acc))))
      :vars var-syms}))
@@ -464,6 +469,7 @@
         skey (fn [[x vs par]] (cond-> [(state-key x) (state-key vs)] par (conj (state-key par))))
         code (code-of (:target e))
         r (ss/search {:starts (for [x (inputs-of spec-ns e opts)] [entry [x vs0]])
+                      :start-position start-position
                       :moves #(moves-of m refs depth %1 %2)
                       :wait? wait?
                       :key skey

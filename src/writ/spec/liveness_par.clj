@@ -193,19 +193,20 @@
           :else (cons 'and ts))))
 
 (defn- at-fork
-  "Part k of a property's shape, f, at fork position pos of value x."
-  [{:keys [spec-ns e]} fs carrier-of k f pos x]
+  "Part k of a property's shape, f, at fork position pos of value x (the vars' map vm,
+  passed on: a fork in a spec with vars is not stated)."
+  [{:keys [spec-ns e]} fs carrier-of k f pos x vm]
   (let [nth-of #(list 'clojure.core/nth x %)
         typed #(if (or (nil? %1) (iface/any?* %1)) true (iface/shape-test spec-ns %1 %2))]
     (case k
-      (:P :Q :R) (f (focus-step (fork-of-pos fs pos) pos) (nth-of (:at pos)))
+      (:P :Q :R) (f (focus-step (fork-of-pos fs pos) pos) (nth-of (:at pos)) vm)
       :T (typed (carrier e carrier-of pos) x)
       ;; J holds of every branch at a step, and a branch at the join has its type
-      :J (all-of (concat (for [[i s] (branch-steps-of pos)] (f s (nth-of i)))
+      :J (all-of (concat (for [[i s] (branch-steps-of pos)] (f s (nth-of i) vm))
                          (for [[i c] (map-indexed vector (:cs pos)) :when (vector? c)]
                            (typed (waiting-type e (fork-of-pos fs pos) carrier-of c) (nth-of i)))))
-      :nat (all-of (for [[i s] (branch-steps-of pos)] (f s (nth-of i))))
-      :m (list* 'clojure.core/+ 0 (for [[i s] (branch-steps-of pos)] (f s (nth-of i)))))))
+      :nat (all-of (for [[i s] (branch-steps-of pos)] (f s (nth-of i) vm)))
+      :m (list* 'clojure.core/+ 0 (for [[i s] (branch-steps-of pos)] (f s (nth-of i) vm))))))
 
 (defn lift
   "The property's parts sh (writ.spec.liveness-rank/shape) over fork positions as well: P,
@@ -214,6 +215,8 @@
   [ctx fs carrier-of sh]
   (reduce (fn [sh k]
             (if (contains? sh k)
-              (update sh k (fn [f] (fn [pos x] (if (par? pos) (at-fork ctx fs carrier-of k f pos x) (f pos x)))))
+              (update sh k (fn [f]
+                             (fn [pos x & more]
+                               (if (par? pos) (at-fork ctx fs carrier-of k f pos x (first more)) (apply f pos x more)))))
               sh))
           sh [:P :Q :R :T :J :m :nat]))
