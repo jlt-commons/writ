@@ -84,11 +84,16 @@
 (deftest every-law-reads-one-shared-r-and-covers-its-block
   (let [c (counter-certificate 2)
         {:keys [nb laws]} (first (filter :nb (:transitions c)))
-        refs (fn [law] (set (re-seq #"writ\.spec\.model-states\.r/r\d+" (pr-str (:prop law)))))]
-    (testing "R in blocks: a law per block, each stating R's count of blocks"
+        ;; R, which the obligation counts: the hints' var aside
+        refs (fn [law] (set (map second (re-seq #"\(clojure.core/count (writ\.spec\.model-states\.r/r\d+)\)"
+                                               (pr-str (:defs law))))))]
+    (testing "R in blocks: a law per block, each a call (o nb i) of the transition's one obligation fn"
       (is (< 1 nb))
       (is (= (range nb) (map :block laws)))
-      (is (every? #(re-find (re-pattern (str "\\(clojure.core/= " nb " \\(clojure.core/count ")) (pr-str (:prop %))) laws)))
+      (is (= 1 (count (set (map (comp first :prop) laws)))))
+      (is (= (for [i (range nb)] [nb i]) (map (comp rest :prop) laws)))
+      (testing "which says R has n blocks"
+        (is (re-find #"\(clojure.core/= n__m \(clojure.core/count " (pr-str (:defs (first laws)))))))
     (testing "the laws name one var for R"
       (is (= 1 (count (into #{} (mapcat refs) laws)))))
     (is (empty? (mc/coverage-problems c)))
@@ -97,6 +102,29 @@
             twice (update-in c [:transitions] (fn [ts] (mapv #(if (:nb %) (update % :laws (fn [ls] (conj ls (first ls)))) %) ts)))]
         (is (seq (mc/coverage-problems drop1)))
         (is (seq (mc/coverage-problems twice)))))))
+
+(defn with-chunk
+  "(f) with the bounded counter's model check in blocks of chunk states."
+  [chunk f]
+  (let [sn 'writ.spec-demo.counter-mc-bounded-spec
+        e (get @spec/registry sn)]
+    (try (swap! spec/registry update-in [sn :behaviour-model-checks]
+                (fn [cs] (conj (vec (butlast cs)) (assoc (last cs) :chunk chunk))))
+         (f)
+         (finally (swap! spec/registry assoc sn e)))))
+
+(deftest the-kernel-discharges-each-obligation-by-its-laws
+  ;; writ-c7d.31: the kernel's certificate G.mc takes each obligation of the system from
+  ;; the laws' own theorems, a transition's blocks as forall i < n
+  (with-chunk 2
+    #(let [r (check 'writ.spec-demo.counter-mc-bounded-spec {:kernel {}})
+           {:keys [kernel] :as s} (inv r)]
+       (is (= :proved (:verdict s)))
+       (is (= :kernel-checked (:status kernel)) (pr-str kernel))
+       (is (re-find #"\.mc$" (str (:certificate kernel))))
+       (is (re-find #"discharged by the certificate's laws" (:text s)))
+       (testing "the block laws call one fn each transition"
+         (is (= 4 (count (filter #(re-find #"system:(step|reset)\.\d" (str (:law %))) (:laws s)))))))))
 
 (deftest a-certificate-that-is-not-closed-fails
   (let [g (mc/search 'writ.spec-demo.counter-mc-bounded-spec

@@ -64,6 +64,7 @@
             [writ.spec.action :as action]
             [writ.spec.action-live :as action-live]
             [writ.spec.env-graph :as env]
+            [writ.spec.wraps :as wraps]
             [writ.spec.lasso :as ls :refer [enabled? fair-part loop-edges path positions-of sccs]]
             [writ.spec.liveness-forms :as forms]
             [writ.spec.model-check :as mc]
@@ -234,7 +235,7 @@
   now, with a nested spec's run as deep as depth?"
   [e g depth fs]
   (and (= (:code g) (ms/code-of (:target e)))
-       (every? (fn [[nm f]] (identical? f (get (:code g) (symbol nm)))) fs)
+       (every? (fn [[nm f]] (identical? (wraps/unwrapped f) (get (:code g) (symbol nm)))) fs)
        ;; the depth bounds only a nested spec's run
        (or (= depth (:depth g)) (not-any? bgraph/nested? (map first (:behaviour-graph e))))))
 

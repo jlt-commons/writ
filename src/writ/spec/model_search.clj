@@ -61,6 +61,7 @@
             [writ.spec.behaviour-run :as brun]
             [writ.spec.behaviour-vars :as bvars]
             [writ.spec.env-run :as env-run]
+            [writ.spec.wraps :as wraps]
             [writ.spec.state-search :as ss]
             [writ.spec.surface :refer [registry]]
             [writ.spec.vars :as vars]))
@@ -438,10 +439,13 @@
   (brun/with-vars-on {:kind :step :step s :v x} vs))
 
 (defn code-of
-  "The values of target's vars now, {sym value}: what a search ran as the code."
+  "The values of target's vars now, {sym value}: what a search ran as the code.  A fn a
+  check wrapped with its signature's checks (writ.spec.wraps) is the fn it wraps: a check
+  wraps the target anew in each phase, and the code is the same in each; a fn redefined is
+  another value, wrapped or not."
   [target]
   (into {} (for [[sym v] (try (ns-interns (the-ns target)) (catch Throwable _ {}))]
-             [sym (try (deref v) (catch Throwable _ ::unbound))])))
+             [sym (try (wraps/unwrapped (deref v)) (catch Throwable _ ::unbound))])))
 
 (defn- moves-by-id
   "A state's moves ms as the search took them, each {:to id :ps}, id the state's id
