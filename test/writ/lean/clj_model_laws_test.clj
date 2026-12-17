@@ -301,8 +301,9 @@
 (def ^:private tree-tenv {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}})
 
 (def ^:private small-budget
-  "A budget a few seconds long, in heartbeats."
-  100000)
+  "A budget of about a second, in heartbeats: well short of the 96,000 the script spends
+   before it fails on the tree depth, the law these tests stop."
+  20000)
 
 (deftest recursion-over-a-recursive-data-value-stops-at-its-budget
   (testing "the script run on a recursive data value, its refusal skipped (writ-ofz: it unfolded

@@ -118,3 +118,13 @@
       (is (thrown? clojure.lang.ExceptionInfo
                    (config/with-limits hb nil (config/off-the-clock #(vreset! ran true)))))
       (is (false? @ran)))))
+
+(deftest work-off-the-clock-inside-a-nested-deadline-moves-the-outer-one
+  ;; split/proof binds `(with-deadline nil …)` inside a law's check: work off the clock in it
+  ;; (a callee's realized equations, an op's lemmas) must move the check's own deadline, or the
+  ;; check is stopped by the clock for time it was not charged
+  (let [d (+ (System/nanoTime) 60000000000)]
+    (config/with-limits (config/heartbeats-left 100) d
+      (config/with-deadline nil (config/off-the-clock #(Thread/sleep 300)))
+      (is (>= (- config/*deadline* d) 300000000))
+      (is (= config/*deadline* kr/*deadline*)))))

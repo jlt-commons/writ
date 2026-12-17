@@ -124,12 +124,15 @@
 
 (defmacro with-deadline
   "body with deadline d (a System/nanoTime) bound for the meta layer and the kernel alike; a
-  nil d keeps the deadline in force."
+  nil d keeps the deadline in force, binding nothing, so work off the clock in body
+  (`off-the-clock`) moves the deadline it is under rather than a copy dropped on the way out."
   [d & body]
-  `(let [d# (or ~d *deadline*)]
-     (binding [*deadline* d#
-               writ.kernel.reduce/*deadline* d#]
-       ~@body)))
+  `(let [f# (fn [] ~@body)]
+     (if-let [d# ~d]
+       (binding [*deadline* d#
+                 writ.kernel.reduce/*deadline* d#]
+         (f#))
+       (f#))))
 
 (defmacro with-limits
   "body under a budget of `heartbeats` (a volatile of the heartbeats left, which the meta layer
