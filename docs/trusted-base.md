@@ -185,7 +185,8 @@ The manifest covers these parts of an end-to-end code claim:
   `writ.spec.model-check` instead. For the model check the search
   (`writ.spec.model-search` over `writ.spec.state-search`) is untrusted,
   like proof search: it only proposes R, the states it reached per
-  position. It tells states apart by `state-key`, which keeps what `=`
+  position. (`writ.spec.model-search` is pinned all the same, as the
+  liveness search runs its moves; see below.) It tells states apart by `state-key`, which keeps what `=`
   forgets (a vector from a list, 1 from 1.0, a sorted map from a hash map)
   but not the iteration order of an unsorted map or set, the same states
   the certificate's `=` membership test (`writ.spec.model-states`) sees. `writ.spec.state-search` queues the states a state's moves reach first

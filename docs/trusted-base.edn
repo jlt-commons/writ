@@ -22,7 +22,6 @@
            writ.solve.cdcl "certificate producer; writ.solve.cert checks its certificates"
            writ.solve.search "certificate producer; writ.solve.cert checks its certificates"
            writ.solve.simplex "certificate producer; writ.solve.cert checks its certificates"
-           writ.spec.model-search "model-check search; it only proposes R, which the certificate's laws check"
            writ.work "step allowance; it only ever stops a search"}
  :files [
   {:path "resources/writ/kernel/init.ndjson.gz"
@@ -195,7 +194,7 @@
   {:path "src/writ/spec/behaviour_graph.clj"
    :sha256 "f607348f72779dd88c30445fba95be152e2961cbb9d4e4a91970f2514e19a5d6"}
   {:path "src/writ/spec/behaviour_induction.clj"
-   :sha256 "353a491aeadc2532b6a9614407c3a3c4f16f4c9e2a2a378c1e42b37bf295f988"}
+   :sha256 "648e96c395091b8bbf93a378ab4896deceb6c88dc65700d738cbce5563a4bd88"}
   {:path "src/writ/spec/behaviour_join.clj"
    :sha256 "24589bd3b63866833bd4294c605f62759a10d19a4033998194f5633d815450d8"}
   {:path "src/writ/spec/behaviour_plan.clj"
@@ -243,17 +242,17 @@
   {:path "src/writ/spec/laws.clj"
    :sha256 "0eec23086075b206c0f0cbf9963fca2d3e6815bc7c7e8ff93869fe2f2ff4982e"}
   {:path "src/writ/spec/liveness.clj"
-   :sha256 "a2d7bdc133c71573e98c3495d09c3a2ebb8b9da80fef308f4d34b67a6fb47e53"}
+   :sha256 "3c307517edb27d912a37dbe29cc9068bdc1afa2b7936140f5cf1c2898dba9b8b"}
   {:path "src/writ/spec/liveness_forms.clj"
    :sha256 "97e104b4942b39108c33bb922eec7687c3cb558df1b23a791fd945bbebd5ba47"}
   {:path "src/writ/spec/liveness_par.clj"
-   :sha256 "0"}
+   :sha256 "c0f2476e566ce84d443e6e36ebbdb4cf9b8a000fd9af99ef4e0857624f06a358"}
   {:path "src/writ/spec/liveness_rank.clj"
-   :sha256 "f253d8146052b3b6b9461635cb5017199b3ee9dadaa2f08414990690fb7b0602"}
+   :sha256 "31a10f3037bf4e8e6a9dfbdbf587566e862090c36913a73dfea7afdcb92b3979"}
   {:path "src/writ/spec/model_check.clj"
-   :sha256 "739097a67eea73d702bd0d76e52a78c82936fcb92bc29d501cf7fb7d708931f6"}
+   :sha256 "1a668646a49216662664affa039f0bd97f478a1a5238096b3cd5d0e7b9bf539b"}
   {:path "src/writ/spec/model_search.clj"
-   :sha256 "0"}
+   :sha256 "734b04df3b01725b262be40e720cf35396a89e1ec292208c61317a14bbc080bb"}
   {:path "src/writ/spec/model_states.clj"
    :sha256 "eb17d70f13b58a85a0a4a91da8b6451b6f61ff3c873c6dcde8cfba7121119e51"}
   {:path "src/writ/spec/nondet.clj"
