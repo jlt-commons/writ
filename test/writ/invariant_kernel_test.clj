@@ -6,6 +6,7 @@
             [writ.spec :as spec]
             [writ.lean.clj-model.laws :as kl]
             [writ.spec-demo.inv-tick-spec]
+            [writ.spec-demo.inv-tick-destructured-spec]
             [writ.spec-demo.inv-tick-weak-spec]
             [writ.spec-demo.inv-tick-broken-spec]))
 
@@ -43,3 +44,15 @@
       (is (false? (:ok r)))
       (is (not= :kernel-checked (:status (kernel-of r 'inv-tick#invariant:small:tick:more))))
       (is (not= :kernel-checked (get-in (summary r 'small) [:kernel :status]))))))
+
+(deftest a-destructuring-predicate-is-read-and-kernel-checked
+  ;; writ-c7d.21: (fn [{:keys [n]}] ..) was refused by step-pred
+  (let [r (spec/check 'writ.spec-demo.inv-tick-destructured-spec {:seed 42 :adequacy false :kernel {}})]
+    (doseq [inv '[even-total counting]]
+      (let [s (summary r inv)]
+        (is (= :proved (:verdict s)) (pr-str s))
+        (is (= :kernel-checked (get-in s [:kernel :status])) (pr-str (:kernel s)))))
+    (testing "and one that is false is still refused"
+      (is (false? (:ok r)))
+      (is (contains? #{:not-inductive :violated} (:verdict (summary r 'positive))))
+      (is (not= :kernel-checked (get-in (summary r 'positive) [:kernel :status]))))))

@@ -1104,12 +1104,28 @@
         (count (second p))
         (symbol? p) (some-> (get (surface/one-line-helpers (ns-name *ns*)) p) first count)))
 
+(defn- plain-params
+  "fn form p with each destructuring parameter, (fn [[u os] v] ..), a name
+  of its own bound in a let around the body to what it destructures, (fn
+  [p__d0 v] (let [[u os] p__d0] ..)): a predicate is applied by putting
+  its arguments in place of its parameters.  p as it is when it has none,
+  or is no (fn [..] body)."
+  [p]
+  (if (and (seq? p) (= 'fn (first p)) (= 3 (count p)) (vector? (second p))
+           (not-any? #{'&} (second p))
+           (some #(or (vector? %) (map? %)) (second p)))
+    (let [ps (vec (map-indexed (fn [i x] (if (or (vector? x) (map? x)) (symbol (str "p__d" i)) x)) (second p)))
+          binds (vec (mapcat (fn [x y] (when (not= x y) [x y])) (second p) ps))]
+      (list 'fn ps (list 'let binds (nth p 2))))
+    p))
+
 (defn- step-pred
   "Predicate p of a step law, checked to take one of the counts ns of
   parameters (a fn of another namespace is taken at its word), and a
-  one-line spec fn inlined as its (fn [..] body); nil when it is neither."
+  one-line spec fn inlined as its (fn [..] body); nil when it is neither.
+  A destructuring parameter is bound in the body (plain-params)."
   [p ns]
-  (when (or (and (seq? p) (= 'fn (first p))) (symbol? p))
+  (when-let [p (when (or (and (seq? p) (= 'fn (first p))) (symbol? p)) (plain-params p))]
     (let [k (params-of-pred p)]
       (cond (and k (contains? ns k)) (if (symbol? p) (named-guard "" p k) p)
             (and (nil? k) (symbol? p)) p))))
