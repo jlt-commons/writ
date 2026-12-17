@@ -17,13 +17,16 @@
      CljM.assocC_appendE    k absent from c → assocC k v (appendE c x) = (assocC k v x) after c
      CljM.dissocC_absent    k absent from c → dissocC k c = some c
      CljM.dissocC_appendE   k absent from c → dissocC k (appendE c x) = (dissocC k x) after c
+     CljM.clen_keysC_dropK  clen (keysC (dropK k c)) = clen (dropK k c), and of valsC and
+                            entriesC: keys, vals and seq of a record count its entries
 
    Each is a kernel-checked theorem (writ.lean.core/theorem, no sorry, no axiom), by
    induction on the chain c, about the model's own ops: they hold for every c, so they say
    nothing the model does not. writ.lean.clj-model.split applies them where its reduction is
-   stuck on the rest (an `Eq.rec` the kernel checks), and refuses at once a law stuck there
-   any other way (`=`, `count`, `keys` of the whole record): those depend on the other
-   entries, and no lemma here speaks of them."
+   stuck on the rest (an `Eq.rec` the kernel checks), gives omega the count lemmas where a
+   branch compares counts of the rest and of its keys, values or entries, and refuses at once
+   a law stuck there any other way (`=` of the whole record, a set of its keys): those depend
+   on the other entries, and no lemma here speaks of them."
   (:require [writ.lean.clj-model :as m]
             [writ.lean.clj-model.lists :as lists]
             [writ.lean.env :as env]
@@ -52,6 +55,13 @@
           [(list 'all_goals (list 'simp_all unfolds))
            '(all_goals (try (rename_i q))) '(all_goals (try (cases q))) (list 'all_goals (list 'try (list 'simp_all unfolds)))
            '(all_goals (try (rename_i q))) '(all_goals (try (cases q))) (list 'all_goals (list 'simp_all unfolds))]))
+
+(defn- by-count
+  "Induction on the chain c, a case on each key comparison `(keq k k2)` dropK makes."
+  [f]
+  ['(induction c) (list 'all_goals (list 'simp ['CljM.dropK f 'CljM.clen])) '(rename_i k2 w t ih1 ih2 ih3)
+   '(cases hq (CljM.keq k k2)) (list 'all_goals (list 'simp_all ['CljM.dropK f 'CljM.clen]))
+   '(rename_i q) '(cases q) (list 'all_goals (list 'simp_all ['CljM.dropK f 'CljM.clen]))])
 
 (def lemma-forms
   "[name form] in dependency order."
@@ -83,12 +93,27 @@
    ['CljM.clen_ventry
     (thm 'CljM.clen_ventry '[k :- CljM.V, w :- CljM.V, t :- CljM.V]
          '(= Nat (CljM.clen (CljM.V.ventry k w t)) (+ 1 (CljM.clen t))) '[(rfl)])]
+   ['CljM.clen_vcons
+    (thm 'CljM.clen_vcons '[h :- CljM.V, t :- CljM.V]
+         '(= Nat (CljM.clen (CljM.V.vcons h t)) (+ 1 (CljM.clen t))) '[(rfl)])]
    ['CljM.find_dropK_self
     (thm 'CljM.find_dropK_self '[k :- CljM.V, c :- CljM.V]
          (list '= '(Option (Option CljM.V)) '(CljM.find k (CljM.dropK k c)) some-none)
          '[(induction c) (all_goals (simp [CljM.dropK CljM.find])) (rename_i k2 w t ih1 ih2 ih3)
            (cases hq (CljM.keq k k2)) (all_goals (simp_all [CljM.dropK CljM.find CljM.ob_none CljM.ob_some]))
            (rename_i q) (cases q) (all_goals (simp_all [CljM.dropK CljM.find CljM.ob_none CljM.ob_some]))])]
+   ['CljM.clen_keysC_dropK
+    (thm 'CljM.clen_keysC_dropK '[k :- CljM.V, c :- CljM.V]
+         '(= Nat (CljM.clen (CljM.keysC (CljM.dropK k c))) (CljM.clen (CljM.dropK k c)))
+         (by-count 'CljM.keysC))]
+   ['CljM.clen_valsC_dropK
+    (thm 'CljM.clen_valsC_dropK '[k :- CljM.V, c :- CljM.V]
+         '(= Nat (CljM.clen (CljM.valsC (CljM.dropK k c))) (CljM.clen (CljM.dropK k c)))
+         (by-count 'CljM.valsC))]
+   ['CljM.clen_entriesC_dropK
+    (thm 'CljM.clen_entriesC_dropK '[k :- CljM.V, c :- CljM.V]
+         '(= Nat (CljM.clen (CljM.entriesC (CljM.dropK k c))) (CljM.clen (CljM.dropK k c)))
+         (by-count 'CljM.entriesC))]
    ['CljM.find_dropK
     (thm 'CljM.find_dropK (into '[k :- CljM.V, j :- CljM.V, c :- CljM.V] absent)
          (list '= '(Option (Option CljM.V)) '(CljM.find k (CljM.dropK j c)) some-none)

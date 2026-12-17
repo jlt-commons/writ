@@ -259,3 +259,53 @@
                       'progress)]
       (is (= :proved (:verdict p)))
       (is (= :kernel-checked (get-in p [:kernel :status]))))))
+
+(def ^:private nine-opt
+  '{:a (Opt Int) :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int})
+
+(deftest an-absent-opt-key-of-a-record-crossing-by-its-value-codec-is-checked
+  ;; writ-c7d.72: a record of 9+ keys, or one inside a collection, crosses by its value codec,
+  ;; whose Opt fields are a match on an Option parameter: the split cases it
+  (doseq [[law prop] [['nine-opt-get (list 'forall ['m nine-opt 'x 'Int] '(= x (:a (assoc m :a x))))]
+                      ['nine-opt-other (list 'forall ['m nine-opt] '(= (:b m) (:b (assoc m :a 1))))]
+                      ['nine-opt-read (list 'forall ['m nine-opt] '(or (nil? (:a m)) (integer? (:a m))))]
+                      ['nine-opt-gone (list 'forall ['m nine-opt] '(not (contains? (dissoc m :a) :a)))]
+                      ['in-a-tuple '(forall [p (Tuple Int {:a (Opt Int) :b Int}), x Int]
+                                      (= x (:a (assoc (second p) :a x))))]
+                      ['in-a-vec '(forall [ms (Vec {:a (Opt Int) :b Int}), x Int]
+                                    (= x (:a (assoc (first ms) :a x))))]]]
+    (is (= :checked (kernel law prop)) (str law)))
+  (testing "but not one that holds only when the record lacks a key it does not name"
+    (doseq [[law prop] [['nine-opt-nil (list 'forall ['m nine-opt] '(nil? (:a m)))]
+                        ['nine-opt-c (list 'forall ['m nine-opt] '(nil? (:z (assoc m :a 1))))]
+                        ['nine-opt-count (list 'forall ['m nine-opt] '(= 9 (count (assoc m :a 1))))]]]
+      (is (= :not-checked (kernel law prop)) (str law)))))
+
+(deftest the-keys-and-vals-of-an-open-record-count-its-entries
+  ;; writ-c7d.73: keys, vals and seq of an open record have one element for each of its
+  ;; entries, the named ones and the others (writ.lean.clj-model.open, CljM.clen_keysC_dropK)
+  (doseq [[law prop] [['count-keys '(forall [m {:a Int :b Int}] (= (count m) (count (keys m))))]
+                      ['keys-vals '(forall [m {:a Int :b Int}] (= (count (keys m)) (count (vals m))))]
+                      ['count-seq '(forall [m {:a Int :b Int}] (= (count m) (count (seq m))))]
+                      ['keys-at-least '(forall [m {:a Int :b Int}] (<= 2 (count (keys m))))]
+                      ['keys-dissoc '(forall [m {:a Int :b Int}] (= (count (keys m)) (inc (count (keys (dissoc m :a))))))]
+                      ['opt-keys '(forall [m {:a (Opt Int) :b Int}] (= (count m) (count (keys m))))]
+                      ['nine-vals (list 'forall ['m nine-opt] '(= (count m) (count (vals m))))]]]
+    (is (= :checked (kernel law prop)) (str law)))
+  (testing "not one that holds only of some other entries, refused at once"
+    (doseq [[law prop] [['keys-two '(forall [m {:a Int :b Int}] (= 2 (count (keys m))))]
+                        ['keys-assoc-c '(forall [m {:a Int :b Int}] (= (count (keys m)) (count (keys (assoc m :c 5)))))]
+                        ['keys-no-c '(forall [m {:a Int :b Int}] (not (contains? (set (keys m)) :c)))]]]
+      (let [r (kl/check-law K law prop {} {:budget-ms 600000})]
+        (is (= :not-checked (:kernel r)) (str law))
+        (is (< (:ms r) 60000) (str law " took " (:ms r) " ms")))))
+  (testing "nor a set of its keys: the model makes no claim of one when two other keys are
+            ones whose hashed equality it does not decide (two doubles), so a law over it is
+            not true of the model for every record"
+    (kl/ensure-session!)
+    (let [ks '(CljM.V.vcons (CljM.V.vkw "a") (CljM.V.vcons (CljM.V.vkw "b") CljM.V.vnil))
+          set-of-keys (fn [r] (m/evaluate (list 'Option.bind (list 'CljM.openRec (m/encode {:a 1 :b 2}) ks (m/encode r))
+                                                '(fn [v :- CljM.V] (Option.bind (CljM.keys v) (fn [k :- CljM.V] (CljM.set k)))))))]
+      (is (= {:some #{:a :b 1.5}} (set-of-keys {1.5 :x})))
+      (is (nil? (set-of-keys {1.5 :x 2.5 :y}))))
+    (is (= :not-checked (kernel 'keys-has-a '(forall [m {:a Int :b Int}] (contains? (set (keys m)) :a)))))))
