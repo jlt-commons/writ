@@ -44,9 +44,9 @@
   state steps back to it), :meta :kind :lasso :reachable true.
 
   A spec with vars keeps them in its states, [step value vars] (writ.spec.action), set
-  before a step's code runs and read after it as the model checker's search does
-  (writ.spec.model-search); its action properties, [][A]_v, are searched, the other
-  temporal properties not yet.  Where the spec asks for a model check whose search saw
+  before a step's code or an event's guard and effect runs and read after it, as the
+  model checker's search does (writ.spec.model-search); a state predicate (fn [s v] ..)
+  reads the value and the vars, by name, as an invariant's does.  Where the spec asks for a model check whose search saw
   every reachable state, the search from an input is that search's graph from it
   (`shared-graph`), complete however many states it has, rather than one of its own cut
   at `max-states`."
@@ -117,6 +117,17 @@
     (:out p) (when-not (contains? (outs-of e) (:out p))
                [(str where " names " (:out p) ", which is no outcome in :out the graph reaches")])))
 
+(defn- pred-arity [f] (when (and (seq? f) (contains? '#{fn fn*} (first f)) (vector? (second f))) (count (second f))))
+
+(defn- state-preds
+  "The predicate forms, (fn ..), of property p's state predicates and its :within."
+  [p]
+  (let [{:keys [p q rs]} (:formula p)]
+    (for [x (cons (:within p) (cons q (cond-> (vec rs) p (conj p))))
+          node (tree-seq map? #(concat (:or %) (:and %) (keep % [:not :of])) x)
+          :when (and (map? node) (:pred node))]
+      (:pred node))))
+
 (defn errors
   "What is wrong with e's fairness and properties, as messages."
   [e]
@@ -135,12 +146,10 @@
                        (when (:via p) (action-errors e (str "temporal `" (:name p) "`'s :via") (:via p)))
                        (for [i (:invariants p) :when (not (some #(= i (:name %)) (:behaviour-invariants e)))]
                          (str "temporal `" (:name p) "`'s :invariant names `" i "`, which is no invariant of the spec"))
-                       (when (and (seq (:behaviour-vars e)) (not= :always-action (get-in p [:formula :kind])))
-                         [(str "temporal `" (:name p) "`: a spec with vars is built for an action property, (always-action ..), "
-                               "and not yet for this one")])
-                       (when (and (empty? (:behaviour-vars e)) (action/kind? (get-in p [:formula :kind]))
-                                  (action/reads-vars? (:formula p)))
-                         [(str "temporal `" (:name p) "` reads the vars, (fn [s s' v v'] ..) or a view (fn [s v] ..), "
+                       (when (and (empty? (:behaviour-vars e))
+                                  (or (and (action/kind? (get-in p [:formula :kind])) (action/reads-vars? (:formula p)))
+                                      (some #(= 2 (pred-arity %)) (state-preds p))))
+                         [(str "temporal `" (:name p) "` reads the vars, (fn [s s' v v'] ..) or (fn [s v] ..), "
                                "but the spec declares none")]))]
              msg)))))
 
@@ -209,7 +218,7 @@
                                                 []
                                                 (mapv (fn [{:keys [ps to]}]
                                                         (let [[s' [y vs]] to]
-                                                          (move-node (first k) {:ps (with-vars-at ps vs) :to (var-node s' y vs)})))
+                                                          (move-node (first k) {:ps ps :to (var-node s' y vs)})))
                                                       mv))]))
                    :start-ps start-ps}
             (:cap r) (assoc :open (:why r))))))))
@@ -326,7 +335,11 @@
     (:not p) (not (holds? spec-ns g (:not p) n))
     (:enabled p) (enabled? g (:enabled p) n)
     (:of p) (and (holds? spec-ns g (:of p) n) (holds? spec-ns g {:pred (:pred p)} n))
-    (:pred p) (boolean (try ((brun/pred-fn (symbol spec-ns) (:pred p)) (if (end-node? n) (nth n 2) v))
+    ;; a predicate of the value, or (fn [s v] ..) of the value and the vars
+    (:pred p) (boolean (try (let [f (brun/pred-fn (symbol spec-ns) (:pred p))]
+                              (if (= 2 (pred-arity (:pred p)))
+                                (f (action/value-of n) (action/vars-of n))
+                                (f (action/value-of n))))
                             (catch Throwable _ false)))
     (:step p) (and (not (end-node? n)) (= (:step p) s))
     (:out p) (and (end-node? n) (= (:out p) v))))

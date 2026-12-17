@@ -204,7 +204,8 @@
   ..], and the monitor of a pattern, if any: :p, :init-st, :advance (fn [st position]),
   :bad? and :end-bad? (fns of a monitor state), :pending? (a state whose open window a loop
   keeps open); :goal, :constraint, :max-steps, :max-states, :key and :graph? (see the
-  namespace doc).  Returns
+  namespace doc); :start-position (fn [step x]), the position a start is entered at
+  (default {:kind :step :step step :v x}).  Returns
 
     {:verdict :holds}
     {:verdict :violated :positions [..] :loop i? :deadlock s?}
@@ -222,7 +223,7 @@
         starts (or starts [[entry x]])
         ctx (assoc opts :key key :cap (or (:max-states opts) max-states))
         roots (for [[s x] starts
-                    :let [ps [{:kind :step :step s :v x}]
+                    :let [ps [(if-let [f (:start-position opts)] (f s x) {:kind :step :step s :v x})]
                           st (reduce #(adv ctx %1 %2) init-st ps)]]
                 [[s x st] ps])
         kept (filter #(kept? ctx (first %)) roots)

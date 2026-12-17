@@ -47,10 +47,10 @@
 (deftest a-spec-with-vars-is-built
   (let [e (get @spec/registry (symbol tally))]
     (is (= [] (lv/errors e)))
-    (testing "only for action properties"
-      (let [p (forms/parse-temporal 'ever '(eventually (fn [s] (zero? (:n s)))) [])]
-        (is (some #(re-find #"temporal `ever`: a spec with vars" %)
-                  (lv/errors (update e :behaviour-temporals conj p))))))
+    (testing "every temporal kind, a state predicate reading the vars or not (writ-c7d.24)"
+      (let [p (forms/parse-temporal 'ever '(eventually (fn [s] (zero? (:n s)))) [])
+            q (forms/parse-temporal 'zero '(eventually (fn [s v] (zero? (:total v)))) [])]
+        (is (= [] (lv/errors (update e :behaviour-temporals conj p q))))))
     (testing "an action property that reads the vars in a spec without them"
       (let [p (forms/parse-temporal 'rises '(always-action (fn [s t v w] true)) [])]
         (is (some #(re-find #"reads the vars" %)

@@ -237,10 +237,15 @@
                  (let [w (update w :trace conj {:par (mapv (fn [b] [{:kind :step :step b :v v}]) (rest nxt))})]
                    (mapcat #(go % v w true) (rest nxt)))
                  :else (go nxt v w false))))]
-     (let [w0 {:visits [] :seen [] :passed [] :trace []}]
+     (let [w0 {:visits [] :seen [] :passed [] :trace []}
+           refs (:vars m)
+           vs0 (when (seq refs) (mapv (fn [r] [r @@r]) refs))]
        (if (seq env)
-         ;; samples of the environment's choices, each run with its own seed
-         (vec (take max-runs (mapcat (fn [_] (go entry x (assoc w0 :rng (nd/rng (sample-seed x))) false))
+         ;; samples of the environment's choices, each run with its own seed, and each
+         ;; from the vars as they were when the walk began, not as the run before left them
+         (vec (take max-runs (mapcat (fn [_]
+                                       (doseq [[r v] vs0] (vars/set-var! r v))
+                                       (doall (go entry x (assoc w0 :rng (nd/rng (sample-seed x))) false)))
                                      (range env-samples))))
          (vec (take max-runs (go entry x w0 false))))))))
 
@@ -424,6 +429,55 @@
       :stuck
       (vec (concat (when (vector? code) code) evs)))))
 
+(defn with-vars-on
+  "Position p with the vars vs ({:name value}) on it by symbol, as a trace's states carry
+  them."
+  [p vs]
+  (into p (for [[k v] vs] [(symbol (name k)) v])))
+
+(defn- var-along
+  "The move from a position out to nxt with value v and vars vs, the vars on each position."
+  [out nxt v vs]
+  (let [on #(with-vars-on % vs)]
+    (cond (keyword? nxt) {:ps [(on out) (on {:kind :end :out nxt :v v})] :to [nxt [v vs]]}
+          (seq? nxt) (throw (ex-info "steps run at once, which the model checker does not take"
+                                     {:writ.spec.env-run/open true}))
+          :else {:ps [(on out) (on {:kind :step :step nxt :v v})] :to [nxt [v vs]]})))
+
+(defn- var-code-move
+  "The move of step s's code from value x, the vars vs set as it runs: a move, :stuck, or
+  nil for a wait step."
+  [{:keys [steps waits]} refs depth s x vs]
+  (when-not (contains? waits s)
+    (let [st (get steps s)
+          [r vs'] (if (seq refs)
+                    (vars/with-vars* (mapv (fn [r] [r (get vs (keyword (name (symbol r))))]) refs)
+                                     (fn [] (let [r (take-step st x depth)] [r (vars/values-of refs)])))
+                    [(take-step st x depth) vs])]
+      (cond (map? r) (throw (ex-info (str "a nested spec's run was cut off at " depth " steps")
+                                     {:writ.spec.env-run/open true}))
+            (nil? (first r)) :stuck
+            :else (let [[o v] r]
+                    (var-along {:kind :outcome :step s :outcome o :v v} (get-in st [:edges o]) v vs'))))))
+
+(defn var-moves
+  "The moves of machine m from step s on [x vs], x the value and vs the vars ({:name
+  value}) refs hold: the step's code, when it has some, and every event enabled there, each
+  run with the vars set to vs and read after it (an event's guard reads them, its :by may
+  update them), each {:ps positions :to [step [value vars]]}, the positions' :v the value
+  alone; :stuck when the code's result is in none of its outcomes and nothing else is
+  enabled; none from an outcome in :out, where a run ends."
+  [m refs depth s [x vs]]
+  (if (keyword? s)
+    []
+    (let [code (var-code-move m refs depth s x vs)
+          evs (for [{:keys [event to value] p :with vs' :vars} (env-run/enabled (get (:env m) s) x refs vs)]
+                (var-along (cond-> {:kind :outcome :step s :outcome event :env true :v value} p (assoc :with p))
+                           to value vs'))]
+      (if (and (= :stuck code) (empty? evs))
+        :stuck
+        (vec (concat (when (map? code) [code]) evs))))))
+
 (declare env-search*)
 
 (def ^:private searched-already
@@ -436,7 +490,7 @@
   reaches, for pattern p (nil: a deadlock), or a state goal holds of."
   ([spec-ns x depth p fs] (env-search spec-ns x depth p fs nil nil))
   ([spec-ns x depth p fs goal-key goal]
-   (let [k [spec-ns x depth p fs goal-key]]
+   (let [k [spec-ns x depth p fs goal-key (some-> (get @registry (symbol spec-ns)) vars/refs-of vars/values-of)]]
      (or (get @searched-already k)
          (let [r (env-search* spec-ns x depth p fs goal)]
            (when (< (count @searched-already) 4096) (swap! searched-already assoc k r))
@@ -447,7 +501,15 @@
   (let [m (reduce (fn [m [s f]] (assoc-in m [:steps (symbol s) :run] f))
                   (machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{}) fs)]
     (if (seq (:vars m))
-      {:verdict :open :why "the spec has vars, which the search does not keep in its states"}
+      ;; a state is [step [value vars]], the vars as the law set them to start with
+      (let [refs (:vars m)
+            vs0 (vars/values-of refs)]
+        (env-run/search {:entry (:entry m) :x [x vs0] :p p
+                         :goal (when goal (fn [s [y _] ms] (goal s y ms)))
+                         :start-position (fn [s [y vs]] (with-vars-on {:kind :step :step s :v y} vs))
+                         :moves #(var-moves m refs depth %1 %2)
+                         :wait? #(contains? (:waits m) %)
+                         :pred #(try ((pred-fn (symbol spec-ns) %1) %2) (catch Throwable _ false))}))
       (env-run/search {:entry (:entry m) :x x :p p :goal goal
                        :moves #(env-moves m depth %1 %2)
                        :wait? #(contains? (:waits m) %)
