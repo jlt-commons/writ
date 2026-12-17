@@ -551,10 +551,12 @@
 
 (defn synthesis-text
   "What the search for a rank (writ.spec.rank-search) found, as the report says it."
-  [{:keys [rank via none states]}]
+  [{:keys [rank via none states enable-rank enable-via]}]
   (if rank
     (str "a rank was found over the " states " states searched, and is proved as any :rank is;"
-         " paste it as :rank " (pr-str rank) (when via (str " :via " (pr-str via))))
+         " paste it as :rank " (pr-str rank) (when via (str " :via " (pr-str via)))
+         (when enable-rank (str " :enable-rank " (pr-str enable-rank)))
+         (when enable-via (str " :enable-via " (pr-str enable-via))))
     (str "no rank found: " none)))
 
 (defn- verdict-text [{:keys [property formula verdict fairness obligations reasons kernel routing synthesized]}]

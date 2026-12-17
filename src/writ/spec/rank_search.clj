@@ -15,14 +15,23 @@
                 it or of the vars, the count of a collection field: a rank over every value
                 of the position's type, which the obligations range over, not just the
                 values the search reached
+    table       else a lookup of the distance by the value, or by one field of it, 0 for
+                the values the search did not reach: the obligations decide those
+    zero        under SF1, rank 0: only A's steps reach the goal
 
   A candidate is kept when it is a natural number at each state of R ∧ ¬Q reached, no
   transition from one raises it while it stays in R short of Q, each step of A lowers it,
   and A is enabled there; the first kept is the property's :rank, as a map of positions to
-  predicates, `{step (fn [s] ..)}`, which the check then proves.  The distance alone is
-  never put forward: a table of the values reached says nothing of the others the
-  obligations range over.  A property that assumes several fairness and names none with
-  :via is tried with each as A; the rank found names it as :via."
+  predicates, `{step (fn [s] ..)}`, which the check then proves.  The distance as a table
+  of whole states is never put forward: a value with more entries than the search's would
+  read 0.  A property that assumes several fairness and names none with :via is tried
+  with each as A; the rank found names it as :via.
+
+  As the ranking proof does: states at a first wait step A does not leave (one no
+  transition enters) need no rank, as the run gets past them under the fairness that
+  leaves them (writ-c7d.58); and where A is strongly fair but not enabled at every state,
+  SF1 (writ-c7d.25) needs a lead rank too, the distance by another fair action's steps
+  to a state where A moves, found as above and named :enable-rank and :enable-via."
   (:require [clojure.string :as str]))
 
 ;; --- the inputs --------------------------------------------------------------------------------
@@ -129,6 +138,27 @@
                                 (apply = up) (if (zero? (first up)) form (list '+ form (first up))))))))
                   (measures ns)))))
 
+(defn- table
+  "A form of s that is d at each node of ns (the nodes at a position short of the goal),
+  as a lookup, 0 elsewhere: of the value when it is no map, else of one of its fields
+  (its value at a node fixes d there), keyed by a field so that a value with more
+  entries than the search's reads the same; nil when none does."
+  [ns d]
+  (let [vs (map (act 'value-of) ns)
+        keyed (fn [kf form]
+                (let [by (group-by kf ns)]
+                  (when (and (every? (fn [[k g]] (and (not (coll? k)) (apply = (map d g)))) by)
+                             (every? integer? (map d ns)))
+                    (list 'get (list 'quote (into (sorted-map-by #(compare (pr-str %1) (pr-str %2)))
+                                                  (for [[k g] by] [k (d (first g))])))
+                          form 0))))]
+    (when (seq ns)
+      (if (some map? vs)
+        (when (every? map? vs)
+          (some (fn [k] (when (every? #(contains? % k) vs) (keyed #(get ((act 'value-of) %) k) (list k 's))))
+                (sort-by str (filter keyword? (keys (first vs))))))
+        (keyed (act 'value-of) 's)))))
+
 (defn- rank-fn [body]
   (let [vars? (boolean (some #{'v} (tree-seq coll? seq body)))
         s? (boolean (some #{'s} (tree-seq coll? seq body)))]
@@ -156,23 +186,50 @@
             (and (fair? label) (not (< k' k))) (str "a fair step from " (pr-str n) " does not lower it")
             (> k' k) (str "a step from " (pr-str n) " raises it")))))
 
+(defn- moves? [g fair? n] (some #(and (fair? (:label %)) (not= n (:to %))) (get (:succ g) n)))
+
 (defn- node-problem
-  "Why node n of g breaks rank m, or nil."
-  [g {:keys [in? goal? fair?] :as ctx} m n]
-  (when (and (in? n) (not (goal? n)))
+  "Why node n of g breaks rank m, or nil.  A node at an entry position (skip?) needs none;
+  under SF1 (lead?) the fair action need not move from every node, the lead rank's
+  check sees to its enabling."
+  [g {:keys [in? goal? fair? skip? lead?] :as ctx} m n]
+  (when (and (in? n) (not (goal? n)) (not ((or skip? (constantly false)) n)))
     (let [k (m n)
           es (get (:succ g) n)]
       (cond
         (not (nat? k)) (str "the rank at " (pr-str n) " is " (pr-str k) ", no natural number")
-        (not-any? #(and (fair? (:label %)) (not= n (:to %))) es) (str "no fair step moves from " (pr-str n))
+        (and (not lead?) (not (moves? g fair? n))) (str "no fair step moves from " (pr-str n))
         :else (some #(move-problem ctx m n k %) es)))))
+
+(defn- lead-problem
+  "Why lead rank l (SF1's second, a map of positions to fn forms) does not bring the fair
+  action's enabling around over g, the lead action w?, or nil: at each node of R ∧ ¬Q past
+  the entry, l is a natural number; where it is 0 the fair action moves; elsewhere a step
+  of w moves, no step into R ∧ ¬Q raises l and one of w lowers it."
+  [spec-ns g {:keys [open? fair?]} w? l]
+  (let [lv #(rank-of spec-ns l %)]
+    (some (fn [n]
+            (when (open? n)
+              (let [k (lv n)]
+                (cond
+                  (not (nat? k)) (str "the lead rank at " (pr-str n) " is " (pr-str k))
+                  (zero? k) (when-not (moves? g fair? n) (str "the fair action does not move from " (pr-str n) ", where the lead rank is 0"))
+                  (not (moves? g w? n)) (str "no lead step moves from " (pr-str n))
+                  :else (some (fn [{:keys [to label]}]
+                                (when (and (open? to) (not= to n))
+                                  (let [k' (lv to)]
+                                    (cond (not (nat? k')) (str "the lead rank at " (pr-str to) " is " (pr-str k'))
+                                          (and (w? label) (not (< k' k))) (str "a lead step from " (pr-str n) " does not lower it")
+                                          (> k' k) (str "a step from " (pr-str n) " raises the lead rank")))))
+                              (get (:succ g) n))))))
+          (:order g))))
 
 (defn- problem
   "Why rank r does not prove the property over g (its region in?, goal goal? and fair action
   fair? given), or nil."
   [spec-ns g ctx r]
   (let [m #(rank-of spec-ns r %)]
-    (some #(node-problem g ctx m %) (:order g))))
+    (or (:entry-problem ctx) (some #(node-problem g ctx m %) (:order g)))))
 
 ;; --- the search ----------------------------------------------------------------------------------
 
@@ -201,24 +258,67 @@
                                  invs))
         in? (fn [n] (and (in-invs? n) (or (nil? region) (holds? region n))))
         fair? #((lv 'takes?) (:action A) %)
-        ctx {:in? in? :goal? goal? :fair? fair?}
-        open (filter #(and (in? %) (not (goal? %))) (:order g))
-        dists [(distances g goal? fair?) (distances g goal? (constantly true))]
         ps ((requiring-resolve 'writ.spec.liveness-rank/positions) e)
+        ;; a first wait step A does not leave: the rank runs past it (writ-c7d.58), as the
+        ;; ranking proof's entry route has it
+        ts ((requiring-resolve 'writ.spec.behaviour-induction/transitions)
+            (assoc ((requiring-resolve 'writ.spec.behaviour/law-ctx) e) :spec-ns spec-ns))
+        route ((requiring-resolve 'writ.spec.liveness-rank/entry-route) e p A ps ts)
+        entry (if (:why route) #{} (set (:entry route)))
+        skip? #(contains? entry (position %))
+        open (filter #(and (in? %) (not (goal? %)) (not (skip? %))) (:order g))
+        open? (set open)
+        ;; SF1 when A is strong and does not move from every node short of the goal
+        lead? (and (= :strong (:kind A)) (some #(not (moves? g fair? %)) open))
+        ctx {:in? in? :goal? goal? :fair? fair? :skip? skip? :lead? lead? :open? open?
+             :entry-problem (when (and (= :leads-to (:kind f)) (seq entry))
+                              (some #(when (and (skip? %) (holds? (:p f) %) (not (goal? %)))
+                                       (str "P holds short of Q at " (pr-str %) ", which no transition enters"))
+                                    (:order g)))}
+        dists [(distances g goal? fair?) (distances g goal? (constantly true))]
+        by-pos (group-by position open)
+        fitted (fn [pos d] (or (fit (get by-pos pos) d) (table (get by-pos pos) d)))
+        as-rank (fn [forms] (into (sorted-map-by #(compare (str %1) (str %2)))
+                                  (for [[pos body] forms] [pos (rank-fn body)])))
         cands (distinct
-                (for [d dists
-                      :when (every? #(contains? d %) open)
-                      :let [by-pos (group-by position open)
-                            forms (into {} (for [pos ps] [pos (fit (get by-pos pos) d)]))]
-                      :when (every? some? (vals forms))]
-                  (into (sorted-map-by #(compare (str %1) (str %2)))
-                        (for [[pos body] forms] [pos (rank-fn body)]))))
-        tried (atom [])]
-    (if-let [r (first (filter (fn [r] (let [why (problem spec-ns g ctx r)]
-                                        (when why (swap! tried conj why))
-                                        (nil? why)))
-                              cands))]
-      {:rank r}
+                (concat
+                  (for [d dists
+                        :when (every? #(contains? d %) open)
+                        :let [forms (into {} (for [pos ps] [pos (fitted pos d)]))]
+                        :when (every? some? (vals forms))]
+                    (as-rank forms))
+                  ;; rank 0: only the fair action's steps reach the goal, as SF1 often has it
+                  (when lead? [(as-rank (zipmap ps (repeat 0)))])))
+        ;; SF1's lead: a rank that the lead action's steps lower until A moves
+        leads (when lead?
+                (let [F0 (:F0 route)
+                      Ws (if (:enable-via p)
+                           (filter #(= (:enable-via p) (:action %)) ((lv 'fairness) e p))
+                           (remove #(or (= (:action %) (:action A)) (= (:action %) (:action F0))) ((lv 'fairness) e p)))]
+                  (for [W Ws
+                        :let [w? #((lv 'takes?) (:action W) %)
+                              d (distances g #(and (open? %) (moves? g fair? %)) w?)]
+                        :when (every? #(contains? d %) open)
+                        :let [forms (into {} (for [pos ps] [pos (fitted pos d)]))]
+                        :when (every? some? (vals forms))]
+                    [W w? (as-rank forms)])))
+        tried (atom [])
+        lead-ok (when lead?
+                  (or (first (filter (fn [[_ w? l]] (let [why (lead-problem spec-ns g ctx w? l)]
+                                                      (when why (swap! tried conj why))
+                                                      (nil? why)))
+                                     leads))
+                      (do (when (empty? leads)
+                            (swap! tried conj (str (pr-str (:form A)) " is strongly fair but not enabled at every state short of the goal,"
+                                                   " and no other fair action's steps fit a lead rank to where it is")))
+                          nil)))]
+    (if-let [r (and (or (not lead?) lead-ok)
+                    (first (filter (fn [r] (let [why (problem spec-ns g ctx r)]
+                                             (when why (swap! tried conj why))
+                                             (nil? why)))
+                                   cands)))]
+      (cond-> {:rank r}
+        lead-ok (assoc :enable-rank (nth lead-ok 2) :enable-via (:form (first lead-ok))))
       {:tried (if (seq @tried)
                 @tried
                 [(if (seq (remove #(every? (fn [d] (contains? d %)) dists) open))
@@ -239,7 +339,9 @@
             rs (for [A As] [A (with-action spec-ns e p g A)])]
         (if-let [[A r] (first (filter (comp :rank second) rs))]
           (cond-> {:rank (:rank r) :states (count (:order g))}
-            (and (:via A) (not (:via p))) (assoc :via (:via A)))
+            (and (:via A) (not (:via p))) (assoc :via (:via A))
+            (:enable-rank r) (assoc :enable-rank (:enable-rank r))
+            (and (:enable-via r) (not (:enable-via p))) (assoc :enable-via (:enable-via r)))
           {:none (str "no candidate rank holds over the " (count (:order g)) " states searched: "
                       (str/join "; " (distinct (mapcat (comp #(take 1 %) :tried second) rs))))})))))
 
@@ -255,5 +357,7 @@
                                           (catch Throwable t {:none (str "the search failed: " (ex-message t))}))]
                                (cond-> (assoc p :synthesized r)
                                  (:rank r) (assoc :rank (:rank r))
-                                 (:via r) (assoc :via ((lv-forms 'parse-action) (:via r)))))))
+                                 (:via r) (assoc :via ((lv-forms 'parse-action) (:via r)))
+                                 (:enable-rank r) (assoc :enable-rank (:enable-rank r))
+                                 (:enable-via r) (assoc :enable-via ((lv-forms 'parse-action) (:enable-via r)))))))
                          ps))))
