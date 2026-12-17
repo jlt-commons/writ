@@ -92,7 +92,7 @@
 (deftest the-declarations-are-checked
   (is (re-find #"`vars`: `nope` is no var of writ.spec-demo.drawer"
                (str (static-error (apply load-spec (conj drawer-forms '(vars {cash Int, sales Nat, nope Int})))))))
-  (is (re-find #"`vars`: `classify` holds no atom, ref or volatile"
+  (is (re-find #"`vars`: `classify` holds no atom, ref, volatile or agent"
                (str (static-error (apply load-spec (conj drawer-forms '(vars {cash Int, sales Nat, classify Int})))))))
   (is (re-find #"`vars`: `cash` holds \d+, which is not of its shape String"
                (str (static-error (apply load-spec (conj drawer-forms '(vars {cash String, sales Nat})))))))

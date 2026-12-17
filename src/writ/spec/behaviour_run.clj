@@ -122,21 +122,30 @@
   the first to finish among the steps an `any` starts."
   64)
 
+(def ^:dynamic *vars*
+  "While a walk runs, the references of its spec's vars: each step's :seen entry then keeps
+  their values as it was entered and as it left them."
+  nil)
+
 (defn- run-step
   "Run state w (a walk so far) after step s, of machine steps, runs on
   x: [w' o v], o nil when its result is in none of its outcomes, or [w'
   :cut-off] when a nested spec's run was cut off.  The step is entered
-  in w's :trace unless entered? says it already was."
+  in w's :trace unless entered? says it already was.  Its :seen entry is
+  [s x result], and, where the spec has vars, the vars as it was entered
+  and as it left them."
   [steps w s x depth entered?]
   (let [st (get steps s)
+        pre (when (seq *vars*) (vars/values-of *vars*))
         r (take-step st x depth)
+        seen (fn [res] (if pre [s x res pre (vars/values-of *vars*)] [s x res]))
         w (cond-> w (not entered?) (update :trace conj {:kind :step :step s :v x}))]
     (if (map? r)
-      [(-> w (update :seen conj [s x nil]) (assoc :cut-off (:cut-off r))) :cut-off]
+      [(-> w (update :seen conj (seen nil)) (assoc :cut-off (:cut-off r))) :cut-off]
       (let [[o v res] r]
         [(cond-> (-> w
                      (update :visits conj [s o])
-                     (update :seen conj [s x (if (map? (:run st)) r res)])
+                     (update :seen conj (seen (if (map? (:run st)) r res)))
                      (update :passed conj v))
            o (update :trace conj {:kind :outcome :step s :outcome o :v v}))
          o v]))))
@@ -191,6 +200,8 @@
   [refs]
   (filter #(and (vars/agent-var? %) (seq (:pending (vars/state-of %)))) refs))
 
+(declare walks*)
+
 (defn walks
   "The runs of machine m from x, each of at most depth steps: one, or
   one per choice of the first to finish where an `any` starts steps at
@@ -205,6 +216,11 @@
   run in (interleavings)."
   ([m x] (walks m x default-depth))
   ([{:keys [entry steps env waits] :as m} x depth]
+   (binding [*vars* (:vars m)]
+     (walks* m x depth))))
+
+(defn- walks*
+  [{:keys [entry steps env waits] :as m} x depth]
    (letfn [(go [s x w entered?]
              (if-let [gs (get env s)]
                ;; the step or an event: one enabled action, chosen as quint's simulator does
@@ -263,7 +279,7 @@
                                          (vars/set-var! r v))
                                        (doall (go entry x (assoc w0 :rng (nd/rng (sample-seed x))) false)))
                                      (range env-samples))))
-         (vec (take max-runs (go entry x w0 false))))))))
+         (vec (take max-runs (go entry x w0 false)))))))
 
 (defn walk
   "A run of machine m from x of at most depth steps (walks): the first,
@@ -336,12 +352,16 @@
 (defn visits-meet?
   "In a law: does every visit of step s, run as f (or as it is, for nil),
   on the run of spec-ns's graph from x meet check, a fn of the step's
-  input and its result?  A run cut off before it ends throws, as for
-  visits-tagged?."
+  input and its result, and, where the spec has vars, of the vars as the
+  step was entered and as it left them?  A run cut off before it ends
+  throws, as for visits-tagged?."
   [spec-ns s f x depth check]
   (let [s (symbol s)
         ws (visits spec-ns s f x depth)
-        ok? (every? (fn [w] (every? (fn [[s' in r]] (or (not= s s') (check in r))) (:seen w))) ws)]
+        ok? (every? (fn [w] (every? (fn [[s' in r pre post :as seen]]
+                                      (or (not= s s') (if (< 3 (count seen)) (check in r pre post) (check in r))))
+                                    (:seen w)))
+                    ws)]
     (if-let [w (and ok? (first (filter :cut-off ws)))]
       (throw (ex-info (cut-off-message x depth (:cut-off w)) {:writ/cut-off true}))
       ok?)))

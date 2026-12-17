@@ -1118,12 +1118,12 @@
   (let [where (str "`" (name k) " " step "`")
         one (fn [x] (case k
                       :ensures (step-pred x #{2 4})
-                      :when (step-pred x #{1 2})
+                      :when (step-pred x #{1 2 3 4})
                       :changes (when (frame-keys? x) x)
                       :at (step-pred x #{1 2})))
         what (case k
                :ensures " takes a relation of the step's input and result, (fn [s s'] test), or with the spec's vars before and after it, (fn [s s' v v'] test), or a map of outcomes to them, {:found (fn [s s'] ...)}"
-               :when " takes a map of outcomes to guards, each of the step's input, (fn [s] test), or of its input and result, (fn [s s'] test): {:authorized (fn [s] ...)}"
+               :when " takes a map of outcomes to guards, each of the step's input, (fn [s] test), or of its input and result, (fn [s s'] test), or with the spec's vars as the step is entered, (fn [s s' v] test), and as it leaves them, (fn [s s' v v'] test): {:authorized (fn [s] ...)}"
                :changes " takes the keys the step may change, [:profile :error], and the vars it may update, or a map of outcomes to them, {:found [:profile]}"
                :at " takes a predicate of the value entering the step, (fn [s] test), or of it and the spec's vars, (fn [s v] test)")
         bad! #(fail! where what ", had " (pr-str v))]

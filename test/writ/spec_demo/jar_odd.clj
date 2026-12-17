@@ -24,3 +24,20 @@
 (defn via-helper [n] (tip n) @seen)
 
 (defn tip-then-helper-peeks [n] (send jar + n) (peeks))
+
+;; steps over {:n Nat}, for the static checks over an agent's uses
+
+(defn tip-step [{:keys [n] :as m}] (send jar + n) [:ok m])
+
+(defn peek-step [{:keys [n] :as m}] [:ok (assoc m :n (+ n @jar))])
+
+(defn peek-after [{:keys [n] :as m}] (send jar + n) [:ok (assoc m :low (< @jar 3))])
+
+(defn subtract [{:keys [n] :as m}] (send jar - n) [:ok m])
+
+(defn- nosy
+  "An action that reads `seen`, which a step may change at once with it."
+  [x n]
+  (+ x n @seen))
+
+(defn send-nosy [{:keys [n] :as m}] (send jar nosy n) [:ok m])

@@ -323,12 +323,15 @@
   [e]
   (when (empty? (declared e))
     (for [{:keys [kind all by] st :step} (:behaviour-step-laws e)
-          :let [n ({:ensures 4 :at 2} kind)]
-          :when n
+          :let [ns ({:ensures #{4} :at #{2} :when #{3 4}} kind)]
+          :when ns
           p (if by (vals by) [all])
-          :when (and (seq? p) (= 'fn (first p)) (= n (count (second p))))]
+          :when (and (seq? p) (= 'fn (first p)) (contains? ns (count (second p))))]
       (str "`" (name kind) " " (if (= :all st) "" st) "` takes "
-           (if (= :at kind) "(fn [s v] ...), the vars" "(fn [s s' v v'] ...), the vars before and after")
+           (case kind
+             :at "(fn [s v] ...), the vars"
+             :ensures "(fn [s s' v v'] ...), the vars before and after"
+             :when (if (= 3 (count (second p))) "(fn [s s' v] ...), the vars" "(fn [s s' v v'] ...), the vars before and after"))
            " as well, but the spec declares no `vars`; give them, or say it of the values alone"))))
 
 (defn- branches
@@ -466,6 +469,30 @@
   [log logs]
   (for [[op k a n] (ops-in log logs) :when (= :send op)] [k a n]))
 
+(defn own-updates
+  "The vars step of e updates (or sends to) in its own code: through the fns it calls but
+  not through the steps of the graph it calls, whose updates are theirs.  For a step that
+  calls the next itself, these are the updates before (or around) the hand-off; with none,
+  the vars it hands on are those it was entered with."
+  [e step]
+  (let [refs (refs-of e)]
+    (if (empty? refs)
+      #{}
+      (let [logs (logs-fn refs)
+            steps (set (mapcat #(step-roots e %) (bgraph/step-fns e)))
+            own (set (step-roots e step))
+            key->sym (into {} (for [[v {:keys [key]}] refs] [key (symbol (str (:name (meta v))))]))]
+        (letfn [(walk [log seen]
+                  (mapcat (fn [[op x]]
+                            (case op
+                              (:update :send) [x]
+                              :call (when-not (or (contains? seen x) (and (contains? steps x) (not (contains? own x))))
+                                      (walk (logs x) (conj seen x)))
+                              :alt (mapcat #(walk % seen) x)
+                              nil))
+                          log))]
+          (set (map key->sym (walk (mapv (fn [r] [:call r]) own) #{}))))))))
+
 (defn agent-use-errors
   "What is wrong with how e's code uses its agent vars: a step that is not atomic over one
   (it reads it twice, or after sending to it: writ.lean.clj-model.state/agent-problem), a
@@ -597,10 +624,11 @@
 
 (defn law-with-vars
   "law ranging over e's vars too, set before it runs: a guard law as it is, a law over
-  runs from :in (:from-init) with the vars where the program's runs start them."
+  runs from :in (:from-init, or :walked) with the vars where the program's runs start them."
   [e law]
   (cond (:guard-law law) law
-        (:from-init law) (update law :prop #(with-init-vars e %))
+        ;; a walked law is over runs from :in too
+        (or (:from-init law) (:walked law)) (update law :prop #(with-init-vars e %))
         :else (update law :prop #(with-vars e %))))
 (defn var-frame-test
   "The test that every var of e a frame's ks leaves out is as it was."
@@ -622,12 +650,13 @@
       (list 'fn [x v 'vars__pre 'vars__post] (if vt (list 'and b vt) b)))))
 
 (defn var-item?
-  "Does step law item it read the vars of e: an ensures of four arguments, an at of two,
-  or a frame of a spec with vars?"
+  "Does step law item it read the vars of e: an ensures of four arguments, an at of two, a
+  guard (`when`, or a clause of it) of three or four, or a frame of a spec with vars?"
   [e it]
   (let [n #(when (and (seq? %) (= 'fn (first %))) (count (second %)))]
     (boolean (case (:kind it)
                :ensures (= 4 (n (:pred it)))
+               (:when :when-clause) (contains? #{3 4} (n (:pred it)))
                :at (some #(= 2 (n %)) (:preds it))
                :changes (seq (declared e))
                false))))
