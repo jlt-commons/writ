@@ -774,7 +774,10 @@
         ;; inconclusive (its hypothesis never met, say), is no verdict
         cx? #(and (= :failed (status-of %)) (seq (:counterexample %)))
         failed (filter cx? rs)
-        undecided (remove #(or (cx? %) (contains? #{:proved :tested} (status-of %))) rs)
+        ;; an obligation no trial met the hypothesis of (:vacuous-ok) was tested on
+        ;; nothing: decided only when the prover or the kernel proved it
+        unmet? #(and (= :tested (status-of %)) (:unreachable-path %) (not (kernel-checked? %)))
+        undecided (remove #(or (cx? %) (and (contains? #{:proved :tested} (status-of %)) (not (unmet? %)))) rs)
         verdict (cond (= :failed (status-of runs)) :violated
                       (seq failed) :not-inductive
                       (or (seq unstated) (seq undecided) (seq (:unproved basis))) :unproved
@@ -783,7 +786,8 @@
                            (empty? (:capped basis))) :proved
                       :else :tested)
         unstated (-> unstated
-                     (into (for [r undecided] (str (:law r) " is not decided")))
+                     (into (for [r undecided] (str (:law r) " is not decided"
+                                                   (when (unmet? r) ": no trial met its hypothesis, and it is not proved"))))
                      (into (:unproved basis)))
         kernel (when (:kernel opts)
                  (cond (seq unstated) {:status :not-checked :reason (first unstated)}
