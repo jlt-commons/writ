@@ -980,6 +980,21 @@
   "`form` with free occurrences of symbol `x` replaced by `e`."
   l/subst-var)
 
+(defn plain-params
+  "fn form p with each destructuring parameter, (fn [[u os] v] ..), a name
+  of its own bound in a let around the body to what it destructures, (fn
+  [p__d0 v] (let [[u os] p__d0] ..)): a predicate is applied by putting
+  its arguments in place of its parameters.  p as it is when it has none,
+  or is no (fn [..] body)."
+  [p]
+  (if (and (seq? p) (= 'fn (first p)) (= 3 (count p)) (vector? (second p))
+           (not-any? #{'&} (second p))
+           (some #(or (vector? %) (map? %)) (second p)))
+    (let [ps (vec (map-indexed (fn [i x] (if (or (vector? x) (map? x)) (symbol (str "p__d" i)) x)) (second p)))
+          binds (vec (mapcat (fn [x y] (when (not= x y) [x y])) (second p) ps))]
+      (list 'fn ps (list 'let binds (nth p 2))))
+    p))
+
 (defn guard-of
   "An edge's guard, (fn [state arg ...] test), as its test of the call's
   own arguments: each parameter replaced, all at once, by what the call

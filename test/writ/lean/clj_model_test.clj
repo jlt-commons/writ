@@ -67,6 +67,19 @@
                         ["CljM.disj1" disj [#{1 2 :a} :a]] ["CljM.disj1" disj [nil 1]]]]
       (is (m/agree? (apply m/evaluate-op k args) #(apply f args)) k))))
 
+(deftest mod-and-rem-agree-with-jolt
+  (testing "mod takes the divisor's sign, rem the dividend's, exact past long range"
+    (doseq [i [7 -7 0 1 -1 9 Long/MAX_VALUE Long/MIN_VALUE 9223372036854775808N]
+            j [2 -2 3 -3 1 -1 7 Long/MAX_VALUE Long/MIN_VALUE]
+            [k f] [["CljM.mod" mod] ["CljM.rem" rem]]]
+      (is (m/strict= (f i j) (run-op k i j)) (str k " " i " " j))))
+  (testing "a zero divisor and a double are no claim"
+    (doseq [k ["CljM.mod" "CljM.rem"]]
+      (is (= :none (run-op k 7 0)))
+      (is (= :none (run-op k 7.5 2)))
+      (is (= :none (run-op k 7 2.0)))
+      (is (= :none (run-op k nil 2))))))
+
 (deftest kernel-spot-checks
   (testing "the kernel proves the same answers by rfl"
     (is (proves? '(= (Option CljM.V) (CljM.add (CljM.V.vlong 2) (CljM.V.vlong 3)) (Option.some (CljM.V.vlong 5))) '[(rfl)]))

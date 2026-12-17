@@ -2,7 +2,7 @@
   "Paired Init-only omega scripts: test/lean/omega_conformance.lean.
 
   Ported from Ansatz's test/ansatz/omega_conformance_test.clj (Apache 2.0). See NOTICE."
-  (:require [clojure.test :refer [deftest]]
+  (:require [clojure.test :refer [deftest is]]
             [writ.lean.core]
             [writ.lean.conformance-support :as cs]))
 
@@ -124,3 +124,22 @@
     (doseq [[nm result] results :when (not= :ok result)]
       (println nm "-" (subs result 0 (min 300 (count result)))))
     (cs/check-suite "omega" results known-gaps)))
+
+(def ^:private emod-int '(HAdd.hAdd Int Int Int (instHAdd Int Int.instAdd) x 2))
+
+(deftest bare-int-emod
+  ;; the Clojure model's even?/odd?/mod spell the remainder `Int.emod a b`, not `a % b`
+  (let [r (into {} (cs/run-suite 'writ.lean.omega-conformance-test []
+                                 [['em1 '[x :- Int, h :- (= Int (Int.emod x 2) 0)]
+                                   (list '= 'Int (list 'Int.emod emod-int 2) 0) '[(omega)]]
+                                  ['em2 '[x :- Int, h :- (= Int (Int.emod x 4) 1)]
+                                   '(= Int (Int.emod x 2) 1) '[(omega)]]
+                                  ['em3 '[n :- Nat, h :- (= Int (Int.emod (Nat.cast Int instNatCastInt n) 2) 0)]
+                                   '(<= Int 0 (Int.emod (Nat.cast Int instNatCastInt n) 3)) '[(omega)]]
+                                  ;; false: never proved
+                                  ['em4 '[x :- Int, h :- (= Int (Int.emod x 2) 0)]
+                                   '(= Int (Int.emod (HAdd.hAdd Int Int Int (instHAdd Int Int.instAdd) x 1) 2) 0) '[(omega)]]
+                                  ['em5 '[x :- Int] '(= Int (Int.emod x 3) 1) '[(omega)]]]))]
+    (is (= :ok (r 'em1) (r 'em2) (r 'em3)))
+    (is (string? (r 'em4)))
+    (is (string? (r 'em5)))))

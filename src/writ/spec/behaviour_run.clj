@@ -340,7 +340,7 @@
 (def search-cut-off-note
   "What a law's message says when a search of a graph's states could not finish
   (writ.spec.liveness), by which it is told apart."
-  "could not finish its search")
+  ss/search-cut-off-note)
 
 (defn- cut-off-message [x depth step]
   (str "the run from " (pr-str x) " took " depth " steps " cut-off-note ", at step `" step

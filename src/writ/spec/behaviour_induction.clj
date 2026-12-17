@@ -487,7 +487,11 @@
                      :explain (str "from a state at `" (:from tr) "` that meets invariant `" (:name inv) "`"
                                    (when (seq (:by inv)) " and its strengthening")
                                    ", the transition " (:id tr) " must reach one at " (pr-str (:to tr))
-                                   " that meets it too")}
+                                   " that meets it too")
+                     ;; from a position the invariant says no state reaches (a hypothesis
+                     ;; no value meets), the obligation holds vacuously, as a ranking's
+                     ;; for a transition its region never takes (liveness-rank)
+                     :vacuous-ok true}
                      ;; a nested spec's transition is about its interface, the code it
                      ;; runs being that spec's: it holds as that spec's check does
                      (= :nested (:kind tr)) (assoc :guard-law true :relies #{(:from tr)})
@@ -533,8 +537,12 @@
       (when (and (nil? @bad) (note! o v (now)))
         (swap! bad assoc :walk w)))
     (when-let [b @bad]
-      ;; a step's breach is seen as the walks run, not which of them ran it: the first
-      (cond-> b step-bad (assoc :walk (first ws))))))
+      ;; a step's breach is seen as the walks run, not which of them ran it: the first walk
+      ;; that entered its step on its value (an `any`'s walks each show one branch's)
+      (cond-> b step-bad (assoc :walk (or (first (filter (fn [w] (some (fn [[s v]] (and (= s (:at b)) (= v (:value b))))
+                                                                       (:seen w)))
+                                                         ws))
+                                          (first ws)))))))
 
 (defn holds-on-runs?
   "In a law: does every state of each run of spec-ns's graph from x, the vars as with-vars set
@@ -758,6 +766,32 @@
                                (str "the routing law " (:law l) " is tested, not proved"))))}]
     (if event? (event-basis/basis ctx results base) base)))
 
+(defn- unmet?
+  "Was obligation result r tested on nothing, no trial meeting its hypothesis
+  (:vacuous-ok), and neither proved nor kernel-checked?"
+  [r]
+  (and (= :tested (status-of r)) (:unreachable-path r) (not (kernel-checked? r))))
+
+(defn- decided?
+  "Is obligation result r proved, or tested on values that met its hypothesis?"
+  [r]
+  (and (contains? #{:proved :tested} (status-of r)) (not (unmet? r))))
+
+(defn- kernel-summary
+  "The kernel's check of invariant inv of e: its composition (kernel-system), checked only
+  when every obligation result of rs and routing law of basis is kernel-checked too."
+  [e inv obs rs basis opts]
+  (let [sys (kernel-system e inv obs (kernel-options opts))
+        unchecked (concat (remove kernel-checked? rs)
+                          (remove #(= :kernel-checked (:kernel %)) (:laws basis)))]
+    (cond (not= :kernel-checked (:status sys)) sys
+          (seq unchecked)
+          (assoc sys :status :not-checked
+                 :reason (str "the kernel checks the composition (" (:theorem sys)
+                              "), but not every obligation and routing law it rests on: "
+                              (str/join ", " (map :law unchecked))))
+          :else sys)))
+
 (defn- summary
   "What invariant inv of ctx's spec came to, given the check's results by law name."
   [{:keys [e] :as ctx} inv by-name basis opts]
@@ -770,7 +804,7 @@
         ;; inconclusive (its hypothesis never met, say), is no verdict
         cx? #(and (= :failed (status-of %)) (seq (:counterexample %)))
         failed (filter cx? rs)
-        undecided (remove #(or (cx? %) (contains? #{:proved :tested} (status-of %))) rs)
+        undecided (remove #(or (cx? %) (decided? %)) rs)
         verdict (cond (= :failed (status-of runs)) :violated
                       (seq failed) :not-inductive
                       (or (seq unstated) (seq undecided) (seq (:unproved basis))) :unproved
@@ -779,22 +813,13 @@
                            (empty? (:capped basis))) :proved
                       :else :tested)
         unstated (-> unstated
-                     (into (for [r undecided] (str (:law r) " is not decided")))
+                     (into (for [r undecided] (str (:law r) " is not decided"
+                                                   (when (unmet? r) ": no trial met its hypothesis, and it is not proved"))))
                      (into (:unproved basis)))
         kernel (when (:kernel opts)
                  (cond (seq unstated) {:status :not-checked :reason (first unstated)}
                        (seq failed) {:status :not-checked :reason "an obligation fails"}
-                       :else
-                       (let [sys (kernel-system e inv obs (kernel-options opts))
-                             unchecked (concat (remove kernel-checked? rs)
-                                               (remove #(= :kernel-checked (:kernel %)) (:laws basis)))]
-                         (cond (not= :kernel-checked (:status sys)) sys
-                               (seq unchecked)
-                               (assoc sys :status :not-checked
-                                      :reason (str "the kernel checks the composition (" (:theorem sys)
-                                                   "), but not every obligation and routing law it rests on: "
-                                                   (str/join ", " (map :law unchecked))))
-                               :else sys))))]
+                       :else (kernel-summary e inv obs rs basis opts)))]
     (cond-> {:invariant (:name inv) :verdict verdict :by (:by inv)
              :obligations (vec (for [[l r] (map vector laws rs)]
                                  {:law (:name l) :status (status-of r) :cti? (boolean (cx? r))

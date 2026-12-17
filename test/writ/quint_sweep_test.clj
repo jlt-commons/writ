@@ -121,19 +121,17 @@
 (deftest two-phase-commit-steps
   ;; TwoPhaseCommitSteps.lean: Inv, consistency and the nine facts that make it inductive,
   ;; holds at init and after each step, and gives consistency.  The prover proves 13 of
-  ;; its 14 obligations; decides-on-commit's is proved too, but no trial meets its
-  ;; hypothesis (all votes in, about one generated state in 65000) and the solver's model
-  ;; of it leaves out the sets, so the proof has no witness and the law stays unmet
-  ;; (writ-c7d.108).  The messages are keywords, since a set holding tuples is outside
-  ;; symbolic evaluation (writ-c7d.107)
+  ;; its 14 obligations; no trial meets decides-on-commit's hypothesis (all votes in,
+  ;; about one generated state in 65000), and as an induction obligation (:vacuous-ok,
+  ;; writ-c7d.37) that leaves it to the prover, which proves it.  The messages are
+  ;; keywords, since a set holding tuples is outside symbolic evaluation (writ-c7d.107)
   (let [r (check 'writ.spec-demo.classic-tpc-inv-spec {:seed 42})]
     (doseq [n '[agreement consistency]
             :let [i (inv r n)
                   st (into {} (map (juxt #(last (re-find #":([a-z-]+)$" (str (:law %)))) :status)) (:obligations i))]]
       (is (= 7 (count st)) (str n))
-      (is (= {:proved 6 :failed 1} (frequencies (vals st))) (str n st))
-      (is (= :failed (st "decides-on-commit")) (str n))
-      (is (:no-hypothesis (law r (str "classic-tpc-steps#invariant:" n ":system:decides-on-commit")))))))
+      (is (= {:proved 7} (frequencies (vals st))) (str n st))
+      (is (not (:no-hypothesis (law r (str "classic-tpc-steps#invariant:" n ":system:decides-on-commit"))))))))
 
 (deftest reliable-broadcast
   ;; quint verify reliablebc.qnt --inductive-invariant IndInv: correctness and IndInv hold
