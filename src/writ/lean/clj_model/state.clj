@@ -367,6 +367,17 @@
                                             (list 'clojure.core/let [old (list 'clojure.core/get s' k) nv f]
                                                   [[old nv] st])))])))))))
 
+(defn- check-agents!
+  "Refuse a with-vars body, of log body-log, that is not one atomic move over each of the
+  agent keys agents (law-agent-problem)."
+  [ctx ctx' vars agents body-log form]
+  (when (seq agents)
+    (let [fs (or (:find-source ctx) (refuse! "an agent, with no sources to read its steps by" form))
+          logs (memoize (fn [v] (:log (state-source v (fs v) vars (:touches ctx')))))]
+      (doseq [k agents]
+        (when-let [why (law-agent-problem body-log k logs)]
+          (refuse! (str "agent `" (name k) "`: " why) form))))))
+
 (defn- tr-with-vars [ctx s [_ bv & body :as form]]
   (when (:vars ctx) (refuse! "a with-vars inside another" form))
   (when-not (and (vector? bv) (even? (count bv))) (refuse! "with-vars takes [var value ...]" form))
@@ -393,12 +404,7 @@
                    r (tr-do (assoc ctx' :st-bound true :log body-log) st0 body)
                    agents (for [[_ d] vars :when (= :agent (:kind d))] (:key d))]
                (when-let [l (:log ctx)] (swap! l into @body-log))
-               (when (seq agents)
-                 (let [fs (or (:find-source ctx) (refuse! "an agent, with no sources to read its steps by" form))
-                       logs (memoize (fn [v] (:log (state-source v (fs v) vars (:touches ctx')))))]
-                   (doseq [k agents]
-                     (when-let [why (law-agent-problem @body-log k logs)]
-                       (refuse! (str "agent `" (name k) "`: " why) form)))))
+               (check-agents! ctx ctx' vars agents @body-log form)
                [:pure (list 'clojure.core/let [st0 init]
                             (if (= :pure (first r)) (second r) (list 'clojure.core/nth (second r) 0)))])))))
 
@@ -531,6 +537,15 @@
 ;; twice may see two values; one that reads it after sending to it may see its own action
 ;; done.  Neither is atomic, and both are refused.
 
+(defn- agent-read
+  "[states why] after a read of the agent from states (agent-run)."
+  [sts]
+  (if-let [bad (some (fn [[r sent]] (cond sent "it reads the agent after it sends to it, and may see its own action done"
+                                          (pos? r) "it reads the agent twice, and its actions may run between"))
+                     sts)]
+    [sts bad]
+    [(set (map (fn [[r sent]] [(inc r) sent]) sts)) nil]))
+
 (defn- agent-run
   "[states why] after the ops of log on agent key k, from states, a set of [reads sent?]:
   why is the first reason the ops are not one atomic step's.  (callee v) is fn v's log;
@@ -541,13 +556,7 @@
       (if why
         (reduced [sts why])
         (case op
-          :read (if (not= x k)
-                  [sts nil]
-                  (if-let [bad (some (fn [[r sent]] (cond sent "it reads the agent after it sends to it, and may see its own action done"
-                                                          (pos? r) "it reads the agent twice, and its actions may run between"))
-                                     sts)]
-                    [sts bad]
-                    [(set (map (fn [[r sent]] [(inc r) sent]) sts)) nil]))
+          :read (if (= x k) (agent-read sts) [sts nil])
           :send (if (= x k) [(set (map (fn [[r _]] [r true]) sts)) nil] [sts nil])
           :call (if (contains? on-way x)
                   [sts "a fn that calls itself touches the agent"]

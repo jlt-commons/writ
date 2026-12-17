@@ -616,38 +616,16 @@
       :else (let [r (paths-into ctx step)]
               (if (or (:walk r) (:none r)) r (assoc r :type (entry-type e) :binders (binders-of e (:paths r))))))))
 
-(defn- agent-hop
-  "The first agent var a step before step on reach r's paths reads or sends to, with that
-  step: [step agent], or nil.  Its actions may run between that step and this one, which
-  composing the steps one after the other leaves out."
-  [{:keys [e var-effects]} r]
-  (let [ags (set (keys (bvars/agents e)))]
-    (when (seq ags)
-      (let [fx (if var-effects @var-effects (bvars/step-effects e))]
-        (first (for [p (:paths r), h p
-                     :let [s (or (:fork-from h) (:from h))]
-                     :when (symbol? s)
-                     :let [{:keys [reads updates]} (get fx s)
-                           a (first (filter #(or (contains? reads %) (contains? updates %)) (sort ags)))]
-                     :when a]
-                 [s a]))))))
-
 (defn reach-of
   "reach, where a walk of the graph cannot stand in: the steps call each
   other, so a step's result is not its outcome, and a walk would not
-  follow them.  Then {:none why}: the step has no laws over its inputs.
-  Nor where a step before it on the way touches an agent var: its actions
-  may run between the steps, which the composed laws, reading the steps
-  one after the other, leave out (the state search, the induction and the
-  model check take them as moves)."
+  follow them, or after a step that touches an agent (bvars/agent-note).
+  Then {:none why}: the step has no laws over its inputs."
   [ctx i step]
   (let [r (reach ctx i step)]
-    (cond
-      (and (:walk r) (any-chained? ctx)) {:none (:walk r)}
-      (agent-hop ctx r) (let [[s a] (agent-hop ctx r)]
-                          {:none (str "`" s "`, a step before it, touches agent `" a "`, whose actions may run"
-                                      " between the steps; an invariant or model check states that")})
-      :else r)))
+    (if (and (:walk r) (any-chained? ctx))
+      {:none (:walk r)}
+      (or (bvars/agent-note (:e ctx) (some-> (:var-effects ctx) deref) r) r))))
 
 (defn step-props
   "[closure-of exists-of] for step: given a test on its result `out` (or
@@ -1013,14 +991,8 @@
     (cond
       (not= 1 (count ps)) {:why (str "`" step "` takes " (count ps) " arguments")}
       (some :why obs) {:why (:why (first (filter :why obs)))}
-      :else (let [fs (mapcat :fs obs)
-                  ;; the vars it hands on are those it was entered with (chained-var-problem)
-                  vars? (seq (bvars/declared (:e ctx)))]
-              {:f (fn [x] (let [ts (map #(% x) fs)
-                                t (if (next ts) (cons 'and ts) (first ts))]
-                            (if vars?
-                              (list 'let ['vars__pre (bvars/vars-now (:e ctx)) 'vars__post 'vars__pre] t)
-                              t)))}))))
+      :else (let [fs (mapcat :fs obs)]
+              {:f (fn [x] (let [ts (map #(% x) fs)] (bvars/handed-on (:e ctx) (if (next ts) (cons 'and ts) (first ts)))))}))))
 
 (defn- interface-laws
   "The laws of item it, an ensures or an :out law on nested step, against
@@ -1062,38 +1034,12 @@
                 [ps] (rest p)
                 cs (guard-clauses p)
                 [_ v] (outcome-test ctx step outs (:outcome it))
-                ;; a guard over the vars reads them as the step is entered and leaves them
                 test-of (fn [c x] (apply-pred (list 'fn ps c) [x v 'vars__pre 'vars__post] (count ps)))
                 i (:clause it)]
-            {:laws [(cond-> (assoc law
-                                   :prop (exists (fn [x] (bvars/call-step (:e ctx) step x
-                                                                          (list* 'and (list 'not (test-of (nth cs i) x))
-                                                                                 (map #(test-of % x) (concat (take i cs) (drop (inc i) cs)))))))
-                                   :step-of (:gname ctx))
-                      ;; a guard of the input alone is the spec's; one over the vars ranges
-                      ;; over them, as the step's laws do
-                      (not (bvars/var-item? (:e ctx) it)) (assoc :guard-law true))]})))
-
-(defn- chained-var-problem
-  "Why the laws over the vars of step, which calls the steps it leads to in its own code,
-  cannot be read off its code paths, or nil: they are, with the vars as it hands on to the
-  next step those it was entered with, so only where its own code updates none of them."
-  [{:keys [e]} step]
-  (when-let [ups (seq (sort (bvars/own-updates e step)))]
-    (str "`" step "` updates " (str/join ", " (map #(str "`" % "`") ups))
-         " in its own code before it calls the step it leads to, and a law of what it hands on reads the vars"
-         " as the code path does not keep them")))
-
-(defn- code-hop-problem
-  "Why a law over the vars of the step reach r leads to cannot be composed, or nil: a hop on
-  its way is one a step makes in its own code (calling the next), and that step updates a
-  var itself, which the hop, read off the code, does not carry."
-  [ctx r]
-  (first (for [p (:paths r), h p
-               :when (and (not (:run h)) (not (:root h)) (not (:join h)) (symbol? (:from h)))
-               :let [why (chained-var-problem ctx (:from h))]
-               :when why]
-           why)))
+            {:laws [(assoc law :prop (exists (fn [x] (bvars/call-step (:e ctx) step x
+                                                                    (list* 'and (list 'not (test-of (nth cs i) x))
+                                                                           (map #(test-of % x) (concat (take i cs) (drop (inc i) cs)))))))
+                           :step-of (:gname ctx) :guard-law (not (bvars/var-item? (:e ctx) it)))]})))
 
 (defn- item-laws
   "{:laws [...]} of step law item it of step, over what reaches it, r,
@@ -1107,19 +1053,13 @@
       (and (nested? step) (contains? #{:ensures :out} (:kind it))) {:laws (interface-laws gname step outs it)}
       (:none r) {:note (:none r)}
       (= :when-clause (:kind it)) (clause-law ctx step outs r exists it (law nil))
-      (and (chained? ctx step) (not= :at (:kind it)) (bvars/var-item? (:e ctx) it) (chained-var-problem ctx step))
-      {:note (chained-var-problem ctx step)}
-      (and (bvars/var-item? (:e ctx) it) (code-hop-problem ctx r))
-      {:note (code-hop-problem ctx r)}
-      ;; a walk keeps the vars each step was entered with and left (brun/*vars*), which a
-      ;; law over them reads as a composed one does
+      (and (chained? ctx step) (not= :at (:kind it)) (bvars/var-item? (:e ctx) it) (bvars/chained-var-problem (:e ctx) step))
+      {:note (bvars/chained-var-problem (:e ctx) step)}
+      (and (bvars/var-item? (:e ctx) it) (bvars/code-hop-problem (:e ctx) r))
+      {:note (bvars/code-hop-problem (:e ctx) r)}
       (:walk r) {:laws [(assoc (law (list 'forall ['in (entry-type e)]
                                           (list `brun/visits-meet? (str spec-ns) (str step) (when-not (nested? step) step)
-                                                'in depth
-                                                (if (seq (bvars/declared e))
-                                                  (list 'fn ['in__0 'out 'vars__pre 'vars__post]
-                                                        (walk/prewalk-replace {(bvars/vars-now e) 'vars__pre} (body 'in__0)))
-                                                  (list 'fn ['in__0 'out] (body 'in__0))))))
+                                                'in depth (bvars/walked-check e (body 'in__0)))))
                                :walked (:walk r))]}
       (= :at (:kind it)) {:laws [(cond-> (law (closure body))
                                    ;; what a nested spec hands on is its interface's, which

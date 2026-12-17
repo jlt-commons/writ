@@ -493,6 +493,51 @@
                           log))]
           (set (map key->sym (walk (mapv (fn [r] [:call r]) own) #{}))))))))
 
+(defn chained-var-problem
+  "Why the laws over the vars of step, which calls the steps it leads to in its own code,
+  cannot be read off its code paths, or nil: they are, with the vars as it hands on to the
+  next step those it was entered with, so only where its own code updates none of them."
+  [e step]
+  (when-let [ups (seq (sort (own-updates e step)))]
+    (str "`" step "` updates " (str/join ", " (map #(str "`" % "`") ups))
+         " in its own code before it calls the step it leads to, and a law of what it hands on reads the vars"
+         " as the code path does not keep them")))
+
+(defn code-hop-problem
+  "Why a law over the vars of the step reach r leads to cannot be composed, or nil: a hop on
+  its way is one a step makes in its own code (calling the next), and that step updates a
+  var itself, which the hop, read off the code, does not carry."
+  [e r]
+  (first (for [p (:paths r), h p
+               :when (and (not (:run h)) (not (:root h)) (not (:join h)) (symbol? (:from h)))
+               :let [why (chained-var-problem e (:from h))]
+               :when why]
+           why)))
+
+(defn agent-hop
+  "The first agent var a step before step on reach r's paths reads or sends to, with that
+  step: [step agent], or nil (fx: e's step-effects, or nil to work them out).  Its actions
+  may run between that step and this one, which composing the steps one after the other
+  leaves out."
+  [e fx r]
+  (let [ags (set (keys (agents e)))]
+    (when (seq ags)
+      (let [fx (or fx (step-effects e))]
+        (first (for [p (:paths r), h p
+                     :let [s (or (:fork-from h) (:from h))]
+                     :when (symbol? s)
+                     :let [{:keys [reads updates]} (get fx s)
+                           a (first (filter #(or (contains? reads %) (contains? updates %)) (sort ags)))]
+                     :when a]
+                 [s a]))))))
+
+(defn agent-note
+  "{:none why} for reach r of a step after one that touches an agent (agent-hop), else nil."
+  [e fx r]
+  (when-let [[s a] (agent-hop e fx r)]
+    {:none (str "`" s "`, a step before it, touches agent `" a "`, whose actions may run"
+                " between the steps; an invariant or model check states that")}))
+
 (defn agent-use-errors
   "What is wrong with how e's code uses its agent vars: a step that is not atomic over one
   (it reads it twice, or after sending to it: writ.lean.clj-model.state/agent-problem), a
@@ -684,3 +729,20 @@
                                                                    (list (keyword (str sym)) 'vars__post)))))))
         :explain (str step " updates " (str/join ", " (sort ups))
                       ", and must leave each in the shape `vars` gives it")}])))
+
+(defn handed-on
+  "Law form t over what a step that calls the next in its own code hands on, the vars it
+  hands on bound: those it was entered with (chained-var-problem says where they are not)."
+  [e t]
+  (if (seq (declared e))
+    (list 'let ['vars__pre (vars-now e) 'vars__post 'vars__pre] t)
+    t))
+
+(defn walked-check
+  "The check a walked law runs on each visit of its step (writ.spec.behaviour-run/visits-meet?),
+  of its input in__0 and result out, body: where e has vars, also of the vars the walk kept
+  as the step was entered and as it left them, a read of them now read as the first."
+  [e body]
+  (if (seq (declared e))
+    (list 'fn ['in__0 'out 'vars__pre 'vars__post] (walk/prewalk-replace {(vars-now e) 'vars__pre} body))
+    (list 'fn ['in__0 'out] body)))
