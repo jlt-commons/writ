@@ -237,10 +237,15 @@
                  (let [w (update w :trace conj {:par (mapv (fn [b] [{:kind :step :step b :v v}]) (rest nxt))})]
                    (mapcat #(go % v w true) (rest nxt)))
                  :else (go nxt v w false))))]
-     (let [w0 {:visits [] :seen [] :passed [] :trace []}]
+     (let [w0 {:visits [] :seen [] :passed [] :trace []}
+           refs (:vars m)
+           vs0 (when (seq refs) (mapv (fn [r] [r @@r]) refs))]
        (if (seq env)
-         ;; samples of the environment's choices, each run with its own seed
-         (vec (take max-runs (mapcat (fn [_] (go entry x (assoc w0 :rng (nd/rng (sample-seed x))) false))
+         ;; samples of the environment's choices, each run with its own seed, and each
+         ;; from the vars as they were when the walk began, not as the run before left them
+         (vec (take max-runs (mapcat (fn [_]
+                                       (doseq [[r v] vs0] (vars/set-var! r v))
+                                       (doall (go entry x (assoc w0 :rng (nd/rng (sample-seed x))) false)))
                                      (range env-samples))))
          (vec (take max-runs (go entry x w0 false))))))))
 

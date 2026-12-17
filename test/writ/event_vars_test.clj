@@ -2,9 +2,13 @@
   "Events over a behaviour spec's vars (writ-c7d.16): an `on`'s guard reads the vars, its
   effect updates them, and the state search, the induction and the kernel certificate keep
   them.  Quint's lock (quint/testFixture/veil/lock.qnt) driven by its environment comes
-  back with Quint's verdicts: `safe` inductive, `mutex` alone not, at enter."
-  (:require [clojure.test :refer [deftest is testing]]
+  back with Quint's verdicts: `safe` inductive, `mutex` alone not, at enter; its semaphore
+  (semaphore.qnt) is model checked.  Liveness over the vars (writ-c7d.24): the search's
+  fair lassos carry them, and a rank over them is kernel-checked."
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
+            [writ.spec.liveness :as lv]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.env-run :as env-run]
             [writ.spec.vars :as vars]
@@ -13,7 +17,12 @@
             [writ.spec-demo.quint-lock-env-mutex-spec]
             [writ.spec.model-search :as ms]
             [writ.spec-demo.quint-semaphore-env :as s]
-            [writ.spec-demo.quint-semaphore-env-mc-spec]))
+            [writ.spec-demo.quint-semaphore-env-mc-spec]
+            [writ.spec-demo.quint-semaphore-env-live-spec]
+            [writ.spec-demo.event-tally :as t]
+            [writ.spec-demo.event-tally-rank-spec]))
+
+(use-fixtures :once core-support/isolated-session)
 
 (defn- check [s & [opts]] (spec/check s (merge {:seed 1 :adequacy false} opts)))
 
@@ -105,3 +114,42 @@
     (is (= 5 (:states mc)))
     (is (= :proved (:verdict mc)))
     (is (= :kernel-checked (get-in mc [:kernel :status])))))
+
+(deftest sampled-runs-start-from-the-same-vars
+  ;; each run sampled from one input starts with the vars as the walk found them, not as
+  ;; the run before it left them (a runs law over an invariant at the first step failed so)
+  (vars/with-vars* [[#'t/tally 0]]
+    (fn []
+      (let [m (brun/machine-of 'writ.spec-demo.event-tally-rank-spec
+                               (get @spec/registry 'writ.spec-demo.event-tally-rank-spec) #{})
+            ws (brun/walks m {} 6)]
+        (is (< 1 (count ws)))
+        (is (every? #(= {:kind :outcome :step 'start :outcome :ready :v :on} (second (:trace %))) ws))
+        (is (every? #(= ['system :step] [(:step (nth (:trace %) 2)) (:outcome (nth (:trace %) 3))]) ws))))))
+
+(deftest liveness-over-the-vars
+  (testing "a property of the vars, (fn [s v] ..): no fair lasso under weak leave"
+    (is (= :holds (:verdict (lv/search "writ.spec-demo.quint-semaphore-env-live-spec" "released" {} 20 {})))))
+  (testing "with no fairness, the lasso stutters with a process in, the vars on its states"
+    (let [tr (lv/lasso-trace "writ.spec-demo.quint-semaphore-env-live-spec" "released-unfair" {} 20)
+          st (nth (:states tr) (:loop tr))]
+      (is (= '[critical free] (:vars tr)))
+      (is (= 1 (count (get st 'critical))))
+      (is (false? (get st 'free)))))
+  (testing "a predicate of the vars in a spec without them is refused"
+    (is (some #(re-find #"reads the vars" %)
+              (lv/errors {:behaviour-graph '[[s {:a s}]]
+                          :behaviour-temporals [{:name 'p :form '(eventually (fn [_ v] (:x v)))
+                                                 :formula {:kind :eventually :q {:pred '(fn [_ v] (:x v))}}}]})))))
+
+(deftest a-rank-over-the-vars-is-kernel-checked
+  ;; the event counter's rank with the count in a var: each obligation sets the vars, runs
+  ;; the event and reads them after; the composition, its state the position, the value
+  ;; and the vars, kernel-checked
+  (let [r (check 'writ.spec-demo.event-tally-rank-spec {:kernel {:budget-ms 120000}})
+        p (first (filter #(= 'reaches-three (:property %)) (:temporals r)))]
+    (is (:ok r) (:message r))
+    (is (= :proved (:verdict (summary r 'bounded))))
+    (is (every? #(= :kernel-checked (:kernel %)) (:obligations p)) (pr-str (:obligations p)))
+    (is (= :proved (:verdict p)) (pr-str (:reasons p)))
+    (is (= :kernel-checked (get-in p [:kernel :status])))))

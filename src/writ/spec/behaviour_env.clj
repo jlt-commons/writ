@@ -174,7 +174,7 @@
         :else (let [s (if (and (seq? s) (= 'fn (first s))) (list s x drawn) s)]
                 (list 'writ.spec.nondet/items (list 'writ.spec.env-run/with-sets s)))))
 
-(defn- applied
+(defn applied
   "Guard or effect f, (fn [v params] body), applied to x and the parameters m: the call,
   or, inline?, the let that binds its parameters, which the kernel's state passing reads
   where it refuses a fn literal over the vars."
