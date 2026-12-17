@@ -1133,7 +1133,8 @@ entry, and `:require` is judged on writ's status alone. What a
   left out, the rest of the predicate stays a hypothesis. The tester agrees:
   a law's draws (`writ.spec.laws`, `writ.spec.gen/*other-keys*`) now and then
   give a record one or two keys it does not name, about one record in
-  five, at any depth of the value (`writ.spec.gen/with-other-keys`): a
+  five (one value in four gets any, and then three of its records in
+  four, so a value of many records is as often drawn plain), at any depth of the value (`writ.spec.gen/with-other-keys`): a
   record's fields, the elements of a Vec, List, Set or Tuple, a Map's keys
   and values, an Opt's or an Or's value, a data value's fields, and a
   refinement's value, a record-type's included, and the records inside it,

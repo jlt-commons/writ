@@ -342,12 +342,21 @@
                   [1 gen/small-integer]]))
 
 (def ^:private other-key-draw
-  "Whether one record gets keys it does not name, and the entries: about
-  one record in five does, one or two of them, each value any value at
-  all (any-value, NaN among them, often).  Shrinks toward none, and
-  toward one entry under `other-key`."
-  (gen/frequency [[4 (gen/return nil)]
-                  [1 (gen/vector (gen/tuple other-key-name (any-value true)) 1 2)]]))
+  "Whether one record gets keys it does not name, and the entries: one or
+  two of them, each value any value at all (any-value, NaN among them,
+  often).  Shrinks toward none, and toward one entry under `other-key`."
+  (gen/frequency [[1 (gen/return nil)]
+                  [3 (gen/vector (gen/tuple other-key-name (any-value true)) 1 2)]]))
+
+(def ^:private other-key-draws
+  "The draws of a value's records, one per record met (other-keys): none
+  for three values in four, so a value of many records, a state of
+  nested ones, is as often as one of a single record left as drawn, and
+  a search from it as often one already made; else three records in
+  four get other keys.  About one record in five gets them.  Shrinks
+  toward none."
+  (gen/frequency [[3 (gen/return [])]
+                  [1 (gen/vector other-key-draw)]]))
 
 (declare other-keys)
 
@@ -499,7 +508,7 @@
   [t tenv g]
   (if (holds-records? t tenv)
     (gen/fmap (fn [[v ds]] (first (other-keys t tenv v (seq ds))))
-              (gen/tuple g (gen/vector other-key-draw)))
+              (gen/tuple g other-key-draws))
     g))
 
 (defn- record-gen

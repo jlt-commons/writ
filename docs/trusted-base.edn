@@ -229,7 +229,7 @@
   {:path "src/writ/spec/fit.clj"
    :sha256 "621e87e567d0a017478b055d2bec2729bbd05f1611ead4a029bc4a29ead3fa10"}
   {:path "src/writ/spec/gen.clj"
-   :sha256 "bdf8e49a02f5de3b94904951df814a2557396f4a00c75edb5d9463c908788723"}
+   :sha256 "d323761dba7f3ecfd675b0899716e09a08057ea7894032f5cd00b1ac8124f095"}
   {:path "src/writ/spec/generated.clj"
    :sha256 "3d7b839bafd7e33ac6c308673c28a029a75d163e73bf983792f03b931ba087df"}
   {:path "src/writ/spec/graph.clj"
