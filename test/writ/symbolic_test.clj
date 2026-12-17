@@ -11,7 +11,8 @@
             [jolt.fs :as fs]
             [clojure.string :as str]))
 
-(require 'writ.spec-demo.shapes 'writ.spec-demo.signal 'writ.spec-demo.court 'writ.spec-demo.ledger-off)
+(require 'writ.spec-demo.shapes 'writ.spec-demo.signal 'writ.spec-demo.court 'writ.spec-demo.ledger-off
+         'writ.spec-demo.tpc-all-votes-spec)
 
 (defn- defs-of [ns-sym file]
   (first (prover/definitions [[ns-sym (writ.book/read-forms (clojure.java.io/resource file))]])))
@@ -231,6 +232,39 @@
     (is (map? (:accts (get cex 'l))) (pr-str cex))
     (is (not (contains? (:accts (get cex 'l)) (get cex 'a))) (pr-str cex))
     (is (not= (get cex 'l) (writ.spec-demo.ledger-off/deposit (get cex 'l) (get cex 'a) (get cex 'n))))))
+
+;; --- sets in a counterexample (writ-c7d.108) --------------------------------------------
+
+(deftest a-counterexample-spells-out-a-set-of-finitely-many-literals
+  ;; each literal in it or not, a Boolean apiece: the model says which, so the record's
+  ;; set is decoded, not left for a random value to fill
+  (let [types '{s {:c (Or :w :x), :votes (Set (Or :p1 :p2 :p3)), :messages (Set (Or :p1 :abort))}}
+        votes [:call 'get 's [:lit :votes]]
+        hyp [:if [:call '= [:call 'get 's [:lit :c]] [:lit :w]]
+             [:if [:call '= votes [:call 'hash-set [:lit :p1] [:lit :p2]]]
+              [:call 'contains? [:call 'get 's [:lit :messages]] [:lit :p1]]
+              [:lit false]]
+             [:lit false]]
+        cex (sym/counterexample {:types types :defs {} :tenv {}} [] [:call 'not hyp])
+        s (get cex 's)]
+    (is (= :w (:c s)) (pr-str cex))
+    (is (= #{:p1 :p2} (:votes s)) (pr-str cex))
+    (is (contains? (:messages s) :p1) (pr-str cex))))
+
+(deftest a-set-the-solver-may-fill-equals-a-set-of-known-elements-in-its-counterexample
+  ;; equal at one element the solver picks is not equal: the known elements are in it
+  (let [cex (sym/counterexample {:types '{v (Set Keyword)} :defs {} :tenv {}} []
+                                [:call 'not [:call '= 'v [:call 'hash-set [:lit :p1] [:lit :p2]]]])]
+    (is (= #{:p1 :p2} (get cex 'v)) (pr-str cex))))
+
+(deftest a-hypothesis-witness-fills-the-sets-the-hypothesis-reads
+  ;; no trial meets Inv with every vote in; the solver's witness must, sets and all
+  (let [r (spec/check 'writ.spec-demo.tpc-all-votes-spec {:seed 1 :cache false :adequacy false})
+        l (first (filter #(= 'all-votes-in-lets-the-coordinator-commit (:law %)) (:laws r)))
+        w (get (first (:hypothesis-witness l)) 's)]
+    (is (= :proved (:status l)) (pr-str (dissoc l :prop)))
+    (is (= #{:p1 :p2 :p3} (:votes w)) (pr-str w))
+    (is (writ.spec-demo.tpc-all-votes-spec/inv w) (pr-str w))))
 
 ;; --- vectors of unknown length ---------------------------------------------------------
 

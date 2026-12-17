@@ -462,14 +462,20 @@
               :else (apply list xs))))))
 
 (defn- decode-set
-  "A set's value in the model, or ::none when it has no end there."
+  "A set's value in the model, or ::none when it has no end there: of
+  known elements, each one whose guard holds (a set of finitely many
+  literals is a Boolean apiece); else the elements the model's predicate
+  holds of."
   [v model decoded-code st]
-  (let [{:keys [pred elem]} (:set v)
+  (let [{:keys [pred elem elems clj-set]} (:set v)
         {m :map d :default} (get model pred)]
-    (if (or (nil? pred) d)
-      ::none
-      (set (for [[args in?] m :when in?]
-             (decode (rebuild elem args) model decoded-code st))))))
+    (cond
+      (and clj-set elems (nil? pred))
+      (let [xs (for [[g e] elems :when (holds? g model)] (decode e model decoded-code st))]
+        (if (some #{::none} xs) ::none (set xs)))
+      (or (nil? pred) d) ::none
+      :else (set (for [[args in?] m :when in?]
+                   (decode (rebuild elem args) model decoded-code st))))))
 
 (defn- decode
   "The Clojure value symbolic value v takes in the solver's model, or
