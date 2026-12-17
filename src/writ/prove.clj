@@ -674,7 +674,7 @@
   recognizers of the types it and its lemmas name, and the definitions
   with theirs."
   [{:keys [prop defs tenv own lemmas sigs]}]
-  (let [[bs0 body] (split-foralls prop)
+  (let [[bs0 body] (split-foralls (sc/intro-ranges prop))
         g0 (goal (tr/context own) (mapv first bs0) body)
         [bs g] (expand-tuples (map (fn [[x ty]] [x (plain ty)]) bs0) g0)
         recs (sc/recognizers tenv (types-of bs lemmas sigs))]

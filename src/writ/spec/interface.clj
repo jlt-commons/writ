@@ -111,6 +111,17 @@
                  (= (:pred r) (list 'writ.spec/closed? (:var r) (set (keys b)))))
         b))))
 
+(defn- refined
+  "Refinement t of spec spec-ns when its predicate is a form over its var and it has no
+  builder, `(refine T [x base] pred)`: a value is of t exactly when it has its base's
+  shape and the predicate holds of it.  [var base pred], else nil."
+  [spec-ns t]
+  (when (symbol? t)
+    (let [r (some #(when (= (symbol (name t)) (:name %)) %) (:refines (get @registry spec-ns)))]
+      (when (and r (symbol? (:var r)) (not (contains? r :build)) (some? (:base r))
+                 (or (seq? (:pred r)) (true? (:pred r))))
+        [(:var r) (:base r) (:pred r)]))))
+
 (defn- closed-test
   "The test that map form v has no keys but those of record b."
   [b x v]
@@ -128,12 +139,16 @@
    (let [t (prop/plain t)
          st #(shape-test spec-ns %1 %2 (inc depth))
          base (when (<= depth max-alias-depth) (alias-base spec-ns t))
-         closed (when (<= depth max-alias-depth) (closed-base spec-ns t))]
+         closed (when (<= depth max-alias-depth) (closed-base spec-ns t))
+         [x rb pred] (when (<= depth max-alias-depth) (refined spec-ns t))]
      (or (cond
            (any?* t) true
            ;; a refinement is read before a name of writ's, as conforms? reads it
            base (shape-test spec-ns base v (inc depth))
            closed (conj-test [(map-shape-test st closed v) (closed-test closed (symbol (str "k__" depth)) v)])
+           ;; its base's shape, then its predicate, read only of a value of that shape
+           rb (let [bt (shape-test spec-ns rb v (inc depth))]
+                (if (true? pred) bt (conj-test [bt (list 'let [x v] pred)])))
            (and (symbol? t) (contains? base-tests t)) ((get base-tests t) v)
            (kind/literal-type? t) (list '= t v)
            (map? t) (map-shape-test st t v)
