@@ -374,22 +374,15 @@
 (deftest every-law-over-an-open-record-stops-at-its-budget
   ;; ewd840's rank proof over an open record of states (writ.spec-demo.ewd840-open): its laws
   ;; grind to the budget; at 5 s one ran 80 s, a kernel check and the script's fallback past
-  ;; it. A law's time less its work off the clock (the model's lemmas, made once for every
-  ;; law, not charged to it) stays under twice the budget, and none is checked past it.
+  ;; it. A law's charged time, its :ms less its work off the clock (the model's lemmas, made
+  ;; once for every law, not charged to it), stays under twice the budget.
   (let [budget-ms 3000
-        off (atom 0)
         seen (atom [])
-        clock config/off-the-clock
         check-law kl/check-law]
-    (with-redefs-fn {#'config/off-the-clock
-                     (fn [f] (let [t0 (System/nanoTime)]
-                               (try (clock f)
-                                    (finally (swap! off + (quot (- (System/nanoTime) t0) 1000000))))))
-                     #'kl/check-law
+    (with-redefs-fn {#'kl/check-law
                      (fn [& args]
-                       (reset! off 0)
                        (let [o (apply check-law args)]
-                         (swap! seen conj [(second args) (:kernel o) (:reason o) (- (:ms o) @off)])
+                         (swap! seen conj [(second args) (:kernel o) (:reason o) (:charged-ms o)])
                          o))}
       #(spec/check 'writ.spec-demo.ewd840-open
                    {:seed 42 :adequacy false :cache false :kernel {:budget-ms budget-ms}}))
@@ -471,7 +464,7 @@
         run #(with-redefs [proof/with-op-lemmas (fn [env ops] (swap! made into ops) (orig env ops))
                            split/check-split-conforms! (fn [_] (throw (ex-info "no split here" {})))]
                (kl/check-laws K rs {} budget))
-        verdicts (fn [r] (map #(dissoc (:kernel %) :ms) (:results r)))
+        verdicts (fn [r] (map #(dissoc (:kernel %) :ms :charged-ms) (:results r)))
         _ (reset! base @@#'kl/model-env)
         cold (run)
         made-cold @made
