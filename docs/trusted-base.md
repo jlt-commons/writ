@@ -544,6 +544,13 @@ The manifest covers these parts of an end-to-end code claim:
   Bool are admitted only with exactly their constructors, and each operation
   only as a safe definition whose defining equations the kernel checks
   definitionally. Any other declaration under a reserved name is refused.
+  The decision procedures those equations go through (`Nat.decLe`,
+  `Nat.decEq`) are recognized in two forms: Lean 4.35 and later, where
+  `Decidable` carries `Bool.Reflects`, and, in an environment without
+  `Bool.Reflects`, the older `isTrue` / `isFalse` form of Lean 4.33, through
+  lean4lean's `Reflection.defn₁` / `defn₂` and the checks lean4lean ran on them
+  at its v4.33 toolchain. Either way the kernel checks every piece; the older
+  form only lets a 4.33 export's `Nat.div` and `Nat.mod` in.
   `writ.kernel.init-env` admits Lean's Init from its export.
   Expression and universe metavariables exist in its terms only for the
   untrusted meta layer (`writ.lean.*`); admission refuses any declaration

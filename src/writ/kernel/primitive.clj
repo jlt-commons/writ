@@ -176,13 +176,172 @@
   (lam0 nat (lam0 nat (ap (c "Decidable.reflects_decide") (ap prop-of (e/bvar 1) (e/bvar 0))
                           (ap dec (e/bvar 1) (e/bvar 0))))))
 
-(def ^:private cond-nat-le
-  {:prop nat-le :dec (c "Nat.decLe") :as-bool (c "Nat.ble")
-   :proof (reflects-decide nat-le (c "Nat.decLe"))})
 
-(def ^:private cond-nat-eq
-  {:prop (ap (c "Eq" [l1]) nat) :dec (c "Nat.decEq") :as-bool (c "Nat.beq")
-   :proof (reflects-decide (ap (c "Eq" [l1]) nat) (c "Nat.decEq"))})
+
+;; --- decisions before Bool.Reflects (Lean 4.33): isTrue / isFalse ----------------------
+;;
+;; Lean before 4.35 has no Bool.Reflects: Decidable's constructors are isFalse and isTrue,
+;; Nat.decLe is `if h : Nat.ble n m = true then isTrue _ else isFalse _` and Nat.decEq a
+;; match on Nat.beq n m.  lean4lean describes them with a Reflection (type, ofTrue, ofFalse,
+;; toDec): Reflection.defn₁ and Reflection.defn₂, Lean4Lean/Primitive.lean as of its v4.33
+;; toolchain (commit 61ff34d).  The relation `type p b` is the Church encoding of
+;; (b = true → p) ∧ (¬b = true → ¬p) (defn₁) or (b = true → p) ∧ (b = false → ¬p) (defn₂).
+;; Every term below is checked by the kernel before it is relied on; the checks are lean4lean's
+;; Reflection.check, checkITE and checkNatDITE.
+
+(defn- binders
+  "kind (e/lam or e/pi) over specs [[name info type-fn] ...], each type-fn given the
+  locals before it, around (apply body-fn locals).  Closed when the types and body
+  mention no other locals."
+  [ops kind specs body-fn]
+  (let [[fvs types infos] (reduce (fn [[fvs types infos] [nm info tf]]
+                                    (let [t (apply tf fvs)]
+                                      [(conj fvs (local! ops nm t)) (conj types t) (conj infos info)]))
+                                  [[] [] []] specs)
+        ids (mapv e/fvar-id fvs)]
+    (loop [i (dec (count fvs)), r (e/abstract-fvars (apply body-fn fvs) ids)]
+      (if (neg? i)
+        r
+        (recur (dec i) (kind (nth (map first specs) i) (e/abstract-fvars (nth types i) (subvec ids 0 i))
+                             r (nth infos i)))))))
+
+(defn- eqb [x v] (ap (c "Eq" [l1]) bool x v))
+(defn- not* [p] (ap (c "Not") p))
+(defn- is-true [p h] (ap (c "Decidable.isTrue") p h))
+(defn- is-false [p h] (ap (c "Decidable.isFalse") p h))
+
+(defn- church-type
+  "fun p b => ∀ {q : Prop}, ((b = true → p) → (neg b → ¬p) → q) → q"
+  [ops neg]
+  (binders ops e/lam [["p" :default (fn [] prop)] ["b" :default (fn [_] bool)]]
+           (fn [p b]
+             (binders ops e/pi [["q" :implicit (fn [] prop)]]
+                      (fn [q] (arrow (arrow (arrow (eqb b tru) p) (arrow (arrow (neg b) (not* p)) q)) q))))))
+
+(defn- legacy-reflection
+  "lean4lean's Reflection.defn₁ (:ne, after `if h : b = true`) or defn₂ (:false, after
+  Bool.casesOn b)."
+  [ops style]
+  (let [neg (case style :ne #(not* (eqb % tru)) :false #(eqb % fal))
+        rtype (church-type ops neg)
+        H-of (fn [p b] (ap rtype p b))
+        ;; H q k, k taking the two implications
+        use-H (fn [H q b p k] (ap H q (binders ops e/lam [["h" :default (fn [] (arrow (eqb b tru) p))]
+                                                          ["h'" :default (fn [_] (arrow (neg b) (not* p)))]]
+                                               k)))
+        of-true (binders ops e/lam [["p" :default (fn [] prop)] ["H" :default (fn [p] (H-of p tru))]]
+                         (fn [p H] (use-H H p tru p (fn [h _] (ap h (ap (c "Eq.refl" [l1]) bool tru))))))
+        of-false (binders ops e/lam [["p" :default (fn [] prop)] ["H" :default (fn [p] (H-of p fal))]]
+                          (fn [p H]
+                            (use-H H (not* p) fal p
+                                   (fn [_ h]
+                                     (ap h (case style
+                                             :ne (binders ops e/lam [["e" :default (fn [] (eqb fal tru))]]
+                                                          (fn [x] (ap (c "Bool.noConfusion" [l/zero]) (c "False") fal tru x)))
+                                             :false (ap (c "Eq.refl" [l1]) bool fal)))))))
+        to-dec (binders ops e/lam [["p" :default (fn [] prop)] ["b" :default (fn [_] bool)]
+                                   ["H" :default (fn [p b] (H-of p b))]]
+                        (fn [p b H]
+                          (let [yes (fn [h] (is-true p (use-H H p b p (fn [h' _] (ap h' h)))))
+                                no (fn [h] (is-false p (use-H H (not* p) b p (fn [_ h'] (ap h' h)))))]
+                            (case style
+                              :ne (ap (c "dite" [l1]) (ap (c "Decidable") p) (eqb b tru)
+                                      (ap (c "instDecidableEqBool") b tru)
+                                      (binders ops e/lam [["h" :default (fn [] (eqb b tru))]] yes)
+                                      (binders ops e/lam [["h" :default (fn [] (not* (eqb b tru)))]] no))
+                              :false (ap (c "Bool.casesOn" [l1])
+                                         (binders ops e/lam [["b'" :default (fn [] bool)]]
+                                                  (fn [b'] (arrow (eqb b b') (ap (c "Decidable") p))))
+                                         b
+                                         (binders ops e/lam [["h" :default (fn [] (eqb b fal))]] no)
+                                         (binders ops e/lam [["h" :default (fn [] (eqb b tru))]] yes)
+                                         (ap (c "Eq.refl" [l1]) bool b))))))]
+    {:type rtype :of-true of-true :of-false of-false :to-dec to-dec}))
+
+(defn- legacy-proof
+  "fun n m {q} (H : _ → _ → q) => H (@yes n m) (@no n m), for the condition
+  prop / as-bool and the reflection's neg."
+  [ops prop-of as-bool neg yes no]
+  (binders ops e/lam [["n" :default (fn [] nat)] ["m" :default (fn [_] nat)] ["q" :implicit (fn [_ _] prop)]
+                      ["H" :default (fn [n m q]
+                                      (let [b (ap as-bool n m), p (ap prop-of n m)]
+                                        (arrow (arrow (eqb b tru) p) (arrow (arrow (neg b) (not* p)) q))))]]
+           (fn [n m _ H] (ap H (ap (c yes) n m) (ap (c no) n m)))))
+
+(defn- legacy-check-ite! [ops nm {rt :type to-dec :to-dec}]
+  (let [ite (binders ops e/lam [["p" :default (fn [] prop)] ["b" :default (fn [_] bool)]
+                                ["H" :default (fn [p b] (ap rt p b))] ["α" :default (fn [_ _ _] type0)]]
+                     (fn [p b H a] (ap (c "ite" [l1]) a p (ap to-dec p b H))))
+        ty (binders ops e/pi [["p" :default (fn [] prop)] ["b" :default (fn [_] bool)]
+                              ["H" :default (fn [p b] (ap rt p b))] ["α" :default (fn [_ _ _] type0)]]
+                    (fn [_ _ _ a] (arrow a (arrow a a))))
+        _ (def-eq! ops nm (check! ops ite) ty)
+        p (local! ops "p" prop)
+        branch (fn [pick] (binders ops e/lam [["α" :default (fn [] type0)] ["t" :default (fn [a] a)]
+                                              ["e" :default (fn [a _] a)]]
+                                   (fn [_ t f] (pick t f))))
+        ht (local! ops "H" (ap rt p tru))
+        hf (local! ops "H" (ap rt p fal))]
+    (def-eq! ops nm (ap ite p tru ht) (branch (fn [t _] t)))
+    (def-eq! ops nm (ap ite p fal hf) (branch (fn [_ f] f)))))
+
+(defn- legacy-check-nat-dite! [ops nm {rt :type to-dec :to-dec of-true :of-true of-false :of-false}]
+  (def-eq! ops nm (check! ops (c "Not")) (arrow prop prop))
+  (let [specs [["p" :default (fn [] prop)] ["b" :default (fn [_] bool)] ["H" :default (fn [p b] (ap rt p b))]]
+        dite (binders ops e/lam specs (fn [p b H] (ap (c "dite" [l1]) nat p (ap to-dec p b H))))
+        ty (binders ops e/pi specs (fn [p _ _] (arrow (arrow p nat) (arrow (arrow (not* p) nat) nat))))
+        _ (def-eq! ops nm (check! ops dite) ty)
+        _ (def-eq! ops nm (check! ops of-true)
+                   (binders ops e/pi [["p" :default (fn [] prop)]] (fn [p] (arrow (ap rt p tru) p))))
+        _ (def-eq! ops nm (check! ops of-false)
+                   (binders ops e/pi [["p" :default (fn [] prop)]] (fn [p] (arrow (ap rt p fal) (not* p)))))
+        p (local! ops "p" prop)
+        a (local! ops "a" (arrow p nat))
+        b (local! ops "b" (arrow (not* p) nat))
+        ht (local! ops "H" (ap rt p tru))
+        hf (local! ops "H" (ap rt p fal))]
+    (def-eq! ops nm (ap dite p tru ht a b) (ap a (ap of-true p ht)))
+    (def-eq! ops nm (ap dite p fal hf a b) (ap b (ap of-false p hf)))))
+
+(defn- legacy-check-cond!
+  "lean4lean's Condition.check for reflectNatNat under a Reflection."
+  [ops nm {p :prop dec :dec as-bool :as-bool proof :proof r :reflection} {:keys [ite dite]}]
+  (check! ops dec)
+  (def-eq! ops nm (check! ops (:type r)) (arrow prop (arrow bool prop)))
+  (let [d (binders ops e/lam [["x" :default (fn [] nat)] ["y" :default (fn [_] nat)]]
+                   (fn [x y]
+                     (ap (binders ops e/lam [["p" :default (fn [] prop)] ["b" :default (fn [_] bool)]
+                                             ["H" :default (fn [p b] (ap (:type r) p b))]]
+                                  (fn [p b H] (ap (:to-dec r) p b H)))
+                         (ap p x y) (ap as-bool x y) (ap proof x y))))]
+    (check! ops d)
+    (def-eq! ops nm d dec)
+    (when ite (legacy-check-ite! ops nm r))
+    (when dite (legacy-check-nat-dite! ops nm r))))
+
+(defn- cond-nat-le
+  "Nat.decLe as Lean 4.36 has it (Bool.Reflects) or, in an environment without
+  Bool.Reflects, as Lean 4.33 has it (lean4lean's natLE with Reflection.defn₁)."
+  [ops]
+  (if (has? ops "Bool.Reflects")
+    {:prop nat-le :dec (c "Nat.decLe") :as-bool (c "Nat.ble")
+     :proof (reflects-decide nat-le (c "Nat.decLe"))}
+    {:prop nat-le :dec (c "Nat.decLe") :as-bool (c "Nat.ble")
+     :reflection (legacy-reflection ops :ne)
+     :proof (legacy-proof ops nat-le (c "Nat.ble") #(not* (eqb % tru))
+                          "Nat.le_of_ble_eq_true" "Nat.not_le_of_not_ble_eq_true")}))
+
+(defn- cond-nat-eq
+  "Nat.decEq, as cond-nat-le (lean4lean's natEq with Reflection.defn₂ before 4.35)."
+  [ops]
+  (let [eq-nat (ap (c "Eq" [l1]) nat)]
+    (if (has? ops "Bool.Reflects")
+      {:prop eq-nat :dec (c "Nat.decEq") :as-bool (c "Nat.beq")
+       :proof (reflects-decide eq-nat (c "Nat.decEq"))}
+      {:prop eq-nat :dec (c "Nat.decEq") :as-bool (c "Nat.beq")
+       :reflection (legacy-reflection ops :false)
+       :proof (legacy-proof ops eq-nat (c "Nat.beq") #(eqb % fal)
+                            "Nat.eq_of_beq_eq_true" "Nat.ne_of_beq_eq_false")})))
 
 (def ^:private cond-bool
   {:prop (lam0 bool (ap (c "Eq" [l1]) bool (e/bvar 0) tru))
@@ -191,9 +350,11 @@
 (defn- check-cond!
   "lean4lean's Condition.check: the decider is what the condition says, and
   ite / dite on it take the branch the boolean names."
-  [ops nm {p :prop dec :dec as-bool :as-bool proof :proof} & {:keys [ite dite]}]
+  [ops nm {p :prop dec :dec as-bool :as-bool proof :proof :as cnd} & {:keys [ite dite] :as flags}]
   (check! ops dec)
-  (if as-bool
+  (cond
+    (:reflection cnd) (legacy-check-cond! ops nm cnd flags)
+    as-bool
     (let [y (e/bvar 0), x (e/bvar 1)
           d (lam0 nat (lam0 nat (ap (lam0 e/prop (lam0 bool (lam0 (ap reflects (e/bvar 0) (e/bvar 1))
                                                                    (ap to-dec (e/bvar 2) (e/bvar 1) (e/bvar 0)))))
@@ -203,6 +364,7 @@
       (def-eq! ops nm d dec)
       (when ite (check-ite! ops nm))
       (when dite (check-nat-dite! ops nm)))
+    :else
     (do
       (def-eq! ops nm (check! ops p) (arrow bool prop))
       (when ite
@@ -219,8 +381,11 @@
   (let [p (e/mk-apps pf args)]
     (ap (c "dite" [l1]) nat p (e/mk-apps dec args) (lam0 p t) (lam0 (ap (c "Not") p) f))))
 
-(defn- c-decide [{:keys [as-bool] :as cnd} args]
-  (if as-bool (e/mk-apps as-bool args) (c-ite cnd bool args tru fal)))
+(defn- c-decide
+  "The condition's decision as a Bool: its as-bool where Decidable carries Bool.Reflects,
+  else ite to true / false (lean4lean's Condition.decide)."
+  [{:keys [as-bool reflection] :as cnd} args]
+  (if (and as-bool (not reflection)) (e/mk-apps as-bool args) (c-ite cnd bool args tru fal)))
 
 (defn- fvar-ids
   "The ids of the free variables in x."
@@ -377,8 +542,8 @@
 (defn- check-bitwise! [ops d]
   (require! ops d "Nat" "Bool")
   (type-is! d (arrow (arrow bool (arrow bool bool)) nat->nat->nat))
-  (let [nm (:name d)]
-    (check-cond! ops nm cond-nat-eq :ite true :dite true)
+  (let [nm (:name d), ceq (cond-nat-eq ops)]
+    (check-cond! ops nm ceq :ite true :dite true)
     (check-cond! ops nm cond-bool :ite true)
     (let [f (local! ops "f" (arrow bool (arrow bool bool)))
           P (unfold-nat-wf ops nm (e/app (:value d) f) (lam0 nat (lam0 nat (e/bvar 1))))
@@ -386,12 +551,12 @@
           m (local! ops "m" nat)]
       (probe! ops nm P [nv m]
               (fn [ih]
-                (c-dite cond-nat-eq [nv zero] (c-ite cond-bool nat [(ap f fal tru)] m zero)
-                        (c-ite cond-nat-eq nat [m zero] (c-ite cond-bool nat [(ap f tru fal)] nv zero)
+                (c-dite ceq [nv zero] (c-ite cond-bool nat [(ap f fal tru)] m zero)
+                        (c-ite ceq nat [m zero] (c-ite cond-bool nat [(ap f tru fal)] nv zero)
                                (let [r (ap ih (ap (:pack P) (div* nv two) (div* m two))
                                            (ap (e/const bitwise-proof []) nv m (e/bvar 0)))
-                                     b1 (c-decide cond-nat-eq [(mod* nv two) one])
-                                     b2 (c-decide cond-nat-eq [(mod* m two) one])]
+                                     b1 (c-decide ceq [(mod* nv two) one])
+                                     b2 (c-decide ceq [(mod* m two) one])]
                                  (c-ite cond-bool nat [(ap f b1 b2)] (add (add r r) one) (add r r))))))))))
 
 (defn- bitwise-op
@@ -454,7 +619,7 @@
 (defn- check-fuel-rec!
   "lean4lean's checkNatFuelRec, the recursion Nat.mod and Nat.div share
   through their go (goName): the top equation (top go x y), then go's own."
-  [ops d go-name ite lhs H els top]
+  [ops d cle go-name ite lhs H els top]
   (let [nm (:name d)
         _ (def-eq! ops nm (check! ops nat-le) (arrow nat (arrow nat prop)))
         go-const (e/const (n/from-string go-name) [])
@@ -465,7 +630,7 @@
                       :default)
         _ (def-eq! ops nm (check! ops go-const) go-type)
         go (fn [& xs] (e/mk-apps go-const xs))
-        _ (check-cond! ops nm cond-nat-le :ite ite :dite true)
+        _ (check-cond! ops nm cle :ite ite :dite true)
         [x y] (with-x-y ops)
         top-e (top go x y)
         _ (check! ops top-e)
@@ -473,7 +638,7 @@
         hy (local! ops "hy" (le one y))
         fuel (local! ops "fuel" nat)
         h (local! ops "h" (le (succ x) (succ fuel)))
-        step (c-dite cond-nat-le [y x]
+        step (c-dite cle [y x]
                      (H (go y hy fuel (sub x y) (ap (c "Nat.div_rec_fuel_lemma") x y fuel hy (e/bvar 0) h)))
                      (els x))]
     (check! ops step)
@@ -484,21 +649,23 @@
   (type-is! d nat->nat->nat)
   (let [x (local! ops "x" nat)]
     (def-eq! ops (:name d) (ap (:value d) zero x) zero))
-  (check-fuel-rec! ops d "Nat.modCore.go" true succ identity identity
-                   (fn [go x y]
-                     (let [sx (succ x)]
-                       (c-ite cond-nat-le nat [y sx]
-                              (c-dite cond-nat-le [one y]
-                                      (go y (e/bvar 0) (succ sx) sx (ap (c "Nat.lt_succ_self") sx))
-                                      sx)
-                              sx)))))
+  (let [cle (cond-nat-le ops)]
+    (check-fuel-rec! ops d cle "Nat.modCore.go" true succ identity identity
+                     (fn [go x y]
+                       (let [sx (succ x)]
+                         (c-ite cle nat [y sx]
+                                (c-dite cle [one y]
+                                        (go y (e/bvar 0) (succ sx) sx (ap (c "Nat.lt_succ_self") sx))
+                                        sx)
+                                sx))))))
 
 (defn- check-div! [ops d]
   (require! ops d "Nat.sub" "Bool")
   (type-is! d nat->nat->nat)
-  (check-fuel-rec! ops d "Nat.div.go" false identity succ (fn [_] zero)
-                   (fn [go x y]
-                     (c-dite cond-nat-le [one y] (go y (e/bvar 0) (succ x) x (ap (c "Nat.lt_succ_self") x)) zero))))
+  (let [cle (cond-nat-le ops)]
+    (check-fuel-rec! ops d cle "Nat.div.go" false identity succ (fn [_] zero)
+                     (fn [go x y]
+                       (c-dite cle [one y] (go y (e/bvar 0) (succ x) x (ap (c "Nat.lt_succ_self") x)) zero)))))
 
 (def ^:private def-checks
   {"Nat.add" check-add! "Nat.pred" check-pred! "Nat.sub" check-sub! "Nat.mul" check-mul!
