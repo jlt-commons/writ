@@ -63,7 +63,7 @@
 (defn- every-test
   "kind? of v, and inner of each item, named x, unless inner is true."
   [kind x inner v]
-  (conj-test [kind (when-not (true? inner) (list 'every? (list 'fn [x] inner) v))]))
+  (conj-test [kind (if (true? inner) true (list 'every? (list 'fn [x] inner) v))]))
 
 (defn- form-shape-test
   "The test that value form v has shape t, a form (Opt a), (Vec a),
