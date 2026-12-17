@@ -27,9 +27,9 @@
   invariant's induction has), and the kernel has checked the composition
   (writ.lean.temporal/spec-system!, Quint's prove_temporal_by and holds_temporal%).  What
   writ cannot state leaves it :unproved, with the reason: a position with no type, an
-  event drawn from an infinite set or at a fork's branch, (enabled a) in P, Q or R,
+  event drawn from an infinite set, (enabled a) in P, Q or R,
   several fairness and no :via, a nested spec whose :out shape is no finite type or that
-  the fair action takes, a nested spec in a spec with vars.
+  the fair action takes, a nested spec whose code may touch the vars.
 
   An `all`'s branches run interleaved: in place of its branches' steps, its fork and its
   join, the fork's positions and transitions (writ.spec.liveness-par), each position where
@@ -115,6 +115,7 @@
 (defn label-of [{:keys [from o kind step]}]
   (case kind
     :env [:event from o]
+    :par-env [:event step o]
     :par-move [:step step]
     [:step from]))
 
@@ -122,16 +123,17 @@
   "Some value of event transition tr's parameters takes it to a state arrival holds of.
   state, for a spec with vars, sets them around each try, as benv/transition-form's does."
   ([tr arrival] (env-some tr arrival nil))
-  ([tr arrival state]
+  ([tr arrival state] (env-some tr 'in arrival state))
+  ([tr x arrival state]
   (let [mp (into {} (for [[k] (:with tr)] [k (symbol (str "p__" (name k)))]))
         inline? (some? state)
-        after (if (:by tr) (benv/applied (:by tr) 'in mp inline?) 'in)
+        after (if (:by tr) (benv/applied (:by tr) x mp inline?) x)
         body (list 'let ['in__1 after] (arrival 'in__1))
-        body (if (:when tr) (list 'and (benv/applied (:when tr) 'in mp inline?) body) body)
+        body (if (:when tr) (list 'and (benv/applied (:when tr) x mp inline?) body) body)
         body (if state (state body) body)
         draw (fn [inner [k s]]
                (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get mp k')]))]
-                 (list 'boolean (list 'some (list 'fn [(get mp k)] inner) (benv/items-form s 'in drawn)))))]
+                 (list 'boolean (list 'some (list 'fn [(get mp k)] inner) (benv/items-form s x drawn)))))]
     (reduce draw body (reverse (:with tr))))))
 
 (defn vars-map
@@ -145,12 +147,20 @@
   some way (:some).  arrival is a fn of the value's form and the form of the vars' map
   after the step: in a spec with vars, they are set to the law's binders before the
   transition runs (for an event, before each value of its parameters is tried) and read
-  after it, vars__post; nil without vars.  A fork's transitions and a nested spec's are
-  stated without vars (unstated refuses them in a spec with some)."
+  after it, vars__post; nil without vars.  A fork's branch step sets and reads them as a
+  step does; a nested spec's transition keeps them (unstated refuses one whose code may
+  touch them, writ.spec.behaviour-vars/nested-frame)."
   [{:keys [e] :as ctx} tr arrival mode]
   (cond
     ;; a fork's: one branch's step from where every branch is, the vars set around it and
     ;; read after it, as a step's own
+    ;; an event at a branch's step: the vars set around each value of its parameters
+    (= :par-env (:kind tr))
+    (if (seq (bvars/declared e))
+      (let [state #(list 'writ.spec.vars/with-vars (vec (interleave (bvars/qualified e) (take-nth 2 (bvars/binders e)))) %)]
+        (par/run-form ctx tr (fn [x'] (list 'let ['vars__post (bvars/vars-now e)] (arrival x' 'vars__post))) mode
+                      {:state state :some (fn [env x arr] (env-some env x arr state))}))
+      (par/run-form ctx tr #(arrival % nil) mode {:some (fn [env x arr] (env-some env x arr nil))}))
     (contains? #{:par-enter :par-move} (:kind tr))
     (if (seq (bvars/declared e))
       (list 'writ.spec.vars/with-vars (vec (interleave (bvars/qualified e) (take-nth 2 (bvars/binders e))))
@@ -161,8 +171,9 @@
     (= :nested (:kind tr))
     (list (if (= :all mode) 'every? 'some)
           (list 'fn ['out__nested]
+                ;; the vars as they were (unstated where its code may touch them)
                 (list 'let ['in__1 (bgraph/passing e (:from tr) (:o tr) 'out__nested)]
-                      (arrival 'in__1 nil)))
+                      (arrival 'in__1 (vars-map e))))
           (list 'quote (vec (ms/nested-values (:from tr) (:o tr)))))
     (not (seq (bvars/declared e)))
     (let [arr #(arrival % nil)]
@@ -233,8 +244,9 @@
   [e A ts]
   (concat
     (keep :unstated ts)
-    (when (and (seq (bvars/declared e)) (some #(= :nested (:kind %)) ts))
-      ["a nested spec in a spec with vars: its transition is stated without the vars"])
+    ;; a nested spec keeps the vars where no code it runs touches them
+    (when (seq (bvars/declared e))
+      (distinct (keep #(when (= :nested (:kind %)) (bvars/nested-frame e (:from %))) ts)))
     (when (and (:ok A) (some #(contains? #{:par-enter :par-move} (:kind %)) ts))
       ["a fork's interleavings under a ◇□[A]_v premise are not stated"])
     (for [tr ts :when (= :nested (:kind tr))
@@ -245,7 +257,11 @@
                       "say end: no rank can rest on it"))]
           :when why]
       why)
-    (keep #(when (= :env (:kind %)) (benv/transition-unstated e %)) ts)))
+    (keep #(case (:kind %)
+             :env (benv/transition-unstated e %)
+             :par-env (benv/transition-unstated e (:env %))
+             nil)
+          ts)))
 
 (defn- untyped
   "Why position pos has no type its values range over."
@@ -380,14 +396,14 @@
         ;; (writ.spec.liveness-par) in place of its branches' steps, its fork and its join
         ps (into (vec (remove on-branch (positions e))) (mapcat par/positions-of fs))
         ;; an event's constant sets as the literals of their items, which the prover reads
+        ;; an event at a branch's step is the fork's (par/transitions)
         ts (into (mapv #(benv/resolved-sets (:spec-ns ctx) %)
                        (keep #(cond (or (= :join (:kind %)) (and (= :fork (:kind %)) (= 'all (:fork %)))) nil
-                                    (and (= :env (:kind %)) (contains? on-branch (:from %)))
-                                    (assoc % :unstated (str "events arrive at `" (:from %) "`, a step of a fork's branch"))
                                     (contains? on-branch (:from %)) nil
                                     :else %)
                              (induction/transitions ctx)))
-                 (par/transitions e))
+                 (map #(cond-> % (:env %) (update :env (fn [ev] (benv/resolved-sets (:spec-ns ctx) ev))))
+                      (par/transitions e)))
         sh (par/lift ctx fs #(carrier ctx %) sh)
         A (assoc (helpful e p) :ok (:ok sh))
         fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (label-of tr))) i)) ts))

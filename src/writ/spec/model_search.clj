@@ -50,7 +50,9 @@
   of its steps, the one that wins the race.  A nested spec is taken as the outer spec
   sees it, its :in and :out alone: from a value, each outcome its edges take with every
   value of the shape its :out gives it, when that is a finite type (else the search is
-  open); `run-moves` are the moves its own runs make, which a violation's run is held to."
+  open), the vars as they were where no code it runs touches them
+  (writ.spec.behaviour-vars/nested-frame; else open); `run-moves` are the moves its own
+  runs make, which a violation's run is held to."
   (:require [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-induction :as ind]
@@ -260,8 +262,10 @@
   With ends, a fn of the outcome, the values it gives instead."
   ([m refs s vs] (nested-moves m refs s vs nil))
   ([m refs s vs ends]
-  (when (seq refs)
-    (open! (str "`" s "` is a nested spec, whose effect on the vars writ does not read")))
+  ;; the outer vars across it: kept, when no code the nested spec runs touches them
+  ;; (writ.spec.behaviour-vars/nested-frame); else the move is not taken
+  (when-let [why (and (seq refs) (get-in m [:nested-frames s]))]
+    (open! why))
   (let [st (get-in m [:steps s])]
     (vec (for [[o nxt] (sort-by (comp str key) (:edges st))
                :let [ys (if ends
@@ -276,12 +280,12 @@
            mv)))))
 
 (defn run-moves
-  "The moves nested step s of machine m makes from x when its spec is run, not taken by its
-  interface: one per end the nested spec's runs from x reach (writ.spec.behaviour-run/walks)
-  within depth steps."
-  [m s x depth]
+  "The moves nested step s of machine m makes from x, the outer vars vs, when its spec is
+  run, not taken by its interface: one per end the nested spec's runs from x reach
+  (writ.spec.behaviour-run/walks) within depth steps, the vars as they were."
+  [m s x depth vs]
   (let [ends (keep :end (brun/walks (get-in m [:steps s :run]) x depth))]
-    (nested-moves m nil s nil (fn [o] (distinct (for [[o' y] ends :when (= o o')] y))))))
+    (nested-moves m nil s vs (fn [o] (distinct (for [[o' y] ends :when (= o o')] y))))))
 
 (defn- code-moves
   "The moves of step s's code from value x, the vars vs set as it runs: moves, :stuck,
@@ -312,39 +316,51 @@
              (or (:combine st) (= :ok o)) vs
              :else (:v (get by (nth (:members st) (first (keep-indexed (fn [i x] (when (not= :ok x) i)) os))))))]))
 
+(defn- branch-on
+  "The moves of branch i of fork state par once its step b gave outcome o (its code's, or
+  an event's when ev) with value v, the vars vs' after it: to the next step of the branch,
+  or to the join; the last to reach it takes the join's outcome and its edge on.  :stuck
+  when the join's combination gives none."
+  [{:keys [steps] :as m} par i b [o v vs' ev]]
+  (let [j (:join par)
+        nxt (get-in steps [b :edges o])
+        out (cond-> {:kind :outcome :step b :outcome o :v v}
+              ev (assoc :env true)
+              (:with ev) (assoc :with (:with ev)))]
+    (cond
+      (= j nxt)
+      (let [bs (assoc (:bs par) i {:member b :o o :v v})]
+        (if (every? :member bs)
+          (let [[jo jv] (joined m j bs)]
+            (if (nil? jo)
+              :stuck
+              (mapv #(update % :ps (fn [ps] (into [(brun/with-vars-on out vs')] ps)))
+                    (along m {:kind :outcome :step j :outcome jo :v jv} (get-in steps [j :edges jo]) jv vs'))))
+          [(on vs' {:ps [out] :to [j [v vs' (assoc par :bs bs :at i)]]})]))
+      (symbol? nxt)
+      [(on vs' {:ps [out (entered nxt v)] :to [nxt [v vs' (assoc par :bs (assoc (:bs par) i {:step nxt :v v}) :at i)]]})]
+      :else (open! (str "`" b "`'s outcome " o " leaves its fork's branch for " (pr-str nxt))))))
+
 (defn- branch-move
-  "The move of branch i of fork state par, at step b on value x, the vars vs: its code
-  run, to the next step of the branch, or to the join; the last to reach it takes the
-  join's outcome and its edge on.  :stuck when the code's result is in none of its
-  outcomes or the join's combination gives none."
+  "The moves of branch i of fork state par, at step b on value x, the vars vs: its code
+  run, unless b waits, and every event enabled there (each with the vars set, as at a
+  step outside a fork), each on to the branch's next step or the join (branch-on).
+  :stuck when nothing is enabled and the code's result is in none of its outcomes, or the
+  join's combination gives none."
   [{:keys [steps env waits] :as m} refs depth par i vs]
-  (let [{b :step x :v} (nth (:bs par) i)
-        j (:join par)]
-    (when (or (contains? waits b) (seq (get env b)))
-      (open! (str "events arrive at `" b "`, a step of a fork's branch, which the search does not take")))
+  (let [{b :step x :v} (nth (:bs par) i)]
     (when (bgraph/nested? b) (open! (str "`" b "` is a nested spec on a fork's branch")))
-    (let [st (get steps b)
-          [r vs'] (run-code st refs depth x vs)]
-      (cond
-        (map? r) (open! (str "a nested spec's run was cut off at " depth " steps"))
-        (nil? (first r)) :stuck
-        :else
-        (let [[o v] r
-              nxt (get-in st [:edges o])
-              out {:kind :outcome :step b :outcome o :v v}]
-          (cond
-            (= j nxt)
-            (let [bs (assoc (:bs par) i {:member b :o o :v v})]
-              (if (every? :member bs)
-                (let [[jo jv] (joined m j bs)]
-                  (if (nil? jo)
-                    :stuck
-                    (mapv #(update % :ps (fn [ps] (into [(brun/with-vars-on out vs')] ps)))
-                          (along m {:kind :outcome :step j :outcome jo :v jv} (get-in steps [j :edges jo]) jv vs'))))
-                [(on vs' {:ps [out] :to [j [v vs' (assoc par :bs bs :at i)]]})]))
-            (symbol? nxt)
-            [(on vs' {:ps [out (entered nxt v)] :to [nxt [v vs' (assoc par :bs (assoc (:bs par) i {:step nxt :v v}) :at i)]]})]
-            :else (open! (str "`" b "`'s outcome " o " leaves its fork's branch for " (pr-str nxt)))))))))
+    (let [code (when-not (contains? waits b)
+                 (let [[r vs'] (run-code (get steps b) refs depth x vs)]
+                   (cond (map? r) (open! (str "a nested spec's run was cut off at " depth " steps"))
+                         (nil? (first r)) :stuck
+                         :else (let [[o v] r] [[o v vs' nil]]))))
+          evs (for [{:keys [event value vars] :as f} (env-run/enabled (get env b) x refs vs)]
+                [event value vars (select-keys f [:with])])
+          ms (map #(branch-on m par i b %) (concat (when (vector? code) code) evs))]
+      (cond (and (= :stuck code) (empty? evs)) :stuck
+            (and (seq ms) (every? #(= :stuck %) ms)) :stuck
+            :else (vec (mapcat #(when (vector? %) %) ms))))))
 
 (defn- par-moves
   "The moves from fork state par, the vars vs: each branch still at a step takes its next,
@@ -458,8 +474,13 @@
 (defn machine
   "The machine of spec-ns's spec (writ.spec.behaviour-run), with its vars' references."
   [spec-ns]
-  (let [e (get @registry (symbol spec-ns))]
-    {:e e :m (brun/machine-of (symbol spec-ns) e #{}) :refs (vars/refs-of e)}))
+  (let [e (get @registry (symbol spec-ns))
+        refs (vars/refs-of e)]
+    {:e e :refs refs
+     :m (cond-> (brun/machine-of (symbol spec-ns) e #{})
+          ;; why each nested step may change the vars (nil: it keeps them)
+          (seq refs) (assoc :nested-frames (into {} (for [[s] (:behaviour-graph e) :when (bgraph/nested? s)]
+                                                       [s (bvars/nested-frame e s)]))))}))
 
 (defn explore
   "The state graph of spec-ns's spec (see the namespace doc).  opts: :inputs, :constraint

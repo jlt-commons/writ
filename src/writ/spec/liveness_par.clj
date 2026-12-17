@@ -16,6 +16,9 @@
     branch   a branch's step's outcome to its next step, or to the join; the
              last to reach the join gives the join's outcome, combined as
              the spec says, and goes on along its edge
+    event    an event from outside at a branch's step (an `on`), as one
+             outside a fork is (writ.spec.behaviour-env), on as the branch's
+             step's outcome goes
 
   A position's type is the Tuple of its branches' types; the invariants
   :invariant names hold of each branch's value, as an invariant's induction
@@ -29,7 +32,9 @@
   choice of the step that wins, one transition each."
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-env :as benv]
             [writ.spec.behaviour-graph :as bgraph]
+            [writ.spec.env-graph :as env]
             [writ.spec.interface :as iface]))
 
 (defn par? [pos] (and (map? pos) (contains? pos :cs)))
@@ -134,26 +139,51 @@
             (bgraph/fork? t) (assoc :unstated (str "the join " (:j f) " goes on to steps at once"))))))))
 
 (defn transitions
-  "The transitions of e's `all` forks, each {:id :from :to :kind :par-enter|:par-move ..}: the
-  fork's step's outcome into it, and each branch's step's outcome from each of its
-  positions; :unstated why where a join goes on to steps at once."
+  "The transitions of e's `all` forks, each {:id :from :to :kind :par-enter|:par-move|:par-env
+  ..}: the fork's step's outcome into it, and each branch's step's outcome (its code's, or
+  an event's, :env the event's transition, writ.spec.behaviour-env/transitions) from each
+  of its positions; :unstated why where a join goes on to steps at once."
   [e]
-  (let [graph (into {} (:behaviour-graph e))]
+  (let [graph (into {} (:behaviour-graph e))
+        env-edge? (set (map (fn [[s o]] [s o]) (env/env-edges e)))
+        evs (group-by :from (benv/transitions e))]
     (vec (for [f (forks e)
                tr (concat (enter-transitions f)
                           (for [pos (positions-of f)
                                 [k s] (map-indexed vector (:cs pos))
                                 :when (symbol? s)
-                                edge (sort-by (comp str key) (get graph s))]
-                            (move {:e e :graph graph :f f} pos k s edge)))
+                                tr (concat
+                                     (for [[o :as edge] (sort-by (comp str key) (get graph s))
+                                           :when (not (env-edge? [s o]))]
+                                       (move {:e e :graph graph :f f} pos k s edge))
+                                     (for [ev (get evs s)
+                                           :let [tr (move {:e e :graph graph :f f} pos k s [(:o ev) (:to ev)])]
+                                           :when tr]
+                                       (assoc tr :kind :par-env :env ev)))]
+                            tr))
                :when tr]
            tr))))
 
 (defn run-form
   "Fork transition tr from the value `in` reaches a state arrival holds of, every way
-  (:all) or some way (:some)."
-  [ctx tr arrival mode]
+  (:all) or some way (:some).  An event's (:par-env) is its transition's form
+  (writ.spec.behaviour-env/transition-form) on the branch's value, opts :state setting
+  the vars around each value of its parameters, and :some a fn of the event's
+  transition, the value's form and the arrival giving the form that some value takes it
+  there."
+  ([ctx tr arrival mode] (run-form ctx tr arrival mode nil))
+  ([ctx tr arrival mode opts]
   (case (:kind tr)
+    :par-env
+    (let [{:keys [k fork env]} tr
+          after #(list 'clojure.core/assoc 'in k %)
+          arr (if (:joined tr)
+                #(arrival (joined-value (:e ctx) fork (:os tr) (:joined tr) (after %)))
+                #(arrival (after %)))
+          x (list 'clojure.core/nth 'in k)]
+      (if (= :all mode)
+        (benv/transition-form env x arr (select-keys opts [:state]))
+        ((:some opts) env x arr)))
     :par-enter
     (let [n (count (:bs (:fork tr)))]
       (bh/run-hops [(bh/outcome-hop ctx (:from tr) (:o tr))] 'in
@@ -165,7 +195,7 @@
                    (if (:joined tr)
                      #(arrival (joined-value (:e ctx) fork (:os tr) (:joined tr) (after %)))
                      #(arrival (after %)))
-                   mode 1))))
+                   mode 1)))))
 
 (defn- waiting-type
   "The type of a branch's value waiting at fork f's join, its member m having reached it

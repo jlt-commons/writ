@@ -1198,9 +1198,16 @@
   (let [e (:e ctx)
         {:keys [from]} (bgraph/fork-of e j)
         i (first (keep-indexed (fn [i [s]] (when (= s from) i)) (:behaviour-graph e)))
-        r (when i (reach-of ctx i from))]
+        r (when i (reach-of ctx i from))
+        ;; an event at a step of a branch: what the branch passes on is more than its code's
+        evs (when-let [{:keys [branches]} (bgraph/fork-of e j)]
+              (let [graph (into {} (:behaviour-graph e))
+                    on (set (mapcat #(:steps (bgraph/region graph (first %))) branches))]
+                (first (filter on (sort-by str (env/env-steps e))))))]
     (cond (nil? r) {:none "no `all` starts the steps it joins"}
           (or (:walk r) (:none r)) r
+          evs {:walk (str "an event from outside arrives at `" evs "`, a step of a branch it joins, so what"
+                          " reaches it is sampled from runs")}
           ;; the step that starts the join's steps runs it in its own code
           (chained? ctx from) (assoc r :chained from)
           (interfering ctx j) {:none (interfering ctx j)}

@@ -19,7 +19,9 @@
             [writ.spec-demo.crossing-loose-spec]
             [writ.spec-demo.pair-bump-mc-spec]
             [writ.spec-demo.pair-bump-odd-spec]
-            [writ.spec-demo.pair-split-mc-spec]))
+            [writ.spec-demo.pair-split-mc-spec]
+            [writ.spec-demo.crossing-tally-mc-spec]
+            [writ.spec-demo.pair-ack-mc-spec]))
 
 (defn- check [spec-ns & [opts]] (spec/check spec-ns (merge {:seed 1 :adequacy false} opts)))
 
@@ -241,3 +243,32 @@
     (is (= 'right-again (get-in untouched [:trace :meta :breaks :step])))
     (is (= 1 (get-in untouched [:trace :meta :breaks :vars :a])))
     (is (not= :proved (:verdict counted)))))
+
+;; --- a nested spec in a spec with vars (writ-c7d.12) -----------------------------------------
+
+(deftest a-nested-spec-that-touches-none-of-the-vars-keeps-them
+  (let [r (check 'writ.spec-demo.crossing-tally-mc-spec {:kernel {}})
+        s (inv r)]
+    (is (:ok r) (:message r))
+    (is (= :proved (:verdict s)) (:text s))
+    (is (= :kernel-checked (get-in s [:kernel :status])) (:text s))
+    (testing "across the light the tally is as it was; go counts the walker"
+      (let [g (mc/search 'writ.spec-demo.crossing-tally-mc-spec (:e (ms/machine 'writ.spec-demo.crossing-tally-mc-spec)))]
+        (is (= #{{:crossed 0}} (set (map :vars (filter #(= 'go (:step %)) (:states g))))))
+        (is (= #{{:crossed 1}} (set (map :vars (filter #(= :crossed (:step %)) (:states g))))))))))
+
+;; --- an event at a step of a fork's branch (writ-c7d.83) ------------------------------------
+
+(deftest an-event-at-a-branch's-step-interleaves-with-the-other-branch
+  (let [r (check 'writ.spec-demo.pair-ack-mc-spec)
+        s (inv r)
+        g (mc/search 'writ.spec-demo.pair-ack-mc-spec (:e (ms/machine 'writ.spec-demo.pair-ack-mc-spec)))]
+    (is (:ok r) (:message r))
+    (is (= :explored-all-reachable-states (get-in g [:termination :kind])))
+    (testing "compute runs before the acknowledgement and after it"
+      (is (= #{{:acks 0} {:acks 1}} (set (map :vars (filter #(and (:par %) (= 'compute (:step %))) (:states g))))))
+      (is (some #(= {:step 'waiting :event :ack :env true} (:label %)) (:edges g))))
+    (testing "the certificate states the event as a move of its branch, and its laws hold"
+      (is (some #(re-find #"waiting\+compute_\d\.waiting:ack" (str (:law %))) (:laws s)))
+      (is (every? #(contains? #{:proved :evaluated :tested} (:status %)) (:laws s)))
+      (is (= :tested (:verdict s)) (:text s)))))

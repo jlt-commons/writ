@@ -144,16 +144,29 @@
 (defn- branch
   "The run of the branch that starts at step b on x, one step at a time,
   to the step of a join it reaches: {:w :member :o :v}, or {:w} when it
-  stopped first (cut off, or a result in none of a step's outcomes)."
-  [{:keys [steps]} b x depth n]
+  stopped first (cut off, or a result in none of a step's outcomes, or no
+  action enabled).  At a step events arrive at, one enabled action is
+  chosen by rng, as at a step outside a fork (walks)."
+  [{:keys [steps env waits]} b x depth n rng]
   (loop [s b, x x, w {:visits [] :seen [] :passed [] :trace []}]
-    (let [[w o v] (run-step steps w s x depth false)
-          nxt (when (and o (not= :cut-off o)) (get-in steps [s :edges o]))]
+    (let [c (when-let [gs (get env s)] (env-run/choose rng gs x (not (contains? waits s))))
+          [w o v] (cond
+                    (or (nil? c) (:step c)) (run-step steps w s x depth false)
+                    (:none c) [(assoc w (if (:decided? c) :deadlock :stuck-at) s) nil nil]
+                    :else [(-> w
+                               (update :trace conj {:kind :step :step s :v x})
+                               (update :env-visits (fnil conj []) [s (:event c)])
+                               (update :trace conj (cond-> {:kind :outcome :step s :outcome (:event c)
+                                                            :env true :v (:value c)}
+                                                     (:with c) (assoc :with (:with c)))))
+                           (:event c) (:value c)])
+          nxt (when (and o (not= :cut-off o))
+                (if (and c (:event c)) (:to c) (get-in steps [s :edges o])))]
       (cond (= :cut-off o) {:w w}
             (nil? nxt) {:w w}
             (bgraph/join-step? nxt) {:w w :member s :o o :v v :join nxt}
             (not (symbol? nxt)) {:w w}
-            (< (+ n (count (:visits w))) depth) (recur nxt v w)
+            (< (+ n (moves w)) depth) (recur nxt v w)
             :else {:w (assoc w :cut-off nxt)}))))
 
 (defn- joined
@@ -164,12 +177,16 @@
   [{:keys [combine steps]} w bs]
   (let [w' (-> w
                (update :visits into (mapcat (comp :visits :w) bs))
+               (update :env-visits (fnil into []) (mapcat (comp :env-visits :w) bs))
                (update :seen into (mapcat (comp :seen :w) bs))
                (update :passed into (mapcat (comp :passed :w) bs))
                (update :trace conj {:par (mapv (comp :trace :w) bs)}))
-        cut (some (comp :cut-off :w) bs)]
+        cut (some (comp :cut-off :w) bs)
+        ;; a branch where nothing was enabled stops the run there
+        stop (first (keep #(some (fn [k] (when-let [at (get (:w %) k)] [k at])) [:deadlock :stuck-at]) bs))]
     (cond
       cut [(assoc w' :cut-off cut) nil nil nil]
+      stop [(assoc w' (first stop) (second stop)) nil nil nil]
       (some #(nil? (:member %)) bs) [w' nil nil nil]
       :else
       (let [j (:join (first bs))
@@ -230,7 +247,7 @@
                  (nil? nxt) [w]
                  (>= (moves w) depth) [(assoc w :cut-off (if (seq? nxt) (second nxt) nxt))]
                  (and (seq? nxt) (= 'all (first nxt)))
-                 (let [bs (mapv #(branch m % v depth (count (:visits w))) (rest nxt))
+                 (let [bs (mapv #(branch m % v depth (moves w) (:rng w)) (rest nxt))
                        [w j o' v'] (joined m w bs)]
                    (if (and o' (not (:cut-off w))) (follow j o' v' w) [w]))
                  (and (seq? nxt) (= 'any (first nxt)))

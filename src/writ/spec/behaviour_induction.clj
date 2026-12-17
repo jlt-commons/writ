@@ -248,7 +248,7 @@
     (nil? (carrier-of ctx from))
     (str "step `" from "` has no type its values range over (give it an ann of one parameter)")
     (and (seq (bvars/declared e)) (= :nested kind))
-    (str "`" from "` is a nested spec, whose effect on the vars writ does not read")))
+    (bvars/nested-frame e from)))
 
 (defn fork-updates?
   "Does a step a fork from `from` on o starts update the vars (or may it)?"
@@ -271,8 +271,8 @@
   [{:keys [e] :as ctx} tr]
   (cond
     (:unstated tr) (:unstated tr)
-    (and (seq (bvars/declared e)) (= :nested (:kind tr)))
-    (str "`" (:from tr) "` is a nested spec, whose effect on the vars writ does not read")
+    (and (seq (bvars/declared e)) (= :nested (:kind tr)) (bvars/nested-frame e (:from tr)))
+    (bvars/nested-frame e (:from tr))
     (and (seq (bvars/declared e)) (contains? #{:fork :join} (:kind tr))
          (fork-updates? ctx (:from tr) (if (= :join (:kind tr)) (:fork-o tr) (:o tr))))
     (str "the steps `" (:from tr) "`'s fork starts update the vars, and an invariant over the vars "
@@ -301,6 +301,14 @@
   [tr {:keys [binders form]} opts]
   (cond
     (empty? binders) form
+    ;; each value bound in turn, no fn literal: inside a with-vars the kernel's reading of
+    ;; the state refuses one (writ.lean.clj-model.state); past 64 values, a fn over them
+    (and (contains? opts :binder-values) (<= (count (:binder-values opts)) 64))
+    (let [ys (:binder-values opts)]
+      (case (count ys)
+        0 true
+        1 (list 'let [(first binders) (list 'quote (first ys))] form)
+        (cons 'and (for [y ys] (list 'let [(first binders) (list 'quote y)] form)))))
     (contains? opts :binder-values)
     (list 'clojure.core/every? (list 'clojure.core/fn [(first binders)] form) (list 'quote (vec (:binder-values opts))))
     :else (throw (ex-info (str "transition " (:id tr) " ranges over more than its start's states") {}))))
@@ -330,7 +338,7 @@
          hyp (apply-to (J from) x vm)
          ;; an event over the vars sets them for each value of its parameters, so each
          ;; starts from the state the transition starts in; no form sets them around it
-         inner? (and (= :env kind) (seq (bvars/declared e)))
+         inner? (and (contains? #{:env :par-env} kind) (seq (bvars/declared e)))
          state (fn [vs] (if inner? identity (if vs #(fixed-vars-form e vs %) #(with-vars-form e %))))
          body (case kind
                 :nested (let [y (symbol "out__nested")]
@@ -340,6 +348,12 @@
                 ;; a fork's interleavings: its entry, and one branch's step from where
                 ;; every branch is (writ.spec.liveness-par), the vars set around it
                 (:par-enter :par-move) {:form (par/run-form ctx tr #(arrival ctx J to %) :all)}
+                ;; an event at a branch's step: the vars set for each value of its parameters
+                :par-env {:form (par/run-form ctx tr #(arrival ctx J to %) :all
+                                              (when inner?
+                                                {:state (if (contains? opts :vars)
+                                                          #(fixed-vars-form e (:vars opts) %)
+                                                          #(with-vars-form e %))}))}
                 :env {:form (benv/transition-form tr x #(arrival ctx J to %)
                                                   (when inner?
                                                     {:state (if (contains? opts :vars)

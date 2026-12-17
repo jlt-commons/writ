@@ -255,21 +255,28 @@
     (and (= first-step (:from tr)) (not (:inputs (options e))) (nil? (ind/carrier-of ctx first-step)))
     (str "the first step `" first-step "` has no type its inputs range over (give it an ann of one parameter)")
     (and (= :env (:kind tr)) (some (fn [[_ f]] (contains? '#{Int Nat} f)) (:with tr)))
-    (ind/why-unstated ctx tr)))
+    (ind/why-unstated ctx tr)
+    (= :par-env (:kind tr)) (benv/transition-unstated e (:env tr))))
 
-(defn- resolved-sets [{:keys [spec-ns]} tr] (benv/resolved-sets spec-ns tr))
+(defn- resolved-sets [{:keys [spec-ns]} tr]
+  (if (= :par-env (:kind tr))
+    (update tr :env #(benv/resolved-sets spec-ns %))
+    (benv/resolved-sets spec-ns tr)))
 
 ;; --- a fork whose branches update the vars: its interleavings (writ-c7d.14) -----------------
 
 (defn par-forks
   "The `all` forks of ctx's spec the certificate states as their interleavings: those whose
-  branches update the vars (or may), so that a branch's state changes as another moves.
+  branches update the vars (or may), so that a branch's state changes as another moves,
+  and those with an event from outside at a branch's step.
   Their positions are where every branch is (writ.spec.liveness-par), as the ranks have
   them; the other forks keep the branches' own positions."
   [{:keys [e] :as ctx}]
-  (if (seq (bvars/declared e))
-    (filterv #(ind/fork-updates? ctx (:from %) (:o %)) (par/forks e))
-    []))
+  (let [env-steps (set (map :from (benv/transitions e)))]
+    (filterv #(or (and (seq (bvars/declared e)) (ind/fork-updates? ctx (:from %) (:o %)))
+                  ;; an event at a branch's step moves the branch as the others wait
+                  (some env-steps (apply concat (:regions %))))
+             (par/forks e))))
 
 (defn- par-position
   "The fork position (writ.spec.liveness-par) of search state par, a fork of fs; nil for
@@ -312,7 +319,7 @@
 (defn transitions-of
   "The transitions the certificate states: the induction's, those of each fork of fs given
   as its interleavings instead (writ.spec.liveness-par: its entry, and each branch's step
-  from each position); an event at a step of such a fork's branch is unstated."
+  or event from each position)."
   [{:keys [e] :as ctx} fs]
   (if (empty? fs)
     (ind/transitions ctx)
@@ -323,8 +330,6 @@
              (keep (fn [tr]
                      (cond (and (= :join (:kind tr)) (contains? joins (:join tr))) nil
                            (and (= :fork (:kind tr)) (contains? enters [(:from tr) (:o tr)])) nil
-                           (and (contains? on-branch (:from tr)) (= :env (:kind tr)))
-                           (assoc tr :unstated (str "events arrive at `" (:from tr) "`, a step of a fork's branch"))
                            (contains? on-branch (:from tr)) nil
                            :else tr))
                    (ind/transitions ctx))
@@ -472,9 +477,9 @@
   (let [{:keys [m]} (ms/machine spec-ns)
         st #(nth (:states g) %)]
     (first (for [[a b] (partition 2 1 ((:chain g) id))
-                 :let [{s :step x :value par :par} (st a)]
+                 :let [{s :step x :value vs :vars par :par} (st a)]
                  :when (and (nil? par) (symbol? s) (bgraph/nested? s))
-                 :let [to (set (for [{[s' [x' vs' par']] :to} (ms/run-moves m s x brun/default-depth)]
+                 :let [to (set (for [{[s' [x' vs' par']] :to} (ms/run-moves m s x brun/default-depth vs)]
                                  (key-of {:step s' :value x' :vars vs' :par par'})))]
                  :when (not (contains? to (key-of (st b))))]
              (str "the state is reached through `" s "` as its interface allows, from " (pr-str x)

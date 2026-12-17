@@ -184,6 +184,41 @@
                :when (seq found)]
            (str "it does " (effects/effects-shown found) ", state the vars do not name"))))
 
+(defn nested-frame
+  "Why nested step s of e may change e's vars, or nil when it leaves them as they were: the
+  frame of a nested spec across its interface (writ-c7d.12).  The outer spec sees a nested
+  one by its :in and :out alone, so its step keeps the outer vars when no code the nested
+  spec runs (its steps' fns, its :entry, its events' fns, and so on into the specs it nests)
+  touches state other than the nested spec's own vars (state-beyond), and none of those
+  holds a reference one of e's vars holds.  A nested spec's own vars are its state, which
+  its interface hides: its laws range over every value of them, so its :out holds whatever
+  they are."
+  ([e s] (nested-frame e s #{}))
+  ([e s seen]
+   (let [[ins ie] (bgraph/spec-of s)
+         outer (set (keep #(some-> (var-of e (first %)) deref) (declared e)))]
+     (cond
+       (nil? ie) (str "`" s "`'s spec is not found, so what its code does to the vars is not read")
+       (contains? seen s) nil
+       :else
+       (let [roots (set (concat (mapcat #(step-roots ie %) (bgraph/step-fns ie))
+                                (keep #(some->> % (var-of ie)) [(:entry ie)])
+                                (keep #(let [v (try (ns-resolve (the-ns ins) %) (catch Throwable _ nil))]
+                                         (when (var? v) v))
+                                      (filter symbol? (tree-seq coll? seq (:behaviour-ons ie))))))
+             shared (first (for [[sym] (declared ie)
+                                 :let [v (var-of ie sym)]
+                                 :when (and v (some #(identical? % (deref v)) outer))]
+                             sym))]
+         (or (when shared
+               (str "`" s "` is a nested spec whose var `" shared "` holds a reference this spec's vars hold,"
+                    " which its interface does not relate across"))
+             (when-let [why (state-beyond ie roots)]
+               (str "`" s "` is a nested spec whose code " (str/replace-first why #"^it " "")
+                    ", which its interface does not relate to this spec's vars"))
+             (first (keep #(nested-frame e % (conj seen s))
+                          (filter bgraph/nested? (map first (:behaviour-graph ie)))))))))))
+
 (defn step-effects
   "{step {:reads #{sym} :updates {sym n} :mode m}} of each fn step of e that touches a
   declared var, with :unread why where writ cannot read what it does, or it changes state
