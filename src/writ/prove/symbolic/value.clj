@@ -451,6 +451,14 @@
   [m what]
   (when (:rest m) (give-up! (str what " of a record, which may hold keys it does not name"))))
 
+(defn note-walk!
+  "Note that a walk of a record's value, here, is exact where formula n
+  holds (:walks): only on the path the evaluation is on, where the walk's
+  value is used, so a walk on a branch not taken asks nothing."
+  [st n]
+  (let [p (:path @st)]
+    (swap! st update :walks conj (if (empty? p) n [:=> (into [:and] p) n]))))
+
 (defn set-elems
   "The guarded elements of set s, or nil when they are not known.  The
   keys of a record's value (:closed-elems) are its named keys where it
@@ -458,7 +466,7 @@
   [st s]
   (or (:elems s)
       (when (and (contains? s :closed-elems) (:walks @st))
-        (swap! st update :walks conj (:closed s))
+        (note-walk! st (:closed s))
         (:closed-elems s))))
 
 (defn walk!
@@ -471,7 +479,7 @@
   [st m what]
   (when (:rest m)
     (if (and (contains? m :none) (:walks @st))
-      (swap! st update :walks conj (:none m))
+      (note-walk! st (:none m))
       (open! m what))))
 
 (defn as-map

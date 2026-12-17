@@ -7,3 +7,5 @@
 (defn size [m] (count m))
 
 (defn inner-size [o] (count (:in o)))
+
+(defn opt-inner-size [o] (count (:in o)))

@@ -14,7 +14,7 @@
                                                unknown! unknown-value view-base view-sig
                                                witness-key]]))
 
-(declare equal map-equal amap-equal seq-equal view-equal run-steps apply-fn)
+(declare equal map-equal amap-equal seq-equal view-equal run-steps apply-fn map-without*)
 
 (defn member-of
   "The formula for 'x is one of these guarded elements'."
@@ -267,8 +267,47 @@
             (merge-values st (define! st :bool (conj-f p (same-key st k k2))) v acc))
           dflt (reverse (:map m))))
 
+(defn- literal-key
+  "What literal key value k is, or nil when it is no literal: two literal
+  keys are one key when they are the same literal."
+  [k]
+  (cond (integer? (:const k)) [:const (:const k)]
+        (integer? (:int k)) [:int (:int k)]
+        (boolean? (:bool k)) [:bool (:bool k)]
+        (true? (:nil k)) [:nil]))
+
+(defn- apart?
+  "Is k a literal key that record value m does not name, while every key
+  it names is a literal too?  Then k is apart from each of them, and only
+  m's other keys may hold it."
+  [m k]
+  (and (:rest m)
+       (when-let [l (literal-key k)]
+         (every? (fn [[_ k2 _]] (let [l2 (literal-key k2)] (and l2 (not= l l2)))) (:map m)))))
+
+(defn- set-apart
+  "Record value m with literal key k, which it does not name, taken out of
+  its other keys, ready to be named: the rest is m's others but k, one
+  rest for each rest and key.  Where m holds no others, it holds none of
+  these; where it holds no others but k, it does too."
+  [st m k]
+  (let [r [:without (:rest m) (literal-key k)]]
+    (cond-> (assoc m :rest r)
+      (contains? m :none)
+      (assoc :none (let [n (unknown! st 'none [r] :bool)]
+                     (swap! st update :defs conj [:=> (:none m) n])
+                     n)))))
+
 (defn map-without
-  "m with the entry for k gone, when present-if holds."
+  "m with the entry for k gone, when present-if holds.  A literal key a
+  record's value does not name is set apart from its other keys
+  (set-apart), and named as absent."
+  [st m k present-if]
+  (if (and (true? present-if) (apart? m k))
+    (update (set-apart st m k) :map conj [false k {:nil true}])
+    (map-without* st m k present-if)))
+
+(defn- map-without*
   [st m k present-if]
   (named! st m k same-key)
   (assoc m :map (vec (for [[p k2 v] (:map m)
@@ -282,7 +321,9 @@
 (defn map-assoc
   "m with k -> v, when present-if holds: the old entry for k, if any, gone."
   [st m k v present-if]
-  (update (map-without st m k present-if) :map conj [present-if k v]))
+  (if (and (true? present-if) (apart? m k))
+    (update (set-apart st m k) :map conj [true k v])
+    (update (map-without* st m k present-if) :map conj [present-if k v])))
 
 (defn- base-at
   "[present value] of key x in the base of map m: whether the base holds x,

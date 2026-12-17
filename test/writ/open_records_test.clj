@@ -226,8 +226,8 @@
       (is (= :failed (get-in by ['outer-in-size-is-one :status])))
       (is (contains? (get-in by ['outer-in-size-is-one :counterexample 'o :in]) wgen/other-key))
       (is (= :failed (get-in by ['outers-in-size-is-one :status]))))
-    (testing "and one of a Closed nested record holds"
-      (is (contains? #{:proved :tested} (get-in by ['outer-closed-in-size-is-one :status]))
+    (testing "and one of a Closed nested record holds, proved (writ-c7d.74)"
+      (is (= :proved (get-in by ['outer-closed-in-size-is-one :status]))
           (str (get by 'outer-closed-in-size-is-one))))))
 
 (defn- temporal [r nm] (first (filter #(= nm (:property %)) (:temporals r))))
