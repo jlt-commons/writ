@@ -895,14 +895,28 @@
         (form-has-type? ctx ty u)
         (recognized-type? ctx ty u))))
 
+(defn- evaluated-once?
+  "Is v evaluated at most once in each of terms ts: named once, and not in
+  a fn literal, which may run many times?"
+  [v ts]
+  (every? (fn [t]
+            (let [subs (t/subterms t)]
+              (and (<= (count (filter #(= v %) subs)) 1)
+                   (not-any? #(and (= :fn (head %)) (contains? (t/vars %) v)) subs))))
+          (remove nil? ts)))
+
 (defn- one-object?
   "May a law's variable v, of type ty, proved of every value of ty, be
   read as term u here?  The proof took v to be one object, and = meets the
   same object first; u stands for an object at each place it is put, so u
   must be one object itself (a variable, outside a generalised goal), or
-  hold no NaN, where which object it is cannot matter."
-  [ctx ty u]
-  (or (and (some? ty) (float-free-type? ctx ty))
+  hold no NaN, where which object it is cannot matter.  Or v is evaluated
+  once in each of the rule's sides and hypothesis (once?): then each is
+  what it is of one object, u's value there, and the two sides' values
+  are = as they are of v -- u's value is put afresh at each place anyway."
+  [ctx ty u once?]
+  (or once?
+      (and (some? ty) (float-free-type? ctx ty))
       ;; a fn is never compared by the proof (= of fns is outside)
       (contains? #{:fn :cfn :dfn} (head u))
       (and (seq? ty) (= '-> (first ty)))
@@ -912,9 +926,12 @@
 (defn- typed?
   "Do the terms bindings m give a rule's variables have the variables'
   types, and may the rule read each of them (one-object?)?"
-  [ctx types m]
-  (and (every? (fn [[v ty]] (or (not (contains? m v)) (has-type? ctx ty (get m v)))) types)
-       (every? (fn [[v u]] (one-object? ctx (get types v) u)) m)))
+  ([ctx types m] (typed? ctx types m nil))
+  ([ctx types m rule]
+   (and (every? (fn [[v ty]] (or (not (contains? m v)) (has-type? ctx ty (get m v)))) types)
+        (every? (fn [[v u]] (one-object? ctx (get types v) u
+                                         (and rule (evaluated-once? v ((juxt :lhs :rhs :hyp) rule)))))
+                m))))
 
 (defn ih-rewrite
   "Rewrite x by an induction hypothesis.  One with free variables (its
@@ -926,7 +943,7 @@
           ;; every term; it has nothing to rewrite
           (when-let [m (when-not (symbol? lhs)
                          (if (seq vars)
-                           (let [m (match-term lhs x vars)] (when (and m (typed? ctx types m)) m))
+                           (let [m (match-term lhs x vars)] (when (and m (typed? ctx types m {:lhs lhs :rhs rhs :hyp hyp})) m))
                            (when (= x lhs) {})))]
             (let [hyp (some-> hyp (t/subst m))
                   y (t/subst rhs m)]
@@ -1054,7 +1071,7 @@
              (= '<= (second lhs)) (= [:lit 0] (nth lhs 2 nil)) (= 4 (count lhs)))
     (when-let [m (match-term (nth lhs 3) t vars)]
       ;; a law's hypothesis must hold here too
-      (when (and (typed? ctx types m)
+      (when (and (typed? ctx types m {:lhs lhs :rhs rhs :hyp hyp})
                  (or (nil? hyp) (true? (truthiness ctx (normalize ctx (t/subst hyp m))))))
         (swap! (:lemmas-used ctx) conj name)
         true))))
@@ -1127,7 +1144,7 @@
                                       (binding [*bool-check* true] (has-type? ctx 'Bool x))))
                              (match-term lhs x vars))]
             (some (fn [m]
-                    (when (and (every? #(contains? m %) (t/vars rhs)) (typed? ctx types m))
+                    (when (and (every? #(contains? m %) (t/vars rhs)) (typed? ctx types m {:lhs lhs :rhs rhs :hyp hyp}))
                       (let [y (t/subst rhs m)]
                         (when (and (not= x y)
                                    (not (loops? x y))

@@ -745,8 +745,10 @@ The manifest covers these parts of an end-to-end code claim:
   is of the comparison that made it (`with-same`). The proof of a law
   takes its variables to be one object each, so a lemma or an induction
   hypothesis is read at a term only when the term is one object too (a
-  variable) or holds no NaN, or the variable's type has none
-  (`one-object?`); a generalised goal's variable stands for a call at
+  variable) or holds no NaN, or the variable's type has none, or the
+  variable is evaluated once in each of the rule's sides and hypothesis
+  (named once, in no fn literal), where each side is what it is of
+  whatever object the term makes there (`one-object?`); a generalised goal's variable stands for a call at
   each place it is, so under `:generalized?` no variable is taken to be
   one object; and the value of a call left uninterpreted is no
   variable's object, as two calls return two objects.

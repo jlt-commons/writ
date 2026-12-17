@@ -133,7 +133,7 @@
   {:path "src/writ/prove/rewrite.clj"
    :sha256 "6c9360782a0ee9bbb32a314594a392c8f63d370c39cb32e55be8759bb6362879"}
   {:path "src/writ/prove/rewrite/known.clj"
-   :sha256 "857000ab2def229a36667300309c9074c786b807a249d1ab83a8432eb9942517"}
+   :sha256 "317020ca1f573350d4b11fa2c178aa7492235003ee043ad4b573809d453b2f7f"}
   {:path "src/writ/prove/rewrite/linear.clj"
    :sha256 "c4956bf107c60c2af85c3e22ce0cd00d56b3fae57f60517ae5d6e8c6de81c06f"}
   {:path "src/writ/prove/rewrite/maps.clj"
