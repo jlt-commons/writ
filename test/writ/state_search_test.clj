@@ -67,3 +67,45 @@
         g (:graph r)]
     (is (= (cons 0 succ) (map second (:order g))))
     (is (= 100 (:by (first (get-in g [:succs ['step 0 nil] ['step 100 nil]])))))))
+
+;; --- the work budget (writ-c7d.89) ------------------------------------------------------
+
+(defn- wide-moves
+  "From n, fifty moves, one to each of n+1 .. n+50: a wide, endless state space."
+  [s n]
+  (vec (for [k (range 1 51)] {:ps [{:kind :step :step s :v (+ n k)}] :to [s (+ n k)]})))
+
+(deftest a-search-past-its-heartbeats-is-open-not-a-pass
+  (let [r (ss/search {:entry 'step :x 0 :moves wide-moves :wait? (constantly false)
+                      :max-heartbeats 500 :max-states 1000000})]
+    (is (= :open (:verdict r)) "a search the budget cut short decides nothing")
+    (is (= :heartbeats (:limit r)))
+    (is (re-find #"500 heartbeats" (:why r)) (:why r))
+    (is (< (get-in r [:stats :states-found]) 600) "it stopped near the budget"))
+  (testing "a deadlock past the budget is not reported as none"
+    (let [moves (fn [s n] (if (< n 3000) (wide-moves s n) []))
+          r (ss/search {:entry 'wait :x 0 :moves moves :wait? #{'wait} :max-heartbeats 1000})]
+      (is (= :open (:verdict r)))))
+  (testing "a search within its budget is decided as before"
+    (let [r (ss/search {:entry 'step :x 0 :moves counter-moves :wait? (constantly false)
+                        :constraint (fn [_ n] (< n 5)) :max-heartbeats 500})]
+      (is (= :holds (:verdict r))))))
+
+(deftest a-laws-searches-share-its-budget
+  ;; with-budget is the scope a law's trials run in: what one search spends the next has
+  ;; not.  Each search here spends 200, a state and a move for each of n < 100
+  (ss/with-budget {:max-heartbeats 500}
+    (fn []
+      (let [small (fn [] (ss/search {:entry 'step :x 0 :moves counter-moves :wait? (constantly false)
+                                     :constraint (fn [_ n] (< n 100))}))]
+        (is (= :holds (:verdict (small))))
+        (is (= :holds (:verdict (small))))
+        (let [r (small)]
+          (is (= :open (:verdict r)) "the third finds the law's budget spent")
+          (is (= :heartbeats (:limit r))))))))
+
+(deftest a-search-past-its-time-limit-is-open
+  (let [r (ss/search {:entry 'step :x 0 :moves (fn [s n] (Thread/sleep 2) (wide-moves s n))
+                      :wait? (constantly false) :timeout-ms 50 :max-states 1000000})]
+    (is (= :open (:verdict r)))
+    (is (= :wall-clock (:limit r)))))

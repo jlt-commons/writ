@@ -256,11 +256,13 @@
   "The loop of eval_nondet_one_of over a set s of bounds bs: (body x) at
   positions from original on, while it gives false and again?, until
   every position was tried."
-  [r s bs body exhausted?]
+  [r s bs body exhausted? xs]
   (let [original (mapv #(next! r %) bs)
-        again? (retry? bs)]
+        again? (retry? bs)
+        ;; a plain collection's items, sorted once (pick's own way), not at every position
+        at (if xs #(nth xs (first %)) #(pick-value s %))]
     (loop [ps original]
-      (let [result (body (pick-value s ps))
+      (let [result (body (at ps))
             ps' (when (and (false? result) again?) (increment-positions ps bs))]
         (cond (nil? ps') (do (when (false? result) (mark! exhausted? false)) result)
               (= ps' original) (do (mark! exhausted? true) result)
@@ -281,10 +283,12 @@
      (let [n (cardinality (:writ.set/powerset s))
            i (next-big! r (reduce *' 1 (repeat n 2)))]
        (body (powerset-at (:writ.set/powerset s) i)))
-     (let [bs (bounds s)]
+     (let [;; a collection, not a symbolic set: its items once, and its bound their count
+           xs (when-not (or (map? s) (symbol? s)) (vec (items s)))
+           bs (if xs [(count xs)] (bounds s))]
        (if (some zero? bs)
          (do (mark! exhausted? true) false)
-         (retried r s bs body exhausted?))))))
+         (retried r s bs body exhausted? xs))))))
 
 ;; --- any (builtins.rs actionAny) -----------------------------------------------------------
 

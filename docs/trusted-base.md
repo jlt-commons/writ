@@ -221,7 +221,20 @@ The manifest covers these parts of an end-to-end code claim:
   run a goal search reports does not hang on the states' hashes. `writ.spec.state-search` is pinned all the same, as
   `writ.spec.liveness` builds its state graph with it (`state-graph`, with
   `:all-moves?`, its moves per state in turn), and a successor it missed
-  would let a broken temporal property pass as tested. The certificate is
+  would let a broken temporal property pass as tested. A search spends
+  heartbeats (`state-search/spend!`: a state explored, a move taken, an
+  event guard tried in `writ.spec.env-run/fire`), from a budget a law's
+  trials share (`writ.spec.laws/test-law`, the check's `:search`
+  option); past it, or past its `:timeout-ms`, the search is `:open` with
+  its `:limit`, never `:holds`, and its caller treats it as it treats a
+  search past `max-states`. `writ.spec.behaviour-run/env-search` keeps no
+  result a budget cut short. `env-run`'s `every-value` sorts the items of
+  a set once per call, and `enabled` builds its result eagerly; neither
+  changes which events or values it gives, or their order.
+  `writ.spec.nondet/one-of` sorts a collection's items once per draw and
+  takes its bound from their count, where `pick` sorted them at every
+  position tried: the same item at each position, so a sampled run makes
+  the same choices. The certificate is
   trusted: it states #104's obligations for the invariant strengthened by
   membership in R (`behaviour-induction/obligation-prop` with
   `:domain-form`, an `every?` over a block of R, or `:vars`, the vars fixed
@@ -786,7 +799,12 @@ The manifest covers these parts of an end-to-end code claim:
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected
-  certificate, not an accepted false result.
+  certificate, not an accepted false result. `writ.solve/check` also counts
+  the search's budget (`:spent` sums the rounds' decisions and conflicts once,
+  and `writ.solve.cdcl`'s components share one budget), and
+  `writ.prove.symbolic` gives a goal's parts the same budget as the whole:
+  how long a search may run, which decides only whether a certificate is
+  found, never whether one is accepted.
 - **Independent kernel:** `writ.kernel.*`, a port of Lean 4's kernel (by way
   of Ansatz, see NOTICE): terms, levels, reduction, inference, definitional
   equality, and the admission of declarations and inductive types, which
