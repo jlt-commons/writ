@@ -604,10 +604,10 @@
         discards (atom 0)
         {:keys [atoms hyp-atoms]} (law-atom-parts body vars)
         counts (atom {})
-        ;; a record type is open: its values now and then hold a key it does not name.  Not
-        ;; a law that searches the runs from them: each start other keys make is a search of
-        ;; its own, where one drawn plain is the one start the trials share (writ-c7d.102)
-        gens (binding [wgen/*other-keys* (not (searches? body))] (related-gen bs (:tenv ctx)))
+        ;; a record type is open: its values now and then hold a key it does not name.  A law
+        ;; that searches the runs from them gets only small integers there: each distinct
+        ;; start is a search of its own (writ-c7d.102)
+        gens (binding [wgen/*other-keys* (if (searches? body) :plain true)] (related-gen bs (:tenv ctx)))
         ;; drawn together, the values come as one vector
         together? (not= (count gens) (count bs))
         st {:atoms atoms :hyp-atoms hyp-atoms :counts counts :discards discards

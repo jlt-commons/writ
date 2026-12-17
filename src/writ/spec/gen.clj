@@ -125,7 +125,7 @@
 
 (defn- any-value*
   [nan?]
-  (let [leaf (gen/frequency (cond-> [[3 edge-values] [4 scalar-values] [1 (fn-gen gen/small-integer)]]
+  (let [leaf (gen/frequency (cond-> [[3 edge-values] [4 scalar-values]]
                               nan? (conj [2 (gen/return ##NaN)])))
         colls (fn [inner]
                 (gen/one-of [(gen/vector inner 0 3)
@@ -135,8 +135,7 @@
                              (gen/fmap (fn [[a b]] (->Drawn a b)) (gen/tuple inner inner))]))]
     (gen/frequency (cond-> [[3 edge-values]
                             [3 scalar-values]
-                            [2 (gen/scale #(min % 4) (gen/recursive-gen colls leaf))]
-                            [1 (fn-gen gen/small-integer)]]
+                            [2 (gen/scale #(min % 4) (gen/recursive-gen colls leaf))]]
                      ;; a NaN alone, often: it is unequal to itself, so a map that
                      ;; holds one is unequal to a copy of itself
                      nan? (conj [4 (gen/return ##NaN)])))))
@@ -148,7 +147,9 @@
   kernel reads them as any CljM.V): the edges, nil, the empty collections, the
   infinities, now and then a NaN when nan? (Clojure's = says a NaN is not
   itself), and scalars of every kind, small nested vectors, lists, sets,
-  maps and records of them, and fns.  Shrinks toward the edges."
+  maps and records of them.  No fns: the kernel's CljM.V has none, so its
+  codec could not take a value that held one (clj-model-values-test).
+  Shrinks toward the edges."
   [nan?]
   (any-values (boolean nan?)))
 
@@ -324,7 +325,8 @@
   "Whether a record drawn now and then holds a key it does not name, as
   a value of its type may (a record type is open): a law's values are so
   drawn (writ.spec.laws), so one that reads a record's other keys meets
-  one.  Read when the generator is built."
+  one.  :plain draws only small integers under `other-key`
+  (plain-other-key-draws).  Read when the generator is built."
   false)
 
 (def other-key
@@ -356,6 +358,14 @@
   toward none."
   (gen/frequency [[3 (gen/return [])]
                   [1 (gen/vector other-key-draw)]]))
+
+(def ^:private plain-other-key-draws
+  "The draws when `*other-keys*` is :plain: a small integer under
+  `other-key`, in about one record in six.  Few distinct values, for a
+  law each of whose values costs a search of its own.  Shrinks toward
+  none."
+  (gen/vector (gen/frequency [[5 (gen/return nil)]
+                              [1 (gen/fmap (fn [n] [[other-key n]]) gen/small-integer)]])))
 
 (declare other-keys)
 
@@ -507,7 +517,7 @@
   [t tenv g]
   (if (holds-records? t tenv)
     (gen/fmap (fn [[v ds]] (first (other-keys t tenv v (seq ds))))
-              (gen/tuple g other-key-draws))
+              (gen/tuple g (if (= :plain *other-keys*) plain-other-key-draws other-key-draws)))
     g))
 
 (defn- record-gen

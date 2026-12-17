@@ -1140,15 +1140,24 @@ entry, and `:require` is judged on writ's status alone. What a
   refinement's value, a record-type's included, and the records inside it,
   and the records a drawn fn returns. A law that searches or samples the
   runs from its values (`no-deadlock?`, `env-takes?`, `pattern-holds?`,
-  `holds-from?`, `holds-on-runs?`) draws none: each start costs a search
-  of its own, up to its budget where the states never end, so a quint
-  state's deadlock law went from one search to a budget per trial. The
+  `holds-from?`, `holds-on-runs?`) draws only a small integer under
+  `:writ.spec/other`, in about one record in six, as before: each
+  distinct start costs a search of its own, up to its budget where the
+  states never end, and the wide draws took a quint state's deadlock law
+  from one search to a budget per trial. Drawing none would lose
+  action-concurrent-transitions' deadlock, which a fourth machine makes
+  (its halt reads every machine). The
   key is most often `:writ.spec/other`, else a keyword, a string or an
   integer, never one the record names; its value is any value
   (`writ.spec.gen/any-value`), as the kernel's open record has any value
   among its others: a NaN often, the infinities, nil, booleans, the empty
   collections, scalars of every kind, small nested vectors, lists, sets,
-  maps and records, and fns. Before, the value was a small integer, so a
+  maps and records, and NaNs and infinities inside them; no fns, which
+  `CljM.V` has none of (`clj-model-values-test` checks the codec takes
+  every value drawn, and `writ.lean.clj-model/encode` now writes a NaN as
+  `0.0 / 0.0` and an infinity as `1.0 / 0.0`, its negation for -Inf;
+  `writ.lean.clj-model.literal/shared!` still refuses them, so a law's
+  literal NaN is not taken to the kernel). Before, the value was a small integer, so a
   law false only where another key holds a NaN, `(= (dissoc (assoc o :k x)
   :k) (dissoc o :k))`, was tested where the kernel refused it
   (writ-c7d.102). A frame's law, the step's `changes` (`writ.spec.graph/frame-test`,

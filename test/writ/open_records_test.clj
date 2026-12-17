@@ -305,7 +305,7 @@
       (is (some #(and (set? %) (seq %)) vs))
       (is (some #(and (coll? %) (empty? %)) vs))
       (is (some record? vs))
-      (is (some #(instance? writ.spec.gen.GenFn %) vs))
+      (is (not-any? #(holds? fn? %) vs) "no fns: the kernel's CljM.V has none")
       (is (some #(and (coll? %) (holds? nan? %)) vs) "a NaN deeper in"))
     (testing "and shrink toward none, and toward the plainest"
       (let [r (tc/quick-check 200 (tcp/for-all* [(binding [wgen/*other-keys* true] (wgen/type->gen '{:a Int} {}))]
@@ -330,7 +330,17 @@
   ;; each start a search is made from costs a search: lock-few's deadlock law went from one
   ;; search to its budget's worth per trial, and a CI shard past its hour
   (is (true? (#'writ.spec.laws/searches? '(writ.spec.behaviour-run/no-deadlock? "s" in 50 nil))))
-  (is (false? (#'writ.spec.laws/searches? '(= (dissoc (nth out 1) :drawer) (dissoc in :drawer))))))
+  (is (false? (#'writ.spec.laws/searches? '(= (dissoc (nth out 1) :drawer) (dissoc in :drawer)))))
+  (testing "but small integers under other-key, as before, so a search still meets a record's other keys"
+    (let [ms (gen/sample (binding [wgen/*other-keys* :plain] (wgen/type->gen '{:a Int} {})) 3000)
+          os (keep #(get % wgen/other-key) ms)]
+      (is (every? #(= #{:a} (disj (set (keys %)) wgen/other-key)) ms))
+      (is (< 200 (count os) 1000))
+      (is (every? int? os))))
+  (testing "action-concurrent-transitions' halt reads every machine, so one more is a deadlock"
+    (let [r (spec/check 'writ.spec-demo.action-concurrent-transitions-spec {:seed 42 :adequacy false :cache false})
+          l (first (filter #(= 'action-props#deadlock (:law %)) (:laws r)))]
+      (is (= :failed (:status l))))))
 
 (deftest the-tester-finds-a-nan-among-the-other-keys
   ;; the drawer's frames compared two maps with =, false on Jolt when the order holds a NaN
