@@ -14,7 +14,8 @@
 
   Substitution -- lifting, instantiation, abstraction, lowering -- is one
   traversal, Lean's replace_rec_fn, cached by node identity at each binder
-  depth, so a term shared many times over is walked once.
+  depth once it has walked past a small term, so a term shared many times
+  over is walked once.
 
   Ported from Ansatz's kernel (src-java/ansatz/kernel/Expr.java and the
   substitution statics of Reducer.java, Apache 2.0), itself a
@@ -87,19 +88,20 @@
 (defn o3 [^Expr e] (.-o3 e))
 (defn lval ^long [^Expr e] (if (== 6 (.-tag e)) (if (zero? (bit-and (.-flags e) 4)) 0 1) (.-o2 e)))
 
-(defn bvar? [e] (== BVAR (tag e)))
-(defn sort? [e] (== SORT (tag e)))
-(defn const? [e] (== CONST (tag e)))
-(defn app? [e] (== APP (tag e)))
-(defn lam? [e] (== LAM (tag e)))
-(defn pi? [e] (== PI (tag e)))
-(defn let? [e] (== LET (tag e)))
-(defn fvar? [e] (== FVAR (tag e)))
-(defn proj? [e] (== PROJ (tag e)))
-(defn mdata? [e] (== MDATA (tag e)))
-(defn nat-lit? [e] (== NAT (tag e)))
-(defn str-lit? [e] (== STR (tag e)))
-(defn mvar? [e] (== MVAR (tag e)))
+;; the tag read in place, not through `tag`: these run on every step of the checker
+(defn bvar? [^Expr e] (== BVAR (.-tag e)))
+(defn sort? [^Expr e] (== SORT (.-tag e)))
+(defn const? [^Expr e] (== CONST (.-tag e)))
+(defn app? [^Expr e] (== APP (.-tag e)))
+(defn lam? [^Expr e] (== LAM (.-tag e)))
+(defn pi? [^Expr e] (== PI (.-tag e)))
+(defn let? [^Expr e] (== LET (.-tag e)))
+(defn fvar? [^Expr e] (== FVAR (.-tag e)))
+(defn proj? [^Expr e] (== PROJ (.-tag e)))
+(defn mdata? [^Expr e] (== MDATA (.-tag e)))
+(defn nat-lit? [^Expr e] (== NAT (.-tag e)))
+(defn str-lit? [^Expr e] (== STR (.-tag e)))
+(defn mvar? [^Expr e] (== MVAR (.-tag e)))
 
 ;; accessors by role
 (defn bvar-idx ^long [e] (lval e))
@@ -195,6 +197,45 @@
   [^long id]
   (Expr. MVAR (mix (hash id) MVAR) 0 24 nil nil id nil))
 
+(defn- eq-seen?
+  "Lean's expr_eq_fn check_cache: has the walk with state st compared x and y
+  already?  Only once it has passed 64 composite pairs; the pair memo is made
+  then, so a small comparison allocates nothing but st."
+  [^objects st x y]
+  (let [k (inc (long (aget st 1)))]
+    (aset st 1 k)
+    (when (> k 64)
+      (let [^IdentityHashMap m (or (aget st 0) (let [m (IdentityHashMap.)] (aset st 0 m) m))
+            ^IdentityHashMap inner (or (.get m x) (let [i (IdentityHashMap.)] (.put m x i) i))]
+        (if (.containsKey inner y) true (do (.put inner y true) false))))))
+
+(defn- eq-go
+  "Lean's expr_eq_fn apply, st the walk's state [pair-memo composites-seen]."
+  [^Expr x ^Expr y binders? st]
+  (or (identical? x y)
+      (and (== (.-hash x) (.-hash y))
+           (== (.-tag x) (.-tag y))
+           (== (.-flags x) (.-flags y))
+           (case (int (.-tag x))
+             (0 11 12) (== (long (.-o2 x)) (long (.-o2 y)))
+             (1 7 8) (= (.-o0 x) (.-o0 y))
+             2 (and (= (.-o0 x) (.-o0 y)) (= (.-o1 x) (.-o1 y)))
+             (or (eq-seen? st x y)
+                 (case (int (.-tag x))
+                   3 (and (eq-go (.-o1 x) (.-o1 y) binders? st) (eq-go (.-o0 x) (.-o0 y) binders? st))
+                   (4 5) (and (or (not binders?)
+                                  (and (= (.-o0 x) (.-o0 y)) (= (.-o3 x) (.-o3 y))))
+                              (eq-go (.-o1 x) (.-o1 y) binders? st)
+                              (eq-go (.-o2 x) (.-o2 y) binders? st))
+                   6 (and (or (not binders?) (= (.-o0 x) (.-o0 y)))
+                          (eq-go (.-o1 x) (.-o1 y) binders? st)
+                          (eq-go (.-o2 x) (.-o2 y) binders? st)
+                          (eq-go (.-o3 x) (.-o3 y) binders? st))
+                   9 (and (= (.-o0 x) (.-o0 y)) (eq-go (.-o1 x) (.-o1 y) binders? st))
+                   10 (and (== (long (.-o2 x)) (long (.-o2 y)))
+                           (= (.-o0 x) (.-o0 y))
+                           (eq-go (.-o1 x) (.-o1 y) binders? st))))))))
+
 (defn equal?
   "Structural equality.  With binders? true it is Expr.equals: every field,
   binder names and binder info included.  With binders? false it is Lean's
@@ -210,38 +251,9 @@
     (or (== (.-tag a) BVAR) (== (.-tag a) FVAR) (== (.-tag a) MVAR)) (== (long (.-o2 a)) (long (.-o2 b)))
     (or (== (.-tag a) SORT) (== (.-tag a) NAT) (== (.-tag a) STR)) (= (.-o0 a) (.-o0 b))
     (== (.-tag a) CONST) (and (= (.-o0 a) (.-o0 b)) (= (.-o1 a) (.-o1 b)))
-    :else
-    (let [memo (volatile! nil), composites (volatile! 0)]
-      (letfn [(seen? [x y]
-                (when (> (long (vswap! composites inc)) 64)
-                  (let [^IdentityHashMap m (or @memo (vreset! memo (IdentityHashMap.)))
-                        ^IdentityHashMap inner (or (.get m x) (let [i (IdentityHashMap.)] (.put m x i) i))]
-                    (if (.containsKey inner y) true (do (.put inner y true) false)))))
-              (go [^Expr x ^Expr y]
-                (or (identical? x y)
-                    (and (== (.-hash x) (.-hash y))
-                         (== (.-tag x) (.-tag y))
-                         (== (.-flags x) (.-flags y))
-                         (case (int (.-tag x))
-                           (0 11 12) (== (long (.-o2 x)) (long (.-o2 y)))
-                           (1 7 8) (= (.-o0 x) (.-o0 y))
-                           2 (and (= (.-o0 x) (.-o0 y)) (= (.-o1 x) (.-o1 y)))
-                           (or (seen? x y)
-                               (case (int (.-tag x))
-                                 3 (and (go (.-o1 x) (.-o1 y)) (go (.-o0 x) (.-o0 y)))
-                                 (4 5) (and (or (not binders?)
-                                                (and (= (.-o0 x) (.-o0 y)) (= (.-o3 x) (.-o3 y))))
-                                            (go (.-o1 x) (.-o1 y))
-                                            (go (.-o2 x) (.-o2 y)))
-                                 6 (and (or (not binders?) (= (.-o0 x) (.-o0 y)))
-                                        (go (.-o1 x) (.-o1 y))
-                                        (go (.-o2 x) (.-o2 y))
-                                        (go (.-o3 x) (.-o3 y)))
-                                 9 (and (= (.-o0 x) (.-o0 y)) (go (.-o1 x) (.-o1 y)))
-                                 10 (and (== (long (.-o2 x)) (long (.-o2 y)))
-                                         (= (.-o0 x) (.-o0 y))
-                                         (go (.-o1 x) (.-o1 y)))))))))]
-        (go a b)))))
+    ;; one array for the walk's state, not closures over it: em-get compares every
+    ;; cache hit's key this way
+    :else (let [st (object-array 2)] (aset st 1 0) (eq-go a b binders? st))))
 
 ;; --- rebuilding with new children, the node itself when nothing changed ------
 
@@ -263,10 +275,37 @@
 
 ;; --- the one traversal -------------------------------------------------------
 
-(defn- depth-cache ^IdentityHashMap [^java.util.ArrayList caches ^long offset]
-  (while (<= (.size caches) offset) (.add caches nil))
-  (or (.get caches offset)
-      (let [c (IdentityHashMap.)] (.set caches offset c) c)))
+(def ^:private ^:const uncached-visits
+  "How many composite nodes a traversal walks before it starts its cache."
+  32)
+
+(defn- walk-state
+  "A traversal's state: [caches-by-depth composites-walked], the caches made
+  when first needed."
+  ^objects []
+  (let [st (object-array 2)] (aset st 1 0) st))
+
+(defn- depth-cache
+  "The cache of the traversal with state st at binder depth offset, or nil
+  while the traversal is small.  Lean's replace_rec_fn consults its cache
+  only for a shared node (a reference count above one), so a small term is
+  walked without it; reference counts are not visible here, so the first
+  uncached-visits composite nodes go uncached and every one after is cached.
+  Either way the result is the same term: the cache only saves walking a
+  shared node twice."
+  ^IdentityHashMap [^objects st ^long offset]
+  (let [k (long (aget st 1))]
+    (if (< k uncached-visits)
+      (do (aset st 1 (inc k)) nil)
+      (let [^objects cs (aget st 0)
+            ^objects cs (if (and cs (< offset (alength cs)))
+                          cs
+                          (let [n (object-array (max 8 (* 2 (inc offset))))]
+                            (when cs (dotimes [i (alength cs)] (aset n i (aget cs i))))
+                            (aset st 0 n)
+                            n))]
+        (or (aget cs offset)
+            (let [c (IdentityHashMap.)] (aset cs offset c) c))))))
 
 (defn replace
   "e with each subterm x, at binder depth offset, for which (f x offset)
@@ -274,24 +313,24 @@
   would replace.  Lean's replace_rec_fn, cached by identity at each depth;
   leaves (f's own answers) are not cached."
   [e skip? f]
-  (let [caches (java.util.ArrayList.)]
-    (letfn [(go [x ^long offset]
+  (let [st (walk-state)]
+    (letfn [(go [^Expr x ^long offset]
               (if (skip? x offset)
                 x
                 (or (f x offset)
-                    (let [t (tag x)]
+                    (let [t (.-tag x)]
                       (if (or (== t 3) (== t 4) (== t 5) (== t 6) (== t 9) (== t 10))
-                        (let [c (depth-cache caches offset)]
-                          (or (.get c x)
+                        (let [c (depth-cache st offset)]
+                          (or (when c (.get c x))
                               (let [r (case (int t)
-                                        3 (update-app x (go (app-fn x) offset) (go (app-arg x) offset))
-                                        (4 5) (update-binder x (go (binder-type x) offset)
-                                                             (go (binder-body x) (inc offset)))
-                                        6 (update-let x (go (let-type x) offset) (go (let-value x) offset)
-                                                      (go (let-body x) (inc offset)))
-                                        9 (update-mdata x (go (mdata-expr x) offset))
-                                        10 (update-proj x (go (proj-struct x) offset)))]
-                                (.put c x r)
+                                        3 (update-app x (go (.-o0 x) offset) (go (.-o1 x) offset))
+                                        (4 5) (update-binder x (go (.-o1 x) offset)
+                                                             (go (.-o2 x) (inc offset)))
+                                        6 (update-let x (go (.-o1 x) offset) (go (.-o2 x) offset)
+                                                      (go (.-o3 x) (inc offset)))
+                                        9 (update-mdata x (go (.-o1 x) offset))
+                                        10 (update-proj x (go (.-o1 x) offset)))]
+                                (when c (.put c x r))
                                 r)))
                         x)))))]
       (go e 0))))
@@ -317,26 +356,26 @@
   (let [n (count subst)]
     (if (or (zero? n) (zero? (loose-range e)))
       e
-      (let [caches (java.util.ArrayList.)]
-        (letfn [(go [x ^long o]
-                  (if (<= (loose-range x) o)
+      (let [st (walk-state)]
+        (letfn [(go [^Expr x ^long o]
+                  (if (<= (.-range x) o)
                     x
-                    (let [t (tag x)]
+                    (let [t (.-tag x)]
                       (if (== t 0)
-                        (let [i (bvar-idx x)]
+                        (let [i (long (.-o2 x))]
                           (cond (< i o) x
                                 (< (- i o) n) (lift (nth subst (- n 1 (- i o))) o)
                                 :else (bvar (- i n))))
-                        (let [c (depth-cache caches o)]
-                          (or (.get c x)
+                        (let [c (depth-cache st o)]
+                          (or (when c (.get c x))
                               (let [r (case (int t)
-                                        3 (update-app x (go (app-fn x) o) (go (app-arg x) o))
-                                        (4 5) (update-binder x (go (binder-type x) o) (go (binder-body x) (inc o)))
-                                        6 (update-let x (go (let-type x) o) (go (let-value x) o) (go (let-body x) (inc o)))
-                                        9 (update-mdata x (go (mdata-expr x) o))
-                                        10 (update-proj x (go (proj-struct x) o))
+                                        3 (update-app x (go (.-o0 x) o) (go (.-o1 x) o))
+                                        (4 5) (update-binder x (go (.-o1 x) o) (go (.-o2 x) (inc o)))
+                                        6 (update-let x (go (.-o1 x) o) (go (.-o2 x) o) (go (.-o3 x) (inc o)))
+                                        9 (update-mdata x (go (.-o1 x) o))
+                                        10 (update-proj x (go (.-o1 x) o))
                                         x)]
-                                (.put c x r)
+                                (when c (.put c x r))
                                 r)))))))]
           (go e 0))))))
 
@@ -393,14 +432,19 @@
 
 ;; --- applications --------------------------------------------------------------
 
-(defn get-app-fn [e] (if (app? e) (recur (app-fn e)) e))
+(defn get-app-fn [^Expr e] (if (== APP (.-tag e)) (recur (.-o0 e)) e))
+
+(defn get-app-num-args ^long [e] (loop [^Expr e e, k 0] (if (== APP (.-tag e)) (recur (.-o0 e) (inc k)) k)))
 
 (defn get-app-args
-  "The arguments e applies its head to, in order."
+  "The arguments e applies its head to, in order.  Lean's get_app_args
+  pushes them walking down the spine and reverses; here the spine is
+  counted first and each argument put in its place."
   [e]
-  (loop [e e, args ()] (if (app? e) (recur (app-fn e) (conj args (app-arg e))) (vec args))))
-
-(defn get-app-num-args ^long [e] (loop [e e, k 0] (if (app? e) (recur (app-fn e) (inc k)) k)))
+  (let [n (get-app-num-args e), a (object-array n)]
+    (loop [^Expr e e, i (dec n)]
+      (when (>= i 0) (aset a i (.-o1 e)) (recur (.-o0 e) (dec i))))
+    (vec a)))
 
 (defn mk-apps [f args] (reduce app f args))
 
