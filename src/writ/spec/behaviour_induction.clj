@@ -313,6 +313,36 @@
     (list 'clojure.core/every? (list 'clojure.core/fn [(first binders)] form) (list 'quote (vec (:binder-values opts))))
     :else (throw (ex-info (str "transition " (:id tr) " ranges over more than its start's states") {}))))
 
+(defn- inner-state?
+  "Does a transition of kind set the vars itself, for each value of its parameters: an
+  event's over the vars, each from the state the transition starts in, no form around it."
+  [e kind]
+  (boolean (and (contains? #{:env :par-env} kind) (seq (bvars/declared e)))))
+
+(defn- transition-body
+  "{:form :binders} of transition tr's obligation (obligation-prop): every way it goes from
+  `in` reaches a state J holds of at its end; binders, the values a nested spec's interface
+  gives, bound over its shape."
+  [{:keys [e] :as ctx} J {:keys [from o to kind hop] :as tr} opts]
+  (let [x 'in
+        arrive #(arrival ctx J to %)
+        ;; an event's vars set for each value of its parameters
+        inner (when (inner-state? e kind)
+                {:state (if (contains? opts :vars)
+                          #(fixed-vars-form e (:vars opts) %)
+                          #(with-vars-form e %))})]
+    (case kind
+      :nested (let [y (symbol "out__nested")]
+                {:binders [y (bh/inner-shape from o)]
+                 :form (list 'let ['in__1 (bgraph/passing e from o y)] (arrival ctx J to 'in__1))})
+      :join {:form (bh/run-hops [hop] x arrive :all 1)}
+      ;; a fork's interleavings: its entry, and one branch's step from where every branch
+      ;; is (writ.spec.liveness-par), the vars set around it
+      (:par-enter :par-move) {:form (par/run-form ctx tr arrive :all)}
+      :par-env {:form (par/run-form ctx tr arrive :all inner)}
+      :env {:form (benv/transition-form tr x arrive inner)}
+      {:form (bh/run-hops [(bh/outcome-hop ctx from o)] x arrive :all 1)})))
+
 (defn obligation-prop
   "The law of transition tr of ctx's graph for J (position -> preds): from every value of the
   carrier of its start, and every value of the vars' shapes, that meets J there.  The model
@@ -336,30 +366,9 @@
          vm (vars-map e)
          t (carrier-of ctx from)
          hyp (apply-to (J from) x vm)
-         ;; an event over the vars sets them for each value of its parameters, so each
-         ;; starts from the state the transition starts in; no form sets them around it
-         inner? (and (contains? #{:env :par-env} kind) (seq (bvars/declared e)))
+         inner? (inner-state? e kind)
          state (fn [vs] (if inner? identity (if vs #(fixed-vars-form e vs %) #(with-vars-form e %))))
-         body (case kind
-                :nested (let [y (symbol "out__nested")]
-                          {:binders [y (bh/inner-shape from o)]
-                           :form (list 'let ['in__1 (bgraph/passing e from o y)] (arrival ctx J to 'in__1))})
-                :join {:form (bh/run-hops [hop] x #(arrival ctx J to %) :all 1)}
-                ;; a fork's interleavings: its entry, and one branch's step from where
-                ;; every branch is (writ.spec.liveness-par), the vars set around it
-                (:par-enter :par-move) {:form (par/run-form ctx tr #(arrival ctx J to %) :all)}
-                ;; an event at a branch's step: the vars set for each value of its parameters
-                :par-env {:form (par/run-form ctx tr #(arrival ctx J to %) :all
-                                              (when inner?
-                                                {:state (if (contains? opts :vars)
-                                                          #(fixed-vars-form e (:vars opts) %)
-                                                          #(with-vars-form e %))}))}
-                :env {:form (benv/transition-form tr x #(arrival ctx J to %)
-                                                  (when inner?
-                                                    {:state (if (contains? opts :vars)
-                                                              #(fixed-vars-form e (:vars opts) %)
-                                                              #(with-vars-form e %))}))}
-                {:form (bh/run-hops [(bh/outcome-hop ctx from o)] x #(arrival ctx J to %) :all 1)})
+         body (transition-body ctx J tr opts)
          binders (vec (concat [x t] (:binders body) (bvars/binders e)))]
      (cond
        (or (contains? opts :domain) (contains? opts :domain-form))

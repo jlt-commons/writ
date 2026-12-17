@@ -239,16 +239,14 @@
 
 (defn- transition-reasons
   "Why transitions ts cannot be followed by a rank whose helpful action is A: one marked
-  unstated, a fork's under a ◇□[A]_v premise, a nested spec's whose shape is no finite
-  type or that A takes, either in a spec with vars, an event's."
+  unstated, a nested spec's whose shape is no finite type, that A takes, or whose code
+  may touch the vars, an event's."
   [e A ts]
   (concat
     (keep :unstated ts)
     ;; a nested spec keeps the vars where no code it runs touches them
     (when (seq (bvars/declared e))
       (distinct (keep #(when (= :nested (:kind %)) (bvars/nested-frame e (:from %))) ts)))
-    (when (and (:ok A) (some #(contains? #{:par-enter :par-move} (:kind %)) ts))
-      ["a fork's interleavings under a ◇□[A]_v premise are not stated"])
     (for [tr ts :when (= :nested (:kind tr))
           why [(when (nil? (ms/nested-values (:from tr) (:o tr)))
                  (str "`" (:from tr) "` is a nested spec whose :out gives " (:o tr) " a shape that is no finite type"))
@@ -386,25 +384,24 @@
       (plan-with ctx p (shape ctx p))
       ((requiring-resolve 'writ.spec.action-live-rank/plan) ctx p))))
 
+(defn transition-system
+  "The positions and transitions a rank follows over ctx's spec: {:ps :ts :fs}, as an
+  action property's induction has them (writ.spec.action-proof/system): the steps an
+  `all` starts interleaved, fs its forks."
+  [ctx]
+  (action-proof/system ctx))
+
+(defn lifted
+  "Property parts sh over the fork positions of fs as well (writ.spec.liveness-par/lift)."
+  [ctx fs sh]
+  (par/lift ctx fs #(carrier ctx %) sh))
+
 (defn plan-with
   "plan, with the property's parts as forms given (shape, and :ok, the test that a step
   meets [A]_v, when only such steps count)."
   [{:keys [e] :as ctx} p sh]
-  (let [fs (par/forks e)
-        on-branch (par/branch-steps e)
-        ;; the steps an `all` starts run interleaved: the fork's positions and transitions
-        ;; (writ.spec.liveness-par) in place of its branches' steps, its fork and its join
-        ps (into (vec (remove on-branch (positions e))) (mapcat par/positions-of fs))
-        ;; an event's constant sets as the literals of their items, which the prover reads
-        ;; an event at a branch's step is the fork's (par/transitions)
-        ts (into (mapv #(benv/resolved-sets (:spec-ns ctx) %)
-                       (keep #(cond (or (= :join (:kind %)) (and (= :fork (:kind %)) (= 'all (:fork %)))) nil
-                                    (contains? on-branch (:from %)) nil
-                                    :else %)
-                             (induction/transitions ctx)))
-                 (map #(cond-> % (:env %) (update :env (fn [ev] (benv/resolved-sets (:spec-ns ctx) ev))))
-                      (par/transitions e)))
-        sh (par/lift ctx fs #(carrier ctx %) sh)
+  (let [{:keys [fs ps ts]} (transition-system ctx)
+        sh (lifted ctx fs sh)
         A (assoc (helpful e p) :ok (:ok sh))
         fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (label-of tr))) i)) ts))
         {:keys [P Q R J]} sh

@@ -548,9 +548,10 @@
         (str (:law r) " is not decided")))))
 
 (defn- kernel-verdict
-  "The kernel's check of invariant inv's certificate, its laws' results rs, transitions
-  ts: the composition, and every law it rests on kernel-checked; or why not."
-  [ctx inv ps ts rs basis blocked kopts]
+  "The kernel's check of invariant inv's certificate c ({:positions :transitions}), its
+  laws' results rs: the composition, and every law it rests on kernel-checked; or why
+  not."
+  [ctx inv {ps :positions ts :transitions} rs basis blocked kopts]
   (if (seq blocked)
     {:status :not-checked :reason (first blocked)}
     (let [sys (ind/kernel-system (:e ctx) inv {:transitions (mapv #(select-keys % [:tr]) ts) :positions ps} kopts)
@@ -568,7 +569,7 @@
   "The verdict of invariant inv from its certificate's law results (by name) and the routing
   basis, and the kernel's, when opts ask for it."
   [ctx inv g by-name basis opts]
-  (let [{:keys [init transitions positions] :as c} (certificate ctx inv g)
+  (let [{:keys [init transitions] :as c} (certificate ctx inv g)
         laws (concat (when init [init]) (mapcat :laws transitions))
         rs (map #(get by-name (:name %)) laws)
         ;; from the :inputs given, R is closed, but the runs from the first step's other
@@ -582,7 +583,7 @@
         verdict (cond (seq why) :unproved
                       (and (every? proved? rs) (empty? capped)) :proved
                       :else :tested)
-        kernel (when (:kernel opts) (kernel-verdict ctx inv positions transitions rs basis (concat why from-inputs) (ind/kernel-options opts)))]
+        kernel (when (:kernel opts) (kernel-verdict ctx inv c rs basis (concat why from-inputs) (ind/kernel-options opts)))]
     (cond-> {:verdict verdict
              :laws (vec (for [[l r] (map vector laws rs)]
                           {:law (:name l) :status (status-of r) :kernel (get-in r [:kernel :status])}))

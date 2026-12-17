@@ -341,36 +341,18 @@
 ;; --- through a join (writ.spec.behaviour-join) ----------------------------------------
 
 (defn interfering
-  "Why the branches of the `all` that join j starts are not read one after the other: they
-  interfere through the vars (writ.spec.behaviour-vars/interference), so the order they run
-  in may change what reaches the join; nil when they do not."
-  [{:keys [e var-effects]} j]
-  (when (seq (bvars/declared e))
-    (let [{:keys [from o]} (bgraph/fork-of e j)
-          t (get (into {} (get (into {} (:behaviour-graph e)) from)) o)
-          vs (get (bvars/interference e (if var-effects @var-effects (bvars/step-effects e))) t)]
-      (when (seq vs)
-        (str "the branches `" (pr-str t) "` starts interfere through "
-             (str/join ", " (map #(str "`" % "`") vs)) ", so the order they run in may change what they give")))))
+  "Why the branches of the `all` that join j starts are not read one after the other
+  (writ.spec.behaviour-vars/joined-interference); nil when they are."
+  [{:keys [e var-effects]} j] (bvars/joined-interference e (if var-effects @var-effects (bvars/step-effects e)) j))
 
 (defn join-hops
-  "The hops through join j that give outcome o: one per choice of a path
-  along each branch (branch-paths), each {:from j :o o :join true
-  :fork-from s :fork-hop h :branches [[path step] ..] :test :value}.  Where
-  the branches interfere through the vars (interfering), one hop
-  {:from j :o o :unstated why}: running them in turn is one interleaving of
-  many."
+  "The hops through join j that give outcome o (writ.spec.behaviour-join/join-hops); one
+  hop {:from j :o o :unstated why} where the branches interfere through the vars
+  (interfering): running them in turn is one interleaving of many."
   [{:keys [e] :as ctx} j o]
   (if-let [why (interfering ctx j)]
     [{:from j :o o :unstated why}]
-  (when-let [{:keys [from branches] fo :o} (bgraph/fork-of e j)]
-    (let [hop #(outcome-hop ctx %1 %2)
-          {:keys [test value]} (bjoin/join-outcome e hop j o)
-          per (for [[b m] branches] (map #(vector % m) (bjoin/branch-paths e hop b m max-paths)))
-          combos (reduce (fn [acc xs] (for [c acc, x xs] (conj c x))) [[]] per)]
-      (for [c (take (inc max-paths) combos)]
-        {:from j :o o :join true :fork-from from :fork-hop (outcome-hop ctx from fo)
-         :branches c :test test :value value})))))
+    (bjoin/join-hops e #(outcome-hop ctx %1 %2) j o max-paths)))
 
 (defn passes-on?
   "Does step pass on, along its edge for outcome o, the input it was
@@ -1198,19 +1180,13 @@
   (let [e (:e ctx)
         {:keys [from]} (bgraph/fork-of e j)
         i (first (keep-indexed (fn [i [s]] (when (= s from) i)) (:behaviour-graph e)))
-        r (when i (reach-of ctx i from))
-        ;; an event at a step of a branch: what the branch passes on is more than its code's
-        evs (when-let [{:keys [branches]} (bgraph/fork-of e j)]
-              (let [graph (into {} (:behaviour-graph e))
-                    on (set (mapcat #(:steps (bgraph/region graph (first %))) branches))]
-                (first (filter on (sort-by str (env/env-steps e))))))]
+        r (when i (reach-of ctx i from))]
     (cond (nil? r) {:none "no `all` starts the steps it joins"}
           (or (:walk r) (:none r)) r
-          evs {:walk (str "an event from outside arrives at `" evs "`, a step of a branch it joins, so what"
-                          " reaches it is sampled from runs")}
+          (benv/branch-event e j) {:walk (benv/branch-event e j)}
+          (interfering ctx j) {:none (interfering ctx j)}
           ;; the step that starts the join's steps runs it in its own code
           (chained? ctx from) (assoc r :chained from)
-          (interfering ctx j) {:none (interfering ctx j)}
           :else
           {:by (into {} (for [o (keys (get (into {} (:behaviour-graph e)) j))]
                           (let [ps (vec (for [p (:paths r), h (join-hops ctx j o)] (conj p h)))]

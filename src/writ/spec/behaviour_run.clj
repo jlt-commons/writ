@@ -141,27 +141,32 @@
            o (update :trace conj {:kind :outcome :step s :outcome o :v v}))
          o v]))))
 
+(defn- branch-action
+  "Run state w after one action at step s of a fork's branch, on x: the step's code, or an
+  event that arrives there, chosen by rng as at a step outside a fork (walks).  [w' o v
+  nxt], nxt the step it goes to; o nil when it stopped (a result in none of the step's
+  outcomes, no action enabled) and :cut-off when a nested spec's run was."
+  [{:keys [steps env waits]} w s x depth rng]
+  (let [c (when-let [gs (get env s)] (env-run/choose rng gs x (not (contains? waits s))))]
+    (cond
+      (or (nil? c) (:step c))
+      (let [[w o v] (run-step steps w s x depth false)]
+        [w o v (when (and o (not= :cut-off o)) (get-in steps [s :edges o]))])
+      (:none c) [(assoc w (if (:decided? c) :deadlock :stuck-at) s) nil nil nil]
+      :else [(-> w
+                 (update :trace conj {:kind :step :step s :v x})
+                 (update :env-visits (fnil conj []) [s (:event c)])
+                 (update :trace conj (cond-> {:kind :outcome :step s :outcome (:event c) :env true :v (:value c)}
+                                       (:with c) (assoc :with (:with c)))))
+             (:event c) (:value c) (:to c)])))
+
 (defn- branch
-  "The run of the branch that starts at step b on x, one step at a time,
-  to the step of a join it reaches: {:w :member :o :v}, or {:w} when it
-  stopped first (cut off, or a result in none of a step's outcomes, or no
-  action enabled).  At a step events arrive at, one enabled action is
-  chosen by rng, as at a step outside a fork (walks)."
-  [{:keys [steps env waits]} b x depth n rng]
+  "The run of the branch that starts at step b on x, one action at a time (branch-action),
+  to the step of a join it reaches: {:w :member :o :v}, or {:w} when it stopped first (cut
+  off, a result in none of a step's outcomes, or no action enabled)."
+  [m b x depth n rng]
   (loop [s b, x x, w {:visits [] :seen [] :passed [] :trace []}]
-    (let [c (when-let [gs (get env s)] (env-run/choose rng gs x (not (contains? waits s))))
-          [w o v] (cond
-                    (or (nil? c) (:step c)) (run-step steps w s x depth false)
-                    (:none c) [(assoc w (if (:decided? c) :deadlock :stuck-at) s) nil nil]
-                    :else [(-> w
-                               (update :trace conj {:kind :step :step s :v x})
-                               (update :env-visits (fnil conj []) [s (:event c)])
-                               (update :trace conj (cond-> {:kind :outcome :step s :outcome (:event c)
-                                                            :env true :v (:value c)}
-                                                     (:with c) (assoc :with (:with c)))))
-                           (:event c) (:value c)])
-          nxt (when (and o (not= :cut-off o))
-                (if (and c (:event c)) (:to c) (get-in steps [s :edges o])))]
+    (let [[w o v nxt] (branch-action m w s x depth rng)]
       (cond (= :cut-off o) {:w w}
             (nil? nxt) {:w w}
             (bgraph/join-step? nxt) {:w w :member s :o o :v v :join nxt}

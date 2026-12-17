@@ -1064,11 +1064,13 @@ as a TLA+ spec's state is its variables:
   rewritten to pass the vars as a map (`(f x st)` gives `[value st']`)
   and checked by writ's kernel like any other; what the rewrite cannot
   model is refused, so the law keeps writ's status.
-- Steps at once: two branches of an `all` may share a var only to read
-  it, and a step an `any` races may update none. Laws over one
-  interleaving of the branches then hold of every interleaving; anything
-  else is refused, as is a fork whose steps touch the vars in a way writ
-  cannot read.
+- Steps at once: where two branches of an `all` share a var only to
+  read it, laws over one interleaving of the branches hold of every
+  interleaving. Where one updates a var another reads or updates, those
+  laws are refused, and the model check, the ranks and action properties
+  take every interleaving of the branches' steps instead. A step an
+  `any` races may update no var, and a fork whose steps touch the vars in
+  a way writ cannot read is refused.
 - A loop whose steps pass their input on unchanged but update a var
   does not count as passing its state on: the steps on it range over
   every round.

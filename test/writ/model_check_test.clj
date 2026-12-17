@@ -266,7 +266,7 @@
     (is (:ok r) (:message r))
     (is (= :explored-all-reachable-states (get-in g [:termination :kind])))
     (testing "compute runs before the acknowledgement and after it"
-      (is (= #{{:acks 0} {:acks 1}} (set (map :vars (filter #(and (:par %) (= 'compute (:step %))) (:states g))))))
+      (is (= #{{:acks 0} {:acks 1}} (set (map :vars (filter #(some (fn [b] (= 'compute (:step b))) (get-in % [:par :bs])) (:states g))))))
       (is (some #(= {:step 'waiting :event :ack :env true} (:label %)) (:edges g))))
     (testing "the certificate states the event as a move of its branch, and its laws hold"
       (is (some #(re-find #"waiting\+compute_\d\.waiting:ack" (str (:law %))) (:laws s)))

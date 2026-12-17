@@ -28,15 +28,25 @@
   (:require [writ.spec.action-proof :as ap]
             [writ.spec.behaviour :as bh]
             [writ.spec.liveness :as lv]
+            [writ.spec.liveness-par :as par]
             [writ.spec.liveness-rank :as lr]))
 
 (defn goal-form
   "The test that the step from value `in` at position from to value x' at to is a
   ⟨A⟩_v step of □◇⟨A⟩_v f: A, and the view changed."
   [{:keys [act keep]} from to x']
-  (let [same (ap/same-form keep from to x')
-        a (list 'boolean (bh/apply-pred act ['in x'] 2))]
-    (if (false? same) a (list 'and (list 'not same) a))))
+  (let [a #(list 'boolean (bh/apply-pred act ['in %] 2))]
+    (if (or (par/par? from) (par/par? to))
+      ;; at a fork's position A and a view read the branch that moved last's value
+      ;; (writ.spec.action-proof/focused); the whole state is every branch's
+      (if (nil? keep)
+        (let [same (ap/same-form nil from to x')
+              fa (ap/focused from to x' a)]
+          (if (false? same) fa (list 'and (list 'not same) fa)))
+        (ap/focused from to x' #(let [same (ap/same-form keep from to %)]
+                                  (if (false? same) (a %) (list 'and (list 'not same) (a %))))))
+      (let [same (ap/same-form keep from to x')]
+        (if (false? same) (a x') (list 'and (list 'not same) (a x')))))))
 
 (defn- vars-unstated
   "Why a rank of a property about steps is not stated over e: its vars, which these
@@ -73,24 +83,23 @@
         :let [moves (for [[i tr] (map-indexed vector ts)
                           :when (and (contains? fair i) (= pos (:from tr)))]
                       (lr/run-form ctx tr (fn [x' _] (list 'not (list 'and (= (:to tr) pos) (list '= x' 'in)))) :some))]]
-    (lr/obligation ctx p (str "enabled:" pos) pos
+    (lr/obligation ctx p (str "enabled:" (lr/pos-name pos)) pos
                    (under (J pos 'in) (if (seq moves) (cons 'or moves) false))
                    (empty? moves))))
 
 (defn- recurrent-plan
   "The ranking proof of □◇⟨A⟩_v p, as writ.spec.liveness-rank/plan gives one."
   [{:keys [e] :as ctx} p]
-  (let [ps (lr/positions e)
-        ts (ap/transitions ctx)
+  (let [{:keys [ps ts fs]} (lr/transition-system ctx)
         A (lr/helpful e p)
         fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (lr/label-of tr))) i)) ts))
         ;; the rank, that it is a natural number, and the region, as a ranking of □◇q has them
-        sh (lr/shape ctx (assoc p :formula {:kind :infinitely-often}))
+        sh (lr/lifted ctx fs (lr/shape ctx (assoc p :formula {:kind :infinitely-often})))
         why (into (lr/unstated ctx p A ps ts) (vars-unstated e))
         laws (when (empty? why)
-               (concat (lr/keep-obligations ctx p sh ts)
-                       (step-obligations ctx p sh ts fair)
-                       (enabled-obligations ctx p sh ps ts fair)))
+               (lr/relying-on-nested ts (concat (lr/keep-obligations ctx p sh ts)
+                                                (step-obligations ctx p sh ts fair)
+                                                (enabled-obligations ctx p sh ps ts fair))))
         ts' (mapv #(select-keys % [:from :to]) ts)
         whole? (nil? (get-in p [:formula :keep]))
         strong? (= :strong (:kind A))]

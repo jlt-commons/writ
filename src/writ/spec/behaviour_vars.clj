@@ -362,6 +362,19 @@
       (str "`" (pr-str t) "` races `" b "`, which updates " (str/join ", " (map #(str "`" % "`") (sort ups)))
            "; the steps that lose the race run on, so a raced step may not update a var"))))
 
+(defn joined-interference
+  "Why the branches of the `all` that join j starts are not read one after the other:
+  they interfere through the vars (interference, from the steps' effects fx), so the
+  order they run in may change what reaches the join; nil when they do not."
+  [e fx j]
+  (when (seq (declared e))
+    (let [{:keys [from o]} (bgraph/fork-of e j)
+          t (get (into {} (get (into {} (:behaviour-graph e)) from)) o)
+          vs (get (interference e fx) t)]
+      (when (seq vs)
+        (str "the branches `" (pr-str t) "` starts interfere through "
+             (str/join ", " (map #(str "`" % "`") vs)) ", so the order they run in may change what they give")))))
+
 (defn interference-notes
   "What the report says of e's forks whose branches interfere through the vars."
   [e]
