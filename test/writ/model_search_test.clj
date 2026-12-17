@@ -47,7 +47,9 @@
   (is (not= (ms/state-key 1) (ms/state-key 1.0)))
   (is (not= (ms/state-key {:a 1}) (ms/state-key (sorted-map :a 1))))
   (is (not= (ms/state-key #{1}) (ms/state-key (sorted-set 1))))
-  (is (= (ms/state-key {:a [1 #{2}]}) (ms/state-key {:a [1 #{2}]}))))
+  (is (= (ms/state-key {:a [1 #{2}]}) (ms/state-key {:a [1 #{2}]})))
+  (testing "and one NaN is the same state as another, which = does not say"
+    (is (= (ms/state-key {:a [1 ##NaN]}) (ms/state-key {:a [1 ##NaN]})))))
 
 (deftest the-key-of-an-unordered-collection-is-its-entries-not-their-order
   ;; Jolt need not give one map the same iteration order twice (writ-r5m: an eval'd fn's map

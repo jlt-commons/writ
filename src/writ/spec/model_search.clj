@@ -97,7 +97,7 @@
 (defn state-key
   "A key of value x that tells apart what Clojure's = merges and code could see: each
   collection tagged with its kind (vector, list or seq, map, sorted map, set, sorted set,
-  record type), each number with its class.  A vector's, a seq's and a sorted collection's
+  record type), each number with its class, a NaN the same as a NaN.  A vector's, a seq's and a sorted collection's
   items are kept in their order; an unsorted map's or set's are not, as their iteration
   order is not the value's: two = maps are one state whatever order they iterate in.  Jolt
   can even give one map literal back in another order later in a run (writ-r5m)."
@@ -112,6 +112,8 @@
       ;; a long, the common number, stands for itself; another number is tagged with its
       ;; class, so 1 and 1.0 stay apart
       (instance? Long x) x
+      ;; a NaN is not = to itself, so its key is a NaN's, not the NaN
+      (and (number? x) (not= x x)) [(str (class x)) :NaN]
       (number? x) [(str (class x)) x]
       :else x)))
 

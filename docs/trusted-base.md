@@ -1142,7 +1142,12 @@ entry, and `:require` is judged on writ's status alone. What a
   `writ.spec/same`, `=` with a NaN the same as itself, so a step that
   passes on such a NaN untouched keeps its frame, as the frame means; the
   kernel route does not model `same` and leaves a frame's law unchecked,
-  as it left the `=` one, false there, refused. A refinement's generator is built with the
+  as it left the `=` one, false there, refused. A search over a behaviour's states
+  (`writ.spec.state-search`, `writ.spec.model-search/state-key`) tells a
+  state apart with each NaN in it as one key (`state-search/nan-free`):
+  a state rebuilt with a NaN in it was never the one already seen, so a
+  search from such a state ran to its budget. Which states are reached
+  and in what order is otherwise as before. A refinement's generator is built with the
   spec's types, apart from a law's draws, so the key is put in after the
   value is drawn, and only where the refinement's predicate still holds of
   it: with the key at the refinement's own record, else only deeper (a

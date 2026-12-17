@@ -23,7 +23,8 @@
 
   The result's :stats are Veil's metrics: :distinct-states, :states-found (the successors
   generated, before deduplication; Veil's statesFound), :diameter (the completed depth),
-  :constrained (successors a constraint dropped).")
+  :constrained (successors a constraint dropped)."
+  (:require [clojure.walk :as walk]))
 
 (def max-heartbeats
   "The work a law's searches may do together (with-budget), or one search on its own, in
@@ -106,10 +107,21 @@
   [ex]
   (boolean (::budget (ex-data ex))))
 
+(defn- nan? [x] (and (number? x) (not= x x)))
+
+(defn nan-free
+  "x with each NaN in it, at any depth, ::nan: a NaN is not = to itself, so a state that
+  holds one, rebuilt by a step, would never be the state already seen, and a search would
+  run on to its budget.  x itself when it holds none."
+  [x]
+  (if (some nan? (tree-seq coll? seq x))
+    (walk/postwalk #(if (nan? %) ::nan %) x)
+    x))
+
 (defn- node-key
-  "The key node [s v st] is told apart by."
+  "The key node [s v st] is told apart by, a NaN in it the same as a NaN (nan-free)."
   [key [s v st]]
-  [s (key v) st])
+  [s (nan-free (key v)) st])
 
 (defn path-to
   "The positions of the run to the node keyed k, from parents ({k [prev-k ps]}): the start's
