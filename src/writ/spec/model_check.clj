@@ -31,10 +31,13 @@
   its type, as #104 states it); every other position's R is the finite set the search
   found, one value per position held by a var (writ.spec.model-states) that the model makes
   a single kernel constant every law reads, and membership is Clojure's `=` (with its fast
-  path for the same term).  R is a vector of blocks of :chunk states; the law for block i
-  of a transition states that R has nb blocks and ranges over every state of block i, so
-  the kernel checks that each law covers its block and that there are nb of them, and
-  `coverage-problems` that the transition has a law for each of 0 .. nb-1.  Membership up
+  path for the same term).  R is a vector of blocks of :chunk states; a transition's
+  obligation is one fn of [nb i] (writ.spec.model-states/obligation), that R has nb blocks
+  and the obligation holds of every state of block i, and its law for block i is a call of
+  it.  With the kernel, the certificate G.mc (writ.lean.reachable/certificate!, built over
+  the laws' theorems: `kernel-certificates`) discharges each obligation of the system by
+  its own laws, a transition's as `forall i < nb`, so the kernel checks that every block
+  has its law; without it `coverage-problems` does.  Membership up
   to `=` takes a state the code builds otherwise (a list for a vector) as the one R holds;
   the search keys states so that it never merges two such, so each one it reached is in R.
 
