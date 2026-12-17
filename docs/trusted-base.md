@@ -302,6 +302,9 @@ The manifest covers these parts of an end-to-end code claim:
   (`:code`, the target's vars by identity; `writ.spec.model-check/search`
   searches again when they differ). A graph of other code, or a partial
   one taken as complete, would let a search law hold of a run it never saw.
+  A check keeps its searches, the model check's graph and the temporal
+  verdicts, in a scope of its own (`writ.spec.check-scope`), dropped when it
+  returns; only a search made outside any check is kept for the process.
   `writ.spec.action-live-model` builds its graph over the model check's
   states by the same `writ.spec.liveness/model-graph`, which keeps every
   move of the search; it read the graph's `:edges`, one per pair of
