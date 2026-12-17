@@ -23,6 +23,7 @@
            writ.solve.search "certificate producer; writ.solve.cert checks its certificates"
            writ.solve.simplex "certificate producer; writ.solve.cert checks its certificates"
            writ.spec.model-search "model-check search; it only proposes R, which the certificate's laws check"
+           writ.spec.synthesis "strengthening and rank search; what it proposes the check proves by its own laws"
            writ.work "step allowance; it only ever stops a search"}
  :files [
   {:path "resources/writ/kernel/init.ndjson.gz"
@@ -169,7 +170,7 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "358457fd0a1dcefabeff96b5b0ba47ee1b38532ac3d0e3161fde3b550af52745"}
   {:path "src/writ/spec.clj"
-   :sha256 "ac87411ddd0b01d78a3f78c9fbe7448b9a2e625194ab3e46aec0baf02e23584f"}
+   :sha256 "6051c8e6321e1e9ae1284436ef409a9f08ce477f9f481c40b5748bd21b5a3caf"}
   {:path "src/writ/spec/action.clj"
    :sha256 "3c07e726fd9ce51be4c638aabcafd8f7a0ff61a7482f63f241fce8a350bcd076"}
   {:path "src/writ/spec/action_live.clj"
@@ -195,7 +196,7 @@
   {:path "src/writ/spec/behaviour_graph.clj"
    :sha256 "f607348f72779dd88c30445fba95be152e2961cbb9d4e4a91970f2514e19a5d6"}
   {:path "src/writ/spec/behaviour_induction.clj"
-   :sha256 "0b50409a1a05e987e6744caa52c482bd606ec205fd6c65e3a76406f6b84ff09c"}
+   :sha256 "36e562b92fc017277ab671fd22f8559754b1488d227cd8a8a3b1038b7bcae4ca"}
   {:path "src/writ/spec/behaviour_join.clj"
    :sha256 "24589bd3b63866833bd4294c605f62759a10d19a4033998194f5633d815450d8"}
   {:path "src/writ/spec/behaviour_plan.clj"
@@ -213,7 +214,7 @@
   {:path "src/writ/spec/calls.clj"
    :sha256 "516a392f9cee6f290963ac9e9c780dd096036ef0bb5de668e4c33692a25112e9"}
   {:path "src/writ/spec/check.clj"
-   :sha256 "801306b1a84a85af7c0db26f1fd0db47cf72812d01a69e5fd562ba4e5922b980"}
+   :sha256 "ea64508f0723d245df22a4d1ba2dcb4670897e57bf8c979a5bde03b575876d03"}
   {:path "src/writ/spec/check_scope.clj"
    :sha256 "1dc563f1b4146583b66884acb30c5e5cf61fb87d08dd4ef6e6e6dfe2ae373872"}
   {:path "src/writ/spec/effects.clj"
@@ -245,9 +246,9 @@
   {:path "src/writ/spec/liveness.clj"
    :sha256 "1ab67d9b9ea3dd77cd2c3647c327877c0d5b701e96699384c32eabe5975f024c"}
   {:path "src/writ/spec/liveness_forms.clj"
-   :sha256 "97e104b4942b39108c33bb922eec7687c3cb558df1b23a791fd945bbebd5ba47"}
+   :sha256 "5ced0f907886ac9bb6420d979bb2958c0f3ee725117ced5dd580f45295f5752e"}
   {:path "src/writ/spec/liveness_rank.clj"
-   :sha256 "86d98dbf378b9eaa5db37483998cfc967f1dc01f2aa2af435675f67b7990dffd"}
+   :sha256 "339ad03f47e3ad9c827dbef6708accd0d092e5451187668a6dff1423dc8effa3"}
   {:path "src/writ/spec/model_check.clj"
    :sha256 "739097a67eea73d702bd0d76e52a78c82936fcb92bc29d501cf7fb7d708931f6"}
   {:path "src/writ/spec/model_states.clj"

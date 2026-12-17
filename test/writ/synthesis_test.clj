@@ -6,12 +6,19 @@
   (:require [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
             [writ.spec.behaviour-induction :as ind]
+            [writ.spec.liveness :as lv]
+            [writ.spec.rank-search :as rs]
             [writ.spec.updr :as updr]
             [writ.spec-demo.semaphore-mutex-inv-spec]
             [writ.spec-demo.semaphore-inv-spec]
             [writ.spec-demo.semaphore-updr-inv-spec]
             [writ.spec-demo.quint-token-env-spec]
-            [writ.spec-demo.quint-lock-env-mutex-spec]))
+            [writ.spec-demo.quint-lock-env-mutex-spec]
+            [writ.spec-demo.quint-counter-spec]
+            [writ.spec-demo.quint-counter-found-spec]
+            [writ.spec-demo.event-counter-found-spec]
+            [writ.spec-demo.event-tally-found-spec]
+            [writ.spec-demo.quint-leads-found-spec]))
 
 (defn- check [s & [opts]] (spec/check s (merge {:seed 42 :adequacy false} opts)))
 
@@ -86,3 +93,45 @@
     (let [e (assoc (get @spec/registry 'writ.spec-demo.semaphore-updr-inv-spec)
                    :behaviour-invariants [{:name 'x :preds {:all '(fn [s] true)} :by ['{nowhere (fn [s] true)}]}])]
       (is (some #(re-find #"nowhere" %) (ind/errors e))))))
+
+;; --- ranks ---------------------------------------------------------------------------------------
+
+(defn- temporal [r nm] (first (filter #(= nm (:property %)) (:temporals r))))
+
+(defn- find-rank [s nm]
+  (let [e (get @spec/registry s)] (rs/find-rank s e (lv/property e nm))))
+
+(deftest found-ranks
+  (testing "counter.qnt: quint's own rank, 6 at init then 5 - n, fitted to the distance to five"
+    (is (= '{init (fn [_] 6) step (fn [s] (- 5 (:n s)))}
+           (:rank (find-rank 'writ.spec-demo.quint-counter-found-spec 'reaches-five)))))
+  (testing "a value that is the number itself, and a var"
+    (is (= '{start (fn [_] 4) system (fn [s] (- 3 s))}
+           (:rank (find-rank 'writ.spec-demo.event-counter-found-spec 'reaches-three))))
+    (is (= '{start (fn [_] 4) system (fn [_ v] (- 3 (:tally v)))}
+           (:rank (find-rank 'writ.spec-demo.event-tally-found-spec 'reaches-three)))))
+  (testing "leads-to within a region"
+    (is (= '{init (fn [_] 3) tick (fn [s] (- 2 (:n s)))}
+           (:rank (find-rank 'writ.spec-demo.quint-leads-found-spec 'zero-leads-to-two)))))
+  (testing "several fairness and no :via: each tried, the one that lowers it named"
+    (let [s 'writ.spec-demo.quint-counter-found-spec
+          e (get @spec/registry s)
+          r (rs/find-rank s e (dissoc (lv/property e 'reaches-five) :via))]
+      (is (= '(or init step) (:via r)))
+      (is (= '{init (fn [_] 6) step (fn [s] (- 5 (:n s)))} (:rank r)))))
+  (testing "no fair step out of init: no rank, with the reason"
+    (is (re-find #"no fair step" (:none (find-rank 'writ.spec-demo.quint-counter-spec 'reaches-five-unranked))))))
+
+(deftest found-ranks-proved
+  (doseq [[s nm] '[[writ.spec-demo.quint-counter-found-spec reaches-five]
+                   [writ.spec-demo.event-counter-found-spec reaches-three]
+                   [writ.spec-demo.event-tally-found-spec reaches-three]
+                   [writ.spec-demo.quint-leads-found-spec zero-leads-to-two]]]
+    (testing (str s ": unranked, only tested")
+      (is (= :tested (:verdict (temporal (check s) nm)))))
+    (testing (str s ": the rank found, proved and the composition kernel-checked")
+      (let [t (temporal (check s {:synthesize true :kernel {:budget-ms 120000}}) nm)]
+        (is (= :proved (:verdict t)) (:text t))
+        (is (= :kernel-checked (get-in t [:kernel :status])))
+        (is (:rank (:synthesized t)))
+        (is (re-find #"paste it as :rank" (:text t)))))))
