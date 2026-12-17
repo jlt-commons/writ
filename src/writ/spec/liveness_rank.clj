@@ -26,10 +26,17 @@
   obligation is, the routing laws the transitions rest on are (the same basis an
   invariant's induction has), and the kernel has checked the composition
   (writ.lean.temporal/spec-system!, Quint's prove_temporal_by and holds_temporal%).  What
-  writ cannot state leaves it :unproved, with the reason: a fork, a join or a nested spec
-  (their interleavings and nested runs are not transitions here), a position with no
-  type, an event drawn from an infinite set, (enabled a) in P, Q or R, several fairness
-  and no :via.
+  writ cannot state leaves it :unproved, with the reason: a position with no type, an
+  event drawn from an infinite set or at a fork's branch, (enabled a) in P, Q or R,
+  several fairness and no :via, a nested spec whose :out shape is no finite type or that
+  the fair action takes, a fork or a nested spec in a spec with vars.
+
+  An `all`'s branches run interleaved: in place of its branches' steps, its fork and its
+  join, the fork's positions and transitions (writ.spec.liveness-par), each position where
+  every branch is, its rank the sum of theirs.  An `any` is one transition per step it may
+  start.  A nested spec is a transition to every value of the shape its interface gives
+  each outcome (finite), resting on its check (:relies); its run is not said to end, so no
+  rank takes it as the fair action.
 
   In a spec with vars a state is the position, the value and the vars, as an invariant's
   induction has it: each obligation ranges over the vars' shapes too and sets them before
@@ -48,7 +55,9 @@
             [writ.spec.behaviour-route :refer [entry-type]]
             [writ.spec.behaviour-vars :as bvars]
             [writ.spec.interface :as iface]
-            [writ.spec.liveness :as lv]))
+            [writ.spec.liveness :as lv]
+            [writ.spec.liveness-par :as par]
+            [writ.spec.model-search :as ms]))
 
 ;; --- the proof's parts ---------------------------------------------------------------------
 
@@ -89,12 +98,23 @@
   (into (induction/positions e) (outs-of e)))
 
 (defn- carrier
-  "The type the values at position pos range over, or nil."
+  "The type the values at position pos range over, or nil: at a fork's, the Tuple of its
+  branches' (writ.spec.liveness-par)."
   [{:keys [e] :as ctx} pos]
-  (if (keyword? pos) (get (:out e) pos) (induction/carrier-of ctx pos)))
+  (cond (keyword? pos) (get (:out e) pos)
+        (par/par? pos) (par/carrier e #(carrier ctx %) pos)
+        :else (induction/carrier-of ctx pos)))
 
-(defn label-of [{:keys [from o kind]}]
-  (if (= :env kind) [:event from o] [:step from]))
+(defn pos-name
+  "Position pos as a law's name shows it."
+  [pos]
+  (if (par/par? pos) (:id pos) (str pos)))
+
+(defn label-of [{:keys [from o kind step]}]
+  (case kind
+    :env [:event from o]
+    :par-move [:step step]
+    [:step from]))
 
 (defn env-some
   "Some value of event transition tr's parameters takes it to a state arrival holds of.
@@ -123,14 +143,26 @@
   some way (:some).  arrival is a fn of the value's form and the form of the vars' map
   after the step: in a spec with vars, they are set to the law's binders before the
   transition runs (for an event, before each value of its parameters is tried) and read
-  after it, vars__post; nil without vars."
+  after it, vars__post; nil without vars.  A fork's transitions and a nested spec's are
+  stated without vars (unstated refuses them in a spec with some)."
   [{:keys [e] :as ctx} tr arrival mode]
-  (if-not (seq (bvars/declared e))
+  (cond
+    (contains? #{:par-enter :par-move} (:kind tr)) (par/run-form ctx tr #(arrival % nil) mode)
+    ;; a nested spec moves as its interface allows: every value of the shape its :out
+    ;; gives the outcome, a finite type (unstated says so where it is not)
+    (= :nested (:kind tr))
+    (list (if (= :all mode) 'every? 'some)
+          (list 'fn ['out__nested]
+                (list 'let ['in__1 (bgraph/passing e (:from tr) (:o tr) 'out__nested)]
+                      (arrival 'in__1 nil)))
+          (list 'quote (vec (ms/nested-values (:from tr) (:o tr)))))
+    (not (seq (bvars/declared e)))
     (let [arr #(arrival % nil)]
       (cond
         (not= :env (:kind tr)) (bh/run-hops [(bh/outcome-hop ctx (:from tr) (:o tr))] 'in arr mode 1)
         (= :all mode) (benv/transition-form tr 'in arr)
         :else (env-some tr arr)))
+    :else
     (let [state #(list 'writ.spec.vars/with-vars (vec (interleave (bvars/qualified e) (take-nth 2 (bvars/binders e)))) %)
           arr (fn [x'] (list 'let ['vars__post (bvars/vars-now e)] (arrival x' 'vars__post)))]
       (cond
@@ -186,6 +218,35 @@
 
 (defn with-values? [a] (boolean (or (:with a) (some with-values? (:or a)))))
 
+(defn- transition-reasons
+  "Why transitions ts cannot be followed by a rank whose helpful action is A: one marked
+  unstated, a fork's under a ◇□[A]_v premise, a nested spec's whose shape is no finite
+  type or that A takes, either in a spec with vars, an event's."
+  [e A ts]
+  (concat
+    (keep :unstated ts)
+    (when (and (seq (bvars/declared e)) (some #(contains? #{:par-enter :par-move :nested} (:kind %)) ts))
+      ["a fork or a nested spec in a spec with vars: their transitions are stated without the vars"])
+    (when (and (:ok A) (some #(contains? #{:par-enter :par-move} (:kind %)) ts))
+      ["a fork's interleavings under a ◇□[A]_v premise are not stated"])
+    (for [tr ts :when (= :nested (:kind tr))
+          why [(when (nil? (ms/nested-values (:from tr) (:o tr)))
+                 (str "`" (:from tr) "` is a nested spec whose :out gives " (:o tr) " a shape that is no finite type"))
+               (when (and (:action A) (lv/takes? (:action A) (label-of tr)))
+                 (str "the fair action takes `" (:from tr) "`, a nested spec, whose runs its interface does not "
+                      "say end: no rank can rest on it"))]
+          :when why]
+      why)
+    (keep #(when (= :env (:kind %)) (benv/transition-unstated e %)) ts)))
+
+(defn- untyped
+  "Why position pos has no type its values range over."
+  [pos]
+  (cond (keyword? pos) (str "the outcome " pos " has no type in :out to range over")
+        (par/par? pos) (str "a step of " (:id pos) " has no type its values range over"
+                            " (give it an ann of one parameter)")
+        :else (str "step `" pos "` has no type its values range over (give it an ann of one parameter)")))
+
 (defn unstated
   "Why ctx's spec's ranking proof of p cannot be stated, given the helpful action A."
   [{:keys [e] :as ctx} p A ps ts]
@@ -197,13 +258,8 @@
                ["the fair action names an event's parameter values, which the transitions a rank follows do not carry"])
              (for [x [(:p f) (:q f) (:within p)] :when (and x (enabled-in? x))]
                "(enabled a) in a ranked property's predicates is not stated over the code")
-             (for [tr ts :when (contains? #{:fork :join :nested} (:kind tr))]
-               (str "`" (:from tr) "`'s " (name (:kind tr)) " is no single transition a rank can follow"))
-             (for [tr ts :when (= :env (:kind tr)) :let [why (benv/transition-unstated e tr)] :when why] why)
-             (for [pos ps :when (nil? (carrier ctx pos))]
-               (if (keyword? pos)
-                 (str "the outcome " pos " has no type in :out to range over")
-                 (str "step `" pos "` has no type its values range over (give it an ann of one parameter)"))))))))
+             (transition-reasons e A ts)
+             (map untyped (filter #(nil? (carrier ctx %)) ps)))))))
 
 (defn obligation
   "The law of p's obligation id, over the values at position pos."
@@ -232,8 +288,9 @@
       (obligation ctx p (str "keep:" (:id tr)) from true true)
       (obligation ctx p (str "keep:" (:id tr)) from
                   (let [run (run-form ctx tr arrive :all)] (if (true? (J from 'in vm)) run (list '=> (J from 'in vm) run)))
-                  ;; an event with no code keeps the value: a fact of the types alone
-                  (and (= :env (:kind tr)) (nil? (:by tr)))))))
+                  ;; an event with no code keeps the value, and a nested spec's interface
+                  ;; gives it: a fact of the types alone
+                  (or (and (= :env (:kind tr)) (nil? (:by tr))) (= :nested (:kind tr)))))))
 
 (defn in-region
   "The test that the state at position pos of value x (and vars' map vm) is in the
@@ -265,7 +322,8 @@
     (let [h (conj-form [(J from 'in vm) (R from 'in vm) (list 'not (Q from 'in vm))])]
       (obligation ctx p (str (if fair? "fair:" "rank:") (:id tr)) from
                   (implies-form h (run-form ctx tr arrival :all))
-                  (false? h)))))
+                  ;; a nested spec's transition runs no code of the target: its interface's
+                  (or (false? h) (= :nested (:kind tr)))))))
 
 (defn enabled-obligations
   "From R ∧ ¬Q, a fair transition is enabled that changes the state."
@@ -278,11 +336,20 @@
                                                                      (when vm [(list '= post vm)]))))
                                 :some))
               h (conj-form [(J pos 'in vm) (R pos 'in vm) (list 'not (Q pos 'in vm))])]]
-    (obligation ctx p (str "enabled:" pos) pos
+    (obligation ctx p (str "enabled:" (pos-name pos)) pos
                 (implies-form h (if (seq moves) (cons 'or moves) false))
                 (or (empty? moves) (false? h)))))
 
 (declare plan-with)
+
+(defn relying-on-nested
+  "laws, each over a nested spec's transition of ts (by its id) resting on that spec's
+  interface, :relies its step, so a check runs that spec's check too."
+  [ts laws]
+  (let [nested (into {} (for [tr ts :when (= :nested (:kind tr))] [(:id tr) (:from tr)]))]
+    (for [l laws
+          :let [id (second (re-find #":(?:keep|rank|fair):(.+)$" (str (:name l))))]]
+      (if-let [s (get nested id)] (update l :relies (fnil conj #{}) s) l))))
 
 (defn plan
   "The ranking proof of property p of ctx's spec: {:ps :ts :fair #{i} :strong? :kind
@@ -299,10 +366,22 @@
   "plan, with the property's parts as forms given (shape, and :ok, the test that a step
   meets [A]_v, when only such steps count)."
   [{:keys [e] :as ctx} p sh]
-  (let [ps (positions e)
+  (let [fs (par/forks e)
+        on-branch (par/branch-steps e)
+        ;; the steps an `all` starts run interleaved: the fork's positions and transitions
+        ;; (writ.spec.liveness-par) in place of its branches' steps, its fork and its join
+        ps (into (vec (remove on-branch (positions e))) (mapcat par/positions-of fs))
         ;; an event's constant sets as the literals of their items, which the prover reads
-        ts (mapv #(benv/resolved-sets (:spec-ns ctx) %) (induction/transitions ctx))
-        A (helpful e p)
+        ts (into (mapv #(benv/resolved-sets (:spec-ns ctx) %)
+                       (keep #(cond (or (= :join (:kind %)) (and (= :fork (:kind %)) (= 'all (:fork %)))) nil
+                                    (and (= :env (:kind %)) (contains? on-branch (:from %)))
+                                    (assoc % :unstated (str "events arrive at `" (:from %) "`, a step of a fork's branch"))
+                                    (contains? on-branch (:from %)) nil
+                                    :else %)
+                             (induction/transitions ctx)))
+                 (par/transitions e))
+        sh (par/lift ctx fs #(carrier ctx %) sh)
+        A (assoc (helpful e p) :ok (:ok sh))
         fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (label-of tr))) i)) ts))
         {:keys [P Q R J]} sh
         why (unstated ctx p A ps ts)
@@ -311,11 +390,12 @@
                  (when (:within p)
                    (let [vm (vars-map e)]
                      (for [pos ps]
-                       (obligation ctx p (str "within:" pos) pos
+                       (obligation ctx p (str "within:" (pos-name pos)) pos
                                    (implies-form (conj-form [(J pos 'in vm) (P pos 'in vm)]) (list 'or (R pos 'in vm) (Q pos 'in vm))) true))))
                  (keep-obligations ctx p sh ts)
                  (step-obligations ctx p sh ts fair)
-                 (enabled-obligations ctx p sh ps ts fair)))]
+                 (enabled-obligations ctx p sh ps ts fair)))
+        laws (relying-on-nested ts laws)]
     {:ps ps :ts (mapv #(select-keys % [:from :to]) ts) :fair fair :strong? (= :strong (:kind A))
      ;; does the code move any transition (else no routing law ties it to the graph's)
      :code? (boolean (some #(not= :env (:kind %)) ts))

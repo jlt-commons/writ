@@ -298,6 +298,20 @@
     (when (bgraph/fork? t)
       (some #(bvars/may-update? ctx %) (reduce (fn [acc b] (region b acc)) #{} (rest t))))))
 
+(defn interleaving-unstated
+  "Why transition tr, a fork's, a join's or a nested spec's, is not stated of the
+  interleavings or the vars: a fork whose branches update the vars (a state at a branch
+  would then change as another runs, which no transition here says), a nested spec where
+  the graph declares vars; nil when neither."
+  [{:keys [e] :as ctx} tr]
+  (cond
+    (and (seq (bvars/declared e)) (= :nested (:kind tr)))
+    (str "`" (:from tr) "` is a nested spec, whose effect on the vars writ does not read")
+    (and (seq (bvars/declared e)) (contains? #{:fork :join} (:kind tr))
+         (fork-updates? ctx (:from tr) (if (= :join (:kind tr)) (get-in tr [:hop :fork-hop :o]) (:o tr))))
+    (str "the steps `" (:from tr) "`'s fork starts update the vars, and an invariant over the vars "
+         "is not stated of the interleavings of its branches")))
+
 (defn why-unstated [ctx tr]
   (or (unstated ctx tr)
       (when (= :env (:kind tr)) (benv/transition-unstated (:e ctx) tr))
@@ -313,6 +327,17 @@
         (vec (interleave (bvars/qualified e) (map (fn [[sym]] (get vs (keyword (str sym)))) (bvars/declared e))))
         body))
 
+(defn- domain-body
+  "The form of transition tr's body over the states of a domain: its binders (a nested
+  spec's out__nested) each of opts' :binder-values; one with binders and none given ranges
+  over more than its start's states."
+  [tr {:keys [binders form]} opts]
+  (cond
+    (empty? binders) form
+    (contains? opts :binder-values)
+    (list 'clojure.core/every? (list 'clojure.core/fn [(first binders)] form) (list 'quote (vec (:binder-values opts))))
+    :else (throw (ex-info (str "transition " (:id tr) " ranges over more than its start's states") {}))))
+
 (defn obligation-prop
   "The law of transition tr of ctx's graph for J (position -> preds): from every value of the
   carrier of its start, and every value of the vars' shapes, that meets J there.  The model
@@ -325,6 +350,9 @@
                 for J's predicates to read.
     :domain-form f  as :domain, the states those form f evaluates to (writ.spec.model-states
                 `block-form`: a block of the reachable set the laws share by name).
+    :binder-values ys  with :domain or :domain-form, for a nested spec's transition: every
+                value ys of the shape its interface gives the outcome, a finite type, in place
+                of the binder over that shape.
     :vars vs    from every value of the carrier, the vars set to vs ({:name value}): the
                 obligation where J at the start says the vars are vs."
   ([ctx J tr] (obligation-prop ctx J tr nil))
@@ -356,11 +384,10 @@
          binders (vec (concat [x t] (:binders body) (bvars/binders e)))]
      (cond
        (or (contains? opts :domain) (contains? opts :domain-form))
-       (let [vs (into (vec (take-nth 2 (bvars/binders e))) (:extra opts))]
-         (when (seq (:binders body))
-           (throw (ex-info (str "transition " (:id tr) " ranges over more than its start's states") {})))
+       (let [vs (into (vec (take-nth 2 (bvars/binders e))) (:extra opts))
+             form (domain-body tr body opts)]
          (list 'clojure.core/every?
-               (list 'clojure.core/fn [(if (seq vs) (into [x] vs) x)] ((state nil) (:form body)))
+               (list 'clojure.core/fn [(if (seq vs) (into [x] vs) x)] ((state nil) form))
                (if (contains? opts :domain-form) (:domain-form opts) (list 'quote (vec domain)))))
        (contains? opts :vars)
        (let [inner ((state (:vars opts)) (:form body))

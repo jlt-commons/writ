@@ -22,7 +22,6 @@
            writ.solve.cdcl "certificate producer; writ.solve.cert checks its certificates"
            writ.solve.search "certificate producer; writ.solve.cert checks its certificates"
            writ.solve.simplex "certificate producer; writ.solve.cert checks its certificates"
-           writ.spec.model-search "model-check search; it only proposes R, which the certificate's laws check"
            writ.spec.synthesis "strengthening and rank search; what it proposes the check proves by its own laws"
            writ.work "step allowance; it only ever stops a search"}
  :files [
@@ -196,7 +195,7 @@
   {:path "src/writ/spec/behaviour_graph.clj"
    :sha256 "f607348f72779dd88c30445fba95be152e2961cbb9d4e4a91970f2514e19a5d6"}
   {:path "src/writ/spec/behaviour_induction.clj"
-   :sha256 "0ee660855f56183bee93640f8e73209f4e5308393d28b2b6aaaf7171039ec93d"}
+   :sha256 "02b6704e06337885db921bd300e71f53d8f522299c1941e073e4ee3b15c67586"}
   {:path "src/writ/spec/behaviour_join.clj"
    :sha256 "24589bd3b63866833bd4294c605f62759a10d19a4033998194f5633d815450d8"}
   {:path "src/writ/spec/behaviour_plan.clj"
@@ -244,13 +243,17 @@
   {:path "src/writ/spec/laws.clj"
    :sha256 "0eec23086075b206c0f0cbf9963fca2d3e6815bc7c7e8ff93869fe2f2ff4982e"}
   {:path "src/writ/spec/liveness.clj"
-   :sha256 "1ab67d9b9ea3dd77cd2c3647c327877c0d5b701e96699384c32eabe5975f024c"}
+   :sha256 "543c0767377f4dfecc62c04d1c8258905974c3d7a47bd17212330a4f8152ab34"}
   {:path "src/writ/spec/liveness_forms.clj"
    :sha256 "5ced0f907886ac9bb6420d979bb2958c0f3ee725117ced5dd580f45295f5752e"}
+  {:path "src/writ/spec/liveness_par.clj"
+   :sha256 "94c653e1d55e95714f9054de4a8b9f1d00ac16f7cf7618f4c5908ef2ff27528a"}
   {:path "src/writ/spec/liveness_rank.clj"
-   :sha256 "d0ef21dd2b41eebc43e2300ba3f1ddc1c02935a2602feaa3b0c92b4011359c0f"}
+   :sha256 "850abcb2eae82c50d0aebceac04b722abe8d67e6d1cd05419d62146094cb2907"}
   {:path "src/writ/spec/model_check.clj"
-   :sha256 "739097a67eea73d702bd0d76e52a78c82936fcb92bc29d501cf7fb7d708931f6"}
+   :sha256 "1a668646a49216662664affa039f0bd97f478a1a5238096b3cd5d0e7b9bf539b"}
+  {:path "src/writ/spec/model_search.clj"
+   :sha256 "dad6fbf57eba4b3d578d2e1cda056e9ab99e9379ccb7735811c14454c833c451"}
   {:path "src/writ/spec/model_states.clj"
    :sha256 "eb17d70f13b58a85a0a4a91da8b6451b6f61ff3c873c6dcde8cfba7121119e51"}
   {:path "src/writ/spec/nondet.clj"

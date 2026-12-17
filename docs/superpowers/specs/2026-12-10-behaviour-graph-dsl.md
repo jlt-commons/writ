@@ -828,7 +828,9 @@ variables.
   fork it does not cover: Bernstein's conditions between `all` branches
   (no branch updates a var another reads or updates), no update in a
   step an `any` races (the losers run on), and no unreadable effects in
-  either. Modelling interleavings is not built.
+  either. The model check and the liveness search interleave the branches
+  (writ-c7d.28, below); an invariant over vars a fork's branches update is
+  still not stated of them.
 - *Loops.* A loop that passes its input on unchanged but whose steps
   update a var is not taken to bring nothing new (`passes-on?`), so its
   steps range over every round, not only the first.
@@ -995,7 +997,7 @@ states per input bound it instead. The Dwyer-pattern `leads-to` of
   counterexample. Divergence: sorts are finite (the domain field gives the
   sizes), where Veil's are unbounded.
 - *Not built.* Reachability invariants as the
-  rank's region; liveness over vars, forks, joins and nested specs; an
+  rank's region; liveness over vars (forks, joins and nested specs below); an
   SF-specific rule (SF1), so a rank's helpful action is WF-used even when
   declared strong (`wf_of_sf`). Filed under writ-c7d.
 
@@ -1071,6 +1073,65 @@ the environment drives, that cap asked for something that is not there.
   (writ-c7d.40), so that no kernel is needed. Events over vars
   (writ-c7d.16). Drivers in other namespaces than the target
   (writ-c7d.42).
+
+### Forks, joins and nested specs in the model check and liveness, as built (writ-c7d.28, writ-c7d.24)
+
+- *The search.* `writ.spec.model-search/moves-of` takes steps at once the
+  way walks and the temporal patterns already read them: an `all` starts
+  its branches together and each then moves in turn, every order taken. A
+  state inside a fork is the branch that moved last, at its step with its
+  value (or at the join it reached), with where the others are
+  (`:par`). The last branch to reach the join takes the join's outcome,
+  combined as `writ.run` combines it, and the join's edge. An `any` goes
+  on from each of its steps as the winner. A nested spec is taken as the
+  outer spec sees it: each outcome its edges take, with every value of the
+  shape its `:out` gives that outcome, when that shape is a finite type;
+  otherwise the search is open. Events at a branch's step, a nested spec
+  on a branch and a nested spec in a spec with vars stay open.
+- *The certificate.* The model check states the induction's transitions
+  for these too: the fork's (to each branch's first step), each branch's
+  edges, the join's (from the step that forks, the branches run in turn),
+  and a nested spec's, over every value its interface allows
+  (`obligation-prop`'s `:binder-values`), resting on the nested spec's own
+  check (`:relies`). R holds each value once per position, whichever
+  branch positions it came with. With pure branches that leave the vars
+  alone every state of an interleaving is one branch's own state, so these
+  transitions cover every state a run is in; a fork whose branches update
+  the vars stays unstated, as in the induction. profile-page, split-tally
+  (fork past the first step), mirror (a race) and crossing (a nested walk
+  light) are proved and kernel-checked.
+- *Violations through an interface.* A nested move is the interface's,
+  not the code's, so a state breaking an invariant reached through one is
+  reported `:violated` only when the nested spec's own runs from that
+  value make each such move (`model-check/interface-only`); else it is
+  `:unproved` (crossing-loose).
+- *Liveness search.* `writ.spec.liveness` searches every spec through the
+  same moves (the separate `env-moves` path is gone from it), so temporal
+  properties read forks, joins and nested specs; a property reads the
+  branch that moved last. A move's label is the step whose outcome it
+  takes, the branch that moved inside a fork. A run that ends at an
+  outcome in `:out` stays there as a stuttering state, as the vars' and the
+  shared searches already had it.
+- *Ranks.* `writ.spec.liveness-par` states an `all` for a ranking as
+  positions where every branch is (each at a step of its branch or at the
+  join with its member's outcome, and which moved last), its value the
+  vector of the branches' values, typed by the Tuple of theirs. Its
+  transitions are the fork's entry and each branch's step from each
+  position, the last arrival taking the join's outcome on. A rank there is
+  the sum of the branches' ranks at their steps; P, Q and R read the branch
+  that moved last; the :invariant region holds of every branch. These
+  replace the branches' steps, the fork and the join in the system the
+  kernel checks (`writ.lean.temporal` takes positions as data, so it needs
+  no change). An `any` is a transition per step it may start. A nested
+  spec is a transition over every value of its interface's finite shape;
+  since its interface does not say its runs end, the fair action may not
+  take it. split-tally's `finishes` is proved by a rank over the fork,
+  crossing's `goes-across` with the nested light as a transition.
+- *Not built.* Forks whose branches update vars (Bernstein's conditions
+  refuse most statically, and the certificate leaves the rest unstated);
+  a nested spec's run shown to end, so it may be a rank's fair action;
+  nested shapes that are not finite types; forks under a `◇□[A]_v`
+  premise or in action properties (`writ.spec.action-proof`).
 
 ## Sources
 

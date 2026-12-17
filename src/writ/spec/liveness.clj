@@ -46,7 +46,13 @@
   A spec with vars keeps them in its states, [step value vars] (writ.spec.action), set
   before a step's code or an event's guard and effect runs and read after it, as the
   model checker's search does (writ.spec.model-search); a state predicate (fn [s v] ..)
-  reads the value and the vars, by name, as an invariant's does.  Where the spec asks for a model check whose search saw
+  reads the value and the vars, by name, as an invariant's does.  Every spec's states are
+  searched by that one move fn (model-search/moves-of): an `all`'s branches interleaved,
+  a node of a fork the state of the branch that moved last with where the others are last
+  ([step value vars par], vars nil without them), so a property reads that branch's step
+  and value; an `any`'s steps each the winner; a nested spec moved as its interface
+  allows.  A run that ends at an outcome in :out stays there, a state with no moves but
+  stuttering.  Where the spec asks for a model check whose search saw
   every reachable state, the search from an input is that search's graph from it
   (`shared-graph`), complete however many states it has, rather than one of its own cut
   at `max-states`."
@@ -163,62 +169,62 @@
 
 (defn end-node? [n] (= ::end (first n)))
 
-(defn- move-node [s {:keys [ps to]}]
-  (let [o (first ps)]
+(defn- move-node
+  "Move {:ps :to} from a state at step s as a graph's edge, labelled by the action it
+  takes: the step whose outcome is its first position, which in a fork is the branch that
+  moved, not the one s names."
+  [s {:keys [ps to]}]
+  (let [o (first ps)
+        s (or (:step o) s)]
     {:to (vec to)
      :label (if (:env o) [:event s (:outcome o) (:with o)] [:step s])
      :ps ps}))
 
-(defn- end-move
-  "Move m of the env search, its end ([::end out v], none for the search) a state of the
-  shared search: [::end [out v]]."
-  [m]
-  (if (:to m)
-    m
-    (let [l (peek (:ps m))] (assoc m :to [::end [(:out l) (:v l)]]))))
-
-(defn- node-of
-  "The node of the shared search's [step value nil] k: [step value], or [::end out v]."
-  [[s v]]
-  (if (= ::end s) (into [::end] v) [s v]))
-
-(defn- var-node
-  "The node of a state of a spec with vars, step s (an outcome in :out where the run
-  ended) entered on value x with vars vs: [s x vs], or [::end out x vs]."
-  [s x vs]
-  (if (keyword? s) [::end s x vs] [s x vs]))
+(defn- state-node
+  "The node of a state at step s (an outcome in :out where the run ended) entered on value
+  x, with vars vs in a spec with them (vars?), and par, inside the steps an `all` starts,
+  their positions together (writ.spec.model-search/moves-of): [s x], [s x vs], [::end out
+  x] or [::end out x vs], a fork's state with par last ([s x nil par] without vars)."
+  [vars? s x vs par]
+  (cond (keyword? s) (if vars? [::end s x vs] [::end s x])
+        par (if vars? [s x vs par] [s x nil par])
+        :else (if vars? [s x vs] [s x])))
 
 (defn- with-vars-at
   "Positions ps, each with the vars vs on it by name, as a trace's states carry them."
   [ps vs]
   (mapv #(into % (for [[k v] vs] [(symbol (name k)) v])) ps))
 
-(defn- var-state-graph
-  "state-graph of a spec with vars, machine m: each state [step value vars], the vars
-  set before a step's code runs and read after it (writ.spec.model-search/moves-of),
-  from x with the vars as the target's source gives them."
+(defn- searched-graph
+  "state-graph of spec-ns's spec, machine m: each state its step, value and, in a spec with
+  vars, the vars, set before a step's code runs and read after it; inside a fork, the
+  positions of its branches together (writ.spec.model-search/moves-of, the model checker's
+  moves: every interleaving of an `all`'s branches, each step of an `any` as the winner, a
+  nested spec as its interface allows), from x with the vars as the target's source gives
+  them."
   [spec-ns m x depth]
   (let [e (get @registry (symbol spec-ns))
         refs (vars/refs-of e)
+        vars? (seq refs)
         vs0 (try (ms/initial-vars e) (catch clojure.lang.ExceptionInfo t t))]
     (if (instance? Throwable vs0)
       {:open (ex-message vs0)}
       (let [moves (fn [s v] (ms/moves-of m refs depth s v))
             r (ss/search {:entry (:entry m) :x [x vs0] :moves moves :wait? (constantly false)
+                          :key (fn [[y vs par]] (cond-> [(ms/state-key y) (ms/state-key vs)] par (conj (ms/state-key par))))
                           :graph? true :all-moves? true :max-states max-states})
-            {:keys [order] mvs :moves} (:graph r)
-            node (fn [[s [y vs]]] (var-node s y vs))
+            {:keys [order nodes] mvs :moves} (:graph r)
+            node (fn [[s [y vs par]]] (state-node vars? s y vs par))
             start-ps (with-vars-at [{:kind :step :step (:entry m) :v x}] vs0)]
         (if (and (= :open (:verdict r)) (not (:cap r)))
           {:open (:why r)}
-          (cond-> {:init (var-node (:entry m) x vs0)
-                   :order (mapv node order)
-                   :succ (into {} (for [k order :let [mv (get mvs k)]]
-                                    [(node k) (if (= :stuck mv)
+          (cond-> {:init (state-node vars? (:entry m) x vs0 nil)
+                   :order (mapv (comp node nodes) order)
+                   :succ (into {} (for [k order :let [mv (get mvs k) n (get nodes k)]]
+                                    [(node n) (if (= :stuck mv)
                                                 []
                                                 (mapv (fn [{:keys [ps to]}]
-                                                        (let [[s' [y vs]] to]
-                                                          (move-node (first k) {:ps ps :to (var-node s' y vs)})))
+                                                        (move-node (first n) {:ps ps :to (node to)}))
                                                       mv))]))
                    :start-ps start-ps}
             (:cap r) (assoc :open (:why r))))))))
@@ -252,8 +258,7 @@
   [g roots]
   (let [vars? (seq (:vars g))
         st (:states g)
-        node (fn [{:keys [step value vars]}]
-               (if vars? (var-node step value vars) (if (keyword? step) [::end step value] [step value])))
+        node (fn [{:keys [step value vars par]}] (state-node vars? step value vars par))
         on (fn [ps {:keys [vars]}] (if vars? (with-vars-at ps vars) ps))
         ids (reached-ids g roots)
         first-of (reduce (fn [m i] (let [n (node (nth st i))] (if (contains? m n) m (assoc m n i)))) {} ids)
@@ -298,27 +303,7 @@
   [spec-ns x depth fs]
   (let [m (reduce (fn [m [s f]] (assoc-in m [:steps (symbol s) :run] f))
                   (brun/machine-of (symbol spec-ns) (get @registry (symbol spec-ns)) #{}) fs)]
-    (if (seq (:vars m))
-      (var-state-graph spec-ns m x depth)
-      (let [init [(:entry m) x]
-            moves (fn [s v] (if (= ::end s)
-                              []
-                              (let [ms (brun/env-moves m depth s v)]
-                                (if (= :stuck ms) ms (mapv end-move ms)))))
-            r (ss/search {:entry (:entry m) :x x :moves moves :wait? (constantly false)
-                          :graph? true :all-moves? true :max-states max-states})
-            {:keys [order] ms :moves} (:graph r)
-            start-ps [{:kind :step :step (:entry m) :v x}]]
-        (if (and (= :open (:verdict r)) (not (:cap r)))
-          {:open (:why r)}
-          (cond-> {:init init
-                   :order (mapv node-of order)
-                   :succ (into {} (for [k order :let [mv (get ms k)]]
-                                    [(node-of k) (if (= :stuck mv)
-                                                   []
-                                                   (mapv #(move-node (first k) (update % :to node-of)) mv))]))
-                   :start-ps start-ps}
-            (:cap r) (assoc :open (:why r))))))))
+    (searched-graph spec-ns m x depth)))
 
 ;; --- actions, fairness, predicates ----------------------------------------------------------
 
