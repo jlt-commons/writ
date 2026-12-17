@@ -411,8 +411,7 @@
                                    (:kernel r) (assoc :kernel (get-in r [:kernel :status])))))
              :reasons (if (= :proved verdict) [] reasons)
              :routing (when pl (select-keys basis [:laws :capped :about]))}
-      kernel (assoc :kernel kernel)
-      (:synthesized p) (assoc :synthesized (:synthesized p)))))
+      kernel (assoc :kernel kernel))))
 
 (defn synthesis-text
   "What the search for a rank (writ.spec.rank-search) found, as the report says it."
@@ -454,6 +453,6 @@
         basis (induction/routing-basis ctx results)]
     (mapv #(if (= :always-action (get-in % [:formula :kind]))
              (action-model/results-of ctx % by-name basis (lv/law-name (:gname ctx) %))
-             (let [s (action-live-model/with-model-check spec-ns e % (summary ctx % by-name basis))]
+             (let [s (action-live-model/with-model-check spec-ns e % (induction/with-synthesized (summary ctx % by-name basis) %))]
                (assoc s :text (verdict-text s))))
           (lv/properties e))))

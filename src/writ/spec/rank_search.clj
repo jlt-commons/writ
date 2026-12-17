@@ -145,29 +145,34 @@
          (catch Throwable _ ::none))
     0))
 
+(defn- nat? [k] (and (integer? k) (<= 0 k)))
+
+(defn- move-problem
+  "Why move {:to :label} from node n, ranked k, breaks rank m, or nil."
+  [{:keys [in? goal? fair?]} m n k {:keys [to label]}]
+  (when (and (in? to) (not (goal? to)) (not= to n))
+    (let [k' (m to)]
+      (cond (not (nat? k')) (str "the rank at " (pr-str to) " is " (pr-str k'))
+            (and (fair? label) (not (< k' k))) (str "a fair step from " (pr-str n) " does not lower it")
+            (> k' k) (str "a step from " (pr-str n) " raises it")))))
+
+(defn- node-problem
+  "Why node n of g breaks rank m, or nil."
+  [g {:keys [in? goal? fair?] :as ctx} m n]
+  (when (and (in? n) (not (goal? n)))
+    (let [k (m n)
+          es (get (:succ g) n)]
+      (cond
+        (not (nat? k)) (str "the rank at " (pr-str n) " is " (pr-str k) ", no natural number")
+        (not-any? #(and (fair? (:label %)) (not= n (:to %))) es) (str "no fair step moves from " (pr-str n))
+        :else (some #(move-problem ctx m n k %) es)))))
+
 (defn- problem
-  "Why rank r does not prove the property over g (its region in, goal and fair action given),
-  or nil."
-  [spec-ns g {:keys [in? goal? fair?]} r]
-  (let [m #(rank-of spec-ns r %)
-        nat? #(and (integer? %) (<= 0 %))]
-    (some (fn [n]
-            (when (and (in? n) (not (goal? n)))
-              (let [k (m n)
-                    es (get (:succ g) n)]
-                (cond
-                  (not (nat? k)) (str "the rank at " (pr-str n) " is " (pr-str k) ", no natural number")
-                  (not-any? #(and (fair? (:label %)) (not= n (:to %))) es)
-                  (str "no fair step moves from " (pr-str n))
-                  :else
-                  (some (fn [{:keys [to label]}]
-                          (when (and (in? to) (not (goal? to)) (not= to n))
-                            (let [k' (m to)]
-                              (cond (not (nat? k')) (str "the rank at " (pr-str to) " is " (pr-str k'))
-                                    (and (fair? label) (not (< k' k))) (str "a fair step from " (pr-str n) " does not lower it")
-                                    (> k' k) (str "a step from " (pr-str n) " raises it")))))
-                          es)))))
-          (:order g))))
+  "Why rank r does not prove the property over g (its region in?, goal goal? and fair action
+  fair? given), or nil."
+  [spec-ns g ctx r]
+  (let [m #(rank-of spec-ns r %)]
+    (some #(node-problem g ctx m %) (:order g))))
 
 ;; --- the search ----------------------------------------------------------------------------------
 

@@ -685,8 +685,12 @@
                                   :kernel (get-in r [:kernel :status])}))
              :unstated unstated
              :routing (select-keys basis [:laws :capped :about])}
-      kernel (assoc :kernel kernel)
-      (:synthesized inv) (assoc :synthesized (:synthesized inv)))))
+      kernel (assoc :kernel kernel))))
+
+(defn with-synthesized
+  "Summary s of x (an invariant or a property) with what a search found for it, if one ran."
+  [s x]
+  (cond-> s (:synthesized x) (assoc :synthesized (:synthesized x))))
 
 (defn synthesis-text
   "What the search for a strengthening (writ.spec.updr, by way of writ.spec.synthesis) found,
@@ -758,5 +762,5 @@
                       results)
         by-name (into {} (map (juxt :law identity) results))
         basis (routing-basis ctx results)
-        sums (mapv #(let [s (summary ctx % by-name basis opts)] (assoc s :text (verdict-text s))) invs)]
+        sums (mapv #(let [s (with-synthesized (summary ctx % by-name basis opts) %)] (assoc s :text (verdict-text s))) invs)]
     {:results results :summaries sums}))
