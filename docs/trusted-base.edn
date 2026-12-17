@@ -22,6 +22,7 @@
            writ.solve.cdcl "certificate producer; writ.solve.cert checks its certificates"
            writ.solve.search "certificate producer; writ.solve.cert checks its certificates"
            writ.solve.simplex "certificate producer; writ.solve.cert checks its certificates"
+           writ.spec.synthesis "strengthening and rank search; what it proposes the check proves by its own laws"
            writ.work "step allowance; it only ever stops a search"}
  :files [
   {:path "resources/writ/kernel/init.ndjson.gz"
