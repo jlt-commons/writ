@@ -472,6 +472,14 @@
                   body)))
     p))
 
+
+(defn law-with-vars
+  "law ranging over e's vars too, set before it runs: a guard law as it is, a law over
+  runs from :in (:from-init) with the vars where the program's runs start them."
+  [e law]
+  (cond (:guard-law law) law
+        (:from-init law) (update law :prop #(with-init-vars e %))
+        :else (update law :prop #(with-vars e %))))
 (defn var-frame-test
   "The test that every var of e a frame's ks leaves out is as it was."
   [e ks]
