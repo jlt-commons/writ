@@ -6,6 +6,8 @@
             [writ.spec :as spec]
             writ.spec-demo.event-counter-held-rank-spec
             writ.spec-demo.ewd840-proof-spec
+            writ.spec-demo.inv-sink-spec
+            writ.spec-demo.inv-sink-broken-spec
             writ.spec-demo.vacuous-hypothesis-spec))
 
 (defn- law [r nm] (first (filter #(= nm (str (:law %))) (:laws r))))
@@ -34,3 +36,19 @@
     (is (:no-hypothesis l))
     (testing "the check says so"
       (is (not (:ok r))))))
+
+(deftest an-induction-obligation-from-a-position-no-state-reaches-is-proved-vacuous
+  ;; writ-c7d.37: the invariant says no state is at fix, so fix:back's hypothesis never holds
+  (let [r (spec/check 'writ.spec-demo.inv-sink-spec {:seed 42 :adequacy false :cache false})
+        l (law r "inv-sink#invariant:unfixed:fix:back")
+        inv (first (:invariants r))]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status l)) (str (select-keys l [:status :unproved :detail])))
+    (is (not (:no-hypothesis l)))
+    (is (= :proved (:verdict inv)) (:text inv)))
+  (testing "a transition into the position from the region still fails"
+    (let [r (spec/check 'writ.spec-demo.inv-sink-broken-spec {:seed 42 :adequacy false :cache false})
+          inv (first (:invariants r))]
+      (is (false? (:ok r)))
+      (is (= :failed (:status (law r "inv-sink#invariant:unfixed:tick:fix"))))
+      (is (= :not-inductive (:verdict inv)) (:text inv)))))

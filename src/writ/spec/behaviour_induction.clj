@@ -487,7 +487,11 @@
                      :explain (str "from a state at `" (:from tr) "` that meets invariant `" (:name inv) "`"
                                    (when (seq (:by inv)) " and its strengthening")
                                    ", the transition " (:id tr) " must reach one at " (pr-str (:to tr))
-                                   " that meets it too")}
+                                   " that meets it too")
+                     ;; from a position the invariant says no state reaches (a hypothesis
+                     ;; no value meets), the obligation holds vacuously, as a ranking's
+                     ;; for a transition its region never takes (liveness-rank)
+                     :vacuous-ok true}
                      ;; a nested spec's transition is about its interface, the code it
                      ;; runs being that spec's: it holds as that spec's check does
                      (= :nested (:kind tr)) (assoc :guard-law true :relies #{(:from tr)})
