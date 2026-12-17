@@ -13,7 +13,8 @@
             [writ.spec-demo.drawer]
             [writ.spec-demo.drawer-odd]
             [writ.spec-demo.drawer-watched]
-            [writ.spec-demo.drawer-watched-spec]))
+            [writ.spec-demo.drawer-watched-spec]
+            [writ.spec-demo.jar-odd]))
 
 (use-fixtures :once core-support/isolated-session)
 
@@ -38,7 +39,7 @@
   (let [vs (mapv #(v ns %) nms)]
     (sv/with-vars* (mapv (fn [x] [x (get s (st/var-key x))]) vs)
       (fn [] (let [r (apply @(v ns nm) args)]
-               [(if (seq? r) (doall r) r) (into {} (for [x vs] [(st/var-key x) @@x]))])))))
+               [(if (seq? r) (doall r) r) (into {} (for [x vs] [(st/var-key x) (sv/state-of x)]))])))))
 
 (defn- outcome [f] (try (f) (catch Throwable _ :threw)))
 
@@ -65,6 +66,38 @@
       (testing "a statement after the update still throws where it did"
         (is (agrees? ns '[n] 'asserts [{:n 0}] [[1] [-1]]))
         (is (= :threw (outcome #((rewritten ns '[n] 'asserts) -1 {:n 0}))))))))
+
+(declare refusal)
+
+(deftest a-send-is-held-in-the-agents-queue
+  ;; an agent's state is its value and the actions sent it that have not run; a send adds
+  ;; to the queue and runs nothing, as Clojure's runs its action later on another thread
+  (let [ns 'writ.spec-demo.jar-odd
+        states (for [x [0 5 12] q [[] [[:clojure.core/+ 2]]] s [0 1]] {:jar {:value x :pending q} :seen s})]
+    (is (agrees? ns '[jar seen] 'tip states [[1] [3]]))
+    (is (agrees? ns '[jar seen] 'tips states [[0] [2]]))
+    (is (agrees? ns '[jar seen] 'peek-then-tip states [[1]]))
+    (is (agrees? ns '[jar seen] 'via-helper states [[4]]))
+    (testing "the action is named by its fn's var, as the runs name it"
+      (is (= [nil {:jar {:value 5 :pending [[:clojure.core/+ 3]]} :seen 1}]
+             (let [[_ st] ((rewritten ns '[jar seen] 'tip) 3 {:jar {:value 5 :pending []} :seen 0})]
+               [nil st]))))
+    (testing "the program's agent is as it was, its actions never run"
+      (is (= 0 @writ.spec-demo.jar-odd/jar)))))
+
+(deftest a-step-that-is-not-atomic-over-an-agent-is-refused
+  (let [ns 'writ.spec-demo.jar-odd
+        law (fn [body] (try (st/rewrite-law-body body ns ml/find-source) nil
+                            (catch clojure.lang.ExceptionInfo e (:why (ex-data e)))))]
+    (is (re-find #"value, the agent, is used" (str (refusal ns '[jar seen] 'sends-back))))
+    (is (re-find #"no fn a var names" (str (refusal ns '[jar seen] 'lambda))))
+    (is (nil? (law '(writ.spec.vars/with-vars [jar {:value 0 :pending []} seen 0] (peek-then-tip 1)))))
+    (is (re-find #"after it sends" (str (law '(writ.spec.vars/with-vars [jar {:value 0 :pending []} seen 0] (tip-then-peek 1))))))
+    (is (re-find #"after it sends" (str (law '(writ.spec.vars/with-vars [jar {:value 0 :pending []} seen 0] (tip-then-helper-peeks 1))))))
+    (is (re-find #"twice" (str (law '(writ.spec.vars/with-vars [jar {:value 0 :pending []} seen 0] (peeks))))))
+    (testing "two steps of one law that touch the agent: its actions may run between them"
+      (is (re-find #"two of the steps" (str (law '(writ.spec.vars/with-vars [jar {:value 0 :pending []} seen 0]
+                                                     (let [a (tip 1)] (peek-then-tip 2))))))))))
 
 (defn- refusal [ns nms nm]
   (try (rewritten ns nms nm) nil

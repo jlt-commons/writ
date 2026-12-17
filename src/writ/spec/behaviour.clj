@@ -616,15 +616,38 @@
       :else (let [r (paths-into ctx step)]
               (if (or (:walk r) (:none r)) r (assoc r :type (entry-type e) :binders (binders-of e (:paths r))))))))
 
+(defn- agent-hop
+  "The first agent var a step before step on reach r's paths reads or sends to, with that
+  step: [step agent], or nil.  Its actions may run between that step and this one, which
+  composing the steps one after the other leaves out."
+  [{:keys [e var-effects]} r]
+  (let [ags (set (keys (bvars/agents e)))]
+    (when (seq ags)
+      (let [fx (if var-effects @var-effects (bvars/step-effects e))]
+        (first (for [p (:paths r), h p
+                     :let [s (or (:fork-from h) (:from h))]
+                     :when (symbol? s)
+                     :let [{:keys [reads updates]} (get fx s)
+                           a (first (filter #(or (contains? reads %) (contains? updates %)) (sort ags)))]
+                     :when a]
+                 [s a]))))))
+
 (defn reach-of
   "reach, where a walk of the graph cannot stand in: the steps call each
   other, so a step's result is not its outcome, and a walk would not
-  follow them.  Then {:none why}: the step has no laws over its inputs."
+  follow them.  Then {:none why}: the step has no laws over its inputs.
+  Nor where a step before it on the way touches an agent var: its actions
+  may run between the steps, which the composed laws, reading the steps
+  one after the other, leave out (the state search, the induction and the
+  model check take them as moves)."
   [ctx i step]
   (let [r (reach ctx i step)]
-    (if (and (:walk r) (any-chained? ctx))
-      {:none (:walk r)}
-      r)))
+    (cond
+      (and (:walk r) (any-chained? ctx)) {:none (:walk r)}
+      (agent-hop ctx r) (let [[s a] (agent-hop ctx r)]
+                          {:none (str "`" s "`, a step before it, touches agent `" a "`, whose actions may run"
+                                      " between the steps; an invariant or model check states that")})
+      :else r)))
 
 (defn step-props
   "[closure-of exists-of] for step: given a test on its result `out` (or

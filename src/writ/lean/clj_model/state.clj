@@ -105,17 +105,19 @@
    inside a var's value is a cell the map does not have.  Each makes the model of an update
    other than what Jolt does, so a var with any of them is refused."
   [vs]
-  (let [cell? #(contains? #{:atom :ref} (kind-of %))]
+  (let [cell? #(contains? #{:atom :ref :agent} (kind-of %))]
     (concat
       (for [v vs :when (and (cell? v) (get-validator @v))]
         [v "it has a validator, which may refuse an update"])
       (for [v vs :when (and (cell? v) (seq (.getWatches @v)))]
         [v "it has a watch, which runs code of its own on every update"])
+      (for [v vs :when (and (= :agent (kind-of v)) (error-handler @v))]
+        [v "it has an error handler, which runs code of its own when an action throws"])
       (for [[i v] (map-indexed vector vs)
             u (take i vs)
             :when (and (kind-of v) (identical? @v @u))]
         [v (str "it holds the same reference as " (symbol u) ", so an update through either changes both")])
-      (for [v vs :when (and (kind-of v) (not= :agent (kind-of v)))
+      (for [v vs :when (kind-of v)
             :let [why (inner-reference @@v)]
             :when why]
         [v why]))))
@@ -132,7 +134,7 @@
     reset! [:reset #{:atom}], reset-vals! [:reset-vals #{:atom}]
     vswap! [:swap #{:volatile}], vreset! [:reset #{:volatile}]
     alter [:swap #{:ref}], commute [:swap #{:ref}], ref-set [:reset #{:ref}]
-    send [:agent #{:agent}], send-off [:agent #{:agent}], send-via [:agent #{:agent}]})
+    send [:send #{:agent}], send-off [:send #{:agent}], send-via [:agent #{:agent}]})
 
 ;; ── Which fns touch the state ───────────────────────────────────────────────────────────
 
@@ -194,7 +196,7 @@
 
 (defn- plain? [f] (or (symbol? f) (keyword? f) (number? f) (string? f) (nil? f) (boolean? f) (char? f)))
 
-(declare tr)
+(declare tr tr* state-source law-agent-problem)
 
 (defn- chain
   "Forms evaluated in order from state s; (k s' values) gives the result from the last state.
@@ -202,10 +204,12 @@
    before left; a pure form before such a form is bound to a local ahead of it, so it runs (and
    throws) where it did; a pure form after the last one is left in place, as it was written."
   [ctx s forms k]
-  (let [steps (loop [fs (seq forms) s s acc []]
+  (let [dall (:discard-all ctx)
+        ctx (dissoc ctx :discard :discard-all)
+        steps (loop [fs (seq forms) s s acc []]
                 (if-not fs
                   acc
-                  (let [[kind g] (tr ctx s (first fs))]
+                  (let [[kind g] (tr (cond-> ctx dall (assoc :discard true)) s (first fs))]
                     (if (= :pure kind)
                       (recur (next fs) s (conj acc {:pure g}))
                       (let [x (fresh ctx "v") s2 (fresh ctx "st")]
@@ -240,7 +244,7 @@
   (if (empty? forms)
     [:pure nil]
     ;; a pure statement after the last that changes the state still runs, and may throw
-    (chain ctx s (butlast forms)
+    (chain (assoc ctx :discard-all true) s (butlast forms)
            (fn [s' vals]
              (let [stmts (remove plain? vals)
                    [kind body] (tr ctx s' (last forms))]
@@ -253,7 +257,7 @@
   [ctx s bv body]
   (loop [ps (partition 2 bv) ctx ctx s s binds [] st? false]
     (if-let [[pat init] (first ps)]
-      (let [[kind g] (tr ctx s init)
+      (let [[kind g] (tr (dissoc ctx :discard) s init)
             ctx' (update ctx :locals into (lower/binding-names pat))]
         (if (= :pure kind)
           (recur (rest ps) ctx' s (conj binds pat g) st?)
@@ -294,6 +298,36 @@
     (let [v (resolve-in (:ns ctx) x)]
       (when-let [d (get (:vars ctx) v)] (assoc d :var v)))))
 
+(defn action-key
+  "The name, in the state, of the agent action the fn symbol f names in namespace ns: the
+  qualified keyword writ.spec.vars/action-key gives the fn it holds, as the runs name it."
+  [ns f]
+  (let [v (when (symbol? f) (resolve-in ns f))]
+    (when (and (var? v) (bound? v) (not (:macro (meta v))))
+      (try ((requiring-resolve 'writ.spec.vars/action-key) @v) (catch clojure.lang.ExceptionInfo _ nil)))))
+
+(defn- tr-send
+  "A send (or send-off) to declared agent d: the action is not run but held, at the end of
+  the agent's queue in the state, [action arg ..], its arguments evaluated in order; it runs
+  later, as an environment move (writ.spec.vars/run-next!), as Clojure runs it later on
+  another thread.  Its value, the agent, is a reference the state does not hold, so a send
+  is read only where its value is dropped (ctx :discard)."
+  [ctx s d [f & args] form]
+  (when-not (:discard ctx)
+    (refuse! "a send whose value, the agent, is used: send for the effect alone" form))
+  (let [k (:key d)
+        a (action-key (:ns ctx) f)]
+    (when-not a
+      (refuse! "an agent's action that is no fn a var names: the state names each pending action by its fn's var" form))
+    (note! ctx [:send k a (count args)])
+    (chain ctx s args
+           (fn [s' xs]
+             [:st [nil (list 'clojure.core/assoc s' k
+                             (list 'clojure.core/assoc (list 'clojure.core/get s' k) :pending
+                                   (list 'clojure.core/conj
+                                         (list 'clojure.core/vec (list 'clojure.core/get (list 'clojure.core/get s' k) :pending))
+                                         (into [a] xs))))]]))))
+
 (defn- tr-op
   "A reference op `op` on declared var d."
   [ctx s [op allowed] d [_ _ & args] form]
@@ -305,8 +339,11 @@
     (case op
       :read (do (when (seq args) (refuse! "a deref with a timeout" form))
                 (note! ctx [:read k])
-                [:pure (list 'clojure.core/get s k)])
-      :agent (refuse! "an agent's action runs later, on another thread, which writ does not model" form)
+                [:pure (if (= :agent (:kind d))
+                         (list 'clojure.core/get (list 'clojure.core/get s k) :value)
+                         (list 'clojure.core/get s k))])
+      :agent (refuse! "a send-via, whose executor writ does not model" form)
+      :send (tr-send ctx s d args form)
       (do (note! ctx [:update k form])
           (chain ctx s args
                  (fn [s' [f & xs :as vs]]
@@ -345,7 +382,16 @@
            (fn [_ xs]
              (let [st0 (fresh ctx "st")
                    init (into {} (map (fn [[x _] v] [(:key (get vars (resolve-in (:ns ctx) x))) v]) pairs xs))
-                   r (tr-do (assoc ctx' :st-bound true) st0 body)]
+                   body-log (atom [])
+                   r (tr-do (assoc ctx' :st-bound true :log body-log) st0 body)
+                   agents (for [[_ d] vars :when (= :agent (:kind d))] (:key d))]
+               (when-let [l (:log ctx)] (swap! l into @body-log))
+               (when (seq agents)
+                 (let [fs (or (:find-source ctx) (refuse! "an agent, with no sources to read its steps by" form))
+                       logs (memoize (fn [v] (:log (state-source v (fs v) vars (:touches ctx')))))]
+                   (doseq [k agents]
+                     (when-let [why (law-agent-problem @body-log k logs)]
+                       (refuse! (str "agent `" (name k) "`: " why) form)))))
                [:pure (list 'clojure.core/let [st0 init]
                             (if (= :pure (first r)) (second r) (list 'clojure.core/nth (second r) 0)))])))))
 
@@ -396,32 +442,34 @@
 (defn- tr-core
   "A call of v, core name c, in form: the writ forms, an op on a declared var, the core
   macros read as such; nil for any other."
-  [ctx s v c args form]
+  [dc s v c args form]
+  (let [ctx (dissoc dc :discard)]
   (cond
     (= with-vars-name (vname v)) (tr-with-vars ctx s form)
     (and (= 'fn c) (not (:vars ctx))) (tr-fn ctx form)
     (= vars-now-name (vname v)) (tr-vars-now ctx s form)
-    (and (get ops c) (declared ctx (first args))) (tr-op ctx s (get ops c) (declared ctx (first args)) form form)
-    (= 'let c) (tr-let ctx s (first args) (rest args))
-    (= 'case c) (tr-case ctx s args)
-    (= 'dosync c) (tr-do (assoc ctx :tx true) s args)
+    (and (get ops c) (declared ctx (first args))) (tr-op dc s (get ops c) (declared ctx (first args)) form form)
+    (= 'let c) (tr-let dc s (first args) (rest args))
+    (= 'case c) (tr-case dc s args)
+    (= 'dosync c) (tr-do (assoc dc :tx true) s args)
     (#{'fn 'letfn 'loop 'locking 'lazy-seq 'delay 'future 'binding 'with-redefs} c)
-    (opaque ctx form "a fn, loop, lazy or deferred form that reads or updates the state")))
+    (opaque ctx form "a fn, loop, lazy or deferred form that reads or updates the state"))))
 
-(defn- tr-seq [ctx s form]
-  (let [[h & args] form]
+(defn- tr-seq [ctx s form d]
+  (let [[h & args] form
+        dc (cond-> ctx d (assoc :discard true))]
     (if (or (not (symbol? h)) (contains? (:locals ctx) h))
       (chain ctx s form (fn [_ xs] [:pure (apply list xs)]))
       (let [sp (special-symbol? h)
             v (when-not sp (resolve-in (:ns ctx) h))]
         (cond
           (= h (:self ctx)) (tr-call ctx s form (:self-var ctx))
-          sp (tr-special ctx s h args form)
+          sp (tr-special (if (contains? '#{if do let*} h) dc ctx) s h args form)
           :else
-          (or (tr-core ctx s v (core-name v) args form)
+          (or (tr-core dc s v (core-name v) args form)
               (if (and (var? v) (:macro (meta v)))
                 (let [ex (binding [*ns* (:ns ctx)] (macroexpand-1 form))]
-                  (if (identical? ex form) (opaque ctx form "a macro writ cannot expand") (tr ctx s ex)))
+                  (if (identical? ex form) (opaque ctx form "a macro writ cannot expand") (tr dc s ex)))
                 (tr-call ctx s form v))))))))
 
 (defn- tr-literal
@@ -443,7 +491,16 @@
                    (into {} (map vec (partition 2 (map second rs))))
                    (set (map second rs))))])))
 
-(defn- tr [ctx s form]
+(defn- tr
+  "Form translated over state s.  ctx :discard says its value is dropped (a statement of a
+  do, or a branch or body of one), which only a send needs: it passes on to the forms whose
+  value is the form's, an if's branches, a do's last form, a let's body."
+  [ctx s form]
+  (let [d (:discard ctx)
+        ctx (dissoc ctx :discard)]
+    (tr* ctx s form d)))
+
+(defn- tr* [ctx s form d]
   (cond
     (symbol? form)
     (cond (contains? (:locals ctx) form) [:pure form]
@@ -451,10 +508,82 @@
           (contains? (:touches ctx) (resolve-in (:ns ctx) form))
           (refuse! "a fn that touches the state used as a value" form)
           :else [:pure form])
-    (and (seq? form) (seq form)) (tr-seq ctx s form)
+    (and (seq? form) (seq form)) (tr-seq ctx s form d)
     (vector? form) (chain ctx s form (fn [_ xs] [:pure (vec xs)]))
     (or (map? form) (set? form)) (tr-literal ctx s form)
     :else [:pure form]))
+
+;; ── An agent's ops in one step ──────────────────────────────────────────────────────────
+;; The state takes a step to be atomic: an agent's actions run between steps, never inside
+;; one.  Clojure runs them on another thread, at any time after their send, so a step is
+;; read so only where every run of it is the same as one with the actions moved to before
+;; or after it (Lipton's reduction): an action changes only its agent's value, so it moves
+;; past everything in the step but a read of that value.  A step that reads an agent at
+;; most once, and never after it sends to it, has a point where the read happens: actions
+;; that ran before it move to before the step, the rest to after it.  A step that reads it
+;; twice may see two values; one that reads it after sending to it may see its own action
+;; done.  Neither is atomic, and both are refused.
+
+(defn- agent-run
+  "[states why] after the ops of log on agent key k, from states, a set of [reads sent?]:
+  why is the first reason the ops are not one atomic step's.  (callee v) is fn v's log;
+  on-way the fns the walk is in."
+  [log k callee on-way sts]
+  (reduce
+    (fn [[sts why] [op x]]
+      (if why
+        (reduced [sts why])
+        (case op
+          :read (if (not= x k)
+                  [sts nil]
+                  (if-let [bad (some (fn [[r sent]] (cond sent "it reads the agent after it sends to it, and may see its own action done"
+                                                          (pos? r) "it reads the agent twice, and its actions may run between"))
+                                     sts)]
+                    [sts bad]
+                    [(set (map (fn [[r sent]] [(inc r) sent]) sts)) nil]))
+          :send (if (= x k) [(set (map (fn [[r _]] [r true]) sts)) nil] [sts nil])
+          :call (if (contains? on-way x)
+                  [sts "a fn that calls itself touches the agent"]
+                  (agent-run (callee x) k callee (conj on-way x) sts))
+          :alt (let [rs (map #(agent-run % k callee on-way sts) x)]
+                 [(set (mapcat first rs)) (some second rs)])
+          [sts nil])))
+    [sts nil] log))
+
+(defn- touches-key?
+  "Does log, through the fns it calls, read or send to agent key k?"
+  [log k callee on-way]
+  (boolean (some (fn [[op x]]
+                   (case op
+                     (:read :send :update) (= x k)
+                     :call (and (not (contains? on-way x)) (touches-key? (callee x) k callee (conj on-way x)))
+                     :alt (some #(touches-key? % k callee on-way) x)
+                     false))
+                 log)))
+
+(defn agent-problem
+  "Why the ops of log (a fn's or a step's, state-source's :log) on agent key k are not one
+  atomic step's (see above), or nil.  (callee v) is fn v's log."
+  [log k callee]
+  (second (agent-run log k callee #{} #{[0 false]})))
+
+(defn- law-agent-problem
+  "Why a law body's log, whose calls are the steps it runs in turn, cannot be read with
+  agent key k's actions run only between them: more than one of its calls touches the
+  agent (its actions may run between them, which the body does not model), or the one that
+  does is no atomic step.  nil when it can."
+  [log k callee]
+  (letfn [(walk [log seen]
+            (reduce (fn [[seen why] [op x :as e]]
+                      (cond
+                        why (reduced [seen why])
+                        (= :alt op) (let [rs (map #(walk % seen) x)]
+                                      [(boolean (some first rs)) (some second rs)])
+                        (not (touches-key? [e] k callee #{})) [seen nil]
+                        seen [seen "two of the steps it runs touch the agent, and its actions may run between them"]
+                        :else [true (agent-problem [e] k callee)]))
+                    [seen nil] log))]
+    (second (walk log false))))
 
 ;; ── Entry points ────────────────────────────────────────────────────────────────────────
 
@@ -479,7 +608,7 @@
           seen (atom nil)
           tf (touching-fn find-source)
           ctx (assoc (base-ctx ns (fn [vars roots] (let [t (tf vars roots)] (reset! seen [vars t]) t)))
-                     :log log)
+                     :log log :find-source find-source)
           [_ f] (tr ctx nil body)
           [vars t] @seen]
       {:form f

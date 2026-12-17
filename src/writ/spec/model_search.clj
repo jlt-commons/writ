@@ -12,7 +12,8 @@
         :init        [id ..]                     the initial states
         :edges       [{:from id :to id :label l} ..]
                      l {:step s :outcome o} for a step's code, {:step s :event e :with p}
-                     for an event, :env true
+                     for an event, :env true, {:step s :agent a :action f} for agent var a
+                     running its next pending action, f, where the run is
         :deadlocks   [id ..]  wait steps where no event is enabled
         :stuck       [id ..]  steps whose result is in none of their outcomes
         :termination {:kind :explored-all-reachable-states}
@@ -189,10 +190,12 @@
   "The label of the move whose positions are ps."
   [ps]
   (let [o (first ps)]
+    (if (= :agent (:kind o))
+      {:step (or (:step o) (:out o)) :agent (:agent o) :action (:outcome o)}
     (cond-> {:step (:step o)}
       (:env o) (assoc :event (:outcome o) :env true)
       (not (:env o)) (assoc :outcome (:outcome o))
-      (:with o) (assoc :with (:with o)))))
+      (:with o) (assoc :with (:with o))))))
 
 (defn- action-stats
   "Veil's actionStats: per label (without its parameters), the successors it generated and

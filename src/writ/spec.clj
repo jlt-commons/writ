@@ -901,7 +901,15 @@
     (when-not (and (map? m) (seq m) (every? simple-sym? (keys m)))
       (fail! "`vars` takes a map of the target's vars to the shapes of their values, {cash Int}, had "
              (pr-str m)))
-    `(-register! '~(ns-name *ns*) :behaviour-vars '~(vec m))))
+    ;; an agent's state, its value and the actions pending at it, is a closed record
+    ;; type of its own, named for the var (writ.spec.behaviour-vars/agent-type)
+    (let [agent? (requiring-resolve 'writ.spec.behaviour-vars/agent-shape?)
+          ty (requiring-resolve 'writ.spec.behaviour-vars/agent-type)
+          state (requiring-resolve 'writ.spec.behaviour-vars/agent-state-shape)]
+      (when (some (fn [[_ t]] (agent? t)) m) (try (require (:target e)) (catch Throwable _ nil)))
+      `(do ~@(for [[sym t] m :when (agent? t)]
+               `(refine ~(ty sym) (~'Closed ~(state e t))))
+           (-register! '~(ns-name *ns*) :behaviour-vars '~(vec m))))))
 
 ;; --- what an edge passes on ---------------------------------------------------------
 

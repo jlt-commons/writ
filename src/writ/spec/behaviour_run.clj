@@ -186,6 +186,11 @@
            o (update :trace conj {:kind :outcome :step j :outcome o :v v}))
          j o v]))))
 
+(defn- pending-agents
+  "The agent vars among refs with an action pending."
+  [refs]
+  (filter #(and (vars/agent-var? %) (seq (:pending (vars/state-of %)))) refs))
+
 (defn walks
   "The runs of machine m from x, each of at most depth steps: one, or
   one per choice of the first to finish where an `any` starts steps at
@@ -204,10 +209,20 @@
              (if-let [gs (get env s)]
                ;; the step or an event: one enabled action, chosen as quint's simulator does
                (let [w (cond-> w (not entered?) (update :trace conj {:kind :step :step s :v x}))
-                     c (env-run/choose (:rng w) gs x (not (contains? waits s)))]
+                     c (env-run/choose (:rng w) gs x (not (contains? waits s)) (pending-agents (:vars m)))]
                  (cond
                    (:step c) (let [[w o v] (run-step steps w s x depth true)]
                                (if (= :cut-off o) [w] (follow s o v w)))
+                   ;; an agent runs its next action, the run staying where it is
+                   (:agent c) (let [a (:agent c)
+                                    k (first (first (get-in (vars/state-of a) [:pending])))]
+                                (vars/run-next! a)
+                                (if (>= (moves w) depth)
+                                  [(assoc w :cut-off s)]
+                                  (go s x (-> w (update :env-visits (fnil conj []) [s k])
+                                              (update :trace conj {:kind :agent :agent (symbol (name (symbol a)))
+                                                                   :outcome k :step s}))
+                                      true)))
                    (:none c) [(assoc w (if (:decided? c) :deadlock :stuck-at) s)]
                    :else (follow-to (:to c) (:value c)
                                     (-> w (update :env-visits (fnil conj []) [s (:event c)])
@@ -239,12 +254,13 @@
                  :else (go nxt v w false))))]
      (let [w0 {:visits [] :seen [] :passed [] :trace []}
            refs (:vars m)
-           vs0 (when (seq refs) (mapv (fn [r] [r @@r]) refs))]
+           vs0 (when (seq refs) (mapv (fn [r] [r (vars/state-of r)]) refs))]
        (if (seq env)
          ;; samples of the environment's choices, each run with its own seed, and each
          ;; from the vars as they were when the walk began, not as the run before left them
          (vec (take max-runs (mapcat (fn [_]
-                                       (doseq [[r v] vs0] (vars/set-var! r v))
+                                       (doseq [[r v] vs0 :when (or (not (vars/agent-var? r)) (vars/held? r))]
+                                         (vars/set-var! r v))
                                        (doall (go entry x (assoc w0 :rng (nd/rng (sample-seed x))) false)))
                                      (range env-samples))))
          (vec (take max-runs (go entry x w0 false))))))))
@@ -460,23 +476,48 @@
             :else (let [[o v] r]
                     (var-along {:kind :outcome :step s :outcome o :v v} (get-in st [:edges o]) v vs'))))))
 
+(defn agent-moves
+  "The moves of the agents among refs from step (or outcome in :out) s on [x vs]: each
+  agent with an action pending runs the first, as the environment may at any time, the run
+  staying where it is (writ.spec.vars/run-next!): {:ps [{:kind :agent :agent a :outcome
+  action ..}] :to [s [x vs']]}, vs' the vars it leaves.  An action that throws (the agent
+  would fail) leaves the search open."
+  [refs s x vs]
+  (for [r refs
+        :when (vars/agent-var? r)
+        :let [k (keyword (name (symbol r)))
+              [[action]] (get-in vs [k :pending])]
+        :when action]
+    (let [vs' (vars/with-vars* (mapv (fn [r] [r (get vs (keyword (name (symbol r))))]) refs)
+                               (fn [] (try (vars/run-next! r)
+                                           (catch clojure.lang.ExceptionInfo t
+                                             (throw (ex-info (ex-message t) {:writ.spec.env-run/open true}))))
+                                 (vars/values-of refs)))]
+      {:ps [(with-vars-on (cond-> {:kind :agent :agent (symbol (name (symbol r))) :outcome action}
+                            (keyword? s) (assoc :out s)
+                            (symbol? s) (assoc :step s))
+                          vs')]
+       :to [s [x vs']]})))
+
 (defn var-moves
   "The moves of machine m from step s on [x vs], x the value and vs the vars ({:name
   value}) refs hold: the step's code, when it has some, and every event enabled there, each
   run with the vars set to vs and read after it (an event's guard reads them, its :by may
   update them), each {:ps positions :to [step [value vars]]}, the positions' :v the value
   alone; :stuck when the code's result is in none of its outcomes and nothing else is
-  enabled; none from an outcome in :out, where a run ends."
+  enabled.  From an outcome in :out, where a run ends, only the agents' moves: an agent's
+  pending actions still run after the run ends."
   [m refs depth s [x vs]]
   (if (keyword? s)
-    []
+    (vec (agent-moves refs s x vs))
     (let [code (var-code-move m refs depth s x vs)
           evs (for [{:keys [event to value] p :with vs' :vars} (env-run/enabled (get (:env m) s) x refs vs)]
                 (var-along (cond-> {:kind :outcome :step s :outcome event :env true :v value} p (assoc :with p))
-                           to value vs'))]
-      (if (and (= :stuck code) (empty? evs))
+                           to value vs'))
+          ags (agent-moves refs s x vs)]
+      (if (and (= :stuck code) (empty? evs) (empty? ags))
         :stuck
-        (vec (concat (when (map? code) [code]) evs))))))
+        (vec (concat (when (map? code) [code]) evs ags))))))
 
 (declare env-search*)
 

@@ -39,10 +39,54 @@
 
 ;; --- the declared vars ---------------------------------------------------------------------
 
+(defn agent-shape?
+  "Is shape t an agent's, (Agent T {action [A ..] ..})?"
+  [t]
+  (and (seq? t) (= 'Agent (first t))))
+
+(defn- action-key-of
+  "The state's name of action symbol f of e's target (writ.lean.clj-model.state/action-key),
+  or nil when it names no fn."
+  [e f]
+  (try (st/action-key (the-ns (:target e)) f) (catch Throwable _ nil)))
+
+(defn actions-of
+  "{action-key [arg-shape ..]} of agent shape t of e: the actions its steps may send, each
+  named as the state names it."
+  [e t]
+  (into (sorted-map) (for [[f as] (nth t 2 {})] [(or (action-key-of e f) (keyword "writ.unresolved" (str f))) (vec as)])))
+
+(defn agent-state-shape
+  "The shape of the state of an agent of shape t, (Agent T {action [A ..]}): its value and
+  the actions sent to it that have not run, in the order they were sent, each [action arg
+  ..], the action a Keyword (which ones the code may send is checked statically, against
+  the shape's actions: var-errors), its arguments of their shapes.  Actions of one list of
+  argument shapes are one Tuple, of several an Or of them."
+  [e t]
+  (let [sigs (distinct (vals (actions-of e t)))]
+    {:value (second t)
+     :pending (list 'Vec (case (count sigs)
+                           0 '(Tuple)
+                           1 (list* 'Tuple 'Keyword (first sigs))
+                           (cons 'Or (for [args sigs] (list* 'Tuple 'Keyword args)))))}))
+
+(defn agent-type
+  "The name of the closed record type of agent var sym's state, which `vars` declares."
+  [sym]
+  (symbol (str "Agent__" sym)))
+
 (defn declared
-  "[[sym shape] ..] of behaviour spec e's vars, in the order written."
+  "[[sym shape] ..] of behaviour spec e's vars, in the order written, an agent's the type
+  of its state, (Closed {:value T :pending (Vec ..)}) (agent-state-shape), named by
+  agent-type."
   [e]
-  (vec (:behaviour-vars e)))
+  (mapv (fn [[sym t]] [sym (if (agent-shape? t) (agent-type sym) t)]) (:behaviour-vars e)))
+
+(defn agents
+  "{sym {:value T :actions {action-key [arg-shape ..]}}} of e's agent vars."
+  [e]
+  (into {} (for [[sym t] (:behaviour-vars e) :when (agent-shape? t)]
+             [sym {:value (second t) :actions (actions-of e t)}])))
 
 (defn qualified
   "The vars of e as a law names them, target-qualified."
@@ -66,7 +110,7 @@
   "Does the value var v holds have shape t, read at spec-ns's types?"
   [spec-ns t v]
   (try (true? (boolean (binding [*ns* (the-ns (or spec-ns 'user))]
-                         (eval (iface/shape-test spec-ns t (list 'quote @@v))))))
+                         (eval (iface/shape-test spec-ns t (list 'quote (vars/state-of v)))))))
        (catch Throwable _ false)))
 
 (defn- undeclared-errors
@@ -82,9 +126,11 @@
 
 (defn declaration-errors
   "What is wrong with e's `vars`: a name that is no var of the target, one that holds no
-  atom, ref or volatile, an agent, one that is not a cell of its own (a validator, a watch,
-  the same reference as another, a reference in its value), a value not of its shape; and a
-  reference of the target they leave out."
+  atom, ref, volatile or agent, an agent not declared (Agent T {action [A ..]}) or a
+  reference that is no agent declared so, an action that names no fn, one that is not a
+  cell of its own (a validator, a watch, an error handler, the same reference as another, a
+  reference in its value), a value not of its shape; and a reference of the target they
+  leave out."
   [spec-ns e]
   (let [indep (into {} (reverse (st/independence-problems
                                   (filter st/kind-of (keep #(var-of e (first %)) (declared e))))))]
@@ -94,11 +140,21 @@
         :let [v (var-of e sym)
               k (st/kind-of v)
               where (str "`vars`: `" sym "`")]
+        :let [raw (some (fn [[s r]] (when (= s sym) r)) (:behaviour-vars e))]
         err [(cond
                (nil? v) (str where " is no var of " (:target e))
-               (nil? k) (str where " holds no atom, ref or volatile, so it is no state a step updates")
-               (= :agent k) (str where " is an agent, whose actions run later on another thread;"
-                                 " writ models atoms, refs and volatiles")
+               (nil? k) (str where " holds no atom, ref, volatile or agent, so it is no state a step updates")
+               (and (= :agent k) (not (agent-shape? raw)))
+               (str where " holds an agent: give its shape as (Agent T {action [arg-shape ..] ..}), the shape of its"
+                    " value and the fns the steps send it, with their arguments' shapes")
+               (and (agent-shape? raw) (not= :agent k))
+               (str where " is declared (Agent ..), but holds no agent")
+               (and (agent-shape? raw) (not (and (= 3 (count raw)) (map? (nth raw 2))
+                                                 (every? (fn [[f as]] (and (symbol? f) (vector? as))) (nth raw 2)))))
+               (str where " takes (Agent T {action [arg-shape ..] ..}), had " (pr-str raw))
+               (and (agent-shape? raw) (some (fn [[f]] (nil? (action-key-of e f))) (nth raw 2)))
+               (str where "'s action `" (first (first (filter (fn [[f]] (nil? (action-key-of e f))) (nth raw 2))))
+                    "` names no fn of " (:target e))
                (get indep v) (str where " is not a cell of its own: " (get indep v)
                                   "; writ models the vars whose updates it can say")
                (not (value-shape-ok? spec-ns t v))
@@ -126,7 +182,7 @@
   [log callee]
   (reduce (fn [acc [op x]]
             (case op
-              :update (update acc x (fnil inc 0))
+              (:update :send) (update acc x (fnil inc 0))
               :call (merge-with + acc (callee x))
               :alt (merge-with + acc (apply merge-with max {} (map #(path-updates % callee) x)))
               acc))
@@ -230,7 +286,7 @@
                               (conj seen f))
                        seen))
              unread (first (keep #(get-in fx [% :unread]) (sort-by str reach)))
-             ups (set (for [f reach, [op k] (flat-log (get-in fx [f :log])) :when (= :update op)] (by-key k)))]
+             ups (set (for [f reach, [op k] (flat-log (get-in fx [f :log])) :when (contains? #{:update :send} op)] (by-key k)))]
          (cond-> {}
            (seq ups) (assoc :updates ups)
            unread (assoc :unread unread)))))))
@@ -385,6 +441,72 @@
              (str/join ", " (map #(str "`" % "`") (sort (map by-key ups)))))
            ": a law, a guard or a set may read the vars, not change them"))))
 
+(defn- logs-fn
+  "(fn [v]) the state-source log of fn v of e, under e's declared vars, memoized; [] for a
+  fn that touches none of them, or that writ cannot read (its :unread says why elsewhere)."
+  [refs]
+  (memoize (fn [v] (try (:log (st/state-source v (find-source v) refs (st/touching (set (keys refs)) find-source #{v})))
+                        (catch Throwable _ [])))))
+
+(defn- ops-in
+  "Every read, update and send in log, through the fns it calls."
+  [log logs]
+  (letfn [(walk [log seen]
+            (mapcat (fn [[op x :as entry]]
+                      (case op
+                        (:read :update :send) [entry]
+                        :call (when-not (contains? seen x) (walk (logs x) (conj seen x)))
+                        :alt (mapcat #(walk % seen) x)
+                        nil))
+                    log))]
+    (distinct (walk log #{}))))
+
+(defn- sends-in
+  "[[k action nargs] ..] of every send in log, through the fns it calls."
+  [log logs]
+  (for [[op k a n] (ops-in log logs) :when (= :send op)] [k a n]))
+
+(defn agent-use-errors
+  "What is wrong with how e's code uses its agent vars: a step that is not atomic over one
+  (it reads it twice, or after sending to it: writ.lean.clj-model.state/agent-problem), a
+  send of an action the agent's shape does not declare, or with another number of
+  arguments, and an action that touches the vars itself, but for sending to an agent (it
+  runs on the agent's thread, at once with the steps, so it would not be one move)."
+  [e]
+  (let [ags (agents e)
+        refs (refs-of e)
+        logs (logs-fn refs)
+        key->sym (into {} (for [[v {:keys [key]}] refs] [key (symbol (str (:name (meta v))))]))
+        agent-keys (set (map #(keyword (str %)) (keys ags)))]
+    (when (seq ags)
+      (concat
+        (for [step (sort (bgraph/step-fns e))
+              :let [log (mapv (fn [r] [:call r]) (step-roots e step))]
+              k (sort agent-keys)
+              :let [why (st/agent-problem log k logs)]
+              :when why]
+          (str "step `" step "` is no single move over agent `" (name k) "`: " why
+               "; read it once, before any send to it"))
+        (for [step (sort (bgraph/step-fns e))
+              [k a n] (sends-in (mapv (fn [r] [:call r]) (step-roots e step)) logs)
+              :let [sym (key->sym k)
+                    decl (get-in ags [sym :actions])]
+              :when (and sym decl)
+              :let [why (cond (not (contains? decl a)) (str "sends `" sym "` " a ", which its shape does not declare among "
+                                                            (vec (keys decl)))
+                              (not= n (count (get decl a))) (str "sends `" sym "` " a " with " n " arguments, where its shape"
+                                                                 " declares " (count (get decl a))))]
+              :when why]
+          (str "step `" step "` " why))
+        (for [[sym {:keys [actions]}] (sort-by key ags)
+              [a] actions
+              :let [v (try (find-var (symbol (namespace a) (name a))) (catch Throwable _ nil))
+                    flat (when v (ops-in [[:call v]] logs))
+                    bad (first (for [[op x] flat :when (contains? #{:read :update} op)] x))]
+              :when bad]
+          (str "agent `" sym "`'s action " a " touches `" (key->sym bad) "`: an action runs on the agent's thread,"
+               " at once with the steps, so it may only send to agents"))))))
+
 (defn var-errors
   "Every static error of e's vars, run with the code's other static checks."
   [spec-ns e]
@@ -393,12 +515,12 @@
     (if (or (seq decl) (seq rel) (empty? (declared e)))
       (into decl rel)
       (let [fx (step-effects e)]
-        (vec (concat (changes-errors e fx) (concurrency-errors e fx) (pred-errors spec-ns e)))))))
+        (vec (concat (changes-errors e fx) (concurrency-errors e fx) (pred-errors spec-ns e) (agent-use-errors e)))))))
 
 
 ;; --- where a run starts ----------------------------------------------------------------------
 
-(def ^:private init-heads '#{atom ref volatile!})
+(def ^:private init-heads '#{atom ref volatile! agent})
 
 (defn- data? [x]
   (let [ok (atom true)]
@@ -421,7 +543,7 @@
                    :when (and (seq? f) (= 'def (first f)) (contains? declared (second f)))
                    :let [init (last f)]
                    :when (and (seq? init) (contains? init-heads (first init)) (= 2 (count init)) (data? (second init)))]
-               [(second f) (second init)]))))
+               [(second f) (if (= 'agent (first init)) {:value (second init) :pending []} (second init))]))))
 
 (defn with-init-vars
   "Law prop p, a forall or exists over runs from :in, with e's vars as a run starts with

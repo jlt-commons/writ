@@ -18,6 +18,10 @@
     {:kind :step :step s :value x}                  s entered on x
     {:kind :outcome :step s :outcome o :value v}    s gave o, passing on v
     {:kind :end :out o :value v}                    the run ended in o
+    {:kind :agent :agent a :outcome f}              agent var a ran its next
+                                                    pending action, f, where
+                                                    the run is (:step s or
+                                                    :out o), between moves
     {:kind :par :branches [[state ...] ...]}        steps run at once:
                                                     an `all`'s branches,
                                                     or the steps an `any`
@@ -52,9 +56,9 @@
 (def fields
   "The keys of a state that are the format's own; any other key must be
   a state variable named in :vars."
-  #{:kind :step :outcome :out :value :own :nested :branches :env :with})
+  #{:kind :step :outcome :out :value :own :nested :branches :env :with :agent})
 
-(def kinds #{:step :outcome :end :par})
+(def kinds #{:step :outcome :end :par :agent})
 
 (defn trace
   "A trace of meta and states; opts :vars and :loop."
@@ -100,6 +104,8 @@
     :outcome (concat (when-not (symbol? (:step st)) [(str where " is the outcome of no step (:step a symbol)")])
                      (when-not (keyword? (:outcome st)) [(str where " gives no :outcome (a keyword)")]))
     :end (when-not (keyword? (:out st)) [(str where " ends in no :out (a keyword)")])
+    :agent (concat (when-not (symbol? (:agent st)) [(str where " names no agent (:agent a symbol)")])
+                   (when-not (keyword? (:outcome st)) [(str where " runs no action (:outcome a keyword)")]))
     :par (if (and (vector? (:branches st)) (every? sequential? (:branches st)))
            (apply concat (map-indexed (fn [j b]
                                         (apply concat (map-indexed (fn [i s] (state-problems vars (str where ", branch " (inc j) ", state " (inc i)) s)) b)))
@@ -266,6 +272,7 @@
                 (recur more (conj acc (if (seq more) [:starts (:step x)] [:at (:step x)]))))
         :outcome (recur more (conj acc [:hop (:step x) (:outcome x) (:env x) (:with x)]))
         :end (recur more (conj acc [:end (:out x)]))
+        :agent (recur more (conj acc [:agent (:agent x) (:outcome x)]))
         :par (recur more (conj acc [:par (mapv show-states (:branches x))]))
         (recur more (conj acc [:other x])))
       acc)))
@@ -276,6 +283,7 @@
     :starts (str a " starts")
     :at (str a)
     :end (str a)
+    :agent (str a " runs " (symbol (namespace b) (name b)) " (its agent)")
     :par (str "[" (str/join " | " a) "]")
     (pr-str a)))
 
