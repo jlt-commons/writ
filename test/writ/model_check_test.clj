@@ -10,7 +10,13 @@
             [writ.spec-demo.two-phase-bug-mc-spec]
             [writ.spec-demo.counter-mc-spec]
             [writ.spec-demo.counter-mc-bounded-spec]
-            [writ.spec-demo.quint-lock-mc-spec]))
+            [writ.spec-demo.quint-lock-mc-spec]
+            [writ.spec-demo.profile-page-mc-spec]
+            [writ.spec-demo.split-tally-mc-spec]
+            [writ.spec-demo.split-tally-odd-spec]
+            [writ.spec-demo.mirror-mc-spec]
+            [writ.spec-demo.crossing-mc-spec]
+            [writ.spec-demo.crossing-loose-spec]))
 
 (defn- check [spec-ns & [opts]] (spec/check spec-ns (merge {:seed 1 :adequacy false} opts)))
 
@@ -134,3 +140,70 @@
         before (held)]
     (check 'writ.spec-demo.counter-mc-spec)
     (is (= before (held)))))
+
+;; --- forks, joins and nested specs (writ-c7d.28) ---------------------------------------------
+
+(deftest a-fork-is-searched-over-every-interleaving
+  (let [g (ms/explore 'writ.spec-demo.profile-page-mc-spec {})
+        par (filter :par (:states g))]
+    (is (= :explored-all-reachable-states (get-in g [:termination :kind])))
+    (testing "the branches' states together, each branch moving in turn"
+      (is (seq par))
+      (is (= #{'fetch-user 'fetch-orders 'fetch-user&fetch-orders} (set (map :step par)))))
+    (testing "both orders of the branches reach the join, and the page is rendered"
+      (is (some #(= 'render (:step %)) (:states g)))
+      (is (some #(= {:name "Ada" :count 1} (:value %)) (filter #(= :done (:step %)) (:states g)))))))
+
+(deftest a-fork-and-its-join-are-certified
+  (let [r (check 'writ.spec-demo.profile-page-mc-spec {:kernel {}})
+        s (inv r)]
+    (is (:ok r))
+    (is (= :proved (:verdict s)) (:text s))
+    (testing "an invariant of every step is not asked of a branch waiting at the join"
+      (is (= :proved (:verdict (second (:invariants r)))) (:text (second (:invariants r)))))
+    (testing "the fork's transitions and the join's have laws, none unstated"
+      (let [names (set (map (comp str :law) (:laws s)))]
+        (is (contains? names "profile-page#model:checked:start:ok->fetch-user"))
+        (is (contains? names "profile-page#model:checked:fetch-user&fetch-orders:ok"))))))
+
+(deftest a-fork-past-the-first-step-is-kernel-checked
+  (let [r (check 'writ.spec-demo.split-tally-mc-spec {:kernel {}})
+        s (inv r)]
+    (is (:ok r))
+    (is (= :proved (:verdict s)) (:text s))
+    (testing "a law per block of R at the fork's step, for the join too"
+      (is (some #(= "split-tally#model:ordered:less&count-up:ok" (str (:law %))) (:laws s))))
+    (is (= :kernel-checked (get-in s [:kernel :status])) (:text s))))
+
+(deftest a-state-inside-a-fork-that-breaks-it-is-a-replayed-trace
+  (let [r (check 'writ.spec-demo.split-tally-odd-spec)
+        {:keys [verdict trace]} (inv r)]
+    (is (= :violated verdict))
+    (is (not (:ok r)))
+    (is (true? (get-in trace [:meta :replayed])))
+    (testing "the run enters both branches, then breaks it at less"
+      (is (= 'less (get-in trace [:meta :breaks :step])))
+      (is (some #(= 'count-up (:step %)) (:states trace))))))
+
+(deftest a-race-goes-on-from-each-winner
+  (let [r (check 'writ.spec-demo.mirror-mc-spec)
+        s (inv r)]
+    (is (:ok r))
+    (is (= :proved (:verdict s)) (:text s))))
+
+(deftest a-nested-spec-is-searched-through-its-interface
+  (let [r (check 'writ.spec-demo.crossing-mc-spec)
+        s (inv r)]
+    (is (:ok r))
+    (is (= :proved (:verdict s)) (:text s))
+    (testing "every lane the light's :out allows on green is a state at go"
+      (let [g (mc/search 'writ.spec-demo.crossing-mc-spec (:e (ms/machine 'writ.spec-demo.crossing-mc-spec)))]
+        (is (= #{{:lane 1} {:lane 2}} (set (map :value (filter #(= 'go (:step %)) (:states g))))))))
+    (testing "its transition rests on the nested spec's check"
+      (is (some #(= 'writ.spec-demo.walk-light (:target %)) (:interfaces r))
+          (pr-str (:interfaces r))))))
+
+(deftest a-breach-only-the-interface-allows-is-not-a-violation
+  (let [s (inv (check 'writ.spec-demo.crossing-loose-spec))]
+    (is (= :unproved (:verdict s)))
+    (is (re-find #"not on a run of the code" (:why s)))))

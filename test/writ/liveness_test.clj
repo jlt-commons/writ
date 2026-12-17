@@ -21,11 +21,15 @@
             writ.spec-demo.quint-strong-fairness-spec
             writ.spec-demo.quint-weak-fairness-spec
             writ.spec-demo.rank-carrier-spec
-            writ.spec-demo.rank-region-spec))
+            writ.spec-demo.rank-region-spec
+            writ.spec-demo.split-tally-live-spec
+            writ.spec-demo.split-tally-rank-spec
+            writ.spec-demo.crossing-live-spec
+            writ.spec-demo.crossing-rank-spec))
 
 (use-fixtures :once core-support/isolated-session)
 
-(defn- check [s] (spec/check s {:seed 42 :adequacy false :cache false}))
+(defn- check [s & [opts]] (spec/check s (merge {:seed 42 :adequacy false :cache false} opts)))
 
 (defn- verdict [s nm] (:verdict (lv/search (str s) (str nm) {} 20 {})))
 
@@ -219,3 +223,40 @@
       (let [e (get @spec/registry s)
             bad (update e :behaviour-temporals conj (forms/parse-temporal 'q '(eventually (fn [s] true)) [:rank '(fn [s] 0) :invariant 'nope]))]
         (is (some #(re-find #"names `nope`" %) (lv/errors bad)))))))
+
+;; --- forks, joins and nested specs (writ-c7d.24) ---------------------------------------------
+
+(deftest a-fork's-behaviours-interleave-its-branches
+  (let [search #(lv/search "writ.spec-demo.split-tally-live-spec" %1 %2 20 {})]
+    (testing "with every step fair each interleaving reaches :done"
+      (doseq [n [0 1 2 3]] (is (= :holds (:verdict (search "finishes" {:n n}))))))
+    (testing "a branch's step left unfair: a behaviour stops inside the fork"
+      (let [r (search "stalls" {:n 1})]
+        (is (= :violated (:verdict r)))
+        (is (= 'less (:step (peek (filterv #(= :step (:kind %)) (:positions r))))))))
+    (testing "a move inside a fork is the branch's that moved: count-up's fairness is its own"
+      (let [g (lv/state-graph "writ.spec-demo.split-tally-live-spec" {:n 1} 20 {})
+            labels (set (for [[_ ms] (:succ g), m ms] (:label m)))]
+        (is (contains? labels [:step 'count-up]))
+        (is (not (contains? labels [:step 'less&count-up])))))))
+
+(deftest a-nested-spec-moves-as-its-interface-allows
+  (is (= :holds (verdict 'writ.spec-demo.crossing-live-spec 'settles)))
+  (let [g (lv/state-graph "writ.spec-demo.crossing-live-spec" {:n 2} 20 {})]
+    (testing "both lanes green allows are states at go, whatever the light's code gives"
+      (is (= #{{:lane 1} {:lane 2}} (set (for [[s v] (:order g) :when (= 'go s)] v)))))))
+
+(deftest a-rank-over-a-fork's-interleavings
+  (let [r (check 'writ.spec-demo.split-tally-rank-spec)
+        t (temporal r 'finishes)]
+    (is (= :proved (:verdict t)) (:text t))
+    (testing "a law per branch move from each position where both branches are"
+      (is (some #(re-find #"fair:prep:ok_even-down\+count-up_0\.count-up:ok" (str (:law %))) (:obligations t))))))
+
+(deftest a-rank-with-a-nested-spec-as-a-transition
+  (let [r (check 'writ.spec-demo.crossing-rank-spec)]
+    (is (= :proved (:verdict (temporal r 'goes-across))) (:text (temporal r 'goes-across)))
+    (testing "the light cannot be the fair action: its runs are not said to end"
+      (let [t (temporal r 'through-the-light)]
+        (is (not= :proved (:verdict t)))
+        (is (re-find #"whose runs its interface does not say end" (:text t)))))))

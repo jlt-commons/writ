@@ -18,9 +18,11 @@
                    system.  Its verdict rests on the routing laws as #104's does.
     :inconclusive  a bound cut the search (:max-steps, :max-states, a state constraint that
                    left out a successor): the invariant holds of the states seen
-    :unproved      what the certificate cannot state (a fork, a nested spec, a step with no
-                   type for the first step's law), a law of it that failed, or a search the
-                   spec gave nothing to start from; with the reason
+    :unproved      what the certificate cannot state (a fork whose branches update the vars,
+                   a nested spec in a spec with vars or whose :out shape is no finite type, a
+                   step with no type for the first step's law), a law of it that failed, a
+                   search the spec gave nothing to start from, or a state that breaks it
+                   reached only through a nested spec's interface; with the reason
 
   The certificate, as Veil's model checker would have it (Apache-2.0, Veil/Core/Tools/
   ModelChecker/TransitionSystem.lean, Synthesizer/Soundness.lean: invariant_of_inductive),
@@ -34,10 +36,27 @@
   the kernel checks that each law covers its block and that there are nb of them, and
   `coverage-problems` that the transition has a law for each of 0 .. nb-1.  Membership up
   to `=` takes a state the code builds otherwise (a list for a vector) as the one R holds;
-  the search keys states so that it never merges two such, so each one it reached is in R."
+  the search keys states so that it never merges two such, so each one it reached is in R.
+
+  Steps at once (writ-c7d.28).  The search runs every interleaving of an `all`'s branches
+  (writ.spec.model-search), a state there being the branch that moved last, at its step
+  with its value, and where the others are.  R at a position holds each value (and vars)
+  once, whichever branches' positions it came with.  The certificate states the
+  induction's transitions: the fork's, from the step that forks to each branch's first
+  step; each branch's edges; and the join's, from the step that forks to the step after
+  the join, the branches run in turn (writ.spec.behaviour/join-hops), its hints the states
+  the search reached out of the fork.  Where the branches are pure and leave the vars
+  alone (else unstated, as the induction has it), each state of an interleaving is a
+  branch's own state, so these are the transitions of every state a run is in.  An `any`
+  goes on from each of its steps as the winner.  A nested spec moves as its interface
+  allows: every value of the shape its :out gives an outcome, a finite type, so its law
+  is over those values (`:binder-values`), and rests on the nested spec's check
+  (:relies).  A state that breaks an invariant reached that way is :violated only when
+  each nested move on its run is one the nested spec's own runs make (`interface-only`)."
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-env :as benv]
+            [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-induction :as ind]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.behaviour-vars :as bvars]
@@ -90,7 +109,10 @@
 (defn broken
   "The invariants of e that state {:step :value :vars} breaks, by name."
   [spec-ns e {:keys [step value vars]}]
+  ;; a state at a join is a branch that reached it, its value no state of the join's: an
+  ;; invariant says nothing of it (it names no join, and one of every step skips joins)
   (vec (for [inv (ind/invariants e)
+             :when (not (bgraph/join-step? step))
              :when (seq (ind/preds-at inv step))
              :when (not (try (ind/meets? spec-ns inv step value (sym-vars vars)) (catch Throwable _ false)))]
          (:name inv))))
@@ -156,10 +178,18 @@
   [e g p chunk drop? vs0]
   (let [k [p chunk drop? vs0]]
     (or (some (fn [[g' k' r]] (when (and (identical? g g') (= k k')) r)) @(reach-cache))
-        (let [sts (filterv #(and (= p (:step %)) (not (and drop? (= vs0 (:vars %))))) (:states g))
+        (let [all (filterv #(and (= p (:step %)) (not (and drop? (= vs0 (:vars %))))) (:states g))
+              ;; the states at p of a fork's branch come once per position of the other
+              ;; branches: R holds each value (and vars) once, the first state with it
+              ;; standing for the rest
+              rk #(ms/state-key (as-r e %))
+              sts (vec (vals (reduce (fn [m st] (if (contains? m (rk st)) m (assoc m (rk st) st)))
+                                     (array-map) all)))
+              sts (vec (sort-by :id sts))
+              at (into {} (map-indexed (fn [i st] [(rk st) [(quot i chunk) (rem i chunk)]]) sts))
               rv (ss/blocks chunk (map #(as-r e %) sts))
               r {:R (ss/shared rv) :nb (count rv) :states sts
-                 :index (into {} (map-indexed (fn [i st] [(:id st) [(quot i chunk) (rem i chunk)]]) sts))}]
+                 :index (into {} (for [st all] [(:id st) (at (rk st))]))}]
           (swap! (reach-cache) #(take 32 (cons [g k r] %)))
           r))))
 
@@ -178,18 +208,36 @@
           vars? (list 'fn '[s__m v__m] in-r)
           :else (list 'fn '[s__m] in-r))))
 
+(defn- joined-ids
+  "The ids of the states graph g reaches from state id through the states of a fork's
+  branches (:par), to the first state out of them: where a join's transition from the
+  fork's step goes."
+  [g succs id]
+  (loop [q [id] seen #{id} out []]
+    (if-let [i (first q)]
+      (let [ws (remove seen (map :to (get succs i)))
+            par? #(:par (nth (:states g) %))]
+        (recur (into (subvec q 1) (filter par? ws)) (into seen ws) (into out (remove par? ws))))
+      out)))
+
 (defn- hints
-  "Per state of source set src, the [block index] in target set dst of its successors."
-  [g src dst]
-  (let [succs (group-by :from (:edges g))]
-    (mapv (fn [st] (vec (distinct (keep #((:index dst) (:to %)) (get succs (:id st)))))) (:states src))))
+  "Per state of source set src, the [block index] in target set dst of its successors by
+  transition tr: a join's, the states out of the fork its step starts."
+  [g src dst tr]
+  (let [succs (group-by :from (:edges g))
+        next-of (if (= :join (:kind tr))
+                  #(joined-ids g succs %)
+                  #(map :to (get succs %)))]
+    (mapv (fn [st] (vec (distinct (keep (:index dst) (next-of (:id st)))))) (:states src))))
 
 (defn unstated
   "Why the model checker cannot state transition tr's law, or nil."
   [{:keys [e] :as ctx} first-step tr]
   (cond
-    (contains? #{:fork :join} (:kind tr)) (str "`" (:from tr) "` starts steps at once, which the model checker does not take")
-    (= :nested (:kind tr)) (str "`" (:from tr) "` is a nested spec, which the model checker does not take")
+    (ind/interleaving-unstated ctx tr) (ind/interleaving-unstated ctx tr)
+    (and (= :nested (:kind tr)) (nil? (ms/nested-values (:from tr) (:o tr))))
+    (str "`" (:from tr) "` is a nested spec whose :out gives " (:o tr) " a shape that is no finite type, "
+         "so R cannot hold every value its interface allows")
     (and (= first-step (:from tr)) (not (:inputs (options e))) (nil? (ind/carrier-of ctx first-step)))
     (str "the first step `" first-step "` has no type its inputs range over (give it an ann of one parameter)")
     (and (= :env (:kind tr)) (some (fn [[_ f]] (contains? '#{Int Nat} f)) (:with tr)))
@@ -208,15 +256,17 @@
   blocks, and the obligation holds of each state of block i.  An empty R: the law that it is."
   [{:keys [ctx chunk g target law where Jw kws]} tr src suffix]
   (let [{:keys [R nb]} src
-        hs (vec (partition-all chunk (hints g src (target (:to tr)))))
-        tr' (resolved-sets ctx tr)]
+        hs (vec (partition-all chunk (hints g src (target (:to tr)) tr)))
+        tr' (resolved-sets ctx tr)
+        ys (when (= :nested (:kind tr)) {:binder-values (ms/nested-values (:from tr) (:o tr))})]
     (if (zero? nb)
       [(assoc (law tr suffix (ss/count-form R 0) (where tr)) :blocks 0)]
       (vec (for [i (range nb)]
              (assoc (law tr (str suffix (when (< 1 nb) (str "." (inc i))))
                          (list 'and (ss/count-form R nb)
-                               (ind/obligation-prop ctx Jw tr' {:domain-form (ss/block-form R i kws (nth hs i))
-                                                                :extra '[js__m]}))
+                               (ind/obligation-prop ctx Jw tr' (merge {:domain-form (ss/block-form R i kws (nth hs i))
+                                                                       :extra '[js__m]}
+                                                                      ys)))
                          (where tr))
                     :block i :blocks nb))))))
 
@@ -249,7 +299,11 @@
         J (J-of :scan)
         k {:ctx ctx :inv inv :g g :chunk chunk :vs0 vs0 :at at :target target :J J :Jw (J-of :witness)
            :kws (map (comp keyword str first) (bvars/declared e))
-           :law (fn [tr suffix prop explain] (cert-law ctx inv (str ":" (:id tr) suffix) prop explain))
+           :law (fn [tr suffix prop explain]
+                  (cond-> (cert-law ctx inv (str ":" (:id tr) suffix) prop explain)
+                    ;; a nested spec's transition is about its interface: it holds as that
+                    ;; spec's own check does, which a check of this one runs
+                    (= :nested (:kind tr)) (assoc :relies #{(:from tr)})))
            :where (fn [tr] (str "from each state the search reached at `" (:from tr) "`, the transition " (:id tr)
                                 " must reach one at " (pr-str (:to tr)) " that it reached too, and that meets invariant `"
                                 (:name inv) "`"))}]
@@ -296,7 +350,8 @@
 
 ;; --- a violation's trace, replayed ----------------------------------------------------------
 
-(defn- key-of [{s :step x :value vs :vars}] [s (ms/state-key x) (ms/state-key vs)])
+(defn- key-of [{s :step x :value vs :vars par :par}]
+  (cond-> [s (ms/state-key x) (ms/state-key vs)] par (conj (ms/state-key par))))
 
 (defn replay-problem
   "Why the run of graph g to state id does not replay: each move, taken again from the state
@@ -306,11 +361,28 @@
   (let [{:keys [m refs]} (ms/machine spec-ns)
         st #(nth (:states g) %)]
     (first (for [[a b] (partition 2 1 ((:chain g) id))
-                 :let [{s :step x :value vs :vars} (st a)
-                       ms (ms/moves-of m refs brun/default-depth s [x vs])
-                       to (when (vector? ms) (set (for [{[s' [x' vs']] :to} ms] [s' (ms/state-key x') (ms/state-key vs')])))]
+                 :let [{s :step x :value vs :vars par :par} (st a)
+                       ms (ms/moves-of m refs brun/default-depth s [x vs par])
+                       to (when (vector? ms) (set (for [{[s' [x' vs' par']] :to} ms]
+                                                    (key-of {:step s' :value x' :vars vs' :par par'}))))]
                  :when (not (contains? to (key-of (st b))))]
              (str "the move from state " a " at `" s "` to state " b " is not one the spec takes again")))))
+
+(defn interface-only
+  "Why the run of graph g to state id is not shown to be a run of the code: a move of a
+  nested spec in it that the search took by its interface, which the nested spec's own runs
+  from that value do not make; nil when each such move is one they make."
+  [spec-ns g id]
+  (let [{:keys [m]} (ms/machine spec-ns)
+        st #(nth (:states g) %)]
+    (first (for [[a b] (partition 2 1 ((:chain g) id))
+                 :let [{s :step x :value par :par} (st a)]
+                 :when (and (nil? par) (symbol? s) (bgraph/nested? s))
+                 :let [to (set (for [{[s' [x' vs' par']] :to} (ms/run-moves m s x brun/default-depth)]
+                                 (key-of {:step s' :value x' :vars vs' :par par'})))]
+                 :when (not (contains? to (key-of (st b))))]
+             (str "the state is reached through `" s "` as its interface allows, from " (pr-str x)
+                  ", which its own runs from that value do not give")))))
 
 (defn violation-trace
   "The shortest run of g to state id, as a writ.trace of kind :violation."
@@ -346,8 +418,10 @@
       (and at (some #{(:name inv)} (broken spec-ns e at)))
       (if-let [why (replay-problem spec-ns g found)]
         {:verdict :unproved :why (str "the search found a state that breaks it, but its run does not replay: " why)}
+        (if-let [why (interface-only spec-ns g found)]
+          {:verdict :unproved :why (str "the search found a state that breaks it, but not on a run of the code: " why)}
         {:verdict :violated :trace (violation-trace spec-ns g found {:invariant (:name inv) :replayed true
-                                                                     :breaks (select-keys at [:step :value :vars])})})
+                                                                     :breaks (select-keys at [:step :value :vars])})}))
       at {:verdict :inconclusive :why (str "the search stopped at a state that breaks "
                                            (str/join ", " (map #(str "`" % "`") (broken spec-ns e at))))}
       (bound g) {:verdict :inconclusive :why (:why (bound g)) :bound (:kind (bound g))})))
