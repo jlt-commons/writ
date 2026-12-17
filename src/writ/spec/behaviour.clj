@@ -481,7 +481,8 @@
   {:walk why} when they are not a finite few.  Only paths that come to
   no step twice: a loop that passes on its input brings nothing more."
   [{:keys [e] :as ctx} step]
-  (let [roots (loop-roots ctx)]
+  (let [entry (ffirst (:behaviour-graph e))
+        roots (loop-roots ctx)]
     (if-let [c (loop-into ctx step)]
       {:walk (str "a loop leads to it, " (str/join " -> " c))}
       (letfn [(into-step [s seen]
