@@ -6,7 +6,7 @@
   machineInfinitelyOften, []<><<Machine>>_x, holds under Machine's weak fairness;
   machineInfinitelyOftenViolated, the same without it, does not: the behaviour may
   stutter, or take World, forever."
-  (:require [writ.spec :refer [spec graph on fair temporal]]
+  (:require [writ.spec :refer [spec graph ann on fair temporal]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props
@@ -20,6 +20,8 @@
 (fair :weak :begin)
 
 (on init {:begin {}})
+
+(ann system [{:x (Or 0 1 2) :safe Bool} -> Any])
 
 (on system
   {:machine {:by (fn [s] (a/notes-machine s))}
@@ -35,10 +37,13 @@
 (temporal rare-world-resilient-violated
   (=> (eventually (always-action (fn [s t] (or (not (a/notes-world? s t)) (:safe t))) :keep [:x :safe]))
       (infinitely-often (fn [s] (:safe s)))))
-;; WF_vars(Machine) => []<><<Machine>>_x
+;; WF_vars(Machine) => []<><<Machine>>_x, by rank 0 past init: Machine is not enabled at
+;; init, a wait step :begin leaves under its own fairness (writ-c7d.58)
 (temporal machine-infinitely-often
   (always (eventually (must-change (fn [s t] (a/notes-machine? s t)) [:x])))
-  :fair [[:weak :machine]])
+  :fair [[:weak :machine]]
+  :via :machine
+  :rank (fn [s] 0))
 
 ;; []<><<Machine>>_x
 (temporal machine-infinitely-often-violated

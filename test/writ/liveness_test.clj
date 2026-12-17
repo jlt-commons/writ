@@ -72,6 +72,35 @@
     (is (= :violated (verdict 'writ.spec-demo.quint-strong-fairness-spec 'eventually-hundred-degrees-weak-only)))
     (is (= :violated (verdict 'writ.spec-demo.quint-strong-fairness-spec 'eventually-hundred-degrees-weak-sensor)))))
 
+(deftest strong-fairness-proved-by-sf1
+  ;; strongFairness.qnt's eventuallyHundredDegrees, which quint's tools only search: SF1
+  ;; (Lentil's sf1), the sensor's strong fairness and a second rank by step's weak fairness
+  ;; that brings the kettle back to heating, past init by its own fairness
+  (let [r (check 'writ.spec-demo.quint-strong-fairness-spec)
+        t (temporal r 'eventually-hundred-degrees-ranked)
+        laws (set (map #(last (str/split (str (:law %)) #":" 3)) (:obligations t)))]
+    (is (= :proved (:verdict t)) (:text t))
+    (is (= :kernel-checked (get-in t [:kernel :status])))
+    (is (= ["Classical.choice" "Quot.sound" "propext"] (get-in t [:kernel :axioms])))
+    (is (every? #(= :proved (:status %)) (:obligations t)))
+    (testing "the lead rank's obligations, and init's left by the entry fairness"
+      (is (every? #(some (fn [l] (str/starts-with? l %)) laws)
+                  ["lead-step:" "lead-fair:" "lead-enabled:kettle" "entry-enabled:init" "fair:kettle:sensor"]))
+      (is (not-any? #(re-find #"^(rank|fair|enabled):init" %) laws)))
+    (testing "with the sensor only weakly fair SF1 does not apply, and the lasso breaks it"
+      (let [w (temporal r 'eventually-hundred-degrees-weak-sensor-ranked)]
+        (is (= :violated (:verdict w)))
+        (is (some #(re-find #"SF1's, for a strongly fair :via" %) (:reasons w)))))))
+
+(deftest a-weak-fairness-rank-goes-by-wf1
+  ;; no :enable-rank, no entry step left unenabled: rank_wf_inv as before, no SF1 or entry
+  (let [s 'writ.spec-demo.quint-fairness-proofs-spec
+        e (get @spec/registry s)
+        ctx (assoc ((requiring-resolve 'writ.spec.behaviour/law-ctx) e) :spec-ns s)
+        pl (rank/plan ctx (lv/property e "step-fair-done"))]
+    (is (= {} (:opts pl)))
+    (is (not-any? #(re-find #"lead-|entry" (str (:name %))) (:laws pl)))))
+
 (deftest fairness-proofs
   ;; fairness_proofs.lean proves stepFairDone; quint refuses a proof of noopFairDone
   (let [r (check 'writ.spec-demo.quint-fairness-proofs-spec)
@@ -134,9 +163,15 @@
   (doseq [[why f opts] [["a rank on always" '(always (fn [s] true)) {:rank '(fn [s] 0)}]
                         ["an unknown option" '(eventually (fn [s] true)) {:ranking 1}]
                         ["an unknown fairness" '(eventually (fn [s] true)) {:fair [[:fair 'a]]}]
-                        ["a step's outcome as a formula" '(eventually :tick/next) {}]]]
+                        ["a step's outcome as a formula" '(eventually :tick/next) {}]
+                        [":enable-via with no :enable-rank" '(eventually (fn [s] true)) {:enable-via :tick}]
+                        [":enable-rank on a property about steps" '(infinitely-often (must-change ok?)) {:enable-rank '(fn [s] 0)}]]]
     (testing why
       (is (thrown? Exception (forms/parse-temporal 'p f (into [] cat opts))))))
+  (testing "SF1's second rank and its action"
+    (is (= {:enable-rank '(fn [s] 1) :enable-via {:event :tick}}
+           (select-keys (forms/parse-temporal 'p '(eventually (fn [s] true)) [:rank '(fn [s] 0) :enable-rank '(fn [s] 1) :enable-via :tick])
+                        [:enable-rank :enable-via]))))
   (testing "within with no rank: the region of a rank a check with :synthesize finds"
     (is (:within (forms/parse-temporal 'p '(eventually (fn [s] true)) [:within '(fn [s] true)]))))
   (testing "a property naming what the spec lacks"

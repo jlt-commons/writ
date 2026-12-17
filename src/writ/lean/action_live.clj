@@ -542,7 +542,9 @@
                 opts (conj (-> opts (update :entry #(sort-by str %)) (update :fair0 sort))))
         G (system-name pname shape)]
     (tl/build-system! G (str G ".live") (recurrent-forms G ps ts (set fair) whole? strong? opts))
-    (assoc (check-live! G (str G ".live") (str "recurrent_statement" (when strong? "_sf")) (recurrent-form G ps strong? opts))
+    (assoc (check-live! G (str G ".live") (str "recurrent_statement" (when strong? "_sf")
+                                                   (when opts (str "_" (Integer/toHexString (bit-and (hash opts) 0x7fffffff)))))
+                        (recurrent-form G ps strong? opts))
            :system G)))
 
 (defn premise-system!

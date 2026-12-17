@@ -81,6 +81,58 @@
       (empty? fs) {:why "the property assumes no fairness, so a behaviour may stutter forever: no rank proves it"}
       :else {:why (str "the property assumes " (count fs) " fairness; name the one whose steps lower the rank with :via")})))
 
+(defn entry-positions
+  "The positions of ps no transition of ts enters but some leaves: a first wait step, as
+  init {:begin system} is (writ-c7d.58)."
+  [ps ts]
+  (let [entered (set (map :to ts))
+        left (set (map :from ts))]
+    (set (filter #(and (left %) (not (entered %))) ps))))
+
+(declare label-of)
+
+(defn- taken [A ts] (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (label-of tr))) i)) ts)))
+
+(defn entry-route
+  "How p's rank starts past the entry positions, when the fair action A leaves some entry
+  position by no transition: {:entry #{pos}} for a leads-to (P must imply Q there), and
+  for ◇ and □◇ with :fair0 (the indices of the transitions of F0) and :F0, a fairness p
+  assumes whose action leaves every entry position, under which the run gets past them;
+  nil when A leaves each, or {:why} when no fairness does."
+  [e p A ps ts]
+  (let [entry (entry-positions ps ts)
+        leaves? (fn [f pos] (some #(= pos (:from (nth ts %))) (taken f ts)))]
+    (when (and (:action A) (seq entry) (some #(not (leaves? A %)) entry))
+      (if (= :leads-to (get-in p [:formula :kind]))
+        {:entry entry}
+        (if-let [F0 (first (filter (fn [f] (every? #(leaves? f %) entry)) (lv/fairness e p)))]
+          {:entry entry :F0 F0 :fair0 (taken F0 ts)}
+          {:why (str "the fair action is not enabled at " (str/join ", " (map #(str "`" % "`") (sort-by str entry)))
+                     ", which no transition enters, and no fairness the property assumes leaves "
+                     (if (= 1 (count entry)) "it" "each of them"))})))))
+
+(defn lead-route
+  "SF1's lead action W for p's :enable-rank, given the helpful A (strong) and the fairness
+  F0 the entry route leaves by: :enable-via's, else the one other fairness that takes a
+  transition from a position past the entry: {:W :fair} or {:why}."
+  [e p A F0 ts inner?]
+  (when (contains? p :enable-rank)
+    (let [fs (lv/fairness e p)
+          useful? (fn [f] (some #(inner? (:from (nth ts %))) (taken f ts)))]
+      (cond
+        (not= :strong (:kind A))
+        {:why ":enable-rank is SF1's, for a strongly fair :via; under weak fairness the action must be enabled throughout"}
+        (:enable-via p)
+        (if-let [W (first (filter #(= (:enable-via p) (:action %)) fs))]
+          {:W W :fair (taken W ts)}
+          {:why (str ":enable-via " (pr-str (:enable-via p)) " is none of the fairness the property assumes")})
+        :else
+        (let [cands (filter #(and (not= % A) (not= % F0) (useful? %)) fs)]
+          (if (= 1 (count cands))
+            {:W (first cands) :fair (taken (first cands) ts)}
+            {:why (str "name the fair action whose steps lower :enable-rank with :enable-via ("
+                       (count cands) " could)")}))))))
+
 (defn- outs-of [e] (vec (sort-by str (distinct (for [[_ edges] (:behaviour-graph e), [_ t] edges :when (keyword? t)] t)))))
 
 (defn positions
@@ -171,18 +223,23 @@
             :leads-to (fn [pos x & [vm]] (pred-form (:p f) pos x vm))
             :eventually (fn [pos x & [vm]] (list 'not (Q pos x vm)))
             :infinitely-often (constantly true))
-        rank (:rank p)
-        m (fn [pos x & [vm]] (if (map? rank)
-                               (if-let [r (get rank pos)] (bh/apply-pred r [x vm] 1) 0)
-                               (bh/apply-pred rank [x vm] 1)))]
+        rank-of (fn [rank] (fn [pos x & [vm]] (if (map? rank)
+                                                (if-let [r (get rank pos)] (bh/apply-pred r [x vm] 1) 0)
+                                                (bh/apply-pred rank [x vm] 1))))
+        nat-of (fn [m] (fn [pos x & [vm]] (let [r (m pos x vm)]
+                                            (if (number? r)
+                                              (nat-int? r)
+                                              (list 'let ['r__rank r] '(and (integer? r__rank) (<= 0 r__rank)))))))
+        m (rank-of (:rank p))
+        l (when (contains? p :enable-rank) (rank-of (:enable-rank p)))]
     (merge
      (region ctx p)
-     {:P P :Q Q :R (if (:within p) (fn [pos x & [vm]] (pred-form (:within p) pos x vm)) P) :m m
-     ;; a natural number, as the prover reads one (nat-int? is outside it); a literal is checked here
-     :nat (fn [pos x & [vm]] (let [r (m pos x vm)]
-                        (if (number? r)
-                          (nat-int? r)
-                          (list 'let ['r__rank r] '(and (integer? r__rank) (<= 0 r__rank))))))})))
+     (cond->
+       {:P P :Q Q :R (if (:within p) (fn [pos x & [vm]] (pred-form (:within p) pos x vm)) P) :m m
+        ;; a natural number, as the prover reads one (nat-int? is outside it); a literal is checked here
+        :nat (nat-of m)}
+       ;; SF1's second rank, and that it is a natural number
+       l (assoc :l l :lnat (nat-of l))))))
 
 (defn with-values? [a] (boolean (or (:with a) (some with-values? (:or a)))))
 
@@ -245,8 +302,9 @@
   "From R ∧ ¬Q in the region, each transition reaches Q or R with a rank no greater, or
   leaves the region (which the keep obligations and the invariants rule out); a fair one
   that changes the state, a smaller one."
-  [{:keys [e] :as ctx} p {:keys [Q R m nat J] :as sh} ts fair]
+  [{:keys [e] :as ctx} p {:keys [Q R m nat J] :as sh} ts fair & [inner?]]
   (for [[i tr] (map-indexed vector ts)
+        :when ((or inner? any?) (:from tr))
         fair? (if (contains? fair i) [false true] [false])
         :let [{:keys [from to]} tr
               vm (vars-map e)
@@ -267,20 +325,83 @@
                   (implies-form h (run-form ctx tr arrival :all))
                   (false? h)))))
 
+(defn- moves-form
+  "Some transition among the indices fair from position pos is enabled and changes the
+  state, or false when none leaves pos."
+  [{:keys [e] :as ctx} pos ts fair]
+  (let [vm (vars-map e)
+        moves (for [[i tr] (map-indexed vector ts)
+                    :when (and (contains? fair i) (= pos (:from tr)))]
+                (run-form ctx tr (fn [x' post] (list 'not (list* 'and (= (:to tr) pos) (list '= x' 'in)
+                                                               (when vm [(list '= post vm)]))))
+                          :some))]
+    (if (seq moves) (cons 'or moves) false)))
+
 (defn enabled-obligations
-  "From R ∧ ¬Q, a fair transition is enabled that changes the state."
-  [{:keys [e] :as ctx} p {:keys [Q R J]} ps ts fair]
+  "From R ∧ ¬Q, a fair transition is enabled that changes the state; with SF1's lead rank
+  l (:l), where l is 0, and l is a natural number there."
+  [{:keys [e] :as ctx} p {:keys [Q R J l lnat]} ps ts fair & [inner?]]
   (for [pos ps
+        :when ((or inner? any?) pos)
         :let [vm (vars-map e)
-              moves (for [[i tr] (map-indexed vector ts)
-                          :when (and (contains? fair i) (= pos (:from tr)))]
-                      (run-form ctx tr (fn [x' post] (list 'not (list* 'and (= (:to tr) pos) (list '= x' 'in)
-                                                                     (when vm [(list '= post vm)]))))
-                                :some))
-              h (conj-form [(J pos 'in vm) (R pos 'in vm) (list 'not (Q pos 'in vm))])]]
+              moves (moves-form ctx pos ts fair)
+              h (conj-form [(J pos 'in vm) (R pos 'in vm) (list 'not (Q pos 'in vm))])
+              body (if l
+                     (conj-form [(lnat pos 'in vm) (list 'or (list 'not= 0 (l pos 'in vm)) moves)])
+                     moves)]]
     (obligation ctx p (str "enabled:" pos) pos
-                (implies-form h (if (seq moves) (cons 'or moves) false))
-                (or (empty? moves) (false? h)))))
+                (implies-form h body)
+                (or (and (false? moves) (not l)) (false? h)))))
+
+(defn lead-obligations
+  "SF1's third premise by the second rank l over W's transitions (wfair): from R ∧ ¬Q with
+  l above 0, a transition into R ∧ ¬Q raises l not, one of W that changes the state lowers
+  it, and W is enabled (Writ.Liveness.enabled_by_rank)."
+  [{:keys [e] :as ctx} p {:keys [Q R J l lnat] :as sh} ps ts wfair inner?]
+  (concat
+    (for [[i tr] (map-indexed vector ts)
+          :when (inner? (:from tr))
+          fair? (if (contains? wfair i) [false true] [false])
+          :let [{:keys [from to]} tr
+                vm (vars-map e)
+                arrival (fn [x' post]
+                          (list 'or
+                                (list 'not (in-region sh to x' post))
+                                (list 'not (R to x' post))
+                                (Q to x' post)
+                                (if fair? (conj-form [(= to from) (list '= x' 'in) (if vm (list '= post vm) true)]) false)
+                                (list 'and (lnat to x' post) (lnat from 'in vm)
+                                      (list (if fair? '< '<=) (l to x' post) (l from 'in vm)))))
+                h (conj-form [(J from 'in vm) (R from 'in vm) (list 'not (Q from 'in vm)) (list 'not= 0 (l from 'in vm))])]]
+      (obligation ctx p (str (if fair? "lead-fair:" "lead-step:") (:id tr)) from
+                  (implies-form h (run-form ctx tr arrival :all))
+                  (false? h)))
+    (for [pos ps
+          :when (inner? pos)
+          :let [vm (vars-map e)
+                moves (moves-form ctx pos ts wfair)
+                h (conj-form [(J pos 'in vm) (R pos 'in vm) (list 'not (Q pos 'in vm))])]]
+      (obligation ctx p (str "lead-enabled:" pos) pos
+                  (implies-form h (conj-form [(lnat pos 'in vm) (list 'or (list '= 0 (l pos 'in vm)) moves)]))
+                  (false? h)))))
+
+(defn entry-obligations
+  "At each entry position: for a leads-to, P implies Q (no rank runs there); for ◇ and □◇,
+  the action F0 that leaves them is enabled (fair0 its transitions)."
+  [{:keys [e] :as ctx} p {:keys [P Q J]} ts {:keys [entry fair0]}]
+  (for [pos (sort-by str entry)
+        :let [vm (vars-map e)]]
+    (if (= :leads-to (get-in p [:formula :kind]))
+      (obligation ctx p (str "entry:" pos) pos
+                  (implies-form (conj-form [(J pos 'in vm) (P pos 'in vm)]) (Q pos 'in vm)) true)
+      (let [moves (moves-form ctx pos ts fair0)
+            h (J pos 'in vm)]
+        (obligation ctx p (str "entry-enabled:" pos) pos
+                    (if (true? h) moves (implies-form h moves))
+                    ;; an event with no code that leaves the position: a fact of the graph
+                    (or (false? moves)
+                        (every? #(and (= :env (:kind %)) (nil? (:by %)))
+                                (for [i fair0 :let [tr (nth ts i)] :when (= pos (:from tr))] tr))))))))
 
 (declare plan-with)
 
@@ -303,20 +424,35 @@
         ;; an event's constant sets as the literals of their items, which the prover reads
         ts (mapv #(benv/resolved-sets (:spec-ns ctx) %) (induction/transitions ctx))
         A (helpful e p)
-        fair (set (keep-indexed (fn [i tr] (when (and (:action A) (lv/takes? (:action A) (label-of tr))) i)) ts))
+        fair (taken A ts)
+        ;; a first wait step the fair action does not leave: the rank runs past it (writ-c7d.58)
+        ;; (not under a ◇□[A]_v premise, whose kernel system has no entry route)
+        route (when (and (nil? (:ok sh)) (contains? #{:eventually :leads-to :infinitely-often} (get-in p [:formula :kind])))
+                (entry-route e p A ps ts))
+        entry (set (:entry route))
+        inner? #(not (contains? entry %))
+        ;; SF1 for a strongly fair A with :enable-rank (writ-c7d.25)
+        lead (lead-route e p A (:F0 route) ts inner?)
         {:keys [P Q R J]} sh
-        why (unstated ctx p A ps ts)
+        why (vec (distinct (concat (unstated ctx p A ps ts) (keep :why [route lead]))))
         laws (when (empty? why)
                (concat
                  (when (:within p)
                    (let [vm (vars-map e)]
-                     (for [pos ps]
+                     (for [pos ps :when (inner? pos)]
                        (obligation ctx p (str "within:" pos) pos
                                    (implies-form (conj-form [(J pos 'in vm) (P pos 'in vm)]) (list 'or (R pos 'in vm) (Q pos 'in vm))) true))))
+                 (when (seq entry) (entry-obligations ctx p sh ts route))
                  (keep-obligations ctx p sh ts)
-                 (step-obligations ctx p sh ts fair)
-                 (enabled-obligations ctx p sh ps ts fair)))]
+                 (step-obligations ctx p sh ts fair inner?)
+                 (when lead (lead-obligations ctx p sh ps ts (:fair lead) inner?))
+                 (enabled-obligations ctx p sh ps ts fair inner?)))]
     {:ps ps :ts (mapv #(select-keys % [:from :to]) ts) :fair fair :strong? (= :strong (:kind A))
+     ;; the kernel's options for the entry route and SF1 (writ.lean.temporal/system-forms)
+     :opts (cond-> {}
+             (seq entry) (assoc :entry entry)
+             (:F0 route) (assoc :fair0 (:fair0 route) :strong0? (= :strong (get-in route [:F0 :kind])))
+             (:W lead) (assoc :lead {:fair (:fair lead) :strong? (= :strong (get-in lead [:W :kind]))}))
      ;; does the code move any transition (else no routing law ties it to the graph's)
      :code? (boolean (some #(not= :env (:kind %)) ts))
      :kind (:kind (:formula p)) :within? (contains? p :within) :laws (vec laws) :unstated why}))
@@ -337,12 +473,12 @@
 
 ;; --- what the check makes of them ---------------------------------------------------------------
 
-(defn- kernel-system [e p {:keys [ps ts fair kind within? strong? system!]} kopts]
+(defn- kernel-system [e p {:keys [ps ts fair kind within? strong? system! opts]} kopts]
   (induction/system-check
    kopts #(if system!
             (system! (str (:target e) "." (:name p)))
             ((requiring-resolve 'writ.lean.temporal/spec-system!)
-             (str (:target e) "." (:name p)) ps ts fair kind within? strong?))))
+             (str (:target e) "." (:name p)) ps ts fair kind within? strong? opts))))
 
 (defn- proved?
   "Is law result r proved: by writ, or by the kernel though writ only tested it?"

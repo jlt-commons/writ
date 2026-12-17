@@ -1109,7 +1109,8 @@
   [G thm kind strong? & [opts]]
   (when-not (declared? thm)
     (throw (ex-info (str "no theorem " thm) {::refused :missing})))
-  (let [probe (str G ".live_statement_" (name kind) (when strong? "_sf"))]
+  (let [probe (str G ".live_statement_" (name kind) (when strong? "_sf")
+                   (when (seq opts) (str "_" (Integer/toHexString (bit-and (hash opts) 0x7fffffff)))))]
     (when-not (declared? probe)
       (rch/eval-forms! [(list 'a/defn (symbol probe) [] 'Prop (live-form G kind strong? opts))]))
     (when-not (= (str (rch/statement thm)) (str (:value (env/lookup (a/env) (name/from-string probe)))))

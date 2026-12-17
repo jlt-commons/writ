@@ -140,7 +140,7 @@
                                  "or (infinitely-often (must-change A v))")
                             {::bad f})))))
 
-(def option-keys #{:fair :rank :within :via :invariant})
+(def option-keys #{:fair :rank :within :via :invariant :enable-rank :enable-via})
 
 (defn- check-options!
   "Throws when temporal nm's options o are malformed."
@@ -158,8 +158,12 @@
 (defn- check-rank-options!
   "Throws when temporal nm's rank options o do not fit its parsed formula p."
   [nm formula p o]
-  (when (and (some o [:rank :within :via]) (not (contains? ranked (:kind p))))
+  (when (and (some o [:rank :within :via :enable-rank :enable-via]) (not (contains? ranked (:kind p))))
     (throw (ex-info (str "`temporal " nm "` is no leads-to, eventually or infinitely-often, which a rank proves") {::bad formula})))
+  (when (and (some o [:enable-rank :enable-via]) (not (contains? #{:eventually :leads-to :infinitely-often} (:kind p))))
+    (throw (ex-info (str "`temporal " nm "` gives :enable-rank, SF1's second rank, to a property about steps; it is for a leads-to, eventually or infinitely-often") {::bad formula})))
+  (when (and (contains? o :enable-via) (not (contains? o :enable-rank)))
+    (throw (ex-info (str "`temporal " nm "` names :enable-via with no :enable-rank to go with it") {::bad (:enable-via o)})))
   (when (and (contains? o :within) (= :action-recurrent (:kind p)))
     (throw (ex-info (str "`temporal " nm "` gives :within, a region of states, to □◇⟨A⟩_v, whose rank ranges over every state") {::bad (:within o)})))
   ;; :within and :invariant without :rank are the region of a rank a check with
@@ -169,9 +173,10 @@
 
 (defn parse-temporal
   "The registration of (temporal name formula & opts): {:name :formula :form :fair [..]
-  :rank :within :via :invariants [name ..]}.  :invariant names the spec's invariants a
-  rank's proof may assume of every state (writ-c7d.23), each one established by its own
-  proof."
+  :rank :within :via :invariants [name ..] :enable-rank :enable-via}.  :invariant names the
+  spec's invariants a rank's proof may assume of every state (writ-c7d.23), each one
+  established by its own proof.  :enable-rank is SF1's second rank (writ-c7d.25): under a
+  strongly fair :via, a rank that :enable-via's fair steps lower until :via is enabled."
   [nm formula opts]
   (when-not (simple-symbol? nm)
     (throw (ex-info (str "`temporal` is named by a symbol, had " (pr-str nm)) {::bad nm})))
@@ -186,6 +191,8 @@
       (contains? o :rank) (assoc :rank (:rank o))
       (contains? o :within) (assoc :within (parse-pred formula (:within o)))
       (contains? o :via) (assoc :via (parse-action (:via o)))
+      (contains? o :enable-rank) (assoc :enable-rank (:enable-rank o))
+      (contains? o :enable-via) (assoc :enable-via (parse-action (:enable-via o)))
       (contains? o :invariant) (assoc :invariants (let [i (:invariant o)] (if (symbol? i) [i] i))))))
 
 (defn event-fairness

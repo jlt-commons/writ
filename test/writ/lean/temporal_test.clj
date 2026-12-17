@@ -78,3 +78,56 @@
         forms' (mapv #(if (= A (second %)) weaker %) forms)]
     (is (thrown? Exception (binding [*out* (java.io.StringWriter.)] (rch/eval-forms! forms'))))
     (is (nil? (rch/statement (str G ".live"))))))
+
+;; strongFairness.qnt's kettle as a system: init, a wait step left by its own fairness, then
+;; the kettle's turn-on, turn-off, sensor and stabilize
+(def ^:private kps '[init kettle])
+(def ^:private kts [{:from 'init :to 'kettle} {:from 'kettle :to 'kettle} {:from 'kettle :to 'kettle}
+                    {:from 'kettle :to 'kettle} {:from 'kettle :to 'kettle}])
+
+(deftest sf1-and-the-entry-rules
+  (laws/ensure-session!)
+  (rch/install-library!)
+  (tl/install-library!)
+  (doseq [t ["Writ.Liveness.sf1_inv" "Writ.Liveness.rank_sf_inv" "Writ.Liveness.rank_down"
+             "Writ.Liveness.enabled_by_rank" "Writ.Liveness.wf_from" "Writ.Liveness.sf_from"
+             "Writ.Liveness.always_from" "Writ.Liveness.entry_left" "Writ.Liveness.leads_to_of_suffixes"
+             "Writ.Action.eventually_of_suffix" "Writ.Action.always_eventually_of_suffix"]]
+    (testing t
+      (is (some? (rch/statement t)))
+      (is (every? tl/allowed-axioms (a/collect-axioms t))))))
+
+(deftest a-graph's-liveness-by-sf1-and-past-its-entry
+  (laws/ensure-session!)
+  (doseq [kind [:leads-to :eventually :infinitely-often]
+          within? [false true]
+          [opts why] [[{:lead {:fair #{1 2 3 4}}} "SF1, the sensor strongly fair, a second rank by the step's weak fairness"]
+                      [{:lead {:fair #{1 2 3 4} :strong? true}} "the lead action strongly fair"]
+                      [{:entry #{'init} :fair0 #{0}} "past init, under WF of the action leaving it"]
+                      [{:entry #{'init} :fair0 #{0} :strong0? true} "the entry action strongly fair"]
+                      [{:entry #{'init} :fair0 #{0} :lead {:fair #{1 2 3 4}}} "both"]]
+          :let [opts (if (= :leads-to kind) (dissoc opts :fair0 :strong0?) opts)
+                strong? (some? (:lead opts))]]
+    (testing [kind within? why]
+      (let [r (tl/spec-system! 'kettle kps kts #{3} kind within? strong? opts)]
+        (is (= (str (:system r) ".live") (:theorem r)))
+        (is (every? tl/allowed-axioms (:axioms r))))))
+  (testing "SF1's statement is not WF1's: the lead's fairness is an assumption of its own"
+    (let [{G :system} (tl/spec-system! 'kettle kps kts #{3} :eventually false true {:lead {:fair #{1 2 3 4}}})]
+      (is (= :statement (refusal #(tl/check-live! G (str G ".live") :eventually true)))))))
+
+(deftest a-missing-lead-obligation-leaves-it-unproved
+  ;; without L3, the lead action enabled where the second rank is above 0, no theorem
+  (laws/ensure-session!)
+  (rch/install-library!)
+  (tl/install-library!)
+  (let [opts {:entry #{'init} :fair0 #{0} :lead {:fair #{1 2 3 4}}}
+        G (tl/system-name 'gap-lead [kps kts])
+        forms (tl/system-forms G kps kts #{3} :eventually false true opts)
+        obs (remove #(= :lead-enabled (first (first %))) (tl/obligation-forms G kps kts #{3} :eventually false opts))
+        A (symbol (str G ".assumptions"))
+        weaker (list 'a/defn A ['th :- (symbol (str G ".Theory"))] 'Prop
+                     (reduce (fn [acc p] (list 'And p acc)) (second (last obs)) (reverse (map second (butlast obs)))))
+        forms' (mapv #(if (= A (second %)) weaker %) forms)]
+    (is (thrown? Exception (binding [*out* (java.io.StringWriter.)] (rch/eval-forms! forms'))))
+    (is (nil? (rch/statement (str G ".live"))))))
