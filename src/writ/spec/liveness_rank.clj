@@ -413,7 +413,15 @@
              :routing (when pl (select-keys basis [:laws :capped :about]))}
       kernel (assoc :kernel kernel))))
 
-(defn- verdict-text [{:keys [property formula verdict fairness obligations reasons kernel routing]}]
+(defn synthesis-text
+  "What the search for a rank (writ.spec.rank-search) found, as the report says it."
+  [{:keys [rank via none states]}]
+  (if rank
+    (str "a rank was found over the " states " states searched, and is proved as any :rank is;"
+         " paste it as :rank " (pr-str rank) (when via (str " :via " (pr-str via))))
+    (str "no rank found: " none)))
+
+(defn- verdict-text [{:keys [property formula verdict fairness obligations reasons kernel routing synthesized]}]
   (str "  temporal `" property "` " (pr-str formula)
        (if (seq fairness)
          (str ", under " (str/join ", " (map (fn [[k a]] (str (name k) " " (pr-str a))) fairness)))
@@ -429,7 +437,9 @@
          :violated "broken by a fair lasso (the law's run)"
          :unproved "unproved")
        (when (and (seq reasons) (not= :violated verdict))
-         (str "\n    " (if (= :tested verdict) "not proved: " "") (str/join "; " reasons)))))
+         (str "\n    " (if (= :tested verdict) "not proved: " "") (str/join "; " reasons)))
+       (when synthesized
+         (str "\n    synthesis: " (synthesis-text synthesized)))))
 
 (defn results-with
   "A summary of each of e's properties (:text among its keys), given the check's results
@@ -443,6 +453,6 @@
         basis (induction/routing-basis ctx results)]
     (mapv #(if (= :always-action (get-in % [:formula :kind]))
              (action-model/results-of ctx % by-name basis (lv/law-name (:gname ctx) %))
-             (let [s (action-live-model/with-model-check spec-ns e % (summary ctx % by-name basis))]
+             (let [s (action-live-model/with-model-check spec-ns e % (induction/with-synthesized (summary ctx % by-name basis) %))]
                (assoc s :text (verdict-text s))))
           (lv/properties e))))
