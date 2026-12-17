@@ -156,10 +156,18 @@
   [e g p chunk drop? vs0]
   (let [k [p chunk drop? vs0]]
     (or (some (fn [[g' k' r]] (when (and (identical? g g') (= k k')) r)) @(reach-cache))
-        (let [sts (filterv #(and (= p (:step %)) (not (and drop? (= vs0 (:vars %))))) (:states g))
+        (let [all (filterv #(and (= p (:step %)) (not (and drop? (= vs0 (:vars %))))) (:states g))
+              ;; the states at p of a fork's branch come once per position of the other
+              ;; branches: R holds each value (and vars) once, the first state with it
+              ;; standing for the rest
+              rk #(ms/state-key (as-r e %))
+              sts (vec (vals (reduce (fn [m st] (if (contains? m (rk st)) m (assoc m (rk st) st)))
+                                     (array-map) all)))
+              sts (vec (sort-by :id sts))
+              at (into {} (map-indexed (fn [i st] [(rk st) [(quot i chunk) (rem i chunk)]]) sts))
               rv (ss/blocks chunk (map #(as-r e %) sts))
               r {:R (ss/shared rv) :nb (count rv) :states sts
-                 :index (into {} (map-indexed (fn [i st] [(:id st) [(quot i chunk) (rem i chunk)]]) sts))}]
+                 :index (into {} (for [st all] [(:id st) (at (rk st))]))}]
           (swap! (reach-cache) #(take 32 (cons [g k r] %)))
           r))))
 
@@ -178,18 +186,36 @@
           vars? (list 'fn '[s__m v__m] in-r)
           :else (list 'fn '[s__m] in-r))))
 
+(defn- joined-ids
+  "The ids of the states graph g reaches from state id through the states of a fork's
+  branches (:par), to the first state out of them: where a join's transition from the
+  fork's step goes."
+  [g succs id]
+  (loop [q [id] seen #{id} out []]
+    (if-let [i (first q)]
+      (let [ws (remove seen (map :to (get succs i)))
+            par? #(:par (nth (:states g) %))]
+        (recur (into (subvec q 1) (filter par? ws)) (into seen ws) (into out (remove par? ws))))
+      out)))
+
 (defn- hints
-  "Per state of source set src, the [block index] in target set dst of its successors."
-  [g src dst]
-  (let [succs (group-by :from (:edges g))]
-    (mapv (fn [st] (vec (distinct (keep #((:index dst) (:to %)) (get succs (:id st)))))) (:states src))))
+  "Per state of source set src, the [block index] in target set dst of its successors by
+  transition tr: a join's, the states out of the fork its step starts."
+  [g src dst tr]
+  (let [succs (group-by :from (:edges g))
+        next-of (if (= :join (:kind tr))
+                  #(joined-ids g succs %)
+                  #(map :to (get succs %)))]
+    (mapv (fn [st] (vec (distinct (keep (:index dst) (next-of (:id st)))))) (:states src))))
 
 (defn unstated
   "Why the model checker cannot state transition tr's law, or nil."
   [{:keys [e] :as ctx} first-step tr]
   (cond
-    (contains? #{:fork :join} (:kind tr)) (str "`" (:from tr) "` starts steps at once, which the model checker does not take")
-    (= :nested (:kind tr)) (str "`" (:from tr) "` is a nested spec, which the model checker does not take")
+    (ind/interleaving-unstated ctx tr) (ind/interleaving-unstated ctx tr)
+    (and (= :nested (:kind tr)) (nil? (ms/nested-values (:from tr) (:o tr))))
+    (str "`" (:from tr) "` is a nested spec whose :out gives " (:o tr) " a shape that is no finite type, "
+         "so R cannot hold every value its interface allows")
     (and (= first-step (:from tr)) (not (:inputs (options e))) (nil? (ind/carrier-of ctx first-step)))
     (str "the first step `" first-step "` has no type its inputs range over (give it an ann of one parameter)")
     (and (= :env (:kind tr)) (some (fn [[_ f]] (contains? '#{Int Nat} f)) (:with tr)))
@@ -208,15 +234,17 @@
   blocks, and the obligation holds of each state of block i.  An empty R: the law that it is."
   [{:keys [ctx chunk g target law where Jw kws]} tr src suffix]
   (let [{:keys [R nb]} src
-        hs (vec (partition-all chunk (hints g src (target (:to tr)))))
-        tr' (resolved-sets ctx tr)]
+        hs (vec (partition-all chunk (hints g src (target (:to tr)) tr)))
+        tr' (resolved-sets ctx tr)
+        ys (when (= :nested (:kind tr)) {:binder-values (ms/nested-values (:from tr) (:o tr))})]
     (if (zero? nb)
       [(assoc (law tr suffix (ss/count-form R 0) (where tr)) :blocks 0)]
       (vec (for [i (range nb)]
              (assoc (law tr (str suffix (when (< 1 nb) (str "." (inc i))))
                          (list 'and (ss/count-form R nb)
-                               (ind/obligation-prop ctx Jw tr' {:domain-form (ss/block-form R i kws (nth hs i))
-                                                                :extra '[js__m]}))
+                               (ind/obligation-prop ctx Jw tr' (merge {:domain-form (ss/block-form R i kws (nth hs i))
+                                                                       :extra '[js__m]}
+                                                                      ys)))
                          (where tr))
                     :block i :blocks nb))))))
 
@@ -296,7 +324,8 @@
 
 ;; --- a violation's trace, replayed ----------------------------------------------------------
 
-(defn- key-of [{s :step x :value vs :vars}] [s (ms/state-key x) (ms/state-key vs)])
+(defn- key-of [{s :step x :value vs :vars par :par}]
+  (cond-> [s (ms/state-key x) (ms/state-key vs)] par (conj (ms/state-key par))))
 
 (defn replay-problem
   "Why the run of graph g to state id does not replay: each move, taken again from the state
@@ -306,9 +335,10 @@
   (let [{:keys [m refs]} (ms/machine spec-ns)
         st #(nth (:states g) %)]
     (first (for [[a b] (partition 2 1 ((:chain g) id))
-                 :let [{s :step x :value vs :vars} (st a)
-                       ms (ms/moves-of m refs brun/default-depth s [x vs])
-                       to (when (vector? ms) (set (for [{[s' [x' vs']] :to} ms] [s' (ms/state-key x') (ms/state-key vs')])))]
+                 :let [{s :step x :value vs :vars par :par} (st a)
+                       ms (ms/moves-of m refs brun/default-depth s [x vs par])
+                       to (when (vector? ms) (set (for [{[s' [x' vs' par']] :to} ms]
+                                                    (key-of {:step s' :value x' :vars vs' :par par'}))))]
                  :when (not (contains? to (key-of (st b))))]
              (str "the move from state " a " at `" s "` to state " b " is not one the spec takes again")))))
 
