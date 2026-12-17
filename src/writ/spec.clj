@@ -662,7 +662,13 @@
                     (into {} (for [[k p] pred] [k (one p)])))
                 {:all (one pred)})]
     `(-register! '~(ns-name *ns*) :invariant-decl
-                 '~{:name nm :preds preds :by (mapv #(if (symbol? %) % (one %)) by)})))
+                 '~{:name nm :preds preds
+                    ;; a predicate at every step, or a map of steps and outcomes to predicates
+                    :by (mapv #(cond (symbol? %) %
+                                     (map? %) (do (when (empty? %) (fail! where " takes a :by map of steps and outcomes to predicates, had {}"))
+                                                  (into {} (for [[k p] %] [k (one p)])))
+                                     :else (one %))
+                              by)})))
 
 (defmacro invariant
   "In a behaviour spec, what holds in every state a run reaches, proved by
@@ -674,7 +680,8 @@
   law per transition, `g#invariant:name:step:outcome`, and `g#invariant:name`
   over the runs.  When it is not inductive on its own, (invariant name pred
   :by [other ...]) proves it over its conjunction with other invariants of
-  the spec, or predicates.  Outside a behaviour spec, retired: what holds of
+  the spec, or predicates, each at every step or, as a map {step pred ..},
+  where the map says (writ.spec.updr's strengthenings are such maps).  Outside a behaviour spec, retired: what holds of
   a state's values is (at State (fn [v] test))."
   [& args]
   (if (and (bgraph/behaviour? (get @registry (ns-name *ns*))) (simple-sym? (first args)) (<= 2 (count args)))

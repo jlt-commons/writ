@@ -162,10 +162,8 @@
     (throw (ex-info (str "`temporal " nm "` is no leads-to, eventually or infinitely-often, which a rank proves") {::bad formula})))
   (when (and (contains? o :within) (= :action-recurrent (:kind p)))
     (throw (ex-info (str "`temporal " nm "` gives :within, a region of states, to □◇⟨A⟩_v, whose rank ranges over every state") {::bad (:within o)})))
-  (when (and (contains? o :within) (not (contains? o :rank)))
-    (throw (ex-info (str "`temporal " nm "` gives :within, the region a rank stays in, without :rank") {::bad (:within o)})))
-  (when (and (contains? o :invariant) (not (contains? o :rank)) (not= :always-action (:kind p)))
-    (throw (ex-info (str "`temporal " nm "` gives :invariant, the region a rank's proof assumes, without :rank") {::bad (:invariant o)})))
+  ;; :within and :invariant without :rank are the region of a rank a check with
+  ;; {:synthesize true} finds (writ.spec.rank-search); without it they go unused
   (when (and (contains? o :invariant) (not (or (simple-symbol? (:invariant o)) (and (vector? (:invariant o)) (every? simple-symbol? (:invariant o))))))
     (throw (ex-info (str "`temporal " nm "` takes :invariant as an invariant's name or a vector of them, had " (pr-str (:invariant o))) {::bad (:invariant o)}))))
 
