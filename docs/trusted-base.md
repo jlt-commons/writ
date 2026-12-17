@@ -8,6 +8,19 @@ listed file changes without a deliberate manifest update.
 The hashes make trusted-code changes visible. They do not prove that the code is
 sound, and they are not evidence that a law holds.
 
+Which files are pinned is not a list kept by hand. The trusted base is every
+`writ.*` namespace that writ's entry points (`:roots` in the manifest:
+`writ.core` and `writ.spec`) load, following each `:require` and each
+`requiring-resolve` of a quoted name, and stopping only at a namespace listed
+under `:outside` with the reason it is not trusted: a proof or certificate
+producer whose output is checked, the meta layer the kernel checks, a budget
+that only stops a search, or the randomness behind tested evidence. The test
+fails unless the pinned sources are exactly that set, and unless every
+resource a pinned source names by path (the kernel's Init export) is pinned
+too. So an entry lost in a merge, a trusted file that starts requiring a new
+namespace, an `:outside` entry nothing trusted requires any more, and a pin
+nothing loads all fail, and each needs a decision recorded in the manifest.
+
 ## Semantic and replay code
 
 The manifest covers these parts of an end-to-end code claim:
@@ -76,6 +89,21 @@ The manifest covers these parts of an end-to-end code claim:
   computes (`purified`); `writ.spec.behaviour-explain` words a step law's
   failure, and `writ.spec.recorded-vars` replays a recorded step with
   the vars it was entered with.
+  `writ.spec.recorded-vars` holds what a replayed step leaves in the vars
+  to what the run recorded, and `writ.trace` reads a recorded run
+  (`problems`, `as-run`) before `writ.spec.recorded` holds it to the spec;
+  both were missing from the manifest though `recorded` was pinned.
+  A spec's environment is read by `writ.spec.env-graph` (the events at each
+  step and where each leads, which `writ.spec.event-basis` takes as the
+  routing), run by `writ.spec.env-run` (which events are enabled at a step,
+  and every value a parameter is drawn from, through `writ.spec.nondet`'s
+  `items`), and turned into transitions by `writ.spec.behaviour-env`
+  (`transitions`, `transition-form`, `resolved-sets`), which
+  `writ.spec.behaviour-induction` states obligations over. A transition or a
+  drawn value missed there would let an invariant pass that a run breaks, as
+  a successor missed by `writ.spec.state-search` would, so all four are
+  pinned. `nondet`'s random choice of one run only picks which runs are
+  sampled.
   A behaviour spec's `invariant` is proved by `writ.spec.behaviour-induction`:
   it reads the graph's transitions off the hops the step laws use and states
   an obligation law for each, and for the first state, from the vars'
@@ -937,7 +965,8 @@ separately in proof bundles.
 
 Review the semantic effect of the change, run the proof and solver certificate
 tests, and update the affected hashes in `docs/trusted-base.edn` in the same
-change. Do not update a hash merely to make the suite pass: the updated manifest
+change. A new namespace a trusted file requires is either pinned or
+listed under `:outside` with its reason; the test says which it is missing. Do not update a hash merely to make the suite pass: the updated manifest
 is the record that the trusted change was intentional.
 
 The kernel (`src/writ/kernel/`) is left out of CI's complexity limits. Its

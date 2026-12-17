@@ -1,4 +1,29 @@
 {:version 1
+ ;; writ's entry points: the trusted base is every writ namespace they load,
+ ;; stopping at the ones under :outside (docs/trusted-base.md)
+ :roots [writ.core writ.spec]
+ :outside {writ.lean.attrs "meta layer ported from Ansatz; the kernel checks what it produces"
+           writ.lean.clj-model.proof "proof producer; the kernel checks its terms"
+           writ.lean.clj-model.reasons "only words why a law was not kernel-checked"
+           writ.lean.clj-model.recursion "proof producer; the kernel checks its terms"
+           writ.lean.clj-model.split "proof producer; the kernel checks its terms"
+           writ.lean.config "meta layer; its deadline only ever stops a check"
+           writ.lean.core "meta layer ported from Ansatz; the kernel checks what it produces"
+           writ.lean.env "meta layer ported from Ansatz; the kernel checks what it produces"
+           writ.lean.export "export writer; the kernel admits the export again"
+           writ.lean.expr "meta layer ported from Ansatz; the kernel checks what it produces"
+           writ.lean.level "meta layer ported from Ansatz; the kernel checks what it produces"
+           writ.lean.name "meta layer ported from Ansatz; the kernel checks what it produces"
+           writ.lean.state "meta layer ported from Ansatz; the kernel checks what it produces"
+           writ.lean.surface.elaborate "elaborator; its statements are held to the conformance statement"
+           writ.lean.surface.ingest "elaborator; its statements are held to the conformance statement"
+           writ.reuse "lemma retrieval; every candidate still needs a checked proof"
+           writ.rng "random numbers for generated inputs; tests are separate evidence"
+           writ.solve.cdcl "certificate producer; writ.solve.cert checks its certificates"
+           writ.solve.search "certificate producer; writ.solve.cert checks its certificates"
+           writ.solve.simplex "certificate producer; writ.solve.cert checks its certificates"
+           writ.spec.model-search "model-check search; it only proposes R, which the certificate's laws check"
+           writ.work "step allowance; it only ever stops a search"}
  :files [
   {:path "resources/writ/kernel/init.ndjson.gz"
    :sha256 "06972661400db1a56ea7f6030134f5ff0351bfb9906a70e00ec385ed0a777d9f"
@@ -163,6 +188,8 @@
    :sha256 "feb3063ebc01b2a6b2b09b0a6faaa632c047ecdb84f9501eede90737627282bf"}
   {:path "src/writ/spec/behaviour_chain.clj"
    :sha256 "ee33e8b474a34ae482ed41f7e4ab40b271c5c483d7183715355981b62f6747dd"}
+  {:path "src/writ/spec/behaviour_env.clj"
+   :sha256 "1c26ca095c2fa04ce00c7b56bef5e70c4a520d258d46c007be900b43179f205a"}
   {:path "src/writ/spec/behaviour_explain.clj"
    :sha256 "b6ec4cdeab1a2dddb0140695288131e49950eeb3ba6236814e1df2ba766543be"}
   {:path "src/writ/spec/behaviour_graph.clj"
@@ -191,6 +218,10 @@
    :sha256 "1dc563f1b4146583b66884acb30c5e5cf61fb87d08dd4ef6e6e6dfe2ae373872"}
   {:path "src/writ/spec/effects.clj"
    :sha256 "98af6f29f5b53e9b2c996217b51b205b467e61da00d0d12bf0888ca7d9100c5d"}
+  {:path "src/writ/spec/env_graph.clj"
+   :sha256 "671a007dd12ed7a6be75fb387aefdc5f5b6599a2a1c869220098604ca6476a6b"}
+  {:path "src/writ/spec/env_run.clj"
+   :sha256 "7f6ccdc1390854fc81b27e2ac377dd91e4170bab3dbd5656234c30f1ccd22209"}
   {:path "src/writ/spec/event_basis.clj"
    :sha256 "1136e311afb5ab5e7d7016b39650bcd476b862fc216ba1209b410bd4115055ea"}
   {:path "src/writ/spec/fakes.clj"
@@ -221,6 +252,8 @@
    :sha256 "739097a67eea73d702bd0d76e52a78c82936fcb92bc29d501cf7fb7d708931f6"}
   {:path "src/writ/spec/model_states.clj"
    :sha256 "eb17d70f13b58a85a0a4a91da8b6451b6f61ff3c873c6dcde8cfba7121119e51"}
+  {:path "src/writ/spec/nondet.clj"
+   :sha256 "73c6e7f07819eed1c515af8a527779fdf187228a598cd65d7f9ca13f62712680"}
   {:path "src/writ/spec/obligations.clj"
    :sha256 "6f34fa0afede40309493c27e95ee04844df84b4b32e1cb8bf3fe138fb9f588de"}
   {:path "src/writ/spec/outcomes.clj"
@@ -235,6 +268,8 @@
    :sha256 "fad073f751cbe88344a9a902490e1841457eb3409618c107e90a4c422d67c110"}
   {:path "src/writ/spec/recorded.clj"
    :sha256 "eff7b3521d1bbb3fb35047be483a8b5471f9212867df7408d274ce08db36af34"}
+  {:path "src/writ/spec/recorded_vars.clj"
+   :sha256 "4782222df63cc832a0e86a70e380555e8fabbf6e5e2a63126a92534858dde967"}
   {:path "src/writ/spec/report.clj"
    :sha256 "74c3a8dd3909eaa3765fe00078bef9eaafd8bb7c76e5a1e71987c42ffad0990d"}
   {:path "src/writ/spec/returns.clj"
@@ -259,6 +294,8 @@
    :sha256 "6cc4322b956c2fdc638b692f26b959cc4bc49d81a3f9a9930cb578ad5e34deee"}
   {:path "src/writ/termination.clj"
    :sha256 "bf2b984c6c2d367aa1a3dcd830403813d475f20c6e28c86c015e4010f19dc961"}
+  {:path "src/writ/trace.clj"
+   :sha256 "3b80350002e034341639107333d775d06fbc5b5725a0a79b857cce1186989bbd"}
   {:path "src/writ/types.clj"
    :sha256 "c54f586631b1696f185d2affd3f9d9ae93823944bc37a978314a1591a8b39733"}
   {:path "src/writ/uses.clj"
