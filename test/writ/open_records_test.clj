@@ -345,7 +345,8 @@
       (is (some #(some has? (vals %)) (other-keys-sample '(Map Int {:a Int}) {})))
       (is (some #(some has? %) (other-keys-sample '(Tuple Int {:a Int}) {})))
       (is (some has? (other-keys-sample '(Opt {:a Int}) {})))
-      (is (some has? (other-keys-sample '(Or Int {:a Int}) {}))))
+      (is (some has? (other-keys-sample '(Or Int {:a Int}) {})))
+      (is (some #(has? (% 1)) (other-keys-sample '(-> Int {:a Int}) {})) "a fn's results"))
     (testing "inside a refinement, at its top and deeper"
       (let [os (other-keys-sample 'Outer tenv)]
         (is (some has? os))

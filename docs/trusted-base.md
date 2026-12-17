@@ -1114,8 +1114,8 @@ entry, and `:require` is judged on writ's status alone. What a
   three, at any depth of the value (`writ.spec.gen/with-other-keys`): a
   record's fields, the elements of a Vec, List, Set or Tuple, a Map's keys
   and values, an Opt's or an Or's value, a data value's fields, and a
-  refinement's value, a record-type's included, and the records inside it.
-  The key is most often `:writ.spec/other`, else a keyword, a string or an
+  refinement's value, a record-type's included, and the records inside it,
+  and the records a drawn fn returns. The key is most often `:writ.spec/other`, else a keyword, a string or an
   integer, never one the record names; its value is any value
   (`writ.spec.gen/any-value`), as the kernel's open record has any value
   among its others: a NaN often, the infinities, nil, booleans, the empty

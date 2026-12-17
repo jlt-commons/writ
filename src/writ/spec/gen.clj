@@ -592,9 +592,13 @@
   values (`*other-keys*`), each record in one now and then holds a key it
   does not name, at any depth."
   [t tenv]
-  (if *other-keys*
-    (with-other-keys t tenv (binding [*other-keys* false] (type->gen* t tenv)))
-    (type->gen* t tenv)))
+  (let [t* (plain t)]
+    (cond
+      ;; a fn's results are drawn as a law's values are, so a record it
+      ;; returns holds other keys now and then too
+      (and *other-keys* (seq? t*) (= '-> (first t*))) (fn-gen (type->gen (last t*) tenv))
+      *other-keys* (with-other-keys t tenv (binding [*other-keys* false] (type->gen* t tenv)))
+      :else (type->gen* t tenv))))
 
 (defn- type->gen*
   [t tenv]
