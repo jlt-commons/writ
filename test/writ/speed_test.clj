@@ -174,15 +174,19 @@
     (is (re-find #"\{:build f\}" (str msg)))))
 
 (deftest a-refinement-that-starved-fails-its-next-draw-at-once
-  (let [g (remembering-starved (filtered #(= 7 %) clojure.test.check.generators/large-integer (such-that-opts 'Zero)))
+  ;; "at once" is counted, not timed: the second draw asks the filter nothing
+  (let [asked (atom 0)
+        g (remembering-starved (filtered #(do (swap! asked inc) (= 7 %))
+                                         clojure.test.check.generators/large-integer (such-that-opts 'Zero)))
         draw! #(try (clojure.test.check.generators/generate g 30 %) nil
                     (catch Exception e (ex-message e)))
         first-msg (some draw! (range 2000))
-        t0 (System/currentTimeMillis)
+        before @asked
         again (draw! 5000)]
     (is first-msg)
+    (is (pos? before))
     (is (= first-msg again))
-    (is (< (- (System/currentTimeMillis) t0) 100))))
+    (is (= before @asked) "the filter is not asked again")))
 
 (deftest a-filtered-value-is-never-drawn-past-the-largest-size
   (let [g (filtered #(> (count %) 150) (clojure.test.check.generators/vector clojure.test.check.generators/nat)

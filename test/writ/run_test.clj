@@ -94,17 +94,29 @@
     (is (= [:failed {:error :no-orders}] (run/run 'writ.spec-demo.profile-page nil {:user-id 2})))
     (is (= [:failed {:error :no-user}] (run/run 'writ.spec-demo.profile-page nil {:user-id 3})))))
 
+(def branches
+  "all-runs-its-branches-at-once's rendezvous: a promise each branch delivers on starting."
+  (atom nil))
+
+(defn meet
+  "Branch k has started; whether the other one starts while k waits for it. Branches run one
+  after the other never meet, and the wait gives up rather than hang."
+  [k]
+  (let [ps @branches]
+    (deliver (ps k) true)
+    (deref (ps ({:a :b :b :a} k)) 30000 false)))
+
 (deftest all-runs-its-branches-at-once
+  ;; each branch waits for the other to start, so they meet only if they overlap; no clock read
+  (reset! branches {:a (promise) :b (promise)})
   (let [s (load-spec '[(defn start [x] [:ok x])
-                       (defn a [x] (Thread/sleep 50) [:ok :a])
-                       (defn b [x] (Thread/sleep 50) [:ok :b])
+                       (defn a [x] [:ok (if (writ.run-test/meet :a) :a :a-alone)])
+                       (defn b [x] [:ok (if (writ.run-test/meet :b) :b :b-alone)])
                        (defn done [v] [:ok v])]
                      '(spec T {:in {:x Int} :out {:fin Any}})
                      '(graph start {:ok (all a b)} (join a b) {:ok done} done {:ok :fin}))
-        t0 (System/currentTimeMillis)
         r (run/run (target-of s) nil 1)]
-    (is (= [:fin [:a :b]] r))
-    (is (< (- (System/currentTimeMillis) t0) 95) "the branches overlap")))
+    (is (= [:fin [:a :b]] r) "the branches overlap")))
 
 (deftest a-join-may-give-its-own-combination
   (let [s (load-spec '[(defn start [x] [:ok x])
@@ -118,13 +130,21 @@
     (is (= [:fin [:a :b]] (run/run (target-of s) nil 1)))
     (is (= [:half [:a :b]] (run/run (target-of s) nil -1)))))
 
+(def held
+  "A gate the slow step of a race waits at until the run is over, so the fast one wins
+  however the threads are scheduled; the wait gives up rather than hang."
+  (atom nil))
+
+(defn wait-held [] (deref @held 30000 nil))
+
 (deftest any-goes-on-from-the-first-to-finish
+  (reset! held (promise))
   (let [s (load-spec '[(defn start [x] [:ok x])
-                       (defn slow [x] (Thread/sleep 200) [:ok :slow])
+                       (defn slow [x] (writ.run-test/wait-held) [:ok :slow])
                        (defn fast [x] [:ok :fast])]
                      '(spec T {:in {:x Int} :out {:fin Any}})
                      '(graph start {:ok (any slow fast)} slow {:ok :fin} fast {:ok :fin}))
-        r (run/run (target-of s) nil 1)]
+        r (try (run/run (target-of s) nil 1) (finally (deliver @held true)))]
     (is (= [:fin :fast] r))
     (is (= '[{:step start} {:step start :outcome :ok}
              {:par [[{:step slow}] [{:step fast}]]}
