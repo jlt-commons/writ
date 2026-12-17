@@ -111,6 +111,18 @@
         (is (tc/def-eq? t (c "ksB") (lit 7)))
         (is (not (tc/def-eq? t ks-g-a (ap (c "ksG") (lit 7)))))))))
 
+(deftest large-terms-differing-deep-inside-are-not-def-eq
+  ;; substitution and equality cache only past their first composite nodes; a term that big,
+  ;; beta-reduced, is still compared to its last leaf
+  (let [_ @init/env
+        env @gadget-env
+        tower (fn [x] (reduce (fn [t _] (ap (c "ksG") (ap (c "ksG") t))) x (range 40)))
+        f (lam "x" nat (tower (b 0)))]
+    (is (def-eq? env (ap f (lit 0)) (tower (lit 0))))
+    (is (not (def-eq? env (ap f (lit 0)) (tower (lit 1)))))
+    (is (def-eq? env (ap f (c "ksB")) (tower (lit 7))) "iota under the tower")
+    (is (not (def-eq? env (ap f (c "ksA")) (tower (lit 7)))) "ksA stays stuck under the tower")))
+
 ;; --- #14631: a projection names the structure of its argument's type -----------------------
 
 (def ^:private pair (ap (c "Prod.mk" [l0 l0]) nat nat (lit 1) (lit 2)))
