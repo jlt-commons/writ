@@ -223,7 +223,12 @@
   the checked theorems go to a kernel evidence file next to the bundle
   (<bundle>.kernel.edn), which the bundle names by its sha256, for
   writ.bundle/verify to check again. It changes no law's :status (a tested
-  law the kernel checks is still :tested) and nothing :require asks."
+  law the kernel checks is still :tested) and nothing :require asks.
+  :synthesize (true, or {:frames n}) searches a behaviour spec for a
+  strengthening of each invariant not inductive on its own and a rank for
+  each temporal property without one (writ.spec.synthesis), and checks the
+  spec with what it finds as if the spec gave it; each summary's
+  :synthesized says what was found."
   ([spec-ns] (check spec-ns {}))
   ([spec-ns opts]
    ;; the check's searches are kept in a scope of its own, dropped when it returns
@@ -1131,6 +1136,15 @@
                                           :writ.spec/explain (:explain opts)))
          :timings (timings)))
 
+(defn- with-synthesis
+  "State st, when opts ask (:synthesize), with its behaviour spec as the searches for a
+  strengthening of each invariant and a rank of each unranked property make it
+  (writ.spec.synthesis, loaded only then): what they find, the laws then prove."
+  [{:keys [opts e spec-ns timed] :as st}]
+  (if (and (:synthesize opts) (:behaviour-graph e))
+    (assoc st :e (timed :synthesis #((requiring-resolve 'writ.spec.synthesis/with-found) spec-ns e opts)))
+    st))
+
 (defn- check*
   [spec-ns opts]
   (check-opts! opts)
@@ -1138,6 +1152,7 @@
     (if (or (not (:ok (:static st))) (seq (:ambiguous st)))
       (static-failure-report st)
       (let [st (-> st
+                   with-synthesis
                    with-check-env
                    with-law-results
                    with-proof-run

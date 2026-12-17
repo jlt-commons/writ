@@ -129,20 +129,27 @@
     (when-let [xs (finite-values spec-ns e base)]
       (if (true? pred) xs (filter (brun/pred-fn (symbol spec-ns) (list 'fn [var] pred)) xs)))))
 
+(defn- subsets
+  "Every subset of xs, as sets, the smaller first; nil past max-inputs of them."
+  [xs]
+  (when (< (count xs) 10)
+    (sort-by count (reduce (fn [acc x] (concat acc (map #(conj % x) acc))) [#{}] xs))))
+
 (defn- form-values
-  "Every value of the type form t, (Or ..), (Opt T) or (Tuple ..), or nil."
+  "Every value of the type form t, (Or ..), (Opt T), (Tuple ..) or (Set T), or nil."
   [spec-ns e t]
   (let [parts (map #(finite-values spec-ns e %) (rest t))]
     (case (first t)
       Or (when (every? some? parts) (distinct (apply concat parts)))
       Opt (some->> (first parts) (cons nil))
       Tuple (cross parts)
+      Set (some-> (first parts) subsets)
       nil)))
 
 (defn finite-values
   "Every value of type t of spec e (of spec-ns), when t is finite and small: a literal, (Or ..), Bool,
-  (Opt T), a (Tuple ..), a map type of such fields, a refinement of one (its predicate
-  held); nil when it is not."
+  (Opt T), a (Tuple ..), a (Set T) of a T of fewer than ten values, a map type of such
+  fields, a refinement of one (its predicate held); nil when it is not."
   [spec-ns e t]
   (let [r (cond
             (or (keyword? t) (string? t) (integer? t) (boolean? t) (nil? t)) [t]
