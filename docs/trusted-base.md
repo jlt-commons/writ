@@ -185,7 +185,8 @@ The manifest covers these parts of an end-to-end code claim:
   `writ.spec.model-check` instead. For the model check the search
   (`writ.spec.model-search` over `writ.spec.state-search`) is untrusted,
   like proof search: it only proposes R, the states it reached per
-  position. It tells states apart by `state-key`, which keeps what `=`
+  position. (`writ.spec.model-search` is pinned all the same, as the
+  liveness search runs its moves; see below.) It tells states apart by `state-key`, which keeps what `=`
   forgets (a vector from a list, 1 from 1.0, a sorted map from a hash map)
   but not the iteration order of an unsorted map or set, the same states
   the certificate's `=` membership test (`writ.spec.model-states`) sees. `writ.spec.state-search` queues the states a state's moves reach first
@@ -242,8 +243,8 @@ The manifest covers these parts of an end-to-end code claim:
   by `writ.spec.liveness-forms` (with the `fair` and `temporal` macros in
   `writ.spec`, the `:fair` key of an `on` event, and their registry keys in
   `writ.spec.surface`). `writ.spec.liveness` searches every state a spec's
-  fair behaviours reach from an input (`writ.spec.behaviour-run/env-moves`,
-  now public, unchanged otherwise) for a fair lasso that breaks a property,
+  fair behaviours reach from an input (`writ.spec.model-search/moves-of`)
+  for a fair lasso that breaks a property,
   TLA+'s semantics as Quint's `Temporal.lean` gives it: a search that missed
   a successor, or judged fairness wrong, would let a broken property pass as
   tested. A search past its state bound passes a law only as tested, and
@@ -370,6 +371,32 @@ The manifest covers these parts of an end-to-end code claim:
   states, so of two actions from one state to the same next state only
   one was a move there, and a fairness on the other was judged never
   taken.
+  Steps at once and nested specs (writ-c7d.28, writ-c7d.24):
+  `writ.spec.model-search/moves-of` interleaves an `all`'s branches (a
+  state the branch that moved last with where the others are, `:par`),
+  takes an `any`'s steps each as the winner, and a nested spec as its
+  interface allows (every value of a finite `:out` shape). It is now
+  pinned: `writ.spec.liveness` searches every spec through it (no longer
+  through `behaviour-run/env-moves`), so a successor it missed would pass a
+  broken property as tested, as for `writ.spec.state-search`. A move's
+  label is the step whose outcome is its first position (inside a fork the
+  branch that moved); labelled by the node's step, a fair branch's move was
+  judged never taken. The model check's certificate states the fork's, the
+  branches' and the join's transitions as the induction has them
+  (`behaviour-induction/interleaving-unstated` keeps a fork whose branches
+  update the vars, and a nested spec with vars, unstated), R holding each
+  value once per position; a nested spec's law ranges over its interface's
+  values (`obligation-prop`'s `:binder-values`) and `:relies` on its check;
+  a violation reached through a nested interface is `:violated` only when
+  the nested spec's own runs make each such move
+  (`model-check/interface-only`). `writ.spec.liveness-par` (pinned) states
+  an `all` for a rank: positions where every branch is, their values a
+  vector typed by the Tuple of the branches', a rank the sum of theirs,
+  and each branch's step from each position; an obligation it left out,
+  or a position it missed, would let a property be proved that an
+  interleaving breaks. `writ.spec.liveness-rank` puts them in place of the
+  branches' steps, the fork and the join, and states a nested spec's
+  transition over its interface's values, refusing it as the fair action.
   `writ.spec.liveness-rank` hands action properties to it, and takes a
   search law that failed by throwing (no counterexample, an `:error`) as
   no verdict: it reported such a law as a property broken by a lasso it
