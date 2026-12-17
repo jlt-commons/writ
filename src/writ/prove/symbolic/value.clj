@@ -576,6 +576,11 @@
       (= 'Bool ty) {:bool (uf-at st b path :pred args)}
       (contains? '#{Keyword String Char Symbol} ty)
       {:const (uf-at st b path :fn args) :ctype ('{Keyword :keyword String :string Char :char Symbol :symbol} ty)}
+      ;; a choice of literals of one kind: one of them, as a variable of it is
+      (and (seq? ty) (= 'Or (first ty)) (next ty) (some (fn [p] (every? p (rest ty))) [integer? keyword? string?]))
+      (let [x (uf-at st b path :fn args) ls (rest ty)]
+        (swap! st update :defs conj (into [:or] (for [l ls] [:= x (if (integer? l) l (code! st l))])))
+        (if (integer? (first ls)) {:int x} {:const x :ctype (ctype-of (first ls))}))
       (and (record-type? ty) (seq ty))
       (record-template st b path ty args)
       :else (seq-template st b path ty args))))
@@ -669,7 +674,8 @@
         (let [v (template st base [:el] et (conj (vec (:args base)) j))]
           (swap! st #(-> % (assoc-in [:base-reads k] v)
                          (cond-> (<= (:gen % 0) max-gen)
-                           (update-in [:ground (:id base) (:args base)] (fnil conj []) {:int j}))))
+                           (-> (update-in [:ground (:id base) (:args base)] (fnil conj []) {:int j})
+                               (update-in [:ground ::index []] (fnil conj []) {:int j})))))
           v))))
 
 (defn seq-slice-has
@@ -771,13 +777,42 @@
         (:seqv x) (view-of x :vals)
         :else nil))
 
+(def index-base
+  "The base a range's keys are read at: every index any vector of unknown length is
+  read at, every key a range's quantifier is instantiated or fails at, and every
+  integer its body compares that key with (Bradley, Manna and Sipma's index set)."
+  {:id ::index :args []})
+
+(defn range-view
+  "The integers from term l up to term h, as a view: (every? f (range l h)) and (some f
+  (range l h)) quantify over them as over a vector's indices."
+  [l h]
+  {:view {:src {:range [l h]} :proj :vals :steps []}})
+
+(defn note-index!
+  "Integer term t, read as an index: a key of index-base, where a range's quantified
+  facts are instantiated."
+  [st t]
+  (swap! st (fn [s] (cond-> s
+                      (<= (:gen s 0) max-gen)
+                      (update-in [:ground (:id index-base) (:args index-base)] (fnil conj []) {:int t})))))
+
+(defn note-compare!
+  "Integer terms a and b compared: when one is a range quantifier's key, the other is an
+  index its facts are instantiated at, as an index guard's term is."
+  [st a b]
+  (let [ks (:range-keys @st)]
+    (when (seq ks)
+      (cond (contains? ks a) (note-index! st b)
+            (contains? ks b) (note-index! st a)))))
+
 (defn view-base
   "The base a view's keys are keys of, and their type."
   [v]
   (let [src (:src (:view v))]
-    (if (:amap src)
-      [(:base (:amap src)) (:kt (:amap src))]
-      [(:base (:seqv src)) 'Int])))
+    (cond (:amap src) [(:base (:amap src)) (:kt (:amap src))]
+          (:range src) [index-base 'Int]
+          :else [(:base (:seqv src)) 'Int])))
 
 (defn witness-key
   "A fresh key of type kt."
@@ -1114,18 +1149,21 @@
   (if (integer? t) [:* t x] [:ite (nth t 1) (scale-ite (nth t 2) x) (scale-ite (nth t 3) x)]))
 
 (defn fold
-  "An integer term with its literal parts computed: [:+ 1 2] is 3."
+  "An integer term with its literal parts computed: [:+ 1 2] is 3, and [:+ 0 x] is x, so
+  that one index read twice is one key."
   [t]
   (step!)
   (if (vector? t)
     (let [[op & xs] t
           xs (map #(if (keyword? %) % (fold %)) xs)]
-      (if (and (contains? #{:+ :- :* :neg :quot :mod :abs :max :min} op) (every? integer? xs))
+      (cond
+        (and (contains? #{:+ :- :* :neg :quot :mod :abs :max :min} op) (every? integer? xs))
         (case op
           :+ (apply + xs) :- (apply - xs) :* (apply * xs) :neg (- (first xs))
           :quot (quot (first xs) (second xs)) :mod (mod (first xs) (second xs))
           :abs (abs (first xs)) :max (apply max xs) :min (apply min xs))
-        (into [op] xs)))
+        (and (= :+ op) (= 1 (count (remove #{0} xs)))) (first (remove #{0} xs))
+        :else (into [op] xs)))
     t))
 
 (defn concrete

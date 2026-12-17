@@ -50,6 +50,74 @@
       (cons 'and (map #(bind-item x e %) (rest body)))
       (list 'clojure.core/let [x (list 'quote e)] body))))
 
+(defn- range-of
+  "[bindings hi] of a collection form that is (range hi), (range 0 hi) or (range k hi), k an
+  integer literal, maybe the body of a fn literal applied to arguments, ((fn [s _] (range
+  ..)) in {}), its parameters bound to them; [bindings k hi].  Else nil.  Every element of
+  such a range is an integer from k up to below hi, and each such integer is one."
+  [c]
+  (let [r? (fn [f] (and (op? f "range") (<= 2 (count f) 3)
+                        (or (= 2 (count f)) (integer? (second f)))))
+        parts (fn [binds f] (if (= 2 (count f)) [binds 0 (second f)] [binds (second f) (nth f 2)]))]
+    (cond
+      (r? c) (parts [] c)
+      (and (seq? c) (seq? (first c)) (contains? #{"fn" "fn*"} (name (ffirst c)))
+           (= 3 (count (first c))) (vector? (second (first c)))
+           (every? symbol? (second (first c))) (= (count (second (first c))) (count (rest c)))
+           (r? (nth (first c) 2)))
+      (parts (vec (interleave (second (first c)) (rest c))) (nth (first c) 2)))))
+
+(defn- range-every
+  "[x body binds lo hi] of (every? (fn [x] body) c), c a range-of form; else nil."
+  [p]
+  (when (and (op? p "every?") (= 3 (count p)))
+    (let [[_ f c] p]
+      (when (and (seq? f) (contains? #{"fn" "fn*"} (name (first f))) (= 3 (count f))
+                 (vector? (second f)) (= 1 (count (second f))) (symbol? (first (second f))))
+        (when-let [[binds lo hi] (range-of c)]
+          [(first (second f)) (nth f 2) binds lo hi])))))
+
+(defn- free-in? [x form] (boolean (some #{x} (tree-seq coll? seq form))))
+
+(defn intro-ranges
+  "Law p with each every? over an integer range in its goal, after its foralls and `=>`s,
+  taken as a forall over an Int with the range's bounds as a hypothesis:
+
+    (=> h (every? (fn [x] b) (range lo hi)))  as  (forall [x Int] (=> h (=> (<= lo x hi-1) b)))
+
+  universal introduction, the forall moved out past h and past a let (x is renamed apart
+  from every name of the law).  Each element of the range is such an Int, and each such Int an element."
+  [law]
+  (letfn [(fresh [x]
+            (first (remove #(free-in? % law) (map #(symbol (str x "_" %)) (range)))))
+          (intro [p]
+            (cond
+              (op? p "forall") (let [[_ b body] p
+                                     [bs g] (intro body)]
+                                 [(into [b] bs) g])
+              (op? p "=>") (let [[bs g] (intro (nth p 2))]
+                             [bs (list '=> (nth p 1) g)])
+              ;; out past a let too: the forall's variable is fresh, so no binding
+              ;; of the let names it
+              (and (op? p "let") (= 3 (count p)) (vector? (second p)))
+              (let [[bs g] (intro (nth p 2))
+                    ;; the let over each side of an `=>`, which the goal takes apart
+                    under (fn under [g] (if (op? g "=>")
+                                          (list '=> (list (first p) (second p) (nth g 1)) (under (nth g 2)))
+                                          (list (first p) (second p) g)))]
+                [bs (under g)])
+              (range-every p)
+              (let [[x body binds lo hi] (range-every p)
+                    y (fresh x)
+                    body (list 'clojure.core/let [x y] body)
+                    in (list 'clojure.core/let binds (list 'clojure.core/and (list 'clojure.core/<= lo y)
+                                                           (list 'clojure.core/< y hi)))
+                    [bs g] (intro body)]
+                [(into [[y 'Int]] bs) (list '=> in g)])
+              :else [[] p]))]
+    (let [[bs g] (intro law)]
+      (reduce (fn [acc b] (list 'forall b acc)) g (reverse bs)))))
+
 (defn goal
   "{:hyps [term] :goals [term]} for a law body: `=>` adds its hypothesis,
   `and` asks for each part, an every? over a literal collection for each
