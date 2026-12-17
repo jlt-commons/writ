@@ -181,6 +181,33 @@
 
 (defn with-values? [a] (boolean (or (:with a) (some with-values? (:or a)))))
 
+(defn- transition-reasons
+  "Why transitions ts cannot be followed by a rank whose helpful action is A: one marked
+  unstated, a fork's under a ◇□[A]_v premise, a nested spec's whose shape is no finite
+  type or that A takes, an event's."
+  [e A ts]
+  (concat
+    (keep :unstated ts)
+    (when (and (:ok A) (some #(contains? #{:par-enter :par-move} (:kind %)) ts))
+      ["a fork's interleavings under a ◇□[A]_v premise are not stated"])
+    (for [tr ts :when (= :nested (:kind tr))
+          why [(when (nil? (ms/nested-values (:from tr) (:o tr)))
+                 (str "`" (:from tr) "` is a nested spec whose :out gives " (:o tr) " a shape that is no finite type"))
+               (when (and (:action A) (lv/takes? (:action A) (label-of tr)))
+                 (str "the fair action takes `" (:from tr) "`, a nested spec, whose runs its interface does not "
+                      "say end: no rank can rest on it"))]
+          :when why]
+      why)
+    (keep #(when (= :env (:kind %)) (benv/transition-unstated e %)) ts)))
+
+(defn- untyped
+  "Why position pos has no type its values range over."
+  [pos]
+  (cond (keyword? pos) (str "the outcome " pos " has no type in :out to range over")
+        (par/par? pos) (str "a step of " (:id pos) " has no type its values range over"
+                            " (give it an ann of one parameter)")
+        :else (str "step `" pos "` has no type its values range over (give it an ann of one parameter)")))
+
 (defn unstated
   "Why ctx's spec's ranking proof of p cannot be stated, given the helpful action A."
   [{:keys [e] :as ctx} p A ps ts]
@@ -193,20 +220,8 @@
              (when (seq (:behaviour-vars e)) ["a spec with vars: events and steps over vars are not transitions here"])
              (for [x [(:p f) (:q f) (:within p)] :when (and x (enabled-in? x))]
                "(enabled a) in a ranked property's predicates is not stated over the code")
-             (for [tr ts :when (:unstated tr)] (:unstated tr))
-             (when (and (:ok A) (some #(contains? #{:par-enter :par-move} (:kind %)) ts))
-               ["a fork's interleavings under a ◇□[A]_v premise are not stated"])
-             (for [tr ts :when (and (= :nested (:kind tr)) (nil? (ms/nested-values (:from tr) (:o tr))))]
-               (str "`" (:from tr) "` is a nested spec whose :out gives " (:o tr) " a shape that is no finite type"))
-             (for [tr ts :when (and (= :nested (:kind tr)) (:action A) (lv/takes? (:action A) (label-of tr)))]
-               (str "the fair action takes `" (:from tr) "`, a nested spec, whose runs its interface does not "
-                    "say end: no rank can rest on it"))
-             (for [tr ts :when (= :env (:kind tr)) :let [why (benv/transition-unstated e tr)] :when why] why)
-             (for [pos ps :when (nil? (carrier ctx pos))]
-               (cond (keyword? pos) (str "the outcome " pos " has no type in :out to range over")
-                     (par/par? pos) (str "a step of " (:id pos) " has no type its values range over"
-                                         " (give it an ann of one parameter)")
-                     :else (str "step `" pos "` has no type its values range over (give it an ann of one parameter)"))))))))
+             (transition-reasons e A ts)
+             (map untyped (filter #(nil? (carrier ctx %)) ps)))))))
 
 (defn obligation
   "The law of p's obligation id, over the values at position pos."

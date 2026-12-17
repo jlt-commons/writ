@@ -96,37 +96,52 @@
       (vec (for [k by-member] (list 'clojure.core/nth vform k)))
       (list 'clojure.core/nth vform (nth by-member (first (keep-indexed (fn [i x] (when (not= :ok x) i)) os-m)))))))
 
+(defn- enter-transitions
+  "The transitions into fork f: its step's outcome to its first position, each branch
+  taken as the one that moved last."
+  [f]
+  (for [at (range (count (:bs f)))
+        :let [to (position f (:bs f) at)]]
+    {:kind :par-enter :fork f :from (:from f) :o (:o f) :to to
+     :id (str (:from f) ":" (name (:o f)) "->" (:id to))}))
+
+(defn- join-outcome
+  "The outcome join j of e gives once the branches are at it, cs ([member outcome] each,
+  in the fork's order), by the members' order."
+  [e f cs]
+  (let [by (into {} (map (juxt first identity) cs))]
+    (bgraph/combined e (:j f) (mapv #(second (get by %)) (get-in e [:behaviour-joins (:j f) :members])))))
+
+(defn- move
+  "The transition of branch k of fork position pos, at step s, by its outcome o to nxt: to
+  the next position, or, the last to reach the join, on along the join's edge; nil when
+  the join's combination gives no outcome (the run stops there)."
+  [{:keys [e graph f]} pos k s [o nxt]]
+  (let [cs (assoc (:cs pos) k (if (= (:j f) nxt) [s o] nxt))
+        base {:kind :par-move :fork f :from pos :k k :step s :o o :cs cs
+              :id (str (:id pos) "." s ":" (name o))}]
+    (if-not (every? vector? cs)
+      (assoc base :to (position f cs k))
+      (when-let [jo (join-outcome e f cs)]
+        (let [t (get-in graph [(:j f) jo])]
+          (cond-> (assoc base :to t :joined jo :os (mapv second cs))
+            (bgraph/fork? t) (assoc :unstated (str "the join " (:j f) " goes on to steps at once"))))))))
+
 (defn transitions
   "The transitions of e's `all` forks, each {:id :from :to :kind :par-enter|:par-move ..}: the
   fork's step's outcome into it, and each branch's step's outcome from each of its
   positions; :unstated why where a join goes on to steps at once."
   [e]
   (let [graph (into {} (:behaviour-graph e))]
-    (vec
-      (for [f (forks e)
-            tr (concat
-                 (for [at (range (count (:bs f)))]
-                   {:kind :par-enter :fork f :from (:from f) :o (:o f) :to (position f (:bs f) at)
-                    :id (str (:from f) ":" (name (:o f)) "->" (:id (position f (:bs f) at)))})
-                 (for [pos (positions-of f)
-                       k (range (count (:cs pos)))
-                       :let [s (nth (:cs pos) k)]
-                       :when (symbol? s)
-                       [o' nxt] (sort-by (comp str key) (get graph s))
-                       :let [cs (assoc (:cs pos) k (if (= (:j f) nxt) [s o'] nxt))
-                             done? (every? vector? cs)
-                             jo (when done? (bgraph/combined e (:j f) (mapv second (map #(get (into {} (map vector (map first cs) cs)) %)
-                                                                                        (get-in e [:behaviour-joins (:j f) :members])))))
-                             t (when done? (get-in graph [(:j f) jo]))]]
-                   (cond-> {:kind :par-move :fork f :from pos :k k :step s :o o' :cs cs
-                            :id (str (:id pos) "." s ":" (name o'))}
-                     (not done?) (assoc :to (position f cs k))
-                     done? (assoc :to t :joined jo :os (mapv second cs))
-                     (and done? (nil? jo)) (assoc :to nil :stuck true)
-                     (bgraph/fork? t) (assoc :unstated (str "the join " (:j f) " goes on to steps at once")))))
-            ;; a join whose combination gives no outcome: the run stops there, no transition
-            :when (not (:stuck tr))]
-        tr))))
+    (vec (for [f (forks e)
+               tr (concat (enter-transitions f)
+                          (for [pos (positions-of f)
+                                [k s] (map-indexed vector (:cs pos))
+                                :when (symbol? s)
+                                edge (sort-by (comp str key) (get graph s))]
+                            (move {:e e :graph graph :f f} pos k s edge)))
+               :when tr]
+           tr))))
 
 (defn run-form
   "Fork transition tr from the value `in` reaches a state arrival holds of, every way
@@ -153,24 +168,35 @@
   (let [ts (map #(if (symbol? %) (carrier-of %) 'Any) (:cs pos))]
     (when (every? some? ts) (cons 'Tuple ts))))
 
+(defn- branch-steps-of [pos] (keep-indexed (fn [i c] (when (symbol? c) [i c])) (:cs pos)))
+
+(defn- all-of
+  "The conjunction of tests ts, true for none."
+  [ts]
+  (let [ts (remove true? ts)]
+    (cond (some false? ts) false
+          (empty? ts) true
+          (= 1 (count ts)) (first ts)
+          :else (cons 'and ts))))
+
+(defn- at-fork
+  "Part k of a property's shape, f, at fork position pos of value x."
+  [{:keys [spec-ns]} fs carrier-of k f pos x]
+  (let [nth-of #(list 'clojure.core/nth x %)]
+    (case k
+      (:P :Q :R) (f (focus-step (fork-of-pos fs pos) pos) (nth-of (:at pos)))
+      :T (let [t (carrier carrier-of pos)]
+           (if (or (nil? t) (iface/any?* t)) true (iface/shape-test spec-ns t x)))
+      (:J :nat) (all-of (for [[i s] (branch-steps-of pos)] (f s (nth-of i))))
+      :m (list* 'clojure.core/+ 0 (for [[i s] (branch-steps-of pos)] (f s (nth-of i)))))))
+
 (defn lift
   "The property's parts sh (writ.spec.liveness-rank/shape) over fork positions as well: P,
   Q and R read the branch that moved last; T is the Tuple type; J holds of every branch;
   the rank is the sum of the branches' (and a natural number when each is)."
-  [{:keys [spec-ns]} fs carrier-of sh]
-  (let [lifted (fn [k f]
-                 (fn [pos x]
-                   (if-not (par? pos)
-                     (f pos x)
-                     (let [steps (keep-indexed (fn [i c] (when (symbol? c) [i c])) (:cs pos))]
-                       (case k
-                         (:P :Q :R) (f (focus-step (fork-of-pos fs pos) pos) (list 'clojure.core/nth x (:at pos)))
-                         :T (let [t (carrier carrier-of pos)]
-                              (if (or (nil? t) (iface/any?* t)) true (iface/shape-test spec-ns t x)))
-                         (:J :nat) (let [ts (remove true? (for [[i s] steps] (f s (list 'clojure.core/nth x i))))]
-                                     (cond (some false? ts) false
-                                           (empty? ts) true
-                                           (= 1 (count ts)) (first ts)
-                                           :else (cons 'and ts)))
-                         :m (cons 'clojure.core/+ (cons 0 (for [[i s] steps] (f s (list 'clojure.core/nth x i))))))))))]
-    (reduce (fn [sh k] (if (contains? sh k) (update sh k #(lifted k %)) sh)) sh [:P :Q :R :T :J :m :nat])))
+  [ctx fs carrier-of sh]
+  (reduce (fn [sh k]
+            (if (contains? sh k)
+              (update sh k (fn [f] (fn [pos x] (if (par? pos) (at-fork ctx fs carrier-of k f pos x) (f pos x)))))
+              sh))
+          sh [:P :Q :R :T :J :m :nat]))
