@@ -11,6 +11,7 @@
             [writ.spec.liveness :as lv]
             [writ.spec.liveness-forms :as forms]
             [writ.spec.model-check :as mc]
+            [writ.spec.model-search :as ms]
             [writ.trace :as trace]
             writ.spec-demo.action-tally
             writ.spec-demo.action-tally-spec
@@ -108,6 +109,15 @@
           (is (= :holds (:verdict r)))
           (is (= :model-check (:shared r)))))
       (finally (alter-var-root v (constantly f))))))
+
+(deftest a-check-searches-its-model-once
+  ;; regression (writ-c7d.63): the search was keyed on the target's fns as they are, and a
+  ;; check wraps them anew in each phase (instrument), so it searched about four times
+  (let [n (atom 0)
+        explore ms/explore]
+    (with-redefs [ms/explore (fn [& a] (swap! n inc) (apply explore a))]
+      (check tally-mc))
+    (is (= 1 @n))))
 
 (deftest every-move-of-the-model-check's-search-is-a-move
   ;; regression: action-live-model read the graph's :edges, one per pair of states, so of

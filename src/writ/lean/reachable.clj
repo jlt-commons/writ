@@ -108,6 +108,19 @@
       (Not (Writ.RTS.Invariant ρ σ l sys p))
       (exact (fn [h :- (Writ.RTS.Invariant ρ σ l sys p)] (hs (h th s hr)))))])
 
+(def certificate-library-forms
+  "A model check's certificate's lemmas: P of every block i < n, from a proof of each
+  (`certificate!`)."
+  '[(a/theorem Writ.MC.forall_lt_zero [P :- (=> Nat Prop)] (forall [i :- Nat] (=> (< i 0) (P i)))
+      (intro i h) (exact (absurd h (Nat.not_lt_zero i))))
+    (a/theorem Writ.MC.forall_lt_succ
+      [P :- (=> Nat Prop), n :- Nat, h :- (forall [i :- Nat] (=> (< i n) (P i))), hn :- (P n)]
+      (forall [i :- Nat] (=> (< i (+ n 1)) (P i)))
+      (intro i hi)
+      (exact (Or.elim (Nat.lt_or_eq_of_le (Nat.le_of_lt_succ hi))
+                      (fn [hl :- (< i n)] (h i hl))
+                      (fn [he :- (= Nat i n)] (Eq.mpr (congrArg P he) hn)))))])
+
 (def ^:private lean-ns 'writ.lean.reachable.kernel)
 
 (defn- the-lean-ns []
@@ -157,7 +170,9 @@
   []
   (locking #'install-library!
     (when-not (declared? "Writ.RTS.not_invariant_of_reachable")
-      (eval-forms! library-forms)))
+      (eval-forms! library-forms))
+    (when-not (declared? "Writ.MC.forall_lt_succ")
+      (eval-forms! certificate-library-forms)))
   :installed)
 
 ;; ── A behaviour spec's transition system: Quint's #gen_steps and holds% ─────────────────
@@ -343,3 +358,82 @@
     (when-not (declared? (str G ".holds"))
       (eval-forms! (system-forms G ps ts)))
     (assoc (check-holds! G (str G ".holds")) :system G)))
+
+;; ── A model check's certificate: the block laws discharge the system's obligations ───────
+
+;; The model checker (writ.spec.model-check) discharges each obligation of G by laws over the
+;; reachable set R: a transition's by one law per block of R at its start, each a call of the
+;; transition's obligation fn, `(o n i)`, n the blocks of R and i the block.  `certificate!`
+;; takes those laws' theorems to one theorem, G.mc:
+;;
+;;   ∀ th, (D₀ → C₀ th) → … → (Dₖ → Cₖ th) → G.assumptions th
+;;
+;; Cⱼ the j-th obligation of G (the first step's inputs, then each transition), and Dⱼ what
+;; its laws say: each law's conformance statement, and for a transition's blocks
+;; `∀ i < n, P i`, P i the conformance of the obligation fn at n and i.  The hypotheses
+;; Dⱼ → Cⱼ th are what writ states of the code (the law is the obligation of the code's
+;; transition, as writ.spec.behaviour-induction/obligation-prop writes it); the kernel checks
+;; the rest: that every block 0 .. n-1 has its law (each of which says R has n blocks), and
+;; that each obligation is discharged by the laws of its own transition.  A dropped block
+;; law, or a law given for another obligation, leaves a hypothesis unmet.
+
+(defn certificate-name [G] (str G ".mc"))
+
+(defn- blocks-proof
+  "The proof of ∀ i < n, P i from the theorems thms, P of 0 .. n-1 in order."
+  [P thms]
+  (reduce (fn [acc [i thm]] (list 'Writ.MC.forall_lt_succ P i acc (symbol thm)))
+          (list 'Writ.MC.forall_lt_zero P)
+          (map-indexed vector thms)))
+
+(defn- part-statement [{:keys [statement pred n]}]
+  (or statement (list 'forall '[i :- Nat] (list '=> (list '< 'i n) (list pred 'i)))))
+
+(defn- part-proof [{:keys [theorem pred theorems]}]
+  (if theorem (symbol theorem) (blocks-proof pred theorems)))
+
+(defn- and-intro [ps] (reduce (fn [acc p] (list 'And.intro p acc)) (last ps) (reverse (butlast ps))))
+
+(defn certificate-form
+  "The theorem G.mc (see above) of system G (system-forms of positions ps and transitions ts)
+  from hyps, per obligation of G (the first step's, then each of ts) the parts that discharge
+  it: {:statement s :theorem name}, a law's theorem and its statement, or {:pred P :n n
+  :theorems [name ..]}, a transition's blocks, P a (fn [i :- Nat] ..) and the theorems of P
+  0 .. n-1.  An obligation with no parts is a hypothesis of its own."
+  [G ps ts hyps]
+  (let [P #(sym G ".Pos." (get (position-names ps) %))
+        obs (obligation-forms G ps ts P)
+        _ (when-not (= (count obs) (count hyps))
+            (throw (ex-info (str "the certificate of " G " discharges " (count hyps) " of its " (count obs) " obligations")
+                            {::refused :obligations})))
+        hs (map-indexed (fn [j [ob parts]]
+                          [(sym "h" j) (if (seq parts) (list '=> (conj-of (map part-statement parts)) ob) ob)])
+                        (map vector obs hyps))
+        proofs (map-indexed (fn [j parts]
+                              (if (seq parts) (list (sym "h" j) (and-intro (map part-proof parts))) (sym "h" j)))
+                            hyps)]
+    (list 'a/theorem (symbol (certificate-name G)) (vec (concat ['th :- (sym G ".Theory")] (mapcat (fn [[h t]] [h :- t]) hs)))
+          (list (sym G ".assumptions") 'th)
+          (list 'exact (and-intro proofs)))))
+
+(defn certificate!
+  "Build and check system G (positions ps, transitions ts), its holds% I, and its certificate
+  G.mc from hyps (certificate-form), in the current session, where the hyps' theorems are.
+  {:system G :theorem G.holds :certificate G.mc :axioms [..]}; throws when the kernel
+  refuses a declaration, or a theorem does not state what it must."
+  [G ps ts hyps]
+  (config/off-the-clock install-library!)
+  (when-not (declared? (str G ".holds"))
+    (eval-forms! (system-forms G ps ts)))
+  (let [holds (check-holds! G (str G ".holds"))
+        mc (certificate-name G)
+        form (certificate-form G ps ts hyps)]
+    (when (declared? mc)
+      (throw (ex-info (str mc " is declared already") {::refused :declared})))
+    (eval-forms! [form])
+    (let [axioms (vec (sort (distinct (a/collect-axioms mc))))
+          bad (remove allowed-axioms axioms)]
+      (when (seq bad)
+        (throw (ex-info (str mc " rests on " (str/join ", " bad)) {::refused :axioms :axioms (vec bad)})))
+      {:system G :theorem (:theorem holds) :certificate mc
+       :axioms (vec (sort (distinct (concat (:axioms holds) axioms))))})))
