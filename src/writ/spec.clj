@@ -908,7 +908,15 @@
     (when-not (and (map? m) (seq m) (every? simple-sym? (keys m)))
       (fail! "`vars` takes a map of the target's vars to the shapes of their values, {cash Int}, had "
              (pr-str m)))
-    `(-register! '~(ns-name *ns*) :behaviour-vars '~(vec m))))
+    ;; an agent's state, its value and the actions pending at it, is a closed record
+    ;; type of its own, named for the var (writ.spec.behaviour-vars/agent-type)
+    (let [agent? (requiring-resolve 'writ.spec.behaviour-vars/agent-shape?)
+          ty (requiring-resolve 'writ.spec.behaviour-vars/agent-type)
+          state (requiring-resolve 'writ.spec.behaviour-vars/agent-state-shape)]
+      (when (some (fn [[_ t]] (agent? t)) m) (try (require (:target e)) (catch Throwable _ nil)))
+      `(do ~@(for [[sym t] m :when (agent? t)]
+               `(refine ~(ty sym) (~'Closed ~(state e t))))
+           (-register! '~(ns-name *ns*) :behaviour-vars '~(vec m))))))
 
 ;; --- what an edge passes on ---------------------------------------------------------
 
@@ -1120,12 +1128,12 @@
   (let [where (str "`" (name k) " " step "`")
         one (fn [x] (case k
                       :ensures (step-pred x #{2 4})
-                      :when (step-pred x #{1 2})
+                      :when (step-pred x #{1 2 3 4})
                       :changes (when (frame-keys? x) x)
                       :at (step-pred x #{1 2})))
         what (case k
                :ensures " takes a relation of the step's input and result, (fn [s s'] test), or with the spec's vars before and after it, (fn [s s' v v'] test), or a map of outcomes to them, {:found (fn [s s'] ...)}"
-               :when " takes a map of outcomes to guards, each of the step's input, (fn [s] test), or of its input and result, (fn [s s'] test): {:authorized (fn [s] ...)}"
+               :when " takes a map of outcomes to guards, each of the step's input, (fn [s] test), or of its input and result, (fn [s s'] test), or with the spec's vars as the step is entered, (fn [s s' v] test), and as it leaves them, (fn [s s' v v'] test): {:authorized (fn [s] ...)}"
                :changes " takes the keys the step may change, [:profile :error], and the vars it may update, or a map of outcomes to them, {:found [:profile]}"
                :at " takes a predicate of the value entering the step, (fn [s] test), or of it and the spec's vars, (fn [s v] test)")
         bad! #(fail! where what ", had " (pr-str v))]

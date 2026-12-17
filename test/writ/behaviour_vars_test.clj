@@ -92,7 +92,7 @@
 (deftest the-declarations-are-checked
   (is (re-find #"`vars`: `nope` is no var of writ.spec-demo.drawer"
                (str (static-error (apply load-spec (conj drawer-forms '(vars {cash Int, sales Nat, nope Int})))))))
-  (is (re-find #"`vars`: `classify` holds no atom, ref or volatile"
+  (is (re-find #"`vars`: `classify` holds no atom, ref, volatile or agent"
                (str (static-error (apply load-spec (conj drawer-forms '(vars {cash Int, sales Nat, classify Int})))))))
   (is (re-find #"`vars`: `cash` holds \d+, which is not of its shape String"
                (str (static-error (apply load-spec (conj drawer-forms '(vars {cash String, sales Nat})))))))
@@ -136,7 +136,9 @@
   (is (re-find #"`at pay` takes \(fn \[s v\] ...\), the vars as well, but the spec declares no `vars`"
                (str (static-error (apply load-spec (conj desk-forms '(at pay (fn [s v] (map? v)))))))))
   (is (re-find #"`ensures issue` takes \(fn \[s s' v v'\] ...\)"
-               (str (static-error (apply load-spec (conj desk-forms '(ensures issue (fn [s s' v v'] true)))))))))
+               (str (static-error (apply load-spec (conj desk-forms '(ensures issue (fn [s s' v v'] true))))))))
+  (is (re-find #"`when pay` takes \(fn \[s s' v\] ...\), the vars as well, but the spec declares no `vars`"
+               (str (static-error (apply load-spec (conj desk-forms '(writ.spec/when pay {:paid (fn [s s' v] true)}))))))))
 
 (defn- pair [edge]
   (apply load-spec

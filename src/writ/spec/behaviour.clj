@@ -619,12 +619,13 @@
 (defn reach-of
   "reach, where a walk of the graph cannot stand in: the steps call each
   other, so a step's result is not its outcome, and a walk would not
-  follow them.  Then {:none why}: the step has no laws over its inputs."
+  follow them, or after a step that touches an agent (bvars/agent-note).
+  Then {:none why}: the step has no laws over its inputs."
   [ctx i step]
   (let [r (reach ctx i step)]
     (if (and (:walk r) (any-chained? ctx))
       {:none (:walk r)}
-      r)))
+      (or (bvars/agent-note (:e ctx) (some-> (:var-effects ctx) deref) r) r))))
 
 (defn step-props
   "[closure-of exists-of] for step: given a test on its result `out` (or
@@ -983,15 +984,15 @@
                 (seq hops) {:fs (for [{:keys [conds arg]} hops]
                                   (fn [x] (list 'let [param x]
                                                 (list 'if (cons 'and conds) (check-of it (:pred it) x arg) true))))}
-                (contains? own o) {:fs [(fn [x] (list 'let ['out (list step x)]
-                                                      (list 'if (tag-test [o] 'out)
-                                                            (check-of it (:pred it) x (value-form false 'out)) true)))]}
+                (contains? own o) {:fs [(fn [x] (bvars/call-step (:e ctx) step x
+                                                                 (list 'if (tag-test [o] 'out)
+                                                                       (check-of it (:pred it) x (value-form false 'out)) true)))]}
                 :else {:why (str "no code path of `" step "` that gives " o " is one writ reads")}))]
     (cond
       (not= 1 (count ps)) {:why (str "`" step "` takes " (count ps) " arguments")}
       (some :why obs) {:why (:why (first (filter :why obs)))}
       :else (let [fs (mapcat :fs obs)]
-              {:f (fn [x] (let [ts (map #(% x) fs)] (if (next ts) (cons 'and ts) (first ts))))}))))
+              {:f (fn [x] (let [ts (map #(% x) fs)] (bvars/handed-on (:e ctx) (if (next ts) (cons 'and ts) (first ts)))))}))))
 
 (defn- interface-laws
   "The laws of item it, an ensures or an :out law on nested step, against
@@ -1033,13 +1034,12 @@
                 [ps] (rest p)
                 cs (guard-clauses p)
                 [_ v] (outcome-test ctx step outs (:outcome it))
-                test-of (fn [c x] (apply-pred (list 'fn ps c) [x v] (count ps)))
+                test-of (fn [c x] (apply-pred (list 'fn ps c) [x v 'vars__pre 'vars__post] (count ps)))
                 i (:clause it)]
-            {:laws [(assoc law
-                           :prop (exists (fn [x] (list 'let ['out (list step x)]
-                                                       (list* 'and (list 'not (test-of (nth cs i) x))
-                                                              (map #(test-of % x) (concat (take i cs) (drop (inc i) cs)))))))
-                           :step-of (:gname ctx) :guard-law true)]})))
+            {:laws [(assoc law :prop (exists (fn [x] (bvars/call-step (:e ctx) step x
+                                                                    (list* 'and (list 'not (test-of (nth cs i) x))
+                                                                           (map #(test-of % x) (concat (take i cs) (drop (inc i) cs)))))))
+                           :step-of (:gname ctx) :guard-law (not (bvars/var-item? (:e ctx) it)))]})))
 
 (defn- item-laws
   "{:laws [...]} of step law item it of step, over what reaches it, r,
@@ -1053,11 +1053,13 @@
       (and (nested? step) (contains? #{:ensures :out} (:kind it))) {:laws (interface-laws gname step outs it)}
       (:none r) {:note (:none r)}
       (= :when-clause (:kind it)) (clause-law ctx step outs r exists it (law nil))
-      (and (or (:walk r) (chained? ctx step)) (bvars/var-item? (:e ctx) it))
-      {:note "it reads the spec's vars, which a walked run or a step called by another does not keep per step"}
+      (and (chained? ctx step) (not= :at (:kind it)) (bvars/var-item? (:e ctx) it) (bvars/chained-var-problem (:e ctx) step))
+      {:note (bvars/chained-var-problem (:e ctx) step)}
+      (and (bvars/var-item? (:e ctx) it) (bvars/code-hop-problem (:e ctx) r))
+      {:note (bvars/code-hop-problem (:e ctx) r)}
       (:walk r) {:laws [(assoc (law (list 'forall ['in (entry-type e)]
                                           (list `brun/visits-meet? (str spec-ns) (str step) (when-not (nested? step) step)
-                                                'in depth (list 'fn ['in__0 'out] (body 'in__0)))))
+                                                'in depth (bvars/walked-check e (body 'in__0)))))
                                :walked (:walk r))]}
       (= :at (:kind it)) {:laws [(cond-> (law (closure body))
                                    ;; what a nested spec hands on is its interface's, which

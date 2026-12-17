@@ -99,7 +99,7 @@
   {:path "src/writ/lean/clj_model/literal.clj"
    :sha256 "68b8ad86a3ae7d73745a584235320f9cd68631e247739c76c8de502a63d9cb22"}
   {:path "src/writ/lean/clj_model/state.clj"
-   :sha256 "cbb1896a921a6df5984bc2bcdd6d43db2a2b6c89197e35d0b2e218717a1c944b"}
+   :sha256 "3d8beab8247bb0dd5743b6968532b4a07258d810cf0d03d6f3901bd729e211ae"}
   {:path "src/writ/lean/clj_model/throws.clj"
    :sha256 "bf0721b18c6aeda39bdefb7238ef58b747dc650736e900eb0dd066b03d368244"}
   {:path "src/writ/lean/clj_model/translate.clj"
@@ -169,7 +169,7 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "358457fd0a1dcefabeff96b5b0ba47ee1b38532ac3d0e3161fde3b550af52745"}
   {:path "src/writ/spec.clj"
-   :sha256 "aeacce1ac5f4a65f90a2af65681b36269054d04363626d9e651b3e6c69d1f50f"}
+   :sha256 "3ff7f10c03663c3eb34014b187b43912d938bdd077160dc69ee6f00edfa0f068"}
   {:path "src/writ/spec/action.clj"
    :sha256 "3c07e726fd9ce51be4c638aabcafd8f7a0ff61a7482f63f241fce8a350bcd076"}
   {:path "src/writ/spec/action_live.clj"
@@ -179,13 +179,13 @@
   {:path "src/writ/spec/action_live_rank.clj"
    :sha256 "2aedb843092fa8893435c8ea7b594a4fc77e67c2e0c1d848b68d5ee2da8769b9"}
   {:path "src/writ/spec/action_model.clj"
-   :sha256 "698b0bb3cdd400d9dd2c5ba2472fd3e5374bbcb311f20500a666e680ac8a637a"}
+   :sha256 "748a580423fa6c0ce5f2624eafd9a4d1aab0fa635a7e9be8700445418c154454"}
   {:path "src/writ/spec/action_proof.clj"
-   :sha256 "389e067a536b393a4d66e49706fdef0653f5449197740c88086073e3759c7693"}
+   :sha256 "20f83de9f64585e7e88802609c691d58ab750af5c923abce6adf1fbb948ec31d"}
   {:path "src/writ/spec/adequacy.clj"
    :sha256 "fc41a41f9703787f4e76bd5761b9b9624b7716ac66f477f791608bc67d0fdba6"}
   {:path "src/writ/spec/behaviour.clj"
-   :sha256 "0c1505d38889249095399dc7384a4a00134349b4407deea5cd6ca8a7d654c62f"}
+   :sha256 "ac9796da55d57ab9c97a84911e3fae74b67c922eb1022776fda06fd8eeeb6856"}
   {:path "src/writ/spec/behaviour_chain.clj"
    :sha256 "ee33e8b474a34ae482ed41f7e4ab40b271c5c483d7183715355981b62f6747dd"}
   {:path "src/writ/spec/behaviour_env.clj"
@@ -195,7 +195,7 @@
   {:path "src/writ/spec/behaviour_graph.clj"
    :sha256 "f607348f72779dd88c30445fba95be152e2961cbb9d4e4a91970f2514e19a5d6"}
   {:path "src/writ/spec/behaviour_induction.clj"
-   :sha256 "f090763c5ba96e454a92960731dbbab7382f2833923b5a5f2f859c8ede9a4090"}
+   :sha256 "1316cde3ea166c7b3966a32842a889da886d344e604fb7ba9e9085d48bf2186f"}
   {:path "src/writ/spec/behaviour_join.clj"
    :sha256 "24589bd3b63866833bd4294c605f62759a10d19a4033998194f5633d815450d8"}
   {:path "src/writ/spec/behaviour_plan.clj"
@@ -205,11 +205,11 @@
   {:path "src/writ/spec/behaviour_route.clj"
    :sha256 "64e6efca2a82b43907017cf17af9da8c4090a4ed0aab30aa99c1048e9a5e1109"}
   {:path "src/writ/spec/behaviour_run.clj"
-   :sha256 "5c1491e91d8fa1c706fa492122f6805e6448026d16aac4532811a89c4e7d47ed"}
+   :sha256 "2b3da6cd9fe4d3e7ab00ca82bd98cd580d52608419030805f2ece4a8046b1af7"}
   {:path "src/writ/spec/behaviour_split.clj"
    :sha256 "c9ac657fc576fa6607303a30b9a099dbd029246832aa63a4d350fe716540d7a0"}
   {:path "src/writ/spec/behaviour_vars.clj"
-   :sha256 "25db8d45813ffd5f997825c1473fba7ba206c930de7c8ae565b1d9fa0b5fadb7"}
+   :sha256 "88130c72e0db56e840b85a09514d976e229b2b0f8f82f888143bda8b4652b7b9"}
   {:path "src/writ/spec/calls.clj"
    :sha256 "516a392f9cee6f290963ac9e9c780dd096036ef0bb5de668e4c33692a25112e9"}
   {:path "src/writ/spec/check.clj"
@@ -221,7 +221,7 @@
   {:path "src/writ/spec/env_graph.clj"
    :sha256 "671a007dd12ed7a6be75fb387aefdc5f5b6599a2a1c869220098604ca6476a6b"}
   {:path "src/writ/spec/env_run.clj"
-   :sha256 "f6007d28bd28690b379b9227517a6eb04a74f0b44be3b4ae233f3d48dc594dc3"}
+   :sha256 "546a14e108df67eb21d7393068d9ad07191d3c7de17f60b075c3067fd7200f00"}
   {:path "src/writ/spec/event_basis.clj"
    :sha256 "1136e311afb5ab5e7d7016b39650bcd476b862fc216ba1209b410bd4115055ea"}
   {:path "src/writ/spec/fakes.clj"
@@ -253,7 +253,7 @@
   {:path "src/writ/spec/model_check.clj"
    :sha256 "1a668646a49216662664affa039f0bd97f478a1a5238096b3cd5d0e7b9bf539b"}
   {:path "src/writ/spec/model_search.clj"
-   :sha256 "8263e3b647c81260aec9304a970bb0444e998079240c6ed4d7792589f54e7c32"}
+   :sha256 "22370f3a9778baed94341b8527eeb8cd2858ae2b4b595857b48bf3a427b488c4"}
   {:path "src/writ/spec/model_states.clj"
    :sha256 "eb17d70f13b58a85a0a4a91da8b6451b6f61ff3c873c6dcde8cfba7121119e51"}
   {:path "src/writ/spec/nondet.clj"
@@ -277,7 +277,7 @@
   {:path "src/writ/spec/report.clj"
    :sha256 "74c3a8dd3909eaa3765fe00078bef9eaafd8bb7c76e5a1e71987c42ffad0990d"}
   {:path "src/writ/spec/returns.clj"
-   :sha256 "231d1201b6271ee1e545d8d7468b076f75f6993af3cf7620de10479e40c59f46"}
+   :sha256 "e6865d802388f598a80389237009f59e1bb8d97b04b9beb2efcaa14d3797cb79"}
   {:path "src/writ/spec/routing.clj"
    :sha256 "73f41423a9655227d717b5508ab7eed9a4f814b3ec08644c2c7f932beb9286b3"}
   {:path "src/writ/spec/state_search.clj"
@@ -295,11 +295,11 @@
   {:path "src/writ/spec/values.clj"
    :sha256 "844903e9201dba23b0c2723431bcb5354a3ff98872ae5417f02d855f5d95bc18"}
   {:path "src/writ/spec/vars.clj"
-   :sha256 "6cc4322b956c2fdc638b692f26b959cc4bc49d81a3f9a9930cb578ad5e34deee"}
+   :sha256 "f8b0ac54156c26d32f501a48abccceffcdb97c6f77a1bc1d326f39d121150200"}
   {:path "src/writ/termination.clj"
    :sha256 "bf2b984c6c2d367aa1a3dcd830403813d475f20c6e28c86c015e4010f19dc961"}
   {:path "src/writ/trace.clj"
-   :sha256 "3b80350002e034341639107333d775d06fbc5b5725a0a79b857cce1186989bbd"}
+   :sha256 "8882732543a8dbd22d423c9a8c95f852023271057014c28c813bfcd4c04a3b63"}
   {:path "src/writ/types.clj"
    :sha256 "c54f586631b1696f185d2affd3f9d9ae93823944bc37a978314a1591a8b39733"}
   {:path "src/writ/uses.clj"

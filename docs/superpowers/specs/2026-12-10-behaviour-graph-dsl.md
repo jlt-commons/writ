@@ -792,7 +792,7 @@ variables.
   Copyright 2022 Informal Systems). Several updates of one var in a step
   are sequential composition, not an error: the step's update is the
   composite. What the rewrite cannot model (a var as a value, a fn
-  literal, loop, try, lazy or deferred form over one, an agent) is the
+  literal, loop, try, lazy or deferred form over one) is the
   step's `:unread`, noted in the report.
 - *Laws.* Every behaviour law also binds `v__var` of the var's shape and
   runs its body in `(with-vars [var v__var ..] ..)`, which sets the vars
@@ -802,7 +802,7 @@ variables.
   out a var the code updates is a static error (the frame inferred from
   the code caps it). `g:step:vars` is that a step that may update a var
   leaves it of its shape. Static: undeclared references of the target,
-  non-references, agents, validators and values not of their shape.
+  non-references, validators and values not of their shape.
   The static check reads the target with each op on a declared var
   replaced by the value it computes (`purified`; an op on a local that
   shadows a var's name is left alone), so the code is still type- and
@@ -839,9 +839,31 @@ variables.
   vars' laws to them, and replays a step whose only effects are on
   declared vars with the entry values set, comparing what it leaves in
   the vars it updates; a run without `:vars` leaves those unchecked.
-- *Not built.* Agents; nested specs
-  sharing a var with their outer spec; a var's laws over a walked run
-  or a step another calls (noted, not claimed). Filed under writ-c7d.
+- *Agents* (writ-c7d.10). `(vars {jar (Agent Nat {+ [Nat]})})` declares
+  an agent var by its value's shape and the actions the steps send it,
+  with their arguments' shapes. Its state is `{:value x :pending [[action
+  arg ..] ..]}`, an action named by the qualified keyword of the var that
+  holds its fn. A send appends to the queue and runs nothing; the agent
+  running its first action is an environment move, taken at every step
+  by the state search and the model check, and an obligation of its own
+  in the induction (`s:jar.+`). The action's own sends go after the rest,
+  as Clojure holds them until it ends. That is faithful only if a step is
+  one atomic move over each agent, so a step that reads an agent twice
+  or after it sends to it is refused (a reduction, after Lipton), as is
+  an action that touches another var, `send-via`, `await`, and a send
+  whose value is used. Laws composed past a step that touches an agent
+  are not given: its actions may run in between, which only the search,
+  the induction and the model check state.
+- *Guards and walks* (writ-c7d.11). A `when` guard may read the vars,
+  `(fn [s s' v])` or `(fn [s s' v v'])`. A walked run keeps the vars each
+  step was entered with and left, so a step's laws over them are tested
+  on walked runs as on composed ones. A step that calls the next in its
+  own code hands on the vars it was entered with when its own code
+  updates none, and its laws over them compose; one that updates a var
+  before the hand-off has those laws, and those of the steps after it,
+  noted, not claimed.
+- *Not built.* Nested specs sharing a var with their outer spec. Filed
+  under writ-c7d.
 - *Inductive invariants* (writ-c7d.4). `(invariant name pred-or-map
   :by [...])` is a new form rather than an extension of `at` or
   `always`: `at` is a step's precondition, checked where the step is

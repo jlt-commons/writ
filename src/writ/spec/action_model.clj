@@ -65,7 +65,10 @@
                                 " must reach one it reached too, by a step that meets `" (:name p) "`, " (pr-str (:form p))))}]
     {:transitions
      (vec (for [tr (ind/transitions ctx)
-                :let [why (mc/unstated ctx first-step tr)
+                :let [why (or (mc/unstated ctx first-step tr)
+                              (when (= :agent (:kind tr))
+                                (str "agent `" (:agent tr) "` runs its actions between the steps, which an action"
+                                     " property's certificate does not state yet")))
                       k (assoc k :J (J-of tr :scan) :Jw (J-of tr :witness))]]
             (cond
               why {:tr tr :unstated why}

@@ -120,6 +120,9 @@
            (for [tr ts :when (contains? #{:fork :join :nested} (:kind tr))]
              (str "`" (:from tr) "`'s " (name (:kind tr)) " is no single transition the induction follows"))
            (for [tr ts :when (= :env (:kind tr)) :let [why (benv/transition-unstated e tr)] :when why] why)
+           (for [tr ts :when (= :agent (:kind tr))]
+             (str "agent `" (:agent tr) "` runs its actions between the steps, which an action property's"
+                  " induction does not state yet"))
            (for [pos ps :when (nil? (carrier ctx pos))]
              (if (keyword? pos)
                (str "the outcome " pos " has no type in :out to range over")
