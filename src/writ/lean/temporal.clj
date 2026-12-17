@@ -655,9 +655,9 @@
         on-s (fn [g] (list 'fn ['s :- St] (g (list (sym St ".pos") 's) (list (sym St ".v") 's) (list (sym St ".st") 's))))]
     {:Th Th :St St :Q Q :Pk Pk :Rk Rk :m (f "m") :T (f "T") :J (f "J") :on-s on-s}))
 
-(defn- pos-names [ps] (into {} (map-indexed (fn [i p] [p (sym "p" i)]) ps)))
+(defn pos-names [ps] (into {} (map-indexed (fn [i p] [p (sym "p" i)]) ps)))
 
-(defn- fair-hyp
+(defn fair-hyp
   "WF_v (or SF_v, when strong?) of the fair action whose ENABLED and step are En and D, over
   execution e from 0."
   [St En D strong?]
@@ -886,7 +886,7 @@
   from k0.  For a leads-to (not suffix?), leads_to_of_suffixes: P implies Q at an entry
   position, and each suffix from a position past them is the rank's."
   [G ps ts kind ob {:keys [fair0]} entry]
-  (let [{:keys [St Q Pk T J on-s]} (forms-ctx G kind false)
+  (let [{:keys [St Q Pk T J on-s]} (forms-ctx G (if (= :leads-to kind) kind :eventually) false)
         pn (pos-names ps)
         Next (list (sym G ".Next") 'th)
         Out (fn [s] (list (sym G ".Out") s))
@@ -935,7 +935,8 @@
           suffix
           [(case kind
              :eventually (list 'apply (list 'Writ.Action.eventually_of_suffix St (on-s Q) 'e 'k0))
-             :infinitely-often (list 'apply (list 'Writ.Action.always_eventually_of_suffix St (on-s Q) 'e 'k0)))])))))
+             :infinitely-often (list 'apply (list 'Writ.Action.always_eventually_of_suffix St (on-s Q) 'e 'k0))
+             :action-recurrent (list 'apply (list 'Writ.Action.recurrent_of_suffix St (list (sym G ".Goal") 'th) 'e 'k0)))])))))
 
 (defn- live-theorem-form
   "G.live, by Quint's rules: the region holds throughout (always_inv, from G.keep), the
@@ -1038,7 +1039,7 @@
                      ['h (list (sym G ".Theory." (sym "t" i)) 'th 'v 'st 'v' 'st')]
                      :where [(mk from 'v 'st) (mk to 'v' 'st')]))))))
 
-(defn- step-defs
+(defn step-defs
   "D (a fair step that changes the state) and En (ENABLED of it) over fair relation Fair<x>."
   [G x]
   (let [Th (sym G ".Theory") St (sym G ".State")]
