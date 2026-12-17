@@ -24,26 +24,66 @@
   synthInstance.maxHeartbeats).  Exceeding it is an error, as in Lean."
   10000)
 
+(def ^:dynamic *max-heartbeats*
+  "The default budget of a law's check, or a spec's system's (Lean's maxHeartbeats), in
+  heartbeats: the meta layer's (`check-system!`, `check-deadline!`) and the kernel's
+  (writ.kernel.reduce/check-system!) together. Counted, not timed, so a check that fits on one
+  machine fits on every other. The slowest laws the suite checks spend about 2.6 million
+  (docs/trusted-base.md); this leaves them nearly four times that."
+  10000000)
+
+(def ^:dynamic *timeout-ms*
+  "The default wall-clock safety stop of a law's check, or a spec's system's, in milliseconds:
+  it stops work the heartbeats do not count. Reached, the law is :not-checked with reason
+  :timeout, which, unlike :budget, depends on the machine."
+  600000)
+
 (def ^:dynamic *deadline*
-  "A System/nanoTime past which the meta layer gives up: nil for none. Bind it with
-  `with-deadline`, which hands it to the kernel too (writ.kernel.reduce/*deadline*, Lean's
-  maxHeartbeats passed to Kernel.addDecl). Checked (`check-deadline!`) before each tactic and
-  each meta-layer whnf, and polled by the heartbeats (`check-system!`) of whnf's steps,
-  is-def-eq, simp's steps and omega's work, so a proof search over budget ends with an
-  ex-info of :kind :writ.lean/budget; the kernel's own heartbeats end a check over budget
-  with {:kernel/error :deadline} (`budget-error?` is true of both)."
+  "A System/nanoTime past which the meta layer gives up: nil for none. The wall-clock safety
+  stop beside the heartbeat budget (writ.kernel.reduce/*heartbeats*, which the meta layer and
+  the kernel share). Bind both with `with-limits`, or the deadline alone with `with-deadline`;
+  either hands the kernel its part (writ.kernel.reduce/*deadline*, as Lean passes maxHeartbeats
+  to Kernel.addDecl). Checked (`check-deadline!`) before each tactic and each meta-layer whnf,
+  and polled by the heartbeats (`check-system!`) of whnf's steps, is-def-eq, simp's steps and
+  omega's work, so a proof search past either limit ends with an ex-info of :kind
+  :writ.lean/budget (:limit :heartbeats or :wall-clock); the kernel's own heartbeats end a
+  check past them with {:kernel/error :heartbeats} or {:kernel/error :deadline}
+  (`budget-error?` is true of all of them, `stop-limit` tells which limit it was)."
   nil)
 
-(defn check-deadline!
-  "Throw {:kind :writ.lean/budget} when `*deadline*` has passed."
+(defn- stopped [limit]
+  (ex-info (if (= :heartbeats limit)
+             "the proof's heartbeat budget ran out"
+             "the proof's time limit ran out")
+           {:kind :writ.lean/budget :limit limit}))
+
+(defn- beat!
+  "Spend one heartbeat of the budget, if one is bound; throw once it is spent."
   []
+  (when-let [hb kr/*heartbeats*]
+    (when (neg? (vswap! hb unchecked-dec))
+      (throw (stopped :heartbeats)))))
+
+(defn- check-limits!
+  "Throw {:kind :writ.lean/budget} when the heartbeats are spent or `*deadline*` has passed;
+  spends none."
+  []
+  (when-let [hb kr/*heartbeats*]
+    (when (neg? @hb) (throw (stopped :heartbeats))))
   (when-let [d *deadline*]
     (when (> (System/nanoTime) d)
-      (throw (ex-info "the proof's time budget ran out" {:kind :writ.lean/budget})))))
+      (throw (stopped :wall-clock)))))
+
+(defn check-deadline!
+  "A heartbeat (`check-system!`'s), and a look at the clock: throw {:kind :writ.lean/budget}
+  once the heartbeats are spent or `*deadline*` has passed."
+  []
+  (beat!)
+  (check-limits!))
 
 (def ^:private heartbeats
-  "The meta layer's heartbeat count (Lean's IO.heartbeats). Unsynchronised: it only spaces
-  out the clock reads."
+  "The meta layer's heartbeat count (Lean's IO.heartbeats), which spaces out the clock reads.
+  Unsynchronised: it only spaces them out."
   (volatile! 0))
 
 (def ^:private passed
@@ -52,47 +92,96 @@
   (volatile! nil))
 
 (defn check-system!
-  "Lean's Core.checkSystem: count a heartbeat and, every 1024th, `check-deadline!`; once the
+  "Lean's Core.checkSystem: spend a heartbeat of the budget (writ.kernel.reduce/*heartbeats*),
+  throwing once it is spent; on every 1024th, read the clock (`check-deadline!`'s); once the
   deadline is found past, every heartbeat throws until it changes. Cheap enough for the inner
-  loops of reduction and search; with no deadline it reads one var."
+  loops of reduction and search; with no limits it reads two vars."
   []
+  (beat!)
   (when-let [d *deadline*]
     (let [n (vswap! heartbeats unchecked-inc)]
       (cond
-        (= d @passed) (check-deadline!)
+        (= d @passed) (throw (stopped :wall-clock))
         (zero? (bit-and n 1023)) (do (vreset! passed nil)
                                      (when (> (System/nanoTime) d)
                                        (vreset! passed d)
-                                       (check-deadline!)))))))
+                                       (throw (stopped :wall-clock))))))))
 
-(defn budget-error?
-  "Is t the meta layer's or the kernel's budget error?"
+(defn stop-limit
+  "Which limit stopped t: :heartbeats (the budget), :wall-clock (the safety stop), or nil when
+  t is no budget error."
   [t]
   (let [d (ex-data t)]
-    (or (= :writ.lean/budget (:kind d)) (= :deadline (:kernel/error d)))))
+    (cond (= :writ.lean/budget (:kind d)) (:limit d :wall-clock)
+          (= :heartbeats (:kernel/error d)) :heartbeats
+          (= :deadline (:kernel/error d)) :wall-clock)))
+
+(defn budget-error?
+  "Is t the meta layer's or the kernel's budget error: its heartbeats spent, or its deadline
+  passed?"
+  [t]
+  (some? (stop-limit t)))
 
 (defmacro with-deadline
   "body with deadline d (a System/nanoTime) bound for the meta layer and the kernel alike; a
-  nil d keeps the deadline in force."
+  nil d keeps the deadline in force, binding nothing, so work off the clock in body
+  (`off-the-clock`) moves the deadline it is under rather than a copy dropped on the way out."
   [d & body]
-  `(let [d# (or ~d *deadline*)]
-     (binding [*deadline* d#
-               writ.kernel.reduce/*deadline* d#]
-       ~@body)))
+  `(let [f# (fn [] ~@body)]
+     (if-let [d# ~d]
+       (binding [*deadline* d#
+                 writ.kernel.reduce/*deadline* d#]
+         (f#))
+       (f#))))
+
+(defmacro with-limits
+  "body under a budget of `heartbeats` (a volatile of the heartbeats left, which the meta layer
+  and the kernel share and spend) and a deadline d, the wall-clock safety stop (a
+  System/nanoTime; nil keeps the one in force)."
+  [heartbeats d & body]
+  `(binding [writ.kernel.reduce/*heartbeats* ~heartbeats]
+     (with-deadline ~d ~@body)))
+
+(defn heartbeats-left
+  "A budget of n heartbeats, for `with-limits`."
+  [n]
+  (volatile! (long n)))
+
+(defn heartbeats-spent
+  "How many heartbeats of budget hb (`heartbeats-left`'s, of n) were spent. Past n, each
+  heartbeat throws and counts, so what is beyond n is the work tried after the budget ran out."
+  [hb n]
+  (- (long n) @hb))
+
+(defn limits
+  "The heartbeat budget and the wall-clock safety stop of kernel options opts (a law's, or a
+  spec's system's): [max-heartbeats timeout-ms], by default `*max-heartbeats*` and
+  `*timeout-ms*`. :budget-ms, the time budget they replaced, is refused rather than ignored."
+  [opts]
+  (when (contains? opts :budget-ms)
+    (throw (ex-info (str ":budget-ms is gone: the kernel's budget is counted, :max-heartbeats"
+                         " (default " *max-heartbeats* "), and :timeout-ms is a wall-clock"
+                         " safety stop (default " *timeout-ms* ")")
+                    {:writ/error true :opts opts})))
+  [(:max-heartbeats opts *max-heartbeats*) (:timeout-ms opts *timeout-ms*)])
 
 (defn off-the-clock
-  "f's value, run with no deadline; the deadline is then moved on by the time f took, so work
-  that is not the proof's own (a model's lemmas, made once for every check) is not charged to
-  its budget. The kernel's deadline is moved with it. Past the deadline f is not started: the
-  budget error is thrown, as by `check-deadline!`."
+  "f's value, run with no deadline and no heartbeat budget; the deadline is then moved on by
+  the time f took, so work that is not the proof's own (a model's lemmas, made once for every
+  check) is not charged to its budget, in heartbeats or in time. The kernel's limits go with
+  the meta layer's. Past either limit f is not started: the budget error is thrown, as by
+  `check-deadline!`. It spends no heartbeat itself, so a proof that finds the work done
+  spends the same as one that does it."
   [f]
-  (if-let [d *deadline*]
-    (let [_ (check-deadline!)
+  (if (or *deadline* kr/*heartbeats*)
+    (let [_ (check-limits!)
+          d *deadline*
           t0 (System/nanoTime)
-          v (binding [*deadline* nil kr/*deadline* nil] (f))
-          d' (+ d (- (System/nanoTime) t0))]
-      (set! *deadline* d')
-      (when (thread-bound? #'kr/*deadline*) (set! kr/*deadline* d'))
+          v (binding [*deadline* nil kr/*deadline* nil kr/*heartbeats* nil] (f))]
+      (when d
+        (let [d' (+ d (- (System/nanoTime) t0))]
+          (set! *deadline* d')
+          (when (thread-bound? #'kr/*deadline*) (set! kr/*deadline* d'))))
       v)
     (f)))
 

@@ -26,7 +26,7 @@
 
 (defn- check [spec-ns law prop]
   (kl/ensure-session!)
-  (kl/check-law spec-ns law prop {} {:budget-ms 600000}))
+  (kl/check-law spec-ns law prop {} {}))
 
 (defn- model
   "The model's answer for `(src args…)`, src read in the points namespace: {:some v} or nil."
@@ -73,7 +73,7 @@
   ;; a Point is any Point record, its fields and any other entries (a record type is open:
   ;; (assoc p :z 1) is a Point); a law that reads and changes its fields holds whatever the
   ;; others are, and is checked (map->R of an open map, writ.lean.clj-model.open)
-  (let [r (spec/check 'writ.spec-demo.points-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})
+  (let [r (spec/check 'writ.spec-demo.points-spec {:seed 42 :adequacy false :kernel {}})
         k (into {} (for [l (:laws r)] [(:law l) (get-in l [:kernel :status])]))]
     (doseq [l '[shift-moves-x shift-keeps-y mirror-twice-is-the-point mirror-swaps moving:point:mirror moving:point:shift]]
       (is (= :kernel-checked (k l)) (str l))))
@@ -81,7 +81,7 @@
     (let [s 'writ.spec-demo.points-open-spec
           r (kl/check-law s 'mirror-twice-is-the-point
                           (list 'forall '[q Point] (list '= 'q (list (p 'mirror) (list (p 'mirror) 'q))))
-                          (fit/type-env-of (get @surface/registry s) s) {:budget-ms 600000})]
+                          (fit/type-env-of (get @surface/registry s) s) {})]
       (is (= :not-checked (:kernel r)) (pr-str r))))
   (testing "an open map made a record: its fields, and its other entries kept"
     (doseq [[law prop ok?] [['from-open (list 'forall '[m {:x Int :y Int}] (list '= '(:x m) (list :x (list (p 'map->Point) 'm)))) true]

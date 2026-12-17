@@ -554,33 +554,40 @@
 (defn- kernel-checked? [r] (= :kernel-checked (get-in r [:kernel :status])))
 
 (defn kernel-options
-  "The :kernel options of a check's opts (true, or a map: {:budget-ms n}) as a map."
+  "The :kernel options of a check's opts (true, or a map: {:max-heartbeats n :timeout-ms n})
+  as a map."
   [opts]
   (let [k (:kernel opts)] (if (map? k) k {})))
 
 (defn system-check
   "The kernel's check of a spec's composition: build!, its system built and checked (a
   writ.lean.*/spec-system!), once the model's session is ready, under kernel options kopts'
-  :budget-ms (default 60000, as a law's) and as one build (writ.lean.reachable/budgeted!).
-  {:status :kernel-checked :theorem .. :axioms ..} or {:status :not-checked :reason ..}, the
-  reason :budget, as a law's, when the budget ran out (:detail its message), else the error's
-  message; with :ms, its wall time, and :charged-ms, the part charged to the budget."
+  :max-heartbeats and :timeout-ms (writ.lean.config/limits, as a law's) and as one build
+  (writ.lean.reachable/budgeted!). {:status :kernel-checked :theorem .. :axioms ..} or
+  {:status :not-checked :reason ..}, the reason :budget, as a law's, when the heartbeats ran
+  out and :timeout when the safety stop did (:detail its message), else the error's message;
+  with :heartbeats, those spent, :ms, its wall time, and :charged-ms, the part charged to the
+  safety stop."
   [kopts build!]
-  (try
-    ((requiring-resolve 'writ.lean.clj-model.laws/ensure-session!))
-    (let [{:keys [value thrown budget? ms charged-ms]}
-          ((requiring-resolve 'writ.lean.reachable/budgeted!) (:budget-ms kopts 60000) build!)
-          timing {:ms ms :charged-ms charged-ms}]
-      (cond (not thrown) (merge value {:status :kernel-checked} timing)
-            budget? (merge {:status :not-checked :reason :budget :detail (ex-message thrown)} timing)
-            :else (merge {:status :not-checked :reason (ex-message thrown)} timing)))
-    (catch Throwable t {:status :not-checked :reason (ex-message t)})))
+  (let [[max-beats timeout-ms] ((requiring-resolve 'writ.lean.config/limits) kopts)]
+    (try
+      ((requiring-resolve 'writ.lean.clj-model.laws/ensure-session!))
+      (let [{:keys [value thrown limit ms charged-ms heartbeats]}
+            ((requiring-resolve 'writ.lean.reachable/budgeted!) max-beats timeout-ms build!)
+            timing {:ms ms :charged-ms charged-ms :heartbeats heartbeats}]
+        (cond (not thrown) (merge value {:status :kernel-checked} timing)
+              limit (merge {:status :not-checked :reason (if (= :heartbeats limit) :budget :timeout)
+                            :detail (ex-message thrown)}
+                           timing)
+              :else (merge {:status :not-checked :reason (ex-message thrown)} timing)))
+      (catch Throwable t {:status :not-checked :reason (ex-message t)}))))
 
 (defn kernel-reason
   "Why kernel result k (system-check's) is not checked, as the report says it."
   [k]
-  (if (= :budget (:reason k))
-    (str "out of time (" (:charged-ms k) " ms charged to its budget): " (:detail k))
+  (case (:reason k)
+    :budget (str "out of heartbeats (" (:heartbeats k) " spent): " (:detail k))
+    :timeout (str "stopped by the time limit (" (:charged-ms k) " ms charged to it): " (:detail k))
     (:reason k)))
 
 (defn kernel-system

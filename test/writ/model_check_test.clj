@@ -40,7 +40,7 @@
     (is (:ok r))))
 
 (deftest the-reachable-set-is-a-certificate-the-kernel-checks
-  (let [r (check 'writ.spec-demo.counter-mc-bounded-spec {:kernel {:budget-ms 120000}})
+  (let [r (check 'writ.spec-demo.counter-mc-bounded-spec {:kernel {}})
         s (inv r)]
     (is (:ok r))
     (testing "every law of the certificate decided by evaluation, and checked by the kernel"

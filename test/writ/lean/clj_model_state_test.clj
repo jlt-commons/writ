@@ -170,6 +170,6 @@
         l (first (filter #(= 'drawer-watched:bump:ensures (:name %))
                          (bh/behaviour-laws sn (get @spec/registry sn))))
         p (walk/postwalk #(if (= % 'bump) 'writ.spec-demo.drawer-watched/bump %) (:prop l))
-        r (ml/check-law sn 'drawer-watched:bump:ensures p {} {:budget-ms 60000})]
+        r (ml/check-law sn 'drawer-watched:bump:ensures p {} {})]
     (is (= :not-checked (:kernel r)) r)
     (is (re-find #"has a watch" (str (:detail r))) r)))

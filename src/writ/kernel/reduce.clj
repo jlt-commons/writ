@@ -32,16 +32,24 @@
 
 ;; --- heartbeats ------------------------------------------------------------------
 
+(def ^:dynamic *heartbeats*
+  "Lean's maxHeartbeats for the kernel (Kernel.Environment.addDecl's maxHeartbeat): nil, the
+  default, for none, else a volatile of the heartbeats left. Every check-system! spends one;
+  past the last the check throws {:kernel/error :heartbeats}, and so does every heartbeat
+  after. The caller binds it around a check (writ.lean.config/with-limits, which shares it with
+  the meta layer), so the budget is counted, not timed: a check stops at the same point on
+  any machine."
+  nil)
+
 (def ^:dynamic *deadline*
-  "Lean's maxHeartbeats for the kernel (Kernel.Environment.addDecl's maxHeartbeat), here a
-  System/nanoTime past which a check stops: nil, the default, for none. The caller binds it
-  around a check, as Lean's elaborator hands its limit to the kernel. Polled by
-  check-system!."
+  "A System/nanoTime past which a check stops: nil, the default, for none. A safety stop on
+  wall-clock time beside the heartbeat budget (*heartbeats*), for work the heartbeats do not
+  count; the caller binds it around a check. Polled by check-system!."
   nil)
 
 (def ^:private heartbeats
-  "The heartbeat count (Lean's thread-local heartbeats), across checkers, so a run of short
-  checks is counted as one long one. Unsynchronised: it only spaces out the clock reads."
+  "The heartbeat count across checkers, which spaces out the clock reads. Unsynchronised: it
+  only spaces them out."
   (volatile! 0))
 
 (def ^:private passed
@@ -50,22 +58,27 @@
   (volatile! nil))
 
 (defn check-system!
-  "Lean's check_system: count one heartbeat; on every 1024th, past `*deadline*`, throw
-  {:kernel/error :deadline}, and on every one after that until the deadline changes. The check
-  then ends without a verdict, so nothing is admitted. Called wherever Lean's kernel calls
-  check_system (whnf, is_def_eq_core, infer_type_core): here through check-fuel! and infer."
+  "Lean's check_system: spend one heartbeat of `*heartbeats*`, throwing {:kernel/error
+  :heartbeats} once they are spent; on every 1024th heartbeat, past `*deadline*`, throw
+  {:kernel/error :deadline}, and on every one after that until the deadline changes. Either
+  way the check ends without a verdict, so nothing is admitted. Called wherever Lean's kernel
+  calls check_system (whnf, is_def_eq_core, infer_type_core): here through check-fuel! and
+  infer."
   []
+  (when-let [hb *heartbeats*]
+    (when (neg? (vswap! hb unchecked-dec))
+      (throw (kernel-error :heartbeats "the kernel's heartbeat budget ran out"))))
   (let [n (vswap! heartbeats unchecked-inc)
         p @passed]
     (when (or p (zero? (bit-and n 1023)))
       (let [d *deadline*]
         (cond
           (nil? d) (vreset! passed nil)
-          (= d p) (throw (kernel-error :deadline "the kernel's time budget ran out"))
+          (= d p) (throw (kernel-error :deadline "the kernel's time limit ran out"))
           :else (do (when p (vreset! passed nil))
                     (when (and (zero? (bit-and n 1023)) (> (System/nanoTime) d))
                       (vreset! passed d)
-                      (throw (kernel-error :deadline "the kernel's time budget ran out")))))))))
+                      (throw (kernel-error :deadline "the kernel's time limit ran out")))))))))
 
 ;; --- fuel ------------------------------------------------------------------------
 

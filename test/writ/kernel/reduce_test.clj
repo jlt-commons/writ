@@ -326,6 +326,24 @@
       (is (some? (binding [r/*deadline* (+ (System/nanoTime) 60000000000)]
                    (tc/check (tc/mk-tc @init/env) chain)))))))
 
+(deftest a-check-past-its-heartbeats-stops
+  ;; writ-49w: the budget is counted, so where a check stops does not depend on the machine
+  (let [cyc (env/add-constant @init/env (defn* "kcych" nat (c "kcych")))
+        chain (reduce (fn [x _] (ap (c "Nat.succ") x)) (lit 0) (range 20000))
+        spent (fn [n f] (let [hb (volatile! n)]
+                          [(binding [r/*heartbeats* hb] (refusal f)) (- n @hb)]))]
+    (testing "an unchecked cyclic alias with no fuel runs until its heartbeats are spent, then stops"
+      (is (= [:heartbeats 100001] (spent 100000 #(def-eq? cyc (c "kcych") (c "Nat.zero"))))))
+    (testing "a check spends the same heartbeats every time"
+      (let [[r n] (spent 100000000 #(tc/check (tc/mk-tc @init/env) chain))]
+        (is (nil? r))
+        (is (pos? n))
+        (is (= [nil n] (spent 100000000 #(tc/check (tc/mk-tc @init/env) chain))))
+        (testing "and a budget of one fewer stops it"
+          (is (= :heartbeats (first (spent (dec n) #(tc/check (tc/mk-tc @init/env) chain))))))))
+    (testing "an admission past its heartbeats adds nothing"
+      (is (= :heartbeats (first (spent 10 #(tc/add-decl cyc (defn* "kdh" nat (ap (c "Nat.add") chain chain))))))))))
+
 (deftest many-small-checks-past-the-deadline-stop
   ;; each check is short, on a fresh checker: the heartbeats are counted across checkers, so
   ;; a loop of them, each failure caught, stops all the same

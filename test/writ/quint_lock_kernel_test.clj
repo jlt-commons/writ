@@ -8,7 +8,7 @@
             [writ.spec-demo.lock-inv-spec]))
 
 (deftest quint-lock-safe-is-kernel-checked
-  (let [r (spec/check 'writ.spec-demo.lock-inv-spec {:seed 42 :adequacy false :cache false :kernel {:budget-ms 180000}})
+  (let [r (spec/check 'writ.spec-demo.lock-inv-spec {:seed 42 :adequacy false :cache false :kernel {}})
         inv (first (filter #(= 'safe (:invariant %)) (:invariants r)))]
     (is (= :proved (:verdict inv)) (pr-str inv))
     (is (= 4 (count (:obligations inv))))

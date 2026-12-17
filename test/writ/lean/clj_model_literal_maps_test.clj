@@ -16,7 +16,7 @@
 
 (defn- check [law prop & [tenv]]
   (kl/ensure-session!)
-  (kl/check-law K law prop (or tenv {}) {:budget-ms 600000}))
+  (kl/check-law K law prop (or tenv {}) {}))
 
 (def ^:private two {:writ.spec/refines {'Two {:var 'p :base '(Or "a" "b") :pred-form true}}})
 

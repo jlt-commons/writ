@@ -25,6 +25,7 @@
    Ported from Ansatz's src/ansatz/clj_model/callees.clj (Apache 2.0). See NOTICE."
   (:require [clojure.string :as str]
             [writ.lean.core :as a]
+            [writ.lean.config :as config]
             [writ.lean.state :as state]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.translate :as tr]
@@ -277,20 +278,22 @@
 (defn- define-group!
   "Translate and define the arity nodes `nodes` (one strongly connected group)."
   [nodes]
-  (let [group (set nodes)
-        bases (reduce (fn [m v] (assoc m v (fresh-base v (set (vals m))))) {} (distinct (map first (sort-by (comp qname first) nodes))))
-        es (entries nodes (fn [[v]] (bases v)))
-        n0 (:node (first es))
-        recursive? (or (< 1 (count nodes)) (contains? (node-succ n0) n0)
-                       (tr/recursive? {:arities [(:ar (first es))]}))
-        forms (doall (group-forms es recursive? false))]
-    (define-forms! forms)
-    (swap! state/lean-env env/update-extension :clj-model-bases #{} into (vals bases))
-    (swap! state/lean-env env/update-extension :clj-model-vars {} merge
-           (into {} (for [f forms :let [[v :as node] (:node (meta f))] :when node]
-                      [(node-key node) (merge (arity-record f)
-                                              {:form (:form (source-of v)) :base (bases v) :recursive? recursive?
-                                               :consts (constants-read v) :deps (deps-of node group)})])))))
+  (config/off-the-clock
+   (fn []
+     (let [group (set nodes)
+           bases (reduce (fn [m v] (assoc m v (fresh-base v (set (vals m))))) {} (distinct (map first (sort-by (comp qname first) nodes))))
+           es (entries nodes (fn [[v]] (bases v)))
+           n0 (:node (first es))
+           recursive? (or (< 1 (count nodes)) (contains? (node-succ n0) n0)
+                          (tr/recursive? {:arities [(:ar (first es))]}))
+           forms (doall (group-forms es recursive? false))]
+       (define-forms! forms)
+       (swap! state/lean-env env/update-extension :clj-model-bases #{} into (vals bases))
+       (swap! state/lean-env env/update-extension :clj-model-vars {} merge
+              (into {} (for [f forms :let [[v :as node] (:node (meta f))] :when node]
+                         [(node-key node) (merge (arity-record f)
+                                                 {:form (:form (source-of v)) :base (bases v) :recursive? recursive?
+                                                  :consts (constants-read v) :deps (deps-of node group)})])))))))
 
 (def ^:private ^:dynamic *translating*
   "The arity nodes whose groups are being translated ([:t node] for a throw-mode twin)."
@@ -325,12 +328,14 @@
   "Define the throw-mode twins of the arity nodes `nodes` (one strongly connected group, its
    models defined)."
   [nodes]
-  (let [es (entries nodes (fn [n] (:base (cached-node n))))
-        forms (doall (group-forms es (:recursive? (cached-node (:node (first es)))) true))]
-    (define-forms! forms)
-    (swap! state/lean-env env/update-extension :clj-model-vars-t {} merge
-           (into {} (for [f forms :let [node (:node (meta f))] :when node]
-                      [(node-key node) (assoc (arity-record f) :base (:base (cached-node node)))])))))
+  (config/off-the-clock
+   (fn []
+     (let [es (entries nodes (fn [n] (:base (cached-node n))))
+           forms (doall (group-forms es (:recursive? (cached-node (:node (first es)))) true))]
+       (define-forms! forms)
+       (swap! state/lean-env env/update-extension :clj-model-vars-t {} merge
+              (into {} (for [f forms :let [node (:node (meta f))] :when node]
+                         [(node-key node) (assoc (arity-record f) :base (:base (cached-node node)))])))))))
 
 (defn- ensure-twin!
   "The throw-mode model of arity node [v i] (as ensure-node!'s), defined on first use."

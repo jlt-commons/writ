@@ -12,7 +12,7 @@
 
 (def ^:private K 'writ.spec-demo.kernel-laws)
 
-(def ^:private budget {:budget-ms 600000})
+(def ^:private budget {})
 
 (defn- check [law prop]
   (kl/ensure-session!)

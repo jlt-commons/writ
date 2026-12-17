@@ -87,7 +87,7 @@
 (deftest quint-lock-safe-is-kernel-checked
   ;; the events' obligations over the vars, each parameter value tried from the state the
   ;; transition starts in, kernel-checked (about 90 s)
-  (let [r (check 'writ.spec-demo.quint-lock-env-spec {:kernel {:budget-ms 120000}})
+  (let [r (check 'writ.spec-demo.quint-lock-env-spec {:kernel {}})
         s (summary r 'safe)
         laws (by-law r)]
     (doseq [ev ["request" "enter" "leave"]]
@@ -109,7 +109,7 @@
 
 (deftest quint-semaphore-mutex-is-model-checked
   ;; semaphore.qnt's mutex is not inductive; the five reachable states are a certificate
-  (let [r (check 'writ.spec-demo.quint-semaphore-env-mc-spec {:kernel {:budget-ms 120000}})
+  (let [r (check 'writ.spec-demo.quint-semaphore-env-mc-spec {:kernel {}})
         mc (summary r 'mutex)]
     (is (:ok r) (:message r))
     (is (= 5 (:states mc)))
@@ -147,7 +147,7 @@
   ;; the event counter's rank with the count in a var: each obligation sets the vars, runs
   ;; the event and reads them after; the composition, its state the position, the value
   ;; and the vars, kernel-checked
-  (let [r (check 'writ.spec-demo.event-tally-rank-spec {:kernel {:budget-ms 120000}})
+  (let [r (check 'writ.spec-demo.event-tally-rank-spec {:kernel {}})
         p (first (filter #(= 'reaches-three (:property %)) (:temporals r)))]
     (is (:ok r) (:message r))
     (is (= :proved (:verdict (summary r 'bounded))))
@@ -158,7 +158,7 @@
 (deftest an-action-property-over-event-vars
   ;; [][#critical' <= #critical + 1]_critical: proved by induction, each value of the
   ;; event's parameter run from the law's vars (set inside the per-value body)
-  (let [r (check 'writ.spec-demo.quint-semaphore-env-action-spec {:kernel {:budget-ms 120000}})
+  (let [r (check 'writ.spec-demo.quint-semaphore-env-action-spec {:kernel {}})
         t (fn [nm] (first (filter #(= nm (:property %)) (:temporals r))))
         law (fn [nm] (first (filter #(= nm (:law %)) (:laws r))))
         enter (law 'quint-semaphore-env#temporal:one-at-a-time:act:system:enter)]
