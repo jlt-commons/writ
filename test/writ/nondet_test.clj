@@ -93,3 +93,32 @@
         x1 (nd/action-any r [#(* x0 3) #(* x0 4)])
         x2 (nd/action-any r [#(* x1 3) #(* x1 4)])]
     (is (= [2 8 32] [x0 x1 x2]))))
+
+(defn- rand64-ref
+  "squares_rnd::rand64 as it was first written here, on unbounded integers mod 2^64."
+  [counter key]
+  (let [u32 4294967296, u64 18446744073709551616
+        wrap #(mod % u64)
+        swap-halves #(+' (quot % u32) (wrap (*' (mod % u32) u32)))
+        xor64 (fn [a b] (+' (*' (bit-xor (long (quot a u32)) (long (quot b u32))) u32)
+                            (bit-xor (long (mod a u32)) (long (mod b u32)))))
+        x (wrap (*' counter key)) y x z (wrap (+' y key))
+        x (swap-halves (wrap (+' (*' x x) y)))
+        x (swap-halves (wrap (+' (*' x x) z)))
+        x (swap-halves (wrap (+' (*' x x) y)))
+        t (wrap (+' (*' x x) z))
+        x (swap-halves t)]
+    (xor64 t (quot (wrap (+' (*' x x) y)) u32))))
+
+(deftest rand64-on-machine-words-draws-as-before
+  ;; rand64 on 64-bit words (wrapping arithmetic) gives what it gave on big integers, so a
+  ;; seed draws what quint draws
+  (doseq [c (concat (range 200) [0x42 123456 2147483647 9223372036854775807 9223372036854775808
+                                  18446744073709551614 18446744073709551615]
+                    (map #(* % 7919 104729) (range 1 200)))]
+    (is (= (rand64-ref c nd/squares-key) (nd/rand64 c nd/squares-key)) (str c)))
+  (doseq [b [1 2 3 7 1000 4294967296 9223372036854775807 9223372036854775808 18446744073709551615]
+          s (concat [0x42] (range 20))]
+    ;; next! draws rand64(key, counter), the crate's argument order
+    (is (= (mod (rand64-ref nd/squares-key s) b) (nd/next! (nd/rng s) b)) (str b " " s))
+    (is (= (rand64-ref s nd/squares-key) (nd/rand64 s nd/squares-key)))))

@@ -35,31 +35,40 @@
   "squares_rnd::KEY, the key quint's Rand is made with."
   0x5d8491e219f6537d)
 
-(defn- wrap [x] (mod x u64))
+(defn- word
+  "An integer in [0, 2^64) as the signed 64-bit word of the same bits."
+  [x]
+  (if (< x 9223372036854775808) (long x) (long (-' x u64))))
 
 (defn- swap-halves
-  "(x >> 32) | (x << 32) on 64 bits."
+  "(x >> 32) | (x << 32) on a 64-bit word."
   [x]
-  (+' (quot x u32) (wrap (*' (mod x u32) u32))))
+  (bit-or (unsigned-bit-shift-right x 32) (bit-shift-left x 32)))
 
-(defn- xor64
-  "a ^ b on 64-bit words, by 32-bit halves."
-  [a b]
-  (+' (*' (bit-xor (long (quot a u32)) (long (quot b u32))) u32)
-      (bit-xor (long (mod a u32)) (long (mod b u32)))))
+(defn- sq+
+  "x * x + y on 64-bit words, wrapping."
+  [x y]
+  (unchecked-add (unchecked-multiply x x) y))
+
+(defn- rand64-word
+  "rand64 as a signed 64-bit word: the crate's arithmetic is on u64, wrapping, which
+  unchecked-multiply and unchecked-add do on longs; no big integers."
+  [counter key]
+  (let [x (unchecked-multiply (word counter) (word key))
+        y x
+        z (unchecked-add y (word key))
+        x (swap-halves (sq+ x y))
+        x (swap-halves (sq+ x z))
+        x (swap-halves (sq+ x y))
+        t (sq+ x z)
+        x (swap-halves t)]
+    (bit-xor t (unsigned-bit-shift-right (sq+ x y) 32))))
 
 (defn rand64
-  "squares_rnd::rand64(counter, key): Widynski's Squares, five rounds."
+  "squares_rnd::rand64(counter, key): Widynski's Squares, five rounds, in [0, 2^64)."
   [counter key]
-  (let [x (wrap (*' counter key))
-        y x
-        z (wrap (+' y key))
-        x (swap-halves (wrap (+' (*' x x) y)))
-        x (swap-halves (wrap (+' (*' x x) z)))
-        x (swap-halves (wrap (+' (*' x x) y)))
-        t (wrap (+' (*' x x) z))
-        x (swap-halves t)]
-    (xor64 t (quot (wrap (+' (*' x x) y)) u32))))
+  (let [r (rand64-word counter key)]
+    (if (neg? r) (+' r u64) r)))
 
 (defn rng
   "A generator in state s (Rand::with_state): an atom of its counter."
@@ -71,9 +80,12 @@
   at 2^64 - 1)."
   [r bound]
   (let [c @r
-        n (rand64 squares-key c)]
+        n (rand64-word squares-key c)]
     (reset! r (min (+' c 1) (dec u64)))
-    (mod n bound)))
+    (cond (not (neg? n)) (mod n bound)
+          ;; the word's unsigned value is past 2^63
+          (<= bound Long/MAX_VALUE) (Long/remainderUnsigned n (long bound))
+          :else (mod (+' n u64) bound))))
 
 (defn next-big!
   "Rand::next_biguint: a number in [0, bound) for a bound past 64 bits.
