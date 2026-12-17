@@ -24,7 +24,8 @@
   (:require [writ.spec.env-graph :as env]
             [writ.spec.nondet :as nd]
             [writ.spec.state-search :as ss]
-            [writ.spec.temporal :as temporal]))
+            [writ.spec.temporal :as temporal]
+            [writ.spec.vars :as vars]))
 
 ;; --- the spec's forms, as fns and sets ----------------------------------------------------------
 
@@ -153,17 +154,57 @@
                      accs))
            [base] params)))
 
+(defn- set-vars!
+  "Set the vars refs to their values in vs ({:name value})."
+  [refs vs]
+  (doseq [r refs] (vars/set-var! r (get vs (keyword (name (symbol r)))))))
+
+(defn- vars-fire
+  "Event ev at value x with parameters p, the vars refs set to vs (a map by name) as its
+  guard and effect run: {:event :to :with :value :vars vs'}, vs' the vars its :by left, or
+  false when its guard does not hold.  A guard is a view of the state: one that changes a
+  var throws."
+  [refs vs ev x p]
+  (set-vars! refs vs)
+  (let [ok (or (nil? (:when ev)) ((:when ev) x p))]
+    (when (not= vs (vars/values-of refs))
+      (throw (ex-info (str "the guard of event " (:event ev) " changes the vars; a guard may read them, not update them")
+                      {::guard-updates (:event ev)})))
+    (if ok
+      (let [v (if (:by ev) ((:by ev) x p) x)]
+        (cond-> {:event (:event ev) :to (:to ev) :value v :vars (vars/values-of refs)}
+          (seq p) (assoc :with p)))
+      false)))
+
 (defn enabled
   "Every event enabled at value x of a step whose environment is gs: each
-  {:event :to :with :value}, once per values of its parameters."
-  [gs x]
-  (for [{:keys [with events]} gs
-        sp (every-value with x {})
-        ev events
-        p (every-value (:with ev) x sp)
-        :let [f (fire ev x p)]
-        :when f]
-    f))
+  {:event :to :with :value}, once per values of its parameters.  With the vars refs and
+  their values vs ({:name value}), the vars are set to vs as each event's sets, guard and
+  effect run, and put back after; each event comes with :vars, the vars as its :by left
+  them (as they were, without one)."
+  ([gs x]
+   (for [{:keys [with events]} gs
+         sp (every-value with x {})
+         ev events
+         p (every-value (:with ev) x sp)
+         :let [f (fire ev x p)]
+         :when f]
+     f))
+  ([gs x refs vs]
+   (if (empty? refs)
+     (map #(assoc % :vars vs) (enabled gs x))
+     (vars/with-vars* (mapv (fn [r] [r (get vs (keyword (name (symbol r))))]) refs)
+                      (fn []
+                        ;; each set drawn from with the vars as the state has them, not as
+                        ;; an event before it left them
+                        (doall
+                          (for [{:keys [with events]} gs
+                                sp (do (set-vars! refs vs) (vec (every-value with x {})))
+                                ev events
+                                p (do (set-vars! refs vs) (vec (every-value (:with ev) x sp)))
+                                :let [f (vars-fire refs vs ev x p)]
+                                :when f]
+                            f)))))))
 
 ;; --- the search ----------------------------------------------------------------------------------
 

@@ -1454,9 +1454,14 @@
                          law)
                        (route-laws ctx)
                        (passes-laws ctx)
-                       (pattern-laws spec-ns ctx depth)
-                       (benv/env-laws spec-ns e (graph-name e) depth)))
+                       ;; laws over runs from :in: the vars start as the source gives them
+                       (map #(assoc % :from-init true)
+                            (concat (pattern-laws spec-ns ctx depth)
+                                    (benv/env-laws spec-ns e (graph-name e) depth)))))
          shown (mapv #(assoc % :shown shown))
          true (mapv #(update % :prop (fn [p] (bgraph/with-mapped-calls e p))))
-         ;; every law ranges over the spec's vars too, set before it runs
-         true (mapv #(if (:guard-law %) % (update % :prop (fn [p] (bvars/with-vars e p))))))))))
+         ;; every law ranges over the spec's vars too, set before it runs; a law over runs
+         ;; from :in starts them where the program's runs do
+         true (mapv #(cond (:guard-law %) %
+                           (:from-init %) (update % :prop (fn [p] (bvars/with-init-vars e p)))
+                           :else (update % :prop (fn [p] (bvars/with-vars e p))))))))))

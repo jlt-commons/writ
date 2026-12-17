@@ -209,7 +209,7 @@
                                                 []
                                                 (mapv (fn [{:keys [ps to]}]
                                                         (let [[s' [y vs]] to]
-                                                          (move-node (first k) {:ps (with-vars-at ps vs) :to (var-node s' y vs)})))
+                                                          (move-node (first k) {:ps ps :to (var-node s' y vs)})))
                                                       mv))]))
                    :start-ps start-ps}
             (:cap r) (assoc :open (:why r))))))))

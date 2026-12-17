@@ -327,7 +327,8 @@
         :else nil))
 
 (defn- law-preds
-  "[[where (fn ...)] ..]: the predicates of e's step laws and temporal patterns."
+  "[[where (fn ...)] ..]: the predicates of e's step laws and temporal patterns, and its
+  events' guards and the sets they draw from."
   [e]
   (concat
     (for [{:keys [kind all by] st :step} (:behaviour-step-laws e)
@@ -335,7 +336,17 @@
       [(str "`" (name kind) (when (symbol? st) (str " " st)) "`") p])
     (for [pat (:behaviour-patterns e)
           p (fn-forms (rest pat))]
-      [(str "`" (pr-str pat) "`") p])))
+      [(str "`" (pr-str pat) "`") p])
+    ;; an event's guard and the sets it draws from are views of the state, as quint's
+    ;; guards are: its :by alone may update the vars
+    (for [{:keys [from events with]} (:behaviour-ons e)
+          [where f] (concat (for [[k f] with] [(str "`on " (pr-str from) "`'s " (name k)) f])
+                            (for [[ev spec] events
+                                  [where f] (concat (for [[k f] (:with spec)] [(str ev "'s " (name k)) f])
+                                                    (when (:when spec) [[(str ev "'s :when") (:when spec)]]))]
+                              [(str "`on " (pr-str from) "`, " where) f]))
+          p (fn-forms f)]
+      [where p])))
 
 (def ^:private update-ops
   '#{swap! reset! swap-vals! reset-vals! vswap! vreset! alter commute ref-set})
@@ -372,7 +383,7 @@
            (if (= :maybe ups)
              "the state in its predicate"
              (str/join ", " (map #(str "`" % "`") (sort (map by-key ups)))))
-           ": a law may read the vars, not change them"))))
+           ": a law, a guard or a set may read the vars, not change them"))))
 
 (defn var-errors
   "Every static error of e's vars, run with the code's other static checks."
@@ -383,6 +394,52 @@
       (into decl rel)
       (let [fx (step-effects e)]
         (vec (concat (changes-errors e fx) (concurrency-errors e fx) (pred-errors spec-ns e)))))))
+
+
+;; --- where a run starts ----------------------------------------------------------------------
+
+(def ^:private init-heads '#{atom ref volatile!})
+
+(defn- data? [x]
+  (let [ok (atom true)]
+    (walk/postwalk #(do (when (and (symbol? %) (not (contains? '#{true false nil} %))) (reset! ok false)) %) x)
+    @ok))
+
+(defn init-values
+  "sym -> the value the target's source gives var sym, (def sym (atom <data>)), for each of
+  e's vars whose source gives data; the others are left out (the first step's obligation
+  then ranges over every value of their shapes)."
+  [e]
+  (let [target (:target e)
+        forms (try (let [f (some-> (str (str/replace (str target) "." "/") ".clj") (str/replace "-" "_"))
+                             url (or (clojure.java.io/resource f)
+                                     (clojure.java.io/resource (str/replace f #"\.clj$" ".cljc")))]
+                         (when url (read-string (str "[" (slurp url) "]"))))
+                   (catch Throwable _ nil))
+        declared (set (map first (declared e)))]
+    (into {} (for [f forms
+                   :when (and (seq? f) (= 'def (first f)) (contains? declared (second f)))
+                   :let [init (last f)]
+                   :when (and (seq? init) (contains? init-heads (first init)) (= 2 (count init)) (data? (second init)))]
+               [(second f) (second init)]))))
+
+(defn with-init-vars
+  "Law prop p, a forall or exists over runs from :in, with e's vars as a run starts with
+  them: each set to the value the target's source gives it (init-values), and a var whose
+  source gives none ranging over its shape, as the law's binder.  A law over runs says
+  what the program's runs do, and they start from the vars' initial values, as a TLA+
+  behaviour starts in Init."
+  [e p]
+  (if (and (seq (declared e)) (seq? p) (contains? '#{forall exists} (first p)))
+    (let [[q bs body] p
+          inits (init-values e)
+          free (vec (mapcat (fn [[sym t]] (when-not (contains? inits sym) [(symbol (str "v__" sym)) t])) (declared e)))]
+      (list q (into (vec bs) free)
+            (list 'writ.spec.vars/with-vars
+                  (vec (mapcat (fn [q [sym]] [q (if (contains? inits sym) (get inits sym) (symbol (str "v__" sym)))])
+                               (qualified e) (declared e)))
+                  body)))
+    p))
 
 ;; --- the laws carry the vars ---------------------------------------------------------------
 

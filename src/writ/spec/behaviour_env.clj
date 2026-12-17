@@ -121,15 +121,14 @@
 
 (defn transition-unstated
   "Why env transition tr cannot be stated as an obligation, or nil: a
-  parameter drawn from an infinite set, or vars the event's guard and
-  effect do not see."
-  [e tr]
-  (or (some (fn [[k f]] (when (unbounded? f)
-                          (str "event " (:o tr) " at `" (:from tr) "` draws " (name k) " from " f
-                               ", an infinite set, so its obligation cannot range over every value of it")))
-            (:with tr))
-      (when (seq (:behaviour-vars e))
-        (str "event " (:o tr) " at `" (:from tr) "` is a transition of a spec with vars, and events over vars are not built"))))
+  parameter drawn from an infinite set.  An event over the vars is stated
+  as a step over them is: its guard and effect run with the vars set, and
+  the vars read after."
+  [_e tr]
+  (some (fn [[k f]] (when (unbounded? f)
+                      (str "event " (:o tr) " at `" (:from tr) "` draws " (name k) " from " f
+                           ", an infinite set, so its obligation cannot range over every value of it")))
+        (:with tr)))
 
 (defn resolved-sets
   "Env transition tr with each parameter's set that is a constant written as the literal
@@ -175,16 +174,31 @@
         :else (let [s (if (and (seq? s) (= 'fn (first s))) (list s x drawn) s)]
                 (list 'writ.spec.nondet/items (list 'writ.spec.env-run/with-sets s)))))
 
+(defn- applied
+  "Guard or effect f, (fn [v params] body), applied to x and the parameters m: the call,
+  or, inline?, the let that binds its parameters, which the kernel's state passing reads
+  where it refuses a fn literal over the vars."
+  [f x m inline?]
+  (if (and inline? (seq? f) (= 'fn (first f)) (vector? (second f)) (= 2 (count (second f))) (= 3 (count f)))
+    (let [[a b] (second f)] (list 'let [a x b m] (nth f 2)))
+    (list f x m)))
+
 (defn transition-form
   "The body of env transition tr's obligation from value x: for every
   value of its parameters, drawn in turn, where its guard holds, what its
-  :by makes of x meets arrival, a fn of the form of the value after it."
-  [tr x arrival]
+  :by makes of x meets arrival, a fn of the form of the value after it.
+  opts :state, for a spec with vars, a fn of a form that sets the vars
+  around it: each value of the parameters is then tried from the state the
+  transition starts in, its guard and effect read inline, not as fns."
+  ([tr x arrival] (transition-form tr x arrival nil))
+  ([tr x arrival {:keys [state]}]
   (let [m (into {} (for [[k] (:with tr)] [k (symbol (str "p__" (name k)))]))
-        after (if (:by tr) (list (:by tr) x m) x)
+        inline? (some? state)
+        after (if (:by tr) (applied (:by tr) x m inline?) x)
         body (list 'let ['in__1 after] (arrival 'in__1))
-        body (if (:when tr) (list '=> (list (:when tr) x m) body) body)]
+        body (if (:when tr) (list '=> (applied (:when tr) x m inline?) body) body)
+        body (if state (state body) body)]
     (reduce (fn [inner [k f]]
               (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get m k')]))]
                 (list 'every? (list 'fn [(get m k)] inner) (items-form f x drawn))))
-            body (reverse (:with tr)))))
+            body (reverse (:with tr))))))
