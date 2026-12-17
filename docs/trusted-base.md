@@ -455,6 +455,34 @@ The manifest covers these parts of an end-to-end code claim:
   key of ks (closed where what it is assoc'd onto is, or is nil) or of
   another (false), and a `dissoc` of a key of ks (as closed as what it is
   dissoc'd from).
+  A literal key a record's value does not name, where every key it names
+  is a literal too, is apart from those, so an `assoc` or `dissoc` of it
+  sets it apart from the record's other keys (`set-apart`): the result
+  names it, present with its value or absent, and its other keys are a
+  new rest, `[:without r k]`, one per rest and key, as one rest is one
+  record's other keys. Its `:none` is a boolean the solver may choose
+  but true where the record's was: a record holding no other keys holds
+  none of these, and one whose others were only k holds none now. Where
+  before both gave up (`named!`), `(count (assoc m :c 1))` of a closed
+  m is 3 and `(closed? (assoc m :c 1) #{:a :b})` false (writ-c7d.75).
+  A walk of a record's entries is noted under the path it is on
+  (`note-walk!`), so one on a branch not taken asks nothing of the
+  goal; and a fn body, evaluated once per arguments and its value
+  reused (`app-body`'s memo), keeps the walks it rested on and notes
+  them again at each call. It noted them only at the first, so a
+  hypothesis that called `(size m)` took the walk, and the goal reading
+  the same call took its value, the count of the named keys, with
+  nothing asked: `(=> (> (size m) 5) (< (size m) 3))`, false, was
+  proved. A memoized value that rests on a walk, reused where no walk
+  may be noted, gives up as the walk would.
+  `writ.spec.graph/guard`, the hypothesis `erase-law` makes of a law's
+  refined binders, reaches the refinements nested in a binder's type as
+  writ's check of the type does (`prop/conforms?`): a record's fields,
+  by `get`, nil where absent, which an `(Opt T)` field's guard allows;
+  an Opt's value unless nil; each element of a List, Vec or Set and each
+  key and value of a Map. A choice of types guards nothing, as its value
+  need meet one alone. It guarded the top-level binder alone, so a
+  Closed record in a refinement's field was read open (writ-c7d.74).
   A map term keeps the order its keys went in, and how it was built: on
   Jolt a map literal and an `assoc` onto one keep their keys in the order
   they went in (an array map, up to 64 keys), and `hash-map`'s are in
@@ -474,6 +502,13 @@ The manifest covers these parts of an end-to-end code claim:
   ground check draws `closed?` of maps, with `assoc` and `dissoc` of keys
   they do not name, and `count`, `keys`, `vals`, `empty?`, `map?`, `=` and
   `same` of them.
+  Keys of one hash keep that order too (writ-c7d.76): Jolt's hash map
+  holds keys of different hashes in hash order, a function of the keys,
+  and keys of one hash in a bucket in the order they went in, nil first,
+  a key given again in its place and a removed one leaving the rest in
+  order (`collections.ss` `bucket-add`, `alist-replace`, `alist-remove`),
+  which is how the rules build a term. Only a transient's `dissoc!` moves
+  a bucket's last key into the hole, and the rewriter has no transients.
   A sequential term carries its kind when it is known, as a part of the
   term rather than metadata, so terms that differ in kind are never one
   term to the rewriter's memo or a fact: `[:sq E :vector]` for a vector

@@ -35,3 +35,10 @@
 (law outers-in-size-is-one (forall [os (Vec Outer)] (every? #(= 1 (inner-size %)) os)))
 ;; true: Inner is closed, so :in has :a alone
 (law outer-closed-in-size-is-one (forall [o OuterClosed] (= 1 (inner-size o))))
+;; writ-c7d.74: the prover assumes the refinements inside a binder's type, no more
+(refine OptClosed [o {:in (Opt Inner)}] true)
+(ann opt-inner-size [{:in (Opt {:a Int})} -> Nat])
+;; true: an absent or nil :in counts none
+(law opt-closed-in-size-at-most-one (forall [o OptClosed] (<= (opt-inner-size o) 1)))
+;; false: {:in nil} is an OptClosed
+(law opt-closed-in-size-is-one (forall [o OptClosed] (= 1 (opt-inner-size o))))
