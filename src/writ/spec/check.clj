@@ -34,7 +34,6 @@
             [writ.spec.instrument :refer [component-laws entry unwrap! unwritten? wrap!]]
             [writ.spec.report :refer [format-report]]
             [writ.spec.model-check :as model-check]
-            [writ.spec.model-states :as model-states]
             [writ.spec.prove :refer [*using* ambiguous-names erase-law proof-coverage prove-laws
              kernel-proved-total? require-evidence spit-whole! step-fns validate-law-names! writ-version]]
             [writ.spec.obligations :refer [assumption-results assumption-weakenings
@@ -411,9 +410,7 @@
   a model check's obligation of a transition), each form read as the laws are, its names
   qualified, so that the law runs it and writ's model translates it."
   [{:keys [laws spec-ns] :as st}]
-  (doseq [[sym form] (distinct (mapcat :defs laws))]
-    (let [qf (qualified-prop st {:prop form})]
-      (model-states/define! sym qf spec-ns #(eval-in spec-ns qf)))))
+  (model-check/define-law-fns! laws spec-ns #(qualified-prop st {:prop %}) #(eval-in spec-ns %)))
 
 (defn- law-env
   "State st with every law a check runs, its deferred termination laws,
@@ -736,14 +733,9 @@
   [{:keys [opts results spec-ns tenv timed e] :as st}]
   (if-let [k (:kernel opts)]
     (let [kopts (if (map? k) k {})
-          ;; a model check's certificates, which the kernel builds over the laws' theorems
-          certs (for [c (model-check/kernel-certificates spec-ns e)]
-                  ;; a transition's laws over its blocks, the template each is an instance
-                  ;; of read as the laws are
-                  (update c :hyps (fn [hs] (mapv (fn [parts] (mapv #(cond-> % (:blocks %)
-                                                                       (update-in [:blocks :template] (fn [t] (qualified-prop st {:prop t}))))
-                                                                   parts))
-                                                 hs))))
+          ;; a model check's certificates, which the kernel builds over the laws' theorems,
+          ;; a transition's block template read as the laws are
+          certs (model-check/kernel-certificates spec-ns e #(qualified-prop st {:prop %}))
           {:keys [results evidence certificates]}
           (timed :kernel #((requiring-resolve 'writ.lean.clj-model.laws/check-laws)
                            spec-ns results tenv

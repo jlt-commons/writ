@@ -1326,41 +1326,47 @@
     (let [[ps st] (b/statement nm)]
       (list 'fn '[i__n :- Nat] (walk/postwalk-replace {(nth ps 0) (list 'Int.ofNat n) (nth ps 3) '(Int.ofNat i__n)} st)))))
 
+(defn- resolved-hyps
+  "hyps of a certificate (certificate-of) with each law's theorems, thms a fn of a law's
+  name: a transition's blocks as {:pred P :n n :theorems [..]}, any other law's theorems
+  each {:theorem t :statement s}."
+  [spec-ns G hyps thms tenv]
+  (letfn [(part [j {:keys [laws blocks]}]
+            (if blocks
+              [{:pred (blocks-pred spec-ns G j (:template blocks) (:n blocks) tenv) :n (:n blocks)
+                :theorems (vec (mapcat thms (:laws blocks)))}]
+              (for [l laws t (thms l)] {:theorem t :statement (law-statement t)})))]
+    (vec (map-indexed (fn [j parts] (vec (mapcat #(part j %) parts))) hyps))))
+
+(defn- budgeted-status
+  "build! run under opts' limits (writ.lean.reachable/budgeted!): its value with :status
+  :kernel-checked, or {:status :not-checked :reason ..}, with its timing."
+  [opts build!]
+  (let [[max-beats timeout-ms] (config/limits opts)
+        {:keys [value thrown limit ms charged-ms heartbeats]} (reach/budgeted! max-beats timeout-ms build!)
+        timing {:ms ms :charged-ms charged-ms :heartbeats heartbeats}]
+    (cond (not thrown) (merge value {:status :kernel-checked} timing)
+          limit (merge {:status :not-checked :reason (if (= :heartbeats limit) :budget :timeout)
+                        :detail (ex-message thrown)}
+                       timing)
+          :else (merge {:status :not-checked :reason (ex-message thrown)} timing))))
+
 (defn- certificate-of
   "The kernel's check of model check certificate c ({:G :ps :ts :hyps}, hyps per obligation
   of G its parts: {:laws [name ..]} or {:blocks {:template (fn [n i] body) :n n :laws [name
-  ..]}}, each block law the template's body at n and i), the laws'
-  outcomes by name by-law: writ.lean.reachable/certificate! over the laws' theorems, under
-  opts' limits.  {:status :kernel-checked :theorem :certificate :axioms ..} or {:status
-  :not-checked :reason ..}."
+  ..]}}, each block law the template's body at n and i), the laws' outcomes by name by-law:
+  writ.lean.reachable/certificate! over the laws' theorems, under opts' limits.  {:status
+  :kernel-checked :theorem :certificate :axioms ..} or {:status :not-checked :reason ..}."
   [spec-ns {:keys [G ps ts hyps]} by-law tenv opts]
   (let [thms (fn [l] (let [o (get by-law l)] (when (= :checked (:kernel o)) (mapv :name (:theorems o)))))
         missing (first (for [parts hyps {:keys [laws blocks]} parts l (concat laws (:laws blocks)) :when (nil? (thms l))] l))]
     (if missing
       {:status :not-checked :reason (str "the kernel did not check " missing)}
-      (let [[max-beats timeout-ms] (config/limits opts)
-            build #(binding [*spec-ns* spec-ns
-                             callees/*find-source* find-source
-                             callees/*find-constant* find-constant
-                             a/*verbose* false]
-                     (reach/certificate!
-                       G ps ts
-                       (vec (map-indexed
-                              (fn [j parts]
-                                (vec (mapcat (fn [{:keys [laws blocks]}]
-                                               (if blocks
-                                                 [{:pred (blocks-pred spec-ns G j (:template blocks) (:n blocks) tenv) :n (:n blocks)
-                                                   :theorems (vec (mapcat thms (:laws blocks)))}]
-                                                 (for [l laws t (thms l)] {:theorem t :statement (law-statement t)})))
-                                             parts)))
-                              hyps))))
-            {:keys [value thrown limit ms charged-ms heartbeats]} (reach/budgeted! max-beats timeout-ms build)
-            timing {:ms ms :charged-ms charged-ms :heartbeats heartbeats}]
-        (cond (not thrown) (merge value {:status :kernel-checked} timing)
-              limit (merge {:status :not-checked :reason (if (= :heartbeats limit) :budget :timeout)
-                            :detail (ex-message thrown)}
-                           timing)
-              :else (merge {:status :not-checked :reason (ex-message thrown)} timing))))))
+      (budgeted-status opts #(binding [*spec-ns* spec-ns
+                                       callees/*find-source* find-source
+                                       callees/*find-constant* find-constant
+                                       a/*verbose* false]
+                               (reach/certificate! G ps ts (resolved-hyps spec-ns G hyps thms tenv)))))))
 
 (defn- check-laws*
   "check-laws, in the session."

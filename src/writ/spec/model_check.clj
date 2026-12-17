@@ -466,12 +466,27 @@
       (seq bs) (conj {:blocks {:template (:template (first bs)) :n (:blocks (first bs))
                                :laws (mapv :name (sort-by :block bs))}}))))
 
+(defn define-law-fns!
+  "Define the fns laws call that the certificate makes for them (a law's :defs {sym form}:
+  a transition's obligation), each form qualified as the check reads a law (qualify) and
+  run as it runs one (run)."
+  [laws spec-ns qualify run]
+  (doseq [[sym form] (distinct (mapcat :defs laws))]
+    (let [qf (qualify form)]
+      (ss/define! sym qf spec-ns #(run qf)))))
+
+(defn- qualified-templates
+  "Discharge parts ps with each blocks' :template qualified (qualify)."
+  [qualify ps]
+  (mapv #(cond-> % (:blocks %) (update-in [:blocks :template] qualify)) ps))
+
 (defn kernel-certificates
   "The certificates of spec-ns's e's invariants the kernel builds over the laws' theorems
   (writ.lean.reachable/certificate!), for the invariants whose search saw every state and
   whose transitions are all stated: [{:key name :G system :ps :ts :hyps}], hyps per
-  obligation of the system (the first step's, then each transition's) what discharges it."
-  [spec-ns e]
+  obligation of the system (the first step's, then each transition's) what discharges it,
+  a transition's blocks by their template, read as the check reads a law (qualify)."
+  [spec-ns e qualify]
   (when (and (declared? e) (seq (ind/invariants e)))
     (let [g (search spec-ns e)
           ctx (ctx-of spec-ns e)]
@@ -483,7 +498,8 @@
                {:key (:name inv)
                 :G ((requiring-resolve 'writ.lean.reachable/system-name) (system-name-of e inv) [positions ts])
                 :ps positions :ts ts
-                :hyps (into [(if init [{:laws [(:name init)]}] [])] (map discharge transitions))}))))))
+                :hyps (into [(if init [{:laws [(:name init)]}] [])]
+                            (map (comp #(qualified-templates qualify %) discharge) transitions))}))))))
 
 (defn spec-laws
   "The laws of spec-ns's e's model check: per invariant the search saw every state for, its
