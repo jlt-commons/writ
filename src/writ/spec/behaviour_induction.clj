@@ -4,7 +4,8 @@
   outcome in :out it ends in), the value passed there and the spec's vars.  It is proved
   by induction, without walking the graph: the first step's inputs (:in, with the vars as
   the target's source gives them) meet it, and every transition the graph has keeps it.
-  `:by` names other invariants, or gives predicates, that strengthen it when it is not
+  `:by` names other invariants, or gives predicates (at every step, or a map of positions
+  to predicates, as writ.spec.updr proposes one), that strengthen it when it is not
   inductive on its own: the induction is then over their conjunction, and what is claimed
   is still the invariant alone (Quint's `holds%`).
 
@@ -87,8 +88,8 @@
 (defn- position-errors [e invs]
   (let [steps (steps-of e)
         outs (outs-of e)]
-    (for [{n :name :keys [preds]} invs
-          p (keys preds)
+    (for [{n :name :keys [preds by]} invs
+          p (concat (keys preds) (mapcat keys (filter map? by)))
           :when (not= :all p)
           :let [why (cond (bgraph/join-step? p) "a join, which no run enters with a value of its own"
                           (and (symbol? p) (not (contains? steps p))) "no step of the graph"
@@ -119,7 +120,7 @@
            (by-errors invs)
            (when-not (seq (bvars/declared e))
              (for [{n :name :keys [preds by]} invs
-                   p (concat (vals preds) (remove symbol? by))
+                   p (concat (vals preds) (mapcat #(if (map? %) (vals %) [%]) (remove symbol? by)))
                    :when (= 2 (arity p))]
                (str "invariant `" n "` reads the vars, (fn [s v] ..), but the spec declares none")))))))
 
@@ -138,9 +139,10 @@
   predicate it gives, at every step."
   [e inv p]
   (let [by-name (into {} (map (juxt :name identity) (invariants e)))]
-    (vec (mapcat (fn [b] (if (symbol? b)
-                           (preds-at (get by-name b) p)
-                           (when (symbol? p) [b])))
+    (vec (mapcat (fn [b] (cond (symbol? b) (preds-at (get by-name b) p)
+                               ;; a map of positions to preds: the one at p
+                               (map? b) (when (contains? b p) [(get b p)])
+                               (symbol? p) [b]))
                  (:by inv)))))
 
 (defn claimed-positions
@@ -148,8 +150,9 @@
   every step but a join's, and each outcome in :out that it or a :by names."
   [e inv]
   (let [by-name (into {} (map (juxt :name identity) (invariants e)))
-        outs (set (for [i (cons inv (keep by-name (filter symbol? (:by inv))))
-                        p (keys (:preds i)) :when (keyword? p) :when (not= :all p)] p))]
+        outs (set (for [ks (concat (map (comp keys :preds) (cons inv (keep by-name (filter symbol? (:by inv)))))
+                                   (map keys (filter map? (:by inv))))
+                        p ks :when (keyword? p) :when (not= :all p)] p))]
     (vec (concat (positions e) (sort-by str outs)))))
 
 (defn- apply-to
@@ -718,8 +721,28 @@
              :routing (select-keys basis [:laws :capped :about])}
       kernel (assoc :kernel kernel))))
 
+(defn with-synthesized
+  "Summary s of x (an invariant or a property) with what a search found for it, if one ran."
+  [s x]
+  (cond-> s (:synthesized x) (assoc :synthesized (:synthesized x))))
+
+(defn synthesis-text
+  "What the search for a strengthening (writ.spec.updr, by way of writ.spec.synthesis) found,
+  as the report says it."
+  [{:keys [by frame none refused undecided violated] :as syn}]
+  (cond
+    by (str "a strengthening was synthesized (UPDR, inductive at frame " frame "), and is proved as any :by is;"
+            " paste it as :by " (pr-str [by]))
+    (contains? syn :found) "no strengthening needed: the search found it inductive as it is"
+    none (str "no universal strengthening over the spec's vocabulary makes it inductive: "
+              (count none) " structures, the first in an initial state, each next in a successor of a state"
+              " containing the one before, the last breaking it")
+    violated (str "an initial state breaks it: " (pr-str violated))
+    refused (str "no strengthening searched: " refused)
+    undecided (str "no strengthening found: " undecided)))
+
 (defn- verdict-text
-  [{:keys [invariant verdict by obligations unstated kernel routing]}]
+  [{:keys [invariant verdict by obligations unstated kernel routing synthesized]}]
   (str "  invariant `" invariant "`"
        (when (seq by) (str ", strengthened by " (str/join ", " (map pr-str by))))
        ": "
@@ -740,6 +763,8 @@
          (str "\n    proved " (:about routing)))
        (when (and (= :tested verdict) (seq (:capped routing)))
          (str "\n    at most tested: " (str/join "; " (:capped routing))))
+       (when synthesized
+         (str "\n    synthesis: " (synthesis-text synthesized)))
        (when kernel
          (str "\n    kernel: " (if (= :kernel-checked (:status kernel))
                                   (str "holds% checked (" (:theorem kernel) ")")
@@ -771,5 +796,5 @@
                       results)
         by-name (into {} (map (juxt :law identity) results))
         basis (routing-basis ctx results)
-        sums (mapv #(let [s (summary ctx % by-name basis opts)] (assoc s :text (verdict-text s))) invs)]
+        sums (mapv #(let [s (with-synthesized (summary ctx % by-name basis opts) %)] (assoc s :text (verdict-text s))) invs)]
     {:results results :summaries sums}))

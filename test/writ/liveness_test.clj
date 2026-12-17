@@ -136,12 +136,13 @@
   (is (= :leads-to (get-in (forms/parse-temporal 'p '(leads-to (fn [s] true) (fn [s] false)) []) [:formula :kind])))
   (is (= :infinitely-often (get-in (forms/parse-temporal 'p '(always (eventually (fn [s] true))) []) [:formula :kind])))
   (doseq [[why f opts] [["a rank on always" '(always (fn [s] true)) {:rank '(fn [s] 0)}]
-                        ["within with no rank" '(eventually (fn [s] true)) {:within '(fn [s] true)}]
                         ["an unknown option" '(eventually (fn [s] true)) {:ranking 1}]
                         ["an unknown fairness" '(eventually (fn [s] true)) {:fair [[:fair 'a]]}]
                         ["a step's outcome as a formula" '(eventually :tick/next) {}]]]
     (testing why
       (is (thrown? Exception (forms/parse-temporal 'p f (into [] cat opts))))))
+  (testing "within with no rank: the region of a rank a check with :synthesize finds"
+    (is (:within (forms/parse-temporal 'p '(eventually (fn [s] true)) [:within '(fn [s] true)]))))
   (testing "a property naming what the spec lacks"
     (let [e (get @spec/registry 'writ.spec-demo.quint-leads-spec)
           bad (update e :behaviour-temporals conj (forms/parse-temporal 'q '(eventually (fn [s] true)) [:fair [[:weak 'nope]]]))]

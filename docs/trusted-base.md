@@ -995,6 +995,22 @@ says why); the rest of the bundle still replays. It does not re-run the
 translator: that the model definitions carried are the law and the code is
 re-established only by checking the spec again from its sources.
 
+A check with `{:synthesize true}` first runs `writ.spec.synthesis`, listed
+under `:outside` as a producer: it searches for a strengthening of each
+invariant that is not inductive (`writ.spec.updr`, UPDR over the enumerated
+states) and a rank for each temporal property without one
+(`writ.spec.rank-search`), and puts what it finds in the spec the check runs,
+as if the spec gave it. Nothing it finds is a verdict: the strengthening is an
+ordinary `:by` (now also a map of positions to predicates, read by the pinned
+`behaviour-induction/by-preds`), the rank an ordinary `:rank`, and both are
+proved by the same obligations and kernel route as written ones. A search
+that misses a strengthening or a rank costs only a verdict that stays
+`:not-inductive` or `:tested`. The pinned changes that came with it: `writ.spec`
+reads a `:by` map, `writ.spec.liveness-forms` takes `:within` and `:invariant`
+without `:rank` (the region of a rank the search finds), and
+`writ.spec.check`, `writ.spec.behaviour-induction` and
+`writ.spec.liveness-rank` report `:synthesized`.
+
 Pinning a namespace means any change there gets an explicit trust review, even
 when the changed function is an untrusted search helper sharing the file.
 

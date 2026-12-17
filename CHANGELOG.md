@@ -137,6 +137,15 @@
   every state, the temporal search from an input reuses its graph instead of
   stopping at 1000 states, so credits' `changeProp` holds rather than being
   bounded. (#120)
+- `check` with `{:synthesize true}` searches before it proves. An invariant
+  that is not inductive gets a strengthening found by UPDR (Veil's `#updr`)
+  over the enumerated states, with no SMT; when no universal one exists it
+  reports the abstract counterexample, as `token_updr.out` does. A temporal
+  property with no `:rank` gets one fitted to the distance to its goal over
+  the explored states (a constant, or `c - f` of a measure of the value or a
+  var). What is found goes through the normal induction or ranking laws and
+  the kernel, and the summary's `:synthesized` gives it in the form to paste.
+  `:by` also takes a map of steps to predicates, the shape the search returns.
 
 ### Running and recording
 

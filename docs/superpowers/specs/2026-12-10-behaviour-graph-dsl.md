@@ -952,7 +952,29 @@ states per input bound it instead. The Dwyer-pattern `leads-to` of
   strongFairness (SF holds, WF alone and WF of the sensor fail), and
   counter.qnt (unbounded: tested within the bound, proved by a rank) are
   writ tests (test/writ/liveness_test.clj, test/writ/lean/temporal_test.clj).
-- *Not built.* A rank writ finds itself; reachability invariants as the
+- *Found ranks* (writ-c7d.22, writ.spec.rank-search). With
+  `{:synthesize true}` a property with no `:rank` is given one: the
+  distance to Q over the explored graph (fair steps first, then any),
+  fitted per position to a constant or `c - f`/`f + c` of a measure (the
+  value, a number field of it or of the vars, a collection's count), so
+  that it is stated over the whole type, not only the states seen. A
+  candidate is screened over the explored states (natural, never raised,
+  lowered by A, A enabled) and the first that passes becomes the
+  property's `:rank`, proved by the obligations above and the kernel.
+  Several fairness and no `:via` tries each. The table of distances
+  itself is never proposed. counter.qnt's rank (6, then 5 - n) is found.
+- *Synthesized strengthenings* (writ-c7d.19, writ.spec.updr). UPDR, as
+  Veil's `#updr`, over the states the obligations range over, enumerated
+  (finite types; a position typed Any ranges over what the search saw),
+  the transitions run through the code. Vocabulary: Bool fields,
+  `(Set T)` fields as relations over T, small enums, the position; a set
+  field of the value no move changes is the instance's domain (quint's
+  `const`). The result is a `:by` map `{step (fn ..)}`, proved as any
+  `:by`. semaphore_updr.out's clause is found and kernel-checked;
+  token_updr.out's "no universal invariant" comes back as the abstract
+  counterexample. Divergence: sorts are finite (the domain field gives the
+  sizes), where Veil's are unbounded.
+- *Not built.* Reachability invariants as the
   rank's region; liveness over vars (forks, joins and nested specs below); an
   SF-specific rule (SF1), so a rank's helpful action is WF-used even when
   declared strong (`wf_of_sf`). Filed under writ-c7d.
