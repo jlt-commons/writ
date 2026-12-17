@@ -119,10 +119,12 @@
    by kernel evaluation, not proved). The script is untrusted."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [clojure.walk :as walk]
             [writ.lean.config :as config]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.name :as name]
+            [writ.lean.reachable :as reach]
             [writ.lean.state :as state]
             [writ.lean.surface.ingest :as ingest]
             [writ.lean.clj-model :as m]
@@ -1297,6 +1299,69 @@
     {:kernel :not-checked :reason :not-proved}
     {:kernel :not-checked :reason :not-attempted :detail (str "writ's status is " (name s))}))
 
+;; ── A model check's certificate ─────────────────────────────────────────────────────────
+
+(defn- model-name [thm] (subs thm 0 (- (count thm) (count ".conforms"))))
+
+(defn- law-statement
+  "The statement of law theorem thm, its conformance (boundary/statement)."
+  [thm]
+  (let [[ps st] (b/statement (model-name thm))]
+    (if (seq ps) (list 'forall ps st) st)))
+
+(defn- blocks-pred
+  "P, (fn [i :- Nat] ..), that a transition's law over block i of n holds, as each block
+  law's theorem states it: the law's template (fn [n i] body), qualified, whose body at n
+  and i each block law is, as the law (forall [n Int i Int] body) defined as the model
+  G.chk<j>, its conformance at n and i."
+  [spec-ns G j template n tenv]
+  (let [[_ [pn pi] body] template
+        fs (vec (law-fn (list 'forall [pn 'Int pi 'Int] body) tenv))
+        _ (when-not (= 1 (count fs))
+            (unsupported! :unsupported-form (str "a block law's template is read as " (count fs) " cases")))
+        f (first fs)
+        nm (str G ".chk" j)]
+    (binding [callees/*source-override* (state-override (:state f) callees/*source-override*)]
+      (b/define-modelled! nm (:params f) 'Bool (:fn f) spec-ns {:codecs (:codecs f)}))
+    (let [[ps st] (b/statement nm)]
+      (list 'fn '[i__n :- Nat] (walk/postwalk-replace {(nth ps 0) (list 'Int.ofNat n) (nth ps 3) '(Int.ofNat i__n)} st)))))
+
+(defn- certificate-of
+  "The kernel's check of model check certificate c ({:G :ps :ts :hyps}, hyps per obligation
+  of G its parts: {:laws [name ..]} or {:blocks {:template (fn [n i] body) :n n :laws [name
+  ..]}}, each block law the template's body at n and i), the laws'
+  outcomes by name by-law: writ.lean.reachable/certificate! over the laws' theorems, under
+  opts' limits.  {:status :kernel-checked :theorem :certificate :axioms ..} or {:status
+  :not-checked :reason ..}."
+  [spec-ns {:keys [G ps ts hyps]} by-law tenv opts]
+  (let [thms (fn [l] (let [o (get by-law l)] (when (= :checked (:kernel o)) (mapv :name (:theorems o)))))
+        missing (first (for [parts hyps {:keys [laws blocks]} parts l (concat laws (:laws blocks)) :when (nil? (thms l))] l))]
+    (if missing
+      {:status :not-checked :reason (str "the kernel did not check " missing)}
+      (let [[max-beats timeout-ms] (config/limits opts)
+            build #(binding [*spec-ns* spec-ns
+                             callees/*find-source* find-source
+                             callees/*find-constant* find-constant
+                             a/*verbose* false]
+                     (reach/certificate!
+                       G ps ts
+                       (vec (map-indexed
+                              (fn [j parts]
+                                (vec (mapcat (fn [{:keys [laws blocks]}]
+                                               (if blocks
+                                                 [{:pred (blocks-pred spec-ns G j (:template blocks) (:n blocks) tenv) :n (:n blocks)
+                                                   :theorems (vec (mapcat thms (:laws blocks)))}]
+                                                 (for [l laws t (thms l)] {:theorem t :statement (law-statement t)})))
+                                             parts)))
+                              hyps))))
+            {:keys [value thrown limit ms charged-ms heartbeats]} (reach/budgeted! max-beats timeout-ms build)
+            timing {:ms ms :charged-ms charged-ms :heartbeats heartbeats}]
+        (cond (not thrown) (merge value {:status :kernel-checked} timing)
+              limit (merge {:status :not-checked :reason (if (= :heartbeats limit) :budget :timeout)
+                            :detail (ex-message thrown)}
+                           timing)
+              :else (merge {:status :not-checked :reason (ex-message thrown)} timing))))))
+
 (defn- check-laws*
   "check-laws, in the session."
   [spec-ns results tenv opts]
@@ -1319,12 +1384,17 @@
         checked (keep-indexed (fn [i o] (when (= :checked (:kernel o))
                                           {:law (:law (nth results i)) :theorems (:theorems o)}))
                               outcomes)
+        ;; a model check's certificates, over the laws' theorems in this session
+        by-law (into {} (map (fn [r o] [(:law r) o]) results outcomes))
+        certs (into {} (for [c (::certificates opts)] [(:key c) (certificate-of spec-ns c by-law tenv opts)]))
+        cert-names (for [[_ c] certs :when (= :kernel-checked (:status c)) n [(:theorem c) (:certificate c)]] n)
         export (when (seq checked)
                  ((requiring-resolve 'writ.lean.export/export)
                   @state/lean-env @@(requiring-resolve 'writ.kernel.init-env/env)
-                  (mapcat #(map :name (:theorems %)) checked)))]
-    {:results (mapv (fn [r o] (cond-> r o (assoc :kernel (kernel-entry o)))) results outcomes)
-     :evidence (when export {:export export :laws (vec checked)})}))
+                  (concat (mapcat #(map :name (:theorems %)) checked) cert-names)))]
+    (cond-> {:results (mapv (fn [r o] (cond-> r o (assoc :kernel (kernel-entry o)))) results outcomes)
+             :evidence (when export {:export export :laws (vec checked)})}
+      (seq certs) (assoc :certificates certs))))
 
 (defn check-laws
   "writ's law results of spec `spec-ns` (each with its qualified :prop and :status), each

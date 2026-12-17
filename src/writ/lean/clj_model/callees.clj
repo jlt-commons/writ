@@ -88,11 +88,14 @@
 
 (defn- source-of
   "Var v's source: the override's, else the one *find-source* reads now (never a copy kept
-   from an earlier read, which a changed file would make stale), else defmodel's."
+   from an earlier read, which a changed file would make stale), else defmodel's, else the
+   one the var carries as `::source` {:form (fn …) :ns ns-sym} (a fn writ defines as it
+   runs, the model checker's obligation of a transition, writ.spec.model-states/define!)."
   [v]
   (or (when-let [o (:source *source-override*)] (o v))
       (when-let [find *find-source*] (find v))
-      (get @model-source-registry (qname v))))
+      (get @model-source-registry (qname v))
+      (::source (meta v))))
 
 (defn- mangle [s] (str/replace (str s) #"[^A-Za-z0-9_]" "_"))
 

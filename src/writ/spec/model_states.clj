@@ -18,9 +18,16 @@
     `block-form` the states of block i of R, each [value var .. js], its vars in the order
                  the spec declares them and js its hints, every state of the block
                  (`range` of its `count`); with `count-form`, R has nb blocks, so the laws for
-                 blocks 0 .. nb-1 together range over all of R, and the kernel checks both")
+                 blocks 0 .. nb-1 together range over all of R, and the kernel checks both
+
+  A transition's laws differ only in the block: its obligation is one fn of [nb i]
+  (`obligation`), defined once (`define!`) with its source for writ's model, so the kernel
+  translates it once and each law is a call of it, `(o nb i)`."
+  (:require [writ.hash :as hash]))
 
 (def ^:private states-ns 'writ.spec.model-states.r)
+
+(def ^:private obligations-ns 'writ.spec.model-states.ob)
 
 (defn blocks
   "xs in blocks of at most n, as a vector of vectors."
@@ -71,9 +78,10 @@
 
 (defn block-form
   "The states of block i of R as a law ranges over them: [value var .. js] each, `kws` the
-  vars' keys in the order the spec declares them (nil: a state is its value), `hints` the
-  js of each state of the block in order."
-  [R i kws hints]
+  vars' keys in the order the spec declares them (nil: a state is its value), H the symbol
+  of the var holding each block's hints, the js of each of its states in order.  i is a
+  form: the block's index, or the parameter of the transition's `obligation`."
+  [R i kws H]
   (let [r 'r__m
         state (if (seq kws)
                 (into [(list 'clojure.core/nth r 0)] (map (fn [k] (list 'clojure.core/get (list 'clojure.core/nth r 1) k)) kws))
@@ -81,7 +89,7 @@
     (list 'clojure.core/map
           (list 'clojure.core/fn '[k__m]
                 (list 'clojure.core/let [r (list 'clojure.core/nth (list 'clojure.core/nth R i) 'k__m)]
-                      (conj state (list 'clojure.core/nth (list 'quote (vec hints)) 'k__m))))
+                      (conj state (list 'clojure.core/nth (list 'clojure.core/nth H i) 'k__m))))
           (list 'clojure.core/range (list 'clojure.core/count (list 'clojure.core/nth R i))))))
 
 (defn count-form
@@ -93,3 +101,35 @@
   "Do the laws (each with :block) range over every block of an R of nb blocks, each once?"
   [laws nb]
   (= (range nb) (sort (keep :block laws))))
+
+(defn obligation
+  "The obligation of a transition over the blocks of R, as one fn of [n__m i__m]: R has n__m
+  blocks, and body (over block i__m, read by `block-form` with i__m) holds.  {:sym :form}:
+  form the fn, sym the symbol of the var `define!` defines it as, named by the fn's text and
+  the spec's namespace spec-ns, so the same obligation is the same var."
+  [spec-ns R body]
+  (let [form (list 'fn '[n__m i__m] (list 'and (list 'clojure.core/= 'n__m (list 'clojure.core/count R)) body))]
+    {:form form
+     :sym (symbol (str obligations-ns) (str "o" (subs (hash/sha256 (pr-str [spec-ns form])) 0 16)))}))
+
+(defn define!
+  "Define var sym (of `obligation`) as the fn (make) gives, whose source, read in spec-ns,
+  is form: the form the check runs (qualified), which writ's model translates
+  (writ.lean.clj-model.callees reads it off the var).  Defined again only when the source
+  differs."
+  [sym form spec-ns make]
+  (let [src {:form form :ns spec-ns}
+        ns (create-ns (symbol (namespace sym)))
+        v (get (ns-interns ns) (symbol (name sym)))]
+    (when-not (and v (= src (:writ.lean.clj-model.callees/source (meta v))))
+      (intern ns
+              (with-meta (symbol (name sym)) {:writ.lean.clj-model.callees/source src})
+              (make)))
+    sym))
+
+(defn shared-by-value
+  "As `shared`, one var per value by =: a small value, a transition's hints, built anew each
+  time the certificate is stated."
+  [v]
+  (or (some (fn [[x s]] (when (and (not (identical? x v)) (= x v)) s)) @interned)
+      (shared v)))

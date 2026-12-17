@@ -54,6 +54,7 @@
   (:relies).  A state that breaks an invariant reached that way is :violated only when
   each nested move on its run is one the nested spec's own runs make (`interface-only`)."
   (:require [clojure.string :as str]
+            [clojure.walk :as walk]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-env :as benv]
             [writ.spec.behaviour-graph :as bgraph]
@@ -354,22 +355,32 @@
 
 (defn block-laws
   "The laws of transition tr over each block of R at its start src ({:R :nb}): R has nb
-  blocks, and the obligation holds of each state of block i.  An empty R: the law that it is."
+  blocks, and the obligation holds of each state of block i.  The obligation is one fn of
+  [nb i] for the transition (writ.spec.model-states/obligation), each law a call of it, so
+  the kernel translates it once; the law carries it as :defs {sym form}, which the check
+  defines.  In a spec with vars the law is the fn's body at nb and i (the kernel reads the
+  vars' state in a law's own body, writ.lean.clj-model.state).  Each law carries
+  :template, the fn of [n__m i__m] whose body at nb and i it is, for the kernel's
+  certificate (kernel-certificates).  An empty R: the law that it is."
   [{:keys [ctx chunk g target law where Jw kws]} tr src suffix]
   (let [{:keys [R nb]} src
-        hs (vec (partition-all chunk (hints g src (target (:to tr)) tr)))
+        H (ss/shared-by-value (mapv vec (partition-all chunk (hints g src (target (:to tr)) tr))))
         tr' (resolved-sets ctx tr)
         ys (when (= :nested (:kind tr)) {:binder-values (ms/nested-values (:from tr) (:o tr))})]
     (if (zero? nb)
       [(assoc (law tr suffix (ss/count-form R 0) (where tr)) :blocks 0)]
-      (vec (for [i (range nb)]
-             (assoc (law tr (str suffix (when (< 1 nb) (str "." (inc i))))
-                         (list 'and (ss/count-form R nb)
-                               (ind/obligation-prop ctx Jw tr' (merge {:domain-form (ss/block-form R i kws (nth hs i))
-                                                                       :extra '[js__m]}
-                                                                      ys)))
-                         (where tr))
-                    :block i :blocks nb))))))
+      (let [{:keys [sym form]} (ss/obligation (:spec-ns ctx) R
+                                              (ind/obligation-prop ctx Jw tr' (merge {:domain-form (ss/block-form R 'i__m kws H)
+                                                                                      :extra '[js__m]}
+                                                                                     ys)))
+            inline? (seq (bvars/declared (:e ctx)))
+            template (if inline? form (list 'fn '[n__m i__m] (list sym 'n__m 'i__m)))]
+        (vec (for [i (range nb)]
+               (cond-> (assoc (law tr (str suffix (when (< 1 nb) (str "." (inc i))))
+                                   (walk/postwalk-replace {'n__m nb 'i__m i} (nth template 2))
+                                   (where tr))
+                              :block i :blocks nb :template template)
+                 (not inline?) (assoc :defs {sym form}))))))))
 
 (defn first-step-laws
   "The laws of tr from the first step without :inputs: over its carrier, and with initial
@@ -438,6 +449,39 @@
 
 (defn- ctx-of [spec-ns e] (assoc (bh/law-ctx e) :spec-ns spec-ns))
 
+(defn- complete? [g] (not (or (:refused g) (bound g) (= :found (get-in g [:termination :kind])))))
+
+(defn- system-name-of [e inv] (str (:target e) "." (:name inv)))
+
+(defn- discharge
+  "What discharges a transition's obligation, from its certificate entry {:tr :laws}: its
+  blocks' laws, each its :template at n and i, as {:blocks {:template t :n n :laws [name
+  ..]}} in the blocks' order, and any other law of it as {:laws [name]}."
+  [{:keys [laws]}]
+  (let [{bs true others false} (group-by #(contains? % :block) laws)]
+    (cond-> (vec (for [l others] {:laws [(:name l)]}))
+      (seq bs) (conj {:blocks {:template (:template (first bs)) :n (:blocks (first bs))
+                               :laws (mapv :name (sort-by :block bs))}}))))
+
+(defn kernel-certificates
+  "The certificates of spec-ns's e's invariants the kernel builds over the laws' theorems
+  (writ.lean.reachable/certificate!), for the invariants whose search saw every state and
+  whose transitions are all stated: [{:key name :G system :ps :ts :hyps}], hyps per
+  obligation of the system (the first step's, then each transition's) what discharges it."
+  [spec-ns e]
+  (when (and (declared? e) (seq (ind/invariants e)))
+    (let [g (search spec-ns e)
+          ctx (ctx-of spec-ns e)]
+      (when (complete? g)
+        (vec (for [inv (ind/invariants e)
+                   :let [{:keys [init transitions positions]} (certificate ctx inv g)
+                         ts (mapv #(select-keys (:tr %) [:from :to]) transitions)]
+                   :when (not-any? :unstated transitions)]
+               {:key (:name inv)
+                :G ((requiring-resolve 'writ.lean.reachable/system-name) (system-name-of e inv) [positions ts])
+                :ps positions :ts ts
+                :hyps (into [(if init [{:laws [(:name init)]}] [])] (map discharge transitions))}))))))
+
 (defn spec-laws
   "The laws of spec-ns's e's model check: per invariant the search saw every state for, its
   certificate's laws; [] for a spec that asks for none."
@@ -446,7 +490,7 @@
     []
     (let [g (search spec-ns e)
           ctx (ctx-of spec-ns e)]
-      (if (or (:refused g) (bound g) (= :found (get-in g [:termination :kind])))
+      (if-not (complete? g)
         []
         (vec (for [inv (ind/invariants e)
                    :let [{:keys [init transitions]} (certificate ctx inv g)]
@@ -510,8 +554,6 @@
   [r]
   (or (contains? #{:proved :evaluated} (status-of r)) (= :kernel-checked (get-in r [:kernel :status]))))
 
-(defn- kernel-checked? [r] (= :kernel-checked (get-in r [:kernel :status])))
-
 (defn- search-summary
   "The verdict of invariant inv the search alone decides: a violation, a bound, a refusal;
   nil when the certificate decides it."
@@ -552,22 +594,22 @@
         (str (:law r) " is not decided")))))
 
 (defn- kernel-verdict
-  "The kernel's check of invariant inv's certificate c ({:positions :transitions}), its
-  laws' results rs: the composition, and every law it rests on kernel-checked; or why
-  not."
-  [ctx inv {ps :positions ts :transitions} rs basis blocked kopts]
-  (if (seq blocked)
-    {:status :not-checked :reason (first blocked)}
-    (let [sys (ind/kernel-system (:e ctx) inv {:transitions (mapv #(select-keys % [:tr]) ts) :positions ps} kopts)
-          unchecked (concat (remove kernel-checked? rs)
-                            (remove #(= :kernel-checked (:kernel %)) (:laws basis)))]
-      (cond (not= :kernel-checked (:status sys)) sys
-            (seq unchecked)
-            (assoc sys :status :not-checked
-                   :reason (str "the kernel checks the composition (" (:theorem sys)
-                                "), but not every law it rests on: "
-                                (str/join ", " (map :law unchecked))))
-            :else sys))))
+  "The kernel's check of invariant inv's certificate: its holds% and its certificate G.mc,
+  which the kernel built over the laws' theorems in their session (opts'
+  ::kernel, by invariant: writ.lean.clj-model.laws/check-laws), and every routing law it
+  rests on kernel-checked; or why not.  Which law discharges which obligation, and that a
+  transition's blocks each have their law, the kernel checks in G.mc."
+  [inv basis blocked opts]
+  (let [c (get (::kernel opts) (:name inv))
+        unchecked (remove #(= :kernel-checked (:kernel %)) (:laws basis))]
+    (cond (seq blocked) {:status :not-checked :reason (first blocked)}
+          (nil? c) {:status :not-checked :reason "the kernel built no certificate"}
+          (not= :kernel-checked (:status c)) c
+          (seq unchecked)
+          (assoc c :status :not-checked
+                 :reason (str "the kernel checks the certificate (" (:certificate c) ") and holds% (" (:theorem c)
+                              "), but not every routing law it rests on: " (str/join ", " (map :law unchecked))))
+          :else c)))
 
 (defn- certificate-summary
   "The verdict of invariant inv from its certificate's law results (by name) and the routing
@@ -587,7 +629,7 @@
         verdict (cond (seq why) :unproved
                       (and (every? proved? rs) (empty? capped)) :proved
                       :else :tested)
-        kernel (when (:kernel opts) (kernel-verdict ctx inv c rs basis (concat why from-inputs) (ind/kernel-options opts)))]
+        kernel (when (:kernel opts) (kernel-verdict inv basis (concat why from-inputs) opts))]
     (cond-> {:verdict verdict
              :laws (vec (for [[l r] (map vector laws rs)]
                           {:law (:name l) :status (status-of r) :kernel (get-in r [:kernel :status])}))
@@ -614,7 +656,8 @@
          (str "\n    proved " (:about routing)))
        (when kernel
          (str "\n    kernel: " (if (= :kernel-checked (:status kernel))
-                                 (str "holds% checked (" (:theorem kernel) ")")
+                                 (str "holds% checked (" (:theorem kernel) "), its obligations discharged by the"
+                                      " certificate's laws (" (:certificate kernel) ")")
                                  (str "not checked, " (ind/kernel-reason kernel)))))))
 
 (defn results-with
