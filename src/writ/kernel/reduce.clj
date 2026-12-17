@@ -485,7 +485,7 @@
 (defn- reduce-recursor [tc x cheap-rec? cheap-proj?]
   (let [f (e/get-app-fn x)]
     (or (when (and (e/const? f)
-                   (#{n/quot-lift n/quot-ind} (e/const-name f))
+                   (let [nm (e/const-name f)] (or (= n/quot-lift nm) (= n/quot-ind nm)))
                    (env/quot-enabled? (:env tc)))
           (quot-reduce-rec tc x))
         (inductive-reduce-rec tc x cheap-rec? cheap-proj?))))

@@ -706,7 +706,9 @@ The manifest covers these parts of an end-to-end code claim:
   `get-app-args` fills an array from the end of the spine. The checker's
   caches (`writ.kernel.reduce`) spread a stored hash by quotients rather
   than shifts, the same values on hashes that are never negative, as
-  Jolt's `bit-shift-right` goes through a bignum mask. The cache only
+  Jolt's `bit-shift-right` goes through a bignum mask, and a recursor step
+  tests its head against `Quot.lift` and `Quot.ind` by name equality, as
+  Lean does, rather than building a set of the two each time. The cache only
   saves walking a shared node twice, so each function returns a term equal
   to the one it returned before; `writ.kernel.expr-test` compares
   substitution against an uncached walk on terms past the cache's start,
