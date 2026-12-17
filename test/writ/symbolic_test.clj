@@ -263,13 +263,20 @@
       (is (nil? (sym/formula (assoc opts :total true) [] [:call '<= [:lit 0] [:app q 'f]]))))))
 
 (deftest the-rest-of-a-rest-stays-small
-  ;; each rest names the length it leaves once, so forty of them make a
-  ;; term forty steps long, not one that doubles at each
+  ;; each rest names the length it leaves once, so forty of them make a term
+  ;; forty steps long, not one that doubles at each: twice the rests cost about
+  ;; twice the work, counted in writ.work's steps rather than timed
   (let [opts {:types '{as (Vec Int)} :defs {} :tenv {}}
-        rests (nth (iterate (fn [t] [:call 'rest t]) 'as) 40)
-        t0 (System/currentTimeMillis)]
-    (is (sym/prove opts [] [:call '<= [:call 'count rests] [:call 'count 'as]]))
-    (is (< (- (System/currentTimeMillis) t0) 10000))))
+        steps (fn [k]
+                (let [rests (nth (iterate (fn [t] [:call 'rest t]) 'as) k)
+                      l (work/allowance Long/MAX_VALUE)]
+                  (binding [work/*left* l]
+                    (is (sym/prove opts [] [:call '<= [:call 'count rests] [:call 'count 'as]])))
+                  (- Long/MAX_VALUE @l)))
+        s20 (steps 20)
+        s40 (steps 40)]
+    (is (pos? s20))
+    (is (< s40 (* 3 s20)) (str "40 rests took " s40 " steps, 20 took " s20))))
 
 (deftest an-evaluation-out-of-steps-gives-up
   ;; evaluation spends the law's allowance as rewriting and the solver do,

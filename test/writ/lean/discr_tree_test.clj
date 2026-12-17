@@ -164,26 +164,20 @@
                :head-name f-name :lhs-nargs 1}))
           (range n))))
 
+(defn- work
+  "The value of (f) and the trie steps it took (dt/*steps*): nodes visited building, jobs
+  popped looking up. Counted rather than timed, so a loaded machine cannot fail the check."
+  [f]
+  (binding [dt/*steps* (volatile! 0)]
+    (let [v (f)] [v @dt/*steps*])))
+
 (deftest test-scaling-build
-  (testing "Tree build time scales linearly"
-    (let [l500  (make-bench-lemmas 500)
-          l1000 (make-bench-lemmas 1000)
-          _ (dotimes [_ 2] (dt/make-simp-tree l1000))
-          samples (vec (repeatedly 7
-                                   (fn []
-                                     (let [t0 (System/nanoTime)
-                                           _ (dt/make-simp-tree l500)
-                                           t1 (System/nanoTime)
-                                           _ (dt/make-simp-tree l1000)
-                                           t2 (System/nanoTime)]
-                                       [(/ (- t1 t0) 1e6) (/ (- t2 t1) 1e6)]))))
-          within-bound? (fn [[ms500 ms1000]]
-                          (< ms1000 (+ 5.0 (* 6 ms500))))]
-      ;; The bound is unchanged. Require five of seven paired samples so an
-      ;; unrelated GC or scheduler pause in one build cannot fail the shard.
-      (is (<= 5 (count (filter within-bound? samples)))
-          (str "1000-lemma builds should scale roughly linearly vs 500-lemma builds: "
-               samples)))))
+  (testing "Tree build work scales linearly"
+    (let [[_ w500] (work #(dt/make-simp-tree (make-bench-lemmas 500)))
+          [_ w1000] (work #(dt/make-simp-tree (make-bench-lemmas 1000)))]
+      (is (pos? w500))
+      (is (<= w1000 (* 2 w500))
+          (str "1000-lemma build took " w1000 " steps, 500-lemma build " w500)))))
 
 (deftest test-scaling-lookup-selectivity
   (testing "Lookup returns exactly 1 result from N lemmas (all same head)"
@@ -199,25 +193,17 @@
             (str "Expected 1 result for n=" n " but got " (count results)))))))
 
 (deftest test-scaling-lookup-constant-time
-  (testing "Lookup time is roughly constant regardless of tree size"
+  (testing "Lookup work does not grow with the tree"
     (let [t500  (dt/make-simp-tree (make-bench-lemmas 500))
           t3000 (dt/make-simp-tree (make-bench-lemmas 3000))
           q (e/app (e/const' (name/from-string "f") [])
                    (e/app (e/const' (name/from-string "g250") []) (e/bvar 0)))
-          ;; warm up both trees
-          _ (dotimes [_ 20000] (dt/lookup-simp-tree t500 q))
-          _ (dotimes [_ 20000] (dt/lookup-simp-tree t3000 q))
-          measure (fn [tree]
-                    (let [t0 (System/nanoTime)
-                          _ (dotimes [_ 10000] (dt/lookup-simp-tree tree q))
-                          t1 (System/nanoTime)]
-                      (/ (- t1 t0) 10000.0)))
-          ns500  (measure t500)
-          ns3000 (measure t3000)]
-      ;; 3000 should not be more than 10x slower than 500
-      ;; (generous bound to avoid flaky failures from GC/JIT)
-      (is (< ns3000 (* 10 ns500))
-          (str "3000-lookup (" ns3000 "ns) should be <10x 500-lookup (" ns500 "ns)")))))
+          [r500 w500] (work #(dt/lookup-simp-tree t500 q))
+          [r3000 w3000] (work #(dt/lookup-simp-tree t3000 q))]
+      (is (= 1 (count r500) (count r3000)))
+      (is (pos? w500))
+      (is (= w500 w3000)
+          (str "3000-lookup took " w3000 " steps, 500-lookup " w500)))))
 
 (deftest test-identical-patterns-worst-case
   (testing "Identical key patterns return all N results (worst case)"
