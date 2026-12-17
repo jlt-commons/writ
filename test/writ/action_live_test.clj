@@ -12,7 +12,8 @@
             [writ.trace :as trace]
             writ.spec-demo.action-notes-spec
             writ.spec-demo.action-notes-machine-spec
-            writ.spec-demo.action-rare-reset-spec))
+            writ.spec-demo.action-rare-reset-spec
+            writ.spec-demo.split-tally-premise-spec))
 
 (use-fixtures :once core-support/isolated-session)
 
@@ -129,3 +130,10 @@
         (is (= :lasso (get-in t [:meta :kind])))
         (is (= [] (trace/problems t)))
         (is (= [:machine :machine :machine] (keep :outcome (:states t))))))))
+
+(deftest a-premise-over-a-fork's-interleavings
+  ;; writ-c7d.83: [A]_v at a fork's position reads the branch that moved last
+  (let [r (spec/check 'writ.spec-demo.split-tally-premise-spec {:seed 42 :adequacy false :cache false :kernel {}})
+        t (temporal r 'finishes-under-premise)]
+    (is (= :proved (:verdict t)) (:text t))
+    (is (= :kernel-checked (get-in t [:kernel :status])) (:text t))))

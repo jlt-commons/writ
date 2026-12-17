@@ -61,6 +61,7 @@
             [writ.spec.behaviour-run :as brun]
             [writ.spec.behaviour-vars :as bvars]
             [writ.spec.check-scope :as scope]
+            [writ.spec.liveness-par :as par]
             [writ.spec.model-search :as ms]
             [writ.spec.model-states :as ss]
             [writ.trace :as trace]))
@@ -106,16 +107,29 @@
 
 ;; --- the invariants at a state ---------------------------------------------------------------
 
+(defn breach
+  "The first position of state {:step :value :vars :par} where an invariant of e breaks, as
+  {:step :value :vars :broken [name ..]}, or nil.  Inside a fork the state is where every
+  branch is: each branch at a step is held to the invariants there, with the vars as they
+  are now, which another branch's step may have changed; a branch waiting at the join is
+  at no step of its own (an invariant names no join, and one of every step skips joins)."
+  [spec-ns e {:keys [step value vars par]}]
+  (let [at (if par
+             (for [{b :step v :v} (:bs par) :when b] [b v])
+             [[step value]])]
+    (first (for [[s x] at
+                 :when (not (bgraph/join-step? s))
+                 :let [bad (vec (for [inv (ind/invariants e)
+                                      :when (seq (ind/preds-at inv s))
+                                      :when (not (try (ind/meets? spec-ns inv s x (sym-vars vars)) (catch Throwable _ false)))]
+                                  (:name inv)))]
+                 :when (seq bad)]
+             {:step s :value x :vars vars :broken bad}))))
+
 (defn broken
-  "The invariants of e that state {:step :value :vars} breaks, by name."
-  [spec-ns e {:keys [step value vars]}]
-  ;; a state at a join is a branch that reached it, its value no state of the join's: an
-  ;; invariant says nothing of it (it names no join, and one of every step skips joins)
-  (vec (for [inv (ind/invariants e)
-             :when (not (bgraph/join-step? step))
-             :when (seq (ind/preds-at inv step))
-             :when (not (try (ind/meets? spec-ns inv step value (sym-vars vars)) (catch Throwable _ false)))]
-         (:name inv))))
+  "The invariants of e that state {:step :value :vars :par} breaks, by name (breach)."
+  [spec-ns e st]
+  (vec (:broken (breach spec-ns e st))))
 
 ;; --- the search, once per spec --------------------------------------------------------------
 
@@ -241,9 +255,96 @@
     (and (= first-step (:from tr)) (not (:inputs (options e))) (nil? (ind/carrier-of ctx first-step)))
     (str "the first step `" first-step "` has no type its inputs range over (give it an ann of one parameter)")
     (and (= :env (:kind tr)) (some (fn [[_ f]] (contains? '#{Int Nat} f)) (:with tr)))
-    (ind/why-unstated ctx tr)))
+    (ind/why-unstated ctx tr)
+    (= :par-env (:kind tr)) (benv/transition-unstated e (:env tr))))
 
-(defn- resolved-sets [{:keys [spec-ns]} tr] (benv/resolved-sets spec-ns tr))
+(defn- resolved-sets [{:keys [spec-ns]} tr]
+  (if (= :par-env (:kind tr))
+    (update tr :env #(benv/resolved-sets spec-ns %))
+    (benv/resolved-sets spec-ns tr)))
+
+;; --- a fork whose branches update the vars: its interleavings (writ-c7d.14) -----------------
+
+(defn par-forks
+  "The `all` forks of ctx's spec the certificate states as their interleavings: those whose
+  branches update the vars (or may), so that a branch's state changes as another moves,
+  and those with an event from outside at a branch's step.
+  Their positions are where every branch is (writ.spec.liveness-par), as the ranks have
+  them; the other forks keep the branches' own positions."
+  [{:keys [e] :as ctx}]
+  (let [env-steps (set (map :from (benv/transitions e)))]
+    (filterv #(or (and (seq (bvars/declared e)) (ind/fork-updates? ctx (:from %) (:o %)))
+                  ;; an event at a branch's step moves the branch as the others wait
+                  (some env-steps (apply concat (:regions %))))
+             (par/forks e))))
+
+(defn- par-position
+  "The fork position (writ.spec.liveness-par) of search state par, a fork of fs; nil for
+  one of another fork."
+  [fs {:keys [join bs at]}]
+  (when-let [f (first (filter #(= join (:j %)) fs))]
+    (par/position f (mapv #(if (:member %) [(:member %) (:o %)] (:step %)) bs) at)))
+
+(def ^:private lifts (atom ()))
+
+(defn lifted
+  "Graph g with each state inside a fork of fs at the fork's position, its value the vector
+  of its branches' values: the states of the certificate's R there.  g when fs is empty."
+  [g fs]
+  (if (empty? fs)
+    g
+    (or (some (fn [[g' fs' l]] (when (and (identical? g g') (= fs fs')) l)) @lifts)
+        (let [l (update g :states
+                        (fn [sts] (mapv (fn [st] (if-let [p (some->> (:par st) (par-position fs))]
+                                                   (assoc st :step p :value (mapv :v (get-in st [:par :bs])))
+                                                   st))
+                                        sts)))]
+          (swap! lifts #(take 8 (cons [g fs l] %)))
+          l))))
+
+(defn- par-preds
+  "The invariant inv at fork position p, as predicates of the vector of the branches'
+  values (and the vars): its predicates at each branch's step, of that branch's value."
+  [inv p]
+  (let [ts (for [[i s] (map-indexed vector (:cs p)) :when (symbol? s)
+                 pr (ind/preds-at inv s)]
+             (bh/apply-pred pr [(list 'clojure.core/nth 's__par i) 'v__par] 1))]
+    (when (seq ts) [(list 'fn '[s__par v__par] (if (next ts) (cons 'and ts) (first ts)))])))
+
+(defn- preds-at
+  "Invariant inv's predicates at position p, a step, an outcome or a fork's position."
+  [inv p]
+  (if (par/par? p) (par-preds inv p) (ind/preds-at inv p)))
+
+(defn transitions-of
+  "The transitions the certificate states: the induction's, those of each fork of fs given
+  as its interleavings instead (writ.spec.liveness-par: its entry, and each branch's step
+  or event from each position)."
+  [{:keys [e] :as ctx} fs]
+  (if (empty? fs)
+    (ind/transitions ctx)
+    (let [joins (set (map :j fs))
+          enters (set (map (juxt :from :o) fs))
+          on-branch (set (mapcat #(apply concat (:regions %)) fs))]
+      (vec (concat
+             (keep (fn [tr]
+                     (cond (and (= :join (:kind tr)) (contains? joins (:join tr))) nil
+                           (and (= :fork (:kind tr)) (contains? enters [(:from tr) (:o tr)])) nil
+                           ;; an agent's action inside a branch is no move the fork's positions have
+                           (contains? on-branch (:from tr))
+                           (when (= :agent (:kind tr))
+                             (assoc tr :unstated (str "agent `" (:agent tr) "` may run its actions inside the fork's branches, which its"
+                                    " interleavings do not state yet")))
+                           :else tr))
+                   (ind/transitions ctx))
+             (filter #(contains? joins (:j (:fork %))) (par/transitions e)))))))
+
+(defn positions-of
+  "The positions invariant inv's certificate claims: the induction's, a step of a fork of fs
+  replaced by the fork's positions."
+  [e inv fs]
+  (let [on-branch (set (mapcat #(apply concat (:regions %)) fs))]
+    (vec (concat (remove on-branch (ind/claimed-positions e inv)) (mapcat par/positions-of fs)))))
 
 (defn- law-name [ctx inv & parts] (symbol (apply str (:gname ctx) "#model:" (:name inv) parts)))
 
@@ -287,15 +388,18 @@
 (defn certificate
   "The laws of invariant inv's certificate from graph g: {:init law :transitions [{:tr :nb
   :laws [..]} | {:tr :unstated why}]}; a law over a block of R carries :block."
-  [{:keys [e] :as ctx} inv g]
+  [{:keys [e] :as ctx} inv g0]
   (let [first-step (ffirst (:behaviour-graph e))
         vs0 (ms/initial-vars e)
         chunk (or (:chunk (options e)) default-chunk)
-        claimed (set (ind/claimed-positions e inv))
+        fs (par-forks ctx)
+        g (lifted g0 fs)
+        ps (positions-of e inv fs)
+        claimed (set ps)
         at (fn [p drop?] (r-at e g p chunk drop? vs0))
         target (fn [p] (at p (= p first-step)))
         J-of (fn [how] (let [A (into {} (for [p claimed] [p (member-pred e (:R (target p)) (= p first-step) vs0 how)]))]
-                         (fn [p] (vec (concat (ind/preds-at inv p) (when-let [a (get A p)] [a]))))))
+                         (fn [p] (vec (concat (preds-at inv p) (when-let [a (get A p)] [a]))))))
         J (J-of :scan)
         k {:ctx ctx :inv inv :g g :chunk chunk :vs0 vs0 :at at :target target :J J :Jw (J-of :witness)
            :kws (map (comp keyword str first) (bvars/declared e))
@@ -307,12 +411,13 @@
            :where (fn [tr] (str "from each state the search reached at `" (:from tr) "`, the transition " (:id tr)
                                 " must reach one at " (pr-str (:to tr)) " that it reached too, and that meets invariant `"
                                 (:name inv) "`"))}]
-    {:init (when (seq (J first-step))
+    {:positions ps
+     :init (when (seq (J first-step))
              (cert-law ctx inv ":init" (ind/init-prop ctx J)
                        (str "the first step's inputs, with the vars as the target's source gives them, must meet invariant `"
                             (:name inv) "`")))
      :transitions
-     (vec (for [tr (ind/transitions ctx)
+     (vec (for [tr (transitions-of ctx fs)
                 :when (claimed (:to tr))
                 :let [why (unstated ctx first-step tr)]]
             (cond
@@ -376,9 +481,9 @@
   (let [{:keys [m]} (ms/machine spec-ns)
         st #(nth (:states g) %)]
     (first (for [[a b] (partition 2 1 ((:chain g) id))
-                 :let [{s :step x :value par :par} (st a)]
+                 :let [{s :step x :value vs :vars par :par} (st a)]
                  :when (and (nil? par) (symbol? s) (bgraph/nested? s))
-                 :let [to (set (for [{[s' [x' vs' par']] :to} (ms/run-moves m s x brun/default-depth)]
+                 :let [to (set (for [{[s' [x' vs' par']] :to} (ms/run-moves m s x brun/default-depth vs)]
                                  (key-of {:step s' :value x' :vars vs' :par par'})))]
                  :when (not (contains? to (key-of (st b))))]
              (str "the state is reached through `" s "` as its interface allows, from " (pr-str x)
@@ -421,7 +526,7 @@
         (if-let [why (interface-only spec-ns g found)]
           {:verdict :unproved :why (str "the search found a state that breaks it, but not on a run of the code: " why)}
         {:verdict :violated :trace (violation-trace spec-ns g found {:invariant (:name inv) :replayed true
-                                                                     :breaks (select-keys at [:step :value :vars])})}))
+                                                                     :breaks (select-keys (breach spec-ns e at) [:step :value :vars])})}))
       at {:verdict :inconclusive :why (str "the search stopped at a state that breaks "
                                            (str/join ", " (map #(str "`" % "`") (broken spec-ns e at))))}
       (bound g) {:verdict :inconclusive :why (:why (bound g)) :bound (:kind (bound g))})))
@@ -447,12 +552,13 @@
         (str (:law r) " is not decided")))))
 
 (defn- kernel-verdict
-  "The kernel's check of invariant inv's certificate, its laws' results rs, transitions
-  ts: the composition, and every law it rests on kernel-checked; or why not."
-  [ctx inv ts rs basis blocked kopts]
+  "The kernel's check of invariant inv's certificate c ({:positions :transitions}), its
+  laws' results rs: the composition, and every law it rests on kernel-checked; or why
+  not."
+  [ctx inv {ps :positions ts :transitions} rs basis blocked kopts]
   (if (seq blocked)
     {:status :not-checked :reason (first blocked)}
-    (let [sys (ind/kernel-system (:e ctx) inv {:transitions (mapv #(select-keys % [:tr]) ts)} kopts)
+    (let [sys (ind/kernel-system (:e ctx) inv {:transitions (mapv #(select-keys % [:tr]) ts) :positions ps} kopts)
           unchecked (concat (remove kernel-checked? rs)
                             (remove #(= :kernel-checked (:kernel %)) (:laws basis)))]
       (cond (not= :kernel-checked (:status sys)) sys
@@ -481,7 +587,7 @@
         verdict (cond (seq why) :unproved
                       (and (every? proved? rs) (empty? capped)) :proved
                       :else :tested)
-        kernel (when (:kernel opts) (kernel-verdict ctx inv transitions rs basis (concat why from-inputs) (ind/kernel-options opts)))]
+        kernel (when (:kernel opts) (kernel-verdict ctx inv c rs basis (concat why from-inputs) (ind/kernel-options opts)))]
     (cond-> {:verdict verdict
              :laws (vec (for [[l r] (map vector laws rs)]
                           {:law (:name l) :status (status-of r) :kernel (get-in r [:kernel :status])}))

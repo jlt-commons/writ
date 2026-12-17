@@ -824,13 +824,13 @@ variables.
   law is `:not-checked`. Checks are slow: 30 s to 2 min per law on the
   drawer demo, more than the default 60 s budget for several.
 - *Concurrency.* The pure-branch argument (a law over one interleaving
-  of an `all` holds of all of them) is kept by refusing, statically, any
-  fork it does not cover: Bernstein's conditions between `all` branches
-  (no branch updates a var another reads or updates), no update in a
-  step an `any` races (the losers run on), and no unreadable effects in
-  either. The model check and the liveness search interleave the branches
-  (writ-c7d.28, below); an invariant over vars a fork's branches update is
-  still not stated of them.
+  of an `all` holds of all of them) holds only when no branch updates a
+  var another reads or updates (Bernstein's conditions). An `all` that
+  breaks them is no error: the laws that read its branches in turn are
+  refused, and the model check, the ranks and action properties state it
+  as its interleavings (writ-c7d.14, below). No update in a step an `any`
+  races (the losers run on), and no unreadable effects in either, are
+  still refused statically.
 - *Loops.* A loop that passes its input on unchanged but whose steps
   update a var is not taken to bring nothing new (`passes-on?`), so its
   steps range over every round, not only the first.
@@ -1127,11 +1127,21 @@ the environment drives, that cap asked for something that is not there.
   since its interface does not say its runs end, the fair action may not
   take it. split-tally's `finishes` is proved by a rank over the fork,
   crossing's `goes-across` with the nested light as a transition.
-- *Not built.* Forks whose branches update vars (Bernstein's conditions
-  refuse most statically, and the certificate leaves the rest unstated);
-  a nested spec's run shown to end, so it may be a rank's fair action;
-  nested shapes that are not finite types; forks under a `◇□[A]_v`
-  premise or in action properties (`writ.spec.action-proof`).
+- *Forks and nested specs over the vars* (writ-c7d.12, writ-c7d.14,
+  writ-c7d.83). A fork whose branches update the vars, or with an event
+  at a branch's step, is stated by the model check's certificate and by
+  the ranks as the positions where every branch is and each branch's step
+  or event from each, the vars set around it (pair-bump, pair-ack). The
+  same positions carry action properties, by induction and by the
+  certificate, and a `◇□[A]_v` premise: at a fork's position `[A]_v` and
+  the view read the value of the branch that moved last, as the search's
+  state is that branch's. A nested spec in a spec with vars keeps the
+  outer vars when no code it runs touches state beyond its own vars and
+  none of its vars holds a reference the outer ones hold
+  (`behaviour-vars/nested-frame`, crossing-tally); otherwise its
+  transition is unstated (shared-crossing).
+- *Not built.* A nested spec's run shown to end, so it may be a rank's
+  fair action; nested shapes that are not finite types.
 
 ## Sources
 
