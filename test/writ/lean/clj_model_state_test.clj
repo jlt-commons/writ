@@ -133,6 +133,20 @@
     (is (not (re-find #"with-vars|vars-now|swap!" (pr-str form))))
     (is (re-find #"take-cash \{:kind :sale, :amount 5\} st__\d+\)" (pr-str form)))))
 
+(deftest each-with-vars-of-a-law-body-names-its-touching-fns
+  ;; a law that tries several transitions, each setting the vars itself, as a rank's
+  ;; enabled obligation over a fork's branches does: the fns each calls are all modelled,
+  ;; not only the last one's
+  (let [{:keys [touches]}
+        (st/rewrite-law-body '(clojure.core/or
+                                (writ.spec.vars/with-vars [writ.spec-demo.drawer/cash c0 writ.spec-demo.drawer/sales s0]
+                                  (writ.spec-demo.drawer/take-cash {:kind :sale :amount 5}))
+                                (writ.spec.vars/with-vars [writ.spec-demo.drawer/cash c0 writ.spec-demo.drawer/sales s0]
+                                  (writ.spec-demo.drawer/give-cash {:kind :refund :amount 5})))
+                             'writ.lean.clj-model-state-test ml/find-source)]
+    (is (contains? touches #'writ.spec-demo.drawer/take-cash))
+    (is (contains? touches #'writ.spec-demo.drawer/give-cash))))
+
 (defn- refused-why [form]
   (try (st/rewrite-law-body form 'writ.lean.clj-model-state-test ml/find-source)
        nil

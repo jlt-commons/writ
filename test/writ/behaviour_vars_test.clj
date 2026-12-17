@@ -149,12 +149,19 @@
                 'total {:ok :done})
           '(vars {cash Int, mirror Int})]))
 
-(deftest steps-at-once-may-share-a-var-only-to-read-it
-  (testing "two branches that update one var interfere: the order they run in is not erased"
-    (is (re-find #"the branches `\(all ring-a ring-b\)` starts at `ring-a` and `ring-b` both touch `cash`, and one updates it"
-                 (str (static-error (pair '(all ring-a ring-b)))))))
+(deftest branches-that-interfere-through-a-var-are-read-in-every-order
+  ;; writ-c7d.14: no static error; the laws that run them in turn are not stated of them
+  (testing "two branches that update one var interfere: no error, but noted"
+    (let [s (pair '(all ring-a ring-b))
+          e (get @spec/registry s)]
+      (is (nil? (static-error s)))
+      (is (= {'(all ring-a ring-b) ['cash]} (bvars/interference e (bvars/step-effects e))))
+      (is (some #(re-find #"interfere through `cash`" %) (bvars/interference-notes e)))))
   (testing "a branch that reads what another updates interferes too"
-    (is (re-find #"both touch `cash`" (str (static-error (pair '(all ring-a look-b)))))))
+    (let [s (pair '(all ring-a look-b))
+          e (get @spec/registry s)]
+      (is (nil? (static-error s)))
+      (is (= ['cash] (get (bvars/interference e (bvars/step-effects e)) '(all ring-a look-b))))))
   (testing "an update through an alias in another namespace is state the vars do not name, so the
             fork is refused, not taken for a pure step beside a reader"
     (let [s (apply load-spec
@@ -166,7 +173,10 @@
       (is (re-find #"step `poke`, which `\(all look-mirror poke\)` runs at once with others, touches the spec's vars in a way writ does not model \(it does :state"
                    (str (static-error s))))))
   (testing "two that only read do not"
-    (is (nil? (static-error (pair '(all look-a look-b)))))))
+    (let [s (pair '(all look-a look-b))
+          e (get @spec/registry s)]
+      (is (nil? (static-error s)))
+      (is (empty? (bvars/interference e (bvars/step-effects e)))))))
 
 (deftest a-raced-step-may-not-update-a-var
   (let [s (load-spec '(spec writ.spec-demo.drawer-pair {:in {:amount Int} :out {:done Any, :bad Any}})

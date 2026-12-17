@@ -22,6 +22,9 @@
             writ.spec-demo.action-intro-spec
             writ.spec-demo.action-notes-spec
             writ.spec-demo.bin-search-spec
+            writ.spec-demo.crossing-tally-action-spec
+            writ.spec-demo.pair-bump-action-spec
+            writ.spec-demo.pair-bump-action-mc-spec
             writ.spec-demo.quint-kettle-spec))
 
 (use-fixtures :once core-support/isolated-session)
@@ -224,3 +227,37 @@
       (let [e (update (get @spec/registry s) :behaviour-model-checks (fn [ms] [(assoc (last ms) :max-states 3)]))
             ctx (assoc ((requiring-resolve 'writ.spec.behaviour/law-ctx) e) :spec-ns s)]
         (is (= [] (am/spec-laws ctx e)))))))
+
+;; --- steps at once and nested specs (writ-c7d.83) ------------------------------------------
+
+(deftest proved-over-a-fork's-interleavings
+  ;; each branch's step from each position of the fork, the branch that moved last read
+  (let [r (check 'writ.spec-demo.pair-bump-action-spec {:kernel {}})]
+    (testing "[][total' >= total]_total: every interleaving of the branches' bumps"
+      (let [t (temporal r 'total-rises)]
+        (is (= :proved (:verdict t)) (:text t))
+        (is (= :kernel-checked (get-in t [:kernel :status])) (:text t))
+        (is (some #(re-find #"bump\+twice" (str (:law %))) (:obligations t)))))
+    (testing "[][total' = total]_total: a branch's bump breaks it"
+      (is (= :violated (:verdict (temporal r 'total-frozen-violated)))))))
+
+(deftest proved-through-a-nested-spec
+  ;; the light's code touches none of the crossing's vars: its transition goes to every
+  ;; value its interface gives, the vars kept
+  (let [t (temporal (check 'writ.spec-demo.crossing-tally-action-spec {:kernel {}}) 'tally-rises)]
+    (is (= :proved (:verdict t)) (:text t))
+    (is (= :kernel-checked (get-in t [:kernel :status])) (:text t))))
+
+(deftest proved-by-the-certificate-over-a-fork's-interleavings
+  ;; R at each position where both branches are, each branch's step from it meeting [A]_v
+  (let [r (check 'writ.spec-demo.pair-bump-action-mc-spec {:kernel {}})]
+    (doseq [nm '[total-rises one-or-double]
+            :let [t (temporal r nm)]]
+      (testing (str nm)
+        (is (= :proved (:verdict t)) (:text t))
+        (is (= :model-check (:route t)))
+        (is (= :kernel-checked (get-in t [:kernel :status])) (:text t))
+        (is (some #(re-find #"bump\+twice" (str (:law %))) (:obligations t)))))
+    (testing "the double from 2 adds two"
+      (is (= :violated (:verdict (temporal r 'one-at-a-time-violated)))))
+    (is (= :violated (:verdict (temporal r 'total-frozen-violated))))))

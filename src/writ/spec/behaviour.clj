@@ -340,19 +340,19 @@
 
 ;; --- through a join (writ.spec.behaviour-join) ----------------------------------------
 
+(defn interfering
+  "Why the branches of the `all` that join j starts are not read one after the other
+  (writ.spec.behaviour-vars/joined-interference); nil when they are."
+  [{:keys [e var-effects]} j] (bvars/joined-interference e (if var-effects @var-effects (bvars/step-effects e)) j))
+
 (defn join-hops
-  "The hops through join j that give outcome o: one per choice of a path
-  along each branch (branch-paths), each {:from j :o o :join true
-  :fork-from s :fork-hop h :branches [[path step] ..] :test :value}."
+  "The hops through join j that give outcome o (writ.spec.behaviour-join/join-hops); one
+  hop {:from j :o o :unstated why} where the branches interfere through the vars
+  (interfering): running them in turn is one interleaving of many."
   [{:keys [e] :as ctx} j o]
-  (when-let [{:keys [from branches] fo :o} (bgraph/fork-of e j)]
-    (let [hop #(outcome-hop ctx %1 %2)
-          {:keys [test value]} (bjoin/join-outcome e hop j o)
-          per (for [[b m] branches] (map #(vector % m) (bjoin/branch-paths e hop b m max-paths)))
-          combos (reduce (fn [acc xs] (for [c acc, x xs] (conj c x))) [[]] per)]
-      (for [c (take (inc max-paths) combos)]
-        {:from j :o o :join true :fork-from from :fork-hop (outcome-hop ctx from fo)
-         :branches c :test test :value value}))))
+  (if-let [why (interfering ctx j)]
+    [{:from j :o o :unstated why}]
+    (bjoin/join-hops e #(outcome-hop ctx %1 %2) j o max-paths)))
 
 (defn passes-on?
   "Does step pass on, along its edge for outcome o, the input it was
@@ -577,8 +577,7 @@
   the loop laws range over: the base and the step of an induction round
   the loop."
   [{:keys [e] :as ctx} step]
-  (let [entry (ffirst (:behaviour-graph e))
-        roots (loop-roots ctx)
+  (let [roots (loop-roots ctx)
         from-root (fn [h] (cond (:root h) [h]
                                 (get roots (:from h)) [(loop-root ctx (:from h)) h]))
         ;; the hops into step, each back to a root, else through paths-into's walk
@@ -587,10 +586,10 @@
                 {:paths [r]}
                 (let [up (paths-into ctx (:from h))]
                   (if (:paths up) {:paths (mapv #(conj % h) (:paths up))} up))))
-        ps (vec (concat (when (= step entry) [[]]) (mapcat :paths ups)))]
-    (if-let [bad (first (remove :paths ups))]
-      bad
-      {:paths ps :binders (binders-of e ps) :type (entry-type e)})))
+        ps (vec (concat (when (= step (ffirst (:behaviour-graph e))) [[]]) (mapcat :paths ups)))]
+    (or (first (remove :paths ups))
+        (some #(when (:unstated %) {:none (:unstated %)}) (apply concat ps))
+        {:paths ps :binders (binders-of e ps) :type (entry-type e)})))
 
 (defn- reach
   "How step's laws range over what reaches it: {:type T} for the first
@@ -1184,6 +1183,8 @@
         r (when i (reach-of ctx i from))]
     (cond (nil? r) {:none "no `all` starts the steps it joins"}
           (or (:walk r) (:none r)) r
+          (benv/branch-event e j) {:walk (benv/branch-event e j)}
+          (interfering ctx j) {:none (interfering ctx j)}
           ;; the step that starts the join's steps runs it in its own code
           (chained? ctx from) (assoc r :chained from)
           :else
@@ -1329,7 +1330,7 @@
      :chained? (any-chained? ctx)
      :in-type (entry-type e) :hop-of #(outcome-hop ctx %1 %2) :nested? nested?
      :forks forks :joins (:behaviour-joins e) :combine #(bgraph/combined e %1 %2)
-     :concurrent why
+     :concurrent (or why (some #(interfering ctx %) (sort-by str (keys (:behaviour-joins e)))))
      :pred-form #(apply-pred %1 [%2] 1)}))
 
 (defn pattern-readings
@@ -1400,7 +1401,8 @@
                (str "`" (:fn (:routing ctx)) "` takes a path whose route writ cannot check, " why ": "
                     (routing/show path)))
              (keep temporal/note (pattern-readings ctx))
-             (bvars/effect-notes e))))))
+             (bvars/effect-notes e)
+             (bvars/interference-notes e))))))
 
 (defn- law-shown
   "How a law of ctx's is shown in a report, as its code reads it: the

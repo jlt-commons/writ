@@ -29,6 +29,18 @@
   [spec-ns e]
   (vec (sort (env/target-fns spec-ns e))))
 
+(defn branch-event
+  "Why what reaches join j is sampled from runs: an event of e's environment arrives at a
+  step of a branch of the `all` that starts it (the first by name), so what the branch
+  passes on is more than its code's; nil when none does."
+  [e j]
+  (when-let [{:keys [branches]} (bgraph/fork-of e j)]
+    (let [graph (into {} (:behaviour-graph e))
+          on (set (mapcat #(:steps (bgraph/region graph (first %))) branches))]
+      (when-let [s (first (filter on (sort-by str (env/env-steps e))))]
+        (str "an event from outside arrives at `" s "`, a step of a branch it joins, so what"
+             " reaches it is sampled from runs")))))
+
 (defn env-reached
   "The steps an event of e's environment leads to, and every step after
   them: what reaches them is more than the paths of the code's edges."

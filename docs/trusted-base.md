@@ -494,6 +494,39 @@ The manifest covers these parts of an end-to-end code claim:
   route: their laws still range over every position. A missed entry
   position, or a law weaker than the kernel's premise, would prove a
   property a fair behaviour breaks.
+  Forks and nested specs over the vars (writ-c7d.12, writ-c7d.14,
+  writ-c7d.83): an `all` whose branches interfere through the vars
+  (`behaviour-vars/interference`, Bernstein's conditions) is no longer a
+  static error. Reading its branches in turn is one interleaving of many,
+  so `behaviour/join-hops` gives such a join one hop marked `:unstated`
+  and `join-reach` none: its laws over the join are refused, never
+  proved. The model check (`model-check/par-forks`, `lifted`,
+  `transitions-of`, `positions-of`) and the ranks
+  (`liveness-rank/transition-system`, now `action-proof/system`) state
+  such a fork, and one with an event at a branch's step, as
+  `writ.spec.liveness-par`'s positions where every branch is and each
+  branch's step or event (`:par-env`) from each, with the vars set around
+  it; a position, transition or event left out would let a property be
+  proved that an interleaving breaks. `behaviour-induction/fork-updates?`
+  read `(get m from o)` and was always nil, so a fork whose branches
+  update the vars was taken as not updating them and an invariant over its
+  join "proved" by running the branches in turn (now `get-in`).
+  `model-search` and `behaviour-run/walks` take an event at a branch's
+  step as a move of that branch (`branch-move`, `branch-action`): missed,
+  a broken property passed as tested; a join whose branches take events
+  walks (`behaviour-env/branch-event`). A nested spec in a spec with vars
+  keeps the outer vars only when `behaviour-vars/nested-frame` finds that
+  no code it runs touches state beyond its own vars and none of its vars
+  holds a reference the outer vars hold; otherwise its transition is
+  unstated. Its laws bind each interface value with `let` (no fn literal,
+  which `clj-model.state` refuses inside `with-vars`). Action properties
+  by induction and by the certificate (`action-proof`, `action-model`,
+  `action-live-rank`) take the same fork positions, with `[A]_v` and the
+  view at a fork's position read of the branch that moved last
+  (`action-proof/focused`), as the search's state is that branch's, so a
+  `◇□[A]_v` premise over a fork is no longer refused. `clj-model.state`'s
+  `rewrite-law-body` kept only the last `with-vars`' touched fns, so a law
+  body with two of them was refused (now their union).
   A rank's transitions take an event's constant sets as the literal vector
   of their items (`behaviour-env/resolved-sets`, moved there from
   `writ.spec.model-check`, which calls it), in its `every?` (`keep:`, `rank:`,
