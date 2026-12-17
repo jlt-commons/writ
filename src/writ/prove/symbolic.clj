@@ -247,13 +247,17 @@
   "{:formula :decls} saying that under hyps, goal g is truthy, for every
   value of the typed variables -- and, when opts has :total, that its
   evaluation never throws; nil when some part is outside."
-  [{:keys [types defs tenv total lenient rets trusted-rets trusted-used requires profile params total-fns]} hyps g]
+  [{:keys [types defs tenv total lenient rets trusted-rets trusted-used requires profile params total-fns
+           generalized?]} hyps g]
   (try
     (let [st (state)
           facts (atom [])
           _ (swap! st assoc :defs-of defs :tenv tenv :total total :rets (or rets {})
                    :trusted-rets (or trusted-rets {}) :trusted-used trusted-used
-                   :requires (or requires {}) :params (or params {}) :total-fns (or total-fns {}))
+                   :requires (or requires {}) :params (or params {}) :total-fns (or total-fns {})
+                   ;; a generalised goal's variable stands for a call at each
+                   ;; place it is, each an object of its own (value/ident)
+                   :no-ident (boolean generalized?))
           occurs (reduce into (t/vars g) (map t/vars hyps))
           env (into {} (for [v (sort-by str (keys types)) :when (contains? occurs v)]
                          [v (var-value st facts (get types v) tenv v)]))
@@ -574,7 +578,7 @@
   :sym-memo, an atom, holds the answers."
   [opts hyps g]
   (if-let [memo (:sym-memo opts)]
-    (let [k [hyps g (:types opts) (:total opts)]]
+    (let [k [hyps g (:types opts) (:total opts) (:generalized? opts)]]
       (if-let [e (find @memo k)]
         (val e)
         (let [r (prove* opts hyps g)] (swap! memo assoc k r) r)))

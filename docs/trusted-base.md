@@ -734,7 +734,14 @@ The manifest covers these parts of an end-to-end code claim:
   set or the map. `writ.spec/same` is evaluated symbolically as `=` with
   a record's other entries the same as themselves (`*same*`), sets and
   keys still by `=`, and a fact stated later at an index a formula reads
-  is of the comparison that made it (`with-same`).
+  is of the comparison that made it (`with-same`). The proof of a law
+  takes its variables to be one object each, so a lemma or an induction
+  hypothesis is read at a term only when the term is one object too (a
+  variable) or holds no NaN, or the variable's type has none
+  (`one-object?`); a generalised goal's variable stands for a call at
+  each place it is, so under `:generalized?` no variable is taken to be
+  one object; and the value of a call left uninterpreted is no
+  variable's object, as two calls return two objects.
   A Closed record's predicate, `(writ.spec/closed? m ks)`, is the
   prover's `writ.prove.term/closed?` (the same test as writ's,
   `writ.spec.prop/closed?`), and a refinement's predicate as the prover

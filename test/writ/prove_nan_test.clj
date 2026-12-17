@@ -8,6 +8,10 @@
   one object with itself, which it still proves."
   (:require [clojure.test :refer [deftest is testing]]
             [writ.prove :as prover]
+            [writ.prove.rewrite :as rw]
+            [writ.prove.rewrite.known :as k]
+            [writ.prove.scheme :as sc]
+            [writ.prove.symbolic :as sym]
             [writ.spec :as spec]))
 
 (defn- proved? [prop]
@@ -125,3 +129,24 @@
     (is (proved? '(forall [m {:a Int}] (writ.spec/same (dissoc (assoc m :c 1) :c) (dissoc m :c)))))
     (is (proved? '(forall [m {:a Int}] (writ.spec/same (assoc m :a 2) (assoc m :a 2)))))
     (is (proved? '(forall [m {:a Int}] (writ.spec/same (assoc m :b (:a m)) (assoc m :b (:a m))))))))
+
+(deftest only-one-object-is-taken-to-be-one
+  (testing "a law proved of a variable, which is one object, read at a term that is not"
+    (let [tys '[(Vec {:a Int}) (Vec Int)]
+          recs (sc/recognizers {} tys)
+          rule (fn [ty] {:name 'l :vars '#{?a} :types {'?a ty} :lhs [:app 'f '?a] :rhs [:lit 1]})
+          rw* (fn [ty types x] (rw/normalize (rw/context {:types types :lemmas [(rule ty)] :defs (:defs recs)
+                                                          :recognizers recs})
+                                             [:app 'f x]))]
+      (is (= [:lit 1] (rw* '(Vec {:a Int}) '{v (Vec {:a Int})} 'v)))
+      (is (= [:lit 1] (rw* '(Vec Int) '{k Int} [:call 'vector [:call '+ 'k [:lit 1]]])) "a value with no NaN")
+      (is (not= [:lit 1] (rw* '(Vec {:a Int}) '{n {:a Int}} [:call 'vector [:call 'assoc 'n [:lit :a] [:lit 2]]]))
+          "a record rebuilt is a new object at each place")))
+  (testing "a generalised goal's variable stands for a call at each place it is"
+    (is (k/self-equal? (rw/context {:types '{m {:a Int}}}) 'm))
+    (is (not (k/self-equal? (rw/context {:types '{m {:a Int}} :generalized? true}) 'm)))
+    (is (sym/prove {:types '{m {:a Int}}} [] [:call '= 'm 'm]))
+    (is (not (sym/prove {:types '{m {:a Int}} :generalized? true} [] [:call '= 'm 'm]))))
+  (testing "two calls are two objects, equal in value"
+    (is (not (sym/prove {:types '{x Int} :defs {} :trusted-rets {'g '{:a Int}}} [] [:call '= [:app 'g 'x] [:app 'g 'x]])))
+    (is (sym/prove {:types '{x Int} :defs {} :trusted-rets {'g 'Int}} [] [:call '= [:app 'g 'x] [:app 'g 'x]]))))

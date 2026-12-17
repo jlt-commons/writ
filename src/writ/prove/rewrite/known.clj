@@ -659,10 +659,12 @@
   never ##NaN itself: one object, and = meets the same object first,
   whatever it holds -- an open record's other keys included.  A value built
   anew of a record's entries is not: (assoc m :a 2) twice is two maps, and
-  a NaN under another key makes them unequal."
+  a NaN under another key makes them unequal.  Nor is a variable of a
+  generalised goal, which stands for a call at each place it is: each
+  place may be an object of its own."
   [ctx x]
   (or (float-free? ctx x)
-      (and (symbol? x) (never-nan-type? ctx (get-in ctx [:types x])))))
+      (and (symbol? x) (not (:generalized? ctx)) (never-nan-type? ctx (get-in ctx [:types x])))))
 
 (defn exact-scalar?
   "A value = compares by identity of value: two of them are = exactly when
@@ -893,11 +895,26 @@
         (form-has-type? ctx ty u)
         (recognized-type? ctx ty u))))
 
+(defn- one-object?
+  "May a law's variable v, of type ty, proved of every value of ty, be
+  read as term u here?  The proof took v to be one object, and = meets the
+  same object first; u stands for an object at each place it is put, so u
+  must be one object itself (a variable, outside a generalised goal), or
+  hold no NaN, where which object it is cannot matter."
+  [ctx ty u]
+  (or (and (some? ty) (float-free-type? ctx ty))
+      ;; a fn is never compared by the proof (= of fns is outside)
+      (contains? #{:fn :cfn :dfn} (head u))
+      (and (seq? ty) (= '-> (first ty)))
+      (and (symbol? u) (not (:generalized? ctx)))
+      (float-free? ctx u)))
+
 (defn- typed?
   "Do the terms bindings m give a rule's variables have the variables'
-  types?"
+  types, and may the rule read each of them (one-object?)?"
   [ctx types m]
-  (every? (fn [[v ty]] (or (not (contains? m v)) (has-type? ctx ty (get m v)))) types))
+  (and (every? (fn [[v ty]] (or (not (contains? m v)) (has-type? ctx ty (get m v)))) types)
+       (every? (fn [[v u]] (one-object? ctx (get types v) u)) m)))
 
 (defn ih-rewrite
   "Rewrite x by an induction hypothesis.  One with free variables (its

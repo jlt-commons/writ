@@ -607,6 +607,13 @@
   [ty]
   (and (map? ty) (every? #(or (keyword? %) (kind/literal-type? %)) (keys ty))))
 
+(defn- call-base?
+  "Is base id the value of a call, or a part of one?  Each call returns
+  an object of its own: two calls of one fn on one argument are equal
+  values, but not one object."
+  [id]
+  (and (vector? id) (or (= :call (first id)) (call-base? (first id)))))
+
 (defn- record-template
   "template, for a record type ty."
   [st b path ty args]
@@ -618,8 +625,8 @@
                  (template st b (conj path k) kt args)]))
     ;; the keys its record does not name, the same at the same key
     :rest (uf-at st b (conj path :rest) :fn args)}
-   ;; the object the base holds there
-   true))
+   ;; the object a variable's map or vector holds there
+   (not (or (:no-ident @st) (call-base? (:id b))))))
 
 (defn template
   "The value of type ty that map base b holds at the key whose integer
@@ -970,7 +977,7 @@
     ;; is exact under it (walk!)
     :none (fresh! st :bool)}
    ;; the variable's own object
-   true))
+   (not (:no-ident @st))))
 
 (defn- finite-literals
   "The values of a type that has finitely many, each a literal: Bool, a
