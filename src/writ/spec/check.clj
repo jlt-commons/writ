@@ -214,9 +214,11 @@
   of a behaviour graph walks, over the spec's own. :bundle is a path to write
   replayable proof evidence to; writ.bundle/verify loads the spec, holds
   the bundle to the laws a check of it runs, and replays it without
-  searching. :kernel (true, or {:budget-ms n}, the
-  time each law may take, default 60000, and :attempt :proved to take only
-  the proved laws) also takes each law writ proved or tested to
+  searching. :kernel (true, or {:max-heartbeats n}, the
+  budget each law, or composition, may spend, counted in the kernel's and the
+  meta layer's heartbeats so its verdict is the same on any machine, default
+  writ.lean.config/*max-heartbeats*; :timeout-ms n, a wall-clock safety stop,
+  default 600000; and :attempt :proved to take only the proved laws) also takes each law writ proved or tested to
   writ's Lean kernel: the law becomes a theorem about writ's model of
   Clojure, proved by the model's script and checked by writ.kernel, and
   each law's :kernel says :kernel-checked or :not-checked with a :reason;

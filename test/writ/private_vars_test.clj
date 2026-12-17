@@ -121,7 +121,7 @@
   (is (= 5 (laws/eval-in 'writ.spec-demo.hatch-spec '(writ.spec-demo.hatch/bump 4)))))
 
 (deftest the-kernel-checks-laws-over-private-fns
-  (let [r (spec/check 'writ.spec-demo.hatch-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})
+  (let [r (spec/check 'writ.spec-demo.hatch-spec {:seed 42 :adequacy false :kernel {}})
         k (into {} (for [l (:laws r)] [(:law l) (get-in l [:kernel :status])]))]
     (doseq [l '[hatch:shut:shove hatch:opened:close-hatch take-out:fails:Zero shoving-moves-it-on]]
       (is (= :kernel-checked (k l)) (str l)))))

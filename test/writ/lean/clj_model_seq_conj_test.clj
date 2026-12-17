@@ -61,7 +61,7 @@
 
 (defn- check [prop]
   (kl/ensure-session!)
-  (kl/check-law K 'law prop {} {:budget-ms 600000}))
+  (kl/check-law K 'law prop {} {}))
 
 (def ^:private true-laws
   '[;; the law from writ-p7q

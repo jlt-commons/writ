@@ -32,7 +32,7 @@
 
 (defn- kernel [law prop & [tenv]]
   (kl/ensure-session!)
-  (:kernel (kl/check-law K law prop (or tenv {}) {:budget-ms 600000})))
+  (:kernel (kl/check-law K law prop (or tenv {}) {})))
 
 (deftest a-law-of-closed-records-alone-is-not-checked
   (testing "true of {:a .. :b ..} but not of {:a .. :b .. :c ..}"
@@ -78,7 +78,7 @@
                         ['opt-absent-nil '(forall [m {:a (Opt Int) :b Int}] (nil? (:a m)))]
                         ['dissoc-c '(forall [m {:a Int :b Int}] (= 2 (count (dissoc m :c))))]
                         ['assoc-count '(forall [m {:a (Opt Int) :b Int}] (= 2 (count (assoc m :a 1))))]]]
-      (let [r (kl/check-law K law prop {} {:budget-ms 600000})]
+      (let [r (kl/check-law K law prop {} {})]
         (is (= :not-checked (:kernel r)) (str law))))))
 
 (deftest a-record-held-in-a-record-is-walked-by-reduction
@@ -126,18 +126,16 @@
 
 (deftest a-law-stuck-on-the-other-keys-is-refused-at-once
   (testing "the proof stops where it needs the other entries, without spending its budget"
-    ;; counted in the meta layer's heartbeats, not timed: :ms also holds the work done off the
-    ;; clock (the session, the model's lemmas), and a loaded machine stretches both. A law
-    ;; refused at once beats about ten thousand times; its budget would run to millions.
+    ;; counted in heartbeats, not timed: :ms also holds the work done off the clock (the
+    ;; session, the model's lemmas), and a loaded machine stretches both. A law refused at
+    ;; once beats a few ten thousand times; its budget runs to hundreds of millions.
     (kl/ensure-session!)
     (doseq [[law prop] [['count-two '(forall [m {:a Int :b Int}] (= 2 (count m)))]
                         ['eq-built '(forall [m {:a Int :b Int}] (= m {:a (:a m) :b (:b m)}))]
                         ['no-c '(forall [m {:a Int :b Int}] (not (contains? m :c)))]
                         ['keys-two '(forall [m {:a Int :b Int}] (= #{:a :b} (set (keys m))))]]]
-      (let [heartbeats @#'config/heartbeats
-            h0 @heartbeats
-            r (kl/check-law K law prop {} {:budget-ms 600000})
-            beats (- @heartbeats h0)]
+      (let [r (kl/check-law K law prop {} {})
+            beats (:heartbeats r)]
         (is (= :open-record (:reason r)) (str law))
         (is (< beats 100000) (str law " took " beats " heartbeats")))))
   (testing "an assoc of the same key twice equals itself only if the other entries do: a NaN among
@@ -253,7 +251,7 @@
       (testing "and the kernel does not prove it either"
         (is (= :not-checked (:kernel (kl/check-law s (:law l) (:prop l)
                                                    (fit/type-env-of (get @surface/registry s) s)
-                                                   {:budget-ms 600000})))))))
+                                                   {})))))))
   (testing "over quint's closed initial state it holds, and Progress is proved"
     (let [p (temporal (spec/check 'writ.spec-demo.bin-search-spec {:seed 42 :adequacy false :cache false :kernel true})
                       'progress)]
@@ -296,7 +294,7 @@
     (doseq [[law prop] [['keys-two '(forall [m {:a Int :b Int}] (= 2 (count (keys m))))]
                         ['keys-assoc-c '(forall [m {:a Int :b Int}] (= (count (keys m)) (count (keys (assoc m :c 5)))))]
                         ['keys-no-c '(forall [m {:a Int :b Int}] (not (contains? (set (keys m)) :c)))]]]
-      (let [r (kl/check-law K law prop {} {:budget-ms 600000})]
+      (let [r (kl/check-law K law prop {} {})]
         (is (= :not-checked (:kernel r)) (str law))
         (is (< (:ms r) 60000) (str law " took " (:ms r) " ms")))))
   (testing "nor a set of its keys: the model makes no claim of one when two other keys are

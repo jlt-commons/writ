@@ -172,7 +172,7 @@
                 writ.spec-demo.ticket-state-spec writ.spec-demo.orbit-spec
                 ;; through validate-session's (seq (:token session)), a String
                 writ.spec-demo.onboarding-spec writ.spec-demo.signup-spec writ.spec-demo.signup-every-spec]]
-      (let [r (spec/check s {:seed 42 :adequacy false :kernel {:budget-ms 600000}})
+      (let [r (spec/check s {:seed 42 :adequacy false :kernel {}})
             tried (remove #(= :not-attempted (get-in % [:kernel :reason])) (:laws r))]
         (is (seq tried) (str s))
         (doseq [l tried]

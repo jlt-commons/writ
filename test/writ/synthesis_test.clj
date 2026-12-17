@@ -130,7 +130,7 @@
     (testing (str s ": unranked, only tested")
       (is (= :tested (:verdict (temporal (check s) nm)))))
     (testing (str s ": the rank found, proved and the composition kernel-checked")
-      (let [t (temporal (check s {:synthesize true :kernel {:budget-ms 120000}}) nm)]
+      (let [t (temporal (check s {:synthesize true :kernel true}) nm)]
         (is (= :proved (:verdict t)) (:text t))
         (is (= :kernel-checked (get-in t [:kernel :status])))
         (is (:rank (:synthesized t)))

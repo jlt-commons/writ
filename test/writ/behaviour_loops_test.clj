@@ -60,7 +60,7 @@
     (is (held? r 'spiral:circle#loop) (:message r))))
 
 (deftest the-loop-laws-are-kernel-checked
-  (let [r (spec/check 'writ.spec-demo.ticket-hunt-laws-spec {:seed 42 :adequacy false :kernel {:budget-ms 600000}})]
+  (let [r (spec/check 'writ.spec-demo.ticket-hunt-laws-spec {:seed 42 :adequacy false :kernel {}})]
     (doseq [nm '[ticket-hunt:reserve ticket-hunt:reserve#loop ticket-hunt:reserve:at ticket-hunt:pay ticket-hunt:pay:at
                  ticket-hunt:issue ticket-hunt:issue:issued:ensures]
             :let [l (law r nm)]]

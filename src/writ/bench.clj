@@ -23,7 +23,10 @@
       jolt -M:bench --kernel DIR                   also take each proved or tested law to
                                                    writ's kernel, and table what it checked
       jolt -M:bench --kernel-proved DIR            the same, the proved laws only
-      jolt -M:bench --kernel-budget MS DIR         the same, MS a law (default 60000)"
+      jolt -M:bench --kernel-budget N DIR          the same, N heartbeats a law (default
+                                                   writ.lean.config/*max-heartbeats*)
+      jolt -M:bench --kernel-timeout MS DIR        the same, MS a law's wall-clock safety
+                                                   stop (default 600000)"
   (:refer-clojure :exclude [compare])
   (:require [clojure.string :as str]
             [jolt.fs :as fs]
@@ -46,7 +49,7 @@
              :test-ms (or (:test-ms l) 0)
              :attempts (mapv #(select-keys % [:name :outcome :fuel :ms]) as)}
       (:suggestion l) (assoc :suggestion (:suggestion l))
-      (:kernel l) (assoc :kernel (select-keys (:kernel l) [:status :reason :detail :ms :charged-ms])))))
+      (:kernel l) (assoc :kernel (select-keys (:kernel l) [:status :reason :detail :ms :charged-ms :heartbeats])))))
 
 (defn- spec-rows
   "The rows of one spec's check: opts over :seed 1, :adequacy false, and
@@ -277,7 +280,7 @@
          (str/join ", " (for [[w n] winners] (str (name w) " " n))))))
 
 (def ^:private kernel-reasons
-  [:unsupported-type :unsupported-form :script-failed :budget :out-of-scope :axioms :throws :error])
+  [:unsupported-type :unsupported-form :script-failed :budget :timeout :out-of-scope :axioms :throws :error])
 
 (defn kernel-table
   "The rows of a --kernel run as text: per spec, the laws writ proved or
@@ -299,7 +302,7 @@
                         (map #(get by % 0) kernel-reasons))))
         specs (distinct (map :spec taken))]
     (str (apply format fmt "spec" "proved" "tested" "k-prvd" "k-tstd"
-                ["type" "form" "script" "budget" "scope" "axioms" "throws" "error"])
+                ["type" "form" "script" "budget" "time" "scope" "axioms" "throws" "error"])
          "\n"
          (str/join "\n" (for [s specs] (line s (filter #(= s (:spec %)) taken))))
          "\n" (line "total" taken)
@@ -383,7 +386,8 @@
    "--jobs" [1 (fn [fl _ v] (assoc fl :jobs (parse-long v)))]
    "--kernel" [0 (fn [fl _ _] (update fl :kernel #(or % {})))]
    "--kernel-proved" [0 (fn [fl _ _] (update fl :kernel assoc :attempt :proved))]
-   "--kernel-budget" [1 (fn [fl _ v] (update fl :kernel assoc :budget-ms (parse-long v)))]})
+   "--kernel-budget" [1 (fn [fl _ v] (update fl :kernel assoc :max-heartbeats (parse-long v)))]
+   "--kernel-timeout" [1 (fn [fl _ v] (update fl :kernel assoc :timeout-ms (parse-long v)))]})
 
 (defn- parse-args
   "[flags names] of the command line."

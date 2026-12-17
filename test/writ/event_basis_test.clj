@@ -28,7 +28,7 @@
 (defn- proved-all [r] (mapv #(assoc % :status :proved) (:laws r)))
 
 (def ^:private inv-kernel
-  (delay (check 'writ.spec-demo.event-counter-inv-spec {:kernel {:budget-ms 120000}})))
+  (delay (check 'writ.spec-demo.event-counter-inv-spec {:kernel {}})))
 
 (deftest an-event-driven-invariant-is-proved
   (let [r @inv-kernel
@@ -57,7 +57,7 @@
         (is (= ["the routing law event-counter:start is tested, not proved"] (get-in s [:routing :capped])))))))
 
 (deftest an-event-driven-rank-is-proved
-  (let [r (check 'writ.spec-demo.event-counter-rank-spec {:kernel {:budget-ms 120000}})
+  (let [r (check 'writ.spec-demo.event-counter-rank-spec {:kernel {}})
         p (first (filter #(= 'reaches-three (:property %)) (:temporals r)))]
     (is (= :proved (:verdict p)) (:text p))
     (is (= :kernel-checked (get-in p [:kernel :status])))
@@ -116,7 +116,7 @@
 (deftest quint-semaphore-is-kernel-checked
   ;; Veil's semaphore: each invariant's obligations, over a set of processes drawn from
   ;; (Or :p1 :p2 :p3), kernel-checked
-  (let [r (check 'writ.spec-demo.semaphore-inv-spec {:kernel {:budget-ms 120000}})]
+  (let [r (check 'writ.spec-demo.semaphore-inv-spec {:kernel {}})]
     (doseq [n '[mutex free-when-empty]]
       (let [s (inv r n)]
         (is (= :proved (:verdict s)) (:text s))
@@ -134,7 +134,7 @@
   ;; evaluation and kernel-checked with the init step's law (150 s on an M-series laptop)
   (when (= "1" (System/getenv "WRIT_SLOW"))
     (require 'writ.spec-demo.two-phase-mc-spec)
-    (let [r (check 'writ.spec-demo.two-phase-mc-spec {:kernel {:budget-ms 120000}})
+    (let [r (check 'writ.spec-demo.two-phase-mc-spec {:kernel {}})
           s (inv r 'consistent)]
       (is (= :proved (:verdict s)) (:text s))
       (is (= :kernel-checked (get-in s [:kernel :status]))))))
