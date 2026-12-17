@@ -231,20 +231,32 @@
 (defn- nested-moves
   "The moves of nested step s from x: for each outcome its edges take, every value the
   nested spec's interface gives it, as the outer spec sees a nested one (its :in and :out
-  alone).  A shape that is no finite type, or vars, leave the move to the search open."
-  [m refs s x vs]
+  alone).  A shape that is no finite type, or vars, leave the move to the search open.
+  With ends, a fn of the outcome, the values it gives instead."
+  ([m refs s x vs] (nested-moves m refs s x vs nil))
+  ([m refs s x vs ends]
   (when (seq refs)
     (open! (str "`" s "` is a nested spec, whose effect on the vars writ does not read")))
   (let [st (get-in m [:steps s])]
     (vec (for [[o nxt] (sort-by (comp str key) (:edges st))
-               :let [ys (or (nested-values s o)
-                            (open! (str "`" s "` is a nested spec whose :out gives " o " a shape, "
-                                        (pr-str (bh/inner-shape s o)) ", that is no finite type, so the search "
-                                        "cannot take every value its interface allows")))]
+               :let [ys (if ends
+                          (ends o)
+                          (or (nested-values s o)
+                              (open! (str "`" s "` is a nested spec whose :out gives " o " a shape, "
+                                          (pr-str (bh/inner-shape s o)) ", that is no finite type, so the search "
+                                          "cannot take every value its interface allows"))))]
                y ys
                :let [v (brun/passed st o y)]
                mv (along m {:kind :outcome :step s :outcome o :v v :nested true} nxt v vs)]
-           mv))))
+           mv)))))
+
+(defn run-moves
+  "The moves nested step s of machine m makes from x when its spec is run, not taken by its
+  interface: one per end the nested spec's runs from x reach (writ.spec.behaviour-run/walks)
+  within depth steps."
+  [m s x depth]
+  (let [ends (keep :end (brun/walks (get-in m [:steps s :run]) x depth))]
+    (nested-moves m nil s x nil (fn [o] (distinct (for [[o' y] ends :when (= o o')] y))))))
 
 (defn- code-moves
   "The moves of step s's code from value x, the vars vs set as it runs: moves, :stuck,

@@ -38,6 +38,7 @@
   (:require [clojure.string :as str]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-env :as benv]
+            [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-induction :as ind]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.behaviour-vars :as bvars]
@@ -277,7 +278,11 @@
         J (J-of :scan)
         k {:ctx ctx :inv inv :g g :chunk chunk :vs0 vs0 :at at :target target :J J :Jw (J-of :witness)
            :kws (map (comp keyword str first) (bvars/declared e))
-           :law (fn [tr suffix prop explain] (cert-law ctx inv (str ":" (:id tr) suffix) prop explain))
+           :law (fn [tr suffix prop explain]
+                  (cond-> (cert-law ctx inv (str ":" (:id tr) suffix) prop explain)
+                    ;; a nested spec's transition is about its interface: it holds as that
+                    ;; spec's own check does, which a check of this one runs
+                    (= :nested (:kind tr)) (assoc :relies #{(:from tr)})))
            :where (fn [tr] (str "from each state the search reached at `" (:from tr) "`, the transition " (:id tr)
                                 " must reach one at " (pr-str (:to tr)) " that it reached too, and that meets invariant `"
                                 (:name inv) "`"))}]
@@ -342,6 +347,22 @@
                  :when (not (contains? to (key-of (st b))))]
              (str "the move from state " a " at `" s "` to state " b " is not one the spec takes again")))))
 
+(defn interface-only
+  "Why the run of graph g to state id is not shown to be a run of the code: a move of a
+  nested spec in it that the search took by its interface, which the nested spec's own runs
+  from that value do not make; nil when each such move is one they make."
+  [spec-ns g id]
+  (let [{:keys [m]} (ms/machine spec-ns)
+        st #(nth (:states g) %)]
+    (first (for [[a b] (partition 2 1 ((:chain g) id))
+                 :let [{s :step x :value vs :vars par :par} (st a)]
+                 :when (and (nil? par) (symbol? s) (bgraph/nested? s))
+                 :let [to (set (for [{[s' [x' vs' par']] :to} (ms/run-moves m s x brun/default-depth)]
+                                 (key-of {:step s' :value x' :vars vs' :par par'})))]
+                 :when (not (contains? to (key-of (st b))))]
+             (str "the state is reached through `" s "` as its interface allows, from " (pr-str x)
+                  ", which its own runs from that value do not give")))))
+
 (defn violation-trace
   "The shortest run of g to state id, as a writ.trace of kind :violation."
   [spec-ns g id meta]
@@ -376,8 +397,10 @@
       (and at (some #{(:name inv)} (broken spec-ns e at)))
       (if-let [why (replay-problem spec-ns g found)]
         {:verdict :unproved :why (str "the search found a state that breaks it, but its run does not replay: " why)}
+        (if-let [why (interface-only spec-ns g found)]
+          {:verdict :unproved :why (str "the search found a state that breaks it, but not on a run of the code: " why)}
         {:verdict :violated :trace (violation-trace spec-ns g found {:invariant (:name inv) :replayed true
-                                                                     :breaks (select-keys at [:step :value :vars])})})
+                                                                     :breaks (select-keys at [:step :value :vars])})}))
       at {:verdict :inconclusive :why (str "the search stopped at a state that breaks "
                                            (str/join ", " (map #(str "`" % "`") (broken spec-ns e at))))}
       (bound g) {:verdict :inconclusive :why (:why (bound g)) :bound (:kind (bound g))})))
