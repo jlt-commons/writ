@@ -599,6 +599,26 @@
   []
   (volatile! []))
 
+(defn- out-of-budget [budget]
+  (ex-info (str "the budget of " budget " decisions is exhausted") {:writ.solve.search/budget true}))
+
+(defn- search-group
+  "Search group {:parts :clauses} of solve! with budget left: one part alone goes on from
+  its search with the new clauses added; otherwise its clauses are searched afresh.
+  [result clauses]."
+  [parts {ps :parts cs :clauses} opts left]
+  (let [old (when (= 1 (count ps)) (:state (parts (first ps))))
+        all (into (vec (mapcat #(:clauses (parts %)) ps)) cs)]
+    [(cond (nil? old) (search all (assoc opts :budget left))
+           (add-clauses! old cs) {:lemmas @(:lemmas old) :spent 0}
+           :else (assoc (resume! old left) :state old))
+     all]))
+
+(defn- with-model
+  "acc, the union of the components' models so far, with model m."
+  [acc m]
+  (-> acc (update :assign into (:assign m)) (update :values merge (:values m))))
+
 (defn solve!
   "Search the clauses session ss has been given and clauses, new ones, for a model, as
   solve does.  A component the new clauses do not touch keeps its model and is not searched
@@ -607,38 +627,26 @@
   each still follows from the clauses before it, as those only grow."
   [ss clauses opts]
   (let [parts @ss
-        groups (sort-by (fn [{ps :parts cs :clauses}] (+ (count cs) (reduce + (map #(count (:clauses (parts %))) ps))))
-                        (regroup parts clauses))
+        size (fn [{ps :parts cs :clauses}] (+ (count cs) (reduce + (map #(count (:clauses (parts %))) ps))))
         vars (fn [cs] (into #{} (mapcat #(mapcat vars-of %)) cs))]
     ;; one budget for every component: each searches with what the ones before it left
-    (loop [gs groups, kept [], acc {:sat true :assign #{} :values {} :spent 0}]
-      (if-let [{ps :parts cs :clauses} (first gs)]
-        (if (and (= 1 (count ps)) (empty? cs))
+    (loop [gs (sort-by size (regroup parts clauses)), kept [], acc {:sat true :assign #{} :values {} :spent 0}]
+      (let [{ps :parts cs :clauses :as g} (first gs)
+            left (- (:budget opts) (:spent acc))]
+        (cond
+          (nil? g) (do (vreset! ss kept) acc)
           ;; untouched: its model stands
-          (let [p (parts (first ps)) m (:model p)]
-            (recur (rest gs) (conj kept p)
-                   (-> acc (update :assign into (:assign m)) (update :values merge (:values m)))))
-          (let [left (- (:budget opts) (:spent acc))
-                _ (when (neg? left)
-                    (throw (ex-info (str "the budget of " (:budget opts) " decisions is exhausted")
-                                    {:writ.solve.search/budget true})))
-                old (when (= 1 (count ps)) (parts (first ps)))
-                all (into (vec (mapcat #(:clauses (parts %)) ps)) cs)
-                r (if (and old (:state old))
-                    (let [s (:state old)]
-                      (if (add-clauses! s cs)
-                        {:lemmas @(:lemmas s) :spent 0}
-                        (assoc (resume! s left) :state s)))
-                    (search all (assoc opts :budget left)))]
+          (and (= 1 (count ps)) (empty? cs))
+          (let [p (parts (first ps))] (recur (rest gs) (conj kept p) (with-model acc (:model p))))
+          (neg? left) (throw (out-of-budget (:budget opts)))
+          :else
+          (let [[r all] (search-group parts g opts left)]
             (if (:sat r)
               (recur (rest gs)
-                     (conj kept {:clauses all :vars (vars all) :state (:state r)
-                                 :model (select-keys r [:assign :values])})
-                     (-> acc (update :assign into (:assign r)) (update :values merge (:values r))
-                         (update :spent + (:spent r 0))))
+                     (conj kept {:clauses all :vars (vars all) :state (:state r) :model (select-keys r [:assign :values])})
+                     (update (with-model acc r) :spent + (:spent r 0)))
               (do (vreset! ss [])
-                  (-> r (dissoc :state) (update :spent (fnil + 0) (:spent acc)))))))
-        (do (vreset! ss kept) acc)))))
+                  (-> r (dissoc :state) (update :spent (fnil + 0) (:spent acc)))))))))))
 
 (defn solve
   "Search clauses for a model.  {:sat true :assign #{literal} :values {var
