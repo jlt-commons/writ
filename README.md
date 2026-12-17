@@ -778,9 +778,10 @@ the cap does not let it is a static error, here for
 ```
 
 and its law, `g:step:o:changes`, still runs, composed from `:in`, so
-writ may prove it. It compares with `same`, so a NaN the step passes on
-under a key `:in` does not name is kept; the kernel route does not model
-`same`, and leaves the law unchecked. Where writ cannot
+writ may prove it and the kernel route can check it. It compares with
+`same`, so a NaN the step passes on under a key `:in` does not name is
+kept; the kernel route checks it as `=`, which implies `same`, so it
+checks the frame of a map the steps build but not one of an open record. Where writ cannot
 read the frame (a `merge` of a map a helper builds, a value from a
 call), the frame is the whole value, the plan says why, and the law
 alone checks the cap (`signup_blend_spec.clj`). Without `changes` the

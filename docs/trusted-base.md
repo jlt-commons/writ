@@ -1140,9 +1140,15 @@ entry, and `:require` is judged on writ's status alone. What a
   (writ-c7d.102). A frame's law, the step's `changes` (`writ.spec.graph/frame-test`,
   `writ.spec.behaviour-vars/var-frame-test`), now compares with
   `writ.spec/same`, `=` with a NaN the same as itself, so a step that
-  passes on such a NaN untouched keeps its frame, as the frame means; the
-  kernel route does not model `same` and leaves a frame's law unchecked,
-  as it left the `=` one, false there, refused. A search over a behaviour's states
+  passes on such a NaN untouched keeps its frame, as the frame means. The
+  model has no `same`; the kernel route (`clj-model.laws/check-law`,
+  `asserted-same`) checks a law where `same` is only asserted (the body,
+  an `and`'s or `or`'s part, an `if`'s or `let`'s value) as the law with
+  `=` in its place: `=` of two values implies `same` of them, so the
+  theorem proved implies the law. A law that denies or tests `same` is
+  left as it is, and refused. So a frame over a map the step builds from
+  a literal (signup's session) is checked as before, and one over an open
+  record, where `=` is false at a NaN, is refused as before. A search over a behaviour's states
   (`writ.spec.state-search`, `writ.spec.model-search/state-key`) tells a
   state apart with each NaN in it as one key (`state-search/nan-free`):
   a state rebuilt with a NaN in it was never the one already seen, so a
