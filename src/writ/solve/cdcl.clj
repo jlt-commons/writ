@@ -386,6 +386,21 @@
           (if (aget ^objects @(:phase s) a) (* 2 a) (inc (* 2 a)))
           (do (heap-pop! s) (recur)))))))
 
+(def ^:private chrono-distance
+  "The most levels a conflict jumps back over.  Past it the search goes back one level
+  only, as Nadel and Ryvchin's chronological backtracking does: the learned clause is
+  asserting at any level from the one it names up to the conflict's, and the levels in
+  between hold the decisions a far jump would make again.  ewd840's enabled step over a
+  ring of any size learns clauses of two to four literals at level 270 that jump to 45,
+  and redoing those levels made 66000 of its 67000 decisions."
+  50)
+
+(defn- backjump-level
+  "The level a conflict at level top whose learned clause asserts at level back goes
+  back to."
+  [top back]
+  (if (> (- top back) chrono-distance) (dec top) back))
+
 (defn- conflict-step!
   "Handle the conflict of clause ci, every literal of which is false: learn
   from it, or finish with :unsat.  A clause whose literals were all assigned
@@ -401,7 +416,7 @@
       (do (backjump! s top)
           (let [[c back] (analyze! s ci)]
             (vswap! (:conflicts s) inc)
-            (learn! s c {:rup true} back))))))
+            (learn! s c {:rup true} (backjump-level top back)))))))
 
 (defn- start!
   "The search's state for clauses, every atom numbered in the order the
@@ -537,11 +552,16 @@
   (let [parts (components clauses)]
     (if (<= (count parts) 1)
       (search clauses opts)
-      (loop [parts parts, acc {:sat true :assign #{} :values {}}]
+      ;; one budget for every component: each searches with what the ones before it left
+      (loop [parts parts, acc {:sat true :assign #{} :values {} :spent 0}]
         (if-let [p (first parts)]
-          (let [r (search (vec p) opts)]
+          (let [left (- (:budget opts) (:spent acc))
+                _ (when (neg? left)
+                    (throw (ex-info (str "the budget of " (:budget opts) " decisions is exhausted")
+                                    {:writ.solve.search/budget true})))
+                r (search (vec p) (assoc opts :budget left))]
             (if (:sat r)
               (recur (rest parts) (-> acc (update :assign into (:assign r)) (update :values merge (:values r))
-                                      (update :spent (fnil + 0) (:spent r 0))))
-              r))
+                                      (update :spent + (:spent r 0))))
+              (update r :spent (fnil + 0) (:spent acc))))
           acc)))))

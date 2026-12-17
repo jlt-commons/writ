@@ -375,12 +375,6 @@
   win and play-step laws take more than 5000."
   20000)
 
-(def ^:private part-budget
-  "Decisions the solver may make on a part of a goal it could not settle whole: more than
-  on the whole, as the part is the smaller formula and only a hard goal is taken apart.
-  ewd840's enabled step over a ring of any size takes some 70000."
-  100000)
-
 (defn- key-of
   "[key rest-of-ints]: the value of key type kt the integers ints begin with."
   [ints kt decoded-code]
@@ -658,8 +652,7 @@
   not under :total, where a throw is asked about."
   [opts hyps g]
   (when-not (:total opts)
-    (let [opts (update opts :sym-budget #(or % part-budget))]
-      (some #(prove-split opts %) (splits hyps g)))))
+    (some #(prove-split opts %) (splits hyps g))))
 
 (defn verify
   "Does certificate c prove goal g under hyps (less the ones it names as

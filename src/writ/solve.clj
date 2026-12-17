@@ -95,6 +95,8 @@
         ;; one budget for every round: a round that finds a model spends
         ;; what it searched, and the next has what is left
         left (atom budget)
+        ;; the decisions and conflicts the rounds made, which :spent reports
+        spent (atom 0)
         run (fn [cls]
               (let [b (max 1 @left)
                     sopts {:budget b :max-pivots (* 100 (max b 100))}
@@ -102,6 +104,7 @@
                 ;; each round costs at least a fortieth: a search from the
                 ;; start, so a run of cheap rounds ends too
                 (swap! left - (max (quot budget 40) (:spent r 0)))
+                (swap! spent + (:spent r 0))
                 r))]
     (try
       ;; congruence on demand, as SMT solvers add Ackermann's constraints
@@ -123,7 +126,7 @@
                 (or (<= @left 0) (>= rounds max-rounds)) {:result :unknown :reason "the budget ran out adding congruence"}
                 :else (recur (into cls (mapcat (fn [[i j]] (pre/congruence-clauses (apps i) (apps j))) broken))
                              (into pairs broken) (into seen broken) (inc rounds))))
-            {:result :unsat :spent (+ (- budget @left) (:spent r 0))
+            {:result :unsat :spent @spent
              :certificate {:claim :unsat
                                           :congruence pairs
                                           :proof (if (:lemmas r) {:lemmas (:lemmas r)} (:proof r))}})))

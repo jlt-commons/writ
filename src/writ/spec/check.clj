@@ -226,6 +226,10 @@
   (<bundle>.kernel.edn), which the bundle names by its sha256, for
   writ.bundle/verify to check again. It changes no law's :status (a tested
   law the kernel checks is still :tested) and nothing :require asks.
+  :search ({:max-heartbeats n :timeout-ms n}) is the budget each law's
+  searches of a behaviour graph's states share (writ.spec.state-search's
+  max-heartbeats and timeout-ms by default): a search past it is open, and
+  the law falls back to sampled runs, as past the most states a search keeps.
   :synthesize (true, or {:frames n}) searches a behaviour spec for a
   strengthening of each invariant not inductive on its own and a rank for
   each temporal property without one (writ.spec.synthesis), and checks the
@@ -443,7 +447,9 @@
         seeds (check-seeds target spec-ns)
         ctx {:ev (evaluator spec-ns) :tenv (assoc tenv :writ.spec/seeds seeds)
              ;; the values drawn with a fixed seed, made once a check
-             :draws (atom {})}]
+             :draws (atom {})
+             ;; the budget each law's searches of a behaviour graph share
+             :search (get-in st [:opts :search])}]
     (assoc st :tenv tenv :data-tenv (tenv-of data) :deferred-hints deferred-hints
            :opaque (into (set publics) interns) :numeric-fns (numeric-fns-of anns) :ctx ctx)))
 

@@ -576,7 +576,9 @@
    (let [k [spec-ns x depth p fs goal-key (some-> (get @registry (symbol spec-ns)) vars/refs-of vars/values-of)]]
      (or (get @searched-already k)
          (let [r (env-search* spec-ns x depth p fs goal)]
-           (when (< (count @searched-already) 4096) (swap! searched-already assoc k r))
+           ;; a search its budget cut short says what was left of the budget, not of x
+           (when (and (< (count @searched-already) 4096) (not (:limit r)))
+             (swap! searched-already assoc k r))
            r)))))
 
 (defn- env-search*
