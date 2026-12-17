@@ -1123,7 +1123,12 @@ entry, and `:require` is judged on writ's status alone. What a
   maps and records, and fns. Before, the value was a small integer, so a
   law false only where another key holds a NaN, `(= (dissoc (assoc o :k x)
   :k) (dissoc o :k))`, was tested where the kernel refused it
-  (writ-c7d.102). A refinement's generator is built with the
+  (writ-c7d.102). A frame's law, the step's `changes` (`writ.spec.graph/frame-test`,
+  `writ.spec.behaviour-vars/var-frame-test`), now compares with
+  `writ.spec/same`, `=` with a NaN the same as itself, so a step that
+  passes on such a NaN untouched keeps its frame, as the frame means; the
+  kernel route does not model `same` and leaves a frame's law unchecked,
+  as it left the `=` one, false there, refused. A refinement's generator is built with the
   spec's types, apart from a law's draws, so the key is put in after the
   value is drawn, and only where the refinement's predicate still holds of
   it: with the key at the refinement's own record, else only deeper (a

@@ -209,7 +209,7 @@
   {:path "src/writ/spec/behaviour_split.clj"
    :sha256 "c9ac657fc576fa6607303a30b9a099dbd029246832aa63a4d350fe716540d7a0"}
   {:path "src/writ/spec/behaviour_vars.clj"
-   :sha256 "52b519fea072ce92f083668fec2c683c7db8f647fdad86e77b4b6e8b9245ac81"}
+   :sha256 "3270d4a3516b1c00c3e1fd60ad0a2b50fa5c18d4cbeb7126a7f533f3d314f438"}
   {:path "src/writ/spec/calls.clj"
    :sha256 "516a392f9cee6f290963ac9e9c780dd096036ef0bb5de668e4c33692a25112e9"}
   {:path "src/writ/spec/check.clj"
@@ -233,7 +233,7 @@
   {:path "src/writ/spec/generated.clj"
    :sha256 "3d7b839bafd7e33ac6c308673c28a029a75d163e73bf983792f03b931ba087df"}
   {:path "src/writ/spec/graph.clj"
-   :sha256 "0eeeb45184d8e413d7f9e9e78eb5ee03e24f06f65b5b79aad686067c20f5d2b4"}
+   :sha256 "a2f88014fce2b19b98fb6b4ae72ccd7f86dea24bb7eff40492f0ae222c38dcaa"}
   {:path "src/writ/spec/instrument.clj"
    :sha256 "262b589eb47e004965961cc60fbc7a5b2e471618d9811b4396c126e49dc0e1a8"}
   {:path "src/writ/spec/interface.clj"

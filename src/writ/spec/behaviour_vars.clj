@@ -741,12 +741,13 @@
         (or (:from-init law) (:walked law)) (update law :prop #(with-init-vars e %))
         :else (update law :prop #(with-vars e %))))
 (defn var-frame-test
-  "The test that every var of e a frame's ks leaves out is as it was."
+  "The test that every var of e a frame's ks leaves out is as it was,
+  compared as a step's frame is (writ.spec.graph/frame-test)."
   [e ks]
   (let [cap (cap-of ks)
         kept (vec (for [[sym] (declared e) :when (not (contains? cap sym))] (keyword (str sym))))]
     (when (seq kept)
-      (list '= (list 'select-keys 'vars__pre kept) (list 'select-keys 'vars__post kept)))))
+      (list 'writ.spec/same (list 'select-keys 'vars__pre kept) (list 'select-keys 'vars__post kept)))))
 
 (defn value-test
   "The fn form a recorded run holds step law item it of e to: body over the input x and the

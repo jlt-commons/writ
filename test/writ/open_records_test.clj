@@ -204,9 +204,10 @@
   (kl/ensure-session!)
   (doseq [nm '[drawer:take-cash drawer:take-cash:vars drawer:take-cash:paid:ensures drawer:give-cash drawer:give-cash:vars]]
     (is (= :checked (:kernel (kl/check-law 'writ.spec-demo.drawer-spec nm (drawer-law nm) {} {}))) (str nm)))
-  (testing "but not its :changes, false of an order that holds a NaN under another key"
+  (testing "but not its :changes compared with =, false of an order that holds a NaN under another key"
     (is (false? (let [o {:kind :sale :amount 5 :z ##NaN}] (= (dissoc (assoc o :drawer 1) :drawer) (dissoc o :drawer)))))
-    (let [r (kl/check-law 'writ.spec-demo.drawer-spec 'drawer:take-cash:paid:changes (drawer-law 'drawer:take-cash:paid:changes) {} {})]
+    (let [by-= (walk/postwalk-replace {'writ.spec/same 'clojure.core/=} (drawer-law 'drawer:take-cash:paid:changes))
+          r (kl/check-law 'writ.spec-demo.drawer-spec 'drawer:take-cash:paid:changes by-= {} {})]
       (is (= :open-record (:reason r))))))
 
 (deftest a-closed-record-is-read-closed
@@ -310,13 +311,25 @@
   (is (= {:name #{"Bob"}} (fit/field-strings '[(fn [{:keys [name]}] (= "Bob" name))]))))
 
 (deftest the-tester-finds-a-nan-among-the-other-keys
-  ;; the drawer's frames compare two maps, false on Jolt when the order holds a NaN under
-  ;; a key it does not name; the kernel refuses them for that (writ-c7d.92)
-  (let [r (spec/check 'writ.spec-demo.drawer-spec {:seed 42 :adequacy false :cache false})]
-    (doseq [nm '[drawer:take-cash:paid:changes drawer:give-cash:refunded:changes]
-            :let [l (first (filter #(= nm (:law %)) (:laws r)))]]
-      (is (= :failed (:status l)) (str nm " " (:status l)))
-      (is (holds? nan? (get-in l [:counterexample 'in])) (pr-str (:counterexample l))))))
+  ;; the drawer's frames compared two maps with =, false on Jolt when the order holds a NaN
+  ;; under a key it does not name; the kernel refuses them for that (writ-c7d.92), and the
+  ;; tester, whose other keys held small integers, passed them
+  (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false})
+        by (into {} (map (juxt :law identity) (:laws r)))]
+    (is (= :failed (get-in by ['bump-keeps-the-rest :status])))
+    (is (= "{:a 0, :b 0, :writ.spec/other ##NaN}" (pr-str (get-in by ['bump-keeps-the-rest :counterexample 'm]))))
+    (testing "and same, which takes a NaN to be itself, holds"
+      (is (contains? #{:proved :tested} (get-in by ['bump-keeps-the-same-rest :status])))))
+  (testing "so a frame compares with same: the drawer's steps keep what they do not change"
+    (let [r (spec/check 'writ.spec-demo.drawer-spec {:seed 42 :adequacy false :cache false})]
+      (is (:ok r) (:message r))
+      (doseq [nm '[drawer:take-cash:paid:changes drawer:give-cash:refunded:changes]
+              :let [l (first (filter #(= nm (:law %)) (:laws r)))]]
+        (is (= :tested (:status l)) (str nm " " (:status l))))))
+  (testing "and a step that changes another key still breaks its frame"
+    (let [o {:kind :sale :amount 1 :z ##NaN}]
+      (is (true? (spec/same (dissoc (assoc o :drawer 1) :drawer) (dissoc o :drawer))))
+      (is (false? (spec/same (dissoc (assoc o :drawer 1 :z 0) :drawer) (dissoc o :drawer)))))))
 
 (deftest the-tester-draws-other-keys-at-every-depth
   ;; writ-c7d.69: a refinement's generator is built at type-env time, so records nested in
