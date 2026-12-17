@@ -582,6 +582,23 @@ The manifest covers these parts of an end-to-end code claim:
   `◇□[A]_v` premise over a fork is no longer refused. `clj-model.state`'s
   `rewrite-law-body` kept only the last `with-vars`' touched fns, so a law
   body with two of them was refused (now their union).
+  Invariant obligations (writ-c7d.20, .21, .37): an induction obligation
+  carries `:vacuous-ok`, as a ranking's does, so one whose hypothesis no
+  trial meets goes to the prover, which may prove it vacuous;
+  `behaviour-induction/summary` counts one it does not prove as undecided,
+  never tested on nothing. A breach at a step is shown on the walk that
+  entered it (`violation`). `writ.spec/step-pred` binds a destructuring
+  parameter in a `let` around the body (`surface/plain-params`); `interface/type-of`
+  reads `(update m :k f ..)`, the shape a step's carrier is inferred from,
+  so a wrong shape there would narrow what an obligation ranges over. The
+  Clojure model gains `mod` and `rem` (`CljM.mod`, `CljM.rem`: a zero
+  divisor or a double is no claim; checked against Jolt in
+  `clj-model-test`). The omega frontend, which is not trusted, reads a bare
+  `Int.emod`, as `even?` and `odd?` spell it.
+  A law's trials stopped by its spent search budget (`laws/budget-stop`,
+  `state-search/budget-spent?`) are not shrunk, and the law is
+  inconclusive on the first, never passed: a trial stopped that way passes
+  for test.check, so a real failure among the others still fails the law.
   A rank's transitions take an event's constant sets as the literal vector
   of their items (`behaviour-env/resolved-sets`, moved there from
   `writ.spec.model-check`, which calls it), in its `every?` (`keep:`, `rank:`,

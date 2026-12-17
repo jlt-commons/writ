@@ -102,6 +102,18 @@
     (binding [*beats* (assoc *walk-budget* :n (volatile! 0))] (f))
     (f)))
 
+(def search-cut-off-note
+  "What a law's message says when a search of a graph's states could not finish
+  (writ.spec.liveness), or the runs sampled in its place, by which it is told apart."
+  "could not finish its search")
+
+(defn budget-spent?
+  "While a law's trials run (with-budget): has its searches' budget or its sampled runs'
+  run out, so that every later search or run of the law stops whatever its input?"
+  []
+  (boolean (some (fn [b] (and b (or (neg? @(:left b)) (> (System/nanoTime) (:deadline b)))))
+                 [*budget* *walk-budget*])))
+
 (defn budget-stop?
   "Is ex a search's or a sampled run's stop at the end of its budget (spend!)?"
   [ex]

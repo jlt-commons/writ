@@ -9,6 +9,7 @@
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-reading :as breading]
+            [writ.spec.interface :as iface]
             [writ.spec.returns :as returns]))
 
 (def ^:private n (atom 0))
@@ -233,3 +234,18 @@
       (is (re-find #"`passes render` gives a fn for :ok, but `render` routes that edge in its own code"
                    (str (static-error s)))))))
 
+
+(deftest update-keeps-the-shape-it-reads
+  ;; writ-c7d.21: inv-tick's tick passes on (update s :n dec), which was Any, so with no ann
+  ;; tick had no carrier and the invariant's obligations at it were unstated
+  (is (= '{:n Int} (iface/type-of '(update s :n dec) '{s {:n Int}})))
+  (is (= '{:n Int :m String} (iface/type-of '(update s :n + 2) '{s {:n Nat :m String}})))
+  (is (= '{:n String} (iface/type-of '(update s :n str) '{s {:n Int}})))
+  (is (= 'Any (iface/type-of '(update s :n dec) '{s Any})))
+  (require 'writ.spec-demo.inv-tick-unannotated-spec)
+  (let [s 'writ.spec-demo.inv-tick-unannotated-spec
+        e (get @spec/registry s)]
+    (is (= '{:n Int} (get-in (bh/edge-shapes (bh/law-ctx e)) [:in 'tick])))
+    (let [inv (first (:invariants (spec/check s {:seed 42 :adequacy false :cache false})))]
+      (is (= [] (:unstated inv)))
+      (is (contains? #{:tested :proved} (:verdict inv)) (pr-str inv)))))

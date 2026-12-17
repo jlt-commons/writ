@@ -1107,9 +1107,10 @@
 (defn- step-pred
   "Predicate p of a step law, checked to take one of the counts ns of
   parameters (a fn of another namespace is taken at its word), and a
-  one-line spec fn inlined as its (fn [..] body); nil when it is neither."
+  one-line spec fn inlined as its (fn [..] body); nil when it is neither.
+  A destructuring parameter is bound in the body (surface/plain-params)."
   [p ns]
-  (when (or (and (seq? p) (= 'fn (first p))) (symbol? p))
+  (when-let [p (when (or (and (seq? p) (= 'fn (first p))) (symbol? p)) (surface/plain-params p))]
     (let [k (params-of-pred p)]
       (cond (and k (contains? ns k)) (if (symbol? p) (named-guard "" p k) p)
             (and (nil? k) (symbol? p)) p))))

@@ -1,7 +1,8 @@
 (ns writ.spec.laws
   "Evaluating laws: a closed law run once, a universal one tested against
   generated inputs, an existential's witness searched for."
-  (:require [writ.lower :as l]
+  (:require [clojure.string :as str]
+            [writ.lower :as l]
             [writ.prove.term :as pterm]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
@@ -551,23 +552,52 @@
       {:law name :status :witnessed :seed (:seed res)
        :witness (zipmap xs (get-in res [:shrunk :smallest]))})))
 
+(defn- budget-stop
+  "Trial result r, when it failed because the law's search budget is spent
+  (writ.spec.state-search/budget-spent?): a search, or the runs sampled in
+  its place, that could not finish."
+  [r]
+  (when (and (= :fail (:result r)) (ss/budget-spent?)
+             (some (fn [[_ v]] (and (string? v) (str/includes? v ss/search-cut-off-note))) (:detail r)))
+    r))
+
 (defn- trial-holds?
   "Does a universal law's body hold on one trial's vals?  A passing trial
-  counts its atoms, and a discarded one its hypothesis atoms."
-  [ctx* body vars {:keys [atoms hyp-atoms counts discards]} vals]
-  (case (:result (holds ctx* body (zipmap vars vals)))
-    :pass (do (count-atoms! ctx* atoms counts (zipmap vars vals)) true)
-    ;; a trial its hypothesis refused still shows
-    ;; how the hypothesis came out, and only that:
-    ;; the conclusion's clauses were not in play
-    :discard (do (swap! discards inc)
-                 (count-atoms! ctx* (filter hyp-atoms atoms) counts (zipmap vars vals))
-                 true)
-    false))
+  counts its atoms, and a discarded one its hypothesis atoms.  A trial
+  stopped by the law's spent budget is no failure of the law: every one
+  after it stops too, whatever its input, so it is not shrunk; the first
+  is kept in stop, and the law is inconclusive on it unless another trial
+  fails outright."
+  [ctx* body vars {:keys [atoms hyp-atoms counts discards stop tried]} vals]
+  (let [r (holds ctx* body (zipmap vars vals))
+        n (swap! tried inc)]
+    (case (:result r)
+      :pass (do (count-atoms! ctx* atoms counts (zipmap vars vals)) true)
+      ;; a trial its hypothesis refused still shows
+      ;; how the hypothesis came out, and only that:
+      ;; the conclusion's clauses were not in play
+      :discard (do (swap! discards inc)
+                   (count-atoms! ctx* (filter hyp-atoms atoms) counts (zipmap vars vals))
+                   true)
+      (if (budget-stop r)
+        (do (compare-and-set! stop nil {:vals vals :detail (:detail r) :trial n}) true)
+        false))))
+
+(defn- budget-detail
+  "The detail of trial stop (trial-holds?), its note saying the budget is the
+  law's trials', not its input's alone."
+  [{:keys [detail trial]}]
+  (mapv (fn [[t v]]
+          [t (if (and (string? v) (str/includes? v ss/search-cut-off-note))
+               (str v (if (> trial 1)
+                        (str "; the law's trials share that budget, and the " (dec trial) " trials before it spent part of it")
+                        ""))
+               v)])
+        detail))
 
 (defn- forall-outcome
   "A universal law's result from test.check's res."
-  [ctx* name body vars res {:keys [counts discards unpack]}]
+  [ctx* name body vars res {:keys [counts discards unpack stop]}]
   (cond
     (not (:pass? res))
     (let [small (zipmap vars (unpack (get-in res [:shrunk :smallest])))]
@@ -576,6 +606,13 @@
        :original (zipmap vars (unpack (:fail res)))
        :trial (:num-tests res) :seed (:seed res)
        :detail (:detail (holds ctx* body small))})
+
+    ;; the budget ran out on a trial (writ.spec.behaviour-run/inconclusive reads it)
+    @stop
+    (let [x (zipmap vars (:vals @stop))]
+      {:law name :status :failed :counterexample x :original x
+       :trial (:trial @stop) :seed (:seed res) :budget-stop true
+       :detail (budget-detail @stop)})
 
     (= @discards (:num-tests res))
     {:law name :status :failed :counterexample {} :seed (:seed res) :no-hypothesis true
@@ -611,6 +648,7 @@
         ;; drawn together, the values come as one vector
         together? (not= (count gens) (count bs))
         st {:atoms atoms :hyp-atoms hyp-atoms :counts counts :discards discards
+            :stop (atom nil) :tried (atom 0)
             :unpack #(if together? (first %) %)}
         res (tc/quick-check trials
                             (prop/for-all* gens

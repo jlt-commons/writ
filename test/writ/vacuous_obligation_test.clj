@@ -4,8 +4,11 @@
   spec's own law whose hypothesis no input meets is not: it would test nothing."
   (:require [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
+            [writ.spec.behaviour-induction :as ind]
             writ.spec-demo.event-counter-held-rank-spec
             writ.spec-demo.ewd840-proof-spec
+            writ.spec-demo.inv-sink-spec
+            writ.spec-demo.inv-sink-broken-spec
             writ.spec-demo.vacuous-hypothesis-spec))
 
 (defn- law [r nm] (first (filter #(= nm (str (:law %))) (:laws r))))
@@ -34,3 +37,28 @@
     (is (:no-hypothesis l))
     (testing "the check says so"
       (is (not (:ok r))))))
+
+(deftest an-induction-obligation-from-a-position-no-state-reaches-is-proved-vacuous
+  ;; writ-c7d.37: the invariant says no state is at fix, so fix:back's hypothesis never holds
+  (let [r (spec/check 'writ.spec-demo.inv-sink-spec {:seed 42 :adequacy false :cache false})
+        l (law r "inv-sink#invariant:unfixed:fix:back")
+        inv (first (:invariants r))]
+    (is (:ok r) (:message r))
+    (is (= :proved (:status l)) (str (select-keys l [:status :unproved :detail])))
+    (is (not (:no-hypothesis l)))
+    (is (= :proved (:verdict inv)) (:text inv)))
+  (testing "unproved, an obligation no trial met the hypothesis of decides nothing"
+    (let [r (spec/check 'writ.spec-demo.inv-sink-spec {:seed 42 :adequacy false :cache false})
+          e (get @spec/registry 'writ.spec-demo.inv-sink-spec)
+          rs (mapv #(cond-> % (= 'inv-sink#invariant:unfixed:fix:back (:law %))
+                      (assoc :status :tested :held 0 :unreachable-path true))
+                   (:laws r))
+          s (first (:summaries (ind/results-with 'writ.spec-demo.inv-sink-spec e rs {})))]
+      (is (= :unproved (:verdict s)))
+      (is (some #(re-find #"no trial met its hypothesis" %) (:unstated s)) (pr-str (:unstated s)))))
+  (testing "a transition into the position from the region still fails"
+    (let [r (spec/check 'writ.spec-demo.inv-sink-broken-spec {:seed 42 :adequacy false :cache false})
+          inv (first (:invariants r))]
+      (is (false? (:ok r)))
+      (is (= :failed (:status (law r "inv-sink#invariant:unfixed:tick:fix"))))
+      (is (= :not-inductive (:verdict inv)) (:text inv)))))
