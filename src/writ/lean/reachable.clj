@@ -63,7 +63,8 @@
             [writ.lean.config :as config]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
-            [writ.lean.name :as name]))
+            [writ.lean.name :as name]
+            [writ.lean.state :as state]))
 
 ;; ── The library: Veil's transition systems and their invariants ────────────────────────
 
@@ -110,8 +111,7 @@
 (def ^:private lean-ns 'writ.lean.reachable.kernel)
 
 (defn- the-lean-ns []
-  (or (find-ns lean-ns)
-      (let [n (create-ns lean-ns)] (binding [*ns* n] (refer-clojure) (require '[writ.lean.core :as a])) n)))
+  (state/prepared-ns lean-ns #(binding [*ns* %] (refer-clojure) (require '[writ.lean.core :as a]))))
 
 (defn eval-forms!
   "Evaluate generated declaration forms quietly, Lean-style, in a namespace of their own,

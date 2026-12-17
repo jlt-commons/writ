@@ -59,6 +59,7 @@
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.name :as name]
+            [writ.lean.state :as state]
             [writ.lean.surface.elaborate :as elab]))
 
 ;; ── The universe ────────────────────────────────────────────────────────────────────────
@@ -632,8 +633,7 @@
 (def ^:private model-ns 'writ.lean.clj-model.kernel)
 
 (defn- the-model-ns []
-  (or (find-ns model-ns)
-      (let [n (create-ns model-ns)] (binding [*ns* n] (refer-clojure)) n)))
+  (state/prepared-ns model-ns #(binding [*ns* %] (refer-clojure))))
 
 (defn eval-forms!
   "Evaluate generated declaration forms (`a/defn`, `a/inductive`, `a/theorem`) in the model's

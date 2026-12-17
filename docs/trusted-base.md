@@ -142,6 +142,10 @@ The manifest covers these parts of an end-to-end code claim:
   build (`eval-forms!` there and in `writ.lean.clj-model`, through
   `writ.lean.core/atomically`): when one fails none is kept, so a theorem
   is never checked against a system left half built by an earlier attempt.
+  The namespace `eval-forms!` evaluates them in is made and set up once
+  (`writ.lean.state/prepared-ns`): a thread that asks for it while another
+  is still setting it up waits, rather than evaluating forms where its
+  aliases do not yet resolve.
   The session the kernel checks laws in (`writ.lean.clj-model.laws/
   ensure-session!`) is built the same way: the model, its codecs and the
   lemma library go in together or not at all, so a failed install is never
