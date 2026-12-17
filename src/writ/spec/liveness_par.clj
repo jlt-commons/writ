@@ -161,11 +161,24 @@
                      #(arrival (after %)))
                    mode 1))))
 
+(defn- waiting-type
+  "The type of a branch's value waiting at fork f's join, its member m having reached it
+  on o: when every member's :ok goes on to a step whose type is a Tuple of one per member,
+  the one of m; else Any.  Any type will do, as a branch's arrival must show it (J)."
+  [e f carrier-of [m o]]
+  (let [{:keys [members combine]} (get-in e [:behaviour-joins (:j f)])
+        t (when (and (= :ok o) (not combine))
+            (some-> (get-in (into {} (:behaviour-graph e)) [(:j f) :ok]) carrier-of))]
+    (if (and (sequential? t) (= 'Tuple (first t)) (= (count members) (dec (count t))))
+      (nth t (inc (.indexOf (vec members) m)))
+      'Any)))
+
 (defn carrier
   "The type of fork position pos's value, the Tuple of its branches': each step's type,
-  Any at the join; nil when a step has none."
-  [carrier-of pos]
-  (let [ts (map #(if (symbol? %) (carrier-of %) 'Any) (:cs pos))]
+  at the join its waiting-type; nil when a step has none."
+  [e carrier-of pos]
+  (let [f (fork-of-pos (forks e) pos)
+        ts (map #(if (symbol? %) (carrier-of %) (waiting-type e f carrier-of %)) (:cs pos))]
     (when (every? some? ts) (cons 'Tuple ts))))
 
 (defn- branch-steps-of [pos] (keep-indexed (fn [i c] (when (symbol? c) [i c])) (:cs pos)))
@@ -181,13 +194,17 @@
 
 (defn- at-fork
   "Part k of a property's shape, f, at fork position pos of value x."
-  [{:keys [spec-ns]} fs carrier-of k f pos x]
-  (let [nth-of #(list 'clojure.core/nth x %)]
+  [{:keys [spec-ns e]} fs carrier-of k f pos x]
+  (let [nth-of #(list 'clojure.core/nth x %)
+        typed #(if (or (nil? %1) (iface/any?* %1)) true (iface/shape-test spec-ns %1 %2))]
     (case k
       (:P :Q :R) (f (focus-step (fork-of-pos fs pos) pos) (nth-of (:at pos)))
-      :T (let [t (carrier carrier-of pos)]
-           (if (or (nil? t) (iface/any?* t)) true (iface/shape-test spec-ns t x)))
-      (:J :nat) (all-of (for [[i s] (branch-steps-of pos)] (f s (nth-of i))))
+      :T (typed (carrier e carrier-of pos) x)
+      ;; J holds of every branch at a step, and a branch at the join has its type
+      :J (all-of (concat (for [[i s] (branch-steps-of pos)] (f s (nth-of i)))
+                         (for [[i c] (map-indexed vector (:cs pos)) :when (vector? c)]
+                           (typed (waiting-type e (fork-of-pos fs pos) carrier-of c) (nth-of i)))))
+      :nat (all-of (for [[i s] (branch-steps-of pos)] (f s (nth-of i))))
       :m (list* 'clojure.core/+ 0 (for [[i s] (branch-steps-of pos)] (f s (nth-of i)))))))
 
 (defn lift

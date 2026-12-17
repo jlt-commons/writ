@@ -92,7 +92,7 @@
   branches' (writ.spec.liveness-par)."
   [{:keys [e] :as ctx} pos]
   (cond (keyword? pos) (get (:out e) pos)
-        (par/par? pos) (par/carrier #(carrier ctx %) pos)
+        (par/par? pos) (par/carrier e #(carrier ctx %) pos)
         :else (induction/carrier-of ctx pos)))
 
 (defn pos-name

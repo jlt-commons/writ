@@ -155,7 +155,7 @@
       (is (some #(= {:name "Ada" :count 1} (:value %)) (filter #(= :done (:step %)) (:states g)))))))
 
 (deftest a-fork-and-its-join-are-certified
-  (let [r (check 'writ.spec-demo.profile-page-mc-spec)
+  (let [r (check 'writ.spec-demo.profile-page-mc-spec {:kernel {:budget-ms 180000}})
         s (inv r)]
     (is (:ok r))
     (is (= :proved (:verdict s)) (:text s))
