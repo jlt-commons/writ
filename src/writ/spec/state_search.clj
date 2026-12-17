@@ -25,6 +25,66 @@
   generated, before deduplication; Veil's statesFound), :diameter (the completed depth),
   :constrained (successors a constraint dropped).")
 
+(def max-heartbeats
+  "The work a law's searches may do together (with-budget), or one search on its own, in
+  heartbeats, as writ.lean.config counts a kernel check's: one per state explored, per move
+  taken from it and per event guard tried (writ.spec.env-run/enabled), so a search an event
+  over a large parameter set makes wide is cut short at the same place on every machine.  A
+  search past it is :open, never :holds, and a law falls back to sampled runs as it does
+  past max-states.  ewd840's ring of 9 nodes spends about 2.5 million on its 20000 states."
+  2000000)
+
+(def timeout-ms
+  "The wall-clock safety stop of a law's searches, or one search's, in milliseconds: it
+  stops what the heartbeats do not count (a slow guard).  Unlike the heartbeats, where it
+  stops depends on the machine."
+  120000)
+
+(def ^:dynamic *budget*
+  "While a law's trials run (with-budget), what its searches share: {:left (a volatile of
+  the heartbeats left) :max n :deadline (a System/nanoTime) :ms n}; nil, each search has its
+  own."
+  nil)
+
+(def ^:private ^:dynamic *beats*
+  "The budget of the search running, *budget*'s shape with :n, its heartbeats counted to
+  space out reading the clock; nil outside a search."
+  nil)
+
+(defn budget
+  "A budget of opts' :max-heartbeats (default max-heartbeats) and :timeout-ms (default
+  timeout-ms), from now."
+  [opts]
+  (let [n (long (or (:max-heartbeats opts) max-heartbeats))
+        ms (long (or (:timeout-ms opts) timeout-ms))]
+    {:left (volatile! n) :max n :ms ms :deadline (+ (System/nanoTime) (* 1000000 ms)) :n (volatile! 0)}))
+
+(defn with-budget
+  "f called with one budget, of opts (a law's :search options, or nil for the defaults), for
+  every search it makes."
+  [opts f]
+  (binding [*budget* (budget opts)] (f)))
+
+(defn- stopped [limit {:keys [max ms]}]
+  (ex-info (if (= :heartbeats limit)
+             (str "its work budget of " max " heartbeats ran out (:search {:max-heartbeats n} raises it)")
+             (str "its time limit of " ms " ms ran out (:search {:timeout-ms n} raises it)"))
+           {::budget limit}))
+
+(defn spend!
+  "Spend n heartbeats of the running search's budget, throwing once it is spent or its
+  deadline has passed; outside a search, nothing."
+  ([] (spend! 1))
+  ([n]
+   (when-let [{:keys [left deadline] c :n :as b} *beats*]
+     (when (neg? (vswap! left - n))
+       (throw (stopped :heartbeats b)))
+     (let [before @c after (vswap! c + n)]
+       ;; the clock read once in 1024 heartbeats
+       (when (and (not= (bit-shift-right before 10) (bit-shift-right after 10))
+                  (> (System/nanoTime) deadline))
+         (throw (stopped :wall-clock b)))))))
+
 (defn- node-key
   "The key node [s v st] is told apart by."
   [key [s v st]]
@@ -178,12 +238,16 @@
                    (assoc-in [:moves k] ms))))
 
 (defn- explore
-  "Search from search state sch to the end."
-  [{:keys [moves cap] :as ctx} sch]
+  "Search from search state sch to the end.  ctx's :at, a volatile, holds the search state
+  each state is explored from, for a search a move or its budget stops."
+  [{:keys [moves cap at] :as ctx} sch]
   (loop [sch sch]
+    (vreset! at sch)
     (if-let [k (peek (:todo sch))]
       (let [[s v :as node] (get (:nodes sch) k)
-            ms (moves s v)]
+            _ (spend!)
+            ms (moves s v)
+            _ (when (sequential? ms) (spend! (count ms)))]
         (if (> (count (:parents sch)) cap)
           (finish ctx sch {:verdict :open :why (str "more than " cap " states") :cap cap})
           (if-let [r (verdict-at ctx sch k node ms)]
@@ -233,12 +297,18 @@
              :nodes (into {} (map (fn [k [n]] [k n]) ks kept))
              :depth (into {} (for [k ks] [k 0]))
              :succs {} :found (count roots) :generated (when (:label opts) {}) :constrained (- (count roots) (count kept)) :depth-done 0}
-        ctx (assoc ctx :start-ps (into {} (map (fn [k [_ ps]] [k ps]) ks kept)))]
+        ctx (assoc ctx :start-ps (into {} (map (fn [k [_ ps]] [k ps]) ks kept)) :at (volatile! sch))]
     (if-let [[k] (first (filter (fn [[_ [[_ _ st]]]] (and bad? (bad? st))) (map vector ks kept)))]
       (finish ctx sch {:verdict :violated :positions (get (:start-ps ctx) k)})
       (try
-        (explore ctx sch)
+        ;; where the search had got to, for a result it stops short of the end
+        (binding [*beats* (if (or (:max-heartbeats opts) (:timeout-ms opts) (nil? *budget*))
+                            (budget opts)
+                            (assoc *budget* :n (volatile! 0)))]
+          (explore ctx sch))
         (catch clojure.lang.ExceptionInfo ex
-          (if (:writ.spec.env-run/open (ex-data ex))
-            (finish ctx sch {:verdict :open :why (ex-message ex)})
-            (throw ex)))))))
+          (cond
+            (:writ.spec.env-run/open (ex-data ex)) (finish ctx @(:at ctx) {:verdict :open :why (ex-message ex)})
+            ;; cut short by its budget: open, which decides nothing, and says which limit
+            (::budget (ex-data ex)) (finish ctx @(:at ctx) {:verdict :open :why (ex-message ex) :limit (::budget (ex-data ex))})
+            :else (throw ex)))))))
