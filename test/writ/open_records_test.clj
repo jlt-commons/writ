@@ -17,7 +17,9 @@
             [writ.spec.gen :as wgen]
             [writ.spec.prop :as prop]
             [writ.spec.surface :as surface]
+            [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as tcp]
             writ.spec-demo.bin-search-open-spec
             writ.spec-demo.bin-search-spec
             writ.spec-demo.drawer-spec
@@ -229,7 +231,7 @@
           ms (gen/sample g 200)]
       (is (some #(contains? % wgen/other-key) ms))
       (is (every? #(contains? % :a) ms)))
-    (is (not-any? #(contains? % wgen/other-key) (gen/sample (wgen/type->gen '{:a Int} {}) 200))
+    (is (every? #(= #{:a} (set (keys %))) (gen/sample (wgen/type->gen '{:a Int} {}) 200))
         "other values, a behaviour's inputs say, are drawn as before"))
   (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false :kernel true})
         by (into {} (map (juxt :law identity) (:laws r)))]
@@ -258,10 +260,68 @@
   [t tenv]
   (gen/sample (binding [wgen/*other-keys* true] (wgen/type->gen t tenv)) 200))
 
+(defn- nan? [x] (and (number? x) (not= x x)))
+
+(defn- holds?
+  "Does x, at any depth, hold a value p is true of?"
+  [p x]
+  (boolean (some p (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) x))))
+
+(deftest the-other-keys-hold-any-value
+  ;; writ-c7d.102: the other keys held only small integers, so a law false only when one
+  ;; holds a NaN, the drawer's frames, was tested
+  (let [ms (gen/sample (binding [wgen/*other-keys* true] (wgen/type->gen '{:a Int} {})) 1000)
+        others (mapcat #(dissoc % :a) ms)
+        ks (map key others)
+        vs (map val others)]
+    (testing "every record still has its named keys, as drawn"
+      (is (every? #(int? (:a %)) ms)))
+    (testing "keys of every kind"
+      (is (some keyword? ks))
+      (is (some string? ks))
+      (is (some int? ks)))
+    (testing "values of every kind, the edges among them often"
+      (is (< 50 (count (filter nan? vs))) (str (count (filter nan? vs)) " NaNs"))
+      (is (some #(and (number? %) (infinite? %) (pos? %)) vs))
+      (is (some #(and (number? %) (infinite? %) (neg? %)) vs))
+      (is (some nil? vs))
+      (is (some boolean? vs))
+      (is (some keyword? vs))
+      (is (some string? vs))
+      (is (some #(and (map? %) (seq %) (not (record? %))) vs))
+      (is (some #(and (vector? %) (seq %)) vs))
+      (is (some #(and (set? %) (seq %)) vs))
+      (is (some #(and (coll? %) (empty? %)) vs))
+      (is (some record? vs))
+      (is (some #(instance? writ.spec.gen.GenFn %) vs))
+      (is (some #(and (coll? %) (holds? nan? %)) vs) "a NaN deeper in"))
+    (testing "and shrink toward none, and toward the plainest"
+      (let [r (tc/quick-check 200 (tcp/for-all* [(binding [wgen/*other-keys* true] (wgen/type->gen '{:a Int} {}))]
+                                                  #(not (holds? nan? %)))
+                              :seed 7)]
+        (is (false? (:pass? r)))
+        (is (= "[{:a 0, :writ.spec/other ##NaN}]" (pr-str (:smallest (:shrunk r)))))))))
+
+(deftest a-destructured-key-is-tested-as-its-field
+  ;; the drawer's classify reads :kind by {:keys [kind]}, so :sale was one keyword among
+  ;; the code's thirty and a sale reached take-cash in about one trial in a hundred
+  (is (= {:kind #{:sale}} (fit/field-literals '[(defn classify [{:keys [kind amount] :as o}]
+                                                  (cond (= kind :sale) [:sale o] :else [:refund o]))])))
+  (is (= {:name #{"Bob"}} (fit/field-strings '[(fn [{:keys [name]}] (= "Bob" name))]))))
+
+(deftest the-tester-finds-a-nan-among-the-other-keys
+  ;; the drawer's frames compare two maps, false on Jolt when the order holds a NaN under
+  ;; a key it does not name; the kernel refuses them for that (writ-c7d.92)
+  (let [r (spec/check 'writ.spec-demo.drawer-spec {:seed 42 :adequacy false :cache false})]
+    (doseq [nm '[drawer:take-cash:paid:changes drawer:give-cash:refunded:changes]
+            :let [l (first (filter #(= nm (:law %)) (:laws r)))]]
+      (is (= :failed (:status l)) (str nm " " (:status l)))
+      (is (holds? nan? (get-in l [:counterexample 'in])) (pr-str (:counterexample l))))))
+
 (deftest the-tester-draws-other-keys-at-every-depth
   ;; writ-c7d.69: a refinement's generator is built at type-env time, so records nested in
   ;; its fields never drew a key they do not name
-  (let [has? #(and (map? %) (contains? % wgen/other-key))
+  (let [has? #(and (map? %) (some (complement #{:a :b :in}) (keys %)))
         tenv (fit/type-env-of (get @surface/registry 'writ.spec-demo.open-records-spec)
                               'writ.spec-demo.open-records-spec)]
     (testing "in a record's field, a collection's elements, an Opt's or an Or's value"
@@ -286,10 +346,10 @@
         (is (not-any? (comp has? :in) os))
         (is (every? #(prop/conforms? 'OuterClosed % tenv) os)))
       (is (not-any? #(some (comp has? :in) %) (other-keys-sample '(Vec OuterClosed) tenv))))
-    (testing "about one record in six, as before"
+    (testing "about one record in three"
       (let [ms (other-keys-sample '{:a Int} {})
             n (count (filter has? ms))]
-        (is (< 15 n 60) (str n " of 200")))))
+        (is (< 40 n 100) (str n " of 200")))))
   (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false})
         by (into {} (map (juxt :law identity) (:laws r)))]
     (testing "so a law true only of closed nested records is refuted"

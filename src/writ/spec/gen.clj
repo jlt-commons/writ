@@ -112,6 +112,45 @@
 (def ^:private finite-double
   (gen/double* {:NaN? false :infinite? false}))
 
+(defrecord Drawn [a b])
+
+(def ^:private edge-values
+  "The values code most often gets wrong: nothing, the empty ones, zero
+  and the infinities."
+  (gen/elements [nil false true 0 "" [] {} #{} () :k 0.0 ##Inf ##-Inf]))
+
+(def ^:private scalar-values
+  (gen/one-of [gen/small-integer gen/large-integer finite-double any-string gen/keyword
+               gen/keyword-ns gen/symbol gen/char gen/boolean]))
+
+(defn- any-value*
+  [nan?]
+  (let [leaf (gen/frequency (cond-> [[3 edge-values] [4 scalar-values] [1 (fn-gen gen/small-integer)]]
+                              nan? (conj [2 (gen/return ##NaN)])))
+        colls (fn [inner]
+                (gen/one-of [(gen/vector inner 0 3)
+                             (gen/fmap #(apply list %) (gen/vector inner 0 3))
+                             (gen/set inner {:max-elements 3})
+                             (gen/map (gen/one-of [gen/keyword gen/small-integer any-string]) inner {:max-elements 3})
+                             (gen/fmap (fn [[a b]] (->Drawn a b)) (gen/tuple inner inner))]))]
+    (gen/frequency (cond-> [[3 edge-values]
+                            [3 scalar-values]
+                            [2 (gen/scale #(min % 4) (gen/recursive-gen colls leaf))]
+                            [1 (fn-gen gen/small-integer)]]
+                     ;; a NaN alone, often: it is unequal to itself, so a map that
+                     ;; holds one is unequal to a copy of itself
+                     nan? (conj [4 (gen/return ##NaN)])))))
+
+(def ^:private any-values (memoize any-value*))
+
+(defn- any-value
+  "Any value at all: the edges, nil, the empty collections, the
+  infinities, now and then a NaN when nan? (Clojure's = says a NaN is not
+  itself), and scalars of every kind, small nested vectors, lists, sets,
+  maps and records of them, and fns.  Shrinks toward the edges."
+  [nan?]
+  (any-values (boolean nan?)))
+
 (defn- domain-size
   "How many values type t has, when it is a handful: a Bool, a refinement
   of an integer over a finite range, an enumeration.  nil for a type with
@@ -267,13 +306,17 @@
     Symbol gen/symbol
     (Float Double) finite-double
     ;; a ! type's values take in NaN, alone and inside a vector
-    (Float! Double!) (gen/frequency [[4 finite-double] [1 (gen/return ##NaN)]])
+    (Float! Double!) (gen/frequency [[8 finite-double] [2 (gen/return ##NaN)] [1 (gen/elements [##Inf ##-Inf])]])
     Unit (gen/return nil)
-    Any (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
-                     (gen/vector gen/small-integer)])
-    Any! (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
-                      (gen/return ##NaN) finite-double
-                      (gen/vector (gen/one-of [gen/small-integer (gen/return ##NaN)]))])
+    ;; the plain values a law over Any most often wants, and any value at
+    ;; all (any-value): nil, the empty collections, nested ones, records, fns
+    Any (gen/frequency [[3 (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
+                                        (gen/vector gen/small-integer)])]
+                        [2 (any-value false)]])
+    Any! (gen/frequency [[3 (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
+                                         (gen/return ##NaN) finite-double
+                                         (gen/vector (gen/one-of [gen/small-integer (gen/return ##NaN)]))])]
+                         [2 (any-value true)]])
     (if-let [[d args] (data-decl t tenv)]
       (data-gen d args t tenv)
       (fail! "cannot generate values of type `" t "`: declare it with `data`"))))
@@ -286,19 +329,32 @@
   false)
 
 (def other-key
-  "The key a record drawn with a key it does not name holds."
+  "The key a record drawn with a key it does not name most often holds,
+  and the one a counterexample's other key shrinks to."
   :writ.spec/other)
 
+(def ^:private other-key-name
+  "A key a record does not name: most often `other-key`, else a keyword,
+  a string or an integer.  Shrinks toward `other-key`."
+  (gen/frequency [[3 (gen/return other-key)]
+                  [2 gen/keyword]
+                  [1 any-string]
+                  [1 gen/small-integer]]))
+
 (def ^:private other-key-draw
-  "Whether one record gets `other-key`, and its value there: about one
-  record in six does.  Shrinks toward none."
-  (gen/frequency [[5 (gen/return nil)] [1 gen/small-integer]]))
+  "Whether one record gets keys it does not name, and the entries: about
+  one record in three does, one or two of them, each value any value at
+  all (any-value, NaN among them).  A law's guard may pass few of its
+  trials, so a record that holds a NaN is drawn often.  Shrinks toward
+  none, and toward one entry under `other-key`."
+  (gen/frequency [[2 (gen/return nil)]
+                  [1 (gen/vector (gen/tuple other-key-name (any-value true)) 1 2)]]))
 
 (declare other-keys)
 
 (defn- other-keys-in-record
   "Record value v of record type t with other keys put in its fields, and
-  in it unless top? is false or t names other-key.  [value draws-left]."
+  in it unless top? is false; never a key t names.  [value draws-left]."
   [t tenv v ds top?]
   (if-not (map? v)
     [v ds]
@@ -308,7 +364,8 @@
                              [m ds]))
                          [v ds] (sort-by str (keys t)))
           d (first ds)]
-      [(if (and top? (some? d) (not (contains? t other-key))) (assoc v other-key d) v) (rest ds)])))
+      ;; a key t names is never drawn as another: it holds its own type
+      [(if top? (reduce (fn [m [k x]] (if (contains? t k) m (assoc m k x))) v d) v) (rest ds)])))
 
 (defn- other-keys-in-refinement
   "Value v of refinement r with other keys put in, where r's predicate
@@ -368,6 +425,16 @@
     (let [[ys ds] (other-keys-in-elems vt tenv (vals v) ds)] [(zipmap (keys v) ys) ds])
     [v ds]))
 
+(defn- other-keys-in-map
+  "A (Map K V) value's keys and vals with other keys put in; its keys as
+  drawn where two became one."
+  [kt vt tenv v ds]
+  (if (map? v)
+    (let [[ks ds] (other-keys-in-elems kt tenv (keys v) ds)
+          [vs ds] (other-keys-in-elems vt tenv (vals v) ds)]
+      [(zipmap (if (= (count v) (count (set ks))) ks (keys v)) vs) ds])
+    [v ds]))
+
 (defn- other-keys-in-tuple
   [as tenv v ds]
   (if (and (vector? v) (= (count v) (count as)))
@@ -383,15 +450,15 @@
     Or (if-let [a (first (filter #(conforms? % v tenv) as))] (other-keys a tenv v ds) [v ds])
     (Vec List) (other-keys-in-seq (first as) tenv v ds)
     Set (other-keys-in-set (first as) tenv v ds)
-    Map (other-keys-in-vals (second as) tenv v ds)
+    Map (other-keys-in-map (first as) (second as) tenv v ds)
     Tuple (other-keys-in-tuple as tenv v ds)
     [v ds]))
 
 (defn- other-keys
-  "Value v of type t with `other-key` put now and then in a record it
-  holds, at any depth: a record's field, an element of a Vec, List, Set,
-  Map or Tuple, an Opt's or an Or's value, a refinement's and a data
-  value's.  A record type is open, so each is still a value of its type;
+  "Value v of type t with keys it does not name put now and then in a
+  record it holds, at any depth: a record's field, an element of a Vec,
+  List, Set or Tuple, a Map's key or value, an Opt's or an Or's value, a
+  refinement's and a data value's.  A record type is open, so each is still a value of its type;
   a refinement's predicate must still hold, so a Closed record never
   gets one.  ds are the draws, one per record met, in order.  [value
   draws-left]."
@@ -427,7 +494,7 @@
 
 (defn- with-other-keys
   "Generator g of type t's values, each record in a value now and then
-  with `other-key`, at any depth (other-keys).  The draws come beside the
+  with keys it does not name, at any depth (other-keys).  The draws come beside the
   value, so they shrink as it does and toward none.  A type that holds no
   record keeps g, and so its draws."
   [t tenv g]
