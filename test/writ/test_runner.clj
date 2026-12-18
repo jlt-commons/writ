@@ -40,9 +40,23 @@
     writ.lean.clj-model-proof-test 220, writ.quint-lock-kernel-test 200, writ.lean.clj-model-throws-test 190,
     writ.lean.clj-core-conformance-test 180, writ.lean.clj-model-colls-test 170,
     writ.lean.clj-model-sources-test 140, writ.lean.clj-model-test 140,
+    writ.lean.clj-model-literal-maps-test 270, writ.lean.clj-model-records-test 250,
+    writ.lean.clj-model-seq-conj-test 230, writ.lean.clj-model-arities-test 140,
+    writ.kernel.soundness-test 140, writ.lean.action-live-test 120, writ.lean.clj-model-state-test 110,
+    writ.lean.clj-model-seq-strings-test 110, writ.lean.ensure-session-test 110,
+    writ.lean.clj-model-split-test 105, writ.lean.clj-model-finite-test 100, writ.lean.action-test 100,
     writ.starved-test 430, writ.prove-test 320, writ.proof-test 190, writ.spec-test 180,
     writ.graph-test 170, writ.compose-test 125, writ.order-test 200, writ.synthesis-test 300,
-    writ.quint-sweep-test 330, writ.quint-conformance-test 150, writ.quint-games-test 160})
+    writ.quint-sweep-test 330, writ.quint-conformance-test 150, writ.quint-games-test 160,
+    writ.behaviour-invariant-test 1380, writ.open-records-test 740, writ.behaviour-env-test 610,
+    writ.action-props-test 570, writ.invariant-kernel-test 520, writ.action-vars-test 470,
+    writ.model-check-test 450, writ.liveness-test 450, writ.private-vars-test 410,
+    writ.event-vars-test 360, writ.behaviour-concurrency-test 350, writ.agent-vars-test 340,
+    writ.behaviour-interface-test 310, writ.bundle-laws-test 290, writ.behaviour-routing-test 260,
+    writ.run-test 250, writ.ewd840-every-n-test 250, writ.vacuous-obligation-test 250,
+    writ.quint-temporal-test 240, writ.action-live-test 240, writ.event-basis-test 200,
+    writ.quint-action-props-test 190, writ.prove-closed-records-test 160,
+    writ.behaviour-temporal-test 150})
 
 (def ^:private lean-ns?
   "A namespace that admits Lean's Init (writ.kernel.init-env), half a minute or more of work a
@@ -50,10 +64,11 @@
   #(re-find #"^writ\.(lean|kernel)\." (str %)))
 
 (def ^:private together
-  "Namespaces run in one process: the quick ones that admit Init, in two groups."
+  "Namespaces run in one process: the quick ones that admit Init, in four groups, so no one
+  group runs long enough to hold up its part."
   (let [quick (filterv #(and (lean-ns? %) (not (seconds %)) (not (shards %))) test-namespaces)
-        half (quot (inc (count quick)) 2)]
-    (filterv seq [(subvec quick 0 half) (subvec quick half)])))
+        size (quot (+ (count quick) 3) 4)]
+    (filterv seq (mapv vec (partition-all (max 1 size) quick)))))
 
 (defn- parse-task
   "\"ns\" or \"ns:i/n\" as [ns i n]."
