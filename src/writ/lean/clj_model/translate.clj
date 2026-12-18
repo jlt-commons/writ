@@ -1308,6 +1308,17 @@
    proof compares a record's other entries with themselves."
   'writ.lean.clj-model.translate/plain-rest*)
 
+(defn- tr-open
+  "`(open* m r [k …])` (`open-head`) or `(plain-rest* r [k …])` (`plain-head`)."
+  [locals [head & args :as form]]
+  (let [ks (last args)
+        open? (= open-head head)]
+    (when-not (and (= (if open? 3 2) (count args)) (vector? ks) (every? keyword? ks))
+      (refuse! :unmodelled-form form))
+    (if open?
+      (with-atoms locals (take 2 args) (fn [[m r]] (op-app "CljM.openRec" [m (chain-of (map literal ks)) r])))
+      (with-atom locals (first args) (fn [r] (op-app "CljM.plainRest" [(chain-of (map literal ks)) r]))))))
+
 (defn- tr-seq
   "A non-empty list form."
   [locals form tail?]
@@ -1319,16 +1330,7 @@
         (when-not (and (= 3 (count args)) (string? tag) (vector? ks) (every? keyword? ks))
           (refuse! :unmodelled-form form))
         (with-atom locals m (fn [a] (op-app "CljM.mapToRec" [tag (chain-of (map literal ks)) a]))))
-      (= open-head head)
-      (let [[m r ks] args]
-        (when-not (and (= 3 (count args)) (vector? ks) (every? keyword? ks))
-          (refuse! :unmodelled-form form))
-        (with-atoms locals [m r] (fn [[m r]] (op-app "CljM.openRec" [m (chain-of (map literal ks)) r]))))
-      (= plain-head head)
-      (let [[r ks] args]
-        (when-not (and (= 2 (count args)) (vector? ks) (every? keyword? ks))
-          (refuse! :unmodelled-form form))
-        (with-atom locals r (fn [r] (op-app "CljM.plainRest" [(chain-of (map literal ks)) r]))))
+      (#{open-head plain-head} head) (tr-open locals form)
       ;; a function or a value in function position (head first, as Clojure evaluates it)
       (or (not (symbol? head)) (contains? locals head))
       (with-fn locals head (fn [f] (with-atoms locals args (fn [as] (f as)))))
