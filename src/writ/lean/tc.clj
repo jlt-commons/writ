@@ -29,9 +29,11 @@
   gigabytes in one check, past what its heartbeats count: ewd840-n's rank:initiate-probe made
   over 200,000 (writ-c7d.136). A checker is a few KB empty, more with its caches. A dropped
   context asked for again gets a new checker, which gives the same answers but redoes what
-  the old one had cached, so the bound is set where the suite's laws spend the heartbeats
-  they did with no bound: at 64, quint-lock-mutex-spec's quint-lock:pick spent 2.2% more."
-  16384)
+  the old one had cached, so a check may spend more heartbeats than with no bound:
+  quint-lock-mutex-spec's quint-lock:pick spent 2.2% more at 64 and 10 heartbeats more at
+  1024, its quint-lock:leave 2.9%, 2.0% and 0.75% more at 64, 1024 and 4096. At 16384 they
+  spend what they did, but ewd840-n's obligations kept 9 GB."
+  1024)
 
 (defn- new-kernel-tc-cache
   "An empty cache of kernel checkers: [identity-map equal-map clock], each map from a local
