@@ -186,7 +186,8 @@
       :else
       (cond-> (assoc result :kernel-checked (:kernel-checked k)
                      :kernel-tested (vec (remove replayed (:kernel-checked k))))
-        (:required ref) (assoc :kernel-required (:required ref))))))
+        (:required ref) (assoc :kernel-required (:required ref))
+        (:kernel-assumes k) (assoc :kernel-assumes (:kernel-assumes k))))))
 
 (defn- verify-kernel
   "result with the laws the bundle's kernel evidence file f says writ's
@@ -813,7 +814,8 @@
   with the bundle, and
   :kernel-checked […] for a bundle with kernel evidence, :kernel-tested
   the ones among them writ only tested, which the bundle does not replay,
-  :kernel-required those whose required proof is the kernel's}
+  :kernel-required those whose required proof is the kernel's,
+  :kernel-assumes {law text} those checked under an assumption}
   or {:ok false
   :error k :detail d}. The evidence file is read from beside the bundle's
   path, or from opts :kernel-file (needed for a bundle value). A missing

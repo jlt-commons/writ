@@ -781,7 +781,8 @@ and its law, `g:step:o:changes`, still runs, composed from `:in`, so
 writ may prove it and the kernel route can check it. It compares with
 `same`, so a NaN the step passes on under a key `:in` does not name is
 kept; the kernel route models `same` too, so it checks the frame of a
-map the steps build but not yet one of an open record. Where writ cannot
+map the steps build, and of an open record assuming its other keys hold
+no seq of unknown order and no infinite seq (the report says so). Where writ cannot
 read the frame (a `merge` of a map a helper builds, a value from a
 call), the frame is the whole value, the plan says why, and the law
 alone checks the cap (`signup_blend_spec.clj`). Without `changes` the

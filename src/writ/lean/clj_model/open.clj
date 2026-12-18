@@ -258,7 +258,62 @@
          (kw-induction '[(cases hq (CljM.kwIs s k2)) (all_goals (simp_all KW))]))]
    ['CljM.findKw_dropK_other
     (thm 'CljM.findKw_dropK_other (into '[j :- String, s :- String, c :- CljM.V] other-key)
-         '(= (Option CljM.V) (CljM.findKw j (CljM.dropK (CljM.V.vkw s) c)) (CljM.findKw j c)) by-other-key)]])
+         '(= (Option CljM.V) (CljM.findKw j (CljM.dropK (CljM.V.vkw s) c)) (CljM.findKw j c)) by-other-key)]
+   ;; same over the other entries: two values built from one rest are the same term there,
+   ;; and a plain term is the same as itself (CljM.sameId_self); the rest plain is the
+   ;; premise a law takes when its proof needs it (writ.lean.clj-model.laws, `plain-rest`)
+   ['CljM.plainRest (m/defm 'CljM.plainRest '[[ks CljM.V] [r CljM.V]] m/OV
+                      '(Option.some (CljM.V.vbool (CljM.plain (CljM.dropAll ks (CljM.restOf r))))))]
+   ['CljM.sameId_self
+    (thm 'CljM.sameId_self '[a :- CljM.V, h :- (= Bool (CljM.plain a) true)]
+         '(= Bool (CljM.sameId a a) true)
+         '[(revert h) (induction a) (all_goals (simp_all [CljM.plain CljM.sameId CljM.isNil]))
+           (all_goals (try (rename_i f))) (all_goals (try (cases (Float.beq f f)))) (all_goals (simp_all))])]
+   ;; plain's step at a container, its recursive calls spelled as calls
+   ['CljM.plain_ventry
+    (thm 'CljM.plain_ventry '[k :- CljM.V, w :- CljM.V, t :- CljM.V]
+         '(= Bool (CljM.plain (CljM.V.ventry k w t)) (Bool.and (CljM.plain k) (Bool.and (CljM.plain w) (CljM.plain t))))
+         '[(rfl)])]
+   ['CljM.plain_vcons
+    (thm 'CljM.plain_vcons '[h :- CljM.V, t :- CljM.V]
+         '(= Bool (CljM.plain (CljM.V.vcons h t)) (Bool.and (CljM.plain h) (CljM.plain t))) '[(rfl)])]
+   ['CljM.plain_vumap (thm 'CljM.plain_vumap '[e :- CljM.V] '(= Bool (CljM.plain (CljM.V.vumap e)) (CljM.plain e)) '[(rfl)])]
+   ['CljM.plain_vmap (thm 'CljM.plain_vmap '[e :- CljM.V] '(= Bool (CljM.plain (CljM.V.vmap e)) (CljM.plain e)) '[(rfl)])]
+   ['CljM.plain_vvec (thm 'CljM.plain_vvec '[e :- CljM.V] '(= Bool (CljM.plain (CljM.V.vvec e)) (CljM.plain e)) '[(rfl)])]
+   ['CljM.plain_vlist (thm 'CljM.plain_vlist '[e :- CljM.V] '(= Bool (CljM.plain (CljM.V.vlist e)) (CljM.plain e)) '[(rfl)])]
+   ['CljM.plain_vset (thm 'CljM.plain_vset '[e :- CljM.V] '(= Bool (CljM.plain (CljM.V.vset e)) (CljM.plain e)) '[(rfl)])]
+   ['CljM.plain_vrec (thm 'CljM.plain_vrec '[t :- String, e :- CljM.V] '(= Bool (CljM.plain (CljM.V.vrec t e)) (CljM.plain e)) '[(rfl)])]
+   ;; the ops on the other entries keep them plain
+   ['CljM.plain_dropK
+    (thm 'CljM.plain_dropK '[k :- CljM.V, c :- CljM.V, h :- (= Bool (CljM.plain c) true)]
+         '(= Bool (CljM.plain (CljM.dropK k c)) true)
+         '[(revert h) (induction c) (all_goals (simp_all [CljM.plain CljM.dropK])) (rename_i k2 w t ih1 ih2 ih3)
+           (cases hq (CljM.keq k k2)) (all_goals (simp_all [CljM.plain CljM.dropK]))
+           (all_goals (try (rename_i q))) (all_goals (try (cases q))) (all_goals (simp_all [CljM.plain CljM.dropK]))])]
+   ['CljM.plain_appendE
+    (thm 'CljM.plain_appendE '[a :- CljM.V, b :- CljM.V, ha :- (= Bool (CljM.plain a) true), hb :- (= Bool (CljM.plain b) true)]
+         '(= Bool (CljM.plain (CljM.appendE a b)) true)
+         '[(revert ha) (induction a) (all_goals (simp_all [CljM.plain CljM.appendE]))])]
+   ['CljM.plain_assocKw
+    (thm 'CljM.plain_assocKw '[s :- String, v :- CljM.V, c :- CljM.V, hv :- (= Bool (CljM.plain v) true),
+                               h :- (= Bool (CljM.plain c) true)]
+         '(= Bool (CljM.plain (CljM.assocKw s v c)) true)
+         '[(revert h) (induction c) (all_goals (simp_all [CljM.plain CljM.assocKw])) (rename_i k2 w t ih1 ih2 ih3)
+           (cases hq (CljM.kwIs s k2)) (all_goals (simp_all [CljM.plain CljM.assocKw]))])]
+   ['CljM.plain_dissocKw
+    (thm 'CljM.plain_dissocKw '[s :- String, c :- CljM.V, h :- (= Bool (CljM.plain c) true)]
+         '(= Bool (CljM.plain (CljM.dissocKw s c)) true)
+         '[(revert h) (induction c) (all_goals (simp_all [CljM.plain CljM.dissocKw])) (rename_i k2 w t ih1 ih2 ih3)
+           (cases hq (CljM.kwIs s k2)) (all_goals (simp_all [CljM.plain CljM.dissocKw]))])]
+   ;; a keyword put in and taken out again, or put in twice: a frame's two sides
+   ['CljM.dissocKw_assocKw
+    (thm 'CljM.dissocKw_assocKw '[s :- String, v :- CljM.V, c :- CljM.V]
+         '(= CljM.V (CljM.dissocKw s (CljM.assocKw s v c)) (CljM.dissocKw s c))
+         (kw-induction '[(cases hq (CljM.kwIs s k2)) (all_goals (simp_all KW))]))]
+   ['CljM.assocKw_assocKw
+    (thm 'CljM.assocKw_assocKw '[s :- String, v :- CljM.V, w :- CljM.V, c :- CljM.V]
+         '(= CljM.V (CljM.assocKw s w (CljM.assocKw s v c)) (CljM.assocKw s w c))
+         (kw-induction '[(cases hq (CljM.kwIs s k2)) (all_goals (simp_all KW))]))]])
 
 (defn- present? [n] (some? (env/lookup @state/lean-env (name/from-string (str n)))))
 
