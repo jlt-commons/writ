@@ -832,7 +832,7 @@
       (= 'List head) (list-cases (second t) counter [:vector :list :seq :nil] tenv)
       ('#{Double Float Double! Float!} t)
       (let [p (fresh counter "d")]
-        [{:binders [[p 'Float {:enc "CljM.encFloat"}]] :hyps [] :form p}])
+        [{:binders [[p 'Float (b/float-codec)]] :hyps [] :form p}])
       (or (any-desc t) (and head ('#{Set Map Index} (plain head)))) (value-cases t head tenv counter)
       (= 'Tuple head) (product (mapv #(cases % tenv counter) (rest t)) vec)
       (= 'Opt head) (into [{:binders [] :hyps [] :form nil}] (cases (second t) tenv counter))
@@ -1142,43 +1142,14 @@
               (= :commit-conflict (:kind d)) (outcome :commit-conflict (ex-message e))
               :else (throw e))))))
 
-(defn- mentions-same? [form]
-  (boolean (some #{'writ.spec/same} (tree-seq coll? seq form))))
-
-(defn- asserted-same
-  "form, where it is asserted (the law's body, an `and`'s or `or`'s part, an `if`'s or a
-  `let`'s value, a `forall`'s body), with each `(writ.spec/same a b)` there `(= a b)`; nil
-  when same is anywhere else.  = of two values implies same of them (same is = but with a
-  NaN the same as itself), so the law with = implies the law: proving it proves the law.
-  Where same is denied or tested, = is no stronger, and the law is left as it is."
-  [form]
-  (let [plain #(when-not (mentions-same? %) %)
-        all (fn [xs] (let [ys (map asserted-same xs)] (when (every? some? ys) ys)))]
-    (cond
-      (not (mentions-same? form)) form
-      (not (seq? form)) nil
-      :else
-      (let [[h & xs] form]
-        (case h
-          writ.spec/same (when (and (= 2 (count xs)) (every? plain xs)) (cons 'clojure.core/= xs))
-          (and clojure.core/and or clojure.core/or boolean clojure.core/boolean)
-          (some->> (all xs) (cons h))
-          (if clojure.core/if)
-          (when (and (plain (first xs)) (<= 2 (count xs) 3))
-            (some->> (all (rest xs)) (cons (first xs)) (cons h)))
-          (let let* clojure.core/let forall)
-          (when (and (vector? (first xs)) (plain (first xs)) (seq (rest xs)))
-            (when-let [body (all (rest xs))] (list* h (first xs) body)))
-          nil)))))
-
 (defn check-law
   "Try to kernel-check law `law-name` of `spec-ns`, its proposition `prop` qualified, under the
    spec's type environment `tenv`, in the current session (the model and codecs installed).
    opts :max-heartbeats (default config/*max-heartbeats*) bounds the whole attempt, counted in
    the meta layer's and the kernel's heartbeats, so the verdict is the same on any machine;
    :timeout-ms (default config/*timeout-ms*) is a wall-clock safety stop for what heartbeats do
-   not count. `writ.spec/same` where the law asserts it is checked as `=` (asserted-same).
-   A law that uses `throws?` and whose throws-free model the script does not prove
+   not count. `writ.spec/same` is the model's `CljM.sameV` (= with a NaN the same as a NaN),
+   wherever the law uses it. A law that uses `throws?` and whose throws-free model the script does not prove
    is tried again in throw mode (writ.lean.clj-model.throws: its model is `R.toOpt` of a result
    that tells a throw from no claim, so the conformance statement is the same). Returns
    {:kernel :checked :theorems [{:name :model :codecs [enc …]}] :axioms […]} (:mode :throw when
@@ -1196,8 +1167,6 @@
                      (> (System/nanoTime) (or config/*deadline* deadline)) :wall-clock)
         off (volatile! 0)
         ;; off: the time of the attempt's work off the clock, in nanoseconds
-        ;; same where the law asserts it is =, which implies it (asserted-same)
-        prop (or (asserted-same prop) prop)
         o (committed-if-checked #(config/with-limits hb deadline
                                    (try (attempt-law spec-ns law-name prop tenv opts over?)
                                         (finally (vreset! off (config/off-clock-ns deadline))))))

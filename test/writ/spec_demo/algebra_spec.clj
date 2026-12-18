@@ -21,9 +21,9 @@
 
 (refine Raw (Vec Nat))
 
-;; a person is its name and age and no more: put-put compares two maps with =, false of
-;; an open record that holds a NaN under another key (writ-c7d.102)
-(refine Person (Closed {:name String, :age Nat}))
+;; a person is open: it may hold other keys, a NaN under one; the lens laws compare with
+;; same, so they hold of it (writ-c7d.123)
+(refine Person {:name String, :age Nat})
 
 (graph {:name normalizing})
 

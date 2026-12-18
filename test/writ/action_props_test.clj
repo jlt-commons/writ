@@ -13,6 +13,7 @@
             [writ.spec :as spec]
             [writ.spec.action :as action]
             [writ.spec.action-model :as am]
+            [writ.spec.action-proof :as ap]
             [writ.spec.lasso :as ls]
             [writ.spec.liveness :as lv]
             [writ.spec.liveness-forms :as forms]
@@ -80,7 +81,18 @@
         (is (f '[a {:x 1}] '[a {:x 1}]))
         (is (not (f '[a {:x 1}] '[b {:x 1}])))))
     (testing "an outcome in :out is read by the value it ended with"
-      (is (gt '[a {:x 1}] [::lv/end :done {:x 2}])))))
+      (is (gt '[a {:x 1}] [::lv/end :done {:x 2}])))
+    (testing "a view that holds a NaN as it was is a stutter: the view is the same (writ-c7d.120)"
+      (let [never (ok {:act '(fn [s t] false) :keep [:x]})
+            whole (ok {:act '(fn [s t] false)})]
+        (is (never ['a {:x ##NaN}] ['a {:x ##NaN :y 1}]))
+        (is (whole ['a {:x 1 :z ##NaN}] ['a {:x 1 :z ##NaN}]))
+        (is (not (whole ['a {:x 1 :z ##NaN}] ['a {:x 1 :z 1.0}])))))))
+
+(deftest a-stutter-is-stated-with-same
+  ;; writ-c7d.120: the view kept is compared with writ.spec/same, a NaN the same as itself
+  (is (= '(writ.spec/same in x) (ap/same-form nil 'a 'a 'x)))
+  (is (= '(writ.spec/same (get in :x) (get x :x)) (ap/same-form [:x] 'a 'b 'x))))
 
 (deftest the-search-finds-the-step
   (is (= :holds (:verdict (lv/search intro "increasing" {:x 1} 20 {}))))

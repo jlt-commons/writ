@@ -4,7 +4,7 @@
   the spec's own next-state relation, holds.  quint's init is the first state, :in, at
   `init`, which :begin leaves as it is; the values at `system` range over the type its
   ann gives, which every event keeps, so the induction proves both that hold."
-  (:require [writ.spec :refer [spec graph on ann temporal]]
+  (:require [writ.spec :refer [spec graph on ann temporal same]]
             [writ.spec-demo.action-props :as a]))
 
 (spec writ.spec-demo.action-props
@@ -31,6 +31,6 @@
 ;; [][x' > x + 1]_x
 (temporal jumps-violated (always-action (fn [s t] (> (:x t) (inc (:x s)))) :keep [:x]))
 
-;; [][Next]_x, over quint's one var: a state may hold other keys, and a NaN under one is not
-;; = to itself, so t = Next(s) compares x alone
-(temporal next-holds (always-action (fn [s t] (and (a/below-3? s) (= (:x t) (:x (a/inc-x s))))) :keep [:x]))
+;; [][Next]_x: a state may hold other keys, a NaN under one, so t is compared with Next(s) by
+;; same, where = would be false of a NaN
+(temporal next-holds (always-action (fn [s t] (and (a/below-3? s) (same t (a/inc-x s)))) :keep [:x]))

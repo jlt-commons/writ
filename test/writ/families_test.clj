@@ -46,6 +46,26 @@
                 lens:get-name:set-name:get-put inverse:rle-decode:rle-encode]]
       (is (= :failed (status r n)) (str n)))))
 
+(deftest family-laws-compare-with-same
+  ;; writ-c7d.123: two rebuilt values are compared with writ.spec/same, so a NaN under an open
+  ;; record's other key, or a Double!, is the same as itself
+  (let [r (spec/check 'writ.spec-demo.family-nan-spec {:seed 42 :adequacy false})]
+    (is (:ok r) (:message r))
+    (doseq [n '[lens:get-name:set-name:get-put lens:get-name:set-name:put-get
+                lens:get-name:set-name:put-put semigroup:pick:associative idempotent:keep-it
+                inverse:unbox:box]]
+      (is (#{:proved :tested} (status r n)) (str n " " (pr-str (law-result r n))))))
+  (is (= 'writ.spec/same
+         (-> (filter #(= 'lens:get-name:set-name:put-put (:name %))
+                     (:laws (get @spec/registry 'writ.spec-demo.family-nan-spec)))
+             first :prop (nth 2) first))))
+
+(deftest a-false-family-law-still-fails-with-same
+  (let [r (spec/check 'writ.spec-demo.family-nan-broken-spec {:seed 42 :adequacy false})]
+    (doseq [n '[lens:get-name:set-name-appending:get-put lens:get-name:set-name-appending:put-put
+                inverse:unbox:box-scrubbed]]
+      (is (= :failed (status r n)) (str n " " (pr-str (law-result r n)))))))
+
 (deftest a-family-needs-its-signatures
   (is (thrown-with-msg? Exception #"needs \(ann nope"
         (eval '(do (ns writ.families-test.scratch (:require [writ.spec :refer [spec lawful]]))
