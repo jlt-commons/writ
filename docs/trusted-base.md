@@ -1268,6 +1268,35 @@ entry, and `:require` is judged on writ's status alone. What a
   a keyword the code uses only as syntax (a destructuring map's `:keys`
   or `:as`, a cond's `:else`) is no longer among the keywords a law
   draws (`code-seeds`). This only chooses which values are drawn.
+- **Any is any value:** a law's binder of type `Any` or `Any!`, and an `Any`
+  inside a collection or a record, is a parameter of `CljM.AnyV`, a
+  `CljM.V` in a type of its own (`boundary/value-poly-forms`), encoded by
+  `CljM.encAny`: `CljM.wfAny 0 v`, which keeps v but makes `vnil` of each
+  part of it that is no value (a bare chain cell, a `vrep`, a collection
+  whose items are no chain), so the model's ops answer on every encoding.
+  It is the identity on the encoding of every Clojure value
+  (`clj-model-values-test` checks writ's draws of Any and Any! and a grid
+  of NaN, the infinities, -0.0, nil, records, maps of 9 or more entries
+  and nested collections, NaN deep inside them). writ draws of `Any` any
+  data value, `writ.spec.gen/any-value`: nil, booleans, numbers, chars,
+  strings, keywords, symbols, vectors, lists, sets, maps and records at
+  any depth, no NaN (`Any!`: NaN too). Before, it drew integers, strings,
+  keywords and vectors of integers, and the codec was a union of those
+  (writ-c7d.124). The kernel's `Any` takes in a NaN as well, a stronger
+  claim, so a law over `Any` false only at a NaN is not checked: no
+  hypothesis says a value holds none, since the model's `=` makes no
+  claim of a set holding a double, so `(= x x)` is not true of every
+  NaN-free value. Neither holds a fn: `CljM.V` has none, so no encoding
+  could be one, and a fn's equality is its identity, which an encoding
+  cannot carry; writ draws none, and its prover takes `fn?` to be false
+  of a value of `Any`, so a law over `Any` says nothing of fns (README,
+  Types). The proof by reduction cases a value of `Any` by constructor,
+  and its parts again (`split/split-local`), where an open record's other
+  entries, a bare `CljM.V`, are never cased. A type predicate of the
+  model (`pred`) is false of a record where it was no claim, as on Jolt
+  (`keyword?`, `vector?` and the rest of `(->R 1)` are false; `map?`,
+  `coll?` and `record?` true), so a law that asks what kind an `Any`
+  value is meets a record and is still checked.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the

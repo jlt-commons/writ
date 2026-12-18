@@ -335,8 +335,8 @@
     (let [pool (wgen/search-pool 42)
           ms (gen/sample (binding [wgen/*other-keys* pool] (wgen/type->gen '{:a Int} {})) 3000)
           others (map #(dissoc % :a) ms)]
-      (is (= pool (wgen/search-pool 42)) "the same for the same seed")
-      (is (not= pool (wgen/search-pool 43)))
+      (is (= (pr-str pool) (pr-str (wgen/search-pool 42))) "the same for the same seed")
+      (is (not= (pr-str pool) (pr-str (wgen/search-pool 43))))
       (is (<= 5 (count pool) 5))
       (is (every? #(int? (:a %)) ms))
       (is (< 200 (count (filter seq others)) 1000))
