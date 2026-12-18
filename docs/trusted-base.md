@@ -1284,12 +1284,12 @@ entry, and `:require` is judged on writ's status alone. What a
   same as itself where `CljM.eq` claims nothing. Before, the kernel route
   rewrote an asserted `same` to `=` (`asserted-same`, removed), sound since
   `=` implies `same` but never checked over a value that may be a NaN, and
-  refused a `same` it denied or tested. The kernel's base session
-  (`clj-model.laws/build-session!`) now also installs the value codecs
-  (`writ.lean.clj-model.boundary/install-value-codecs!`) after the lemma
-  library, so a session's first law over a Double alone no longer fails on
-  an unknown `CljM.encFloat`; they were installed by the first compound
-  codec, off the clock, and the library is as before. A `same` over an
+  refused a `same` it denied or tested. A Double binder's codec
+  (`writ.lean.clj-model.boundary/float-codec`) now installs
+  `CljM.encFloat` on first use, off the clock, so a session's first law
+  over a Double alone no longer fails on an unknown `CljM.encFloat` (only
+  a compound codec installed it before). It is not in the base session:
+  there it made every law that fails to check about 9 seconds slower. A `same` over an
   open record's other entries is still refused (`:open-record`,
   writ-c7d.126). A search over a behaviour's states
   (`writ.spec.state-search`, `writ.spec.model-search/state-key`) tells a

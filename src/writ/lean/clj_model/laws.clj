@@ -830,7 +830,7 @@
       (= 'List head) (list-cases (second t) counter [:vector :list :seq :nil] tenv)
       ('#{Double Float Double! Float!} t)
       (let [p (fresh counter "d")]
-        [{:binders [[p 'Float {:enc "CljM.encFloat"}]] :hyps [] :form p}])
+        [{:binders [[p 'Float (b/float-codec)]] :hyps [] :form p}])
       (or (any-desc t) (and head ('#{Set Map Index} (plain head)))) (value-cases t head tenv counter)
       (= 'Tuple head) (product (mapv #(cases % tenv counter) (rest t)) vec)
       (= 'Opt head) (into [{:binders [] :hyps [] :form nil}] (cases (second t) tenv counter))
@@ -1196,10 +1196,7 @@
                (binding [a/*verbose* false]
                  (m/install-model!)
                  (b/install-codecs!)
-                 (proof/install-library!)
-                 ;; after the library, as a law's first compound codec installs them: a law
-                 ;; over a Double alone names CljM.encFloat
-                 (b/install-value-codecs!))
+                 (proof/install-library!))
                @state/lean-env)))]
     (reset! model-env e)
     (reset! base-env e)))

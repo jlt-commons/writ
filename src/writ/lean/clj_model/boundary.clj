@@ -280,13 +280,13 @@
        (when-not (installed-const? "CljM.encRep")
          (m/eval-forms! value-poly-forms))))))
 
-(defn install-value-codecs!
-  "Install the model, the scalar codecs and the polymorphic ones a value's codec is built
-  from (CljM.encFloat among them): a law over a Double alone names CljM.encFloat with no
-  compound codec to install it first."
+(defn float-codec
+  "The codec of a Float, CljM.encFloat installed (with the other polymorphic codecs) on first
+  use: a law over a Double alone names it with no compound codec to install it first. Not
+  in every session's base: there it makes each law that fails to check seconds slower."
   []
-  (install-value-poly!)
-  :installed)
+  (install-poly!)
+  {:enc "CljM.encFloat"})
 
 (defn- prod-type [tys] (reduce (fn [acc t] (list 'Prod t acc)) (reverse tys)))
 
