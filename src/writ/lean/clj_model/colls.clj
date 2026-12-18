@@ -257,9 +257,9 @@
                    (bindI '(CljM.longOf s) ['k]
                           (list 'if '(== k 0) noneV
                                 (list 'if '(Bool.or (Bool.and (< 0 k) (<= j i)) (Bool.and (< k 0) (<= i j))) (someV (c 'vlist vnil*))
-                                      ;; count = ceil(|j - i| / |k|)
-                                      (list 'if '(< 100000 (CljM.rangeN i j k)) noneV
-                                            (someV (c 'vlseq true '(CljM.rangeC i k (CljM.rangeN i j k)))))))))))])
+                                      ;; count = ceil(|j - i| / |k|), at any count: Jolt's range
+                                      ;; is a lazy seq of its longs whatever its count (writ-c7d.90)
+                                      (someV (c 'vlseq true '(CljM.rangeC i k (CljM.rangeN i j k))))))))))])
 
 ;; ── conj, into, merge, maps ─────────────────────────────────────────────────────────────
 

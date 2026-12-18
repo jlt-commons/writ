@@ -464,13 +464,13 @@
                                (bindB '(CljM.keq k k2) ['q]
                                       (list 'if 'q (someV (c 'ventry 'k2 'v 'r))
                                             (bindV '(CljM.assocC k v r) ['r2] (someV (c 'ventry 'k2 'w 'r2)))))]}))
-   (defm 'CljM.assocN0 '[[c CljM.V] [v CljM.V]] OV
-     (vm 'c OV noneV {'vnil [[] (someV (c 'vcons 'v (c 'vnil)))] 'vcons [['h 't] (someV (c 'vcons 'v 't))]}))
+   ;; the chain c with its element n replaced by v, or v after its last (n its count); c
+   ;; matched before n, so the equations split by c's constructor (matched after n, the
+   ;; recursion's one equation unfolded it into its brecOn encoding, writ-c7d.90)
    (defm 'CljM.assocN '[[c CljM.V] [n Nat] [v CljM.V]] OV
-     (list 'match-as 'n 'Nat OV
-           '(zero (CljM.assocN0 c v))
-           (list 'succ '[j] (vm 'c OV noneV {'vcons [['h 't] (bindV '(CljM.assocN t j v) ['t2]
-                                                                    (someV (c 'vcons 'h 't2)))]}))))
+     (vm 'c OV noneV {'vnil [[] (list 'match-as 'n 'Nat OV (list 'zero (someV (c 'vcons 'v (c 'vnil)))) (list 'succ '[j] noneV))]
+                      'vcons [['h 't] (list 'match-as 'n 'Nat OV (list 'zero (someV (c 'vcons 'v 't)))
+                                            (list 'succ '[j] (bindV '(CljM.assocN t j v) ['t2] (someV (c 'vcons 'h 't2)))))]}))
    (defm 'CljM.vecAssoc '[[it CljM.V] [k CljM.V] [v CljM.V]] OV
      (vm 'k OV noneV {'vlong [['i] (list 'if '(Bool.and (CljM.inInt i) (<= 0 i))
                                          (bindV '(CljM.assocN it (Int.toNat i) v) ['it2] (someV (c 'vvec 'it2)))

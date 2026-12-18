@@ -217,13 +217,25 @@
   "writ's own namespaces, whose fns (`same`, `unique-by?`, …) are not modelled."
   #"writ\.(spec|spec\.[a-z.-]+|prove.*|lean\..*|kernel\..*|solve.*|norm|law|types|check.*|book|bundle.*|core|ann|data|kind|quant|proposition|measure|match)")
 
+(def ^:private writ-modelled
+  "writ's own fns a law's body reaches as writ writes them, each modelled by its definition:
+   `closed?`, which a refinement of (Closed {...}) states of the values it builds (an
+   obligation that a step keeps a state Typed says it of the next state)."
+  (let [closed '(fn [v ks] (clojure.core/and (clojure.core/map? v)
+                                             (clojure.core/every? (fn [k] (clojure.core/contains? ks k))
+                                                                  (clojure.core/keys v))))]
+    {'writ.spec/closed? closed 'writ.spec.prop/closed? closed}))
+
 (defn find-source
   "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, read from its namespace's file,
-   or nil. writ's own namespaces are not modelled. Throws (:error) when the file does not
-   read in full."
+   or nil. writ's own namespaces are not modelled, but for the fns of `writ-modelled`. Throws
+   (:error) when the file does not read in full."
   [v]
-  (let [nsym (ns-name (:ns (meta v)))]
-    (when-not (re-matches writ-own (str nsym))
+  (let [nsym (ns-name (:ns (meta v)))
+        q (symbol (str nsym) (str (:name (meta v))))]
+    (if-let [f (writ-modelled q)]
+      {:form f :ns 'clojure.core}
+      (when-not (re-matches writ-own (str nsym))
       (let [defns (read-ns-defns nsym)]
         (when-let [why (::unreadable defns)]
           (unsupported! :error why))
@@ -233,7 +245,7 @@
                      ;; a method added from elsewhere is not in the defn writ.multi read
                      (or (not (instance? clojure.lang.MultiFn @v))
                          (= (set (keys (methods @v))) (get-in defns [::methods (:name (meta v))]))))
-            {:form (tr/defn->fn f) :ns nsym}))))))
+            {:form (tr/defn->fn f) :ns nsym})))))))
 
 (defn- data-form?
   "Is form f data that evaluates to itself: a literal, or a vector, map or set of them?"
@@ -518,20 +530,30 @@
   [d t]
   (when-not (letfn [(eq? [d] (case (first d)
                                 :scalar (some? (nth d 3))
+                                :lits true
                                 :tuple (every? eq? (rest d))
                                 false))]
               (eq? d))
     (unsupported! :unsupported-type (str (pr-str t) " (keys and set elements of Nat, Int, Bool, String, Keyword or Symbol, or tuples of them)")))
   d)
 
+(defn- literal-choice
+  "The literals of type t when it is one literal or a choice of literals, (Or :white :black):
+   writ draws exactly those values. Else nil."
+  [t]
+  (cond (kind/literal-type? t) [t]
+        (and (seq? t) (= 'Or (first t)) (next t) (every? kind/literal-type? (rest t))) (vec (distinct (rest t)))))
+
 (defn value-desc
   "The value descriptor (writ.lean.clj-model.boundary/value-codec) of writ type `t`: one
    kernel type whose encodings take in every value of t writ draws, in each representation.
-   A refinement is its base (its predicate a hypothesis, `conform-form`)."
+   A refinement is its base (its predicate a hypothesis, `conform-form`). A literal or a
+   choice of literals is an inductive of its literals ([:lits ls]), its encodings exactly them."
   [t tenv & [self]]
   (let [t (if (symbol? t) (plain t) t)
         head (when (seq? t) (plain (first t)))]
     (cond
+      (and (not (refinement-of t tenv)) (literal-choice t)) [:lits (literal-choice t)]
       (refinement-of t tenv) (if-let [c (closed-record (refinement-of t tenv) tenv)]
                                (record-desc (:base c) tenv self true)
                                (do (refinement-drawn! (refinement-of t tenv) tenv)
@@ -635,6 +657,14 @@
         h (conform-form t p tenv)]
     {:binders [[p ty codec]] :hyps (if h [h] []) :form p}))
 
+(defn- int-count
+  "`(count p)` fits an int: no Jolt collection holds 2^31 elements (an int-indexed op on one
+   refuses an index past the int range, writ.lean.clj-model's `CljM.inInt`), so the hypothesis
+   holds of every list writ draws and every one Jolt builds. A law that indexes a list by a
+   position below its count answers on all of them, the long ones no claim otherwise."
+  [p]
+  (list 'clojure.core/<= (list 'clojure.core/count p) 2147483647))
+
 (defn- list-cases [elem counter reps tenv]
   (let [pe (plain elem)
         [kty] (get scalar pe)]
@@ -643,7 +673,7 @@
              (if (= :nil rep)
                {:binders [] :hyps [] :form nil}
                (let [p (fresh counter "xs")]
-                 {:binders [[p (list 'List kty) (b/list-rep-codec rep kty)]] :hyps [] :form p}))))
+                 {:binders [[p (list 'List kty) (b/list-rep-codec rep kty)]] :hyps [(int-count p)] :form p}))))
       (let [d (value-desc elem tenv)]
         (vec (for [rep reps]
                (if (= :nil rep)
@@ -651,7 +681,7 @@
                  (let [[ty codec] (param-codec [({:vector :vec :list :plist :seq :lseq} rep) d])
                        p (fresh counter "xs")
                        h (conform-form (list 'List elem) p tenv)]
-                   {:binders [[p ty codec]] :hyps (if h [h] []) :form p}))))))))
+                   {:binders [[p ty codec]] :hyps (cond-> [(int-count p)] h (conj h)) :form p}))))))))
 
 (declare cases record-cases)
 

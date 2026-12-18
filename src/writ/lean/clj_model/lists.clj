@@ -70,7 +70,25 @@
        (Option CljM.V)
        (match-as xs (List α) (Option CljM.V)
                  (nil (Option.some acc))
-                 (cons [h t] (Option.bind (f acc h) (fn [a2 :- CljM.V] (CljM.foldL f a2 t))))))]))
+                 (cons [h t] (Option.bind (f acc h) (fn [a2 :- CljM.V] (CljM.foldL f a2 t))))))
+     ;; everyC's shape: in order, false at the first falsy answer, the rest not asked
+     (writ.lean.core/defn CljM.allL [α :- Type :implicit, f :- (=> α (Option CljM.V)), xs :- (List α)] (Option Bool)
+       (match-as xs (List α) (Option Bool)
+                 (nil (Option.some true))
+                 (cons [h t] (Option.bind (f h) (fn [y :- CljM.V] (if (CljM.truthy y) (CljM.allL f t) (Option.some false)))))))
+     ;; someC's shape: in order, the first truthy answer, the rest not asked
+     (writ.lean.core/defn CljM.anyL [α :- Type :implicit, f :- (=> α (Option CljM.V)), xs :- (List α)] (Option CljM.V)
+       (match-as xs (List α) (Option CljM.V)
+                 (nil (Option.some CljM.V.vnil))
+                 (cons [h t] (Option.bind (f h) (fn [y :- CljM.V] (if (CljM.truthy y) (Option.some y) (CljM.anyL f t)))))))
+     ;; rangeC's numbers: n of them from i by step
+     (writ.lean.core/defn CljM.rangeL [i :- Int, step :- Int, n :- Nat] (List Int)
+       (match-as n Nat (List Int) (zero (AT-List.nil Int)) (succ [j] (List.cons i (CljM.rangeL (+ i step) step j)))))
+     ;; the element at an index, none past the end: List.getD without a default
+     (writ.lean.core/defn CljM.idx [α :- Type :implicit, xs :- (List α), k :- Nat] (Option α)
+       (match-as xs (List α) (Option α)
+                 (nil (AT-Option.none α))
+                 (cons [h t] (match-as k Nat (Option α) (zero (Option.some h)) (succ [j] (CljM.idx t j))))))]))
 
 (def ^:private ind
   "The proof of a statement about a list `xs` by induction, each case by simp with `defs`."
@@ -232,7 +250,79 @@
                               (have hx := (hs i x)) (clear hs) (revert hx) (rw [CljM.foldL_cons])
                               (cases hf (f (CljM.V.vlong i) x)) (simp [Option.bind Option.isSome]) (rename_i v) (cases v)
                               (all_goals (intro hx))
-                              (all_goals (first (exact (ih _)) (simp [Option.bind CljM.decInt Option.isSome] at hx)))]) false]]))
+                              (all_goals (first (exact (ih _)) (simp [Option.bind CljM.decInt Option.isSome] at hx)))]) false]
+     ;; ── every? and some over a list, a range, an index ──
+     ;; an `if` whose two branches answer: the answer of an `if`
+     ['CljM.bool_rec_some (thm 'CljM.bool_rec_some '[α :- Type, a :- α, b :- α, c :- Bool]
+                               (list '= '(Option α) (at-syms '(AT-Bool.rec (fn [_ :- Bool] (Option α)) (Option.some a) (Option.some b) c))
+                                     (at-syms '(Option.some (AT-Bool.rec (fn [_ :- Bool] α) a b c))))
+                               '[(cases c) (all_goals (rfl))]) true]
+     ['CljM.everyC_lchain (thm 'CljM.everyC_lchain '[f :- (=> CljM.V (Option CljM.V)), ys :- (List CljM.V)]
+                               (list '= OV '(CljM.everyC f (CljM.lchain ys)) '(Option.bind (CljM.allL f ys) (fn [b :- Bool] (Option.some (CljM.V.vbool b)))))
+                               '[(induction ys) (simp [CljM.everyC CljM.lchain CljM.allL]) (rename_i h t ih)
+                                 (simp [CljM.everyC CljM.lchain CljM.allL]) (cases hf (f h)) (simp) (rename_i y) (simp)
+                                 (cases ht (CljM.truthy y)) (all_goals (simp_all))]) true]
+     ['CljM.allL_map (thm 'CljM.allL_map '[α :- Type, β :- Type, f :- (=> β (Option CljM.V)), g :- (=> α β), xs :- (List α)]
+                          (list '= '(Option Bool) '(CljM.allL f (List.map g xs)) '(CljM.allL (fn [x :- α] (f (g x))) xs))
+                          '[(induction xs) (all_goals (simp_all [CljM.allL List.map]))]) true]
+     ['CljM.allL_some (thm 'CljM.allL_some '[α :- Type, h :- (=> α CljM.V), xs :- (List α)]
+                           (list '= '(Option Bool) '(CljM.allL (fn [x :- α] (Option.some (h x))) xs)
+                                 '(Option.some (List.all xs (fn [x :- α] (CljM.truthy (h x))))))
+                           '[(induction xs) (simp [CljM.allL List.all]) (rename_i a t ih) (simp [CljM.allL List.all])
+                             (cases hy (CljM.truthy (h a))) (all_goals (simp_all))]) true]
+     ['CljM.someC_lchain (thm 'CljM.someC_lchain '[f :- (=> CljM.V (Option CljM.V)), ys :- (List CljM.V)]
+                              (list '= OV '(CljM.someC f (CljM.lchain ys)) '(CljM.anyL f ys))
+                              '[(induction ys) (all_goals (simp_all [CljM.someC CljM.lchain CljM.anyL]))]) true]
+     ['CljM.anyL_map (thm 'CljM.anyL_map '[α :- Type, β :- Type, f :- (=> β (Option CljM.V)), g :- (=> α β), xs :- (List α)]
+                          (list '= OV '(CljM.anyL f (List.map g xs)) '(CljM.anyL (fn [x :- α] (f (g x))) xs))
+                          '[(induction xs) (all_goals (simp_all [CljM.anyL List.map]))]) true]
+     ['CljM.anyL_some (thm 'CljM.anyL_some '[α :- Type, h :- (=> α CljM.V), xs :- (List α)]
+                           (list '= OV '(CljM.anyL (fn [x :- α] (Option.some (h x))) xs)
+                                 '(Option.some (CljM.firstTruthy (CljM.lchain (List.map h xs)))))
+                           '[(induction xs) (simp [CljM.anyL List.map CljM.lchain CljM.firstTruthy]) (rename_i a t ih)
+                             (simp [CljM.anyL List.map CljM.lchain CljM.firstTruthy]) (cases hy (CljM.truthy (h a))) (all_goals (simp_all))]) true]
+     ['CljM.truthy_firstTruthy_lchain (thm 'CljM.truthy_firstTruthy_lchain '[ys :- (List CljM.V)]
+                                           (list '= 'Bool '(CljM.truthy (CljM.firstTruthy (CljM.lchain ys))) '(List.any ys (fn [y :- CljM.V] (CljM.truthy y))))
+                                           '[(induction ys) (simp [CljM.firstTruthy CljM.lchain List.any CljM.truthy]) (rename_i a t ih)
+                                             (simp [CljM.firstTruthy CljM.lchain List.any]) (cases hy (CljM.truthy a)) (all_goals (simp_all))]) true]
+     ['CljM.any_map (thm 'CljM.any_map '[α :- Type, β :- Type, p :- (=> β Bool), g :- (=> α β), xs :- (List α)]
+                         (list '= 'Bool '(List.any (List.map g xs) p) '(List.any xs (fn [x :- α] (p (g x)))))
+                         '[(induction xs) (all_goals (simp_all [List.any List.map]))]) true]
+     ['CljM.all_map (thm 'CljM.all_map '[α :- Type, β :- Type, p :- (=> β Bool), g :- (=> α β), xs :- (List α)]
+                         (list '= 'Bool '(List.all (List.map g xs) p) '(List.all xs (fn [x :- α] (p (g x)))))
+                         '[(induction xs) (all_goals (simp_all [List.all List.map]))]) true]
+     ['CljM.rangeC_lchain (thm 'CljM.rangeC_lchain '[i :- Int, step :- Int, n :- Nat]
+                               (list '= 'CljM.V '(CljM.rangeC i step n) '(CljM.lchain (List.map CljM.V.vlong (CljM.rangeL i step n))))
+                               '[(induction n generalizing i) (all_goals (simp_all [CljM.rangeC CljM.rangeL CljM.lchain List.map]))]) true]
+     ;; an element by its index
+     ['CljM.getD_idx (thm 'CljM.getD_idx '[α :- Type, l :- (List α), k :- Nat, d :- α]
+                          (list '= 'α '(List.getD l k d) '(Option.getD (CljM.idx l k) d))
+                          '[(induction l generalizing k) (all_goals (cases k)) (rfl) (rfl) (rfl) (rename_i h t ih j) (exact (ih j))]) true]
+     ['CljM.idx_map (thm 'CljM.idx_map '[α :- Type, β :- Type, f :- (=> α β), xs :- (List α), k :- Nat]
+                         (list '= '(Option β) '(CljM.idx (List.map f xs) k) '(Option.map f (CljM.idx xs k)))
+                         '[(induction xs generalizing k) (all_goals (cases k)) (all_goals (simp_all [List.map CljM.idx]))]) true]
+     ['CljM.idx_set (thm 'CljM.idx_set '[α :- Type, l :- (List α), n :- Nat, v :- α, k :- Nat]
+                         (list '= '(Option α) '(CljM.idx (List.set l n v) k)
+                               '(if (Bool.and (== n k) (< k (List.length l))) (Option.some v) (CljM.idx l k)))
+                         '[(induction l generalizing n k) (all_goals (cases n)) (all_goals (cases k))
+                           (all_goals (simp_all [List.set CljM.idx List.length])) (all_goals (try (split_ifs)))
+                           (all_goals (try (simp_all))) (all_goals (try (omega)))]) true]
+     ['CljM.idx_eq_none (thm 'CljM.idx_eq_none '[α :- Type, l :- (List α), k :- Nat]
+                             (list '= 'Prop (at-syms '(= (Option α) (CljM.idx l k) (AT-Option.none α))) '(<= (List.length l) k))
+                             '[(induction l generalizing k) (all_goals (cases k)) (all_goals (simp_all [CljM.idx List.length])) (all_goals (omega))]) true]
+     ['CljM.length_set (thm 'CljM.length_set '[α :- Type, l :- (List α), n :- Nat, v :- α]
+                            (list '= 'Nat '(List.length (List.set l n v)) '(List.length l))
+                            '[(induction l generalizing n) (all_goals (cases n)) (all_goals (simp_all [List.set List.length]))]) true]
+     ;; assoc on a vector: the element replaced, or one more at the end
+     ['CljM.assocN_lchain (thm 'CljM.assocN_lchain '[ys :- (List CljM.V), n :- Nat, v :- CljM.V]
+                               (list '= OV '(CljM.assocN (CljM.lchain ys) n v)
+                                     (at-syms '(if (< n (List.length ys)) (Option.some (CljM.lchain (List.set ys n v)))
+                                                   (if (== n (List.length ys))
+                                                     (Option.some (CljM.lchain (HAppend.hAppend ys (List.cons v (AT-List.nil CljM.V)))))
+                                                     (AT-Option.none CljM.V)))))
+                               '[(induction ys generalizing n) (all_goals (cases n))
+                                 (all_goals (simp_all [CljM.assocN CljM.lchain List.set List.length]))
+                                 (all_goals (split_ifs)) (all_goals (simp_all)) (all_goals (omega))]) true]]))
 
 (defn- present? [n] (some? (env/lookup @state/lean-env (name/from-string (str n)))))
 

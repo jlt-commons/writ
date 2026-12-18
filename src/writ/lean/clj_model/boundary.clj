@@ -249,6 +249,9 @@
 ;;   [:data name [[ctor [d …]] …]]  an inductive, `[:ctor field …]`; a field [:self] is the type
 ;;   [:union [d …]]             an inductive of one constructor per d: a value of any of them
 ;;   [:tagvec dh de]            Prod H (List E): a vector of an H then E's
+;;   [:lits [l …]]              an inductive of one constructor per literal (a keyword, string,
+;;                              integer or boolean), encoded as that literal: exactly the values
+;;                              of a choice of literals, (Or :white :black)
 ;; Maps and sets keep each key's last occurrence, so the encodings are exactly the maps and
 ;; sets with distinct keys, in every order: a map of at most 8 entries iterates in its chain's
 ;; order (an array map, built in any order writ chooses), one of 9+ entries and a set of 2+
@@ -427,6 +430,29 @@
                           (map-indexed (fn [i c] (list (symbol (str "c" i)) '[f] (enc-app c 'f))) cs)))])))))
     {:ty ty :enc enc}))
 
+(defn- lits-codec
+  "The codec of [:lits ls]: an inductive with a constructor per literal, each encoded as its
+  literal (`m/encode`), so its encodings are the literals and nothing else; key equality is
+  the constructors' (distinct literals are distinct keys)."
+  [d enc]
+  (let [ls (second d)
+        ty (symbol (str "CljM.W" (subs (writ.hash/sha256 (pr-str d)) 0 16)))
+        ctors (mapv #(symbol (str "l" %)) (range (count ls)))]
+    (config/off-the-clock
+     (fn []
+       (locking #'install-codecs!
+         (when-not (installed-const? enc)
+           (m/eval-forms!
+            [(list* 'writ.lean.core/inductive ty [] (map list ctors))
+             (list 'writ.lean.core/defn (symbol enc) ['x :- ty] 'CljM.V
+                   (list* 'match-as 'x ty 'CljM.V (map (fn [c l] (list c (m/encode l))) ctors ls)))
+             (list 'writ.lean.core/defn (symbol (str enc "_eq")) ['a :- ty 'b :- ty] 'Bool
+                   (list* 'match-as 'a ty 'Bool
+                          (map (fn [c] (list c (list* 'match-as 'b ty 'Bool
+                                                      (map (fn [c2] (list c2 (= c c2))) ctors))))
+                               ctors)))])))))
+    {:ty ty :enc enc :eq (list 'fn ['a :- ty] (list 'fn ['b :- ty] (list (symbol (str enc "_eq")) 'a 'b)))}))
+
 (defn- wrapped-codec
   "The codec of an option or sequence descriptor [kind d']: d''s encoder under the kind's
    wrapper."
@@ -458,6 +484,7 @@
     (case kind
       :scalar (let [[_ ty e eq] d] {:ty ty :enc e :eq eq})
       :union (union-codec d enc)
+      :lits (lits-codec d enc)
       :data (let [[_ _ ctors] d]
               (data-codec! (str "CljM.W" (subs (writ.hash/sha256 (pr-str d)) 0 16)) ctors enc))
       (if-let [f (kind-codecs kind)]
