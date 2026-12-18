@@ -164,7 +164,10 @@ The manifest covers these parts of an end-to-end code claim:
   for it resolves there (or is the bare `interval` a `:with` binds), so a fn of
   another name is never read as an interval. It wrote a constant interval out
   item by item, which for 0..2^256-1 never ended; past 4096 items it now keeps
-  the interval. A bound read wrongly, or a hypothesis weaker than the set,
+  the interval, and in an inductive invariant's obligations past 16
+  (`obligation-literal-items`): ERC20's amounts from 0 to 100 made every
+  obligation 101 cases, and the prover spent seven minutes on them
+  (writ-c7d.140). The model checker's obligations still write such a set out. A bound read wrongly, or a hypothesis weaker than the set,
   would let an obligation leave out values the event draws.
   A behaviour spec's `invariant` is proved by `writ.spec.behaviour-induction`:
   it reads the graph's transitions off the hops the step laws use and states

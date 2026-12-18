@@ -175,9 +175,9 @@
 ;; --- solidity/ERC20 ----------------------------------------------------------------------
 
 (deftest erc20
-  (testing "totalSupplyInv, zeroAddressInv and noOverflowsInv, by induction"
-    ;; the prover spends minutes on these obligations and proves none, so it is left out
-    (let [r (check 'writ.spec-demo.quint-erc20-spec {:prove false})]
+  (testing "totalSupplyInv, zeroAddressInv and noOverflowsInv, by induction, the prover on
+            (writ-c7d.140: it spent minutes on the amounts' 101 cases)"
+    (let [r (check 'writ.spec-demo.quint-erc20-spec)]
       (is (:ok r) (:message r))
       (doseq [n '[total-supply zero-address no-overflows]]
         (is (holds? (inv r n)) (str n)))))

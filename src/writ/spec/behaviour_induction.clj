@@ -479,7 +479,7 @@
                 :when (claimed (:to tr))
                 ;; an event's constant sets as the literals of their items, as the model
                 ;; checker states them: a law over them reads none of writ's sets
-                :let [tr (if (:spec-ns ctx) (benv/resolved-sets (:spec-ns ctx) tr) tr)]
+                :let [tr (if (:spec-ns ctx) (benv/resolved-sets (:spec-ns ctx) tr benv/obligation-literal-items) tr)]
                 :let [why (why-unstated ctx tr)]]
             (if why
               {:tr tr :unstated why}

@@ -192,29 +192,37 @@
       (list 'fn (second f) (q (nth f 2)))
       (q f))))
 
-(def ^:private max-literal-items
-  "The most items a constant set is written out with: past them, an interval stays the
+(def max-literal-items
+  "The most items a constant interval is written out with: past them it stays the
   interval, which no law could range over item by item."
   4096)
+
+(def obligation-literal-items
+  "The most items a constant interval is written out with in an inductive invariant's
+  obligation (writ.spec.behaviour-induction), whose law binds the parameter as an Int
+  between the interval's bounds past them: one case per item multiplies the prover's work
+  by the interval's size (writ-c7d.140, ERC20's amounts from 0 to 100)."
+  16)
 
 (defn resolved-sets
   "Env transition tr with each parameter's set that is a constant written as the literal
   vector of its items, in the order the search draws them, so a law over it reads no set
   of writ's (neither the prover nor the kernel models writ's sets); a set that depends on
   the state, or Int or Nat, is kept, an interval written (writ.spec.nondet/interval lo hi),
-  and a constant interval past max-literal-items is too."
-  [spec-ns tr]
+  and a constant interval past max-items (max-literal-items) is too."
+  ([spec-ns tr] (resolved-sets spec-ns tr max-literal-items))
+  ([spec-ns tr max-items]
   (if (= :env (:kind tr))
     (update tr :with (fn [ps] (mapv (fn [[k f]]
                                       (let [s (try (env-run/set-of (symbol spec-ns) f) (catch Throwable _ nil))]
                                         (cond
-                                          (and s (map? s) (:writ.set/interval s) (< max-literal-items (nd/cardinality s)))
+                                          (and s (map? s) (:writ.set/interval s) (< max-items (nd/cardinality s)))
                                           [k (cons 'writ.spec.nondet/interval (:writ.set/interval s))]
                                           (and s (not (fn? s)) (not (contains? '#{Int Nat} s)))
                                           [k (list 'quote (vec (nd/items s)))]
                                           :else [k (qualified-interval spec-ns f)])))
                                     ps)))
-    tr))
+    tr)))
 
 (def ^:private coll-makers
   "The clojure.core fns whose value is always a Clojure collection, or nil, and never a map:
