@@ -13,6 +13,8 @@
             [writ.spec.behaviour-env :as benv]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-run :as brun]
+            [writ.spec.check-scope :as scope]
+            [writ.spec.env-run :as env-run]
             [writ.spec.recorded :as recorded]
             [writ.spec.state-search :as ss]
             [writ.spec.surface :refer [registry]]
@@ -95,7 +97,14 @@
                      '(spec T "t" {:in {:n Int} :out {:done {:n Int}}})
                      '(graph a {:ok :done})
                      '(on a {:with {k 5}} {:poke :done}))]
-    (is (has? (benv/set-errors s (get @registry s)) "draws from a set"))))
+    (is (has? (benv/set-errors s (get @registry s)) "draws from a set")))
+  (testing "a fn named where a set goes is refused when the spec is read, not called as
+            one of the state and the parameters"
+    (let [s (load-spec '[(defn a [x] [:ok x])]
+                       '(spec T "t" {:in {:n Int} :out {:done {:n Int}}})
+                       '(graph a {:ok :done})
+                       '(on a {:with {k identity}} {:poke :done}))]
+      (is (has? (benv/set-errors s (get @registry s)) "identity is a fn")))))
 
 ;; --- writ.run -----------------------------------------------------------------------------
 
@@ -338,3 +347,15 @@
             l (first (filter #(str/ends-with? (str (:law %)) "#deadlock") (:laws r)))]
         (is (= :inconclusive (:status l)) (pr-str (select-keys l [:law :status :why])))
         (is (re-find #"sampled runs" (str (:why l))) (pr-str (:why l)))))))
+
+(deftest a-check-compiles-the-spec's-forms-as-they-are-now
+  ;; a :with set computed from a var is a value: a check after the var changes (its
+  ;; namespace reloaded) draws from the new one, not one compiled by an earlier check
+  (let [ns-sym 'writ.behaviour-env-test.compiled
+        form '(set (keys sets))]
+    (binding [*ns* (create-ns ns-sym)]
+      (eval '(clojure.core/refer-clojure))
+      (eval '(def sets {:a 1})))
+    (is (= #{:a} (scope/within (env-run/eval-in ns-sym form))))
+    (binding [*ns* (the-ns ns-sym)] (eval '(def sets {:b 2})))
+    (is (= #{:b} (scope/within (env-run/eval-in ns-sym form))))))

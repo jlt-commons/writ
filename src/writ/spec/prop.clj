@@ -282,8 +282,9 @@
   anything else passing."
   [t tenv]
   (case t
-    Nat nat-int?
-    Int int?
+    ;; the integers, unbounded: a bignum is one too, as in the prover and the kernel
+    Nat #(and (integer? %) (not (neg? %)))
+    Int integer?
     Bool boolean?
     String string?
     Char char?
