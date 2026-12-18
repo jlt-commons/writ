@@ -790,7 +790,15 @@ The manifest covers these parts of an end-to-end code claim:
   were `=` or not as the solver chose, as an open record still is.
   Merging two values of one record keeps its `:none`. A counterexample's
   record whose `:none` the model makes false is given `:writ.spec/other`,
-  a key no record names, before it is run. The rewriter decides
+  a key no record names, before it is run. A counterexample decodes a
+  set of finitely many literals, a Boolean apiece, as the literals whose
+  Boolean the model makes true; it decoded none, so a record's set field
+  was left for a random value to fill and a hypothesis witness that read
+  it was never found (writ-c7d.108). Two sets, one of known elements and
+  one the solver may fill, are equal at the element it picks and hold
+  each other's known elements: implied by their being equal, so no proof
+  changes, but a model of their equality now holds those elements. The
+  counterexample is still run before it is believed. The rewriter decides
   `closed?` of nil (false), a map term of literal keys, an `assoc` of a
   key of ks (closed where what it is assoc'd onto is, or is nil) or of
   another (false), and a `dissoc` of a key of ks (as closed as what it is

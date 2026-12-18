@@ -125,8 +125,12 @@
   "Two sets are equal when each holds every element of the other: of two
   of known elements, element by element; of the keys of a record's value,
   as closed-equal says; otherwise when an element the solver may choose
-  freely is in both or in neither.  A set is never equal to a seq drawn
-  from one, and two seqs of an order not known are not compared."
+  freely is in both or in neither, and each known element of one is in
+  the other.  That last is implied by the sets being equal, so it holds
+  wherever they are, and without it a model of two sets equal at one
+  element is no model of their being equal: a counterexample would read
+  a set of known elements as any set.  A set is never equal to a seq
+  drawn from one, and two seqs of an order not known are not compared."
   [st a b]
   (as-= #(sets-equal* st a b)))
 
@@ -142,8 +146,10 @@
       (and (:elems sb) (contains? sa :closed-elems)) (closed-equal st b a (:elems sb) sa)
       (and (:elems sa) (:elems sb)) (finite-sets-equal st (:elems sa) (:elems sb))
       (nil? tmpl) true
-      :else (let [x (fresh-like st tmpl)]
-              [:iff ((:mem sa) x) ((:mem sb) x)]))))
+      :else (let [x (fresh-like st tmpl)
+                  holds-all (fn [es s] (for [[g e] es] [:or [:not g] ((:mem s) e)]))]
+              (reduce conj-f [:iff ((:mem sa) x) ((:mem sb) x)]
+                      (concat (holds-all (:elems sa) sb) (holds-all (:elems sb) sa)))))))
 
 (defn- equal-same
   "The formula for (= a b) of two values of one shape sa."
