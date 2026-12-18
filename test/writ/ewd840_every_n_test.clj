@@ -60,9 +60,9 @@
       (is (every? #(= :proved (:status %)) (:obligations p)) (str (:obligations p))))
     (testing "the kernel checks the keep obligations in the default budget (writ-c7d.131)"
       (doseq [o ["finish" "pass-token" "deactivate" "send-msg"]
-              :let [l (str "ewd840-n#temporal:liveness:keep:system:" o)
-                    k (some #(when (= l (str (:law %))) (:kernel %)) (:results r))]]
-        (is (= :kernel-checked (:status k)) (str l " " k))))
+              :let [re (re-pattern (str "keep:system:" o "$"))
+                    ob (first (filter #(re-find re (str (:law %))) (:obligations p)))]]
+        (is (= :kernel-checked (:kernel ob)) (str o " " ob))))
     (testing "the kernel checks the composition: the obligations give liveness"
       (is (= :kernel-checked (get-in p [:kernel :status])) (str (:kernel p)))
       (is (= :proved (:verdict p)) (str (:reasons p))))))
