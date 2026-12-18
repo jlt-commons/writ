@@ -210,7 +210,11 @@
     (is (false? (let [o {:kind :sale :amount 5 :z ##NaN}] (= (dissoc (assoc o :drawer 1) :drawer) (dissoc o :drawer)))))
     (let [by-= (walk/postwalk-replace {'writ.spec/same 'clojure.core/=} (drawer-law 'drawer:take-cash:paid:changes))
           r (kl/check-law 'writ.spec-demo.drawer-spec 'drawer:take-cash:paid:changes by-= {} {})]
-      (is (= :open-record (:reason r))))))
+      (is (= :open-record (:reason r)))))
+  (testing "its :changes, compared with same, are checked, the other entries plain (writ-c7d.126)"
+    (doseq [nm '[drawer:take-cash:paid:changes drawer:give-cash:refunded:changes drawer:give-cash:short:changes]]
+      (let [r (kl/check-law 'writ.spec-demo.drawer-spec nm (drawer-law nm) {} {})]
+        (is (= [:checked kl/plain-rest-assumption] [(:kernel r) (:assumes r)]) (str nm " " (:detail r)))))))
 
 (deftest same-is-checked-by-the-model's-same
   ;; writ-c7d.112: writ.spec/same is the model's CljM.sameV, = with a NaN the same as a NaN
@@ -228,8 +232,51 @@
                                 '(forall [x Double!] (writ.spec/same x (writ.spec-demo.family-nan-broken/unbox
                                                                         (writ.spec-demo.family-nan-broken/box-scrubbed x)))))))
     (is (= :not-checked (kernel 'same-assoc-false '(forall [m {:a Int}, x Int] (writ.spec/same (assoc m :c x) m))))))
-  (testing "an open record's other entries the split does not compare yet (writ-c7d.126)"
-    (is (= :not-checked (kernel 'same-open '(forall [m {:a Int}, x Int] (writ.spec/same (dissoc (assoc m :c x) :c) (dissoc m :c))))))))
+  (testing "an open record's other entries, compared with themselves (writ-c7d.126): below"
+    (is (= :checked (kernel 'same-open '(forall [m {:a Int}, x Int] (writ.spec/same (dissoc (assoc m :c x) :c) (dissoc m :c))))))))
+
+(def ^:private plain-rest kl/plain-rest-assumption)
+
+(deftest same-over-an-open-record's-other-entries
+  ;; writ-c7d.126: two records built from one compare its other entries with themselves,
+  ;; same of one term (CljM.sameId_self), over other entries taken plain: no seq of unknown
+  ;; order and no infinite seq, which the model can tell no order or end of
+  (kl/ensure-session!)
+  (testing "a lens, a frame, an assoc twice: checked, assuming the other entries plain"
+    (doseq [[law prop] [['get-put '(forall [m {:a Int}] (writ.spec/same m (assoc m :a (:a m))))]
+                        ['put-put '(forall [m {:a Int}, x Int, y Int] (writ.spec/same (assoc (assoc m :a x) :a y) (assoc m :a y)))]
+                        ['frame '(forall [m {:a Int}, x Int] (writ.spec/same (dissoc (assoc m :c x) :c) (dissoc m :c)))]
+                        ['assoc-other-twice '(forall [m {:a Int}, x Int, y Int]
+                                               (writ.spec/same (assoc (assoc m :c x) :c y) (assoc m :c y)))]
+                        ['self '(forall [m {:a Int}] (writ.spec/same m m))]]]
+      (let [r (kl/check-law K law prop {} {})]
+        (is (= [:checked plain-rest] [(:kernel r) (:assumes r)]) (str law " " (:detail r))))))
+  (testing "on Jolt, with a NaN among the other entries, a key of them, or a set of one"
+    (doseq [m [{:a 1 :z ##NaN} {:a 1 ##NaN 2} {:a 1 :z #{##NaN}} {:a 1 :z {[##NaN] 1}}]]
+      (is (spec/same m (assoc m :a (:a m))) (pr-str m))
+      (is (spec/same (assoc (assoc m :a 2) :a 3) (assoc m :a 3)) (pr-str m))
+      (is (spec/same (dissoc (assoc m :c 1) :c) (dissoc m :c)) (pr-str m))))
+  (testing "a law that needs no assumption is checked without one"
+    (let [r (kl/check-law K 'put-get '(forall [m {:a Int}, x Int] (writ.spec/same x (:a (assoc m :a x)))) {} {})]
+      (is (= :checked (:kernel r)))
+      (is (nil? (:assumes r)))))
+  (testing "a false one is refused, at once: each is false on Jolt of the record shown"
+    (doseq [[law prop m] [['drops-other '(forall [m {:a Int}] (writ.spec/same m (assoc (dissoc m :c) :a (:a m))))
+                           #(spec/same % (assoc (dissoc % :c) :a (:a %)))]
+                          ['assoc-other '(forall [m {:a Int}, x Int] (writ.spec/same m (assoc m :c x)))
+                           #(spec/same % (assoc % :c 1))]
+                          ['two-records '(forall [m {:a Int}, n {:a Int}] (=> (= (:a m) (:a n)) (writ.spec/same m n)))
+                           #(spec/same % (dissoc % :c))]
+                          ['frame-wrong '(forall [m {:a Int}, x Int] (writ.spec/same (dissoc (assoc m :c x) :c) m))
+                           #(spec/same (dissoc (assoc % :c 1) :c) %)]
+                          ['assoc-other-twice-wrong '(forall [m {:a Int}, x Int] (writ.spec/same (assoc (assoc m :c x) :c 1) (assoc m :c x)))
+                           #(spec/same (assoc (assoc % :c 2) :c 1) (assoc % :c 2))]
+                          ['not-self '(forall [m {:a Int}] (not (writ.spec/same m m)))
+                           #(not (spec/same % %))]]]
+      (is (false? (m {:a 1 :c 0})) (str law))
+      (let [r (kl/check-law K law prop {} {})]
+        (is (= [:not-checked :open-record] [(:kernel r) (:reason r)]) (str law))
+        (is (< (:heartbeats r) 100000) (str law " took " (:heartbeats r) " heartbeats"))))))
 
 (deftest a-closed-record-is-read-closed
   (doseq [[law prop] [['count-two '(forall [m AB] (= 2 (count m)))]

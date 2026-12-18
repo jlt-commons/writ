@@ -697,19 +697,29 @@
   "The codec of a parameter that is any value of the model (`CljM.encV`, the identity)."
   {:enc "CljM.encV"})
 
+(def ^:private ^:dynamic *plain-rest*
+  "Whether an open record's other entries are taken plain: no seq of unknown order and no
+   infinite seq among them (translate/plain-head, `CljM.plainRest`), a hypothesis of the law.
+   A law that compares two records built from one with writ.spec/same needs it: same of a
+   value with itself is answered (CljM.sameId_self) only of a plain one, since the model
+   tells neither the order of such a seq nor the end of an infinite one. `attempt` tries a
+   law without it first, and with it only when that stopped on the other entries."
+  false)
+
 (defn- open-record
   "Case c of a record's named entries (its :form a map form) as an open record: those
    entries and any others, a parameter r of any value whose entries, those with none of the
    record's keys ks, are the others (translate/open-head, `CljM.openRec`), in an order the
    model does not claim. writ reads a record type as open (README, Records): a map with keys
    the record does not name conforms, and holds each key it names among its named entries or
-   not at all (an Opt key absent)."
+   not at all (an Opt key absent). Under `*plain-rest*` the other entries plain is a hypothesis."
   [c ks counter]
   (opened!)
   (let [r (fresh counter "rest")]
-    (-> c
-        (update :binders conj [r 'CljM.V any-value])
-        (update :form #(list tr/open-head % r ks)))))
+    (cond-> (-> c
+                (update :binders conj [r 'CljM.V any-value])
+                (update :form #(list tr/open-head % r ks)))
+      *plain-rest* (update :hyps conj (list tr/plain-head r ks)))))
 
 (defn- record-cases
   "The cases of record type t: open (its named entries and any others, `open-record`), or,
@@ -1091,13 +1101,37 @@
                {::reason :open-record} t)
       t)))
 
+(def ^:private same-names '#{writ.spec/same writ.spec.surface/same writ.prove.term/same})
+
+(defn- uses-same? [prop]
+  (boolean (some same-names (tree-seq coll? seq prop))))
+
+(def plain-rest-assumption
+  "What a law checked under `*plain-rest*` assumes (its outcome's :assumes)."
+  "an open record's other entries hold no seq of unknown order and no infinite seq")
+
+(defn- prove-open
+  "prove-cases of the law's cases, a failure on an open record's other entries an
+   :open-record one; when that stopped a law that uses writ.spec/same, tried again with the
+   other entries plain (`*plain-rest*`), the outcome then saying so (:assumes)."
+  [spec-ns law-name prop tenv]
+  (let [fns (vec (law-fn prop tenv))]
+    (try (prove-cases spec-ns law-name fns nil)
+         (catch Throwable t
+           (let [t (open-records-failure t fns)]
+             (if (and (= :open-record (::reason (ex-data t))) (uses-same? prop))
+               (try (let [o (binding [*plain-rest* true]
+                              (prove-cases spec-ns law-name (vec (law-fn prop tenv)) nil))]
+                      (cond-> o (= :checked (:kernel o)) (assoc :assumes plain-rest-assumption)))
+                    (catch Throwable t2
+                      (throw (if (config/budget-error? t2) t2 t))))
+               (throw t)))))))
+
 (defn- attempt
   "check-law's attempt, once its deadline is bound: the outcome."
   [spec-ns law-name prop tenv over?]
   (try
-    (let [fns (vec (law-fn prop tenv))]
-      (try (prove-cases spec-ns law-name fns nil)
-           (catch Throwable t (throw (open-records-failure t fns)))))
+    (prove-open spec-ns law-name prop tenv)
     (catch Throwable t
       (let [o (classify t (over?))]
         (if-not (and (#{:script-failed :open-record} (:reason o)) (says-throws? prop))
@@ -1274,8 +1308,9 @@
   "A law's :kernel entry from check-law's outcome."
   [o]
   (if (= :checked (:kernel o))
-    {:status :kernel-checked :theorems (count (:theorems o)) :axioms (:axioms o) :ms (:ms o)
-     :charged-ms (:charged-ms o) :heartbeats (:heartbeats o)}
+    (cond-> {:status :kernel-checked :theorems (count (:theorems o)) :axioms (:axioms o) :ms (:ms o)
+             :charged-ms (:charged-ms o) :heartbeats (:heartbeats o)}
+      (:assumes o) (assoc :assumes (:assumes o)))
     (cond-> {:status :not-checked :reason (:reason o)}
       (:detail o) (assoc :detail (:detail o))
       (:ms o) (assoc :ms (:ms o))
@@ -1361,7 +1396,8 @@
   writ.lean.reachable/certificate! over the laws' theorems, under opts' limits.  {:status
   :kernel-checked :theorem :certificate :axioms ..} or {:status :not-checked :reason ..}."
   [spec-ns {:keys [G ps ts hyps]} by-law tenv opts]
-  (let [thms (fn [l] (let [o (get by-law l)] (when (= :checked (:kernel o)) (mapv :name (:theorems o)))))
+  ;; a law checked under an assumption (:assumes) is no theorem of what the certificate needs
+  (let [thms (fn [l] (let [o (get by-law l)] (when (and (= :checked (:kernel o)) (not (:assumes o))) (mapv :name (:theorems o)))))
         missing (first (for [parts hyps {:keys [laws blocks]} parts l (concat laws (:laws blocks)) :when (nil? (thms l))] l))]
     (if missing
       {:status :not-checked :reason (str "the kernel did not check " missing)}
@@ -1391,7 +1427,8 @@
                                                 (cond-> opts (keeps-requires? r) (assoc ::guards guards)))))
                        results)
         checked (keep-indexed (fn [i o] (when (= :checked (:kernel o))
-                                          {:law (:law (nth results i)) :theorems (:theorems o)}))
+                                          (cond-> {:law (:law (nth results i)) :theorems (:theorems o)}
+                                            (:assumes o) (assoc :assumes (:assumes o)))))
                               outcomes)
         ;; a model check's certificates, over the laws' theorems in this session
         by-law (into {} (map (fn [r o] [(:law r) o]) results outcomes))

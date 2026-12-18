@@ -180,14 +180,24 @@
         "CljM.findKw" (and (= 2 (count args)) (reaches-rest? st (e/app (const "CljM.V.vkw") (first args)) (second args)))
         "CljM.appendE" (and (= 2 (count args)) (rest-chain? (whnf st (first args))))
         ("CljM.keysC" "CljM.valsC" "CljM.entriesC") (and (= 1 (count args)) (rest-chain? (whnf st (first args))))
+        ;; whether values that hold them are plain (CljM.sameId_self)
+        "CljM.plain" (and (= 1 (count args)) (on-rest? st x))
         (when-let [[arity i] (chain-ops n)]
           (and (= arity (count args)) (reaches-rest? st (first args) (nth args i))))))))
 
+(defn- same-folded?
+  "Is x `CljM.sameId a b` (writ.spec/same's same-term test) of terms that hold a parameter?
+  The search takes it whole (`same-step`): its reduction would split on every scalar in a
+  and b, where one term on both sides is true at once (CljM.sameId_self), and any other
+  pair is one split, its false branch the model's same (CljM.sameV) as before."
+  [x]
+  (and (e/has-fvar-flag x) (= "CljM.sameId" (head-name x)) (= 2 (count (e/get-app-args x)))))
+
 (defn- whnf
-  "x's whnf, decisions about the parameters left folded, and the ops on an open record's
-  other entries (`rest-folded?`)."
+  "x's whnf, decisions about the parameters left folded, writ.spec/same's same-term test
+  (`same-folded?`), and the ops on an open record's other entries (`rest-folded?`)."
   [{:keys [env lctx cache] :as st} x]
-  (red/whnf env x lctx {:keep-folded? #(or (open-decision? %) (rest-folded? st %)) :cache cache}))
+  (red/whnf env x lctx {:keep-folded? #(or (open-decision? %) (same-folded? %) (rest-folded? st %)) :cache cache}))
 
 (defn- whnf-full
   "x's whnf."
@@ -348,6 +358,8 @@
         branch (fn [v]
                  (let [h (new-id)
                        ty (eq-bool d v)
+                       ;; the tc knows it too: a proof from the fact (`plain-proof`) is typed
+                       _ (ktc/add-local! (:tc st) h (nm "h") ty)
                        st (-> st
                               (update :lctx red/lctx-add-local h (nm "h") ty)
                               (update :facts conj [h d v]))]
@@ -608,21 +620,149 @@
 
 (declare split-lookup lookup-key)
 
+(declare split-at rest-step* same-step*)
+
+(def ^:private plain-steps
+  "plain's step at a container that may hold an open record's other entries, its recursive
+  calls spelled as calls (writ.lean.clj-model.open, by rfl)."
+  {"CljM.V.ventry" "CljM.plain_ventry" "CljM.V.vcons" "CljM.plain_vcons" "CljM.V.vumap" "CljM.plain_vumap"
+   "CljM.V.vmap" "CljM.plain_vmap" "CljM.V.vvec" "CljM.plain_vvec" "CljM.V.vlist" "CljM.plain_vlist"
+   "CljM.V.vset" "CljM.plain_vset" "CljM.V.vrec" "CljM.plain_vrec"})
+
+(defn- plain-proof
+  "A proof of `plain c = true`, c an open record's other entries (a whnf), from the branch's
+  fact that they are plain (the law's premise, writ.lean.clj-model.laws `*plain-rest*`), through
+  the ops on them that keep them so (CljM.plain_dropK, _appendE, _assocKw, _dissocKw); or nil."
+  [st c]
+  (let [c (whnf st c)
+        [_ args] (e/get-app-fn-args c)
+        sub #(plain-proof st %)
+        ;; the premise's chain and this one may spell a step of dropAll's recursion apart
+        fact (some (fn [[h d v]] (when (and (= v btrue) (= "CljM.plain" (head-name d))
+                                            (ktc/def-eq? (:tc st) (first (e/get-app-args d)) c))
+                                   (e/fvar h)))
+                   (:facts st))]
+    (or fact
+        (case (head-name c)
+          "CljM.dropK" (let [[k y] args] (some->> (sub y) (lemma "CljM.plain_dropK" k y)))
+          "CljM.dissocKw" (let [[s2 y] args] (some->> (sub y) (lemma "CljM.plain_dissocKw" s2 y)))
+          "CljM.appendE" (let [[a b] args pa (sub a) pb (when pa (sub b))]
+                           (when pb (lemma "CljM.plain_appendE" a b pa pb)))
+          "CljM.assocKw" (let [[s2 v y] args
+                               pv (when-not (on-rest? st v)
+                                    (let [p (e/app (const "CljM.plain") v)]
+                                      (when (= btrue (whnf-full st p)) (refl-bool btrue))))
+                               py (when pv (sub y))]
+                           (when py (lemma "CljM.plain_assocKw" s2 v y pv py)))
+          "CljM.V.vnil" (refl-bool btrue)
+          nil))))
+
+(defn- plain-step
+  "The stuck `r` blocked by `blk`, `plain x` of a value that holds an open record's other
+  entries: a container stepped (`plain-steps`), the entries themselves plain by the branch's
+  premise (`plain-proof`), or else cased, `plain x` the Bool split, its fact the premise of
+  the branch where it is true."
+  [st r blk]
+  (let [x (whnf st (first (e/get-app-args blk)))
+        [_ args] (e/get-app-fn-args x)]
+    (if-let [step (plain-steps (head-name x))]
+      (by-equation st r blk (apply lemma step args))
+      (if-let [p (plain-proof st x)]
+        (by-equation st r blk p)
+        (let [d (e/app (const "CljM.plain") x)]
+          (split-at st (replace-term r blk d) d))))))
+
+(defn- spine
+  "x, a value that holds an open record's other entries, with its chain in whnf down to
+  them, and each op on them (a keyword's assoc or dissoc) over a chain in whnf: defeq x."
+  [st x]
+  (let [x (whnf st x)
+        [h args] (e/get-app-fn-args x)
+        at (fn [i] (apply e/app* h (update (vec args) i #(spine st %))))]
+    (case (head-name x)
+      ("CljM.V.vumap" "CljM.V.vmap" "CljM.V.vrec") (at (dec (count args)))
+      "CljM.V.ventry" (at 2)
+      "CljM.V.vcons" (at 1)
+      ("CljM.assocKw" "CljM.dissocKw") (at (dec (count args)))
+      x)))
+
+(def ^:private kw-cancels
+  "An op on a keyword over the same op or its assoc, which the one outside undoes:
+  [outer inner lemma] (writ.lean.clj-model.open)."
+  [["CljM.dissocKw" "CljM.assocKw" "CljM.dissocKw_assocKw"]
+   ["CljM.assocKw" "CljM.assocKw" "CljM.assocKw_assocKw"]])
+
+(defn- kw-cancel
+  "[sub eq] for the first subterm of x, `dissocKw s (assocKw s v c)` or `assocKw s w (assocKw
+  s v c)`, and its equation to the op on c alone; or nil."
+  [x]
+  (let [hit (volatile! nil)]
+    (k/replace x (fn [y _] (or @hit (not (e/has-fvar-flag y))))
+               (fn [y _]
+                 (let [[_ args] (e/get-app-fn-args y)
+                       c (last args)]
+                   (when-let [l (some (fn [[o i l]] (when (and (= o (head-name y)) (= i (head-name c))
+                                                              (= (first args) (first (e/get-app-args c))))
+                                                     l))
+                                      kw-cancels)]
+                     (let [[s2 v c2] (e/get-app-args c)]
+                       (vreset! hit [y (if (= "CljM.dissocKw" (head-name y))
+                                         (lemma l s2 v c2)
+                                         (lemma l s2 v (second args) c2))])
+                       y)))))
+    @hit))
+
+(defn- same-step
+  "The stuck `r` blocked by `blk`, `sameId a b` of values that hold an open record's other
+  entries: each with its chain in whnf (`spine`), a keyword put in and taken out again, or put
+  in twice, the one op (`kw-cancel`); then true when a and b are one term (defeq) and a is
+  plain (CljM.sameId_self, its plainness proved as any branch, by `prove`); else the Bool
+  split, as any (its true branch the law's same at once, its false one the model's same,
+  CljM.sameV)."
+  [st r blk]
+  (let [[a b] (map #(spine st %) (e/get-app-args blk))
+        blk' (e/app* (const "CljM.sameId") a b)
+        r (replace-term r blk blk')
+        blk blk'
+        cancel (or (kw-cancel a) (kw-cancel b))]
+    (if-let [[sub eq] cancel]
+      (by-equation st r sub eq)
+      (same-step* st r blk a b))))
+
+(defn- same-step*
+  [st r blk a b]
+  (let [pf (when (ktc/def-eq? (:tc st) a b)
+             (try (prove st (e/app (const "CljM.plain") a))
+                  (catch clojure.lang.ExceptionInfo t
+                    (when (config/budget-error? t) (throw t))
+                    nil)))]
+    (if pf
+      (by-equation st r blk (lemma "CljM.sameId_self" a pf))
+      (split-at st r blk))))
+
 (defn- rest-step
   "The stuck `r` blocked by `blk` on an open record's other entries: rewritten by
   writ.lean.clj-model.open's lemmas where blk is a lookup, assoc or dissoc of a key the
   record names or of a keyword; a lookup of a keyword they may hold or not, cased
-  (`split-lookup`); else refused (`fail-rest!`)."
+  (`split-lookup`); whether values that hold them are plain (`plain-step`); else refused
+  (`fail-rest!`)."
   [st r blk]
   (let [n (head-name blk)]
-    (if-let [eq (cond (chain-ops n) (rest-equation st blk)
-                      (= "CljM.findKw" n) (findKw-equation st (e/get-app-args blk)))]
-      (by-equation st r blk eq)
-      (if (= "CljM.findKw" n)
-        (if-let [h (get (:lookups st) (lookup-key st (e/get-app-args blk)))]
-          (by-equation st r blk h)
-          (split-lookup st r blk))
-        (fail-rest! (str "at " n))))))
+    (if (= "CljM.plain" n)
+      (plain-step st r blk)
+      (rest-step* st r blk n))))
+
+(defn- rest-step*
+  "rest-step of a lookup, assoc or dissoc, blk's head `n`."
+  [st r blk n]
+  (if-let [eq (cond (chain-ops n) (rest-equation st blk)
+                    (= "CljM.findKw" n) (findKw-equation st (e/get-app-args blk)))]
+    (by-equation st r blk eq)
+    (if (= "CljM.findKw" n)
+      (if-let [h (get (:lookups st) (lookup-key st (e/get-app-args blk)))]
+        (by-equation st r blk h)
+        (split-lookup st r blk))
+      (fail-rest! (str "at " n)))))
 
 (defn- split-at
   "Split the open Bool `d` blocking `r`: decided by the branch's fact when it has one."
@@ -770,6 +910,7 @@
       (let [[r blk bs] (expose st r)]
         (cond
           (and (e/fvar? blk) (contains? (:bools st) (e/fvar-id blk))) (split-bool st r blk)
+          (same-folded? blk) (same-step st r blk)
           ;; an open record's other entries: a lemma, or no proof
           (or (rest-folded? st blk) (rest-chain? blk)) (rest-step st r blk)
           (and (on-rest? st blk) (not (decide-app? blk))) (fail-rest! "on a match")

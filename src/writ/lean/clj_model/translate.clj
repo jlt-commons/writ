@@ -652,9 +652,10 @@
       ;; with its structural fast path, CljM.eqS
       (and (= "writ.spec.model-states" vns) (= 'same? nm))
       {:fixed {2 "CljM.eqS"}}
-      ;; writ.spec/same: = with a NaN the same as a NaN, at any depth (CljM.sameV)
+      ;; writ.spec/same: = with a NaN the same as a NaN, at any depth (CljM.sameV), the
+      ;; same term answered at once (CljM.sameS)
       (and (= 'same nm) (#{"writ.spec" "writ.spec.surface" "writ.prove.term"} vns))
-      {:fixed {2 "CljM.sameV"}})))
+      {:fixed {2 "CljM.sameS"}})))
 
 (defn- var-call
   "The spec of a call of var `v`, or its refusal."
@@ -1300,6 +1301,13 @@
    (`CljM.openRec`), as writ.lean.clj-model.laws builds a record a law ranges over."
   'writ.lean.clj-model.translate/open*)
 
+(def plain-head
+  "The head of `(plain-rest* r [k …])`, a form no source spells: true when the other entries
+   of r an open record of keys k takes (`open-head`) hold no seq of unknown order and no
+   infinite seq (`CljM.plainRest`), the premise writ.lean.clj-model.laws gives a law whose
+   proof compares a record's other entries with themselves."
+  'writ.lean.clj-model.translate/plain-rest*)
+
 (defn- tr-seq
   "A non-empty list form."
   [locals form tail?]
@@ -1316,6 +1324,11 @@
         (when-not (and (= 3 (count args)) (vector? ks) (every? keyword? ks))
           (refuse! :unmodelled-form form))
         (with-atoms locals [m r] (fn [[m r]] (op-app "CljM.openRec" [m (chain-of (map literal ks)) r]))))
+      (= plain-head head)
+      (let [[r ks] args]
+        (when-not (and (= 2 (count args)) (vector? ks) (every? keyword? ks))
+          (refuse! :unmodelled-form form))
+        (with-atom locals r (fn [r] (op-app "CljM.plainRest" [(chain-of (map literal ks)) r]))))
       ;; a function or a value in function position (head first, as Clojure evaluates it)
       (or (not (symbol? head)) (contains? locals head))
       (with-fn locals head (fn [f] (with-atoms locals args (fn [as] (f as)))))

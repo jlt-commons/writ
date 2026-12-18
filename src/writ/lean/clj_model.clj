@@ -349,6 +349,48 @@
        (list 'match-as 'fuel 'Nat 'Bool (list 'zero false) (list 'succ '[n] body)))
      (defm 'CljM.ident '[[a CljM.V] [b CljM.V]] 'Bool (list 'CljM.identF ident-fuel 'a 'b))]))
 
+(defn- same-id-forms
+  "`CljM.sameId a b`: are a and b the same term, constructor for constructor, a double the
+   same double as writ.spec/same takes it (equal, or both NaN), with no seq of unknown order
+   and no infinite seq in it?  Then writ.spec/same holds of them: the encoding is a function
+   of the value, and same is reflexive on a finite value (a map's key or a set's element is
+   sought by same where no lookup finds it, a NaN), so two values with one encoding are the
+   same; a seq of unknown order may be two orders of one encoding.  `CljM.sameS` answers true
+   at once where it holds, else as `CljM.sameV`.  False says nothing.  `CljM.plain a`: a holds
+   no seq of unknown order and no infinite seq, so `CljM.sameId a a` (writ.lean.clj-model.open,
+   CljM.sameId_self).  Structural recursion on a: no fuel, so a lemma about it is an induction
+   on the value."
+  []
+  (let [and* (fn [& xs] (reduce (fn [acc x] (list 'Bool.and x acc)) (reverse xs)))
+        rec (fn [x y] (list 'CljM.sameId x y))
+        scalar (fn [ct] [['x] (vm 'b 'Bool false {ct [['y] '(== x y)]})])
+        one (fn [ct] [['it] (vm 'b 'Bool false {ct [['it2] (rec 'it 'it2)]})])]
+    [(defm 'CljM.plain '[[a CljM.V]] 'Bool
+       (vm 'a 'Bool true '{vcons [[h t] (Bool.and (CljM.plain h) (CljM.plain t))]
+                           ventry [[k w r] (Bool.and (CljM.plain k) (Bool.and (CljM.plain w) (CljM.plain r)))]
+                           vlist [[it] (CljM.plain it)] vvec [[it] (CljM.plain it)] vmap [[it] (CljM.plain it)]
+                           vset [[it] (CljM.plain it)] vumap [[it] (CljM.plain it)]
+                           vlseq [[o it] (Bool.and o (CljM.plain it))]
+                           vment [[k w] (Bool.and (CljM.plain k) (CljM.plain w))]
+                           vrec [[t e] (CljM.plain e)]
+                           vrep [[x] false]}))
+     (defm 'CljM.sameId '[[a CljM.V] [b CljM.V]] 'Bool
+       (vm 'a 'Bool false
+           {'vnil [[] '(CljM.isNil b)]
+            'vbool (scalar 'vbool) 'vlong (scalar 'vlong) 'vchar (scalar 'vchar)
+            'vstr (scalar 'vstr) 'vkw (scalar 'vkw) 'vsym (scalar 'vsym)
+            'vdouble [['f] (vm 'b 'Bool false {'vdouble [['g] '(Bool.or (Float.beq f g)
+                                                                        (Bool.and (Bool.not (Float.beq f f))
+                                                                                  (Bool.not (Float.beq g g))))]})]
+            'vcons [['h 't] (vm 'b 'Bool false {'vcons [['h2 't2] (and* (rec 'h 'h2) (rec 't 't2))]})]
+            'ventry [['k 'w 'r] (vm 'b 'Bool false {'ventry [['k2 'w2 'r2] (and* (rec 'k 'k2) (rec 'w 'w2) (rec 'r 'r2))]})]
+            'vlist (one 'vlist) 'vvec (one 'vvec) 'vmap (one 'vmap) 'vset (one 'vset) 'vumap (one 'vumap)
+            'vlseq [['o 'it] (vm 'b 'Bool false {'vlseq [['o2 'it2] (and* 'o 'o2 (rec 'it 'it2))]})]
+            'vment [['k 'w] (vm 'b 'Bool false {'vment [['k2 'w2] (and* (rec 'k 'k2) (rec 'w 'w2))]})]
+            'vrec [['t 'e] (vm 'b 'Bool false {'vrec [['t2 'e2] (and* '(== t t2) (rec 'e 'e2))]})]}))
+     (defm 'CljM.sameS '[[a CljM.V] [b CljM.V]] OV
+       (list 'if '(CljM.sameId a b) (boolV true) '(CljM.sameV a b)))]))
+
 (defn- equality-forms
   "Equality, truthiness and identity."
   []
@@ -377,6 +419,10 @@
    ;; writ.spec/same: = with a NaN the same as a NaN, at any depth (writ.prove.term/same)
    (defm 'CljM.sameV '[[a CljM.V] [b CljM.V]] OV (bindB '(CljM.sameF (CljM.fuel a b) 0 a b) ['q] (boolV 'q)))
    (defm 'CljM.neq '[[a CljM.V] [b CljM.V]] OV (bindB '(CljM.eqF (CljM.fuel a b) 0 a b) ['q] (boolV '(Bool.not q))))
+   ;; writ.spec/same, the same term answered at once
+   (nth (same-id-forms) 0)
+   (nth (same-id-forms) 1)
+   (nth (same-id-forms) 2)
    ;; `=` of two values, the same term answered at once (writ.spec.model-states/same?)
    (first (ident-forms))
    (second (ident-forms))
