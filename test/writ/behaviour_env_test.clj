@@ -52,7 +52,9 @@
     nm))
 
 (defn- errors-of [spec-ns]
-  (let [e (get @registry spec-ns)]
+  ;; the target loaded here: a shard of this namespace may run no test that loads it first
+  (let [e (get @registry spec-ns)
+        _ (require (:target e))]
     (bgraph/graph-errors e (set (keys (ns-interns (:target e)))))))
 
 (defn- has? [msgs s] (some #(str/includes? % s) msgs))
