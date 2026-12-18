@@ -21,7 +21,7 @@ jobs:
       - name: Install jolt
         run: |
           sudo apt-get update
-          sudo apt-get install -y liblz4-1 zlib1g libtinfo6
+          sudo apt-get install -y liblz4-1 zlib1g libtinfo6 time
           curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version "$JOLT_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # Maven Central rate-limits shared runners (HTTP 429); fetch deps once per deps.edn
@@ -32,10 +32,28 @@ jobs:
             ~/.jolt/gitlibs
           key: deps-${{ hashFiles('**/deps.edn') }}
           restore-keys: deps-
+      # each test process's peak RSS and wall time, and the runner's memory, swap and run
+      # queue every 15s, printed after the tests to see what slows a part down
+      - name: Watch resources
+        run: |
+          nproc; free -m
+          cat > "$RUNNER_TEMP/jolt-timed" <<'SH'
+          #!/bin/sh
+          t=$(echo "$@" | sed 's/.*--run //')
+          exec /usr/bin/time -a -o "$RUNNER_TEMP/tasks.log" -f "%M KB %e s %P cpu  $t" jolt "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/jolt-timed"
+          nohup vmstat -t -S M 15 > "$RUNNER_TEMP/vmstat.log" 2>&1 &
       - name: writ tests
         run: jolt -M:test
         env:
           WRIT_TEST_PART: ${{ matrix.part }}/3
+          JOLT: ${{ runner.temp }}/jolt-timed
+      - name: Resource report
+        if: always()
+        run: |
+          echo "per task, by peak RSS:"; sort -rn "$RUNNER_TEMP/tasks.log" || true
+          echo "vmstat (MB):"; cat "$RUNNER_TEMP/vmstat.log" || true
 
   # jolt-metrics from its latest release, so new rules apply as they ship.
   # A critical finding, or a file it can't read, fails the build.
