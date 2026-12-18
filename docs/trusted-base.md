@@ -1215,7 +1215,15 @@ entry, and `:require` is judged on writ's status alone. What a
   starts as few as the small integers it replaced did (writ-c7d.125:
   before, a NaN or a nested value never reached a search). A cache of
   searches by start with its other keys left out would lose soundness, a
-  search's verdict may read them. Drawing none would lose
+  search's verdict may read them. The caches of searches by start
+  (`behaviour-run/env-search`, `liveness/search` and `graph-of`) key the
+  start by `state-search/exact-key`: a NaN the same as a NaN, so a start
+  holding one is met again (by =, never; action-credits-unguarded's
+  deadlock law went from 72 to 262 seconds before this), and a vector
+  apart from a list or a seq, a record from a map, -0.0 from 0.0, which
+  = takes for one value though a step may tell them apart, so a search
+  was reused for a start it was not made from. The dedupe of states
+  inside a search still compares by = (writ-c7d.128). Drawing none would lose
   action-concurrent-transitions' deadlock, which a fourth machine makes
   (its halt reads every machine). The
   key is most often `:writ.spec/other`, else a keyword, a string or an
