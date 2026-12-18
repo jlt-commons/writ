@@ -1289,12 +1289,13 @@ entry, and `:require` is judged on writ's status alone. What a
   holding one ran to its budget. `state-search/state-key` keys a state
   by itself when it is plain (nil, booleans, longs, strings, keywords,
   symbols, chars, and vectors, hash maps and hash sets of them, where =
-  is exact), found by a walk that stops at the first other part, else by
-  its `exact-key` (each kind tagged, a double by its printed form, so a
+  is exact), found by a walk that stops at the first other part and
+  builds nothing, else by its `exact-key` (each kind tagged, a double by its printed form, so a
   NaN is the same as a NaN), held in a record no plain value is, so the
   two never meet. `model-search/state-key` keys a number by its class and
   printed form, so -0.0 is not 0.0, and a list apart from another seq.
-  The liveness graphs (`liveness/state-graph`, `model-graph`) take a
+  The liveness graphs (`liveness/state-graph`, `model-graph`, and the
+  lasso search over a model check's graph, `action-live-model`) take a
   state's value as its node, looked up by =: a graph where two states the
   search told apart are one value is not searched (the property is
   open), as the moves of one would stand for both; and each node is made
