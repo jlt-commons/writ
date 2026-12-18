@@ -118,52 +118,58 @@
   [ex]
   (boolean (::budget (ex-data ex))))
 
-(defn- nan? [x] (and (number? x) (not= x x)))
-
-(defn- holds-nan? [x] (boolean (some nan? (tree-seq coll? seq x))))
-
-(defn- nan-free*
-  "x with each NaN in it ::nan, the parts that hold none the same objects."
-  [x]
-  (letfn [(same? [xs ys] (every? true? (map identical? xs ys)))]
-    (cond (double? x) (if (not= x x) ::nan x)
-          (map? x) (if (same? (keys x) (map nan-free* (keys x)))
-                     (reduce-kv (fn [m k v] (let [v2 (nan-free* v)] (if (identical? v v2) m (assoc m k v2)))) x x)
-                     (into {} (map (fn [[k v]] [(nan-free* k) (nan-free* v)])) x))
-          (vector? x) (reduce-kv (fn [acc i v] (let [v2 (nan-free* v)] (if (identical? v v2) acc (assoc acc i v2)))) x x)
-          (set? x) (let [ys (mapv nan-free* x)] (if (same? x ys) x (set ys)))
-          (seq? x) (let [ys (mapv nan-free* x)] (if (same? x ys) x (apply list ys)))
-          :else x)))
-
-(defn nan-free
-  "x with each NaN in it, at any depth, ::nan: a NaN is not = to itself, so a state that
-  holds one, rebuilt by a step, would never be the state already seen, and a search would
-  run on to its budget.  x itself when it holds none.  One pass that rebuilds only what
-  holds a NaN: a search from a start holding one keys every state so, and a walk of the
-  whole state each time took lock's search five times as long."
-  [x]
-  (nan-free* x))
-
 (defn exact-key
   "x as a key that two values share only when code cannot tell them apart: = takes a
-  vector, a list and a seq of the same elements to be one value, a record to be a map of
-  its entries, and -0.0 to be 0.0, and code may tell each pair apart (`conj`, `record?`,
-  `str`); and takes a NaN to be unequal to itself, so a value holding one is never found
-  again.  Here a NaN is the same as a NaN, the rest kept apart.  A cache of searches by
-  their start keys by it (writ.spec.behaviour-run, writ.spec.liveness)."
+  vector, a list and a seq of the same elements to be one value, a sorted map to be a hash
+  map of its entries, 1 to be 1N, and -0.0 to be 0.0, and code may tell each pair apart
+  (`conj`, `sorted?`, `class`, `str`); and takes a NaN to be unequal to itself, so a value
+  holding one is never found again.  Here a NaN is the same as a NaN, the rest kept apart.
+  Each kind is tagged with a vector a vector's own key never is, so no two kinds share a
+  key.  A cache of searches by their start keys by it (writ.spec.behaviour-run,
+  writ.spec.liveness), as a search keys its states (node-key)."
   [x]
-  (cond (double? x) [::double (str x)]
+  (cond (instance? Long x) x
+        (double? x) [::double (str x)]
+        (number? x) [::number (str (class x)) (str x)]
         (record? x) [::record (str (type x)) (exact-key (into {} x))]
-        (map? x) (into {} (map (fn [[k v]] [(exact-key k) (exact-key v)])) x)
-        (set? x) (into #{} (map exact-key) x)
+        (map-entry? x) [::entry (exact-key (key x)) (exact-key (val x))]
+        (map? x) (if (sorted? x)
+                   [::sorted-map (mapv (fn [[k v]] [(exact-key k) (exact-key v)]) x)]
+                   (into {} (map (fn [[k v]] [(exact-key k) (exact-key v)])) x))
+        (set? x) (if (sorted? x) [::sorted-set (mapv exact-key x)] (into #{} (map exact-key) x))
         (vector? x) [::vector (mapv exact-key x)]
         (seq? x) [(if (list? x) ::list ::seq) (mapv exact-key x)]
         :else x))
 
-(defn- node-key
-  "The key node [s v st] is told apart by."
+(defn- plain?
+  "Is x a value = tells apart wherever code can: nil, a boolean, a long, a string, a
+  keyword, a symbol or a char, or a vector, hash map or hash set of them?  A state that is
+  one is its own key, with no walk to build another; the walk here stops at the first part
+  that is not."
+  [x]
+  (cond (or (nil? x) (boolean? x) (instance? Long x) (string? x) (keyword? x) (symbol? x) (char? x)) true
+        (map-entry? x) false
+        (vector? x) (every? plain? x)
+        (record? x) false
+        (map? x) (and (not (sorted? x)) (every? (fn [[k v]] (and (plain? k) (plain? v))) x))
+        (set? x) (and (not (sorted? x)) (every? plain? x))
+        :else false))
+
+(defrecord ^:private Exact [k])
+
+(defn state-key
+  "The key a search tells value x apart by: x itself when = tells it apart as code can
+  (plain?), else its exact-key, held in a record a plain value never is, so the two never
+  meet.  = took a list for the vector seen first and never explored it, and a search
+  could say a law holds that a step from the list breaks (writ-c7d.128); a NaN for no
+  value seen before, so a search from one ran on to its budget."
+  [x]
+  (if (plain? x) x (->Exact (exact-key x))))
+
+(defn node-key
+  "The key node [s v st] is told apart by, key the fn of v the search keys values by."
   [key [s v st]]
-  [s (key v) st])
+  [s (state-key (key v)) st])
 
 (defn path-to
   "The positions of the run to the node keyed k, from parents ({k [prev-k ps]}): the start's
@@ -359,10 +365,7 @@
   reported: the caller reads deadlocks off the graph."
   [{:keys [entry x starts init-st bad?] :as opts}]
   (let [starts (or starts [[entry x]])
-        ;; a start that holds a NaN keys its states nan-free, a NaN the same as a NaN; the
-        ;; walk costs a search of NaN-free states nothing
-        key (cond->> (or (:key opts) identity)
-              (some (comp holds-nan? second) starts) (comp nan-free))
+        key (or (:key opts) identity)
         ctx (assoc opts :key key :cap (or (:max-states opts) max-states))
         roots (for [[s x] starts
                     :let [ps [(if-let [f (:start-position opts)] (f s x) {:kind :step :step s :v x})]

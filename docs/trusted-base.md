@@ -1250,12 +1250,7 @@ entry, and `:require` is judged on writ's status alone. What a
   deadlock law went from 72 to 262 seconds before this), and a vector
   apart from a list or a seq, a record from a map, -0.0 from 0.0, which
   = takes for one value though a step may tell them apart, so a search
-  was reused for a start it was not made from. The dedupe of states
-  inside a search still compares by = (writ-c7d.128). `state-search/nan-free`,
-  the key of every state of a search from a start that holds a NaN, is
-  one pass that rebuilds only the parts holding one, where a walk of the
-  whole state took lock's search five times as long; it keys a state as
-  before. Drawing none would lose
+  was reused for a start it was not made from. Drawing none would lose
   action-concurrent-transitions' deadlock, which a fourth machine makes
   (its halt reads every machine). The
   key is most often `:writ.spec/other`, else a keyword, a string or an
@@ -1283,11 +1278,28 @@ entry, and `:require` is judged on writ's status alone. What a
   left as it is, and refused. So a frame over a map the step builds from
   a literal (signup's session) is checked as before, and one over an open
   record, where `=` is false at a NaN, is refused as before. A search over a behaviour's states
-  (`writ.spec.state-search`, `writ.spec.model-search/state-key`) tells a
-  state apart with each NaN in it as one key (`state-search/nan-free`):
-  a state rebuilt with a NaN in it was never the one already seen, so a
-  search from such a state ran to its budget. Which states are reached
-  and in what order is otherwise as before. A refinement's generator is built with the
+  (`writ.spec.state-search`, `writ.spec.model-search/state-key`) tells
+  states apart as code can, not by = (writ-c7d.128). = takes a vector
+  for a list, a sorted map for a hash map, 1 for 1N and -0.0 for 0.0, and
+  a step may tell each pair apart (`conj`, `sorted?`, `class`, `str`): a
+  state reached second in the other form was taken for the first and
+  never explored, so a search could say an invariant holds that a step
+  from it breaks (`conj-end-spec`: `conj` onto a list puts 2 first). And
+  = takes a NaN for no value seen before, so a search from a state
+  holding one ran to its budget. `state-search/state-key` keys a state
+  by itself when it is plain (nil, booleans, longs, strings, keywords,
+  symbols, chars, and vectors, hash maps and hash sets of them, where =
+  is exact), found by a walk that stops at the first other part, else by
+  its `exact-key` (each kind tagged, a double by its printed form, so a
+  NaN is the same as a NaN), held in a record no plain value is, so the
+  two never meet. `model-search/state-key` keys a number by its class and
+  printed form, so -0.0 is not 0.0, and a list apart from another seq.
+  The liveness graphs (`liveness/state-graph`, `model-graph`) take a
+  state's value as its node, looked up by =: a graph where two states the
+  search told apart are one value is not searched (the property is
+  open), as the moves of one would stand for both; and each node is made
+  once, so a node holding a NaN, = only to itself, is found again (before,
+  a move's target was a new vector, and its moves were never found). A refinement's generator is built with the
   spec's types, apart from a law's draws, so the key is put in after the
   value is drawn, and only where the refinement's predicate still holds of
   it: with the key at the refinement's own record, else only deeper (a

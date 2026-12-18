@@ -191,6 +191,10 @@
         par (if vars? [s x vs par] [s x nil par])
         :else (if vars? [s x vs] [s x])))
 
+(def ^:private merged-why
+  (str "two states the search tells apart are one value to = (a vector and a list, 0.0 and "
+       "-0.0), and the graph's nodes are values: the property is not searched"))
+
 (defn- with-vars-at
   "Positions ps, each with the vars vs on it by name, as a trace's states carry them."
   [ps vs]
@@ -211,18 +215,28 @@
     (if (instance? Throwable vs0)
       {:open (ex-message vs0)}
       (let [moves (fn [s v] (ms/moves-of m refs depth s v))
+            kf (fn [[y vs par]] (cond-> [(ms/state-key y) (ms/state-key vs)] par (conj (ms/state-key par))))
             r (ss/search {:entry (:entry m) :x [x vs0] :moves moves :wait? (constantly false)
-                          :key (fn [[y vs par]] (cond-> [(ms/state-key y) (ms/state-key vs)] par (conj (ms/state-key par))))
-                          :graph? true :all-moves? true :max-states max-states})
+                          :key kf :graph? true :all-moves? true :max-states max-states})
             {:keys [order nodes] mvs :moves} (:graph r)
-            node (fn [[s [y vs par]]] (state-node vars? s y vs par))
+            ;; each state's node made once, and a move's target the node of the state it
+            ;; reaches: a node is looked up by =, and a node holding a NaN is = only to itself
+            node-of (into {} (for [[k [s [y vs par]]] nodes] [k (state-node vars? s y vs par)]))
+            node (fn [[s [y vs par] :as n]] (or (get node-of (ss/node-key kf [s (second n) nil])) (state-node vars? s y vs par)))
             start-ps (with-vars-at [{:kind :step :step (:entry m) :v x}] vs0)]
-        (if (and (= :open (:verdict r)) (not (:cap r)))
+        (cond
+          (and (= :open (:verdict r)) (not (:cap r)))
           {:open (:why r)}
-          (cond-> {:init (state-node vars? (:entry m) x vs0 nil)
-                   :order (mapv (comp node nodes) order)
+          ;; a node is its value: two states = takes for one, that the search told apart, would
+          ;; be one node with the moves of the first, so neither a lasso found nor one missed
+          ;; could be trusted (writ-c7d.128)
+          (not (apply distinct? nil (map node-of order)))
+          {:open merged-why}
+          :else
+          (cond-> {:init (node-of (first order))
+                   :order (mapv node-of order)
                    :succ (into {} (for [k order :let [mv (get mvs k) n (get nodes k)]]
-                                    [(node n) (if (= :stuck mv)
+                                    [(node-of k) (if (= :stuck mv)
                                                 []
                                                 (mapv (fn [{:keys [ps to]}]
                                                         (move-node (first n) {:ps ps :to (node to)}))
@@ -255,24 +269,27 @@
   a spec with vars, the vars in each node and on each position: {:order [node ..] :succ
   {node [{:to :label :ps}]} :node (fn [id] node) :at (fn [id] position)}, :at the
   position of entering state id.  States the model check tells apart that = does not
-  are one node, as a search of its own has them: the first one reached."
+  are one node, the first one reached, and :merged? says so.  Each state's node is made
+  once, so a node holding a NaN, = only to itself, is found again."
   [g roots]
   (let [vars? (seq (:vars g))
         st (:states g)
-        node (fn [{:keys [step value vars par]}] (state-node vars? step value vars par))
+        ;; each state's node made once: a node is looked up by =, and one holding a NaN is =
+        ;; only to itself
+        node-at (memoize (fn [i] (let [{:keys [step value vars par]} (nth st i)] (state-node vars? step value vars par))))
         on (fn [ps {:keys [vars]}] (if vars? (with-vars-at ps vars) ps))
         ids (reached-ids g roots)
-        first-of (reduce (fn [m i] (let [n (node (nth st i))] (if (contains? m n) m (assoc m n i)))) {} ids)
+        first-of (reduce (fn [m i] (let [n (node-at i)] (if (contains? m n) m (assoc m n i)))) {} ids)
         moves (fn [i] (let [mv (nth (:moves g) i)]
                         (if (= :stuck mv)
                           []
                           (mapv (fn [{:keys [to ps]}]
-                                  (let [w (nth st to)]
-                                    (move-node (:step (nth st i)) {:ps (on ps w) :to (node w)})))
+                                  (move-node (:step (nth st i)) {:ps (on ps (nth st to)) :to (node-at to)}))
                                 mv))))]
-    {:order (vec (distinct (map #(node (nth st %)) ids)))
+    {:order (vec (distinct (map node-at ids)))
      :succ (into {} (for [[n i] first-of :when (some? (nth (:moves g) i))] [n (moves i)]))
-     :node #(node (nth st %))
+     :node node-at
+     :merged? (< (count first-of) (count ids))
      :at (fn [i] (let [{:keys [step value] :as w} (nth st i)]
                    (first (on [(if (keyword? step) {:kind :end :out step :v value} {:kind :step :step step :v value})] w))))}))
 
@@ -290,9 +307,10 @@
       (when (and complete? (:moves g) (same-code? e g depth fs))
         (let [k (ms/state-key x)]
           (when-let [root (first (filter #(= k (ms/state-key (:value (nth (:states g) %)))) (:init g)))]
-            (let [{:keys [order succ node at]} (model-graph g [root])]
-              {:init (node root) :order order :succ succ
-               :start-ps [(assoc (at root) :v x)] :shared :model-check})))))))
+            (let [{:keys [order succ node at merged?]} (model-graph g [root])]
+              (when-not merged?
+               {:init (node root) :order order :succ succ
+                :start-ps [(assoc (at root) :v x)] :shared :model-check}))))))))
 
 (defn state-graph
   "Every state a behaviour of spec-ns's graph reaches from x, each step in fs (name ->
