@@ -1158,7 +1158,7 @@ entry, and `:require` is judged on writ's status alone. What a
   order, and a set with any other vals is `none`.
 - **for, mapcat, zipmap of a seq and its image (writ-c7d.43, writ-c7d.56):**
   `for` is rewritten before expansion into the `map`, `filter` and `mapcat`
-  calls of the same lazy seq (`translate/rewrite-for`): an element runs its
+  calls of the same lazy seq (`writ.lean.clj-model.comprehension`): an element runs its
   modifiers in source order (`:let` binds, `:when` skips it), the innermost
   group yields the body, an outer group concatenates the inner group's seq for
   each element, as Jolt's `for` does (its innermost group with no modifiers

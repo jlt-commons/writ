@@ -96,6 +96,8 @@
    :sha256 "89609d9a38197a45cbb1b95fb73f9ead9fbd265592f52a8239670bbb6bc6e33d"}
   {:path "src/writ/lean/clj_model/colls.clj"
    :sha256 "4672c71f0cd9bd70749ef03cf62f9be4c3610aa1f2d5197d51912db1477fdcf2"}
+  {:path "src/writ/lean/clj_model/comprehension.clj"
+   :sha256 "9b90321d48c348f1a37d5e1f8d78f8c892782a615c11464de4eeed31697a1030"}
   {:path "src/writ/lean/clj_model/laws.clj"
    :sha256 "8004a89a5f1f52439e9a6afe61a6f79170ea50aab7686b896c8cfe563bf02ede"}
   {:path "src/writ/lean/clj_model/literal.clj"
@@ -105,7 +107,7 @@
   {:path "src/writ/lean/clj_model/throws.clj"
    :sha256 "bf0721b18c6aeda39bdefb7238ef58b747dc650736e900eb0dd066b03d368244"}
   {:path "src/writ/lean/clj_model/translate.clj"
-   :sha256 "01488f70e5dd1e3e990f0e024854a13c4fe8e1fc173dbdff02adfbd67d42be0e"}
+   :sha256 "c5d0dd43f98ab15f610f2d6318f99e6fcecd7b452fdf11765d6a655d10649c50"}
   {:path "src/writ/lean/clj_model/truthy.clj"
    :sha256 "7effe9e0d50fab37f8f5917be4c442f0ff09deb080b840f4945f420a459b0b9b"}
   {:path "src/writ/lean/reachable.clj"

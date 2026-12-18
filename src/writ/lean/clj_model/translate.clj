@@ -62,6 +62,7 @@
   (:require [clojure.string :as str]
             [clojure.walk]
             [writ.lean.clj-model :as m]
+            [writ.lean.clj-model.comprehension :as comprehension]
             [writ.lean.clj-model.literal :as lit]
             [writ.lean.clj-model.truthy :as truthy]))
 
@@ -910,49 +911,6 @@
                     :else (refuse! :higher-order form "into with a transducer other than map/filter/remove/keep"))))]
     (list head to (as-seq xf from))))
 
-;; ── for ─────────────────────────────────────────────────────────────────────────────────
-;; `for` is rewritten, before expansion, into the map/filter/mapcat calls of the same lazy
-;; seq: a group's element runs its modifiers in source order (:let binds, :when skips it),
-;; the innermost group yields its body's value, an outer group concatenates the inner group's
-;; seq for each element, as Jolt's expansion does (its innermost group with no modifiers is
-;; that map call itself). `:while` ends a group early, which no op here does: refused.
-
-(defn- for-groups
-  "The binding groups [pattern coll [[k v] …]] of `for`'s binding vector `bvec`."
-  [form bvec]
-  (when-not (and (vector? bvec) (seq bvec) (even? (count bvec))) (refuse! :unmodelled-form form))
-  (reduce (fn [gs [k v]]
-            (cond (not (keyword? k)) (conj gs [k v []])
-                  (empty? gs) (refuse! :unmodelled-form form)
-                  (#{:let :when} k) (update-in gs [(dec (count gs)) 2] conj [k v])
-                  :else (refuse! :unmodelled-form form (str "a for modifier the model does not cover: " k))))
-          [] (partition 2 bvec)))
-
-(defn- for-chain
-  "An element's modifiers `mods` in source order around `yield`; a skipped element is ()."
-  [mods yield]
-  (reduce (fn [inner [k v]] (if (= :let k) (list 'clojure.core/let v inner) (list 'if v inner '(quote ()))))
-          yield (reverse mods)))
-
-(defn- for-inner
-  "The innermost group's seq: its body over the elements its modifiers keep."
-  [[pat coll mods] body]
-  (let [f (fn [b] (list 'clojure.core/fn [pat] b))]
-    (cond (empty? mods) (list 'clojure.core/map (f body) coll)
-          (every? #(= :when (first %)) mods)
-          (list 'clojure.core/map (f body) (list 'clojure.core/filter (f (list* 'clojure.core/and (map second mods))) coll))
-          :else (list 'clojure.core/mapcat (f (for-chain mods (list 'clojure.core/list body))) coll))))
-
-(defn- rewrite-for
-  "`(for [bindings] body)` → the map/filter/mapcat form of the same seq."
-  [form]
-  (when-not (= 3 (count form)) (refuse! :unmodelled-form form))
-  (let [gs (for-groups form (second form))]
-    (reduce (fn [inner [pat coll mods]]
-              (list 'clojure.core/mapcat (list 'clojure.core/fn [pat] (for-chain mods inner)) coll))
-            (for-inner (peek gs) (nth form 2))
-            (rseq (pop gs)))))
-
 ;; ── Recursion ───────────────────────────────────────────────────────────────────────────
 ;; A group's members are arities {:params [sym …] :rest sym-or-nil :body form}, plus :idx (the
 ;; member tag), :fuel (a user fuel form, or nil) and :ns (the namespace its body reads in, for
@@ -1344,7 +1302,7 @@
                 (refuse! :recursion form "recur outside a loop or a fn"))
         (letfn* letfn) (tr-letfn locals form h args)
         case (tr-case locals form args)
-        for (in-tail tail? #(tr locals (rewrite-for form)))
+        for (in-tail tail? #(tr locals (comprehension/rewrite-for form refuse!)))
         ;; not and boolean answer their argument's truthiness only
         (if-let [f (and ('#{not boolean} (core-name locals head)) (= 1 (count args))
                         (truthy/truthy-test truthy-view locals form))]
