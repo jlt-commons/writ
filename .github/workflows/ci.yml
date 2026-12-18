@@ -36,11 +36,11 @@ jobs:
       # queue every 15s, printed after the tests to see what slows a part down
       - name: Watch resources
         run: |
-          nproc; free -m
+          nproc; free -m; lscpu | grep -E "Model name|Thread|Core|Socket|MHz"
           cat > "$RUNNER_TEMP/jolt-timed" <<'SH'
           #!/bin/sh
           t=$(echo "$@" | sed 's/.*--run //')
-          exec /usr/bin/time -a -o "$RUNNER_TEMP/tasks.log" -f "%M KB %e s %P cpu  $t" jolt "$@"
+          exec /usr/bin/time -a -o "$RUNNER_TEMP/tasks.log" -f "%M KB %e s %P cpu %U user %S sys  $t" jolt "$@"
           SH
           chmod +x "$RUNNER_TEMP/jolt-timed"
           nohup vmstat -t -S M 15 > "$RUNNER_TEMP/vmstat.log" 2>&1 &
