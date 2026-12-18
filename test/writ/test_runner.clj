@@ -30,7 +30,7 @@
   "How many processes a slow namespace is split over."
   '{writ.starved-test 4, writ.prove-test 3, writ.proof-test 2, writ.spec-test 2, writ.graph-test 2
     writ.lean.clj-model-laws-test 4, writ.lean.clj-model-rec-test 2
-    writ.behaviour-env-test 2, writ.behaviour-invariant-test 2})
+    writ.behaviour-env-test 2, writ.behaviour-invariant-test 2, writ.ewd840-every-n-test 3})
 
 (def ^:private seconds
   "A task's time on a CI runner (from a CI run, four tasks at a time, each part's times scaled
@@ -42,7 +42,7 @@
     writ.synthesis-test 750, writ.lean.clj-model-seq-conj-test 710, writ.action-vars-test 710,
     writ.lean.clj-model-values-test 630, writ.event-vars-test 600,
     writ.lean.clj-model-literal-maps-test 590, writ.quint-sweep-test 560,
-    writ.quint-temporal-test 520, writ.ewd840-every-n-test 510, writ.bundle-laws-test 490,
+    writ.quint-temporal-test 520, writ.ewd840-every-n-test 1620, writ.bundle-laws-test 490,
     writ.vacuous-obligation-test 450, writ.quint-conformance-test 440, writ.model-check-test 410,
     writ.action-live-test 410, writ.quint-action-props-test 360, writ.behaviour-routing-test 360,
     writ.action-props-test 350, writ.prove-closed-records-test 350, writ.order-test 330,
