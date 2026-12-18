@@ -118,6 +118,29 @@
   [ex]
   (boolean (::budget (ex-data ex))))
 
+(defn exact-key
+  "x as a key that two values share only when code cannot tell them apart: = takes a
+  vector, a list and a seq of the same elements to be one value, a sorted map to be a hash
+  map of its entries, 1 to be 1N, and -0.0 to be 0.0, and code may tell each pair apart
+  (`conj`, `sorted?`, `class`, `str`); and takes a NaN to be unequal to itself, so a value
+  holding one is never found again.  Here a NaN is the same as a NaN, the rest kept apart.
+  Each kind is tagged with a vector a vector's own key never is, so no two kinds share a
+  key.  A cache of searches by their start keys by it (writ.spec.behaviour-run,
+  writ.spec.liveness), as a search keys its states (node-key)."
+  [x]
+  (cond (instance? Long x) x
+        (double? x) [::double (str x)]
+        (number? x) [::number (str (class x)) (str x)]
+        (record? x) [::record (str (type x)) (exact-key (into {} x))]
+        (map-entry? x) [::entry (exact-key (key x)) (exact-key (val x))]
+        (map? x) (if (sorted? x)
+                   [::sorted-map (mapv (fn [[k v]] [(exact-key k) (exact-key v)]) x)]
+                   (into {} (map (fn [[k v]] [(exact-key k) (exact-key v)])) x))
+        (set? x) (if (sorted? x) [::sorted-set (mapv exact-key x)] (into #{} (map exact-key) x))
+        (vector? x) [::vector (mapv exact-key x)]
+        (seq? x) [(if (list? x) ::list ::seq) (mapv exact-key x)]
+        :else x))
+
 (defn- nan? [x] (and (number? x) (not= x x)))
 
 (defn- holds-nan? [x] (boolean (some nan? (tree-seq coll? seq x))))
@@ -144,26 +167,91 @@
   [x]
   (nan-free* x))
 
-(defn exact-key
-  "x as a key that two values share only when code cannot tell them apart: = takes a
-  vector, a list and a seq of the same elements to be one value, a record to be a map of
-  its entries, and -0.0 to be 0.0, and code may tell each pair apart (`conj`, `record?`,
-  `str`); and takes a NaN to be unequal to itself, so a value holding one is never found
-  again.  Here a NaN is the same as a NaN, the rest kept apart.  A cache of searches by
-  their start keys by it (writ.spec.behaviour-run, writ.spec.liveness)."
-  [x]
-  (cond (double? x) [::double (str x)]
-        (record? x) [::record (str (type x)) (exact-key (into {} x))]
-        (map? x) (into {} (map (fn [[k v]] [(exact-key k) (exact-key v)])) x)
-        (set? x) (into #{} (map exact-key) x)
-        (vector? x) [::vector (mapv exact-key x)]
-        (seq? x) [(if (list? x) ::list ::seq) (mapv exact-key x)]
-        :else x))
+(declare exact=)
+
+(defn- exact-items=
+  "Are seqs xs and ys of one length, their items exact= in turn?"
+  [xs ys]
+  (loop [a (seq xs) b (seq ys)]
+    (cond (and (nil? a) (nil? b)) true
+          (or (nil? a) (nil? b)) false
+          (exact= (first a) (first b)) (recur (next a) (next b))
+          :else false)))
+
+(defn- exact-number= [x y]
+  (cond (instance? Long x) (and (instance? Long y) (= x y))
+        (double? x) (and (double? y) (= (str x) (str y)))
+        :else (and (number? y) (= (class x) (class y)) (= x y))))
+
+(defn- exact-map=
+  "Hash maps x and y: each entry of x is in y, its key and value exact= to y's."
+  [x y]
+  (and (= (count x) (count y))
+       (reduce-kv (fn [_ k v] (let [e (find y k)]
+                                (if (and e (exact= k (key e)) (exact= v (val e))) true (reduced false))))
+                  true x)))
+
+(defn- exact-set=
+  "Hash sets x and y: each item of x is in y, exact= to y's."
+  [x y]
+  (and (= (count x) (count y))
+       (every? (fn [e] (let [e' (get y e ::none)] (and (not= ::none e') (exact= e e')))) x)))
+
+(defn- exact-map-kind=
+  "Maps (a record, sorted or hash) x and y."
+  [x y]
+  (cond (record? x) (and (record? y) (= (type x) (type y)) (exact-map= (into {} x) (into {} y)))
+        (record? y) false
+        (sorted? x) (and (sorted? y) (exact-items= (mapcat identity x) (mapcat identity y)))
+        :else (and (not (sorted? y)) (exact-map= x y))))
+
+(defn- exact-coll= [x y]
+  (cond (map-entry? x) (and (map-entry? y) (exact-items= x y))
+        (map? x) (and (map? y) (exact-map-kind= x y))
+        (set? x) (and (set? y) (= (sorted? x) (sorted? y))
+                      (if (sorted? x) (exact-items= x y) (exact-set= x y)))
+        (vector? x) (and (vector? y) (not (map-entry? y)) (= (count x) (count y)) (exact-items= x y))
+        :else (and (seq? y) (= (list? x) (list? y)) (exact-items= x y))))
+
+(defn exact=
+  "Can no code tell x and y apart?  = without what = merges: a vector and a list or seq,
+  a list and another seq, a sorted collection and a hash one, a record and a map, -0.0
+  and 0.0, 1 and 1N.  A part both share is the same at once, so two states built from one
+  are compared only where they differ."
+  [x y]
+  (or (identical? x y)
+      (cond (number? x) (exact-number= x y)
+            (or (coll? x) (seq? x)) (exact-coll= x y)
+            :else (and (= x y) (= (class x) (class y))))))
+
+(defrecord ^:private Exact [k])
 
 (defn- node-key
-  "The key node [s v st] is told apart by."
+  "The key node [s v st] is told apart by when no node seen so far is = to it."
   [key [s v st]]
   [s (key v) st])
+
+(defn- resolved
+  "[k found'] for node n: its key among the nodes (by key) seen and found this step
+  (found, by =-key), = and exact= to the one of them it meets, else n's own.  States are
+  met by =, then checked: = takes a list for the vector seen first, and a search never
+  explored it, so it could say a law holds that a step from the list breaks
+  (writ-c7d.128).  A state = to one seen but told apart from it is keyed by its exact-key,
+  in a record no value of a spec is.  A state seen for the first time costs no more than
+  it did; one seen again, one comparison more."
+  [key nodes found [s v st :as n]]
+  (let [k (node-key key n)]
+    (if-let [[_ v' st'] (or (get nodes k) (get found k))]
+      (if (and (exact= (key v) (key v')) (= st st'))
+        [k found]
+        [[s (->Exact (exact-key (key v))) st] found])
+      [k (assoc found k n)])))
+
+(defn key-in
+  "The key of node [s v st] in a search's graph g (its :nodes), key the search's :key:
+  the key a search gave it, if it reached it."
+  [g key n]
+  (first (resolved key (:nodes g) {} n)))
 
 (defn path-to
   "The positions of the run to the node keyed k, from parents ({k [prev-k ps]}): the start's
@@ -266,18 +354,21 @@
       {:result (violated ctx sch k bad)}
       (let [nodes (for [[ps to st'] steps :when to] [(conj (vec to) st') ps])
             kept (filter #(kept? ctx (first %)) nodes)
+            ;; [key node move] of each, keyed as found here and before
+            keyed (first (reduce (fn [[acc found] [n ps]]
+                                   (let [[nk found] (resolved key (:nodes sch) found n)]
+                                     [(conj acc [nk n ps]) found]))
+                                 [[] {}] kept))
             ;; the first move to reach each node, as `fresh` keeps it
-            via (reduce (fn [m [n ps]] (let [nk (node-key key n)] (if (contains? m nk) m (assoc m nk ps))))
-                        {} kept)
+            via (reduce (fn [m [nk _ ps]] (if (contains? m nk) m (assoc m nk ps))) {} keyed)
             ;; [key node] of each node first reached here, once each, in the order of the
             ;; moves: an array map turns into a hash map past 8 entries, which queued them
             ;; in its keys' hash order, so which shortest run was found hung on the hashes
-            fresh (first (reduce (fn [[acc ks] [n]]
-                                   (let [nk (node-key key n)]
-                                     (if (or (contains? ks nk) (contains? (:parents sch) nk))
-                                       [acc ks]
-                                       [(conj acc [nk n]) (conj ks nk)])))
-                                 [[] #{}] kept))]
+            fresh (first (reduce (fn [[acc ks] [nk n]]
+                                   (if (or (contains? ks nk) (contains? (:parents sch) nk))
+                                     [acc ks]
+                                     [(conj acc [nk n]) (conj ks nk)]))
+                                 [[] #{}] keyed))]
         (-> (counted ctx sch k nodes kept)
             (enqueued ctx k d fresh via)
             (assoc-in [:succs k] via)
@@ -369,7 +460,7 @@
                           st (reduce #(adv ctx %1 %2) init-st ps)]]
                 [[s x st] ps])
         kept (filter #(kept? ctx (first %)) roots)
-        ks (mapv #(node-key key (first %)) kept)
+        ks (first (reduce (fn [[acc found] [n]] (let [[k found] (resolved key {} found n)] [(conj acc k) found])) [[] {}] kept))
         sch {:todo (into clojure.lang.PersistentQueue/EMPTY (distinct ks))
              :parents (into {} (for [k ks] [k nil]))
              :nodes (into {} (map (fn [k [n]] [k n]) ks kept))
