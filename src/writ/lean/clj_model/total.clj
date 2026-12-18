@@ -1,0 +1,853 @@
+(ns writ.lean.clj-model.total
+  "A conformance goal proved by following the model's term, deciding each condition where it
+   can and splitting only where it cannot (writ-c7d.131).
+
+   The default script (writ.lean.clj-model.proof) simps the whole model, then splits every
+   `if` of the whole goal and runs simp_all on each branch: each split copies the goal with
+   every other branch in it, and an every? over a list whose element function simp cannot
+   settle under its binder leaves `if List.all xs (isSome ∘ f) then … else CljM.allLx …`
+   (writ.lean.clj-model.lists, `CljM.allL_split`), whose else branch is argued element by
+   element (clj_model_pointwise) only to be refuted. Over ewd840-n's next-state checks that
+   ran out of the 10M heartbeat budget.
+
+   `clj_model_total` instead walks the goal's term from the top, keeping each subgoal to the
+   part still to be argued:
+   - a goal is `P t = true` for P one of `Option.isSome`, the truthiness of an optional answer
+     (`truthy (getD t vnil)`, what every? reads of an element's answer), `CljM.truthy`, or a
+     Bool itself;
+   - `Option.bind (some v) f` is `f v` (definitionally), a bind of a bind is reassociated, and
+     a bind of an `if` is pushed into its branches (`CljM.ans_bind_cond`, `ans_bind_ite`);
+   - an `if` (`Bool.rec` on a Bool, `ite` on a Prop) is decided when its condition can be
+     shown either way without a split (`ans_cond_true`, `ans_ite_pos`, …); else it is split
+     (`ans_cond`, `ans_ite`) and each branch carries its condition as a hypothesis;
+   - `List.all l p = true` (every?) is argued element by element through l's shape: a range
+     from 0 by 1 at each index below its length (`CljM.all_range0_of`), a map, set, append or
+     cons into its parts, anything else at every value of its type (`CljM.all_of_forall`);
+   - an op applied to values is computed by simp with `clj_model` on that subterm alone, and
+     the goal rewritten by the equation (`CljM.ans_congr`); an op simp has no lemma for (its
+     constructor lemmas split on an argument that is not a constructor yet, as `nth` of a
+     list parameter's vector) is unfolded and its match on the constructor argument reduced,
+     which changes the goal only up to definitional equality;
+   - a branch that cannot answer (`none`) is refuted by omega from the conditions on its path.
+   A goal of none of these shapes, or a condition nothing above decides, fails the tactic, and
+   the caller falls back to the script.
+
+   Every lemma is a kernel theorem proved here (writ.lean.core/theorem: no axiom, no sorry, no
+   native_decide); the tactic only chooses which to apply, and the kernel checks the proof term
+   it builds against the conformance statement like any other."
+  (:require [writ.lean.clj-model :as m]
+            [writ.lean.config :as config]
+            [writ.lean.clj-model.lists :as lists]
+            [writ.lean.core :as a]
+            [writ.lean.env :as env]
+            [writ.lean.expr :as e]
+            [writ.lean.level :as lvl]
+            [writ.lean.name :as name]
+            [writ.lean.reduce :as r]
+            [writ.lean.state :as state]
+            [writ.lean.tactic.proof :as tp]
+            [writ.kernel.budget :as kb]))
+
+;; ── The lemmas ──────────────────────────────────────────────────────────────────────────
+
+(defn- thm [nm params stmt tactics]
+  (list* 'writ.lean.core/theorem nm params stmt tactics))
+
+(def ^:private P-of
+  "P applied to x, `P x = true`."
+  (fn [P x] (list '= 'Bool (list P x) 'true)))
+
+(def lemma-forms
+  "The lemmas `clj_model_total` applies, in dependency order. None is a simp lemma."
+  (lists/at-syms
+   [;; an `if` on a Bool: both branches, or the one its condition picks
+    (thm 'CljM.ans_cond '[α :- Type, P :- (=> α Bool), a :- α, b :- α, c :- Bool,
+                          ha :- (=> (= Bool c false) (= Bool (P a) true)),
+                          hb :- (=> (= Bool c true) (= Bool (P b) true))]
+         (P-of 'P '(AT-Bool.rec (fn [_ :- Bool] α) a b c))
+         '[(cases c) (exact (ha rfl)) (exact (hb rfl))])
+    (thm 'CljM.ans_cond_true '[α :- Type, P :- (=> α Bool), a :- α, b :- α, c :- Bool,
+                               hc :- (= Bool c true), hb :- (= Bool (P b) true)]
+         (P-of 'P '(AT-Bool.rec (fn [_ :- Bool] α) a b c))
+         '[(rw [hc]) (exact hb)])
+    (thm 'CljM.ans_cond_false '[α :- Type, P :- (=> α Bool), a :- α, b :- α, c :- Bool,
+                                hc :- (= Bool c false), ha :- (= Bool (P a) true)]
+         (P-of 'P '(AT-Bool.rec (fn [_ :- Bool] α) a b c))
+         '[(rw [hc]) (exact ha)])
+    ;; an `if` on a Prop
+    (thm 'CljM.ans_ite '[α :- Type, P :- (=> α Bool), p :- Prop, inst :- (Decidable p), a :- α, b :- α,
+                         ha :- (=> p (= Bool (P a) true)), hb :- (=> (Not p) (= Bool (P b) true))]
+         (P-of 'P '(AT-ite α p inst a b))
+         '[(split_ifs) (exact (ha h)) (exact (hb h))])
+    (thm 'CljM.ans_ite_pos '[α :- Type, P :- (=> α Bool), p :- Prop, inst :- (Decidable p), a :- α, b :- α,
+                             hp :- p, ha :- (= Bool (P a) true)]
+         (P-of 'P '(AT-ite α p inst a b))
+         '[(split_ifs) (exact ha) (exact (absurd hp h))])
+    (thm 'CljM.ans_ite_neg '[α :- Type, P :- (=> α Bool), p :- Prop, inst :- (Decidable p), a :- α, b :- α,
+                             hp :- (Not p), hb :- (= Bool (P b) true)]
+         (P-of 'P '(AT-ite α p inst a b))
+         '[(split_ifs) (exact (absurd h hp)) (exact hb)])
+    ;; a subterm replaced by what it equals
+    (thm 'CljM.ans_congr '[α :- Type, P :- (=> α Bool), t :- α, u :- α, h :- (= α t u), g :- (= Bool (P u) true)]
+         (P-of 'P 't)
+         '[(rw [h]) (exact g)])
+    ;; an op applied to an `if`: the `if` of the op applied to each branch
+    (thm 'CljM.ans_app_cond '[α :- Type, β :- Type, P :- (=> β Bool), f :- (=> α β), a :- α, b :- α, c :- Bool,
+                              h :- (= Bool (P (AT-Bool.rec (fn [_ :- Bool] β) (f a) (f b) c)) true)]
+         (P-of 'P '(f (AT-Bool.rec (fn [_ :- Bool] α) a b c)))
+         '[(cases c) (exact h) (exact h)])
+    ;; a term over an optional value (a list element by index): each case of the value
+    (thm 'CljM.ans_opt '[α :- Type, β :- Type, P :- (=> β Bool), F :- (=> (Option α) β), o :- (Option α),
+                         h1 :- (=> (= (Option α) o (AT-Option.none α)) (= Bool (P (F (AT-Option.none α))) true)),
+                         h2 :- (forall [x :- α] (=> (= (Option α) o (AT-Option.some α x)) (= Bool (P (F (AT-Option.some α x))) true)))]
+         (P-of 'P '(F o))
+         '[(cases o) (exact (h1 rfl)) (rename_i x) (exact (h2 x rfl))])
+    ;; every? over a list each of whose elements answers: the truthiness of each answer
+    (thm 'CljM.ans_bind_allL '[α :- Type, β :- Type, P :- (=> (Option β) Bool), f :- (=> α (Option CljM.V)),
+                               xs :- (List α), g :- (=> Bool (Option β)),
+                               h :- (= Bool (List.all xs (fn [x :- α] (Option.isSome (f x)))) true),
+                               k :- (= Bool (P (g (List.all xs (fn [x :- α] (CljM.truthy (Option.getD (f x) CljM.V.vnil)))))) true)]
+         (P-of 'P '(Option.bind (CljM.allL f xs) g))
+         '[(rw [(CljM.allL_total α f xs h)]) (exact k)])
+    ;; binds: reassociated, and pushed into an `if`
+    (thm 'CljM.ans_bind_assoc '[α :- Type, β :- Type, γ :- Type, P :- (=> (Option γ) Bool), m :- (Option α),
+                                g :- (=> α (Option β)), f :- (=> β (Option γ)),
+                                h :- (= Bool (P (Option.bind m (fn [x :- α] (Option.bind (g x) f)))) true)]
+         (P-of 'P '(Option.bind (Option.bind m g) f))
+         '[(rw [Option.bind_assoc]) (exact h)])
+    (thm 'CljM.ans_bind_cond '[α :- Type, β :- Type, P :- (=> (Option β) Bool), a :- (Option α), b :- (Option α),
+                               c :- Bool, f :- (=> α (Option β)),
+                               h :- (= Bool (P (AT-Bool.rec (fn [_ :- Bool] (Option β)) (Option.bind a f) (Option.bind b f) c)) true)]
+         (P-of 'P '(Option.bind (AT-Bool.rec (fn [_ :- Bool] (Option α)) a b c) f))
+         '[(cases c) (exact h) (exact h)])
+    (thm 'CljM.bind_ite '[α :- Type, β :- Type, p :- Prop, inst :- (Decidable p), a :- (Option α), b :- (Option α),
+                          f :- (=> α (Option β))]
+         '(= (Option β) (Option.bind (AT-ite (Option α) p inst a b) f) (AT-ite (Option β) p inst (Option.bind a f) (Option.bind b f)))
+         '[(split_ifs) (all_goals (try (rfl)))])
+    (thm 'CljM.ans_bind_ite '[α :- Type, β :- Type, P :- (=> (Option β) Bool), p :- Prop, inst :- (Decidable p),
+                              a :- (Option α), b :- (Option α), f :- (=> α (Option β)),
+                              h :- (= Bool (P (AT-ite (Option β) p inst (Option.bind a f) (Option.bind b f))) true)]
+         (P-of 'P '(Option.bind (AT-ite (Option α) p inst a b) f))
+         '[(rw [CljM.bind_ite]) (exact h)])
+    ;; an `and` or `or` of Clojure read as the Bools of its parts (a condition's hypothesis
+    ;; taken apart for omega)
+    (thm 'CljM.truthy_and '[c :- Bool, r :- CljM.V]
+         '(= Bool (CljM.truthy (AT-Bool.rec (fn [_ :- Bool] CljM.V) (CljM.V.vbool c) r c)) (Bool.and c (CljM.truthy r)))
+         '[(cases c) (all_goals (rfl))])
+    (thm 'CljM.truthy_or '[c :- Bool, r :- CljM.V]
+         '(= Bool (CljM.truthy (AT-Bool.rec (fn [_ :- Bool] CljM.V) r (CljM.V.vbool c) c)) (Bool.or c (CljM.truthy r)))
+         '[(cases c) (all_goals (rfl))])
+    ;; Bools
+    (thm 'CljM.bool_absurd '[Q :- Prop, x :- Bool, h1 :- (= Bool x false), h2 :- (= Bool x true)] 'Q
+         '[(rw [h1] at h2) (cases h2)])
+    (thm 'CljM.and_true_of '[x :- Bool, y :- Bool, hx :- (= Bool x true), hy :- (= Bool y true)]
+         '(= Bool (Bool.and x y) true)
+         '[(rw [hx hy]) (rfl)])
+    (thm 'CljM.or_true_left '[x :- Bool, y :- Bool, hx :- (= Bool x true)] '(= Bool (Bool.or x y) true)
+         '[(rw [hx]) (rfl)])
+    (thm 'CljM.or_true_right '[x :- Bool, y :- Bool, hy :- (= Bool y true)] '(= Bool (Bool.or x y) true)
+         '[(rw [hy]) (cases x) (all_goals (rfl))])
+    (thm 'CljM.not_true_of '[x :- Bool, hx :- (= Bool x false)] '(= Bool (Bool.not x) true)
+         '[(rw [hx]) (rfl)])
+    (thm 'CljM.decide_true_of '[p :- Prop, inst :- (Decidable p), hp :- p] '(= Bool (AT-Decidable.decide p inst) true)
+         '[(simp [hp])])
+    (thm 'CljM.decide_false_of '[p :- Prop, inst :- (Decidable p), hp :- (Not p)] '(= Bool (AT-Decidable.decide p inst) false)
+         '[(simp [hp])])
+    ;; every?: List.all through the list's shape
+    (thm 'CljM.all_range0_of '[p :- (=> Int Bool), n :- Nat,
+                               h :- (forall [k Nat] (=> (< k n) (= Bool (p (Int.ofNat k)) true)))]
+         '(= Bool (List.all (CljM.rangeL 0 1 n) p) true)
+         '[(rw [CljM.all_idx]) (intro k) (rw [CljM.oall_range0P]) (exact (h k))])
+    (thm 'CljM.all_set_of '[α :- Type, p :- (=> α Bool), l :- (List α), k :- Nat, v :- α,
+                            h :- (= Bool (List.all l p) true), hv :- (= Bool (p v) true)]
+         '(= Bool (List.all (List.set l k v) p) true)
+         '[(induction l generalizing k) (simp [List.set List.all]) (rename_i a t ih) (cases k)
+           (all_goals (simp_all [List.set List.all]))])
+    (thm 'CljM.all_map_of '[α :- Type, β :- Type, p :- (=> β Bool), g :- (=> α β), l :- (List α),
+                            h :- (= Bool (List.all l (fn [x :- α] (p (g x)))) true)]
+         '(= Bool (List.all (List.map g l) p) true)
+         '[(induction l) (simp [List.map List.all]) (rename_i a t ih) (simp_all [List.map List.all])])
+    (thm 'CljM.all_append_of '[α :- Type, p :- (=> α Bool), l :- (List α), r :- (List α),
+                               h :- (= Bool (List.all l p) true), hr :- (= Bool (List.all r p) true)]
+         '(= Bool (List.all (HAppend.hAppend l r) p) true)
+         '[(induction l) (simp_all [List.all]) (simp_all [List.all])])
+    (thm 'CljM.all_cons_of '[α :- Type, p :- (=> α Bool), a :- α, l :- (List α),
+                             ha :- (= Bool (p a) true), h :- (= Bool (List.all l p) true)]
+         '(= Bool (List.all (List.cons a l) p) true)
+         '[(simp_all [List.all])])
+    (thm 'CljM.all_nil_of '[α :- Type, p :- (=> α Bool)] '(= Bool (List.all (AT-List.nil α) p) true)
+         '[(rfl)])]))
+
+(defn- present? [n] (some? (env/lookup @state/lean-env (name/from-string (str n)))))
+
+(defn- ready?
+  "Are the model constants lemma `form` speaks of defined (writ.lean.clj-model.lists's, which
+   come with the list codecs)? Its own name and the lemmas before it aside."
+  [form]
+  (let [own (set (map second lemma-forms))]
+    (every? #(or (own %) (present? %))
+            (filter #(and (symbol? %) (.startsWith (str %) "CljM.")) (flatten (seq form))))))
+
+(defn install!
+  "Prove the lemmas not yet in the env whose constants are defined. Idempotent; a lemma waiting
+   for writ.lean.clj-model.lists's is proved on a later call."
+  []
+  (locking #'install!
+    (doseq [form lemma-forms
+            :when (and (not (present? (second form))) (ready? form))]
+      (m/eval-forms! [form])))
+  :installed)
+
+;; ── Terms ───────────────────────────────────────────────────────────────────────────────
+
+(defn- nm [s] (name/from-string s))
+(defn- const ([s] (e/const' (nm s) [])) ([s ls] (e/const' (nm s) ls)))
+(def ^:private one (lvl/succ lvl/zero))
+(def ^:private bool-ty (const "Bool"))
+(def ^:private btrue (const "Bool.true"))
+(def ^:private bfalse (const "Bool.false"))
+(def ^:private V (const "CljM.V"))
+(def ^:private vnil (const "CljM.V.vnil"))
+
+(defn- head-name [x]
+  (let [h (e/get-app-fn x)] (when (e/const? h) (name/->string (e/const-name h)))))
+
+(defn- args [x] (vec (e/get-app-args x)))
+
+(defn- eqb [a b] (e/app* (const "Eq" [one]) bool-ty a b))
+
+(defn- refl [b] (e/app* (const "Eq.refl" [one]) bool-ty b))
+
+(defn- option [t] (e/app (const "Option" [lvl/zero]) t))
+
+(defn- beta
+  "x with its head applications of lambdas reduced."
+  [x]
+  (let [[h as] (e/get-app-fn-args x)]
+    (if (and (e/lam? h) (seq as))
+      (recur (apply e/app* (e/instantiate1 (e/lam-body h) (first as)) (rest as)))
+      x)))
+
+(defn- int-lit [x]
+  (when (= "OfNat.ofNat" (head-name x))
+    (let [a (second (args x))] (when (e/lit-nat? a) (e/lit-nat-val a)))))
+
+(declare ^:dynamic *trace*)
+
+(defn- fail! [msg & [data]]
+  (when *trace* (swap! *trace* conj [:fail msg]))
+  (throw (ex-info (str "Tactic error: clj_model_total: " msg) (merge {:kind :tactic-error ::failed true} data))))
+
+;; ── Goals ───────────────────────────────────────────────────────────────────────────────
+
+(def ^:dynamic ^:private *no-split*
+  "In an attempt to decide a condition: no case split, only what follows from what is known."
+  false)
+
+(def ^:dynamic ^:private *fuel*
+  "An atom of the steps left to the tactic's whole run."
+  nil)
+
+(def max-steps
+  "The steps one `clj_model_total` may take before it gives up: each is a lemma applied, a
+   subterm simplified or a condition decided."
+  20000)
+
+(defn- step! []
+  (when *fuel*
+    (when (neg? (swap! *fuel* dec)) (fail! "out of steps"))))
+
+(defn- goal [ps gid] (tp/current-goal (assoc ps :goals [gid])))
+
+(defn- new-goal
+  "[ps id]: a new goal of type ty in gid's context."
+  [ps gid ty]
+  (tp/fresh-mvar ps ty (:lctx (goal ps gid))))
+
+(defn- close [ps gid term]
+  (tp/assign-mvar ps gid {:kind :exact :term term}))
+
+(defn- spent
+  "(f), and with a trace on, the heartbeats it spent as [:spent k n] (whether it returns or
+   throws)."
+  [k f]
+  (if-let [tr *trace*]
+    (let [hb kb/*heartbeats*
+          h0 (if hb @hb 0)]
+      (try (f) (finally (swap! tr conj [:spent k (- h0 (if hb @hb 0))]))))
+    (f)))
+
+(defn- run
+  "ps after tactic tac on goal gid alone: [ps goals-left]."
+  [ps gid tac]
+  (spent (first tac)
+         #(let [ps' (a/run-tactic (assoc ps :goals [gid]) tac)]
+            [ps' (vec (:goals ps'))])))
+
+(defn- attempt
+  "(f) or nil when it fails as a tactic does. A budget or time limit running out is not a
+   failure to try something else after: it is thrown on."
+  [f]
+  (try (f)
+       (catch clojure.lang.ExceptionInfo ex
+         (when (some config/budget-error? (take-while some? (iterate ex-cause ex)))
+           (throw ex))
+         nil)))
+
+(defn- view
+  "The goal `P t = true` as {:kind :P :ty :t :mk}: :mk builds the goal of another t. Kinds:
+   :some (`Option.isSome t`), :answer (`truthy (getD t vnil)`: an element's answer read by
+   every?), :val (`truthy t`), :bool (t itself)."
+  [ty]
+  (when (= "Eq" (head-name ty))
+    (let [[_ l r] (args ty)]
+      (when (= "Bool.true" (head-name r))
+        (let [l (beta l)]
+          (case (head-name l)
+            "Option.isSome"
+            (let [[β x] (args l) f (e/get-app-fn l)]
+              {:kind :some :ty (option β) :β β :t x :P (e/app f β)
+               :mk (fn [x'] (eqb (e/app* f β x') btrue))})
+            "CljM.truthy"
+            (let [[x] (args l)
+                  [_ o d] (when (= "Option.getD" (head-name x)) (args x))]
+              (if (and o (= "CljM.V.vnil" (head-name d)))
+                (let [getd (e/get-app-fn x)
+                      mk (fn [o'] (e/app (const "CljM.truthy") (e/app* getd V o' vnil)))]
+                  {:kind :answer :ty (option V) :β V :t o
+                   :P (e/lam "o" (option V) (mk (e/bvar 0)) :default)
+                   :mk (fn [o'] (eqb (mk o') btrue))})
+                {:kind :val :ty V :t x :P (const "CljM.truthy")
+                 :mk (fn [x'] (eqb (e/app (const "CljM.truthy") x') btrue))}))
+            {:kind :bool :ty bool-ty :t l :P (e/lam "b" bool-ty (e/bvar 0) :default)
+             :mk (fn [x'] (eqb x' btrue))}))))))
+
+(defn- hyp-of
+  "The local of gid's context whose type is ty, or nil."
+  [ps gid ty]
+  (some (fn [[id d]] (when (and (= :local (:tag d)) (= ty (:type d))) id))
+        (:lctx (goal ps gid))))
+
+(declare prove prove-false simp-e)
+
+(defn- prove-new
+  "ps with a new goal of type ty, proved, and its id: [ps id]."
+  [ps gid ty]
+  (let [[ps id] (new-goal ps gid ty)]
+    [(prove ps id) id]))
+
+(defn- refute
+  "Close gid, whose branch cannot answer, from the conditions on its path."
+  [ps gid]
+  (step!)
+  (let [lctx (:lctx (goal ps gid))
+        bools (into {} (keep (fn [[id d]]
+                               (when (and (= :local (:tag d)) (= "Eq" (head-name (:type d))))
+                                 (let [[t l r] (args (:type d))]
+                                   (when (= "Bool" (head-name t))
+                                     (case (head-name r) "Bool.true" [[l true] id] "Bool.false" [[l false] id] nil))))))
+                    lctx)
+        pair (some (fn [[[l v] id]] (when (and v (bools [l false])) [l (bools [l false]) id])) bools)]
+    (if-let [[x hf ht] pair]
+      (close ps gid (e/app* (const "CljM.bool_absurd") (:type (goal ps gid)) x (e/fvar hf) (e/fvar ht)))
+      (or (attempt #(first (run ps gid '(omega))))
+          ;; conditions that contradict each other once one is put into another (a Bool
+          ;; parameter decided, and a comparison of what it encodes): the goal's context holds
+          ;; the parameters and the path's conditions only, so this simp_all is small. Not
+          ;; while deciding a condition without a split: a refutation that fails there is the
+          ;; common case, and the split that follows carries the conditions anyway
+          (when-not *no-split*
+            (attempt #(let [[ps gs] (run ps gid '(simp_all [clj_model]))] (when (empty? gs) ps))))
+          (do (when *trace* (swap! *trace* conj [ps gid]))
+              (fail! "a branch that does not answer, and its conditions do not refute it"))))))
+
+(defn- with-hyp
+  "ps with gid proved under hypothesis h (a new local `hc`, simplified, then the goal)."
+  [ps gid]
+  (let [[ps [g]] (run ps gid '(intro hc))
+        r (attempt #(run ps g '(simp [clj_model CljM.truthy_and CljM.truthy_or] at hc)))]
+    (cond (nil? r) (prove ps g)
+          (empty? (second r)) (first r)
+          :else (prove (first r) (first (second r))))))
+
+(defn- split
+  "gid by lemma `lem` applied to `pre` and one goal per [hyp goal-type] in `branches`, each
+   proved under its hypothesis."
+  [ps gid lem pre branches]
+  (when *no-split* (fail! "a condition it cannot decide"))
+  (step!)
+  (let [[ps ids] (reduce (fn [[ps ids] [h ty]]
+                           (let [[ps id] (new-goal ps gid (e/forall' "hc" h ty :default))] [ps (conj ids id)]))
+                         [ps []] branches)
+        ps (close ps gid (apply e/app* (const lem) (concat pre (map e/mvar ids))))]
+    (reduce with-hyp ps ids)))
+
+(defn- by
+  "gid by lemma `lem` applied to `pre` and then a proof of each goal type in `tys` (a nil type
+   takes the proof given by the next of `given`)."
+  [ps gid lem pre tys]
+  (step!)
+  (let [[ps ids] (reduce (fn [[ps ids] ty] (let [[ps id] (new-goal ps gid ty)] [ps (conj ids id)])) [ps []] tys)
+        ps (close ps gid (apply e/app* (const lem) (concat pre (map e/mvar ids))))]
+    (reduce prove ps ids)))
+
+(defn- reduce-to
+  "gid closed by the goal of type ty, definitionally equal to it."
+  [ps gid ty]
+  (step!)
+  (let [[ps id] (new-goal ps gid ty)]
+    (prove (close ps gid (e/mvar id)) id)))
+
+(defn- decided
+  "[lemma proof] that Bool c is true (`:t`) or false (`:f`) without a split, or nil."
+  [ps gid c]
+  (cond
+    (= "Bool.true" (head-name c)) [:t nil]
+    (= "Bool.false" (head-name c)) [:f nil]
+    :else
+    (or (when-let [h (hyp-of ps gid (eqb c btrue))] [:t ps (e/fvar h)])
+        (when-let [h (hyp-of ps gid (eqb c bfalse))] [:f ps (e/fvar h)])
+        ;; already deciding a condition without a split: one inside it is not tried both ways
+        ;; again (that nests, each level doubling the work, on a goal that fails anyway)
+        (when-not *no-split*
+         (binding [*no-split* true]
+          (or (attempt #(let [[ps id] (prove-new ps gid (eqb c btrue))] [:t ps (e/mvar id)]))
+              (attempt #(let [[ps id] (new-goal ps gid (e/app* (const "Eq" [one]) bool-ty c bfalse))]
+                          [:f (prove-false ps id) (e/mvar id)]))))))))
+
+(defn- prove-prop
+  "Close gid, a Prop goal (an arithmetic fact), from the context."
+  [ps gid]
+  (step!)
+  ;; a hypothesis that is the fact itself: matched as it is written. The `assumption` tactic
+  ;; matches up to definitional equality, and on a fact about 2147483647 it can unfold the
+  ;; numerals' arithmetic for millions of heartbeats
+  (or (when-let [h (hyp-of ps gid (:type (goal ps gid)))] (close ps gid (e/fvar h)))
+      (attempt #(first (run ps gid '(omega))))
+      ;; simp of the fact alone (cached: it reads no hypothesis), then omega or a hypothesis
+      (when-let [[p2 pf] (simp-e ps gid (:type (goal ps gid)))]
+        (case (head-name p2)
+          "True" (close ps gid (cond->> (const "True.intro")
+                                 pf (e/app* (const "Eq.mpr" [lvl/zero]) (:type (goal ps gid)) p2 pf)))
+          "False" nil
+          (let [[ps id] (new-goal ps gid p2)
+                ps (close ps gid (if pf
+                                   (e/app* (const "Eq.mpr" [lvl/zero]) (:type (goal ps gid)) p2 pf (e/mvar id))
+                                   (e/mvar id)))]
+            (or (attempt #(first (run ps id '(omega))))
+                (when-let [h (hyp-of ps id p2)] (close ps id (e/fvar h)))))))
+      (fail! "an arithmetic fact it cannot show")))
+
+(defn- prop-decided
+  "[:t ps proof] or [:f ps proof] of Prop p (or its negation) without a split, or nil."
+  [ps gid p]
+  (or (attempt #(let [[ps id] (new-goal ps gid p)] [:t (prove-prop ps id) (e/mvar id)]))
+      (attempt #(let [[ps id] (new-goal ps gid (e/app (const "Not") p))] [:f (prove-prop ps id) (e/mvar id)]))))
+
+(def ^:dynamic ^:private *simp-cache*
+  "x -> what simp made of it, in one run of the tactic: simp with `clj_model` alone reads no
+   hypothesis, so the same x simplifies the same way on every path (it meets x again on each
+   branch of a split above it, and when a condition is tried both ways)."
+  nil)
+
+(defn- simp-e [ps gid x & [lemmas]]
+  (let [lemmas (or lemmas '[clj_model])
+        c *simp-cache*
+        hit (when c (find @c [lemmas x]))]
+    (if hit
+      (val hit)
+      (let [r (spent 'simp-e #(a/simp-expr-in-goal (assoc ps :goals [gid]) lemmas x))]
+        (when c (swap! c assoc [lemmas x] r))
+        r))))
+
+(defn- by-simp
+  "gid with its term t simplified by simp (`CljM.ans_congr`), or nil when simp leaves t."
+  [ps gid {:keys [ty P t mk]} & [lemmas]]
+  (when-let [[t2 pf] (simp-e ps gid t lemmas)]
+    (if pf
+      (by ps gid "CljM.ans_congr" [ty P t t2 pf] [(mk t2)])
+      (reduce-to ps gid (mk t2)))))
+
+(defn- every-answers?
+  "Is c `List.all l q` with q an element's answer or its truthiness: the condition
+   `CljM.allL_split` (every?, writ.lean.clj-model.lists) puts on an element function simp did
+   not settle? Its other branch (`CljM.allLx`) can only be refuted, which takes the proof
+   that c holds, so c is proved, splits and all, rather than split on."
+  [c]
+  (if (and (= "CljM.truthy" (head-name c)) (= "CljM.V.vbool" (head-name (first (args c)))))
+    (recur (first (args (first (args c)))))
+  (and (= "List.all" (head-name c))
+       (let [q (last (args c))]
+         (and (e/lam? q)
+              (let [b (e/lam-body q)]
+                (or (= "Option.isSome" (head-name b))
+                    (and (= "CljM.truthy" (head-name b)) (= "Option.getD" (head-name (first (args b))))))))))))
+
+(def ^:private walkable
+  "The heads `prove` reads, which unfolding an op must reach to be kept."
+  #{"Bool.rec" "ite" "Option.some" "Option.none" "Option.bind" "Bool.true" "Bool.false"})
+
+(defn- unfold-op
+  "t, an op of the model applied to its arguments, unfolded and its matches on constructors
+   reduced (delta, beta, iota: definitionally equal to t) until its head is one `prove` reads;
+   nil when that takes more than a few unfoldings or the head is not a `CljM.` op."
+  [ps gid t]
+  (when (some-> (head-name t) (.startsWith "CljM."))
+    (let [env (:env ps)
+          lctx (:lctx (goal ps gid))]
+      (loop [x t n 4]
+        (when (pos? n)
+          (when-let [x' (r/unfold-head-once env x lctx nil)]
+            (if (walkable (head-name x')) x' (recur x' (dec n)))))))))
+
+(defn- by-unfold
+  "gid with t unfolded (`unfold-op`), or nil."
+  [ps gid {:keys [mk]} t]
+  (when-let [t2 (unfold-op ps gid t)]
+    (reduce-to ps gid (mk t2))))
+
+(declare replace-in)
+
+(defn- find-cond
+  "The first `if` on a Bool (`Bool.rec` with a constant motive) strictly inside t, outside any
+   binder, or nil."
+  [t]
+  (letfn [(go [x top?]
+            (cond (and (not top?) (= "Bool.rec" (head-name x)) (= 4 (count (args x)))
+                       (not (e/has-loose-bvars? x))
+                       (not (e/has-loose-bvars? (e/lam-body (first (args x))))))
+                  x
+                  (e/app? x) (or (go (e/app-fn x) true) (go (e/app-arg x) false))
+                  :else nil))]
+    (go t true)))
+
+(defn- by-app-cond
+  "gid with t, a term with an `if` on a Bool inside it (the first, or x), as the `if` of t with
+   each branch in its place (`CljM.ans_app_cond`), or nil."
+  [ps gid {:keys [ty P mk]} t & [x]]
+  (when-let [x (or x (find-cond t))]
+    (let [[motive a b c] (args x)
+          α (e/lam-body motive)
+          f (e/lam "z" α (replace-in t x (e/bvar 0)) :default)]
+      (by ps gid "CljM.ans_app_cond" [α ty P f a b c]
+          [(mk (e/app* (const "Bool.rec" [one]) (e/lam "_" bool-ty ty :default)
+                       (replace-in t x a) (replace-in t x b) c))]))))
+
+(declare enum?)
+
+(defn- find-idx
+  "The first `CljM.idx` application in t outside any binder, or nil."
+  [t]
+  (cond (= "CljM.idx" (head-name t)) (when-not (e/has-loose-bvars? t) t)
+        (e/app? t) (or (find-idx (e/app-fn t)) (find-idx (e/app-arg t)))
+        :else nil))
+
+(defn- replace-in
+  "t with o replaced by x, outside any binder."
+  [t o x]
+  (cond (= t o) x
+        (e/app? t) (e/app (replace-in (e/app-fn t) o x) (replace-in (e/app-arg t) o x))
+        :else t))
+
+(defn- by-opt-split
+  "gid with t, a term over a list element by index (`CljM.idx α l k`, an optional value), as
+   each case of that value (`CljM.ans_opt`): one where it is none, under that hypothesis (from
+   which simp reads the index past the end), and one for each element; or nil."
+  [ps gid {:keys [ty P mk]} t]
+  (when-let [o (find-idx t)]
+    (when *no-split* (fail! "an element it cannot decide"))
+    (let [[α] (args o)
+          oty (option α)
+          F (e/lam "z" oty (replace-in t o (e/bvar 0)) :default)
+          none (e/app (const "Option.none" [lvl/zero]) α)
+          some-x (e/app* (const "Option.some" [lvl/zero]) α (e/bvar 1))
+          eqo (fn [rhs] (e/app* (const "Eq" [one]) oty o rhs))
+          [ps g1] (new-goal ps gid (e/forall' "hc" (eqo none) (mk (replace-in t o none)) :default))
+          [ps g2] (new-goal ps gid (e/forall' "x" α
+                                              (e/forall' "hc" (eqo (e/app* (const "Option.some" [lvl/zero]) α (e/bvar 0)))
+                                                         (mk (replace-in t o some-x)) :default)
+                                              :default))
+          ps (close ps gid (e/app* (const "CljM.ans_opt") α ty P F o (e/mvar g1) (e/mvar g2)))
+          ps (with-hyp ps g1)
+          [ps [g]] (run ps g2 '(intro x))]
+      ;; an element of a choice of literals is each literal, should the walk need which
+      (or (attempt #(with-hyp ps g))
+          (if (enum? (:env ps) α)
+            (let [[ps gs] (run ps g '(cases x))] (reduce with-hyp ps gs))
+            (with-hyp ps g))))))
+
+(defn- list-all?
+  "Is c (under `truthy (vbool _)`) `List.all l q`: every?, whose false branch is refuted only by
+   the proof that it holds?"
+  [c]
+  (if (and (= "CljM.truthy" (head-name c)) (= "CljM.V.vbool" (head-name (first (args c)))))
+    (recur (first (args (first (args c)))))
+    (= "List.all" (head-name c))))
+
+(defn- proved-true
+  "[:t ps proof] of `c = true` with splits, for a condition `every-answers?` (which must hold)
+   or `list-all?` (which is tried: what fails is decided or split as any other); else nil."
+  [ps gid c]
+  (cond (every-answers? c) (let [[ps id] (prove-new ps gid (eqb c btrue))] [:t ps (e/mvar id)])
+        (list-all? c) (attempt #(let [[ps id] (prove-new ps gid (eqb c btrue))] [:t ps (e/mvar id)]))))
+
+(defn- prove-cond
+  "gid, `P (Bool.rec a b c) = true`. A condition with an `if` of its own inside is split on
+   that one first, so the hypothesis each branch carries is about a condition already decided
+   (one the later steps of the path cannot reach into)."
+  [ps gid {:keys [ty P mk] :as v} [_ a b c]]
+  (if-let [[side ps' h] (or (proved-true ps gid c) (decided ps gid c))]
+    (cond (nil? h) (reduce-to ps gid (mk (if (= :t side) b a)))
+          (= :t side) (by ps' gid "CljM.ans_cond_true" [ty P a b c h] [(mk b)])
+          :else (by ps' gid "CljM.ans_cond_false" [ty P a b c h] [(mk a)]))
+    (let [t (e/app* (const "Bool.rec" [one]) (e/lam "_" bool-ty ty :default) a b c)]
+      (or (when-not *no-split*
+            (when-let [x (find-cond (e/app (const "Bool.not") c))]
+              (by-app-cond ps gid v t x)))
+          (split ps gid "CljM.ans_cond" [ty P a b c] [[(eqb c bfalse) (mk a)] [(eqb c btrue) (mk b)]])))))
+
+(defn- prove-ite
+  "gid, `P (ite p a b) = true`."
+  [ps gid {:keys [ty P mk]} [_ p inst a b]]
+  (if-let [[side ps' h] (or (when (and (= "Eq" (head-name p)) (= "Bool.true" (head-name (last (args p)))))
+                              (proved-true ps gid (second (args p))))
+                            (prop-decided ps gid p))]
+    (if (= :t side)
+      (by ps' gid "CljM.ans_ite_pos" [ty P p inst a b h] [(mk a)])
+      (by ps' gid "CljM.ans_ite_neg" [ty P p inst a b h] [(mk b)]))
+    (split ps gid "CljM.ans_ite" [ty P p inst a b] [[p (mk a)] [(e/app (const "Not") p) (mk b)]])))
+
+(defn- simp-bind
+  "gid, `P (Option.bind m f) = true`, with m computed by simp (`CljM.ans_congr`) or unfolded."
+  [ps gid {:keys [β P mk] :as v} t & [lemmas]]
+  (let [[α _ m f] (args t)
+        m (beta m)
+        bind (e/get-app-fn t)
+        mk-bind (fn [ty1 ty2 x g] (e/app* bind ty1 ty2 x g))]
+    (if-let [[m2 pf] (if lemmas
+                       (simp-e ps gid m lemmas)
+                       (or (simp-e ps gid m) (some-> (unfold-op ps gid m) (vector nil))))]
+      (if pf
+        (by ps gid "CljM.ans_congr" [(:ty v) P t (mk-bind α β m2 f)
+                                     (e/app* (const "congrArg" [one one]) (option α) (option β) m m2
+                                             (e/lam "z" (option α) (mk-bind α β (e/bvar 0) f) :default) pf)]
+            [(mk (mk-bind α β m2 f))])
+        (reduce-to ps gid (mk (mk-bind α β m2 f))))
+      (when-not lemmas (fail! "a bind it cannot compute" {:m m})))))
+
+(defn- prove-bind
+  "gid, `P (Option.bind m f) = true`."
+  [ps gid {:keys [β P mk] :as v} t]
+  (let [[α _ m f] (args t)
+        m (beta m)
+        bind (e/get-app-fn t)
+        mk-bind (fn [ty1 ty2 x g] (e/app* bind ty1 ty2 x g))]
+    (case (head-name m)
+      "Option.some" (reduce-to ps gid (mk (beta (e/app f (last (args m))))))
+      "Option.none" (refute ps gid)
+      "Option.bind" (let [[α0 _ m0 g0] (args m)]
+                      (by ps gid "CljM.ans_bind_assoc" [α0 α β P m0 g0 f]
+                          [(mk (mk-bind α0 β m0 (e/lam "x" α0 (mk-bind α β (beta (e/app g0 (e/bvar 0))) f) :default)))]))
+      "Bool.rec" (let [[_ a b c] (args m)]
+                   (by ps gid "CljM.ans_bind_cond" [α β P a b c f]
+                       [(mk (e/app* (const "Bool.rec" [one]) (e/lam "_" bool-ty (option β) :default)
+                                    (mk-bind α β a f) (mk-bind α β b f) c))]))
+      "ite" (let [[_ p inst a b] (args m)]
+              (by ps gid "CljM.ans_bind_ite" [α β P p inst a b f]
+                  [(mk (e/app* (const "ite" [one]) (option β) p inst (mk-bind α β a f) (mk-bind α β b f)))]))
+      ;; every? over a list: each element answers, then the answer is computed from theirs
+      "CljM.allL" (let [[γ g xs] (args m)
+                        x (e/bvar 0)
+                        all (fn [body] (e/app* (const "List.all" [lvl/zero]) γ xs (e/lam "x" γ body :default)))
+                        answers (all (e/app* (const "Option.isSome" [lvl/zero]) V (e/app g x)))
+                        truths (all (e/app (const "CljM.truthy")
+                                           (e/app* (const "Option.getD" [lvl/zero]) V (e/app g x) vnil)))]
+                    (by ps gid "CljM.ans_bind_allL" [γ β P g xs f]
+                        [(eqb answers btrue) (mk (beta (e/app f truths)))]))
+      ;; every? itself: unfolded to its traversal (simp would rewrite the element function too,
+      ;; under its binder, at a cost that grows with it), the traversal of a vector to allL
+      ("CljM.every" "CljM.everyC")
+      (if-let [m2 (unfold-op ps gid m)]
+        (reduce-to ps gid (mk (mk-bind α β m2 f)))
+        (or (simp-bind ps gid v t ['CljM.everyC_lchain])
+            (simp-bind ps gid v t)))
+      (simp-bind ps gid v t))))
+
+(declare prove-all)
+
+(defn- prove-bool
+  "gid, `t = true` for a Bool t."
+  [ps gid {:keys [t] :as v}]
+  (or (when-let [h (hyp-of ps gid (eqb t btrue))] (close ps gid (e/fvar h)))
+      (attempt #(case (head-name t)
+        "Bool.true" (close ps gid (refl btrue))
+        "Bool.false" (refute ps gid)
+        "Bool.and" (let [[x y] (args t)] (by ps gid "CljM.and_true_of" [x y] [(eqb x btrue) (eqb y btrue)]))
+        "Bool.or" (let [[x y] (args t)]
+                    (or (binding [*no-split* true]
+                          (or (attempt #(by ps gid "CljM.or_true_left" [x y] [(eqb x btrue)]))
+                              (attempt #(by ps gid "CljM.or_true_right" [x y] [(eqb y btrue)]))))
+                        ;; which side holds may hang on a condition inside: split on it first
+                        (when-not *no-split* (attempt #(by-app-cond ps gid v t)))
+                        (by ps gid "CljM.or_true_right" [x y] [(eqb y btrue)])))
+        "Bool.not" (let [[x] (args t)
+                         [ps id] (new-goal ps gid (e/app* (const "Eq" [one]) bool-ty x bfalse))]
+                     (prove-false (close ps gid (e/app* (const "CljM.not_true_of") x (e/mvar id))) id))
+        "Decidable.decide" (let [[p inst] (args t)
+                                 [ps id] (new-goal ps gid p)]
+                             (prove-prop (close ps gid (e/app* (const "CljM.decide_true_of") p inst (e/mvar id))) id))
+        "List.all" (prove-all ps gid)
+        nil))
+      (by-simp ps gid v)
+      (by-unfold ps gid v t)
+      (by-app-cond ps gid v t)
+      (by-opt-split ps gid v t)
+      ;; a Bool nothing computes may still sit on a path its conditions rule out
+      (attempt #(refute ps gid))
+      (fail! "a Bool it cannot show true" {:t t})))
+
+(defn- prove-false
+  "gid, `c = false`, without a split: a literal, a hypothesis, or a decision omega refutes."
+  [ps gid]
+  (step!)
+  (let [[_ c _] (args (:type (goal ps gid)))]
+    (or (when (= "Bool.false" (head-name c)) (close ps gid (refl bfalse)))
+        (when-let [h (hyp-of ps gid (e/app* (const "Eq" [one]) bool-ty c bfalse))] (close ps gid (e/fvar h)))
+        (when (= "Decidable.decide" (head-name c))
+          (let [[p inst] (args c)
+                [ps id] (new-goal ps gid (e/app (const "Not") p))]
+            (attempt #(prove-prop (close ps gid (e/app* (const "CljM.decide_false_of") p inst (e/mvar id))) id))))
+        ;; an op on values (two keywords compared): computed
+        (when-let [[c2 pf] (simp-e ps gid c)]
+          (when (= "Bool.false" (head-name c2))
+            (close ps gid (or pf (refl bfalse)))))
+        (fail! "a Bool it cannot show false"))))
+
+(defn- prove-elem
+  "gid, `p x = true` for an element x: the application reduced, then proved."
+  [ps gid]
+  (let [[_ l _] (args (:type (goal ps gid)))]
+    (reduce-to ps gid (eqb (beta l) btrue))))
+
+(defn- enum?
+  "Is t an inductive all of whose constructors take nothing (a choice of literals)?"
+  [env t]
+  (when (e/const? t)
+    (let [ci (env/lookup env (e/const-name t))]
+      (and ci (= :induct (:kind ci)) (seq (:ctors ci))
+           (every? #(not= :forall (e/tag (:type (env/lookup env %)))) (:ctors ci))))))
+
+(defn- range0? [lst]
+  (and (= "CljM.rangeL" (head-name lst))
+       (let [[i s] (args lst)] (and (= 0 (int-lit i)) (= 1 (int-lit s))))))
+
+(defn- prove-all
+  "gid, `List.all l p = true`, through the shape of l."
+  [ps gid]
+  (step!)
+  (let [[_ l _] (args (:type (goal ps gid)))
+        [α lst p] (args l)
+        all-eq (fn [ty xs q] (eqb (e/app* (const "List.all" [lvl/zero]) ty xs q) btrue))
+        elem (fn [ps id] (prove-elem ps id))]
+    (case (head-name lst)
+      "List.nil" (close ps gid (e/app* (const "CljM.all_nil_of") α p))
+      "List.cons" (let [[_ x xs] (args lst)
+                        [ps h1] (new-goal ps gid (eqb (e/app p x) btrue))
+                        [ps h2] (new-goal ps gid (all-eq α xs p))
+                        ps (close ps gid (e/app* (const "CljM.all_cons_of") α p x xs (e/mvar h1) (e/mvar h2)))]
+                    (prove-all (elem ps h1) h2))
+      "HAppend.hAppend" (let [[_ _ _ _ xs ys] (args lst)
+                              [ps h1] (new-goal ps gid (all-eq α xs p))
+                              [ps h2] (new-goal ps gid (all-eq α ys p))
+                              ps (close ps gid (e/app* (const "CljM.all_append_of") α p xs ys (e/mvar h1) (e/mvar h2)))]
+                          (prove-all (prove-all ps h1) h2))
+      "List.set" (let [[_ xs k x] (args lst)
+                       [ps h1] (new-goal ps gid (all-eq α xs p))
+                       [ps h2] (new-goal ps gid (eqb (e/app p x) btrue))
+                       ps (close ps gid (e/app* (const "CljM.all_set_of") α p xs k x (e/mvar h1) (e/mvar h2)))]
+                   (elem (prove-all ps h1) h2))
+      "List.map" (let [[α0 _ g xs] (args lst)
+                       q (e/lam "x" α0 (e/app p (e/app g (e/bvar 0))) :default)
+                       [ps h] (new-goal ps gid (all-eq α0 xs q))]
+                   (prove-all (close ps gid (e/app* (const "CljM.all_map_of") α0 α p g xs (e/mvar h))) h))
+      (if (range0? lst)
+        (let [n (last (args lst))
+              ty (e/forall' "k" (const "Nat")
+                            (e/forall' "hk" (e/app* (const "LT.lt" [lvl/zero]) (const "Nat") (const "instLTNat") (e/bvar 0) n)
+                                       (eqb (e/app p (e/app (const "Int.ofNat") (e/bvar 1))) btrue) :default) :default)
+              [ps h] (new-goal ps gid ty)
+              ps (close ps gid (e/app* (const "CljM.all_range0_of") p n (e/mvar h)))
+              [ps [g]] (run ps h '(intro k hk))]
+          (elem ps g))
+        (let [[ps h] (new-goal ps gid (e/forall' "x" α (eqb (e/app p (e/bvar 0)) btrue) :default))
+              ps (close ps gid (e/app* (const "CljM.all_of_forall") α p lst (e/mvar h)))
+              [ps [g]] (run ps h '(intro x))]
+          (or (attempt #(elem ps g))
+              ;; an element of a choice of literals (a law's enum data type): each literal
+              (if (enum? (:env ps) α)
+                (let [[ps gs] (run ps g '(cases x))]
+                  (reduce elem ps gs))
+                (elem ps g))))))))
+
+(def ^:dynamic *trace*
+  "Not part of the proof: nil, or an atom of a vector each goal `prove` takes and each failure is appended to, as
+   [ps gid] and [:fail message]: what to read when the tactic fails on a goal it should close."
+  nil)
+
+(defn- prove-val
+  "gid, `truthy t = true` for a value t."
+  [ps gid v t hn]
+  (cond
+    (= "CljM.V.vbool" hn) (reduce-to ps gid (eqb (first (args t)) btrue))
+    (= "CljM.V.vnil" hn) (refute ps gid)
+    (and hn (.startsWith ^String hn "CljM.V.v")) (close ps gid (refl btrue))
+    :else (or (by-simp ps gid v) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
+              (fail! "a value it cannot compute" {:t t}))))
+
+(defn- prove-answer
+  "gid, `P t = true` for an optional answer t (`isSome t`, or the truthiness of its value)."
+  [ps gid {:keys [kind] :as v} t hn]
+  (case hn
+    "Option.some" (if (= :some kind)
+                    (close ps gid (refl btrue))
+                    (reduce-to ps gid (eqb (e/app (const "CljM.truthy") (last (args t))) btrue)))
+    "Option.none" (refute ps gid)
+    "Option.bind" (prove-bind ps gid v t)
+    ;; every? itself, as in prove-bind: unfolded, its vector's traversal to allL
+    ("CljM.every" "CljM.everyC")
+    (or (by-unfold ps gid v t) (by-simp ps gid v ['CljM.everyC_lchain]) (by-simp ps gid v)
+        (fail! "an every? it cannot compute" {:t t}))
+    (or (by-simp ps gid v) (by-unfold ps gid v t) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
+        (fail! "a term it cannot compute" {:t t}))))
+
+(defn- prove
+  "ps with goal gid, `P t = true`, closed, or a tactic error."
+  [ps gid]
+  (when *trace* (swap! *trace* conj [ps gid]))
+  (step!)
+  (let [{:keys [kind t] :as v} (or (view (:type (goal ps gid))) (fail! "not a goal `P t = true`"))
+        t (beta t)
+        v (assoc v :t t)
+        hn (head-name t)]
+    (cond
+      (and (= "Bool.rec" hn) (= 4 (count (args t)))) (prove-cond ps gid v (args t))
+      (= "ite" hn) (prove-ite ps gid v (args t))
+      (= :bool kind) (prove-bool ps gid v)
+      (= :val kind) (prove-val ps gid v t hn)
+      :else (prove-answer ps gid v t hn))))
+
+(defn total-tactic
+  "`clj_model_total`: prove the current goal, `P t = true` (`Option.isSome t`, the truthiness
+   of an answer or a value, or a Bool), by following t (see the namespace doc). Fails, leaving
+   the goal, when some condition is neither decided nor split, a branch that does not answer
+   is not refuted, or `max-steps` run out."
+  [ps _]
+  (let [[gid & more] (:goals ps)]
+    (when-not gid (fail! "no goals"))
+    (install!)
+    (let [ps (binding [*fuel* (atom max-steps) *no-split* false *simp-cache* (atom {})] (prove ps gid))]
+      (assoc ps :goals (vec more)))))
+
+(a/register-tactic! 'clj_model_total total-tactic)
+
+nil

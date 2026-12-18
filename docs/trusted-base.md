@@ -1482,10 +1482,30 @@ entry, and `:require` is judged on writ's status alone. What a
   not rewrite b inside `decide`'s argument, so `repeat split_ifs` split it
   again forever and a false law over a fn ran out of budget instead of
   failing its script. It is a tactic and untrusted as well. `clj_model_pointwise`
-  runs only on a goal that states an `every?` or `some`. Of ewd840-n's 14 obligations,
-  `keep:system:finish` is checked in about 58,000 heartbeats and
-  `enabled::done` in under 1,000; `rank:system:finish` fails its script at
-  5.2 million, and the other eleven run past the 10,000,000 default
+  runs only on a goal that states an `every?` or `some`.
+- **Tactic added, untrusted: `clj_model_total`** (`writ.lean.clj-model.total`).
+  The default script now tries it on each goal before splitting every `if`. It
+  proves the model answers by walking the term once: a bind of a value
+  reduces, a bind of an `if` goes into its branches, an `if` whose condition
+  simp or omega decides takes that branch alone, and only an undecided
+  condition, an `Option` read by index or an enumeration is split. It only
+  makes proof terms, and the kernel checks them; where it fails the old split
+  loop runs as before. Its lemmas (`ans_cond`, `ans_ite`, `ans_opt`,
+  `ans_bind_allL`, `ans_bind_ite`, `truthy_and`, `bool_absurd`,
+  `all_range0_of` and the rest) are kernel theorems, none an axiom, installed
+  with the library; `clj_model_total_test` checks each is a theorem whose
+  axioms are at most propext, Quot.sound and Classical.choice, and that a
+  model which throws on a branch, reads past a vector's end or builds a range
+  past 2^31-1 is refused. `simp-expr-in-goal` (`writ.lean.tactic.simp`,
+  `writ.lean.core`) simps a term in a goal's context and returns the
+  equation, for the tactic's own use. Of ewd840-n's 14 obligations, the
+  `keep` obligations `finish` (about 58,000 heartbeats), `pass-token` (8.5
+  million), `deactivate` (3.9 million) and `send-msg` (6.9 million) and
+  `enabled::done` (under 1,000) are checked in the 10,000,000 default;
+  `keep:initiate-probe` and `enabled:system` run past it, `rank:system:finish`
+  fails its script at 5.5 million, and the six other `rank` and `fair`
+  obligations grow past 10 GB of memory in the first simp, before any
+  split, on main as on this change
   (writ-c7d.90's notes, writ-c7d.131). They are left not checked rather than
   the default raised.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
