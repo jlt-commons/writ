@@ -79,7 +79,7 @@
    :eval "`eval` and reading code at runtime."
    :no-source "The function's source is not available: the law route reads a `defn` from its namespace's source file (a fn defined at the REPL, or in writ's own namespaces, has none); elsewhere define it with `defmodel` (writ.lean.clj-model.callees) or pass the fn form."
    :escaping-fn "A function stored in data, returned or compared: the model's values are data; functions are only called or passed to a modelled higher-order function."
-   :higher-order "A higher-order function the model does not cover yet (`apply`, `mapcat`, a comparator for `sort`, a transducer other than map/filter/remove/keep)."
+   :higher-order "A higher-order function the model does not cover yet (`apply`, `mapcat` of several colls, a comparator for `sort`, a transducer other than map/filter/remove/keep)."
    :destructuring "A destructuring form Clojure itself rejects (a qualified local, an element after `&`), or one whose `clojure.core/destructure` expansion the model does not cover (the 1.13 `:select`/`:missing`/`:keys!` directives)."
    :multi-form-body "A body with several forms: the earlier forms only run for effects."
    :multi-arity "A function with several arities translated without a parameter count to pick one (`define-modelled!` picks it from the declared parameters)."
@@ -155,6 +155,7 @@
     'filterv {:hof {2 {:op "CljM.filterv" :fns {0 1}}}}
     'remove {:hof {2 {:op "CljM.remove" :fns {0 1}}}}
     'keep {:hof {2 {:op "CljM.keep" :fns {0 1}}}}
+    'mapcat {:hof {2 {:op "CljM.mapcat" :fns {0 1}}}}
     'reduce {:hof {2 {:op "CljM.reduce" :fns {0 2} :fn0 0} 3 {:op "CljM.reduce3" :fns {0 2}}}}
     'some {:hof {2 {:op "CljM.some" :fns {0 1}}}}
     'every? {:hof {2 {:op "CljM.every" :fns {0 1}}}}
@@ -201,7 +202,7 @@
          (zipmap '[eval load-string read-string load-file] (repeat :eval))
          (zipmap '[re-find re-matches re-pattern re-seq re-matcher re-groups] (repeat :regex))
          (zipmap '[iterate cycle repeatedly] (repeat :lazy-infinite))
-         (zipmap '[apply mapcat run! transduce sequence eduction reduce-kv keep-indexed
+         (zipmap '[apply run! transduce sequence eduction reduce-kv keep-indexed
                    map-indexed partition-by sort-by-key trampoline] (repeat :higher-order))))
 
 ;; ── Literals ────────────────────────────────────────────────────────────────────────────
@@ -692,7 +693,7 @@
               (nil? v) (refuse! :unmodelled-fn form)
               :else (var-call v form)))))
 
-(def ^:private intercepted '#{let fn loop letfn case})
+(def ^:private intercepted '#{let fn loop letfn case for})
 
 (defn- core-macro-name
   "`clojure.core/let` (as macroexpansions spell it) → `let`, for the macros intercepted
@@ -908,6 +909,49 @@
                     (= 'comp h) (reduce (fn [a x] (as-seq x a)) acc (rest xf))
                     :else (refuse! :higher-order form "into with a transducer other than map/filter/remove/keep"))))]
     (list head to (as-seq xf from))))
+
+;; ── for ─────────────────────────────────────────────────────────────────────────────────
+;; `for` is rewritten, before expansion, into the map/filter/mapcat calls of the same lazy
+;; seq: a group's element runs its modifiers in source order (:let binds, :when skips it),
+;; the innermost group yields its body's value, an outer group concatenates the inner group's
+;; seq for each element, as Jolt's expansion does (its innermost group with no modifiers is
+;; that map call itself). `:while` ends a group early, which no op here does: refused.
+
+(defn- for-groups
+  "The binding groups [pattern coll [[k v] …]] of `for`'s binding vector `bvec`."
+  [form bvec]
+  (when-not (and (vector? bvec) (seq bvec) (even? (count bvec))) (refuse! :unmodelled-form form))
+  (reduce (fn [gs [k v]]
+            (cond (not (keyword? k)) (conj gs [k v []])
+                  (empty? gs) (refuse! :unmodelled-form form)
+                  (#{:let :when} k) (update-in gs [(dec (count gs)) 2] conj [k v])
+                  :else (refuse! :unmodelled-form form (str "a for modifier the model does not cover: " k))))
+          [] (partition 2 bvec)))
+
+(defn- for-chain
+  "An element's modifiers `mods` in source order around `yield`; a skipped element is ()."
+  [mods yield]
+  (reduce (fn [inner [k v]] (if (= :let k) (list 'clojure.core/let v inner) (list 'if v inner '(quote ()))))
+          yield (reverse mods)))
+
+(defn- for-inner
+  "The innermost group's seq: its body over the elements its modifiers keep."
+  [[pat coll mods] body]
+  (let [f (fn [b] (list 'clojure.core/fn [pat] b))]
+    (cond (empty? mods) (list 'clojure.core/map (f body) coll)
+          (every? #(= :when (first %)) mods)
+          (list 'clojure.core/map (f body) (list 'clojure.core/filter (f (list* 'clojure.core/and (map second mods))) coll))
+          :else (list 'clojure.core/mapcat (f (for-chain mods (list 'clojure.core/list body))) coll))))
+
+(defn- rewrite-for
+  "`(for [bindings] body)` → the map/filter/mapcat form of the same seq."
+  [form]
+  (when-not (= 3 (count form)) (refuse! :unmodelled-form form))
+  (let [gs (for-groups form (second form))]
+    (reduce (fn [inner [pat coll mods]]
+              (list 'clojure.core/mapcat (list 'clojure.core/fn [pat] (for-chain mods inner)) coll))
+            (for-inner (peek gs) (nth form 2))
+            (rseq (pop gs)))))
 
 ;; ── Recursion ───────────────────────────────────────────────────────────────────────────
 ;; A group's members are arities {:params [sym …] :rest sym-or-nil :body form}, plus :idx (the
@@ -1193,6 +1237,33 @@
     2 (with-atoms locals args (fn [[m d]] (op-app "CljM.get3" [m (literal head) d])))
     (with-atoms locals args (fn [_] (throws-term)))))   ;; a keyword takes 1 or 2 arguments
 
+(defn- spec-call
+  "A call of `head` with spec `spec` on the forms `args`: each a value, or a function where
+   the spec takes one."
+  [locals head spec args tail?]
+  (let [n (count args)
+        fn-pos (cond-> (set (keys (get-in spec [:hof n :fns])))
+                 (:update spec) (conj 2)
+                 (:update-in spec) (conj 2))]
+    (letfn [(go [i forms acc]
+              (cond
+                (empty? forms) (op-call head spec acc tail?)
+                (contains? fn-pos i)
+                (with-fn locals (first forms) (fn [b] (go (inc i) (rest forms) (conj acc {:f b}))))
+                :else
+                (with-atom locals (first forms) (fn [a] (go (inc i) (rest forms) (conj acc {:a a}))))))]
+      (go 0 args []))))
+
+(def ^:private zip-image-spec {:hof {2 {:op "CljM.zipImage" :fns {0 1}}}})
+
+(defn- zipmap-image
+  "[f s] when `(zipmap s (map f s))`'s keys and the mapped seq are one symbol s, so one
+   value whose seq both walk in the same order (CljM.zipImage); else nil."
+  [locals [ks vs]]
+  (when (and (symbol? ks) (seq? vs) (= 3 (count vs)) (= 'map (core-name locals (first vs)))
+             (= ks (nth vs 2)))
+    [(second vs) ks]))
+
 (defn- tr-core-call
   "A call of a core function (or a function outside clojure.core: resolve-call) `head`."
   [locals head args form tail?]
@@ -1205,18 +1276,8 @@
            (= (first args) (second args)) (contains? locals (first args)))
       (with-atom locals (first args) (fn [a] (cond-> (op-app "CljM.eqSelf" [a]) (:negate spec) negated)))
       :else
-      (let [n (count args)
-            fn-pos (cond-> (set (keys (get-in spec [:hof n :fns])))
-                     (:update spec) (conj 2)
-                     (:update-in spec) (conj 2))]
-        (letfn [(go [i forms acc]
-                  (cond
-                    (empty? forms) (op-call head spec acc tail?)
-                    (contains? fn-pos i)
-                    (with-fn locals (first forms) (fn [b] (go (inc i) (rest forms) (conj acc {:f b}))))
-                    :else
-                    (with-atom locals (first forms) (fn [a] (go (inc i) (rest forms) (conj acc {:a a}))))))]
-          (go 0 args []))))))
+      (let [img (when (= "CljM.zipmap" (get-in spec [:fixed 2])) (zipmap-image locals args))]
+        (spec-call locals head (if img zip-image-spec spec) (or img args) tail?)))))
 
 (defn- tr-call
   "A call whose head is a symbol no special form claims: a macro is expanded, a call of a
@@ -1283,6 +1344,7 @@
                 (refuse! :recursion form "recur outside a loop or a fn"))
         (letfn* letfn) (tr-letfn locals form h args)
         case (tr-case locals form args)
+        for (in-tail tail? #(tr locals (rewrite-for form)))
         ;; not and boolean answer their argument's truthiness only
         (if-let [f (and ('#{not boolean} (core-name locals head)) (= 1 (count args))
                         (truthy/truthy-test truthy-view locals form))]

@@ -377,21 +377,28 @@
                       'vumap [['e] (bindV '(CljM.updValsC f e) ['r] (someV (c 'vumap 'r)))]}))
    ;; (zipmap ks vs): assoc each key of ks to the value of vs in the same place, until either
    ;; runs out. Of (repeat x) every value is x: any order of ks gives the same map, built in
-   ;; ks's order (one the model does not claim when ks's is unknown). Otherwise both orders
-   ;; must be known, or one side empty: which key meets which value would depend on them.
+   ;; ks's order (one the model does not claim when ks's is unknown), so long as an unordered
+   ;; ks has no two equal keys (the map keeps the first of them, an order's choice). Otherwise
+   ;; both orders must be known, or one side empty: which key meets which value would depend
+   ;; on them.
    (chain-fold 'CljM.zipConstC '[[x CljM.V] [acc CljM.V] [cs CljM.V]] OV (someV 'acc)
                (bindV '(CljM.assoc acc h x) ['a2] '(CljM.zipConstC x a2 t)))
    (defm 'CljM.zipPairC '[[acc CljM.V] [ks CljM.V] [vs CljM.V]] OV
      (vm 'ks OV (someV 'acc)
          {'vcons [['h 't] (vm 'vs OV (someV 'acc)
                               {'vcons [['h2 't2] (bindV '(CljM.assoc acc h h2) ['a2] '(CljM.zipPairC a2 t t2))]})]}))
+   ;; the keys of a chain whose order is `o`, when the map built from them does not depend on
+   ;; it: any known order, or no two equal keys
+   (defm 'CljM.zipKeys '[[o Bool] [it CljM.V]] OV
+     (list 'if 'o (someV 'it) (bindV '(CljM.dedupO false it) ['u] (someV 'it))))
    (defm 'CljM.zipmap '[[ks CljM.V] [vs CljM.V]] OV
      (bindV '(CljM.elems ks) ['it]
             (vm 'vs OV
                 (bindV '(CljM.elems vs) ['ws]
                        (list 'if '(Bool.or (CljM.isNil it) (CljM.isNil ws)) (someV (c 'vmap vnil*))
                              (list 'if '(Bool.and (CljM.ord ks) (CljM.ord vs)) (list 'CljM.zipPairC (c 'vmap vnil*) 'it 'ws) noneV)))
-                {'vrep [['x] (bindV (list 'CljM.zipConstC 'x (c 'vmap vnil*) 'it) ['r] '(CljM.mapOk (CljM.ord ks) (CljM.items r)))]})))])
+                {'vrep [['x] (bindV '(CljM.zipKeys (CljM.ord ks) it) ['ku]
+                                    (bindV (list 'CljM.zipConstC 'x (c 'vmap vnil*) 'ku) ['r] '(CljM.mapOk (CljM.ord ks) (CljM.items r))))]})))])
 
 ;; ── Higher-order functions ──────────────────────────────────────────────────────────────
 
@@ -422,6 +429,15 @@
    (chain-fold 'CljM.allTruthy '[[cs CljM.V]] 'Bool true '(Bool.and (CljM.truthy h) (CljM.allTruthy t)))
    (defm 'CljM.map [['f F1] '[v CljM.V]] OV
      (bindV '(CljM.elems v) ['it] (bindV '(CljM.mapC f it) ['r] (someV '(CljM.mkSeq (CljM.ord v) r)))))
+   ;; (zipmap v (map f v)), v one value (the translator's `zipmap-image`): the seq of v and the
+   ;; seq map walks are one order, so each key meets its own image whatever that order is. An
+   ;; unordered v must have no two equal keys (which one the map keeps, and which value is
+   ;; last, would be the order's choice); its map is one of unknown order
+   (defm 'CljM.zipImage [['f F1] '[v CljM.V]] OV
+     (bindV '(CljM.elems v) ['it]
+            (bindV '(CljM.zipKeys (CljM.ord v) it) ['ku]
+                   (bindV '(CljM.mapC f ku) ['ws]
+                          (bindV (list 'CljM.zipPairC (c 'vmap vnil*) 'ku 'ws) ['r] '(CljM.mapOk (CljM.ord v) (CljM.items r)))))))
    (defm 'CljM.map2 [['f F2] '[a CljM.V] '[b CljM.V]] OV
      (bindV '(CljM.oelems a) ['x] (bindV '(CljM.oelems b) ['y] (bindV '(CljM.zipC f x y) ['r] (someV (c 'vlseq true 'r))))))
    (defm 'CljM.mapv [['f F1] '[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (bindV '(CljM.mapC f it) ['r] (someV (c 'vvec 'r)))))
@@ -458,6 +474,12 @@
    (defm 'CljM.concatC '[[cs CljM.V]] OV
      (vm 'cs OV (someV vnil*) {'vcons [['h 't] (bindV '(CljM.elems h) ['x] (bindV '(CljM.concatC t) ['r] (someV '(CljM.appendC x r))))]}))
    (defm 'CljM.concat '[[args CljM.V]] OV (bindV '(CljM.concatC args) ['r] (someV '(CljM.mkSeq (CljM.allOrd args) r))))
+   ;; (mapcat f v), Jolt's (apply concat (map f v)): its order known when v's and every
+   ;; result's are
+   (defm 'CljM.mapcat [['f F1] '[v CljM.V]] OV
+     (bindV '(CljM.elems v) ['it]
+            (bindV '(CljM.mapC f it) ['rs]
+                   (bindV '(CljM.concatC rs) ['r] (someV '(CljM.mkSeq (Bool.and (CljM.ord v) (CljM.allOrd rs)) r))))))
    (defm 'CljM.fold1 [['f F2] '[cs CljM.V]] OV (vm 'cs OV noneV {'vcons [['h 't] '(CljM.foldC f h t)]}))])
 
 ;; ── Comparison and sorting ──────────────────────────────────────────────────────────────
