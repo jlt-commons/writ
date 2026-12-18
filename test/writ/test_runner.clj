@@ -37,12 +37,12 @@
   by how fast its runner was), roughly, for the slow ones; the rest take about a minute.
   Only used to balance WRIT_TEST_PART's parts."
   '{writ.lean.clj-model-laws-test 2830, writ.behaviour-env-test 1530,
-    writ.behaviour-invariant-test 1420, writ.open-records-test 1040,
+    writ.behaviour-invariant-test 1420, writ.open-records-test 1100,
     writ.invariant-kernel-test 1020, writ.lean.clj-model-rec-test 840, writ.liveness-test 770,
     writ.synthesis-test 750, writ.lean.clj-model-seq-conj-test 710, writ.action-vars-test 710,
     writ.lean.clj-model-values-test 630, writ.event-vars-test 600,
     writ.lean.clj-model-literal-maps-test 590, writ.quint-sweep-test 560,
-    writ.quint-temporal-test 520, writ.ewd840-every-n-test 1620, writ.bundle-laws-test 490,
+    writ.quint-temporal-test 520, writ.ewd840-every-n-test 700, writ.families-test 330, writ.bundle-laws-test 490,
     writ.vacuous-obligation-test 450, writ.quint-conformance-test 440, writ.model-check-test 410,
     writ.action-live-test 410, writ.quint-action-props-test 360, writ.behaviour-routing-test 360,
     writ.action-props-test 350, writ.prove-closed-records-test 350, writ.order-test 330,
