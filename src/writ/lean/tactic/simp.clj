@@ -4563,6 +4563,19 @@
              (tactic-error! "simp at: made no progress" {:hyp (:name decl)}))]
      (apply-simp-result-to-local-decl ps hyp-id result opts lemma-names))))
 
+(defn simp-expr-in-goal
+  "simp with `lemma-names` (simp's resolved argument list) of the expression `x`, a term of the
+   current goal's context, not the goal: [x' proof] with proof : x = x' (nil when x' is x up
+   to definitional unfolding), or nil when simp leaves x as it is. Lean's `Simp.main` on an
+   expression (`simp?`'s core), for a tactic that rewrites one subterm of a goal it takes
+   apart itself (writ.lean.clj-model.total)."
+  [ps lemma-names x]
+  (let [goal (proof/current-goal ps)
+        _ (when-not goal (tactic-error! "No goals" {}))
+        [_ st env lemma-index config] (simp-setup ps goal lemma-names {})
+        r (simp-expr* st env lemma-index x config)]
+    (when-not (= (:expr r) x) [(:expr r) (:proof? r)])))
+
 (defn get-nondep-prop-hyps
   "Lean Meta/Tactic/Util.lean getNondepPropHyps, in local context order."
   [ps]

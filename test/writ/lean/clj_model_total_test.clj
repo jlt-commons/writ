@@ -1,0 +1,101 @@
+(ns writ.lean.clj-model-total-test
+  "writ-c7d.131: `clj_model_total` (writ.lean.clj-model.total) proves a conformance goal by
+   following the model's term, deciding its conditions where it can and splitting only where
+   it cannot. Its lemmas are kernel theorems on no sorry; what it builds is checked by the
+   kernel like any proof. A model that does not answer on some branch (an `nth` or `assoc` past
+   the end of a vector, a step that throws) is refused, by the tactic and by the default script
+   it is part of."
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [writ.lean.core :as a]
+            [writ.lean.env :as env]
+            [writ.lean.clj-model.boundary :as b]
+            [writ.lean.clj-model.total :as total]
+            [writ.lean.clj-model-support :as s :refer [lookup]]))
+
+(def ^:private this-ns 'writ.lean.clj-model-total-test)
+
+(def ^:private conforming
+  "[f params source jolt-fn inputs]: Bool laws over a vector and an index, true wherever they
+   answer, whose element tests simp does not settle under their binder. The model's `range`
+   answers up to 2^31 - 1 elements, so a law over `(range (count v))` bounds the count."
+  [['t-every-nth '[v :- (List Bool)]
+    '(fn [v] (if (< (count v) 1000) (every? (fn [i] (boolean? (nth v i))) (range (count v))) true))
+    (fn [v] (if (< (count v) 1000) (every? (fn [i] (boolean? (nth v i))) (range (count v))) true))
+    [[[]] [[true]] [[true false true]]]]
+   ['t-assoc-keeps-count '[v :- (List Bool), i :- Nat]
+    '(fn [v i] (if (and (< i (count v)) (< i 1000)) (= (count (assoc v i false)) (count v)) true))
+    (fn [v i] (if (and (< i (count v)) (< i 1000)) (= (count (assoc v i false)) (count v)) true))
+    [[[] 0] [[false] 0] [[true false] 1] [[true] 5]]]
+   ['t-every-assoc '[v :- (List Bool)]
+    '(fn [v] (if (< (count v) 1000) (every? (fn [i] (every? boolean? (assoc v i false))) (range (count v))) true))
+    (fn [v] (if (< (count v) 1000) (every? (fn [i] (every? boolean? (assoc v i false))) (range (count v))) true))
+    [[[]] [[true]] [[true false true]]]]])
+
+(def ^:private not-conforming
+  "[f params source witness]: a step that throws on some input of the declared types, so the
+   model makes no claim there and there is no proof."
+  [['t-nth-past '[v :- (List Bool)]
+    '(fn [v] (if (< (count v) 1000) (every? (fn [i] (boolean? (nth v (inc i)))) (range (count v))) true))
+    [[true]]]
+   ['t-assoc-past '[v :- (List Bool)]
+    '(fn [v] (if (< (count v) 1000) (every? (fn [i] (vector? (assoc v (inc (inc i)) false))) (range (count v))) true))
+    [[true]]]
+   ;; an index past 2^31 - 1 is not an int: assoc throws on a vector that long
+   ['t-assoc-unbounded '[v :- (List Bool), i :- Nat]
+    '(fn [v i] (if (< i (count v)) (= (count (assoc v i false)) (count v)) true))
+    nil]
+   ['t-range-unbounded '[v :- (List Bool)] '(fn [v] (every? (fn [i] (boolean? (nth v i))) (range (count v))))
+    nil]
+   ['t-branch-throws '[v :- (List Bool), i :- Nat] '(fn [v i] (if (pos? i) (boolean? (nth v 0)) true))
+    [[] 1]]])
+
+(use-fixtures :once
+  (fn [f] (s/setup (fn []
+                     (doseq [[n params src] (concat conforming not-conforming)]
+                       (b/define-modelled! n params 'Bool src this-ns))
+                     (f)))))
+
+(defn- total-script
+  "The default script up to `clj_model_total`, which must then close every goal: no splits of
+   the whole goal after it, no try."
+  [f]
+  (let [s (b/conformance-script f)
+        i (.indexOf s '(all_goals (try (clj_model_total))))]
+    (assert (pos? i) "the default script runs clj_model_total")
+    (conj (subvec s 0 i) '(all_goals (clj_model_total)))))
+
+(defn- rechecked? [n]
+  (let [{:keys [type value]} (lookup n)]
+    (env/verifies? (a/env) type value)))
+
+(deftest the-lemmas-are-kernel-theorems
+  (total/install!)
+  (doseq [form total/lemma-forms
+          :let [n (str (second form))]]
+    (is (= :thm (:kind (lookup n))) n)
+    (is (rechecked? n) (str n " kernel-checks on its own"))
+    (is (every? #{"propext" "Quot.sound" "Classical.choice"} (a/collect-axioms n))
+        (str n " rests on Lean's standard axioms only, no sorry"))))
+
+(deftest it-proves-what-answers
+  (doseq [[f _ _ jolt-f inputs] conforming]
+    (testing (str f)
+      (is (= :proved (binding [a/*verbose* false] (b/prove-conforms! f (total-script f))))
+          "clj_model_total closes the goal the computation leaves")
+      (is (rechecked? (str f ".conforms")) "the kernel checks the proof again on its own")
+      (is (every? #{"propext" "Quot.sound" "Classical.choice"} (a/collect-axioms (str f ".conforms"))))
+      (let [{:keys [counts]} (s/check-model f jolt-f inputs)]
+        (is (zero? (:model-bug counts)))))))
+
+(deftest it-refuses-what-does-not-answer
+  (doseq [[f _ src witness] not-conforming]
+    (testing (str f)
+      (is (thrown? Exception (binding [a/*verbose* false] (b/prove-conforms! f (total-script f))))
+          "clj_model_total leaves a branch that does not answer")
+      (is (thrown? Exception (binding [a/*verbose* false] (b/prove-conforms! f [])))
+          "and so does the default script it is part of")
+      (is (= :tested (b/status f)))
+      ;; the unbounded ones throw only on a vector of 2^31 elements: no witness to run
+      (when witness
+        (let [{:keys [counts]} (s/check-model f (eval src) [witness])]
+          (is (= 1 (:throws counts)) "Clojure throws there, and the model makes no claim"))))))
