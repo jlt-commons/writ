@@ -36,16 +36,17 @@
 
 (deftest bakery-at-domain-0..2
   ;; quint's examples dashboard verifies Bakery's correctness; at N = 2, tickets 0..2, writ
-  ;; explores every reachable state (1863, 3 s).  With :kernel its certificate's 30
-  ;; transition laws are kernel-checked (767 s, 4.4 GB); the verdict stays :tested, as its
-  ;; init step's law is neither proved nor kernel-checked: the kernel models no `processes`,
-  ;; a set computed by (range ..), nor `zipmap` (writ-c7d.43).  No :entry no longer caps it
-  ;; (writ-c7d.27)
+  ;; explores every reachable state (1863, 3 s).  With :kernel every law of its certificate is
+  ;; kernel-checked, init:ready among them now that the kernel models its init's into/for and
+  ;; zipmap over `processes` (writ-c7d.43), so the verdict is :proved (980 s, 53M heartbeats
+  ;; over the laws).  No :entry no longer caps it (writ-c7d.27)
   (when (slow?)
-    (let [r (check 'writ.spec-demo.bakery-wide-spec)]
+    (let [r (spec/check 'writ.spec-demo.bakery-wide-spec {:seed 1 :adequacy false :kernel {}})
+          c (inv r 'correctness)]
       (is (= 1863 (get-in r [:model-check :states])))
       (is (= :explored-all-reachable-states (get-in r [:model-check :termination :kind])))
-      (is (= :tested (:verdict (inv r 'correctness)))))))
+      (is (= :proved (:verdict c)))
+      (is (= :kernel-checked (get-in c [:kernel :status])) (pr-str (:kernel c))))))
 
 (deftest lamport-mutex-3-10
   ;; quint verifies Mutex at LamportMutex_3_10 to Apalache's --max-steps 10, no violation;
