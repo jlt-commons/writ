@@ -454,10 +454,10 @@
 (defn- moves-by-id
   "A state's moves ms as the search took them, each {:to id :ps}, id the state's id
   (key kf of a value); :stuck, or nil for a state not explored."
-  [ms id kf]
+  [ms id kf g]
   (cond (= :stuck ms) :stuck
         ms (vec (for [{:keys [ps to]} ms
-                      :let [[s v] to i (when to (id (ss/node-key kf [s v nil])))]
+                      :let [[s v] to i (when to (id (ss/key-in g kf [s v nil])))]
                       :when i]
                   {:to i :ps ps}))))
 
@@ -480,7 +480,7 @@
                                       ((:wait? opts) s))]
                        (id k)))
      :stuck (vec (keep id stuck))
-     :moves (when moves (mapv #(moves-by-id (get moves %) id kf) order))
+     :moves (when moves (mapv #(moves-by-id (get moves %) id kf (:graph r)) order))
      :termination (cond-> (termination r opts) (:key r) (assoc :id (id (:key r))))
      :constrained (get-in r [:stats :constrained] 0)
      :stats (-> (:stats r) (dissoc :generated) (assoc :action-stats (action-stats (:graph r) (get-in r [:stats :generated]))))

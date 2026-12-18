@@ -1284,16 +1284,20 @@ entry, and `:require` is judged on writ's status alone. What a
   a step may tell each pair apart (`conj`, `sorted?`, `class`, `str`): a
   state reached second in the other form was taken for the first and
   never explored, so a search could say an invariant holds that a step
-  from it breaks (`conj-end-spec`: `conj` onto a list puts 2 first). And
-  = takes a NaN for no value seen before, so a search from a state
-  holding one ran to its budget. `state-search/state-key` keys a state
-  by itself when it is plain (nil, booleans, longs, strings, keywords,
-  symbols, chars, and vectors, hash maps and hash sets of them, where =
-  is exact), found by a walk that stops at the first other part and
-  builds nothing, else by its `exact-key` (each kind tagged, a double by its printed form, so a
-  NaN is the same as a NaN), held in a record no plain value is, so the
-  two never meet. `model-search/state-key` keys a number by its class and
-  printed form, so -0.0 is not 0.0, and a list apart from another seq.
+  from it breaks (`conj-end-spec`: `conj` onto a list puts 2 first). A
+  search now meets states by = and then checks each one met again with
+  `state-search/exact=`, which tells those pairs apart and takes a part
+  both share as the same at once; a state = to one seen but told apart
+  from it is keyed by its `exact-key` in a record no spec's value is. A
+  state seen for the first time costs what it did; a state keyed by a
+  walk of its own (an exact key for every state) took quint-values'
+  search, whose state grows a vector and a set each step, past eight
+  minutes from ten seconds. A search from a start holding a NaN still
+  keys its states `nan-free`, a NaN the same as a NaN; a NaN a step makes
+  from a start without one is not met again, and the search runs to its
+  bound (open, not a verdict). `model-search/state-key` keys a number by
+  its class and printed form, so -0.0 is not 0.0, and a list apart from
+  another seq.
   The liveness graphs (`liveness/state-graph`, `model-graph`, and the
   lasso search over a model check's graph, `action-live-model`) take a
   state's value as its node, looked up by =: a graph where two states the

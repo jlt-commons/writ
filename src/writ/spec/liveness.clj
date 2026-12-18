@@ -222,7 +222,7 @@
             ;; each state's node made once, and a move's target the node of the state it
             ;; reaches: a node is looked up by =, and a node holding a NaN is = only to itself
             node-of (into {} (for [[k [s [y vs par]]] nodes] [k (state-node vars? s y vs par)]))
-            node (fn [[s [y vs par] :as n]] (or (get node-of (ss/node-key kf [s (second n) nil])) (state-node vars? s y vs par)))
+            node (fn [[s [y vs par] :as n]] (or (get node-of (ss/key-in (:graph r) kf [s (second n) nil])) (state-node vars? s y vs par)))
             start-ps (with-vars-at [{:kind :step :step (:entry m) :v x}] vs0)]
         (cond
           (and (= :open (:verdict r)) (not (:cap r)))

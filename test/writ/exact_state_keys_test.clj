@@ -17,13 +17,15 @@
       (is (= :tested (get st "conj-end#deadlock"))))))
 
 (deftest a-search-keeps-apart-what-a-step-tells-apart
-  (let [moves (fn [ys] (fn [s v] (if (= :start v) (mapv (fn [y] {:ps [{:kind :step :step s :v y}] :to [s y]}) ys) [])))
-        n (fn [ys] (:states (ss/search {:entry 'a :x :start :moves (moves ys) :wait? (constantly false)})))]
+  (let [start? #(or (= :start %) (and (map? %) (:start %)))
+        moves (fn [ys] (fn [s v] (if (start? v) (mapv (fn [y] {:ps [{:kind :step :step s :v y}] :to [s y]}) ys) [])))
+        n (fn [ys & [x]] (:states (ss/search {:entry 'a :x (or x :start) :moves (moves ys) :wait? (constantly false)})))]
     (is (= 3 (n [[1 2] '(1 2)])) "a vector and a list")
     (is (= 3 (n [{:a 1 :b 2} (writ.spec.gen/->Drawn 1 2)])) "a map and a record")
     (is (= 3 (n [0.0 -0.0])) "0.0 and -0.0")
     (is (= 3 (n [1 1.0])) "1 and 1.0")
-    (is (= 2 (n [##NaN ##NaN])) "a NaN and a NaN")
+    (is (= 3 (n [[1 2] '(1 2)] {:start true :z ##NaN})) "a vector and a list, from a start holding a NaN")
+    (is (= 2 (n [[##NaN] [##NaN]] {:start true :z ##NaN})) "a NaN and a NaN, from a start holding one")
     (is (= 2 (n [{:a [1 {:b #{2}}]} {:a [1 {:b #{2}}]}])) "plain values by =")
     (is (= 2 (n [{:a [1 2.5]} {:a [1 2.5]}])) "a double the same as itself")))
 
