@@ -175,6 +175,32 @@ The manifest covers these parts of an end-to-end code claim:
   missed, or an effect it did not see, would let the proof claim a system
   the code is not; a step law it passed over would let a step give an
   outcome the graph lacks.
+  `effects-of` read every symbol in a fn's body as a call, so a local
+  named as an effect fn, `(fn [s {:keys [pr]}] ..)` or `(let [send ..])`,
+  was read as clojure.core's `pr` or `send`, and a quoted form as code: an
+  event over a parameter named `pr` held a proof back for an `:io` it does
+  not do. It now reads the free symbols of the body (`effects/free-syms`:
+  fn, let, loop, the if-let family, for, doseq and letfn bind their names,
+  destructured ones too, and quote reads nothing). A binding form it does
+  not know is read as before, every symbol a call, which can only see an
+  effect that is not there (writ-c7d.15).
+  `env-run/eval-in` compiled an event's guard, effect and `:with` set once
+  per process, so a check after the target or spec namespace was reloaded
+  drew from the set an earlier check computed, and ran fns bound to the old
+  vars. Within a check it now compiles them once per check
+  (`check-scope/cache`), from the namespaces as they are loaded then.
+  `env-run/set-of` took a `:with` naming a fn, `{p ns/f}`, for a set of the
+  state and called it with the value and the parameters, which a fn of the
+  value alone refused with an arity error mid-search; it now refuses the
+  name when the spec is read (`behaviour-env/set-errors`), as it does any
+  other value that is no set.
+  `Int` and `Nat` were checked with `int?` and `nat-int?`
+  (`prop/named-conformer`), which are false of a bignum, though the prover
+  (`integer?`) and the kernel read them as unbounded: a run that reached
+  quint's coin.qnt MAX_UINT, 2^256 - 1, failed an `ann` check, and an
+  invariant over it was reported violated. They are now `integer?` and a
+  non-negative one; `interface/literal-shape` reads a bignum literal as
+  `Int` too.
   Both read only the target: a fn in another namespace calling the steps
   in an order of its own, or changing a declared var between them, was
   not seen. `writ.spec.step-callers` (pinned) reads the rest of the
