@@ -1308,25 +1308,31 @@ entry, and `:require` is judged on writ's status alone. What a
   heartbeats, as Lean's `maxHeartbeats`, and bounds every part of an attempt, so
   a law stops at the same point on any machine and its verdict does not depend
   on the hardware or the load. `writ.lean.config/with-limits` binds one count for
-  the meta layer and hands it to the kernel (`writ.kernel.reduce/*heartbeats*`),
+  the meta layer and hands it to the kernel (`writ.kernel.budget/*heartbeats*`),
   as Lean's elaborator hands its limit to `Kernel.addDecl`. The kernel spends a
   heartbeat (`check-system!`, Lean's `check_system`) at every step of whnf and
   definitional equality (`check-fuel!`) and every inference step; the meta layer
   does the same in its whnf steps, `is-def-eq`, simp's loop and omega's work
-  (`config/check-system!`), and before each tactic and each whnf. Past the last
+  (`config/check-system!`), and before each tactic and each whnf. Each
+  traversal of a term, the kernel's or the meta layer's (instantiation,
+  abstraction, lifting, universe instantiation and structural equality in
+  `writ.kernel.expr`), also spends one heartbeat for every 64 nodes it walks
+  (`writ.kernel.budget/charge!`), so a step over a large term costs in
+  proportion to its size, as Lean's heartbeats count allocations. Past the last
   heartbeat the check throws (`{:kernel/error :heartbeats}` in the kernel)
   without a verdict, so nothing is admitted, and so does every heartbeat after,
   so a search that catches a failure and tries again stops too. A law past its
   budget is `:not-checked` with reason `:budget` (or `:open-record`, when an open
   record is what the script failed on), never checked. The default leaves the
-  slowest laws the suite checks nearly four times what they spend: signup's
+  slowest laws the suite checks room to spare: signup's
   `fetch-profile:found:changes` about 2.57 million heartbeats, ewd840's
   `keep:system:send-msg` 1.86 million, `map-throws-` and
   `mapv-throws-on-a-negative` 1.56 million, quint lock's `request` and `enter`
-  1.26 million; a spec's composition spends under 100,000. On a laptop a
-  heartbeat is about 30 µs, but it is a count of steps, not of the work in each,
-  so a step over a large term costs more time than a small one: a law where
-  that dominates is stopped by the clock, not the count.
+  1.26 million; a spec's composition spends under 100,000. The law with the
+  largest terms, account-spec's `account:open:withdraw:refused`, spends 6.16
+  million: 4.79 million in steps and 1.38 million in its traversals. On a laptop
+  a heartbeat is 8 to 25 µs whatever the size of the terms (writ-3b9: counted in
+  steps alone, a check over large terms was stopped by the clock, not the count).
 - **The safety stop** (`:timeout-ms` a law, default 10 minutes) is wall-clock
   time, for work the heartbeats do not count. On every 1024th heartbeat the
   kernel and the meta layer read the clock: past the deadline the check throws
@@ -1352,6 +1358,19 @@ entry, and `:require` is judged on writ's status alone. What a
   one build, its shared libraries off the clock, and past them `:not-checked`
   with reason `:budget` or `:timeout`, none of its declarations kept. Neither
   limit makes a check pass: they only ever stop one.
+- The pinned changes that came with counting a traversal's size (writ-3b9): the
+  heartbeat budget and the safety stop moved from `writ.kernel.reduce` to
+  `writ.kernel.budget` (pinned), which `writ.kernel.expr` needs and
+  `writ.kernel.reduce` cannot be required by; `check-system!` is unchanged and
+  `charge!` is new. `writ.kernel.expr` counts every composite node a traversal
+  or comparison visits, cached or not, and charges it when the walk ends; what
+  the walk returns is unchanged. `writ.kernel.reduce` and `writ.kernel.tc` call
+  the moved `check-system!`. `writ.lean.clj-model/closure-constants` takes a
+  `leaf?` predicate, whose declarations it includes but does not walk through:
+  `writ.lean.clj-model.proof/user-model-defs` (a producer) stops at the
+  session's base, which no modelled function precedes, so it no longer walks
+  Init's closure once per declaration (a third of a small law's time,
+  uncounted). Without `leaf?` the closure is the one it was.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init

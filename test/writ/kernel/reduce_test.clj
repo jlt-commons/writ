@@ -6,6 +6,7 @@
   and the error cases Lean raises, against Lean v4.36.0's type_checker.cpp.
   The Init cases run over writ.kernel.init-env."
   (:require [clojure.test :refer [deftest is testing]]
+            [writ.kernel.budget :as b]
             [writ.kernel.env :as env]
             [writ.kernel.expr :as e]
             [writ.kernel.inductive :as ind]
@@ -310,20 +311,20 @@
         chain (reduce (fn [x _] (ap (c "Nat.succ") x)) (lit 0) (range 20000))]
     (testing "an unchecked cyclic alias with no fuel runs until the deadline, then stops"
       (let [t0 (System/nanoTime)]
-        (is (= :deadline (binding [r/*deadline* (+ t0 300000000)]
+        (is (= :deadline (binding [b/*deadline* (+ t0 300000000)]
                            (refusal #(def-eq? cyc (c "kcycd") (c "Nat.zero"))))))
         ;; a deadline is a clock, so this is timed; the bound is loose, as a loaded machine
         ;; stretches the last heartbeats and the unwind, and what it guards is that the check stops
         (is (< (ms-since t0) 10000) "soon after the budget, not run on")))
     (testing "inference over a large term polls it too (Lean's infer_type_core)"
-      (is (= :deadline (binding [r/*deadline* (- (System/nanoTime) 1)]
+      (is (= :deadline (binding [b/*deadline* (- (System/nanoTime) 1)]
                          (refusal #(tc/check (tc/mk-tc @init/env) chain))))))
     (testing "an admission past its deadline adds nothing"
-      (is (= :deadline (binding [r/*deadline* (- (System/nanoTime) 1)]
+      (is (= :deadline (binding [b/*deadline* (- (System/nanoTime) 1)]
                          (refusal #(tc/add-decl cyc (defn* "kdl" nat (ap (c "Nat.add") chain chain))))))))
     (testing "with no deadline, or one not reached, the same checks run as before"
       (is (some? (tc/check (tc/mk-tc @init/env) chain)))
-      (is (some? (binding [r/*deadline* (+ (System/nanoTime) 60000000000)]
+      (is (some? (binding [b/*deadline* (+ (System/nanoTime) 60000000000)]
                    (tc/check (tc/mk-tc @init/env) chain)))))))
 
 (deftest a-check-past-its-heartbeats-stops
@@ -331,7 +332,7 @@
   (let [cyc (env/add-constant @init/env (defn* "kcych" nat (c "kcych")))
         chain (reduce (fn [x _] (ap (c "Nat.succ") x)) (lit 0) (range 20000))
         spent (fn [n f] (let [hb (volatile! n)]
-                          [(binding [r/*heartbeats* hb] (refusal f)) (- n @hb)]))]
+                          [(binding [b/*heartbeats* hb] (refusal f)) (- n @hb)]))]
     (testing "an unchecked cyclic alias with no fuel runs until its heartbeats are spent, then stops"
       (is (= [:heartbeats 100001] (spent 100000 #(def-eq? cyc (c "kcych") (c "Nat.zero"))))))
     (testing "a check spends the same heartbeats every time"
@@ -347,7 +348,7 @@
 (deftest many-small-checks-past-the-deadline-stop
   ;; each check is short, on a fresh checker: the heartbeats are counted across checkers, so
   ;; a loop of them, each failure caught, stops all the same
-  (binding [r/*deadline* (- (System/nanoTime) 1)]
+  (binding [b/*deadline* (- (System/nanoTime) 1)]
     (let [outcomes (vec (repeatedly 2000 #(refusal (fn [] (def-eq? @init/env (ap (c "Nat.add") (lit 1) (lit 1)) (lit 2))))))
           first-stop (count (take-while nil? outcomes))]
       (is (< first-stop 1024) "the first stop comes within a clock read's 1024 heartbeats")
