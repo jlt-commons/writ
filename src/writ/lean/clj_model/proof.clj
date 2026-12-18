@@ -37,6 +37,7 @@
             [writ.lean.clj-model.lists :as lists]
             [writ.lean.clj-model.maps :as maps]
             [writ.lean.clj-model.open :as open]
+            [writ.lean.clj-model.total :as total]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
@@ -537,6 +538,8 @@
      (locking #'ensure-op-lemmas!
        (swap! state/lean-env attrs/add-to-simp-set simp-set helper-defs)
        (lists/install! simp-set)
+       ;; not simp lemmas: clj_model_total applies them
+       (total/install!)
        (maps/install! simp-set)
        ;; not simp lemmas: writ.lean.clj-model.split applies them to an open record's rest
        (open/install!)
@@ -578,6 +581,9 @@
      (vec (concat (keep (fn [[p t]] (parameter-split p t rec?)) pairs)
                   [(list 'all_goals (list 'simp (conj (vec unfold) s)))]
                   lift-tactics
+                  ;; follow the model's term, deciding its conditions and splitting only where
+                  ;; it cannot (writ.lean.clj-model.total); what it leaves, the splits below
+                  (when-not rec? ['(all_goals (try (clj_model_total)))])
                   [
                    ;; a recursive model's entry can apply a modelled function only once a branch
                    ;; is split (`(Option.bind (dite …) g)`), so its branches unfold them too

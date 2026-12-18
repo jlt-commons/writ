@@ -1245,6 +1245,13 @@
         (update :env elab-eqns/add-realized-decls cis)
         (update :realized-decls (fnil into []) (map :name cis)))))
 
+(clojure.core/defn simp-expr-in-goal
+  "simp of the expression `x` (a term of the current goal's context) with the arguments of a
+   `(simp …)` form, `args`: [x' proof] with proof : x = x' (nil when definitional), or nil
+   when simp leaves x as it is (writ.lean.tactic.simp/simp-expr-in-goal)."
+  [ps args x]
+  ((tactic-fn 'writ.lean.tactic.simp/simp-expr-in-goal) ps (simp-lemma-args ps args) x))
+
 (clojure.core/defn run-tactic [ps tac]
   (config/check-deadline!)
   (try
