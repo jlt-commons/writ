@@ -364,6 +364,13 @@
       (is (not= (k {:a 1 :b 2}) (k (wgen/->Drawn 1 2))))
       (is (not= (k {:a 1 :b 2}) (k {:a 1 :b 2.0})))
       (is (= (k #{[1] {:x '(2)}}) (k #{{:x '(2)} [1]})))))
+  (testing "a search's states keyed a NaN the same as a NaN, in one pass that keeps what holds none"
+    (let [nf writ.spec.state-search/nan-free
+          v {:a [1 ##NaN] :b {:c 2} ##NaN #{##NaN 3} :d (list ##NaN)}]
+      (is (= (nf v) (nf {:a [1 ##NaN] :b {:c 2} ##NaN #{##NaN 3} :d (list ##NaN)})))
+      (is (identical? (:b v) (:b (nf v))))
+      (let [w {:b {:c 2} :e [1 #{2}] :f '(3)}] (is (identical? w (nf w)) "a value that holds none is itself"))
+      (is (= (wgen/->Drawn :writ.spec.state-search/nan 1) (nf (wgen/->Drawn ##NaN 1))))))
   (let [s "writ.spec-demo.action-props"
         _ (require 'writ.spec-demo.action-credits-unguarded-spec)
         r1 (brun/env-search s {:owner {1 "a" 2 "b"} wgen/other-key ##NaN} 50 nil nil)

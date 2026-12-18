@@ -1223,7 +1223,11 @@ entry, and `:require` is judged on writ's status alone. What a
   apart from a list or a seq, a record from a map, -0.0 from 0.0, which
   = takes for one value though a step may tell them apart, so a search
   was reused for a start it was not made from. The dedupe of states
-  inside a search still compares by = (writ-c7d.128). Drawing none would lose
+  inside a search still compares by = (writ-c7d.128). `state-search/nan-free`,
+  the key of every state of a search from a start that holds a NaN, is
+  one pass that rebuilds only the parts holding one, where a walk of the
+  whole state took lock's search five times as long; it keys a state as
+  before. Drawing none would lose
   action-concurrent-transitions' deadlock, which a fourth machine makes
   (its halt reads every machine). The
   key is most often `:writ.spec/other`, else a keyword, a string or an
