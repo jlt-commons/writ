@@ -659,14 +659,6 @@
         h (conform-form t p tenv)]
     {:binders [[p ty codec]] :hyps (if h [h] []) :form p}))
 
-(defn- int-count
-  "`(count p)` fits an int: no Jolt collection holds 2^31 elements (an int-indexed op on one
-   refuses an index past the int range, writ.lean.clj-model's `CljM.inInt`), so the hypothesis
-   holds of every list writ draws and every one Jolt builds. A law that indexes a list by a
-   position below its count answers on all of them, the long ones no claim otherwise."
-  [p]
-  (list 'clojure.core/<= (list 'clojure.core/count p) 2147483647))
-
 (defn- list-cases [elem counter reps tenv]
   (let [pe (plain elem)
         [kty] (get scalar pe)]
@@ -675,7 +667,7 @@
              (if (= :nil rep)
                {:binders [] :hyps [] :form nil}
                (let [p (fresh counter "xs")]
-                 {:binders [[p (list 'List kty) (b/list-rep-codec rep kty)]] :hyps [(int-count p)] :form p}))))
+                 {:binders [[p (list 'List kty) (b/list-rep-codec rep kty)]] :hyps [] :form p}))))
       (let [d (value-desc elem tenv)]
         (vec (for [rep reps]
                (if (= :nil rep)
@@ -683,7 +675,7 @@
                  (let [[ty codec] (param-codec [({:vector :vec :list :plist :seq :lseq} rep) d])
                        p (fresh counter "xs")
                        h (conform-form (list 'List elem) p tenv)]
-                   {:binders [[p ty codec]] :hyps (cond-> [(int-count p)] h (conj h)) :form p}))))))))
+                   {:binders [[p ty codec]] :hyps (if h [h] []) :form p}))))))))
 
 (declare cases record-cases)
 

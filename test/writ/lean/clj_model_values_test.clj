@@ -12,6 +12,7 @@
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.clj-model-support :as s]
+            [writ.spec]
             [writ.spec.gen :as wgen]))
 
 (use-fixtures :once s/setup)
@@ -79,6 +80,7 @@
       :tagvec (let [[_ dh de] d]
                 (pair-t (:ty (b/value-codec dh)) (list 'List (:ty (b/value-codec de)))
                         (kterm dh (first v)) (list-t (:ty (b/value-codec de)) (elem-terms de (rest v)))))
+      :lits (symbol (str (:ty c) ".l" (.indexOf ^java.util.List (second d) v)))
       :data (let [[_ _ ctors] d
                   [k & fs] v
                   [cn fds] (first (filter #(= (name k) (first %)) ctors))]
@@ -107,7 +109,8 @@
     (Vec Keyword) (List {:id Nat :tag Keyword}) (List (Tuple Int String)) (Vec (List Int))
     (List (Opt Int)) (Vec Shape) (Map Keyword Int) (Map String (Vec Int)) (Map Int {:a Bool :b (Opt String)})
     (Set Int) (Set Keyword) (Set (Tuple Int Keyword)) (Map (Tuple Nat String) Int) (Index :id {:id Int :name String}) Tree
-    {:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i (Opt Int)}])
+    {:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i (Opt Int)}
+    (Or :white :black) (Vec (Or :white :black)) (Or 1 :one "one" true)])
 
 (defn- samples
   "n values of t, drawn as a law's are: a record now and then with a key it does not name."
@@ -201,3 +204,45 @@
                     ["CljM.booleanQ" boolean?] ["CljM.charQ" char?] ["CljM.trueQ" true?] ["CljM.falseQ" false?]
                     ["CljM.recordQ" record?] ["CljM.mapEntryQ" map-entry?]]]
       (is (= {:some (f r)} (model-op op d r)) op))))
+
+;; ── writ-c7d.90: the ops ewd840-n's obligations reach ──────────────────────────────────
+
+(deftest a-choice-of-literals-is-exactly-its-literals
+  (doseq [ls [[:white :black] [1 :one "one" true]]]
+    (let [d (kl/value-desc (cons 'Or ls) tenv)
+          c (b/value-codec d)]
+      (is (= [:lits ls] d))
+      (doseq [l ls]
+        (is (m/strict= l (:some (enc-value d l))) (pr-str l)))
+      (testing "two literals are the same key when they are the same literal"
+        (doseq [x ls y ls]
+          (is (= (= x y) (:some (m/evaluate (list 'Option.some (list 'CljM.V.vbool (list (:eq c) (kterm d x) (kterm d y)))))))
+              (pr-str [x y])))))))
+
+(deftest assoc-on-a-vector-agrees-with-jolt
+  (doseq [v [[] [1] [1 2] [:a nil :c]]
+          i [-1 0 1 2 3 4 2147483648]
+          x [:x nil]]
+    (let [claim (m/evaluate (list 'CljM.assoc (m/encode v) (m/encode i) (m/encode x)))]
+      (is (m/agree? claim #(assoc v i x)) (pr-str [v i x claim]))
+      (when (<= 0 i (count v))
+        (is (some? claim) (str "claimed: " (pr-str [v i x])))))))
+
+(deftest range-agrees-with-jolt-up-to-int-max-elements
+  (doseq [a [-3 0 2] b [-1 0 5 10] st [-2 -1 1 3]]
+    (let [claim (m/evaluate (list 'CljM.range (m/encode a) (m/encode b) (m/encode st)))]
+      (is (some? claim) (pr-str [a b st]))
+      (is (m/agree? claim #(range a b st)) (pr-str [a b st claim]))))
+  (testing "a range is claimed up to 2147483647 elements (was 100000), past them it is not"
+    (let [claimed? (fn [a b st] (:some (m/evaluate (list 'Option.some (list 'CljM.V.vbool (list 'Option.isSome (list 'CljM.range (m/encode a) (m/encode b) (m/encode st))))))))]
+      (is (true? (claimed? 0 100001 1)))
+      (is (true? (claimed? 0 2147483647 1)))
+      (is (false? (claimed? 0 2147483648 1)))
+      (is (false? (claimed? Long/MIN_VALUE Long/MAX_VALUE 1))))))
+
+(deftest closed?-is-modelled-by-its-definition
+  (let [form (get @#'kl/writ-modelled 'writ.spec/closed?)
+        f (eval form)]
+    (doseq [v [{} {:a 1} {:a 1 :b 2} {"a" 1} [] nil :a (wgen/->Drawn 1 2)]
+            ks [#{} #{:a} #{:a :b}]]
+      (is (= (writ.spec/closed? v ks) (f v ks)) (pr-str [v ks])))))

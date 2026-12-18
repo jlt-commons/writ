@@ -546,6 +546,8 @@
 (def ^:private finish
   "Split what the indices leave and close each branch: the default script's last steps."
   ['(repeat (any_goals (first (split_ifs) (clj_model_split_idx))) (all_goals (try (simp_all [clj_model]))))
+   ;; a goal with no `if` to split: the repeat above stops before its simp_all
+   '(all_goals (try (simp_all [clj_model])))
    '(all_goals (try (omega)))])
 
 (defn- pointwise
