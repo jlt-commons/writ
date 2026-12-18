@@ -23,13 +23,15 @@
 
 ;; --- state -------------------------------------------------------------------------------
 
-(def ^:private ^:const kernel-tcs-kept
+(def ^:dynamic *kernel-tcs-kept*
   "How many kernel checkers a state keeps (kernel-tc), the most recently used. A proof search
   makes a new local context under every binder it enters, and a checker kept for each held
-  gigabytes in one check, past what its heartbeats count (writ-c7d.136): a checker is a few
-  KB empty and holds its caches' terms. Most contexts are used for a moment, so one dropped
-  is seldom asked for again; when it is, a new checker gives the same answers."
-  64)
+  gigabytes in one check, past what its heartbeats count: ewd840-n's rank:initiate-probe made
+  over 200,000 (writ-c7d.136). A checker is a few KB empty, more with its caches. A dropped
+  context asked for again gets a new checker, which gives the same answers but redoes what
+  the old one had cached, so the bound is set where the suite's laws spend the heartbeats
+  they did with no bound: at 64, quint-lock-mutex-spec's quint-lock:pick spent 2.2% more."
+  16384)
 
 (defn- new-kernel-tc-cache
   "An empty cache of kernel checkers: [identity-map equal-map clock], each map from a local
@@ -44,7 +46,7 @@
         ^java.util.Map eqm (aget cache 1)
         entries (sort-by #(- (long (aget ^objects % 1))) (vals eqm))
         kept (java.util.IdentityHashMap.)]
-    (doseq [en (take (quot kernel-tcs-kept 2) entries)] (.put kept en true))
+    (doseq [en (take (quot *kernel-tcs-kept* 2) entries)] (.put kept en true))
     (doseq [^java.util.Map m [ident eqm]
             k (vec (keep (fn [[k en]] (when-not (.containsKey kept en) k)) m))]
       (.remove m k))))
@@ -69,7 +71,7 @@
    :whnf-cache (env/memo env ::caches :whnf #(atom {}))
    :def-eq-cache (atom #{})
    :def-neq-cache (atom #{})
-   ;; kernel checkers, one per local context, the most recently used ones (see kernel-tc)
+   ;; kernel checkers, one per local context, the most recently used (see kernel-tc)
    :kernel-tc-cache (new-kernel-tc-cache)
    ;; instance-synthesis memo (goal type -> instance or nil), Lean's synthInstance cache
    :synth-memo (atom {})
@@ -256,7 +258,7 @@
                       ^java.util.Map eqm (aget cache 1)
                       clock (long (aget cache 2))
                       entry (object-array [tc clock])]
-                  (when (>= (.size eqm) kernel-tcs-kept) (drop-least-used! cache))
+                  (when (>= (.size eqm) *kernel-tcs-kept*) (drop-least-used! cache))
                   (aset cache 2 (inc clock))
                   (.put ident lctx entry)
                   (.put eqm lctx entry)))
