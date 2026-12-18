@@ -232,6 +232,11 @@
 - The model's op lemmas are made once per session instead of inside each
   check's first law, which had made laws such as `add-commutes` time out on
   CI. (#88)
+- A bound on a count, `(< (count v) K)`, costs the same at any K. Definitions
+  had opaque reducibility hints, so the kernel evaluated a law's body instead
+  of unfolding the law, peeling K one step at a time. A structural fn that
+  matches another argument before its recursive one gets split equations
+  instead of one stating its brecOn encoding. (#165)
 
 ### Spec forms and checks
 
