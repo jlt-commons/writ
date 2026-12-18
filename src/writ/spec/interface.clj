@@ -194,7 +194,7 @@
 (defn- literal-shape [f]
   (cond (string? f) 'String
         (keyword? f) 'Keyword
-        (int? f) 'Int
+        (integer? f) 'Int
         (boolean? f) 'Bool
         (nil? f) 'Unit))
 

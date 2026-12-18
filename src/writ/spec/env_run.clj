@@ -21,7 +21,8 @@
   every parameter's set is small and the states are few; then a pattern's
   verdict on that input is decided, and a violation comes with the
   shortest run to it."
-  (:require [writ.spec.env-graph :as env]
+  (:require [writ.spec.check-scope :as scope]
+            [writ.spec.env-graph :as env]
             [writ.spec.nondet :as nd]
             [writ.spec.state-search :as ss]
             [writ.spec.temporal :as temporal]
@@ -30,17 +31,25 @@
 ;; --- the spec's forms, as fns and sets ----------------------------------------------------------
 
 (def ^:private compiled
-  "[spec-ns form] -> its value, made once."
+  "[spec-ns form] -> its value, made once, outside a check."
   (atom {}))
 
+(defn- compiled-cache
+  "The cache of compiled forms: the running check's own, so a check sees the spec and its
+  target as they are loaded now (a set a form computes from a var is a value, and a fn
+  compiled before its namespace was reloaded may hold the old one), else the process's."
+  []
+  (or (scope/cache ::compiled {}) compiled))
+
 (defn eval-in
-  "Form, of spec-ns, evaluated there once."
+  "Form, of spec-ns, evaluated there once (once per check, within one)."
   [spec-ns form]
-  (let [k [spec-ns form]]
-    (if (contains? @compiled k)
-      (get @compiled k)
+  (let [k [spec-ns form]
+        c (compiled-cache)]
+    (if (contains? @c k)
+      (get @c k)
       (let [v (binding [*ns* (the-ns spec-ns)] (eval form))]
-        (swap! compiled assoc k v)
+        (swap! c assoc k v)
         v))))
 
 (def ^:private set-names
@@ -60,9 +69,15 @@
   before it, whose result is checked when it is drawn from."
   [spec-ns form]
   (let [s (eval-in spec-ns (list 'let set-names form))]
-    (if (fn? s)
-      (fn [v acc] (a-set! form (s v acc)))
-      (a-set! form s))))
+    (cond
+      ;; a named fn is no set, and is not called as one of the state: the macro makes a
+      ;; (fn [v] ..) form a fn of the value and the parameters, never a name
+      (and (fn? s) (symbol? form))
+      (throw (ex-info (str "a :with draws from a set, " form " is a fn: a set the state gives is"
+                           " written (fn [v] (" form " v))")
+                      {:writ/env-set form}))
+      (fn? s) (fn [v acc] (a-set! form (s v acc)))
+      :else (a-set! form s))))
 
 (defn- at
   "Set s as it is at value x with parameters acc drawn: s, or what it

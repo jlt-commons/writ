@@ -43,3 +43,13 @@
   (let [r (spec/check 'writ.spec-demo.acct-lit-field-spec {:seed 42})]
     (is (not (:ok r)))
     (is (str/includes? (str (:static r)) ":clsoed") (:message r))))
+
+(deftest an-int-is-any-integer-a-bignum-too
+  ;; Int and Nat are the integers, unbounded as quint's and Lean's are: 2^256 - 1 (quint's
+  ;; coin.qnt MAX_UINT) is one, though it is no long
+  (let [big (dec (reduce * (repeat 256 2N)))]
+    (is (spec/conforms? 'Int big {}))
+    (is (spec/conforms? 'Nat big {}))
+    (is (spec/conforms? 'Int (- big) {}))
+    (is (not (spec/conforms? 'Nat (- big) {})))
+    (is (not (spec/conforms? 'Int 1.5 {})))))
