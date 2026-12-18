@@ -187,6 +187,36 @@
     (#{'Int 'Nat} s) (throw (ex-info (str "the set " s " is infinite") {}))
     :else (count (distinct s))))
 
+(declare member?)
+
+(defn- symbolic-member?
+  "Is v an item of symbolic set s (an interval, cross, powerset or set of maps)?"
+  [s v]
+  (cond
+    (:writ.set/interval s)
+    (let [[lo hi] (:writ.set/interval s)] (and (integer? v) (<= lo v hi)))
+    (:writ.set/cross s)
+    (let [ss (:writ.set/cross s)]
+      (and (sequential? v) (= (count ss) (count v)) (every? true? (map member? ss v))))
+    (:writ.set/powerset s)
+    (and (set? v) (every? #(member? (:writ.set/powerset s) %) v))
+    (:writ.set/maps s)
+    (let [[d r] (:writ.set/maps s)]
+      (and (map? v) (= (count v) (cardinality d)) (every? #(member? d %) (keys v))
+           (every? #(member? r %) (vals v))))
+    :else (throw (ex-info (str "not a set: " (pr-str s)) {}))))
+
+(defn member?
+  "Is v an item of set S?  Read off a symbolic set's form, never by walking its items,
+  which for an interval to MAX_UINT, or the maps into one, would never end."
+  [s v]
+  (cond
+    (= 'Int s) (integer? v)
+    (= 'Nat s) (and (integer? v) (not (neg? v)))
+    (map? s) (symbolic-member? s v)
+    (set? s) (contains? s v)
+    :else (boolean (some #(= v %) s))))
+
 ;; --- the picker (picker.rs) --------------------------------------------------------------
 
 (defn bounds

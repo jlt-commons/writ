@@ -42,8 +42,14 @@
   ([target step] (step-fn target step nil))
   ([target step fs]
    (require target)
-   (let [vs (mapv #(find-var (if (namespace %) % (symbol (str target) (str %)))) (or fs [step]))]
-     (fn [x] (reduce (fn [acc v] ((deref v) acc)) x vs)))))
+   (let [qs (mapv #(if (namespace %) % (symbol (str target) (str %))) (or fs [step]))
+         vs (mapv find-var qs)]
+     (fn [x]
+       ;; a var the target does not define fails by its name, not as a deref of nil
+       (when-let [q (some (fn [[q v]] (when-not v q)) (map vector qs vs))]
+         (throw (ex-info (str "step `" step "` of " target " has no fn: " (namespace q) " defines no `" (name q) "`")
+                         {:step step :target target :var q})))
+       (reduce (fn [acc v] ((deref v) acc)) x vs)))))
 
 (def ^:private compiled
   "[spec-ns pred] -> the predicate as a fn, made once."
