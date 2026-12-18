@@ -45,7 +45,8 @@
             [writ.lean.name :as name]
             [writ.lean.reduce :as r]
             [writ.lean.state :as state]
-            [writ.lean.tactic.proof :as tp]))
+            [writ.lean.tactic.proof :as tp]
+            [writ.kernel.budget :as kb]))
 
 ;; ── The lemmas ──────────────────────────────────────────────────────────────────────────
 
@@ -271,7 +272,7 @@
    throws)."
   [k f]
   (if-let [tr *trace*]
-    (let [hb writ.kernel.budget/*heartbeats*
+    (let [hb kb/*heartbeats*
           h0 (if hb @hb 0)]
       (try (f) (finally (swap! tr conj [:spent k (- h0 (if hb @hb 0))]))))
     (f)))
@@ -793,6 +794,32 @@
    [ps gid] and [:fail message]: what to read when the tactic fails on a goal it should close."
   nil)
 
+(defn- prove-val
+  "gid, `truthy t = true` for a value t."
+  [ps gid v t hn]
+  (cond
+    (= "CljM.V.vbool" hn) (reduce-to ps gid (eqb (first (args t)) btrue))
+    (= "CljM.V.vnil" hn) (refute ps gid)
+    (and hn (.startsWith ^String hn "CljM.V.v")) (close ps gid (refl btrue))
+    :else (or (by-simp ps gid v) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
+              (fail! "a value it cannot compute" {:t t}))))
+
+(defn- prove-answer
+  "gid, `P t = true` for an optional answer t (`isSome t`, or the truthiness of its value)."
+  [ps gid {:keys [kind] :as v} t hn]
+  (case hn
+    "Option.some" (if (= :some kind)
+                    (close ps gid (refl btrue))
+                    (reduce-to ps gid (eqb (e/app (const "CljM.truthy") (last (args t))) btrue)))
+    "Option.none" (refute ps gid)
+    "Option.bind" (prove-bind ps gid v t)
+    ;; every? itself, as in prove-bind: unfolded, its vector's traversal to allL
+    ("CljM.every" "CljM.everyC")
+    (or (by-unfold ps gid v t) (by-simp ps gid v ['CljM.everyC_lchain]) (by-simp ps gid v)
+        (fail! "an every? it cannot compute" {:t t}))
+    (or (by-simp ps gid v) (by-unfold ps gid v t) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
+        (fail! "a term it cannot compute" {:t t}))))
+
 (defn- prove
   "ps with goal gid, `P t = true`, closed, or a tactic error."
   [ps gid]
@@ -806,24 +833,8 @@
       (and (= "Bool.rec" hn) (= 4 (count (args t)))) (prove-cond ps gid v (args t))
       (= "ite" hn) (prove-ite ps gid v (args t))
       (= :bool kind) (prove-bool ps gid v)
-      (= :val kind) (cond
-                      (= "CljM.V.vbool" hn) (reduce-to ps gid (eqb (first (args t)) btrue))
-                      (= "CljM.V.vnil" hn) (refute ps gid)
-                      (and hn (.startsWith ^String hn "CljM.V.v")) (close ps gid (refl btrue))
-                      :else (or (by-simp ps gid v) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
-                                (fail! "a value it cannot compute" {:t t})))
-      :else (case hn
-              "Option.some" (if (= :some kind)
-                              (close ps gid (refl btrue))
-                              (reduce-to ps gid (eqb (e/app (const "CljM.truthy") (last (args t))) btrue)))
-              "Option.none" (refute ps gid)
-              "Option.bind" (prove-bind ps gid v t)
-              ;; every? itself, as in prove-bind: unfolded, its vector's traversal to allL
-              ("CljM.every" "CljM.everyC")
-              (or (by-unfold ps gid v t) (by-simp ps gid v ['CljM.everyC_lchain]) (by-simp ps gid v)
-                  (fail! "an every? it cannot compute" {:t t}))
-              (or (by-simp ps gid v) (by-unfold ps gid v t) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
-                  (fail! "a term it cannot compute" {:t t}))))))
+      (= :val kind) (prove-val ps gid v t hn)
+      :else (prove-answer ps gid v t hn))))
 
 (defn total-tactic
   "`clj_model_total`: prove the current goal, `P t = true` (`Option.isSome t`, the truthiness
