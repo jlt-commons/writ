@@ -25,7 +25,7 @@
       (assoc es :error true)
       (assoc es :balances (if (= from to) bs (assoc bs from from-bal to to-bal))))))
 
-(defn total-supply
+(defn- total-supply
   "totalSupply."
   [balances]
   (reduce + (vals balances)))
