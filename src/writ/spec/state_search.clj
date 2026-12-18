@@ -167,6 +167,52 @@
   [x]
   (nan-free* x))
 
+(declare exact=)
+
+(defn- exact-items=
+  "Are seqs xs and ys of one length, their items exact= in turn?"
+  [xs ys]
+  (loop [a (seq xs) b (seq ys)]
+    (cond (and (nil? a) (nil? b)) true
+          (or (nil? a) (nil? b)) false
+          (exact= (first a) (first b)) (recur (next a) (next b))
+          :else false)))
+
+(defn- exact-number= [x y]
+  (cond (instance? Long x) (and (instance? Long y) (= x y))
+        (double? x) (and (double? y) (= (str x) (str y)))
+        :else (and (number? y) (= (class x) (class y)) (= x y))))
+
+(defn- exact-map=
+  "Hash maps x and y: each entry of x is in y, its key and value exact= to y's."
+  [x y]
+  (and (= (count x) (count y))
+       (reduce-kv (fn [_ k v] (let [e (find y k)]
+                                (if (and e (exact= k (key e)) (exact= v (val e))) true (reduced false))))
+                  true x)))
+
+(defn- exact-set=
+  "Hash sets x and y: each item of x is in y, exact= to y's."
+  [x y]
+  (and (= (count x) (count y))
+       (every? (fn [e] (let [e' (get y e ::none)] (and (not= ::none e') (exact= e e')))) x)))
+
+(defn- exact-map-kind=
+  "Maps (a record, sorted or hash) x and y."
+  [x y]
+  (cond (record? x) (and (record? y) (= (type x) (type y)) (exact-map= (into {} x) (into {} y)))
+        (record? y) false
+        (sorted? x) (and (sorted? y) (exact-items= (mapcat identity x) (mapcat identity y)))
+        :else (and (not (sorted? y)) (exact-map= x y))))
+
+(defn- exact-coll= [x y]
+  (cond (map-entry? x) (and (map-entry? y) (exact-items= x y))
+        (map? x) (and (map? y) (exact-map-kind= x y))
+        (set? x) (and (set? y) (= (sorted? x) (sorted? y))
+                      (if (sorted? x) (exact-items= x y) (exact-set= x y)))
+        (vector? x) (and (vector? y) (not (map-entry? y)) (= (count x) (count y)) (exact-items= x y))
+        :else (and (seq? y) (= (list? x) (list? y)) (exact-items= x y))))
+
 (defn exact=
   "Can no code tell x and y apart?  = without what = merges: a vector and a list or seq,
   a list and another seq, a sorted collection and a hash one, a record and a map, -0.0
@@ -174,29 +220,8 @@
   are compared only where they differ."
   [x y]
   (or (identical? x y)
-      (cond (instance? Long x) (and (instance? Long y) (= x y))
-            (double? x) (and (double? y) (= (str x) (str y)))
-            (number? x) (and (number? y) (= (class x) (class y)) (= x y))
-            (record? x) (and (record? y) (= (type x) (type y)) (exact= (into {} x) (into {} y)))
-            (map-entry? x) (and (map-entry? y) (exact= (key x) (key y)) (exact= (val x) (val y)))
-            (map? x) (and (map? y) (not (record? y)) (= (sorted? x) (sorted? y)) (= (count x) (count y))
-                          (if (sorted? x)
-                            (every? true? (map (fn [[k v] [k' v']] (and (exact= k k') (exact= v v'))) x y))
-                            (reduce-kv (fn [_ k v] (let [e (find y k)]
-                                                     (if (and e (exact= k (key e)) (exact= v (val e))) true (reduced false))))
-                                       true x)))
-            (set? x) (and (set? y) (= (sorted? x) (sorted? y)) (= (count x) (count y))
-                          (if (sorted? x)
-                            (every? true? (map exact= x y))
-                            (every? (fn [e] (let [e' (get y e ::none)] (and (not= ::none e') (exact= e e')))) x)))
-            (vector? x) (and (vector? y) (not (map-entry? y)) (= (count x) (count y))
-                             (reduce-kv (fn [_ i v] (if (exact= v (nth y i)) true (reduced false))) true x))
-            (seq? x) (and (seq? y) (= (list? x) (list? y))
-                          (loop [a (seq x) b (seq y)]
-                            (cond (and (nil? a) (nil? b)) true
-                                  (or (nil? a) (nil? b)) false
-                                  (exact= (first a) (first b)) (recur (next a) (next b))
-                                  :else false)))
+      (cond (number? x) (exact-number= x y)
+            (or (coll? x) (seq? x)) (exact-coll= x y)
             :else (and (= x y) (= (class x) (class y))))))
 
 (defrecord ^:private Exact [k])

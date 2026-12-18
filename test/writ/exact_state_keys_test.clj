@@ -41,3 +41,15 @@
     (let [g (lv/state-graph "writ.spec-demo.split-tally-live-spec" {:n 1 :z ##NaN} 20 {})]
       (is (not (:open g)))
       (is (every? #(contains? (:succ g) %) (for [[_ ms] (:succ g), m ms] (:to m)))))))
+
+(deftest exact=-tells-apart-what-=-merges
+  (let [e ss/exact=]
+    (is (not (e [1 2] '(1 2))))
+    (is (not (e '(1 2) (map identity [1 2]))))
+    (is (not (e 0.0 -0.0)))
+    (is (not (e (sorted-map 1 2) {1 2})))
+    (is (not (e (writ.spec.gen/->Drawn 1 2) {:a 1 :b 2})))
+    (is (not (e (first {1 2}) [1 2])))
+    (is (e ##NaN ##NaN))
+    (is (e {:a [1 2.5] :b '(1)} {:a [1 2.5] :b '(1)}))
+    (is (e #{[1] 2} #{2 [1]}))))
