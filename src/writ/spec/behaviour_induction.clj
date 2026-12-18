@@ -387,7 +387,10 @@
       (:par-enter :par-move) {:form (par/run-form ctx tr arrive :all)}
       :par-env {:form (par/run-form ctx tr arrive :all inner)}
       ;; a parameter from Int or Nat, any integer: one more input of the law
-      :env {:form (benv/transition-form tr x arrive inner) :binders (benv/unbounded-binders tr)}
+      ;; and one from an interval, outside a domain, whose obligations bind none
+      :env (let [lift? (not (or (contains? opts :domain) (contains? opts :domain-form)))]
+             {:form (benv/transition-form tr x arrive (assoc inner :intervals lift?))
+              :binders (benv/unbounded-binders tr lift?)})
       {:form (bh/run-hops [(bh/outcome-hop ctx from o)] x arrive :all 1)})))
 
 (defn obligation-prop

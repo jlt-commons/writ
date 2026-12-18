@@ -1,10 +1,13 @@
 (ns writ.unbounded-draws-test
-  "An event that draws a parameter from Int or Nat is a transition of an inductive
-  invariant: its obligation ranges over every integer as one more input of the law."
+  "An event that draws a parameter from Int or Nat, or from an interval whose bounds are
+  terms of the state, is a transition of an inductive invariant: its obligation ranges
+  over every integer as one more input of the law, those outside the interval left out."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
             [writ.spec-demo.int-counter-bad-spec]
+            [writ.spec-demo.int-counter-interval-bad-spec]
+            [writ.spec-demo.int-counter-interval-spec]
             [writ.spec-demo.int-counter-nat-spec]
             [writ.spec-demo.int-counter-spec]))
 
@@ -32,3 +35,21 @@
       (is (not (:ok r)))
       (is (not (contains? #{:proved :tested} (:verdict (inv r)))) (pr-str (inv r)))
       (is (= :failed (:status (add-law r))) (pr-str (add-law r))))))
+
+(deftest a-parameter-from-an-interval-the-state-bounds
+  ;; writ-c7d.139: (fn [s] (interval lo hi)), an integer between two terms of the state
+  (let [r (check 'writ.spec-demo.int-counter-interval-spec)]
+    (is (= :proved (:verdict (inv r))) (pr-str (inv r)))
+    (is (= :proved (:status (add-law r))) (pr-str (add-law r)))))
+
+(deftest an-interval-the-state-bounds-that-breaks-the-invariant
+  (let [r (check 'writ.spec-demo.int-counter-interval-bad-spec)]
+    (is (not (contains? #{:proved :tested} (:verdict (inv r)))) (pr-str (inv r)))
+    (is (= :failed (:status (add-law r))) (pr-str (add-law r)))))
+
+(deftest a-parameter-from-a-huge-constant-interval
+  (let [r (check 'writ.spec-demo.int-counter-uint-spec)]
+    (is (= :proved (:verdict (inv r))) (pr-str (inv r))))
+  (let [r (check 'writ.spec-demo.int-counter-uint-bad-spec)]
+    (is (not (contains? #{:proved :tested} (:verdict (inv r)))) (pr-str (inv r)))
+    (is (= :failed (:status (add-law r))) (pr-str (add-law r)))))

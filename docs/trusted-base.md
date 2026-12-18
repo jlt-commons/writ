@@ -155,6 +155,17 @@ The manifest covers these parts of an end-to-end code claim:
   type than its set, would make an obligation weaker than the transition. The
   model checker's obligations over a domain bind no parameter, so
   `model-check/unstated` still refuses such an event there.
+  A parameter drawn from an interval, `(interval lo hi)` past 4096 items or a
+  `:with` fn of the state whose body is an interval, is bound the same way, as
+  an Int, and `transition-form` (opts `:intervals`) says what follows only of
+  the values with `(<= lo p hi)`, the fn's arguments let-bound to the state
+  and the parameters drawn before (writ-c7d.139). `resolved-sets` writes the
+  interval's head as `writ.spec.nondet/interval` only where the spec's name
+  for it resolves there (or is the bare `interval` a `:with` binds), so a fn of
+  another name is never read as an interval. It wrote a constant interval out
+  item by item, which for 0..2^256-1 never ended; past 4096 items it now keeps
+  the interval. A bound read wrongly, or a hypothesis weaker than the set,
+  would let an obligation leave out values the event draws.
   A behaviour spec's `invariant` is proved by `writ.spec.behaviour-induction`:
   it reads the graph's transitions off the hops the step laws use and states
   an obligation law for each, and for the first state, from the vars'

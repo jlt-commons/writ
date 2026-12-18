@@ -108,11 +108,12 @@
 ;; --- solidity/SimplePonzi ----------------------------------------------------------------
 
 (deftest simple-ponzi
-  (testing "noNegativeInv, by induction with the last investment never negative"
+  (testing "noNegativeInv, proved by induction with the last investment never negative, the
+            amount from -10 to the investor's balance plus 10"
     (let [r (check 'writ.spec-demo.quint-simple-ponzi-spec)]
       (is (:ok r) (:message r))
-      (is (holds? (inv r 'investment-not-negative)))
-      (is (holds? (inv r 'no-negative)))))
+      (is (= :proved (:verdict (inv r 'investment-not-negative))))
+      (is (= :proved (:verdict (inv r 'no-negative))))))
   (testing "with the amounts at their corners every reachable state is searched: noNegativeInv
             holds in each, and the game ends"
     (let [r (check 'writ.spec-demo.quint-simple-ponzi-mc-spec)]
@@ -139,7 +140,8 @@
 ;; --- solidity/GradualPonzi ---------------------------------------------------------------
 
 (deftest gradual-ponzi
-  (testing "noNegativeInv, by induction with the contract able to pay what it owes"
+  (testing "noNegativeInv, by induction with the contract able to pay what it owes (tested:
+            the prover does not yet read every? over the vals of a Closed record, writ-c7d.127)"
     (let [r (check 'writ.spec-demo.quint-gradual-ponzi-spec)]
       (is (:ok r) (:message r))
       (is (holds? (inv r 'solvent)))
