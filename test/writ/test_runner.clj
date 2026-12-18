@@ -33,35 +33,50 @@
     writ.behaviour-env-test 2, writ.behaviour-invariant-test 2, writ.ewd840-every-n-test 3})
 
 (def ^:private seconds
-  "A task's time on a CI runner (from a CI run, four tasks at a time, each part's times scaled
-  by how fast its runner was), roughly, for the slow ones; the rest take about a minute.
+  "A namespace's time on a CI runner, four tasks at a time, in seconds on the slowest CPU
+  GitHub gives one (an AMD EPYC 7763; the others take 0.5 to 0.8 of it), for the slow ones;
+  the rest take about a minute.
   Only used to balance WRIT_TEST_PART's parts."
-  '{writ.lean.clj-model-laws-test 3300, writ.behaviour-invariant-test 1890,
-    writ.behaviour-env-test 1510, writ.ewd840-every-n-test 1320, writ.open-records-test 1090,
-    writ.invariant-kernel-test 1050, writ.lean.clj-model-rec-test 930, writ.liveness-test 910,
-    writ.synthesis-test 870, writ.lean.clj-model-seq-conj-test 820, writ.event-vars-test 800,
-    writ.action-vars-test 720, writ.quint-temporal-test 590, writ.quint-sweep-test 580,
-    writ.vacuous-obligation-test 580, writ.lean.clj-model-values-test 570,
-    writ.action-props-test 530, writ.quint-conformance-test 520, writ.model-check-test 510,
-    writ.lean.clj-model-literal-maps-test 440, writ.action-live-test 420, writ.order-test 420,
-    writ.quint-lock-kernel-test 420, writ.lean.clj-model-records-test 420,
-    writ.bundle-laws-test 410, writ.behaviour-routing-test 410, writ.families-test 380,
-    writ.quint-action-props-test 350, writ.lean.clj-model-arities-test 350,
-    writ.agent-vars-test 350, writ.lean.clj-model-maps-test 350, writ.prove-closed-records-test 320,
-    writ.private-vars-test 320, writ.lean.clj-model-lists-test 320, writ.event-basis-test 310,
-    writ.behaviour-concurrency-test 300, writ.lean.ensure-session-test 290,
-    writ.lean.clj-model-proof-test 280, writ.behaviour-loops-test 280,
-    writ.kernel.soundness-test 280, writ.lean.action-live-test 280,
-    writ.lean.clj-model-finite-test 270, writ.lean.action-test 270,
-    writ.behaviour-temporal-test 270, writ.behaviour-interface-test 270,
-    writ.lean.clj-model-split-test 260, writ.lean.clj-model-contract-test 250,
-    writ.lean.clj-model-sources-test 240, writ.lean.clj-model-seq-strings-test 230,
-    writ.lean.clj-model-test 220, writ.lean.clj-model-state-test 210, writ.spec-test 210,
-    writ.ground-check-test 190, writ.starved-test 180, writ.run-test 160, writ.quint-games-test 160,
-    writ.proof-test 150, writ.compose-test 120, writ.prove-test 120,
-    writ.behaviour-data-chain-test 110, writ.loop-test 110, writ.graph-test 100,
-    writ.lean.clj-model-throws-test 100, writ.termination-test 100,
-    writ.lean.clj-model-colls-test 80, writ.lean.clj-core-conformance-test 70})
+  '{writ.lean.clj-model-laws-test 4420, writ.behaviour-invariant-test 2550,
+    writ.behaviour-env-test 1940, writ.ewd840-every-n-test 1940, writ.open-records-test 1460,
+    writ.synthesis-test 1400, writ.invariant-kernel-test 1370, writ.liveness-test 1270,
+    writ.lean.clj-model-rec-test 1180, writ.event-vars-test 1040, writ.action-vars-test 1000,
+    writ.lean.clj-model-seq-conj-test 990, writ.quint-temporal-test 910,
+    writ.vacuous-obligation-test 810, writ.quint-sweep-test 780, writ.quint-conformance-test 750,
+    writ.model-check-test 730, writ.order-test 660, writ.lean.clj-model-literal-maps-test 620,
+    writ.action-props-test 610, writ.lean.clj-model-values-test 590,
+    writ.lean.clj-model-records-test 580, writ.families-test 560, writ.bundle-laws-test 560,
+    writ.action-live-test 550, writ.quint-action-props-test 540, writ.quint-lock-kernel-test 530,
+    writ.behaviour-routing-test 520, writ.private-vars-test 500, writ.lean.clj-model-lists-test 470,
+    writ.prove-closed-records-test 450, writ.lean.clj-model-maps-test 450,
+    writ.behaviour-concurrency-test 430, writ.lean.clj-model-arities-test 410,
+    writ.event-basis-test 410, writ.behaviour-temporal-test 410, writ.lean.action-live-test 390,
+    writ.lean.clj-model-proof-test 390, writ.kernel.soundness-test 380, writ.agent-vars-test 370,
+    writ.behaviour-loops-test 350, writ.lean.clj-model-contract-test 350,
+    writ.lean.ensure-session-test 340, writ.lean.clj-model-sources-test 330,
+    writ.behaviour-interface-test 330, writ.lean.clj-model-seq-strings-test 330,
+    writ.lean.clj-model-split-test 320, writ.lean.clj-model-state-test 320,
+    writ.lean.clj-model-test 320, writ.lean.action-test 320, writ.lean.clj-model-finite-test 300,
+    writ.spec-test 290, writ.starved-test 290, writ.ground-check-test 240,
+    writ.quint-games-test 220, writ.run-test 200, writ.termination-test 200, writ.proof-test 180,
+    writ.prove-test 150, writ.behaviour-data-chain-test 150, writ.compose-test 140,
+    writ.lean.clj-model-throws-test 140, writ.loop-test 130, writ.vars-guards-walks-test 130,
+    writ.symbolic-test 130, writ.graph-test 110, writ.recorded-replay-test 110,
+    writ.lean.clj-core-conformance-test 100, writ.lean.clj-model-colls-test 100})
+
+(def ^:private shard-seconds
+  "A shard's time, as `seconds` gives a namespace's, where a namespace's shards are uneven."
+  {"writ.behaviour-invariant-test:1/2" 1690, "writ.ewd840-every-n-test:1/3" 1460,
+    "writ.behaviour-env-test:0/2" 1340, "writ.lean.clj-model-laws-test:0/4" 1180,
+    "writ.lean.clj-model-laws-test:1/4" 1130, "writ.lean.clj-model-rec-test:0/2" 1090,
+    "writ.lean.clj-model-laws-test:3/4" 1090, "writ.lean.clj-model-laws-test:2/4" 1020,
+    "writ.behaviour-invariant-test:0/2" 860, "writ.behaviour-env-test:1/2" 600,
+    "writ.ewd840-every-n-test:0/3" 420, "writ.spec-test:0/2" 160, "writ.spec-test:1/2" 130,
+    "writ.starved-test:3/4" 100, "writ.proof-test:0/2" 90, "writ.lean.clj-model-rec-test:1/2" 90,
+    "writ.proof-test:1/2" 90, "writ.starved-test:0/4" 80, "writ.prove-test:2/3" 70,
+    "writ.graph-test:0/2" 70, "writ.ewd840-every-n-test:2/3" 60, "writ.starved-test:2/4" 60,
+    "writ.prove-test:1/3" 60, "writ.starved-test:1/4" 50, "writ.graph-test:1/2" 40,
+    "writ.prove-test:0/3" 20})
 
 (def ^:private lean-ns?
   "A namespace that admits Lean's Init (writ.kernel.init-env), half a minute or more of work a
@@ -106,7 +121,8 @@
   [[t & more]]
   (if (seq more)
     (+ 90 (* 5 (inc (count more))))
-    (let [[nm _ n] (parse-task t)] (quot (get seconds nm 60) n))))
+    (or (get shard-seconds t)
+        (let [[nm _ n] (parse-task t)] (quot (get seconds nm 60) n)))))
 
 (defn- part-of
   "Part i of n of tasks (spec \"i/n\"), longest first onto the least loaded part, so the

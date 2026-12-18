@@ -14,8 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3]
-    name: test (${{ matrix.part }}/4)
+        part: [0, 1, 2, 3, 4]
+    name: test (${{ matrix.part }}/5)
     steps:
       - uses: actions/checkout@v4
       - name: Install jolt
@@ -47,7 +47,7 @@ jobs:
       - name: writ tests
         run: jolt -M:test
         env:
-          WRIT_TEST_PART: ${{ matrix.part }}/4
+          WRIT_TEST_PART: ${{ matrix.part }}/5
           JOLT: ${{ runner.temp }}/jolt-timed
       - name: Resource report
         if: always()
