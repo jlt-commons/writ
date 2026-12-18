@@ -130,3 +130,26 @@
   (is (= [1 2 5] (nd/items '(1 2 5))))
   (is (= [:a :b] (nd/items [:b :a])))
   (is (= (init-pick #{3 2 1 0}) (init-pick (range 4)))))
+
+(deftest member-of-a-symbolic-set-is-read-off-its-form
+  ;; a run checked its event's parameters by walking the set's items: 2000 in a map over
+  ;; 0..MAX_UINT took the life of the process
+  (let [max-uint (dec (reduce *' (repeat 256 2)))
+        amounts (nd/interval 0 max-uint)]
+    (is (true? (nd/member? amounts max-uint)))
+    (is (false? (nd/member? amounts (inc max-uint))))
+    (is (false? (nd/member? amounts 1.5)))
+    (is (true? (nd/member? (nd/maps-of (nd/interval 0 3) amounts) {0 2000 1 0 2 0 3 0})))
+    (is (false? (nd/member? (nd/maps-of (nd/interval 0 3) amounts) {0 2000 1 0 2 0})))
+    (is (false? (nd/member? (nd/maps-of (nd/interval 0 3) amounts) {0 -1 1 0 2 0 3 0})))
+    (is (true? (nd/member? (nd/cross #{:a :b} amounts) [:a 7])))
+    (is (false? (nd/member? (nd/cross #{:a :b} amounts) [:c 7])))
+    (is (false? (nd/member? (nd/cross #{:a :b} amounts) [:a 7 8])))
+    (is (true? (nd/member? (nd/powerset (nd/interval 1 100)) #{3 99})))
+    (is (false? (nd/member? (nd/powerset (nd/interval 1 100)) #{0})))
+    (is (true? (nd/member? 'Nat 5)))
+    (is (false? (nd/member? 'Nat -5)))
+    (is (true? (nd/member? 'Int -5)))
+    (is (true? (nd/member? #{1 2} 2)))
+    (is (false? (nd/member? #{1 2} 3)))
+    (is (true? (nd/member? [[1 2] [3]] [3])))))
