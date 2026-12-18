@@ -216,13 +216,25 @@
   "writ's own namespaces, whose fns (`same`, `unique-by?`, …) are not modelled."
   #"writ\.(spec|spec\.[a-z.-]+|prove.*|lean\..*|kernel\..*|solve.*|norm|law|types|check.*|book|bundle.*|core|ann|data|kind|quant|proposition|measure|match)")
 
+(def ^:private writ-modelled
+  "writ's own fns a law's body reaches as writ writes them, each modelled by its definition:
+   `closed?`, which a refinement of (Closed {...}) states of the values it builds (an
+   obligation that a step keeps a state Typed says it of the next state)."
+  (let [closed '(fn [v ks] (clojure.core/and (clojure.core/map? v)
+                                             (clojure.core/every? (fn [k] (clojure.core/contains? ks k))
+                                                                  (clojure.core/keys v))))]
+    {'writ.spec/closed? closed 'writ.spec.prop/closed? closed}))
+
 (defn find-source
   "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, read from its namespace's file,
-   or nil. writ's own namespaces are not modelled. Throws (:error) when the file does not
-   read in full."
+   or nil. writ's own namespaces are not modelled, but for the fns of `writ-modelled`. Throws
+   (:error) when the file does not read in full."
   [v]
-  (let [nsym (ns-name (:ns (meta v)))]
-    (when-not (re-matches writ-own (str nsym))
+  (let [nsym (ns-name (:ns (meta v)))
+        q (symbol (str nsym) (str (:name (meta v))))]
+    (if-let [f (writ-modelled q)]
+      {:form f :ns 'clojure.core}
+      (when-not (re-matches writ-own (str nsym))
       (let [defns (read-ns-defns nsym)]
         (when-let [why (::unreadable defns)]
           (unsupported! :error why))
@@ -232,7 +244,7 @@
                      ;; a method added from elsewhere is not in the defn writ.multi read
                      (or (not (instance? clojure.lang.MultiFn @v))
                          (= (set (keys (methods @v))) (get-in defns [::methods (:name (meta v))]))))
-            {:form (tr/defn->fn f) :ns nsym}))))))
+            {:form (tr/defn->fn f) :ns nsym})))))))
 
 (defn- data-form?
   "Is form f data that evaluates to itself: a literal, or a vector, map or set of them?"
@@ -520,20 +532,42 @@
   [d t]
   (when-not (letfn [(eq? [d] (case (first d)
                                 :scalar (some? (nth d 3))
+                                :lits true
                                 :tuple (every? eq? (rest d))
                                 false))]
               (eq? d))
     (unsupported! :unsupported-type (str (pr-str t) " (keys and set elements of Nat, Int, Bool, String, Keyword or Symbol, or tuples of them)")))
   d)
 
+(defn- literal-choice
+  "The literals of type t when it is one literal or a choice of literals, (Or :white :black):
+   writ draws exactly those values. Else nil."
+  [t]
+  (cond (kind/literal-type? t) [t]
+        (and (seq? t) (= 'Or (first t)) (next t) (every? kind/literal-type? (rest t))) (vec (distinct (rest t)))))
+
+(defn- coll-desc
+  "value-desc of t, a type whose head is a collection's (Opt, Tuple, List, Vec, Set, Map, Index)."
+  [head t tenv self]
+  (case head
+    Opt [:opt (value-desc (second t) tenv self)]
+    Tuple (into [:tuple] (map #(value-desc % tenv self) (rest t)))
+    List [:list (value-desc (second t) tenv self)]
+    Vec [:vec (value-desc (second t) tenv self)]
+    Set [:set (keyed (value-desc (second t) tenv self) t)]
+    Map [:map (keyed (value-desc (nth t 1) tenv self) t) (value-desc (nth t 2) tenv self)]
+    Index (index-desc t tenv self)))
+
 (defn value-desc
   "The value descriptor (writ.lean.clj-model.boundary/value-codec) of writ type `t`: one
    kernel type whose encodings take in every value of t writ draws, in each representation.
-   A refinement is its base (its predicate a hypothesis, `conform-form`)."
+   A refinement is its base (its predicate a hypothesis, `conform-form`). A literal or a
+   choice of literals is an inductive of its literals ([:lits ls]), its encodings exactly them."
   [t tenv & [self]]
   (let [t (if (symbol? t) (plain t) t)
         head (when (seq? t) (plain (first t)))]
     (cond
+      (and (not (refinement-of t tenv)) (literal-choice t)) [:lits (literal-choice t)]
       (refinement-of t tenv) (if-let [c (closed-record (refinement-of t tenv) tenv)]
                                (record-desc (:base c) tenv self true)
                                (do (refinement-drawn! (refinement-of t tenv) tenv)
@@ -541,13 +575,7 @@
       (and (symbol? t) (scalar-desc t)) (scalar-desc t)
       (any-desc t) (any-desc t)
       ('#{Double Float Double! Float!} t) [:scalar 'Float "CljM.encFloat" nil]
-      (= 'Opt head) [:opt (value-desc (second t) tenv self)]
-      (= 'Tuple head) (into [:tuple] (map #(value-desc % tenv self) (rest t)))
-      (= 'List head) [:list (value-desc (second t) tenv self)]
-      (= 'Vec head) [:vec (value-desc (second t) tenv self)]
-      (= 'Set head) [:set (keyed (value-desc (second t) tenv self) t)]
-      (= 'Map head) [:map (keyed (value-desc (nth t 1) tenv self) t) (value-desc (nth t 2) tenv self)]
-      (= 'Index head) (index-desc t tenv self)
+      ('#{Opt Tuple List Vec Set Map Index} head) (coll-desc head t tenv self)
       (map? t) (record-desc t tenv self)
       (data-of t tenv) (data-desc t tenv)
       (= '-> head) (unsupported! :out-of-scope "a forall over fns")

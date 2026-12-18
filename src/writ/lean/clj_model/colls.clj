@@ -218,7 +218,7 @@
    ;; take/drop: lazy seqs; of a hash-ordered seq only the whole or nothing is known.
    ;; drop on a vector (clojure.lang.IDrop) is () when nothing remains; on another seq it may
    ;; be () or an empty lazy seq: no claim
-   ;; of (repeat x), a prefix of n copies (at most 100000, as range)
+   ;; of (repeat x), a prefix of n copies (at most 100000)
    (defm 'CljM.take '[[n CljM.V] [v CljM.V]] OV
      (bindI '(CljM.longOf n) ['i]
             (vm 'v OV
@@ -243,7 +243,7 @@
                                                       'vumap [['e] (list 'if '(<= 9 (CljM.clen e)) (someV 'r) noneV)]})
                                 (someV 'r))))))
    ;; (repeat x): an infinite lazy seq, which the model takes only a prefix of (take, zipmap);
-   ;; (repeat n x): n copies, () when n is not positive (at most 100000, as range)
+   ;; (repeat n x): n copies, () when n is not positive (at most 100000)
    (defm 'CljM.repeat '[[x CljM.V]] OV (someV (c 'vrep 'x)))
    (defm 'CljM.repeatN '[[n CljM.V] [x CljM.V]] OV
      (bindI '(CljM.longOf n) ['i]
@@ -257,8 +257,11 @@
                    (bindI '(CljM.longOf s) ['k]
                           (list 'if '(== k 0) noneV
                                 (list 'if '(Bool.or (Bool.and (< 0 k) (<= j i)) (Bool.and (< k 0) (<= i j))) (someV (c 'vlist vnil*))
-                                      ;; count = ceil(|j - i| / |k|)
-                                      (list 'if '(< 100000 (CljM.rangeN i j k)) noneV
+                                      ;; count = ceil(|j - i| / |k|). Past 2147483647 elements no
+                                      ;; claim: the kernel would build every element of the drawn
+                                      ;; (range Long/MAX_VALUE), and no vector Jolt holds is longer,
+                                      ;; so a range over a vector's indices is always claimed
+                                      (list 'if '(< 2147483647 (CljM.rangeN i j k)) noneV
                                             (someV (c 'vlseq true '(CljM.rangeC i k (CljM.rangeN i j k)))))))))))])
 
 ;; ── conj, into, merge, maps ─────────────────────────────────────────────────────────────
