@@ -55,6 +55,11 @@
     (testing "writ's prover proves every obligation over rings of every size"
       (is (= 14 (count (:obligations p))))
       (is (every? #(= :proved (:status %)) (:obligations p)) (str (:obligations p))))
+    (testing "the kernel checks the keep obligations in the default budget (writ-c7d.131)"
+      (doseq [o ["finish" "pass-token" "deactivate" "send-msg"]
+              :let [l (str "ewd840-n#temporal:liveness:keep:system:" o)
+                    k (some #(when (= l (str (:law %))) (:kernel %)) (:results r))]]
+        (is (= :kernel-checked (:status k)) (str l " " k))))
     (testing "the kernel checks the composition: the obligations give liveness"
       (is (= :kernel-checked (get-in p [:kernel :status])) (str (:kernel p)))
       (is (= :proved (:verdict p)) (str (:reasons p))))))
@@ -67,7 +72,7 @@
 (deftest an-obligation-is-kernel-checked-for-every-n-below-2-to-the-31
   ;; writ-c7d.90: Typed bounds N by 2147483647, as no Jolt vector is longer and the model
   ;; claims a range of at most that many elements.  keep:finish checks in the default
-  ;; budget; the other obligations do not yet (writ-c7d.90's notes)
+  ;; budget here as in liveness-for-every-ring-size, which checks the other keep obligations
   (let [e (get @spec/registry s)
         pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))
         finish (first (filter #(re-find #"keep:system:finish$" (str (:name %))) (:laws pl)))]
