@@ -52,7 +52,11 @@
     (testing "A false" (is (not (goal '[a {:x 2}] '[a {:x 1}]))))
     (testing "the view as it was: no ⟨A⟩_v step" (is (not (goal '[a {:x 1 :y 1}] '[b {:x 1 :y 2}]))))
     (testing "with no view, the whole state" (is (whole '[a {:x 1}] '[b {:x 1}])) (is (not (whole '[a {:x 1}] '[a {:x 1}]))))
-    (testing "A throwing takes no step" (is (not (thrower '[a {:x 1}] '[a {:x 2}]))))))
+    (testing "A throwing takes no step" (is (not (thrower '[a {:x 1}] '[a {:x 2}]))))
+    (testing "a view that holds a NaN as it was has not changed (writ-c7d.120)"
+      (is (not (whole ['a {:x 1 :z ##NaN}] ['a {:x 1 :z ##NaN}])))
+      (is (not (goal ['a {:x 1}] ['a {:x ##NaN}])) "A false of a NaN")
+      (is (whole ['a {:x 1 :z ##NaN}] ['a {:x 2 :z ##NaN}])))))
 
 (def ^:private notes "writ.spec-demo.action-notes-spec")
 

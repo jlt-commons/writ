@@ -1572,7 +1572,9 @@
 
   Each law is named kind:f:law, as order:by-age:transitive.  A monoid on a
   collection or string has the empty one as identity unless :identity
-  says otherwise."
+  says otherwise.  A law that compares the values two calls build does so
+  with `same`, so a NaN, in a Double! or under an open record's other key,
+  is the same as itself."
   ([fs kind] `(lawful ~fs ~kind {}))
   ([fs kind opts]
    (let [spec-ns (ns-name *ns*)]

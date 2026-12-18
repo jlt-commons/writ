@@ -42,6 +42,12 @@
 
 (defn- law [nm prop] {:name (symbol nm) :prop prop})
 
+(def ^:private same
+  "How a law compares the values two calls build: writ.spec/same, = with a NaN the same as a
+  NaN, so a law over a Double!, an Any! or an open record (whose other keys may hold a NaN)
+  holds of a value that is the same as itself (writ-c7d.123)."
+  'writ.spec/same)
+
 (defn- binary! [where f {:keys [params]}]
   (when-not (and (= 2 (count params)) (= (first params) (second params)))
     (fail! where " needs `" f "` to take two arguments of one type, had " (pr-str params))))
@@ -72,19 +78,19 @@
              "collections and strings (the empty one), and " (pr-str t) " is not one"))
     (cond-> [(law (str base "associative")
                   `(~'forall [~'a ~t, ~'b ~t, ~'c ~t]
-                    (~'= (~f (~f ~'a ~'b) ~'c) (~f ~'a (~f ~'b ~'c)))))]
+                    (~same (~f (~f ~'a ~'b) ~'c) (~f ~'a (~f ~'b ~'c)))))]
       (= :monoid kind)
-      (into [(law (str base "left-identity") `(~'forall [~'a ~t] (~'= ~'a (~f ~e ~'a))))
-             (law (str base "right-identity") `(~'forall [~'a ~t] (~'= ~'a (~f ~'a ~e))))])
+      (into [(law (str base "left-identity") `(~'forall [~'a ~t] (~same ~'a (~f ~e ~'a))))
+             (law (str base "right-identity") `(~'forall [~'a ~t] (~same ~'a (~f ~'a ~e))))])
       (:commutative opts)
       (conj (law (str base "commutative")
-                 `(~'forall [~'a ~t, ~'b ~t] (~'= (~f ~'a ~'b) (~f ~'b ~'a))))))))
+                 `(~'forall [~'a ~t, ~'b ~t] (~same (~f ~'a ~'b) (~f ~'b ~'a))))))))
 
 (defn- idempotent-laws [{:keys [where f sig t base]}]
   (when-not (= 1 (count (:params sig)))
     (fail! where " needs `" f "` to take one argument, had " (pr-str (:params sig))))
   [(law (subs base 0 (dec (count base)))
-        `(~'forall [~'x ~t] (~'= (~f (~f ~'x)) (~f ~'x))))])
+        `(~'forall [~'x ~t] (~same (~f (~f ~'x)) (~f ~'x))))])
 
 (defn- lens-laws [{:keys [where f g sig t base anns]}]
   (let [gs (sig-of anns where g)
@@ -93,10 +99,10 @@
     (when-not (and (= 1 (count (:params sig))) (= [s a] (:params gs)) (= s (:ret gs)))
       (fail! where " needs `" f "` of [S -> A] and `" g "` of [S A -> S], had "
              (pr-str sig) " and " (pr-str gs)))
-    [(law (str base "get-put") `(~'forall [~'s ~s] (~'= ~'s (~g ~'s (~f ~'s)))))
-     (law (str base "put-get") `(~'forall [~'s ~s, ~'v ~a] (~'= ~'v (~f (~g ~'s ~'v)))))
+    [(law (str base "get-put") `(~'forall [~'s ~s] (~same ~'s (~g ~'s (~f ~'s)))))
+     (law (str base "put-get") `(~'forall [~'s ~s, ~'v ~a] (~same ~'v (~f (~g ~'s ~'v)))))
      (law (str base "put-put")
-          `(~'forall [~'s ~s, ~'v ~a, ~'w ~a] (~'= (~g (~g ~'s ~'v) ~'w) (~g ~'s ~'w))))]))
+          `(~'forall [~'s ~s, ~'v ~a, ~'w ~a] (~same (~g (~g ~'s ~'v) ~'w) (~g ~'s ~'w))))]))
 
 (def ^:private family-laws
   {:order order-laws :equivalence equivalence-laws :semigroup combiner-laws
@@ -139,10 +145,10 @@
       (fail! where " needs fns of one argument, had " (pr-str es) " and " (pr-str ds)))
     (let [base (str "inverse:" decode ":" encode)]
       (cond-> [(law base `(~'forall [~'x ~(get opts :on (first (:params es)))]
-                           (~'= ~'x (~decode (~encode ~'x)))))]
+                           (~same ~'x (~decode (~encode ~'x)))))]
         (:both opts)
         (conj (law (str base ":back") `(~'forall [~'y ~(first (:params ds))]
-                                         (~'= ~'y (~encode (~decode ~'y))))))))))
+                                         (~same ~'y (~encode (~decode ~'y))))))))))
 
 (def tag-of
   "How a returned value's failure tag is read: the keyword itself, the
