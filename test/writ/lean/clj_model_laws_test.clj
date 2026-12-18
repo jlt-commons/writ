@@ -128,6 +128,24 @@
       (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r)))
       (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
 
+;; writ-c7d.133: a check's session started from a base that kept every op lemma an earlier check
+;; made, simp set and all, so later checks slowed down and their heartbeats depended on what
+;; ran before them
+(deftest a-check-starts-from-the-base-as-built
+  (let [opts {:seed 42 :adequacy false :cache false :kernel {}}
+        beats (fn [r] (into (sorted-map)
+                            (keep (fn [l] (when-let [h (get-in l [:kernel :heartbeats])]
+                                            [(str (:law l)) [(get-in l [:kernel :status]) h]])))
+                            (:laws r)))
+        _ (spec/check 'writ.spec-demo.family-nan-spec opts)
+        base @@#'kl/base-env
+        alone (beats (spec/check 'writ.spec-demo.family-nan-spec opts))
+        _ (spec/check 'writ.spec-demo.kernel-laws-spec opts)
+        after (beats (spec/check 'writ.spec-demo.family-nan-spec opts))]
+    (is (identical? base @@#'kl/base-env) "no check changes the base")
+    (is (seq alone))
+    (is (= alone after) "a law's verdict and heartbeats are the same after other specs' checks")))
+
 (deftest a-law-over-doubles-alone-finds-its-codec
   ;; CljM.encFloat is one of the codecs installed on first use of a compound type: a session's
   ;; first law over a Double alone used to fail with "Unknown constant: CljM.encFloat"
