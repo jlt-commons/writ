@@ -56,7 +56,7 @@
 (deftest ics20-bank
   (testing "NonExistantAccountsOrCoinsAreZero and BalanceNonNegative, by induction, each
             obligation over every Int amount"
-    ;; the prover proves none of the six and peaks past 5 GB doing it
+    ;; the prover proves none of the six and costs memory doing it (writ-c7d.148)
     (let [r (check 'writ.spec-demo.quint-ics20-bank-spec {:prove false})]
       (is (:ok r) (:message r))
       (doseq [n '[non-existant-accounts-or-coins-are-zero balance-non-negative]]
