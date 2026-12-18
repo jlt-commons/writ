@@ -30,7 +30,6 @@
             [writ.spec-demo.lock-inv-spec]
             [writ.spec-demo.semaphore-inv-spec]
             [writ.spec-demo.semaphore-mutex-inv-spec]
-            [writ.spec-demo.ticker-inv-spec]
             [writ.spec-demo.ticker-spec]
             [writ.spec-demo.tictactoe-spec]
             [writ.spec-demo.tictactoe-x-spec]
@@ -322,11 +321,6 @@
     (doseq [l (:laws r) :when (str/includes? (str (:law l)) "#invariant:")
             :when (str/includes? (str (:law l)) ":system:vote")]
       (is (= :kernel-checked (get-in l [:kernel :status])) (str (:law l))))))
-
-(deftest an-event-the-induction-cannot-state-leaves-the-invariant-unproved
-  (let [inv (get (invariants-of 'writ.spec-demo.ticker-inv-spec) 'non-negative)]
-    (is (= :unproved (:verdict inv)) (pr-str inv))
-    (is (some #(str/includes? % "infinite set") (:unstated inv)) (pr-str (:unstated inv)))))
 
 (deftest sampled-runs-spend-the-law's-budget
   ;; writ-c7d.99: past a search it could not finish, a law samples runs instead, and those

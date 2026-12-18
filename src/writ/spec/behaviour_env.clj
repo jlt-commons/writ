@@ -131,6 +131,13 @@
 
 (defn- unbounded? [form] (contains? '#{Int Nat} form))
 
+(defn unbounded-binders
+  "The binders, [p__k Int ..], of env transition tr's parameters drawn from Int or Nat: an
+  obligation ranges over them as inputs of its law, each any integer (or natural), where
+  transition-form leaves them free."
+  [tr]
+  (vec (mapcat (fn [[k f]] (when (unbounded? f) [(symbol (str "p__" (name k))) f])) (:with tr))))
+
 (defn transition-unstated
   "Why env transition tr cannot be stated as an obligation, or nil: a
   parameter drawn from an infinite set.  An event over the vars is stated
@@ -199,6 +206,8 @@
   "The body of env transition tr's obligation from value x: for every
   value of its parameters, drawn in turn, where its guard holds, what its
   :by makes of x meets arrival, a fn of the form of the value after it.
+  A parameter drawn from Int or Nat is left free, p__k, for the law to bind
+  (unbounded-binders).
   opts :state, for a spec with vars, a fn of a form that sets the vars
   around it: each value of the parameters is then tried from the state the
   transition starts in, its guard and effect read inline, not as fns."
@@ -213,4 +222,4 @@
     (reduce (fn [inner [k f]]
               (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get m k')]))]
                 (list 'every? (list 'fn [(get m k)] inner) (items-form f x drawn))))
-            body (reverse (:with tr))))))
+            body (reverse (remove (comp unbounded? second) (:with tr)))))))

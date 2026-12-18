@@ -146,6 +146,15 @@ The manifest covers these parts of an end-to-end code claim:
   a successor missed by `writ.spec.state-search` would, so all four are
   pinned. `nondet`'s random choice of one run only picks which runs are
   sampled.
+  A parameter an event draws from Int or Nat is one more input of its
+  obligation: `transition-form` leaves it free, `p__k`, and
+  `behaviour-induction/transition-body` binds it in the law's `forall` with
+  `behaviour-env/unbounded-binders`, so the law ranges over every integer (or
+  natural) as it does over the state (writ-c7d.142; the obligation was left
+  unstated before). A parameter left free and unbound, or bound to a smaller
+  type than its set, would make an obligation weaker than the transition. The
+  model checker's obligations over a domain bind no parameter, so
+  `model-check/unstated` still refuses such an event there.
   A behaviour spec's `invariant` is proved by `writ.spec.behaviour-induction`:
   it reads the graph's transitions off the hops the step laws use and states
   an obligation law for each, and for the first state, from the vars'
