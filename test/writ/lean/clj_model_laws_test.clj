@@ -128,6 +128,24 @@
       (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r)))
       (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
 
+;; writ-c7d.133: a check's session started from a base that kept every op lemma an earlier check
+;; made, simp set and all, so later checks slowed down and their heartbeats depended on what
+;; ran before them
+(deftest a-check-starts-from-the-base-as-built
+  (let [opts {:seed 42 :adequacy false :cache false :kernel {}}
+        beats (fn [r] (into (sorted-map)
+                            (keep (fn [l] (when-let [h (get-in l [:kernel :heartbeats])]
+                                            [(str (:law l)) [(get-in l [:kernel :status]) h]])))
+                            (:laws r)))
+        _ (spec/check 'writ.spec-demo.family-nan-spec opts)
+        base @@#'kl/base-env
+        alone (beats (spec/check 'writ.spec-demo.family-nan-spec opts))
+        _ (spec/check 'writ.spec-demo.kernel-laws-spec opts)
+        after (beats (spec/check 'writ.spec-demo.family-nan-spec opts))]
+    (is (identical? base @@#'kl/base-env) "no check changes the base")
+    (is (seq alone))
+    (is (= alone after) "a law's verdict and heartbeats are the same after other specs' checks")))
+
 (deftest a-law-over-doubles-alone-finds-its-codec
   ;; CljM.encFloat is one of the codecs installed on first use of a compound type: a session's
   ;; first law over a Double alone used to fail with "Unknown constant: CljM.encFloat"
@@ -510,7 +528,7 @@
 
 (deftest a-models-lemmas-are-made-once-for-every-check
   (kl/ensure-session!)
-  (let [base @#'kl/base-env
+  (let [lemmas @#'kl/lemma-env
         p (list 'forall '[a Nat, b Nat] (list '= (list (f 'add) 'a 'b) (list (f 'add) 'b 'a)))
         rs [{:law 'add-commutes :status :proved :prop p}]
         made (atom [])
@@ -521,14 +539,15 @@
                            split/check-split-conforms! (fn [_] (throw (ex-info "no split here" {})))]
                (kl/check-laws K rs {} budget))
         verdicts (fn [r] (map #(dissoc (:kernel %) :ms :charged-ms) (:results r)))
-        _ (reset! base @@#'kl/model-env)
+        _ (reset! lemmas @@#'kl/model-env)
         cold (run)
         made-cold @made
         _ (reset! made [])
         warm (run)]
-    (testing "the first check makes the model's lemmas in the session's base"
+    (testing "the first check makes the model's lemmas in their own env, not the session's base"
       (is (some #{"CljM.add"} made-cold) (pr-str made-cold))
-      (is (contains? (env/get-extension @base :clj-model-lemmas {}) "CljM.add")))
+      (is (contains? (env/get-extension @lemmas :clj-model-lemmas {}) "CljM.add"))
+      (is (not (contains? (env/get-extension @@#'kl/base-env :clj-model-lemmas {}) "CljM.add"))))
     (testing "a later check takes them from there"
       (is (empty? @made) (pr-str @made)))
     (testing "with the same verdict and evidence"

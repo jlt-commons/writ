@@ -49,8 +49,11 @@
   ;; The laws' trials draw rings of up to the default 50 nodes, each state of a ring of N
   ;; nodes with N*N moves.  A law's searches stop at their heartbeat budget, and the runs it
   ;; samples instead stop at theirs (writ.spec.state-search, writ-c7d.99): such a law is
-  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.
-  (let [r (spec/check s {:seed 42 :adequacy false :cache false :kernel {}})
+  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.  The
+  ;; kernel's attempts at the obligations do not check in any budget yet (writ-c7d.90), and at
+  ;; the default 10 million heartbeats each spent minutes, over half an hour in all; a tenth
+  ;; of that still checks the composition
+  (let [r (spec/check s {:seed 42 :adequacy false :cache false :kernel {:max-heartbeats 1000000}})
         p (first (:temporals r))]
     (testing "writ's prover proves every obligation over rings of every size"
       (is (= 14 (count (:obligations p))))
