@@ -22,28 +22,28 @@
 
 ;; WF_vars(Machine) => []<><<Machine>>_x
 (temporal machine-changes-x
-  (infinitely-often (must-change (fn [s t] (a/notes-machine? s t)) [:x]))
+  (infinitely-often (must-change (fn [s t] (a/notes-machine-vars? s t)) [:x]))
   :fair [[:weak :machine]]
   :rank (fn [s] 0))
 
 ;; the same with no rank: searched, by the state search and the model check's, not proved
 (temporal machine-changes-x-searched
-  (infinitely-often (must-change (fn [s t] (a/notes-machine? s t)) [:x]))
+  (infinitely-often (must-change (fn [s t] (a/notes-machine-vars? s t)) [:x]))
   :fair [[:weak :machine]])
 
 ;; WF_vars(Machine) => []<><<Machine>>_safe: Machine from a safe state leaves safe as it is
 (temporal machine-changes-safe-violated
-  (infinitely-often (must-change (fn [s t] (a/notes-machine? s t)) [:safe]))
+  (infinitely-often (must-change (fn [s t] (a/notes-machine-vars? s t)) [:safe]))
   :fair [[:weak :machine]])
 
 ;; WF_vars(World) => []<><<Machine>>_x
 (temporal machine-under-world-violated
-  (infinitely-often (must-change (fn [s t] (a/notes-machine? s t)) [:x]))
+  (infinitely-often (must-change (fn [s t] (a/notes-machine-vars? s t)) [:x]))
   :fair [[:weak :world]])
 
 ;; the same, by a rank World's steps do not lower: its fair obligation fails
 (temporal machine-under-world-ranked-violated
-  (infinitely-often (must-change (fn [s t] (a/notes-machine? s t)) [:x]))
+  (infinitely-often (must-change (fn [s t] (a/notes-machine-vars? s t)) [:x]))
   :fair [[:weak :world]]
   :rank (fn [s] 0))
 

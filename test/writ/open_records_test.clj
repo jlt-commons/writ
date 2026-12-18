@@ -17,7 +17,9 @@
             [writ.spec.gen :as wgen]
             [writ.spec.prop :as prop]
             [writ.spec.surface :as surface]
+            [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as tcp]
             writ.spec-demo.bin-search-open-spec
             writ.spec-demo.bin-search-spec
             writ.spec-demo.drawer-spec
@@ -202,10 +204,22 @@
   (kl/ensure-session!)
   (doseq [nm '[drawer:take-cash drawer:take-cash:vars drawer:take-cash:paid:ensures drawer:give-cash drawer:give-cash:vars]]
     (is (= :checked (:kernel (kl/check-law 'writ.spec-demo.drawer-spec nm (drawer-law nm) {} {}))) (str nm)))
-  (testing "but not its :changes, false of an order that holds a NaN under another key"
+  (testing "but not its :changes compared with =, false of an order that holds a NaN under another key"
     (is (false? (let [o {:kind :sale :amount 5 :z ##NaN}] (= (dissoc (assoc o :drawer 1) :drawer) (dissoc o :drawer)))))
-    (let [r (kl/check-law 'writ.spec-demo.drawer-spec 'drawer:take-cash:paid:changes (drawer-law 'drawer:take-cash:paid:changes) {} {})]
+    (let [by-= (walk/postwalk-replace {'writ.spec/same 'clojure.core/=} (drawer-law 'drawer:take-cash:paid:changes))
+          r (kl/check-law 'writ.spec-demo.drawer-spec 'drawer:take-cash:paid:changes by-= {} {})]
       (is (= :open-record (:reason r))))))
+
+(deftest same-where-a-law-asserts-it-is-checked-as-=
+  ;; writ-c7d.102: a frame compares with writ.spec/same, which the model does not have; where
+  ;; the law asserts it, = implies it, so proving the law with = proves it
+  (is (= :checked (kernel 'same-literal '(forall [x Int] (writ.spec/same {:a x} (assoc {:a 0} :a x))))))
+  (is (= :checked (kernel 'same-in-if '(forall [x Int] (if (pos? x) (writ.spec/same [x] [x]) true)))))
+  (testing "but not where it is denied or tested: there = is no stronger"
+    (is (= :not-checked (kernel 'same-denied '(forall [x Int] (not (writ.spec/same [x] [(inc x)]))))))
+    (is (= :not-checked (kernel 'same-tested '(forall [x Int] (if (writ.spec/same [x] [x]) true false))))))
+  (testing "and = of an open record holding a NaN is still false, so not checked"
+    (is (= :not-checked (kernel 'same-open '(forall [m {:a Int}, x Int] (writ.spec/same (dissoc (assoc m :c x) :c) (dissoc m :c))))))))
 
 (deftest a-closed-record-is-read-closed
   (doseq [[law prop] [['count-two '(forall [m AB] (= 2 (count m)))]
@@ -229,7 +243,7 @@
           ms (gen/sample g 200)]
       (is (some #(contains? % wgen/other-key) ms))
       (is (every? #(contains? % :a) ms)))
-    (is (not-any? #(contains? % wgen/other-key) (gen/sample (wgen/type->gen '{:a Int} {}) 200))
+    (is (every? #(= #{:a} (set (keys %))) (gen/sample (wgen/type->gen '{:a Int} {}) 200))
         "other values, a behaviour's inputs say, are drawn as before"))
   (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false :kernel true})
         by (into {} (map (juxt :law identity) (:laws r)))]
@@ -258,10 +272,101 @@
   [t tenv]
   (gen/sample (binding [wgen/*other-keys* true] (wgen/type->gen t tenv)) 200))
 
+(defn- nan? [x] (and (number? x) (not= x x)))
+
+(defn- holds?
+  "Does x, at any depth, hold a value p is true of?"
+  [p x]
+  (boolean (some p (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) x))))
+
+(deftest the-other-keys-hold-any-value
+  ;; writ-c7d.102: the other keys held only small integers, so a law false only when one
+  ;; holds a NaN, the drawer's frames, was tested
+  (let [ms (gen/sample (binding [wgen/*other-keys* true] (wgen/type->gen '{:a Int} {})) 3000)
+        others (mapcat #(dissoc % :a) ms)
+        ks (map key others)
+        vs (map val others)]
+    (testing "every record still has its named keys, as drawn"
+      (is (every? #(int? (:a %)) ms)))
+    (testing "keys of every kind"
+      (is (some keyword? ks))
+      (is (some string? ks))
+      (is (some int? ks)))
+    (testing "values of every kind, the edges among them often"
+      (is (< 50 (count (filter nan? vs))) (str (count (filter nan? vs)) " NaNs"))
+      (is (some #(and (number? %) (infinite? %) (pos? %)) vs))
+      (is (some #(and (number? %) (infinite? %) (neg? %)) vs))
+      (is (some nil? vs))
+      (is (some boolean? vs))
+      (is (some keyword? vs))
+      (is (some string? vs))
+      (is (some #(and (map? %) (seq %) (not (record? %))) vs))
+      (is (some #(and (vector? %) (seq %)) vs))
+      (is (some #(and (set? %) (seq %)) vs))
+      (is (some #(and (coll? %) (empty? %)) vs))
+      (is (some record? vs))
+      (is (not-any? #(holds? fn? %) vs) "no fns: the kernel's CljM.V has none")
+      (is (some #(and (coll? %) (holds? nan? %)) vs) "a NaN deeper in"))
+    (testing "and shrink toward none, and toward the plainest"
+      (let [r (tc/quick-check 200 (tcp/for-all* [(binding [wgen/*other-keys* true] (wgen/type->gen '{:a Int} {}))]
+                                                  #(not (holds? nan? %)))
+                              :seed 7)]
+        (is (false? (:pass? r)))
+        (is (= "[{:a 0, :writ.spec/other ##NaN}]" (pr-str (:smallest (:shrunk r)))))))))
+
+(deftest a-destructured-key-is-tested-as-its-field
+  ;; the drawer's classify reads :kind by {:keys [kind]}, so :sale was one keyword among
+  ;; the code's thirty and a sale reached take-cash in about one trial in a hundred
+  (is (= {:kind #{:sale}} (fit/field-literals '[(defn classify [{:keys [kind amount] :as o}]
+                                                  (cond (= kind :sale) [:sale o] :else [:refund o]))])))
+  (is (= {:name #{"Bob"}} (fit/field-strings '[(fn [{:keys [name]}] (= "Bob" name))])))
+  (testing "and the keywords of Clojure's syntax are no values the code tests (writ-c7d.113)"
+    (let [kws (get (fit/code-seeds 'writ.spec-demo.drawer) 'Keyword)]
+      (is (contains? kws :sale))
+      (is (contains? kws :refunded))
+      (is (not-any? kws [:keys :as :else]) (pr-str kws)))))
+
+(deftest a-law-that-searches-runs-draws-no-other-keys
+  ;; each start a search is made from costs a search: lock-few's deadlock law went from one
+  ;; search to its budget's worth per trial, and a CI shard past its hour
+  (is (true? (#'writ.spec.laws/searches? '(writ.spec.behaviour-run/no-deadlock? "s" in 50 nil))))
+  (is (false? (#'writ.spec.laws/searches? '(= (dissoc (nth out 1) :drawer) (dissoc in :drawer)))))
+  (testing "but small integers under other-key, as before, so a search still meets a record's other keys"
+    (let [ms (gen/sample (binding [wgen/*other-keys* :plain] (wgen/type->gen '{:a Int} {})) 3000)
+          os (keep #(get % wgen/other-key) ms)]
+      (is (every? #(= #{:a} (disj (set (keys %)) wgen/other-key)) ms))
+      (is (< 200 (count os) 1000))
+      (is (every? int? os))))
+  (testing "action-concurrent-transitions' halt reads every machine, so one more is a deadlock"
+    (let [r (spec/check 'writ.spec-demo.action-concurrent-transitions-spec {:seed 42 :adequacy false :cache false})
+          l (first (filter #(= 'action-props#deadlock (:law %)) (:laws r)))]
+      (is (= :failed (:status l))))))
+
+(deftest the-tester-finds-a-nan-among-the-other-keys
+  ;; the drawer's frames compared two maps with =, false on Jolt when the order holds a NaN
+  ;; under a key it does not name; the kernel refuses them for that (writ-c7d.92), and the
+  ;; tester, whose other keys held small integers, passed them
+  (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false})
+        by (into {} (map (juxt :law identity) (:laws r)))]
+    (is (= :failed (get-in by ['bump-keeps-the-rest :status])))
+    (is (= "{:a 0, :b 0, :writ.spec/other ##NaN}" (pr-str (get-in by ['bump-keeps-the-rest :counterexample 'm]))))
+    (testing "and same, which takes a NaN to be itself, holds"
+      (is (contains? #{:proved :tested} (get-in by ['bump-keeps-the-same-rest :status])))))
+  (testing "so a frame compares with same: the drawer's steps keep what they do not change"
+    (let [r (spec/check 'writ.spec-demo.drawer-spec {:seed 42 :adequacy false :cache false})]
+      (is (:ok r) (:message r))
+      (doseq [nm '[drawer:take-cash:paid:changes drawer:give-cash:refunded:changes]
+              :let [l (first (filter #(= nm (:law %)) (:laws r)))]]
+        (is (= :tested (:status l)) (str nm " " (:status l))))))
+  (testing "and a step that changes another key still breaks its frame"
+    (let [o {:kind :sale :amount 1 :z ##NaN}]
+      (is (true? (spec/same (dissoc (assoc o :drawer 1) :drawer) (dissoc o :drawer))))
+      (is (false? (spec/same (dissoc (assoc o :drawer 1 :z 0) :drawer) (dissoc o :drawer)))))))
+
 (deftest the-tester-draws-other-keys-at-every-depth
   ;; writ-c7d.69: a refinement's generator is built at type-env time, so records nested in
   ;; its fields never drew a key they do not name
-  (let [has? #(and (map? %) (contains? % wgen/other-key))
+  (let [has? #(and (map? %) (some (complement #{:a :b :in}) (keys %)))
         tenv (fit/type-env-of (get @surface/registry 'writ.spec-demo.open-records-spec)
                               'writ.spec-demo.open-records-spec)]
     (testing "in a record's field, a collection's elements, an Opt's or an Or's value"
@@ -272,7 +377,8 @@
       (is (some #(some has? (vals %)) (other-keys-sample '(Map Int {:a Int}) {})))
       (is (some #(some has? %) (other-keys-sample '(Tuple Int {:a Int}) {})))
       (is (some has? (other-keys-sample '(Opt {:a Int}) {})))
-      (is (some has? (other-keys-sample '(Or Int {:a Int}) {}))))
+      (is (some has? (other-keys-sample '(Or Int {:a Int}) {})))
+      (is (some #(has? (% 1)) (other-keys-sample '(-> Int {:a Int}) {})) "a fn's results"))
     (testing "inside a refinement, at its top and deeper"
       (let [os (other-keys-sample 'Outer tenv)]
         (is (some has? os))
@@ -286,10 +392,10 @@
         (is (not-any? (comp has? :in) os))
         (is (every? #(prop/conforms? 'OuterClosed % tenv) os)))
       (is (not-any? #(some (comp has? :in) %) (other-keys-sample '(Vec OuterClosed) tenv))))
-    (testing "about one record in six, as before"
+    (testing "about one record in five"
       (let [ms (other-keys-sample '{:a Int} {})
             n (count (filter has? ms))]
-        (is (< 15 n 60) (str n " of 200")))))
+        (is (< 20 n 65) (str n " of 200")))))
   (let [r (spec/check 'writ.spec-demo.open-records-spec {:seed 42 :adequacy false :cache false})
         by (into {} (map (juxt :law identity) (:laws r)))]
     (testing "so a law true only of closed nested records is refuted"

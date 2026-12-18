@@ -689,17 +689,19 @@
 
 (defn encode
   "The surface term of the `CljM.V` of a Clojure value. A seq is `vlseq true` (ordered), a list
-   `vlist`; a map or set chains its entries in its iteration order. A double must be finite
-   (a NaN or an infinity has no literal)."
+   `vlist`; a map or set chains its entries in its iteration order. A NaN is `0.0 / 0.0` and
+   an infinity `1.0 / 0.0` (or its negation), which the kernel's Float evaluates to them."
   [x]
   (cond
     (nil? x) (vctor 'vnil)
     (boolean? x) (vctor 'vbool x)
     (integer? x) (vctor 'vlong x)
-    (double? x) (do (when (or (Double/isNaN x) (Double/isInfinite x))
-                      (throw (ex-info "clj-model: a NaN or an infinity has no literal" {:x x})))
-                    ;; the elaborator takes no negative Float literal (-0.0 included)
-                    (vctor 'vdouble (if (str/starts-with? (str x) "-") (list (quote Float.neg) (- x)) x)))
+    (double? x) (vctor 'vdouble (cond (Double/isNaN x) '(Float.div 0.0 0.0)
+                                      (Double/isInfinite x) (if (pos? x) '(Float.div 1.0 0.0)
+                                                                '(Float.neg (Float.div 1.0 0.0)))
+                                      ;; the elaborator takes no negative Float literal (-0.0 included)
+                                      (str/starts-with? (str x) "-") (list 'Float.neg (- x))
+                                      :else x))
     (char? x) (vctor 'vchar (list 'Char.ofNat (long (int x))))
     (string? x) (vctor 'vstr x)
     (keyword? x) (vctor 'vkw (subs (str x) 1))

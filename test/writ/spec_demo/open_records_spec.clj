@@ -2,7 +2,7 @@
   "A record type is open: a map with keys it does not name is one of its values.  A law
   that holds of a record's named keys alone holds of every value; one that counts or
   compares the whole map does not, unless the record is closed, (Closed {...})."
-  (:require [writ.spec :refer [spec ann refine law]]))
+  (:require [writ.spec :refer [spec ann refine law same]]))
 
 (spec writ.spec-demo.open-records {})
 
@@ -42,3 +42,9 @@
 (law opt-closed-in-size-at-most-one (forall [o OptClosed] (<= (opt-inner-size o) 1)))
 ;; false: {:in nil} is an OptClosed
 (law opt-closed-in-size-is-one (forall [o OptClosed] (= 1 (opt-inner-size o))))
+
+;; writ-c7d.102: false, {:a 0 :b 0 :c ##NaN} is a value of the type, and a NaN is not = to
+;; itself, so the rest of the bumped map is not = to the rest of the one it came from
+(law bump-keeps-the-rest (forall [m {:a Int :b Int}] (= (dissoc (bump m) :a) (dissoc m :a))))
+;; true: same takes a NaN to be itself, as a frame compares (writ.spec.graph/frame-test)
+(law bump-keeps-the-same-rest (forall [m {:a Int :b Int}] (same (dissoc (bump m) :a) (dissoc m :a))))

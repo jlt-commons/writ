@@ -219,11 +219,14 @@
 
 (defn frame-test
   "The test that new is old but for paths, the keys or paths to keys a
-  frame lets change: everything else as it was."
+  frame lets change: everything else as it was.  It compares with
+  writ.spec/same, as = does but with a NaN the same as itself: a NaN
+  passed on untouched is as it was, and an open record may hold one under
+  a key it does not name, where = would find the record changed."
   [paths new old]
   (if (every? keyword? paths)
-    (list '= (list* 'dissoc new paths) (list* 'dissoc old paths))
-    (list '= (list 'writ.spec/without new paths) (list 'writ.spec/without old paths))))
+    (list 'writ.spec/same (list* 'dissoc new paths) (list* 'dissoc old paths))
+    (list 'writ.spec/same (list 'writ.spec/without new paths) (list 'writ.spec/without old paths))))
 
 (defn- edge-frame-laws
   "A frame: the keys the step may change, and every other key, named by

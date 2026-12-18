@@ -59,37 +59,50 @@
   [x]
   (and (keyword? x) (nil? (namespace x))))
 
+(defn- destructured
+  "Per local, the key a `{:keys [...]}` in forms binds it to: `{:keys
+  [kind]}` gives kind :kind, so `(= kind :sale)` tests that key as `(=
+  (:kind o) :sale)` does."
+  [forms]
+  (into {} (for [f (tree-seq coll? seq forms)
+                 :when (map? f)
+                 s (let [ks (get f :keys)] (when (vector? ks) ks))
+                 :when (and (symbol? s) (nil? (namespace s)))]
+             [s (keyword (name s))])))
+
 (defn- keyword-field-read
-  "The key form x reads, (:status j) or (get j :status), else nil."
-  [x]
+  "The key form x reads, (:status j) or (get j :status), or a local
+  names binds to it (destructured), else nil."
+  [names x]
   (cond (and (seq? x) (bare-keyword? (first x)) (= 2 (count x))) (first x)
-        (and (seq? x) (= 'get (first x)) (= 3 (count x)) (bare-keyword? (nth x 2))) (nth x 2)))
+        (and (seq? x) (= 'get (first x)) (= 3 (count x)) (bare-keyword? (nth x 2))) (nth x 2)
+        (symbol? x) (get names x)))
 
 (defn- compared-keyword-pairs
   "[key keyword] for each field read form f compares with a keyword:
   (= :ready (:status j))."
-  [f]
+  [names f]
   (when (contains? '#{= not= identical?} (first f))
     (let [xs (rest f)]
-      (for [a xs b xs :let [k (keyword-field-read a)] :when (and k (bare-keyword? b))] [k b]))))
+      (for [a xs b xs :let [k (keyword-field-read names a)] :when (and k (bare-keyword? b))] [k b]))))
 
 (defn- case-keyword-pairs
   "[key keyword] for each keyword a case on a field read tests: (case
   (:status j) :done ...)."
-  [f]
+  [names f]
   (when (= 'case (first f))
-    (when-let [k (keyword-field-read (second f))]
+    (when-let [k (keyword-field-read names (second f))]
       (for [c (take-nth 2 (drop 2 f)) v (if (seq? c) c [c]) :when (bare-keyword? v)] [k v]))))
 
 (defn- member-keyword-pairs
   "[key keyword] for each keyword of a set form f tests a field read
   against: (contains? #{:a :b} (:status j)), (#{:a :b} (:status j))."
-  [f]
+  [names f]
   (cond
-    (and (contains? '#{contains? get} (first f)) (set? (second f)) (keyword-field-read (nth f 2 nil)))
-    (for [v (second f) :when (bare-keyword? v)] [(keyword-field-read (nth f 2)) v])
-    (and (set? (first f)) (keyword-field-read (second f)))
-    (for [v (first f) :when (bare-keyword? v)] [(keyword-field-read (second f)) v])))
+    (and (contains? '#{contains? get} (first f)) (set? (second f)) (keyword-field-read names (nth f 2 nil)))
+    (for [v (second f) :when (bare-keyword? v)] [(keyword-field-read names (nth f 2)) v])
+    (and (set? (first f)) (keyword-field-read names (second f)))
+    (for [v (first f) :when (bare-keyword? v)] [(keyword-field-read names (second f)) v])))
 
 (defn- assoc-keyword-pairs
   "[key keyword] for each keyword an assoc form f sets a key to."
@@ -101,12 +114,12 @@
   "[key keyword] for each keyword form f sets or tests a key's value
   against.  The kinds of form are told apart by their heads, so at most
   one of them gives pairs."
-  [f]
+  [names f]
   (cond
     (map? f) (for [[k v] f :when (and (bare-keyword? k) (bare-keyword? v))] [k v])
-    (seq? f) (concat (compared-keyword-pairs f)
-                     (case-keyword-pairs f)
-                     (member-keyword-pairs f)
+    (seq? f) (concat (compared-keyword-pairs names f)
+                     (case-keyword-pairs names f)
+                     (member-keyword-pairs names f)
                      (assoc-keyword-pairs f))))
 
 (defn field-strings
@@ -114,14 +127,15 @@
   \"Bob\" (:name p)).  A record's String field is drawn now and then from
   these, so the branch the test decides is taken."
   [forms]
-  (reduce (fn [m [k v]] (update m k (fnil conj #{}) v))
-          {}
-          (for [f (tree-seq coll? seq forms)
-                :when (and (seq? f) (contains? '#{= not= identical?} (first f)))
-                a (rest f), b (rest f)
-                :let [k (keyword-field-read a)]
-                :when (and k (string? b))]
-            [k b])))
+  (let [names (destructured forms)]
+    (reduce (fn [m [k v]] (update m k (fnil conj #{}) v))
+            {}
+            (for [f (tree-seq coll? seq forms)
+                  :when (and (seq? f) (contains? '#{= not= identical?} (first f)))
+                  a (rest f), b (rest f)
+                  :let [k (keyword-field-read names a)]
+                  :when (and k (string? b))]
+              [k b]))))
 
 (defn field-literals
   "Per map key, the keywords forms set or test that key's value against:
@@ -130,9 +144,10 @@
   these, so a job is now and then :ready rather than one of every keyword
   the code names."
   [forms]
-  (reduce (fn [m [k v]] (update m k (fnil conj #{}) v))
-          {}
-          (mapcat keyword-field-pairs (tree-seq coll? seq forms))))
+  (let [names (destructured forms)]
+    (reduce (fn [m [k v]] (update m k (fnil conj #{}) v))
+            {}
+            (mapcat #(keyword-field-pairs names %) (tree-seq coll? seq forms)))))
 
 (defn compared-fields
   "Per name, the map keys forms compare it against: (< now (:expires l))
@@ -152,6 +167,22 @@
             {}
             (mapcat pairs (tree-seq coll? seq forms)))))
 
+(defn- syntax-keywords
+  "Each keyword of forms that is Clojure's syntax rather than a value, as
+  often as it appears so: a destructuring map's :keys, :strs, :syms, :as
+  and :or, a cond's :else, a for's or doseq's :let, :when and :while."
+  [forms]
+  (frequencies
+    (for [f (tree-seq coll? seq forms)
+          k (cond
+              (and (map? f) (some #(contains? f %) [:keys :strs :syms :as]))
+              (filter #{:keys :strs :syms :as :or} (keys f))
+              (and (seq? f) (= 'cond (first f)))
+              (filter #{:else} (take-nth 2 (rest f)))
+              (and (seq? f) (contains? '#{for doseq} (first f)) (vector? (second f)))
+              (filter #{:let :when :while} (take-nth 2 (second f))))]
+      k)))
+
 (defn code-seeds
   "Per scalar type, the values a target's code mentions -- its own and that
   of the project namespaces it requires, where the prover reads it too: its
@@ -163,7 +194,12 @@
   (try
     (let [forms (remove #(head? % "ns") (mapcat second (lib-pairs target)))
           xs (tree-seq coll? seq forms)
-          kws (set (filter #(and (keyword? %) (nil? (namespace %))) xs))
+          ;; a keyword met only as syntax, {:keys [..]}'s :keys, is no value the code tests
+          syntax (syntax-keywords forms)
+          kws (->> (filter #(and (keyword? %) (nil? (namespace %))) xs)
+                   frequencies
+                   (keep (fn [[k n]] (when (> n (get syntax k 0)) k)))
+                   set)
           ints (set (filter #(and (integer? %) (<= -1000000000 % 1000000000)) xs))
           near (set (mapcat (fn [n] [(dec n) n (inc n)]) ints))]
       {'Keyword kws

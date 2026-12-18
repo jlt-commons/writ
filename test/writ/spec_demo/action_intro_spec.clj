@@ -31,6 +31,6 @@
 ;; [][x' > x + 1]_x
 (temporal jumps-violated (always-action (fn [s t] (> (:x t) (inc (:x s)))) :keep [:x]))
 
-;; [][Next]_x, Next the step's x: the state is an open record, and another key of it may hold a
-;; NaN, which makes two maps built by inc-x unequal under =
+;; [][Next]_x, over quint's one var: a state may hold other keys, and a NaN under one is not
+;; = to itself, so t = Next(s) compares x alone
 (temporal next-holds (always-action (fn [s t] (and (a/below-3? s) (= (:x t) (:x (a/inc-x s))))) :keep [:x]))

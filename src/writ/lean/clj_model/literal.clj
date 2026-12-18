@@ -84,6 +84,11 @@
   "The name of the constant whose value is x's `CljM.V`, defined in the current env (checked
   by the kernel) when it is not there yet."
   [x]
+  ;; encode writes a NaN or an infinity, as 0.0 / 0.0 and 1.0 / 0.0; a law's literal holding
+  ;; one is still refused, as before encode took them (the prover takes values NaN-free,
+  ;; writ-c7d.111)
+  (when (some #(and (double? %) (or (Double/isNaN %) (Double/isInfinite %))) (tree-seq coll? seq x))
+    (throw (ex-info "clj-model: a NaN or an infinity has no literal" {:x x})))
   (let [n (name-of x)
         nm (name/from-string n)]
     (when-not (env/lookup @state/lean-env nm)

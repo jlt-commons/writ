@@ -109,3 +109,15 @@
                       :wait? (constantly false) :timeout-ms 50 :max-states 1000000})]
     (is (= :open (:verdict r)))
     (is (= :wall-clock (:limit r)))))
+
+(defn- toggle-moves
+  "A flag that flips, the state rebuilt each move, a NaN under another key carried along."
+  [s m]
+  [{:ps [{:kind :step :step s :v m}] :to [s (assoc (dissoc m :on) :on (not (:on m)))]}])
+
+(deftest a-state-that-holds-a-nan-is-seen-again
+  ;; writ-c7d.102: a NaN is not = to itself, so a state rebuilt with one in it was never the
+  ;; state already seen, and the search ran on to its budget
+  (let [r (ss/search {:entry 'step :x {:on false :z ##NaN} :moves toggle-moves :wait? (constantly false)})]
+    (is (= :holds (:verdict r)))
+    (is (= 2 (:states r)))))
