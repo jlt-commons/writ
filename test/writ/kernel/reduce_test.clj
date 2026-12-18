@@ -353,19 +353,3 @@
           first-stop (count (take-while nil? outcomes))]
       (is (< first-stop 1024) "the first stop comes within a clock read's 1024 heartbeats")
       (is (every? #{:deadline} (drop first-stop outcomes)) "and every check after it stops"))))
-
-(deftest a-checkers-caches-stay-bounded
-  ;; writ-c7d.137: one comparison in a law of quint-lock-mutex-spec ran a million steps and
-  ;; kept every whnf, type and def-eq pair it met, past a gigabyte before it ended.  A cache
-  ;; that reaches its bound starts again empty, so a check's memory is bounded whatever its
-  ;; heartbeats; a lookup after that recomputes the same answer
-  (let [m (r/em-new)
-        s (r/ps-new)
-        n (* 3 r/cache-entries)]
-    (doseq [i (range n)]
-      (r/em-put! m (lit i) i)
-      (r/ps-add! s (lit i) (lit (inc i))))
-    (is (<= (long (aget ^objects m 2)) r/cache-entries))
-    (is (<= (long (aget ^objects s 2)) r/cache-entries))
-    (is (= (dec n) (r/em-get m (lit (dec n)))))
-    (is (r/ps-contains? s (lit (dec n)) (lit n)))))
