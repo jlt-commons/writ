@@ -138,6 +138,27 @@
       (is (proved? '(forall [m {:points Int :email String}]
                       (writ.spec/same (dissoc (assoc m :points (+ 2 (:points m))) :points) (dissoc m :points)))))))))
 
+(deftest same-is-reflexive-under-a-nan-key
+  ;; writ-c7d.126: same looked a map's key up with contains?, and sets compared with =, so a
+  ;; NaN key or element, which no lookup finds, made a copy of a map unlike itself, and the
+  ;; lens laws, proved, false of {:name "a" ##NaN 1}
+  (let [mk (fn [] {:name "a" N 1})]
+    (is (spec/same (mk) (mk)))
+    (is (spec/same (mk) (assoc (mk) :name "a")))
+    (is (spec/same {[N] 1} {[N] 1}))
+    (is (spec/same #{N} #{N}))
+    (is (spec/same #{[N] 2} #{2 [N]}))
+    (is (spec/same {:k {N 1}} {:k {N 1}}))
+    (is (spec/same {0.0 1} {-0.0 1}) "Jolt's maps take 0.0 and -0.0 for one key"))
+  (testing "and still tells apart what differs"
+    (is (not (spec/same {N 1} {N 2})))
+    (is (not (spec/same {N 1} {1.0 1})))
+    (is (not (spec/same #{N} #{1.0})))
+    (is (not (spec/same #{1 2} #{1 3})))
+    (is (not (spec/same #{1.0} #{1})))
+    (is (not (spec/same {:a 1} {:a 1.0})))
+    (is (not (spec/same {:a 1} {:a 1 :b 2})))))
+
 (deftest only-one-object-is-taken-to-be-one
   (testing "a law proved of a variable, which is one object, read at a term that is not"
     (let [tys '[(Vec {:a Int}) (Vec Int)]
