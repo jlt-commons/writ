@@ -30,6 +30,7 @@
             [writ.spec-demo.kernel-throws]
             [writ.spec-demo.kernel-unreadable]
             [writ.spec-demo.ewd840-open]
+            [writ.spec-demo.family-nan-spec]
             [writ.spec-demo.ref]))
 
 (use-fixtures :once core-support/isolated-session)
@@ -135,6 +136,14 @@
       (reset! state/lean-env @@#'kl/base-env)
       (is (= :checked (:kernel (kl/check-law K 'a-double-alone '(forall [d Double] (number? d)) {} budget))))
       (finally (reset! state/lean-env saved)))))
+
+(deftest family-laws-stated-with-same-are-kernel-checked
+  ;; writ-c7d.112: the model's same (CljM.sameV) takes a NaN to be itself, so a family law
+  ;; over a Double!, compared with same, is kernel-checked
+  (let [r (spec/check 'writ.spec-demo.family-nan-spec {:seed 42 :adequacy false :cache false :kernel {}})]
+    (doseq [n '[semigroup:pick:associative idempotent:keep-it inverse:unbox:box]
+            :let [l (first (filter #(= n (:law %)) (:laws r)))]]
+      (is (= :kernel-checked (get-in l [:kernel :status])) (str n " " (pr-str (:kernel l)))))))
 
 (deftest a-law-that-does-not-hold-is-not-checked
   (let [r (check 'wrong (list 'forall '[a Nat] (list '= (list (f 'add) 'a 1) 'a)))]

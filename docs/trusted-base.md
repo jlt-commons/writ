@@ -1239,8 +1239,10 @@ entry, and `:require` is judged on writ's status alone. What a
   `Double!`, was false where its code is right, and a `⟨A⟩_v` step that left
   a NaN in the view as it was counted as a change, which could pass a false
   `□◇⟨A⟩_v` (writ-c7d.120, .123). The model has `same`: `CljM.sameV`
-  (`writ.lean.clj-model`) is `CljM.eqF` in modes 4 to 6, `=`'s modes 0 to 2
-  but for a double (`CljM.sameDouble`: equal by `Float.beq`, or both NaN,
+  (`writ.lean.clj-model`) is `CljM.sameF`, built by the same `eqF-form` as
+  `CljM.eqF` (which is unchanged, so `=`'s proofs cost what they did; one
+  `eqF` with more modes took signup's `fetch-profile:found:changes` past its
+  budget), and differs from it only for a double (`CljM.sameDouble`: equal by `Float.beq`, or both NaN,
   NaN being the one double not `Float.beq` to itself), a map (compared
   with any map or record of as many entries, each found by its key, as
   `writ.prove.term/same` asks `map?` and not the class) and a record (read
