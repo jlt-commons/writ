@@ -1302,9 +1302,46 @@ entry, and `:require` is judged on writ's status alone. What a
   `CljM.encFloat` on first use, off the clock, so a session's first law
   over a Double alone no longer fails on an unknown `CljM.encFloat` (only
   a compound codec installed it before). It is not in the base session:
-  there it made every law that fails to check about 9 seconds slower. A `same` over an
-  open record's other entries is still refused (`:open-record`,
-  writ-c7d.126). A search over a behaviour's states
+  there it made every law that fails to check about 9 seconds slower.
+  `writ.prove.term/same` looked a map's key up with `contains?` and compared
+  sets with `=`, and no lookup finds a NaN, so a copy of `{:name "a" ##NaN 1}`
+  was not the same as itself, against its doc and the README, and the lens
+  laws writ proved were false of it (writ-c7d.126). Now a key or element
+  that no lookup finds is sought by `same` among the other's, so `same` is
+  reflexive on every finite value (`prove_nan_test`).
+  A `same` over an open record's other entries (writ-c7d.126): the translator
+  reads `writ.spec/same` as `CljM.sameS`, which answers true at once where
+  `CljM.sameId` holds and is `CljM.sameV` elsewhere. `CljM.sameId a b` is
+  structural: a and b the same term, constructor for constructor, a double
+  compared as `same` compares two (`Float.beq`, or both NaN), false on a seq
+  of unknown order (two of them may be one encoding in two orders) and on an
+  infinite seq. Its soundness is trusted, not proved: the encoding is a
+  function of the value and `same` is reflexive on a finite one, so two values
+  of one encoding are the same; `clj-model-same-test` checks on a grid (NaN
+  keys, NaN in sets and vectors, the zeros as keys) that `sameId` is true only
+  where Jolt's `same` is, and that `sameS` agrees with it where it answers.
+  `CljM.sameId_self` (writ.lean.clj-model.open, kernel-checked by induction)
+  proves `sameId a a` of every `CljM.plain a`, a value with no seq of unknown
+  order and no infinite seq. A law that compares two records built from one,
+  a lens's get-put or put-put or a `:changes` frame, needs the record's other
+  entries plain, which the model cannot show of an arbitrary `r`: such a law,
+  when its first attempt stops on the other entries, is tried again with
+  `(plain-rest* r ks)` (`CljM.plainRest`, the other entries plain) as a
+  hypothesis of its model, and its outcome says so (`:assumes`, in the kernel
+  entry, the report's "checked assuming" line and the bundle's kernel
+  evidence, where `writ.bundle.kernel/verify` returns it as
+  `:kernel-assumes`). The claim is weaker than one over every open record: it
+  says nothing of a record that holds `(repeat 1)` or a seq of unknown order
+  under another key, which writ's generator never draws. A law checked under
+  it is not given to a model check's certificate. The split
+  (`writ.lean.clj-model.split`, untrusted) keeps `sameId` folded: one term on
+  both sides (defeq) is rewritten by `CljM.sameId_self`, its plainness stepped
+  through the containers by rfl lemmas (`CljM.plain_ventry` …) and through the
+  ops on the other entries by lemmas that keep it (`CljM.plain_dropK`,
+  `_appendE`, `_assocKw`, `_dissocKw`) down to the hypothesis; a keyword put
+  in and taken out again, or put in twice, is the one op
+  (`CljM.dissocKw_assocKw`, `CljM.assocKw_assocKw`); any other pair is one
+  Bool split, whose false branch is the model's `same` as before. A search over a behaviour's states
   (`writ.spec.state-search`, `writ.spec.model-search/state-key`) tells
   states apart as code can, not by = (writ-c7d.128). = takes a vector
   for a list, a sorted map for a hash map, 1 for 1N and -0.0 for 0.0, and

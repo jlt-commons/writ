@@ -1182,8 +1182,10 @@
    opts :max-heartbeats (default config/*max-heartbeats*) bounds the whole attempt, counted in
    the meta layer's and the kernel's heartbeats, so the verdict is the same on any machine;
    :timeout-ms (default config/*timeout-ms*) is a wall-clock safety stop for what heartbeats do
-   not count. `writ.spec/same` is the model's `CljM.sameV` (= with a NaN the same as a NaN),
-   wherever the law uses it. A law that uses `throws?` and whose throws-free model the script does not prove
+   not count. `writ.spec/same` is the model's `CljM.sameS` (= with a NaN the same as a NaN,
+   the same term at once), wherever the law uses it; a law over an open record that it
+   needs compared with itself is checked with the record's other entries plain, and its
+   outcome says so (:assumes, `prove-open`). A law that uses `throws?` and whose throws-free model the script does not prove
    is tried again in throw mode (writ.lean.clj-model.throws: its model is `R.toOpt` of a result
    that tells a throw from no claim, so the conformance statement is the same). Returns
    {:kernel :checked :theorems [{:name :model :codecs [enc …]}] :axioms […]} (:mode :throw when
