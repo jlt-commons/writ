@@ -49,20 +49,26 @@
   ;; The laws' trials draw rings of up to the default 50 nodes, each state of a ring of N
   ;; nodes with N*N moves.  A law's searches stop at their heartbeat budget, and the runs it
   ;; samples instead stop at theirs (writ.spec.state-search, writ-c7d.99): such a law is
-  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.  The
-  ;; kernel's attempts at the obligations do not check in any budget yet (writ-c7d.90), and at
-  ;; the default 10 million heartbeats each spent minutes, over half an hour in all; a tenth
-  ;; of that still checks the composition
-  (let [r (spec/check s {:seed 42 :adequacy false :cache false :kernel {:max-heartbeats 1000000}})
+  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.  Most of
+  ;; the kernel's attempts at the obligations do not check in any budget yet (writ-c7d.90), and
+  ;; at the default 10 million heartbeats each spent minutes, over half an hour in all; a
+  ;; tenth of that still checks the composition.  keep:finish, pass-token, deactivate and
+  ;; send-msg do check in the default budget; deactivate, the cheapest after finish, is
+  ;; checked again in it here
+  (let [checked (atom nil)
+        check-laws laws/check-laws
+        r (with-redefs [laws/check-laws (fn [sn rs tenv o] (reset! checked [rs tenv]) (check-laws sn rs tenv o))]
+            (spec/check s {:seed 42 :adequacy false :cache false :kernel {:max-heartbeats 1000000}}))
         p (first (:temporals r))]
     (testing "writ's prover proves every obligation over rings of every size"
       (is (= 14 (count (:obligations p))))
       (is (every? #(= :proved (:status %)) (:obligations p)) (str (:obligations p))))
-    (testing "the kernel checks the keep obligations in the default budget (writ-c7d.131)"
-      (doseq [o ["finish" "pass-token" "deactivate" "send-msg"]
-              :let [re (re-pattern (str "keep:system:" o "$"))
-                    ob (first (filter #(re-find re (str (:law %))) (:obligations p)))]]
-        (is (= :kernel-checked (:kernel ob)) (str o " " ob))))
+    (testing "in the default budget the kernel checks keep:deactivate, as clj_model_total proves its model answers without splitting every if (writ-c7d.131)"
+      (let [[rs tenv] @checked
+            l (first (filter #(re-find #"keep:system:deactivate$" (str (:law %))) rs))]
+        (is (some? l))
+        (laws/ensure-session!)
+        (is (= :checked (:kernel (laws/check-law s (:law l) (:prop l) tenv {}))))))
     (testing "the kernel checks the composition: the obligations give liveness"
       (is (= :kernel-checked (get-in p [:kernel :status])) (str (:kernel p)))
       (is (= :proved (:verdict p)) (str (:reasons p))))))
@@ -75,7 +81,7 @@
 (deftest an-obligation-is-kernel-checked-for-every-n-below-2-to-the-31
   ;; writ-c7d.90: Typed bounds N by 2147483647, as no Jolt vector is longer and the model
   ;; claims a range of at most that many elements.  keep:finish checks in the default
-  ;; budget here as in liveness-for-every-ring-size, which checks the other keep obligations
+  ;; budget, and liveness-for-every-ring-size checks keep:deactivate in it
   (let [e (get @spec/registry s)
         pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))
         finish (first (filter #(re-find #"keep:system:finish$" (str (:name %))) (:laws pl)))]
