@@ -1,6 +1,6 @@
 (ns writ.spec-demo.member-spec
   "A member is a map with named keys, typed per key; :nick may be absent."
-  (:require [writ.spec :refer [spec ann refine graph law]]))
+  (:require [writ.spec :refer [spec ann refine graph law same]]))
 
 (spec writ.spec-demo.member)
 
@@ -26,8 +26,9 @@
 (law award-adds
   (forall [m Active, n Nat] (= (:points (award m n)) (+ (:points m) n))))
 
+;; same, not =: a member may hold a NaN under a key it does not name (writ-c7d.102)
 (law award-touches-only-points
-  (forall [m Active, n Nat] (= (dissoc (award m n) :points) (dissoc m :points))))
+  (forall [m Active, n Nat] (same (dissoc (award m n) :points) (dissoc m :points))))
 
 (law the-nick-when-set
   (forall [m Member, s String] (= s (nickname (assoc m :nick s)))))

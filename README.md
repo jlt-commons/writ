@@ -778,7 +778,10 @@ the cap does not let it is a static error, here for
 ```
 
 and its law, `g:step:o:changes`, still runs, composed from `:in`, so
-writ may prove it and the kernel route can check it. Where writ cannot
+writ may prove it and the kernel route can check it. It compares with
+`same`, so a NaN the step passes on under a key `:in` does not name is
+kept; the kernel route checks it as `=`, which implies `same`, so it
+checks the frame of a map the steps build but not one of an open record. Where writ cannot
 read the frame (a `merge` of a map a helper builds, a value from a
 call), the frame is the whole value, the plan says why, and the law
 alone checks the cap (`signup_blend_spec.clj`). Without `changes` the
@@ -2054,16 +2057,21 @@ is a record type, each key with the type of its value:
 (ann award [Member Nat -> Member])
 
 (law award-touches-only-points
-  (forall [m Member, n Nat] (= (dissoc (award m n) :points) (dissoc m :points))))
+  (forall [m Member, n Nat] (same (dissoc (award m n) :points) (dissoc m :points))))
 ```
 
 A value of the record is a map with every key whose type is not `(Opt T)`,
 each holding a value of its type. An `(Opt T)` key may be absent or nil.
 The map is open: keys the record does not name may be there too, in any
-order. Generated values carry the named keys, an `(Opt T)` key now absent,
-now nil, now set, and a law's values now and then one key more,
-`:writ.spec/other`, so a law that counts or compares a whole record meets
-one with a key it did not expect. `refine` names a record, as `Member`
+order, holding any value. Generated values carry the named keys, an `(Opt
+T)` key now absent, now nil, now set, and a law's values, about one record
+in five, a key or two more: most often `:writ.spec/other`, else another
+keyword, a string or an integer, holding any value, a NaN often, nil, an
+infinity, an empty or nested collection, a record or a fn. So a law that
+counts or compares a whole record meets one with a key it did not expect.
+`(= (dissoc (award m n) :points) (dissoc m :points))` is false of a member
+that holds a NaN under another key, since a NaN is not `=` to itself;
+compare with `same` (see [Types](#types)), as the law above does. `refine` names a record, as `Member`
 above, and carves states out of it, as `Fresh`.
 
 A record whose values have no other keys, quint's and TLA+'s records, a map
@@ -3376,9 +3384,11 @@ names it or not:
 (changes award [:points])
 ```
 
-`membership:fresh:award:frame` is the law `(= (dissoc (award m pos)
+`membership:fresh:award:frame` is the law `(same (dissoc (award m pos)
 :points) (dissoc m :points))`, run and proved like the step's own, and an
-award that also rewrites the email fails it:
+award that also rewrites the email fails it. A frame compares with `same`,
+`=` with a NaN the same as itself: a NaN the step passes on untouched, under
+a key the record does not name, is as it was.
 
 ```
 law `membership:fresh:award:frame` fails for

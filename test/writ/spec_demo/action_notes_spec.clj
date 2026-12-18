@@ -40,11 +40,11 @@
 ;; WF_vars(Machine) => []<><<Machine>>_x, by rank 0 past init: Machine is not enabled at
 ;; init, a wait step :begin leaves under its own fairness (writ-c7d.58)
 (temporal machine-infinitely-often
-  (always (eventually (must-change (fn [s t] (a/notes-machine? s t)) [:x])))
+  (always (eventually (must-change (fn [s t] (a/notes-machine-vars? s t)) [:x])))
   :fair [[:weak :machine]]
   :via :machine
   :rank (fn [s] 0))
 
 ;; []<><<Machine>>_x
 (temporal machine-infinitely-often-violated
-  (always (eventually (must-change (fn [s t] (a/notes-machine? s t)) [:x]))))
+  (always (eventually (must-change (fn [s t] (a/notes-machine-vars? s t)) [:x]))))

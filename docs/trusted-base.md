@@ -1157,11 +1157,51 @@ entry, and `:require` is judged on writ's status alone. What a
   alone, still in a `vumap`; the conjunct is then true of every case and is
   left out, the rest of the predicate stays a hypothesis. The tester agrees:
   a law's draws (`writ.spec.laws`, `writ.spec.gen/*other-keys*`) now and then
-  give a record the key `:writ.spec/other`, about one record in six, at any
-  depth of the value (`writ.spec.gen/with-other-keys`): a record's fields, the
-  elements of a Vec, List, Set, Map or Tuple, an Opt's or an Or's value, a
-  data value's fields, and a refinement's value, a record-type's included,
-  and the records inside it. A refinement's generator is built with the
+  give a record one or two keys it does not name, about one record in
+  five (one value in four gets any, and then three of its records in
+  four, so a value of many records is as often drawn plain), at any depth of the value (`writ.spec.gen/with-other-keys`): a
+  record's fields, the elements of a Vec, List, Set or Tuple, a Map's keys
+  and values, an Opt's or an Or's value, a data value's fields, and a
+  refinement's value, a record-type's included, and the records inside it,
+  and the records a drawn fn returns. A law that searches or samples the
+  runs from its values (`no-deadlock?`, `env-takes?`, `pattern-holds?`,
+  `holds-from?`, `holds-on-runs?`) draws only a small integer under
+  `:writ.spec/other`, in about one record in six, as before: each
+  distinct start costs a search of its own, up to its budget where the
+  states never end, and the wide draws took a quint state's deadlock law
+  from one search to a budget per trial. Drawing none would lose
+  action-concurrent-transitions' deadlock, which a fourth machine makes
+  (its halt reads every machine). The
+  key is most often `:writ.spec/other`, else a keyword, a string or an
+  integer, never one the record names; its value is any value
+  (`writ.spec.gen/any-value`), as the kernel's open record has any value
+  among its others: a NaN often, the infinities, nil, booleans, the empty
+  collections, scalars of every kind, small nested vectors, lists, sets,
+  maps and records, and NaNs and infinities inside them; no fns, which
+  `CljM.V` has none of (`clj-model-values-test` checks the codec takes
+  every value drawn, and `writ.lean.clj-model/encode` now writes a NaN as
+  `0.0 / 0.0` and an infinity as `1.0 / 0.0`, its negation for -Inf;
+  `writ.lean.clj-model.literal/shared!` still refuses them, so a law's
+  literal NaN is not taken to the kernel). Before, the value was a small integer, so a
+  law false only where another key holds a NaN, `(= (dissoc (assoc o :k x)
+  :k) (dissoc o :k))`, was tested where the kernel refused it
+  (writ-c7d.102). A frame's law, the step's `changes` (`writ.spec.graph/frame-test`,
+  `writ.spec.behaviour-vars/var-frame-test`), now compares with
+  `writ.spec/same`, `=` with a NaN the same as itself, so a step that
+  passes on such a NaN untouched keeps its frame, as the frame means. The
+  model has no `same`; the kernel route (`clj-model.laws/check-law`,
+  `asserted-same`) checks a law where `same` is only asserted (the body,
+  an `and`'s or `or`'s part, an `if`'s or `let`'s value) as the law with
+  `=` in its place: `=` of two values implies `same` of them, so the
+  theorem proved implies the law. A law that denies or tests `same` is
+  left as it is, and refused. So a frame over a map the step builds from
+  a literal (signup's session) is checked as before, and one over an open
+  record, where `=` is false at a NaN, is refused as before. A search over a behaviour's states
+  (`writ.spec.state-search`, `writ.spec.model-search/state-key`) tells a
+  state apart with each NaN in it as one key (`state-search/nan-free`):
+  a state rebuilt with a NaN in it was never the one already seen, so a
+  search from such a state ran to its budget. Which states are reached
+  and in what order is otherwise as before. A refinement's generator is built with the
   spec's types, apart from a law's draws, so the key is put in after the
   value is drawn, and only where the refinement's predicate still holds of
   it: with the key at the refinement's own record, else only deeper (a
@@ -1176,6 +1216,12 @@ entry, and `:require` is judged on writ's status alone. What a
   the count. It adds no field and the predicate still judges each value,
   so it only finds values a filter would starve on (a ring of any size,
   writ-c7d.36).
+  A record's Keyword or String field is drawn now and then from the
+  literals the code tests that key against (`writ.spec.fit/field-literals`,
+  `field-strings`), a local `{:keys [k]}` binds read as the key `:k`; and
+  a keyword the code uses only as syntax (a destructuring map's `:keys`
+  or `:as`, a cond's `:else`) is no longer among the keywords a law
+  draws (`code-seeds`). This only chooses which values are drawn.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the
