@@ -50,7 +50,7 @@
     writ.lean.clj-model-seq-strings-test 280, writ.bundle-laws-test 280,
     writ.behaviour-loops-test 270, writ.lean.clj-model-maps-test 260,
     writ.lean.clj-model-sources-test 260, writ.behaviour-routing-test 250,
-    writ.lean.clj-model-finite-test 240, writ.starved-test 240, writ.quint-games-test 240,
+    writ.lean.clj-model-finite-test 240, writ.starved-test 240, writ.quint-games-test 450,
     writ.lean.clj-model-lists-test 230, writ.quint-lock-kernel-test 220,
     writ.lean.clj-model-arities-test 220, writ.private-vars-test 200, writ.run-test 200,
     writ.lean.clj-model-throws-test 190, writ.proof-test 190,
@@ -59,7 +59,8 @@
     writ.prove-test 160, writ.spec-test 160, writ.event-basis-test 160,
     writ.kernel.soundness-test 150, writ.lean.clj-model-split-test 150,
     writ.behaviour-temporal-test 150, writ.ground-check-test 150, writ.lean.clj-model-test 140,
-    writ.compose-test 125, writ.lean.ensure-session-test 110, writ.lean.action-test 100})
+    writ.compose-test 125, writ.lean.clj-model-init-forms-test 600,
+    writ.lean.clj-model-comprehension-test 200, writ.lean.ensure-session-test 110, writ.lean.action-test 100})
 
 (def ^:private lean-ns?
   "A namespace that admits Lean's Init (writ.kernel.init-env), half a minute or more of work a
