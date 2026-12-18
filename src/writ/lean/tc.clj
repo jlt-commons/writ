@@ -23,6 +23,41 @@
 
 ;; --- state -------------------------------------------------------------------------------
 
+(def ^:private ^:const kernel-tcs-kept
+  "How many kernel checkers a state keeps (kernel-tc), the most recently used. A proof search
+  makes a new local context under every binder it enters, and a checker kept for each held
+  gigabytes in one check, past what its heartbeats count (writ-c7d.136): a checker is a few
+  KB empty and holds its caches' terms. Most contexts are used for a moment, so one dropped
+  is seldom asked for again; when it is, a new checker gives the same answers."
+  64)
+
+(defn- new-kernel-tc-cache
+  "An empty cache of kernel checkers: [identity-map equal-map clock], each map from a local
+  context to an entry [checker last-used], the clock counting the cache's uses."
+  []
+  (object-array [(java.util.IdentityHashMap.) (java.util.HashMap.) 0]))
+
+(defn- drop-least-used!
+  "Drop the least recently used half of cache's checkers. The caller holds cache's lock."
+  [^objects cache]
+  (let [^java.util.Map ident (aget cache 0)
+        ^java.util.Map eqm (aget cache 1)
+        entries (sort-by #(- (long (aget ^objects % 1))) (vals eqm))
+        kept (java.util.IdentityHashMap.)]
+    (doseq [en (take (quot kernel-tcs-kept 2) entries)] (.put kept en true))
+    (doseq [^java.util.Map m [ident eqm]
+            k (vec (keep (fn [[k en]] (when-not (.containsKey kept en) k)) m))]
+      (.remove m k))))
+
+(defn- new-kernel-tc
+  "A kernel checker for env with lctx's locals registered."
+  [st lctx]
+  (let [tc (ktc/mk-tc (:env st) {:safety :unsafe})]
+    (doseq [[id d] lctx]
+      (when (:type d)
+        (ktc/add-local! tc (long id) (:name d) (:type d))))
+    tc))
+
 (defn mk-tc-state
   "A fresh type checker state over env.  The whnf and infer caches hold
   results for terms without free variables, which depend on env alone, so
@@ -34,8 +69,8 @@
    :whnf-cache (env/memo env ::caches :whnf #(atom {}))
    :def-eq-cache (atom #{})
    :def-neq-cache (atom #{})
-   ;; kernel checkers, one per local context (see kernel-tc)
-   :kernel-tc-cache (atom [(java.util.IdentityHashMap.) {}])
+   ;; kernel checkers, one per local context, the most recently used ones (see kernel-tc)
+   :kernel-tc-cache (new-kernel-tc-cache)
    ;; instance-synthesis memo (goal type -> instance or nil), Lean's synthInstance cache
    :synth-memo (atom {})
    ;; types of closed terms
@@ -196,26 +231,36 @@
 
 (defn kernel-tc
   "The kernel checker (writ.kernel.tc) for st's environment and local
-  context, cached on st per context; nil when the context has
-  let-bindings, which the kernel's local registration does not take."
+  context, cached on st per context (kernel-tc-cache); nil when the context
+  has let-bindings, which the kernel's local registration does not take."
   [st]
-  (let [cache (:kernel-tc-cache st)
-        lctx (:lctx st)]
-    (or (when cache
-          ;; an identical context first (the common case, without hashing it), then an equal one
-          (let [[^java.util.Map ident c] @cache]
-            (or (locking ident (.get ident lctx))
-                (get c lctx))))
-        (when (every? (fn [[_ d]] (= :local (:tag d))) lctx)
-          (let [tc (ktc/mk-tc (:env st) {:safety :unsafe})]
-            (doseq [[id d] lctx]
-              (when (:type d)
-                (ktc/add-local! tc (long id) (:name d) (:type d))))
-            (when cache
-              (let [[^java.util.Map ident] @cache]
-                (locking ident (.put ident lctx tc)))
-              (swap! cache update 1 assoc lctx tc))
-            tc)))))
+  (let [lctx (:lctx st)
+        ^objects cache (:kernel-tc-cache st)
+        locals? #(every? (fn [[_ d]] (= :local (:tag d))) lctx)]
+    (if-not cache
+      (when (locals?) (new-kernel-tc st lctx))
+      (or (locking cache
+            ;; an identical context first (the common case, without hashing it), then an equal one
+            (let [^java.util.Map ident (aget cache 0)
+                  ^java.util.Map eqm (aget cache 1)
+                  clock (long (aget cache 2))]
+              (when-let [^objects hit (or (.get ident lctx)
+                                          (when-let [h (.get eqm lctx)] (.put ident lctx h) h))]
+                (aset hit 1 clock)
+                (aset cache 2 (inc clock))
+                (aget hit 0))))
+          (when (locals?)
+            (let [tc (new-kernel-tc st lctx)]
+              (locking cache
+                (let [^java.util.Map ident (aget cache 0)
+                      ^java.util.Map eqm (aget cache 1)
+                      clock (long (aget cache 2))
+                      entry (object-array [tc clock])]
+                  (when (>= (.size eqm) kernel-tcs-kept) (drop-least-used! cache))
+                  (aset cache 2 (inc clock))
+                  (.put ident lctx entry)
+                  (.put eqm lctx entry)))
+              tc))))))
 
 (defn is-def-eq
   "Are t and s definitionally equal in st?  The kernel's def-eq? when the
