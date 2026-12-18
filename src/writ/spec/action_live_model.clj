@@ -23,8 +23,8 @@
   graph (writ.spec.liveness/model-graph, every move of the search), its first state a
   root that steps to each initial state."
   [g]
-  (let [{:keys [order succ node at]} (lv/model-graph g (:init g))]
-    {:init root
+  (let [{:keys [order succ node at merged?]} (lv/model-graph g (:init g))]
+    {:init root :merged? merged?
      :order (into [root] order)
      :succ (assoc succ root (mapv (fn [i] {:to (node i) :label [:root] :ps [(at i)]}) (:init g)))
      :start-ps []}))
@@ -39,6 +39,9 @@
       (:refused g) {:verdict :open :why (str "the model check refused: " (:refused g))}
       (mc/bound g) {:verdict :open :why (str "the model check's search is cut: " (:why (mc/bound g)))}
       (= :found (get-in g [:termination :kind])) {:verdict :open :why "the model check's search stopped at a state that breaks an invariant"}
+      (:merged? (state-graph g))
+      {:verdict :open :why (str "two states the model check tells apart are one value to = (a vector and a list, "
+                                "0.0 and -0.0), and the graph's nodes are values")}
       :else
       (let [sg (state-graph g)
             pred-fn #(brun/pred-fn (symbol spec-ns) %)

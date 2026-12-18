@@ -97,7 +97,8 @@
 (defn state-key
   "A key of value x that tells apart what Clojure's = merges and code could see: each
   collection tagged with its kind (vector, list or seq, map, sorted map, set, sorted set,
-  record type), each number with its class, a NaN the same as a NaN.  A vector's, a seq's and a sorted collection's
+  record type), each number with its class and printed form (so -0.0 is not 0.0), a NaN
+  the same as a NaN, a list apart from another seq.  A vector's, a seq's and a sorted collection's
   items are kept in their order; an unsorted map's or set's are not, as their iteration
   order is not the value's: two = maps are one state whatever order they iterate in.  Jolt
   can even give one map literal back in another order later in a run (writ-r5m)."
@@ -108,13 +109,14 @@
       (map? x) (if (sorted? x) [:sorted-map (entries x)] [:map (in-key-order (entries x))])
       (set? x) (if (sorted? x) [:sorted-set (mapv state-key x)] [:set (in-key-order (map state-key x))])
       (vector? x) [:vector (mapv state-key x)]
-      (seq? x) [:seq (mapv state-key x)]
+      (seq? x) [(if (list? x) :list :seq) (mapv state-key x)]
       ;; a long, the common number, stands for itself; another number is tagged with its
       ;; class, so 1 and 1.0 stay apart
       (instance? Long x) x
       ;; a NaN is not = to itself, so its key is a NaN's, not the NaN
       (and (number? x) (not= x x)) [(str (class x)) :NaN]
-      (number? x) [(str (class x)) x]
+      ;; by its printed form: -0.0 is = to 0.0, and code can tell them apart (str, 1/x)
+      (number? x) [(str (class x)) (str x)]
       :else x)))
 
 ;; --- the initial states ----------------------------------------------------------------------
@@ -452,10 +454,10 @@
 (defn- moves-by-id
   "A state's moves ms as the search took them, each {:to id :ps}, id the state's id
   (key kf of a value); :stuck, or nil for a state not explored."
-  [ms id kf]
+  [ms id kf g]
   (cond (= :stuck ms) :stuck
         ms (vec (for [{:keys [ps to]} ms
-                      :let [[s v] to i (when to (id [s (kf v) nil]))]
+                      :let [[s v] to i (when to (id (ss/key-in g kf [s v nil])))]
                       :when i]
                   {:to i :ps ps}))))
 
@@ -478,7 +480,7 @@
                                       ((:wait? opts) s))]
                        (id k)))
      :stuck (vec (keep id stuck))
-     :moves (when moves (mapv #(moves-by-id (get moves %) id kf) order))
+     :moves (when moves (mapv #(moves-by-id (get moves %) id kf (:graph r)) order))
      :termination (cond-> (termination r opts) (:key r) (assoc :id (id (:key r))))
      :constrained (get-in r [:stats :constrained] 0)
      :stats (-> (:stats r) (dissoc :generated) (assoc :action-stats (action-stats (:graph r) (get-in r [:stats :generated]))))
