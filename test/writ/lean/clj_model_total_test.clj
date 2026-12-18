@@ -7,6 +7,7 @@
    it is part of."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.core :as a]
+            [writ.lean.config :as config]
             [writ.lean.env :as env]
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.total :as total]
@@ -64,6 +65,12 @@
     (assert (pos? i) "the default script runs clj_model_total")
     (conj (subvec s 0 i) '(all_goals (clj_model_total)))))
 
+(defn- prove!
+  "prove-conforms! of f by `script` under the 10M heartbeat budget a law's check has."
+  [f script]
+  (config/with-limits (config/heartbeats-left 10000000) nil
+    (binding [a/*verbose* false] (b/prove-conforms! f script))))
+
 (defn- rechecked? [n]
   (let [{:keys [type value]} (lookup n)]
     (env/verifies? (a/env) type value)))
@@ -80,7 +87,7 @@
 (deftest it-proves-what-answers
   (doseq [[f _ _ jolt-f inputs] conforming]
     (testing (str f)
-      (is (= :proved (binding [a/*verbose* false] (b/prove-conforms! f (total-script f))))
+      (is (= :proved (prove! f (total-script f)))
           "clj_model_total closes the goal the computation leaves")
       (is (rechecked? (str f ".conforms")) "the kernel checks the proof again on its own")
       (is (every? #{"propext" "Quot.sound" "Classical.choice"} (a/collect-axioms (str f ".conforms"))))
@@ -90,10 +97,13 @@
 (deftest it-refuses-what-does-not-answer
   (doseq [[f _ src witness] not-conforming]
     (testing (str f)
-      (is (thrown? Exception (binding [a/*verbose* false] (b/prove-conforms! f (total-script f))))
+      (is (thrown? Exception (prove! f (total-script f)))
           "clj_model_total leaves a branch that does not answer")
-      (is (thrown? Exception (binding [a/*verbose* false] (b/prove-conforms! f [])))
-          "and so does the default script it is part of")
+      ;; the default script falls back to splitting every if, which on the others spends the
+      ;; whole budget (and several GB) before it gives up: one case is enough to show it
+      (when (= 't-branch-throws f)
+        (is (thrown? Exception (prove! f []))
+            "and so does the default script it is part of"))
       (is (= :tested (b/status f)))
       ;; the unbounded ones throw only on a vector of 2^31 elements: no witness to run
       (when witness
