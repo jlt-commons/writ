@@ -261,7 +261,7 @@
   {:path "src/writ/spec/model_states.clj"
    :sha256 "25afada79df81fc181340c332322f9a06dd602fdf3cd15c364b05994bea444d7"}
   {:path "src/writ/spec/nondet.clj"
-   :sha256 "1ecfd0ec19821e7d14cc9e30f6face078e362492a411aaad776eeb4366d3835a"}
+   :sha256 "44bf3f34a38587085064629bc19db018352983ea5436c8e4108bfd8e9e9987dd"}
   {:path "src/writ/spec/obligations.clj"
    :sha256 "6f34fa0afede40309493c27e95ee04844df84b4b32e1cb8bf3fe138fb9f588de"}
   {:path "src/writ/spec/outcomes.clj"
