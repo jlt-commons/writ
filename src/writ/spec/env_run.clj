@@ -286,11 +286,7 @@
 ;; --- a recorded event ----------------------------------------------------------------------
 
 (defn- member? [s v x p]
-  (let [s (at s x p)]
-    (case s
-      Int (integer? v)
-      Nat (and (integer? v) (not (neg? v)))
-      (boolean (some #(= v %) (nd/items s))))))
+  (nd/member? (at s x p) v))
 
 (defn event-at
   "[group event] of event ev among groups gs (groups), or nil."

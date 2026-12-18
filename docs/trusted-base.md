@@ -118,6 +118,12 @@ The manifest covers these parts of an end-to-end code claim:
   `behaviour-run/step-fn` fails by name on a step the target defines no fn
   for (it dereffed nil, and the run said only that nil is no Future); it
   changes no step that runs.
+  `nondet/member?` says whether a run's or a recorded event's parameter is
+  drawn from its set by the set's form (an interval's bounds, a cross's
+  positions, a powerset's base, a set of maps' domain and range), where
+  `env-run`'s check walked the set's items: 2000 in the maps from 0..3 into
+  0..MAX_UINT never came. A wrong answer there would let a run take, or
+  refuse, an event whose parameters the spec's `on` does not draw.
   `returns/unscheduled` keeps the deref of a var holding state: reading it
   away (as for a future) made a law compare the atom, not its value.
   A spec's environment is read by `writ.spec.env-graph` (the events at each
