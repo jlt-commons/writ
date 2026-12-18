@@ -419,14 +419,20 @@
 
 (defn user-model-defs
   "The definitions of modelled Clojure functions (writ.lean.clj-model.callees: `clj.<ns>.<name>.…`)
-   that the declaration `decl` reaches, for a proof to unfold."
+   that the declaration `decl` reaches, for a proof to unfold. With `*shared*` bound, the walk
+   stops at the constants of that base (Init, the model, its codecs and op lemmas, as they are
+   in env): they come before any modelled function, so none is reached through them, and
+   walking their closure again for each declaration took about a third of a small law's check."
   [env decl]
   (if-not (env/lookup env (nm (str decl)))
     []
-    (vec (keep (fn [ci]
-                 (let [n (name/->string (:name ci))]
-                   (when (and (str/starts-with? n "clj.") (env/def? ci)) n)))
-               (m/closure-constants env [(str decl)])))))
+    (let [base (some-> *shared* deref)
+          in-base? (fn [c ci] (boolean (and base (identical? ci (env/lookup base c))
+                                            (not (str/starts-with? (name/->string c) "clj.")))))]
+      (vec (keep (fn [ci]
+                   (let [n (name/->string (:name ci))]
+                     (when (and (str/starts-with? n "clj.") (env/def? ci)) n)))
+                 (m/closure-constants env [(str decl)] in-base?))))))
 
 (defn ensure-lemmas!
   "The constructor lemmas `decl` needs: those of the model ops its value (and the modelled

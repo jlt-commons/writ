@@ -1026,16 +1026,22 @@
 (defn closure-constants
   "The declarations (constant info maps) the constants `names` depend on, themselves included,
    through types, values and an inductive's constructors (as Lean's CollectAxioms walks them).
-   Each declaration's own constants are collected once per environment."
-  [environment names]
-  ;; breadth first: `todo` is a queue, read from `i`
-  (loop [todo (mapv #(name/from-string (str %)) names) i 0 visited (transient #{}) out (transient [])]
-    (if (< i (count todo))
-      (let [c (nth todo i)]
-        (if (contains? visited c)
-          (recur todo (inc i) visited out)
-          (if-let [ci (env/lookup environment c)]
-            (recur (into todo (env/memo environment ::direct-constants c #(direct-constants ci)))
-                   (inc i) (conj! visited c) (conj! out ci))
-            (recur todo (inc i) (conj! visited c) out))))
-      (persistent! out))))
+   Each declaration's own constants are collected once per environment. With `leaf?`, a
+   declaration it is true of is included but what it depends on is not walked through it: a
+   caller that knows those dependencies cannot hold what it looks for (the constants of a base
+   environment, which the caller's declarations come after) need not walk Init again."
+  ([environment names] (closure-constants environment names (constantly false)))
+  ([environment names leaf?]
+   ;; breadth first: `todo` is a queue, read from `i`
+   (loop [todo (mapv #(name/from-string (str %)) names) i 0 visited (transient #{}) out (transient [])]
+     (if (< i (count todo))
+       (let [c (nth todo i)]
+         (if (contains? visited c)
+           (recur todo (inc i) visited out)
+           (if-let [ci (env/lookup environment c)]
+             (recur (if (leaf? c ci)
+                      todo
+                      (into todo (env/memo environment ::direct-constants c #(direct-constants ci))))
+                    (inc i) (conj! visited c) (conj! out ci))
+             (recur todo (inc i) (conj! visited c) out))))
+       (persistent! out)))))

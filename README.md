@@ -3950,8 +3950,8 @@ type, a refinement built by a spec fn other than a record type's `map->R`,
 a fn type over more than scalars, or more than 32 representations to
 cover; `Any`, maps, sets, doubles and recursive data have codecs), `:unsupported-form` (a form the translator refuses, or a fn whose
 source it cannot read: it never assumes one), `:script-failed`, `:budget` (the law's
-heartbeats ran out: a count of the kernel's and the meta layer's steps, as Lean's
-`maxHeartbeats`, so the same law stops at the same point on any machine;
+heartbeats ran out: a count of the kernel's and the meta layer's steps, a step over a
+large term costing in proportion to its size, as Lean's `maxHeartbeats`, so the same law stops at the same point on any machine;
 10 million a law by default, `{:kernel {:max-heartbeats 20000000}}`), `:timeout` (the
 wall-clock safety stop, 10 minutes by default, `{:kernel {:timeout-ms 60000}}`: it
 stops work the heartbeats do not count, and unlike `:budget` it depends on the

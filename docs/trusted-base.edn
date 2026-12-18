@@ -58,12 +58,14 @@
    :sha256 "bb4b97974426f221b513f38c2ad32fefdd279d8e2f35fd2fc60776fdaa925628"}
   {:path "src/writ/hash.clj"
    :sha256 "5b5a453c18ed1c508a8ca26514df5a854b5981e088666e99a896769650ca0e3b"}
+  {:path "src/writ/kernel/budget.clj"
+   :sha256 "baf0cf5410515bbd97f70f7d6dde79c2228414b353ff14e5ad4d44c93809358a"}
   {:path "src/writ/kernel/env.clj"
    :sha256 "8d1b7d2756e017d590f9051afa35db03bfaacfbe98dfae811bf0b0ea0241809e"}
   {:path "src/writ/kernel/export.clj"
    :sha256 "ed3dfc3a100bc996a03370b2a5c6287170e980d5f11fe512ca681cb62309df9d"}
   {:path "src/writ/kernel/expr.clj"
-   :sha256 "cc4a6a21691259d64934b241d3b6d396cf34fd236c708a79788fa29a5aed1d02"}
+   :sha256 "45db48b38c9dcc612015614d6dd6ea222fb83bd3c275262f255f14a085ffb95b"}
   {:path "src/writ/kernel/inductive.clj"
    :sha256 "380813e8f2825be12c2b2317c80b6d00b949bb3f5350f2d3b75c013922878576"}
   {:path "src/writ/kernel/init_env.clj"
@@ -75,9 +77,9 @@
   {:path "src/writ/kernel/primitive.clj"
    :sha256 "11cb289e87c0341599b095b63a33ef4d4f52fc62d1a252a8de2bb7e2a49e24d3"}
   {:path "src/writ/kernel/reduce.clj"
-   :sha256 "8db20aa3d56817fa166df6e2519d62a725a5e45dd5a9a6826d5be123a3fbc281"}
+   :sha256 "8e51a26000ef9647d077d6c6e4e2aa7303799d3eb52e7a630e594558915e1720"}
   {:path "src/writ/kernel/tc.clj"
-   :sha256 "5f624ae83edb9b6ccf2432849f3c9c0f73d1a114a9fd6efbca4c46cee4e39c88"}
+   :sha256 "7e34f0971bbbf9aee0c348c5cb998b5a6b074cd1d9d0b23c5c386244ed0adb11"}
   {:path "src/writ/kind.clj"
    :sha256 "9f934b2aa69b86e5305edf3f5558c8180d72b8e50908290abebee18725b62d45"}
   {:path "src/writ/law.clj"
@@ -87,7 +89,7 @@
   {:path "src/writ/lean/action_live.clj"
    :sha256 "64c821c7f399b1042ff87afc71f7dddafce17953f119769efff2ae159a0cd004"}
   {:path "src/writ/lean/clj_model.clj"
-   :sha256 "9d15086ade50eb827da73c6bfdbfbba5e1121b98753ad7609528fc59bdce3803"}
+   :sha256 "1115189dc5018ff9d0ccfb0f0c551142fd803f49078df3f8259ac0de77e8d1d5"}
   {:path "src/writ/lean/clj_model/boundary.clj"
    :sha256 "ad6b0c1a47480742d2644b0bd787c47f98b7d9130b66cd663c79c31cfbb8647f"}
   {:path "src/writ/lean/clj_model/callees.clj"
