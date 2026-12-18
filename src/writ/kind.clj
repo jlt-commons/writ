@@ -21,6 +21,16 @@
   absent."
   {"List" 1 "Vec" 1 "Set" 1 "Map" 2 "Tuple" :nary "&" :nary "Opt" 1 "Or" :nary})
 
+(defn nan-type?
+  "May a value of type ty be ##NaN itself: a ! type, or a choice or an
+  optional of one?  A NaN is never = to itself, where a collection holding
+  one is = to the same object (= meets it first)."
+  [ty]
+  (cond
+    (symbol? ty) (contains? '#{Double! Float! Any!} (symbol (name ty)))
+    (and (seq? ty) (symbol? (first ty)) (contains? '#{Opt Or} (symbol (name (first ty))))) (boolean (some nan-type? (rest ty)))
+    :else false))
+
 (defn literal-type?
   "Is ty a literal, a type of one value: a keyword, string, integer or
   boolean, as :open in (Or :open :overdrawn)?"

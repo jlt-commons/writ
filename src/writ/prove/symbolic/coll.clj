@@ -12,14 +12,47 @@
                                                seq-count seq-elem seq-nth seq-of seq-slice-has
                                                shape substitute template truth uf! union-of
                                                unknown! unknown-value view-base view-sig
-                                               witness-key index-base]]))
+                                               witness-key index-base *same* ident self-equal?]]))
 
-(declare equal map-equal amap-equal seq-equal view-equal run-steps apply-fn map-without*)
+(declare sets-equal* equal map-equal amap-equal seq-equal view-equal run-steps apply-fn map-without*)
+
+(defn- eq-unknown!
+  "A boolean the solver may choose for the equality of a and b.  It is
+  the same answer each time the same two values are compared only when
+  each is = to itself (self-equal?): of a value that holds a map rebuilt
+  from a record's other entries, whether two of them are = turns on
+  whether they are one object, which the value does not say.  Under
+  writ.spec/same it is its own question, not ='s."
+  [st a b]
+  (if (and (self-equal? a) (self-equal? b))
+    (unknown! st (if *same* 'writ.prove.term/same '=) [a b] :bool)
+    (fresh! st :bool)))
+
+(defn- same-equal
+  "The formula for (= x y), or (same x y) under writ.spec/same: true when
+  they are one symbolic value that is = to itself."
+  [st x y]
+  (if (and (= x y) (self-equal? x)) true (truth (lift2 st (fn [p q] {:bool (equal st p q)}) x y))))
+
+(defn with-same
+  "Fn f, run under the comparison (= or writ.spec/same) in force now,
+  whenever it is run: a fact stated later, at an index the formula reads,
+  is of the comparison that made it."
+  [f]
+  (let [m *same*]
+    (fn [& xs] (binding [*same* m] (apply f xs)))))
+
+(defn as-=
+  "Run f comparing with =: a set's membership, and a map's keys, are by =
+  whatever compares the set or the map (writ.spec/same compares sets with
+  =, and a key is looked up by =)."
+  [f]
+  (binding [*same* false] (f)))
 
 (defn member-of
   "The formula for 'x is one of these guarded elements'."
   [st elems x]
-  (into [:or false] (for [[g v] elems] (conj-f g (truth (lift2 st (fn [p q] {:bool (equal st p q)}) x v))))))
+  (as-= #(into [:or false] (for [[g v] elems] (conj-f g (truth (lift2 st (fn [p q] {:bool (equal st p q)}) x v)))))))
 
 (defn finite-set
   "A set of guarded elements; distinct when it is a set, not a seq drawn
@@ -46,7 +79,7 @@
   "The formula for (= x y) of two elements: true when they are one
   symbolic value."
   [st x y]
-  (if (= x y) true (truth (lift2 st (fn [p q] {:bool (equal st p q)}) x y))))
+  (same-equal st x y))
 
 (defn- ordered-equal
   "A filtered seq and a seq, or two filtered seqs: equal when as many are
@@ -86,7 +119,7 @@
         n (:closed s)]
     (if (every? (fn [[_ x]] (named-key? x (:closed-elems s))) es)
       (conj-f n e)
-      [:or (conj-f n e) [:and [:not n] (unknown! st '= [a b] :bool)]])))
+      [:or (conj-f n e) [:and [:not n] (eq-unknown! st a b)]])))
 
 (defn- sets-equal
   "Two sets are equal when each holds every element of the other: of two
@@ -98,6 +131,10 @@
   element is no model of their being equal: a counterexample would read
   a set of known elements as any set.  A set is never equal to a seq
   drawn from one, and two seqs of an order not known are not compared."
+  [st a b]
+  (as-= #(sets-equal* st a b)))
+
+(defn- sets-equal*
   [st a b]
   (let [sa (:set a) sb (:set b)
         tmpl (or (:elem sa) (:elem sb))]
@@ -197,7 +234,7 @@
   (let [sa (shape a) sb (shape b)]
     (cond
       (and (:view a) (:view b)) (view-equal st a b)
-      (or (:view a) (:view b)) (unknown! st '= [a b] :bool)
+      (or (:view a) (:view b)) (eq-unknown! st a b)
       (seqv-comparable? a b) (seq-equal st a b)
       (or (:seqv a) (:seqv b)) false
       :else (equal-maps st a b sa sb))))
@@ -207,10 +244,10 @@
 (defn same-key
   "The formula for (= k1 k2) of two keys."
   [st k1 k2]
-  (if (= k1 k2) true (truth (lift2 st (fn [p q] {:bool (equal st p q)}) k1 k2))))
+  (as-= #(same-equal st k1 k2)))
 
 (defn- value-equal [st v w]
-  (if (= v w) true (truth (lift2 st (fn [x y] {:bool (equal st x y)}) v w))))
+  (same-equal st v w))
 
 (defn- map-covers
   "The formula for 'each entry m holds, n holds too'."
@@ -254,7 +291,7 @@
   never matters."
   [st a b]
   (if (not= (:rest a) (:rest b))
-    (let [u (unknown! st '= [a b] :bool)
+    (let [u (eq-unknown! st a b)
           ;; where each holds no key it does not name (a Closed record's
           ;; value, writ.spec/closed?), its entries are all it holds
           closed (conj-f (holds-no-others a) (holds-no-others b))]
@@ -263,7 +300,25 @@
         (swap! st update :defs conj
                [:=> closed [:iff u (conj-f (map-covers st a b) (map-covers st b a))]]))
       u)
-    (conj-f (map-covers st a b) (map-covers st b a))))
+    (let [covers (conj-f (map-covers st a b) (map-covers st b a))]
+      (if (or (nil? (:rest a)) *same*)
+        covers
+        ;; one record's other entries on both sides.  = meets the same
+        ;; object first, so where both are the variable's own object they
+        ;; are equal; otherwise the entries are compared, copied into a new
+        ;; map, and a NaN among them is unequal to itself (writ-c7d.111):
+        ;; equal where the named entries agree and the others are each =
+        ;; to itself (or there are none), a boolean the solver may choose
+        ;; that holds no more
+        (let [ia (ident a) ib (ident b)]
+          (if (and (true? ia) (true? ib))
+            covers
+            (let [u (fresh! st :bool)
+                  refl (unknown! st 'rest-self-equal (:rest a) :bool)]
+              (swap! st update :defs conj-all
+                     [[:=> u covers]
+                      [:=> (conj-f covers [:or (conj-f ia ib) [:or (holds-no-others a) refl]]) u]])
+              u)))))))
 
 (defn- map-lookup
   "The value of key k in map m, or dflt."
@@ -417,14 +472,14 @@
   [st a b]
   (if (not= (:base (:amap a)) (:base (:amap b)))
     ;; not one map changed: equal or not, as the solver chooses
-    (unknown! st '= [a b] :bool)
+    (eq-unknown! st a b)
   (let [ks (distinct (map second (concat (:stores (:amap a)) (:stores (:amap b)))))]
     (reduce conj-f true
             (for [k ks
                   :let [[pa va] (amap-lookup st a k)
                         [pb vb] (amap-lookup st b k)]]
               (conj-f [:iff pa pb]
-                      [:or [:not pa] (if (= va vb) true (truth (lift2 st (fn [x y] {:bool (equal st x y)}) va vb)))]))))))
+                      [:or [:not pa] (same-equal st va vb)]))))))
 
 (defn- seq-equal
   "The formula for (= a b) where one is a vector of unknown length: the
@@ -435,8 +490,7 @@
     (cond
       (and sa sb (= (:base sa) (:base sb)) (= (fold (:off sa)) (fold (:off sb)))
            (= (fold (:len sa)) (fold (:len sb))) (= (count (:sfx sa)) (count (:sfx sb))))
-      (reduce conj-f true (map (fn [x y] (if (= x y) true (truth (lift2 st (fn [p q] {:bool (equal st p q)}) x y))))
-                               (:sfx sa) (:sfx sb)))
+      (reduce conj-f true (map (fn [x y] (same-equal st x y)) (:sfx sa) (:sfx sb)))
       (and (or sa sb) (:vec (if sa b a)))
       (let [s (if sa a b) xs (:vec (if sa b a)) n (count xs)]
         (reduce conj-f [:= (seq-count s) n]
@@ -453,11 +507,11 @@
       ;; met while instantiating a quantifier: only that equal vectors are as long, or
       ;; each instance's equality would read every index and make more
       (and sa sb (pos? (:gen @st 0)))
-      (let [r (unknown! st '= [a b] :bool)]
+      (let [r (eq-unknown! st a b)]
         (swap! st update :defs conj [:=> r [:= (seq-count a) (seq-count b)]])
         r)
       (and sa sb)
-      (let [r (unknown! st '= [a b] :bool)
+      (let [r (eq-unknown! st a b)
             same-len [:= (seq-count a) (seq-count b)]
             agree (fn [i]
                     (let [[in-a ea] (seq-nth st a i)
@@ -466,9 +520,9 @@
             at-witness (agree (:int (witness-key st 'Int)))]
         (swap! st #(-> %
                        (update :defs conj-all [[:=> (conj-f same-len at-witness) r] [:=> r same-len]])
-                       (update :prefixes (fnil conj []) {:base index-base :fact (fn [j] [:=> r (agree j)])})))
+                       (update :prefixes (fnil conj []) {:base index-base :fact (with-same (fn [j] [:=> r (agree j)]))})))
         r)
-      :else (unknown! st '= [a b] :bool))))
+      :else (eq-unknown! st a b))))
 
 (defn- view-equal
   "The formula for (= a b) of two views of one vector, filtered: equal when
@@ -481,7 +535,7 @@
     (if (and va vb (= (:src va) (:src vb)) (= :vals (:proj va) (:proj vb))
              (every? #(= :filter (first %)) (concat (:steps va) (:steps vb)))
              (:seqv (:src va)))
-      (let [r (unknown! st '= [a b] :bool)
+      (let [r (eq-unknown! st a b)
             src (:src va)
             i (witness-key st 'Int)
             e (seq-elem st src (:int i))
@@ -492,7 +546,7 @@
                                                   (first (run-steps st (:steps vb) true x))]))]
         (swap! st update :defs conj [:=> (conj-f agree sfx-agree) r])
         r)
-      (unknown! st '= [a b] :bool))))
+      (eq-unknown! st a b))))
 
 (defn run-steps
   "[c e] after the view's filters and maps, from element e present when c,
