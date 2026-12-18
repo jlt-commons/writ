@@ -546,6 +546,18 @@
   (cond (kind/literal-type? t) [t]
         (and (seq? t) (= 'Or (first t)) (next t) (every? kind/literal-type? (rest t))) (vec (distinct (rest t)))))
 
+(defn- coll-desc
+  "value-desc of t, a type whose head is a collection's (Opt, Tuple, List, Vec, Set, Map, Index)."
+  [head t tenv self]
+  (case head
+    Opt [:opt (value-desc (second t) tenv self)]
+    Tuple (into [:tuple] (map #(value-desc % tenv self) (rest t)))
+    List [:list (value-desc (second t) tenv self)]
+    Vec [:vec (value-desc (second t) tenv self)]
+    Set [:set (keyed (value-desc (second t) tenv self) t)]
+    Map [:map (keyed (value-desc (nth t 1) tenv self) t) (value-desc (nth t 2) tenv self)]
+    Index (index-desc t tenv self)))
+
 (defn value-desc
   "The value descriptor (writ.lean.clj-model.boundary/value-codec) of writ type `t`: one
    kernel type whose encodings take in every value of t writ draws, in each representation.
@@ -563,13 +575,7 @@
       (and (symbol? t) (scalar-desc t)) (scalar-desc t)
       (any-desc t) (any-desc t)
       ('#{Double Float Double! Float!} t) [:scalar 'Float "CljM.encFloat" nil]
-      (= 'Opt head) [:opt (value-desc (second t) tenv self)]
-      (= 'Tuple head) (into [:tuple] (map #(value-desc % tenv self) (rest t)))
-      (= 'List head) [:list (value-desc (second t) tenv self)]
-      (= 'Vec head) [:vec (value-desc (second t) tenv self)]
-      (= 'Set head) [:set (keyed (value-desc (second t) tenv self) t)]
-      (= 'Map head) [:map (keyed (value-desc (nth t 1) tenv self) t) (value-desc (nth t 2) tenv self)]
-      (= 'Index head) (index-desc t tenv self)
+      ('#{Opt Tuple List Vec Set Map Index} head) (coll-desc head t tenv self)
       (map? t) (record-desc t tenv self)
       (data-of t tenv) (data-desc t tenv)
       (= '-> head) (unsupported! :out-of-scope "a forall over fns")

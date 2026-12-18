@@ -579,24 +579,32 @@
         (recur ps (rest todo)))
       (assoc ps :goals []))))
 
+(defn- try-tactic
+  "ps after tactic t, or nil when t fails."
+  [ps t]
+  (try (a/run-tactic ps t) (catch clojure.lang.ExceptionInfo _ nil)))
+
+(defn- witnessed
+  "ps, its goal an `∃ k`, closed by `close` with some Nat local as k, or nil."
+  [ps close]
+  (some (fn [[_ d]]
+          (when (nat? (:type d))
+            (when-let [ps (try-tactic ps (list 'refine' (list 'Exists.intro (symbol (name/->string (:name d))) '_)))]
+              (try (close ps) (catch clojure.lang.ExceptionInfo _ nil)))))
+        (reverse (locals ps))))
+
 (defn- pointwise-goal
   "ps (one goal) closed index by index, or nil. A branch the splits leave with an every? or
    some of its own (one over the next state's vector) is argued so again, to `depth`."
   [ps depth]
-  (when (pos? depth)
-    (when-let [ps (try (a/run-tactic ps '(simp only [CljM.all_idx CljM.any_idx CljM.all_false CljM.any_false] at *))
-                       (catch clojure.lang.ExceptionInfo _ nil))]
-      (let [[ps _] (open-indices ps)
-            ty (:type (tp/current-goal ps))
-            close (fn [ps] (let [ps (pointwise ps)]
-                             (if (empty? (:goals ps)) ps (pointwise-all ps (dec depth)))))]
-        (if (index-exists? ty)
-          (some (fn [[_ d]]
-                  (when (nat? (:type d))
-                    (try (close (a/run-tactic ps (list 'refine' (list 'Exists.intro (symbol (name/->string (:name d))) '_))))
-                         (catch clojure.lang.ExceptionInfo _ nil))))
-                (reverse (locals ps)))
-          (close ps))))))
+  (when-let [ps (and (pos? depth)
+                     (try-tactic ps '(simp only [CljM.all_idx CljM.any_idx CljM.all_false CljM.any_false] at *)))]
+    (let [[ps _] (open-indices ps)
+          close (fn [ps] (let [ps (pointwise ps)]
+                           (if (empty? (:goals ps)) ps (pointwise-all ps (dec depth)))))]
+      (if (index-exists? (:type (tp/current-goal ps)))
+        (witnessed ps close)
+        (close ps)))))
 
 (defn- pointwise-tactic
   "`clj_model_pointwise`: a goal whose `every?` or `some` over a list did not compute (an
