@@ -5,7 +5,9 @@
   N=3; here N is the length of the state's vectors (writ.spec-demo.ewd840-n), so Typed's
   states are rings of every size, and an event's node is drawn from the ring the state has.
   Typed is quint's invariant of that name (the token at a node, every colour white or
-  black) with N ≥ 1 and the two vectors of one length, which quint's types give."
+  black) with N ≥ 1 and the two vectors of one length, which quint's types give, and
+  N < 2^31: no Jolt vector is longer (nth and assoc take an int index), and the model claims
+  a range of at most 2147483647 elements, so the obligations hold for every N below 2^31."
   (:require [writ.spec :refer [spec graph on temporal refine ann]]
             [writ.spec-demo.ewd840-n :as ewd]))
 
@@ -18,6 +20,7 @@
                           :tpos   Nat
                           :tcolor (Or :white :black)})]
   (and (pos? (count (:active s)))
+       (<= (count (:active s)) 2147483647)
        (= (count (:active s)) (count (:color s)))
        (< (:tpos s) (count (:active s)))))
 (ann system [Typed -> Any])

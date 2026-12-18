@@ -1418,6 +1418,47 @@ entry, and `:require` is judged on writ's status alone. What a
   (`keyword?`, `vector?` and the rest of `(->R 1)` are false; `map?`,
   `coll?` and `record?` true), so a law that asks what kind an `Any`
   value is meets a record and is still checked.
+- **Vectors of unknown length, ranges of symbolic size (writ-c7d.90):**
+  `(range a b s)` is claimed up to 2147483647 elements, past them it is no
+  claim. The bound was 100000; it is there for cost, not for meaning: the
+  contract test draws `(range Long/MAX_VALUE)`, which would take the model as
+  long as Jolt to build, and no Jolt vector holds 2^31 elements
+  (`host/chez/collections.ss`), while `nth`, `assoc` and the other int-indexed
+  ops throw past int range. So a law over a vector's indices, `(range (count
+  v))`, is checked under `(<= (count v) 2147483647)`, stated in the law (or a
+  refinement, as ewd840-n's Typed does), never assumed: without it the range of
+  a longer vector is no claim and the law is not checked. `CljM.assocN` now
+  cases the vector first, so `assoc` at index n of a vector of unknown length
+  computes (`CljM.assocN_lchain`), and `assocN0` is gone. A choice of literals,
+  `(Or :white :black)`, crosses as an enumeration whose constructors encode as
+  the literals (`boundary/lits-codec`, `[:lits …]`), and `writ.spec/closed?`
+  is modelled by its definition. New lemmas, each proved in the kernel, none an
+  axiom (`writ.lean.clj-model.lists`): `every?`/`some` over a chain as
+  `List.all`/`List.any` (`everyC_lchain`, `allL_split`, …), an index of a list
+  (`CljM.idx`, `idx_map`, `idx_set`, `idx_some_lt`, `length_set`), `every?`
+  and `some` as a statement of each index (`all_idx`, `any_idx`, `all_false`,
+  `any_false`), and the k-th element of a range (`idx_rangeL`,
+  `oall_rangeLP`, `oany_range0P` and the rest). `clj-model-values-test`
+  checks assoc, range, the literal codec and `closed?` against Jolt; the
+  kernel refuses an every? over one index too many and a step moving
+  ewd840-n's token one past the last node.
+- **Tactics added, untrusted:** `clj_model_pointwise` (an `every?` or `some`
+  the simp set could not answer restated index by index, then split and
+  closed as the default script does) and `clj_model_split_idx` (cases a closed
+  lookup `CljM.idx xs k` of a list variable, and the value when it is a choice
+  of literals) only make proof terms; the kernel checks them. `split_ifs` now
+  finds an `if` inside a hypothesis's ∀ (a reverted hypothesis, as Mathlib's
+  `findIfToSplit?` walks every subterm), which lets more laws split, and no
+  longer splits a Bool an earlier split decided (`hc : b = true`): simp does
+  not rewrite b inside `decide`'s argument, so `repeat split_ifs` split it
+  again forever and a false law over a fn ran out of budget instead of
+  failing its script. It is a tactic and untrusted as well. `clj_model_pointwise`
+  runs only on a goal that states an `every?` or `some`. Of ewd840-n's 14 obligations,
+  `keep:system:finish` is checked in about 58,000 heartbeats and
+  `enabled::done` in under 1,000; `rank:system:finish` fails its script at
+  5.2 million, and the other eleven run past the 10,000,000 default
+  (writ-c7d.90's notes, writ-c7d.131). They are left not checked rather than
+  the default raised.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the
