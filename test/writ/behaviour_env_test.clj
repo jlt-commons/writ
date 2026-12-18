@@ -167,7 +167,9 @@
            :lock :free, :entries 0}]
     (is (not= :violated (:verdict (search 'writ.spec-demo.lock-spec x "lock#always"))))
     (is (= :violated (:verdict (search 'writ.spec-demo.lock-few-spec x "lock#always"))))
-    (is (:ok (spec/check 'writ.spec-demo.lock-spec {:adequacy false})))
+    ;; failed on CI now and then, never locally: say why when it does
+    (let [r (spec/check 'writ.spec-demo.lock-spec {:adequacy false})]
+      (is (:ok r) (:message r)))
     (is (not (:ok (spec/check 'writ.spec-demo.lock-few-spec {:adequacy false}))))))
 
 (deftest quint-two-phase-commit
