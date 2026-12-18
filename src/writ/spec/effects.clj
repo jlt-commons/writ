@@ -85,7 +85,22 @@
                          b)
         :else []))
 
+(defn- or-exprs
+  "The default exprs of every :or in binding form b, nested patterns too: each is
+  evaluated when its key is missing."
+  [b]
+  (cond (vector? b) (mapcat or-exprs b)
+        (map? b) (concat (vals (get b :or))
+                         (mapcat (fn [[k _]] (when-not (keyword? k) (or-exprs k))) b))
+        :else []))
+
 (declare free-syms)
+
+(defn- pattern-free
+  "The free symbols of binding form b's :or defaults, read under bound (the names bound
+  before the pattern)."
+  [b bound]
+  (mapcat #(free-syms % bound) (or-exprs b)))
 
 (defn- bindings-free
   "[free bound]: the free symbols of a let-style binding vector's exprs, each read with the
@@ -95,7 +110,8 @@
   (reduce (fn [[free bound] [b x]]
             (cond (= :let b) (let [[f2 b2] (bindings-free x bound)] [(into free f2) b2])
                   (keyword? b) [(into free (free-syms x bound)) bound]
-                  :else [(into free (free-syms x bound)) (into bound (pattern-syms b))]))
+                  :else [(-> free (into (free-syms x bound)) (into (pattern-free b bound)))
+                         (into bound (pattern-syms b))]))
           [[] bound] (partition 2 bv)))
 
 (defn- fn-free
@@ -106,7 +122,7 @@
         arities (if (vector? (first tail)) [tail] tail)]
     (mapcat (fn [[params & body]]
               (let [b (into bound (pattern-syms params))]
-                (mapcat #(free-syms % b) body)))
+                (concat (pattern-free params bound) (mapcat #(free-syms % b) body))))
             arities)))
 
 (defn- free-syms

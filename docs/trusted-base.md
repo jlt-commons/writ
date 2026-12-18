@@ -181,7 +181,9 @@ The manifest covers these parts of an end-to-end code claim:
   event over a parameter named `pr` held a proof back for an `:io` it does
   not do. It now reads the free symbols of the body (`effects/free-syms`:
   fn, let, loop, the if-let family, for, doseq and letfn bind their names,
-  destructured ones too, and quote reads nothing). A binding form it does
+  destructured ones too, and quote reads nothing). A map pattern's `:or`
+  defaults are read as exprs, under the names bound before the pattern,
+  since a default runs when its key is missing. A binding form it does
   not know is read as before, every symbol a call, which can only see an
   effect that is not there (writ-c7d.15).
   `env-run/eval-in` compiled an event's guard, effect and `:with` set once

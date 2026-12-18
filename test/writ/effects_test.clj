@@ -67,3 +67,17 @@
       (is (= {} (fx f)) (str f)))
     (testing "the fn itself, out of the local's scope, is still read"
       (is (= #{:io} (set (keys (fx 'after-scope))))))))
+
+(deftest a-destructuring-default-runs
+  ;; an :or default is evaluated when its key is missing: its effects are the fn's
+  (let [forms '[(ns fx.defaults)
+                (defn by-param [{:keys [a] :or {a (println "x")}}] a)
+                (defn by-let [m] (let [{:keys [a] :or {a (println "x")}} m] a))
+                (defn nested [[{:keys [a] :or {a (rand)}}]] a)
+                (defn by-for [ms] (for [{:keys [a] :or {a (println "x")}} ms] a))]
+        forms-of (fn [n] (when (= 'fx.defaults n) forms))
+        fx #(fx/effects-of (symbol "fx.defaults" (name %)) forms-of)]
+    (is (= #{:io} (set (keys (fx 'by-param)))))
+    (is (= #{:io} (set (keys (fx 'by-let)))))
+    (is (= #{:random} (set (keys (fx 'nested)))))
+    (is (= #{:io} (set (keys (fx 'by-for)))))))
