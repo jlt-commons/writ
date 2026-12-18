@@ -29,37 +29,39 @@
 (def ^:private shards
   "How many processes a slow namespace is split over."
   '{writ.starved-test 4, writ.prove-test 3, writ.proof-test 2, writ.spec-test 2, writ.graph-test 2
-    writ.lean.clj-model-laws-test 4, writ.lean.clj-model-rec-test 2})
+    writ.lean.clj-model-laws-test 4, writ.lean.clj-model-rec-test 2
+    writ.behaviour-env-test 2, writ.behaviour-invariant-test 2})
 
 (def ^:private seconds
-  "A task's time on a CI runner (from a CI run, four tasks at a time), roughly, for the slow
-  ones; the rest take about a minute.
+  "A task's time on a CI runner (from a CI run, four tasks at a time, each part's times scaled
+  by how fast its runner was), roughly, for the slow ones; the rest take about a minute.
   Only used to balance WRIT_TEST_PART's parts."
-  '{writ.lean.clj-model-laws-test 2400, writ.behaviour-invariant-test 1430,
-    writ.open-records-test 1270, writ.lean.clj-model-rec-test 1210, writ.liveness-test 1050,
-    writ.behaviour-env-test 840, writ.lean.clj-model-seq-conj-test 660, writ.synthesis-test 640,
-    writ.invariant-kernel-test 620, writ.lean.clj-model-literal-maps-test 600,
-    writ.event-vars-test 600, writ.quint-temporal-test 580, writ.lean.clj-model-values-test 570,
-    writ.model-check-test 570, writ.ewd840-every-n-test 490, writ.quint-conformance-test 450,
-    writ.action-vars-test 410, writ.lean.clj-model-contract-test 400,
-    writ.quint-action-props-test 400, writ.action-props-test 350,
-    writ.prove-closed-records-test 350, writ.order-test 340, writ.agent-vars-test 320,
-    writ.lean.clj-model-proof-test 310, writ.lean.clj-model-records-test 310,
-    writ.lean.action-live-test 310, writ.quint-sweep-test 300, writ.vacuous-obligation-test 300,
-    writ.behaviour-interface-test 290, writ.action-live-test 290,
-    writ.lean.clj-model-seq-strings-test 280, writ.bundle-laws-test 280,
-    writ.behaviour-loops-test 270, writ.lean.clj-model-maps-test 260,
-    writ.lean.clj-model-sources-test 260, writ.behaviour-routing-test 250,
-    writ.lean.clj-model-finite-test 240, writ.starved-test 240, writ.quint-games-test 240,
-    writ.lean.clj-model-lists-test 230, writ.quint-lock-kernel-test 220,
-    writ.lean.clj-model-arities-test 220, writ.private-vars-test 200, writ.run-test 200,
-    writ.lean.clj-model-throws-test 190, writ.proof-test 190,
-    writ.lean.clj-core-conformance-test 180, writ.lean.clj-model-colls-test 170,
-    writ.graph-test 170, writ.behaviour-concurrency-test 170, writ.lean.clj-model-state-test 160,
-    writ.prove-test 160, writ.spec-test 160, writ.event-basis-test 160,
-    writ.kernel.soundness-test 150, writ.lean.clj-model-split-test 150,
-    writ.behaviour-temporal-test 150, writ.ground-check-test 150, writ.lean.clj-model-test 140,
-    writ.compose-test 125, writ.lean.ensure-session-test 110, writ.lean.action-test 100})
+  '{writ.lean.clj-model-laws-test 2830, writ.behaviour-env-test 1530,
+    writ.behaviour-invariant-test 1420, writ.open-records-test 1040,
+    writ.invariant-kernel-test 1020, writ.lean.clj-model-rec-test 840, writ.liveness-test 770,
+    writ.synthesis-test 750, writ.lean.clj-model-seq-conj-test 710, writ.action-vars-test 710,
+    writ.lean.clj-model-values-test 630, writ.event-vars-test 600,
+    writ.lean.clj-model-literal-maps-test 590, writ.quint-sweep-test 560,
+    writ.quint-temporal-test 520, writ.ewd840-every-n-test 510, writ.bundle-laws-test 490,
+    writ.vacuous-obligation-test 450, writ.quint-conformance-test 440, writ.model-check-test 410,
+    writ.action-live-test 410, writ.quint-action-props-test 360, writ.behaviour-routing-test 360,
+    writ.action-props-test 350, writ.prove-closed-records-test 350, writ.order-test 330,
+    writ.event-basis-test 330, writ.quint-lock-kernel-test 320,
+    writ.lean.clj-model-arities-test 310, writ.lean.clj-model-proof-test 300,
+    writ.lean.clj-model-records-test 290, writ.agent-vars-test 270,
+    writ.lean.clj-model-maps-test 250, writ.private-vars-test 250, writ.behaviour-loops-test 230,
+    writ.starved-test 230, writ.lean.clj-model-lists-test 230, writ.ground-check-test 230,
+    writ.lean.clj-model-finite-test 220, writ.behaviour-concurrency-test 210,
+    writ.kernel.soundness-test 210, writ.lean.clj-model-contract-test 200,
+    writ.lean.action-live-test 200, writ.lean.clj-model-sources-test 200,
+    writ.lean.clj-model-split-test 200, writ.lean.action-test 200,
+    writ.lean.clj-model-state-test 190, writ.behaviour-temporal-test 190,
+    writ.lean.clj-model-seq-strings-test 180, writ.lean.clj-core-conformance-test 180,
+    writ.spec-test 180, writ.behaviour-interface-test 170, writ.run-test 170,
+    writ.lean.clj-model-colls-test 170, writ.graph-test 170, writ.lean.ensure-session-test 160,
+    writ.lean.clj-model-test 150, writ.quint-games-test 140, writ.lean.clj-model-throws-test 130,
+    writ.proof-test 130, writ.behaviour-data-chain-test 130, writ.compose-test 120,
+    writ.loop-test 110, writ.prove-test 100})
 
 (def ^:private lean-ns?
   "A namespace that admits Lean's Init (writ.kernel.init-env), half a minute or more of work a
