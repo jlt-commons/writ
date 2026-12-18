@@ -1533,6 +1533,19 @@ entry, and `:require` is judged on writ's status alone. What a
   million: 4.79 million in steps and 1.38 million in its traversals. On a laptop
   a heartbeat is 8 to 25 µs whatever the size of the terms (writ-3b9: counted in
   steps alone, a check over large terms was stopped by the clock, not the count).
+- **Memory** is bounded with the budget. A kernel checker's caches
+  (`writ.kernel.reduce`'s expression maps and pair sets: whnf, whnf-core,
+  unfolding, inference and the def-eq successes and failures) hold at most
+  `cache-entries` (16,384) entries each; one that reaches it starts again empty.
+  A cache only saves recomputing what it holds, so the kernel's answers are the
+  same; a check whose caches pass the bound spends the heartbeats of what it
+  recomputes. Before, one comparison in quint-lock-mutex-spec's
+  `quint-lock:request:vars` ran a million steps and kept over a gigabyte
+  (writ-c7d.137). The meta layer, which is not trusted, keeps a kernel checker
+  per local context, the 64 most recently used (`writ.lean.tc/kernel-tc`);
+  kept for every context a proof search entered, they passed 10 GB in
+  ewd840-n's `rank:system:initiate-probe` before its 10 million heartbeats ran
+  out (writ-c7d.136).
 - **The safety stop** (`:timeout-ms` a law, default 10 minutes) is wall-clock
   time, for work the heartbeats do not count. On every 1024th heartbeat the
   kernel and the meta layer read the clock: past the deadline the check throws

@@ -75,6 +75,20 @@
 
 (defn- same? [x k] (or (identical? x k) (and (== (e/hash-of x) (e/hash-of k)) (e/equal? x k true))))
 
+(def ^:const cache-entries
+  "The most entries one of a checker's caches (an expression map or pair set) holds. One
+  that reaches it starts again empty: a cache only saves recomputing what it holds, so the
+  answers are the same, and a check's memory stays bounded however many steps its
+  heartbeats allow. One comparison in quint-lock-mutex-spec ran a million steps and kept
+  over a gigabyte in caches before it ended (writ-c7d.137); few checks reach the bound."
+  16384)
+
+(defn- clear-if-full!
+  "Empty m (an expression map or pair set) once it holds cache-entries."
+  [^objects m]
+  (when (>= (long (aget m 2)) cache-entries)
+    (aset m 0 (object-array 16)) (aset m 1 (object-array 16)) (aset m 2 0)))
+
 (defn em-new "An empty expression map." [] (object-array [(object-array 16) (object-array 16) 0]))
 
 (defn em-get [^objects m k]
@@ -92,7 +106,10 @@
     (aset m 0 (object-array n)) (aset m 1 (object-array n)) (aset m 2 0)
     (dotimes [i (alength ks)] (when-let [k (aget ks i)] (em-put! m k (aget vs i))))))
 
-(defn em-put! [^objects m k v]
+(defn em-put!
+  "Put k -> v in m, emptying m first once it is full (clear-if-full!)."
+  [^objects m k v]
+  (clear-if-full! m)
   (when (>= (* 2 (long (aget m 2))) (alength ^objects (aget m 0))) (em-grow! m))
   (let [^objects ks (aget m 0), mask (dec (alength ks))]
     (loop [i (bit-and (spread (e/hash-of k)) mask)]
@@ -121,7 +138,10 @@
     (aset m 0 (object-array n)) (aset m 1 (object-array n)) (aset m 2 0)
     (dotimes [i (alength as)] (when-let [a (aget as i)] (ps-add! m a (aget bs i))))))
 
-(defn ps-add! [^objects m a b]
+(defn ps-add!
+  "Add the pair a, b to m, emptying m first once it is full (clear-if-full!)."
+  [^objects m a b]
+  (clear-if-full! m)
   (when (>= (* 2 (long (aget m 2))) (alength ^objects (aget m 0))) (ps-grow! m))
   (let [^objects as (aget m 0), ^objects bs (aget m 1), mask (dec (alength as))]
     (loop [i (bit-and (spread (pair-hash a b)) mask)]
