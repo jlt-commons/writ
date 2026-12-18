@@ -584,7 +584,10 @@
                    ;; a lookup in a map parameter leaves a search's answer (writ.lean.clj-model.maps),
                    ;; split once no `if` is left
                    (list 'repeat '(any_goals (first (split_ifs) (clj_model_split_find)))
-                         (list 'all_goals (list 'try (list 'simp_all (if rec? (conj (vec unfold) s) [s])))))]
+                         (list 'all_goals (list 'try (list 'simp_all (if rec? (conj (vec unfold) s) [s])))))
+                   ;; an every? or some over a list whose test did not compute under its binder
+                   ;; (an element looked up by its index), argued index by index
+                   '(all_goals (try (clj_model_pointwise)))]
                   ;; what the lists lemmas leave about one end of an unsplit list (`(first xs)`
                   ;; reads `List.head? (List.map e xs)`) closes once it is split
                   (when-not rec?

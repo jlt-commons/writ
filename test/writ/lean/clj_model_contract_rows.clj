@@ -150,7 +150,7 @@
     :form '(hash-map :a a :b b :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9) :params '[[a :any] [b :int]] :max-no-claim 0.05
     :note "hash-map builds a hash map: claimed only with 0 or 9+ entries (a smaller one would leave the model's domain)."}
    {:id :range/one :group :sequences :form '(range n) :params '[[n :int]] :max-no-claim 0.25
-    :note "Over 100000 elements is no claim."}
+    :note "Over 2147483647 elements is no claim."}
    {:id :range/two :group :sequences :form '(range a b) :params '[[a :int] [b :int]] :max-no-claim 0.35}
    {:id :range/step :group :sequences :form '(range a b s) :params '[[a :int] [b :int] [s :int]] :max-no-claim 0.5
     :note "A zero step is an infinite seq: no claim."}

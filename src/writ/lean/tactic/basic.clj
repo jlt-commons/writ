@@ -2990,7 +2990,9 @@
                   (case (e/tag e)
                     :app (do (walk (e/app-fn e)) (walk (e/app-arg e)))
                     :lam (walk (e/lam-body e))
-                    :forall (walk (e/forall-body e))
+;; Mathlib's findIfToSplit? searches every subterm (Expr.find?), a
+                    ;; hypothesis of an implication target among them
+                    :forall (do (walk (e/forall-type e)) (walk (e/forall-body e)))
                     :let (do (walk (e/let-value e)) (walk (e/let-body e)))
                     :mdata (walk (e/mdata-expr e))
                     :proj (walk (e/proj-struct e))

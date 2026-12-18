@@ -38,6 +38,7 @@
             [writ.lean.expr :as e]
             [writ.lean.name :as name]
             [writ.lean.state :as state]
+            [writ.lean.tactic.basic :as basic]
             [writ.lean.tactic.proof :as tp]))
 
 (defn at-syms
@@ -88,7 +89,14 @@
      (writ.lean.core/defn CljM.idx [α :- Type :implicit, xs :- (List α), k :- Nat] (Option α)
        (match-as xs (List α) (Option α)
                  (nil (AT-Option.none α))
-                 (cons [h t] (match-as k Nat (Option α) (zero (Option.some h)) (succ [j] (CljM.idx t j))))))]))
+                 (cons [h t] (match-as k Nat (Option α) (zero (Option.some h)) (succ [j] (CljM.idx t j))))))
+     ;; allL and anyL by another name, which no lemma rewrites: what `CljM.allL_split` leaves
+     ;; when some element does not answer
+     (writ.lean.core/defn CljM.allLx [α :- Type :implicit, f :- (=> α (Option CljM.V)), xs :- (List α)] (Option Bool) (CljM.allL f xs))
+     (writ.lean.core/defn CljM.anyLx [α :- Type :implicit, f :- (=> α (Option CljM.V)), xs :- (List α)] (Option CljM.V) (CljM.anyL f xs))
+     ;; (= :k v): v the keyword :k
+     (writ.lean.core/defn CljM.kwEqB [s :- String, v :- CljM.V] Bool
+       (match-as v CljM.V Bool (vkw [t] (== s t)) (_ false)))]))
 
 (def ^:private ind
   "The proof of a statement about a list `xs` by induction, each case by simp with `defs`."
@@ -322,7 +330,106 @@
                                                      (AT-Option.none CljM.V)))))
                                '[(induction ys generalizing n) (all_goals (cases n))
                                  (all_goals (simp_all [CljM.assocN CljM.lchain List.set List.length]))
-                                 (all_goals (split_ifs)) (all_goals (simp_all)) (all_goals (omega))]) true]]))
+                                 (all_goals (split_ifs)) (all_goals (simp_all)) (all_goals (omega))]) true]
+     ;; ── every? and some whose test may not answer, pointwise ──
+     ['CljM.all_true (thm 'CljM.all_true '[α :- Type, xs :- (List α)] '(= Bool (List.all xs (fn [x :- α] true)) true)
+                          '[(induction xs) (all_goals (simp_all [List.all]))]) true]
+     ['CljM.allL_total (thm 'CljM.allL_total '[α :- Type, f :- (=> α (Option CljM.V)), xs :- (List α), h :- (= Bool (List.all xs (fn [x :- α] (Option.isSome (f x)))) true)]
+                            '(= (Option Bool) (CljM.allL f xs) (Option.some (List.all xs (fn [x :- α] (CljM.truthy (Option.getD (f x) CljM.V.vnil))))))
+                            '[(induction xs) (simp [CljM.allL List.all]) (rename_i a t ih) (cases hf (f a)) (simp_all [List.all]) (rename_i y)
+                              (simp_all [CljM.allL List.all]) (cases ht (CljM.truthy y)) (all_goals (simp_all))]) false]
+     ;; every? answers the truthiness of each element when each answers; else allLx, which a
+     ;; branch that knows some element does not answer has to refute
+     ['CljM.allL_split (thm 'CljM.allL_split '[α :- Type, f :- (=> α (Option CljM.V)), xs :- (List α)]
+                            '(= (Option Bool) (CljM.allL f xs)
+                                (if (List.all xs (fn [x :- α] (Option.isSome (f x))))
+                                  (Option.some (List.all xs (fn [x :- α] (CljM.truthy (Option.getD (f x) CljM.V.vnil)))))
+                                  (CljM.allLx f xs)))
+                            '[(cases hc (List.all xs (fn [x :- α] (Option.isSome (f x))))) (rfl) (exact (CljM.allL_total _ f xs hc))]) true]
+     ['CljM.anyL_total (thm 'CljM.anyL_total '[α :- Type, f :- (=> α (Option CljM.V)), xs :- (List α), h :- (= Bool (List.all xs (fn [x :- α] (Option.isSome (f x)))) true)]
+                            '(= (Option CljM.V) (CljM.anyL f xs) (Option.some (CljM.firstTruthy (CljM.lchain (List.map (fn [x :- α] (Option.getD (f x) CljM.V.vnil)) xs)))))
+                            '[(induction xs) (simp [CljM.anyL List.map CljM.lchain CljM.firstTruthy]) (rename_i a t ih) (cases hf (f a)) (simp_all [List.all]) (rename_i y)
+                              (simp_all [CljM.anyL List.all List.map CljM.lchain CljM.firstTruthy]) (cases ht (CljM.truthy y)) (all_goals (simp_all))]) false]
+     ['CljM.anyL_split (thm 'CljM.anyL_split '[α :- Type, f :- (=> α (Option CljM.V)), xs :- (List α)]
+                            '(= (Option CljM.V) (CljM.anyL f xs)
+                                (if (List.all xs (fn [x :- α] (Option.isSome (f x))))
+                                  (Option.some (CljM.firstTruthy (CljM.lchain (List.map (fn [x :- α] (Option.getD (f x) CljM.V.vnil)) xs))))
+                                  (CljM.anyLx f xs)))
+                            '[(cases hc (List.all xs (fn [x :- α] (Option.isSome (f x))))) (rfl) (exact (CljM.anyL_total _ f xs hc))]) true]
+     ;; every? and some over a list as statements of each index (clj_model_pointwise)
+     ['CljM.all_idx (thm 'CljM.all_idx '[α :- Type, p :- (=> α Bool), l :- (List α)]
+                         (list '= 'Prop '(= Bool (List.all l p) true) '(forall [k Nat] (= Bool (Option.all p (CljM.idx l k)) true)))
+                         '[(induction l) (simp [List.all CljM.idx Option.all]) (rename_i h t ih)
+                           (apply propext) (constructor)
+                           (intro H k) (cases k) (simp_all [List.all CljM.idx Option.all]) (rename_i j) (simp_all [List.all CljM.idx Option.all])
+                           (intro H) (have h0 := (H 0)) (simp [CljM.idx Option.all] at h0) (simp [List.all h0]) (rw [ih]) (intro j) (exact (H (+ j 1)))]) false]
+     ['CljM.any_idx (thm 'CljM.any_idx '[α :- Type, p :- (=> α Bool), l :- (List α)]
+                         (list '= 'Prop '(= Bool (List.any l p) true) '(Exists (fn [k :- Nat] (= Bool (Option.any p (CljM.idx l k)) true))))
+                         '[(induction l) (simp [List.any CljM.idx Option.any]) (rename_i h t ih)
+                           (apply propext) (constructor)
+                           (intro H) (cases hp (p h)) (simp [List.any hp] at H) (rw [ih] at H) (obtain [j hj] := H) (refine' (Exists.intro (+ j 1) _)) (exact hj)
+                           (refine' (Exists.intro 0 _)) (simp [CljM.idx Option.any hp])
+                           (intro H) (obtain [k hk] := H) (cases k) (simp_all [List.any CljM.idx Option.any]) (rename_i j) (simp [List.any]) (cases hp (p h)) (simp) (rw [ih]) (refine' (Exists.intro j _)) (exact hk) (simp)]) false]
+     ['CljM.all_false (thm 'CljM.all_false '[α :- Type, p :- (=> α Bool), l :- (List α)]
+                           (list '= 'Prop '(= Bool (List.all l p) false) '(= Bool (List.any l (fn [x :- α] (Bool.not (p x)))) true))
+                           '[(induction l) (simp [List.all List.any]) (rename_i h t ih) (cases hp (p h)) (all_goals (simp_all [List.all List.any]))]) false]
+     ['CljM.any_false (thm 'CljM.any_false '[α :- Type, p :- (=> α Bool), l :- (List α)]
+                           (list '= 'Prop '(= Bool (List.any l p) false) '(= Bool (List.all l (fn [x :- α] (Bool.not (p x)))) true))
+                           '[(induction l) (simp [List.all List.any]) (rename_i h t ih) (cases hp (p h)) (all_goals (simp_all [List.all List.any]))]) false]
+     ['CljM.idx_rangeL (thm 'CljM.idx_rangeL '[i :- Int, s :- Int, n :- Nat, k :- Nat]
+                            (list '= '(Option Int) '(CljM.idx (CljM.rangeL i s n) k) (at-syms '(if (< k n) (Option.some (+ i (* s (Int.ofNat k)))) (AT-Option.none Int))))
+                            '[(induction n generalizing i k) (cases k) (rfl) (rfl) (rename_i m ih) (cases k) (simp [CljM.rangeL CljM.idx]) (rename_i j)
+                              (simp only [CljM.rangeL CljM.idx]) (rw [ih]) (split_ifs) (all_goals (try (omega))) (all_goals (try (rfl)))
+                              (simp only [Nat.succ_eq_add_one Int.ofNat_eq_natCast Int.natCast_add Int.natCast_one Int.mul_add Int.mul_one]) (simp) (omega)]) false]
+     ['CljM.zero_one_mul (thm 'CljM.zero_one_mul '[x :- Int] '(= Int (+ 0 (* 1 x)) x) '[(omega)]) true]
+     ['CljM.natAbs_one (thm 'CljM.natAbs_one [] '(= Nat (Int.natAbs 1) 1) '[(rfl)]) true]
+     ['CljM.div_one (thm 'CljM.div_one '[n :- Nat] '(= Nat (Nat.div n 1) n) '[(exact (Nat.div_one n))]) true]
+     ['CljM.oany_rangeL (thm 'CljM.oany_rangeL '[p :- (=> Int Bool), i :- Int, s :- Int, n :- Nat, k :- Nat]
+                             '(= Bool (Option.any p (CljM.idx (CljM.rangeL i s n) k)) (Bool.and (Nat.blt k n) (p (+ i (* s (Int.ofNat k))))))
+                             '[(rw [CljM.idx_rangeL]) (split_ifs) (all_goals (simp_all [Option.any])) (all_goals (try (omega)))]) false]
+     ['CljM.oall_rangeL (thm 'CljM.oall_rangeL '[p :- (=> Int Bool), i :- Int, s :- Int, n :- Nat, k :- Nat]
+                             '(= Bool (Option.all p (CljM.idx (CljM.rangeL i s n) k)) (Bool.or (Nat.ble n k) (p (+ i (* s (Int.ofNat k))))))
+                             '[(rw [CljM.idx_rangeL]) (split_ifs) (all_goals (simp_all [Option.all])) (all_goals (try (omega)))]) false]
+     ;; (range n), from 0 by 1: its k-th element k
+     ['CljM.oany_range0 (thm 'CljM.oany_range0 '[p :- (=> Int Bool), n :- Nat, k :- Nat]
+                             '(= Bool (Option.any p (CljM.idx (CljM.rangeL 0 1 n) k)) (Bool.and (Nat.blt k n) (p (Int.ofNat k))))
+                             '[(rw [CljM.oany_rangeL]) (simp only [CljM.zero_one_mul])]) false]
+     ['CljM.oall_range0 (thm 'CljM.oall_range0 '[p :- (=> Int Bool), n :- Nat, k :- Nat]
+                             '(= Bool (Option.all p (CljM.idx (CljM.rangeL 0 1 n) k)) (Bool.or (Nat.ble n k) (p (Int.ofNat k))))
+                             '[(rw [CljM.oall_rangeL]) (simp only [CljM.zero_one_mul])]) false]
+     ['CljM.idx_some_lt (thm 'CljM.idx_some_lt '[α :- Type, l :- (List α), k :- Nat, y :- α, h :- (= (Option α) (CljM.idx l k) (Option.some y))]
+                             '(< k (List.length l))
+                             '[(induction l generalizing k) (simp [CljM.idx] at h) (rename_i a t ih) (cases k) (simp [List.length])
+                               (rename_i j) (simp [CljM.idx] at h) (have hj := (ih j h)) (simp [List.length]) (omega)]) false]
+     ['CljM.oall_map (thm 'CljM.oall_map '[α :- Type, β :- Type, p :- (=> β Bool), f :- (=> α β), o :- (Option α)]
+                          '(= Bool (Option.all p (Option.map f o)) (Option.all (fn [x :- α] (p (f x))) o))
+                          '[(cases o) (all_goals (rfl))]) true]
+     ['CljM.oany_map (thm 'CljM.oany_map '[α :- Type, β :- Type, p :- (=> β Bool), f :- (=> α β), o :- (Option α)]
+                          '(= Bool (Option.any p (Option.map f o)) (Option.any (fn [x :- α] (p (f x))) o))
+                          '[(cases o) (all_goals (rfl))]) true]
+     ['CljM.eq_kw (thm 'CljM.eq_kw '[s :- String, k :- CljM.V]
+                       '(= (Option CljM.V) (CljM.eq (CljM.V.vkw s) k) (Option.some (CljM.V.vbool (CljM.kwEqB s k))))
+                       '[(unfold CljM.eq) (generalize f hf (CljM.fuel (CljM.V.vkw s) k)) (intro f hf) (cases f)
+                         (all_goals (try (simp [CljM.fuel] at hf))) (all_goals (try (omega)))
+                         (simp [CljM.eqF]) (cases k) (all_goals (simp [CljM.eqKw CljM.kwEqB]))]) true]
+     ['CljM.kwEqB_vkw (thm 'CljM.kwEqB_vkw '[s :- String, t :- String] '(= Bool (CljM.kwEqB s (CljM.V.vkw t)) (== s t)) '[(rfl)]) true]
+     ['CljM.oall_none (thm 'CljM.oall_none '[α :- Type, p :- (=> α Bool)] (list '= 'Bool (at-syms '(Option.all p (AT-Option.none α))) 'true) '[(rfl)]) true]
+     ['CljM.oall_some (thm 'CljM.oall_some '[α :- Type, p :- (=> α Bool), a :- α] '(= Bool (Option.all p (Option.some a)) (p a)) '[(rfl)]) true]
+     ['CljM.oany_none (thm 'CljM.oany_none '[α :- Type, p :- (=> α Bool)] (list '= 'Bool (at-syms '(Option.any p (AT-Option.none α))) 'false) '[(rfl)]) true]
+     ['CljM.oany_some (thm 'CljM.oany_some '[α :- Type, p :- (=> α Bool), a :- α] '(= Bool (Option.any p (Option.some a)) (p a)) '[(rfl)]) true]
+     ;; the range statements as the bound and the element's (clj_model_pointwise)
+     ['CljM.oall_range0P (thm 'CljM.oall_range0P '[p :- (=> Int Bool), n :- Nat, k :- Nat]
+                              (list '= 'Prop '(= Bool (Option.all p (CljM.idx (CljM.rangeL 0 1 n) k)) true) '(=> (< k n) (= Bool (p (Int.ofNat k)) true)))
+                              '[(rw [CljM.oall_range0]) (cases hp (p (Int.ofNat k))) (all_goals (simp)) (all_goals (omega))]) false]
+     ['CljM.oany_range0P (thm 'CljM.oany_range0P '[p :- (=> Int Bool), n :- Nat, k :- Nat]
+                              (list '= 'Prop '(= Bool (Option.any p (CljM.idx (CljM.rangeL 0 1 n) k)) true) '(And (< k n) (= Bool (p (Int.ofNat k)) true)))
+                              '[(rw [CljM.oany_range0]) (cases hp (p (Int.ofNat k))) (all_goals (simp))]) false]
+     ['CljM.oall_rangeLP (thm 'CljM.oall_rangeLP '[p :- (=> Int Bool), i :- Int, s :- Int, n :- Nat, k :- Nat]
+                              (list '= 'Prop '(= Bool (Option.all p (CljM.idx (CljM.rangeL i s n) k)) true) '(=> (< k n) (= Bool (p (+ i (* s (Int.ofNat k)))) true)))
+                              '[(rw [CljM.oall_rangeL]) (cases hp (p (+ i (* s (Int.ofNat k))))) (all_goals (simp)) (all_goals (omega))]) false]
+     ['CljM.oany_rangeLP (thm 'CljM.oany_rangeLP '[p :- (=> Int Bool), i :- Int, s :- Int, n :- Nat, k :- Nat]
+                              (list '= 'Prop '(= Bool (Option.any p (CljM.idx (CljM.rangeL i s n) k)) true) '(And (< k n) (= Bool (p (+ i (* s (Int.ofNat k)))) true)))
+                              '[(rw [CljM.oany_rangeL]) (cases hp (p (+ i (* s (Int.ofNat k))))) (all_goals (simp))]) false]]))
 
 (defn- present? [n] (some? (env/lookup @state/lean-env (name/from-string (str n)))))
 
@@ -385,3 +492,194 @@
       :else (throw (ex-info "Tactic error: clj_model_lift: not a list goal" {:kind :tactic-error})))))
 
 (a/register-tactic! 'clj_model_lift lift-tactic)
+
+;; ── The tactics clj_model_pointwise and clj_model_split_idx ────────────────────────────
+
+(defn- app-of? [x nm]
+  (let [h (e/get-app-fn x)] (and (e/const? h) (= nm (name/->string (e/const-name h))))))
+
+(defn- nat? [t] (and (e/const? t) (= "Nat" (name/->string (e/const-name t)))))
+
+(defn- locals [ps]
+  (for [[id d] (:lctx (tp/current-goal ps)) :when (= :local (:tag d))] [id d]))
+
+(defn- index-exists?
+  "Is t `∃ k : Nat, …` (an `any_idx` statement)?"
+  [t]
+  (and (app-of? t "Exists") (nat? (first (second (e/get-app-fn-args t))))))
+
+(defn- index-forall?
+  "Is t `∀ k : Nat, …CljM.idx…` (an `all_idx` statement)?"
+  [t]
+  (and (= :forall (e/tag t)) (nat? (e/forall-type t)) (mentions? (e/forall-body t) "CljM.idx")))
+
+(defn- attempt [ps form]
+  (try (a/run-tactic ps form) (catch clojure.lang.ExceptionInfo _ ps)))
+
+(defn- fvar-named [ps nm]
+  (some (fn [[id d]] (when (= nm (name/->string (:name d))) id)) (reverse (locals ps))))
+
+(defn- open-indices
+  "Intro a goal `∀ k : Nat`, take apart each hypothesis `∃ k : Nat`, and state each
+   hypothesis `∀ k : Nat` at every index so named, which it then drops. [ps index-names]."
+  [ps]
+  (let [fresh (let [n (atom 0)] #(str % (swap! n inc)))
+        [ps ks] (loop [ps ps ks []]
+                  (let [ty (:type (tp/current-goal ps))]
+                    (if (and (= :forall (e/tag ty)) (nat? (e/forall-type ty)))
+                      (let [k (fresh "pk")] (recur (a/run-tactic ps (list 'intro (symbol k))) (conj ks k)))
+                      (if-let [[id _] (first (filter (fn [[_ d]] (index-exists? (:type d))) (locals ps)))]
+                        (let [k (fresh "pk")]
+                          (recur (basic/rcases-term ps (e/fvar id) [(symbol k) (symbol (str "hp" k))]) (conj ks k)))
+                        [ps ks]))))
+        alls (filter (fn [[_ d]] (index-forall? (:type d))) (locals ps))
+        ps (reduce (fn [ps [hid d]]
+                     (let [ps (reduce (fn [ps k]
+                                        (let [kid (fvar-named ps k)]
+                                          (basic/exact (basic/have-tac ps (fresh "hpa") (e/instantiate1 (e/forall-body (:type d)) (e/fvar kid)))
+                                                       (e/app (e/fvar hid) (e/fvar kid)))))
+                                      ps ks)]
+                       (if (seq ks) (basic/clear ps hid) ps)))
+                   ps alls)]
+    [ps ks]))
+
+(def ^:private finish
+  "Split what the indices leave and close each branch: the default script's last steps."
+  ['(repeat (any_goals (first (split_ifs) (clj_model_split_idx))) (all_goals (try (simp_all [clj_model]))))
+   '(all_goals (try (omega)))])
+
+(defn- pointwise
+  "ps with its goal's index statements opened and its `if`s split: the goals left."
+  [ps]
+  (let [ps (attempt ps '(simp only [CljM.oall_range0P CljM.oany_range0P] at *))
+        ps (attempt ps '(simp only [CljM.oall_rangeLP CljM.oany_rangeLP CljM.natAbs_one CljM.div_one] at *))
+        ps (attempt ps '(intros))
+        ;; an index's bound stays a hypothesis, for the splits and omega
+        ps (reduce (fn [ps [id d]]
+                     (let [nm (name/->string (:name d))]
+                       (if (and (re-find #"^hp" nm) (app-of? (:type d) "And"))
+                         (basic/rcases-term ps (e/fvar id) [(symbol (str "b" nm)) (symbol nm)])
+                         ps)))
+                   ps (reverse (locals ps)))
+        ;; what each index says goes back into the goal, where split_ifs sees its `if`s
+        ps (reduce (fn [ps [id d]] (if (re-find #"^hp" (name/->string (:name d))) (basic/revert ps id) ps))
+                   ps (reverse (locals ps)))]
+    (reduce attempt ps finish)))
+
+(declare pointwise-goal)
+
+(defn- pointwise-all
+  "Each goal of ps closed by `pointwise-goal` at `depth`, or nil."
+  [ps depth]
+  (loop [ps ps todo (:goals ps)]
+    (if-let [gid (first todo)]
+      (when-let [ps (pointwise-goal (assoc ps :goals [gid]) depth)]
+        (recur ps (rest todo)))
+      (assoc ps :goals []))))
+
+(defn- pointwise-goal
+  "ps (one goal) closed index by index, or nil. A branch the splits leave with an every? or
+   some of its own (one over the next state's vector) is argued so again, to `depth`."
+  [ps depth]
+  (when (pos? depth)
+    (when-let [ps (try (a/run-tactic ps '(simp only [CljM.all_idx CljM.any_idx CljM.all_false CljM.any_false] at *))
+                       (catch clojure.lang.ExceptionInfo _ nil))]
+      (let [[ps _] (open-indices ps)
+            ty (:type (tp/current-goal ps))
+            close (fn [ps] (let [ps (pointwise ps)]
+                             (if (empty? (:goals ps)) ps (pointwise-all ps (dec depth)))))]
+        (if (index-exists? ty)
+          (some (fn [[_ d]]
+                  (when (nat? (:type d))
+                    (try (close (a/run-tactic ps (list 'refine' (list 'Exists.intro (symbol (name/->string (:name d))) '_))))
+                         (catch clojure.lang.ExceptionInfo _ nil))))
+                (reverse (locals ps)))
+          (close ps))))))
+
+(defn- pointwise-tactic
+  "`clj_model_pointwise`: a goal whose `every?` or `some` over a list did not compute (an
+   element whose test the simp set could not answer under its binder) restated index by
+   index (`CljM.all_idx`, `CljM.any_idx`): the goal's `∀ k` introduced, each hypothesis's `∃ k`
+   taken, each hypothesis's `∀ k` stated at those indices, a range's k-th element k under
+   k < n; then split and closed as the default script does. A goal `∃ k` is tried at each
+   Nat in the context. Refused unless every goal it makes closes."
+  [ps _]
+  (when-not (tp/current-goal ps)
+    (throw (ex-info "Tactic error: clj_model_pointwise: no goals" {:kind :tactic-error})))
+  (let [rest-goals (vec (rest (:goals ps)))]
+    (if-let [done (pointwise-goal (assoc ps :goals [(first (:goals ps))]) 1)]
+      (assoc done :goals rest-goals)
+      (throw (ex-info "Tactic error: clj_model_pointwise: a goal is left" {:kind :tactic-error})))))
+
+(defn- idx-lookups
+  "The closed `CljM.idx l k` in x whose list is a variable."
+  [x]
+  (let [seen (java.util.IdentityHashMap.)
+        out (java.util.ArrayList.)]
+    (letfn [(walk [x]
+              (when-not (.containsKey seen x)
+                (.put seen x true)
+                (case (e/tag x)
+                  :app (do (when (and (app-of? x "CljM.idx") (= 3 (count (second (e/get-app-fn-args x))))
+                                      (e/fvar? (second (second (e/get-app-fn-args x))))
+                                      (not (e/has-loose-bvars? x)))
+                             (.add out x))
+                           (walk (e/app-fn x)) (walk (e/app-arg x)))
+                  :lam (do (walk (e/lam-type x)) (walk (e/lam-body x)))
+                  :forall (do (walk (e/forall-type x)) (walk (e/forall-body x)))
+                  nil)))]
+      (walk x)
+      (vec out))))
+
+(defn- enum?
+  "Is t an inductive all of whose constructors take nothing (a choice of literals)?"
+  [env t]
+  (when (e/const? t)
+    (let [ci (env/lookup env (e/const-name t))]
+      (and ci (= :induct (:kind ci)) (seq (:ctors ci))
+           (every? #(not= :forall (e/tag (:type (env/lookup env %)))) (:ctors ci))))))
+
+(defn- split-enum
+  "In the current goal, split the element `y` of a hypothesis `hidx : CljM.idx l k = some y`
+   when y's type is a choice of literals. Every goal it makes, or ps."
+  [ps]
+  (let [g (tp/current-goal ps)
+        y (some (fn [[_ d]]
+                  (when (= "hidx" (name/->string (:name d)))
+                    (let [[h args] (e/get-app-fn-args (:type d))
+                          rhs (when (and (e/const? h) (= 3 (count args))) (nth args 2))]
+                      (when (and rhs (app-of? rhs "Option.some"))
+                        (let [v (last (second (e/get-app-fn-args rhs)))]
+                          (when (e/fvar? v) v))))))
+                (reverse (locals ps)))]
+    (if (and y (enum? (:env ps) (:type (get (:lctx g) (e/fvar-id y)))))
+      (basic/cases ps (e/fvar-id y))
+      ps)))
+
+(defn- split-idx-tactic
+  "`clj_model_split_idx`: split the goal on a lookup `CljM.idx l k` of a list variable no
+   hypothesis answers: `hidx : idx l k = none` with l's length at most k, or `= some y` with k
+   below it, y split when its type is a choice of literals."
+  [ps _]
+  (let [g (tp/current-goal ps)
+        _ (when-not g (throw (ex-info "Tactic error: clj_model_split_idx: no goals" {:kind :tactic-error})))
+        answered (set (for [t (keep :type (vals (:lctx g)))
+                            :let [[h args] (e/get-app-fn-args t)]
+                            :when (and (e/const? h) (= "Eq" (name/->string (e/const-name h))) (= 3 (count args)))]
+                        (nth args 1)))
+        t (or (first (remove answered (idx-lookups (:type g))))
+              (throw (ex-info "Tactic error: clj_model_split_idx: no lookup" {:kind :tactic-error})))
+        rest-goals (vec (rest (:goals ps)))
+        ps (basic/cases-eq (assoc ps :goals [(first (:goals ps))]) t "hidx")
+        ;; none: l is no longer than k; some: k is below l's length
+        ps (reduce attempt ps ['(all_goals (try (simp only [CljM.idx_eq_none] at hidx)))
+                               '(all_goals (try (have hidl := (CljM.idx_some_lt _ _ _ _ hidx))))])]
+    ;; the some goals' elements split one goal at a time, the proof state threaded
+    (loop [ps ps todo (:goals ps) out []]
+      (if-let [gid (first todo)]
+        (let [ps (split-enum (assoc ps :goals [gid]))]
+          (recur ps (rest todo) (into out (:goals ps))))
+        (assoc ps :goals (into out rest-goals))))))
+
+(a/register-tactic! 'clj_model_split_idx split-idx-tactic)
+(a/register-tactic! 'clj_model_pointwise pointwise-tactic)
