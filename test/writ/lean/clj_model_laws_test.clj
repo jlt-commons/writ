@@ -528,7 +528,7 @@
 
 (deftest a-models-lemmas-are-made-once-for-every-check
   (kl/ensure-session!)
-  (let [base @#'kl/base-env
+  (let [lemmas @#'kl/lemma-env
         p (list 'forall '[a Nat, b Nat] (list '= (list (f 'add) 'a 'b) (list (f 'add) 'b 'a)))
         rs [{:law 'add-commutes :status :proved :prop p}]
         made (atom [])
@@ -539,14 +539,15 @@
                            split/check-split-conforms! (fn [_] (throw (ex-info "no split here" {})))]
                (kl/check-laws K rs {} budget))
         verdicts (fn [r] (map #(dissoc (:kernel %) :ms :charged-ms) (:results r)))
-        _ (reset! base @@#'kl/model-env)
+        _ (reset! lemmas @@#'kl/model-env)
         cold (run)
         made-cold @made
         _ (reset! made [])
         warm (run)]
-    (testing "the first check makes the model's lemmas in the session's base"
+    (testing "the first check makes the model's lemmas in their own env, not the session's base"
       (is (some #{"CljM.add"} made-cold) (pr-str made-cold))
-      (is (contains? (env/get-extension @base :clj-model-lemmas {}) "CljM.add")))
+      (is (contains? (env/get-extension @lemmas :clj-model-lemmas {}) "CljM.add"))
+      (is (not (contains? (env/get-extension @@#'kl/base-env :clj-model-lemmas {}) "CljM.add"))))
     (testing "a later check takes them from there"
       (is (empty? @made) (pr-str @made)))
     (testing "with the same verdict and evidence"
