@@ -82,3 +82,14 @@
                                        '(< (:tpos s) (count (:active s))))))]
       (is (= :checked (:kernel (kernel 'to-last (keeps '(dec (count (:active in))))))))
       (is (= :not-checked (:kernel (kernel 'past-last (keeps '(count (:active in))))))))))
+
+(deftest a-count-bound-costs-the-same-at-any-bound
+  ;; writ-c7d.132: comparing a law with its own body evaluated `Int.lt` of a symbolic count,
+  ;; peeling the bound one Nat.succ at a time (4.6M heartbeats at 50000, past 10M at 2^31)
+  (laws/ensure-session!)
+  (let [tenv (fit/type-env-of (get @spec/registry s) s)
+        at (fn [k] (laws/check-law s (symbol (str "count-below-" k))
+                                   (list 'forall '[v (Vec Bool)] (list '=> (list '< '(count v) k) true))
+                                   tenv {:max-heartbeats 100000}))]
+    (doseq [k [50000 2147483648]]
+      (is (= :checked (:kernel (at k))) (str k)))))

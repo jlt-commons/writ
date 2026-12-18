@@ -2279,7 +2279,12 @@
                       {:fn fn-name :kind :non-structural-recursion}))))
         ;; admitted on the real env (no axiom: every self-call has become an IH)
         definition-env (if lean-matchers? (:env body-result) environment)
-        _ (reset! ansatz-env (env/check-constant definition-env (env/mk-def cname [] type-ansatz body-ansatz)))
+        ;; Lean addPreDefinitions: a definition's hints are `regular (getMaxHeight value + 1)`, so the
+        ;; kernel's lazy delta unfolds it before what it is defined with (opaque hints unfolded it
+        ;; last, comparing a law with its own body by evaluating the body, writ-c7d.132)
+        _ (reset! ansatz-env (env/check-constant definition-env
+                                                 (env/mk-def cname [] type-ansatz body-ansatz
+                                                             :hints {:regular (inc (u/get-max-height definition-env body-ansatz))})))
         _ (warn-if-uses-sorry! fn-name type-ansatz body-ansatz)
         _ (when (or structural-matcher? recursive? explicit-ih?)
             (swap! ansatz-env rec-ext/mark-as-recursive cname))
@@ -2379,7 +2384,9 @@
                                        specs))
              ;; Lean Structural/Main.lean: every member records the whole block in `all`
              environment (reduce (fn [environment [{:keys [cname type]} value]]
-                                   (env/check-constant environment (env/mk-def cname [] type value :all all-names)))
+                                   (env/check-constant environment
+                                                       (env/mk-def cname [] type value :all all-names
+                                                                   :hints {:regular (inc (u/get-max-height environment value))})))
                                  environment (map vector specs values))
              _ (reset! ansatz-env environment)
              _ (doseq [[{:keys [fn-name cname type]} value] (map vector specs values)]

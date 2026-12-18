@@ -8,6 +8,7 @@
   examples_test.clj (Apache 2.0).  See NOTICE."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.core :as a]
+            [writ.kernel.budget :as kb]
             [writ.lean.core-support :as cs :refer [evals-to? decl has?]]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]))
@@ -25,6 +26,18 @@
     (is (env/thm? (decl "ct-double.eq_1")))
     (is (env/thm? (decl "ct-double.eq_2")))
     (is (env/thm? (decl "ct-double.eq_def")))))
+
+(deftest a-definition-unfolds-before-what-it-is-defined-with
+  ;; writ-c7d.132: as Lean's addPreDefinitions, a definition's hints are `regular` one above
+  ;; the highest definition its value uses, so the kernel's lazy delta unfolds it first. With
+  ;; opaque hints it was unfolded last, and comparing `ct-sub n` with its own body evaluated
+  ;; `n - 100000` on a free n, one Nat.succ of the literal at a time
+  (a/defn ct-sub [n :- Nat] Nat (Nat.sub n 100000))
+  (let [h (:hints (decl "ct-sub"))]
+    (is (integer? h))
+    (is (< (:hints (decl "Nat.sub")) h) "above what it uses"))
+  (binding [kb/*heartbeats* (volatile! 5000)]
+    (is (evals-to? '(fn [n :- Nat] (ct-sub n)) '(fn [n :- Nat] (Nat.sub n 100000))))))
 
 (deftest function-by-match-on-list
   (a/defn ct-len [xs :- (List Nat)] Nat
