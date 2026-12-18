@@ -83,7 +83,7 @@
 
 (defn edn-edges
   "Edge values of an EDN generator kind: :any :int :big :nat :num :bool :string :key :map :coll :value,
-   :ints, :kmap, :mixmap, :seqable, :double; [:vec k], [:pair a b], [:opt k]."
+   :ints, :intset, :kmap, :mixmap, :seqable, :double; [:vec k], [:pair a b], [:opt k]."
   [kind]
   (if (vector? kind)
     (let [[tag a b] kind]
@@ -93,6 +93,8 @@
         :opt (into [nil] (edn-edges a))))
     (case kind
       :double double-edges
+      ;; hash sets: empty, a singleton, array-sized and past 8, in Jolt's hash order
+      :intset [#{} #{5} #{1 2} #{1 2 3} #{-1 0 7} (set (range 9)) (set (range 3 15))]
       :ints [nil [] () [1 2 3] '(3 1 2) [2 2 1] [Long/MAX_VALUE 1] #{1 2 3} #{} (map inc [0 1 2]) (range 3) [-1]]
       :kmap [{} {:a 1} {:a 1 :b 2} {:b 2 :a 1 :c 3} {:a Long/MAX_VALUE :b 1} (big-map)]
       :mixmap [{} {:b 2 :a 1 :c 3} (zipmap [:i :h :g :f :e :d :c :b :a] (range 9)) (big-map)
@@ -136,6 +138,7 @@
         :nat (if (zero? (.nextInt rng 5)) (pick [0 Long/MAX_VALUE]) (long (.nextInt rng 40)))
         :num (case (.nextInt rng 3) 0 (pick double-edges) 1 (* 10.0 (- (.nextDouble rng) 0.5)) (random-edn rng :int 0))
         :bool (.nextBoolean rng)
+        :intset (set (repeatedly (.nextInt rng 11) #(long (- (.nextInt rng 41) 20))))
         :ints (let [xs (repeatedly (.nextInt rng 5) #(random-edn rng :int 0))]
                 (case (.nextInt rng 5) 0 (vec xs) 1 (apply list xs) 2 (set xs) 3 (map identity xs) (vec (map #(mod % 5) xs))))
         :kmap (let [n (if (zero? (.nextInt rng 6)) (+ 9 (.nextInt rng 3)) (.nextInt rng 5))]

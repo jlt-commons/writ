@@ -140,6 +140,14 @@
     (is (holds? (inv r 'correct-game-status)))
     (is (holds? (inv r 'win-ratio)))))
 
+(deftest mafia-kernel
+  ;; its init builds the players by into/for, which the kernel now models (writ-c7d.43): both
+  ;; certificates, init:ready among their laws, are kernel-checked (35 s)
+  (let [r (check 'writ.spec-demo.quint-mafia-spec {:kernel {}})]
+    (doseq [n '[correct-game-status win-ratio]]
+      (is (= :proved (:verdict (inv r n))) (str n))
+      (is (= :kernel-checked (get-in (inv r n) [:kernel :status])) (pr-str (:kernel (inv r n)))))))
+
 (deftest nondet-ex
   ;; nondetEx.qnt: mirrorInv must be an invariant, deltaChanges must be observed, and
   ;; mirrorTest passes
