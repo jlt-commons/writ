@@ -780,8 +780,8 @@ the cap does not let it is a static error, here for
 and its law, `g:step:o:changes`, still runs, composed from `:in`, so
 writ may prove it and the kernel route can check it. It compares with
 `same`, so a NaN the step passes on under a key `:in` does not name is
-kept; the kernel route checks it as `=`, which implies `same`, so it
-checks the frame of a map the steps build but not one of an open record. Where writ cannot
+kept; the kernel route models `same` too, so it checks the frame of a
+map the steps build but not yet one of an open record. Where writ cannot
 read the frame (a `merge` of a map a helper builds, a value from a
 call), the frame is the whole value, the plan says why, and the law
 alone checks the cap (`signup_blend_spec.clj`). Without `changes` the
@@ -1372,7 +1372,11 @@ relates each step's state before to its state after:
   is the value's entries under `:keep`'s keys, or `(fn [s] ..)` of the
   value; without `:keep` it is the whole state, the position and the
   value. A is `(fn [s s'] ..)` or a fn's name; an outcome in `:out` is
-  read by the value the run ended with.
+  read by the value the run ended with. The view is compared with `same`,
+  so a NaN left as it was is a stutter; where A compares a whole next
+  state, compare with `same` too, `(fn [s t] (same t (next-state s)))`: a
+  state may hold keys its type does not name, and `=` is false of a NaN
+  under one.
 - In a spec with `vars` the state carries them: A may read them,
   `(fn [s s' v v'] ..)` with the vars before and after the step (as an
   `ensures` of four), the view may, `(fn [s v] ..)`, and the whole state

@@ -636,6 +636,26 @@
       (and (namespace sym) (nil? v)
            (try (class? (ns-resolve (:ns *ctx*) (symbol (namespace sym)))) (catch Exception _ false)))))
 
+(defn- writ-call
+  "The spec of a call of one of writ's own fns the model has, or nil."
+  [v form]
+  (let [vns (var-ns v) nm (:name (meta v))]
+    (cond
+      ;; writ's own record-of? (writ.spec), on a record named by a literal string
+      (and (= "writ.spec" vns) (= 'record-of? nm))
+      {:call (fn [atoms]
+               (let [[x r] atoms]
+                 (if (and (= 2 (count atoms)) (seq? r) (= 'CljM.V.vstr (first r)) (string? (second r)))
+                   (op-app "CljM.recordOfQ" [x (second r)])
+                   (refuse! :unmodelled-fn form))))}
+      ;; the model checker's membership test (writ.spec.model-states/same?): `=`, modelled
+      ;; with its structural fast path, CljM.eqS
+      (and (= "writ.spec.model-states" vns) (= 'same? nm))
+      {:fixed {2 "CljM.eqS"}}
+      ;; writ.spec/same: = with a NaN the same as a NaN, at any depth (CljM.sameV)
+      (and (= 'same nm) (#{"writ.spec" "writ.spec.surface" "writ.prove.term"} vns))
+      {:fixed {2 "CljM.sameV"}})))
+
 (defn- var-call
   "The spec of a call of var `v`, or its refusal."
   [v form]
@@ -653,17 +673,7 @@
          (not ((requiring-resolve 'writ.lean.clj-model.callees/inline-source) v)))
     (refuse! :dispatch form)
     (:protocol (meta v)) (refuse! :dispatch form)
-    ;; writ's own record-of? (writ.spec), on a record named by a literal string
-    (and (= "writ.spec" (var-ns v)) (= 'record-of? (:name (meta v))))
-    {:call (fn [atoms]
-             (let [[x r] atoms]
-               (if (and (= 2 (count atoms)) (seq? r) (= 'CljM.V.vstr (first r)) (string? (second r)))
-                 (op-app "CljM.recordOfQ" [x (second r)])
-                 (refuse! :unmodelled-fn form))))}
-    ;; the model checker's membership test (writ.spec.model-states/same?): `=`, modelled
-    ;; with its structural fast path, CljM.eqS
-    (and (= "writ.spec.model-states" (var-ns v)) (= 'same? (:name (meta v))))
-    {:fixed {2 "CljM.eqS"}}
+    (writ-call v form) (writ-call v form)
     (= (var-ns v) "clojure.core") (core-call (:name (meta v)) form)
     (= (var-ns v) "clojure.string") (string-call (:name (meta v)) form)
     (:macro (meta v)) (refuse! :unmodelled-form form)

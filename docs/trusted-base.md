@@ -1188,15 +1188,40 @@ entry, and `:require` is judged on writ's status alone. What a
   (writ-c7d.102). A frame's law, the step's `changes` (`writ.spec.graph/frame-test`,
   `writ.spec.behaviour-vars/var-frame-test`), now compares with
   `writ.spec/same`, `=` with a NaN the same as itself, so a step that
-  passes on such a NaN untouched keeps its frame, as the frame means. The
-  model has no `same`; the kernel route (`clj-model.laws/check-law`,
-  `asserted-same`) checks a law where `same` is only asserted (the body,
-  an `and`'s or `or`'s part, an `if`'s or `let`'s value) as the law with
-  `=` in its place: `=` of two values implies `same` of them, so the
-  theorem proved implies the law. A law that denies or tests `same` is
-  left as it is, and refused. So a frame over a map the step builds from
-  a literal (signup's session) is checked as before, and one over an open
-  record, where `=` is false at a NaN, is refused as before. A search over a behaviour's states
+  passes on such a NaN untouched keeps its frame, as the frame means. So do
+  writ.family's laws (`writ.family`: a lens's get-put, put-get and put-put,
+  a combiner's associative, identities and commutative, idempotent, and
+  `inverse`'s round trips; `writ.spec/lawful`'s docstring says so), which
+  compare the values two calls build, and an
+  action property's view kept (`writ.spec.action-proof/same-form`, the
+  search's `writ.spec.action/step-ok-fn` and `writ.spec.action-live/goal-fn`):
+  with `=` a lens over an open record holding a NaN, or a law over a
+  `Double!`, was false where its code is right, and a `⟨A⟩_v` step that left
+  a NaN in the view as it was counted as a change, which could pass a false
+  `□◇⟨A⟩_v` (writ-c7d.120, .123). The model has `same`: `CljM.sameV`
+  (`writ.lean.clj-model`) is `CljM.eqF` in modes 4 to 6, `=`'s modes 0 to 2
+  but for a double (`CljM.sameDouble`: equal by `Float.beq`, or both NaN,
+  NaN being the one double not `Float.beq` to itself), a map (compared
+  with any map or record of as many entries, each found by its key, as
+  `writ.prove.term/same` asks `map?` and not the class) and a record (read
+  as such a map). A set compares as `=` does, its elements by the hashed
+  mode, where a double is no claim, as `same` takes `=` of sets. The
+  translator reads `writ.spec/same` (and `writ.spec.surface/same`,
+  `writ.prove.term/same`) as `CljM.sameV` wherever a law calls it;
+  `clj-model-same-test` checks it against Jolt's `same` on a grid of NaN,
+  the infinities and zeros, alone and in vectors, lists, seqs, maps (value
+  and key), sets, map entries and records, and that it claims a NaN the
+  same as itself where `CljM.eq` claims nothing. Before, the kernel route
+  rewrote an asserted `same` to `=` (`asserted-same`, removed), sound since
+  `=` implies `same` but never checked over a value that may be a NaN, and
+  refused a `same` it denied or tested. The kernel's base session
+  (`clj-model.laws/build-session!`) now also installs the value codecs
+  (`writ.lean.clj-model.boundary/install-value-codecs!`) after the lemma
+  library, so a session's first law over a Double alone no longer fails on
+  an unknown `CljM.encFloat`; they were installed by the first compound
+  codec, off the clock, and the library is as before. A `same` over an
+  open record's other entries is still refused (`:open-record`,
+  writ-c7d.126). A search over a behaviour's states
   (`writ.spec.state-search`, `writ.spec.model-search/state-key`) tells a
   state apart with each NaN in it as one key (`state-search/nan-free`):
   a state rebuilt with a NaN in it was never the one already seen, so a

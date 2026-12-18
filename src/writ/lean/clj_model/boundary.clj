@@ -280,6 +280,14 @@
        (when-not (installed-const? "CljM.encRep")
          (m/eval-forms! value-poly-forms))))))
 
+(defn install-value-codecs!
+  "Install the model, the scalar codecs and the polymorphic ones a value's codec is built
+  from (CljM.encFloat among them): a law over a Double alone names CljM.encFloat with no
+  compound codec to install it first."
+  []
+  (install-value-poly!)
+  :installed)
+
 (defn- prod-type [tys] (reduce (fn [acc t] (list 'Prod t acc)) (reverse tys)))
 
 (defn- prod-parts

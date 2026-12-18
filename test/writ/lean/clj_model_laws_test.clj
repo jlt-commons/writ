@@ -126,6 +126,16 @@
       (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r)))
       (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
 
+(deftest a-law-over-doubles-alone-finds-its-codec
+  ;; CljM.encFloat is one of the codecs installed on first use of a compound type: a session's
+  ;; first law over a Double alone used to fail with "Unknown constant: CljM.encFloat"
+  (kl/ensure-session!)
+  (let [saved @state/lean-env]
+    (try
+      (reset! state/lean-env @@#'kl/base-env)
+      (is (= :checked (:kernel (kl/check-law K 'a-double-alone '(forall [d Double] (number? d)) {} budget))))
+      (finally (reset! state/lean-env saved)))))
+
 (deftest a-law-that-does-not-hold-is-not-checked
   (let [r (check 'wrong (list 'forall '[a Nat] (list '= (list (f 'add) 'a 1) 'a)))]
     (is (= :not-checked (:kernel r)))
@@ -240,7 +250,7 @@
         (finally (kl/forget-sources!))))))
 
 (deftest a-fn-with-no-source-is-refused-not-assumed
-  (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/same x) x)))]
+  (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/closed? x #{}) x)))]
     (is (= :not-checked (:kernel r)))
     (is (= :unsupported-form (:reason r)))))
 

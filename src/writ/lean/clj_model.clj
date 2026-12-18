@@ -194,15 +194,40 @@
   [nm ty ct]
   (defm nm [['x ty] '[b CljM.V]] OB (vm 'b OB someF {ct [['y] '(Option.some (== x y))] 'vrec [['_t '_e] someF]})))
 
+(defn- eqF-chain-arms
+  "`CljM.eqF`'s chain modes, built with `rec` (a recursive call of mode, a, b): [sub mem], sub
+   (modes 1 and 5) each cell of chain `a` is in chain `b`, mem (2 and 6) the probe cell `a` is
+   in chain `b`, its key found by mode 3 and its value compared by mode 0 or 4."
+  [rec]
+  [(vm 'a OB noneB
+       {'vnil [[] someT]
+        'vcons [['h 't] (bindB (rec '(+ mode 1) (c 'vcons 'h (c 'vnil)) 'b) ['q]
+                               (list 'if 'q (rec 'mode 't 'b) someF))]
+        'ventry [['k 'w 'r] (bindB (rec '(+ mode 1) (c 'ventry 'k 'w (c 'vnil)) 'b) ['q]
+                                   (list 'if 'q (rec 'mode 'r 'b) someF))]})
+   (vm 'b OB noneB
+       {'vnil [[] someF]
+        'vcons [['h 't] (bindB (rec 3 '(CljM.hd a) 'h) ['q]
+                               (list 'if 'q someT (rec 'mode 'a 't)))]
+        'ventry [['k 'w 'r] (bindB (rec 3 '(CljM.hd a) 'k) ['q]
+                                   (list 'if 'q (rec '(- mode 2) '(CljM.ev a) 'w) (rec 'mode 'a 'r)))]})])
+
 (defn- eqF-form
   "Clojure `=` with fuel. Modes: 0 equiv; 3 hashed-key equivalence (as 0, but doubles, maps
    and sets are none: hashing ±0.0 and NaN differs from equiv); 1 every element/entry of
    chain `a` is in chain `b`; 2 the probe cell `a` is in chain `b` (keys by mode 3, map values
-   by mode 0)."
+   by mode 0). Modes 4, 5 and 6 are 0, 1 and 2 for writ.spec/same (writ.prove.term/same): a
+   NaN is the same as a NaN, a map (a record too: same asks map?, not the class) compares
+   its entries with any map's, and a set compares as `=` does (mode 1)."
   []
   (let [rec (fn [m x y] (list 'CljM.eqF 'n m x y))
         seq-arm (fn [items] (list 'if '(== (CljM.seqKind b) 1) (rec 'mode items '(CljM.items b))
                                   (list 'if '(== (CljM.seqKind b) 0) someF noneB)))
+        ;; same of a map: any map, a record included, of as many entries, each in the other
+        same-map (fn [e] (let [cmp (fn [e2] (list 'if (list '== '(CljM.clen e) (list 'CljM.clen e2))
+                                                  (rec 5 e e2) someF))]
+                           (vm 'b OB someF {'vmap [['e2] (cmp 'e2)] 'vumap [['e2] (cmp 'e2)]
+                                            'vrec [['_t2 'e2] (cmp 'e2)]})))
         coll-arm (fn [is?] (list 'if '(== mode 3) (list 'if (list is? 'b) noneB someF)
                                  (list 'if (list is? 'b)
                                        (list 'if '(== (CljM.clen e) (CljM.clen (CljM.items b)))
@@ -213,7 +238,8 @@
                    'vbool [['x] '(CljM.eqBool x b)]
                    'vlong [['i] '(CljM.eqLong i b)]
                    ;; hashed: ±0.0 and NaN hash apart from equiv; a double never matches a non-double
-                   'vdouble [['f] (list 'if '(== mode 3) (vm 'b OB someF {'vdouble [['g] noneB]}) '(CljM.eqDouble f b))]
+                   'vdouble [['f] (list 'if '(== mode 3) (vm 'b OB someF {'vdouble [['g] noneB]})
+                                        (list 'if '(== mode 4) '(CljM.sameDouble f b) '(CljM.eqDouble f b)))]
                    'vchar [['x] '(CljM.eqChar x b)]
                    'vstr [['s] '(CljM.eqStr s b)]
                    'vkw [['s] '(CljM.eqKw s b)]
@@ -225,31 +251,23 @@
                    'vlist [['it] (seq-arm 'it)], 'vvec [['it] (seq-arm 'it)]
                    'vlseq [['o 'it] (list 'if 'o (seq-arm 'it)
                                           (list 'if '(== (CljM.seqKind b) 0) someF noneB))]
-                   'vmap [['e] (coll-arm 'CljM.isMap)], 'vumap [['e] (coll-arm 'CljM.isMap)]
+                   'vmap [['e] (list 'if '(== mode 4) (same-map 'e) (coll-arm 'CljM.isMap))]
+                   'vumap [['e] (list 'if '(== mode 4) (same-map 'e) (coll-arm 'CljM.isMap))]
                    'vset [['e] (coll-arm 'CljM.isSet)]
                    ;; a record equals a record of its class with the same entries, nothing else;
                    ;; hashed (mode 3): no claim
                    'vrec [['t 'e] (list 'if '(== mode 3) noneB
+                                        (list 'if '(== mode 4) (same-map 'e)
                                         (vm 'b OB someF {'vrec [['t2 'e2]
                                                                 (list 'if '(== t t2)
                                                                       (list 'if '(== (CljM.clen e) (CljM.clen e2)) (rec 1 'e 'e2) someF)
-                                                                      someF)]}))]})
-        sub (vm 'a OB noneB
-                {'vnil [[] someT]
-                 'vcons [['h 't] (bindB (rec 2 (c 'vcons 'h (c 'vnil)) 'b) ['q]
-                                        (list 'if 'q (rec 1 't 'b) someF))]
-                 'ventry [['k 'w 'r] (bindB (rec 2 (c 'ventry 'k 'w (c 'vnil)) 'b) ['q]
-                                            (list 'if 'q (rec 1 'r 'b) someF))]})
-        mem (vm 'b OB noneB
-                {'vnil [[] someF]
-                 'vcons [['h 't] (bindB (rec 3 '(CljM.hd a) 'h) ['q]
-                                        (list 'if 'q someT (rec 2 'a 't)))]
-                 'ventry [['k 'w 'r] (bindB (rec 3 '(CljM.hd a) 'k) ['q]
-                                            (list 'if 'q (rec 0 '(CljM.ev a) 'w) (rec 2 'a 'r)))]})]
+                                                                      someF)]})))]})
+        [sub mem] (eqF-chain-arms rec)]
     (defm 'CljM.eqF '[[fuel Nat] [mode Nat] [a CljM.V] [b CljM.V]] OB
       (list 'match-as 'fuel 'Nat OB
             (list 'zero noneB)
-            (list 'succ '[n] (list 'if '(== mode 1) sub (list 'if '(== mode 2) mem equiv)))))))
+            (list 'succ '[n] (list 'if '(Bool.or (== mode 1) (== mode 5)) sub
+                                   (list 'if '(Bool.or (== mode 2) (== mode 6)) mem equiv)))))))
 
 (declare recursion-forms record-forms open-record-forms)
 
@@ -339,10 +357,19 @@
    (defm 'CljM.eqDouble '[[f Float] [b CljM.V]] OB
      (vm 'b OB someF {'vdouble [['g] (list 'if '(Bool.and (Float.beq f f) (Float.beq g g))
                                            '(Option.some (Float.beq f g)) noneB)]}))
+   ;; writ.spec/same of doubles: equal, or both NaN (a NaN is the one double not equal to
+   ;; itself); a formula, not an if, so a proof about an unknown double need not split on it
+   (defm 'CljM.sameDouble '[[f Float] [b CljM.V]] OB
+     (vm 'b OB someF {'vdouble [['g] '(Option.some (Bool.or (Float.beq f g)
+                                                            (Bool.and (Bool.not (Float.beq f f))
+                                                                      (Bool.not (Float.beq g g)))))]
+                      'vrec [['_t '_e] someF]}))
    (eqF-form)
    (defm 'CljM.fuel '[[a CljM.V] [b CljM.V]] 'Nat '(+ 4 (* 2 (+ (CljM.size a) (CljM.size b)))))
    (defm 'CljM.keq '[[a CljM.V] [b CljM.V]] OB '(CljM.eqF (CljM.fuel a b) 3 a b))
    (defm 'CljM.eq '[[a CljM.V] [b CljM.V]] OV (bindB '(CljM.eqF (CljM.fuel a b) 0 a b) ['q] (boolV 'q)))
+   ;; writ.spec/same: = with a NaN the same as a NaN, at any depth (writ.prove.term/same)
+   (defm 'CljM.sameV '[[a CljM.V] [b CljM.V]] OV (bindB '(CljM.eqF (CljM.fuel a b) 4 a b) ['q] (boolV 'q)))
    (defm 'CljM.neq '[[a CljM.V] [b CljM.V]] OV (bindB '(CljM.eqF (CljM.fuel a b) 0 a b) ['q] (boolV '(Bool.not q))))
    ;; `=` of two values, the same term answered at once (writ.spec.model-states/same?)
    (first (ident-forms))
