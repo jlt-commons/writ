@@ -731,10 +731,13 @@
 
 (defn- same-step*
   [st r blk a b]
-  (let [pf (when (ktc/def-eq? (:tc st) a b)
+  (let [steps @(:steps st)
+        pf (when (ktc/def-eq? (:tc st) a b)
              (try (prove st (e/app (const "CljM.plain") a))
                   (catch clojure.lang.ExceptionInfo t
                     (when (config/budget-error? t) (throw t))
+                    ;; the branches a failed try took are not the proof's
+                    (reset! (:steps st) steps)
                     nil)))]
     (if pf
       (by-equation st r blk (lemma "CljM.sameId_self" a pf))
