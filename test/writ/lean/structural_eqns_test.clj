@@ -103,6 +103,27 @@
                                           (simp [seqv-len])))
         (is (some? (ci "seqv-len-nil")))))))
 
+(deftest equations-split-when-a-match-precedes-the-structural-argument
+  ;; writ-c7d.129: matching the Nat n before the structural argument c gave one equation whose
+  ;; right side was the raw brecOn encoding; Lean splits these as it does with c matched first
+  (define! '(writ.lean.core/inductive SpL [] (lnil) (lcons [h Nat] [t SpL])))
+  (define! '(writ.lean.core/defn sp-set [n :- Nat, c :- SpL, v :- Nat] SpL
+              (match n zero (match c lnil (SpL.lcons v SpL.lnil) (lcons h t) (SpL.lcons v t))
+                     (succ j) (match c (lcons h t) (SpL.lcons h (sp-set n t v)) _ SpL.lnil))))
+  (is (= 1 (:rec-pos (elab-eqns/eqn-info (s/env) "sp-set"))) "recursion is on c, not n")
+  (let [names (map str (eqns/get-eqns-for? (elab-eqns/realize-eqns (s/env) "sp-set") "sp-set"))]
+    (is (< 1 (count names)) "split at both matches")
+    (doseq [n names]
+      (is (some? (ci n)) n)
+      (when (ci n)
+        (is (not (re-find #"brecOn" (e/->string (:type (ci n))))) n)
+        (is (env/verifies? (s/env) (:type (ci n)) (:value (ci n))) n))))
+  (testing "simp rewrites with them"
+    (define! '(writ.lean.core/theorem sp-set-1 [h :- Nat, t :- SpL, v :- Nat]
+                                      (= SpL (sp-set 1 (SpL.lcons h (SpL.lcons 0 t)) v) (SpL.lcons h (SpL.lcons 0 (sp-set 1 t v))))
+                                      (simp [sp-set])))
+    (is (some? (ci "sp-set-1")))))
+
 ;; --- Non-recursive definitions (Lean getEqnsFor? -> mkEqns declName #[];
 ;; Lean pair: test/lean/nonrec_equations.lean) ---------------------------------------------
 

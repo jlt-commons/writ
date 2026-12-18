@@ -2051,6 +2051,8 @@
         equation-errors (atom [])
         equation-names (atom [])
         equation-auxiliaries (atom [])
+        ;; declarations added besides the equations, with no inventory of their own
+        equation-auxiliary-decls (atom [])
         _ (try
             (let [env' @eqn-env
                   peeled (loop [x body-ansatz i 0]
@@ -2079,8 +2081,16 @@
                   (swap! equation-names into (mapv (fn [eqn] [cname eqn]) names))
                   (doseq [[eqn ex] errors]
                     (report-equation-error! equation-errors eqn ex)))
-                (let [eqn (install-unfold-equation! eqn-env fn-name body-ansatz)]
-                  (swap! equation-names conj [cname eqn])))
+                ;; a match on another argument first: split the unfold equation, as Lean's mkEqns
+                ;; does, rather than state the body's brecOn encoding (writ-c7d.129)
+                (if-let [{:keys [env names eq-def-added?]}
+                         (try (structural-eqns/unfold-split-equations @eqn-env fn-name body-expr self-fvar-id rec-pos n)
+                              (catch Exception _ nil))]
+                  (do (reset! eqn-env env)
+                      (when eq-def-added? (swap! equation-auxiliary-decls conj (name/mk-str cname "eq_def")))
+                      (swap! equation-names into (mapv (fn [eqn] [cname eqn]) names)))
+                  (let [eqn (install-unfold-equation! eqn-env fn-name body-ansatz)]
+                    (swap! equation-names conj [cname eqn]))))
               (catch Exception ex
                 (report-equation-error! equation-errors (str fn-name ".eq_1") ex))))
         ;; Lean Meta/Eqns.lean registerEqnThms: each matcher owns its own equations; failures
@@ -2093,7 +2103,8 @@
                                (eqns/register-eqn-thms environment aux (own aux) @equation-errors))
                              environment @equation-auxiliaries))))]
     {:env @eqn-env
-     :added (vec (distinct (concat @equation-auxiliaries (map second @equation-names))))}))
+     :added (vec (distinct (concat @equation-auxiliaries @equation-auxiliary-decls
+                                   (map second @equation-names))))}))
 
 (clojure.core/defn- definition-unfold-equation
   "Lean getUnfoldEqnFor? for a structurally recursive definition (Structural/Eqns.lean
