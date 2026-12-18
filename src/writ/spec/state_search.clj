@@ -141,28 +141,32 @@
         (seq? x) [(if (list? x) ::list ::seq) (mapv exact-key x)]
         :else x))
 
+(defn- scalar? [x]
+  (or (keyword? x) (instance? Long x) (string? x) (nil? x) (boolean? x) (symbol? x) (char? x)))
+
 (defn- plain?
   "Is x a value = tells apart wherever code can: nil, a boolean, a long, a string, a
-  keyword, a symbol or a char, or a vector, hash map or hash set of them?  A state that is
-  one is its own key, with no walk to build another; the walk here stops at the first part
-  that is not."
+  keyword, a symbol or a char, or a vector, hash map or hash set of them?  A walk that
+  stops at the first part that is not, and builds nothing."
   [x]
-  (cond (or (nil? x) (boolean? x) (instance? Long x) (string? x) (keyword? x) (symbol? x) (char? x)) true
+  (cond (scalar? x) true
         (map-entry? x) false
-        (vector? x) (every? plain? x)
+        (vector? x) (reduce (fn [_ v] (if (plain? v) true (reduced false))) true x)
         (record? x) false
-        (map? x) (and (not (sorted? x)) (every? (fn [[k v]] (and (plain? k) (plain? v))) x))
-        (set? x) (and (not (sorted? x)) (every? plain? x))
+        (map? x) (and (not (sorted? x))
+                      (reduce-kv (fn [_ k v] (if (and (plain? k) (plain? v)) true (reduced false))) true x))
+        (set? x) (and (not (sorted? x)) (reduce (fn [_ v] (if (plain? v) true (reduced false))) true x))
         :else false))
 
 (defrecord ^:private Exact [k])
 
 (defn state-key
   "The key a search tells value x apart by: x itself when = tells it apart as code can
-  (plain?), else its exact-key, held in a record a plain value never is, so the two never
-  meet.  = took a list for the vector seen first and never explored it, and a search
-  could say a law holds that a step from the list breaks (writ-c7d.128); a NaN for no
-  value seen before, so a search from one ran on to its budget."
+  (plain?), else its exact-key held in a record, which no plain value is, so the two never
+  meet.  = took a list for the vector seen first, and a search never explored it, so it
+  could say a law holds that a step from the list breaks (writ-c7d.128); and = took a NaN
+  for no value seen before, so a search from one ran on to its budget.  (Rebuilding only
+  the parts of x that are not plain was slower than this, for the walks it repeats.)"
   [x]
   (if (plain? x) x (->Exact (exact-key x))))
 
