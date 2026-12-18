@@ -2933,11 +2933,31 @@
 ;; split_ifs — automatic case split on stuck Bool.rec
 ;; ============================================================
 
+(defn- decided-bools
+  "The Bool terms b an earlier split decided: a hypothesis `hc : b = true` or `b = false`, as
+   split_ifs names its own. Splitting on one again only makes the same branch: simp did not
+   rewrite it where it stands (inside `decide`'s argument), and `repeat split_ifs` would
+   split it forever. A hypothesis the goal came with is not one, so a branch it contradicts
+   is still made."
+  [goal-lctx]
+  (into #{}
+        (keep (fn [[_ d]]
+                (let [[h args] (e/get-app-fn-args (:type d))]
+                  (when (and (= :local (:tag d))
+                             (re-find #"^hc" (str (some-> (:name d) name/->string)))
+                             (e/const? h) (= "Eq" (name/->string (e/const-name h))) (= 3 (count args))
+                             (let [b (nth args 2)]
+                               (and (e/const? b) (#{"Bool.true" "Bool.false"} (name/->string (e/const-name b))))))
+                    (nth args 1)))))
+        goal-lctx))
+
 (defn- find-if-to-split
   "Lean SplitIf.lean / Mathlib SplitIfs.lean findIfToSplit?: search
-   conditions before branches. Retain Bool.rec for surface Bool conditionals."
+   conditions before branches. Retain Bool.rec for surface Bool conditionals.
+   A Bool a hypothesis already decides is not split again (`decided-bools`)."
   [ps goal-lctx expr]
-  (let [result (volatile! nil)]
+  (let [result (volatile! nil)
+        decided (decided-bools goal-lctx)]
     (letfn [(walk [e]
               (when-not @result
                 (let [[head args] (e/get-app-fn-args e)]
@@ -2955,7 +2975,7 @@
                       ;; Only consider discriminants without loose bvars —
                       ;; discriminants inside lambda bodies reference bound
                       ;; variables that can't be case-split on.
-                      (when-not (e/has-loose-bvars? discr)
+                      (when-not (or (e/has-loose-bvars? discr) (contains? decided discr))
                         ;; is it already true or false? A discriminant whose whnf runs past
                         ;; the depth limit (a Nat literal added to a free Nat unfolds into its
                         ;; successors) is neither
@@ -2980,7 +3000,8 @@
                               ty (try (whnf-in-goal ps goal-lctx (tc/infer-type st discr))
                                       (catch Exception _ nil))]
                           (when (and (= ty (e/const' (name/from-string "Bool") []))
-                                     (not (e/has-loose-bvars? discr)))
+                                     (not (e/has-loose-bvars? discr))
+                                     (not (contains? decided discr)))
                             (walk discr)
                             (when-not @result
                               (vreset! result {:kind :matcher :discr discr
@@ -2990,7 +3011,7 @@
                   (case (e/tag e)
                     :app (do (walk (e/app-fn e)) (walk (e/app-arg e)))
                     :lam (walk (e/lam-body e))
-;; Mathlib's findIfToSplit? searches every subterm (Expr.find?), a
+                    ;; Mathlib's findIfToSplit? searches every subterm (Expr.find?), a
                     ;; hypothesis of an implication target among them
                     :forall (do (walk (e/forall-type e)) (walk (e/forall-body e)))
                     :let (do (walk (e/let-value e)) (walk (e/let-body e)))

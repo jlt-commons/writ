@@ -1394,11 +1394,17 @@ entry, and `:require` is judged on writ's status alone. What a
   lookup `CljM.idx xs k` of a list variable, and the value when it is a choice
   of literals) only make proof terms; the kernel checks them. `split_ifs` now
   finds an `if` inside a hypothesis's ∀ (a reverted hypothesis, as Mathlib's
-  `findIfToSplit?` walks every subterm), which lets more laws split; it is a
-  tactic and untrusted as well. ewd840-n's `keep:system:finish` is checked in
-  about 58,000 heartbeats; its other obligations run past the 10,000,000
-  default (writ-c7d.90's notes), and are left not checked rather than the
-  default raised.
+  `findIfToSplit?` walks every subterm), which lets more laws split, and no
+  longer splits a Bool an earlier split decided (`hc : b = true`): simp does
+  not rewrite b inside `decide`'s argument, so `repeat split_ifs` split it
+  again forever and a false law over a fn ran out of budget instead of
+  failing its script. It is a tactic and untrusted as well. `clj_model_pointwise`
+  runs only on a goal that states an `every?` or `some`. Of ewd840-n's 14 obligations,
+  `keep:system:finish` is checked in about 58,000 heartbeats and
+  `enabled::done` in under 1,000; `rank:system:finish` fails its script at
+  5.2 million, and the other eleven run past the 10,000,000 default
+  (writ-c7d.90's notes, writ-c7d.131). They are left not checked rather than
+  the default raised.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the

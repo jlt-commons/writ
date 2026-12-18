@@ -266,7 +266,8 @@
         (finally (kl/forget-sources!))))))
 
 (deftest a-fn-with-no-source-is-refused-not-assumed
-  (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/closed? x #{}) x)))]
+  ;; writ.spec/closed? is modelled by its definition now (writ-c7d.90); record-of? is not
+  (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/record-of? x #{}) x)))]
     (is (= :not-checked (:kernel r)))
     (is (= :unsupported-form (:reason r)))))
 

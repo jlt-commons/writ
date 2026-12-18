@@ -593,11 +593,20 @@
               (try (close ps) (catch clojure.lang.ExceptionInfo _ nil)))))
         (reverse (locals ps))))
 
+(defn- every-or-some?
+  "Does ps's goal, or a hypothesis, state a `List.all` or `List.any`? Else there is nothing to
+   argue index by index, and the splits would only spend the budget again."
+  [ps]
+  (let [all-any? #(or (mentions? % "List.all") (mentions? % "List.any"))]
+    (or (all-any? (:type (tp/current-goal ps)))
+        (some (fn [[_ d]] (all-any? (:type d))) (locals ps)))))
+
 (defn- pointwise-goal
   "ps (one goal) closed index by index, or nil. A branch the splits leave with an every? or
    some of its own (one over the next state's vector) is argued so again, to `depth`."
   [ps depth]
   (when-let [ps (and (pos? depth)
+                     (every-or-some? ps)
                      (try-tactic ps '(simp only [CljM.all_idx CljM.any_idx CljM.all_false CljM.any_false] at *)))]
     (let [[ps _] (open-indices ps)
           close (fn [ps] (let [ps (pointwise ps)]
