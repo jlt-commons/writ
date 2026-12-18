@@ -15,14 +15,17 @@
   Substitution -- lifting, instantiation, abstraction, lowering -- is one
   traversal, Lean's replace_rec_fn, cached by node identity at each binder
   depth once it has walked past a small term, so a term shared many times
-  over is walked once.
+  over is walked once.  A traversal and a structural comparison spend the
+  heartbeats of the budget in force in proportion to the nodes they walk
+  (writ.kernel.budget/charge!), as Lean's heartbeats count allocations.
 
   Ported from Ansatz's kernel (src-java/ansatz/kernel/Expr.java and the
   substitution statics of Reducer.java, Apache 2.0), itself a
   reimplementation of Lean 4's kernel (Apache 2.0, Microsoft
   Corporation).  See NOTICE."
   (:refer-clojure :exclude [replace sort])
-  (:require [writ.kernel.level :as l]
+  (:require [writ.kernel.budget :as b]
+            [writ.kernel.level :as l]
             [writ.kernel.name :as n])
   (:import [java.util IdentityHashMap]))
 
@@ -253,7 +256,12 @@
     (== (.-tag a) CONST) (and (= (.-o0 a) (.-o0 b)) (= (.-o1 a) (.-o1 b)))
     ;; one array for the walk's state, not closures over it: em-get compares every
     ;; cache hit's key this way
-    :else (let [st (object-array 2)] (aset st 1 0) (eq-go a b binders? st))))
+    :else (let [st (object-array 2)]
+            (aset st 1 0)
+            (let [r (eq-go a b binders? st)]
+              ;; the composite pairs compared, in proportion to the terms' size
+              (b/charge! (aget st 1))
+              r))))
 
 ;; --- rebuilding with new children, the node itself when nothing changed ------
 
@@ -285,6 +293,13 @@
   ^objects []
   (let [st (object-array 2)] (aset st 1 0) st))
 
+(defn- walked
+  "x, the result of the traversal with state st, once the heartbeats of the
+  composite nodes it walked are spent (writ.kernel.budget/charge!)."
+  [x ^objects st]
+  (b/charge! (aget st 1))
+  x)
+
 (defn- depth-cache
   "The cache of the traversal with state st at binder depth offset, or nil
   while the traversal is small.  Lean's replace_rec_fn consults its cache
@@ -295,8 +310,10 @@
   shared node twice."
   ^IdentityHashMap [^objects st ^long offset]
   (let [k (long (aget st 1))]
+    ;; every composite visit is counted, cached or not: the traversal's work
+    (aset st 1 (inc k))
     (if (< k uncached-visits)
-      (do (aset st 1 (inc k)) nil)
+      nil
       (let [^objects cs (aget st 0)
             ^objects cs (if (and cs (< offset (alength cs)))
                           cs
@@ -333,7 +350,7 @@
                                 (when c (.put c x r))
                                 r)))
                         x)))))]
-      (go e 0))))
+      (walked (go e 0) st))))
 
 (defn- no-loose-at? [x ^long offset] (<= (loose-range x) offset))
 (defn- no-fvar? [x _] (not (has-fvar? x)))
@@ -377,7 +394,7 @@
                                         x)]
                                 (when c (.put c x r))
                                 r)))))))]
-          (go e 0))))))
+          (walked (go e 0) st))))))
 
 (defn instantiate
   "e with loose variables 0..n-1 replaced by subst, #0 by the first."

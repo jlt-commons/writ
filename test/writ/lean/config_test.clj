@@ -2,7 +2,7 @@
   "The meta layer's deadline: work off the clock is not charged to it; the kernel is handed
   it; heartbeats poll it."
   (:require [clojure.test :refer [deftest is testing]]
-            [writ.kernel.reduce :as kr]
+            [writ.kernel.budget :as kr]
             [writ.lean.config :as config]))
 
 (deftest work-off-the-clock-is-not-charged-to-the-budget

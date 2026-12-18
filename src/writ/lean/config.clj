@@ -3,7 +3,7 @@
   synthesis) and the switches of the surface elaborator.
 
   Ported from Ansatz's src/ansatz/config.clj (Apache 2.0).  See NOTICE."
-  (:require [writ.kernel.reduce :as kr]))
+  (:require [writ.kernel.budget :as kb]))
 
 (def ^:dynamic *default-fuel*
   "Step budget of a kernel check started by the meta layer."
@@ -27,9 +27,10 @@
 (def ^:dynamic *max-heartbeats*
   "The default budget of a law's check, or a spec's system's (Lean's maxHeartbeats), in
   heartbeats: the meta layer's (`check-system!`, `check-deadline!`) and the kernel's
-  (writ.kernel.reduce/check-system!) together. Counted, not timed, so a check that fits on one
-  machine fits on every other. The slowest laws the suite checks spend about 2.6 million
-  (docs/trusted-base.md); this leaves them nearly four times that."
+  (writ.kernel.budget/check-system!) together. Counted, not timed, so a check that fits on one
+  machine fits on every other. A step over a large term costs in proportion to its size
+  (writ.kernel.budget/charge!). The slowest law the suite checks spends about 6.2 million
+  (docs/trusted-base.md), most under 3 million."
   10000000)
 
 (def ^:dynamic *timeout-ms*
@@ -40,9 +41,9 @@
 
 (def ^:dynamic *deadline*
   "A System/nanoTime past which the meta layer gives up: nil for none. The wall-clock safety
-  stop beside the heartbeat budget (writ.kernel.reduce/*heartbeats*, which the meta layer and
+  stop beside the heartbeat budget (writ.kernel.budget/*heartbeats*, which the meta layer and
   the kernel share). Bind both with `with-limits`, or the deadline alone with `with-deadline`;
-  either hands the kernel its part (writ.kernel.reduce/*deadline*, as Lean passes maxHeartbeats
+  either hands the kernel its part (writ.kernel.budget/*deadline*, as Lean passes maxHeartbeats
   to Kernel.addDecl). Checked (`check-deadline!`) before each tactic and each meta-layer whnf,
   and polled by the heartbeats (`check-system!`) of whnf's steps, is-def-eq, simp's steps and
   omega's work, so a proof search past either limit ends with an ex-info of :kind
@@ -60,7 +61,7 @@
 (defn- beat!
   "Spend one heartbeat of the budget, if one is bound; throw once it is spent."
   []
-  (when-let [hb kr/*heartbeats*]
+  (when-let [hb kb/*heartbeats*]
     (when (neg? (vswap! hb unchecked-dec))
       (throw (stopped :heartbeats)))))
 
@@ -68,7 +69,7 @@
   "Throw {:kind :writ.lean/budget} when the heartbeats are spent or `*deadline*` has passed;
   spends none."
   []
-  (when-let [hb kr/*heartbeats*]
+  (when-let [hb kb/*heartbeats*]
     (when (neg? @hb) (throw (stopped :heartbeats))))
   (when-let [d *deadline*]
     (when (> (System/nanoTime) d)
@@ -92,7 +93,7 @@
   (volatile! nil))
 
 (defn check-system!
-  "Lean's Core.checkSystem: spend a heartbeat of the budget (writ.kernel.reduce/*heartbeats*),
+  "Lean's Core.checkSystem: spend a heartbeat of the budget (writ.kernel.budget/*heartbeats*),
   throwing once it is spent; on every 1024th, read the clock (`check-deadline!`'s); once the
   deadline is found past, every heartbeat throws until it changes. Cheap enough for the inner
   loops of reduction and search; with no limits it reads two vars."
@@ -130,7 +131,7 @@
   `(let [f# (fn [] ~@body)]
      (if-let [d# ~d]
        (binding [*deadline* d#
-                 writ.kernel.reduce/*deadline* d#]
+                 writ.kernel.budget/*deadline* d#]
          (f#))
        (f#))))
 
@@ -139,7 +140,7 @@
   and the kernel share and spend) and a deadline d, the wall-clock safety stop (a
   System/nanoTime; nil keeps the one in force)."
   [heartbeats d & body]
-  `(binding [writ.kernel.reduce/*heartbeats* ~heartbeats]
+  `(binding [writ.kernel.budget/*heartbeats* ~heartbeats]
      (with-deadline ~d ~@body)))
 
 (defn heartbeats-left
@@ -173,15 +174,15 @@
   `check-deadline!`. It spends no heartbeat itself, so a proof that finds the work done
   spends the same as one that does it."
   [f]
-  (if (or *deadline* kr/*heartbeats*)
+  (if (or *deadline* kb/*heartbeats*)
     (let [_ (check-limits!)
           d *deadline*
           t0 (System/nanoTime)
-          v (binding [*deadline* nil kr/*deadline* nil kr/*heartbeats* nil] (f))]
+          v (binding [*deadline* nil kb/*deadline* nil kb/*heartbeats* nil] (f))]
       (when d
         (let [d' (+ d (- (System/nanoTime) t0))]
           (set! *deadline* d')
-          (when (thread-bound? #'kr/*deadline*) (set! kr/*deadline* d'))))
+          (when (thread-bound? #'kb/*deadline*) (set! kb/*deadline* d'))))
       v)
     (f)))
 
