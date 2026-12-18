@@ -219,6 +219,12 @@
 
 (deftest simple-auction
   ;; the .qnt has no step and no invariant: its three tests, from fixInit
+  (testing "every event is taken by some run: a bid from 0..MAX_UINT of at most the bidder's 21,
+            a contract's withdraw that keeps the supply"
+    (let [r (check 'writ.spec-demo.quint-simple-auction-spec)]
+      (is (:ok r) (:message r))
+      (doseq [ev ["bid" "withdraw" "contract-withdraw" "auction-end" "next-block"]]
+        (is (= :witnessed (:status (law r (str "quint-simple-auction:auction:" ev)))) ev))))
   (let [bal (fn [r a] (get-in (peek (:values r)) [:evm :balances a]))]
     (testing "bidWithdrawTest: alice, outbid, gets her 5 back"
       (let [r (script 'writ.spec-demo.quint-simple-auction {}
@@ -244,6 +250,10 @@
 ;; --- solidity/icse23-fig7 lottery --------------------------------------------------------
 
 (deftest lottery
+  (testing "every submit and commit is taken by some run, the amounts from 0..MAX_UINT"
+    (let [r (check 'writ.spec-demo.quint-lottery-spec)]
+      (is (:ok r) (:message r))
+      (is (every? #(contains? #{:proved :witnessed :tested} (:status %)) (:laws r)))))
   (let [o "eve"
         tx lottery/tx]
     (testing "buyDrawTest"

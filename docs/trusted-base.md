@@ -124,6 +124,15 @@ The manifest covers these parts of an end-to-end code claim:
   `env-run`'s check walked the set's items: 2000 in the maps from 0..3 into
   0..MAX_UINT never came. A wrong answer there would let a run take, or
   refuse, an event whose parameters the spec's `on` does not draw.
+  A law that some run takes an event (`behaviour-run/env-takes?`) samples its
+  runs with `env-run/*witness-draws*` on: where quint's pick from a set too
+  large to retry leaves the event not enabled, `env-run`'s `draw` also tries
+  `nondet/candidates` of the set at the state (the set's bounds, 0, 1, -1, the
+  state's integers and those either side, and the values inside the state),
+  each kept only where `member?` says the set holds it. A bid from
+  0..MAX_UINT of at most 21 was never drawn. A candidate that is no member
+  would make a run the spec does not have the witness of an event no run
+  takes.
   `returns/unscheduled` keeps the deref of a var holding state: reading it
   away (as for a future) made a law compare the atom, not its value.
   A spec's environment is read by `writ.spec.env-graph` (the events at each
