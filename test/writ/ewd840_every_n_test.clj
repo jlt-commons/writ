@@ -12,6 +12,7 @@
             [writ.lean.temporal :as tl]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
+            [writ.spec.fit :as fit]
             [writ.spec.liveness :as lv]
             [writ.spec.liveness-rank :as rank]
             writ.spec-demo.ewd840-n-proof-spec))
@@ -57,3 +58,24 @@
     (testing "the kernel checks the composition: the obligations give liveness"
       (is (= :kernel-checked (get-in p [:kernel :status])) (str (:kernel p)))
       (is (= :proved (:verdict p)) (str (:reasons p))))))
+
+(defn- kernel [law prop]
+  (laws/ensure-session!)
+  (let [tenv (fit/type-env-of (get @spec/registry s) s)]
+    (laws/check-law s law prop tenv {})))
+
+(deftest an-obligation-is-kernel-checked-for-every-n-below-2-to-the-31
+  ;; writ-c7d.90: Typed bounds N by 2147483647, as no Jolt vector is longer and the model
+  ;; claims a range of at most that many elements.  keep:finish checks in the default
+  ;; budget; the other obligations do not yet (writ-c7d.90's notes)
+  (let [e (get @spec/registry s)
+        pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))
+        finish (first (filter #(re-find #"keep:system:finish$" (str (:name %))) (:laws pl)))]
+    (is (some? finish) (pr-str (map :name (:laws pl))))
+    (is (= :checked (:kernel (kernel (:name finish) (:prop finish))))))
+  (testing "moving the token to the last node keeps Typed; one past it does not, and the kernel refuses it"
+    (let [keeps (fn [tpos] (list 'forall '[in Typed]
+                                 (list 'let ['s (list 'assoc 'in :tpos tpos)]
+                                       '(< (:tpos s) (count (:active s))))))]
+      (is (= :checked (:kernel (kernel 'to-last (keeps '(dec (count (:active in))))))))
+      (is (= :not-checked (:kernel (kernel 'past-last (keeps '(count (:active in))))))))))

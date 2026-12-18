@@ -266,7 +266,8 @@
         (finally (kl/forget-sources!))))))
 
 (deftest a-fn-with-no-source-is-refused-not-assumed
-  (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/closed? x #{}) x)))]
+  ;; writ.spec/closed? is modelled by its definition now (writ-c7d.90); record-of? is not
+  (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/record-of? x #{}) x)))]
     (is (= :not-checked (:kernel r)))
     (is (= :unsupported-form (:reason r)))))
 
@@ -934,3 +935,18 @@
                                            {} (merge budget {:writ.spec/components cs}))]
       (is (= [:not-checked :script-failed] ((juxt :status :reason) (:kernel (first results))))
           (pr-str (:kernel (first results)))))))
+
+;; ── every? over a range of symbolic size (writ-c7d.90) ─────────────────────────────────
+
+(deftest every?-over-a-vectors-indices-is-checked-index-by-index
+  (testing "each index below the count is below the count"
+    (is (= :checked (:kernel (check 'below (quote (forall [v (Vec Bool)]
+                                                    (=> (<= (count v) 2147483647)
+                                                        (every? (fn [i] (< i (count v))) (range (count v)))))))))))
+  (testing "one index too many is refused"
+    (is (= :not-checked (:kernel (check 'one-past (quote (forall [v (Vec Bool)]
+                                                           (=> (<= (count v) 2147483647)
+                                                               (every? (fn [i] (< i (count v))) (range (inc (count v))))))))))))
+  (testing "without the bound the range of a vector past 2147483647 elements is no claim, so it is refused"
+    (is (= :not-checked (:kernel (check 'unbounded (quote (forall [v (Vec Bool)]
+                                                            (every? (fn [i] (< i (count v))) (range (count v)))))))))))
