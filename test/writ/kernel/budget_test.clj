@@ -73,7 +73,9 @@
         (is (config/budget-error? stop))))
     (testing "a kernel check over a large term stops at the same count, whatever the clock says"
       (let [chain (reduce (fn [x _] (e/app (c "Nat.succ") x)) (e/nat-lit 0) (range 20000))
-            check #(tc/check (tc/mk-tc @init/env) (e/app (e/lam "x" (c "Nat") (e/bvar 0) :default) chain))
+            ;; Init is admitted outside the budget, as a law's session base is (off the clock)
+            env @init/env
+            check #(tc/check (tc/mk-tc env) (e/app (e/lam "x" (c "Nat") (e/bvar 0) :default) chain))
             [r m] (spent 100000000 check)]
         (is (nil? r))
         (is (= :heartbeats (first (spent (dec m) check))))
