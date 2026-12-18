@@ -581,7 +581,9 @@
 
 (def ^:private searched-already
   "[spec-ns x depth p fs goal-key] -> a search's result: the steps are pure,
-  so a law that meets one input again need not search again."
+  so a law that meets one input again need not search again.  x is keyed by
+  state-search/exact-key: a start holding a NaN is met again, and a vector
+  is not taken for a list of the same elements."
   (atom {}))
 
 (defn env-search
@@ -589,7 +591,7 @@
   reaches, for pattern p (nil: a deadlock), or a state goal holds of."
   ([spec-ns x depth p fs] (env-search spec-ns x depth p fs nil nil))
   ([spec-ns x depth p fs goal-key goal]
-   (let [k [spec-ns x depth p fs goal-key (some-> (get @registry (symbol spec-ns)) vars/refs-of vars/values-of)]]
+   (let [k [spec-ns (ss/exact-key x) depth p fs goal-key (ss/exact-key (some-> (get @registry (symbol spec-ns)) vars/refs-of vars/values-of))]]
      (or (get @searched-already k)
          (let [r (env-search* spec-ns x depth p fs goal)]
            ;; a search its budget cut short says what was left of the budget, not of x

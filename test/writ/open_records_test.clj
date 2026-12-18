@@ -13,6 +13,7 @@
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-run :as brun]
             [writ.spec.fit :as fit]
             [writ.spec.gen :as wgen]
             [writ.spec.prop :as prop]
@@ -349,6 +350,25 @@
     (let [r (spec/check 'writ.spec-demo.action-concurrent-transitions-spec {:seed 42 :adequacy false :cache false})
           l (first (filter #(= 'action-props#deadlock (:law %)) (:laws r)))]
       (is (= :failed (:status l))))))
+
+(deftest a-search-from-a-start-met-again-is-not-made-again
+  ;; writ-c7d.125: a start that holds a NaN is not = to itself, so the cache of searches by
+  ;; start never found it again, and action-credits-unguarded's deadlock law ran 4x longer
+  (let [k #'writ.spec.state-search/exact-key]
+    (testing "a start's key: a NaN the same as a NaN"
+      (is (= (k {:a [1 ##NaN]}) (k {:a [1 ##NaN]}))))
+    (testing "and what = takes for one value but code tells apart kept apart"
+      (is (not= (k [1 2]) (k '(1 2))))
+      (is (not= (k '(1 2)) (k (map identity [1 2]))))
+      (is (not= (k 0.0) (k -0.0)))
+      (is (not= (k {:a 1 :b 2}) (k (wgen/->Drawn 1 2))))
+      (is (not= (k {:a 1 :b 2}) (k {:a 1 :b 2.0})))
+      (is (= (k #{[1] {:x '(2)}}) (k #{{:x '(2)} [1]})))))
+  (let [s "writ.spec-demo.action-props"
+        _ (require 'writ.spec-demo.action-credits-unguarded-spec)
+        r1 (brun/env-search s {:owner {1 "a" 2 "b"} wgen/other-key ##NaN} 50 nil nil)
+        r2 (brun/env-search s {:owner {1 "a" 2 "b"} wgen/other-key ##NaN} 50 nil nil)]
+    (is (identical? r1 r2) "the second start, equal but for a NaN's identity, reuses the search")))
 
 (deftest the-tester-finds-a-nan-among-the-other-keys
   ;; the drawer's frames compared two maps with =, false on Jolt when the order holds a NaN

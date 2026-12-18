@@ -132,6 +132,22 @@
     (walk/postwalk #(if (nan? %) ::nan %) x)
     x))
 
+(defn exact-key
+  "x as a key that two values share only when code cannot tell them apart: = takes a
+  vector, a list and a seq of the same elements to be one value, a record to be a map of
+  its entries, and -0.0 to be 0.0, and code may tell each pair apart (`conj`, `record?`,
+  `str`); and takes a NaN to be unequal to itself, so a value holding one is never found
+  again.  Here a NaN is the same as a NaN, the rest kept apart.  A cache of searches by
+  their start keys by it (writ.spec.behaviour-run, writ.spec.liveness)."
+  [x]
+  (cond (double? x) [::double (str x)]
+        (record? x) [::record (str (type x)) (exact-key (into {} x))]
+        (map? x) (into {} (map (fn [[k v]] [(exact-key k) (exact-key v)])) x)
+        (set? x) (into #{} (map exact-key) x)
+        (vector? x) [::vector (mapv exact-key x)]
+        (seq? x) [(if (list? x) ::list ::seq) (mapv exact-key x)]
+        :else x))
+
 (defn- node-key
   "The key node [s v st] is told apart by."
   [key [s v st]]
