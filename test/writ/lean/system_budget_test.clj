@@ -4,7 +4,7 @@
   (writ-c7d.70): past the budget it stops and commits none of its declarations. The work off
   the clock, the libraries every system shares, spends neither (writ-c7d.71, writ-49w)."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
-            [writ.kernel.reduce :as kr]
+            [writ.kernel.budget :as kr]
             [writ.lean.action :as act]
             [writ.lean.action-live :as al]
             [writ.lean.clj-model.laws :as laws]
