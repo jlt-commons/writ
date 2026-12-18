@@ -713,6 +713,32 @@
   (is (some #(and (float? %) (Double/isNaN %)) (spec/sample 'Any! {} 300)))
   (is (not-any? #(and (float? %) (Double/isNaN %)) (spec/sample 'Double {} 300))))
 
+(defn- holds-some?
+  "Does x, at any depth, hold a value p is true of?"
+  [p x]
+  (boolean (some p (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) x))))
+
+(deftest any-draws-every-kind-of-data
+  ;; writ-c7d.124: Any drew only integers, strings, keywords and vectors of integers, so a
+  ;; law over Any was never tried at nil, a double, a map or a record
+  (let [nan? #(and (float? %) (Double/isNaN %))]
+    (doseq [[t vs] [['Any (spec/sample 'Any {} 1000)] ['Any! (spec/sample 'Any! {} 1000)]]]
+      (testing (str t " draws")
+        (is (some nil? vs))
+        (is (some boolean? vs))
+        (is (some #(and (float? %) (not (nan? %)) (not (infinite? %))) vs))
+        (is (some #(and (number? %) (infinite? %)) vs))
+        (is (some symbol? vs))
+        (is (some char? vs))
+        (is (some #(and (map? %) (seq %) (not (record? %))) vs))
+        (is (some #(and (set? %) (seq %)) vs))
+        (is (some #(and (seq? %) (seq %)) vs))
+        (is (some record? vs))
+        (is (some #(and (vector? %) (some coll? %)) vs) "a nested collection")
+        (is (not-any? #(holds-some? fn? %) vs) "no fns: a value of Any is data")))
+    (is (not-any? #(holds-some? nan? %) (spec/sample 'Any {} 1000)) "Any holds no NaN at any depth")
+    (is (some #(and (coll? %) (holds-some? nan? %)) (spec/sample 'Any! {} 1000)) "Any! holds one deeper in")))
+
 (deftest a-law-over-nan-compares-with-same
   (let [r (spec/check 'writ.spec-demo.nan-spec {:seed 1 :cache false})]
     (is (:ok r) (:message r))

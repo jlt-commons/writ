@@ -74,8 +74,7 @@
    codec (boundary/value-codec, from `value-desc`): a kernel type whose encodings take in
    every value of the type writ draws, in each representation (a list element is nil, a
    vector, a list or a seq; a record's optional field absent, nil or set; a data value an
-   inductive of its constructors; Any an integer, a string, a keyword, a vector of integers
-   or a tagged vector). A map or a set is a list of entries or elements whose repeated keys
+   inductive of its constructors; Any and Any! any `CljM.V`, NaN included). A map or a set is a list of entries or elements whose repeated keys
    collapse, so its encodings are exactly the maps and sets with distinct keys in every
    order (keys and elements Nat Int Bool String Keyword Symbol, or tuples of them); the model claims the
    order of a map of at most 8 entries only, as Jolt's array maps keep it. A refinement
@@ -501,16 +500,19 @@
                                                          :else (value-desc ft tenv self)))
                                           (fields c))]))]))
 
-;; writ's Any: an integer (any, with the code's seeds), an alphanumeric string, a keyword, a
-;; vector of integers, or (when the code has keyword seeds) a tagged vector, a keyword then a
-;; few of those; Any! also a double (NaN included) and a vector of integers and doubles. Their
-;; codecs take in every value of those kinds (the tagged vector of any length).
+;; writ's Any and Any!: any data value, nil, a boolean, a number, a character, a string, a
+;; keyword or a symbol, or a vector, list, seq, set, map or record of them at any depth
+;; (writ.spec.gen, any-value), an Any one with no NaN in it. Their codec is the model's whole
+;; universe, any `CljM.V` (`CljM.encAny` of `CljM.AnyV`, a V in a type of its own), which
+;; takes in every such value, and
+;; values no Clojure value is besides (an ill-formed chain, `vrep`), over which a law must
+;; hold too: a stronger claim. Any's too takes in a NaN, which writ draws only of Any!, so a
+;; law over Any false only at a NaN is not checked: the model's `=` makes no claim of a set
+;; holding a double, so `(= x x)` could not be the hypothesis that x holds none. No fn:
+;; CljM.V has none, and writ draws none of Any.
 (def ^:private any-desc
-  (let [i (scalar-desc 'Int) s (scalar-desc 'String) k (scalar-desc 'Keyword)
-        plain [:union [i s k [:vec i]]]]
-    {'Any [:union [i s k [:vec i] [:tagvec k plain]]]
-     'Any! (let [f [:scalar 'Float "CljM.encFloat" nil]]
-             [:union [i s k f [:vec [:union [i f]]]]])}))
+  (let [v [:scalar 'CljM.AnyV "CljM.encAny" nil]]
+    {'Any v 'Any! v}))
 
 (defn- keyed
   "Key descriptor d of type t (a set's elements, a map's or an index's keys): a scalar with a

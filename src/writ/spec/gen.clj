@@ -147,9 +147,12 @@
   kernel reads them as any CljM.V): the edges, nil, the empty collections, the
   infinities, now and then a NaN when nan? (Clojure's = says a NaN is not
   itself), and scalars of every kind, small nested vectors, lists, sets,
-  maps and records of them.  No fns: the kernel's CljM.V has none, so its
-  codec could not take a value that held one (clj-model-values-test).
-  Shrinks toward the edges."
+  maps and records of them: the values of Any (Any! when nan?).  No fns:
+  a value of Any is data.  The kernel's CljM.V has no fn, so its codec
+  could not take a value that held one (clj-model-values-test), and the
+  prover reads a value of Any as no fn (fn? is false of it).  A fn's
+  equality is its identity, which a value's encoding cannot carry, and a
+  call of one is code no law sees.  Shrinks toward the edges."
   [nan?]
   (any-values (boolean nan?)))
 
@@ -310,13 +313,10 @@
     ;; a ! type's values take in NaN, alone and inside a vector
     (Float! Double!) (gen/frequency [[8 finite-double] [2 (gen/return ##NaN)] [1 (gen/elements [##Inf ##-Inf])]])
     Unit (gen/return nil)
-    ;; no wider than the kernel's codec of Any takes in (writ.lean.clj-model.boundary,
-    ;; clj-model-values-test): a law over Any it checks is a claim about these
-    Any (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
-                     (gen/vector gen/small-integer)])
-    Any! (gen/one-of [gen/small-integer gen/string-alphanumeric gen/keyword
-                      (gen/return ##NaN) finite-double
-                      (gen/vector (gen/one-of [gen/small-integer (gen/return ##NaN)]))])
+    ;; any data value, at any depth; Any's with no NaN in it.  The kernel's codec of Any is
+    ;; any CljM.V, which takes in every one (writ.lean.clj-model.laws, clj-model-values-test)
+    Any (any-value false)
+    Any! (any-value true)
     (if-let [[d args] (data-decl t tenv)]
       (data-gen d args t tenv)
       (fail! "cannot generate values of type `" t "`: declare it with `data`"))))
@@ -325,8 +325,9 @@
   "Whether a record drawn now and then holds a key it does not name, as
   a value of its type may (a record type is open): a law's values are so
   drawn (writ.spec.laws), so one that reads a record's other keys meets
-  one.  :plain draws only small integers under `other-key`
-  (plain-other-key-draws).  Read when the generator is built."
+  one.  A vector, a pool (`search-pool`): each record's other keys, when
+  it has some, one of the pool's entries.  Read when the generator is
+  built."
   false)
 
 (def other-key
@@ -359,13 +360,23 @@
   (gen/frequency [[3 (gen/return [])]
                   [1 (gen/vector other-key-draw)]]))
 
-(def ^:private plain-other-key-draws
-  "The draws when `*other-keys*` is :plain: a small integer under
-  `other-key`, in about one record in six.  Few distinct values, for a
-  law each of whose values costs a search of its own.  Shrinks toward
-  none."
+(defn search-pool
+  "The other keys a law that searches the runs from its values draws
+  from, the same for the same seed: :writ.spec/other holding 0, holding
+  a NaN, and three draws of other-key-draw's, any value at all under any
+  key.  Each distinct start of a search costs a search of its own, so
+  such a law's values hold few distinct other keys, but of every kind.
+  Shrinks toward the first."
+  [seed]
+  (into [[[other-key 0]] [[other-key ##NaN]]]
+        (gen/generate (gen/vector (gen/vector (gen/tuple other-key-name (any-value true)) 1 2) 3) 30 seed)))
+
+(defn- pool-other-key-draws
+  "The draws when `*other-keys*` is a pool: one of its entries in about
+  one record in six.  Shrinks toward none."
+  [pool]
   (gen/vector (gen/frequency [[5 (gen/return nil)]
-                              [1 (gen/fmap (fn [n] [[other-key n]]) gen/small-integer)]])))
+                              [1 (gen/elements pool)]])))
 
 (declare other-keys)
 
@@ -517,7 +528,7 @@
   [t tenv g]
   (if (holds-records? t tenv)
     (gen/fmap (fn [[v ds]] (first (other-keys t tenv v (seq ds))))
-              (gen/tuple g (if (= :plain *other-keys*) plain-other-key-draws other-key-draws)))
+              (gen/tuple g (if (vector? *other-keys*) (pool-other-key-draws *other-keys*) other-key-draws)))
     g))
 
 (defn- record-gen

@@ -54,6 +54,7 @@
             [writ.lean.name :as name]
             [writ.lean.reduce :as red]
             [writ.lean.state :as state]
+            [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]))
 
 (defn- nm [s] (name/from-string s))
@@ -649,25 +650,30 @@
 
 (defn- add-local
   "st with the local `id : ty` a field of a cased parameter: a Bool one split as a parameter
-  is, a `CljM.V` one an open record's other entries (`rest-ids`)."
-  [st id n ty]
+  is, a `CljM.V` one an open record's other entries (`rest-ids`), or, `any` :any, a value of
+  Any, which the search may case (`:anys`); :part, a part of one, which it does not: casing
+  every part of a value 19 ways ran a law the model does not decide past its budget."
+  [st id n ty & [any]]
   (ktc/add-local! (:tc st) id n ty)
   (cond-> (-> st
               (update :lctx red/lctx-add-local id n ty)
               (update :params conj [id n ty]))
     (= ty bool-ty) (update :bools conj id)
-    (= ty (const "CljM.V")) (update :rest conj id)))
+    (and (= ty (const "CljM.V")) (nil? any)) (update :rest conj id)
+    (and (= ty (const "CljM.V")) (= :any any)) (update :anys conj id)))
 
 (defn- caseable
-  "The inductive (\"Option\", \"Prod\" or \"List\") of local x the search may case, its
-  type's head and args, or nil. A list's tail is not cased (that is induction, the script's)."
+  "The inductive (\"Option\", \"Prod\", \"List\", \"CljM.AnyV\", or \"CljM.V\" of a part of a
+  value of Any) of local x the search may case, its type's head and args, or nil. A list's
+  tail is not cased (that is induction, the script's), nor an open record's other entries."
   [st x]
   (when (and (e/fvar? x) (not (contains? (:tails st) (e/fvar-id x))))
     (let [ty (try (ktc/whnf (:tc st) (ktc/infer-type (:tc st) x)) (catch Throwable _ nil))
           [h args] (some-> ty e/get-app-fn-args)]
       (when (and h (e/const? h))
-        (when-let [i (#{"Option" "Prod" "List"} (name/->string (e/const-name h)))]
-          [i ty h args])))))
+        (when-let [i (#{"Option" "Prod" "List" "CljM.AnyV" "CljM.V"} (name/->string (e/const-name h)))]
+          (when (or (not= "CljM.V" i) (contains? (:anys st) (e/fvar-id x)))
+            [i ty h args]))))))
 
 (declare split-local)
 
@@ -679,19 +685,26 @@
     (split-local st lhs (caseable st p) p more)
     (prove st lhs)))
 
+(def ^:private v-ctors
+  "The constructors of `CljM.V` and their fields' types, in order."
+  (mapv (fn [[c fs]] [(str "CljM.V." c) (mapv (fn [[_ t]] (const (str t))) fs)]) m/ctors))
+
 (defn- split-local
   "`I.casesOn` on the local `x` of an Option, Prod or List type that blocks `r` (a record's
-  value codec matches its Opt fields, a collection its elements): each branch the search
-  with x the constructor of fresh locals, as split-bool does a Bool parameter, a Prod among
-  them cased at once, and then the Prod locals `prods`. A Prod has one case, its parts."
+  value codec matches its Opt fields, a collection its elements), or of a value of Any
+  (`CljM.AnyV`, then the `CljM.V` in it, each of its constructors, its fields parts of it,
+  not cased again): each branch the search with x the constructor of fresh locals, as
+  split-bool does a Bool parameter, a Prod among them cased at once, and then the Prod
+  locals `prods`. A Prod has one case, its parts."
   [st r [i ty h targs] x & [prods]]
   (let [id (e/fvar-id x)
         lv (e/const-levels h)
+        any ({"CljM.AnyV" :any "CljM.V" :part} i)
         motive (e/lam (nm "z") ty (e/abstract1 (eq-bool r btrue) id) :default)
         body (e/abstract1 r id)
         branch (fn [ctor fields & [tail]]
                  (let [fs (mapv (fn [t] [(new-id) t]) fields)
-                       st (reduce (fn [s [fid t]] (add-local s fid (nm "y") t)) st fs)
+                       st (reduce (fn [s [fid t]] (add-local s fid (nm "y") t any)) st fs)
                        st (cond-> st tail (update :tails conj (first (peek fs))))
                        v (apply e/app* (const ctor lv) (concat targs (map (comp e/fvar first) fs)))
                        more (concat (keep (fn [[fid t]] (when (= "Prod" (head-name t)) (e/fvar fid))) fs) prods)]
@@ -701,7 +714,9 @@
     (case i
       "Option" (cases (branch "Option.none" []) (branch "Option.some" [(first targs)]))
       "Prod" (cases (branch "Prod.mk" targs))
-      "List" (cases (branch "List.nil" []) (branch "List.cons" [(first targs) ty] true)))))
+      "List" (cases (branch "List.nil" []) (branch "List.cons" [(first targs) ty] true))
+      "CljM.AnyV" (cases (branch "CljM.AnyV.mk" [(const "CljM.V")]))
+      "CljM.V" (apply cases (map (fn [[c fs]] (branch c fs)) v-ctors)))))
 
 (defn- lookup-key
   "What identifies a lookup `findKw s x` among a branch's: s and x's whnf, which another
@@ -801,6 +816,7 @@
                     :full-cache (java.util.HashMap.)
                     :omega-cache (atom {})
                     :opaque #{}
+                    :anys #{}
                     :lookups {}
                     ;; no open record, nothing for `rest-folded?` to look at
                     :rest (rest-ids params)}
