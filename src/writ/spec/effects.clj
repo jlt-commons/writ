@@ -71,6 +71,88 @@
     (cond (= 'clojure.core lib) (get core-effects (symbol (name q)))
           :else (get lib-effects lib))))
 
+(defn- pattern-syms
+  "The locals binding form b binds: a symbol, or each name a vector or map destructures."
+  [b]
+  (cond (symbol? b) (if (= '& b) [] [b])
+        (vector? b) (mapcat pattern-syms b)
+        (map? b) (mapcat (fn [[k v]]
+                           (cond (= :as k) [v]
+                                 (= :or k) []
+                                 (keyword? k) (when (contains? #{"keys" "syms" "strs"} (name k))
+                                                (map #(symbol (name %)) v))
+                                 :else (pattern-syms k)))
+                         b)
+        :else []))
+
+(defn- or-exprs
+  "The default exprs of every :or in binding form b, nested patterns too: each is
+  evaluated when its key is missing."
+  [b]
+  (cond (vector? b) (mapcat or-exprs b)
+        (map? b) (concat (vals (get b :or))
+                         (mapcat (fn [[k _]] (when-not (keyword? k) (or-exprs k))) b))
+        :else []))
+
+(declare free-syms)
+
+(defn- pattern-free
+  "The free symbols of binding form b's :or defaults, read under bound (the names bound
+  before the pattern)."
+  [b bound]
+  (mapcat #(free-syms % bound) (or-exprs b)))
+
+(defn- bindings-free
+  "[free bound]: the free symbols of a let-style binding vector's exprs, each read with the
+  names bound before it, and bound with every name it binds added.  In a for or doseq
+  vector, :let binds and :when and :while are exprs."
+  [bv bound]
+  (reduce (fn [[free bound] [b x]]
+            (cond (= :let b) (let [[f2 b2] (bindings-free x bound)] [(into free f2) b2])
+                  (keyword? b) [(into free (free-syms x bound)) bound]
+                  :else [(-> free (into (free-syms x bound)) (into (pattern-free b bound)))
+                         (into bound (pattern-syms b))]))
+          [[] bound] (partition 2 bv)))
+
+(defn- fn-free
+  "The free symbols of (fn name? [params] body) or (fn name? ([params] body) ..)."
+  [[_ & tail] bound]
+  (let [bound (if (symbol? (first tail)) (conj bound (first tail)) bound)
+        tail (if (symbol? (first tail)) (rest tail) tail)
+        arities (if (vector? (first tail)) [tail] tail)]
+    (mapcat (fn [[params & body]]
+              (let [b (into bound (pattern-syms params))]
+                (concat (pattern-free params bound) (mapcat #(free-syms % b) body))))
+            arities)))
+
+(defn- free-syms
+  "The symbols form reads that no binding within it (or in bound) binds: a local named as
+  an effect fn, (fn [pr] ..), is a value, not the fn.  A quoted form reads none."
+  [form bound]
+  (cond
+    (symbol? form) (if (contains? bound form) [] [form])
+    (seq? form)
+    (let [h (first form)]
+      (cond
+        (contains? bound h) (mapcat #(free-syms % bound) (rest form))
+        (= 'quote h) []
+        (contains? '#{fn fn*} h) (fn-free form bound)
+        (and (contains? '#{let let* loop loop* when-let if-let when-some if-some when-first
+                           for doseq binding} h)
+             (vector? (second form)))
+        (if (= 'binding h)
+          (cons h (mapcat #(free-syms % bound) (rest form)))
+          (let [[free b] (bindings-free (second form) bound)]
+            (concat [h] free (mapcat #(free-syms % b) (drop 2 form)))))
+        (and (= 'letfn h) (vector? (second form)))
+        (let [b (into bound (keep #(when (seq? %) (first %)) (second form)))]
+          (concat [h] (mapcat #(fn-free (cons 'fn %) b) (second form))
+                  (mapcat #(free-syms % b) (drop 2 form))))
+        :else (mapcat #(free-syms % bound) form)))
+    (map? form) (mapcat #(free-syms % bound) (concat (keys form) (vals form)))
+    (coll? form) (mapcat #(free-syms % bound) form)
+    :else []))
+
 (defn- ns-effects
   "For namespace n's forms: {qualified f {:calls #{qualified g} :does
   {effect primitive}}}."
@@ -81,7 +163,7 @@
         own (set (map :name defns))
         q (fn [f] (symbol (str n) (str f)))]
     (into {} (for [{nm :name params :params body :body} defns
-                   :let [syms (filter symbol? (tree-seq coll? seq (cons params body)))
+                   :let [syms (distinct (free-syms (list* 'fn params body) #{}))
                          rs (keep #(when-let [r (resolve-sym % own names)] (conj r %)) syms)]]
                [(q nm)
                 {:calls (set (for [[k x] rs :when (= :own k) :when (not= x nm)] (q x)))
