@@ -181,10 +181,12 @@
   (defm nm '[[a CljM.V]] OV (vm 'a OV noneV {'vlong [['i] long-body] 'vdouble [['f] double-body]})))
 
 (defn pred
-  "A type predicate: true on the constructors `overrides` names, false on the others, no claim
-   on a record unless it names `vrec`."
+  "A type predicate: true on the constructors `overrides` names, false on the others, a
+   record among them (Jolt: `(keyword? (->R 1))` and the rest are false of one; `map?`,
+   `coll?` and `record?` name `vrec`)."
   [nm overrides]
-  (defm nm '[[a CljM.V]] OV (vm 'a OV (boolV false) (update-vals overrides (fn [[bs b]] [bs (boolV b)])))))
+  (defm nm '[[a CljM.V]] OV (vm 'a OV (boolV false) (update-vals (merge '{vrec [[_t _e] false]} overrides)
+                                                                (fn [[bs b]] [bs (boolV b)])))))
 
 (defn- scalar-eq
   "`=` of a scalar and any value: false unless b is a scalar of its kind. A record is no

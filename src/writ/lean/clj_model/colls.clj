@@ -594,7 +594,7 @@
                               'vumap [['it] (someV (c 'vmap vnil*))] 'vrep [['x] (someV (c 'vlist vnil*))]}))
    (m/pred 'CljM.setQ '{vset [[it] true]})
    (m/pred 'CljM.collQ '{vlist [[it] true] vlseq [[o it] true] vvec [[it] true] vmap [[it] true] vset [[it] true]
-                         vumap [[it] true] vrep [[x] true]})
+                         vumap [[it] true] vrep [[x] true] vrec [[t e] true]})
    (m/pred 'CljM.sequentialQ '{vlist [[it] true] vlseq [[o it] true] vvec [[it] true] vrep [[x] true]})
    (m/pred 'CljM.booleanQ '{vbool [[b] true]})
    (m/pred 'CljM.symbolQ '{vsym [[s] true]})

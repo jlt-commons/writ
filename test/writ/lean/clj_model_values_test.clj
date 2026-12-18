@@ -40,6 +40,8 @@
       :scalar (case (nth d 2)
                 ("CljM.encKw") (subs (str v) 1)
                 ("CljM.encSym") (str v)
+                ;; any value: the model's own encoding of it
+                ("CljM.encAny") (list 'CljM.AnyV.mk (m/encode v))
                 (m/encode-typed v (:ty c)))
       :opt (let [ci (b/value-codec (second d))]
              (if (nil? v) (none-t (:ty ci)) (some-t (:ty ci) (kterm (second d) v))))
@@ -74,16 +76,6 @@
                  [kt vt] [(:ty (b/value-codec dk)) (:ty (b/value-codec dv))]]
              (list-t (list 'Prod kt vt) (map (fn [[k x]] (pair-t kt vt (kterm dk k) (kterm dv x))) v)))
       :index (list-t (:ty (b/value-codec (nth d 2))) (map #(kterm (nth d 2) %) (vals v)))
-      :union (let [ds (second d)
-                   fits? (fn [d] (case (first d)
-                                   :scalar (case (nth d 2)
-                                             "CljM.encInt" (integer? v) "CljM.encString" (string? v)
-                                             "CljM.encKw" (keyword? v) "CljM.encFloat" (double? v) false)
-                                   :vec (and (vector? v) (every? integer? v))
-                                   :tagvec (and (vector? v) (keyword? (first v)))
-                                   false))
-                   i (first (keep-indexed (fn [i d] (when (fits? d) i)) ds))]
-               (list (symbol (str (:ty c) ".c" i)) (kterm (nth ds i) v)))
       :tagvec (let [[_ dh de] d]
                 (pair-t (:ty (b/value-codec dh)) (list 'List (:ty (b/value-codec de)))
                         (kterm dh (first v)) (list-t (:ty (b/value-codec de)) (elem-terms de (rest v)))))
@@ -111,7 +103,7 @@
 
 (def ^:private types
   "Types, each with values writ draws."
-  '[Double Keyword Symbol Any
+  '[Double Keyword Symbol Any Any! (Vec Any) (Map Keyword Any!) {:a Any :b (Opt Any!)}
     (Vec Keyword) (List {:id Nat :tag Keyword}) (List (Tuple Int String)) (Vec (List Int))
     (List (Opt Int)) (Vec Shape) (Map Keyword Int) (Map String (Vec Int)) (Map Int {:a Bool :b (Opt String)})
     (Set Int) (Set Keyword) (Set (Tuple Int Keyword)) (Map (Tuple Nat String) Int) (Index :id {:id Int :name String}) Tree
@@ -134,7 +126,11 @@
           :let [d (kl/value-desc t tenv)]
           v (samples t 20)
           [op f more] [["CljM.seq" seq []] ["CljM.count" count []] ["CljM.first" first []]
-                       ["CljM.vec" vec []] ["CljM.eq" = [v]]]
+                       ["CljM.vec" vec []] ["CljM.eq" = [v]]
+                       ["CljM.keywordQ" keyword? []] ["CljM.stringQ" string? []] ["CljM.numberQ" number? []]
+                       ["CljM.integerQ" integer? []] ["CljM.vectorQ" vector? []] ["CljM.mapQ" map? []]
+                       ["CljM.setQ" set? []] ["CljM.collQ" coll? []] ["CljM.symbolQ" symbol? []]
+                       ["CljM.sequentialQ" sequential? []] ["CljM.recordQ" record? []] ["CljM.nilQ" nil? []]]
           :when (not (and (number? v) (#{"CljM.seq" "CljM.first" "CljM.vec"} op)))
           :when (not (and (keyword? v) (#{"CljM.seq" "CljM.first" "CljM.vec" "CljM.count"} op)))
           :when (not (and (symbol? v) (#{"CljM.seq" "CljM.first" "CljM.vec" "CljM.count"} op)))]
@@ -174,3 +170,34 @@
     (is (some #(and (vector? %) (keyword? (first %))) vs) "the sample has a tagged vector")
     (doseq [v vs]
       (is (m/strict= v (:some (enc-value d v))) (pr-str v)))))
+
+(def ^:private grid
+  "Values at the edges of Jolt's data: NaN, the infinities, nil, empty and nested
+  collections, records, maps of 9+ entries, and NaN deep inside them."
+  [##NaN ##Inf ##-Inf -0.0 0.0 1.5 nil true false 0 -7 12345678901234567890 "" "ab" \c :k :a/b 'sym 'a/s
+   [] () #{} {} [nil] '(1 [2]) #{:a [1 2]} {:a nil "b" [1] 3 #{}}
+   (wgen/->Drawn 1 {:x [##NaN]}) (wgen/->Drawn (wgen/->Drawn nil []) #{##Inf})
+   [##NaN] {:n ##NaN} #{[##-Inf] ##NaN} (into {} (map vector (range 9) (repeat ##NaN)))
+   (into {} (map vector (range 12) (range 12))) (into #{} (range 10))
+   {:deep [{:a (list {:b #{(wgen/->Drawn ##NaN -0.0)}})}]}])
+
+(deftest any-takes-in-every-value-on-the-grid
+  ;; writ-c7d.124: Any's codec took integers, strings, keywords and vectors of them alone.
+  ;; Any's takes in a NaN too: a stronger claim than writ's draws need
+  (doseq [t '[Any Any!]
+          :let [d (kl/value-desc t tenv)]
+          v grid]
+    (is (m/strict= v (:some (enc-value d v))) (str t " " (pr-str v)))))
+
+(deftest a-type-predicate-answers-on-a-record
+  ;; a value of Any may be a record: (keyword? r) was no claim, so no law over Any that asks
+  ;; what kind a value is could be checked
+  (let [d (kl/value-desc 'Any tenv)
+        r (wgen/->Drawn 1 [2])]
+    (doseq [[op f] [["CljM.keywordQ" keyword?] ["CljM.stringQ" string?] ["CljM.numberQ" number?]
+                    ["CljM.intQ" int?] ["CljM.integerQ" integer?] ["CljM.vectorQ" vector?]
+                    ["CljM.mapQ" map?] ["CljM.setQ" set?] ["CljM.collQ" coll?] ["CljM.symbolQ" symbol?]
+                    ["CljM.sequentialQ" sequential?] ["CljM.seqQ" seq?] ["CljM.listQ" list?]
+                    ["CljM.booleanQ" boolean?] ["CljM.charQ" char?] ["CljM.trueQ" true?] ["CljM.falseQ" false?]
+                    ["CljM.recordQ" record?] ["CljM.mapEntryQ" map-entry?]]]
+      (is (= {:some (f r)} (model-op op d r)) op))))

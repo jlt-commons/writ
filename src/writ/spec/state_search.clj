@@ -23,8 +23,7 @@
 
   The result's :stats are Veil's metrics: :distinct-states, :states-found (the successors
   generated, before deduplication; Veil's statesFound), :diameter (the completed depth),
-  :constrained (successors a constraint dropped)."
-  (:require [clojure.walk :as walk]))
+  :constrained (successors a constraint dropped).")
 
 (def max-heartbeats
   "The work a law's searches may do together (with-budget), or one search on its own, in
@@ -123,14 +122,43 @@
 
 (defn- holds-nan? [x] (boolean (some nan? (tree-seq coll? seq x))))
 
+(defn- nan-free*
+  "x with each NaN in it ::nan, the parts that hold none the same objects."
+  [x]
+  (letfn [(same? [xs ys] (every? true? (map identical? xs ys)))]
+    (cond (double? x) (if (not= x x) ::nan x)
+          (map? x) (if (same? (keys x) (map nan-free* (keys x)))
+                     (reduce-kv (fn [m k v] (let [v2 (nan-free* v)] (if (identical? v v2) m (assoc m k v2)))) x x)
+                     (into {} (map (fn [[k v]] [(nan-free* k) (nan-free* v)])) x))
+          (vector? x) (reduce-kv (fn [acc i v] (let [v2 (nan-free* v)] (if (identical? v v2) acc (assoc acc i v2)))) x x)
+          (set? x) (let [ys (mapv nan-free* x)] (if (same? x ys) x (set ys)))
+          (seq? x) (let [ys (mapv nan-free* x)] (if (same? x ys) x (apply list ys)))
+          :else x)))
+
 (defn nan-free
   "x with each NaN in it, at any depth, ::nan: a NaN is not = to itself, so a state that
   holds one, rebuilt by a step, would never be the state already seen, and a search would
-  run on to its budget.  x itself when it holds none."
+  run on to its budget.  x itself when it holds none.  One pass that rebuilds only what
+  holds a NaN: a search from a start holding one keys every state so, and a walk of the
+  whole state each time took lock's search five times as long."
   [x]
-  (if (holds-nan? x)
-    (walk/postwalk #(if (nan? %) ::nan %) x)
-    x))
+  (nan-free* x))
+
+(defn exact-key
+  "x as a key that two values share only when code cannot tell them apart: = takes a
+  vector, a list and a seq of the same elements to be one value, a record to be a map of
+  its entries, and -0.0 to be 0.0, and code may tell each pair apart (`conj`, `record?`,
+  `str`); and takes a NaN to be unequal to itself, so a value holding one is never found
+  again.  Here a NaN is the same as a NaN, the rest kept apart.  A cache of searches by
+  their start keys by it (writ.spec.behaviour-run, writ.spec.liveness)."
+  [x]
+  (cond (double? x) [::double (str x)]
+        (record? x) [::record (str (type x)) (exact-key (into {} x))]
+        (map? x) (into {} (map (fn [[k v]] [(exact-key k) (exact-key v)])) x)
+        (set? x) (into #{} (map exact-key) x)
+        (vector? x) [::vector (mapv exact-key x)]
+        (seq? x) [(if (list? x) ::list ::seq) (mapv exact-key x)]
+        :else x))
 
 (defn- node-key
   "The key node [s v st] is told apart by."

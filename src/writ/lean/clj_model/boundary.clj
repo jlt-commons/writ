@@ -247,8 +247,6 @@
 ;;   [:map dk dv]               List (Prod K V), a map of its distinct keys (by K's `eq`)
 ;;   [:index k drec dk]         List R, a map from each record's field k to the record
 ;;   [:data name [[ctor [d …]] …]]  an inductive, `[:ctor field …]`; a field [:self] is the type
-;;   [:union [d …]]             an inductive of one constructor per d: a value of any of them
-;;   [:tagvec dh de]            Prod H (List E): a vector of an H then E's
 ;;   [:lits [l …]]              an inductive of one constructor per literal (a keyword, string,
 ;;                              integer or boolean), encoded as that literal: exactly the values
 ;;                              of a choice of literals, (Or :white :black)
@@ -256,6 +254,30 @@
 ;; sets with distinct keys, in every order: a map of at most 8 entries iterates in its chain's
 ;; order (an array map, built in any order writ chooses), one of 9+ entries and a set of 2+
 ;; elements in an order the model does not claim (colls: their seqs are `vlseq false`).
+
+(def ^:private wf-any-form
+  "`CljM.wfAny k x`: x as a value (k 0), a chain of items (1) or a chain of entries (2), its
+   parts that are none (a bare chain cell, a `vrep`, a collection whose items are no chain)
+   made `vnil`, so every value is one the model's ops answer on; the identity on the encoding
+   of every Clojure value (`encode`, clj-model-values-test)."
+  (let [w (fn [k x] (list 'CljM.wfAny k x))
+        value '{vcons [[h t] CljM.V.vnil] ventry [[k v r] CljM.V.vnil] vrep [[x] CljM.V.vnil]}
+        arm (fn [[ct fs]]
+              (let [bs (mapv (comp symbol #(str "f" %)) (range (count fs)))
+                    self (if (seq bs) (list* (m/c ct) bs) (m/c ct))
+                    as-value (cond (contains? value ct) 'CljM.V.vnil
+                                   ('#{vlist vvec vset} ct) (m/c ct (w 1 (first bs)))
+                                   (= 'vlseq ct) (m/c ct (first bs) (w 1 (second bs)))
+                                   ('#{vmap vumap} ct) (m/c ct (w 2 (first bs)))
+                                   (= 'vrec ct) (m/c ct (first bs) (w 2 (second bs)))
+                                   (= 'vment ct) (m/c ct (w 0 (first bs)) (w 0 (second bs)))
+                                   :else self)
+                    as-chain (if (= 'vcons ct) (m/c ct (w 0 (first bs)) (w 1 (second bs))) 'CljM.V.vnil)
+                    as-entries (if (= 'ventry ct) (m/c ct (w 0 (first bs)) (w 0 (second bs)) (w 2 (nth bs 2))) 'CljM.V.vnil)
+                    body (list 'if '(== k 0) as-value (list 'if '(== k 1) as-chain as-entries))]
+                (if (seq bs) (list ct bs body) (list ct body))))]
+    (list 'writ.lean.core/defn 'CljM.wfAny '[k :- Nat, x :- CljM.V] 'CljM.V
+          (list* 'match-as 'x 'CljM.V 'CljM.V (map arm m/ctors)))))
 
 (def ^:private value-poly-forms
   (let [AK '[α :- Type :implicit, κ :- Type :implicit]
@@ -273,14 +295,19 @@
        (list 'match-as 'o rep 'CljM.V '(none CljM.V.vnil)
              '(some [p] (if (Prod.fst p) (CljM.V.vvec (CljM.encListC e (Prod.snd (Prod.snd p))))
                             (if (Prod.fst (Prod.snd p)) (CljM.V.vlist (CljM.encListC e (Prod.snd (Prod.snd p))))
-                                (CljM.V.vlseq true (CljM.encListC e (Prod.snd (Prod.snd p)))))))))]))
+                                (CljM.V.vlseq true (CljM.encListC e (Prod.snd (Prod.snd p)))))))))
+     wf-any-form
+     ;; a value of Any: any model value, in a type of its own so a proof tells it from an open
+     ;; record's other entries, which are a bare `CljM.V`
+     '(writ.lean.core/inductive CljM.AnyV [] (mk [v CljM.V]))
+     (defn* 'CljM.encAny '[x :- CljM.AnyV] 'CljM.V '(match-as x CljM.AnyV CljM.V (mk [v] (CljM.wfAny 0 v))))]))
 
 (defn- install-value-poly! []
   (install-poly!)
   (config/off-the-clock
    (fn []
      (locking #'install-codecs!
-       (when-not (installed-const? "CljM.encRep")
+       (when-not (installed-const? "CljM.encAny")
          (m/eval-forms! value-poly-forms))))))
 
 (defn- prod-type [tys] (reduce (fn [acc t] (list 'Prod t acc)) (reverse tys)))
@@ -408,28 +435,6 @@
                                (lam (:ty cr) #(enc-app cr %))
                                (list 'CljM.dedupBy (:eq ck) (lam (:ty cr) key-of) 'x))))))
 
-(defn- tagvec-codec [d define!]
-  (let [[_ dh de] d
-        ch (value-codec dh) ce (value-codec de)]
-    (define! (list 'Prod (:ty ch) (list 'List (:ty ce)))
-      (list 'CljM.V.vvec (list 'CljM.V.vcons (enc-app ch '(Prod.fst x))
-                               (list 'CljM.encListC (symbol (:enc ce)) '(Prod.snd x)))))))
-
-(defn- union-codec [d enc]
-  (let [ty (symbol (str "CljM.W" (subs (writ.hash/sha256 (pr-str d)) 0 16)))
-        cs (mapv value-codec (second d))]
-    (config/off-the-clock
-     (fn []
-       (locking #'install-codecs!
-         (when-not (installed-const? enc)
-           (m/eval-forms!
-            [(list* 'writ.lean.core/inductive ty []
-                    (map-indexed (fn [i c] (list (symbol (str "c" i)) ['f (:ty c)])) cs))
-             (list 'writ.lean.core/defn (symbol enc) ['x :- ty] 'CljM.V
-                   (list* 'match-as 'x ty 'CljM.V
-                          (map-indexed (fn [i c] (list (symbol (str "c" i)) '[f] (enc-app c 'f))) cs)))])))))
-    {:ty ty :enc enc}))
-
 (defn- lits-codec
   "The codec of [:lits ls]: an inductive with a constructor per literal, each encoded as its
   literal (`m/encode`), so its encodings are the literals and nothing else; key equality is
@@ -469,8 +474,7 @@
 
 (def ^:private kind-codecs
   {:opt wrapped-codec :list wrapped-codec :vec wrapped-codec :plist wrapped-codec :lseq wrapped-codec
-   :tuple tuple-codec :record record-codec :set set-codec :map map-codec :index index-codec
-   :tagvec tagvec-codec})
+   :tuple tuple-codec :record record-codec :set set-codec :map map-codec :index index-codec})
 
 (defn value-codec
   "The codec {:ty kernel-type :enc name :eq form-or-nil} of value descriptor `d` (see above),
@@ -483,7 +487,6 @@
                   {:ty ty :enc enc})]
     (case kind
       :scalar (let [[_ ty e eq] d] {:ty ty :enc e :eq eq})
-      :union (union-codec d enc)
       :lits (lits-codec d enc)
       :data (let [[_ _ ctors] d]
               (data-codec! (str "CljM.W" (subs (writ.hash/sha256 (pr-str d)) 0 16)) ctors enc))

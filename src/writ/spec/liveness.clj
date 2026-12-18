@@ -401,7 +401,7 @@
   (atom nil))
 
 (defn- graph-of [spec-ns x depth fs]
-  (let [k [spec-ns x depth fs]
+  (let [k [spec-ns (ss/exact-key x) depth fs]
         cache (or (scope/cache ::last-graph nil) last-graph)
         [k' g] @cache]
     (if (= k k')
@@ -421,7 +421,8 @@
   "The verdict on spec-ns's property nm from input x (violation), or {:verdict :open
   :why ..}; fs steps run as other fns, as a law over runs hands them."
   [spec-ns nm x depth fs]
-  (let [k [spec-ns (str nm) x depth fs]]
+  ;; x keyed by exact-key: a start holding a NaN is met again, a vector not taken for a list
+  (let [k [spec-ns (str nm) (ss/exact-key x) depth fs]]
     (or (get @(verdicts) k)
         (let [e (get @registry (symbol spec-ns))
               p (property e nm)
