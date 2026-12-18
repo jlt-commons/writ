@@ -190,6 +190,9 @@
          (when (seq only-tested)
            (str "\n    proved by the kernel, though writ only tested them (" (count only-tested)
                 "; their status is still writ's): " (str/join ", " only-tested)))
+         (apply str (for [[a ls] (group-by #(get-in % [:kernel :assumes]) (filter kernel-checked? laws))
+                          :when a]
+                      (str "\n    checked assuming " a " (" (count ls) "): " (str/join ", " (map :law ls)))))
          (apply str (for [[reason c] (:not-checked summary)
                           :let [ls (keep #(when (= reason (get-in % [:kernel :reason])) (:law %)) laws)]]
                       (str "\n    not checked, " (get kernel-reasons reason (name reason)) " (" c "): "

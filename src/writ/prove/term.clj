@@ -49,11 +49,30 @@
   [_ b]
   b)
 
+(declare same)
+
+(defn- same-maps?
+  "same of two maps: as many entries, each of a's at a key of b, by lookup or, where no
+  lookup finds it, by same, with a value the same as its own."
+  [a b]
+  (and (= (count a) (count b))
+       (every? (fn [[k v]] (or (and (contains? b k) (same v (get b k)))
+                               (boolean (some (fn [[k2 v2]] (and (same k k2) (same v v2))) b))))
+               a)))
+
+(defn- same-sets?
+  "same of two sets: as many elements, each of a's in b, by lookup or by same."
+  [a b]
+  (and (= (count a) (count b))
+       (every? (fn [x] (or (contains? b x) (boolean (some #(same x %) b)))) a)))
+
 (defn same
   "Clojure's =, but with NaN the same as NaN, at any depth: so every value
   is the same as itself, which = does not promise.  Sequentials compare
-  element by element, maps by their keys and the values at them, sets as
-  = does; 1 is still not the same as 1.0."
+  element by element, maps by their keys and the values at them, sets by
+  their elements; 1 is still not the same as 1.0.  A key or element is
+  looked up first, and sought among the other's by same where no lookup
+  finds it: no lookup finds a NaN, or a key holding one."
   [a b]
   (cond
     (and (nan? a) (nan? b)) true
@@ -63,9 +82,8 @@
             (or (nil? xs) (nil? ys)) false
             (same (first xs) (first ys)) (recur (next xs) (next ys))
             :else false))
-    (and (map? a) (map? b))
-    (and (= (count a) (count b))
-         (every? (fn [[k v]] (and (contains? b k) (same v (get b k)))) a))
+    (and (map? a) (map? b)) (same-maps? a b)
+    (and (set? a) (set? b)) (same-sets? a b)
     :else (= a b)))
 
 (defn closed?

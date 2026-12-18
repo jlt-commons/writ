@@ -62,3 +62,37 @@
                    [{:a ##NaN :b 1} {:a ##NaN :b 2}] [1 1.0]]]
       (is (= {:some false} (m/evaluate-op "CljM.sameV" x y)) (pr-str x y))
       (is (= {:some false} (m/evaluate-op "CljM.sameV" y x)) (pr-str y x)))))
+
+;; ── same of one term (writ-c7d.126) ─────────────────────────────────────────────────────
+
+(def same-id-values
+  "same-values and values whose keys or elements no lookup finds: a NaN key, one inside a
+  vector, a set of a NaN; and the zeros as keys, which Jolt's maps take for one."
+  (let [nan ##NaN]
+    (into same-values
+          [{nan 1} {[nan] 1} {nan 1 :a 2} {:k {nan 1}} {0.0 1} {-0.0 1} #{[nan] 2} #{0.0} #{-0.0}
+           [(list 1 nan) {:a [nan]}] (seq [1 2])])))
+
+(defn- same-id [x y]
+  (m/evaluate (list 'Option.some (list 'CljM.V.vbool (list 'CljM.sameId (m/encode x) (m/encode y))))))
+
+(deftest one-term-is-the-same-on-jolt
+  (testing "CljM.sameId true only where writ.spec/same is"
+    (doseq [x same-id-values y same-id-values]
+      (when (= {:some true} (same-id x y))
+        (is (writ.spec/same x y) (pr-str x y)))))
+  (testing "a value with a NaN anywhere is one term with a copy of itself"
+    (doseq [x same-id-values]
+      (is (= {:some true} (same-id x x)) (pr-str x))))
+  (testing "CljM.sameS, writ.spec/same's model, answers as it does"
+    (doseq [x same-id-values y same-id-values]
+      (is (m/agree? (m/evaluate-op "CljM.sameS" x y) #(writ.spec/same x y)) (pr-str x y)))))
+
+(deftest a-seq-of-unknown-order-is-no-one-term
+  ;; two seqs of one set's elements are one encoding, a vlseq of unknown order, in any two
+  ;; orders; an infinite seq never finishes comparing
+  (let [u '(CljM.V.vlseq false (CljM.V.vcons (CljM.V.vlong 1) (CljM.V.vcons (CljM.V.vlong 2) CljM.V.vnil)))]
+    (is (= {:some false} (m/evaluate (list 'Option.some (list 'CljM.V.vbool (list 'CljM.sameId u u))))))
+    (is (= {:some false} (m/evaluate (list 'Option.some (list 'CljM.V.vbool (list 'CljM.plain u))))))
+    (is (= {:some false} (m/evaluate (list 'Option.some (list 'CljM.V.vbool (list 'CljM.plain '(CljM.V.vrep (CljM.V.vlong 1))))))))
+    (is (nil? (m/evaluate (list 'CljM.sameS u u))) "no claim: CljM.sameV makes none")))

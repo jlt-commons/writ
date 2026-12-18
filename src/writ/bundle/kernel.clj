@@ -161,7 +161,11 @@
 
 (defn verify
   "Check a bundle's :kernel section on top of Init. {:ok true :kernel-checked [law …]} or
-  {:ok false :error k :detail d}. laws is the set of the bundle's law names."
+  {:ok false :error k :detail d}. laws is the set of the bundle's law names. A law whose
+  entry says what its check assumed (:assumes, a string: writ.lean.clj-model.laws checks a
+  law over an open record's other entries taken plain) is in :kernel-assumes {law text}: its
+  model states the assumption as a hypothesis, which, like the rest of the model, this does
+  not check against the law."
   [{:keys [export laws]} bundle-laws]
   (cond
     (not (and (string? export) (vector? laws) (every? #(and (map? %) (symbol? (:law %))
@@ -182,4 +186,7 @@
         (or (some (fn [{:keys [law theorems]}]
                     (some #(check-theorem (:env admitted) (:declared admitted) law %) theorems))
                   laws)
-            {:ok true :kernel-checked (mapv :law laws)})))))
+            (cond-> {:ok true :kernel-checked (mapv :law laws)}
+              (some :assumes laws) (assoc :kernel-assumes (into {} (keep (fn [{:keys [law assumes]}]
+                                                                           (when (string? assumes) [law assumes])))
+                                                                     laws))))))))
