@@ -50,8 +50,8 @@
       :l17-non-critical {:post nxt :out :nop})))
 
 (defn- init
-  "quint's `init`, written out for the two processes: the kernel models no map computed by
-  for or zipmap over a range (writ-c7d.43), which bakery-wide's init still is."
+  "quint's `init`, written out for the two processes (bakery-wide computes it by for and
+  zipmap over a range, which the kernel models too: writ-c7d.43)."
   [_]
   [:ready {:system {1 {:id 1 :max 0 :pc [:l11 1 :none]} 2 {:id 2 :max 0 :pc [:l11 1 :none]}}
            :flag {1 0 2 0}

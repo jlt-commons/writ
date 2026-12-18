@@ -1,6 +1,9 @@
 (ns writ.lean.clj-model.comprehension
-  "`for` for the kernel model (writ.lean.clj-model.translate), rewritten before expansion
-   into the map/filter/mapcat calls of the same lazy seq: a group's element runs its
+  "Source rewrites of the kernel model's translator (writ.lean.clj-model.translate), each to
+   forms the model covers that compute the same value.
+
+   `for` is rewritten before expansion into the map/filter/mapcat calls of the same lazy
+   seq: a group's element runs its
    modifiers in source order (:let binds, :when skips it), the innermost group yields its
    body's value, an outer group concatenates the inner group's seq for each element, as
    Jolt's expansion does (its innermost group with no modifiers is that map call itself).
@@ -42,3 +45,27 @@
               (list 'clojure.core/mapcat (list 'clojure.core/fn [pat] (for-chain mods inner)) coll))
             (for-inner (peek gs) (nth form 2))
             (rseq (pop gs)))))
+
+(defn rewrite-into
+  "`(into to xform from)` with a map/filter/remove/keep transducer (or a comp of them) →
+   `(into to (… from))`: the strict model computes the same collection. `core-name` gives the
+   clojure.core name a head resolves to."
+  [[head to xf from :as form] core-name refuse!]
+  (letfn [(as-seq [xf acc]
+            (let [h (when (seq? xf) (core-name (first xf)))]
+              (cond (and (#{'map 'filter 'remove 'keep} h) (= 2 (count xf))) (list (first xf) (second xf) acc)
+                    (= 'comp h) (reduce (fn [a x] (as-seq x a)) acc (rest xf))
+                    :else (refuse! :higher-order form "into with a transducer other than map/filter/remove/keep"))))]
+    (list head to (as-seq xf from))))
+
+(def zip-image-spec
+  "The translator's spec of `(zipmap s (map f s))`: CljM.zipImage of f and s."
+  {:hof {2 {:op "CljM.zipImage" :fns {0 1}}}})
+
+(defn zipmap-image
+  "[f s] when `(zipmap s (map f s))`'s keys and the mapped seq are one symbol s, so one
+   value whose seq both walk in the same order (CljM.zipImage); else nil."
+  [[ks vs] core-name]
+  (when (and (symbol? ks) (seq? vs) (= 3 (count vs)) (= 'map (core-name (first vs)))
+             (= ks (nth vs 2)))
+    [(second vs) ks]))

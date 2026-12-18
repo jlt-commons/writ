@@ -1175,7 +1175,12 @@ entry, and `:require` is judged on writ's status alone. What a
   `(def processes (set (range 1 (inc n))))`, was already read as its value
   (`laws/find-constant`). So bakery-wide's init (into/for and zipmap over
   `processes`) and mafia's (into/for over a vector) are modelled: their init
-  laws and their certificates' `init:ready` laws are kernel-checked.
+  laws and their certificates' `init:ready` laws are kernel-checked:
+  bakery-wide:init in about 27,000 heartbeats and its certificate's
+  init:ready in about 153,000, so bakery-wide's correctness is proved with
+  every law of its certificate kernel-checked (980 s, 53 million heartbeats
+  over all its laws, each within the 10,000,000 default); mafia's init:ready
+  laws in under 300,000 each, its two certificates kernel-checked (36 s).
   `clj-model-comprehension-test` runs each form against Jolt over vectors,
   lists, lazy seqs and hash sets (empty, a singleton, 2 to 20 elements), and
   checks the no-claim cases; `clj-model-init-forms-test` has the kernel check

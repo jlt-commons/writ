@@ -900,17 +900,6 @@
                 (if default? (tr locals (last clauses)) (throws-term))
                 (reverse pairs))))))
 
-(defn- rewrite-into
-  "`(into to xform from)` with a map/filter/remove/keep transducer (or a comp of them) →
-   `(into to (… from))`: the strict model computes the same collection."
-  [locals [head to xf from :as form]]
-  (letfn [(as-seq [xf acc]
-            (let [h (when (seq? xf) (core-name locals (first xf)))]
-              (cond (and (#{'map 'filter 'remove 'keep} h) (= 2 (count xf))) (list (first xf) (second xf) acc)
-                    (= 'comp h) (reduce (fn [a x] (as-seq x a)) acc (rest xf))
-                    :else (refuse! :higher-order form "into with a transducer other than map/filter/remove/keep"))))]
-    (list head to (as-seq xf from))))
-
 ;; ── Recursion ───────────────────────────────────────────────────────────────────────────
 ;; A group's members are arities {:params [sym …] :rest sym-or-nil :body form}, plus :idx (the
 ;; member tag), :fuel (a user fuel form, or nil) and :ns (the namespace its body reads in, for
@@ -1212,30 +1201,20 @@
                 (with-atom locals (first forms) (fn [a] (go (inc i) (rest forms) (conj acc {:a a}))))))]
       (go 0 args []))))
 
-(def ^:private zip-image-spec {:hof {2 {:op "CljM.zipImage" :fns {0 1}}}})
-
-(defn- zipmap-image
-  "[f s] when `(zipmap s (map f s))`'s keys and the mapped seq are one symbol s, so one
-   value whose seq both walk in the same order (CljM.zipImage); else nil."
-  [locals [ks vs]]
-  (when (and (symbol? ks) (seq? vs) (= 3 (count vs)) (= 'map (core-name locals (first vs)))
-             (= ks (nth vs 2)))
-    [(second vs) ks]))
-
 (defn- tr-core-call
   "A call of a core function (or a function outside clojure.core: resolve-call) `head`."
   [locals head args form tail?]
   (let [spec (resolve-call locals head form)]
     (cond
       (and (:into spec) (= 3 (count args)))
-      (tr locals (rewrite-into locals form))
+      (tr locals (comprehension/rewrite-into form #(core-name locals %) refuse!))
       ;; (= x x) of one local: one object, which = finds equal to itself (CljM.eqSelf)
       (and (= "CljM.eq" (:chain spec)) (= 2 (count args)) (symbol? (first args))
            (= (first args) (second args)) (contains? locals (first args)))
       (with-atom locals (first args) (fn [a] (cond-> (op-app "CljM.eqSelf" [a]) (:negate spec) negated)))
       :else
-      (let [img (when (= "CljM.zipmap" (get-in spec [:fixed 2])) (zipmap-image locals args))]
-        (spec-call locals head (if img zip-image-spec spec) (or img args) tail?)))))
+      (let [img (when (= "CljM.zipmap" (get-in spec [:fixed 2])) (comprehension/zipmap-image args #(core-name locals %)))]
+        (spec-call locals head (if img comprehension/zip-image-spec spec) (or img args) tail?)))))
 
 (defn- tr-call
   "A call whose head is a symbol no special form claims: a macro is expanded, a call of a
