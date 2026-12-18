@@ -1,6 +1,7 @@
 (ns writ.families-test
   "Law families (lawful, inverse) and declared failures (fails)."
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.edn]
+            [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]))
 
 (defn- law-result [report nm]
@@ -59,6 +60,28 @@
          (-> (filter #(= 'lens:get-name:set-name:put-put (:name %))
                      (:laws (get @spec/registry 'writ.spec-demo.family-nan-spec)))
              first :prop (nth 2) first))))
+
+(deftest a-lens-over-an-open-record-is-kernel-checked
+  ;; writ-c7d.126: get-put and put-put compare a record with one built from it, its other
+  ;; entries with themselves: checked, the other entries taken plain (no seq of unknown order
+  ;; nor infinite seq), and the check says so
+  (doseq [sn '[writ.spec-demo.family-nan-spec writ.spec-demo.algebra-spec]]
+    (let [r (spec/check sn {:seed 42 :adequacy false :cache false :kernel true})
+          k #(:kernel (law-result r %))]
+      (doseq [n '[lens:get-name:set-name:get-put lens:get-name:set-name:put-put]]
+        (is (= :kernel-checked (:status (k n))) (str sn " " n " " (pr-str (k n))))
+        (is (string? (:assumes (k n))) (str n)))
+      (is (= :kernel-checked (:status (k 'lens:get-name:set-name:put-get))))
+      (is (nil? (:assumes (k 'lens:get-name:set-name:put-get))) "put-get reads only the named key")
+      (is (re-find #"checked assuming an open record's other entries hold no seq of unknown order and no infinite seq \(2\)"
+                   (:message r))
+          (:message r))))
+  (testing "the bundle's kernel evidence says so too, and its check again"
+    (let [r (spec/check 'writ.spec-demo.family-nan-spec {:seed 42 :adequacy false :cache false :kernel true})
+          ev (clojure.edn/read-string (:writ.spec/kernel-evidence r))
+          k ((requiring-resolve 'writ.bundle.kernel/verify) ev (set (map :law (:laws ev))))]
+      (is (:ok k))
+      (is (= '#{lens:get-name:set-name:get-put lens:get-name:set-name:put-put} (set (keys (:kernel-assumes k))))))))
 
 (deftest a-false-family-law-still-fails-with-same
   (let [r (spec/check 'writ.spec-demo.family-nan-broken-spec {:seed 42 :adequacy false})]
