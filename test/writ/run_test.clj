@@ -130,6 +130,14 @@
     (is (= [:fin [:a :b]] (run/run (target-of s) nil 1)))
     (is (= [:half [:a :b]] (run/run (target-of s) nil -1)))))
 
+(deftest a-step-with-no-fn-is-named
+  ;; the target defines no `start`: the run said only that nil is no Future
+  (let [s (load-spec '[(defn done [v] [:ok v])]
+                     '(spec T {:in {:x Int} :out {:fin Any}})
+                     '(graph start {:ok done} done {:ok :fin}))]
+    (is (thrown-with-msg? Exception #"step `start` of writ.run-test.t\d+ has no fn: writ.run-test.t\d+ defines no `start`"
+          (run/run (target-of s) nil 1)))))
+
 (def held
   "A gate the slow step of a race waits at until the run is over, so the fast one wins
   however the threads are scheduled; the wait gives up rather than hang."

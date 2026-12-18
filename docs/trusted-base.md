@@ -115,6 +115,9 @@ The manifest covers these parts of an end-to-end code claim:
   entered with, so its laws and those after it over the vars are composed
   only where its own code updates none (`behaviour-vars/own-updates`). A
   missed update there would compose a law over vars the run does not have.
+  `behaviour-run/step-fn` fails by name on a step the target defines no fn
+  for (it dereffed nil, and the run said only that nil is no Future); it
+  changes no step that runs.
   `returns/unscheduled` keeps the deref of a var holding state: reading it
   away (as for a future) made a law compare the atom, not its value.
   A spec's environment is read by `writ.spec.env-graph` (the events at each
