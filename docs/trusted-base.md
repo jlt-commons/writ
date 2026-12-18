@@ -1156,6 +1156,30 @@ entry, and `:require` is judged on writ's status alone. What a
   seqs it is modelled, of a set and `(repeat x)` (`CljM.V.vrep`, the infinite
   lazy seq, read only by `take` and `zipmap`) every key gets x whatever the
   order, and a set with any other vals is `none`.
+- **for, mapcat, zipmap of a seq and its image (writ-c7d.43, writ-c7d.56):**
+  `for` is rewritten before expansion into the `map`, `filter` and `mapcat`
+  calls of the same lazy seq (`translate/rewrite-for`): an element runs its
+  modifiers in source order (`:let` binds, `:when` skips it), the innermost
+  group yields the body, an outer group concatenates the inner group's seq for
+  each element, as Jolt's `for` does (its innermost group with no modifiers
+  expands to that `map` call). `:while` is refused. `(mapcat f c)` is Jolt's
+  `(apply concat (map f c))` (`CljM.mapcat`), its order known when c's and
+  every result's are. `(zipmap s (map f s))`, s one symbol, is
+  `CljM.zipImage`: the seqs zipmap and map walk are of one value, so in one
+  order, and each key meets its own image whatever that order is. Where Jolt's
+  result depends on that order the model makes no claim: of an unordered s
+  with two equal keys (`[1]` and `(1)`), which key the map keeps and which
+  value comes last would be the order's choice, so it is `none`. The same held
+  for `(zipmap s (repeat x))`, which claimed a map from an unordered s with
+  equal keys; it is `none` now too (`CljM.zipKeys`). A def computed by code,
+  `(def processes (set (range 1 (inc n))))`, was already read as its value
+  (`laws/find-constant`). So bakery-wide's init (into/for and zipmap over
+  `processes`) and mafia's (into/for over a vector) are modelled: their init
+  laws and their certificates' `init:ready` laws are kernel-checked.
+  `clj-model-comprehension-test` runs each form against Jolt over vectors,
+  lists, lazy seqs and hash sets (empty, a singleton, 2 to 20 elements), and
+  checks the no-claim cases; `clj-model-init-forms-test` has the kernel check
+  true laws about these forms and refuse false ones.
 - **Records are open:** writ reads a record type `{:k T …}` as open (README,
   Records): a map with keys the record does not name conforms to it, and so
   does one whose keys come in any order. A law's theorem covers every such
