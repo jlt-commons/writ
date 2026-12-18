@@ -1134,8 +1134,12 @@
 (defn context
   "A fresh normalising context.  defs: name -> {:params :body :recursive?};
   types: variable -> type; tenv: data declarations."
-  [{:keys [defs types tenv facts ih fuel lemmas lemmas-used recognizers burned unfolded asked trusted-rets trusted-used]}]
+  [{:keys [defs types tenv facts ih fuel lemmas lemmas-used recognizers burned unfolded asked trusted-rets trusted-used
+           generalized?]}]
   {:defs (or defs {}) :types (or types {}) :tenv (or tenv {})
+   ;; a generalised goal's variable stands for a call at each place it is,
+   ;; each an object of its own: no variable is taken to be one object
+   :generalized? (boolean generalized?)
    :trusted-rets (or trusted-rets {}) :trusted-used trusted-used
    :recognizers (or recognizers {})
    :facts (or facts {}) :ih (or ih []) :lemmas (or lemmas [])

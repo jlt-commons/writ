@@ -11,8 +11,8 @@
                                                scale-ite seq-append seq-count seq-elem seq-first seq-last seq-nth
                                                seq-of seq-rest sequential-value? through-defs
                                                throws! truth union-of unknown! unknown-value
-                                               view-of view-step range-view note-compare!]]
-            [writ.prove.symbolic.coll :refer [amap-lookup apply-fn clj-set core-get equal exists! finite-set
+                                               view-of view-step range-view note-compare! self-equal? *same*]]
+            [writ.prove.symbolic.coll :refer [amap-lookup apply-fn as-= clj-set core-get equal exists! finite-set with-same
                                               for-all! image map-assoc map-without member-of
                                               mlookup ordered run-steps same-key some-in!
                                               view-agg view-count]]))
@@ -127,13 +127,23 @@
   (if (= 1 (count args))
     {:bool true}
     {:bool (reduce conj-f true
-                   ;; the same symbolic value is equal to itself: no
-                   ;; need to split it into its alternatives
-                   (map (fn [x y] (if (= x y) true (truth (lift2 st (fn [p q]
+                   ;; the same symbolic value is equal to itself, when
+                   ;; it is = to itself: no need to split it into its
+                   ;; alternatives
+                   (map (fn [x y] (if (and (= x y) (self-equal? x)) true (truth (lift2 st (fn [p q]
                                                                        (when (and (contains? p :int) (contains? q :int))
                                                                          (note-compare! st (int-of p) (int-of q)))
                                                                        {:bool (equal st p q)}) x y))))
                         args (rest args)))}))
+
+(defn- core-same
+  "writ.spec/same: = with a NaN the same as itself.  The values here hold
+  no NaN of their own (a ! type gives up), so it is = but that a record's
+  other entries, copied into a new map, are the same as themselves."
+  [st f args]
+  (if (= 2 (count args))
+    (binding [*same* true] (core-equals st f args))
+    (give-up! "same of other than two values")))
 
 (defn- core-not [_ _ [a]] {:bool [:not (truth a)]})
 
@@ -176,7 +186,7 @@
                      (cond (:set x) {:set (assoc (:set x) :distinct true)}
                            (as-view x)
                            (let [v (as-view x)]
-                             {:set {:mem (fn [y] (exists! st v {:fn (fn [[e]] {:bool (equal st e y)})}))
+                             {:set {:mem (fn [y] (as-= #(exists! st v {:fn (fn [[e]] {:bool (equal st e y)})})))
                                     :distinct true}})
                            :else (finite-set st (map (fn [e] [true e]) (seq-of x)) true))))
         a))
@@ -193,14 +203,14 @@
 (defn- set-conj
   "Set s with x in it."
   [st s x]
-  {:set (cond-> (assoc s :mem (fn [e] [:or ((:mem s) e) (truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x))]))
+  {:set (cond-> (assoc s :mem (fn [e] [:or ((:mem s) e) (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))]))
           (:elems s) (update :elems conj [true x])
           true (update :elem #(or % x)))})
 
 (defn- set-disj
   "Set s without x."
   [st s x]
-  (let [differs (fn [e] [:not (truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x))])]
+  (let [differs (fn [e] [:not (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))])]
     {:set (cond-> (assoc s :mem (fn [e] [:and ((:mem s) e) (differs e)]))
             (:elems s) (update :elems (fn [es] (mapv (fn [[g e]] [(conj-f g (differs e)) e]) es))))}))
 
@@ -517,10 +527,10 @@
           y {:seqv {:base b :off 0 :len n :sfx [] :kind :vector :et (:et (:seqv x))}}]
       (swap! st update :prefixes (fnil conj [])
              {:base b
-              :fact (fn [j] [:=> [:and [:<= 0 j] [:< j n]]
+              :fact (with-same (fn [j] [:=> [:and [:<= 0 j] [:< j n]]
                              (truth (lift2 st (fn [p q] {:bool (equal st p q)})
                                            (seq-elem st y j)
-                                           (merge-values st (define! st :bool [:= j k]) v (second (seq-nth st x j)))))])})
+                                           (merge-values st (define! st :bool [:= j k]) v (second (seq-nth st x j)))))]))})
       (record-throw! st [:not [:and [:<= 0 k] [:<= k n]]])
       (merge-values st (define! st :bool [:and [:<= 0 k] [:< k n]]) y
                     (merge-values st (define! st :bool [:= k n]) (seq-append x [v]) :bottom)))))
@@ -1029,4 +1039,5 @@
    'distinct core-distinct, 'sort-by core-sort-by, 'some core-some, 'every? core-every?,
    'get core-get, 'first core-first, 'rest core-rest, 'seq core-seq, 'empty? core-empty?,
    'count core-count, 'cons core-cons, 'concat core-concat, 'nth core-nth, 'last core-last,
-   'peek core-peek, 'subvec core-subvec, 'writ.prove.term/closed? core-closed?})
+   'peek core-peek, 'subvec core-subvec, 'writ.prove.term/closed? core-closed?,
+   'writ.prove.term/same core-same})
