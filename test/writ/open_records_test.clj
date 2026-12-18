@@ -326,17 +326,25 @@
       (is (contains? kws :refunded))
       (is (not-any? kws [:keys :as :else]) (pr-str kws)))))
 
-(deftest a-law-that-searches-runs-draws-no-other-keys
+(deftest a-law-that-searches-runs-draws-few-other-keys
   ;; each start a search is made from costs a search: lock-few's deadlock law went from one
   ;; search to its budget's worth per trial, and a CI shard past its hour
   (is (true? (#'writ.spec.laws/searches? '(writ.spec.behaviour-run/no-deadlock? "s" in 50 nil))))
   (is (false? (#'writ.spec.laws/searches? '(= (dissoc (nth out 1) :drawer) (dissoc in :drawer)))))
-  (testing "but small integers under other-key, as before, so a search still meets a record's other keys"
-    (let [ms (gen/sample (binding [wgen/*other-keys* :plain] (wgen/type->gen '{:a Int} {})) 3000)
-          os (keep #(get % wgen/other-key) ms)]
-      (is (every? #(= #{:a} (disj (set (keys %)) wgen/other-key)) ms))
-      (is (< 200 (count os) 1000))
-      (is (every? int? os))))
+  (testing "but a few other keys, fixed by the law's seed, of every kind, a NaN among them (writ-c7d.125)"
+    (let [pool (wgen/search-pool 42)
+          ms (gen/sample (binding [wgen/*other-keys* pool] (wgen/type->gen '{:a Int} {})) 3000)
+          others (map #(dissoc % :a) ms)]
+      (is (= pool (wgen/search-pool 42)) "the same for the same seed")
+      (is (not= pool (wgen/search-pool 43)))
+      (is (<= 5 (count pool) 5))
+      (is (every? #(int? (:a %)) ms))
+      (is (< 200 (count (filter seq others)) 1000))
+      (is (<= (count (distinct (map pr-str (filter seq others)))) (count pool)) "few distinct other keys")
+      (is (some #(nan? (get % wgen/other-key)) ms) "a NaN")
+      (is (some (fn [sd] (some (fn [e] (some (comp coll? second) e)) (wgen/search-pool sd))) (range 20))
+          "a collection, for some seed")
+      (is (not-any? #(holds? fn? %) others))))
   (testing "action-concurrent-transitions' halt reads every machine, so one more is a deadlock"
     (let [r (spec/check 'writ.spec-demo.action-concurrent-transitions-spec {:seed 42 :adequacy false :cache false})
           l (first (filter #(= 'action-props#deadlock (:law %)) (:laws r)))]

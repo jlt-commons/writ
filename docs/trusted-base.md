@@ -1205,11 +1205,17 @@ entry, and `:require` is judged on writ's status alone. What a
   refinement's value, a record-type's included, and the records inside it,
   and the records a drawn fn returns. A law that searches or samples the
   runs from its values (`no-deadlock?`, `env-takes?`, `pattern-holds?`,
-  `holds-from?`, `holds-on-runs?`) draws only a small integer under
-  `:writ.spec/other`, in about one record in six, as before: each
+  `holds-from?`, `holds-on-runs?`) draws its other keys, in about one
+  record in six, from a pool of five fixed by the law's seed and name
+  (`writ.spec.gen/search-pool`): `:writ.spec/other` holding 0, holding a
+  NaN, and three draws of any key holding any value, as above. Each
   distinct start costs a search of its own, up to its budget where the
   states never end, and the wide draws took a quint state's deadlock law
-  from one search to a budget per trial. Drawing none would lose
+  from one search to a budget per trial; the pool keeps the distinct
+  starts as few as the small integers it replaced did (writ-c7d.125:
+  before, a NaN or a nested value never reached a search). A cache of
+  searches by start with its other keys left out would lose soundness, a
+  search's verdict may read them. Drawing none would lose
   action-concurrent-transitions' deadlock, which a fourth machine makes
   (its halt reads every machine). The
   key is most often `:writ.spec/other`, else a keyword, a string or an
