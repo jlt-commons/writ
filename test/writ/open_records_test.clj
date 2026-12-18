@@ -25,6 +25,7 @@
             writ.spec-demo.bin-search-spec
             writ.spec-demo.drawer-spec
             writ.spec-demo.points
+            writ.spec-demo.family-nan-broken
             writ.spec-demo.kernel-laws
             writ.spec-demo.open-records-spec
             writ.spec-demo.points-open-spec))
@@ -211,15 +212,23 @@
           r (kl/check-law 'writ.spec-demo.drawer-spec 'drawer:take-cash:paid:changes by-= {} {})]
       (is (= :open-record (:reason r))))))
 
-(deftest same-where-a-law-asserts-it-is-checked-as-=
-  ;; writ-c7d.102: a frame compares with writ.spec/same, which the model does not have; where
-  ;; the law asserts it, = implies it, so proving the law with = proves it
+(deftest same-is-checked-by-the-model's-same
+  ;; writ-c7d.112: writ.spec/same is the model's CljM.sameV, = with a NaN the same as a NaN
   (is (= :checked (kernel 'same-literal '(forall [x Int] (writ.spec/same {:a x} (assoc {:a 0} :a x))))))
   (is (= :checked (kernel 'same-in-if '(forall [x Int] (if (pos? x) (writ.spec/same [x] [x]) true)))))
-  (testing "but not where it is denied or tested: there = is no stronger"
-    (is (= :not-checked (kernel 'same-denied '(forall [x Int] (not (writ.spec/same [x] [(inc x)]))))))
-    (is (= :not-checked (kernel 'same-tested '(forall [x Int] (if (writ.spec/same [x] [x]) true false))))))
-  (testing "and = of an open record holding a NaN is still false, so not checked"
+  (testing "where it is denied or tested, the model's same (CljM.sameV, writ-c7d.112) checks it"
+    (is (= :checked (kernel 'same-denied '(forall [x Int] (not (writ.spec/same [x] [(inc x)]))))))
+    (is (= :checked (kernel 'same-tested '(forall [x Int] (if (writ.spec/same [x] [x]) true false)))))
+    (is (= :checked (kernel 'same-double '(forall [x Double!] (writ.spec/same [x] [x]))))))
+  (testing "and a false law with same is not checked"
+    (is (= :not-checked (kernel 'same-denied-false '(forall [x Int] (not (writ.spec/same [x] [x]))))))
+    (is (= :not-checked (kernel 'same-false '(forall [x Int] (writ.spec/same [x] [(inc x)])))))
+    (is (= :not-checked (kernel 'same-double-false '(forall [x Double!] (writ.spec/same [x] [1.0])))))
+    (is (= :not-checked (kernel 'same-scrubbed-false
+                                '(forall [x Double!] (writ.spec/same x (writ.spec-demo.family-nan-broken/unbox
+                                                                        (writ.spec-demo.family-nan-broken/box-scrubbed x)))))))
+    (is (= :not-checked (kernel 'same-assoc-false '(forall [m {:a Int}, x Int] (writ.spec/same (assoc m :c x) m))))))
+  (testing "an open record's other entries the split does not compare yet (writ-c7d.126)"
     (is (= :not-checked (kernel 'same-open '(forall [m {:a Int}, x Int] (writ.spec/same (dissoc (assoc m :c x) :c) (dissoc m :c))))))))
 
 (deftest a-closed-record-is-read-closed

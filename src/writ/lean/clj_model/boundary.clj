@@ -310,6 +310,14 @@
        (when-not (installed-const? "CljM.encAny")
          (m/eval-forms! value-poly-forms))))))
 
+(defn float-codec
+  "The codec of a Float, CljM.encFloat installed (with the other polymorphic codecs) on first
+  use: a law over a Double alone names it with no compound codec to install it first. Not
+  in every session's base: there it makes each law that fails to check seconds slower."
+  []
+  (install-poly!)
+  {:enc "CljM.encFloat"})
+
 (defn- prod-type [tys] (reduce (fn [acc t] (list 'Prod t acc)) (reverse tys)))
 
 (defn- prod-parts

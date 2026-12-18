@@ -86,7 +86,7 @@
    own constructor lemmas compute them once the arguments are constructors. Throw mode's
    `CljM.R.bind` likewise: unfolded on a call it cannot compute (a traversal of an unknown
    chain) it is its matcher, which no lemma matches; folded, `CljM.R.bind.ctor_*` compute it."
-  #{"CljM.keq" "CljM.eq" "CljM.neq" "CljM.R.bind"})
+  #{"CljM.keq" "CljM.eq" "CljM.neq" "CljM.sameV" "CljM.R.bind"})
 
 (defn- delta-allow-set
   "The names the light evaluation may unfold: model matches, aliases and their matchers."

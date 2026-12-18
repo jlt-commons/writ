@@ -121,15 +121,16 @@
 
 (defn same-form
   "The test that the step from value `in` at position from to value x' at to leaves the
-  view :keep v as it was (with no view, the whole state: position, value and, with
+  view :keep v the same (writ.spec/same) (with no view, the whole state: position, value and, with
   vars, pre and post the forms of their maps before and after it, the vars)."
   ([keep from to x'] (same-form keep from to x' nil nil))
   ([keep from to x' pre post]
+   ;; compared with writ.spec/same: a view that holds a NaN as it was is kept (writ-c7d.120)
    (cond (nil? keep) (cond (not= from to) false
-                           pre (list 'and (list '= 'in x') (list '= pre post))
-                           :else (list '= 'in x'))
-         (vector? keep) (conj-form (for [k keep] (list '= (list 'get 'in k) (list 'get x' k))))
-         :else (list '= (bh/apply-pred keep ['in pre] 1) (bh/apply-pred keep [x' post] 1)))))
+                           pre (list 'and (list 'writ.spec/same 'in x') (list 'writ.spec/same pre post))
+                           :else (list 'writ.spec/same 'in x'))
+         (vector? keep) (conj-form (for [k keep] (list 'writ.spec/same (list 'get 'in k) (list 'get x' k))))
+         :else (list 'writ.spec/same (bh/apply-pred keep ['in pre] 1) (bh/apply-pred keep [x' post] 1)))))
 
 (defn focused
   "Form f of a step from `in` at position from to x' at to, where from or to is a fork's

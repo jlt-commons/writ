@@ -28,7 +28,8 @@
   Pure: the forms, and what [A]_v says of one step of a state graph
   (writ.spec.liveness/state-graph); writ.spec.liveness searches, writ.spec.action-proof
   proves."
-  (:require [writ.spec.lasso :as ls]))
+  (:require [writ.prove.term :as pterm]
+            [writ.spec.lasso :as ls]))
 
 (def kinds
   "The kinds of formula an action property parses to."
@@ -141,7 +142,8 @@
             (fn [u w] (f (value-of u) (value-of w))))
         view (view-fn keep pred-fn)]
     (fn [u w]
-      (boolean (try (or (= (view u) (view w)) (a u w))
+      ;; the view kept is a stutter: the same view, a NaN the same as itself (writ-c7d.120)
+      (boolean (try (or (pterm/same (view u) (view w)) (a u w))
                     (catch Throwable _ false))))))
 
 (defn bad-step

@@ -30,6 +30,7 @@
             [writ.spec-demo.kernel-throws]
             [writ.spec-demo.kernel-unreadable]
             [writ.spec-demo.ewd840-open]
+            [writ.spec-demo.family-nan-spec]
             [writ.spec-demo.ref]))
 
 (use-fixtures :once core-support/isolated-session)
@@ -126,6 +127,24 @@
     (let [r (check law prop tenv)]
       (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r)))
       (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
+
+(deftest a-law-over-doubles-alone-finds-its-codec
+  ;; CljM.encFloat is one of the codecs installed on first use of a compound type: a session's
+  ;; first law over a Double alone used to fail with "Unknown constant: CljM.encFloat"
+  (kl/ensure-session!)
+  (let [saved @state/lean-env]
+    (try
+      (reset! state/lean-env @@#'kl/base-env)
+      (is (= :checked (:kernel (kl/check-law K 'a-double-alone '(forall [d Double] (number? d)) {} budget))))
+      (finally (reset! state/lean-env saved)))))
+
+(deftest family-laws-stated-with-same-are-kernel-checked
+  ;; writ-c7d.112: the model's same (CljM.sameV) takes a NaN to be itself, so a family law
+  ;; over a Double!, compared with same, is kernel-checked
+  (let [r (spec/check 'writ.spec-demo.family-nan-spec {:seed 42 :adequacy false :cache false :kernel {}})]
+    (doseq [n '[semigroup:pick:associative idempotent:keep-it inverse:unbox:box]
+            :let [l (first (filter #(= n (:law %)) (:laws r)))]]
+      (is (= :kernel-checked (get-in l [:kernel :status])) (str n " " (pr-str (:kernel l)))))))
 
 (deftest a-law-that-does-not-hold-is-not-checked
   (let [r (check 'wrong (list 'forall '[a Nat] (list '= (list (f 'add) 'a 1) 'a)))]
@@ -247,7 +266,7 @@
         (finally (kl/forget-sources!))))))
 
 (deftest a-fn-with-no-source-is-refused-not-assumed
-  (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/same x) x)))]
+  (let [r (check 'opaque '(forall [x Nat] (= (writ.spec/closed? x #{}) x)))]
     (is (= :not-checked (:kernel r)))
     (is (= :unsupported-form (:reason r)))))
 

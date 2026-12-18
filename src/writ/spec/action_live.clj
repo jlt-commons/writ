@@ -16,7 +16,8 @@
   a ⟨A⟩_v step, which is writ.spec.action's search for a ◇□[B]_v premise with B the
   steps that are no ⟨A⟩_v step and no state to avoid.  Its proof by a rank is
   writ.spec.action-live-rank's."
-  (:require [writ.spec.action :as action]))
+  (:require [writ.prove.term :as pterm]
+            [writ.spec.action :as action]))
 
 (defn- form? [x h n] (and (seq? x) (= h (first x)) (= n (count x))))
 
@@ -61,7 +62,7 @@
   (let [a (pred-fn act)
         view (action/view-fn keep pred-fn)]
     (fn [u w]
-      (boolean (try (and (not= (view u) (view w)) (a (action/value-of u) (action/value-of w)))
+      (boolean (try (and (not (pterm/same (view u) (view w))) (a (action/value-of u) (action/value-of w)))
                     (catch Throwable _ false))))))
 
 (defn violation
