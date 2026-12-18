@@ -1245,7 +1245,16 @@
   (atom nil))
 
 (defonce ^:private base-env
-  ;; model-env with the lemmas of the model's ops the checks so far needed (proof/*shared*)
+  ;; model-env as built: where every check's session starts. Fixed once built, so no check
+  ;; starts from what an earlier one added
+  (atom nil))
+
+(defonce ^:private lemma-env
+  ;; model-env with the lemmas of the model's ops the checks so far needed (proof/*shared*):
+  ;; made once, and taken from here into a check's own env only for the ops it uses. No
+  ;; session starts from it: a check that did would carry every lemma any earlier check made
+  ;; in its simp set, and its heartbeats, so its verdict at the budget's edge, would depend
+  ;; on what ran before it (writ-c7d.133)
   (atom nil))
 
 (defn- build-session!
@@ -1265,6 +1274,7 @@
                  (proof/install-library!))
                @state/lean-env)))]
     (reset! model-env e)
+    (reset! lemma-env e)
     (reset! base-env e)))
 
 (defn- model-session? [e] (boolean (and e (env/lookup e (name/from-string "CljM.decSym")))))
@@ -1487,14 +1497,15 @@
   ;; one check at a time, each in a session of its own that starts from the base, Init with
   ;; the model and codecs installed, and is dropped after it: no model, callee or install an
   ;; earlier check made, nor the names it took, can change this one's outcome or evidence, and
-  ;; the process's session, where other builds commit meanwhile, is not touched.  The base keeps only what depends
-  ;; on the model alone, the lemmas of its ops (proof/*shared*), made off the clock the
-  ;; first time a check needs them: the same whichever check made them.
+  ;; the process's session, where other builds commit meanwhile, is not touched.  The lemmas of
+  ;; the model's ops depend on the model alone: they are made off the clock the first time a
+  ;; check needs them, kept in lemma-env (proof/*shared*), and copied from there into a check's
+  ;; env for the ops it uses, the same whichever check made them.  The base stays as built.
   (locking base-env
     (when-not @base-env (in-own-session nil build-session!))
     (in-own-session @base-env
                     #(binding [*names* (atom 0)
-                               proof/*shared* base-env]
+                               proof/*shared* lemma-env]
                        (check-laws* spec-ns results tenv opts)))))
 
 (defn- coverage*

@@ -1549,7 +1549,13 @@ entry, and `:require` is judged on writ's status alone. What a
   A law's declarations commit to the session only when it is checked
   (`writ.lean.core/atomically`), so a stopped check leaves none, and a build
   another thread commits meanwhile is kept; a check of a spec's laws runs in a
-  session of its own, started from the base and dropped after it. A law's
+  session of its own, started from the base and dropped after it. The base
+  stays as built (writ-c7d.133): the lemmas of the model's ops are made once in
+  a store of their own (`lemma-env`, `proof/*shared*`) and copied, checked again
+  by the kernel, into a check's env for the ops it uses. Before, the store was
+  the base, so each check started with every lemma any earlier check had made
+  in its simp set: in a process that checked a few hundred specs, tollgate took
+  383s instead of 11s, and a law's heartbeats depended on what ran before it. A law's
   `:heartbeats` are those it spent, `:ms` its wall time and `:charged-ms` the
   part of that charged to the safety stop, without work off the clock. A spec's
   composition (the systems of `writ.lean.reachable`, `.temporal`, `.action` and
