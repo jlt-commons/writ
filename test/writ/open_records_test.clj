@@ -13,6 +13,7 @@
             [writ.lean.core-support :as core-support]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-run :as brun]
             [writ.spec.fit :as fit]
             [writ.spec.gen :as wgen]
             [writ.spec.prop :as prop]
@@ -335,21 +336,55 @@
       (is (contains? kws :refunded))
       (is (not-any? kws [:keys :as :else]) (pr-str kws)))))
 
-(deftest a-law-that-searches-runs-draws-no-other-keys
+(deftest a-law-that-searches-runs-draws-few-other-keys
   ;; each start a search is made from costs a search: lock-few's deadlock law went from one
   ;; search to its budget's worth per trial, and a CI shard past its hour
   (is (true? (#'writ.spec.laws/searches? '(writ.spec.behaviour-run/no-deadlock? "s" in 50 nil))))
   (is (false? (#'writ.spec.laws/searches? '(= (dissoc (nth out 1) :drawer) (dissoc in :drawer)))))
-  (testing "but small integers under other-key, as before, so a search still meets a record's other keys"
-    (let [ms (gen/sample (binding [wgen/*other-keys* :plain] (wgen/type->gen '{:a Int} {})) 3000)
-          os (keep #(get % wgen/other-key) ms)]
-      (is (every? #(= #{:a} (disj (set (keys %)) wgen/other-key)) ms))
-      (is (< 200 (count os) 1000))
-      (is (every? int? os))))
+  (testing "but a few other keys, fixed by the law's seed, of every kind, a NaN among them (writ-c7d.125)"
+    (let [pool (wgen/search-pool 42)
+          ms (gen/sample (binding [wgen/*other-keys* pool] (wgen/type->gen '{:a Int} {})) 3000)
+          others (map #(dissoc % :a) ms)]
+      (is (= (pr-str pool) (pr-str (wgen/search-pool 42))) "the same for the same seed")
+      (is (not= (pr-str pool) (pr-str (wgen/search-pool 43))))
+      (is (<= 5 (count pool) 5))
+      (is (every? #(int? (:a %)) ms))
+      (is (< 200 (count (filter seq others)) 1000))
+      (is (<= (count (distinct (map pr-str (filter seq others)))) (count pool)) "few distinct other keys")
+      (is (some #(nan? (get % wgen/other-key)) ms) "a NaN")
+      (is (some (fn [sd] (some (fn [e] (some (comp coll? second) e)) (wgen/search-pool sd))) (range 20))
+          "a collection, for some seed")
+      (is (not-any? #(holds? fn? %) others))))
   (testing "action-concurrent-transitions' halt reads every machine, so one more is a deadlock"
     (let [r (spec/check 'writ.spec-demo.action-concurrent-transitions-spec {:seed 42 :adequacy false :cache false})
           l (first (filter #(= 'action-props#deadlock (:law %)) (:laws r)))]
       (is (= :failed (:status l))))))
+
+(deftest a-search-from-a-start-met-again-is-not-made-again
+  ;; writ-c7d.125: a start that holds a NaN is not = to itself, so the cache of searches by
+  ;; start never found it again, and action-credits-unguarded's deadlock law ran 4x longer
+  (let [k #'writ.spec.state-search/exact-key]
+    (testing "a start's key: a NaN the same as a NaN"
+      (is (= (k {:a [1 ##NaN]}) (k {:a [1 ##NaN]}))))
+    (testing "and what = takes for one value but code tells apart kept apart"
+      (is (not= (k [1 2]) (k '(1 2))))
+      (is (not= (k '(1 2)) (k (map identity [1 2]))))
+      (is (not= (k 0.0) (k -0.0)))
+      (is (not= (k {:a 1 :b 2}) (k (wgen/->Drawn 1 2))))
+      (is (not= (k {:a 1 :b 2}) (k {:a 1 :b 2.0})))
+      (is (= (k #{[1] {:x '(2)}}) (k #{{:x '(2)} [1]})))))
+  (testing "a search's states keyed a NaN the same as a NaN, in one pass that keeps what holds none"
+    (let [nf writ.spec.state-search/nan-free
+          v {:a [1 ##NaN] :b {:c 2} ##NaN #{##NaN 3} :d (list ##NaN)}]
+      (is (= (nf v) (nf {:a [1 ##NaN] :b {:c 2} ##NaN #{##NaN 3} :d (list ##NaN)})))
+      (is (identical? (:b v) (:b (nf v))))
+      (let [w {:b {:c 2} :e [1 #{2}] :f '(3)}] (is (identical? w (nf w)) "a value that holds none is itself"))
+      (is (= (wgen/->Drawn :writ.spec.state-search/nan 1) (nf (wgen/->Drawn ##NaN 1))))))
+  (let [s "writ.spec-demo.action-props"
+        _ (require 'writ.spec-demo.action-credits-unguarded-spec)
+        r1 (brun/env-search s {:owner {1 "a" 2 "b"} wgen/other-key ##NaN} 50 nil nil)
+        r2 (brun/env-search s {:owner {1 "a" 2 "b"} wgen/other-key ##NaN} 50 nil nil)]
+    (is (identical? r1 r2) "the second start, equal but for a NaN's identity, reuses the search")))
 
 (deftest the-tester-finds-a-nan-among-the-other-keys
   ;; the drawer's frames compared two maps with =, false on Jolt when the order holds a NaN

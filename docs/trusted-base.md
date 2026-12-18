@@ -1233,11 +1233,29 @@ entry, and `:require` is judged on writ's status alone. What a
   refinement's value, a record-type's included, and the records inside it,
   and the records a drawn fn returns. A law that searches or samples the
   runs from its values (`no-deadlock?`, `env-takes?`, `pattern-holds?`,
-  `holds-from?`, `holds-on-runs?`) draws only a small integer under
-  `:writ.spec/other`, in about one record in six, as before: each
+  `holds-from?`, `holds-on-runs?`) draws its other keys, in about one
+  record in six, from a pool of five fixed by the law's seed and name
+  (`writ.spec.gen/search-pool`): `:writ.spec/other` holding 0, holding a
+  NaN, and three draws of any key holding any value, as above. Each
   distinct start costs a search of its own, up to its budget where the
   states never end, and the wide draws took a quint state's deadlock law
-  from one search to a budget per trial. Drawing none would lose
+  from one search to a budget per trial; the pool keeps the distinct
+  starts as few as the small integers it replaced did (writ-c7d.125:
+  before, a NaN or a nested value never reached a search). A cache of
+  searches by start with its other keys left out would lose soundness, a
+  search's verdict may read them. The caches of searches by start
+  (`behaviour-run/env-search`, `liveness/search` and `graph-of`) key the
+  start by `state-search/exact-key`: a NaN the same as a NaN, so a start
+  holding one is met again (by =, never; action-credits-unguarded's
+  deadlock law went from 72 to 262 seconds before this), and a vector
+  apart from a list or a seq, a record from a map, -0.0 from 0.0, which
+  = takes for one value though a step may tell them apart, so a search
+  was reused for a start it was not made from. The dedupe of states
+  inside a search still compares by = (writ-c7d.128). `state-search/nan-free`,
+  the key of every state of a search from a start that holds a NaN, is
+  one pass that rebuilds only the parts holding one, where a walk of the
+  whole state took lock's search five times as long; it keys a state as
+  before. Drawing none would lose
   action-concurrent-transitions' deadlock, which a fourth machine makes
   (its halt reads every machine). The
   key is most often `:writ.spec/other`, else a keyword, a string or an
@@ -1317,6 +1335,35 @@ entry, and `:require` is judged on writ's status alone. What a
   a keyword the code uses only as syntax (a destructuring map's `:keys`
   or `:as`, a cond's `:else`) is no longer among the keywords a law
   draws (`code-seeds`). This only chooses which values are drawn.
+- **Any is any value:** a law's binder of type `Any` or `Any!`, and an `Any`
+  inside a collection or a record, is a parameter of `CljM.AnyV`, a
+  `CljM.V` in a type of its own (`boundary/value-poly-forms`), encoded by
+  `CljM.encAny`: `CljM.wfAny 0 v`, which keeps v but makes `vnil` of each
+  part of it that is no value (a bare chain cell, a `vrep`, a collection
+  whose items are no chain), so the model's ops answer on every encoding.
+  It is the identity on the encoding of every Clojure value
+  (`clj-model-values-test` checks writ's draws of Any and Any! and a grid
+  of NaN, the infinities, -0.0, nil, records, maps of 9 or more entries
+  and nested collections, NaN deep inside them). writ draws of `Any` any
+  data value, `writ.spec.gen/any-value`: nil, booleans, numbers, chars,
+  strings, keywords, symbols, vectors, lists, sets, maps and records at
+  any depth, no NaN (`Any!`: NaN too). Before, it drew integers, strings,
+  keywords and vectors of integers, and the codec was a union of those
+  (writ-c7d.124). The kernel's `Any` takes in a NaN as well, a stronger
+  claim, so a law over `Any` false only at a NaN is not checked: no
+  hypothesis says a value holds none, since the model's `=` makes no
+  claim of a set holding a double, so `(= x x)` is not true of every
+  NaN-free value. Neither holds a fn: `CljM.V` has none, so no encoding
+  could be one, and a fn's equality is its identity, which an encoding
+  cannot carry; writ draws none, and its prover takes `fn?` to be false
+  of a value of `Any`, so a law over `Any` says nothing of fns (README,
+  Types). The proof by reduction cases a value of `Any` by constructor,
+  and its parts again (`split/split-local`), where an open record's other
+  entries, a bare `CljM.V`, are never cased. A type predicate of the
+  model (`pred`) is false of a record where it was no claim, as on Jolt
+  (`keyword?`, `vector?` and the rest of `(->R 1)` are false; `map?`,
+  `coll?` and `record?` true), so a law that asks what kind an `Any`
+  value is meets a record and is still checked.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the

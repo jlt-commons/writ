@@ -122,7 +122,8 @@
                                            '(= (count xs) (count (map :id xs))))]
                            ['a-tree '(forall [t Tree] (keyword? (first t)))
                             {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}}]
-                           ['any '(forall [x Any] (some? x))]]]
+                           ['any '(forall [x Any] (or (nil? x) (some? x)))]
+                           ['any-kind '(forall [x Any] (=> (keyword? x) (not (map? x))))]]]
     (let [r (check law prop tenv)]
       (is (= :checked (:kernel r)) (str law " " (:reason r) " " (:detail r)))
       (is (every? #{"propext" "Quot.sound" "Classical.choice"} (:axioms r)) (str law)))))
@@ -148,7 +149,13 @@
 (deftest a-law-that-does-not-hold-is-not-checked
   (let [r (check 'wrong (list 'forall '[a Nat] (list '= (list (f 'add) 'a 1) 'a)))]
     (is (= :not-checked (:kernel r)))
-    (is (= :script-failed (:reason r)))))
+    (is (= :script-failed (:reason r))))
+  (testing "a value of Any is any value: nil, a record, a NaN (writ-c7d.124)"
+    (doseq [prop '[(forall [x Any] (some? x))
+                   (forall [x Any] (not (record? x)))
+                   (forall [x Any] (=> (number? x) (= x x)))
+                   (forall [x Any] (=> (map? x) (= x (into {} x))))]]
+      (is (= :not-checked (:kernel (check 'any-wrong prop {}))) (pr-str prop)))))
 
 (deftest a-closed-law-is-decided-by-the-kernel-alone
   (testing "a closed law that holds: one theorem, conforms, by Eq.refl"
@@ -490,7 +497,7 @@
   (let [tenv {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}}
         rs [{:law 'a-map :status :proved :prop '(forall [m (Map Keyword Int)] (map? m))}
             {:law 'a-tree :status :proved :prop '(forall [t Tree] (keyword? (first t)))}
-            {:law 'any :status :proved :prop '(forall [x Any] (some? x))}]
+            {:law 'any :status :proved :prop '(forall [x Any] (or (nil? x) (some? x)))}]
         {:keys [results evidence]} (kl/check-laws K rs tenv budget)]
     (is (every? #(= :kernel-checked (get-in % [:kernel :status])) results) (pr-str (map :kernel results)))
     (testing "the export carries the codecs' inductives and encoders, and writ.bundle.kernel

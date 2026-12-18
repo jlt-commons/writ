@@ -1915,9 +1915,13 @@ before any law runs: `status` returning `:opne` is rejected with
 :clsoed)` where the result's `:status` is `:closed` is rejected too. A
 keyword the code computes is a `Keyword`, which may be any of them.
 
+`Any` is any data value: nil, a boolean, a number, a character, a
+string, a keyword, a symbol, or a vector, list, set, map or record of
+them, at any depth. It holds no fn: a law over `Any` says nothing of
+one, and the prover takes `fn?` to be false of a value of `Any`.
 `Float`, `Double` and `Any` hold no NaN; `Float!`, `Double!` and `Any!`
 are the same with NaN among their values, and their generators produce
-it, alone and inside vectors. Clojure's `=` says NaN is not NaN, so a law
+it, alone and inside collections. Clojure's `=` says NaN is not NaN, so a law
 that compares values of a `!` type with `=` is false at a NaN, and writ
 says so when it finds one. `writ.spec/same` is `=` with NaN the same as
 NaN, at any depth: compare with it where you mean the same value.
@@ -2071,8 +2075,13 @@ order, holding any value. Generated values carry the named keys, an `(Opt
 T)` key now absent, now nil, now set, and a law's values, about one record
 in five, a key or two more: most often `:writ.spec/other`, else another
 keyword, a string or an integer, holding any value, a NaN often, nil, an
-infinity, an empty or nested collection, a record or a fn. So a law that
-counts or compares a whole record meets one with a key it did not expect.
+infinity, an empty or nested collection or a record, never a fn. So a
+law that counts or compares a whole record meets one with a key it did
+not expect. A law that searches the runs from its values (`no-deadlock?`,
+`env-takes?`, `pattern-holds?`, `holds-from?`, `holds-on-runs?`) costs a
+search per distinct start, so its records' other keys come from five
+fixed by the law's seed: `:writ.spec/other` holding 0, holding a NaN,
+and three drawn as above.
 `(= (dissoc (award m n) :points) (dissoc m :points))` is false of a member
 that holds a NaN under another key, since a NaN is not `=` to itself;
 compare with `same` (see [Types](#types)), as the law above does. `refine` names a record, as `Member`
