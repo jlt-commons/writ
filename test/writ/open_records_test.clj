@@ -24,7 +24,7 @@
             writ.spec-demo.bin-search-spec
             writ.spec-demo.drawer-spec
             writ.spec-demo.points
-            writ.spec-demo.family-nan
+            writ.spec-demo.family-nan-broken
             writ.spec-demo.kernel-laws
             writ.spec-demo.open-records-spec
             writ.spec-demo.points-open-spec))
@@ -224,8 +224,8 @@
     (is (= :not-checked (kernel 'same-false '(forall [x Int] (writ.spec/same [x] [(inc x)])))))
     (is (= :not-checked (kernel 'same-double-false '(forall [x Double!] (writ.spec/same [x] [1.0])))))
     (is (= :not-checked (kernel 'same-scrubbed-false
-                                '(forall [x Double!] (writ.spec/same x (writ.spec-demo.family-nan/unbox
-                                                                        (writ.spec-demo.family-nan/box-scrubbed x)))))))
+                                '(forall [x Double!] (writ.spec/same x (writ.spec-demo.family-nan-broken/unbox
+                                                                        (writ.spec-demo.family-nan-broken/box-scrubbed x)))))))
     (is (= :not-checked (kernel 'same-assoc-false '(forall [m {:a Int}, x Int] (writ.spec/same (assoc m :c x) m))))))
   (testing "an open record's other entries the split does not compare yet (writ-c7d.126)"
     (is (= :not-checked (kernel 'same-open '(forall [m {:a Int}, x Int] (writ.spec/same (dissoc (assoc m :c x) :c) (dissoc m :c))))))))

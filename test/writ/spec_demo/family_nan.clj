@@ -9,8 +9,4 @@
 (defn keep-it [x] x)
 
 (defn box [x] [x])
-(defn unbox [v] (if (seq v) (first v) 0.0))
-
-;; broken: setting the name appends to it, and a NaN boxes as 0.0
-(defn set-name-appending [p v] (assoc p :name (str (:name p) v)))
-(defn box-scrubbed [x] [(if (== x x) x 0.0)])
+(defn unbox [v] (nth v 0 0.0))
