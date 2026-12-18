@@ -650,15 +650,17 @@
 
 (defn- add-local
   "st with the local `id : ty` a field of a cased parameter: a Bool one split as a parameter
-  is, a `CljM.V` one an open record's other entries (`rest-ids`), or, `any?`, a part of a
-  value of Any, which the search may case (`:anys`)."
-  [st id n ty & [any?]]
+  is, a `CljM.V` one an open record's other entries (`rest-ids`), or, `any` :any, a value of
+  Any, which the search may case (`:anys`); :part, a part of one, which it does not: casing
+  every part of a value 19 ways ran a law the model does not decide past its budget."
+  [st id n ty & [any]]
   (ktc/add-local! (:tc st) id n ty)
   (cond-> (-> st
               (update :lctx red/lctx-add-local id n ty)
               (update :params conj [id n ty]))
     (= ty bool-ty) (update :bools conj id)
-    (= ty (const "CljM.V")) (update (if any? :anys :rest) conj id)))
+    (and (= ty (const "CljM.V")) (nil? any)) (update :rest conj id)
+    (and (= ty (const "CljM.V")) (= :any any)) (update :anys conj id)))
 
 (defn- caseable
   "The inductive (\"Option\", \"Prod\", \"List\", \"CljM.AnyV\", or \"CljM.V\" of a part of a
@@ -690,19 +692,19 @@
 (defn- split-local
   "`I.casesOn` on the local `x` of an Option, Prod or List type that blocks `r` (a record's
   value codec matches its Opt fields, a collection its elements), or of a value of Any
-  (`CljM.AnyV`, then the `CljM.V` in it, each of its constructors, its fields again parts of
-  a value of Any): each branch the search with x the constructor of fresh locals, as
+  (`CljM.AnyV`, then the `CljM.V` in it, each of its constructors, its fields parts of it,
+  not cased again): each branch the search with x the constructor of fresh locals, as
   split-bool does a Bool parameter, a Prod among them cased at once, and then the Prod
   locals `prods`. A Prod has one case, its parts."
   [st r [i ty h targs] x & [prods]]
   (let [id (e/fvar-id x)
         lv (e/const-levels h)
-        any? (contains? #{"CljM.AnyV" "CljM.V"} i)
+        any ({"CljM.AnyV" :any "CljM.V" :part} i)
         motive (e/lam (nm "z") ty (e/abstract1 (eq-bool r btrue) id) :default)
         body (e/abstract1 r id)
         branch (fn [ctor fields & [tail]]
                  (let [fs (mapv (fn [t] [(new-id) t]) fields)
-                       st (reduce (fn [s [fid t]] (add-local s fid (nm "y") t any?)) st fs)
+                       st (reduce (fn [s [fid t]] (add-local s fid (nm "y") t any)) st fs)
                        st (cond-> st tail (update :tails conj (first (peek fs))))
                        v (apply e/app* (const ctor lv) (concat targs (map (comp e/fvar first) fs)))
                        more (concat (keep (fn [[fid t]] (when (= "Prod" (head-name t)) (e/fvar fid))) fs) prods)]
