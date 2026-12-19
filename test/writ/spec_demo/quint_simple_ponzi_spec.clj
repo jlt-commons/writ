@@ -21,14 +21,11 @@
 (ann ponzi [{:evm {:balances Balances}
              :ponzi {:current-investor Addr :current-investment Int}} -> Any])
 
-;; quint's amount is drawn from (-10).to(balance(investor) + 10): here from -10 to the
-;; largest balance plus 10, those past the investor's own plus 10 left out by the guard
+;; quint's amount = (-10).to(balance(investor) + 10).oneOf()
 (on ponzi
   {:on-receive {:with {investor p/addrs
-                       amount (fn [s] (nd/interval -10 (+ 10 (reduce max (vals (get-in s [:evm :balances]))))))}
-                :when (fn [s {:keys [investor amount]}]
-                        (and (<= amount (+ 10 (get-in s [:evm :balances investor])))
-                             (p/can-receive? s investor amount)))
+                       amount (fn [s {:keys [investor]}] (nd/interval -10 (+ 10 (get-in s [:evm :balances investor]))))}
+                :when (fn [s {:keys [investor amount]}] (p/can-receive? s investor amount))
                 :by   (fn [s {:keys [investor amount]}] (p/on-receive s investor amount))}})
 
 (invariant investment-not-negative {ponzi (fn [s] (<= 0 (get-in s [:ponzi :current-investment])))})

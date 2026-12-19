@@ -258,8 +258,9 @@
          "so R cannot hold every value its interface allows")
     (and (= first-step (:from tr)) (not (:inputs (options e))) (nil? (ind/carrier-of ctx first-step)))
     (str "the first step `" first-step "` has no type its inputs range over (give it an ann of one parameter)")
+    ;; a domain's obligation binds no parameter: one from Int or Nat stays unstated here
     (and (= :env (:kind tr)) (some (fn [[_ f]] (contains? '#{Int Nat} f)) (:with tr)))
-    (ind/why-unstated ctx tr)
+    (benv/transition-unstated e tr)
     (= :par-env (:kind tr)) (benv/transition-unstated e (:env tr))))
 
 (defn- resolved-sets [{:keys [spec-ns]} tr]

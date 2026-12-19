@@ -22,8 +22,8 @@
     :env      an event from outside (an `on`) at a step: for every value of its
               parameters, drawn in turn from their sets, where its guard holds, what
               its :by makes (writ.spec.behaviour-env/transition-form), the vars set
-              for each value; an event that draws from an infinite set leaves it
-              unstated
+              for each value; a parameter drawn from Int or Nat is one more input
+              of the obligation, any integer (or natural)
     :agent    an agent var running the first action pending at it, one per action its
               shape declares, at every step: the run stays where it is, the action's
               fn applied to the agent's value and the action's arguments, the sends it
@@ -323,7 +323,6 @@
 (defn why-unstated [ctx tr]
   (or (:unstated tr)
       (unstated ctx tr)
-      (when (= :env (:kind tr)) (benv/transition-unstated (:e ctx) tr))
       (when (and (seq (bvars/declared (:e ctx))) (contains? #{:fork :join} (:kind tr))
                  (fork-updates? ctx (:from tr) (if (= :join (:kind tr)) (:fork-o tr) (:o tr))))
         (str "the steps `" (:from tr) "`'s fork starts update the vars, and an invariant over the vars "
@@ -387,7 +386,11 @@
       ;; is (writ.spec.liveness-par), the vars set around it
       (:par-enter :par-move) {:form (par/run-form ctx tr arrive :all)}
       :par-env {:form (par/run-form ctx tr arrive :all inner)}
-      :env {:form (benv/transition-form tr x arrive inner)}
+      ;; a parameter from Int or Nat, any integer: one more input of the law
+      ;; and one from an interval, outside a domain, whose obligations bind none
+      :env (let [lift? (not (or (contains? opts :domain) (contains? opts :domain-form)))]
+             {:form (benv/transition-form tr x arrive (assoc inner :intervals lift?))
+              :binders (benv/unbounded-binders tr lift?)})
       {:form (bh/run-hops [(bh/outcome-hop ctx from o)] x arrive :all 1)})))
 
 (defn obligation-prop
@@ -476,7 +479,7 @@
                 :when (claimed (:to tr))
                 ;; an event's constant sets as the literals of their items, as the model
                 ;; checker states them: a law over them reads none of writ's sets
-                :let [tr (if (:spec-ns ctx) (benv/resolved-sets (:spec-ns ctx) tr) tr)]
+                :let [tr (if (:spec-ns ctx) (benv/resolved-sets (:spec-ns ctx) tr benv/obligation-literal-items) tr)]
                 :let [why (why-unstated ctx tr)]]
             (if why
               {:tr tr :unstated why}

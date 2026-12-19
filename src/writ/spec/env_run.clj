@@ -112,6 +112,18 @@
 
 ;; --- choosing, as quint's simulator does -------------------------------------------------------
 
+(def ^:dynamic *witness-draws*
+  "While true, a draw from a set too large to retry that quint's pick left not enabled
+  tries the set's candidates (writ.spec.nondet/candidates) at the state too, in an order
+  the generator shuffles: a law that some run takes an event finds one whose parameters
+  are drawn from 0..2^256-1 and must be small, or must be a value of the state.  Each is a
+  member of the set, so a run that takes it is a run of the spec."
+  false)
+
+(def ^:private max-candidates
+  "The most candidates a draw tries, past quint's pick."
+  64)
+
 (defn- draw
   "nondet k = S.oneOf() for each [k S] of params in turn, at value x,
   then (body picks); undecided is set when some oneOf gave false without
@@ -119,7 +131,15 @@
   [r x params acc body undecided]
   (if-let [[k s] (first params)]
     (let [ex (atom nil)
-          res (nd/one-of r (at s x acc) #(draw r x (rest params) (assoc acc k %) body undecided) ex)]
+          s (at s x acc)
+          f #(draw r x (rest params) (assoc acc k %) body undecided)
+          res (nd/one-of r s f ex)
+          res (if (and *witness-draws* (false? res) (not @ex))
+                (let [cs (nd/candidates s [x acc])]
+                  (or (some #(let [v (f (nth cs %))] (when-not (false? v) v))
+                            (take max-candidates (nd/shuffled r (count cs))))
+                      false))
+                res)]
       (when (and (false? res) (not @ex)) (reset! undecided true))
       res)
     (body acc)))

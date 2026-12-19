@@ -108,11 +108,12 @@
 ;; --- solidity/SimplePonzi ----------------------------------------------------------------
 
 (deftest simple-ponzi
-  (testing "noNegativeInv, by induction with the last investment never negative"
+  (testing "noNegativeInv, proved by induction with the last investment never negative, the
+            amount from -10 to the investor's balance plus 10"
     (let [r (check 'writ.spec-demo.quint-simple-ponzi-spec)]
       (is (:ok r) (:message r))
-      (is (holds? (inv r 'investment-not-negative)))
-      (is (holds? (inv r 'no-negative)))))
+      (is (= :proved (:verdict (inv r 'investment-not-negative))))
+      (is (= :proved (:verdict (inv r 'no-negative))))))
   (testing "with the amounts at their corners every reachable state is searched: noNegativeInv
             holds in each, and the game ends"
     (let [r (check 'writ.spec-demo.quint-simple-ponzi-mc-spec)]
@@ -139,7 +140,8 @@
 ;; --- solidity/GradualPonzi ---------------------------------------------------------------
 
 (deftest gradual-ponzi
-  (testing "noNegativeInv, by induction with the contract able to pay what it owes"
+  (testing "noNegativeInv, by induction with the contract able to pay what it owes (tested:
+            the prover does not yet read every? over the vals of a Closed record, writ-c7d.127)"
     (let [r (check 'writ.spec-demo.quint-gradual-ponzi-spec)]
       (is (:ok r) (:message r))
       (is (holds? (inv r 'solvent)))
@@ -173,9 +175,9 @@
 ;; --- solidity/ERC20 ----------------------------------------------------------------------
 
 (deftest erc20
-  (testing "totalSupplyInv, zeroAddressInv and noOverflowsInv, by induction"
-    ;; the prover spends minutes on these obligations and proves none, so it is left out
-    (let [r (check 'writ.spec-demo.quint-erc20-spec {:prove false})]
+  (testing "totalSupplyInv, zeroAddressInv and noOverflowsInv, by induction, the prover on
+            (writ-c7d.140: it spent minutes on the amounts' 101 cases)"
+    (let [r (check 'writ.spec-demo.quint-erc20-spec)]
       (is (:ok r) (:message r))
       (doseq [n '[total-supply zero-address no-overflows]]
         (is (holds? (inv r n)) (str n)))))
@@ -219,6 +221,12 @@
 
 (deftest simple-auction
   ;; the .qnt has no step and no invariant: its three tests, from fixInit
+  (testing "every event is taken by some run: a bid from 0..MAX_UINT of at most the bidder's 21,
+            a contract's withdraw that keeps the supply"
+    (let [r (check 'writ.spec-demo.quint-simple-auction-spec)]
+      (is (:ok r) (:message r))
+      (doseq [ev ["bid" "withdraw" "contract-withdraw" "auction-end" "next-block"]]
+        (is (= :witnessed (:status (law r (str "quint-simple-auction:auction:" ev)))) ev))))
   (let [bal (fn [r a] (get-in (peek (:values r)) [:evm :balances a]))]
     (testing "bidWithdrawTest: alice, outbid, gets her 5 back"
       (let [r (script 'writ.spec-demo.quint-simple-auction {}
@@ -244,6 +252,10 @@
 ;; --- solidity/icse23-fig7 lottery --------------------------------------------------------
 
 (deftest lottery
+  (testing "every submit and commit is taken by some run, the amounts from 0..MAX_UINT"
+    (let [r (check 'writ.spec-demo.quint-lottery-spec)]
+      (is (:ok r) (:message r))
+      (is (every? #(contains? #{:proved :witnessed :tested} (:status %)) (:laws r)))))
   (let [o "eve"
         tx lottery/tx]
     (testing "buyDrawTest"
