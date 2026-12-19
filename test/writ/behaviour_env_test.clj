@@ -167,8 +167,10 @@
            :lock :free, :entries 0}]
     (is (not= :violated (:verdict (search 'writ.spec-demo.lock-spec x "lock#always"))))
     (is (= :violated (:verdict (search 'writ.spec-demo.lock-few-spec x "lock#always"))))
-    ;; failed on CI now and then, never locally: say why when it does
-    (let [r (spec/check 'writ.spec-demo.lock-spec {:adequacy false})]
+    ;; lock#always's search takes about 20 s here and passed its 120 s wall-clock stop on a
+    ;; loaded CI runner, leaving the law inconclusive (writ-c7d.138); its heartbeats still
+    ;; bound it
+    (let [r (spec/check 'writ.spec-demo.lock-spec {:adequacy false :search {:timeout-ms 900000}})]
       (is (:ok r) (:message r)))
     (is (not (:ok (spec/check 'writ.spec-demo.lock-few-spec {:adequacy false}))))))
 
