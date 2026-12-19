@@ -124,6 +124,15 @@ The manifest covers these parts of an end-to-end code claim:
   `env-run`'s check walked the set's items: 2000 in the maps from 0..3 into
   0..MAX_UINT never came. A wrong answer there would let a run take, or
   refuse, an event whose parameters the spec's `on` does not draw.
+  A law that some run takes an event (`behaviour-run/env-takes?`) samples its
+  runs with `env-run/*witness-draws*` on: where quint's pick from a set too
+  large to retry leaves the event not enabled, `env-run`'s `draw` also tries
+  `nondet/candidates` of the set at the state (the set's bounds, 0, 1, -1, the
+  state's integers and those either side, and the values inside the state),
+  each kept only where `member?` says the set holds it. A bid from
+  0..MAX_UINT of at most 21 was never drawn. A candidate that is no member
+  would make a run the spec does not have the witness of an event no run
+  takes.
   `returns/unscheduled` keeps the deref of a var holding state: reading it
   away (as for a future) made a law compare the atom, not its value.
   A spec's environment is read by `writ.spec.env-graph` (the events at each
@@ -137,6 +146,29 @@ The manifest covers these parts of an end-to-end code claim:
   a successor missed by `writ.spec.state-search` would, so all four are
   pinned. `nondet`'s random choice of one run only picks which runs are
   sampled.
+  A parameter an event draws from Int or Nat is one more input of its
+  obligation: `transition-form` leaves it free, `p__k`, and
+  `behaviour-induction/transition-body` binds it in the law's `forall` with
+  `behaviour-env/unbounded-binders`, so the law ranges over every integer (or
+  natural) as it does over the state (writ-c7d.142; the obligation was left
+  unstated before). A parameter left free and unbound, or bound to a smaller
+  type than its set, would make an obligation weaker than the transition. The
+  model checker's obligations over a domain bind no parameter, so
+  `model-check/unstated` still refuses such an event there.
+  A parameter drawn from an interval, `(interval lo hi)` past 4096 items or a
+  `:with` fn of the state whose body is an interval, is bound the same way, as
+  an Int, and `transition-form` (opts `:intervals`) says what follows only of
+  the values with `(<= lo p hi)`, the fn's arguments let-bound to the state
+  and the parameters drawn before (writ-c7d.139). `resolved-sets` writes the
+  interval's head as `writ.spec.nondet/interval` only where the spec's name
+  for it resolves there (or is the bare `interval` a `:with` binds), so a fn of
+  another name is never read as an interval. It wrote a constant interval out
+  item by item, which for 0..2^256-1 never ended; past 4096 items it now keeps
+  the interval, and in an inductive invariant's obligations past 16
+  (`obligation-literal-items`): ERC20's amounts from 0 to 100 made every
+  obligation 101 cases, and the prover spent seven minutes on them
+  (writ-c7d.140). The model checker's obligations still write such a set out. A bound read wrongly, or a hypothesis weaker than the set,
+  would let an obligation leave out values the event draws.
   A behaviour spec's `invariant` is proved by `writ.spec.behaviour-induction`:
   it reads the graph's transitions off the hops the step laws use and states
   an obligation law for each, and for the first state, from the vars'

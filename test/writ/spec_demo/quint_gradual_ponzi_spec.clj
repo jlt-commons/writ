@@ -23,10 +23,8 @@
              :ponzi {:contract "contract" :investors (Vec Addr) :rewards Amounts}} -> Any])
 
 (on ponzi {:with {investor p/user-addrs}}
-  {:on-receive  {:with {amount (fn [s] (nd/interval -10 (+ 10 (reduce max (vals (get-in s [:evm :balances]))))))}
-                 :when (fn [s {:keys [investor amount]}]
-                         (and (<= amount (+ 10 (get-in s [:evm :balances investor])))
-                              (p/can-receive? s investor amount)))
+  {:on-receive  {:with {amount (fn [s {:keys [investor]}] (nd/interval -10 (+ 10 (get-in s [:evm :balances investor]))))}
+                 :when (fn [s {:keys [investor amount]}] (p/can-receive? s investor amount))
                  :by   (fn [s {:keys [investor amount]}] (p/on-receive s investor amount))}
    :on-withdraw {:by (fn [s {:keys [investor]}] (p/on-withdraw s investor))}})
 

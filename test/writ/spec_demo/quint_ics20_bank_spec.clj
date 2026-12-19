@@ -1,7 +1,6 @@
 (ns writ.spec-demo.quint-ics20-bank-spec
   "quint's examples/cosmos/ics20/bank.qnt, module bankTests: step draws two addresses, a
-  denomination and any integer, then burns, mints or transfers; here the integer is at a
-  corner of the balances.
+  denomination and any integer, then burns, mints or transfers.
   NonExistantAccountsOrCoinsAreZero and BalanceNonNegative hold over every state of their
   type, by induction."
   (:require [writ.spec :refer [spec graph on invariant ann refine]]
@@ -28,17 +27,10 @@
 
 (ann bank [{:state Accounts :error Bool} -> Any])
 
-(defn amount
-  "The amount drawn: quint draws any integer, which an obligation cannot range over yet
-  (writ-c7d.142), so here it is at a corner, the sender's balance or 0, and one either
-  side."
-  [s {:keys [addr-a denom from-balance delta]}]
-  (+ delta (if from-balance (balance-of s addr-a denom) 0)))
-
-(on bank {:with {addr-a addresses addr-b addresses denom denoms from-balance #{true false} delta #{-1 0 1}}}
-  {:burn     {:by (fn [s {:keys [addr-a denom] :as p}] (b/burn s addr-a denom (amount s p)))}
-   :mint     {:by (fn [s {:keys [addr-a denom] :as p}] (b/mint s addr-a denom (amount s p)))}
-   :transfer {:by (fn [s {:keys [addr-a addr-b denom] :as p}] (b/transfer s addr-a addr-b denom (amount s p)))}})
+(on bank {:with {addr-a addresses addr-b addresses denom denoms amount Int}}
+  {:burn     {:by (fn [s {:keys [addr-a denom amount]}] (b/burn s addr-a denom amount))}
+   :mint     {:by (fn [s {:keys [addr-a denom amount]}] (b/mint s addr-a denom amount))}
+   :transfer {:by (fn [s {:keys [addr-a addr-b denom amount]}] (b/transfer s addr-a addr-b denom amount))}})
 
 (invariant non-existant-accounts-or-coins-are-zero
   {bank (fn [s] (every? (fn [addr]

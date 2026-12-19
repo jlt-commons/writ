@@ -54,13 +54,14 @@
 ;; --- cosmos/ics20/bank.qnt ---------------------------------------------------------------
 
 (deftest ics20-bank
-  (testing "NonExistantAccountsOrCoinsAreZero and BalanceNonNegative, by induction (the
-            amounts at the balances' corners, writ-c7d.142)"
-    ;; the prover proves none of the six and peaks past 5 GB doing it
+  (testing "NonExistantAccountsOrCoinsAreZero and BalanceNonNegative, by induction, each
+            obligation over every Int amount"
+    ;; the prover proves none of the six and costs memory doing it (writ-c7d.148)
     (let [r (check 'writ.spec-demo.quint-ics20-bank-spec {:prove false})]
       (is (:ok r) (:message r))
-      (is (holds? (inv r 'non-existant-accounts-or-coins-are-zero)))
-      (is (holds? (inv r 'balance-non-negative)))))
+      (doseq [n '[non-existant-accounts-or-coins-are-zero balance-non-negative]]
+        (is (holds? (inv r n)) (str n))
+        (is (empty? (:unstated (inv r n))) (pr-str (:unstated (inv r n)))))))
   (let [s0 (start 'writ.spec-demo.quint-ics20-bank)
         atom-d {:base-denom "atom" :path []}
         eth {:base-denom "eth" :path []}

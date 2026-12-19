@@ -131,6 +131,37 @@
 
 (defn- unbounded? [form] (contains? '#{Int Nat} form))
 
+(defn- interval-call?
+  "Is form (writ.spec.nondet/interval lo hi)?"
+  [form]
+  (and (seq? form) (= 'writ.spec.nondet/interval (first form)) (= 3 (count form))))
+
+(defn- interval-fn?
+  "Is form (fn [v] (writ.spec.nondet/interval lo hi)), or (fn [v params] ..): a set of the
+  state that is an interval between two terms of it?"
+  [form]
+  (and (seq? form) (= 'fn (first form)) (vector? (second form)) (<= 1 (count (second form)) 2)
+       (= 3 (count form)) (interval-call? (nth form 2))))
+
+(defn- lifted?
+  "Is a parameter drawn from set form f an input of its obligation's law, not ranged over by
+  every?: drawn from Int or Nat, or from an interval, between constants or between terms
+  of the state."
+  [f]
+  (or (unbounded? f) (interval-call? f) (interval-fn? f)))
+
+(defn unbounded-binders
+  "The binders, [p__k Int ..], of env transition tr's parameters drawn from Int or Nat, or,
+  intervals?, from an interval: an obligation ranges over them as inputs of its law, each
+  any integer (or natural), where transition-form leaves them free (and, for an interval,
+  says what follows only of those between its bounds)."
+  ([tr] (unbounded-binders tr false))
+  ([tr intervals?]
+   (vec (mapcat (fn [[k f]]
+                  (cond (unbounded? f) [(symbol (str "p__" (name k))) f]
+                        (and intervals? (lifted? f)) [(symbol (str "p__" (name k))) 'Int]))
+                (:with tr)))))
+
 (defn transition-unstated
   "Why env transition tr cannot be stated as an obligation, or nil: a
   parameter drawn from an infinite set.  An event over the vars is stated
@@ -142,20 +173,56 @@
                            ", an infinite set, so its obligation cannot range over every value of it")))
         (:with tr)))
 
+(defn- nondet-interval?
+  "Does symbol h name writ.spec.nondet/interval in spec-ns: bare, as a :with's set binds it
+  (env-run/with-sets), or resolved there?"
+  [spec-ns h]
+  (and (symbol? h)
+       (or (= 'interval h)
+           (= #'writ.spec.nondet/interval (try (ns-resolve (symbol spec-ns) h) (catch Throwable _ nil))))))
+
+(defn- qualified-interval
+  "Set form f with an interval it makes, of the state or not, written
+  (writ.spec.nondet/interval lo hi), however spec-ns names it; f when it makes none."
+  [spec-ns f]
+  (let [q (fn [c] (if (and (seq? c) (= 3 (count c)) (nondet-interval? spec-ns (first c)))
+                    (cons 'writ.spec.nondet/interval (rest c))
+                    c))]
+    (if (and (seq? f) (= 'fn (first f)) (vector? (second f)) (= 3 (count f)))
+      (list 'fn (second f) (q (nth f 2)))
+      (q f))))
+
+(def max-literal-items
+  "The most items a constant interval is written out with: past them it stays the
+  interval, which no law could range over item by item."
+  4096)
+
+(def obligation-literal-items
+  "The most items a constant interval is written out with in an inductive invariant's
+  obligation (writ.spec.behaviour-induction), whose law binds the parameter as an Int
+  between the interval's bounds past them: one case per item multiplies the prover's work
+  by the interval's size (writ-c7d.140, ERC20's amounts from 0 to 100)."
+  16)
+
 (defn resolved-sets
   "Env transition tr with each parameter's set that is a constant written as the literal
   vector of its items, in the order the search draws them, so a law over it reads no set
   of writ's (neither the prover nor the kernel models writ's sets); a set that depends on
-  the state, or Int or Nat, is kept."
-  [spec-ns tr]
+  the state, or Int or Nat, is kept, an interval written (writ.spec.nondet/interval lo hi),
+  and a constant interval past max-items (max-literal-items) is too."
+  ([spec-ns tr] (resolved-sets spec-ns tr max-literal-items))
+  ([spec-ns tr max-items]
   (if (= :env (:kind tr))
     (update tr :with (fn [ps] (mapv (fn [[k f]]
                                       (let [s (try (env-run/set-of (symbol spec-ns) f) (catch Throwable _ nil))]
-                                        (if (and s (not (fn? s)) (not (contains? '#{Int Nat} s)))
+                                        (cond
+                                          (and s (map? s) (:writ.set/interval s) (< max-items (nd/cardinality s)))
+                                          [k (cons 'writ.spec.nondet/interval (:writ.set/interval s))]
+                                          (and s (not (fn? s)) (not (contains? '#{Int Nat} s)))
                                           [k (list 'quote (vec (nd/items s)))]
-                                          [k f])))
+                                          :else [k (qualified-interval spec-ns f)])))
                                     ps)))
-    tr))
+    tr)))
 
 (def ^:private coll-makers
   "The clojure.core fns whose value is always a Clojure collection, or nil, and never a map:
@@ -199,11 +266,14 @@
   "The body of env transition tr's obligation from value x: for every
   value of its parameters, drawn in turn, where its guard holds, what its
   :by makes of x meets arrival, a fn of the form of the value after it.
+  A parameter drawn from Int or Nat is left free, p__k, for the law to bind
+  (unbounded-binders); opts :intervals, one drawn from an interval too, what
+  follows said only of the values between its bounds.
   opts :state, for a spec with vars, a fn of a form that sets the vars
   around it: each value of the parameters is then tried from the state the
   transition starts in, its guard and effect read inline, not as fns."
   ([tr x arrival] (transition-form tr x arrival nil))
-  ([tr x arrival {:keys [state]}]
+  ([tr x arrival {:keys [state intervals]}]
   (let [m (into {} (for [[k] (:with tr)] [k (symbol (str "p__" (name k)))]))
         inline? (some? state)
         after (if (:by tr) (applied (:by tr) x m inline?) x)
@@ -211,6 +281,13 @@
         body (if (:when tr) (list '=> (applied (:when tr) x m inline?) body) body)
         body (if state (state body) body)]
     (reduce (fn [inner [k f]]
-              (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get m k')]))]
-                (list 'every? (list 'fn [(get m k)] inner) (items-form f x drawn))))
+              (let [drawn (into {} (for [[k'] (take-while #(not= k (first %)) (:with tr))] [k' (get m k')]))
+                    p (get m k)]
+                (cond
+                  (unbounded? f) inner
+                  (and intervals (interval-call? f)) (list '=> (list '<= (nth f 1) p (nth f 2)) inner)
+                  (and intervals (interval-fn? f))
+                  (let [[_ args [_ lo hi]] f]
+                    (list '=> (list 'let (vec (interleave args [x drawn])) (list '<= lo p hi)) inner))
+                  :else (list 'every? (list 'fn [p] inner) (items-form f x drawn)))))
             body (reverse (:with tr))))))
