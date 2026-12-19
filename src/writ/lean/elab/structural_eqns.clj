@@ -276,3 +276,22 @@
         (attempt #(prove-by-splitting ctx lhs rhs candidates 3))
         (throw (ex-info "Structural unfold equation: no proof found by unfolding `.brecOn` and splitting"
                         {:equation (str eq-name)})))))
+
+(defn unfold-split-equations
+  "Lean Structural/Eqns.lean mkEqns when the body does not open with a match on the structural
+   argument (a match on another argument comes first): the unfold equation `f.eq_def`, realized
+   when absent, split at the body's matchers (Elab/PreDefinition/Eqns.lean mkEqnTypes), each leaf
+   proved from `f.eq_def` instantiated at its arguments, and the matchers' equations where the
+   alternatives overlap. Returns {:env :names :eq-def-added?}; every equation is kernel-checked."
+  [environment fn-name source self-id rec-pos arity]
+  (let [cname (name/from-string (str fn-name))
+        eq-def (name/mk-str cname "eq_def")
+        present? (some? (env/lookup environment eq-def))
+        environment (if present? environment
+                        (unfold-equation environment fn-name source self-id rec-pos arity))
+        value (e/instantiate1 (e/abstract1 source self-id) (e/const' cname []))
+        {:keys [env names]}
+        (eqns/split-equations environment fn-name value []
+                              {:always? true
+                               :base (fn [_ lhs] (u/app (e/const' eq-def []) (e/get-app-args lhs)))})]
+    {:env env :names names :eq-def-added? (not present?)}))

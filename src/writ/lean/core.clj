@@ -2058,6 +2058,8 @@
         equation-errors (atom [])
         equation-names (atom [])
         equation-auxiliaries (atom [])
+        ;; declarations added besides the equations, with no inventory of their own
+        equation-auxiliary-decls (atom [])
         _ (try
             (let [env' @eqn-env
                   peeled (loop [x body-ansatz i 0]
@@ -2086,8 +2088,16 @@
                   (swap! equation-names into (mapv (fn [eqn] [cname eqn]) names))
                   (doseq [[eqn ex] errors]
                     (report-equation-error! equation-errors eqn ex)))
-                (let [eqn (install-unfold-equation! eqn-env fn-name body-ansatz)]
-                  (swap! equation-names conj [cname eqn])))
+                ;; a match on another argument first: split the unfold equation, as Lean's mkEqns
+                ;; does, rather than state the body's brecOn encoding (writ-c7d.129)
+                (if-let [{:keys [env names eq-def-added?]}
+                         (try (structural-eqns/unfold-split-equations @eqn-env fn-name body-expr self-fvar-id rec-pos n)
+                              (catch Exception _ nil))]
+                  (do (reset! eqn-env env)
+                      (when eq-def-added? (swap! equation-auxiliary-decls conj (name/mk-str cname "eq_def")))
+                      (swap! equation-names into (mapv (fn [eqn] [cname eqn]) names)))
+                  (let [eqn (install-unfold-equation! eqn-env fn-name body-ansatz)]
+                    (swap! equation-names conj [cname eqn]))))
               (catch Exception ex
                 (report-equation-error! equation-errors (str fn-name ".eq_1") ex))))
         ;; Lean Meta/Eqns.lean registerEqnThms: each matcher owns its own equations; failures
@@ -2100,7 +2110,8 @@
                                (eqns/register-eqn-thms environment aux (own aux) @equation-errors))
                              environment @equation-auxiliaries))))]
     {:env @eqn-env
-     :added (vec (distinct (concat @equation-auxiliaries (map second @equation-names))))}))
+     :added (vec (distinct (concat @equation-auxiliaries @equation-auxiliary-decls
+                                   (map second @equation-names))))}))
 
 (clojure.core/defn- definition-unfold-equation
   "Lean getUnfoldEqnFor? for a structurally recursive definition (Structural/Eqns.lean
@@ -2275,7 +2286,12 @@
                       {:fn fn-name :kind :non-structural-recursion}))))
         ;; admitted on the real env (no axiom: every self-call has become an IH)
         definition-env (if lean-matchers? (:env body-result) environment)
-        _ (reset! ansatz-env (env/check-constant definition-env (env/mk-def cname [] type-ansatz body-ansatz)))
+        ;; Lean addPreDefinitions: a definition's hints are `regular (getMaxHeight value + 1)`, so the
+        ;; kernel's lazy delta unfolds it before what it is defined with (opaque hints unfolded it
+        ;; last, comparing a law with its own body by evaluating the body, writ-c7d.132)
+        _ (reset! ansatz-env (env/check-constant definition-env
+                                                 (env/mk-def cname [] type-ansatz body-ansatz
+                                                             :hints {:regular (inc (u/get-max-height definition-env body-ansatz))})))
         _ (warn-if-uses-sorry! fn-name type-ansatz body-ansatz)
         _ (when (or structural-matcher? recursive? explicit-ih?)
             (swap! ansatz-env rec-ext/mark-as-recursive cname))
@@ -2375,7 +2391,9 @@
                                        specs))
              ;; Lean Structural/Main.lean: every member records the whole block in `all`
              environment (reduce (fn [environment [{:keys [cname type]} value]]
-                                   (env/check-constant environment (env/mk-def cname [] type value :all all-names)))
+                                   (env/check-constant environment
+                                                       (env/mk-def cname [] type value :all all-names
+                                                                   :hints {:regular (inc (u/get-max-height environment value))})))
                                  environment (map vector specs values))
              _ (reset! ansatz-env environment)
              _ (doseq [[{:keys [fn-name cname type]} value] (map vector specs values)]
