@@ -655,7 +655,9 @@
     (case (:verdict r)
       :found true
       (:holds :violated) false
-      (boolean (some (fn [w] (some #(= [s ev] %) (:env-visits w))) (sampled-walks spec-ns x depth fs))))))
+      ;; a witness: the draws try small values and the state's too (env-run/*witness-draws*)
+      (boolean (some (fn [w] (some #(= [s ev] %) (:env-visits w)))
+                     (binding [env-run/*witness-draws* true] (doall (sampled-walks spec-ns x depth fs))))))))
 
 (declare sampled-pattern-holds?)
 

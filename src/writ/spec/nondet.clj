@@ -217,6 +217,41 @@
     (set? s) (contains? s v)
     :else (boolean (some #(= v %) s))))
 
+;; --- values a witness search tries beside quint's picks -------------------------------------
+
+(def ^:private max-harvest
+  "The most parts of a state candidates looks through."
+  2048)
+
+(defn- parts
+  "The values in x, x first, then its items, keys and values, breadth first, at most
+  max-harvest of them."
+  [x]
+  (loop [q (conj clojure.lang.PersistentQueue/EMPTY x), out []]
+    (if (or (empty? q) (>= (count out) max-harvest))
+      out
+      (let [v (peek q)
+            kids (cond (map? v) (concat (keys v) (vals v))
+                       (coll? v) (seq v))]
+        (recur (into (pop q) kids) (conj out v))))))
+
+(defn- numeric? [s]
+  (or (contains? #{'Int 'Nat} s) (and (map? s) (:writ.set/interval s))))
+
+(defn candidates
+  "The values a search for a witness tries from set s at state x, beside the ones quint's
+  picker draws: from a set of numbers, its bounds, 0, 1 and -1, and every integer of x
+  with the ones either side of it; from any set, every value inside x.  Only members of s,
+  each once: a value tried is one s holds, so a run that takes it is a run of the spec."
+  [s x]
+  (let [ps (parts x)
+        ints (when (numeric? s)
+               (concat (when-let [[lo hi] (:writ.set/interval s)] [lo (+' lo 1) (-' hi 1) hi])
+                       [0 1 -1]
+                       (mapcat (fn [n] [n (-' n 1) (+' n 1)]) (filter integer? ps))))]
+    (into [] (comp (distinct) (filter #(try (member? s %) (catch Throwable _ false))))
+          (concat ints ps))))
+
 ;; --- the picker (picker.rs) --------------------------------------------------------------
 
 (defn bounds
