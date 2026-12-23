@@ -138,7 +138,7 @@
 
 (def ^:private chain-ops
   "The chain ops writ.lean.clj-model.open's lemmas speak of, by the index of their chain."
-  {"CljM.find" [2 1] "CljM.assocC" [3 2] "CljM.dissocC" [2 1]})
+  {"CljM.find" [2 1] "CljM.findEC" [2 1] "CljM.assocC" [3 2] "CljM.dissocC" [2 1]})
 
 (declare on-rest? reads-rest?)
 
@@ -545,6 +545,7 @@
     (when-let [h (chain-proof st c)]
       (case n
         "CljM.find" (lemma "CljM.find_kw" s c h)
+        "CljM.findEC" (lemma "CljM.findEC_kw" s c h)
         "CljM.assocC" (lemma "CljM.assocC_kw" s (args 1) c h)
         "CljM.dissocC" (lemma "CljM.dissocC_kw" s c h)))))
 
@@ -592,11 +593,13 @@
       (let [[k2 w t] cargs]
         (case n
           "CljM.find" (lemma "CljM.find_ventry" k k2 w t)
+          "CljM.findEC" (lemma "CljM.findEC_ventry" k k2 w t)
           "CljM.assocC" (lemma "CljM.assocC_ventry" k (args 1) k2 w t)
           "CljM.dissocC" (lemma "CljM.dissocC_ventry" k k2 w t)))
      (if-let [h (and (rest-chain? c) (absent st k (if appended? d c)))]
        (case n
          "CljM.find" (if appended? (lemma "CljM.find_appendE" k d x h) h)
+         "CljM.findEC" (if appended? (lemma "CljM.findEC_appendE" k d x h) (lemma "CljM.findEC_absent" k c h))
          "CljM.assocC" (if appended?
                          (lemma "CljM.assocC_appendE" k (args 1) d x h)
                          (lemma "CljM.assocC_absent" k (args 1) c h))

@@ -177,6 +177,24 @@
     (is (false? (let [m {:a 1 :z ##NaN}] (= (dissoc (assoc m :c 1) :c) (dissoc m :c)))))
     (is (= :not-checked (kernel 'assoc-dissoc '(forall [m {:a Int}, x Int] (= (dissoc (assoc m :c x) :c) (dissoc m :c))))))))
 
+(deftest find-of-a-keyword-the-record-does-not-name
+  ;; writ-c7d.104: find walks the entries with CljM.findEC, stepped past the other entries by
+  ;; CljM.findEC_kw (a keyword) and CljM.findEC_absent (a key the record names)
+  (testing "on Jolt: the entry's key is the keyword looked up"
+    (is (= [:c 1] (find {:a 1 :c 1} :c)))
+    (is (nil? (find {:a 1} :c))))
+  (doseq [[law prop] [['find-kw '(forall [m {:a Int}] (or (nil? (find m :c)) (= :c (key (find m :c)))))]
+                      ['find-opt '(forall [m {:a (Opt Int) :b Int}] (or (nil? (find m :a)) (= :a (key (find m :a)))))]
+                      ['find-assoc '(forall [m {:a Int}, x Int] (= [:c x] (find (assoc m :c x) :c)))]]]
+    (is (= :checked (kernel law prop)) (str law)))
+  (testing "a law true only of some other entries is refused"
+    (is (some? (find {:a 1 :c 2} :c)))
+    (doseq [[law prop] [['find-nil '(forall [m {:a Int}] (nil? (find m :c)))]
+                        ['find-some '(forall [m {:a Int}] (some? (find m :c)))]
+                        ['find-assoc-0 '(forall [m {:a Int}, x Int] (= [:c 0] (find (assoc m :c x) :c)))]
+                        ['find-opt-nil '(forall [m {:a (Opt Int) :b Int}] (nil? (find m :a)))]]]
+      (is (= :not-checked (kernel law prop)) (str law)))))
+
 (deftest an-open-record's-other-entries-may-have-record-keys
   ;; a keyword is never a record: `=` of the two is false, so dropping a record's keys from
   ;; the other entries keeps a key that is a record, and a law over an open record ranges

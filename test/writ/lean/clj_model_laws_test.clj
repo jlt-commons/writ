@@ -197,6 +197,22 @@
                 (= (quot 7 0) 0) (= (quot 7.5 2) 3.0)]]
       (is (= :not-checked (:kernel (check 'quot-false p))) (pr-str p)))))
 
+(deftest a-set-literal-with-computed-elements-is-checked
+  ;; writ-c7d.135: #{b (inc b)} is CljM.setLit, no claim when two elements are equal (Jolt
+  ;; throws Duplicate key) and no order claimed
+  (is (thrown? Exception (let [b 1 c 1] #{b c})))
+  (doseq [p '[(forall [b Int] (= 2 (count #{b (inc b)})))
+              (forall [b Int] (contains? #{b (inc b)} b))
+              (forall [b Int] (= #{b (inc b)} (hash-set (inc b) b)))
+              (forall [b Int, c Int] (=> (not= b c) (= 2 (count #{b c}))))]]
+    (is (= :checked (:kernel (check 'set-lit p))) (pr-str p)))
+  (testing "traps: a wrong count, an order, a member it lacks, equal elements"
+    (doseq [p '[(forall [b Int] (= 1 (count #{b (inc b)})))
+                (forall [b Int] (= b (first #{b (inc b)})))
+                (forall [b Int] (contains? #{b (inc b)} (+ b 2)))
+                (forall [b Int, c Int] (= 2 (count #{b c})))]]
+      (is (= :not-checked (:kernel (check 'set-lit-false p))) (pr-str p)))))
+
 (def shared-r
   "A shared value, as the model checker's reachable set is (writ.spec.model-states)."
   [[0 1 2] [3 4]])
