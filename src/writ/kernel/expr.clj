@@ -294,8 +294,11 @@
 ;; entry costs a lookup, never a different node.  Comparing a node with a table node needs
 ;; no walk: their children are table nodes already, so equal children are the same node.
 
-(defn table-new "An empty table of shared nodes: [nodes size token]." []
-  (object-array [(object-array 64) 0 (Object.)]))
+(defn table-new
+  "An empty table of shared nodes: [nodes size token probe], probe the empty slot the last
+  lookup ended at."
+  []
+  (object-array [(object-array 64) 0 (Object.) 0]))
 
 (defn table-size ^long [^objects t] (long (aget t 1)))
 
@@ -328,27 +331,37 @@
       (if (nil? (aget ns i)) (aset ns i x) (recur (bit-and (inc i) mask))))))
 
 (defn- table-find
-  "The node of table t that x would be with children a b c, or nil."
+  "The node of table t that x would be with children a b c, or nil, the empty slot that
+  ended the probe kept in t for table-add!."
   [^objects t ^Expr x a b c]
   (let [^objects ns (aget t 0), mask (dec (alength ns))]
     (loop [i (slot (.-hash x) mask)]
       (let [z (aget ns i)]
-        (cond (nil? z) nil
+        (cond (nil? z) (do (aset t 3 i) nil)
               (same-node? x a b c z) z
               :else (recur (bit-and (inc i) mask)))))))
 
 (defn- table-add!
-  "y added to table t, which has no node equal to it."
+  "y added to table t, which has no node equal to it, just after table-find looked for it."
   [^objects t ^Expr y]
   (let [^objects ns (aget t 0)]
-    (when (>= (* 2 (inc (long (aget t 1)))) (alength ns))
-      (let [bigger (object-array (* 2 (alength ns)))]
+    (if (>= (* 2 (inc (long (aget t 1)))) (alength ns))
+      (let [bigger (object-array (* 4 (alength ns)))]
         (dotimes [i (alength ns)] (when-let [z (aget ns i)] (table-insert! bigger z)))
-        (aset t 0 bigger))))
-  (table-insert! (aget t 0) y)
+        (table-insert! bigger y)
+        (aset t 0 bigger))
+      (aset ns (long (aget t 3)) y)))
   (aset t 1 (inc (long (aget t 1))))
   (set! (.-shared y) (aget t 2))
   y)
+
+(defn known
+  "x's node in table t when x is one or has found one, else x itself; t is not changed."
+  [^objects t ^Expr x]
+  (let [token (aget t 2), s (.-shared x)]
+    (cond (identical? s token) x
+          (and (instance? Expr s) (identical? (.-shared ^Expr s) token)) s
+          :else x)))
 
 (defn share
   "The node of table t equal to x in every field (binders? true), x's nodes added to t where

@@ -1,12 +1,14 @@
 (ns writ.kernel.share-test
   "One copy of equal terms in a checker's caches (writ-c7d.147): writ.kernel.expr/share
-  gives a table's node equal to a term in every field, and a checker stores and returns
-  those nodes, with the answers of a checker that keeps no table."
+  gives a table's node equal to a term in every field, and a checker past
+  writ.kernel.reduce/*share-after* stored terms stores and returns those nodes, with the
+  answers of a checker that keeps no table."
   (:require [clojure.test :refer [deftest is testing]]
             [writ.kernel.expr :as e]
             [writ.kernel.init-env :as init]
             [writ.kernel.level :as l]
             [writ.kernel.name :as n]
+            [writ.kernel.reduce :as r]
             [writ.kernel.tc :as tc]))
 
 (defn- nm [s] (n/from-string s))
@@ -16,9 +18,10 @@
 (def ^:private nat (c "Nat"))
 
 (defn- tower
-  "A term of 2n nodes over x, built afresh on each call."
+  "A term of 2n nodes over x, built afresh on each call, with one node for its head."
   [x n]
-  (reduce (fn [t _] (ap (c "Nat.succ") t)) x (range n)))
+  (let [succ (c "Nat.succ")]
+    (reduce (fn [t _] (ap succ t)) x (range n))))
 
 (deftest equal-terms-share-one-node
   (let [t (e/table-new)
@@ -69,19 +72,37 @@
         a (tower (c "Nat.zero") 20)
         b (tower (c "Nat.zero") 20)]
     (testing "equal results built apart come back as one node"
-      (let [t (tc/mk-tc E)]
-        (is (identical? (tc/whnf t (ap id a)) (tc/whnf t (ap id2 b))))))
-    (testing "a checker without a table returns each as it built it"
-      (let [t (unshared E)]
+      (binding [r/*share-after* 0]
+        (let [t (tc/mk-tc E)]
+          (is (identical? (tc/whnf t (ap id a)) (tc/whnf t (ap id2 b)))))))
+    (testing "a checker whose caches are small, or without a table, returns each as it built it"
+      (doseq [t [(tc/mk-tc E) (unshared E)]]
         (is (not (identical? (tc/whnf t (ap id a)) (tc/whnf t (ap id2 b)))))))
     (testing "the answers are the same either way, true and false"
-      (doseq [[what mk] [["shared" tc/mk-tc] ["unshared" unshared]]]
-        (let [t (mk E)
-              two (ap (c "Nat.add") (e/nat-lit 1) (e/nat-lit 1))]
-          (is (tc/def-eq? t two (e/nat-lit 2)) what)
-          (is (not (tc/def-eq? t two (e/nat-lit 3))) what)
-          (is (tc/def-eq? t (ap id a) b) what)
-          (is (not (tc/def-eq? t (ap id a) (tower (c "Nat.zero") 21))) what)
-          (is (tc/def-eq? t (tc/infer-type t (ap id a)) nat) what)
-          (is (thrown? clojure.lang.ExceptionInfo (tc/check t (ap id (c "Bool.true"))))
-              (str what ": an ill-typed application is refused")))))))
+      (doseq [k [0 r/*share-after*]]
+        (binding [r/*share-after* k]
+          (doseq [[what t] [["shared" (tc/mk-tc E)] ["unshared" (unshared E)]]]
+            (let [what (str what " " k)
+                  two (ap (c "Nat.add") (e/nat-lit 1) (e/nat-lit 1))]
+              (is (tc/def-eq? t two (e/nat-lit 2)) what)
+              (is (not (tc/def-eq? t two (e/nat-lit 3))) what)
+              (is (tc/def-eq? t (ap id a) b) what)
+              (is (not (tc/def-eq? t (ap id a) (tower (c "Nat.zero") 21))) what)
+              (is (tc/def-eq? t (tc/infer-type t (ap id a)) nat) what)
+              (is (thrown? clojure.lang.ExceptionInfo (tc/check t (ap id (c "Bool.true"))))
+                  (str what ": an ill-typed application is refused")))))))))
+
+(deftest sharing-starts-with-what-the-caches-hold
+  (let [E @init/env
+        id (lam "x" nat (e/bvar 0))
+        id2 (lam "y" nat (e/bvar 0))
+        ;; over a free variable, so whnf leaves it as it is
+        a (tower (e/fvar 7) 20)
+        b (tower (e/fvar 7) 20)
+        t (tc/mk-tc E)]
+    (is (identical? a (tc/whnf t (ap id a))))
+    (is (zero? (e/table-size (:shared t))) "below *share-after*, nothing is shared")
+    (binding [r/*share-after* 0]
+      (is (identical? a (tc/whnf t (ap id2 b)))
+          "past it, the entries stored before are shared first, so an equal result is the one stored")
+      (is (pos? (e/table-size (:shared t)))))))

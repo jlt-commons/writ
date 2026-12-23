@@ -64,7 +64,7 @@
     writ.lean.clj-model-throws-test 140, writ.loop-test 130, writ.vars-guards-walks-test 130,
     writ.symbolic-test 130, writ.graph-test 110, writ.recorded-replay-test 110,
     writ.lean.clj-core-conformance-test 100, writ.lean.clj-model-colls-test 100,
-    writ.kernel.share-test 60})
+    writ.kernel.share-test 60, writ.lean.collect-axioms-test 60})
 
 (def ^:private shard-seconds
   "A shard's time, as `seconds` gives a namespace's, where a namespace's shards are uneven."

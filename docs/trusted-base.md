@@ -1646,22 +1646,27 @@ entry, and `:require` is judged on writ's status alone. What a
   kernel's unfolding, so they change what a check costs, never what it admits.
 - writ-c7d.147: a checker keeps one copy of equal terms in its caches. A long
   reduction rebuilds equal terms over and over, and the caches kept every copy
-  (ewd840-spec's init:ready laws held 3+ GB live in one checker). What a
-  checker's whnf-core, whnf, unfold, infer and definitional-equality caches
-  store now goes through its table of shared nodes (`writ.kernel.expr/share`,
-  pinned), and what whnf, whnf-core, unfolding and infer return is that copy.
-  A table node is equal to the term it stands for in every field, binder names
-  and info, metadata, let non-dependence and projection index included (the
-  equality the caches already key on), so every lookup finds what it found
-  before, with the same answer; the table compares a node's children by
-  identity only because they are table nodes already. `Expr` gains a mutable
-  `shared` field that only speeds the lookup up (a node's table node last time,
-  or a table's token on a table node) and is trusted only when it names this
-  table; it decides nothing. Only the identity of terms changes, which the
-  heartbeat count sees where an identity test cuts a step or comparison short.
-  The caches are not bounded. `writ.kernel.share-test` checks that the table
-  keeps apart terms that differ in any field and that a checker answers as one
-  without a table does.
+  (ewd840-spec's init:ready laws held 3+ GB live in one checker). Once a
+  checker's caches have stored `writ.kernel.reduce/*share-after*` terms (65536),
+  every key and value they hold is replaced by its node in the checker's table
+  of shared nodes (`writ.kernel.expr/share`, pinned), and from then on what its
+  whnf-core, whnf, unfold, infer and definitional-equality caches store goes
+  through the table, and what whnf, whnf-core, unfolding and infer return is
+  that copy. A table node is equal to the term it stands for in every field,
+  binder names and info, metadata, let non-dependence and projection index
+  included (the equality the caches already key on), so every lookup finds
+  what it found before, with the same answer; the table compares a node's
+  children by identity only because they are table nodes already, and a lookup
+  may use a key's table node (`known`) because it is equal to the key. `Expr`
+  gains a mutable `shared` field that only speeds this up (a node's table node
+  last time, or a table's token on a table node) and is trusted only when it
+  names this table; it decides nothing. Only the identity of terms changes,
+  which the heartbeat count sees where an identity test cuts a step or
+  comparison short: on ewd840-spec's laws the counts move by under 2%, and a
+  check whose caches stay below `*share-after*` is unchanged. The caches are not
+  bounded. `writ.kernel.share-test` checks that the table keeps apart terms
+  that differ in any field, that a sharing checker answers as one without a
+  table does, true and false, and that sharing starts with what the caches hold.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init
