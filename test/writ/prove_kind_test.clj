@@ -128,3 +128,79 @@
 (deftest a-false-kind-law-is-not-proved
   (is (not (:proved (prover/prove-law (law '(forall [x Int] (vector? (writ.prove-kind-test.code/listed x))))))))
   (is (not (:proved (prover/prove-law (law '(forall [x Int] (not (vector? (writ.prove-kind-test.code/ready x))))))))))
+
+(defn- proved? [prop]
+  (boolean (:proved (prover/prove-law {:prop prop :defs {} :tenv {} :target 'none :own {}
+                                       :allow-vacuous true}))))
+
+(deftest mapv-and-filterv-make-vectors
+  ;; writ-c7d.44: mapv and filterv were read as map and filter, seqs, so the prover proved
+  ;; (not (vector? (mapv inc xs))) and (= "()" (str (mapv inc []))), false on Jolt
+  (testing "on Jolt"
+    (is (vector? (mapv inc [1])))
+    (is (vector? (filterv even? [1 2])))
+    (is (vector? (mapv inc '(1))))
+    (is (vector? (subvec [1 2] 1)))
+    (is (= "[]" (str (mapv inc []))))
+    (is (= "[2]" (str (mapv inc [1]))))
+    (is (= [2 3 0] (conj (mapv inc [1 2]) 0)))
+    (is (false? (= (mapv identity [##NaN]) (map identity [##NaN])))))
+  (testing "the rewriter"
+    (is (= [:lit true] (n '[xs] '(vector? (mapv inc xs)))))
+    (is (= [:lit true] (n '[xs] '(vector? (filterv even? xs)))))
+    (is (= [:lit true] (n '[xs] '(vector? (mapv + xs xs)))))
+    (is (= [:lit true] (n '[xs] '(= (mapv inc xs) (map inc xs)))) "= still reads the elements alone")
+    (is (= [:lit "[]"] (n '[x] '(str (mapv inc [])))))
+    (is (= [:lit true] (n '[xs] '(= (filterv even? xs) (filter even? xs)))))
+    (is (not= [:lit true] (norm {:types '{xs (List Double!)}} [:call '= [:call 'mapv [:cfn 'identity] 'xs]
+                                                                  [:call 'map [:cfn 'identity] 'xs]]))
+        "elements that may be a NaN"))
+  (testing "proved"
+    (doseq [law '[(forall [xs (Vec Int)] (vector? (mapv inc xs)))
+                  (forall [xs (List Int)] (vector? (filterv even? xs)))
+                  (forall [xs (Vec Int)] (vector? (subvec xs 0)))
+                  (forall [xs (Vec Int)] (= (str (mapv inc [])) "[]"))
+                  (forall [xs (Vec Int)] (= (filterv even? xs) (filter even? xs)))
+                  (forall [xs (Vec Int)] (= (count (mapv inc xs)) (count xs)))]]
+      (is (proved? law) (pr-str law))))
+  (testing "and a false law of the same shape is not"
+    (is (false? (seq? (mapv inc [1]))))
+    (is (= "(2)" (str (map inc [1]))))
+    (doseq [law '[(forall [xs (Vec Int)] (not (vector? (mapv inc xs))))
+                  (forall [xs (List Int)] (not (vector? (filterv even? xs))))
+                  (forall [xs (Vec Int)] (seq? (mapv inc xs)))
+                  (forall [xs (Vec Int)] (= (str (mapv inc [])) "()"))
+                  (forall [xs (Vec Int)] (= (str (filterv even? [])) "()"))
+                  (forall [xs (Vec Int)] (= (str (mapv inc [1])) "(2)"))
+                  (forall [xs (Vec Int)] (= (first (conj (mapv inc [1 2]) 0)) 0))
+                  (forall [xs (Vec Int)] (vector? (map inc xs)))]]
+      (is (not (proved? law)) (pr-str law)))))
+
+(def ^:private kind-forms
+  '[(defn index-of [ids id]
+      (when (seq ids) (if (= id (first ids)) 0 (when-let [i (index-of (rest ids) id)] (inc i)))))
+    (defn kind-of [xs] (if (seq xs) (vector? xs) false))
+    (defn tail [xs] (if (seq xs) (rest xs) xs))])
+
+(defn- proved-with? [prop]
+  (let [[defs own] (prover/definitions [['p3.kind kind-forms]])]
+    (boolean (:proved (prover/prove-law {:prop prop :defs defs :tenv {} :target 'p3.kind :own own
+                                         :allow-vacuous true})))))
+
+(deftest a-vector-of-a-seq-is-read-as-the-seq-where-only-its-elements-count
+  ;; after writ-c7d.44 kept mapv a vector, an induction hypothesis about (filterv p t)
+  ;; or (index-of (mapv first cs) id) no longer met the seq the goal held
+  (testing "on Jolt"
+    (is (= (filterv odd? [1 3]) (filter odd? [1 3]) [1 3]))
+    (is (not= (filterv odd? []) nil))
+    (is (= "()" (str (rest (mapv inc [1])))) "rest of a vector is a seq")
+    (is (not (vector? (rest (mapv inc [1 2]))))))
+  (testing "= of (filterv p t) is = of (filter p t)"
+    (is (proved? '(forall [t (Vec Int)] (=> (every? odd? t) (= (filterv odd? t) t)))))
+    (is (not (proved? '(forall [t (Vec Int)] (= (filterv odd? t) t)))))
+    (is (not (proved? '(forall [t (Vec Int)] (=> (every? odd? t) (= (filterv odd? t) (seq t)))))))
+    (is (not (proved? '(forall [t (Vec Double!)] (= (mapv identity t) (map identity t)))))))
+  (testing "a fn that reads its argument only by its elements"
+    (is (proved-with? '(forall [cs (Vec Int)] (forall [id Int] (= (boolean (p3.kind/index-of (mapv inc cs) id)) (boolean (p3.kind/index-of (map inc cs) id)))))))
+    (is (not (proved-with? '(forall [cs (Vec Int)] (= (p3.kind/kind-of (mapv inc cs)) (p3.kind/kind-of (map inc cs)))))))
+    (is (not (proved-with? '(forall [cs (Vec Int)] (= (str (p3.kind/tail (mapv inc cs))) (str (p3.kind/tail (map inc cs))))))))))

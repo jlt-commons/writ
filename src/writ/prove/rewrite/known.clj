@@ -653,18 +653,114 @@
     (map? ty) true
     :else (kind/literal-type? ty)))
 
-(defn self-equal?
-  "Is term x = to itself, wherever it is read twice?  It holds no NaN
-  (float-free?), or it is one of the law's variables, of a type that is
-  never ##NaN itself: one object, and = meets the same object first,
-  whatever it holds -- an open record's other keys included.  A value built
-  anew of a record's entries is not: (assoc m :a 2) twice is two maps, and
-  a NaN under another key makes them unequal.  Nor is a variable of a
-  generalised goal, which stands for a call at each place it is: each
+(defn- part-types
+  "The types of the parts -- elements, keys and values -- every value of
+  collection type ty holds, or nil where ty does not say them all: a
+  record does not, its other keys holding anything."
+  [ty]
+  (cond
+    (and (seq? ty) (contains? '#{List Vec Set} (first ty)) (= 2 (count ty))) [(second ty)]
+    (and (seq? ty) (= 'Map (first ty)) (= 3 (count ty))) (vec (rest ty))
+    (and (seq? ty) (= 'Tuple (first ty))) (vec (rest ty))
+    (and (map? ty) (:writ/elems ty)) [(:writ/elems ty)]
+    :else nil))
+
+(defn- nan-free-part-type?
+  "Is no value of type ty, read where it is stored, a ##NaN itself: one
+  that holds none (float-free-type?), or one object of a type never ##NaN,
+  = to itself whatever it holds?"
+  [ctx ty]
+  (and (some? ty) (or (float-free-type? ctx ty) (never-nan-type? ctx ty))))
+
+(declare whole? whole-elems?)
+
+(defn- parts-whole?
+  "Is every part of the value of term c -- each element, key and value --
+  wherever c is read, one object stored there, or a value with no NaN, so
+  that the parts two reads of c give are = one by one?  A law's variable
+  whose type says its parts are such; nil; a literal of whole parts."
+  [ctx c]
+  (cond
+    (= :nil (head c)) true
+    (symbol? c) (and (not (:generalized? ctx))
+                     (boolean (some->> (get-in ctx [:types c]) part-types seq
+                                       (every? #(nan-free-part-type? ctx %)))))
+    (= :sq (head c)) (whole-elems? ctx (second c))
+    (= :if (head c)) (and (parts-whole? ctx (nth c 2)) (parts-whole? ctx (nth c 3)))
+    :else (float-free? ctx c)))
+
+(defn- whole-elems?
+  "whole? of each element of elements term e."
+  [ctx e]
+  (if (symbol? e)
+    (parts-whole? ctx e)
+    (case (head e)
+    :enil true
+    :econs (and (whole? ctx (nth e 1)) (whole-elems? ctx (nth e 2)))
+    :eapp (and (whole-elems? ctx (nth e 1)) (whole-elems? ctx (nth e 2)))
+    :elems (parts-whole? ctx (second e))
+    false)))
+
+(defn- picked-type
+  "The type of what (get c k) or (nth c i), and the like, picks from c, a
+  term of type ty, nil aside: a record's at a key it names, a part's of a
+  collection whose parts are of one type."
+  [ctx t]
+  (let [[_ f c i] t
+        ty (term-type ctx c)]
+    (cond
+      (and (= 'get f) (record-type? ty) (= :lit (head i)) (contains? ty (second i))) (get ty (second i))
+      (and (= 'get f) (seq? ty) (= 'Map (first ty))) (nth ty 2 nil)
+      (and (seq? ty) (contains? '#{List Vec} (first ty))) (second ty)
+      :else nil)))
+
+(defn- whole-call?
+  "whole? of a call that arranges or picks parts: conj, cons, assoc onto a
+  collection whose parts are whole, of whole values; a part picked from
+  a collection, the part's type never a NaN itself."
+  [ctx x]
+  (let [[_ f & args] x
+        w? #(whole? ctx %)]
+    (cond
+      (contains? '#{vector list hash-set} f) (every? w? args)
+      (and (= 'conj f) (seq args)) (and (parts-whole? ctx (first args)) (every? w? (rest args)))
+      (and (= 'cons f) (= 2 (count args))) (and (w? (first args)) (parts-whole? ctx (second args)))
+      (and (= 'assoc f) (odd? (count args)))
+      (and (parts-whole? ctx (first args)) (every? w? (rest args)))
+      (and (contains? '#{get nth} f) (<= 2 (count args) 3))
+      (and (or (parts-whole? ctx (first args))
+               (and (w? (first args)) (nan-free-part-type? ctx (picked-type ctx x))))
+           (every? w? (drop 2 args)))
+      (and (contains? '#{first second last peek} f) (= 1 (count args)))
+      (or (parts-whole? ctx (first args))
+          (and (w? (first args)) (nan-free-part-type? ctx (picked-type ctx x))))
+      :else false)))
+
+(defn whole?
+  "Is term x = to itself, wherever it is read twice, though the two reads
+  may make two objects?  It holds no NaN (float-free?); or it is one of the
+  law's variables, of a type that is never ##NaN itself: one object, and =
+  meets the same object first, whatever it holds -- an open record's other
+  keys included; or it only arranges such values and picks them out of
+  each other -- [m], (conj ms m), (get mm k) -- so each read is made of the
+  same objects, and = meets them part by part (writ-c7d.122).  A value
+  built anew of a record's entries is not: (assoc m :a 2) twice is two
+  maps, and a NaN under another key makes them unequal.  Nor is a variable
+  of a generalised goal, which stands for a call at each place it is: each
   place may be an object of its own."
   [ctx x]
   (or (float-free? ctx x)
-      (and (symbol? x) (not (:generalized? ctx)) (never-nan-type? ctx (get-in ctx [:types x])))))
+      (and (symbol? x) (not (:generalized? ctx)) (never-nan-type? ctx (get-in ctx [:types x])))
+      (case (head x)
+        :sq (whole-elems? ctx (second x))
+        :if (and (whole? ctx (nth x 2)) (whole? ctx (nth x 3)))
+        :call (whole-call? ctx x)
+        false)))
+
+(defn self-equal?
+  "Is term x = to itself, wherever it is read twice (whole?)?"
+  [ctx x]
+  (whole? ctx x))
 
 (defn exact-scalar?
   "A value = compares by identity of value: two of them are = exactly when
@@ -722,6 +818,12 @@
          (every? (fn [v] (or (contains? bound v)
                              (let [ty (get-in ctx [:types v])] (and ty (floatless-type? ty)))))
                  (t/vars t)))))
+
+(defn reflexive?
+  "Is term x = to itself wherever it is read: self-equal?, or it can hold
+  no float at all (no-float-source?)."
+  [ctx x]
+  (or (self-equal? ctx x) (no-float-source? ctx x)))
 
 (defn- part-of-literal?
   "Is variable x an element of literal seq t, or of a literal seq among
@@ -910,7 +1012,8 @@
   read as term u here?  The proof took v to be one object, and = meets the
   same object first; u stands for an object at each place it is put, so u
   must be one object itself (a variable, outside a generalised goal), or
-  hold no NaN, where which object it is cannot matter.  Or v is evaluated
+  hold no NaN, where which object it is cannot matter, or be made only of
+  such, each place reading the same objects (whole?).  Or v is evaluated
   once in each of the rule's sides and hypothesis (once?): then each is
   what it is of one object, u's value there, and the two sides' values
   are = as they are of v -- u's value is put afresh at each place anyway."
@@ -920,8 +1023,8 @@
       ;; a fn is never compared by the proof (= of fns is outside)
       (contains? #{:fn :cfn :dfn} (head u))
       (and (seq? ty) (= '-> (first ty)))
-      (and (symbol? u) (not (:generalized? ctx)))
-      (float-free? ctx u)))
+      ;; one object, or made only of objects each place reads the same
+      (whole? ctx u)))
 
 (defn- typed?
   "Do the terms bindings m give a rule's variables have the variables'

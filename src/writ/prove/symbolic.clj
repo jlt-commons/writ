@@ -264,6 +264,11 @@
           ;; each variable's value is known to be of its type: a call taken
           ;; at a fn's totality may be passed one as is
           _ (swap! st assoc :typed-values (into {} (for [[v sv] env] [sv (plain-type (get types v))])))
+          ;; what a hypothesis may assume when it prunes a branch or asks
+          ;; whether a key is forced: its variables' facts, which the formula
+          ;; assumes too (a variable of (Or "a" "b") is one of a record's
+          ;; keys, writ-c7d.127)
+          _ (swap! st assoc :assumed (vec @facts))
           ;; a hypothesis it cannot read is left out.  A proof without it
           ;; holds with it -- assuming less proves more -- and what a search
           ;; for a counterexample finds is run on the code before it is

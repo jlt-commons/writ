@@ -35,6 +35,21 @@
     (is (proved? '(forall [s (Set (Or 1 2))] (let [y (some (fn [x] x) s)] (or (nil? y) (contains? s y))))))
     (is (not (proved? '(forall [s (Set (Or 1 2))] (=> (= s #{1 2}) (= 1 (some (fn [x] x) s)))))))))
 
+(deftest some-over-one-set-picks-alike-each-time
+  ;; one set object iterates in one order, so each copy of a term over it
+  ;; (a let the translation inlines) picks the same element (writ-c7d.49)
+  (is (proved? '(forall [s (Set (Or 1 2))] (let [y (some (fn [x] x) s)] (or (nil? y) (= y 1) (= y 2))))))
+  (is (proved? '(forall [s (Set (Or 1 2))] (= (some (fn [x] x) s) (some (fn [x] x) s)))))
+  (is (proved? '(forall [s (Set (Or 1 2))] (let [y (some (fn [x] x) s)] (or (nil? y) (contains? #{1 2} y))))))
+  (testing "still which one is not known"
+    (is (not (proved? '(forall [s (Set (Or 1 2))] (let [y (some (fn [x] x) s)] (or (nil? y) (= y 1)))))))
+    (is (not (proved? '(forall [s (Set (Or 1 2))] (=> (= s #{1 2}) (= 1 (some (fn [x] x) s))))))))
+  (testing "a set built anew is another object, which may iterate otherwise"
+    (is (not (proved? '(forall [s (Set (Or 1 2))] (= (some (fn [x] x) (set s)) (some (fn [x] x) s))))))
+    (is (not (proved? '(forall [s (Set (Or 1 2))] (forall [t (Set (Or 1 2))] (=> (= s t) (= (some (fn [x] x) s) (some (fn [x] x) t)))))))))
+  (testing "a different test picks by its own answers"
+    (is (not (proved? '(forall [s (Set (Or 1 2 3))] (=> (contains? s 3) (= (some (fn [x] x) s) (some (fn [x] (when (not= x 3) x)) s)))))))))
+
 (deftest a-map-of-literal-keys
   (is (proved? '(forall [m (Map (Or :a :b) Int)] (<= (count m) 2))))
   (is (not (proved? '(forall [m (Map (Or :a :b) Int)] (<= (count m) 1)))))

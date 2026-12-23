@@ -196,6 +196,43 @@
   (let [[f es r] (:ident m)]
     (if (and (:ident m) (= es (:map m)) (= r (:rest m))) f false)))
 
+(defn own-entry
+  "v, what map m gave at key k, marked as the very object m holds there,
+  when m is a variable's own object where its formula holds (ident) and
+  holds k, a literal, at one entry, present, whose value v is: on Jolt an
+  assoc of that object at k returns m itself (writ-c7d.121).  The mark is
+  metadata, which = between values does not read, and names m's mark and
+  k; an op that makes a value of it does not keep it (unmark)."
+  [m k v]
+  (let [es (filter (fn [[_ k2 _]] (= k k2)) (:map m))]
+    (if (and (:ident m) (not (false? (ident m))) (contains? k :const)
+             (every? (fn [[_ k2 _]] (contains? k2 :const)) (:map m))
+             (= 1 (count es)) (true? (first (first es))) (identical? v (nth (first es) 2))
+             (map? v))
+      (vary-meta v assoc ::own [(:ident m) k])
+      v)))
+
+(defn own-entry?
+  "Is v marked as the object map m holds at key k (own-entry), m still the
+  object it was marked from?"
+  [m k v]
+  (boolean (and (:map m) (:ident m) (not (false? (ident m)))
+                (some? (meta v)) (= [(:ident m) k] (::own (meta v))))))
+
+(defn marks
+  "The own-entry marks of values vs, each at its top: what tells apart two
+  values = to each other, one an entry read and the other a value made
+  anew, which a memo of what is computed of them must not take for one.
+  A mark deeper in a value is never read: a lookup unmarks what it takes
+  out, and marks it again only from the map it reads (own-entry)."
+  [vs]
+  (mapv #(::own (meta %)) vs))
+
+(defn unmark
+  "v without own-entry's mark: a value an op made, not an entry read."
+  [v]
+  (if (::own (meta v)) (vary-meta v dissoc ::own) v))
+
 (defn- identified
   "Map value m marked as the variable's own object where formula f holds."
   [m f]
@@ -513,6 +550,17 @@
   [st n]
   (let [p (:path @st)]
     (swap! st update :walks conj (if (empty? p) n [:=> (into [:and] p) n]))))
+
+(defn obj
+  "The token of set s when it is a law variable's own object, its
+  elements as they were made, else nil.  One object iterates in one order
+  however often it is walked, so (some f s) picks the same element each
+  time; an equal set built anew may not (on Jolt (set s) is a new object,
+  and hash collisions keep the order elements went in).  An op that makes
+  a set of s makes new elements, which the mark then no longer reads."
+  [s]
+  (let [[t es] (:obj s)]
+    (when (and t (= es (:elems s))) t)))
 
 (defn set-elems
   "The guarded elements of set s, or nil when they are not known.  The
@@ -1009,6 +1057,9 @@
   (let [es (mapv (fn [l] [(fresh! st :bool) (lit-value st l)]) ls)]
     {:set {:mem (fn [x] (into [:or false] (for [[g l] es] (conj-f g (literal-equal x l)))))
            :elems es
+           ;; the variable's own object, which iterates in one order each
+           ;; time it is walked (obj)
+           :obj [(symbol (str "%obj" (:n (swap! st update :n inc)))) es]
            :distinct true
            :clj-set true
            :elem (second (first es))}}))
