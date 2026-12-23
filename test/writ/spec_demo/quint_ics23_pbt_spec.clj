@@ -7,36 +7,39 @@
   the observations are reached by runs: chosen as quint's simulator chooses, and given."
   (:require [writ.spec :refer [spec graph on]]
             [writ.spec-demo.quint-ics23 :as q]
+            [writ.spec-demo.quint-ics23-pbt :as p]
             [writ.spec.nondet :as nd]))
 
-(spec writ.spec-demo.quint-ics23
+(spec writ.spec-demo.quint-ics23-pbt
   "Random ICS-23 proofs grown node by node."
   {:in {} :out {}})
 
 (graph
-  init {:ready pbt}
-  pbt  {:init pbt, :grow-left pbt, :grow-right pbt})
+  init  {:ready start}
+  start {:init pbt}
+  pbt   {:grow-left pbt, :grow-right pbt})
 
 (defn- leaf-proof [k v p] {:key [k] :value [v] :leaf {:prefix [p]} :path []})
 
 (def ^:private words
   "growLeft's and growRight's m: a map from 1..5 to Byte, its values the word."
-  (nd/maps-of (nd/interval 1 (+ q/max-prefix-len q/child-size)) q/pbt-byte))
+  (nd/maps-of (nd/interval 1 (+ q/max-prefix-len q/child-size)) p/pbt-byte))
 
-(on pbt {:with {i q/pbt-byte}}
-  {:init       {:with {lk q/pbt-byte lv q/pbt-byte lp q/pbt-byte rk q/pbt-byte rv q/pbt-byte rp q/pbt-byte pk q/pbt-byte}
-                :when (fn [s _] (empty? s))
-                :by   (fn [_ {:keys [i lk lv lp rk rv rp pk]}]
-                        {:input-key [i]
-                         :non-mem-proof {:key [pk] :left (leaf-proof lk lv lp) :right (leaf-proof rk rv rp)}})}
-   :grow-left  {:with {dir #{"turnLeft" "turnRight"} m words}
-                :when (fn [s _] (seq s))
+(on start
+  {:init {:with {i p/pbt-byte lk p/pbt-byte lv p/pbt-byte lp p/pbt-byte rk p/pbt-byte rv p/pbt-byte rp p/pbt-byte
+                 pk p/pbt-byte}
+          :by   (fn [_ {:keys [i lk lv lp rk rv rp pk]}]
+                  {:input-key [i]
+                   :non-mem-proof {:key [pk] :left (leaf-proof lk lv lp) :right (leaf-proof rk rv rp)}})}})
+
+;; Next: genKey, the input key drawn again, and growLeft or growRight
+(on pbt {:with {i p/pbt-byte}}
+  {:grow-left  {:with {dir #{"turnLeft" "turnRight"} m words}
                 :by   (fn [s {:keys [i dir m]}]
-                        (-> s (assoc :input-key [i]) (update-in [:non-mem-proof :left] q/extend-proof dir (q/to-word m))))}
+                        (-> s (assoc :input-key [i]) (update-in [:non-mem-proof :left] p/extend-proof dir (p/to-word m))))}
    :grow-right {:with {dir #{"turnLeft" "turnRight"} m words}
-                :when (fn [s _] (seq s))
                 :by   (fn [s {:keys [i dir m]}]
-                        (-> s (assoc :input-key [i]) (update-in [:non-mem-proof :right] q/extend-proof dir (q/to-word m))))}})
+                        (-> s (assoc :input-key [i]) (update-in [:non-mem-proof :right] p/extend-proof dir (p/to-word m))))}})
 
 (defn membership-verified?
   "the observation MembershipVerified."

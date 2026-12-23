@@ -1,8 +1,9 @@
 (ns writ.spec-demo.quint-ics23-cap-spec
-  "A parameter drawn from 729 maps, more than the 100 a search takes by default."
+  "A parameter drawn from 729 maps, more than the 100 a search takes by default: the
+  search is open."
   (:require [writ.spec :refer [spec graph on invariant model-check]]))
 
-(spec writ.spec-demo.quint-ics23
+(spec writ.spec-demo.quint-ics23-trees
   "Draws one map."
   {:in {} :out {}})
 
