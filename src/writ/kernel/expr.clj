@@ -294,11 +294,8 @@
 ;; entry costs a lookup, never a different node.  Comparing a node with a table node needs
 ;; no walk: their children are table nodes already, so equal children are the same node.
 
-(defn table-new
-  "An empty table of shared nodes: [nodes size token user-slot], the last slot free for the
-  table's owner (writ.kernel.reduce/share counts in it)."
-  []
-  (object-array [(object-array 64) 0 (Object.) 0]))
+(defn table-new "An empty table of shared nodes: [nodes size token]." []
+  (object-array [(object-array 64) 0 (Object.)]))
 
 (defn table-size ^long [^objects t] (long (aget t 1)))
 

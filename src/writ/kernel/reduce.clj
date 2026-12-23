@@ -133,29 +133,20 @@
 ;; --- one copy of each term the caches keep --------------------------------------------
 ;;
 ;; A long reduction rebuilds equal terms over and over (each instantiation of a body makes
-;; its own copy), and its caches kept every copy: ewd840-spec's init:ready laws held 3+ GB
-;; live in one checker (writ-c7d.147).  Once a checker has stored *share-after* terms, what its
-;; caches store goes through its table of shared nodes (writ.kernel.expr/share), so equal
-;; terms are kept once, and what it computes and returns is that one copy.  A shared node is
-;; equal to the term it stands for in every field, binder names and info included (same?'s
-;; equality), so every lookup finds what it found before, with the same answer.  Only the
-;; identity of the terms changes, which a heartbeat count sees where a comparison is cut
-;; short by it; a small check, whose caches stay small, is not changed at all.
-
-(def ^:dynamic *share-after*
-  "How many terms a checker's caches store before it shares what they store."
-  65536)
+;; its own copy), and the caches kept every copy: ewd840-spec's init:ready laws held 3+ GB
+;; live in one checker (writ-c7d.147).  What a checker's caches store goes through its table
+;; of shared nodes (writ.kernel.expr/share), so equal terms are kept once, and what it
+;; computes and returns is that one copy.  A shared node is equal to the term it stands for
+;; in every field, binder names and info included (same?'s equality), so every lookup finds
+;; what it found before, with the same answer.  Only the identity of terms changes, which a
+;; heartbeat count sees where an identity test cuts a comparison short.  Sharing from a
+;; checker's first stored term keeps that small: starting late, with the terms it computed
+;; before unshared, cost ewd840-spec's init:ready 17% more heartbeats.
 
 (defn share
-  "What tc's caches store for x: the node of tc's table of shared nodes equal to x once tc
-  has stored *share-after* terms, else x."
+  "The node of tc's table of shared nodes equal to x; x when tc keeps no table."
   [tc x]
-  (if-let [^objects t (:shared tc)]
-    (let [k (long (aget t 3))]
-      (if (< k (long *share-after*))
-        (do (aset t 3 (inc k)) x)
-        (e/share t x)))
-    x))
+  (if-let [t (:shared tc)] (e/share t x) x))
 
 ;; --- small helpers -----------------------------------------------------------------
 
