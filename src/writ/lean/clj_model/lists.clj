@@ -136,12 +136,16 @@
      ['CljM.foldr_vcons_lchain (thm 'CljM.foldr_vcons_lchain ['a :- LV 'b :- LV]
                                      (list '= V '(List.foldr CljM.V.vcons (CljM.lchain b) a) '(CljM.lchain (HAppend.hAppend a b)))
                                      (ind 'a '[CljM.lchain List.foldr])) true]
-     ;; an `if` a right side leaves as `Bool.rec` on a decision: once simp decides it (two
-     ;; keyword literals compared), the branch (simp has no iota for Bool.rec)
+     ;; an `if` a right side leaves as `Bool.rec` on a decision, once simp decides it (two
+     ;; keyword literals compared), is its branch: simp's reduceBoolRec takes it
+     ;; (writ.lean.tactic.simp/reduce-bool-rec). Not simp lemmas: the discrimination tree keys
+     ;; a left side by its reduced form, and these reduce to the branch, a variable, so as simp
+     ;; lemmas they were candidates at every subterm simp visited, and failed there (half of
+     ;; ewd840-n's rank obligations' first simp, writ-c7d.90)
      ['CljM.bool_rec_false (thm 'CljM.bool_rec_false '[α :- Type, a :- α, b :- α]
-                                (list '= 'α (at-syms '(AT-Bool.rec (fn [_ :- Bool] α) a b false)) 'a) '[(rfl)]) true]
+                                (list '= 'α (at-syms '(AT-Bool.rec (fn [_ :- Bool] α) a b false)) 'a) '[(rfl)]) false]
      ['CljM.bool_rec_true (thm 'CljM.bool_rec_true '[α :- Type, a :- α, b :- α]
-                               (list '= 'α (at-syms '(AT-Bool.rec (fn [_ :- Bool] α) a b true)) 'b) '[(rfl)]) true]
+                               (list '= 'α (at-syms '(AT-Bool.rec (fn [_ :- Bool] α) a b true)) 'b) '[(rfl)]) false]
      ;; `Option.getD` of a constructor (a map lookup's answer, a destructured key)
      ['CljM.getD_some (thm 'CljM.getD_some '[α :- Type, a :- α, d :- α] (list '= 'α '(Option.getD (Option.some a) d) 'a) '[(rfl)]) true]
      ['CljM.getD_none (thm 'CljM.getD_none '[α :- Type, d :- α] (list '= 'α (at-syms '(Option.getD (AT-Option.none α) d)) 'd) '[(rfl)]) true]
