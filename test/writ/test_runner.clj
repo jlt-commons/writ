@@ -58,7 +58,7 @@
     writ.lean.clj-model-split-test 320, writ.lean.clj-model-state-test 320,
     writ.lean.clj-model-test 320, writ.lean.action-test 320, writ.lean.clj-model-finite-test 300,
     writ.spec-test 290, writ.starved-test 290, writ.ground-check-test 240,
-    writ.quint-games-test 660, writ.quint-contracts-test 150, writ.quint-cosmos-test 50, writ.quint-ics23-test 90, writ.quint-lightclient-test 160, writ.run-test 200, writ.termination-test 200, writ.proof-test 180,
+    writ.quint-games-test 660, writ.quint-contracts-test 150, writ.quint-cosmos-test 50, writ.quint-ics20-test 120, writ.quint-ics23-test 90, writ.quint-lightclient-test 160, writ.run-test 200, writ.termination-test 200, writ.proof-test 180,
     writ.prove-test 150, writ.behaviour-data-chain-test 150, writ.compose-test 140, writ.lean.clj-model-init-forms-test 650,
     writ.lean.clj-model-comprehension-test 250,
     writ.lean.clj-model-throws-test 140, writ.loop-test 130, writ.vars-guards-walks-test 130,
