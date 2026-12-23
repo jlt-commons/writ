@@ -296,6 +296,27 @@
         (is (= [:not-checked :open-record] [(:kernel r) (:reason r)]) (str law))
         (is (< (:heartbeats r) 100000) (str law " took " (:heartbeats r) " heartbeats"))))))
 
+(def ^:private nine '{:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int})
+
+(deftest same-over-a-nine-key-record's-other-entries
+  ;; writ-c7d.134: a record of 9+ keys whose fields have few cases is an open record as a
+  ;; smaller one is, its other entries a parameter of their own, so the same laws check
+  (doseq [[law prop] [['get-put (list 'forall ['m nine] '(writ.spec/same m (assoc m :a (:a m))))]
+                      ['frame (list 'forall ['m nine 'x 'Int] '(writ.spec/same (dissoc (assoc m :z x) :z) (dissoc m :z)))]
+                      ['self (list 'forall ['m nine] '(writ.spec/same m m))]]]
+    (let [r (kl/check-law K law prop {} {})]
+      (is (= [:checked plain-rest] [(:kernel r) (:assumes r)]) (str law " " (:detail r)))))
+  (is (= :checked (kernel 'count-nine (list 'forall ['m nine] '(<= 9 (count m))))))
+  (testing "false ones are refused"
+    (let [m (zipmap [:a :b :c :d :e :f :g :h :i :z] (range))]
+      (is (false? (spec/same m (assoc m :z 99))))
+      (is (false? (spec/same (assoc m :a 99) m)))
+      (is (not= 9 (count m))))
+    (doseq [[law prop] [['assoc-other (list 'forall ['m nine 'x 'Int] '(writ.spec/same m (assoc m :z x)))]
+                        ['assoc-named (list 'forall ['m nine 'x 'Int] '(writ.spec/same (assoc m :a x) m))]
+                        ['count-is-nine (list 'forall ['m nine] '(= 9 (count m)))]]]
+      (is (= :not-checked (kernel law prop)) (str law)))))
+
 (deftest a-closed-record-is-read-closed
   (doseq [[law prop] [['count-two '(forall [m AB] (= 2 (count m)))]
                       ['keys-two '(forall [m AB] (= #{:a :b} (set (keys m))))]
