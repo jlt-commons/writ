@@ -277,16 +277,49 @@
               (doseq [a (:args n)]
                 (check-capture-arg! cx head target a)))))))))
 
+(defn current-ns-names
+  "*ns*'s name and :require aliases (alias -> target ns), as normalize-names
+  takes them."
+  []
+  {:name (name (ns-name *ns*))
+   :aliases (into {} (map (fn [[a n]] [(name a) (name (ns-name n))])) (ns-aliases *ns*))})
+
+(defn normalize-names
+  "Resolve qualified names the way the book's ns would: a name qualified
+  with the book's own ns (or an alias of it) is a book-local name, so the
+  ordering rule sees it; any other alias resolves to its target ns, so
+  c/eval under [clojure.core :as c] is clojure.core/eval.  Quoted data is
+  left alone.  The book reads its forms so, and so does a defn checked
+  outside one, against the ns it is checked in (current-ns-names): the
+  checker takes a qualified name for another namespace's."
+  [form {:keys [name aliases]}]
+  (letfn [(fix [s]
+            (let [ns (namespace s)
+                  target (get aliases ns ns)]
+              (cond
+                (nil? ns) s
+                (= target name) (with-meta (symbol (clojure.core/name s)) (meta s))
+                (not= target ns) (with-meta (symbol target (clojure.core/name s)) (meta s))
+                :else (with-meta (l/host-name s) (meta s)))))
+          (walk [f]
+            (cond
+              (symbol? f) (fix f)
+              (and (seq? f) (= 'quote (first f))) f
+              (seq? f) (with-meta (apply list (map walk f)) (meta f))
+              (vector? f) (with-meta (mapv walk f) (meta f))
+              (map? f) (into (empty f) (map (fn [[k v]] [(walk k) (walk v)])) f)
+              (set? f) (into (empty f) (map walk) f)
+              :else f))]
+    (walk form)))
+
 ;; --- termination ---------------------------------------------------------
 
-(defn- self-calls [self ast]
-  (let [acc (atom [])]
-    (walk-ast ast (fn [n]
-                    (when (and (= :invoke (:op n))
-                               (= :ref (:op (:fn n)))
-                               (= (qname-of (:name (:fn n))) (qname-of self)))
-                      (swap! acc conj n))))
-    @acc))
+(defn- names?
+  "Is t a reference to the defn or local fn nm?  A qualified name is another
+  namespace's: the book, writ.defn and check-standalone read the defn's own
+  ns, or an alias of it, unqualified first (normalize-names)."
+  [nm t]
+  (and (ref? t) (nil? (namespace (:name t))) (= (qname-of (:name t)) (qname-of nm))))
 
 (defn- self-escape! [nm]
   (fail! "`" nm "` refers to itself as a value; a self-reference must be the "
@@ -426,7 +459,7 @@
   "Is t a reference to a fn in self's mutually recursive group, other
   than self?"
   [self t]
-  (and (ref? t) (not= (qname-of (:name t)) (qname-of self))
+  (and (ref? t) (nil? (namespace (:name t))) (not= (qname-of (:name t)) (qname-of self))
        (contains? (get *groups* (qname-of self)) (qname-of (:name t)))))
 
 (defn- descends-at?
@@ -574,7 +607,7 @@
   against `self-params`; `self` anywhere else is an escaping value."
   [ast loops ctx tail? tries facts]
   (let [self (:self ctx)
-        self? (fn [t] (and (ref? t) (= (qname-of (:name t)) (qname-of self))))
+        self? #(names? self %)
         member? #(group-member? self %)]
     (when (and (self? ast)) (self-escape! self))
     ;; a fn of the group passed as a value may be called back where no
@@ -1126,7 +1159,8 @@
       (check-book-value! cx target))
     (when (and (some? ok)
                (nil? (namespace (:name n)))
-               (not (contains? '#{nil true false &} target))
+               ;; var is a special form, not a core fn; (var x) is checked as a call
+               (not (contains? '#{nil true false & var} target))
                (unknown-name? cx target))
       (order-fail! nm target))))
 
