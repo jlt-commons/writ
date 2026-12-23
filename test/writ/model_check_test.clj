@@ -5,11 +5,13 @@
             [writ.spec :as spec]
             [writ.spec.model-check :as mc]
             [writ.spec.model-search :as ms]
+            [writ.spec.model-states :as ss]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-induction :as ind]
             [writ.spec-demo.two-phase-bug-mc-spec]
             [writ.spec-demo.counter-mc-spec]
             [writ.spec-demo.counter-mc-bounded-spec]
+            [writ.spec-demo.counter-mc-wide-spec]
             [writ.spec-demo.quint-lock-mc-spec]
             [writ.spec-demo.profile-page-mc-spec]
             [writ.spec-demo.split-tally-mc-spec]
@@ -85,7 +87,7 @@
   (let [c (counter-certificate 2)
         {:keys [nb laws]} (first (filter :nb (:transitions c)))
         ;; R, which the obligation counts: the hints' var aside
-        refs (fn [law] (set (map second (re-seq #"\(clojure.core/count (writ\.spec\.model-states\.r/r\d+)\)"
+        refs (fn [law] (set (map second (re-seq #"\(clojure.core/count (writ\.spec\.model-states\.r/r[0-9a-f]+)\)"
                                                (pr-str (:defs law))))))]
     (testing "R in blocks: a law per block, each a call (o nb i) of the transition's one obligation fn"
       (is (< 1 nb))
@@ -102,6 +104,46 @@
             twice (update-in c [:transitions] (fn [ts] (mapv #(if (:nb %) (update % :laws (fn [ls] (conj ls (first ls)))) %) ts)))]
         (is (seq (mc/coverage-problems drop1)))
         (is (seq (mc/coverage-problems twice)))))))
+
+(deftest r-is-named-by-its-contents
+  ;; a bundle's verify states the laws again in a process that interned other values first
+  (let [v [[1 2] [3]]]
+    (is (= (ss/shared v) (ss/shared (mapv (comp vec seq) v)) (ss/shared-by-value [[1 2] [3]])))
+    (is (not= (ss/shared v) (ss/shared [[1 2] [4]])))
+    (is (= v @(resolve (ss/shared v))))
+    (testing "the law names its R so, whatever was interned before"
+      (ss/shared [[:other]])
+      (let [refs #(set (re-seq #"writ\.spec\.model-states\.r/r[0-9a-f]+" (pr-str (map :defs (mapcat :laws (:transitions %))))))]
+        (is (= (refs (counter-certificate 2)) (refs (counter-certificate 2))))))))
+
+(defn- wide-certificate []
+  (let [sn 'writ.spec-demo.counter-mc-wide-spec
+        e (:e (ms/machine sn))]
+    (mc/certificate (assoc (bh/law-ctx e) :spec-ns sn) (first (ind/invariants e)) (mc/search sn e))))
+
+(deftest a-wide-transition's-witness-is-a-set-made-once-per-state
+  ;; writ-c7d.149: a state with n successors looks each one up in a set of its hinted states,
+  ;; bound once for the state, where it scanned the hints for each; a narrow one keeps the
+  ;; scan, which the kernel reduces faster
+  (let [defs #(pr-str (mapcat :defs (mapcat :laws (:transitions %))))
+        set? #(boolean (re-find #"\(clojure.core/contains\? ws__m " %))
+        scan? #(boolean (re-find #"clojure.core/some \(clojure.core/fn \[\[b__m k__m\]\]" %))
+        wide (defs (wide-certificate))
+        narrow (defs (counter-certificate 2))]
+    (is (re-find #"\(clojure.core/let \[ws__m \(clojure.core/into #\{\} \(clojure.core/map \(clojure.core/fn \[\[b__m k__m\]\]" wide))
+    (is (= [true false] [(set? wide) (scan? wide)]))
+    (is (= [false true] [(set? narrow) (scan? narrow)]))
+    (testing "its laws hold, and the invariant is proved"
+      (let [s (inv (check 'writ.spec-demo.counter-mc-wide-spec))]
+        (is (= :proved (:verdict s)) (:text s))))
+    (testing "R without a state a jump reaches: the law fails"
+      (let [sn 'writ.spec-demo.counter-mc-wide-spec
+            g (mc/search sn (:e (ms/machine sn)))
+            cut (update g :states (fn [ss] (vec (remove #(and (= 'system (:step %)) (= 7 (:value %))) ss))))]
+        (with-redefs [mc/search (fn [_ _] cut)]
+          (let [s (inv (check sn))]
+            (is (= :unproved (:verdict s)))
+            (is (re-find #"not closed" (str (:why s))))))))))
 
 (defn with-chunk
   "(f) with the bounded counter's model check in blocks of chunk states."

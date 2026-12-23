@@ -14,7 +14,9 @@
     `scan`       x is a state of some block of R
     `witness`    x is the state of R at one of the [block index] pairs js__m binds: the
                  successors the search found, which says no more than `scan` (a state equal
-                 to one of R's is in R), and costs a lookup where `scan` walks R
+                 to one of R's is in R), and costs a lookup where `scan` walks R; past
+                 `wide` successors of a state, a lookup in the set of them
+                 (`witness-in-set`)
     `block-form` the states of block i of R, each [value var .. js], its vars in the order
                  the spec declares them and js its hints, every state of the block
                  (`range` of its `count`); with `count-form`, R has nb blocks, so the laws for
@@ -35,22 +37,24 @@
   (mapv vec (partition-all n xs)))
 
 (def ^:private interned
-  ;; [[value sym] ..]: the var of each value R took, by identity, so a value searched once
-  ;; is interned once however many times its certificate is stated
-  (atom []))
+  ;; [[value sym] ..]: the var of the values R took lately, by identity, so a value searched
+  ;; once is printed and hashed once however many times its certificate is stated
+  (atom ()))
 
 (defn shared
-  "The qualified symbol of a var holding value v, marked shared; one var per value (by
-  identity), never rebound."
+  "The qualified symbol of a var holding value v, marked shared: named by the sha256 of v's
+  text, so a check states the same law whatever ran before it in the process (a bundle's
+  verify states it again), and equal values share it."
   [v]
   (or (some (fn [[x s]] (when (identical? x v) s)) @interned)
       (locking interned
         (let [ns (create-ns states-ns)
-              sym (symbol (str "r" (count @interned)))]
-          (intern ns (with-meta sym {:writ.lean.clj-model.literal/shared true}) v)
-          (let [q (symbol (str states-ns) (str sym))]
-            (swap! interned conj [v q])
-            q)))))
+              sym (symbol (str "r" (subs (hash/sha256 (hash/pr-full v)) 0 16)))
+              q (symbol (str states-ns) (str sym))]
+          (when-not (= v (some-> (get (ns-interns ns) sym) deref))
+            (intern ns (with-meta sym {:writ.lean.clj-model.literal/shared true}) v))
+          (swap! interned #(take 32 (cons [v q] %)))
+          q))))
 
 (defn same?
   "Clojure's `=` of two states: writ's model of it (writ.lean.clj-model.translate) answers
@@ -75,6 +79,29 @@
         (list 'clojure.core/fn '[[b__m k__m]]
               (list 'writ.spec.model-states/same? x (list 'clojure.core/nth (list 'clojure.core/nth R 'b__m) 'k__m)))
         'js__m))
+
+(def wide
+  "Past this many successors of a state, a transition's laws look its successors up in a
+  set (`witness-in-set`) rather than scan its hints for each (`witness`)."
+  16)
+
+(defn witness-in-set
+  "`witness` for a wide transition: x is in the set of R's states at the pairs js__m binds,
+  `witness-binding`'s, made once per state of the law's domain, so a state with n
+  successors costs n lookups where a scan of js__m for each costs n² (writ-c7d.149).  It
+  says what `witness` says: a hash set's membership is Clojure's `=`, and writ's model reads
+  `contains?` as CljM's `=`.  The kernel's reduction of it is no cheaper (CljM's sets are
+  lists, a set is built by n insertions), so a narrow transition keeps the scan."
+  [x]
+  (list 'clojure.core/contains? 'ws__m x))
+
+(defn witness-binding
+  "The binding of the set `witness-in-set` reads, the states of R at the pairs js__m binds."
+  [R]
+  ['ws__m (list 'clojure.core/into #{}
+                (list 'clojure.core/map
+                      (list 'clojure.core/fn '[[b__m k__m]] (list 'clojure.core/nth (list 'clojure.core/nth R 'b__m) 'k__m))
+                      'js__m))])
 
 (defn block-form
   "The states of block i of R as a law ranges over them: [value var .. js] each, `kws` the
@@ -128,8 +155,7 @@
     sym))
 
 (defn shared-by-value
-  "As `shared`, one var per value by =: a small value, a transition's hints, built anew each
-  time the certificate is stated."
+  "As `shared`: a small value, a transition's hints, built anew each time the certificate is
+  stated, takes the var of an equal one, named by its text."
   [v]
-  (or (some (fn [[x s]] (when (and (not (identical? x v)) (= x v)) s)) @interned)
-      (shared v)))
+  (shared v))

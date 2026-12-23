@@ -1407,14 +1407,21 @@
 (defn- resolved-hyps
   "hyps of a certificate (certificate-of) with each law's theorems, thms a fn of a law's
   name: a transition's blocks as {:pred P :n n :theorems [..]}, any other law's theorems
-  each {:theorem t :statement s}."
+  each {:theorem t :statement s}.  A template two obligations share (an action property's
+  transition discharges its K_i and its O_i) is modelled once."
   [spec-ns G hyps thms tenv]
-  (letfn [(part [j {:keys [laws blocks]}]
-            (if blocks
-              [{:pred (blocks-pred spec-ns G j (:template blocks) (:n blocks) tenv) :n (:n blocks)
-                :theorems (vec (mapcat thms (:laws blocks)))}]
-              (for [l laws t (thms l)] {:theorem t :statement (law-statement t)})))]
-    (vec (map-indexed (fn [j parts] (vec (mapcat #(part j %) parts))) hyps))))
+  (let [preds (volatile! {})
+        pred (fn [j {:keys [template n]}]
+               (or (get @preds [template n])
+                   (let [p (blocks-pred spec-ns G j template n tenv)]
+                     (vswap! preds assoc [template n] p)
+                     p)))]
+    (letfn [(part [j {:keys [laws blocks]}]
+              (if blocks
+                [{:pred (pred j blocks) :n (:n blocks)
+                  :theorems (vec (mapcat thms (:laws blocks)))}]
+                (for [l laws t (thms l)] {:theorem t :statement (law-statement t)})))]
+      (vec (map-indexed (fn [j parts] (vec (mapcat #(part j %) parts))) hyps)))))
 
 (defn- budgeted-status
   "build! run under opts' limits (writ.lean.reachable/budgeted!): its value with :status
@@ -1435,7 +1442,7 @@
   ..]}}, each block law the template's body at n and i), the laws' outcomes by name by-law:
   writ.lean.reachable/certificate! over the laws' theorems, under opts' limits.  {:status
   :kernel-checked :theorem :certificate :axioms ..} or {:status :not-checked :reason ..}."
-  [spec-ns {:keys [G ps ts hyps]} by-law tenv opts]
+  [spec-ns {:keys [G ps ts hyps kind whole?]} by-law tenv opts]
   ;; a law checked under an assumption (:assumes) is no theorem of what the certificate needs
   (let [thms (fn [l] (let [o (get by-law l)] (when (and (= :checked (:kernel o)) (not (:assumes o))) (mapv :name (:theorems o)))))
         missing (first (for [parts hyps {:keys [laws blocks]} parts l (concat laws (:laws blocks)) :when (nil? (thms l))] l))]
@@ -1445,7 +1452,36 @@
                                        callees/*find-source* find-source
                                        callees/*find-constant* find-constant
                                        a/*verbose* false]
-                               (reach/certificate! G ps ts (resolved-hyps spec-ns G hyps thms tenv)))))))
+                               (let [hyps (resolved-hyps spec-ns G hyps thms tenv)]
+                                 (if (= :action kind)
+                                   ((requiring-resolve 'writ.lean.action/certificate!) G ps ts whole? hyps)
+                                   (reach/certificate! G ps ts hyps))))))))
+
+(defn- law-outcome
+  "The kernel's outcome of law result r (check-laws*): nil for a lemma, else check-law's,
+  or why it is not attempted."
+  [spec-ns r tenv opts taken guards]
+  (cond (:lemma r) nil
+        (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
+                                      :detail (out-of-scope-kind r guards)}
+        ;; a model check's certificate law is decided by evaluation
+        (not (or (taken (:status r)) (and (:certificate r) (= :evaluated (:status r)))))
+        (skipped (:status r) taken)
+        :else (check-law spec-ns (:law r) (:prop r) tenv
+                         (cond-> opts (keeps-requires? r) (assoc ::guards guards)))))
+
+(defn- certificate-evidence
+  "What the kernel evidence says of each certificate of cs (opts' ::certificates) the kernel
+  checked (certs, by key), for writ.bundle.kernel to hold its theorems to: [{:invariant
+  name, or :property name, :system :theorem :certificate :obligations}]."
+  [cs certs]
+  (vec (for [c cs
+             :let [k (get certs (:key c))
+                   action? (= :action (:kind c))]
+             :when (= :kernel-checked (:status k))]
+         {(if action? :property :invariant) (cond-> (:key c) action? second)
+          :system (:system k) :theorem (:theorem k) :certificate (:certificate k)
+          :obligations ((requiring-resolve 'writ.spec.model-check/obligation-parts) (:hyps c))})))
 
 (defn- check-laws*
   "check-laws, in the session."
@@ -1456,16 +1492,7 @@
         guards (requires-guards (if (contains? opts :writ.spec/components)
                                   (:writ.spec/components opts)
                                   (when (some keeps-requires? results) (components-of spec-ns))))
-        outcomes (mapv (fn [r]
-                         (cond (:lemma r) nil
-                               (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
-                                                             :detail (out-of-scope-kind r guards)}
-                               ;; a model check's certificate law is decided by evaluation
-                               (not (or (taken (:status r)) (and (:certificate r) (= :evaluated (:status r)))))
-                               (skipped (:status r) taken)
-                               :else (check-law spec-ns (:law r) (:prop r) tenv
-                                                (cond-> opts (keeps-requires? r) (assoc ::guards guards)))))
-                       results)
+        outcomes (mapv #(law-outcome spec-ns % tenv opts taken guards) results)
         checked (keep-indexed (fn [i o] (when (= :checked (:kernel o))
                                           (cond-> {:law (:law (nth results i)) :theorems (:theorems o)}
                                             (:assumes o) (assoc :assumes (:assumes o)))))
@@ -1474,12 +1501,14 @@
         by-law (into {} (map (fn [r o] [(:law r) o]) results outcomes))
         certs (into {} (for [c (::certificates opts)] [(:key c) (certificate-of spec-ns c by-law tenv opts)]))
         cert-names (for [[_ c] certs :when (= :kernel-checked (:status c)) n [(:theorem c) (:certificate c)]] n)
+        cert-evidence (certificate-evidence (::certificates opts) certs)
         export (when (seq checked)
                  ((requiring-resolve 'writ.lean.export/export)
                   @state/lean-env @@(requiring-resolve 'writ.kernel.init-env/env)
                   (concat (mapcat #(map :name (:theorems %)) checked) cert-names)))]
     (cond-> {:results (mapv (fn [r o] (cond-> r o (assoc :kernel (kernel-entry o)))) results outcomes)
-             :evidence (when export {:export export :laws (vec checked)})}
+             :evidence (when export (cond-> {:export export :laws (vec checked)}
+                                      (seq cert-evidence) (assoc :certificates cert-evidence)))}
       (seq certs) (assoc :certificates certs))))
 
 (defn check-laws

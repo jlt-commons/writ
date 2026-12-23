@@ -394,19 +394,17 @@
 
 (defn- and-intro [ps] (reduce (fn [acc p] (list 'And.intro p acc)) (last ps) (reverse (butlast ps))))
 
-(defn certificate-form
-  "The theorem G.mc (see above) of system G (system-forms of positions ps and transitions ts)
-  from hyps, per obligation of G (the first step's, then each of ts) the parts that discharge
-  it: {:statement s :theorem name}, a law's theorem and its statement, or {:pred P :n n
+(defn obligations-certificate-form
+  "The theorem G.mc of a system G whose assumptions are the conjunction of obligation forms
+  obs, each over `th`: from hyps, per obligation the parts that discharge it:
+  {:statement s :theorem name}, a law's theorem and its statement, or {:pred P :n n
   :theorems [name ..]}, a transition's blocks, P a (fn [i :- Nat] ..) and the theorems of P
   0 .. n-1.  An obligation with no parts is a hypothesis of its own."
-  [G ps ts hyps]
-  (let [P #(sym G ".Pos." (get (position-names ps) %))
-        obs (obligation-forms G ps ts P)
-        _ (when-not (= (count obs) (count hyps))
-            (throw (ex-info (str "the certificate of " G " discharges " (count hyps) " of its " (count obs) " obligations")
-                            {::refused :obligations})))
-        hs (map-indexed (fn [j [ob parts]]
+  [G obs hyps]
+  (when-not (= (count obs) (count hyps))
+    (throw (ex-info (str "the certificate of " G " discharges " (count hyps) " of its " (count obs) " obligations")
+                    {::refused :obligations})))
+  (let [hs (map-indexed (fn [j [ob parts]]
                           [(sym "h" j) (if (seq parts) (list '=> (conj-of (map part-statement parts)) ob) ob)])
                         (map vector obs hyps))
         proofs (map-indexed (fn [j parts]
@@ -415,6 +413,28 @@
     (list 'a/theorem (symbol (certificate-name G)) (vec (concat ['th :- (sym G ".Theory")] (mapcat (fn [[h t]] [h :- t]) hs)))
           (list (sym G ".assumptions") 'th)
           (list 'exact (and-intro proofs)))))
+
+(defn certificate-form
+  "The theorem G.mc (see above) of system G (system-forms of positions ps and transitions ts)
+  from hyps, per obligation of G (the first step's, then each of ts) the parts that discharge
+  it (obligations-certificate-form)."
+  [G ps ts hyps]
+  (obligations-certificate-form G (obligation-forms G ps ts #(sym G ".Pos." (get (position-names ps) %))) hyps))
+
+(defn certificate-theorem!
+  "Declare and check theorem form, the certificate G.mc of system G, in the current session:
+  {:certificate G.mc :axioms [..]}; throws when the kernel refuses it, it is declared
+  already, or it rests on an axiom beyond the standard three."
+  [G form]
+  (let [mc (certificate-name G)]
+    (when (declared? mc)
+      (throw (ex-info (str mc " is declared already") {::refused :declared})))
+    (eval-forms! [form])
+    (let [axioms (vec (sort (distinct (a/collect-axioms mc))))
+          bad (remove allowed-axioms axioms)]
+      (when (seq bad)
+        (throw (ex-info (str mc " rests on " (str/join ", " bad)) {::refused :axioms :axioms (vec bad)})))
+      {:certificate mc :axioms axioms})))
 
 (defn certificate!
   "Build and check system G (positions ps, transitions ts), its holds% I, and its certificate
@@ -426,14 +446,6 @@
   (when-not (declared? (str G ".holds"))
     (eval-forms! (system-forms G ps ts)))
   (let [holds (check-holds! G (str G ".holds"))
-        mc (certificate-name G)
-        form (certificate-form G ps ts hyps)]
-    (when (declared? mc)
-      (throw (ex-info (str mc " is declared already") {::refused :declared})))
-    (eval-forms! [form])
-    (let [axioms (vec (sort (distinct (a/collect-axioms mc))))
-          bad (remove allowed-axioms axioms)]
-      (when (seq bad)
-        (throw (ex-info (str mc " rests on " (str/join ", " bad)) {::refused :axioms :axioms (vec bad)})))
-      {:system G :theorem (:theorem holds) :certificate mc
-       :axioms (vec (sort (distinct (concat (:axioms holds) axioms))))})))
+        {:keys [certificate axioms]} (certificate-theorem! G (certificate-form G ps ts hyps))]
+    {:system G :theorem (:theorem holds) :certificate certificate
+     :axioms (vec (sort (distinct (concat (:axioms holds) axioms))))}))

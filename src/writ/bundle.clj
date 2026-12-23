@@ -174,9 +174,18 @@
   ;; which the bundle's id covers, names it
   (let [ref (:kernel bundle)
         replayed (set (map :law (:laws bundle)))
-        k ((requiring-resolve 'writ.bundle.kernel/verify) ev (into replayed (:laws ref)))
+        expected (set (::certificates result))
+        stray (first (remove #(contains? expected (select-keys % [:invariant :property :system :obligations]))
+                             (:certificates ev)))
+        k (when-not stray ((requiring-resolve 'writ.bundle.kernel/verify) ev (into replayed (:laws ref))))
         checked (set (:kernel-checked k))]
     (cond
+      ;; a certificate is of an invariant a check of the spec certifies, of its system, and
+      ;; discharges its obligations by the laws that check gives each one
+      stray (failure :kernel-certificate-mismatch
+                     {:file (str f) :invariant (:invariant stray) :property (:property stray) :system (:system stray)
+                      :why "the certificate is not one a check of the spec makes"})
+
       (not (:ok k)) k
 
       (not-every? checked (:required ref))
@@ -187,7 +196,8 @@
       (cond-> (assoc result :kernel-checked (:kernel-checked k)
                      :kernel-tested (vec (remove replayed (:kernel-checked k))))
         (:required ref) (assoc :kernel-required (:required ref))
-        (:kernel-assumes k) (assoc :kernel-assumes (:kernel-assumes k))))))
+        (:kernel-assumes k) (assoc :kernel-assumes (:kernel-assumes k))
+        (:kernel-certificates k) (assoc :kernel-certificates (:kernel-certificates k))))))
 
 (defn- verify-kernel
   "result with the laws the bundle's kernel evidence file f says writ's
@@ -802,6 +812,7 @@
           (cond-> r
             (:ok r) (-> (noting-total-unproved bundle st)
                         (assoc :sources (vec (keys (:sources bundle)))
+                               ::certificates (:certificates st)
                                :statuses (:statuses bundle)
                                :nested (:nested nested)
                                :trusted (trusted bundle (:assumed st))))))))))
@@ -836,6 +847,6 @@
                                    (or (:kernel-file opts)
                                        (when path? (kernel-evidence-file path-or-bundle (:kernel bundle)))))
                     result)]
-       (dissoc result :verified :rules :dependency-results :context))
+       (dissoc result :verified :rules :dependency-results :context ::certificates))
      (catch Throwable e
        (failure :verification-error {:message (ex-message e)})))))

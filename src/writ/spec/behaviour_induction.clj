@@ -402,7 +402,9 @@
                 vars in the order `vars` declares them, where e has vars.  The states of d
                 need not meet J: the law asks more than the obligation.  With :extra
                 [sym ..], each state of d is [value var .. x ..], each x bound to its sym
-                for J's predicates to read.
+                for J's predicates to read.  With :bind [sym form ..], each state's
+                law has those bound around it, once per state (writ.spec.model-states's
+                witness set, read by J).
     :domain-form f  as :domain, the states those form f evaluates to (writ.spec.model-states
                 `block-form`: a block of the reachable set the laws share by name).
     :binder-values ys  with :domain or :domain-form, for a nested spec's transition: every
@@ -423,9 +425,11 @@
      (cond
        (or (contains? opts :domain) (contains? opts :domain-form))
        (let [vs (into (vec (take-nth 2 (bvars/binders e))) (:extra opts))
-             form (domain-body tr body opts)]
+             form (domain-body tr body opts)
+             form ((state nil) form)]
          (list 'clojure.core/every?
-               (list 'clojure.core/fn [(if (seq vs) (into [x] vs) x)] ((state nil) form))
+               (list 'clojure.core/fn [(if (seq vs) (into [x] vs) x)]
+                     (if-let [b (:bind opts)] (list 'clojure.core/let b form) form))
                (if (contains? opts :domain-form) (:domain-form opts) (list 'quote (vec domain)))))
        (contains? opts :vars)
        (let [inner ((state (:vars opts)) (:form body))
