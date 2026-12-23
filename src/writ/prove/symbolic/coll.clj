@@ -12,7 +12,7 @@
                                                seq-count seq-elem seq-nth seq-of seq-slice-has
                                                shape substitute template truth uf! union-of
                                                unknown! unknown-value view-base view-sig
-                                               witness-key index-base *same* ident self-equal? own-entry own-entry?]]))
+                                               witness-key index-base *same* ident self-equal? own-entry unmark]]))
 
 (declare sets-equal* equal map-equal amap-equal seq-equal view-equal run-steps apply-fn map-without*)
 
@@ -380,12 +380,9 @@
                         k2 v]))))
 
 (defn map-assoc
-  "m with k -> v, when present-if holds: the old entry for k, if any, gone.
-  An assoc of the very object m holds at k is m itself, the variable's own
-  object still (own-entry?)."
+  "m with k -> v, when present-if holds: the old entry for k, if any, gone."
   [st m k v present-if]
   (cond
-    (and (true? present-if) (own-entry? m k v)) m
     (and (true? present-if) (apart? m k))
     (update (set-apart st m k) :map conj [true k v])
     :else (update (map-without* st m k present-if) :map conj [present-if k v])))
@@ -754,7 +751,7 @@
   "(get x i dflt)."
   [st x i dflt]
   (cond
-    (:map x) (own-entry x i (map-lookup st x i dflt))
+    (:map x) (map-lookup st x i dflt)
     (:mmap x) (let [[p v] (mlookup st x i)]
                 (merge-values st p v dflt))
     (:amap x) (amap-get st x i dflt)
@@ -774,15 +771,19 @@
 (defn core-get [st _ [a b c :as args]]
   (if (<= 2 (count args) 3)
     (let [dflt (if (= 3 (count args)) c {:nil true})]
-      (lift2 st (fn [x i] (get-value st x i dflt)) a b))
+      ;; what a lookup takes out is no entry it read, unless it is the very
+      ;; entry of the map looked in (own-entry)
+      (lift2 st (fn [x i] (let [v (unmark (get-value st x i dflt))]
+                            (if (:map x) (own-entry x i v) v)))
+             a b))
     (give-up! "get with more than a default")))
 
 (defn apply-fn [st fv vs]
   (cond
     (:fn fv) ((:fn fv) vs)
     ;; a map is a fn of its keys
-    (and (:map fv) (<= 1 (count vs) 2)) (own-entry fv (first vs) (map-lookup st fv (first vs) (if (next vs) (second vs) {:nil true})))
-    (and (:amap fv) (<= 1 (count vs) 2)) (amap-get st fv (first vs) (if (next vs) (second vs) {:nil true}))
+    (and (:map fv) (<= 1 (count vs) 2)) (own-entry fv (first vs) (unmark (map-lookup st fv (first vs) (if (next vs) (second vs) {:nil true}))))
+    (and (:amap fv) (<= 1 (count vs) 2)) (unmark (amap-get st fv (first vs) (if (next vs) (second vs) {:nil true})))
     ;; a keyword is a fn of maps: the lookup
     (and (contains? fv :const) (= :keyword (:ctype fv)) (<= 1 (count vs) 2))
     (core-get st 'get (into [(first vs) fv] (rest vs)))

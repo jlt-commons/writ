@@ -7,7 +7,7 @@
                                                give-up! guarded-elems note-walk! int-of lift lift2
                                                lit-value merge-values on-path opaque-rest
                                                opaque? plain-type plus? pruned record-throw! seq-append
-                                               seq-of seq-rest shape step! template throws! truth unmark]]
+                                               seq-of seq-rest shape step! template throws! truth unmark marks *same*]]
             [writ.prove.symbolic.coll :refer [apply-fn from-concrete negated ordered
                                               view-agg]]
             [writ.prove.symbolic.fns :refer [handlers path-of reduced-whole]]))
@@ -369,45 +369,51 @@
           (uninterpreted-call st f vs why))
       (app-body st f vs d)))))))
 
+(defn- run-once
+  "The value of (thunk), run on a path of its own and kept under key k:
+  what it throws on is noted once, and at each use under that use's path;
+  so are the walks of records it rests on (value/walk!).  The value is the
+  same wherever it is used, its evaluation depending on nothing but k."
+  ([st k thunk] (run-once st k thunk nil))
+  ([st k thunk around]
+   (let [[r tau ws] (or (get-in @st [:memo k])
+                        (let [{:keys [path throws walks]} @st
+                              _ (swap! st assoc :path [] :throws [] :walks (when walks #{}))
+                              [r tau ws] (try
+                                           (let [r (if around (around thunk) (thunk))]
+                                             [r (let [ts (:throws @st)] (if (seq ts) (into [:or false] ts) false))
+                                              (sort-by pr-str (:walks @st))])
+                                           ;; the body ran on a path of its own, so a
+                                           ;; give-up found reachable there may not be
+                                           ;; on the caller's path: the caller asks again
+                                           (catch clojure.lang.ExceptionInfo e
+                                             (throw (if (:writ.prove.symbolic/reachable (ex-data e))
+                                                      (ex-info (ex-message e) (dissoc (ex-data e) :writ.prove.symbolic/reachable) e)
+                                                      e)))
+                                           ;; restored however the body ends: a give-up in
+                                           ;; it must not leave the caller's path emptied
+                                           (finally
+                                             (swap! st assoc :path path :throws throws :walks walks)))]
+                          (swap! st assoc-in [:memo k] [r tau ws])
+                          [r tau ws]))]
+     (record-throw! st tau)
+     ;; a value that rests on a walk, reused where no walk may be noted:
+     ;; outside, as the walk itself would be
+     (when (seq ws)
+       (when-not (:walks @st) (give-up! "the entries of a record, which may hold keys it does not name"))
+       (doseq [w ws] (note-walk! st w)))
+     r)))
+
 (defn- app-body
   [st f vs d]
-    (swap! st update :used (fnil conj #{}) f)
-    (let [k [f vs]
-          [r tau ws] (or (get-in @st [:memo k])
-                      ;; the body on a path of its own: what it throws on is
-                      ;; noted once, and at each call under the call's path;
-                      ;; so are the walks of records it rests on (value/walk!)
-                      (let [{:keys [path throws walks]} @st
-                            _ (swap! st assoc :path [] :throws [] :walks (when walks #{}))
-                            ;; restored however the body ends: a give-up in
-                            ;; it must not leave the caller's path emptied
-                            _ (when (:recursive? d)
-                                (swap! st #(-> % (update :depth (fnil inc 0))
-                                               (update :calls conj [f (mapv sig vs)]))))
-                            [r tau ws] (try
-                                      (let [r (ev st (zipmap (:params d) vs) (:body d))]
-                                        [r (let [ts (:throws @st)] (if (seq ts) (into [:or false] ts) false))
-                                         (sort-by pr-str (:walks @st))])
-                                      ;; the body ran on a path of its own, so a
-                                      ;; give-up found reachable there may not be
-                                      ;; on the caller's path: the caller asks again
-                                      (catch clojure.lang.ExceptionInfo e
-                                        (throw (if (:writ.prove.symbolic/reachable (ex-data e))
-                                                 (ex-info (ex-message e) (dissoc (ex-data e) :writ.prove.symbolic/reachable) e)
-                                                 e)))
-                                      (finally
-                                        (swap! st assoc :path path :throws throws :walks walks)
-                                        (when (:recursive? d)
-                                          (swap! st #(-> % (update :depth dec) (update :calls pop))))))]
-                        (swap! st assoc-in [:memo k] [r tau ws])
-                        [r tau ws]))]
-      (record-throw! st tau)
-      ;; a value that rests on a walk, reused where no walk may be noted:
-      ;; outside, as the walk itself would be
-      (when (seq ws)
-        (when-not (:walks @st) (give-up! "the entries of a record, which may hold keys it does not name"))
-        (doseq [w ws] (note-walk! st w)))
-      r))
+  (swap! st update :used (fnil conj #{}) f)
+  (run-once st [f vs (marks vs) *same*] #(ev st (zipmap (:params d) vs) (:body d))
+            (when (:recursive? d)
+              (fn [thunk]
+                (swap! st #(-> % (update :depth (fnil inc 0))
+                               (update :calls conj [f (mapv sig vs)])))
+                (try (thunk)
+                     (finally (swap! st #(-> % (update :depth dec) (update :calls pop)))))))))
 
 (defn- ev-if
   "The value of (if test then else) under env."
@@ -438,11 +444,23 @@
 (defn- ev-fn
   "The fn value of fn literal x under env."
   [st env x]
-  (let [[_ ps body] x]
-    {:fn (fn [vs] (ev st (merge env (zipmap ps vs)) body))
-     ;; which fn it is: its code and the values it closes over
+  (let [[_ ps body] x
+        ;; which fn it is: its code and the values it closes over
+        captured (into (sorted-map) (for [v (t/vars x) :when (contains? env v)] [v (get env v)]))]
+    ;; one fn on the same values is run once: a let's value is put in at each
+    ;; place the binding is read, and a step's fn literal with it
+    {:fn (fn [vs]
+           (let [run #(ev st (merge env (zipmap ps vs)) body)]
+             (try (run-once st [:fn x captured vs (marks (concat (vals captured) vs)) *same*] run)
+                  ;; run on a path of its own, it may give up where the
+                  ;; caller's path prunes the branch: there it runs again
+                  (catch clojure.lang.ExceptionInfo e
+                    (let [d (ex-data e)]
+                      (if (and (:writ.prove.symbolic/outside d) (not (:writ.prove.symbolic/spent d)))
+                        (run)
+                        (throw e)))))))
      :term x
-     :env (into (sorted-map) (for [v (t/vars x) :when (contains? env v)] [v (get env v)]))}))
+     :env captured}))
 
 (defn- ev-sq
   "The value of a sequence literal under env."

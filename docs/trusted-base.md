@@ -823,6 +823,17 @@ The manifest covers these parts of an end-to-end code claim:
   that term to equal the `map` it holds when the elements are `=` to
   themselves (`elems-of?`, `reflexive?`), as it did when they were one
   term.
+  Symbolic evaluation runs a fn literal on the same values, closed over
+  and passed, once (`evaluate/run-once`, as `app-body` runs a defn): a
+  let's value is put in at each place the binding is read, a step's fn
+  literal with it, and the coin's obligations ran out of steps reading
+  each again. It runs on a path of its own and notes its throws and its
+  walks of records at each use, as `app-body` does, and where it gives up
+  there it runs again on the caller's path, which may prune the branch.
+  A hypothesis is read with its variables' facts assumed (`:assumed`),
+  as the goal is: a lookup at a variable of `(Or "a" "b")` in a record
+  of those keys is at a key it names only when those facts say so, and a
+  hypothesis that could not tell was left out (writ-c7d.127).
   A map whose keys are all named and an open record are equal or not
   as a boolean the solver may choose (`map-equal`), but only where at
   each key both name they agree in presence and value, and every entry
@@ -880,12 +891,17 @@ The manifest covers these parts of an end-to-end code claim:
   Jolt, so `(= (assoc p :name (:name p)) p)` holds over an open record
   (writ-c7d.121). Symbolic evaluation marks what a lookup reads at a
   literal key of a variable's own object (`value/own-entry`, metadata,
-  which `=` between values does not read), and an `assoc` of a marked
-  value at that key onto that same object is the object itself. Only a
-  lookup and `identity` keep the mark: every other core fn's value is
-  unmarked (`unmark`), since it may make a value equal to the entry but
-  a new object (a string or a bignum built again), and then `assoc`
-  copies the map, and a NaN under another key makes the copy unequal.
+  which `=` between values does not read), and an `assoc` of a value so
+  marked, as the assoc's own argument, at that key onto that same object
+  is the object itself (`fns/core-assoc`). Only a lookup and `identity`
+  keep the mark: every other core fn's value is unmarked (`unmark`),
+  since it may make a value equal to the entry but a new object (a
+  string or a bignum built again), and then `assoc` copies the map, and a
+  NaN under another key makes the copy unequal. A lookup unmarks what it
+  takes out and marks it again only from the map it reads, so a mark
+  deeper in a value is never read; and a call kept by its arguments
+  (`app-body`, a fn literal's, below) is kept by their marks too
+  (`value/marks`), so a value equal to an entry is never taken for one.
   A Closed record's predicate, `(writ.spec/closed? m ks)`, is the
   prover's `writ.prove.term/closed?` (the same test as writ's,
   `writ.spec.prop/closed?`), and a refinement's predicate as the prover

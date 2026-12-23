@@ -2,7 +2,7 @@
   "The clojure.core fns symbolic evaluation runs on values: a handler each,
   by name, in handlers.  Those here run no term of their own; the ones
   that call back into evaluation are in writ.prove.symbolic.evaluate."
-  (:require [writ.prove.symbolic.value :refer [alts amap-store as-map as-view compare-int conj-f
+  (:require [writ.prove.symbolic.value :refer [own-entry? alts amap-store as-map as-view compare-int conj-f
                                                define! fold forced? fresh! give-up! guarded-elems
                                                int-of interval kind-is? lift lift2
                                                literal-ite? map-value? merge-values named!
@@ -536,7 +536,10 @@
                     (merge-values st (define! st :bool [:= k n]) (seq-append x [v]) :bottom)))))
 
 (defn- core-assoc [st _ [a :as args]]
-  (reduce (fn [m [k v]] (lift st (fn [mm] (cond (:amap mm) (amap-store mm k true v)
+  ;; an assoc of the very object a map holds at k is the map itself, the
+  ;; variable's own object still (writ-c7d.121)
+  (reduce (fn [m [k v]] (lift st (fn [mm] (cond (own-entry? mm k v) mm
+                                                (:amap mm) (amap-store mm k true v)
                                                 (and (:vec mm) (= :vector (:kind mm)))
                                                 (lift st (fn [kk] (vector-assoc st mm kk v)) k)
                                                 (and (:seqv mm) (= :vector (:kind (:seqv mm))))

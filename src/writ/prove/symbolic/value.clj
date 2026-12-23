@@ -219,6 +219,15 @@
   (boolean (and (:map m) (:ident m) (not (false? (ident m)))
                 (some? (meta v)) (= [(:ident m) k] (::own (meta v))))))
 
+(defn marks
+  "The own-entry marks of values vs, each at its top: what tells apart two
+  values = to each other, one an entry read and the other a value made
+  anew, which a memo of what is computed of them must not take for one.
+  A mark deeper in a value is never read: a lookup unmarks what it takes
+  out, and marks it again only from the map it reads (own-entry)."
+  [vs]
+  (mapv #(::own (meta %)) vs))
+
 (defn unmark
   "v without own-entry's mark: a value an op made, not an entry read."
   [v]
