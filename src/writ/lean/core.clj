@@ -200,22 +200,90 @@
           (.put direct-deps-cache ci @acc)
           @acc))))
 
+(def ^:private ^java.util.IdentityHashMap axioms-cache
+  ;; declaration → [the axioms its closure rests on, as name strings; [name declaration] for
+  ;; each name it mentions, as the environment it was found in resolved it].  A declaration
+  ;; object can sit in environments that resolve the names it mentions differently (lemmas
+  ;; are copied into each check's environment), so an entry answers only where every name
+  ;; it mentions resolves to the same declarations, each of those an entry that answers
+  ;; there too.  Without it every theorem walked Init's closure again, most of a small
+  ;; law's time (writ-c7d.147)
+  (java.util.IdentityHashMap.))
+
+(def ^:private ^java.util.ArrayList answers-in
+  ;; [environment ok] for the last few environments asked about, ok an IdentityHashMap from
+  ;; a declaration to the axioms-cache entry found to answer in that environment: a law asks
+  ;; about each of its theorems in the same environment
+  (java.util.ArrayList.))
+
+(clojure.core/defn- answers-in-env
+  "The ok map of `environment` (by identity) in answers-in, made when it has none."
+  ^java.util.IdentityHashMap [environment]
+  (or (some (fn [[e ok]] (when (identical? e environment) ok)) answers-in)
+      (let [ok (java.util.IdentityHashMap.)]
+        (when (>= (.size answers-in) 8) (.remove answers-in 0))
+        (.add answers-in [environment ok])
+        ok)))
+
+(clojure.core/defn- closure-axioms
+  "The axioms `ci` rests on, through every declaration it names in `environment`, kept in
+  axioms-cache.  Tarjan's walk: the declarations of a cycle (an inductive and its
+  constructors) get the cycle's set together."
+  [environment ci]
+  (let [index (java.util.IdentityHashMap.), low (java.util.IdentityHashMap.)
+        acc (java.util.IdentityHashMap.), deps (java.util.IdentityHashMap.)
+        stack (java.util.ArrayList.), on-stack (java.util.IdentityHashMap.), counter (volatile! 0)
+        ok (answers-in-env environment)]
+    (letfn [(answers? [ci added]
+              (let [entry (.get axioms-cache ci)]
+                (and entry
+                     (or (identical? entry (.get ok ci))
+                         (do (.put ok ci entry) (.add ^java.util.ArrayList added ci)
+                             (every? (fn [[d dci]] (and (identical? (env/lookup environment d) dci) (answers? dci added)))
+                                     (second entry)))))))
+            (cached [ci]
+              (let [added (java.util.ArrayList.)]
+                (if (answers? ci added)
+                  (first (.get axioms-cache ci))
+                  (do (doseq [m added] (.remove ok m)) nil))))
+            (visit [ci]
+              (let [i (vswap! counter inc)
+                    ds (mapv (fn [d] [d (env/lookup! environment d)]) (direct-deps ci))]
+                (.put index ci i) (.put low ci i) (.add stack ci) (.put on-stack ci true) (.put deps ci ds)
+                (.put acc ci (if (= :axiom (:kind ci)) #{(name/->string (:name ci))} #{}))
+                (doseq [[_ dci] ds]
+                  (if-let [ax (cached dci)]
+                    (.put acc ci (into (.get acc ci) ax))
+                    (cond
+                      (not (.containsKey index dci))
+                      (do (visit dci)
+                          (if-let [ax (cached dci)]
+                            (.put acc ci (into (.get acc ci) ax))
+                            (.put low ci (min (long (.get low ci)) (long (.get low dci))))))
+                      (.containsKey on-stack dci) (.put low ci (min (long (.get low ci)) (long (.get index dci)))))))
+                (when (== (long (.get low ci)) (long (.get index ci)))
+                  ;; ci roots a cycle: its members are the stack above it
+                  (let [members (loop [ms []]
+                                  (let [m (.remove stack (dec (.size stack)))]
+                                    (.remove on-stack m)
+                                    (if (identical? m ci) (conj ms m) (recur (conj ms m)))))
+                        axioms (reduce into #{} (map #(.get acc %) members))]
+                    (doseq [m members]
+                      (let [entry [axioms (.get deps m)]]
+                        (.put axioms-cache m entry)
+                        (.put ok m entry)))))))]
+      (or (cached ci)
+          (do (visit ci) (cached ci))))))
+
 (clojure.core/defn collect-axioms
   "Lean's CollectAxioms.collect (`#print axioms`): the axioms the constant `n` (string or
   symbol) depends on, through types, values and constructors, as sorted name strings.  A proof
   that used `sorry` lists `sorryAx`."
   ([n] (collect-axioms (env) n))
   ([environment n]
-   ;; todo is a stack: popping it is O(1), where copying the rest at each step made the
-   ;; walk quadratic in the constants it reaches
-   (loop [todo [(name/from-string (str n))] visited #{} axioms #{}]
-     (if-let [c (peek todo)]
-       (if (contains? visited c)
-         (recur (pop todo) visited axioms)
-         (let [ci (env/lookup! environment c)]
-           (recur (into (pop todo) (remove visited) (direct-deps ci)) (conj visited c)
-                  (cond-> axioms (= :axiom (:kind ci)) (conj (name/->string c))))))
-       (vec (sort axioms))))))
+   (locking axioms-cache
+     (when (> (.size axioms-cache) 200000) (.clear axioms-cache) (.clear answers-in))
+     (vec (sort (closure-axioms environment (env/lookup! environment (name/from-string (str n)))))))))
 
 (clojure.core/defn- index-of [coll x]
   (let [v (vec coll)]

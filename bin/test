@@ -1,5 +1,7 @@
 #!/bin/sh
-# Run the full test suite on jolt.
+# Run the full test suite on jolt, each test process under the heap ceiling CI's runners
+# give it (test/writ/test_runner.clj's child-env).
 set -e
 cd "$(dirname "$0")/.."
+export JOLT_MAX_HEAP="${JOLT_MAX_HEAP:-4g}"
 exec jolt -M:test
