@@ -313,7 +313,7 @@
   declared so far (writ.data/registry); a plain defn goes straight to the
   checker.  No ordering rule applies."
   [form]
-  (let [f (d/annotate-fns form)]
+  (let [f (d/annotate-fns (ck/normalize-names form (ck/current-ns-names)))]
     (if (and (ck/defn-form? f) (wdefn? f))
       (do (check-one! @dt/registry f nil nil nil {}) {:ok true})
       (ck/check-defn f))))
@@ -346,33 +346,8 @@
                                     (let [m (apply hash-map (rest e))]
                                       (when-let [a (:as m)] [(name a) (name (first e))])))))
                       (when nsf (rest nsf)))]
-    {:name (some-> nm name) :aliases aliases}))
-
-(defn- normalize-names
-  "Resolve qualified names the way the book's ns would: a name qualified
-  with the book's own ns (or an alias of it) is a book-local name, so the
-  ordering rule sees it; any other alias resolves to its target ns, so
-  c/eval under [clojure.core :as c] is clojure.core/eval.  Quoted data is
-  left alone."
-  [form {:keys [name aliases]}]
-  (letfn [(fix [s]
-            (let [ns (namespace s)
-                  target (get aliases ns ns)]
-              (cond
-                (nil? ns) s
-                (= target name) (with-meta (symbol (clojure.core/name s)) (meta s))
-                (not= target ns) (with-meta (symbol target (clojure.core/name s)) (meta s))
-                :else (with-meta (l/host-name s) (meta s)))))
-          (walk [f]
-            (cond
-              (symbol? f) (fix f)
-              (and (seq? f) (= 'quote (first f))) f
-              (seq? f) (with-meta (apply list (map walk f)) (meta f))
-              (vector? f) (with-meta (mapv walk f) (meta f))
-              (map? f) (into (empty f) (map (fn [[k v]] [(walk k) (walk v)])) f)
-              (set? f) (into (empty f) (map walk) f)
-              :else f))]
-    (walk form)))
+    ;; a book with no ns form is read as code of the ns it is checked in
+    (if nsf {:name (some-> nm name) :aliases aliases} (ck/current-ns-names))))
 
 (def ^:dynamic *forms-accepted*
   "How a rejection of an unsupported top-level form ends: writ.spec rebinds
@@ -418,7 +393,7 @@
   proofs."
   [forms]
   (let [info (ns-info forms)
-        forms (mapv (fn [f] (if (ns-form? f) f (d/annotate-fns (normalize-names f info))))
+        forms (mapv (fn [f] (if (ns-form? f) f (d/annotate-fns (ck/normalize-names f info))))
                     forms)
         ;; a name the ns form refers is that namespace's, not clojure.core's
         shadow (into (book-names forms) (ns-refers forms))
@@ -631,7 +606,8 @@
                                    in-order? (fn [g] (or (< (defined-at g) at)
                                                          (< (get declared-at g at) at)))]]
                          [nm (disj (set (filter in-order?
-                                                (keep #(when (symbol? %) (names (qname %)))
+                                                ;; a qualified name is another ns's (normalize-names)
+                                                (keep #(when (and (symbol? %) (nil? (namespace %))) (names %))
                                                       (tree-seq coll? seq (drop 2 f)))))
                                    nm)]))
         reach (fn [n] (loop [todo (vec (calls n)), seen #{}]

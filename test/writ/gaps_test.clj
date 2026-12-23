@@ -2200,7 +2200,43 @@
     (doseq [forms ['[(ns my.book) (defn f [x] (my.book/f x))]
                    '[(ns my.book (:require [my.book :as b])) (defn f [x] (b/f x))]
                    '[(ns my.book) (defn f [x] (map my.book/f [x]))]]]
-      (is (re-find #"mark it|refers to itself as a value" (str (book-err forms))) (pr-str forms)))))
+      (is (re-find #"mark it|refers to itself as a value" (str (book-err forms))) (pr-str forms))))
+  (testing "a mutually recursive group is seen through its own ns's names"
+    (doseq [forms ['[(ns my.book) (declare g) (defn f [x] (my.book/g x)) (defn g [x] (f x))]
+                   '[(ns my.book (:require [my.book :as b])) (declare g) (defn f [x] (b/g x)) (defn g [x] (b/f x))]
+                   '[(ns my.book) (declare g) (defn f [x] (map my.book/g [x])) (defn g [x] (f x))]]]
+      (is (book-err forms) (pr-str forms)))
+    (is (nil? (book-err '[(ns my.book) (declare g) (defn f [x] (other/g x)) (defn g [x] (f x))])))))
+
+(defn- wdefn-err
+  "The message of the error a w/defn form raises, evaluated in namespace
+  ns-sym with writ.core as w and the given aliases; nil when it is accepted."
+  [ns-sym aliases form]
+  (binding [*ns* (create-ns ns-sym)]
+    (refer-clojure)
+    (require '[writ.core :as w])
+    (doseq [[a t] aliases] (alias a t))
+    (try (eval form) nil
+         (catch Throwable t
+           (->> (iterate #(.getCause ^Throwable %) t) (take-while some?) (keep #(.getMessage ^Throwable %))
+                (clojure.string/join " | "))))))
+
+(deftest wdefn-self-reference-through-its-own-ns
+  ;; w/defn is checked where it is expanded, with no book to read its names, so
+  ;; a name qualified with the ns it is expanded in, or an alias of it, is the fn itself
+  (intern (create-ns 'writ.gaps-other) 'f identity)
+  (testing "the ns's own name, or an alias of it, names the defn"
+    (is (re-find #"mark it" (str (wdefn-err 'writ.gaps-zz1 {} '(w/defn f [^Nat x] (writ.gaps-zz1/f x))))))
+    (is (re-find #"mark it" (str (wdefn-err 'writ.gaps-zz2 '{z writ.gaps-zz2} '(w/defn f [^Nat x] (z/f x))))))
+    (is (re-find #"refers to itself as a value"
+                 (str (wdefn-err 'writ.gaps-zz3 {} '(w/defn f [^Nat x] (map writ.gaps-zz3/f [x])))))))
+  (testing "another ns's fn of the same name is not the defn"
+    (is (nil? (wdefn-err 'writ.gaps-zz4 {} '(w/defn f [^Nat x] (writ.gaps-other/f x)))))
+    (is (nil? (wdefn-err 'writ.gaps-zz5 '{o writ.gaps-other} '(w/defn f [^Nat x] (o/f x))))))
+  (testing "check-defn of a plain form reads names against the current ns"
+    (binding [*ns* (create-ns 'writ.gaps-zz6)]
+      (is (thrown-with-msg? Exception #"mark it" (wc/check-defn '(defn f [x] (writ.gaps-zz6/f x)))))
+      (is (= {:ok true} (wc/check-defn '(defn f [x] (writ.gaps-other/f x))))))))
 
 ;; --- G95: recur is judged against its own frame -----------------------------
 

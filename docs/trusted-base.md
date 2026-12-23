@@ -65,11 +65,17 @@ The manifest covers these parts of an end-to-end code claim:
   body, with the calls it is already reading taken to be integers
   (`writ.prove.rewrite.known`).
   A self-reference, or a reference to a member of the group, is an
-  unqualified name: the book reads a name qualified with its own ns or an
-  alias of it unqualified (`writ.book/normalize-names`), so a qualified name
-  is another namespace's. The checker once read `bank/burn-coins` in a fn
-  named `burn-coins` as the fn itself, and so refused the call as an
-  unmarked recursion or an escaping self-reference (writ-c7d.143). `var` is
+  unqualified name. Every way into the checker reads a name qualified with
+  the defn's own ns, or an alias of it, unqualified first
+  (`writ.check/normalize-names`): a book against its ns form, or the ns it
+  is checked in when it has none, and `w/defn` and `check-standalone`
+  against the ns they are expanded or called in (`current-ns-names`). So a
+  qualified name is another namespace's, and the group's call graph
+  (`writ.book/recursive-groups`) reads it so too. The checker once read
+  `bank/burn-coins` in a fn named `burn-coins` as the fn itself, and so
+  refused the call as an unmarked recursion or an escaping self-reference
+  (writ-c7d.143). Reading a qualified name as foreign without that
+  normalization let `(w/defn f [x] (my.ns/f x))` through unmarked. `var` is
   a special form, so the ordering rule no longer reads its head as an
   unknown name; the name `(var x)` takes is checked as before.
 - **Behaviour specs:** `writ.spec.behaviour` parses a behaviour spec, runs
