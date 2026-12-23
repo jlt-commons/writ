@@ -842,6 +842,14 @@ The manifest covers these parts of an end-to-end code claim:
   iterates in one order every time. `set`, `conj` and `disj` drop the
   token, since `(set s)` is a new object on Jolt, and an equal set built
   otherwise is never taken for the same one (writ-c7d.49).
+  The rewriter reads `(= [:sq [:elems x] k] c)` as `(= x c)` where x is
+  a seq or vector never nil and x or c a call that makes a fresh lazy seq
+  (`equal-sides`, also for an induction hypothesis's sides): both are
+  sequential, their elements compared in turn, and only identity, which
+  = meets first, could tell them apart. A call of a definition whose
+  parameter is read only by `first`, `count`, `empty?`, `seq` as an if's
+  test, or passed on (as is, or its `rest`/`next`) to itself at the same
+  place takes `(vec x)` there as x (`seq-only-param?`).
   A map whose keys are all named and an open record are equal or not
   as a boolean the solver may choose (`map-equal`), but only where at
   each key both name they agree in presence and value, and every entry
