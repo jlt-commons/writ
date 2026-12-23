@@ -56,8 +56,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2]
-    name: test (${{ matrix.part }}/3)
+        part: [0, 1, 2, 3, 4, 5, 6]
+    name: test (${{ matrix.part }}/7)
     steps:
       - uses: actions/checkout@v4
       - name: Install jolt
@@ -76,7 +76,7 @@ jobs:
       - name: writ tests
         run: jolt -M:test
         env:
-          WRIT_TEST_PART: ${{ matrix.part }}/3
+          WRIT_TEST_PART: ${{ matrix.part }}/7
 
   publish:
     needs: [notes, test]

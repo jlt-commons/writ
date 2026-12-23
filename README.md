@@ -4946,10 +4946,12 @@ cd examples && jolt -M:test    # the example programs and their specs
 `jolt -M:test` runs each test namespace in a jolt process of its own, four
 at a time (`WRIT_TEST_JOBS` sets how many), the slow ones split into
 shards that each take every nth test, and prints a failing one's output
-whole. The quick namespaces that admit Lean's Init share two processes.
+whole. The quick namespaces that admit Lean's Init share four processes.
 `WRIT_TEST_PART=i/n` runs part i of n of those tasks, balanced by each
-task's expected time; CI runs the suite as three parts, `0/3` to `2/3`,
-in jobs side by side.
+task's expected time (`seconds` in test/writ/test_runner.clj, which every
+task that runs on its own needs); CI runs the suite as seven parts, `0/7`
+to `6/7`, in jobs side by side. A spread run ends by printing measured
+against expected time and naming any task far off its estimate.
 
 `jolt -M:bench DIR-or-spec-ns ...` (`./bin/bench` for the demo specs,
 `examples/bin/bench` for the examples) benchmarks the prover:
