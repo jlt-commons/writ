@@ -175,7 +175,7 @@
   (let [ref (:kernel bundle)
         replayed (set (map :law (:laws bundle)))
         expected (set (::certificates result))
-        stray (first (remove #(contains? expected (select-keys % [:invariant :system :obligations]))
+        stray (first (remove #(contains? expected (select-keys % [:invariant :property :system :obligations]))
                              (:certificates ev)))
         k (when-not stray ((requiring-resolve 'writ.bundle.kernel/verify) ev (into replayed (:laws ref))))
         checked (set (:kernel-checked k))]
@@ -183,7 +183,7 @@
       ;; a certificate is of an invariant a check of the spec certifies, of its system, and
       ;; discharges its obligations by the laws that check gives each one
       stray (failure :kernel-certificate-mismatch
-                     {:file (str f) :invariant (:invariant stray) :system (:system stray)
+                     {:file (str f) :invariant (:invariant stray) :property (:property stray) :system (:system stray)
                       :why "the certificate is not one a check of the spec makes"})
 
       (not (:ok k)) k

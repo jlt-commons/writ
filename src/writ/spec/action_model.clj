@@ -105,6 +105,46 @@
                 (vec (for [p ps, t (:transitions (certificate ctx p g)), l (:laws t)] l))
                 [])))))
 
+(defn- whole? [p] (nil? (get-in p [:formula :keep])))
+
+(defn- certificates-of
+  "Per action property of spec-ns's e that the model check's certificate states (a search
+  that saw every state, every transition stated), the certificate as the kernel builds it
+  (writ.lean.action/certificate!): {:key [:action name] :kind :action :G :ps :ts :whole?
+  :hyps}, hyps per obligation of the system, K_i of each transition then O_i, what
+  discharges it: transition i's laws, both, a transition's blocks with their template as
+  templates gives them."
+  [spec-ns e templates]
+  (let [ps (filter action? (:behaviour-temporals e))]
+    (when (and (seq ps) (mc/declared? e))
+      (let [g (mc/search spec-ns e)
+            ctx (assoc ((requiring-resolve 'writ.spec.behaviour/law-ctx) e) :spec-ns spec-ns)]
+        (when (complete? g)
+          (vec (for [p ps
+                     :let [{:keys [positions transitions]} (certificate ctx p g)
+                           ts (mapv #(select-keys (:tr %) [:from :to]) transitions)]
+                     :when (not-any? :unstated transitions)
+                     :let [parts (mc/discharges templates transitions)]]
+                 {:key [:action (:name p)] :kind :action
+                  :G ((requiring-resolve 'writ.lean.action/system-name)
+                      (str (:target e) "." (:name p)) [positions ts (whole? p) :action-st])
+                  :ps positions :ts ts :whole? (whole? p)
+                  :hyps (into parts parts)})))))))
+
+(defn kernel-certificates
+  "The certificates of spec-ns's e's action properties the kernel builds over the laws'
+  theorems (certificates-of), a transition's blocks by their template, read as the check
+  reads a law (qualify)."
+  [spec-ns e qualify]
+  (certificates-of spec-ns e (mc/templates-of qualify)))
+
+(defn certificate-shapes
+  "What a check of spec-ns's e certifies of its action properties by the kernel, as a
+  bundle's kernel evidence must record it: [{:property name :system G :obligations parts}]."
+  [spec-ns e]
+  (vec (for [{:keys [key G hyps]} (certificates-of spec-ns e identity)]
+         {:property (second key) :system G :obligations (mc/obligation-parts hyps)})))
+
 ;; --- a step of the search that breaks it -------------------------------------------------------
 
 (defn- node [{:keys [step value vars]}] (action/node step value vars))
@@ -133,6 +173,19 @@
 
 ;; --- the verdict --------------------------------------------------------------------------------
 
+(defn- kernel-verdict
+  "The kernel's check of an action property's certificate c (writ.lean.action/certificate!,
+  built with the laws), given its laws' results rs: c, when it is checked and so is every
+  law it rests on; or why not."
+  [c rs]
+  (let [unchecked (remove #(= :kernel-checked (get-in % [:kernel :status])) rs)]
+    (cond (nil? c) {:status :not-checked :reason "the kernel built no certificate"}
+          (not= :kernel-checked (:status c)) c
+          (seq unchecked) (assoc c :status :not-checked
+                                 :reason (str "the kernel checks the certificate (" (:certificate c) "), but not every law it rests on: "
+                                              (str/join ", " (map :law unchecked))))
+          :else c)))
+
 (defn- summary
   [{:keys [e spec-ns] :as ctx} p by-name basis search-law]
   (let [g (mc/search spec-ns e)
@@ -152,10 +205,19 @@
                    (when (:inputs (mc/options e))
                      [(str "the search started from the :inputs given, not from every input of the first step `"
                            (ffirst (:behaviour-graph e)) "`")])))
+        ;; the kernel's certificate, built over the laws' theorems in their session
+        ;; (writ.lean.clj-model.laws/check-laws), which checks each transition's laws cover
+        ;; R at its start; coverage-problems decides writ's verdict without it
+        cert (when-let [certs (:kernel-certificates ctx)] (kernel-verdict (get certs [:action (:name p)]) rs))
         kernel (when (and c (empty? why) (not bad))
-                 (ap/kernel-system e p {:ps (:positions c) :ts (mapv #(select-keys (:tr %) [:from :to]) (:transitions c))
-                                        :whole? (nil? (get-in p [:formula :keep]))}
-                                   (:kernel-opts ctx)))
+                 (if (= :kernel-checked (:status cert))
+                   cert
+                   ;; without the certificate (no kernel, or a law it did not check), the
+                   ;; composition alone, its coverage writ's (coverage-problems)
+                   (cond-> (ap/kernel-system e p {:ps (:positions c) :ts (mapv #(select-keys (:tr %) [:from :to]) (:transitions c))
+                                                  :whole? (whole? p)}
+                                             (:kernel-opts ctx))
+                     cert (assoc :certificate-not-checked (:reason cert)))))
         reasons (cond-> why
                   (and kernel (not= :kernel-checked (:status kernel)))
                   (conj (str "the kernel did not check the composition: " (ind/kernel-reason kernel))))

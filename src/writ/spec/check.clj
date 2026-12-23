@@ -607,7 +607,8 @@
          :loops (get-in st [:static :loop-evidence])
          ;; what the kernel's certificates of a model check certify, for a bundle's kernel
          ;; evidence to be held to
-         :certificates (model-check/certificate-shapes spec-ns e)
+         :certificates (into (model-check/certificate-shapes spec-ns e)
+                             ((requiring-resolve 'writ.spec.action-model/certificate-shapes) spec-ns e))
          ;; what the prover is given, for the laws' replay arguments (replay-args)
          :prover-in (assoc (prover-inputs st (uses-tenv (:uses e)))
                            :opts {:cache false
@@ -744,7 +745,9 @@
     (let [kopts (if (map? k) k {})
           ;; a model check's certificates, which the kernel builds over the laws' theorems,
           ;; a transition's block template read as the laws are
-          certs (model-check/kernel-certificates spec-ns e #(qualified-prop st {:prop %}))
+          qualify #(qualified-prop st {:prop %})
+          certs (into (vec (model-check/kernel-certificates spec-ns e qualify))
+                      ((requiring-resolve 'writ.spec.action-model/kernel-certificates) spec-ns e qualify))
           {:keys [results evidence certificates]}
           (timed :kernel #((requiring-resolve 'writ.lean.clj-model.laws/check-laws)
                            spec-ns results tenv
@@ -770,7 +773,9 @@
              :else st)]
     ;; and each temporal property's verdict: its search, its ranking's proof (writ.spec.liveness-rank)
     (if (seq (liveness/properties e))
-      (assoc st :temporal-results (liveness-rank/results-with spec-ns e (:results st) (:invariant-results st) opts))
+      (assoc st :temporal-results (liveness-rank/results-with spec-ns e (:results st) (:invariant-results st)
+                                                              (cond-> opts kernel-certificates
+                                                                (assoc ::model-check/kernel kernel-certificates))))
       st)))
 
 (defn- with-required-evidence

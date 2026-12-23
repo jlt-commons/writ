@@ -1435,7 +1435,7 @@
   ..]}}, each block law the template's body at n and i), the laws' outcomes by name by-law:
   writ.lean.reachable/certificate! over the laws' theorems, under opts' limits.  {:status
   :kernel-checked :theorem :certificate :axioms ..} or {:status :not-checked :reason ..}."
-  [spec-ns {:keys [G ps ts hyps]} by-law tenv opts]
+  [spec-ns {:keys [G ps ts hyps kind whole?]} by-law tenv opts]
   ;; a law checked under an assumption (:assumes) is no theorem of what the certificate needs
   (let [thms (fn [l] (let [o (get by-law l)] (when (and (= :checked (:kernel o)) (not (:assumes o))) (mapv :name (:theorems o)))))
         missing (first (for [parts hyps {:keys [laws blocks]} parts l (concat laws (:laws blocks)) :when (nil? (thms l))] l))]
@@ -1445,7 +1445,10 @@
                                        callees/*find-source* find-source
                                        callees/*find-constant* find-constant
                                        a/*verbose* false]
-                               (reach/certificate! G ps ts (resolved-hyps spec-ns G hyps thms tenv)))))))
+                               (let [hyps (resolved-hyps spec-ns G hyps thms tenv)]
+                                 (if (= :action kind)
+                                   ((requiring-resolve 'writ.lean.action/certificate!) G ps ts whole? hyps)
+                                   (reach/certificate! G ps ts hyps))))))))
 
 (defn- check-laws*
   "check-laws, in the session."
@@ -1479,7 +1482,8 @@
         cert-evidence (vec (for [c (::certificates opts)
                                  :let [k (get certs (:key c))]
                                  :when (= :kernel-checked (:status k))]
-                             {:invariant (:key c) :system (:system k) :theorem (:theorem k)
+                             {(if (= :action (:kind c)) :property :invariant) (cond-> (:key c) (= :action (:kind c)) second)
+                              :system (:system k) :theorem (:theorem k)
                               :certificate (:certificate k)
                               :obligations ((requiring-resolve 'writ.spec.model-check/obligation-parts) (:hyps c))}))
         export (when (seq checked)

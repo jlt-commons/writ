@@ -179,6 +179,29 @@
                 :default)
           :default)))
 
+(defn- always-statement
+  "□[A]_v of action system G (writ.lean.action/always-form): ∀ th, G.assumptions th → ∀ e :
+  Nat → G.State, (∀ n, G.Next th (e n) (e (n + 1))) → T (e 0) → (∀ n, J (e n)) →
+  □⟨G.Ok th⟩ e 0, T and J of a state's position, value and vars."
+  [G]
+  (let [g #(c (str G "." %))
+        St (g "State")
+        on-s (fn [f th] (e/lam "s" St (apps (g f) th (e/app (g "State.pos") (e/bvar 0)) (e/app (g "State.v") (e/bvar 0))
+                                            (e/app (g "State.st") (e/bvar 0)))
+                               :default))
+        succ (fn [n] (apps (c "HAdd.hAdd" l/zero l/zero l/zero) (c "Nat") (c "Nat") (c "Nat")
+                           (apps (c "instHAdd" l/zero) (c "Nat") (c "instAddNat")) n (e/nat-lit 1)))
+        pi (fn [nm t b] (e/pi nm t b :default))]
+    (pi "th" (g "Theory")
+        (pi "has" (e/app (g "assumptions") (e/bvar 0))
+            (pi "e" (pi "n" (c "Nat") St)
+                (pi "hn" (pi "n" (c "Nat") (apps (g "Next") (e/bvar 3) (e/app (e/bvar 1) (e/bvar 0))
+                                                 (e/app (e/bvar 1) (succ (e/bvar 0)))))
+                    (pi "hT" (e/app (on-s "Theory.T" (e/bvar 4)) (e/app (e/bvar 1) (e/nat-lit 0)))
+                        (pi "hJ" (pi "n" (c "Nat") (e/app (on-s "Theory.J" (e/bvar 6)) (e/app (e/bvar 3) (e/bvar 0))))
+                            (apps (c "Writ.TL.always") St (apps (c "Writ.TL.act") St (e/app (g "Ok") (e/bvar 5)))
+                                  (e/bvar 3) (e/nat-lit 0))))))))))
+
 (defn- and-parts
   "The k right-nested conjuncts of x (writ.lean.reachable's conj-of), or nil when x is not
   k of them."
@@ -244,26 +267,30 @@
                  why))))))
 
 (defn- certificate-problem
-  "Why certificate entry cert ({:invariant :system G :theorem :certificate :obligations}) is
-  not a checked model check certificate of the export, or nil: G.holds states holds% I of
-  G; G.mc states ∀ th, H₀ → … → Hₖ → G.assumptions th, one hypothesis per conjunct of
+  "Why certificate entry cert ({:invariant :system G :theorem :certificate :obligations}, or
+  :property for an action property's) is not a checked model check certificate of the
+  export, or nil: G.holds states holds% I of G (an action property's G.always, □[A]_v of
+  G); G.mc states ∀ th, H₀ → … → Hₖ → G.assumptions th, one hypothesis per conjunct of
   G.assumptions, each the conjunct discharged by what its laws state (:obligations); both
   rest on the standard axioms alone."
-  [env declared law-thms {:keys [system theorem certificate obligations]}]
+  [env declared law-thms {:keys [system theorem certificate obligations property]}]
   (let [G system
+        [suffix statement what] (if property
+                                  [".always" always-statement "□[A]_v of"]
+                                  [".holds" holds-statement "holds% of"])
         nm* #(when (string? %) (nm %))
         thm (nm* theorem) mc (nm* certificate) asm (when (string? G) (nm (str G ".assumptions")))
         ci #(some->> % (env/lookup env))]
     (cond
-      (not (and (string? G) (= theorem (str G ".holds")) (= certificate (str G ".mc"))
+      (not (and (string? G) (= theorem (str G suffix)) (= certificate (str G ".mc"))
                 (vector? obligations) (every? vector? obligations)))
-      "a certificate entry needs :system G, :theorem G.holds, :certificate G.mc and :obligations"
+      "a certificate entry needs :system G, :theorem G.holds (G.always of a property), :certificate G.mc and :obligations"
       (not (every? #(and (declared %) (= :thm (:kind (ci %))) (empty? (:level-params (ci %)))) [thm mc]))
       "its theorems are not theorems the export declares"
       (not (and (declared asm) (= :def (:kind (ci asm))) (e/lam? (:value (ci asm)))))
       "its system's assumptions are not a definition the export declares"
-      (not (e/equal? (:type (ci thm)) (holds-statement G) false))
-      (str theorem " does not state holds% of " G "'s invariant")
+      (not (e/equal? (:type (ci thm)) (statement G) false))
+      (str theorem " does not state " what " " G)
       (not-every? (fn [{:keys [laws]}] (every? law-thms laws)) (apply concat obligations))
       "it rests on a law the evidence does not check"
       :else
@@ -301,7 +328,7 @@
                    :let [why (try (certificate-problem env declared law-thms cert)
                                   (catch Exception ex (str "threw: " (ex-message ex))))]
                    :when why]
-               (refuse :kernel-certificate-rejected (assoc (select-keys cert [:invariant :system]) :why why)))))))
+               (refuse :kernel-certificate-rejected (assoc (select-keys cert [:invariant :property :system]) :why why)))))))
 
 (defn verify
   "Check a bundle's :kernel section on top of Init. {:ok true :kernel-checked [law …]} or
@@ -333,7 +360,7 @@
             (when (some? certificates)
               (check-certificates (:env admitted) (:declared admitted) laws certificates))
             (cond-> {:ok true :kernel-checked (mapv :law laws)}
-              (seq certificates) (assoc :kernel-certificates (mapv #(select-keys % [:invariant :system]) certificates))
+              (seq certificates) (assoc :kernel-certificates (mapv #(select-keys % [:invariant :property :system]) certificates))
               (some :assumes laws) (assoc :kernel-assumes (into {} (keep (fn [{:keys [law assumes]}]
                                                                            (when (string? assumes) [law assumes])))
                                                                      laws))))))))

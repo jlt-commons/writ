@@ -486,6 +486,17 @@
   [qualify ps]
   (mapv #(cond-> % (:blocks %) (update-in [:blocks :template] qualify)) ps))
 
+(defn discharges
+  "What discharges each transition's obligation of certificate transitions ts (discharge),
+  its blocks' :template as templates gives it."
+  [templates ts]
+  (mapv (comp templates discharge) ts))
+
+(defn templates-of
+  "A certificate's parts with each blocks' :template qualified (qualify)."
+  [qualify]
+  #(qualified-templates qualify %))
+
 (defn- certificates-of
   "Per invariant of spec-ns's e whose search saw every state and whose transitions are all
   stated, its certificate as the kernel builds it: {:key name :G system :ps :ts :hyps},
@@ -513,7 +524,7 @@
   obligation of the system (the first step's, then each transition's) what discharges it,
   a transition's blocks by their template, read as the check reads a law (qualify)."
   [spec-ns e qualify]
-  (certificates-of spec-ns e #(qualified-templates qualify %)))
+  (certificates-of spec-ns e (templates-of qualify)))
 
 (defn obligation-parts
   "A certificate's hyps (kernel-certificates) as its kernel evidence records them: per
