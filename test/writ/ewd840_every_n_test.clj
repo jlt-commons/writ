@@ -80,13 +80,18 @@
 
 (deftest an-obligation-is-kernel-checked-for-every-n-below-2-to-the-31
   ;; writ-c7d.90: Typed bounds N by 2147483647, as no Jolt vector is longer and the model
-  ;; claims a range of at most that many elements.  keep:finish checks in the default
-  ;; budget, and liveness-for-every-ring-size checks keep:deactivate in it
+  ;; claims a range of at most that many elements.  keep:finish and rank:finish check in the
+  ;; default budget, and liveness-for-every-ring-size checks keep:deactivate in it
   (let [e (get @spec/registry s)
         pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))
-        finish (first (filter #(re-find #"keep:system:finish$" (str (:name %))) (:laws pl)))]
+        law (fn [re] (first (filter #(re-find re (str (:name %))) (:laws pl))))
+        finish (law #"keep:system:finish$")
+        rank-finish (law #"rank:system:finish$")]
     (is (some? finish) (pr-str (map :name (:laws pl))))
-    (is (= :checked (:kernel (kernel (:name finish) (:prop finish))))))
+    (is (= :checked (:kernel (kernel (:name finish) (:prop finish)))))
+    (testing "rank:finish: finish is enabled only once termination is detected (not-any? read at node 0)"
+      (is (some? rank-finish))
+      (is (= :checked (:kernel (kernel (:name rank-finish) (:prop rank-finish)))))))
   (testing "moving the token to the last node keeps Typed; one past it does not, and the kernel refuses it"
     (let [keeps (fn [tpos] (list 'forall '[in Typed]
                                  (list 'let ['s (list 'assoc 'in :tpos tpos)]
