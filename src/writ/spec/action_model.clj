@@ -186,6 +186,19 @@
                                               (str/join ", " (map :law unchecked))))
           :else c)))
 
+(defn- kernel-of
+  "The kernel's check of action property p, its certificate c's laws' results rs: the
+  certificate the kernel built with the laws (kernel-verdict), or without it (no kernel, or
+  a law it did not check), the composition alone, its coverage writ's (coverage-problems)."
+  [{:keys [e] :as ctx} p c rs]
+  (let [cert (when-let [certs (:kernel-certificates ctx)] (kernel-verdict (get certs [:action (:name p)]) rs))]
+    (if (= :kernel-checked (:status cert))
+      cert
+      (cond-> (ap/kernel-system e p {:ps (:positions c) :ts (mapv #(select-keys (:tr %) [:from :to]) (:transitions c))
+                                     :whole? (whole? p)}
+                                (:kernel-opts ctx))
+        cert (assoc :certificate-not-checked (:reason cert))))))
+
 (defn- summary
   [{:keys [e spec-ns] :as ctx} p by-name basis search-law]
   (let [g (mc/search spec-ns e)
@@ -208,16 +221,7 @@
         ;; the kernel's certificate, built over the laws' theorems in their session
         ;; (writ.lean.clj-model.laws/check-laws), which checks each transition's laws cover
         ;; R at its start; coverage-problems decides writ's verdict without it
-        cert (when-let [certs (:kernel-certificates ctx)] (kernel-verdict (get certs [:action (:name p)]) rs))
-        kernel (when (and c (empty? why) (not bad))
-                 (if (= :kernel-checked (:status cert))
-                   cert
-                   ;; without the certificate (no kernel, or a law it did not check), the
-                   ;; composition alone, its coverage writ's (coverage-problems)
-                   (cond-> (ap/kernel-system e p {:ps (:positions c) :ts (mapv #(select-keys (:tr %) [:from :to]) (:transitions c))
-                                                  :whole? (whole? p)}
-                                             (:kernel-opts ctx))
-                     cert (assoc :certificate-not-checked (:reason cert)))))
+        kernel (when (and c (empty? why) (not bad)) (kernel-of ctx p c rs))
         reasons (cond-> why
                   (and kernel (not= :kernel-checked (:status kernel)))
                   (conj (str "the kernel did not check the composition: " (ind/kernel-reason kernel))))

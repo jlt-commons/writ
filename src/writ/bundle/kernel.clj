@@ -240,6 +240,24 @@
                                               (:type (env/lookup env t))))]
                    (str "its block " k " is not what the law of block " k " states"))))))))
 
+(defn- pieces
+  "What parts, an obligation's, state, in order: each law's theorems one by one, a
+  transition's blocks one piece over their laws' theorems (thms-of a law name)."
+  [parts thms-of]
+  (vec (mapcat (fn [{:keys [laws blocks]}]
+                 (if blocks
+                   [{:blocks blocks :thms (vec (mapcat thms-of laws))}]
+                   (map (fn [t] {:thm t}) (mapcat thms-of laws))))
+               parts)))
+
+(defn- piece-problem
+  "Why d is not what piece states, or nil."
+  [tc env {:keys [thm blocks thms]} d]
+  (if thm
+    (when-not (e/equal? d (:type (env/lookup env thm)) false)
+      (str "it rests on other than what " thm " states"))
+    (block-problem tc env d blocks thms)))
+
 (defn- hypothesis-problem
   "Why hypothesis type h is not obligation C (the j-th conjunct of G.assumptions) as parts,
   the laws' theorems, discharge it: C itself when there are none, else D → C with D the
@@ -247,24 +265,45 @@
   [tc env h C parts thms-of]
   (if (empty? parts)
     (when-not (e/equal? h C false) "it is not its obligation")
-    (let [pieces (vec (mapcat (fn [{:keys [laws blocks]}]
-                                (if blocks
-                                  [{:blocks blocks :thms (vec (mapcat thms-of laws))}]
-                                  (map (fn [t] {:thm t}) (mapcat thms-of laws))))
-                              parts))
+    (let [ps (pieces parts thms-of)
           [D C'] (when (e/pi? h) (under h (+ local-base 1)))
-          Ds (when D (and-parts D (count pieces)))]
+          Ds (when D (and-parts D (count ps)))]
       (cond
         (not (and D (e/equal? C' C false))) "it is not its obligation from what its laws state"
         (nil? Ds) "it does not rest on its laws, each one"
-        :else
-        (first (for [[{:keys [thm blocks thms]} d] (map vector pieces Ds)
-                     :let [why (if thm
-                                 (when-not (e/equal? d (:type (env/lookup env thm)) false)
-                                   (str "it rests on other than what " thm " states"))
-                                 (block-problem tc env d blocks thms))]
-                     :when why]
-                 why))))))
+        :else (some identity (map #(piece-problem tc env %1 %2) ps Ds))))))
+
+(defn- entry-problem
+  "Why certificate entry cert does not name a certificate of the export (certificate-problem),
+  or nil."
+  [env declared law-thms {:keys [system theorem certificate obligations property]}]
+  (let [G system
+        [suffix statement what] (if property
+                                  [".always" always-statement "□[A]_v of"]
+                                  [".holds" holds-statement "holds% of"])
+        ci #(some->> % (env/lookup env))
+        thm (when (string? theorem) (nm theorem))
+        asm (when (string? G) (nm (str G ".assumptions")))
+        thm? #(and (declared %) (= :thm (:kind (ci %))) (empty? (:level-params (ci %))))]
+    (cond
+      (not (and (string? G) (= theorem (str G suffix)) (= certificate (str G ".mc"))
+                (vector? obligations) (every? vector? obligations)))
+      "a certificate entry needs :system G, :theorem G.holds (G.always of a property), :certificate G.mc and :obligations"
+      (not (and (thm? thm) (thm? (nm certificate)))) "its theorems are not theorems the export declares"
+      (not (and (declared asm) (= :def (:kind (ci asm))) (e/lam? (:value (ci asm)))))
+      "its system's assumptions are not a definition the export declares"
+      (not (e/equal? (:type (ci thm)) (statement G) false)) (str theorem " does not state " what " " G)
+      (not-every? law-thms (mapcat :laws (apply concat obligations))) "it rests on a law the evidence does not check")))
+
+(defn- hypotheses
+  "[hyps body] of the type t of G.mc with k hypotheses: ∀ th : G.Theory, H₀ → … → Hₖ₋₁ →
+  body, th the local local-base, each Hⱼ instantiated; nil when t is not that."
+  [G t k]
+  (when (and (e/pi? t) (= (c (str G ".Theory")) (e/binder-type t)))
+    (loop [t (second (under t local-base)) i 0 hs []]
+      (if (and (< i k) (e/pi? t))
+        (recur (e/instantiate1 (e/binder-body t) (e/fvar (+ local-base 2 i))) (inc i) (conj hs (e/binder-type t)))
+        [hs t]))))
 
 (defn- certificate-problem
   "Why certificate entry cert ({:invariant :system G :theorem :certificate :obligations}, or
@@ -273,48 +312,26 @@
   G); G.mc states ∀ th, H₀ → … → Hₖ → G.assumptions th, one hypothesis per conjunct of
   G.assumptions, each the conjunct discharged by what its laws state (:obligations); both
   rest on the standard axioms alone."
-  [env declared law-thms {:keys [system theorem certificate obligations property]}]
-  (let [G system
-        [suffix statement what] (if property
-                                  [".always" always-statement "□[A]_v of"]
-                                  [".holds" holds-statement "holds% of"])
-        nm* #(when (string? %) (nm %))
-        thm (nm* theorem) mc (nm* certificate) asm (when (string? G) (nm (str G ".assumptions")))
-        ci #(some->> % (env/lookup env))]
-    (cond
-      (not (and (string? G) (= theorem (str G suffix)) (= certificate (str G ".mc"))
-                (vector? obligations) (every? vector? obligations)))
-      "a certificate entry needs :system G, :theorem G.holds (G.always of a property), :certificate G.mc and :obligations"
-      (not (every? #(and (declared %) (= :thm (:kind (ci %))) (empty? (:level-params (ci %)))) [thm mc]))
-      "its theorems are not theorems the export declares"
-      (not (and (declared asm) (= :def (:kind (ci asm))) (e/lam? (:value (ci asm)))))
-      "its system's assumptions are not a definition the export declares"
-      (not (e/equal? (:type (ci thm)) (statement G) false))
-      (str theorem " does not state " what " " G)
-      (not-every? (fn [{:keys [laws]}] (every? law-thms laws)) (apply concat obligations))
-      "it rests on a law the evidence does not check"
-      :else
-      (let [th local-base
+  [env declared law-thms {:keys [system theorem certificate obligations] :as cert}]
+  (or (entry-problem env declared law-thms cert)
+      (let [G system
             k (count obligations)
-            Cs (and-parts (e/instantiate1 (e/binder-body (:value (ci asm))) (e/fvar th)) k)
+            th (e/fvar local-base)
+            asm (env/lookup env (nm (str G ".assumptions")))
+            Cs (and-parts (e/instantiate1 (e/binder-body (:value asm)) th) k)
             tc (tc/mk-tc env)
-            t (:type (ci mc))
-            [hyps body] (when (and (e/pi? t) (= (c (str G ".Theory")) (e/binder-type t)))
-                          (loop [t (second (under t th)) i 0 hs []]
-                            (if (and (< i k) (e/pi? t))
-                              (recur (e/instantiate1 (e/binder-body t) (e/fvar (+ local-base 2 i))) (inc i) (conj hs (e/binder-type t)))
-                              [hs t])))]
+            [hyps body] (hypotheses G (:type (env/lookup env (nm certificate))) k)]
         (cond
           (nil? Cs) (str G "'s assumptions are not its " k " obligations")
-          (not (and hyps (= k (count hyps)) (e/equal? body (e/app (c (str G ".assumptions")) (e/fvar th)) false)))
+          (not (and hyps (= k (count hyps)) (e/equal? body (e/app (c (str G ".assumptions")) th) false)))
           (str certificate " does not state " G "'s assumptions from " k " hypotheses")
           :else
-          (or (first (for [[j h C parts] (map vector (range) hyps Cs obligations)
-                           :let [why (hypothesis-problem tc env h C parts law-thms)]
-                           :when why]
-                       (str certificate "'s hypothesis " j ": " why)))
-              (let [bad (remove allowed-axioms (distinct (mapcat #(axioms-of env %) [thm mc])))]
-                (when (seq bad) (str "it rests on " (str/join ", " bad))))))))))
+          (or (first (keep-indexed (fn [j [h C parts]]
+                                     (some->> (hypothesis-problem tc env h C parts law-thms)
+                                              (str certificate "'s hypothesis " j ": ")))
+                                   (map vector hyps Cs obligations)))
+              (let [bad (remove allowed-axioms (distinct (mapcat #(axioms-of env (nm %)) [theorem certificate])))]
+                (when (seq bad) (str "it rests on " (str/join ", " bad)))))))))
 
 (defn- check-certificates
   "nil when each certificate of certs is checked (certificate-problem) over the theorems of

@@ -380,7 +380,8 @@
       [(assoc (law tr suffix (ss/count-form R 0) (where tr)) :blocks 0)]
       (let [{:keys [sym form]} (ss/obligation (:spec-ns ctx) R
                                               (ind/obligation-prop ctx Jw tr' (merge {:domain-form (ss/block-form R 'i__m kws H)
-                                                                                      :extra '[js__m]}
+                                                                                      :extra '[js__m]
+                                                                                      :bind (ss/witness-binding (:R (target (:to tr))))}
                                                                                      ys)))
             inline? (seq (bvars/declared (:e ctx)))
             template (if inline? form (list 'fn '[n__m i__m] (list sym 'n__m 'i__m)))]

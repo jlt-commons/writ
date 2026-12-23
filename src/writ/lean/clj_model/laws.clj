@@ -1450,6 +1450,32 @@
                                    ((requiring-resolve 'writ.lean.action/certificate!) G ps ts whole? hyps)
                                    (reach/certificate! G ps ts hyps))))))))
 
+(defn- law-outcome
+  "The kernel's outcome of law result r (check-laws*): nil for a lemma, else check-law's,
+  or why it is not attempted."
+  [spec-ns r tenv opts taken guards]
+  (cond (:lemma r) nil
+        (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
+                                      :detail (out-of-scope-kind r guards)}
+        ;; a model check's certificate law is decided by evaluation
+        (not (or (taken (:status r)) (and (:certificate r) (= :evaluated (:status r)))))
+        (skipped (:status r) taken)
+        :else (check-law spec-ns (:law r) (:prop r) tenv
+                         (cond-> opts (keeps-requires? r) (assoc ::guards guards)))))
+
+(defn- certificate-evidence
+  "What the kernel evidence says of each certificate of cs (opts' ::certificates) the kernel
+  checked (certs, by key), for writ.bundle.kernel to hold its theorems to: [{:invariant
+  name, or :property name, :system :theorem :certificate :obligations}]."
+  [cs certs]
+  (vec (for [c cs
+             :let [k (get certs (:key c))
+                   action? (= :action (:kind c))]
+             :when (= :kernel-checked (:status k))]
+         {(if action? :property :invariant) (cond-> (:key c) action? second)
+          :system (:system k) :theorem (:theorem k) :certificate (:certificate k)
+          :obligations ((requiring-resolve 'writ.spec.model-check/obligation-parts) (:hyps c))})))
+
 (defn- check-laws*
   "check-laws, in the session."
   [spec-ns results tenv opts]
@@ -1459,16 +1485,7 @@
         guards (requires-guards (if (contains? opts :writ.spec/components)
                                   (:writ.spec/components opts)
                                   (when (some keeps-requires? results) (components-of spec-ns))))
-        outcomes (mapv (fn [r]
-                         (cond (:lemma r) nil
-                               (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
-                                                             :detail (out-of-scope-kind r guards)}
-                               ;; a model check's certificate law is decided by evaluation
-                               (not (or (taken (:status r)) (and (:certificate r) (= :evaluated (:status r)))))
-                               (skipped (:status r) taken)
-                               :else (check-law spec-ns (:law r) (:prop r) tenv
-                                                (cond-> opts (keeps-requires? r) (assoc ::guards guards)))))
-                       results)
+        outcomes (mapv #(law-outcome spec-ns % tenv opts taken guards) results)
         checked (keep-indexed (fn [i o] (when (= :checked (:kernel o))
                                           (cond-> {:law (:law (nth results i)) :theorems (:theorems o)}
                                             (:assumes o) (assoc :assumes (:assumes o)))))
@@ -1477,15 +1494,7 @@
         by-law (into {} (map (fn [r o] [(:law r) o]) results outcomes))
         certs (into {} (for [c (::certificates opts)] [(:key c) (certificate-of spec-ns c by-law tenv opts)]))
         cert-names (for [[_ c] certs :when (= :kernel-checked (:status c)) n [(:theorem c) (:certificate c)]] n)
-        ;; what the evidence says each checked certificate is, for writ.bundle.kernel to hold
-        ;; its theorems to
-        cert-evidence (vec (for [c (::certificates opts)
-                                 :let [k (get certs (:key c))]
-                                 :when (= :kernel-checked (:status k))]
-                             {(if (= :action (:kind c)) :property :invariant) (cond-> (:key c) (= :action (:kind c)) second)
-                              :system (:system k) :theorem (:theorem k)
-                              :certificate (:certificate k)
-                              :obligations ((requiring-resolve 'writ.spec.model-check/obligation-parts) (:hyps c))}))
+        cert-evidence (certificate-evidence (::certificates opts) certs)
         export (when (seq checked)
                  ((requiring-resolve 'writ.lean.export/export)
                   @state/lean-env @@(requiring-resolve 'writ.kernel.init-env/env)

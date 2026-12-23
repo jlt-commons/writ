@@ -413,6 +413,15 @@ The manifest covers these parts of an end-to-end code claim:
   `writ.bundle.kernel` holds G.always to `always-form` (`always-statement`).
   `liveness-rank/results-with` passes the kernel's certificates to
   `action-model` in its ctx.
+  A block law's witness (writ-c7d.149), that a successor is one of R's states
+  at the [block index] pairs its source state's hints give, is now `(contains?
+  ws__m x)`, ws__m the set of those states, bound once per state of the block
+  (`model-states/witness-binding`, by `behaviour-induction/obligation-prop`'s
+  new `:bind`), where it was a scan of the pairs with `same?` for each
+  successor: a state with n successors cost n² comparisons, now n set
+  lookups. The law says the same: a hash set's membership is Clojure's `=`, and
+  the model reads `contains?` as CljM's `=` (`CljM.containsQ`); the kernel's
+  reduction of it is still a scan, CljM's sets being lists.
   `writ.spec.model-search/code-of`, which keys a check's search on the
   target's code, reads through the wrappers `writ.spec.instrument` puts in
   the target's vars (`writ.spec.wraps`, pinned), so a check searches once

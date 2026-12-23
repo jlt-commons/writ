@@ -5,6 +5,7 @@
             [writ.spec :as spec]
             [writ.spec.model-check :as mc]
             [writ.spec.model-search :as ms]
+            [writ.spec.model-states :as ss]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-induction :as ind]
             [writ.spec-demo.two-phase-bug-mc-spec]
@@ -85,7 +86,7 @@
   (let [c (counter-certificate 2)
         {:keys [nb laws]} (first (filter :nb (:transitions c)))
         ;; R, which the obligation counts: the hints' var aside
-        refs (fn [law] (set (map second (re-seq #"\(clojure.core/count (writ\.spec\.model-states\.r/r\d+)\)"
+        refs (fn [law] (set (map second (re-seq #"\(clojure.core/count (writ\.spec\.model-states\.r/r[0-9a-f]+)\)"
                                                (pr-str (:defs law))))))]
     (testing "R in blocks: a law per block, each a call (o nb i) of the transition's one obligation fn"
       (is (< 1 nb))
@@ -102,6 +103,25 @@
             twice (update-in c [:transitions] (fn [ts] (mapv #(if (:nb %) (update % :laws (fn [ls] (conj ls (first ls)))) %) ts)))]
         (is (seq (mc/coverage-problems drop1)))
         (is (seq (mc/coverage-problems twice)))))))
+
+(deftest r-is-named-by-its-contents
+  ;; a bundle's verify states the laws again in a process that interned other values first
+  (let [v [[1 2] [3]]]
+    (is (= (ss/shared v) (ss/shared (mapv (comp vec seq) v)) (ss/shared-by-value [[1 2] [3]])))
+    (is (not= (ss/shared v) (ss/shared [[1 2] [4]])))
+    (is (= v @(resolve (ss/shared v))))
+    (testing "the law names its R so, whatever was interned before"
+      (ss/shared [[:other]])
+      (let [refs #(set (re-seq #"writ\.spec\.model-states\.r/r[0-9a-f]+" (pr-str (map :defs (mapcat :laws (:transitions %))))))]
+        (is (= (refs (counter-certificate 2)) (refs (counter-certificate 2))))))))
+
+(deftest a-successor's-witness-is-a-set-made-once-per-state
+  ;; writ-c7d.149: a state with n successors looks each one up in a set of its hinted states,
+  ;; bound once for the state, where it scanned the hints for each
+  (let [ob (pr-str (mapcat :defs (mapcat :laws (:transitions (counter-certificate 2)))))]
+    (is (re-find #"\(clojure.core/let \[ws__m \(clojure.core/into #\{\} \(clojure.core/map \(clojure.core/fn \[\[b__m k__m\]\]" ob))
+    (is (re-find #"\(clojure.core/contains\? ws__m " ob))
+    (is (not (re-find #"clojure.core/some \(clojure.core/fn \[\[b__m k__m\]\]" ob)))))
 
 (defn with-chunk
   "(f) with the bounded counter's model check in blocks of chunk states."
