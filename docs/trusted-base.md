@@ -1782,6 +1782,11 @@ entry, and `:require` is judged on writ's status alone. What a
   reads the version once, at its start, and keys what it loads and saves by
   it. The checksums are a key, not a seal: a bundle's sources are still held
   by sha256.
+  The meta layer's Init data (`resources/writ/lean/init-attrs.ndjson.gz`,
+  `init-instances.tsv.gz`, `init-matchers.ndjson.gz`) is pinned now beside
+  the kernel's: the version names them, and a change to them is a change to
+  what a cached kernel verdict was reached with, though the kernel still
+  checks whatever the meta layer makes of them.
   With it, every print that becomes a key, a name or a file goes through
   `writ.hash/pr-full`, which ignores `*print-length*` and `*print-level*`.
   A REPL usually sets them, and a truncated print made two values one: the

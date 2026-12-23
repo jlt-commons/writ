@@ -28,6 +28,15 @@
   {:path "resources/writ/kernel/init.ndjson.gz"
    :sha256 "06972661400db1a56ea7f6030134f5ff0351bfb9906a70e00ec385ed0a777d9f"
    :bytes? true}
+  {:path "resources/writ/lean/init-attrs.ndjson.gz"
+   :sha256 "376d148a10f34df5cb9e90ebbee54cc4ff24e91abefb65e34c73533661a2427f"
+   :bytes? true}
+  {:path "resources/writ/lean/init-instances.tsv.gz"
+   :sha256 "93c2d3de942988855c9209ff95016d580c1ce7e3643e4eb097d18aae023f8e00"
+   :bytes? true}
+  {:path "resources/writ/lean/init-matchers.ndjson.gz"
+   :sha256 "aa9229afc6dc0376beb5de3d74dce694e105445b642c7f2ecbf43e579c8996fb"
+   :bytes? true}
   {:path "src/writ/ann.clj"
    :sha256 "ef031af5b6b70e1b95820095bbb0f216d57a0fc9782fa210dd6b547d17661579"}
   {:path "src/writ/arity.clj"
