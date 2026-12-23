@@ -296,6 +296,19 @@
         (is (= [:not-checked :open-record] [(:kernel r) (:reason r)]) (str law))
         (is (< (:heartbeats r) 100000) (str law " took " (:heartbeats r) " heartbeats"))))))
 
+(deftest contains?-of-a-set-of-a-record's-keys
+  ;; writ-c7d.79: membership by key equality (CljM.memSet), so the other entries' keys need
+  ;; not be told apart for a key the record names
+  (doseq [[law prop] [['has-a '(forall [m {:a Int}] (contains? (set (keys m)) :a))]
+                      ['has-b '(forall [m {:a Int :b Int}] (contains? (set (keys m)) :b))]]]
+    (is (= :checked (kernel law prop)) (str law)))
+  (testing "but not a key it does not name, which they may hold or not"
+    (is (contains? (set (keys {:a 1 :c 2})) :c))
+    (doseq [[law prop] [['has-c '(forall [m {:a Int}] (contains? (set (keys m)) :c))]
+                        ['lacks-c '(forall [m {:a Int}] (not (contains? (set (keys m)) :c)))]
+                        ['a-value '(forall [m {:a Int}] (contains? (set (vals m)) :a))]]]
+      (is (= :not-checked (kernel law prop)) (str law)))))
+
 (def ^:private nine '{:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int})
 
 (deftest same-over-a-nine-key-record's-other-entries

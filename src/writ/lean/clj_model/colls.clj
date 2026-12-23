@@ -205,6 +205,10 @@
          {'vnil [[] (someV (c 'vlist (vcons* 'x vnil*)))]}))
    (defm 'CljM.vec '[[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (someV (c 'vvec 'it))))
    (defm 'CljM.set '[[v CljM.V]] OV (bindV '(CljM.elems v) ['it] (bindV '(CljM.dedupO (CljM.ord v) it) ['r] (someV (c 'vset 'r)))))
+   ;; (contains? (set v) k): k is a member when it equals one of v's elements by hashed-key
+   ;; equivalence, whatever their order and whether two of them are equal, which (set v)
+   ;; itself claims only when it can tell
+   (defm 'CljM.memSet '[[v CljM.V] [k CljM.V]] OV (bindV '(CljM.elems v) ['it] (bindB '(CljM.memC k it) ['q] (boolV 'q))))
    (defm 'CljM.reverse '[[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (someV (c 'vlist '(CljM.revC it CljM.V.vnil)))))
    ;; keys/vals of any empty seqable are nil; of a non-empty non-map they throw
    (defm 'CljM.keys '[[m CljM.V]] OV

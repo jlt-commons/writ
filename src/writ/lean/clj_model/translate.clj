@@ -1209,6 +1209,10 @@
     (cond
       (and (:into spec) (= 3 (count args)))
       (tr locals (comprehension/rewrite-into form #(core-name locals %) refuse!))
+      ;; (contains? (set xs) k): membership in xs's elements (CljM.memSet)
+      (and (= "CljM.containsQ" (get-in spec [:fixed 2])) (= 2 (count args))
+           (seq? (first args)) (= 2 (count (first args))) (= 'set (core-name locals (ffirst args))))
+      (with-atoms locals [(second (first args)) (second args)] (fn [[xs k]] (op-app "CljM.memSet" [xs k])))
       ;; (= x x) of one local: one object, which = finds equal to itself (CljM.eqSelf)
       (and (= "CljM.eq" (:chain spec)) (= 2 (count args)) (symbol? (first args))
            (= (first args) (second args)) (contains? locals (first args)))

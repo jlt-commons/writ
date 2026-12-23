@@ -132,6 +132,17 @@
   (testing "its order is unknown: first of it is no claim"
     (is (nil? (m/evaluate '(Option.bind (CljM.setLit (CljM.V.vcons (CljM.V.vlong 1) (CljM.V.vcons (CljM.V.vlong 2) CljM.V.vnil))) CljM.first))))))
 
+(deftest contains?-of-a-set-is-membership
+  ;; writ-c7d.79: (contains? (set xs) k) is CljM.memSet, membership by hashed-key equivalence
+  ;; whatever the order of xs or its duplicates
+  (doseq [xs [[] [1 2 1] '(1 nil) [[0] '(0)] [0.0 -0.0] [1.5 :a] {:a 1 :b 2} #{1 2} "ab" nil]
+          k [0 1 nil [0] '(0) 0.0 -0.0 1.5 :a [:a 1] \a]
+          :let [j (contains? (set xs) k) r (run-op "CljM.memSet" xs k)]]
+    (is (or (= :none r) (= j r)) (pr-str [xs k j r])))
+  (is (true? (run-op "CljM.memSet" [1 2 1] 1)))
+  (is (false? (run-op "CljM.memSet" [1 2 1] 3)))
+  (is (= :none (run-op "CljM.memSet" 5 1)) "(set 5) throws"))
+
 (deftest functions-are-a-second-sort
   (testing "higher-order calls take Lean lambdas; values in function position are invoked"
     (doseq [[form ok?] '[[(fn [xs] (map (fn [x] (* x x)) xs)) true]
