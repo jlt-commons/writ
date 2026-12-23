@@ -279,14 +279,12 @@
 
 ;; --- termination ---------------------------------------------------------
 
-(defn- self-calls [self ast]
-  (let [acc (atom [])]
-    (walk-ast ast (fn [n]
-                    (when (and (= :invoke (:op n))
-                               (= :ref (:op (:fn n)))
-                               (= (qname-of (:name (:fn n))) (qname-of self)))
-                      (swap! acc conj n))))
-    @acc))
+(defn- names?
+  "Is t a reference to the defn or local fn nm?  A qualified name is another
+  namespace's: the book's own (or an alias of it) is read unqualified
+  (writ.book/normalize-names)."
+  [nm t]
+  (and (ref? t) (nil? (namespace (:name t))) (= (qname-of (:name t)) (qname-of nm))))
 
 (defn- self-escape! [nm]
   (fail! "`" nm "` refers to itself as a value; a self-reference must be the "
@@ -426,7 +424,7 @@
   "Is t a reference to a fn in self's mutually recursive group, other
   than self?"
   [self t]
-  (and (ref? t) (not= (qname-of (:name t)) (qname-of self))
+  (and (ref? t) (nil? (namespace (:name t))) (not= (qname-of (:name t)) (qname-of self))
        (contains? (get *groups* (qname-of self)) (qname-of (:name t)))))
 
 (defn- descends-at?
@@ -574,7 +572,7 @@
   against `self-params`; `self` anywhere else is an escaping value."
   [ast loops ctx tail? tries facts]
   (let [self (:self ctx)
-        self? (fn [t] (and (ref? t) (= (qname-of (:name t)) (qname-of self))))
+        self? #(names? self %)
         member? #(group-member? self %)]
     (when (and (self? ast)) (self-escape! self))
     ;; a fn of the group passed as a value may be called back where no
@@ -1126,7 +1124,8 @@
       (check-book-value! cx target))
     (when (and (some? ok)
                (nil? (namespace (:name n)))
-               (not (contains? '#{nil true false &} target))
+               ;; var is a special form, not a core fn; (var x) is checked as a call
+               (not (contains? '#{nil true false & var} target))
                (unknown-name? cx target))
       (order-fail! nm target))))
 

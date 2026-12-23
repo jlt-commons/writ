@@ -2187,7 +2187,20 @@
                 '(defn a {:writ/descend true} [] a)]]
     (is (re-find #"refers to itself as a value" (err-msg form))))
   (is (re-find #"refers to itself as a value"
-               (err-msg '(defn f [xs] ((fn g [y] (map g y)) xs))))))
+               (err-msg '(defn f [xs] ((fn g [y] (map g y)) xs)))))
+  (testing "another namespace's fn of the same name is not a self-reference"
+    (doseq [form ['(defn f [x] (other/f x))
+                  '(defn f [x] ((var other/f) x))
+                  '(defn f [x] (map other/f [x]))]]
+      (is (nil? (err-msg form)) (pr-str form))))
+  (testing "a book may call another namespace's private fn through its var"
+    (is (nil? (book-err '[(ns my.book) (defn f [x] ((var other/f) x))])))
+    (is (re-find #"defined later" (str (book-err '[(ns my.book) (defn f [x] ((var g) x)) (defn g [x] x)])))))
+  (testing "the book's own ns, or an alias of it, still names the defn itself"
+    (doseq [forms ['[(ns my.book) (defn f [x] (my.book/f x))]
+                   '[(ns my.book (:require [my.book :as b])) (defn f [x] (b/f x))]
+                   '[(ns my.book) (defn f [x] (map my.book/f [x]))]]]
+      (is (re-find #"mark it|refers to itself as a value" (str (book-err forms))) (pr-str forms)))))
 
 ;; --- G95: recur is judged against its own frame -----------------------------
 
