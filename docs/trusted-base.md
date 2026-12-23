@@ -861,6 +861,13 @@ The manifest covers these parts of an end-to-end code claim:
   each place it is, so under `:generalized?` no variable is taken to be
   one object; and the value of a call left uninterpreted is no
   variable's object, as two calls return two objects.
+  A term that only arranges such objects and picks them out of each
+  other, `[m]`, `(conj ms m)`, `(assoc mm k m)`, `(get mm k)`, is `=` to
+  itself too, though each read makes a new collection: `=` meets the
+  same objects part by part (`whole?`, writ-c7d.122). It counts only
+  where every part is one: a collection spliced in or picked from has
+  parts of a type never `##NaN` itself (not a record, whose other keys
+  are anything; not a `!` type), and nothing in it is rebuilt.
   A Closed record's predicate, `(writ.spec/closed? m ks)`, is the
   prover's `writ.prove.term/closed?` (the same test as writ's,
   `writ.spec.prop/closed?`), and a refinement's predicate as the prover

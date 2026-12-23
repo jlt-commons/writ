@@ -181,3 +181,54 @@
   (testing "two calls are two objects, equal in value"
     (is (not (sym/prove {:types '{x Int} :defs {} :trusted-rets {'g '{:a Int}}} [] [:call '= [:app 'g 'x] [:app 'g 'x]])))
     (is (sym/prove {:types '{x Int} :defs {} :trusted-rets {'g 'Int}} [] [:call '= [:app 'g 'x] [:app 'g 'x]]))))
+
+(deftest a-term-that-only-arranges-whole-objects-is-=-to-itself
+  ;; writ-c7d.122: = meets the same object first in each part, so two reads of a term that
+  ;; only puts whole objects in place, or picks them out, are = whatever the objects hold
+  (let [nz (fn [types x] (rw/normalize (rw/context {:types types}) x))
+        same-twice (fn [types x] (nz types [:call '= x x]))
+        m {:a 1 :z N}
+        ms [m {:a 2 :z N}]
+        mm {:k m}]
+    (testing "on Jolt"
+      (is (= (conj ms m) (conj ms m)))
+      (is (= (get mm :k) (get mm :k)))
+      (is (= (cons m ms) (cons m ms)))
+      (is (= (assoc mm :j m) (assoc mm :j m)))
+      (is (= (first ms) (first ms))))
+    (testing "the rewriter takes them to be"
+      (is (= [:lit true] (same-twice '{m {:a Int} ms (Vec {:a Int})} [:call 'conj 'ms 'm])))
+      (is (= [:lit true] (same-twice '{mm (Map Keyword {:a Int})} [:call 'get 'mm [:lit :k]])))
+      (is (= [:lit true] (same-twice '{m {:a Int} mm (Map Keyword {:a Int})} [:call 'assoc 'mm [:lit :j] 'm])))
+      (is (= [:lit true] (same-twice '{o {:a {:b Int}}} [:call 'get 'o [:lit :a]]))))
+    (testing "a law proved of one object, read at a part picked from one"
+      (let [rule {:name 'l :vars '#{?a} :types {'?a '{:a Int}} :lhs [:app 'f '?a '?a] :rhs [:lit 1]}
+            recs (sc/recognizers {} '[{:a Int}])
+            rw* (fn [gen? x] (rw/normalize (rw/context {:types '{o {:k {:a Int}} ms (Vec {:a Int})} :lemmas [rule]
+                                                         :defs (:defs recs) :recognizers recs :generalized? gen?})
+                                            [:app 'f x x]))]
+        (is (= [:lit 1] (rw* false [:call 'get 'o [:lit :k]])))
+        (is (= [:lit 1] (rw* false [:call 'nth 'ms [:lit 0]])))
+        (is (not= [:lit 1] (rw* true [:call 'get 'o [:lit :k]])) "a generalised goal's variable")))
+    (testing "but not where a part is a NaN itself, or an object made anew"
+      (let [xs [N 1.0] dm {:k N}]
+        (false-on-jolt (forall [xs (Vec Double!) m {:a Int}] (= (conj xs m) (conj xs m)))
+                       (= (conj xs m) (conj xs m)))
+        (false-on-jolt (forall [dm (Map Keyword Double!)] (= (get dm :k) (get dm :k)))
+                       (= (get dm :k) (get dm :k)))
+        (false-on-jolt (forall [m {:a Int}] (= [(get m :z)] [(get m :z)]))
+                       (= [(get m :z)] [(get m :z)]))
+        (false-on-jolt (forall [m {:a Int} ms (Vec {:a Int})] (= (conj ms (assoc m :a 2)) (conj ms (assoc m :a 2))))
+                       (= (conj ms (assoc m :a 2)) (conj ms (assoc m :a 2))))
+        (false-on-jolt (forall [ms (Vec {:a Int})] (= (first (mapv (fn [r] (assoc r :b 1)) ms)) (first (mapv (fn [r] (assoc r :b 1)) ms))))
+                       (= (first (mapv (fn [r] (assoc r :b 1)) ms)) (first (mapv (fn [r] (assoc r :b 1)) ms))))
+        (false-on-jolt (forall [m {:a Int} o {:b Int}] (= (assoc m :b o) (assoc m :b o)))
+                       (= (assoc m :b ms) (assoc m :b ms)))
+        (is (not= [:lit true] (same-twice '{xs (Vec Double!) m {:a Int}} [:call 'conj 'xs 'm])))
+        (is (not= [:lit true] (same-twice '{dm (Map Keyword Double!)} [:call 'get 'dm [:lit :k]])))
+        (is (not= [:lit true] (same-twice '{m {:a Int}} [:call 'assoc 'm [:lit :b] [:lit 1]])))
+        (is (not= [:lit true] (nz '{ms (Vec {:a Int})} [:call '= [:call 'conj 'ms 'n] [:call 'conj 'ms 'n]]))
+            "a variable of no known type")
+        (is (not= [:lit true] (rw/normalize (rw/context {:types '{ms (Vec {:a Int}) n {:a Int}} :generalized? true})
+                                            [:call '= [:call 'conj 'ms 'n] [:call 'conj 'ms 'n]]))
+            "a generalised goal's variables")))))
