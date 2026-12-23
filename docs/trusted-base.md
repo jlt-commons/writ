@@ -834,6 +834,14 @@ The manifest covers these parts of an end-to-end code claim:
   as the goal is: a lookup at a variable of `(Or "a" "b")` in a record
   of those keys is at a key it names only when those facts say so, and a
   hypothesis that could not tell was left out (writ-c7d.127).
+  A law variable of type `(Set T)`, T finitely many literals, carries a
+  token for its own object (`:obj`, read by `value/obj` only while its
+  elements are the ones it was made with). `some` over it shares its
+  choice of which truthy answer comes first with an earlier `some` over
+  the same token that read the same test of each element: one object
+  iterates in one order every time. `set`, `conj` and `disj` drop the
+  token, since `(set s)` is a new object on Jolt, and an equal set built
+  otherwise is never taken for the same one (writ-c7d.49).
   A map whose keys are all named and an open record are equal or not
   as a boolean the solver may choose (`map-equal`), but only where at
   each key both name they agree in presence and value, and every entry

@@ -551,6 +551,17 @@
   (let [p (:path @st)]
     (swap! st update :walks conj (if (empty? p) n [:=> (into [:and] p) n]))))
 
+(defn obj
+  "The token of set s when it is a law variable's own object, its
+  elements as they were made, else nil.  One object iterates in one order
+  however often it is walked, so (some f s) picks the same element each
+  time; an equal set built anew may not (on Jolt (set s) is a new object,
+  and hash collisions keep the order elements went in).  An op that makes
+  a set of s makes new elements, which the mark then no longer reads."
+  [s]
+  (let [[t es] (:obj s)]
+    (when (and t (= es (:elems s))) t)))
+
 (defn set-elems
   "The guarded elements of set s, or nil when they are not known.  The
   keys of a record's value (:closed-elems) are its named keys where it
@@ -1046,6 +1057,9 @@
   (let [es (mapv (fn [l] [(fresh! st :bool) (lit-value st l)]) ls)]
     {:set {:mem (fn [x] (into [:or false] (for [[g l] es] (conj-f g (literal-equal x l)))))
            :elems es
+           ;; the variable's own object, which iterates in one order each
+           ;; time it is walked (obj)
+           :obj [(symbol (str "%obj" (:n (swap! st update :n inc)))) es]
            :distinct true
            :clj-set true
            :elem (second (first es))}}))
