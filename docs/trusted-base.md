@@ -1638,6 +1638,12 @@ entry, and `:require` is judged on writ's status alone. What a
   session's base, which no modelled function precedes, so it no longer walks
   Init's closure once per declaration (a third of a small law's time,
   uncounted). Without `leaf?` the closure is the one it was.
+- writ-c7d.129 and writ-c7d.132 change no pinned code: `src/writ/lean/clj_model.clj`
+  loses a comment on `CljM.assocN` that no longer holds (a structural
+  definition matching another argument first now gets split equations, so the
+  order of its matches is free). Definitions now carry `regular` reducibility
+  hints (`writ.lean.core`, unpinned), as Lean gives them; hints only order the
+  kernel's unfolding, so they change what a check costs, never what it admits.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init

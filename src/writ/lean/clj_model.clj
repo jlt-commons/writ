@@ -543,9 +543,7 @@
                                (bindB '(CljM.keq k k2) ['q]
                                       (list 'if 'q (someV (c 'ventry 'k2 'v 'r))
                                             (bindV '(CljM.assocC k v r) ['r2] (someV (c 'ventry 'k2 'w 'r2)))))]}))
-   ;; the chain c with its element n replaced by v, or v after its last (n its count); c
-   ;; matched before n, so the equations split by c's constructor (matched after n, the
-   ;; recursion's one equation unfolded it into its brecOn encoding, writ-c7d.90)
+   ;; the chain c with its element n replaced by v, or v after its last (n its count)
    (defm 'CljM.assocN '[[c CljM.V] [n Nat] [v CljM.V]] OV
      (vm 'c OV noneV {'vnil [[] (list 'match-as 'n 'Nat OV (list 'zero (someV (c 'vcons 'v (c 'vnil)))) (list 'succ '[j] noneV))]
                       'vcons [['h 't] (list 'match-as 'n 'Nat OV (list 'zero (someV (c 'vcons 'v 't)))
