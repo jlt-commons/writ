@@ -175,3 +175,32 @@
                   (forall [xs (Vec Int)] (= (first (conj (mapv inc [1 2]) 0)) 0))
                   (forall [xs (Vec Int)] (vector? (map inc xs)))]]
       (is (not (proved? law)) (pr-str law)))))
+
+(def ^:private kind-forms
+  '[(defn index-of [ids id]
+      (when (seq ids) (if (= id (first ids)) 0 (when-let [i (index-of (rest ids) id)] (inc i)))))
+    (defn kind-of [xs] (if (seq xs) (vector? xs) false))
+    (defn tail [xs] (if (seq xs) (rest xs) xs))])
+
+(defn- proved-with? [prop]
+  (let [[defs own] (prover/definitions [['p3.kind kind-forms]])]
+    (boolean (:proved (prover/prove-law {:prop prop :defs defs :tenv {} :target 'p3.kind :own own
+                                         :allow-vacuous true})))))
+
+(deftest a-vector-of-a-seq-is-read-as-the-seq-where-only-its-elements-count
+  ;; after writ-c7d.44 kept mapv a vector, an induction hypothesis about (filterv p t)
+  ;; or (index-of (mapv first cs) id) no longer met the seq the goal held
+  (testing "on Jolt"
+    (is (= (filterv odd? [1 3]) (filter odd? [1 3]) [1 3]))
+    (is (not= (filterv odd? []) nil))
+    (is (= "()" (str (rest (mapv inc [1])))) "rest of a vector is a seq")
+    (is (not (vector? (rest (mapv inc [1 2]))))))
+  (testing "= of (filterv p t) is = of (filter p t)"
+    (is (proved? '(forall [t (Vec Int)] (=> (every? odd? t) (= (filterv odd? t) t)))))
+    (is (not (proved? '(forall [t (Vec Int)] (= (filterv odd? t) t)))))
+    (is (not (proved? '(forall [t (Vec Int)] (=> (every? odd? t) (= (filterv odd? t) (seq t)))))))
+    (is (not (proved? '(forall [t (Vec Double!)] (= (mapv identity t) (map identity t)))))))
+  (testing "a fn that reads its argument only by its elements"
+    (is (proved-with? '(forall [cs (Vec Int)] (forall [id Int] (= (boolean (p3.kind/index-of (mapv inc cs) id)) (boolean (p3.kind/index-of (map inc cs) id)))))))
+    (is (not (proved-with? '(forall [cs (Vec Int)] (= (p3.kind/kind-of (mapv inc cs)) (p3.kind/kind-of (map inc cs)))))))
+    (is (not (proved-with? '(forall [cs (Vec Int)] (= (str (p3.kind/tail (mapv inc cs))) (str (p3.kind/tail (map inc cs))))))))))
