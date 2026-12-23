@@ -85,7 +85,7 @@
                               (when (= :agent (:kind tr))
                                 (str "agent `" (:agent tr) "` runs its actions between the steps, which an action"
                                      " property's certificate does not state yet")))
-                      k (assoc k :J (J-of tr :scan) :Jw (J-of tr :witness))]]
+                      k (assoc k :J (J-of tr :scan) :Jw-of #(J-of tr %))]]
             (cond
               why {:tr tr :unstated why}
               (and (= first-step (:from tr)) (not (:inputs (mc/options e)))) (mc/first-step-laws k tr)

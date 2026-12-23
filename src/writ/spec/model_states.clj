@@ -14,8 +14,9 @@
     `scan`       x is a state of some block of R
     `witness`    x is the state of R at one of the [block index] pairs js__m binds: the
                  successors the search found, which says no more than `scan` (a state equal
-                 to one of R's is in R), and costs a lookup in the set of them
-                 (`witness-binding`, made once per state) where `scan` walks R
+                 to one of R's is in R), and costs a lookup where `scan` walks R; past
+                 `wide` successors of a state, a lookup in the set of them
+                 (`witness-in-set`)
     `block-form` the states of block i of R, each [value var .. js], its vars in the order
                  the spec declares them and js its hints, every state of the block
                  (`range` of its `count`); with `count-form`, R has nb blocks, so the laws for
@@ -72,16 +73,30 @@
         R))
 
 (defn witness
-  "The test that x is one of R's states at the [block index] pairs js__m binds: x is in the
-  set of them, `witness-binding`'s, made once per state of the law's domain, so a state with
-  n successors costs n lookups where a scan of js__m for each would cost n² (writ-c7d.149).
-  It says what a scan of the pairs with `same?` says: a hash set's membership is Clojure's
-  `=`, and writ's model reads `contains?` as CljM's `=`."
-  [_R x]
+  "The test that x is R's state at one of the [block index] pairs js__m binds."
+  [R x]
+  (list 'clojure.core/some
+        (list 'clojure.core/fn '[[b__m k__m]]
+              (list 'writ.spec.model-states/same? x (list 'clojure.core/nth (list 'clojure.core/nth R 'b__m) 'k__m)))
+        'js__m))
+
+(def wide
+  "Past this many successors of a state, a transition's laws look its successors up in a
+  set (`witness-in-set`) rather than scan its hints for each (`witness`)."
+  16)
+
+(defn witness-in-set
+  "`witness` for a wide transition: x is in the set of R's states at the pairs js__m binds,
+  `witness-binding`'s, made once per state of the law's domain, so a state with n
+  successors costs n lookups where a scan of js__m for each costs n² (writ-c7d.149).  It
+  says what `witness` says: a hash set's membership is Clojure's `=`, and writ's model reads
+  `contains?` as CljM's `=`.  The kernel's reduction of it is no cheaper (CljM's sets are
+  lists, a set is built by n insertions), so a narrow transition keeps the scan."
+  [x]
   (list 'clojure.core/contains? 'ws__m x))
 
 (defn witness-binding
-  "The binding of the set `witness` reads, the states of R at the pairs js__m binds."
+  "The binding of the set `witness-in-set` reads, the states of R at the pairs js__m binds."
   [R]
   ['ws__m (list 'clojure.core/into #{}
                 (list 'clojure.core/map

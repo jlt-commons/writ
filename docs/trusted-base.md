@@ -414,14 +414,18 @@ The manifest covers these parts of an end-to-end code claim:
   `liveness-rank/results-with` passes the kernel's certificates to
   `action-model` in its ctx.
   A block law's witness (writ-c7d.149), that a successor is one of R's states
-  at the [block index] pairs its source state's hints give, is now `(contains?
-  ws__m x)`, ws__m the set of those states, bound once per state of the block
-  (`model-states/witness-binding`, by `behaviour-induction/obligation-prop`'s
-  new `:bind`), where it was a scan of the pairs with `same?` for each
-  successor: a state with n successors cost n² comparisons, now n set
-  lookups. The law says the same: a hash set's membership is Clojure's `=`, and
-  the model reads `contains?` as CljM's `=` (`CljM.containsQ`); the kernel's
-  reduction of it is still a scan, CljM's sets being lists.
+  at the [block index] pairs its source state's hints give, was a scan of the
+  pairs with `same?` for each successor: a state with n successors cost n²
+  comparisons. Past `model-states/wide` (16) successors of a state, a
+  transition's laws now ask `(contains? ws__m x)`, ws__m the set of those
+  states, bound once per state of the block (`model-states/witness-binding`,
+  by `behaviour-induction/obligation-prop`'s new `:bind`; `member-pred`'s
+  `:witness-set`), n set lookups. The law says the same: a hash set's
+  membership is Clojure's `=`, and the model reads `contains?` as CljM's `=`
+  (`CljM.containsQ`). The kernel's reduction of the set is no cheaper (CljM's
+  sets are lists, built by n insertions), and on two-phase's narrow
+  transitions it was much dearer (44 million heartbeats where the scan took 7
+  million), so a narrow transition keeps the scan.
   `writ.spec.model-search/code-of`, which keys a check's search on the
   target's code, reads through the wrappers `writ.spec.instrument` puts in
   the target's vars (`writ.spec.wraps`, pinned), so a check searches once

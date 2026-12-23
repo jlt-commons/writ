@@ -11,6 +11,7 @@
             [writ.spec-demo.two-phase-bug-mc-spec]
             [writ.spec-demo.counter-mc-spec]
             [writ.spec-demo.counter-mc-bounded-spec]
+            [writ.spec-demo.counter-mc-wide-spec]
             [writ.spec-demo.quint-lock-mc-spec]
             [writ.spec-demo.profile-page-mc-spec]
             [writ.spec-demo.split-tally-mc-spec]
@@ -115,13 +116,34 @@
       (let [refs #(set (re-seq #"writ\.spec\.model-states\.r/r[0-9a-f]+" (pr-str (map :defs (mapcat :laws (:transitions %))))))]
         (is (= (refs (counter-certificate 2)) (refs (counter-certificate 2))))))))
 
-(deftest a-successor's-witness-is-a-set-made-once-per-state
+(defn- wide-certificate []
+  (let [sn 'writ.spec-demo.counter-mc-wide-spec
+        e (:e (ms/machine sn))]
+    (mc/certificate (assoc (bh/law-ctx e) :spec-ns sn) (first (ind/invariants e)) (mc/search sn e))))
+
+(deftest a-wide-transition's-witness-is-a-set-made-once-per-state
   ;; writ-c7d.149: a state with n successors looks each one up in a set of its hinted states,
-  ;; bound once for the state, where it scanned the hints for each
-  (let [ob (pr-str (mapcat :defs (mapcat :laws (:transitions (counter-certificate 2)))))]
-    (is (re-find #"\(clojure.core/let \[ws__m \(clojure.core/into #\{\} \(clojure.core/map \(clojure.core/fn \[\[b__m k__m\]\]" ob))
-    (is (re-find #"\(clojure.core/contains\? ws__m " ob))
-    (is (not (re-find #"clojure.core/some \(clojure.core/fn \[\[b__m k__m\]\]" ob)))))
+  ;; bound once for the state, where it scanned the hints for each; a narrow one keeps the
+  ;; scan, which the kernel reduces faster
+  (let [defs #(pr-str (mapcat :defs (mapcat :laws (:transitions %))))
+        set? #(boolean (re-find #"\(clojure.core/contains\? ws__m " %))
+        scan? #(boolean (re-find #"clojure.core/some \(clojure.core/fn \[\[b__m k__m\]\]" %))
+        wide (defs (wide-certificate))
+        narrow (defs (counter-certificate 2))]
+    (is (re-find #"\(clojure.core/let \[ws__m \(clojure.core/into #\{\} \(clojure.core/map \(clojure.core/fn \[\[b__m k__m\]\]" wide))
+    (is (= [true false] [(set? wide) (scan? wide)]))
+    (is (= [false true] [(set? narrow) (scan? narrow)]))
+    (testing "its laws hold, and the invariant is proved"
+      (let [s (inv (check 'writ.spec-demo.counter-mc-wide-spec))]
+        (is (= :proved (:verdict s)) (:text s))))
+    (testing "R without a state a jump reaches: the law fails"
+      (let [sn 'writ.spec-demo.counter-mc-wide-spec
+            g (mc/search sn (:e (ms/machine sn)))
+            cut (update g :states (fn [ss] (vec (remove #(and (= 'system (:step %)) (= 7 (:value %))) ss))))]
+        (with-redefs [mc/search (fn [_ _] cut)]
+          (let [s (inv (check sn))]
+            (is (= :unproved (:verdict s)))
+            (is (re-find #"not closed" (str (:why s))))))))))
 
 (defn with-chunk
   "(f) with the bounded counter's model check in blocks of chunk states."
