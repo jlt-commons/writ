@@ -64,6 +64,14 @@ The manifest covers these parts of an end-to-end code claim:
   and the rewriter takes an integer-valued call of a definition from its
   body, with the calls it is already reading taken to be integers
   (`writ.prove.rewrite.known`).
+  A self-reference, or a reference to a member of the group, is an
+  unqualified name: the book reads a name qualified with its own ns or an
+  alias of it unqualified (`writ.book/normalize-names`), so a qualified name
+  is another namespace's. The checker once read `bank/burn-coins` in a fn
+  named `burn-coins` as the fn itself, and so refused the call as an
+  unmarked recursion or an escaping self-reference (writ-c7d.143). `var` is
+  a special form, so the ordering rule no longer reads its head as an
+  unknown name; the name `(var x)` takes is checked as before.
 - **Behaviour specs:** `writ.spec.behaviour` parses a behaviour spec, runs
   its graph's static checks (binding, targets, soundness, nesting, and,
   before the code exists, `spec-errors`), and makes the laws the graph

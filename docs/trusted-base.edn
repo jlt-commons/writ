@@ -43,7 +43,7 @@
   {:path "src/writ/canonical.clj"
    :sha256 "6684b25a21325bb61d0f65ac1078d55b6606626ec65a16106604b9e9dc2efb95"}
   {:path "src/writ/check.clj"
-   :sha256 "03f71b8d0b7ae6b4d8b1814544f2ec351ac21e265945b86227c445106859d2f7"}
+   :sha256 "313606b9047fe489c6d952c8e24b021210dd9170eb42b320c7fe94a06e1bda67"}
   {:path "src/writ/check/ast.clj"
    :sha256 "e73ede7eebe634ce85fc51e3d1370174ed911c18f57e6189037fa41f262a6efd"}
   {:path "src/writ/check/descent.clj"
