@@ -1690,6 +1690,17 @@ entry, and `:require` is judged on writ's status alone. What a
   bounded. `writ.kernel.share-test` checks that the table keeps apart terms
   that differ in any field, that a sharing checker answers as one without a
   table does, true and false, and that sharing starts with what the caches hold.
+  With it, `writ.lean.core/collect-axioms` (outside the pinned base, but what
+  a law's axiom check reads) keeps each declaration's axioms instead of walking
+  Init's closure for every theorem. A declaration object can sit in
+  environments that resolve the names it mentions differently (lemmas are
+  copied into each check's environment), so an entry keeps the declaration
+  each name resolved to and answers only in an environment that resolves every
+  one of them to the same object, each of those an entry that answers there
+  too; otherwise the closure is walked again. `writ.lean.collect-axioms-test`
+  checks the answers against a full walk, and that one declaration in two
+  environments, where a name it uses is a theorem in one and an axiom in the
+  other, gets each environment's axioms in either order.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init
