@@ -51,7 +51,7 @@
 ;;   PROJ struct-name struct (index in lval) | BVAR, FVAR, MVAR: index/id in lval
 (declare equal?)
 
-(deftype Expr [^long tag ^long hash ^long range ^long flags o0 o1 o2 o3]
+(deftype Expr [^long tag ^long hash ^long range ^long flags o0 o1 o2 o3 ^:unsynchronized-mutable shared]
   Object
   (equals [this o]
     (or (identical? this o)
@@ -133,24 +133,24 @@
 
 (defn bvar [^long i]
   (when (neg? i) (throw (ex-info "a bound variable index is negative" {:index i})))
-  (Expr. BVAR (mix (hash i) BVAR) (inc i) 0 nil nil i nil))
+  (Expr. BVAR (mix (hash i) BVAR) (inc i) 0 nil nil i nil nil))
 
 (defn sort [level]
   (Expr. SORT (mix (hash level) SORT) 0
          (+ (if (l/has-param? level) 2 0) (if (l/has-mvar? level) 8 0))
-         level nil nil nil))
+         level nil nil nil nil))
 
 (defn const [nm levels]
   (let [levels (vec levels)]
     (Expr. CONST (mix (mix (hash nm) (hash levels)) CONST) 0
            (+ (if (some l/has-param? levels) 2 0) (if (some l/has-mvar? levels) 8 0))
-           nm levels nil nil)))
+           nm levels nil nil nil)))
 
 (defn app [^Expr f ^Expr a]
   (Expr. APP (bit-and (+ (* (+ (* (.-hash f) 31) (.-hash a)) 31) APP) 0xFFFFFFFF)
          (let [r (.-range f), s (.-range a)] (if (< r s) s r))
          (bit-or (.-flags f) (.-flags a))
-         f a nil nil))
+         f a nil nil nil))
 
 (defn- binder-nm [x]
   (cond (instance? writ.kernel.name.Name x) x
@@ -162,7 +162,7 @@
   (Expr. t (mix (mix (.-hash ty) (.-hash body)) t)
          (max (.-range ty) (max 0 (dec (.-range body))))
          (bit-and (bit-or (.-flags ty) (.-flags body)) INHERITED)
-         (binder-nm nm) ty body (or info :default)))
+         (binder-nm nm) ty body (or info :default) nil))
 
 (defn lam [nm ty body info] (binder LAM nm ty body info))
 (defn pi [nm ty body info] (binder PI nm ty body info))
@@ -173,32 +173,32 @@
    (Expr. LET (mix (mix (mix (.-hash ty) (.-hash v)) (.-hash body)) LET)
           (max (.-range ty) (max (.-range v) (max 0 (dec (.-range body)))))
           (+ (bit-and (bit-or (.-flags ty) (bit-or (.-flags v) (.-flags body))) INHERITED) (if nondep? 4 0))
-          (binder-nm nm) ty v body)))
+          (binder-nm nm) ty v body nil)))
 
 (defn nat-lit
   "A Nat literal; negative values cannot be a Nat, and are refused."
   [k]
   (let [k (bigint k)]
     (when (neg? k) (throw (ex-info "a Nat literal must be non-negative" {:value k})))
-    (Expr. NAT (mix (hash k) NAT) 0 0 k nil nil nil)))
+    (Expr. NAT (mix (hash k) NAT) 0 0 k nil nil nil nil)))
 
-(defn str-lit [^String s] (Expr. STR (mix (hash s) STR) 0 0 s nil nil nil))
+(defn str-lit [^String s] (Expr. STR (mix (hash s) STR) 0 0 s nil nil nil nil))
 
 (defn mdata [data ^Expr e]
-  (Expr. MDATA (mix (.-hash e) MDATA) (.-range e) (bit-and (.-flags e) INHERITED) data e nil nil))
+  (Expr. MDATA (mix (.-hash e) MDATA) (.-range e) (bit-and (.-flags e) INHERITED) data e nil nil nil))
 
 (defn proj [nm ^long i ^Expr s]
   (when (neg? i) (throw (ex-info "a projection index is negative" {:index i})))
   (Expr. PROJ (mix (bit-and (+ (* (hash nm) 31) (* (hash i) 17) (.-hash s)) 0xFFFFFFFF) PROJ)
-         (.-range s) (bit-and (.-flags s) INHERITED) nm s i nil))
+         (.-range s) (bit-and (.-flags s) INHERITED) nm s i nil nil))
 
-(defn fvar [^long id] (Expr. FVAR (mix (hash id) FVAR) 0 1 nil nil id nil))
+(defn fvar [^long id] (Expr. FVAR (mix (hash id) FVAR) 0 1 nil nil id nil nil))
 
 (defn mvar
   "The expression metavariable with id id: a hole of the meta layer, never
   admitted by the kernel."
   [^long id]
-  (Expr. MVAR (mix (hash id) MVAR) 0 24 nil nil id nil))
+  (Expr. MVAR (mix (hash id) MVAR) 0 24 nil nil id nil nil))
 
 (defn- eq-seen?
   "Lean's expr_eq_fn check_cache: has the walk with state st compared x and y
@@ -280,6 +280,113 @@
 
 (defn update-mdata [e x] (if (identical? x (mdata-expr e)) e (mdata (o0 e) x)))
 (defn update-proj [e s] (if (identical? s (proj-struct e)) e (proj (proj-struct-name e) (proj-idx e) s)))
+
+;; --- one copy of equal terms: a table of shared nodes ---------------------------
+;;
+;; A table holds at most one node of each term, equal in every field (binder names and info
+;; included, as equal? with binders? true).  `share` gives the table's node for a term,
+;; adding the term's nodes that have none.  The checker's caches keep what share gives, so
+;; the many equal copies a long reduction builds are kept once (writ-c7d.147).
+;;
+;; A node's `shared` field speeds this up and decides nothing: on a node of the table it is
+;; the table's token, on another node the table node found for it last time (of whichever
+;; table).  It is trusted only when the token is this table's, so a stale or another table's
+;; entry costs a lookup, never a different node.  Comparing a node with a table node needs
+;; no walk: their children are table nodes already, so equal children are the same node.
+
+(defn table-new
+  "An empty table of shared nodes: [nodes size token probe], probe the empty slot the last
+  lookup ended at."
+  []
+  (object-array [(object-array 64) 0 (Object.) 0]))
+
+(defn table-size ^long [^objects t] (long (aget t 1)))
+
+(defn- slot ^long [^long h ^long mask]
+  (let [x (bit-xor h (quot h 8192))]
+    (bit-and (quot (* (bit-and x 0x3FFFFFF) 0x9E3779B) 1048576) mask)))
+
+(defn- same-node?
+  "Is y the node x would be with children a b c (x's own fields otherwise), its children
+  compared by identity?"
+  [^Expr x a b c ^Expr y]
+  (and (== (.-hash x) (.-hash y))
+       (== (.-tag x) (.-tag y))
+       (== (.-flags x) (.-flags y))
+       (case (int (.-tag x))
+         (0 11 12) (== (long (.-o2 x)) (long (.-o2 y)))
+         (1 7 8) (= (.-o0 x) (.-o0 y))
+         2 (and (= (.-o0 x) (.-o0 y)) (= (.-o1 x) (.-o1 y)))
+         3 (and (identical? a (.-o0 y)) (identical? b (.-o1 y)))
+         (4 5) (and (identical? a (.-o1 y)) (identical? b (.-o2 y))
+                    (= (.-o0 x) (.-o0 y)) (= (.-o3 x) (.-o3 y)))
+         6 (and (identical? a (.-o1 y)) (identical? b (.-o2 y)) (identical? c (.-o3 y))
+                (= (.-o0 x) (.-o0 y)))
+         9 (and (identical? a (.-o1 y)) (= (.-o0 x) (.-o0 y)))
+         10 (and (identical? a (.-o1 y)) (== (long (.-o2 x)) (long (.-o2 y))) (= (.-o0 x) (.-o0 y))))))
+
+(defn- table-insert! [^objects ns ^Expr x]
+  (let [mask (dec (alength ns))]
+    (loop [i (slot (.-hash x) mask)]
+      (if (nil? (aget ns i)) (aset ns i x) (recur (bit-and (inc i) mask))))))
+
+(defn- table-find
+  "The node of table t that x would be with children a b c, or nil, the empty slot that
+  ended the probe kept in t for table-add!."
+  [^objects t ^Expr x a b c]
+  (let [^objects ns (aget t 0), mask (dec (alength ns))]
+    (loop [i (slot (.-hash x) mask)]
+      (let [z (aget ns i)]
+        (cond (nil? z) (do (aset t 3 i) nil)
+              (same-node? x a b c z) z
+              :else (recur (bit-and (inc i) mask)))))))
+
+(defn- table-add!
+  "y added to table t, which has no node equal to it, just after table-find looked for it."
+  [^objects t ^Expr y]
+  (let [^objects ns (aget t 0)]
+    (if (>= (* 2 (inc (long (aget t 1)))) (alength ns))
+      (let [bigger (object-array (* 4 (alength ns)))]
+        (dotimes [i (alength ns)] (when-let [z (aget ns i)] (table-insert! bigger z)))
+        (table-insert! bigger y)
+        (aset t 0 bigger))
+      (aset ns (long (aget t 3)) y)))
+  (aset t 1 (inc (long (aget t 1))))
+  (set! (.-shared y) (aget t 2))
+  y)
+
+(defn known
+  "x's node in table t when x is one or has found one, else x itself; t is not changed."
+  [^objects t ^Expr x]
+  (let [token (aget t 2), s (.-shared x)]
+    (cond (identical? s token) x
+          (and (instance? Expr s) (identical? (.-shared ^Expr s) token)) s
+          :else x)))
+
+(defn share
+  "The node of table t equal to x in every field (binders? true), x's nodes added to t where
+  t has none equal to them."
+  [^objects t ^Expr x]
+  (let [token (aget t 2), s (.-shared x)]
+    (cond
+      (identical? s token) x
+      (and (instance? Expr s) (identical? (.-shared ^Expr s) token)) s
+      :else
+      (let [tg (.-tag x)
+            ;; x's children as table nodes
+            a (case (int tg) 3 (share t (.-o0 x)) (4 5 6 9 10) (share t (.-o1 x)) nil)
+            b (case (int tg) 3 (share t (.-o1 x)) (4 5 6) (share t (.-o2 x)) nil)
+            c (when (== tg LET) (share t (.-o3 x)))
+            z (or (table-find t x a b c)
+                  (table-add! t (case (int tg)
+                                  3 (update-app x a b)
+                                  (4 5) (update-binder x a b)
+                                  6 (update-let x a b c)
+                                  9 (update-mdata x a)
+                                  10 (update-proj x a)
+                                  x)))]
+        (set! (.-shared x) (if (identical? z x) token z))
+        z))))
 
 ;; --- the one traversal -------------------------------------------------------
 

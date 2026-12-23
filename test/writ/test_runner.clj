@@ -184,11 +184,14 @@
     (vec (sort-by (comp - task-seconds) tasks))))
 
 (defn- child-env
-  "The environment of a spread test process: env with JOLT_STACK_LIMIT at 1g unless env sets
-  it. Jolt's default is 80% of the heap ceiling, and a runaway recursion takes minutes and
-  most of the machine's memory to reach it (writ-83t)."
+  "The environment of a spread test process: env with JOLT_STACK_LIMIT at 1g and JOLT_MAX_HEAP
+  at 4g unless env sets them. Jolt's default stack limit is 80% of the heap ceiling, and a
+  runaway recursion takes minutes and most of the machine's memory to reach it (writ-83t).
+  Its default heap ceiling is a quarter of the machine's memory, 4g on CI's runners but 16g
+  on a 64 GB machine, where the collector let a check's RSS reach two to three times what it
+  kept live (writ-c7d.147); 4g is what CI runs every test under."
   [env]
-  (merge {"JOLT_STACK_LIMIT" "1g"} env))
+  (merge {"JOLT_STACK_LIMIT" "1g" "JOLT_MAX_HEAP" "4g"} env))
 
 (defn- spread-tasks
   "Every task run-spread runs, each a vector of --run arguments: the groups in `together`,

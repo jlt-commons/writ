@@ -130,6 +130,57 @@
               (and (same? x a) (same? (aget bs i) b)) nil
               :else (recur (bit-and (inc i) mask)))))))
 
+;; --- one copy of each term the caches keep --------------------------------------------
+;;
+;; A long reduction rebuilds equal terms over and over (each instantiation of a body makes
+;; its own copy), and the caches kept every copy: ewd840-spec's init:ready laws held 3+ GB
+;; live in one checker (writ-c7d.147).  Once a checker's caches have stored *share-after*
+;; terms, it shares what they hold through its table of shared nodes
+;; (writ.kernel.expr/share), and from then on what they store, so equal terms are kept
+;; once, and what it computes and returns is that one copy.  A shared node is equal to the
+;; term it stands for in every field, binder names and info included (same?'s equality), so
+;; every lookup finds what it found before, with the same answer.  Only the identity of
+;; terms changes, which a heartbeat count sees where an identity test cuts a comparison
+;; short; a check whose caches stay small is not changed at all.  The entries stored before
+;; are shared too when sharing starts: left as they were, the mix of copies cost
+;; ewd840-spec's init:ready 17% more heartbeats.
+
+(def ^:dynamic *share-after*
+  "How many terms a checker's caches store before it shares them."
+  65536)
+
+(def ^:private cache-keys
+  [:whnf-core-cache :whnf-cache :unfold-cache :infer-cache :infer-only-cache :success :failure])
+
+(defn- share-stored!
+  "Every key and value tc's caches hold replaced by its table node, in place: a node's hash
+  is its term's, so each stays in its slot."
+  [tc]
+  (let [t (:shared tc)]
+    (doseq [k cache-keys]
+      (let [^objects m (k tc), ^objects ks (aget m 0), ^objects vs (aget m 1)]
+        (dotimes [i (alength ks)]
+          (when-let [x (aget ks i)]
+            (aset ks i (e/share t x))
+            (aset vs i (e/share t (aget vs i)))))))))
+
+(defn share
+  "What tc's caches store for x: once they have stored *share-after* terms, the node of tc's
+  table of shared nodes equal to x, else x."
+  [tc x]
+  (if-let [t (:shared tc)]
+    (let [n (:stored tc), k (long @n)]
+      (cond (neg? k) (e/share t x)
+            (< k (long *share-after*)) (do (vreset! n (inc k)) x)
+            :else (do (vreset! n -1) (share-stored! tc) (e/share t x))))
+    x))
+
+(defn known
+  "x's node in tc's table when it has one known already, else x: an equal key, the same one
+  when x is or came from what the caches returned, so a lookup need not walk x."
+  [tc x]
+  (if-let [t (:shared tc)] (e/known t x) x))
+
 ;; --- small helpers -----------------------------------------------------------------
 
 (defn level-subst
@@ -485,9 +536,9 @@
       (if (empty? us)
         (:value d)
         (let [cache (:unfold-cache tc)]
-          (or (em-get cache c)
-              (let [r (e/instantiate-lparams (:value d) (level-subst (:level-params d) us))]
-                (em-put! cache c r)
+          (or (em-get cache (known tc c))
+              (let [r (share tc (e/instantiate-lparams (:value d) (level-subst (:level-params d) us)))]
+                (em-put! cache (share tc c) r)
                 r)))))))
 
 (defn unfold-definition
@@ -511,7 +562,7 @@
       (and (== t e/FVAR) (not (let-fvar? tc x))) x
       :else
       (let [cache (:whnf-core-cache tc)]
-        (or (em-get cache x)
+        (or (em-get cache (known tc x))
             (if (== t e/FVAR)
               (do (check-fuel! tc)
                   (whnf-core* tc (:value (lctx-decl tc (e/fvar-id x))) cheap-rec? cheap-proj?))
@@ -546,8 +597,9 @@
                 ;; a recursor step (or a stuck application) returns uncached, as the Java does
                 (if (reduced? r)
                   @r
-                  (do (when-not (or cheap-rec? cheap-proj?) (em-put! cache x r))
-                      r)))))))))
+                  (if (or cheap-rec? cheap-proj?)
+                    r
+                    (let [r (share tc r)] (em-put! cache (share tc x) r) r))))))))))
 
 (defn whnf-core
   ([tc x] (whnf-core* tc x false false))
@@ -565,11 +617,11 @@
       (and (== t e/FVAR) (not (let-fvar? tc x))) x
       :else
       (let [cache (:whnf-cache tc)]
-        (or (em-get cache x)
+        (or (em-get cache (known tc x))
             (loop [y x]
               (let [y1 (whnf-core tc y)]
                 (if-let [v (reduce-nat tc y1)]
-                  (do (em-put! cache x v) v)
+                  (let [v (share tc v)] (em-put! cache (share tc x) v) v)
                   (if-let [nxt (unfold-definition tc y1)]
                     (do (check-fuel! tc) (recur nxt))
-                    (do (em-put! cache x y1) y1))))))))))
+                    (let [y1 (share tc y1)] (em-put! cache (share tc x) y1) y1))))))))))
