@@ -144,15 +144,15 @@
    A proposition itself (`p` in `decide p`) is not one, and is keyed."
   [st e]
   (when-not (e/has-loose-bvars? e)
-    (let [ty (tc/infer-type st e)
-          tw (tc/cached-whnf st (tc/infer-type st ty))]
+    (let [ty (tc/infer-type-only st e)
+          tw (tc/cached-whnf st (tc/infer-type-only st ty))]
       (and (e/sort? tw) (= (e/sort-level tw) lvl/zero)))))
 
 (defn- is-type?
   "Check if expression is a type (has type Sort u for some u)."
   [st e]
   (when-not (e/has-loose-bvars? e)
-    (let [ty (tc/infer-type st e)
+    (let [ty (tc/infer-type-only st e)
           tw (tc/cached-whnf st ty)]
       (e/sort? tw))))
 

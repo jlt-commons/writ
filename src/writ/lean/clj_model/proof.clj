@@ -569,6 +569,14 @@
   ['(all_goals (try (clj_model_lift)))
    '(all_goals (try (intros)))])
 
+(def list-split-simp
+  "What the simp_all after a list parameter is split adds to `clj_model`: `List.any` and
+   `List.all` (a not-any? or every? over the list, lifted by writ.lean.clj-model.lists) unfolded
+   at the cons, and the element function, a `Function.comp`, applied to the head. Without them a
+   hypothesis `List.any (true :: t) p = false` stays, and ewd840-n's rank:finish (writ-c7d.90)
+   was left with `(not-any? true? active)` against `(active 0)`."
+  '[List.any List.all Function.comp])
+
 (defn compute-script
   "Case-split `pairs`' `case-split-types` parameters, simp with `unfold` and `clj_model`, lift
    what is left over a list to its elements (`lift-tactics`), then repeatedly split the `if`s
@@ -595,11 +603,12 @@
                    ;; (an element looked up by its index), argued index by index
                    '(all_goals (try (clj_model_pointwise)))]
                   ;; what the lists lemmas leave about one end of an unsplit list (`(first xs)`
-                  ;; reads `List.head? (List.map e xs)`) closes once it is split
+                  ;; reads `List.head? (List.map e xs)`) closes once it is split, with an every?
+                  ;; or some over it (`List.all`/`List.any`) read at its first element
                   (when-not rec?
                     (mapcat (fn [[p _]]
                               [(list 'all_goals (list 'try (list 'cases p)))
-                               (list 'all_goals (list 'try (list 'simp_all [s])))])
+                               (list 'all_goals (list 'try (list 'simp_all (into [s] list-split-simp))))])
                             (filter (fn [[_ t]] (= 'List (if (seq? t) (first t) t))) pairs)))
                   ['(all_goals (try (omega)))])))))
 

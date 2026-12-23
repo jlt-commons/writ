@@ -336,6 +336,14 @@
   (let [[ps id] (new-goal ps gid ty)]
     [(prove ps id) id]))
 
+(defn- omega-substituted
+  "gid closed by omega once its variable equations are substituted: a list parameter split to
+   its empty case on the path (`xs = []`) and a count of it compared, which omega reads as
+   `List.length []` only once xs is substituted (writ-c7d.90). nil when it leaves no one goal."
+  [ps gid]
+  (let [[ps' [g & more]] (run ps gid '(subst_vars))]
+    (when (and g (empty? more)) (first (run ps' g '(omega))))))
+
 (defn- refute
   "Close gid, whose branch cannot answer, from the conditions on its path."
   [ps gid]
@@ -351,6 +359,7 @@
     (if-let [[x hf ht] pair]
       (close ps gid (e/app* (const "CljM.bool_absurd") (:type (goal ps gid)) x (e/fvar hf) (e/fvar ht)))
       (or (attempt #(first (run ps gid '(omega))))
+          (attempt #(omega-substituted ps gid))
           ;; conditions that contradict each other once one is put into another (a Bool
           ;; parameter decided, and a comparison of what it encodes): the goal's context holds
           ;; the parameters and the path's conditions only, so this simp_all is small. Not
@@ -487,18 +496,46 @@
   "The heads `prove` reads, which unfolding an op must reach to be kept."
   #{"Bool.rec" "ite" "Option.some" "Option.none" "Option.bind" "Bool.true" "Bool.false"})
 
+(def unfold-heartbeats
+  "The heartbeats `unfold-op` may spend on one op. Unfolding an op on constructors takes a few
+   hundred; one whose recursion runs on a fuel that is not a numeral (`CljM.eqF` of two states,
+   its fuel their sizes) reduces the fuel's arithmetic instead, and ewd840-n's enabled:system
+   spent its whole budget there (writ-c7d.90)."
+  20000)
+
+(defn- capped
+  "(f) with at most n of the heartbeats left, or nil when it spends them; the heartbeats it
+   spent are charged to the budget. The budget itself running out is thrown on."
+  [n f]
+  (let [outer kb/*heartbeats*
+        left (if outer @outer Long/MAX_VALUE)
+        cap (min n left)
+        hb (volatile! (long cap))]
+    (try (binding [kb/*heartbeats* hb] (f))
+         (catch clojure.lang.ExceptionInfo ex
+           (if (and (< cap left) (neg? @hb)
+                    (some config/budget-error? (take-while some? (iterate ex-cause ex))))
+             nil
+             (throw ex)))
+         (finally (when outer (vswap! outer - (- cap (max @hb -1))))))))
+
+(defn- unfold-to-walkable
+  "t unfolded at most n times until its head is one `prove` reads, or nil."
+  [env lctx t n]
+  (loop [x t n n]
+    (when (pos? n)
+      (when-let [x' (r/unfold-head-once env x lctx nil)]
+        (if (walkable (head-name x')) x' (recur x' (dec n)))))))
+
 (defn- unfold-op
   "t, an op of the model applied to its arguments, unfolded and its matches on constructors
    reduced (delta, beta, iota: definitionally equal to t) until its head is one `prove` reads;
-   nil when that takes more than a few unfoldings or the head is not a `CljM.` op."
+   nil when that takes more than a few unfoldings or `unfold-heartbeats`, or the head is not a
+   `CljM.` op."
   [ps gid t]
   (when (some-> (head-name t) (.startsWith "CljM."))
-    (let [env (:env ps)
-          lctx (:lctx (goal ps gid))]
-      (loop [x t n 4]
-        (when (pos? n)
-          (when-let [x' (r/unfold-head-once env x lctx nil)]
-            (if (walkable (head-name x')) x' (recur x' (dec n)))))))))
+    (let [lctx (:lctx (goal ps gid))]
+      (capped unfold-heartbeats #(unfold-to-walkable (:env ps) lctx t 4)))))
 
 (defn- by-unfold
   "gid with t unfolded (`unfold-op`), or nil."

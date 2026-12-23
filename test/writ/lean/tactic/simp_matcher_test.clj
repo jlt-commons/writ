@@ -2,7 +2,8 @@
   "Lean pairs: test/lean/simp_matcher.lean.
 
    Ported from Ansatz's test/ansatz/tactic/simp_matcher_test.clj (Apache 2.0). See NOTICE."
-  (:require [clojure.test :refer [deftest is use-fixtures]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.test-env]
             [writ.lean.core :as a]
             [writ.lean.core-support :as fixtures]
@@ -221,3 +222,22 @@
            ['matcher-nt-below-head '[x :- Nat, h0 :- (Ne x 0)]
             '(= Nat (matcher-nt x) 7) '[(simp [matcher-nt h0])]]]]
     (is (true? (binding [a/*verbose* false] (a/prove-theorem nm params prop tactics) true)) (str nm))))
+
+;; writ-c7d.90: an `if` on a Bool is `Bool.rec` with a constant motive (writ's Clojure model writes
+;; every `if`, `and` and `or` so). simp decides its condition first and takes the branch, as
+;; reduceIte does for `ite`; it used to simplify both branches first, so a model's `(and false x)`
+;; simplified all of x
+(defn- dead-branch [n] (reduce (fn [acc _] (list '+ 0 acc)) 'k (range n)))
+
+(defn- bool-rec-goal [dead rhs]
+  (list '= 'Nat (list (symbol "@Bool.rec") '(fn [_ :- Bool] Nat) dead 3 '(Nat.ble 1 2)) rhs))
+
+(deftest a-decided-bool-rec-takes-its-branch-without-simplifying-the-other
+  (let [trace (atom [])]
+    (binding [simp/*simp-trace* trace]
+      (a/prove-theorem 'bool-rec-taken '[k :- Nat] (bool-rec-goal (dead-branch 40) 3) '[(simp)]))
+    (is (some? (env/lookup (a/env) (name/from-string "bool-rec-taken"))))
+    (is (not-any? #(some-> (:origin %) (str/includes? "zero_add")) @trace)
+        "the branch not taken is not simplified"))
+  (testing "the other branch is not the answer"
+    (is (thrown? Exception (a/prove-theorem 'bool-rec-other '[k :- Nat] (bool-rec-goal (dead-branch 3) 'k) '[(simp)])))))

@@ -148,14 +148,16 @@
     (nil? (:proof? r1)) r2
     (nil? (:proof? r2)) (assoc r1 :expr (:expr r2))
     :else
-    (let [ty (tc/infer-type st (:proof? r1))
+    ;; Lean's Result.mkEqTrans infers without checking (tc/infer-type-only): checking the
+    ;; proof composed so far at every step made a long rewrite chain quadratic
+    (let [ty (tc/infer-type-only st (:proof? r1))
           ty-whnf (when ty (tc/cached-whnf st ty))
           [head args] (when ty-whnf (e/get-app-fn-args ty-whnf))
           alpha (when (and head (e/const? head) (= (e/const-name head) eq-name)
                            (= 3 (count args)))
                   (nth args 0))
           u (when alpha
-              (let [s (tc/infer-type st alpha)
+              (let [s (tc/infer-type-only st alpha)
                     sw (when s (tc/cached-whnf st s))]
                 (when (and sw (e/sort? sw)) (e/sort-level sw))))]
       (if (and alpha u)
@@ -2181,12 +2183,42 @@
         (when (and proc env (simproc-enabled? config proc))
           (reduce-ite st env lemma-index expr config)))))
 
+(def ^:private bool-rec-name (name/from-string "Bool.rec"))
+(def ^:private bool-type-name (name/from-string "Bool"))
+
+(defn- reduce-bool-rec
+  "`Bool.rec m f t c` with a constant motive (an `if` on a Bool, as writ's Clojure model writes
+   it), as reduceIte does for `ite`: simp the major premise c first, and when it becomes
+   `true`/`false`, take that branch, by `congrArg (fun z => Bool.rec m f t z) h` (the recursor on
+   the literal is the branch, by iota), so the other branch is never simplified. Without this
+   simp descends into both branches before it looks at c (the congruence step visits the
+   function before its last argument), which on a model's `(and false x)` simplifies all of x
+   (writ-c7d.90). The caller revisits the result (`.visit`)."
+  [st env lemma-index expr config]
+  (let [[head args] (e/get-app-fn-args expr)]
+    (when (and (e/const? head) (= bool-rec-name (e/const-name head)) (= 4 (count args)))
+      (let [[motive f t c] args]
+        (when (and (e/lam? motive) (not (e/has-loose-bvars? (e/lam-body motive)))
+                   (not (e/has-loose-bvars? expr)))
+          (let [r (simp-expr* st env lemma-index c (update config :max-depth dec))
+                c' (:expr r)
+                lit (when (e/const? c') (condp = (e/const-name c') bool-true-name :t bool-false-name :f nil))]
+            (when lit
+              (let [taken (if (= :t lit) t f)]
+                (if (nil? (:proof? r))
+                  (mk-result taken)
+                  (let [g (e/lam "z" (e/const' bool-type-name []) (e/app* head motive f t (e/bvar 0)) :default)]
+                    (assoc (mk-congr-arg st g r c c') :expr taken)))))))))))
+
 (defn- pre-simprocs
   "Lean preDefault's userPreSimprocs (Rewrite.lean:536-540): the simprocs registered pre —
-   reduceIte/reduceDIte by default, and any `simp [↓ p]` added."
+   reduceIte/reduceDIte by default, and any `simp [↓ p]` added — then, with the default
+   simprocs on, `reduce-bool-rec`."
   [st env lemma-index expr config]
   (binding [*simproc-phase* :pre]
-    (named-simprocs st env lemma-index expr config)))
+    (or (named-simprocs st env lemma-index expr config)
+        (when (get config :simprocs? true)
+          (reduce-bool-rec st env lemma-index expr config)))))
 
 (def ^:private nat-name (name/from-string "Nat"))
 (def ^:private nat-succ-name (name/from-string "Nat.succ"))
