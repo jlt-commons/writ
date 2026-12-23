@@ -1407,14 +1407,21 @@
 (defn- resolved-hyps
   "hyps of a certificate (certificate-of) with each law's theorems, thms a fn of a law's
   name: a transition's blocks as {:pred P :n n :theorems [..]}, any other law's theorems
-  each {:theorem t :statement s}."
+  each {:theorem t :statement s}.  A template two obligations share (an action property's
+  transition discharges its K_i and its O_i) is modelled once."
   [spec-ns G hyps thms tenv]
-  (letfn [(part [j {:keys [laws blocks]}]
-            (if blocks
-              [{:pred (blocks-pred spec-ns G j (:template blocks) (:n blocks) tenv) :n (:n blocks)
-                :theorems (vec (mapcat thms (:laws blocks)))}]
-              (for [l laws t (thms l)] {:theorem t :statement (law-statement t)})))]
-    (vec (map-indexed (fn [j parts] (vec (mapcat #(part j %) parts))) hyps))))
+  (let [preds (volatile! {})
+        pred (fn [j {:keys [template n]}]
+               (or (get @preds [template n])
+                   (let [p (blocks-pred spec-ns G j template n tenv)]
+                     (vswap! preds assoc [template n] p)
+                     p)))]
+    (letfn [(part [j {:keys [laws blocks]}]
+              (if blocks
+                [{:pred (pred j blocks) :n (:n blocks)
+                  :theorems (vec (mapcat thms (:laws blocks)))}]
+                (for [l laws t (thms l)] {:theorem t :statement (law-statement t)})))]
+      (vec (map-indexed (fn [j parts] (vec (mapcat #(part j %) parts))) hyps)))))
 
 (defn- budgeted-status
   "build! run under opts' limits (writ.lean.reachable/budgeted!): its value with :status

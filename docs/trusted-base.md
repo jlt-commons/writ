@@ -426,6 +426,11 @@ The manifest covers these parts of an end-to-end code claim:
   sets are lists, built by n insertions), and on two-phase's narrow
   transitions it was much dearer (44 million heartbeats where the scan took 7
   million), so a narrow transition keeps the scan.
+  `laws/resolved-hyps` models a block template once per certificate: an
+  action property's transition discharges K_i and O_i by the same block laws,
+  and modelled the same template twice as G.chk<j> (pair-bump-action's
+  certificates fell from 535k to 429k heartbeats). The two definitions were
+  equal, so what G.mc states is unchanged.
   `writ.spec.model-search/code-of`, which keys a check's search on the
   target's code, reads through the wrappers `writ.spec.instrument` puts in
   the target's vars (`writ.spec.wraps`, pinned), so a check searches once
