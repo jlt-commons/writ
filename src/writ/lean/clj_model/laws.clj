@@ -1474,12 +1474,21 @@
         by-law (into {} (map (fn [r o] [(:law r) o]) results outcomes))
         certs (into {} (for [c (::certificates opts)] [(:key c) (certificate-of spec-ns c by-law tenv opts)]))
         cert-names (for [[_ c] certs :when (= :kernel-checked (:status c)) n [(:theorem c) (:certificate c)]] n)
+        ;; what the evidence says each checked certificate is, for writ.bundle.kernel to hold
+        ;; its theorems to
+        cert-evidence (vec (for [c (::certificates opts)
+                                 :let [k (get certs (:key c))]
+                                 :when (= :kernel-checked (:status k))]
+                             {:invariant (:key c) :system (:system k) :theorem (:theorem k)
+                              :certificate (:certificate k)
+                              :obligations ((requiring-resolve 'writ.spec.model-check/obligation-parts) (:hyps c))}))
         export (when (seq checked)
                  ((requiring-resolve 'writ.lean.export/export)
                   @state/lean-env @@(requiring-resolve 'writ.kernel.init-env/env)
                   (concat (mapcat #(map :name (:theorems %)) checked) cert-names)))]
     (cond-> {:results (mapv (fn [r o] (cond-> r o (assoc :kernel (kernel-entry o)))) results outcomes)
-             :evidence (when export {:export export :laws (vec checked)})}
+             :evidence (when export (cond-> {:export export :laws (vec checked)}
+                                      (seq cert-evidence) (assoc :certificates cert-evidence)))}
       (seq certs) (assoc :certificates certs))))
 
 (defn check-laws

@@ -35,22 +35,24 @@
   (mapv vec (partition-all n xs)))
 
 (def ^:private interned
-  ;; [[value sym] ..]: the var of each value R took, by identity, so a value searched once
-  ;; is interned once however many times its certificate is stated
-  (atom []))
+  ;; [[value sym] ..]: the var of the values R took lately, by identity, so a value searched
+  ;; once is printed and hashed once however many times its certificate is stated
+  (atom ()))
 
 (defn shared
-  "The qualified symbol of a var holding value v, marked shared; one var per value (by
-  identity), never rebound."
+  "The qualified symbol of a var holding value v, marked shared: named by the sha256 of v's
+  text, so a check states the same law whatever ran before it in the process (a bundle's
+  verify states it again), and equal values share it."
   [v]
   (or (some (fn [[x s]] (when (identical? x v) s)) @interned)
       (locking interned
         (let [ns (create-ns states-ns)
-              sym (symbol (str "r" (count @interned)))]
-          (intern ns (with-meta sym {:writ.lean.clj-model.literal/shared true}) v)
-          (let [q (symbol (str states-ns) (str sym))]
-            (swap! interned conj [v q])
-            q)))))
+              sym (symbol (str "r" (subs (hash/sha256 (hash/pr-full v)) 0 16)))
+              q (symbol (str states-ns) (str sym))]
+          (when-not (= v (some-> (get (ns-interns ns) sym) deref))
+            (intern ns (with-meta sym {:writ.lean.clj-model.literal/shared true}) v))
+          (swap! interned #(take 32 (cons [v q] %)))
+          q))))
 
 (defn same?
   "Clojure's `=` of two states: writ's model of it (writ.lean.clj-model.translate) answers
@@ -128,8 +130,7 @@
     sym))
 
 (defn shared-by-value
-  "As `shared`, one var per value by =: a small value, a transition's hints, built anew each
-  time the certificate is stated."
+  "As `shared`: a small value, a transition's hints, built anew each time the certificate is
+  stated, takes the var of an equal one, named by its text."
   [v]
-  (or (some (fn [[x s]] (when (and (not (identical? x v)) (= x v)) s)) @interned)
-      (shared v)))
+  (shared v))

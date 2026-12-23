@@ -486,13 +486,12 @@
   [qualify ps]
   (mapv #(cond-> % (:blocks %) (update-in [:blocks :template] qualify)) ps))
 
-(defn kernel-certificates
-  "The certificates of spec-ns's e's invariants the kernel builds over the laws' theorems
-  (writ.lean.reachable/certificate!), for the invariants whose search saw every state and
-  whose transitions are all stated: [{:key name :G system :ps :ts :hyps}], hyps per
-  obligation of the system (the first step's, then each transition's) what discharges it,
-  a transition's blocks by their template, read as the check reads a law (qualify)."
-  [spec-ns e qualify]
+(defn- certificates-of
+  "Per invariant of spec-ns's e whose search saw every state and whose transitions are all
+  stated, its certificate as the kernel builds it: {:key name :G system :ps :ts :hyps},
+  hyps per obligation of the system (the first step's, then each transition's) what
+  discharges it, a transition's blocks with their template as templates gives them."
+  [spec-ns e templates]
   (when (and (declared? e) (seq (ind/invariants e)))
     (let [g (search spec-ns e)
           ctx (ctx-of spec-ns e)]
@@ -505,7 +504,30 @@
                 :G ((requiring-resolve 'writ.lean.reachable/system-name) (system-name-of e inv) [positions ts])
                 :ps positions :ts ts
                 :hyps (into [(if init [{:laws [(:name init)]}] [])]
-                            (map (comp #(qualified-templates qualify %) discharge) transitions))}))))))
+                            (map (comp templates discharge) transitions))}))))))
+
+(defn kernel-certificates
+  "The certificates of spec-ns's e's invariants the kernel builds over the laws' theorems
+  (writ.lean.reachable/certificate!), for the invariants whose search saw every state and
+  whose transitions are all stated: [{:key name :G system :ps :ts :hyps}], hyps per
+  obligation of the system (the first step's, then each transition's) what discharges it,
+  a transition's blocks by their template, read as the check reads a law (qualify)."
+  [spec-ns e qualify]
+  (certificates-of spec-ns e #(qualified-templates qualify %)))
+
+(defn obligation-parts
+  "A certificate's hyps (kernel-certificates) as its kernel evidence records them: per
+  obligation, its parts, {:laws [name ..]} or {:blocks n :laws [name ..]}."
+  [hyps]
+  (mapv (fn [parts] (mapv #(if-let [b (:blocks %)] {:blocks (:n b) :laws (:laws b)} {:laws (:laws %)}) parts))
+        hyps))
+
+(defn certificate-shapes
+  "What a check of spec-ns's e certifies by the kernel, as a bundle's kernel evidence must
+  record it: [{:invariant name :system G :obligations parts}] (obligation-parts)."
+  [spec-ns e]
+  (vec (for [{:keys [key G hyps]} (certificates-of spec-ns e identity)]
+         {:invariant key :system G :obligations (obligation-parts hyps)})))
 
 (defn spec-laws
   "The laws of spec-ns's e's model check: per invariant the search saw every state for, its

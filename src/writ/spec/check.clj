@@ -605,6 +605,9 @@
                   (finally (unwrap! wrapped)))))
          :deferred (into {} (map (juxt :name :fn)) (:deferred st))
          :loops (get-in st [:static :loop-evidence])
+         ;; what the kernel's certificates of a model check certify, for a bundle's kernel
+         ;; evidence to be held to
+         :certificates (model-check/certificate-shapes spec-ns e)
          ;; what the prover is given, for the laws' replay arguments (replay-args)
          :prover-in (assoc (prover-inputs st (uses-tenv (:uses e)))
                            :opts {:cache false
@@ -1082,8 +1085,10 @@
   (let [ks (vec (:laws kernel-evidence))
         required (kernel-required results)]
     (when (seq ks)
-      (let [text (hash/pr-full {:writ.kernel/evidence 1 :spec spec-ns
-                          :laws ks :export (:export kernel-evidence)})]
+      (let [text (hash/pr-full (cond-> {:writ.kernel/evidence 1 :spec spec-ns
+                                        :laws ks :export (:export kernel-evidence)}
+                                 (seq (:certificates kernel-evidence))
+                                 (assoc :certificates (:certificates kernel-evidence))))]
         [(cond-> {:file (kernel-evidence-name spec-ns opts) :sha256 (hash/sha256 text)
                   :laws (mapv :law ks)}
            (seq required) (assoc :required required))
