@@ -59,6 +59,8 @@
     :infer-cache (r/em-new)
     :infer-only-cache (r/em-new)
     :success (r/ps-new)
+    :shared (e/table-new)
+    :stored (volatile! 0)
     :failure (r/ps-new)
     :eager (volatile! false)
     :safety (or safety :safe)
@@ -320,7 +322,7 @@
   (when (pos? (e/loose-range x))
     (throw (kernel-error :loose-bvar "the type checker does not take terms with loose bound variables" {:expr x})))
   (let [cache (if infer-only? (:infer-only-cache tc) (:infer-cache tc))]
-    (or (r/em-get cache x)
+    (or (r/em-get cache (r/known tc x))
         (let [res (case (int (e/tag x))
                     1 (do (when-not infer-only? (check-level! tc (e/sort-level x)))
                           (e/sort (l/succ (e/sort-level x))))
@@ -336,8 +338,9 @@
                     11 (if-let [d (r/lctx-decl tc (e/fvar-id x))]
                          (:type d)
                          (throw (kernel-error :unknown-fvar (str "unknown free variable " x) {:expr x}))))]
-          (r/em-put! cache x res)
-          res))))
+          (let [res (r/share tc res)]
+            (r/em-put! cache (r/share tc x) res)
+            res)))))
 
 (defn infer-only
   "x's type without checking it (Lean's infer_type): x is assumed well formed."
@@ -363,13 +366,14 @@
           (> ha hb) (r/ps-contains? s b a)
           :else (or (r/ps-contains? s a b) (r/ps-contains? s b a)))))
 
-(defn- add-pair! [s a b]
-  (if (<= (e/hash-of a) (e/hash-of b)) (r/ps-add! s a b) (r/ps-add! s b a)))
+(defn- add-pair! [tc s a b]
+  (let [a (r/share tc a), b (r/share tc b)]
+    (if (<= (e/hash-of a) (e/hash-of b)) (r/ps-add! s a b) (r/ps-add! s b a))))
 
-(defn- succeeded-before? [tc a b] (in-pair-set? (:success tc) a b))
-(defn- failed-before? [tc a b] (in-pair-set? (:failure tc) a b))
-(defn- cache-success! [tc a b] (add-pair! (:success tc) a b))
-(defn- cache-failure! [tc a b] (add-pair! (:failure tc) a b))
+(defn- succeeded-before? [tc a b] (in-pair-set? (:success tc) (r/known tc a) (r/known tc b)))
+(defn- failed-before? [tc a b] (in-pair-set? (:failure tc) (r/known tc a) (r/known tc b)))
+(defn- cache-success! [tc a b] (add-pair! tc (:success tc) a b))
+(defn- cache-failure! [tc a b] (add-pair! tc (:failure tc) a b))
 
 ;; --- definitional equality ---------------------------------------------------------------
 

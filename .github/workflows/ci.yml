@@ -6,6 +6,9 @@ on: push
 # parallel jobs, and a new release would change what CI runs on
 env:
   JOLT_VERSION: v0.8.35
+  # each jolt process's heap ceiling: a quarter of a runner's 16 GB, jolt's default there,
+  # stated so local runs (bin/test) match it (writ-c7d.147)
+  JOLT_MAX_HEAP: 4g
 
 jobs:
   test:
