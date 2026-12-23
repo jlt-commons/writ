@@ -868,6 +868,16 @@ The manifest covers these parts of an end-to-end code claim:
   where every part is one: a collection spliced in or picked from has
   parts of a type never `##NaN` itself (not a record, whose other keys
   are anything; not a `!` type), and nothing in it is rebuilt.
+  An `assoc` of the very object a map holds at a key returns that map on
+  Jolt, so `(= (assoc p :name (:name p)) p)` holds over an open record
+  (writ-c7d.121). Symbolic evaluation marks what a lookup reads at a
+  literal key of a variable's own object (`value/own-entry`, metadata,
+  which `=` between values does not read), and an `assoc` of a marked
+  value at that key onto that same object is the object itself. Only a
+  lookup and `identity` keep the mark: every other core fn's value is
+  unmarked (`unmark`), since it may make a value equal to the entry but
+  a new object (a string or a bignum built again), and then `assoc`
+  copies the map, and a NaN under another key makes the copy unequal.
   A Closed record's predicate, `(writ.spec/closed? m ks)`, is the
   prover's `writ.prove.term/closed?` (the same test as writ's,
   `writ.spec.prop/closed?`), and a refinement's predicate as the prover

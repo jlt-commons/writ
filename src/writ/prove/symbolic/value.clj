@@ -196,6 +196,34 @@
   (let [[f es r] (:ident m)]
     (if (and (:ident m) (= es (:map m)) (= r (:rest m))) f false)))
 
+(defn own-entry
+  "v, what map m gave at key k, marked as the very object m holds there,
+  when m is a variable's own object where its formula holds (ident) and
+  holds k, a literal, at one entry, present, whose value v is: on Jolt an
+  assoc of that object at k returns m itself (writ-c7d.121).  The mark is
+  metadata, which = between values does not read, and names m's mark and
+  k; an op that makes a value of it does not keep it (unmark)."
+  [m k v]
+  (let [es (filter (fn [[_ k2 _]] (= k k2)) (:map m))]
+    (if (and (:ident m) (not (false? (ident m))) (contains? k :const)
+             (every? (fn [[_ k2 _]] (contains? k2 :const)) (:map m))
+             (= 1 (count es)) (true? (first (first es))) (identical? v (nth (first es) 2))
+             (map? v))
+      (vary-meta v assoc ::own [(:ident m) k])
+      v)))
+
+(defn own-entry?
+  "Is v marked as the object map m holds at key k (own-entry), m still the
+  object it was marked from?"
+  [m k v]
+  (boolean (and (:map m) (:ident m) (not (false? (ident m)))
+                (some? (meta v)) (= [(:ident m) k] (::own (meta v))))))
+
+(defn unmark
+  "v without own-entry's mark: a value an op made, not an entry read."
+  [v]
+  (if (::own (meta v)) (vary-meta v dissoc ::own) v))
+
 (defn- identified
   "Map value m marked as the variable's own object where formula f holds."
   [m f]

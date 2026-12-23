@@ -232,3 +232,41 @@
         (is (not= [:lit true] (rw/normalize (rw/context {:types '{ms (Vec {:a Int}) n {:a Int}} :generalized? true})
                                             [:call '= [:call 'conj 'ms 'n] [:call 'conj 'ms 'n]]))
             "a generalised goal's variables")))))
+
+(deftest an-assoc-of-the-entry-itself-is-the-map-itself
+  ;; writ-c7d.121: Jolt's assoc of the object a map already holds at a key returns the map,
+  ;; so the lens law get-put holds with = whatever the record's other keys hold
+  (let [p {:name (str "a" "b") :n 12345678901234567890N :z N}
+        o {:in p}]
+    (testing "on Jolt"
+      (is (identical? p (assoc p :name (:name p))))
+      (is (identical? p (assoc p :n (get p :n))))
+      (is (identical? p (update p :name identity)))
+      (is (= (assoc p :name (:name p)) p))
+      (is (= (assoc (:in o) :n (:n (:in o))) (:in o))))
+    (testing "proved"
+      (is (proved? '(forall [p {:name String}] (= (assoc p :name (:name p)) p))))
+      (is (proved? '(forall [p {:n Int}] (= p (assoc p :n (get p :n))))))
+      (is (proved? '(forall [p {:name String}] (= p (update p :name identity)))))
+      (is (proved? '(forall [p {:name String}] (let [n (:name p)] (= (assoc p :name n) p)))))
+      (is (proved? '(forall [o {:in {:n Int}}] (= (assoc (:in o) :n (:n (:in o))) (:in o))))))
+    (testing "but not of a value equal to the entry, made anew, nor of a key it may not hold"
+      (let [q {:name "ab" :n 1}
+            r {:z N}]
+        (false-on-jolt (forall [p {:name String}] (= (assoc p :name (str "a" (subs (:name p) 1))) p))
+                       (= (assoc p :name (str "a" (subs (:name p) 1))) p))
+        (false-on-jolt (forall [p {:n Int}] (= (assoc p :n (+ 12345678901234567889N (- (:n p) 12345678901234567889N))) p))
+                       (= (assoc p :n (+ 12345678901234567889N (- (:n p) 12345678901234567889N))) p))
+        (false-on-jolt (forall [p {:name String} q {:name String}] (= (assoc p :name (:name q)) p))
+                       (= (assoc p :name (:name q)) p))
+        (false-on-jolt (forall [p {:name String}] (= (assoc (assoc p :name (:name p)) :b 1) (assoc p :b 1)))
+                       (= (assoc (assoc p :name (:name p)) :b 1) (assoc p :b 1)))
+        (false-on-jolt (forall [r {:name (Opt String)}] (= (assoc r :name (:name r)) r))
+                       (= (assoc r :name (:name r)) r))
+        (false-on-jolt (forall [r {:name String}] (= (assoc r :zz (:zz r)) r))
+                       (= (assoc r :zz (:zz r)) r))
+        (false-on-jolt (forall [p {:name String}] (= (dissoc (assoc p :name (:name p)) :name) (dissoc p :name)))
+                       (= (dissoc (assoc p :name (:name p)) :name) (dissoc p :name)))
+        (is (not (sym/prove {:types '{p {:name String}} :generalized? true} []
+                            [:call '= [:call 'assoc 'p [:lit :name] [:call 'get 'p [:lit :name]]] 'p]))
+            "a generalised goal's variable")))))

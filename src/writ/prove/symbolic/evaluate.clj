@@ -7,7 +7,7 @@
                                                give-up! guarded-elems note-walk! int-of lift lift2
                                                lit-value merge-values on-path opaque-rest
                                                opaque? plain-type plus? pruned record-throw! seq-append
-                                               seq-of seq-rest shape step! template throws! truth]]
+                                               seq-of seq-rest shape step! template throws! truth unmark]]
             [writ.prove.symbolic.coll :refer [apply-fn from-concrete negated ordered
                                               view-agg]]
             [writ.prove.symbolic.fns :refer [handlers path-of reduced-whole]]))
@@ -192,7 +192,10 @@
   "A clojure.core fn applied to values."
   [st f args]
   (if-let [h (get core-fns f)]
-    (h st f args)
+    (cond-> (h st f args)
+      ;; a lookup gives the entry itself; any other fn may make a value
+      ;; anew, equal to an entry but not that object (value/own-entry)
+      (not (contains? '#{get get-in identity} f)) unmark)
     (give-up! (str "`" f "`"))))
 
 (defn- folded
@@ -200,7 +203,8 @@
   [v]
   (cond (= :bottom v) v
         (:union v) {:union (mapv (fn [[g x]] [g (folded x)]) (:union v))}
-        (contains? v :int) {:int (fold (:int v))}
+        ;; the same object, its term folded: an entry read keeps its mark
+        (contains? v :int) (with-meta {:int (fold (:int v))} (meta v))
         (:vec v) (assoc v :vec (mapv folded (:vec v)))
         :else v))
 

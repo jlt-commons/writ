@@ -12,7 +12,7 @@
                                                seq-count seq-elem seq-nth seq-of seq-slice-has
                                                shape substitute template truth uf! union-of
                                                unknown! unknown-value view-base view-sig
-                                               witness-key index-base *same* ident self-equal?]]))
+                                               witness-key index-base *same* ident self-equal? own-entry own-entry?]]))
 
 (declare sets-equal* equal map-equal amap-equal seq-equal view-equal run-steps apply-fn map-without*)
 
@@ -380,11 +380,15 @@
                         k2 v]))))
 
 (defn map-assoc
-  "m with k -> v, when present-if holds: the old entry for k, if any, gone."
+  "m with k -> v, when present-if holds: the old entry for k, if any, gone.
+  An assoc of the very object m holds at k is m itself, the variable's own
+  object still (own-entry?)."
   [st m k v present-if]
-  (if (and (true? present-if) (apart? m k))
+  (cond
+    (and (true? present-if) (own-entry? m k v)) m
+    (and (true? present-if) (apart? m k))
     (update (set-apart st m k) :map conj [true k v])
-    (update (map-without* st m k present-if) :map conj [present-if k v])))
+    :else (update (map-without* st m k present-if) :map conj [present-if k v])))
 
 (defn- base-at
   "[present value] of key x in the base of map m: whether the base holds x,
@@ -750,7 +754,7 @@
   "(get x i dflt)."
   [st x i dflt]
   (cond
-    (:map x) (map-lookup st x i dflt)
+    (:map x) (own-entry x i (map-lookup st x i dflt))
     (:mmap x) (let [[p v] (mlookup st x i)]
                 (merge-values st p v dflt))
     (:amap x) (amap-get st x i dflt)
@@ -777,7 +781,7 @@
   (cond
     (:fn fv) ((:fn fv) vs)
     ;; a map is a fn of its keys
-    (and (:map fv) (<= 1 (count vs) 2)) (map-lookup st fv (first vs) (if (next vs) (second vs) {:nil true}))
+    (and (:map fv) (<= 1 (count vs) 2)) (own-entry fv (first vs) (map-lookup st fv (first vs) (if (next vs) (second vs) {:nil true})))
     (and (:amap fv) (<= 1 (count vs) 2)) (amap-get st fv (first vs) (if (next vs) (second vs) {:nil true}))
     ;; a keyword is a fn of maps: the lookup
     (and (contains? fv :const) (= :keyword (:ctype fv)) (<= 1 (count vs) 2))
