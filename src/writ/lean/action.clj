@@ -236,3 +236,22 @@
   (let [G (system-name pname [ps ts whole? :action-st])]
     (tl/build-system! G (str G ".always") (system-forms G ps ts whole?))
     (assoc (check-always! G ps (str G ".always")) :system G)))
+
+;; ── A model check's certificate: the block laws discharge the obligations ──────────────────
+
+(defn certificate!
+  "Build and check the action system G of property pname (system-forms; G its system-name),
+  its theorem G.always, and its certificate G.mc (writ.lean.reachable/certificate-form's,
+  over G's obligations, K_i then O_i) from hyps, per obligation the parts that discharge it:
+  a model check's laws over the reachable set R for T, each law of transition i both of K_i
+  and of O_i.  In the current session, where the hyps' theorems are.  {:system G :theorem
+  G.always :certificate G.mc :axioms [..]}; throws when the kernel refuses a declaration, or
+  a theorem does not state what it must."
+  [G ps ts whole? hyps]
+  (config/off-the-clock #(do (rch/install-library!) (install-library!)))
+  (tl/build-system! G (str G ".always") (system-forms G ps ts whole?))
+  (let [always (check-always! G ps (str G ".always"))
+        {:keys [certificate axioms]} (rch/certificate-theorem!
+                                      G (rch/obligations-certificate-form G (mapv second (obligation-forms G ps ts)) hyps))]
+    {:system G :theorem (:theorem always) :certificate certificate
+     :axioms (vec (sort (distinct (concat (:axioms always) axioms))))}))

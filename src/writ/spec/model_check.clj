@@ -218,14 +218,18 @@
 
 (defn member-pred
   "Membership of R (its var `R`) at position p, as a predicate (fn [s] ..), or (fn [s v] ..)
-  with vars, v the vars by name: :scan R's blocks, or :witness the [block index] pairs a
-  law binds to js__m (writ.spec.model-states).  At the first step there is none without
+  with vars, v the vars by name: :scan R's blocks, :witness the [block index] pairs a
+  law binds to js__m (writ.spec.model-states), or :witness-set the set of their states the
+  law binds to ws__m.  At the first step there is none without
   vars (any value is a state there); with vars, a state there has the vars as they start
   (vs0), or is one of R's."
   [e R first? vs0 how]
   (let [vars? (seq (bvars/declared e))
         x (if vars? '[s__m v__m] 's__m)
-        in-r (if (and (= :witness how) (not first?)) (ss/witness R x) (ss/scan R x))]
+        in-r (cond first? (ss/scan R x)
+                   (= :witness how) (ss/witness R x)
+                   (= :witness-set how) (ss/witness-in-set x)
+                   :else (ss/scan R x))]
     (cond (and first? (not vars?)) nil
           first? (list 'fn '[s__m v__m] (list 'clojure.core/or (list 'clojure.core/= 'v__m (list 'quote vs0)) in-r))
           vars? (list 'fn '[s__m v__m] in-r)
@@ -371,9 +375,13 @@
   vars' state in a law's own body, writ.lean.clj-model.state).  Each law carries
   :template, the fn of [n__m i__m] whose body at nb and i it is, for the kernel's
   certificate (kernel-certificates).  An empty R: the law that it is."
-  [{:keys [ctx chunk g target law where Jw kws]} tr src suffix]
+  [{:keys [ctx chunk g target law where Jw-of kws]} tr src suffix]
   (let [{:keys [R nb]} src
-        H (ss/shared-by-value (mapv vec (partition-all chunk (hints g src (target (:to tr)) tr))))
+        hs (hints g src (target (:to tr)) tr)
+        H (ss/shared-by-value (mapv vec (partition-all chunk hs)))
+        ;; a state with many successors looks them up in a set of its hinted states
+        wide? (< ss/wide (reduce max 0 (map count hs)))
+        Jw (Jw-of (if wide? :witness-set :witness))
         tr' (resolved-sets ctx tr)
         ys (when (= :nested (:kind tr)) {:binder-values (ms/nested-values (:from tr) (:o tr))})]
     (if (zero? nb)
@@ -381,6 +389,7 @@
       (let [{:keys [sym form]} (ss/obligation (:spec-ns ctx) R
                                               (ind/obligation-prop ctx Jw tr' (merge {:domain-form (ss/block-form R 'i__m kws H)
                                                                                       :extra '[js__m]}
+                                                                                     (when wide? {:bind (ss/witness-binding (:R (target (:to tr))))})
                                                                                      ys)))
             inline? (seq (bvars/declared (:e ctx)))
             template (if inline? form (list 'fn '[n__m i__m] (list sym 'n__m 'i__m)))]
@@ -421,7 +430,7 @@
         J-of (fn [how] (let [A (into {} (for [p claimed] [p (member-pred e (:R (target p)) (= p first-step) vs0 how)]))]
                          (fn [p] (vec (concat (preds-at inv p) (when-let [a (get A p)] [a]))))))
         J (J-of :scan)
-        k {:ctx ctx :inv inv :g g :chunk chunk :vs0 vs0 :at at :target target :J J :Jw (J-of :witness)
+        k {:ctx ctx :inv inv :g g :chunk chunk :vs0 vs0 :at at :target target :J J :Jw-of J-of
            :kws (map (comp keyword str first) (bvars/declared e))
            :law (fn [tr suffix prop explain]
                   (cond-> (cert-law ctx inv (str ":" (:id tr) suffix) prop explain)
@@ -486,13 +495,23 @@
   [qualify ps]
   (mapv #(cond-> % (:blocks %) (update-in [:blocks :template] qualify)) ps))
 
-(defn kernel-certificates
-  "The certificates of spec-ns's e's invariants the kernel builds over the laws' theorems
-  (writ.lean.reachable/certificate!), for the invariants whose search saw every state and
-  whose transitions are all stated: [{:key name :G system :ps :ts :hyps}], hyps per
-  obligation of the system (the first step's, then each transition's) what discharges it,
-  a transition's blocks by their template, read as the check reads a law (qualify)."
-  [spec-ns e qualify]
+(defn discharges
+  "What discharges each transition's obligation of certificate transitions ts (discharge),
+  its blocks' :template as templates gives it."
+  [templates ts]
+  (mapv (comp templates discharge) ts))
+
+(defn templates-of
+  "A certificate's parts with each blocks' :template qualified (qualify)."
+  [qualify]
+  #(qualified-templates qualify %))
+
+(defn- certificates-of
+  "Per invariant of spec-ns's e whose search saw every state and whose transitions are all
+  stated, its certificate as the kernel builds it: {:key name :G system :ps :ts :hyps},
+  hyps per obligation of the system (the first step's, then each transition's) what
+  discharges it, a transition's blocks with their template as templates gives them."
+  [spec-ns e templates]
   (when (and (declared? e) (seq (ind/invariants e)))
     (let [g (search spec-ns e)
           ctx (ctx-of spec-ns e)]
@@ -505,7 +524,30 @@
                 :G ((requiring-resolve 'writ.lean.reachable/system-name) (system-name-of e inv) [positions ts])
                 :ps positions :ts ts
                 :hyps (into [(if init [{:laws [(:name init)]}] [])]
-                            (map (comp #(qualified-templates qualify %) discharge) transitions))}))))))
+                            (map (comp templates discharge) transitions))}))))))
+
+(defn kernel-certificates
+  "The certificates of spec-ns's e's invariants the kernel builds over the laws' theorems
+  (writ.lean.reachable/certificate!), for the invariants whose search saw every state and
+  whose transitions are all stated: [{:key name :G system :ps :ts :hyps}], hyps per
+  obligation of the system (the first step's, then each transition's) what discharges it,
+  a transition's blocks by their template, read as the check reads a law (qualify)."
+  [spec-ns e qualify]
+  (certificates-of spec-ns e (templates-of qualify)))
+
+(defn obligation-parts
+  "A certificate's hyps (kernel-certificates) as its kernel evidence records them: per
+  obligation, its parts, {:laws [name ..]} or {:blocks n :laws [name ..]}."
+  [hyps]
+  (mapv (fn [parts] (mapv #(if-let [b (:blocks %)] {:blocks (:n b) :laws (:laws b)} {:laws (:laws %)}) parts))
+        hyps))
+
+(defn certificate-shapes
+  "What a check of spec-ns's e certifies by the kernel, as a bundle's kernel evidence must
+  record it: [{:invariant name :system G :obligations parts}] (obligation-parts)."
+  [spec-ns e]
+  (vec (for [{:keys [key G hyps]} (certificates-of spec-ns e identity)]
+         {:invariant key :system G :obligations (obligation-parts hyps)})))
 
 (defn spec-laws
   "The laws of spec-ns's e's model check: per invariant the search saw every state for, its

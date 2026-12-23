@@ -380,6 +380,57 @@ The manifest covers these parts of an end-to-end code claim:
   Cⱼ (the hypotheses Dⱼ → Cⱼ, `model-check/kernel-certificates` pairing each
   transition with its laws), the same link as #104's `obligation-prop`; and
   `model-check/kernel-verdict` reads the certificate's result by invariant.
+  The kernel evidence records each checked certificate (writ-c7d.95),
+  `:certificates [{:invariant :system :theorem :certificate :obligations}]`,
+  `:obligations` per obligation of G its parts, `{:laws [..]}` or `{:blocks n
+  :laws [..]}` (`model-check/obligation-parts`). `writ.bundle.kernel/verify`
+  holds G.holds to holds% of G exactly (`holds-statement`, built as
+  `reachable/holds-form` elaborates), and G.mc to `∀ th, H₀ → … → Hₖ →
+  G.assumptions th`, one hypothesis per conjunct of G.assumptions' value: the
+  conjunct itself when it has no laws, else D → it, D the conjunction of what
+  its laws' theorems state, a transition's blocks `∀ i < n, P i` with each `P
+  k` definitionally the statement of block k's theorem, n blocks in all; both
+  on the standard axioms. `writ.bundle` holds each recorded certificate to one
+  a check of the spec makes (`law-statements` gives `:certificates`,
+  `model-check/certificate-shapes`), so a certificate of another invariant,
+  another spec's system, or other laws is refused, and reports the checked ones
+  as `:kernel-certificates`. What G's own declarations (its Theory, Step,
+  assumptions) are stays as trusted as the export's models: the bundle does
+  not rebuild them. R's var is now named by the sha256 of its value's text
+  (`model-states/shared`), not by how many values the process interned
+  before it, so a bundle's verify states a model check's laws as its check did
+  (before, it refused every model check bundle as `:law-mismatch`).
+  An action property's certificate (writ-c7d.96) is built the same way:
+  `action-model/kernel-certificates` gives check-laws each property's
+  transitions and their laws, and `writ.lean.action/certificate!` builds
+  G.mc over its system's obligations, K_i then O_i, each by transition i's
+  laws (`reachable/obligations-certificate-form`, the invariant's form over a
+  given list of obligations, and `certificate-theorem!`). Coverage of R's
+  blocks is then the kernel's; `coverage-problems` decides writ's verdict
+  without it, and where a law the certificate needs is not kernel-checked the
+  verdict falls back to `action-proof/kernel-system`, the composition alone,
+  as before. The evidence records it as `{:property ..}` and
+  `writ.bundle.kernel` holds G.always to `always-form` (`always-statement`).
+  `liveness-rank/results-with` passes the kernel's certificates to
+  `action-model` in its ctx.
+  A block law's witness (writ-c7d.149), that a successor is one of R's states
+  at the [block index] pairs its source state's hints give, was a scan of the
+  pairs with `same?` for each successor: a state with n successors cost n²
+  comparisons. Past `model-states/wide` (16) successors of a state, a
+  transition's laws now ask `(contains? ws__m x)`, ws__m the set of those
+  states, bound once per state of the block (`model-states/witness-binding`,
+  by `behaviour-induction/obligation-prop`'s new `:bind`; `member-pred`'s
+  `:witness-set`), n set lookups. The law says the same: a hash set's
+  membership is Clojure's `=`, and the model reads `contains?` as CljM's `=`
+  (`CljM.containsQ`). The kernel's reduction of the set is no cheaper (CljM's
+  sets are lists, built by n insertions), and on two-phase's narrow
+  transitions it was much dearer (44 million heartbeats where the scan took 7
+  million), so a narrow transition keeps the scan.
+  `laws/resolved-hyps` models a block template once per certificate: an
+  action property's transition discharges K_i and O_i by the same block laws,
+  and modelled the same template twice as G.chk<j> (pair-bump-action's
+  certificates fell from 535k to 429k heartbeats). The two definitions were
+  equal, so what G.mc states is unchanged.
   `writ.spec.model-search/code-of`, which keys a check's search on the
   target's code, reads through the wrappers `writ.spec.instrument` puts in
   the target's vars (`writ.spec.wraps`, pinned), so a check searches once
@@ -1808,7 +1859,8 @@ bundle's id covers that reference. `writ.bundle/verify` refuses a file whose
 sha256 is not the one named, or whose laws are not the ones named, and then has
 `writ.bundle.kernel` (pinned) admit it again with `writ.kernel` on top of Init,
 refuse any axiom, quotient, unsafe or partial declaration in it, and hold each
-theorem's statement to the conformance statement of its model and codecs. When
+theorem's statement to the conformance statement of its model and codecs, and
+each model check certificate it records to its statements (above). When
 the file is missing, no law is reported kernel-checked (`:kernel-unverified`
 says why); the rest of the bundle still replays. It does not re-run the
 translator: that the model definitions carried are the law and the code is

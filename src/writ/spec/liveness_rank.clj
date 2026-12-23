@@ -688,7 +688,9 @@
   [spec-ns e results & [invariant-results opts]]
   (let [ctx (assoc (bh/law-ctx e) :spec-ns spec-ns
                    :invariant-verdicts (into {} (map (juxt :invariant :verdict) invariant-results))
-                   :kernel-opts (induction/kernel-options opts))
+                   :kernel-opts (induction/kernel-options opts)
+                   ;; the certificates the kernel built with the laws, when the check asked for it
+                   :kernel-certificates (:writ.spec.model-check/kernel opts))
         by-name (into {} (map (juxt :law identity) results))
         basis (induction/routing-basis ctx results)]
     (mapv #(if (= :always-action (get-in % [:formula :kind]))
