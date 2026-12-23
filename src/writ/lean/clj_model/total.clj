@@ -351,6 +351,10 @@
     (if-let [[x hf ht] pair]
       (close ps gid (e/app* (const "CljM.bool_absurd") (:type (goal ps gid)) x (e/fvar hf) (e/fvar ht)))
       (or (attempt #(first (run ps gid '(omega))))
+          ;; a list parameter split to its empty case on the path (`xs = []`) and a count
+          ;; of it compared: omega reads `List.length []` once xs is substituted
+          (attempt #(let [[ps' [g & more]] (run ps gid '(subst_vars))]
+                      (when (and g (empty? more)) (first (run ps' g '(omega))))))
           ;; conditions that contradict each other once one is put into another (a Bool
           ;; parameter decided, and a comparison of what it encodes): the goal's context holds
           ;; the parameters and the path's conditions only, so this simp_all is small. Not
