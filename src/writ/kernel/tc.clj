@@ -59,6 +59,7 @@
     :infer-cache (r/em-new)
     :infer-only-cache (r/em-new)
     :success (r/ps-new)
+    :shared (e/table-new)
     :failure (r/ps-new)
     :eager (volatile! false)
     :safety (or safety :safe)
@@ -336,8 +337,9 @@
                     11 (if-let [d (r/lctx-decl tc (e/fvar-id x))]
                          (:type d)
                          (throw (kernel-error :unknown-fvar (str "unknown free variable " x) {:expr x}))))]
-          (r/em-put! cache x res)
-          res))))
+          (let [res (r/share tc res)]
+            (r/em-put! cache (r/share tc x) res)
+            res)))))
 
 (defn infer-only
   "x's type without checking it (Lean's infer_type): x is assumed well formed."
@@ -363,13 +365,14 @@
           (> ha hb) (r/ps-contains? s b a)
           :else (or (r/ps-contains? s a b) (r/ps-contains? s b a)))))
 
-(defn- add-pair! [s a b]
-  (if (<= (e/hash-of a) (e/hash-of b)) (r/ps-add! s a b) (r/ps-add! s b a)))
+(defn- add-pair! [tc s a b]
+  (let [a (r/share tc a), b (r/share tc b)]
+    (if (<= (e/hash-of a) (e/hash-of b)) (r/ps-add! s a b) (r/ps-add! s b a))))
 
 (defn- succeeded-before? [tc a b] (in-pair-set? (:success tc) a b))
 (defn- failed-before? [tc a b] (in-pair-set? (:failure tc) a b))
-(defn- cache-success! [tc a b] (add-pair! (:success tc) a b))
-(defn- cache-failure! [tc a b] (add-pair! (:failure tc) a b))
+(defn- cache-success! [tc a b] (add-pair! tc (:success tc) a b))
+(defn- cache-failure! [tc a b] (add-pair! tc (:failure tc) a b))
 
 ;; --- definitional equality ---------------------------------------------------------------
 

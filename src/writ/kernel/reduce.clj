@@ -130,6 +130,33 @@
               (and (same? x a) (same? (aget bs i) b)) nil
               :else (recur (bit-and (inc i) mask)))))))
 
+;; --- one copy of each term the caches keep --------------------------------------------
+;;
+;; A long reduction rebuilds equal terms over and over (each instantiation of a body makes
+;; its own copy), and its caches kept every copy: ewd840-spec's init:ready laws held 3+ GB
+;; live in one checker (writ-c7d.147).  Once a checker has stored *share-after* terms, what its
+;; caches store goes through its table of shared nodes (writ.kernel.expr/share), so equal
+;; terms are kept once, and what it computes and returns is that one copy.  A shared node is
+;; equal to the term it stands for in every field, binder names and info included (same?'s
+;; equality), so every lookup finds what it found before, with the same answer.  Only the
+;; identity of the terms changes, which a heartbeat count sees where a comparison is cut
+;; short by it; a small check, whose caches stay small, is not changed at all.
+
+(def ^:dynamic *share-after*
+  "How many terms a checker's caches store before it shares what they store."
+  65536)
+
+(defn share
+  "What tc's caches store for x: the node of tc's table of shared nodes equal to x once tc
+  has stored *share-after* terms, else x."
+  [tc x]
+  (if-let [^objects t (:shared tc)]
+    (let [k (long (aget t 3))]
+      (if (< k (long *share-after*))
+        (do (aset t 3 (inc k)) x)
+        (e/share t x)))
+    x))
+
 ;; --- small helpers -----------------------------------------------------------------
 
 (defn level-subst
@@ -486,8 +513,8 @@
         (:value d)
         (let [cache (:unfold-cache tc)]
           (or (em-get cache c)
-              (let [r (e/instantiate-lparams (:value d) (level-subst (:level-params d) us))]
-                (em-put! cache c r)
+              (let [r (share tc (e/instantiate-lparams (:value d) (level-subst (:level-params d) us)))]
+                (em-put! cache (share tc c) r)
                 r)))))))
 
 (defn unfold-definition
@@ -546,8 +573,9 @@
                 ;; a recursor step (or a stuck application) returns uncached, as the Java does
                 (if (reduced? r)
                   @r
-                  (do (when-not (or cheap-rec? cheap-proj?) (em-put! cache x r))
-                      r)))))))))
+                  (if (or cheap-rec? cheap-proj?)
+                    r
+                    (let [r (share tc r)] (em-put! cache (share tc x) r) r))))))))))
 
 (defn whnf-core
   ([tc x] (whnf-core* tc x false false))
@@ -569,7 +597,7 @@
             (loop [y x]
               (let [y1 (whnf-core tc y)]
                 (if-let [v (reduce-nat tc y1)]
-                  (do (em-put! cache x v) v)
+                  (let [v (share tc v)] (em-put! cache (share tc x) v) v)
                   (if-let [nxt (unfold-definition tc y1)]
                     (do (check-fuel! tc) (recur nxt))
-                    (do (em-put! cache x y1) y1))))))))))
+                    (let [y1 (share tc y1)] (em-put! cache (share tc x) y1) y1))))))))))

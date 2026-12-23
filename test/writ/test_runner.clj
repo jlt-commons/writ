@@ -63,7 +63,8 @@
     writ.lean.clj-model-comprehension-test 250,
     writ.lean.clj-model-throws-test 140, writ.loop-test 130, writ.vars-guards-walks-test 130,
     writ.symbolic-test 130, writ.graph-test 110, writ.recorded-replay-test 110,
-    writ.lean.clj-core-conformance-test 100, writ.lean.clj-model-colls-test 100})
+    writ.lean.clj-core-conformance-test 100, writ.lean.clj-model-colls-test 100,
+    writ.kernel.share-test 60})
 
 (def ^:private shard-seconds
   "A shard's time, as `seconds` gives a namespace's, where a namespace's shards are uneven."
@@ -140,11 +141,14 @@
     (vec (sort-by (comp - task-seconds) tasks))))
 
 (defn- child-env
-  "The environment of a spread test process: env with JOLT_STACK_LIMIT at 1g unless env sets
-  it. Jolt's default is 80% of the heap ceiling, and a runaway recursion takes minutes and
-  most of the machine's memory to reach it (writ-83t)."
+  "The environment of a spread test process: env with JOLT_STACK_LIMIT at 1g and JOLT_MAX_HEAP
+  at 4g unless env sets them. Jolt's default stack limit is 80% of the heap ceiling, and a
+  runaway recursion takes minutes and most of the machine's memory to reach it (writ-83t).
+  Its default heap ceiling is a quarter of the machine's memory, 4g on CI's runners but 16g
+  on a 64 GB machine, where the collector let a check's RSS reach two to three times what it
+  kept live (writ-c7d.147); 4g is what CI runs every test under."
   [env]
-  (merge {"JOLT_STACK_LIMIT" "1g"} env))
+  (merge {"JOLT_STACK_LIMIT" "1g" "JOLT_MAX_HEAP" "4g"} env))
 
 (defn- run-spread
   "Each task in a jolt process of its own, jobs at a time, the slow ones
