@@ -157,9 +157,9 @@
       (is (= #{"quint-tendermint#deadlock" "quint-tendermint:system:on-quorum-of-nil-prevotes"} (failed-laws r))
           (:message r)))))
 
-(when (System/getenv "WRIT_SLOW")
-  (require 'writ.spec-demo.quint-tendermint-bound-spec)
-  (deftest n4-f1-at-quint's-bound
+(deftest n4-f1-at-quint's-bound
+  (when (System/getenv "WRIT_SLOW")
+    (require 'writ.spec-demo.quint-tendermint-bound-spec)
     (testing "quint's 10 steps: Init and 10 of Next (about 2 minutes)"
       (let [r (check 'writ.spec-demo.quint-tendermint-bound-spec)]
         (is (= 13251 (:states (:model-check r))))
