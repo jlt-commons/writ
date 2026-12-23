@@ -2,7 +2,7 @@
   "The clojure.core fns symbolic evaluation runs on values: a handler each,
   by name, in handlers.  Those here run no term of their own; the ones
   that call back into evaluation are in writ.prove.symbolic.evaluate."
-  (:require [writ.prove.symbolic.value :refer [alts amap-store as-map as-view compare-int conj-f
+  (:require [writ.prove.symbolic.value :refer [own-entry? obj alts amap-store as-map as-view compare-int conj-f
                                                define! fold forced? fresh! give-up! guarded-elems
                                                int-of interval kind-is? lift lift2
                                                literal-ite? map-value? merge-values named!
@@ -183,7 +183,7 @@
 
 (defn- core-set [st _ [a]]
   (lift st (fn [x] (clj-set
-                     (cond (:set x) {:set (assoc (:set x) :distinct true)}
+                     (cond (:set x) {:set (-> (:set x) (assoc :distinct true) (dissoc :obj))}
                            (as-view x)
                            (let [v (as-view x)]
                              {:set {:mem (fn [y] (as-= #(exists! st v {:fn (fn [[e]] {:bool (equal st e y)})})))
@@ -203,7 +203,7 @@
 (defn- set-conj
   "Set s with x in it."
   [st s x]
-  {:set (cond-> (assoc s :mem (fn [e] [:or ((:mem s) e) (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))]))
+  {:set (cond-> (assoc (dissoc s :obj) :mem (fn [e] [:or ((:mem s) e) (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))]))
           (:elems s) (update :elems conj [true x])
           true (update :elem #(or % x)))})
 
@@ -211,7 +211,7 @@
   "Set s without x."
   [st s x]
   (let [differs (fn [e] [:not (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))])]
-    {:set (cond-> (assoc s :mem (fn [e] [:and ((:mem s) e) (differs e)]))
+    {:set (cond-> (assoc (dissoc s :obj) :mem (fn [e] [:and ((:mem s) e) (differs e)]))
             (:elems s) (update :elems (fn [es] (mapv (fn [[g e]] [(conj-f g (differs e)) e]) es))))}))
 
 (defn- core-conj
@@ -536,7 +536,10 @@
                     (merge-values st (define! st :bool [:= k n]) (seq-append x [v]) :bottom)))))
 
 (defn- core-assoc [st _ [a :as args]]
-  (reduce (fn [m [k v]] (lift st (fn [mm] (cond (:amap mm) (amap-store mm k true v)
+  ;; an assoc of the very object a map holds at k is the map itself, the
+  ;; variable's own object still (writ-c7d.121)
+  (reduce (fn [m [k v]] (lift st (fn [mm] (cond (own-entry? mm k v) mm
+                                                (:amap mm) (amap-store mm k true v)
                                                 (and (:vec mm) (= :vector (:kind mm)))
                                                 (lift st (fn [kk] (vector-assoc st mm kk v)) k)
                                                 (and (:seqv mm) (= :vector (:kind (:seqv mm))))
@@ -718,12 +721,19 @@
    present when g, f's answer v. The first truthy answer is any one of the truthy answers:
    fresh f_i pick it, the i-th taken when it is truthy, no earlier one was taken, and f_i
    holds or no later one is truthy, so exactly one is taken when any is, and each truthy
-   one is taken for some choice of the f_i. nil when none is. Each evaluation draws its own
-   f_i: a term the translation repeats (a let inlined) may pick differently in each copy,
-   which claims less, never more."
-  [st answers]
-  (let [ts (mapv (fn [[g v]] (define! st :bool (conj-f g (truth v)))) answers)
-        fs (mapv (fn [_] (fresh! st :bool)) answers)
+   one is taken for some choice of the f_i. nil when none is. An evaluation draws its own
+   f_i, unless the set is a variable's own object (obj, token o) and an earlier one over
+   it read the same test of each element: one object iterates in one order, so that
+   evaluation's choice is this one's (writ-c7d.49).  Elsewhere a term the translation
+   repeats (a let inlined) may pick differently in each copy, which claims less."
+  [st o answers]
+  (let [tfs (mapv (fn [[g v]] (conj-f g (truth v))) answers)
+        ts (mapv #(define! st :bool %) tfs)
+        k [:picks o tfs]
+        fs (or (when o (get @st k))
+               (let [fs (mapv (fn [_] (fresh! st :bool)) answers)]
+                 (when o (swap! st assoc k fs))
+                 fs))
         n (count ts)
         taken (mapv (fn [i]
                       (let [later (reduce conj-f true (for [j (range (inc i) n)] [:not (ts j)]))]
@@ -751,7 +761,7 @@
                ;; a set's elements, in an order not known: the first truthy
                ;; answer is some element's truthy answer, any one of them
                (and (:set xs) (set-elems st (:set xs)))
-               (some-of-unordered st (for [[g e] (set-elems st (:set xs))] [g (apply-fn st a [e])]))
+               (some-of-unordered st (obj (:set xs)) (for [[g e] (set-elems st (:set xs))] [g (apply-fn st a [e])]))
                ;; a range of symbolic bounds, in order: the first truthy answer is
                ;; some element's, as of a set's, so only a test's truth is read
                (:interval (:set xs)) (some-in! st (apply range-view (:interval (:set xs))) a)

@@ -429,7 +429,7 @@
                :let [gi (t/subst (t/subst g ren) {v s})
                      hi (some-> hyp (t/subst {v s}))]]
            (cond-> (if (and (= :call (head gi)) (= '= (second gi)) (= 4 (count gi)))
-                     (let [a (n (nth gi 2)) b (n (nth gi 3))
+                     (let [[a b] (rw/equal-sides nctx (n (nth gi 2)) (n (nth gi 3)))
                            value? #(or (t/lit? %) (= t/tnil %) (and (vector? %) (empty? (t/vars %))
                                                                     (not-any? (fn [y] (contains? #{:app :call :ap} (head y)))
                                                                               (t/subterms %))))]

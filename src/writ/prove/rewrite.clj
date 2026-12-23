@@ -277,8 +277,55 @@
       pos? (lt ctx [:lit 0] a)
       neg? (lt ctx a [:lit 0]))))
 
+(declare seq-value?)
+
+(defn- elems-of?
+  "Is a the elements of b as a sequential, b a seq or a vector, never nil:
+  (mapv f xs), [:sq [:elems (map f xs)] :vector], against (map f xs)?"
+  [ctx a b]
+  (and (= :sq (head a)) (= :elems (head (second a))) (= b (second (second a))) (seq-value? ctx b)))
+
+(defn- fresh-seq?
+  "Is term t a call that makes a new lazy seq each time it runs: map,
+  filter and the like?  Its value is no other term's very object."
+  [t]
+  (and (= :call (head t)) (contains? '#{map filter remove keep map-indexed mapcat} (second t))))
+
+(defn- vec-elems
+  "x when a is [:sq [:elems x] k], the elements of x, a seq or a vector
+  never nil, else nil."
+  [ctx a]
+  (when (and (= :sq (head a)) (= :elems (head (second a))) (seq-value? ctx (second (second a))))
+    (second (second a))))
+
+(defn equal-sides
+  "[a b], the sides of (= a b), with a side that is (vec x) read as x
+  where = cannot tell them apart (equality-rule): an induction
+  hypothesis (= (filterv p t) t) then rewrites the (filter p t) a goal
+  holds."
+  [ctx a b]
+  (let [xa (vec-elems ctx a) xb (vec-elems ctx b)
+        apart? (fn [x c] (and (not= x c) (or (fresh-seq? x) (fresh-seq? c))))]
+    (cond (and xa (apart? xa b)) [xa b]
+          (and xb (apart? xb a)) [a xb]
+          :else [a b])))
+
 (defn- equality-rule [ctx _ [a b :as args]]
-  (when (= 2 (count args)) (equality ctx a b)))
+  (when (= 2 (count args))
+    (let [xa (vec-elems ctx a) xb (vec-elems ctx b)
+          ;; (vec x) and x are = to c alike: both sequential and never
+          ;; nil, the same elements compared in turn; only c being x's very
+          ;; object, which = meets first, tells them apart, and a fresh
+          ;; lazy seq on either side is no other term's object (writ-c7d.44)
+          apart? (fn [x c] (and (not= x c) (or (fresh-seq? x) (fresh-seq? c))))]
+      (cond
+        (and (or (elems-of? ctx a b) (elems-of? ctx b a))
+             (k/reflexive? ctx (if (elems-of? ctx a b) b a)))
+        ;; the same elements, = to themselves, whatever the kinds
+        [:lit true]
+        (and xa (apart? xa b)) [:call '= xa b]
+        (and xb (apart? xb a)) [:call '= a xb]
+        :else (equality ctx a b)))))
 
 (defn- same-rule
   "writ's same is = with NaN the same as NaN: every value is the same as
@@ -288,7 +335,7 @@
     (let [ea (when (= :sq (head a)) (second a)) eb (when (= :sq (head b)) (second b))
           va (closed-value a) vb (closed-value b)]
       (cond
-        (= a b) [:lit true]
+        (or (= a b) (elems-of? ctx a b) (elems-of? ctx b a)) [:lit true]
         (and (not= ::none va) (not= ::none vb)) [:lit (t/same va vb)]
         (and (float-free? ctx a) (float-free? ctx b)) [:call '= a b]
         (and (= :econs (head ea)) (= :econs (head eb)))
@@ -601,7 +648,7 @@
    'count count-rule
    'map-indexed (fn [_ _ [a b :as args]]
                   (when (= 2 (count args)) [:call 'map a [:call 'range [:lit 0] [:call 'count b]] b]))
-   'mapv (fn [_ _ args] (when (<= 3 (count args) 4) (into [:call 'map] args)))
+   'mapv (fn [_ _ args] (when (<= 3 (count args) 4) [:sq [:elems (into [:call 'map] args)] :vector]))
    'nth nth-call-rule
    'subvec subvec-rule
    'range range-rule})
@@ -858,8 +905,49 @@
              (some #(= [:bottom] %) (if (= :ap (head x)) (rest x) (drop (if (contains? #{:le :ieq} (head x)) 1 2) x))))
     [:bottom]))
 
+(defn- seq-only-param?
+  "Does definition q read its i-th parameter only by its elements: each
+  use (first p), (count p), (empty? p), (seq p) as an if's test, or p,
+  (rest p) or (next p) passed to q itself at place i?  A vector and a seq
+  of the same elements then give q the same answer, whichever it gets."
+  [d q i]
+  (let [p (nth (:params d) i)
+        ok (fn ok [t]
+             (cond
+               (= t p) false
+               (not (vector? t)) true
+               (contains? #{:lit :cfn} (head t)) true
+               (and (= :call (head t)) (contains? '#{first count empty?} (second t)) (= [p] (drop 2 t))) true
+               (and (= :if (head t)) (= [:call 'seq p] (second t))) (every? ok (drop 2 t))
+               (and (= :app (head t)) (= q (second t)) (< (+ 2 i) (count t))
+                    (let [a (nth t (+ 2 i))]
+                      (or (= a p) (and (= :call (head a)) (contains? '#{rest next} (second a)) (= [p] (drop 2 a))))))
+               (every? ok (keep-indexed #(when (not= %1 (+ 2 i)) %2) t))
+               (= :lin (head t)) (every? (fn [[a _]] (ok a)) (nth t 2))
+               :else (every? ok (rest t))))]
+    (boolean (and (:body d) (ok (:body d))))))
+
+(defn- seq-args
+  "Call x of a definition with each argument (vec y), y a seq or a vector
+  never nil, read as y where the definition reads that parameter only by
+  its elements (seq-only-param?): (index-of (mapv first cs) id) is
+  (index-of (map first cs) id).  nil when none changes."
+  [ctx x]
+  (let [[_ q & args] x
+        d (get-in ctx [:defs q])]
+    (when (and d (= (count (:params d)) (count args)))
+      (let [args2 (vec (map-indexed (fn [i a]
+                                      (if-let [y (and (= :sq (head a)) (= :elems (head (second a)))
+                                                      (seq-value? ctx (second (second a)))
+                                                      (seq-only-param? d q i)
+                                                      (second (second a)))]
+                                        y a))
+                                    args))]
+        (when (not= args2 (vec args)) (into [:app q] args2))))))
+
 (defn- step [ctx x]
   (or (strict x)
+      (when (= :app (head x)) (seq-args ctx x))
       (ih-rewrite ctx x)
       (lemma-rewrite ctx x)
       (lift-if x)

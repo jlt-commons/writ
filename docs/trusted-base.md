@@ -815,6 +815,41 @@ The manifest covers these parts of an end-to-end code claim:
   `take` and `drop`, a seq, so the normal form of `(vector? (subvec [] 0
   0))` ran to false (ground check, seed 5). The ground check draws
   `conj` onto vectors, `subvec` and lookups in maps of literal keys.
+  `mapv` and `filterv` were read as `map` and `filter`, seqs, by both
+  the rewriter and symbolic evaluation, so `(not (vector? (mapv inc
+  xs)))` and `(= (str (mapv inc [])) "()")` were proved, false on Jolt
+  (writ-c7d.44). Now each is its elements as a vector, `[:sq [:elems
+  (map f xs)] :vector]` (symbolically `vec` of `map`), and `=` takes
+  that term to equal the `map` it holds when the elements are `=` to
+  themselves (`elems-of?`, `reflexive?`), as it did when they were one
+  term.
+  Symbolic evaluation runs a fn literal on the same values, closed over
+  and passed, once (`evaluate/run-once`, as `app-body` runs a defn): a
+  let's value is put in at each place the binding is read, a step's fn
+  literal with it, and the coin's obligations ran out of steps reading
+  each again. It runs on a path of its own and notes its throws and its
+  walks of records at each use, as `app-body` does, and where it gives up
+  there it runs again on the caller's path, which may prune the branch.
+  A hypothesis is read with its variables' facts assumed (`:assumed`),
+  as the goal is: a lookup at a variable of `(Or "a" "b")` in a record
+  of those keys is at a key it names only when those facts say so, and a
+  hypothesis that could not tell was left out (writ-c7d.127).
+  A law variable of type `(Set T)`, T finitely many literals, carries a
+  token for its own object (`:obj`, read by `value/obj` only while its
+  elements are the ones it was made with). `some` over it shares its
+  choice of which truthy answer comes first with an earlier `some` over
+  the same token that read the same test of each element: one object
+  iterates in one order every time. `set`, `conj` and `disj` drop the
+  token, since `(set s)` is a new object on Jolt, and an equal set built
+  otherwise is never taken for the same one (writ-c7d.49).
+  The rewriter reads `(= [:sq [:elems x] k] c)` as `(= x c)` where x is
+  a seq or vector never nil and x or c a call that makes a fresh lazy seq
+  (`equal-sides`, also for an induction hypothesis's sides): both are
+  sequential, their elements compared in turn, and only identity, which
+  = meets first, could tell them apart. A call of a definition whose
+  parameter is read only by `first`, `count`, `empty?`, `seq` as an if's
+  test, or passed on (as is, or its `rest`/`next`) to itself at the same
+  place takes `(vec x)` there as x (`seq-only-param?`).
   A map whose keys are all named and an open record are equal or not
   as a boolean the solver may choose (`map-equal`), but only where at
   each key both name they agree in presence and value, and every entry
@@ -861,6 +896,28 @@ The manifest covers these parts of an end-to-end code claim:
   each place it is, so under `:generalized?` no variable is taken to be
   one object; and the value of a call left uninterpreted is no
   variable's object, as two calls return two objects.
+  A term that only arranges such objects and picks them out of each
+  other, `[m]`, `(conj ms m)`, `(assoc mm k m)`, `(get mm k)`, is `=` to
+  itself too, though each read makes a new collection: `=` meets the
+  same objects part by part (`whole?`, writ-c7d.122). It counts only
+  where every part is one: a collection spliced in or picked from has
+  parts of a type never `##NaN` itself (not a record, whose other keys
+  are anything; not a `!` type), and nothing in it is rebuilt.
+  An `assoc` of the very object a map holds at a key returns that map on
+  Jolt, so `(= (assoc p :name (:name p)) p)` holds over an open record
+  (writ-c7d.121). Symbolic evaluation marks what a lookup reads at a
+  literal key of a variable's own object (`value/own-entry`, metadata,
+  which `=` between values does not read), and an `assoc` of a value so
+  marked, as the assoc's own argument, at that key onto that same object
+  is the object itself (`fns/core-assoc`). Only a lookup and `identity`
+  keep the mark: every other core fn's value is unmarked (`unmark`),
+  since it may make a value equal to the entry but a new object (a
+  string or a bignum built again), and then `assoc` copies the map, and a
+  NaN under another key makes the copy unequal. A lookup unmarks what it
+  takes out and marks it again only from the map it reads, so a mark
+  deeper in a value is never read; and a call kept by its arguments
+  (`app-body`, a fn literal's, below) is kept by their marks too
+  (`value/marks`), so a value equal to an entry is never taken for one.
   A Closed record's predicate, `(writ.spec/closed? m ks)`, is the
   prover's `writ.prove.term/closed?` (the same test as writ's,
   `writ.spec.prop/closed?`), and a refinement's predicate as the prover

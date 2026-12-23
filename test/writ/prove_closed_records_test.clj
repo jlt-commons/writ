@@ -233,3 +233,32 @@
       (is (proved? '(forall [x Int] (= (keys (dissoc (hash-map "AaAa" 1 "AaBB" 2 "BBAa" x) "AaAa")) (keys (hash-map "AaBB" 2 "BBAa" x))))))
       (is (not (proved? '(forall [x Int] (= (keys (hash-map "AaAa" x "AaBB" 2)) (keys (hash-map "AaBB" 2 "AaAa" x)))))))
       (is (not (proved? '(forall [x Int] (= (first (keys (assoc (hash-map "AaAa" x) "AaBB" 2))) "AaBB"))))))))
+
+(deftest a-hypothesis-reads-a-record-at-a-key-of-its-type
+  ;; writ-c7d.127: a lookup at a variable of (Or "a" "b") is at one of the record's keys, but a
+  ;; hypothesis was read before its variables' facts, so it could not tell, gave up, and was
+  ;; left out: (<= (get m k) 100) said nothing
+  (testing "proved"
+    (doseq [law '[(forall [m {"a" Int "b" Int}] (forall [k (Or "a" "b")] (=> (and (= k "a") (<= (get m k) 100)) (<= (get m "a") 100))))
+                  (forall [m {"a" Int "b" Int}] (forall [k (Or "a" "b")] (=> (<= (get m k) 100) (or (<= (get m "a") 100) (<= (get m "b") 100)))))
+                  (forall [m {"a" Int "b" Int}]
+                    (forall [k (Or "a" "b")]
+                      (forall [x Int]
+                        (=> (writ.spec/closed? m #{"a" "b"})
+                            (=> (and (every? (fn [v] (<= v 100)) (vals m)) (<= (+ (get m k) x) 100))
+                                (every? (fn [v] (<= v 100)) (vals (assoc m k (+ (get m k) x)))))))))]]
+      (is (proved? law) (pr-str law))))
+  (testing "and a false law of the same shape is not"
+    (let [m {"a" 101 "b" 100}]
+      (is (and (<= (get m "b") 100) (not (<= (get m "a") 100))) "k \"b\" meets the hypothesis, not the goal"))
+    (doseq [law '[(forall [m {"a" Int "b" Int}] (forall [k (Or "a" "b")] (=> (<= (get m k) 100) (<= (get m "a") 100))))
+                  (forall [m {"a" Int "b" Int}] (forall [k (Or "a" "b")] (=> (and (= k "b") (<= (get m k) 100)) (<= (get m "a") 100))))
+                  (forall [m {"a" Int "b" Int}] (forall [k String] (=> (and (<= (get m k 0) 100) (<= (get m "b") 100)) (<= (get m "a") 100))))
+                  (forall [m {"a" Int "b" Int}] (forall [k (Or "a" "b" "c")] (=> (and (= k "c") (<= (get m k 0) 100)) (<= (get m "a") 100))))
+                  (forall [m {"a" Int "b" Int}]
+                    (forall [k (Or "a" "b")]
+                      (forall [x Int]
+                        (=> (writ.spec/closed? m #{"a" "b"})
+                            (=> (and (every? (fn [v] (<= v 100)) (vals m)) (<= (get m k) 100))
+                                (every? (fn [v] (<= v 100)) (vals (assoc m k (+ (get m k) x)))))))))]]
+      (is (not (proved? law)) (pr-str law)))))

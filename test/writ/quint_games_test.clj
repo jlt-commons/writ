@@ -10,6 +10,7 @@
             [writ.spec.model-search :as ms]
             [writ.spec-demo.quint-coin-mc-spec]
             [writ.spec-demo.quint-coin-spec]
+            [writ.spec-demo.quint-coin-unchecked-spec]
             [writ.spec-demo.quint-mafia-spec]
             [writ.spec-demo.quint-nondet-ex-spec]
             [writ.spec-demo.quint-prisoners-spec]
@@ -175,11 +176,17 @@
 (deftest coin
   ;; coin.qnt: balancesRangeInv holds; the .qnt's totalSupplyDoesNotOverflowInv is found
   ;; violated by quint's simulator
-  (testing "balancesRangeInv, by induction over every balance; the mint and send
-            obligations are tested, not proved"
+  (testing "balancesRangeInv, by induction over every balance: the init, mint and send
+            obligations are proved (writ-c7d.127)"
     (let [r (check 'writ.spec-demo.quint-coin-spec {:more-trials false})]
       (is (:ok r) (:message r))
-      (is (= :tested (:verdict (inv r 'balances-range))))))
+      (doseq [o (:obligations (inv r 'balances-range))]
+        (is (= :proved (:status o)) (str (:law o))))))
+  (testing "with mint not checking the new balance fits, its obligation is not proved"
+    (let [r (check 'writ.spec-demo.quint-coin-unchecked-spec {:more-trials false})
+          o (first (filter #(re-find #"coin:mint" (str (:law %))) (:obligations (inv r 'balances-range))))]
+      (is (not (:ok r)))
+      (is (= :failed (:status o)) (pr-str o))))
   (testing "totalSupplyDoesNotOverflowInv: two mints, one of MAX_UINT, and the sum is past it"
     (let [r (check 'writ.spec-demo.quint-coin-mc-spec {:more-trials false})
           i (inv r 'total-supply-fits)
