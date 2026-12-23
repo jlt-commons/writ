@@ -318,6 +318,9 @@
    (defm 'CljM.hashMapOk '[[m CljM.V]] OV
      (vm 'm OV noneV {'vmap [['e] (list 'if '(Bool.or (CljM.isNil e) (<= 9 (CljM.clen e))) (someV 'm) noneV)]}))
    (defm 'CljM.hashSet '[[args CljM.V]] OV (bindV '(CljM.dedupC args CljM.V.vnil) ['r] (someV (c 'vset 'r))))
+   ;; a set literal with computed elements, #{a (inc a)}: Jolt throws (Duplicate key) when two
+   ;; are equal, so only one with none equal is claimed, its order unknown as a hash set's is
+   (defm 'CljM.setLit '[[args CljM.V]] OV (bindV '(CljM.dedupO false args) ['r] (someV (c 'vset 'r))))
    ;; RT.find: the entry of key k as a one-cell entry chain, vnil when absent
    (defm 'CljM.findEC '[[k CljM.V] [e CljM.V]] OV
      (vm 'e OV noneV {'vnil [[] (someV vnil*)]

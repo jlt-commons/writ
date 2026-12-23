@@ -116,6 +116,22 @@
     (is (= :none (run-op "CljM.invoke3" #{} 1 :d)))
     (is (= 1 (run-op "CljM.invoke3" {:a 1} :a :d)))))
 
+(deftest a-set-literal-with-computed-elements
+  ;; writ-c7d.135: Jolt throws on two equal elements (by =, [0] and (0) too), so the model
+  ;; claims only a literal whose elements are distinct, a set whose order it does not state
+  (let [lit (fn [a b c] (try #{a b c} (catch Exception _ :throws)))]
+    (is (= :throws (lit 0 0 1)))
+    (is (= :throws (lit [0] '(0) 1)))
+    (doseq [a [0 1 nil :a [0] 1.0] b [0 2 nil '(0) :a] c [3 1]
+            :let [j (lit a b c) k (run-args "CljM.setLit" a b c)]]
+      (if (= :throws j)
+        (is (= :none k) (pr-str [a b c]))
+        (is (or (= :none k) (and (set? k) (= j k))) (pr-str [a b c j k])))))
+  (is (= #{1 2} (run-args "CljM.setLit" 1 2)))
+  (is (= :none (run-args "CljM.setLit" 1 1)))
+  (testing "its order is unknown: first of it is no claim"
+    (is (nil? (m/evaluate '(Option.bind (CljM.setLit (CljM.V.vcons (CljM.V.vlong 1) (CljM.V.vcons (CljM.V.vlong 2) CljM.V.vnil))) CljM.first))))))
+
 (deftest functions-are-a-second-sort
   (testing "higher-order calls take Lean lambdas; values in function position are invoked"
     (doseq [[form ok?] '[[(fn [xs] (map (fn [x] (* x x)) xs)) true]
