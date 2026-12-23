@@ -173,7 +173,7 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "358457fd0a1dcefabeff96b5b0ba47ee1b38532ac3d0e3161fde3b550af52745"}
   {:path "src/writ/spec.clj"
-   :sha256 "a84ad30a4fb4334027a9ae680116e7042e22bf7ed3a38b60a83ddc57be9d089f"}
+   :sha256 "fb1de9e6f2d58ccb97e5aaf3c08ecf48b1714f17d6182dd2346f1b3f9e78a20c"}
   {:path "src/writ/spec/action.clj"
    :sha256 "a586b3aa42160e213da1488e2ab1635e072910d7e05df13a910d27064d9f1317"}
   {:path "src/writ/spec/action_live.clj"
@@ -225,7 +225,7 @@
   {:path "src/writ/spec/env_graph.clj"
    :sha256 "671a007dd12ed7a6be75fb387aefdc5f5b6599a2a1c869220098604ca6476a6b"}
   {:path "src/writ/spec/env_run.clj"
-   :sha256 "ea0ed4af28b36b3dd01f43d26ba0b395231bfdfb0cfa447058124b9db4efa82f"}
+   :sha256 "3733e19df3c745336569807a34085db9d3aa51521a96e1e465c5473d456b09f9"}
   {:path "src/writ/spec/event_basis.clj"
    :sha256 "1136e311afb5ab5e7d7016b39650bcd476b862fc216ba1209b410bd4115055ea"}
   {:path "src/writ/spec/fakes.clj"
@@ -255,9 +255,9 @@
   {:path "src/writ/spec/liveness_rank.clj"
    :sha256 "9f82174a6744f15fae502c62002f0edb78053dcf4abcf03ccc887fb8a38201e2"}
   {:path "src/writ/spec/model_check.clj"
-   :sha256 "dae12c35a037fdeace117883b48f7ceaa4cda6edaebb92444d361d880a0e8a57"}
+   :sha256 "1ed8008e4b4edf2662056c5bc445368cb3be122ac08962fe135493158b547d05"}
   {:path "src/writ/spec/model_search.clj"
-   :sha256 "2eb5c9c4d1795475439085e8e69288c549f02f0bbf0ff2d2c8e2ce6fba9d7feb"}
+   :sha256 "b044bd072fc247361392ab7f3d7978512be6ef7d497982e30215146ca6216e52"}
   {:path "src/writ/spec/model_states.clj"
    :sha256 "25afada79df81fc181340c332322f9a06dd602fdf3cd15c364b05994bea444d7"}
   {:path "src/writ/spec/nondet.clj"
