@@ -88,12 +88,17 @@
 (defn- compiled-params [spec-ns ps]
   (vec (for [[k f] ps] [k (set-of spec-ns f)])))
 
+(declare max-values)
+
 (defn groups
   "The actions of the environment at step of e (env/groups-at), compiled
-  in spec-ns: sets evaluated, :when and :by as fns."
+  in spec-ns: sets evaluated, :when and :by as fns, and :max-values, the
+  most values a parameter's set may have for the search to take each:
+  the spec's `model-check` :max-values, else max-values."
   [spec-ns e step]
   (vec (for [{:keys [with events]} (env/groups-at e step)]
          {:with (compiled-params spec-ns with)
+          :max-values (or (:max-values (last (:behaviour-model-checks e))) max-values)
           :events (vec (for [ev events]
                          (cond-> (assoc ev :with (compiled-params spec-ns (:with ev)))
                            (:when ev) (assoc :when (eval-in spec-ns (:when ev)))
@@ -175,20 +180,22 @@
 
 (def max-values
   "The most values a parameter's set may have for the search to take
-  each: quint's retry threshold, the size it tries every value of."
+  each, unless the spec's `model-check` gives :max-values: quint's retry
+  threshold, the size it tries every value of."
   nd/retry-threshold)
 
 (defn- items-of
-  "The items of set s, parameter k's, or throws ::open when s is infinite or past
-  max-values.  cache, a volatile map of each set met to its items: a parameter drawn from
-  the same set for each value of the one before it (j from (range n) for each i) has its
-  items counted and sorted once."
-  [cache k s]
+  "The items of set s, parameter k's, or throws ::open when s is infinite or has more
+  than cap items.  cache, a volatile map of each set met to its items: a parameter drawn
+  from the same set for each value of the one before it (j from (range n) for each i) has
+  its items counted and sorted once."
+  [cache cap k s]
   (or (get @cache s)
-      (let [n (try (nd/cardinality s) (catch Throwable _ nil))]
-        (when-not (and n (<= n max-values))
+      (let [n (try (nd/cardinality s) (catch Throwable _ nil))
+            cap (or cap max-values)]
+        (when-not (and n (<= n cap))
           (throw (ex-info (str "parameter " (name k) " is drawn from " (nd/shown s)
-                               (if n (str ", " n " values, more than " max-values) ", an infinite set"))
+                               (if n (str ", " n " values, more than " cap) ", an infinite set"))
                           {::open true})))
         (let [xs (vec (nd/items s))]
           (vswap! cache assoc s xs)
@@ -196,12 +203,11 @@
 
 (defn- every-value
   "Each map of params' values at value x, the parameters before them in
-  base, or throws ::open when a set is infinite or past max-values."
-  ([params] (every-value params nil {}))
-  ([params x base]
+  base, or throws ::open when a set is infinite or has more than cap items."
+  ([params x base cap]
    (let [cache (volatile! {})]
      (reduce (fn [accs [k s]]
-               (into [] (mapcat (fn [a] (map #(assoc a k %) (items-of cache k (at s x a)))))
+               (into [] (mapcat (fn [a] (map #(assoc a k %) (items-of cache cap k (at s x a)))))
                      accs))
              [base] params))))
 
@@ -237,13 +243,13 @@
   ([gs x]
    ;; reduced, not a lazy for: a state of a ring of n nodes tries n*n parameters
    (persistent!
-     (reduce (fn [out {:keys [with events]}]
+     (reduce (fn [out {:keys [with events] cap :max-values}]
                (reduce (fn [out sp]
                          (reduce (fn [out ev]
                                    (reduce (fn [out p] (if-let [f (fire ev x p)] (conj! out f) out))
-                                           out (every-value (:with ev) x sp)))
+                                           out (every-value (:with ev) x sp cap)))
                                  out events))
-                       out (every-value with x {})))
+                       out (every-value with x {} cap)))
              (transient []) gs)))
   ([gs x refs vs]
    (if (empty? refs)
@@ -253,10 +259,10 @@
                         ;; each set drawn from with the vars as the state has them, not as
                         ;; an event before it left them
                         (doall
-                          (for [{:keys [with events]} gs
-                                sp (do (set-vars! refs vs) (vec (every-value with x {})))
+                          (for [{:keys [with events] cap :max-values} gs
+                                sp (do (set-vars! refs vs) (vec (every-value with x {} cap)))
                                 ev events
-                                p (do (set-vars! refs vs) (vec (every-value (:with ev) x sp)))
+                                p (do (set-vars! refs vs) (vec (every-value (:with ev) x sp cap)))
                                 :let [f (vars-fire refs vs ev x p)]
                                 :when f]
                             f)))))))
