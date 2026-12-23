@@ -66,3 +66,11 @@
   "The SHA-256 of string s, as 64 lowercase hex digits."
   [s]
   (sha256-bytes (.getBytes (str s) "UTF-8")))
+
+(defn pr-full
+  "x as pr-str prints it, whole whatever *print-length* and *print-level*
+  are: a REPL often sets them, and a key, name or file made from a
+  truncated print would take two values for one."
+  [x]
+  (binding [*print-length* nil *print-level* nil]
+    (pr-str x)))

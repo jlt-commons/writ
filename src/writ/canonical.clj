@@ -42,11 +42,11 @@
                     (let [encoded (cond
                                     (vector? v) (tagged :vector (mapv walk v))
                                     (seq? v) (tagged :list (mapv walk v))
-                                    (set? v) (tagged :set (vec (sort-by pr-str (map walk v))))
-                                    (map? v) (tagged :map (vec (sort-by pr-str
+                                    (set? v) (tagged :set (vec (sort-by hash/pr-full (map walk v))))
+                                    (map? v) (tagged :map (vec (sort-by hash/pr-full
                                                                   (map (fn [[k x]] [(walk k) (walk x)]) v))))
                                     :else (leaf v))
-                          id (hash/sha256 (pr-str encoded))
+                          id (hash/sha256 (hash/pr-full encoded))
                           reference (tagged :reference id)]
                       (swap! nodes assoc id encoded)
                       (.put memo v reference)
@@ -58,7 +58,7 @@
        :nodes (into (sorted-map) @nodes)})))
 
 (defn encode [value]
-  (pr-str (canonical value)))
+  (hash/pr-full (canonical value)))
 
 (defn content-id [value]
   (hash/sha256 (encode value)))

@@ -676,8 +676,8 @@
 (defn- prover-inputs
   "What prove-laws is given of check state st, but the results, the opts
   and the trials' context, with uses-tenv the types of the specs it uses."
-  [{:keys [e spec-ns target data refs anns]} uses-tenv]
-  {:target target :spec-ns spec-ns
+  [{:keys [e spec-ns target data refs anns writ-version]} uses-tenv]
+  {:target target :spec-ns spec-ns :writ-version writ-version
    ;; a refined field is read as its base type: the
    ;; prover knows no refinement by name
    :tenv (merge uses-tenv (tenv-of (mapv (fn [d] (erase-data d refs)) data)))
@@ -720,12 +720,12 @@
 (defn- with-more-trials
   "State st with the prover's results, a law it could not prove given
   more trials."
-  [{:keys [proof-run timed e ctx opts spec-ns target proof-e anns seed] :as st}]
+  [{:keys [proof-run timed e ctx opts spec-ns target proof-e anns seed writ-version] :as st}]
   ;; a law the prover could not prove rests on its tests alone, so it
   ;; gets more of them
   (let [results (timed :more-trials
                        #(let [wrapped (wrap! e)]
-                          (try (cond-> (more-trials ctx (:results proof-run) opts spec-ns target (:ns proof-e) @writ-version)
+                          (try (cond-> (more-trials ctx (:results proof-run) opts spec-ns target (:ns proof-e) writ-version)
                                  ;; and where the order of tied items decides
                                  (seq (:writ.spec/tie-sorts opts))
                                  (tie-trials ctx anns target (:writ.spec/tie-sorts opts) (or seed 42)))
@@ -1082,7 +1082,7 @@
   (let [ks (vec (:laws kernel-evidence))
         required (kernel-required results)]
     (when (seq ks)
-      (let [text (pr-str {:writ.kernel/evidence 1 :spec spec-ns
+      (let [text (hash/pr-full {:writ.kernel/evidence 1 :spec spec-ns
                           :laws ks :export (:export kernel-evidence)})]
         [(cond-> {:file (kernel-evidence-name spec-ns opts) :sha256 (hash/sha256 text)
                   :laws (mapv :law ks)}
@@ -1148,9 +1148,9 @@
   "Report r written where opts ask, with its message and timings."
   [r {:keys [opts machine-results graph-results timings]}]
   (when-let [path (:record opts)]
-    (spit path (pr-str (:writ.spec/record r))))
+    (spit path (hash/pr-full (:writ.spec/record r))))
   (when-let [path (:bundle opts)]
-    (spit-whole! (io/file path) (pr-str (:writ.spec/proof-evidence r)))
+    (spit-whole! (io/file path) (hash/pr-full (:writ.spec/proof-evidence r)))
     ;; the kernel evidence beside the bundle, as the bundle names it
     (when-let [kref (:kernel (:writ.spec/proof-evidence r))]
       (spit-whole! (bundle/kernel-evidence-file path kref) (:writ.spec/kernel-evidence r))))
@@ -1171,7 +1171,10 @@
 (defn- check*
   [spec-ns opts]
   (check-opts! opts)
-  (let [st (check-start spec-ns opts)]
+  (let [st (assoc (check-start spec-ns opts)
+                  ;; which writ checks: read once, so what this check
+                  ;; saves to the cache is keyed by the sources it ran
+                  :writ-version (writ-version))]
     (if (or (not (:ok (:static st))) (seq (:ambiguous st)))
       (static-failure-report st)
       (let [st (-> st

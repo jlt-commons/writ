@@ -110,7 +110,7 @@
   [spec-ns R body]
   (let [form (list 'fn '[n__m i__m] (list 'and (list 'clojure.core/= 'n__m (list 'clojure.core/count R)) body))]
     {:form form
-     :sym (symbol (str obligations-ns) (str "o" (subs (hash/sha256 (pr-str [spec-ns form])) 0 16)))}))
+     :sym (symbol (str obligations-ns) (str "o" (subs (hash/sha256 (hash/pr-full [spec-ns form])) 0 16)))}))
 
 (defn define!
   "Define var sym (of `obligation`) as the fn (make) gives, whose source, read in spec-ns,

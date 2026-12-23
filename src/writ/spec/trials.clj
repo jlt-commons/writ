@@ -16,7 +16,8 @@
             [writ.spec.fit :refer [lib-pairs type-env-of]]
             [writ.spec.instrument :refer [unwrap! with-uses wrap!]]
             [writ.spec.report :refer [thin-tests unqualify-form]]
-            [writ.spec.prove :refer [read-cache spit-whole!]]))
+            [writ.spec.prove :refer [read-cache spit-whole!]]
+            [writ.hash :as hash]))
 
 ;; --- more trials for a law that is only tested --------------------------------------
 
@@ -124,7 +125,7 @@
   its target and its proof namespace require, transitively, each by name
   and hash.  A library's source is in a jar of a fixed version."
   [spec-ns target proof-ns]
-  (pr-str (vec (sort-by first
+  (hash/pr-full (vec (sort-by first
                         (for [n (distinct (mapcat #(map first (lib-pairs %)) (remove nil? [spec-ns target proof-ns])))]
                           [n (hash (try (slurp (source-url n)) (catch Throwable _ "")))])))))
 
@@ -150,7 +151,7 @@
   (if-not (more-trials? r opts)
     r
     (let [k (when dir
-              (pr-str [@code (:prop r) (:status r)
+              (hash/pr-full [@code (:prop r) (:status r)
                        (select-keys opts [:more-trials :max-size :trials])]))
           atoms (law-atoms-of r)
           idx (zipmap atoms (range))
@@ -188,7 +189,7 @@
     (when (and f (seq @fresh))
       (try (.mkdirs (io/file dir))
            ;; only what this run read or made: an entry for old code is dropped
-           (spit-whole! f (pr-str {:version version :trials (merge @used @fresh)}))
+           (spit-whole! f (hash/pr-full {:version version :trials (merge @used @fresh)}))
            (catch Throwable _ nil)))
     out))
 

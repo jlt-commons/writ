@@ -76,7 +76,7 @@
 
 (defn- name-of [x]
   (or (some (fn [[v n]] (when (identical? v x) n)) @named)
-      (let [n (str "CljM.lit." (hash/sha256 (pr-str (m/encode x))))]
+      (let [n (str "CljM.lit." (hash/sha256 (hash/pr-full (m/encode x))))]
         (swap! named #(take 16 (cons [x n] %)))
         n)))
 

@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [writ.arity :as arity]
             [writ.book :as book]
+            [writ.hash :as hash]
             [writ.loop :as loop]
             [writ.prove :as prover]
             [writ.prove.symbolic :as sym]
@@ -21,31 +22,117 @@
             [writ.spec.graph :refer [graph-edges guard]]
             [writ.spec.fit :refer [assumed-names lib-pairs]]))
 
-(def ^:private writ-sources
-  "The sources a proof depends on, beside the code and the spec: writ's
-  own translation, prover and solver."
-  ["writ/lower.clj" "writ/types.clj" "writ/norm.clj" "writ/data.clj" "writ/spec.clj"
-   "writ/spec/surface.clj" "writ/spec/prop.clj" "writ/spec/gen.clj" "writ/spec/laws.clj"
-   "writ/spec/static.clj" "writ/spec/adequacy.clj" "writ/spec/calls.clj" "writ/spec/graph.clj"
-   "writ/spec/plan.clj" "writ/spec/fit.clj" "writ/spec/instrument.clj" "writ/spec/report.clj"
-   "writ/spec/prove.clj" "writ/spec/obligations.clj" "writ/spec/trials.clj" "writ/spec/probe.clj"
-   "writ/spec/check.clj"
-   "writ/prove.clj" "writ/prove/term.clj" "writ/prove/rewrite.clj"
-   "writ/pattern.clj" "writ/prove/rewrite/rules.clj" "writ/prove/rewrite/linear.clj" "writ/prove/rewrite/known.clj"
-   "writ/prove/rewrite/maps.clj" "writ/prove/translate.clj"
-   "writ/prove/scheme.clj" "writ/prove/check.clj" "writ/prove/smt.clj" "writ/prove/symbolic.clj"
-   "writ/prove/symbolic/value.clj" "writ/prove/symbolic/coll.clj" "writ/prove/symbolic/fns.clj"
-   "writ/prove/symbolic/evaluate.clj"
-   "writ/solve.clj" "writ/solve/pre.clj" "writ/solve/search.clj" "writ/solve/simplex.clj" "writ/solve/lra.clj" "writ/rng.clj"
-   "writ/solve/cdcl.clj" "writ/solve/cert.clj" "writ/work.clj"])
+;; Which writ made a cache. A cached verdict, a kernel status among them,
+;; is only as good as the writ that reached it, so the version covers
+;; every file under writ/ on each classpath root writ is loaded from: its
+;; sources, and the Lean data the kernel and the meta layer read. It is
+;; read again on each check, so an edit in a running REPL is seen; each
+;; file's digest is kept by its path, size and mtime, so a check that
+;; changed nothing only stats the files.
 
-(def writ-version
-  "Which writ made a cache: each source by name, length and hash.  A cache
-  holds it, and a key the contracts are kept by, so it is short."
-  (delay (pr-str (mapv (fn [src]
-                         (let [text (or (some-> (io/resource src) slurp) "")]
-                           [src (count text) (hash text)]))
-                       writ-sources))))
+(def ^:private version-anchors
+  "A file on each root writ is loaded from: its sources, and its data."
+  ["writ/spec/prove.clj" "writ/kernel/init.ndjson.gz"])
+
+(def ^:private version-data
+  "The data files writ reads, beside its sources."
+  ["writ/kernel/init.ndjson.gz" "writ/lean/init-attrs.ndjson.gz"
+   "writ/lean/init-matchers.ndjson.gz" "writ/lean/init-instances.tsv.gz"])
+
+(def ^:dynamic *writ-roots*
+  "The roots the version reads in place of the classpath's, for a test."
+  nil)
+
+(defn- versioned-file? [^java.io.File f]
+  (and (.isFile f)
+       (let [n (.getName f)]
+         (and (not (str/starts-with? n "."))
+              (some #(str/ends-with? n %) [".clj" ".cljc" ".gz" ".tsv" ".ndjson" ".edn"])))))
+
+(defn writ-roots
+  "The roots writ is loaded from: a directory on the classpath holding
+  writ/, the jar file a resource is in, or, for a resource that is
+  neither, {:resources [name …]}, the resources to read whole."
+  []
+  (vec (distinct
+        (for [a version-anchors
+              :let [u (io/resource a)]
+              :when u
+              :let [s (str u)]]
+          (cond (str/starts-with? s "file:")
+                (io/file (subs s 5 (- (count s) (count a))))
+                (str/starts-with? s "jar:file:")
+                (io/file (subs s 9 (str/index-of s "!/")))
+                :else
+                {:resources (into version-data
+                                  (sort (for [n (all-ns)
+                                              :let [nm (name (ns-name n))]
+                                              :when (or (= nm "writ") (str/starts-with? nm "writ."))
+                                              :let [base (-> nm (str/replace "-" "_") (str/replace "." "/"))
+                                                    r (some #(when (io/resource %) %) [(str base ".clj") (str base ".cljc")])]
+                                              :when r]
+                                          r)))})))))
+
+(defn- bytes-of [in]
+  (let [out (java.io.ByteArrayOutputStream.)]
+    (with-open [in (io/input-stream in)] (io/copy in out))
+    (.toByteArray out)))
+
+(defn- digest
+  "Bytes bs's length and two checksums: a key, not a seal (a bundle's
+  sources are sealed by sha256)."
+  [bs]
+  (let [c (java.util.zip.CRC32.) a (java.util.zip.Adler32.)]
+    (.update c bs) (.update a bs)
+    [(count bs) (.getValue c) (.getValue a)]))
+
+(def ^:private file-digests
+  "{path [size mtime digest]}: each file's digest when last read."
+  (atom {}))
+
+(defn- file-digest [^java.io.File f]
+  (let [p (.getPath f) size (.length f) mtime (.lastModified f)
+        [s m d] (get @file-digests p)]
+    (if (and d (= s size) (= m mtime))
+      d
+      (let [d (digest (bytes-of f))]
+        (swap! file-digests assoc p [size mtime d])
+        d))))
+
+(defn version-files
+  "[[name digest] …]: each file of roots the version covers, by its name
+  under the root, sorted."
+  [roots]
+  (vec (sort-by first
+                (mapcat (fn [root]
+                          (cond (map? root)
+                                (for [r (:resources root) :let [u (io/resource r)] :when u]
+                                  [r (digest (bytes-of u))])
+                                (.isDirectory ^java.io.File root)
+                                (let [base (count (str (.getPath ^java.io.File root) "/"))]
+                                  (for [f (file-seq (io/file root "writ")) :when (versioned-file? f)]
+                                    [(subs (.getPath ^java.io.File f) base) (file-digest f)]))
+                                :else
+                                [[(.getName ^java.io.File root) (file-digest root)]]))
+                        roots))))
+
+(def ^:private last-version
+  "[files version]: the version last made, and what it was made of."
+  (atom nil))
+
+(defn writ-version
+  "Which writ made a cache: the sha256 of every file of roots (writ's own,
+  by default) by name and digest. A cache holds it, and a key the
+  contracts are kept by, so it is short."
+  ([] (writ-version (or *writ-roots* (writ-roots))))
+  ([roots]
+   (let [files (version-files roots)
+         [fs v] @last-version]
+     (if (= fs files)
+       v
+       (let [v (hash/sha256 (hash/pr-full files))]
+         (reset! last-version [files v])
+         v)))))
 
 (defn spit-whole!
   "Write text to file f whole: to a file of its own first, then renamed
@@ -102,9 +189,9 @@
   "Keep the laws' results, and the traces when they were read or added."
   [dir spec-ns version cache traces]
   (try (.mkdirs (io/file dir))
-       (spit-whole! (cache-file dir spec-ns) (pr-str (assoc cache :version version)))
+       (spit-whole! (cache-file dir spec-ns) (hash/pr-full (assoc cache :version version)))
        (when traces
-         (spit-whole! (traces-file dir spec-ns) (pr-str {:version version :traces traces})))
+         (spit-whole! (traces-file dir spec-ns) (hash/pr-full {:version version :traces traces})))
        (catch Throwable _ nil)))
 
 (defn- canonical-names
@@ -151,7 +238,7 @@
         data (assoc result :key key)]
     ;; kept only when it reads back as itself
     (when f
-      (try (let [text (pr-str data)]
+      (try (let [text (hash/pr-full data)]
              (when (= data (edn/read-string text))
                (.mkdirs (io/file dir))
                (spit-whole! f text)))
@@ -389,10 +476,10 @@
 (defn- proof-contracts
   "What each signed fn returns, proved from its code once (or read from
   the cache), with each assumed signature taken at its word."
-  [{:keys [cache-dir target sigs tenv assumed-sigs]} ds]
+  [{:keys [cache-dir target sigs tenv assumed-sigs writ-version]} ds]
   (let [evidence (cached-contracts
                   cache-dir target
-                  [@writ-version (book/read-forms (source-url target)) sigs tenv]
+                  [writ-version (book/read-forms (source-url target)) sigs tenv]
                   (fn [options]
                     (prover/prove-contracts
                      (merge {:defs ds :tenv tenv :sigs sigs} options))))]
@@ -424,7 +511,10 @@
         ;; what each signed fn returns, proved from its code once: the
         ;; laws' lemmas are instantiated only at terms of their types
         cache-dir (when-not (= false (:cache opts)) (or (:cache-dir opts) ".writ-cache"))
-        st (assoc st :cache-dir cache-dir)
+        ;; read once per check: what is saved is keyed by the writ that
+        ;; read the cache
+        version (or (:writ-version in) (when cache-dir (writ-version)))
+        st (assoc st :cache-dir cache-dir :writ-version version)
         st (assoc st :contracts (delay (proof-contracts st (first @(:defs st)))))
         assumption-contracts (into {}
                                    (for [[q sig] assumed-sigs
@@ -432,9 +522,9 @@
                                      [(:name r) q]))
         ;; a proof found before, from the same law, lemmas and the code it
         ;; reaches, by the same writ, is the same proof
-        cached (atom (if cache-dir (load-proofs cache-dir [spec-ns target] @writ-version) {:laws {}}))
+        cached (atom (if cache-dir (load-proofs cache-dir [spec-ns target] version) {:laws {}}))
         ;; traces are read for cached-success replay and cache misses
-        traces (delay (atom (if cache-dir (load-traces cache-dir [spec-ns target] @writ-version) {})))
+        traces (delay (atom (if cache-dir (load-traces cache-dir [spec-ns target] version) {})))
         defs (:defs st)]
     (assoc st
            :assumption-contracts assumption-contracts
@@ -636,8 +726,8 @@
   "Law r's proof result citing lemmas, from the cache when it holds a
   failed search, and else searched and noted in the cache."
   [{:keys [opts tenv sigs contracts defs cached traces searched fresh] :as st} r lemmas]
-  (let [law-id (pr-str [(:prop r) (get (:writ.spec/hints opts) (:law r)) (:total r)])
-        k (pr-str [(:prop r) (get (:writ.spec/hints opts) (:law r)) (:total r) lemmas (:fuel opts) (:prover opts)
+  (let [law-id (hash/pr-full [(:prop r) (get (:writ.spec/hints opts) (:law r)) (:total r)])
+        k (hash/pr-full [(:prop r) (get (:writ.spec/hints opts) (:law r)) (:total r) lemmas (:fuel opts) (:prover opts)
                    (reach (first @defs) (:prop r)) tenv sigs (:rules @contracts)])]
     (or (when-let [pr (get-in @cached [:laws k])]
           (when-not (:proved pr) (assoc pr :cached true)))
@@ -1037,9 +1127,9 @@
   "The report of the passes' laws rs and lemmas: the proofs saved to the
   cache when any is new, the tested laws probed, suggestions made, and
   the evidence."
-  [{:keys [cache-dir fresh cached traces spec-ns target] :as st} [rs lemmas]]
+  [{:keys [cache-dir fresh cached traces spec-ns target writ-version] :as st} [rs lemmas]]
   (when (and cache-dir @fresh)
-    (save-proofs! cache-dir [spec-ns target] @writ-version @cached
+    (save-proofs! cache-dir [spec-ns target] writ-version @cached
                   (when (realized? traces) @@traces)))
   (let [rs (probe-tested-laws st (mapv #(dissoc % :unproved-final) rs))
         {:keys [final reuse]} (suggest-proofs st rs lemmas)]

@@ -449,7 +449,7 @@
   the constructors' (distinct literals are distinct keys)."
   [d enc]
   (let [ls (second d)
-        ty (symbol (str "CljM.W" (subs (writ.hash/sha256 (pr-str d)) 0 16)))
+        ty (symbol (str "CljM.W" (subs (writ.hash/sha256 (writ.hash/pr-full d)) 0 16)))
         ctors (mapv #(symbol (str "l" %)) (range (count ls)))]
     (config/off-the-clock
      (fn []
@@ -490,14 +490,14 @@
   [d]
   (install-value-poly!)
   (let [kind (first d)
-        enc (str "CljM.wenc_" (subs (writ.hash/sha256 (pr-str d)) 0 16))
+        enc (str "CljM.wenc_" (subs (writ.hash/sha256 (writ.hash/pr-full d)) 0 16))
         define! (fn [ty body] (define-codec! enc [(list 'writ.lean.core/defn (symbol enc) ['x :- ty] 'CljM.V body)])
                   {:ty ty :enc enc})]
     (case kind
       :scalar (let [[_ ty e eq] d] {:ty ty :enc e :eq eq})
       :lits (lits-codec d enc)
       :data (let [[_ _ ctors] d]
-              (data-codec! (str "CljM.W" (subs (writ.hash/sha256 (pr-str d)) 0 16)) ctors enc))
+              (data-codec! (str "CljM.W" (subs (writ.hash/sha256 (writ.hash/pr-full d)) 0 16)) ctors enc))
       (if-let [f (kind-codecs kind)]
         (f d define!)
         (throw (IllegalArgumentException. (str "No matching clause: " kind)))))))

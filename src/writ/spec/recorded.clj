@@ -13,6 +13,7 @@
   transition an edge, and to the spec's temporal patterns, a run cut
   short decided only where every continuation agrees."
   (:require [clojure.edn :as edn]
+            [writ.hash :as hash]
             [clojure.string :as str]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-graph :as bgraph]
@@ -60,7 +61,7 @@
       (finally
         (doseq [[v f] orig] (alter-var-root v (constantly f)))
         (let [old (try (edn/read-string (slurp path)) (catch Throwable _ []))]
-          (spit path (pr-str (into (vec old) @log))))))))
+          (spit path (hash/pr-full (into (vec old) @log))))))))
 
 (defn- tag-of
   "The failure tag of value v: a keyword, a vector's keyword head, or a
