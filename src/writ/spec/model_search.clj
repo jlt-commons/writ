@@ -94,6 +94,24 @@
   [xs]
   (vec (sort key-compare xs)))
 
+(def ^:private ^:dynamic *keys*
+  ;; in a search's scope (with-state-keys), each collection keyed so far, by identity
+  nil)
+
+(def ^:private max-kept-keys
+  "The most collections a search's scope keeps the keys of before it starts again."
+  1000000)
+
+(defn with-state-keys
+  "f called with a scope in which state-key keys a collection it has keyed before by the key
+  it gave it.  A step that changes one var of a state shares the rest of it with the state
+  before, and keying each successor anew sorted every set in it again (writ-c7d.146).  The
+  collection is the one met before, not one = to it, so the key is the one state-key gives."
+  [f]
+  (binding [*keys* (java.util.IdentityHashMap.)] (f)))
+
+(declare state-key*)
+
 (defn state-key
   "A key of value x that tells apart what Clojure's = merges and code could see: each
   collection tagged with its kind (vector, list or seq, map, sorted map, set, sorted set,
@@ -102,6 +120,18 @@
   items are kept in their order; an unsorted map's or set's are not, as their iteration
   order is not the value's: two = maps are one state whatever order they iterate in.  Jolt
   can even give one map literal back in another order later in a run (writ-r5m)."
+  [x]
+  (let [^java.util.IdentityHashMap c *keys*]
+    (if (and c (coll? x))
+      (or (.get c x)
+          (let [k (state-key* x)]
+            (when (> (.size c) max-kept-keys) (.clear c))
+            (.put c x k)
+            k))
+      (state-key* x))))
+
+(defn- state-key*
+  "state-key of x, its items keyed by state-key."
   [x]
   (let [entries (fn [m] (mapv (fn [[k v]] [(state-key k) (state-key v)]) m))]
     (cond
@@ -517,7 +547,8 @@
         goal (:goal opts)
         skey (fn [[x vs par]] (cond-> [(state-key x) (state-key vs)] par (conj (state-key par))))
         code (code-of (:target e))
-        r (ss/search {:starts (for [x (inputs-of spec-ns e opts)] [entry [x vs0]])
+        r (with-state-keys
+            (fn [] (ss/search {:starts (for [x (inputs-of spec-ns e opts)] [entry [x vs0]])
                       :start-position start-position
                       :moves #(moves-of m refs depth %1 %2)
                       :wait? wait?
@@ -529,7 +560,7 @@
                       :max-states (:max-states opts)
                       :max-heartbeats (:max-heartbeats opts)
                       :constraint (when con (fn [s [x vs]] (con s x vs)))
-                      :goal (when goal (fn [s [x vs par] _] (goal (cond-> {:step s :value x :vars vs} par (assoc :par par)))))})]
-    (assoc (graph-of r (assoc opts :wait? wait? :key skey)
-                     (mapv first (bvars/declared e)))
+                      :goal (when goal (fn [s [x vs par] _] (goal (cond-> {:step s :value x :vars vs} par (assoc :par par)))))})))]
+    (assoc (with-state-keys #(graph-of r (assoc opts :wait? wait? :key skey)
+                                       (mapv first (bvars/declared e))))
            :spec (symbol spec-ns) :depth depth :code code)))
