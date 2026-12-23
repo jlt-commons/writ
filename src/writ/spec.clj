@@ -692,13 +692,13 @@
   "The registration of a behaviour spec's `model-check`, once its options are checked."
   [opts]
   (let [where "`model-check`"
-        known #{:inputs :constraint :max-steps :max-states :chunk}
+        known #{:inputs :constraint :max-steps :max-states :chunk :max-values :max-heartbeats}
         nat? #(and (integer? %) (pos? %))]
     (when-not (map? opts)
       (fail! where " takes a map of options, had " (pr-str opts)))
     (when-let [bad (seq (remove known (keys opts)))]
       (fail! where " has unknown options " (pr-str bad) "; it takes " (str/join ", " (sort known))))
-    (doseq [k [:max-steps :max-states :chunk] :when (contains? opts k)]
+    (doseq [k [:max-steps :max-states :chunk :max-values :max-heartbeats] :when (contains? opts k)]
       (when-not (nat? (get opts k))
         (fail! where " takes " k " as a positive integer, had " (pr-str (get opts k)))))
     (when (and (contains? opts :inputs) (not (and (vector? (:inputs opts)) (seq (:inputs opts)))))
@@ -725,7 +725,10 @@
   takes every action enabled at each state: the step's code, or an event of an `on` with
   every value of its parameters.  :constraint is quint's state constraint: a state it is
   false of is not explored; a map {step predicate} constrains the states at those steps.  :max-steps bounds the moves from a start and :max-states the
-  states.  An invariant a reachable state breaks is :violated, with the shortest run to it;
+  states.  An event's parameter is drawn from a set of at most :max-values items (default
+  100, quint's retry threshold), each taken; a larger set leaves the search open.
+  :max-heartbeats is the search's work budget (writ.spec.state-search/max-heartbeats by
+  default, shared with the law it runs for); past it the search is open.  An invariant a reachable state breaks is :violated, with the shortest run to it;
   one the search saw every state of is proved by a certificate, the reachable set as an
   inductive invariant, whose laws (:chunk states each, default 64) writ checks and, with
   :kernel, the Lean kernel; a bound that cut the search leaves it :inconclusive."

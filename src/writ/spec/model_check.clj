@@ -156,11 +156,16 @@
         [code' g] (get @cache k)]
     (if (and g (= code code'))
       g
-      (let [r (try (ms/explore spec-ns (assoc (select-keys o [:inputs :max-steps :max-states])
+      (let [r (try (ms/explore spec-ns (assoc (select-keys o [:inputs :max-steps :max-states :max-heartbeats])
                                               :constraint (constraint-fn spec-ns (:constraint o))
                                               :goal #(seq (broken spec-ns e %))))
                    (catch clojure.lang.ExceptionInfo x
-                     (if (::ms/refused (ex-data x)) {:refused (ex-message x)} (throw x))))]
+                     (if (::ms/refused (ex-data x)) {:refused (ex-message x)} (throw x))))
+            ;; the model check's budget is the spec's to raise, not the check's :search
+            r (cond-> r
+                (= :heartbeats (get-in r [:termination :limit]))
+                (update-in [:termination :why] str/replace "(:search {:max-heartbeats n} raises it)"
+                           "(`model-check` {:max-heartbeats n} raises it)"))]
         ;; one search per spec: the last code's
         (swap! cache assoc k [code r])
         r))))

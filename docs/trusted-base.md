@@ -160,6 +160,15 @@ The manifest covers these parts of an end-to-end code claim:
   a successor missed by `writ.spec.state-search` would, so all four are
   pinned. `nondet`'s random choice of one run only picks which runs are
   sampled.
+  `env-run/groups` carries the spec's `model-check` :max-values (default
+  `env-run/max-values`, quint's 100) and `every-value` takes each item of a
+  parameter's set up to it, else the search is open; ics23's trees draw each
+  valuing of up to four leaves, 6561 maps (writ-c7d.144). `model-check`'s
+  :max-heartbeats gives its search (`model-search/explore`, through
+  `state-search/search`) a budget of its own, and a search cut by it says to
+  raise that option, not the check's `:search`, which never reached it. A set
+  taken only in part would leave states unexplored, which the search reports
+  as open, never as a proof.
   A parameter an event draws from Int or Nat is one more input of its
   obligation: `transition-form` leaves it free, `p__k`, and
   `behaviour-induction/transition-body` binds it in the law's `forall` with
