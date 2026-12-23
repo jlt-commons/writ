@@ -31,6 +31,11 @@
   {:corr #{"p1" "p2" "p3"} :faulty #{"p4" "p5"} :n 5 :t 1 :valid-values #{"v0" "v1"}
    :invalid-values #{"v2"} :max-round 4 :proposer proposer})
 
+(def n5-f2-tla
+  "n5_f2 with the evidence updates of the TLA+ original (TendermintAcc005.tla), where the
+  .qnt's OnQuorumOfNilPrevotes and OnRoundCatchup differ from it."
+  (assoc n5-f2 :tla-evidence true))
+
 ;; --- module Tendermint: definitions --------------------------------------------------------
 
 (def nil-round -1)
@@ -74,6 +79,11 @@
 ;; --- message passing -----------------------------------------------------------------------
 
 (defn- broadcast [s k msg] (update-in s [k (:round msg)] (fnil conj #{}) msg))
+
+(defn rounds-above
+  "OnRoundCatchup's draw of r: the rounds above p's."
+  [m s p]
+  (set (filter #(> % (get-in s [:round p])) (rounds m))))
 
 (defn- src-set [msgs] (set (map :src msgs)))
 
@@ -189,23 +199,24 @@
           (assoc :fired-action "OnTimeoutPropose")))))
 
 (defn on-quorum-of-nil-prevotes
-  "OnQuorumOfNilPrevotes.  As the .qnt has it, evidencePrevote' is PV with evidencePrecommit
-  (the TLA+ original, TendermintAcc005.tla, unions PV with evidencePrevote)."
+  "OnQuorumOfNilPrevotes.  As the .qnt has it, evidencePrevote' is PV with evidencePrecommit;
+  the TLA+ original, TendermintAcc005.tla, unions PV with evidencePrevote, as this does at
+  an instance with :tla-evidence true."
   [m s p]
   (let [r (round-of s p)
         pv (set (filter #(= nil-value (:id %)) (get-in s [:msgs-prevote r])))]
     (when (and (= "prevote" (step-of s p))
                (>= (count pv) (threshold2 m)))
       (-> s
-          (assoc :evidence-prevote (set/union pv (:evidence-precommit s)))
+          (assoc :evidence-prevote (set/union pv (if (:tla-evidence m) (:evidence-prevote s) (:evidence-precommit s))))
           (broadcast :msgs-precommit {:src p :round r :id nil-value})
           (assoc-in [:step p] "precommit")
           (assoc :fired-action "OnQuorumOfNilPrevotes")))))
 
 (defn on-round-catchup
   "OnRoundCatchup, its nondets r, EvPropose, EvPrevote and EvPrecommit drawn.  As the .qnt
-  has it, evidencePrecommit' is EvPrevote with evidencePrecommit (the TLA+ original unions
-  EvPrecommit)."
+  has it, evidencePrecommit' is EvPrevote with evidencePrecommit; the TLA+ original unions
+  EvPrecommit, as this does at an instance with :tla-evidence true."
   [m s p r ev-propose ev-prevote ev-precommit]
   (when (and (< (round-of s p) (:max-round m))
              (contains? (rounds m) r) (> r (round-of s p))
@@ -214,7 +225,7 @@
     (some-> (start-round s p r)
             (update :evidence-propose set/union ev-propose)
             (update :evidence-prevote set/union ev-prevote)
-            (assoc :evidence-precommit (set/union ev-prevote (:evidence-precommit s)))
+            (assoc :evidence-precommit (set/union (if (:tla-evidence m) ev-precommit ev-prevote) (:evidence-precommit s)))
             (assoc :fired-action "OnRoundCatchup"))))
 
 ;; --- Next ----------------------------------------------------------------------------------
@@ -362,6 +373,19 @@
              (for [r (rounds m)] (catchup-full m s p r)))
          :when s']
      (project s'))))
+
+(defn only-in-round?
+  "A state constraint for a search for a fork: each correct process of ps is either where
+  Init left it, in round 0 at step propose, or in round r; the others (idle) are where Init
+  left them, round 0, step propose, nothing locked.  A run the search finds under it is a
+  run of the spec."
+  [r ps idle s]
+  (and (every? (fn [p] (or (= r (get-in s [:round p]))
+                           (and (= 0 (get-in s [:round p])) (= "propose" (get-in s [:step p])))))
+               ps)
+       (every? (fn [p] (and (= 0 (get-in s [:round p])) (= "propose" (get-in s [:step p]))
+                            (= nil-round (get-in s [:locked-round p]))))
+               idle)))
 
 (defn- init
   "The behaviour spec's first step: ready, to Init."

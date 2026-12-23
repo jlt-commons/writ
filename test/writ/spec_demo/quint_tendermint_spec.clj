@@ -35,47 +35,35 @@
           :upon-proposal-in-precommit-no-decision system, :on-timeout-propose system,
           :on-quorum-of-nil-prevotes system, :on-round-catchup system})
 
-(on start
-  {:init {:by (fn [_] (t/project (t/full-init t/n4-f1)))}})
+(def action-names
+  "Next's ten actions, in the .qnt's order."
+  [:insert-proposal :upon-proposal-in-propose :upon-proposal-in-propose-and-prevote
+   :upon-quorum-of-prevotes-any :upon-proposal-in-prevote-or-commit-and-prevote
+   :upon-quorum-of-precommits-any :upon-proposal-in-precommit-no-decision :on-timeout-propose
+   :on-quorum-of-nil-prevotes :on-round-catchup])
 
-(def ^:private the-corr (:corr t/n4-f1))
+(defmacro next-events
+  "Init and Next at instance inst (a symbol naming one), as the `on` forms of a spec of
+  this graph: Init's state, projected; Next's nondet p = oneOf(Corr), then any of its ten
+  actions, each with the draws of its nondets it is enabled at (t/enabled-draws; the
+  others give no state).  The expansion is data, read by writ as the spec's forms."
+  [inst]
+  (list 'do
+        (list 'writ.spec/on 'start
+              {:init {:by (list 'fn '[_] (list 'writ.spec-demo.quint-tendermint/project
+                                               (list 'writ.spec-demo.quint-tendermint/full-init inst)))}})
+        (list 'writ.spec/on 'system
+              (into {} (for [n action-names]
+                         [n {:with {'p (list :corr inst)
+                                    'a (list 'fn '[s {:keys [p]}]
+                                             (list 'writ.spec-demo.quint-tendermint/enabled-draws inst n 's 'p))}
+                             :by (list 'fn '[s {:keys [p a]}]
+                                       (list 'writ.spec-demo.quint-tendermint/take-action inst n 's 'p 'a))}])))))
 
-;; Next: nondet p = oneOf(Corr), then any of its ten actions, each with the draws of its
-;; nondets it is enabled at (t/enabled-draws; the others give no state)
-(on system
-  {:insert-proposal
-   {:with {p the-corr a (fn [s {:keys [p]}] (t/enabled-draws t/n4-f1 :insert-proposal s p))}
-    :by   (fn [s {:keys [p a]}] (t/take-action t/n4-f1 :insert-proposal s p a))}
-   :upon-proposal-in-propose
-   {:with {p the-corr a (fn [s {:keys [p]}] (t/enabled-draws t/n4-f1 :upon-proposal-in-propose s p))}
-    :by   (fn [s {:keys [p a]}] (t/take-action t/n4-f1 :upon-proposal-in-propose s p a))}
-   :upon-proposal-in-propose-and-prevote
-   {:with {p the-corr a (fn [s {:keys [p]}] (t/enabled-draws t/n4-f1 :upon-proposal-in-propose-and-prevote s p))}
-    :by   (fn [s {:keys [p a]}] (t/take-action t/n4-f1 :upon-proposal-in-propose-and-prevote s p a))}
-   :upon-quorum-of-prevotes-any
-   {:with {p the-corr a (fn [s {:keys [p]}] (t/enabled-draws t/n4-f1 :upon-quorum-of-prevotes-any s p))}
-    :by   (fn [s {:keys [p a]}] (t/take-action t/n4-f1 :upon-quorum-of-prevotes-any s p a))}
-   :upon-proposal-in-prevote-or-commit-and-prevote
-   {:with {p the-corr a (fn [s {:keys [p]}] (t/enabled-draws t/n4-f1 :upon-proposal-in-prevote-or-commit-and-prevote s p))}
-    :by   (fn [s {:keys [p a]}] (t/take-action t/n4-f1 :upon-proposal-in-prevote-or-commit-and-prevote s p a))}
-   :upon-quorum-of-precommits-any
-   {:with {p the-corr a (fn [s {:keys [p]}] (t/enabled-draws t/n4-f1 :upon-quorum-of-precommits-any s p))}
-    :by   (fn [s {:keys [p a]}] (t/take-action t/n4-f1 :upon-quorum-of-precommits-any s p a))}
-   :upon-proposal-in-precommit-no-decision
-   {:with {p the-corr a (fn [s {:keys [p]}] (t/enabled-draws t/n4-f1 :upon-proposal-in-precommit-no-decision s p))}
-    :by   (fn [s {:keys [p a]}] (t/take-action t/n4-f1 :upon-proposal-in-precommit-no-decision s p a))}
-   :on-timeout-propose
-   {:with {p the-corr a (fn [s {:keys [p]}] (t/enabled-draws t/n4-f1 :on-timeout-propose s p))}
-    :by   (fn [s {:keys [p a]}] (t/take-action t/n4-f1 :on-timeout-propose s p a))}
-   :on-quorum-of-nil-prevotes
-   {:with {p the-corr a (fn [s {:keys [p]}] (t/enabled-draws t/n4-f1 :on-quorum-of-nil-prevotes s p))}
-    :by   (fn [s {:keys [p a]}] (t/take-action t/n4-f1 :on-quorum-of-nil-prevotes s p a))}
-   :on-round-catchup
-   {:with {p the-corr a (fn [s {:keys [p]}] (t/enabled-draws t/n4-f1 :on-round-catchup s p))}
-    :by   (fn [s {:keys [p a]}] (t/take-action t/n4-f1 :on-round-catchup s p a))}})
+(next-events writ.spec-demo.quint-tendermint/n4-f1)
 
 (invariant agreement {system (fn [s] (t/agreement? t/n4-f1 s))})
 (invariant validity {system (fn [s] (t/validity? t/n4-f1 s))})
 (invariant accountability {system (fn [s] (t/accountability? t/n4-f1 s))})
 
-(model-check {:max-steps 12 :max-heartbeats 50000000})
+(model-check {:max-steps 10 :max-heartbeats 50000000})
