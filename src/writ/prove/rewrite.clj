@@ -277,8 +277,21 @@
       pos? (lt ctx [:lit 0] a)
       neg? (lt ctx a [:lit 0]))))
 
+(declare seq-value?)
+
+(defn- elems-of?
+  "Is a the elements of b as a sequential, b a seq or a vector, never nil:
+  (mapv f xs), [:sq [:elems (map f xs)] :vector], against (map f xs)?"
+  [ctx a b]
+  (and (= :sq (head a)) (= :elems (head (second a))) (= b (second (second a))) (seq-value? ctx b)))
+
 (defn- equality-rule [ctx _ [a b :as args]]
-  (when (= 2 (count args)) (equality ctx a b)))
+  (when (= 2 (count args))
+    (if (and (or (elems-of? ctx a b) (elems-of? ctx b a))
+             (k/reflexive? ctx (if (elems-of? ctx a b) b a)))
+      ;; the same elements, = to themselves, whatever the kinds
+      [:lit true]
+      (equality ctx a b))))
 
 (defn- same-rule
   "writ's same is = with NaN the same as NaN: every value is the same as
@@ -288,7 +301,7 @@
     (let [ea (when (= :sq (head a)) (second a)) eb (when (= :sq (head b)) (second b))
           va (closed-value a) vb (closed-value b)]
       (cond
-        (= a b) [:lit true]
+        (or (= a b) (elems-of? ctx a b) (elems-of? ctx b a)) [:lit true]
         (and (not= ::none va) (not= ::none vb)) [:lit (t/same va vb)]
         (and (float-free? ctx a) (float-free? ctx b)) [:call '= a b]
         (and (= :econs (head ea)) (= :econs (head eb)))
@@ -601,7 +614,7 @@
    'count count-rule
    'map-indexed (fn [_ _ [a b :as args]]
                   (when (= 2 (count args)) [:call 'map a [:call 'range [:lit 0] [:call 'count b]] b]))
-   'mapv (fn [_ _ args] (when (<= 3 (count args) 4) (into [:call 'map] args)))
+   'mapv (fn [_ _ args] (when (<= 3 (count args) 4) [:sq [:elems (into [:call 'map] args)] :vector]))
    'nth nth-call-rule
    'subvec subvec-rule
    'range range-rule})

@@ -819,6 +819,12 @@
                              (let [ty (get-in ctx [:types v])] (and ty (floatless-type? ty)))))
                  (t/vars t)))))
 
+(defn reflexive?
+  "Is term x = to itself wherever it is read: self-equal?, or it can hold
+  no float at all (no-float-source?)."
+  [ctx x]
+  (or (self-equal? ctx x) (no-float-source? ctx x)))
+
 (defn- part-of-literal?
   "Is variable x an element of literal seq t, or of a literal seq among
   its elements -- a part of t's value, not merely named in it?"

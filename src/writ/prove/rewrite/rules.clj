@@ -158,12 +158,12 @@
     [reverse-cons  [:call reverse [:sq [:econs ?h ?E]]]
                    [:sq [:eapp [:elems [:call reverse [:sq ?E]]] [:econs ?h [:enil]]]]]
     [reverse-elems [:call reverse [:sq [:elems ?v]]]    [:call reverse ?v]]
-    ;; vec, mapv and filterv are their seq's elements, vec's as a vector (mapv
-    ;; and filterv read as map and filter leave the kind unknown); remove and not-any?
-    ;; are filter and some, negated
+    ;; vec, mapv and filterv are their seq's elements, as a vector: read as
+    ;; map and filter alone, they were seqs, and (vector? (mapv f xs)) false
+    ;; (writ-c7d.44); remove and not-any? are filter and some, negated
     [vec-def       [:call vec ?x]                       [:sq [:elems ?x] :vector]]
-    [mapv-def      [:call mapv ?f ?x]                   [:call map ?f ?x]]
-    [filterv-def   [:call filterv ?f ?x]                [:call filter ?f ?x]]
+    [mapv-def      [:call mapv ?f ?x]                   [:sq [:elems [:call map ?f ?x]] :vector]]
+    [filterv-def   [:call filterv ?f ?x]                [:sq [:elems [:call filter ?f ?x]] :vector]]
     [remove-def    [:call remove ?f ?x]                 [:call filter [:fn [%rm] [:call not [:ap ?f %rm]]] ?x]]
     [not-any-def   [:call not-any? ?f ?x]               [:call not [:call some ?f ?x]]]
     ;; apply + sums from the left, as + of more than two does: of nothing

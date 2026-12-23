@@ -815,6 +815,14 @@ The manifest covers these parts of an end-to-end code claim:
   `take` and `drop`, a seq, so the normal form of `(vector? (subvec [] 0
   0))` ran to false (ground check, seed 5). The ground check draws
   `conj` onto vectors, `subvec` and lookups in maps of literal keys.
+  `mapv` and `filterv` were read as `map` and `filter`, seqs, by both
+  the rewriter and symbolic evaluation, so `(not (vector? (mapv inc
+  xs)))` and `(= (str (mapv inc [])) "()")` were proved, false on Jolt
+  (writ-c7d.44). Now each is its elements as a vector, `[:sq [:elems
+  (map f xs)] :vector]` (symbolically `vec` of `map`), and `=` takes
+  that term to equal the `map` it holds when the elements are `=` to
+  themselves (`elems-of?`, `reflexive?`), as it did when they were one
+  term.
   A map whose keys are all named and an open record are equal or not
   as a boolean the solver may choose (`map-equal`), but only where at
   each key both name they agree in presence and value, and every entry

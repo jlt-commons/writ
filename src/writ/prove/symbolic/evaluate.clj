@@ -157,9 +157,12 @@
     (give-up! "apply of other than + to one collection")))
 
 ;; the vector forms, as the seq forms: vector? of them is not decided
-(defn- core-mapv [st _ args] (core* st 'map args))
+;; mapv and filterv are map's and filter's elements, as a vector: read as
+;; map and filter alone they were seqs, and (vector? (mapv f xs)) false
+;; (writ-c7d.44)
+(defn- core-mapv [st _ args] (core* st 'vec [(core* st 'map args)]))
 
-(defn- core-filterv [st _ args] (core* st 'filter args))
+(defn- core-filterv [st _ args] (core* st 'vec [(core* st 'filter args)]))
 
 (defn- core-not-any? [st _ args] {:bool [:not (truth (core* st 'some args))]})
 
