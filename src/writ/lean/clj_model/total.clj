@@ -45,7 +45,9 @@
             [writ.lean.name :as name]
             [writ.lean.reduce :as r]
             [writ.lean.state :as state]
+            [writ.lean.tactic.basic :as basic]
             [writ.lean.tactic.proof :as tp]
+            [writ.lean.tc :as tc]
             [writ.kernel.budget :as kb]))
 
 ;; ── The lemmas ──────────────────────────────────────────────────────────────────────────
@@ -344,6 +346,75 @@
   (let [[ps' [g & more]] (run ps gid '(subst_vars))]
     (when (and g (empty? more)) (first (run ps' g '(omega))))))
 
+(defn- closed-idx
+  "The distinct closed `CljM.idx α l k` in x, outside any binder."
+  [x]
+  (letfn [(go [x acc]
+            (cond (and (= "CljM.idx" (head-name x)) (= 3 (count (args x))) (not (e/has-loose-bvars? x))) (conj acc x)
+                  (e/app? x) (go (e/app-arg x) (go (e/app-fn x) acc))
+                  :else acc))]
+    (go x #{})))
+
+(defn- index-fact
+  "For h : `List.any l p = false` or `List.all l p = true` and an index k: [type proof] of
+   `Option.all q (CljM.idx l k) = true`, what h says of the element at k (`CljM.any_false`,
+   `CljM.all_idx`); nil for any other h."
+  [st h ty k]
+  (when (= "Eq" (head-name ty))
+    (let [[_ l r] (args ty)
+          mp (fn [eqn pf] (let [[_ a b] (args (tc/infer-type-only st eqn))]
+                            (e/app* (const "Eq.mp" [lvl/zero]) a b eqn pf)))
+          all-of (fn [α q xs pf] (e/app (mp (e/app* (const "CljM.all_idx") α q xs) pf) k))
+          pf (case [(head-name l) (head-name r)]
+               ["List.any" "Bool.false"] (let [[α xs p] (args l)
+                                               e1 (e/app* (const "CljM.any_false") α p xs)
+                                               ;; e1 : (List.any xs p = false) = (List.all xs q = true)
+                                               all-q (second (args (nth (args (tc/infer-type-only st e1)) 2)))]
+                                           (all-of α (last (args all-q)) xs (mp e1 (e/fvar h))))
+               ["List.all" "Bool.true"] (let [[α xs p] (args l)] (all-of α p xs (e/fvar h)))
+               nil)]
+      (when pf [(tc/infer-type-only st pf) pf (second (args l))]))))
+
+(defn- refute-by-index
+  "Close gid from an every? or not-any? fact about a list (a hypothesis `List.all l p = true` or
+   `List.any l p = false`) and an element of l the path reads by index (`CljM.idx l k` in a
+   hypothesis): the fact stated at k, then each case of the element, closed by simp_all. A
+   deactivate step under all-passive? reads an active node no node can be. nil when it does
+   not close."
+  [ps gid & [newest?]]
+  (let [g (goal ps gid)
+        lctx (:lctx g)
+        st (tc/attach-lctx (tc/mk-tc-state (:env ps)) lctx)
+        locals (filter (fn [[_ d]] (= :local (:tag d))) lctx)
+        ;; newest?: only the elements the newest hypothesis (a branch's condition) reads
+        idxs (if newest?
+               (some-> (last (sort-by key locals)) val :type closed-idx)
+               (distinct (mapcat (fn [[_ d]] (closed-idx (:type d))) locals)))]
+    (some (fn [o]
+            (let [[_ l k] (args o)
+                  facts (keep (fn [[id d]] (when-let [[ty pf xs] (index-fact st id (:type d) k)] (when (= xs l) [ty pf])))
+                              locals)]
+              (when (seq facts)
+                (attempt
+                 #(let [ps (reduce (fn [ps [ty pf]] (basic/exact (basic/have-tac ps "hidx" ty) pf))
+                                   (assoc ps :goals [gid]) facts)
+                        ;; only the facts and what the path says of the element: simp_all of the
+                        ;; whole path's context, where this fails, spent the budget
+                        lc (:lctx (tp/current-goal ps))
+                        st (tc/attach-lctx (tc/mk-tc-state (:env ps)) lc)
+                        others (for [[id d] lc
+                                     :when (and (= :local (:tag d))
+                                                (not (contains? (closed-idx (:type d)) o))
+                                                (attempt (fn [] (= (e/sort' lvl/zero) (tc/infer-type-only st (:type d))))))]
+                                 id)
+                        ps (reduce basic/clear ps (reverse others))
+                        ps (basic/cases-eq ps o "hidx")
+                        [ps gs] (spent 'refute-by-index
+                                       (fn [] (let [ps' (a/run-tactic ps '(all_goals (simp_all [clj_model Function.comp])))]
+                                                [ps' (:goals ps')])))]
+                    (when (empty? gs) ps))))))
+          idxs)))
+
 (defn- refute
   "Close gid, whose branch cannot answer, from the conditions on its path."
   [ps gid]
@@ -367,6 +438,7 @@
           ;; common case, and the split that follows carries the conditions anyway
           (when-not *no-split*
             (attempt #(let [[ps gs] (run ps gid '(simp_all [clj_model]))] (when (empty? gs) ps))))
+          (when-not *no-split* (refute-by-index ps gid))
           (do (when *trace* (swap! *trace* conj [ps gid]))
               (fail! "a branch that does not answer, and its conditions do not refute it"))))))
 
@@ -374,10 +446,13 @@
   "ps with gid proved under hypothesis h (a new local `hc`, simplified, then the goal)."
   [ps gid]
   (let [[ps [g]] (run ps gid '(intro hc))
-        r (attempt #(run ps g '(simp [clj_model CljM.truthy_and CljM.truthy_or] at hc)))]
-    (cond (nil? r) (prove ps g)
+        r (attempt #(run ps g '(simp [clj_model CljM.truthy_and CljM.truthy_or] at hc)))
+        ;; a branch whose condition reads an element no element can be (every? or not-any?
+        ;; of its list is known) closes at once, before its term is followed
+        early (fn [ps g] (or (refute-by-index ps g true) (prove ps g)))]
+    (cond (nil? r) (early ps g)
           (empty? (second r)) (first r)
-          :else (prove (first r) (first (second r))))))
+          :else (early (first r) (first (second r))))))
 
 (defn- split
   "gid by lemma `lem` applied to `pre` and one goal per [hyp goal-type] in `branches`, each
@@ -476,6 +551,17 @@
     (if pf
       (by ps gid "CljM.ans_congr" [ty P t t2 pf] [(mk t2)])
       (reduce-to ps gid (mk t2)))))
+
+(defn- every-value?
+  "Is c, an `every-answers?` condition, the truthiness of each element's answer (every?'s
+   value, `CljM.allL_total`) rather than that each answers? That one may be false: rank's
+   all-white of the next state is, where only white-above held before (writ-c7d.156), so it
+   is tried, and split on when it fails, not required."
+  [c]
+  (if (and (= "CljM.truthy" (head-name c)) (= "CljM.V.vbool" (head-name (first (args c)))))
+    (recur (first (args (first (args c)))))
+    (let [q (last (args c))]
+      (and (e/lam? q) (= "CljM.truthy" (head-name (e/lam-body q)))))))
 
 (defn- every-answers?
   "Is c `List.all l q` with q an element's answer or its truthiness: the condition
@@ -625,8 +711,9 @@
   "[:t ps proof] of `c = true` with splits, for a condition `every-answers?` (which must hold)
    or `list-all?` (which is tried: what fails is decided or split as any other); else nil."
   [ps gid c]
-  (cond (every-answers? c) (let [[ps id] (prove-new ps gid (eqb c btrue))] [:t ps (e/mvar id)])
-        (list-all? c) (attempt #(let [[ps id] (prove-new ps gid (eqb c btrue))] [:t ps (e/mvar id)]))))
+  (let [must #(let [[ps id] (prove-new ps gid (eqb c btrue))] [:t ps (e/mvar id)])]
+    (cond (every-answers? c) (if (every-value? c) (attempt must) (must))
+          (list-all? c) (attempt must))))
 
 (defn- prove-cond
   "gid, `P (Bool.rec a b c) = true`. A condition with an `if` of its own inside is split on
@@ -670,7 +757,11 @@
                                              (e/lam "z" (option α) (mk-bind α β (e/bvar 0) f) :default) pf)]
             [(mk (mk-bind α β m2 f))])
         (reduce-to ps gid (mk (mk-bind α β m2 f))))
-      (when-not lemmas (fail! "a bind it cannot compute" {:m m})))))
+      (when-not lemmas
+        ;; an op on an `if` (rank's `(* n (cond …))`): the `if` taken out, the op computed in
+        ;; each branch
+        (or (when-let [x (find-cond m)] (by-app-cond ps gid v t x))
+            (fail! "a bind it cannot compute" {:m m}))))))
 
 (defn- prove-bind
   "gid, `P (Option.bind m f) = true`."

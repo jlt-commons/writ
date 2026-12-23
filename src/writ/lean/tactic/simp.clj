@@ -4046,8 +4046,12 @@
          raw-goal-type (:type goal)
         ;; A proof-free simp step must be definitional equality. Check both
         ;; endpoints before assigning a goal or constructing Eq.mpr transport.
+        ;; The proof's type is inferred without checking the proof (Lean's inferType, as
+        ;; mk-eq-trans does): checking it re-checked every congruence step of the whole
+        ;; rewrite, 3.3M of the 3.6M heartbeats of ewd840-n rank:deactivate's first simp
+        ;; (writ-c7d.156). The kernel checks the proof term with the theorem.
          _ (if-let [h (:proof? result)]
-             (let [[head args] (e/get-app-fn-args (tc/cached-whnf st (tc/infer-type st h)))]
+             (let [[head args] (e/get-app-fn-args (tc/cached-whnf st (tc/infer-type-only st h)))]
                (when-not (and (e/const? head) (= eq-name (e/const-name head))
                               (= 3 (count args))
                               (tc/is-def-eq st raw-goal-type (nth args 1))
@@ -4532,7 +4536,7 @@
         new-type (:expr result)
         [proof-old proof-new]
         (if-let [pf (:proof? result)]
-          (let [pw (tc/cached-whnf st (tc/infer-type st pf))
+          (let [pw (tc/cached-whnf st (tc/infer-type-only st pf))
                 [h a] (e/get-app-fn-args pw)]
             (if (and (e/const? h) (= (e/const-name h) eq-name) (= 3 (count a)))
               [(nth a 1) (nth a 2)]
@@ -4830,7 +4834,7 @@
                       ;; might differ from the raw hypothesis type / simp result.
                    (let [[proof-old proof-new]
                          (if-let [proof (:proof? result)]
-                           (let [pt (tc/infer-type st proof)
+                           (let [pt (tc/infer-type-only st proof)
                                  pw (when pt (tc/cached-whnf st pt))
                                  [h a] (when pw (e/get-app-fn-args pw))]
                              (if (and h (e/const? h)

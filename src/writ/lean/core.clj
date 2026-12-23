@@ -1366,7 +1366,9 @@
        (let [diagnostic (diagnostics/first-instance-diagnostic (:env ps) (:meta-mctx ps) (:goals ps))]
          (throw (ex-info (or (:message diagnostic) (str "Proof incomplete\n" (proof/format-goals ps)))
                          (merge {:ps ps} diagnostic)))))
-     (extract/verify ps)
+     ;; checked once, by the kernel admitting it (Lean's addDecl): extract/verify's strict check
+     ;; of the same term against the same type was all of add-decl's work over again, half of
+     ;; the heartbeats of ewd840-n's rank obligations (writ-c7d.156)
      (let [term (extract/extract ps)
            ci (env/mk-thm cname [] goal-type term)
            result (env/check-constant (:env ps) ci)]
