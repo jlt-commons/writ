@@ -433,7 +433,9 @@
 (defn- termination
   [r opts]
   (cond (= :found (:verdict r)) {:kind :found}
-        (= :open (:verdict r)) (if (:cap r) {:kind :max-states :max (:cap r)} {:kind :open :why (:why r)})
+        (= :open (:verdict r)) (if (:cap r)
+                                 {:kind :max-states :max (:cap r)}
+                                 (cond-> {:kind :open :why (:why r)} (:limit r) (assoc :limit (:limit r))))
         (:bounded r) {:kind :reached-depth-bound :depth (:max-steps opts)}
         :else {:kind :explored-all-reachable-states}))
 
@@ -502,7 +504,8 @@
 
 (defn explore
   "The state graph of spec-ns's spec (see the namespace doc).  opts: :inputs, :constraint
-  (fn [step value vars]), :max-steps, :max-states, :goal (fn [state] true where the search
+  (fn [step value vars]), :max-steps, :max-states, :max-heartbeats (a budget of its own, in
+  place of the law's it runs in, writ.spec.state-search/budget), :goal (fn [state] true where the search
   stops; a state inside a fork carries :par), :depth (the steps a nested spec's run may take)."
   [spec-ns opts]
   (let [{:keys [e m refs]} (machine spec-ns)
@@ -524,6 +527,7 @@
                       :label #(dissoc (label-of %) :with)
                       :max-steps (:max-steps opts)
                       :max-states (:max-states opts)
+                      :max-heartbeats (:max-heartbeats opts)
                       :constraint (when con (fn [s [x vs]] (con s x vs)))
                       :goal (when goal (fn [s [x vs par] _] (goal (cond-> {:step s :value x :vars vs} par (assoc :par par)))))})]
     (assoc (graph-of r (assoc opts :wait? wait? :key skey)
