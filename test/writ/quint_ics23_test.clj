@@ -9,6 +9,7 @@
             [writ.spec-demo.quint-ics23 :as q]
             [writ.spec-demo.quint-ics23-pbt-spec :as pbt]
             [writ.spec-demo.quint-ics23-trees :as t]
+            [writ.spec-demo.quint-ics23-trees-props :as props]
             [writ.spec.nondet :as nd]))
 
 (defn- check [s] (spec/check s {:seed 1 :adequacy false :cache false :more-trials false}))
@@ -138,8 +139,9 @@
   (let [r (check 'writ.spec-demo.quint-ics23-trees-spec)
         mc (:model-check r)]
     (is (not (re-find #"(?m)^law .* fails" (:message r))) (:message r))
-    (testing "every tree Init makes is searched, and the two states before Init"
-      (is (= 11882 (:states mc)))
+    (testing "every tree Init makes is searched, the two states before Init and the 24 leaf
+              sets between its draws"
+      (is (= 11906 (:states mc)))
       (is (= :explored-all-reachable-states (get-in mc [:termination :kind])) (pr-str (:termination mc))))
     (testing "MemInv and NonMemInv hold in every state, as TLC finds"
       (is (= :proved (:verdict (inv r 'mem))))
@@ -157,5 +159,5 @@
       (is (= t (edn/read-string (pr-str t))) "the trace is EDN")
       (is (= {:leafs {3 {:key [3] :value [0]} 4 {:key [4] :value [0]}} :left {1 2, 2 4} :right {1 3}}
              (:tree end)))
-      (is (not (t/tree-proof-inv? end 3 4)))
-      (is (t/tree-proof-inv? end 3 3)))))
+      (is (not (props/tree-proof-inv? (props/view end) 3 4)))
+      (is (props/tree-proof-inv? (props/view end) 3 3)))))

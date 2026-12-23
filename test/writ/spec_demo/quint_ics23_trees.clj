@@ -71,81 +71,11 @@
                      [] (range 1 (inc height)))]
     {:key [key] :value (get-in t [:leafs key :value]) :leaf {:prefix [0]} :path path}))
 
-;; trees' state, once Init has drawn: {:tree t :node-hashes (compute-hashes t)}; leftKey,
-;; rightKey and inputKey are the predicates' arguments.
-
 (defn init-tree
-  "Init's tree and its hashes, from nodes idx valued by vs."
+  "Init's tree and its hashes, from nodes idx valued by vs: the state once Init has drawn,
+  {:tree t :node-hashes (compute-hashes t)}."
   [idx vs]
   (let [t (tree-of idx vs)] {:tree t :node-hashes (compute-hashes t)}))
-
-(defn- leaf-key-set [s] (set (keys (get-in s [:tree :leafs]))))
-
-(defn- proof-of [s k] (leaf->exists-proof (:tree s) (:node-hashes s) k))
-
-(defn tree-proof-inv?
-  "TreeProofInv at leftKey l and rightKey r: their proofs calculate one root."
-  [s l r]
-  (or (not (and (contains? (leaf-key-set s) l) (contains? (leaf-key-set s) r)))
-      (= (q/exists-calculate (proof-of s l)) (q/exists-calculate (proof-of s r)))))
-
-(defn mem-inv?
-  "MemInv at inputKey i."
-  [s i]
-  (or (not (contains? (leaf-key-set s) i))
-      (let [proof (proof-of s i)]
-        (q/verify-membership? (q/exists-calculate proof) proof [i] (:value proof)))))
-
-(defn- non-mem-verified? [root lproof rproof i]
-  (q/verify-non-membership? root {:key [i] :left lproof :right rproof} [i]))
-
-(defn- member-should-falsify?
-  "MemberShouldFalsify."
-  [s i lproof rproof]
-  (and (contains? (leaf-key-set s) i)
-       (not (non-mem-verified? (q/exists-calculate lproof) lproof rproof i))))
-
-(defn- non-member-in-the-middle?
-  "NonMemberInTheMiddle."
-  [s l r i lproof rproof]
-  (and (not (contains? (leaf-key-set s) i))
-       (= (and (every? #(or (<= % l) (>= % r)) (leaf-key-set s)) (< l i) (< i r))
-          (non-mem-verified? (q/exists-calculate lproof) lproof rproof i))))
-
-(defn- non-member-left?
-  "NonMemberLeft."
-  [s r i lproof rproof]
-  (and (q/nil-word? (:key lproof))
-       (= (and (every? #(<= r %) (leaf-key-set s)) (< i r))
-          (non-mem-verified? (q/exists-calculate rproof) lproof rproof i))))
-
-(defn- non-member-right?
-  "NonMemberRight."
-  [s l i lproof rproof]
-  (and (q/nil-word? (:key rproof))
-       (= (and (every? #(<= % l) (leaf-key-set s)) (> i l))
-          (non-mem-verified? (q/exists-calculate lproof) lproof rproof i))))
-
-(defn non-mem-inv?
-  "NonMemInv at leftKey l, rightKey r and inputKey i."
-  [s l r i]
-  (let [proof-or-nil #(if (contains? (leaf-key-set s) %) (proof-of s %) q/nil-proof)
-        lproof (proof-or-nil l)
-        rproof (proof-or-nil r)]
-    (boolean (or (member-should-falsify? s i lproof rproof)
-                 (non-member-in-the-middle? s l r i lproof rproof)
-                 (non-member-left? s r i lproof rproof)
-                 (non-member-right? s l i lproof rproof)
-                 (and (< i r) (not (q/nil-word? (:key lproof))))
-                 (and (> i l) (not (q/nil-word? (:key rproof))))))))
-
-(defn for-keys?
-  "p over every leftKey and rightKey of state s's leaves and inputKey of Byte; true before
-  Init, which has drawn none."
-  [s p]
-  (or (empty? s)
-      (let [ks (set (keys (get-in s [:tree :leafs])))]
-        (every? identity (for [l ks r ks i tree-byte] (p l r i))))))
 
 (defn tree?
   "isTree: t is an ordered binary tree from 1."
