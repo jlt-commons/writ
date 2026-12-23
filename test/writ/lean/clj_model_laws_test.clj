@@ -185,6 +185,18 @@
       (is (= :not-checked (:kernel r)))
       (is (= :script-failed (:reason r))))))
 
+(deftest quot-rounds-toward-zero-as-jolt-does
+  ;; writ-c7d.158: CljM.quot is Int.tdiv; Long/MIN_VALUE by -1 promotes to a BigInt on Jolt
+  (is (= [-3 3 9223372036854775808N] [(quot -7 2) (quot -7 -2) (quot Long/MIN_VALUE -1)]) "Jolt's answers")
+  (doseq [p '[(= (quot -7 2) -3) (= (quot 7 -2) -3) (= (quot -7 -2) 3)
+              (= (quot -9223372036854775808 -1) (inc 9223372036854775807))]]
+    (is (= :checked (:kernel (check 'quot-true p))) (pr-str p)))
+  (testing "traps: floor rounding, a wrapped overflow, a zero divisor, a double"
+    (doseq [p '[(= (quot -7 2) -4) (= (quot 7 -2) -4)
+                (= (quot -9223372036854775808 -1) -9223372036854775808)
+                (= (quot 7 0) 0) (= (quot 7.5 2) 3.0)]]
+      (is (= :not-checked (:kernel (check 'quot-false p))) (pr-str p)))))
+
 (def shared-r
   "A shared value, as the model checker's reachable set is (writ.spec.model-states)."
   [[0 1 2] [3 4]])

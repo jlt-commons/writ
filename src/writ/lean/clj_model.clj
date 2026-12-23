@@ -33,8 +33,8 @@
    BigInt (also through fn arguments, `reduce` and loop locals, whatever initialises them), so
    the model computes them exactly on `Int`; only arithmetic on a primitive local (a `^long`,
    `^int` or `^double` hint, or a `(long x)` coercion) throws or converts, and the translator
-   refuses primitive hints, while `long`, `unchecked-*`, `quot`, `rem` and `mod` are not
-   modelled; a BigInt operand computes exactly, and a result back in long range is a Long
+   refuses primitive hints, while `long` and `unchecked-*` are not modelled (`quot`, `rem`
+   and `mod` are, on integers: exact, a zero divisor or a double no claim); a BigInt operand computes exactly, and a result back in long range is a Long
    again; Jolt reads `1N` as a Long, so the model's
    integers (one `Int`, a BigInt outside long range) are exactly Jolt's; strings count code
    points on Jolt but compare by UTF-16 units, and the model answers only for strings in the
@@ -474,6 +474,11 @@
                                                 (someV (c 'vlong '(Int.emod i j)))
                                                 (someV (c 'vlong '(- (Int.emod (- i) j))))))]}))
     (defm 'CljM.rem '[[a CljM.V] [b CljM.V]] OV (vm 'a OV noneV {'vlong [['i] '(CljM.remL i b)]}))
+    ;; quot on longs rounds toward zero (Int.tdiv), exact: Long/MIN_VALUE by -1 is a BigInt on
+    ;; Jolt, as the model's Int is; a zero divisor throws and a double gives a double (no claim)
+    (defm 'CljM.quotL '[[i Int] [b CljM.V]] OV
+      (vm 'b OV noneV {'vlong [['j] (list 'if '(== j 0) noneV (someV (c 'vlong '(Int.tdiv i j))))]}))
+    (defm 'CljM.quot '[[a CljM.V] [b CljM.V]] OV (vm 'a OV noneV {'vlong [['i] '(CljM.quotL i b)]}))
     (unary-num 'CljM.zeroQ (boolV '(== i 0)) (boolV '(Float.beq f 0.0)))
     (unary-num 'CljM.posQ (boolV '(< 0 i)) (boolV '(< 0.0 f)))
     (unary-num 'CljM.negQ (boolV '(< i 0)) (boolV '(< f 0.0)))

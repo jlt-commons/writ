@@ -225,6 +225,9 @@
     (is (= :model-check (:route p)))
     (is (every? #(str/includes? (str (:law %)) "#model:temporal:progress:") (:obligations p)))
     (is (= :kernel-checked (get-in p [:kernel :status])))
+    (testing "the certificate is the kernel's, not the composition alone (writ-c7d.158: quot is modelled)"
+      (is (some? (get-in p [:kernel :certificate])))
+      (is (nil? (get-in p [:kernel :certificate-not-checked]))))
     (testing "a step of the reachable set that breaks it, as a run replayed"
       (is (= :violated (:verdict bad)))
       (is (= [] (trace/problems (:trace bad))))

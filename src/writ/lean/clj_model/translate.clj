@@ -135,6 +135,7 @@
     'not= {:chain "CljM.eq" :negate true}
     '< {:chain "CljM.lt"} '<= {:chain "CljM.le"} '> {:chain "CljM.gt"} '>= {:chain "CljM.ge"}
     'mod {:fixed {2 "CljM.mod"}} 'rem {:fixed {2 "CljM.rem"}}
+    'quot {:fixed {2 "CljM.quot"}}
     'get {:fixed {2 "CljM.get" 3 "CljM.get3"}}
     'contains? {:fixed {2 "CljM.containsQ"}}
     'assoc {:assoc true} 'dissoc {:dissoc true}
