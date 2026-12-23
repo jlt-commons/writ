@@ -70,3 +70,26 @@
     (is (= (ms/state-key (hash-set :a 1 "b" [2] nil 1.5)) (ms/state-key (set (reverse [:a 1 "b" [2] nil 1.5]))))))
   (testing "a record's extra keys"
     (is (= (ms/state-key (assoc (->Pt 1 2) :z 3 :y 4)) (ms/state-key (assoc (->Pt 1 2) :y 4 :z 3))))))
+
+(deftest a-search-keys-a-shared-collection-once
+  ;; a step that changes one var of a big state shares the rest with the state before it;
+  ;; keying the whole state anew for every successor sorted every set in it again, 20 ms a
+  ;; state of quint's Tendermint (writ-c7d.146)
+  (let [shared (set (for [i (range 50)] {:src i :round (mod i 5)}))
+        a {:msgs shared :step 0}
+        b {:msgs shared :step 1}]
+    (testing "inside a search's scope, a collection met again is keyed by the key it had"
+      (ms/with-state-keys
+        (fn []
+          (let [ka (ms/state-key a) kb (ms/state-key b)]
+            (is (identical? (ms/state-key shared) (ms/state-key shared)))
+            (is (identical? ka (ms/state-key a)))
+            (is (not= ka kb))
+            (is (= ka (ms/state-key {:step 0 :msgs (set (reverse (seq shared)))})) "an equal copy keys alike")))))
+    (testing "and the keys are those outside it, which tell apart what = merges"
+      (let [outside (ms/state-key a)]
+        (ms/with-state-keys
+          (fn []
+            (is (= outside (ms/state-key a)))
+            (is (not= (ms/state-key [1 2]) (ms/state-key '(1 2))))
+            (is (not= (ms/state-key #{[1]}) (ms/state-key #{'(1)})))))))))
