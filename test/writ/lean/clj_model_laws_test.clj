@@ -980,4 +980,4 @@
   (testing "some element true says nothing of the first, and is refused"
     (is (= :not-checked (:kernel (check 'some-first (quote (forall [v (Vec Bool)]
                                                              (=> (and (pos? (count v)) (some true? v))
-                                                                 (not (v 0))))))))))))
+                                                                 (not (v 0)))))))))))
