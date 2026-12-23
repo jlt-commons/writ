@@ -2206,7 +2206,7 @@ a spec namespace rejects those as vacuous. Don't copy them into a spec.
 rm -rf ~/.jolt/aot-cache .jolt   # the AOT cache can serve stale namespaces
 jolt -M:test                      # engine suite, four processes at a time
 jolt -M:test --run writ.behaviour-test   # one namespace, in this process
-WRIT_TEST_PART=0/3 jolt -M:test   # part 0 of 3, as CI splits the suite
+WRIT_TEST_PART=0/7 jolt -M:test   # part 0 of 7, as CI splits the suite
 cd examples && jolt -M:test       # the example programs and their specs
 ```
 

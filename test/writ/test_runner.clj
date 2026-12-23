@@ -33,51 +33,78 @@
     writ.behaviour-env-test 2, writ.behaviour-invariant-test 2, writ.ewd840-every-n-test 3})
 
 (def ^:private seconds
-  "A namespace's time on a CI runner, four tasks at a time, in seconds on the slowest CPU
-  GitHub gives one (an AMD EPYC 7763; the others take 0.5 to 0.8 of it), for the slow ones;
-  the rest take about a minute.
-  Only used to balance WRIT_TEST_PART's parts."
-  '{writ.lean.clj-model-laws-test 4420, writ.behaviour-invariant-test 2550,
-    writ.behaviour-env-test 1940, writ.ewd840-every-n-test 1940, writ.open-records-test 1460,
-    writ.synthesis-test 1400, writ.invariant-kernel-test 1370, writ.liveness-test 1270,
-    writ.lean.clj-model-rec-test 1180, writ.event-vars-test 1040, writ.action-vars-test 1000,
-    writ.lean.clj-model-seq-conj-test 990, writ.quint-temporal-test 910,
-    writ.vacuous-obligation-test 810, writ.quint-sweep-test 780, writ.quint-conformance-test 750,
-    writ.model-check-test 730, writ.order-test 660, writ.lean.clj-model-literal-maps-test 620,
-    writ.action-props-test 610, writ.lean.clj-model-values-test 590,
-    writ.lean.clj-model-records-test 580, writ.families-test 560, writ.bundle-laws-test 560,
-    writ.action-live-test 550, writ.quint-action-props-test 540, writ.quint-lock-kernel-test 530,
-    writ.behaviour-routing-test 520, writ.private-vars-test 500, writ.lean.clj-model-lists-test 470,
-    writ.prove-closed-records-test 450, writ.lean.clj-model-maps-test 450,
-    writ.behaviour-concurrency-test 430, writ.lean.clj-model-arities-test 410,
-    writ.event-basis-test 410, writ.behaviour-temporal-test 410, writ.lean.action-live-test 390,
-    writ.lean.clj-model-proof-test 390, writ.kernel.soundness-test 380, writ.agent-vars-test 370,
-    writ.behaviour-loops-test 350, writ.lean.clj-model-contract-test 350,
-    writ.lean.ensure-session-test 340, writ.lean.clj-model-sources-test 330,
-    writ.behaviour-interface-test 330, writ.lean.clj-model-seq-strings-test 330,
-    writ.lean.clj-model-split-test 320, writ.lean.clj-model-state-test 320,
-    writ.lean.clj-model-test 320, writ.lean.action-test 320, writ.lean.clj-model-finite-test 300,
-    writ.spec-test 290, writ.starved-test 290, writ.ground-check-test 240,
-    writ.quint-games-test 660, writ.quint-contracts-test 150, writ.quint-cosmos-test 50, writ.quint-ics20-test 120, writ.quint-ics23-test 90, writ.run-test 200, writ.termination-test 200, writ.proof-test 180,
-    writ.prove-test 150, writ.behaviour-data-chain-test 150, writ.compose-test 140, writ.lean.clj-model-init-forms-test 650,
-    writ.lean.clj-model-comprehension-test 250,
-    writ.lean.clj-model-throws-test 140, writ.loop-test 130, writ.vars-guards-walks-test 130,
-    writ.symbolic-test 130, writ.graph-test 110, writ.recorded-replay-test 110,
-    writ.lean.clj-core-conformance-test 100, writ.lean.clj-model-colls-test 100})
-
-(def ^:private shard-seconds
-  "A shard's time, as `seconds` gives a namespace's, where a namespace's shards are uneven."
-  {"writ.behaviour-invariant-test:1/2" 1690, "writ.ewd840-every-n-test:1/3" 1460,
-    "writ.behaviour-env-test:0/2" 1340, "writ.lean.clj-model-laws-test:0/4" 1180,
-    "writ.lean.clj-model-laws-test:1/4" 1130, "writ.lean.clj-model-rec-test:0/2" 1090,
-    "writ.lean.clj-model-laws-test:3/4" 1090, "writ.lean.clj-model-laws-test:2/4" 1020,
-    "writ.behaviour-invariant-test:0/2" 860, "writ.behaviour-env-test:1/2" 600,
-    "writ.ewd840-every-n-test:0/3" 420, "writ.spec-test:0/2" 160, "writ.spec-test:1/2" 130,
-    "writ.starved-test:3/4" 100, "writ.proof-test:0/2" 90, "writ.lean.clj-model-rec-test:1/2" 90,
-    "writ.proof-test:1/2" 90, "writ.starved-test:0/4" 80, "writ.prove-test:2/3" 70,
-    "writ.graph-test:0/2" 70, "writ.ewd840-every-n-test:2/3" 60, "writ.starved-test:2/4" 60,
-    "writ.prove-test:1/3" 60, "writ.starved-test:1/4" 50, "writ.graph-test:1/2" 40,
-    "writ.prove-test:0/3" 20})
+  "Each task's time on a CI runner, four tasks at a time, in seconds on the slowest CPU GitHub
+  gives one (an AMD EPYC 7763; the others take 0.45 to 0.75 of it), keyed by the task as
+  --run takes it: \"ns\", or \"ns:i/n\" for each shard of a namespace in `shards`. Every task
+  that runs on its own has one (writ.test-runner-test checks); the quick Lean namespaces that
+  share a process are costed by `task-seconds`. Measured from CI's resource report (each
+  task's wall time over its runner's CPU factor). Only used to balance WRIT_TEST_PART's
+  parts; the runner prints measured against estimated time so stale ones show."
+  {"writ.behaviour-invariant-test:1/2" 1700, "writ.invariant-kernel-test" 1590,
+    "writ.open-records-test" 1550, "writ.liveness-test" 1430, "writ.synthesis-test" 1390,
+    "writ.behaviour-env-test:1/2" 1330, "writ.lean.clj-model-laws-test:0/4" 1320,
+    "writ.lean.clj-model-rec-test:0/2" 1270, "writ.action-vars-test" 1230,
+    "writ.lean.clj-model-laws-test:3/4" 1200, "writ.event-vars-test" 1150,
+    "writ.lean.clj-model-seq-conj-test" 1080, "writ.quint-temporal-test" 1050,
+    "writ.ewd840-every-n-test:2/3" 1040, "writ.vacuous-obligation-test" 1030,
+    "writ.quint-sweep-test" 1030, "writ.lean.clj-model-laws-test:2/4" 1020,
+    "writ.quint-conformance-test" 1010, "writ.model-check-test" 920,
+    "writ.behaviour-invariant-test:0/2" 830, "writ.lean.clj-model-laws-test:1/4" 830,
+    "writ.lean.clj-model-literal-maps-test" 780, "writ.quint-games-test" 730,
+    "writ.behaviour-env-test:0/2" 720, "writ.bundle-laws-test" 670, "writ.action-props-test" 660,
+    "writ.order-test" 650, "writ.quint-lock-kernel-test" 640, "writ.action-live-test" 630,
+    "writ.ewd840-every-n-test:1/3" 630, "writ.lean.clj-model-values-test" 620,
+    "writ.families-test" 600, "writ.lean.clj-model-init-forms-test" 590,
+    "writ.lean.clj-model-records-test" 560, "writ.quint-action-props-test" 520,
+    "writ.behaviour-routing-test" 520, "writ.lean.clj-model-maps-test" 510,
+    "writ.event-basis-test" 500, "writ.private-vars-test" 480, "writ.lean.clj-model-lists-test" 480,
+    "writ.lean.clj-model-arities-test" 460, "writ.prove-closed-records-test" 460,
+    "writ.behaviour-concurrency-test" 430, "writ.lean.clj-model-proof-test" 420,
+    "writ.agent-vars-test" 420, "writ.kernel.soundness-test" 420,
+    "writ.behaviour-temporal-test" 420, "writ.lean.action-live-test" 390,
+    "writ.behaviour-loops-test" 390, "writ.lean.clj-model-seq-strings-test" 380,
+    "writ.behaviour-interface-test" 370, "writ.lean.ensure-session-test" 370,
+    "writ.lean.clj-model-contract-test" 350, "writ.lean.clj-model-state-test" 350,
+    "writ.lean.clj-model-test" 350, "writ.lean.action-test" 330,
+    "writ.lean.clj-model-finite-test" 330, "writ.quint-ics20-test" 330,
+    "writ.ewd840-every-n-test:0/3" 320, "writ.lean.clj-model-split-test" 320,
+    "writ.lean.clj-model-sources-test" 320, "writ.ground-check-test" 250,
+    "writ.quint-contracts-test" 240, "writ.run-test" 210, "writ.termination-test" 210,
+    "writ.behaviour-data-chain-test" 180, "writ.spec-test:0/2" 170, "writ.quint-ics23-test" 170,
+    "writ.spec-test:1/2" 160, "writ.lean.clj-model-comprehension-test" 150,
+    "writ.quint-cosmos-test" 150, "writ.lean.clj-model-throws-test" 150, "writ.loop-test" 140,
+    "writ.compose-test" 140, "writ.starved-test:3/4" 120, "writ.recorded-replay-test" 120,
+    "writ.vars-guards-walks-test" 120, "writ.symbolic-test" 120, "writ.proof-test:0/2" 120,
+    "writ.prove-test:2/3" 120, "writ.lean.clj-core-conformance-test" 110, "writ.proof-test:1/2" 100,
+    "writ.lean.clj-model-colls-test" 100, "writ.bundle-test" 90, "writ.bundle-trust-test" 90,
+    "writ.bench-test" 90, "writ.bundle-generated-test" 80, "writ.lean.clj-model-rec-test:1/2" 80,
+    "writ.graph-test:0/2" 80, "writ.starved-test:0/4" 70, "writ.prove-test:1/3" 70,
+    "writ.behaviour-step-laws-test" 60, "writ.step-callers-test" 60, "writ.starved-test:2/4" 60,
+    "writ.trusted-base-test" 60, "writ.starved-test:1/4" 60, "writ.speed-test" 50,
+    "writ.draws-test" 50, "writ.prove-kind-test" 50, "writ.graph-test:1/2" 40,
+    "writ.evidence-test" 40, "writ.flow-test" 40, "writ.quint-fixtures-test" 40,
+    "writ.assume-test" 40, "writ.behaviour-vars-test" 30, "writ.total-test" 30,
+    "writ.arities-test" 30, "writ.step-map-test" 30, "writ.domain-test" 30, "writ.rejects-test" 30,
+    "writ.witness-draws-test" 30, "writ.ensures-test" 30, "writ.prove-test:0/3" 30,
+    "writ.throws-test" 30, "writ.entity-test" 20, "writ.unbounded-draws-test" 20,
+    "writ.measure-test" 20, "writ.readable-paths-test" 20, "writ.reuse-test" 20,
+    "writ.assumption-profile-test" 20, "writ.record-test" 20, "writ.mutual-test" 20,
+    "writ.behaviour-test" 20, "writ.behaviour-chain-test" 20, "writ.frame-test" 20,
+    "writ.records-test" 20, "writ.contract-replay-test" 20, "writ.values-test" 10,
+    "writ.actors-test" 10, "writ.shell-test" 10, "writ.effects-test" 10,
+    "writ.behaviour-outcomes-test" 10, "writ.solve-test" 10, "writ.multimethods-test" 10,
+    "writ.lean-test" 10, "writ.retired-forms-test" 10, "writ.outcomes-test" 10,
+    "writ.quint-effects-conformance-test" 10, "writ.steps-test" 10, "writ.exact-state-keys-test" 10,
+    "writ.recorded-test" 10, "writ.recorded-values-test" 10, "writ.behaviour-plan-test" 10,
+    "writ.prove-nan-test" 10, "writ.model-search-test" 10, "writ.arms-test" 10,
+    "writ.fakes-test" 10, "writ.literal-test" 10, "writ.brand-test" 10, "writ.fit-counts-test" 10,
+    "writ.type-graph-steps-test" 10, "writ.instrument-wrap-test" 10, "writ.split-test" 10,
+    "writ.spec-of-test" 10, "writ.vet-test" 10, "writ.elicit-test" 10, "writ.gaps-test" 10,
+    "writ.symbolic-finite-test" 10, "writ.prove-action-laws-test" 10, "writ.suite-test" 10,
+    "writ.prove-ranges-test" 10, "writ.law-budget-test" 10, "writ.prove-finite-sets-test" 10,
+    "writ.book-test" 10, "writ.check-test" 10, "writ.nondet-test" 10, "writ.trace-test" 10,
+    "writ.state-search-test" 10, "writ.pattern-test" 10, "writ.migrate-behaviour-test" 10,
+    "writ.quint-itf-conformance-test" 10, "writ.lower-test" 10, "writ.test-runner-test" 10})
 
 (def ^:private lean-ns?
   "A namespace that admits Lean's Init (writ.kernel.init-env), half a minute or more of work a
@@ -87,7 +114,7 @@
 (def ^:private together
   "Namespaces run in one process: the quick ones that admit Init, in four groups, so no one
   group runs long enough to hold up its part."
-  (let [quick (filterv #(and (lean-ns? %) (not (seconds %)) (not (shards %))) test-namespaces)
+  (let [quick (filterv #(and (lean-ns? %) (not (contains? seconds (str %))) (not (shards %))) test-namespaces)
         size (quot (+ (count quick) 3) 4)]
     (filterv seq (mapv vec (partition-all (max 1 size) quick)))))
 
@@ -118,12 +145,28 @@
     total))
 
 (defn- task-seconds
-  "A task's expected seconds on CI: a group pays for Init once, then a few seconds a namespace."
+  "A task's expected seconds on CI: a group pays for Init once, then about 18 seconds a
+  namespace (CI measured 380 to 950 for groups of 29)."
   [[t & more]]
   (if (seq more)
-    (+ 90 (* 5 (inc (count more))))
-    (or (get shard-seconds t)
-        (let [[nm _ n] (parse-task t)] (quot (get seconds nm 60) n)))))
+    (+ 90 (* 18 (inc (count more))))
+    (get seconds t 60)))
+
+(defn- drift
+  "How far measured times, [[task seconds] ...], sit from their estimates: :ratio, the median
+  of measured over estimated for tasks estimated at two minutes or more (this runner's speed
+  against an EPYC 7763), and :stale, [task measured estimated] for each task more than its
+  scaled estimate (and two minutes) away from it, worst first."
+  [measured estimate]
+  (let [rs (sort (for [[t m] measured :let [e (estimate t)] :when (>= e 120)] (/ m (double e))))
+        ratio (if (seq rs) (nth rs (quot (count rs) 2)) 1.0)]
+    {:ratio ratio
+     :stale (->> (for [[t m] measured
+                       :let [e (estimate t) off (abs (- m (* ratio e)))]
+                       :when (> off (max 120 (* ratio e)))]
+                   [t m e])
+                 (sort-by (fn [[_ m e]] (- (abs (- m (* ratio e))))))
+                 vec)}))
 
 (defn- part-of
   "Part i of n of tasks (spec \"i/n\"), longest first onto the least loaded part, so the
@@ -146,17 +189,38 @@
   [env]
   (merge {"JOLT_STACK_LIMIT" "1g"} env))
 
+(defn- spread-tasks
+  "Every task run-spread runs, each a vector of --run arguments: the groups in `together`,
+  then each other namespace, or each of its shards."
+  []
+  (let [grouped (set (apply concat together))]
+    (into (mapv #(mapv str %) together)
+          (for [nm (sort-by #(- (get shards % 1)) (remove grouped test-namespaces))
+                :let [n (get shards nm 1)]
+                i (range n)]
+            [(if (= 1 n) (str nm) (str nm ":" i "/" n))]))))
+
+(defn- print-drift
+  "Measured against estimated time for this run's tasks, so a stale `seconds` shows in CI's log."
+  [measured]
+  (let [{:keys [ratio stale]} (drift measured task-seconds)
+        name #(let [s (str/join " " %)] (if (< 60 (count s)) (str (subs s 0 57) "...") s))]
+    (println (format "\nTask time: %ds measured, %ds estimated for an EPYC 7763; this runner at %.2f of it."
+                     (long (reduce + (map second measured))) (long (reduce + (map (comp task-seconds first) measured)))
+                     ratio))
+    (if (seq stale)
+      (do (println "Off their estimate (update `seconds` in test/writ/test_runner.clj):")
+          (doseq [[t m e] stale]
+            (println (format "  %-60s %5ds measured, %5ds expected (%ds on an EPYC 7763)"
+                             (name t) (long m) (long (* ratio e)) (long (/ m ratio))))))
+      (println "Every task within its estimate."))))
+
 (defn- run-spread
   "Each task in a jolt process of its own, jobs at a time, the slow ones
   first; a task's output is printed whole when it fails."
   [jobs]
-  (let [grouped (set (apply concat together))
-        tasks (into (mapv #(mapv str %) together)
-                    (for [nm (sort-by #(- (get shards % 1)) (remove grouped test-namespaces))
-                          :let [n (get shards nm 1)]
-                          i (range n)]
-                      [(if (= 1 n) (str nm) (str nm ":" i "/" n))]))
-        tasks (part-of tasks (System/getenv "WRIT_TEST_PART"))
+  (let [tasks (part-of (spread-tasks) (System/getenv "WRIT_TEST_PART"))
+        times (atom [])
         next-i (atom -1)
         lock (Object.)
         results (atom [])
@@ -171,6 +235,7 @@
                            line (last (filter #(str/starts-with? % "WRIT-RESULT ") (str/split-lines (str out))))
                            c (when line (read-string (subs line (count "WRIT-RESULT "))))
                            ok? (and c (zero? exit) (zero? (+ (:fail c) (:error c))))]
+                       (swap! times conj [task (quot (- (System/currentTimeMillis) t0) 1000)])
                        (locking lock
                          (println (format "%-28s %4ds  %s" (str/join " " task) (quot (- (System/currentTimeMillis) t0) 1000)
                                           (if c (str (:test c) " tests, " (:fail c) " failures, " (:error c) " errors")
@@ -182,6 +247,7 @@
     (let [total (apply merge-with + {:test 0 :pass 0 :fail 0 :error 0} @results)]
       (println (str "\nRan " (:test total) " tests. " (:pass total) " assertions passed, "
                     (:fail total) " failures, " (:error total) " errors."))
+      (print-drift @times)
       total)))
 
 (defn -main [& args]
