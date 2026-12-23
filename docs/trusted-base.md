@@ -1454,7 +1454,13 @@ entry, and `:require` is judged on writ's status alone. What a
   from a start without one is not met again, and the search runs to its
   bound (open, not a verdict). `model-search/state-key` keys a number by
   its class and printed form, so -0.0 is not 0.0, and a list apart from
-  another seq.
+  another seq. Inside `model-search/explore` (`with-state-keys`) state-key
+  keeps the key of each collection it has keyed, by identity: a step that
+  changes one var shares the rest of the state with the state before, and
+  keying each successor anew sorted every set in it again, 20 ms a state of
+  quint's Tendermint (writ-c7d.146). The key returned is the one state-key
+  computed for that very collection, so no two states are keyed alike that
+  were not before.
   The liveness graphs (`liveness/state-graph`, `model-graph`, and the
   lasso search over a model check's graph, `action-live-model`) take a
   state's value as its node, looked up by =: a graph where two states the

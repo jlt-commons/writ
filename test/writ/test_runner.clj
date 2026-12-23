@@ -57,6 +57,7 @@
     "writ.families-test" 600, "writ.lean.clj-model-init-forms-test" 590,
     "writ.lean.clj-model-records-test" 560, "writ.quint-action-props-test" 520,
     "writ.behaviour-routing-test" 520, "writ.lean.clj-model-maps-test" 510, "writ.quint-lightclient-test" 410,
+    "writ.quint-tendermint-test" 410,
     "writ.event-basis-test" 500, "writ.private-vars-test" 480, "writ.lean.clj-model-lists-test" 480,
     "writ.lean.clj-model-arities-test" 460, "writ.prove-closed-records-test" 460,
     "writ.behaviour-concurrency-test" 430, "writ.lean.clj-model-proof-test" 420,

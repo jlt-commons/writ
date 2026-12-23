@@ -17,7 +17,7 @@
   - the evidence draws of UponQuorumOfPrevotesAny, UponQuorumOfPrecommitsAny and
     OnRoundCatchup are the whole of the round's messages, which maximise the senders their
     guards count; the draws go only to the evidence.
-  Unbounded, the search is out of reach (writ-c7d.150); the TLA+ original's directory
+  Unbounded, the search is out of reach (writ-c7d.151); the TLA+ original's directory
   records Apalache proving Agreement for MC_n4_f1 by its inductive invariant TypedInv."
   (:require [writ.spec :refer [spec graph on invariant model-check]]
             [writ.spec-demo.quint-tendermint :as t]))
