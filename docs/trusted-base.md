@@ -1764,6 +1764,41 @@ entry, and `:require` is judged on writ's status alone. What a
   checks the answers against a full walk, and that one declaration in two
   environments, where a name it uses is a theorem in one and an axiom in the
   other, gets each environment's axioms in either order.
+- writ-c7d.157: the proof cache's `writ-version` (`writ.spec.prove`, pinned)
+  was a hand list of 46 sources read once per process, so a cached verdict,
+  a `:kernel-checked` status among them, outlived an edit in a running REPL
+  and any upgrade that changed a file the list left out (the kernel,
+  `src/writ/lean/`, the behaviour and action modules and more). It is now
+  read on each check from every `.clj`, `.cljc` and data file under `writ/`
+  on each classpath root writ is loaded from (found from
+  `writ/spec/prove.clj` and `writ/kernel/init.ndjson.gz`), so the Lean Init
+  data the kernel and the meta layer read is in it too. Each file counts by
+  its name, length, CRC32 and Adler32; the version is the sha256 of that
+  list. A file's checksums are kept by its path, size and mtime, so a check
+  that changed nothing only stats the files (about 10 ms; 110 ms cold). An
+  edit that keeps a file's size and its millisecond mtime is not seen. From
+  a jar the jar file is one entry; from any other resource the version reads
+  the data files and every loaded writ namespace's source whole. A check
+  reads the version once, at its start, and keys what it loads and saves by
+  it. The checksums are a key, not a seal: a bundle's sources are still held
+  by sha256.
+  The meta layer's Init data (`resources/writ/lean/init-attrs.ndjson.gz`,
+  `init-instances.tsv.gz`, `init-matchers.ndjson.gz`) is pinned now beside
+  the kernel's: the version names them, and a change to them is a change to
+  what a cached kernel verdict was reached with, though the kernel still
+  checks whatever the meta layer makes of them.
+  With it, every print that becomes a key, a name or a file goes through
+  `writ.hash/pr-full`, which ignores `*print-length*` and `*print-level*`.
+  A REPL usually sets them, and a truncated print made two values one: the
+  proof cache's law keys (so a proof found with one lemma list could be
+  taken for another), the version itself, a bundle's content id and
+  canonical text (`writ.canonical`), the names of the data types, codecs and
+  literals the Clojure model declares (`writ.lean.clj-model.boundary`,
+  `.literal`, whose sha256 names a declaration), obligation names
+  (`writ.spec.model-states`), and the bundle, record, kernel evidence,
+  trials cache and recorded traces written to disk (`writ.spec.check`,
+  `.trials`, `.recorded`, `writ.run`). Outside a REPL nothing prints
+  differently.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init

@@ -29,6 +29,7 @@
                                                    stop (default 600000)"
   (:refer-clojure :exclude [compare])
   (:require [clojure.string :as str]
+            [writ.hash :as hash]
             [jolt.fs :as fs]
             [writ.spec :as spec]
             [writ.spec.instrument :as instrument]))
@@ -418,6 +419,6 @@
     (when-let [f (:baseline flags)]
       (println (str "\nagainst " f ":\n" (show-compare (compare (read-string (slurp f)) rows)))))
     (when-let [f (:save flags)]
-      (spit f (pr-str (mapv #(dissoc % :attempts) rows)))
+      (spit f (hash/pr-full (mapv #(dissoc % :attempts) rows)))
       (println (str "\nsaved " (count rows) " rows to " f)))
     (System/exit 0))))

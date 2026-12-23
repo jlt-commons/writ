@@ -19,6 +19,7 @@
   patterns.  Nothing in writ needs this namespace: a program that routes
   its own graph is checked as it is."
   (:require [clojure.edn :as edn]
+            [writ.hash :as hash]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-run :as brun]
             [writ.spec.env-run :as env-run]
@@ -305,4 +306,4 @@
       (binding [*record* #(swap! log conj %)] (thunk))
       (finally
         (let [old (try (edn/read-string (slurp path)) (catch Throwable _ []))]
-          (spit path (pr-str (into (vec old) @log))))))))
+          (spit path (hash/pr-full (into (vec old) @log))))))))
