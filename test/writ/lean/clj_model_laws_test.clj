@@ -969,3 +969,15 @@
   (testing "without the bound the range of a vector past 2147483647 elements is no claim, so it is refused"
     (is (= :not-checked (:kernel (check 'unbounded (quote (forall [v (Vec Bool)]
                                                             (every? (fn [i] (< i (count v))) (range (count v)))))))))))
+
+(deftest not-any?-over-a-vector-reads-its-first-element
+  ;; writ-c7d.90, ewd840-n's rank:finish: (not-any? true? v) is `List.any` over the vector's
+  ;; list, which the script reads at its first element once the list is split
+  (testing "no element true, so the first is not"
+    (is (= :checked (:kernel (check 'none-first (quote (forall [v (Vec Bool)]
+                                                         (=> (and (pos? (count v)) (not-any? true? v))
+                                                             (not (v 0))))))))))
+  (testing "some element true says nothing of the first, and is refused"
+    (is (= :not-checked (:kernel (check 'some-first (quote (forall [v (Vec Bool)]
+                                                             (=> (and (pos? (count v)) (some true? v))
+                                                                 (not (v 0)))))))))))

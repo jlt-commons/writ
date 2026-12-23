@@ -109,3 +109,16 @@
       (when witness
         (let [{:keys [counts]} (s/check-model f (eval src) [witness])]
           (is (= 1 (:throws counts)) "Clojure throws there, and the model makes no claim"))))))
+
+(deftest an-unfolding-past-its-heartbeats-is-given-up-and-charged
+  ;; writ-c7d.90: unfold-op on CljM.eqF of two ewd840-n states (its fuel their sizes, not a
+  ;; numeral) reduced the fuel's arithmetic until the law's whole budget was gone
+  (let [capped #'writ.lean.clj-model.total/capped
+        spin (fn [] (loop [] (config/check-system!) (recur)))
+        hb (config/heartbeats-left 100000)]
+    (config/with-limits hb nil
+      (is (nil? (capped 1000 spin)) "past its own heartbeats it answers nil")
+      (is (= :ok (capped 1000 (constantly :ok)))))
+    (is (<= 1000 (config/heartbeats-spent hb 100000) 1002) "what it spent is charged")
+    (testing "the budget itself running out is thrown on"
+      (is (thrown? Exception (config/with-limits (config/heartbeats-left 500) nil (capped 1000 spin)))))))

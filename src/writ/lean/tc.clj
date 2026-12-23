@@ -123,6 +123,10 @@
     (:type decl)
     (tc-error! "Unknown free variable" {:id (e/fvar-id x)})))
 
+(def ^:dynamic ^:private *infer-only*
+  "Bound true by `infer-type-only`: applications and let values are not checked."
+  false)
+
 (defn- infer-type-core [st x]
   (case (e/tag x)
     :bvar (tc-error! "Loose bound variable in infer-type" {:expr x})
@@ -135,11 +139,12 @@
                           {:name (e/const-name x) :expected (count (:level-params ci)) :actual (count levels)}))
              (e/instantiate-level-params (:type ci) (zipmap (:level-params ci) levels)))
     :app (let [fn-type (cached-whnf st (infer-type st (e/app-fn x)))
-               [_ dom-type body _] (ensure-pi st fn-type)
-               arg-type (infer-type st (e/app-arg x))]
-           (when-not (is-def-eq st arg-type dom-type)
-             (tc-error! "Type mismatch in application"
-                        {:expected dom-type :actual arg-type :fn (e/app-fn x) :arg (e/app-arg x)}))
+               [_ dom-type body _] (ensure-pi st fn-type)]
+           (when-not *infer-only*
+             (let [arg-type (infer-type st (e/app-arg x))]
+               (when-not (is-def-eq st arg-type dom-type)
+                 (tc-error! "Type mismatch in application"
+                            {:expected dom-type :actual arg-type :fn (e/app-fn x) :arg (e/app-arg x)}))))
            (e/instantiate1 body (e/app-arg x)))
     :lam (let [dom-type (e/lam-type x)
                _ (ensure-sort st (infer-type st dom-type))
@@ -153,10 +158,11 @@
                   st' (update st :lctx red/lctx-add-local fv-id (e/forall-name x) dom-type)
                   cod-level (e/sort-level (ensure-sort st' (infer-type st' (e/instantiate1 (e/forall-body x) (e/fvar fv-id)))))]
               (e/sort' (lvl/imax dom-level cod-level)))
-    :let (let [val-type (infer-type st (e/let-value x))
-               _ (ensure-sort st (infer-type st (e/let-type x)))
-               _ (when-not (is-def-eq st val-type (e/let-type x))
-                   (tc-error! "Let value type mismatch" {:expected (e/let-type x) :actual val-type}))
+    :let (let [_ (when-not *infer-only*
+                   (let [val-type (infer-type st (e/let-value x))]
+                     (ensure-sort st (infer-type st (e/let-type x)))
+                     (when-not (is-def-eq st val-type (e/let-type x))
+                       (tc-error! "Let value type mismatch" {:expected (e/let-type x) :actual val-type}))))
                fv-id (fresh-id! st)
                st' (update st :lctx red/lctx-add-let fv-id (e/let-name x) (e/let-type x) (e/let-value x))
                body-type (infer-type st' (e/instantiate1 (e/let-body x) (e/fvar fv-id)))]
@@ -200,8 +206,19 @@
     (or (e/has-fvar-flag x) (e/has-mvar? x)) (infer-type-core st x)
     :else (or (get @(:infer-cache st) x)
               (let [t (infer-type-core st x)]
-                (swap! (:infer-cache st) assoc x t)
+                ;; a type inferred without the checks is not cached for checking inference
+                (when-not *infer-only* (swap! (:infer-cache st) assoc x t))
                 t))))
+
+(defn infer-type-only
+  "x's type in st without checking it: Lean's Meta `inferType`, which instantiates a function's
+  type with its arguments and compares none of them with their domains. Checking inference
+  re-checks every subterm of x, and a term under a binder (its free variables) is never cached,
+  so simp inferring the type of a proof it is composing, or a discrimination tree the type of
+  each argument it keys, did work quadratic in the term (writ-c7d.90). What is built from it is
+  checked by the kernel."
+  [st x]
+  (binding [*infer-only* true] (infer-type st x)))
 
 (defn ensure-sort
   "x's whnf, which must be a sort."
