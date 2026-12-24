@@ -397,7 +397,7 @@
   (when (= "OfNat.ofNat" (head-name x))
     (let [a (second (args x))] (when (e/lit-nat? a) (e/lit-nat-val a)))))
 
-(declare ^:dynamic *trace*)
+(declare ^:dynamic *trace* nat-val)
 
 (defn- fail! [msg & [data]]
   (when *trace* (swap! *trace* conj [:fail msg]))
@@ -811,13 +811,17 @@
 
 (defn- heads-of
   "The list parameters l (locals) whose first element x reads, `List.head? l` or
-   `List.head? (List.map f l)`, outside any binder."
+   `CljM.idx l 0`, of l or of `List.map f l`, outside any binder."
   [x]
-  (letfn [(go [x acc]
+  (letfn [(list-of [l] (let [l (if (= "List.map" (head-name l)) (last (args l)) l)]
+                         (when (e/fvar? l) (e/fvar-id l))))
+          (go [x acc]
             (cond (and (= "List.head?" (head-name x)) (not (e/has-loose-bvars? x)))
-                  (let [l (last (args x))
-                        l (if (= "List.map" (head-name l)) (last (args l)) l)]
-                    (if (e/fvar? l) (conj acc (e/fvar-id l)) acc))
+                  (if-let [l (list-of (last (args x)))] (conj acc l) acc)
+                  ;; the element at 0 as `CljM.eqF_chain_set` reads it
+                  (and (= "CljM.idx" (head-name x)) (= 3 (count (args x))) (= 0 (nat-val (last (args x))))
+                       (not (e/has-loose-bvars? x)))
+                  (if-let [l (list-of (second (args x)))] (conj acc l) acc)
                   (e/app? x) (go (e/app-arg x) (go (e/app-fn x) acc))
                   :else acc))]
     (go x #{})))
@@ -1365,6 +1369,25 @@
   [x]
   (and (fuel-stepped? x) (e/fvar? (first (take-last 2 (args x))))))
 
+(def ^:private proj-arms
+  "A field read -> the constructors it reads a field of, and which."
+  {"CljM.items" {"CljM.V.vlist" 0 "CljM.V.vlseq" 1 "CljM.V.vvec" 0 "CljM.V.vmap" 0 "CljM.V.vset" 0 "CljM.V.vumap" 0}
+   "CljM.hd" {"CljM.V.vcons" 0 "CljM.V.ventry" 0}
+   "CljM.tl" {"CljM.V.vcons" 1 "CljM.V.ventry" 2}
+   "CljM.ev" {"CljM.V.ventry" 1}})
+
+(defn- proj-reduce
+  "x with a field read of a constructor at its head (`CljM.items (vumap e)` as e, `CljM.hd`,
+   `CljM.tl`, `CljM.ev`; vnil of a constructor without that field), while there is one: one
+   match step each, definitionally equal. eqF's steps read b's entries through these, and a
+   step lemma, or `CljM.eqF_chain_set`, needs the constructor itself."
+  [x]
+  (let [arms (get proj-arms (head-name x))
+        [y] (when arms (args x))]
+    (if (and arms (= 1 (count (args x))) (.startsWith (str (head-name y)) "CljM.V."))
+      (if-let [i (get arms (head-name y))] (recur (nth (args y) i)) vnil)
+      x)))
+
 (def ^:private eqF-steps
   "[mode, a's constructor, b's constructor (nil: any)] -> the lemma that steps an eqF of that
    shape at fuel n + 1, and which of a's and b's fields (in order, :a and :b for the values
@@ -1385,6 +1408,7 @@
    that with the eqF by evaluating both whole comparisons (writ-c7d.155)."
   [ps gid congr m]
   (let [[fuel mode a b] (args m)
+        a (proj-reduce a) b (proj-reduce b)
         md (nat-val mode)
         ha (head-name a) hb (head-name b)
         [lem fields] (or (get eqF-steps [md ha nil]) (get eqF-steps [md nil hb])
@@ -1422,6 +1446,10 @@
         [α _ m f] (if bind? (args t) [bool-ty nil t nil])
         m (beta m)
         [fuel mode a b] (args m)
+        ;; b's entries, read through items/hd/ev, as the constructors they are
+        eqF? (= 4 (count (args m)))
+        a (if eqF? (proj-reduce a) a) b (if eqF? (proj-reduce b) b)
+        m (if eqF? (e/app* (e/get-app-fn m) fuel mode a b) m)
         ;; the goal's term with m replaced: t itself, or its bind
         wrap (fn [x] (if bind? (e/app* (e/get-app-fn t) α β x f) x))
         congr (fn [ps m2 pf]
