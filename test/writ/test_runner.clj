@@ -40,7 +40,7 @@
   share a process are costed by `task-seconds`. Measured from CI's resource report (each
   task's wall time over its runner's CPU factor). Only used to balance WRIT_TEST_PART's
   parts; the runner prints measured against estimated time so stale ones show."
-  {"writ.ewd840-every-n-test:2/3" 1750, "writ.behaviour-invariant-test:1/2" 1700, "writ.invariant-kernel-test" 1590,
+  {"writ.behaviour-invariant-test:1/2" 1700, "writ.ewd840-every-n-test:1/3" 1640, "writ.invariant-kernel-test" 1590,
     "writ.open-records-test" 1550, "writ.liveness-test" 1430, "writ.synthesis-test" 1390,
     "writ.behaviour-env-test:1/2" 1330, "writ.lean.clj-model-laws-test:0/4" 1320,
     "writ.lean.clj-model-rec-test:0/2" 1270, "writ.action-vars-test" 1230,
@@ -53,7 +53,7 @@
     "writ.lean.clj-model-literal-maps-test" 780, "writ.quint-games-test" 730,
     "writ.behaviour-env-test:0/2" 720, "writ.bundle-laws-test" 670, "writ.action-props-test" 660,
     "writ.order-test" 650, "writ.quint-lock-kernel-test" 640, "writ.action-live-test" 630,
-    "writ.ewd840-every-n-test:1/3" 630, "writ.lean.clj-model-values-test" 620,
+    "writ.ewd840-every-n-test:2/3" 670, "writ.lean.clj-model-values-test" 620,
     "writ.families-test" 600, "writ.lean.clj-model-init-forms-test" 590,
     "writ.lean.clj-model-records-test" 560, "writ.quint-action-props-test" 520,
     "writ.behaviour-routing-test" 520, "writ.lean.clj-model-maps-test" 510, "writ.quint-lightclient-test" 410,
@@ -69,7 +69,7 @@
     "writ.lean.clj-model-contract-test" 350, "writ.lean.clj-model-state-test" 350,
     "writ.lean.clj-model-test" 350, "writ.lean.action-test" 330,
     "writ.lean.clj-model-finite-test" 330, "writ.quint-ics20-test" 330,
-    "writ.ewd840-every-n-test:0/3" 320, "writ.lean.clj-model-split-test" 320,
+    "writ.ewd840-every-n-test:0/3" 370, "writ.lean.clj-model-split-test" 320,
     "writ.lean.clj-model-sources-test" 320, "writ.ground-check-test" 250,
     "writ.quint-contracts-test" 240, "writ.run-test" 210, "writ.termination-test" 210,
     "writ.behaviour-data-chain-test" 180, "writ.spec-test:0/2" 170, "writ.quint-ics23-test" 170,
