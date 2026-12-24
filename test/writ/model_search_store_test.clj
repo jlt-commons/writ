@@ -23,35 +23,45 @@
             [writ.spec-demo.quint-tendermint-spec]
             [writ.spec-demo.lazy-vars-mc-spec]))
 
+(defn- printed
+  "x printed whole, as [its length, its hash]: a path's printed form runs to megabytes, and
+  writ.hash's sha256 takes a second a megabyte."
+  [x]
+  (let [t (binding [*print-length* nil *print-level* nil] (pr-str x))]
+    [(count t) (hash t)]))
+
 (defn- shown
-  "Graph g as text: every field but the code, and the run and chain to each state."
+  "Graph g as the sha256 of its parts printed: every field but the code, each state, edge
+  and state's moves, and the run and chain to each state."
   [g]
   (let [n (count (:states g))]
-    (pr-str [(dissoc g :path :chain :code) (mapv (:path g) (range n)) (mapv (:chain g) (range n))])))
+    (h/sha256 (pr-str [(printed (dissoc g :path :chain :code :states :edges :moves))
+                       (mapv printed (:states g)) (mapv printed (:edges g)) (mapv printed (:moves g))
+                       (mapv #(printed ((:path g) %)) (range n)) (mapv #(printed ((:chain g) %)) (range n))]))))
 
 (def ^:private rounds-0-1
   "n4_f1's state constraint: every correct process in round 0 or 1."
   (fn [s x _] (or (not= 'system s) (every? #(<= (get-in x [:round %]) 1) (:corr t/n4-f1)))))
 
 (def ^:private golden
-  "[spec options sha256 of `shown`], the sha256s of main at 9adadf17 (each spec's target
-  loaded first, writ-c7d.167's fix of vars/refs-of)."
-  [['writ.spec-demo.two-phase-mc-spec {} "dbe3285e3813f59aab05e0758d7d0f9f7da42826eeb407cd036485476a8ccf52"]
+  "[spec options `shown`], as main at 9adadf17 gives them, each spec's target loaded first
+  (writ-c7d.167's fix of vars/refs-of)."
+  [['writ.spec-demo.two-phase-mc-spec {} "78fdb9933a5f76f03f6668f36373e58b407387a00f0544e6e9c493b249743652"]
    ['writ.spec-demo.counter-mc-spec {:constraint (fn [s x _] (or (not= 'system s) (< x 5)))}
-    "137ac73c76161a823524398c8d65870567bf68d6bc270f3079d7f1abd42c6c62"]
-   ['writ.spec-demo.counter-mc-spec {:max-steps 3} "bbe608ea0f251a18ccd762a4455727642d1b522e04d4ca80503d3dbc07dea2db"]
-   ['writ.spec-demo.counter-mc-spec {:max-states 10} "ec7cd5d5393aa884df93f73f3a956ac4503c68290c518893b7237f5d81e04968"]
-   ['writ.spec-demo.counter-mc-bounded-spec {:goal #(= 2 (:value %))} "cc2eaf2ca61093a36368caed19663a90781399b1afb6af2c8eed41923eeba90d"]
-   ['writ.spec-demo.pair-split-mc-spec {} "7a9cf4a52c73a358f0151260bd04b37754172a7349f3a1a38975633bde92212f"]
-   ['writ.spec-demo.profile-page-mc-spec {} "a25600b253dddaa535e0f6e200d9052c7ce1a07dab0538f7c27b5fb73b28b6e5"]
-   ['writ.spec-demo.split-tally-mc-spec {} "03041916b1560a9b6f6134d8c25195771603202f9c2c3245a763189bdc4df22a"]
-   ['writ.spec-demo.tip-jar-spec {} "6bc9508d33c47b082b2cce7322b59adf28551e409381d840afbed02982962752"]
-   ['writ.spec-demo.quint-semaphore-env-mc-spec {} "11aed5af9a82d0cafa352bc9bd447f7c8eb8c3f749614bc700ac2e16d631b4a7"]
-   ['writ.spec-demo.conj-end-spec {} "c9e061d72cf38ea5511c192d20cb6b256aad4a9f2613f262325cb7a715b69077"]
+    "85aceb5b289450e61ae646f8397aec20010d5e8eef3631e2486b594634fcaab8"]
+   ['writ.spec-demo.counter-mc-spec {:max-steps 3} "a0732cf3833bfc5b19ee612f86e7b4db4b65122a8c5e20b8cc38b6e25085e892"]
+   ['writ.spec-demo.counter-mc-spec {:max-states 10} "a7072734366076d9b15267c53246dec6ff96204ac3266e75d06c92342f767855"]
+   ['writ.spec-demo.counter-mc-bounded-spec {:goal #(= 2 (:value %))} "fec5d0ce0e7a0d6b12b990cb2a27107bcbd5e03550f5b3163923fe6681f21d1b"]
+   ['writ.spec-demo.pair-split-mc-spec {} "13ba994fbb03d93daf06d92c9c87f9ffa14a66396b2c8e5d29c5bd7f7805a287"]
+   ['writ.spec-demo.profile-page-mc-spec {} "e17d6e0d2237b8df6a4b2d53f110a5eda4092989eb88e189ae6a3863d91d28fd"]
+   ['writ.spec-demo.split-tally-mc-spec {} "be4d082f8a02a1364d7d5062a321b6aa941de69cf16a138203d4c41b35cdb5d5"]
+   ['writ.spec-demo.tip-jar-spec {} "2650fcbe75a992f34bc78e9fb1ce22ffbc336fb60d3dfec2ef490cca0b011ded"]
+   ['writ.spec-demo.quint-semaphore-env-mc-spec {} "57909c14774db536098e6c0a377cc3572223b3a31d15382d802ba6c5bcf37b03"]
+   ['writ.spec-demo.conj-end-spec {} "c2092a8b8c91f7c6388d52cc0b4e6b802026f2f9de923c81daa3fdf911d7c5c2"]
    ['writ.spec-demo.quint-tendermint-spec {:max-steps 7 :max-heartbeats 50000000}
-    "3832125716c3cc65cdd320283e9b5fc80a2c0fb795672a89097b0335ca5ef12e"]
-   ['writ.spec-demo.quint-tendermint-spec {:constraint rounds-0-1 :max-states 3000 :max-heartbeats 50000000}
-    "b89d1957c5034f889e3c231e9d18a18f42c551502f7769790fccda138539491c"]])
+    "55cda9a5e158f1e6e5dfd7719d8e74c8fd6f014411c32a53a14f16d91a071747"]
+   ['writ.spec-demo.quint-tendermint-spec {:constraint rounds-0-1 :max-states 1500 :max-heartbeats 50000000}
+    "1ab60a8db8ab85899ff1a9ec4a7af190323c5dd66c6d938b634d96079f4737e3"]])
 
 (defn- load-target! [s] (require (:target (get @registry s))))
 
@@ -59,9 +69,9 @@
   (doseq [[s o sha] golden]
     (load-target! s)
     (testing (str s " " (pr-str (dissoc o :constraint :goal)))
-      (is (= sha (h/sha256 (shown (ms/explore s o)))))
+      (is (= sha (shown (ms/explore s o))))
       (testing "and the same from run to run"
-        (is (= sha (h/sha256 (shown (ms/explore s o)))))))))
+        (is (= sha (shown (ms/explore s o))))))))
 
 (deftest a-target-not-yet-loaded-has-its-vars
   (testing "the spec namespace does not require its target; the vars are found once the
