@@ -1,0 +1,255 @@
+(ns writ.lean.clj-model.total-terms
+  "The terms `clj_model_total` (writ.lean.clj-model.total) reads and builds: constants, the
+   shapes of its goals' conditions, and the fuel and operands of an `=` it steps. Pure: none
+   reads a proof state."
+  (:require [writ.lean.expr :as e]
+            [writ.lean.level :as lvl]
+            [writ.lean.name :as name]))
+
+(defn- nm [s] (name/from-string s))
+
+(defn const ([s] (e/const' (nm s) [])) ([s ls] (e/const' (nm s) ls)))
+
+(def one (lvl/succ lvl/zero))
+
+(def bool-ty (const "Bool"))
+
+(def btrue (const "Bool.true"))
+
+(def bfalse (const "Bool.false"))
+
+(def V (const "CljM.V"))
+
+(def vnil (const "CljM.V.vnil"))
+
+(defn head-name [x]
+  (let [h (e/get-app-fn x)] (when (e/const? h) (name/->string (e/const-name h)))))
+
+(defn args [x] (vec (e/get-app-args x)))
+
+(defn eqb [a b] (e/app* (const "Eq" [one]) bool-ty a b))
+
+(defn refl [b] (e/app* (const "Eq.refl" [one]) bool-ty b))
+
+(defn option [t] (e/app (const "Option" [lvl/zero]) t))
+
+(defn beta
+  "x with its head applications of lambdas reduced."
+  [x]
+  (let [[h as] (e/get-app-fn-args x)]
+    (if (and (e/lam? h) (seq as))
+      (recur (apply e/app* (e/instantiate1 (e/lam-body h) (first as)) (rest as)))
+      x)))
+
+(defn int-lit [x]
+  (when (= "OfNat.ofNat" (head-name x))
+    (let [a (second (args x))] (when (e/lit-nat? a) (e/lit-nat-val a)))))
+
+(def nat (const "Nat"))
+
+(defn nat-lit
+  "Nat numeral k as elaboration writes it."
+  [k]
+  (e/app* (const "OfNat.ofNat" [lvl/zero]) nat (e/lit-nat k) (e/app (const "instOfNatNat") (e/lit-nat k))))
+
+(defn nat-val
+  "The value of a Nat numeral x, or nil."
+  [x]
+  (cond (e/lit-nat? x) (e/lit-nat-val x)
+        (= "OfNat.ofNat" (head-name x)) (let [a (second (args x))] (when (e/lit-nat? a) (e/lit-nat-val a)))))
+
+(defn nat-lt "`a < b` of Nats." [a b] (e/app* (const "LT.lt" [lvl/zero]) nat (const "instLTNat") a b))
+
+(defn nat-le "`a ≤ b` of Nats." [a b] (e/app* (const "LE.le" [lvl/zero]) nat (const "instLENat") a b))
+
+(defn nat-add "`x + k` of Nats." [x k]
+  (e/app* (const "HAdd.hAdd" [lvl/zero lvl/zero lvl/zero]) nat nat nat
+          (e/app* (const "instHAdd" [lvl/zero]) nat (const "instAddNat")) x k))
+
+(defn len "`List.length ys` of a list of values." [ys] (e/app* (const "List.length" [lvl/zero]) V ys))
+
+(defn fuel-bound
+  "[k sizes]: a numeral k that Nat expression x is at least, reading each `CljM.size v` in it as
+   1 (`CljM.size_pos`) and any other term as 0, and those sizes."
+  [x]
+  (if-let [v (nat-val x)]
+    [v #{}]
+    (let [[p q] (take-last 2 (args x))]
+      (case (head-name x)
+        "HAdd.hAdd" (let [[a sa] (fuel-bound p) [b sb] (fuel-bound q)] [(+ a b) (into sa sb)])
+        "HMul.hMul" (let [[a sa] (fuel-bound p) [b sb] (fuel-bound q)] [(* a b) (into sa sb)])
+        "Nat.succ" (let [[a sa] (fuel-bound (last (args x)))] [(inc a) sa])
+        "CljM.size" (if (e/has-loose-bvars? x) [0 #{}] [1 #{x}])
+        [0 #{}]))))
+
+(defn sizes-in
+  "The closed `CljM.size v` in x, outside any binder."
+  [x]
+  (cond (and (= "CljM.size" (head-name x)) (not (e/has-loose-bvars? x))) #{x}
+        (e/app? x) (into (sizes-in (e/app-fn x)) (sizes-in (e/app-arg x)))
+        :else #{}))
+
+(defn fuel-stepped?
+  "Is fuel x a term plus a numeral, which unfolding an eqF on it reduces at once?"
+  [x]
+  (and (= "HAdd.hAdd" (head-name x)) (some-> (nat-val (last (args x))) pos?)))
+
+(defn own-fuel?
+  "Is fuel x one by-eqF made, its local (CljM.ans_fuel's n) plus a numeral?"
+  [x]
+  (and (fuel-stepped? x) (e/fvar? (first (take-last 2 (args x))))))
+
+(def ^:private proj-arms
+  "A field read -> the constructors it reads a field of, and which."
+  {"CljM.items" {"CljM.V.vlist" 0 "CljM.V.vlseq" 1 "CljM.V.vvec" 0 "CljM.V.vmap" 0 "CljM.V.vset" 0 "CljM.V.vumap" 0}
+   "CljM.hd" {"CljM.V.vcons" 0 "CljM.V.ventry" 0}
+   "CljM.tl" {"CljM.V.vcons" 1 "CljM.V.ventry" 2}
+   "CljM.ev" {"CljM.V.ventry" 1}})
+
+(defn proj-reduce
+  "x with a field read of a constructor at its head (`CljM.items (vumap e)` as e, `CljM.hd`,
+   `CljM.tl`, `CljM.ev`; vnil of a constructor without that field), while there is one: one
+   match step each, definitionally equal. eqF's steps read b's entries through these, and a
+   step lemma, or `CljM.eqF_chain_set`, needs the constructor itself."
+  [x]
+  (let [arms (get proj-arms (head-name x))
+        [y] (when arms (args x))]
+    (if (and arms (= 1 (count (args x))) (.startsWith (str (head-name y)) "CljM.V."))
+      (if-let [i (get arms (head-name y))] (recur (nth (args y) i)) vnil)
+      x)))
+
+(def eqF-steps
+  "[mode, a's constructor, b's constructor (nil: any)] -> the lemma that steps an eqF of that
+   shape at fuel n + 1, and which of a's and b's fields (in order, :a and :b for the values
+   themselves) it takes after n."
+  {[0 "CljM.V.vumap" nil] ["CljM.eqF_umap0" [:a0 :b]]
+   [1 "CljM.V.ventry" nil] ["CljM.eqF_sub_entry" [:a0 :a1 :a2 :b]]
+   [1 "CljM.V.vnil" nil] ["CljM.eqF_sub_nil" [:b]]
+   [2 nil "CljM.V.ventry"] ["CljM.eqF_mem_entry" [:a :b0 :b1 :b2]]
+   [2 nil "CljM.V.vnil"] ["CljM.eqF_mem_nil" [:a]]
+   [0 "CljM.V.vvec" nil] ["CljM.eqF_vec0" [:a0 :b]]
+   [3 "CljM.V.vkw" nil] ["CljM.eqF_kw3" [:a0 :b]]
+   [0 "CljM.V.vlong" nil] ["CljM.eqF_long0" [:a0 :b]]})
+
+(defn toNat-ofNat
+  "x with each `Int.toNat (Int.ofNat k)` outside a binder as k (definitionally equal: an index
+   that went through an Int, as assoc-in's)."
+  [x]
+  (cond (and (= "Int.toNat" (head-name x)) (= 1 (count (args x))) (= "Int.ofNat" (head-name (first (args x)))))
+        (first (args (first (args x))))
+        (e/app? x) (let [f (toNat-ofNat (e/app-fn x)) a (toNat-ofNat (e/app-arg x))]
+                     (if (and (identical? f (e/app-fn x)) (identical? a (e/app-arg x))) x (e/app f a)))
+        :else x))
+
+(defn uncomp
+  "x with each `Function.comp f g a` applied outside a binder as `f (g a)`, and the applications
+   of lambdas that leaves reduced (definitionally equal to x)."
+  [x]
+  (if (e/app? x)
+    (let [[h as] (e/get-app-fn-args x)
+          as (mapv uncomp as)]
+      (cond (and (= "Function.comp" (head-name x)) (>= (count as) 6))
+            (let [[_ _ _ f g a & more] as]
+              (uncomp (apply e/app* (e/app f (e/app g a)) more)))
+            (e/lam? h) (uncomp (beta (apply e/app* h as)))
+            :else (apply e/app* h as)))
+    x))
+
+(defn heads-of
+  "The list parameters l (locals) whose first element x reads, `List.head? l` or
+   `CljM.idx l 0`, of l or of `List.map f l`, outside any binder."
+  [x]
+  (letfn [(list-of [l] (let [l (if (= "List.map" (head-name l)) (last (args l)) l)]
+                         (when (e/fvar? l) (e/fvar-id l))))
+          (go [x acc]
+            (cond (and (= "List.head?" (head-name x)) (not (e/has-loose-bvars? x)))
+                  (if-let [l (list-of (last (args x)))] (conj acc l) acc)
+                  ;; the element at 0 as `CljM.eqF_chain_set` reads it
+                  (and (= "CljM.idx" (head-name x)) (= 3 (count (args x))) (= 0 (nat-val (last (args x))))
+                       (not (e/has-loose-bvars? x)))
+                  (if-let [l (list-of (second (args x)))] (conj acc l) acc)
+                  (e/app? x) (go (e/app-arg x) (go (e/app-fn x) acc))
+                  :else acc))]
+    (go x #{})))
+
+(defn- head-facts
+  "[s b] of each fact in lctx `CljM.kwEqB s x = b` (b true or false), x reading list l's head;
+   s nil for any other Bool fact on it (`CljM.truthy x = b`)."
+  [lctx l]
+  (keep (fn [[_ d]]
+          (let [t (:type d)]
+            (when (and (= :local (:tag d)) (= "Eq" (head-name t))
+                       (#{"Bool.false" "Bool.true"} (head-name (last (args t))))
+                       (contains? (heads-of (second (args t))) l))
+              (let [x (second (args t))]
+                [(when (= "CljM.kwEqB" (head-name x)) (first (args x)))
+                 (= "Bool.true" (head-name (last (args t))))]))))
+        lctx))
+
+(defn head-clash?
+  "Do the facts on list l's head contradict one another, whatever the head is: two literals it
+   equals, a literal it both equals and does not, or two it equals neither of (a choice of two:
+   a colour); or, its head no literal compared, a Bool fact on it to case on?"
+  [lctx l]
+  (let [fs (head-facts lctx l)
+        kw (filter first fs)
+        yes (set (map first (filter second kw)))
+        no (set (map first (remove second kw)))]
+    (if (seq kw)
+      (or (< 1 (count yes)) (some no yes) (and (empty? yes) (< 1 (count no))))
+      (boolean (seq fs)))))
+
+(defn mentions-term? [x t]
+  (or (= x t)
+      (and (e/app? x) (or (mentions-term? (e/app-fn x) t) (mentions-term? (e/app-arg x) t)))
+      (and (e/forall? x) (or (mentions-term? (e/forall-type x) t) (mentions-term? (e/forall-body x) t)))))
+
+(defn- unboxed
+  "c without the `CljM.truthy (CljM.V.vbool _)` around it: a Bool condition boxed as a value."
+  [c]
+  (if (and (= "CljM.truthy" (head-name c)) (= "CljM.V.vbool" (head-name (first (args c)))))
+    (recur (first (args (first (args c)))))
+    c))
+
+(defn every-value?
+  "Is c, an `every-answers?` condition, the truthiness of each element's answer (every?'s
+   value, `CljM.allL_total`) rather than that each answers? That one may be false: rank's
+   all-white of the next state is, where only white-above held before (writ-c7d.156), so it
+   is tried, and split on when it fails, not required."
+  [c]
+  (let [q (last (args (unboxed c)))]
+    (and (e/lam? q) (= "CljM.truthy" (head-name (e/lam-body q))))))
+
+(defn every-answers?
+  "Is c `List.all l q` with q an element's answer or its truthiness: the condition
+   `CljM.allL_split` (every?, writ.lean.clj-model.lists) puts on an element function simp did
+   not settle? Its other branch (`CljM.allLx`) can only be refuted, which takes the proof
+   that c holds, so c is proved, splits and all, rather than split on."
+  [c]
+  (let [c (unboxed c)]
+    (and (= "List.all" (head-name c))
+         (let [q (last (args c))]
+           (and (e/lam? q)
+                (let [b (e/lam-body q)]
+                  (or (= "Option.isSome" (head-name b))
+                      (and (= "CljM.truthy" (head-name b)) (= "Option.getD" (head-name (first (args b))))))))))))
+
+(defn list-all?
+  "Is c (under `truthy (vbool _)`) `List.all l q`: every?, whose false branch is refuted only by
+   the proof that it holds?"
+  [c]
+  (= "List.all" (head-name (unboxed c))))
+
+(defn list-any?
+  "Is c (under `truthy (vbool _)`) the truthiness of some's answer, `truthy (firstTruthy _)`?"
+  [c]
+  (let [c (unboxed c)]
+    (and (= "CljM.truthy" (head-name c)) (= "CljM.firstTruthy" (head-name (first (args c)))))))
+
+(defn no-answer?
+  "Is a branch that cannot answer: `none`, or a bind of it?"
+  [a]
+  (case (head-name a)
+    "Option.none" true
+    "Option.bind" (no-answer? (nth (args a) 2))
+    false))

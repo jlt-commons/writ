@@ -10,6 +10,7 @@
             [writ.lean.config :as config]
             [writ.lean.env :as env]
             [writ.lean.clj-model.boundary :as b]
+            [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.total :as total]
             [writ.lean.clj-model-support :as s :refer [lookup]]))
 
@@ -50,7 +51,18 @@
     (fn [v] (if (and (< (count v) 1000) (pos? (count v)) (every? (fn [i] (or (<= i 0) (v i))) (range (count v))))
               (if (every? (fn [i] ((assoc v 0 true) i)) (range (count v))) true (v (count v)))
               true))
-    [[[true]] [[false true]] [[false true true]]]]])
+    [[[true]] [[false true]] [[false true true]]]]
+   ;; writ-c7d.155: `=` of two maps holding a vector of unknown length, its fuel their sizes:
+   ;; the maps' entries stepped by lemma, the vector with one element set by CljM.eqF_chain_set
+   ['t-state-neq '[v :- (List Bool), n :- Nat]
+    '(fn [v n] (if (and (pos? (count v)) (< (count v) 1000)) (not= {:a v :n n} {:a (assoc v 0 true) :n n}) true))
+    (fn [v n] (if (and (pos? (count v)) (< (count v) 1000)) (not= {:a v :n n} {:a (assoc v 0 true) :n n}) true))
+    [[[true] 0] [[false true] 3]]]
+   ;; some over (range (count v)) that must hold for the law to answer, by the index 0
+   ['t-some-range '[v :- (List Bool)]
+    '(fn [v] (if (and (pos? (count v)) (< (count v) 1000)) (if (some (fn [i] (= i 0)) (range (count v))) true (v (count v))) true))
+    (fn [v] (if (and (pos? (count v)) (< (count v) 1000)) (if (some (fn [i] (= i 0)) (range (count v))) true (v (count v))) true))
+    [[[]] [[true]] [[false true]]]]])
 
 (def ^:private not-conforming
   "[f params source witness]: a step that throws on some input of the declared types, so the
@@ -80,7 +92,16 @@
     '(fn [v] (if (and (< (count v) 1000) (pos? (count v)) (every? (fn [i] (or (<= i 0) (v i))) (range (count v))))
                (if (every? (fn [i] ((assoc v 1 true) i)) (range (count v))) true (v (count v)))
                true))
-    [[false true]]]])
+    [[false true]]]
+   ;; t-state-neq's: a vector of doubles, whose `=` makes no claim on a NaN (Jolt's
+   ;; (= ##NaN ##NaN) is false): no CljM.eqTotV of its elements, so no answer shown
+   ['t-state-neq-double '[v :- (List Float), n :- Nat]
+    '(fn [v n] (if (and (pos? (count v)) (< (count v) 1000)) (not= {:a v :n n} {:a (assoc v 0 1.0) :n n}) true))
+    nil]
+   ;; t-some-range's: no index is 5 in a vector shorter than 6, and then the read past the end throws
+   ['t-some-range-false '[v :- (List Bool)]
+    '(fn [v] (if (and (pos? (count v)) (< (count v) 1000)) (if (some (fn [i] (= i 5)) (range (count v))) true (v (count v))) true))
+    [[true]]]])
 
 (use-fixtures :once
   (fn [f] (s/setup (fn []
@@ -108,11 +129,14 @@
     (env/verifies? (a/env) type value)))
 
 (deftest the-lemmas-are-kernel-theorems
-  (total/install!)
+  ;; the library, as a proof installs it: the list lemmas some of these speak of come first
+  (proof/install-library!)
   (doseq [form total/lemma-forms
-          :let [n (str (second form))]]
-    (is (= :thm (:kind (lookup n))) n)
-    (is (rechecked? n) (str n " kernel-checks on its own"))
+          :let [n (str (second form))
+                def? (= 'writ.lean.core/defn (first form))]]
+    ;; a definition the lemmas state their conditions with (CljM.eqTotV) is no theorem
+    (is (= (if def? :def :thm) (:kind (lookup n))) n)
+    (when-not def? (is (rechecked? n) (str n " kernel-checks on its own")))
     (is (every? #{"propext" "Quot.sound" "Classical.choice"} (a/collect-axioms n))
         (str n " rests on Lean's standard axioms only, no sorry"))))
 

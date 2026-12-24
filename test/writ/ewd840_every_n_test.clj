@@ -138,3 +138,13 @@
     (is (= :checked (:kernel (kernel 'rank-like (law 3)))))
     (is (= :not-checked (:kernel (kernel 'rank-like-nil (law nil)))))
     (is (= :not-checked (:kernel (kernel 'rank-like-zero (law 0)))))))
+
+(deftest a-branch-the-colours-of-node-0-rule-out-is-refuted-and-its-false-twin-is-not
+  ;; writ-c7d.155: node 0's colour is :white or :black, so a branch where it is neither is
+  ;; refuted by the cases of the list and of its head (refute-by-head); with only :white
+  ;; ruled in, a ring whose node 0 is :black reads past the end, and the kernel refuses it
+  (let [law (fn [also] (list 'forall '[c (Vec (Or :white :black))]
+                             (list '=> '(and (pos? (count c)) (<= (count c) 1000))
+                                   (concat ['or '(= :white (nth c 0))] also ['(nth c (count c))]))))]
+    (is (= :checked (:kernel (kernel 'colour-head (law ['(= :black (nth c 0))])))))
+    (is (= :not-checked (:kernel (kernel 'colour-head-false (law [])))))))
