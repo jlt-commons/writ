@@ -1568,7 +1568,11 @@ entry, and `:require` is judged on writ's status alone. What a
   keying each successor anew sorted every set in it again, 20 ms a state of
   quint's Tendermint (writ-c7d.146). The key returned is the one state-key
   computed for that very collection, so no two states are keyed alike that
-  were not before.
+  were not before. `model-search/graph-of` numbers the states by depth and
+  then by printed key, as before, but sorts one depth at a time, so it
+  holds one layer's printed keys and not every state's: at about 180000 states
+  of quint's Tendermint the printed keys alone filled a 4 GB heap
+  (writ-c7d.151). The order is the same, so every id is.
   The liveness graphs (`liveness/state-graph`, `model-graph`, and the
   lasso search over a model check's graph, `action-live-model`) take a
   state's value as its node, looked up by =: a graph where two states the
