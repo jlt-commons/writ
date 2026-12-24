@@ -409,7 +409,16 @@
         entries (reduce record-entry (if closed? 'CljM.V.vnil (list 'CljM.dropAll ks (list 'CljM.restOf (peek parts))))
                         (reverse (map vector fields cs (if closed? parts (pop parts)))))]
     (if closed?
-      (define! (prod-type (map :fty cs)) (list 'CljM.V.vumap entries))
+      (cond-> (define! (prod-type (map :fty cs)) (list 'CljM.V.vumap entries))
+        ;; a closed record of keys, none optional, is a key: Clojure's = on maps is entry by
+        ;; entry, and the encodings of two of them have the same keys
+        (and (seq cs) (every? :eq cs) (not-any? #(nth % 2) fields))
+        (assoc :eq (let [ty (prod-type (map :fty cs))]
+                     (list 'fn ['a :- ty]
+                           (list 'fn ['b :- ty]
+                                 (reduce (fn [acc [c pa pb]] (list 'Bool.and (list (list (:eq c) pa) pb) acc))
+                                         true
+                                         (reverse (map vector cs (prod-parts 'a (count cs)) (prod-parts 'b (count cs))))))))))
       (define! (prod-type (conj (mapv :fty cs) 'CljM.V)) (list 'CljM.V.vumap entries)))))
 
 (defn- set-codec [d define!]
