@@ -602,7 +602,8 @@
                       ['keys-at-least '(forall [m {:a Int :b Int}] (<= 2 (count (keys m))))]
                       ['keys-dissoc '(forall [m {:a Int :b Int}] (= (count (keys m)) (inc (count (keys (dissoc m :a))))))]
                       ['opt-keys '(forall [m {:a (Opt Int) :b Int}] (= (count m) (count (keys m))))]
-                      ['nine-vals (list 'forall ['m nine-opt] '(= (count m) (count (vals m))))]]]
+                      ['nine-vals (list 'forall ['m '{:a (Opt Int) :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int}]
+                                          '(= (count m) (count (vals m))))]]]
     (is (= :checked (kernel law prop)) (str law)))
   (testing "not one that holds only of some other entries, refused at once"
     (doseq [[law prop] [['keys-two '(forall [m {:a Int :b Int}] (= 2 (count (keys m))))]
