@@ -271,6 +271,14 @@
   "In an attempt to decide a condition: no case split, only what follows from what is known."
   false)
 
+;; writ-c7d.156: rank:initiate-probe spent 9M of its heartbeats in refutations tried there and
+;; failing, as many again as the rest of its walk
+(def ^:dynamic ^:private *any-literal*
+  "Following a term over an element of a choice of literals as any element, before its cases:
+   no refutation by an every? at an element, which would only fail where the element's value
+   matters and succeed again, case by case, after."
+  false)
+
 (def ^:dynamic ^:private *fuel*
   "An atom of the steps left to the tactic's whole run."
   nil)
@@ -479,23 +487,40 @@
 (def ^:private arith-lemmas
   "A decision on the path as the arithmetic fact omega reads, a count of a chain its list's."
   '[decide_eq_true_eq decide_eq_false_iff_not CljM.clen_lchain CljM.length_set CljM.length_map CljM.idx_eq_none
-    CljM.Int_le CljM.Int_lt Int.ofNat_eq_natCast])
+    CljM.Int_le CljM.Int_lt Int.ofNat_eq_natCast Int.toNat_natCast])
 
 (defn- simp-at
   "The tactic `simp` (`simp only` when only?) with lemmas at the hypotheses names (all with :all)."
   [only? lemmas names]
   (apply list (concat (if only? '[simp only] '[simp]) [lemmas] ['at] (if (= :all names) '[*] (map symbol names)))))
 
-(defn- close-cased
-  "ps with gid closed once its decisions, the hypotheses names, are facts: two that contradict,
-   omega, or the names simplified; nil when none does. Only the names are rewritten (the rest of
-   the context was, once, before the first case), which keeps each case cheap."
+(defn- arith-form
+  "[ps g]: gid with the hypotheses names (all with :all) in the arithmetic form omega reads, g
+   nil when that closed it. The rewritten hypotheses are kept, so omega reads them in every case
+   split under this one too."
   [ps gid names]
   (let [[ps' gs] (or (attempt #(run ps gid (simp-at true arith-lemmas names))) [ps [gid]])]
-    (if (empty? gs)
-      ps'
-      (some (fn [tac] (attempt #(let [[p gs] (run ps' (first gs) tac)] (when (empty? gs) p))))
-            ['(contradiction) '(omega) (simp-at false '[clj_model] names)]))))
+    [ps' (first gs)]))
+
+(defn- finish-cased
+  "ps with gid closed from its decisions: omega, the names simplified, or two that contradict;
+   nil when none does. omega closes most, contradiction fewest (each failure costs about the same)."
+  [ps gid names]
+  (some (fn [tac] (attempt #(let [[p gs] (run ps gid tac)] (when (empty? gs) p))))
+        ['(omega) (simp-at false '[clj_model] names) '(contradiction)]))
+
+(defn- close-cased
+  "ps with gid closed once its decisions, the hypotheses names, are facts (`arith-form`, then
+   `finish-cased`); nil when not. Only the names are rewritten (the rest of the context was, once,
+   before the first case), which keeps each case cheap."
+  [ps gid names]
+  (let [[ps g] (arith-form ps gid names)]
+    (if g (finish-cased ps g names) ps)))
+
+(defn- decided-idx?
+  "Is o already decided by a hypothesis `o = _` (a case `case-out` took)?"
+  [locals o]
+  (some (fn [[_ d]] (let [ty (:type d)] (and (= "Eq" (head-name ty)) (= o (second (args ty)))))) locals))
 
 (def ^:private max-case-depth
   "The decisions `case-out` may split one element's goal on before it gives up."
@@ -511,7 +536,10 @@
   (let [lctx (:lctx (goal ps gid))
         locals (filter (fn [[_ d]] (= :local (:tag d))) lctx)
         c (first (mapcat #(open-conds (:type (val %))) locals))
-        o (when-not c (first (mapcat #(closed-idx (:type (val %))) locals)))
+        ;; an element no case has decided yet first: one already decided is split again only
+        ;; when nothing else is left
+        o (when-not c (let [os (distinct (mapcat #(closed-idx (:type (val %))) locals))]
+                        (first (concat (remove #(decided-idx? locals %) os) (filter #(decided-idx? locals %) os)))))
         t (or c o)]
     (cond
       (nil? t) (close-cased ps gid :all)
@@ -540,7 +568,11 @@
                                                          [ps [g]])]
                                          (if (empty? gs)
                                            ps
-                                           (or (close-cased ps (first gs) names) (case-out ps (first gs) (inc depth))))))]
+                                           ;; the deeper cases read these names rewritten too
+                                           (let [[ps g] (arith-form ps (first gs) names)]
+                                             (if (nil? g)
+                                               ps
+                                               (or (finish-cased ps g names) (case-out ps g (inc depth))))))))]
                           (reduce (fn [ps g] (or (close1 ps g) (reduced nil))) ps (cons g more))))
                       (reduced nil)))
                 ps (:goals ps))))))
@@ -560,10 +592,12 @@
   "Close gid from every? false of (range n) and every? true of it, of another test (rank's
    all-white of the next state against white-above of this one): the index where the second
    holds and the first does not (`CljM.all_false_true_range0`), the two facts about every?
-   cleared, then the cases of that element (`case-out`). nil when it does not close."
-  [ps gid]
+   cleared, then the cases of that element (`case-out`). nil when it does not close. newest?:
+   only a pair the newest hypothesis (a branch's condition) is one of."
+  [ps gid & [newest?]]
   (let [lctx (:lctx (goal ps gid))
-        alls (keep (fn [[id d]] (when (= :local (:tag d)) (when-let [x (range0-all (:type d))] [id x]))) lctx)]
+        alls (keep (fn [[id d]] (when (= :local (:tag d)) (when-let [x (range0-all (:type d))] [id x]))) lctx)
+        nid (when newest? (key (last (sort-by key (filter (fn [[_ d]] (= :local (:tag d))) lctx)))))]
     (some (fn [[[h1 [n p _]] [h2 [_ q _]]]]
             (attempt
              #(let [pf (e/app* (const "CljM.all_false_true_range0") p q n (e/fvar h1) (e/fvar h2))
@@ -574,10 +608,11 @@
                                (assoc ps :goals [g]) (map first (reverse alls)))
                     ;; the tests applied to the element, reduced
                     ps (or (attempt (fn [] (first (run ps (first (:goals ps)) '(simp [clj_model] at hq hp))))) ps)]
-                (when (seq (:goals ps))
+                (if (empty? (:goals ps))
+                  ps
                   (spent 'refute-by-pair (fn [] (cases-of ps)))))))
-          (for [[_ [n _ b] :as f] alls, [_ [n2 _ b2] :as t] alls
-                :when (and (not b) b2 (= n n2))]
+          (for [[h1 [n _ b] :as f] alls, [h2 [n2 _ b2] :as t] alls
+                :when (and (not b) b2 (= n n2) (or (not newest?) (= nid h1) (= nid h2)))]
             [f t]))))
 
 (defn- refute-at-index
@@ -608,6 +643,13 @@
                   (spent 'refute-at-index (fn [] (cases-of ps)))))))
           (for [a alls, k ks] [a k]))))
 
+(defn- run-cleared
+  "run of tac on gid with the hypotheses whose type satisfies drop? cleared first."
+  [ps gid drop? tac]
+  (let [ids (keep (fn [[id d]] (when (and (= :local (:tag d)) (drop? (:type d))) id)) (:lctx (goal ps gid)))
+        ps (reduce basic/clear (assoc ps :goals [gid]) (reverse (sort ids)))]
+    (run ps (first (:goals ps)) tac)))
+
 (defn- refute
   "Close gid, whose branch cannot answer, from the conditions on its path."
   [ps gid]
@@ -629,11 +671,16 @@
           ;; the parameters and the path's conditions only, so this simp_all is small. Not
           ;; while deciding a condition without a split: a refutation that fails there is the
           ;; common case, and the split that follows carries the conditions anyway
+          ;; The every? facts over a range are left out: simp_all cannot instantiate them, a pair
+          ;; of them that contradict is the Bool pair above, and rewriting the rest with them,
+          ;; and them with the rest, cost rank:initiate-probe 3.4M heartbeats for no closed goal
           (when-not *no-split*
-            (attempt #(let [[ps gs] (run ps gid '(simp_all [clj_model]))] (when (empty? gs) ps))))
+            (attempt #(let [[ps gs] (run-cleared ps gid range0-all '(simp_all [clj_model]))] (when (empty? gs) ps))))
           (when-not *no-split* (refute-by-index ps gid))
-          (when-not *no-split* (refute-by-pair ps gid))
-          (when-not *no-split* (refute-at-index ps gid))
+          ;; not on an element of a choice of literals tried as any element: its cases follow
+          ;; if that fails, and are refuted one by one
+          (when-not (or *no-split* *any-literal*) (refute-by-pair ps gid))
+          (when-not (or *no-split* *any-literal*) (refute-at-index ps gid))
           (do (when *trace* (swap! *trace* conj [ps gid]))
               (fail! "a branch that does not answer, and its conditions do not refute it"))))))
 
@@ -643,8 +690,9 @@
   (let [[ps [g]] (run ps gid '(intro hc))
         r (attempt #(run ps g '(simp [clj_model CljM.truthy_and CljM.truthy_or] at hc)))
         ;; a branch whose condition reads an element no element can be (every? or not-any?
-        ;; of its list is known) closes at once, before its term is followed
-        early (fn [ps g] (or (refute-by-index ps g true) (prove ps g)))]
+        ;; of its list is known), or is an every? its other every? facts rule out, closes at
+        ;; once, before its term is followed
+        early (fn [ps g] (or (refute-by-index ps g true) (refute-by-pair ps g true) (prove ps g)))]
     (cond (nil? r) (early ps g)
           (empty? (second r)) (first r)
           :else (early (first r) (first (second r))))))
@@ -887,10 +935,11 @@
                                               :default))
           ps (close ps gid (e/app* (const "CljM.ans_opt") α ty P F o (e/mvar g1) (e/mvar g2)))
           ps (with-hyp ps g1)
-          [ps [g]] (run ps g2 '(intro x))]
+          [ps [g]] (run ps g2 '(intro x))
+          lit? (enum? (:env ps) α)]
       ;; an element of a choice of literals is each literal, should the walk need which
-      (or (attempt #(with-hyp ps g))
-          (if (enum? (:env ps) α)
+      (or (binding [*any-literal* (or *any-literal* lit?)] (attempt #(with-hyp ps g)))
+          (if lit?
             (let [[ps gs] (run ps g '(cases x))] (reduce with-hyp ps gs))
             (with-hyp ps g))))))
 
