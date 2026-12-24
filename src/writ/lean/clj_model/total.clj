@@ -822,6 +822,33 @@
                   :else acc))]
     (go x #{})))
 
+(defn- head-facts
+  "[s b] of each fact in lctx `CljM.kwEqB s x = b` (b true or false), x reading list l's head;
+   s nil for any other Bool fact on it (`CljM.truthy x = b`)."
+  [lctx l]
+  (keep (fn [[_ d]]
+          (let [t (:type d)]
+            (when (and (= :local (:tag d)) (= "Eq" (head-name t))
+                       (#{"Bool.false" "Bool.true"} (head-name (last (args t))))
+                       (contains? (heads-of (second (args t))) l))
+              (let [x (second (args t))]
+                [(when (= "CljM.kwEqB" (head-name x)) (first (args x)))
+                 (= "Bool.true" (head-name (last (args t))))]))))
+        lctx))
+
+(defn- head-clash?
+  "Do the facts on list l's head contradict one another, whatever the head is: two literals it
+   equals, a literal it both equals and does not, or two it equals neither of (a choice of two:
+   a colour); or, its head no literal compared, a Bool fact on it to case on?"
+  [lctx l]
+  (let [fs (head-facts lctx l)
+        kw (filter first fs)
+        yes (set (map first (filter second kw)))
+        no (set (map first (remove second kw)))]
+    (if (seq kw)
+      (or (< 1 (count yes)) (some no yes) (and (empty? yes) (< 1 (count no))))
+      (boolean (seq fs)))))
+
 (defn- refute-by-head
   "Close gid from what its path says of a list parameter's first element (a state's colour at
    node 0, writ-c7d.155): the list's cases, the empty one by the facts on its length, the
@@ -829,7 +856,14 @@
    nil when one stays open."
   [ps gid]
   (let [lctx (:lctx (goal ps gid))
-        ls (sort (distinct (mapcat (fn [[_ d]] (when (= :local (:tag d)) (heads-of (:type d)))) lctx)))]
+        ;; only a list of a choice of literals: a branch on its head that is no literal of the
+        ;; choice is what the walk cannot refute otherwise, and trying others costs every caller
+        ls (->> lctx
+                (mapcat (fn [[_ d]] (when (= :local (:tag d)) (heads-of (:type d)))))
+                distinct sort
+                (filter #(when-let [d (get lctx %)] (enum? (:env ps) (first (args (:type d))))))
+                ;; each a cases and a simp_all a case: only where the facts on the head clash
+                (filter #(head-clash? lctx %)))]
     (some (fn [l]
             (attempt
              #(let [α (first (args (:type (get lctx l))))
@@ -1326,6 +1360,11 @@
             [ty P t t2 (e/app* (const "congrArg" [one one]) α ty m m2 (e/lam "z" α (wrap (e/bvar 0)) :default) pf)]
             [(mk t2)])))))
 
+(defn- own-fuel?
+  "Is fuel x one by-eqF made, its local (CljM.ans_fuel's n) plus a numeral?"
+  [x]
+  (and (fuel-stepped? x) (e/fvar? (first (take-last 2 (args x))))))
+
 (def ^:private eqF-steps
   "[mode, a's constructor, b's constructor (nil: any)] -> the lemma that steps an eqF of that
    shape at fuel n + 1, and which of a's and b's fields (in order, :a and :b for the values
@@ -1442,7 +1481,7 @@
                           ps (close ps gid (e/app* (const "CljM.ans_bind_some") α β P m f some-pf (e/mvar k)))
                           [ps [g]] (run ps k '(intro q))]
                       (prove ps g))))))))
-        (fuel-stepped? fuel) (eqF-step ps gid congr m)
+        (fuel-stepped? fuel) (when (own-fuel? fuel) (eqF-step ps gid congr m))
         :else
         (let [[n _] (fuel-bound fuel)]
           (when (pos? n)
@@ -1502,11 +1541,10 @@
       ;; at a fuel that is no numeral, unfolded rather than simplified: simp unfolds eqF to a
       ;; `dite` whose equation with eqF the kernel checks by evaluating both sides' whole
       ;; comparison (writ-c7d.155)
-      "CljM.eqF" (or (by-eqF ps gid v t)
-                     (when (nil? (nat-val (first (args m))))
-                       (when-let [m2 (unfold-op ps gid m)]
-                         (reduce-to ps gid (mk (mk-bind α β m2 f)))))
-                     (simp-bind ps gid v t))
+      ;; simp where it computes the eqF (as before by-eqF); by-eqF first at a fuel by-eqF made
+      "CljM.eqF" (if (own-fuel? (first (args m)))
+                   (or (by-eqF ps gid v t) (simp-bind ps gid v t))
+                   (or (attempt #(simp-bind ps gid v t)) (by-eqF ps gid v t)))
       (simp-bind ps gid v t))))
 
 (declare prove-all prove-any)
@@ -1702,11 +1740,10 @@
     "dite"
     (or (by-dite ps gid v t t identity)
         (by-simp ps gid v) (fail! "a term it cannot compute" {:t t}))
-    ;; = at a fuel that is no numeral: as in prove-bind, unfolded rather than simplified
+    ;; = at a fuel that is no numeral: stepped by its shape's lemma, as in prove-bind
     "CljM.eqF"
-    (or (by-eqF ps gid v t)
-        (when (nil? (nat-val (first (args t)))) (by-unfold ps gid v t))
-        (by-simp ps gid v) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
+    (or (when (own-fuel? (first (args t))) (by-eqF ps gid v t))
+        (by-simp ps gid v) (by-eqF ps gid v t) (by-unfold ps gid v t) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
         (fail! "a term it cannot compute" {:t t}))
     (or (by-simp ps gid v) (by-unfold ps gid v t) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
         (fail! "a term it cannot compute" {:t t}))))
