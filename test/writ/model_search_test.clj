@@ -93,3 +93,13 @@
             (is (= outside (ms/state-key a)))
             (is (not= (ms/state-key [1 2]) (ms/state-key '(1 2))))
             (is (not= (ms/state-key #{[1]}) (ms/state-key #{'(1)})))))))))
+
+(deftest the-states-are-in-depth-order
+  (testing "ids go by depth, and the order is the same on each search (graph-of sorts a
+            layer at a time, writ-c7d.151)"
+    (let [g (ms/explore 'writ.spec-demo.two-phase-mc-spec {})
+          ds (map :depth (:states g))]
+      (is (= (range (count (:states g))) (map :id (:states g))))
+      (is (= (sort ds) ds))
+      (is (= (map (juxt :step :value) (:states g))
+             (map (juxt :step :value) (:states (ms/explore 'writ.spec-demo.two-phase-mc-spec {}))))))))

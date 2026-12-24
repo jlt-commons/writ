@@ -497,7 +497,11 @@
   "The public graph (see the namespace doc) of search result r."
   [r opts var-syms]
   (let [{:keys [nodes parents succs depth stuck cut moves]} (:graph r)
-        order (sort-by (fn [k] [(get depth k) (pr-str k)]) (keys parents))
+        ;; by depth, then by printed key: a layer at a time, so the printed keys held at once
+        ;; are one layer's, not every state's (writ-c7d.151: at about 180000 states they filled a
+        ;; 4 GB heap)
+        order (into [] (mapcat (fn [[_ ks]] (sort-by pr-str ks)))
+                    (sort-by key (group-by #(get depth %) (keys parents))))
         id (zipmap order (range))
         kf (or (:key opts) identity)
         state (fn [k] (let [[s [x vs par]] (get nodes k)]
