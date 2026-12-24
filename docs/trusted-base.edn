@@ -116,7 +116,7 @@
   {:path "src/writ/lean/clj_model/throws.clj"
    :sha256 "bf0721b18c6aeda39bdefb7238ef58b747dc650736e900eb0dd066b03d368244"}
   {:path "src/writ/lean/clj_model/translate.clj"
-   :sha256 "461632364fb78fd4e9c8b677604665db5752d3c57773d9e590c5a63f2b61279d"}
+   :sha256 "eaaef13fb54ee3c56b974dcbaf080b3c85493125539815ba124fb113fd1162c0"}
   {:path "src/writ/lean/clj_model/truthy.clj"
    :sha256 "7effe9e0d50fab37f8f5917be4c442f0ff09deb080b840f4945f420a459b0b9b"}
   {:path "src/writ/lean/reachable.clj"

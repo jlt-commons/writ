@@ -134,8 +134,7 @@
     '= {:chain "CljM.eq"}
     'not= {:chain "CljM.eq" :negate true}
     '< {:chain "CljM.lt"} '<= {:chain "CljM.le"} '> {:chain "CljM.gt"} '>= {:chain "CljM.ge"}
-    'mod {:fixed {2 "CljM.mod"}} 'rem {:fixed {2 "CljM.rem"}}
-    'quot {:fixed {2 "CljM.quot"}}
+    'mod {:fixed {2 "CljM.mod"}} 'rem {:fixed {2 "CljM.rem"}} 'quot {:fixed {2 "CljM.quot"}}
     'get {:fixed {2 "CljM.get" 3 "CljM.get3"}}
     'contains? {:fixed {2 "CljM.containsQ"}}
     'assoc {:assoc true} 'dissoc {:dissoc true}
@@ -1209,10 +1208,8 @@
     (cond
       (and (:into spec) (= 3 (count args)))
       (tr locals (comprehension/rewrite-into form #(core-name locals %) refuse!))
-      ;; (contains? (set xs) k): membership in xs's elements (CljM.memSet)
-      (and (= "CljM.containsQ" (get-in spec [:fixed 2])) (= 2 (count args))
-           (seq? (first args)) (= 2 (count (first args))) (= 'set (core-name locals (ffirst args))))
-      (with-atoms locals [(second (first args)) (second args)] (fn [[xs k]] (op-app "CljM.memSet" [xs k])))
+      (and (= "CljM.containsQ" (get-in spec [:fixed 2])) (= 2 (count args)) (seq? (first args)) (= 2 (count (first args))) (= 'set (core-name locals (ffirst args))))
+      (with-atoms locals [(second (first args)) (second args)] #(op-app "CljM.memSet" %))  ;; (contains? (set xs) k): CljM.memSet
       ;; (= x x) of one local: one object, which = finds equal to itself (CljM.eqSelf)
       (and (= "CljM.eq" (:chain spec)) (= 2 (count args)) (symbol? (first args))
            (= (first args) (second args)) (contains? locals (first args)))
@@ -1354,9 +1351,7 @@
     (instance? java.util.regex.Pattern form) (refuse! :regex form)
     (vector? form) (with-atoms locals form (fn [as] (some-of (vctor 'vvec (chain-of as)))))
     (map? form) (tr-map-literal locals form)
-    (set? form) (if (every? constant? form)
-                  (some-of (literal form))
-                  (with-atoms locals (vec form) (fn [as] (op-app "CljM.setLit" [(chain-of as)]))))
+    (set? form) (if (every? constant? form) (some-of (literal form)) (with-atoms locals (vec form) #(op-app "CljM.setLit" [(chain-of %)])))
     (and (seq? form) (seq form)) (tr-seq locals form tail?)
     (seq? form) (some-of (vctor 'vlist (vctor 'vnil)))    ;; ()
     :else (refuse! :unmodelled-form form)))
