@@ -572,7 +572,8 @@
       (is (= :kernel-checked (get-in p [:kernel :status]))))))
 
 (def ^:private nine-opt
-  '{:a (Opt Int) :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int})
+  ;; four Opt fields, 81 cases: past max-cases, so it keeps its value codec (writ-c7d.134)
+  '{:a (Opt Int) :b (Opt Int) :c (Opt Int) :d (Opt Int) :e Int :f Int :g Int :h Int :i Int})
 
 (deftest an-absent-opt-key-of-a-record-crossing-by-its-value-codec-is-checked
   ;; writ-c7d.72: a record of 9+ keys, or one inside a collection, crosses by its value codec,

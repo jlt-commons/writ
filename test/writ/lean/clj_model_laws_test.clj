@@ -92,11 +92,16 @@
 (deftest compound-values-have-one-parameter
   (doseq [[t n] '[[(Map Keyword Int) 1] [(Set Int) 1] [(Index :id {:id Int :name String}) 1] [Double 1] [Any 1]
                   [(List {:id Nat :tag Keyword}) 4] [(Vec (Tuple Int String)) 1] [(List (List Int)) 4]
-                  [Tree 1] [{:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int} 1]]]
+                  [Tree 1] [{:a (Opt Int) :b (Opt Int) :c (Opt Int) :d (Opt Int) :e (Opt Int) :f (Opt Int) :g (Opt Int)
+                            :h (Opt Int) :i (Opt Int)} 1]]]
     (let [fs (kl/law-fn (list 'forall ['x t] '(= x x))
                         {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}})]
       (is (= n (count fs)) (pr-str t))
       (is (every? #(<= (count (:codecs %)) 1) fs) (pr-str t))))
+  (testing "a record of 9+ keys with few cases is read as a smaller one: its fields, then its other entries (writ-c7d.134)"
+    (let [fs (kl/law-fn '(forall [x {:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int}] (= x x)) {})]
+      (is (= 1 (count fs)))
+      (is (= 10 (count (:codecs (first fs)))))))
   (testing "a refinement inside a collection is a hypothesis over its elements"
     (let [[g] (kl/law-fn '(forall [xs (Vec Small)] (= xs xs))
                          {:writ.spec/refines {'Small {:var 'x :base 'Int :pred '(< -5 x 5)}}})]
