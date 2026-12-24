@@ -619,4 +619,5 @@
                                                 '(fn [v :- CljM.V] (Option.bind (CljM.keys v) (fn [k :- CljM.V] (CljM.set k)))))))]
       (is (= {:some #{:a :b 1.5}} (set-of-keys {1.5 :x})))
       (is (nil? (set-of-keys {1.5 :x 2.5 :y}))))
-    (is (= :not-checked (kernel 'keys-has-a '(forall [m {:a Int :b Int}] (contains? (set (keys m)) :a)))))))
+    (testing "but contains? of it is membership (CljM.memSet, writ-c7d.79), which needs no set"
+      (is (= :checked (kernel 'keys-has-a '(forall [m {:a Int :b Int}] (contains? (set (keys m)) :a))))))))
