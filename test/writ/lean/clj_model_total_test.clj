@@ -30,7 +30,17 @@
    ['t-every-assoc '[v :- (List Bool)]
     '(fn [v] (if (< (count v) 1000) (every? (fn [i] (every? boolean? (assoc v i false))) (range (count v))) true))
     (fn [v] (if (< (count v) 1000) (every? (fn [i] (every? boolean? (assoc v i false))) (range (count v))) true))
-    [[[]] [[true]] [[true false true]]]]])
+    [[[]] [[true]] [[true false true]]]]
+   ;; writ-c7d.156: a branch only the two every? facts rule out together (every? of w, and not
+   ;; every? of w-or-v: some index has w and not w-or-v)
+   ['t-every-pair '[v :- (List Bool), w :- (List Bool)]
+    '(fn [v w] (if (and (< (count v) 1000) (= (count v) (count w)) (every? (fn [i] (nth w i)) (range (count v))))
+                 (if (every? (fn [i] (or (nth w i) (nth v i))) (range (count v))) true (nth v (count v)))
+                 true))
+    (fn [v w] (if (and (< (count v) 1000) (= (count v) (count w)) (every? (fn [i] (nth w i)) (range (count v))))
+                (if (every? (fn [i] (or (nth w i) (nth v i))) (range (count v))) true (nth v (count v)))
+                true))
+    [[[] []] [[true] [true]] [[false true] [true true]]]]])
 
 (def ^:private not-conforming
   "[f params source witness]: a step that throws on some input of the declared types, so the
@@ -48,7 +58,13 @@
    ['t-range-unbounded '[v :- (List Bool)] '(fn [v] (every? (fn [i] (boolean? (nth v i))) (range (count v))))
     nil]
    ['t-branch-throws '[v :- (List Bool), i :- Nat] '(fn [v i] (if (pos? i) (boolean? (nth v 0)) true))
-    [[] 1]]])
+    [[] 1]]
+   ;; t-every-pair's false twin: w-and-v can fail where w holds, and then nth throws
+   ['t-every-pair-false '[v :- (List Bool), w :- (List Bool)]
+    '(fn [v w] (if (and (< (count v) 1000) (= (count v) (count w)) (every? (fn [i] (nth w i)) (range (count v))))
+                 (if (every? (fn [i] (and (nth w i) (nth v i))) (range (count v))) true (nth v (count v)))
+                 true))
+    [[false] [true]]]])
 
 (use-fixtures :once
   (fn [f] (s/setup (fn []

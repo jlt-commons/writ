@@ -178,7 +178,32 @@
          '(= Bool (List.all (List.cons a l) p) true)
          '[(simp_all [List.all])])
     (thm 'CljM.all_nil_of '[α :- Type, p :- (=> α Bool)] '(= Bool (List.all (AT-List.nil α) p) true)
-         '[(rfl)])]))
+         '[(rfl)])
+    ;; every? false of a list and every? true of it, of another test: an element where the
+    ;; second holds and the first does not (rank's all-white of the next state against its
+    ;; white-above of this one, writ-c7d.156)
+    (thm 'CljM.all_false_true '[α :- Type, p :- (=> α Bool), q :- (=> α Bool), l :- (List α),
+                                h1 :- (= Bool (List.all l p) false), h2 :- (= Bool (List.all l q) true)]
+         '(= Bool (List.any l (fn [x :- α] (Bool.and (q x) (Bool.not (p x))))) true)
+         '[(induction l) (simp_all [List.all List.any]) (rename_i h t ih) (cases hp (p h))
+           (all_goals (cases hq (q h))) (all_goals (simp_all [List.all List.any]))])
+    ;; over (range n), that element an index below n
+    (thm 'CljM.all_false_true_range0 '[p :- (=> Int Bool), q :- (=> Int Bool), n :- Nat,
+                                       h1 :- (= Bool (List.all (CljM.rangeL 0 1 n) p) false),
+                                       h2 :- (= Bool (List.all (CljM.rangeL 0 1 n) q) true)]
+         '(Exists (fn [k :- Nat] (And (< k n) (And (= Bool (q (Int.ofNat k)) true) (= Bool (p (Int.ofNat k)) false)))))
+         '[(have h := (CljM.all_false_true Int p q (CljM.rangeL 0 1 n) h1 h2)) (rw [CljM.any_idx] at h)
+           (obtain [k hk] := h) (rw [CljM.oany_range0] at hk) (refine' (Exists.intro k _))
+           (cases hb (Nat.blt k n)) (all_goals (cases hq (q (Int.ofNat k))))
+           (all_goals (cases hp (p (Int.ofNat k)))) (all_goals (simp_all))])
+    ;; every? over (range n) at an index below n
+    (thm 'CljM.all_range0_at '[q :- (=> Int Bool), n :- Nat, k :- Nat, hk :- (< k n),
+                               h :- (= Bool (List.all (CljM.rangeL 0 1 n) q) true)]
+         '(= Bool (q (Int.ofNat k)) true)
+         '[(rw [CljM.all_idx] at h) (have h2 := (h k)) (rw [CljM.oall_range0] at h2) (cases hb (Nat.ble n k))
+           (all_goals (simp_all)) (omega)])
+    (thm 'CljM.head_idx '[α :- Type, l :- (List α)] '(= (Option α) (List.head? l) (CljM.idx l 0))
+         '[(cases l) (all_goals (rfl))])]))
 
 (defn- present? [n] (some? (env/lookup @state/lean-env (name/from-string (str n)))))
 
@@ -330,7 +355,7 @@
   (some (fn [[id d]] (when (and (= :local (:tag d)) (= ty (:type d))) id))
         (:lctx (goal ps gid))))
 
-(declare prove prove-false simp-e)
+(declare prove prove-false simp-e range0? enum?)
 
 (defn- prove-new
   "ps with a new goal of type ty, proved, and its id: [ps id]."
@@ -415,6 +440,174 @@
                     (when (empty? gs) ps))))))
           idxs)))
 
+(defn- range0-all
+  "[n p b] for ty `List.all (CljM.rangeL 0 1 n) p = b` (b true or false), else nil."
+  [ty]
+  (when (= "Eq" (head-name ty))
+    (let [[_ l r] (args ty)]
+      (when (and (= "List.all" (head-name l)) (#{"Bool.true" "Bool.false"} (head-name r)))
+        (let [[_ xs p] (args l)]
+          (when (range0? xs) [(last (args xs)) p (= "Bool.true" (head-name r))]))))))
+
+(defn- cond-atom
+  "The first operand of a Bool `and` c that is not a literal (c itself when it is no `and`)."
+  [c]
+  (if (= "Bool.and" (head-name c))
+    (let [[x y] (args c)] (if (#{"Bool.true" "Bool.false"} (head-name x)) (recur y) (recur x)))
+    c))
+
+(defn- open-conds
+  "The conditions of the outermost `Bool.rec`s in x not yet decided (their major no
+   constructor, outside any binder), each as `cond-atom` has it."
+  [x]
+  (letfn [(go [x acc]
+            (cond (and (= "Bool.rec" (head-name x)) (= 4 (count (args x))))
+                  (let [[_ a b c] (args x)]
+                    (if (and (not (#{"Bool.true" "Bool.false"} (head-name c))) (not (e/has-loose-bvars? c)))
+                      (conj acc (cond-atom c))
+                      (go b (go a acc))))
+                  (e/forall? x) (go (e/forall-body x) (go (e/forall-type x) acc))
+                  (e/app? x) (go (e/app-arg x) (go (e/app-fn x) acc))
+                  :else acc))]
+    (go x [])))
+
+(defn- mentions-term? [x t]
+  (or (= x t)
+      (and (e/app? x) (or (mentions-term? (e/app-fn x) t) (mentions-term? (e/app-arg x) t)))
+      (and (e/forall? x) (or (mentions-term? (e/forall-type x) t) (mentions-term? (e/forall-body x) t)))))
+
+(def ^:private arith-lemmas
+  "A decision on the path as the arithmetic fact omega reads, a count of a chain its list's."
+  '[decide_eq_true_eq decide_eq_false_iff_not CljM.clen_lchain CljM.length_set CljM.length_map CljM.idx_eq_none
+    CljM.Int_le CljM.Int_lt Int.ofNat_eq_natCast])
+
+(defn- simp-at
+  "The tactic `simp` (`simp only` when only?) with lemmas at the hypotheses names (all with :all)."
+  [only? lemmas names]
+  (apply list (concat (if only? '[simp only] '[simp]) [lemmas] ['at] (if (= :all names) '[*] (map symbol names)))))
+
+(defn- close-cased
+  "ps with gid closed once its decisions, the hypotheses names, are facts: two that contradict,
+   omega, or the names simplified; nil when none does. Only the names are rewritten (the rest of
+   the context was, once, before the first case), which keeps each case cheap."
+  [ps gid names]
+  (let [[ps' gs] (or (attempt #(run ps gid (simp-at true arith-lemmas names))) [ps [gid]])]
+    (if (empty? gs)
+      ps'
+      (some (fn [tac] (attempt #(let [[p gs] (run ps' (first gs) tac)] (when (empty? gs) p))))
+            ['(contradiction) '(omega) (simp-at false '[clj_model] names)]))))
+
+(def ^:private max-case-depth
+  "The decisions `case-out` may split one element's goal on before it gives up."
+  12)
+
+(defn- case-out
+  "Close gid, a contradiction between what the hypotheses say of one element, by cases on the
+   conditions of their `if`s, outermost first, then on the elements they read by index (each
+   value of an element of a choice of literals), each case's hypotheses reduced and the case
+   closed from its decisions (`close-cased`); nil when a case is left open."
+  [ps gid depth]
+  (step!)
+  (let [lctx (:lctx (goal ps gid))
+        locals (filter (fn [[_ d]] (= :local (:tag d))) lctx)
+        c (first (mapcat #(open-conds (:type (val %))) locals))
+        o (when-not c (first (mapcat #(closed-idx (:type (val %))) locals)))
+        t (or c o)]
+    (cond
+      (nil? t) (close-cased ps gid :all)
+      (> depth max-case-depth) nil
+      :else
+      (let [dep (vec (sort (keep (fn [[id d]] (when (mentions-term? (:type d) t) id)) locals)))
+            hb (str "hb" depth)
+            ps (reduce basic/revert (assoc ps :goals [gid]) (reverse dep))
+            ps (basic/cases-eq ps t hb)]
+        (reduce (fn [ps g]
+                  (or (attempt
+                       #(let [names (mapv (fn [i] (str "hd" depth "_" i)) (range (count dep)))
+                              ps (basic/intros (assoc ps :goals [g]) names)
+                              g (first (:goals ps))
+                              ;; an element of a choice of literals: each literal
+                              α (when o (first (args o)))
+                              w (when (and o (enum? (:env ps) α))
+                                  (last (sort (keep (fn [[id d]] (when (and (= :local (:tag d)) (= α (:type d))) id))
+                                                    (:lctx (goal ps g))))))
+                              [ps [g & more]] (if w
+                                                (let [ps (basic/cases (assoc ps :goals [g]) w)] [ps (:goals ps)])
+                                                [ps [g]])
+                              names (conj names hb)
+                              close1 (fn [ps g]
+                                       (let [[ps gs] (or (attempt (fn [] (run ps g (simp-at true '[Bool.true_and Bool.false_and] names))))
+                                                         [ps [g]])]
+                                         (if (empty? gs)
+                                           ps
+                                           (or (close-cased ps (first gs) names) (case-out ps (first gs) (inc depth))))))]
+                          (reduce (fn [ps g] (or (close1 ps g) (reduced nil))) ps (cons g more))))
+                      (reduced nil)))
+                ps (:goals ps))))))
+
+(defn- prepare-cases
+  "ps with its goal's context in the arithmetic form `close-cased` reads, once."
+  [ps]
+  (or (attempt (fn [] (first (run ps (first (:goals ps)) (simp-at true arith-lemmas :all))))) ps))
+
+(defn- cases-of
+  "ps with its goal closed by `case-out`, the context first put in arithmetic form; nil when not."
+  [ps]
+  (let [ps (prepare-cases ps)]
+    (if (empty? (:goals ps)) ps (case-out ps (first (:goals ps)) 0))))
+
+(defn- refute-by-pair
+  "Close gid from every? false of (range n) and every? true of it, of another test (rank's
+   all-white of the next state against white-above of this one): the index where the second
+   holds and the first does not (`CljM.all_false_true_range0`), the two facts about every?
+   cleared, then the cases of that element (`case-out`). nil when it does not close."
+  [ps gid]
+  (let [lctx (:lctx (goal ps gid))
+        alls (keep (fn [[id d]] (when (= :local (:tag d)) (when-let [x (range0-all (:type d))] [id x]))) lctx)]
+    (some (fn [[[h1 [n p _]] [h2 [_ q _]]]]
+            (attempt
+             #(let [pf (e/app* (const "CljM.all_false_true_range0") p q n (e/fvar h1) (e/fvar h2))
+                    st (tc/attach-lctx (tc/mk-tc-state (:env ps)) lctx)
+                    ps (basic/exact (basic/have-tac (assoc ps :goals [gid]) "hw" (tc/infer-type-only st pf)) pf)
+                    [ps [g]] (run ps (first (:goals ps)) '(obtain [k hk hq hp] := hw))
+                    ps (reduce (fn [ps id] (if (get (:lctx (tp/current-goal ps)) id) (basic/clear ps id) ps))
+                               (assoc ps :goals [g]) (map first (reverse alls)))
+                    ;; the tests applied to the element, reduced
+                    ps (or (attempt (fn [] (first (run ps (first (:goals ps)) '(simp [clj_model] at hq hp))))) ps)]
+                (when (seq (:goals ps))
+                  (spent 'refute-by-pair (fn [] (cases-of ps)))))))
+          (for [[_ [n _ b] :as f] alls, [_ [n2 _ b2] :as t] alls
+                :when (and (not b) b2 (= n n2))]
+            [f t]))))
+
+(defn- refute-at-index
+  "Close gid from every? true of (range n) stated at an index k the path names (0, or a Nat
+   parameter), when k < n follows (`CljM.all_range0_at`): every? of the colours at the token's
+   node, against the colour its head reads. The facts about every? cleared, then the cases of
+   that element (`case-out`). nil when it does not close."
+  [ps gid]
+  (let [lctx (:lctx (goal ps gid))
+        alls (keep (fn [[id d]] (when (= :local (:tag d)) (when-let [[n q b] (range0-all (:type d))] (when b [id n q]))))
+                   lctx)
+        nat (const "Nat")
+        ks (cons (e/app* (const "OfNat.ofNat" [lvl/zero]) nat (e/lit-nat 0) (e/app (const "instOfNatNat") (e/lit-nat 0)))
+                 (keep (fn [[id d]] (when (and (= :local (:tag d)) (= nat (:type d))) (e/fvar id))) lctx))]
+    (some (fn [[[h n q] k]]
+            (attempt
+             #(let [[ps lt] (new-goal ps gid (e/app* (const "LT.lt" [lvl/zero]) nat (const "instLTNat") k n))
+                    [ps' gs] (run ps lt '(omega))
+                    _ (when (seq gs) (fail! "no index"))
+                    pf (e/app* (const "CljM.all_range0_at") q n k (e/mvar lt) (e/fvar h))
+                    st (tc/attach-lctx (tc/mk-tc-state (:env ps')) lctx)
+                    ps (basic/exact (basic/have-tac (assoc ps' :goals [gid]) "hq" (tc/infer-type-only st pf)) pf)
+                    ps (reduce (fn [ps id] (if (get (:lctx (tp/current-goal ps)) id) (basic/clear ps id) ps))
+                               ps (map first (reverse alls)))
+                    ps (or (attempt (fn [] (first (run ps (first (:goals ps)) '(simp [clj_model CljM.head_idx] at *))))) ps)]
+                (if (empty? (:goals ps))
+                  ps
+                  (spent 'refute-at-index (fn [] (cases-of ps)))))))
+          (for [a alls, k ks] [a k]))))
+
 (defn- refute
   "Close gid, whose branch cannot answer, from the conditions on its path."
   [ps gid]
@@ -439,6 +632,8 @@
           (when-not *no-split*
             (attempt #(let [[ps gs] (run ps gid '(simp_all [clj_model]))] (when (empty? gs) ps))))
           (when-not *no-split* (refute-by-index ps gid))
+          (when-not *no-split* (refute-by-pair ps gid))
+          (when-not *no-split* (refute-at-index ps gid))
           (do (when *trace* (swap! *trace* conj [ps gid]))
               (fail! "a branch that does not answer, and its conditions do not refute it"))))))
 
