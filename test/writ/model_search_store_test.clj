@@ -155,4 +155,4 @@
           per (quot (- (live-bytes) before) n)]
       (reset! kept nil)
       (is (= 5001 n))
-      (is (< per 4000) (str per " bytes a state")))))
+      (is (< per 6000) (str per " bytes a state, about 3900 alone in a process")))))
