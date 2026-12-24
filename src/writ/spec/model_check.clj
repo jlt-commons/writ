@@ -156,7 +156,7 @@
         [code' g] (get @cache k)]
     (if (and g (= code code'))
       g
-      (let [r (try (ms/explore spec-ns (assoc (select-keys o [:inputs :max-steps :max-states :max-heartbeats])
+      (let [r (try (ms/explore spec-ns (assoc (select-keys o [:inputs :max-steps :max-states :max-heartbeats :timeout-ms])
                                               :constraint (constraint-fn spec-ns (:constraint o))
                                               :goal #(seq (broken spec-ns e %))))
                    (catch clojure.lang.ExceptionInfo x
@@ -165,7 +165,10 @@
             r (cond-> r
                 (= :heartbeats (get-in r [:termination :limit]))
                 (update-in [:termination :why] str/replace "(:search {:max-heartbeats n} raises it)"
-                           "(`model-check` {:max-heartbeats n} raises it)"))]
+                           "(`model-check` {:max-heartbeats n} raises it)")
+                (= :wall-clock (get-in r [:termination :limit]))
+                (update-in [:termination :why] str/replace "(:search {:timeout-ms n} raises it)"
+                           "(`model-check` {:timeout-ms n} raises it)"))]
         ;; one search per spec: the last code's
         (swap! cache assoc k [code r])
         r))))

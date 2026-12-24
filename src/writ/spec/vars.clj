@@ -161,8 +161,12 @@
     (into {} (map (fn [k v] [k `(state-of (var ~(var-sym v)))]) ks vs))))
 
 (defn refs-of
-  "The vars behaviour spec entry e declares, resolved in its target."
+  "The vars behaviour spec entry e declares, resolved in its target, loaded first: a spec
+  namespace need not require its target, and resolved before it was, the vars were none, so
+  a search ran the steps with no vars set and read none back (writ-c7d.167)."
   [e]
+  (when (seq (:behaviour-vars e))
+    (try (require (:target e)) (catch Throwable _ nil)))
   (vec (keep (fn [[sym]] (try (ns-resolve (the-ns (:target e)) sym) (catch Throwable _ nil)))
              (:behaviour-vars e))))
 
