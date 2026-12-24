@@ -271,12 +271,12 @@
   "In an attempt to decide a condition: no case split, only what follows from what is known."
   false)
 
-;; writ-c7d.156: rank:initiate-probe spent 9M of its heartbeats in refutations tried there and
-;; failing, as many again as the rest of its walk
+;; writ-c7d.156: rank:initiate-probe spent about 9M heartbeats in these refutations failing
 (def ^:dynamic ^:private *any-literal*
   "Following a term over an element of a choice of literals as any element, before its cases:
-   no refutation by an every? at an element, which would only fail where the element's value
-   matters and succeed again, case by case, after."
+   no refutation from the every? facts (`refute-by-pair`, `refute-at-index`). Where the
+   element's value matters they fail, at a few hundred thousand heartbeats each, and the cases
+   tried next refute each literal's branch anyway."
   false)
 
 (def ^:dynamic ^:private *fuel*
