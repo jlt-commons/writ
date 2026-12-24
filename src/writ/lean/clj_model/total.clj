@@ -1278,25 +1278,42 @@
   [x]
   (and (= "HAdd.hAdd" (head-name x)) (some-> (nat-val (last (args x))) pos?)))
 
+(defn- toNat-ofNat
+  "x with each `Int.toNat (Int.ofNat k)` outside a binder as k (definitionally equal: an index
+   that went through an Int, as assoc-in's)."
+  [x]
+  (cond (and (= "Int.toNat" (head-name x)) (= 1 (count (args x))) (= "Int.ofNat" (head-name (first (args x)))))
+        (first (args (first (args x))))
+        (e/app? x) (let [f (toNat-ofNat (e/app-fn x)) a (toNat-ofNat (e/app-arg x))]
+                     (if (and (identical? f (e/app-fn x)) (identical? a (e/app-arg x))) x (e/app f a)))
+        :else x))
+
 (defn- by-eqF
   "gid, `P (Option.bind (CljM.eqF fuel mode a b) f) = true` with a fuel that is no numeral (an
    `=` of two states, its fuel their sizes): `=` of a chain of values it always answers for
    (`CljM.eqF_chain_some`) at a fuel above the chain's length, the bind then followed at any
    answer (`CljM.ans_bind_some`); or the fuel as itself less a numeral it is known to be above,
    plus that numeral (`CljM.eqF_fuel`), which the eqF then unfolds through. nil otherwise."
-  [ps gid {:keys [β P mk] :as v} t]
-  (let [[α _ m f] (args t)
-        [fuel mode a b] (args (beta m))
+  [ps gid {:keys [β P mk kind] :as v} t]
+  (let [bind? (= "Option.bind" (head-name t))
+        [α _ m f] (if bind? (args t) [bool-ty nil t nil])
+        m (beta m)
+        [fuel mode a b] (args m)
+        ;; the goal's term with m replaced: t itself, or its bind
+        wrap (fn [x] (if bind? (e/app* (e/get-app-fn t) α β x f) x))
         congr (fn [ps m2 pf]
-                (let [bind (e/get-app-fn t)
-                      t2 (e/app* bind α β m2 f)
+                (let [t2 (wrap m2)
                       ob (option α)]
                   (by ps gid "CljM.ans_congr"
                       [(:ty v) P t t2
                        (e/app* (const "congrArg" [one one]) ob (:ty v) m m2
-                               (e/lam "z" ob (e/app* bind α β (e/bvar 0) f) :default) pf)]
+                               (e/lam "z" ob (wrap (e/bvar 0)) :default) pf)]
                       [(mk t2)])))]
     (cond
+      ;; an index as simp writes it, so simp's proof of what it makes of the eqF has the term
+      ;; as the goal has it: otherwise the kernel compares the two by evaluating both
+      (not (identical? m (toNat-ofNat m)))
+      (reduce-to ps gid (mk (wrap (toNat-ofNat m))))
       ;; a keyword against a value that is no constructor (an element of a list parameter)
       (and fuel (some-> (nat-val fuel) pos?) (= 0 (nat-val mode)) (= "CljM.V.vkw" (head-name a))
            (not (e/has-loose-bvars? m)) (not (.startsWith (str (head-name b)) "CljM.V.")))
@@ -1333,11 +1350,14 @@
                                 [(e/app* (const "Option.some" [lvl/zero]) bool-ty btrue)
                                  (e/app* (const "CljM.eqF_chain_refl") ys fuel (e/mvar h1) (e/mvar h2))])]
                   (congr ps m2 pf))
-                (let [some-pf (e/app* (const "CljM.eqF_chain_some") ys b fuel (e/mvar h1) (e/mvar h2))
-                      [ps k] (new-goal ps gid (e/forall' "q" α (mk (e/app f (e/bvar 0))) :default))
-                      ps (close ps gid (e/app* (const "CljM.ans_bind_some") α β P m f some-pf (e/mvar k)))
-                      [ps [g]] (run ps k '(intro q))]
-                  (prove ps g))))))
+                (let [some-pf (e/app* (const "CljM.eqF_chain_some") ys b fuel (e/mvar h1) (e/mvar h2))]
+                  (cond
+                    (not bind?) (when (= :some kind) (close ps gid some-pf))
+                    :else
+                    (let [[ps k] (new-goal ps gid (e/forall' "q" α (mk (e/app f (e/bvar 0))) :default))
+                          ps (close ps gid (e/app* (const "CljM.ans_bind_some") α β P m f some-pf (e/mvar k)))
+                          [ps [g]] (run ps k '(intro q))]
+                      (prove ps g))))))))
         (not (fuel-stepped? fuel))
         (let [[n _] (fuel-bound fuel)]
           (when (pos? n)
@@ -1346,7 +1366,7 @@
               (when-let [ps (fuel-fact ps hk fuel)]
                 (let [plus (fn [x] (e/app* (const "HAdd.hAdd" [lvl/zero lvl/zero lvl/zero]) nat nat nat
                                            (e/app* (const "instHAdd" [lvl/zero]) nat (const "instAddNat")) x K))
-                      at (fn [N] (e/app* (e/get-app-fn t) α β (e/app* (e/get-app-fn m) N mode a b) f))
+                      at (fn [N] (wrap (e/app* (e/get-app-fn m) N mode a b)))
                       Q (e/lam "N" nat (e/app P (at (e/bvar 0))) :default)
                       [ps g] (new-goal ps gid (e/forall' "n" nat
                                                          (e/forall' "hn" (e/app* (const "Eq" [one]) nat (plus (e/bvar 0)) fuel)
@@ -1393,7 +1413,14 @@
         (reduce-to ps gid (mk (mk-bind α β m2 f)))
         (or (simp-bind ps gid v t ['CljM.everyC_lchain])
             (simp-bind ps gid v t)))
-      "CljM.eqF" (or (by-eqF ps gid v t) (simp-bind ps gid v t))
+      ;; at a fuel that is no numeral, unfolded rather than simplified: simp unfolds eqF to a
+      ;; `dite` whose equation with eqF the kernel checks by evaluating both sides' whole
+      ;; comparison (writ-c7d.155)
+      "CljM.eqF" (or (by-eqF ps gid v t)
+                     (when (nil? (nat-val (first (args m))))
+                       (when-let [m2 (unfold-op ps gid m)]
+                         (reduce-to ps gid (mk (mk-bind α β m2 f)))))
+                     (simp-bind ps gid v t))
       (simp-bind ps gid v t))))
 
 (declare prove-all prove-any)
@@ -1586,6 +1613,12 @@
     ("CljM.every" "CljM.everyC")
     (or (by-unfold ps gid v t) (by-simp ps gid v ['CljM.everyC_lchain]) (by-simp ps gid v)
         (fail! "an every? it cannot compute" {:t t}))
+    ;; = at a fuel that is no numeral: as in prove-bind, unfolded rather than simplified
+    "CljM.eqF"
+    (or (by-eqF ps gid v t)
+        (when (nil? (nat-val (first (args t)))) (by-unfold ps gid v t))
+        (by-simp ps gid v) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
+        (fail! "a term it cannot compute" {:t t}))
     (or (by-simp ps gid v) (by-unfold ps gid v t) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
         (fail! "a term it cannot compute" {:t t}))))
 
