@@ -9,9 +9,10 @@
             [writ.spec :as spec]))
 
 (defn- own-declarations
-  "The declarations the process's caches hold that are no check's shared ones."
-  []
-  (remove #'kl/shared-declaration? (a/cached-declarations)))
+  "The declarations the process's caches hold that are no check's shared ones, past those in
+  `before` (what other tests in this process left there, by identity)."
+  [^java.util.IdentityHashMap before]
+  (remove #(or (.containsKey before %) (#'kl/shared-declaration? %)) (a/cached-declarations)))
 
 (defn- checked [s]
   (->> (:laws (spec/check s {:seed 1 :adequacy false :cache false :kernel {}}))
@@ -19,9 +20,11 @@
        count))
 
 (deftest a-check-keeps-none-of-its-own-declarations
-  (testing "the checks prove what they did"
-    (is (= 4 (checked 'writ.spec-demo.acct-lit-spec)))
-    (is (= 6 (checked 'writ.spec-demo.account-spec))))
-  (testing "and the process's caches hold Init's, the model's and the lemmas', nothing of theirs"
-    (is (seq (a/cached-declarations)))
-    (is (empty? (own-declarations)) (pr-str (take 5 (map :name (own-declarations)))))))
+  (let [before (java.util.IdentityHashMap.)]
+    (doseq [d (a/cached-declarations)] (.put before d true))
+    (testing "the checks prove what they did"
+      (is (= 4 (checked 'writ.spec-demo.acct-lit-spec)))
+      (is (= 6 (checked 'writ.spec-demo.account-spec))))
+    (testing "and the process's caches hold Init's, the model's and the lemmas', nothing of theirs"
+      (is (seq (a/cached-declarations)))
+      (is (empty? (own-declarations before)) (pr-str (take 5 (map :name (own-declarations before))))))))

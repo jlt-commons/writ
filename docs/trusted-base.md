@@ -1874,6 +1874,16 @@ entry, and `:require` is judged on writ's status alone. What a
   entry, an absent key, `findEC_kw` for a keyword the record does not name),
   and split closes a branch where a String parameter equals two different
   literals, or one and not, by `decide`.
+- writ-c7d.164: a check's own declarations no longer stay in the process.
+  `writ.lean.core/collect-axioms` kept each declaration it walked, and what
+  it names, in process-wide caches until 200,000 entries, so every check's
+  models and theorems, proof terms and all, stayed live: a process checking
+  spec after spec with the kernel grew by about 100 MB a spec of action laws.
+  `check-laws` (`.laws`, pinned) now binds `*declaration-scope*`: only
+  base-env's and lemma-env's declarations, which every check shares, go to the
+  process caches, and the check's own go with it. What collect-axioms answers
+  is unchanged (`collect-axioms-test`); `check-memory-test` holds a check to
+  leaving none of its declarations behind.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init
