@@ -84,7 +84,25 @@
     (list 'writ.lean.core/defn 'CljM.av ['α :- 'Type :implicit, 'w :- V, 'vf :- '(=> α CljM.V), 'p :- P] V
           '(if (Prod.snd p) w (match-as (Prod.fst p) (Option α) CljM.V (none w) (some [x] (vf x)))))
     '(writ.lean.core/defn CljM.uniq [α :- Type :implicit, b :- (=> α Bool), xs :- (List α)] Bool
-       (match-as xs (List α) Bool (nil true) (cons [h t] (if (b h) (Bool.not (List.any t b)) (CljM.uniq b t)))))]))
+       (match-as xs (List α) Bool (nil true) (cons [h t] (if (b h) (Bool.not (List.any t b)) (CljM.uniq b t)))))
+    ;; a set's chain searched by hashed-key equality, restated on its list: efind's shape
+    ;; under a name of its own, so the map lemmas above keep theirs
+    '(writ.lean.core/defn CljM.sfindL [α :- Type :implicit, p :- (=> α (Option Bool)), xs :- (List α)] (Option (Option α))
+       (match-as xs (List α) (Option (Option α))
+                 (nil (Option.some (AT-Option.none α)))
+                 (cons [h t] (Option.bind (p h) (fn [q :- Bool] (if q (Option.some (Option.some h)) (CljM.sfindL p t)))))))
+    ;; sfindL by another name, which no lemma rewrites: what `CljM.sfindL_split` leaves when
+    ;; some element's test does not answer
+    '(writ.lean.core/defn CljM.sfindLx [α :- Type :implicit, p :- (=> α (Option Bool)), xs :- (List α)] (Option (Option α))
+       (CljM.sfindL p xs))
+    ;; memC's shape on a list: does some element answer true, in order, none at the first that
+    ;; does not answer before one does
+    '(writ.lean.core/defn CljM.memL [α :- Type :implicit, p :- (=> α (Option Bool)), xs :- (List α)] (Option Bool)
+       (match-as xs (List α) (Option Bool)
+                 (nil (Option.some false))
+                 (cons [h t] (Option.bind (p h) (fn [q :- Bool] (if q (Option.some true) (CljM.memL p t)))))))
+    '(writ.lean.core/defn CljM.memLx [α :- Type :implicit, p :- (=> α (Option Bool)), xs :- (List α)] (Option Bool)
+       (CljM.memL p xs))]))
 
 (defn- thm [nm params stmt tactics]
   (lists/at-syms (list* 'writ.lean.core/theorem nm params stmt tactics)))
@@ -179,6 +197,52 @@
    ['CljM.efind_some (thm 'CljM.efind_some '[α :- Type, b :- (=> α Bool), xs :- (List α)]
                           '(= (Option (Option α)) (CljM.efind (fn [x :- α] (Option.some (b x))) xs) (Option.some (List.find? b xs)))
                           '[(induction xs) (all_goals (simp_all [CljM.efind List.find?])) (all_goals (split_ifs)) (all_goals (simp_all))]) true]
+   ;; ── a set's chain: contains?, get and conj search it by hashed-key equality ──
+   ['CljM.sfind_lchain (thm 'CljM.sfind_lchain '[k :- CljM.V, ys :- (List CljM.V)]
+                            '(= (Option (Option CljM.V)) (CljM.sfind k (CljM.lchain ys)) (CljM.sfindL (fn [y :- CljM.V] (CljM.keq k y)) ys))
+                            '[(induction ys) (all_goals (simp_all [CljM.sfind CljM.lchain CljM.sfindL]))]) true]
+   ['CljM.memC_lchain (thm 'CljM.memC_lchain '[k :- CljM.V, ys :- (List CljM.V)]
+                           '(= (Option Bool) (CljM.memC k (CljM.lchain ys)) (CljM.memL (fn [y :- CljM.V] (CljM.keq k y)) ys))
+                           '[(induction ys) (all_goals (simp_all [CljM.memC CljM.lchain CljM.memL]))]) true]
+   ['CljM.memL_map (thm 'CljM.memL_map '[α :- Type, β :- Type, p :- (=> β (Option Bool)), g :- (=> α β), xs :- (List α)]
+                        '(= (Option Bool) (CljM.memL p (List.map g xs)) (CljM.memL (fn [x :- α] (p (g x))) xs))
+                        '[(induction xs) (all_goals (simp_all [CljM.memL List.map]))]) true]
+   ['CljM.memL_total (thm 'CljM.memL_total '[α :- Type, p :- (=> α (Option Bool)), xs :- (List α),
+                                              h :- (= Bool (List.all xs (fn [x :- α] (Option.isSome (p x)))) true)]
+                          '(= (Option Bool) (CljM.memL p xs) (Option.some (List.any xs (fn [x :- α] (Option.getD (p x) false)))))
+                          '[(induction xs) (simp [CljM.memL List.any]) (rename_i a t ih) (cases hp (p a)) (simp_all [List.all]) (rename_i q)
+                            (simp_all [CljM.memL List.any List.all]) (cases q) (all_goals (simp_all))]) false]
+   ['CljM.memL_split (thm 'CljM.memL_split '[α :- Type, p :- (=> α (Option Bool)), xs :- (List α)]
+                          '(= (Option Bool) (CljM.memL p xs)
+                              (if (List.all xs (fn [x :- α] (Option.isSome (p x))))
+                                (Option.some (List.any xs (fn [x :- α] (Option.getD (p x) false))))
+                                (CljM.memLx p xs)))
+                          '[(cases hc (List.all xs (fn [x :- α] (Option.isSome (p x))))) (rfl) (exact (CljM.memL_total _ p xs hc))]) true]
+   ['CljM.sfindL_map (thm 'CljM.sfindL_map '[α :- Type, β :- Type, p :- (=> β (Option Bool)), g :- (=> α β), xs :- (List α)]
+                          '(= (Option (Option β)) (CljM.sfindL p (List.map g xs))
+                              (Option.bind (CljM.sfindL (fn [x :- α] (p (g x))) xs) (fn [o :- (Option α)] (Option.some (Option.map g o)))))
+                          '[(induction xs) (simp [CljM.sfindL]) (rename_i h t ih) (simp [CljM.sfindL])
+                            (cases hq (p (g h))) (all_goals (simp_all)) (rename_i q) (cases q) (all_goals (simp_all))]) true]
+   ;; each element's answer when each answers (so simp need not settle the test under its
+   ;; binder: the default script argues the condition element by element), else sfindLx,
+   ;; which a branch that knows some element does not answer has to refute
+   ['CljM.sfindL_total (thm 'CljM.sfindL_total '[α :- Type, p :- (=> α (Option Bool)), xs :- (List α),
+                                                  h :- (= Bool (List.all xs (fn [x :- α] (Option.isSome (p x)))) true)]
+                            '(= (Option (Option α)) (CljM.sfindL p xs) (Option.some (List.find? (fn [x :- α] (Option.getD (p x) false)) xs)))
+                            '[(induction xs) (simp [CljM.sfindL List.find?]) (rename_i a t ih) (cases hp (p a)) (simp_all [List.all]) (rename_i q)
+                              (simp_all [CljM.sfindL List.find? List.all]) (cases q) (all_goals (simp_all))]) false]
+   ['CljM.sfindL_split (thm 'CljM.sfindL_split '[α :- Type, p :- (=> α (Option Bool)), xs :- (List α)]
+                            '(= (Option (Option α)) (CljM.sfindL p xs)
+                                (if (List.all xs (fn [x :- α] (Option.isSome (p x))))
+                                  (Option.some (List.find? (fn [x :- α] (Option.getD (p x) false)) xs))
+                                  (CljM.sfindLx p xs)))
+                            '[(cases hc (List.all xs (fn [x :- α] (Option.isSome (p x))))) (rfl) (exact (CljM.sfindL_total _ p xs hc))]) true]
+   ;; contains? of the search's answer, stated of the shape sfindL_split leaves only, so the
+   ;; maps' searches (by `decide`) are left as they were
+   ['CljM.isSome_find?_getD (thm 'CljM.isSome_find?_getD '[α :- Type, p :- (=> α (Option Bool)), xs :- (List α)]
+                                 '(= Bool (Option.isSome (List.find? (fn [x :- α] (Option.getD (p x) false)) xs))
+                                     (List.any xs (fn [x :- α] (Option.getD (p x) false))))
+                                 '[(induction xs) (all_goals (simp_all [List.find? List.any])) (all_goals (split_ifs)) (all_goals (simp_all))]) true]
    ['CljM.find_entC (thm 'CljM.find_entC KE
                          '(= (Option (Option CljM.V)) (CljM.find k (CljM.entC kf vf xs))
                              (Option.bind (CljM.efind (fn [x :- α] (CljM.keq k (kf x))) xs) (fn [o :- (Option α)] (Option.some (Option.map vf o)))))

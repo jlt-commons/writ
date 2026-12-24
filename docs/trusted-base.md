@@ -1971,6 +1971,20 @@ an entry position as the proof does, and finds SF1's `:enable-rank` too;
 Pinning a namespace means any change there gets an explicit trust review, even
 when the changed function is an untrusted search helper sharing the file.
 
+A set of closed records (writ-c7d.168, the message sets of quint's Tendermint) is a
+type a law takes: `writ.lean.clj-model.laws/keyed` accepts a closed record whose
+fields are all required and each a key type, and `boundary`'s record codec gives it
+the conjunction of its fields' equalities, as a tuple's. The hashed mode of
+`CljM.eqF` (mode 3, `CljM.keq`, what `contains?`, `conj` and a set's dedup use)
+compares two maps as `=` does when both are `CljM.hsafe` (no double, record or
+unmodelled value anywhere inside them) and is no claim otherwise; before, it made
+no claim on any map. Jolt's hash of a map agrees with `=` on such maps, and the
+contract rows `:contains/map-in-set`, `:contains/value-in-set` and
+`:conj/map-into-set` check the model against Jolt. `lists.clj` and `maps.clj`
+add lemmas (`CljM.memL_split`, `CljM.sfindL_split`,
+`CljM.sfind_lchain`, `CljM.memC_lchain`, `CljM.allTruthy_lchain`) the kernel
+checks like the others; they add no trust.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and

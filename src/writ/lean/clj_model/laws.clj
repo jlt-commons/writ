@@ -534,9 +534,12 @@
                                 :scalar (some? (nth d 3))
                                 :lits true
                                 :tuple (every? eq? (rest d))
+                                ;; a closed record of keys, none optional (boundary/record-codec)
+                                :record (and (= :closed (nth d 2 nil)) (seq (second d))
+                                             (every? (fn [[_ fd opt?]] (and (not opt?) (eq? fd))) (second d)))
                                 false))]
               (eq? d))
-    (unsupported! :unsupported-type (str (pr-str t) " (keys and set elements of Nat, Int, Bool, String, Keyword or Symbol, or tuples of them)")))
+    (unsupported! :unsupported-type (str (pr-str t) " (keys and set elements of Nat, Int, Bool, String, Keyword or Symbol, or tuples or closed records of them)")))
   d)
 
 (defn- literal-choice
