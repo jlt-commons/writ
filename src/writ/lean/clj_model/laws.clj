@@ -1519,6 +1519,15 @@
                                       (seq cert-evidence) (assoc :certificates cert-evidence)))}
       (seq certs) (assoc :certificates certs))))
 
+(defn- shared-declaration?
+  "Is ci a declaration every check shares, base-env's or lemma-env's, not one a check made
+  for itself? collect-axioms keeps only these process-wide (writ.lean.core/*declaration-scope*):
+  a check's own models and theorems go with it (writ-c7d.164)."
+  [ci]
+  (let [n (:name ci)]
+    (boolean (or (identical? ci (some-> @base-env (env/lookup n)))
+                 (identical? ci (some-> @lemma-env (env/lookup n)))))))
+
 (defn check-laws
   "writ's law results of spec `spec-ns` (each with its qualified :prop and :status), each
    but a lemma given a :kernel entry: {:status :kernel-checked …} or {:status :not-checked
@@ -1542,7 +1551,8 @@
     (when-not @base-env (in-own-session nil build-session!))
     (in-own-session @base-env
                     #(binding [*names* (atom 0)
-                               proof/*shared* lemma-env]
+                               proof/*shared* lemma-env
+                               a/*declaration-scope* (a/declaration-scope shared-declaration?)]
                        (check-laws* spec-ns results tenv opts)))))
 
 (defn- coverage*

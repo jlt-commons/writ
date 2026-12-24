@@ -189,15 +189,45 @@
   ;; theorems reach the same model and, for a model check, the same reachable set)
   (java.util.IdentityHashMap.))
 
+(def ^:dynamic *declaration-scope*
+  "nil, or a scope (declaration-scope) whose declarations the caches of collect-axioms keep
+  apart from the process's. A check binds one: its models and theorems, with their proof
+  terms, are then kept while the check runs and dropped with it, where the process-wide
+  caches kept every check's declarations live until 200,000 of them, gigabytes over a run
+  of specs (writ-c7d.164). The declarations the scope calls stable (Init and the model, which
+  every check shares) are kept process-wide, so a check does not walk their closure again."
+  nil)
+
+(clojure.core/defn declaration-scope
+  "A scope for *declaration-scope*: `stable?` tells a declaration every check shares, which the
+  process-wide caches may keep, from one of the check's own."
+  [stable?]
+  {:stable? stable? :direct (java.util.IdentityHashMap.) :axioms (java.util.IdentityHashMap.)})
+
+(clojure.core/defn- cache-get
+  "ci's entry in the process-wide cache `global` or in the scope's cache k."
+  [^java.util.IdentityHashMap global k ci]
+  (or (.get global ci)
+      (when-let [s *declaration-scope*] (.get ^java.util.IdentityHashMap (get s k) ci))))
+
+(clojure.core/defn- cache-put!
+  "ci's entry v, put in the process-wide cache `global` unless a scope is bound that does not
+  call ci stable, then in the scope's cache k."
+  [^java.util.IdentityHashMap global k ci v]
+  (let [s *declaration-scope*]
+    (if (or (nil? s) ((:stable? s) ci))
+      (.put global ci v)
+      (.put ^java.util.IdentityHashMap (get s k) ci v))))
+
 (clojure.core/defn- direct-deps [ci]
   (locking direct-deps-cache
-    (or (.get direct-deps-cache ci)
+    (or (cache-get direct-deps-cache :direct ci)
         (let [acc (volatile! #{})]
           (when (:type ci) (const-names acc (:type ci)))
           (when (and (#{:def :thm :opaque} (:kind ci)) (:value ci)) (const-names acc (:value ci)))
           (when (= :induct (:kind ci)) (vswap! acc into (:ctors ci)))
           (when (> (.size direct-deps-cache) 200000) (.clear direct-deps-cache))
-          (.put direct-deps-cache ci @acc)
+          (cache-put! direct-deps-cache :direct ci @acc)
           @acc))))
 
 (def ^:private ^java.util.IdentityHashMap axioms-cache
@@ -235,7 +265,7 @@
         stack (java.util.ArrayList.), on-stack (java.util.IdentityHashMap.), counter (volatile! 0)
         ok (answers-in-env environment)]
     (letfn [(answers? [ci added]
-              (let [entry (.get axioms-cache ci)]
+              (let [entry (cache-get axioms-cache :axioms ci)]
                 (and entry
                      (or (identical? entry (.get ok ci))
                          (do (.put ok ci entry) (.add ^java.util.ArrayList added ci)
@@ -244,7 +274,7 @@
             (cached [ci]
               (let [added (java.util.ArrayList.)]
                 (if (answers? ci added)
-                  (first (.get axioms-cache ci))
+                  (first (cache-get axioms-cache :axioms ci))
                   (do (doseq [m added] (.remove ok m)) nil))))
             (visit [ci]
               (let [i (vswap! counter inc)
@@ -270,7 +300,7 @@
                         axioms (reduce into #{} (map #(.get acc %) members))]
                     (doseq [m members]
                       (let [entry [axioms (.get deps m)]]
-                        (.put axioms-cache m entry)
+                        (cache-put! axioms-cache :axioms m entry)
                         (.put ok m entry)))))))]
       (or (cached ci)
           (do (visit ci) (cached ci))))))
@@ -284,6 +314,13 @@
    (locking axioms-cache
      (when (> (.size axioms-cache) 200000) (.clear axioms-cache) (.clear answers-in))
      (vec (sort (closure-axioms environment (env/lookup! environment (name/from-string (str n)))))))))
+
+(clojure.core/defn cached-declarations
+  "The declarations the process-wide caches of collect-axioms hold."
+  []
+  (locking axioms-cache
+    (locking direct-deps-cache
+      (vec (concat (.keySet axioms-cache) (.keySet direct-deps-cache))))))
 
 (clojure.core/defn- index-of [coll x]
   (let [v (vec coll)]
