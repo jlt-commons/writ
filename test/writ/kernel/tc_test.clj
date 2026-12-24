@@ -4,10 +4,12 @@
   them (test-data/Nat.add_succ.ndjson in Ansatz), Eq, a structure, Unit,
   and the quotient package."
   (:require [clojure.test :refer [deftest is testing]]
+            [writ.kernel.budget :as kb]
             [writ.kernel.env :as env]
             [writ.kernel.export :as export]
             [writ.kernel.expr :as e]
             [writ.kernel.inductive :as ind]
+            [writ.kernel.init-env :as init]
             [writ.kernel.level :as l]
             [writ.kernel.name :as n]
             [writ.kernel.reduce :as r]
@@ -317,3 +319,43 @@
       (let [thm (by-name "Nat.add_succ")
             before (reduce admit env/empty-env (remove #(= thm %) ds))]
         (is (= :value-type-mismatch (rejects before (assoc thm :value (:value (by-name "Nat.add"))))))))))
+
+;; --- arguments of the same definition (writ-c7d.160) ------------------------------------
+
+(defn- bind-chains
+  "Over Init with locals g : Nat -> Option Nat and n : Nat, [chain k x] where chain 0 x is
+  `some x` and chain k x is `Option.bind (g x) (fun y => chain (k-1) y)`."
+  [t]
+  (let [o (fn [s] (e/const (nm s) [l/zero]))
+        o2 (e/const (nm "Option.bind") [l/zero l/zero])
+        onat (ap (o "Option") nat)
+        g (tc/add-local! t (tc/fresh-fvar-id! t) "g" (pi "x" nat onat))
+        n (tc/add-local! t (tc/fresh-fvar-id! t) "n" nat)
+        chain (fn chain [k x] (if (zero? k)
+                                (ap (o "Option.some") nat x)
+                                (ap o2 nat nat (ap g x) (lam "y" nat (chain (dec k) (b 0))))))]
+    {:chain chain :n n :bind-some (fn [x k] (ap o2 nat nat (ap (o "Option.some") nat x) k))}))
+
+(defn- heartbeats-of [f]
+  (let [hb (volatile! 100000000)]
+    [(binding [kb/*heartbeats* hb] (f)) (- 100000000 @hb)]))
+
+(deftest same-definition-arguments-compare-first-to-last
+  (testing "`bind (some n) (fun x => chain k x)` against chain k n: both are Option.bind, so
+            lazy delta compares their arguments before unfolding; the first, `some n` against
+            `g n`, fails at once, where the last, the continuations, are misaligned all the
+            way down (exponential in k when compared first)"
+    (let [t (tc/mk-tc @init/env)
+          {:keys [chain n bind-some]} (bind-chains t)
+          at (fn [k] (heartbeats-of #(tc/def-eq? t (bind-some n (lam "x" nat (chain k (b 0)))) (chain k n))))
+          [ok8 hb8] (at 8)
+          [ok16 hb16] (at 16)]
+      (is (true? ok8))
+      (is (true? ok16))
+      (is (< hb16 2000) (str "heartbeats at depth 16: " hb16 " (at 8: " hb8 ")"))))
+  (testing "the same shape, not equal, is refused"
+    (let [t (tc/mk-tc @init/env)
+          {:keys [chain n bind-some]} (bind-chains t)
+          zero (lit 0)]
+      (is (false? (first (heartbeats-of #(tc/def-eq? t (bind-some zero (lam "x" nat (chain 12 (b 0)))) (chain 12 n))))))
+      (is (false? (first (heartbeats-of #(tc/def-eq? t (bind-some n (lam "x" nat (chain 12 (b 0)))) (chain 11 n)))))))))

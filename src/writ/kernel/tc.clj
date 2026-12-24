@@ -446,11 +446,18 @@
         (and (== t -2) (== s -2)) 0
         :else (compare s t)))
 
-(defn- def-eq-args? [tc t s]
-  (loop [t t, s s]
-    (if (and (e/app? t) (e/app? s))
-      (if (def-eq? tc (e/app-arg t) (e/app-arg s)) (recur (e/app-fn t) (e/app-fn s)) false)
-      (and (not (e/app? t)) (not (e/app? s))))))
+(defn- def-eq-args?
+  "Lean's is_def_eq_args, the arguments compared first to last where Lean goes last to
+  first: every pair must be equal either way, so only the cost differs. Over a model's
+  `Option.bind m k` against a bind of another `m`, the m's differ at once, while the
+  continuations k, misaligned, are compared all the way down, and at each level again
+  after the unfolding the failure leads to: exponential in the depth (writ-c7d.160)."
+  [tc t s]
+  (let [ta (e/get-app-args t), sa (e/get-app-args s), k (count ta)]
+    (and (== k (count sa))
+         (loop [i 0]
+           (or (== i k)
+               (and (def-eq? tc (nth ta i) (nth sa i)) (recur (inc i))))))))
 
 (defn- unfold-whnf-core [tc x]
   (r/check-fuel! tc)

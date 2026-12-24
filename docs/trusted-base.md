@@ -1850,6 +1850,19 @@ entry, and `:require` is judged on writ's status alone. What a
   trials cache and recorded traces written to disk (`writ.spec.check`,
   `.trials`, `.recorded`, `writ.run`). Outside a REPL nothing prints
   differently.
+- writ-c7d.160: `writ.kernel.tc/def-eq-args?`, the arguments check lazy delta
+  makes before it unfolds two applications of the same definition, compares
+  them first to last; Lean's is_def_eq_args goes last to first. Each pair must
+  be definitionally equal either way, and it stops at the first that is not,
+  so what it answers is unchanged; only the order of the work is. On a model's
+  `Option.bind m k` against a bind of another `m` (simp leaves such a gap where
+  a rfl lemma or a reduction turned `bind (some x) k` into `k x`), the m's
+  differ at once, while comparing the continuations first walked them all the
+  way down, misaligned, and again after each unfolding: exponential in the
+  depth. quint-lock's request:vars spent 9M of its 10M heartbeats and 3.9 GB in
+  that one check; it now takes 330k. `writ.kernel.tc-test` checks a chain of
+  binds of depth 16 in under 2000 heartbeats, and that the same shape not equal
+  is refused.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init

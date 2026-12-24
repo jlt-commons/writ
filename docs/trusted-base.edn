@@ -88,7 +88,7 @@
   {:path "src/writ/kernel/reduce.clj"
    :sha256 "d24ade1f16d20e9d866872bd59c1c4cd95fa675b0c46a24c86e9c66dd829f6a7"}
   {:path "src/writ/kernel/tc.clj"
-   :sha256 "2c943275c6febc939f3a4a058f6e0a486ef7220ac8debf60fb013f814e5e794c"}
+   :sha256 "17304c15b48e7d82f5b0304aeb2b18465b13eab1e7d2bbefa9abc3e3384189e2"}
   {:path "src/writ/kind.clj"
    :sha256 "9f934b2aa69b86e5305edf3f5558c8180d72b8e50908290abebee18725b62d45"}
   {:path "src/writ/law.clj"
