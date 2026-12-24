@@ -98,7 +98,7 @@
   {:path "src/writ/lean/action_live.clj"
    :sha256 "64c821c7f399b1042ff87afc71f7dddafce17953f119769efff2ae159a0cd004"}
   {:path "src/writ/lean/clj_model.clj"
-   :sha256 "fc68954939bc95ccc3e786d793be3f5fa3b7ae96baccb9db00f613a34ccd256e"}
+   :sha256 "1e3e5e49ec56a1505c3e75fa2ee8d4e2ee26db968b8a6891a741a3661f136d4a"}
   {:path "src/writ/lean/clj_model/boundary.clj"
    :sha256 "0bdac8086b2496e1b5007ffe0378dab369b8d24962ea22e889f8a97fdbee25e8"}
   {:path "src/writ/lean/clj_model/callees.clj"

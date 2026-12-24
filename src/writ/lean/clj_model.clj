@@ -214,6 +214,17 @@
         'ventry [['k 'w 'r] (bindB (rec 3 '(CljM.hd a) 'k) ['q]
                                    (list 'if 'q (rec 0 '(CljM.ev a) 'w) (rec 2 'a 'r)))]})])
 
+(defn- hashed-map
+  "eqF's arm for a map `a` (entries e) in mode 3: as equiv when b is a map and neither holds a
+   double, a record or a seq of unknown order at any depth (`CljM.hsafe`), whose hashes agree
+   with equiv in Jolt (a map in a set, a map key); no claim when either does."
+  [rec]
+  (list 'if '(CljM.isMap b)
+        (list 'if '(Bool.and (CljM.hsafe a) (CljM.hsafe b))
+              (list 'if '(== (CljM.clen e) (CljM.clen (CljM.items b))) (rec 1 'e '(CljM.items b)) someF)
+              noneB)
+        someF))
+
 (defn- eqF-form
   "Clojure `=` with fuel, `CljM.eqF`, or with `same?` writ.spec/same (writ.prove.term/same),
    `CljM.sameF`. Modes: 0 equiv; 3 hashed-key equivalence (as 0, but doubles and sets are
@@ -239,15 +250,7 @@
                                        (list 'if '(== (CljM.clen e) (CljM.clen (CljM.items b)))
                                              (rec 1 'e '(CljM.items b)) someF)
                                        someF)))
-        ;; hashed (mode 3) of two maps: as equiv when neither holds a double, a record or a
-        ;; seq of unknown order at any depth (`CljM.hsafe`), whose hashes agree with equiv in
-        ;; Jolt (a map in a set, a map key); else no claim
-        hashed-map (list 'if '(CljM.isMap b)
-                         (list 'if '(Bool.and (CljM.hsafe a) (CljM.hsafe b))
-                               (list 'if '(== (CljM.clen e) (CljM.clen (CljM.items b))) (rec 1 'e '(CljM.items b)) someF)
-                               noneB)
-                         someF)
-        map-arm (if same? (same-map 'e) (list 'if '(== mode 3) hashed-map (coll-arm 'CljM.isMap)))
+        map-arm (if same? (same-map 'e) (list 'if '(== mode 3) (hashed-map rec) (coll-arm 'CljM.isMap)))
         equiv (vm 'a OB noneB
                   {'vnil [[] '(Option.some (CljM.isNil b))]
                    'vbool [['x] '(CljM.eqBool x b)]
