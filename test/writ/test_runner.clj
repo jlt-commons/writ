@@ -65,7 +65,7 @@
     "writ.kernel.action-certificate-evidence-test" 600, "writ.kernel.certificate-evidence-test" 480,
     "writ.behaviour-temporal-test" 420, "writ.lean.action-live-test" 390,
     "writ.behaviour-loops-test" 390, "writ.lean.clj-model-seq-strings-test" 380,
-    "writ.behaviour-interface-test" 370, "writ.lean.ensure-session-test" 370,
+    "writ.behaviour-interface-test" 370, "writ.lean.ensure-session-test" 370, "writ.lean.check-memory-test" 150,
     "writ.lean.clj-model-contract-test" 350, "writ.lean.clj-model-state-test" 350,
     "writ.lean.clj-model-test" 350, "writ.lean.action-test" 330,
     "writ.lean.clj-model-finite-test" 330, "writ.quint-ics20-test" 330,
