@@ -1878,7 +1878,8 @@ entry, and `:require` is judged on writ's status alone. What a
   `writ.lean.core/collect-axioms` kept each declaration it walked, and what
   it names, in process-wide caches until 200,000 entries, so every check's
   models and theorems, proof terms and all, stayed live: a process checking
-  spec after spec with the kernel grew by about 100 MB a spec of action laws.
+  spec after spec with the kernel kept 250 MB of them after four action
+  specs, and 8 MB more each time it checked action-conditional-spec again.
   `check-laws` (`.laws`, pinned) now binds `*declaration-scope*`: only
   base-env's and lemma-env's declarations, which every check shares, go to the
   process caches, and the check's own go with it. What collect-axioms answers
