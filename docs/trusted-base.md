@@ -1690,6 +1690,18 @@ entry, and `:require` is judged on writ's status alone. What a
   split, on main as on this change
   (writ-c7d.90's notes, writ-c7d.131). They are left not checked rather than
   the default raised.
+- **Tactic changed, untrusted: `clj_model_total` steps `=` at a state's size**
+  (writ-c7d.155, writ-c7d.169). Its lemmas moved to
+  `writ.lean.clj-model.total-lemmas` and its pure term helpers to
+  `writ.lean.clj-model.total-terms`. An `=` whose fuel is two states' sizes
+  is argued at a local n plus a numeral below the fuel (`CljM.ans_fuel`) and
+  stepped by per-shape lemmas proved by rfl (`CljM.eqF_umap0`,
+  `eqF_sub_entry`, `eqF_mem_entry`, `eqF_vec0`, ...); a vector's `=` by
+  `CljM.eqF_chain_refl`, `eqF_chain_set` and `eqF_chain_some`, which ask
+  `CljM.eqTotV` of every element: no double, so no claim about a NaN, whose
+  `=` the model leaves unanswered as Jolt's `(= ##NaN ##NaN)` is false. All
+  are kernel theorems on the standard axioms. ewd840-n `enabled:system` is
+  checked at about 6.0 million heartbeats.
 - **Not proved, tested:** that the model is faithful to Jolt; that the
   translator (`writ.lean.clj-model.translate`, `.callees`) turns the target's
   source into the model correctly; and that `writ.lean.clj-model.laws` turns the
