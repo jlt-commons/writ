@@ -484,45 +484,62 @@
              [sym (try (wraps/unwrapped (deref v)) (catch Throwable _ ::unbound))])))
 
 (defn- moves-by-id
-  "A state's moves ms as the search took them, each {:to id :ps}, id the state's id
-  (key kf of a value); :stuck, or nil for a state not explored."
-  [ms id kf g]
+  "A state's moves ms as the search kept them (writ.spec.state-search's :keyed-moves?), each
+  {:to id :ps}, id the id of the state's key; :stuck, or nil for a state not explored."
+  [ms id]
   (cond (= :stuck ms) :stuck
-        ms (vec (for [{:keys [ps to]} ms
-                      :let [[s v] to i (when to (id (ss/key-in g kf [s v nil])))]
+        ms (vec (for [{:keys [ps key]} ms
+                      :let [i (when key (id key))]
                       :when i]
                   {:to i :ps ps}))))
 
+(defn- first-moves
+  "The first of moves ms (keyed) to each state, {key positions}, as a search's :succs
+  keeps them."
+  [ms]
+  (reduce (fn [m {:keys [ps key]}] (if (or (nil? key) (contains? m key)) m (assoc m key ps))) {} ms))
+
 (defn graph-of
-  "The public graph (see the namespace doc) of search result r."
+  "The public graph (see the namespace doc) of search result r, a search with
+  :keyed-moves?.  It holds nothing of the search's store, its keys or the states' moves as
+  the search took them: its :path and :chain read vectors of ids (writ-c7d.167)."
   [r opts var-syms]
-  (let [{:keys [nodes parents succs depth stuck cut moves]} (:graph r)
+  (let [{:keys [nodes parents depth stuck cut moves start-ps]} (:graph r)
         ;; by depth, then by printed key: a layer at a time, so the printed keys held at once
         ;; are one layer's, not every state's (writ-c7d.151: at about 180000 states they filled a
         ;; 4 GB heap)
         order (into [] (mapcat (fn [[_ ks]] (sort-by pr-str ks)))
                     (sort-by key (group-by #(get depth %) (keys parents))))
         id (zipmap order (range))
-        kf (or (:key opts) identity)
         state (fn [k] (let [[s [x vs par]] (get nodes k)]
                         (cond-> {:id (id k) :step s :value x :vars vs :depth (get depth k)}
-                          par (assoc :par par))))]
+                          par (assoc :par par))))
+        ;; each state's parent's id and the positions of the move from it, by id
+        up (mapv #(let [[prev ps] (get parents %)] (when prev [(id prev) ps])) order)
+        starts (mapv #(get start-ps %) order)]
     {:states (mapv state order)
      :init (vec (for [k order :when (nil? (get parents k))] (id k)))
-     :edges (vec (for [k order, [k' ps] (sort-by (comp id key) (get succs k)) :when (id k')]
+     :edges (vec (for [k order
+                       :let [ms (get moves k)]
+                       :when (vector? ms)
+                       [k' ps] (sort-by (comp id key) (first-moves ms)) :when (id k')]
                    {:from (id k) :to (id k') :label (label-of ps)}))
-     :deadlocks (vec (for [k order :let [[s] (get nodes k)]
-                           :when (and (contains? succs k) (empty? (get succs k)) (not (contains? cut k))
+     :deadlocks (vec (for [k order :let [[s] (get nodes k) ms (get moves k)]
+                           :when (and (vector? ms) (not-any? :key ms) (not (contains? cut k))
                                       ((:wait? opts) s))]
                        (id k)))
      :stuck (vec (keep id stuck))
-     :moves (when moves (mapv #(moves-by-id (get moves %) id kf (:graph r)) order))
+     :moves (when moves (mapv #(moves-by-id (get moves %) id) order))
      :termination (cond-> (termination r opts) (:key r) (assoc :id (id (:key r))))
      :constrained (get-in r [:stats :constrained] 0)
      :stats (-> (:stats r) (dissoc :generated) (assoc :action-stats (action-stats (:graph r) (get-in r [:stats :generated]))))
-     :path (fn [i] (ss/path-to parents (nth order i) (:start-ps (:graph r))))
-     :chain (fn [i] (loop [k (nth order i) acc ()]
-                      (if k (recur (first (get parents k)) (cons (id k) acc)) (vec acc))))
+     ;; writ.spec.state-search/path-to, over ids
+     :path (fn [i] (loop [i i acc ()]
+                     (if-let [[prev ps] (nth up i)]
+                       (recur prev (concat ps acc))
+                       (vec (concat (nth starts i) acc)))))
+     :chain (fn [i] (loop [i i acc ()]
+                      (if i (recur (first (nth up i)) (cons i acc)) (vec acc))))
      :vars var-syms}))
 
 (defn machine
@@ -538,8 +555,8 @@
 
 (defn explore
   "The state graph of spec-ns's spec (see the namespace doc).  opts: :inputs, :constraint
-  (fn [step value vars]), :max-steps, :max-states, :max-heartbeats (a budget of its own, in
-  place of the law's it runs in, writ.spec.state-search/budget), :goal (fn [state] true where the search
+  (fn [step value vars]), :max-steps, :max-states, :max-heartbeats and :timeout-ms (a budget
+  of its own, in place of the law's it runs in, writ.spec.state-search/budget), :goal (fn [state] true where the search
   stops; a state inside a fork carries :par), :depth (the steps a nested spec's run may take)."
   [spec-ns opts]
   (let [{:keys [e m refs]} (machine spec-ns)
@@ -559,12 +576,13 @@
                       :key skey
                       :graph? true
                       :all-moves? true
+                      :keyed-moves? true
                       :label #(dissoc (label-of %) :with)
                       :max-steps (:max-steps opts)
                       :max-states (:max-states opts)
                       :max-heartbeats (:max-heartbeats opts)
+                      :timeout-ms (:timeout-ms opts)
                       :constraint (when con (fn [s [x vs]] (con s x vs)))
                       :goal (when goal (fn [s [x vs par] _] (goal (cond-> {:step s :value x :vars vs} par (assoc :par par)))))})))]
-    (assoc (with-state-keys #(graph-of r (assoc opts :wait? wait? :key skey)
-                                       (mapv first (bvars/declared e))))
+    (assoc (graph-of r (assoc opts :wait? wait?) (mapv first (bvars/declared e)))
            :spec (symbol spec-ns) :depth depth :code code)))

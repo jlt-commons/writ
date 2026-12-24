@@ -238,13 +238,16 @@
   explored it, so it could say a law holds that a step from the list breaks
   (writ-c7d.128).  A state = to one seen but told apart from it is keyed by its exact-key,
   in a record no value of a spec is.  A state seen for the first time costs no more than
-  it did; one seen again, one comparison more."
+  it did; one seen again, one comparison more.  The key of a state seen is the one it was
+  stored under, not k: a graph's moves and successors then refer to the state's one key,
+  not each to a copy of it (writ-c7d.167)."
   [key nodes found [s v st :as n]]
   (let [k (node-key key n)]
-    (if-let [[_ v' st'] (or (get nodes k) (get found k))]
-      (if (and (exact= (key v) (key v')) (= st st'))
-        [k found]
-        [[s (->Exact (exact-key (key v))) st] found])
+    (if-let [e (or (find nodes k) (find found k))]
+      (let [[_ v' st'] (val e)]
+        (if (and (exact= (key v) (key v')) (= st st'))
+          [(clojure.core/key e) found]
+          [[s (->Exact (exact-key (key v))) st] found]))
       [k (assoc found k n)])))
 
 (defn key-in
@@ -344,16 +347,29 @@
         (update :depth into (for [[nk] fresh] [nk (inc d)]))
         (update :nodes into fresh))))
 
+(defn- keyed-moves
+  "Moves ms as a graph with :keyed-moves? keeps them: each {:ps positions :key k}, k the key
+  of the state it reached, nil for one that ends the run or the constraint left out.
+  reached, per move [node positions kept?] or nil; ks, the keys of the kept ones in turn."
+  [ms reached ks]
+  (first (reduce (fn [[acc ks] [{:keys [ps]} [_ _ k?]]]
+                   (if k?
+                     [(conj acc {:ps ps :key (first ks)}) (rest ks)]
+                     [(conj acc {:ps ps :key nil}) ks]))
+                 [[] ks] (map vector ms reached))))
+
 (defn- expanded
   "Search state sch after node (key k, depth d)'s moves ms are taken, or {:result r} for a
   violation."
-  [{:keys [key] :as ctx} sch k [_ _ st] ms]
+  [{:keys [key keyed-moves?] :as ctx} sch k [_ _ st] ms]
   (let [d (get-in sch [:depth k])
         steps (for [{:keys [ps to]} ms] [ps to (reduce #(adv ctx %1 %2) st ps)])]
     (if-let [bad (bad-move ctx steps)]
       {:result (violated ctx sch k bad)}
-      (let [nodes (for [[ps to st'] steps :when to] [(conj (vec to) st') ps])
-            kept (filter #(kept? ctx (first %)) nodes)
+      (let [;; per move, [node positions kept?], nil for one that ends the run
+            reached (mapv (fn [[ps to st']] (when to (let [n (conj (vec to) st')] [n ps (kept? ctx n)]))) steps)
+            nodes (for [[n ps] reached :when n] [n ps])
+            kept (for [[n ps k?] reached :when k?] [n ps])
             ;; [key node move] of each, keyed as found here and before
             keyed (first (reduce (fn [[acc found] [n ps]]
                                    (let [[nk found] (resolved key (:nodes sch) found n)]
@@ -369,10 +385,12 @@
                                      [acc ks]
                                      [(conj acc [nk n]) (conj ks nk)]))
                                  [[] #{}] keyed))]
-        (-> (counted ctx sch k nodes kept)
-            (enqueued ctx k d fresh via)
-            (assoc-in [:succs k] via)
-            (update :depth-done max d))))))
+        (cond-> (-> (counted ctx sch k nodes kept)
+                    (enqueued ctx k d fresh via)
+                    (update :depth-done max d))
+          ;; a keyed graph's successors are its moves' keys
+          keyed-moves? (assoc-in [:moves k] (keyed-moves ms reached (map first keyed)))
+          (not keyed-moves?) (assoc-in [:succs k] via))))))
 
 (defn- searched-all
   "The verdict once every state is seen: a loop that keeps leads-to or once waiting violates
@@ -446,7 +464,10 @@
   {k node} :parents {k [prev-k positions]} :succs {k {k' positions}} :depth {k d} :stuck
   [k] :cut #{k} :start-ps {k positions}}, :cut the nodes whose every successor the
   constraint left out; with :all-moves? too, :order [k ..], the nodes explored in turn,
-  and :moves {k moves}, each one's moves as :moves gave them.  With :graph? a wait step where nothing is enabled is kept, not
+  and :moves {k moves}, each one's moves as :moves gave them.  With :keyed-moves? as well
+  (for a search without a pattern), each of a node's moves is kept as {:ps positions :key
+  k'}, k' the key of the node it reached (nil for none the graph keeps), and :succs is not
+  kept: a node's successors are its moves' keys.  With :graph? a wait step where nothing is enabled is kept, not
   reported: the caller reads deadlocks off the graph."
   [{:keys [entry x starts init-st bad?] :as opts}]
   (let [starts (or starts [[entry x]])
