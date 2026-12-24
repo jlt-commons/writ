@@ -536,25 +536,38 @@
 
 (declare printed-cmp)
 
+(defn- sure
+  "Characters' order c, unless they are the same, where the walk cannot tell."
+  [c]
+  (if (zero? c) (unsure!) c))
+
+(defn- next-char
+  "The character of vector v printed after its first i items: \"]\" past the last, else the
+  first of item 0, or the space before item i."
+  [v i]
+  (cond (= i (count v)) \]
+        (zero? i) (first-char (nth v 0))
+        :else \space))
+
+(defn- item-cmp
+  "Item i of vectors a and b as printed-cmp gives it, within the vectors: nil when the
+  items print the same."
+  [a b i]
+  (let [r (printed-cmp (nth a i) (nth b i))]
+    (cond (= 0 r) nil
+          (number? r) r
+          ;; a's item printed is a beginning of b's: what follows it in a against b's next
+          (= ::a-prefix (first r)) (sure (char-cmp (next-char a (inc i)) (second r)))
+          :else (sure (char-cmp (second r) (next-char b (inc i)))))))
+
 (defn- vector-cmp
   "printed-cmp of vectors a and b: \"[\", their items printed and apart by a space, \"]\"."
   [a b]
-  (let [na (count a) nb (count b)
-        ;; what follows item i of a vector of n items
-        after (fn [i n] (if (= i (dec n)) \] \space))]
+  (let [na (count a) nb (count b)]
     (loop [i 0]
-      (cond
-        (and (= i na) (= i nb)) 0
-        ;; a ends: its \"]\" against b's next character
-        (= i na) (let [c (char-cmp \] (if (zero? i) (first-char (nth b 0)) \space))] (if (zero? c) (unsure!) c))
-        (= i nb) (let [c (char-cmp (if (zero? i) (first-char (nth a 0)) \space) \])] (if (zero? c) (unsure!) c))
-        :else
-        (let [r (printed-cmp (nth a i) (nth b i))]
-          (cond (= 0 r) (recur (inc i))
-                (number? r) r
-                ;; item i of a printed is a beginning of b's: what follows it against b's next
-                (= ::a-prefix (first r)) (let [c (char-cmp (after i na) (second r))] (if (zero? c) (unsure!) c))
-                :else (let [c (char-cmp (second r) (after i nb))] (if (zero? c) (unsure!) c))))))))
+      (cond (and (= i na) (= i nb)) 0
+            (or (= i na) (= i nb)) (sure (char-cmp (next-char a i) (next-char b i)))
+            :else (or (item-cmp a b i) (recur (inc i)))))))
 
 (defn- printed-cmp
   "a and b, state keys, as their printed forms compare: a number, 0 for the same, or [::a-prefix

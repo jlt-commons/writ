@@ -2,7 +2,7 @@
   "quint-tendermint-spec's n4_f1 with no step bound, every run kept within rounds 0 and 1:
   the first bound at which a fork could be shaped, as two decisions need two rounds.
   372820 states, about 30 KB a state of store before writ-c7d.167 and out of a 4 GB heap
-  then; WRIT_SLOW (quint-tendermint-rounds-test)."
+  then; WRIT_SLOW (quint-tendermint-test, n4-f1-within-rounds-0-and-1)."
   (:require [writ.spec :refer [spec graph invariant model-check]]
             [writ.spec-demo.quint-tendermint :as t]
             [writ.spec-demo.quint-tendermint-spec :as ts]))

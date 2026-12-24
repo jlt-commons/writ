@@ -266,7 +266,7 @@
   {:path "src/writ/spec/model_check.clj"
    :sha256 "8d2a7050b58c470454e52438534a9217cb22ea991d2b189f30dcbea7220d6e04"}
   {:path "src/writ/spec/model_search.clj"
-   :sha256 "cc1ee059581a8cd3625b9d788ff07287ab7b4e4013a8b668188066526defbc24"}
+   :sha256 "d58c757914da207c180e570cd4495292764450dee92e5f3de4200b5fd57a1a4c"}
   {:path "src/writ/spec/model_states.clj"
    :sha256 "da895636189ba56463c94efd5347136a18fd8eb561cbaabf6cce4abfa71a33c7"}
   {:path "src/writ/spec/nondet.clj"
