@@ -85,6 +85,46 @@
     (testing "and a move holds its positions and that key, not the state it reached"
       (is (every? (fn [[_ ms]] (every? #(= #{:ps :key} (set (keys %))) ms)) moves)))))
 
+(deftest the-key-scope-keeps-the-stored-states'-collections
+  (testing "a search's key scope keeps the keys of the collections of states it stored, not
+            of every successor it keyed and found seen (those would be kept from the collector
+            until the scope ends)"
+    (let [shared (set (range 20))
+          a {:msgs shared :step 0}
+          seen-again {:msgs shared :step 1}]
+      (ms/with-state-keys
+        (fn []
+          (ms/staging-keys
+            (fn []
+              (let [ka (ms/state-key a)]
+                (ms/state-key seen-again)
+                (ms/keep-keys! a)
+                (ms/drop-staged-keys!)
+                (is (= #{a shared} (ms/kept-key-colls)) "a and its set, not seen-again")
+                (is (identical? ka (ms/state-key a)))
+                (testing "and a key staged is the key state-key gives"
+                  (is (= (ms/state-key {:msgs (set (range 20)) :step 1}) (ms/state-key seen-again))))))))))))
+
+(defn- random-key
+  "A random tree in the shape of a state key: vectors of numbers, keywords, symbols,
+  strings, nil, booleans and characters, often a prefix of one another as printed (1 and
+  10, :a and :ab, [1] and [1 2])."
+  [^java.util.Random rnd depth]
+  (let [leaves [1 10 12 2 -1 0 100 :a :ab :b 'a 'ab "a" "ab" "a b" "" nil true false \a "p1" "p10"]]
+    (if (or (zero? depth) (< (.nextInt rnd 10) 3))
+      (nth leaves (.nextInt rnd (count leaves)))
+      (vec (repeatedly (.nextInt rnd 4) #(random-key rnd (dec depth)))))))
+
+(deftest keys-sort-as-their-printed-forms
+  (testing "graph-of orders a layer by the keys' printed forms without printing them whole:
+            the order is the one sort-by pr-str gives"
+    (let [rnd (java.util.Random. 167)
+          ks (vec (repeatedly 3000 #(random-key rnd 4)))
+          sign #(Integer/signum (int %))]
+      (doseq [[a b] (partition 2 ks)]
+        (is (= (sign (compare (pr-str a) (pr-str b))) (sign (ms/printed-compare a b))) (pr-str [a b])))
+      (is (= (sort-by pr-str ks) (sort ms/printed-compare ks))))))
+
 (defn- live-bytes
   "The bytes in use after full collections."
   []

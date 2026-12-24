@@ -338,10 +338,10 @@
 (defn- enqueued
   "Search state sch with the nodes fresh ([key node] each) first reached from node k at
   depth d by positions via, queued; past :max-steps, only noted as cut off."
-  [sch {:keys [max-steps]} k d fresh via]
+  [sch {:keys [max-steps] :as ctx} k d fresh via]
   (if (and max-steps (>= d max-steps))
     (cond-> sch (seq fresh) (assoc :bounded true))
-    (-> sch
+    (-> (do (when-let [f (:stored ctx)] (doseq [[_ n] fresh] (f n))) sch)
         (update :todo into (map first fresh))
         (update :parents into (for [[nk] fresh] [nk [k (get via nk)]]))
         (update :depth into (for [[nk] fresh] [nk (inc d)]))
@@ -453,7 +453,8 @@
   :bad? and :end-bad? (fns of a monitor state), :pending? (a state whose open window a loop
   keeps open); :goal, :constraint, :max-steps, :max-states, :key and :graph? (see the
   namespace doc); :start-position (fn [step x]), the position a start is entered at
-  (default {:kind :step :step step :v x}).  Returns
+  (default {:kind :step :step step :v x}); :stored (fn [node]), called on each node as the
+  search first stores it.  Returns
 
     {:verdict :holds}
     {:verdict :violated :positions [..] :loop i? :deadlock s?}
@@ -482,6 +483,7 @@
                 [[s x st] ps])
         kept (filter #(kept? ctx (first %)) roots)
         ks (first (reduce (fn [[acc found] [n]] (let [[k found] (resolved key {} found n)] [(conj acc k) found])) [[] {}] kept))
+        _ (when-let [f (:stored opts)] (doseq [[n] kept] (f n)))
         sch {:todo (into clojure.lang.PersistentQueue/EMPTY (distinct ks))
              :parents (into {} (for [k ks] [k nil]))
              :nodes (into {} (map (fn [k [n]] [k n]) ks kept))

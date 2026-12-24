@@ -110,6 +110,48 @@
   [f]
   (binding [*keys* (java.util.IdentityHashMap.)] (f)))
 
+(def ^:private ^:dynamic *staged*
+  ;; in a scope of staging-keys, the collections keyed since drop-staged-keys!, by identity,
+  ;; kept only once keep-keys! keeps them
+  nil)
+
+(defn staging-keys
+  "f called with a scope in which, inside with-state-keys, a collection state-key keys is
+  staged, not kept: kept by keep-keys!, of a value a search stored, and let go by
+  drop-staged-keys!.  A search keys every successor of a state, and most are states seen
+  already, whose collections then stay alive in the scope's keys until it ends, about 4 KB a
+  state of Tendermint (writ-c7d.167)."
+  [f]
+  (binding [*staged* (java.util.IdentityHashMap.)] (f)))
+
+(defn- keep-key!
+  "Collection x keyed by k, in the scope's kept keys."
+  [^java.util.IdentityHashMap c x k]
+  (when (> (.size c) max-kept-keys) (.clear c))
+  (.put c x k))
+
+(defn keep-keys!
+  "Keep the staged keys of value x's collections, at every depth, in the scope's keys."
+  [x]
+  (let [^java.util.IdentityHashMap c *keys* ^java.util.IdentityHashMap st *staged*]
+    (when (and c st)
+      (letfn [(walk [y]
+                (when (coll? y)
+                  (when-let [k (.get st y)]
+                    (keep-key! c y k)
+                    (run! walk (if (map? y) (concat (keys y) (vals y)) (seq y))))))]
+        (walk x)))))
+
+(defn drop-staged-keys!
+  "Let go of the keys staged and not kept."
+  []
+  (when-let [^java.util.IdentityHashMap st *staged*] (.clear st)))
+
+(defn kept-key-colls
+  "The collections the scope keeps the keys of, as a set (for tests)."
+  []
+  (set (.keySet ^java.util.IdentityHashMap *keys*)))
+
 (declare state-key*)
 
 (defn state-key
@@ -121,12 +163,12 @@
   order is not the value's: two = maps are one state whatever order they iterate in.  Jolt
   can even give one map literal back in another order later in a run (writ-r5m)."
   [x]
-  (let [^java.util.IdentityHashMap c *keys*]
+  (let [^java.util.IdentityHashMap c *keys* ^java.util.IdentityHashMap st *staged*]
     (if (and c (coll? x))
       (or (.get c x)
+          (and st (.get st x))
           (let [k (state-key* x)]
-            (when (> (.size c) max-kept-keys) (.clear c))
-            (.put c x k)
+            (if st (.put st x k) (keep-key! c x k))
             k))
       (state-key* x))))
 
@@ -483,6 +525,68 @@
   (into {} (for [[sym v] (try (ns-interns (the-ns target)) (catch Throwable _ {}))]
              [sym (try (wraps/unwrapped (deref v)) (catch Throwable _ ::unbound))])))
 
+(defn- char-cmp [a b] (compare (int a) (int b)))
+
+(defn- first-char
+  "The first character of x printed."
+  [x]
+  (if (vector? x) \[ (first (pr-str x))))
+
+(defn- unsure! [] (throw (ex-info "printed-compare: unsure" {::unsure true})))
+
+(declare printed-cmp)
+
+(defn- vector-cmp
+  "printed-cmp of vectors a and b: \"[\", their items printed and apart by a space, \"]\"."
+  [a b]
+  (let [na (count a) nb (count b)
+        ;; what follows item i of a vector of n items
+        after (fn [i n] (if (= i (dec n)) \] \space))]
+    (loop [i 0]
+      (cond
+        (and (= i na) (= i nb)) 0
+        ;; a ends: its \"]\" against b's next character
+        (= i na) (let [c (char-cmp \] (if (zero? i) (first-char (nth b 0)) \space))] (if (zero? c) (unsure!) c))
+        (= i nb) (let [c (char-cmp (if (zero? i) (first-char (nth a 0)) \space) \])] (if (zero? c) (unsure!) c))
+        :else
+        (let [r (printed-cmp (nth a i) (nth b i))]
+          (cond (= 0 r) (recur (inc i))
+                (number? r) r
+                ;; item i of a printed is a beginning of b's: what follows it against b's next
+                (= ::a-prefix (first r)) (let [c (char-cmp (after i na) (second r))] (if (zero? c) (unsure!) c))
+                :else (let [c (char-cmp (second r) (after i nb))] (if (zero? c) (unsure!) c))))))))
+
+(defn- printed-cmp
+  "a and b, state keys, as their printed forms compare: a number, 0 for the same, or [::a-prefix
+  c] when a's is a proper beginning of b's, c b's character past it ([::b-prefix c] the other
+  way).  A vector prints self-delimited, so only a leaf is a beginning of another."
+  [a b]
+  (cond
+    (identical? a b) 0
+    (and (vector? a) (vector? b)) (vector-cmp a b)
+    (vector? b) (let [c (char-cmp (first-char a) \[)] (if (zero? c) (unsure!) c))
+    (vector? a) (let [c (char-cmp \[ (first-char b))] (if (zero? c) (unsure!) c))
+    :else (let [sa (pr-str a) sb (pr-str b)]
+            (cond (= sa sb) 0
+                  (and (< (count sa) (count sb)) (.startsWith ^String sb sa)) [::a-prefix (.charAt ^String sb (count sa))]
+                  (and (< (count sb) (count sa)) (.startsWith ^String sa sb)) [::b-prefix (.charAt ^String sa (count sb))]
+                  :else (compare sa sb)))))
+
+(defn printed-compare
+  "The order of state keys a and b's printed forms, (compare (pr-str a) (pr-str b)) in sign,
+  found without printing them whole: a Tendermint state's key prints to about 10000
+  characters, and a layer of 50000 of them printed at once filled a 4 GB heap
+  (writ-c7d.167).  The parts a and b share are skipped, and only leaves are printed; where
+  the walk cannot tell, the printed forms are compared."
+  [a b]
+  (let [r (try (printed-cmp a b)
+               (catch clojure.lang.ExceptionInfo e
+                 (if (::unsure (ex-data e)) ::unsure (throw e))))]
+    (cond (= ::unsure r) (compare (pr-str a) (pr-str b))
+          (number? r) r
+          (= ::a-prefix (first r)) -1
+          :else 1)))
+
 (defn- moves-by-id
   "A state's moves ms as the search kept them (writ.spec.state-search's :keyed-moves?), each
   {:to id :ps}, id the id of the state's key; :stuck, or nil for a state not explored."
@@ -505,10 +609,10 @@
   the search took them: its :path and :chain read vectors of ids (writ-c7d.167)."
   [r opts var-syms]
   (let [{:keys [nodes parents depth stuck cut moves start-ps]} (:graph r)
-        ;; by depth, then by printed key: a layer at a time, so the printed keys held at once
-        ;; are one layer's, not every state's (writ-c7d.151: at about 180000 states they filled a
-        ;; 4 GB heap)
-        order (into [] (mapcat (fn [[_ ks]] (sort-by pr-str ks)))
+        ;; by depth, then by printed key, a layer at a time and each key printed only where it
+        ;; differs from the one it is compared with (writ-c7d.151, .167: printed whole, the keys
+        ;; of one layer of Tendermint's rounds 0 and 1 filled a 4 GB heap)
+        order (into [] (mapcat (fn [[_ ks]] (sort printed-compare ks)))
                     (sort-by key (group-by #(get depth %) (keys parents))))
         id (zipmap order (range))
         state (fn [k] (let [[s [x vs par]] (get nodes k)]
@@ -569,9 +673,12 @@
         skey (fn [[x vs par]] (cond-> [(state-key x) (state-key vs)] par (conj (state-key par))))
         code (code-of (:target e))
         r (with-state-keys
-            (fn [] (ss/search {:starts (for [x (inputs-of spec-ns e opts)] [entry [x vs0]])
+            #(staging-keys
+              (fn [] (ss/search {:starts (for [x (inputs-of spec-ns e opts)] [entry [x vs0]])
                       :start-position start-position
-                      :moves #(moves-of m refs depth %1 %2)
+                      ;; a state's successors' keys staged, the stored ones' kept
+                      :moves (fn [s v] (drop-staged-keys!) (moves-of m refs depth s v))
+                      :stored (fn [[_ v]] (run! keep-keys! v))
                       :wait? wait?
                       :key skey
                       :graph? true
@@ -583,6 +690,6 @@
                       :max-heartbeats (:max-heartbeats opts)
                       :timeout-ms (:timeout-ms opts)
                       :constraint (when con (fn [s [x vs]] (con s x vs)))
-                      :goal (when goal (fn [s [x vs par] _] (goal (cond-> {:step s :value x :vars vs} par (assoc :par par)))))})))]
+                      :goal (when goal (fn [s [x vs par] _] (goal (cond-> {:step s :value x :vars vs} par (assoc :par par)))))}))))]
     (assoc (graph-of r (assoc opts :wait? wait?) (mapv first (bvars/declared e)))
            :spec (symbol spec-ns) :depth depth :code code)))
