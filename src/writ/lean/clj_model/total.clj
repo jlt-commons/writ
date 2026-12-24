@@ -203,7 +203,112 @@
          '[(rw [CljM.all_idx] at h) (have h2 := (h k)) (rw [CljM.oall_range0] at h2) (cases hb (Nat.ble n k))
            (all_goals (simp_all)) (omega)])
     (thm 'CljM.head_idx '[α :- Type, l :- (List α)] '(= (Option α) (List.head? l) (CljM.idx l 0))
-         '[(cases l) (all_goals (rfl))])]))
+         '[(cases l) (all_goals (rfl))])
+    ;; `=` whose fuel is a state's size (writ-c7d.155): the fuel stepped by a numeral it is
+    ;; known to be above, and a chain of values `=` always answers for at any fuel above its
+    ;; length. A double is not one of them: `=` on a NaN is no claim (`CljM.eqDouble`)
+    '(writ.lean.core/defn CljM.eqTotV [v :- CljM.V] Bool
+      (match-as v CljM.V Bool (vnil true) (vbool [_b] true) (vlong [_i] true) (vdouble [_f] false)
+                (vchar [_c] true) (vstr [_s] true) (vkw [_s] true) (vsym [_s] true) (vcons [_h _t] false)
+                (ventry [_k _w _r] false) (vlist [_i] false) (vlseq [_o _i] false) (vvec [_i] false)
+                (vmap [_i] false) (vset [_i] false) (vment [_k _w] false) (vrec [_t _i] false)
+                (vumap [_i] false) (vrep [_x] false)))
+    (thm 'CljM.eqF_scalar_some '[y :- CljM.V, z :- CljM.V, k :- Nat, h :- (= Bool (CljM.eqTotV y) true)]
+         '(= Bool (Option.isSome (CljM.eqF (+ k 1) 0 y z)) true)
+         '[(cases y) (all_goals (try (simp [CljM.eqTotV] at h))) (all_goals (cases z)) (all_goals (rfl))])
+    (thm 'CljM.eqF_chain_some '[ys :- (List CljM.V), b :- CljM.V, n :- Nat,
+                                h :- (= Bool (List.all ys CljM.eqTotV) true), hn :- (< (List.length ys) n)]
+         '(= Bool (Option.isSome (CljM.eqF n 0 (CljM.lchain ys) b)) true)
+         '[(induction ys generalizing b n)
+           (cases n) (omega) (rfl)
+           (rename_i y t ih) (simp [List.all List.length] at h hn)
+           (cases n) (omega) (rename_i n)
+           (cases b) (all_goals (try (rfl)))
+           (rename_i bh bt) (cases n) (omega) (rename_i n)
+           (have hy := (CljM.eqF_scalar_some y bh n (And.left h)))
+           (show (= Bool (Option.isSome (Option.bind (CljM.eqF (+ n 1) 0 y bh)
+                                                     (fn [q :- Bool] (AT-Bool.rec (fn [_ :- Bool] (Option Bool)) (Option.some false)
+                                                                                  (CljM.eqF (+ n 1) 0 (CljM.lchain t) bt) q))))
+                    true))
+           (cases hq (CljM.eqF (+ n 1) 0 y bh)) (simp [hq] at hy) (rename_i q) (cases q) (simp [hq])
+           (simp [hq]) (apply ih) (exact (And.right h)) (omega)])
+    (thm 'CljM.eqF_scalar_refl '[y :- CljM.V, k :- Nat, h :- (= Bool (CljM.eqTotV y) true)]
+         '(= (Option Bool) (CljM.eqF (+ k 1) 0 y y) (Option.some true))
+         '[(cases y) (all_goals (try (simp [CljM.eqTotV] at h))) (all_goals (try (rfl)))
+           (all_goals (simp [CljM.eqF CljM.eqLong CljM.eqChar CljM.eqStr CljM.eqKw CljM.eqSym CljM.eqBool]))])
+    (thm 'CljM.eqF_scalar_fuel '[y :- CljM.V, z :- CljM.V, k :- Nat, h :- (= Bool (CljM.eqTotV y) true)]
+         '(= (Option Bool) (CljM.eqF (+ k 1) 0 y z) (CljM.eqF 1 0 y z))
+         '[(cases y) (all_goals (try (simp [CljM.eqTotV] at h))) (all_goals (rfl))])
+    (thm 'CljM.eqF_chain_refl '[ys :- (List CljM.V), n :- Nat,
+                                h :- (= Bool (List.all ys CljM.eqTotV) true), hn :- (< (List.length ys) n)]
+         '(= (Option Bool) (CljM.eqF n 0 (CljM.lchain ys) (CljM.lchain ys)) (Option.some true))
+         '[(induction ys generalizing n)
+           (cases n) (omega) (rfl)
+           (rename_i y t ih) (simp [List.all List.length] at h hn)
+           (cases n) (omega) (rename_i n) (cases n) (omega) (rename_i n)
+           (show (= (Option Bool) (Option.bind (CljM.eqF (+ n 1) 0 y y)
+                                               (fn [q :- Bool] (AT-Bool.rec (fn [_ :- Bool] (Option Bool)) (Option.some false)
+                                                                            (CljM.eqF (+ n 1) 0 (CljM.lchain t) (CljM.lchain t)) q)))
+                    (Option.some true)))
+           (rw [(CljM.eqF_scalar_refl y n (And.left h))])
+           (apply ih) (exact (And.right h)) (omega)])
+    ;; a chain with the element at k set to v, against the chain: v against the element at k
+    (thm 'CljM.eqF_chain_set '[ys :- (List CljM.V), k :- Nat, v :- CljM.V, n :- Nat,
+                               h :- (= Bool (List.all ys CljM.eqTotV) true), hv :- (= Bool (CljM.eqTotV v) true),
+                               hn :- (< (List.length ys) n)]
+         '(= (Option Bool) (CljM.eqF n 0 (CljM.lchain (List.set ys k v)) (CljM.lchain ys))
+             (AT-ite (Option Bool) (< k (List.length ys)) (Nat.decLt k (List.length ys))
+                     (CljM.eqF 1 0 v (List.getD ys k CljM.V.vnil)) (Option.some true)))
+         '[(induction ys generalizing k n)
+           (simp [List.set List.length]) (cases n) (omega) (rfl)
+           (rename_i y t ih) (simp [List.all List.length] at h hn)
+           (cases n) (omega) (rename_i n) (cases n) (omega) (rename_i n)
+           (cases k)
+           (simp [List.set List.getD List.length])
+           (show (= (Option Bool) (Option.bind (CljM.eqF (+ n 1) 0 v y)
+                                               (fn [q :- Bool] (AT-Bool.rec (fn [_ :- Bool] (Option Bool)) (Option.some false)
+                                                                            (CljM.eqF (+ n 1) 0 (CljM.lchain t) (CljM.lchain t)) q)))
+                    (CljM.eqF 1 0 v y)))
+           (rw [(CljM.eqF_scalar_fuel v y n hv)])
+           (rw [(CljM.eqF_chain_refl t (+ n 1) (And.right h) (Nat.lt_of_succ_lt_succ hn))])
+           (cases hq (CljM.eqF 1 0 v y)) (rfl) (rename_i q) (cases q) (simp) (simp)
+           (rename_i k)
+           (have e1 := (CljM.eqF_scalar_refl y n (And.left h)))
+           (have e2 := (ih k (+ n 1) (And.right h) (Nat.lt_of_succ_lt_succ hn)))
+           (show (= (Option Bool) (Option.bind (CljM.eqF (+ n 1) 0 y y)
+                                               (fn [q :- Bool] (AT-Bool.rec (fn [_ :- Bool] (Option Bool)) (Option.some false)
+                                                                            (CljM.eqF (+ n 1) 0 (CljM.lchain (List.set t k v)) (CljM.lchain t)) q)))
+                    (AT-ite (Option Bool) (< (+ k 1) (List.length (List.cons y t))) (Nat.decLt (+ k 1) (List.length (List.cons y t)))
+                            (CljM.eqF 1 0 v (List.getD (List.cons y t) (+ k 1) CljM.V.vnil)) (Option.some true))))
+           (rw [e1])
+           (show (= (Option Bool) (CljM.eqF (+ n 1) 0 (CljM.lchain (List.set t k v)) (CljM.lchain t))
+                    (AT-ite (Option Bool) (< (+ k 1) (List.length (List.cons y t))) (Nat.decLt (+ k 1) (List.length (List.cons y t)))
+                            (CljM.eqF 1 0 v (List.getD (List.cons y t) (+ k 1) CljM.V.vnil)) (Option.some true))))
+           (rw [e2]) (split_ifs) (all_goals (try (rfl))) (all_goals (simp [List.length] at *)) (all_goals (omega))])
+    ;; a keyword against any value, as the Bool kwEqB (what the path's conditions say of one)
+    (thm 'CljM.eqF_kw '[s :- String, b :- CljM.V, k :- Nat]
+         '(= (Option Bool) (CljM.eqF (+ k 1) 0 (CljM.V.vkw s) b) (Option.some (CljM.kwEqB s b)))
+         '[(cases b) (all_goals (rfl))])
+    (thm 'CljM.size_pos '[v :- CljM.V] '(< 0 (CljM.size v))
+         '[(cases v) (all_goals (simp [CljM.size])) (all_goals (omega))])
+    (thm 'CljM.len_lt_size_lchain '[ys :- (List CljM.V)] '(< (List.length ys) (CljM.size (CljM.lchain ys)))
+         '[(induction ys) (simp [CljM.lchain CljM.size]) (rename_i y t ih) (have hy := (CljM.size_pos y))
+           (simp [CljM.lchain CljM.size List.length]) (omega)])
+    ;; a goal about fuel F, argued at n + k for any n with n + k = F (k a numeral below F)
+    (thm 'CljM.ans_fuel '[Q :- (=> Nat Bool), F :- Nat, k :- Nat, h :- (<= k F),
+                          g :- (forall [n :- Nat] (=> (= Nat (+ n k) F) (= Bool (Q (+ n k)) true)))]
+         '(= Bool (Q F) true)
+         '[(have e := (Nat.sub_add_cancel h)) (have r := (g (- F k) e)) (rw [e] at r) (exact r)])
+    ;; some over (range n): an index below n where the test holds
+    (thm 'CljM.any_range0_of '[p :- (=> Int Bool), n :- Nat, k :- Nat, hk :- (< k n), h :- (= Bool (p (Int.ofNat k)) true)]
+         '(= Bool (List.any (CljM.rangeL 0 1 n) p) true)
+         '[(rw [CljM.any_idx]) (refine' (Exists.intro k _)) (rw [CljM.oany_range0]) (rw [h]) (simp) (omega)])
+    ;; a bind whose first part answers, whatever its answer
+    (thm 'CljM.ans_bind_some '[α :- Type, β :- Type, P :- (=> (Option β) Bool), m :- (Option α),
+                               f :- (=> α (Option β)), h :- (= Bool (Option.isSome m) true),
+                               k :- (forall [v :- α] (= Bool (P (f v)) true))]
+         '(= Bool (P (Option.bind m f)) true)
+         '[(cases m) (simp at h) (rename_i v) (exact (k v))])]))
 
 (defn- present? [n] (some? (env/lookup @state/lean-env (name/from-string (str n)))))
 
@@ -671,6 +776,45 @@
                     (:lctx (goal ps gid)))]
     (some (fn [[[l v] id]] (when (and v (bools [l false])) [l (bools [l false]) id])) bools)))
 
+(defn- heads-of
+  "The list parameters l (locals) whose first element x reads, `List.head? l` or
+   `List.head? (List.map f l)`, outside any binder."
+  [x]
+  (letfn [(go [x acc]
+            (cond (and (= "List.head?" (head-name x)) (not (e/has-loose-bvars? x)))
+                  (let [l (last (args x))
+                        l (if (= "List.map" (head-name l)) (last (args l)) l)]
+                    (if (e/fvar? l) (conj acc (e/fvar-id l)) acc))
+                  (e/app? x) (go (e/app-arg x) (go (e/app-fn x) acc))
+                  :else acc))]
+    (go x #{})))
+
+(defn- refute-by-head
+  "Close gid from what its path says of a list parameter's first element (a state's colour at
+   node 0, writ-c7d.155): the list's cases, the empty one by the facts on its length, the
+   other at each literal its head can be when it is a choice of literals, each by simp_all.
+   nil when one stays open."
+  [ps gid]
+  (let [lctx (:lctx (goal ps gid))
+        ls (sort (distinct (mapcat (fn [[_ d]] (when (= :local (:tag d)) (heads-of (:type d)))) lctx)))]
+    (some (fn [l]
+            (attempt
+             #(let [α (first (args (:type (get lctx l))))
+                    ps (basic/cases (assoc ps :goals [gid]) l)
+                    shut (fn [ps g] (let [[ps gs] (run ps g '(simp_all [clj_model List.map_cons List.head?_cons CljM.idx Option.map_some
+                                                                           Option.getD_some List.any List.all Function.comp]))]
+                                      (if (empty? gs) ps (fail! "a case of a list it cannot refute"))))
+                    [g-nil g-cons] (:goals ps)
+                    ps (shut ps g-nil)
+                    hd (when (enum? (:env ps) α)
+                         (some (fn [[id d]] (when (and (= :local (:tag d)) (not (get lctx id)) (= α (:type d))) id))
+                               (sort-by key (:lctx (goal ps g-cons)))))]
+                (if hd
+                  (let [ps (basic/cases (assoc ps :goals [g-cons]) hd)]
+                    (reduce shut ps (:goals ps)))
+                  (shut ps g-cons)))))
+          ls)))
+
 (defn- refute-by-facts
   "Close gid from facts its path states together (none while deciding a condition without a
    split: a refutation that fails there is the common case, and the split that follows carries
@@ -688,7 +832,8 @@
         ;; not on an element of a choice of literals tried as any element: its cases follow if
         ;; that fails, and are refuted one by one
         (when-not *any-literal*
-          (or (refute-by-pair ps gid) (refute-at-index ps gid))))))
+          (or (refute-by-pair ps gid) (refute-at-index ps gid)))
+        (refute-by-head ps gid))))
 
 (defn- refute
   "Close gid, whose branch cannot answer, from the conditions on its path."
@@ -969,20 +1114,38 @@
     (recur (first (args (first (args c)))))
     (= "List.all" (head-name c))))
 
+(defn- list-any?
+  "Is c (under `truthy (vbool _)`) the truthiness of some's answer, `truthy (firstTruthy _)`?"
+  [c]
+  (if (and (= "CljM.truthy" (head-name c)) (= "CljM.V.vbool" (head-name (first (args c)))))
+    (recur (first (args (first (args c)))))
+    (and (= "CljM.truthy" (head-name c)) (= "CljM.firstTruthy" (head-name (first (args c)))))))
+
+(defn- no-answer?
+  "Is a branch that cannot answer: `none`, or a bind of it?"
+  [a]
+  (case (head-name a)
+    "Option.none" true
+    "Option.bind" (no-answer? (nth (args a) 2))
+    false))
+
 (defn- proved-true
-  "[:t ps proof] of `c = true` with splits, for a condition `every-answers?` (which must hold)
-   or `list-all?` (which is tried: what fails is decided or split as any other); else nil."
-  [ps gid c]
+  "[:t ps proof] of `c = true` with splits, for a condition `every-answers?` (which must hold),
+   `list-all?` (which is tried: what fails is decided or split as any other), or `list-any?`
+   whose other branch a cannot answer (which is tried: the enabled obligations' some over a
+   state's nodes, writ-c7d.155); else nil."
+  [ps gid c & [a]]
   (let [must #(let [[ps id] (prove-new ps gid (eqb c btrue))] [:t ps (e/mvar id)])]
     (cond (every-answers? c) (if (every-value? c) (attempt must) (must))
-          (list-all? c) (attempt must))))
+          (list-all? c) (attempt must)
+          (and a (not *no-split*) (list-any? c) (no-answer? a)) (attempt must))))
 
 (defn- prove-cond
   "gid, `P (Bool.rec a b c) = true`. A condition with an `if` of its own inside is split on
    that one first, so the hypothesis each branch carries is about a condition already decided
    (one the later steps of the path cannot reach into)."
   [ps gid {:keys [ty P mk] :as v} [_ a b c]]
-  (if-let [[side ps' h] (or (proved-true ps gid c) (decided ps gid c))]
+  (if-let [[side ps' h] (or (proved-true ps gid c a) (decided ps gid c))]
     (cond (nil? h) (reduce-to ps gid (mk (if (= :t side) b a)))
           (= :t side) (by ps' gid "CljM.ans_cond_true" [ty P a b c h] [(mk b)])
           :else (by ps' gid "CljM.ans_cond_false" [ty P a b c h] [(mk a)]))
@@ -1025,6 +1188,175 @@
         (or (when-let [x (find-cond m)] (by-app-cond ps gid v t x))
             (fail! "a bind it cannot compute" {:m m}))))))
 
+;; ── `=` at a fuel that is a state's size (writ-c7d.155) ────────────────────────────────────
+
+(def ^:private nat (const "Nat"))
+
+(defn- nat-lit
+  "Nat numeral k as elaboration writes it."
+  [k]
+  (e/app* (const "OfNat.ofNat" [lvl/zero]) nat (e/lit-nat k) (e/app (const "instOfNatNat") (e/lit-nat k))))
+
+(defn- nat-val
+  "The value of a Nat numeral x, or nil."
+  [x]
+  (cond (e/lit-nat? x) (e/lit-nat-val x)
+        (= "OfNat.ofNat" (head-name x)) (let [a (second (args x))] (when (e/lit-nat? a) (e/lit-nat-val a)))))
+
+(defn- fuel-bound
+  "[k sizes]: a numeral k that Nat expression x is at least, reading each `CljM.size v` in it as
+   1 (`CljM.size_pos`) and any other term as 0, and those sizes."
+  [x]
+  (if-let [v (nat-val x)]
+    [v #{}]
+    (let [[p q] (take-last 2 (args x))]
+      (case (head-name x)
+        "HAdd.hAdd" (let [[a sa] (fuel-bound p) [b sb] (fuel-bound q)] [(+ a b) (into sa sb)])
+        "HMul.hMul" (let [[a sa] (fuel-bound p) [b sb] (fuel-bound q)] [(* a b) (into sa sb)])
+        "Nat.succ" (let [[a sa] (fuel-bound (last (args x)))] [(inc a) sa])
+        "CljM.size" (if (e/has-loose-bvars? x) [0 #{}] [1 #{x}])
+        [0 #{}]))))
+
+(defn- sizes-in
+  "The closed `CljM.size v` in x, outside any binder."
+  [x]
+  (cond (and (= "CljM.size" (head-name x)) (not (e/has-loose-bvars? x))) #{x}
+        (e/app? x) (into (sizes-in (e/app-fn x)) (sizes-in (e/app-arg x)))
+        :else #{}))
+
+(defn- fuel-fact
+  "ps with gid, a fact of Nat order about a fuel, closed by omega from the sizes in `fuel` and in
+   the equations of Nat in gid's context (a fuel stepped, `CljM.ans_fuel`): each is positive,
+   and a chain's is above its list's length (`CljM.len_lt_size_lchain`); or nil."
+  [ps gid fuel]
+  (attempt
+   #(let [sizes (into (sizes-in fuel)
+                      (mapcat (fn [[_ d]] (let [ty (:type d)]
+                                            (when (and (= :local (:tag d)) (= "Eq" (head-name ty)) (= nat (first (args ty))))
+                                              (sizes-in ty)))))
+                      (:lctx (goal ps gid)))
+          lt (fn [a b] (e/app* (const "LT.lt" [lvl/zero]) nat (const "instLTNat") a b))
+          facts (mapcat (fn [sz]
+                          (let [v (first (args sz))]
+                            (cons [(lt (nat-lit 0) sz) (e/app (const "CljM.size_pos") v)]
+                                  (when (= "CljM.lchain" (head-name v))
+                                    (let [ys (first (args v))]
+                                      [[(lt (e/app* (const "List.length" [lvl/zero]) V ys) sz)
+                                        (e/app (const "CljM.len_lt_size_lchain") ys)]])))))
+                        (sort-by str sizes))
+          ps (reduce (fn [ps [ty pf]] (basic/exact (basic/have-tac ps "hsz" ty) pf)) (assoc ps :goals [gid]) facts)
+          g (first (:goals ps))
+          ;; a chain's list is a map or a set of another's: the lengths as that one's
+          [ps gs] (or (attempt (fn [] (run ps g '(simp only [CljM.length_set CljM.length_map] at *)))) [ps [g]])
+          [ps gs] (if (seq gs) (run ps (first gs) '(omega)) [ps gs])]
+      (when (empty? gs) ps))))
+
+(defn- fuel-lengths
+  "ps with goal gid, under `hn : n + k = fuel` (`CljM.ans_fuel`), with `List.length ys ≤ n` for
+   each chain `CljM.lchain ys` whose size is in fuel (what `CljM.eqF_chain_some` asks of the
+   fuel of a chain's `=`), and hn cleared: the sizes in it are a state's, which simp_all and
+   subst_vars on a later path's facts would compute; nil when omega does not show one."
+  [ps gid fuel]
+  (let [n (some (fn [[id d]] (when (and (= :local (:tag d)) (= nat (:type d))) id))
+                (reverse (sort-by key (:lctx (goal ps gid)))))
+        hn (key (last (sort-by key (filter #(= :local (:tag (val %))) (:lctx (goal ps gid))))))
+        yss (keep (fn [sz] (let [v (first (args sz))] (when (= "CljM.lchain" (head-name v)) (first (args v)))))
+                  (sort-by str (sizes-in fuel)))]
+    (some-> (reduce (fn [ps ys]
+                      (let [ty (e/app* (const "LE.le" [lvl/zero]) nat (const "instLENat")
+                                       (e/app* (const "List.length" [lvl/zero]) V ys) (e/fvar n))
+                            ps (basic/have-tac ps "hlen" ty)
+                            [tg mg] (:goals ps)]
+                        (if-let [ps (fuel-fact ps tg fuel)]
+                          (assoc ps :goals [mg])
+                          (reduced nil))))
+                    (assoc ps :goals [gid]) yss)
+            (basic/clear hn))))
+
+(defn- fuel-stepped?
+  "Is fuel x a term plus a numeral, which unfolding an eqF on it reduces at once?"
+  [x]
+  (and (= "HAdd.hAdd" (head-name x)) (some-> (nat-val (last (args x))) pos?)))
+
+(defn- by-eqF
+  "gid, `P (Option.bind (CljM.eqF fuel mode a b) f) = true` with a fuel that is no numeral (an
+   `=` of two states, its fuel their sizes): `=` of a chain of values it always answers for
+   (`CljM.eqF_chain_some`) at a fuel above the chain's length, the bind then followed at any
+   answer (`CljM.ans_bind_some`); or the fuel as itself less a numeral it is known to be above,
+   plus that numeral (`CljM.eqF_fuel`), which the eqF then unfolds through. nil otherwise."
+  [ps gid {:keys [β P mk] :as v} t]
+  (let [[α _ m f] (args t)
+        [fuel mode a b] (args (beta m))
+        congr (fn [ps m2 pf]
+                (let [bind (e/get-app-fn t)
+                      t2 (e/app* bind α β m2 f)
+                      ob (option α)]
+                  (by ps gid "CljM.ans_congr"
+                      [(:ty v) P t t2
+                       (e/app* (const "congrArg" [one one]) ob (:ty v) m m2
+                               (e/lam "z" ob (e/app* bind α β (e/bvar 0) f) :default) pf)]
+                      [(mk t2)])))]
+    (cond
+      ;; a keyword against a value that is no constructor (an element of a list parameter)
+      (and fuel (some-> (nat-val fuel) pos?) (= 0 (nat-val mode)) (= "CljM.V.vkw" (head-name a))
+           (not (e/has-loose-bvars? m)) (not (.startsWith (str (head-name b)) "CljM.V.")))
+      (let [s (first (args a))]
+        (congr ps (e/app* (const "Option.some" [lvl/zero]) bool-ty (e/app* (const "CljM.kwEqB") s b))
+               (e/app* (const "CljM.eqF_kw") s b (nat-lit (dec (nat-val fuel))))))
+      (and fuel (nil? (nat-val fuel)) (not (e/has-loose-bvars? m)))
+      (cond
+        (and (= 0 (nat-val mode)) (= "CljM.lchain" (head-name a)))
+        (let [ys (first (args a))
+              zs (when (= "CljM.lchain" (head-name b)) (first (args b)))
+              set? (and zs (= "List.set" (head-name ys)) (= zs (second (args ys))))
+              ;; the chain whose elements the lemma reads, and the facts it asks of them
+              xs (if set? zs ys)
+              all-tot (fn [ps xs] (new-goal ps gid (eqb (e/app* (const "List.all" [lvl/zero]) V xs (const "CljM.eqTotV")) btrue)))
+              [ps h1] (all-tot ps xs)
+              [ps h2] (new-goal ps gid (e/app* (const "LT.lt" [lvl/zero]) nat (const "instLTNat")
+                                                (e/app* (const "List.length" [lvl/zero]) V xs) fuel))
+              [ps hv] (if set? (new-goal ps gid (eqb (e/app (const "CljM.eqTotV") (last (args ys))) btrue)) [ps nil])]
+          (when-let [ps (fuel-fact ps h2 fuel)]
+            (when-let [ps (attempt #(cond-> (prove ps h1) hv (prove hv)))]
+              (if (or set? (= ys zs))
+                ;; its answer: true of a chain and itself, and of a chain with one element set
+                ;; and the chain the element at that index's
+                (let [[m2 pf] (if set?
+                                (let [[_ _ k w] (args ys)
+                                      len (e/app* (const "List.length" [lvl/zero]) V zs)
+                                      lt (e/app* (const "LT.lt" [lvl/zero]) nat (const "instLTNat") k len)
+                                      at (e/app* (const "CljM.eqF") (nat-lit 1) mode w
+                                                 (e/app* (const "List.getD" [lvl/zero]) V zs k vnil))]
+                                  [(e/app* (const "ite" [one]) (option bool-ty) lt (e/app* (const "Nat.decLt") k len)
+                                           at (e/app* (const "Option.some" [lvl/zero]) bool-ty btrue))
+                                   (e/app* (const "CljM.eqF_chain_set") zs k w fuel (e/mvar h1) (e/mvar hv) (e/mvar h2))])
+                                [(e/app* (const "Option.some" [lvl/zero]) bool-ty btrue)
+                                 (e/app* (const "CljM.eqF_chain_refl") ys fuel (e/mvar h1) (e/mvar h2))])]
+                  (congr ps m2 pf))
+                (let [some-pf (e/app* (const "CljM.eqF_chain_some") ys b fuel (e/mvar h1) (e/mvar h2))
+                      [ps k] (new-goal ps gid (e/forall' "q" α (mk (e/app f (e/bvar 0))) :default))
+                      ps (close ps gid (e/app* (const "CljM.ans_bind_some") α β P m f some-pf (e/mvar k)))
+                      [ps [g]] (run ps k '(intro q))]
+                  (prove ps g))))))
+        (not (fuel-stepped? fuel))
+        (let [[n _] (fuel-bound fuel)]
+          (when (pos? n)
+            (let [K (nat-lit n)
+                  [ps hk] (new-goal ps gid (e/app* (const "LE.le" [lvl/zero]) nat (const "instLENat") K fuel))]
+              (when-let [ps (fuel-fact ps hk fuel)]
+                (let [plus (fn [x] (e/app* (const "HAdd.hAdd" [lvl/zero lvl/zero lvl/zero]) nat nat nat
+                                           (e/app* (const "instHAdd" [lvl/zero]) nat (const "instAddNat")) x K))
+                      at (fn [N] (e/app* (e/get-app-fn t) α β (e/app* (e/get-app-fn m) N mode a b) f))
+                      Q (e/lam "N" nat (e/app P (at (e/bvar 0))) :default)
+                      [ps g] (new-goal ps gid (e/forall' "n" nat
+                                                         (e/forall' "hn" (e/app* (const "Eq" [one]) nat (plus (e/bvar 0)) fuel)
+                                                                    (mk (at (plus (e/bvar 1)))) :default)
+                                                         :default))
+                      ps (close ps gid (e/app* (const "CljM.ans_fuel") Q fuel K (e/mvar hk) (e/mvar g)))
+                      [ps [g]] (run ps g '(intro n hn))]
+                  (when-let [ps (fuel-lengths ps g fuel)]
+                    (prove ps (first (:goals ps)))))))))))))
+
 (defn- prove-bind
   "gid, `P (Option.bind m f) = true`."
   [ps gid {:keys [β P mk] :as v} t]
@@ -1061,9 +1393,10 @@
         (reduce-to ps gid (mk (mk-bind α β m2 f)))
         (or (simp-bind ps gid v t ['CljM.everyC_lchain])
             (simp-bind ps gid v t)))
+      "CljM.eqF" (or (by-eqF ps gid v t) (simp-bind ps gid v t))
       (simp-bind ps gid v t))))
 
-(declare prove-all)
+(declare prove-all prove-any)
 
 (defn- prove-bool
   "gid, `t = true` for a Bool t."
@@ -1087,6 +1420,7 @@
                                  [ps id] (new-goal ps gid p)]
                              (prove-prop (close ps gid (e/app* (const "CljM.decide_true_of") p inst (e/mvar id))) id))
         "List.all" (prove-all ps gid)
+        "List.any" (prove-any ps gid)
         nil))
       (by-simp ps gid v)
       (by-unfold ps gid v t)
@@ -1112,6 +1446,43 @@
           (when (= "Bool.false" (head-name c2))
             (close ps gid (or pf (refl bfalse)))))
         (fail! "a Bool it cannot show false"))))
+
+(defn- uncomp
+  "x with each `Function.comp f g a` applied outside a binder as `f (g a)`, and the applications
+   of lambdas that leaves reduced (definitionally equal to x)."
+  [x]
+  (if (e/app? x)
+    (let [[h as] (e/get-app-fn-args x)
+          as (mapv uncomp as)]
+      (cond (and (= "Function.comp" (head-name x)) (>= (count as) 6))
+            (let [[_ _ _ f g a & more] as]
+              (uncomp (apply e/app* (e/app f (e/app g a)) more)))
+            (e/lam? h) (uncomp (beta (apply e/app* h as)))
+            :else (apply e/app* h as)))
+    x))
+
+(defn- prove-any
+  "gid, `List.any l p = true` (some), l a (range n): p at an index below n, a Nat of the context
+   (a state's field, as the token's node) or 0, whichever is shown first (`CljM.any_range0_of`);
+   nil otherwise."
+  [ps gid]
+  (step!)
+  (let [[_ l _] (args (:type (goal ps gid)))
+        [_ lst p] (args l)]
+    (when (range0? lst)
+      (let [n (last (args lst))
+            ks (concat (keep (fn [[id d]] (when (and (= :local (:tag d)) (= nat (:type d))) (e/fvar id)))
+                             (sort-by key (:lctx (goal ps gid))))
+                       [(nat-lit 0)])]
+        (some (fn [k]
+                (attempt
+                 #(let [[ps lt] (new-goal ps gid (e/app* (const "LT.lt" [lvl/zero]) nat (const "instLTNat") k n))
+                        [ps gs] (run ps lt '(omega))
+                        _ (when (seq gs) (fail! "no index"))
+                        [ps h] (new-goal ps gid (eqb (uncomp (e/app p (e/app (const "Int.ofNat") k))) btrue))
+                        ps (close ps gid (e/app* (const "CljM.any_range0_of") p n k (e/mvar lt) (e/mvar h)))]
+                    (prove ps h))))
+              ks)))))
 
 (defn- prove-elem
   "gid, `p x = true` for an element x: the application reduced, then proved."
@@ -1191,6 +1562,14 @@
     (= "CljM.V.vbool" hn) (reduce-to ps gid (eqb (first (args t)) btrue))
     (= "CljM.V.vnil" hn) (refute ps gid)
     (and hn (.startsWith ^String hn "CljM.V.v")) (close ps gid (refl btrue))
+    ;; some's answer: simp reads its truthiness as List.any over the list
+    (= "CljM.firstTruthy" hn)
+    (let [ty (:type (goal ps gid))]
+      (or (when-let [[p2 pf] (simp-e ps gid ty)]
+            (when (and pf (= "Eq" (head-name p2)) (= "List.any" (head-name (second (args p2)))))
+              (let [[ps id] (new-goal ps gid p2)]
+                (prove (close ps gid (e/app* (const "Eq.mpr" [lvl/zero]) ty p2 pf (e/mvar id))) id))))
+          (fail! "a value it cannot compute" {:t t})))
     :else (or (by-simp ps gid v) (by-app-cond ps gid v t) (by-opt-split ps gid v t)
               (fail! "a value it cannot compute" {:t t}))))
 
