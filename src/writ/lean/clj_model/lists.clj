@@ -274,6 +274,11 @@
                                '[(induction ys) (simp [CljM.everyC CljM.lchain CljM.allL]) (rename_i h t ih)
                                  (simp [CljM.everyC CljM.lchain CljM.allL]) (cases hf (f h)) (simp) (rename_i y) (simp)
                                  (cases ht (CljM.truthy y)) (all_goals (simp_all))]) true]
+     ;; every? over a collection of unknown order maps the test over all of it first
+     ;; (colls: CljM.every), then reads each answer's truthiness
+     ['CljM.allTruthy_lchain (thm 'CljM.allTruthy_lchain '[ys :- (List CljM.V)]
+                                  '(= Bool (CljM.allTruthy (CljM.lchain ys)) (List.all ys (fn [y :- CljM.V] (CljM.truthy y))))
+                                  '[(induction ys) (all_goals (simp_all [CljM.allTruthy CljM.lchain List.all]))]) true]
      ['CljM.allL_map (thm 'CljM.allL_map '[α :- Type, β :- Type, f :- (=> β (Option CljM.V)), g :- (=> α β), xs :- (List α)]
                           (list '= '(Option Bool) '(CljM.allL f (List.map g xs)) '(CljM.allL (fn [x :- α] (f (g x))) xs))
                           '[(induction xs) (all_goals (simp_all [CljM.allL List.map]))]) true]

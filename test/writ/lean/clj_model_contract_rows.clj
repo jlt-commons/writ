@@ -108,6 +108,13 @@
    {:id :kw/default :group :collections :form '(:a m 0) :params '[[m :map]] :max-no-claim 0.0}
    {:id :contains/coll :group :collections :form '(contains? m k) :params '[[m :coll] [k :key]]
     :max-no-claim 0.0}
+   {:id :contains/map-in-set :group :collections :form '(contains? (conj #{} a) b) :params '[[a :map] [b :map]]
+    :max-no-claim 0.3
+    :note "A map in a set is found by hashed equality: as = when neither map holds a double or a record; else no claim."}
+   {:id :contains/value-in-set :group :collections :form '(contains? (conj #{[1]} a) b) :params '[[a :value] [b :value]]
+    :max-no-claim 0.4}
+   {:id :conj/map-into-set :group :collections :form '(count (conj (conj #{} a) b)) :params '[[a :map] [b :map]]
+    :max-no-claim 0.3}
    {:id :assoc/map :group :collections :form '(assoc m k v) :params '[[m :map] [k :key] [v :int]]
     :max-no-claim 0.0 :note "An existing key keeps its place, a new key goes last."}
    {:id :assoc/coll :group :collections :form '(assoc m 0 v) :params '[[m :coll] [v :int]] :max-no-claim 0.0}

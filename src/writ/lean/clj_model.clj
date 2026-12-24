@@ -216,8 +216,9 @@
 
 (defn- eqF-form
   "Clojure `=` with fuel, `CljM.eqF`, or with `same?` writ.spec/same (writ.prove.term/same),
-   `CljM.sameF`. Modes: 0 equiv; 3 hashed-key equivalence (as 0, but doubles, maps and sets
-   are none: hashing ±0.0 and NaN differs from equiv); 1 every element/entry of chain `a` is
+   `CljM.sameF`. Modes: 0 equiv; 3 hashed-key equivalence (as 0, but doubles and sets are
+   none: hashing ±0.0 and NaN differs from equiv; two maps compare as 0 only when neither
+   holds a double, a record or a seq of unknown order, `CljM.hsafe`); 1 every element/entry of chain `a` is
    in chain `b`; 2 the probe cell `a` is in chain `b` (keys by mode 3, map values by mode 0).
    Same differs from = in modes 0 to 2: a NaN is the same as a NaN (`CljM.sameDouble`), and a
    map (a record too: same asks map?, not the class) compares its entries with any map's or
@@ -238,7 +239,15 @@
                                        (list 'if '(== (CljM.clen e) (CljM.clen (CljM.items b)))
                                              (rec 1 'e '(CljM.items b)) someF)
                                        someF)))
-        map-arm (if same? (same-map 'e) (coll-arm 'CljM.isMap))
+        ;; hashed (mode 3) of two maps: as equiv when neither holds a double, a record or a
+        ;; seq of unknown order at any depth (`CljM.hsafe`), whose hashes agree with equiv in
+        ;; Jolt (a map in a set, a map key); else no claim
+        hashed-map (list 'if '(CljM.isMap b)
+                         (list 'if '(Bool.and (CljM.hsafe a) (CljM.hsafe b))
+                               (list 'if '(== (CljM.clen e) (CljM.clen (CljM.items b))) (rec 1 'e '(CljM.items b)) someF)
+                               noneB)
+                         someF)
+        map-arm (if same? (same-map 'e) (list 'if '(== mode 3) hashed-map (coll-arm 'CljM.isMap)))
         equiv (vm 'a OB noneB
                   {'vnil [[] '(Option.some (CljM.isNil b))]
                    'vbool [['x] '(CljM.eqBool x b)]
@@ -411,6 +420,19 @@
                                                             (Bool.and (Bool.not (Float.beq f f))
                                                                       (Bool.not (Float.beq g g)))))]
                       'vrec [['_t '_e] someF]}))
+   ;; a value whose hash Jolt computes as equiv compares it: no double (±0.0 and NaN hash apart
+   ;; from equiv), no record (its hash is its class's), no seq of unknown order and no
+   ;; infinite seq, at any depth
+   (defm 'CljM.hsafe '[[a CljM.V]] 'Bool
+     (vm 'a 'Bool true '{vdouble [[f] false]
+                         vcons [[h t] (Bool.and (CljM.hsafe h) (CljM.hsafe t))]
+                         ventry [[k w r] (Bool.and (CljM.hsafe k) (Bool.and (CljM.hsafe w) (CljM.hsafe r)))]
+                         vlist [[it] (CljM.hsafe it)] vvec [[it] (CljM.hsafe it)] vmap [[it] (CljM.hsafe it)]
+                         vset [[it] (CljM.hsafe it)] vumap [[it] (CljM.hsafe it)]
+                         vlseq [[o it] (Bool.and o (CljM.hsafe it))]
+                         vment [[k w] (Bool.and (CljM.hsafe k) (CljM.hsafe w))]
+                         vrec [[t e] false]
+                         vrep [[x] false]}))
    (eqF-form 'CljM.eqF false)
    (eqF-form 'CljM.sameF true)
    (defm 'CljM.fuel '[[a CljM.V] [b CljM.V]] 'Nat '(+ 4 (* 2 (+ (CljM.size a) (CljM.size b)))))
