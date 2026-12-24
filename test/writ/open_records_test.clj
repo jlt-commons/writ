@@ -177,6 +177,24 @@
     (is (false? (let [m {:a 1 :z ##NaN}] (= (dissoc (assoc m :c 1) :c) (dissoc m :c)))))
     (is (= :not-checked (kernel 'assoc-dissoc '(forall [m {:a Int}, x Int] (= (dissoc (assoc m :c x) :c) (dissoc m :c))))))))
 
+(deftest find-of-a-keyword-the-record-does-not-name
+  ;; writ-c7d.104: find walks the entries with CljM.findEC, stepped past the other entries by
+  ;; CljM.findEC_kw (a keyword) and CljM.findEC_absent (a key the record names)
+  (testing "on Jolt: the entry's key is the keyword looked up"
+    (is (= [:c 1] (find {:a 1 :c 1} :c)))
+    (is (nil? (find {:a 1} :c))))
+  (doseq [[law prop] [['find-kw '(forall [m {:a Int}] (or (nil? (find m :c)) (= :c (key (find m :c)))))]
+                      ['find-opt '(forall [m {:a (Opt Int) :b Int}] (or (nil? (find m :a)) (= :a (key (find m :a)))))]
+                      ['find-assoc '(forall [m {:a Int}, x Int] (= [:c x] (find (assoc m :c x) :c)))]]]
+    (is (= :checked (kernel law prop)) (str law)))
+  (testing "a law true only of some other entries is refused"
+    (is (some? (find {:a 1 :c 2} :c)))
+    (doseq [[law prop] [['find-nil '(forall [m {:a Int}] (nil? (find m :c)))]
+                        ['find-some '(forall [m {:a Int}] (some? (find m :c)))]
+                        ['find-assoc-0 '(forall [m {:a Int}, x Int] (= [:c 0] (find (assoc m :c x) :c)))]
+                        ['find-opt-nil '(forall [m {:a (Opt Int) :b Int}] (nil? (find m :a)))]]]
+      (is (= :not-checked (kernel law prop)) (str law)))))
+
 (deftest an-open-record's-other-entries-may-have-record-keys
   ;; a keyword is never a record: `=` of the two is false, so dropping a record's keys from
   ;; the other entries keeps a key that is a record, and a law over an open record ranges
@@ -277,6 +295,40 @@
       (let [r (kl/check-law K law prop {} {})]
         (is (= [:not-checked :open-record] [(:kernel r) (:reason r)]) (str law))
         (is (< (:heartbeats r) 100000) (str law " took " (:heartbeats r) " heartbeats"))))))
+
+(deftest contains?-of-a-set-of-a-record's-keys
+  ;; writ-c7d.79: membership by key equality (CljM.memSet), so the other entries' keys need
+  ;; not be told apart for a key the record names
+  (doseq [[law prop] [['has-a '(forall [m {:a Int}] (contains? (set (keys m)) :a))]
+                      ['has-b '(forall [m {:a Int :b Int}] (contains? (set (keys m)) :b))]]]
+    (is (= :checked (kernel law prop)) (str law)))
+  (testing "but not a key it does not name, which they may hold or not"
+    (is (contains? (set (keys {:a 1 :c 2})) :c))
+    (doseq [[law prop] [['has-c '(forall [m {:a Int}] (contains? (set (keys m)) :c))]
+                        ['lacks-c '(forall [m {:a Int}] (not (contains? (set (keys m)) :c)))]
+                        ['a-value '(forall [m {:a Int}] (contains? (set (vals m)) :a))]]]
+      (is (= :not-checked (kernel law prop)) (str law)))))
+
+(def ^:private nine '{:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int})
+
+(deftest same-over-a-nine-key-record's-other-entries
+  ;; writ-c7d.134: a record of 9+ keys whose fields have few cases is an open record as a
+  ;; smaller one is, its other entries a parameter of their own, so the same laws check
+  (doseq [[law prop] [['get-put (list 'forall ['m nine] '(writ.spec/same m (assoc m :a (:a m))))]
+                      ['frame (list 'forall ['m nine 'x 'Int] '(writ.spec/same (dissoc (assoc m :z x) :z) (dissoc m :z)))]
+                      ['self (list 'forall ['m nine] '(writ.spec/same m m))]]]
+    (let [r (kl/check-law K law prop {} {})]
+      (is (= [:checked plain-rest] [(:kernel r) (:assumes r)]) (str law " " (:detail r)))))
+  (is (= :checked (kernel 'count-nine (list 'forall ['m nine] '(<= 9 (count m))))))
+  (testing "false ones are refused"
+    (let [m (zipmap [:a :b :c :d :e :f :g :h :i :z] (range))]
+      (is (false? (spec/same m (assoc m :z 99))))
+      (is (false? (spec/same (assoc m :a 99) m)))
+      (is (not= 9 (count m))))
+    (doseq [[law prop] [['assoc-other (list 'forall ['m nine 'x 'Int] '(writ.spec/same m (assoc m :z x)))]
+                        ['assoc-named (list 'forall ['m nine 'x 'Int] '(writ.spec/same (assoc m :a x) m))]
+                        ['count-is-nine (list 'forall ['m nine] '(= 9 (count m)))]]]
+      (is (= :not-checked (kernel law prop)) (str law)))))
 
 (deftest a-closed-record-is-read-closed
   (doseq [[law prop] [['count-two '(forall [m AB] (= 2 (count m)))]
@@ -520,7 +572,8 @@
       (is (= :kernel-checked (get-in p [:kernel :status]))))))
 
 (def ^:private nine-opt
-  '{:a (Opt Int) :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int})
+  ;; four Opt fields, 81 cases: past max-cases, so it keeps its value codec (writ-c7d.134)
+  '{:a (Opt Int) :b (Opt Int) :c (Opt Int) :d (Opt Int) :e Int :f Int :g Int :h Int :i Int})
 
 (deftest an-absent-opt-key-of-a-record-crossing-by-its-value-codec-is-checked
   ;; writ-c7d.72: a record of 9+ keys, or one inside a collection, crosses by its value codec,
@@ -549,7 +602,8 @@
                       ['keys-at-least '(forall [m {:a Int :b Int}] (<= 2 (count (keys m))))]
                       ['keys-dissoc '(forall [m {:a Int :b Int}] (= (count (keys m)) (inc (count (keys (dissoc m :a))))))]
                       ['opt-keys '(forall [m {:a (Opt Int) :b Int}] (= (count m) (count (keys m))))]
-                      ['nine-vals (list 'forall ['m nine-opt] '(= (count m) (count (vals m))))]]]
+                      ['nine-vals (list 'forall ['m '{:a (Opt Int) :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int}]
+                                          '(= (count m) (count (vals m))))]]]
     (is (= :checked (kernel law prop)) (str law)))
   (testing "not one that holds only of some other entries, refused at once"
     (doseq [[law prop] [['keys-two '(forall [m {:a Int :b Int}] (= 2 (count (keys m))))]
@@ -567,4 +621,5 @@
                                                 '(fn [v :- CljM.V] (Option.bind (CljM.keys v) (fn [k :- CljM.V] (CljM.set k)))))))]
       (is (= {:some #{:a :b 1.5}} (set-of-keys {1.5 :x})))
       (is (nil? (set-of-keys {1.5 :x 2.5 :y}))))
-    (is (= :not-checked (kernel 'keys-has-a '(forall [m {:a Int :b Int}] (contains? (set (keys m)) :a)))))))
+    (testing "but contains? of it is membership (CljM.memSet, writ-c7d.79), which needs no set"
+      (is (= :checked (kernel 'keys-has-a '(forall [m {:a Int :b Int}] (contains? (set (keys m)) :a))))))))

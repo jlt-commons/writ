@@ -71,3 +71,16 @@
     (is (not= :checked (:kernel (check-split 'tally-one
                                              (list 'forall '[a Bool b Bool va Int vb Int]
                                                    (list '<= (list (f 'tally) 'a 'b 'va 'vb) 1))))))))
+
+(deftest a-string-said-to-be-two-literals-is-refuted
+  ;; writ-c7d.57: a branch where a String or keyword parameter equals two literals, or equals
+  ;; one and not, is closed by decide on the literals, the script not run
+  (doseq [[law prop] [['kw-two '(forall [k Keyword] (if (= k :a) (if (= k :b) false true) true))]
+                      ['str-two '(forall [s String] (if (= s "x") (not= s "y") true))]
+                      ['str-flip '(forall [s String] (if (= "x" s) (if (= s "x") true false) true))]]]
+    (is (= :checked (:kernel (check-split law prop))) (str law)))
+  (testing "a law false at some value is not"
+    (doseq [[law prop] [['kw-is-b '(forall [k Keyword] (if (= k :a) (= k :b) true))]
+                        ['str-is-y '(forall [s String] (if (= s "x") (= s "y") true))]
+                        ['two-strs '(forall [s String, t String] (if (= s "x") (if (= t "y") (= s t) true) true))]]]
+      (is (not= :checked (:kernel (check-split law prop))) (str law)))))

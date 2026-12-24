@@ -67,14 +67,24 @@
                         ["CljM.disj1" disj [#{1 2 :a} :a]] ["CljM.disj1" disj [nil 1]]]]
       (is (m/agree? (apply m/evaluate-op k args) #(apply f args)) k))))
 
-(deftest mod-and-rem-agree-with-jolt
-  (testing "mod takes the divisor's sign, rem the dividend's, exact past long range"
-    (doseq [i [7 -7 0 1 -1 9 Long/MAX_VALUE Long/MIN_VALUE 9223372036854775808N]
-            j [2 -2 3 -3 1 -1 7 Long/MAX_VALUE Long/MIN_VALUE]
-            [k f] [["CljM.mod" mod] ["CljM.rem" rem]]]
+(deftest mod-rem-and-quot-agree-with-jolt
+  (testing "mod takes the divisor's sign, rem the dividend's, quot rounds toward zero, exact past long range"
+    (doseq [i [7 -7 0 1 -1 9 -9 6 -6 Long/MAX_VALUE Long/MIN_VALUE 9223372036854775808N -9223372036854775809N
+               100000000000000000000N -100000000000000000001N]
+            j [2 -2 3 -3 1 -1 7 Long/MAX_VALUE Long/MIN_VALUE 9223372036854775808N]
+            [k f] [["CljM.mod" mod] ["CljM.rem" rem] ["CljM.quot" quot]]]
       (is (m/strict= (f i j) (run-op k i j)) (str k " " i " " j))))
+  (testing "Jolt: Long/MIN_VALUE quot -1 is a BigInt, as the model's Int is"
+    (is (= 9223372036854775808N (quot Long/MIN_VALUE -1)))
+    (is (m/strict= 9223372036854775808N (run-op "CljM.quot" Long/MIN_VALUE -1))))
+  (testing "quot and rem: (= a (+ (* b (quot a b)) (rem a b))) on the grid"
+    (doseq [i [7 -7 0 Long/MIN_VALUE 9223372036854775808N] j [2 -2 3 -1 Long/MIN_VALUE]]
+      (is (= i (+ (* j (run-op "CljM.quot" i j)) (run-op "CljM.rem" i j))) (str i " " j))))
+  (testing "Jolt throws on a zero divisor and gives a double from a double"
+    (is (thrown? Exception (quot 7 0)))
+    (is (= 3.0 (quot 7.5 2))))
   (testing "a zero divisor and a double are no claim"
-    (doseq [k ["CljM.mod" "CljM.rem"]]
+    (doseq [k ["CljM.mod" "CljM.rem" "CljM.quot"]]
       (is (= :none (run-op k 7 0)))
       (is (= :none (run-op k 7.5 2)))
       (is (= :none (run-op k 7 2.0)))
