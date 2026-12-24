@@ -67,3 +67,29 @@
     (testing "and back"
       (is (= [] (a/collect-axioms e1 "kc.Top")))
       (is (= [] (a/collect-axioms e1 "kc.D"))))))
+
+(deftest a-scope-keeps-what-it-does-not-call-stable-to-itself
+  ;; a check's own declarations (its models and theorems, their proof terms) are kept for the
+  ;; check alone: a process-wide cache that held them kept every check's proofs live, gigabytes
+  ;; over a run of specs (writ-c7d.164). What the scope calls stable (Init) stays process-wide
+  (let [E @init/env
+        nm #(name/from-string %)
+        true-t (ke/const (nm "True") [])
+        own {:kind :thm :name (nm "kc.Own") :level-params [] :type true-t
+             :value (ke/const (nm "Classical.em") [])}
+        own2 {:kind :thm :name (nm "kc.Own2") :level-params [] :type true-t :value (ke/const (nm "kc.Own") [])}
+        e1 (reduce kenv/add-constant E [own own2])
+        stable? #(identical? % (env/lookup E (:name %)))
+        scope (a/declaration-scope stable?)
+        kept #(set (map :name (a/cached-declarations)))]
+    (is (= ["Classical.choice" "Quot.sound" "propext"]
+           (binding [a/*declaration-scope* scope] (a/collect-axioms e1 "kc.Own2"))))
+    (testing "the check's own declarations are not in the process's caches"
+      (is (not-any? #{(nm "kc.Own") (nm "kc.Own2")} (kept))))
+    (testing "Init's are"
+      (is (contains? (kept) (nm "Classical.em"))))
+    (testing "within the scope its answers are kept and the same"
+      (is (= ["Classical.choice" "Quot.sound" "propext"]
+             (binding [a/*declaration-scope* scope] (a/collect-axioms e1 "kc.Own")))))
+    (testing "without a scope the answers are the walk's"
+      (is (= (walked e1 "kc.Own2") (a/collect-axioms e1 "kc.Own2"))))))
