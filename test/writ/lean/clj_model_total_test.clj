@@ -30,7 +30,27 @@
    ['t-every-assoc '[v :- (List Bool)]
     '(fn [v] (if (< (count v) 1000) (every? (fn [i] (every? boolean? (assoc v i false))) (range (count v))) true))
     (fn [v] (if (< (count v) 1000) (every? (fn [i] (every? boolean? (assoc v i false))) (range (count v))) true))
-    [[[]] [[true]] [[true false true]]]]])
+    [[[]] [[true]] [[true false true]]]]
+   ;; writ-c7d.156: a branch only the two every? facts rule out together (every? of w, and not
+   ;; every? of w-or-v: some index has w and not w-or-v), refuted by that index
+   ['t-every-pair '[v :- (List Bool), w :- (List Bool)]
+    '(fn [v w] (if (and (< (count v) 1000) (= (count v) (count w)) (every? (fn [i] (w i)) (range (count v))))
+                 (if (every? (fn [i] (or (w i) (v i))) (range (count v))) true (v (count v)))
+                 true))
+    (fn [v w] (if (and (< (count v) 1000) (= (count v) (count w)) (every? (fn [i] (w i)) (range (count v))))
+                (if (every? (fn [i] (or (w i) (v i))) (range (count v))) true (v (count v)))
+                true))
+    [[[] []] [[true] [true]] [[false true] [true true]]]]
+   ;; ewd840-n's rank:initiate-probe in small: every element past 0 holds, so after (assoc v 0
+   ;; true) all do, which the every? stated at an index the path reads shows
+   ['t-every-at '[v :- (List Bool)]
+    '(fn [v] (if (and (< (count v) 1000) (pos? (count v)) (every? (fn [i] (or (<= i 0) (v i))) (range (count v))))
+               (if (every? (fn [i] ((assoc v 0 true) i)) (range (count v))) true (v (count v)))
+               true))
+    (fn [v] (if (and (< (count v) 1000) (pos? (count v)) (every? (fn [i] (or (<= i 0) (v i))) (range (count v))))
+              (if (every? (fn [i] ((assoc v 0 true) i)) (range (count v))) true (v (count v)))
+              true))
+    [[[true]] [[false true]] [[false true true]]]]])
 
 (def ^:private not-conforming
   "[f params source witness]: a step that throws on some input of the declared types, so the
@@ -48,7 +68,19 @@
    ['t-range-unbounded '[v :- (List Bool)] '(fn [v] (every? (fn [i] (boolean? (nth v i))) (range (count v))))
     nil]
    ['t-branch-throws '[v :- (List Bool), i :- Nat] '(fn [v i] (if (pos? i) (boolean? (nth v 0)) true))
-    [[] 1]]])
+    [[] 1]]
+   ;; t-every-pair's false twin: w-and-v can fail where w holds, and then the read past the end throws
+   ['t-every-pair-false '[v :- (List Bool), w :- (List Bool)]
+    '(fn [v w] (if (and (< (count v) 1000) (= (count v) (count w)) (every? (fn [i] (w i)) (range (count v))))
+                 (if (every? (fn [i] (and (w i) (v i))) (range (count v))) true (v (count v)))
+                 true))
+    [[false] [true]]]
+   ;; t-every-at's: the element set is 1, and element 0 may be false
+   ['t-every-at-false '[v :- (List Bool)]
+    '(fn [v] (if (and (< (count v) 1000) (pos? (count v)) (every? (fn [i] (or (<= i 0) (v i))) (range (count v))))
+               (if (every? (fn [i] ((assoc v 1 true) i)) (range (count v))) true (v (count v)))
+               true))
+    [[false true]]]])
 
 (use-fixtures :once
   (fn [f] (s/setup (fn []
@@ -93,6 +125,27 @@
       (is (every? #{"propext" "Quot.sound" "Classical.choice"} (a/collect-axioms (str f ".conforms"))))
       (let [{:keys [counts]} (s/check-model f jolt-f inputs)]
         (is (zero? (:model-bug counts)))))))
+
+(deftest each-every?-refutation-closes-its-branch-alone
+  ;; writ-c7d.156: t-every-pair by the index where one every? holds and the other does not,
+  ;; t-every-at by the every? stated at the index the path reads; each with the other off, on a
+  ;; copy of the law (the law itself is proved above)
+  (let [off (fn [& vs] (zipmap vs (repeat (fn [& _] nil))))
+        copy (fn [f] (let [[_ params src] (first (filter #(= f (first %)) conforming))
+                           n (symbol (str f "-alone"))]
+                       (b/define-modelled! n params 'Bool src this-ns)
+                       n))
+        pair (copy 't-every-pair)
+        at (copy 't-every-at)]
+    (testing "refute-by-pair"
+      (with-redefs-fn (off #'writ.lean.clj-model.total/refute-at-index)
+        #(is (= :proved (prove! pair (total-script pair))))))
+    (testing "and neither, the branch is left"
+      (with-redefs-fn (off #'writ.lean.clj-model.total/refute-at-index #'writ.lean.clj-model.total/refute-by-pair)
+        #(is (thrown? Exception (prove! at (total-script at))))))
+    (testing "refute-at-index"
+      (with-redefs-fn (off #'writ.lean.clj-model.total/refute-by-pair)
+        #(is (= :proved (prove! at (total-script at))))))))
 
 (deftest it-refuses-what-does-not-answer
   (doseq [[f _ src witness] not-conforming]

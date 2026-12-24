@@ -49,12 +49,12 @@
   ;; The laws' trials draw rings of up to the default 50 nodes, each state of a ring of N
   ;; nodes with N*N moves.  A law's searches stop at their heartbeat budget, and the runs it
   ;; samples instead stop at theirs (writ.spec.state-search, writ-c7d.99): such a law is
-  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.  Five of
-  ;; the kernel's attempts at the obligations do not check in the default budget yet (writ-c7d.90), and
-  ;; at the default 10 million heartbeats each spent minutes, over half an hour in all; a
-  ;; tenth of that still checks the composition.  Every keep obligation, rank:finish,
-  ;; rank:deactivate and rank:send-msg do check in the default budget; keep:deactivate and
-  ;; rank:deactivate are checked again in it here
+  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.  Four of
+  ;; the kernel's attempts at the obligations do not check in the default budget yet (writ-c7d.90,
+  ;; writ-c7d.156), and at the default 10 million heartbeats each spends minutes; a tenth of that
+  ;; still checks the composition.  Every keep obligation, rank:finish, rank:deactivate,
+  ;; rank:send-msg and rank:initiate-probe (9.05M heartbeats, six minutes, so not here) do
+  ;; check in the default budget; keep:deactivate and rank:deactivate are checked again in it here
   (let [checked (atom nil)
         check-laws laws/check-laws
         r (with-redefs [laws/check-laws (fn [sn rs tenv o] (reset! checked [rs tenv]) (check-laws sn rs tenv o))]
