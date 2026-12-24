@@ -167,6 +167,19 @@
         (doseq [nm '[agreement validity accountability]]
           (is (= :inconclusive (:verdict (inv r nm))) (str nm)))))))
 
+(deftest n4-f1-within-rounds-0-and-1
+  (when (System/getenv "WRIT_SLOW")
+    (require 'writ.spec-demo.quint-tendermint-rounds-spec)
+    (testing "every run within rounds 0 and 1, with no step bound, under a 4 GB heap (about 10
+              minutes): no state breaks Agreement, Validity or Accountability; inconclusive, as
+              the constraint leaves out the moves to round 2 (writ-c7d.167)"
+      (let [r (check 'writ.spec-demo.quint-tendermint-rounds-spec)
+            mc (:model-check r)]
+        (is (= 372822 (:states mc)))
+        (is (= {:kind :explored-all-reachable-states} (:termination mc)))
+        (doseq [nm '[agreement validity accountability]]
+          (is (= :inconclusive (:verdict (inv r nm))) (str nm)))))))
+
 (defn- round-moves
   "Round r at instance m as timeoutProposeTest plays round 0: the proposer proposes v0 and
   prevotes it, the others time out, and each precommits nil and moves on to round r+1."
