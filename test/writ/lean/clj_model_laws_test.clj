@@ -92,11 +92,16 @@
 (deftest compound-values-have-one-parameter
   (doseq [[t n] '[[(Map Keyword Int) 1] [(Set Int) 1] [(Index :id {:id Int :name String}) 1] [Double 1] [Any 1]
                   [(List {:id Nat :tag Keyword}) 4] [(Vec (Tuple Int String)) 1] [(List (List Int)) 4]
-                  [Tree 1] [{:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int} 1]]]
+                  [Tree 1] [{:a (Opt Int) :b (Opt Int) :c (Opt Int) :d (Opt Int) :e (Opt Int) :f (Opt Int) :g (Opt Int)
+                            :h (Opt Int) :i (Opt Int)} 1]]]
     (let [fs (kl/law-fn (list 'forall ['x t] '(= x x))
                         {'Tree {:ctors {'leaf {:fields []} 'node {:fields ['Tree 'Int 'Tree]}} :params []}})]
       (is (= n (count fs)) (pr-str t))
       (is (every? #(<= (count (:codecs %)) 1) fs) (pr-str t))))
+  (testing "a record of 9+ keys with few cases is read as a smaller one: its fields, then its other entries (writ-c7d.134)"
+    (let [fs (kl/law-fn '(forall [x {:a Int :b Int :c Int :d Int :e Int :f Int :g Int :h Int :i Int}] (= x x)) {})]
+      (is (= 1 (count fs)))
+      (is (= 10 (count (:codecs (first fs)))))))
   (testing "a refinement inside a collection is a hypothesis over its elements"
     (let [[g] (kl/law-fn '(forall [xs (Vec Small)] (= xs xs))
                          {:writ.spec/refines {'Small {:var 'x :base 'Int :pred '(< -5 x 5)}}})]
@@ -184,6 +189,34 @@
     (let [r (check 'closed-false (list '= (list (f 'add) 2 3) 6))]
       (is (= :not-checked (:kernel r)))
       (is (= :script-failed (:reason r))))))
+
+(deftest quot-rounds-toward-zero-as-jolt-does
+  ;; writ-c7d.158: CljM.quot is Int.tdiv; Long/MIN_VALUE by -1 promotes to a BigInt on Jolt
+  (is (= [-3 3 9223372036854775808N] [(quot -7 2) (quot -7 -2) (quot Long/MIN_VALUE -1)]) "Jolt's answers")
+  (doseq [p '[(= (quot -7 2) -3) (= (quot 7 -2) -3) (= (quot -7 -2) 3)
+              (= (quot -9223372036854775808 -1) (inc 9223372036854775807))]]
+    (is (= :checked (:kernel (check 'quot-true p))) (pr-str p)))
+  (testing "traps: floor rounding, a wrapped overflow, a zero divisor, a double"
+    (doseq [p '[(= (quot -7 2) -4) (= (quot 7 -2) -4)
+                (= (quot -9223372036854775808 -1) -9223372036854775808)
+                (= (quot 7 0) 0) (= (quot 7.5 2) 3.0)]]
+      (is (= :not-checked (:kernel (check 'quot-false p))) (pr-str p)))))
+
+(deftest a-set-literal-with-computed-elements-is-checked
+  ;; writ-c7d.135: #{b (inc b)} is CljM.setLit, no claim when two elements are equal (Jolt
+  ;; throws Duplicate key) and no order claimed
+  (is (thrown? Exception (let [b 1 c 1] #{b c})))
+  (doseq [p '[(forall [b Int] (= 2 (count #{b (inc b)})))
+              (forall [b Int] (contains? #{b (inc b)} b))
+              (forall [b Int] (= #{b (inc b)} (hash-set (inc b) b)))
+              (forall [b Int, c Int] (=> (not= b c) (= 2 (count #{b c}))))]]
+    (is (= :checked (:kernel (check 'set-lit p))) (pr-str p)))
+  (testing "traps: a wrong count, an order, a member it lacks, equal elements"
+    (doseq [p '[(forall [b Int] (= 1 (count #{b (inc b)})))
+                (forall [b Int] (= b (first #{b (inc b)})))
+                (forall [b Int] (contains? #{b (inc b)} (+ b 2)))
+                (forall [b Int, c Int] (= 2 (count #{b c})))]]
+      (is (= :not-checked (:kernel (check 'set-lit-false p))) (pr-str p)))))
 
 (def shared-r
   "A shared value, as the model checker's reachable set is (writ.spec.model-states)."

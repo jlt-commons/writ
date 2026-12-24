@@ -753,20 +753,28 @@
   "The cases of record type t: open (its named entries and any others, `open-record`), or,
    `closed?`, its named entries alone. Either is a map whose order the model does not claim
    (`CljM.openRec`): writ draws a record in key order, but a value of its type built by code
-   may have its keys in any order."
+   may have its keys in any order. An open record of 9+ keys is one too (a hash map: its
+   order is not claimed either way) when its fields have at most `max-cases` cases together,
+   so its other entries are a parameter of their own as an array map's are; else, and a
+   closed one of 9+ keys, it is one parameter of its value codec (boundary, [:record …])."
   [t tenv counter & [closed?]]
-  (let [ks (vec (sort-by str (keys t)))]
-    (if (> (count ks) 8)
-      ;; one parameter of the record's value codec (boundary, [:record …])
+  (let [ks (vec (sort-by str (keys t)))
+        field-cases (fn [counter]
+                      (mapv (fn [k] (let [ft (get t k)]
+                                      (if (and (seq? ft) (= 'Opt (plain (first ft))))
+                                        (into [{:binders [] :hyps [] :form ::absent}
+                                               {:binders [] :hyps [] :form nil}]
+                                              (cases (second ft) tenv counter))
+                                        (cases ft tenv counter))))
+                            ks))
+        ;; counted on a counter of its own; a field the product cannot take leaves the codec's
+        fits? (fn [] (try (<= (reduce * (map count (field-cases (atom 0)))) max-cases)
+                          (catch clojure.lang.ExceptionInfo ex
+                            (if (::reason (ex-data ex)) false (throw ex)))))]
+    (if (and (> (count ks) 8) (or closed? (not (fits?))))
       [(value-case t tenv counter (record-desc t tenv nil closed?))]
       (mapv #(if closed? (update % :form (fn [m] (list tr/open-head m nil ks))) (open-record % ks counter))
-            (product (mapv (fn [k] (let [ft (get t k)]
-                                     (if (and (seq? ft) (= 'Opt (plain (first ft))))
-                                       (into [{:binders [] :hyps [] :form ::absent}
-                                              {:binders [] :hyps [] :form nil}]
-                                             (cases (second ft) tenv counter))
-                                       (cases ft tenv counter))))
-                           ks)
+            (product (field-cases counter)
                      (fn [vs] (apply array-map (mapcat (fn [k v] (when-not (= ::absent v) [k v])) ks vs))))))))
 
 (defn- data-cases [t tenv counter]

@@ -138,7 +138,7 @@
 
 (def ^:private chain-ops
   "The chain ops writ.lean.clj-model.open's lemmas speak of, by the index of their chain."
-  {"CljM.find" [2 1] "CljM.assocC" [3 2] "CljM.dissocC" [2 1]})
+  {"CljM.find" [2 1] "CljM.findEC" [2 1] "CljM.assocC" [3 2] "CljM.dissocC" [2 1]})
 
 (declare on-rest? reads-rest?)
 
@@ -430,7 +430,64 @@
               [(ktc/infer-type (:tc st) pf) pf]))
           @found)))
 
+(defn- string-equations
+  "The branch's facts that compare a String (a String, keyword or symbol parameter's name)
+  with a literal: [x lit v fact], v whether they are equal."
+  [facts]
+  (keep (fn [[_ d v :as f]]
+          (when (decide-app? d)
+            (let [p (first (e/get-app-args d))
+                  [_ args] (e/get-app-fn-args p)]
+              (when (and (= "Eq" (head-name p)) (= 3 (count args)) (= (const "String") (first args)))
+                (let [[_ a b] args]
+                  (cond (and (e/lit-str? b) (not (e/lit-str? a))) [a b v f]
+                        (and (e/lit-str? a) (not (e/lit-str? b))) [b a v f]))))))
+        facts))
+
+(defn- string-refutation
+  "A proof of `False` from two of the branch's facts that say a String is two different
+  literals, or is and is not one; or nil. `x = l1` and `x = l2` give `l1 = l2`, which
+  `decide` refutes; the facts' own decisions read `l = x` the other way round."
+  [st]
+  (let [eqs (string-equations (:facts st))
+        str-ty (const "String")
+        ;; x = l from the fact h : decide (x = l) = true (or l = x)
+        eq-of (fn [x l [h d]]
+                (let [[_ [p inst]] (e/get-app-fn-args d)
+                      pf (e/app* (const "of_decide_eq_true") p inst (e/fvar h))
+                      [_ [_ a]] (e/get-app-fn-args p)]
+                  (if (= a x) pf (e/app* (const "Eq.symm" [one]) str-ty l x pf))))
+        ne-of (fn [[h d]]
+                (let [[_ [p inst]] (e/get-app-fn-args d)]
+                  [p (e/app* (const "of_decide_eq_false") p inst (e/fvar h))]))]
+    (first
+     (for [[x l1 v1 f1] eqs [y l2 v2 f2] eqs
+           :when (and (= x y) (= btrue v1))
+           :let [same? (= (e/lit-str-val l1) (e/lit-str-val l2))]
+           :when (or (and (= btrue v2) (not same?)) (and (= bfalse v2) same?))]
+       (let [p1 (eq-of x l1 f1)]
+         (if same?
+           ;; ¬(x = l) (or ¬(l = x)) of x = l
+           (let [[p n] (ne-of f2)
+                 [_ [_ a]] (e/get-app-fn-args p)]
+             (e/app n (if (= a x) p1 (e/app* (const "Eq.symm" [one]) str-ty x l1 p1))))
+           (let [p2 (eq-of x l2 f2)
+                 l12 (e/app* (const "Eq" [one]) str-ty l1 l2)
+                 inst (e/app* (const "instDecidableEqString") l1 l2)
+                 ne (e/app* (const "of_decide_eq_false") l12 inst (refl-bool bfalse))]
+             (e/app ne (e/app* (const "Eq.trans" [one]) str-ty l1 x l2
+                               (e/app* (const "Eq.symm" [one]) str-ty x l1 p1) p2)))))))))
+
+(declare refute-ints)
+
 (defn- refute
+  "A proof of `False` from the branch's facts: a String said to be two literals
+  (`string-refutation`), or Int comparisons, by omega over the Int parameters they read, and
+  the counts of a record's keys those read (`count-facts`); throws when neither finds one."
+  [st]
+  (or (string-refutation st) (refute-ints st)))
+
+(defn- refute-ints
   "A proof of `False` from the branch's facts that are Int comparisons, by omega over the
   Int parameters they read, and the counts of a record's keys those read (`count-facts`);
   throws when omega finds none."
@@ -545,6 +602,7 @@
     (when-let [h (chain-proof st c)]
       (case n
         "CljM.find" (lemma "CljM.find_kw" s c h)
+        "CljM.findEC" (lemma "CljM.findEC_kw" s c h)
         "CljM.assocC" (lemma "CljM.assocC_kw" s (args 1) c h)
         "CljM.dissocC" (lemma "CljM.dissocC_kw" s c h)))))
 
@@ -592,11 +650,13 @@
       (let [[k2 w t] cargs]
         (case n
           "CljM.find" (lemma "CljM.find_ventry" k k2 w t)
+          "CljM.findEC" (lemma "CljM.findEC_ventry" k k2 w t)
           "CljM.assocC" (lemma "CljM.assocC_ventry" k (args 1) k2 w t)
           "CljM.dissocC" (lemma "CljM.dissocC_ventry" k k2 w t)))
      (if-let [h (and (rest-chain? c) (absent st k (if appended? d c)))]
        (case n
          "CljM.find" (if appended? (lemma "CljM.find_appendE" k d x h) h)
+         "CljM.findEC" (if appended? (lemma "CljM.findEC_appendE" k d x h) (lemma "CljM.findEC_absent" k c h))
          "CljM.assocC" (if appended?
                          (lemma "CljM.assocC_appendE" k (args 1) d x h)
                          (lemma "CljM.assocC_absent" k (args 1) c h))

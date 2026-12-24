@@ -9,7 +9,8 @@
    is all a lookup, an assoc or a dissoc of k needs:
 
      find k c = some none                       (k is absent from c)
-     CljM.find_ventry …     an op's step at an entry, by rfl (find, assocC, dissocC, clen)
+     CljM.find_ventry …     an op's step at an entry, by rfl (find, findEC, assocC, dissocC, clen)
+     CljM.findEC_absent     k absent from c → findEC k c = some vnil, and past appendE
      CljM.find_dropK_self   find k (dropK k c) = some none
      CljM.find_dropK        k absent from c → k absent from dropK j c
      CljM.find_appendE      k absent from c → find k (appendE c x) = find k x
@@ -26,7 +27,8 @@
 
      CljM.keq_kw            keq (vkw s) k = some (kwIs s k)
      CljM.find_kw …         chainQ c → find (vkw s) c = some (findKw s c), and assocC with
-                            assocKw, dissocC with dissocKw
+                            assocKw, dissocC with dissocKw; findEC (find's entry) with the
+                            keyword's entry, or none, from findKw
      CljM.chainQ_dropK …    a dropK of any key is a chain; appendE, assocKw and dissocKw of
                             chains are
      CljM.findKw_assocKw_self, _other, findKw_dissocKw_other, findKw_dropK_self, _other:
@@ -61,14 +63,16 @@
 
 (defn- by-chain
   "Induction on the chain c, the absence hypothesis h carried; at an entry, a case on each
-   key comparison `(keq x k2)` for x in `keys`, and on the Bool it answers."
-  [keys]
-  (concat ['(revert h) '(induction c) (list 'all_goals (list 'simp_all unfolds)) '(all_goals (intro h))
+   key comparison `(keq x k2)` for x in `keys`, and on the Bool it answers. `more`: ops to
+   unfold besides `unfolds`."
+  [keys & [more]]
+  (let [unfolds (into unfolds more)]
+   (concat ['(revert h) '(induction c) (list 'all_goals (list 'simp_all unfolds)) '(all_goals (intro h))
            '(rename_i k2 w t ih1 ih2 ih3)]
           (map (fn [[n x]] (list 'all_goals (list 'cases n (list 'CljM.keq x 'k2)))) keys)
           [(list 'all_goals (list 'simp_all unfolds))
            '(all_goals (try (rename_i q))) '(all_goals (try (cases q))) (list 'all_goals (list 'try (list 'simp_all unfolds)))
-           '(all_goals (try (rename_i q))) '(all_goals (try (cases q))) (list 'all_goals (list 'simp_all unfolds))]))
+           '(all_goals (try (rename_i q))) '(all_goals (try (cases q))) (list 'all_goals (list 'simp_all unfolds))])))
 
 (defn- by-count
   "Induction on the chain c, a case on each key comparison `(keq k k2)` dropK makes."
@@ -138,6 +142,11 @@
                           (fn [q :- Bool] (if q (Option.some t)
                                             (Option.bind (CljM.dissocC k t) (fn [r2 :- CljM.V] (Option.some (CljM.V.ventry k2 w r2))))))))
          '[(rfl)])]
+   ['CljM.findEC_ventry
+    (thm 'CljM.findEC_ventry '[k :- CljM.V, k2 :- CljM.V, w :- CljM.V, t :- CljM.V]
+         '(= (Option CljM.V) (CljM.findEC k (CljM.V.ventry k2 w t))
+             (Option.bind (CljM.keq k k2) (fn [q :- Bool] (if q (Option.some (CljM.V.ventry k2 w CljM.V.vnil)) (CljM.findEC k t)))))
+         '[(rfl)])]
    ['CljM.clen_ventry
     (thm 'CljM.clen_ventry '[k :- CljM.V, w :- CljM.V, t :- CljM.V]
          '(= Nat (CljM.clen (CljM.V.ventry k w t)) (+ 1 (CljM.clen t))) '[(rfl)])]
@@ -170,6 +179,14 @@
     (thm 'CljM.find_appendE (into '[k :- CljM.V, c :- CljM.V, x :- CljM.V] absent)
          '(= (Option (Option CljM.V)) (CljM.find k (CljM.appendE c x)) (CljM.find k x))
          (by-chain '[[hk k]]))]
+   ['CljM.findEC_absent
+    (thm 'CljM.findEC_absent (into '[k :- CljM.V, c :- CljM.V] absent)
+         '(= (Option CljM.V) (CljM.findEC k c) (Option.some CljM.V.vnil))
+         (by-chain '[[hk k]] '[CljM.findEC]))]
+   ['CljM.findEC_appendE
+    (thm 'CljM.findEC_appendE (into '[k :- CljM.V, c :- CljM.V, x :- CljM.V] absent)
+         '(= (Option CljM.V) (CljM.findEC k (CljM.appendE c x)) (CljM.findEC k x))
+         (by-chain '[[hk k]] '[CljM.findEC]))]
    ['CljM.assocC_absent
     (thm 'CljM.assocC_absent (into '[k :- CljM.V, v :- CljM.V, c :- CljM.V] absent)
          '(= (Option CljM.V) (CljM.assocC k v c) (Option.some (CljM.appendE c (CljM.V.ventry k v CljM.V.vnil))))
@@ -234,6 +251,19 @@
     (thm 'CljM.find_kw '[s :- String, c :- CljM.V, h :- (= Bool (CljM.chainQ c) true)]
          '(= (Option (Option CljM.V)) (CljM.find (CljM.V.vkw s) c) (Option.some (CljM.findKw s c)))
          (kw-induction '[(cases hq (CljM.kwIs s k2)) (all_goals (simp_all KW))] true))]
+   ;; find's entry chain: the keyword's entry, the record's key being that keyword
+   ['CljM.findEC_kw
+    (thm 'CljM.findEC_kw '[s :- String, c :- CljM.V, h :- (= Bool (CljM.chainQ c) true)]
+         '(= (Option CljM.V) (CljM.findEC (CljM.V.vkw s) c)
+             (Option.some (Option.getD (Option.map (fn [w :- CljM.V] (CljM.V.ventry (CljM.V.vkw s) w CljM.V.vnil))
+                                                   (CljM.findKw s c))
+                                       CljM.V.vnil)))
+         (walk/postwalk-replace
+          {'KW (conj kw-unfolds 'CljM.findEC)}
+          '[(revert h) (induction c) (all_goals (simp_all KW)) (all_goals (intro h)) (rename_i k2 w t ih1 ih2 ih3)
+            (cases k2) (all_goals (simp_all KW)) (rename_i x) (by_cases hx :- (= String s x))
+            (all_goals (try (rw [(decide_eq_true hx)]))) (all_goals (try (rw [(decide_eq_false hx)])))
+            (all_goals (simp_all KW))]))]
    ['CljM.assocC_kw
     (thm 'CljM.assocC_kw '[s :- String, v :- CljM.V, c :- CljM.V, h :- (= Bool (CljM.chainQ c) true)]
          '(= (Option CljM.V) (CljM.assocC (CljM.V.vkw s) v c) (Option.some (CljM.assocKw s v c)))

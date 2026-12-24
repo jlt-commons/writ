@@ -1850,6 +1850,30 @@ entry, and `:require` is judged on writ's status alone. What a
   trials cache and recorded traces written to disk (`writ.spec.check`,
   `.trials`, `.recorded`, `writ.run`). Outside a REPL nothing prints
   differently.
+- writ-c7d.158, .104, .134, .135, .79, .57: model gaps, each checked against
+  Jolt on a grid. `CljM.quot` (`writ.lean.clj-model`) is `Int.tdiv`: quot
+  rounds toward zero, and Jolt promotes `(quot Long/MIN_VALUE -1)` to a
+  BigInt, as the model's `Int` is; a zero divisor (Jolt throws) and a double
+  operand (Jolt gives a double) are no claim, as for `mod` and `rem`
+  (`clj-model-test`). With it bin-search's progress certificate is the
+  kernel's, not the composition alone. A set literal with computed elements,
+  `#{b (inc b)}`, is `CljM.setLit` (`.colls`, the translator): Jolt throws
+  Duplicate key when two elements are equal by `=`, so it claims only
+  distinct ones (`dedupO false`), in an order it does not state.
+  `(contains? (set xs) k)` is `CljM.memSet`: k equal by `CljM.keq` to one of
+  xs's elements (`memC`), true whatever their order or duplicates, false only
+  when it equals none; `(set xs)` itself claims nothing when two of its
+  elements cannot be told apart (two doubles), and `contains?` of it then
+  claimed nothing either. An open record of 9+ keys whose fields have at most
+  `max-cases` cases together is read as a smaller one is (`.laws`,
+  `record-cases`): its named entries, then a parameter of its own for the
+  others, in a `vumap` whose order is not claimed (a hash map's is not known
+  either), so the plain-rest premise applies to it; a larger or closed one
+  keeps the value codec. The proof producers (`.open`, `.split`, unpinned):
+  find's entry chain `CljM.findEC` gets the lemmas find has (its step at an
+  entry, an absent key, `findEC_kw` for a keyword the record does not name),
+  and split closes a branch where a String parameter equals two different
+  literals, or one and not, by `decide`.
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init
