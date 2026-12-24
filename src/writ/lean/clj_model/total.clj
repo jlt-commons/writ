@@ -289,6 +289,39 @@
     (thm 'CljM.eqF_kw '[s :- String, b :- CljM.V, k :- Nat]
          '(= (Option Bool) (CljM.eqF (+ k 1) 0 (CljM.V.vkw s) b) (Option.some (CljM.kwEqB s b)))
          '[(cases b) (all_goals (rfl))])
+    ;; one step of eqF at fuel n + 1 on the shapes a state's `=` takes (writ.lean.clj-model's
+    ;; eqF-form: a map, its entries' chain in mode 1, a key looked up in mode 2 and compared in
+    ;; mode 3, a vector, a long)
+    (thm 'CljM.eqF_umap0 '[n :- Nat, e :- CljM.V, b :- CljM.V]
+         '(= (Option Bool) (CljM.eqF (+ n 1) 0 (CljM.V.vumap e) b)
+             (if (CljM.isMap b) (if (== (CljM.clen e) (CljM.clen (CljM.items b))) (CljM.eqF n 1 e (CljM.items b)) (Option.some false))
+               (Option.some false)))
+         '[(rfl)])
+    (thm 'CljM.eqF_sub_entry '[n :- Nat, k :- CljM.V, w :- CljM.V, r :- CljM.V, b :- CljM.V]
+         '(= (Option Bool) (CljM.eqF (+ n 1) 1 (CljM.V.ventry k w r) b)
+             (Option.bind (CljM.eqF n 2 (CljM.V.ventry k w CljM.V.vnil) b) (fn [q :- Bool] (if q (CljM.eqF n 1 r b) (Option.some false)))))
+         '[(rfl)])
+    (thm 'CljM.eqF_sub_nil '[n :- Nat, b :- CljM.V]
+         '(= (Option Bool) (CljM.eqF (+ n 1) 1 CljM.V.vnil b) (Option.some true))
+         '[(rfl)])
+    (thm 'CljM.eqF_mem_entry '[n :- Nat, a :- CljM.V, k :- CljM.V, w :- CljM.V, r :- CljM.V]
+         '(= (Option Bool) (CljM.eqF (+ n 1) 2 a (CljM.V.ventry k w r))
+             (Option.bind (CljM.eqF n 3 (CljM.hd a) k) (fn [q :- Bool] (if q (CljM.eqF n 0 (CljM.ev a) w) (CljM.eqF n 2 a r)))))
+         '[(rfl)])
+    (thm 'CljM.eqF_mem_nil '[n :- Nat, a :- CljM.V]
+         '(= (Option Bool) (CljM.eqF (+ n 1) 2 a CljM.V.vnil) (Option.some false))
+         '[(rfl)])
+    (thm 'CljM.eqF_vec0 '[n :- Nat, it :- CljM.V, b :- CljM.V]
+         '(= (Option Bool) (CljM.eqF (+ n 1) 0 (CljM.V.vvec it) b)
+             (if (== (CljM.seqKind b) 1) (CljM.eqF n 0 it (CljM.items b))
+               (if (== (CljM.seqKind b) 0) (Option.some false) (AT-Option.none Bool))))
+         '[(rfl)])
+    (thm 'CljM.eqF_kw3 '[n :- Nat, s :- String, b :- CljM.V]
+         '(= (Option Bool) (CljM.eqF (+ n 1) 3 (CljM.V.vkw s) b) (Option.some (CljM.kwEqB s b)))
+         '[(cases b) (all_goals (rfl))])
+    (thm 'CljM.eqF_long0 '[n :- Nat, i :- Int, b :- CljM.V]
+         '(= (Option Bool) (CljM.eqF (+ n 1) 0 (CljM.V.vlong i) b) (CljM.eqLong i b))
+         '[(rfl)])
     (thm 'CljM.size_pos '[v :- CljM.V] '(< 0 (CljM.size v))
          '[(cases v) (all_goals (simp [CljM.size])) (all_goals (omega))])
     (thm 'CljM.len_lt_size_lchain '[ys :- (List CljM.V)] '(< (List.length ys) (CljM.size (CljM.lchain ys)))
@@ -1278,6 +1311,57 @@
   [x]
   (and (= "HAdd.hAdd" (head-name x)) (some-> (nat-val (last (args x))) pos?)))
 
+(defn- by-dite
+  "gid with m, an `if` on a Prop whose branches take its proof (`dite`), as the branch its
+   decided condition picks (`dif_pos`, `dif_neg`); wrap builds the goal's term from
+   m's replacement. nil when the condition is not decided."
+  [ps gid {:keys [ty P mk]} t m wrap]
+  (let [[α p inst a b] (args m)]
+    (when-let [[side ps h] (prop-decided ps gid p)]
+      (let [m2 (beta (e/app (if (= :t side) a b) h))
+            ;; dif_pos/dif_neg: {c} {h} hc {α : Sort u} {t} {e}
+            pf (e/app* (const (if (= :t side) "dif_pos" "dif_neg") [one]) p inst h α a b)
+            t2 (wrap m2)]
+        (by ps gid "CljM.ans_congr"
+            [ty P t t2 (e/app* (const "congrArg" [one one]) α ty m m2 (e/lam "z" α (wrap (e/bvar 0)) :default) pf)]
+            [(mk t2)])))))
+
+(def ^:private eqF-steps
+  "[mode, a's constructor, b's constructor (nil: any)] -> the lemma that steps an eqF of that
+   shape at fuel n + 1, and which of a's and b's fields (in order, :a and :b for the values
+   themselves) it takes after n."
+  {[0 "CljM.V.vumap" nil] ["CljM.eqF_umap0" [:a0 :b]]
+   [1 "CljM.V.ventry" nil] ["CljM.eqF_sub_entry" [:a0 :a1 :a2 :b]]
+   [1 "CljM.V.vnil" nil] ["CljM.eqF_sub_nil" [:b]]
+   [2 nil "CljM.V.ventry"] ["CljM.eqF_mem_entry" [:a :b0 :b1 :b2]]
+   [2 nil "CljM.V.vnil"] ["CljM.eqF_mem_nil" [:a]]
+   [0 "CljM.V.vvec" nil] ["CljM.eqF_vec0" [:a0 :b]]
+   [3 "CljM.V.vkw" nil] ["CljM.eqF_kw3" [:a0 :b]]
+   [0 "CljM.V.vlong" nil] ["CljM.eqF_long0" [:a0 :b]]})
+
+(defn- eqF-step
+  "gid with its `CljM.eqF (x + k) mode a b`, k a numeral, stepped by the lemma of its shape
+   (`eqF-steps`, each proved by rfl once for every n) to what it computes at x + (k - 1), or
+   nil. Not simp: its unfolding of eqF to the definition's `dite` leaves the kernel comparing
+   that with the eqF by evaluating both whole comparisons (writ-c7d.155)."
+  [ps gid congr m]
+  (let [[fuel mode a b] (args m)
+        md (nat-val mode)
+        ha (head-name a) hb (head-name b)
+        [lem fields] (or (get eqF-steps [md ha nil]) (get eqF-steps [md nil hb])
+                         (when (and (= 0 md) (= "CljM.V.vkw" ha)) ["CljM.eqF_kw" [:a0 :b :n]]))]
+    (when lem
+      (let [[x k] (take-last 2 (args fuel))
+            n (e/app* (const "HAdd.hAdd" [lvl/zero lvl/zero lvl/zero]) nat nat nat
+                      (e/app* (const "instHAdd" [lvl/zero]) nat (const "instAddNat")) x (nat-lit (dec (nat-val k))))
+            field (fn [f] (case f :a a :b b :n n
+                            (let [[w i] [(subs (name f) 0 1) (Long/parseLong (subs (name f) 1))]]
+                              (nth (args (if (= "a" w) a b)) i))))
+            pf (apply e/app* (const lem) (if (some #{:n} fields) (map field fields) (cons n (map field fields))))
+            st (tc/attach-lctx (tc/mk-tc-state (:env ps)) (:lctx (goal ps gid)))
+            m2 (last (args (tc/infer-type-only st pf)))]
+        (congr ps m2 pf)))))
+
 (defn- toNat-ofNat
   "x with each `Int.toNat (Int.ofNat k)` outside a binder as k (definitionally equal: an index
    that went through an Int, as assoc-in's)."
@@ -1358,7 +1442,8 @@
                           ps (close ps gid (e/app* (const "CljM.ans_bind_some") α β P m f some-pf (e/mvar k)))
                           [ps [g]] (run ps k '(intro q))]
                       (prove ps g))))))))
-        (not (fuel-stepped? fuel))
+        (fuel-stepped? fuel) (eqF-step ps gid congr m)
+        :else
         (let [[n _] (fuel-bound fuel)]
           (when (pos? n)
             (let [K (nat-lit n)
@@ -1413,6 +1498,7 @@
         (reduce-to ps gid (mk (mk-bind α β m2 f)))
         (or (simp-bind ps gid v t ['CljM.everyC_lchain])
             (simp-bind ps gid v t)))
+      "dite" (or (by-dite ps gid v t m (fn [x] (mk-bind α β x f))) (simp-bind ps gid v t))
       ;; at a fuel that is no numeral, unfolded rather than simplified: simp unfolds eqF to a
       ;; `dite` whose equation with eqF the kernel checks by evaluating both sides' whole
       ;; comparison (writ-c7d.155)
@@ -1613,6 +1699,9 @@
     ("CljM.every" "CljM.everyC")
     (or (by-unfold ps gid v t) (by-simp ps gid v ['CljM.everyC_lchain]) (by-simp ps gid v)
         (fail! "an every? it cannot compute" {:t t}))
+    "dite"
+    (or (by-dite ps gid v t t identity)
+        (by-simp ps gid v) (fail! "a term it cannot compute" {:t t}))
     ;; = at a fuel that is no numeral: as in prove-bind, unfolded rather than simplified
     "CljM.eqF"
     (or (by-eqF ps gid v t)

@@ -110,9 +110,11 @@
 (deftest the-lemmas-are-kernel-theorems
   (total/install!)
   (doseq [form total/lemma-forms
-          :let [n (str (second form))]]
-    (is (= :thm (:kind (lookup n))) n)
-    (is (rechecked? n) (str n " kernel-checks on its own"))
+          :let [n (str (second form))
+                def? (= 'writ.lean.core/defn (first form))]]
+    ;; a definition the lemmas state their conditions with (CljM.eqTotV) is no theorem
+    (is (= (if def? :def :thm) (:kind (lookup n))) n)
+    (when-not def? (is (rechecked? n) (str n " kernel-checks on its own")))
     (is (every? #{"propext" "Quot.sound" "Classical.choice"} (a/collect-axioms n))
         (str n " rests on Lean's standard axioms only, no sorry"))))
 
