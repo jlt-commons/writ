@@ -1902,6 +1902,26 @@ entry, and `:require` is judged on writ's status alone. What a
   process caches, and the check's own go with it. What collect-axioms answers
   is unchanged (`collect-axioms-test`); `check-memory-test` holds a check to
   leaving none of its declarations behind.
+- writ-c7d.167: a model search's store keeps each state once. `state-search`
+  (pinned) gives a state seen again the key it was stored under, not a fresh
+  copy, and with `:keyed-moves?` keeps a state's moves as positions and that
+  key, with no `:succs`; `:stored` is called on each state as it is stored.
+  `model-search` (pinned) stages the keys of each state's successors and keeps
+  only the stored states', reads ids off the moves' keys instead of keying
+  every move's state again, and builds `:path` and `:chain` over id vectors,
+  so the graph explore returns holds none of the search's store.
+  `graph-of` orders a layer by `printed-compare`, the order of the keys'
+  printed forms (`keys-sort-as-their-printed-forms` checks it against
+  `sort-by pr-str`), printing only the leaves where two keys differ. States,
+  ids, edges, moves, runs and chains are byte for byte what they were
+  (`model-search-store-test`, twelve searches). Tendermint n4_f1's first
+  5000 states within rounds 0 and 1 kept 11.2 KB a state after explore, 3.9
+  KB now, and 11.5 KB a state at the search's end, 6.6 KB now. `vars/refs-of`
+  (pinned) loads the target first: resolved before it was loaded, a spec's
+  vars were none, and a model search ran the steps with no vars set and read
+  none back, so a spec namespace that did not require its target got wrong
+  states on its first search. `model-check` takes `:timeout-ms`, passed to the
+  search as `:max-heartbeats` is (`writ.spec`, `model-check`, pinned).
 
 A bundle written with `:kernel` names its kernel evidence, a file beside it
 (`<bundle>.kernel.edn`: the checked theorems and every declaration beyond Init
