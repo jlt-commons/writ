@@ -62,7 +62,7 @@
     "writ.lean.clj-model-arities-test" 460, "writ.prove-closed-records-test" 460,
     "writ.behaviour-concurrency-test" 430, "writ.lean.clj-model-proof-test" 420,
     "writ.agent-vars-test" 420, "writ.kernel.soundness-test" 420,
-    "writ.kernel.action-certificate-evidence-test" 600, "writ.kernel.certificate-evidence-test" 170,
+    "writ.kernel.action-certificate-evidence-test" 600, "writ.kernel.certificate-evidence-test" 480,
     "writ.behaviour-temporal-test" 420, "writ.lean.action-live-test" 390,
     "writ.behaviour-loops-test" 390, "writ.lean.clj-model-seq-strings-test" 380,
     "writ.behaviour-interface-test" 370, "writ.lean.ensure-session-test" 370,
