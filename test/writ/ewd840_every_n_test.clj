@@ -49,12 +49,12 @@
   ;; The laws' trials draw rings of up to the default 50 nodes, each state of a ring of N
   ;; nodes with N*N moves.  A law's searches stop at their heartbeat budget, and the runs it
   ;; samples instead stop at theirs (writ.spec.state-search, writ-c7d.99): such a law is
-  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.  Most of
-  ;; the kernel's attempts at the obligations do not check in any budget yet (writ-c7d.90), and
+  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.  Five of
+  ;; the kernel's attempts at the obligations do not check in the default budget yet (writ-c7d.90), and
   ;; at the default 10 million heartbeats each spent minutes, over half an hour in all; a
-  ;; tenth of that still checks the composition.  keep:finish, pass-token, deactivate and
-  ;; send-msg do check in the default budget; deactivate, the cheapest after finish, is
-  ;; checked again in it here
+  ;; tenth of that still checks the composition.  Every keep obligation, rank:finish,
+  ;; rank:deactivate and rank:send-msg do check in the default budget; keep:deactivate and
+  ;; rank:deactivate are checked again in it here
   (let [checked (atom nil)
         check-laws laws/check-laws
         r (with-redefs [laws/check-laws (fn [sn rs tenv o] (reset! checked [rs tenv]) (check-laws sn rs tenv o))]
@@ -68,6 +68,11 @@
             l (first (filter #(re-find #"keep:system:deactivate$" (str (:law %))) rs))]
         (is (some? l))
         (laws/ensure-session!)
+        (is (= :checked (:kernel (laws/check-law s (:law l) (:prop l) tenv {}))))))
+    (testing "in the default budget the kernel checks rank:deactivate, its branches refuted from the not-any? fact at the node they read (writ-c7d.156); rank:send-msg checks too, but peaks near 5GB, so is not checked here"
+      (let [[rs tenv] @checked
+            l (first (filter #(re-find #"rank:system:deactivate$" (str (:law %))) rs))]
+        (is (some? l))
         (is (= :checked (:kernel (laws/check-law s (:law l) (:prop l) tenv {}))))))
     (testing "the kernel checks the composition: the obligations give liveness"
       (is (= :kernel-checked (get-in p [:kernel :status])) (str (:kernel p)))
@@ -113,3 +118,23 @@
                                    tenv {:max-heartbeats 100000}))]
     (doseq [k [50000 2147483648]]
       (is (= :checked (:kernel (at k))) (str k)))))
+
+(deftest a-read-an-every-fact-rules-out-is-refuted-and-its-false-twin-is-not
+  ;; clj_model_total refutes a branch whose condition reads an element by index when a
+  ;; not-any? or every? of the list rules that element out; the same law with a fact that
+  ;; allows it throws on that branch, and the kernel refuses it
+  (let [law (fn [fact] (list 'forall '[v (Vec Bool) i Nat]
+                             (list '=> (list 'and fact '(< i (count v)) '(<= (count v) 1000) '(nth v i))
+                                   '(nth v (count v)))))]
+    (is (= :checked (:kernel (kernel 'no-active-read (law '(not-any? true? v))))))
+    (is (= :not-checked (:kernel (kernel 'some-active-read (law '(some true? v))))))))
+
+(deftest an-op-on-a-cond-is-computed-in-each-branch-and-its-false-twins-are-refused
+  ;; rank's (* n (cond ...)): the op is computed in each of the cond's branches; a branch giving
+  ;; nil makes the op throw, and one giving 0 makes it not pos?, and the kernel refuses both
+  (let [law (fn [other] (list 'forall '[v (Vec Bool) n Nat]
+                              (list '=> '(< n 1000)
+                                    (list 'pos? (list '* '(inc n) (list 'cond '(every? true? v) 1 '(some true? v) 2 :else other))))))]
+    (is (= :checked (:kernel (kernel 'rank-like (law 3)))))
+    (is (= :not-checked (:kernel (kernel 'rank-like-nil (law nil)))))
+    (is (= :not-checked (:kernel (kernel 'rank-like-zero (law 0)))))))
