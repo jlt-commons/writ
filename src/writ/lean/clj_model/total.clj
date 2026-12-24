@@ -526,56 +526,66 @@
   "The decisions `case-out` may split one element's goal on before it gives up."
   12)
 
+(declare case-out)
+
+(defn- case-target
+  "[t o]: what `case-out` splits on next, the condition of an `if` (o nil) or an element read by
+   index (o that element); nil when nothing is left. An element no case has decided yet comes
+   first: one already decided is split again only when nothing else is."
+  [locals]
+  (if-let [c (first (mapcat #(open-conds (:type (val %))) locals))]
+    [c nil]
+    (let [os (distinct (mapcat #(closed-idx (:type (val %))) locals))
+          o (first (concat (remove #(decided-idx? locals %) os) (filter #(decided-idx? locals %) os)))]
+      (when o [o o]))))
+
+(defn- literal-cases
+  "[ps goals]: g, after a case on o, split again on each literal o's element can be (the newest
+   local of its type, when that type is a choice of literals); [ps [g]] otherwise."
+  [ps g o]
+  (let [α (when o (first (args o)))
+        w (when (and o (enum? (:env ps) α))
+            (last (sort (keep (fn [[id d]] (when (and (= :local (:tag d)) (= α (:type d))) id))
+                              (:lctx (goal ps g))))))]
+    (if w
+      (let [ps (basic/cases (assoc ps :goals [g]) w)] [ps (:goals ps)])
+      [ps [g]])))
+
+(defn- close-case
+  "ps with g, one case of `case-out`, closed: its new hypotheses names reduced, put in
+   arithmetic form (kept, so the deeper cases read them so too), then closed from its decisions
+   or split further; nil when it stays open."
+  [ps g names depth]
+  (let [[ps gs] (or (attempt (fn [] (run ps g (simp-at true '[Bool.true_and Bool.false_and] names)))) [ps [g]])]
+    (if (empty? gs)
+      ps
+      (let [[ps g] (arith-form ps (first gs) names)]
+        (if (nil? g)
+          ps
+          (or (finish-cased ps g names) (case-out ps g (inc depth))))))))
+
 (defn- case-out
   "Close gid, a contradiction between what the hypotheses say of one element, by cases on the
    conditions of their `if`s, outermost first, then on the elements they read by index (each
    value of an element of a choice of literals), each case's hypotheses reduced and the case
-   closed from its decisions (`close-cased`); nil when a case is left open."
+   closed from its decisions (`close-case`); nil when a case is left open."
   [ps gid depth]
   (step!)
-  (let [lctx (:lctx (goal ps gid))
-        locals (filter (fn [[_ d]] (= :local (:tag d))) lctx)
-        c (first (mapcat #(open-conds (:type (val %))) locals))
-        ;; an element no case has decided yet first: one already decided is split again only
-        ;; when nothing else is left
-        o (when-not c (let [os (distinct (mapcat #(closed-idx (:type (val %))) locals))]
-                        (first (concat (remove #(decided-idx? locals %) os) (filter #(decided-idx? locals %) os)))))
-        t (or c o)]
+  (let [locals (filter (fn [[_ d]] (= :local (:tag d))) (:lctx (goal ps gid)))
+        [t o] (case-target locals)]
     (cond
       (nil? t) (close-cased ps gid :all)
       (> depth max-case-depth) nil
       :else
       (let [dep (vec (sort (keep (fn [[id d]] (when (mentions-term? (:type d) t) id)) locals)))
             hb (str "hb" depth)
-            ps (reduce basic/revert (assoc ps :goals [gid]) (reverse dep))
-            ps (basic/cases-eq ps t hb)]
-        (reduce (fn [ps g]
-                  (or (attempt
-                       #(let [names (mapv (fn [i] (str "hd" depth "_" i)) (range (count dep)))
-                              ps (basic/intros (assoc ps :goals [g]) names)
-                              g (first (:goals ps))
-                              ;; an element of a choice of literals: each literal
-                              α (when o (first (args o)))
-                              w (when (and o (enum? (:env ps) α))
-                                  (last (sort (keep (fn [[id d]] (when (and (= :local (:tag d)) (= α (:type d))) id))
-                                                    (:lctx (goal ps g))))))
-                              [ps [g & more]] (if w
-                                                (let [ps (basic/cases (assoc ps :goals [g]) w)] [ps (:goals ps)])
-                                                [ps [g]])
-                              names (conj names hb)
-                              close1 (fn [ps g]
-                                       (let [[ps gs] (or (attempt (fn [] (run ps g (simp-at true '[Bool.true_and Bool.false_and] names))))
-                                                         [ps [g]])]
-                                         (if (empty? gs)
-                                           ps
-                                           ;; the deeper cases read these names rewritten too
-                                           (let [[ps g] (arith-form ps (first gs) names)]
-                                             (if (nil? g)
-                                               ps
-                                               (or (finish-cased ps g names) (case-out ps g (inc depth))))))))]
-                          (reduce (fn [ps g] (or (close1 ps g) (reduced nil))) ps (cons g more))))
-                      (reduced nil)))
-                ps (:goals ps))))))
+            names (mapv (fn [i] (str "hd" depth "_" i)) (range (count dep)))
+            ps (basic/cases-eq (reduce basic/revert (assoc ps :goals [gid]) (reverse dep)) t hb)
+            one (fn [ps g]
+                  (attempt #(let [ps (basic/intros (assoc ps :goals [g]) names)
+                                  [ps gs] (literal-cases ps (first (:goals ps)) o)]
+                              (reduce (fn [ps g] (or (close-case ps g (conj names hb) depth) (reduced nil))) ps gs))))]
+        (reduce (fn [ps g] (or (one ps g) (reduced nil))) ps (:goals ps))))))
 
 (defn- prepare-cases
   "ps with its goal's context in the arithmetic form `close-cased` reads, once."
@@ -650,39 +660,47 @@
         ps (reduce basic/clear (assoc ps :goals [gid]) (reverse (sort ids)))]
     (run ps (first (:goals ps)) tac)))
 
-(defn- refute
-  "Close gid, whose branch cannot answer, from the conditions on its path."
+(defn- bool-pair
+  "[x hf ht]: hypotheses `x = false` and `x = true` in gid's context, or nil."
   [ps gid]
-  (step!)
-  (let [lctx (:lctx (goal ps gid))
-        bools (into {} (keep (fn [[id d]]
+  (let [bools (into {} (keep (fn [[id d]]
                                (when (and (= :local (:tag d)) (= "Eq" (head-name (:type d))))
                                  (let [[t l r] (args (:type d))]
                                    (when (= "Bool" (head-name t))
                                      (case (head-name r) "Bool.true" [[l true] id] "Bool.false" [[l false] id] nil))))))
-                    lctx)
-        pair (some (fn [[[l v] id]] (when (and v (bools [l false])) [l (bools [l false]) id])) bools)]
-    (if-let [[x hf ht] pair]
-      (close ps gid (e/app* (const "CljM.bool_absurd") (:type (goal ps gid)) x (e/fvar hf) (e/fvar ht)))
-      (or (attempt #(first (run ps gid '(omega))))
-          (attempt #(omega-substituted ps gid))
-          ;; conditions that contradict each other once one is put into another (a Bool
-          ;; parameter decided, and a comparison of what it encodes): the goal's context holds
-          ;; the parameters and the path's conditions only, so this simp_all is small. Not
-          ;; while deciding a condition without a split: a refutation that fails there is the
-          ;; common case, and the split that follows carries the conditions anyway
-          ;; The every? facts over a range are left out: simp_all cannot instantiate them, a pair
-          ;; of them that contradict is the Bool pair above, and rewriting the rest with them,
-          ;; and them with the rest, cost rank:initiate-probe 3.4M heartbeats for no closed goal
-          (when-not *no-split*
-            (attempt #(let [[ps gs] (run-cleared ps gid range0-all '(simp_all [clj_model]))] (when (empty? gs) ps))))
-          (when-not *no-split* (refute-by-index ps gid))
-          ;; not on an element of a choice of literals tried as any element: its cases follow
-          ;; if that fails, and are refuted one by one
-          (when-not (or *no-split* *any-literal*) (refute-by-pair ps gid))
-          (when-not (or *no-split* *any-literal*) (refute-at-index ps gid))
-          (do (when *trace* (swap! *trace* conj [ps gid]))
-              (fail! "a branch that does not answer, and its conditions do not refute it"))))))
+                    (:lctx (goal ps gid)))]
+    (some (fn [[[l v] id]] (when (and v (bools [l false])) [l (bools [l false]) id])) bools)))
+
+(defn- refute-by-facts
+  "Close gid from facts its path states together (none while deciding a condition without a
+   split: a refutation that fails there is the common case, and the split that follows carries
+   the conditions anyway); nil when they do not refute it."
+  [ps gid]
+  (when-not *no-split*
+    ;; conditions that contradict each other once one is put into another (a Bool parameter
+    ;; decided, and a comparison of what it encodes): the goal's context holds the parameters
+    ;; and the path's conditions only, so this simp_all is small. The every? facts over a
+    ;; range are left out: simp_all cannot instantiate them, a pair of them that contradict is
+    ;; `bool-pair`, and rewriting the rest with them, and them with the rest, cost
+    ;; rank:initiate-probe 3.4M heartbeats for no closed goal
+    (or (attempt #(let [[ps gs] (run-cleared ps gid range0-all '(simp_all [clj_model]))] (when (empty? gs) ps)))
+        (refute-by-index ps gid)
+        ;; not on an element of a choice of literals tried as any element: its cases follow if
+        ;; that fails, and are refuted one by one
+        (when-not *any-literal*
+          (or (refute-by-pair ps gid) (refute-at-index ps gid))))))
+
+(defn- refute
+  "Close gid, whose branch cannot answer, from the conditions on its path."
+  [ps gid]
+  (step!)
+  (if-let [[x hf ht] (bool-pair ps gid)]
+    (close ps gid (e/app* (const "CljM.bool_absurd") (:type (goal ps gid)) x (e/fvar hf) (e/fvar ht)))
+    (or (attempt #(first (run ps gid '(omega))))
+        (attempt #(omega-substituted ps gid))
+        (refute-by-facts ps gid)
+        (do (when *trace* (swap! *trace* conj [ps gid]))
+            (fail! "a branch that does not answer, and its conditions do not refute it")))))
 
 (defn- with-hyp
   "ps with gid proved under hypothesis h (a new local `hc`, simplified, then the goal)."
