@@ -89,7 +89,7 @@
     "writ.arities-test" 30, "writ.step-map-test" 30, "writ.domain-test" 30, "writ.rejects-test" 30,
     "writ.witness-draws-test" 30, "writ.ensures-test" 30, "writ.prove-test:0/3" 30,
     "writ.throws-test" 30, "writ.entity-test" 20, "writ.unbounded-draws-test" 20,
-    "writ.measure-test" 20, "writ.readable-paths-test" 20, "writ.reuse-test" 20,
+    "writ.measure-test" 60, "writ.readable-paths-test" 20, "writ.reuse-test" 20,
     "writ.assumption-profile-test" 20, "writ.record-test" 20, "writ.mutual-test" 20,
     "writ.behaviour-test" 20, "writ.behaviour-chain-test" 20, "writ.frame-test" 20,
     "writ.records-test" 20, "writ.contract-replay-test" 20, "writ.values-test" 10,

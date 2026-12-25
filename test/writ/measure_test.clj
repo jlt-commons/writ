@@ -284,3 +284,65 @@
   ;; (inc n) decreases here, but n = 1 calls f with -1, which never stops
   (is (re-find #"does not descend"
                (check-error '(defn f [^Nat n] (if (zero? n) 0 (f (dec (dec n)))))))))
+
+;; --- a conditional measure (writ-6yd.7) ----------------------------------------------
+
+(def ^:private bounce
+  '(defn bounce [^Nat n ^Int i]
+     (cond
+       (< i n) (bounce n (inc i))
+       (> i n) (bounce n (dec i))
+       :else i)))
+
+(defn- with-measure [form d]
+  (let [[h nm & more] form] (apply list h nm {:writ/decreases d} more)))
+
+(deftest a-conditional-measure-reads-as-one-measure
+  (testing "each element an if over the clauses' tests, padded with 0"
+    (is (= '[(if (< i n) (- n i) (- i n))]
+           (m/elements '(cond (< i n) [(- n i)] :else [(- i n)]))))
+    (is (= '[(if (< i n) (- n i) (if (> i n) i n)) (if (< i n) 0 (if (> i n) 1 0))]
+           (m/elements '(cond (< i n) [(- n i)] (> i n) [i 1] :else [n])))))
+  (testing "the solver reads it exactly"
+    (is (= '[:ite [:< i n] [:- n i] [:- i n]] (term '(if (< i n) (- n i) (- i n))))))
+  (testing "a vector is as it was"
+    (is (= '[n i] (m/elements '[n i])))))
+
+(deftest a-conditional-measure-is-checked-as-it-loads
+  (doseq [[d why] [['(cond (< i n) [(- n i)]) #"two clauses at least"]
+                   ['(cond (< i n) [(- n i)] (> i n) [i]) #"last clause is :else"]
+                   ['(cond (< i n) [] :else [i]) #"nonempty vector"]
+                   ['(cond :else [n] :else [i]) #"only a conditional measure's last clause"]
+                   ['(+ n i) #"a vector of measures, \[m \.\.\.\], or a conditional one"]]]
+    (is (re-find why (str (check-error (with-measure bounce d)))) (pr-str d))))
+
+(deftest a-fn-that-terminates-only-by-a-conditional-measure
+  (testing "no one measure of its guards does"
+    (is (re-find #"does not descend|does not decrease" (str (check-error bounce)))))
+  (testing "the distance to n, by side, does"
+    (is (nil? (check-error (with-measure bounce '(cond (< i n) [(- n i)] :else [(- i n)]))))))
+  (testing "a wrong one is refused, naming the clause at each end"
+    (let [msg (check-error (with-measure bounce '(cond (< i n) [(- n i)] :else [i])))]
+      (is (re-find #"does not decrease \(cond" msg) msg)
+      (is (re-find #"counterexample" msg) msg)
+      (is (re-find #"the caller's measure is the clause \(< i n\) \[\(- n i\)\] and the call's :else \[i\]" msg) msg)))
+  (testing "nor may one clause pass to another that is no smaller"
+    (is (re-find #"does not decrease"
+                 (str (check-error (with-measure bounce '(cond (< i n) [(- n i)] (> i n) [(- i n)] :else [(+ n 1)])))))))
+  (testing "in a spec"
+    (let [r (spec/check 'writ.spec-demo.measured-bounce-spec {:seed 42 :trials 100 :parallel false})]
+      (is (:ok r) (:message r))
+      (is (str/includes? (spec/plan 'writ.spec-demo.measured-bounce-spec)
+                         "decreases: (cond (< i n) [(- n i)] :else [(- i n)])")))
+    (let [r (spec/check 'writ.spec-demo.measured-bounce-wrong-spec {:seed 42 :trials 100 :parallel false})]
+      (is (not (:ok r)))
+      (is (re-find #"does not decrease" (get-in r [:static :error] "")) (:message r)))))
+
+(deftest a-conditional-measure-past-the-solver-is-a-law
+  (testing "a clause outside the linear fragment makes f:decreases:N laws over the whole measure"
+    (let [[ob] (binding [check/*decreases-via* #{'bounce}]
+                 (let [obs (atom [])]
+                   (binding [check/*decreases-obligations* obs]
+                     (check-error (with-measure bounce '(cond (< i n) [(- n i)] :else [(- i n)]))))
+                   @obs))]
+      (is (= '[(if (< i n) (- n i) (- i n))] (:measures ob)) (pr-str ob)))))
