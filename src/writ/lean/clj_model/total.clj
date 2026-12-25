@@ -900,20 +900,45 @@
           (list-all? c) (attempt must)
           (and a (not *no-split*) (list-any? c) (no-answer? a)) (attempt must))))
 
+(def ^:private all-truthy-k
+  ;; every?'s continuation of the unordered branch (colls: CljM.every), `fun rs => some (vbool (allTruthy rs))`
+  (e/app* (const "Option.some" [lvl/zero]) V (e/app (const "CljM.V.vbool") (e/app (const "CljM.allTruthy") (e/bvar 0)))))
+
+(defn- every-unordered
+  "gid, `P (Bool.rec a b (ord v)) = true` of an every? over v (colls: CljM.every): a, the
+   unordered branch, `bind (bind (mapC f it) k) g`, b `bind (everyC f it) g`. Where the map
+   answers the two agree (`CljM.ans_cond_everyC`), so a alone is followed, not each branch
+   with all that follows it (writ-c7d.172). P must not hold of none; nil when the shape or P
+   is not so."
+  [ps gid {:keys [P mk]} a b c]
+  (when (and (= "CljM.ord" (head-name c)) (= "Option.bind" (head-name a)) (= "Option.bind" (head-name b)))
+    (let [[_ β m1 g] (args a)
+          [_ β2 m2 g2] (args b)]
+      (when (and (= β β2) (= g g2) (= "CljM.everyC" (head-name m2)) (= "Option.bind" (head-name m1)))
+        (let [[f it] (args m2)
+              [_ _ mm k] (args m1)]
+          (when (and (= mm (e/app* (const "CljM.mapC") f it))
+                     (e/lam? k) (= V (e/lam-type k)) (= all-truthy-k (e/lam-body k))
+                     (= "Bool.false" (fin/closed-value (:env ps) (e/app P (e/app (const "Option.none" [lvl/zero]) β)))))
+            (attempt #(by ps gid "CljM.ans_cond_everyC" [β P f it g c (refl bfalse)] [(mk a)]))))))))
+
 (defn- prove-cond
-  "gid, `P (Bool.rec a b c) = true`. A condition with an `if` of its own inside is split on
-   that one first, so the hypothesis each branch carries is about a condition already decided
-   (one the later steps of the path cannot reach into)."
+  "gid, `P (Bool.rec a b c) = true`. An every?'s order (`every-unordered`) is not split on. A
+   condition with an `if` of its own inside is split on that one first, so the hypothesis each
+   branch carries is about a condition already decided (one the later steps of the path cannot
+   reach into)."
   [ps gid {:keys [ty P mk] :as v} [_ a b c]]
-  (if-let [[side ps' h] (or (proved-true ps gid c a) (decided ps gid c))]
-    (cond (nil? h) (reduce-to ps gid (mk (if (= :t side) b a)))
-          (= :t side) (by ps' gid "CljM.ans_cond_true" [ty P a b c h] [(mk b)])
-          :else (by ps' gid "CljM.ans_cond_false" [ty P a b c h] [(mk a)]))
-    (let [t (e/app* (const "Bool.rec" [one]) (e/lam "_" bool-ty ty :default) a b c)]
-      (or (when-not (or *no-split* (fin/finite? (:env ps) (:lctx (goal ps gid)) c))
-            (when-let [x (find-cond (e/app (const "Bool.not") c))]
-              (by-app-cond ps gid v t x)))
-          (split ps gid "CljM.ans_cond" [ty P a b c] [[(eqb c bfalse) (mk a)] [(eqb c btrue) (mk b)]])))))
+  (or
+   (every-unordered ps gid v a b c)
+   (if-let [[side ps' h] (or (proved-true ps gid c a) (decided ps gid c))]
+     (cond (nil? h) (reduce-to ps gid (mk (if (= :t side) b a)))
+           (= :t side) (by ps' gid "CljM.ans_cond_true" [ty P a b c h] [(mk b)])
+           :else (by ps' gid "CljM.ans_cond_false" [ty P a b c h] [(mk a)]))
+     (let [t (e/app* (const "Bool.rec" [one]) (e/lam "_" bool-ty ty :default) a b c)]
+       (or (when-not (or *no-split* (fin/finite? (:env ps) (:lctx (goal ps gid)) c))
+             (when-let [x (find-cond (e/app (const "Bool.not") c))]
+               (by-app-cond ps gid v t x)))
+           (split ps gid "CljM.ans_cond" [ty P a b c] [[(eqb c bfalse) (mk a)] [(eqb c btrue) (mk b)]]))))))
 
 (defn- prove-ite
   "gid, `P (ite p a b) = true`."

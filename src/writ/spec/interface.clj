@@ -80,11 +80,7 @@
             (every-test (list 'map? v) x (if (and (true? kt) (true? vt)) true (conj-test [kt vt])) v))
       (Tuple &) (conj-test (concat [(list 'vector? v) (list '= (count (rest t)) (list 'count v))]
                                    (map-indexed (fn [i a] (st a (list 'nth v i))) (rest t))))
-      ;; a choice read once: a form v (a record's field, `(get s k)`) is bound to x and each
-      ;; part tests x, so a proof meets the read once and not once per part (writ-c7d.172)
-      Or (if (symbol? v)
-           (let [ts (map #(st % v) (rest t))] (if (some true? ts) true (cons 'or ts)))
-           (let [ts (map #(st % x) (rest t))] (if (some true? ts) true (list 'let [x v] (cons 'or ts)))))
+      Or (let [ts (map #(st % v) (rest t))] (if (some true? ts) true (cons 'or ts)))
       nil)))
 
 (def ^:private max-alias-depth

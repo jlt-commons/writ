@@ -100,6 +100,13 @@
   (let [w (ktc/whnf tc x)]
     (when (e/const? w) (head-name w))))
 
+(defn closed-value
+  "The constructor closed term x (no free variable, no metavariable) reduces to by the
+   kernel's reduction, as a name; nil when x is not closed or reduces to no constructor."
+  [env x]
+  (when-not (or (e/has-fvar-flag x) (e/has-mvar? x))
+    (value (ktc/mk-tc env) x)))
+
 (defn- leaf-proof
   "A proof of closed T, `H1 → … → Hn → t = b`, each Hi `ti = bi`: Eq.refl when t reduces to b,
    else the elimination of the first Hi whose ti reduces to the other Bool; nil when neither."
