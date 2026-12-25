@@ -759,6 +759,26 @@ The manifest covers these parts of an end-to-end code claim:
   the target's private vars the spec's namespace does not resolve itself),
   and runs a private one through its var, `@#'target/f`. The law and what
   the prover and the kernel route read still name the fn itself.
+- **Rewrite rules:** each pattern rule in `writ.prove.rewrite.rules` is applied
+  only once known to hold. `writ.lean.clj-model.rules` (trusted) states it as
+  kernel theorems about the Clojure model: for each kind of seq the left side
+  reads (list, lazy seq, vector), the right side is defined wherever the left
+  side is and equals it up to the representation `=` ignores (`CljMR.norm`,
+  which reads a vector and an ordered seq as a list). The scripts come from
+  `writ.lean.clj-model.rule-proofs`, which is not trusted; the theorem must
+  rest on `propext`, `Quot.sound` and `Classical.choice` alone. It is checked
+  the first time the rule matches in a session, off the clock, under a counted
+  budget. A rule the kernel does not prove is sampled as before (200 tests,
+  seed 42): one a sample refutes is not applied; one the samples bear out is
+  applied and named in the proof's `:tested-rules`, so a proof resting on it
+  says so. Of writ's 112 rules, 64 are kernel theorems. 28 the model cannot
+  state (`apply`, `abs`, a fn as a value: `sequential-fn`, `not-fn`). 20 no
+  script proves yet, listed in `rule-proofs/unproved` (19 the scripts fail on,
+  and `take-elems`, proved but too slow to check each session). Before this
+  change all 112 rested on sampling; now 48 do. `lower`'s `for` desugaring is
+  kernel-checked equal to the kernel route's model of `for`
+  (`test/writ/lean/clj_model_desugar_test.clj`); `doseq` and `dotimes` have no
+  model of the original form to agree with (a body run for effects; `long`).
 - **Proof meaning and replay:** `writ.prove` and its term, translation, rewrite,
   induction-scheme, symbolic-evaluation, SMT, and replay namespaces. The search
   heuristics are untrusted, but the semantics they share with replay are not.
