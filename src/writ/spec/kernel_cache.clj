@@ -288,7 +288,8 @@
           {:keys [entry export unreadable] :as stored} (read-entry dir spec-ns target)
           r (cond unreadable {:refused (str "it does not read: " unreadable)}
                   (and stored (= k (:key entry)))
-                  (replay entry export results certs k (sources-now (:sources entry))))]
+                  (try (replay entry export results certs k (sources-now (:sources entry)))
+                       (catch Throwable ex {:refused (str "it threw: " (ex-message ex))})))]
       (if (and r (not (:refused r)))
         (assoc r :cache {:status :hit})
         (let [out (run)]

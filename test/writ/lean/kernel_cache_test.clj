@@ -137,6 +137,11 @@
             (is (= :refused (get-in r [:kernel-cache :status])))
             (is (= "a source it was read from changed" (get-in r [:kernel-cache :why])))
             (is (= 1 n))))
+        (testing "sources that are not a manifest"
+          (tamper! (assoc entry :sources [1 2]) export)
+          (let [[r n] (again)]
+            (is (= :refused (get-in r [:kernel-cache :status])))
+            (is (= 1 n))))
         (testing "untouched, it is taken again"
           (let [[r n] (runs dir)]
             (is (= {:status :hit} (:kernel-cache r)))
