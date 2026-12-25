@@ -1003,6 +1003,43 @@
       (is (= [:not-checked :script-failed] ((juxt :status :reason) (:kernel (first results))))
           (pr-str (:kernel (first results)))))))
 
+;; ── wallet's graph (writ-3pl.5.1.19) ──────────────────────────────────────────────────
+
+(deftest wallets-graph-lands-a-payment-in-paid
+  (let [r (spec/check 'writ.spec-demo.wallet-spec {:seed 1 :kernel budget})
+        by (into {} (map (juxt :law identity)) (:laws r))]
+    (is (= {:graph 'paying :states 2 :edges 1 :status :ok} (first (:graphs r))))
+    (testing "paying one out of a funded purse leaves a paid one, by the kernel too"
+      (is (= :proved (:status (by 'paying:funded:pay-one))))
+      (is (= :kernel-checked (get-in (by 'paying:funded:pay-one) [:kernel :status]))
+          (pr-str (by 'paying:funded:pay-one))))
+    (is (= :witnessed (:status (by 'paying:funded:pay-one->paid))))))
+
+(deftest a-payment-that-never-empties-the-purse-is-refused
+  (let [r (spec/check 'writ.spec-demo.wallet-overdrawn-spec {:seed 1})
+        l (first (filter #(= 'paying:funded:pay-one (:law %)) (:laws r)))]
+    (is (not (:ok r)))
+    (is (= :failed (:status l)) (pr-str l))
+    (is (re-find #"`pay-one` returns values outside Unemptied: fix it first; laws that fail because of it: .*paying:funded:pay-one" (:message r))
+        (:message r))
+    (is (re-find #"fails for\n  p = 1\n" (:message r)) (:message r))
+    (is (str/includes? (:message r) "returned 0 for arguments [1]") (:message r)))
+  (testing "taken to the kernel anyway, it is not checked"
+    (kl/ensure-session!)
+    (let [prop '(forall [p Int] (=> (<= 1 p 1000) (<= 1 (writ.spec-demo.wallet/pay-one p) 1000)))
+          {:keys [results]} (kl/check-laws 'writ.spec-demo.wallet-overdrawn-spec
+                                           [{:law 'paying:funded:pay-one :status :tested :total true :prop prop}]
+                                           {} budget)]
+      (is (not= :kernel-checked (get-in (first results) [:kernel :status]))
+          (pr-str (:kernel (first results)))))
+    (testing "and its true twin, landing in a purse that may be empty, is"
+      (let [prop '(forall [p Int] (=> (<= 1 p 1000) (<= 0 (writ.spec-demo.wallet/pay-one p) 999)))
+            {:keys [results]} (kl/check-laws 'writ.spec-demo.wallet-spec
+                                             [{:law 'paying:funded:pay-one :status :tested :total true :prop prop}]
+                                             {} budget)]
+        (is (= :kernel-checked (get-in (first results) [:kernel :status]))
+            (pr-str (:kernel (first results))))))))
+
 ;; ── every? over a range of symbolic size (writ-c7d.90) ─────────────────────────────────
 
 (deftest every?-over-a-vectors-indices-is-checked-index-by-index
