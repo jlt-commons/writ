@@ -312,43 +312,37 @@
   [ids]
   (reduce (fn [acc id] (for [m acc, b [true false]] (assoc m id b))) [{}] ids))
 
-(defn- order-verdict
-  "The verdict of pattern p on positions ps, pred a fn of a predicate and
-  a value, finished? when the run ended.  A position that keeps no value
-  takes its predicates every way, so a verdict is given only when they
-  all agree (as LTL3 does for a run cut short)."
-  [p ps pred finished?]
-  (let [sts (reduce (fn [sts pos]
-                      (let [ids (temporal/pred-ids-at p pos)
-                            vs (if (or (empty? ids) (contains? pos :v))
-                                 [(into {} (for [id ids] [id (boolean (pred (nth (:preds p) id) (:v pos)))]))]
-                                 (valuations ids))]
-                        (set (for [st sts, v vs] (temporal/step p st (temporal/truths p pos v))))))
-                    #{(temporal/init p)} ps)
-        vs (set (for [st sts]
-                  (if finished? (if (temporal/end-bad? p st) :violated :holds) (temporal/verdict p st))))]
-    (cond (= #{:violated} vs) :violated
-          (= #{:holds} vs) :holds
-          :else :inconclusive)))
+(defn- order-step
+  "temporal/order-ends' step-set for pattern p, pred a fn of a predicate
+  and a value: a position that keeps no value takes its predicates every
+  way, so a verdict is given only when they all agree (as LTL3 does for
+  a run cut short)."
+  [p pred]
+  (fn [sts pos]
+    (let [ids (temporal/pred-ids-at p pos)
+          vs (if (or (empty? ids) (contains? pos :v))
+               [(into {} (for [id ids] [id (boolean (pred (nth (:preds p) id) (:v pos)))]))]
+               (valuations ids))]
+      (set (for [st sts, v vs] (temporal/step p st (temporal/truths p pos v)))))))
 
 (defn- pattern-verdicts
   "[name form verdict why] of each temporal pattern of e on run trace ps,
-  finished at end or cut short.  Where steps ran at once, each order
-  they may have run in is read (writ.spec.temporal/interleavings): one
+  finished at end or cut short.  Where steps ran at once, every order
+  they may have run in is read (writ.spec.temporal/order-verdicts): one
   that breaks the pattern breaks it."
   [e ps end]
   (let [spec-ns (:writ.spec/ns e)
         pred #(try ((brun/pred-fn spec-ns %1) %2) (catch Throwable _ false))
-        orders (temporal/interleavings (without-nested ps))]
+        trace (without-nested ps)]
     (for [[nm p] (bgraph/pattern-names e)
-          :let [vs (map (fn [o] [o (order-verdict p o pred (some? end))]) orders)
-                bad (first (filter #(= :violated (second %)) vs))
+          :let [vs (temporal/order-verdicts p trace (order-step p pred) (some? end))
+                bad (first (filter #(= :violated (first %)) vs))
                 v (cond bad :violated
-                        (some #(= :inconclusive (second %)) vs) :inconclusive
+                        (some #(= :inconclusive (first %)) vs) :inconclusive
                         :else :holds)]]
       [nm (:form p) v
        (case v
-         :violated (trace/show (trace/order (first bad) {}))
+         :violated (trace/show (trace/order (second bad) {}))
          :inconclusive (if end
                          "the run keeps no values for its predicates, and they decide it"
                          "the run is cut short, and how it would go on decides it")

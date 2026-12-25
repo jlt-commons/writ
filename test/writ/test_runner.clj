@@ -72,7 +72,7 @@
     "writ.ewd840-every-n-test:0/3" 540, "writ.lean.clj-model-split-test" 360,
     "writ.lean.clj-model-sources-test" 370, "writ.ground-check-test" 250,
     "writ.quint-contracts-test" 240, "writ.run-test" 210, "writ.termination-test" 210,
-    "writ.behaviour-data-chain-test" 180, "writ.spec-test:0/2" 170, "writ.quint-ics23-test" 140,
+    "writ.behaviour-data-chain-test" 220, "writ.behaviour-orders-test" 240, "writ.spec-test:0/2" 170, "writ.quint-ics23-test" 140,
     "writ.spec-test:1/2" 160, "writ.lean.clj-model-comprehension-test" 210,
     "writ.quint-cosmos-test" 180, "writ.lean.clj-model-throws-test" 150, "writ.loop-test" 140,
     "writ.compose-test" 140, "writ.starved-test:3/4" 120, "writ.recorded-replay-test" 120,

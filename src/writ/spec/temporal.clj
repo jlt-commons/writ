@@ -639,6 +639,82 @@
           (next fs) (cons 'and fs)
           :else (first fs))))
 
+(def ^:private max-shared
+  "The most (position, monitor) entries a composed law shares between
+  the orders of steps run at once (merged-form, raced-form), past which
+  the law walks instead."
+  4096)
+
+(defn- shared
+  "f, the form of a law's table entry, bound to a fresh name in bindings
+  where it is more than true, false or a name."
+  [bindings fresh f]
+  (if (or (true? f) (false? f) (symbol? f))
+    f
+    (let [b (fresh "o")] (swap! bindings conj b f) b)))
+
+(defn- let-shared
+  "root with the entries bindings names bound around it, in the order
+  they were made (each names only those before it)."
+  [bindings root]
+  (if (seq @bindings) (list 'let @bindings root) root))
+
+(defn- merged-form
+  "Form stepping monitor st of p over every merge of the position
+  sequences seqs ([[pos vform] ..] each) that keeps each one's order,
+  then (after st'), false where one breaks p: the and of what all-merges
+  spells out, each (how far each sequence has got, monitor) made once
+  and named, so the law grows with the positions, not the orders.
+  Throws ::orders past max-shared entries."
+  [p pred-form st seqs after fresh]
+  (let [n (count seqs)
+        bindings (atom [])
+        memo (atom {})]
+    (letfn [(g [idx st]
+              (let [key [idx st]]
+                (if-let [[_ x] (find @memo key)]
+                  x
+                  (let [_ (when (> (count @memo) max-shared) (throw (ex-info "orders" {::orders true})))
+                        nexts (filter #(< (nth idx %) (count (nth seqs %))) (range n))
+                        f (if (empty? nexts)
+                            (after st)
+                            (and-of (for [k nexts
+                                          :let [[pos v] (nth (nth seqs k) (nth idx k))]]
+                                      (proc p pred-form st pos v #(g (update idx k inc) %)))))
+                        x (shared bindings fresh f)]
+                    (swap! memo assoc key x)
+                    x))))]
+      (let-shared bindings (g (vec (repeat n 0)) st)))))
+
+(defn- raced-form
+  "Form stepping monitor st of p over every order of every set of the
+  steps of an `any`, ws, that holds its winner, each entered on v, then
+  (cont winner st'): what orderings spells out, each (steps entered,
+  monitor) made once and named.  Throws ::orders past max-shared
+  entries."
+  [p pred-form st ws v fresh cont]
+  (let [bindings (atom [])
+        memo (atom {})]
+    (letfn [(g [w entered st]
+              (let [key [w entered st]]
+                (if-let [[_ x] (find @memo key)]
+                  x
+                  (let [_ (when (> (count @memo) max-shared) (throw (ex-info "orders" {::orders true})))
+                        f (and-of (concat
+                                    (when (contains? entered w)
+                                      [(if-let [[_ c] (find @memo [:cont w st])]
+                                         c
+                                         (let [c (shared bindings fresh (cont w st))]
+                                           (swap! memo assoc [:cont w st] c)
+                                           c))])
+                                    (for [b ws :when (not (contains? entered b))]
+                                      (proc p pred-form st {:kind :step :step b} v #(g w (conj entered b) %)))))
+                        x (shared bindings fresh f)]
+                    (swap! memo assoc key x)
+                    x))))]
+      (let [root (and-of (for [w ws] (g w #{} st)))]
+        (let-shared bindings root)))))
+
 (defn law-form
   "The body of pattern p's law over in: every path from step entry of
   graph that comes to no step twice and leads to one of steps, as one
@@ -658,7 +734,10 @@
   its steps as the first to finish, the monitor stepped over every order
   of the steps it may have started by then.  This is the run the graph
   allows, whatever order the steps run in, so the law holds of every
-  interleaving.  Throws ::orders where they are more than max-orders."
+  interleaving.  Where the orders are more than max-orders, or `any`
+  races more than 4 steps, they are not spelled out one by one but
+  shared (merged-form, raced-form).  Throws ::orders where even those
+  pass max-shared."
   [p {:keys [graph entry steps hop-of nested? pred-form forks joins combine]}]
   (let [fork? #(and (seq? %) (contains? '#{all any} (first %)))
         es (for [[s edges] graph, [o t] edges, t (if (fork? t) (rest t) [t]) :when (symbol? t)] [s o t])
@@ -739,11 +818,24 @@
                                                           (concat [[{:kind :outcome :step join :outcome jo} jv]]
                                                                   [[(if end? {:kind :end :out t2} {:kind :step :step t2}) jv]])
                                                           (fn [st3] (if end? true ((arrive-k t2 (into seen (concat (map first branches) members [join])) jv) st3)))))
-                                    f (and-of (for [order (all-merges (map first acc))]
-                                                (procs p pred-form st1 order after)))]
+                                    f (try (and-of (for [order (all-merges (map first acc))]
+                                                     (procs p pred-form st1 order after)))
+                                           (catch clojure.lang.ExceptionInfo x
+                                             (if (::orders (ex-data x))
+                                               (merged-form p pred-form st1 (mapv (comp vec first) acc) after fresh)
+                                               (throw x))))]
                                 (if (true? f) true (list 'let [jv jval] f))))))]
                   (go 0 []))))
             (any-form [st1 t v seen]
+              (if (> (count (rest t)) 4)
+                (raced-form p pred-form st1 (vec (rest t)) v fresh
+                            (fn [w st2]
+                              (let [rw (fresh "r")
+                                    f (and-of (for [[ow tw] (sort-by (comp str key) (get graph w))
+                                                    :let [vin (fresh "in")]]
+                                                (edge-form p pred-form st2 [w ow tw] (hop-of w ow) [rw vin]
+                                                           (arrive-k tw (into seen (rest t)) vin))))]
+                                (if (or (true? f) (false? f)) f (list 'let [rw (list w v)] f)))))
               (and-of (for [w (rest t)
                             :let [rw (fresh "r")
                                   f (and-of (for [order (orderings (vec (rest t)) w)]
@@ -754,7 +846,7 @@
                                                                  (edge-form p pred-form st2 [w ow tw] (hop-of w ow) [rw vin]
                                                                             (arrive-k tw (into seen (rest t)) vin))))))))]
                             :when (not (true? f))]
-                        (list 'let [rw (list w v)] f))))]
+                        (list 'let [rw (list w v)] f)))))]
       (proc p pred-form (init p) {:kind :step :step entry} 'in
             #(if (toward entry) (at % entry 'in #{entry}) true)))))
 
@@ -784,8 +876,9 @@
                          (catch clojure.lang.ExceptionInfo x
                            (if (::orders (ex-data x)) ::orders (throw x))))]
               (cond
-                (= ::orders f) {:walk (str "the steps run at once may run in more than " max-orders
-                                           " orders, so it is read on every order they may run in")}
+                (= ::orders f) {:walk (str "the steps run at once have more than " max-shared
+                                           " ways to be part way through their orders, so it is read on every order"
+                                           " they may run in")}
                 (true? f) {:holds "no run that finishes reaches where it could break it"}
                 :else {:prop (list 'forall ['in in-type] f)})))))
 
@@ -829,7 +922,8 @@
 (defn interleavings
   "The position sequences trace (a walk's :trace) stands for: each
   {:par [trace ...]} of steps run at once read in every order its
-  branches may run in, each branch's own order kept; at most max-orders."
+  branches may run in, each branch's own order kept; at most max-orders,
+  so for showing a few: the verdicts read every order (order-ends)."
   [trace]
   (letfn [(orders [items]
             (if-let [x (first items)]
@@ -842,22 +936,106 @@
               [()]))]
     (take max-orders (orders trace))))
 
+;; Reading a run on every order: the orders of a trace with steps at
+;; once are far more than its positions (two branches of 10 positions
+;; each have 184756), so they are not listed.  A node of the trace is
+;; where each of its sequences has got to, [i sub], sub the nodes of the
+;; branches of a {:par ..} at i; a run's monitors after an order depend
+;; only on the node it reaches and the monitors it has there, so each
+;; (node, monitors) is explored once, and every order is read.
+
+(defn- settle
+  "Node [i sub] of trace items moved past any {:par ..} whose branches
+  are all done, entering the branches of one it reaches."
+  [items [i sub]]
+  (loop [i i sub sub]
+    (if (= i (count items))
+      [i nil]
+      (let [x (nth items i)]
+        (if-let [bs (:par x)]
+          (let [sub (or sub (mapv #(settle % [0 nil]) bs))]
+            (if (every? (fn [[k b]] (= (first b) (count (nth bs k)))) (map-indexed vector sub))
+              (recur (inc i) nil)
+              [i sub]))
+          [i nil])))))
+
+(defn- node-moves
+  "[position node'] of each position trace items may take next from node."
+  [items [i sub]]
+  (when (< i (count items))
+    (let [x (nth items i)]
+      (if-let [bs (:par x)]
+        (for [[k b] (map-indexed vector sub)
+              [pos b'] (node-moves (nth bs k) b)]
+          [pos (settle items [i (assoc sub k b')])])
+        [[x (settle items [(inc i) nil])]]))))
+
+(defn order-ends
+  "{monitors order} for each set of monitors some order of trace's
+  positions leaves a run in, from monitors sts, step-set a fn of a set
+  of monitors and a position to the set after it; order, one order of
+  the positions that does.  Every order is read, each (node, monitors)
+  once (settle, node-moves)."
+  [trace sts step-set]
+  (let [start [(settle trace [0 nil]) sts]
+        order-of (fn [parents x] (loop [x x acc ()]
+                                   (if-let [[prev pos] (get parents x)] (recur prev (cons pos acc)) (vec acc))))]
+    (loop [todo [start] parents {start nil} ends {}]
+      (if-let [[node ss :as x] (peek todo)]
+        (let [mv (node-moves trace node)]
+          (if (empty? mv)
+            (recur (pop todo) parents (if (contains? ends ss) ends (assoc ends ss (order-of parents x))))
+            (let [nexts (distinct (for [[pos n'] mv] [[n' (step-set ss pos)] [x pos]]))
+                  fresh (remove #(contains? parents (first %)) nexts)
+                  fresh (vals (into {} (map (juxt first identity) fresh)))]
+              (recur (into (pop todo) (map first fresh)) (into parents fresh) ends))))
+        ends))))
+
+(defn set-verdict
+  "The verdict of pattern p on a run its monitors sts leave it in,
+  finished? when it ended: :violated or :holds where every one agrees,
+  else :inconclusive (a run cut short decides by LTL3, verdict)."
+  [p sts finished?]
+  (let [vs (set (for [st sts] (if finished? (if (end-bad? p st) :violated :holds) (verdict p st))))]
+    (cond (= #{:violated} vs) :violated
+          (= #{:holds} vs) :holds
+          :else :inconclusive)))
+
+(defn- valued-step
+  "step-set of pattern p for positions that keep their values, pred a fn
+  of a predicate and a value."
+  [p pred]
+  (fn [sts pos]
+    (let [vals (into {} (for [id (pred-ids-at p pos)]
+                          [id (boolean (pred (nth (:preds p) id) (:v pos)))]))]
+      (set (for [st sts] (step p st (truths p pos vals)))))))
+
+(defn order-verdicts
+  "[[verdict order] ..] of pattern p over every order of trace's
+  positions (order-ends), one per set of monitors an order leaves a run
+  in, step-set as order-ends takes, finished? when the run ended."
+  [p trace step-set finished?]
+  (for [[sts order] (order-ends trace #{(init p)} step-set)]
+    [(set-verdict p sts finished?) order]))
+
 (defn breaking-order
-  "The first order of walk w's positions (interleavings) that breaks
-  pattern p, pred a fn of a predicate and a value, or nil."
+  "An order of walk w's positions that breaks pattern p, pred a fn of a
+  predicate and a value, or nil: every order is read (order-ends)."
   [p w pred]
   (when (:trace w)
-    (first (filter #(= :violated (run-verdict p % pred (some? (:end w)))) (interleavings (:trace w))))))
+    (some (fn [[v o]] (when (= :violated v) o))
+          (order-verdicts p (:trace w) (valued-step p pred) (some? (:end w))))))
 
 (defn walk-verdict
   "The verdict of pattern p on walk w of a behaviour graph, pred a fn of
   a predicate and a value: decided if the run finished, else only where
   every continuation agrees.  Where steps ran at once, on every order
-  they may run in (interleavings): :violated if one breaks it, else
+  they may run in (order-ends): :violated if one breaks it, else
   :inconclusive if one is, else :holds."
   [p w pred]
-  (let [orders (if (:trace w) (interleavings (:trace w)) [(run-positions w)])
-        vs (set (map #(run-verdict p % pred (some? (:end w))) orders))]
+  (let [vs (if (:trace w)
+             (set (map first (order-verdicts p (:trace w) (valued-step p pred) (some? (:end w)))))
+             #{(run-verdict p (run-positions w) pred (some? (:end w)))})]
     (cond (contains? vs :violated) :violated
           (contains? vs :inconclusive) :inconclusive
           :else :holds)))

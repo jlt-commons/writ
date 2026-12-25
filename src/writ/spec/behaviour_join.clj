@@ -88,8 +88,9 @@
   ..]}} :why reason} of e's edges to (all ..): each branch's paths of
   hops to the step of the join it reaches (branch-paths), and why a
   pattern law cannot be composed over them, or nil: a branch with more
-  than max-paths paths, one that loops, or an `any` of more than 4
-  steps.  hop as for branch-paths."
+  than max-paths paths, or one that loops.  (An `any` of any size
+  composes: writ.spec.temporal/law-form shares its orders.)  hop as for
+  branch-paths."
   [e hop max-paths]
   (let [es (for [[s edges] (:behaviour-graph e), [o t] edges, t (bgraph/targets t)] [s o t])
         forks (into {} (for [j (keys (:behaviour-joins e))
@@ -106,10 +107,7 @@
     {:forks forks
      :why (cond (some (fn [[_ {:keys [paths]}]] (some #(> (count %) max-paths) paths)) forks)
                 (str "a branch has more than " max-paths " paths")
-                (some #(find-cycle inner %) on-branch) "a branch loops"
-                (some (fn [[_ t]] (and (bgraph/fork? t) (= 'any (first t)) (> (count (rest t)) 4)))
-                      (mapcat second (:behaviour-graph e)))
-                "an `any` races more than 4 steps")}))
+                (some #(find-cycle inner %) on-branch) "a branch loops")}))
 
 (defn join-hops
   "The hops through join j that give outcome o, hop the hop of a step's outcome: one per
