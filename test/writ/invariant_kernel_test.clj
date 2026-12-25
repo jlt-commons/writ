@@ -33,7 +33,7 @@
                                   (update (check-laws ns (mapv #(cond-> % (= :failed (:status %)) (assoc :status :tested)) rs)
                                                       tenv opts)
                                           :results #(mapv (fn [r0 r] (assoc r :status (:status r0))) rs %)))]
-      (spec/check s {:seed 42 :adequacy false :kernel {}}))))
+      (spec/check s {:seed 42 :adequacy false :cache false :kernel {}}))))
 
 (deftest the-kernel-refuses-what-the-trials-refute
   (testing "never-three alone is not inductive: tick:more is not kernel-checked"
