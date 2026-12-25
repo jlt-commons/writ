@@ -719,12 +719,32 @@ proved where writ's prover can, else tested (`ticket_fee.clj`: `sell`
 proves it, `overcharge` and `plain` fail it). An edge with no `passes`
 still passes its value on as it is. `ensures` and `changes` stay about
 the step's own value; an `:out` law is about what the edge passes on.
-`passes` names a fn step's outcome whose edge goes to a step or an
-`:out` outcome, not a join (a join's steps hand it their values as they
-are). Where a step routes the edge in its own code, calling the next
-step or ending the run, it passes on what its code hands on, so a
-`passes` there is a static error. The plan shows it on the edge,
-`:held -> pay, passing on (assoc v :fee 5), v its value`.
+`passes` names a fn step's outcome whose edge goes to a step, an `:out`
+outcome or a join. On an edge into a join it says what that step hands
+the join, so the join passes on `(f v)` for it, in the vector of its
+steps' values or as the value of the step whose outcome it gives:
+
+```clojure
+(graph
+  start                          {:ok (all fetch-user fetch-orders), :bad :failed}
+  (join fetch-user fetch-orders) {:ok render, :error :failed}
+  render                         {:ok :done})
+
+;; the join is handed the count of the orders, not the orders
+(passes fetch-orders {:ok (fn [os] (count os))})
+```
+
+The driver then hands the join's next step `[uv (count ov)]`, and
+`g:fetch-orders:ok#passes` holds it to that on every path
+(`order_count.clj`: `run` proves it, `run-raw` and `run-off` fail it).
+A join with its combination passes on, for each step, what its edge for
+the outcome it gave passes (`order_count_partial_spec.clj` gives
+fetch-orders' `:ok` and `:error` each a fn). Where a step routes the
+edge in its own code, calling the next step or ending the run, or
+starts a join's steps and hands their values on itself, it passes on
+what its code hands on, so a `passes` there is a static error. The plan
+shows it on the edge, `:held -> pay, passing on (assoc v :fee 5), v its
+value`.
 
 **What a step reads.** Every key a step reads of its input, `(:k in)`,
 `(get in :k)`, `(get-in in [:k ...])` or through destructuring, must be
@@ -1005,9 +1025,17 @@ branches' positions that keeps each branch's order, then the join's
 outcome; for `any`, each step as the first to finish, over every order
 of the steps it may have started by then. The law names the steps and
 the predicates only, so writ may prove it and the kernel can check it.
-Where that is more than 512 orders, a branch loops, or an `any` races
-more than 4 steps, the law walks runs instead (tested only), each read
-over every merge of its branches. A failure shows one breaking order.
+Past 512 merges, or for an `any` of more than 4 steps, the law does not
+spell the orders out one by one: it names the monitor at each point the
+branches may have got to and shares it between the orders that get
+there, so it grows with the branches' positions, not their orders, and
+may still be proved (`fan_out_spec.clj`, three branches of two steps,
+34650 orders; `race5_spec.clj`, a race of five). Where a branch loops,
+has more paths than the composer takes, or the shared points pass 4096,
+the law walks runs instead (tested only). A walked or recorded run is
+read on every order of its branches, explored by where each branch has
+got to rather than listed, so no order is left unread. A failure shows
+one breaking order.
 `plan` and `mermaid` show forks, races and joins.
 
 ### State the steps share

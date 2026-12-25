@@ -762,8 +762,8 @@
     v))
 
 (defn- passes-errors
-  "A `passes` of no fn step's outcome, given twice, or on an edge to a
-  join, whose steps hand it their values as they are."
+  "A `passes` of no fn step's outcome, or given twice.  On an edge into
+  a join it says what that step hands the join."
   [e]
   (let [graph (into {} (:behaviour-graph e))
         sts (map first (:behaviour-passes e))]
@@ -777,12 +777,9 @@
                   (nil? edges) [(str where ": the graph has no step `" st "`")]
                   (join-step? st) [(str where ": `" st "` is a join, which passes on what its combination says")]
                   (nested? st) [(str where ": `" st "` is a spec, so what it passes on is its :out's; say it in it")]
-                  :else (for [o (sort (keys fs))]
-                          (cond (not (contains? edges o))
-                                (str where " gives " o ", which is not an outcome of the step in the graph")
-                                (join-step? (get edges o))
-                                (str where ": " st "'s " o " goes to the join " (join-shown e (get edges o))
-                                     ", which is given each step's value as it is"))))
+                  :else (for [o (sort (keys fs))
+                              :when (not (contains? edges o))]
+                          (str where " gives " o ", which is not an outcome of the step in the graph")))
             :when err]
         err))))
 
