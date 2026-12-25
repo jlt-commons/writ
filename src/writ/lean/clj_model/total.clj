@@ -145,17 +145,22 @@
 (defn- no-fact-goal?
   "Does omega read no fact from goal ty: an equation of an inductive type other than Nat and
    Int (a Bool, a value, a literal of a law's enum), not the `Nat.ble`/`Nat.blt` equation its
-   frontend bridges to an order? omega on such a goal is its `decide` and `assumption` fast
+   frontend bridges to an order, or `Int.le`/`Int.lt` (or its negation) as such? omega on such a goal is its `decide` and `assumption` fast
    paths, else the search on the hypotheses alone, which is omega on False in that context
    (writ.lean.tactic.omega.frontend: negate-goal adds nothing for the carrier, and the
    by_contra hypothesis it introduces splits into nothing and False)."
   [env ty]
-  (when (= "Eq" (head-name ty))
-    (let [[α l] (args ty)]
-      (and (e/const? α)
-           (not (#{"Nat" "Int"} (head-name α)))
-           (= :induct (:kind (env/lookup env (e/const-name α))))
-           (not (#{"Nat.ble" "Nat.blt"} (head-name l)))))))
+  (case (head-name ty)
+    "Eq" (let [[α l] (args ty)]
+           (and (e/const? α)
+                (not (#{"Nat" "Int"} (head-name α)))
+                (= :induct (:kind (env/lookup env (e/const-name α))))
+                (not (#{"Nat.ble" "Nat.blt"} (head-name l)))))
+    ;; Int's order unfolded past `≤` (what `decide` of a comparison holds): its frontend reads
+    ;; `LE.le`/`LT.lt`, and these reduce to `Int.NonNeg`, no fact either way
+    ("Int.le" "Int.lt") (= 2 (count (args ty)))
+    "Not" (let [[p] (args ty)] (and (#{"Int.le" "Int.lt"} (head-name p)) (= 2 (count (args p)))))
+    false))
 
 (defn- context-key
   "[type lctx] of gid, or nil when a metavariable not yet assigned is in either."

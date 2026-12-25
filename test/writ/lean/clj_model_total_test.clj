@@ -207,7 +207,11 @@
     (is (no-fact? env (tt/eqb tt/bfalse tt/btrue)))
     (is (not (no-fact? env (tt/eqb ble tt/btrue))) "Nat.ble is bridged to an order")
     (is (not (no-fact? env nat-eq)))
-    (is (not (no-fact? env p)))))
+    (is (not (no-fact? env p)))
+    (let [int-le (e/app* (tt/const "Int.le") (e/fvar 1) (e/fvar 2))]
+      (is (no-fact? env int-le) "Int.le as such: omega reads LE.le")
+      (is (no-fact? env (e/app (tt/const "Not") int-le)))
+      (is (not (no-fact? env (e/app (tt/const "Not") p)))))))
 
 (deftest subst_vars-is-tried-only-where-it-can-substitute
   (let [var-equation? #'writ.lean.clj-model.total/var-equation?
