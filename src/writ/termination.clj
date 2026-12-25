@@ -213,7 +213,8 @@
                                               (symbol (str/replace (name b) #"__\d+$" "")))]
                             :when (not (contains? (set params) source))]
                         [source (form (resolve-aliases init binds))]))
-        measures (mapv #(substitute % (vec (keys aliases)) (vec (vals aliases))) measures)
+        ;; a conditional measure, element by element (measure/elements)
+        measures (mapv #(substitute % (vec (keys aliases)) (vec (vals aliases))) (measure/elements measures))
         args (mapv #(resolve-aliases % binds) args)
         ;; a test on a loop binding the law cannot quantify is left out:
         ;; it only weakens what the law assumes
