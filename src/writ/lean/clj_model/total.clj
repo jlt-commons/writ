@@ -523,6 +523,43 @@
                 :when (and (not b) b2 (= n n2) (or (not newest?) (= nid h1) (= nid h2)))]
             [f t]))))
 
+(defn- zero-index?
+  "Is Nat local k one the context says is 0 (`0 = ↑k`, `k = 0`)? Stated at k, an every? says
+   what it says at 0, which `refute-at-index` tries first (writ-c7d.156: fair:initiate-probe
+   failed each such k after 0, ~70k heartbeats a time, at the token's node with tpos = 0)."
+  [lctx k]
+  (and (e/fvar? k)
+       (let [k? (fn [x] (or (= x k) (and (= "Nat.cast" (head-name x)) (= k (last (args x))))))
+             z? (fn [x] (or (= 0 (int-lit x)) (= 0 (nat-val x))))]
+         (some (fn [[_ d]]
+                 (when (and (= :local (:tag d)) (= "Eq" (head-name (:type d))))
+                   (let [[_ a b] (args (:type d))]
+                     (or (and (z? a) (k? b)) (and (k? a) (z? b))))))
+               lctx))))
+
+(defn- reads-witness?
+  "Does a hypothesis besides `hq` (the every? at the index, reduced) read an element `hq`
+   reads? When none does, what hq says of that element contradicts nothing on the path, and
+   the cases `case-out` takes on it only fail (writ-c7d.156). A context without `hq`, or an
+   hq that reads no element, is not judged."
+  [lctx]
+  (let [locals (filter (fn [[_ d]] (= :local (:tag d))) lctx)
+        [hq others] ((juxt filter remove) (fn [[_ d]] (= "hq" (str (:name d)))) locals)
+        os (some-> (first hq) val :type closed-idx)]
+    (or (empty? hq) (empty? os)
+        (boolean (some (fn [[_ d]] (some os (closed-idx (:type d)))) others)))))
+
+(defn- cased-at?
+  "Is there a hypothesis `CljM.idx l k = _`, a case taken on the element at index k?"
+  [lctx k]
+  (let [k0 (nat-val k)]
+    (some (fn [[_ d]]
+            (when (and (= :local (:tag d)) (= "Eq" (head-name (:type d))))
+              (let [o (second (args (:type d)))]
+                (when (and (= "CljM.idx" (head-name o)) (= 3 (count (args o))))
+                  (let [i (last (args o))] (or (= i k) (and k0 (= k0 (nat-val i)))))))))
+          lctx)))
+
 (defn- refute-at-index
   "Close gid from every? true of (range n) stated at an index k the path names (0, or a Nat
    parameter), when k < n follows (`CljM.all_range0_at`): every? of the colours at the token's
@@ -533,8 +570,12 @@
         alls (keep (fn [[id d]] (when (= :local (:tag d)) (when-let [[n q b] (range0-all (:type d))] (when b [id n q]))))
                    lctx)
         nat (const "Nat")
-        ks (cons (e/app* (const "OfNat.ofNat" [lvl/zero]) nat (e/lit-nat 0) (e/app (const "instOfNatNat") (e/lit-nat 0)))
-                 (keep (fn [[id d]] (when (and (= :local (:tag d)) (= nat (:type d))) (e/fvar id))) lctx))]
+        ;; an index whose element a case on the path took first: the walk's element, where the
+        ;; every? and that case's value meet (writ-c7d.156: fair:initiate-probe failed at 0 and
+        ;; at the token's node before each success there)
+        ks (sort-by #(if (cased-at? lctx %) 0 1)
+                    (cons (e/app* (const "OfNat.ofNat" [lvl/zero]) nat (e/lit-nat 0) (e/app (const "instOfNatNat") (e/lit-nat 0)))
+                          (keep (fn [[id d]] (when (and (= :local (:tag d)) (= nat (:type d))) (e/fvar id))) lctx)))]
     (some (fn [[[h n q] k]]
             (attempt
              #(let [[ps lt] (new-goal ps gid (nat-lt k n))
@@ -546,10 +587,10 @@
                     ps (reduce (fn [ps id] (if (get (:lctx (tp/current-goal ps)) id) (basic/clear ps id) ps))
                                ps (map first (reverse alls)))
                     ps (or (attempt (fn [] (first (run ps (first (:goals ps)) '(simp [clj_model CljM.head_idx] at *))))) ps)]
-                (if (empty? (:goals ps))
-                  ps
-                  (spent 'refute-at-index (fn [] (cases-of ps)))))))
-          (for [a alls, k ks] [a k]))))
+                (cond (empty? (:goals ps)) ps
+                      (not (reads-witness? (:lctx (tp/current-goal ps)))) (fail! "the path reads no element at the index")
+                      :else (spent 'refute-at-index (fn [] (cases-of ps)))))))
+          (for [a alls, k ks :when (not (zero-index? lctx k))] [a k]))))
 
 (defn- run-cleared
   "run of tac on gid with the hypotheses whose type satisfies drop? cleared first."
