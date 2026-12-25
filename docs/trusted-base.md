@@ -1249,6 +1249,18 @@ The manifest covers these parts of an end-to-end code claim:
   for that reason. Verification no longer works without the project: a bundle
   whose spec is not on the classpath is refused, not replayed.
 
+A conditional termination measure (writ-6yd.7). `measure` reads `:decreases
+(cond test [m ...] ... :else [m ...])` as one measure of the arguments:
+`elements` pads the clauses with 0 and makes each element an `if` over the
+tests, and `term*` reads an `if` as the solver's `[:ite p t u]`, which the
+certifying solver decides and its certificate covers, so the decrease proved
+at each call is the same lexicographic obligation as for a vector, over the
+measure each end's arguments select. `shape-error` refuses any other form,
+from `spec`'s `ann` and from `validate!`; `termination` makes its proof-required
+laws over the same elements. A failure's message names the clause at each end,
+read in the solver's model; that is reporting, not evidence. No existing
+measure contained an `if`, so no claim changes; the three files' hashes moved.
+
 ## Kernel-checked laws
 
 `(writ.spec/check spec-ns {:kernel true})` takes each law writ proved or

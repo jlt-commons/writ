@@ -206,3 +206,33 @@ a substitute for the deterministic tests above.
   not a warning.
 - Structural recursion remains the concise default; explicit measures are
   opt-in for code that needs them.
+
+## As built: conditional measures (writ-6yd.7)
+
+`ann`'s `:decreases` also takes a conditional measure, `(cond test [m ...]
+... :else [m ...])`: the vector of the first clause whose test holds of the
+arguments, the last clause `:else`, so it gives a measure whatever they are
+(writ.measure/shape-error refuses any other shape as the ann loads, and
+validate! again where a defn carries it). It differs from `:requires`: a
+test says which measure applies, not which arguments are allowed, and an
+argument outside every test but `:else` takes the `:else` measure.
+
+Soundness is unchanged in kind: a conditional measure is one function of
+the arguments, so it is a well-founded measure as a vector is.
+writ.measure/elements pads the clauses with 0 to one length and makes
+each element an `if` over the tests; measure.clj reads an `if` term as the
+solver's `[:ite p t u]`, which the solver decides exactly and its
+certificate covers. Each self-call is held, as before, to the measure at
+the call's arguments being lexicographically below the measure at the
+caller's, under the path and `:requires`: the clause at each end is the
+one its arguments select, so a call that passes from one clause to
+another is held to both. A failure names the clause at the caller and at
+the call in the counterexample (clause-at reads the tests in the solver's
+model). A measure outside the linear fragment becomes `f:decreases:N`
+laws over the elements (termination/defer! normalizes it the same way).
+`loop-spec`'s `:decreases` stays a vector.
+
+`writ.spec-demo.measured-bounce` walks `i` to `n` from either side; no one
+linear measure decreases at both calls, and `(cond (< i n) [(- n i)] :else
+[(- i n)])` does. With `:else [i]` (measured-bounce-wrong-spec) the call
+that climbs to `n` is refused, counterexample `{n 1, i 0}`.
