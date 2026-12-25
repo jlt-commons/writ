@@ -2,7 +2,12 @@
   "An effect shell run against fakes: a `fake` replaces an effect fn while
   the check runs a shell, every call of it is logged, a `shell-law` states
   what the run returned and called, and a `faults` form makes each named
-  fn fail in turn and holds the shell to the answer it must give."
+  fn fail in turn and holds the shell to the answer it must give.  A
+  `store` is an atom of the spec's a fake saves to; a shell law sets it,
+  and the shell's own atoms, with writ.spec.vars/with-vars, and taken to
+  the kernel it is checked over the shell's source with each faked fn read
+  as its fake (writ.lean.clj-model.state/*fakes*), the store passed as
+  state: what it says of the saved state is then proved, not only run."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [writ.spec.effects :refer [default-forms-of effects-of]]
@@ -117,7 +122,8 @@
                :when (not (true? ok))]
            (str "shell law `" name "` fails for " (show-bound binders args)
                 (when (instance? Throwable ok) (str ": it threw " (or (ex-message ok) (str ok))))
-                "; calls: " (show-calls (:calls (peek @runs)))))))
+                ;; the calls of its last run, when it ran the shell with `run`
+                (when-let [r (peek @runs)] (str "; calls: " (show-calls (:calls r))))))))
 
 (defn- fault-failure
   "How the shell, with faked fn fq failing, does not answer with tag."
@@ -140,20 +146,97 @@
   (cond-> {:name nm :status (if (seq errors) :failed :ok)}
     (seq errors) (assoc :errors (vec errors))))
 
+;; ── Stores ──────────────────────────────────────────────────────────────────────────────
+
+(defn- resolved [sns x]
+  (when (symbol? x) (try (ns-resolve sns x) (catch Throwable _ nil))))
+
+(defn- with-vars-forms
+  "The (writ.spec.vars/with-vars [v x ...] ...) forms of body, read in sns."
+  [sns body]
+  (filter #(and (seq? %) (= "writ.spec.vars/with-vars" (some-> (resolved sns (first %)) symbol str)))
+          (tree-seq coll? seq body)))
+
+(defn- store-errors
+  "Why a shell law or fault, `what`, over binders and body, uses one of
+  the spec's stores wrongly: it reads one that no with-vars of it sets,
+  whose value is then whatever a run before it left; or it sets one to a
+  binder of another type than the store's shape."
+  [what sns stores binders body]
+  (let [by-var (into {} (for [{:keys [name shape]} stores
+                              :let [v (resolved sns name)] :when v]
+                          [v [name shape]]))
+        ty (into {} (map vec (binder-pairs binders)))
+        sets (for [[_ bv] (with-vars-forms sns body)
+                   :when (vector? bv)
+                   [x init] (partition 2 bv)
+                   :let [v (resolved sns x)] :when (by-var v)]
+               [v init])
+        set? (set (map first sets))]
+    (concat
+      (for [[v [nm]] (sort-by (comp str key) by-var)
+            :when (and (not (set? v))
+                       (some #(= v (resolved sns %)) (filter symbol? (tree-seq coll? seq body))))]
+        (str what " reads store `" nm "` without setting it: set it with with-vars, or a run sees"
+             " what the one before it left"))
+      (for [[v init] sets
+            :let [[nm shape] (by-var v)]
+            :when (and (contains? ty init) (not= shape (get ty init)))]
+        (str what " sets store `" nm "`, of shape " (pr-str shape) ", to `" init "`, a "
+             (pr-str (get ty init)))))))
+
+;; ── The kernel ─────────────────────────────────────────────────────────────────────────
+
+(defn- fake-sources
+  "{var {:form (fn name [...] ...) :ns}}: each fake given as a fn form, as the kernel route
+  reads the fn it replaces (writ.lean.clj-model.state/*fakes*), named for that fn."
+  [e sns]
+  (into {} (for [[q _ form] (:fakes e)
+                 :when (and (seq? form) (contains? '#{fn clojure.core/fn} (first form)))
+                 :let [v (resolve q)]
+                 :when (var? v)]
+             [v {:form (if (symbol? (second form)) form (list* 'fn (symbol (name q)) (rest form)))
+                 :ns sns}])))
+
+(defn- kernel-results
+  "{law-name kernel-entry} for each shell law of `laws` (each that ran clean), taken to
+  writ's kernel over the shell's sources with each faked fn read as its fake: a law that
+  sets the spec's stores and the shell's atoms with with-vars is checked with them passed as
+  state (writ.lean.clj-model.state).  {} unless opts ask for the kernel."
+  [{:keys [e opts tenv]} sns laws]
+  (if-let [k (and (seq laws) (:kernel opts))]
+    (let [fakes (fake-sources e sns)
+          check (requiring-resolve 'writ.lean.clj-model.laws/check-laws)
+          {:keys [results]} (with-bindings {(requiring-resolve 'writ.lean.clj-model.state/*fakes*) fakes}
+                              (check sns
+                                     (vec (for [{:keys [name binders body]} laws]
+                                            {:law name :status :tested :prop (list 'forall binders body)}))
+                                     tenv (if (map? k) k {})))]
+      (into {} (map (juxt :law :kernel)) results))
+    {}))
+
 (defn check-shell
-  "Each shell law and fault of the spec, run against its fakes."
+  "Each shell law and fault of the spec, run against its fakes; each
+  shell law that holds on every run, when opts ask for the kernel, taken
+  to it too (:kernel)."
   [{:keys [e] :as st}]
   (let [sns (the-ns (:writ.spec/ns e))
-        fakes (into {} (:fakes e))
-        stop (set (keys fakes))]
+        fakes (into {} (map (juxt first second)) (:fakes e))
+        stop (set (keys fakes))
+        stores (:stores e)
+        laws (vec (for [{:keys [name body binders] :as sl} (:shell-laws e)
+                        :let [what (str "shell law `" name "`")]]
+                    [sl (result-of name (if-let [err (or (reach-error what sns body stop)
+                                                         (first (store-errors what sns stores binders body)))]
+                                          [err]
+                                          (keep identity [(with-fakes fakes #(law-failure st sl))])))]))
+        kernel (kernel-results st (ns-name sns) (keep (fn [[sl r]] (when (= :ok (:status r)) sl)) laws))]
     (vec (concat
-           (for [{:keys [name body] :as sl} (:shell-laws e)]
-             (result-of name (if-let [err (reach-error (str "shell law `" name "`") sns body stop)]
-                               [err]
-                               (keep identity [(with-fakes fakes #(law-failure st sl))]))))
-           (for [{:keys [name body faults] :as fl} (:faults e)]
-             (result-of name (if-let [err (reach-error (str "fault `" name "`") sns body
-                                                       (into stop (keys faults)))]
+           (for [[_ r] laws] (cond-> r (kernel (:name r)) (assoc :kernel (kernel (:name r)))))
+           (for [{:keys [name body binders faults] :as fl} (:faults e)]
+             (result-of name (if-let [err (or (reach-error (str "fault `" name "`") sns body
+                                                           (into stop (keys faults)))
+                                              (first (store-errors (str "fault `" name "`") sns stores binders body)))]
                                [err]
                                (vec (keep (fn [[fq tag]]
                                             (with-fakes (assoc fakes fq (failing fq))

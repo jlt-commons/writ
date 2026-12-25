@@ -430,6 +430,16 @@
   [{:keys [shell]}]
   (apply str (for [{:keys [errors]} shell, e errors] (str "\n\n" e))))
 
+(defn- report-shell-kernel
+  "What the kernel made of each shell law taken to it (writ.spec.fakes)."
+  [{:keys [shell]}]
+  (apply str (for [{:keys [name kernel]} shell :when kernel]
+               (if (= :kernel-checked (:status kernel))
+                 (str "\n  shell law `" name "` checked by writ's kernel for every input, each faked fn"
+                      " read as its fake")
+                 (str "\n  shell law `" name "` not checked by writ's kernel (" (clojure.core/name (:reason kernel))
+                      "): " (:detail kernel))))))
+
 (defn- report-recorded
   "Each recorded call or run the spec does not account for, and the step
   laws a recorded run kept no values to check."
@@ -725,6 +735,7 @@
        (report-reuse report)
        (report-proof-count report)
        (report-kernel report)
+       (report-shell-kernel report)
        (report-profiles report)
        (report-law-notes report)
        (report-open-outcomes report)

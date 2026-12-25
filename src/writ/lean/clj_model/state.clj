@@ -50,6 +50,10 @@
      as a value or of several arities or a variadic one, `recur` in code that changes the
      state, and a `with-vars` inside another.
 
+   A fn a spec's `fake` replaces is read from the fake's source (`*fakes*`), as the shell laws
+   run it: a fake that saves to a store, an atom of the spec's, makes the shell fns that call it
+   touch the store, so a shell law's with-vars of the store says what the shell saved.
+
    A fn touches the state when its source names a declared var or a fn that touches it; the
    test reads every symbol of the source, so it may take a fn to touch that does not (it is
    then modelled with the state passed through unchanged), never the other way.
@@ -77,6 +81,17 @@
   (when (and (var? v) (= "clojure.core" (str (ns-name (:ns (meta v)))))) (:name (meta v))))
 
 ;; ── The declared vars ───────────────────────────────────────────────────────────────────
+
+(def ^:dynamic *fakes*
+  "{var {:form (fn …) :ns ns-sym}}: the effect fns a spec's `fake`s replace while its shell
+   laws run (writ.spec.fakes), each read from its fake's source in place of its own, here and
+   in the models `source-override` gives, as the shell laws run them.  nil outside them."
+  nil)
+
+(defn- source-of
+  "The source of fn var v: its fake's, when a fake replaces it, else what find-source gives."
+  [find-source v]
+  (or (get *fakes* v) (find-source v)))
 
 (defn kind-of
   "The kind of reference var v holds: :atom, :ref, :volatile, :agent, or nil."
@@ -165,7 +180,7 @@
                   (let [todo (pop todo)]
                     (if (or (contains? g v) (not (modelled-var? v)) (contains? vars v))
                       (recur todo g)
-                      (let [src (find-source v)
+                      (let [src (source-of find-source v)
                             ws (if src (source-vars src) #{})]
                         (recur (into todo (remove #(contains? g %) ws)) (assoc g v ws)))))
                   g))]
@@ -373,7 +388,7 @@
   [ctx ctx' vars agents body-log form]
   (when (seq agents)
     (let [fs (or (:find-source ctx) (refuse! "an agent, with no sources to read its steps by" form))
-          logs (memoize (fn [v] (:log (state-source v (fs v) vars (:touches ctx')))))]
+          logs (memoize (fn [v] (:log (state-source v (source-of fs v) vars (:touches ctx')))))]
       (doseq [k agents]
         (when-let [why (law-agent-problem body-log k logs)]
           (refuse! (str "agent `" (name k) "`: " why) form))))))
@@ -664,7 +679,11 @@
    under declared vars `vars`, its plain source from find-source; other fns are nil (their
    own source). `variant` names it in the model records."
   [vars touches find-source]
-  {:variant (str "state-" (mod (hash [(sort (map str (keys vars))) (sort (map str touches))]) 1000000007))
-   :source (fn [v] (when (contains? touches v)
-                     (when-let [src (find-source v)]
-                       (dissoc (state-source v src vars touches) :log))))})
+  {:variant (str "state-" (mod (hash [(sort (map str (keys vars))) (sort (map str touches))
+                                      (sort (map (fn [[v src]] (str v " " (pr-str (:form src)))) *fakes*))])
+                                1000000007))
+   :source (fn [v] (if (contains? touches v)
+                     (when-let [src (source-of find-source v)]
+                       (dissoc (state-source v src vars touches) :log))
+                     ;; a faked fn that leaves the state alone is its fake, as the shell runs it
+                     (get *fakes* v)))})
