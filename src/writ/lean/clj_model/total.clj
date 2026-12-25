@@ -39,7 +39,7 @@
             [writ.lean.config :as config]
             [writ.lean.clj-model.finite :as fin]
             [writ.lean.clj-model.total-lemmas :as tl]
-            [writ.lean.clj-model.total-terms :refer [const one bool-ty btrue bfalse V vnil head-name args eqb refl option beta int-lit nat nat-lit nat-val fuel-bound sizes-in fuel-stepped? own-fuel? proj-reduce eqF-steps toNat-ofNat uncomp heads-of head-clash? mentions-term? every-value? every-answers? list-all? list-any? no-answer? no-fact-goal? nat-lt nat-le nat-add len]]
+            [writ.lean.clj-model.total-terms :refer [const one bool-ty btrue bfalse V vnil head-name args eqb refl option beta int-lit nat nat-lit nat-val fuel-bound sizes-in fuel-stepped? own-fuel? proj-reduce eqF-steps toNat-ofNat uncomp heads-of head-clash? mentions-term? every-value? every-answers? list-all? list-any? closed-idx open-conds no-answer? no-fact-goal? nat-lt nat-le nat-add len]]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
@@ -283,15 +283,6 @@
     (let [[ps' [g & more]] (run ps gid '(subst_vars))]
       (when (and g (empty? more)) (first (run ps' g '(omega)))))))
 
-(defn- closed-idx
-  "The distinct closed `CljM.idx α l k` in x, outside any binder."
-  [x]
-  (letfn [(go [x acc]
-            (cond (and (= "CljM.idx" (head-name x)) (= 3 (count (args x))) (not (e/has-loose-bvars? x))) (conj acc x)
-                  (e/app? x) (go (e/app-arg x) (go (e/app-fn x) acc))
-                  :else acc))]
-    (go x #{})))
-
 (defn- index-fact
   "For h : `List.any l p = false` or `List.all l p = true` and an index k: [type proof] of
    `Option.all q (CljM.idx l k) = true`, what h says of the element at k (`CljM.any_false`,
@@ -360,28 +351,6 @@
       (when (and (= "List.all" (head-name l)) (#{"Bool.true" "Bool.false"} (head-name r)))
         (let [[_ xs p] (args l)]
           (when (range0? xs) [(last (args xs)) p (= "Bool.true" (head-name r))]))))))
-
-(defn- cond-atom
-  "The first operand of a Bool `and` c that is not a literal (c itself when it is no `and`)."
-  [c]
-  (if (= "Bool.and" (head-name c))
-    (let [[x y] (args c)] (if (#{"Bool.true" "Bool.false"} (head-name x)) (recur y) (recur x)))
-    c))
-
-(defn- open-conds
-  "The conditions of the outermost `Bool.rec`s in x not yet decided (their major no
-   constructor, outside any binder), each as `cond-atom` has it."
-  [x]
-  (letfn [(go [x acc]
-            (cond (and (= "Bool.rec" (head-name x)) (= 4 (count (args x))))
-                  (let [[_ a b c] (args x)]
-                    (if (and (not (#{"Bool.true" "Bool.false"} (head-name c))) (not (e/has-loose-bvars? c)))
-                      (conj acc (cond-atom c))
-                      (go b (go a acc))))
-                  (e/forall? x) (go (e/forall-body x) (go (e/forall-type x) acc))
-                  (e/app? x) (go (e/app-arg x) (go (e/app-fn x) acc))
-                  :else acc))]
-    (go x [])))
 
 (def ^:private arith-lemmas
   "A decision on the path as the arithmetic fact omega reads, a count of a chain its list's."
