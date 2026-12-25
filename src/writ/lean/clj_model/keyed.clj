@@ -167,7 +167,8 @@
   (locking #'install!
     (let [ls (filter #(<= (count (second %)) max-literals) (lits-of d))]
       ;; a key of no choice of literals (an Int, a String) answers = as it did: nothing to add
-      (when (seq ls) (install-forms! simp-set generic-forms))
+      ;; the generic ones speak of CljM.lchain and trav, which the list library defines
+      (when (seq ls) (lists/install! simp-set) (install-forms! simp-set generic-forms))
       (doseq [l ls :let [{:keys [ty enc]} (codec-of l)]]
         (install-forms! simp-set (lits-forms (second l) ty enc))))
     (when (and (= :record (first d)) (= :closed (nth d 2 nil)))

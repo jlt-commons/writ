@@ -6,7 +6,9 @@
   (:require [clojure.test :refer [deftest is testing]]
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.laws :as laws]
+            [writ.lean.clj-model :as m]
             [writ.lean.core :as a]
+            [writ.lean.core-support :as cs]
             [writ.spec :as spec]
             [writ.spec-demo.quint-votes-spec]))
 
@@ -60,3 +62,14 @@
     (doseq [t [(str enc "_keq") (str round "_eqF3") (str round "_eqF0l_1") (str round "_exh")]]
       (is (a/has-constant? t) t)
       (is (every? laws/allowed-axioms (a/collect-axioms t)) t))))
+
+(deftest a-set-of-literals-defines-in-a-session-without-the-list-library
+  ;; the first CI run of writ-c7d.171: a set codec defined where only the model and the
+  ;; scalar codecs are installed met keyed's lemmas before CljM.lchain was defined
+  (cs/isolated-session
+   (fn []
+     (binding [a/*verbose* false]
+       (m/install-model!)
+       (b/install-codecs!)
+       (is (some? (:enc (b/value-codec [:set [:lits [1 2 3]]]))))
+       (is (a/has-constant? "CljM.trav_append"))))))
