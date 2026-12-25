@@ -5,13 +5,19 @@
   this budget, stay tested and are not claimed proved.  The false invariants are refused."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [writ.lean.clj-model.laws :as laws]
             [writ.spec :as spec]
             [writ.spec-demo.quint-tendermint-msgset-spec]))
 
+(def ^:private s 'writ.spec-demo.quint-tendermint-msgset-spec)
+
+(def ^:private seen (atom nil))
+
 (def ^:private result
-  (delay (spec/check 'writ.spec-demo.quint-tendermint-msgset-spec
-                     {:seed 1 :adequacy false :cache false :more-trials false
-                      :kernel {:max-heartbeats 300000 :timeout-ms 120000}})))
+  (delay (let [check-laws laws/check-laws]
+           (with-redefs [laws/check-laws (fn [sn rs tenv o] (reset! seen [rs tenv]) (check-laws sn rs tenv o))]
+             (spec/check s {:seed 1 :adequacy false :cache false :more-trials false
+                            :kernel {:max-heartbeats 300000 :timeout-ms 120000}})))))
 
 (defn- invariant [n] (some #(when (= n (:invariant %)) %) (:invariants @result)))
 
@@ -36,3 +42,15 @@
   ;; a process decides v1 on a quorum of v1 prevotes; it may prevote v2
   (is (= :not-inductive (:verdict (invariant 'decides-v0))))
   (is (= :not-inductive (:verdict (invariant 'no-v2)))))
+
+(deftest a-transition-is-kernel-checked-and-its-false-twin-is-not
+  ;; writ-c7d.171: = on the records answers, so decide, which reads the prevotes, checks in
+  ;; 3.2M heartbeats (it ran out of 10M); the same obligation of decides-v0, false as a
+  ;; process may decide v1, is refused. prevote, conj of three records, still runs out
+  @result
+  (let [[rs tenv] @seen
+        at (fn [re] (let [l (some #(when (re-find re (str (:law %))) %) rs)]
+                      (laws/ensure-session!)
+                      (:kernel (laws/check-law s (:law l) (:prop l) tenv {:max-heartbeats 4000000 :timeout-ms 300000}))))]
+    (is (= :checked (at #"invariant:validity:system:decide$")))
+    (is (not= :checked (at #"invariant:decides-v0:system:decide$")))))

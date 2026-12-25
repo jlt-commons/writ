@@ -42,6 +42,7 @@
             [writ.lean.config :as config]
             [writ.lean.state :as state]
             [writ.lean.clj-model :as m]
+            [writ.lean.clj-model.keyed :as keyed]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.translate :as translate]
             [writ.lean.env :as env]
@@ -421,10 +422,16 @@
                                          (reverse (map vector cs (prod-parts 'a (count cs)) (prod-parts 'b (count cs))))))))))
       (define! (prod-type (conj (mapv :fty cs) 'CljM.V)) (list 'CljM.V.vumap entries)))))
 
+(defn- keyed-lemmas!
+  "The lemmas `=` on encodings of key descriptor d answers by (writ.lean.clj-model.keyed)."
+  [d]
+  (config/off-the-clock #(keyed/install! proof/simp-set d value-codec)))
+
 (defn- set-codec [d define!]
   (let [c (value-codec (second d))
         t (:ty c)]
     (when-not (:eq c) (no-codec! (str "a set of " (pr-str (second d))) d))
+    (keyed-lemmas! (second d))
     (define! (list 'List t)
       (list 'CljM.V.vset (list 'CljM.encListC (symbol (:enc c))
                                (list 'CljM.dedupBy (:eq c) (lam t identity) 'x))))))
@@ -434,6 +441,7 @@
         ck (value-codec dk) cv (value-codec dv)
         pt (list 'Prod (:ty ck) (:ty cv))]
     (when-not (:eq ck) (no-codec! (str "a map keyed by " (pr-str dk)) d))
+    (keyed-lemmas! dk)
     (define! (list 'List pt)
       (list 'CljM.V.vmap (list 'CljM.entC (lam pt #(enc-app ck (list 'Prod.fst %)))
                                (lam pt #(enc-app cv (list 'Prod.snd %)))

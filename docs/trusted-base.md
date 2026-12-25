@@ -1985,6 +1985,19 @@ add lemmas (`CljM.memL_split`, `CljM.sfindL_split`,
 `CljM.sfind_lchain`, `CljM.memC_lchain`, `CljM.allTruthy_lchain`) the kernel
 checks like the others; they add no trust.
 
+`=` on the encodings of a set's elements answers (writ-c7d.171): when a set's codec
+is defined, `boundary` has `writ.lean.clj-model.keyed` prove, for each choice of
+literals in the element, that its encoding has size 1 and is `CljM.hsafe`, that
+`CljM.eqF` (modes 0 and 3) and `CljM.eq` of it against one of its literals or
+another encoding of it are `some` of the constructors' equality, and that every
+value is one of the literals; for a closed record with an `:eq`, that `CljM.keq` of
+two encodings is `some` of that `:eq`. With a few lemmas over lists and `if`s, simp
+reduces `conj` and `contains?` on a set of such records to a disjunction of field
+equalities. Each is a kernel theorem proved by `cases` or simp, and joins
+`clj_model` only in the session that defined the codec. `keyed` is outside the
+trusted base as a proof producer is; `boundary`'s change is the call that installs
+them, so its hash moved. No claim of the model changes.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and
