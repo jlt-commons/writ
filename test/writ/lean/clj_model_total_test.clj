@@ -12,6 +12,8 @@
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.total :as total]
+            [writ.lean.clj-model.total-terms :as tt]
+            [writ.lean.expr :as e]
             [writ.lean.clj-model-support :as s :refer [lookup]]))
 
 (def ^:private this-ns 'writ.lean.clj-model-total-test)
@@ -170,6 +172,54 @@
     (testing "refute-at-index"
       (with-redefs-fn (off #'writ.lean.clj-model.total/refute-by-pair)
         #(is (= :proved (prove! at (total-script at))))))))
+
+;; writ-c7d.156: the walk meets the same goal again on each branch of a split above it, and a
+;; condition tried both ways tries the same arithmetic. A tactic that failed on a goal (its type
+;; and context) is not run on it again: it only fails again, so the cache skips, never accepts.
+(deftest a-tactic-that-failed-on-a-goal-is-not-run-on-it-again
+  (let [failed-key #'writ.lean.clj-model.total/failed-key
+        run-tactic a/run-tactic
+        seen (atom {})
+        reruns (atom 0)]
+    (with-redefs [a/run-tactic (fn [ps tac]
+                                 ;; omega and contradiction run only through the cache
+                                 (let [k (when (#{'(omega) '(contradiction)} tac) (failed-key ps (first (:goals ps)) tac))]
+                                   (when (and k (= :failed (@seen k))) (swap! reruns inc))
+                                   (try (let [r (run-tactic ps tac)] (when k (swap! seen assoc k :ran)) r)
+                                        (catch clojure.lang.ExceptionInfo ex
+                                          (when k (swap! seen assoc k :failed))
+                                          (throw ex)))))]
+      (doseq [f '[t-every-pair t-every-at t-state-neq]]
+        (testing (str f)
+          (is (= :proved (prove! f (total-script f))))
+          (is (some #{:failed} (vals @seen)) "some tactic failed on the way")
+          (is (zero? @reruns) "and none was run again on a goal it failed on"))))))
+
+(deftest omega-reads-no-fact-from-these-goals
+  ;; omega on them is its fast paths, else its search on the hypotheses alone: omega on False
+  (let [no-fact? #'writ.lean.clj-model.total/no-fact-goal?
+        env (a/env)
+        p (tt/nat-lt (e/fvar 1) (e/fvar 2))
+        dec (e/app* (tt/const "Decidable.decide") p (e/fvar 3))
+        nat-eq (e/app* (tt/const "Eq" [tt/one]) tt/nat (e/fvar 1) (e/fvar 2))
+        ble (e/app* (tt/const "Nat.ble") (e/fvar 1) (e/fvar 2))]
+    (is (no-fact? env (tt/eqb dec tt/btrue)) "decide p = true: its frontend bridges no decide")
+    (is (no-fact? env (tt/eqb tt/bfalse tt/btrue)))
+    (is (not (no-fact? env (tt/eqb ble tt/btrue))) "Nat.ble is bridged to an order")
+    (is (not (no-fact? env nat-eq)))
+    (is (not (no-fact? env p)))))
+
+(deftest subst_vars-is-tried-only-where-it-can-substitute
+  (let [var-equation? #'writ.lean.clj-model.total/var-equation?
+        env (a/env)
+        hyp (fn [id ty] [id {:tag :local :id id :type ty}])
+        lt (tt/nat-lt (e/fvar 1) (e/fvar 2))
+        len-eq (e/app* (tt/const "Eq" [tt/one]) tt/nat (e/app (tt/const "List.length") (e/fvar 1)) (tt/nat-lit 0))]
+    (is (not (var-equation? env (into {} [(hyp 1 tt/nat) (hyp 2 tt/nat) (hyp 3 lt) (hyp 4 len-eq)
+                                         (hyp 5 (tt/eqb (e/app (tt/const "Bool.not") (e/fvar 6)) tt/btrue))]))))
+    (is (var-equation? env (into {} [(hyp 1 tt/nat) (hyp 3 (e/app* (tt/const "Eq" [tt/one]) tt/nat (e/fvar 1) (tt/nat-lit 0)))])))
+    (is (var-equation? env (into {} [(hyp 3 (e/app (e/fvar 7) (e/fvar 1)))]))
+        "a hypothesis whose type might reduce to an equation")))
 
 (deftest it-refuses-what-does-not-answer
   (doseq [[f _ src witness] not-conforming]
