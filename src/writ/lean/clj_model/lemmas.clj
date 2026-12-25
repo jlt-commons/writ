@@ -318,3 +318,58 @@
             (for [[h thm _] hyps]
               (list 'try (list 'simp (conj (into (unfold-without (str (model-name thm) ".clj") lifts) eqs) s) 'at h)))
             (mapcat (fn [t] (if (= t main) [t '(repeat (clj_model_hyp_split))] [t])) tail))))))
+
+;; ── The check's lemmas ──────────────────────────────────────────────────────────────────
+
+(defn prove!
+  "Law model `n` proved by the context's lemmas, when one speaks of a fn its model calls:
+  :proved, or nil when none does or the script fails (the law is then tried as if there were
+  none). Not for throw mode's models, which the lemmas' theorems do not speak of."
+  [n]
+  (try (when-let [s (script n)] (b/prove-conforms! n s))
+       (catch Throwable t
+         (when (config/budget-error? t) (throw t))
+         nil)))
+
+(defn usable?
+  "May lemma result r, of outcome o, be cited by the laws after it? Only when the kernel checked
+  it, with no assumption (:assumes) and not in throw mode, and writ did not refute it: a lemma
+  that failed, or was only tested, is no theorem."
+  [r o]
+  (boolean (and (:lemma r) (= :checked (:kernel o)) (not (:assumes o)) (not (:mode o))
+                (not= :failed (:status r)))))
+
+(def ^:private retried
+  "The reasons a lemma not checked is tried again once another lemma is admitted."
+  #{:script-failed :budget :timeout :open-record})
+
+(defn outcomes
+  "{index outcome} of the lemmas among results, f the outcome of one, each admitted for the
+  checks after it once the kernel checks it (`admit!`). A lemma may cite another, in any
+  order: the ones not checked are tried again while another is admitted, so the outcome does
+  not depend on the order the proof namespace states them in."
+  [f results]
+  (loop [pending (filterv #(:lemma (nth results %)) (range (count results))) done {}]
+    (let [[done' left admitted]
+          (reduce (fn [[d p n] i]
+                    (let [r (nth results i)
+                          o (f r)]
+                      (if (usable? r o)
+                        (do (admit! (:law r) (:prop r) (:theorems o)) [(assoc d i o) p (inc n)])
+                        [(assoc d i o) (cond-> p (retried (:reason o)) (conj i)) n])))
+                  [done [] 0] pending)]
+      (if (or (empty? left) (zero? admitted))
+        done'
+        (recur left done')))))
+
+(defn context-for
+  "The lemma context of spec `spec-ns`'s check of results, with the fns' signatures anns
+  ({qualified-fn {:params [T…] :ret T}}, else read from the spec, qualified by its target);
+  nil when results have no lemma."
+  [spec-ns results anns]
+  (when (some :lemma results)
+    (context (or anns
+                 (try (let [e ((requiring-resolve 'writ.spec.instrument/entry) spec-ns nil)]
+                        (into {} (for [[f sig] (:anns e)] [(symbol (str (:target e)) (name f)) sig])))
+                      (catch Throwable _ {})))
+             spec-ns)))
