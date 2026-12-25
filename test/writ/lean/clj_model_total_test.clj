@@ -201,7 +201,7 @@
 
 (deftest omega-reads-no-fact-from-these-goals
   ;; omega on them is its fast paths, else its search on the hypotheses alone: omega on False
-  (let [no-fact? #'writ.lean.clj-model.total/no-fact-goal?
+  (let [no-fact? tt/no-fact-goal?
         env (a/env)
         p (tt/nat-lt (e/fvar 1) (e/fvar 2))
         dec (e/app* (tt/const "Decidable.decide") p (e/fvar 3))

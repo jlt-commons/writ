@@ -38,7 +38,7 @@
   (:require [writ.lean.clj-model :as m]
             [writ.lean.config :as config]
             [writ.lean.clj-model.total-lemmas :as tl]
-            [writ.lean.clj-model.total-terms :refer [const one bool-ty btrue bfalse V vnil head-name args eqb refl option beta int-lit nat nat-lit nat-val fuel-bound sizes-in fuel-stepped? own-fuel? proj-reduce eqF-steps toNat-ofNat uncomp heads-of head-clash? mentions-term? every-value? every-answers? list-all? list-any? no-answer? nat-lt nat-le nat-add len]]
+            [writ.lean.clj-model.total-terms :refer [const one bool-ty btrue bfalse V vnil head-name args eqb refl option beta int-lit nat nat-lit nat-val fuel-bound sizes-in fuel-stepped? own-fuel? proj-reduce eqF-steps toNat-ofNat uncomp heads-of head-clash? mentions-term? every-value? every-answers? list-all? list-any? no-answer? no-fact-goal? nat-lt nat-le nat-add len]]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
@@ -142,26 +142,6 @@
    with a metavariable not yet assigned is left out: a later one of the same id may be another."
   nil)
 
-(defn- no-fact-goal?
-  "Does omega read no fact from goal ty: an equation of an inductive type other than Nat and
-   Int (a Bool, a value, a literal of a law's enum), not the `Nat.ble`/`Nat.blt` equation its
-   frontend bridges to an order, or `Int.le`/`Int.lt` (or its negation) as such? omega on such a goal is its `decide` and `assumption` fast
-   paths, else the search on the hypotheses alone, which is omega on False in that context
-   (writ.lean.tactic.omega.frontend: negate-goal adds nothing for the carrier, and the
-   by_contra hypothesis it introduces splits into nothing and False)."
-  [env ty]
-  (case (head-name ty)
-    "Eq" (let [[α l] (args ty)]
-           (and (e/const? α)
-                (not (#{"Nat" "Int"} (head-name α)))
-                (= :induct (:kind (env/lookup env (e/const-name α))))
-                (not (#{"Nat.ble" "Nat.blt"} (head-name l)))))
-    ;; Int's order unfolded past `≤` (what `decide` of a comparison holds): its frontend reads
-    ;; `LE.le`/`LT.lt`, and these reduce to `Int.NonNeg`, no fact either way
-    ("Int.le" "Int.lt") (= 2 (count (args ty)))
-    "Not" (let [[p] (args ty)] (and (#{"Int.le" "Int.lt"} (head-name p)) (= 2 (count (args p)))))
-    false))
-
 (defn- context-key
   "[type lctx] of gid, or nil when a metavariable not yet assigned is in either."
   [ps gid]
@@ -193,6 +173,24 @@
   (or (when-let [ps' (omega-frontend/try-decide (assoc ps :goals [gid]))] [ps' (vec (:goals ps'))])
       (when-let [h (hyp-of ps gid (:type (goal ps gid)))] [(close ps gid (e/fvar h)) []])))
 
+(defn- remember-failure!
+  "Keep keys ks of a tactic that failed with ex, unless a budget or time limit ran out."
+  [ex & ks]
+  (when (not-any? config/budget-error? (take-while some? (iterate ex-cause ex)))
+    (doseq [k ks :when k] (swap! *failed* conj k))))
+
+(defn- run-fresh
+  "[ps goals-left] after tactic tac on gid, run; its failure kept under k and k0."
+  [ps gid tac shut? k k0]
+  (try
+    (let [ps' (a/run-tactic (assoc ps :goals [gid]) tac)
+          gs (vec (:goals ps'))]
+      (when (and shut? (seq gs)) (fail! "a tactic that leaves the goal open"))
+      [ps' gs])
+    (catch clojure.lang.ExceptionInfo ex
+      (remember-failure! ex k k0)
+      (throw ex))))
+
 (defn- run
   "ps after tactic tac on goal gid alone: [ps goals-left]. With shut?, a tactic error unless
    it closes the goal (and that failure, too, is not tried again)."
@@ -201,20 +199,10 @@
          #(let [k (failed-key ps gid (if shut? [:shut tac] tac))
                 k0 (hyps-key ps gid tac)
                 failed! (fn [] (when k (swap! *failed* conj k)) (fail! "a tactic that failed on this goal before"))]
-            (when (and k (contains? @*failed* k)) (failed!))
-            (if (and k0 (contains? @*failed* k0))
-              ;; the search on these hypotheses failed before: only the fast paths are left
-              (or (fast-omega ps gid) (failed!))
-              (try
-                (let [ps' (a/run-tactic (assoc ps :goals [gid]) tac)
-                      gs (vec (:goals ps'))]
-                  (when (and shut? (seq gs)) (fail! "a tactic that leaves the goal open"))
-                  [ps' gs])
-                (catch clojure.lang.ExceptionInfo ex
-                  (when (not-any? config/budget-error? (take-while some? (iterate ex-cause ex)))
-                    (when k (swap! *failed* conj k))
-                    (when k0 (swap! *failed* conj k0)))
-                  (throw ex)))))))
+            (cond (and k (contains? @*failed* k)) (failed!)
+                  ;; the search on these hypotheses failed before: only the fast paths are left
+                  (and k0 (contains? @*failed* k0)) (or (fast-omega ps gid) (failed!))
+                  :else (run-fresh ps gid tac shut? k k0)))))
 
 (defn- attempt
   "(f) or nil when it fails as a tactic does. A budget or time limit running out is not a
