@@ -107,35 +107,44 @@
                        " on this path, so it must not be in " outcome
                        ", whose edge goes elsewhere: " (routing/show path))}))))
 
+(defn- passes-law
+  "The law of passes entry l, the kth of n on edge (step, o): on every
+  input of driver d (of parameter param) taking l's path where the step
+  gives o, what it passes is what l's fn makes of the value (the value
+  as it is, where l has none)."
+  [{:keys [e gname preds] :as ctx} d param [step o] n k {:keys [to path call arg value f]}]
+  (let [is-o (if-let [p (get-in preds [step o])] (pred-fn-form p call) (tag-test [o] call))
+        from (gives-from ctx call step o)
+        is-o (if from (list 'and is-o from) is-o)
+        law (as-law-form (list 'if (cons 'and (concat (:conds path) [is-o]))
+                               (list '= arg (if f (pred-fn-form f value) value))
+                               true))
+        suffix (when (> n 1) (str "." (inc k)))]
+    (when-not law
+      ;; routing refuses a path a law cannot state (passed-on)
+      (throw (ex-info (str "writ cannot state what `" d "` passes on along " step "'s " o " as a law: "
+                           (routing/show path))
+                      {:writ/passes [step o]})))
+    {:name (symbol (str gname ":" step ":" (name o) "#passes" suffix))
+     :oid (str "behaviour." gname "." step "." (name o) ".passes" suffix)
+     :prop (list 'forall ['in (entry-type e)] (list 'let [param 'in] law))
+     :explain (str "`passes " step "` says its " o " passes on "
+                   (if f (str (pr-str (nth f 2)) ", " (first (second f)) " its value") "its value as it is")
+                   ", but `" d "` passes " (if (symbol? to) (str "`" to "` ") (str to ", "))
+                   "something else: " (routing/show path))}))
+
 (defn passes-laws
   "The laws of the edges a `passes` gives a fn, where a driver routes
   them (writ.spec.routing's :passes): for every input of the driver that
   takes the path and gets the outcome there, what it passes on is what
-  the fn makes of the step's value.  One per edge and path,
+  the fn makes of the step's value (passes-law).  One per edge and path,
   `g:step:o#passes`, `.k` where an edge has several."
-  [{:keys [e gname preds routing] :as ctx}]
+  [{:keys [e routing] :as ctx}]
   (let [d (:fn routing)
         [param :as ps] (when d (returns/params-of (defns-of e) d))
         by-edge (group-by (juxt :from :outcome) (:passes routing))]
     (when (= 1 (count ps))
-      (for [[[step o] ls] (sort-by (comp str key) by-edge)
+      (for [[edge ls] (sort-by (comp str key) by-edge)
             :let [ls (vals (into (sorted-map) (map (fn [l] [(pr-str [(:conds (:path l)) (:arg l)]) l]) ls)))]
-            [k {:keys [to path call arg value f]}] (map-indexed vector ls)
-            :let [is-o (if-let [p (get-in preds [step o])] (pred-fn-form p call) (tag-test [o] call))
-                  from (gives-from ctx call step o)
-                  is-o (if from (list 'and is-o from) is-o)
-                  law (as-law-form (list 'if (cons 'and (concat (:conds path) [is-o]))
-                                         (list '= arg (if f (pred-fn-form f value) value))
-                                         true))]]
-        (if law
-          {:name (symbol (str gname ":" step ":" (name o) "#passes" (when (next ls) (str "." (inc k)))))
-           :oid (str "behaviour." gname "." step "." (name o) ".passes" (when (next ls) (str "." (inc k))))
-           :prop (list 'forall ['in (entry-type e)] (list 'let [param 'in] law))
-           :explain (str "`passes " step "` says its " o " passes on "
-                         (if f (str (pr-str (nth f 2)) ", " (first (second f)) " its value") "its value as it is")
-                         ", but `" d "` passes " (if (symbol? to) (str "`" to "` ") (str to ", "))
-                         "something else: " (routing/show path))}
-          ;; routing refuses a path a law cannot state (passed-on)
-          (throw (ex-info (str "writ cannot state what `" d "` passes on along " step "'s " o " as a law: "
-                               (routing/show path))
-                          {:writ/passes [step o]})))))))
+            [k l] (map-indexed vector ls)]
+        (passes-law ctx d param edge (count ls) k l)))))
