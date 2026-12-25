@@ -293,4 +293,14 @@
                                f :- (=> α (Option β)), h :- (= Bool (Option.isSome m) true),
                                k :- (forall [v :- α] (= Bool (P (f v)) true))]
          '(= Bool (P (Option.bind m f)) true)
-         '[(cases m) (simp at h) (rename_i v) (exact (k v))])]))
+         '[(cases m) (simp at h) (rename_i v) (exact (k v))])
+    ;; a bind whose first part answers, the answer read off it: a term over Bool parameters
+    ;; whose answer is shown by evaluation (writ.lean.clj-model.finite)
+    (thm 'CljM.ans_bind_getD '[α :- Type, β :- Type, P :- (=> (Option β) Bool), m :- (Option α),
+                               f :- (=> α (Option β)), d :- α, h :- (= Bool (Option.isSome m) true),
+                               k :- (= Bool (P (f (Option.getD m d))) true)]
+         '(= Bool (P (Option.bind m f)) true)
+         '[(cases m) (simp at h) (exact k)])
+    ;; a fact a case of the Bool parameters falsifies (writ.lean.clj-model.finite)
+    (thm 'CljM.fin_ft '[p :- Prop, h :- (= Bool false true)] 'p '[(cases h)])
+    (thm 'CljM.fin_tf '[p :- Prop, h :- (= Bool true false)] 'p '[(cases h)])]))

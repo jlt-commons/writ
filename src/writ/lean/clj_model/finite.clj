@@ -1,0 +1,195 @@
+(ns writ.lean.clj-model.finite
+  "Terms over a few values of finite types alone, decided by evaluating them at each value of
+   those (writ-c7d.172).
+
+   A choice of literals in a law's state is k-1 Bool parameters, the value `(if c1 l1 (if c2 l2
+   … lk))` (writ.lean.clj-model.laws/choice-cases); inside a set's element it is a value of an
+   inductive of its literals (boundary's [:lits ls], `CljM.W…`). clj_model_total followed a
+   read of either into each branch, so every condition a law has on a field split the rest of
+   the goal on the field's cases, whether the action reads the field or not: Tendermint's
+   decision and step fields, five Bool parameters, multiplied every obligation of
+   quint_tendermint_msgset by their cases. A term whose free variables occur only in a few
+   atoms of finite type (`atoms`: a Bool or literal-choice local, or a field of a local tuple
+   that is one) is instead taken whole: its answer is shown at once by evaluation, and a
+   condition on it decided by evaluation from the facts of the same kind on the path
+   (`decide-proof`), so a field the action leaves alone is carried as the term it is, and the
+   law's claim about it before the step decides the same claim after it.
+
+   The proof is the atoms' recursor (`Bool.rec`, `W.rec`) on each and, at each of the closed
+   cases, `Eq.refl` where the claim reduces to its value, or the elimination of a fact the
+   case falsifies (`CljM.fin_ft`, `CljM.fin_tf`): a decision by kernel reduction, as
+   boundary's check-finite-conforms! is, applied to the atoms and facts, the kernel checking
+   it with the rest of the proof."
+  (:require [writ.kernel.expr :as k]
+            [writ.lean.clj-model.total-terms :refer [const bool-ty btrue head-name args eqb refl]]
+            [writ.lean.env :as env]
+            [writ.lean.expr :as e]
+            [writ.lean.level :as lvl]
+            [writ.lean.name :as name]
+            [writ.kernel.tc :as ktc]))
+
+(def max-cases
+  "The most cases of its atoms a term may have and still be decided by evaluation."
+  64)
+
+(defn- ctors-of
+  "The constructors of type ty when it is an inductive all of whose constructors take nothing
+   (Bool, a choice of literals), as names; else nil."
+  [env ty]
+  (when (and (e/const? ty) (empty? (e/const-levels ty)))
+    (let [ci (env/lookup env (e/const-name ty))]
+      (when (and ci (= :induct (:kind ci)) (seq (:ctors ci))
+                 (every? #(not= :forall (e/tag (:type (env/lookup env %)))) (:ctors ci)))
+        (vec (:ctors ci))))))
+
+(defn- atom-type
+  "The type of x when it is an atom candidate: a local without a value, or a component
+   (`Prod.fst`/`Prod.snd`) of one; else nil."
+  [lctx x]
+  (cond
+    (e/fvar? x) (let [d (get lctx (e/fvar-id x))]
+                  (when (and d (= :local (:tag d)) (nil? (:value d))) (:type d)))
+    (#{"Prod.fst" "Prod.snd"} (head-name x))
+    (let [[A B p] (args x)]
+      (when (and p (atom-type lctx p)) (if (= "Prod.fst" (head-name x)) A B)))))
+
+(defn- cases-count [as] (reduce * (map (comp count second) as)))
+
+(defn atoms
+  "[[atom ctors] …], the atoms of x in order: its subterms of a finite type (`ctors-of`) that
+   are a local or a component of one; nil when x reads a free variable outside them, has a
+   metavariable or no atom, or its atoms have more than `max-cases` cases together."
+  [env lctx x]
+  (when (and (e/has-fvar-flag x) (not (e/has-mvar? x)))
+    (let [found (volatile! [])
+          bad (volatile! false)]
+      (letfn [(walk [y]
+                (when (and (not @bad) (e/has-fvar-flag y))
+                  (if-let [cs (when-let [ty (atom-type lctx y)]
+                                (when-not (e/has-loose-bvars? y) (ctors-of env ty)))]
+                    (when-not (some #(= y (first %)) @found) (vswap! found conj [y cs]))
+                    (case (e/tag y)
+                      :app (do (walk (e/app-fn y)) (walk (e/app-arg y)))
+                      :lam (do (walk (e/lam-type y)) (walk (e/lam-body y)))
+                      :forall (do (walk (e/forall-type y)) (walk (e/forall-body y)))
+                      :mdata (walk (e/mdata-expr y))
+                      :proj (walk (e/proj-struct y))
+                      (vreset! bad true)))))]
+        (walk x))
+      (let [as @found]
+        (when (and (not @bad) (seq as) (<= (cases-count as) max-cases))
+          as)))))
+
+(defn finite?
+  "Is x a term over a few atoms of finite type of lctx alone (`atoms`)?"
+  [env lctx x]
+  (some? (atoms env lctx x)))
+
+(defn- bool-fact
+  "[t b] of a hypothesis type `t = b`, b true or false, or nil."
+  [ty]
+  (when (= "Eq" (head-name ty))
+    (let [[α t b] (args ty)]
+      (when (and (= bool-ty α) (#{"Bool.true" "Bool.false"} (head-name b)) (empty? (e/get-app-args b)))
+        [t b]))))
+
+(defn- value
+  "The constructor closed term x reduces to, by the kernel's reduction (the meta layer's took
+   some thirty times the heartbeats on the model's ops), or nil."
+  [tc x]
+  (let [w (ktc/whnf tc x)]
+    (when (e/const? w) (head-name w))))
+
+(defn- leaf-proof
+  "A proof of closed T, `H1 → … → Hn → t = b`, each Hi `ti = bi`: Eq.refl when t reduces to b,
+   else the elimination of the first Hi whose ti reduces to the other Bool; nil when neither."
+  [tc T]
+  (let [hyps (loop [t T acc []] (if (e/forall? t) (recur (e/forall-body t) (conj acc (e/forall-type t))) acc))
+        n (count hyps)
+        goal (loop [t T] (if (e/forall? t) (recur (e/forall-body t)) t))
+        [_ t b] (args goal)
+        body (if (= (value tc t) (head-name b))
+               (refl b)
+               (first (keep-indexed
+                       (fn [i h]
+                         (let [[_ ti bi] (args h)
+                               v (value tc ti)]
+                           (when (and (#{"Bool.true" "Bool.false"} v) (not= v (head-name bi)))
+                             (e/app* (const (if (= "Bool.false" v) "CljM.fin_ft" "CljM.fin_tf")) goal (e/bvar (- n 1 i))))))
+                       hyps)))]
+    (when body
+      (reduce (fn [acc h] (e/lam "h" h acc :default)) body (reverse hyps)))))
+
+(defn- cases-proof
+  "A proof of T, `∀ a₁ … aₖ, …` over binders of finite types (their constructors `ctorss`)
+   and then a closed `leaf-proof` statement: the type's recursor on each binder. nil when a
+   case has no proof."
+  [tc T ctorss]
+  (if (empty? ctorss)
+    (leaf-proof tc T)
+    (let [ty (e/forall-type T)
+          body (e/forall-body T)
+          minors (reduce (fn [acc c] (if-let [p (cases-proof tc (e/instantiate1 body (e/const' c [])) (rest ctorss))]
+                                       (conj acc p)
+                                       (reduced nil)))
+                         [] (first ctorss))]
+      (when minors
+        (e/lam "a" ty
+               (apply e/app* (e/const' (name/from-string (str (name/->string (e/const-name ty)) ".rec")) [lvl/zero])
+                      (e/lam "a" ty body :default) (concat minors [(e/bvar 0)]))
+               :default)))))
+
+(def ^:private fresh
+  ;; ids for the atoms while they are abstracted: none is in any context
+  (atom 7000000000))
+
+(defn- replace-atoms
+  "x with each atom term of subst ([[term id] …]) replaced by the fvar of its id."
+  [x subst]
+  (k/replace x (fn [y _] (not (e/has-fvar-flag y)))
+             (fn [y _] (some (fn [[t id]] (when (= y t) (e/fvar id))) subst))))
+
+(defn- facts-for
+  "The hypotheses of lctx `t = true`/`t = false` over atoms among as and a few of their own
+   (`max-cases` together), as [[id type] …], and the atoms they and as read."
+  [env lctx as]
+  (reduce (fn [[hs as :as acc] [id d]]
+            (let [fact (when (= :local (:tag d)) (bool-fact (:type d)))
+                  fa (when fact (atoms env lctx (first fact)))
+                  known (set (map first as))
+                  as2 (into as (remove #(known (first %)) fa))]
+              (if (and fa (some #(known (first %)) fa) (<= (cases-count as2) max-cases))
+                [(conj hs [id (:type d)]) as2]
+                acc)))
+          [[] (vec as)] lctx))
+
+(defn decide-proof
+  "A proof that Bool x is b (Bool.true or Bool.false), x over a few atoms of finite type of
+   lctx (`atoms`), from the hypotheses `t = true`/`t = false` over them, by evaluation at each
+   value of the atoms; nil when some value of them the facts allow makes x the other."
+  [env lctx x b]
+  (when-let [as (atoms env lctx x)]
+    (let [[hs as] (facts-for env lctx as)
+          subst (mapv (fn [[t _]] [t (swap! fresh inc)]) as)
+          T0 (reduce (fn [acc [_ ty]] (e/forall' "h" ty acc :default)) (eqb x b) (reverse hs))
+          T1 (e/abstract-many (replace-atoms T0 subst) (map second subst))]
+      (when-not (e/has-fvar-flag T1)
+        (let [T (reduce (fn [acc [t _]] (e/forall' "a" (atom-type lctx t) acc :default)) T1 (reverse as))]
+          (when-let [pf (cases-proof (ktc/mk-tc env) T (map second as))]
+            (apply e/app* pf (concat (map first as) (map (comp e/fvar first) hs)))))))))
+
+(defn answers-proof
+  "A proof that `Option.isSome m = true`, m an optional answer over a few atoms of finite
+   type of lctx, by evaluation; nil when some value of them leaves m without an answer."
+  [env lctx α m]
+  (decide-proof env lctx (e/app* (const "Option.isSome" [lvl/zero]) α m) btrue))
+
+(defn default-of
+  "A value of type α for `Option.getD`, for the types an answer over atoms has: a model value,
+   a Bool, an optional one; nil otherwise."
+  [α]
+  (case (head-name α)
+    "CljM.V" (const "CljM.V.vnil")
+    "Bool" (const "Bool.false")
+    "Option" (when (= 1 (count (args α))) (e/app (const "Option.none" [lvl/zero]) (first (args α))))
+    nil))

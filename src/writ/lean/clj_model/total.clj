@@ -37,6 +37,7 @@
    it builds against the conformance statement like any other."
   (:require [writ.lean.clj-model :as m]
             [writ.lean.config :as config]
+            [writ.lean.clj-model.finite :as fin]
             [writ.lean.clj-model.total-lemmas :as tl]
             [writ.lean.clj-model.total-terms :refer [const one bool-ty btrue bfalse V vnil head-name args eqb refl option beta int-lit nat nat-lit nat-val fuel-bound sizes-in fuel-stepped? own-fuel? proj-reduce eqF-steps toNat-ofNat uncomp heads-of head-clash? mentions-term? every-value? every-answers? list-all? list-any? no-answer? no-fact-goal? nat-lt nat-le nat-add len]]
             [writ.lean.core :as a]
@@ -248,7 +249,7 @@
   (some (fn [[id d]] (when (and (= :local (:tag d)) (= ty (:type d))) id))
         (:lctx (goal ps gid))))
 
-(declare prove prove-false simp-e range0? enum?)
+(declare prove prove-false simp-e range0? enum? prove-goal*)
 
 (defn- prove-new
   "ps with a new goal of type ty, proved, and its id: [ps id]."
@@ -678,6 +679,19 @@
   (let [[ps id] (new-goal ps gid ty)]
     (prove (close ps gid (e/mvar id)) id)))
 
+(defn- finite-decided
+  "[:t ps proof] or [:f ps proof] of Bool c over a few Bool parameters (writ.lean.clj-model.
+   finite) by evaluation from the facts on the path of the same kind; false when c is such a
+   term and they decide it neither way (no other way is tried: it is split whole), nil when
+   c is no such term."
+  [ps gid c]
+  (let [lctx (:lctx (goal ps gid))]
+    (when (fin/finite? (:env ps) lctx c)
+      (step!)
+      (or (some->> (fin/decide-proof (:env ps) lctx c btrue) (vector :t ps))
+          (some->> (fin/decide-proof (:env ps) lctx c bfalse) (vector :f ps))
+          false))))
+
 (defn- decided
   "[lemma proof] that Bool c is true (`:t`) or false (`:f`) without a split, or nil."
   [ps gid c]
@@ -687,13 +701,17 @@
     :else
     (or (when-let [h (hyp-of ps gid (eqb c btrue))] [:t ps (e/fvar h)])
         (when-let [h (hyp-of ps gid (eqb c bfalse))] [:f ps (e/fvar h)])
-        ;; already deciding a condition without a split: one inside it is not tried both ways
-        ;; again (that nests, each level doubling the work, on a goal that fails anyway)
-        (when-not *no-split*
-         (binding [*no-split* true]
-          (or (attempt #(let [[ps id] (prove-new ps gid (eqb c btrue))] [:t ps (e/mvar id)]))
-              (attempt #(let [[ps id] (new-goal ps gid (e/app* (const "Eq" [one]) bool-ty c bfalse))]
-                          [:f (prove-false ps id) (e/mvar id)]))))))))
+        (let [fd (finite-decided ps gid c)]
+          (when-not (false? fd)
+            (or fd
+                ;; already deciding a condition without a split: one inside it is not tried
+                ;; both ways again (that nests, each level doubling the work, on a goal that
+                ;; fails anyway)
+                (when-not *no-split*
+                  (binding [*no-split* true]
+                    (or (attempt #(let [[ps id] (prove-new ps gid (eqb c btrue))] [:t ps (e/mvar id)]))
+                        (attempt #(let [[ps id] (new-goal ps gid (e/app* (const "Eq" [one]) bool-ty c bfalse))]
+                                    [:f (prove-false ps id) (e/mvar id)])))))))))))
 
 (defn- prove-prop
   "Close gid, a Prop goal (an arithmetic fact), from the context."
@@ -892,7 +910,7 @@
           (= :t side) (by ps' gid "CljM.ans_cond_true" [ty P a b c h] [(mk b)])
           :else (by ps' gid "CljM.ans_cond_false" [ty P a b c h] [(mk a)]))
     (let [t (e/app* (const "Bool.rec" [one]) (e/lam "_" bool-ty ty :default) a b c)]
-      (or (when-not *no-split*
+      (or (when-not (or *no-split* (fin/finite? (:env ps) (:lctx (goal ps gid)) c))
             (when-let [x (find-cond (e/app (const "Bool.not") c))]
               (by-app-cond ps gid v t x)))
           (split ps gid "CljM.ans_cond" [ty P a b c] [[(eqb c bfalse) (mk a)] [(eqb c btrue) (mk b)]])))))
@@ -1120,16 +1138,40 @@
       (fuel-stepped? fuel) (when (own-fuel? fuel) (eqF-step ps gid congr m))
       :else (eqF-at-bound ps gid v q))))
 
+(defn- finite-bind
+  "gid, `P (Option.bind m f) = true`, m an answer over a few Bool parameters alone
+   (writ.lean.clj-model.finite): m shown to answer by evaluation, and f applied to its answer
+   as the term it is (`CljM.ans_bind_getD`), not split into the cases of the parameters it
+   reads. nil when m is no such term, or does not answer at some value of them."
+  [ps gid {:keys [β P mk]} α m f]
+  (let [lctx (:lctx (goal ps gid))]
+    (when-let [d (when (fin/finite? (:env ps) lctx m) (fin/default-of α))]
+      (when-let [h (fin/answers-proof (:env ps) lctx α m)]
+        (by ps gid "CljM.ans_bind_getD" [α β P m f d h]
+            [(mk (beta (e/app f (e/app* (const "Option.getD" [lvl/zero]) α m d))))])))))
+
+(declare prove-bind*)
+
 (defn- prove-bind
   "gid, `P (Option.bind m f) = true`."
+  [ps gid {:keys [mk] :as v} t]
+  (let [[_ _ m f] (args t)
+        m (beta m)
+        α (first (args t))]
+    (case (head-name m)
+      "Option.some" (reduce-to ps gid (mk (beta (e/app f (last (args m))))))
+      "Option.none" (refute ps gid)
+      (or (finite-bind ps gid v α m f)
+          (prove-bind* ps gid v t)))))
+
+(defn- prove-bind*
+  "prove-bind of a first part m that is neither some nor none, nor over Bool parameters alone."
   [ps gid {:keys [β P mk] :as v} t]
   (let [[α _ m f] (args t)
         m (beta m)
         bind (e/get-app-fn t)
         mk-bind (fn [ty1 ty2 x g] (e/app* bind ty1 ty2 x g))]
     (case (head-name m)
-      "Option.some" (reduce-to ps gid (mk (beta (e/app f (last (args m))))))
-      "Option.none" (refute ps gid)
       "Option.bind" (let [[α0 _ m0 g0] (args m)]
                       (by ps gid "CljM.ans_bind_assoc" [α0 α β P m0 g0 f]
                           [(mk (mk-bind α0 β m0 (e/lam "x" α0 (mk-bind α β (beta (e/app g0 (e/bvar 0))) f) :default)))]))
@@ -1163,7 +1205,8 @@
       ;; simp where it computes the eqF (as before by-eqF); by-eqF first at a fuel by-eqF made
       "CljM.eqF" (if (own-fuel? (first (args m)))
                    (or (by-eqF ps gid v t) (simp-bind ps gid v t))
-                   (or (attempt #(simp-bind ps gid v t)) (by-eqF ps gid v t)))
+                   (or (attempt #(simp-bind ps gid v t)) (by-eqF ps gid v t)
+                       (fail! "an = it cannot compute" {:m m})))
       (simp-bind ps gid v t))))
 
 (declare prove-all prove-any)
@@ -1370,7 +1413,20 @@
         (fail! "an every? it cannot compute" {:t t}))
     (prove-term ps gid v t hn)))
 
+(defn- finite-goal
+  "gid closed by evaluation when it is `x = true` for x over a few Bool parameters alone
+   (writ.lean.clj-model.finite) and the facts on the path make it so; else nil."
+  [ps gid]
+  (let [{:keys [type lctx]} (goal ps gid)
+        [α x b] (when (= "Eq" (head-name type)) (args type))]
+    (when (and (= bool-ty α) (= btrue b) (fin/finite? (:env ps) lctx x))
+      (some->> (fin/decide-proof (:env ps) lctx x btrue) (close ps gid)))))
+
 (defn- prove-goal
+  [ps gid]
+  (or (finite-goal ps gid) (prove-goal* ps gid)))
+
+(defn- prove-goal*
   [ps gid]
   (let [{:keys [kind t] :as v} (or (view (:type (goal ps gid))) (fail! "not a goal `P t = true`"))
         t (beta t)
