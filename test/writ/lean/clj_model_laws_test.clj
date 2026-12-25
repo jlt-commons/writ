@@ -107,6 +107,21 @@
                          {:writ.spec/refines {'Small {:var 'x :base 'Int :pred '(< -5 x 5)}}})]
       (is (str/includes? (pr-str (:fn g)) "every?")))))
 
+(defn- record-encoder-size
+  "The printed size of the encoder writ defines for an open record of n optional Int fields."
+  [n]
+  (let [forms (atom [])
+        t (into (sorted-map) (for [i (range n)] [(keyword (str "k" i)) '(Opt Int)]))]
+    (with-redefs [writ.lean.clj-model.boundary/define-codec! (fn [_ fs] (swap! forms into fs))]
+      (kl/law-fn (list 'forall ['x t] '(= x x)) {}))
+    (count (pr-str (last @forms)))))
+
+(deftest a-record-of-optional-fields-has-an-encoder-linear-in-its-fields
+  (testing "each optional field names the entries after it once, not once per branch of its match,
+            so the encoder of a record of 9 optional fields is not 2^9 copies of its tail"
+    (let [a (record-encoder-size 9) b (record-encoder-size 12)]
+      (is (< b (* 2 a)) (str a " then " b)))))
+
 ;; ── Checking a law ──────────────────────────────────────────────────────────────────────
 
 (deftest small-laws-are-kernel-checked
