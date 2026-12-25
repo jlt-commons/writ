@@ -1163,7 +1163,8 @@
       ;; simp where it computes the eqF (as before by-eqF); by-eqF first at a fuel by-eqF made
       "CljM.eqF" (if (own-fuel? (first (args m)))
                    (or (by-eqF ps gid v t) (simp-bind ps gid v t))
-                   (or (attempt #(simp-bind ps gid v t)) (by-eqF ps gid v t)))
+                   (or (attempt #(simp-bind ps gid v t)) (by-eqF ps gid v t)
+                       (fail! "an = it cannot compute" {:m m})))
       (simp-bind ps gid v t))))
 
 (declare prove-all prove-any)
@@ -1394,7 +1395,9 @@
   (step!)
   (let [k (when *failed* (some->> (context-key ps gid) (vector :prove *no-split* *any-literal*)))]
     (when (and k (contains? @*failed* k)) (fail! "a goal it failed on before"))
-    (try (prove-goal ps gid)
+    (try (or (prove-goal ps gid)
+             ;; every path closes the goal or fails; a nil is a path that forgot to fail
+             (fail! "a goal no step of it proves"))
          (catch clojure.lang.ExceptionInfo ex
            (when (and k (not-any? #(or (config/budget-error? %) (::out-of-steps (ex-data %)))
                                   (take-while some? (iterate ex-cause ex))))

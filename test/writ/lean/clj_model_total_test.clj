@@ -257,3 +257,12 @@
     (is (<= 1000 (config/heartbeats-spent hb 100000) 1002) "what it spent is charged")
     (testing "the budget itself running out is thrown on"
       (is (thrown? Exception (config/with-limits (config/heartbeats-left 500) nil (capped 1000 spin)))))))
+
+(deftest an-eqF-it-cannot-compute-fails-as-a-tactic
+  ;; writ-c7d.177: `=` of two elements read by index, at a numeral fuel, where neither simp nor
+  ;; by-eqF computes it: prove-bind answered nil, which the tactic passed on as its proof state
+  (let [f 't-eq-elems]
+    (b/define-modelled! f '[v :- (List Bool)] 'Bool '(fn [v] (if (pos? (count v)) (= (nth v 0) (nth v 0)) true)) this-ns)
+    (let [r (try (prove! f (total-script f)) (catch Exception ex ex))]
+      (is (instance? clojure.lang.ExceptionInfo r) "a tactic error, not a crash or a proof")
+      (is (re-find #"clj_model_total: an = it cannot compute" (str (ex-message r))))))))
