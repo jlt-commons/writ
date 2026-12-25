@@ -61,7 +61,7 @@
       (is (not (:ok r)))
       (is (composed? s 'fan-out#never))
       (is (= :failed (:status (law r 'fan-out#never))))
-      (is (re-find #"a1 starts .* c2 :ok" (trace/show (:run (law r 'fan-out#never))))))))
+      (is (re-find #"start :ok -> a1 :ok -> a2 :ok .* c2 :ok .*\(one order the steps run at once may take\)" (trace/show (:run (law r 'fan-out#never))))))))
 
 (deftest a-law-over-a-race-of-more-than-four
   (testing "an `any` of five steps: composed, and proved"
