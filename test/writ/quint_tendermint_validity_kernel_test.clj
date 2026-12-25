@@ -2,8 +2,8 @@
   "quint-tendermint-validity-spec's obligations at the kernel (writ-c7d.173): with its
   actions called directly, its maps over processes closed records of string keys and Init a
   constant, none is refused before the kernel; Init's is kernel-checked.  The transitions'
-  run past the budget a test can give (docs/trusted-base.md has their measures), so the
-  invariant stays tested, and is not claimed proved."
+  stop in the script, simp past its recursion depth at about 2M heartbeats (writ-c7d.173's
+  notes), so the invariant stays tested, and is not claimed proved."
   (:require [clojure.test :refer [deftest is testing]]
             [writ.lean.clj-model.laws :as laws]
             [writ.spec :as spec]
