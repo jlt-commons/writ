@@ -38,7 +38,7 @@
   (:require [writ.lean.clj-model :as m]
             [writ.lean.config :as config]
             [writ.lean.clj-model.total-lemmas :as tl]
-            [writ.lean.clj-model.total-terms :refer [const one bool-ty btrue bfalse V vnil head-name args eqb refl option beta int-lit nat nat-lit nat-val fuel-bound sizes-in fuel-stepped? own-fuel? proj-reduce eqF-steps toNat-ofNat uncomp heads-of head-clash? mentions-term? every-value? every-answers? list-all? list-any? no-answer? nat-lt nat-le nat-add len]]
+            [writ.lean.clj-model.total-terms :refer [const one bool-ty btrue bfalse V vnil head-name args eqb refl option beta int-lit nat nat-lit nat-val fuel-bound sizes-in fuel-stepped? own-fuel? proj-reduce eqF-steps toNat-ofNat uncomp heads-of head-clash? mentions-term? every-value? every-answers? list-all? list-any? no-answer? no-fact-goal? nat-lt nat-le nat-add len]]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
@@ -47,6 +47,7 @@
             [writ.lean.reduce :as r]
             [writ.lean.state :as state]
             [writ.lean.tactic.basic :as basic]
+            [writ.lean.tactic.omega.frontend :as omega-frontend]
             [writ.lean.tactic.proof :as tp]
             [writ.lean.tc :as tc]
             [writ.kernel.budget :as kb]))
@@ -110,7 +111,7 @@
 
 (defn- step! []
   (when *fuel*
-    (when (neg? (swap! *fuel* dec)) (fail! "out of steps"))))
+    (when (neg? (swap! *fuel* dec)) (fail! "out of steps" {::out-of-steps true}))))
 
 (defn- goal [ps gid] (tp/current-goal (assoc ps :goals [gid])))
 
@@ -132,12 +133,76 @@
       (try (f) (finally (swap! tr conj [:spent k (- h0 (if hb @hb 0))]))))
     (f)))
 
-(defn- run
-  "ps after tactic tac on goal gid alone: [ps goals-left]."
+(def ^:dynamic ^:private *failed*
+  "An atom of the set of [tac goal] a tactic failed on in this run of `clj_model_total`, goal
+   the type and local context it saw, or nil. A tactic's outcome is a function of those (and
+   the environment, fixed within the run), so it is not run again on the same goal: it fails
+   again. The walk meets the same goal often, each branch of a split above it trying the same
+   decision, and a condition tried both ways trying the same arithmetic (writ-c7d.156). A goal
+   with a metavariable not yet assigned is left out: a later one of the same id may be another."
+  nil)
+
+(defn- context-key
+  "[type lctx] of gid, or nil when a metavariable not yet assigned is in either."
+  [ps gid]
+  (let [{:keys [type lctx]} (goal ps gid)]
+    (when-not (or (e/has-mvar? type)
+                  (some (fn [[_ d]] (or (e/has-mvar? (:type d)) (some-> (:value d) e/has-mvar?))) lctx))
+      [type lctx])))
+
+(defn- failed-key [ps gid tac]
+  (when *failed*
+    (when-let [[type lctx] (context-key ps gid)]
+      [tac type lctx])))
+
+(defn- hyps-key
+  "For omega on gid with a goal it reads no fact from (`no-fact-goal?`): the key of omega on
+   False in its context, whose failure is that of the search omega runs; nil otherwise."
   [ps gid tac]
+  (when (and *failed* (= '(omega) tac))
+    (when-let [[type lctx] (context-key ps gid)]
+      (when (no-fact-goal? (:env ps) type)
+        [tac (const "False") lctx]))))
+
+(declare hyp-of)
+
+(defn- fast-omega
+  "ps with gid closed by omega's fast paths alone, `decide` and a hypothesis that is the goal
+   (writ.lean.tactic.omega's try-decide and try-assumption), or nil."
+  [ps gid]
+  (or (when-let [ps' (omega-frontend/try-decide (assoc ps :goals [gid]))] [ps' (vec (:goals ps'))])
+      (when-let [h (hyp-of ps gid (:type (goal ps gid)))] [(close ps gid (e/fvar h)) []])))
+
+(defn- remember-failure!
+  "Keep keys ks of a tactic that failed with ex, unless a budget or time limit ran out."
+  [ex & ks]
+  (when (not-any? config/budget-error? (take-while some? (iterate ex-cause ex)))
+    (doseq [k ks :when k] (swap! *failed* conj k))))
+
+(defn- run-fresh
+  "[ps goals-left] after tactic tac on gid, run; its failure kept under k and k0."
+  [ps gid tac shut? k k0]
+  (try
+    (let [ps' (a/run-tactic (assoc ps :goals [gid]) tac)
+          gs (vec (:goals ps'))]
+      (when (and shut? (seq gs)) (fail! "a tactic that leaves the goal open"))
+      [ps' gs])
+    (catch clojure.lang.ExceptionInfo ex
+      (remember-failure! ex k k0)
+      (throw ex))))
+
+(defn- run
+  "ps after tactic tac on goal gid alone: [ps goals-left]. With shut?, a tactic error unless
+   it closes the goal (and that failure, too, is not tried again)."
+  [ps gid tac & [shut?]]
   (spent (first tac)
-         #(let [ps' (a/run-tactic (assoc ps :goals [gid]) tac)]
-            [ps' (vec (:goals ps'))])))
+         #(let [k (failed-key ps gid (if shut? [:shut tac] tac))
+                k0 (hyps-key ps gid tac)
+                failed! (fn [] (when k (swap! *failed* conj k)) (fail! "a tactic that failed on this goal before"))]
+            (cond (and k (contains? @*failed* k)) (failed!)
+                  ;; the search on these hypotheses failed before: only the fast paths are left
+                  (and k0 (contains? @*failed* k0)) (or (fast-omega ps gid) (failed!))
+                  :else (run-fresh ps gid tac shut? k k0)))))
 
 (defn- attempt
   "(f) or nil when it fails as a tactic does. A budget or time limit running out is not a
@@ -191,13 +256,31 @@
   (let [[ps id] (new-goal ps gid ty)]
     [(prove ps id) id]))
 
+(defn- var-equation?
+  "Might subst_vars substitute something in lctx: is there a hypothesis `a = b` with a or b a
+   variable, or one whose type might reduce to an equation (its head no inductive type, and no
+   connective or order known not to)? Without one subst_vars changes nothing, and omega after
+   it reads the goal omega was just tried on (writ-c7d.156: rank and fair spent ~0.7M heartbeats
+   in subst_vars that did nothing)."
+  [env lctx]
+  (some (fn [[_ d]]
+          (let [ty (:type d)
+                h (head-name ty)]
+            (cond (= "Eq" h) (let [[_ l r] (args ty)] (or (e/fvar? l) (e/fvar? r)))
+                  (or (e/forall? ty) (e/sort? ty)) false
+                  (#{"Not" "LT.lt" "LE.le" "GT.gt" "GE.ge" "And" "Or" "Iff" "Ne" "True" "False"} h) false
+                  (and h (= :induct (:kind (env/lookup env (name/from-string h))))) false
+                  :else true)))
+        lctx))
+
 (defn- omega-substituted
   "gid closed by omega once its variable equations are substituted: a list parameter split to
    its empty case on the path (`xs = []`) and a count of it compared, which omega reads as
    `List.length []` only once xs is substituted (writ-c7d.90). nil when it leaves no one goal."
   [ps gid]
-  (let [[ps' [g & more]] (run ps gid '(subst_vars))]
-    (when (and g (empty? more)) (first (run ps' g '(omega))))))
+  (when (var-equation? (:env ps) (:lctx (goal ps gid)))
+    (let [[ps' [g & more]] (run ps gid '(subst_vars))]
+      (when (and g (empty? more)) (first (run ps' g '(omega)))))))
 
 (defn- closed-idx
   "The distinct closed `CljM.idx α l k` in x, outside any binder."
@@ -321,7 +404,7 @@
   "ps with gid closed from its decisions: omega, the names simplified, or two that contradict;
    nil when none does. omega closes most, contradiction fewest (each failure costs about the same)."
   [ps gid names]
-  (some (fn [tac] (attempt #(let [[p gs] (run ps gid tac)] (when (empty? gs) p))))
+  (some (fn [tac] (attempt #(first (run ps gid tac true))))
         ['(omega) (simp-at false '[clj_model] names) '(contradiction)]))
 
 (defn- close-cased
@@ -470,10 +553,10 @@
 
 (defn- run-cleared
   "run of tac on gid with the hypotheses whose type satisfies drop? cleared first."
-  [ps gid drop? tac]
+  [ps gid drop? tac & [shut?]]
   (let [ids (keep (fn [[id d]] (when (and (= :local (:tag d)) (drop? (:type d))) id)) (:lctx (goal ps gid)))
         ps (reduce basic/clear (assoc ps :goals [gid]) (reverse (sort ids)))]
-    (run ps (first (:goals ps)) tac)))
+    (run ps (first (:goals ps)) tac shut?)))
 
 (defn- bool-pair
   "[x hf ht]: hypotheses `x = false` and `x = true` in gid's context, or nil."
@@ -531,13 +614,16 @@
     ;; range are left out: simp_all cannot instantiate them, a pair of them that contradict is
     ;; `bool-pair`, and rewriting the rest with them, and them with the rest, cost
     ;; rank:initiate-probe 3.4M heartbeats for no closed goal
-    (or (attempt #(let [[ps gs] (run-cleared ps gid range0-all '(simp_all [clj_model]))] (when (empty? gs) ps)))
+    ;; the head's cases first: they run only where the facts on a list's head clash, and there
+    ;; they close what simp_all did not (fair:initiate-probe: 78 branches, each after a
+    ;; simp_all that failed, writ-c7d.156)
+    (or (refute-by-head ps gid)
+        (attempt #(first (run-cleared ps gid range0-all '(simp_all [clj_model]) true)))
         (refute-by-index ps gid)
         ;; not on an element of a choice of literals tried as any element: its cases follow if
         ;; that fails, and are refuted one by one
         (when-not *any-literal*
-          (or (refute-by-pair ps gid) (refute-at-index ps gid)))
-        (refute-by-head ps gid))))
+          (or (refute-by-pair ps gid) (refute-at-index ps gid))))))
 
 (defn- refute
   "Close gid, whose branch cannot answer, from the conditions on its path."
@@ -779,10 +865,11 @@
           [ps [g]] (run ps g2 '(intro x))
           lit? (enum? (:env ps) α)]
       ;; an element of a choice of literals is each literal, should the walk need which
-      (or (binding [*any-literal* (or *any-literal* lit?)] (attempt #(with-hyp ps g)))
-          (if lit?
-            (let [[ps gs] (run ps g '(cases x))] (reduce with-hyp ps gs))
-            (with-hyp ps g))))))
+      ;; (an element of any other type is followed once: tried again it fails again)
+      (if lit?
+        (or (binding [*any-literal* true] (attempt #(with-hyp ps g)))
+            (let [[ps gs] (run ps g '(cases x))] (reduce with-hyp ps gs)))
+        (with-hyp ps g)))))
 
 (defn- proved-true
   "[:t ps proof] of `c = true` with splits, for a condition `every-answers?` (which must hold),
@@ -1283,11 +1370,8 @@
         (fail! "an every? it cannot compute" {:t t}))
     (prove-term ps gid v t hn)))
 
-(defn- prove
-  "ps with goal gid, `P t = true`, closed, or a tactic error."
+(defn- prove-goal
   [ps gid]
-  (when *trace* (swap! *trace* conj [ps gid]))
-  (step!)
   (let [{:keys [kind t] :as v} (or (view (:type (goal ps gid))) (fail! "not a goal `P t = true`"))
         t (beta t)
         v (assoc v :t t)
@@ -1299,6 +1383,24 @@
       (= :val kind) (prove-val ps gid v t hn)
       :else (prove-answer ps gid v t hn))))
 
+(defn- prove
+  "ps with goal gid, `P t = true`, closed, or a tactic error. A goal (its type and context) it
+   failed on before, in the same mode (`*no-split*`, `*any-literal*`), fails again at once: the
+   walk is a function of them, and a speculative attempt that fails (an every? tried true with
+   splits) meets the same goal again later on the path (writ-c7d.156). A failure for want of
+   steps is not kept: with fewer left it may differ."
+  [ps gid]
+  (when *trace* (swap! *trace* conj [ps gid]))
+  (step!)
+  (let [k (when *failed* (some->> (context-key ps gid) (vector :prove *no-split* *any-literal*)))]
+    (when (and k (contains? @*failed* k)) (fail! "a goal it failed on before"))
+    (try (prove-goal ps gid)
+         (catch clojure.lang.ExceptionInfo ex
+           (when (and k (not-any? #(or (config/budget-error? %) (::out-of-steps (ex-data %)))
+                                  (take-while some? (iterate ex-cause ex))))
+             (swap! *failed* conj k))
+           (throw ex)))))
+
 (defn total-tactic
   "`clj_model_total`: prove the current goal, `P t = true` (`Option.isSome t`, the truthiness
    of an answer or a value, or a Bool), by following t (see the namespace doc). Fails, leaving
@@ -1308,7 +1410,7 @@
   (let [[gid & more] (:goals ps)]
     (when-not gid (fail! "no goals"))
     (install!)
-    (let [ps (binding [*fuel* (atom max-steps) *no-split* false *simp-cache* (atom {})] (prove ps gid))]
+    (let [ps (binding [*fuel* (atom max-steps) *no-split* false *simp-cache* (atom {}) *failed* (atom #{})] (prove ps gid))]
       (assoc ps :goals (vec more)))))
 
 (a/register-tactic! 'clj_model_total total-tactic)
