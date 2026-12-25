@@ -1249,6 +1249,24 @@ The manifest covers these parts of an end-to-end code claim:
   for that reason. Verification no longer works without the project: a bundle
   whose spec is not on the classpath is refused, not replayed.
 
+`passes` on an edge into a join, and patterns over every order (writ-s87.23).
+`behaviour_graph` no longer refuses a `passes` whose edge goes to a join.
+`routing` reads, for a join member `passes` gives a fn, any form of that
+member's one call as its item of what a driver hands the join, and makes a
+`#passes` entry per member, outcome and path (`join-passes`), which
+`behaviour_route` turns into the same law it makes for an edge between steps
+(with the value as it is where the outcome has no fn); a step that starts the
+join's steps in its own code is refused. `behaviour_join` builds a join with
+its combination from what each member's edge for the outcome it gave passes,
+not its first edge's. `temporal` reads a walked run on every order of its
+branches by exploring (node, monitors) instead of the first 512 orders it
+listed, an order past which a breaking one went unseen, and composes a law
+past 512 merges, or over an `any` of more than 4 steps, with each (progress,
+monitor) entry made once and bound in a `let` instead of walking; `recorded`
+reads recorded runs the same way. Every law the 566 demo specs made before is
+made the same (names, walked or composed, and props), so no claim changes but
+the new ones; the changed files' hashes moved.
+
 ## Kernel-checked laws
 
 `(writ.spec/check spec-ns {:kernel true})` takes each law writ proved or
