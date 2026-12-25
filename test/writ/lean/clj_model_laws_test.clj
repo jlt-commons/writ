@@ -737,26 +737,28 @@
     (is (= :kernel-checked (:status (k 'add-commutes))))
     (is (= :kernel-checked (:status (k 'clamp-stays-in-range))))
     (is (= :kernel-checked (:status (k 'double-all-keeps-the-count))))
-    (is (= [:not-checked :script-failed] ((juxt :status :reason) (k 'total-is-not-negative))))
+    (testing "a fold writ proved by generalising its accumulator, argued by its invariant
+              (writ.lean.clj-model.hints, writ-x9d.3)"
+      (is (= :kernel-checked (:status (k 'total-is-not-negative)))))
     (testing "each signed fn's totality law goes to the kernel like any other law"
       (is (= :kernel-checked (:status (k 'add:total))))
       (is (= :kernel-checked (:status (k 'double-all:total))))
-      (is (= [:not-checked :script-failed] ((juxt :status :reason) (k 'total:total)))))
+      (is (= :kernel-checked (:status (k 'total:total)))))
     (testing "a law writ only tested is attempted too, and keeps writ's status"
       (is (= :kernel-checked (:status (k 'a-label-is-a-string))))
       (is (= :kernel-checked (:status (k 'an-area-is-not-negative))))
       (is (#{:tested :unproved} (:status (by 'a-label-is-a-string))))))
   (testing "the signed fns' totality laws are counted apart, as writ's proof count does"
-    (is (= {:checked 5 :tested-checked 2 :laws 6 :not-checked {:script-failed 1}
-            :total {:checked 5 :tested-checked 2 :fns 6 :not-checked {:script-failed 1}}}
+    (is (= {:checked 6 :tested-checked 2 :laws 6 :not-checked {}
+            :total {:checked 6 :tested-checked 2 :fns 6 :not-checked {}}}
            (:kernel @report)))
-    (is (str/includes? (:message @report) "5 of 6 laws checked by writ's kernel"))
+    (is (str/includes? (:message @report) "6 of 6 laws checked by writ's kernel"))
     (is (re-find #"proved by the kernel, though writ only tested them \(2[^)]*\): a-label-is-a-string, an-area-is-not-negative\n"
                  (:message @report)))
-    (is (str/includes? (:message @report) "5 of 6 signed fns' totality laws checked by writ's kernel"))
+    (is (str/includes? (:message @report) "6 of 6 signed fns' totality laws checked by writ's kernel"))
     (is (re-find #"proved by the kernel, though writ only tested them \(2[^)]*\): double-all:total, label:total\n"
                  (:message @report)))
-    (is (re-find #"not checked, [^\n]*\(1\): total:total" (:message @report))))
+    (is (not (str/includes? (:message @report) "not checked"))))
   (testing "a fn the kernel proved total is proved total, though writ only tested it"
     (is (= {:proved 6 :kernel 2 :tested 0 :fns 6} (get-in @report [:proof :total])))
     (is (str/includes? (:message @report)
@@ -773,10 +775,10 @@
   (let [r (spec/check 'writ.spec-demo.kernel-laws-spec {:kernel (merge budget {:attempt :proved})})
         by (into {} (map (juxt :law :kernel)) (:laws r))]
     (is (= [:not-checked :not-proved] ((juxt :status :reason) (by 'a-label-is-a-string))))
-    (is (= {:checked 3 :tested-checked 0 :laws 6 :not-checked {:not-proved 2 :script-failed 1}
-            :total {:checked 3 :tested-checked 0 :fns 6 :not-checked {:not-proved 2 :script-failed 1}}}
+    (is (= {:checked 4 :tested-checked 0 :laws 6 :not-checked {:not-proved 2}
+            :total {:checked 4 :tested-checked 0 :fns 6 :not-checked {:not-proved 2}}}
            (:kernel r)))
-    (is (str/includes? (:message r) "3 of 6 laws checked by writ's kernel"))
+    (is (str/includes? (:message r) "4 of 6 laws checked by writ's kernel"))
     (is (str/includes? (:message r) "4 of 6 signed fns proved total; threw on no test, not proved: double-all, label")
         "a totality law the kernel did not check is as writ left it")))
 
