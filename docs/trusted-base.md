@@ -2030,6 +2030,28 @@ statement is the one it always was, and the law's export carries the lemma's and
 the lift's theorems for `writ.bundle.kernel` to admit again. A lemma counts toward
 no law in the kernel summary. `laws`' hash moved for this.
 
+A check's kernel outcome is cached and replayed (writ-x9d.5). `writ.spec.kernel-cache`
+(pinned) keeps the last outcome of a spec and target in the proof cache's directory,
+`kernel--<spec>--<target>.edn` and the export beside it, under the sha256 of what the
+outcome depends on: the laws as the kernel reads them (props, statuses, lemmas, and
+writ's proofs, which seed the kernel's scripts), the spec's types, the kernel's options,
+budget and timeout, a model check's certificates, writ-version (every file of writ: the
+model, the translator, the kernel and Init), the trusted base's pins, the Jolt version,
+and the defmodel sources; and with the sha256 of the source file of each namespace the
+models were read from and of the namespaces those require. A replay is taken only when the
+key and every source hash match and the kernel checks it again: each law and lemma it says
+is kernel-checked has its theorems in its evidence, in the order the check makes them;
+each certificate it says is checked is the evidence's, as the check states it from its
+obligations now; and `writ.bundle.kernel/verify` admits the export on top of Init and holds
+each theorem and certificate to its statement, as a bundle's verify does. Anything else is
+refused and the check runs the kernel as if there were no entry. A not-checked verdict
+claims nothing and is taken as stored. A replay rests on what a bundle's verify rests on:
+that the export's models are the translation of the laws and the code, which the key stands
+for. `laws` now exports the checked lemmas' theorems too (a lemma no law cites was not in
+the export) and returns the export, the lemmas and the namespaces it read; `certificate-
+evidence` is public for the cache to state a certificate's evidence as the check does.
+`laws`' and `check`'s hashes moved for this.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and

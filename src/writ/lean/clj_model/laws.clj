@@ -1482,7 +1482,7 @@
         :else (check-law spec-ns (:law r) (:prop r) tenv
                          (cond-> opts (keeps-requires? r) (assoc ::guards guards)))))
 
-(defn- certificate-evidence
+(defn certificate-evidence
   "What the kernel evidence says of each certificate of cs (opts' ::certificates) the kernel
   checked (certs, by key), for writ.bundle.kernel to hold its theorems to: [{:invariant
   name, or :property name, :system :theorem :certificate :obligations}]."
@@ -1508,22 +1508,32 @@
         outcomes (binding [lem/*context* (lem/context-for spec-ns results (::anns opts))]
                    (let [ls (lem/outcomes outcome results)]
                      (vec (map-indexed (fn [i r] (if (:lemma r) (get ls i) (outcome r))) results))))
-        checked (keep-indexed (fn [i o] (when (and (= :checked (:kernel o)) (not (:lemma (nth results i))))
-                                          (cond-> {:law (:law (nth results i)) :theorems (:theorems o)}
-                                            (:assumes o) (assoc :assumes (:assumes o)))))
-                              outcomes)
+        checked-of (fn [lemma?]
+                     (keep-indexed (fn [i o] (when (and (= :checked (:kernel o)) (= lemma? (boolean (:lemma (nth results i)))))
+                                               (cond-> {:law (:law (nth results i)) :theorems (:theorems o)}
+                                                 (:assumes o) (assoc :assumes (:assumes o)))))
+                                   outcomes))
+        checked (checked-of false)
+        ;; the lemmas checked, whose theorems the export carries too, so a replay of this
+        ;; check (writ.spec.kernel-cache) has the kernel check them again
+        lemmas (vec (checked-of true))
         ;; a model check's certificates, over the laws' theorems in this session
         by-law (into {} (map (fn [r o] [(:law r) o]) results outcomes))
         certs (into {} (for [c (::certificates opts)] [(:key c) (certificate-of spec-ns c by-law tenv opts)]))
         cert-names (for [[_ c] certs :when (= :kernel-checked (:status c)) n [(:theorem c) (:certificate c)]] n)
         cert-evidence (certificate-evidence (::certificates opts) certs)
-        export (when (seq checked)
+        export (when (or (seq checked) (seq lemmas))
                  ((requiring-resolve 'writ.lean.export/export)
                   @state/lean-env @@(requiring-resolve 'writ.kernel.init-env/env)
-                  (concat (mapcat #(map :name (:theorems %)) checked) cert-names)))]
+                  (concat (mapcat #(map :name (:theorems %)) checked) cert-names
+                          (mapcat #(map :name (:theorems %)) lemmas))))]
     (cond-> {:results (mapv (fn [r o] (cond-> r o (assoc :kernel (kernel-entry o)))) results outcomes)
-             :evidence (when export (cond-> {:export export :laws (vec checked)}
-                                      (seq cert-evidence) (assoc :certificates cert-evidence)))}
+             :evidence (when (seq checked) (cond-> {:export export :laws (vec checked)}
+                                             (seq cert-evidence) (assoc :certificates cert-evidence)))
+             :export export
+             :lemmas lemmas
+             ;; the namespaces whose sources the models were read from
+             :sources (vec (sort (keys @ns-forms)))}
       (seq certs) (assoc :certificates certs))))
 
 (defn- shared-declaration?
@@ -1546,7 +1556,9 @@
    attempts only the proved ones (:not-proved for the rest). A tested law the kernel checks
    keeps writ's :status: the kernel's verdict is its :kernel entry alone. opts: :max-heartbeats
    and :timeout-ms per law (check-law's). Returns {:results … :evidence {:export s :laws […]}} (:evidence
-   nil when no law was checked). Runs in a session of its own, from Init with the model and
+   nil when no law was checked), with :export the export alone (the checked lemmas' theorems
+   in it too), :lemmas the checked lemmas as :laws has the laws, and :sources the namespaces
+   the models were read from. Runs in a session of its own, from Init with the model and
    codecs installed, so its outcome is the same whatever ran before it; the first call
    admits Init (about a minute)."
   [spec-ns results tenv opts]
