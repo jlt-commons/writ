@@ -189,11 +189,15 @@
                                         (catch clojure.lang.ExceptionInfo ex
                                           (when k (swap! seen assoc k :failed))
                                           (throw ex)))))]
-      (doseq [f '[t-every-pair t-every-at t-state-neq]]
-        (testing (str f)
+      (doseq [f0 '[t-every-pair t-every-at t-state-neq]]
+        ;; on a copy of the law (the law itself is proved by it-proves-what-answers)
+        (let [[_ params src] (first (filter #(= f0 (first %)) conforming))
+              f (symbol (str f0 "-once"))]
+          (b/define-modelled! f params 'Bool src this-ns)
+         (testing (str f)
           (is (= :proved (prove! f (total-script f))))
           (is (some #{:failed} (vals @seen)) "some tactic failed on the way")
-          (is (zero? @reruns) "and none was run again on a goal it failed on"))))))
+          (is (zero? @reruns) "and none was run again on a goal it failed on")))))))
 
 (deftest omega-reads-no-fact-from-these-goals
   ;; omega on them is its fast paths, else its search on the hypotheses alone: omega on False
