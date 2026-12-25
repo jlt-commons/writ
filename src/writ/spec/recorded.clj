@@ -342,7 +342,9 @@
                         :else :holds)]]
       [nm (:form p) v
        (case v
-         :violated (trace/show (trace/order (second bad) {}))
+         :violated (trace/show (trace/order (temporal/first-order trace #{(temporal/init p)} (order-step p pred)
+                                                                   #(= :violated (temporal/set-verdict p % (some? end))))
+                                            {}))
          :inconclusive (if end
                          "the run keeps no values for its predicates, and they decide it"
                          "the run is cut short, and how it would go on decides it")

@@ -991,6 +991,23 @@
               (recur (into (pop todo) (map first fresh)) (into parents fresh) ends))))
         ends))))
 
+(defn first-order
+  "The first order of trace's positions, in the order interleavings lists
+  them (the earlier branch's position first), that leaves a run in
+  monitors bad? holds of, from monitors sts; nil when none does.  A
+  depth-first search that reads each (node, monitors) once: one already
+  read led to no such order."
+  [trace sts step-set bad?]
+  (let [seen (volatile! #{})]
+    (letfn [(go [node ss]
+              (when-not (contains? @seen [node ss])
+                (vswap! seen conj [node ss])
+                (let [mv (node-moves trace node)]
+                  (if (empty? mv)
+                    (when (bad? ss) ())
+                    (some (fn [[pos n']] (some->> (go n' (step-set ss pos)) (cons pos))) mv)))))]
+      (some-> (go (settle trace [0 nil]) sts) vec))))
+
 (defn set-verdict
   "The verdict of pattern p on a run its monitors sts leave it in,
   finished? when it ended: :violated or :holds where every one agrees,
@@ -1019,12 +1036,12 @@
     [(set-verdict p sts finished?) order]))
 
 (defn breaking-order
-  "An order of walk w's positions that breaks pattern p, pred a fn of a
-  predicate and a value, or nil: every order is read (order-ends)."
+  "The first order of walk w's positions that breaks pattern p, pred a fn
+  of a predicate and a value, or nil: every order is read (first-order)."
   [p w pred]
   (when (:trace w)
-    (some (fn [[v o]] (when (= :violated v) o))
-          (order-verdicts p (:trace w) (valued-step p pred) (some? (:end w))))))
+    (first-order (:trace w) #{(init p)} (valued-step p pred)
+                 #(= :violated (set-verdict p % (some? (:end w)))))))
 
 (defn walk-verdict
   "The verdict of pattern p on walk w of a behaviour graph, pred a fn of
