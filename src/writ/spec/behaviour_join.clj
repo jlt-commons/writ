@@ -34,6 +34,18 @@
 
 (defn- or* [xs] (if (next xs) (cons 'or xs) (first xs)))
 
+(defn- member-value
+  "Form of what join member m hands the join, r its result's form: what
+  its edge for the outcome r has passes on, which differ only where
+  `passes` gives its edges different fns, tested outcome by outcome."
+  [graph hop m r]
+  (let [os (sort-by str (keys (get graph m)))
+        vs (map #((:value (hop m %)) r) os)]
+    (if (apply = vs)
+      (first vs)
+      (reduce (fn [inner [o v]] (list 'if ((:run (hop m o)) r) v inner))
+              (last vs) (reverse (butlast (map vector os vs)))))))
+
 (defn- combined-outcome
   "join-outcome for a join with combination comb."
   [graph hop members comb o]
@@ -41,7 +53,7 @@
     {:test (fn [rs] (or* (for [w (sort-by str (get comb o))]
                            (let [ts (for [[m oc r] (map vector members w rs) :when (keyword? oc)] (is m oc r))]
                              (if (seq ts) (and* ts) true)))))
-     :value (fn [rs] (mapv (fn [m r] ((:value (hop m (first (keys (get graph m))))) r)) members rs))}))
+     :value (fn [rs] (mapv (fn [m r] (member-value graph hop m r)) members rs))}))
 
 (defn- default-outcome
   "join-outcome for a join with no combination: :ok when each step gives

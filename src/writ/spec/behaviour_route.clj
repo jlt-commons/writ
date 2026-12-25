@@ -6,7 +6,8 @@
   on every input taking the path the result is not in an outcome whose
   edge the path does not take.  passes-laws: where `passes` gives an
   edge a fn, that what the driver hands on along it is what the fn makes
-  of the step's value.  Both range over the driver's input, :in, and name
+  of the step's value (on an edge into a join, the value it hands the
+  join for that step).  Both range over the driver's input, :in, and name
   the target's fns and the spec's predicates only."
   (:require [clojure.walk :as walk]
             [writ.spec.behaviour-graph :as bgraph :refer [ctor-of nested? pred-fn-form spec-of step-fns]]
@@ -124,14 +125,15 @@
                   from (gives-from ctx call step o)
                   is-o (if from (list 'and is-o from) is-o)
                   law (as-law-form (list 'if (cons 'and (concat (:conds path) [is-o]))
-                                         (list '= arg (pred-fn-form f value))
+                                         (list '= arg (if f (pred-fn-form f value) value))
                                          true))]]
         (if law
           {:name (symbol (str gname ":" step ":" (name o) "#passes" (when (next ls) (str "." (inc k)))))
            :oid (str "behaviour." gname "." step "." (name o) ".passes" (when (next ls) (str "." (inc k))))
            :prop (list 'forall ['in (entry-type e)] (list 'let [param 'in] law))
-           :explain (str "`passes " step "` says its " o " passes on " (pr-str (nth f 2)) ", " (first (second f))
-                         " its value, but `" d "` passes " (if (symbol? to) (str "`" to "` ") (str to ", "))
+           :explain (str "`passes " step "` says its " o " passes on "
+                         (if f (str (pr-str (nth f 2)) ", " (first (second f)) " its value") "its value as it is")
+                         ", but `" d "` passes " (if (symbol? to) (str "`" to "` ") (str to ", "))
                          "something else: " (routing/show path))}
           ;; routing refuses a path a law cannot state (passed-on)
           (throw (ex-info (str "writ cannot state what `" d "` passes on along " step "'s " o " as a law: "
