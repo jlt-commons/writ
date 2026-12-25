@@ -34,6 +34,18 @@
 
 (defn- or* [xs] (if (next xs) (cons 'or xs) (first xs)))
 
+(defn- member-value
+  "Form of what join member m hands the join, r its result's form: what
+  its edge for the outcome r has passes on, which differ only where
+  `passes` gives its edges different fns, tested outcome by outcome."
+  [graph hop m r]
+  (let [os (sort-by str (keys (get graph m)))
+        vs (map #((:value (hop m %)) r) os)]
+    (if (apply = vs)
+      (first vs)
+      (reduce (fn [inner [o v]] (list 'if ((:run (hop m o)) r) v inner))
+              (last vs) (reverse (butlast (map vector os vs)))))))
+
 (defn- combined-outcome
   "join-outcome for a join with combination comb."
   [graph hop members comb o]
@@ -41,7 +53,7 @@
     {:test (fn [rs] (or* (for [w (sort-by str (get comb o))]
                            (let [ts (for [[m oc r] (map vector members w rs) :when (keyword? oc)] (is m oc r))]
                              (if (seq ts) (and* ts) true)))))
-     :value (fn [rs] (mapv (fn [m r] ((:value (hop m (first (keys (get graph m))))) r)) members rs))}))
+     :value (fn [rs] (mapv (fn [m r] (member-value graph hop m r)) members rs))}))
 
 (defn- default-outcome
   "join-outcome for a join with no combination: :ok when each step gives
@@ -76,8 +88,9 @@
   ..]}} :why reason} of e's edges to (all ..): each branch's paths of
   hops to the step of the join it reaches (branch-paths), and why a
   pattern law cannot be composed over them, or nil: a branch with more
-  than max-paths paths, one that loops, or an `any` of more than 4
-  steps.  hop as for branch-paths."
+  than max-paths paths, or one that loops.  (An `any` of any size
+  composes: writ.spec.temporal/law-form shares its orders.)  hop as for
+  branch-paths."
   [e hop max-paths]
   (let [es (for [[s edges] (:behaviour-graph e), [o t] edges, t (bgraph/targets t)] [s o t])
         forks (into {} (for [j (keys (:behaviour-joins e))
@@ -94,10 +107,7 @@
     {:forks forks
      :why (cond (some (fn [[_ {:keys [paths]}]] (some #(> (count %) max-paths) paths)) forks)
                 (str "a branch has more than " max-paths " paths")
-                (some #(find-cycle inner %) on-branch) "a branch loops"
-                (some (fn [[_ t]] (and (bgraph/fork? t) (= 'any (first t)) (> (count (rest t)) 4)))
-                      (mapcat second (:behaviour-graph e)))
-                "an `any` races more than 4 steps")}))
+                (some #(find-cycle inner %) on-branch) "a branch loops")}))
 
 (defn join-hops
   "The hops through join j that give outcome o, hop the hop of a step's outcome: one per
