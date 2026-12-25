@@ -129,6 +129,7 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :as callees]
+            [writ.lean.clj-model.lemmas :as lem]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.split :as split]
             [writ.lean.clj-model.state :as st]
@@ -1064,6 +1065,18 @@
        (catch Throwable t
          (if (open-rest? t) (throw t) (script-after! n t)))))
 
+(defn- with-lemmas!
+  "Law model `n` proved by the check's kernel-checked lemmas (writ.lean.clj-model.lemmas), when
+   one speaks of a fn its model calls: :proved, or nil when none does or the script fails (the
+   law is then tried as if there were none). Not in throw mode, whose models the lemmas'
+   theorems do not speak of."
+  [n mode]
+  (when-not mode
+    (try (when-let [s (lem/script n)] (b/prove-conforms! n s))
+         (catch Throwable t
+           (when (config/budget-error? t) (throw t))
+           nil))))
+
 (defn- prove-case!
   "Prove the conformance of law model `n` by the model's script; in throw mode, or over a fn
    binder, a law over a list the script does not prove is tried again by induction on its
@@ -1071,7 +1084,8 @@
    answers, depends on the elements in order)."
   [n mode]
   (refuse-recursive-data! n)
-  (try (cond
+  (or (with-lemmas! n mode)
+   (try (cond
          ;; a law with no binders is closed: the kernel decides it by evaluating its model
          ;; (Eq.refl, kernel reduction alone, once), a model checker's certificate law among them
          (empty? (:params (b/info n)))
@@ -1094,7 +1108,7 @@
                     (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
              (try (b/prove-conforms! n (proof/throw-induction-script n pairs))
                   (catch Throwable _ (throw t)))
-             (throw t))))))
+             (throw t)))))))
 
 (defn- state-override
   "The callees source override for a law case's declared vars (`law-fn`'s :state): each fn
@@ -1469,11 +1483,10 @@
                                    (reach/certificate! G ps ts hyps))))))))
 
 (defn- law-outcome
-  "The kernel's outcome of law result r (check-laws*): nil for a lemma, else check-law's,
-  or why it is not attempted."
+  "The kernel's outcome of law (or lemma) result r (check-laws*): check-law's, or why it is not
+  attempted."
   [spec-ns r tenv opts taken guards]
-  (cond (:lemma r) nil
-        (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
+  (cond (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
                                       :detail (out-of-scope-kind r guards)}
         ;; a model check's certificate law is decided by evaluation
         (not (or (taken (:status r)) (and (:certificate r) (= :evaluated (:status r)))))
@@ -1494,6 +1507,48 @@
           :system (:system k) :theorem (:theorem k) :certificate (:certificate k)
           :obligations ((requiring-resolve 'writ.spec.model-check/obligation-parts) (:hyps c))})))
 
+(defn- usable-lemma?
+  "May lemma result r, of outcome o, be cited by the laws after it? Only when the kernel checked
+  it, with no assumption (:assumes) and not in throw mode, and writ did not refute it: a lemma
+  that failed, or was only tested, is no theorem."
+  [r o]
+  (boolean (and (:lemma r) (= :checked (:kernel o)) (not (:assumes o)) (not (:mode o))
+                (not= :failed (:status r)))))
+
+(def ^:private retried
+  "The reasons a lemma not checked is tried again once another lemma is admitted."
+  #{:script-failed :budget :timeout :open-record})
+
+(defn- lemma-outcomes
+  "{index outcome} of the lemmas among results, each admitted for the checks after it once
+  the kernel checks it (writ.lean.clj-model.lemmas/admit!). A lemma may cite another, in any
+  order: the ones not checked are tried again while another is admitted, so the outcome does
+  not depend on the order the proof namespace states them in."
+  [f results]
+  (loop [pending (filterv #(:lemma (nth results %)) (range (count results))) done {}]
+    (let [[done' left admitted]
+          (reduce (fn [[d p n] i]
+                    (let [r (nth results i)
+                          o (f r)]
+                      (if (usable-lemma? r o)
+                        (do (lem/admit! (:law r) (:prop r) (:theorems o)) [(assoc d i o) p (inc n)])
+                        [(assoc d i o) (cond-> p (retried (:reason o)) (conj i)) n])))
+                  [done [] 0] pending)]
+      (if (or (empty? left) (zero? admitted))
+        done'
+        (recur left done')))))
+
+(defn- lemma-context
+  "The check's lemma context (writ.lean.clj-model.lemmas/context), with the spec's signatures
+  (opts ::anns, else read from the spec) qualified by its target; nil when it has no lemma."
+  [spec-ns results opts]
+  (when (some :lemma results)
+    (lem/context (or (::anns opts)
+                     (try (let [e ((requiring-resolve 'writ.spec.instrument/entry) spec-ns nil)]
+                            (into {} (for [[f sig] (:anns e)] [(symbol (str (:target e)) (name f)) sig])))
+                          (catch Throwable _ {})))
+                 spec-ns)))
+
 (defn- check-laws*
   "check-laws, in the session."
   [spec-ns results tenv opts]
@@ -1503,8 +1558,11 @@
         guards (requires-guards (if (contains? opts :writ.spec/components)
                                   (:writ.spec/components opts)
                                   (when (some keeps-requires? results) (components-of spec-ns))))
-        outcomes (mapv #(law-outcome spec-ns % tenv opts taken guards) results)
-        checked (keep-indexed (fn [i o] (when (= :checked (:kernel o))
+        outcome #(law-outcome spec-ns % tenv opts taken guards)
+        outcomes (binding [lem/*context* (lemma-context spec-ns results opts)]
+                   (let [ls (lemma-outcomes outcome results)]
+                     (vec (map-indexed (fn [i r] (if (:lemma r) (get ls i) (outcome r))) results))))
+        checked (keep-indexed (fn [i o] (when (and (= :checked (:kernel o)) (not (:lemma (nth results i))))
                                           (cond-> {:law (:law (nth results i)) :theorems (:theorems o)}
                                             (:assumes o) (assoc :assumes (:assumes o)))))
                               outcomes)
@@ -1533,8 +1591,11 @@
 
 (defn check-laws
   "writ's law results of spec `spec-ns` (each with its qualified :prop and :status), each
-   but a lemma given a :kernel entry: {:status :kernel-checked …} or {:status :not-checked
-   :reason k :detail s}. The laws writ proved and the ones it only tested are attempted (a
+   given a :kernel entry: {:status :kernel-checked …} or {:status :not-checked :reason k
+   :detail s}. A proof namespace's lemmas (:lemma, taken first, in any order) that the kernel
+   checks are cited by the laws after them (writ.lean.clj-model.lemmas): a law whose model
+   calls a fn a lemma speaks of is tried first with the lemma's theorem; opts ::anns
+   {qualified-fn {:params [T…] :ret T}} the fns' signatures, else the spec's. The laws writ proved and the ones it only tested are attempted (a
    failed, vacuous, closed or witnessed one is :not-attempted); opts :attempt :proved
    attempts only the proved ones (:not-proved for the rest). A tested law the kernel checks
    keeps writ's :status: the kernel's verdict is its :kernel entry alone. opts: :max-heartbeats
@@ -1574,7 +1635,8 @@
    those writ only tested (:tested-checked), and the others by reason; and the signed fns'
    totality laws apart, as writ's proof count has them, under :total (:fns for :laws)."
   [results]
-  (let [{tot true rs false} (group-by #(boolean (:totality %)) results)]
+  ;; a lemma counts toward no law (writ.spec/lemma)
+  (let [{tot true rs false} (group-by #(boolean (:totality %)) (remove :lemma results))]
     (cond-> (coverage* rs)
       (some :kernel tot) (assoc :total (let [c (coverage* tot)]
                                          (-> c (dissoc :laws) (assoc :fns (:laws c))))))))

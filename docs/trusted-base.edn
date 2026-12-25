@@ -4,6 +4,7 @@
  :roots [writ.core writ.spec]
  :outside {writ.lean.attrs "meta layer ported from Ansatz; the kernel checks what it produces"
            writ.lean.clj-model.keyed "lemma producer; the kernel checks each lemma before simp may use it"
+           writ.lean.clj-model.lemmas "proof producer; the kernel checks its terms and the lemmas it cites"
            writ.lean.clj-model.proof "proof producer; the kernel checks its terms"
            writ.lean.clj-model.reasons "only words why a law was not kernel-checked"
            writ.lean.clj-model.recursion "proof producer; the kernel checks its terms"
@@ -109,7 +110,7 @@
   {:path "src/writ/lean/clj_model/comprehension.clj"
    :sha256 "125956454b7f90de5ba88b9de2f43fbabf61ed4a05aa023598d6febc644b59cb"}
   {:path "src/writ/lean/clj_model/laws.clj"
-   :sha256 "537a42d6a4edb0d67180225b22b5454093b3b53587242b7cff313ac58261cd85"}
+   :sha256 "907d4c3cf02610525047b2fa5e4a3484cbdccc4e61b4ea39ddb583950c62f157"}
   {:path "src/writ/lean/clj_model/literal.clj"
    :sha256 "27b031e2cd9bcd334225e700c53413b0205f316cc4fd32e8dff800c3c58b6133"}
   {:path "src/writ/lean/clj_model/state.clj"
