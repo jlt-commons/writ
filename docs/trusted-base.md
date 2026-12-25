@@ -2033,6 +2033,21 @@ equalities. Each is a kernel theorem proved by `cases` or simp, and joins
 trusted base as a proof producer is; `boundary`'s change is the call that installs
 them, so its hash moved. No claim of the model changes.
 
+A proof namespace's lemmas are kernel-checked as laws are, and the laws after them
+cite the ones the kernel checked (writ-x9d.4). `writ.lean.clj-model.laws` (pinned)
+takes the lemmas first and tries the ones not checked again while another is
+admitted, and hands `writ.lean.clj-model.lemmas` only a lemma the kernel checked,
+not under an assumption or in throw mode, and that writ did not refute: a lemma
+that failed or was only tested is never cited. `lemmas` is outside the trusted base
+as a proof producer: it lifts a fn a lemma speaks of to its declared types (the
+boundary's conformance, then `F.eq`, the fn's model at encoded arguments is `some`
+of the encoding of `F`, from the decoder's inversion `CljM.dec_inv_*`), has the
+lemma's theorem as a hypothesis of a law's proof, and splits the decisions it
+leaves. Every theorem it makes is checked by the kernel, the law's conformance
+statement is the one it always was, and the law's export carries the lemma's and
+the lift's theorems for `writ.bundle.kernel` to admit again. A lemma counts toward
+no law in the kernel summary. `laws`' hash moved for this.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and
