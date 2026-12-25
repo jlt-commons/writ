@@ -170,6 +170,23 @@
                 acc)))
           [[] (vec as)] lctx))
 
+(def ^:dynamic *proofs*
+  "An atom of closed statement -> its proof by cases (or nil, none), in one run of a tactic
+   (the env fixed), or nil: the same claim on the same facts meets the walk again on each
+   branch of a split above it."
+  nil)
+
+(defn- closed-proof [env T ctorss]
+  (if-let [c *proofs*]
+    (let [k [T ctorss]
+          hit (find @c k)]
+      (if hit
+        (val hit)
+        (let [pf (cases-proof (ktc/mk-tc env) T ctorss)]
+          (swap! c assoc k pf)
+          pf)))
+    (cases-proof (ktc/mk-tc env) T ctorss)))
+
 (defn decide-proof
   "A proof that Bool x is b (Bool.true or Bool.false), x over a few atoms of finite type of
    lctx (`atoms`), from the hypotheses `t = true`/`t = false` over them, by evaluation at each
@@ -182,7 +199,7 @@
           T1 (e/abstract-many (replace-atoms T0 subst) (map second subst))]
       (when-not (e/has-fvar-flag T1)
         (let [T (reduce (fn [acc [t _]] (e/forall' "a" (atom-type lctx t) acc :default)) T1 (reverse as))]
-          (when-let [pf (cases-proof (ktc/mk-tc env) T (map second as))]
+          (when-let [pf (closed-proof env T (map second as))]
             (apply e/app* pf (concat (map first as) (map (comp e/fvar first) hs)))))))))
 
 (defn answers-proof

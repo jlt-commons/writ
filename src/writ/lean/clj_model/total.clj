@@ -908,10 +908,14 @@
   "gid, `P (Bool.rec a b (ord v)) = true` of an every? over v (colls: CljM.every): a, the
    unordered branch, `bind (bind (mapC f it) k) g`, b `bind (everyC f it) g`. Where the map
    answers the two agree (`CljM.ans_cond_everyC`), so a alone is followed, not each branch
-   with all that follows it (writ-c7d.172). P must not hold of none; nil when the shape or P
-   is not so."
+   with all that follows it (writ-c7d.172). v a hash set or map, and P must not hold of none;
+   nil when they are not so, or a fails (an element's test that does not answer)."
   [ps gid {:keys [P mk]} a b c]
-  (when (and (= "CljM.ord" (head-name c)) (= "Option.bind" (head-name a)) (= "Option.bind" (head-name b)))
+  (when (and (= "CljM.ord" (head-name c))
+             ;; a hash set or hash map, whose order is unknown past one element: an ordered
+             ;; collection's every? is followed in order, as its lemmas read it
+             (#{"CljM.V.vset" "CljM.V.vumap"} (head-name (first (args c))))
+             (= "Option.bind" (head-name a)) (= "Option.bind" (head-name b)))
     (let [[_ β m1 g] (args a)
           [_ β2 m2 g2] (args b)]
       (when (and (= β β2) (= g g2) (= "CljM.everyC" (head-name m2)) (= "Option.bind" (head-name m1)))
@@ -1490,7 +1494,8 @@
   (let [[gid & more] (:goals ps)]
     (when-not gid (fail! "no goals"))
     (install!)
-    (let [ps (binding [*fuel* (atom max-steps) *no-split* false *simp-cache* (atom {}) *failed* (atom #{})] (prove ps gid))]
+    (let [ps (binding [*fuel* (atom max-steps) *no-split* false *simp-cache* (atom {}) *failed* (atom #{})
+                                fin/*proofs* (atom {})] (prove ps gid))]
       (assoc ps :goals (vec more)))))
 
 (a/register-tactic! 'clj_model_total total-tactic)

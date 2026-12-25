@@ -10,6 +10,7 @@
             [writ.lean.config :as config]
             [writ.lean.env :as env]
             [writ.lean.clj-model.boundary :as b]
+            [writ.lean.clj-model.finite :as fin]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.total :as total]
             [writ.lean.clj-model.total-terms :as tt]
@@ -266,3 +267,36 @@
     (let [r (try (prove! f (total-script f)) (catch Exception ex ex))]
       (is (instance? clojure.lang.ExceptionInfo r) "a tactic error, not a crash or a proof")
       (is (re-find #"clj_model_total: an = it cannot compute" (str (ex-message r)))))))
+
+(deftest a-term-over-bool-parameters-is-decided-at-each-of-their-values
+  ;; writ-c7d.172: writ.lean.clj-model.finite's proof, the parameters' recursor with a leaf per
+  ;; case, checks in the kernel; a claim false at one of their values, or false where only a
+  ;; fact on the path rules that value out and the fact is not there, has no proof
+  (proof/install-library!)
+  (let [env (a/env)
+        [i j h] [910001 910002 910003]
+        [c d] [(e/fvar i) (e/fvar j)]
+        local (fn [id ty] [id {:tag :local :id id :type ty}])
+        lctx (into {} [(local i tt/bool-ty) (local j tt/bool-ty)])
+        fact (tt/eqb (e/app* (tt/const "Bool.or") c d) tt/bfalse)
+        with-fact (into lctx [(local h fact)])
+        not-c (e/app (tt/const "Bool.not") c)
+        ;; stmt and its proof pf over the locals ids (their types tys) as closed terms
+        closed (fn [ids tys stmt pf]
+                 (let [bind (fn [mk t] (reduce (fn [t [id ty]] (mk "x" ty (e/abstract-many t [id]) :default))
+                                               t (reverse (map vector ids tys))))]
+                   [(bind e/forall' stmt) (bind e/lam pf)]))]
+    (testing "c && !c is false at both values of c"
+      (let [x (e/app* (tt/const "Bool.and") c not-c)
+            pf (fin/decide-proof env lctx x tt/bfalse)]
+        (is (some? pf))
+        (let [[T v] (closed [i] [tt/bool-ty] (tt/eqb x tt/bfalse) pf)]
+          (is (env/verifies? env T v) "the kernel checks it"))
+        (is (nil? (fin/decide-proof env lctx x tt/btrue)))))
+    (testing "!c is true where c || d is false"
+      (let [pf (fin/decide-proof env with-fact not-c tt/btrue)]
+        (is (some? pf))
+        (let [[T v] (closed [i j h] [tt/bool-ty tt/bool-ty fact] (tt/eqb not-c tt/btrue) pf)]
+          (is (env/verifies? env T v) "the kernel checks it, the case c = true eliminated by the fact")))
+      (is (nil? (fin/decide-proof env lctx not-c tt/btrue)) "and without the fact there is no proof")
+      (is (nil? (fin/decide-proof env with-fact d tt/btrue)) "nor of what the fact makes false"))))
