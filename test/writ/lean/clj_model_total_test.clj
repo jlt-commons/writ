@@ -14,6 +14,8 @@
             [writ.lean.clj-model.total :as total]
             [writ.lean.clj-model.total-terms :as tt]
             [writ.lean.expr :as e]
+            [writ.lean.level :as wlvl]
+            [writ.lean.name :as wname]
             [writ.lean.clj-model-support :as s :refer [lookup]]))
 
 (def ^:private this-ns 'writ.lean.clj-model-total-test)
@@ -228,6 +230,35 @@
     (is (var-equation? env (into {} [(hyp 1 tt/nat) (hyp 3 (e/app* (tt/const "Eq" [tt/one]) tt/nat (e/fvar 1) (tt/nat-lit 0)))])))
     (is (var-equation? env (into {} [(hyp 3 (e/app (e/fvar 7) (e/fvar 1)))]))
         "a hypothesis whose type might reduce to an equation")))
+
+(deftest refute-at-index-tries-only-indices-whose-element-the-path-reads
+  ;; writ-c7d.156: fair:initiate-probe stated its every? at 0, then at the token's node it knew
+  ;; was 0, and at indices no other hypothesis read, each a case-out that could only fail
+  (let [zero-index? #'writ.lean.clj-model.total/zero-index?
+        reads-witness? #'writ.lean.clj-model.total/reads-witness?
+        cased-at? #'writ.lean.clj-model.total/cased-at?
+        hyp (fn [id ty & [nm]] [id (cond-> {:tag :local :id id :type ty} nm (assoc :name (wname/from-string nm)))])
+        int-ty (tt/const "Int")
+        eq (fn [ty a b] (e/app* (tt/const "Eq" [tt/one]) ty a b))
+        cast (fn [x] (e/app* (tt/const "Nat.cast") int-ty (tt/const "instNatCastInt") x))
+        int0 (e/app* (tt/const "OfNat.ofNat" [wlvl/zero]) int-ty (e/lit-nat 0) (e/app (tt/const "instOfNat") (e/lit-nat 0)))
+        idx (fn [l k] (e/app* (tt/const "CljM.idx") tt/bool-ty l k))
+        k (e/fvar 1)
+        v (e/fvar 2)]
+    (testing "an index the context says is 0"
+      (is (zero-index? (into {} [(hyp 1 tt/nat) (hyp 3 (eq int-ty int0 (cast k)))]) k))
+      (is (zero-index? (into {} [(hyp 1 tt/nat) (hyp 3 (eq tt/nat k (tt/nat-lit 0)))]) k))
+      (is (not (zero-index? (into {} [(hyp 1 tt/nat) (hyp 3 (eq tt/nat k (tt/nat-lit 1)))]) k)))
+      (is (not (zero-index? (into {} [(hyp 1 tt/nat)]) (tt/nat-lit 0))) "0 itself is tried"))
+    (testing "hq's element read by another hypothesis"
+      (let [hq (hyp 4 (tt/eqb (e/app (tt/const "Bool.not") (idx v k)) tt/btrue) "hq")]
+        (is (reads-witness? (into {} [hq (hyp 5 (tt/eqb (idx v k) tt/bfalse))])))
+        (is (not (reads-witness? (into {} [hq (hyp 5 (tt/eqb (idx v (tt/nat-lit 0)) tt/bfalse))]))))
+        (is (reads-witness? (into {} [(hyp 5 (tt/eqb (idx v k) tt/bfalse))])) "no hq: not judged")))
+    (testing "an element a case was taken on"
+      (is (cased-at? (into {} [(hyp 5 (eq tt/bool-ty (idx v k) tt/btrue))]) k))
+      (is (cased-at? (into {} [(hyp 5 (eq tt/bool-ty (idx v (tt/nat-lit 0)) tt/btrue))]) (tt/nat-lit 0)))
+      (is (not (cased-at? (into {} [(hyp 5 (eq tt/bool-ty (idx v (tt/nat-lit 0)) tt/btrue))]) k))))))
 
 (deftest it-refuses-what-does-not-answer
   (doseq [[f _ src witness] not-conforming]
