@@ -11,6 +11,7 @@
             [writ.bundle :as bundle]
             [writ.canonical :as canonical]
             [writ.hash]
+            [writ.lean.clj-model.boundary]
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.split :as split]
@@ -837,8 +838,8 @@
       (is (= (str (.getName (io/file bundle-path)) ".kernel.edn") (get-in b [:kernel :file])))
       (is (= (writ.hash/sha256 ev) (get-in b [:kernel :sha256])))
       (is (= #{'add-commutes 'clamp-stays-in-range 'double-all-keeps-the-count
-               'a-label-is-a-string 'an-area-is-not-negative
-               'add:total 'clamp:total 'double-all:total 'label:total 'shape-area:total}
+               'a-label-is-a-string 'an-area-is-not-negative 'total-is-not-negative
+               'add:total 'clamp:total 'double-all:total 'label:total 'shape-area:total 'total:total}
              (set (get-in b [:kernel :laws]))))
       (is (not (contains? (:kernel b) :export)))
       (is (< (count (slurp bundle-path)) (count ev))))
