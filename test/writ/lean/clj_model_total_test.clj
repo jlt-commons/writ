@@ -234,9 +234,9 @@
 (deftest refute-at-index-tries-only-indices-whose-element-the-path-reads
   ;; writ-c7d.156: fair:initiate-probe stated its every? at 0, then at the token's node it knew
   ;; was 0, and at indices no other hypothesis read, each a case-out that could only fail
-  (let [zero-index? #'writ.lean.clj-model.total/zero-index?
-        reads-witness? #'writ.lean.clj-model.total/reads-witness?
-        cased-at? #'writ.lean.clj-model.total/cased-at?
+  (let [zero-index? tt/zero-index?
+        reads-witness? tt/reads-witness?
+        cased-at? tt/cased-at?
         hyp (fn [id ty & [nm]] [id (cond-> {:tag :local :id id :type ty} nm (assoc :name (wname/from-string nm)))])
         int-ty (tt/const "Int")
         eq (fn [ty a b] (e/app* (tt/const "Eq" [tt/one]) ty a b))
