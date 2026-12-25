@@ -129,6 +129,7 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :as callees]
+            [writ.lean.clj-model.lemmas :as lem]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.split :as split]
             [writ.lean.clj-model.state :as st]
@@ -1071,7 +1072,8 @@
    answers, depends on the elements in order)."
   [n mode]
   (refuse-recursive-data! n)
-  (try (cond
+  (or (when-not mode (lem/prove! n))
+   (try (cond
          ;; a law with no binders is closed: the kernel decides it by evaluating its model
          ;; (Eq.refl, kernel reduction alone, once), a model checker's certificate law among them
          (empty? (:params (b/info n)))
@@ -1094,7 +1096,7 @@
                     (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
              (try (b/prove-conforms! n (proof/throw-induction-script n pairs))
                   (catch Throwable _ (throw t)))
-             (throw t))))))
+             (throw t)))))))
 
 (defn- state-override
   "The callees source override for a law case's declared vars (`law-fn`'s :state): each fn
@@ -1469,11 +1471,10 @@
                                    (reach/certificate! G ps ts hyps))))))))
 
 (defn- law-outcome
-  "The kernel's outcome of law result r (check-laws*): nil for a lemma, else check-law's,
-  or why it is not attempted."
+  "The kernel's outcome of law (or lemma) result r (check-laws*): check-law's, or why it is not
+  attempted."
   [spec-ns r tenv opts taken guards]
-  (cond (:lemma r) nil
-        (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
+  (cond (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
                                       :detail (out-of-scope-kind r guards)}
         ;; a model check's certificate law is decided by evaluation
         (not (or (taken (:status r)) (and (:certificate r) (= :evaluated (:status r)))))
@@ -1503,8 +1504,11 @@
         guards (requires-guards (if (contains? opts :writ.spec/components)
                                   (:writ.spec/components opts)
                                   (when (some keeps-requires? results) (components-of spec-ns))))
-        outcomes (mapv #(law-outcome spec-ns % tenv opts taken guards) results)
-        checked (keep-indexed (fn [i o] (when (= :checked (:kernel o))
+        outcome #(law-outcome spec-ns % tenv opts taken guards)
+        outcomes (binding [lem/*context* (lem/context-for spec-ns results (::anns opts))]
+                   (let [ls (lem/outcomes outcome results)]
+                     (vec (map-indexed (fn [i r] (if (:lemma r) (get ls i) (outcome r))) results))))
+        checked (keep-indexed (fn [i o] (when (and (= :checked (:kernel o)) (not (:lemma (nth results i))))
                                           (cond-> {:law (:law (nth results i)) :theorems (:theorems o)}
                                             (:assumes o) (assoc :assumes (:assumes o)))))
                               outcomes)
@@ -1533,8 +1537,11 @@
 
 (defn check-laws
   "writ's law results of spec `spec-ns` (each with its qualified :prop and :status), each
-   but a lemma given a :kernel entry: {:status :kernel-checked …} or {:status :not-checked
-   :reason k :detail s}. The laws writ proved and the ones it only tested are attempted (a
+   given a :kernel entry: {:status :kernel-checked …} or {:status :not-checked :reason k
+   :detail s}. A proof namespace's lemmas (:lemma, taken first, in any order) that the kernel
+   checks are cited by the laws after them (writ.lean.clj-model.lemmas): a law whose model
+   calls a fn a lemma speaks of is tried first with the lemma's theorem; opts ::anns
+   {qualified-fn {:params [T…] :ret T}} the fns' signatures, else the spec's. The laws writ proved and the ones it only tested are attempted (a
    failed, vacuous, closed or witnessed one is :not-attempted); opts :attempt :proved
    attempts only the proved ones (:not-proved for the rest). A tested law the kernel checks
    keeps writ's :status: the kernel's verdict is its :kernel entry alone. opts: :max-heartbeats
@@ -1574,7 +1581,8 @@
    those writ only tested (:tested-checked), and the others by reason; and the signed fns'
    totality laws apart, as writ's proof count has them, under :total (:fns for :laws)."
   [results]
-  (let [{tot true rs false} (group-by #(boolean (:totality %)) results)]
+  ;; a lemma counts toward no law (writ.spec/lemma)
+  (let [{tot true rs false} (group-by #(boolean (:totality %)) (remove :lemma results))]
     (cond-> (coverage* rs)
       (some :kernel tot) (assoc :total (let [c (coverage* tot)]
                                          (-> c (dissoc :laws) (assoc :fns (:laws c))))))))
