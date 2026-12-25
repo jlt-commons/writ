@@ -50,7 +50,7 @@ The manifest covers these parts of an end-to-end code claim:
   a constructor appended last to the model's value type in
   `writ.lean.clj-model` (its tag the class, its entries the fields first),
   which an op answers no claim on unless it names it, and `->R` and
-  `map->R` modelled from the defrecord in `writ.lean.clj-model.laws`
+  `map->R` modelled from the defrecord in `writ.lean.clj-model.sources`
   (`record-defns`), as Jolt's `map->R` builds one, unequal to any map.
   A closed multimethod is read by `writ.multi` as one defn dispatching
   with `case`, by the static rules, the prover and the kernel route; that
@@ -1249,6 +1249,24 @@ The manifest covers these parts of an end-to-end code claim:
   for that reason. Verification no longer works without the project: a bundle
   whose spec is not on the classpath is refused, not replayed.
 
+`passes` on an edge into a join, and patterns over every order (writ-s87.23).
+`behaviour_graph` no longer refuses a `passes` whose edge goes to a join.
+`routing` reads, for a join member `passes` gives a fn, any form of that
+member's one call as its item of what a driver hands the join, and makes a
+`#passes` entry per member, outcome and path (`join-passes`), which
+`behaviour_route` turns into the same law it makes for an edge between steps
+(with the value as it is where the outcome has no fn); a step that starts the
+join's steps in its own code is refused. `behaviour_join` builds a join with
+its combination from what each member's edge for the outcome it gave passes,
+not its first edge's. `temporal` reads a walked run on every order of its
+branches by exploring (node, monitors) instead of the first 512 orders it
+listed, an order past which a breaking one went unseen, and composes a law
+past 512 merges, or over an `any` of more than 4 steps, with each (progress,
+monitor) entry made once and bound in a `let` instead of walking; `recorded`
+reads recorded runs the same way. Every law the 566 demo specs made before is
+made the same (names, walked or composed, and props), so no claim changes but
+the new ones; the changed files' hashes moved.
+
 A conditional termination measure (writ-6yd.7). `measure` reads `:decreases
 (cond test [m ...] ... :else [m ...])` as one measure of the arguments:
 `elements` pads the clauses with 0 and makes each element an `if` over the
@@ -2047,6 +2065,17 @@ leaves. Every theorem it makes is checked by the kernel, the law's conformance
 statement is the one it always was, and the law's export carries the lemma's and
 the lift's theorems for `writ.bundle.kernel` to admit again. A lemma counts toward
 no law in the kernel summary. `laws`' hash moved for this.
+
+writ's own proof of a law seeds the kernel's script (writ-x9d.3). When the
+default script fails on a law writ proved by generalising a fold's accumulator,
+`writ.lean.clj-model.laws` (pinned) tries the scripts `writ.lean.clj-model.hints`
+reads from writ's proof summary: the fold argued by its invariant
+(`CljM.foldL_inv_long` over a long accumulator, else `CljM.foldL_inv`), each a
+kernel theorem proved by induction, the invariant being the law's own
+continuation. The summary is only a hint: whatever script it picks, the kernel
+checks the proof against the same conformance statement, so a wrong hint costs
+time and no verdict. `hints` is outside the trusted base; `laws`' hash moved
+again for the call.
 
 ## Below Writ
 
