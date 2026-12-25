@@ -2880,6 +2880,41 @@ certificate replays. An invalid call reports the substituted measure and a
 parameter counterexample when one is available. Any other measure, such as
 `(count xs)` or `(* n n)`, becomes proof-required laws, as described below.
 
+A measure may differ by the arguments. A conditional measure,
+`(cond test [m ...] ... :else [m ...])`, is the vector of the first clause
+whose test holds, its last clause `:else`. `bounce` walks `i` to `n` from
+either side, and no one linear measure decreases at both of its calls;
+the distance to `n` does:
+
+```clojure
+(defn bounce [n i]
+  (cond
+    (< i n) (bounce n (inc i))
+    (> i n) (bounce n (dec i))
+    :else i))
+
+(ann bounce [Nat Int -> Int]
+  {:decreases (cond (< i n) [(- n i)]
+                    :else   [(- i n)])})
+```
+
+It is still one measure of the arguments, so it stays sound: at each call
+the measure of the call's arguments, by whichever clause holds of them,
+must be below the caller's, by the caller's clause. A call that passes
+from one clause to another is held to both. Clauses of different lengths
+are padded with 0, and each element reads as an `if` over the tests,
+which the solver takes exactly. A counterexample names the clause that
+holds at each end; with `[i]` in place of `[(- i n)]`, a climb from below
+that reaches `n` is refused:
+
+```
+Writ: recursive call to `bounce` does not decrease (cond (< i n) [(- n i)] :else [i]); substituted measure [...]; counterexample {n 1, i 0}; there the caller's measure is the clause (< i n) [(- n i)] and the call's :else [i]
+```
+
+The tests are read in the same linear fragment; a clause outside it makes
+the whole measure proof-required laws, as below (`measured_bounce_spec.clj`).
+A `loop-spec`'s `:decreases` is a vector.
+
 Like structural descent, a measure proves termination for arguments of the
 declared types. writ's types are gradual, so a value whose type is unknown
 statically, such as the ratio `(/ n 2)`, can reach an `Int` parameter.
