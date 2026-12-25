@@ -469,10 +469,18 @@
 
 (defn- opened! [] (some-> *opened* (reset! true)))
 
+(defn- record-keys!
+  "Refuse record type t unless each of its keys is a keyword, a string or an integer, the
+   keys the model encodes as their literals (boundary/record-key)."
+  [t]
+  (when-not (every? #(or (keyword? %) (string? %) (int? %)) (keys t))
+    (unsupported! :unsupported-type (str "the record " (pr-str t) " (records keyed by keywords, strings or integers)"))))
+
 (defn- record-desc
   "[:record fields], an open record; [:record fields :closed], a closed one (`closed-record`)."
   [t tenv self & [closed?]]
   (when-not closed? (opened!))
+  (record-keys! t)
   (let [ks (vec (sort-by str (keys t)))]
     (cond-> [:record (mapv (fn [k] (let [ft (plain (get t k))
                                          opt? (and (seq? ft) (= 'Opt (first ft)))]
@@ -761,6 +769,7 @@
    so its other entries are a parameter of their own as an array map's are; else, and a
    closed one of 9+ keys, it is one parameter of its value codec (boundary, [:record …])."
   [t tenv counter & [closed?]]
+  (record-keys! t)
   (let [ks (vec (sort-by str (keys t)))
         field-cases (fn [counter]
                       (mapv (fn [k] (let [ft (get t k)]
@@ -979,6 +988,9 @@
    for the throw-mode translation (writ.lean.clj-model.throws), not made throws-free."
   [prop tenv & [throw-mode?]]
   (let [[bs body] (leading-foralls (arity-calls prop))
+        ;; a binder the body never names is dropped: the body proved, it holds at every value
+        ;; of the binder (writ-c7d.173: an init step's input, read open, beside a constant Init)
+        bs (filterv (fn [[x]] (some #{x} (tree-seq coll? seq body))) bs)
         _ (check-scope! body)
         body (mark-throws body (map first bs))
         counter (atom 0)
