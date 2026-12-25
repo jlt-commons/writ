@@ -8,6 +8,7 @@
             [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
+            [writ.spec.behaviour-join :as bjoin]
             [writ.spec.behaviour-reading :as breading]
             [writ.spec.interface :as iface]
             [writ.spec.returns :as returns]))
@@ -249,3 +250,76 @@
     (let [inv (first (:invariants (spec/check s {:seed 42 :adequacy false :cache false})))]
       (is (= [] (:unstated inv)))
       (is (contains? #{:tested :proved} (:verdict inv)) (pr-str inv)))))
+
+;; --- what a step hands a join (writ-s87.23) ----------------------------------------------
+
+(defn- order-count [entry & more]
+  (apply load-spec (list 'spec 'writ.spec-demo.order-count {:in '{:user-id Int}
+                                                            :out '{:done {:name String, :count Int}
+                                                                   :failed {:error Keyword}}
+                                                            :entry entry})
+         '(graph start                          {:ok (all fetch-user fetch-orders), :bad :failed}
+                 (join fetch-user fetch-orders) {:ok render, :error :failed}
+                 render                         {:ok :done})
+         more))
+
+(def ^:private count-passes '(passes fetch-orders {:ok (fn [os] (count os))}))
+
+(defn- law-of [r nm] (first (filter #(= nm (:law %)) (:laws r))))
+
+(deftest passes-on-an-edge-into-a-join
+  (testing "the driver hands the join what the fn makes, and the laws after the join compose through it"
+    (require 'writ.spec-demo.order-count-spec)
+    (let [r (spec/check 'writ.spec-demo.order-count-spec {:seed 42 :adequacy false})]
+      (is (:ok r) (:message r))
+      (is (= :proved (:status (law-of r 'order-count:fetch-orders:ok#passes))) (:message r))
+      (is (= :proved (:status (law-of r 'order-count:render:ok:out))) (:message r))))
+  (testing "the plan shows it"
+    (is (str/includes? (spec/plan 'writ.spec-demo.order-count-spec)
+                       ":ok -> fetch-user&fetch-orders, passing on (count os), os its value")))
+  (testing "writ.run hands the join what the fn makes"
+    (require 'writ.run)
+    (is (= [:done {:name "Ada" :count 1}] ((resolve 'writ.run/run) 'writ.spec-demo.order-count {} {:user-id 1}))))
+  (testing "a driver that hands the join the orders as they are is refused"
+    (require 'writ.spec-demo.order-count-raw-spec)
+    (let [r (spec/check 'writ.spec-demo.order-count-raw-spec {:seed 42 :adequacy false})]
+      (is (not (:ok r)))
+      (is (= :failed (:status (law-of r 'order-count:fetch-orders:ok#passes))) (:message r))))
+  (testing "and one that hands it other than the fn makes"
+    (require 'writ.spec-demo.order-count-off-spec)
+    (let [r (spec/check 'writ.spec-demo.order-count-off-spec {:seed 42 :adequacy false})]
+      (is (not (:ok r)))
+      (is (= :failed (:status (law-of r 'order-count:fetch-orders:ok#passes))) (:message r))))
+  (testing "without `passes`, handing the join the count alters the step's value"
+    (is (re-find #"`run` passes `render` \[uv \(count ov\)\], which alters the outcome value of \(fetch-user v\)"
+                 (str (static-error (order-count 'run))))))
+  (testing "where a step starts the join's steps in its own code, nothing applies the fn"
+    (let [s (load-spec '(spec writ.spec-demo.profile-page-steps {:in {:user-id Int} :out {:done Any, :failed Any}})
+                       '(graph start                          {:ok (all fetch-user fetch-orders), :bad :failed}
+                               (join fetch-user fetch-orders) {:ok render, :error :failed}
+                               render                         {:ok :done})
+                       count-passes)]
+      (is (re-find #"`passes fetch-orders` says what `fetch-orders` hands the join, but `start` starts the join's steps"
+                   (str (static-error s)))))))
+
+(deftest passes-into-a-join-with-its-combination
+  (require 'writ.spec-demo.order-count-partial-spec)
+  (testing "a fn per outcome, each held of the driver where the step gives it"
+    (let [r (spec/check 'writ.spec-demo.order-count-partial-spec {:seed 42 :adequacy false})]
+      (is (:ok r) (:message r))
+      (is (every? #(= :proved (:status (law-of r %)))
+                  '[order-count-partial:fetch-orders:ok#passes.1 order-count-partial:fetch-orders:error#passes.1])
+          (:message r))))
+  (testing "the vector the join passes on holds what each outcome's edge passes, not the first edge's"
+    (let [s 'writ.spec-demo.order-count-partial-spec
+          e (get @spec/registry s)
+          ctx (bh/law-ctx e)
+          j 'fetch-user&fetch-orders
+          value (:value (bjoin/join-outcome e #(bh/outcome-hop ctx %1 %2) j :partial))
+          f (binding [*ns* (the-ns s)] (eval (list 'fn '[u o] (value '[u o]))))]
+      (is (= [{:name "Ada"} 0] (f [:ok {:name "Ada"}] [:error {:error :no-orders}])))
+      (is (= [{:name "Ada"} 2] (f [:ok {:name "Ada"}] [:ok [1 2]])))))
+  (testing "writ.run passes on what each edge passes"
+    (require 'writ.run)
+    (is (= [:done {:name "Bob" :count 0}]
+           ((resolve 'writ.run/run) 'writ.spec-demo.order-count-partial {} {:user-id 2})))))

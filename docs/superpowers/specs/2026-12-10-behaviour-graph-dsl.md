@@ -528,11 +528,11 @@ of the nested step, so a driver can route a graph with a nested spec
 (before, any such driver failed). The data chain uses the routing's
 closed forms, which track per path where a value came from; `flow`'s
 coarser provenance (calls/flow-facts) is left as it was, and still
-checks a fn's own data path, a step's included. Not built: a shape for
-what a join passes on (so no reads are checked after a join), a law for
-a read whose arrivals are unshaped, and a transformation the spec
-allows between steps (none is allowed: a driver passes values on as
-they are).
+checks a fn's own data path, a step's included. A join's shape and a
+transformation the spec allows between steps were built since (below:
+behaviour/join-shape, and `passes`). Not built: a law for a read whose
+arrivals are unshaped (a read after a join whose steps' values writ
+cannot shape is still unchecked, `:unshaped`).
 
 **Concurrency, as built.** `all`, `any` and `join` parse into the graph:
 a join is a synthetic step named by its members joined with `&`
@@ -563,8 +563,24 @@ interleaving observes. Such a law names steps and predicates only, so
 writ's prover and the kernel route read it (profile-page's and
 mirror's `never` are proved). It walks instead (tested only, each run
 expanded into every merge of its branches) where a branch loops, has
-more paths than the composer takes, an `any` races more than 4 steps,
-or the merges pass 512.
+more paths than the composer takes, or the points the branches may
+have got to pass 4096 (below).
+
+Past 512 merges, and for an `any` of more than 4 steps, the law is not
+spelled out order by order (writ-s87.23): writ.spec.temporal's
+merged-form and raced-form make the monitor's form at each (how far
+each branch has got, monitor state), or (steps entered, monitor) for a
+race, once, bound to a name in a `let` around the rest, so the law is
+the same conjunction over every order and grows with the positions,
+not the orders (fan-out-spec, 34650 orders, and race5-spec are proved;
+their -broken twins fail with the breaking order). Below those counts
+the law is spelled out as before, so no law already made changed. A
+walked or recorded run is read on every order too: temporal/order-ends
+explores (node, monitors) over the trace, a node where each sequence
+and each branch of a `{:par ..}` has got to, so every order is read
+without listing them (interleavings, which lists at most 512, was what
+the verdicts read, and an order past them that broke a pattern went
+unseen; it is now for showing only).
 
 A race written with a promise (writ.spec.returns/promise-race) reads as
 `alts!!` does, only where nothing else can happen: a `let`'s `(promise)`,
@@ -596,8 +612,21 @@ path, `g:s:o#passes`, that what it passes is `(f v)` where the path
 gives `o` (routing/passed-on; the path's tests of what the next step
 then gives are dropped from it, as they say nothing of what is passed).
 It is a static error on a join's edge, a nested step, an unknown
-outcome, or an edge a step routes in its own code. Not built: `passes`
-for an edge into a join.
+outcome, or an edge a step routes in its own code.
+
+On an edge into a join (writ-s87.23) it says what that step hands the
+join: walks and writ.run apply it as the step's outcome is read
+(behaviour-run/passed), the join's value and shape are built from what
+each member's edge passes (behaviour-join/member-value; with a
+combination, the edge of the outcome the member gave, tested outcome
+by outcome where the fns differ), and a driver's join source may hold,
+for a member `passes` gives a fn, any form of its one call's result
+(routing/join-source). routing/join-passes then makes a `#passes` law
+per member, outcome and path, that what the driver hands the join for
+the member is `(f v)` (or v, where that outcome has no fn but the form
+is not the value as it is). order-count-spec proves it; -raw and -off
+fail it. Where a step starts the join's steps in its own code it is a
+static error (routing/own-join-passes), as for an edge a step routes.
 
 **writ.run, as built** (writ.run, writ.spec.recorded). `(writ.run/run
 target resources input opts)` finds target's behaviour spec as a nested
