@@ -498,6 +498,18 @@
       (:hof spec) (no-claim)                                ;; another arity (a transducer, or an arity error): no claim
       :else (spec-op sym spec args atoms builder))))
 
+(defn core-op-term
+  "The model's term (of type `Option CljM.V`) of a call of clojure.core's `sym` on `args`, each
+   {:a atom} (a `CljM.V` term) or {:f builder} (a function: builder takes argument atoms to a
+   term of type `Option CljM.V`), as a translation of the call would have it; nil when the
+   translator does not model `sym`. `counter` (an atom) numbers fresh binders.
+   writ.lean.clj-model.rules states writ's rewrite rules with it, so a rule is a theorem about
+   the same model the kernel route translates source into."
+  [sym args counter]
+  (when-let [spec (get core-ops sym)]
+    (binding [*ctx* {:counter counter :mode :option}]
+      (op-call sym spec args))))
+
 ;; ── Destructuring ───────────────────────────────────────────────────────────────────────
 ;; Patterns are expanded by the host's own `clojure.core/destructure` (called, not copied), and
 ;; its output is then checked binding by binding. Every init is either one of the source's own

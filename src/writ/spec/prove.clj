@@ -915,7 +915,8 @@
                       :assumptions-used (vec (:assumptions-used pr))))
      (:cached pr) (assoc :cached true)
      (:replayed pr) (assoc :replayed true)
-     (seq (:lemmas pr)) (assoc :lemmas (:lemmas pr)))
+     (seq (:lemmas pr)) (assoc :lemmas (:lemmas pr))
+     (seq (:tested-rules pr)) (assoc :tested-rules (:tested-rules pr)))
    {:name (:law r) :prop (:prop r)
     :assumptions-used (vec (:assumptions-used pr))}])
 
@@ -932,7 +933,8 @@
                                     ", which the solver found: no generated input met it")
                         :assumptions-used (vec (:assumptions-used pr))))
        (:cached pr) (assoc :cached true)
-       (seq (:lemmas pr)) (assoc :lemmas (:lemmas pr)))
+       (seq (:lemmas pr)) (assoc :lemmas (:lemmas pr))
+       (seq (:tested-rules pr)) (assoc :tested-rules (:tested-rules pr)))
      {:name (:law r) :prop (:prop r)
       :assumptions-used (vec (:assumptions-used pr))}]
     [r nil]))

@@ -25,6 +25,7 @@
             [clojure.test.check.generators :as gen]
             [writ.prove.term :as t :refer [head]]
             [writ.prove.rewrite :as rw]
+            [writ.prove.rewrite.rules :as rules]
             [writ.prove.translate :as tr]
             [writ.prove.check :as check]
             [writ.prove.smt :as smt]
@@ -1065,7 +1066,10 @@
           ;; fails, the counterexample, confirmed by running the code there,
           ;; ends the search
           refuted (delay (boolean (and refutes? @cex (refutes? @cex))))
-          replayed (when replay (replay-law opts g replay st))
+          ;; the tested rules the checker's rewriting applied: what a proof
+          ;; rests on besides the kernel-proved ones
+          tested-rules (atom #{})
+          replayed (when replay (binding [rules/*used* tested-rules] (replay-law opts g replay st)))
           [trace used] (law-search args opts setup st
                                    {:replayed replayed :tries tries :refuted refuted})
           ;; a contract of the target's fns was proved from its code too
@@ -1073,13 +1077,15 @@
                               (when trace (filter contract? @(:lemmas-used st))))
           ;; every proof is replayed by the checker before it is reported
           checked (when (and trace (or lemma (seq target-used) allow-vacuous))
-                    (or replayed (check/check-proof (dissoc opts :lemmas-used :unfolded) g trace)))
+                    (or replayed (binding [rules/*used* tested-rules]
+                                   (check/check-proof (dissoc opts :lemmas-used :unfolded) g trace))))
           ;; the lemmas a proof cites are the ones the checker needed, as
           ;; when it is replayed, not every one the search tried
           _ (when (and (:ok checked) (not replayed) (contains? checked :lemmas-used))
               (reset! (:lemmas-used st) (:lemmas-used checked)))]
       (-> (law-outcome args st cex trace target-used checked)
           (cond-> replayed (assoc :replayed true))
+          (as-> o (cond-> o (and (:proved o) (seq @tested-rules)) (assoc :tested-rules (vec (sort @tested-rules)))))
           (assoc :attempts @(:attempts st))))
     (catch clojure.lang.ExceptionInfo e
       (cond
