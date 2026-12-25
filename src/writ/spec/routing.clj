@@ -299,14 +299,27 @@
                :when (= s m)]
            [j i])))
 
+(defn- passes-member?
+  "Is s a step a join of g names whose edges `passes` gives a fn?"
+  [g s]
+  (boolean (and (member-of g s) (some #(= s (first %)) (keys (:passes g))))))
+
 (defn- join-source
   "What closed form v passes on of a join's steps' results:
-  {:join j :kind :all :calls [c ..]} for the vector of each one's value,
-  in the join's order, {:join j :kind :item :i i :call c} for one's
-  value; nil when it is neither."
+  {:join j :kind :all :calls [c ..] :args [x ..]} for the vector of each
+  one's value, in the join's order, {:join j :kind :item :i i :call c :arg
+  x} for one's value; nil when it is neither.  Of a step whose edges
+  `passes` gives a fn, x may be any form of its one call's result: what
+  it is must be what the fn makes of the value (join-passes)."
   [g v]
   (let [ctx (assoc (reader-opts g true) :target (:target g))
-        item (fn [f] (let [[c i] (returns/item-of ctx f)] (when (and c (= 1 i)) c)))]
+        item (fn [f] (or (let [[c i] (returns/item-of ctx f)] (when (and c (= 1 i)) c))
+                         ;; one call of such a step, any other call inside its argument
+                         (let [cs (distinct (returns/step-calls (ctx-of g) f))
+                               [c :as ms] (filter #(passes-member? g (returns/step-of %)) cs)]
+                           (when (and (= 1 (count ms))
+                                      (every? (fn [x] (some #(= x %) (tree-seq coll? seq c))) cs))
+                             c))))]
     (cond
       (and (vector? v) (seq v) (every? item v))
       (let [cs (mapv item v)
@@ -314,11 +327,11 @@
             j (first (first ms))]
         (when (and j (every? #(= j (first %)) ms)
                    (= (get-in g [:joins j :members]) (mapv returns/step-of cs)))
-          {:join j :kind :all :calls cs}))
+          {:join j :kind :all :calls cs :args (vec v) :v v}))
       (item v)
       (let [c (item v)]
         (when-let [[j i] (member-of g (returns/step-of c))]
-          {:join j :kind :item :i i :call c})))))
+          {:join j :kind :item :i i :call c :arg v :v v})))))
 
 (defn- join-combos
   "Every combination of the outcomes the steps of join can have on path
@@ -360,20 +373,60 @@
              (if (first-other os) "the value of the first step that is not :ok" "every step's value")
              ": " (show p))))))
 
+(defn- join-passes
+  "Where `passes` gives a fn to the edges into the join of js
+  (join-source) of the steps whose values path p passes on: a law entry
+  per such step and outcome its call can have there, that the form
+  passed for it is what the fn makes of its value (or the value as it
+  is, for an outcome with no fn), as passed-on makes for an edge
+  between steps; an error where writ cannot state that as a law.
+  {:passes [..] :errors [..]}."
+  [g p {:keys [join kind i calls call args arg v]} combos shown-v]
+  (let [members (get-in g [:joins join :members])
+        items (if (= :all kind) (map vector (range) calls args) [[i call arg]])
+        ctx (ctx-of g)
+        later (fn [t] (some (fn [x] (and (seq? x) (= v (second x)) (returns/step-call? ctx x)))
+                            (tree-seq coll? seq t)))
+        conds (vec (remove later (:conds p)))]
+    (reduce
+      (fn [acc [k c x]]
+        (let [m (nth members k)
+              as-is? (let [[c' n] (returns/item-of ctx x)] (and (= c c') (= 1 n)))]
+          (if-not (passes-member? g m)
+            acc
+            (reduce
+              (fn [acc o]
+                (let [f (get (:passes g) [m o])]
+                  (cond
+                    (and (nil? f) as-is?) acc
+                    (some #(= returns/opaque %) (tree-seq coll? seq (cons x conds)))
+                    (update acc :errors conj (str "passes on " shown-v ", where `passes " m "` gives " o
+                                                  " a fn, but writ cannot state what it passes as a law: " (show p)))
+                    :else
+                    (update acc :passes conj {:from m :outcome o :to join :f f :call c :arg x
+                                              :path (assoc p :conds conds) :value (list 'nth c 1)}))))
+              acc (sort-by str (distinct (map #(nth % k) combos)))))))
+      {:passes [] :errors []}
+      items)))
+
 (defn- join-transitions
   "The transitions of path p that passes on js (join-source) to `to`
   (:as-is, the outcome a return is tagged with): the join's outcomes
   the outcomes its steps' calls can still have give, each a transition
   from the join; or an error where what is passed on is not what the
-  join passes on for some of them."
+  join passes on for some of them.  :passes, the laws of what `passes`
+  says the join's steps hand it (join-passes)."
   [g p {:keys [join calls call] :as js} to how shown-v]
   (let [combos (join-combos g p join (concat calls (when call [call])))
         jos (sort-by str (distinct (map #((:combined g) join %) combos)))]
     (if-let [bad (join-mismatch g p js combos shown-v)]
       {:errors [bad]}
-      {:transitions (vec (for [jo jos]
-                           {:from join :outcome jo :to (if (= :as-is to) jo to) :path p :how how :residual []
-                            :join true}))})))
+      (let [{:keys [passes errors]} (join-passes g p js combos shown-v)]
+        {:transitions (vec (for [jo jos]
+                             {:from join :outcome jo :to (if (= :as-is to) jo to) :path p :how how :residual []
+                              :join true}))
+         :passes passes
+         :errors errors}))))
 
 (defn- how-changed
   "How closed form a, built from step call c's result, changes c's
@@ -528,16 +581,27 @@
                :when (some #(ms (returns/step-of %)) (returns/step-calls (ctx-of g) v))]
            j)))
 
+(defn- own-join-passes
+  "Errors for `passes` on the edges into a join whose steps `step`
+  starts in its own code: as for an edge a step routes, what it hands on
+  is what its code does, and `passes` is for a value a driver hands on."
+  [step passes]
+  (for [m (distinct (map :from passes))]
+    (str "`passes " m "` says what `" m "` hands the join, but `" step "` starts the join's steps and"
+         " hands their values on in its own code, so what it passes on is what its code hands on;"
+         " `passes` is for a value a driver hands on")))
+
 (defn- step-join-call
   "What step's call c of `to`, on path p, passing on what join js passes
   on, does: a transition from the join for each outcome the join can
   give there, each of which the graph must send to `to`."
   [g step p c js]
   (let [to (returns/step-of c)
-        {:keys [transitions errors]} (join-transitions g p js to :call (str (pr-str (shown p (second c))) " to `" to "`"))
+        {:keys [transitions errors passes]} (join-transitions g p js to :call (str (pr-str (shown p (second c))) " to `" to "`"))
         bad (remove #(leads-to? (edge g (:from %) (:outcome %)) to) transitions)]
     {:transitions (mapv #(assoc % :call c :by step) transitions)
      :errors (vec (concat (for [m errors] (str "step `" step "` " m))
+                          (own-join-passes step passes)
                           (for [{:keys [from outcome]} (take 1 bad)]
                             (str "step `" step "` sends " (bgraph-shown g from) "'s " outcome " to `" to
                                  "`, but the graph sends it to " (show-target (edge g from outcome)) ": " (show p)))))}))
@@ -547,13 +611,14 @@
   it gives the join's outcome, its tag, which the join must give there,
   ending the run where the graph sends it."
   [g step p js]
-  (let [{:keys [transitions errors]} (join-transitions g p js :as-is :returns (pr-str (shown p (second (:closed p)))))
+  (let [{:keys [transitions errors passes]} (join-transitions g p js :as-is :returns (pr-str (shown p (second (:closed p)))))
         tag (:tag p)
         other (first (remove #(= tag (:outcome %)) transitions))]
     {:transitions (vec (for [t transitions
                              :when (and (= tag (:outcome t)) (keyword? (edge g (:from t) tag)))]
                          (assoc t :to (edge g (:from t) tag) :by step)))
      :errors (vec (concat (for [m errors] (str "step `" step "` " m))
+                          (own-join-passes step passes)
                           (when other
                             [(str "step `" step "` returns " (pr-str (shown p (:closed p))) ", tagged " tag
                                   ", where " (bgraph-shown g (:from other)) " gives " (:outcome other) ": " (show p))])
