@@ -988,9 +988,10 @@
    for the throw-mode translation (writ.lean.clj-model.throws), not made throws-free."
   [prop tenv & [throw-mode?]]
   (let [[bs body] (leading-foralls (arity-calls prop))
-        ;; a binder the body never names is dropped: the body proved, it holds at every value
-        ;; of the binder (writ-c7d.173: an init step's input, read open, beside a constant Init)
-        bs (filterv (fn [[x]] (some #{x} (tree-seq coll? seq body))) bs)
+        ;; a law whose body names none of its binders is closed: the body proved, it holds at
+        ;; every value of them (writ-c7d.173: an init step's input, read open, beside a
+        ;; constant Init)
+        bs (if (some (fn [[x]] (some #{x} (tree-seq coll? seq body))) bs) bs [])
         _ (check-scope! body)
         body (mark-throws body (map first bs))
         counter (atom 0)

@@ -2016,9 +2016,9 @@ record's other entries are `vnil`, so its value is the map of its entries. Jolt'
 and `hash` on string-keyed maps agree in every build order and tell `{"a" 1}` from
 `{:a 1}`; the tests in `clj-model-string-records-test` check that a string key and the
 keyword of its name are two keys, that a set's record keeps its keys apart, and that
-false laws of each shape are refused. `laws/law-fn` also drops a law's binder that the
-body never names: a proof of the body holds at every value of it (an init step's input,
-read as an open record, beside a constant Init). `boundary.clj`, `laws.clj` and
+false laws of each shape are refused. `laws/law-fn` also reads a law whose body names
+none of its binders as closed: a proof of the body holds at every value of them (an init
+step's input, read as an open record, beside a constant Init). `boundary.clj`, `laws.clj` and
 `translate.clj` are repinned for these.
 
 ## Below Writ

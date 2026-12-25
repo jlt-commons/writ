@@ -61,3 +61,11 @@
          (:reason (kl/check-law 'writ.spec-demo.kernel-laws 'sym-keyed '(forall [m Y] (= m m))
                                 {:writ.spec/refines {'Y {:var 'x :base '{a Int} :pred '(writ.spec/closed? x #{a})}}}
                                 {})))))
+
+(deftest a-law-naming-none-of-its-binders-is-closed
+  ;; an init step's obligation over its input, read as an open record, of a constant Init
+  (is (= [] (:params (first (kl/law-fn '(forall [in {}] (= 2 (count {"p1" 0 "p2" 1}))) {})))))
+  (is (= :checked (status '(forall [in {}] (= 2 (count {"p1" 0 "p2" 1}))))))
+  (is (not= :checked (status '(forall [in {}] (= 1 (count {"p1" 0 "p2" 1}))))))
+  (testing "a binder named keeps the others"
+    (is (= 2 (count (:codecs (first (kl/law-fn '(forall [x Int, y Int] (= x x)) {}))))))))
