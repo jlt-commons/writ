@@ -61,6 +61,7 @@
             [writ.family :as fam]
             [writ.kind :as kind]
             [writ.lower :as l]
+            [writ.measure :as measure]
             [writ.record :as record]
             [writ.spec.surface :as surface :refer [check-level! contract-fn! fail! hint-opts! law-opts!
              parse-sig resolve-callee simple-sym?]]
@@ -394,6 +395,18 @@
   decrease it. A measure outside the linear integer fragment becomes laws
   `f:decreases:N`, one per call, that always require ordinary proof.
 
+  A conditional measure gives a different one by the arguments:
+
+    (ann bounce [Nat Nat -> Nat]
+      {:decreases (cond (< i n) [(- n i)] :else [(- i n)])})
+
+  The measure is the vector of the first clause whose test holds, its
+  last clause :else; vectors of different lengths are padded with 0. It
+  is still one measure of the arguments: at each self-call, the measure
+  of the call's arguments, by whichever clause holds of them, must be
+  below the caller's, so a call that moves from one clause to another
+  is held to both. A counterexample names the clause at each end.
+
   :ensures is a law, `clamp:ensures`: on arguments of the parameter types
   that meet :requires, the result meets it.  It is tested, proved and
   cited like any law.  While the laws run, a call whose arguments break
@@ -416,9 +429,9 @@
      (when-let [bad (seq (remove contract-keys (keys opts)))]
        (fail! where " has unknown options " (pr-str bad) "; it takes "
               (str/join ", " (map str (sort contract-keys)))))
-     (when (and (contains? opts :decreases)
-                (not (and (vector? (:decreases opts)) (seq (:decreases opts)))))
-       (fail! where " :decreases must be a nonempty vector of integer expressions, had "
+     (when-let [why (and (contains? opts :decreases) (measure/shape-error (:decreases opts)))]
+       (fail! where " :decreases must be a nonempty vector of integer expressions, or a conditional"
+              " measure, (cond test [m ...] ... :else [m ...]); " why ", had "
               (pr-str (:decreases opts))))
      (when (contains? opts :requires)
        (contract-fn! where :requires (:requires opts) n (str "the fn's " n " argument(s)")))
