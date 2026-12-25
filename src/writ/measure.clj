@@ -6,6 +6,62 @@
 (defn- fail! [& msg]
   (throw (ex-info (str "Writ: " (apply str msg)) {:writ/error true})))
 
+;; --- conditional measures -----------------------------------------------------------
+;;
+;; `:decreases` is a vector of measures, compared lexicographically, or a
+;; conditional measure, (cond test [m ...] ... :else [m ...]): the
+;; vector of the first clause whose test holds of the arguments.  It is
+;; one measure of the arguments all the same, so a call is held to it as
+;; to any: what the measure is at the call's arguments, by whichever
+;; clause holds there, is below what it is at the caller's.  The clauses
+;; are padded with 0 to one length and read element by element, each an
+;; `if` over the tests, which the solver reads exactly.
+
+(defn conditional?
+  "Is :decreases d a conditional measure, (cond ...)?"
+  [d]
+  (and (seq? d) (= 'cond (first d))))
+
+(defn shape-error
+  "Why :decreases d is neither a nonempty vector of measures nor a
+  conditional one, (cond test [m ...] ... :else [m ...]), or nil."
+  [d]
+  (cond
+    (vector? d) (when (empty? d) "a vector of measures must not be empty")
+    (conditional? d)
+    (let [cs (partition-all 2 (rest d))]
+      (cond (or (odd? (count (rest d))) (< (count cs) 2))
+            "a conditional measure is (cond test [m ...] ... :else [m ...]): a test and a vector per clause, two clauses at least"
+            (not (contains? #{:else true} (first (last cs))))
+            "a conditional measure's last clause is :else, so it gives a measure whatever the arguments"
+            (some #(contains? #{:else true} (first %)) (butlast cs))
+            "only a conditional measure's last clause is :else"
+            (not-every? #(and (vector? (second %)) (seq (second %))) cs)
+            "each clause of a conditional measure gives a nonempty vector of measures"))
+    :else "it is a vector of measures, [m ...], or a conditional one, (cond test [m ...] ... :else [m ...])"))
+
+(defn clauses
+  "[[test [m ...]] ...] of conditional measure d, padded with 0 to one
+  length; the last test true."
+  [d]
+  (let [cs (map vec (partition 2 (rest d)))
+        n (apply max (map (comp count second) cs))]
+    (vec (for [[i [t ms]] (map-indexed vector cs)]
+           [(if (= i (dec (count cs))) true t) (into ms (repeat (- n (count ms)) 0))]))))
+
+(defn elements
+  "The measures :decreases d compares lexicographically, a vector of
+  forms: d itself, or for a conditional measure each element an `if`
+  over its clauses' tests."
+  [d]
+  (if (conditional? d)
+    (let [cs (clauses d)]
+      (vec (for [k (range (count (second (first cs))))]
+             (reduce (fn [else [t ms]] (list 'if t (nth ms k) else))
+                     (nth (second (peek cs)) k)
+                     (reverse (pop cs))))))
+    d))
+
 (defn context
   ([locals] (context locals {}))
   ([locals subst]
@@ -103,6 +159,8 @@
     :ref (term-ref t env)
     :invoke (or (term-invoke t env) (unsupported t))
     :let (term* (:body t) (let-env env (:bindings t)))
+    ;; a conditional measure's element (elements): exact, the solver's ite
+    :if [:ite (formula* (:test t) env) (term* (:then t) env) (term* (:else t) env)]
     (unsupported t)))
 
 (defn term [t env]
@@ -198,7 +256,9 @@
   [measures params info]
   (let [params (vec (remove #{'&} params))
         env (measure-env params info)]
-    (doseq [m measures]
+    (when-let [why (shape-error measures)]
+      (fail! ":decreases " (pr-str measures) ": " why))
+    (doseq [m (elements measures)]
       (term* (lower-form m (set params)) env))
     nil))
 
@@ -213,16 +273,19 @@
 (defn- and-form [fs]
   (if (seq fs) (into [:and] fs) true))
 
-(defn- prove! [nm what f decls params]
+(defn- prove!
+  ([nm what f decls params] (prove! nm what f decls params nil))
+  ([nm what f decls params why]
   (let [r (valid? f decls)
         model (when (= :invalid (:result r))
                 (select-keys (:model r) params))]
     (case (:result r)
       :valid nil
       :invalid (fail! "recursive call to `" nm "` " what
-                      (when (seq model) (str "; counterexample " (pr-str model))))
+                      (when (seq model) (str "; counterexample " (pr-str model)))
+                      (when (and why (seq model)) (why (:model r))))
       (fail! "recursive call to `" nm "` " what "; the termination solver could not prove it"
-             (when-let [why (:reason r)] (str ": " why))))))
+             (when-let [why (:reason r)] (str ": " why)))))))
 
 (defn- simple-params [params]
   (let [params (vec (remove #{'&} params))]
@@ -275,12 +338,36 @@
                  [:=> (and-form hyps) [:>= actual 0]] @(:decls env) params)))
      nil)))
 
+(defn- clause-at
+  "The index of the clause of conditional measure d that holds in solver
+  model m, its tests read in env."
+  [d env m]
+  (first (keep-indexed (fn [i [t _]]
+                         (when (or (true? t)
+                                   (try (solve/eval-formula (formula* (lower-form t (:bound env)) env) m)
+                                        (catch Throwable _ false)))
+                           i))
+                       (clauses d))))
+
+(defn- clauses-shown
+  "What a counterexample to conditional measure d means: the clause that
+  holds at the caller's arguments and at the call's, in model m."
+  [d env next-env m]
+  (let [cs (clauses d)
+        shown (fn [i] (when i (let [[t ms] (nth cs i)]
+                                (str (if (true? t) ":else" (pr-str t)) " " (pr-str ms)))))
+        a (clause-at d env m)
+        b (clause-at d next-env m)]
+    (str "; there the caller's measure is the clause " (shown a)
+         " and the call's " (shown b))))
+
 (defn check!
   "Prove one explicit-measure self-call under its arithmetic path. `site`
-  holds :nm, :measures, :params, :args, :info, :path and :requires."
+  holds :nm, :measures, :params, :args, :info, :path and :requires.
+  :measures is a vector, or a conditional measure (elements)."
   [{:keys [nm measures params args info path requires] :as site} preserve-nats?]
   (let [params (simple-params params)
-        old-asts (mapv #(lower-form % (set params)) measures)
+        old-asts (mapv #(lower-form % (set params)) (elements measures))
         requires-ast (lower-requires requires params)
         env (measure-env params info)
         nat (map (fn [n] [:>= n 0]) (nat-param-names params info))
@@ -298,5 +385,7 @@
     (prove! nm (str "does not decrease " (pr-str measures)
                     "; substituted measure " (pr-str new))
             [:=> (and-form hyps) (if (= 1 (count cases)) (first cases) (into [:or] cases))]
-            @(:decls env) params)
+            @(:decls env) params
+            (when (conditional? measures)
+              #(clauses-shown measures env next-env %)))
     nil))
