@@ -7,7 +7,10 @@
   constructor lemmas, made by kernel evaluation), split what is left, simp_all each branch,
   omega, after case splits on the rule's variables where a script asks for them."
   (:require [clojure.string :as str]
+            [writ.lean.attrs :as attrs]
             [writ.lean.clj-model :as m]
+            [writ.lean.clj-model.boundary :as b]
+            [writ.lean.clj-model.lists :as lists]
             [writ.lean.clj-model.maps :as maps]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.state :as state]))
@@ -33,6 +36,16 @@
         '(= Nat (CljM.clen (CljM.charsC l)) (List.length l))
         '(induction l) '(all_goals (simp_all [CljM.clen CljM.charsC List.length])) '(all_goals (try (omega))))])
 
+
+(defn install-simp-set!
+  "The `clj_model` simp set's helpers and list lemmas (writ.lean.clj-model.proof's and .lists'),
+   without the rest of its library (maps, open records, spelling: a third of the time to make
+   it, and no rule's proof needs them): the scripts add each op's constructor lemmas as a
+   statement needs them (`prepare!`)."
+  []
+  (swap! state/lean-env attrs/add-to-simp-set proof/simp-set proof/helper-defs)
+  (b/install-codecs!)
+  (lists/install! proof/simp-set))
 
 (defn install!
   "Prove `lemma-forms` into the current env (the rules' session, which has the model)."
@@ -164,7 +177,9 @@
    each session, so tested, never proved (docs/trusted-base.md lists them)."
   '#{cons-def count-elems drop-cons drop-empty drop-nil empty-def every-app false?-def
      filter-app mapcat-cons next-def odd-def remove-def rest-elems reverse-cons second-def
-     seq-elems take-cons true?-def})
+     seq-elems take-cons true?-def
+     ;; proved, by a script that takes over a minute: too slow to run each session
+     take-elems})
 
 (defn scripts-for
   "The scripts to try on statement s: the known one, else all of them."

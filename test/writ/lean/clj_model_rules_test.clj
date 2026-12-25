@@ -27,27 +27,22 @@
       (is (= :unmodelled (:status (verdicts 'sequential-fn)))))))
 
 (def ^:private false-rules
-  "Wrong rules shaped as writ's: (rest nil) is (), not nil; first of a cons is its head; count
-  of a cons is one more than its tail's; filter keeps the head only when f answers truthy."
-  '[[rest-nil-wrong [:call rest [:nil]] [:nil]]
-    [first-cons-wrong [:call first [:sq [:econs ?h ?E]]] [:nil]]
-    [count-cons-wrong [:call count [:sq [:econs ?h ?E]]] [:call count [:sq ?E]]]
-    [filter-cons-wrong [:call filter ?f [:sq [:econs ?h ?E]]]
-     [:sq [:econs ?h [:elems [:call filter ?f [:sq ?E]]]]]]])
+  "Wrong rules shaped as writ's (rest-nil, count-empty, first-empty, not-sq): (rest nil) is (),
+  not nil; an empty seq counts 0; first of one is nil; a seq is truthy. Each with a term its
+  left side matches."
+  '[[[rest-nil-wrong [:call rest [:nil]] [:nil]] [:call rest [:nil]]]
+    [[count-empty-wrong [:call count [:sq [:enil]]] [:lit 1]] [:call count [:sq [:enil]]]]
+    [[first-empty-wrong [:call first [:sq [:enil]]] [:lit 0]] [:call first [:sq [:enil] :vector]]]
+    [[not-sq-wrong [:call not [:sq ?E]] [:lit true]] [:call not [:sq [:econs [:lit 1] [:enil]]]]]])
 
 (deftest a-false-rule-is-refused-and-never-applied
-  (doseq [[n :as r] false-rules]
+  (doseq [[[n :as r] t] false-rules]
     (testing (str n)
       (is (= :refused (:status (kr/check-rule! r))))
       (is (= :refuted (:status (rules/rule-status r))))
-      ;; its left side matches a term, and writ does not rewrite by it
-      (let [t (case n
-                rest-nil-wrong [:call 'rest [:nil]]
-                first-cons-wrong [:call 'first [:sq [:econs [:lit 1] [:enil]]]]
-                count-cons-wrong [:call 'count [:sq [:econs [:lit 1] [:enil]]]]
-                filter-cons-wrong [:call 'filter [:cfn 'odd?] [:sq [:econs [:lit 2] [:enil]]]])]
-        (is (some? (rules/match-rule r t)))
-        (is (nil? (rules/apply-patterns [r] t)))))))
+      ;; its left side matches the term, and writ does not rewrite by it
+      (is (some? (rules/match-rule r t)))
+      (is (nil? (rules/apply-patterns [r] t))))))
 
 (deftest the-true-rule-of-the-same-shape-is-proved-and-applied
   (let [r (by-name 'rest-nil)]

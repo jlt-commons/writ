@@ -38,9 +38,7 @@
             [writ.lean.state :as state]
             [writ.lean.surface.ingest :as ingest]
             [writ.lean.clj-model :as m :refer [c vm defm]]
-            [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.colls]
-            [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.rule-proofs :as rp]
             [writ.lean.clj-model.translate :as tr]))
 
@@ -80,8 +78,7 @@
            (when (= ::init base) (a/init!))
            (when-not (present? 'CljMR.chain)
              (m/install-model!)
-             (b/install-codecs!)
-             (proof/install-library!)
+             (rp/install-simp-set!)
              (m/eval-forms! support-forms)
              (rp/install!))
            (reset! session-env @e)
