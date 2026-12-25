@@ -1380,7 +1380,12 @@ entry, and `:require` is judged on writ's status alone. What a
   over which the law must hold too, a stronger claim. Inside a collection, and
   for a record of 9 or more keys, the value codec of `[:record fields]`
   (`boundary/record-codec`) is the same: the fields, then a last `CljM.V` part
-  whose entries, the record's keys dropped, are the others, in a `vumap`. So a
+  whose entries, the record's keys dropped, are the others, in a `vumap`. An
+  `(Opt T)` field's entry is a match on its part whose two arms both end in the
+  entries after it, named once by a `let` (`boundary/record-entry`), so the
+  encoder is linear in its fields, not 2^n copies of its tail (writ-c7d.176);
+  the let is zeta-reduced by the kernel, so the encoding is the one the match
+  with its tail inlined denotes. So a
   law that reads or changes only a record's named keys (`get`, `assoc`,
   `dissoc`, `update`, destructuring), an `(Opt T)` key it lacks among them, is
   checked: the proof by reduction (`writ.lean.clj-model.split`, untrusted)
