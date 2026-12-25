@@ -1249,6 +1249,18 @@ The manifest covers these parts of an end-to-end code claim:
   for that reason. Verification no longer works without the project: a bundle
   whose spec is not on the classpath is refused, not replayed.
 
+A conditional termination measure (writ-6yd.7). `measure` reads `:decreases
+(cond test [m ...] ... :else [m ...])` as one measure of the arguments:
+`elements` pads the clauses with 0 and makes each element an `if` over the
+tests, and `term*` reads an `if` as the solver's `[:ite p t u]`, which the
+certifying solver decides and its certificate covers, so the decrease proved
+at each call is the same lexicographic obligation as for a vector, over the
+measure each end's arguments select. `shape-error` refuses any other form,
+from `spec`'s `ann` and from `validate!`; `termination` makes its proof-required
+laws over the same elements. A failure's message names the clause at each end,
+read in the solver's model; that is reporting, not evidence. No existing
+measure contained an `if`, so no claim changes; the three files' hashes moved.
+
 ## Kernel-checked laws
 
 `(writ.spec/check spec-ns {:kernel true})` takes each law writ proved or
@@ -2002,6 +2014,21 @@ equalities. Each is a kernel theorem proved by `cases` or simp, and joins
 `clj_model` only in the session that defined the codec. `keyed` is outside the
 trusted base as a proof producer is; `boundary`'s change is the call that installs
 them, so its hash moved. No claim of the model changes.
+
+A proof namespace's lemmas are kernel-checked as laws are, and the laws after them
+cite the ones the kernel checked (writ-x9d.4). `writ.lean.clj-model.laws` (pinned)
+takes the lemmas first and tries the ones not checked again while another is
+admitted, and hands `writ.lean.clj-model.lemmas` only a lemma the kernel checked,
+not under an assumption or in throw mode, and that writ did not refute: a lemma
+that failed or was only tested is never cited. `lemmas` is outside the trusted base
+as a proof producer: it lifts a fn a lemma speaks of to its declared types (the
+boundary's conformance, then `F.eq`, the fn's model at encoded arguments is `some`
+of the encoding of `F`, from the decoder's inversion `CljM.dec_inv_*`), has the
+lemma's theorem as a hypothesis of a law's proof, and splits the decisions it
+leaves. Every theorem it makes is checked by the kernel, the law's conformance
+statement is the one it always was, and the law's export carries the lemma's and
+the lift's theorems for `writ.bundle.kernel` to admit again. A lemma counts toward
+no law in the kernel summary. `laws`' hash moved for this.
 
 ## Below Writ
 
