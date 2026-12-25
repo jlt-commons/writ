@@ -381,13 +381,16 @@
                                      (reverse (map vector cs (prod-parts 'a (count cs)) (prod-parts 'b (count cs)))))))))))
 
 (defn- record-entry
-  "The entry chain `acc` with field k (codec c, its part of the product `part`) before it."
+  "The entry chain `acc` with field k (codec c, its part of the product `part`) before it. An
+   optional field's match names `acc` through a let, once, so a record of n optional fields
+   is not 2^n copies of its last entries (writ-c7d.176)."
   [acc [[k _ opt?] c part]]
   (let [kw (list 'CljM.V.vkw (subs (str k) 1))]
     (if opt?
-      (let [y (gensym "y")]
-        (list 'match-as part (:fty c) 'CljM.V (list 'none acc)
-              (list 'some [y] (list 'CljM.V.ventry kw (list 'CljM.encOption (symbol (:enc c)) y) acc))))
+      (let [y (gensym "y") r (gensym "r")]
+        (list 'let [r 'CljM.V acc]
+              (list 'match-as part (:fty c) 'CljM.V (list 'none r)
+                    (list 'some [y] (list 'CljM.V.ventry kw (list 'CljM.encOption (symbol (:enc c)) y) r)))))
       (list 'CljM.V.ventry kw (enc-app c part) acc))))
 
 (defn- closed-record? [d] (= :closed (nth d 2 nil)))
