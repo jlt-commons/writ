@@ -158,17 +158,18 @@
 
 (defn install!
   "Prove and add to `simp-set` the lemmas for the elements of a set (or the keys of a map)
-   of descriptor `d`: the generic ones, each choice of literals' in d, whose codec
-   `codec-of` gives ({:ty :enc}), and r_keq when d is a closed record with an `:eq`. A
+   of descriptor `d`: each choice of literals' in d, whose codec `codec-of` gives
+   ({:ty :enc}), and the generic ones when there is one; r_keq when d is a closed record
+   with an `:eq`. A
    record whose r_keq simp does not prove (a field the lemmas do not cover) is left
    without it. Idempotent."
   [simp-set d codec-of]
   (locking #'install!
-    (install-forms! simp-set generic-forms)
-    (doseq [l (lits-of d)
-            :when (<= (count (second l)) max-literals)
-            :let [{:keys [ty enc]} (codec-of l)]]
-      (install-forms! simp-set (lits-forms (second l) ty enc)))
+    (let [ls (filter #(<= (count (second %)) max-literals) (lits-of d))]
+      ;; a key of no choice of literals (an Int, a String) answers = as it did: nothing to add
+      (when (seq ls) (install-forms! simp-set generic-forms))
+      (doseq [l ls :let [{:keys [ty enc]} (codec-of l)]]
+        (install-forms! simp-set (lits-forms (second l) ty enc))))
     (when (and (= :record (first d)) (= :closed (nth d 2 nil)))
       (let [c (codec-of d)
             f (when (:eq c) (record-keq-form c))]
