@@ -681,16 +681,17 @@
 
 (defn- finite-decided
   "[:t ps proof] or [:f ps proof] of Bool c over a few Bool parameters (writ.lean.clj-model.
-   finite) by evaluation from the facts on the path of the same kind; false when c is such a
-   term and they decide it neither way (no other way is tried: it is split whole), nil when
-   c is no such term."
+   finite) by evaluation from the facts on the path of the same kind; nil when c is no such
+   term, there are no such facts (a condition true or false at every value is rare, and
+   evaluating it cost ewd840-n's obligations more than it saved), or they decide it neither
+   way (it is then tried as any other condition: splitting it whole instead cost ewd840-n's
+   obligations up to a tenth more heartbeats)."
   [ps gid c]
   (let [lctx (:lctx (goal ps gid))]
-    (when (fin/finite? (:env ps) lctx c)
+    (when (and (fin/finite? (:env ps) lctx c) (fin/facts? (:env ps) lctx c))
       (step!)
       (or (some->> (fin/decide-proof (:env ps) lctx c btrue) (vector :t ps))
-          (some->> (fin/decide-proof (:env ps) lctx c bfalse) (vector :f ps))
-          false))))
+          (some->> (fin/decide-proof (:env ps) lctx c bfalse) (vector :f ps))))))
 
 (defn- decided
   "[lemma proof] that Bool c is true (`:t`) or false (`:f`) without a split, or nil."
@@ -701,17 +702,14 @@
     :else
     (or (when-let [h (hyp-of ps gid (eqb c btrue))] [:t ps (e/fvar h)])
         (when-let [h (hyp-of ps gid (eqb c bfalse))] [:f ps (e/fvar h)])
-        (let [fd (finite-decided ps gid c)]
-          (when-not (false? fd)
-            (or fd
-                ;; already deciding a condition without a split: one inside it is not tried
-                ;; both ways again (that nests, each level doubling the work, on a goal that
-                ;; fails anyway)
-                (when-not *no-split*
-                  (binding [*no-split* true]
-                    (or (attempt #(let [[ps id] (prove-new ps gid (eqb c btrue))] [:t ps (e/mvar id)]))
-                        (attempt #(let [[ps id] (new-goal ps gid (e/app* (const "Eq" [one]) bool-ty c bfalse))]
-                                    [:f (prove-false ps id) (e/mvar id)])))))))))))
+        (finite-decided ps gid c)
+        ;; already deciding a condition without a split: one inside it is not tried both ways
+        ;; again (that nests, each level doubling the work, on a goal that fails anyway)
+        (when-not *no-split*
+          (binding [*no-split* true]
+            (or (attempt #(let [[ps id] (prove-new ps gid (eqb c btrue))] [:t ps (e/mvar id)]))
+                (attempt #(let [[ps id] (new-goal ps gid (e/app* (const "Eq" [one]) bool-ty c bfalse))]
+                            [:f (prove-false ps id) (e/mvar id)]))))))))
 
 (defn- prove-prop
   "Close gid, a Prop goal (an arithmetic fact), from the context."
@@ -939,7 +937,7 @@
            (= :t side) (by ps' gid "CljM.ans_cond_true" [ty P a b c h] [(mk b)])
            :else (by ps' gid "CljM.ans_cond_false" [ty P a b c h] [(mk a)]))
      (let [t (e/app* (const "Bool.rec" [one]) (e/lam "_" bool-ty ty :default) a b c)]
-       (or (when-not (or *no-split* (fin/finite? (:env ps) (:lctx (goal ps gid)) c))
+       (or (when-not *no-split*
              (when-let [x (find-cond (e/app (const "Bool.not") c))]
                (by-app-cond ps gid v t x)))
            (split ps gid "CljM.ans_cond" [ty P a b c] [[(eqb c bfalse) (mk a)] [(eqb c btrue) (mk b)]]))))))

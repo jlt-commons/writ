@@ -81,9 +81,12 @@
           as)))))
 
 (defn finite?
-  "Is x a term over a few atoms of finite type of lctx alone (`atoms`)?"
+  "Is x a term over a few atoms of finite type of lctx alone (`atoms`), with more than the two
+   cases of one Bool? A term over one Bool is split as any condition is: its two branches cost
+   no more than the kernel's first evaluation of the term (a keyword's comparison, some
+   thousands of heartbeats), which ewd840-n's obligations paid for nothing."
   [env lctx x]
-  (some? (atoms env lctx x)))
+  (boolean (some-> (atoms env lctx x) cases-count (> 2))))
 
 (defn- bool-fact
   "[t b] of a hypothesis type `t = b`, b true or false, or nil."
@@ -170,19 +173,28 @@
                 acc)))
           [[] (vec as)] lctx))
 
+(defn facts?
+  "Has lctx a hypothesis `t = true`/`t = false` over the atoms of x (`facts-for`)?"
+  [env lctx x]
+  (boolean (some->> (atoms env lctx x) (facts-for env lctx) first seq)))
+
 (def ^:dynamic *proofs*
   "An atom of closed statement -> its proof by cases (or nil, none), in one run of a tactic
    (the env fixed), or nil: the same claim on the same facts meets the walk again on each
    branch of a split above it."
   nil)
 
-(defn- closed-proof [env T ctorss]
+(defn- closed-proof
+  "cases-proof of T, kept in `*proofs*` with the one kernel checker of the run, whose
+   reductions of the closed cases it keeps too."
+  [env T ctorss]
   (if-let [c *proofs*]
     (let [k [T ctorss]
           hit (find @c k)]
       (if hit
         (val hit)
-        (let [pf (cases-proof (ktc/mk-tc env) T ctorss)]
+        (let [tc (or (::tc @c) (let [tc (ktc/mk-tc env)] (swap! c assoc ::tc tc) tc))
+              pf (cases-proof tc T ctorss)]
           (swap! c assoc k pf)
           pf)))
     (cases-proof (ktc/mk-tc env) T ctorss)))
