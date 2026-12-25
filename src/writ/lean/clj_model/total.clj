@@ -38,7 +38,7 @@
   (:require [writ.lean.clj-model :as m]
             [writ.lean.config :as config]
             [writ.lean.clj-model.total-lemmas :as tl]
-            [writ.lean.clj-model.total-terms :refer [const one bool-ty btrue bfalse V vnil head-name args eqb refl option beta int-lit nat nat-lit nat-val fuel-bound sizes-in fuel-stepped? own-fuel? proj-reduce eqF-steps toNat-ofNat uncomp heads-of head-clash? mentions-term? every-value? every-answers? list-all? list-any? no-answer? no-fact-goal? nat-lt nat-le nat-add len]]
+            [writ.lean.clj-model.total-terms :refer [const one bool-ty btrue bfalse V vnil head-name args eqb refl option beta int-lit nat nat-lit nat-val fuel-bound sizes-in fuel-stepped? own-fuel? proj-reduce eqF-steps toNat-ofNat uncomp heads-of head-clash? mentions-term? every-value? every-answers? list-all? list-any? no-answer? no-fact-goal? nat-lt nat-le nat-add len closed-idx zero-index? reads-witness? cased-at?]]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
@@ -282,15 +282,6 @@
     (let [[ps' [g & more]] (run ps gid '(subst_vars))]
       (when (and g (empty? more)) (first (run ps' g '(omega)))))))
 
-(defn- closed-idx
-  "The distinct closed `CljM.idx α l k` in x, outside any binder."
-  [x]
-  (letfn [(go [x acc]
-            (cond (and (= "CljM.idx" (head-name x)) (= 3 (count (args x))) (not (e/has-loose-bvars? x))) (conj acc x)
-                  (e/app? x) (go (e/app-arg x) (go (e/app-fn x) acc))
-                  :else acc))]
-    (go x #{})))
-
 (defn- index-fact
   "For h : `List.any l p = false` or `List.all l p = true` and an index k: [type proof] of
    `Option.all q (CljM.idx l k) = true`, what h says of the element at k (`CljM.any_false`,
@@ -523,6 +514,24 @@
                 :when (and (not b) b2 (= n n2) (or (not newest?) (= nid h1) (= nid h2)))]
             [f t]))))
 
+(defn- refute-at
+  "gid closed from every? fact h, `List.all (range n) q = true`, stated at k (see
+   `refute-at-index`), the every? facts alls cleared; nil when it does not close."
+  [ps gid lctx alls [h n q] k]
+  (attempt
+   #(let [[ps lt] (new-goal ps gid (nat-lt k n))
+          [ps' gs] (run ps lt '(omega))
+          _ (when (seq gs) (fail! "no index"))
+          pf (e/app* (const "CljM.all_range0_at") q n k (e/mvar lt) (e/fvar h))
+          st (tc/attach-lctx (tc/mk-tc-state (:env ps')) lctx)
+          ps (basic/exact (basic/have-tac (assoc ps' :goals [gid]) "hq" (tc/infer-type-only st pf)) pf)
+          ps (reduce (fn [ps id] (if (get (:lctx (tp/current-goal ps)) id) (basic/clear ps id) ps))
+                     ps (map first (reverse alls)))
+          ps (or (attempt (fn [] (first (run ps (first (:goals ps)) '(simp [clj_model CljM.head_idx] at *))))) ps)]
+      (cond (empty? (:goals ps)) ps
+            (not (reads-witness? (:lctx (tp/current-goal ps)))) (fail! "the path reads no element at the index")
+            :else (spent 'refute-at-index (fn [] (cases-of ps)))))))
+
 (defn- refute-at-index
   "Close gid from every? true of (range n) stated at an index k the path names (0, or a Nat
    parameter), when k < n follows (`CljM.all_range0_at`): every? of the colours at the token's
@@ -532,24 +541,13 @@
   (let [lctx (:lctx (goal ps gid))
         alls (keep (fn [[id d]] (when (= :local (:tag d)) (when-let [[n q b] (range0-all (:type d))] (when b [id n q]))))
                    lctx)
-        nat (const "Nat")
-        ks (cons (e/app* (const "OfNat.ofNat" [lvl/zero]) nat (e/lit-nat 0) (e/app (const "instOfNatNat") (e/lit-nat 0)))
-                 (keep (fn [[id d]] (when (and (= :local (:tag d)) (= nat (:type d))) (e/fvar id))) lctx))]
-    (some (fn [[[h n q] k]]
-            (attempt
-             #(let [[ps lt] (new-goal ps gid (nat-lt k n))
-                    [ps' gs] (run ps lt '(omega))
-                    _ (when (seq gs) (fail! "no index"))
-                    pf (e/app* (const "CljM.all_range0_at") q n k (e/mvar lt) (e/fvar h))
-                    st (tc/attach-lctx (tc/mk-tc-state (:env ps')) lctx)
-                    ps (basic/exact (basic/have-tac (assoc ps' :goals [gid]) "hq" (tc/infer-type-only st pf)) pf)
-                    ps (reduce (fn [ps id] (if (get (:lctx (tp/current-goal ps)) id) (basic/clear ps id) ps))
-                               ps (map first (reverse alls)))
-                    ps (or (attempt (fn [] (first (run ps (first (:goals ps)) '(simp [clj_model CljM.head_idx] at *))))) ps)]
-                (if (empty? (:goals ps))
-                  ps
-                  (spent 'refute-at-index (fn [] (cases-of ps)))))))
-          (for [a alls, k ks] [a k]))))
+        ;; an index whose element a case on the path took first: the walk's element, where the
+        ;; every? and that case's value meet (writ-c7d.156: fair:initiate-probe failed at 0 and
+        ;; at the token's node before each success there)
+        ks (sort-by #(if (cased-at? lctx %) 0 1)
+                    (cons (nat-lit 0) (keep (fn [[id d]] (when (and (= :local (:tag d)) (= nat (:type d))) (e/fvar id))) lctx)))]
+    (some (fn [[a k]] (refute-at ps gid lctx alls a k))
+          (for [a alls, k ks :when (not (zero-index? lctx k))] [a k]))))
 
 (defn- run-cleared
   "run of tac on gid with the hypotheses whose type satisfies drop? cleared first."
