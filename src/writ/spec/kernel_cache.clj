@@ -216,35 +216,38 @@
                                    (= (:assumes k) (:assumes ev))))]
                (str "its evidence of " (:law r) " is not what its outcome says"))))))
 
+(defn- certificates-problem
+  "Why the certificates of entry are not the check's, certs, with the evidence the check
+  states of the ones it says are checked; or nil."
+  [{:keys [evidence certificates]} certs]
+  (cond
+    (and (some? certificates) (not (map? certificates))) "its certificates are not a map"
+    (not= (set (map :key certs)) (set (keys certificates))) "its certificates are not the check's"
+    (not= (vec (:certificates evidence))
+          ((requiring-resolve 'writ.lean.clj-model.laws/certificate-evidence) certs certificates))
+    "its certificates' evidence is not what its outcome says"
+    (and (seq (:certificates evidence)) (empty? (:laws evidence))) "it has certificates and no laws"))
+
 (defn entry-problem
   "Why entry, read with export, is not a replay of a check of results (lemmas among them)
   and the certificates certs (kopts' writ.lean.clj-model.laws/certificates) under key k
   with sources now; or nil. Everything but the kernel's check of the export."
-  [{:keys [kernel evidence lemmas certificates] :as entry} export results certs k now]
-  (let [statuses #{:kernel-checked :not-checked}
-        {ls true rs false} (group-by #(boolean (:lemma (first %))) (map vector results kernel))
-        checked-certs (into {} (filter #(= :kernel-checked (:status (val %)))) certificates)]
+  [{:keys [kernel evidence lemmas] :as entry} export results certs k now]
+  (let [{ls true rs false} (group-by #(boolean (:lemma (first %))) (map vector results kernel))]
     (cond
       (not (map? entry)) "it is not an entry"
       (not= format-version (:format entry)) "it is of another format"
       (not= k (:key entry)) "its key is not the check's"
       (not= now (:sources entry)) "a source it was read from changed"
       (not (and (vector? kernel) (= (count kernel) (count results))
-                (every? #(and (map? %) (statuses (:status %))) kernel)))
+                (every? #(and (map? %) (#{:kernel-checked :not-checked} (:status %))) kernel)))
       "its outcome is not one entry per law"
       :else
       (or (checked-problem "laws" (map first rs) (map second rs) (vec (:laws evidence)))
           (checked-problem "lemmas" (map first ls) (map second ls) lemmas)
-          (when (and (some? certificates) (not (map? certificates))) "its certificates are not a map")
-          (when-not (= (set (map :key certs)) (set (keys certificates)))
-            "its certificates are not the check's")
-          (when-not (= (vec (:certificates evidence))
-                       ((requiring-resolve 'writ.lean.clj-model.laws/certificate-evidence) certs certificates))
-            "its certificates' evidence is not what its outcome says")
-          (when (and (or (seq (:laws evidence)) (seq lemmas) (seq checked-certs)) (not (string? export)))
-            "its export is missing")
-          (when (and (seq checked-certs) (empty? (:laws evidence)))
-            "it has certificates and no laws")))))
+          (certificates-problem entry certs)
+          (when (and (or (seq (:laws evidence)) (seq lemmas)) (not (string? export)))
+            "its export is missing")))))
 
 (defn- kernel-problem
   "Why the kernel does not check entry's evidence and lemmas in export, as a bundle's verify

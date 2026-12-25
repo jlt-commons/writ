@@ -33,7 +33,6 @@
             [writ.spec.fit :refer [code-seeds compared-fields field-literals type-env-of]]
             [writ.spec.instrument :refer [component-laws entry unwrap! unwritten? wrap!]]
             [writ.spec.report :refer [format-report]]
-            [writ.spec.kernel-cache :as kernel-cache]
             [writ.spec.model-check :as model-check]
             [writ.spec.prove :refer [*using* ambiguous-names erase-law proof-coverage prove-laws
              kernel-proved-total? require-evidence spit-whole! step-fns validate-law-names! writ-version]]
@@ -753,7 +752,7 @@
           ;; the outcome of an earlier check of the same laws, code and writ, once the
           ;; kernel has checked its evidence again (writ.spec.kernel-cache)
           {:keys [results evidence certificates cache]}
-          (timed :kernel #(kernel-cache/check-laws
+          (timed :kernel #((requiring-resolve 'writ.spec.kernel-cache/check-laws)
                            (when-not (= false (:cache opts)) (or (:cache-dir opts) ".writ-cache"))
                            {:spec-ns spec-ns :target target :writ-version writ-version}
                            results tenv kopts

@@ -1508,15 +1508,15 @@
         outcomes (binding [lem/*context* (lem/context-for spec-ns results (::anns opts))]
                    (let [ls (lem/outcomes outcome results)]
                      (vec (map-indexed (fn [i r] (if (:lemma r) (get ls i) (outcome r))) results))))
-        checked-of (fn [lemma?]
-                     (keep-indexed (fn [i o] (when (and (= :checked (:kernel o)) (= lemma? (boolean (:lemma (nth results i)))))
-                                               (cond-> {:law (:law (nth results i)) :theorems (:theorems o)}
-                                                 (:assumes o) (assoc :assumes (:assumes o)))))
-                                   outcomes))
-        checked (checked-of false)
-        ;; the lemmas checked, whose theorems the export carries too, so a replay of this
-        ;; check (writ.spec.kernel-cache) has the kernel check them again
-        lemmas (vec (checked-of true))
+        ;; the laws checked, and the lemmas, whose theorems the export carries too for a replay
+        ;; of the check to have the kernel check again (writ.spec.kernel-cache)
+        {checked false lemmas true}
+        (group-by :lemma (keep-indexed (fn [i o] (let [r (nth results i)]
+                                                    (when (= :checked (:kernel o))
+                                                      (cond-> {:law (:law r) :theorems (:theorems o) :lemma (boolean (:lemma r))}
+                                                        (:assumes o) (assoc :assumes (:assumes o))))))
+                                       outcomes))
+        [checked lemmas] (map #(mapv (fn [x] (dissoc x :lemma)) %) [checked lemmas])
         ;; a model check's certificates, over the laws' theorems in this session
         by-law (into {} (map (fn [r o] [(:law r) o]) results outcomes))
         certs (into {} (for [c (::certificates opts)] [(:key c) (certificate-of spec-ns c by-law tenv opts)]))
@@ -1525,15 +1525,11 @@
         export (when (or (seq checked) (seq lemmas))
                  ((requiring-resolve 'writ.lean.export/export)
                   @state/lean-env @@(requiring-resolve 'writ.kernel.init-env/env)
-                  (concat (mapcat #(map :name (:theorems %)) checked) cert-names
-                          (mapcat #(map :name (:theorems %)) lemmas))))]
+                  (concat (mapcat #(map :name (:theorems %)) (into checked lemmas)) cert-names)))]
     (cond-> {:results (mapv (fn [r o] (cond-> r o (assoc :kernel (kernel-entry o)))) results outcomes)
              :evidence (when (seq checked) (cond-> {:export export :laws (vec checked)}
                                              (seq cert-evidence) (assoc :certificates cert-evidence)))
-             :export export
-             :lemmas lemmas
-             ;; the namespaces whose sources the models were read from
-             :sources (vec (sort (keys @ns-forms)))}
+             :export export :lemmas lemmas :sources (vec (sort (keys @ns-forms)))}
       (seq certs) (assoc :certificates certs))))
 
 (defn- shared-declaration?
