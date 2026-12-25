@@ -21,7 +21,7 @@
    boundary's check-finite-conforms! is, applied to the atoms and facts, the kernel checking
    it with the rest of the proof."
   (:require [writ.kernel.expr :as k]
-            [writ.lean.clj-model.total-terms :refer [const bool-ty btrue head-name args eqb refl]]
+            [writ.lean.clj-model.total-terms :refer [const V bool-ty btrue bfalse head-name args eqb refl]]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
@@ -229,3 +229,56 @@
     "Bool" (const "Bool.false")
     "Option" (when (= 1 (count (args α))) (e/app (const "Option.none" [lvl/zero]) (first (args α))))
     nil))
+
+;; ── What clj_model_total asks ───────────────────────────────────────────────────────────
+
+(defn decided
+  "[:t proof] or [:f proof] that Bool c is true or false, c over a few atoms with facts on
+   them in lctx (`facts?`); nil when c is no such term, there are no such facts (a condition
+   true or false at every value is rare, and evaluating it cost ewd840-n's obligations more
+   than it saved), or they decide it neither way (it is then split as any other condition:
+   splitting it whole cost ewd840-n's obligations up to a tenth more heartbeats)."
+  [env lctx c]
+  (when (and (finite? env lctx c) (facts? env lctx c))
+    (or (some->> (decide-proof env lctx c btrue) (vector :t))
+        (some->> (decide-proof env lctx c bfalse) (vector :f)))))
+
+(defn answers
+  "[d proof]: a default d of α and a proof that `Option.isSome m = true`, m an optional answer
+   over a few atoms (`finite?`) that answers at each of their values; else nil."
+  [env lctx α m]
+  (when-let [d (when (finite? env lctx m) (default-of α))]
+    (when-let [h (answers-proof env lctx α m)]
+      [d h])))
+
+(defn goal-proof
+  "A proof of goal type `x = true`, x over a few atoms (`finite?`) that the facts make true;
+   else nil."
+  [env lctx type]
+  (let [[α x b] (when (= "Eq" (head-name type)) (args type))]
+    (when (and (= bool-ty α) (= btrue b) (finite? env lctx x))
+      (decide-proof env lctx x btrue))))
+
+(def ^:private all-truthy-k
+  ;; every?'s continuation of its unordered branch (colls: CljM.every), `some (vbool (allTruthy rs))`
+  (e/app* (const "Option.some" [lvl/zero]) V (e/app (const "CljM.V.vbool") (e/app (const "CljM.allTruthy") (e/bvar 0)))))
+
+(defn unordered-every
+  "[β f it g] when `P (Bool.rec a b c)` is the `if` of an every? over v on its order (colls:
+   CljM.every), c `CljM.ord v`, a the unordered branch `bind (bind (mapC f it) k) g`, b the
+   ordered `bind (everyC f it) g`, v a hash set or hash map (an ordered collection's every?
+   is followed in order, as its lemmas read it), and P false of none: where the map answers
+   the two branches agree (`CljM.ans_cond_everyC`). Else nil."
+  [env P a b c]
+  (when (and (= "CljM.ord" (head-name c))
+             (#{"CljM.V.vset" "CljM.V.vumap"} (head-name (first (args c))))
+             (= "Option.bind" (head-name a)) (= "Option.bind" (head-name b)))
+    (let [[_ β m1 g] (args a)
+          [_ β2 m2 g2] (args b)]
+      (when (and (= β β2) (= g g2) (= "CljM.everyC" (head-name m2)) (= "Option.bind" (head-name m1)))
+        (let [[f it] (args m2)
+              [_ _ mm k] (args m1)]
+          (when (and (= mm (e/app* (const "CljM.mapC") f it))
+                     (e/lam? k) (= V (e/lam-type k)) (= all-truthy-k (e/lam-body k))
+                     (= "Bool.false" (closed-value env (e/app P (e/app (const "Option.none" [lvl/zero]) β)))))
+            [β f it g]))))))
