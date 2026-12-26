@@ -40,7 +40,8 @@
   share a process are costed by `task-seconds`. Measured from CI's resource report (each
   task's wall time over its runner's CPU factor). Only used to balance WRIT_TEST_PART's
   parts; the runner prints measured against estimated time so stale ones show."
-  {"writ.behaviour-invariant-test:1/2" 1700, "writ.ewd840-every-n-test:1/3" 370, "writ.invariant-kernel-test" 1590,
+  {"writ.behaviour-invariant-test:1/2" 1700, "writ.lean.clj-model-rules-test" 200,
+    "writ.lean.clj-model-desugar-test" 120, "writ.ewd840-every-n-test:1/3" 370, "writ.invariant-kernel-test" 1590,
     "writ.open-records-test" 1550, "writ.liveness-test" 1430, "writ.synthesis-test" 1390,
     "writ.behaviour-env-test:1/2" 1330, "writ.lean.clj-model-laws-test:0/4" 960,
     "writ.lean.clj-model-rec-test:0/2" 1000, "writ.action-vars-test" 1230,
