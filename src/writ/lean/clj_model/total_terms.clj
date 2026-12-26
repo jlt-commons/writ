@@ -284,6 +284,28 @@
                   :else acc))]
     (go x #{})))
 
+(defn cond-atom
+  "The first operand of a Bool `and` c that is not a literal (c itself when it is no `and`)."
+  [c]
+  (if (= "Bool.and" (head-name c))
+    (let [[x y] (args c)] (if (#{"Bool.true" "Bool.false"} (head-name x)) (recur y) (recur x)))
+    c))
+
+(defn open-conds
+  "The conditions of the outermost `Bool.rec`s in x not yet decided (their major no
+   constructor, outside any binder), each as `cond-atom` has it."
+  [x]
+  (letfn [(go [x acc]
+            (cond (and (= "Bool.rec" (head-name x)) (= 4 (count (args x))))
+                  (let [[_ a b c] (args x)]
+                    (if (and (not (#{"Bool.true" "Bool.false"} (head-name c))) (not (e/has-loose-bvars? c)))
+                      (conj acc (cond-atom c))
+                      (go b (go a acc))))
+                  (e/forall? x) (go (e/forall-body x) (go (e/forall-type x) acc))
+                  (e/app? x) (go (e/app-arg x) (go (e/app-fn x) acc))
+                  :else acc))]
+    (go x [])))
+
 (defn zero-index?
   "Is Nat local k one the context says is 0 (`0 = ↑k`, `k = 0`)? Stated at k, an every? says
    what it says at 0, which `refute-at-index` tries first (writ-c7d.156: fair:initiate-probe
