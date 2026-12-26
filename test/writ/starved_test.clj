@@ -289,7 +289,13 @@
 ;; --- a spec held to a baseline ----------------------------------------------------
 
 (deftest a-spec-weaker-than-its-baseline-fails
+  ;; one test, so no shard of this namespace records the baseline while another checks
+  ;; without it
   (let [path "test/writ/spec_demo/sort_baseline.edn"]
+    (testing "a missing baseline fails and says how to make one"
+      (let [r (spec/check 'writ.spec-demo.sort-held-spec {:seed 42})]
+        (is (not (:ok r)))
+        (is (has? r ":record"))))
     (try
       (spec/check 'writ.spec-demo.sort-held-spec {:seed 42 :record path})
       (let [r (spec/check 'writ.spec-demo.sort-held-spec {:seed 42})]
@@ -300,11 +306,6 @@
         (is (has? r "law `permutation` is removed"))
         (is (has? r "the ann of `insert` is changed")))
       (finally (clojure.java.io/delete-file path true)))))
-
-(deftest a-missing-baseline-fails-and-says-how-to-make-one
-  (let [r (spec/check 'writ.spec-demo.sort-held-spec {:seed 42})]
-    (is (not (:ok r)))
-    (is (has? r ":record"))))
 
 ;; --- ranges as sets ---------------------------------------------------------------
 
