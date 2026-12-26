@@ -78,7 +78,11 @@
 
 ;; --- message passing -----------------------------------------------------------------------
 
-(defn- broadcast [s k msg] (update-in s [k (:round msg)] (fnil conj #{}) msg))
+(defn- broadcast
+  "msg added to var k's messages of its round, a set (none yet or nil, the empty set: (fnil conj #{}))."
+  [s k msg]
+  (let [by (get s k) r (:round msg)]
+    (assoc s k (assoc by r (conj (or (get by r) #{}) msg)))))
 
 (defn rounds-above
   "OnRoundCatchup's draw of r: the rounds above p's."
