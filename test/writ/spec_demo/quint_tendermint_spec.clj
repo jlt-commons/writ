@@ -60,6 +60,49 @@
                              :by (list 'fn '[s {:keys [p a]}]
                                        (list 'writ.spec-demo.quint-tendermint/take-action inst n 's 'p 'a))}])))))
 
+(defn- action-call
+  "Action n of Next called directly at instance inst, state s and its nondets, projected:
+  [nondets as {sym set}, the call].  The draws are next-actions' (the evidence the whole
+  set, OnRoundCatchup's r any round, its guard r > round p)."
+  [inst m n]
+  (let [q #(symbol "writ.spec-demo.quint-tendermint" (name %))
+        vs (set (t/values m)) valid (set (:valid-values m)) rs (set (t/rounds m)) rns (set (t/rounds-or-nil m))
+        call (fn [f & args] (list* (q f) inst 's 'p args))]
+    (case n
+      :insert-proposal [{'v valid} (call :insert-proposal 'v)]
+      :upon-proposal-in-propose [{'v vs} (call :upon-proposal-in-propose 'v)]
+      :upon-proposal-in-propose-and-prevote [{'v vs 'vr rs} (call :upon-proposal-in-propose-and-prevote 'v 'vr)]
+      :upon-quorum-of-prevotes-any [{} (call :upon-quorum-of-prevotes-any (list (q :prevotes-now) 's 'p))]
+      :upon-proposal-in-prevote-or-commit-and-prevote
+      [{'v valid 'vr rns} (call :upon-proposal-in-prevote-or-commit-and-prevote 'v 'vr)]
+      :upon-quorum-of-precommits-any [{} (call :upon-quorum-of-precommits-any (list (q :precommits-now) 's 'p))]
+      :upon-proposal-in-precommit-no-decision
+      [{'v valid 'r rs 'vr rns} (call :upon-proposal-in-precommit-no-decision 'v 'r 'vr)]
+      :on-timeout-propose [{} (call :on-timeout-propose)]
+      :on-quorum-of-nil-prevotes [{} (call :on-quorum-of-nil-prevotes)]
+      :on-round-catchup [{'r rs} (call :catchup-full 'r)])))
+
+(defmacro direct-events
+  "next-events with each action called directly, not through next-actions' map of fns, at
+  instance inst (n4-f1, n4-f2 or n5-f2 of writ.spec-demo.quint-tendermint): Init
+  the constant init (a var holding the projected full Init), and each action of Next an
+  event drawing p from Corr and its other nondets from their sets, enabled where the action
+  gives a state, which projected is the event's next state.  The same steps as
+  next-events: take-action is the action's fn, projected, at the draws enabled-draws
+  keeps, those where it gives a state."
+  [inst init]
+  (let [m (case (name inst) "n4-f1" t/n4-f1 "n4-f2" t/n4-f2 "n5-f2" t/n5-f2)
+        corr (set (:corr m))]
+    (list 'do
+          (list 'writ.spec/on 'start {:init {:by (list 'fn '[_] init)}})
+          (list 'writ.spec/on 'system
+                (into {} (for [n action-names
+                               :let [[draws call] (action-call inst m n)
+                                     ks (vec (cons 'p (sort (keys draws))))]]
+                           [n {:with (into {'p (list 'fn '[_] corr)} (for [[k v] draws] [k (list 'fn '[_] v)]))
+                               :when (list 'fn ['s {:keys ks}] (list 'some? call))
+                               :by (list 'fn ['s {:keys ks}] (list 'writ.spec-demo.quint-tendermint/project call))}]))))))
+
 (next-events writ.spec-demo.quint-tendermint/n4-f1)
 
 (invariant agreement {system (fn [s] (t/agreement? t/n4-f1 s))})

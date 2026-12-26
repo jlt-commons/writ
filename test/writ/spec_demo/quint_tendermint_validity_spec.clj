@@ -28,22 +28,28 @@
 (refine Step (Or "propose" "prevote" "precommit" "decided"))
 (refine Round (Or 0 1 2 3 4))
 (refine RoundOrNil (Or -1 0 1 2 3 4))
-(refine Propose {:src Proc :round Round :proposal Value :valid-round RoundOrNil})
-(refine Pre {:src Proc :round Round :id Value})
+(refine Propose (Closed {:src Proc :round Round :proposal Value :valid-round RoundOrNil}))
+(refine Pre (Closed {:src Proc :round Round :id Value}))
 (refine ByProc-Round (Closed {"p1" Round "p2" Round "p3" Round}))
 (refine ByProc-RoundOrNil (Closed {"p1" RoundOrNil "p2" RoundOrNil "p3" RoundOrNil}))
 (refine ByProc-Step (Closed {"p1" Step "p2" Step "p3" Step}))
 (refine ByProc-Value (Closed {"p1" Value "p2" Value "p3" Value}))
 (refine ByRound-Propose (Closed {0 (Set Propose) 1 (Set Propose) 2 (Set Propose) 3 (Set Propose) 4 (Set Propose)}))
 (refine ByRound-Pre (Closed {0 (Set Pre) 1 (Set Pre) 2 (Set Pre) 3 (Set Pre) 4 (Set Pre)}))
-(refine State {:round ByProc-Round :step ByProc-Step :decision ByProc-Value
+(refine State (Closed {:round ByProc-Round :step ByProc-Step :decision ByProc-Value
                :locked-value ByProc-Value :locked-round ByProc-RoundOrNil
                :valid-value ByProc-Value :valid-round ByProc-RoundOrNil
-               :msgs-propose ByRound-Propose :msgs-prevote ByRound-Pre :msgs-precommit ByRound-Pre})
+               :msgs-propose ByRound-Propose :msgs-prevote ByRound-Pre :msgs-precommit ByRound-Pre}))
 
 (ann system [State -> Any])
 
-(ts/next-events writ.spec-demo.quint-tendermint/n4-f1)
+(def init-value
+  "Init, projected, every faulty message drawn: a constant of type State."
+  (t/project (t/full-init t/n4-f1)))
+
+;; Next's actions, each called directly (ts/direct-events): the translator models the call,
+;; not a fn taken out of a map
+(ts/direct-events writ.spec-demo.quint-tendermint/n4-f1 init-value)
 
 (invariant validity {system (fn [s] (t/validity? t/n4-f1 s))})
 

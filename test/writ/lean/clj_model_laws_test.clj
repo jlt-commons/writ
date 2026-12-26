@@ -306,7 +306,7 @@
 (deftest a-changed-source-is-read-again
   (testing "a fn modelled once is modelled from its source as it is now, not as first read"
     (let [prop '(forall [x Nat] (= (writ.spec-demo.kernel-unreadable/before x) (+ x 1)))
-          ns-forms @#'kl/ns-forms
+          ns-forms @#'writ.lean.clj-model.sources/ns-forms
           defn-form (fn [body] {'before (list 'defn 'before '[n] body)})]
       (kl/ensure-session!)
       (try
@@ -320,7 +320,7 @@
   (testing "a fn modelled once is modelled again when a fn it calls changes"
     (let [KC 'writ.spec-demo.kernel-consts
           prop '(forall [x Nat] (= 4 (writ.spec-demo.kernel-consts/twice-rate :b)))
-          ns-forms @#'kl/ns-forms]
+          ns-forms @#'writ.lean.clj-model.sources/ns-forms]
       (kl/ensure-session!)
       (try
         (kl/forget-sources!)
@@ -364,7 +364,7 @@
     (testing "a def computed by code is the data it loaded, while its source computes that still"
       (is (= :checked (:kernel (check-kc '(forall [x Nat] (= 1 (writ.spec-demo.kernel-consts/via-computed :a)))))))
       (is (not= :checked (:kernel (check-kc '(forall [x Nat] (= 2 (writ.spec-demo.kernel-consts/via-computed :a)))))))
-      (let [ns-forms @#'kl/ns-forms]
+      (let [ns-forms @#'writ.lean.clj-model.sources/ns-forms]
         (try
           (kl/forget-sources!)
           (check-kc '(forall [x Nat] (= 1 (writ.spec-demo.kernel-consts/via-computed :a))))
@@ -374,7 +374,7 @@
       (testing "and a def whose value is no data is not read"
         (is (= :unsupported-form (:reason (check-kc '(forall [x Nat] (= 1 (writ.spec-demo.kernel-consts/via-fn :a)))))))))
     (testing "a constant whose source is not the value loaded is refused, not modelled from either"
-      (let [ns-forms @#'kl/ns-forms]
+      (let [ns-forms @#'writ.lean.clj-model.sources/ns-forms]
         (try
           (kl/forget-sources!)
           (check-kc '(forall [x Nat] (= 2 (writ.spec-demo.kernel-consts/rate :b))))

@@ -157,6 +157,17 @@
       (is (= #{"quint-tendermint#deadlock" "quint-tendermint:system:on-quorum-of-nil-prevotes"} (failed-laws r))
           (:message r)))))
 
+(deftest n4-f1-with-each-action-called-directly
+  (require 'writ.spec-demo.quint-tendermint-direct-spec)
+  (testing "direct-events, the validity spec's events, search the states next-events do: the
+            same 3209 within 8 steps of Init, and no invariant broken"
+    (let [r (check 'writ.spec-demo.quint-tendermint-direct-spec)
+          mc (:model-check r)]
+      (is (= 3209 (:states mc)))
+      (is (= {:kind :reached-depth-bound :depth 10} (:termination mc)))
+      (doseq [nm '[agreement validity accountability]]
+        (is (= :inconclusive (:verdict (inv r nm))) (str nm))))))
+
 (deftest n4-f1-at-quint's-bound
   (when (System/getenv "WRIT_SLOW")
     (require 'writ.spec-demo.quint-tendermint-bound-spec)
