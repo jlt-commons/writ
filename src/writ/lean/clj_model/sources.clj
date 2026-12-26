@@ -175,3 +175,8 @@
   "Drop the cached source files (a check reads them afresh)."
   []
   (reset! ns-forms {}))
+
+(defn read-namespaces
+  "The namespaces whose source files were read since the last forget-sources!, sorted."
+  []
+  (vec (sort (keys @ns-forms))))

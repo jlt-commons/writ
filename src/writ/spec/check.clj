@@ -740,7 +740,7 @@
   "State st with, when opts ask (:kernel), each proved or tested law taken to writ's
   kernel (writ.lean.clj-model.laws, loaded only then): its :kernel entry,
   the report's summary and the evidence a bundle carries."
-  [{:keys [opts results spec-ns tenv timed e] :as st}]
+  [{:keys [opts results spec-ns tenv timed e target writ-version] :as st}]
   (if-let [k (:kernel opts)]
     (let [kopts (if (map? k) k {})
           ;; a model check's certificates, which the kernel builds over the laws' theorems,
@@ -748,11 +748,17 @@
           qualify #(qualified-prop st {:prop %})
           certs (into (vec (model-check/kernel-certificates spec-ns e qualify))
                       ((requiring-resolve 'writ.spec.action-model/kernel-certificates) spec-ns e qualify))
-          {:keys [results evidence certificates]}
-          (timed :kernel #((requiring-resolve 'writ.lean.clj-model.laws/check-laws)
-                           spec-ns results tenv
-                           (cond-> kopts (seq certs) (assoc :writ.lean.clj-model.laws/certificates certs))))]
+          kopts (cond-> kopts (seq certs) (assoc :writ.lean.clj-model.laws/certificates certs))
+          ;; the outcome of an earlier check of the same laws, code and writ, once the
+          ;; kernel has checked its evidence again (writ.spec.kernel-cache)
+          {:keys [results evidence certificates cache]}
+          (timed :kernel #((requiring-resolve 'writ.spec.kernel-cache/check-laws)
+                           (when-not (= false (:cache opts)) (or (:cache-dir opts) ".writ-cache"))
+                           {:spec-ns spec-ns :target target :writ-version writ-version}
+                           results tenv kopts
+                           (fn [] ((requiring-resolve 'writ.lean.clj-model.laws/check-laws) spec-ns results tenv kopts))))]
       (assoc st :results results :kernel-evidence evidence :kernel-certificates certificates
+             :kernel-cache cache
              :kernel-summary ((requiring-resolve 'writ.lean.clj-model.laws/coverage) results)))
     st))
 
@@ -1029,7 +1035,7 @@
   "The report of state st, before its record."
   [{:keys [base results gaps call-results flow-results imports interfaces proved-props lemma-results
            contras e assumed graph-results level machine-results per-fn publics anns named-only?
-           kernel-summary unsaid effect-results shell-results recorded-results runner-results
+           kernel-summary kernel-cache unsaid effect-results shell-results recorded-results runner-results
            invariant-results temporal-results model-check] :as state}]
   (let [graphless (and (empty? (:graphs e)) (empty? (:machines e)))
         problems (vec (concat (:failed imports) (:failed interfaces)))]
@@ -1062,6 +1068,7 @@
                                                           (filter #(contains? publics %) (keys anns))))))
                    :ok (check-ok? state problems))
       kernel-summary (assoc :kernel kernel-summary)
+      kernel-cache (assoc :kernel-cache kernel-cache)
       (seq invariant-results) (assoc :invariants invariant-results)
       (seq temporal-results) (assoc :temporals temporal-results)
       model-check (assoc :model-check model-check))))

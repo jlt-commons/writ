@@ -59,7 +59,7 @@
     "writ.families-test" 600, "writ.lean.clj-model-init-forms-test" 590,
     "writ.lean.clj-model-records-test" 560, "writ.quint-action-props-test" 520,
     "writ.behaviour-routing-test" 520, "writ.lean.clj-model-maps-test" 510, "writ.quint-lightclient-test" 320,
-    "writ.quint-tendermint-test" 330, "writ.string-records-test" 60, "writ.quint-tendermint-validity-kernel-test" 450, "writ.lean.clj-model-string-records-test" 460, "writ.quint-tendermint-msgset-test" 1470, "writ.quint-votes-test" 730,
+    "writ.quint-tendermint-test" 330, "writ.string-records-test" 60, "writ.quint-tendermint-validity-kernel-test" 450, "writ.lean.clj-model-string-records-test" 460, "writ.quint-tendermint-msgset-test" 800, "writ.quint-votes-test" 730,
     "writ.event-basis-test" 500, "writ.private-vars-test" 480, "writ.lean.clj-model-lists-test" 420,
     "writ.lean.clj-model-arities-test" 460, "writ.prove-closed-records-test" 460,
     "writ.behaviour-concurrency-test" 430, "writ.lean.clj-model-proof-test" 420,
@@ -101,14 +101,15 @@
     "writ.quint-effects-conformance-test" 10, "writ.steps-test" 10, "writ.exact-state-keys-test" 10,
     "writ.recorded-test" 10, "writ.recorded-values-test" 10, "writ.behaviour-plan-test" 10,
     "writ.prove-nan-test" 10, "writ.model-search-test" 10, "writ.model-search-store-test" 40, "writ.arms-test" 10,
-    "writ.fakes-test" 10, "writ.literal-test" 10, "writ.brand-test" 10, "writ.fit-counts-test" 10,
+    "writ.fakes-test" 10, "writ.fakes-store-test" 160, "writ.literal-test" 10, "writ.brand-test" 10, "writ.fit-counts-test" 10,
     "writ.type-graph-steps-test" 10, "writ.instrument-wrap-test" 10, "writ.split-test" 10,
     "writ.spec-of-test" 10, "writ.vet-test" 10, "writ.elicit-test" 10, "writ.gaps-test" 10,
     "writ.symbolic-finite-test" 10, "writ.prove-action-laws-test" 10, "writ.suite-test" 10,
     "writ.prove-ranges-test" 10, "writ.law-budget-test" 10, "writ.prove-finite-sets-test" 10,
     "writ.book-test" 10, "writ.check-test" 10, "writ.nondet-test" 10, "writ.trace-test" 10,
     "writ.state-search-test" 10, "writ.pattern-test" 10, "writ.migrate-behaviour-test" 10,
-    "writ.quint-itf-conformance-test" 10, "writ.lower-test" 10, "writ.test-runner-test" 10, "writ.writ-version-test" 20})
+    "writ.quint-itf-conformance-test" 10, "writ.lower-test" 10, "writ.test-runner-test" 10, "writ.writ-version-test" 20,
+    "writ.lean.kernel-cache-test" 400})
 
 (def ^:private lean-ns?
   "A namespace that admits Lean's Init (writ.kernel.init-env), half a minute or more of work a

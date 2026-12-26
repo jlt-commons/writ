@@ -1680,7 +1680,28 @@
   [f impl]
   (when-not (symbol? f)
     (fail! "`fake` names a fn, had " (pr-str f)))
-  `(-register! '~(ns-name *ns*) :fake ['~(resolve-callee f) ~impl]))
+  ;; its source too: the kernel route reads a faked fn as its fake (writ.spec.fakes)
+  `(-register! '~(ns-name *ns*) :fake ['~(resolve-callee f) ~impl '~impl]))
+
+(defmacro store
+  "A store the spec's fakes keep what the shell saves in: an atom of the
+  spec's own, named nm, holding values of shape T.
+
+    (store orders (Map Int Order))
+    (fake shell/save! (fn [id o] (swap! orders assoc id o)))
+
+  A shell law sets it, as a behaviour spec's vars are set, with
+  writ.spec.vars/with-vars, to a binder of shape T, and reads it with
+  vars-now or @.  Taken to the kernel (:kernel), such a law is checked
+  over the shell's source with each faked fn read as its fake and the
+  store and the shell's own atoms passed as state
+  (writ.lean.clj-model.state), so what it says of the saved state is
+  proved for every input, not only run."
+  [nm shape]
+  (when-not (simple-symbol? nm)
+    (fail! "`store` takes a name and a shape, (store orders (Map Int Order)), had " (pr-str nm)))
+  `(do (defonce ~nm (atom nil))
+       (-register! '~(ns-name *ns*) :store {:name '~nm :shape '~shape})))
 
 (defmacro run
   "Run expr against the fakes: {:result r} or {:error msg}, with :calls,

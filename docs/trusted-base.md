@@ -2094,6 +2094,28 @@ statement is the one it always was, and the law's export carries the lemma's and
 the lift's theorems for `writ.bundle.kernel` to admit again. A lemma counts toward
 no law in the kernel summary. `laws`' hash moved for this.
 
+A check's kernel outcome is cached and replayed (writ-x9d.5). `writ.spec.kernel-cache`
+(pinned) keeps the last outcome of a spec and target in the proof cache's directory,
+`kernel--<spec>--<target>.edn` with the export in it, under the sha256 of what the
+outcome depends on: the laws as the kernel reads them (props, statuses, lemmas, and
+writ's proofs, which seed the kernel's scripts), the spec's types, the kernel's options,
+budget and timeout, a model check's certificates, writ-version (every file of writ: the
+model, the translator, the kernel and Init), the trusted base's pins, the Jolt version,
+and the defmodel sources; and with the sha256 of the source file of each namespace the
+models were read from and of the namespaces those require. A replay is taken only when the
+key and every source hash match and the kernel checks it again: each law and lemma it says
+is kernel-checked has its theorems in its evidence, in the order the check makes them;
+each certificate it says is checked is the evidence's, as the check states it from its
+obligations now; and `writ.bundle.kernel/verify` admits the export on top of Init and holds
+each theorem and certificate to its statement, as a bundle's verify does. Anything else is
+refused and the check runs the kernel as if there were no entry. A not-checked verdict
+claims nothing and is taken as stored. A replay rests on what a bundle's verify rests on:
+that the export's models are the translation of the laws and the code, which the key stands
+for. `laws` now exports the checked lemmas' theorems too (a lemma no law cites was not in
+the export) and returns the export, the lemmas and the namespaces it read (`writ.lean.clj-model.sources/read-namespaces`);
+`certificate-evidence` is public for the cache to state a certificate's evidence as the check
+does. `laws`', `sources`' and `check`'s hashes moved for this.
+
 writ's own proof of a law seeds the kernel's script (writ-x9d.3). When the
 default script fails on a law writ proved by generalising a fold's accumulator,
 `writ.lean.clj-model.laws` (pinned) tries the scripts `writ.lean.clj-model.hints`
@@ -2104,6 +2126,20 @@ continuation. The summary is only a hint: whatever script it picks, the kernel
 checks the proof against the same conformance statement, so a wrong hint costs
 time and no verdict. `hints` is outside the trusted base; `laws`' hash moved
 again for the call.
+
+A shell law over fakes (writ-3pl.3) is taken to the kernel by
+`writ.spec.fakes`, through the same `check-laws`. It binds
+`writ.lean.clj-model.state/*fakes*`, so `state` reads each faked fn from its
+fake's source in place of its own: in finding which fns touch the state, in
+the state-passing sources it gives, and, for a faked fn that leaves the state
+alone, as that fn's source. A kernel-checked shell law therefore says what the
+shell does with its fakes in place, which is how the check runs it; that the
+fakes are what they stand for is the spec's claim, not the kernel's. The fakes'
+sources go into the model's variant name, so a model of a shell fn made with
+fakes is never reused without them. A store (`writ.spec/store`, registered by
+`surface`) is an atom of the spec's, passed as state like any declared var.
+`state`, `fakes`, `writ.spec` (`fake` keeps its fn form, `store`), `surface`
+and `report` (the shell law's kernel line) moved hashes for this.
 
 ## Below Writ
 
