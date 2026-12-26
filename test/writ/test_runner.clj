@@ -52,7 +52,7 @@
     "writ.quint-conformance-test" 1220, "writ.model-check-test" 1020,
     "writ.behaviour-invariant-test:0/2" 950, "writ.lean.clj-model-laws-test:1/4" 930,
     "writ.lean.clj-model-literal-maps-test" 780, "writ.quint-games-test" 940,
-    "writ.lean.clj-model-lemmas-test" 300,
+    "writ.lean.clj-model-lemmas-test" 300, "writ.lean.clj-model-hints-test" 250,
     "writ.behaviour-env-test:0/2" 720, "writ.bundle-laws-test" 760, "writ.action-props-test" 960,
     "writ.order-test" 820, "writ.quint-lock-kernel-test" 860, "writ.action-live-test" 630,
     "writ.ewd840-every-n-test:2/3" 2050, "writ.lean.clj-model-values-test" 620,
