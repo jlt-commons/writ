@@ -129,6 +129,7 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :as callees]
+            [writ.lean.clj-model.hints :as hints]
             [writ.lean.clj-model.lemmas :as lem]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.split :as split]
@@ -1065,11 +1066,25 @@
        (catch Throwable t
          (if (open-rest? t) (throw t) (script-after! n t)))))
 
+(defn- retry-case!
+  "Law model `n`, its script having failed with t, tried again: in throw mode, or over a fn
+   binder, a law over a list by induction on its lists (proof/throw-induction-script: a throw
+   inside a callback, or what an unknown fn answers, depends on the elements in order); else
+   by the scripts writ's own proof of the law suggests (writ.lean.clj-model.hints). Throws t
+   when that fails too, or t was the budget or an open record's other entries."
+  [n mode t]
+  (when (or (config/budget-error? t) (open-rest? t)) (throw t))
+  (let [{:keys [pairs codecs]} (b/info n)
+        pairs (mapv (fn [[p ty]] [p ty]) pairs)]
+    (if (and (or (= :throw mode) (some :fn-arity codecs))
+             (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
+      (try (b/prove-conforms! n (proof/throw-induction-script n pairs))
+           (catch Throwable _ (throw t)))
+      (or (when-not mode (hints/prove! n)) (throw t)))))
+
 (defn- prove-case!
-  "Prove the conformance of law model `n` by the model's script; in throw mode, or over a fn
-   binder, a law over a list the script does not prove is tried again by induction on its
-   lists (proof/throw-induction-script: a throw inside a callback, or what an unknown fn
-   answers, depends on the elements in order)."
+  "Prove the conformance of law model `n` by the check's lemmas, else the model's script; one
+   the script does not prove is tried again (`retry-case!`)."
   [n mode]
   (refuse-recursive-data! n)
   (or (when-not mode (lem/prove! n))
@@ -1087,16 +1102,7 @@
               (catch Throwable t (script-after! n t)))
          ;; else by reduction and splits, or the script
          :else (split-or-script! n))
-       (catch Throwable t
-         (let [{:keys [pairs codecs]} (b/info n)
-               pairs (mapv (fn [[p ty]] [p ty]) pairs)]
-           (if (and (not (config/budget-error? t))
-                    (not (open-rest? t))
-                    (or (= :throw mode) (some :fn-arity codecs))
-                    (some (fn [[_ ty]] (= 'List (if (seq? ty) (first ty) ty))) pairs))
-             (try (b/prove-conforms! n (proof/throw-induction-script n pairs))
-                  (catch Throwable _ (throw t)))
-             (throw t)))))))
+       (catch Throwable t (retry-case! n mode t)))))
 
 (defn- state-override
   "The callees source override for a law case's declared vars (`law-fn`'s :state): each fn
@@ -1194,6 +1200,7 @@
    without :ms."
   [spec-ns law-name prop tenv opts over?]
   (binding [*spec-ns* spec-ns
+            hints/*hints* (::hints opts)
             callees/*find-source* find-source
             callees/*find-constant* find-constant
             callees/*source-override* (some-> (::guards opts) requires-override)
@@ -1480,7 +1487,8 @@
         (not (or (taken (:status r)) (and (:certificate r) (= :evaluated (:status r)))))
         (skipped (:status r) taken)
         :else (check-law spec-ns (:law r) (:prop r) tenv
-                         (cond-> opts (keeps-requires? r) (assoc ::guards guards)))))
+                         (cond-> (assoc opts ::hints (hints/trace-hints (:proof r)))
+                           (keeps-requires? r) (assoc ::guards guards)))))
 
 (defn- certificate-evidence
   "What the kernel evidence says of each certificate of cs (opts' ::certificates) the kernel
