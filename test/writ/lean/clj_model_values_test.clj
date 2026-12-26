@@ -241,7 +241,7 @@
       (is (false? (claimed? Long/MIN_VALUE Long/MAX_VALUE 1))))))
 
 (deftest closed?-is-modelled-by-its-definition
-  (let [form (get @#'kl/writ-modelled 'writ.spec/closed?)
+  (let [form (get @#'writ.lean.clj-model.sources/writ-modelled 'writ.spec/closed?)
         f (eval form)]
     (doseq [v [{} {:a 1} {:a 1 :b 2} {"a" 1} [] nil :a (wgen/->Drawn 1 2)]
             ks [#{} #{:a} #{:a :b}]]
