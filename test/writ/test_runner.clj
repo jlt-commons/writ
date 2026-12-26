@@ -100,7 +100,7 @@
     "writ.quint-effects-conformance-test" 10, "writ.steps-test" 10, "writ.exact-state-keys-test" 10,
     "writ.recorded-test" 10, "writ.recorded-values-test" 10, "writ.behaviour-plan-test" 10,
     "writ.prove-nan-test" 10, "writ.model-search-test" 10, "writ.model-search-store-test" 40, "writ.arms-test" 10,
-    "writ.fakes-test" 10, "writ.literal-test" 10, "writ.brand-test" 10, "writ.fit-counts-test" 10,
+    "writ.fakes-test" 10, "writ.fakes-store-test" 160, "writ.literal-test" 10, "writ.brand-test" 10, "writ.fit-counts-test" 10,
     "writ.type-graph-steps-test" 10, "writ.instrument-wrap-test" 10, "writ.split-test" 10,
     "writ.spec-of-test" 10, "writ.vet-test" 10, "writ.elicit-test" 10, "writ.gaps-test" 10,
     "writ.symbolic-finite-test" 10, "writ.prove-action-laws-test" 10, "writ.suite-test" 10,

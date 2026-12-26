@@ -198,17 +198,28 @@
                       (str "\n    not checked, " (get kernel-reasons reason (name reason)) " (" c "): "
                            (str/join ", " ls)))))))
 
+(defn- report-shell-kernel
+  "What the kernel made of each shell law taken to it (writ.spec.fakes)."
+  [{:keys [shell]}]
+  (apply str (for [{:keys [name kernel]} shell :when kernel]
+               (if (= :kernel-checked (:status kernel))
+                 (str "\n  shell law `" name "` checked by writ's kernel for every input, each faked fn"
+                      " read as its fake")
+                 (str "\n  shell law `" name "` not checked by writ's kernel (" (clojure.core/name (:reason kernel))
+                      "): " (:detail kernel))))))
+
 (defn- report-kernel
   "How many laws writ's kernel checked, when the check asked (:kernel), and
-  of the signed fns' totality laws apart."
-  [{:keys [kernel laws]}]
-  (when kernel
-    (let [{tot true ls false} (group-by #(boolean (:totality %)) laws)
-          total (:total kernel)]
-      (str (when (or (pos? (:laws kernel)) (nil? total))
-             (report-kernel-count kernel ls (:laws kernel) "laws"))
-           (when total
-             (report-kernel-count total tot (:fns total) "signed fns' totality laws"))))))
+  of the signed fns' totality laws apart; then the shell laws taken to it."
+  [{:keys [kernel laws] :as report}]
+  (str (when kernel
+         (let [{tot true ls false} (group-by #(boolean (:totality %)) laws)
+               total (:total kernel)]
+           (str (when (or (pos? (:laws kernel)) (nil? total))
+                  (report-kernel-count kernel ls (:laws kernel) "laws"))
+                (when total
+                  (report-kernel-count total tot (:fns total) "signed fns' totality laws")))))
+       (report-shell-kernel report)))
 
 (defn- report-profiles
   "The quantifier instantiation profile of each law that has one."
@@ -429,6 +440,7 @@
   "Each shell law and fault that fails."
   [{:keys [shell]}]
   (apply str (for [{:keys [errors]} shell, e errors] (str "\n\n" e))))
+
 
 (defn- report-recorded
   "Each recorded call or run the spec does not account for, and the step
