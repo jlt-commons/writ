@@ -2099,6 +2099,20 @@ checks the proof against the same conformance statement, so a wrong hint costs
 time and no verdict. `hints` is outside the trusted base; `laws`' hash moved
 again for the call.
 
+A shell law over fakes (writ-3pl.3) is taken to the kernel by
+`writ.spec.fakes`, through the same `check-laws`. It binds
+`writ.lean.clj-model.state/*fakes*`, so `state` reads each faked fn from its
+fake's source in place of its own: in finding which fns touch the state, in
+the state-passing sources it gives, and, for a faked fn that leaves the state
+alone, as that fn's source. A kernel-checked shell law therefore says what the
+shell does with its fakes in place, which is how the check runs it; that the
+fakes are what they stand for is the spec's claim, not the kernel's. The fakes'
+sources go into the model's variant name, so a model of a shell fn made with
+fakes is never reused without them. A store (`writ.spec/store`, registered by
+`surface`) is an atom of the spec's, passed as state like any declared var.
+`state`, `fakes`, `writ.spec` (`fake` keeps its fn form, `store`), `surface`
+and `report` (the shell law's kernel line) moved hashes for this.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and

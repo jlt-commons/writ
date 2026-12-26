@@ -2454,6 +2454,32 @@ it, and so does a named fn the shell never calls:
 fault `each-failure-has-its-answer`: with `my.shell/charge!` failing, (shell/checkout "" 0 0 "") threw; answer [:PaymentDown ...] instead
 ```
 
+A fake that saves somewhere keeps what it saves in a `store`, an atom of
+the spec's. A shell law sets the store and the shell's own atoms with
+`writ.spec.vars/with-vars`, as a behaviour spec's vars are set, and says
+what the shell left in it:
+
+```clojure
+(store orders (Map Int {:sku String :qty Nat}))
+(fake shell/save! (fn [id o] (swap! orders assoc id o)))
+
+(shell-law saves-the-order-under-its-number
+  (forall [sku String qty Nat n Int saved (Map Int {:sku String :qty Nat})]
+    (with-vars [shell/next-id n orders saved]
+      (let [[_ id] (shell/place! sku qty)]
+        (and (= (inc n) id)
+             (= {:sku sku :qty qty} (get (:orders (vars-now [orders])) id)))))))
+```
+
+It runs against the fakes like any shell law. With `:kernel`, a shell
+law that held on every run is also taken to the kernel: the shell is
+modelled from its source with each faked fn read as its fake, and the
+store and atoms passed as state (writ.lean.clj-model.state), so the law
+is checked for every input. The shell law's `:kernel` entry and a line
+of the report say what came of it; a law that uses `run` is refused
+there. A law that reads a store without setting it, or sets it to a
+binder of another type than the store's shape, fails before it runs.
+
 ### Recorded calls
 
 Real use reaches inputs no generator draws. `spec/record` runs code with

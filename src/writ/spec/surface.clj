@@ -237,7 +237,7 @@
   "Registry kinds that each append the value to a vector of the entry."
   {:calls :calls :flow :flows :value-graph :value-graphs :state-rule :state-rules :state-at :state-ats
    :loop-spec :loop-specs :question :questions :assume-law :assumptions :reject :rejects
-   :effects :effects :fake :fakes :shell-law :shell-laws :fault :faults :recorded :recordings :runner :runners
+   :effects :effects :fake :fakes :store :stores :shell-law :shell-laws :fault :faults :recorded :recordings :runner :runners
    :outcomes :behaviour-outcomes :step-law :behaviour-step-laws :pattern :behaviour-patterns
    :type-step :type-steps :step-map :behaviour-step-maps :step-state :behaviour-step-states
    :passes :behaviour-passes :on :behaviour-ons :invariant-decl :behaviour-invariants
