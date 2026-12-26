@@ -2048,6 +2048,16 @@ statement is the one it always was, and the law's export carries the lemma's and
 the lift's theorems for `writ.bundle.kernel` to admit again. A lemma counts toward
 no law in the kernel summary. `laws`' hash moved for this.
 
+writ's own proof of a law seeds the kernel's script (writ-x9d.3). When the
+default script fails on a law writ proved by generalising a fold's accumulator,
+`writ.lean.clj-model.laws` (pinned) tries the scripts `writ.lean.clj-model.hints`
+reads from writ's proof summary: the fold argued by its invariant
+(`CljM.foldL_inv_long` over a long accumulator, else `CljM.foldL_inv`), each a
+kernel theorem proved by induction, the invariant being the law's own
+continuation. The summary is only a hint: whatever script it picks, the kernel
+checks the proof against the same conformance statement, so a wrong hint costs
+time and no verdict. `hints` is outside the trusted base; `laws`' hash moved
+again for the call.
 
 A shell law over fakes (writ-3pl.3) is taken to the kernel by
 `writ.spec.fakes`, through the same `check-laws`. It binds
@@ -2062,6 +2072,7 @@ fakes is never reused without them. A store (`writ.spec/store`, registered by
 `surface`) is an atom of the spec's, passed as state like any declared var.
 `state`, `fakes`, `writ.spec` (`fake` keeps its fn form, `store`), `surface`
 and `report` (the shell law's kernel line) moved hashes for this.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and
