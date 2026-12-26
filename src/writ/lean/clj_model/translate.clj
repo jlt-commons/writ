@@ -1240,7 +1240,8 @@
   [locals [head & args :as form]]
   (let [ks (last args)
         open? (= open-head head)]
-    (when-not (and (= (if open? 3 2) (count args)) (vector? ks) (every? keyword? ks))
+    ;; a record's keys are keywords, strings or integers (laws/record-desc), each its literal
+    (when-not (and (= (if open? 3 2) (count args)) (vector? ks) (every? #(or (keyword? %) (string? %) (int? %)) ks))
       (refuse! :unmodelled-form form))
     (if open?
       (with-atoms locals (take 2 args) (fn [[m r]] (op-app "CljM.openRec" [m (chain-of (map literal ks)) r])))

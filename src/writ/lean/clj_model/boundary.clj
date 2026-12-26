@@ -380,12 +380,21 @@
                                      true
                                      (reverse (map vector cs (prod-parts 'a (count cs)) (prod-parts 'b (count cs)))))))))))
 
+(defn record-key
+  "The `CljM.V` of a record's key k: a keyword, a string or an integer, as `m/encode` encodes
+   the literal, so :p1 and \"p1\" stay two keys (one was read as the keyword of the string past
+   its first char, which made \"p1\" and \"q1\" one key, :1)."
+  [k]
+  (when-not (or (keyword? k) (string? k) (int? k))
+    (throw (ex-info "clj-model: a record key is a keyword, a string or an integer" {:key k})))
+  (m/encode k))
+
 (defn- record-entry
   "The entry chain `acc` with field k (codec c, its part of the product `part`) before it. An
    optional field's match names `acc` through a let, once, so a record of n optional fields
    is not 2^n copies of its last entries (writ-c7d.176)."
   [acc [[k _ opt?] c part]]
-  (let [kw (list 'CljM.V.vkw (subs (str k) 1))]
+  (let [kw (record-key k)]
     (if opt?
       (let [y (gensym "y") r (gensym "r")]
         (list 'let [r 'CljM.V acc]
@@ -409,7 +418,7 @@
                                      (assoc c :fty (if opt? (list 'Option (list 'Option (:ty c))) (:ty c)))))
                  fields)
         parts (prod-parts 'x (cond-> (count cs) (not closed?) inc))
-        ks (chain-form (map (fn [[k]] (list 'CljM.V.vkw (subs (str k) 1))) fields))
+        ks (chain-form (map (comp record-key first) fields))
         entries (reduce record-entry (if closed? 'CljM.V.vnil (list 'CljM.dropAll ks (list 'CljM.restOf (peek parts))))
                         (reverse (map vector fields cs (if closed? parts (pop parts)))))]
     (if closed?

@@ -50,7 +50,7 @@ The manifest covers these parts of an end-to-end code claim:
   a constructor appended last to the model's value type in
   `writ.lean.clj-model` (its tag the class, its entries the fields first),
   which an op answers no claim on unless it names it, and `->R` and
-  `map->R` modelled from the defrecord in `writ.lean.clj-model.laws`
+  `map->R` modelled from the defrecord in `writ.lean.clj-model.sources`
   (`record-defns`), as Jolt's `map->R` builds one, unequal to any map.
   A closed multimethod is read by `writ.multi` as one defn dispatching
   with `case`, by the static rules, the prover and the kernel route; that
@@ -2060,6 +2060,24 @@ equalities. Each is a kernel theorem proved by `cases` or simp, and joins
 `clj_model` only in the session that defined the codec. `keyed` is outside the
 trusted base as a proof producer is; `boundary`'s change is the call that installs
 them, so its hash moved. No claim of the model changes.
+
+A closed record may be keyed by strings or integers (writ-c7d.173, quint's maps over
+process names, `(Closed {"p1" T ...})`). `boundary`'s record codec encoded each key as
+`CljM.V.vkw` of its printed name past the first char, right for a keyword and wrong
+for anything else: `"p1"` and `"q1"` were both `:1`, so a law over a set of such
+records was about other maps than writ draws. `boundary/record-key` now encodes a
+key as `writ.lean.clj-model/encode` encodes the literal (`vkw`, `vstr`, `vlong`), and
+throws on any other key; `laws` refuses a record of other keys as
+`:unsupported-type`. `translate`'s `open*` form, which a law builds for a record
+binder, takes string and integer keys besides keywords, each its `literal`; a closed
+record's other entries are `vnil`, so its value is the map of its entries. Jolt's `=`
+and `hash` on string-keyed maps agree in every build order and tell `{"a" 1}` from
+`{:a 1}`; the tests in `clj-model-string-records-test` check that a string key and the
+keyword of its name are two keys, that a set's record keeps its keys apart, and that
+false laws of each shape are refused. `laws/law-fn` also reads a law whose body names
+none of its binders as closed: a proof of the body holds at every value of them (an init
+step's input, read as an open record, beside a constant Init). `boundary.clj`, `laws.clj` and
+`translate.clj` are repinned for these.
 
 A proof namespace's lemmas are kernel-checked as laws are, and the laws after them
 cite the ones the kernel checked (writ-x9d.4). `writ.lean.clj-model.laws` (pinned)
