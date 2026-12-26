@@ -2050,7 +2050,7 @@ no law in the kernel summary. `laws`' hash moved for this.
 
 A check's kernel outcome is cached and replayed (writ-x9d.5). `writ.spec.kernel-cache`
 (pinned) keeps the last outcome of a spec and target in the proof cache's directory,
-`kernel--<spec>--<target>.edn` and the export beside it, under the sha256 of what the
+`kernel--<spec>--<target>.edn` with the export in it, under the sha256 of what the
 outcome depends on: the laws as the kernel reads them (props, statuses, lemmas, and
 writ's proofs, which seed the kernel's scripts), the spec's types, the kernel's options,
 budget and timeout, a model check's certificates, writ-version (every file of writ: the
@@ -2069,6 +2069,17 @@ for. `laws` now exports the checked lemmas' theorems too (a lemma no law cites w
 the export) and returns the export, the lemmas and the namespaces it read; `certificate-
 evidence` is public for the cache to state a certificate's evidence as the check does.
 `laws`' and `check`'s hashes moved for this.
+
+writ's own proof of a law seeds the kernel's script (writ-x9d.3). When the
+default script fails on a law writ proved by generalising a fold's accumulator,
+`writ.lean.clj-model.laws` (pinned) tries the scripts `writ.lean.clj-model.hints`
+reads from writ's proof summary: the fold argued by its invariant
+(`CljM.foldL_inv_long` over a long accumulator, else `CljM.foldL_inv`), each a
+kernel theorem proved by induction, the invariant being the law's own
+continuation. The summary is only a hint: whatever script it picks, the kernel
+checks the proof against the same conformance statement, so a wrong hint costs
+time and no verdict. `hints` is outside the trusted base; `laws`' hash moved
+again for the call.
 
 ## Below Writ
 

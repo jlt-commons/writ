@@ -3,6 +3,7 @@
  ;; stopping at the ones under :outside (docs/trusted-base.md)
  :roots [writ.core writ.spec]
  :outside {writ.lean.attrs "meta layer ported from Ansatz; the kernel checks what it produces"
+           writ.lean.clj-model.hints "script producer from writ's proof summary; the kernel checks the proof"
            writ.lean.clj-model.keyed "lemma producer; the kernel checks each lemma before simp may use it"
            writ.lean.clj-model.lemmas "proof producer; the kernel checks its terms and the lemmas it cites"
            writ.lean.clj-model.proof "proof producer; the kernel checks its terms"
@@ -110,7 +111,7 @@
   {:path "src/writ/lean/clj_model/comprehension.clj"
    :sha256 "125956454b7f90de5ba88b9de2f43fbabf61ed4a05aa023598d6febc644b59cb"}
   {:path "src/writ/lean/clj_model/laws.clj"
-   :sha256 "6e67cccfb31ad2c8807a52a02fe89e99a708807a68d5dfaaa43511ab75e27ccd"}
+   :sha256 "b81bfe6d5610b5561eb55663377b035a7ab507162ff9e493735a6c4089c60bf6"}
   {:path "src/writ/lean/clj_model/literal.clj"
    :sha256 "27b031e2cd9bcd334225e700c53413b0205f316cc4fd32e8dff800c3c58b6133"}
   {:path "src/writ/lean/clj_model/state.clj"
