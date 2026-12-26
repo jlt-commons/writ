@@ -280,15 +280,23 @@
   "The axioms a rule's theorem may rest on: Lean's standard three."
   #{"propext" "Quot.sound" "Classical.choice"})
 
+(defn- shared-declaration?
+  "Is ci a declaration every rule's check shares (Init, the model, its lemmas), not a rule's
+   theorem (CljMR.*)?"
+  [ci]
+  (not (str/starts-with? (name/->string (:name ci)) "CljMR.")))
+
 (defn- kernel-proves?
   "Does the kernel admit theorem s by tactics `tac`, resting on no axiom but Lean's standard
    three (so no sorry, no native_decide)? Under a counted budget, so the answer is the same on
-   every machine. Nothing is added to the session."
+   every machine. Nothing is added to the session, nor kept in collect-axioms's caches."
   [s tac]
   (try
-    (let [e (config/with-limits (config/heartbeats-left rp/script-heartbeats) nil
+    ;; collect-axioms keeps none of this check's own declarations process-wide (writ-c7d.164)
+    (binding [a/*declaration-scope* (a/declaration-scope shared-declaration?)]
+     (let [e (config/with-limits (config/heartbeats-left rp/script-heartbeats) nil
               (a/prove-theorem (:name s) (:params s) (:stmt s) tac {:env (a/env)}))]
-      (every? allowed-axioms (a/collect-axioms e (:name s))))
+      (every? allowed-axioms (a/collect-axioms e (:name s)))))
     (catch Throwable _ false)))
 
 (defonce ^:private checked (atom {}))
@@ -308,6 +316,11 @@
         (if (empty? failed)
           {:status :proved :theorems (mapv first res)}
           {:status :refused :theorems (mapv first res) :failed failed})))))
+
+(defn verdict
+  "The kernel's verdict on rule, when `check-rule!` has made it this session; nil when not."
+  [rule]
+  (get @checked rule))
 
 (defn check-rule!
   "The kernel's verdict on rewrite rule `[nm lhs rhs]`, made once per session, off the clock:

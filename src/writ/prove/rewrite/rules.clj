@@ -2,18 +2,19 @@
   "The structural rewrite rules, pattern -> template pairs over terms, and
   matching them.
 
-  A rule is applied only once it is known to hold. Each is a kernel
-  theorem about the Clojure model (writ.lean.clj-model.rules), checked the
-  first time the rule matches in a session, off the clock. A rule the
-  kernel does not prove, or the model cannot state, is sampled against the
-  runtime with test.check instead: one a sample refutes is never applied,
-  and one the samples bear out is applied but only tested, and every proof
-  that rewrote by it names it (`*used*`, a proof's :tested-rules)."
+  A rule is applied only once it is known to hold. It is sampled against
+  the runtime with test.check the first time it matches in a session: one a
+  sample refutes is never applied; one the samples bear out is applied as
+  tested, and every proof that rewrote by it names it (`*used*`, a proof's
+  :tested-rules). A rule is proved once the kernel has checked it a theorem
+  about the Clojure model (writ.lean.clj-model.rules): `kernel-check!` does
+  that, off the clock, for writ's rules, and is not on the prove path (it
+  takes minutes), so a session that has not run it names every rule it
+  rewrote by."
   (:require [clojure.string :as str]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
-            [writ.lean.clj-model.rules :as kernel-rules]
             [writ.pattern :as p]
             [writ.prove.term :as t :refer [head]]))
 
@@ -322,21 +323,35 @@
 
 ;; --- what a rule rests on -------------------------------------------------------------
 
-(defonce ^:private statuses (atom {}))
+(defonce ^:private sampled (atom {}))
+
+(defn- kernel-verdict
+  "The kernel's verdict on rule, when this session has made it; nil when not."
+  [rule]
+  ((requiring-resolve 'writ.lean.clj-model.rules/verdict) rule))
 
 (defn rule-status
-  "What rule `[nm lhs rhs]` rests on, decided once per session: {:status
-  :proved} when the kernel proved it (:kernel, writ.lean.clj-model.rules'
-  verdict); otherwise it is sampled against the runtime, :tested when the
-  samples bear it out and :refuted, never applied, when one does not."
+  "What rule `[nm lhs rhs]` rests on: {:status :proved :kernel ..} when the kernel has
+  checked it in this session (`kernel-check!`); otherwise sampled against the runtime once
+  per session, :tested when the samples bear it out and :refuted, never applied, when one
+  does not."
   [rule]
-  (or (get @statuses rule)
-      (let [k (kernel-rules/check-rule! rule)
-            v (if (= :proved (:status k))
-                {:status :proved :kernel k}
-                (let [c (check-rule rule 200 42)]
-                  (if (:ok c)
-                    {:status :tested :kernel k}
-                    {:status :refuted :kernel k :counterexample (:counterexample c)})))]
-        (swap! statuses assoc rule v)
-        v)))
+  (let [k (kernel-verdict rule)]
+    (if (= :proved (:status k))
+      {:status :proved :kernel k}
+      (or (get @sampled rule)
+          (let [c (check-rule rule 200 42)
+                v (if (:ok c)
+                    {:status :tested}
+                    {:status :refuted :counterexample (:counterexample c)})]
+            (swap! sampled assoc rule v)
+            v)))))
+
+(defn kernel-check!
+  "Have the kernel check `rules` (writ's own by default) as theorems about the Clojure model,
+  off the clock, once per session; from then on a proof that rewrites by one it proved does
+  not name it as tested. Takes minutes. Returns rule name → the kernel's verdict."
+  ([] (kernel-check! pattern-rules))
+  ([rules]
+   (let [check (requiring-resolve 'writ.lean.clj-model.rules/check-rule!)]
+     (into {} (map (fn [r] [(first r) (check r)])) rules))))

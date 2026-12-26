@@ -111,18 +111,20 @@
    :sha256 "0e129e6202e8c011c7f98bb3873c80ca602cdaf9cec4e5c5a54d7c707be91e5d"}
   {:path "src/writ/lean/clj_model/comprehension.clj"
    :sha256 "125956454b7f90de5ba88b9de2f43fbabf61ed4a05aa023598d6febc644b59cb"}
+  {:path "src/writ/lean/clj_model/core_ops.clj"
+   :sha256 "8ca2cc8490a2f571f2457336a9e78b1258089616fa6a942bcb88ad37c4c98bfa"}
   {:path "src/writ/lean/clj_model/laws.clj"
    :sha256 "c2db60ff203d79414c9da1983c7618d881fcedd4254250e8707a2a197ea2fc25"}
   {:path "src/writ/lean/clj_model/literal.clj"
    :sha256 "27b031e2cd9bcd334225e700c53413b0205f316cc4fd32e8dff800c3c58b6133"}
   {:path "src/writ/lean/clj_model/rules.clj"
-   :sha256 "fcab8c6802ee247f00ef443a998c0b4abc1a2531405f7d25cc4ad4b83fa427a7"}
+   :sha256 "ce4ae24eb4178ee12aec5b744e0a1816bbd2baf8c88880103c1e151430c69725"}
   {:path "src/writ/lean/clj_model/state.clj"
    :sha256 "ace94a36eea93fed2aab83e5461a775b39dde6d64c928750b87b738ae1637e84"}
   {:path "src/writ/lean/clj_model/throws.clj"
    :sha256 "bf0721b18c6aeda39bdefb7238ef58b747dc650736e900eb0dd066b03d368244"}
   {:path "src/writ/lean/clj_model/translate.clj"
-   :sha256 "b29f65649187f6ab0164a92fb020b4faa31fb1919224a9624785e6dddbbe889e"}
+   :sha256 "d5c4dac26427979f3d982eb6ebcd9a67dfa932abf6579fcd8dcb228264937318"}
   {:path "src/writ/lean/clj_model/truthy.clj"
    :sha256 "7effe9e0d50fab37f8f5917be4c442f0ff09deb080b840f4945f420a459b0b9b"}
   {:path "src/writ/lean/reachable.clj"
@@ -158,7 +160,7 @@
   {:path "src/writ/prove/rewrite/maps.clj"
    :sha256 "e72ecc7d78783d7ea931e0eb08431531efb307dc9512c1eaee6d6239c1cec81b"}
   {:path "src/writ/prove/rewrite/rules.clj"
-   :sha256 "f7afd38363abbc868ebf5fd8f153679639244131ccfa0965dfe1e8366ea21d21"}
+   :sha256 "903efe59cb03f853b69c85efecf3e75ad531f034f49299aa09472b7b181ed618"}
   {:path "src/writ/prove/scheme.clj"
    :sha256 "e9f020744e42a46d1903d22e7cd058a1cc3478cff7fea8388b6c232b02a12914"}
   {:path "src/writ/prove/smt.clj"

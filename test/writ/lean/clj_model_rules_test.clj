@@ -11,7 +11,7 @@
 (def ^:private by-name (into {} (map (juxt first identity) rules/pattern-rules)))
 
 (deftest writ-rules-are-kernel-theorems
-  (let [verdicts (into {} (map (fn [r] [(first r) (kr/check-rule! r)]) rules/pattern-rules))
+  (let [verdicts (rules/kernel-check!)
         proved (set (keep (fn [[n v]] (when (= :proved (:status v)) n)) verdicts))
         expected (set (keep (fn [[n :as r]] (when-not (or (map? (kr/statements r)) (rp/unproved n)) n))
                             rules/pattern-rules))]
@@ -57,3 +57,18 @@
     (is (= [:lit 0] (binding [rules/*used* used]
                       (rules/apply-patterns [r] [:call 'apply [:cfn '+] [:nil]]))))
     (is (= #{'apply-sum-nil} @used))))
+
+(deftest a-rule-is-tested-until-the-kernel-has-checked-it
+  ;; a copy of rest-nil no session has checked: sampled, applied and named; once the kernel
+  ;; proves it, applied and not named
+  (let [r (assoc (by-name 'rest-nil) 0 'rest-nil-unchecked)
+        t [:call 'rest [:nil]]
+        used (atom #{})]
+    (is (nil? (kr/verdict r)))
+    (is (= :tested (:status (rules/rule-status r))))
+    (is (= [:sq [:enil]] (binding [rules/*used* used] (rules/apply-patterns [r] t))))
+    (is (= #{'rest-nil-unchecked} @used))
+    (is (= :proved (:status (first (vals (rules/kernel-check! [r]))))))
+    (reset! used #{})
+    (is (= [:sq [:enil]] (binding [rules/*used* used] (rules/apply-patterns [r] t))))
+    (is (= #{} @used))))
