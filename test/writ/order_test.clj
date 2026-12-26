@@ -26,9 +26,9 @@
 
 (defn- run-all
   "Each check's report, timings aside; with the proof cache on, whether a
-  proof came from it aside too, since the first run fills it."
+  proof or the kernel's outcome came from it aside too, since the first run fills it."
   [order opts]
-  (let [drop? (if (false? (:cache opts)) timing? #(or (timing? %) (#{:cached :replayed} %)))]
+  (let [drop? (if (false? (:cache opts)) timing? #(or (timing? %) (#{:cached :replayed :kernel-cache} %)))]
     (into {} (for [[n o] order] [n (without (spec/check n (merge o opts)) drop?)]))))
 
 (defn- same-reports [a b]

@@ -111,11 +111,11 @@
   {:path "src/writ/lean/clj_model/comprehension.clj"
    :sha256 "125956454b7f90de5ba88b9de2f43fbabf61ed4a05aa023598d6febc644b59cb"}
   {:path "src/writ/lean/clj_model/laws.clj"
-   :sha256 "14b59e5fb5f03ed9dc4af2ec91c681ab4b964646a31078aa081c9b4efdd60e53"}
+   :sha256 "8de5290d1172972acc111de525e1fa9489cb81e9626c767bcf5a5e41ef139a22"}
   {:path "src/writ/lean/clj_model/literal.clj"
    :sha256 "27b031e2cd9bcd334225e700c53413b0205f316cc4fd32e8dff800c3c58b6133"}
   {:path "src/writ/lean/clj_model/sources.clj"
-   :sha256 "ff8b15411de73c8792ffc33c1daa65d6266d4c39ab25fc6b295cc1b458c7ab60"}
+   :sha256 "60493e2ed1950838e045c95045e0d761a519e480d29c76b3ccd08d187fbf9fa2"}
   {:path "src/writ/lean/clj_model/state.clj"
    :sha256 "fe09488259d9c2c8f7cea741dc974ce89a648e3129b015c426475e11ef863018"}
   {:path "src/writ/lean/clj_model/throws.clj"
@@ -231,7 +231,7 @@
   {:path "src/writ/spec/calls.clj"
    :sha256 "516a392f9cee6f290963ac9e9c780dd096036ef0bb5de668e4c33692a25112e9"}
   {:path "src/writ/spec/check.clj"
-   :sha256 "2795ef210462e6e611fc54b256e36b8a912eab2b11449901ad2ba84f68494d53"}
+   :sha256 "98bc5a46fc9781bd2fbc9b0154730c84defddacaec41bdce33045e0d9366300c"}
   {:path "src/writ/spec/check_scope.clj"
    :sha256 "1dc563f1b4146583b66884acb30c5e5cf61fb87d08dd4ef6e6e6dfe2ae373872"}
   {:path "src/writ/spec/effects.clj"
@@ -256,6 +256,8 @@
    :sha256 "262b589eb47e004965961cc60fbc7a5b2e471618d9811b4396c126e49dc0e1a8"}
   {:path "src/writ/spec/interface.clj"
    :sha256 "a456dda925cd069006aed787b4f94b9cbbf2a662e684a7e6fe712b4383e0ceaf"}
+  {:path "src/writ/spec/kernel_cache.clj"
+   :sha256 "9d57176e01d6ebf9bea8625de1d1c35253c86be24e872d8b503057d0ca51f878"}
   {:path "src/writ/spec/lasso.clj"
    :sha256 "9fb33d8a604fdfdbc8d7ee0b81a4b6bfc52134a6bb91bd9037777acf720bde86"}
   {:path "src/writ/spec/laws.clj"

@@ -26,7 +26,7 @@
                check-laws laws/check-laws]
            (io/make-parents p)
            {:report (with-redefs [laws/check-laws (fn [& xs] (reset! args xs) (apply check-laws xs))]
-                      (spec/check sn {:seed 42 :adequacy false :kernel {} :bundle p}))
+                      (spec/check sn {:seed 42 :adequacy false :cache false :kernel {} :bundle p}))
             :bundle p
             :args @args})))
 

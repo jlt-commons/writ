@@ -26,7 +26,7 @@
   [nm redefs]
   (let [p (str dir "/" nm "/counter.bundle")]
     (io/make-parents p)
-    (with-redefs-fn redefs #(spec/check sn {:seed 1 :adequacy false :kernel {} :bundle p}))
+    (with-redefs-fn redefs #(spec/check sn {:seed 1 :adequacy false :cache false :kernel {} :bundle p}))
     p))
 
 (def ^:private built (delay (checked! "built" {})))

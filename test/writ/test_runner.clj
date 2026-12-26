@@ -107,7 +107,8 @@
     "writ.prove-ranges-test" 10, "writ.law-budget-test" 10, "writ.prove-finite-sets-test" 10,
     "writ.book-test" 10, "writ.check-test" 10, "writ.nondet-test" 10, "writ.trace-test" 10,
     "writ.state-search-test" 10, "writ.pattern-test" 10, "writ.migrate-behaviour-test" 10,
-    "writ.quint-itf-conformance-test" 10, "writ.lower-test" 10, "writ.test-runner-test" 10, "writ.writ-version-test" 20})
+    "writ.quint-itf-conformance-test" 10, "writ.lower-test" 10, "writ.test-runner-test" 10, "writ.writ-version-test" 20,
+    "writ.lean.kernel-cache-test" 400})
 
 (def ^:private lean-ns?
   "A namespace that admits Lean's Init (writ.kernel.init-env), half a minute or more of work a

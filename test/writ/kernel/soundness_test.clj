@@ -608,7 +608,7 @@
     (try (swap! spec/registry update-in [sn :behaviour-model-checks]
                 (fn [cs] (conj (vec (butlast cs)) (assoc (last cs) :chunk 2))))
          (with-redefs [reach/certificate! (tamper build)]
-           (:kernel (first (:invariants (spec/check sn {:seed 1 :adequacy false :kernel {}})))))
+           (:kernel (first (:invariants (spec/check sn {:seed 1 :adequacy false :cache false :kernel {}})))))
          (finally (swap! spec/registry assoc sn e)))))
 
 (defn- blocks-at
