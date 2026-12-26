@@ -293,4 +293,34 @@
                                f :- (=> α (Option β)), h :- (= Bool (Option.isSome m) true),
                                k :- (forall [v :- α] (= Bool (P (f v)) true))]
          '(= Bool (P (Option.bind m f)) true)
-         '[(cases m) (simp at h) (rename_i v) (exact (k v))])]))
+         '[(cases m) (simp at h) (rename_i v) (exact (k v))])
+    ;; a bind whose first part answers, the answer read off it: a term over Bool parameters
+    ;; whose answer is shown by evaluation (writ.lean.clj-model.finite)
+    (thm 'CljM.ans_bind_getD '[α :- Type, β :- Type, P :- (=> (Option β) Bool), m :- (Option α),
+                               f :- (=> α (Option β)), d :- α, h :- (= Bool (Option.isSome m) true),
+                               k :- (= Bool (P (f (Option.getD m d))) true)]
+         '(= Bool (P (Option.bind m f)) true)
+         '[(cases m) (simp at h) (exact k)])
+    ;; a fact a case of the Bool parameters falsifies (writ.lean.clj-model.finite)
+    (thm 'CljM.fin_ft '[p :- Prop, h :- (= Bool false true)] 'p '[(cases h)])
+    (thm 'CljM.fin_tf '[p :- Prop, h :- (= Bool true false)] 'p '[(cases h)])
+    ;; every? over a collection of unknown order (CljM.every's `ord` false) maps the test over
+    ;; every element first; in order it stops at the first falsy answer. Where the map answers
+    ;; the two agree, so a goal its unordered branch proves holds of both (writ-c7d.172)
+    (thm 'CljM.everyC_of_mapC '[f :- (=> CljM.V (Option CljM.V)), it :- CljM.V, rs :- CljM.V,
+                                h :- (= (Option CljM.V) (CljM.mapC f it) (Option.some rs))]
+         '(= (Option CljM.V) (CljM.everyC f it) (Option.some (CljM.V.vbool (CljM.allTruthy rs))))
+         '[(revert h) (induction it generalizing rs) (all_goals (simp [CljM.mapC CljM.everyC CljM.allTruthy]))
+           (all_goals (try (intro hr))) (all_goals (try (subst hr))) (all_goals (try (rfl)))
+           (rename_i h t ih1 ih2) (revert hr) (cases hf (f h)) (intro hr) (simp [Option.bind] at hr)
+           (rename_i y) (cases hm (CljM.mapC f t)) (intro hr) (simp [Option.bind] at hr)
+           (rename_i r) (intro hr) (simp [Option.bind] at hr) (subst hr) (simp [CljM.allTruthy])
+           (cases ht (CljM.truthy y)) (all_goals (simp [(ih2 r hm)]))])
+    (thm 'CljM.ans_cond_everyC '[β :- Type, P :- (=> (Option β) Bool), f :- (=> CljM.V (Option CljM.V)), it :- CljM.V,
+                                 g :- (=> CljM.V (Option β)), c :- Bool, hP :- (= Bool (P (AT-Option.none β)) false),
+                                 k :- (= Bool (P (Option.bind (Option.bind (CljM.mapC f it) (fn [rs :- CljM.V] (Option.some (CljM.V.vbool (CljM.allTruthy rs))))) g)) true)]
+         (P-of 'P '(AT-Bool.rec (fn [_ :- Bool] (Option β))
+                                (Option.bind (Option.bind (CljM.mapC f it) (fn [rs :- CljM.V] (Option.some (CljM.V.vbool (CljM.allTruthy rs))))) g)
+                                (Option.bind (CljM.everyC f it) g) c))
+         '[(cases c) (exact k) (revert k) (cases hm (CljM.mapC f it)) (intro k) (simp [Option.bind] at k) (rw [hP] at k) (simp at k)
+           (rename_i rs) (intro k) (rw [(CljM.everyC_of_mapC f it rs hm)]) (exact k)])]))
