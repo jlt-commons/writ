@@ -306,7 +306,7 @@
   own binding, a recur."
   'writ.spec.returns/opaque)
 
-(declare bind decided)
+(declare decided)
 
 (def ^:private foldable
   "clojure.core's fns a closed form of constants is worked out through:
@@ -450,34 +450,106 @@
       (cond (= 'vector (core-sym h)) (vec (rest f))
             :else (if-let [[v] (shaped f)] v f)))))
 
+(def ^:private max-closed
+  "The most tree nodes a single closed form may have; past it, the form
+  becomes `opaque` so shared locals or unrolled loops cannot blow up
+  exponentially."
+  1024)
+
+(declare closed-bounded)
+
+(defn- env-entry
+  "An :env entry [init env src closed-delay] for a binding to init in env,
+  caching its bounded closed form so repeated reads of a shared local
+  never re-walk its init."
+  ([init env] (env-entry init env nil))
+  ([init env src]
+   [init env src (delay (closed-bounded {:env env} init))]))
+
+(defn- bind-env
+  "ctx with let bindings bs added to :env (without naming destructured
+  locals), for closing a let inside `closed`."
+  [ctx bs]
+  (reduce (fn [c [b init]]
+            (if (symbol? b)
+              (assoc-in c [:env b] (env-entry init (:env c)))
+              c))
+          ctx bs))
+
+(defn- form-size
+  "The tree node count of closed form f, stopping once it passes limit."
+  [f limit]
+  (let [n (atom 0)]
+    (letfn [(walk [x]
+              (when (<= (swap! n inc) limit)
+                (cond
+                  (map? x) (doseq [[k v] x :while (<= @n limit)] (walk k) (walk v))
+                  (coll? x) (doseq [e x :while (<= @n limit)] (walk e)))))]
+      (walk f)
+      @n)))
+
+(defn- closed*
+  [ctx ast budget]
+  (if (neg? (swap! budget dec))
+    opaque
+    (case (:op ast)
+      :ref (if-let [[init env _ cached] (get (:env ctx) (:name ast))]
+             (if cached
+               (let [[v sz] @cached]
+                 (if (neg? (swap! budget - (dec sz))) opaque v))
+               (closed* (assoc ctx :env env) init budget))
+             (:name ast))
+      :lit (form-of ast)
+      :vec (let [xs (mapv #(closed* ctx % budget) (:items ast))]
+             (if (neg? @budget) opaque xs))
+      :set (let [xs (mapv #(closed* ctx % budget) (:items ast))]
+             (if (neg? @budget) opaque (set xs)))
+      :map (let [ks (mapv #(closed* ctx % budget) (:keys ast))
+                 vs (mapv #(closed* ctx % budget) (:vals ast))]
+             (if (neg? @budget) opaque (zipmap ks vs)))
+      :invoke (let [f (closed* ctx (:fn ast) budget)
+                    args (mapv #(closed* ctx % budget) (:args ast))]
+                (if (neg? @budget) opaque (folded (apply list f args))))
+      :if (let [t (closed* ctx (:test ast) budget)]
+            (if (neg? @budget)
+              opaque
+              (let [d (decided t)]
+                (cond (true? d) (closed* ctx (:then ast) budget)
+                      (false? d) (closed* ctx (:else ast) budget)
+                      :else (let [th (closed* ctx (:then ast) budget)
+                                  el (closed* ctx (:else ast) budget)]
+                              (if (neg? @budget) opaque (list 'if t th el)))))))
+      :do (closed* ctx (:ret ast) budget)
+      :let (closed* (bind-env ctx (:bindings ast)) (:body ast) budget)
+      :fn (let [b (closed* (update ctx :env #(apply dissoc % (:params ast))) (:body ast) budget)]
+            (if (neg? @budget) opaque (list 'fn (vec (:params ast)) b)))
+      :case (let [s (closed* ctx (:scrut ast) budget)]
+              (if (neg? @budget)
+                opaque
+                (let [cls (into [] (mapcat (fn [{:keys [test body]}] [test (closed* ctx body budget)]))
+                                (:clauses ast))
+                      def (when (:default ast) [(closed* ctx (:default ast) budget)])]
+                  (if (neg? @budget) opaque (apply list 'case s (concat cls def))))))
+      opaque)))
+
+(defn- closed-bounded
+  "[form size] for ast in ctx, collapsing to [opaque 1] past max-closed."
+  [ctx ast]
+  (let [budget (atom max-closed)
+        f (closed* ctx ast budget)]
+    (if (neg? @budget)
+      [opaque 1]
+      (let [sz (form-size f (inc max-closed))]
+        (if (> sz max-closed) [opaque 1] [f sz])))))
+
 (defn closed
   "Lowered ast as a form over the inputs of the fn it is in: each local
   replaced by the closed form of what it was bound to, so a form is the
   same value wherever it is read.  A local bound to nothing the code
-  shows (a param, a loop's binding not unrolled) stays itself."
+  shows (a param, a loop's binding not unrolled) stays itself, and a form
+  that grows past max-closed nodes becomes `opaque`."
   [ctx ast]
-  (case (:op ast)
-    :ref (if-let [[init env] (get (:env ctx) (:name ast))]
-           (closed (assoc ctx :env env) init)
-           (:name ast))
-    :lit (form-of ast)
-    :vec (mapv #(closed ctx %) (:items ast))
-    :set (set (map #(closed ctx %) (:items ast)))
-    :map (zipmap (map #(closed ctx %) (:keys ast)) (map #(closed ctx %) (:vals ast)))
-    :invoke (folded (apply list (closed ctx (:fn ast)) (map #(closed ctx %) (:args ast))))
-    :if (let [t (closed ctx (:test ast))
-              d (decided t)]
-          (cond (true? d) (closed ctx (:then ast))
-                (false? d) (closed ctx (:else ast))
-                :else (list 'if t (closed ctx (:then ast)) (closed ctx (:else ast)))))
-    :do (closed ctx (:ret ast))
-    :let (closed (bind ctx (:bindings ast)) (:body ast))
-    :fn (list 'fn (vec (:params ast))
-              (closed (update ctx :env #(apply dissoc % (:params ast))) (:body ast)))
-    :case (apply list 'case (closed ctx (:scrut ast))
-                 (concat (mapcat (fn [{:keys [test body]}] [test (closed ctx body)]) (:clauses ast))
-                         (when (:default ast) [(closed ctx (:default ast))])))
-    opaque))
+  (first (closed-bounded ctx ast)))
 
 (defn- core-head?
   "Is form f a call of clojure.core's fn named one of names?"
@@ -654,7 +726,7 @@
             env (:env ctx)]
         (if (= (count params) (count (:args ast)))
           (paths (assoc (dissoc ctx :as-name) :in bare :seen (conj (:seen ctx) bare) :loop nil
-                        :env (zipmap params (map (fn [a] [a env]) (:args ast)))
+                        :env (zipmap params (map (fn [a] (env-entry a env)) (:args ast)))
                         :locals #{})
                  body)
           (leaf ctx ast {:open (str "it is the result of " (pr-str (form-of ast))
@@ -726,7 +798,7 @@
   (reduce (fn [c [b init]]
             (if (symbol? b)
               (let [src (:writ/source (meta b))
-                    c (-> c (assoc-in [:env b] (cond-> [init (:env c)] src (conj src)))
+                    c (-> c (assoc-in [:env b] (env-entry init (:env c) src))
                           (update :locals disj b))]
                 (if src (add-name c b src) c))
               c))
@@ -841,7 +913,8 @@
   those have; anything else is opaque."
   [ctx f]
   (let [xs (items f)]
-    (cond (literal? f) [:lit f]
+    (cond (= opaque f) :opaque
+          (literal? f) [:lit f]
           (symbol? f) [:sym f]
           (and xs (<= (count xs) max-items)) [(if (vector? f) :vec :seq) (mapv #(state-key ctx %) xs)]
           (and (literal-keys? f) (<= (count f) max-items))
@@ -859,24 +932,33 @@
   (mapv #(state-key ctx %) fs))
 
 (defn- enter-loop
-  "Paths of a loop's body, its names bound (bound: name -> [ast env]), in
+  "Paths of a loop's body, its names bound (bound: name -> env-entry), in
   ctx: nothing when the loop was in this state before on the path (the
   run goes round again), open when it was entered too often."
   [ctx {:keys [names body env] :as lp} bound]
-  (let [ctx (assoc ctx :env (merge env bound))
-        k [(:id lp) (unrolled-key ctx (map #(closed ctx {:op :ref :name %}) names))]
-        log (when-not (:in ctx) (:log ctx))
-        n (when log (:entered (swap! log update :entered (fnil inc 0))))]
-    (cond
-      (contains? (:visited ctx) k)
-      (do (when log (swap! log update :revisits (fnil conj []) names))
-          [])
-      (or (<= max-unrolled (count (:visited ctx))) (and n (< max-entered n)))
-      (do (when log (swap! log assoc :cut true))
-          (leaf ctx body {:open (str "the loop went round " max-unrolled " times on one path")}))
-      :else (paths (-> ctx (update :visited (fnil conj #{}) k) (assoc :loop lp)
-                       (update :locals #(apply disj % names)))
-                   body))))
+  (let [log (when-not (:in ctx) (:log ctx))
+        entered (or (:entered ctx) (atom 0))
+        n (swap! entered inc)]
+    (if (< max-entered n)
+      (do (when log (swap! log update :cut #(or % :entered)))
+          (if log
+            []
+            (leaf (assoc ctx :env (merge env bound)) body
+                  {:open (str "the loop was entered more than " max-entered " times across its branches")})))
+      (let [ctx (assoc ctx :env (merge env bound))
+            k [(:id lp) (unrolled-key ctx (map #(closed ctx {:op :ref :name %}) names))]]
+        (cond
+          (contains? (:visited ctx) k)
+          (do (when log (swap! log update :revisits (fnil conj []) names))
+              [])
+          (<= max-unrolled (count (:visited ctx)))
+          (do (when log (swap! log update :cut #(or % :depth)))
+              (if log
+                []
+                (leaf ctx body {:open (str "the loop went round " max-unrolled " times on one path")})))
+          :else (paths (-> ctx (update :visited (fnil conj #{}) k) (assoc :loop lp :entered entered)
+                           (update :locals #(apply disj % names)))
+                       body))))))
 
 (defn- loop-paths [ctx ast]
   (if (:unroll ctx)
@@ -884,7 +966,8 @@
           ;; a loop's bindings are bound in order, as let's
           ctx* (bind ctx (:bindings ast))
           lp {:id (gensym "loop") :names names :body (:body ast) :env (:env ctx)}]
-      (enter-loop ctx lp (select-keys (:env ctx*) names)))
+      (enter-loop (cond-> ctx (not (:entered ctx)) (assoc :entered (atom 0)))
+                  lp (select-keys (:env ctx*) names)))
     (paths (unbind ctx (map first (:bindings ast))) (:body ast))))
 
 (defn paths
@@ -943,7 +1026,7 @@
     :recur (if-let [lp (and (:unroll ctx) (:loop ctx))]
              (do (when-let [log (when-not (:in ctx) (:log ctx))]
                    (swap! log update :recurs (fnil conj []) ast))
-                 (enter-loop ctx lp (zipmap (:names lp) (map (fn [a] [a (:env ctx)]) (:args ast)))))
+                 (enter-loop ctx lp (zipmap (:names lp) (map (fn [a] (env-entry a (:env ctx))) (:args ast)))))
              [])
     :case (case-paths ctx ast)
     :ref (if-let [[init env src] (get (:env ctx) (:name ast))]
@@ -1001,6 +1084,7 @@
    (let [nm (if (contains? defns step) step (arity/arity-name step 1))]
      (when-let [{:keys [params body]} (get defns nm)]
        (vec (paths (merge {:target target :defns defns :env {} :locals (set params) :seen #{nm}}
+                          (when (:unroll opts) {:entered (atom 0)})
                           opts)
                    body))))))
 
@@ -1032,8 +1116,8 @@
     (let [rs (loop-recurs body false)]
       (when (seq rs)
         (let [log (atom {})
-              _ (doall (paths {:target target :defns defns :env {} :locals (set params) :seen #{nm}
-                               :steps #{} :outcomes {} :preds {} :unroll true :log log}
+              _ (dorun (paths {:target target :defns defns :env {} :locals (set params) :seen #{nm}
+                               :steps #{} :outcomes {} :preds {} :unroll true :log log :entered (atom 0)}
                               body))
               {:keys [revisits cut recurs]} @log
               missed (remove (fn [r] (some #(identical? r %) recurs)) rs)]
@@ -1041,6 +1125,9 @@
             (seq revisits)
             {:why (str "its loop comes back to a state it was in, its bindings "
                        (pr-str (vec (first revisits))) " read as before, so its states do not bound it")}
+            (= :entered cut)
+            {:why (str "its loop takes more than " max-entered
+                       " iterations across its branches, so its states do not bound it")}
             cut {:why (str "its loop goes round more than " max-unrolled
                            " times on one path, so its states do not bound it")}
             (seq missed)

@@ -1,7 +1,8 @@
 (ns writ.check-test
   (:require [clojure.test :refer [deftest is testing]]
             [writ.check :as ck]
-            [writ.defn :as w]))
+            [writ.defn :as w]
+            [writ.spec.returns :as returns]))
 
 (w/defn inc-annotated [x :- Nat] (inc x))
 
@@ -224,3 +225,85 @@
                    (check-err '(defn walk-on [xs]
                                  (let [ys (filter odd? xs)]
                                    (loop [ys ys] (if (empty? ys) nil (recur (rest ys))))))))))))
+
+(deftest loop-bound-does-not-blow-up-on-growing-closed-forms
+  ;; Regression for #206: map destructuring (and any shared local referenced
+  ;; multiple times per iteration) multiplied closed forms exponentially across
+  ;; unrolled rounds when a step counter prevented state revisits.
+  (testing "breadth-first loop with map destructuring and a step counter refuses cleanly"
+    (let [forms '[(defn one-step-longer [nexts path]
+                    (map #(conj path %) (nexts (peek path))))
+                  (defn without-repeats [nexts path]
+                    (remove #(some #{(peek %)} path) (one-step-longer nexts path)))
+                  (defn all-paths [nexts source target max-depth]
+                    (loop [paths [[source]]
+                           found (if (= source target) #{[source]} #{})
+                           steps 0]
+                      (if (or (empty? paths) (= source target) (>= steps max-depth))
+                        found
+                        (let [longer (mapcat #(without-repeats nexts %) paths)
+                              {arrived true going false} (group-by #(= target (peek %)) longer)]
+                          (recur going (into found arrived) (inc steps))))))]
+          defns (returns/forms-defns 'writ.check-test forms)
+          b (returns/loop-bound 'writ.check-test 'all-paths defns)]
+      (is (nil? (:bounded b)))
+      (is (re-find #"goes round more than 32 times" (str (:why b))) (pr-str b))
+      (binding [ck/*affine* false
+                ck/*descend-all* true
+                ck/*loop-bound* (fn [nm] (returns/loop-bound 'writ.check-test nm defns))]
+        (let [err (check-err (nth forms 2))]
+          (is (re-find #"does not descend" (str err)) (pr-str err))
+          (is (re-find #"goes round more than 32 times" (str err)) (pr-str err))))))
+  (testing "a loop with map destructuring and no counter still detects its state revisit"
+    (let [forms '[(defn bfs [nexts source target]
+                    (loop [paths [[source]]
+                           seen #{source}]
+                      (if (empty? paths)
+                        nil
+                        (let [{arrived true going false} (group-by #(= target (peek %)) paths)]
+                          (if (seq arrived)
+                            (first arrived)
+                            (recur going (into seen (map peek going))))))))]
+          defns (returns/forms-defns 'writ.check-test forms)
+          b (returns/loop-bound 'writ.check-test 'bfs defns)]
+      (is (nil? (:bounded b)))
+      (is (re-find #"comes back to a state it was in" (str (:why b))) (pr-str b))))
+  (testing "a loop whose bindings double each round with a counter stays bounded in work"
+    (let [forms '[(defn cross [f g x y n]
+                    (loop [a x b y steps 0]
+                      (if (>= steps n)
+                        [a b]
+                        (recur (f a b) (g a b) (inc steps)))))]
+          defns (returns/forms-defns 'writ.check-test forms)
+          b (returns/loop-bound 'writ.check-test 'cross defns)]
+      (is (nil? (:bounded b)))
+      (is (re-find #"goes round more than 32 times" (str (:why b))) (pr-str b))))
+  (testing "a branching loop that stays below max-unrolled stops at the entry cap"
+    (let [forms '[(defn branch-bfs [f g h x]
+                    (loop [xs [x] steps 0]
+                      (if (>= steps 15)
+                        xs
+                        (if (f xs)
+                          (recur (g xs) (inc steps))
+                          (recur (h xs) (inc steps))))))]
+          defns (returns/forms-defns 'writ.check-test forms)
+          b (returns/loop-bound 'writ.check-test 'branch-bfs defns)]
+      (is (nil? (:bounded b)))
+      (is (re-find #"iterations across its branches" (str (:why b))) (pr-str b))))
+  (testing "an exponential non-loop let chain collapses past max-closed to opaque"
+    (let [ps (returns/returns-of
+               '(fn [f x]
+                  (let [a (f x) b [a a] c [b b] d [c c] e [d d]
+                        g [e e] h [g g] i [h h] j [i i] k [j j]]
+                    k)))
+          ps-deep (returns/returns-of
+                    '(fn [f x]
+                       (let [a (f x) b [a a] c [b b] d [c c] e [d d]
+                             g [e e] h [g g] i [h h] j [i i] k [j j]
+                             l [k k] m [l l] n [m m] o [n n] p [o o]
+                             q [p p] r [q q] s [r r] t [s s] u [t t]]
+                         u)))]
+      (is (= 1 (count ps)))
+      (is (= returns/opaque (:closed (first ps))))
+      (is (= 1 (count ps-deep)))
+      (is (some #{returns/opaque} (tree-seq coll? seq (:closed (first ps-deep))))))))
