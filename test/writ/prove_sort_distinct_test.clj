@@ -11,9 +11,13 @@
   [[_ bs body]]
   (reduce (fn [acc [x t]] (list 'forall [x t] acc)) body (reverse (partition 2 bs))))
 
-(defn- proved? [prop]
-  (boolean (:proved (prover/prove-law {:prop (nested prop) :defs {} :tenv {} :target 'none :own {}
-                                       :allow-vacuous true}))))
+(defn- proved?
+  ([prop] (proved? prop nil))
+  ([prop opts]
+   (boolean (:proved (prover/prove-law
+                      (merge {:prop (nested prop) :defs {} :tenv {} :target 'none :own {}
+                              :allow-vacuous true}
+                             opts))))))
 
 (deftest distinct-count-bounds-and-invariants
   (testing "bounds on (count (distinct v))"
@@ -184,4 +188,51 @@
                              (= y (first (set (remove #{x} [x y z])))))))))
     (is (not (proved? '(forall [x Int y Int z Int]
                          (=> (and (not= x y) (not= x z) (not= y z))
-                             (= [y z] (vec (set (remove #{x} [x y z])))))))))))
+                             (= [y z] (vec (set (remove #{x} [x y z]))))))))))
+
+  (testing "7. sorting updated maps widens element and key types across :stores"
+    (is (not (proved? '(forall [m (Map Nat Nat)]
+                         (every? (fn [x] (<= 0 x)) (sort (vals (assoc m 0 -1))))))))
+    (is (not (proved? '(forall [m (Map Nat Nat)]
+                         (every? (fn [x] (<= 0 x)) (sort (keys (assoc m -1 0))))))))
+    (is (not (proved? '(forall [m (Map Nat Nat)]
+                         (=> (empty? m) (empty? (sort (vals (assoc m -1 0)))))))))
+    (is (proved? '(forall [m (Map Nat Int)]
+                    (every? (fn [k] (<= 0 k)) (sort (keys (assoc m 0 1))))))))
+
+  (testing "8. index conformity requires guarded equalities to be entailed by active guards"
+    (is (not (proved? '(forall [s {:idx (Index :id {:id Int :v Int}) :xs (Vec Int) :ys (Vec Int)} v (Vec Int)]
+                         (=> (or (= (:xs s) (:ys s)) true)
+                             (let [res (reduce (fn [acc _]
+                                                 (assoc-in acc [:idx (count (:xs s))]
+                                                           {:id (count (:ys s)) :v 1}))
+                                               s (conj v 0))]
+                               (every? (fn [k] (= (:id (get (:idx res) k)) k)) (keys (:idx res)))))))))
+    (is (proved? '(forall [s {:idx (Index :id {:id Int :v Int}) :b Int}]
+                    (= (:b (reduce (fn [acc k]
+                                     (if-let [o (get (:idx acc) k)]
+                                       (assoc-in acc [:idx k] (assoc o :v 1))
+                                       acc))
+                                   s (sort (keys (:idx s)))))
+                       (:b s))))))
+
+  (testing "9. unordered distinct seqs do not compare unequal to vectors by shape alone"
+    (is (not (proved? '(forall [x Int] (not= (seq #{x}) [x])))))
+    (is (not (proved? '(forall [x Int] (not= (distinct #{x}) [x])))))
+    (is (proved? '(forall [x Int] (not= #{x} [x])))))
+
+  (testing "10. run-once memo does not cross :total false (hypothesis) to :total true (goal)"
+    (let [[defs] (prover/definitions
+                  [['tot.ns '[(ns tot.ns)
+                              (defn boom [x] (let [_ (quot 1 x)] 42))
+                              (defn bad-fold [s]
+                                (reduce (fn [acc k]
+                                          (let [_ (quot 1 k)]
+                                            (assoc-in acc [:a k] 0)))
+                                        s (sort (keys (:a s)))))]]])]
+      (is (not (proved? '(forall [x Int] (=> (integer? (boom x)) (= (boom x) 42)))
+                        {:defs defs :total true :target 'tot.ns :own {'boom 'tot.ns/boom}})))
+      (is (not (proved? '(forall [s {:a (Map Int Int) :b Int}]
+                           (=> (integer? (:b (bad-fold s)))
+                               (= (:b (bad-fold s)) (:b s))))
+                        {:defs defs :total true :target 'tot.ns :own {'bad-fold 'tot.ns/bad-fold}}))))))

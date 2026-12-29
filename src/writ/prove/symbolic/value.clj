@@ -7,8 +7,7 @@
   fn over a value's alternatives, the uninterpreted fns a map of unknown
   size and a vector of unknown length are built of, and the value of a
   variable of each type."
-  (:require [writ.prove.term :as t :refer [head]]
-            [writ.kind :as kind]
+  (:require [writ.kind :as kind]
             [writ.solve :as solve]
             [writ.work :as work]))
 
@@ -471,6 +470,24 @@
            (do (record-throw! st true) :bottom)
            (throw e)))))
 
+(defn expand-atoms
+  "Expand formulas in `init` into `atoms` by flattening :and (including through
+  :def-of). Optional `on-node` fn `[def-of out p]` returns extra formulas to
+  enqueue for nodes that are not plain :and."
+  ([def-of atoms init] (expand-atoms def-of atoms init nil))
+  ([def-of atoms init on-node]
+   (loop [todo (vec init) out atoms]
+     (if-let [p (peek todo)]
+       (let [todo (pop todo)]
+         (cond
+           (or (true? p) (contains? out p)) (recur todo out)
+           (and (vector? p) (= :and (first p))) (recur (into todo (rest p)) (conj out p))
+           (and (symbol? p) (let [d (get def-of p)] (and (vector? d) (= :and (first d)))))
+           (recur (into todo (rest (get def-of p))) (conj out p))
+           :else (let [extra (when on-node (on-node def-of out p))]
+                   (recur (if (seq extra) (into todo extra) todo) (conj out p)))))
+       out))))
+
 (defn- path-atoms
   "Positive and negative atoms implied syntactically by path (flattening :and,
   including through :def-of). Cached per identical path vector on st."
@@ -480,17 +497,7 @@
     (let [s @st]
       (if (identical? path (:path-atoms-path s))
         (:path-atoms s)
-        (let [def-of (:def-of s)
-              out (loop [todo (vec path) out #{}]
-                    (if-let [p (peek todo)]
-                      (let [todo (pop todo)]
-                        (cond
-                          (contains? out p) (recur todo out)
-                          (and (vector? p) (= :and (first p))) (recur (into todo (rest p)) (conj out p))
-                          (and (symbol? p) (let [d (get def-of p)] (and (vector? d) (= :and (first d)))))
-                          (recur (into todo (rest (get def-of p))) (conj out p))
-                          :else (recur todo (conj out p))))
-                      out))]
+        (let [out (expand-atoms (:def-of s) #{} path)]
           (swap! st assoc :path-atoms-path path :path-atoms out)
           out)))))
 

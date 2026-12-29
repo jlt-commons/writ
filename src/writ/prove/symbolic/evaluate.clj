@@ -3,9 +3,9 @@
   defn of the target or the spec applied to values, and the clojure.core
   fns that call back into evaluation."
   (:require [writ.prove.term :as t :refer [head]]
-            [writ.prove.symbolic.value :refer [alts as-view concrete conj-f define! flat flip-pol fold
-                                               fresh! give-up! guarded guarded-elems max-gen note-walk!
-                                               int-of lift lift2 lit-value merge-values on-path
+            [writ.prove.symbolic.value :refer [alts as-view concrete conj-f define! expand-atoms flat
+                                               flip-pol fold fresh! give-up! guarded guarded-elems max-gen
+                                               note-walk! int-of lift lift2 lit-value merge-values on-path
                                                opaque-rest opaque? path-contradicts? plain-type plus? pruned
                                                record-throw! seq-append seq-count seq-len
                                                seq-nth seq-of seq-rest shape step! template throws!
@@ -204,18 +204,23 @@
             :abs true
             false)))
 
-(defn- index-eq-pairs [defs]
-  (into #{}
-        (keep (fn [f]
-                (when (and (vector? f) (= :=> (first f)) (= 3 (count f)))
-                  (let [c (nth f 2)]
-                    (when (and (vector? c) (= := (first c)) (= 3 (count c)))
-                      #{(nth c 1) (nth c 2)})))))
-        defs))
+(defn- index-eq-guards
+  "Map from unordered term pair #{a b} to guard formulas g from
+  [:=> g [:= a b]] definitions in defs."
+  [defs]
+  (reduce (fn [m f]
+            (if (and (vector? f) (= :=> (first f)) (= 3 (count f)))
+              (let [g (nth f 1)
+                    c (nth f 2)]
+                (if (and (vector? c) (= := (first c)) (= 3 (count c)))
+                  (update m #{(nth c 1) (nth c 2)} (fnil conj []) g)
+                  m))
+              m))
+          {} defs))
 
 (defn- conform-ctx [st]
   {:st st :nonneg (nonneg-facts st) :def-of (:def-of @st)
-   :index-eqs (index-eq-pairs (:defs @st)) :atoms #{}})
+   :index-eqs (index-eq-guards (:defs @st)) :atoms #{}})
 
 (defn- syntactically-false? [f]
   (or (false? f)
@@ -226,24 +231,37 @@
                                              (some #(= % (second a)) args)))
                                 args)))))))
 
+(defn- conformity-expand-node [def-of out p]
+  (cond
+    (and (vector? p) (= :or (first p)))
+    (let [live (remove #(or (syntactically-false? %) (path-contradicts? out %)) (rest p))]
+      (when (= 1 (count live)) [(first live)]))
+    (and (vector? p) (= :not (first p))
+         (vector? (second p)) (= :not (first (second p))))
+    [(second (second p))]
+    (symbol? p)
+    (when-let [d (get def-of p)] [d])))
+
 (defn- expand-guard-atoms [def-of atoms g]
-  (loop [todo [g] out atoms]
-    (if-let [p (peek todo)]
-      (let [todo (pop todo)]
-        (cond
-          (or (true? p) (contains? out p)) (recur todo out)
-          (and (vector? p) (= :and (first p))) (recur (into todo (rest p)) (conj out p))
-          (and (vector? p) (= :or (first p)))
-          (let [live (remove syntactically-false? (rest p))]
-            (if (= 1 (count live))
-              (recur (conj todo (first live)) (conj out p))
-              (recur todo (conj out p))))
-          (symbol? p)
-          (if-let [d (get def-of p)]
-            (recur (conj todo d) (conj out p))
-            (recur todo (conj out p)))
-          :else (recur todo (conj out p))))
-      out)))
+  (expand-atoms def-of atoms [g] conformity-expand-node))
+
+(defn- atoms-entail?
+  "Does expanded atom set `atoms` (with `def-of`) syntactically entail `g`?"
+  ([def-of atoms g] (atoms-entail? def-of atoms g #{}))
+  ([def-of atoms g seen]
+   (cond
+     (true? g) true
+     (contains? atoms g) true
+     (contains? seen g) false
+     (and (vector? g) (= :and (first g)))
+     (every? #(atoms-entail? def-of atoms % seen) (rest g))
+     (and (vector? g) (= :or (first g)))
+     (boolean (some #(atoms-entail? def-of atoms % seen) (rest g)))
+     (symbol? g)
+     (if-let [d (get def-of g)]
+       (atoms-entail? def-of atoms d (conj seen g))
+       false)
+     :else false)))
 
 (defn- with-guard [ctx g]
   (if (true? g)
@@ -262,7 +280,8 @@
              (let [sk-term (or (:int k-alt) (:const k-alt))
                    iv-term (or (:int iv) (:const iv))]
                (and sk-term iv-term
-                    (contains? (:index-eqs ctx) #{iv-term sk-term})))))))
+                    (boolean (some #(atoms-entail? (:def-of ctx) (:atoms ctx) %)
+                                   (get (:index-eqs ctx) #{iv-term sk-term})))))))))
 
 (defn- index-val-ok? [ctx idx sk sv]
   (let [ik (lit-value (:st ctx) idx)
@@ -272,7 +291,9 @@
                    (let [ctx' (with-guard ctx kg)
                          rs (reachable-alts ctx' sv)]
                      (and (seq rs)
-                          (every? (fn [[_ r]] (index-entry-ok? ctx' ik k-alt r)) rs))))
+                          (every? (fn [[rg r]]
+                                    (index-entry-ok? (with-guard ctx' rg) ik k-alt r))
+                                  rs))))
                  ks))))
 
 (defn- amap-stores-conform? [ctx m]
@@ -441,8 +462,9 @@
 (defn- probe-diff-subkeys
   "For mutated amap fields whose values are records, return {field-k #{keep-sub-ks}}
   dropping record sub-keys where f1 and f2 write differing literal integers."
-  [st f1 f2 init unchanged rest-ok? xs]
-  (let [b0 {:id (symbol (str "%prb" (:n (swap! st update :n inc)))) :args []}
+  [st f1 f2]
+  (let [{:keys [init unchanged rest-ok? xs]} f2
+        b0 {:id (symbol (str "%prb" (:n (swap! st update :n inc)))) :args []}
         acc0 (make-abs-record st b0 init unchanged rest-ok?)
         ew (seqv-elem-at st xs (:int (witness-key st 'Int)))
         p1 (when acc0 (run-step-isolated st (:step f1) acc0 ew))
@@ -464,7 +486,7 @@
 
 (defn- bisim-reads-of
   "Keys read or stored on mutated amap field k during the bisimulation step."
-  [st acc1 acc2 s1-m s2-m kw k]
+  [st {:keys [acc1 acc2 s1-m s2-m kw k]}]
   (let [bid1 (:id (:base (:amap (field-val st acc1 k))))
         bid2 (:id (:base (:amap (field-val st acc2 k))))
         brs (for [[[bid _ ks] _] (:base-reads @st)
@@ -476,7 +498,7 @@
 
 (defn- register-bisim-steps!
   "Register bisimulation conclusion at each ground key of both folds' outputs."
-  [st f1 f2 mut-ks sub-map bisim]
+  [st f1 f2 {:keys [mut-ks sub-map bisim]}]
   (doseq [[k _] mut-ks
           :let [o1 (field-val st (:out f1) k)
                 o2 (field-val st (:out f2) k)
@@ -489,18 +511,20 @@
 (defn- bisim-axiom!
   "Build and assert the bisimulation implication [:=> [:=> hyps concl] bisim]
   for mutated amap fields mut-ks, and register its output key-steps."
-  [st f1 f2 {:keys [acc1 acc2 s1-fs s2-fs w mut-ks]} sub-map]
+  [st f1 f2 {:keys [acc1 acc2 s1-fs s2-fs w mut-ks sub-map]}]
   (let [kws (into {} (for [[k m] mut-ks] [k (witness-key st (:kt m))]))
         hyps (reduce conj-f [:and [:<= 0 w] [:< w (seq-count (:xs f2))]]
                      (for [[k _] mut-ks
-                           rk (bisim-reads-of st acc1 acc2 (get s1-fs k) (get s2-fs k) (get kws k) k)]
+                           rk (bisim-reads-of st {:acc1 acc1 :acc2 acc2
+                                                  :s1-m (get s1-fs k) :s2-m (get s2-fs k)
+                                                  :kw (get kws k) :k k})]
                        (rel-amap-at st (field-val st acc1 k) (field-val st acc2 k) rk (get sub-map k))))
         concl (reduce conj-f true
                       (for [[k _] mut-ks]
                         (rel-amap-at st (get s1-fs k) (get s2-fs k) (get kws k) (get sub-map k))))
         bisim (fresh! st :bool)]
     (swap! st update :defs conj [:=> [:=> hyps concl] bisim])
-    (register-bisim-steps! st f1 f2 mut-ks sub-map bisim)))
+    (register-bisim-steps! st f1 f2 {:mut-ks mut-ks :sub-map sub-map :bisim bisim})))
 
 (defn- emit-fold-bisim!
   "Emit one bisimulation-induction axiom relating folds f1 and f2 under sub-map
@@ -524,7 +548,8 @@
           (let [s1-fs (into {} (for [[k _] mut-ks] [k (field-val st s1 k)]))
                 s2-fs (into {} (for [[k _] mut-ks] [k (field-val st s2 k)]))]
             (when (every? (fn [[k _]] (and (:amap (get s1-fs k)) (:amap (get s2-fs k)))) mut-ks)
-              (bisim-axiom! st f1 f2 {:acc1 acc1 :acc2 acc2 :s1-fs s1-fs :s2-fs s2-fs :w w :mut-ks mut-ks} sub-map))))))))
+              (bisim-axiom! st f1 f2 {:acc1 acc1 :acc2 acc2 :s1-fs s1-fs :s2-fs s2-fs
+                                      :w w :mut-ks mut-ks :sub-map sub-map}))))))))
 
 (defn- fold-agree!
   "Relate a new fold f2 over xs from init with any earlier fold f1 over the
@@ -536,7 +561,7 @@
                      (= (:unchanged f1) (:unchanged f2))
                      (= (:rest-ok? f1) (:rest-ok? f2)))]
     (emit-fold-bisim! st f1 f2 {})
-    (when-let [sub (probe-diff-subkeys st f1 f2 (:init f2) (:unchanged f2) (:rest-ok? f2) (:xs f2))]
+    (when-let [sub (probe-diff-subkeys st f1 f2)]
       (when (seq sub)
         (emit-fold-bisim! st f1 f2 sub))))
   (swap! st update :folds (fnil conj []) f2))
@@ -875,13 +900,15 @@
   "The value of (thunk), run on a path of its own and kept under key k:
   what it throws on is noted once, and at each use under that use's path;
   so are the walks of records it rests on (value/walk!).  The value is the
-  same wherever it is used, its evaluation depending on nothing but k (and
-  current polarity only when the body actually consulted polarity)."
+  same wherever it is used, its evaluation depending on nothing but k,
+  current :total mode (so totality-only obligations are never skipped by a
+  hypothesis-cached body), and current polarity when consulted."
   ([st k thunk] (run-once st k thunk nil))
   ([st k thunk around]
-   (let [pol (:pol @st :both)
-         hit (or (get-in @st [:memo k])
-                 (when-let [e (get-in @st [:memo [k pol]])]
+   (let [tk [k (boolean (:total @st))]
+         pol (:pol @st :both)
+         hit (or (get-in @st [:memo tk])
+                 (when-let [e (get-in @st [:memo [tk pol]])]
                    (swap! st update :pol-reads (fnil inc 0))
                    e))
          [r tau ws] (or hit
@@ -904,7 +931,7 @@
                                            (finally
                                              (swap! st assoc :path path :throws throws :walks walks)))
                               pol-dep? (not= reads0 (:pol-reads @st 0))]
-                          (swap! st assoc-in [:memo (if pol-dep? [k pol] k)] [r tau ws])
+                          (swap! st assoc-in [:memo (if pol-dep? [tk pol] tk)] [r tau ws])
                           [r tau ws]))]
      (record-throw! st tau)
      ;; a value that rests on a walk, reused where no walk may be noted:

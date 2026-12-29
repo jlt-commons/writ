@@ -1131,12 +1131,16 @@ The manifest covers these parts of an end-to-end code claim:
   `(every? (fn [p] (and a b)) xs)` and non-recursive defn calls whose bodies
   split (recording unfolded names for `verify`). Soundness invariants keep
   these tight: `seq-append` clears `:distinct` (and `merge-same` intersects
-  it), `infer-view-type` widens or refuses `:seqv` suffixes of incompatible
-  types before sorting, `view-agg` keys aggregates by view `:proj` (`:keys`,
-  `:vals`, `:entries`), `core-set` / `clj-set` strip `:ordered` and `:kind`
-  so Clojure sets never expose order, and record-fold induction checks exact
-  record shape, presence guards, field/store types (including `:index` key
-  preservation), and `seq-nth` elements (covering `:off` and `:sfx`).
+  it), `infer-view-type` and `sort-key-type` widen or refuse `:seqv` suffixes
+  and `:amap` `:stores` of incompatible types before sorting, `view-agg` keys
+  aggregates by view `:proj` (`:keys`, `:vals`, `:entries`), `core-set` /
+  `clj-set` strip `:ordered` and `:kind` while `equal-seqs` distinguishes
+  actual Clojure sets (`:clj-set`) from unordered distinct seqs so `(seq #{x})`
+  never compares unequal to `[x]` by shape alone, record-fold induction checks
+  exact record shape, presence guards, field/store types (requiring guarded
+  `:index` equalities to be syntactically entailed by active guards), and
+  `seq-nth` elements (covering `:off` and `:sfx`), and `run-once` keys memos
+  by `:total` mode so hypothesis-cached bodies never skip totality obligations.
   `symbolic.clj`, `coll.clj`, `evaluate.clj`, `fns.clj`, and `value.clj` are
   repinned for these.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and

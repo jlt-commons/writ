@@ -190,10 +190,10 @@
   (cond
     (and (or (:ordered (:set a)) (:ordered (:set b))) (guarded-elems a) (guarded-elems b))
     (ordered-equal st a b)
-    ;; a seq whose order the model does not know, such as a map's vals,
-    ;; against a seq: outside
-    (or (and (:set a) (not (:distinct (:set a))) (:vec b))
-        (and (:set b) (not (:distinct (:set b))) (:vec a)))
+    ;; a seq whose order the model does not know, such as a map's keys/vals
+    ;; or (seq #{...}), against a seq: outside
+    (or (and (:set a) (not (:clj-set (:set a))) (:vec b))
+        (and (:set b) (not (:clj-set (:set b))) (:vec a)))
     (give-up! "comparing a seq of unknown order with a seq")
     (opaque-and-coll? a b sa sb)
     (give-up! "comparing a value of type Any with a collection")
@@ -1035,11 +1035,17 @@
           (and (contains? e :const) (:ctype e))
           ({:keyword 'Keyword :string 'String :char 'Char :symbol 'Symbol} (:ctype e)))))
 
-(defn- widen-seqv-type
-  "Element type for a :seqv that may carry appended :sfx elements: widen to a
-  plain supertype covering both :et and every suffix element, or give up."
-  [et sfx]
-  (if (empty? sfx)
+(defn- active-amap-stores
+  "Stores of :amap map m that may hold a present entry."
+  [am]
+  (filterv (fn [[g _ p _]] (and (not (false? g)) (not (false? p)))) (:stores am)))
+
+(defn- widen-elem-type
+  "Element type covering declared type et and every extra symbolic value in
+  extras: returns et unchanged when extras is empty, else widens to a plain
+  supertype covering both et and every element of extras, or gives up."
+  [et extras]
+  (if (empty? extras)
     et
     (let [pt (plain-type et)
           base-t (cond
@@ -1049,25 +1055,37 @@
                    (contains? '#{Keyword String Char Symbol} pt) pt
                    (and (seq? pt) (= 'Or (first pt)) (next pt) (every? keyword? (rest pt))) 'Keyword
                    (and (seq? pt) (= 'Or (first pt)) (next pt) (every? string? (rest pt))) 'String)]
-      (if (and base-t (every? #(= base-t (value-elem-type %)) sfx))
+      (if (and base-t (every? #(= base-t (value-elem-type %)) extras))
         base-t
-        (give-up! "sort over a sequence with appended elements of incompatible type")))))
+        (give-up! "sort over a collection with updated elements of incompatible type")))))
+
+(defn- sort-key-type
+  "Key type for indexing into view v's source, widening across active :amap
+  stores so keys outside the base map's declared type are not excluded."
+  [v]
+  (let [src (:src (:view v))]
+    (if (:amap src)
+      (let [am (:amap src)]
+        (widen-elem-type (:kt am) (mapv second (active-amap-stores am))))
+      (second (view-base v)))))
 
 (defn- infer-view-type
   "The writ element type of view v, for building a sorted :seqv template."
-  [st v]
+  [st v src-kt]
   (let [{:keys [src proj steps]} (:view v)]
     (if (every? #(contains? #{:filter :distinct} (first %)) steps)
-      (cond (:seqv src) (widen-seqv-type (:et (:seqv src)) (:sfx (:seqv src)))
+      (cond (:seqv src) (widen-elem-type (:et (:seqv src)) (:sfx (:seqv src)))
             (:range src) 'Int
-            (:amap src) (case proj
-                          :keys (:kt (:amap src))
-                          :vals (:vt (:amap src))
-                          :entries (list 'Tuple (:kt (:amap src)) (:vt (:amap src)))))
-      (let [[_ kt] (view-base v)
-            g (:gen @st 0)
+            (:amap src) (let [am (:amap src)
+                              stores (active-amap-stores am)]
+                          (case proj
+                            :keys src-kt
+                            :vals (widen-elem-type (:vt am) (mapv #(nth % 3) stores))
+                            :entries (list 'Tuple src-kt
+                                           (widen-elem-type (:vt am) (mapv #(nth % 3) stores))))))
+      (let [g (:gen @st 0)
             [_ e] (try (swap! st assoc :gen (inc max-gen))
-                       (view-at st v (witness-key st kt))
+                       (view-at st v (witness-key st src-kt))
                        (finally (swap! st assoc :gen g)))
             et (or (value-elem-type e)
                    (give-up! "sort over a view whose element type is not known"))]
@@ -1084,12 +1102,11 @@
 (defn- check-sort-key!
   "Verify keyfn yields integer keys on view v, and under :total record any throw
   at a fresh witness or suffix element."
-  [st v keyfn]
-  (let [[_ kt] (view-base v)
-        g (:gen @st 0)]
+  [st v keyfn src-kt]
+  (let [g (:gen @st 0)]
     (try
       (swap! st assoc :gen (inc max-gen))
-      (let [[cw ew] (view-at st v (witness-key st kt))]
+      (let [[cw ew] (view-at st v (witness-key st src-kt))]
         (if (:total @st)
           (on-path st cw #(guarded st (fn [e] (sort-key-of st keyfn e)) ew))
           (sort-key-of st keyfn ew)))
@@ -1108,38 +1125,38 @@
 (defn- sorted-view-facts!
   "Register sortedness (:pair-quants), forward membership (:prefixes), and
   backward membership (:key-steps + suffix positions) for sorted :seqv y of v."
-  [st v keyfn y b n strict?]
-  (let [[src-base src-kt] (view-base v)
+  [st v {:keys [keyfn y base len strict? src-kt]}]
+  (let [[src-base _] (view-base v)
         extras (view-extra st v)
         cmp (if strict? :< :<=)
         k-of (fn [e] (sort-key-of st keyfn e))
         fwd (fn [i]
-              (let [k (template st b [:sort-src] src-kt [i])
+              (let [k (template st base [:sort-src] src-kt [i])
                     [ck ek] (view-at st v k)
                     yi (seq-elem st y i)
                     in-base (conj-f ck (as-= #(same-equal st yi ek)))
                     in-sfx (for [[cs es] extras] (conj-f cs (as-= #(same-equal st yi es))))]
-                [:=> [:and [:<= 0 i] [:< i n]] (into [:or in-base] in-sfx)]))
+                [:=> [:and [:<= 0 i] [:< i len]] (into [:or in-base] in-sfx)]))
         bwd (fn [k]
               (when-let [ks (key-terms st k src-kt)]
                 (let [[ck ek] (view-at st v k)
-                      p (into [:app (uf! st b [:sort-pos] :fn (count ks))] ks)]
-                  [:=> ck [:and [:<= 0 p] [:< p n] (as-= #(same-equal st (seq-elem st y p) ek))]])))
+                      p (into [:app (uf! st base [:sort-pos] :fn (count ks))] ks)]
+                  [:=> ck [:and [:<= 0 p] [:< p len] (as-= #(same-equal st (seq-elem st y p) ek))]])))
         sfx-facts (for [[cs es] extras
                         :let [p (fresh! st :int)]]
-                    [:=> cs [:and [:<= 0 p] [:< p n] (as-= #(same-equal st (seq-elem st y p) es))]])]
+                    [:=> cs [:and [:<= 0 p] [:< p len] (as-= #(same-equal st (seq-elem st y p) es))]])]
     (swap! st #(-> %
                    (update :defs conj-all sfx-facts)
-                   (update :prefixes (fnil conj []) {:base b :fact (with-same fwd)})
+                   (update :prefixes (fnil conj []) {:base base :fact (with-same fwd)})
                    (update :key-steps (fnil conj []) {:base src-base :src (:src (:view v)) :fact (with-same bwd)})
                    (update :pair-quants (fnil conj [])
-                           {:base b :src y :gen (:gen % 0)
+                           {:base base :src y :gen (:gen % 0)
                             :at-pair (fn [ix iy]
                                        (let [i (:int ix) j (:int iy)
                                              ki (k-of (seq-elem st y i))
                                              kj (k-of (seq-elem st y j))]
-                                         [:and [:=> [:and [:<= 0 i] [:< i j] [:< j n]] [cmp ki kj]]
-                                               [:=> [:and [:<= 0 j] [:< j i] [:< i n]] [cmp kj ki]]]))})))))
+                                         [:and [:=> [:and [:<= 0 i] [:< i j] [:< j len]] [cmp ki kj]]
+                                               [:=> [:and [:<= 0 j] [:< j i] [:< i len]] [cmp kj ki]]]))})))))
 
 (defn sorted-view
   "(sort v) (keyfn nil) or (sort-by keyfn v) for view v of unknown size:
@@ -1147,9 +1164,10 @@
   membership connecting its elements to v.  Memoized so two sorts of the same
   view and keyfn return the same :seqv."
   [st keyfn v]
-  (let [et (infer-view-type st v)
+  (let [src-kt (sort-key-type v)
+        et (infer-view-type st v src-kt)
         _ (give-up-on-nan! et)
-        _ (check-sort-key! st v keyfn)
+        _ (check-sort-key! st v keyfn src-kt)
         vs (view-sig v)
         ks (if keyfn (fn-sig keyfn) :id)
         mk (when (and vs ks)
@@ -1161,7 +1179,7 @@
               strict? (and (nil? keyfn) (already-distinct-view? v))
               y {:seqv (cond-> {:base b :off 0 :len n :sfx [] :kind :seq :et et}
                          (already-distinct-view? v) (assoc :distinct true))}]
-          (sorted-view-facts! st v keyfn y b n strict?)
+          (sorted-view-facts! st v {:keyfn keyfn :y y :base b :len n :strict? strict? :src-kt src-kt})
           (when mk (swap! st assoc-in [:sorted mk] y))
           y))))
 
