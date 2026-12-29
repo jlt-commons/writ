@@ -15,9 +15,9 @@
     kernel-proved for unbounded rounds at n4_f1 under both TLA+ and .qnt.
   - Accountability at n4_f1 is Agreement (1 faulty process, 2 needed to be detected).
   - n4_f2 and n5_f2 Agreement is violated: a third or more faulty (the README's Scenario 1;
-    the .qnt's observations, which Apalache finds at n4_f2).  Here: found by the search
-    (EDN traces) and constructively refuted with 0 axioms in Lean's kernel for both TLA+
-    and .qnt.
+    the .qnt's observations, which Apalache finds at n4_f2).  Here: found by the explicit
+    search (EDN traces) for both n4_f2 and n5_f2, and at n4_f2 also constructively refuted
+    with 0 axioms in Lean's kernel for both TLA+ and .qnt.
   - n4_f2 and n5_f2 Accountability holds for the TLA+ original (the csv's rows 10 and 12).
     The .qnt departs from it: its OnQuorumOfNilPrevotes sets evidencePrevote' to PV with
     evidencePrecommit (forgetting prior prevote evidence), and its OnRoundCatchup unions
