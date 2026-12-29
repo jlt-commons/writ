@@ -1393,11 +1393,11 @@
                             {:kind :clj-model/arity :arity arity :form fn-form})))]
     (binding [*ctx* {:ns (the-ns ns) :foreign-name fn-name :counter (atom 0) :call-var call-var
                      :mode (or mode :option)}]
+      (when (and (seq fn-params) (some #(or (neg? %) (>= % (count (:params ar)))) (keys fn-params)))
+        (refuse! :escaping-fn fn-form))
       (let [all (all-params ar)
             binders (mapv fresh all)
             fn-map (into {} (for [[i k] fn-params] [i (param-fn (nth binders i) k)]))]
-        (when (and (seq fn-params) (some #(>= % (count (:params ar))) (keys fn-params)))
-          (refuse! :escaping-fn fn-form))
         {:params binders :fixed (count (:params ar)) :rest? (some? (:rest ar))
          :fn-params fn-params
          :body (if (recursive? parsed)

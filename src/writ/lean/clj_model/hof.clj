@@ -46,18 +46,6 @@
     (and (= (count fps) (count fn-at))
          (every? (fn [[i b]] (identical? b (get fps i))) fn-at))))
 
-(defn match-member
-  "The member in `ms` matching `acc` ([{:a atom} | {:f builder} …]): matching arity (selecting
-   from `all-arities` first when provided, else `arity-accepts?`), and identical builders at
-   every fn-argument position (none in a variadic rest)."
-  ([ms acc] (match-member ms nil acc))
-  ([ms all-arities acc]
-   (let [candidates (if all-arities
-                      (when-let [j (pick-arity-index all-arities (count acc))]
-                        (filter #(= j (:ar-idx %)) ms))
-                      (filter #(arity-accepts? % (count acc)) ms))]
-     (first (filter #(fn-args-match? % acc) candidates)))))
-
 (defn builder-ids
   "Map each distinct builder in `fn-map` ({param-idx builder}) to a dense integer id by
    `identical?`: `{:id-map {param-idx id} :builders [b0 b1 …]}`."

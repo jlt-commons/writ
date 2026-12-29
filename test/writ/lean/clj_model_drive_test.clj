@@ -244,13 +244,15 @@
 
 ;; ── Refusals on invalid recursive HOF calls ────────────────────────────────────────────
 
-(defn- translate-refusal [form]
-  (try
-    (binding [callees/*find-source* sources/find-source]
-      (tr/translate form KD nil))
-    nil
-    (catch clojure.lang.ExceptionInfo ex
-      (select-keys (ex-data ex) [:kind :reason]))))
+(defn- translate-refusal
+  ([form] (translate-refusal form nil))
+  ([form opts]
+   (try
+     (binding [callees/*find-source* sources/find-source]
+       (tr/translate form KD nil opts))
+     nil
+     (catch clojure.lang.ExceptionInfo ex
+       (select-keys (ex-data ex) [:kind :reason])))))
 
 (deftest invalid-recursive-hof-calls-are-refused
   (is (= {:kind :clj/refused :reason :recursion}
@@ -265,6 +267,12 @@
   (is (= {:kind :clj/refused :reason :escaping-fn}
          (translate-refusal '(fn [x] (writ.spec-demo.kernel-drive/bad-rest x inc))))
       "fn argument in variadic rest is refused")
+  (is (= {:kind :clj/refused :reason :escaping-fn}
+         (translate-refusal '(fn [x & xs] x) {:arity 3 :fn-params {2 1}}))
+      "fn argument in second variadic position is refused structurally before indexing binders")
+  (is (= {:kind :clj/refused :reason :escaping-fn}
+         (translate-refusal '(fn [x] (writ.spec-demo.kernel-drive/bad-rest x :a inc))))
+      "callee call with fn argument in second variadic position is refused")
   (is (= {:kind :clj/refused :reason :recursion}
          (translate-refusal '(fn [x]
                                (writ.spec-demo.kernel-drive/apply-n
