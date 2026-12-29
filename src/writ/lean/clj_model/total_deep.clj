@@ -34,6 +34,51 @@
   "Atom of `{closed-type -> closed-proof}` cached within one `clj_model_total` run."
   nil)
 
+(def ^:dynamic *proved*
+  "Atom of `{goal-type -> [proof required-lctx]}` cached within one `clj_model_total` run
+   for coarse subgoals (conjuncts, `every?`, `memC`) so sibling case branches reuse proofs
+   of unchanged subgoals without re-proving them."
+  nil)
+
+(defn- fvar-ids-of
+  "Set of free variable IDs occurring in `x` (DAG-safe via IdentityHashMap)."
+  [x]
+  (let [seen (java.util.IdentityHashMap.)
+        out (volatile! #{})]
+    (letfn [(go [y]
+              (when (and y (e/has-fvar-flag y) (nil? (.get seen y)))
+                (.put seen y Boolean/TRUE)
+                (case (e/tag y)
+                  :fvar (vswap! out conj (e/fvar-id y))
+                  :app (do (go (e/app-fn y)) (go (e/app-arg y)))
+                  :lam (do (go (e/lam-type y)) (go (e/lam-body y)))
+                  :forall (do (go (e/forall-type y)) (go (e/forall-body y)))
+                  :let (do (go (e/let-type y)) (go (e/let-value y)) (go (e/let-body y)))
+                  :mdata (go (e/mdata-expr y))
+                  :proj (go (e/proj-struct y))
+                  nil)))]
+      (go x))
+    @out))
+
+(defn cached-goal-proof
+  "Look up a previously proved subgoal of type `ty` in `*proved*` whose proof's free variables
+   all exist in `lctx` with identical declarations; return `[pf]` or nil."
+  [lctx ty]
+  (when (and *proved* (not (e/has-mvar? ty)))
+    (when-let [[pf reqs] (get @*proved* ty)]
+      (when (every? (fn [[id d]] (= d (get lctx id))) reqs)
+        pf))))
+
+(defn- cache-proved!
+  "Record the completed proof of metavariable `gid` (type `ty`, context `lctx`) in `*proved*`."
+  [ps gid lctx ty]
+  (when (and ps *proved* (not (e/has-mvar? ty)) (not (contains? @*proved* ty)))
+    (let [pf (meta/zonk-expr (:meta-mctx ps) (e/mvar gid))]
+      (when (and pf (not (e/has-mvar? pf)))
+        (let [reqs (select-keys lctx (fvar-ids-of pf))]
+          (swap! *proved* assoc ty [pf reqs])))))
+  ps)
+
 (def ^:private whnf-hb 12000)
 
 (defn- get-tc [env lctx]
@@ -49,7 +94,7 @@
 (defn- kwhnf
   "Kernel WHNF of `t` with heartbeat cap `cap` (~30x faster than meta-layer `r/whnf`, and
    caches reductions across the tactic run)."
-  [capped env lctx t & [cap]]
+  [capped {:keys [env lctx t cap]}]
   (let [tc (get-tc env lctx)]
     (capped (or cap whnf-hb) #(ktc/whnf tc t))))
 
@@ -95,10 +140,11 @@
 
 (defn- closed-val
   "Reduce closed term `x` to its constructor name using the shared cached kernel `tc`."
-  [capped env x & [cap]]
-  (when (closed? x)
-    (when-let [w (kwhnf capped env (r/empty-lctx) x (or cap 3000))]
-      (when (e/const? w) (head-name w)))))
+  ([capped env x] (closed-val capped env x 3000))
+  ([capped env x cap]
+   (when (closed? x)
+     (when-let [w (kwhnf capped {:env env :lctx (r/empty-lctx) :t x :cap cap})]
+       (when (e/const? w) (head-name w))))))
 
 (defn model-def?
   "Is `hn` a non-recursive user model definition (`*.clj` or `clj.*`)?"
@@ -141,7 +187,7 @@
         bind? (bind-whnf-ops hn)]
     (when (or direct? bind?)
       (let [lctx (:lctx (goal ps gid))
-            t2 (kwhnf capped (:env ps) lctx t)]
+            t2 (kwhnf capped {:env (:env ps) :lctx lctx :t t})]
         (when (and t2 (not= t2 t) (clean-result? bind? t2))
           (unwrap-some-getD t2))))))
 
@@ -171,7 +217,7 @@
 (defn by-check-truthy
   "Enter `:answer` mode from a law's `(if test true (throw ...))` guard (with or without an
    outer decoder `k` like `CljM.decBool`). Returns updated `ps` or nil."
-  [{:keys [by capped]} ps gid {:keys [P β]} t]
+  [{:keys [by capped]} ps gid {:keys [P β t]}]
   (when (= "Option.bind" (head-name t))
     (let [[α _ m k] (args t)]
       (or (when-let [[test v] (and (= V α) (guard-body-match (beta m)))]
@@ -203,7 +249,7 @@
   "When `Option.bind (and c1 c2) k` has an unconditionally truthy `c1` (such as a precondition
    shape-test conjunct), discharge `c1` without splitting (`CljM.ans_bind_and_true`) and move
    directly to `Option.bind c2 k`."
-  [{:keys [step! new-goal close prove-no-split prove attempt]} ps gid {:keys [β P mk]} t]
+  [{:keys [step! new-goal close prove-no-split prove attempt]} ps gid {:keys [β P mk t]}]
   (when (= "Option.bind" (head-name t))
     (let [[α _ m k] (args t)
           m (beta m)]
@@ -246,7 +292,7 @@
                  (if-let [hit (find @cache m)]
                    (val hit)
                    (let [r (when (#{"CljM.get" "CljM.get3" "CljM.getIn" "CljM.getInC"} (head-name m))
-                             (let [w (kwhnf capped env lctx m)]
+                             (let [w (kwhnf capped {:env env :lctx lctx :t m})]
                                (when (and w (= "Option.some" (head-name w)))
                                  (unwrap-some-getD (last (args w))))))]
                      (swap! cache assoc m r)
@@ -287,7 +333,7 @@
 (defn by-or-reduce
   "In `:answer` mode on `(or c1 c2)`, definitionally reduce record lookups across all branches
    of the `or`-chain so `fin/goal-proof` / `closed-bool-proof` can close it in one step."
-  [{:keys [capped reduce-to]} ps gid {:keys [kind mk]} t]
+  [{:keys [capped reduce-to]} ps gid {:keys [kind mk t]}]
   (when (and (= :answer kind) (or-truthy-match t))
     (let [lctx (:lctx (goal ps gid))
           t2 (reduce-or-gets capped (:env ps) lctx t)]
@@ -297,14 +343,15 @@
 (defn by-and-truthy
   "Split `(and c1 c2)` in `:answer` mode into independent subgoals for `c1` and `c2`
    (`CljM.ans_and_truthy`), keeping O(N) linear work with no exponential backtracking."
-  [{:keys [step! new-goal close prove]} ps gid {:keys [kind]} t]
+  [{:keys [step! new-goal close prove]} ps gid {:keys [kind t]}]
   (when (= :answer kind)
     (when-let [[c1 c2] (and-truthy-match t)]
       (step!)
-      (let [g1-ty (answer-goal c1)
+      (let [lctx (:lctx (goal ps gid))
+            g1-ty (answer-goal c1)
             g2-ty (answer-goal c2)
             [ps h1] (new-goal ps gid g1-ty)
-            ps (prove ps h1)
+            ps (cache-proved! (prove ps h1) h1 lctx g1-ty)
             [ps h2] (new-goal ps gid g2-ty)
             ps (close ps gid (e/app* (const "CljM.ans_and_truthy") c1 c2 (e/mvar h1) (e/mvar h2)))]
         (prove ps h2)))))
@@ -363,16 +410,16 @@
       (#{"CljM.valsC" "CljM.keysC" "CljM.entriesC"} hn)
       (let [[e] (args it)]
         (or (step-entry-chain hn e)
-            (let [e2 (kwhnf capped (:env ps) lctx e)]
+            (let [e2 (kwhnf capped {:env (:env ps) :lctx lctx :t e})]
               (when (and e2 (not= e2 e))
                 (step-entry-chain hn e2)))))
       (= "CljM.items" hn)
-      (let [it2 (kwhnf capped (:env ps) lctx it)]
+      (let [it2 (kwhnf capped {:env (:env ps) :lctx lctx :t it})]
         (when (and it2 (not= it2 it) (clean-chain? (head-name it2))) it2)))))
 
 (defn- prove-forall-elem
   "Prove `∀ x : α, body[x]` for `gid`, using the closed proof cache when closed."
-  [{:keys [new-goal run prove] :as ops} ps gid α body]
+  [{:keys [new-goal run prove] :as ops} ps gid {:keys [α body]}]
   (let [ty (e/forall' "x" α body :default)]
     (if (closed? ty)
       (let [[ps pf] (prove-forall-closed ops ps ty)]
@@ -382,49 +429,87 @@
             ps (prove ps g)]
         [ps (e/mvar h)]))))
 
+(defn- prove-chain-struct
+  "Shared structural recursion over chain `it` for `prove-map-truthy` and `prove-isSome-memC`.
+   `spec` supplies `:arg`, `:it`, `:goal-ty`, `:elem-ty`, `:forall-body`, and `:lemmas`
+   (`{:vnil :vcons :appendC :bool-rec :encListC :lchain-map}`). Guards recursive subproofs
+   with `when-let` so a failed left branch returning `nil` never propagates into `new-goal`."
+  [{:keys [step! new-goal close prove] :as ops} ps gid
+   {:keys [arg it goal-ty elem-ty forall-body lemmas] :as spec}]
+  (step!)
+  (let [it (beta it)
+        hn (head-name it)
+        recur-it (fn [ps' gid' it']
+                   (prove-chain-struct ops ps' gid' (assoc spec :it it')))]
+    (case hn
+      "CljM.V.vnil"
+      (close ps gid (e/app (const (:vnil lemmas)) arg))
+
+      "CljM.V.vcons"
+      (let [[h t] (args it)
+            lctx (:lctx (goal ps gid))
+            ety (elem-ty h)
+            [ps hh] (new-goal ps gid ety)
+            [ps ht] (new-goal ps gid (goal-ty t))
+            ps (close ps gid (e/app* (const (:vcons lemmas)) arg h t (e/mvar hh) (e/mvar ht)))]
+        (when-let [ps (prove ps hh)]
+          (recur-it (cache-proved! ps hh lctx ety) ht t)))
+
+      "CljM.appendC"
+      (let [[a b] (args it)
+            [ps ha] (new-goal ps gid (goal-ty a))
+            [ps hb] (new-goal ps gid (goal-ty b))
+            ps (close ps gid (e/app* (const (:appendC lemmas)) arg a b (e/mvar ha) (e/mvar hb)))]
+        (when-let [ps (recur-it ps ha a)]
+          (recur-it ps hb b)))
+
+      "Bool.rec"
+      (let [[_ a b c] (args it)
+            [ps ha] (new-goal ps gid (goal-ty a))
+            [ps hb] (new-goal ps gid (goal-ty b))
+            ps (close ps gid (e/app* (const (:bool-rec lemmas)) arg a b c (e/mvar ha) (e/mvar hb)))]
+        (when-let [ps (recur-it ps ha a)]
+          (recur-it ps hb b)))
+
+      "CljM.encListC"
+      (let [[α e-fn xs] (args it)
+            [ps pf] (prove-forall-elem ops ps gid {:α α :body (forall-body e-fn)})]
+        (close ps gid (e/app* (const (:encListC lemmas)) α e-fn arg xs pf)))
+
+      "CljM.lchain"
+      (when-let [lem (:lchain-map lemmas)]
+        (let [[lst] (args it)]
+          (when (= "List.map" (head-name lst))
+            (let [[α _ e-fn xs] (args lst)]
+              ;; Never drop range/set/append element bounds: `total.clj`'s `CljM.allL` /
+              ;; `prove-all` handles `CljM.rangeL`, `List.set`, `HAppend.hAppend` precisely.
+              (when-not (#{"CljM.rangeL" "List.set" "HAppend.hAppend"} (head-name xs))
+                (let [[ps pf] (prove-forall-elem ops ps gid {:α α :body (forall-body e-fn)})]
+                  (close ps gid (e/app* (const lem) α e-fn arg xs pf))))))))
+
+      (when-let [it2 (unfold-chain-head ops ps gid it)]
+        (let [[ps id] (new-goal ps gid (goal-ty it2))]
+          (recur-it (close ps gid (e/mvar id)) id it2))))))
+
+(def ^:private map-truthy-lemmas
+  {:vnil "CljM.mapTruthy_vnil"
+   :vcons "CljM.mapTruthy_vcons"
+   :appendC "CljM.mapTruthy_appendC"
+   :bool-rec "CljM.mapTruthy_bool_rec"
+   :encListC "CljM.mapTruthy_encListC"
+   :lchain-map "CljM.mapTruthy_lchain_map"})
+
 (defn prove-map-truthy
   "Prove `gid : CljM.mapTruthy f it = true` by `it`'s structure (never splitting on `ord` or
    expanding `dedupBy`). Returns updated `ps` or nil."
-  [{:keys [step! new-goal close prove] :as ops} ps gid f it]
-  (step!)
-  (let [it (beta it)
-        hn (head-name it)]
-    (case hn
-      "CljM.V.vnil" (close ps gid (e/app (const "CljM.mapTruthy_vnil") f))
-      "CljM.V.vcons"
-      (let [[h t] (args it)
-            [ps hh] (new-goal ps gid (answer-goal (beta (e/app f h))))
-            [ps ht] (new-goal ps gid (map-truthy-ty f t))
-            ps (close ps gid (e/app* (const "CljM.mapTruthy_vcons") f h t (e/mvar hh) (e/mvar ht)))
-            ps (prove ps hh)]
-        (prove-map-truthy ops ps ht f t))
-      "CljM.appendC"
-      (let [[a b] (args it)
-            [ps ha] (new-goal ps gid (map-truthy-ty f a))
-            [ps hb] (new-goal ps gid (map-truthy-ty f b))
-            ps (close ps gid (e/app* (const "CljM.mapTruthy_appendC") f a b (e/mvar ha) (e/mvar hb)))
-            ps (prove-map-truthy ops ps ha f a)]
-        (prove-map-truthy ops ps hb f b))
-      "Bool.rec"
-      (let [[_ a b c] (args it)
-            [ps ha] (new-goal ps gid (map-truthy-ty f a))
-            [ps hb] (new-goal ps gid (map-truthy-ty f b))
-            ps (close ps gid (e/app* (const "CljM.mapTruthy_bool_rec") f a b c (e/mvar ha) (e/mvar hb)))
-            ps (prove-map-truthy ops ps ha f a)]
-        (prove-map-truthy ops ps hb f b))
-      "CljM.encListC"
-      (let [[α e-fn xs] (args it)
-            [ps pf] (prove-forall-elem ops ps gid α (answer-goal (e/app f (e/app e-fn (e/bvar 0)))))]
-        (close ps gid (e/app* (const "CljM.mapTruthy_encListC") α e-fn f xs pf)))
-      "CljM.lchain"
-      (let [[lst] (args it)]
-        (when (= "List.map" (head-name lst))
-          (let [[α _ e-fn xs] (args lst)
-                [ps pf] (prove-forall-elem ops ps gid α (answer-goal (e/app f (e/app e-fn (e/bvar 0)))))]
-            (close ps gid (e/app* (const "CljM.mapTruthy_lchain_map") α e-fn f xs pf)))))
-      (when-let [it2 (unfold-chain-head ops ps gid it)]
-        (let [[ps id] (new-goal ps gid (map-truthy-ty f it2))]
-          (prove-map-truthy ops (close ps gid (e/mvar id)) id f it2))))))
+  [ops ps gid {:keys [f it]}]
+  (prove-chain-struct ops ps gid
+                      {:arg f
+                       :it it
+                       :goal-ty #(map-truthy-ty f %)
+                       :elem-ty #(answer-goal (beta (e/app f %)))
+                       :forall-body #(answer-goal (e/app f (e/app % (e/bvar 0))))
+                       :lemmas map-truthy-lemmas}))
 
 (defn- elems-of
   "Return `it` when `CljM.elems v` reduces cleanly to `Option.some it`; else nil."
@@ -440,7 +525,7 @@
       ("CljM.V.vmap" "CljM.V.vumap") (e/app (const "CljM.entriesC") (first (args v)))
       "CljM.V.vnil" vnil
       (let [el (e/app (const "CljM.elems") v)
-            r (kwhnf capped (:env ps) lctx el)]
+            r (kwhnf capped {:env (:env ps) :lctx lctx :t el})]
         (when (and r (= "Option.some" (head-name r)))
           (last (args r)))))))
 
@@ -457,28 +542,39 @@
       (when (and (= "CljM.mapC" (head-name m)) (e/lam? k) (= V (e/lam-type k)) (= all-truthy-k (e/lam-body k)))
         (args m)))))
 
+(defn- prove-or-cached-map-truthy [ops ps {:keys [hm lctx f it]}]
+  (let [mty (map-truthy-ty f it)]
+    (if-let [pf (cached-goal-proof lctx mty)]
+      ((:close ops) ps hm pf)
+      (when-let [ps (prove-map-truthy ops ps hm {:f f :it it})]
+        (cache-proved! ps hm lctx mty)))))
+
 (defn by-every-truthy
   "Prove `CljM.every f v` or `Option.bind (CljM.mapC f it) (fun rs => some (vbool (allTruthy rs)))`
    in `:answer` mode via `CljM.ans_every_truthy` / `CljM.mapTruthy` + `prove-map-truthy`.
-   Returns updated `ps` or nil."
-  [{:keys [step! new-goal close] :as ops} ps gid {:keys [kind]} t]
+   Wrapped in `attempt` so any non-budget tactic failure falls back cleanly to `total.clj`'s
+   standard `CljM.every` / `CljM.allL` path. Returns updated `ps` or nil."
+  [{:keys [step! new-goal close attempt] :as ops} ps gid {:keys [kind t]}]
   (when (= :answer kind)
-    (cond
-      (= "CljM.every" (head-name t))
-      (let [[f v] (args t)]
-        (when-let [it (elems-of ops ps gid v)]
-          (step!)
-          (let [he (e/app* (const "Eq.refl" [one]) (option V) (e/app* (const "Option.some" [lvl/zero]) V it))
-                [ps hm] (new-goal ps gid (map-truthy-ty f it))
-                ps (close ps gid (e/app* (const "CljM.ans_every_truthy") f v it he (e/mvar hm)))]
-            (prove-map-truthy ops ps hm f it))))
+    (let [lctx (:lctx (goal ps gid))]
+      (cond
+        (= "CljM.every" (head-name t))
+        (let [[f v] (args t)]
+          (when-let [it (elems-of ops ps gid v)]
+            (attempt
+             #(do (step!)
+                  (let [he (e/app* (const "Eq.refl" [one]) (option V) (e/app* (const "Option.some" [lvl/zero]) V it))
+                        [ps hm] (new-goal ps gid (map-truthy-ty f it))
+                        ps (close ps gid (e/app* (const "CljM.ans_every_truthy") f v it he (e/mvar hm)))]
+                    (prove-or-cached-map-truthy ops ps {:hm hm :lctx lctx :f f :it it}))))))
 
-      :else
-      (when-let [[f it] (map-truthy-bind-match t)]
-        (step!)
-        (let [[ps hm] (new-goal ps gid (map-truthy-ty f it))
-              ps (close ps gid (e/mvar hm))]
-          (prove-map-truthy ops ps hm f it))))))
+        :else
+        (when-let [[f it] (map-truthy-bind-match t)]
+          (attempt
+           #(do (step!)
+                (let [[ps hm] (new-goal ps gid (map-truthy-ty f it))
+                      ps (close ps gid (e/mvar hm))]
+                  (prove-or-cached-map-truthy ops ps {:hm hm :lctx lctx :f f :it it})))))))))
 
 (defn step-chain-op
   "Step `CljM.mapC f it` or `CljM.everyC f it` lazily one element when `it` is `vnil` or `vcons`
@@ -582,42 +678,23 @@
 (defn- isSome-keq-ty [x y]
   (eqb (e/app* (const "Option.isSome" [lvl/zero]) bool-ty (e/app* (const "CljM.keq") x y)) btrue))
 
+(def ^:private isSome-memC-lemmas
+  {:vnil "CljM.isSome_memC_vnil"
+   :vcons "CljM.isSome_memC_vcons"
+   :appendC "CljM.isSome_memC_appendC"
+   :bool-rec "CljM.isSome_memC_bool_rec"
+   :encListC "CljM.isSome_memC_encListC"})
+
 (defn prove-isSome-memC
   "Prove `gid : Option.isSome (CljM.memC x it) = true` structurally over `it`."
-  [{:keys [step! new-goal close prove] :as ops} ps gid x it]
-  (step!)
-  (let [it (beta it)
-        hn (head-name it)]
-    (case hn
-      "CljM.V.vnil" (close ps gid (e/app (const "CljM.isSome_memC_vnil") x))
-      "CljM.V.vcons"
-      (let [[h t] (args it)
-            [ps hh] (new-goal ps gid (isSome-keq-ty x h))
-            [ps ht] (new-goal ps gid (isSome-memC-ty x t))
-            ps (close ps gid (e/app* (const "CljM.isSome_memC_vcons") x h t (e/mvar hh) (e/mvar ht)))
-            ps (prove ps hh)]
-        (prove-isSome-memC ops ps ht x t))
-      "CljM.appendC"
-      (let [[a b] (args it)
-            [ps ha] (new-goal ps gid (isSome-memC-ty x a))
-            [ps hb] (new-goal ps gid (isSome-memC-ty x b))
-            ps (close ps gid (e/app* (const "CljM.isSome_memC_appendC") x a b (e/mvar ha) (e/mvar hb)))
-            ps (prove-isSome-memC ops ps ha x a)]
-        (prove-isSome-memC ops ps hb x b))
-      "Bool.rec"
-      (let [[_ a b c] (args it)
-            [ps ha] (new-goal ps gid (isSome-memC-ty x a))
-            [ps hb] (new-goal ps gid (isSome-memC-ty x b))
-            ps (close ps gid (e/app* (const "CljM.isSome_memC_bool_rec") x a b c (e/mvar ha) (e/mvar hb)))
-            ps (prove-isSome-memC ops ps ha x a)]
-        (prove-isSome-memC ops ps hb x b))
-      "CljM.encListC"
-      (let [[α e-fn xs] (args it)
-            [ps pf] (prove-forall-elem ops ps gid α (isSome-keq-ty x (e/app e-fn (e/bvar 0))))]
-        (close ps gid (e/app* (const "CljM.isSome_memC_encListC") α e-fn x xs pf)))
-      (when-let [it2 (unfold-chain-head ops ps gid it)]
-        (let [[ps id] (new-goal ps gid (isSome-memC-ty x it2))]
-          (prove-isSome-memC ops (close ps gid (e/mvar id)) id x it2))))))
+  [ops ps gid {:keys [x it]}]
+  (prove-chain-struct ops ps gid
+                      {:arg x
+                       :it it
+                       :goal-ty #(isSome-memC-ty x %)
+                       :elem-ty #(isSome-keq-ty x %)
+                       :forall-body #(isSome-keq-ty x (e/app % (e/bvar 0)))
+                       :lemmas isSome-memC-lemmas}))
 
 (defn- as-vset
   "Unfold `s` if it is a `wenc_*` set encoder so `CljM.V.vset it` is exposed; return `it` or nil."
@@ -634,7 +711,7 @@
 (defn by-conj1-vset
   "Rewrite `CljM.conj1 s x` (at head or inside `Option.bind`) using `CljM.conj1_vset_some`
    when `s` is a `vset` and `CljM.memC x it` answers. Returns updated `ps` or nil."
-  [{:keys [new-goal by attempt] :as ops} ps gid {:keys [ty P mk]} t]
+  [{:keys [new-goal by attempt] :as ops} ps gid {:keys [ty P mk t]}]
   (let [bind? (= "Option.bind" (head-name t))
         [α β m g] (if bind? (args t) [nil nil t nil])
         m (beta m)]
@@ -642,8 +719,13 @@
       (let [[s x] (args m)]
         (when-let [it (as-vset ops ps gid s)]
           (attempt
-           #(let [[ps hm] (new-goal ps gid (isSome-memC-ty x it))
-                  ps (prove-isSome-memC ops ps hm x it)]
+           #(let [lctx (:lctx (goal ps gid))
+                  mty (isSome-memC-ty x it)
+                  [ps hm] (new-goal ps gid mty)
+                  ps (if-let [pf (cached-goal-proof lctx mty)]
+                       ((:close ops) ps hm pf)
+                       (when-let [ps (prove-isSome-memC ops ps hm {:x x :it it})]
+                         (cache-proved! ps hm lctx mty)))]
               (when ps
                 (let [vset-it (e/app (const "CljM.V.vset") it)
                       app-it (e/app* (const "CljM.appendC") it (e/app* (const "CljM.V.vcons") x vnil))
@@ -690,14 +772,6 @@
 (defn- replace-subterm [x target repl]
   (k/replace x (fn [y _] (not (e/has-fvar-flag y)))
              (fn [y _] (when (= y target) repl))))
-
-(defn- atom-type [lctx x]
-  (cond
-    (e/fvar? x) (let [d (get lctx (e/fvar-id x))]
-                  (when (and d (= :local (:tag d)) (nil? (:value d))) (:type d)))
-    (#{"Prod.fst" "Prod.snd"} (head-name x))
-    (let [[A B p] (args x)]
-      (when (and p (atom-type lctx p)) (if (= "Prod.fst" (head-name x)) A B)))))
 
 (defn- stuck-key-atoms
   "Find finite-type atoms (`<= 8` constructors) in the key/operand positions of a stuck op `m`."
@@ -761,7 +835,7 @@
         g (when-not no-split? (goal ps gid))
         lctx (:lctx g)
         [a ctors] (when g (first (stuck-key-atoms (:env ps) lctx m)))
-        aty (when (and a (seq ctors)) (atom-type lctx a))]
+        aty (when (and a (seq ctors)) (fin/atom-type lctx a))]
     (when (and aty (e/const? aty))
       (step!)
       (let [dep (dep-eq-hyps lctx a)
@@ -794,20 +868,20 @@
 (defn try-bind-step
   "Deep-model preprocessing for `prove-bind`: guard/and/or/every?/lazy-unfold/whnf/conj1/
    keyed-eq/finite-key dispatch. Returns updated `ps` or nil to fall through to standard cases."
-  [{:keys [reduce-to attempt simp-bind] :as ops} ps gid {:keys [β mk] :as v} t]
+  [{:keys [reduce-to attempt simp-bind] :as ops} ps gid {:keys [β mk t] :as v}]
   (let [[α _ m f] (args t)
         m (beta m)
         bind (e/get-app-fn t)
         mk-bind (fn [ty1 ty2 x g] (e/app* bind ty1 ty2 x g))]
-    (or (by-check-truthy ops ps gid v t)
-        (by-and-truthy ops ps gid v t)
-        (by-or-reduce ops ps gid v t)
-        (by-bind-and-true ops ps gid v t)
-        (by-every-truthy ops ps gid v t)
+    (or (by-check-truthy ops ps gid v)
+        (by-and-truthy ops ps gid v)
+        (by-or-reduce ops ps gid v)
+        (by-bind-and-true ops ps gid v)
+        (by-every-truthy ops ps gid v)
         (when-let [m2 (unfold-model-head ps gid m)] (reduce-to ps gid (mk (mk-bind α β m2 f))))
         (when-let [m2 (whnf-op ops ps gid m)] (reduce-to ps gid (mk (mk-bind α β m2 f))))
         (when-let [m2 (step-chain-op ops ps gid m)] (reduce-to ps gid (mk (mk-bind α β m2 f))))
-        (by-conj1-vset ops ps gid v t)
+        (by-conj1-vset ops ps gid v)
         (when (keyed-eq-op? m) (attempt #(simp-bind ps gid v t)))
         (when (finite-key-lookup? (:env ps) (:lctx (goal ps gid)) m)
           (by-case-finite-atom ops ps gid t)))))
@@ -815,11 +889,12 @@
 (defn try-answer-step
   "Deep-model preprocessing for `prove-answer`: lazy unfold, whnf-op, chain stepping,
    every?, conj1-vset, and memC. Returns updated `ps` or nil."
-  [{:keys [reduce-to] :as ops} ps gid {:keys [kind mk] :as v} t hn]
-  (or (when-let [t2 (unfold-model-head ps gid t)] (reduce-to ps gid (mk t2)))
-      (when-let [t2 (whnf-op ops ps gid t)] (reduce-to ps gid (mk t2)))
-      (when-let [t2 (step-chain-op ops ps gid t)] (reduce-to ps gid (mk t2)))
-      (by-every-truthy ops ps gid v t)
-      (by-conj1-vset ops ps gid v t)
-      (when (and (= :some kind) (= "CljM.memC" hn))
-        (prove-isSome-memC ops ps gid (first (args t)) (second (args t))))))
+  [{:keys [reduce-to] :as ops} ps gid {:keys [kind mk t hn] :as v}]
+  (let [hn (or hn (head-name t))]
+    (or (when-let [t2 (unfold-model-head ps gid t)] (reduce-to ps gid (mk t2)))
+        (when-let [t2 (whnf-op ops ps gid t)] (reduce-to ps gid (mk t2)))
+        (when-let [t2 (step-chain-op ops ps gid t)] (reduce-to ps gid (mk t2)))
+        (by-every-truthy ops ps gid v)
+        (by-conj1-vset ops ps gid v)
+        (when (and (= :some kind) (= "CljM.memC" hn))
+          (prove-isSome-memC ops ps gid {:x (first (args t)) :it (second (args t))})))))

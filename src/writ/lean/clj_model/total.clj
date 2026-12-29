@@ -1105,7 +1105,7 @@
         bind (e/get-app-fn t)
         mk-bind (fn [ty1 ty2 x g] (e/app* bind ty1 ty2 x g))]
     (or
-     (deep/try-bind-step (deep-ops) ps gid v t)
+     (deep/try-bind-step (deep-ops) ps gid (assoc v :t t))
      (when (deep/allow-finite-bind? m) (finite-bind ps gid v α m f))
      (case (head-name m)
       "Option.some" (reduce-to ps gid (mk (beta (e/app f (last (args m))))))
@@ -1176,7 +1176,7 @@
                          (prove-prop (close ps gid (e/app* (const "CljM.decide_true_of") p inst (e/mvar id))) id))
     "List.all" (prove-all ps gid)
     "List.any" (prove-any ps gid)
-    "CljM.mapTruthy" (deep/prove-map-truthy (deep-ops) ps gid (first (args t)) (second (args t)))
+    "CljM.mapTruthy" (deep/prove-map-truthy (deep-ops) ps gid {:f (first (args t)) :it (second (args t))})
     nil))
 
 (defn- prove-bool
@@ -1341,7 +1341,7 @@
   "gid, `P t = true` for an optional answer t (`isSome t`, or the truthiness of its value)."
   [ps gid {:keys [kind] :as v} t hn]
   (or
-   (deep/try-answer-step (deep-ops) ps gid v t hn)
+   (deep/try-answer-step (deep-ops) ps gid (assoc v :t t :hn hn))
    (case hn
      "Option.some" (if (= :some kind)
                      (close ps gid (refl btrue))
@@ -1356,8 +1356,9 @@
 (defn- prove-goal
   [ps gid]
   (let [{:keys [type lctx]} (goal ps gid)]
-    ;; closed by evaluation (writ.lean.clj-model.finite), else by its head
-    (or (when-let [pf (fin/goal-proof (:env ps) lctx type)] (close ps gid pf))
+    ;; cached coarse subgoal proof, else closed by evaluation (writ.lean.clj-model.finite), else by head
+    (or (when-let [pf (deep/cached-goal-proof lctx type)] (close ps gid pf))
+        (when-let [pf (fin/goal-proof (:env ps) lctx type)] (close ps gid pf))
         (deep/closed-bool-proof (deep-ops) ps gid type)
         (let [{:keys [kind t] :as v} (or (view type) (fail! "not a goal `P t = true`"))
               t (beta t)
@@ -1404,7 +1405,7 @@
     (when-not gid (fail! "no goals"))
     (install!)
     (let [ps (binding [*fuel* (atom max-steps) *no-split* false *simp-cache* (atom {}) *failed* (atom #{})
-                       fin/*proofs* (atom {}) deep/*closed-proofs* (atom {})] (prove ps gid))]
+                       fin/*proofs* (atom {}) deep/*closed-proofs* (atom {}) deep/*proved* (atom {})] (prove ps gid))]
       (assoc ps :goals (vec more)))))
 
 (a/register-tactic! 'clj_model_total total-tactic)

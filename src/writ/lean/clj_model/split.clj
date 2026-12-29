@@ -1029,20 +1029,14 @@
                 body (prove-flat st (nth args 1) (keep (fn [[id _ ty]] (when (= "Prod" (head-name ty)) (e/fvar id))) params))]
             (reduce (fn [acc [id n ty]] (abstract-lam n ty acc id)) body (rseq params))))))))
 
-(defn- has-open-rest-type? [pairs]
-  (some #(some #{'CljM.V} (tree-seq coll? seq (second %))) pairs))
-
 (defn check-split-conforms!
   "Admit `f.conforms` with a `proof` the kernel checks; mark f :proved. Throws when no proof is
-   found or the kernel rejects it."
-  [f]
-  (let [{:keys [pairs statement] :as i} (b/info f)]
-    (when (and (not (has-open-rest-type? pairs))
-               (> (proof/max-model-depth (proof/model-unfold f)) 250))
-      (fail! "deep model"))
-    (let [goal (:type-ansatz (a/elab-signature (a/env) pairs statement))
-          p (proof (a/env) goal {:deadline config/*deadline*})]
-      (swap! state/lean-env env/check-constant (env/mk-thm (name/from-string (str f ".conforms")) [] goal p))
-      (reset! (:status i) :proved)
-      :proved)))
+   found or the kernel rejects it. Optional `opts` map forwards `:steps` / `:deadline` to `proof`."
+  [f & [opts]]
+  (let [{:keys [pairs statement] :as i} (b/info f)
+        goal (:type-ansatz (a/elab-signature (a/env) pairs statement))
+        p (proof (a/env) goal (merge {:deadline config/*deadline*} opts))]
+    (swap! state/lean-env env/check-constant (env/mk-thm (name/from-string (str f ".conforms")) [] goal p))
+    (reset! (:status i) :proved)
+    :proved))
 

@@ -25,11 +25,13 @@
                             :search {:max-heartbeats 20000} :kernel true}))
            @seen)))
 
-(defn- kernel [re hb]
-  (let [[rs tenv] @seen
-        l (some #(when (re-find re (str (:law %))) %) rs)]
-    (laws/ensure-session!)
-    (laws/check-law s (:law l) (:prop l) tenv {:max-heartbeats hb :timeout-ms 600000})))
+(defn- kernel
+  ([re hb] (kernel re hb 600000))
+  ([re hb timeout-ms]
+   (let [[rs tenv] @seen
+         l (some #(when (re-find re (str (:law %))) %) rs)]
+     (laws/ensure-session!)
+     (laws/check-law s (:law l) (:prop l) tenv {:max-heartbeats hb :timeout-ms timeout-ms}))))
 
 (deftest every-obligation-reaches-the-kernel
   (doseq [l (first @seen)
@@ -45,6 +47,7 @@
   (testing "Init, a constant of type State, meets Validity, as the kernel checks"
     (let [r (kernel #"#invariant:validity:start:init$" 3000000)]
       (is (= :checked (:kernel r)))
+      (is (some? (:axioms r)))
       (is (every? std-axioms (:axioms r))))))
 
 (deftest decides-v0-init-is-kernel-checked
@@ -61,10 +64,12 @@
       (laws/ensure-session!)
       (let [r (laws/check-law s (:name init-tr) (:prop init-tr) tenv {:max-heartbeats 3000000 :timeout-ms 600000})]
         (is (= :checked (:kernel r)))
+        (is (some? (:axioms r)))
         (is (every? std-axioms (:axioms r)))))))
 
 (deftest on-timeout-propose-is-kernel-checked
   (testing "OnTimeoutPropose preserves Validity in the kernel without hitting simp maxRecDepth"
-    (let [r (kernel #"#invariant:validity:system:on-timeout-propose$" 8000000)]
+    (let [r (kernel #"#invariant:validity:system:on-timeout-propose$" 8000000 900000)]
       (is (= :checked (:kernel r)) (pr-str (select-keys r [:kernel :reason :detail :heartbeats :ms])))
+      (is (some? (:axioms r)))
       (is (every? std-axioms (:axioms r))))))

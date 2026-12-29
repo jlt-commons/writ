@@ -606,22 +606,65 @@
                 acc))
             0 unfold)))
 
+(def lazy-total-depth
+  "Model AST depth above which `clj_model_total` is tried lazily before monolithic `simp`.
+   Set to 200 so medium models (like msgset at depth 104–109, well below simp's maxRecDepth 512)
+   keep their faster `simp` -> `clj_model_total` path while deeper models try lazy walking first."
+  200)
+
+(def deep-model-depth
+  "Model AST depth above which monolithic `simp` risks exceeding `maxRecDepth = 512`, so
+   `clj_model_total` is preferred first over monolithic `simp` and `split`."
+  250)
+
+(defn open-record-pairs?
+  "Does any parameter in `pairs` carry an open record's rest (`CljM.V`)?"
+  [pairs]
+  (boolean (some #(some #{'CljM.V} (tree-seq coll? seq (second %))) pairs)))
+
+(defn dispatch-policy
+  "Centralized proof-strategy dispatch policy for a model with `pairs`, `unfold`, and `rec?`.
+   Returns `{:depth :rec? :open-record? :try-total-first? :skip-monolithic-simp?
+   :prefer-script-over-split?}`:
+   - recursive models (`rec?`) keep their recursive-script path (non-recursive depth checks off);
+   - non-recursive models with depth > `lazy-total-depth` (100) try `clj_model_total` before `simp`;
+   - non-recursive models with depth > `deep-model-depth` (250) avoid monolithic `simp` and,
+     when not carrying an open-record rest, prefer the script (`clj_model_total`) first while
+     allowing bounded `split` fallback."
+  [pairs unfold rec?]
+  (let [depth (if rec? 0 (max-model-depth unfold))
+        open-rec? (open-record-pairs? pairs)
+        deep? (and (not rec?) (> depth deep-model-depth))]
+    {:depth depth
+     :rec? (boolean rec?)
+     :open-record? open-rec?
+     :try-total-first? (and (not rec?) (> depth lazy-total-depth))
+     :skip-monolithic-simp? deep?
+     :prefer-script-over-split? (and deep? (not open-rec?))}))
+
 (defn compute-script
   "Case-split `pairs`' `case-split-types` parameters, simp with `unfold` and `clj_model`, lift
    what is left over a list to its elements (`lift-tactics`), then repeatedly split the `if`s
    and simp each branch with its conditions (simp_all, which also turns them into the
-   comparisons omega reads; a branch can expose a further `if`), omega. For deep non-recursive
-   models (AST depth > 100), tries `clj_model_total` lazily before monolithic `simp` (and skips
-   monolithic `simp` past depth 250 where simp's 2-per-level descent exceeds `maxRecDepth = 512`).
+   comparisons omega reads; a branch can expose a further `if`), omega. Dispatch over model
+   depth and recursion is governed by `dispatch-policy`: deep non-recursive models try
+   `clj_model_total` lazily first while retaining `Option`/`Prod`/`Value`/`CljM.W*` parameter
+   splits when goals remain, avoiding monolithic `simp` past `deep-model-depth`.
    `rec?`: see `parameter-split`."
   ([pairs unfold] (compute-script pairs unfold false))
   ([pairs unfold rec?]
    (let [s (symbol simp-set)
-         depth (if rec? 0 (max-model-depth unfold))]
-     (if (> depth 250)
-       ['(clj_model_total)]
-       (vec (concat (when (> depth 100) ['(all_goals (try (clj_model_total)))])
-                    (keep (fn [[p t]] (parameter-split p t rec?)) pairs)
+         {:keys [try-total-first? skip-monolithic-simp?]} (dispatch-policy pairs unfold rec?)
+         param-splits (vec (keep (fn [[p t]] (parameter-split p t rec?)) pairs))
+         guarded-splits (mapv #(list 'all_goals %) param-splits)]
+     (if skip-monolithic-simp?
+       (if (seq guarded-splits)
+         (vec (concat ['(all_goals (try (clj_model_total)))]
+                      guarded-splits
+                      ['(all_goals (clj_model_total))]))
+         ['(clj_model_total)])
+       (vec (concat (when try-total-first? ['(all_goals (try (clj_model_total)))])
+                    (if try-total-first? guarded-splits param-splits)
                     [(list 'all_goals (list 'simp (conj (vec unfold) s)))]
                     lift-tactics
                     ;; follow the model's term, deciding its conditions and splitting only where

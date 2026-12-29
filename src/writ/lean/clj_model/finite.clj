@@ -42,7 +42,7 @@
                  (every? #(not= :forall (e/tag (:type (env/lookup env %)))) (:ctors ci)))
         (vec (:ctors ci))))))
 
-(defn- atom-type
+(defn atom-type
   "The type of x when it is an atom candidate: a local without a value, or a component
    (`Prod.fst`/`Prod.snd`) of one; else nil."
   [lctx x]
@@ -53,7 +53,14 @@
     (let [[A B p] (args x)]
       (when (and p (atom-type lctx p)) (if (= "Prod.fst" (head-name x)) A B)))))
 
-(defn- cases-count [as] (reduce * (map (comp count second) as)))
+(defn- cases-count
+  "Product of constructor counts across `as`, short-circuiting once it exceeds `max-cases`
+   so large atom sets (e.g. 63+ independent Booleans) never overflow 64-bit integers."
+  [as]
+  (reduce (fn [acc [_ ctors]]
+            (let [n (* acc (count ctors))]
+              (if (> n max-cases) (reduced n) n)))
+          1 as))
 
 (defn atoms
   "[[atom ctors] …], the atoms of x in order: its subterms of a finite type (`ctors-of`) that

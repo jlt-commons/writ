@@ -12,11 +12,14 @@
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.finite :as fin]
             [writ.lean.clj-model.proof :as proof]
+            [writ.lean.clj-model.split :as split]
             [writ.lean.clj-model.total :as total]
+            [writ.lean.clj-model.total-deep :as deep]
             [writ.lean.clj-model.total-terms :as tt]
             [writ.lean.expr :as e]
             [writ.lean.level :as wlvl]
             [writ.lean.name :as wname]
+            [writ.lean.tactic.proof :as tp]
             [writ.lean.clj-model-support :as s :refer [lookup]]))
 
 (def ^:private this-ns 'writ.lean.clj-model-total-test)
@@ -379,26 +382,186 @@
           (is (env/verifies? env T v)))
         (is (nil? (fin/goal-proof env base gty)) "without the And fact there is no proof")))))
 
+(deftest finite-combined-facts-do-not-overflow-long
+  ;; 63+ independent Bool atoms have 2^63+ combinations; cases-count must short-circuit past
+  ;; max-cases (64) and return nil cleanly without 64-bit integer overflow.
+  (proof/install-library!)
+  (let [env (a/env)
+        n 65
+        var-ids (mapv #(+ 920000 %) (range n))
+        fact-ids (mapv #(+ 921000 %) (range n))
+        fvs (mapv e/fvar var-ids)
+        lctx (into {}
+                   (concat (map (fn [id] [id {:tag :local :id id :type tt/bool-ty}]) var-ids)
+                           (map (fn [fid fv] [fid {:tag :local :id fid :type (tt/eqb fv tt/btrue)}])
+                                fact-ids fvs)))
+        big-and (reduce (fn [acc fv] (e/app* (tt/const "Bool.and") acc fv)) (first fvs) (rest fvs))
+        goal-ty (tt/eqb tt/bfalse tt/btrue)]
+    (is (nil? (fin/atoms env lctx big-and)))
+    (is (nil? (fin/refute-proof env lctx goal-ty)))
+    (is (nil? (fin/goal-proof env lctx (tt/eqb big-and tt/btrue))))))
+
+(deftest structural-chain-subproof-nil-does-not-propagate
+  ;; When the left branch of CljM.appendC or Bool.rec is an unsupported chain, the structural
+  ;; walker must return nil cleanly without passing nil into the right branch's new-goal/close.
+  (proof/install-library!)
+  (let [env (a/env)
+        unk-id 930001
+        cond-id 930002
+        unk (e/fvar unk-id)
+        cond-v (e/fvar cond-id)
+        lctx {unk-id {:tag :local :id unk-id :type tt/V}
+              cond-id {:tag :local :id cond-id :type tt/bool-ty}}
+        f-fn (e/lam "v" tt/V (e/app* (tt/const "Option.some" [wlvl/zero]) tt/V (e/app (tt/const "CljM.V.vbool") tt/btrue)) :default)
+        x-val tt/vnil
+        app-chain (e/app* (tt/const "CljM.appendC") unk tt/vnil)
+        rec-chain (e/app* (tt/const "Bool.rec" [tt/one]) (e/lam "_" tt/bool-ty tt/V :default) unk tt/vnil cond-v)
+        ops {:step! (fn [] nil)
+             :new-goal (fn [ps gid ty] (tp/fresh-mvar ps ty (:lctx (tp/current-goal (assoc ps :goals [gid])))))
+             :close (fn [ps gid term] (tp/assign-mvar ps gid {:kind :exact :term term}))
+             :prove (fn [ps _] ps)
+             :capped (fn [_ f] (f))}]
+    (doseq [[label chain] [[:appendC app-chain] [:bool-rec rec-chain]]]
+      (testing (str "prove-map-truthy on " label " with unsupported left branch")
+        (let [ty (tt/eqb (e/app* (tt/const "CljM.mapTruthy") f-fn chain) tt/btrue)
+              [ps0 _] (tp/start-proof env ty)
+              [ps gid] (tp/fresh-mvar ps0 ty lctx)]
+          (is (nil? (deep/prove-map-truthy ops ps gid {:f f-fn :it chain})))))
+      (testing (str "prove-isSome-memC on " label " with unsupported left branch")
+        (let [ty (tt/eqb (e/app* (tt/const "Option.isSome" [wlvl/zero]) tt/bool-ty (e/app* (tt/const "CljM.memC") x-val chain)) tt/btrue)
+              [ps0 _] (tp/start-proof env ty)
+              [ps gid] (tp/fresh-mvar ps0 ty lctx)]
+          (is (nil? (deep/prove-isSome-memC ops ps gid {:x x-val :it chain}))))))))
+
+(defn- assert-tactic-refusal!
+  "Assert that `(thunk)` fails with an expected tactic refusal (not budget, recursion-depth,
+   out-of-steps, or implementation error)."
+  [thunk]
+  (let [caught (try (thunk) nil
+                    (catch Throwable t t))]
+    (is (instance? clojure.lang.ExceptionInfo caught) (str "expected ExceptionInfo, got " (pr-str caught)))
+    (when caught
+      (let [chain (take-while some? (iterate ex-cause caught))
+            msgs (apply str (interpose "; " (map ex-message chain)))]
+        (is (not-any? config/budget-error? chain) (str "unexpected budget error: " msgs))
+        (is (not-any? #(::total/out-of-steps (ex-data %)) chain) (str "unexpected out-of-steps: " msgs))
+        (is (not (re-find #"maxRecDepth|StackOverflow|NullPointer|ArithmeticException" msgs))
+            (str "unexpected implementation/recursion error: " msgs))
+        (is (or (some #(= :tactic-error (:kind (ex-data %))) chain)
+                (re-find #"Tactic error|not proved|unsolved|failed" msgs))
+            (str "expected tactic refusal, got: " msgs))))))
+
 (deftest deep-conjunction-proves-without-hitting-simp-max-rec-depth
-  ;; issue #224: a model whose AST depth exceeds 250 (such as a wide closed-record shape test)
-  ;; skips upfront monolithic `simp` (which overflows maxRecDepth = 512) and walks lazily in
-  ;; `clj_model_total`; a false twin of the same depth is refused cleanly.
+  ;; issue #224: a model whose AST depth exceeds 250 and whose Int parameter keeps it outside
+  ;; fin/goal-proof's finite enumeration limit exercises `total_deep`'s structural rules directly;
+  ;; a false twin of the same depth is refused cleanly without installing any theorem.
   (let [cs (vec (repeat 90 '(or x (not x))))
-        good-src (list 'fn '[x y]
-                       (list 'if (apply list 'and '(= 2 (count {:a x :b y})) '(every? boolean? (conj #{x} y)) cs)
-                             true '(nth [] 0)))
-        bad-src (list 'fn '[x y]
-                      (list 'if (apply list 'and '(= 2 (count {:a x :b y})) '(every? boolean? (conj #{x} y)) (conj cs 'x))
-                            true '(nth [] 0)))]
-    (b/define-modelled! 't-deep-and '[x :- Bool, y :- Bool] 'Bool good-src this-ns)
-    (b/define-modelled! 't-deep-and-false '[x :- Bool, y :- Bool] 'Bool bad-src this-ns)
+        good-src (list 'fn '[n x y]
+                       (list 'if (apply list 'and '(or (< n 0) (>= n 0))
+                                        '(= 2 (count {:a x :b y}))
+                                        '(every? (fn [v] (or (boolean? v) (integer? v))) (conj #{x} n))
+                                        cs)
+                             true '(throw (ex-info "fail" {}))))
+        bad-src (list 'fn '[n x y]
+                      (list 'if (apply list 'and '(or (< n 0) (>= n 0))
+                                       '(= 2 (count {:a x :b y}))
+                                       '(every? (fn [v] (or (boolean? v) (integer? v))) (conj #{x} n))
+                                       (conj cs 'x))
+                            true '(throw (ex-info "fail" {}))))
+        bind-hits (atom 0)
+        cached-keys (atom nil)
+        orig-bind deep/try-bind-step
+        orig-proved deep/cached-goal-proof]
+    (b/define-modelled! 't-deep-and '[n :- Int, x :- Bool, y :- Bool] 'Bool good-src this-ns)
+    (b/define-modelled! 't-deep-and-false '[n :- Int, x :- Bool, y :- Bool] 'Bool bad-src this-ns)
     (is (> (proof/max-model-depth (proof/model-unfold 't-deep-and)) 250))
     (is (= '[(clj_model_total)] (b/conformance-script 't-deep-and)))
-    (testing "true deep model kernel-checks with standard axioms only"
-      (is (= :proved (prove! 't-deep-and [])))
+    (testing "true deep model exercises structural walker rules and kernel-checks with standard axioms"
+      (with-redefs [deep/try-bind-step (fn [ops ps gid v]
+                                         (let [r (orig-bind ops ps gid v)]
+                                           (when r (swap! bind-hits inc))
+                                           r))
+                    deep/cached-goal-proof (fn [lctx ty]
+                                             (when deep/*proved*
+                                               (reset! cached-keys (keys @deep/*proved*)))
+                                             (orig-proved lctx ty))]
+        (is (= :proved (prove! 't-deep-and []))))
+      (is (pos? @bind-hits) "expected total_deep/try-bind-step to execute")
+      (is (some #(re-find #"CljM\.mapTruthy" (e/->string %)) @cached-keys)
+          "expected by-every-truthy / prove-map-truthy to execute")
+      (is (some #(re-find #"CljM\.memC" (e/->string %)) @cached-keys)
+          "expected by-conj1-vset / prove-isSome-memC to execute")
       (is (rechecked? "t-deep-and.conforms"))
       (is (every? #{"propext" "Quot.sound" "Classical.choice"}
                   (a/collect-axioms "t-deep-and.conforms"))))
-    (testing "false deep twin of the same depth is refused"
-      (is (thrown? Exception (prove! 't-deep-and-false [])))
-      (is (= :tested (b/status 't-deep-and-false))))))
+    (testing "false deep twin of the same depth is refused cleanly without installing theorem"
+      (assert-tactic-refusal! #(prove! 't-deep-and-false []))
+      (is (= :tested (b/status 't-deep-and-false)))
+      (is (nil? (lookup "t-deep-and-false.conforms")))
+      (is (nil? (lookup "t-deep-and-false.spec"))))))
+
+(deftest deep-dispatch-preserves-option-prod-splits-recursion-and-direct-split
+  (let [cs (vec (repeat 90 '(or x (not x))))]
+    (testing "deep non-recursive model with Option parameter retains guarded Option split"
+      (let [src (list 'fn '[o x]
+                      (list 'if (apply list 'and '(or (nil? o) (integer? o)) cs)
+                            true '(throw (ex-info "fail" {}))))]
+        (b/define-modelled! 't-deep-opt '[o :- (Option Int), x :- Bool] 'Bool src this-ns)
+        (let [unfold (proof/model-unfold 't-deep-opt)
+              pairs (mapv (fn [[p t]] [p t]) (:pairs (b/info 't-deep-opt)))
+              pol (proof/dispatch-policy pairs unfold false)
+              script (b/conformance-script 't-deep-opt)]
+          (is (> (:depth pol) proof/deep-model-depth))
+          (is (:skip-monolithic-simp? pol))
+          (is (:prefer-script-over-split? pol))
+          (is (= '[(all_goals (try (clj_model_total)))
+                   (all_goals (cases o))
+                   (all_goals (clj_model_total))]
+                 script))
+          (is (= :proved (prove! 't-deep-opt [])))
+          (is (rechecked? "t-deep-opt.conforms")))))
+
+    (testing "deep non-recursive model with Prod parameter retains guarded Prod split"
+      (let [pair-codec (b/value-codec [:tuple [:scalar 'Int "CljM.encInt"] [:scalar 'Int "CljM.encInt"]])
+            src (list 'fn '[p x]
+                      (list 'if (apply list 'and '(and (vector? p) (= 2 (count p))) cs)
+                            true '(throw (ex-info "fail" {}))))]
+        (b/define-modelled! 't-deep-prod (vector 'p :- (:ty pair-codec) 'x :- 'Bool) 'Bool src this-ns
+                            {:codecs [pair-codec (b/codec 'Bool)]})
+        (let [unfold (proof/model-unfold 't-deep-prod)
+              pairs (mapv (fn [[p t]] [p t]) (:pairs (b/info 't-deep-prod)))
+              pol (proof/dispatch-policy pairs unfold false)
+              script (b/conformance-script 't-deep-prod)]
+          (is (> (:depth pol) proof/deep-model-depth))
+          (is (= '[(all_goals (try (clj_model_total)))
+                   (all_goals (cases p))
+                   (all_goals (clj_model_total))]
+                 script))
+          (is (= :proved (prove! 't-deep-prod [])))
+          (is (rechecked? "t-deep-prod.conforms")))))
+
+    (testing "deep recursive model preserves recursive eligibility and recursive script"
+      (let [src (list 'fn '[xs x]
+                      (list 'loop '[ys xs]
+                            (list 'if '(empty? ys)
+                                  (apply list 'and cs)
+                                  '(recur (rest ys)))))]
+        (b/define-modelled! 't-deep-rec '[xs :- (List Bool), x :- Bool] 'Bool src this-ns)
+        (let [unfold (proof/model-unfold 't-deep-rec)
+              pairs (mapv (fn [[p t]] [p t]) (:pairs (b/info 't-deep-rec)))
+              pol (proof/dispatch-policy pairs unfold true)
+              rec-compute (proof/compute-script pairs unfold true)]
+          (is (proof/recursive-model? 't-deep-rec))
+          (is (> (proof/max-model-depth unfold) proof/deep-model-depth))
+          (is (zero? (:depth pol)))
+          (is (not (:skip-monolithic-simp? pol)))
+          (is (not (:prefer-script-over-split? pol)))
+          (is (not= '[(clj_model_total)] rec-compute))
+          (is (some #(= '(cases xs) %) rec-compute)))))
+
+    (testing "check-split-conforms! remains independently usable on deep models"
+      (let [src (list 'fn '[x] (apply list 'and cs))]
+        (b/define-modelled! 't-deep-direct-split '[x :- Bool] 'Bool src this-ns)
+        (is (> (proof/max-model-depth (proof/model-unfold 't-deep-direct-split)) proof/deep-model-depth))
+        (is (= :proved (split/check-split-conforms! 't-deep-direct-split)))
+        (is (rechecked? "t-deep-direct-split.conforms"))))))
