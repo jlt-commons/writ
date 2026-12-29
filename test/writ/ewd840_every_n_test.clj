@@ -80,7 +80,11 @@
 (defn- kernel [law prop]
   (laws/ensure-session!)
   (let [tenv (fit/type-env-of (get @spec/registry s) s)]
-    (laws/check-law s law prop tenv {})))
+    ;; Raise the wall-clock safety stop from 600s to 1200s (leaving :max-heartbeats at the
+    ;; default 10M budget) so slow CI runners (EPYC 7763, 4 concurrent tasks) reach the
+    ;; deterministic heartbeat budget without tripping the machine-dependent wall-clock stop
+    ;; (matching behaviour_env_test.clj).
+    (laws/check-law s law prop tenv {:timeout-ms 1200000})))
 
 (defn- assert-refused!
   "Assert that the kernel refuses `law` with an unsolved-goal proof failure (and not a
