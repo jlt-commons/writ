@@ -604,10 +604,10 @@
                         {fi :from-g ti :to-e} (get vlong-probes i)
                         {fj :from-g tj :to-e} (get vlong-probes j)
                         sum? (some? (prove-prop ps g (rgen/int-eq (rgen/int-add ti tj) (rgen/int-add fi fj))))
-                        diff? (and (not sum?)
-                                   (some? (prove-prop ps g (rgen/int-eq (rgen/int-sub tj ti) (rgen/int-sub fj fi)))))]
-                  :when (or sum? diff?)]
-              [[i j] (if sum? :sum :diff)])))))
+                        diff? (some? (prove-prop ps g (rgen/int-eq (rgen/int-sub tj ti) (rgen/int-sub fj fi))))
+                        rels (cond-> #{} sum? (conj :sum) diff? (conj :diff))]
+                  :when (seq rels)]
+              [[i j] rels])))))
 
 (defn- probe-step-call
   "Lightweight probes on a `::no-template` recursive call `call` from template `tm` in goal `g`."
@@ -747,12 +747,12 @@
     [new-tms added]))
 
 (defn- prove-steps
-  "The steps of every template under measure `mu` (in `cfg`: {:grp :mu :cname :unfold :plan}),
+  "The steps of every template under measure `mu` (in `cfg`: {:grp :mu :cname :unfold :plan :exact?}),
    discovering templates: {:env :steps :templates} on success, else {:failed …} /
    {:measure … :split-keys …} / {:diverged …} / {:templates :calls}."
-  [{:keys [grp mu cname unfold plan]} templates split-keys]
+  [{:keys [grp mu cname unfold plan exact?]} templates split-keys]
   (let [base-env @state/lean-env
-        probe? (nil? plan)]
+        probe? (and (nil? plan) (not exact?))]
     (loop [templates (vec templates) split-keys split-keys round 0 round0-new nil all-entries []]
       (let [round-st {:env base-env :grp grp :mu mu :templates templates :unfold unfold :probe? probe?}
             res (run-round round-st cname templates split-keys)]
@@ -839,14 +839,32 @@
         plans (rgen/candidate-plans #(ctx-nonneg? env (:ctx grp) %) (:ctx grp) init-templates res)]
     (some #(prove-with-plan grp mus cname unfold %) plans)))
 
+(defn- prove-exact-fallback
+  "When divergence detection cut exact template discovery short and all generalised plans
+   failed, resume exact template discovery without divergence cutoffs so finite scalar
+   transitions (e.g. `0 → 1 → 1`) still close."
+  [grp mus res cname unfold]
+  (when (:diverged res)
+    (let [[_ added] (next-round-templates (:templates res) (:entries res) nil)]
+      (when (seq added)
+        (loop [mus mus
+               tms (into (vec (:templates res)) added)
+               split-keys (or (:split-keys res) #{})]
+          (when-let [mu (first mus)]
+            (let [r (prove-steps {:grp grp :mu mu :cname cname :unfold unfold :exact? true} tms split-keys)]
+              (cond
+                (:env r) (assoc r :mu mu)
+                (seq (:measure r)) (recur (rest mus) (:templates r) (:split-keys r))
+                :else nil))))))))
+
 (defn prove-group!
   "Prove `cname : ∀ fuel t x…, I x… → μ t x… < fuel → Q (CljM.fix<k> F fuel t x…)` for the
    group `grp` ({:k :F :q-body :r-id :tag}) starting from `templates`, adding templates for at
    most `max-rounds` rounds, with the first of `measures` whose decrease every step shows.
    When templates diverge on a scalar accumulator or a fixed counter/list + accumulator needs
-   an inductive invariant, tries generalised guarded templates. Adds the theorem and its steps
-   to the session env and returns {:name :templates :measure}; throws with the goals no step
-   closes."
+   an inductive invariant, tries generalised guarded templates and falls back to exact
+   template discovery if generalised plans fail. Adds the theorem and its steps to the
+   session env and returns {:name :templates :measure}; throws with the goals no step closes."
   [grp templates cname unfold]
   (let [k (:k grp)
         induct (ensure-induct! k)
@@ -863,7 +881,8 @@
             (recur (rest mus) (:templates res) (:split-keys res) res)
 
             :else
-            (if-let [g (try-generalized-plans grp init-templates mus res cname unfold)]
+            (if-let [g (or (try-generalized-plans grp init-templates mus res cname unfold)
+                           (prove-exact-fallback grp mus res cname unfold))]
               (commit-group! grp induct (:mu g) (:templates g) (:steps g) (:env g) cname)
               (if (:failed res)
                 (throw (ex-info (str "clj-model: a recursive call is not closed by the template invariant:\n"

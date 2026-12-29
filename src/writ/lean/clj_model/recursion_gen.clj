@@ -7,7 +7,8 @@
    needs a linear conservation invariant (`(= (cnt-to xs 0) (count xs))`,
    `(= (down-acc n 0) n)`), this namespace detects the diverging positions from the step
    probes and synthesises ordered candidate generalisation plans with guarded templates."
-  (:require [writ.lean.expr :as e]
+  (:require [clojure.set :as set]
+            [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
             [writ.lean.name :as name]))
 
@@ -358,9 +359,36 @@
         full (plans-for 0)]
     (vec (concat tight full shifted))))
 
+(defn- rels-set [v]
+  (cond (set? v) v
+        (keyword? v) #{v}
+        :else #{}))
+
+(defn consistent-pair-rels
+  "Aggregate pair relations across branch `entries` without branch-order bias: for each pair
+   `[p0 p1]` mentioned in any entry's `:pair-rel`, keep only the relations preserved by every
+   entry that modifies `p0` or `p1` (entries leaving both untouched preserve any relation on
+   them). Returns deterministically sorted `[[p0 p1] rel]` pairs."
+  [entries]
+  (let [pairs (sort (distinct (mapcat (comp keys :pair-rel :probe) entries)))]
+    (vec
+     (for [[p0 p1 :as pair] pairs
+           :let [touching (filter (fn [{:keys [probe]}]
+                                    (let [vl (:vlong probe)
+                                          pr (:pair-rel probe)]
+                                      (or (contains? vl p0)
+                                          (contains? vl p1)
+                                          (contains? pr pair))))
+                                  entries)
+                 rel-sets (map #(rels-set (get-in % [:probe :pair-rel pair])) touching)
+                 common (when (seq rel-sets)
+                          (reduce set/intersection rel-sets))]
+           rel (sort common)]
+       [pair rel]))))
+
 (defn- pair-conservation-plans [nonneg-fn ctx init-templates entries]
   (let [vprobes (merge-vlong-probes entries)
-        pair-rels (reduce (fn [acc {:keys [probe]}] (merge acc (:pair-rel probe))) {} entries)]
+        pair-rels (consistent-pair-rels entries)]
     (vec
      (for [[[p0 p1] rel] pair-rels
            :let [e0 (first-vlong-expr init-templates ctx p0)
