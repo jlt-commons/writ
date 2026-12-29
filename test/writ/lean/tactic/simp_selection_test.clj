@@ -359,3 +359,59 @@
             d (dec p (e/app* (c "instDecidableEqNat") (e/fvar 102) (e/lit-nat 2)))]
         (is (= [d] (normal-form d [] {:only? false :result-type bool
                                      :extra-lctx {102 {:tag :local :id 102 :name (name/binder "n") :type (c "Nat")}}})))))))
+
+(defn- normal-form-in [e expr names & [opts]]
+  (let [nat (or (:result-type opts) (c "Nat"))
+        lctx (merge {100 {:tag :local :id 100 :name (name/binder "b") :type (c "Bool")}
+                     101 {:tag :local :id 101 :name (name/binder "P") :type (e/forall' "n" nat (e/sort' lvl/zero) :default)}}
+                    (:extra-lctx opts))
+        target (e/app (e/fvar 101) expr)
+        [ps _] (proof/start-proof e target)
+        goal (proof/current-goal ps)
+        ps (assoc-in ps [:meta-mctx :decls (:id goal) :lctx] lctx)
+        ps (simp/simp ps names (merge {:only? true} opts))]
+    (second (e/get-app-fn-args (:type (proof/current-goal ps))))))
+
+(deftest simp-index-cache-isolates-late-and-divergent-declarations
+  (let [base (env/check-constant (a/env) (env/mk-axiom (name/from-string "cache_iso_target") [] (c "Nat")))
+        eq-ty (fn [n] (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)])
+                              (c "Nat") (c "cache_iso_target") (e/lit-nat n)))]
+    (testing "default @[simp] cache invalidates when a registered declaration is added later"
+      (let [env1 (env/update-extension base :simp-lemmas #{} conj "cache_iso_default_thm")
+            env2 (env/check-constant env1 (env/mk-axiom (name/from-string "cache_iso_default_thm") [] (eq-ty 41)))]
+        (is (identical? (:extensions env1) (:extensions env2)))
+        ;; Warm cache while declaration is absent; then verify env2 sees the newly added theorem.
+        (is (= [(c "cache_iso_target")] (normal-form-in env1 (c "cache_iso_target") [] {:only? false})))
+        (is (= [(e/lit-nat 41)] (normal-form-in env2 (c "cache_iso_target") [] {:only? false})))))
+    (testing "custom simp-set cache invalidates on late addition and isolates divergent declarations"
+      (let [env1 (env/update-extension base :simp-sets {} assoc "cache_iso_set" ["cache_iso_set_thm"])
+            env-a (env/check-constant env1 (env/mk-axiom (name/from-string "cache_iso_set_thm") [] (eq-ty 11)))
+            env-b (env/check-constant env1 (env/mk-axiom (name/from-string "cache_iso_set_thm") [] (eq-ty 22)))]
+        (is (identical? (:extensions env1) (:extensions env-a)))
+        (is (identical? (:extensions env-a) (:extensions env-b)))
+        (is (= [(c "cache_iso_target")] (normal-form-in env1 (c "cache_iso_target") [{:simp-set "cache_iso_set"}])))
+        (is (= [(e/lit-nat 11)] (normal-form-in env-a (c "cache_iso_target") [{:simp-set "cache_iso_set"}])))
+        (is (= [(e/lit-nat 22)] (normal-form-in env-b (c "cache_iso_target") [{:simp-set "cache_iso_set"}])))))
+    (testing "lru-memo promotes cache hits so least-recently-used entries are evicted"
+      (let [lru-memo #'simp/lru-memo
+            cache (atom [])
+            env0 {:constants {}}
+            calls (atom 0)
+            fetch (fn [k v]
+                    (lru-memo cache env0 k #(do (swap! calls inc) [v []])))
+            [k1 k2 k3 k4 k5] (vec (repeatedly 5 #(vector (Object.))))]
+        (is (= :v1 (fetch k1 :v1)))
+        (is (= :v2 (fetch k2 :v2)))
+        (is (= :v3 (fetch k3 :v3)))
+        (is (= :v4 (fetch k4 :v4)))
+        (is (= 4 @calls))
+        ;; Hit k1 to promote it to MRU; k2 is now LRU.
+        (is (= :v1 (fetch k1 :v1-unused)))
+        (is (= 4 @calls))
+        ;; Inserting k5 evicts k2 while retaining k1.
+        (is (= :v5 (fetch k5 :v5)))
+        (is (= 5 @calls))
+        (is (= :v1 (fetch k1 :v1-unused)))
+        (is (= 5 @calls))
+        (is (= :v2-recomputed (fetch k2 :v2-recomputed)))
+        (is (= 6 @calls))))))
