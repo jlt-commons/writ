@@ -28,6 +28,14 @@
                                 hc :- (= Bool c false), ha :- (= Bool (P a) true)]
          (P-of 'P '(AT-Bool.rec (fn [_ :- Bool] α) a b c))
          '[(rw [hc]) (exact ha)])
+    (thm 'CljM.ans_cond_true_hyp '[α :- Type, P :- (=> α Bool), a :- α, b :- α, c :- Bool,
+                                   hc :- (= Bool c true), hb :- (=> (= Bool c true) (= Bool (P b) true))]
+         (P-of 'P '(AT-Bool.rec (fn [_ :- Bool] α) a b c))
+         '[(rw [hc]) (exact (hb hc))])
+    (thm 'CljM.ans_cond_false_hyp '[α :- Type, P :- (=> α Bool), a :- α, b :- α, c :- Bool,
+                                    hc :- (= Bool c false), ha :- (=> (= Bool c false) (= Bool (P a) true))]
+         (P-of 'P '(AT-Bool.rec (fn [_ :- Bool] α) a b c))
+         '[(rw [hc]) (exact (ha hc))])
     ;; an `if` on a Prop
     (thm 'CljM.ans_ite '[α :- Type, P :- (=> α Bool), p :- Prop, inst :- (Decidable p), a :- α, b :- α,
                          ha :- (=> p (= Bool (P a) true)), hb :- (=> (Not p) (= Bool (P b) true))]
@@ -97,6 +105,12 @@
     (thm 'CljM.and_true_of '[x :- Bool, y :- Bool, hx :- (= Bool x true), hy :- (= Bool y true)]
          '(= Bool (Bool.and x y) true)
          '[(rw [hx hy]) (rfl)])
+    (thm 'CljM.and_false_left '[x :- Bool, y :- Bool, hx :- (= Bool x false)]
+         '(= Bool (Bool.and x y) false)
+         '[(rw [hx]) (rfl)])
+    (thm 'CljM.and_false_right '[x :- Bool, y :- Bool, hy :- (= Bool y false)]
+         '(= Bool (Bool.and x y) false)
+         '[(rw [hy]) (cases x) (all_goals (rfl))])
     (thm 'CljM.or_true_left '[x :- Bool, y :- Bool, hx :- (= Bool x true)] '(= Bool (Bool.or x y) true)
          '[(rw [hx]) (rfl)])
     (thm 'CljM.or_true_right '[x :- Bool, y :- Bool, hy :- (= Bool y true)] '(= Bool (Bool.or x y) true)
@@ -154,6 +168,45 @@
          '(= Bool (q (Int.ofNat k)) true)
          '[(rw [CljM.all_idx] at h) (have h2 := (h k)) (rw [CljM.oall_range0] at h2) (cases hb (Nat.ble n k))
            (all_goals (simp_all)) (omega)])
+    ;; every? over (range n) implied by another (true -> true, or false -> false by contrapositive):
+    ;; relates List.all over (range n) of (List.set v i x) to v away from i without splitting v's elements
+    (thm 'CljM.all_range0_imp
+         '[p :- (=> Int Bool), q :- (=> Int Bool), n :- Nat,
+           hq :- (= Bool (List.all (CljM.rangeL 0 1 n) q) true),
+           h :- (forall [k Nat] (=> (< k n) (=> (= Bool (q (Int.ofNat k)) true) (= Bool (p (Int.ofNat k)) true))))]
+         '(= Bool (List.all (CljM.rangeL 0 1 n) p) true)
+         '[(apply CljM.all_range0_of) (intro k hk)
+           (exact (h k hk (CljM.all_range0_at q n k hk hq)))])
+    (thm 'CljM.all_range0_false_of
+         '[p :- (=> Int Bool), q :- (=> Int Bool), n :- Nat,
+           hq :- (= Bool (List.all (CljM.rangeL 0 1 n) q) false),
+           h :- (forall [k Nat] (=> (< k n) (=> (= Bool (p (Int.ofNat k)) true) (= Bool (q (Int.ofNat k)) true))))]
+         '(= Bool (List.all (CljM.rangeL 0 1 n) p) false)
+         '[(cases hp (List.all (CljM.rangeL 0 1 n) p))
+           (rfl)
+           (have hw := (CljM.all_false_true_range0 q p n hq hp))
+           (obtain [k hk hpk hqk] := hw)
+           (have hqt := (h k hk hpk))
+           (rw [hqt] at hqk)
+           (cases hqk)])
+    ;; collapsing a `Bool.rec` or rewriting a subterm inside a Bool hypothesis `P t = true`,
+    ;; and splitting a goal on a Bool condition
+    (thm 'CljM.hyp_cond_true '[α :- Type, P :- (=> α Bool), a :- α, b :- α, c :- Bool,
+                               hc :- (= Bool c true), h :- (= Bool (P (AT-Bool.rec (fn [_ :- Bool] α) a b c)) true)]
+         (P-of 'P 'b)
+         '[(rw [hc] at h) (exact h)])
+    (thm 'CljM.hyp_cond_false '[α :- Type, P :- (=> α Bool), a :- α, b :- α, c :- Bool,
+                                hc :- (= Bool c false), h :- (= Bool (P (AT-Bool.rec (fn [_ :- Bool] α) a b c)) true)]
+         (P-of 'P 'a)
+         '[(rw [hc] at h) (exact h)])
+    (thm 'CljM.hyp_congr '[α :- Type, P :- (=> α Bool), t :- α, u :- α,
+                           e :- (= α t u), h :- (= Bool (P t) true)]
+         (P-of 'P 'u)
+         '[(rw [e] at h) (exact h)])
+    (thm 'CljM.by_cases_bool '[Q :- Prop, c :- Bool,
+                               hf :- (=> (= Bool c false) Q), ht :- (=> (= Bool c true) Q)]
+         'Q
+         '[(cases c) (exact (hf rfl)) (exact (ht rfl))])
     (thm 'CljM.head_idx '[α :- Type, l :- (List α)] '(= (Option α) (List.head? l) (CljM.idx l 0))
          '[(cases l) (all_goals (rfl))])
     ;; `=` whose fuel is a state's size (writ-c7d.155): the fuel stepped by a numeral it is

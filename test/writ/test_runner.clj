@@ -41,7 +41,7 @@
   task's wall time over its runner's CPU factor). Only used to balance WRIT_TEST_PART's
   parts; the runner prints measured against estimated time so stale ones show."
   {"writ.behaviour-invariant-test:1/2" 1700, "writ.lean.clj-model-rules-test" 200,
-    "writ.lean.clj-model-desugar-test" 120, "writ.ewd840-every-n-test:1/3" 370, "writ.invariant-kernel-test" 1590,
+    "writ.lean.clj-model-desugar-test" 120, "writ.ewd840-every-n-test:1/3" 1350, "writ.invariant-kernel-test" 1590,
     "writ.open-records-test" 1550, "writ.liveness-test" 1430, "writ.synthesis-test" 1390,
     "writ.behaviour-env-test:1/2" 1330, "writ.lean.clj-model-laws-test:0/4" 960,
     "writ.lean.clj-model-rec-test:0/2" 1000, "writ.action-vars-test" 1230,
@@ -68,10 +68,10 @@
     "writ.behaviour-temporal-test" 420, "writ.lean.action-live-test" 390,
     "writ.behaviour-loops-test" 390, "writ.lean.clj-model-seq-strings-test" 420,
     "writ.behaviour-interface-test" 420, "writ.lean.ensure-session-test" 370, "writ.lean.check-memory-test" 360,
-    "writ.lean.clj-model-contract-test" 350, "writ.lean.clj-model-total-test" 740, "writ.lean.clj-model-state-test" 350,
+    "writ.lean.clj-model-contract-test" 350, "writ.lean.clj-model-total-test" 1250, "writ.lean.clj-model-state-test" 350,
     "writ.lean.clj-model-test" 350, "writ.lean.action-test" 330,
     "writ.lean.clj-model-finite-test" 380, "writ.quint-ics20-test" 330,
-    "writ.ewd840-every-n-test:0/3" 540, "writ.lean.clj-model-split-test" 360,
+    "writ.ewd840-every-n-test:0/3" 1800, "writ.lean.clj-model-split-test" 360,
     "writ.lean.clj-model-sources-test" 370, "writ.ground-check-test" 250,
     "writ.quint-contracts-test" 240, "writ.run-test" 210, "writ.termination-test" 210,
     "writ.behaviour-data-chain-test" 220, "writ.behaviour-orders-test" 240, "writ.spec-test:0/2" 170, "writ.quint-ics23-test" 140,

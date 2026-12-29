@@ -15,6 +15,7 @@
             [writ.spec.fit :as fit]
             [writ.spec.liveness :as lv]
             [writ.spec.liveness-rank :as rank]
+            [writ.spec.prop :as prop]
             writ.spec-demo.ewd840-n-proof-spec))
 
 (use-fixtures :once core-support/isolated-session)
@@ -49,12 +50,11 @@
   ;; The laws' trials draw rings of up to the default 50 nodes, each state of a ring of N
   ;; nodes with N*N moves.  A law's searches stop at their heartbeat budget, and the runs it
   ;; samples instead stop at theirs (writ.spec.state-search, writ-c7d.99): such a law is
-  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.  Four of
-  ;; the kernel's attempts at the obligations do not check in the default budget yet (writ-c7d.90,
-  ;; writ-c7d.156), and at the default 10 million heartbeats each spends minutes; a tenth of that
-  ;; still checks the composition.  Every keep obligation, rank:finish, rank:deactivate,
-  ;; rank:send-msg and rank:initiate-probe (9.05M heartbeats, six minutes, so not here) do
-  ;; check in the default budget; keep:deactivate and rank:deactivate are checked again in it here
+  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.  Every one
+  ;; of the 14 obligations now kernel-checks in the default 10 million heartbeat budget (issue
+  ;; #222), though checking all 14 together takes several minutes; a tenth of that still checks
+  ;; the composition here, while keep:deactivate, rank:deactivate, rank:pass-token and
+  ;; fair:pass-token are each checked in the default budget in this namespace.
   (let [checked (atom nil)
         check-laws laws/check-laws
         r (with-redefs [laws/check-laws (fn [sn rs tenv o] (reset! checked [rs tenv]) (check-laws sn rs tenv o))]
@@ -82,6 +82,27 @@
   (laws/ensure-session!)
   (let [tenv (fit/type-env-of (get @spec/registry s) s)]
     (laws/check-law s law prop tenv {})))
+
+(defn- planned-law [re]
+  (let [e (get @spec/registry s)
+        pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))]
+    (first (filter #(re-find re (str (:name %))) (:laws pl)))))
+
+(deftest pass-token-rank-is-kernel-checked-in-the-default-budget
+  ;; issue #222: rank:pass-token kernel-checks at the default 10M budget on Lean's standard axioms
+  (let [l (planned-law #"rank:system:pass-token$")
+        r (kernel (:name l) (prop/desugar (:prop l)))]
+    (is (some? l))
+    (is (= :checked (:kernel r)) (pr-str r))
+    (is (every? laws/allowed-axioms (:axioms r)) (pr-str (:axioms r)))))
+
+(deftest pass-token-fair-is-kernel-checked-in-the-default-budget
+  ;; issue #222: fair:pass-token kernel-checks at the default 10M budget on Lean's standard axioms
+  (let [l (planned-law #"fair:system:pass-token$")
+        r (kernel (:name l) (prop/desugar (:prop l)))]
+    (is (some? l))
+    (is (= :checked (:kernel r)) (pr-str r))
+    (is (every? laws/allowed-axioms (:axioms r)) (pr-str (:axioms r)))))
 
 (deftest an-obligation-is-kernel-checked-for-every-n-below-2-to-the-31
   ;; writ-c7d.90: Typed bounds N by 2147483647, as no Jolt vector is longer and the model
@@ -147,4 +168,11 @@
                              (list '=> '(and (pos? (count c)) (<= (count c) 1000))
                                    (concat ['or '(= :white (nth c 0))] also ['(nth c (count c))]))))]
     (is (= :checked (:kernel (kernel 'colour-head (law ['(= :black (nth c 0))])))))
-    (is (= :not-checked (:kernel (kernel 'colour-head-false (law [])))))))
+    (is (= :not-checked (:kernel (kernel 'colour-head-false (law []))))))
+  ;; issue #222: the same contradiction at a symbolic index i (refute-by-enum-idx)
+  (testing "symbolic index"
+    (let [law (fn [also] (list 'forall '[c (Vec (Or :white :black)) i Nat]
+                               (list '=> '(and (< i (count c)) (<= (count c) 1000))
+                                     (concat ['or '(= :white (nth c i))] also ['(nth c (count c))]))))]
+      (is (= :checked (:kernel (kernel 'colour-idx (law ['(= :black (nth c i))])))))
+      (is (= :not-checked (:kernel (kernel 'colour-idx-false (law []))))))))

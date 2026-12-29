@@ -13,6 +13,7 @@
             [writ.lean.clj-model.finite :as fin]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.total :as total]
+            [writ.lean.clj-model.total-range :as tr]
             [writ.lean.clj-model.total-terms :as tt]
             [writ.lean.expr :as e]
             [writ.lean.level :as wlvl]
@@ -57,6 +58,46 @@
               (if (every? (fn [i] ((assoc v 0 true) i)) (range (count v))) true (v (count v)))
               true))
     [[[true]] [[false true]] [[false true true]]]]
+   ;; issue #222: ewd840-n's pass-token List.all-over-set pattern: every element past i holds,
+   ;; so after (assoc v i true) every element past (dec i) holds (CljM.all_range0_imp)
+   ['t-every-set-pass-token '[v :- (List Bool), i :- Nat]
+    '(fn [v i]
+       (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+                (every? (fn [k] (or (<= k i) (v k))) (range (count v))))
+         (let [w (assoc v i true)]
+           (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+             true
+             (v (count v))))
+         true))
+    (fn [v i]
+      (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+               (every? (fn [k] (or (<= k i) (v k))) (range (count v))))
+        (let [w (assoc v i true)]
+          (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+            true
+            (v (count v))))
+        true))
+    [[[false false true] 1] [[false true] 1] [[false false false true] 2]]]
+   ;; issue #222: contrapositive of pass-token's List.all-over-set: if not every element past i
+   ;; holds, setting v at i cannot make every element past (dec i) hold (CljM.all_range0_false_of)
+   ['t-every-set-pass-token-false-prop '[v :- (List Bool), i :- Nat]
+    '(fn [v i]
+       (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+                (not (every? (fn [k] (or (<= k i) (v k))) (range (count v)))))
+         (let [w (assoc v i true)]
+           (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+             (v (count v))
+             true))
+         true))
+    (fn [v i]
+      (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+               (not (every? (fn [k] (or (<= k i) (v k))) (range (count v)))))
+        (let [w (assoc v i true)]
+          (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+            (v (count v))
+            true))
+        true))
+    [[[false false false] 1] [[true false false] 1] [[false false false false] 2]]]
    ;; writ-c7d.155: `=` of two maps holding a vector of unknown length, its fuel their sizes:
    ;; the maps' entries stepped by lemma, the vector with one element set by CljM.eqF_chain_set
    ['t-state-neq '[v :- (List Bool), n :- Nat]
@@ -98,6 +139,40 @@
                (if (every? (fn [i] ((assoc v 1 true) i)) (range (count v))) true (v (count v)))
                true))
     [[false true]]]
+   ;; t-every-set-pass-token's false twins: setting i to false, or lowering the threshold past
+   ;; (dec i), leaves an element where the new every? is false and the else branch throws
+   ['t-every-set-pass-token-false '[v :- (List Bool), i :- Nat]
+    '(fn [v i]
+       (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+                (every? (fn [k] (or (<= k i) (v k))) (range (count v))))
+         (let [w (assoc v i false)]
+           (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+             true
+             (v (count v))))
+         true))
+    [[true false] 1]]
+   ['t-every-set-pass-token-shift-false '[v :- (List Bool), i :- Nat]
+    '(fn [v i]
+       (if (and (< 1 i) (< i (count v)) (< (count v) 1000)
+                (every? (fn [k] (or (<= k i) (v k))) (range (count v))))
+         (let [w (assoc v i true)]
+           (if (every? (fn [k] (or (<= k (dec (dec i))) (w k))) (range (count v)))
+             true
+             (v (count v))))
+         true))
+    [[false false true] 2]]
+   ;; t-every-set-pass-token-false-prop's false twin: setting (inc i) to true can satisfy the
+   ;; new every? even when the old one was false, entering (v (count v))
+   ['t-every-set-pass-token-false-prop-false '[v :- (List Bool), i :- Nat]
+    '(fn [v i]
+       (if (and (< 0 i) (< (inc i) (count v)) (< (count v) 1000)
+                (not (every? (fn [k] (or (<= k i) (v k))) (range (count v)))))
+         (let [w (assoc v (inc i) true)]
+           (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+             (v (count v))
+             true))
+         true))
+    [[true true false] 1]]
    ;; t-state-neq's: a vector of doubles, whose `=` makes no claim on a NaN (Jolt's
    ;; (= ##NaN ##NaN) is false): no CljM.eqTotV of its elements, so no answer shown
    ['t-state-neq-double '[v :- (List Float), n :- Nat]
@@ -156,25 +231,51 @@
         (is (zero? (:model-bug counts)))))))
 
 (deftest each-every?-refutation-closes-its-branch-alone
-  ;; writ-c7d.156: t-every-pair by the index where one every? holds and the other does not,
-  ;; t-every-at by the every? stated at the index the path reads; each with the other off, on a
-  ;; copy of the law (the law itself is proved above)
+  ;; writ-c7d.156, issue #222: each range-level mechanism (`refute-by-pair`, `refute-at-index`,
+  ;; `prove-all-from-hyp`, `proved-all-false`) closes its branch with the others turned off, and
+  ;; with all of them off the branch is refused
   (let [off (fn [& vs] (zipmap vs (repeat (fn [& _] nil))))
         copy (fn [f] (let [[_ params src] (first (filter #(= f (first %)) conforming))
                            n (symbol (str f "-alone"))]
                        (b/define-modelled! n params 'Bool src this-ns)
                        n))
         pair (copy 't-every-pair)
-        at (copy 't-every-at)]
+        at (copy 't-every-at)
+        pass (copy 't-every-set-pass-token)
+        pass-false (copy 't-every-set-pass-token-false-prop)
+        at-idx 't-every-at-idx-alone
+        _ (b/define-modelled! at-idx '[v :- (List Bool), i :- Nat] 'Bool
+            '(fn [v i]
+               (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+                        (every? (fn [k] (or (<= k 0) (v k))) (range (count v)))
+                        (not (v i)))
+                 (v (count v))
+                 true))
+            this-ns)
+        v-at #'writ.lean.clj-model.total/refute-at-index
+        v-pair #'writ.lean.clj-model.total/refute-by-pair
+        v-imp #'tr/prove-all-from-hyp
+        v-false #'tr/proved-all-false]
     (testing "refute-by-pair"
-      (with-redefs-fn (off #'writ.lean.clj-model.total/refute-at-index)
+      (with-redefs-fn (off v-at v-imp v-false)
         #(is (= :proved (prove! pair (total-script pair))))))
-    (testing "and neither, the branch is left"
-      (with-redefs-fn (off #'writ.lean.clj-model.total/refute-at-index #'writ.lean.clj-model.total/refute-by-pair)
-        #(is (thrown? Exception (prove! at (total-script at))))))
+    (testing "and with all every?-range mechanisms off, the branch is left"
+      (with-redefs-fn (off v-at v-pair v-imp v-false)
+        #(is (thrown? clojure.lang.ExceptionInfo (prove! at-idx (total-script at-idx))))))
     (testing "refute-at-index"
-      (with-redefs-fn (off #'writ.lean.clj-model.total/refute-by-pair)
-        #(is (= :proved (prove! at (total-script at))))))))
+      (with-redefs-fn (off v-pair v-imp v-false)
+        #(is (= :proved (prove! at-idx (total-script at-idx))))))
+    (testing "prove-all-from-hyp (CljM.all_range0_imp)"
+      (with-redefs-fn (off v-at v-pair v-false)
+        #(do (is (= :proved (prove! at (total-script at))))
+             (is (= :proved (prove! pass (total-script pass))))))
+      (with-redefs-fn (off v-at v-pair v-imp v-false)
+        #(is (thrown? clojure.lang.ExceptionInfo (prove! pass (total-script pass))))))
+    (testing "proved-all-false (CljM.all_range0_false_of)"
+      (with-redefs-fn (off v-at v-pair v-imp)
+        #(is (= :proved (prove! pass-false (total-script pass-false)))))
+      (with-redefs-fn (off v-at v-pair v-imp v-false)
+        #(is (thrown? clojure.lang.ExceptionInfo (prove! pass-false (total-script pass-false))))))))
 
 ;; writ-c7d.156: the walk meets the same goal again on each branch of a split above it, and a
 ;; condition tried both ways tries the same arithmetic. A tactic that failed on a goal (its type
@@ -264,12 +365,12 @@
 (deftest it-refuses-what-does-not-answer
   (doseq [[f _ src witness] not-conforming]
     (testing (str f)
-      (is (thrown? Exception (prove! f (total-script f)))
+      (is (thrown? clojure.lang.ExceptionInfo (prove! f (total-script f)))
           "clj_model_total leaves a branch that does not answer")
       ;; the default script falls back to splitting every if, which on the others spends the
       ;; whole budget (and several GB) before it gives up: one case is enough to show it
       (when (= 't-branch-throws f)
-        (is (thrown? Exception (prove! f []))
+        (is (thrown? clojure.lang.ExceptionInfo (prove! f []))
             "and so does the default script it is part of"))
       (is (= :tested (b/status f)))
       ;; the unbounded ones throw only on a vector of 2^31 elements: no witness to run
