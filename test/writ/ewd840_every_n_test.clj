@@ -59,16 +59,61 @@
   (let [e (get @spec/registry s)]
     (:laws (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e))))))
 
+(defn- kernel [law prop]
+  (laws/ensure-session!)
+  (let [tenv (fit/type-env-of (get @spec/registry s) s)]
+    (laws/check-law s law prop tenv {})))
+
+(defn- assert-refused!
+  "Assert that the kernel refuses `law` with an unsolved-goal proof failure (and not a
+  resource or recursion limit such as maxRecDepth, budget, or timeout)."
+  [law prop]
+  (let [r (kernel law prop)
+        detail (str (:detail r))]
+    (is (= :not-checked (:kernel r)) (pr-str r))
+    (is (= :script-failed (:reason r)) (pr-str r))
+    (is (= "Proof incomplete" detail) (pr-str r))
+    (is (not (re-find #"(?i)maxRecDepth|recursion|budget|timeout" detail)) (pr-str r))))
+
+(defn- assert-obligation-checked!
+  "Assert that the planned obligation `id` is kernel-checked at the default 10M heartbeat
+  budget on Lean's standard axioms only."
+  [by-name id]
+  (let [l (get by-name (str obligation-prefix id))]
+    (is (some? l) (str "missing obligation " id))
+    (when l
+      (let [r (kernel (:name l) (prop/desugar (:prop l)))]
+        (is (= :checked (:kernel r)) (str id ": " (pr-str r)))
+        (is (some? (:axioms r)) (str id ": " (pr-str r)))
+        (is (every? laws/allowed-axioms (:axioms r)) (str id ": " (pr-str (:axioms r))))))))
+
+(defn- check-obligation-group! [group-key]
+  (let [ids (get obligation-groups group-key)]
+    (when-not (seq ids)
+      (throw (ex-info (str "unknown or empty obligation group: " (pr-str group-key))
+                      {:group-key group-key :known (vec (sort (keys obligation-groups)))})))
+    (let [by-name (into {} (map (juxt (comp str :name) identity) (planned-laws)))]
+      (doseq [id ids]
+        (testing id
+          (assert-obligation-checked! by-name id))))))
+
 (deftest the-obligations-hold-of-small-rings
   (let [e (get @spec/registry s)
         pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))
-        covered (mapcat val obligation-groups)]
+        group-vars (->> (vals (ns-interns (the-ns 'writ.ewd840-every-n-test)))
+                        (filter #(and (:test (meta %)) (contains? (meta %) ::obligation-group))))
+        group-keys (mapv #(::obligation-group (meta %)) group-vars)
+        covered (mapcat #(get obligation-groups %) group-keys)]
     (is (= [] (:unstated pl)))
-    (testing "the sharded default-budget kernel checks cover all 14 planned obligations"
+    (testing "registered group deftests cover all 14 distinct planned obligations"
+      (is (= (set (keys obligation-groups)) (set group-keys)))
+      (is (= (count group-keys) (count (distinct group-keys))))
       (is (= 14 (count covered)))
       (is (= (count covered) (count (distinct covered))))
       (is (= (set (map #(str obligation-prefix %) covered))
-             (set (map (comp str :name) (:laws pl))))))
+             (set (map (comp str :name) (:laws pl)))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"unknown or empty obligation group"
+                            (check-obligation-group! :no-such-group))))
     (doseq [l (:laws pl)
             :let [[_ [_ t] body] (:prop l)
                   f (binding [*ns* (find-ns s)] (eval (list 'fn ['in] (clj-of body))))]
@@ -96,60 +141,40 @@
       (is (every? laws/allowed-axioms (get-in p [:kernel :axioms])) (str (:kernel p)))
       (is (= :proved (:verdict p)) (str (:reasons p))))))
 
-(defn- kernel [law prop]
-  (laws/ensure-session!)
-  (let [tenv (fit/type-env-of (get @spec/registry s) s)]
-    (laws/check-law s law prop tenv {})))
-
-(defn- assert-obligation-checked!
-  "Assert that the planned obligation `id` is kernel-checked at the default 10M heartbeat
-  budget on Lean's standard axioms only."
-  [by-name id]
-  (let [l (get by-name (str obligation-prefix id))]
-    (is (some? l) (str "missing obligation " id))
-    (when l
-      (let [r (kernel (:name l) (prop/desugar (:prop l)))]
-        (is (= :checked (:kernel r)) (str id ": " (pr-str r)))
-        (is (some? (:axioms r)) (str id ": " (pr-str r)))
-        (is (every? laws/allowed-axioms (:axioms r)) (str id ": " (pr-str (:axioms r))))))))
-
-(defn- check-obligation-group! [group-key]
-  (let [by-name (into {} (map (juxt (comp str :name) identity) (planned-laws)))]
-    (doseq [id (get obligation-groups group-key)]
-      (testing id
-        (assert-obligation-checked! by-name id)))))
-
-(deftest keep-send-msg-is-kernel-checked-in-the-default-budget
+(deftest ^{::obligation-group :keep-send-msg}
+  keep-send-msg-is-kernel-checked-in-the-default-budget
   ;; issue #225: keep:send-msg kernel-checks at the default 10M budget on Lean's standard axioms
-  (check-obligation-group! :keep-send-msg))
+  (check-obligation-group! (::obligation-group (meta #'keep-send-msg-is-kernel-checked-in-the-default-budget))))
 
-(deftest liveness-enabled-and-step-obligations-are-kernel-checked-in-the-default-budget
+(deftest ^{::obligation-group :enabled-and-steps}
+  liveness-enabled-and-step-obligations-are-kernel-checked-in-the-default-budget
   ;; issue #225: fair:initiate-probe, enabled:system, enabled::done, rank:send-msg and
   ;; keep:pass-token kernel-check at the default 10M budget on Lean's standard axioms
-  (check-obligation-group! :enabled-and-steps))
+  (check-obligation-group! (::obligation-group (meta #'liveness-enabled-and-step-obligations-are-kernel-checked-in-the-default-budget))))
 
-(deftest pass-token-rank-is-kernel-checked-in-the-default-budget
+(deftest ^{::obligation-group :pass-token-rank}
+  pass-token-rank-is-kernel-checked-in-the-default-budget
   ;; issue #222 / #225: rank:pass-token kernel-checks at the default 10M budget on Lean's standard axioms
-  (check-obligation-group! :pass-token-rank))
+  (check-obligation-group! (::obligation-group (meta #'pass-token-rank-is-kernel-checked-in-the-default-budget))))
 
-(deftest pass-token-fair-is-kernel-checked-in-the-default-budget
+(deftest ^{::obligation-group :pass-token-fair}
+  pass-token-fair-is-kernel-checked-in-the-default-budget
   ;; issue #222 / #225: fair:pass-token kernel-checks at the default 10M budget on Lean's standard axioms
-  (check-obligation-group! :pass-token-fair))
+  (check-obligation-group! (::obligation-group (meta #'pass-token-fair-is-kernel-checked-in-the-default-budget))))
 
-(deftest an-obligation-is-kernel-checked-for-every-n-below-2-to-the-31
+(deftest ^{::obligation-group :keep-and-rank}
+  an-obligation-is-kernel-checked-for-every-n-below-2-to-the-31
   ;; writ-c7d.90 / issue #225: Typed bounds N by 2147483647, as no Jolt vector is longer and
   ;; the model claims a range of at most that many elements. Checks keep:finish, rank:finish,
   ;; keep:initiate-probe, keep:deactivate, rank:deactivate and rank:initiate-probe in the
   ;; default 10M budget on Lean's standard axioms.
-  (check-obligation-group! :keep-and-rank)
+  (check-obligation-group! (::obligation-group (meta #'an-obligation-is-kernel-checked-for-every-n-below-2-to-the-31)))
   (testing "moving the token to the last node keeps Typed; one past it does not, and the kernel refuses it"
     (let [keeps (fn [tpos] (list 'forall '[in Typed]
                                  (list 'let ['s (list 'assoc 'in :tpos tpos)]
                                        '(< (:tpos s) (count (:active s))))))]
       (is (= :checked (:kernel (kernel 'to-last (keeps '(dec (count (:active in))))))))
-      (let [r (kernel 'past-last (keeps '(count (:active in))))]
-        (is (= :not-checked (:kernel r)) (pr-str r))
-        (is (= :script-failed (:reason r)) (pr-str r))))))
+      (assert-refused! 'past-last (keeps '(count (:active in)))))))
 
 (deftest a-count-bound-costs-the-same-at-any-bound
   ;; writ-c7d.132: comparing a law with its own body evaluated `Int.lt` of a symbolic count,
@@ -170,7 +195,7 @@
                              (list '=> (list 'and fact '(< i (count v)) '(<= (count v) 1000) '(nth v i))
                                    '(nth v (count v)))))]
     (is (= :checked (:kernel (kernel 'no-active-read (law '(not-any? true? v))))))
-    (is (= :not-checked (:kernel (kernel 'some-active-read (law '(some true? v))))))))
+    (assert-refused! 'some-active-read (law '(some true? v)))))
 
 (deftest an-op-on-a-cond-is-computed-in-each-branch-and-its-false-twins-are-refused
   ;; rank's (* n (cond ...)): the op is computed in each of the cond's branches; a branch giving
@@ -179,8 +204,8 @@
                               (list '=> '(< n 1000)
                                     (list 'pos? (list '* '(inc n) (list 'cond '(every? true? v) 1 '(some true? v) 2 :else other))))))]
     (is (= :checked (:kernel (kernel 'rank-like (law 3)))))
-    (is (= :not-checked (:kernel (kernel 'rank-like-nil (law nil)))))
-    (is (= :not-checked (:kernel (kernel 'rank-like-zero (law 0)))))))
+    (assert-refused! 'rank-like-nil (law nil))
+    (assert-refused! 'rank-like-zero (law 0))))
 
 (deftest a-branch-the-colours-of-node-0-rule-out-is-refuted-and-its-false-twin-is-not
   ;; writ-c7d.155: node 0's colour is :white or :black, so a branch where it is neither is
@@ -190,13 +215,11 @@
                              (list '=> '(and (pos? (count c)) (<= (count c) 1000))
                                    (concat ['or '(= :white (nth c 0))] also ['(nth c (count c))]))))]
     (is (= :checked (:kernel (kernel 'colour-head (law ['(= :black (nth c 0))])))))
-    (is (= :not-checked (:kernel (kernel 'colour-head-false (law []))))))
+    (assert-refused! 'colour-head-false (law [])))
   ;; issue #222: the same contradiction at a symbolic index i (refute-by-enum-idx)
   (testing "symbolic index"
     (let [law (fn [also] (list 'forall '[c (Vec (Or :white :black)) i Nat]
                                (list '=> '(and (< i (count c)) (<= (count c) 1000))
                                      (concat ['or '(= :white (nth c i))] also ['(nth c (count c))]))))]
       (is (= :checked (:kernel (kernel 'colour-idx (law ['(= :black (nth c i))])))))
-      (let [r (kernel 'colour-idx-false (law []))]
-        (is (= :not-checked (:kernel r)) (pr-str r))
-        (is (= :script-failed (:reason r)) (pr-str r))))))
+      (assert-refused! 'colour-idx-false (law [])))))
