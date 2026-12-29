@@ -1129,8 +1129,16 @@ The manifest covers these parts of an end-to-end code claim:
   polarity (omitting dead antecedent axioms only), `lift` drops alternatives
   syntactically contradicted by the current path, and `splits` splits
   `(every? (fn [p] (and a b)) xs)` and non-recursive defn calls whose bodies
-  split (recording unfolded names for `verify`). `symbolic.clj`, `coll.clj`,
-  `evaluate.clj`, `fns.clj`, and `value.clj` are repinned for these.
+  split (recording unfolded names for `verify`). Soundness invariants keep
+  these tight: `seq-append` clears `:distinct` (and `merge-same` intersects
+  it), `infer-view-type` widens or refuses `:seqv` suffixes of incompatible
+  types before sorting, `view-agg` keys aggregates by view `:proj` (`:keys`,
+  `:vals`, `:entries`), `core-set` / `clj-set` strip `:ordered` and `:kind`
+  so Clojure sets never expose order, and record-fold induction checks exact
+  record shape, presence guards, field/store types (including `:index` key
+  preservation), and `seq-nth` elements (covering `:off` and `:sfx`).
+  `symbolic.clj`, `coll.clj`, `evaluate.clj`, `fns.clj`, and `value.clj` are
+  repinned for these.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

@@ -13,7 +13,7 @@
                                                rebuild seq-count seq-elem seq-nth seq-of seq-slice-has
                                                shape substitute template truth uf! union-of
                                                unknown! unknown-value view-base
-                                               with-pol witness-key index-base *same* ident self-equal?
+                                               read-pol! with-pol witness-key index-base *same* ident self-equal?
                                                own-entry unmark]]))
 
 (declare sets-equal* equal map-equal amap-equal seq-equal view-equal run-steps apply-fn map-without* mlookup view-sig)
@@ -67,9 +67,10 @@
 
 (defn clj-set
   "Set value v as a Clojure set, which set? is true of: a :set value is
-  otherwise a seq drawn from one (a range, a filter, a map's keys)."
+  otherwise a seq drawn from one (a range, a filter, a map's keys).
+  Clojure sets have no order, so :ordered and :kind are stripped."
   [v]
-  (assoc-in v [:set :clj-set] true))
+  (-> v (assoc-in [:set :clj-set] true) (update :set dissoc :ordered :kind)))
 
 (defn ordered
   "A seq of guarded elements es, in order: each element there when its
@@ -635,7 +636,7 @@
   the failing side is omitted: it only weakens the antecedent."
   [st v f]
   (let [[base kt] (view-base v)
-        pol (:pol @st :both)
+        pol (read-pol! st)
         g (:gen @st 0)]
     ;; where a throw must be ruled out: f run at a key of its own, apart
     ;; from the witness, on the path where the view has an element there,
@@ -770,27 +771,34 @@
 
 (declare sig-parts)
 
+(defn- combine-signatures
+  "Combine a sequence of `[key terms]` signature parts into `[keys flat-terms]`,
+  or nil when any part is nil."
+  [ps]
+  (when (every? some? ps)
+    [(mapv first ps) (vec (mapcat second ps))]))
+
 (defn- sig-entries [es]
-  (let [ps (for [[p k x] es]
-             (let [kp (sig-parts k) xp (sig-parts x)]
-               (when (and kp xp)
-                 [[(first kp) (first xp)]
-                  (into [(one-if p)] (concat (second kp) (second xp)))])))]
-    (when (every? some? ps) [(mapv first ps) (vec (mapcat second ps))])))
+  (combine-signatures
+   (for [[p k x] es]
+     (let [kp (sig-parts k) xp (sig-parts x)]
+       (when (and kp xp)
+         [[(first kp) (first xp)]
+          (into [(one-if p)] (concat (second kp) (second xp)))])))))
 
 (defn- sig-stores [stores]
-  (let [ps (for [[g k p w] stores]
-             (let [kp (sig-parts k) wp (sig-parts w)]
-               (when (and kp wp)
-                 [[(first kp) (first wp)]
-                  (into [(one-if g) (one-if p)] (concat (second kp) (second wp)))])))]
-    (when (every? some? ps) [(mapv first ps) (vec (mapcat second ps))])))
+  (combine-signatures
+   (for [[g k p w] stores]
+     (let [kp (sig-parts k) wp (sig-parts w)]
+       (when (and kp wp)
+         [[(first kp) (first wp)]
+          (into [(one-if g) (one-if p)] (concat (second kp) (second wp)))])))))
 
 (defn- sig-guarded [gvs]
-  (let [ps (for [[g x] gvs]
-             (when-let [xp (sig-parts x)]
-               [(first xp) (into [(one-if g)] (second xp))]))]
-    (when (every? some? ps) [(mapv first ps) (vec (mapcat second ps))])))
+  (combine-signatures
+   (for [[g x] gvs]
+     (when-let [xp (sig-parts x)]
+       [(first xp) (into [(one-if g)] (second xp))]))))
 
 (defn- sig-set [s]
   (cond
@@ -811,17 +819,16 @@
     (contains? v :bool) [:bool [(one-if (:bool v))]]
     (:nil v) [:nil []]
     (contains? v :opaque) [:opaque [(:opaque v)]]
-    (:vec v) (let [ps (map sig-parts (:vec v))]
-               (when (every? some? ps) [[:vec (:kind v) (mapv first ps)] (vec (mapcat second ps))]))
+    (:vec v) (when-let [[ks ts] (combine-signatures (map sig-parts (:vec v)))]
+               [[:vec (:kind v) ks] ts])
     (:map v) (when-let [[ks ts] (sig-entries (:map v))] [[:map (:rest v) ks] ts])
     (:amap v) (let [{:keys [base stores]} (:amap v)]
                 (when-let [[ks ts] (sig-stores stores)]
                   [[:amap (:id base) ks] (into (vec (:args base)) ts)]))
-    (:seqv v) (let [{:keys [base off len sfx]} (:seqv v)
-                    ps (map sig-parts sfx)]
-                (when (every? some? ps)
-                  [[:seqv (:id base) (mapv first ps)]
-                   (into (conj (vec (:args base)) off len) (mapcat second ps))]))
+    (:seqv v) (let [{:keys [base off len sfx]} (:seqv v)]
+                (when-let [[ks ts] (combine-signatures (map sig-parts sfx))]
+                  [[:seqv (:id base) ks]
+                   (into (conj (vec (:args base)) off len) ts)]))
     (:set v) (sig-set (:set v))
     (:union v) (when-let [[ks ts] (sig-guarded (:union v))] [[:union ks] ts])
     :else nil))
@@ -834,13 +841,11 @@
   [f]
   (cond
     (:named f) [(:named f) []]
-    (:term f) (let [ps (map sig-parts (vals (:env f)))]
-                (when (every? some? ps)
-                  [[(canon (:term f)) (keys (:env f)) (mapv first ps)]
-                   (vec (mapcat second ps))]))
-    (:derived f) (let [[op & parts] (:derived f)
-                       ps (map fn-sig parts)]
-                   (when (every? some? ps) [(into [op] (map first ps)) (vec (mapcat second ps))]))
+    (:term f) (when-let [[ks ts] (combine-signatures (map sig-parts (vals (:env f))))]
+                [[(canon (:term f)) (keys (:env f)) ks] ts])
+    (:derived f) (let [[op & parts] (:derived f)]
+                   (when-let [[ks ts] (combine-signatures (map fn-sig parts))]
+                     [(into [op] ks) ts]))
     (and (:set f) (:elems (:set f)) (every? (comp true? first) (:elems (:set f))))
     (let [ts (map (comp flat second) (:elems (:set f)))]
       (when (every? some? ts) [[:set (count ts)] (vec (apply concat ts))]))
@@ -851,12 +856,11 @@
   "[id captured-terms]: what a view's filters and maps are, as fn-sig says
   of each, or nil when one is unknown."
   [v]
-  (let [parts (for [[kind f] (:steps (:view v))]
-                (if (= :distinct kind)
-                  [[:distinct] []]
-                  (when-let [[id ts] (fn-sig f)] [[kind id] ts])))]
-    (when (every? some? parts)
-      [(mapv first parts) (vec (mapcat second parts))])))
+  (combine-signatures
+   (for [[kind f] (:steps (:view v))]
+     (if (= :distinct kind)
+       [[:distinct] []]
+       (when-let [[id ts] (fn-sig f)] [[kind id] ts])))))
 
 (defn- distinct-fail-side!
   "Emit the failing side of pairwise distinctness for nd = (= c-dist c-all):
@@ -912,7 +916,7 @@
   according to polarity: :pos needs only the holding side, :neg (with hyps)
   needs only the failing side, and :both emits both."
   [st mk v nd]
-  (let [pol (:pol @st :both)
+  (let [pol (read-pol! st)
         need-fail? (and (not= :pos pol) (not (contains? (get-in @st [:distinct-emitted mk]) :fail)))
         need-hold? (and (not (and (= :neg pol) (:has-hyps @st)))
                         (not (contains? (get-in @st [:distinct-emitted mk]) :hold)))]
@@ -985,14 +989,16 @@
       (distinct-view-count st v)
       (give-up! "sum over distinct elements of unknown length"))
   (let [src (:src (:view v))
+        proj (:proj (:view v))
         ;; a fn of unknown identity -- one closing over a fn -- gets an
         ;; aggregate of its own, related to no other
-        [id captured] (or (view-sig v) [[:unknown (:n (swap! st update :n inc))] []])]
+        [id captured] (or (view-sig v) [[:unknown (:n (swap! st update :n inc))] []])
+        agg-id [proj id]]
     (if (:amap src)
       (let [{:keys [base stores]} (:amap src)
             base-view (assoc-in v [:view :src] (assoc-in src [:amap :stores] []))
             args (into (vec (:args base)) captured)
-            cB (into [:app (uf! st base [kind id] :fn (count args))] args)
+            cB (into [:app (uf! st base [kind agg-id] :fn (count args))] args)
             ks (vec (distinct (map second (reverse stores))))
             add (fn [view k] (let [[c e] (view-at st view k)] (contribution kind c e)))
             deltas (for [i (range (count ks))
@@ -1002,30 +1008,57 @@
         (when (= :count kind)
           (swap! st #(-> % (update :defs conj [:<= 0 cB])
                          (update :counts (fnil conj []) {:c cB :view base-view}))))
-        (agree! st {:kind kind :base base :sig [id captured] :at (fn [x] [cB])
+        (agree! st {:kind kind :base base :sig [agg-id captured] :at (fn [_] [cB])
                     :adds (fn [k] (add base-view k)) :kt (:kt (:amap src))})
         (fold (into [:+ cB] deltas)))
       (let [{:keys [base off len sfx]} (:seqv src)
             steps (:steps (:view v))
             args (into (vec (:args base)) captured)
-            P (fn [j] (into [:app (uf! st base [:prefix kind id] :fn (inc (count args)))] (conj args j)))
+            P (fn [j] (into [:app (uf! st base [:prefix kind agg-id] :fn (inc (count args)))] (conj args j)))
             add (fn [e] (let [[c e] (run-steps st steps true e)] (contribution kind c e)))]
         (swap! st #(-> % (update :defs conj [:= (P 0) 0])
                        (update :prefixes (fnil conj []) {:base base :fact (fn [j] [:= (P [:+ j 1]) [:+ (P j) (add (seq-elem st src j))]])})
                        ;; where the slice starts: its first element's share
                        (update-in [:ground (:id base) (:args base)] (fnil conj []) {:int off})))
-        (agree! st {:kind kind :base base :sig [id captured] :at P :points [off [:+ off len]]
+        (agree! st {:kind kind :base base :sig [agg-id captured] :at P :points [off [:+ off len]]
                     :adds (fn [i] (add (seq-elem st src (:int i)))) :kt 'Int})
         (fold (into [:+ [:- (P [:+ off len]) (P off)]] (map add sfx))))))))
 
 (defn view-count [st v] (view-agg st v :count))
+
+(defn- value-elem-type
+  "Plain element type of a non-union symbolic value e, or nil when unknown."
+  [e]
+  (when (and (map? e) (not (:union e)))
+    (cond (contains? e :int) 'Int
+          (contains? e :bool) 'Bool
+          (and (contains? e :const) (:ctype e))
+          ({:keyword 'Keyword :string 'String :char 'Char :symbol 'Symbol} (:ctype e)))))
+
+(defn- widen-seqv-type
+  "Element type for a :seqv that may carry appended :sfx elements: widen to a
+  plain supertype covering both :et and every suffix element, or give up."
+  [et sfx]
+  (if (empty? sfx)
+    et
+    (let [pt (plain-type et)
+          base-t (cond
+                   (contains? '#{Int Nat} pt) 'Int
+                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? integer? (rest pt))) 'Int
+                   (= 'Bool pt) 'Bool
+                   (contains? '#{Keyword String Char Symbol} pt) pt
+                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? keyword? (rest pt))) 'Keyword
+                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? string? (rest pt))) 'String)]
+      (if (and base-t (every? #(= base-t (value-elem-type %)) sfx))
+        base-t
+        (give-up! "sort over a sequence with appended elements of incompatible type")))))
 
 (defn- infer-view-type
   "The writ element type of view v, for building a sorted :seqv template."
   [st v]
   (let [{:keys [src proj steps]} (:view v)]
     (if (every? #(contains? #{:filter :distinct} (first %)) steps)
-      (cond (:seqv src) (:et (:seqv src))
+      (cond (:seqv src) (widen-seqv-type (:et (:seqv src)) (:sfx (:seqv src)))
             (:range src) 'Int
             (:amap src) (case proj
                           :keys (:kt (:amap src))
@@ -1035,12 +1068,12 @@
             g (:gen @st 0)
             [_ e] (try (swap! st assoc :gen (inc max-gen))
                        (view-at st v (witness-key st kt))
-                       (finally (swap! st assoc :gen g)))]
-        (cond (contains? e :int) 'Int
-              (contains? e :bool) 'Bool
-              (and (contains? e :const) (:ctype e))
-              ({:keyword 'Keyword :string 'String :char 'Char :symbol 'Symbol} (:ctype e))
-              :else (give-up! "sort over a view whose element type is not known"))))))
+                       (finally (swap! st assoc :gen g)))
+            et (or (value-elem-type e)
+                   (give-up! "sort over a view whose element type is not known"))]
+        (when-not (every? #(= et (value-elem-type (second %))) (view-extra st v))
+          (give-up! "sort over a view with appended elements of incompatible type"))
+        et))))
 
 (defn- sort-key-of [st keyfn e]
   (let [k (if keyfn (apply-fn st keyfn [e]) e)]

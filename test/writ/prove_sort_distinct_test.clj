@@ -128,3 +128,60 @@
                             (:a (reduce (fn [acc k] (assoc-in acc [:a k] 2))
                                         s
                                         (sort (keys (:a s))))))))))))
+
+(deftest soundness-regressions
+  (testing "1. seq-append clears :distinct (conj onto distinct sorted keys can duplicate)"
+    (is (not (proved? '(forall [m (Map Nat Int)]
+                         (= (count (conj (vec (sort (keys m))) 1))
+                            (count (distinct (conj (vec (sort (keys m))) 1)))))))))
+
+  (testing "2. sorting (conj v -1) over (Vec Nat) widens element type and stays consistent"
+    (is (not (proved? '(forall [v (Vec Nat)]
+                         (every? (fn [x] (<= 0 x)) (sort (conj v -1)))))))
+    (is (not (proved? '(forall [v (Vec Nat)]
+                         (not (some #{-1} (sort (conj v -1))))))))
+    (is (not (proved? '(forall [v (Vec Nat)]
+                         (= 0 (count (sort (conj v -1)))))))))
+
+  (testing "3. record fold rejects reducers that dissoc fields or change field types"
+    (is (not (proved? '(forall [s {:a (Map Nat Int) :b Int}]
+                         (contains? (reduce (fn [acc k] (dissoc acc :b))
+                                            s
+                                            (sort (keys (:a s))))
+                                    :b)))))
+    (is (not (proved? '(forall [s {:a (Map Nat Int) :b Int}]
+                         (integer? (:b (reduce (fn [acc k] (assoc acc :b :not-an-int))
+                                               s
+                                               (sort (keys (:a s))))))))))
+    (is (not (proved? '(forall [s {:a (Map Nat Nat) :b Int}]
+                         (every? (fn [x] (<= 0 x))
+                                 (vals (:a (reduce (fn [acc k] (assoc-in acc [:a k] -1))
+                                                   s
+                                                   (sort (keys (:a s))))))))))))
+
+  (testing "4. record fold induction accounts for appended suffix elements and slice offsets"
+    (is (not (proved? '(forall [s {:a (Map Nat Int) :b Int} v (Vec Nat)]
+                         (= (:a (reduce (fn [acc x] (assoc-in acc [:a 0] (if (< x 0) 1 0)))
+                                        s
+                                        (conj v -1)))
+                            (:a (reduce (fn [acc x] (assoc-in acc [:a 0] 0))
+                                        s
+                                        (conj v -1))))))))
+    (is (not (proved? '(forall [s {:a (Map Nat Int) :b Int} v (Vec Nat)]
+                         (= (:b (reduce (fn [acc x] (if (< x 0) (assoc acc :b 99) acc))
+                                        s
+                                        (conj v -1)))
+                            (:b s)))))))
+
+  (testing "5. map aggregates distinguish :keys and :vals projections"
+    (is (not (proved? '(forall [m (Map Nat Nat) n (Map Nat Int)]
+                         (= (count (filter (fn [x] (contains? n x)) (keys m)))
+                            (count (filter (fn [x] (contains? n x)) (vals m)))))))))
+
+  (testing "6. converting an ordered filtered seq to a Clojure set strips :ordered"
+    (is (not (proved? '(forall [x Int y Int z Int]
+                         (=> (and (not= x y) (not= x z) (not= y z))
+                             (= y (first (set (remove #{x} [x y z])))))))))
+    (is (not (proved? '(forall [x Int y Int z Int]
+                         (=> (and (not= x y) (not= x z) (not= y z))
+                             (= [y z] (vec (set (remove #{x} [x y z])))))))))))

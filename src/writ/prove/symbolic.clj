@@ -213,9 +213,12 @@
   (vec (distinct (concat (get-in @st [:ground (:id base) (:args base)])
                          (when (:amap src) (map second (:stores (:amap src))))))))
 
-(defn- pair-step-one! [st gen f]
-  (swap! st assoc :gen (inc gen))
-  (try (let [fact (f)] (swap! st update :defs conj fact))
+(defn- emit-instance!
+  "Run thunk at generation gen; if it returns a formula, append it to :defs,
+  ignoring evaluation give-ups and throws."
+  [st gen thunk]
+  (swap! st assoc :gen gen)
+  (try (when-let [fact (thunk)] (swap! st update :defs conj fact))
        (catch clojure.lang.ExceptionInfo ex (unread! ex))
        (finally (swap! st assoc :gen 0))))
 
@@ -234,7 +237,7 @@
                 :when (not (contains? (get-in @st [:pair-key-instanced i]) x))]
           (swap! taken inc)
           (swap! st update-in [:pair-key-instanced i] (fnil conj #{}) x)
-          (pair-step-one! st gen #(at-key x))))
+          (emit-instance! st (inc gen) #(at-key x))))
       (when at-pair
         (doseq [a (range (count ks))
                 b (range (inc a) (count ks))
@@ -243,7 +246,7 @@
                 :when (not (contains? (get-in @st [:pair-instanced i]) pk))]
           (swap! taken inc)
           (swap! st update-in [:pair-instanced i] (fnil conj #{}) pk)
-          (pair-step-one! st gen #(at-pair x y)))))
+          (emit-instance! st (inc gen) #(at-pair x y)))))
     @taken))
 
 (defn- key-steps!
@@ -255,10 +258,8 @@
             x (take 16 (ground-keys-of st base src))
             :when (not (contains? (get-in @st [:key-stepped i]) x))]
       (swap! taken inc)
-      (swap! st #(-> % (update-in [:key-stepped i] (fnil conj #{}) x) (assoc :gen (inc round))))
-      (try (when-let [f (fact x)] (swap! st update :defs conj f))
-           (catch clojure.lang.ExceptionInfo ex (unread! ex))
-           (finally (swap! st assoc :gen 0))))
+      (swap! st update-in [:key-stepped i] (fnil conj #{}) x)
+      (emit-instance! st (inc round) #(fact x)))
     @taken))
 
 (defn- instantiate!

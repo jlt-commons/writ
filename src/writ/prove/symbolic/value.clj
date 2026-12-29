@@ -322,7 +322,8 @@
     (:amap a) (merge-amaps st c a b)
     (:seqv a) (let [sa (:seqv a) sb (:seqv b)]
                 {:seqv (cond-> (assoc sa :sfx (mapv #(merge-values st c %1 %2) (:sfx sa) (:sfx sb)))
-                         (not= (:kind sa) (:kind sb)) (dissoc :kind))})
+                         (not= (:kind sa) (:kind sb)) (dissoc :kind)
+                         (not (and (:distinct sa) (:distinct sb))) (dissoc :distinct))})
     (contains? a :const) (merge-consts st c a b)
     :else (merge-shaped st c a b)))
 
@@ -375,6 +376,14 @@
   [st c f]
   (swap! st update :path conj c)
   (try (f) (finally (swap! st update :path pop))))
+
+(defn read-pol!
+  "Read the current evaluation polarity (:pos, :neg, or :both), recording that
+  evaluation consulted polarity so `run-once` only splits memo entries by polarity
+  when a body actually depends on it."
+  [st]
+  (swap! st update :pol-reads (fnil inc 0))
+  (:pol @st :both))
 
 (defn with-pol
   "(f) with polarity p (:pos, :neg or :both) in st."
@@ -464,21 +473,28 @@
 
 (defn- path-atoms
   "Positive and negative atoms implied syntactically by path (flattening :and,
-  including through :def-of)."
+  including through :def-of). Cached per identical path vector on st."
   [st path]
-  (let [def-of (:def-of @st)]
-    (loop [todo (vec path) out #{}]
-      (if-let [p (peek todo)]
-        (let [todo (pop todo)]
-          (cond
-            (contains? out p) (recur todo out)
-            (and (vector? p) (= :and (first p))) (recur (into todo (rest p)) (conj out p))
-            (and (symbol? p) (let [d (get def-of p)] (and (vector? d) (= :and (first d)))))
-            (recur (into todo (rest (get def-of p))) (conj out p))
-            :else (recur todo (conj out p))))
-        out))))
+  (if (empty? path)
+    #{}
+    (let [s @st]
+      (if (identical? path (:path-atoms-path s))
+        (:path-atoms s)
+        (let [def-of (:def-of s)
+              out (loop [todo (vec path) out #{}]
+                    (if-let [p (peek todo)]
+                      (let [todo (pop todo)]
+                        (cond
+                          (contains? out p) (recur todo out)
+                          (and (vector? p) (= :and (first p))) (recur (into todo (rest p)) (conj out p))
+                          (and (symbol? p) (let [d (get def-of p)] (and (vector? d) (= :and (first d)))))
+                          (recur (into todo (rest (get def-of p))) (conj out p))
+                          :else (recur todo (conj out p))))
+                      out))]
+          (swap! st assoc :path-atoms-path path :path-atoms out)
+          out)))))
 
-(defn- path-contradicts?
+(defn path-contradicts?
   "Is guard g syntactically contradicted by path atoms?"
   [atoms g]
   (cond
@@ -898,9 +914,12 @@
       (merge-values st (define! st :bool [:> len 0]) (seq-elem st s (fold [:- [:+ off len] 1])) {:nil true}))))
 
 (defn seq-append
-  "s with the known elements xs after it."
+  "s with the known elements xs after it. Appending elements may introduce
+  duplicates, so any :distinct mark on the sequence is cleared."
   [s xs]
-  (update-in s [:seqv :sfx] into xs))
+  (if (seq xs)
+    (update s :seqv #(-> % (update :sfx into xs) (dissoc :distinct)))
+    s))
 
 ;; --- walking every entry of a map of unknown size ------------------------------
 

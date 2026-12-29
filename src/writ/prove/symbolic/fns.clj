@@ -184,7 +184,7 @@
 
 (defn- core-set [st _ [a]]
   (lift st (fn [x] (clj-set
-                     (cond (:set x) {:set (-> (:set x) (assoc :distinct true) (dissoc :obj))}
+                     (cond (:set x) {:set (-> (:set x) (assoc :distinct true) (dissoc :obj :ordered :kind))}
                            (as-view x)
                            (let [v (as-view x)]
                              {:set {:mem (fn [y] (as-= #(exists! st v {:fn (fn [[e]] {:bool (equal st e y)})})))
