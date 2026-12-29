@@ -466,15 +466,19 @@
   ([init env src]
    [init env src (delay (closed-bounded {:env env} init))]))
 
-(defn- bind-env
-  "ctx with let bindings bs added to :env (without naming destructured
-  locals), for closing a let inside `closed`."
-  [ctx bs]
-  (reduce (fn [c [b init]]
-            (if (symbol? b)
-              (assoc-in c [:env b] (env-entry init (:env c)))
-              c))
-          ctx bs))
+(defn- bind-seq
+  "ctx with sequential bindings bs added to :env.  When on-bind is given,
+  calls (on-bind ctx b src) after binding b so callers (such as `bind`)
+  can also update :locals and track destructured names."
+  ([ctx bs] (bind-seq ctx bs nil))
+  ([ctx bs on-bind]
+   (reduce (fn [c [b init]]
+             (if (symbol? b)
+               (let [src (when on-bind (:writ/source (meta b)))
+                     c (assoc-in c [:env b] (env-entry init (:env c) src))]
+                 (if on-bind (on-bind c b src) c))
+               c))
+           ctx bs)))
 
 (defn- form-size
   "The tree node count of closed form f, stopping once it passes limit."
@@ -556,7 +560,7 @@
       :invoke (close-invoke ctx ast budget)
       :if (close-if ctx ast budget)
       :do (closed* ctx (:ret ast) budget)
-      :let (closed* (bind-env ctx (:bindings ast)) (:body ast) budget)
+      :let (closed* (bind-seq ctx (:bindings ast)) (:body ast) budget)
       :fn (close-fn ctx ast budget)
       :case (close-case ctx ast budget)
       opaque)))
@@ -640,6 +644,12 @@
         (vector? f) (mapv plain-sym f)
         :else f))
 
+(defn- contains-opaque?
+  "Does closed form f contain `opaque` anywhere?"
+  [f]
+  (boolean (some #(= opaque %)
+                 (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) f))))
+
 (defn- tag-test
   "[call outcomes] when closed test c says step call call's tag is one of
   the keywords given: (= tag :k), (= :k tag), identical? and
@@ -649,20 +659,21 @@
     (let [[_ a b] c
           [tag k] (if (keyword? a) [b a] [a b])
           [call i] (item-of ctx tag)]
-      (when (and call (= 0 i) (keyword? k))
+      (when (and call (= 0 i) (keyword? k) (not (contains-opaque? call)))
         [call (set (filter #(tagged-as? ctx % k) (get (:outcomes ctx) (step-of call))))]))))
 
 (defn- pred-test
   "[call #{o}] when closed test c is the predicate of outcome o of a step
   read by predicates, applied to that step's call."
   [ctx c]
-  (let [pc (plain-sym c)]
-    (first (for [call (step-calls ctx c)
-                 :let [preds (get (:preds ctx) (step-of call))]
-                 :when preds
-                 [o p] preds
-                 :when (= pc (plain-sym (p call)))]
-             [call #{o}]))))
+  (when-not (contains-opaque? c)
+    (let [pc (plain-sym c)]
+      (first (for [call (step-calls ctx c)
+                   :let [preds (get (:preds ctx) (step-of call))]
+                   :when preds
+                   [o p] preds
+                   :when (= pc (plain-sym (p call)))]
+               [call #{o}])))))
 
 (defn decides?
   "Does closed test c decide a step call's outcome: a test of its tag, or
@@ -674,10 +685,10 @@
   "ctx on the branch where closed test c is truthy (yes) or not, or nil
   when that leaves a step call no outcome: the branch is not taken."
   [ctx c yes]
-  (if-let [[call os] (and (or (tag-test ctx c) (pred-test ctx c))
-                          ;; a step whose outcomes the reading is not given is not narrowed
-                          (let [[call :as r] (or (tag-test ctx c) (pred-test ctx c))]
-                            (when (some? (narrowed ctx call)) r)))]
+  (if-let [[call os] (when-not (contains-opaque? c)
+                       (when-let [[call :as r] (or (tag-test ctx c) (pred-test ctx c))]
+                         ;; a step whose outcomes the reading is not given is not narrowed
+                         (when (some? (narrowed ctx call)) r)))]
     (let [now (narrowed ctx call)
           left (if yes (set (filter os now)) (set (remove os now)))]
       (when (seq left) (assoc-in ctx [:narrow call] left)))
@@ -793,7 +804,7 @@
         init (when (and whole (contains? (:env ctx) whole))
                (readable (:names ctx) (closed ctx {:op :ref :name whole})))
         nm (cond-> (symbol (name b)) init (with-meta {:writ/where [pattern init]}))]
-    (if (and (seq? k) (not= 'quote (first k)))
+    (if (and (seq? k) (not= 'quote (first k)) (not (contains-opaque? k)))
       (assoc-in ctx [:names k] nm)
       ctx)))
 
@@ -824,14 +835,9 @@
   (writ.lower marks it :writ/source) is kept with its pattern, and its
   closed form is added to :names, to be shown by the name (readable)."
   [ctx bs]
-  (reduce (fn [c [b init]]
-            (if (symbol? b)
-              (let [src (:writ/source (meta b))
-                    c (-> c (assoc-in [:env b] (env-entry init (:env c) src))
-                          (update :locals disj b))]
-                (if src (add-name c b src) c))
-              c))
-          ctx bs))
+  (bind-seq ctx bs (fn [c b src]
+                     (let [c (update c :locals disj b)]
+                       (if src (add-name c b src) c)))))
 
 (defn- unbind
   "ctx with names bound to what the code does not show: params, loop
@@ -883,7 +889,7 @@
   whose tag c is no outcome."
   [ctx c ks yes t]
   (let [[call i] (item-of ctx c)
-        ctx (if (and call (= 0 i) (some? (narrowed ctx call)))
+        ctx (if (and call (= 0 i) (not (contains-opaque? call)) (some? (narrowed ctx call)))
               (let [os (set (filter (fn [o] (some #(tagged-as? ctx o %) ks)) (get (:outcomes ctx) (step-of call))))
                     now (narrowed ctx call)
                     left (if yes (set (filter os now)) (set (remove os now)))]

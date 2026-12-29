@@ -307,3 +307,67 @@
       (is (= returns/opaque (:closed (first ps))))
       (is (= 1 (count ps-deep)))
       (is (some #{returns/opaque} (tree-seq coll? seq (:closed (first ps-deep))))))))
+
+(deftest opaque-step-calls-do-not-narrow-each-other
+  (let [forms '[(defn route-if [f x y]
+                  (let [a0 (f x) a1 [a0 a0] a2 [a1 a1] a3 [a2 a2] a4 [a3 a3]
+                        a5 [a4 a4] a6 [a5 a5] a7 [a6 a6] a8 [a7 a7] a9 [a8 a8]
+                        b0 (f y) b1 [b0 b0] b2 [b1 b1] b3 [b2 b2] b4 [b3 b3]
+                        b5 [b4 b4] b6 [b5 b5] b7 [b6 b6] b8 [b7 b7] b9 [b8 b8]
+                        r1 (step a9)
+                        r2 (step b9)]
+                    (if (= (first r1) :ok)
+                      (if (= (first r2) :err)
+                        [:ok-then-err]
+                        [:ok-then-ok])
+                      [:first-err])))
+                (defn route-case [f x y]
+                  (let [a0 (f x) a1 [a0 a0] a2 [a1 a1] a3 [a2 a2] a4 [a3 a3]
+                        a5 [a4 a4] a6 [a5 a5] a7 [a6 a6] a8 [a7 a7] a9 [a8 a8]
+                        b0 (f y) b1 [b0 b0] b2 [b1 b1] b3 [b2 b2] b4 [b3 b3]
+                        b5 [b4 b4] b6 [b5 b5] b7 [b6 b6] b8 [b7 b7] b9 [b8 b8]
+                        r1 (step a9)
+                        r2 (step b9)]
+                    (case (first r1)
+                      :ok (case (first r2)
+                            :err [:ok-then-err]
+                            :ok [:ok-then-ok])
+                      :err [:first-err])))
+                (defn route-pred [f x y]
+                  (let [a0 (f x) a1 [a0 a0] a2 [a1 a1] a3 [a2 a2] a4 [a3 a3]
+                        a5 [a4 a4] a6 [a5 a5] a7 [a6 a6] a8 [a7 a7] a9 [a8 a8]
+                        b0 (f y) b1 [b0 b0] b2 [b1 b1] b3 [b2 b2] b4 [b3 b3]
+                        b5 [b4 b4] b6 [b5 b5] b7 [b6 b6] b8 [b7 b7] b9 [b8 b8]
+                        r1 (step a9)
+                        r2 (step b9)]
+                    (if (ok? r1)
+                      (if (err? r2)
+                        [:ok-then-err]
+                        [:ok-then-ok])
+                      [:first-err])))
+                (defn route-exact [x]
+                  (let [r (step x)]
+                    (if (= (first r) :ok)
+                      (if (= (first r) :err)
+                        [:impossible]
+                        [:ok])
+                      [:err])))]
+        defns (returns/forms-defns 'writ.check-test forms)
+        opts {:steps '#{step} :outcomes {'step #{:ok :err}}}]
+    (testing "if tag tests on independent oversized inputs do not narrow each other"
+      (let [ps (returns/step-returns 'writ.check-test 'route-if defns opts)]
+        (is (= #{:ok-then-err :ok-then-ok :first-err} (set (map :tag ps))))
+        (is (every? #(empty? (:narrow %)) ps))))
+    (testing "case tag tests on independent oversized inputs do not narrow each other"
+      (let [ps (returns/step-returns 'writ.check-test 'route-case defns opts)]
+        (is (= #{:ok-then-err :ok-then-ok :first-err} (set (map :tag ps))))
+        (is (every? #(empty? (:narrow %)) ps))))
+    (testing "predicate tests on independent oversized inputs do not narrow each other"
+      (let [ps (returns/step-returns 'writ.check-test 'route-pred defns
+                                     (assoc opts :preds {'step {:ok (fn [c] (list 'ok? c))
+                                                                :err (fn [c] (list 'err? c))}}))]
+        (is (= #{:ok-then-err :ok-then-ok :first-err} (set (map :tag ps))))
+        (is (every? #(empty? (:narrow %)) ps))))
+    (testing "exact non-opaque step calls still narrow normally"
+      (let [ps (returns/step-returns 'writ.check-test 'route-exact defns opts)]
+        (is (= #{:ok :err} (set (map :tag ps))))))))
