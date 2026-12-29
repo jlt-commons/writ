@@ -488,48 +488,77 @@
       (walk f)
       @n)))
 
+(declare closed*)
+
+(defn- close-ref
+  [ctx ast budget]
+  (if-let [[init env _ cached] (get (:env ctx) (:name ast))]
+    (if cached
+      (let [[v sz] @cached]
+        (if (neg? (swap! budget - (dec sz))) opaque v))
+      (closed* (assoc ctx :env env) init budget))
+    (:name ast)))
+
+(defn- close-coll
+  [ctx items budget f]
+  (let [xs (mapv #(closed* ctx % budget) items)]
+    (if (neg? @budget) opaque (f xs))))
+
+(defn- close-map
+  [ctx ast budget]
+  (let [ks (mapv #(closed* ctx % budget) (:keys ast))
+        vs (mapv #(closed* ctx % budget) (:vals ast))]
+    (if (neg? @budget) opaque (zipmap ks vs))))
+
+(defn- close-invoke
+  [ctx ast budget]
+  (let [f (closed* ctx (:fn ast) budget)
+        args (mapv #(closed* ctx % budget) (:args ast))]
+    (if (neg? @budget) opaque (folded (apply list f args)))))
+
+(defn- close-if
+  [ctx ast budget]
+  (let [t (closed* ctx (:test ast) budget)]
+    (if (neg? @budget)
+      opaque
+      (let [d (decided t)]
+        (cond (true? d) (closed* ctx (:then ast) budget)
+              (false? d) (closed* ctx (:else ast) budget)
+              :else (let [th (closed* ctx (:then ast) budget)
+                          el (closed* ctx (:else ast) budget)]
+                      (if (neg? @budget) opaque (list 'if t th el))))))))
+
+(defn- close-fn
+  [ctx ast budget]
+  (let [b (closed* (update ctx :env #(apply dissoc % (:params ast))) (:body ast) budget)]
+    (if (neg? @budget) opaque (list 'fn (vec (:params ast)) b))))
+
+(defn- close-case
+  [ctx ast budget]
+  (let [s (closed* ctx (:scrut ast) budget)]
+    (if (neg? @budget)
+      opaque
+      (let [cls (into [] (mapcat (fn [{:keys [test body]}] [test (closed* ctx body budget)]))
+                      (:clauses ast))
+            def (when (:default ast) [(closed* ctx (:default ast) budget)])]
+        (if (neg? @budget) opaque (apply list 'case s (concat cls def)))))))
+
 (defn- closed*
   [ctx ast budget]
   (if (neg? (swap! budget dec))
     opaque
     (case (:op ast)
-      :ref (if-let [[init env _ cached] (get (:env ctx) (:name ast))]
-             (if cached
-               (let [[v sz] @cached]
-                 (if (neg? (swap! budget - (dec sz))) opaque v))
-               (closed* (assoc ctx :env env) init budget))
-             (:name ast))
+      :ref (close-ref ctx ast budget)
       :lit (form-of ast)
-      :vec (let [xs (mapv #(closed* ctx % budget) (:items ast))]
-             (if (neg? @budget) opaque xs))
-      :set (let [xs (mapv #(closed* ctx % budget) (:items ast))]
-             (if (neg? @budget) opaque (set xs)))
-      :map (let [ks (mapv #(closed* ctx % budget) (:keys ast))
-                 vs (mapv #(closed* ctx % budget) (:vals ast))]
-             (if (neg? @budget) opaque (zipmap ks vs)))
-      :invoke (let [f (closed* ctx (:fn ast) budget)
-                    args (mapv #(closed* ctx % budget) (:args ast))]
-                (if (neg? @budget) opaque (folded (apply list f args))))
-      :if (let [t (closed* ctx (:test ast) budget)]
-            (if (neg? @budget)
-              opaque
-              (let [d (decided t)]
-                (cond (true? d) (closed* ctx (:then ast) budget)
-                      (false? d) (closed* ctx (:else ast) budget)
-                      :else (let [th (closed* ctx (:then ast) budget)
-                                  el (closed* ctx (:else ast) budget)]
-                              (if (neg? @budget) opaque (list 'if t th el)))))))
+      :vec (close-coll ctx (:items ast) budget identity)
+      :set (close-coll ctx (:items ast) budget set)
+      :map (close-map ctx ast budget)
+      :invoke (close-invoke ctx ast budget)
+      :if (close-if ctx ast budget)
       :do (closed* ctx (:ret ast) budget)
       :let (closed* (bind-env ctx (:bindings ast)) (:body ast) budget)
-      :fn (let [b (closed* (update ctx :env #(apply dissoc % (:params ast))) (:body ast) budget)]
-            (if (neg? @budget) opaque (list 'fn (vec (:params ast)) b)))
-      :case (let [s (closed* ctx (:scrut ast) budget)]
-              (if (neg? @budget)
-                opaque
-                (let [cls (into [] (mapcat (fn [{:keys [test body]}] [test (closed* ctx body budget)]))
-                                (:clauses ast))
-                      def (when (:default ast) [(closed* ctx (:default ast) budget)])]
-                  (if (neg? @budget) opaque (apply list 'case s (concat cls def))))))
+      :fn (close-fn ctx ast budget)
+      :case (close-case ctx ast budget)
       opaque)))
 
 (defn- closed-bounded

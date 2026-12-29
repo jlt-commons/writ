@@ -302,7 +302,7 @@
   {:path "src/writ/spec/report.clj"
    :sha256 "93751bdf115cebe4df44ce2feb5e8876bbfd30c4108732f98ea26cdf061188b5"}
   {:path "src/writ/spec/returns.clj"
-   :sha256 "e6865d802388f598a80389237009f59e1bb8d97b04b9beb2efcaa14d3797cb79"}
+   :sha256 "67ebb0a078a25e00c293d0375805228cd8a834c442f6f57780a2879e27e5088d"}
   {:path "src/writ/spec/routing.clj"
    :sha256 "71c22fb94ddad25c5a9fca9bda1efbcc3cd2575ea7097bad397b03507786ceb9"}
   {:path "src/writ/spec/state_search.clj"
