@@ -68,7 +68,7 @@
 
 (deftest false-twins-are-refuted-constructively-in-the-kernel
   (is (= :ok (kp/check-all!)))
-  (testing "n4_f2 Agreement is constructively refuted (6-step reachable fork trace, 0 axioms)"
+  (testing "n4_f2 Agreement is constructively refuted (8-step round-3 fork trace, 0 axioms)"
     (let [ax (assert-kernel-theorem!
               "TM.n4f2_not_agreement"
               (list 'Not (rts-invariant-form 'TM.n4f2Tla 'TM.Agreement)))]
@@ -79,7 +79,7 @@
               '(Not (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2QntBug)
                                         (fn [_ :- Unit, s :- TM.State] (TM.EvSubMsgs s)))))]
       (is (empty? ax))))
-  (testing ".qnt buggy OnQuorumOfNilPrevotes is constructively refuted for LockInv (8-step trace, 0 axioms)"
+  (testing ".qnt buggy OnQuorumOfNilPrevotes is constructively refuted for LockInv (28-step trace, 0 axioms)"
     (let [ax (assert-kernel-theorem!
               "TM.qnt_bug_breaks_ev_polka"
               (list 'Not (rts-invariant-form 'TM.n4f1QntBug 'TM.LockInv)))]
@@ -147,35 +147,114 @@
                     (:src msg))))
       (t/threshold2 m)))
 
-(defn- clj-typed-inv?
-  "Clojure mirror of TM.TypedInv (EvSubMsgs + LockInv + DecisionInv + NoCorrEquiv)."
+(defn- clj-no-future?
+  "Clojure mirror of TM.NoFuture: no correct process has prevotes/precommits in future rounds
+  or ahead of its current step."
+  [m s]
+  (every? (fn [p]
+            (let [rp (get-in s [:round p])
+                  stp (get-in s [:step p])
+                  has-pv? (fn [r] (some #(= p (:src %)) (get-in s [:msgs-prevote r])))
+                  has-pc? (fn [r] (some #(= p (:src %)) (get-in s [:msgs-precommit r])))]
+              (and (every? (fn [r] (and (not (has-pv? r)) (not (has-pc? r))))
+                           (filter #(> % rp) (t/rounds m)))
+                   (or (not= stp "propose") (and (not (has-pv? rp)) (not (has-pc? rp))))
+                   (or (not= stp "prevote") (not (has-pc? rp))))))
+          (:corr m)))
+
+(defn- clj-no-corr-equiv?
+  "Clojure mirror of TM.NoCorrEquiv: no correct process sends two distinct prevotes or
+  precommits in the same round."
+  [m s]
+  (every? (fn [p]
+            (every? (fn [r]
+                      (let [pvs (set (for [msg (get-in s [:msgs-prevote r]) :when (= p (:src msg))] (:id msg)))
+                            pcs (set (for [msg (get-in s [:msgs-precommit r]) :when (= p (:src msg))] (:id msg)))]
+                        (and (<= (count pvs) 1) (<= (count pcs) 1))))
+                    (t/rounds m)))
+          (:corr m)))
+
+(defn- clj-lock-inv?
+  "Clojure mirror of TM.LockInv: nil-round implies nil-value, active lock carries an evidence
+  polka, and every historical valid precommit by a correct process is dominated by its lock
+  and backed by an evidence polka."
+  [m s]
+  (every? (fn [p]
+            (let [rp (get-in s [:round p])
+                  stp (get-in s [:step p])
+                  lr (get-in s [:locked-round p])
+                  lv (get-in s [:locked-value p])]
+              (and (if (= lr t/nil-round)
+                     (= lv t/nil-value)
+                     (and (<= lr rp)
+                          (or (not (contains? #{"propose" "prevote"} stp)) (< lr rp))
+                          (t/valid? m lv)
+                          (ev-polka? m s lr lv)))
+                   (every? (fn [r1]
+                             (every? (fn [msg]
+                                       (let [v1 (:id msg)]
+                                         (if (and (= p (:src msg)) (t/valid? m v1))
+                                           (and (not= lr t/nil-round)
+                                                (<= r1 lr)
+                                                (or (not= lr r1) (= lv v1))
+                                                (ev-polka? m s r1 v1))
+                                           true)))
+                                     (get-in s [:msgs-precommit r1])))
+                           (t/rounds m)))))
+          (:corr m)))
+
+(defn- clj-lock-history?
+  "Clojure mirror of TM.LockHistory: if a correct process precommits valid v1 at r1 and later
+  prevotes valid v2 != v1 at r2 > r1, an evidence polka for v2 exists in some r in [r1, r2)."
+  [m s]
+  (every? (fn [p]
+            (every? true?
+                    (for [r1 (t/rounds m)
+                          r2 (t/rounds m) :when (< r1 r2)
+                          pc (get-in s [:msgs-precommit r1]) :when (and (= p (:src pc)) (t/valid? m (:id pc)))
+                          pv (get-in s [:msgs-prevote r2]) :when (and (= p (:src pv)) (t/valid? m (:id pv))
+                                                                      (not= (:id pc) (:id pv)))]
+                      (boolean (some #(ev-polka? m s % (:id pv))
+                                     (filter #(and (<= r1 %) (< % r2)) (t/rounds m)))))))
+          (:corr m)))
+
+(defn- clj-decision-inv?
+  "Clojure mirror of TM.DecisionInv: every non-nil decision is valid and backed by an
+  evidence precommit quorum."
   [m s]
   (let [ev-pc-quorum? (fn [r v]
                         (>= (count (set (for [msg (:evidence-precommit s)
                                               :when (and (= r (:round msg)) (= v (:id msg)))]
                                           (:src msg))))
                             (t/threshold2 m)))]
-    (and (ev-sub-msgs? s)
-         (every? (fn [p]
-                   (let [rp (get-in s [:round p])
-                         stp (get-in s [:step p])
-                         lr (get-in s [:locked-round p])
-                         lv (get-in s [:locked-value p])
-                         dp (get-in s [:decision p])]
-                     (and (if (= lr t/nil-round)
-                            (= lv t/nil-value)
-                            (and (<= lr rp)
-                                 (or (not (contains? #{"propose" "prevote"} stp)) (< lr rp))
-                                 (t/valid? m lv)
-                                 (ev-polka? m s lr lv)))
-                          (or (= dp t/nil-value)
-                              (and (t/valid? m dp)
-                                   (some #(ev-pc-quorum? % dp) (t/rounds m)))))))
-                 (:corr m)))))
+    (every? (fn [p]
+              (let [dp (get-in s [:decision p])]
+                (or (= dp t/nil-value)
+                    (and (t/valid? m dp)
+                         (some #(ev-pc-quorum? % dp) (t/rounds m))))))
+            (:corr m))))
+
+(defn- clj-typed-inv?
+  "Complete Clojure mirror of TM.TypedInv (NoFuture + NoCorrEquiv + LockInv + LockHistory +
+  DecisionInv + EvSubMsgs)."
+  [m s]
+  (and (clj-no-future? m s)
+       (clj-no-corr-equiv? m s)
+       (clj-lock-inv? m s)
+       (clj-lock-history? m s)
+       (clj-decision-inv? m s)
+       (ev-sub-msgs? s)))
 
 (defn- replay-n4f2-fork [m]
-  (let [s0 (t/full-init m)
-        pr3 (get-in s0 [:msgs-propose 3])]
+  ;; Lockstep replay of TM.n4f2_fork_reachable (8 steps in round 3, faulty proposer p4):
+  ;; exact minimal legal initial draw from faulty-proposals / faulty-pres (no nilVal votes).
+  (let [pr3 (set (for [q (:faulty m) v (:valid-values m)]
+                   {:src q :round 3 :proposal v :valid-round t/nil-round}))
+        pv3 (set (for [q (:faulty m) v (:valid-values m)]
+                   {:src q :round 3 :id v}))
+        s0 (t/init-state m pr3 pv3 pv3)]
+    (assert (set/subset? pr3 (t/faulty-proposals m)))
+    (assert (set/subset? pv3 (t/faulty-pres m)))
     (-> s0
         (#(t/on-round-catchup m % "p1" 3 pr3 #{} #{}))
         (#(t/on-round-catchup m % "p2" 3 pr3 #{} #{}))
@@ -189,20 +268,27 @@
 (defn- replay-bug-catchup [m]
   (let [pv1 #{{:src "p3" :round 1 :id "v0"} {:src "p4" :round 1 :id "v0"}}
         s0 (t/init-state m #{} pv1 #{})]
+    (assert (set/subset? pv1 (t/faulty-pres m)))
     (t/on-round-catchup m s0 "p1" 1 #{} pv1 #{})))
 
 (defn- advance-timeout-round [m s r]
   (let [prop ((:proposer m) r)
         others (sort (disj (:corr m) prop))
         s1 (reduce (fn [st p] (t/on-timeout-propose m st p)) s others)
-        pv (get-in s1 [:msgs-prevote r])
+        pv (into #{{:src "p4" :round r :id "v0"}}
+                 (map (fn [q] {:src q :round r :id t/nil-value}) others))
         s2 (reduce (fn [st p] (t/upon-quorum-of-prevotes-any m st p pv)) s1 others)
-        pc (get-in s2 [:msgs-precommit r])]
+        pc (into #{{:src "p4" :round r :id "v1"}}
+                 (map (fn [q] {:src q :round r :id t/nil-value}) others))]
     (reduce (fn [st p] (t/upon-quorum-of-precommits-any m st p pc)) s2 (sort (:corr m)))))
 
 (defn- replay-bug-nil-prevotes [m]
-  (let [s0 (t/full-init m)
-        ;; Round 0: p1 locks v0 on polka {p1, p2, p4}; p2, p3 precommit nil;
+  ;; Lockstep replay of TM.qnt_bug_breaks_ev_polka (28 steps across rounds 0 -> 1 -> 2 -> 3):
+  ;; exact legal initial draw matching TM.bugNilInit (no proposals, no nilVal faulty votes).
+  (let [pv-init (set (for [r (t/rounds m)] {:src "p4" :round r :id "v0"}))
+        pc-init (set (for [r (t/rounds m)] {:src "p4" :round r :id "v1"}))
+        s0 (t/init-state m #{} pv-init pc-init)
+        ;; Round 0 (10 steps): p1 locks v0 on polka {p1, p2, p4}; p2, p3 precommit nil;
         ;; all three advance to round 1 on precommits {p2(nil), p3(nil), p4(v1)} (no round-0 v0!)
         s1 (-> s0
                (#(t/insert-proposal m % "p1" "v0"))
@@ -210,29 +296,34 @@
                (#(t/upon-proposal-in-propose m % "p2" "v0"))
                (#(t/on-timeout-propose m % "p3"))
                (#(t/upon-proposal-in-prevote-or-commit-and-prevote m % "p1" "v0" t/nil-round)))
-        pv0 (get-in s1 [:msgs-prevote 0])
+        pv0 #{{:src "p1" :round 0 :id "v0"}
+              {:src "p2" :round 0 :id "v0"}
+              {:src "p4" :round 0 :id "v0"}}
         s2 (reduce (fn [st p] (t/upon-quorum-of-prevotes-any m st p pv0)) s1 ["p2" "p3"])
         pc0 #{{:src "p2" :round 0 :id t/nil-value}
               {:src "p3" :round 0 :id t/nil-value}
               {:src "p4" :round 0 :id "v1"}}
         s3 (reduce (fn [st p] (t/upon-quorum-of-precommits-any m st p pc0)) s2 ["p1" "p2" "p3"])
-        ;; Rounds 1 and 2: advance all three to round 3 (proposer p4), where all three time out
+        ;; Rounds 1 and 2 (7 + 7 steps): advance all three to round 3 (proposer p4)
         s4 (-> s3
                (#(advance-timeout-round m % 1))
                (#(advance-timeout-round m % 2)))]
+    (assert (set/subset? pv-init (t/faulty-pres m)))
+    (assert (set/subset? pc-init (t/faulty-pres m)))
+    ;; Round 3 (4 steps): all three time out, p1 fires OnQuorumOfNilPrevotes
     (-> (reduce (fn [st p] (t/on-timeout-propose m st p)) s4 ["p1" "p2" "p3"])
         (#(t/on-quorum-of-nil-prevotes m % "p1")))))
 
 (deftest clojure-model-matches-kernel-counterexamples
-  (testing "6-step n4_f2 fork trace breaks Agreement while preserving TypedInv and Accountability"
-    (let [s6 (replay-n4f2-fork n4-f2-tla)]
-      (is (some? s6))
-      (is (= {"p1" "v0" "p2" "v1"} (:decision s6)))
-      (is (not (t/agreement? n4-f2-tla s6)))
-      (is (clj-typed-inv? n4-f2-tla s6))
-      (is (t/accountability? n4-f2-tla s6))
-      (is (every? #(t/equivocation-by? s6 %) ["p3" "p4"]))))
-  (testing "1-step OnRoundCatchup breaks EvSubMsgs in .qnt but preserves it under TLA+ evidence"
+  (testing "8-step round-3 n4_f2 fork trace breaks Agreement while preserving complete TypedInv and Accountability"
+    (let [s8 (replay-n4f2-fork n4-f2-tla)]
+      (is (some? s8))
+      (is (= {"p1" "v0" "p2" "v1"} (:decision s8)))
+      (is (not (t/agreement? n4-f2-tla s8)))
+      (is (clj-typed-inv? n4-f2-tla s8))
+      (is (t/accountability? n4-f2-tla s8))
+      (is (every? #(t/equivocation-by? s8 %) ["p3" "p4"]))))
+  (testing "1-step OnRoundCatchup breaks EvSubMsgs in .qnt but preserves complete TypedInv under TLA+ evidence"
     (let [qnt-s1 (replay-bug-catchup t/n4-f2)
           tla-s1 (replay-bug-catchup n4-f2-tla)]
       (is (some? qnt-s1))
@@ -240,14 +331,14 @@
       (is (some? tla-s1))
       (is (ev-sub-msgs? tla-s1))
       (is (clj-typed-inv? n4-f2-tla tla-s1))))
-  (testing "8-step OnQuorumOfNilPrevotes wipes locked polka in .qnt but preserves LockInv under TLA+"
-    (let [qnt-s8 (replay-bug-nil-prevotes t/n4-f1)
-          tla-s8 (replay-bug-nil-prevotes n4-f1-tla)]
-      (is (some? qnt-s8))
-      (is (= 0 (get-in qnt-s8 [:locked-round "p1"])))
-      (is (= "v0" (get-in qnt-s8 [:locked-value "p1"])))
-      (is (not (ev-polka? t/n4-f1 qnt-s8 0 "v0")))
-      (is (not (clj-typed-inv? t/n4-f1 qnt-s8)))
-      (is (some? tla-s8))
-      (is (ev-polka? n4-f1-tla tla-s8 0 "v0"))
-      (is (clj-typed-inv? n4-f1-tla tla-s8)))))
+  (testing "28-step OnQuorumOfNilPrevotes wipes locked polka in .qnt but preserves complete TypedInv under TLA+"
+    (let [qnt-s28 (replay-bug-nil-prevotes t/n4-f1)
+          tla-s28 (replay-bug-nil-prevotes n4-f1-tla)]
+      (is (some? qnt-s28))
+      (is (= 0 (get-in qnt-s28 [:locked-round "p1"])))
+      (is (= "v0" (get-in qnt-s28 [:locked-value "p1"])))
+      (is (not (ev-polka? t/n4-f1 qnt-s28 0 "v0")))
+      (is (not (clj-typed-inv? t/n4-f1 qnt-s28)))
+      (is (some? tla-s28))
+      (is (ev-polka? n4-f1-tla tla-s28 0 "v0"))
+      (is (clj-typed-inv? n4-f1-tla tla-s28)))))
