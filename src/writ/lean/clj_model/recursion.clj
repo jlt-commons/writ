@@ -53,7 +53,6 @@
 (def ^:private l1 (lvl/succ lvl/zero))
 (def ^:private V (c "CljM.V"))
 (def ^:private NatT (c "Nat"))
-(def ^:private Prop (e/sort' lvl/zero))
 (def ^:private OptV (e/app (e/const' (nm "Option") [lvl/zero]) V))
 
 (defn- arrows [doms cod] (reduce (fn [acc d] (e/forall' "_" d acc :default)) cod (reverse doms)))
@@ -543,14 +542,14 @@
       :else {:proved {:ps ps :cname cname :goal goal} :split? split?})))
 
 (defn- prove-step
-  "Prove the step from template `tm` in `env`. Returns {:proved … :split?} on success,
-   {:new [template …] :split?} when recursive calls leave the templates, {:measure [goal …]}
-   when only the measure fails, or {:failed [goal …]}. Without case splits first (a template's
-   list stays general, so the templates it adds do), unless `forced-split?` remembers an earlier
-   round already split this template; with splits when a call's argument is left undetermined."
-  [env grp mu templates tm cname unfold forced-split?]
-  (let [st {:env env :grp grp :mu mu :templates templates :cname cname :unfold unfold}
-        lists? (some #(list-type? (nth % 2)) (:vars tm))]
+  "Prove the step from template `tm` (`st`: env, grp, mu, templates, cname and unfold).
+   Returns {:proved … :split?} on success, {:new [template …] :split?} when recursive calls
+   leave the templates, {:measure [goal …]} when only the measure fails, or {:failed [goal …]}.
+   Without case splits first (a template's list stays general, so the templates it adds do),
+   unless `forced-split?` remembers an earlier round already split this template; with splits
+   when a call's argument is left undetermined."
+  [st tm forced-split?]
+  (let [lists? (some #(list-type? (nth % 2)) (:vars tm))]
     (if (and forced-split? lists?)
       (step-attempt st tm true)
       (let [r (step-attempt st tm false)]
@@ -623,10 +622,11 @@
   [grp mu templates cname unfold split-keys]
   (let [base-env @state/lean-env]
     (loop [templates (vec templates) split-keys split-keys round 0]
-      (let [res (reduce (fn [{:keys [proved new measure split-keys]} [j tm]]
+      (let [round-st {:env base-env :grp grp :mu mu :templates templates :unfold unfold}
+            res (reduce (fn [{:keys [proved new measure split-keys]} [j tm]]
                           (let [sn (str cname ".step" j)
                                 tk (template-key tm)
-                                r (prove-step base-env grp mu templates tm sn unfold (contains? split-keys tk))
+                                r (prove-step (assoc round-st :cname sn) tm (contains? split-keys tk))
                                 split-keys (if (:split? r) (conj split-keys tk) split-keys)]
                             (cond
                               (:failed r) (reduced r)
