@@ -25,6 +25,14 @@
 (defn spin-step [_st _reply]
   [:Do :tick 0])
 
+(defn step-1000 [st _reply]
+  (if (< st 1000)
+    [:Do st (inc st)]
+    [:Done :finished]))
+
+(defn count-spin-step [st _reply]
+  [:Do st (inc st)])
+
 (defn run-vend-ok [s q c a]
   (spec/drive (vend/start s q c a) vend/step (fn [_req] :ok)))
 
@@ -32,6 +40,35 @@
 
 (defn apply-n [n f x]
   (if (zero? n) x (recur (dec n) f (f x))))
+
+(defn drop-rest-apply [f n & xs]
+  (if (zero? n)
+    (f (count xs))
+    (recur f (dec n) (next xs))))
+
+(defn fixed-vs-variadic
+  ([f] 42)
+  ([f & xs]
+   (if (empty? xs)
+     (fixed-vs-variadic f)
+     (+ (f (first xs))
+        (if (next xs)
+          (fixed-vs-variadic f (second xs))
+          (fixed-vs-variadic f))))))
+
+(defn hof-to-val-arity
+  ([x] (+ x 10))
+  ([n f x]
+   (if (zero? n)
+     (hof-to-val-arity x)
+     (hof-to-val-arity (dec n) f (f x)))))
+
+(defn fixed-vs-variadic-val
+  ([x] (+ x 100))
+  ([x & xs]
+   (if (next xs)
+     (+ x (fixed-vs-variadic-val (first xs) (second xs)))
+     (+ x (fixed-vs-variadic-val (first xs))))))
 
 (defn all-match? [p xs]
   (if (seq xs)

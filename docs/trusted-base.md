@@ -2182,8 +2182,13 @@ user code. Recursive callees taking higher-order function arguments (self-
 recursive via `recur` or by name, multi-arity, or mutually recursive, including
 swapping invariant function arguments) are specialized into finite `CljM.fix<k>`
 groups over their value parameters via `writ.lean.clj-model.hof` (pinned) and
-`writ.lean.clj-model.translate`; recursive calls that change or shadow a
-function argument, or pass a function into a variadic rest, are refused.
+`writ.lean.clj-model.translate`; `recur` passes filtered value atoms directly
+without double-packing variadic rest parameters, runtime arity selection checks
+the complete declaration before group membership (so non-group arities dispatch
+outside the group instead of mis-dispatching to a variadic arity or fabricating
+throws), sourced recursive members resolve by Var identity rather than bare
+lexical names, and recursive calls that change or shadow a function argument, or
+pass a function into a variadic rest, are refused.
 `writ.lean.clj-model.recursion` and `writ.lean.clj-model.split` (both outside
 the trusted base as proof producers) include `F`'s free variables in a recursive
 group's context, try pure `weight(x_i) - 1` measures for mutual recursion, and

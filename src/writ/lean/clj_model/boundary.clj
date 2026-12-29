@@ -44,7 +44,7 @@
             [writ.lean.clj-model.keyed :as keyed]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.sources :as sources]
-            [writ.lean.clj-model.translate :as translate]
+            [writ.lean.clj-model.translate :as tr]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
@@ -570,7 +570,7 @@
   (if-not (symbol? impl-form)
     {:form impl-form :ns ns-sym :from :inline}
     (let [v (ns-resolve ns-sym impl-form)
-          _ (when-not (var? v) (translate/refuse! :no-source impl-form))]
+          _ (when-not (var? v) (tr/refuse! :no-source impl-form))]
       (or (source/registered-source v)
           (sources/writ-modelled-source v)
           (let [found (source/var-defn v)]
@@ -583,8 +583,8 @@
                          (:record found) (sources/record-defn (:ns found) (:name (meta v)) (:record found))
                          :else nil)]
               (when-not form
-                (translate/refuse! :no-source impl-form))
-              {:form (translate/defn->fn form) :ns (:ns found) :from :source :file (:file found)}))))))
+                (tr/refuse! :no-source impl-form))
+              {:form (tr/defn->fn form) :ns (:ns found) :from :source :file (:file found)}))))))
 
 ;; ── define-modelled! ────────────────────────────────────────────────────────────────────
 
@@ -615,18 +615,18 @@
         source (model-source impl-form ns-sym)
         model-name (str fn-name ".clj")
         fn-params (into {} (keep-indexed (fn [i c] (when-let [k (:fn-arity c)] [i k]))) codecs)
-        model-form (translate/model-defn model-name (:form source) (:ns source) fn-name
-                                         (cond-> {:arity (count pairs)}
-                                           mode (assoc :mode mode)
-                                           (seq fn-params) (assoc :fn-params fn-params)))
+        model-form (tr/model-defn model-name (:form source) (:ns source) fn-name
+                                  (cond-> {:arity (count pairs)}
+                                    mode (assoc :mode mode)
+                                    (seq fn-params) (assoc :fn-params fn-params)))
         arity (select-keys (meta model-form) [:clj-model/fixed :clj-model/rest?])
-        _ (when-not (translate/accepts? arity (count pairs))
+        _ (when-not (tr/accepts? arity (count pairs))
             (throw (ex-info "clj-model: the fn literal's arity differs from the declared parameters"
                             {:params params :impl impl-form})))
         _ (m/eval-forms! [model-form])
         args (mapv first pairs)
         model-app (list* (symbol model-name)
-                         (translate/pack-args arity (map (fn [p c] (list (symbol (:enc c)) p)) args codecs)))
+                         (tr/pack-args arity (map (fn [p c] (list (symbol (:enc c)) p)) args codecs)))
         result (list 'Option.bind model-app (symbol (:dec rc)))
         body (list 'Option.getD result (:default rc))
         statement (list '= 'Bool (list 'Option.isSome result) true)

@@ -684,12 +684,6 @@
         arities (if (vector? (first more)) [more] more)]
     {:self self :arities (mapv #(parse-arity form %) arities)}))
 
-(defn- pick-arity
-  "Clojure's choice: the fixed arity of exactly n, else the variadic arity if n reaches it."
-  [arities n]
-  (or (first (filter #(and (nil? (:rest %)) (= n (count (:params %)))) arities))
-      (first (filter #(and (:rest %) (<= (count (:params %)) n)) arities))))
-
 (defn- rest-term
   "The value of a variadic parameter: nil, or the extra arguments as a seq."
   [extras]
@@ -711,7 +705,7 @@
         (get (:builders (local-group locals [{:name nm :arities arities :fuel (:fuel (meta self))}])) nm))
       (let [locals (dissoc locals ::recur)]
         (fn [atoms]
-          (if-let [ar (pick-arity arities (count atoms))]
+          (if-let [ar (hof/pick-arity arities (count atoms))]
             (tr (bind-params locals ar atoms) (:body ar))
             (throws-term)))))))
 
@@ -916,24 +910,28 @@
    the arity by the number of arguments (none when none takes them: Clojure throws), then
    `(call member packed-atoms)`."
   [ms call]
-  (fn [atoms] (if-let [m (pick-arity ms (count atoms))] (call m (packed m atoms)) (throws-term))))
+  (fn [atoms] (if-let [m (hof/pick-arity ms (count atoms))] (call m (packed m atoms)) (throws-term))))
 
 (defn index-members
-  "`fns` [{:name :arities :fuel :ns}] → {:members [arity + :idx :fuel :ns …] :names {name [idx …]}}."
+  "`fns` [{:name :arities :fuel :ns}] → {:members [arity + :idx :ar-idx :fuel :ns …] :names {name [idx …]}}."
   [fns]
   (reduce (fn [acc {:keys [name arities fuel ns]}]
             (let [i (count (:members acc))]
               (-> acc
-                  (update :members into (map-indexed (fn [j ar] (assoc ar :idx (+ i j) :fuel fuel :ns ns)) arities))
-                  (assoc-in [:names name] (vec (range i (+ i (count arities))))))))
+                  (update :members into (map-indexed (fn [j ar]
+                                                       (assoc ar :idx (+ i j)
+                                                              :ar-idx (get ar :ar-idx j)
+                                                              :fuel fuel :ns ns))
+                                                     arities))
+                  (cond-> name (assoc-in [:names name] (vec (range i (+ i (count arities)))))))))
           {:members [] :names {}} fns))
 
 (defn group-functional
   "Translate the members of a recursive group under `locals`. `names` {local-name [idx …]} and
-   `vars` {var [idx …]} are how its bodies call the group. Returns {:k k :binders [self tag x…]
-   :body term}: the functional's parameters (self : Nat → V^k → Option V, tag : Nat, x… : V)
-   and its body, which dispatches on the tag. In throw mode the members answer `CljM.R`
-   (self : Nat → V^k → CljM.R), run by `CljM.rfix<k>`."
+   `vars` {var {:idxs [idx …] :arities [arity …]}} are how its bodies call the group. Returns
+   {:k k :binders [self tag x…] :body term}: the functional's parameters (self : Nat → V^k →
+   Option V, tag : Nat, x… : V) and its body, which dispatches on the tag. In throw mode the
+   members answer `CljM.R` (self : Nat → V^k → CljM.R), run by `CljM.rfix<k>`."
   [locals members names vars]
   (group-functional* locals members names vars))
 
@@ -946,14 +944,19 @@
         ops (hof-ops)
         name-entry (fn [idxs]
                      (let [ms (mapv members idxs)]
-                       (if (some (comp seq :fn-params) ms) {::hof-call (hof/group-handler ops ms call false)} {::fn (dispatch-call ms call)})))
-        ;; a var's arities in the group: a call taking none of them is nil, a call of the var's
-        ;; other arities (var-call), modelled apart
-        var-entry (fn [idxs]
+                       (if (some (comp seq :fn-params) ms)
+                         {::hof-call (hof/group-handler ops ms ms call false)}
+                         {::fn (dispatch-call ms call)})))
+        ;; a var's arities in the group: select from its complete declaration first, so a call
+        ;; of an arity outside the group returns nil and is modelled apart (var-call / inline-call)
+        var-entry (fn [{:keys [idxs arities]}]
                     (let [ms (mapv members idxs)]
                       (if (some (comp seq :fn-params) ms)
-                        {::hof-call (hof/group-handler ops ms call true)}
-                        (fn [atoms] (when-let [m (pick-arity ms (count atoms))] (call m (packed m atoms)))))))
+                        {::hof-call (hof/group-handler ops ms arities call true)}
+                        (fn [atoms]
+                          (when-let [ar-idx (hof/pick-arity-index arities (count atoms))]
+                            (when-let [m (first (filter #(= ar-idx (:ar-idx %)) ms))]
+                              (call m (packed m atoms))))))))
         outer (merge locals (update-vals names name-entry))
         gvars (update-vals vars var-entry)
         body (fn [mb]
@@ -1062,9 +1065,9 @@
    member as one `local-group` whose value parameters enter `CljM.fix<k>` and whose fn
    parameters are captured invariants."
   [ops scc acc tail?]
-  (let [{:keys [fns var-idxs inlining root-idx root-vals]} (hof/scc-group-plan ops scc acc rest-term)]
+  (let [{:keys [fns vars inlining root-idx root-vals]} (hof/scc-group-plan ops scc acc rest-term)]
     (binding [*ctx* (-> *ctx* (assoc :foreign-name nil) (update :inlining (fnil into #{}) inlining))]
-      (let [{:keys [members enter]} (local-group {} fns var-idxs)]
+      (let [{:keys [members enter]} (local-group {} fns vars)]
         (in-tail tail? #(enter (nth members root-idx) root-vals))))))
 
 (defn- finish-inline-call
@@ -1382,7 +1385,7 @@
    function sort `fn-sort`, a law's fn binders; a recursive fn is refused them)."
   [fn-form ns fn-name & [{:keys [arity call-var mode fn-params]}]]
   (let [{:keys [self arities] :as parsed} (parse-fn fn-form)
-        ar (cond arity (pick-arity arities arity)
+        ar (cond arity (hof/pick-arity arities arity)
                  (= 1 (count arities)) (first arities)
                  :else (refuse! :multi-arity fn-form))
         _ (when-not ar

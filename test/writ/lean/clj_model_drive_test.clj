@@ -41,6 +41,11 @@
   (is (contains? #{:script-failed :budget} (:reason k))
       (str label ": expected :script-failed or :budget, got " (pr-str k))))
 
+(defn- assert-script-failed! [k label]
+  (is (= :not-checked (:status k)) (str label ": false law must be refused, got " (pr-str k)))
+  (is (= :script-failed (:reason k))
+      (str label ": expected :script-failed (not budget exhaustion), got " (pr-str k))))
+
 ;; ── CljM.prStr soundness against Jolt ──────────────────────────────────────────────────
 
 (deftest pr-str-model-agrees-with-jolt
@@ -199,8 +204,29 @@
               ['alias-recur
                '(forall [x Int]
                   (=> (<= -1000 x 1000)
-                      (= (+ x 2) (writ.spec-demo.kernel-drive/alias-recur 2 inc x))))]]
+                      (= (+ x 2) (writ.spec-demo.kernel-drive/alias-recur 2 inc x))))]
+              ['variadic-recur-hof-identity
+               '(forall [x Nat]
+                  (= 2 (writ.spec-demo.kernel-drive/drop-rest-apply identity 1 :a :b :c)))]
+              ['variadic-recur-hof-inc
+               '(forall [x Nat]
+                  (= 3 (writ.spec-demo.kernel-drive/drop-rest-apply inc 1 :a :b :c)))]
+              ['fixed-vs-variadic-hof
+               '(forall [x Nat]
+                  (= 74 (writ.spec-demo.kernel-drive/fixed-vs-variadic inc 10 20)))]
+              ['hof-to-non-group-val-arity
+               '(forall [x Int]
+                  (=> (<= -1000 x 1000)
+                      (= (+ x 12) (writ.spec-demo.kernel-drive/hof-to-val-arity 2 inc x))))]
+              ['fixed-vs-variadic-val
+               '(forall [x Nat]
+                  (= 106 (writ.spec-demo.kernel-drive/fixed-vs-variadic-val 1 2 3)))]]
         {:keys [by evidence]} (check-batch laws)]
+    (is (= 2 (writ.spec-demo.kernel-drive/drop-rest-apply identity 1 :a :b :c)))
+    (is (= 3 (writ.spec-demo.kernel-drive/drop-rest-apply inc 1 :a :b :c)))
+    (is (= 74 (writ.spec-demo.kernel-drive/fixed-vs-variadic inc 10 20)))
+    (is (= 17 (writ.spec-demo.kernel-drive/hof-to-val-arity 2 inc 5)))
+    (is (= 106 (writ.spec-demo.kernel-drive/fixed-vs-variadic-val 1 2 3)))
     (doseq [[nm _] laws]
       (assert-checked-std! (get by nm) (str nm)))
     (testing "bundle kernel verifier independently replays the exported recursive-HOF proofs"
@@ -243,7 +269,116 @@
          (translate-refusal '(fn [x]
                                (writ.spec-demo.kernel-drive/apply-n
                                 2 (fn [y] (writ.spec-demo.kernel-drive/apply-n 1 inc y)) x))))
-      "callback re-entering the same recursive callee is refused"))
+      "callback re-entering the same recursive callee is refused")
+  (is (= {:kind :clj/refused :reason :side-effect}
+         (translate-refusal '(fn [x] (pr-str x))))
+      "direct user-code clojure.core/pr-str stays refused")
+  (is (= {:kind :clj/refused :reason :side-effect}
+         (translate-refusal '(fn [x] (clojure.core/pr-str x))))
+      "qualified clojure.core/pr-str stays refused"))
+
+;; ── Step-1000 boundary (completion at 1000 and step-limit error with 1000 ordered reqs) ─
+
+(deftest drive-step-1000-boundary-checks-through-the-kernel
+  (let [expected-reqs (vec (range 1000))]
+    (testing "Jolt runtime agrees on step-1000 completion and step-limit error"
+      (is (= {:result :finished :requests expected-reqs}
+             (values/drive [:Do 0 1] writ.spec-demo.kernel-drive/step-1000 (fn [_] :ok))))
+      (is (= {:error "the core did not finish in 1000 steps" :requests expected-reqs}
+             (values/drive [:Do 0 1] writ.spec-demo.kernel-drive/count-spin-step (fn [_] :ok)))))
+    (testing "kernel model evaluates completion at step 1000 and step-limit error with 1000 ordered requests"
+      (kl/ensure-session!)
+      (let [eval-drive (fn [form]
+                         (let [res (binding [callees/*find-source* sources/find-source]
+                                     (tr/translate form KD nil))]
+                           (m/evaluate (:body res))))]
+        (is (= {:some {:result :finished :requests expected-reqs}}
+               (eval-drive '(fn [] (writ.spec.values/drive [:Do 0 1]
+                                                           writ.spec-demo.kernel-drive/step-1000
+                                                           (fn [_] :ok))))))
+        (is (= {:some {:error "the core did not finish in 1000 steps" :requests expected-reqs}}
+               (eval-drive '(fn [] (writ.spec.values/drive [:Do 0 1]
+                                                           writ.spec-demo.kernel-drive/count-spin-step
+                                                           (fn [_] :ok))))))))))
+
+;; ── Cross-namespace same-name mutual recursion (Var identity, no bare-name shadowing) ──
+
+(defn- setup-cross-ns-fixtures! []
+  (let [ns-a 'writ.spec-demo.cross-a
+        ns-b 'writ.spec-demo.cross-b]
+    (create-ns ns-a)
+    (create-ns ns-b)
+    (binding [*ns* (the-ns ns-a)]
+      (refer 'clojure.core)
+      (eval '(declare go mstep)))
+    (binding [*ns* (the-ns ns-b)]
+      (refer 'clojure.core)
+      (eval '(defn step [n f x]
+               (if (zero? n)
+                 x
+                 (writ.spec-demo.cross-a/go (dec n) f (f x)))))
+      (eval '(defn mstep [n f x]
+               (if (zero? n)
+                 (+ x 100)
+                 (writ.spec-demo.cross-a/mstep (dec n) f (+ (f x) 2))))))
+    (binding [*ns* (the-ns ns-a)]
+      (eval '(defn step [n f x] (+ x 1000)))
+      (eval '(defn go [n f x]
+               (if (zero? n)
+                 (step n f x)
+                 (writ.spec-demo.cross-b/step (dec n) f (f x)))))
+      (eval '(defn mstep [n f x]
+               (if (zero? n)
+                 (+ x 10)
+                 (writ.spec-demo.cross-b/mstep (dec n) f (f x))))))
+    (callees/register-source! ns-b 'step
+                              '(fn step [n f x]
+                                 (if (zero? n)
+                                   x
+                                   (writ.spec-demo.cross-a/go (dec n) f (f x)))))
+    (callees/register-source! ns-b 'mstep
+                              '(fn mstep [n f x]
+                                 (if (zero? n)
+                                   (+ x 100)
+                                   (writ.spec-demo.cross-a/mstep (dec n) f (+ (f x) 2)))))
+    (callees/register-source! ns-a 'step '(fn step [n f x] (+ x 1000)))
+    (callees/register-source! ns-a 'go
+                              '(fn go [n f x]
+                                 (if (zero? n)
+                                   (step n f x)
+                                   (writ.spec-demo.cross-b/step (dec n) f (f x)))))
+    (callees/register-source! ns-a 'mstep
+                              '(fn mstep [n f x]
+                                 (if (zero? n)
+                                   (+ x 10)
+                                   (writ.spec-demo.cross-b/mstep (dec n) f (f x)))))))
+
+(deftest cross-namespace-same-name-mutual-recursion-resolves-by-var
+  (setup-cross-ns-fixtures!)
+  (is (= 1007 ((resolve 'writ.spec-demo.cross-a/go) 2 inc 5)))
+  (is (= 14 ((resolve 'writ.spec-demo.cross-a/mstep) 2 inc 0)))
+  (is (= 101 ((resolve 'writ.spec-demo.cross-a/mstep) 1 inc 0)))
+  (let [pos [['cross-no-shadow
+              '(forall [x Nat]
+                 (= 1007 (writ.spec-demo.cross-a/go 2 inc 5)))]
+             ['cross-same-name-even
+              '(forall [x Nat]
+                 (= 14 (writ.spec-demo.cross-a/mstep 2 inc 0)))]
+             ['cross-same-name-odd
+              '(forall [x Nat]
+                 (= 101 (writ.spec-demo.cross-a/mstep 1 inc 0)))]]
+        {:keys [by]} (check-batch pos)]
+    (doseq [[nm _] pos]
+      (assert-checked-std! (get by nm) (str nm))))
+  (let [neg [['cross-shadow-false-twin
+              '(forall [x Nat]
+                 (= 7 (writ.spec-demo.cross-a/go 2 inc 5)))]
+             ['cross-same-name-false-twin
+              '(forall [x Nat]
+                 (= 104 (writ.spec-demo.cross-a/mstep 2 inc 0)))]]
+        {:keys [by]} (check-batch neg)]
+    (doseq [[nm _] neg]
+      (assert-script-failed! (get by nm) (str nm)))))
 
 ;; ── False-twin negative laws (MUST be refused by the kernel) ───────────────────────────
 
@@ -296,9 +431,25 @@
               ['wrong-alt-n
                '(forall [x Int]
                   (=> (<= -1000 x 1000)
-                      (= (+ x 4) (writ.spec-demo.kernel-drive/alt-n 3 (fn [v] (+ v 2)) (fn [v] (+ v 1)) x))))]]
+                      (= (+ x 4) (writ.spec-demo.kernel-drive/alt-n 3 (fn [v] (+ v 2)) (fn [v] (+ v 1)) x))))]
+              ['wrong-variadic-recur-double-pack
+               '(forall [x Nat]
+                  (= 1 (writ.spec-demo.kernel-drive/drop-rest-apply identity 1 :a :b :c)))]
+              ['wrong-fixed-vs-variadic
+               '(forall [x Nat]
+                  (= 32 (writ.spec-demo.kernel-drive/fixed-vs-variadic inc 10 20)))]
+              ['wrong-hof-to-val-arity
+               '(forall [x Int]
+                  (=> (<= -1000 x 1000)
+                      (= (+ x 2) (writ.spec-demo.kernel-drive/hof-to-val-arity 2 inc x))))]]
         {:keys [by]} (let [rows (mapv (fn [[nm prop]] {:law nm :status :tested :prop prop}) laws)
                            {:keys [results]} (kl/check-laws KD rows {} {:max-heartbeats 2000000})]
                        {:by (into {} (map (juxt :law :kernel)) results)})]
     (doseq [[nm _] laws]
-      (assert-refused! (get by nm) (str nm)))))
+      (if (contains? '#{spin-claims-result
+                        wrong-variadic-recur-double-pack
+                        wrong-fixed-vs-variadic
+                        wrong-hof-to-val-arity}
+                     nm)
+        (assert-script-failed! (get by nm) (str nm))
+        (assert-refused! (get by nm) (str nm))))))

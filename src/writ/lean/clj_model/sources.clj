@@ -49,21 +49,23 @@
                                              (clojure.core/every? (fn [k] (clojure.core/contains? ks k))
                                                                   (clojure.core/keys v))))
         drive (list 'fn '[s step respond]
-                    (list 'clojure.core/loop (with-meta '[s s reqs [] n 0] {:fuel 1001})
+                    (list 'clojure.core/loop (with-meta '[s s reqs () n 0] {:fuel 1001})
                           (list 'clojure.core/cond
                                 '(clojure.core/and (clojure.core/vector? s) (clojure.core/= :Done (clojure.core/first s)))
-                                '{:result (clojure.core/second s) :requests reqs}
+                                '{:result (clojure.core/second s)
+                                  :requests (clojure.core/vec (clojure.core/reverse reqs))}
                                 '(clojure.core/>= n 1000)
-                                '{:error (clojure.core/str "the core did not finish in " 1000 " steps") :requests reqs}
+                                '{:error (clojure.core/str "the core did not finish in " 1000 " steps")
+                                  :requests (clojure.core/vec (clojure.core/reverse reqs))}
                                 '(clojure.core/and (clojure.core/vector? s) (clojure.core/= :Do (clojure.core/first s))
                                                    (clojure.core/= 3 (clojure.core/count s)))
                                 '(recur (step (clojure.core/nth s 2) (respond (clojure.core/second s)))
-                                        (clojure.core/conj reqs (clojure.core/second s))
+                                        (clojure.core/cons (clojure.core/second s) reqs)
                                         (clojure.core/inc n))
                                 :else
                                 {:error (list 'clojure.core/str "a step is [:Do request state] or [:Done result], had "
                                               (list tr/pr-str-head 's))
-                                 :requests 'reqs})))]
+                                 :requests '(clojure.core/vec (clojure.core/reverse reqs))})))]
     {'writ.spec/closed? closed
      'writ.spec.prop/closed? closed
      'writ.spec/drive drive

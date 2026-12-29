@@ -16,9 +16,9 @@
 (defn pack-vals
   "Pack value atoms for member `mb` (omitting fixed positions in :fn-params), using
    `rest-term` to build the variadic rest."
-  [{:keys [params rest fn-params]} vals rest-term]
+  [{:keys [params rest fn-params]} val-atoms rest-term]
   (let [n (- (count params) (count (or fn-params {})))]
-    (cond-> (vec (take n vals)) rest (conj (rest-term (drop n vals))))))
+    (cond-> (vec (take n val-atoms)) rest (conj (rest-term (drop n val-atoms))))))
 
 (defn arity-accepts?
   "Does arity `ar` accept `n` arguments?"
@@ -26,23 +26,37 @@
   (if rest (<= (count params) n) (= (count params) n)))
 
 (defn pick-arity-index
-  "The index of the arity of `arities` Clojure picks for `n` arguments, or nil."
+  "The index of the arity of `arities` Clojure picks for `n` arguments: the fixed arity of
+   exactly `n`, else the variadic arity `n` reaches; nil when none accepts `n`."
   [arities n]
   (or (first (keep-indexed (fn [i a] (when (and (nil? (:rest a)) (= n (count (:params a)))) i)) arities))
       (first (keep-indexed (fn [i a] (when (and (:rest a) (<= (count (:params a)) n)) i)) arities))))
 
+(defn pick-arity
+  "The arity of `arities` Clojure picks for `n` arguments (`pick-arity-index`), or nil."
+  [arities n]
+  (when-let [i (pick-arity-index arities n)] (nth arities i)))
+
+(defn- fn-args-match?
+  "Do evaluated arguments `acc` match member `mb`'s :fn-params (identical builders at every
+   fn-argument position, and none elsewhere)?"
+  [mb acc]
+  (let [fn-at (into {} (keep-indexed (fn [i d] (when (:f d) [i (:f d)])) acc))
+        fps (or (:fn-params mb) {})]
+    (and (= (count fps) (count fn-at))
+         (every? (fn [[i b]] (identical? b (get fps i))) fn-at))))
+
 (defn match-member
-  "The member in `ms` matching `acc` ([{:a atom} | {:f builder} …]): matching arity, and
-   identical builders at every fn-argument position (none in a variadic rest)."
-  [ms acc]
-  (let [n (count acc)
-        fn-at (into {} (keep-indexed (fn [i d] (when (:f d) [i (:f d)])) acc))]
-    (first (filter (fn [mb]
-                     (and (arity-accepts? mb n)
-                          (let [fps (or (:fn-params mb) {})]
-                            (and (= (count fps) (count fn-at))
-                                 (every? (fn [[i b]] (identical? b (get fps i))) fn-at)))))
-                   ms))))
+  "The member in `ms` matching `acc` ([{:a atom} | {:f builder} …]): matching arity (selecting
+   from `all-arities` first when provided, else `arity-accepts?`), and identical builders at
+   every fn-argument position (none in a variadic rest)."
+  ([ms acc] (match-member ms nil acc))
+  ([ms all-arities acc]
+   (let [candidates (if all-arities
+                      (when-let [j (pick-arity-index all-arities (count acc))]
+                        (filter #(= j (:ar-idx %)) ms))
+                      (filter #(arity-accepts? % (count acc)) ms))]
+     (first (filter #(fn-args-match? % acc) candidates)))))
 
 (defn builder-ids
   "Map each distinct builder in `fn-map` ({param-idx builder}) to a dense integer id by
@@ -191,57 +205,72 @@
 
 (defn recur-handler
   "Dispatch function `(fn [locals args form] …)` for `recur` inside member `mb` that carries
-   invariant :fn-params."
-  [{:keys [all-params rest-term refuse!] :as ops} mb call]
+   invariant :fn-params. Passes filtered value atoms directly (Jolt's `recur` rebinds the
+   rest parameter directly without re-packing)."
+  [{:keys [all-params refuse!] :as ops} mb call]
   (fn [locals args form]
     (when (not= (count args) (count (all-params mb)))
       (refuse! :unmodelled-form form "recur with the wrong number of arguments"))
     (eval-mixed-args ops locals args
       (fn [acc]
-        (if (match-member [mb] acc)
-          (call mb (pack-vals mb (keep :a acc) rest-term))
+        (if (fn-args-match? mb acc)
+          (call mb (vec (keep :a acc)))
           (refuse! :recursion form "a recursive call changing a function argument"))))))
 
 (defn group-handler
   "Dispatch function `(fn [locals args form] …)` for calling a HOF recursive group's members
-   `ms` by name or var. When `fallback?` is true, returns nil for a non-group arity so the
-   caller can dispatch it outside the group."
-  [{:keys [rest-term refuse! throws-term] :as ops} ms call fallback?]
+   `ms` by name or var. Selects the runtime arity from the complete declaration `all-arities`
+   before checking whether that arity belongs to `ms`. When `fallback?` is true, returns nil
+   for an existing arity outside `ms` so the caller can dispatch it outside the group."
+  [{:keys [rest-term refuse! throws-term] :as ops} ms all-arities call fallback?]
   (fn [locals args form]
-    (eval-mixed-args ops locals args
-      (fn [acc]
-        (if-let [mb (match-member ms acc)]
-          (call mb (pack-vals mb (keep :a acc) rest-term))
-          (let [same-arity? (some #(arity-accepts? % (count acc)) ms)]
-            (cond
-              (and (some :f acc) (or (not fallback?) same-arity?))
-              (refuse! :recursion form "a recursive call changing a function argument")
-              fallback? nil
-              same-arity? (refuse! :recursion form "a recursive call passing a non-function for a function parameter")
-              :else (throws-term))))))))
+    (let [ar-idx (pick-arity-index all-arities (count args))
+          in-group (when (some? ar-idx) (filterv #(= ar-idx (:ar-idx %)) ms))]
+      (cond
+        (nil? ar-idx)
+        (eval-mixed-args ops locals args (fn [_] (throws-term)))
+
+        (empty? in-group)
+        (if fallback?
+          nil
+          (refuse! :recursion form "a recursive call to an arity outside the specialized group"))
+
+        :else
+        (eval-mixed-args ops locals args
+          (fn [acc]
+            (if-let [mb (first (filter #(fn-args-match? % acc) in-group))]
+              (call mb (pack-vals mb (keep :a acc) rest-term))
+              (if (some :f acc)
+                (refuse! :recursion form "a recursive call changing a function argument")
+                (refuse! :recursion form "a recursive call passing a non-function for a function parameter")))))))))
 
 (defn scc-group-plan
-  "Prepare `{:fns :var-idxs :inlining :root-idx :root-vals}` for translating `scc`
-   (`discover-scc`) with evaluated call arguments `acc`."
+  "Prepare `{:fns :vars :inlining :root-idx :root-vals}` for translating `scc`
+   (`discover-scc`) with evaluated call arguments `acc`. Sourced members omit `:name` so
+   calls resolve by Var identity (`:vars`) rather than bare lexical names."
   [ops scc acc rest-term]
   (let [{:keys [nodes root builders cache]} scc
         fns (mapv (fn [vs]
                     (let [w (ffirst vs)
                           {:keys [self arities ns]} (cached-src ops cache w)]
-                      {:name (or self (:name (meta w))) :var w :ns ns :fuel (:fuel (meta self))
+                      {:var w :ns ns :fuel (:fuel (meta self)) :all-arities arities
                        :arities (mapv (fn [[_ j id-map]]
-                                        (assoc (nth arities j) :fn-params (update-vals id-map builders)))
+                                        (assoc (nth arities j)
+                                               :ar-idx j
+                                               :fn-params (update-vals id-map builders)))
                                       vs)}))
                   (partition-by first nodes))
         root-idx (.indexOf ^java.util.List nodes root)
         root-ar (nth (:arities (cached-src ops cache (first root))) (second root))
         root-vals (pack-vals (assoc root-ar :fn-params (update-vals (nth root 2) builders))
                              (keep :a acc) rest-term)
-        var-idxs (:m (reduce (fn [{:keys [i m]} f]
-                               (let [n (count (:arities f))]
-                                 {:i (+ i n) :m (assoc m (:var f) (vec (range i (+ i n))))}))
-                             {:i 0 :m {}} fns))]
-    {:fns fns :var-idxs var-idxs :inlining (map (fn [[w j _]] [w j]) nodes)
+        vars (:m (reduce (fn [{:keys [i m]} f]
+                           (let [n (count (:arities f))]
+                             {:i (+ i n)
+                              :m (assoc m (:var f) {:idxs (vec (range i (+ i n)))
+                                                    :arities (:all-arities f)})}))
+                         {:i 0 :m {}} fns))]
+    {:fns fns :vars vars :inlining (map (fn [[w j _]] [w j]) nodes)
      :root-idx root-idx :root-vals root-vals}))
 
 (defn discover-scc
