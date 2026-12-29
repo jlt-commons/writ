@@ -19,6 +19,11 @@
 
 (defn sample-fn [x y] (+ x y))
 
+(defn redefinable-fn [x] (+ x 1))
+
+(defrecord ShadowedRec [x])
+(def ->ShadowedRec (fn [x] {:shadowed x}))
+
 (deftest read-forms-and-unreadable
   (testing "reads all forms and switches namespace after an initial ns form"
     (let [fs (source/read-forms (java.io.StringReader.
@@ -38,6 +43,11 @@
   (testing "read-forms throws on unreadable input"
     (is (thrown? Exception
                  (source/read-forms (java.io.StringReader. "(defn a [x] x)\n(def bad #=(+ 1 2))\n(defn b [x] x)")))))
+  (testing "top-level user map containing :writ.source/unreadable is not mistaken for a read failure"
+    (let [fs (source/try-read-forms
+              (java.io.StringReader. "{:writ.source/unreadable \"data\"}\n(defn after [x] x)"))]
+      (is (not (source/unreadable? fs)))
+      (is (= [{:writ.source/unreadable "data"} '(defn after [x] x)] fs))))
   (testing "book/read-forms is writ.source/read-forms"
     (is (identical? book/read-forms source/read-forms))))
 
@@ -179,6 +189,37 @@
       (is (some? ex))
       (is (str/includes? (ex-message ex) "kernel_unreadable.clj"))
       (is (str/includes? (ex-message ex) "line 8"))))
+  (testing "def shadowing a record constructor is refused identically by var-defn and find-source"
+    (is (nil? (source/var-defn #'->ShadowedRec)))
+    (is (nil? (model-sources/find-source #'->ShadowedRec)))
+    (is (= :no-source
+           (:reason (try (boundary/model-source '->ShadowedRec 'writ.source-test) nil
+                         (catch clojure.lang.ExceptionInfo ex (ex-data ex)))))))
+  (testing "same-name REPL redefinition and missing/unresolvable :file metadata are refused without falling back to source-url"
+    (let [v #'redefinable-fn
+          orig-val @v
+          orig-meta (meta v)]
+      (try
+        (is (= '(defn redefinable-fn [x] (+ x 1)) (:form (source/var-defn v))))
+        (binding [*ns* (the-ns 'writ.source-test)]
+          (eval '(defn redefinable-fn [x] (* x 10))))
+        (is (nil? (source/var-defn v)))
+        (is (= :no-source
+               (:reason (try (boundary/model-source 'redefinable-fn 'writ.source-test) nil
+                             (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))
+        (alter-meta! v dissoc :file)
+        (is (nil? (source/var-defn v)))
+        (is (= :no-source
+               (:reason (try (boundary/model-source 'redefinable-fn 'writ.source-test) nil
+                             (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))
+        (alter-meta! v assoc :file "nonexistent/repl_redef.clj")
+        (is (nil? (source/var-defn v)))
+        (is (= :no-source
+               (:reason (try (boundary/model-source 'redefinable-fn 'writ.source-test) nil
+                             (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))
+        (finally
+          (alter-var-root v (constantly orig-val))
+          (reset-meta! v orig-meta)))))
   (testing "reads a file loaded from disk outside the classpath"
     (let [p (io/file (System/getProperty "java.io.tmpdir") (str "writ-source-disk-" (System/nanoTime) ".clj"))]
       (spit p "(ns writ.source-test)\n(defn disk-only-fn [x] (* x 2))\n")

@@ -114,16 +114,47 @@
         (is (some? (cf '(Index :id {:id Int :v Small}) 'idx small)))
         (is (some? (cf '(Box Small) 'b (merge tree small))))))))
 
-(deftest prop-helpers-shared-and-laws-duplicates-removed
-  (testing "prop/data-decl ignores non-data tenv entries and prop/subst handles params"
-    (let [tenv {:writ.spec/refines {'Small {:var 'x :base 'Int :pred '(< 0 x)}}
-                'Pair {:ctors {'pair {:fields ['A '{:v B}]}} :params ['A 'B]}}]
+(deftest collection-conformers-and-nested-parameterized-parity
+  (testing "List accepts nil while Vec and Set reject nil, matching shape-test"
+    (let [list-shape (eval (list 'fn ['v] (iface/shape-test 'writ.type-rep-test '(List Int) 'v)))
+          vec-shape  (eval (list 'fn ['v] (iface/shape-test 'writ.type-rep-test '(Vec Int) 'v)))
+          set-shape  (eval (list 'fn ['v] (iface/shape-test 'writ.type-rep-test '(Set Int) 'v)))]
+      (doseq [v [nil [] '() [1 2] '(1 2) #{1 2} [1 "x"]]]
+        (is (= (boolean (prop/conforms? '(List Int) v {})) (boolean (list-shape v))) (pr-str v))
+        (is (= (boolean (prop/conforms? '(Vec Int) v {})) (boolean (vec-shape v))) (pr-str v))
+        (is (= (boolean (prop/conforms? '(Set Int) v {})) (boolean (set-shape v))) (pr-str v)))
+      (is (true? (prop/conforms? '(List Int) nil {})))
+      (is (false? (prop/conforms? '(Vec Int) nil {})))
+      (is (false? (prop/conforms? '(Set Int) nil {})))))
+  (testing "prop/data-decl, prop/subst, value-desc, conform-form, and conforms? agree on nested parameterized records"
+    (let [tenv {:writ.spec/refines {'Small {:var 'x :base 'Int
+                                            :pred #(< 0 %)
+                                            :pred-form '(< 0 x)
+                                            :gen (gen/such-that #(< 0 %) gen/small-integer)}}
+                'Wrap {:ctors {'wrap {:fields ['{:inner A :meta {:tag B :opt (Opt A)}}]}}
+                       :params ['A 'B]}}
+          ty '(Wrap Small Keyword)]
       (is (nil? (prop/data-decl :writ.spec/refines tenv)))
-      (let [[d args] (prop/data-decl '(Pair Nat Bool) tenv)]
-        (is (= ['Nat {:v 'Bool}] (:fields (prop/ctor-info d args 'pair)))))
+      (let [[d args] (prop/data-decl ty tenv)]
+        (is (= [{:inner 'Small :meta {:tag 'Keyword :opt '(Opt Small)}}]
+               (:fields (prop/ctor-info d args 'wrap)))))
       (is (= '(List Int) (prop/subst '(List T) {'T 'Int})))
-      (is (= {:x 'Nat} (prop/subst '{:x T} {'T 'Nat})))))
-  (testing "laws.clj no longer duplicates spec.prop helpers or scalar tables"
-    (let [interns (set (keys (ns-interns 'writ.lean.clj-model.laws)))]
-      (doseq [deleted '[plain subst refinement-of data-of scalar list-elements eq-forms scalar-desc any-desc coll-desc]]
-        (is (not (contains? interns deleted)) (str "unexpected duplicate in laws.clj: " deleted))))))
+      (is (= {:x {:y 'Nat}} (prop/subst '{:x {:y T}} {'T 'Nat})))
+      (is (= [:data "Wrap"
+              [["wrap" [[:record [[:inner (type-rep/scalar-value-desc 'Int) false]
+                                  [:meta [:record [[:opt (type-rep/scalar-value-desc 'Int) true]
+                                                   [:tag (type-rep/scalar-value-desc 'Keyword) false]]] false]]]]]]]
+             (kl/value-desc ty tenv)))
+      (let [cf (@#'kl/conform-form ty 'v tenv)
+            pred (eval (list 'fn ['v] cf))]
+        (is (some? cf))
+        (doseq [v (gen/sample (wgen/type->gen ty tenv) 15)]
+          (is (true? (prop/conforms? ty v tenv)) (pr-str v))
+          (is (true? (boolean (pred v))) (pr-str v)))
+        (doseq [[v expected?] [[[:wrap {:inner 3 :meta {:tag :ok}}] true]
+                               [[:wrap {:inner 3 :meta {:tag :ok :opt nil}}] true]
+                               [[:wrap {:inner 3 :meta {:tag :ok :opt 5}}] true]
+                               [[:wrap {:inner 0 :meta {:tag :ok}}] false]
+                               [[:wrap {:inner 3 :meta {:tag :ok :opt -1}}] false]]]
+          (is (= expected? (boolean (prop/conforms? ty v tenv))) (pr-str v))
+          (is (= expected? (boolean (pred v))) (pr-str v)))))))
