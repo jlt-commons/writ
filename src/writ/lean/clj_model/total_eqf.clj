@@ -126,8 +126,10 @@
    it or it with one element set (`eqF-chain-answer`), else only that it answers
    (`CljM.eqF_chain_some`), the bind followed at any answer (`CljM.ans_bind_some`). Every
    element `CljM.eqTotV`: no double, whose `=` on a NaN makes no claim. nil otherwise."
-  [{:keys [attempt prove run] :as ops} ps gid {:keys [β P mk kind]} {:keys [bind? α m f fuel mode a b congr]}]
-  (let [ys (first (args a))
+  [{:keys [attempt prove run] :as ops} ps gid {:keys [v q]}]
+  (let [{:keys [β P mk kind]} v
+        {:keys [bind? α m f fuel mode a b congr]} q
+        ys (first (args a))
         zs (when (= "CljM.lchain" (head-name b)) (first (args b)))
         set? (and zs (= "List.set" (head-name ys)) (= zs (second (args ys))))
         xs (if set? zs ys)
@@ -148,8 +150,10 @@
   "gid at a fuel F known to be at least a numeral K (`fuel-bound`): argued at n + K for a local
    n with n + K = F (`CljM.ans_fuel`), which the step lemmas then take a step at a time
    (`eqF-step`). nil when no such K is shown."
-  [{:keys [run prove with-fuel-locals] :as ops} ps gid {:keys [P mk]} {:keys [m fuel mode a b wrap]}]
-  (let [[n _] (fuel-bound fuel)]
+  [{:keys [run prove with-fuel-locals] :as ops} ps gid {:keys [v q]}]
+  (let [{:keys [P mk]} v
+        {:keys [m fuel mode a b wrap]} q
+        [n _] (fuel-bound fuel)]
     (when (pos? n)
       (let [K (nat-lit n)
             [ps hk] (new-goal ps gid (nat-le K fuel))]
@@ -170,7 +174,7 @@
    that is no numeral (an `=` of two states, its fuel their sizes): a chain's `=` by
    `eqF-chain`, a fuel by-eqF stepped by `eqF-step`, any other at a numeral below its fuel
    (`eqF-at-bound`); a keyword against a value no constructor by `CljM.eqF_kw`. nil otherwise."
-  [ops ps gid v t]
+  [ops ps gid {:keys [v t]}]
   (let [{:keys [m fuel mode a b wrap congr] :as q} (eqF-view ops gid v t)]
     (cond
       (not (identical? m (toNat-ofNat m)))
@@ -181,6 +185,6 @@
         (congr ps (e/app* (const "Option.some" [lvl/zero]) bool-ty (e/app* (const "CljM.kwEqB") s b))
                (e/app* (const "CljM.eqF_kw") s b (nat-lit (dec (nat-val fuel))))))
       (or (nil? fuel) (some? (nat-val fuel)) (e/has-loose-bvars? m)) nil
-      (and (= 0 (nat-val mode)) (= "CljM.lchain" (head-name a))) (eqF-chain ops ps gid v q)
+      (and (= 0 (nat-val mode)) (= "CljM.lchain" (head-name a))) (eqF-chain ops ps gid {:v v :q q})
       (fuel-stepped? fuel) (when (own-fuel? fuel) (eqF-step ps gid congr m))
-      :else (eqF-at-bound ops ps gid v q))))
+      :else (eqF-at-bound ops ps gid {:v v :q q}))))

@@ -9,7 +9,6 @@
             [clojure.walk :as walk]
             [writ.lean.clj-model.laws :as laws]
             [writ.lean.core-support :as core-support]
-            [writ.lean.temporal :as tl]
             [writ.spec :as spec]
             [writ.spec.behaviour :as bh]
             [writ.spec.fit :as fit]
@@ -94,6 +93,7 @@
         r (kernel (:name l) (prop/desugar (:prop l)))]
     (is (some? l))
     (is (= :checked (:kernel r)) (pr-str r))
+    (is (some? (:axioms r)) (pr-str r))
     (is (every? laws/allowed-axioms (:axioms r)) (pr-str (:axioms r)))))
 
 (deftest pass-token-fair-is-kernel-checked-in-the-default-budget
@@ -102,6 +102,7 @@
         r (kernel (:name l) (prop/desugar (:prop l)))]
     (is (some? l))
     (is (= :checked (:kernel r)) (pr-str r))
+    (is (some? (:axioms r)) (pr-str r))
     (is (every? laws/allowed-axioms (:axioms r)) (pr-str (:axioms r)))))
 
 (deftest an-obligation-is-kernel-checked-for-every-n-below-2-to-the-31
@@ -175,4 +176,6 @@
                                (list '=> '(and (< i (count c)) (<= (count c) 1000))
                                      (concat ['or '(= :white (nth c i))] also ['(nth c (count c))]))))]
       (is (= :checked (:kernel (kernel 'colour-idx (law ['(= :black (nth c i))])))))
-      (is (= :not-checked (:kernel (kernel 'colour-idx-false (law []))))))))
+      (let [r (kernel 'colour-idx-false (law []))]
+        (is (= :not-checked (:kernel r)) (pr-str r))
+        (is (= :script-failed (:reason r)) (pr-str r))))))

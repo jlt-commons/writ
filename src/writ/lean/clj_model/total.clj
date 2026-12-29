@@ -38,6 +38,7 @@
   (:require [writ.lean.clj-model :as m]
             [writ.lean.config :as config]
             [writ.lean.clj-model.finite :as fin]
+            [writ.lean.clj-model.total-cache :as tcache]
             [writ.lean.clj-model.total-eqf :as teqf]
             [writ.lean.clj-model.total-lemmas :as tl]
             [writ.lean.clj-model.total-range :as tr]
@@ -339,6 +340,24 @@
                  id)]
     (reduce basic/clear (assoc ps :goals [g]) (reverse others))))
 
+(defn- cases-by-false
+  "Reduce gid to `False` via `False.elim` and split on `o` with `cases-eq` under `hname`,
+   returning the resulting proof state whose `:goals` are the cases."
+  [ps gid o hname]
+  (let [[ps fg] (new-goal ps gid (const "False"))
+        ps (close ps gid (e/app* (const "False.elim" [lvl/zero]) (:type (goal ps gid)) (e/mvar fg)))]
+    (basic/cases-eq (assoc ps :goals [fg]) o hname)))
+
+(defn- close-all-goals
+  "Close every goal in `gs` by running cached closing tactic `tac` under `spent` key `tag`;
+   returns the updated proof state or nil if any goal stays open."
+  [ps gs tag tac]
+  (spent tag
+         (fn [] (reduce (fn [ps g]
+                          (or (attempt #(first (run ps g tac true)))
+                              (reduced nil)))
+                        ps gs))))
+
 (defn- refute-by-index
   "Close gid from an every? or not-any? fact about a list (a hypothesis `List.all l p = true` or
    `List.any l p = false`) and an element of l the path reads by index (`CljM.idx l k` in a
@@ -367,15 +386,8 @@
                         ps (clear-unrelated-props ps (first (:goals ps)) o)
                         ;; derive False from the element's hypotheses alone, so simp_all never
                         ;; rewrites the goal term and each failing case is cached via `run`
-                        g0 (first (:goals ps))
-                        [ps fg] (new-goal ps g0 (const "False"))
-                        ps (close ps g0 (e/app* (const "False.elim" [lvl/zero]) (:type (goal ps g0)) (e/mvar fg)))
-                        ps (basic/cases-eq (assoc ps :goals [fg]) o "hidx")]
-                    (spent 'refute-by-index
-                           (fn [] (reduce (fn [ps g]
-                                            (or (attempt #(first (run ps g '(simp_all [clj_model Function.comp]) true)))
-                                                (reduced nil)))
-                                          ps (:goals ps)))))))))
+                        ps (cases-by-false ps (first (:goals ps)) o "hidx")]
+                    (close-all-goals ps (:goals ps) 'refute-by-index '(simp_all [clj_model Function.comp])))))))
           idxs)))
 
 (def ^:private arith-lemmas
@@ -647,19 +659,13 @@
               (when (and (enum? env α)
                          (idx-clash? lctx o (count (:ctors (env/lookup env (e/const-name α))))))
                 (attempt
-                 #(let [[ps fg] (new-goal ps gid (const "False"))
-                        ps (close ps gid (e/app* (const "False.elim" [lvl/zero]) (:type (goal ps gid)) (e/mvar fg)))
-                        ps (basic/cases-eq (assoc ps :goals [fg]) o "hidx")
+                 #(let [ps (cases-by-false ps gid o "hidx")
                         [g-none g-some] (:goals ps)
                         ps (let [[ps gs] (or (attempt (fn [] (run ps g-none '(simp only [CljM.idx_eq_none CljM.length_map CljM.length_set] at hidx)))) [ps [g-none]])]
                              (if (empty? gs) ps (first (run ps (first gs) '(omega) true))))
                         ps (clear-unrelated-props ps g-some o)
                         [ps gs] (literal-cases ps (first (:goals ps)) o)]
-                    (spent 'refute-by-enum-idx
-                           (fn [] (reduce (fn [ps g]
-                                            (or (attempt #(first (run ps g '(simp_all [clj_model Option.map_some Option.getD_some]) true)))
-                                                (reduced nil)))
-                                          ps gs))))))))
+                    (close-all-goals ps gs 'refute-by-enum-idx '(simp_all [clj_model Option.map_some Option.getD_some])))))))
           idxs)))
 
 (defn- with-hyp
@@ -731,7 +737,7 @@
   "Close gid, a Prop goal (an arithmetic fact), from the context."
   [ps gid]
   (step!)
-  (tr/with-proof-cache ps gid
+  (tcache/with-proof-cache ps gid
     #(let [ty (:type (goal ps gid))]
        ;; a hypothesis that is the fact itself: matched as it is written. The `assumption` tactic
        ;; matches up to definitional equality, and on a fact about 2147483647 it can unfold the
@@ -941,7 +947,7 @@
    or an `Option.isSome` answer check): rewrite `Bool.rec a b c` to `Bool.rec a b c2` via
    cached `simp-e` (`CljM.all_map` and `clj_model`), so `c2` is `List.all (rangeL ...) _`
    once for the whole walk, matching hypotheses in context and `range0-all` lemmas."
-  [ps gid {:keys [ty P mk]} a b c]
+  [ps gid {:keys [ty P mk]} [a b c]]
   (let [c0 (unboxed c)]
     (when (and (not (no-answer? a))
                (= "List.all" (head-name c0))
@@ -965,18 +971,20 @@
   "Close gid, `P (Bool.rec a b c) = true`, given decided `[side ps' h]`. When `keep?` (a newly
    proved `List.all` condition not already in context), introduce `c = true`/`c = false` into
    the branch's context so a later evaluation of the same condition hits `known-bool` in 0 hb."
-  [ps gid {:keys [ty P mk]} [a b c] [side ps' h] keep?]
-  (cond (nil? h) (reduce-to ps gid (mk (if (= :t side) b a)))
-        keep?
-        (let [lem (if (= :t side) "CljM.ans_cond_true_hyp" "CljM.ans_cond_false_hyp")
-              ht (eqb c (if (= :t side) btrue bfalse))
-              bt (mk (if (= :t side) b a))
-              [ps' id] (new-goal ps' gid (e/forall' "hc" ht bt :default))
-              ps' (close ps' gid (e/app* (const lem) ty P a b c h (e/mvar id)))
-              [ps' [g]] (run ps' id '(intro hc))]
-          (prove ps' g))
-        (= :t side) (by ps' gid "CljM.ans_cond_true" [ty P a b c h] [(mk b)])
-        :else (by ps' gid "CljM.ans_cond_false" [ty P a b c h] [(mk a)])))
+  [ps gid {:keys [ty P mk]} {:keys [branches dec keep?]}]
+  (let [[a b c] branches
+        [side ps' h] dec]
+    (cond (nil? h) (reduce-to ps gid (mk (if (= :t side) b a)))
+          keep?
+          (let [lem (if (= :t side) "CljM.ans_cond_true_hyp" "CljM.ans_cond_false_hyp")
+                ht (eqb c (if (= :t side) btrue bfalse))
+                bt (mk (if (= :t side) b a))
+                [ps' id] (new-goal ps' gid (e/forall' "hc" ht bt :default))
+                ps' (close ps' gid (e/app* (const lem) ty P a b c h (e/mvar id)))
+                [ps' [g]] (run ps' id '(intro hc))]
+            (prove ps' g))
+          (= :t side) (by ps' gid "CljM.ans_cond_true" [ty P a b c h] [(mk b)])
+          :else (by ps' gid "CljM.ans_cond_false" [ty P a b c h] [(mk a)]))))
 
 (defn- prove-cond
   "gid, `P (Bool.rec a b c) = true`. An every?'s order (`every-unordered`) is not split on. A
@@ -986,7 +994,7 @@
   [ps gid {:keys [ty P mk] :as v} [_ a b c]]
   (or
    (every-unordered ps gid v a b c)
-   (simp-cond ps gid v a b c)
+   (simp-cond ps gid v [a b c])
    (let [known (known-bool ps gid c (not (and (every-answers? c) (not (every-value? c)))))
          c0 (unboxed c)
          keep? (and (nil? known) (not (no-answer? a)) (= "List.all" (head-name c0))
@@ -996,7 +1004,7 @@
                       (tr/proved-all-false (range-ops) ps gid c)
                       (proved-true ps gid c a)
                       (decided ps gid c))]
-       (cond-branch ps gid v [a b c] dec keep?)
+       (cond-branch ps gid v {:branches [a b c] :dec dec :keep? keep?})
        (let [t (e/app* (const "Bool.rec" [one]) (e/lam "_" bool-ty ty :default) a b c)]
          (or (when-not *no-split*
                (when-let [x (find-cond (e/app (const "Bool.not") c))]
@@ -1051,7 +1059,7 @@
             [ty P t t2 (e/app* (const "congrArg" [one one]) α ty m m2 (e/lam "z" α (wrap (e/bvar 0)) :default) pf)]
             [(mk t2)])))))
 
-(defn- by-eqF [ps gid v t] (teqf/by-eqF (eqf-ops) ps gid v t))
+(defn- by-eqF [ps gid v t] (teqf/by-eqF (eqf-ops) ps gid {:v v :t t}))
 
 (defn- finite-bind
   "gid, `P (Option.bind m f) = true`, m an answer over a few finite atoms shown to answer by
@@ -1110,7 +1118,7 @@
                         [ps a-id] (new-goal ps gid (eqb answers btrue))
                         [ps t-id] (new-goal ps gid (mk (beta (e/app f truths))))
                         ps (close ps gid (e/app* (const "CljM.ans_bind_allL") γ β P g xs f (e/mvar a-id) (e/mvar t-id)))
-                        ps (tr/with-proof-cache ps a-id #(prove ps a-id))]
+                        ps (tcache/with-proof-cache ps a-id #(prove ps a-id))]
                     (prove ps t-id))
       ;; every? itself: unfolded to its traversal (simp would rewrite the element function too,
       ;; under its binder, at a cost that grows with it), the traversal of a vector to allL
@@ -1273,7 +1281,7 @@
                    (prove-all (close ps gid (e/app* (const "CljM.all_map_of") α0 α p g xs (e/mvar h))) h))
       (if (range0? lst)
         (let [n (last (args lst))]
-          (or (tr/prove-all-from-hyp (range-ops) ps gid n p)
+          (or (tr/prove-all-from-hyp (range-ops) ps gid {:n n :p p})
               (let [ty (e/forall' "k" (const "Nat")
                                   (e/forall' "hk" (e/app* (const "LT.lt" [lvl/zero]) (const "Nat") (const "instLTNat") (e/bvar 0) n)
                                              (eqb (e/app p (e/app (const "Int.ofNat") (e/bvar 1))) btrue) :default) :default)
@@ -1367,14 +1375,15 @@
 
 (defn- prove
   "ps with goal gid, `P t = true`, closed, or a tactic error. A goal (its type and context) it
-   failed on before, in the same mode (`*no-split*`, `*any-literal*`), fails again at once: the
-   walk is a function of them, and a speculative attempt that fails (an every? tried true with
-   splits) meets the same goal again later on the path (writ-c7d.156). A failure for want of
-   steps is not kept: with fewer left it may differ."
+   failed on before, in the same search mode (`*no-split*`, `*any-literal*`, `tr/*imply-hyp*`,
+   `*reduce-hyp*`, `*speculative*`), fails again at once: the walk is a function of them, and a
+   speculative attempt that fails (an every? tried true with splits) meets the same goal again
+   later on the path (writ-c7d.156). A failure for want of steps is not kept: with fewer left
+   it may differ."
   [ps gid]
   (when *trace* (swap! *trace* conj [ps gid]))
   (step!)
-  (let [k (when *failed* (some->> (context-key ps gid) (vector :prove *no-split* *any-literal* (boolean tr/*imply-hyp*) *speculative*)))]
+  (let [k (when *failed* (some->> (context-key ps gid) (vector :prove *no-split* *any-literal* tr/*imply-hyp* (boolean *reduce-hyp*) *speculative*)))]
     (when (and k (contains? @*failed* k)) (fail! "a goal it failed on before"))
     (try (or (prove-goal ps gid) (fail! "a step that neither proved its goal nor failed"))
          (catch clojure.lang.ExceptionInfo ex
@@ -1393,7 +1402,7 @@
     (when-not gid (fail! "no goals"))
     (install!)
     (let [ps (binding [*fuel* (atom max-steps) *no-split* false *simp-cache* (atom {}) *failed* (atom #{})
-                                tr/*proved* (atom {}) *fuel-locals* [] fin/*proofs* (atom {})] (prove ps gid))]
+                       tcache/*proved* (atom {}) *fuel-locals* [] fin/*proofs* (atom {})] (prove ps gid))]
       (assoc ps :goals (vec more)))))
 
 (a/register-tactic! 'clj_model_total total-tactic)
