@@ -329,6 +329,18 @@
          (when-let [rec (get-in defns [::records nm])]
            (assoc base :record rec)))))))
 
+(defn- source-key
+  "Canonical identity for a source `s` (File or URL) so a File and a file: URL
+   pointing to the same path compare equal."
+  [s]
+  (try
+    (cond
+      (instance? java.io.File s) (.getCanonicalPath ^java.io.File s)
+      (and (instance? java.net.URL s) (= "file" (.getProtocol ^java.net.URL s)))
+      (.getCanonicalPath (io/file s))
+      :else (str s))
+    (catch Exception _ (str s))))
+
 (defn var-defn
   "Look up var `v`'s source definition from its file via the unified reader:
    - returns nil when `v` has no resolvable :file metadata (e.g. defined or redefined
@@ -341,7 +353,7 @@
   (when-let [f (var-file v)]
     (let [nsym (ns-name (:ns (meta v)))
           url (source-url nsym)
-          defns (if (and url (= (str url) (str f)))
+          defns (if (and url (= (source-key url) (source-key f)))
                   (read-ns-defns nsym)
                   (read-file-defns nsym f))]
       (lookup-defn v defns nsym (:file (meta v))))))
