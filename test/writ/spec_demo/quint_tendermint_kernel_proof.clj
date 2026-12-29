@@ -1,8 +1,9 @@
 (ns writ.spec-demo.quint-tendermint-kernel-proof
   "Unbounded-round (r : Nat) Lean kernel-checked induction for Tendermint n4_f1 Agreement
-  (lock lemma) and n4_f2 Accountability (full evidence state + arbitrary subset draws under
-  TLA+ evidence updates), plus kernel-checked negative refutations (n4_f2 Agreement violation
-  and the .qnt's buggy OnQuorumOfNilPrevotes / OnRoundCatchup evidence updates).
+  (lock lemma) and n4_f2 Accountability (full evidence state + arbitrary subset draws) under
+  BOTH the TLA+ evidence updates (tlaEvidence = true) and the .qnt evidence updates
+  (tlaEvidence = false), plus kernel-checked negative refutations (n4_f2 Agreement violation
+  for both TLA+ and .qnt, and the .qnt's buggy OnQuorumOfNilPrevotes / OnRoundCatchup).
 
   Built directly over writ.lean.reachable's Writ.RTS transition systems and verified by
   Lean's kernel on Lean's standard axioms only (no sorryAx, no custom axioms)."
@@ -584,7 +585,49 @@
            (And (TM.NoCorrEquiv inst s)
                 (And (TM.LockInv inst s)
                      (And (TM.LockHistory inst s)
-                          (And (TM.DecisionInv inst s) (TM.EvSubMsgs s)))))))])
+                          (And (TM.DecisionInv inst s) (TM.EvSubMsgs s)))))))
+
+    ;; Faulty processes never emit nilVal prevotes: Init forbids all nilVal prevotes, and
+    ;; every StepRel transition that adds a prevote adds it for a correct process p.
+    (a/defn TM.NoFaultyNilPrevote [inst :- TM.Inst, s :- TM.State] Prop
+      (forall [r :- Nat, q :- TM.Proc]
+        (=> (TM.State.msgsPrevote s r q TM.Val.nilVal) (TM.Inst.corr inst q))))
+
+    ;; No round ever forms a nil-prevote quorum (dead guard for OnQuorumOfNilPrevotes at n4_f2).
+    (a/defn TM.NoNilQuorum [s :- TM.State] Prop
+      (forall [r :- Nat] (Not (TM.Polka (TM.State.msgsPrevote s) r TM.Val.nilVal))))
+
+    (a/defn TM.EvPrevoteSubMsgs [s :- TM.State] Prop
+      (forall [r :- Nat, p :- TM.Proc, v :- TM.Val]
+        (=> (TM.State.evPrevote s r p v) (TM.State.msgsPrevote s r p v))))
+
+    (a/defn TM.EvPrecommitSubMsgs [s :- TM.State] Prop
+      (forall [r :- Nat, p :- TM.Proc, v :- TM.Val]
+        (=> (TM.State.evPrecommit s r p v) (TM.State.msgsPrecommit s r p v))))
+
+    ;; Genuine precommit evidence: precommits present in BOTH msgsPrecommit and evPrecommit.
+    ;; Monotonic even under .qnt OnRoundCatchup (which unions evPrevote into evPrecommit).
+    (a/defn TM.RealEvPrecommit [s :- TM.State, r :- Nat, p :- TM.Proc, v :- TM.Val] Prop
+      (And (TM.State.msgsPrecommit s r p v) (TM.State.evPrecommit s r p v)))
+
+    (a/defn TM.DecisionInvReal [inst :- TM.Inst, s :- TM.State] Prop
+      (forall [p :- TM.Proc]
+        (=> (TM.Inst.corr inst p) (Not (= TM.Val (TM.State.decision s p) TM.Val.nilVal))
+            (And (TM.Valid (TM.State.decision s p))
+                 (Exists (fn [r :- Nat] (TM.Polka (TM.RealEvPrecommit s) r (TM.State.decision s p))))))))
+
+    ;; Relaxed inductive invariant that holds for both TLA+ instances and .qnt n4_f2:
+    ;; drops evPrecommit <= msgsPrecommit (violated by .qnt OnRoundCatchup), records
+    ;; RealEvPrecommit quorums on decisions, keeps evPrevote <= msgsPrevote, and tracks
+    ;; NoFaultyNilPrevote (making OnQuorumOfNilPrevotes unreachable at n4_f2).
+    (a/defn TM.QntInv [inst :- TM.Inst, s :- TM.State] Prop
+      (And (TM.NoFuture inst s)
+           (And (TM.NoCorrEquiv inst s)
+                (And (TM.LockInv inst s)
+                     (And (TM.LockHistory inst s)
+                          (And (TM.DecisionInvReal inst s)
+                               (And (TM.EvPrevoteSubMsgs s)
+                                    (TM.NoFaultyNilPrevote inst s))))))))])
 
 ;; ── Reusable helper lemmas (quorum intersection, monotonicity, minimal polka) ───────────
 
@@ -746,7 +789,28 @@
       (intro h)
       (rcases h with (or h0 h1))
       (cases h0)
-      (cases h1))])
+      (cases h1))
+
+    (a/theorem TM.iff_refl [P :- Prop] (Iff P P)
+      (exact (Iff.intro (fn [h :- P] h) (fn [h :- P] h))))
+
+    ;; At n4_f2 (corr = {p1, p2}), NoFaultyNilPrevote rules out every nil-prevote quorum
+    ;; because every 3-of-4 quorum contains either p3 or p4.
+    (a/theorem TM.n4f2_noFaultyNilPrevote_implies_noNilQuorum
+      [inst :- TM.Inst, s :- TM.State,
+       hcorr :- (= (=> TM.Proc Prop) (TM.Inst.corr inst) TM.n4f2Corr),
+       hinv :- (TM.NoFaultyNilPrevote inst s)]
+      (TM.NoNilQuorum s)
+      (intro r hpolka)
+      (have hnot3 (Not (TM.State.msgsPrevote s r TM.Proc.p3 TM.Val.nilVal)))
+      (intro h3) (have hc3 (TM.Inst.corr inst TM.Proc.p3)) (exact (hinv r TM.Proc.p3 h3))
+      (rw [hcorr] at hc3) (rcases hc3 with (or c1 c2)) (cases c1) (cases c2)
+      (have hnot4 (Not (TM.State.msgsPrevote s r TM.Proc.p4 TM.Val.nilVal)))
+      (intro h4) (have hc4 (TM.Inst.corr inst TM.Proc.p4)) (exact (hinv r TM.Proc.p4 h4))
+      (rw [hcorr] at hc4) (rcases hc4 with (or c1 c2)) (cases c1) (cases c2)
+      (unfold TM.Polka TM.HasQuorum at hpolka)
+      (rcases hpolka with (or [_ [_ h3]] (or [_ [_ h4]] (or [_ [h3 _]] [_ [h3 _]]))))
+      (exact (hnot3 h3)) (exact (hnot4 h4)) (exact (hnot3 h3)) (exact (hnot3 h3)))])
 
 ;; ── Safety consequences of TypedInv (Lock Lemma -> n4_f1 Agreement & n4_f2 Accountability) ─
 
@@ -949,17 +1013,296 @@
       (intro hsym) (exact (hdeq (Eq.symm hsym)))
       (exact (TM.n4f2_conflicting_quorums_imply_faulty_detected s r2 r1
                 (TM.State.decision s TM.Proc.p2) (TM.State.decision s TM.Proc.p1)
+                hinv (And.left hd2) (And.left hd1) hne2 hle2 hr2 hr1)))
+
+    ;; Same Accountability deduction from TM.QntInv (no evPrecommit <= msgsPrecommit needed!)
+    (a/theorem TM.real_ev_precommit_quorum_implies_ev_polka
+      [inst :- TM.Inst, s :- TM.State, r :- Nat, v :- TM.Val,
+       hinv :- (TM.QntInv inst s),
+       hv :- (TM.Valid v),
+       hq :- (TM.Polka (TM.RealEvPrecommit s) r v),
+       hcorr :- (Exists (fn [c :- TM.Proc] (And (TM.Inst.corr inst c) (TM.RealEvPrecommit s r c v))))]
+      (TM.Polka (TM.State.evPrevote s) r v)
+      (rcases hinv with [_ [_ [hlock _]]])
+      (obtain [c hc] := hcorr)
+      (obtain [lr hlr] := (And.right (And.right (hlock c (And.left hc))) r v hv (And.left (And.right hc))))
+      (exact (And.right (And.right (And.right hlr)))))
+
+    (a/theorem TM.n4f2_qnt_conflicting_quorums_imply_faulty_detected
+      [inst :- TM.Inst, hcorr :- (= (=> TM.Proc Prop) (TM.Inst.corr inst) TM.n4f2Corr),
+       s :- TM.State, r1 :- Nat, r2 :- Nat, v1 :- TM.Val, v2 :- TM.Val,
+       hinv :- (TM.QntInv inst s),
+       hv1 :- (TM.Valid v1), hv2 :- (TM.Valid v2), hne :- (Not (= TM.Val v1 v2)),
+       hle :- (<= r1 r2),
+       hq1 :- (TM.Polka (TM.RealEvPrecommit s) r1 v1),
+       hq2 :- (TM.Polka (TM.RealEvPrecommit s) r2 v2)]
+      (And (Or (TM.EquivocationBy s TM.Proc.p3) (TM.AmnesiaBy s TM.Proc.p3))
+           (Or (TM.EquivocationBy s TM.Proc.p4) (TM.AmnesiaBy s TM.Proc.p4)))
+      (have hc2 (Exists (fn [c :- TM.Proc] (And (TM.Inst.corr inst c) (TM.RealEvPrecommit s r2 c v2)))))
+      (obtain [c hc] := (TM.quorum_has_n4f2_corr (fn [q :- TM.Proc] (TM.RealEvPrecommit s r2 q v2)) hq2))
+      (refine' (Exists.intro c _))
+      (refine' (And.intro _ (And.right hc)))
+      (rw [hcorr]) (exact (And.left hc))
+      (have hpolka2 (TM.Polka (TM.State.evPrevote s) r2 v2))
+      (exact (TM.real_ev_precommit_quorum_implies_ev_polka inst s r2 v2 hinv hv2 hq2 hc2))
+      (obtain [rstar hrstar] := (TM.min_ge (fn [r :- Nat] (TM.Polka (TM.State.evPrevote s) r v2)) r1 r2 hle hpolka2))
+      (rcases hrstar with [hr1le [hpolkastar hmin]])
+      (rcases hinv with [_ [heq [hlock [hhist [_ [hevPv _]]]]]])
+      (have hp1c (TM.Inst.corr inst TM.Proc.p1)) (rw [hcorr]) (exact (Or.inl (Eq.refl TM.Proc.p1)))
+      (have hp2c (TM.Inst.corr inst TM.Proc.p2)) (rw [hcorr]) (exact (Or.inr (Eq.refl TM.Proc.p2)))
+      (by_cases hreq :- (= Nat rstar r1))
+      ;; Case r* = r1: both p3 and p4 equivocate in evPrevote at round r1
+      (have hpolka1 (TM.Polka (TM.State.evPrevote s) r1 v1))
+      (obtain [c1 hc1] := (TM.quorum_has_n4f2_corr (fn [q :- TM.Proc] (TM.RealEvPrecommit s r1 q v1)) hq1))
+      (have hc1c (TM.Inst.corr inst c1)) (rw [hcorr]) (exact (And.left hc1))
+      (obtain [lr1 hlr1] := (And.right (And.right (hlock c1 hc1c)) r1 v1 hv1 (And.left (And.right hc1))))
+      (exact (And.right (And.right (And.right hlr1))))
+      (have hpolka2_r1 (TM.Polka (TM.State.evPrevote s) r1 v2))
+      (exact (Eq.mpr (congrArg (fn [r :- Nat] (TM.Polka (TM.State.evPrevote s) r v2)) (Eq.symm hreq)) hpolkastar))
+      (have hn1 (Not (And (TM.State.evPrevote s r1 TM.Proc.p1 v1) (TM.State.evPrevote s r1 TM.Proc.p1 v2))))
+      (intro h) (exact (hne (And.left (heq TM.Proc.p1 hp1c) r1 v1 v2 (hevPv r1 TM.Proc.p1 v1 (And.left h)) (hevPv r1 TM.Proc.p1 v2 (And.right h)))))
+      (have hn2 (Not (And (TM.State.evPrevote s r1 TM.Proc.p2 v1) (TM.State.evPrevote s r1 TM.Proc.p2 v2))))
+      (intro h) (exact (hne (And.left (heq TM.Proc.p2 hp2c) r1 v1 v2 (hevPv r1 TM.Proc.p2 v1 (And.left h)) (hevPv r1 TM.Proc.p2 v2 (And.right h)))))
+      (have h34 (And (And (TM.State.evPrevote s r1 TM.Proc.p3 v1) (TM.State.evPrevote s r1 TM.Proc.p3 v2))
+                     (And (TM.State.evPrevote s r1 TM.Proc.p4 v1) (TM.State.evPrevote s r1 TM.Proc.p4 v2))))
+      (exact (TM.quorum_inter_n4f2 (fn [q :- TM.Proc] (TM.State.evPrevote s r1 q v1))
+                                   (fn [q :- TM.Proc] (TM.State.evPrevote s r1 q v2)) hpolka1 hpolka2_r1 hn1 hn2))
+      (refine' (And.intro _ _))
+      (apply Or.inl) (apply Or.inr) (apply Or.inl) (refine' (Exists.intro r1 _)) (refine' (Exists.intro v1 _)) (refine' (Exists.intro v2 _))
+      (exact (And.intro hne (And.left h34)))
+      (apply Or.inl) (apply Or.inr) (apply Or.inl) (refine' (Exists.intro r1 _)) (refine' (Exists.intro v1 _)) (refine' (Exists.intro v2 _))
+      (exact (And.intro hne (And.right h34)))
+      ;; Case r1 < r*: both p3 and p4 exhibit AmnesiaBy with witness (r1, r*, v1, v2)
+      (have hlt (< r1 rstar)) (omega)
+      (have hn1 (Not (And (TM.RealEvPrecommit s r1 TM.Proc.p1 v1) (TM.State.evPrevote s rstar TM.Proc.p1 v2))))
+      (intro h)
+      (obtain [r hr] := (hhist TM.Proc.p1 hp1c r1 rstar v1 v2 hv1 hv2 hne hlt
+                               (And.left (And.left h)) (hevPv rstar TM.Proc.p1 v2 (And.right h))))
+      (exact (hmin r (And.left hr) (And.left (And.right hr)) (And.right (And.right hr))))
+      (have hn2 (Not (And (TM.RealEvPrecommit s r1 TM.Proc.p2 v1) (TM.State.evPrevote s rstar TM.Proc.p2 v2))))
+      (intro h)
+      (obtain [r hr] := (hhist TM.Proc.p2 hp2c r1 rstar v1 v2 hv1 hv2 hne hlt
+                               (And.left (And.left h)) (hevPv rstar TM.Proc.p2 v2 (And.right h))))
+      (exact (hmin r (And.left hr) (And.left (And.right hr)) (And.right (And.right hr))))
+      (have h34 (And (And (TM.RealEvPrecommit s r1 TM.Proc.p3 v1) (TM.State.evPrevote s rstar TM.Proc.p3 v2))
+                     (And (TM.RealEvPrecommit s r1 TM.Proc.p4 v1) (TM.State.evPrevote s rstar TM.Proc.p4 v2))))
+      (exact (TM.quorum_inter_n4f2 (fn [q :- TM.Proc] (TM.RealEvPrecommit s r1 q v1))
+                                   (fn [q :- TM.Proc] (TM.State.evPrevote s rstar q v2)) hq1 hpolkastar hn1 hn2))
+      (refine' (And.intro _ _))
+      (apply Or.inr) (refine' (Exists.intro r1 _)) (refine' (Exists.intro rstar _)) (refine' (Exists.intro v1 _)) (refine' (Exists.intro v2 _))
+      (exact (And.intro hlt (And.intro hv1 (And.intro hv2 (And.intro hne
+        (And.intro (And.right (And.left (And.left h34))) (And.intro (And.right (And.left h34)) hmin)))))))
+      (apply Or.inr) (refine' (Exists.intro r1 _)) (refine' (Exists.intro rstar _)) (refine' (Exists.intro v1 _)) (refine' (Exists.intro v2 _))
+      (exact (And.intro hlt (And.intro hv1 (And.intro hv2 (And.intro hne
+        (And.intro (And.right (And.left (And.right h34))) (And.intro (And.right (And.right h34)) hmin))))))))
+
+    (a/theorem TM.qntInv_implies_n4f2_accountability
+      [inst :- TM.Inst, hcorr :- (= (=> TM.Proc Prop) (TM.Inst.corr inst) TM.n4f2Corr),
+       s :- TM.State, hinv :- (TM.QntInv inst s)]
+      (TM.AccountabilityN4F2 s)
+      (by_cases hag :- (TM.Agreement TM.n4f2Tla s))
+      (exact (Or.inl hag))
+      (apply Or.inr)
+      (by_cases h1n :- (= TM.Val (TM.State.decision s TM.Proc.p1) TM.Val.nilVal))
+      (apply TM.absurd) (apply hag) (intro p q hp hq hpn hqn)
+      (rcases hp with (or hp1 hp2))
+      (subst hp1) (exact (False.elim (hpn h1n)))
+      (rcases hq with (or hq1 hq2))
+      (subst hq1) (exact (False.elim (hqn h1n)))
+      (subst hp2) (subst hq2) (rfl)
+      (by_cases h2n :- (= TM.Val (TM.State.decision s TM.Proc.p2) TM.Val.nilVal))
+      (apply TM.absurd) (apply hag) (intro p q hp hq hpn hqn)
+      (rcases hp with (or hp1 hp2))
+      (rcases hq with (or hq1 hq2))
+      (subst hp1) (subst hq1) (rfl)
+      (subst hq2) (exact (False.elim (hqn h2n)))
+      (subst hp2) (exact (False.elim (hpn h2n)))
+      (by_cases hdeq :- (= TM.Val (TM.State.decision s TM.Proc.p1) (TM.State.decision s TM.Proc.p2)))
+      (apply TM.absurd) (apply hag) (intro p q hp hq hpn hqn)
+      (rcases hp with (or hp1 hp2))
+      (rcases hq with (or hq1 hq2))
+      (subst hp1) (subst hq1) (rfl)
+      (subst hp1) (subst hq2) (exact hdeq)
+      (rcases hq with (or hq1 hq2))
+      (subst hp2) (subst hq1) (exact (Eq.symm hdeq))
+      (subst hp2) (subst hq2) (rfl)
+      (have hdec (TM.DecisionInvReal inst s))
+      (exact (And.left (And.right (And.right (And.right (And.right hinv))))))
+      (have hp1c (TM.Inst.corr inst TM.Proc.p1)) (rw [hcorr]) (exact (Or.inl (Eq.refl TM.Proc.p1)))
+      (have hp2c (TM.Inst.corr inst TM.Proc.p2)) (rw [hcorr]) (exact (Or.inr (Eq.refl TM.Proc.p2)))
+      (have hd1 (And (TM.Valid (TM.State.decision s TM.Proc.p1)) (Exists (fn [r :- Nat] (TM.Polka (TM.RealEvPrecommit s) r (TM.State.decision s TM.Proc.p1))))))
+      (exact (hdec TM.Proc.p1 hp1c h1n))
+      (have hd2 (And (TM.Valid (TM.State.decision s TM.Proc.p2)) (Exists (fn [r :- Nat] (TM.Polka (TM.RealEvPrecommit s) r (TM.State.decision s TM.Proc.p2))))))
+      (exact (hdec TM.Proc.p2 hp2c h2n))
+      (obtain [r1 hr1] := (And.right hd1))
+      (obtain [r2 hr2] := (And.right hd2))
+      (rcases (Classical.em (<= r1 r2)) with (or hle hgt))
+      (exact (TM.n4f2_qnt_conflicting_quorums_imply_faulty_detected inst hcorr s r1 r2
+                (TM.State.decision s TM.Proc.p1) (TM.State.decision s TM.Proc.p2)
+                hinv (And.left hd1) (And.left hd2) hdeq hle hr1 hr2))
+      (have hle2 (<= r2 r1)) (omega)
+      (have hne2 (Not (= TM.Val (TM.State.decision s TM.Proc.p2) (TM.State.decision s TM.Proc.p1))))
+      (intro hsym) (exact (hdeq (Eq.symm hsym)))
+      (exact (TM.n4f2_qnt_conflicting_quorums_imply_faulty_detected inst hcorr s r2 r1
+                (TM.State.decision s TM.Proc.p2) (TM.State.decision s TM.Proc.p1)
                 hinv (And.left hd2) (And.left hd1) hne2 hle2 hr2 hr1)))])
 
-;; ── Inductive preservation of TypedInv (Init + all 10 Tendermint actions) ────────────────
+;; ── Inductive preservation of QntInv & TypedInv (Init + all 10 Tendermint actions) ───────
 
 (def ^:private induction-forms
-  '[;; Base case: Init implies TypedInv for every instance
-    (a/theorem TM.typedInv_init
+  '[;; Standalone 0-axiom inductive invariant: faulty processes never emit nilVal prevotes
+    (a/theorem TM.noFaultyNilPrevote_init
       [inst :- TM.Inst, s :- TM.State, hinit :- (TM.Init inst s)]
-      (TM.TypedInv inst s)
-      (rcases hinit with [hcorr [_ [_ [hepv hepc]]]])
-      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ _))))))
+      (TM.NoFaultyNilPrevote inst s)
+      (rcases hinit with [_ [[_ [hnil _]] _]])
+      (intro r q h) (exact (False.elim (hnil r q h))))
+
+    (a/theorem TM.noFaultyNilPrevote_step
+      [inst :- TM.Inst, s :- TM.State, s' :- TM.State,
+       hinv :- (TM.NoFaultyNilPrevote inst s), htr :- (TM.StepRel inst s s')]
+      (TM.NoFaultyNilPrevote inst s')
+      (cases htr)
+      ;; 1. InsertProposal
+      (rename_i p v hc hv hs hp hnoDup hround hstep hdec hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepc)
+      (intro r q h) (rw [hpv] at h) (exact (hinv r q h))
+      ;; 2. UponProposalInPropose
+      (rename_i p v mid hc hv hs hprop hmid hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpvIff hpc hevpr hepv hepc)
+      (intro r q h) (rcases (Iff.mp (hpvIff r q TM.Val.nilVal) h) with (or ho [_ [hqeq _]]))
+      (exact (hinv r q ho)) (subst hqeq) (exact hc)
+      ;; 3. UponProposalInProposeAndPrevote
+      (rename_i p v vr mid hc hv hs hvr hprop hpolka hmid hround hstepP hstepO hdec hlv hlr hvv hvrF hmpr hpvIff hpc hevpr hepvIff hepc)
+      (intro r q h) (rcases (Iff.mp (hpvIff r q TM.Val.nilVal) h) with (or ho [_ [hqeq _]]))
+      (exact (hinv r q ho)) (subst hqeq) (exact hc)
+      ;; 4. UponQuorumOfPrevotesAny
+      (rename_i p ev hc hs hevSub hq hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpcIff hevpr hepvIff hepc)
+      (intro r q h) (rw [hpv] at h) (exact (hinv r q h))
+      ;; 5a. UponProposalInPrevoteLock
+      (rename_i p v vr hc hv hs hprop hpolka hround hstepP hstepO hdec hlvP hlvO hlrP hlrO hvvP hvvO hvrP hvrO hmpr hpv hpcIff hevpr hepvIff hepc)
+      (intro r q h) (rw [hpv] at h) (exact (hinv r q h))
+      ;; 5b. UponProposalInCommitValid
+      (rename_i p v vr hc hv hs hprop hpolka hround hstep hdec hlv hlr hvvP hvvO hvrP hvrO hmpr hpv hpc hevpr hepvIff hepc)
+      (intro r q h) (rw [hpv] at h) (exact (hinv r q h))
+      ;; 6. UponQuorumOfPrecommitsAny
+      (rename_i p ev hc hnd hevSub hq hroundP hroundO hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepcIff)
+      (intro r q h) (rw [hpv] at h) (exact (hinv r q h))
+      ;; 7. UponProposalInPrecommitNoDecision
+      (rename_i p v r vr hc hv hnd hprop hquorum hround hstepP hstepO hdecP hdecO hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepcIff)
+      (intro r0 q h) (rw [hpv] at h) (exact (hinv r0 q h))
+      ;; 8. OnTimeoutPropose
+      (rename_i p hc hs hnp hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpvIff hpc hevpr hepv hepc)
+      (intro r q h) (rcases (Iff.mp (hpvIff r q TM.Val.nilVal) h) with (or ho [_ [hqeq _]]))
+      (exact (hinv r q ho)) (subst hqeq) (exact hc)
+      ;; 9. OnQuorumOfNilPrevotes
+      (rename_i p hc hs hpolka hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpcIff hevpr hepv hepc)
+      (intro r q h) (rw [hpv] at h) (exact (hinv r q h))
+      ;; 10. OnRoundCatchup
+      (rename_i p r' evPr evPv evPc hc hnd hgt hevPrSub hevPvSub hevPcSub ht1 hroundP hroundO hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepc)
+      (intro r q h) (rw [hpv] at h) (exact (hinv r q h)))
+
+    (a/theorem TM.noFaultyNilPrevote_inductive [inst :- TM.Inst]
+      (Writ.RTS.Invariant Unit TM.State Unit (TM.rts inst) (fn [_ :- Unit, s :- TM.State] (TM.NoFaultyNilPrevote inst s)))
+      (exact (Writ.RTS.invariant_of_inductive Unit TM.State Unit (TM.rts inst)
+               (fn [_ :- Unit, s :- TM.State] (TM.NoFaultyNilPrevote inst s))
+               (fn [_ :- Unit, s :- TM.State, _ :- True, hinit :- (TM.Init inst s)] (TM.noFaultyNilPrevote_init inst s hinit))
+               (fn [_ :- Unit, s :- TM.State, _ :- Unit, s' :- TM.State, _ :- True, hinv :- (TM.NoFaultyNilPrevote inst s), htr :- (TM.StepRel inst s s')]
+                 (TM.noFaultyNilPrevote_step inst s s' hinv htr)))))
+
+    ;; At n4_f2 (both TM.n4f2QntBug and TM.n4f2Tla), no reachable state ever has a nil-prevote quorum!
+    (a/theorem TM.n4f2_no_nil_quorum
+      [inst :- TM.Inst, hcorr :- (= (=> TM.Proc Prop) (TM.Inst.corr inst) TM.n4f2Corr)]
+      (Writ.RTS.Invariant Unit TM.State Unit (TM.rts inst) (fn [_ :- Unit, s :- TM.State] (TM.NoNilQuorum s)))
+      (exact (Writ.RTS.Invariant.mono Unit TM.State Unit (TM.rts inst)
+               (fn [_ :- Unit, s :- TM.State] (TM.NoFaultyNilPrevote inst s))
+               (fn [_ :- Unit, s :- TM.State] (TM.NoNilQuorum s))
+               (TM.noFaultyNilPrevote_inductive inst)
+               (fn [_ :- Unit, s :- TM.State, h :- (TM.NoFaultyNilPrevote inst s)]
+                 (TM.n4f2_noFaultyNilPrevote_implies_noNilQuorum inst s hcorr h)))))
+
+    ;; Standalone inductive invariant for TLA+ evidence: evPrecommit <= msgsPrecommit
+    (a/theorem TM.evPrecommitSubMsgs_init
+      [inst :- TM.Inst, s :- TM.State, hinit :- (TM.Init inst s)]
+      (TM.EvPrecommitSubMsgs s)
+      (rcases hinit with [_ [_ [_ [_ hepc]]]])
+      (intro r p v h) (exact (False.elim (hepc r p v h))))
+
+    (a/theorem TM.evPrecommitSubMsgs_step
+      [inst :- TM.Inst, htla :- (= Bool (TM.Inst.tlaEvidence inst) Bool.true),
+       s :- TM.State, s' :- TM.State,
+       hinv :- (TM.EvPrecommitSubMsgs s), htr :- (TM.StepRel inst s s')]
+      (TM.EvPrecommitSubMsgs s')
+      (cases htr)
+      ;; 1. InsertProposal
+      (rename_i p v hc hv hs hp hnoDup hround hstep hdec hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepc)
+      (intro r q w h) (rw [hpc]) (rw [hepc] at h) (exact (hinv r q w h))
+      ;; 2. UponProposalInPropose
+      (rename_i p v mid hc hv hs hprop hmid hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpvIff hpc hevpr hepv hepc)
+      (intro r q w h) (rw [hpc]) (rw [hepc] at h) (exact (hinv r q w h))
+      ;; 3. UponProposalInProposeAndPrevote
+      (rename_i p v vr mid hc hv hs hvr hprop hpolka hmid hround hstepP hstepO hdec hlv hlr hvv hvrF hmpr hpvIff hpc hevpr hepvIff hepc)
+      (intro r q w h) (rw [hpc]) (rw [hepc] at h) (exact (hinv r q w h))
+      ;; 4. UponQuorumOfPrevotesAny
+      (rename_i p ev hc hs hevSub hq hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpcIff hevpr hepvIff hepc)
+      (intro r q w h) (rw [hepc] at h) (exact (Iff.mpr (hpcIff r q w) (Or.inl (hinv r q w h))))
+      ;; 5a. UponProposalInPrevoteLock
+      (rename_i p v vr hc hv hs hprop hpolka hround hstepP hstepO hdec hlvP hlvO hlrP hlrO hvvP hvvO hvrP hvrO hmpr hpv hpcIff hevpr hepvIff hepc)
+      (intro r q w h) (rw [hepc] at h) (exact (Iff.mpr (hpcIff r q w) (Or.inl (hinv r q w h))))
+      ;; 5b. UponProposalInCommitValid
+      (rename_i p v vr hc hv hs hprop hpolka hround hstep hdec hlv hlr hvvP hvvO hvrP hvrO hmpr hpv hpc hevpr hepvIff hepc)
+      (intro r q w h) (rw [hpc]) (rw [hepc] at h) (exact (hinv r q w h))
+      ;; 6. UponQuorumOfPrecommitsAny
+      (rename_i p ev hc hnd hevSub hq hroundP hroundO hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepcIff)
+      (intro r q w h) (rw [hpc])
+      (rcases (Iff.mp (hepcIff r q w) h) with (or ho [hrr hevw]))
+      (exact (hinv r q w ho)) (subst hrr) (exact (hevSub q w hevw))
+      ;; 7. UponProposalInPrecommitNoDecision
+      (rename_i p v r vr hc hv hnd hprop hquorum hround hstepP hstepO hdecP hdecO hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepcIff)
+      (intro r0 q w h) (rw [hpc])
+      (rcases (Iff.mp (hepcIff r0 q w) h) with (or ho [hrr [hww hmpc]]))
+      (exact (hinv r0 q w ho)) (subst hrr) (subst hww) (exact hmpc)
+      ;; 8. OnTimeoutPropose
+      (rename_i p hc hs hnp hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpvIff hpc hevpr hepv hepc)
+      (intro r q w h) (rw [hpc]) (rw [hepc] at h) (exact (hinv r q w h))
+      ;; 9. OnQuorumOfNilPrevotes
+      (rename_i p hc hs hpolka hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpcIff hevpr hepv hepc)
+      (intro r q w h) (rw [hepc] at h) (exact (Iff.mpr (hpcIff r q w) (Or.inl (hinv r q w h))))
+      ;; 10. OnRoundCatchup (uses htla : tlaEvidence = true)
+      (rename_i p r' evPr evPv evPc hc hnd hgt hevPrSub hevPvSub hevPcSub ht1 hroundP hroundO hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepc)
+      (intro r q w h) (rw [hpc])
+      (have h0 (Iff (TM.State.evPrecommit s' r q w) (Or (TM.State.evPrecommit s r q w) (And (= Nat r r') (match (TM.Inst.tlaEvidence inst) Bool.true (evPc q w) Bool.false (evPv q w))))))
+      (exact (hepc r q w)) (rw [htla] at h0)
+      (rcases (Iff.mp h0 h) with (or ho [hrr hevw]))
+      (exact (hinv r q w ho)) (subst hrr) (exact (hevPcSub q w hevw)))
+
+    (a/theorem TM.evPrecommitSubMsgs_inductive
+      [inst :- TM.Inst, htla :- (= Bool (TM.Inst.tlaEvidence inst) Bool.true)]
+      (Writ.RTS.Invariant Unit TM.State Unit (TM.rts inst) (fn [_ :- Unit, s :- TM.State] (TM.EvPrecommitSubMsgs s)))
+      (exact (Writ.RTS.invariant_of_inductive Unit TM.State Unit (TM.rts inst)
+               (fn [_ :- Unit, s :- TM.State] (TM.EvPrecommitSubMsgs s))
+               (fn [_ :- Unit, s :- TM.State, _ :- True, hinit :- (TM.Init inst s)] (TM.evPrecommitSubMsgs_init inst s hinit))
+               (fn [_ :- Unit, s :- TM.State, _ :- Unit, s' :- TM.State, _ :- True, hinv :- (TM.EvPrecommitSubMsgs s), htr :- (TM.StepRel inst s s')]
+                 (TM.evPrecommitSubMsgs_step inst htla s s' hinv htr)))))
+
+    (a/theorem TM.map_eq_imp
+      [m1 :- (=> Nat TM.Proc TM.Val Prop), m2 :- (=> Nat TM.Proc TM.Val Prop),
+       heq :- (= (=> Nat TM.Proc TM.Val Prop) m1 m2),
+       r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (m2 r q w)]
+      (m1 r q w)
+      (rw [heq]) (exact h))
+
+    (a/theorem TM.map_eq_imp_rev
+      [m1 :- (=> Nat TM.Proc TM.Val Prop), m2 :- (=> Nat TM.Proc TM.Val Prop),
+       heq :- (= (=> Nat TM.Proc TM.Val Prop) m1 m2),
+       r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (m1 r q w)]
+      (m2 r q w)
+      (rw [heq] at h) (exact h))
+
+    ;; Base case: Init implies QntInv for every instance
+    (a/theorem TM.qntInv_init
+      [inst :- TM.Inst, s :- TM.State, hinit :- (TM.Init inst s)]
+      (TM.QntInv inst s)
+      (have hnoNil (TM.NoFaultyNilPrevote inst s)) (exact (TM.noFaultyNilPrevote_init inst s hinit))
+      (rcases hinit with [hcorr [_ [_ [hepv _]]]])
+      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ hnoNil)))))))
       ;; 1. NoFuture
       (intro p hc)
       (rcases (hcorr p hc) with [_ [_ [_ [_ [_ [_ [_ [_ [hpv hpc]]]]]]]]])
@@ -984,19 +1327,17 @@
       (intro p hc r1 r2 v1 v2 _ _ _ _ hpc1 _)
       (rcases (hcorr p hc) with [_ [_ [_ [_ [_ [_ [_ [_ [_ hpc]]]]]]]]])
       (exact (False.elim (hpc r1 v1 hpc1)))
-      ;; 5. DecisionInv
+      ;; 5. DecisionInvReal
       (intro p hc hne)
       (rcases (hcorr p hc) with [_ [_ [hdec _]]])
       (exact (False.elim (hne hdec)))
-      ;; 6. EvSubMsgs
-      (refine' (And.intro _ _))
-      (intro r p v h) (exact (False.elim (hepv r p v h)))
-      (intro r p v h) (exact (False.elim (hepc r p v h))))
+      ;; 6. EvPrevoteSubMsgs
+      (intro r p v h) (exact (False.elim (hepv r p v h))))
 
     ;; Shared lemma A: pure evidence growth (state + msgsPrevote/msgsPrecommit unchanged)
-    (a/theorem TM.typedInv_ev_mono
+    (a/theorem TM.qntInv_ev_mono
       [inst :- TM.Inst, s :- TM.State, s' :- TM.State,
-       hinv :- (TM.TypedInv inst s),
+       hinv :- (TM.QntInv inst s),
        hround :- (= (=> TM.Proc Nat) (TM.State.round s') (TM.State.round s)),
        hstep :- (= (=> TM.Proc TM.Step) (TM.State.step s') (TM.State.step s)),
        hdec :- (= (=> TM.Proc TM.Val) (TM.State.decision s') (TM.State.decision s)),
@@ -1006,10 +1347,11 @@
        hpc :- (= (=> Nat TM.Proc TM.Val Prop) (TM.State.msgsPrecommit s') (TM.State.msgsPrecommit s)),
        hepvOld :- (forall [r :- Nat, q :- TM.Proc, w :- TM.Val] (=> (TM.State.evPrevote s r q w) (TM.State.evPrevote s' r q w))),
        hepcOld :- (forall [r :- Nat, q :- TM.Proc, w :- TM.Val] (=> (TM.State.evPrecommit s r q w) (TM.State.evPrecommit s' r q w))),
-       hevSub' :- (TM.EvSubMsgs s')]
-      (TM.TypedInv inst s')
+       hevPv' :- (TM.EvPrevoteSubMsgs s'),
+       hnoNil' :- (TM.NoFaultyNilPrevote inst s')]
+      (TM.QntInv inst s')
       (rcases hinv with [hnf [heq [hlock [hhist [hdeci _]]]]])
-      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ hevSub'))))))
+      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro hevPv' hnoNil')))))))
       ;; NoFuture
       (intro p hc) (rw [hround hstep hpv hpc]) (exact (hnf p hc))
       ;; NoCorrEquiv
@@ -1033,19 +1375,23 @@
       (rcases hr with [h1 [h2 hpolka]])
       (refine' (Exists.intro r _))
       (exact (And.intro h1 (And.intro h2 (TM.polka_mono (TM.State.evPrevote s) (TM.State.evPrevote s') r v2 (fn [q :- TM.Proc] (hepvOld r q v2)) hpolka))))
-      ;; DecisionInv
+      ;; DecisionInvReal
       (intro p hc hne) (rw [hdec]) (rw [hdec] at hne)
       (rcases (hdeci p hc hne) with [hv hex])
       (obtain [r hr] := hex)
       (refine' (And.intro hv _))
       (refine' (Exists.intro r _))
-      (exact (TM.polka_mono (TM.State.evPrecommit s) (TM.State.evPrecommit s') r (TM.State.decision s p) (fn [q :- TM.Proc] (hepcOld r q (TM.State.decision s p))) hr)))
+      (exact (TM.polka_mono (TM.RealEvPrecommit s) (TM.RealEvPrecommit s') r (TM.State.decision s p)
+               (fn [q :- TM.Proc, h :- (TM.RealEvPrecommit s r q (TM.State.decision s p))]
+                 (And.intro (TM.map_eq_imp (TM.State.msgsPrecommit s') (TM.State.msgsPrecommit s) hpc r q (TM.State.decision s p) (And.left h))
+                            (hepcOld r q (TM.State.decision s p) (And.right h))))
+               hr)))
 
     ;; Shared lemma B: prevote broadcast from step = propose -> prevote
     ;; Covers UponProposalInPropose, UponProposalInProposeAndPrevote, and OnTimeoutPropose.
-    (a/theorem TM.typedInv_prevote_step
+    (a/theorem TM.qntInv_prevote_step
       [inst :- TM.Inst, s :- TM.State, s' :- TM.State, p :- TM.Proc, mid :- TM.Val,
-       hinv :- (TM.TypedInv inst s),
+       hinv :- (TM.QntInv inst s),
        hc :- (TM.Inst.corr inst p),
        hs :- (= TM.Step (TM.State.step s p) TM.Step.propose),
        hround :- (= (=> TM.Proc Nat) (TM.State.round s') (TM.State.round s)),
@@ -1061,14 +1407,15 @@
        hpc :- (= (=> Nat TM.Proc TM.Val Prop) (TM.State.msgsPrecommit s') (TM.State.msgsPrecommit s)),
        hepvOld :- (forall [r :- Nat, q :- TM.Proc, w :- TM.Val] (=> (TM.State.evPrevote s r q w) (TM.State.evPrevote s' r q w))),
        hepc :- (= (=> Nat TM.Proc TM.Val Prop) (TM.State.evPrecommit s') (TM.State.evPrecommit s)),
-       hevSub' :- (TM.EvSubMsgs s'),
+       hevPv' :- (TM.EvPrevoteSubMsgs s'),
+       hnoNil' :- (TM.NoFaultyNilPrevote inst s'),
        hnewHist :- (forall [r1 :- Nat, v1 :- TM.Val]
                      (=> (TM.Valid v1) (TM.Valid mid) (Not (= TM.Val v1 mid)) (< r1 (TM.State.round s p))
                          (TM.State.msgsPrecommit s r1 p v1)
                          (Exists (fn [r :- Nat] (And (<= r1 r) (And (< r (TM.State.round s p)) (TM.Polka (TM.State.evPrevote s') r mid)))))))]
-      (TM.TypedInv inst s')
+      (TM.QntInv inst s')
       (rcases hinv with [hnf [heq [hlock [hhist [hdeci _]]]]])
-      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ hevSub'))))))
+      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro hevPv' hnoNil')))))))
       ;; 1. NoFuture
       (intro q hcq) (rw [hround hpc])
       (refine' (And.intro _ (And.intro _ _)))
@@ -1134,15 +1481,23 @@
       (exact (And.intro h1 (And.intro h2 (TM.polka_mono (TM.State.evPrevote s) (TM.State.evPrevote s') r v2 (fn [x :- TM.Proc] (hepvOld r x v2)) hpolka))))
       (subst hqeq) (subst hr2) (subst hv2eq)
       (exact (hnewHist r1 v1 hv1 hv2 hne hlt hpc1))
-      ;; 5. DecisionInv
-      (intro q hcq hne) (rw [hdec hepc]) (rw [hdec] at hne)
-      (exact (hdeci q hcq hne)))
+      ;; 5. DecisionInvReal
+      (intro q hcq hne) (rw [hdec]) (rw [hdec] at hne)
+      (rcases (hdeci q hcq hne) with [hv hex])
+      (obtain [r hr] := hex)
+      (refine' (And.intro hv _))
+      (refine' (Exists.intro r _))
+      (exact (TM.polka_mono (TM.RealEvPrecommit s) (TM.RealEvPrecommit s') r (TM.State.decision s q)
+               (fn [x :- TM.Proc, h :- (TM.RealEvPrecommit s r x (TM.State.decision s q))]
+                 (And.intro (TM.map_eq_imp (TM.State.msgsPrecommit s') (TM.State.msgsPrecommit s) hpc r x (TM.State.decision s q) (And.left h))
+                            (TM.map_eq_imp (TM.State.evPrecommit s') (TM.State.evPrecommit s) hepc r x (TM.State.decision s q) (And.right h))))
+               hr)))
 
     ;; Shared lemma C: nil precommit broadcast from step = prevote -> precommit
     ;; Covers UponQuorumOfPrevotesAny and OnQuorumOfNilPrevotes (when tlaEvidence = true).
-    (a/theorem TM.typedInv_nil_precommit_step
+    (a/theorem TM.qntInv_nil_precommit_step
       [inst :- TM.Inst, s :- TM.State, s' :- TM.State, p :- TM.Proc,
-       hinv :- (TM.TypedInv inst s),
+       hinv :- (TM.QntInv inst s),
        hc :- (TM.Inst.corr inst p),
        hs :- (= TM.Step (TM.State.step s p) TM.Step.prevote),
        hround :- (= (=> TM.Proc Nat) (TM.State.round s') (TM.State.round s)),
@@ -1156,12 +1511,14 @@
                 (=> (TM.State.msgsPrecommit s' r q w)
                     (Or (TM.State.msgsPrecommit s r q w)
                         (And (= Nat r (TM.State.round s p)) (And (= TM.Proc q p) (= TM.Val w TM.Val.nilVal)))))),
+       hpcOld :- (forall [r :- Nat, q :- TM.Proc, w :- TM.Val] (=> (TM.State.msgsPrecommit s r q w) (TM.State.msgsPrecommit s' r q w))),
        hepvOld :- (forall [r :- Nat, q :- TM.Proc, w :- TM.Val] (=> (TM.State.evPrevote s r q w) (TM.State.evPrevote s' r q w))),
        hepc :- (= (=> Nat TM.Proc TM.Val Prop) (TM.State.evPrecommit s') (TM.State.evPrecommit s)),
-       hevSub' :- (TM.EvSubMsgs s')]
-      (TM.TypedInv inst s')
+       hevPv' :- (TM.EvPrevoteSubMsgs s'),
+       hnoNil' :- (TM.NoFaultyNilPrevote inst s')]
+      (TM.QntInv inst s')
       (rcases hinv with [hnf [heq [hlock [hhist [hdeci _]]]]])
-      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ hevSub'))))))
+      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro hevPv' hnoNil')))))))
       ;; 1. NoFuture
       (intro q hcq) (rw [hround hpv])
       (refine' (And.intro _ (And.intro _ _)))
@@ -1228,15 +1585,23 @@
       (refine' (Exists.intro r _))
       (exact (And.intro h1 (And.intro h2 (TM.polka_mono (TM.State.evPrevote s) (TM.State.evPrevote s') r v2 (fn [x :- TM.Proc] (hepvOld r x v2)) hpolka))))
       (subst hnil) (exact (False.elim (TM.not_valid_nilVal hv1)))
-      ;; 5. DecisionInv
-      (intro q hcq hne) (rw [hdec hepc]) (rw [hdec] at hne)
-      (exact (hdeci q hcq hne)))
+      ;; 5. DecisionInvReal
+      (intro q hcq hne) (rw [hdec]) (rw [hdec] at hne)
+      (rcases (hdeci q hcq hne) with [hv hex])
+      (obtain [r hr] := hex)
+      (refine' (And.intro hv _))
+      (refine' (Exists.intro r _))
+      (exact (TM.polka_mono (TM.RealEvPrecommit s) (TM.RealEvPrecommit s') r (TM.State.decision s q)
+               (fn [x :- TM.Proc, h :- (TM.RealEvPrecommit s r x (TM.State.decision s q))]
+                 (And.intro (hpcOld r x (TM.State.decision s q) (And.left h))
+                            (TM.map_eq_imp (TM.State.evPrecommit s') (TM.State.evPrecommit s) hepc r x (TM.State.decision s q) (And.right h))))
+               hr)))
 
     ;; Shared lemma D: round advance (StartRound to r' > round p, step' p = propose)
-    ;; Covers UponQuorumOfPrecommitsAny and OnRoundCatchup (when tlaEvidence = true).
-    (a/theorem TM.typedInv_advance_round_step
+    ;; Covers UponQuorumOfPrecommitsAny and OnRoundCatchup (for BOTH TLA+ and .qnt!).
+    (a/theorem TM.qntInv_advance_round_step
       [inst :- TM.Inst, s :- TM.State, s' :- TM.State, p :- TM.Proc, r' :- Nat,
-       hinv :- (TM.TypedInv inst s),
+       hinv :- (TM.QntInv inst s),
        hc :- (TM.Inst.corr inst p),
        hgt :- (< (TM.State.round s p) r'),
        hroundP :- (= Nat (TM.State.round s' p) r'),
@@ -1250,10 +1615,11 @@
        hpc :- (= (=> Nat TM.Proc TM.Val Prop) (TM.State.msgsPrecommit s') (TM.State.msgsPrecommit s)),
        hepvOld :- (forall [r :- Nat, q :- TM.Proc, w :- TM.Val] (=> (TM.State.evPrevote s r q w) (TM.State.evPrevote s' r q w))),
        hepcOld :- (forall [r :- Nat, q :- TM.Proc, w :- TM.Val] (=> (TM.State.evPrecommit s r q w) (TM.State.evPrecommit s' r q w))),
-       hevSub' :- (TM.EvSubMsgs s')]
-      (TM.TypedInv inst s')
+       hevPv' :- (TM.EvPrevoteSubMsgs s'),
+       hnoNil' :- (TM.NoFaultyNilPrevote inst s')]
+      (TM.QntInv inst s')
       (rcases hinv with [hnf [heq [hlock [hhist [hdeci _]]]]])
-      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ hevSub'))))))
+      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro hevPv' hnoNil')))))))
       ;; 1. NoFuture
       (intro q hcq) (rw [hpv hpc])
       (by_cases hqp :- (= TM.Proc q p))
@@ -1290,54 +1656,49 @@
       (rcases hr with [h1 [h2 hpolka]])
       (refine' (Exists.intro r _))
       (exact (And.intro h1 (And.intro h2 (TM.polka_mono (TM.State.evPrevote s) (TM.State.evPrevote s') r v2 (fn [x :- TM.Proc] (hepvOld r x v2)) hpolka))))
-      ;; 5. DecisionInv
+      ;; 5. DecisionInvReal
       (intro q hcq hne) (rw [hdec]) (rw [hdec] at hne)
       (rcases (hdeci q hcq hne) with [hv hex])
       (obtain [r hr] := hex)
       (refine' (And.intro hv _))
       (refine' (Exists.intro r _))
-      (exact (TM.polka_mono (TM.State.evPrecommit s) (TM.State.evPrecommit s') r (TM.State.decision s q) (fn [x :- TM.Proc] (hepcOld r x (TM.State.decision s q))) hr)))
+      (exact (TM.polka_mono (TM.RealEvPrecommit s) (TM.RealEvPrecommit s') r (TM.State.decision s q)
+               (fn [x :- TM.Proc, h :- (TM.RealEvPrecommit s r x (TM.State.decision s q))]
+                 (And.intro (TM.map_eq_imp (TM.State.msgsPrecommit s') (TM.State.msgsPrecommit s) hpc r x (TM.State.decision s q) (And.left h))
+                            (hepcOld r x (TM.State.decision s q) (And.right h))))
+               hr)))
 
-    (a/theorem TM.map_eq_imp
-      [m1 :- (=> Nat TM.Proc TM.Val Prop), m2 :- (=> Nat TM.Proc TM.Val Prop),
-       heq :- (= (=> Nat TM.Proc TM.Val Prop) m1 m2),
-       r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (m2 r q w)]
-      (m1 r q w)
-      (rw [heq]) (exact h))
-
-    (a/theorem TM.map_eq_imp_rev
-      [m1 :- (=> Nat TM.Proc TM.Val Prop), m2 :- (=> Nat TM.Proc TM.Val Prop),
-       heq :- (= (=> Nat TM.Proc TM.Val Prop) m1 m2),
-       r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (m1 r q w)]
-      (m2 r q w)
-      (rw [heq] at h) (exact h))
-
-    ;; Inductive step: ALL 11 constructors of TM.StepRel preserve TM.TypedInv when tlaEvidence = true
-    (a/theorem TM.typedInv_step
-      [inst :- TM.Inst, htla :- (= Bool (TM.Inst.tlaEvidence inst) Bool.true),
+    ;; Inductive step: ALL 11 constructors of TM.StepRel preserve TM.QntInv whenever either
+    ;; tlaEvidence = true OR corr = TM.n4f2Corr (where OnQuorumOfNilPrevotes is unreachable!).
+    (a/theorem TM.qntInv_step
+      [inst :- TM.Inst,
+       hmode :- (Or (= Bool (TM.Inst.tlaEvidence inst) Bool.true)
+                    (= (=> TM.Proc Prop) (TM.Inst.corr inst) TM.n4f2Corr)),
        s :- TM.State, s' :- TM.State,
-       hinv :- (TM.TypedInv inst s), htr :- (TM.StepRel inst s s')]
-      (TM.TypedInv inst s')
+       hinv :- (TM.QntInv inst s), htr :- (TM.StepRel inst s s')]
+      (TM.QntInv inst s')
+      (have hnoNil' (TM.NoFaultyNilPrevote inst s'))
+      (exact (TM.noFaultyNilPrevote_step inst s s' (And.right (And.right (And.right (And.right (And.right (And.right hinv)))))) htr))
       (cases htr)
       ;; 1. InsertProposal
       (rename_i p v hc hv hs hp hnoDup hround hstep hdec hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepc)
-      (have hev' (TM.EvSubMsgs s'))
-      (rcases hinv with [_ [_ [_ [_ [_ hev]]]]]) (unfold TM.EvSubMsgs) (rw [hpv hpc hepv hepc]) (exact hev)
-      (exact (TM.typedInv_ev_mono inst s s' hinv hround hstep hdec hlv hlr hpv hpc
+      (have hevPv' (TM.EvPrevoteSubMsgs s'))
+      (intro r q w h) (rw [hpv]) (rw [hepv] at h)
+      (exact ((And.left (And.right (And.right (And.right (And.right (And.right hinv)))))) r q w h))
+      (exact (TM.qntInv_ev_mono inst s s' hinv hround hstep hdec hlv hlr hpv hpc
                (TM.map_eq_imp (TM.State.evPrevote s') (TM.State.evPrevote s) hepv)
                (TM.map_eq_imp (TM.State.evPrecommit s') (TM.State.evPrecommit s) hepc)
-               hev'))
+               hevPv' hnoNil'))
       ;; 2. UponProposalInPropose
       (rename_i p v mid hc hv hs hprop hmid hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpvIff hpc hevpr hepv hepc)
-      (have hev' (TM.EvSubMsgs s'))
-      (rcases (And.right (And.right (And.right (And.right (And.right hinv))))) with [he1 he2])
-      (unfold TM.EvSubMsgs) (rw [hpc hepv hepc])
-      (exact (And.intro (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.evPrevote s r q w)] (Iff.mpr (hpvIff r q w) (Or.inl (he1 r q w h)))) he2))
-      (apply (TM.typedInv_prevote_step inst s s' p mid hinv hc hs hround hstepP hstepO hdec hlv hlr
+      (have hevPv' (TM.EvPrevoteSubMsgs s'))
+      (intro r q w h) (rw [hepv] at h)
+      (exact (Iff.mpr (hpvIff r q w) (Or.inl ((And.left (And.right (And.right (And.right (And.right (And.right hinv)))))) r q w h))))
+      (apply (TM.qntInv_prevote_step inst s s' p mid hinv hc hs hround hstepP hstepO hdec hlv hlr
                (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.msgsPrevote s' r q w)] (Iff.mp (hpvIff r q w) h))
                hpc
                (TM.map_eq_imp (TM.State.evPrevote s') (TM.State.evPrevote s) hepv)
-               hepc hev'))
+               hepc hevPv' hnoNil'))
       (intro r1 v1 hv1 hvmid hne hlt hpc1)
       (rcases hmid with (or [[_ hlockCond] hmidv] [_ hmidNil]))
       (have hlockP (TM.LockInv inst s)) (exact (And.left (And.right (And.right hinv))))
@@ -1358,20 +1719,17 @@
       (subst hmidNil) (exact (False.elim (TM.not_valid_nilVal hvmid)))
       ;; 3. UponProposalInProposeAndPrevote
       (rename_i p v vr mid hc hv hs hvr hprop hpolka hmid hround hstepP hstepO hdec hlv hlr hvv hvrF hmpr hpvIff hpc hevpr hepvIff hepc)
-      (have hev' (TM.EvSubMsgs s'))
-      (rcases (And.right (And.right (And.right (And.right (And.right hinv))))) with [he1 he2])
-      (refine' (And.intro _ (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.evPrecommit s' r q w)]
-                              (TM.map_eq_imp (TM.State.msgsPrecommit s') (TM.State.msgsPrecommit s) hpc r q w
-                                (he2 r q w (TM.map_eq_imp_rev (TM.State.evPrecommit s') (TM.State.evPrecommit s) hepc r q w h))))))
+      (have hevPv' (TM.EvPrevoteSubMsgs s'))
+      (have he1 (TM.EvPrevoteSubMsgs s)) (exact (And.left (And.right (And.right (And.right (And.right (And.right hinv)))))))
       (intro r q w h)
       (rcases (Iff.mp (hepvIff r q w) h) with (or ho [hrr [hww hmpv]]))
       (exact (Iff.mpr (hpvIff r q w) (Or.inl (he1 r q w ho))))
       (subst hrr) (subst hww) (exact (Iff.mpr (hpvIff r q w) (Or.inl hmpv)))
-      (apply (TM.typedInv_prevote_step inst s s' p mid hinv hc hs hround hstepP hstepO hdec hlv hlr
+      (apply (TM.qntInv_prevote_step inst s s' p mid hinv hc hs hround hstepP hstepO hdec hlv hlr
                (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.msgsPrevote s' r q w)] (Iff.mp (hpvIff r q w) h))
                hpc
                (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.evPrevote s r q w)] (Iff.mpr (hepvIff r q w) (Or.inl h)))
-               hepc hev'))
+               hepc hevPv' hnoNil'))
       (intro r1 v1 hv1 hvmid hne hlt hpc1)
       (rcases hmid with (or [[_ hlockCond] hmidv] [_ hmidNil]))
       (have hlockP (TM.LockInv inst s)) (exact (And.left (And.right (And.right hinv))))
@@ -1402,28 +1760,25 @@
       (subst hmidNil) (exact (False.elim (TM.not_valid_nilVal hvmid)))
       ;; 4. UponQuorumOfPrevotesAny
       (rename_i p ev hc hs hevSub hq hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpcIff hevpr hepvIff hepc)
-      (have hev' (TM.EvSubMsgs s'))
-      (rcases (And.right (And.right (And.right (And.right (And.right hinv))))) with [he1 he2])
-      (refine' (And.intro _ _))
+      (have hevPv' (TM.EvPrevoteSubMsgs s'))
+      (have he1 (TM.EvPrevoteSubMsgs s)) (exact (And.left (And.right (And.right (And.right (And.right (And.right hinv)))))))
       (intro r q w h) (rw [hpv])
       (rcases (Iff.mp (hepvIff r q w) h) with (or ho [hrr hevw]))
       (exact (he1 r q w ho))
       (subst hrr) (exact (hevSub q w hevw))
-      (intro r q w h) (rw [hepc] at h) (exact (Iff.mpr (hpcIff r q w) (Or.inl (he2 r q w h))))
-      (exact (TM.typedInv_nil_precommit_step inst s s' p hinv hc hs hround hstepP hstepO hdec hlv hlr hpv
+      (exact (TM.qntInv_nil_precommit_step inst s s' p hinv hc hs hround hstepP hstepO hdec hlv hlr hpv
                (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.msgsPrecommit s' r q w)] (Iff.mp (hpcIff r q w) h))
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.msgsPrecommit s r q w)] (Iff.mpr (hpcIff r q w) (Or.inl h)))
                (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.evPrevote s r q w)] (Iff.mpr (hepvIff r q w) (Or.inl h)))
-               hepc hev'))
+               hepc hevPv' hnoNil'))
       ;; 5a. UponProposalInPrevoteLock
       (rename_i p v vr hc hv hs hprop hpolka hround hstepP hstepO hdec hlvP hlvO hlrP hlrO hvvP hvvO hvrP hvrO hmpr hpv hpcIff hevpr hepvIff hepc)
-      (rcases hinv with [hnf [heq [hlock [hhist [hdeci [he1 he2]]]]]])
-      (have hev' (TM.EvSubMsgs s'))
-      (refine' (And.intro _ _))
+      (rcases hinv with [hnf [heq [hlock [hhist [hdeci [he1 _]]]]]])
+      (have hevPv' (TM.EvPrevoteSubMsgs s'))
       (intro r q w h) (rw [hpv])
       (rcases (Iff.mp (hepvIff r q w) h) with (or ho [hrr [hww hmpv]]))
       (exact (he1 r q w ho))
       (subst hrr) (subst hww) (exact hmpv)
-      (intro r q w h) (rw [hepc] at h) (exact (Iff.mpr (hpcIff r q w) (Or.inl (he2 r q w h))))
       (have hpolkaEv' (TM.Polka (TM.State.evPrevote s') (TM.State.round s p) v))
       (exact (TM.polka_mono (TM.State.msgsPrevote s) (TM.State.evPrevote s') (TM.State.round s p) v
                (fn [q :- TM.Proc, h :- (TM.State.msgsPrevote s (TM.State.round s p) q v)]
@@ -1431,7 +1786,7 @@
                hpolka))
       (have hepvOld (forall [r :- Nat, q :- TM.Proc, w :- TM.Val] (=> (TM.State.evPrevote s r q w) (TM.State.evPrevote s' r q w))))
       (intro r q w h) (exact (Iff.mpr (hepvIff r q w) (Or.inl h)))
-      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ hev'))))))
+      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro hevPv' hnoNil')))))))
       ;; NoFuture
       (intro q hcq) (rw [hround hpv])
       (refine' (And.intro _ (And.intro _ _)))
@@ -1514,49 +1869,45 @@
       (exact (And.intro h1 (And.intro h2 (TM.polka_mono (TM.State.evPrevote s) (TM.State.evPrevote s') r v2 (fn [x :- TM.Proc] (hepvOld r x v2)) hpolkaR))))
       (subst hqeq) (subst hr1)
       (exact (False.elim ((And.left ((And.left (hnf q hc)) r2 v2 hlt)) hpv2)))
-      ;; DecisionInv
-      (intro q hcq hne) (rw [hdec hepc]) (rw [hdec] at hne)
-      (exact (hdeci q hcq hne))
+      ;; DecisionInvReal
+      (intro q hcq hne) (rw [hdec]) (rw [hdec] at hne)
+      (rcases (hdeci q hcq hne) with [hv0 hex])
+      (obtain [r0 hr0] := hex)
+      (refine' (And.intro hv0 _))
+      (refine' (Exists.intro r0 _))
+      (exact (TM.polka_mono (TM.RealEvPrecommit s) (TM.RealEvPrecommit s') r0 (TM.State.decision s q)
+               (fn [x :- TM.Proc, h :- (TM.RealEvPrecommit s r0 x (TM.State.decision s q))]
+                 (And.intro (Iff.mpr (hpcIff r0 x (TM.State.decision s q)) (Or.inl (And.left h)))
+                            (TM.map_eq_imp (TM.State.evPrecommit s') (TM.State.evPrecommit s) hepc r0 x (TM.State.decision s q) (And.right h))))
+               hr0))
       ;; 5b. UponProposalInCommitValid
       (rename_i p v vr hc hv hs hprop hpolka hround hstep hdec hlv hlr hvvP hvvO hvrP hvrO hmpr hpv hpc hevpr hepvIff hepc)
-      (have hev' (TM.EvSubMsgs s'))
-      (rcases (And.right (And.right (And.right (And.right (And.right hinv))))) with [he1 he2])
-      (refine' (And.intro _ _))
+      (have hevPv' (TM.EvPrevoteSubMsgs s'))
+      (have he1 (TM.EvPrevoteSubMsgs s)) (exact (And.left (And.right (And.right (And.right (And.right (And.right hinv)))))))
       (intro r q w h) (rw [hpv])
       (rcases (Iff.mp (hepvIff r q w) h) with (or ho [hrr [hww hmpv]]))
       (exact (he1 r q w ho))
       (subst hrr) (subst hww) (exact hmpv)
-      (intro r q w h) (rw [hpc]) (rw [hepc] at h) (exact (he2 r q w h))
-      (exact (TM.typedInv_ev_mono inst s s' hinv hround hstep hdec hlv hlr hpv hpc
+      (exact (TM.qntInv_ev_mono inst s s' hinv hround hstep hdec hlv hlr hpv hpc
                (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.evPrevote s r q w)] (Iff.mpr (hepvIff r q w) (Or.inl h)))
                (TM.map_eq_imp (TM.State.evPrecommit s') (TM.State.evPrecommit s) hepc)
-               hev'))
+               hevPv' hnoNil'))
       ;; 6. UponQuorumOfPrecommitsAny
       (rename_i p ev hc hnd hevSub hq hroundP hroundO hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepcIff)
-      (have hev' (TM.EvSubMsgs s'))
-      (rcases (And.right (And.right (And.right (And.right (And.right hinv))))) with [he1 he2])
-      (refine' (And.intro _ _))
-      (intro r q w h) (rw [hpv]) (rw [hepv] at h) (exact (he1 r q w h))
-      (intro r q w h) (rw [hpc])
-      (rcases (Iff.mp (hepcIff r q w) h) with (or ho [hrr hevw]))
-      (exact (he2 r q w ho))
-      (subst hrr) (exact (hevSub q w hevw))
+      (have hevPv' (TM.EvPrevoteSubMsgs s'))
+      (intro r q w h) (rw [hpv]) (rw [hepv] at h)
+      (exact ((And.left (And.right (And.right (And.right (And.right (And.right hinv)))))) r q w h))
       (have hlt (< (TM.State.round s p) (+ (TM.State.round s p) 1))) (omega)
-      (exact (TM.typedInv_advance_round_step inst s s' p (+ (TM.State.round s p) 1) hinv hc hlt hroundP hroundO hstepP hstepO hdec hlv hlr hpv hpc
+      (exact (TM.qntInv_advance_round_step inst s s' p (+ (TM.State.round s p) 1) hinv hc hlt hroundP hroundO hstepP hstepO hdec hlv hlr hpv hpc
                (TM.map_eq_imp (TM.State.evPrevote s') (TM.State.evPrevote s) hepv)
                (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.evPrecommit s r q w)] (Iff.mpr (hepcIff r q w) (Or.inl h)))
-               hev'))
+               hevPv' hnoNil'))
       ;; 7. UponProposalInPrecommitNoDecision
       (rename_i p v r vr hc hv hnd hprop hquorum hround hstepP hstepO hdecP hdecO hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepcIff)
-      (rcases hinv with [hnf [heq [hlock [hhist [hdeci [he1 he2]]]]]])
-      (have hev' (TM.EvSubMsgs s'))
-      (refine' (And.intro _ _))
+      (rcases hinv with [hnf [heq [hlock [hhist [hdeci [he1 _]]]]]])
+      (have hevPv' (TM.EvPrevoteSubMsgs s'))
       (intro r0 q w h) (rw [hpv]) (rw [hepv] at h) (exact (he1 r0 q w h))
-      (intro r0 q w h) (rw [hpc])
-      (rcases (Iff.mp (hepcIff r0 q w) h) with (or ho [hrr [hww hmpc]]))
-      (exact (he2 r0 q w ho))
-      (subst hrr) (subst hww) (exact hmpc)
-      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ hev'))))))
+      (refine' (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro _ (And.intro hevPv' hnoNil')))))))
       ;; NoFuture
       (intro q hcq) (rw [hround hpv hpc])
       (by_cases hqp :- (= TM.Proc q p))
@@ -1580,91 +1931,114 @@
       (rw [(hstepO q hqp)]) (exact (hlock q hcq))
       ;; LockHistory
       (intro q hcq) (rw [hpv hpc hepv]) (exact (hhist q hcq))
-      ;; DecisionInv
+      ;; DecisionInvReal
       (intro q hcq hne)
       (by_cases hqp :- (= TM.Proc q p))
       (subst hqp) (rw [hdecP])
       (refine' (And.intro hv _))
       (refine' (Exists.intro r _))
-      (exact (TM.polka_mono (TM.State.msgsPrecommit s) (TM.State.evPrecommit s') r v
+      (exact (TM.polka_mono (TM.State.msgsPrecommit s) (TM.RealEvPrecommit s') r v
                (fn [q0 :- TM.Proc, h :- (TM.State.msgsPrecommit s r q0 v)]
-                 (Iff.mpr (hepcIff r q0 v) (Or.inr (And.intro (Eq.refl r) (And.intro (Eq.refl v) h)))))
+                 (And.intro (TM.map_eq_imp (TM.State.msgsPrecommit s') (TM.State.msgsPrecommit s) hpc r q0 v h)
+                            (Iff.mpr (hepcIff r q0 v) (Or.inr (And.intro (Eq.refl r) (And.intro (Eq.refl v) h))))))
                hquorum))
       (rw [(hdecO q hqp)]) (rw [(hdecO q hqp)] at hne)
       (rcases (hdeci q hcq hne) with [hv0 hex])
       (obtain [r0 hr0] := hex)
       (refine' (And.intro hv0 _))
       (refine' (Exists.intro r0 _))
-      (exact (TM.polka_mono (TM.State.evPrecommit s) (TM.State.evPrecommit s') r0 (TM.State.decision s q)
-               (fn [x :- TM.Proc, h :- (TM.State.evPrecommit s r0 x (TM.State.decision s q))]
-                 (Iff.mpr (hepcIff r0 x (TM.State.decision s q)) (Or.inl h)))
+      (exact (TM.polka_mono (TM.RealEvPrecommit s) (TM.RealEvPrecommit s') r0 (TM.State.decision s q)
+               (fn [x :- TM.Proc, h :- (TM.RealEvPrecommit s r0 x (TM.State.decision s q))]
+                 (And.intro (TM.map_eq_imp (TM.State.msgsPrecommit s') (TM.State.msgsPrecommit s) hpc r0 x (TM.State.decision s q) (And.left h))
+                            (Iff.mpr (hepcIff r0 x (TM.State.decision s q)) (Or.inl (And.right h)))))
                hr0))
       ;; 8. OnTimeoutPropose
       (rename_i p hc hs hnp hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpvIff hpc hevpr hepv hepc)
-      (have hev' (TM.EvSubMsgs s'))
-      (rcases (And.right (And.right (And.right (And.right (And.right hinv))))) with [he1 he2])
-      (unfold TM.EvSubMsgs) (rw [hpc hepv hepc])
-      (exact (And.intro (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.evPrevote s r q w)] (Iff.mpr (hpvIff r q w) (Or.inl (he1 r q w h)))) he2))
-      (apply (TM.typedInv_prevote_step inst s s' p TM.Val.nilVal hinv hc hs hround hstepP hstepO hdec hlv hlr
+      (have hevPv' (TM.EvPrevoteSubMsgs s'))
+      (intro r q w h) (rw [hepv] at h)
+      (exact (Iff.mpr (hpvIff r q w) (Or.inl ((And.left (And.right (And.right (And.right (And.right (And.right hinv)))))) r q w h))))
+      (apply (TM.qntInv_prevote_step inst s s' p TM.Val.nilVal hinv hc hs hround hstepP hstepO hdec hlv hlr
                (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.msgsPrevote s' r q w)] (Iff.mp (hpvIff r q w) h))
                hpc
                (TM.map_eq_imp (TM.State.evPrevote s') (TM.State.evPrevote s) hepv)
-               hepc hev'))
+               hepc hevPv' hnoNil'))
       (intro r1 v1 _ hvnil _ _ _) (exact (False.elim (TM.not_valid_nilVal hvnil)))
-      ;; 9. OnQuorumOfNilPrevotes (uses htla : tlaEvidence = true!)
+      ;; 9. OnQuorumOfNilPrevotes (either tlaEvidence = true, OR corr = n4f2Corr where nil quorum is impossible!)
       (rename_i p hc hs hpolka hround hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpcIff hevpr hepv hepc)
+      (rcases hmode with (or htla hcorr))
       (have hepvOld (forall [r :- Nat, q :- TM.Proc, w :- TM.Val] (=> (TM.State.evPrevote s r q w) (TM.State.evPrevote s' r q w))))
       (intro r q w h) (have hiff (Iff (TM.State.evPrevote s' r q w) (Or (And (= Nat r (TM.State.round s p)) (And (= TM.Val w TM.Val.nilVal) (TM.State.msgsPrevote s (TM.State.round s p) q TM.Val.nilVal))) (TM.State.evPrevote s r q w))))
       (have h0 (Iff (TM.State.evPrevote s' r q w) (Or (And (= Nat r (TM.State.round s p)) (And (= TM.Val w TM.Val.nilVal) (TM.State.msgsPrevote s (TM.State.round s p) q TM.Val.nilVal))) (match (TM.Inst.tlaEvidence inst) Bool.true (TM.State.evPrevote s r q w) Bool.false (TM.State.evPrecommit s r q w)))))
       (exact (hepv r q w)) (rw [htla] at h0) (exact h0)
       (exact (Iff.mpr hiff (Or.inr h)))
-      (have hev' (TM.EvSubMsgs s'))
-      (rcases (And.right (And.right (And.right (And.right (And.right hinv))))) with [he1 he2])
-      (refine' (And.intro _ _))
+      (have hevPv' (TM.EvPrevoteSubMsgs s'))
+      (have he1 (TM.EvPrevoteSubMsgs s)) (exact (And.left (And.right (And.right (And.right (And.right (And.right hinv)))))))
       (intro r q w h) (rw [hpv])
       (have h0 (Iff (TM.State.evPrevote s' r q w) (Or (And (= Nat r (TM.State.round s p)) (And (= TM.Val w TM.Val.nilVal) (TM.State.msgsPrevote s (TM.State.round s p) q TM.Val.nilVal))) (match (TM.Inst.tlaEvidence inst) Bool.true (TM.State.evPrevote s r q w) Bool.false (TM.State.evPrecommit s r q w)))))
       (exact (hepv r q w)) (rw [htla] at h0)
       (rcases (Iff.mp h0 h) with (or [hrr [hww hmpv]] ho))
       (subst hrr) (subst hww) (exact hmpv)
       (exact (he1 r q w ho))
-      (intro r q w h) (rw [hepc] at h) (exact (Iff.mpr (hpcIff r q w) (Or.inl (he2 r q w h))))
-      (exact (TM.typedInv_nil_precommit_step inst s s' p hinv hc hs hround hstepP hstepO hdec hlv hlr hpv
+      (exact (TM.qntInv_nil_precommit_step inst s s' p hinv hc hs hround hstepP hstepO hdec hlv hlr hpv
                (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.msgsPrecommit s' r q w)] (Iff.mp (hpcIff r q w) h))
-               hepvOld hepc hev'))
-      ;; 10. OnRoundCatchup (uses htla : tlaEvidence = true!)
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, h :- (TM.State.msgsPrecommit s r q w)] (Iff.mpr (hpcIff r q w) (Or.inl h)))
+               hepvOld hepc hevPv' hnoNil'))
+      (exact (False.elim (TM.n4f2_noFaultyNilPrevote_implies_noNilQuorum inst s hcorr
+                           (And.right (And.right (And.right (And.right (And.right (And.right hinv))))))
+                           (TM.State.round s p) hpolka)))
+      ;; 10. OnRoundCatchup (works for BOTH tlaEvidence = true AND tlaEvidence = false!)
       (rename_i p r' evPr evPv evPc hc hnd hgt hevPrSub hevPvSub hevPcSub ht1 hroundP hroundO hstepP hstepO hdec hlv hlr hvv hvr hmpr hpv hpc hevpr hepv hepc)
       (have hepvOld (forall [r :- Nat, q :- TM.Proc, w :- TM.Val] (=> (TM.State.evPrevote s r q w) (TM.State.evPrevote s' r q w))))
       (intro r q w h) (exact (Iff.mpr (hepv r q w) (Or.inl h)))
       (have hepcOld (forall [r :- Nat, q :- TM.Proc, w :- TM.Val] (=> (TM.State.evPrecommit s r q w) (TM.State.evPrecommit s' r q w))))
       (intro r q w h) (exact (Iff.mpr (hepc r q w) (Or.inl h)))
-      (have hev' (TM.EvSubMsgs s'))
-      (rcases (And.right (And.right (And.right (And.right (And.right hinv))))) with [he1 he2])
-      (refine' (And.intro _ _))
+      (have hevPv' (TM.EvPrevoteSubMsgs s'))
+      (have he1 (TM.EvPrevoteSubMsgs s)) (exact (And.left (And.right (And.right (And.right (And.right (And.right hinv)))))))
       (intro r q w h) (rw [hpv])
       (rcases (Iff.mp (hepv r q w) h) with (or ho [hrr hevw]))
       (exact (he1 r q w ho))
       (subst hrr) (exact (hevPvSub q w hevw))
-      (intro r q w h) (rw [hpc])
-      (have h0 (Iff (TM.State.evPrecommit s' r q w) (Or (TM.State.evPrecommit s r q w) (And (= Nat r r') (match (TM.Inst.tlaEvidence inst) Bool.true (evPc q w) Bool.false (evPv q w))))))
-      (exact (hepc r q w)) (rw [htla] at h0)
-      (rcases (Iff.mp h0 h) with (or ho [hrr hevw]))
-      (exact (he2 r q w ho))
-      (subst hrr) (exact (hevPcSub q w hevw))
-      (exact (TM.typedInv_advance_round_step inst s s' p r' hinv hc hgt hroundP hroundO hstepP hstepO hdec hlv hlr hpv hpc hepvOld hepcOld hev')))
+      (exact (TM.qntInv_advance_round_step inst s s' p r' hinv hc hgt hroundP hroundO hstepP hstepO hdec hlv hlr hpv hpc hepvOld hepcOld hevPv' hnoNil')))
 
-    ;; Inductive invariant theorem over Writ.RTS for any TLA+ instance
+    (a/theorem TM.qntInv_inductive
+      [inst :- TM.Inst,
+       hmode :- (Or (= Bool (TM.Inst.tlaEvidence inst) Bool.true)
+                    (= (=> TM.Proc Prop) (TM.Inst.corr inst) TM.n4f2Corr))]
+      (Writ.RTS.Invariant Unit TM.State Unit (TM.rts inst) (fn [_ :- Unit, s :- TM.State] (TM.QntInv inst s)))
+      (exact (Writ.RTS.invariant_of_inductive Unit TM.State Unit (TM.rts inst)
+               (fn [_ :- Unit, s :- TM.State] (TM.QntInv inst s))
+               (fn [_ :- Unit, s :- TM.State, _ :- True, hinit :- (TM.Init inst s)] (TM.qntInv_init inst s hinit))
+               (fn [_ :- Unit, s :- TM.State, _ :- Unit, s' :- TM.State, _ :- True, hinv :- (TM.QntInv inst s), htr :- (TM.StepRel inst s s')]
+                 (TM.qntInv_step inst hmode s s' hinv htr)))))
+
+    ;; Inductive invariant theorem over Writ.RTS for .qnt n4_f2 (tlaEvidence = false!)
+    (a/theorem TM.n4f2_qnt_typedInv_inductive []
+      (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2QntBug)
+                          (fn [_ :- Unit, s :- TM.State] (TM.QntInv TM.n4f2QntBug s)))
+      (exact (TM.qntInv_inductive TM.n4f2QntBug (Or.inr (Eq.refl TM.n4f2Corr)))))
+
+    ;; Inductive invariant theorem over Writ.RTS for any TLA+ instance (exact TypedInv)
     (a/theorem TM.typedInv_inductive
       [inst :- TM.Inst, htla :- (= Bool (TM.Inst.tlaEvidence inst) Bool.true)]
       (Writ.RTS.Invariant Unit TM.State Unit (TM.rts inst) (fn [_ :- Unit, s :- TM.State] (TM.TypedInv inst s)))
-      (exact (Writ.RTS.invariant_of_inductive Unit TM.State Unit (TM.rts inst)
-               (fn [_ :- Unit, s :- TM.State] (TM.TypedInv inst s))
-               (fn [_ :- Unit, s :- TM.State, _ :- True, hinit :- (TM.Init inst s)] (TM.typedInv_init inst s hinit))
-               (fn [_ :- Unit, s :- TM.State, _ :- Unit, s' :- TM.State, _ :- True, hinv :- (TM.TypedInv inst s), htr :- (TM.StepRel inst s s')]
-                 (TM.typedInv_step inst htla s s' hinv htr)))))
+      (intro c s hr)
+      (have hq (TM.QntInv inst s))
+      (exact (TM.qntInv_inductive inst (Or.inl htla) c s hr))
+      (have hepc (TM.EvPrecommitSubMsgs s))
+      (exact (TM.evPrecommitSubMsgs_inductive inst htla c s hr))
+      (rcases hq with [hnf [heq [hlock [hhist [hdec [hepv _]]]]]])
+      (refine' (And.intro hnf (And.intro heq (And.intro hlock (And.intro hhist (And.intro _ (And.intro hepv hepc)))))))
+      (intro p hc hne)
+      (rcases (hdec p hc hne) with [hv hex])
+      (obtain [r hrp] := hex)
+      (refine' (And.intro hv _))
+      (refine' (Exists.intro r _))
+      (exact (TM.polka_mono (TM.RealEvPrecommit s) (TM.State.evPrecommit s) r (TM.State.decision s p)
+               (fn [q :- TM.Proc, h :- (TM.RealEvPrecommit s r q (TM.State.decision s p))] (And.right h)) hrp)))
 
     ;; ── TOP-LEVEL KERNEL THEOREMS ───────────────────────────────────────────────────────
 
-    ;; 1. Unbounded-round n4_f1 Agreement
+    ;; 1. Unbounded-round n4_f1 Agreement (TLA+)
     (a/theorem TM.n4f1_agreement []
       (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f1) (fn [_ :- Unit, s :- TM.State] (TM.Agreement TM.n4f1 s)))
       (exact (Writ.RTS.Invariant.mono Unit TM.State Unit (TM.rts TM.n4f1)
@@ -1673,7 +2047,7 @@
                (TM.typedInv_inductive TM.n4f1 (Eq.refl Bool.true))
                (fn [_ :- Unit, s :- TM.State, hinv :- (TM.TypedInv TM.n4f1 s)] (TM.typedInv_implies_n4f1_agreement s hinv)))))
 
-    ;; 2. Unbounded-round n4_f1 Validity
+    ;; 2. Unbounded-round n4_f1 Validity (TLA+)
     (a/theorem TM.n4f1_validity []
       (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f1) (fn [_ :- Unit, s :- TM.State] (TM.Validity TM.n4f1 s)))
       (exact (Writ.RTS.Invariant.mono Unit TM.State Unit (TM.rts TM.n4f1)
@@ -1682,14 +2056,472 @@
                (TM.typedInv_inductive TM.n4f1 (Eq.refl Bool.true))
                (fn [_ :- Unit, s :- TM.State, hinv :- (TM.TypedInv TM.n4f1 s)] (TM.typedInv_implies_validity TM.n4f1 s hinv)))))
 
-    ;; 3. Unbounded-round n4_f2 Accountability (full evidence state + arbitrary subset draws!)
+    ;; 3. Unbounded-round n4_f2 Accountability (TLA+, full evidence state + arbitrary subset draws)
     (a/theorem TM.n4f2_accountability []
       (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2Tla) (fn [_ :- Unit, s :- TM.State] (TM.AccountabilityN4F2 s)))
       (exact (Writ.RTS.Invariant.mono Unit TM.State Unit (TM.rts TM.n4f2Tla)
                (fn [_ :- Unit, s :- TM.State] (TM.TypedInv TM.n4f2Tla s))
                (fn [_ :- Unit, s :- TM.State] (TM.AccountabilityN4F2 s))
                (TM.typedInv_inductive TM.n4f2Tla (Eq.refl Bool.true))
-               (fn [_ :- Unit, s :- TM.State, hinv :- (TM.TypedInv TM.n4f2Tla s)] (TM.typedInv_implies_n4f2_accountability s hinv)))))])
+               (fn [_ :- Unit, s :- TM.State, hinv :- (TM.TypedInv TM.n4f2Tla s)] (TM.typedInv_implies_n4f2_accountability s hinv)))))
+
+    ;; 4. Unbounded-round n4_f2 Accountability for the .qnt (tlaEvidence = false!)
+    ;; Closes writ#221 / writ-c7d.151: OnQuorumOfNilPrevotes is unreachable at n4_f2, and
+    ;; OnRoundCatchup preserves evPrevote <= msgsPrevote and monotonicity of RealEvPrecommit.
+    (a/theorem TM.n4f2_qnt_accountability []
+      (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2QntBug) (fn [_ :- Unit, s :- TM.State] (TM.AccountabilityN4F2 s)))
+      (exact (Writ.RTS.Invariant.mono Unit TM.State Unit (TM.rts TM.n4f2QntBug)
+               (fn [_ :- Unit, s :- TM.State] (TM.QntInv TM.n4f2QntBug s))
+               (fn [_ :- Unit, s :- TM.State] (TM.AccountabilityN4F2 s))
+               TM.n4f2_qnt_typedInv_inductive
+               (fn [_ :- Unit, s :- TM.State, hinv :- (TM.QntInv TM.n4f2QntBug s)]
+                 (TM.qntInv_implies_n4f2_accountability TM.n4f2QntBug (Eq.refl TM.n4f2Corr) s hinv)))))])
+
+;; ── Constructive core-state simulation between TLA+ and .qnt evidence variants ───────────
+
+(def ^:private sim-forms
+  '[;; Agreement/Validity and all StepRel guards depend only on the 10 non-evidence fields.
+    (a/defn TM.SameCore [s1 :- TM.State, s2 :- TM.State] Prop
+      (And (= (=> TM.Proc Nat) (TM.State.round s1) (TM.State.round s2))
+           (And (= (=> TM.Proc TM.Step) (TM.State.step s1) (TM.State.step s2))
+                (And (= (=> TM.Proc TM.Val) (TM.State.decision s1) (TM.State.decision s2))
+                     (And (= (=> TM.Proc TM.Val) (TM.State.lockedVal s1) (TM.State.lockedVal s2))
+                          (And (= (=> TM.Proc TM.ROpt) (TM.State.lockedRound s1) (TM.State.lockedRound s2))
+                               (And (= (=> TM.Proc TM.Val) (TM.State.validVal s1) (TM.State.validVal s2))
+                                    (And (= (=> TM.Proc TM.ROpt) (TM.State.validRound s1) (TM.State.validRound s2))
+                                         (And (= (=> Nat TM.Proc TM.Val TM.ROpt Prop) (TM.State.msgsPropose s1) (TM.State.msgsPropose s2))
+                                              (And (= (=> Nat TM.Proc TM.Val Prop) (TM.State.msgsPrevote s1) (TM.State.msgsPrevote s2))
+                                                   (= (=> Nat TM.Proc TM.Val Prop) (TM.State.msgsPrecommit s1) (TM.State.msgsPrecommit s2))))))))))))
+
+    (a/defn TM.withEv
+      [core :- TM.State,
+       evPr :- (=> Nat TM.Proc TM.Val TM.ROpt Prop),
+       evPv :- (=> Nat TM.Proc TM.Val Prop),
+       evPc :- (=> Nat TM.Proc TM.Val Prop)] TM.State
+      (TM.State.mk
+        (TM.State.round core) (TM.State.step core) (TM.State.decision core)
+        (TM.State.lockedVal core) (TM.State.lockedRound core)
+        (TM.State.validVal core) (TM.State.validRound core)
+        (TM.State.msgsPropose core) (TM.State.msgsPrevote core) (TM.State.msgsPrecommit core)
+        evPr evPv evPc))
+
+    (a/theorem TM.sameCore_refl [s :- TM.State] (TM.SameCore s s)
+      (exact (And.intro (Eq.refl _) (And.intro (Eq.refl _) (And.intro (Eq.refl _)
+               (And.intro (Eq.refl _) (And.intro (Eq.refl _) (And.intro (Eq.refl _)
+                 (And.intro (Eq.refl _) (And.intro (Eq.refl _) (And.intro (Eq.refl _) (Eq.refl _))))))))))))
+
+    (a/theorem TM.sameCore_withEv
+      [core :- TM.State,
+       evPr :- (=> Nat TM.Proc TM.Val TM.ROpt Prop),
+       evPv :- (=> Nat TM.Proc TM.Val Prop),
+       evPc :- (=> Nat TM.Proc TM.Val Prop)]
+      (TM.SameCore core (TM.withEv core evPr evPv evPc))
+      (exact (And.intro (Eq.refl _) (And.intro (Eq.refl _) (And.intro (Eq.refl _)
+               (And.intro (Eq.refl _) (And.intro (Eq.refl _) (And.intro (Eq.refl _)
+                 (And.intro (Eq.refl _) (And.intro (Eq.refl _) (And.intro (Eq.refl _) (Eq.refl _))))))))))))
+
+    (a/theorem TM.other_eq_of_eq
+      [A :- Type, f1 :- (=> TM.Proc A), f2 :- (=> TM.Proc A), g :- (=> TM.Proc A), p :- TM.Proc,
+       hfg :- (= (=> TM.Proc A) f1 f2),
+       ho :- (forall [q :- TM.Proc] (=> (Not (= TM.Proc q p)) (= A (g q) (f1 q))))]
+      (forall [q :- TM.Proc] (=> (Not (= TM.Proc q p)) (= A (g q) (f2 q))))
+      (intro q hnq) (rw [(Eq.symm hfg)]) (exact (ho q hnq)))
+
+    (a/theorem TM.mid_of_iff
+      [P :- Prop, Q :- Prop, mid :- TM.Val, v :- TM.Val,
+       hiff :- (Iff P Q),
+       h :- (Or (And P (= TM.Val mid v)) (And (Not P) (= TM.Val mid TM.Val.nilVal)))]
+      (Or (And Q (= TM.Val mid v)) (And (Not Q) (= TM.Val mid TM.Val.nilVal)))
+      (rcases h with (or [hp heq] [hnp heq]))
+      (exact (Or.inl (And.intro (Iff.mp hiff hp) heq)))
+      (exact (Or.inr (And.intro (fn [hq :- Q] (hnp (Iff.mpr hiff hq))) heq))))
+
+    ;; Transparent state constructors pairing s1''s core fields with s2's inst2-updated evidence
+    (a/defn TM.simNoEv [s1' :- TM.State, s2 :- TM.State] TM.State
+      (TM.withEv s1' (TM.State.evPropose s2) (TM.State.evPrevote s2) (TM.State.evPrecommit s2)))
+
+    (a/defn TM.simPropose [inst2 :- TM.Inst, s1' :- TM.State, s2 :- TM.State, p :- TM.Proc, v :- TM.Val] TM.State
+      (TM.withEv s1'
+        (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, vr :- TM.ROpt]
+          (Or (TM.State.evPropose s2 r q w vr)
+              (And (= Nat r (TM.State.round s2 p))
+                   (And (= TM.Proc q (TM.Inst.proposer inst2 (TM.State.round s2 p)))
+                        (And (= TM.Val w v) (= TM.ROpt vr TM.ROpt.none))))))
+        (TM.State.evPrevote s2) (TM.State.evPrecommit s2)))
+
+    (a/defn TM.simProposeVR [inst2 :- TM.Inst, s1' :- TM.State, s2 :- TM.State, p :- TM.Proc, v :- TM.Val, vr :- Nat] TM.State
+      (TM.withEv s1'
+        (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, vr0 :- TM.ROpt]
+          (Or (TM.State.evPropose s2 r q w vr0)
+              (And (= Nat r (TM.State.round s2 p))
+                   (And (= TM.Proc q (TM.Inst.proposer inst2 (TM.State.round s2 p)))
+                        (And (= TM.Val w v) (= TM.ROpt vr0 (TM.ROpt.some vr)))))))
+        (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+          (Or (TM.State.evPrevote s2 r q w)
+              (And (= Nat r vr) (And (= TM.Val w v) (TM.State.msgsPrevote s2 vr q v)))))
+        (TM.State.evPrecommit s2)))
+
+    (a/defn TM.simPvAny [s1' :- TM.State, s2 :- TM.State, p :- TM.Proc, ev :- (=> TM.Proc TM.Val Prop)] TM.State
+      (TM.withEv s1' (TM.State.evPropose s2)
+        (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+          (Or (TM.State.evPrevote s2 r q w) (And (= Nat r (TM.State.round s2 p)) (ev q w))))
+        (TM.State.evPrecommit s2)))
+
+    (a/defn TM.simPvLock [inst2 :- TM.Inst, s1' :- TM.State, s2 :- TM.State, p :- TM.Proc, v :- TM.Val, vr :- TM.ROpt] TM.State
+      (TM.withEv s1'
+        (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, vr0 :- TM.ROpt]
+          (Or (TM.State.evPropose s2 r q w vr0)
+              (And (= Nat r (TM.State.round s2 p))
+                   (And (= TM.Proc q (TM.Inst.proposer inst2 (TM.State.round s2 p)))
+                        (And (= TM.Val w v) (= TM.ROpt vr0 vr))))))
+        (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+          (Or (TM.State.evPrevote s2 r q w)
+              (And (= Nat r (TM.State.round s2 p)) (And (= TM.Val w v) (TM.State.msgsPrevote s2 (TM.State.round s2 p) q v)))))
+        (TM.State.evPrecommit s2)))
+
+    (a/defn TM.simPcAny [s1' :- TM.State, s2 :- TM.State, p :- TM.Proc, ev :- (=> TM.Proc TM.Val Prop)] TM.State
+      (TM.withEv s1' (TM.State.evPropose s2) (TM.State.evPrevote s2)
+        (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+          (Or (TM.State.evPrecommit s2 r q w) (And (= Nat r (TM.State.round s2 p)) (ev q w))))))
+
+    (a/defn TM.simDecide [inst2 :- TM.Inst, s1' :- TM.State, s2 :- TM.State, v :- TM.Val, r :- Nat, vr :- TM.ROpt] TM.State
+      (TM.withEv s1'
+        (fn [r0 :- Nat, q :- TM.Proc, w :- TM.Val, vr0 :- TM.ROpt]
+          (Or (TM.State.evPropose s2 r0 q w vr0)
+              (And (= Nat r0 r)
+                   (And (= TM.Proc q (TM.Inst.proposer inst2 r))
+                        (And (= TM.Val w v) (= TM.ROpt vr0 vr))))))
+        (TM.State.evPrevote s2)
+        (fn [r0 :- Nat, q :- TM.Proc, w :- TM.Val]
+          (Or (TM.State.evPrecommit s2 r0 q w)
+              (And (= Nat r0 r) (And (= TM.Val w v) (TM.State.msgsPrecommit s2 r q v)))))))
+
+    (a/defn TM.simNilPv [inst2 :- TM.Inst, s1' :- TM.State, s2 :- TM.State, p :- TM.Proc] TM.State
+      (TM.withEv s1' (TM.State.evPropose s2)
+        (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+          (Or (And (= Nat r (TM.State.round s2 p)) (And (= TM.Val w TM.Val.nilVal) (TM.State.msgsPrevote s2 (TM.State.round s2 p) q TM.Val.nilVal)))
+              (match (TM.Inst.tlaEvidence inst2)
+                Bool.true (TM.State.evPrevote s2 r q w)
+                Bool.false (TM.State.evPrecommit s2 r q w))))
+        (TM.State.evPrecommit s2)))
+
+    (a/defn TM.simCatchup
+      [inst2 :- TM.Inst, s1' :- TM.State, s2 :- TM.State, r' :- Nat,
+       evPr :- (=> TM.Proc TM.Val TM.ROpt Prop),
+       evPv :- (=> TM.Proc TM.Val Prop),
+       evPc :- (=> TM.Proc TM.Val Prop)] TM.State
+      (TM.withEv s1'
+        (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, vr :- TM.ROpt]
+          (Or (TM.State.evPropose s2 r q w vr) (And (= Nat r r') (evPr q w vr))))
+        (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+          (Or (TM.State.evPrevote s2 r q w) (And (= Nat r r') (evPv q w))))
+        (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+          (Or (TM.State.evPrecommit s2 r q w)
+              (And (= Nat r r')
+                   (match (TM.Inst.tlaEvidence inst2)
+                     Bool.true (evPc q w)
+                     Bool.false (evPv q w)))))))
+
+    ;; Constructive (0-axiom) lockstep simulation of core state across tlaEvidence variants
+    (a/theorem TM.step_sim_core
+      [inst1 :- TM.Inst, inst2 :- TM.Inst,
+       hcorr :- (= (=> TM.Proc Prop) (TM.Inst.corr inst1) (TM.Inst.corr inst2)),
+       hprop :- (= (=> Nat TM.Proc) (TM.Inst.proposer inst1) (TM.Inst.proposer inst2)),
+       s1 :- TM.State, s1' :- TM.State, s2 :- TM.State,
+       hsame :- (TM.SameCore s1 s2),
+       htr :- (TM.StepRel inst1 s1 s1')]
+      (Exists (fn [s2' :- TM.State] (And (TM.StepRel inst2 s2 s2') (TM.SameCore s1' s2'))))
+      (rcases hsame with [hrd [hst [hdc [hlv [hlr [hvv [hvr [hmpr [hmpv hmpc]]]]]]]]])
+      (cases htr)
+      ;; 1. InsertProposal
+      (rename_i p v hc hv hs hp hnoDup hround hstep hdec hlv' hlr' hvv' hvr' hmpr' hpv' hpc' hevpr' hepv' hepc')
+      (have hc2 (TM.Inst.corr inst2 p)) (rw [(Eq.symm hcorr)]) (exact hc)
+      (have hs2 (= TM.Step (TM.State.step s2 p) TM.Step.propose)) (rw [(Eq.symm hst)]) (exact hs)
+      (have hp2 (= TM.Proc (TM.Inst.proposer inst2 (TM.State.round s2 p)) p)) (rw [(Eq.symm hprop) (Eq.symm hrd)]) (exact hp)
+      (have hnoDup2 (forall [w :- TM.Val, vr :- TM.ROpt] (Not (TM.State.msgsPropose s2 (TM.State.round s2 p) p w vr))))
+      (intro w vr) (rw [(Eq.symm hmpr) (Eq.symm hrd)]) (exact (hnoDup w vr))
+      (have hmpr2 (forall [r :- Nat, q :- TM.Proc, w :- TM.Val, vr :- TM.ROpt]
+                    (Iff (TM.State.msgsPropose s1' r q w vr)
+                         (Or (TM.State.msgsPropose s2 r q w vr)
+                             (And (= Nat r (TM.State.round s2 p))
+                                  (And (= TM.Proc q p)
+                                       (And (= TM.Val w (TM.proposalVal (TM.State.validVal s2 p) v))
+                                            (= TM.ROpt vr (TM.State.validRound s2 p)))))))))
+      (intro r q w vr) (rw [(Eq.symm hmpr) (Eq.symm hrd) (Eq.symm hvv) (Eq.symm hvr)]) (exact (hmpr' r q w vr))
+      (refine' (Exists.intro (TM.simNoEv s1' s2) _))
+      (refine' (And.intro _ (TM.sameCore_withEv s1' (TM.State.evPropose s2) (TM.State.evPrevote s2) (TM.State.evPrecommit s2))))
+      (exact (TM.StepRel.insertProposal s2 (TM.simNoEv s1' s2)
+               p v hc2 hv hs2 hp2 hnoDup2
+               (Eq.trans hround hrd) (Eq.trans hstep hst) (Eq.trans hdec hdc)
+               (Eq.trans hlv' hlv) (Eq.trans hlr' hlr) (Eq.trans hvv' hvv) (Eq.trans hvr' hvr)
+               hmpr2 (Eq.trans hpv' hmpv) (Eq.trans hpc' hmpc) (Eq.refl _) (Eq.refl _) (Eq.refl _)))
+      ;; 2. UponProposalInPropose
+      (rename_i p v mid hc hv hs hpr hmid hround hstepP hstepO hdec hlv' hlr' hvv' hvr' hmpr' hpv' hpc' hevpr' hepv' hepc')
+      (have hc2 (TM.Inst.corr inst2 p)) (rw [(Eq.symm hcorr)]) (exact hc)
+      (have hs2 (= TM.Step (TM.State.step s2 p) TM.Step.propose)) (rw [(Eq.symm hst)]) (exact hs)
+      (have hpr2 (TM.State.msgsPropose s2 (TM.State.round s2 p) (TM.Inst.proposer inst2 (TM.State.round s2 p)) v TM.ROpt.none))
+      (rw [(Eq.symm hmpr) (Eq.symm hprop) (Eq.symm hrd)]) (exact hpr)
+      (have hcanIff (Iff (TM.CanPrevotePropose s1 p v) (TM.CanPrevotePropose s2 p v)))
+      (unfold TM.CanPrevotePropose) (rw [hlr hlv]) (exact (TM.iff_refl _))
+      (have hmid2 (Or (And (TM.CanPrevotePropose s2 p v) (= TM.Val mid v)) (And (Not (TM.CanPrevotePropose s2 p v)) (= TM.Val mid TM.Val.nilVal))))
+      (exact (TM.mid_of_iff (TM.CanPrevotePropose s1 p v) (TM.CanPrevotePropose s2 p v) mid v hcanIff hmid))
+      (have hpv2 (forall [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                   (Iff (TM.State.msgsPrevote s1' r q w)
+                        (Or (TM.State.msgsPrevote s2 r q w)
+                            (And (= Nat r (TM.State.round s2 p)) (And (= TM.Proc q p) (= TM.Val w mid)))))))
+      (intro r q w) (rw [(Eq.symm hmpv) (Eq.symm hrd)]) (exact (hpv' r q w))
+      (refine' (Exists.intro (TM.simPropose inst2 s1' s2 p v) _))
+      (refine' (And.intro _ (TM.sameCore_withEv s1' _ _ _)))
+      (exact (TM.StepRel.uponProposalInPropose s2 (TM.simPropose inst2 s1' s2 p v) p v mid hc2 hv hs2 hpr2 hmid2
+               (Eq.trans hround hrd) hstepP (TM.other_eq_of_eq TM.Step (TM.State.step s1) (TM.State.step s2) (TM.State.step s1') p hst hstepO)
+               (Eq.trans hdec hdc) (Eq.trans hlv' hlv) (Eq.trans hlr' hlr) (Eq.trans hvv' hvv) (Eq.trans hvr' hvr)
+               (Eq.trans hmpr' hmpr) hpv2 (Eq.trans hpc' hmpc)
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, vr :- TM.ROpt]
+                 (TM.iff_refl (TM.State.evPropose (TM.simPropose inst2 s1' s2 p v) r q w vr)))
+               (Eq.refl _) (Eq.refl _)))
+      ;; 3. UponProposalInProposeAndPrevote
+      (rename_i p v vr mid hc hv hs hvrLt hpr hpolka hmid hround hstepP hstepO hdec hlv' hlr' hvv' hvr' hmpr' hpv' hpc' hevpr' hepv' hepc')
+      (have hc2 (TM.Inst.corr inst2 p)) (rw [(Eq.symm hcorr)]) (exact hc)
+      (have hs2 (= TM.Step (TM.State.step s2 p) TM.Step.propose)) (rw [(Eq.symm hst)]) (exact hs)
+      (have hvrLt2 (< vr (TM.State.round s2 p))) (rw [(Eq.symm hrd)]) (exact hvrLt)
+      (have hpr2 (TM.State.msgsPropose s2 (TM.State.round s2 p) (TM.Inst.proposer inst2 (TM.State.round s2 p)) v (TM.ROpt.some vr)))
+      (rw [(Eq.symm hmpr) (Eq.symm hprop) (Eq.symm hrd)]) (exact hpr)
+      (have hpolka2 (TM.Polka (TM.State.msgsPrevote s2) vr v)) (rw [(Eq.symm hmpv)]) (exact hpolka)
+      (have hcanIff (Iff (TM.CanPrevoteVR s1 p v vr) (TM.CanPrevoteVR s2 p v vr)))
+      (unfold TM.CanPrevoteVR) (rw [hlr hlv]) (exact (TM.iff_refl _))
+      (have hmid2 (Or (And (TM.CanPrevoteVR s2 p v vr) (= TM.Val mid v)) (And (Not (TM.CanPrevoteVR s2 p v vr)) (= TM.Val mid TM.Val.nilVal))))
+      (exact (TM.mid_of_iff (TM.CanPrevoteVR s1 p v vr) (TM.CanPrevoteVR s2 p v vr) mid v hcanIff hmid))
+      (have hpv2 (forall [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                   (Iff (TM.State.msgsPrevote s1' r q w)
+                        (Or (TM.State.msgsPrevote s2 r q w)
+                            (And (= Nat r (TM.State.round s2 p)) (And (= TM.Proc q p) (= TM.Val w mid)))))))
+      (intro r q w) (rw [(Eq.symm hmpv) (Eq.symm hrd)]) (exact (hpv' r q w))
+      (refine' (Exists.intro (TM.simProposeVR inst2 s1' s2 p v vr) _))
+      (refine' (And.intro _ (TM.sameCore_withEv s1' _ _ _)))
+      (exact (TM.StepRel.uponProposalInProposeAndPrevote s2 (TM.simProposeVR inst2 s1' s2 p v vr) p v vr mid hc2 hv hs2 hvrLt2 hpr2 hpolka2 hmid2
+               (Eq.trans hround hrd) hstepP (TM.other_eq_of_eq TM.Step (TM.State.step s1) (TM.State.step s2) (TM.State.step s1') p hst hstepO)
+               (Eq.trans hdec hdc) (Eq.trans hlv' hlv) (Eq.trans hlr' hlr) (Eq.trans hvv' hvv) (Eq.trans hvr' hvr)
+               (Eq.trans hmpr' hmpr) hpv2 (Eq.trans hpc' hmpc)
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, vr0 :- TM.ROpt]
+                 (TM.iff_refl (TM.State.evPropose (TM.simProposeVR inst2 s1' s2 p v vr) r q w vr0)))
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                 (TM.iff_refl (TM.State.evPrevote (TM.simProposeVR inst2 s1' s2 p v vr) r q w)))
+               (Eq.refl _)))
+      ;; 4. UponQuorumOfPrevotesAny
+      (rename_i p ev hc hs hevSub hq hround hstepP hstepO hdec hlv' hlr' hvv' hvr' hmpr' hpv' hpc' hevpr' hepv' hepc')
+      (have hc2 (TM.Inst.corr inst2 p)) (rw [(Eq.symm hcorr)]) (exact hc)
+      (have hs2 (= TM.Step (TM.State.step s2 p) TM.Step.prevote)) (rw [(Eq.symm hst)]) (exact hs)
+      (have hevSub2 (forall [q :- TM.Proc, w :- TM.Val] (=> (ev q w) (TM.State.msgsPrevote s2 (TM.State.round s2 p) q w))))
+      (intro q w) (rw [(Eq.symm hmpv) (Eq.symm hrd)]) (exact (hevSub q w))
+      (have hpc2 (forall [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                   (Iff (TM.State.msgsPrecommit s1' r q w)
+                        (Or (TM.State.msgsPrecommit s2 r q w)
+                            (And (= Nat r (TM.State.round s2 p)) (And (= TM.Proc q p) (= TM.Val w TM.Val.nilVal)))))))
+      (intro r q w) (rw [(Eq.symm hmpc) (Eq.symm hrd)]) (exact (hpc' r q w))
+      (refine' (Exists.intro (TM.simPvAny s1' s2 p ev) _))
+      (refine' (And.intro _ (TM.sameCore_withEv s1' _ _ _)))
+      (exact (TM.StepRel.uponQuorumOfPrevotesAny s2 (TM.simPvAny s1' s2 p ev) p ev hc2 hs2 hevSub2 hq
+               (Eq.trans hround hrd) hstepP (TM.other_eq_of_eq TM.Step (TM.State.step s1) (TM.State.step s2) (TM.State.step s1') p hst hstepO)
+               (Eq.trans hdec hdc) (Eq.trans hlv' hlv) (Eq.trans hlr' hlr) (Eq.trans hvv' hvv) (Eq.trans hvr' hvr)
+               (Eq.trans hmpr' hmpr) (Eq.trans hpv' hmpv) hpc2 (Eq.refl _)
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                 (TM.iff_refl (TM.State.evPrevote (TM.simPvAny s1' s2 p ev) r q w)))
+               (Eq.refl _)))
+      ;; 5a. UponProposalInPrevoteLock
+      (rename_i p v vr hc hv hs hpr hpolka hround hstepP hstepO hdec hlvP hlvO hlrP hlrO hvvP hvvO hvrP hvrO hmpr' hpv' hpc' hevpr' hepv' hepc')
+      (have hc2 (TM.Inst.corr inst2 p)) (rw [(Eq.symm hcorr)]) (exact hc)
+      (have hs2 (= TM.Step (TM.State.step s2 p) TM.Step.prevote)) (rw [(Eq.symm hst)]) (exact hs)
+      (have hpr2 (TM.State.msgsPropose s2 (TM.State.round s2 p) (TM.Inst.proposer inst2 (TM.State.round s2 p)) v vr))
+      (rw [(Eq.symm hmpr) (Eq.symm hprop) (Eq.symm hrd)]) (exact hpr)
+      (have hpolka2 (TM.Polka (TM.State.msgsPrevote s2) (TM.State.round s2 p) v))
+      (rw [(Eq.symm hmpv) (Eq.symm hrd)]) (exact hpolka)
+      (have hlrP2 (= TM.ROpt (TM.State.lockedRound s1' p) (TM.ROpt.some (TM.State.round s2 p)))) (rw [(Eq.symm hrd)]) (exact hlrP)
+      (have hvrP2 (= TM.ROpt (TM.State.validRound s1' p) (TM.ROpt.some (TM.State.round s2 p)))) (rw [(Eq.symm hrd)]) (exact hvrP)
+      (have hpc2 (forall [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                   (Iff (TM.State.msgsPrecommit s1' r q w)
+                        (Or (TM.State.msgsPrecommit s2 r q w)
+                            (And (= Nat r (TM.State.round s2 p)) (And (= TM.Proc q p) (= TM.Val w v)))))))
+      (intro r q w) (rw [(Eq.symm hmpc) (Eq.symm hrd)]) (exact (hpc' r q w))
+      (refine' (Exists.intro (TM.simPvLock inst2 s1' s2 p v vr) _))
+      (refine' (And.intro _ (TM.sameCore_withEv s1' _ _ _)))
+      (exact (TM.StepRel.uponProposalInPrevoteLock s2 (TM.simPvLock inst2 s1' s2 p v vr) p v vr hc2 hv hs2 hpr2 hpolka2
+               (Eq.trans hround hrd) hstepP (TM.other_eq_of_eq TM.Step (TM.State.step s1) (TM.State.step s2) (TM.State.step s1') p hst hstepO)
+               (Eq.trans hdec hdc)
+               hlvP (TM.other_eq_of_eq TM.Val (TM.State.lockedVal s1) (TM.State.lockedVal s2) (TM.State.lockedVal s1') p hlv hlvO)
+               hlrP2 (TM.other_eq_of_eq TM.ROpt (TM.State.lockedRound s1) (TM.State.lockedRound s2) (TM.State.lockedRound s1') p hlr hlrO)
+               hvvP (TM.other_eq_of_eq TM.Val (TM.State.validVal s1) (TM.State.validVal s2) (TM.State.validVal s1') p hvv hvvO)
+               hvrP2 (TM.other_eq_of_eq TM.ROpt (TM.State.validRound s1) (TM.State.validRound s2) (TM.State.validRound s1') p hvr hvrO)
+               (Eq.trans hmpr' hmpr) (Eq.trans hpv' hmpv) hpc2
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, vr0 :- TM.ROpt]
+                 (TM.iff_refl (TM.State.evPropose (TM.simPvLock inst2 s1' s2 p v vr) r q w vr0)))
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                 (TM.iff_refl (TM.State.evPrevote (TM.simPvLock inst2 s1' s2 p v vr) r q w)))
+               (Eq.refl _)))
+      ;; 5b. UponProposalInCommitValid
+      (rename_i p v vr hc hv hs hpr hpolka hround hstep hdec hlv' hlr' hvvP hvvO hvrP hvrO hmpr' hpv' hpc' hevpr' hepv' hepc')
+      (have hc2 (TM.Inst.corr inst2 p)) (rw [(Eq.symm hcorr)]) (exact hc)
+      (have hs2 (= TM.Step (TM.State.step s2 p) TM.Step.precommit)) (rw [(Eq.symm hst)]) (exact hs)
+      (have hpr2 (TM.State.msgsPropose s2 (TM.State.round s2 p) (TM.Inst.proposer inst2 (TM.State.round s2 p)) v vr))
+      (rw [(Eq.symm hmpr) (Eq.symm hprop) (Eq.symm hrd)]) (exact hpr)
+      (have hpolka2 (TM.Polka (TM.State.msgsPrevote s2) (TM.State.round s2 p) v))
+      (rw [(Eq.symm hmpv) (Eq.symm hrd)]) (exact hpolka)
+      (have hvrP2 (= TM.ROpt (TM.State.validRound s1' p) (TM.ROpt.some (TM.State.round s2 p)))) (rw [(Eq.symm hrd)]) (exact hvrP)
+      (refine' (Exists.intro (TM.simPvLock inst2 s1' s2 p v vr) _))
+      (refine' (And.intro _ (TM.sameCore_withEv s1' _ _ _)))
+      (exact (TM.StepRel.uponProposalInCommitValid s2 (TM.simPvLock inst2 s1' s2 p v vr) p v vr hc2 hv hs2 hpr2 hpolka2
+               (Eq.trans hround hrd) (Eq.trans hstep hst) (Eq.trans hdec hdc)
+               (Eq.trans hlv' hlv) (Eq.trans hlr' hlr)
+               hvvP (TM.other_eq_of_eq TM.Val (TM.State.validVal s1) (TM.State.validVal s2) (TM.State.validVal s1') p hvv hvvO)
+               hvrP2 (TM.other_eq_of_eq TM.ROpt (TM.State.validRound s1) (TM.State.validRound s2) (TM.State.validRound s1') p hvr hvrO)
+               (Eq.trans hmpr' hmpr) (Eq.trans hpv' hmpv) (Eq.trans hpc' hmpc)
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, vr0 :- TM.ROpt]
+                 (TM.iff_refl (TM.State.evPropose (TM.simPvLock inst2 s1' s2 p v vr) r q w vr0)))
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                 (TM.iff_refl (TM.State.evPrevote (TM.simPvLock inst2 s1' s2 p v vr) r q w)))
+               (Eq.refl _)))
+      ;; 6. UponQuorumOfPrecommitsAny
+      (rename_i p ev hc hnd hevSub hq hroundP hroundO hstepP hstepO hdec hlv' hlr' hvv' hvr' hmpr' hpv' hpc' hevpr' hepv' hepc')
+      (have hc2 (TM.Inst.corr inst2 p)) (rw [(Eq.symm hcorr)]) (exact hc)
+      (have hnd2 (Not (= TM.Step (TM.State.step s2 p) TM.Step.decided))) (rw [(Eq.symm hst)]) (exact hnd)
+      (have hevSub2 (forall [q :- TM.Proc, w :- TM.Val] (=> (ev q w) (TM.State.msgsPrecommit s2 (TM.State.round s2 p) q w))))
+      (intro q w) (rw [(Eq.symm hmpc) (Eq.symm hrd)]) (exact (hevSub q w))
+      (have hroundP2 (= Nat (TM.State.round s1' p) (+ (TM.State.round s2 p) 1))) (rw [(Eq.symm hrd)]) (exact hroundP)
+      (refine' (Exists.intro (TM.simPcAny s1' s2 p ev) _))
+      (refine' (And.intro _ (TM.sameCore_withEv s1' _ _ _)))
+      (exact (TM.StepRel.uponQuorumOfPrecommitsAny s2 (TM.simPcAny s1' s2 p ev) p ev hc2 hnd2 hevSub2 hq
+               hroundP2 (TM.other_eq_of_eq Nat (TM.State.round s1) (TM.State.round s2) (TM.State.round s1') p hrd hroundO)
+               hstepP (TM.other_eq_of_eq TM.Step (TM.State.step s1) (TM.State.step s2) (TM.State.step s1') p hst hstepO)
+               (Eq.trans hdec hdc) (Eq.trans hlv' hlv) (Eq.trans hlr' hlr) (Eq.trans hvv' hvv) (Eq.trans hvr' hvr)
+               (Eq.trans hmpr' hmpr) (Eq.trans hpv' hmpv) (Eq.trans hpc' hmpc)
+               (Eq.refl _) (Eq.refl _)
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                 (TM.iff_refl (TM.State.evPrecommit (TM.simPcAny s1' s2 p ev) r q w)))))
+      ;; 7. UponProposalInPrecommitNoDecision
+      (rename_i p v r vr hc hv hnd hpr hquorum hround hstepP hstepO hdecP hdecO hlv' hlr' hvv' hvr' hmpr' hpv' hpc' hevpr' hepv' hepc')
+      (have hc2 (TM.Inst.corr inst2 p)) (rw [(Eq.symm hcorr)]) (exact hc)
+      (have hnd2 (= TM.Val (TM.State.decision s2 p) TM.Val.nilVal)) (rw [(Eq.symm hdc)]) (exact hnd)
+      (have hpr2 (TM.State.msgsPropose s2 r (TM.Inst.proposer inst2 r) v vr)) (rw [(Eq.symm hmpr) (Eq.symm hprop)]) (exact hpr)
+      (have hquorum2 (TM.Polka (TM.State.msgsPrecommit s2) r v)) (rw [(Eq.symm hmpc)]) (exact hquorum)
+      (refine' (Exists.intro (TM.simDecide inst2 s1' s2 v r vr) _))
+      (refine' (And.intro _ (TM.sameCore_withEv s1' _ _ _)))
+      (exact (TM.StepRel.uponProposalInPrecommitNoDecision s2 (TM.simDecide inst2 s1' s2 v r vr) p v r vr hc2 hv hnd2 hpr2 hquorum2
+               (Eq.trans hround hrd)
+               hstepP (TM.other_eq_of_eq TM.Step (TM.State.step s1) (TM.State.step s2) (TM.State.step s1') p hst hstepO)
+               hdecP (TM.other_eq_of_eq TM.Val (TM.State.decision s1) (TM.State.decision s2) (TM.State.decision s1') p hdc hdecO)
+               (Eq.trans hlv' hlv) (Eq.trans hlr' hlr) (Eq.trans hvv' hvv) (Eq.trans hvr' hvr)
+               (Eq.trans hmpr' hmpr) (Eq.trans hpv' hmpv) (Eq.trans hpc' hmpc)
+               (fn [r0 :- Nat, q :- TM.Proc, w :- TM.Val, vr0 :- TM.ROpt]
+                 (TM.iff_refl (TM.State.evPropose (TM.simDecide inst2 s1' s2 v r vr) r0 q w vr0)))
+               (Eq.refl _)
+               (fn [r0 :- Nat, q :- TM.Proc, w :- TM.Val]
+                 (TM.iff_refl (TM.State.evPrecommit (TM.simDecide inst2 s1' s2 v r vr) r0 q w)))))
+      ;; 8. OnTimeoutPropose
+      (rename_i p hc hs hnp hround hstepP hstepO hdec hlv' hlr' hvv' hvr' hmpr' hpv' hpc' hevpr' hepv' hepc')
+      (have hc2 (TM.Inst.corr inst2 p)) (rw [(Eq.symm hcorr)]) (exact hc)
+      (have hs2 (= TM.Step (TM.State.step s2 p) TM.Step.propose)) (rw [(Eq.symm hst)]) (exact hs)
+      (have hnp2 (Not (= TM.Proc p (TM.Inst.proposer inst2 (TM.State.round s2 p))))) (rw [(Eq.symm hprop) (Eq.symm hrd)]) (exact hnp)
+      (have hpv2 (forall [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                   (Iff (TM.State.msgsPrevote s1' r q w)
+                        (Or (TM.State.msgsPrevote s2 r q w)
+                            (And (= Nat r (TM.State.round s2 p)) (And (= TM.Proc q p) (= TM.Val w TM.Val.nilVal)))))))
+      (intro r q w) (rw [(Eq.symm hmpv) (Eq.symm hrd)]) (exact (hpv' r q w))
+      (refine' (Exists.intro (TM.simNoEv s1' s2) _))
+      (refine' (And.intro _ (TM.sameCore_withEv s1' _ _ _)))
+      (exact (TM.StepRel.onTimeoutPropose s2 (TM.simNoEv s1' s2) p hc2 hs2 hnp2
+               (Eq.trans hround hrd) hstepP (TM.other_eq_of_eq TM.Step (TM.State.step s1) (TM.State.step s2) (TM.State.step s1') p hst hstepO)
+               (Eq.trans hdec hdc) (Eq.trans hlv' hlv) (Eq.trans hlr' hlr) (Eq.trans hvv' hvv) (Eq.trans hvr' hvr)
+               (Eq.trans hmpr' hmpr) hpv2 (Eq.trans hpc' hmpc) (Eq.refl _) (Eq.refl _) (Eq.refl _)))
+      ;; 9. OnQuorumOfNilPrevotes
+      (rename_i p hc hs hpolka hround hstepP hstepO hdec hlv' hlr' hvv' hvr' hmpr' hpv' hpc' hevpr' hepv' hepc')
+      (have hc2 (TM.Inst.corr inst2 p)) (rw [(Eq.symm hcorr)]) (exact hc)
+      (have hs2 (= TM.Step (TM.State.step s2 p) TM.Step.prevote)) (rw [(Eq.symm hst)]) (exact hs)
+      (have hpolka2 (TM.Polka (TM.State.msgsPrevote s2) (TM.State.round s2 p) TM.Val.nilVal)) (rw [(Eq.symm hmpv) (Eq.symm hrd)]) (exact hpolka)
+      (have hpc2 (forall [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                   (Iff (TM.State.msgsPrecommit s1' r q w)
+                        (Or (TM.State.msgsPrecommit s2 r q w)
+                            (And (= Nat r (TM.State.round s2 p)) (And (= TM.Proc q p) (= TM.Val w TM.Val.nilVal)))))))
+      (intro r q w) (rw [(Eq.symm hmpc) (Eq.symm hrd)]) (exact (hpc' r q w))
+      (refine' (Exists.intro (TM.simNilPv inst2 s1' s2 p) _))
+      (refine' (And.intro _ (TM.sameCore_withEv s1' _ _ _)))
+      (exact (TM.StepRel.onQuorumOfNilPrevotes s2 (TM.simNilPv inst2 s1' s2 p) p hc2 hs2 hpolka2
+               (Eq.trans hround hrd) hstepP (TM.other_eq_of_eq TM.Step (TM.State.step s1) (TM.State.step s2) (TM.State.step s1') p hst hstepO)
+               (Eq.trans hdec hdc) (Eq.trans hlv' hlv) (Eq.trans hlr' hlr) (Eq.trans hvv' hvv) (Eq.trans hvr' hvr)
+               (Eq.trans hmpr' hmpr) (Eq.trans hpv' hmpv) hpc2 (Eq.refl _)
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                 (TM.iff_refl (TM.State.evPrevote (TM.simNilPv inst2 s1' s2 p) r q w)))
+               (Eq.refl _)))
+      ;; 10. OnRoundCatchup
+      (rename_i p r' evPr evPv evPc hc hnd hgt hevPrSub hevPvSub hevPcSub ht1 hroundP hroundO hstepP hstepO hdec hlv' hlr' hvv' hvr' hmpr' hpv' hpc' hevpr' hepv' hepc')
+      (have hc2 (TM.Inst.corr inst2 p)) (rw [(Eq.symm hcorr)]) (exact hc)
+      (have hnd2 (Not (= TM.Step (TM.State.step s2 p) TM.Step.decided))) (rw [(Eq.symm hst)]) (exact hnd)
+      (have hgt2 (< (TM.State.round s2 p) r')) (rw [(Eq.symm hrd)]) (exact hgt)
+      (have hevPrSub2 (forall [q :- TM.Proc, w :- TM.Val, vr :- TM.ROpt] (=> (evPr q w vr) (TM.State.msgsPropose s2 r' q w vr))))
+      (intro q w vr) (rw [(Eq.symm hmpr)]) (exact (hevPrSub q w vr))
+      (have hevPvSub2 (forall [q :- TM.Proc, w :- TM.Val] (=> (evPv q w) (TM.State.msgsPrevote s2 r' q w))))
+      (intro q w) (rw [(Eq.symm hmpv)]) (exact (hevPvSub q w))
+      (have hevPcSub2 (forall [q :- TM.Proc, w :- TM.Val] (=> (evPc q w) (TM.State.msgsPrecommit s2 r' q w))))
+      (intro q w) (rw [(Eq.symm hmpc)]) (exact (hevPcSub q w))
+      (refine' (Exists.intro (TM.simCatchup inst2 s1' s2 r' evPr evPv evPc) _))
+      (refine' (And.intro _ (TM.sameCore_withEv s1' _ _ _)))
+      (exact (TM.StepRel.onRoundCatchup s2 (TM.simCatchup inst2 s1' s2 r' evPr evPv evPc) p r' evPr evPv evPc hc2 hnd2 hgt2 hevPrSub2 hevPvSub2 hevPcSub2 ht1
+               hroundP (TM.other_eq_of_eq Nat (TM.State.round s1) (TM.State.round s2) (TM.State.round s1') p hrd hroundO)
+               hstepP (TM.other_eq_of_eq TM.Step (TM.State.step s1) (TM.State.step s2) (TM.State.step s1') p hst hstepO)
+               (Eq.trans hdec hdc) (Eq.trans hlv' hlv) (Eq.trans hlr' hlr) (Eq.trans hvv' hvv) (Eq.trans hvr' hvr)
+               (Eq.trans hmpr' hmpr) (Eq.trans hpv' hmpv) (Eq.trans hpc' hmpc)
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val, vr :- TM.ROpt]
+                 (TM.iff_refl (TM.State.evPropose (TM.simCatchup inst2 s1' s2 r' evPr evPv evPc) r q w vr)))
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                 (TM.iff_refl (TM.State.evPrevote (TM.simCatchup inst2 s1' s2 r' evPr evPv evPc) r q w)))
+               (fn [r :- Nat, q :- TM.Proc, w :- TM.Val]
+                 (TM.iff_refl (TM.State.evPrecommit (TM.simCatchup inst2 s1' s2 r' evPr evPv evPc) r q w))))))
+
+    (a/theorem TM.reachable_sim_core
+      [inst1 :- TM.Inst, inst2 :- TM.Inst,
+       hcorr :- (= (=> TM.Proc Prop) (TM.Inst.corr inst1) (TM.Inst.corr inst2)),
+       hprop :- (= (=> Nat TM.Proc) (TM.Inst.proposer inst1) (TM.Inst.proposer inst2)),
+       c :- Unit, s1 :- TM.State,
+       hr :- (Writ.RTS.reachable Unit TM.State Unit (TM.rts inst1) c s1)]
+      (Exists (fn [s2 :- TM.State] (And (Writ.RTS.reachable Unit TM.State Unit (TM.rts inst2) c s2) (TM.SameCore s1 s2))))
+      (induction hr
+        :with [(init s has hinit)
+               (have hinit2 (TM.Init inst2 s))
+               (rcases hinit with [hc rest])
+               (refine' (And.intro _ rest))
+               (intro p hp) (rw [(Eq.symm hcorr)] at hp) (exact (hc p hp))
+               (refine' (Exists.intro s _))
+               (refine' (And.intro _ (TM.sameCore_refl s)))
+               (apply Writ.RTS.reachable.init) (exact True.intro) (exact hinit2)]
+              [(step s s' hr0 hn ih)
+               (obtain [s2 hs2] := ih)
+               (rcases hs2 with [hr2 hsame])
+               (obtain [lbl htr] := hn)
+               (obtain [s2' hs2'] := (TM.step_sim_core inst1 inst2 hcorr hprop s s' s2 hsame htr))
+               (rcases hs2' with [htr2 hsame'])
+               (refine' (Exists.intro s2' _))
+               (refine' (And.intro _ hsame'))
+               (refine' (Writ.RTS.reachable.step s2 s2' hr2 _))
+               (refine' (Exists.intro lbl _))
+               (exact htr2)]))
+
+    ;; 5. Unbounded-round n4_f1 Agreement for the .qnt (tlaEvidence = false)
+    (a/theorem TM.n4f1_qnt_agreement []
+      (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f1QntBug) (fn [_ :- Unit, s :- TM.State] (TM.Agreement TM.n4f1QntBug s)))
+      (intro c s1 hr1)
+      (obtain [s2 hs2] := (TM.reachable_sim_core TM.n4f1QntBug TM.n4f1 (Eq.refl TM.n4f1Corr) (Eq.refl TM.stdProposer) c s1 hr1))
+      (rcases hs2 with [hr2 [_ [_ [hdec _]]]])
+      (have hag2 (TM.Agreement TM.n4f1 s2)) (exact (TM.n4f1_agreement c s2 hr2))
+      (intro p q hp hq hpn hqn)
+      (rw [hdec]) (rw [hdec] at hpn) (rw [hdec] at hqn)
+      (exact (hag2 p q hp hq hpn hqn)))
+
+    ;; 6. Unbounded-round n4_f1 Validity for the .qnt (tlaEvidence = false)
+    (a/theorem TM.n4f1_qnt_validity []
+      (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f1QntBug) (fn [_ :- Unit, s :- TM.State] (TM.Validity TM.n4f1QntBug s)))
+      (intro c s1 hr1)
+      (obtain [s2 hs2] := (TM.reachable_sim_core TM.n4f1QntBug TM.n4f1 (Eq.refl TM.n4f1Corr) (Eq.refl TM.stdProposer) c s1 hr1))
+      (rcases hs2 with [hr2 [_ [_ [hdec _]]]])
+      (have hval2 (TM.Validity TM.n4f1 s2)) (exact (TM.n4f1_validity c s2 hr2))
+      (intro p hp) (rw [hdec]) (exact (hval2 p hp)))])
 
 ;; ── Negative kernel refutations (Writ.RTS.not_invariant_of_reachable) ───────────────────
 
@@ -1714,9 +2546,6 @@
     (a/theorem TM.p2_ne_p3 [] (Not (= TM.Proc TM.Proc.p2 TM.Proc.p3)) (intro h) (cases h))
     (a/theorem TM.p3_ne_p1 [] (Not (= TM.Proc TM.Proc.p3 TM.Proc.p1)) (intro h) (cases h))
     (a/theorem TM.p3_ne_p2 [] (Not (= TM.Proc TM.Proc.p3 TM.Proc.p2)) (intro h) (cases h))
-
-    (a/theorem TM.iff_refl [P :- Prop] (Iff P P)
-      (exact (Iff.intro (fn [h :- P] h) (fn [h :- P] h))))
 
     (a/theorem TM.eqReflNat [n :- Nat] (= Nat n n) (rfl))
 
@@ -2726,27 +3555,57 @@
       (exact (hnoEvPv TM.Proc.p1 h1))
       (exact (hnoEvPv TM.Proc.p1 h1))
       (exact (hnoEvPv TM.Proc.p1 h1))
-      (exact (hnoEvPv TM.Proc.p2 h2)))])
+      (exact (hnoEvPv TM.Proc.p2 h2)))
+
+    ;; 7. False twin: n4_f2 Agreement IS VIOLATED for the .qnt (tlaEvidence = false) too (0 axioms!)
+    (a/theorem TM.n4f2_qnt_not_agreement []
+      (Not (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2QntBug)
+                               (fn [_ :- Unit, s :- TM.State] (TM.Agreement TM.n4f2QntBug s))))
+      (obtain [s2 hs2] := (TM.reachable_sim_core TM.n4f2Tla TM.n4f2QntBug (Eq.refl TM.n4f2Corr) (Eq.refl TM.stdProposer)
+                            Unit.unit TM.forkS8 TM.n4f2_fork_reachable))
+      (rcases hs2 with [hr2 [_ [_ [hdec _]]]])
+      (apply (Writ.RTS.not_invariant_of_reachable Unit TM.State Unit (TM.rts TM.n4f2QntBug)
+               (fn [_ :- Unit, s :- TM.State] (TM.Agreement TM.n4f2QntBug s)) Unit.unit s2 hr2))
+      (intro hag)
+      (have hv01 (= TM.Val TM.Val.v0 TM.Val.v1))
+      (have h1 (= TM.Val (TM.State.decision s2 TM.Proc.p1) TM.Val.v0))
+      (rw [(Eq.symm hdec)]) (rfl)
+      (have h2 (= TM.Val (TM.State.decision s2 TM.Proc.p2) TM.Val.v1))
+      (rw [(Eq.symm hdec)]) (rfl)
+      (have h1n (Not (= TM.Val (TM.State.decision s2 TM.Proc.p1) TM.Val.nilVal)))
+      (rw [h1]) (exact TM.v0_ne_nil)
+      (have h2n (Not (= TM.Val (TM.State.decision s2 TM.Proc.p2) TM.Val.nilVal)))
+      (rw [h2]) (exact TM.v1_ne_nil)
+      (have heq (= TM.Val (TM.State.decision s2 TM.Proc.p1) (TM.State.decision s2 TM.Proc.p2)))
+      (exact (hag TM.Proc.p1 TM.Proc.p2 (Or.inl (Eq.refl TM.Proc.p1)) (Or.inr (Eq.refl TM.Proc.p2)) h1n h2n))
+      (rw [h1 h2] at heq) (exact heq)
+      (cases hv01))])
 
 (defn- declared? [n] (some? (env/lookup (a/env) (name/from-string (str n)))))
 
 (def all-theorems
-  "The seven top-level kernel-checked Tendermint induction and refutation theorems."
-  ["TM.typedInv_inductive"
+  "The top-level kernel-checked Tendermint induction and refutation theorems."
+  ["TM.n4f2_no_nil_quorum"
+   "TM.n4f2_qnt_typedInv_inductive"
+   "TM.typedInv_inductive"
    "TM.n4f1_agreement"
    "TM.n4f1_validity"
    "TM.n4f2_accountability"
+   "TM.n4f2_qnt_accountability"
+   "TM.n4f1_qnt_agreement"
+   "TM.n4f1_qnt_validity"
    "TM.n4f2_not_agreement"
+   "TM.n4f2_qnt_not_agreement"
    "TM.qnt_bug_breaks_ev_sub_msgs"
    "TM.qnt_bug_breaks_ev_polka"])
 
 (defn check-all!
   "Admit and kernel-check the full Tendermint unbounded induction suite (positive theorems
-  for n4_f1 Agreement, n4_f1 Validity, n4_f2 Accountability with full evidence state and
-  arbitrary subset draws; negative refutations for n4_f2 Agreement and the .qnt's buggy
-  OnRoundCatchup / OnQuorumOfNilPrevotes)."
+  for n4_f1 Agreement/Validity and n4_f2 Accountability under both TLA+ and .qnt evidence
+  updates, with full evidence state and arbitrary subset draws; plus constructive negative
+  refutations for n4_f2 Agreement and the .qnt's buggy OnRoundCatchup / OnQuorumOfNilPrevotes)."
   []
   (rch/install-library!)
-  (when-not (declared? "TM.qnt_bug_breaks_ev_polka")
-    (rch/eval-forms! (vec (concat base-forms inv-forms lemma-forms safety-forms induction-forms negative-forms))))
+  (when-not (declared? "TM.n4f2_qnt_not_agreement")
+    (rch/eval-forms! (vec (concat base-forms inv-forms lemma-forms safety-forms induction-forms sim-forms negative-forms))))
   :ok)

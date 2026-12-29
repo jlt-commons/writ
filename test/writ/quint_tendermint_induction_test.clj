@@ -1,8 +1,9 @@
 (ns writ.quint-tendermint-induction-test
   "Unbounded-round Lean kernel induction for Tendermint n4_f1 Agreement, n4_f1 Validity,
-  and n4_f2 Accountability (issue #223, writ-c7d.168), matching Apalache's TypedInv /
-  lock-lemma route (TendermintAccInv_004_draft.tla) over the full message-set and evidence
-  state with arbitrary subset draws.
+  and n4_f2 Accountability (issues #221 and #223, writ-c7d.151 and writ-c7d.168) under
+  both the TLA+ evidence updates and the .qnt evidence updates, matching Apalache's
+  TypedInv / lock-lemma route (TendermintAccInv_004_draft.tla) over the full message-set
+  and evidence state with arbitrary subset draws.
 
   Every positive theorem and constructive refutation is checked directly by Lean's kernel
   on Lean's standard axioms only (propext, Quot.sound, Classical.choice; zero sorryAx or
@@ -56,30 +57,68 @@
   (testing "n4_f1 Validity holds for every reachable state over unbounded rounds (r : Nat)"
     (assert-kernel-theorem!
      "TM.n4f1_validity"
-     (rts-invariant-form 'TM.n4f1 'TM.Validity))))
+     (rts-invariant-form 'TM.n4f1 'TM.Validity)))
+  (testing "n4_f1 Agreement and Validity also hold for the .qnt (tlaEvidence = false) via 0-axiom core simulation"
+    (let [sim-ax (a/collect-axioms "TM.reachable_sim_core")]
+      (is (some? sim-ax))
+      (is (empty? sim-ax)))
+    (assert-kernel-theorem!
+     "TM.n4f1_qnt_agreement"
+     (rts-invariant-form 'TM.n4f1QntBug 'TM.Agreement))
+    (assert-kernel-theorem!
+     "TM.n4f1_qnt_validity"
+     (rts-invariant-form 'TM.n4f1QntBug 'TM.Validity))))
 
 (deftest unbounded-n4-f2-accountability-is-kernel-checked
   (is (= :ok (kp/check-all!)))
-  (testing "n4_f2 Accountability holds over unbounded rounds with full evidence state and arbitrary subset draws"
+  (testing "at n4_f2 (both .qnt and TLA+), no reachable state ever has a nil-prevote quorum (0 axioms)"
+    (let [ax (assert-kernel-theorem!
+              "TM.n4f2_no_nil_quorum"
+              '(forall [inst :- TM.Inst, hcorr :- (= (=> TM.Proc Prop) (TM.Inst.corr inst) TM.n4f2Corr)]
+                       (Writ.RTS.Invariant Unit TM.State Unit (TM.rts inst)
+                                           (fn [_ :- Unit, s :- TM.State] (TM.NoNilQuorum s)))))]
+      (is (empty? ax))))
+  (testing "n4_f2 Accountability holds for TLA+ over unbounded rounds with full evidence state and arbitrary subset draws"
     (assert-kernel-theorem!
      "TM.n4f2_accountability"
      '(Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2Tla)
-                          (fn [_ :- Unit, s :- TM.State] (TM.AccountabilityN4F2 s))))))
+                          (fn [_ :- Unit, s :- TM.State] (TM.AccountabilityN4F2 s)))))
+  (testing "relaxed QntInv is inductive for .qnt n4_f2 (tlaEvidence = false) without evPrecommit <= msgsPrecommit"
+    (assert-kernel-theorem!
+     "TM.n4f2_qnt_typedInv_inductive"
+     '(Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2QntBug)
+                          (fn [_ :- Unit, s :- TM.State] (TM.QntInv TM.n4f2QntBug s)))))
+  (testing "n4_f2 Accountability holds even for the .qnt (tlaEvidence = false) over unbounded rounds (writ#221)"
+    (assert-kernel-theorem!
+     "TM.n4f2_qnt_accountability"
+     '(Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2QntBug)
+                          (fn [_ :- Unit, s :- TM.State] (TM.AccountabilityN4F2 s)))))
+  (testing "every theorem in kp/all-theorems is declared and depends only on Lean's standard axioms"
+    (doseq [thm kp/all-theorems
+            :let [ax (a/collect-axioms thm)]]
+      (is (some? (rch/statement thm)) (str thm " missing"))
+      (is (some? ax) (str thm " axioms nil"))
+      (is (every? rch/allowed-axioms ax) (str thm " unexpected axioms: " (pr-str ax))))))
 
 (deftest false-twins-are-refuted-constructively-in-the-kernel
   (is (= :ok (kp/check-all!)))
-  (testing "n4_f2 Agreement is constructively refuted (8-step round-3 fork trace, 0 axioms)"
+  (testing "n4_f2 Agreement is constructively refuted for TLA+ (8-step round-3 fork trace, 0 axioms)"
     (let [ax (assert-kernel-theorem!
               "TM.n4f2_not_agreement"
               (list 'Not (rts-invariant-form 'TM.n4f2Tla 'TM.Agreement)))]
       (is (empty? ax))))
-  (testing ".qnt buggy OnRoundCatchup is constructively refuted for EvSubMsgs (1-step trace, 0 axioms)"
+  (testing "n4_f2 Agreement is constructively refuted for .qnt too (0 axioms)"
+    (let [ax (assert-kernel-theorem!
+              "TM.n4f2_qnt_not_agreement"
+              (list 'Not (rts-invariant-form 'TM.n4f2QntBug 'TM.Agreement)))]
+      (is (empty? ax))))
+  (testing ".qnt buggy OnRoundCatchup is constructively refuted for EvSubMsgs at n4_f2 (1-step trace, 0 axioms), while Accountability still holds"
     (let [ax (assert-kernel-theorem!
               "TM.qnt_bug_breaks_ev_sub_msgs"
               '(Not (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2QntBug)
                                         (fn [_ :- Unit, s :- TM.State] (TM.EvSubMsgs s)))))]
       (is (empty? ax))))
-  (testing ".qnt buggy OnQuorumOfNilPrevotes is constructively refuted for LockInv (28-step trace, 0 axioms)"
+  (testing ".qnt buggy OnQuorumOfNilPrevotes is constructively refuted for LockInv at n4_f1 (28-step trace, 0 axioms)"
     (let [ax (assert-kernel-theorem!
               "TM.qnt_bug_breaks_ev_polka"
               (list 'Not (rts-invariant-form 'TM.n4f1QntBug 'TM.LockInv)))]
@@ -127,7 +166,20 @@
                (catch clojure.lang.ExceptionInfo e e))]
       (is (some? ex))
       (is (= :tactic-error (:kind (ex-data ex))))
-      (is (nil? (rch/statement "TM.bad_n4f2_agreement"))))))
+      (is (nil? (rch/statement "TM.bad_n4f2_agreement")))))
+  (testing "applying TM.qntInv_inductive to .qnt n4_f1 (where nil quorums CAN form) is refused by the kernel"
+    (let [ex (try
+               (binding [*out* (java.io.StringWriter.)]
+                 (rch/eval-forms!
+                  '[(a/theorem TM.bad_n4f1_qnt_inv []
+                      (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f1QntBug)
+                                          (fn [_ :- Unit, s :- TM.State] (TM.QntInv TM.n4f1QntBug s)))
+                      (exact (TM.qntInv_inductive TM.n4f1QntBug (Or.inr (Eq.refl TM.n4f2Corr)))))]))
+               nil
+               (catch clojure.lang.ExceptionInfo e e))]
+      (is (some? ex))
+      (is (= :tactic-error (:kind (ex-data ex))))
+      (is (nil? (rch/statement "TM.bad_n4f1_qnt_inv"))))))
 
 ;; --- Lockstep cross-check against writ.spec-demo.quint-tendermint --------------------------
 
@@ -245,6 +297,48 @@
        (clj-decision-inv? m s)
        (ev-sub-msgs? s)))
 
+(defn- clj-no-faulty-nil-prevote?
+  "Clojure mirror of TM.NoFaultyNilPrevote: every nilVal prevote comes from a correct process."
+  [m s]
+  (every? (fn [r]
+            (every? (fn [msg]
+                      (or (not= t/nil-value (:id msg))
+                          (contains? (:corr m) (:src msg))))
+                    (get-in s [:msgs-prevote r])))
+          (t/rounds m)))
+
+(defn- clj-decision-inv-real?
+  "Clojure mirror of TM.DecisionInvReal: every non-nil decision is valid and backed by a
+  quorum present in BOTH msgs-precommit and evidence-precommit."
+  [m s]
+  (let [real-pc-quorum? (fn [r v]
+                          (let [msgs (get-in s [:msgs-precommit r])]
+                            (>= (count (set (for [msg (:evidence-precommit s)
+                                                  :when (and (= r (:round msg))
+                                                             (= v (:id msg))
+                                                             (contains? msgs msg))]
+                                              (:src msg))))
+                                (t/threshold2 m))))]
+    (every? (fn [p]
+              (let [dp (get-in s [:decision p])]
+                (or (= dp t/nil-value)
+                    (and (t/valid? m dp)
+                         (some #(real-pc-quorum? % dp) (t/rounds m))))))
+            (:corr m))))
+
+(defn- clj-qnt-inv?
+  "Complete Clojure mirror of TM.QntInv (NoFuture + NoCorrEquiv + LockInv + LockHistory +
+  DecisionInvReal + EvPrevoteSubMsgs + NoFaultyNilPrevote)."
+  [m s]
+  (let [all-pv (apply set/union (vals (:msgs-prevote s)))]
+    (and (clj-no-future? m s)
+         (clj-no-corr-equiv? m s)
+         (clj-lock-inv? m s)
+         (clj-lock-history? m s)
+         (clj-decision-inv-real? m s)
+         (set/subset? (:evidence-prevote s) all-pv)
+         (clj-no-faulty-nil-prevote? m s))))
+
 (defn- replay-n4f2-fork [m]
   ;; Lockstep replay of TM.n4f2_fork_reachable (8 steps in round 3, faulty proposer p4):
   ;; exact minimal legal initial draw from faulty-proposals / faulty-pres (no nilVal votes).
@@ -315,19 +409,30 @@
         (#(t/on-quorum-of-nil-prevotes m % "p1")))))
 
 (deftest clojure-model-matches-kernel-counterexamples
-  (testing "8-step round-3 n4_f2 fork trace breaks Agreement while preserving complete TypedInv and Accountability"
-    (let [s8 (replay-n4f2-fork n4-f2-tla)]
+  (testing "8-step round-3 n4_f2 fork trace breaks Agreement while preserving TypedInv/QntInv and Accountability for both TLA+ and .qnt"
+    (let [s8 (replay-n4f2-fork n4-f2-tla)
+          qnt-s8 (replay-n4f2-fork t/n4-f2)]
       (is (some? s8))
       (is (= {"p1" "v0" "p2" "v1"} (:decision s8)))
       (is (not (t/agreement? n4-f2-tla s8)))
       (is (clj-typed-inv? n4-f2-tla s8))
+      (is (clj-qnt-inv? n4-f2-tla s8))
       (is (t/accountability? n4-f2-tla s8))
-      (is (every? #(t/equivocation-by? s8 %) ["p3" "p4"]))))
-  (testing "1-step OnRoundCatchup breaks EvSubMsgs in .qnt but preserves complete TypedInv under TLA+ evidence"
+      (is (every? #(t/equivocation-by? s8 %) ["p3" "p4"]))
+      (is (some? qnt-s8))
+      (is (= {"p1" "v0" "p2" "v1"} (:decision qnt-s8)))
+      (is (not (t/agreement? t/n4-f2 qnt-s8)))
+      (is (clj-qnt-inv? t/n4-f2 qnt-s8))
+      (is (t/accountability? t/n4-f2 qnt-s8))
+      (is (every? #(t/equivocation-by? qnt-s8 %) ["p3" "p4"]))))
+  (testing "1-step OnRoundCatchup breaks EvSubMsgs/TypedInv in .qnt while preserving QntInv and Accountability, and preserves TypedInv under TLA+"
     (let [qnt-s1 (replay-bug-catchup t/n4-f2)
           tla-s1 (replay-bug-catchup n4-f2-tla)]
       (is (some? qnt-s1))
       (is (not (ev-sub-msgs? qnt-s1)))
+      (is (not (clj-typed-inv? t/n4-f2 qnt-s1)))
+      (is (clj-qnt-inv? t/n4-f2 qnt-s1))
+      (is (t/accountability? t/n4-f2 qnt-s1))
       (is (some? tla-s1))
       (is (ev-sub-msgs? tla-s1))
       (is (clj-typed-inv? n4-f2-tla tla-s1))))

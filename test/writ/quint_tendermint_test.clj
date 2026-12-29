@@ -4,35 +4,47 @@
   Accountability, and TendermintTest's three runs.
 
   The verdicts expected, and where they come from:
-  - n4_f1 Agreement holds: quint's CI verifies it (--init=n4_f1::Init --step=n4_f1::Next
-    --invariant=n4_f1::Agreement, Apalache's default 10 steps), and the TLA+ original's
-    directory records Apalache proving it for MC_n4_f1 by the inductive invariant TypedInv
-    (tendermint/tendermint spec/light-client/accountability/results/
-    001indinv-apalache-unstable.csv, rows 1, 5 and 9).  Here: not broken within 8 steps
-    (10 under WRIT_SLOW), quint's bound.
-  - Validity holds at every instance: the TLA+ original's TypedInv; every decision is a v
-    Next draws from ValidValues.  Here: inductive by test, over every state of its type.
+  - n4_f1 Agreement holds: quint's CI checks it to Apalache's default 10 steps, and the
+    TLA+ original's directory records Apalache proving it for MC_n4_f1 by the inductive
+    invariant TypedInv (tendermint/tendermint spec/light-client/accountability/results/
+    001indinv-apalache-unstable.csv, rows 1, 5 and 9).  Here: explicit search checks up to
+    8 steps (10 under WRIT_SLOW, and all 372822 states within rounds 0-1), and Lean's
+    kernel proves unbounded-round (r : Nat) Agreement for both TLA+ and .qnt via TypedInv
+    and core-state simulation (writ.spec-demo.quint-tendermint-kernel-proof).
+  - Validity holds at every instance: inductive by test over every state of its type, and
+    kernel-proved for unbounded rounds at n4_f1 under both TLA+ and .qnt.
   - Accountability at n4_f1 is Agreement (1 faulty process, 2 needed to be detected).
   - n4_f2 and n5_f2 Agreement is violated: a third or more faulty (the README's Scenario 1;
-    the .qnt's observations, which Apalache finds at n4_f2).  Here: found by the search,
-    EDN traces.
+    the .qnt's observations, which Apalache finds at n4_f2).  Here: found by the search
+    (EDN traces) and constructively refuted with 0 axioms in Lean's kernel for both TLA+
+    and .qnt.
   - n4_f2 and n5_f2 Accountability holds for the TLA+ original (the csv's rows 10 and 12).
     The .qnt departs from it: its OnQuorumOfNilPrevotes sets evidencePrevote' to PV with
-    evidencePrecommit, which forgets the prevotes collected.  At n5_f2 a run then forks with
-    amnesia by both faulty processes and no evidence of it: Accountability is violated (a
-    run given to writ.run, checked against the .qnt's every draw), and the same run with the
-    TLA+ original's evidence updates is accountable.  At n4_f2 no nil quorum can form (2
-    correct processes, and faulty ones send no nil prevote); a search with the evidence
-    kept is out of reach (writ-c7d.151).
+    evidencePrecommit (forgetting prior prevote evidence), and its OnRoundCatchup unions
+    evPrevote into evidencePrecommit.  At n5_f2 (3 correct processes), a nil quorum CAN
+    form and a run forks with amnesia by both faulty processes and no evidence of it:
+    Accountability is violated (n5-f2-accountability-violated), while the same run with
+    the TLA+ evidence updates is accountable.  At n4_f2 (only 2 correct processes, and
+    faulty ones send no nil prevotes), no nil-prevote quorum can ever form
+    (TM.n4f2_no_nil_quorum), so OnQuorumOfNilPrevotes is unreachable and OnRoundCatchup
+    preserves evPrevote <= msgsPrevote and monotonicity of real precommit evidence:
+    unbounded-round Accountability holds at n4_f2 for BOTH TLA+ (TM.n4f2_accountability)
+    and .qnt (TM.n4f2_qnt_accountability), verified by Lean's kernel over the full
+    unprojected evidence state with arbitrary subset draws.
 
   Then the census behind the search's cuts (quint-tendermint-spec's notes): the projection
   off the evidence, the full faulty Init and the evidence draws change no state the
   invariants read."
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
+            [writ.kernel.tc :as ktc]
+            [writ.lean.core :as a]
+            [writ.lean.core-support :as core-support]
+            [writ.lean.reachable :as rch]
             [writ.run :as run]
             [writ.spec :as spec]
             [writ.spec-demo.quint-tendermint :as t]
+            [writ.spec-demo.quint-tendermint-kernel-proof :as kp]
             [writ.spec-demo.quint-tendermint-qnt-spec]
             [writ.spec-demo.quint-tendermint-spec]
             [writ.spec-demo.quint-tendermint-n4-f2-spec]
@@ -377,3 +389,52 @@
               :let [forked (assoc s :decision {"p1" "v0" "p2" "v1" "p3" "None"})]]
         (is (= (t/agreement? m s) (t/accountability? m s)))
         (is (not (t/accountability? m forked)))))))
+
+(defn- check-kernel-theorem!
+  "Verify theorem `thm` is kernel-checked with exact statement `expected` and standard axioms only."
+  [thm expected]
+  (let [stmt (rch/statement thm)
+        ax (a/collect-axioms thm)]
+    (is (some? stmt) (str thm " missing"))
+    (when stmt
+      (is (ktc/def-eq? (ktc/mk-tc (a/env)) stmt (core-support/term expected))
+          (str thm " statement mismatch")))
+    (is (some? ax) (str thm " axioms must be non-nil"))
+    (is (every? rch/allowed-axioms ax) (str thm " unexpected axioms: " (pr-str ax)))
+    ax))
+
+(deftest n4-f1-agreement-unbounded-and-n4-f2-accountability
+  (core-support/isolated-session
+   (fn []
+     (is (= :ok (kp/check-all!)))
+     (testing "unbounded-round (r : Nat) n4_f1 Agreement and Validity hold for both TLA+ and .qnt"
+       (check-kernel-theorem!
+        "TM.n4f1_agreement"
+        '(Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f1)
+                             (fn [_ :- Unit, s :- TM.State] (TM.Agreement TM.n4f1 s))))
+       (check-kernel-theorem!
+        "TM.n4f1_qnt_agreement"
+        '(Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f1QntBug)
+                             (fn [_ :- Unit, s :- TM.State] (TM.Agreement TM.n4f1QntBug s))))
+       (check-kernel-theorem!
+        "TM.n4f1_validity"
+        '(Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f1)
+                             (fn [_ :- Unit, s :- TM.State] (TM.Validity TM.n4f1 s))))
+       (check-kernel-theorem!
+        "TM.n4f1_qnt_validity"
+        '(Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f1QntBug)
+                             (fn [_ :- Unit, s :- TM.State] (TM.Validity TM.n4f1QntBug s)))))
+     (testing "unbounded-round n4_f2 Accountability holds for both TLA+ and .qnt (no nil quorum can form at n4_f2)"
+       (is (empty? (check-kernel-theorem!
+                    "TM.n4f2_no_nil_quorum"
+                    '(forall [inst :- TM.Inst, hcorr :- (= (=> TM.Proc Prop) (TM.Inst.corr inst) TM.n4f2Corr)]
+                             (Writ.RTS.Invariant Unit TM.State Unit (TM.rts inst)
+                                                 (fn [_ :- Unit, s :- TM.State] (TM.NoNilQuorum s)))))))
+       (check-kernel-theorem!
+        "TM.n4f2_accountability"
+        '(Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2Tla)
+                             (fn [_ :- Unit, s :- TM.State] (TM.AccountabilityN4F2 s))))
+       (check-kernel-theorem!
+        "TM.n4f2_qnt_accountability"
+        '(Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2QntBug)
+                             (fn [_ :- Unit, s :- TM.State] (TM.AccountabilityN4F2 s))))))))
