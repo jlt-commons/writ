@@ -446,38 +446,53 @@
 
 (defn- rfl-proof-core?
   "Lean v4.36.0 SimpTheorems.lean isRflProofCore: under matching ∀/λ binders, an `Eq` whose proof
-   is `Eq.refl _ _` or `rfl _ _`, `Eq.symm` of such a proof, or an application of an rfl theorem."
-  [env type proof seen]
-  (cond
-    (e/forall? type) (and (e/lam? proof) (recur env (e/forall-body type) (e/lam-body proof) seen))
-    :else
-    (let [[th targs] (e/get-app-fn-args type)
-          [ph pargs] (e/get-app-fn-args proof)]
-      (boolean
-       (and (e/const? th) (= eq-name (e/const-name th)) (= 3 (count targs))
-            (e/const? ph)
-            (let [pn (e/const-name ph)]
-              (cond
-                (and (= 2 (count pargs)) (or (= eq-refl-name pn) (= rfl-name pn))) true
-                ;; `Eq.symm` of an rfl proof (Lean keeps the type: "we don't need the exact type")
-                (and (= eq-symm-name pn) (= 4 (count pargs))) (rfl-proof-core? env type (peek pargs) seen)
-                :else (rfl-theorem? env pn seen))))))))
+   is `Eq.refl _ _` or `rfl _ _`, `Eq.symm` of such a proof, or an application of an rfl theorem.
+   When `on-lookup` is provided, invokes it with every helper declaration name looked up."
+  ([env type proof seen]
+   (rfl-proof-core? env type proof seen nil))
+  ([env type proof seen on-lookup]
+   (cond
+     (e/forall? type) (and (e/lam? proof) (recur env (e/forall-body type) (e/lam-body proof) seen on-lookup))
+     :else
+     (let [[th targs] (e/get-app-fn-args type)
+           [ph pargs] (e/get-app-fn-args proof)]
+       (boolean
+        (and (e/const? th) (= eq-name (e/const-name th)) (= 3 (count targs))
+             (e/const? ph)
+             (let [pn (e/const-name ph)]
+               (cond
+                 (and (= 2 (count pargs)) (or (= eq-refl-name pn) (= rfl-name pn))) true
+                 ;; `Eq.symm` of an rfl proof (Lean keeps the type: "we don't need the exact type")
+                 (and (= eq-symm-name pn) (= 4 (count pargs))) (rfl-proof-core? env type (peek pargs) seen on-lookup)
+                 :else (rfl-theorem? env pn seen on-lookup)))))))))
 
 (defn- rfl-theorem?
   "Lean isRflTheoremCore: a theorem whose proof is an rfl proof (rfl-proof-core?). Ansatz derives
    the flag from the proof body (Lean's `@[defeq]` tag records the same inference); a theorem
    whose body this env does not hold is not rfl."
-  [env n seen]
-  (and (not (contains? seen n))
-       (let [ci (env/lookup env n)]
-         (boolean (and ci (env/thm? ci) (:value ci)
-                       (rfl-proof-core? env (:type ci) (:value ci) (conj seen n)))))))
+  ([env n seen]
+   (rfl-theorem? env n seen nil))
+  ([env n seen on-lookup]
+   (and (not (contains? seen n))
+        (do
+          (when on-lookup (on-lookup n))
+          (let [ci (env/lookup env n)]
+            (boolean (and ci (env/thm? ci) (:value ci)
+                          (rfl-proof-core? env (:type ci) (:value ci) (conj seen n) on-lookup))))))))
 
 (defn- is-rfl-proof?
   "Lean isRflTheorem for the constant `ci` (SimpTheorems.lean:186-225)."
   [env ci]
   (boolean (when-let [v (:value ci)]
              (rfl-proof-core? env (:type ci) v #{(:name ci)}))))
+
+(defn- rfl-proof-deps
+  "Declaration names looked up by `rfl-theorem?` while computing `is-rfl-proof?` for `ci`."
+  [env ci]
+  (when-let [v (:value ci)]
+    (let [deps (volatile! #{})]
+      (rfl-proof-core? env (:type ci) v #{(:name ci)} #(vswap! deps conj %))
+      @deps)))
 
 (defn- extract-from-conclusion
   "Extract simp lemma(s) from a conclusion type (after forall stripping).
@@ -4426,24 +4441,30 @@
                               (when (and ci (env/def? ci))
                                 (probed-eqn-names env cname))))
                           seed-names)
-        base-names (into seed-names eqn-names)
+        base-names (into seed-names (concat eqn-names (keep :name rules)))
+        rfl-names (into #{}
+                        (mapcat (fn [cname]
+                                  (when-let [ci (get consts cname)]
+                                    (rfl-proof-deps env ci))))
+                        base-names)
         initial-exprs (into (mapv :lhs-pattern rules)
                             (keep (fn [cname] (:type (get consts cname))))
                             base-names)
-        all-names (loop [pending (collect-expr-consts initial-exprs)
-                         visited base-names]
-                    (let [fresh (remove visited pending)]
-                      (if (empty? fresh)
-                        visited
-                        (let [visited' (into visited fresh)
-                              abbrev-exprs (for [cname fresh
-                                                 :let [ci (get consts cname)]
-                                                 :when (and ci (= :abbrev (env/get-reducibility-hints ci)))
-                                                 e [(:type ci) (:value ci)]
-                                                 :when e]
-                                             e)]
-                          (recur (if (seq abbrev-exprs) (collect-expr-consts abbrev-exprs) #{})
-                                 visited')))))]
+        all-names (into rfl-names
+                        (loop [pending (collect-expr-consts initial-exprs)
+                               visited base-names]
+                          (let [fresh (remove visited pending)]
+                            (if (empty? fresh)
+                              visited
+                              (let [visited' (into visited fresh)
+                                    abbrev-exprs (for [cname fresh
+                                                       :let [ci (get consts cname)]
+                                                       :when (and ci (= :abbrev (env/get-reducibility-hints ci)))
+                                                       e [(:type ci) (:value ci)]
+                                                       :when e]
+                                                   e)]
+                                (recur (if (seq abbrev-exprs) (collect-expr-consts abbrev-exprs) #{})
+                                       visited'))))))]
     (mapv (fn [cname] [cname (get consts cname)]) all-names)))
 
 (defn- deps-match?
