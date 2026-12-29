@@ -302,4 +302,18 @@
                             (count (filter #{[1]} (vals m))))))))
     (is (not (proved? '(forall [m (Map Nat (Vec Int))]
                          (= (count (filter #{1} (vals m)))
-                            (count (filter #{[1]} (vals m))))))))))
+                            (count (filter #{[1]} (vals m)))))))))
+
+  (testing "17. guarded vector contains? checks index bounds, not element membership"
+    (is (not (proved? '(forall [x Int] (not (contains? (vec (filter pos? [x])) 0))))))
+    (is (proved? '(forall [x Int] (= (contains? (vec (filter pos? [x])) 0) (pos? x)))))
+    (is (proved? '(forall [x Int] (not (contains? (vec (filter pos? [x])) :k)))))
+    (is (not (proved? '(forall [x Int] (=> (pos? x) (contains? (filter pos? [x]) x)))))))
+
+  (testing "18. conj and disj on interval-backed sets drop stale :interval metadata"
+    (is (not (proved? '(forall [n Nat] (= n (count (sort (conj (set (range n)) n))))))))
+    (is (not (proved? '(forall [n Nat] (=> (pos? n) (= n (count (sort (disj (set (range n)) 0)))))))))
+    (is (not (proved? '(forall [n Nat] (= n (count (conj (set (range n)) n)))))))
+    (is (not (proved? '(forall [n Nat] (=> (pos? n) (= n (count (disj (set (range n)) 0))))))))
+    (is (proved? '(forall [n Nat] (contains? (conj (set (range n)) n) n))))
+    (is (proved? '(forall [n Nat] (not (contains? (disj (set (range n)) 0) 0)))))))

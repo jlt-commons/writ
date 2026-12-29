@@ -1252,7 +1252,7 @@
     (and (contains? fv :const) (= :keyword (:ctype fv)) (<= 1 (count vs) 2))
     (core-get st 'get (into [(first vs) fv] (rest vs)))
     ;; a set is a fn of its elements: the element when it holds it
-    (and (:set fv) (= 1 (count vs)))
+    (and (:set fv) (:clj-set (:set fv)) (= 1 (count vs)))
     (let [in (define! st :bool ((:mem (:set fv)) (first vs)))]
       (union-of st [[in (first vs)] [[:not in] {:nil true}]]))
     :else (give-up! "applying a value that is not a fn")))

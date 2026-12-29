@@ -1141,10 +1141,13 @@ The manifest covers these parts of an end-to-end code claim:
   callable set elements structurally via `sig-parts` instead of flattening
   shapes,
   `view-agg` keys aggregates by view `:proj` (`:keys`, `:vals`, `:entries`),
-  `core-set` / `clj-set` strip `:ordered` and `:kind` while `core-seq?` and
-  `equal-seqs` distinguish actual Clojure sets (`:clj-set`) from unordered
-  distinct seqs so `(seq #{x})` is `seq?` and never compares unequal to `[x]`
-  by shape alone, record-fold induction checks exact record shape, presence guards, field/store types (requiring guarded
+  `core-set` / `clj-set` strip `:ordered` and `:kind` while `core-seq?`,
+  `core-contains?`, `apply-fn`, and `equal-seqs` distinguish actual Clojure sets
+  (`:clj-set`) from guarded vectors (`:kind :vector`, where `contains?` checks
+  integer index bounds `0 <= k < count`) and unordered distinct seqs so
+  `(seq #{x})` is `seq?` and never compares unequal to `[x]` by shape alone,
+  `set-conj` and `set-disj` drop stale `:interval` / `:closed-elems` / `:closed`
+  metadata whenever membership changes, record-fold induction checks exact record shape, presence guards, field/store types (requiring guarded
   `:index` equalities to be syntactically entailed by active guards), and
   `seq-nth` elements (covering `:off` and `:sfx`), and `run-once` keys memos
   by `:total` mode so hypothesis-cached bodies never skip totality obligations.

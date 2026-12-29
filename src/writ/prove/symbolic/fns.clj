@@ -204,7 +204,8 @@
 (defn- set-conj
   "Set s with x in it."
   [st s x]
-  {:set (cond-> (assoc (dissoc s :obj) :mem (fn [e] [:or ((:mem s) e) (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))]))
+  {:set (cond-> (assoc (dissoc s :obj :interval :closed-elems :closed)
+                       :mem (fn [e] [:or ((:mem s) e) (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))]))
           (:elems s) (update :elems conj [true x])
           true (update :elem #(or % x)))})
 
@@ -212,7 +213,8 @@
   "Set s without x."
   [st s x]
   (let [differs (fn [e] [:not (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))])]
-    {:set (cond-> (assoc (dissoc s :obj) :mem (fn [e] [:and ((:mem s) e) (differs e)]))
+    {:set (cond-> (assoc (dissoc s :obj :interval :closed-elems :closed)
+                         :mem (fn [e] [:and ((:mem s) e) (differs e)]))
             (:elems s) (update :elems (fn [es] (mapv (fn [[g e]] [(conj-f g (differs e)) e]) es))))}))
 
 (defn- core-conj
@@ -289,9 +291,35 @@
            a b)
     (give-up! (str (name f) " of other than two sets"))))
 
+(defn- set-count
+  "The count of a set value: of a range, from its bounds; else of its
+  elements, each counted once when it is a set."
+  [st x]
+  (if-let [[lo hi] (:interval (:set x))]
+    {:int [:max 0 [:- hi lo]]}
+    (let [{:keys [distinct]} (:set x)
+          elems (set-elems st (:set x))]
+      (when-not elems (give-up! "the count of a set of unknown size"))
+      {:int (into [:+ 0]
+                  (map-indexed
+                    (fn [i [g v]]
+                      [:ite (if distinct
+                              (conj-f g [:not (member-of st (take i elems) v)])
+                              g)
+                       1 0])
+                    elems))})))
+
+(defn- guarded-vec-contains?
+  "contains? on a guarded vector (a :set with :kind :vector): integer index in bounds."
+  [st sv x]
+  (cond (contains? x :int) {:bool [:and [:<= 0 (:int x)] [:< (:int x) (:int (set-count st sv))]]}
+        (opaque? x) (give-up! "contains? on a vector with a key of unknown type")
+        :else {:bool false}))
+
 (defn- core-contains? [st _ [a b]]
   (lift2 st (fn [sv x]
-              (cond (:set sv) {:bool ((:mem (:set sv)) x)}
+              (cond (and (:set sv) (:clj-set (:set sv))) {:bool ((:mem (:set sv)) x)}
+                    (and (:set sv) (= :vector (:kind (:set sv)))) (guarded-vec-contains? st sv x)
                     (:amap sv) {:bool (first (amap-lookup st sv x))}
                     (:mmap sv) {:bool (first (mlookup st sv x))}
                     (:map sv) (do (named! st sv x same-key)
@@ -920,24 +948,6 @@
                             {:bool [:not (into [:or false] (map first (:map x)))]})
                :else {:bool (empty? (seq-of x))}))
         a))
-
-(defn- set-count
-  "The count of a set value: of a range, from its bounds; else of its
-  elements, each counted once when it is a set."
-  [st x]
-  (if-let [[lo hi] (:interval (:set x))]
-    {:int [:max 0 [:- hi lo]]}
-    (let [{:keys [distinct]} (:set x)
-          elems (set-elems st (:set x))]
-      (when-not elems (give-up! "the count of a set of unknown size"))
-      {:int (into [:+ 0]
-                  (map-indexed
-                    (fn [i [g v]]
-                      [:ite (if distinct
-                              (conj-f g [:not (member-of st (take i elems) v)])
-                              g)
-                       1 0])
-                    elems))})))
 
 (defn- count-value
   "(count x)."
