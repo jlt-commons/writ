@@ -2164,6 +2164,32 @@ readers (`writ.arity`, `writ.multi`, `writ.record`); and `callees` and
 `lower`, `check`, `surface`, `static`, `kernel-cache`, `sources`, `callees`,
 `boundary`, and `laws` moved hashes for this.
 
+Effects-as-values cores driven by `writ.spec.values/drive` (and its alias
+`writ.spec/drive`) and recursive callees taking higher-order function arguments
+are modelled in the kernel route (writ-3pl.5.1.20 / #218).
+`writ.lean.clj-model.sources/writ-modelled` models both `writ.spec.values/drive`
+and `writ.spec/drive` by `writ.spec.values/drive`'s exact definition (`:Done`,
+`max-steps` 1000 with explicit loop fuel `1001`, 3-element `:Do`, and
+malformed-step `:error`), consulted by `sources/find-source`, `callees/source-of`,
+and `boundary/model-source` without mutating `writ.source/registry` (keeping
+`kernel-cache` keys identical between cold and warm runs). Its malformed-step
+error message calls the internal `translate/pr-str-head` (`CljM.prStr` in
+`writ.lean.clj-model.colls`), which matches Jolt's `pr-str` on nil, booleans,
+longs and BigInts (`N` suffix), strings (Jolt's 7 backslash escapes), keywords,
+symbols, vectors, lists, and ordered seqs, and makes no claim (`none`) on any
+other value while keeping `clojure.core/pr-str` refused as `:side-effect` in
+user code. Recursive callees taking higher-order function arguments (self-
+recursive via `recur` or by name, multi-arity, or mutually recursive, including
+swapping invariant function arguments) are specialized into finite `CljM.fix<k>`
+groups over their value parameters via `writ.lean.clj-model.hof` (pinned) and
+`writ.lean.clj-model.translate`; recursive calls that change or shadow a
+function argument, or pass a function into a variadic rest, are refused.
+`writ.lean.clj-model.recursion` and `writ.lean.clj-model.split` (both outside
+the trusted base as proof producers) include `F`'s free variables in a recursive
+group's context, try pure `weight(x_i) - 1` measures for mutual recursion, and
+close negated reflexive equalities `¬(a = a)` by `Eq.refl`. `colls`, `sources`,
+`callees`, `boundary`, `translate`, and the new `hof` are pinned for this.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and

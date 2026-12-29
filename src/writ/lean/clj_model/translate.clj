@@ -64,6 +64,7 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.comprehension :as comprehension]
             [writ.lean.clj-model.core-ops :as ops]
+            [writ.lean.clj-model.hof :as hof]
             [writ.lean.clj-model.literal :as lit]
             [writ.lean.clj-model.truthy :as truthy]))
 
@@ -240,7 +241,7 @@
       (list 'if (list* (symbol p) atoms) 'CljM.R.thr (list 'CljM.R.lift call))
       (lift-term call))))
 
-(defn- fn-local? [x] (and (map? x) (contains? x ::fn)))
+(defn- fn-local? [x] (and (map? x) (or (contains? x ::fn) (contains? x ::hof-call))))
 
 (defn- local-term
   "The V term of local `sym`; refuses a function used as a value."
@@ -589,9 +590,9 @@
   "The spec of a call of var `v`, or its refusal."
   [v form]
   (cond
-    ;; a var of the recursive group being translated: its arities in the group are calls
-    ;; inside it, any other arity a call of its own model
-    (get (:group-vars *ctx*) v)
+    ;; a var of a value-only recursive group being translated: its arities in the group are
+    ;; calls inside it, any other arity a call of its own model
+    (fn? (get (:group-vars *ctx*) v))
     (let [g (get (:group-vars *ctx*) v)
           call-var (or (:call-var *ctx*) (requiring-resolve 'writ.lean.clj-model.callees/call-var))]
       {:call (fn [atoms] (or (g atoms) ((call-var v form) atoms)))})
@@ -758,7 +759,10 @@
   (cond
     (and (symbol? form) (contains? locals form))
     (let [v (get locals form)]
-      (if (fn-local? v) (k (::fn v)) (k (invoker v))))
+      (cond (and (map? v) (contains? v ::hof-call))
+            (refuse! :recursion form "a recursive fn taking a function parameter used as a value")
+            (fn-local? v) (k (::fn v))
+            :else (k (invoker v))))
     (and (symbol? form) (fn-form? locals form)) (k (core-builder locals form form))
     (fn-literal? locals form) (k (literal-builder locals form))
     (and (seq? form) (contains? ops/fn-makers (core-name locals (first form))))
@@ -901,6 +905,12 @@
   [{:keys [params rest]} atoms]
   (cond-> (vec (take (count params) atoms)) rest (conj (rest-term (drop (count params) atoms)))))
 
+(defn- hof-ops []
+  {:inline-source (requiring-resolve 'writ.lean.clj-model.callees/inline-source)
+   :parse-fn parse-fn :recurs? recurs? :intercepted intercepted :refuse! refuse!
+   :fn-form? fn-form? :with-fn with-fn :with-atom with-atom
+   :all-params all-params :rest-term rest-term :throws-term throws-term})
+
 (defn dispatch-call
   "The builder of a call of the function whose arities are the members `ms`: Clojure picks
    the arity by the number of arguments (none when none takes them: Clojure throws), then
@@ -928,25 +938,35 @@
   (group-functional* locals members names vars))
 
 (defn- group-functional* [locals members names vars]
-  (let [k (max 1 (apply max (map (comp count all-params) members)))
+  (let [k (max 1 (apply max (map (comp count hof/val-params) members)))
         _ (when (> k m/max-fix-arity)
             (refuse! :recursion (:body (first members)) (str "a recursive function of more than " m/max-fix-arity " parameters")))
         self (fresh "self") tag (fresh "tag") xs (vec (repeatedly k #(fresh "x")))
         call (fn [mb atoms] (list* self (:idx mb) (padded k atoms)))
-        fn-of (fn [idxs] (dispatch-call (mapv members idxs) call))
+        ops (hof-ops)
+        name-entry (fn [idxs]
+                     (let [ms (mapv members idxs)]
+                       (if (some (comp seq :fn-params) ms) {::hof-call (hof/group-handler ops ms call false)} {::fn (dispatch-call ms call)})))
         ;; a var's arities in the group: a call taking none of them is nil, a call of the var's
         ;; other arities (var-call), modelled apart
-        var-of (fn [idxs] (let [ms (mapv members idxs)]
-                            (fn [atoms] (when-let [m (pick-arity ms (count atoms))] (call m (packed m atoms))))))
-        outer (merge locals (update-vals names (fn [is] {::fn (fn-of is)})))
+        var-entry (fn [idxs]
+                    (let [ms (mapv members idxs)]
+                      (if (some (comp seq :fn-params) ms)
+                        {::hof-call (hof/group-handler ops ms call true)}
+                        (fn [atoms] (when-let [m (pick-arity ms (count atoms))] (call m (packed m atoms)))))))
+        outer (merge locals (update-vals names name-entry))
+        gvars (update-vals vars var-entry)
         body (fn [mb]
-               (let [ps (all-params mb)
-                     recur-fn (fn [atoms]
-                                (when (not= (count atoms) (count ps))
-                                  (refuse! :unmodelled-form (:body mb) "recur with the wrong number of arguments"))
-                                (call mb atoms))
-                     locals (assoc (merge outer (zipmap ps xs)) ::recur {::fn recur-fn})]
-                 (binding [*ctx* (cond-> (update *ctx* :group-vars merge (update-vals vars var-of))
+               (let [vps (hof/val-params mb)
+                     fn-ls (into {} (for [[i b] (:fn-params mb)] [(nth (:params mb) i) {::fn b}]))
+                     recur-entry (if (seq (:fn-params mb))
+                                   {::hof-call (hof/recur-handler ops mb call)}
+                                   {::fn (fn [atoms]
+                                           (when (not= (count atoms) (count vps))
+                                             (refuse! :unmodelled-form (:body mb) "recur with the wrong number of arguments"))
+                                           (call mb atoms))})
+                     locals (assoc (merge outer fn-ls (zipmap vps xs)) ::recur recur-entry)]
+                 (binding [*ctx* (cond-> (update *ctx* :group-vars merge gvars)
                                    (:ns mb) (assoc :ns (the-ns (:ns mb))))]
                    (tr locals (:body mb)))))]
     {:k k
@@ -966,29 +986,34 @@
    `atoms`) as a Nat term, or nil."
   [locals mb atoms]
   (when-some [f (:fuel mb)]
-    (if (nat-int? f) f (list 'CljM.toFuel (in-option-mode #(tr (merge locals (zipmap (all-params mb) atoms)) f))))))
+    (if (nat-int? f)
+      f
+      (let [fn-ls (into {} (for [[i b] (:fn-params mb)] [(nth (:params mb) i) {::fn b}]))]
+        (list 'CljM.toFuel (in-option-mode #(tr (merge locals fn-ls (zipmap (hof/val-params mb) atoms)) f)))))))
 
 (defn- local-group
-  "A recursive group in a body (a loop, a letfn, a recursive fn literal): `fns` [{:name :arities
-   :fuel}]. Returns {:members [...] :builders {name builder} :enter (fn [member atoms])}: each call
-   is an entry whose fuel is computed from its arguments and the values in scope."
-  [locals fns]
-  (let [{:keys [members names]} (index-members fns)
-        throw? (throw-mode?)
-        {:keys [k binders body]} (group-functional locals members names {})
-        F (list 'fn binders body)
-        lits (int-weight (map :body members))
-        ;; entered in the mode the group was translated in, the answer read in the caller's
-        enter (fn [mb atoms]
-                (let [t (fix-entry F k mb (or (user-fuel locals mb atoms)
-                                              (default-fuel (concat atoms (scope-values locals)) lits))
-                                   atoms throw?)]
-                  (cond (= throw? (throw-mode?)) t
-                        throw? (list 'CljM.R.toOpt t)
-                        :else (lift-term t))))]
-    {:members members
-     :enter enter
-     :builders (update-vals names (fn [is] (dispatch-call (mapv members is) enter)))}))
+  "A recursive group in a body (a loop, a letfn, a recursive fn literal, or an inlined HOF
+   recursive SCC): `fns` [{:name :arities :fuel :ns}]. Returns {:members [...] :builders {name
+   builder} :enter (fn [member atoms])}: each call is an entry whose fuel is computed from its
+   arguments and the values in scope."
+  ([locals fns] (local-group locals fns {}))
+  ([locals fns vars]
+   (let [{:keys [members names]} (index-members fns)
+         throw? (throw-mode?)
+         {:keys [k binders body]} (group-functional locals members names vars)
+         F (list 'fn binders body)
+         lits (int-weight (map :body members))
+         ;; entered in the mode the group was translated in, the answer read in the caller's
+         enter (fn [mb atoms]
+                 (let [t (fix-entry F k mb (or (user-fuel locals mb atoms)
+                                               (default-fuel (concat atoms (scope-values locals)) lits))
+                                    atoms throw?)]
+                   (cond (= throw? (throw-mode?)) t
+                         throw? (list 'CljM.R.toOpt t)
+                         :else (lift-term t))))]
+     {:members members
+      :enter enter
+      :builders (update-vals names (fn [is] (dispatch-call (mapv members is) enter)))})))
 
 (defn- tr-loop
   "`(loop* [x init …] body)`: the inits bind like let*; a body with `recur` is a one-member
@@ -1032,32 +1057,53 @@
 
 (declare tr*)
 
+(defn- inline-recursive-call
+  "Translate a recursive HOF call whose SCC is `scc` (`hof/discover-scc`), binding every SCC
+   member as one `local-group` whose value parameters enter `CljM.fix<k>` and whose fn
+   parameters are captured invariants."
+  [ops scc acc tail?]
+  (let [{:keys [fns var-idxs inlining root-idx root-vals]} (hof/scc-group-plan ops scc acc rest-term)]
+    (binding [*ctx* (-> *ctx* (assoc :foreign-name nil) (update :inlining (fnil into #{}) inlining))]
+      (let [{:keys [members enter]} (local-group {} fns var-idxs)]
+        (in-tail tail? #(enter (nth members root-idx) root-vals))))))
+
+(defn- finish-inline-call
+  "Dispatch an evaluated `inline-call` (`acc` of `{:a atom}` / `{:f builder}`) onto `v`'s
+   chosen arity, specializing recursive HOF SCCs via `inline-recursive-call`."
+  [{:keys [v sns arities form tail?]} acc]
+  (if-let [ar-idx (hof/pick-arity-index arities (count acc))]
+    (let [ar (nth arities ar-idx)
+          n (count (:params ar))
+          _ (when (some :f (drop n acc)) (refuse! :escaping-fn form))
+          _ (when (contains? (:inlining *ctx*) [v ar-idx])
+              (refuse! :recursion form "a recursive fn given a function argument"))
+          fn-map (into {} (keep-indexed (fn [i d] (when (:f d) [i (:f d)])) acc))
+          ops (hof-ops)]
+      (if-let [scc (and (seq fn-map) (hof/discover-scc ops [v ar-idx fn-map] form))]
+        (inline-recursive-call ops scc acc tail?)
+        (let [ls (cond-> (zipmap (:params ar) (map #(if (:f %) {::fn (:f %)} (:a %)) acc))
+                   (:rest ar) (assoc (:rest ar) (rest-term (map :a (drop n acc)))))]
+          (binding [*ctx* (-> *ctx* (assoc :ns (the-ns sns) :foreign-name nil)
+                              (update :inlining (fnil conj #{}) [v ar-idx]))]
+            (in-tail tail? #(tr ls (:body ar)))))))
+    (throws-term)))
+
 (defn- inline-call
-  "`(g arg …)` where some argument is a function: the model's functions are no values, so the
-   call is not a call of `g`'s model but `g`'s source (`callees/inline-source`, read in its
-   own namespace) inlined here, its parameters bound to the argument values and functions; a
+  "`(g arg …)` where some argument is a function: inline `g`'s source (`callees/inline-source`,
+   read in its own namespace), its parameters bound to the argument values and functions; a
    function argument is translated in the caller's namespace where it is called. A recursive
-   `g` (or one already being inlined) is refused, as is a function bound to a variadic
-   parameter. nil when `g` has no source."
+   `g` whose fn arguments stay invariant across recursion is specialized as one recursive group
+   (`inline-recursive-call`). nil when `g` has no source."
   [locals v args form tail?]
   (when-let [{src :form sns :ns} ((requiring-resolve 'writ.lean.clj-model.callees/inline-source) v)]
-    (let [{:keys [arities] :as parsed} (parse-fn src)
-          _ (when (or (recursive? parsed) (contains? (:inlining *ctx*) v))
-              (refuse! :recursion form "a recursive fn given a function argument"))
-          caller (select-keys *ctx* [:ns :foreign-name])
+    (let [{:keys [arities]} (parse-fn src)
+          caller {:ns (:ns *ctx*) :foreign-name (:foreign-name *ctx*) :group-vars (:group-vars *ctx*)}
           realized (fn [t] (clojure.walk/postwalk identity t))
-          in-caller (fn [b] (fn [atoms] (binding [*ctx* (merge *ctx* caller)] (realized (b atoms)))))]
+          in-caller (fn [b] (fn [atoms] (binding [*ctx* (merge *ctx* caller)] (realized (b atoms)))))
+          spec {:v v :sns sns :arities arities :form form :tail? tail?}]
       (letfn [(go [forms acc]
                 (if (empty? forms)
-                  (if-let [ar (pick-arity arities (count acc))]
-                    (let [n (count (:params ar))
-                          _ (when (some :f (drop n acc)) (refuse! :escaping-fn form))
-                          ls (cond-> (zipmap (:params ar) (map #(if (:f %) {::fn (:f %)} (:a %)) acc))
-                               (:rest ar) (assoc (:rest ar) (rest-term (map :a (drop n acc)))))]
-                      (binding [*ctx* (-> *ctx* (assoc :ns (the-ns sns) :foreign-name nil)
-                                          (update :inlining (fnil conj #{}) v))]
-                        (realized (in-tail tail? #(tr ls (:body ar))))))
-                    (throws-term))
+                  (realized (finish-inline-call spec acc))
                   (if (fn-form? locals (first forms))
                     (with-fn locals (first forms) (fn [b] (go (rest forms) (conj acc {:f (in-caller b)}))))
                     (with-atom locals (first forms) (fn [a] (go (rest forms) (conj acc {:a a})))))))]
@@ -1146,14 +1192,18 @@
 
 (defn- tr-call
   "A call whose head is a symbol no special form claims: a macro is expanded, a call of a
-   non-core function with a function argument inlined, any other call translated."
+   HOF recursive group var dispatched, a call of a non-core function with a function argument
+   inlined, any other call translated."
   [locals head args form tail?]
   (let [v (try (ns-resolve (:ns *ctx*) head) (catch Exception _ nil))]
     (if (and (var? v) (:macro (meta v)))
       (let [m (binding [*ns* (:ns *ctx*)] (macroexpand-1 form))]
         (if (identical? m form) (refuse! :unmodelled-form form) (in-tail tail? #(tr locals m))))
-      (or (and (var? v) (not (str/starts-with? (str (:ns (meta v))) "clojure."))
-               (not (get (:group-vars *ctx*) v))
+      (or (when-let [gv (and (var? v) (get (:group-vars *ctx*) v))]
+            (when (and (map? gv) (::hof-call gv))
+              ((::hof-call gv) locals args form)))
+          (and (var? v) (not (str/starts-with? (str (:ns (meta v))) "clojure."))
+               (not (fn? (get (:group-vars *ctx*) v)))
                (some #(fn-form? locals %) args)
                (inline-call locals v args form tail?))
           (tr-core-call locals head args form tail?)))))
@@ -1205,7 +1255,9 @@
         loop (tr locals (expand-loop form))
         loop* (tr-loop locals form (first args) (rest args))
         recur (if-let [r (get locals ::recur)]
-                (with-atoms locals args (::fn r))
+                (if (::hof-call r)
+                  ((::hof-call r) locals args form)
+                  (with-atoms locals args (::fn r)))
                 (refuse! :recursion form "recur outside a loop or a fn"))
         (letfn* letfn) (tr-letfn locals form h args)
         case (tr-case locals form args)
@@ -1235,6 +1287,12 @@
    proof compares a record's other entries with themselves."
   'writ.lean.clj-model.translate/plain-rest*)
 
+(def pr-str-head
+  "The head of `(pr-str* v)`, a form no source spells: Jolt's `pr-str` on values whose printed
+   form the model states exactly (`CljM.prStr`), none elsewhere; used by `writ.spec.values/drive`
+   for its malformed-step error message while keeping `clojure.core/pr-str` refused in user code."
+  'writ.lean.clj-model.translate/pr-str*)
+
 (defn- tr-open
   "`(open* m r [k …])` (`open-head`) or `(plain-rest* r [k …])` (`plain-head`)."
   [locals [head & args :as form]]
@@ -1259,9 +1317,15 @@
           (refuse! :unmodelled-form form))
         (with-atom locals m (fn [a] (op-app "CljM.mapToRec" [tag (chain-of (map literal ks)) a]))))
       (#{open-head plain-head} head) (tr-open locals form)
+      (= pr-str-head head)
+      (do (when-not (= 1 (count args)) (refuse! :unmodelled-form form))
+          (with-atom locals (first args) (fn [a] (op-app "CljM.prStr" [a]))))
       ;; a function or a value in function position (head first, as Clojure evaluates it)
       (or (not (symbol? head)) (contains? locals head))
-      (with-fn locals head (fn [f] (with-atoms locals args (fn [as] (f as)))))
+      (let [lv (when (symbol? head) (get locals head))]
+        (if (and (map? lv) (::hof-call lv))
+          ((::hof-call lv) locals args form)
+          (with-fn locals head (fn [f] (with-atoms locals args (fn [as] (f as)))))))
       (::no-claim (meta form)) (no-claim)
       (and (throw-mode?) (throws-q? head))
       (if (= 1 (count args))
@@ -1327,17 +1391,21 @@
     (binding [*ctx* {:ns (the-ns ns) :foreign-name fn-name :counter (atom 0) :call-var call-var
                      :mode (or mode :option)}]
       (let [all (all-params ar)
-            binders (mapv fresh all)]
-        (when (and (seq fn-params) (recursive? parsed))
-          (refuse! :recursion fn-form "a recursive fn taking a function parameter"))
+            binders (mapv fresh all)
+            fn-map (into {} (for [[i k] fn-params] [i (param-fn (nth binders i) k)]))]
+        (when (and (seq fn-params) (some #(>= % (count (:params ar))) (keys fn-params)))
+          (refuse! :escaping-fn fn-form))
         {:params binders :fixed (count (:params ar)) :rest? (some? (:rest ar))
          :fn-params fn-params
          :body (if (recursive? parsed)
-                 (let [{:keys [enter members]} (local-group {} [{:name (or self (gensym "fn")) :arities arities
+                 (let [ar-idx (.indexOf ^java.util.List arities ar)
+                       ars (if (seq fn-map) (assoc arities ar-idx (assoc ar :fn-params fn-map)) arities)
+                       val-bs (vec (keep-indexed (fn [i b] (when-not (contains? fn-map i) b)) binders))
+                       {:keys [enter members]} (local-group {} [{:name (or self (gensym "fn")) :arities ars
                                                                  :fuel (:fuel (meta self))}])]
-                   (enter (nth members (.indexOf ^java.util.List arities ar)) binders))
+                   (enter (nth members ar-idx) val-bs))
                  (tr (into {} (map-indexed (fn [i [p b]]
-                                             [p (if-let [k (get fn-params i)] {::fn (param-fn b k)} b)]))
+                                             [p (if-let [f (get fn-map i)] {::fn f} b)]))
                                            (map vector all binders))
                      (:body ar)))}))))
 

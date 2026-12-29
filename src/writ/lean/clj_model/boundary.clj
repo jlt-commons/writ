@@ -572,6 +572,7 @@
     (let [v (ns-resolve ns-sym impl-form)
           _ (when-not (var? v) (translate/refuse! :no-source impl-form))]
       (or (source/registered-source v)
+          (sources/writ-modelled-source v)
           (let [found (source/var-defn v)]
             (when (source/unreadable? found)
               (throw (ex-info (::source/unreadable found)

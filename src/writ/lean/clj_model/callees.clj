@@ -28,6 +28,7 @@
             [writ.lean.config :as config]
             [writ.lean.state :as state]
             [writ.lean.clj-model :as m]
+            [writ.lean.clj-model.sources :as sources]
             [writ.lean.clj-model.translate :as tr]
             [writ.lean.env :as env]
             [writ.lean.name :as name]
@@ -98,6 +99,7 @@
   (or (when-let [o (:source *source-override*)] (o v))
       (when-let [find *find-source*] (find v))
       (source/registered-source v)
+      (sources/writ-modelled-source v)
       (::source (meta v))))
 
 (defn- mangle [s] (str/replace (str s) #"[^A-Za-z0-9_]" "_"))

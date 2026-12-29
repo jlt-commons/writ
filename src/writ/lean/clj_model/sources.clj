@@ -43,11 +43,39 @@
 (def ^:private writ-modelled
   "writ's own fns a law's body reaches as writ writes them, each modelled by its definition:
    `closed?`, which a refinement of (Closed {...}) states of the values it builds (an
-   obligation that a step keeps a state Typed says it of the next state)."
+   obligation that a step keeps a state Typed says it of the next state), and `drive`,
+   which runs an effects-as-values core on supplied replies (writ.spec.values/drive)."
   (let [closed '(fn [v ks] (clojure.core/and (clojure.core/map? v)
                                              (clojure.core/every? (fn [k] (clojure.core/contains? ks k))
-                                                                  (clojure.core/keys v))))]
-    {'writ.spec/closed? closed 'writ.spec.prop/closed? closed}))
+                                                                  (clojure.core/keys v))))
+        drive (list 'fn '[s step respond]
+                    (list 'clojure.core/loop (with-meta '[s s reqs [] n 0] {:fuel 1001})
+                          (list 'clojure.core/cond
+                                '(clojure.core/and (clojure.core/vector? s) (clojure.core/= :Done (clojure.core/first s)))
+                                '{:result (clojure.core/second s) :requests reqs}
+                                '(clojure.core/>= n 1000)
+                                '{:error (clojure.core/str "the core did not finish in " 1000 " steps") :requests reqs}
+                                '(clojure.core/and (clojure.core/vector? s) (clojure.core/= :Do (clojure.core/first s))
+                                                   (clojure.core/= 3 (clojure.core/count s)))
+                                '(recur (step (clojure.core/nth s 2) (respond (clojure.core/second s)))
+                                        (clojure.core/conj reqs (clojure.core/second s))
+                                        (clojure.core/inc n))
+                                :else
+                                {:error (list 'clojure.core/str "a step is [:Do request state] or [:Done result], had "
+                                              (list tr/pr-str-head 's))
+                                 :requests 'reqs})))]
+    {'writ.spec/closed? closed
+     'writ.spec.prop/closed? closed
+     'writ.spec/drive drive
+     'writ.spec.values/drive drive}))
+
+(defn writ-modelled-source
+  "The modelled source {:form (fn …) :ns 'clojure.core} for one of writ's own modelled fns
+   (`writ-modelled`), or nil."
+  [v]
+  (let [q (symbol (str (ns-name (:ns (meta v)))) (str (:name (meta v))))]
+    (when-let [f (writ-modelled q)]
+      {:form f :ns 'clojure.core})))
 
 (defn find-source
   "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, closed multimethod, or
@@ -56,19 +84,17 @@
    own namespaces are not modelled from source, but for the fns of `writ-modelled`.
    Throws (:error) when the file does not read in full."
   [v]
-  (let [nsym (ns-name (:ns (meta v)))
-        nm (:name (meta v))
-        q (symbol (str nsym) (str nm))]
-    (if-let [f (writ-modelled q)]
-      {:form f :ns 'clojure.core}
-      (when-not (or (core-ns nsym) (re-matches writ-own (str nsym)))
-        (let [found (source/var-defn v {:classpath-only? true})]
-          (when (source/unreadable? found)
-            (unsupported! :error (::source/unreadable found)))
-          (when-let [f (or (:form found)
-                           (when-let [rec (:record found)]
-                             (record-defn nsym nm rec)))]
-            {:form (tr/defn->fn f) :ns nsym}))))))
+  (or (writ-modelled-source v)
+      (let [nsym (ns-name (:ns (meta v)))
+            nm (:name (meta v))]
+        (when-not (or (core-ns nsym) (re-matches writ-own (str nsym)))
+          (let [found (source/var-defn v {:classpath-only? true})]
+            (when (source/unreadable? found)
+              (unsupported! :error (::source/unreadable found)))
+            (when-let [f (or (:form found)
+                             (when-let [rec (:record found)]
+                               (record-defn nsym nm rec)))]
+              {:form (tr/defn->fn f) :ns nsym}))))))
 
 (defn- data-form?
   "Is form f data that evaluates to itself: a literal, or a vector, map or set of them?"
