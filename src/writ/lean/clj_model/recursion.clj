@@ -462,6 +462,19 @@
       (walk x))
     (not @found)))
 
+(defn- split-and-simp
+  "Repeatedly split `if`s on each goal and simplify only the newly produced branches with
+   `[clj_model -hrec]`: `hrec` carries all template disjuncts and is never used by `simp_all`,
+   and already-finished sibling goals need not be re-simplified when another goal splits."
+  [ps simp-tac]
+  (loop [ps ps todo (vec (:goals ps)) done []]
+    (if-let [gid (first todo)]
+      (if-let [ps2 (attempt (assoc ps :goals [gid]) '(split_ifs))]
+        (let [ps3 (run ps2 (list 'all_goals (list 'try simp-tac)))]
+          (recur ps3 (into (vec (:goals ps3)) (rest todo)) done))
+        (recur ps (rest todo) (conj done gid)))
+      (assoc ps :goals done))))
+
 (defn- step-goals
   "The goals of the step from template `tm` after the tactic script: `split?` case-splits its
    List variables first. Returns [ps goal]."
@@ -479,7 +492,7 @@
         ps (run ps '(all_goals (intro self t hrec)))
         s (symbol "clj_model")
         ps (run ps (list 'all_goals (list 'try (list 'simp (conj (vec unfold) s)))))
-        ps (run ps (list 'repeat '(any_goals (split_ifs)) (list 'all_goals (list 'try (list 'simp_all [s])))))]
+        ps (split-and-simp ps (list 'simp_all [s '-hrec]))]
     [ps goal]))
 
 (defn- from-step-ctx
@@ -513,7 +526,8 @@
 
 (defn- step-attempt
   "One attempt at the step from template `tm` (`st`: env, grp, mu, templates, cname and unfold):
-   `split?` case-splits its List variables first."
+   `split?` case-splits its List variables first. Returns {:proved {:ps :cname :goal} :split?}
+   without kernel-checking yet (callers check all steps once the round closes)."
   [{:keys [env grp mu templates cname unfold]} tm split?]
   (let [[ps goal] (step-goals env grp mu templates tm unfold split?)
         [ps {:keys [failed new measure]}]
@@ -523,29 +537,32 @@
                 [ps {:failed [] :new [] :measure []}]
                 (vec (:goals ps)))]
     (cond
-      (seq failed) {:failed failed}
-      (seq new) {:new new}
-      (seq measure) {:measure measure}
-      :else {:env (finish ps cname goal)})))
+      (seq failed) {:failed failed :split? split?}
+      (seq new) {:new new :split? split?}
+      (seq measure) {:measure measure :split? split?}
+      :else {:proved {:ps ps :cname cname :goal goal} :split? split?})))
 
 (defn- prove-step
-  "Prove the step from template `tm` in `env`. Returns {:env env'} on success, {:new [template …]}
-   when recursive calls leave the templates, {:measure [goal …]} when only the measure fails, or
-   {:failed [goal …]}. Without case splits first (a template's list stays general, so the
-   templates it adds do); with them when a call's argument is left undetermined."
-  [env grp mu templates tm cname unfold]
+  "Prove the step from template `tm` in `env`. Returns {:proved … :split?} on success,
+   {:new [template …] :split?} when recursive calls leave the templates, {:measure [goal …]}
+   when only the measure fails, or {:failed [goal …]}. Without case splits first (a template's
+   list stays general, so the templates it adds do), unless `forced-split?` remembers an earlier
+   round already split this template; with splits when a call's argument is left undetermined."
+  [env grp mu templates tm cname unfold forced-split?]
   (let [st {:env env :grp grp :mu mu :templates templates :cname cname :unfold unfold}
-        r (step-attempt st tm false)
         lists? (some #(list-type? (nth % 2)) (:vars tm))]
-    (cond
-      (and (:failed r) lists?) (step-attempt st tm true)
-      ;; a call on the tail of a list the step found non-empty (`(next s)` past `(<= (count s) 1)`)
-      ;; would add a template that forgets it, and the step from that template meets the empty
-      ;; tail (`(pos? (first s))` of nil is none). Split, the call's argument keeps the cons shape
-      ;; (it matches the template it came from, or adds one that still says non-empty).
-      (and (:new r) lists?) (let [r2 (step-attempt st tm true)]
-                              (if (or (:env r2) (:new r2)) r2 r))
-      :else r)))
+    (if (and forced-split? lists?)
+      (step-attempt st tm true)
+      (let [r (step-attempt st tm false)]
+        (cond
+          (and (:failed r) lists?) (step-attempt st tm true)
+          ;; a call on the tail of a list the step found non-empty (`(next s)` past `(<= (count s) 1)`)
+          ;; would add a template that forgets it, and the step from that template meets the empty
+          ;; tail (`(pos? (first s))` of nil is none). Split, the call's argument keeps the cons shape
+          ;; (it matches the template it came from, or adds one that still says non-empty).
+          (and (:new r) lists?) (let [r2 (step-attempt st tm true)]
+                                  (if (or (:proved r2) (:new r2) (:measure r2)) r2 r))
+          :else r)))))
 
 (defn- glue-statement
   "∀ c… self t x…, I x… → (∀ t' y…, I y… → μ t' y… < μ t x… → Q (self t' y…)) → Q (F self t x…):
@@ -598,34 +615,44 @@
 
 (defn- prove-steps
   "The steps of every template under measure `mu`, discovering templates: {:env :steps :templates}
-   on success, else {:failed …} / {:measure …} / {:templates :calls} when they do not close.
-   The first goal the measure leaves open ends the attempt (Ansatz went on through the round
-   and the template discovery under a measure already ruled out; on writ that cost minutes)."
-  [grp mu templates cname unfold]
-  (loop [templates (vec templates) round 0]
-    (let [res (reduce (fn [{:keys [env steps new measure]} [j tm]]
-                        (let [sn (str cname ".step" j)
-                              r (prove-step env grp mu templates tm sn unfold)]
-                          (cond
-                            (:failed r) (reduced r)
-                            (:new r) {:env env :steps steps :new (into new (:new r)) :measure measure}
-                            ;; templates only grow, so one goal the measure does not show
-                            ;; decreasing rules the measure out: stop the round there
-                            (:measure r) (reduced {:env env :steps steps :new new :measure (into measure (:measure r))})
-                            :else {:env (:env r) :steps (conj steps sn) :new new :measure measure})))
-                      {:env @state/lean-env :steps [] :new [] :measure []}
-                      (map-indexed vector templates))]
-      (cond
-        (:failed res) res
-        (seq (:measure res)) {:measure (:measure res) :templates templates}
-        (seq (:new res))
-        (let [known (set (map template-key templates))
-              added (vals (into {} (map (juxt template-key identity))
-                                (remove #(known (template-key %)) (:new res))))]
-          (if (or (empty? added) (>= round max-rounds))
-            {:templates templates :calls (:new res)}
-            (recur (into templates added) (inc round))))
-        :else (assoc res :templates templates)))))
+   on success, else {:failed …} / {:measure … :split-keys …} / {:templates :calls} when they do
+   not close. The first goal the measure leaves open ends the attempt (Ansatz went on through
+   the round and the template discovery under a measure already ruled out; on writ that cost
+   minutes). Step theorems are kernel-checked only once every template in the round closes, and
+   templates that required splitting are remembered in `split-keys` across rounds and measures."
+  [grp mu templates cname unfold split-keys]
+  (let [base-env @state/lean-env]
+    (loop [templates (vec templates) split-keys split-keys round 0]
+      (let [res (reduce (fn [{:keys [proved new measure split-keys]} [j tm]]
+                          (let [sn (str cname ".step" j)
+                                tk (template-key tm)
+                                r (prove-step base-env grp mu templates tm sn unfold (contains? split-keys tk))
+                                split-keys (if (:split? r) (conj split-keys tk) split-keys)]
+                            (cond
+                              (:failed r) (reduced r)
+                              (:new r) {:proved proved :new (into new (:new r)) :measure measure :split-keys split-keys}
+                              ;; templates only grow, so one goal the measure does not show
+                              ;; decreasing rules the measure out: stop the round there
+                              (:measure r) (reduced {:proved proved :new new :measure (into measure (:measure r))
+                                                     :split-keys split-keys})
+                              :else {:proved (conj proved (:proved r)) :new new :measure measure :split-keys split-keys})))
+                        {:proved [] :new [] :measure [] :split-keys split-keys}
+                        (map-indexed vector templates))]
+        (cond
+          (:failed res) res
+          (seq (:measure res)) {:measure (:measure res) :templates templates :split-keys (:split-keys res)}
+          (seq (:new res))
+          (let [known (set (map template-key templates))
+                added (vals (into {} (map (juxt template-key identity))
+                                  (remove #(known (template-key %)) (:new res))))]
+            (if (or (empty? added) (>= round max-rounds))
+              {:templates templates :calls (:new res)}
+              (recur (into templates added) (:split-keys res) (inc round))))
+          :else
+          (let [env (reduce (fn [env {:keys [ps cname goal]}]
+                              (finish (assoc ps :env env) cname goal))
+                            base-env (:proved res))]
+            {:env env :steps (mapv :cname (:proved res)) :templates templates}))))))
 
 (defn- members
   "How many members the group's functional `F` dispatches on: 1 + the largest literal tag of a
@@ -660,9 +687,9 @@
   (let [k (:k grp)
         induct (ensure-induct! k)
         m (members @state/lean-env (:F grp) (:tag grp))]
-    (loop [mus (measures k m) templates (vec templates) last-res nil]
+    (loop [mus (measures k m) templates (vec templates) split-keys #{} last-res nil]
       (if-let [mu (first mus)]
-        (let [res (prove-steps grp mu templates cname unfold)]
+        (let [res (prove-steps grp mu templates cname unfold split-keys)]
           (cond
             (:failed res)
             (throw (ex-info (str "clj-model: a recursive call is not closed by the template invariant:\n"
@@ -671,7 +698,7 @@
             (:calls res)
             (throw (ex-info "clj-model: the recursive calls' arguments do not close under the templates"
                             {:kind :clj-model/recursion-unproved :templates (:templates res) :calls (:calls res)}))
-            (seq (:measure res)) (recur (rest mus) (:templates res) res)
+            (seq (:measure res)) (recur (rest mus) (:templates res) (:split-keys res) res)
             :else
             (let [templates (:templates res)
                   gname (str cname ".step")

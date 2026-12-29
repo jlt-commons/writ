@@ -353,6 +353,7 @@
     (is (= [(c "Bool.false")] (normal-form (str-dec "name" "n") [] {:only? false :result-type bool})))
     (is (= [(c "Bool.true")] (normal-form (str-dec "n" "n") [] {:only? false :result-type bool})))
     (is (= [(c "Bool.false")] (normal-form (nat-dec 1 2) [] {:only? false :result-type bool})))
+    (is (= [(str-dec "name" "n")] (normal-form (str-dec "name" "n") [] {:result-type bool})))
     (testing "a proposition simp cannot decide stays"
       (let [p (eq (c "Nat") (e/fvar 102) (e/lit-nat 2))
             d (dec p (e/app* (c "instDecidableEqNat") (e/fvar 102) (e/lit-nat 2)))]
