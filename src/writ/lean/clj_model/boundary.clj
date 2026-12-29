@@ -36,7 +36,6 @@
 
    Ported from Ansatz's src/ansatz/clj_model/boundary.clj (Apache 2.0). See NOTICE."
   (:require [clojure.string :as str]
-            [clojure.java.io :as io]
             [writ.hash]
             [writ.lean.core :as a]
             [writ.lean.config :as config]
@@ -44,13 +43,15 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.keyed :as keyed]
             [writ.lean.clj-model.proof :as proof]
+            [writ.lean.clj-model.sources :as sources]
             [writ.lean.clj-model.translate :as translate]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
             [writ.lean.name :as name]
             [writ.lean.surface.elaborate :as elab]
-            [writ.lean.surface.ingest :as ingest]))
+            [writ.lean.surface.ingest :as ingest]
+            [writ.source :as source]))
 
 ;; ── Kernel codecs ───────────────────────────────────────────────────────────────────────
 
@@ -560,34 +561,29 @@
 
 ;; ── Where the source comes from ─────────────────────────────────────────────────────────
 
-(defn- read-source
-  "The form defined at the var `v`'s :file/:line, read in its namespace (clojure.repl/source-fn
-   does not find project sources on Jolt), or nil."
-  [v]
-  (let [{:keys [file line]} (meta v)]
-    (when (and file line (not= "NO_SOURCE_PATH" file))
-      (when-let [text (some-> (or (io/resource file) (let [f (io/file file)] (when (.exists f) f))) slurp)]
-        (let [lines (str/split-lines text)
-              rest-text (str/join "\n" (drop (dec line) lines))]
-          (binding [*ns* (:ns (meta v)) *read-eval* false]
-            (read-string rest-text)))))))
-
 (defn model-source
   "The fn form to translate and the namespace to read it in: an inline fn literal; for a symbol
-   naming a var, its defmodel source, else the defn form at the var's source line. A var
-   defined at the REPL has no source: refused."
+   naming a var, its registered `defmodel` source, else its definition from `writ.source`
+   (plain defn, closed multimethod, or defrecord constructor). A var defined at the REPL has
+   no source: refused. Throws if the var's source file does not read in full."
   [impl-form ns-sym]
   (if-not (symbol? impl-form)
     {:form impl-form :ns ns-sym :from :inline}
     (let [v (ns-resolve ns-sym impl-form)
-          _ (when-not (var? v) (translate/refuse! :no-source impl-form))
-          qname (str (ns-name (:ns (meta v))) "/" (:name (meta v)))]
-      (or (get @@(requiring-resolve 'writ.lean.clj-model.callees/model-source-registry) qname)
-          (let [form (try (read-source v) (catch Exception _ nil))
-                _ (when-not (and (seq? form) (#{'defn 'defn- 'clojure.core/defn 'clojure.core/defn-} (first form))
-                                 (= (:name (meta v)) (second form)))
-                    (translate/refuse! :no-source impl-form))]
-            {:form (translate/defn->fn form) :ns (ns-name (:ns (meta v))) :from :source :file (:file (meta v))})))))
+          _ (when-not (var? v) (translate/refuse! :no-source impl-form))]
+      (or (source/registered-source v)
+          (let [found (source/var-defn v)]
+            (when (source/unreadable? found)
+              (throw (ex-info (::source/unreadable found)
+                              {:writ.lean.clj-model.laws/reason :error
+                               ::source/unreadable (::source/unreadable found)})))
+            (let [form (cond
+                         (:form found) (:form found)
+                         (:record found) (sources/record-defn (:ns found) (:name (meta v)) (:record found))
+                         :else nil)]
+              (when-not form
+                (translate/refuse! :no-source impl-form))
+              {:form (translate/defn->fn form) :ns (:ns found) :from :source :file (:file found)}))))))
 
 ;; ── define-modelled! ────────────────────────────────────────────────────────────────────
 

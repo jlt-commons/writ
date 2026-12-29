@@ -28,6 +28,7 @@
             [writ.kind :as kind]
             [writ.lower :as l]
             [writ.measure :as measure]
+            [writ.source :as source]
             [writ.termination :as termination]
             [writ.uses :as u]
             [writ.types :as ty]
@@ -1292,14 +1293,7 @@
            "`; a book is one namespace")))
 
 (defn- check-rest-param! [nm params]
-  (let [ri (first (keep-indexed (fn [i p] (when (= '& p) i)) params))]
-    (when (and (some? ri)
-               (or (= ri (dec (count params)))
-                   (not (symbol? (get params (inc ri))))
-                   (= '& (get params (inc ri)))
-                   (> (count params) (+ ri 2))))
-      (fail! "`" nm "`: a rest parameter must be followed by "
-             "exactly one rest name"))))
+  (source/parse-params params {:simple-rest? true :name nm}))
 
 (defn- check-param-types! [nm params]
   (doseq [i (range (count params))]

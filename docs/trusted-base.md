@@ -2141,6 +2141,22 @@ fakes is never reused without them. A store (`writ.spec/store`, registered by
 `state`, `fakes`, `writ.spec` (`fake` keeps its fn form, `store`), `surface`
 and `report` (the shell law's kernel line) moved hashes for this.
 
+One source reader, variadic policy, and explicit source registry live in
+`writ.source` (writ-x9d.7, pinned). `writ.book/read-forms`,
+`writ.lean.clj-model.sources/read-ns-defns`, and
+`writ.lean.clj-model.boundary/model-source` now read through `writ.source`
+with `*read-eval*` false and `:read-cond :allow`, returning `{::unreadable
+detail}` rather than silently truncating an unreadable file; `writ.book`,
+`writ.lower`, `writ.check`, `writ.lean.clj-model.callees`, `sources`, and
+`boundary` share one variadic policy (`parse-params`, `defn-arities`: fixed
+or well-formed single-arity variadic defns, fixed arities only in multi-arity
+defns via `writ.arity` and in multimethods via `writ.multi`); the kernel route
+reads arities, closed multimethods, and defrecord constructors through #59's
+readers (`writ.arity`, `writ.multi`, `writ.record`); and `callees` and
+`kernel-cache` share `writ.source/registry` for `defmodel` sources. `book`,
+`lower`, `check`, `surface`, `static`, `kernel-cache`, `sources`, `callees`,
+`boundary`, and `laws` moved hashes for this.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and

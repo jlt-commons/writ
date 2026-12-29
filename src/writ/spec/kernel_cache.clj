@@ -27,6 +27,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [writ.hash :as hash]
+            [writ.source :as source]
             [writ.spec.prove :refer [spit-whole! writ-roots]]))
 
 (def ^:private format-version 1)
@@ -78,15 +79,13 @@
    :tenv (canonical tenv)
    :kopts (canonical kopts)
    :limits ((requiring-resolve 'writ.lean.config/limits) kopts)
-   :defmodels (canonical @@(requiring-resolve 'writ.lean.clj-model.callees/model-source-registry))})
+   :defmodels (canonical (source/registered))})
 
 (defn cache-key [in] (hash/sha256 (hash/pr-full (key-data in))))
 
 ;; ── The sources ─────────────────────────────────────────────────────────────────────────
 
-(defn- source-url [ns-sym]
-  (let [base (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))]
-    (some io/resource [(str base ".clj") (str base ".cljc")])))
+(defn- source-url [ns-sym] (source/source-url ns-sym))
 
 (defn- writs?
   "Is url a file of a root writ is loaded from, which writ-version covers?"
@@ -114,24 +113,19 @@
   "The namespaces the source text of a namespace requires or uses, in its ns form and its
   top-level require and use calls; nil when it does not read."
   [text]
-  (try
-    (binding [*read-eval* false]
-      (let [r (java.io.PushbackReader. (java.io.StringReader. text))
-            eof (Object.)]
-        (loop [out #{}]
-          (let [f (read {:eof eof :read-cond :allow} r)]
-            (if (identical? f eof)
-              out
-              (recur (into out
-                           (when (seq? f)
-                             (case (first f)
-                               ns (for [c (drop 2 f)
-                                        :when (and (seq? c) (#{:require :use} (first c)))
-                                        s (rest c) :when (not (keyword? s)) l (libs s)]
-                                    l)
-                               (require use) (for [s (rest f) :when (not (keyword? s)) l (libs s)] l)
-                               nil)))))))))
-    (catch Throwable _ nil)))
+  (let [fs (source/try-read-forms (java.io.StringReader. text) {:load-ns? false})]
+    (when-not (source/unreadable? fs)
+      (reduce (fn [out f]
+                (into out
+                      (when (seq? f)
+                        (case (first f)
+                          ns (for [c (drop 2 f)
+                                   :when (and (seq? c) (#{:require :use} (first c)))
+                                   s (rest c) :when (not (keyword? s)) l (libs s)]
+                               l)
+                          (require use) (for [s (rest f) :when (not (keyword? s)) l (libs s)] l)
+                          nil))))
+              #{} fs))))
 
 (defn sources
   "{ns sha256} of namespaces nss and the ones they require, transitively: the sha256 of each

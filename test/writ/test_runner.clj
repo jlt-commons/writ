@@ -106,7 +106,7 @@
     "writ.spec-of-test" 10, "writ.vet-test" 10, "writ.elicit-test" 10, "writ.gaps-test" 10,
     "writ.symbolic-finite-test" 10, "writ.prove-action-laws-test" 10, "writ.suite-test" 10,
     "writ.prove-ranges-test" 10, "writ.law-budget-test" 10, "writ.prove-finite-sets-test" 10,
-    "writ.book-test" 10, "writ.check-test" 10, "writ.nondet-test" 10, "writ.trace-test" 10,
+    "writ.book-test" 10, "writ.source-test" 10, "writ.check-test" 10, "writ.nondet-test" 10, "writ.trace-test" 10,
     "writ.state-search-test" 10, "writ.pattern-test" 10, "writ.migrate-behaviour-test" 10,
     "writ.quint-itf-conformance-test" 10, "writ.lower-test" 10, "writ.test-runner-test" 10, "writ.writ-version-test" 20,
     "writ.lean.kernel-cache-test" 400})

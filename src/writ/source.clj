@@ -1,0 +1,314 @@
+(ns writ.source
+  "One source reader, variadic policy, and source registry for writ.
+
+  Consolidates:
+  - reading top-level forms from a path, File, URL, or Reader (`try-read-forms`,
+    `read-forms`) with `*read-eval*` false and `:read-cond :allow`, returning
+    `{::unreadable detail}` instead of silently truncating when a file does not
+    read in full;
+  - writ's unified arity & variadic policy (`parse-params`, `param-arity`,
+    `defn-arities`, `valid-defn?`): single-arity defns may be fixed or variadic
+    with one rest parameter after `&`; multi-arity defns (`writ.arity`) and
+    multimethods (`writ.multi`) take fixed arities only;
+  - #59's reading of defrecords, closed multimethods, and multi-arity defns
+    (`expand-forms`, `index-forms`, `read-ns-defns`, `var-defn`);
+  - the explicit source registry (`registry`, `register!`, `registered-source`)
+    used by `defmodel` and the kernel cache."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [writ.arity :as arity]
+            [writ.multi :as multi]
+            [writ.record :as record]))
+
+;; ── Source location ─────────────────────────────────────────────────────────────────────
+
+(defn source-url
+  "The classpath URL of namespace `ns-sym`'s source file (.clj or .cljc), or nil."
+  [ns-sym]
+  (let [base (-> (name ns-sym) (str/replace "-" "_") (str/replace "." "/"))]
+    (some io/resource [(str base ".clj") (str base ".cljc")])))
+
+(defn var-file
+  "The source (classpath URL or existing File) named by var `v`'s :file metadata,
+   or nil when `v` has none (e.g. a REPL-defined var with nil or \"NO_SOURCE_PATH\")."
+  [v]
+  (let [file (:file (meta v))]
+    (when (and (string? file) (not= "NO_SOURCE_PATH" file))
+      (or (io/resource file)
+          (let [f (io/file file)] (when (.exists f) f))))))
+
+;; ── Reading top-level forms ─────────────────────────────────────────────────────────────
+
+(defn unreadable?
+  "True when `x` is an unreadable-source result returned by `try-read-forms` or
+   `read-ns-defns`."
+  [x]
+  (boolean (and (map? x) (contains? x ::unreadable))))
+
+(defn- unreadable-detail [source ex]
+  (let [line (:clojure.error/line (ex-data ex))]
+    (str "could not read " source
+         (when line (str " at line " line))
+         ": " (ex-message ex))))
+
+(defn- ns-after-first [forms form the-ns load-ns?]
+  (or (when (and (empty? forms) (seq? form) (= 'ns (first form)) (symbol? (second form)))
+        (or (find-ns (second form))
+            (when load-ns?
+              (try (require (second form)) (find-ns (second form))
+                   (catch Throwable _ nil)))))
+      the-ns))
+
+(defn try-read-forms
+  "Read every top-level form from `source` (a path, File, URL, or Reader) with
+   `*read-eval*` false and `:read-cond :allow`. After an initial `(ns ...)` form
+   (or in `:ns` when given), subsequent forms are read in that namespace so `::k`
+   and `::alias/k` resolve as when compiled.
+
+   Returns a vector of forms on success, or `{::unreadable detail}` (with the
+   original exception in `::cause` metadata) if any form fails to read — never
+   silently truncating."
+  ([source] (try-read-forms source nil))
+  ([source {:keys [ns load-ns?] :or {load-ns? true}}]
+   (let [init-ns (cond (symbol? ns) (the-ns ns)
+                       ns ns
+                       :else *ns*)
+         eof (Object.)]
+     (with-open [r (java.io.PushbackReader. (io/reader source))]
+       (loop [forms [], the-ns init-ns]
+         (let [form (try (binding [*ns* the-ns *read-eval* false]
+                           (read {:eof eof :read-cond :allow} r))
+                         (catch Exception ex
+                           (with-meta {::unreadable (unreadable-detail source ex)}
+                             {::cause ex})))]
+           (cond (identical? form eof) forms
+                 (unreadable? form) form
+                 :else (recur (conj forms form)
+                              (if ns the-ns (ns-after-first forms form the-ns load-ns?))))))))))
+
+(defn read-forms
+  "Read every top-level form from `source` (a path, File, URL, or Reader). Throws
+   if any form cannot be read (never silently truncates)."
+  ([source] (read-forms source nil))
+  ([source opts]
+   (let [r (try-read-forms source opts)]
+     (if (unreadable? r)
+       (throw (or (::cause (meta r))
+                  (ex-info (::unreadable r) {::unreadable (::unreadable r)})))
+       r))))
+
+;; ── Unified arity & variadic policy ─────────────────────────────────────────────────────
+
+(defn- fail! [& msg]
+  (throw (ex-info (str "Writ: " (apply str msg)) {:writ/error true})))
+
+(defn variadic?
+  "True when parameter vector `params` carries a `&` rest parameter."
+  [params]
+  (boolean (and (vector? params) (some #{'&} params))))
+
+(defn parse-params
+  "Validate and classify parameter vector `params` under writ's variadic policy:
+   - Fixed: `[a b]` -> `{:fixed [a b] :rest nil :rest? false :min 2 :max 2}`
+   - Variadic: `[a & more]` -> `&` must appear once and be followed by exactly one
+     rest parameter (not `&`; a symbol when `:simple-rest?` is true) ->
+     `{:fixed [a] :rest more :rest? true :min 1 :max nil}`
+   Throws `:writ/error` on malformed `&` unless `:strict?` is false (returns nil)."
+  ([params] (parse-params params nil))
+  ([params {:keys [strict? simple-rest? name] :or {strict? true}}]
+   (when (vector? params)
+     (let [[fixed [amp rest-p & extra]] (split-with #(not= '& %) params)
+           bad? (and amp (or (nil? rest-p)
+                             (= '& rest-p)
+                             (seq extra)
+                             (and simple-rest? (not (symbol? rest-p)))))]
+       (cond
+         (and bad? strict?)
+         (fail! (when name (str "`" name "`: "))
+                "a rest parameter must be followed by exactly one rest name")
+         bad? nil
+         amp {:fixed (vec fixed) :rest rest-p :rest? true :min (count fixed) :max nil}
+         :else {:fixed (vec fixed) :rest nil :rest? false
+                :min (count fixed) :max (count fixed)})))))
+
+(defn param-arity
+  "{:min :max} for parameter vector `params` (nil :max means variadic)."
+  [params]
+  (when-let [p (parse-params params {:strict? false})]
+    (select-keys p [:min :max])))
+
+(defn defn-form?
+  "True when `f` is a top-level `(defn name ...)` or `(defn- name ...)` form."
+  [f]
+  (and (seq? f)
+       (contains? '#{defn defn- clojure.core/defn clojure.core/defn-} (first f))
+       (symbol? (second f))))
+
+(defn defn-arities
+  "Parse a `defn`/`defn-` form under writ's unified arity & variadic policy:
+   - Single-arity (fixed or well-formed variadic): one arity map
+   - Multi-arity: fixed arities only, validated via `writ.arity/arities-of`
+     (a variadic arity inside a multi-arity defn is refused).
+   Returns a vector of `{:params :body :fixed :rest :rest? :min :max}`, or nil
+   when `f` is not a defn form. Throws `:writ/error` on policy violation."
+  [f]
+  (when (defn-form? f)
+    (let [[h nm & tail] f
+          tail (if (string? (first tail)) (rest tail) tail)
+          tail (if (map? (first tail)) (rest tail) tail)]
+      (cond
+        (vector? (first tail))
+        (let [ps (first tail)]
+          [(assoc (parse-params ps {:name nm}) :params ps :body (rest tail))])
+
+        (seq? (first tail))
+        (let [norm (if (namespace h) (cons (symbol (name h)) (rest f)) f)]
+          (mapv (fn [[ps body]]
+                  (assoc (parse-params ps {:name nm}) :params ps :body body))
+                (arity/arities-of norm)))
+
+        :else
+        (fail! "`" nm "` requires a parameter vector or arities")))))
+
+(defn valid-defn?
+  "True when `f` is a `defn`/`defn-` conforming to writ's arity and variadic policy."
+  [f]
+  (boolean (and (defn-form? f)
+                (try (boolean (defn-arities f))
+                     (catch clojure.lang.ExceptionInfo _ false)))))
+
+(defn expand-forms
+  "Apply writ's #59 reading (`writ.record`, `writ.multi`, `writ.arity`) to top-level
+   `forms`: defrecords become their constructors, closed multimethods become one defn,
+   and multi-arity defns split into per-arity defns."
+  ([forms] (arity/split-forms (multi/expand-forms (record/expand-forms forms))))
+  ([forms ns] (arity/split-forms (multi/expand-forms (record/expand-forms forms)) ns)))
+
+;; ── Registered sources (defmodel) ───────────────────────────────────────────────────────
+
+(defonce ^{:doc "\"ns/name\" -> {:form (fn name ...) :ns ns-sym}: explicitly registered sources."}
+  registry (atom {}))
+
+(defn register!
+  "Record the source of `ns-sym/fname`: `fn-form` read in `ns-sym`."
+  [ns-sym fname fn-form]
+  (swap! registry assoc (str ns-sym "/" fname) {:form fn-form :ns ns-sym}))
+
+(defn registered
+  "Snapshot of all explicitly registered sources (\"ns/name\" -> {:form :ns})."
+  []
+  @registry)
+
+(defn registered-source
+  "The explicitly registered source {:form :ns} for var `v`, or nil."
+  [v]
+  (get @registry (str (ns-name (:ns (meta v))) "/" (:name (meta v)))))
+
+;; ── Indexed namespace sources & cache ───────────────────────────────────────────────────
+
+(defonce ^{:doc "ns-sym -> {name form, ::methods ..., ::records ...} or {::unreadable detail}."}
+  ns-cache (atom {}))
+
+(defn- record-entries [f]
+  (when-let [{rname :name fields :fields} (try (record/record-parts f) (catch Exception _ nil))]
+    (let [[ctor from-map] (record/constructor-names rname)]
+      {ctor {:record rname :fields fields :kind :ctor}
+       from-map {:record rname :fields fields :kind :map}})))
+
+(defn- head-in? [f hs]
+  (and (seq? f) (contains? hs (first f)) (symbol? (second f))))
+
+(defn index-forms
+  "Index top-level forms `fs` for source lookup:
+   - closed multimethods expanded via `writ.multi/expand-forms` (falling back to `fs`
+     when a namespace contains a multimethod writ does not expand)
+   - defns validated under writ's unified arity & variadic policy (`valid-defn?`)
+   - defs kept as-is
+   - `::methods`: `{name #{dispatch-value}}` of the namespace's defmethods
+   - `::records`: `{ctor-name {:record R :fields [...] :kind :ctor|:map}}` of its defrecords."
+  [fs]
+  (let [expanded (try (multi/expand-forms fs) (catch Exception _ fs))
+        methods (reduce (fn [acc f]
+                          (if (head-in? f '#{defmethod})
+                            (update acc (second f) (fnil conj #{}) (nth f 2))
+                            acc))
+                        {} fs)
+        records (reduce (fn [acc f]
+                          (if (head-in? f '#{defrecord})
+                            (merge acc (record-entries f))
+                            acc))
+                        {} expanded)]
+    (-> (reduce (fn [acc f]
+                  (cond
+                    (valid-defn? f) (assoc acc (second f) f)
+                    (head-in? f '#{def}) (assoc acc (second f) f)
+                    :else acc))
+                {} expanded)
+        (assoc ::methods methods ::records records))))
+
+(defn read-file-defns
+  "Read and index `source` in namespace `ns-sym`, returning the indexed map or
+   `{::unreadable detail}` if the file does not read in full."
+  [ns-sym source]
+  (let [fs (try-read-forms source {:ns ns-sym})]
+    (if (unreadable? fs) fs (index-forms fs))))
+
+(defn read-ns-defns
+  "Cached indexed defns/defs/records/methods of namespace `ns-sym`'s source file,
+   or `{::unreadable detail}` when the file does not read in full."
+  [ns-sym]
+  (or (get @ns-cache ns-sym)
+      (let [defns (if-let [url (source-url ns-sym)]
+                    (read-file-defns ns-sym url)
+                    {})]
+        (swap! ns-cache assoc ns-sym defns)
+        defns)))
+
+(defn closed-multimethod?
+  "True unless `v` holds a MultiFn whose runtime dispatch values differ from those
+   defined in its source (`defns`'s `::methods`)."
+  [v defns]
+  (or (not (instance? clojure.lang.MultiFn @v))
+      (= (set (keys (methods @v))) (get-in defns [::methods (:name (meta v))]))))
+
+(defn- lookup-defn [v defns nsym file]
+  (if (unreadable? defns)
+    defns
+    (let [nm (:name (meta v))
+          form (get defns nm)]
+      (cond
+        (and (defn-form? form) (closed-multimethod? v defns))
+        {:form form :ns nsym :file file}
+
+        (get-in defns [::records nm])
+        {:record (get-in defns [::records nm]) :ns nsym :file file}
+
+        :else nil))))
+
+(defn var-defn
+  "Look up var `v`'s source definition from its file via the unified reader:
+   - returns nil when `v` has no source file (e.g. defined at the REPL) or is not found
+   - returns `{::unreadable detail}` when the file does not read in full
+   - returns `{:form defn-form :ns ns-sym :file file}` for a defn or closed multimethod
+   - returns `{:record {:record R :fields [...] :kind :ctor|:map} :ns ns-sym :file file}`
+     for a defrecord constructor."
+  [v]
+  (let [file-meta (:file (meta v))]
+    (when-not (= "NO_SOURCE_PATH" file-meta)
+      (let [nsym (ns-name (:ns (meta v)))
+            url (source-url nsym)]
+        (when-let [f (or (var-file v) url)]
+          (let [defns (if (and url (= (str url) (str f)))
+                        (read-ns-defns nsym)
+                        (read-file-defns nsym f))]
+            (lookup-defn v defns nsym (or file-meta (str f)))))))))
+
+(defn forget-sources!
+  "Drop cached namespace source indexes (the next read reads files afresh)."
+  []
+  (reset! ns-cache {}))
+
+(defn read-namespaces
+  "The namespaces whose source files were read since the last `forget-sources!`, sorted."
+  []
+  (vec (sort (keys @ns-cache))))

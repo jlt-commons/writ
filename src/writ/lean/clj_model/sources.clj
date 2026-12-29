@@ -1,85 +1,39 @@
 (ns writ.lean.clj-model.sources
-  "The source a law's callees are modelled from: a namespace's top-level defns read from its
-   file (`find-source`), a def of constant data (`find-constant`), and a component's fns
-   guarded by their :requires (`requires-override`). Moved from writ.lean.clj-model.laws; a
-   refusal carries that namespace's ::reason, as before."
-  (:require [clojure.java.io :as io]
-            [clojure.string :as str]
-            [writ.lean.clj-model :as m]
+  "The source a law's callees are modelled from: a namespace's top-level defns, closed
+   multimethods, and defrecord constructors read through `writ.source` (`find-source`), a def
+   of constant data (`find-constant`), and a component's fns guarded by their :requires
+   (`requires-override`). Moved from writ.lean.clj-model.laws; a refusal carries that
+   namespace's ::reason, as before."
+  (:require [writ.lean.clj-model :as m]
             [writ.lean.clj-model.translate :as tr]
-            [writ.multi :as multi]
-            [writ.record :as record]))
+            [writ.source :as source]))
 
 (defn- unsupported! [kind msg]
   (throw (ex-info msg {:writ.lean.clj-model.laws/reason kind})))
 
-(def ^:private ns-forms
-  "ns-sym → {name defn-form}: the top-level defns of a namespace's source file."
-  (atom {}))
+;; Alias to writ.source's namespace cache so callers and tests inspecting it share one cache.
+(def ^:private ns-forms source/ns-cache)
 
-(defn- source-file [ns-sym]
-  (let [base (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))]
-    (some io/resource [(str base ".clj") (str base ".cljc")])))
-
-(defn- record-defns
-  "The constructors of `(defrecord R [field …])` in namespace ns-sym, as defns over the model's
-   record (translate/record-head, `CljM.mapToRec`): `map->R` as Jolt's, a record of R's class
-   with its fields from the map (nil where absent) then the map's other entries in its order;
-   `->R` that on the map of its arguments. Nil when R is no loaded record of fields only."
-  [ns-sym f]
-  (when-let [{rname :name fields :fields} (try (record/record-parts f) (catch Exception _ nil))]
-    (let [[ctor from-map] (record/constructor-names rname)
-          c (ns-resolve (the-ns ns-sym) ctor)
-          tag (when (var? c) (try (m/record-tag (apply @c (repeat (count fields) nil))) (catch Exception _ nil)))
-          ks (mapv keyword fields)]
-      (when tag
-        {ctor (list 'defn ctor fields (list tr/record-head tag ks (apply array-map (interleave ks fields))))
-         from-map (list 'defn from-map '[m] (list tr/record-head tag ks 'm))}))))
-
-(defn- source-defns
-  "{name form} of the top-level forms `fs` of namespace ns-sym: its defns and defs, a closed
-   multimethod as the one defn writ reads it as (writ.multi/expand-forms; a namespace it does
-   not expand keeps its multimethods unread), a defrecord as its constructors (`record-defns`);
-   ::methods {name #{dispatch value}} of its defmethods."
-  [ns-sym fs]
-  (let [expanded (try (multi/expand-forms fs) (catch Exception _ fs))
-        head? (fn [f hs] (and (seq? f) (hs (first f)) (symbol? (second f))))]
-    (-> (reduce (fn [acc f]
-                  (cond (head? f '#{defn defn- def}) (assoc acc (second f) f)
-                        (head? f '#{defrecord}) (merge acc (record-defns ns-sym f))
-                        :else acc))
-                {} expanded)
-        (assoc ::methods (reduce (fn [acc f] (if (head? f '#{defmethod}) (update acc (second f) (fnil conj #{}) (nth f 2)) acc))
-                                 {} fs)))))
-
-(defn- read-ns-defns
-  "{name form} of the defns and defs of namespace ns-sym's source file (`source-defns`), or
-   {::unreadable detail} when the file does not read in full: a form the reader refuses leaves
-   the rest unread, and a fn read before it could be redefined after, so none of the file is
-   taken."
-  [ns-sym]
-  (or (get @ns-forms ns-sym)
-      (let [defns (if-let [url (source-file ns-sym)]
-                    (binding [*ns* (the-ns ns-sym) *read-eval* false]
-                      (with-open [r (java.io.PushbackReader. (io/reader url))]
-                        (let [eof (Object.)]
-                          (loop [acc []]
-                            (let [f (try (read {:eof eof :read-cond :allow} r)
-                                         (catch Exception ex
-                                           (let [line (:clojure.error/line (ex-data ex))]
-                                             {::unreadable (str "could not read " url
-                                                                (when line (str " at line " line))
-                                                                ": " (ex-message ex))})))]
-                              (cond (identical? f eof) (source-defns ns-sym acc)
-                                    (and (map? f) (::unreadable f)) f
-                                    :else (recur (conj acc f))))))))
-                    {})]
-        (swap! ns-forms assoc ns-sym defns)
-        defns)))
+(defn record-defn
+  "The constructor defn of defrecord entry `{:record rname :fields fields :kind :ctor|:map}`
+   in namespace `ns-sym`, over the model's record (translate/record-head, `CljM.mapToRec`):
+   `map->R` as Jolt's, a record of R's class with its fields from the map (nil where absent)
+   then the map's other entries in its order; `->R` that on the map of its arguments. Nil when
+   R is not a loaded record."
+  [ns-sym nm {:keys [record fields kind]}]
+  (let [c (ns-resolve (the-ns ns-sym) (symbol (str "->" record)))
+        tag (when (var? c)
+              (try (m/record-tag (apply @c (repeat (count fields) nil)))
+                   (catch Exception _ nil)))
+        ks (mapv keyword fields)]
+    (when tag
+      (if (= :ctor kind)
+        (list 'defn nm fields (list tr/record-head tag ks (apply array-map (interleave ks fields))))
+        (list 'defn nm '[m] (list tr/record-head tag ks 'm))))))
 
 (def ^:private writ-own
   "writ's own namespaces, whose fns (`same`, `unique-by?`, …) are not modelled."
-  #"writ\.(spec|spec\.[a-z.-]+|prove.*|lean\..*|kernel\..*|solve.*|norm|law|types|check.*|book|bundle.*|core|ann|data|kind|quant|proposition|measure|match)")
+  #"writ\.(spec|spec\.[a-z.-]+|prove.*|lean\..*|kernel\..*|solve.*|norm|law|types|check.*|book|bundle.*|core|ann|data|kind|quant|proposition|measure|match|source)")
 
 (def ^:private writ-modelled
   "writ's own fns a law's body reaches as writ writes them, each modelled by its definition:
@@ -91,25 +45,26 @@
     {'writ.spec/closed? closed 'writ.spec.prop/closed? closed}))
 
 (defn find-source
-  "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, read from its namespace's file,
-   or nil. writ's own namespaces are not modelled, but for the fns of `writ-modelled`. Throws
-   (:error) when the file does not read in full."
+  "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, closed multimethod, or
+   defrecord constructor, read from its namespace's file via `writ.source`, or nil. writ's own
+   namespaces are not modelled, but for the fns of `writ-modelled`. Throws (:error) when the
+   file does not read in full."
   [v]
   (let [nsym (ns-name (:ns (meta v)))
-        q (symbol (str nsym) (str (:name (meta v))))]
+        nm (:name (meta v))
+        q (symbol (str nsym) (str nm))]
     (if-let [f (writ-modelled q)]
       {:form f :ns 'clojure.core}
       (when-not (re-matches writ-own (str nsym))
-      (let [defns (read-ns-defns nsym)]
-        (when-let [why (::unreadable defns)]
-          (unsupported! :error why))
-        (when-let [f (get defns (:name (meta v)))]
-          (when (and (#{'defn 'defn-} (first f))
-                     ;; a multimethod is its source's methods only while they are all it has:
-                     ;; a method added from elsewhere is not in the defn writ.multi read
-                     (or (not (instance? clojure.lang.MultiFn @v))
-                         (= (set (keys (methods @v))) (get-in defns [::methods (:name (meta v))]))))
-            {:form (tr/defn->fn f) :ns nsym})))))))
+        (let [defns (source/read-ns-defns nsym)]
+          (when (source/unreadable? defns)
+            (unsupported! :error (::source/unreadable defns)))
+          (if-let [f (get defns nm)]
+            (when (and (source/defn-form? f) (source/closed-multimethod? v defns))
+              {:form (tr/defn->fn f) :ns nsym})
+            (when-let [rec (get-in defns [::source/records nm])]
+              (when-let [f (record-defn nsym nm rec)]
+                {:form (tr/defn->fn f) :ns nsym}))))))))
 
 (defn- data-form?
   "Is form f data that evaluates to itself: a literal, or a vector, map or set of them?"
@@ -134,8 +89,8 @@
     (if (:writ.lean.clj-model.literal/shared (meta v))
       {:value @v :shared true}
       (when-not (re-matches writ-own (str nsym))
-        (let [defns (read-ns-defns nsym)
-              f (get defns (:name (meta v)))]
+        (let [defns (source/read-ns-defns nsym)
+              f (when-not (source/unreadable? defns) (get defns (:name (meta v))))]
           (when (and (seq? f) (= 'def (first f)) (<= 3 (count f) 4))
             (let [init (last f)]
               (cond (data-form? init) (when (= init @v) {:value @v})
@@ -153,7 +108,7 @@
    does."
   [src requires]
   (let [[_ params] requires]
-    (when-not (and (vector? params) (not-any? #{'&} params))
+    (when-not (and (vector? params) (not (source/variadic? params)))
       (unsupported! :unsupported-form (str "a :requires that is not (fn [params] test): " (pr-str requires))))
     (let [xs (mapv #(symbol (str "arg__" %)) (range (count params)))]
       (assoc src :form (list 'fn xs (list 'if (list* requires xs)
@@ -174,9 +129,9 @@
 (defn forget-sources!
   "Drop the cached source files (a check reads them afresh)."
   []
-  (reset! ns-forms {}))
+  (source/forget-sources!))
 
 (defn read-namespaces
   "The namespaces whose source files were read since the last forget-sources!, sorted."
   []
-  (vec (sort (keys @ns-forms))))
+  (source/read-namespaces))

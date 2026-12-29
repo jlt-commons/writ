@@ -135,6 +135,7 @@
             [writ.lean.clj-model.split :as split]
             [writ.lean.clj-model.state :as st]
             [writ.lean.clj-model.translate :as tr]
+            [writ.arity :as arity]
             [writ.kind :as kind]
             [writ.lower :as lower]
             [writ.spec.prop :refer [head?]]))
@@ -812,10 +813,9 @@
   (cond
     (and (seq? f) (= 'quote (first f))) f
     (seq? f) (let [[h & args] f
-                   [_ base n] (when (and (symbol? h) (namespace h)) (re-matches #"(.+)%(\d+)" (name h)))
-                   v? #(var? (try (resolve %) (catch Exception _ nil)))
-                   b (when base (symbol (namespace h) base))]
-               (if (and b (= (count args) (parse-long n)) (not (v? h)) (v? b))
+                   [b n] (when (and (symbol? h) (namespace h)) (arity/split-name h))
+                   v? #(var? (try (resolve %) (catch Exception _ nil)))]
+               (if (and b (= (count args) n) (not (v? h)) (v? b))
                  (apply list b (map arity-calls args))
                  (apply list (map arity-calls f))))
     (vector? f) (mapv arity-calls f)

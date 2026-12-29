@@ -1,0 +1,158 @@
+(ns writ.source-test
+  "Tests for writ.source: the unified source reader, variadic policy, #59 indexing,
+   and explicit source registry shared by book, static, kernel sources, boundary,
+   and callees (writ-x9d.7)."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [writ.book :as book]
+            [writ.lean.clj-model.boundary :as boundary]
+            [writ.lean.clj-model.callees :as callees]
+            [writ.lean.clj-model.sources :as model-sources]
+            [writ.source :as source]
+            [writ.spec-demo.kernel-arities]
+            [writ.spec-demo.kernel-multi]
+            [writ.spec-demo.kernel-unreadable]
+            [writ.spec-demo.points]))
+
+(defn sample-fn [x y] (+ x y))
+
+(deftest read-forms-and-unreadable
+  (testing "reads all forms and switches namespace after an initial ns form"
+    (let [fs (source/read-forms (java.io.StringReader.
+                                 "(ns writ.source-test)\n(def k ::local)\n(defn f [x] x)"))]
+      (is (= 3 (count fs)))
+      (is (= :writ.source-test/local (nth (second fs) 2)))))
+  (testing "reads reader conditionals (:read-cond :allow)"
+    (let [fs (source/read-forms (java.io.StringReader.
+                                 "(defn g [x] #?(:clj (+ x 1) :cljs (+ x 2)))"))]
+      (is (= '[(defn g [x] (+ x 1))] fs))))
+  (testing "try-read-forms returns ::unreadable instead of silently truncating"
+    (let [url (source/source-url 'writ.spec-demo.kernel-unreadable)
+          res (source/try-read-forms url {:ns 'writ.spec-demo.kernel-unreadable})]
+      (is (source/unreadable? res))
+      (is (str/includes? (::source/unreadable res) "kernel_unreadable.clj"))
+      (is (str/includes? (::source/unreadable res) "line 8"))))
+  (testing "read-forms throws on unreadable input"
+    (is (thrown? Exception
+                 (source/read-forms (java.io.StringReader. "(defn a [x] x)\n(def bad #=(+ 1 2))\n(defn b [x] x)")))))
+  (testing "book/read-forms is writ.source/read-forms"
+    (is (identical? book/read-forms source/read-forms))))
+
+(deftest unified-variadic-policy
+  (testing "fixed and well-formed single-arity variadic params"
+    (is (= {:fixed '[x y] :rest nil :rest? false :min 2 :max 2}
+           (source/parse-params '[x y])))
+    (is (= {:fixed '[x] :rest 'more :rest? true :min 1 :max nil}
+           (source/parse-params '[x & more])))
+    (is (= {:fixed '[k] :rest '{:as opts} :rest? true :min 1 :max nil}
+           (source/parse-params '[k & {:as opts}])))
+    (is (= {:min 1 :max nil} (source/param-arity '[x & more])))
+    (is (false? (source/variadic? '[x y])))
+    (is (true? (source/variadic? '[x & more]))))
+  (testing "malformed rest parameters are refused"
+    (doseq [bad '[[x &] [& a b] [& &]]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"rest parameter"
+                            (source/parse-params bad))
+          (pr-str bad))
+      (is (nil? (source/parse-params bad {:strict? false})) (pr-str bad)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"rest parameter"
+                          (source/parse-params '[k & {:as opts}] {:simple-rest? true}))))
+  (testing "defn-arities accepts single-arity fixed/variadic and multi-arity fixed, refuses multi-arity variadic"
+    (is (= 1 (count (source/defn-arities '(defn f [x y] (+ x y))))))
+    (is (= 1 (count (source/defn-arities '(defn f [x & more] (count more))))))
+    (is (= [1 3] (mapv :min (source/defn-arities '(defn clamp ([x] (clamp x 0 10)) ([x lo hi] x))))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"variadic arity"
+                          (source/defn-arities '(defn bad ([x] x) ([x & ys] ys)))))
+    (is (false? (source/valid-defn? '(defn bad ([x] x) ([x & ys] ys)))))
+    (is (false? (source/valid-defn? '(defn bad [x &] x))))
+    (is (true? (source/valid-defn? '(defn ok [x & ys] ys))))))
+
+(deftest indexing-and-59-reading
+  (testing "index-forms handles closed multimethods, defrecords, multi-arity fixed defns, and drops invalid variadic multi-arity defns"
+    (let [fs '[(ns demo)
+               (defrecord Point [x y])
+               (defrecord WithMethods [x] Object (toString [_] "x"))
+               (defmulti kind first)
+               (defmethod kind :a [_] 1)
+               (defmethod kind :default [_] 0)
+               (defn ok-single [x & more] (count more))
+               (defn ok-multi ([x] (ok-multi x 0)) ([x y] (+ x y)))
+               (defn bad-multi ([x] x) ([x & ys] ys))
+               (def c 42)]
+          idx (source/index-forms fs)]
+      (is (contains? idx 'kind))
+      (is (= #{:a :default} (get-in idx [::source/methods 'kind])))
+      (is (= {:record 'Point :fields '[x y] :kind :ctor} (get-in idx [::source/records '->Point])))
+      (is (= {:record 'Point :fields '[x y] :kind :map} (get-in idx [::source/records 'map->Point])))
+      (is (nil? (get-in idx [::source/records '->WithMethods])))
+      (is (contains? idx 'ok-single))
+      (is (contains? idx 'ok-multi))
+      (is (not (contains? idx 'bad-multi)))
+      (is (= '(def c 42) (get idx 'c)))))
+  (testing "expand-forms applies #59 reading (records, multimethods, arities)"
+    (let [fs (source/expand-forms '[(defrecord Pt [x])
+                                    (defmulti tag first)
+                                    (defmethod tag :a [_] 1)
+                                    (defn f ([x] (f x 0)) ([x y] (+ x y)))])]
+      (is (some #(= '->Pt (second %)) fs))
+      (is (some #(= 'map->Pt (second %)) fs))
+      (is (some #(= 'tag (second %)) fs))
+      (is (some #(= 'f%1 (second %)) fs))
+      (is (some #(= 'f%2 (second %)) fs)))))
+
+(deftest shared-registry-and-cache
+  (testing "callees/model-source-registry shares writ.source/registry"
+    (is (identical? callees/model-source-registry source/registry))
+    (let [k "writ.source-test/fake-registered"]
+      (try
+        (source/register! 'writ.source-test 'fake-registered '(fn fake-registered [x] x))
+        (is (= {:form '(fn fake-registered [x] x) :ns 'writ.source-test}
+               (get @callees/model-source-registry k)))
+        (finally
+          (swap! source/registry dissoc k)))))
+  (testing "forget-sources! and read-namespaces share writ.source/ns-cache"
+    (source/forget-sources!)
+    (is (= [] (source/read-namespaces)))
+    (source/read-ns-defns 'writ.spec-demo.kernel-arities)
+    (is (= ['writ.spec-demo.kernel-arities] (model-sources/read-namespaces)))
+    (model-sources/forget-sources!)
+    (is (= [] (source/read-namespaces)))))
+
+(deftest boundary-model-source-uses-writ-source
+  (testing "resolves plain defns, closed multimethods, and defrecord constructors"
+    (let [s (boundary/model-source 'sample-fn 'writ.source-test)]
+      (is (= :source (:from s)))
+      (is (= 'writ.source-test (:ns s)))
+      (is (= '(fn sample-fn [x y] (+ x y)) (:form s))))
+    (let [m (boundary/model-source 'kind 'writ.spec-demo.kernel-multi)]
+      (is (= :source (:from m)))
+      (is (= 'fn (first (:form m))))
+      (is (= 'kind (second (:form m)))))
+    (let [r (boundary/model-source '->Point 'writ.spec-demo.points)
+          rm (boundary/model-source 'map->Point 'writ.spec-demo.points)]
+      (is (= :source (:from r)))
+      (is (= '->Point (second (:form r))))
+      (is (= :source (:from rm)))
+      (is (= 'map->Point (second (:form rm))))))
+  (testing "refuses REPL-defined vars and never truncates unreadable files"
+    (binding [*ns* (the-ns 'writ.source-test)]
+      (eval '(defn repl-only-fn [x] x)))
+    (is (= :no-source
+           (:reason (try (boundary/model-source 'repl-only-fn 'writ.source-test) nil
+                         (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))
+    (let [ex (try (boundary/model-source 'before 'writ.spec-demo.kernel-unreadable) nil
+                  (catch clojure.lang.ExceptionInfo e e))]
+      (is (some? ex))
+      (is (str/includes? (ex-message ex) "kernel_unreadable.clj"))
+      (is (str/includes? (ex-message ex) "line 8"))))
+  (testing "reads a file loaded from disk outside the classpath"
+    (let [p (io/file (System/getProperty "java.io.tmpdir") (str "writ-source-disk-" (System/nanoTime) ".clj"))]
+      (spit p "(ns writ.source-test)\n(defn disk-only-fn [x] (* x 2))\n")
+      (try
+        (load-file (.getPath p))
+        (let [s (boundary/model-source 'disk-only-fn 'writ.source-test)]
+          (is (= :source (:from s)))
+          (is (= '(fn disk-only-fn [x] (* x 2)) (:form s))))
+        (finally
+          (io/delete-file p true))))))

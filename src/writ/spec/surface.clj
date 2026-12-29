@@ -1,15 +1,15 @@
 (ns writ.spec.surface
   "The spec surface's state and the checks its macros run: the registry
   of specs and proofs, signatures, and the shape of a `graph`."
-  (:require [clojure.java.io :as io]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [writ.arity :as arity]
             [clojure.walk :as walk]
             [writ.book :as book]
             [writ.kind :as kind]
             [writ.lower :as l]
             [writ.prove.term :as pterm]
-            [writ.rng :as rng]))
+            [writ.rng :as rng]
+            [writ.source :as source]))
 
 (defn fail! [& msg]
   (throw (ex-info (str "Writ: " (apply str msg)) {:writ/error true})))
@@ -962,9 +962,8 @@
   pterm/same)
 
 (defn source-url [target]
-  (let [base (-> (name target) (str/replace "-" "_") (str/replace "." "/"))]
-    (or (io/resource (str base ".clj")) (io/resource (str base ".cljc"))
-        (fail! "cannot find the source of `" target "` on the classpath"))))
+  (or (source/source-url target)
+      (fail! "cannot find the source of `" target "` on the classpath")))
 
 (defn defn-parts
   "[name docstring? attrs? params body] positions for a defn form."
