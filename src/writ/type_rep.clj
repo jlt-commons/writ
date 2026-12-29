@@ -239,6 +239,13 @@
   "Value-codec descriptor tag for each non-nil sequence representation of `(List T)` / `(Vec T)`."
   {:vector :vec :list :plist :seq :lseq})
 
+(defn- coll-conformer
+  "Conformer builder for a unary collection whose container satisfies `container?`."
+  [container?]
+  (fn [c as]
+    (let [a? (delay (c (first as)))]
+      (fn [v] (and (container? v) (every? @a? v))))))
+
 (defn- tuple-conformer [c as]
   (let [cs (delay (mapv c as))]
     (fn [v] (and (vector? v) (= (count as) (count v))
@@ -279,9 +286,7 @@
   {'List  {:reps [:vector :list :seq :nil]
            :rep-weights [[:list 3] [:vector 3] [:seq 2] [:nil 1]]
            :collection? true
-           :conformer (fn [c as]
-                        (let [a? (delay (c (first as)))]
-                          (fn [v] (and (or (nil? v) (sequential? v)) (every? @a? v)))))
+           :conformer (coll-conformer #(or (nil? %) (sequential? %)))
            :shape-form (fn [st x t v]
                          (every-test (list 'or (list 'nil? v) (list 'sequential? v)) x (st (second t) x) v))
            :conform-form (fn [rec t x] (conform-every rec (second t) x))
@@ -289,18 +294,14 @@
            :case-kind :list-reps}
    'Vec   {:reps [:vector]
            :collection? true
-           :conformer (fn [c as]
-                        (let [a? (delay (c (first as)))]
-                          (fn [v] (and (vector? v) (every? @a? v)))))
+           :conformer (coll-conformer vector?)
            :shape-form (fn [st x t v] (every-test (list 'vector? v) x (st (second t) x) v))
            :conform-form (fn [rec t x] (conform-every rec (second t) x))
            :value-desc (fn [rec _ _ t] [:vec (rec (second t))])
            :case-kind :list-reps}
    'Set   {:reps [:set]
            :collection? true
-           :conformer (fn [c as]
-                        (let [a? (delay (c (first as)))]
-                          (fn [v] (and (set? v) (every? @a? v)))))
+           :conformer (coll-conformer set?)
            :shape-form (fn [st x t v] (every-test (list 'set? v) x (st (second t) x) v))
            :conform-form (fn [rec t x] (conform-every rec (second t) x))
            :value-desc (fn [rec keyed _ t] [:set (keyed (rec (second t)) t)])

@@ -330,7 +330,7 @@
   {:path "src/writ/trace.clj"
    :sha256 "8882732543a8dbd22d423c9a8c95f852023271057014c28c813bfcd4c04a3b63"}
   {:path "src/writ/type_rep.clj"
-   :sha256 "fc9b3f7d5656dfa6be7fa4d5fcaea280d92a9cfbe83e325b5fcf9c4ee00257ae"}
+   :sha256 "72e2203c1e047f42c4bae73c3b277d284d1c14dccedc3364edd1de3a58b47daa"}
   {:path "src/writ/types.clj"
    :sha256 "c54f586631b1696f185d2affd3f9d9ae93823944bc37a978314a1591a8b39733"}
   {:path "src/writ/uses.clj"
