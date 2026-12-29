@@ -4360,29 +4360,135 @@
       [(if (seq post-r) (insert-all post post-r) post)
        (if (seq pre-r) (insert-all (or pre dt/empty-trie) pre-r) pre)])))
 
+(defn- key-slot-match? [a b]
+  (or (identical? a b)
+      (and (string? a) (string? b) (= a b))))
+
 (defn- identical-key?
-  "True when two vectors of cache-key pointers have identical elements at every slot."
+  "True when two vectors of cache-key pointers have matching elements at every slot."
   [a b]
   (and (= (count a) (count b))
        (loop [i 0]
          (if (>= i (count a))
            true
-           (if (identical? (nth a i) (nth b i)) (recur (inc i)) false)))))
+           (if (key-slot-match? (nth a i) (nth b i)) (recur (inc i)) false)))))
+
+(defn- collect-expr-consts
+  "All constant Names referenced by the expressions in `exprs`."
+  [exprs]
+  (let [seen (java.util.IdentityHashMap.)]
+    (loop [stack (vec exprs)
+           out (transient #{})]
+      (if (empty? stack)
+        (persistent! out)
+        (let [x (peek stack)
+              stack (pop stack)]
+          (if (or (nil? x) (.containsKey seen x))
+            (recur stack out)
+            (do
+              (.put seen x true)
+              (case (e/tag x)
+                :const (recur stack (conj! out (e/const-name x)))
+                :app (recur (-> stack (conj (e/app-fn x)) (conj (e/app-arg x))) out)
+                :lam (recur (-> stack (conj (e/lam-type x)) (conj (e/lam-body x))) out)
+                :forall (recur (-> stack (conj (e/forall-type x)) (conj (e/forall-body x))) out)
+                :let (recur (-> stack (conj (e/let-type x)) (conj (e/let-value x)) (conj (e/let-body x))) out)
+                :mdata (recur (conj stack (e/mdata-expr x)) out)
+                :proj (recur (conj stack (e/proj-struct x)) (conj! out (e/proj-type-name x)))
+                (recur stack out)))))))))
+
+(defn- probed-eqn-names
+  "Equation theorem names that `eqns/get-eqns-for?` reads for `cname`, including the
+   terminating missing `eq_{k+1}` sentinel when `already-generated?` scans `:constants`."
+  [env cname]
+  (if-let [eqs (eqns/eqns-for env cname)]
+    eqs
+    (loop [i 1 acc []]
+      (let [eq (name/mk-str cname (str "eq_" i))
+            ci (env/lookup env eq)]
+        (if (and ci (env/thm? ci))
+          (recur (inc i) (conj acc eq))
+          (conj acc eq))))))
+
+(defn- simp-decl-deps
+  "Snapshot `[cname ci-or-nil]` pairs for every declaration whose presence, type, or value
+   determines the cached simp index built from `member-names`, `extra-names`, and `rules`.
+   Recording `nil` for missing declarations guarantees adding one later invalidates the entry."
+  [env member-names extra-names rules]
+  (let [consts (:constants env)
+        to-name (fn [n] (if (instance? writ.kernel.name.Name n) n (name/from-string (str n))))
+        seed-names (into #{eq-name iff-name false-name true-name and-name
+                           (name/from-string "Nat.add") (name/from-string "HAdd.hAdd")}
+                         (map to-name)
+                         (concat member-names extra-names))
+        eqn-names (mapcat (fn [cname]
+                            (let [ci (get consts cname)]
+                              (when (and ci (env/def? ci))
+                                (probed-eqn-names env cname))))
+                          seed-names)
+        base-names (into seed-names eqn-names)
+        initial-exprs (into (mapv :lhs-pattern rules)
+                            (keep (fn [cname] (:type (get consts cname))))
+                            base-names)
+        all-names (loop [pending (collect-expr-consts initial-exprs)
+                         visited base-names]
+                    (let [fresh (remove visited pending)]
+                      (if (empty? fresh)
+                        visited
+                        (let [visited' (into visited fresh)
+                              abbrev-exprs (for [cname fresh
+                                                 :let [ci (get consts cname)]
+                                                 :when (and ci (= :abbrev (env/get-reducibility-hints ci)))
+                                                 e [(:type ci) (:value ci)]
+                                                 :when e]
+                                             e)]
+                          (recur (if (seq abbrev-exprs) (collect-expr-consts abbrev-exprs) #{})
+                                 visited')))))]
+    (mapv (fn [cname] [cname (get consts cname)]) all-names)))
+
+(defn- deps-match?
+  "True when every `[cname ci]` dependency still maps to the identical ConstantInfo in `env`."
+  [env deps]
+  (let [consts (:constants env)
+        n (count deps)]
+    (loop [i 0]
+      (if (>= i n)
+        true
+        (let [pair (nth deps i)]
+          (if (identical? (get consts (nth pair 0)) (nth pair 1))
+            (recur (inc i))
+            false))))))
 
 (defn- lru-memo
-  "Small pointer-keyed LRU cache (at most 4 entries) in `cache-atom` for values derived
-   purely from immutable env extension objects. Avoids rebuilding the default @[simp] or
-   `clj_model` discrimination trees when unrelated declarations are added to `env`."
-  [cache-atom key-vec compute]
-  (if-let [[_ v] (some (fn [[k _ :as e]] (when (identical-key? k key-vec) e)) @cache-atom)]
-    v
-    (let [v (compute)]
-      (swap! cache-atom
-             (fn [entries]
-               (into [[key-vec v]]
-                     (comp (remove #(identical-key? (first %) key-vec)) (take 3))
-                     entries)))
-      v)))
+  "Small pointer- and declaration-validated LRU cache (at most 4 entries) in `cache-atom`
+   for values derived from `env` extension tables and the exact declaration identities they
+   depend on. Hits promote the entry to MRU position; misses compute `[value deps]`."
+  [cache-atom env key-vec compute]
+  (let [entries @cache-atom
+        hit (some (fn [[k deps _ :as entry]]
+                    (when (and (identical-key? k key-vec) (deps-match? env deps))
+                      entry))
+                  entries)]
+    (if hit
+      (do
+        (when-not (identical? hit (first entries))
+          (swap! cache-atom
+                 (fn [es]
+                   (into [hit]
+                         (comp (remove #(identical? % hit)) (take 3))
+                         es))))
+        (nth hit 2))
+      (let [[v deps] (compute)
+            new-entry [key-vec deps v]]
+        (swap! cache-atom
+               (fn [es]
+                 (into [new-entry]
+                       (comp (remove (fn [[k d _]]
+                                       (and (identical-key? k key-vec)
+                                            (deps-match? env d))))
+                             (take 3))
+                       es)))
+        v))))
 
 (def ^:private default-simp-base-cache (atom []))
 (def ^:private simp-set-cache (atom []))
@@ -4391,15 +4497,17 @@
   (when-let [eq-ci (env/lookup env eq-name)]
     (let [exts (:extensions env)
           sl (:simp-lemmas exts)]
-      (when (seq sl)
-        [eq-ci sl (:simp-origins exts) (:simp-order exts) (:simp-priorities exts)
-         (:reducibility-status exts) (:eqns exts) (:eqns-errors exts)
-         (:recursive exts) (:smart-unfolding exts)]))))
+      (when (or (seq sl) (seq (:simp-origins exts)))
+        [(:quot? env) eq-ci sl (:simp-origins exts) (:simp-order exts) (:simp-priorities exts)
+         (:reducibility-status exts) (:reducibility-legacy exts)
+         (:classes exts) (:instances exts)
+         (:eqns exts) (:eqns-errors exts)
+         (:recursive-defs exts) (:smart-unfolding-defs exts)]))))
 
 (defn- default-simp-base
   "Default @[simp] entries, their registration-key set, lemma names, unfold entries and
    [post pre] discrimination trees, cached per env (and across env extensions whose
-   @[simp] / equation / reducibility tables are pointer-identical)."
+   @[simp] / equation / reducibility tables and referenced declarations are identical)."
   [env]
   (let [compute
         (fn []
@@ -4417,15 +4525,32 @@
                                             (declaration-rules env name priority)))
                                         entries))
                 to-unfold-entries (vec (keep #(when (= :to-unfold (:kind %)) (str (:name %))) entries))
-                indexes (build-simp-indexes st env (concat lemmas eqn-lemmas))]
-            {:reg-keys reg-keys
-             :lemma-names lemma-names
-             :indexes indexes
-             :to-unfold-entries to-unfold-entries}))]
+                all-rules (concat lemmas eqn-lemmas)
+                indexes (build-simp-indexes st env all-rules)
+                val {:reg-keys reg-keys
+                     :lemma-names lemma-names
+                     :indexes indexes
+                     :to-unfold-entries to-unfold-entries}
+                deps (simp-decl-deps env
+                                     (map simp-arg-entry-name raw-names)
+                                     (map :name entries)
+                                     all-rules)]
+            [val deps]))]
     (env/memo env ::default-simp-base :default
               #(if-let [k (default-simp-base-key env)]
-                 (lru-memo default-simp-base-cache k compute)
-                 (compute)))))
+                 (lru-memo default-simp-base-cache env k compute)
+                 (first (compute))))))
+
+(defn- simp-set-cache-key [env set-name]
+  (when-let [eq-ci (env/lookup env eq-name)]
+    (let [exts (:extensions env)
+          raw-set (get-in exts [:simp-sets set-name])]
+      (when (seq raw-set)
+        [(:quot? env) eq-ci set-name raw-set
+         (:reducibility-status exts) (:reducibility-legacy exts)
+         (:classes exts) (:instances exts)
+         (:eqns exts) (:eqns-errors exts)
+         (:recursive-defs exts) (:smart-unfolding-defs exts)]))))
 
 (defn- simp-set-theorems
   "Lean's SimpTheorems of a custom simp set (register_simp_attr) for `simp [s]`: the live
@@ -4436,23 +4561,22 @@
   (let [compute
         (fn []
           (let [st0 (tc/mk-tc-state env)
+                raw-set (get-in env [:extensions :simp-sets set-name])
                 {:keys [entries erased to-unfold]} (attrs/simp-set-entries env set-name)
                 rules (make-simp-lemmas env (mapv (fn [{:keys [name post inv prio]}]
                                                     {:name name :post post :inv inv :priority prio})
                                                   entries))
-                [post pre] (build-simp-indexes st0 env rules)]
-            {:pre pre :post post :erased (or erased #{}) :to-unfold (set to-unfold)}))]
+                [post pre] (build-simp-indexes st0 env rules)
+                val {:pre pre :post post :erased (or erased #{}) :to-unfold (set to-unfold)}
+                deps (simp-decl-deps env
+                                     (map #(:name (simp-theorems/set-member->entry %)) raw-set)
+                                     (concat (map :name entries) to-unfold)
+                                     rules)]
+            [val deps]))]
     (env/memo env ::simp-set-theorems set-name
-              #(let [eq-ci (env/lookup env eq-name)
-                     exts (:extensions env)
-                     raw-set (get-in exts [:simp-sets set-name])]
-                 (if (and eq-ci (seq raw-set))
-                   (lru-memo simp-set-cache
-                             [eq-ci set-name raw-set (:reducibility-status exts)
-                              (:eqns exts) (:eqns-errors exts)
-                              (:recursive exts) (:smart-unfolding exts)]
-                             compute)
-                   (compute))))))
+              #(if-let [k (simp-set-cache-key env set-name)]
+                 (lru-memo simp-set-cache env k compute)
+                 (first (compute))))))
 
 (defn- build-decl-indexes
   "Build `[post pre]` discrimination trees and `:to-unfold` entry names for `decls` + `terms`
