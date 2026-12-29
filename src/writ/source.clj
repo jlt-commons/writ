@@ -348,15 +348,21 @@
    - returns `{::unreadable detail}` when the file does not read in full
    - returns `{:form defn-form :ns ns-sym :file file}` for a defn or closed multimethod
    - returns `{:record {:record R :fields [...] :kind :ctor|:map} :ns ns-sym :file file}`
-     for a defrecord constructor."
-  [v]
-  (when-let [f (var-file v)]
-    (let [nsym (ns-name (:ns (meta v)))
-          url (source-url nsym)
-          defns (if (and url (= (source-key url) (source-key f)))
-                  (read-ns-defns nsym)
-                  (read-file-defns nsym f))]
-      (lookup-defn v defns nsym (:file (meta v))))))
+     for a defrecord constructor.
+   With `{:classpath-only? true}`, requires `v`'s :file to match its namespace's
+   classpath `source-url` and always reads through `read-ns-defns` (so every modelled
+   namespace is tracked in `ns-cache` / `read-namespaces`), returning nil otherwise."
+  ([v] (var-defn v nil))
+  ([v {:keys [classpath-only?]}]
+   (when-let [f (var-file v)]
+     (let [nsym (ns-name (:ns (meta v)))
+           url (source-url nsym)
+           same-url? (and url (= (source-key url) (source-key f)))]
+       (when (or same-url? (not classpath-only?))
+         (let [defns (if same-url?
+                       (read-ns-defns nsym)
+                       (read-file-defns nsym f))]
+           (lookup-defn v defns nsym (:file (meta v)))))))))
 
 (defn forget-sources!
   "Drop cached namespace source indexes (the next read reads files afresh)."

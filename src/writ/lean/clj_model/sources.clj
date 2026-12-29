@@ -51,9 +51,10 @@
 
 (defn find-source
   "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, closed multimethod, or
-   defrecord constructor, read from its var's file via `writ.source/var-defn`, or nil.
-   `clojure.core`, `clojure.string`, and writ's own namespaces are not modelled from source,
-   but for the fns of `writ-modelled`. Throws (:error) when the file does not read in full."
+   defrecord constructor, read from its var's classpath file via `writ.source/var-defn`
+   with `{:classpath-only? true}`, or nil. `clojure.core`, `clojure.string`, and writ's
+   own namespaces are not modelled from source, but for the fns of `writ-modelled`.
+   Throws (:error) when the file does not read in full."
   [v]
   (let [nsym (ns-name (:ns (meta v)))
         nm (:name (meta v))
@@ -61,7 +62,7 @@
     (if-let [f (writ-modelled q)]
       {:form f :ns 'clojure.core}
       (when-not (or (core-ns nsym) (re-matches writ-own (str nsym)))
-        (let [found (source/var-defn v)]
+        (let [found (source/var-defn v {:classpath-only? true})]
           (when (source/unreadable? found)
             (unsupported! :error (::source/unreadable found)))
           (when-let [f (or (:form found)
