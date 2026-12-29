@@ -58,7 +58,7 @@
               (not (has-term? f c)) (let [v (ev f)] (when (int? v) v))
               (and (seq? f) (symbol? (first f)))
               (let [[op & xs] f, ts (map t xs), all? (every? some? ts)]
-                (linear-term (name (first f)) ts all?))
+                (linear-term (name op) ts all?))
               :else nil))
           (p [f]
             (cond
@@ -312,7 +312,7 @@
                (:ns (:writ.spec/proof e)) (assoc :proof (source-hash (:ns (:writ.spec/proof e)))))
      :laws (vec (for [{:keys [law status evidence because] :as res} (:laws r)]
                   (cond-> {:law law :kind (evidence/law-kind res) :prop (get written law) :status status
-                           :require (or (:require res) level)}
+                           :require (evidence/required-level res level)}
                     evidence (assoc :evidence evidence)
                     because (assoc :because because)
                     true (assoc :assumptions-used (vec (:assumptions-used res))))))

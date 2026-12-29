@@ -1176,11 +1176,14 @@
             (let [o (get opts (:law r))
                   need (evidence/required-level r o level)
                   ev (evidence/evidence-of r)
-                  ;; a totality law's need is its own, apart from the
-                  ;; spec's level, and its record says so
-                  r (assoc (merge (cond-> r (evidence/totality? r) (assoc :require need))
-                                  (select-keys o [:require :because]))
-                           :evidence ev)]
+                  ;; persist the effective requirement whenever a law carries
+                  ;; its own requirement (explicit option, totality, or
+                  ;; termination law) so bundle/attestation checks see the
+                  ;; resolved level rather than an unpromoted raw option
+                  r (cond-> (assoc r :evidence ev)
+                      (:because o) (assoc :because (:because o))
+                      (or (:require o) (evidence/totality? r) (evidence/termination? r))
+                      (assoc :require need))]
               (if (or (contains? #{:failed :vacuous :inconclusive} (:status r))
                       (evidence/satisfied? need ev r))
                 r

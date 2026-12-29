@@ -113,7 +113,7 @@
 (defn kernel-checked?
   "True when law result `r` was checked by writ's Lean kernel."
   [r]
-  (boolean (or (contains? (:evidence r) :kernel)
+  (boolean (or (contains? (normalize-evidence (:evidence r)) :kernel)
                (= :kernel-checked (get-in r [:kernel :status])))))
 
 (defn writ-proved?
@@ -211,19 +211,20 @@
 
 (defn required-level
   "The effective requirement level for law `r` given its own options map
-   `law-opts` and the spec/check default `spec-level`."
-  [r law-opts spec-level]
-  (let [own (:require law-opts)]
-    (cond
-      ;; a termination law's default :proved is a floor, not a ceiling under :kernel
-      (and (termination? r) (= :proved own) (= :kernel spec-level)) :kernel
-      own own
-      (totality? r) (case spec-level
-                      :kernel :kernel
-                      :total :proved
-                      :tested)
-      (= :total spec-level) :proved
-      :else spec-level)))
+   `law-opts` (defaulting to `r` itself) and the spec/check default `spec-level`."
+  ([r spec-level] (required-level r r spec-level))
+  ([r law-opts spec-level]
+   (let [own (:require law-opts)]
+     (cond
+       ;; a termination law's default :proved is a floor, not a ceiling under :kernel
+       (and (termination? r) (= :proved own) (= :kernel spec-level)) :kernel
+       own own
+       (totality? r) (case spec-level
+                       :kernel :kernel
+                       :total :proved
+                       :tested)
+       (= :total spec-level) :proved
+       :else spec-level))))
 
 (defn needs-kernel?
   "True when `spec-level` or any law in `laws` requires `:kernel` evidence."
@@ -247,7 +248,7 @@
    spec requirement `spec-level`."
   [r spec-level]
   (let [ev (normalize-evidence (:evidence r))
-        need (or (:require r) spec-level)]
+        need (required-level r spec-level)]
     (and (contains? ev :kernel)
          (or (= :kernel need)
              (and (totality? r)

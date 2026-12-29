@@ -137,7 +137,10 @@
 (defn- report-tested-laws
   "The laws that were tested and not proved, after the proof count."
   [proof laws]
-  (when-let [ts (seq (filter #(and (evidence/tested-only? %) (not (evidence/totality? %))) laws))]
+  (when-let [ts (seq (filter #(and (evidence/tested-only? %)
+                                   (not (evidence/kernel-checked? %))
+                                   (not (evidence/totality? %)))
+                             laws))]
     (str (if (contains? #{:kernel :proved :total} (:require proof))
            (str "; tested, not proved: " (str/join ", " (map :law ts)))
            ;; proof not asked: tested is what the spec wants

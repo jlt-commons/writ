@@ -8,8 +8,10 @@
             [writ.evidence :as evidence]
             [writ.lean.clj-model.reasons :as reasons]
             [writ.spec :as spec]
+            [writ.spec.kernel-cache :as kernel-cache]
             [writ.spec.plan :as plan]
-            [writ.spec.prove :as spec-prove]))
+            [writ.spec.prove :as spec-prove]
+            [writ.spec.report :as report]))
 
 (defn- law-result [report nm]
   (first (filter #(= nm (:law %)) (:laws report))))
@@ -45,7 +47,16 @@
   (testing "tested, writ-proved, and kernel-checked -> #{:test :writ-proof :kernel}"
     (is (= #{:test :writ-proof :kernel}
            (evidence/evidence-of {:law 'l :status :proved :trials 100
-                                  :kernel {:status :kernel-checked :theorems 1}})))))
+                                  :kernel {:status :kernel-checked :theorems 1}}))))
+
+  (testing "kernel-checked? normalizes legacy keyword :evidence values"
+    (is (true? (evidence/kernel-checked? {:law 'l :evidence :kernel})))
+    (is (false? (evidence/kernel-checked? {:law 'l :evidence :proof})))
+    (is (false? (evidence/kernel-checked? {:law 'l :evidence :test})))
+    (is (false? (evidence/kernel-checked? {:law 'l :evidence :writ-proof})))
+    (is (true? (evidence/kernel-checked? {:law 'l :evidence :test
+                                          :kernel {:status :kernel-checked :theorems 1}})))
+    (is (true? (evidence/kernel-checked? {:law 'l :evidence #{:test :kernel}})))))
 
 ;; ── Explicit law :kind (no ad-hoc flag inference) ───────────────────────────────────────
 
@@ -110,6 +121,64 @@
       (is (evidence/kernel-required? (out 'a) :kernel))
       (is (evidence/kernel-required? (out 'b) :kernel))
       (is (not (evidence/kernel-required? (out 'c) :kernel))))))
+
+(deftest termination-laws-promoted-to-kernel-persist-and-enter-bundle-required
+  (testing "require-evidence persists effective :kernel requirement for termination laws"
+    (let [term {:law 'walk:decreases:1 :kind :termination :status :proved :trials 0
+                :kernel {:status :kernel-checked :theorems 1}}
+          laws [{:name 'walk:decreases:1 :kind :termination :opts {:require :proved}}]
+          [out] (spec-prove/require-evidence [term] laws :kernel)]
+      (is (= :kernel (:require out)))
+      (is (= #{:writ-proof :kernel} (:evidence out)))
+      (is (evidence/kernel-required? out :kernel))
+      (is (evidence/kernel-required? (assoc term :require :proved :evidence #{:writ-proof :kernel}) :kernel))))
+
+  (testing "end-to-end check includes promoted termination law in bundle :kernel :required and attestation record"
+    (let [stub-check (fn [_ _ results _ _ _]
+                       {:results (mapv #(assoc % :kernel {:status :kernel-checked :theorems 1}) results)
+                        :evidence {:laws (mapv (fn [r] {:law (:law r) :theorems []}) results)
+                                   :export {}}
+                        :certificates []
+                        :cache {:hits 0 :misses (count results)}})
+          r (with-redefs [kernel-cache/check-laws stub-check]
+              (spec/check 'writ.spec-demo.termination-square-spec
+                          {:seed 42 :adequacy false :cache false :require :kernel}))
+          dec-res (law-result r 'walk:decreases:1)
+          rec-dec (first (filter #(= 'walk:decreases:1 (:law %)) (:laws (:writ.spec/record r))))
+          required (set (get-in r [:writ.spec/proof-evidence :kernel :required]))]
+      (is (:ok r) (:message r))
+      (is (= :termination (:kind dec-res)))
+      (is (= :kernel (:require dec-res)))
+      (is (= :kernel (:require rec-dec)))
+      (is (contains? required 'walk:decreases:1) (pr-str required))))
+
+  (testing "end-to-end check with :require :kernel and :kernel false fails termination law with :require :kernel"
+    (let [r (spec/check 'writ.spec-demo.termination-square-spec
+                        {:seed 42 :adequacy false :cache false :require :kernel :kernel false})
+          dec-res (law-result r 'walk:decreases:1)]
+      (is (not (:ok r)))
+      (is (= :unproved (:status dec-res)))
+      (is (= :kernel (:require dec-res)))
+      (is (= :not-attempted (:unproved-reason dec-res))))))
+
+(deftest kernel-checked-law-is-not-reported-as-tested-not-proved
+  (let [k-law {:law 'k-only :kind :law :status :tested :trials 50 :discarded 0
+               :evidence #{:test :kernel}
+               :kernel {:status :kernel-checked :theorems 1}}
+        t-law {:law 'plain-tested :kind :law :status :tested :trials 50 :discarded 0
+               :evidence #{:test}}
+        base {:ok true :spec 'demo.spec :target 'demo.core
+              :proof {:require :kernel :proved 0 :general 0 :tested 1 :laws 1}}]
+    (testing "only a kernel-checked law -> no 'tested, not proved' diagnostic"
+      (let [msg (report/format-report (assoc base :laws [k-law]))]
+        (is (not (str/includes? msg "tested, not proved")) msg)
+        (is (not (str/includes? msg "k-only")) msg)))
+    (testing "mixed kernel-checked and tested-only laws -> only the unproved law is listed"
+      (let [msg (report/format-report (assoc base
+                                             :proof {:require :proved :proved 0 :general 0 :tested 2 :laws 2}
+                                             :laws [k-law t-law]))]
+        (is (str/includes? msg "; tested, not proved: plain-tested") msg)
+        (is (not (str/includes? msg "k-only")) msg)))))
 
 (deftest attest-detects-kernel-requirement-and-evidence-weakenings
   (let [mk (fn [req ev]
