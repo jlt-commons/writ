@@ -33,9 +33,9 @@
    or nil when `v` has none (e.g. a REPL-defined var with nil or \"NO_SOURCE_PATH\")."
   [v]
   (let [file (:file (meta v))]
-    (when (and (string? file) (not= "NO_SOURCE_PATH" file))
+    (when (and (string? file) (seq file) (not= "NO_SOURCE_PATH" file))
       (or (io/resource file)
-          (let [f (io/file file)] (when (.exists f) f))))))
+          (let [f (io/file file)] (when (.isFile f) f))))))
 
 ;; ── Reading top-level forms ─────────────────────────────────────────────────────────────
 
@@ -73,16 +73,20 @@
    (let [init-ns (cond (symbol? ns) (the-ns ns)
                        ns ns
                        :else *ns*)
-         eof (Object.)]
+         eof (Object.)
+         err (Object.)
+         failure (volatile! nil)]
      (with-open [r (java.io.PushbackReader. (io/reader source))]
        (loop [forms [], the-ns init-ns]
          (let [form (try (binding [*ns* the-ns *read-eval* false]
                            (read {:eof eof :read-cond :allow} r))
                          (catch Exception ex
-                           (with-meta {::unreadable (unreadable-detail source ex)}
-                             {::cause ex})))]
+                           (vreset! failure
+                                    (with-meta {::unreadable (unreadable-detail source ex)}
+                                      {::cause ex}))
+                           err))]
            (cond (identical? form eof) forms
-                 (unreadable? form) form
+                 (identical? form err) @failure
                  :else (recur (conj forms form)
                               (if ns the-ns (ns-after-first forms form the-ns load-ns?))))))))))
 
@@ -303,37 +307,44 @@
   (or (not (instance? clojure.lang.MultiFn @v))
       (= (set (keys (methods @v))) (get-in defns [::methods (:name (meta v))]))))
 
-(defn- lookup-defn [v defns nsym file]
-  (if (unreadable? defns)
-    defns
-    (let [nm (:name (meta v))
-          form (get defns nm)]
-      (cond
-        (and (defn-form? form) (closed-multimethod? v defns))
-        {:form form :ns nsym :file file}
-
-        (get-in defns [::records nm])
-        {:record (get-in defns [::records nm]) :ns nsym :file file}
-
-        :else nil))))
+(defn lookup-defn
+  "Look up var `v` in indexed namespace forms `defns` (as returned by `index-forms`,
+   `read-file-defns`, or `read-ns-defns`):
+   - returns `defns` unchanged when it is `{::unreadable detail}`
+   - returns `{:form defn-form :ns nsym}` (with `:file` when non-nil) for a defn or
+     closed multimethod
+   - returns `{:record {:record R :fields [...] :kind :ctor|:map} :ns nsym}` (with
+     `:file` when non-nil) for an unshadowed defrecord constructor
+   - returns nil otherwise (including when a `def` shadows a record constructor or an
+     open multimethod has runtime methods beyond its source)."
+  ([v defns] (lookup-defn v defns (ns-name (:ns (meta v))) nil))
+  ([v defns nsym file]
+   (if (unreadable? defns)
+     defns
+     (let [nm (:name (meta v))
+           base (cond-> {:ns nsym} file (assoc :file file))]
+       (if-let [form (get defns nm)]
+         (when (and (defn-form? form) (closed-multimethod? v defns))
+           (assoc base :form form))
+         (when-let [rec (get-in defns [::records nm])]
+           (assoc base :record rec)))))))
 
 (defn var-defn
   "Look up var `v`'s source definition from its file via the unified reader:
-   - returns nil when `v` has no source file (e.g. defined at the REPL) or is not found
+   - returns nil when `v` has no resolvable :file metadata (e.g. defined or redefined
+     at the REPL) or is not found
    - returns `{::unreadable detail}` when the file does not read in full
    - returns `{:form defn-form :ns ns-sym :file file}` for a defn or closed multimethod
    - returns `{:record {:record R :fields [...] :kind :ctor|:map} :ns ns-sym :file file}`
      for a defrecord constructor."
   [v]
-  (let [file-meta (:file (meta v))]
-    (when-not (= "NO_SOURCE_PATH" file-meta)
-      (let [nsym (ns-name (:ns (meta v)))
-            url (source-url nsym)]
-        (when-let [f (or (var-file v) url)]
-          (let [defns (if (and url (= (str url) (str f)))
-                        (read-ns-defns nsym)
-                        (read-file-defns nsym f))]
-            (lookup-defn v defns nsym (or file-meta (str f)))))))))
+  (when-let [f (var-file v)]
+    (let [nsym (ns-name (:ns (meta v)))
+          url (source-url nsym)
+          defns (if (and url (= (str url) (str f)))
+                  (read-ns-defns nsym)
+                  (read-file-defns nsym f))]
+      (lookup-defn v defns nsym (:file (meta v))))))
 
 (defn forget-sources!
   "Drop cached namespace source indexes (the next read reads files afresh)."

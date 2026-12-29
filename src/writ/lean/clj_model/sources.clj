@@ -11,8 +11,9 @@
 (defn- unsupported! [kind msg]
   (throw (ex-info msg {:writ.lean.clj-model.laws/reason kind})))
 
-;; Alias to writ.source's namespace cache so callers and tests inspecting it share one cache.
-(def ^:private ns-forms source/ns-cache)
+(def ns-forms
+  "Alias to `writ.source/ns-cache` so callers and tests inspecting it share one cache."
+  source/ns-cache)
 
 (defn record-defn
   "The constructor defn of defrecord entry `{:record rname :fields fields :kind :ctor|:map}`
@@ -56,15 +57,13 @@
     (if-let [f (writ-modelled q)]
       {:form f :ns 'clojure.core}
       (when-not (re-matches writ-own (str nsym))
-        (let [defns (source/read-ns-defns nsym)]
-          (when (source/unreadable? defns)
-            (unsupported! :error (::source/unreadable defns)))
-          (if-let [f (get defns nm)]
-            (when (and (source/defn-form? f) (source/closed-multimethod? v defns))
-              {:form (tr/defn->fn f) :ns nsym})
-            (when-let [rec (get-in defns [::source/records nm])]
-              (when-let [f (record-defn nsym nm rec)]
-                {:form (tr/defn->fn f) :ns nsym}))))))))
+        (let [found (source/lookup-defn v (source/read-ns-defns nsym) nsym nil)]
+          (when (source/unreadable? found)
+            (unsupported! :error (::source/unreadable found)))
+          (when-let [f (or (:form found)
+                           (when-let [rec (:record found)]
+                             (record-defn nsym nm rec)))]
+            {:form (tr/defn->fn f) :ns nsym}))))))
 
 (defn- data-form?
   "Is form f data that evaluates to itself: a literal, or a vector, map or set of them?"
