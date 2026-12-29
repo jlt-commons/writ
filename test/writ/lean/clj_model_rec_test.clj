@@ -10,9 +10,11 @@
             [writ.lean.core :as a]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
-            [writ.lean.clj-model.callees :refer [defmodel]]
+            [writ.lean.clj-model.callees :as callees :refer [defmodel]]
+            [writ.lean.clj-model.laws :as kl]
             [writ.lean.clj-model.translate :as tr]
             [writ.lean.clj-model-support :as s :refer [proves?]]
+            [writ.spec-demo.kernel-rec-lit]
             [clojure.set]))
 
 ;; loop/recur over a vector
@@ -60,6 +62,20 @@
 (defmodel sq-down [x] (cond (neg? x) (sq-down (* x x)) (zero? x) :done :else (sq-down (dec x))))
 (defmodel ^{:fuel (+ (* x x) 2)} sq-down-fueled [x]
   (cond (neg? x) (sq-down-fueled (* x x)) (zero? x) :done :else (sq-down-fueled (dec x))))
+
+;; Nat counters and accumulator-carrying recursive functions (issue #219)
+(defmodel step2 [n] (if (>= n 2) (step2 (- n 2)) n))
+(defmodel bad-down [n] (if (>= n 0) (bad-down (dec n)) n))
+(defmodel down-acc [n acc] (if (pos? n) (down-acc (dec n) (inc acc)) acc))
+(defmodel dec-to [xs acc] (if (seq xs) (dec-to (next xs) (dec acc)) acc))
+(defmodel bounce [xs acc]
+  (if (seq xs)
+    (if (pos? (first xs))
+      (bounce (next xs) (inc acc))
+      (bounce (next xs) (if (pos? acc) (dec acc) 0)))
+    acc))
+(defmodel two-acc [xs a b]
+  (if (seq xs) (two-acc (next xs) (inc a) (dec b)) (- a b)))
 
 (def ^:private this-ns 'writ.lean.clj-model-rec-test)
 
@@ -159,3 +175,85 @@
     (is (= reason (:reason (try (tr/translate form this-ns nil) nil
                                 (catch clojure.lang.ExceptionInfo ex (ex-data ex)))))
         (pr-str form))))
+
+;; ── Issue #219: Nat counters & accumulator generalisation ───────────────────────────────
+
+(def ^:private RL 'writ.spec-demo.kernel-rec-lit)
+(defn- rl [s] (symbol (str RL) (str s)))
+
+(defn- check-rl [prop]
+  (kl/check-law RL 'law prop {} {}))
+
+(defn- proves-modelled? [nm params ret form]
+  (binding [callees/*find-source* kl/find-source]
+    (b/define-modelled! nm params ret form this-ns))
+  (try
+    (binding [a/*verbose* false] (b/prove-conforms! nm []))
+    (and (= :proved (b/status nm))
+         (not-any? #{"sorryAx"} (a/collect-axioms (str nm ".spec"))))
+    (catch Throwable _ false)))
+
+(deftest nat-counter-recursion
+  (testing "Nat counter as recursive argument proves via Int.ofNat/Nat.cast matching (#219)"
+    (is (= :checked (:kernel (check-rl (list 'forall '[x Int, n Nat]
+                                             (list '= (list (rl 'keep-first) 'x 'n) 'x))))))
+    (is (= :checked (:kernel (check-rl (list 'forall '[n Nat]
+                                             (list '= (list (rl 'down) 'n) 0))))))
+    (is (proves-modelled? 'keep-first-same '[n :- Nat] 'Bool
+                          '(fn [n] (if (= (writ.spec-demo.kernel-rec-lit/keep-first n n) n) true (throw (ex-info "fail" {}))))))
+    (is (proves-modelled? 'step2-nat '[n :- Nat] 'Nat 'step2))
+    (is (proves-modelled? 'step2-lt2 '[n :- Nat] 'Bool
+                          '(fn [n] (if (< (step2 n) 2) true (throw (ex-info "fail" {}))))))
+    (is (proves-modelled? 'down-acc-nat '[n :- Nat] 'Nat '(fn [n] (down-acc n 0))))
+    (is (proves-modelled? 'down-acc-eq '[n :- Nat] 'Bool
+                          '(fn [n] (if (= (down-acc n 0) n) true (throw (ex-info "fail" {})))))))
+  (testing "false twins over Nat/Int counters MUST NOT prove"
+    (is (= :not-checked (:kernel (check-rl (list 'forall '[n Int]
+                                                 (list '= (list (rl 'down) 'n) 0)))))
+        "down on negative Int returns n, not 0")
+    (is (not (proves-modelled? 'bad-down-nat '[n :- Nat] 'Bool
+                               '(fn [n] (if (= (bad-down n) 0) true (throw (ex-info "fail" {}))))))
+        "bad-down decrements past 0 at n=0")
+    (is (not (proves-modelled? 'step2-lt1-false '[n :- Nat] 'Bool
+                               '(fn [n] (if (< (step2 n) 1) true (throw (ex-info "fail" {}))))))
+        "step2 1 returns 1, not < 1")))
+
+(deftest accumulator-generalisation
+  (testing "literal and context accumulators generalise with sound inductive invariants (#219)"
+    ;; exact issue #219 example through check-law (all 4 List representations)
+    (is (= :checked (:kernel (check-rl (list 'forall '[xs (List Int)]
+                                             (list '<= 0 (list (rl 'cnt-to) 'xs 0)))))))
+    ;; non-zero lower bound, ctx-var lower bound, upper bound, unguarded, non-monotonic, multi-acc
+    (is (proves-modelled? 'cnt-to-ge5 '[xs :- (List Int)] 'Bool
+                          '(fn [xs] (if (<= 5 (writ.spec-demo.kernel-rec-lit/cnt-to xs 5)) true (throw (ex-info "fail" {}))))))
+    (is (proves-modelled? 'cnt-to-ge-acc '[xs :- (List Int), acc :- Int] 'Bool
+                          '(fn [xs acc] (if (<= acc (writ.spec-demo.kernel-rec-lit/cnt-to xs acc)) true (throw (ex-info "fail" {}))))))
+    (is (proves-modelled? 'dec-to-le0 '[xs :- (List Int)] 'Bool
+                          '(fn [xs] (if (<= (dec-to xs 0) 0) true (throw (ex-info "fail" {}))))))
+    (is (proves-modelled? 'tot-nat-ge0 '[xs :- (List Nat)] 'Nat
+                          '(fn [xs] (writ.spec-demo.kernel-rec-lit/tot xs 0))))
+    (is (proves-modelled? 'sum-of-conforms '[xs :- (List Int)] 'Int 'sum-loop))
+    (is (proves-modelled? 'bounce-ge0 '[xs :- (List Int)] 'Nat '(fn [xs] (bounce xs 0))))
+    (is (proves-modelled? 'two-acc-ge0 '[xs :- (List Int)] 'Bool
+                          '(fn [xs] (if (<= 0 (two-acc xs 0 0)) true (throw (ex-info "fail" {}))))))
+    ;; conservation invariants: cnt-to xs 0 = count xs, cnt-to xs acc = acc + count xs
+    (is (proves-modelled? 'cnt-to-eq-count '[xs :- (List Int)] 'Bool
+                          '(fn [xs] (if (= (writ.spec-demo.kernel-rec-lit/cnt-to xs 0) (count xs)) true (throw (ex-info "fail" {}))))))
+    (is (proves-modelled? 'cnt-to-acc-eq '[xs :- (List Int), acc :- Int] 'Bool
+                          '(fn [xs acc] (if (= (writ.spec-demo.kernel-rec-lit/cnt-to xs acc) (+ acc (count xs))) true (throw (ex-info "fail" {})))))))
+  (testing "false accumulator twins MUST NOT prove"
+    (is (= :not-checked (:kernel (check-rl (list 'forall '[xs (List Int)]
+                                                 (list '<= 1 (list (rl 'cnt-to) 'xs 0))))))
+        "false on empty list: (cnt-to [] 0) = 0 < 1")
+    (is (= :not-checked (:kernel (check-rl (list 'forall '[xs (List Int)]
+                                                 (list '<= 0 (list (rl 'tot) 'xs 0))))))
+        "false on list with negative ints")
+    (is (not (proves-modelled? 'cnt-to-neg1-false '[xs :- (List Int)] 'Bool
+                               '(fn [xs] (if (<= 0 (writ.spec-demo.kernel-rec-lit/cnt-to xs -1)) true (throw (ex-info "fail" {}))))))
+        "false on empty list: -1 < 0")
+    (is (not (proves-modelled? 'cnt-to-eq-inc-false '[xs :- (List Int)] 'Bool
+                               '(fn [xs] (if (= (writ.spec-demo.kernel-rec-lit/cnt-to xs 0) (+ 1 (count xs))) true (throw (ex-info "fail" {}))))))
+        "off-by-one conservation law is false")
+    (is (not (proves-modelled? 'dec-to-ge0-false '[xs :- (List Int)] 'Bool
+                               '(fn [xs] (if (<= 0 (dec-to xs 0)) true (throw (ex-info "fail" {}))))))
+        "false on non-empty list: (dec-to [1] 0) = -1 < 0")))
