@@ -2157,6 +2157,17 @@ readers (`writ.arity`, `writ.multi`, `writ.record`); and `callees` and
 `lower`, `check`, `surface`, `static`, `kernel-cache`, `sources`, `callees`,
 `boundary`, and `laws` moved hashes for this.
 
+One type-representation table lives in `writ.type-rep` (writ-x9d.8, pinned).
+Per-type runtime representations, test.check generators, runtime conformer
+predicates, Clojure conformer/shape forms, and kernel codec / value
+descriptors are consolidated in `writ.type-rep/base-types` and
+`writ.type-rep/compound-types`. `writ.spec.gen`, `writ.spec.prop`,
+`writ.spec.interface`, `writ.lean.clj-model.boundary`, and
+`writ.lean.clj-model.laws` (`cases`, `value-desc`, `conform-form`) derive from
+it, removing the duplicate scalar tables and `laws.clj`'s duplicates of
+`writ.spec.prop` (`plain`, `subst`, `refinement`, `data-decl`). `prop`,
+`gen`, `interface`, `boundary`, and `laws` moved hashes for this.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and

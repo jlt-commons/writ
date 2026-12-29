@@ -51,7 +51,8 @@
             [writ.lean.name :as name]
             [writ.lean.surface.elaborate :as elab]
             [writ.lean.surface.ingest :as ingest]
-            [writ.source :as source]))
+            [writ.source :as source]
+            [writ.type-rep :as type-rep]))
 
 ;; ── Kernel codecs ───────────────────────────────────────────────────────────────────────
 
@@ -103,15 +104,13 @@
 
 ;; ── Per-type boundary ───────────────────────────────────────────────────────────────────
 
+(declare compound-codec)
+
 (defn codec
   "The boundary of a type form: kernel enc/dec names and the default term."
   [ty]
-  (case ty
-    Nat {:enc "CljM.encNat" :dec "CljM.decNat" :default 0}
-    Int {:enc "CljM.encInt" :dec "CljM.decInt" :default 0}
-    Bool {:enc "CljM.encBool" :dec "CljM.decBool" :default false}
-    String {:enc "CljM.encString" :dec "CljM.decString" :default ""}
-    ((requiring-resolve 'writ.lean.clj-model.boundary/compound-codec) ty)))
+  (or (type-rep/direct-codec ty)
+      (compound-codec ty)))
 
 ;; ── Compound codecs (G2) ────────────────────────────────────────────────────────────────
 
@@ -174,13 +173,11 @@
 (def keyword-codec
   "A keyword as the String of its full name, `CljM.V.vkw s`. Every String is taken, so a
    statement over it covers every keyword (and strings no keyword has)."
-  {:enc "CljM.encKw" :dec "CljM.decKw" :default ""})
+  (type-rep/codec-of 'Keyword))
 
 (def symbol-codec
   "A symbol as the String of its full name, `CljM.V.vsym s`."
-  {:enc "CljM.encSym" :dec "CljM.decSym" :default ""})
-
-(declare compound-codec)
+  (type-rep/codec-of 'Symbol))
 
 (defn list-rep-codec
   "The codec of a `List T` (T's codec from `codec`) carried as `rep`: :vector (the `List`
@@ -223,7 +220,7 @@
                  {:enc enc :dec dec :default (none-t (second ty)) :nil? true})
       Prod (do (mono (list 'CljM.encProd (sym (:enc c1)) (sym (:enc c2)) 'x) (list 'CljM.decProd (sym (:dec c1)) (sym (:dec c2)) 'v))
                {:enc enc :dec dec :default (list 'Prod.mk (:default c1) (:default c2))})
-      Float {:enc "CljM.encFloat" :dec "CljM.decFloat" :default 0.0}
+      Float (type-rep/codec-of 'Float)
       (throw (ex-info (str "clj-model: no boundary codec for " (pr-str ty)
                            " (Nat, Int, Bool, String, Float, List, Option, Prod)")
                       {:kind :clj-model/no-codec :type ty})))))
@@ -318,7 +315,7 @@
   in every session's base: there it makes each law that fails to check seconds slower."
   []
   (install-poly!)
-  {:enc "CljM.encFloat"})
+  (select-keys (type-rep/codec-of 'Float) [:enc]))
 
 (defn- prod-type [tys] (reduce (fn [acc t] (list 'Prod t acc)) (reverse tys)))
 
