@@ -316,4 +316,20 @@
     (is (not (proved? '(forall [n Nat] (= n (count (conj (set (range n)) n)))))))
     (is (not (proved? '(forall [n Nat] (=> (pos? n) (= n (count (disj (set (range n)) 0))))))))
     (is (proved? '(forall [n Nat] (contains? (conj (set (range n)) n) n))))
-    (is (proved? '(forall [n Nat] (not (contains? (disj (set (range n)) 0) 0)))))))
+    (is (proved? '(forall [n Nat] (not (contains? (disj (set (range n)) 0) 0))))))
+
+  (testing "19. conj and disj on predicate-backed sets drop stale :pred metadata"
+    (let [[defs] (prover/definitions
+                  [['pred.ns '[(ns pred.ns)
+                               (defn cnt [m s]
+                                 (count (filter (fn [x] (contains? s x)) (vals m))))]]])
+          opts {:defs defs :target 'pred.ns :own {'cnt 'pred.ns/cnt}}]
+      (is (not (proved? '(forall [m (Map Nat Int) s (Set Int)]
+                           (= (cnt m s) (cnt m (conj s 1))))
+                        opts)))
+      (is (not (proved? '(forall [m (Map Nat Int) s (Set Int)]
+                           (= (cnt m s) (cnt m (disj s 1))))
+                        opts)))
+      (is (proved? '(forall [m (Map Nat Int) s (Set Int)]
+                      (= (cnt m s) (cnt m s)))
+                   opts)))))

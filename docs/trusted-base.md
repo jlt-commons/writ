@@ -1146,8 +1146,9 @@ The manifest covers these parts of an end-to-end code claim:
   (`:clj-set`) from guarded vectors (`:kind :vector`, where `contains?` checks
   integer index bounds `0 <= k < count`) and unordered distinct seqs so
   `(seq #{x})` is `seq?` and never compares unequal to `[x]` by shape alone,
-  `set-conj` and `set-disj` drop stale `:interval` / `:closed-elems` / `:closed`
-  metadata whenever membership changes, record-fold induction checks exact record shape, presence guards, field/store types (requiring guarded
+  `set-conj` and `set-disj` build fresh `:set` maps (dropping stale `:interval`,
+  `:pred`, `:obj`, `:closed-elems`, and `:closed` metadata) whenever membership
+  changes, record-fold induction checks exact record shape, presence guards, field/store types (requiring guarded
   `:index` equalities to be syntactically entailed by active guards), and
   `seq-nth` elements (covering `:off` and `:sfx`), and `run-once` keys memos
   by `:total` mode so hypothesis-cached bodies never skip totality obligations.

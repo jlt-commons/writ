@@ -204,18 +204,21 @@
 (defn- set-conj
   "Set s with x in it."
   [st s x]
-  {:set (cond-> (assoc (dissoc s :obj :interval :closed-elems :closed)
-                       :mem (fn [e] [:or ((:mem s) e) (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))]))
-          (:elems s) (update :elems conj [true x])
-          true (update :elem #(or % x)))})
+  {:set (cond-> {:mem (fn [e] [:or ((:mem s) e) (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))])
+                 :distinct (:distinct s)
+                 :clj-set (:clj-set s)
+                 :elem (or (:elem s) x)}
+          (:elems s) (assoc :elems (conj (:elems s) [true x])))})
 
 (defn- set-disj
   "Set s without x."
   [st s x]
   (let [differs (fn [e] [:not (as-= #(truth (lift2 st (fn [p q] {:bool (equal st p q)}) e x)))])]
-    {:set (cond-> (assoc (dissoc s :obj :interval :closed-elems :closed)
-                         :mem (fn [e] [:and ((:mem s) e) (differs e)]))
-            (:elems s) (update :elems (fn [es] (mapv (fn [[g e]] [(conj-f g (differs e)) e]) es))))}))
+    {:set (cond-> {:mem (fn [e] [:and ((:mem s) e) (differs e)])
+                   :distinct (:distinct s)
+                   :clj-set (:clj-set s)
+                   :elem (:elem s)}
+            (:elems s) (assoc :elems (mapv (fn [[g e]] [(conj-f g (differs e)) e]) (:elems s))))}))
 
 (defn- core-conj
   "conj onto a set, nil, a list or seq, a vector of known elements or of
