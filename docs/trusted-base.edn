@@ -193,7 +193,7 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "358457fd0a1dcefabeff96b5b0ba47ee1b38532ac3d0e3161fde3b550af52745"}
   {:path "src/writ/source.clj"
-   :sha256 "4c086b1e3694e098b4a268665d07d071d3c4057bd3cd12d7aaae65fd72a10487"}
+   :sha256 "32ea4e1726d1208ed31be71d6e0556e15fdb2b450c0d40b756038e67460ba0f4"}
   {:path "src/writ/spec.clj"
    :sha256 "7706393e3e2c3e3cf9f32112390d82af074503db5d6856748d42234a56b9f358"}
   {:path "src/writ/spec/action.clj"

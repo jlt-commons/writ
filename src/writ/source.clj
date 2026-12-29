@@ -144,38 +144,68 @@
        (contains? '#{defn defn- clojure.core/defn clojure.core/defn-} (first f))
        (symbol? (second f))))
 
+(defn- parse-multi-arity [nm a]
+  (when-not (vector? (first a))
+    (fail! "`" nm "` has an arity that does not start with a parameter vector: " (pr-str a)))
+  (assoc (parse-params (first a) {:name nm})
+         :params (first a) :body (rest a)))
+
+(defn- multi-arities
+  "Parse the arities of a multi-arity defn `nm` from `tail` when variadic
+   clauses are allowed (e.g. `clojure.set/union`). Validates every parameter
+   vector via `parse-params`, permits at most one variadic arity, and refuses
+   duplicate fixed arity counts or non-map trailing forms."
+  [nm tail]
+  (let [[arities trail] (split-with seq? tail)]
+    (when (or (next trail) (and (seq trail) (not (map? (first trail)))))
+      (fail! "`" nm "` has a form after its arities that is not an attribute map"))
+    (let [parsed (mapv #(parse-multi-arity nm %) arities)
+          fixed-counts (map :min (remove :rest? parsed))]
+      (when (> (count (filter :rest? parsed)) 1)
+        (fail! "`" nm "` has more than one variadic arity"))
+      (when-let [d (first (for [[n c] (frequencies fixed-counts) :when (> c 1)] n))]
+        (fail! "`" nm "` has two arities of " d " parameter(s)"))
+      parsed)))
+
 (defn defn-arities
   "Parse a `defn`/`defn-` form under writ's unified arity & variadic policy:
    - Single-arity (fixed or well-formed variadic): one arity map
-   - Multi-arity: fixed arities only, validated via `writ.arity/arities-of`
-     (a variadic arity inside a multi-arity defn is refused).
+   - Multi-arity: fixed arities only via `writ.arity/arities-of` by default
+     (a variadic arity inside a multi-arity defn is refused); pass
+     `{:allow-multi-variadic? true}` to also allow a well-formed variadic clause
+     alongside fixed arities (as in `clojure.set/union`).
    Returns a vector of `{:params :body :fixed :rest :rest? :min :max}`, or nil
    when `f` is not a defn form. Throws `:writ/error` on policy violation."
-  [f]
-  (when (defn-form? f)
-    (let [[h nm & tail] f
-          tail (if (string? (first tail)) (rest tail) tail)
-          tail (if (map? (first tail)) (rest tail) tail)]
-      (cond
-        (vector? (first tail))
-        (let [ps (first tail)]
-          [(assoc (parse-params ps {:name nm}) :params ps :body (rest tail))])
+  ([f] (defn-arities f nil))
+  ([f {:keys [allow-multi-variadic?]}]
+   (when (defn-form? f)
+     (let [[h nm & tail] f
+           tail (if (string? (first tail)) (rest tail) tail)
+           tail (if (map? (first tail)) (rest tail) tail)]
+       (cond
+         (vector? (first tail))
+         (let [ps (first tail)]
+           [(assoc (parse-params ps {:name nm}) :params ps :body (rest tail))])
 
-        (seq? (first tail))
-        (let [norm (if (namespace h) (cons (symbol (name h)) (rest f)) f)]
-          (mapv (fn [[ps body]]
-                  (assoc (parse-params ps {:name nm}) :params ps :body body))
-                (arity/arities-of norm)))
+         (seq? (first tail))
+         (if allow-multi-variadic?
+           (multi-arities nm tail)
+           (let [norm (if (namespace h) (cons (symbol (name h)) (rest f)) f)]
+             (mapv (fn [[ps body]]
+                     (assoc (parse-params ps {:name nm}) :params ps :body body))
+                   (arity/arities-of norm))))
 
-        :else
-        (fail! "`" nm "` requires a parameter vector or arities")))))
+         :else
+         (fail! "`" nm "` requires a parameter vector or arities"))))))
 
 (defn valid-defn?
-  "True when `f` is a `defn`/`defn-` conforming to writ's arity and variadic policy."
-  [f]
-  (boolean (and (defn-form? f)
-                (try (boolean (defn-arities f))
-                     (catch clojure.lang.ExceptionInfo _ false)))))
+  "True when `f` is a `defn`/`defn-` conforming to writ's arity and variadic policy.
+   Accepts the same optional `opts` map as `defn-arities`."
+  ([f] (valid-defn? f nil))
+  ([f opts]
+   (boolean (and (defn-form? f)
+                 (try (boolean (defn-arities f opts))
+                      (catch clojure.lang.ExceptionInfo _ false))))))
 
 (defn expand-forms
   "Apply writ's #59 reading (`writ.record`, `writ.multi`, `writ.arity`) to top-level
@@ -222,7 +252,9 @@
   "Index top-level forms `fs` for source lookup:
    - closed multimethods expanded via `writ.multi/expand-forms` (falling back to `fs`
      when a namespace contains a multimethod writ does not expand)
-   - defns validated under writ's unified arity & variadic policy (`valid-defn?`)
+   - defns validated via `valid-defn?` with `{:allow-multi-variadic? true}` so
+     multi-arity defns with a variadic clause (e.g. `clojure.set/union`) remain
+     available for fixed-arity resolution while malformed `&` forms are dropped
    - defs kept as-is
    - `::methods`: `{name #{dispatch-value}}` of the namespace's defmethods
    - `::records`: `{ctor-name {:record R :fields [...] :kind :ctor|:map}}` of its defrecords."
@@ -240,7 +272,7 @@
                         {} expanded)]
     (-> (reduce (fn [acc f]
                   (cond
-                    (valid-defn? f) (assoc acc (second f) f)
+                    (valid-defn? f {:allow-multi-variadic? true}) (assoc acc (second f) f)
                     (head-in? f '#{def}) (assoc acc (second f) f)
                     :else acc))
                 {} expanded)

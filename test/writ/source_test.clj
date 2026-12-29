@@ -3,12 +3,14 @@
    and explicit source registry shared by book, static, kernel sources, boundary,
    and callees (writ-x9d.7)."
   (:require [clojure.java.io :as io]
+            [clojure.set]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [writ.book :as book]
             [writ.lean.clj-model.boundary :as boundary]
             [writ.lean.clj-model.callees :as callees]
             [writ.lean.clj-model.sources :as model-sources]
+            [writ.lean.clj-model.translate :as tr]
             [writ.source :as source]
             [writ.spec-demo.kernel-arities]
             [writ.spec-demo.kernel-multi]
@@ -66,10 +68,21 @@
                           (source/defn-arities '(defn bad ([x] x) ([x & ys] ys)))))
     (is (false? (source/valid-defn? '(defn bad ([x] x) ([x & ys] ys)))))
     (is (false? (source/valid-defn? '(defn bad [x &] x))))
-    (is (true? (source/valid-defn? '(defn ok [x & ys] ys))))))
+    (is (true? (source/valid-defn? '(defn ok [x & ys] ys)))))
+  (testing "allow-multi-variadic? permits multi-arity defns with one variadic clause while refusing malformed &"
+    (let [arities (source/defn-arities '(defn u ([] #{}) ([a] a) ([a b] a) ([a b & more] more))
+                                       {:allow-multi-variadic? true})]
+      (is (= [0 1 2 2] (mapv :min arities)))
+      (is (= [0 1 2 nil] (mapv :max arities)))
+      (is (= [false false false true] (mapv :rest? arities))))
+    (is (true? (source/valid-defn? '(defn ok-mv ([x] x) ([x & ys] ys)) {:allow-multi-variadic? true})))
+    (is (false? (source/valid-defn? '(defn bad-rest ([x] x) ([x &] x)) {:allow-multi-variadic? true})))
+    (is (false? (source/valid-defn? '(defn bad-extra ([x] x) ([x & a b] a)) {:allow-multi-variadic? true})))
+    (is (false? (source/valid-defn? '(defn bad-two-var ([x & a] a) ([x y & b] b)) {:allow-multi-variadic? true})))
+    (is (false? (source/valid-defn? '(defn bad-dup-fixed ([x] x) ([y] y)) {:allow-multi-variadic? true})))))
 
 (deftest indexing-and-59-reading
-  (testing "index-forms handles closed multimethods, defrecords, multi-arity fixed defns, and drops invalid variadic multi-arity defns"
+  (testing "index-forms handles closed multimethods, defrecords, multi-arity defns (including variadic), and drops malformed &"
     (let [fs '[(ns demo)
                (defrecord Point [x y])
                (defrecord WithMethods [x] Object (toString [_] "x"))
@@ -78,7 +91,9 @@
                (defmethod kind :default [_] 0)
                (defn ok-single [x & more] (count more))
                (defn ok-multi ([x] (ok-multi x 0)) ([x y] (+ x y)))
-               (defn bad-multi ([x] x) ([x & ys] ys))
+               (defn ok-multi-var ([x] x) ([x & ys] ys))
+               (defn bad-single [x &] x)
+               (defn bad-multi ([x] x) ([x & a b] a))
                (def c 42)]
           idx (source/index-forms fs)]
       (is (contains? idx 'kind))
@@ -88,8 +103,26 @@
       (is (nil? (get-in idx [::source/records '->WithMethods])))
       (is (contains? idx 'ok-single))
       (is (contains? idx 'ok-multi))
+      (is (contains? idx 'ok-multi-var))
+      (is (not (contains? idx 'bad-single)))
       (is (not (contains? idx 'bad-multi)))
       (is (= '(def c 42) (get idx 'c)))))
+  (testing "clojure.set/union is indexed, resolved via var-defn and find-source, and exposes its fixed 2-arg arity"
+    (let [defns (source/read-ns-defns 'clojure.set)
+          u-form (get defns 'union)
+          vd (source/var-defn #'clojure.set/union)
+          ms (model-sources/find-source #'clojure.set/union)]
+      (is (source/defn-form? u-form))
+      (is (= 'clojure.set (:ns vd)))
+      (is (= u-form (:form vd)))
+      (is (= 'clojure.set (:ns ms)))
+      (is (= 'fn (first (:form ms))))
+      (let [arities (source/defn-arities u-form {:allow-multi-variadic? true})
+            parsed (:arities (tr/parse-fn (:form ms)))]
+        (is (some #(and (not (:rest? %)) (= 2 (:min %)) (= 2 (:max %))) arities))
+        (is (some #(and (:rest? %) (= 2 (:min %)) (nil? (:max %))) arities))
+        (is (some #(and (nil? (:rest %)) (= 2 (count (:params %)))) parsed))
+        (is (some #(and (some? (:rest %)) (= 2 (count (:params %)))) parsed)))))
   (testing "expand-forms applies #59 reading (records, multimethods, arities)"
     (let [fs (source/expand-forms '[(defrecord Pt [x])
                                     (defmulti tag first)
