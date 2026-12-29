@@ -627,8 +627,8 @@
    Returns `{:depth :rec? :open-record? :try-total-first? :skip-monolithic-simp?
    :prefer-script-over-split?}`:
    - recursive models (`rec?`) keep their recursive-script path (non-recursive depth checks off);
-   - non-recursive models with depth > `lazy-total-depth` (100) try `clj_model_total` before `simp`;
-   - non-recursive models with depth > `deep-model-depth` (250) avoid monolithic `simp` and,
+   - non-recursive models with depth > `lazy-total-depth` try `clj_model_total` before `simp`;
+   - non-recursive models with depth > `deep-model-depth` avoid monolithic `simp` and,
      when not carrying an open-record rest, prefer the script (`clj_model_total`) first while
      allowing bounded `split` fallback."
   [pairs unfold rec?]

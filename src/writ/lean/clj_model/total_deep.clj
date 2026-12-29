@@ -60,22 +60,46 @@
       (go x))
     @out))
 
+(defn- required-lctx
+  "Transitive closure of local declarations in `lctx` referenced by `ty` and `pf` (walking each
+   referenced declaration's `:type` and `:value`/`:val`). Returns `{id decl}` when every
+   referenced fvar is present in `lctx`, or nil if any referenced fvar is missing/unresolved."
+  [lctx ty pf]
+  (loop [todo (into (fvar-ids-of ty) (fvar-ids-of pf))
+         reqs {}]
+    (if (empty? todo)
+      reqs
+      (let [id (first todo)
+            more (disj todo id)]
+        (if (contains? reqs id)
+          (recur more reqs)
+          (when-let [d (get lctx id)]
+            (let [deps (cond-> #{}
+                         (:type d) (into (fvar-ids-of (:type d)))
+                         (:value d) (into (fvar-ids-of (:value d)))
+                         (:val d) (into (fvar-ids-of (:val d))))]
+              (recur (into more (remove reqs deps))
+                     (assoc reqs id d)))))))))
+
 (defn cached-goal-proof
-  "Look up a previously proved subgoal of type `ty` in `*proved*` whose proof's free variables
-   all exist in `lctx` with identical declarations; return `[pf]` or nil."
+  "Look up a previously proved subgoal of type `ty` in `*proved*` whose goal and proof's
+   transitive free-variable declarations all exist in `lctx` identically; return `pf` or nil."
   [lctx ty]
   (when (and *proved* (not (e/has-mvar? ty)))
     (when-let [[pf reqs] (get @*proved* ty)]
-      (when (every? (fn [[id d]] (= d (get lctx id))) reqs)
-        pf))))
+      (when-let [cur (required-lctx lctx ty pf)]
+        (when (= reqs cur)
+          pf)))))
 
 (defn- cache-proved!
-  "Record the completed proof of metavariable `gid` (type `ty`, context `lctx`) in `*proved*`."
+  "Record the completed proof of metavariable `gid` (type `ty`, context `lctx`) in `*proved*`
+   when every free variable transitively referenced by `ty` and the zonked proof is resolved
+   in `lctx`."
   [ps gid lctx ty]
   (when (and ps *proved* (not (e/has-mvar? ty)) (not (contains? @*proved* ty)))
     (let [pf (meta/zonk-expr (:meta-mctx ps) (e/mvar gid))]
       (when (and pf (not (e/has-mvar? pf)))
-        (let [reqs (select-keys lctx (fvar-ids-of pf))]
+        (when-let [reqs (required-lctx lctx ty pf)]
           (swap! *proved* assoc ty [pf reqs])))))
   ps)
 

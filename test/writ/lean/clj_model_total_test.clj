@@ -447,9 +447,66 @@
         (is (not-any? #(::total/out-of-steps (ex-data %)) chain) (str "unexpected out-of-steps: " msgs))
         (is (not (re-find #"maxRecDepth|StackOverflow|NullPointer|ArithmeticException" msgs))
             (str "unexpected implementation/recursion error: " msgs))
-        (is (or (some #(= :tactic-error (:kind (ex-data %))) chain)
-                (re-find #"Tactic error|not proved|unsolved|failed" msgs))
-            (str "expected tactic refusal, got: " msgs))))))
+        (is (some #(and (= :tactic-error (:kind (ex-data %)))
+                        (::total/failed (ex-data %)))
+                  chain)
+            (str "expected structured clj_model_total refusal, got: "
+                 (pr-str (mapv (juxt ex-message ex-data) chain))))))))
+
+(deftest proved-cache-checks-transitive-fvar-closure
+  (proof/install-library!)
+  (let [env (a/env)
+        cache-proved! @#'deep/cache-proved!
+        x-id 940001
+        y-id 940002
+        h-id 940003
+        miss-id 940099
+        x (e/fvar x-id)
+        y (e/fvar y-id)
+        h (e/fvar h-id)
+        ty-x (tt/eqb x tt/btrue)
+        ty-y (tt/eqb y tt/btrue)
+        ty-miss (tt/eqb (e/fvar miss-id) tt/btrue)
+        x-true {:tag :let-decl :id x-id :name (wname/binder "x") :type tt/bool-ty :value tt/btrue}
+        x-false {:tag :let-decl :id x-id :name (wname/binder "x") :type tt/bool-ty :value tt/bfalse}
+        y-def {:tag :let-decl :id y-id :name (wname/binder "y") :type tt/bool-ty :value x}
+        h-decl {:tag :local :id h-id :name (wname/binder "h") :type ty-x}
+        refl-true (tt/refl tt/btrue)
+        store! (fn [lctx ty pf]
+                 (let [[ps0 _] (tp/start-proof env ty)
+                       [ps gid] (tp/fresh-mvar ps0 ty lctx)
+                       ps (tp/assign-mvar ps gid {:kind :exact :term pf})]
+                   (cache-proved! ps gid lctx ty)))]
+    (testing "goal-only let-bound fvar (x := true vs x := false with Eq.refl true) does not collide"
+      (binding [deep/*proved* (atom {})]
+        (let [lctx-true {x-id x-true}
+              lctx-false {x-id x-false}]
+          (store! lctx-true ty-x refl-true)
+          (is (= refl-true (deep/cached-goal-proof lctx-true ty-x)))
+          (is (nil? (deep/cached-goal-proof lctx-false ty-x)))
+          (is (nil? (deep/cached-goal-proof {} ty-x))))))
+    (testing "transitive let-decl dependency (y := x) rejects incompatible x"
+      (binding [deep/*proved* (atom {})]
+        (let [lctx-true {x-id x-true y-id y-def}
+              lctx-false {x-id x-false y-id y-def}]
+          (store! lctx-true ty-y refl-true)
+          (is (= refl-true (deep/cached-goal-proof lctx-true ty-y)))
+          (is (nil? (deep/cached-goal-proof lctx-false ty-y))))))
+    (testing "transitive local :type dependency (h : x = true) rejects incompatible x"
+      (binding [deep/*proved* (atom {})]
+        (let [lctx-true {x-id x-true h-id h-decl}
+              lctx-false {x-id x-false h-id h-decl}]
+          (store! lctx-true ty-x h)
+          (is (= h (deep/cached-goal-proof lctx-true ty-x)))
+          (is (nil? (deep/cached-goal-proof lctx-false ty-x))))))
+    (testing "unresolved direct or transitive fvars are never cached or hit"
+      (binding [deep/*proved* (atom {})]
+        (store! {} ty-miss refl-true)
+        (is (empty? @deep/*proved*))
+        (is (nil? (deep/cached-goal-proof {} ty-miss)))
+        (store! {y-id y-def} ty-y refl-true)
+        (is (empty? @deep/*proved*))
+        (is (nil? (deep/cached-goal-proof {y-id y-def} ty-y)))))))
 
 (deftest deep-conjunction-proves-without-hitting-simp-max-rec-depth
   ;; issue #224: a model whose AST depth exceeds 250 and whose Int parameter keeps it outside
