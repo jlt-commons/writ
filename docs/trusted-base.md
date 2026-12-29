@@ -2150,7 +2150,9 @@ detail}` rather than silently truncating an unreadable file; `writ.book`,
 `writ.lower`, `writ.check`, `writ.lean.clj-model.callees`, `sources`, and
 `boundary` share one variadic policy (`parse-params`, `defn-arities`: fixed
 or well-formed single-arity variadic defns, fixed arities only in multi-arity
-defns via `writ.arity` and in multimethods via `writ.multi`); the kernel route
+defns via `writ.arity` and in multimethods via `writ.multi`, while `index-forms`
+retains well-formed multi-arity defns that also include a variadic clause such
+as `clojure.set/union` for fixed-arity callee resolution); the kernel route
 reads arities, closed multimethods, and defrecord constructors through #59's
 readers (`writ.arity`, `writ.multi`, `writ.record`); and `callees` and
 `kernel-cache` share `writ.source/registry` for `defmodel` sources. `book`,
