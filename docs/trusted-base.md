@@ -1133,8 +1133,13 @@ The manifest covers these parts of an end-to-end code claim:
   these tight: `seq-append` clears `:distinct` (and `merge-same` intersects
   it), `infer-view-type` and `view-key-type` widen or refuse `:seqv` suffixes
   and `:amap` `:stores` of incompatible types before sorting and distinctness
-  witness generation, `sig-parts` and `sig-set` retain observable collection
-  `:kind` and `:ordered` so closures branching on `vector?` never collide,
+  witness generation, `sig-parts` and every `sig-set` variant (including
+  `:interval`) retain observable collection flags (`set-flags`: `:clj-set`,
+  `:distinct`, `:ordered`, `:kind`), `merge-key` partitions `:set` values by
+  `set-flags` (and `merge-sets` preserves matching `:ordered` and `:kind`) so
+  conditional merges never erase set/seq/vector identity, `fn-sig` encodes
+  callable set elements structurally via `sig-parts` instead of flattening
+  shapes,
   `view-agg` keys aggregates by view `:proj` (`:keys`, `:vals`, `:entries`),
   `core-set` / `clj-set` strip `:ordered` and `:kind` while `core-seq?` and
   `equal-seqs` distinguish actual Clojure sets (`:clj-set`) from unordered

@@ -11,7 +11,7 @@
                                                lift lift2 lit-value max-gen merge-values named!
                                                offset on-path one-if plain-type pruned ranks
                                                rebuild seq-count seq-elem seq-nth seq-of seq-slice-has
-                                               shape substitute template truth uf! union-of
+                                               set-flags shape substitute template truth uf! union-of
                                                unknown! unknown-value view-base
                                                read-pol! with-pol witness-key index-base *same* ident self-equal?
                                                own-entry unmark]]))
@@ -801,12 +801,13 @@
        [(first xp) (into [(one-if g)] (second xp))]))))
 
 (defn- sig-set [s]
-  (cond
-    (:elems s) (when-let [[ks ts] (sig-guarded (:elems s))]
-                 [[:set-elems (:clj-set s) (:ordered s) (:kind s) ks] ts])
-    (:pred s) [[:set-pred (:clj-set s) (:pred s)] []]
-    (:interval s) [[:set-interval] (vec (:interval s))]
-    :else nil))
+  (let [flags (set-flags s)]
+    (cond
+      (:elems s) (when-let [[ks ts] (sig-guarded (:elems s))]
+                   [[:set-elems flags ks] ts])
+      (:pred s) [[:set-pred flags (:pred s)] []]
+      (:interval s) [[:set-interval flags] (vec (:interval s))]
+      :else nil)))
 
 (defn sig-parts
   "[shape-key terms] of symbolic value v, for identifying a fn's closed-over
@@ -848,8 +849,8 @@
                    (when-let [[ks ts] (combine-signatures (map fn-sig parts))]
                      [(into [op] ks) ts]))
     (and (:set f) (:elems (:set f)) (every? (comp true? first) (:elems (:set f))))
-    (let [ts (map (comp flat second) (:elems (:set f)))]
-      (when (every? some? ts) [[:set (count ts)] (vec (apply concat ts))]))
+    (when-let [[ks ts] (combine-signatures (map (comp sig-parts second) (:elems (:set f))))]
+      [[:set ks] ts])
     (and (contains? f :const) (= :keyword (:ctype f)) (integer? (:const f))) [[:keyword (:const f)] []]
     :else nil))
 

@@ -168,13 +168,22 @@
         (contains? v :opaque) :opaque
         :else (give-up! "a value of no known shape")))
 
+(defn set-flags
+  "Observable collection flags of a `:set` representation: whether it is a
+  Clojure set, whether its elements are deduplicated, whether its elements
+  have a known order, and its collection kind."
+  [s]
+  [(boolean (:clj-set s)) (boolean (:distinct s)) (boolean (:ordered s)) (:kind s)])
+
 (defn- merge-key
-  "What must agree for two values to merge into one: their shape, and a
-  constant's kind, so that the kinds of an Any stay apart."
+  "What must agree for two values to merge into one: their shape, a
+  constant's kind so the kinds of an Any stay apart, a map's open tail,
+  and a set's observable collection flags."
   [v]
   (cond (contains? v :const) [:const (:ctype v)]
         ;; a record's value and a map that holds no other keys stay apart
         (:map v) [:map (mapv second (:map v)) (:rest v)]
+        (:set v) [:set (set-flags (:set v))]
         :else (shape v)))
 
 (def ^:dynamic *same*
@@ -289,13 +298,16 @@
 (defn- merge-sets
   "Two sets merged under c."
   [c sa sb]
-  {:set {:mem (fn [x] [:or [:and c ((:mem sa) x)] [:and [:not c] ((:mem sb) x)]])
-         :elems (when (and (:elems sa) (:elems sb))
-                  (vec (concat (for [[g v] (:elems sa)] [(conj-f c g) v])
-                               (for [[g v] (:elems sb)] [(conj-f [:not c] g) v]))))
-         :distinct (and (:distinct sa) (:distinct sb))
-         :clj-set (and (:clj-set sa) (:clj-set sb))
-         :elem (or (:elem sa) (:elem sb))}})
+  (let [elems (when (and (:elems sa) (:elems sb))
+                (vec (concat (for [[g v] (:elems sa)] [(conj-f c g) v])
+                             (for [[g v] (:elems sb)] [(conj-f [:not c] g) v]))))]
+    {:set (cond-> {:mem (fn [x] [:or [:and c ((:mem sa) x)] [:and [:not c] ((:mem sb) x)]])
+                   :elems elems
+                   :distinct (and (:distinct sa) (:distinct sb))
+                   :clj-set (and (:clj-set sa) (:clj-set sb))
+                   :elem (or (:elem sa) (:elem sb))}
+            (and (:ordered sa) (:ordered sb) elems) (assoc :ordered true)
+            (and (:kind sa) (= (:kind sa) (:kind sb))) (assoc :kind (:kind sa)))}))
 
 (defn- merge-shaped
   "Merge two values of one shape under c, by that shape."

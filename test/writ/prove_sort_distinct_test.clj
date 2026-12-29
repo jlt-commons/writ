@@ -263,4 +263,43 @@
                          (let [s1 (remove #{x} [x y])
                                s2 (vec (remove #{x} [x y]))]
                            (= (count (filter (fn [_] (vector? s1)) (vals m)))
-                              (count (filter (fn [_] (vector? s2)) (vals m)))))))))))
+                              (count (filter (fn [_] (vector? s2)) (vals m))))))))))
+
+  (testing "14. conditional :set merges preserve collection identity (:clj-set, :ordered, :kind)"
+    (let [opts {:types '{b Bool} :defs {} :tenv {}}
+          sym-proved? (fn [g] (boolean (try (sym/prove opts [] g) (catch Throwable _ false))))]
+      (is (not (sym-proved? [:call 'seq? [:if 'b [:call 'hash-set [:lit 1]] [:call 'range [:lit 2]]]]))))
+    (is (not (proved? '(forall [b Bool] (sequential? (if b #{1} (range 2)))))))
+    (is (not (proved? '(forall [b Bool] (set? (if b #{1} (range 2)))))))
+    (is (proved? '(forall [b Bool] (= (sequential? (if b #{1} (range 2))) (not b)))))
+    (is (proved? '(forall [b Bool] (= (set? (if b #{1} (range 2))) b))))
+    (is (not (proved? '(forall [b Bool x Int y Int]
+                         (not (vector? (if b (vec (remove #{x} [x y])) (remove #{x} [x y]))))))))
+    (is (proved? '(forall [b Bool x Int y Int]
+                    (= (vector? (if b (vec (remove #{x} [x y])) (remove #{x} [x y]))) b)))))
+
+  (testing "15. interval sig-set retains observable collection flags across range vs (set (range ...))"
+    (let [[defs] (prover/definitions
+                  [['sig.ns '[(ns sig.ns)
+                              (defn cnt-set [m s]
+                                (count (filter (fn [x] (and (pos? x) (set? s))) (vals m))))
+                              (defn cnt-seq [m s]
+                                (count (filter (fn [x] (and (pos? x) (sequential? s))) (vals m))))]]])
+          opts {:defs defs :target 'sig.ns :own {'cnt-set 'sig.ns/cnt-set
+                                                 'cnt-seq 'sig.ns/cnt-seq}}]
+      (is (not (proved? '(forall [m (Map Nat Int) n Nat]
+                           (= (cnt-set m (range n))
+                              (cnt-set m (set (range n)))))
+                        opts)))
+      (is (not (proved? '(forall [m (Map Nat Int) n Nat]
+                           (= (cnt-seq m (range n))
+                              (cnt-seq m (set (range n)))))
+                        opts)))))
+
+  (testing "16. callable set fn-sig preserves element structure instead of flattening"
+    (is (not (proved? '(forall [m (Map Nat Int)]
+                         (= (count (filter #{1} (vals m)))
+                            (count (filter #{[1]} (vals m))))))))
+    (is (not (proved? '(forall [m (Map Nat (Vec Int))]
+                         (= (count (filter #{1} (vals m)))
+                            (count (filter #{[1]} (vals m))))))))))
