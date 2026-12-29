@@ -2147,7 +2147,9 @@ One source reader, variadic policy, and explicit source registry live in
 `writ.lean.clj-model.boundary/model-source` now read through `writ.source`
 (with `find-source` and `model-source` routing through `writ.source/var-defn`
 so a var without resolvable `:file` metadata, such as a same-name REPL
-redefinition, is refused rather than modelled from its classpath file)
+redefinition, is refused rather than modelled from its classpath file, and
+`find-source` passing `{:classpath-only? true}` so non-classpath disk-loaded
+files untracked by `kernel-cache` are refused rather than stale-cached)
 with `*read-eval*` false and `:read-cond :allow`, returning `{::unreadable
 detail}` rather than silently truncating an unreadable file; `writ.book`,
 `writ.lower`, `writ.check`, `writ.lean.clj-model.callees`, `sources`, and

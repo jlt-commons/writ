@@ -9,7 +9,7 @@
             [writ.book :as book]
             [writ.lean.clj-model.boundary :as boundary]
             [writ.lean.clj-model.callees :as callees]
-            [writ.lean.clj-model.sources :as model-sources]
+            [writ.lean.clj-model.sources :as sources]
             [writ.lean.clj-model.translate :as tr]
             [writ.source :as source]
             [writ.spec-demo.kernel-arities]
@@ -121,7 +121,7 @@
     (let [defns (source/read-ns-defns 'clojure.set)
           u-form (get defns 'union)
           vd (source/var-defn #'clojure.set/union)
-          ms (model-sources/find-source #'clojure.set/union)]
+          ms (sources/find-source #'clojure.set/union)]
       (is (source/defn-form? u-form))
       (is (= 'clojure.set (:ns vd)))
       (is (= u-form (:form vd)))
@@ -157,14 +157,14 @@
   (testing "forget-sources! and read-namespaces share writ.source/ns-cache"
     (source/forget-sources!)
     (is (= [] (source/read-namespaces)))
-    (is (some? (model-sources/find-source #'writ.spec-demo.kernel-arities/clamp)))
-    (is (some? (model-sources/find-source #'writ.spec-demo.points/->Point)))
-    (is (some? (model-sources/find-source #'clojure.set/union)))
+    (is (some? (sources/find-source #'writ.spec-demo.kernel-arities/clamp)))
+    (is (some? (sources/find-source #'writ.spec-demo.points/->Point)))
+    (is (some? (sources/find-source #'clojure.set/union)))
     (is (= ['clojure.set 'writ.spec-demo.kernel-arities 'writ.spec-demo.points]
-           (model-sources/read-namespaces)))
-    (is (nil? (model-sources/find-source #'clojure.core/set)))
-    (is (nil? (model-sources/find-source #'clojure.string/join)))
-    (model-sources/forget-sources!)
+           (sources/read-namespaces)))
+    (is (nil? (sources/find-source #'clojure.core/set)))
+    (is (nil? (sources/find-source #'clojure.string/join)))
+    (sources/forget-sources!)
     (is (= [] (source/read-namespaces))))
   (testing "absolute filesystem :file metadata still hits ns-cache and read-namespaces when matching source-url"
     (let [v #'sample-fn
@@ -173,8 +173,8 @@
       (try
         (source/forget-sources!)
         (alter-meta! v assoc :file abs-path)
-        (is (= '(fn sample-fn [x y] (+ x y)) (:form (model-sources/find-source v))))
-        (is (= ['writ.source-test] (model-sources/read-namespaces)))
+        (is (= '(fn sample-fn [x y] (+ x y)) (:form (sources/find-source v))))
+        (is (= ['writ.source-test] (sources/read-namespaces)))
         (finally
           (reset-meta! v orig-meta)
           (source/forget-sources!))))))
@@ -208,7 +208,7 @@
       (is (str/includes? (ex-message ex) "line 8"))))
   (testing "def shadowing a record constructor is refused identically by var-defn and find-source"
     (is (nil? (source/var-defn #'->ShadowedRec)))
-    (is (nil? (model-sources/find-source #'->ShadowedRec)))
+    (is (nil? (sources/find-source #'->ShadowedRec)))
     (is (= :no-source
            (:reason (try (boundary/model-source '->ShadowedRec 'writ.source-test) nil
                          (catch clojure.lang.ExceptionInfo ex (ex-data ex)))))))
@@ -218,23 +218,23 @@
           orig-meta (meta v)]
       (try
         (is (= '(defn redefinable-fn [x] (+ x 1)) (:form (source/var-defn v))))
-        (is (= '(fn redefinable-fn [x] (+ x 1)) (:form (model-sources/find-source v))))
+        (is (= '(fn redefinable-fn [x] (+ x 1)) (:form (sources/find-source v))))
         (binding [*ns* (the-ns 'writ.source-test)]
           (eval '(defn redefinable-fn [x] (* x 10))))
         (is (nil? (source/var-defn v)))
-        (is (nil? (model-sources/find-source v)))
+        (is (nil? (sources/find-source v)))
         (is (= :no-source
                (:reason (try (boundary/model-source 'redefinable-fn 'writ.source-test) nil
                              (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))
         (alter-meta! v dissoc :file)
         (is (nil? (source/var-defn v)))
-        (is (nil? (model-sources/find-source v)))
+        (is (nil? (sources/find-source v)))
         (is (= :no-source
                (:reason (try (boundary/model-source 'redefinable-fn 'writ.source-test) nil
                              (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))
         (alter-meta! v assoc :file "nonexistent/repl_redef.clj")
         (is (nil? (source/var-defn v)))
-        (is (nil? (model-sources/find-source v)))
+        (is (nil? (sources/find-source v)))
         (is (= :no-source
                (:reason (try (boundary/model-source 'redefinable-fn 'writ.source-test) nil
                              (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))
@@ -250,4 +250,40 @@
           (is (= :source (:from s)))
           (is (= '(fn disk-only-fn [x] (* x 2)) (:form s))))
         (finally
-          (io/delete-file p true))))))
+          (io/delete-file p true)))))
+  (testing "find-source refuses non-classpath disk-loaded files so kernel cache cannot go stale"
+    (let [fresh-ns (symbol (str "writ.disk-temp-" (System/nanoTime)))
+          p-fresh (io/file (System/getProperty "java.io.tmpdir")
+                           (str "writ-source-fresh-" (System/nanoTime) ".clj"))]
+      (spit p-fresh (str "(ns " fresh-ns ")\n(defn fresh-disk-fn [x] (+ x 3))\n"))
+      (try
+        (source/forget-sources!)
+        (load-file (.getPath p-fresh))
+        (let [v (ns-resolve fresh-ns 'fresh-disk-fn)]
+          (is (nil? (source/source-url fresh-ns)))
+          (is (= '(defn fresh-disk-fn [x] (+ x 3)) (:form (source/var-defn v))))
+          (is (nil? (source/var-defn v {:classpath-only? true})))
+          (is (nil? (sources/find-source v)))
+          (is (= [] (sources/read-namespaces))))
+        (finally
+          (remove-ns fresh-ns)
+          (io/delete-file p-fresh true)
+          (source/forget-sources!))))
+    (let [v #'redefinable-fn
+          orig-val @v
+          orig-meta (meta v)
+          p-over (io/file (System/getProperty "java.io.tmpdir")
+                          (str "writ-source-over-" (System/nanoTime) ".clj"))]
+      (spit p-over "(ns writ.source-test)\n(defn redefinable-fn [x] (+ x 99))\n")
+      (try
+        (source/forget-sources!)
+        (load-file (.getPath p-over))
+        (is (= '(defn redefinable-fn [x] (+ x 99)) (:form (source/var-defn v))))
+        (is (nil? (source/var-defn v {:classpath-only? true})))
+        (is (nil? (sources/find-source v)))
+        (is (= [] (sources/read-namespaces)))
+        (finally
+          (alter-var-root v (constantly orig-val))
+          (reset-meta! v orig-meta)
+          (io/delete-file p-over true)
+          (source/forget-sources!))))))

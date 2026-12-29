@@ -131,7 +131,7 @@
             [writ.lean.clj-model.hints :as hints]
             [writ.lean.clj-model.lemmas :as lem]
             [writ.lean.clj-model.proof :as proof]
-            [writ.lean.clj-model.sources :as src]
+            [writ.lean.clj-model.sources :as sources]
             [writ.lean.clj-model.split :as split]
             [writ.lean.clj-model.state :as st]
             [writ.lean.clj-model.translate :as tr]
@@ -151,9 +151,9 @@
 
 ;; ── Sources (writ.lean.clj-model.sources) ──────────────────────────────────────────────
 
-(def find-source src/find-source)
-(def find-constant src/find-constant)
-(def forget-sources! src/forget-sources!)
+(def find-source sources/find-source)
+(def find-constant sources/find-constant)
+(def forget-sources! sources/forget-sources!)
 
 ;; ── Types to cases ──────────────────────────────────────────────────────────────────────
 
@@ -987,7 +987,7 @@
             hints/*hints* (::hints opts)
             callees/*find-source* find-source
             callees/*find-constant* find-constant
-            callees/*source-override* (some-> (::guards opts) src/requires-override)
+            callees/*source-override* (some-> (::guards opts) sources/requires-override)
             a/*verbose* false]
     (attempt spec-ns law-name prop tenv over?)))
 
@@ -1316,7 +1316,7 @@
     (cond-> {:results (mapv (fn [r o] (cond-> r o (assoc :kernel (kernel-entry o)))) results outcomes)
              :evidence (when (seq checked) (cond-> {:export export :laws (vec checked)}
                                              (seq cert-evidence) (assoc :certificates cert-evidence)))
-             :export export :lemmas lemmas :sources (src/read-namespaces)}
+             :export export :lemmas lemmas :sources (sources/read-namespaces)}
       (seq certs) (assoc :certificates certs))))
 
 (defn- shared-declaration?
