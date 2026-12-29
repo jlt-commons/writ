@@ -17,6 +17,7 @@
             [writ.spec.instrument :refer [unwrap! with-uses wrap!]]
             [writ.spec.report :refer [thin-tests unqualify-form]]
             [writ.spec.prove :refer [read-cache spit-whole!]]
+            [writ.evidence :as evidence]
             [writ.hash :as hash]))
 
 ;; --- more trials for a law that is only tested --------------------------------------
@@ -32,7 +33,7 @@
   [r opts]
   (let [{extra :trials} (merge more-trials-default (when (map? (:more-trials opts)) (:more-trials opts)))]
     (and (or (= :tested (:status r)) (and (= :failed (:status r)) (:no-hypothesis r)))
-         (not (:lemma r)) (:prop r) (not (false? (:more-trials opts))) (pos? extra))))
+         (not (evidence/lemma? r)) (:prop r) (not (false? (:more-trials opts))) (pos? extra))))
 
 (defn- law-atoms-of [r]
   (let [[bs body] (leading-foralls (:prop r))] (law-atoms body (map first bs))))
@@ -185,7 +186,7 @@
         fresh (atom {})
         used (atom {})
         st {:ctx ctx :opts opts :dir dir :kept kept :code code :fresh fresh :used used}
-        out (par-map #(binding [*unprobed* (boolean (:totality %))] (law-more-trials st %)) rs)]
+        out (par-map #(binding [*unprobed* (boolean (evidence/totality? %))] (law-more-trials st %)) rs)]
     (when (and f (seq @fresh))
       (try (.mkdirs (io/file dir))
            ;; only what this run read or made: an entry for old code is dropped
@@ -454,7 +455,7 @@
         (doseq [err (behaviour/spec-errors e refs)]
           (problem! err))
         ;; a guard's own laws are about the spec's test, not the code
-        (doseq [law laws :when (not (or (:example law) (:guard-law law)))]
+        (doseq [law laws :when (not (or (evidence/example? law) (evidence/guard-law? law)))]
           (vet-law! v law))
         (check-rejects! v e tns ev laws)
         (vet-report spec-ns target @problems @(:checked v) ex-vals types))

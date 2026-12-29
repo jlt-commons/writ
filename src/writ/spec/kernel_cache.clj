@@ -26,6 +26,7 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [writ.evidence :as evidence]
             [writ.hash :as hash]
             [writ.source :as source]
             [writ.spec.prove :refer [spit-whole! writ-roots]]))
@@ -227,7 +228,7 @@
   and the certificates certs (kopts' writ.lean.clj-model.laws/certificates) under key k
   with sources now; or nil. Everything but the kernel's check of the export."
   [{:keys [kernel evidence lemmas] :as entry} export results certs k now]
-  (let [{ls true rs false} (group-by #(boolean (:lemma (first %))) (map vector results kernel))]
+  (let [{ls true rs false} (group-by #(evidence/lemma? (first %)) (map vector results kernel))]
     (cond
       (not (map? entry)) "it is not an entry"
       (not= format-version (:format entry)) "it is of another format"

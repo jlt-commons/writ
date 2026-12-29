@@ -5,6 +5,7 @@
             [writ.arity :as arity]
             [clojure.walk :as walk]
             [writ.book :as book]
+            [writ.evidence :as evidence]
             [writ.kind :as kind]
             [writ.lower :as l]
             [writ.prove.term :as pterm]
@@ -348,16 +349,12 @@
   false)
 
 (def levels
-  "What a law's evidence may be, strongest first.  A law is proved when the
-  prover proves it, when it is closed and evaluates to true, or when an
-  existential has a witness; tested when it only ran on generated inputs.
-  :total asks for proof of every law, each signed fn's totality included,
-  which :proved leaves tested."
-  [:total :proved :tested])
+  "What a law's evidence may be required to meet, strongest first
+  (writ.evidence/levels)."
+  evidence/levels)
 
 (defn check-level! [where lv]
-  (when-not (some #{lv} levels)
-    (fail! where ": :require must be :total, :proved or :tested, had: " (pr-str lv))))
+  (evidence/check-level! where lv))
 
 (defn contract-fn!
   "Check an ann's :requires or :ensures: (fn [arg ...] test), taking n

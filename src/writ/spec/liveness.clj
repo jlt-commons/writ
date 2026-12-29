@@ -498,6 +498,7 @@
   [spec-ns e gname depth us]
   (vec (for [p (properties e)]
          {:name (law-name gname p)
+          :kind :temporal
           :oid (str "behaviour." gname ".temporal." (:name p))
           :walked "a search of every state its fair behaviours reach"
           :run-of {:spec spec-ns :depth depth :temporal (str (:name p))}

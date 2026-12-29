@@ -281,6 +281,7 @@
                    :when (seq hit)
                    :let [avs (reduce (fn [acc [i t]] (conj acc (arg-var t i (set acc)))) [] (map-indexed vector params))]]
                {:name (symbol (str f ":keeps-requires"))
+                :kind :keeps-requires
                 :oid (str "requires." f)
                 :prop (list 'forall (vec (interleave avs params)) (list 'vector? [(apply list f avs)]))
                 :explain (str "`" f "` calls " (str/join ", " (map #(str "`" % "`") hit))

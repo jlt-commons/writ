@@ -241,6 +241,7 @@
         calls (into {} (:calls e))]
     (str "plan: " spec-ns " for " (:target e)
          (case (:require e)
+           :kernel " (every law must be kernel-checked)"
            :proved " (every law must be proved)"
            :total " (every law, and every signed fn's totality, must be proved)"
            nil)

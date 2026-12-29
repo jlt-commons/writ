@@ -5,10 +5,10 @@
             [writ.arity :as arity]
             [writ.record :as record]
             [clojure.java.io :as io]
-            [clojure.set :as set]
             [clojure.string :as str]
             [writ.book :as book]
             [writ.bundle :as bundle]
+            [writ.evidence :as evidence]
             [writ.hash :as hash]
             [writ.spec.generated :as generated]
             [writ.law :as lw]
@@ -29,13 +29,12 @@
             [writ.spec.graph :refer [default-depth graph-edges graph-flow-errors
              graph-rule-errors graph-runs graph-start-errors guard-draws
              invariant-errors vacuous-invariants]]
-            [writ.spec.plan :refer [tenv-of]]
-            [writ.spec.fit :refer [code-seeds compared-fields field-literals type-env-of]]
+            [writ.spec.fit :refer [code-seeds compared-fields field-literals tenv-of type-env-of]]
             [writ.spec.instrument :refer [component-laws entry unwrap! unwritten? wrap!]]
             [writ.spec.report :refer [format-report]]
             [writ.spec.model-check :as model-check]
             [writ.spec.prove :refer [*using* ambiguous-names erase-law proof-coverage prove-laws
-             kernel-proved-total? require-evidence spit-whole! step-fns validate-law-names! writ-version]]
+             require-evidence spit-whole! step-fns validate-law-names! writ-version]]
             [writ.spec.obligations :refer [assumption-results assumption-weakenings
              assumptions-used-weakenings contradictions law-weakenings obligation-status
              obligation-weakenings obligations* question-weakenings record-of weakening-text
@@ -73,9 +72,10 @@
     (reduce (fn [acc dep]
               (let [r (binding [*using* (conj *using* spec-ns)]
                         (check dep (-> (select-keys opts [:cache :cache-dir :seed :fuel :require])
+                                       (cond-> (= :kernel (:require opts)) (assoc :require :proved))
                                        ;; what this spec's laws reach in the
                                        ;; component is noted by this check
-                                       (assoc :adequacy false :coverage false))))
+                                       (assoc :adequacy false :coverage false :kernel false))))
                     proved (:writ.spec/proved-props r)
                     ;; a law that holds but is closed, or only witnessed, has
                     ;; nothing to instantiate: only an unproved forall is missed
@@ -109,7 +109,8 @@
                   r (when (and ins (not (contains? (conj *using* spec-ns) ins)))
                       (binding [*using* (conj *using* spec-ns)]
                         (check ins (-> (select-keys opts [:cache :cache-dir :seed :fuel :require])
-                                       (assoc :adequacy false :coverage false)))))
+                                       (cond-> (= :kernel (:require opts)) (assoc :require :proved))
+                                       (assoc :adequacy false :coverage false :kernel false)))))
                   relying (vec (sort-by str (map :name (filter #(contains? (:relies %) t) laws))))]
               (if-not r
                 acc
@@ -316,7 +317,7 @@
     {:e e :target (:target e) :anns (:anns e) :data (:data e) :proof-e proof-e
      :lemma-names (set (map :name (:lemmas proof-e)))
      ;; lemmas first, so a law proved after them may cite them
-     :laws (into (mapv #(assoc % :lemma true) (:lemmas proof-e)) (:laws e))
+     :laws (into (mapv #(assoc % :kind :lemma :lemma true) (:lemmas proof-e)) (:laws e))
      :static (timed :static #(if-let [errs (seq (bvars/declaration-errors spec-ns e))]
                                ;; the vars first: an undeclared one reads as effect code
                                {:ok false :error (str/join "\n" errs)}
@@ -470,44 +471,48 @@
                 (dissoc :detail)))))
 
 (defn- law-tested
-  "Law's trials, qp its proposition qualified, with its flags carried."
+  "Law's trials, qp its proposition qualified, with its explicit `:kind` and
+  metadata carried."
   [{:keys [ctx trials seed max-size]}
-   {:keys [name explain graph total totality lemma step-of witness guard-law example termination shown relies run-of spec-fact certificate vacuous-ok] f :fn} qp]
-  (cond-> (let [t (System/nanoTime)
-                cut-offs (atom [])
-                ;; a law whose walk of a behaviour graph was cut off
-                ;; is neither passed nor failed
-                r (binding [*unprobed* (boolean totality)
-                            brun/*cut-offs* cut-offs]
-                    (brun/inconclusive
-                      (test-law ctx {:name name :prop qp :witness witness :termination termination}
-                                {:trials trials :seed seed :max-size max-size})
-                      @cut-offs))
-                ;; a termination law, or an obligation a hypothesis no input meets
-                ;; proves (a transition the region never takes), is not refuted by
-                ;; trials that never meet it: the prover decides it
-                r (if (and (or termination vacuous-ok) (:no-hypothesis r))
-                    (-> r
-                        (assoc :status :tested :held 0 :unreachable-path true)
-                        (dissoc :no-hypothesis :counterexample :detail :error))
-                    r)]
-            (assoc r :prop qp :test-ms (quot (- (System/nanoTime) t) 1000000)))
-    explain (assoc :explain explain)
-    run-of (with-run run-of)
-    shown (assoc :shown shown)
-    (seq relies) (assoc :relies (vec (sort-by str relies)))
-    graph (assoc :graph graph)
-    step-of (assoc :step-of step-of)
-    guard-law (assoc :guard-law true)
-    ;; a model check's certificate law, decided by running it over the states it names
-    certificate (assoc :certificate true)
-    spec-fact (assoc :spec-fact true)
-    vacuous-ok (assoc :vacuous-ok true)
-    termination (assoc :termination true)
-    example (assoc :example example)
-    total (assoc :total true)
-    totality (assoc :totality true :fn f)
-    lemma (assoc :lemma true)))
+   {:keys [name explain graph total totality lemma step-of witness guard-law example termination shown relies run-of spec-fact certificate vacuous-ok] f :fn :as law} qp]
+  (let [kind (evidence/law-kind law)
+        tot? (evidence/totality? law)
+        term? (evidence/termination? law)]
+    (cond-> (let [t (System/nanoTime)
+                  cut-offs (atom [])
+                  ;; a law whose walk of a behaviour graph was cut off
+                  ;; is neither passed nor failed
+                  r (binding [*unprobed* tot?
+                              brun/*cut-offs* cut-offs]
+                      (brun/inconclusive
+                        (test-law ctx {:name name :prop qp :witness witness :termination term?}
+                                  {:trials trials :seed seed :max-size max-size})
+                        @cut-offs))
+                  ;; a termination law, or an obligation a hypothesis no input meets
+                  ;; proves (a transition the region never takes), is not refuted by
+                  ;; trials that never meet it: the prover decides it
+                  r (if (and (or term? vacuous-ok) (:no-hypothesis r))
+                      (-> r
+                          (assoc :status :tested :held 0 :unreachable-path true)
+                          (dissoc :no-hypothesis :counterexample :detail :error))
+                      r)]
+              (assoc r :kind kind :prop qp :test-ms (quot (- (System/nanoTime) t) 1000000)))
+      explain (assoc :explain explain)
+      run-of (with-run run-of)
+      shown (assoc :shown shown)
+      (seq relies) (assoc :relies (vec (sort-by str relies)))
+      graph (assoc :graph graph)
+      step-of (assoc :step-of step-of)
+      guard-law (assoc :guard-law true)
+      ;; a model check's certificate law, decided by running it over the states it names
+      certificate (assoc :certificate true)
+      spec-fact (assoc :spec-fact true)
+      vacuous-ok (assoc :vacuous-ok true)
+      termination (assoc :termination true)
+      example (assoc :example example)
+      total (assoc :total true)
+      totality (assoc :totality true :fn f)
+      lemma (assoc :lemma true))))
 
 (defn- qualified-prop
   "Law's proposition as a check runs and proves it: read through the
@@ -520,11 +525,10 @@
   "What law came to: vacuous when it calls no fn of the target or holds
   of any code, else its trials."
   [{:keys [helpers target data-tenv opaque numeric-fns] :as st}
-   {:keys [name prop lemma guard-law totality certificate] :as law}]
-  (let [p (eliminate-exists (desugar prop) helpers)
-        ;; a model check's certificate law is about the spec's transition system, whose
-        ;; events need not call the code
-        own? (or lemma guard-law totality certificate)]
+   {:keys [name prop] :as law}]
+  (let [kind (evidence/law-kind law)
+        p (eliminate-exists (desugar prop) helpers)
+        own? (evidence/own-law? law)]
     (try
       (lw/check-prop-shape! p)
       (let [qp (qualified-prop st law)]
@@ -534,17 +538,17 @@
           ;; a guard's own laws are about the spec's
           ;; test, not the code: that some value passes it
           (and (not own?) (not (calls-target? qp target)))
-          {:law name :status :vacuous
+          {:law name :kind kind :status :vacuous
            :why (str "it calls no fn of " target)}
 
           (and (not own?) (try-prove p data-tenv opaque numeric-fns))
-          {:law name :status :vacuous
+          {:law name :kind kind :status :vacuous
            :why (str "writ.norm proves it without looking at the "
                      "implementation, so any code satisfies it")}
 
           ;; a fn that may not terminate is not run (termination-first)
-          (and (:not-run st) (or totality (calls-target? qp target)))
-          {:law name :status :failed :counterexample {} :detail [] :error (:not-run st)}
+          (and (:not-run st) (or (evidence/totality? law) (calls-target? qp target)))
+          {:law name :kind kind :status :failed :counterexample {} :detail [] :error (:not-run st)}
 
           :else
           (law-tested st law qp)))
@@ -552,7 +556,7 @@
       ;; proposition, a type with no generator)
       ;; fails with the reason, not the whole check
       (catch Throwable ex
-        {:law name :status :failed :counterexample {} :detail []
+        {:law name :kind kind :status :failed :counterexample {} :detail []
          :error (or (ex-message ex) (str ex))}))))
 
 (defn- source-roots
@@ -617,6 +621,7 @@
                                   :writ.spec/uses (:uses e)})
          :laws (mapv (fn [l]
                        (assoc (select-keys l [:name :lemma :termination :totality :total :fn :opts :relies])
+                              :kind (evidence/law-kind l)
                               :qp (try (qualified-prop st l) (catch Throwable _ nil))))
                      (:laws st))}))))
 
@@ -626,7 +631,7 @@
   run the target could run it forever (a loop does not run out of
   stack), so those are not run."
   [st laws]
-  (let [term? :termination
+  (let [term? evidence/termination?
         firsts (par-map (fn [law] (checked-law st law)) (filter term? laws))
         diverging (vec (for [[law r] (map vector (filter term? laws) firsts)
                              :when (= :failed (:status r))]
@@ -698,7 +703,7 @@
   [{:keys [opts e lemma-names results spec-ns ctx timed laws] :as st}]
   (let [level (or (:require opts) (:require e) :tested)
         _ (check-level! "`check`" level)
-        results (mapv #(cond-> % (contains? lemma-names (:law %)) (assoc :lemma true)) results)
+        results (mapv #(cond-> % (contains? lemma-names (:law %)) (assoc :kind :lemma :lemma true)) results)
         imports (imports-of spec-ns e opts)
         proof-run (timed :prover #(prove-laws (assoc (prover-inputs st (:tenv imports))
                                                      :results results :opts (prover-opts st imports)
@@ -737,30 +742,36 @@
     (assoc st :results (mapv #(brun/inconclusive % nil) (unqualify-detail target spec-ns results)))))
 
 (defn- with-kernel
-  "State st with, when opts ask (:kernel), each proved or tested law taken to writ's
-  kernel (writ.lean.clj-model.laws, loaded only then): its :kernel entry,
-  the report's summary and the evidence a bundle carries."
-  [{:keys [opts results spec-ns tenv timed e target writ-version] :as st}]
-  (if-let [k (:kernel opts)]
-    (let [kopts (if (map? k) k {})
-          ;; a model check's certificates, which the kernel builds over the laws' theorems,
-          ;; a transition's block template read as the laws are
-          qualify #(qualified-prop st {:prop %})
-          certs (into (vec (model-check/kernel-certificates spec-ns e qualify))
-                      ((requiring-resolve 'writ.spec.action-model/kernel-certificates) spec-ns e qualify))
-          kopts (cond-> kopts (seq certs) (assoc :writ.lean.clj-model.laws/certificates certs))
-          ;; the outcome of an earlier check of the same laws, code and writ, once the
-          ;; kernel has checked its evidence again (writ.spec.kernel-cache)
-          {:keys [results evidence certificates cache]}
-          (timed :kernel #((requiring-resolve 'writ.spec.kernel-cache/check-laws)
-                           (when-not (= false (:cache opts)) (or (:cache-dir opts) ".writ-cache"))
-                           {:spec-ns spec-ns :target target :writ-version writ-version}
-                           results tenv kopts
-                           (fn [] ((requiring-resolve 'writ.lean.clj-model.laws/check-laws) spec-ns results tenv kopts))))]
-      (assoc st :results results :kernel-evidence evidence :kernel-certificates certificates
-             :kernel-cache cache
-             :kernel-summary ((requiring-resolve 'writ.lean.clj-model.laws/coverage) results)))
-    st))
+  "State st with, when opts ask (:kernel) or the spec/laws ask for
+  `:require :kernel` (and `:kernel false` is not set), each proved or tested
+  law taken to writ's kernel (writ.lean.clj-model.laws, loaded only then):
+  its :kernel entry, the report's summary and the evidence a bundle carries."
+  [{:keys [opts results laws level spec-ns tenv timed e target writ-version] :as st}]
+  (let [k (:kernel opts)
+        run-kernel? (or (and (some? k) (not (false? k)))
+                        (and (not (false? k)) (evidence/needs-kernel? level laws)))]
+    (if run-kernel?
+      (let [kopts (if (map? k) k {})
+            ;; a model check's certificates, which the kernel builds over the laws' theorems,
+            ;; a transition's block template read as the laws are
+            qualify #(qualified-prop st {:prop %})
+            certs (into (vec (model-check/kernel-certificates spec-ns e qualify))
+                        ((requiring-resolve 'writ.spec.action-model/kernel-certificates) spec-ns e qualify))
+            kopts (cond-> kopts
+                    (seq certs) (assoc :writ.lean.clj-model.laws/certificates certs)
+                    (evidence/needs-kernel? level laws) (assoc :writ.lean.clj-model.laws/attempt-evaluated true))
+            ;; the outcome of an earlier check of the same laws, code and writ, once the
+            ;; kernel has checked its evidence again (writ.spec.kernel-cache)
+            {:keys [results evidence certificates cache]}
+            (timed :kernel #((requiring-resolve 'writ.spec.kernel-cache/check-laws)
+                             (when-not (= false (:cache opts)) (or (:cache-dir opts) ".writ-cache"))
+                             {:spec-ns spec-ns :target target :writ-version writ-version}
+                             results tenv kopts
+                             (fn [] ((requiring-resolve 'writ.lean.clj-model.laws/check-laws) spec-ns results tenv kopts))))]
+        (assoc st :results results :kernel-evidence evidence :kernel-certificates certificates
+               :kernel-cache cache
+               :kernel-summary ((requiring-resolve 'writ.lean.clj-model.laws/coverage) results)))
+      st)))
 
 (defn- with-invariants
   "State st with, for a behaviour spec's invariants, each failing obligation's counterexample
@@ -791,7 +802,7 @@
   (assoc st :results (require-evidence
                        results
                        ;; a lemma is there to be cited, so it must be proved
-                       (mapv #(if (:lemma %) (assoc-in % [:opts :require] :proved) %) laws)
+                       (mapv #(if (evidence/lemma? %) (assoc-in % [:opts :require] :proved) %) laws)
                        level)))
 
 (defn- adequacy-props
@@ -801,14 +812,14 @@
   (concat (keep #(when-let [p (:prop %)]
                    (cond-> (vary-meta p assoc :writ.spec/law
                                       ;; an exists never rejects a stand-in
-                                      (when-not (or (:graph %) (:guard-law %)
+                                      (when-not (or (:graph %) (evidence/guard-law? %)
                                                     (quant? (second (leading-foralls p)))
                                                     (head? p "exists"))
                                         (:law %))
                                       :writ.spec/example (some-> (:example %) (assoc :spec-ns spec-ns)))
                      (:hypothesis-witness %)
                      (vary-meta assoc :writ.spec/witness (:hypothesis-witness %))))
-                (remove #(or (:lemma %) (:step-of %) (:termination %) (:totality %)) results))
+                (remove #(or (evidence/lemma? %) (:step-of %) (evidence/termination? %) (evidence/totality? %)) results))
           (for [m (:machines e)]
             (qualify (machine-prop m e) #{} publics interns
                      target spec-ns))))
@@ -863,7 +874,7 @@
   (when (some #(= :failed (:status %)) results)
     (let [signed (set (map #(symbol (name target) (name %)) (keys anns)))]
       (contradictions
-        (for [r results :when (and (:prop r) (not (:lemma r)))]
+        (for [r results :when (and (:prop r) (not (evidence/lemma? r)))]
           {:name (:law r) :prop (:prop r)})
         results signed
         #(eval-in spec-ns %)
@@ -878,10 +889,10 @@
   [{:keys [per-fn results spec-ns refs] :as st}]
   (let [gaps (vec (for [{f :fn s :survivors} per-fn :when (seq s)]
                     {:fn f :survivors s}))
-        lemma-results (mapv #(-> % (dissoc :prop :lemma) (set/rename-keys {:law :lemma}))
-                            (filter :lemma results))
+        lemma-results (mapv #(-> % (dissoc :prop :lemma :law) (assoc :lemma (:law %)))
+                            (filter evidence/lemma? results))
         proved-props (vec (for [r results
-                                :when (and (:prop r) (= :proved (:status r)) (not (:lemma r)))]
+                                :when (and (:prop r) (= :proved (:status r)) (not (evidence/lemma? r)))]
                             {:name (symbol (str spec-ns) (str (:law r)))
                              :prop (erase-law (:prop r) refs spec-ns)
                              :assumptions-used (vec (:assumptions-used r))}))
@@ -889,7 +900,7 @@
     (assoc st :gaps gaps :lemma-results lemma-results :proved-props proved-props :contras contras
            ;; whether each law is about every input, read before :prop goes
            :results (mapv #(cond-> (dissoc % :prop) (head? (:prop %) "forall") (assoc :writ.spec/general true))
-                          (remove :lemma results)))))
+                          (remove evidence/lemma? results)))))
 
 (defn- shut-guards
   "The guards a graph's runs walked never let pass, as text."
@@ -946,10 +957,10 @@
              :edges (count (graph-edges g))
              :status (if ok? :ok :failed)
              :writ.spec/obligations (count obls)
-             :writ.spec/steps (count (filter #(and (= (first g) (:step-of %)) (not (:guard-law %))
+             :writ.spec/steps (count (filter #(and (= (first g) (:step-of %)) (evidence/graph-step? %)
                                           (= :witnessed (:status %)))
                                     results))
-             :writ.spec/unproved (count (remove #(= :proof (:evidence %)) obls))}
+             :writ.spec/unproved (count (remove evidence/writ-proved? obls))}
       (and ok? (:runs (second g))) (assoc :runs (:runs (second g)))
       (and ok? (some #(= (first g) (first %)) (:invariants e)))
       (assoc :writ.spec/held (vec (distinct (for [[g' st] (:invariants e)
@@ -1080,11 +1091,12 @@
   (str (if-let [b (:bundle opts)] (.getName (io/file b)) (str spec-ns ".bundle")) ".kernel.edn"))
 
 (defn- kernel-required
-  "The laws of results that need proof and have only the kernel's: a
-  fn's totality law writ only tested, which its kernel checked."
-  [results]
+  "The laws of results whose requirement rests on the kernel's evidence:
+  any law under `:require :kernel`, or a fn's totality law writ only tested
+  under `:require :total`."
+  [results level]
   (vec (for [r results
-             :when (and (kernel-proved-total? r) (= :proved (:require r)) (= :test (:evidence r)))]
+             :when (evidence/kernel-required? r level)]
          (:law r))))
 
 (defn- kernel-evidence-of
@@ -1093,9 +1105,9 @@
   and the bundle's reference to it, with the laws of results whose
   required proof is the kernel's (:required). nil when the kernel checked
   none."
-  [kernel-evidence results spec-ns opts]
+  [kernel-evidence results level spec-ns opts]
   (let [ks (vec (:laws kernel-evidence))
-        required (kernel-required results)]
+        required (kernel-required results level)]
     (when (seq ks)
       (let [text (hash/pr-full (cond-> {:writ.kernel/evidence 1 :spec spec-ns
                                         :laws ks :export (:export kernel-evidence)}
@@ -1133,7 +1145,7 @@
                                               :when (and a (= :held st))]
                                           [a s]))})
                    (cond-> (:depth opts) (assoc :depth (:depth opts))))
-        [kref ktext] (when ev (kernel-evidence-of kernel-evidence (:laws r) spec-ns opts))]
+        [kref ktext] (when ev (kernel-evidence-of kernel-evidence (:laws r) level spec-ns opts))]
     (cond-> (assoc r :writ.spec/proof-evidence
                    (some-> ev (cond-> kref (assoc :kernel kref)) bundle/artifact))
       ktext (assoc :writ.spec/kernel-evidence ktext))))

@@ -24,6 +24,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [writ.canonical :as canonical]
+            [writ.evidence :as evidence]
             [writ.hash :as hash]
             [writ.loop :as loop]
             [writ.proposition :as proposition]
@@ -299,7 +300,7 @@
   [target entry]
   (when (get-in entry [:args :total])
     (let [[_ f] (re-matches #"(.+):total" (str (:law entry)))]
-      (not-empty (spec-prove/total-fns target {:totality (some? f) :fn f}
+      (not-empty (spec-prove/total-fns target {:kind (when f :totality) :totality (some? f) :fn f}
                                        (get-in entry [:args :lemmas]))))))
 
 (defn- verify-proof [state entry]
@@ -690,7 +691,7 @@
   step never throws, and says so; only a law that is not a fn's totality
   may be."
   [l e]
-  (and (:total l) (not (:totality l)) (not (get-in e [:args :total]))))
+  (and (:total l) (not (evidence/totality? l)) (not (get-in e [:args :total]))))
 
 (defn- args-mismatch
   "nil when each proof of the bundle replays with the arguments a check
@@ -702,7 +703,7 @@
         entries (filter :args (:laws bundle))
         rs (for [e entries
                  :let [l (get by-name (:law e))]]
-             (cond-> (assoc (select-keys l [:lemma :termination :totality :total :fn])
+             (cond-> (assoc (select-keys l [:kind :lemma :termination :totality :total :fn])
                             :law (:law e) :prop (:qp l))
                (total-unproved? l e) (dissoc :total)))
         expected (spec-prove/replay-args (:prover-in st) (:assumptions bundle) rs)

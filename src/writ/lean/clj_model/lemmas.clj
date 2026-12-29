@@ -29,6 +29,7 @@
   that failed, was only tested, or was checked under an assumption is never handed here."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
+            [writ.evidence :as evidence]
             [writ.lean.config :as config]
             [writ.lean.core :as a]
             [writ.lean.env :as env]
@@ -336,7 +337,7 @@
   it, with no assumption (:assumes) and not in throw mode, and writ did not refute it: a lemma
   that failed, or was only tested, is no theorem."
   [r o]
-  (boolean (and (:lemma r) (= :checked (:kernel o)) (not (:assumes o)) (not (:mode o))
+  (boolean (and (evidence/lemma? r) (= :checked (:kernel o)) (not (:assumes o)) (not (:mode o))
                 (not= :failed (:status r)))))
 
 (def ^:private retried
@@ -349,7 +350,7 @@
   order: the ones not checked are tried again while another is admitted, so the outcome does
   not depend on the order the proof namespace states them in."
   [f results]
-  (loop [pending (filterv #(:lemma (nth results %)) (range (count results))) done {}]
+  (loop [pending (filterv #(evidence/lemma? (nth results %)) (range (count results))) done {}]
     (let [[done' left admitted]
           (reduce (fn [[d p n] i]
                     (let [r (nth results i)
@@ -367,7 +368,7 @@
   ({qualified-fn {:params [T…] :ret T}}, else read from the spec, qualified by its target);
   nil when results have no lemma."
   [spec-ns results anns]
-  (when (some :lemma results)
+  (when (some evidence/lemma? results)
     (context (or anns
                  (try (let [e ((requiring-resolve 'writ.spec.instrument/entry) spec-ns nil)]
                         (into {} (for [[f sig] (:anns e)] [(symbol (str (:target e)) (name f)) sig])))

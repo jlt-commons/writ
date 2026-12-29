@@ -136,6 +136,7 @@
             [writ.lean.clj-model.state :as st]
             [writ.lean.clj-model.translate :as tr]
             [writ.arity :as arity]
+            [writ.evidence :as evidence]
             [writ.kind :as kind]
             [writ.lower :as lower]
             [writ.spec.prop :refer [ctor-info data-decl head? plain refinement]]
@@ -1109,11 +1110,6 @@
 
 ;; ── A check's laws ──────────────────────────────────────────────────────────────────────
 
-(defn- keeps-requires?
-  "Is result r a component's `f:keeps-requires` law?"
-  [r]
-  (boolean (and (:guard-law r) (not (:graph r)) (not (:step-of r)) (not (:termination r)))))
-
 (defn- components-of
   "The components spec `spec-ns` builds on (writ.spec.instrument/entry's
    :writ.spec/components), or nil when it is no spec."
@@ -1143,7 +1139,7 @@
    is not."
   [r guards]
   (cond (nil? (:prop r)) "a law with no proposition"
-        (and (keeps-requires? r) (empty? guards))
+        (and (evidence/keeps-requires? r) (empty? guards))
         (str "a component's :requires kept at each call: writ checks it by wrapping the"
              " component's fns to throw, and no component :requires was given to model that")))
 
@@ -1266,12 +1262,15 @@
   [spec-ns r tenv opts taken guards]
   (cond (out-of-scope-kind r guards) {:kernel :not-checked :reason :out-of-scope
                                       :detail (out-of-scope-kind r guards)}
-        ;; a model check's certificate law is decided by evaluation
-        (not (or (taken (:status r)) (and (:certificate r) (= :evaluated (:status r)))))
+        ;; a model check's certificate law (or a closed law under :require :kernel)
+        ;; is decided by evaluation
+        (not (or (taken (:status r))
+                 (and (= :evaluated (:status r))
+                      (or (evidence/certificate? r) (::attempt-evaluated opts)))))
         (skipped (:status r) taken)
         :else (check-law spec-ns (:law r) (:prop r) tenv
                          (cond-> (assoc opts ::hints (hints/trace-hints (:proof r)))
-                           (keeps-requires? r) (assoc ::guards guards)))))
+                           (evidence/keeps-requires? r) (assoc ::guards guards)))))
 
 (defn certificate-evidence
   "What the kernel evidence says of each certificate of cs (opts' ::certificates) the kernel
@@ -1294,16 +1293,16 @@
   (let [taken (attempt-set opts)
         guards (requires-guards (if (contains? opts :writ.spec/components)
                                   (:writ.spec/components opts)
-                                  (when (some keeps-requires? results) (components-of spec-ns))))
+                                  (when (some evidence/keeps-requires? results) (components-of spec-ns))))
         outcome #(law-outcome spec-ns % tenv opts taken guards)
         outcomes (binding [lem/*context* (lem/context-for spec-ns results (::anns opts))]
                    (let [ls (lem/outcomes outcome results)]
-                     (vec (map-indexed (fn [i r] (if (:lemma r) (get ls i) (outcome r))) results))))
+                     (vec (map-indexed (fn [i r] (if (evidence/lemma? r) (get ls i) (outcome r))) results))))
         ;; the laws checked, and the lemmas, whose theorems the export carries too for a replay
         ;; of the check to have the kernel check again (writ.spec.kernel-cache)
         entry (fn [i o] (let [r (nth results i)]
                           (when (= :checked (:kernel o))
-                            [(boolean (:lemma r)) (cond-> {:law (:law r) :theorems (:theorems o)} (:assumes o) (assoc :assumes (:assumes o)))])))
+                            [(evidence/lemma? r) (cond-> {:law (:law r) :theorems (:theorems o)} (:assumes o) (assoc :assumes (:assumes o)))])))
         {checked false lemmas true :or {checked [] lemmas []}} (update-vals (group-by first (keep-indexed entry outcomes)) #(mapv second %))
         ;; a model check's certificates, over the laws' theorems in this session
         by-law (into {} (map (fn [r o] [(:law r) o]) results outcomes))
@@ -1378,7 +1377,7 @@
    totality laws apart, as writ's proof count has them, under :total (:fns for :laws)."
   [results]
   ;; a lemma counts toward no law (writ.spec/lemma)
-  (let [{tot true rs false} (group-by #(boolean (:totality %)) (remove :lemma results))]
+  (let [{tot true rs false} (group-by evidence/totality? (remove evidence/lemma? results))]
     (cond-> (coverage* rs)
       (some :kernel tot) (assoc :total (let [c (coverage* tot)]
                                          (-> c (dissoc :laws) (assoc :fns (:laws c))))))))

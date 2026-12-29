@@ -2168,6 +2168,26 @@ it, removing the duplicate scalar tables and `laws.clj`'s duplicates of
 `writ.spec.prop` (`plain`, `subst`, `refinement`, `data-decl`). `prop`,
 `gen`, `interface`, `boundary`, and `laws` moved hashes for this.
 
+One evidence, law-kind, requirement, and reason model lives in `writ.evidence`
+(writ-x9d.9, pinned). Each checked law carries a per-law `:evidence` set (a
+subset of `#{:test :writ-proof :kernel}`) and an explicit `:kind` from
+`writ.evidence/law-kinds` instead of ad-hoc flag inference (removing
+`writ.lean.clj-model.laws/keeps-requires?`'s inference over `:guard-law`);
+`:require :kernel` is supported at the spec, law, and `check` levels (running
+the kernel unless `:kernel false` is set, failing cleanly when kernel evidence
+is absent, and pinning `:kernel :required` in proof bundles); and one shared
+reason vocabulary (`writ.evidence/reasons`, aliased by
+`writ.lean.clj-model.reasons/reasons`) spans the prover (`:reason-code`), the
+kernel route, and spec outcomes (`:unproved-reason`). `bundle`, `family`,
+`prove`, `spec`, `termination`, `lean/clj_model/laws`, `spec/action_model`,
+`spec/action_proof`, `spec/behaviour`, `spec/behaviour_induction`,
+`spec/behaviour_plan`, `spec/behaviour_vars`, `spec/check`, `spec/fakes`,
+`spec/fit`, `spec/graph`, `spec/instrument`, `spec/kernel_cache`, `spec/liveness`,
+`spec/liveness_rank`, `spec/model_check`, `spec/obligations`, `spec/plan`,
+`spec/prove`, `spec/report`, `spec/surface`, and `spec/trials` moved hashes for
+this, and `writ.lean.clj-model.reasons` is no longer required by the trusted
+base.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and

@@ -16,7 +16,9 @@
             [writ.spec.prop :refer [conforms? data-decl head? plain refinement]]
             [writ.spec.gen :refer [index-records type->gen]]
             [writ.spec.static :refer [core-name? ns-names]]
-            [writ.spec.plan :refer [tenv-of]]))
+            [writ.spec.plan :as plan]))
+
+(def tenv-of plan/tenv-of)
 
 (def ^:private int-window 2000)
 

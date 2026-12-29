@@ -32,6 +32,7 @@
   (:require [clojure.set :as set]
             [clojure.string :as str]
             [clojure.walk :as walk]
+            [writ.evidence :as evidence]
             [writ.lean.clj-model.state :as st]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.effects :as effects]
@@ -736,7 +737,7 @@
   "law ranging over e's vars too, set before it runs: a guard law as it is, a law over
   runs from :in (:from-init, or :walked) with the vars where the program's runs start them."
   [e law]
-  (cond (:guard-law law) law
+  (cond (evidence/guard-law? law) law
         ;; a walked law is over runs from :in too
         (or (:from-init law) (:walked law)) (update law :prop #(with-init-vars e %))
         :else (update law :prop #(with-vars e %))))

@@ -86,7 +86,7 @@
     "writ.behaviour-step-laws-test" 60, "writ.step-callers-test" 60, "writ.starved-test:2/4" 60,
     "writ.trusted-base-test" 90, "writ.starved-test:1/4" 60, "writ.speed-test" 50,
     "writ.draws-test" 50, "writ.prove-kind-test" 50, "writ.graph-test:1/2" 40,
-    "writ.evidence-test" 40, "writ.flow-test" 40, "writ.quint-fixtures-test" 40,
+    "writ.evidence-test" 40, "writ.evidence-model-test" 40, "writ.flow-test" 40, "writ.quint-fixtures-test" 40,
     "writ.assume-test" 40, "writ.behaviour-vars-test" 30, "writ.total-test" 30,
     "writ.arities-test" 30, "writ.step-map-test" 30, "writ.domain-test" 30, "writ.rejects-test" 30,
     "writ.witness-draws-test" 30, "writ.ensures-test" 30, "writ.prove-test:0/3" 30,

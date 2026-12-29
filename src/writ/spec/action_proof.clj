@@ -42,6 +42,7 @@
   (writ.spec.action-model): R closed under every transition and each step from R
   meeting [A]_v, the same system with R for T."
   (:require [clojure.string :as str]
+            [writ.evidence :as evidence]
             [writ.spec.behaviour :as bh]
             [writ.spec.behaviour-env :as benv]
             [writ.spec.behaviour-graph :as bgraph]
@@ -206,6 +207,7 @@
   value of the vars' shapes."
   [{:keys [e gname] :as ctx} p id pos body spec-only? & [tr]]
   (cond-> {:name (symbol (str gname "#temporal:" (:name p) ":" id))
+           :kind (if spec-only? :spec-fact :temporal)
            :oid (str "behaviour." gname ".temporal." (:name p) "." (str/replace id ":" "."))
            :prop (bgraph/with-mapped-calls e (list 'forall (into ['in (carrier ctx pos)] (bvars/binders e)) body))
            :explain (str "an obligation of `" (:name p) "`'s induction, " id)
@@ -273,7 +275,7 @@
 (defn- proved?
   "Is law result r proved: by writ, or by the kernel though writ only tested it?"
   [r]
-  (or (contains? #{:proved :evaluated} (:status r)) (= :kernel-checked (get-in r [:kernel :status]))))
+  (or (contains? #{:proved :evaluated} (:status r)) (evidence/kernel-checked? r)))
 
 (defn law-reasons
   "Why law results rs (nil for one that did not run) do not prove the property."
