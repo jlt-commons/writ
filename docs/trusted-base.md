@@ -1105,6 +1105,32 @@ The manifest covers these parts of an end-to-end code claim:
   does and `(apply + [nil])` is `(+ nil)`; it is re-associated only over
   integers. `(drop n (seq v))` is read as `(drop n v)` only for an integer
   `n`, as a vector's `drop` tests `n` before it is walked.
+  Symbolic evaluation reads `sort`, `sort-by`, `distinct`, ordered filtered
+  seqs, `(apply <= / < / >= / > xs)`, aggregates over filters closing over
+  maps, and record folds over sequences of unknown length (writ-6h6):
+  `(distinct xs)` is exact on known-length sequences (up to 16 elements), a
+  no-op on already-distinct collections, and a `:distinct` view step on
+  vectors and views of unknown length whose count is bounded in `[0, n]`,
+  at least 1 when non-empty, and equal to `n` iff elements are pairwise
+  distinct (failing side at fresh witness keys, holding side instantiated at
+  ground index pairs). Ordered filtered seqs support `vec`, `first`, `rest`,
+  `last`, `vector?` and `seq?`, while unordered sets never expose an element
+  order unless sorted. `fn-sig` / `sig-parts` read closed-over maps, vectors,
+  sets and unions so aggregates over filters closing over maps stay
+  consistent across equal closures. `(sort xs)` and `(sort-by k xs)` over
+  views of unknown length produce a fresh `:seqv` of the same count, ordered
+  by `<=` (or `<` for `sort` on already-distinct integer views), with
+  forward and backward membership connecting its elements to the source
+  view; `(apply <= / < / >= / > xs)` throws on empty and quantifies over
+  adjacent/ordered pairs. A record fold `(reduce f init xs)` over a `:seqv`
+  discovers preserved fields by fixed-point iteration and relates folds over
+  the same sequence and initial record by bisimulation induction checked in
+  the formula itself. Quantifier and distinctness axiom emission tracks
+  polarity (omitting dead antecedent axioms only), `lift` drops alternatives
+  syntactically contradicted by the current path, and `splits` splits
+  `(every? (fn [p] (and a b)) xs)` and non-recursive defn calls whose bodies
+  split (recording unfolded names for `verify`). `symbolic.clj`, `coll.clj`,
+  `evaluate.clj`, `fns.clj`, and `value.clj` are repinned for these.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

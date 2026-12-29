@@ -3,13 +3,15 @@
   defn of the target or the spec applied to values, and the clojure.core
   fns that call back into evaluation."
   (:require [writ.prove.term :as t :refer [head]]
-            [writ.prove.symbolic.value :refer [alts as-view concrete conj-f define! flat fold
-                                               give-up! guarded-elems note-walk! int-of lift lift2
-                                               lit-value merge-values on-path opaque-rest
-                                               opaque? plain-type plus? pruned record-throw! seq-append
-                                               seq-of seq-rest shape step! template throws! truth unmark marks *same*]]
-            [writ.prove.symbolic.coll :refer [apply-fn from-concrete negated ordered
-                                              view-agg]]
+            [writ.prove.symbolic.value :refer [alts as-view concrete conj-f define! flat flip-pol fold
+                                               fresh! give-up! guarded guarded-elems max-gen note-walk!
+                                               int-of lift lift2 lit-value merge-values on-path
+                                               opaque-rest opaque? plain-type plus? pruned
+                                               record-throw! seq-append seq-count seq-elem seq-len
+                                               seq-nth seq-of seq-rest shape step! template throws!
+                                               truth unmark marks with-pol witness-key *same*]]
+            [writ.prove.symbolic.coll :refer [amap-lookup apply-fn from-concrete negated ordered
+                                              run-steps same-equal view-agg with-same]]
             [writ.prove.symbolic.fns :refer [handlers path-of reduced-whole]]))
 
 (declare core* app-body ev uninterpreted-value)
@@ -127,6 +129,246 @@
   (path-of b)
   (core* st 'assoc-in [a b (apply-fn st c (into [(core* st 'get-in [a b])] (drop 3 args)))]))
 
+(defn- fresh-field-val
+  "A fresh symbolic value of v's shape/type under base and field key k, or nil."
+  [st base k v]
+  (cond
+    (:amap v) (let [m (:amap v)]
+                {:amap (assoc m :base {:id [(:id base) k] :args []} :stores [])})
+    (:seqv v) (let [s (:seqv v)
+                    b {:id [(:id base) k] :args []}]
+                {:seqv {:base b :off 0 :len (seq-len st b) :sfx [] :kind (:kind s) :et (:et s)}})
+    (contains? v :int) {:int (fresh! st :int)}
+    (contains? v :bool) {:bool (fresh! st :bool)}
+    (contains? v :const) (cond-> {:const (fresh! st :int)} (:ctype v) (assoc :ctype (:ctype v)))
+    :else nil))
+
+(defn- make-abs-record
+  "A record like init, keeping unchanged fields from init and giving mutated
+  fields fresh symbolic values under base; nil if any mutated field cannot
+  be abstracted."
+  [st base init unchanged rest-ok?]
+  (let [entries (for [[p k v] (:map init)]
+                  (if (contains? unchanged k)
+                    [p k v]
+                    (when-let [fv (fresh-field-val st base k v)] [p k fv])))]
+    (when (every? some? entries)
+      (cond-> {:map (vec entries)}
+        (:rest init) (assoc :rest (if rest-ok? (:rest init) (fresh! st :int)))
+        (and rest-ok? (contains? init :none)) (assoc :none (:none init))))))
+
+(defn- run-step-isolated
+  "Run (step-fn acc e) without polluting :throws or :ground."
+  [st step-fn acc e]
+  (let [{:keys [throws path gen]} @st]
+    (swap! st assoc :throws [] :path [] :gen (inc max-gen))
+    (try (apply-fn st step-fn [acc e])
+         (finally (swap! st assoc :throws throws :path path :gen gen)))))
+
+(defn- active-entries
+  "Map of key -> [guard val] for non-false entries of map value m (newest wins)."
+  [m]
+  (reduce (fn [acc [p k v]] (if (false? p) acc (assoc acc k [p v]))) {} (:map m)))
+
+(defn- all-maps?
+  "Is every alternative of v a :map whose active keys are a subset of all-ks?"
+  [v all-ks]
+  (let [as (alts v)]
+    (and (seq as)
+         (every? (fn [[_ m]] (and (:map m) (every? all-ks (keys (active-entries m))))) as))))
+
+(defn- discover-unchanged
+  "Fixed-point discovery of [unchanged-keys rest-unchanged?] preserved by
+  step-fn over record init and seqv xs; nil when step-fn does not return
+  a matching record."
+  [st step-fn init xs]
+  (let [init-es (active-entries init)
+        all-ks (set (keys init-es))
+        ew (seq-elem st xs (:int (witness-key st 'Int)))]
+    (loop [unchanged all-ks, rest-ok? true, iters (inc (count all-ks))]
+      (when (pos? iters)
+        (let [b {:id (symbol (str "%fp" (:n (swap! st update :n inc)))) :args []}
+              acc (make-abs-record st b init unchanged rest-ok?)]
+          (when acc
+            (let [nxt (run-step-isolated st step-fn acc ew)
+                  acc-es (active-entries acc)]
+              (when (all-maps? nxt all-ks)
+                (let [ms (mapv second (alts nxt))
+                      next-ok? (and rest-ok? (every? #(= (:rest %) (:rest acc)) ms))
+                      next-un (set (for [k unchanged
+                                         :when (every? #(= (get acc-es k) (get (active-entries %) k)) ms)]
+                                     k))]
+                  (if (and (= next-un unchanged) (= next-ok? rest-ok?))
+                    [unchanged rest-ok?]
+                    (recur next-un next-ok? (dec iters))))))))))))
+
+(defn- field-val [st m k]
+  (lift st (fn [mm] (or (second (get (active-entries mm) k)) {:nil true})) m))
+
+(defn- rel-record-fields
+  "Formula asserting two record values r1, r2 agree on named fields keep-ks."
+  [st r1 r2 keep-ks]
+  (let [e1 (active-entries r1) e2 (active-entries r2)]
+    (reduce conj-f true
+            (for [k keep-ks
+                  :let [[p1 v1] (get e1 k [false {:nil true}])
+                        [p2 v2] (get e2 k [false {:nil true}])]]
+              (conj-f [:iff p1 p2] [:or [:not p1] (same-equal st v1 v2)])))))
+
+(defn- rel-amap-at
+  "Formula asserting amaps m1, m2 agree at key k on presence and value
+  (restricted to record sub-keys sub-ks when non-nil)."
+  [st m1 m2 k sub-ks]
+  (let [[p1 v1] (amap-lookup st m1 k)
+        [p2 v2] (amap-lookup st m2 k)]
+    (conj-f [:iff p1 p2]
+            [:or [:not p1]
+             (if sub-ks
+               (rel-record-fields st v1 v2 sub-ks)
+               (same-equal st v1 v2))])))
+
+(defn- store-diff-keys
+  "Record keys where two store chains write a literal integer on one side and
+  a different value on the other."
+  [m1 m2]
+  (set (for [[_ _ _ r1] (:stores (:amap m1))
+             [_ _ _ r2] (:stores (:amap m2))
+             :when (and (:map r1) (:map r2))
+             :let [e1 (active-entries r1) e2 (active-entries r2)]
+             [rk [_ v1]] e1
+             :let [[_ v2] (get e2 rk)]
+             :when (and v2 (not= v1 v2)
+                        (or (and (contains? v1 :int) (integer? (:int v1)))
+                            (and (contains? v2 :int) (integer? (:int v2)))))]
+         rk)))
+
+(defn- probe-diff-subkeys
+  "For mutated amap fields whose values are records, return {field-k #{keep-sub-ks}}
+  dropping record sub-keys where f1 and f2 write differing literal integers."
+  [st f1 f2 init unchanged rest-ok? xs]
+  (let [b0 {:id (symbol (str "%prb" (:n (swap! st update :n inc)))) :args []}
+        acc0 (make-abs-record st b0 init unchanged rest-ok?)
+        all-ks (set (keys (active-entries init)))
+        ew (seq-elem st xs (:int (witness-key st 'Int)))
+        p1 (run-step-isolated st (:step f1) acc0 ew)
+        p2 (run-step-isolated st (:step f2) acc0 ew)]
+    (when (and (all-maps? p1 all-ks) (all-maps? p2 all-ks))
+      (into {}
+            (for [[_ k v] (:map init)
+                  :when (and (not (contains? unchanged k)) (:amap v) (map? (:vt (:amap v))))
+                  :let [m1 (field-val st p1 k) m2 (field-val st p2 k)
+                        drop-ks (when (and (:amap m1) (:amap m2)) (store-diff-keys m1 m2))
+                        all-rks (when (and (:amap m1) (:amap m2))
+                                  (set (for [[_ _ _ r] (concat (:stores (:amap m1)) (:stores (:amap m2)))
+                                             :when (:map r)
+                                             rk (keys (active-entries r))]
+                                         rk)))
+                        keep-ks (into #{} (remove drop-ks) all-rks)]
+                  :when (and (seq drop-ks) (seq keep-ks))]
+              [k keep-ks])))))
+
+(defn- bisim-reads-of
+  "Keys read or stored on mutated amap field k during the bisimulation step."
+  [st acc1 acc2 s1-m s2-m kw k]
+  (let [bid1 (:id (:base (:amap (field-val st acc1 k))))
+        bid2 (:id (:base (:amap (field-val st acc2 k))))
+        brs (for [[[bid _ ks] _] (:base-reads @st)
+                  :when (and (or (= bid bid1) (= bid bid2)) (= 1 (count ks)))]
+              {:int (first ks)})
+        stores (concat (map second (:stores (:amap s1-m)))
+                       (map second (:stores (:amap s2-m))))]
+    (vec (distinct (concat [kw] brs stores)))))
+
+(defn- register-bisim-steps!
+  "Register bisimulation conclusion at each ground key of both folds' outputs."
+  [st f1 f2 mut-ks sub-map bisim]
+  (doseq [[k _] mut-ks
+          :let [o1 (field-val st (:out f1) k)
+                o2 (field-val st (:out f2) k)
+                sk (get sub-map k)
+                fact (with-same (fn [gk] [:=> bisim (rel-amap-at st o1 o2 gk sk)]))]]
+    (swap! st update :key-steps (fnil conj [])
+           {:base (:base (:amap o1)) :src o1 :fact fact}
+           {:base (:base (:amap o2)) :src o2 :fact fact})))
+
+(defn- bisim-axiom!
+  "Build and assert the bisimulation implication [:=> [:=> hyps concl] bisim]
+  for mutated amap fields mut-ks, and register its output key-steps."
+  [st f1 f2 {:keys [acc1 acc2 s1-fs s2-fs w mut-ks]} sub-map]
+  (let [kws (into {} (for [[k m] mut-ks] [k (witness-key st (:kt m))]))
+        hyps (reduce conj-f [:and [:<= 0 w] [:< w (seq-count (:xs f2))]]
+                     (for [[k _] mut-ks
+                           rk (bisim-reads-of st acc1 acc2 (get s1-fs k) (get s2-fs k) (get kws k) k)]
+                       (rel-amap-at st (field-val st acc1 k) (field-val st acc2 k) rk (get sub-map k))))
+        concl (reduce conj-f true
+                      (for [[k _] mut-ks]
+                        (rel-amap-at st (get s1-fs k) (get s2-fs k) (get kws k) (get sub-map k))))
+        bisim (fresh! st :bool)]
+    (swap! st update :defs conj [:=> [:=> hyps concl] bisim])
+    (register-bisim-steps! st f1 f2 mut-ks sub-map bisim)))
+
+(defn- emit-fold-bisim!
+  "Emit one bisimulation-induction axiom relating folds f1 and f2 under sub-map
+  {field-k #{keep-record-subkeys} or nil}: if R(acc1, acc2) => R(step1, step2)
+  at fresh acc1, acc2, w, kw, then R(out1, out2) at every ground key."
+  [st f1 f2 sub-map]
+  (let [{:keys [xs init unchanged rest-ok?]} f2
+        all-ks (set (keys (active-entries init)))
+        mut-ks (vec (for [[_ k v] (:map init)
+                          :when (and (not (contains? unchanged k)) (:amap v))]
+                      [k (:amap v)]))
+        b1 {:id (symbol (str "%fa" (:n (swap! st update :n inc)))) :args []}
+        b2 {:id (symbol (str "%fb" (:n (swap! st update :n inc)))) :args []}
+        acc1 (make-abs-record st b1 init unchanged rest-ok?)
+        acc2 (make-abs-record st b2 init unchanged rest-ok?)
+        w (:int (witness-key st 'Int))
+        ew (seq-elem st xs w)]
+    (when (and acc1 acc2 (seq mut-ks))
+      (let [s1 (run-step-isolated st (:step f1) acc1 ew)
+            s2 (run-step-isolated st (:step f2) acc2 ew)]
+        (when (and (all-maps? s1 all-ks) (all-maps? s2 all-ks))
+          (let [s1-fs (into {} (for [[k _] mut-ks] [k (field-val st s1 k)]))
+                s2-fs (into {} (for [[k _] mut-ks] [k (field-val st s2 k)]))]
+            (when (every? (fn [[k _]] (and (:amap (get s1-fs k)) (:amap (get s2-fs k)))) mut-ks)
+              (bisim-axiom! st f1 f2 {:acc1 acc1 :acc2 acc2 :s1-fs s1-fs :s2-fs s2-fs :w w :mut-ks mut-ks} sub-map))))))))
+
+(defn- fold-agree!
+  "Relate a new fold f2 over xs from init with any earlier fold f1 over the
+  same xs and init via sound bisimulation induction."
+  [st f2]
+  (doseq [f1 (:folds @st)
+          :when (and (= (:xs f1) (:xs f2))
+                     (= (:init f1) (:init f2))
+                     (= (:unchanged f1) (:unchanged f2))
+                     (= (:rest-ok? f1) (:rest-ok? f2)))]
+    (emit-fold-bisim! st f1 f2 {})
+    (when-let [sub (probe-diff-subkeys st f1 f2 (:init f2) (:unchanged f2) (:rest-ok? f2) (:xs f2))]
+      (when (seq sub)
+        (emit-fold-bisim! st f1 f2 sub))))
+  (swap! st update :folds (fnil conj []) f2))
+
+(defn- seqv-record-fold
+  "(reduce step-fn init xs) for record init and seqv xs of unknown length:
+  fixed-point discovery of unchanged fields, :total throw check on an abstract
+  step, and bisimulation induction against other folds over the same xs/init."
+  [st step-fn init xs]
+  (let [[unchanged rest-ok?] (or (discover-unchanged st step-fn init xs)
+                                 (give-up! "reduce over a collection of unknown order"))
+        n (seq-count xs)
+        out-base {:id (symbol (str "%fold" (:n (swap! st update :n inc)))) :args []}
+        out-nz (or (make-abs-record st out-base init unchanged rest-ok?)
+                   (give-up! "reduce over a collection of unknown order"))]
+    (when (:total @st)
+      (let [tb {:id (symbol (str "%ftot" (:n (swap! st update :n inc)))) :args []}
+            acc-t (make-abs-record st tb init unchanged rest-ok?)
+            w (:int (witness-key st 'Int))
+            ew (seq-elem st xs w)]
+        (on-path st [:and [:<= 0 w] [:< w n]]
+                 #(guarded st (fn [a] (apply-fn st step-fn [a ew])) acc-t))))
+    (fold-agree! st {:xs xs :init init :step step-fn :out out-nz
+                     :unchanged unchanged :rest-ok? rest-ok?})
+    (merge-values st (define! st :bool [:= n 0]) init out-nz)))
+
 (defn- reduced-from
   "(reduce a b xs)."
   [st a b xs]
@@ -139,6 +381,12 @@
         ;; key by key, in any order the same
         (and (or (:amap xs) (:mmap xs)) (keyed-step st a))
         (lift st (fn [init] {:mmap {:op :fold :a init :b xs :step ((keyed-step st a) init)}}) b)
+        (:seqv xs)
+        (lift st (fn [init]
+                   (if (:map init)
+                     (seqv-record-fold st a init xs)
+                     (give-up! "reduce over a collection of unknown order")))
+              b)
         :else (give-up! "reduce over a collection of unknown order")))
 
 (defn- core-reduce [st _ [a b c :as args]]
@@ -147,14 +395,73 @@
     ;; with no initial value
     (lift st (fn [xs] (reduced-whole st a xs)) b)))
 
-;; (apply + xs): the sum of xs
+(def ^:private compare-ops
+  {'<= :<=, '< :<, '>= :>=, '> :>})
+
+(defn- compare-op-of [f]
+  (when (and (:named f) (= :cfn (first (:named f))))
+    (let [s (some-> (second (:named f)) name symbol)]
+      (when (contains? compare-ops s) s))))
+
+(defn- apply-compare-seqv
+  "(apply op xs) for op in #{<= < >= >} over a :seqv or a mapped view of one."
+  [st op s steps]
+  (let [cmp (compare-ops op)
+        n (seq-count s)
+        el (fn [i]
+             (let [[_ v0] (seq-nth st s i)
+                   [_ v] (run-steps st steps true v0 {:int i})]
+               v))]
+    (record-throw! st [:= n 0])
+    (when (:total @st)
+      (let [g (:gen @st 0)
+            w (:int (witness-key st 'Int))]
+        (try (swap! st assoc :gen (inc max-gen))
+             (on-path st [:and [:<= 0 w] [:< w n]]
+                      #(guarded st (fn [x] {:int (int-of x)}) (el w)))
+             (finally (swap! st assoc :gen g)))))
+    (let [pol (:pol @st :both)
+          pos? (= :pos pol)
+          neg-only? (and (= :neg pol) (:has-hyps @st))
+          b (fresh! st :bool)]
+      (when-not pos?
+        (let [w (:int (witness-key st 'Int))
+              t1 (int-of (el w))
+              t2 (int-of (el [:+ w 1]))
+              fails [:and [:<= 0 w] [:< [:+ w 1] n] [:not [cmp t1 t2]]]]
+          (swap! st update :defs conj [:=> [:not b] fails])))
+      (when-not neg-only?
+        (swap! st update :pair-quants (fnil conj [])
+               {:base (:base (:seqv s)) :src s :gen (:gen @st 0)
+                :at-pair (fn [ix iy]
+                           (let [i (:int ix) j (:int iy)
+                                 ti (int-of (el i)) tj (int-of (el j))]
+                             [:and [:=> b [:=> [:and [:<= 0 i] [:< i j] [:< j n]] [cmp ti tj]]]
+                                   [:=> b [:=> [:and [:<= 0 j] [:< j i] [:< i n]] [cmp tj ti]]]]))}))
+      (merge-values st (define! st :bool [:> n 0]) {:bool b} :bottom))))
+
+(defn- apply-compare [st op xs]
+  (cond
+    (:nil xs) (throws!)
+    (:vec xs) (if (empty? (:vec xs)) (throws!) (core* st op (:vec xs)))
+    (:seqv xs) (apply-compare-seqv st op xs [])
+    (and (:view xs) (:seqv (:src (:view xs)))
+         (every? #(contains? #{:map :map-indexed} (first %)) (:steps (:view xs))))
+    (apply-compare-seqv st op (:src (:view xs)) (:steps (:view xs)))
+    :else (give-up! (str "apply of " op " to a collection of unknown size"))))
+
+;; (apply + xs): the sum of xs; (apply <= / < / >= / > xs): order check
 (defn- core-apply [st _ [a b :as args]]
-  (if (and (= 2 (count args)) (plus? a))
+  (cond
+    (and (= 2 (count args)) (plus? a))
     (lift st (fn [xs] (cond (as-view xs) {:int (view-agg st (as-view xs) :sum)}
                             (:nil xs) {:int 0}
                             :else (core* st '+ (seq-of xs))))
           b)
-    (give-up! "apply of other than + to one collection")))
+    (and (= 2 (count args)) (compare-op-of a))
+    (let [op (compare-op-of a)]
+      (lift st (fn [xs] (apply-compare st op xs)) b))
+    :else (give-up! "apply of other than + to one collection")))
 
 ;; the vector forms, as the seq forms: vector? of them is not decided
 ;; mapv and filterv are map's and filter's elements, as a vector: read as
@@ -164,7 +471,8 @@
 
 (defn- core-filterv [st _ args] (core* st 'vec [(core* st 'filter args)]))
 
-(defn- core-not-any? [st _ args] {:bool [:not (truth (core* st 'some args))]})
+(defn- core-not-any? [st _ args]
+  {:bool [:not (with-pol st (flip-pol (:pol @st :both)) #(truth (core* st 'some args)))]})
 
 ;; second is the first of the rest, next the seq of it, for a value
 ;; of unknown shape as for any
@@ -407,7 +715,7 @@
 (defn- app-body
   [st f vs d]
   (swap! st update :used (fnil conj #{}) f)
-  (run-once st [f vs (marks vs) *same*] #(ev st (zipmap (:params d) vs) (:body d))
+  (run-once st [f vs (marks vs) *same* (:pol @st :both)] #(ev st (zipmap (:params d) vs) (:body d))
             (when (:recursive? d)
               (fn [thunk]
                 (swap! st #(-> % (update :depth (fnil inc 0))
@@ -418,28 +726,61 @@
 (defn- ev-if
   "The value of (if test then else) under env."
   [st env x]
-  (let [c (truth (ev st env (nth x 1)))
+  (let [pol (:pol @st :both)
+        test-t (nth x 1) then-t (nth x 2) else-t (nth x 3)
+        c-pol (cond (or (= [:lit false] else-t) (= test-t else-t) (= test-t then-t)) pol
+                    (= [:lit true] else-t) (flip-pol pol)
+                    :else :both)
+        v-test (with-pol st c-pol #(ev st env test-t))
+        c (truth v-test)
         c (if (or (boolean? c) (symbol? c)) c (define! st :bool c))]
     (cond
       ;; a test known either way: only its branch runs, as in Clojure
-      (true? c) (ev st env (nth x 2))
-      (false? c) (ev st env (nth x 3))
+      (true? c) (if (= test-t then-t) v-test (ev st env then-t))
+      (false? c) (if (= test-t else-t) v-test (ev st env else-t))
       ;; each branch is evaluated on its own path, so a throw in it
       ;; counts only when the test takes it there
       ;; a branch that gives up where the path cannot be taken is pruned
       :else (merge-values st c
-                          (on-path st c #(pruned st (fn [] (ev st env (nth x 2)))))
-                          (on-path st [:not c] #(pruned st (fn [] (ev st env (nth x 3)))))))))
+                          (if (= test-t then-t)
+                            v-test
+                            (on-path st c #(pruned st (fn [] (ev st env then-t)))))
+                          (if (= test-t else-t)
+                            v-test
+                            (on-path st [:not c] #(pruned st (fn [] (ev st env else-t)))))))))
+
+(def ^:private pol-preserving-fns
+  '#{every? some not-any? empty? seq count apply})
+
+(defn- distinct-count-eq?
+  "Is (= a b) comparing (count x) with (count (distinct x))?"
+  [a b]
+  (let [cnt? #(and (vector? %) (= :call (first %)) (= 'count (second %)) (= 3 (count %)))
+        dst? #(and (vector? %) (= :call (first %)) (= 'distinct (second %)) (= 3 (count %)))]
+    (and (cnt? a) (cnt? b)
+         (or (and (dst? (nth b 2)) (= (nth a 2) (nth (nth b 2) 2)))
+             (and (dst? (nth a 2)) (= (nth b 2) (nth (nth a 2) 2)))))))
 
 (defn- ev-call
   "The value of a call of a clojure.core fn under env."
   [st env x]
-  (if (= 'writ.prove.term/strict (second x))
-    ;; a binding runs before the body; where nothing may throw, its
-    ;; throws count whether or not the body reads it
-    (do (when (:total @st) (ev st env (nth x 2)))
-        (ev st env (nth x 3)))
-    (folded (core st (second x) (mapv #(ev st env %) (drop 2 x))))))
+  (let [f (second x)
+        pol (:pol @st :both)]
+    (cond
+      (= 'writ.prove.term/strict f)
+      (do (when (:total @st) (with-pol st :both #(ev st env (nth x 2))))
+          (ev st env (nth x 3)))
+      (= 'not f)
+      (folded (core st f (with-pol st (flip-pol pol) #(mapv (fn [a] (ev st env a)) (drop 2 x)))))
+      (= 'boolean f)
+      (folded (core st f (mapv #(ev st env %) (drop 2 x))))
+      (and (= '= f) (= 4 (count x)) (distinct-count-eq? (nth x 2) (nth x 3)))
+      (folded (core st f (mapv #(ev st env %) (drop 2 x))))
+      (contains? pol-preserving-fns f)
+      (let [args (with-pol st :both #(mapv (fn [a] (ev st env a)) (drop 2 x)))]
+        (folded (core st f args)))
+      :else
+      (with-pol st :both #(folded (core st f (mapv (fn [a] (ev st env a)) (drop 2 x))))))))
 
 (defn- ev-fn
   "The fn value of fn literal x under env."
@@ -451,7 +792,7 @@
     ;; place the binding is read, and a step's fn literal with it
     {:fn (fn [vs]
            (let [run #(ev st (merge env (zipmap ps vs)) body)]
-             (try (run-once st [:fn x captured vs (marks (concat (vals captured) vs)) *same*] run)
+             (try (run-once st [:fn x captured vs (marks (concat (vals captured) vs)) *same* (:pol @st :both)] run)
                   ;; run on a path of its own, it may give up where the
                   ;; caller's path prunes the branch: there it runs again
                   (catch clojure.lang.ExceptionInfo e
@@ -507,10 +848,11 @@
       :sq (ev-sq st env x)
       :if (ev-if st env x)
       :call (ev-call st env x)
-      :app (let [[_ f & args] x] (app st f (mapv #(ev st env %) args)))
+      :app (let [[_ f & args] x]
+             (app st f (with-pol st :both #(mapv (fn [a] (ev st env a)) args))))
       :fn (ev-fn st env x)
       :cfn (let [f (second x)] {:fn (fn [vs] (folded (core st f vs))) :named x})
       :dfn (let [f (second x)] {:fn (fn [vs] (app st f vs)) :named x})
       :ap (let [[_ f & args] x]
-            (apply-value st (ev st env f) (mapv #(ev st env %) args)))
+            (apply-value st (ev st env f) (with-pol st :both #(mapv (fn [a] (ev st env a)) args))))
       (ev-arith st env x))))

@@ -77,10 +77,10 @@
   the solver's certificate for it."
   (:require [writ.prove.term :as t :refer [head]]
             [writ.solve :as solve]
-            [writ.prove.symbolic.value :as value :refer [code! conj-f const? fn-sig max-gen
+            [writ.prove.symbolic.value :as value :refer [code! conj-f const? max-gen
                                                          plain-type rebuild state template
-                                                         var-value view-base view-sig]]
-            [writ.prove.symbolic.coll :refer [apply-fn view-at]]
+                                                         var-value view-base with-pol]]
+            [writ.prove.symbolic.coll :refer [apply-fn fn-sig view-at view-sig]]
             [writ.prove.symbolic.evaluate :as evaluate]))
 
 (declare pin decode prove*)
@@ -155,15 +155,16 @@
   "[i q x]: each quantified test q, by its place i, at each key x its map
   is read at where it is not yet instantiated."
   [st]
-  (for [[i q] (map-indexed vector (:quants @st))
-        :when (<= (:gen q) max-gen)
-        :let [src (:src (:view (:view q)))
-              [base] (view-base (:view q))
-              keys (distinct (concat (get-in @st [:ground (:id base) (:args base)])
-                                     (when (:amap src) (map second (:stores (:amap src))))))]
-        x keys
-        :when (not (contains? (get-in @st [:instanced i]) x))]
-    [i q x]))
+  (let [has-hyps? (:has-hyps @st)]
+    (for [[i q] (map-indexed vector (:quants @st))
+          :when (<= (:gen q) (if (and has-hyps? (= :pos (:pol q))) (inc max-gen) max-gen))
+          :let [src (:src (:view (:view q)))
+                [base] (view-base (:view q))
+                keys (distinct (concat (get-in @st [:ground (:id base) (:args base)])
+                                       (when (:amap src) (map second (:stores (:amap src))))))]
+          x keys
+          :when (not (contains? (get-in @st [:instanced i]) x))]
+      [i q x])))
 
 (defn- prefix-steps!
   "A prefix aggregate's step at each index its vector is read at.  A step taken in
@@ -203,10 +204,62 @@
   (swap! st assoc :gen (inc (:gen q)))
   (try
     (let [[c e] (view-at st (:view q) x)
-          body (truth (apply-fn st (:f q) [e]))]
+          body (with-pol st (if (= :pos (:pol q)) :pos :both) #(truth (apply-fn st (:f q) [e])))]
       (swap! st update :defs conj [:=> (:b q) [:=> c body]]))
     (catch clojure.lang.ExceptionInfo ex (unread! ex))
     (finally (swap! st assoc :gen 0))))
+
+(defn- ground-keys-of [st base src]
+  (vec (distinct (concat (get-in @st [:ground (:id base) (:args base)])
+                         (when (:amap src) (map second (:stores (:amap src))))))))
+
+(defn- pair-step-one! [st gen f]
+  (swap! st assoc :gen (inc gen))
+  (try (let [fact (f)] (swap! st update :defs conj fact))
+       (catch clojure.lang.ExceptionInfo ex (unread! ex))
+       (finally (swap! st assoc :gen 0))))
+
+(defn- pair-steps!
+  "Pairwise-universal facts (distinctness, sortedness) instantiated at
+  each pair of ground keys of their base, and against any suffix elements."
+  [st]
+  (let [taken (atom 0)
+        cap max-instances]
+    (doseq [[i {:keys [base src gen at-key at-pair]}] (map-indexed vector (:pair-quants @st))
+            :when (and (<= gen max-gen) (< @taken cap))
+            :let [ks (vec (take 16 (ground-keys-of st base src)))]]
+      (when at-key
+        (doseq [x ks
+                :while (< @taken cap)
+                :when (not (contains? (get-in @st [:pair-key-instanced i]) x))]
+          (swap! taken inc)
+          (swap! st update-in [:pair-key-instanced i] (fnil conj #{}) x)
+          (pair-step-one! st gen #(at-key x))))
+      (when at-pair
+        (doseq [a (range (count ks))
+                b (range (inc a) (count ks))
+                :while (< @taken cap)
+                :let [x (nth ks a) y (nth ks b) pk [x y]]
+                :when (not (contains? (get-in @st [:pair-instanced i]) pk))]
+          (swap! taken inc)
+          (swap! st update-in [:pair-instanced i] (fnil conj #{}) pk)
+          (pair-step-one! st gen #(at-pair x y)))))
+    @taken))
+
+(defn- key-steps!
+  "Per-key steps (backward sort membership, fold bisimulation) instantiated at
+  each ground key of their base, bounded by generation as prefix-steps! is."
+  [st round]
+  (let [taken (atom 0)]
+    (doseq [[i {:keys [base src fact]}] (map-indexed vector (:key-steps @st))
+            x (take 16 (ground-keys-of st base src))
+            :when (not (contains? (get-in @st [:key-stepped i]) x))]
+      (swap! taken inc)
+      (swap! st #(-> % (update-in [:key-stepped i] (fnil conj #{}) x) (assoc :gen (inc round))))
+      (try (when-let [f (fact x)] (swap! st update :defs conj f))
+           (catch clojure.lang.ExceptionInfo ex (unread! ex))
+           (finally (swap! st assoc :gen 0))))
+    @taken))
 
 (defn- instantiate!
   "Each quantified test's holding side, at each key the formula reads its
@@ -214,25 +267,28 @@
   key, or another map.  An instance that reads what evaluation cannot is
   left out -- one fact fewer, which only weakens what is assumed."
   [st]
-  (let [throws (:throws @st) path (:path @st)]
-    (swap! st assoc :path [])
+  (let [throws (:throws @st) path (:path @st) total (:total @st)]
+    (swap! st assoc :path [] :total false)
     (try
       (loop [round 0]
         (swap! st update :instantiation-rounds (fnil inc 0))
         ;; the steps and floors first: what they read is where the
         ;; quantifiers are instantiated this round
         (let [stepped (prefix-steps! st round)
+              kstepped (key-steps! st round)
+              paired (pair-steps! st)
               _ (count-floors! st)
               todo (instance-todo st)]
           ;; a step can read an index another step is taken at: on while either has work
-          (if-not (and (or (seq todo) (pos? stepped)) (< round 6) (< (:instances @st 0) max-instances))
+          (if-not (and (or (seq todo) (pos? stepped) (pos? kstepped) (pos? paired))
+                       (< round 6) (< (:instances @st 0) max-instances))
             ;; what is left undone at the cap, for a profile's saturation flag
             (swap! st assoc :pending-instances (count todo))
             (do
               (doseq [item todo :while (< (:instances @st 0) max-instances)]
                 (instance! st round item))
               (recur (inc round))))))
-      (finally (swap! st assoc :throws throws :path path)))))
+      (finally (swap! st assoc :throws throws :path path :total total)))))
 
 ;; --- goals ------------------------------------------------------------------------
 
@@ -247,12 +303,12 @@
   "{:formula :decls} saying that under hyps, goal g is truthy, for every
   value of the typed variables -- and, when opts has :total, that its
   evaluation never throws; nil when some part is outside."
-  [{:keys [types defs tenv total lenient rets trusted-rets trusted-used requires profile params total-fns
+  [{:keys [types defs tenv total rets trusted-rets trusted-used requires profile params total-fns
            generalized?]} hyps g]
   (try
     (let [st (state)
           facts (atom [])
-          _ (swap! st assoc :defs-of defs :tenv tenv :total total :rets (or rets {})
+          _ (swap! st assoc :defs-of defs :tenv tenv :total false :rets (or rets {})
                    :trusted-rets (or trusted-rets {}) :trusted-used trusted-used
                    :requires (or requires {}) :params (or params {}) :total-fns (or total-fns {})
                    ;; a generalised goal's variable stands for a call at each
@@ -280,7 +336,7 @@
                    (let [r (f) ws (:walks @st)]
                      (swap! st assoc :walks nil)
                      [r (sort-by pr-str ws)]))
-          hs (vec (keep #(try (let [[h ws] (walked (fn [] (truth (ev st env %))))]
+          hs (vec (keep #(try (let [[h ws] (walked (fn [] (with-pol st :pos (fn [] (truth (ev st env %))))))]
                                 (if (seq ws) [:=> (into [:and] ws) h] h))
                               (catch clojure.lang.ExceptionInfo e
                                 (swap! st assoc :walks nil)
@@ -289,11 +345,11 @@
                         ;; assumption is not made of the parts that need none
                         (mapcat and-parts hyps)))
           ;; what the goal may assume when it prunes a branch
-          _ (swap! st assoc :assumed (into (vec @facts) hs))
+          _ (swap! st assoc :assumed (into (vec @facts) hs) :has-hyps (boolean (seq hs)))
           ;; only what the goal throws on counts: a hypothesis that throws
           ;; is one the law does not assume
-          _ (swap! st assoc :throws [])
-          goal (let [[gl ws] (walked (fn [] (truth (ev st env g))))]
+          _ (swap! st assoc :throws [] :total total)
+          goal (let [[gl ws] (walked (fn [] (with-pol st :neg (fn [] (truth (ev st env g))))))]
                  (if (seq ws) (into [:and] (concat ws [gl])) gl))
           ;; the quantified facts, at the keys the formula reads
           _ (instantiate! st)
@@ -550,7 +606,9 @@
                  (catch clojure.lang.ExceptionInfo _ nil))]
       ;; a counter-model refutes the goal only where no quantified fact was left out:
       ;; one instantiated at some indices only can be met by a model no value is
-      (when (and *refuted* (= :invalid (:result r)) (empty? (:quants @st)) (empty? (:prefixes @st)))
+      (when (and *refuted* (= :invalid (:result r))
+                 (empty? (:quants @st)) (empty? (:prefixes @st))
+                 (empty? (:pair-quants @st)) (empty? (:key-steps @st)))
         (reset! *refuted* true))
       (record-profile! profile)
       (when (and *why* (not= :valid (:result r)))
@@ -610,16 +668,16 @@
         ;; split only to leave guards out; otherwise the hypotheses as
         ;; they are, which a certificate without :without-hyps is replayed under
         split (if (seq (:guards opts)) (vec (mapcat conjuncts hyps)) hyps)
-        gs (vec (keep-indexed (fn [i h] (when (guard? opts h) i)) split))]
-    (let [refuted (atom false)]
-      (or (when (seq gs)
-            (when-let [[c used] (prove-under opts (without split gs) g)]
-              [(assoc c :without-hyps gs) used]))
-          ;; a counter-model under all the hypotheses, not fewer, refutes the goal
-          (binding [*refuted* refuted] (prove-under opts hyps g))
-          ;; a goal the solver could not settle whole, in smaller parts, unless the
-          ;; whole has a counter-model (then so has a part)
-          (when-not @refuted (prove-parts opts hyps g))))))
+        gs (vec (keep-indexed (fn [i h] (when (guard? opts h) i)) split))
+        refuted (atom false)]
+    (or (when (seq gs)
+          (when-let [[c used] (prove-under opts (without split gs) g)]
+            [(assoc c :without-hyps gs) used]))
+        ;; a counter-model under all the hypotheses, not fewer, refutes the goal
+        (binding [*refuted* refuted] (prove-under opts hyps g))
+        ;; a goal the solver could not settle whole, in smaller parts, unless the
+        ;; whole has a counter-model (then so has a part)
+        (when-not @refuted (prove-parts opts hyps g)))))
 
 (defn- beta
   "Term g, an application of a fn literal to as many arguments, with the arguments put
@@ -629,6 +687,42 @@
     (let [[_ [_ ps body] & args] g]
       (when (and (every? symbol? ps) (= (count ps) (count args)))
         (t/subst body (zipmap ps args))))))
+
+(defn- split-body-and
+  "If body is an (and a b), possibly inside a let-style fn application,
+  return [body-with-a body-with-b]; else nil."
+  [body]
+  (cond
+    (and-form? body) [(nth body 1) (nth body 2)]
+    (and (= :ap (head body)) (vector? (second body)) (= :fn (head (second body))))
+    (let [[_ [_ ps inner] & args] body]
+      (when-let [[a b] (split-body-and inner)]
+        [(into [:ap [:fn ps a]] args) (into [:ap [:fn ps b]] args)]))))
+
+(defn- every-and-split
+  "If g is (every? (fn [p] ... (and a b)) xs), return the two subgoals
+  [(every? (fn [p] ... a) xs) (every? (fn [p] ... b) xs)]; else nil."
+  [g]
+  (when (and (= :call (head g)) (= 'every? (second g)) (= 4 (count g))
+             (vector? (nth g 2)) (= :fn (head (nth g 2))))
+    (let [[_ _ [_ ps body] xs] g]
+      (when-let [[a b] (split-body-and body)]
+        [[:call 'every? [:fn ps a] xs] [:call 'every? [:fn ps b] xs]]))))
+
+(defn- unfold-split
+  "If g is a non-recursive defn call whose unfolded body can be split,
+  return [f unfolded]; else nil."
+  [opts g]
+  (when (= :app (head g))
+    (let [[_ f & args] g
+          d (get-in opts [:defs f])]
+      (when (and d (not (:outside d)) (not (:recursive? d))
+                 (= (count (:params d)) (count args)))
+        (let [u (t/subst (:body d) (zipmap (:params d) args))]
+          (when (or (and-form? u) (or-form? u)
+                    (and (= :if (head u)) (= [:lit true] (nth u 3)))
+                    (beta u) (every-and-split u))
+            [f u]))))))
 
 (defn- splits
   "The ways goal g under hyps comes apart into smaller goals, each [hyps goal], whose
@@ -640,8 +734,10 @@
     (and a b)        a and b, or a and b where a holds;
     (if c x true)    x where c holds;
     ((fn [p] b) a)   b with a for p: the two are one value where a is one, and where a
-                     throws so does the application."
-  [hyps g]
+                     throws so does the application;
+    (every? (fn [p] (and a b)) xs)  every? of a and every? of b;
+    (f a ...)        unfolded body of non-recursive f when that body splits."
+  [opts hyps g]
   (let [hyps (vec hyps)]
     (cond
       (or-form? g)
@@ -655,32 +751,42 @@
       (and (= :if (head g)) (= [:lit true] (nth g 3)))
       [{:split [:implies] :goals [[(conj hyps (nth g 1)) (nth g 2)]]}]
       (beta g)
-      [{:split [:beta] :goals [[hyps (beta g)]]}])))
+      [{:split [:beta] :goals [[hyps (beta g)]]}]
+      (every-and-split g)
+      (let [[g1 g2] (every-and-split g)]
+        [{:split [:every-and] :goals [[hyps g1] [hyps g2]]}])
+      (unfold-split opts g)
+      (let [[f u] (unfold-split opts g)]
+        (for [s (splits opts hyps u)]
+          (assoc s :split [:unfold f (:split s)] :used (conj (or (:used s) #{}) f)))))))
 
 (defn- prove-split
   "[certificate used] proving each goal of split s, or nil."
-  [opts {:keys [split goals]}]
-  (loop [gs goals, cs [], used #{}]
+  [opts {:keys [split goals used]}]
+  (loop [gs goals, cs [], acc (or used #{})]
     (if-let [[h g] (first gs)]
       (when-let [[c u] (prove opts h g)]
-        (recur (rest gs) (conj cs c) (into used u)))
-      [{:split split :parts cs} used])))
+        (recur (rest gs) (conj cs c) (into acc u)))
+      [{:split split :parts cs} acc])))
 
 (defn- prove-parts
   "Goal g proved in parts (splits), each a smaller formula, as [certificate used] or nil;
   not under :total, where a throw is asked about."
   [opts hyps g]
   (when-not (:total opts)
-    (some #(prove-split opts %) (splits hyps g))))
+    (some #(prove-split opts %) (splits opts hyps g))))
 
 (defn verify
   "Does certificate c prove goal g under hyps (less the ones it names as
   made without)?  One made of parts proves each goal of the split it names."
   [opts hyps g c]
   (if-let [k (:split c)]
-    (let [s (first (filter #(= k (:split %)) (splits hyps g)))]
-      (boolean (and (not (:total opts)) s (= (count (:goals s)) (count (:parts c)))
-                    (every? identity (map (fn [[h g'] p] (verify opts h g' p)) (:goals s) (:parts c))))))
+    (let [s (first (filter #(= k (:split %)) (splits opts hyps g)))
+          ok (boolean (and (not (:total opts)) s (= (count (:goals s)) (count (:parts c)))
+                           (every? identity (map (fn [[h g'] p] (verify opts h g' p)) (:goals s) (:parts c)))))]
+      (when (and ok (:unfolded opts) (seq (:used s)))
+        (swap! (:unfolded opts) into (:used s)))
+      ok)
     (verify-whole opts hyps g c)))
 
 (defn- verify-whole

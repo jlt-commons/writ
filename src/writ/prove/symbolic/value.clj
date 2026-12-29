@@ -376,6 +376,16 @@
   (swap! st update :path conj c)
   (try (f) (finally (swap! st update :path pop))))
 
+(defn with-pol
+  "(f) with polarity p (:pos, :neg or :both) in st."
+  [st p f]
+  (let [old (:pol @st)]
+    (swap! st assoc :pol p)
+    (try (f) (finally (swap! st assoc :pol old)))))
+
+(defn flip-pol [p]
+  (case p :pos :neg :neg :pos :both))
+
 (defn- relevant-defs
   "The definitions and facts formulas fs depend on: those of the variables
   they mention, and of the variables those definitions mention, and so on
@@ -452,12 +462,41 @@
            (do (record-throw! st true) :bottom)
            (throw e)))))
 
+(defn- path-atoms
+  "Positive and negative atoms implied syntactically by path (flattening :and,
+  including through :def-of)."
+  [st path]
+  (let [def-of (:def-of @st)]
+    (loop [todo (vec path) out #{}]
+      (if-let [p (peek todo)]
+        (let [todo (pop todo)]
+          (cond
+            (contains? out p) (recur todo out)
+            (and (vector? p) (= :and (first p))) (recur (into todo (rest p)) (conj out p))
+            (and (symbol? p) (let [d (get def-of p)] (and (vector? d) (= :and (first d)))))
+            (recur (into todo (rest (get def-of p))) (conj out p))
+            :else (recur todo (conj out p))))
+        out))))
+
+(defn- path-contradicts?
+  "Is guard g syntactically contradicted by path atoms?"
+  [atoms g]
+  (cond
+    (false? g) true
+    (empty? atoms) false
+    (and (vector? g) (= :and (first g))) (boolean (some #(path-contradicts? atoms %) (rest g)))
+    (and (vector? g) (= :not (first g))) (contains? atoms (second g))
+    :else (contains? atoms [:not g])))
+
 (defn lift
   "Apply f to each alternative of v, merging the results; an alternative
   on which Clojure throws is never taken, and the throw is noted."
   [st f v]
   (if (:union v)
-    (union-of st (vec (for [[g x] (:union v)] [g (on-path st g #(pruned st (fn [] (guarded st f x))))])))
+    (let [atoms (path-atoms st (:path @st))]
+      (union-of st (vec (for [[g x] (:union v)
+                              :when (not (path-contradicts? atoms g))]
+                          [g (on-path st g #(pruned st (fn [] (guarded st f x))))]))))
     (if (= :bottom v) :bottom (guarded st f v))))
 
 (defn lift2 [st f a b]
@@ -468,7 +507,14 @@
   [v]
   (cond
     (= :bottom v) true
-    (:union v) (into [:or] (for [[g x] (:union v)] (conj-f g (truth x))))
+    (:union v) (let [ds (for [[g x] (:union v)
+                              :let [t (conj-f g (truth x))]
+                              :when (not (false? t))]
+                          t)]
+                 (cond (some true? ds) true
+                       (empty? ds) false
+                       (= 1 (count ds)) (first ds)
+                       :else (into [:or] ds)))
     (contains? v :bool) (:bool v)
     (:nil v) false
     :else true))
@@ -703,7 +749,7 @@
 
 (defn- amap-of
   "A map of unknown size of type ty, (Map K V) or (Index :k R), over base b."
-  [st b ty]
+  [_ b ty]
   (let [ty (plain-type ty)]
     (if (kind/index-type? ty)
       (let [{k :key r :of} (kind/index-parts ty)
@@ -746,7 +792,7 @@
 (defn- merge-amaps
   "Two maps over one base, merged under c: the stores they share, then
   each one's own under its side of c."
-  [st c a b]
+  [_ c a b]
   (let [sa (:stores (:amap a)) sb (:stores (:amap b))
         n (count (take-while true? (map = sa sb)))
         guard (fn [g ss] (map (fn [[h k p v]] [(conj-f g h) k p v]) ss))]
@@ -764,7 +810,7 @@
 ;; filter and the like quantify over the slice's indices as a map's over
 ;; its keys.
 
-(defn- seq-len
+(defn seq-len
   "The length of sequence base b, never negative."
   [st b]
   (let [k [(:id b) (:args b) :len]]
@@ -881,7 +927,7 @@
   {:view {:src src :proj proj :steps []}})
 
 (defn view-step [v step]
-  (update-in v [:view :steps] conj step))
+  (-> v (update-in [:view :steps] conj step) (update :view dissoc :kind)))
 
 (defn as-view
   "x as a view: a map of unknown size as its entries, a vector of unknown
@@ -936,48 +982,6 @@
         w (var-value st facts kt (:tenv @st) 'witness)]
     (swap! st update :defs conj-all @facts)
     w))
-
-(defn- canon
-  "Term t with each fn's parameters renamed by position and depth, so two
-  copies of one fn literal, #(pos? %) read twice, are one term."
-  [t]
-  ((fn walk [t depth]
-     (cond
-       (and (vector? t) (= :fn (head t)))
-       (let [[_ ps body] t
-             qs (mapv #(symbol (str "%" depth "_" %)) (range (count ps)))]
-         [:fn qs (walk (t/subst body (zipmap ps qs)) (inc depth))])
-       (and (vector? t) (not= :lit (head t))) (mapv #(walk % depth) t)
-       :else t))
-   t 0))
-
-(defn fn-sig
-  "[id captured-terms] of fn value f: which fn it is -- a core or spec fn
-  by name, a literal by its code, a set or a keyword used as a fn, a
-  negation or composition of such -- and the integer terms of the values
-  it closes over; nil when that is unknown."
-  [f]
-  (cond
-    (:named f) [(:named f) []]
-    (:term f) (let [ts (map flat (vals (:env f)))]
-                (when (every? some? ts) [[(canon (:term f)) (keys (:env f))] (vec (apply concat ts))]))
-    (:derived f) (let [[op & parts] (:derived f)
-                       ps (map fn-sig parts)]
-                   (when (every? some? ps) [(into [op] (map first ps)) (vec (mapcat second ps))]))
-    (and (:set f) (:elems (:set f)) (every? (comp true? first) (:elems (:set f))))
-    (let [ts (map (comp flat second) (:elems (:set f)))]
-      (when (every? some? ts) [[:set (count ts)] (vec (apply concat ts))]))
-    (and (contains? f :const) (= :keyword (:ctype f)) (integer? (:const f))) [[:keyword (:const f)] []]
-    :else nil))
-
-(defn view-sig
-  "[id captured-terms]: what a view's filters and maps are, as fn-sig says
-  of each, or nil when one is unknown."
-  [v]
-  (let [parts (for [[kind f] (:steps (:view v))]
-                (when-let [[id ts] (fn-sig f)] [[kind id] ts]))]
-    (when (every? some? parts)
-      [(mapv first parts) (vec (mapcat second parts))])))
 
 (defn one [c] [:ite c 1 0])
 
