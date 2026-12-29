@@ -130,7 +130,7 @@
     (let [tenv {:writ.spec/refines {'Small {:var 'x :base 'Int
                                             :pred #(< 0 %)
                                             :pred-form '(< 0 x)
-                                            :gen (gen/such-that #(< 0 %) gen/small-integer)}}
+                                            :gen (gen/fmap inc gen/nat)}}
                 'Wrap {:ctors {'wrap {:fields ['{:inner A :meta {:tag B :opt (Opt A)}}]}}
                        :params ['A 'B]}}
           ty '(Wrap Small Keyword)]
