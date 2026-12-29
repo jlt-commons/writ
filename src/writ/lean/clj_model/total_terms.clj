@@ -342,3 +342,51 @@
                 (when (and (= "CljM.idx" (head-name o)) (= 3 (count (args o))))
                   (let [i (last (args o))] (or (= i k) (and k0 (= k0 (nat-val i)))))))))
           lctx)))
+
+(defn strip-names
+  "Normalize binder names in Lean expression `x` to `\"_\"` so alpha-equivalent closed goals
+   share proof cache entries."
+  [x]
+  (let [memo (java.util.IdentityHashMap.)]
+    (letfn [(go [y]
+              (if-let [r (.get memo y)]
+                r
+                (let [r (case (e/tag y)
+                          :app (let [f (go (e/app-fn y)) a (go (e/app-arg y))]
+                                 (if (and (identical? f (e/app-fn y)) (identical? a (e/app-arg y))) y (e/app f a)))
+                          :lam (e/lam "_" (go (e/lam-type y)) (go (e/lam-body y)) (e/lam-info y))
+                          :forall (e/forall' "_" (go (e/forall-type y)) (go (e/forall-body y)) (e/forall-info y))
+                          :let (e/update-let y (go (e/let-type y)) (go (e/let-value y)) (go (e/let-body y)))
+                          :mdata (e/mdata (e/mdata-data y) (go (e/mdata-expr y)))
+                          :proj (e/proj (e/proj-type-name y) (e/proj-idx y) (go (e/proj-struct y)))
+                          y)]
+                  (.put memo y r)
+                  r)))]
+      (go x))))
+
+(defn find-cond
+  "The first `if` on a Bool (`Bool.rec` with a constant motive) strictly inside t, outside any
+   binder, or nil."
+  [t]
+  (letfn [(go [x top?]
+            (cond (and (not top?) (= "Bool.rec" (head-name x)) (= 4 (count (args x)))
+                       (not (e/has-loose-bvars? x))
+                       (not (e/has-loose-bvars? (e/lam-body (first (args x))))))
+                  x
+                  (e/app? x) (or (go (e/app-fn x) true) (go (e/app-arg x) false))
+                  :else nil))]
+    (go t true)))
+
+(defn find-idx
+  "The first `CljM.idx` application in t outside any binder, or nil."
+  [t]
+  (cond (= "CljM.idx" (head-name t)) (when-not (e/has-loose-bvars? t) t)
+        (e/app? t) (or (find-idx (e/app-fn t)) (find-idx (e/app-arg t)))
+        :else nil))
+
+(defn replace-in
+  "t with o replaced by x, outside any binder."
+  [t o x]
+  (cond (= t o) x
+        (e/app? t) (e/app (replace-in (e/app-fn t) o x) (replace-in (e/app-arg t) o x))
+        :else t))

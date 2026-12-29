@@ -21,7 +21,7 @@
    boundary's check-finite-conforms! is, applied to the atoms and facts, the kernel checking
    it with the rest of the proof."
   (:require [writ.kernel.expr :as k]
-            [writ.lean.clj-model.total-terms :refer [const V bool-ty btrue bfalse head-name args eqb refl]]
+            [writ.lean.clj-model.total-terms :refer [const V bool-ty btrue bfalse head-name args eqb refl strip-names]]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
             [writ.lean.level :as lvl]
@@ -159,19 +159,37 @@
   (k/replace x (fn [y _] (not (e/has-fvar-flag y)))
              (fn [y _] (some (fn [[t id]] (when (= y t) (e/fvar id))) subst))))
 
+(defn- bool-facts-of
+  "All `[pf ty [t b]]` from hypothesis `pf : ty`, unpacking nested `And`s via `And.left` /
+   `And.right` so conjunctions produced by `simp` (e.g. `b1 = true ∧ b2 = true ∧ b3 = true`)
+   are available as individual finite-atom facts."
+  [pf ty]
+  (if (= "And" (head-name ty))
+    (let [[a b] (args ty)]
+      (concat (bool-facts-of (e/app* (const "And.left") a b pf) a)
+              (bool-facts-of (e/app* (const "And.right") a b pf) b)))
+    (when-let [bf (bool-fact ty)]
+      [[pf ty bf]])))
+
+(defn- lctx-bool-facts [lctx]
+  (mapcat (fn [[id d]]
+            (when (= :local (:tag d))
+              (bool-facts-of (e/fvar id) (:type d))))
+          lctx))
+
 (defn- facts-for
-  "The hypotheses of lctx `t = true`/`t = false` over atoms among as and a few of their own
-   (`max-cases` together), as [[id type] …], and the atoms they and as read."
+  "The hypotheses of lctx `t = true`/`t = false` (including conjuncts of `And` hypotheses)
+   over atoms among as and a few of their own (`max-cases` together), as [[pf type] …], and
+   the atoms they and as read."
   [env lctx as]
-  (reduce (fn [[hs as :as acc] [id d]]
-            (let [fact (when (= :local (:tag d)) (bool-fact (:type d)))
-                  fa (when fact (atoms env lctx (first fact)))
+  (reduce (fn [[hs as :as acc] [pf ty [t _]]]
+            (let [fa (atoms env lctx t)
                   known (set (map first as))
                   as2 (into as (remove #(known (first %)) fa))]
               (if (and fa (some #(known (first %)) fa) (<= (cases-count as2) max-cases))
-                [(conj hs [id (:type d)]) as2]
+                [(conj hs [pf ty]) as2]
                 acc)))
-          [[] (vec as)] lctx))
+          [[] (vec as)] (lctx-bool-facts lctx)))
 
 (defn facts?
   "Has lctx a hypothesis `t = true`/`t = false` over the atoms of x (`facts-for`)?"
@@ -185,11 +203,11 @@
   nil)
 
 (defn- closed-proof
-  "cases-proof of T, kept in `*proofs*` with the one kernel checker of the run, whose
-   reductions of the closed cases it keeps too."
+  "cases-proof of T, kept in `*proofs*` (keyed up to alpha-equivalence) with the one kernel
+   checker of the run, whose reductions of the closed cases it keeps too."
   [env T ctorss]
   (if-let [c *proofs*]
-    (let [k [T ctorss]
+    (let [k [(strip-names T) ctorss]
           hit (find @c k)]
       (if hit
         (val hit)
@@ -212,7 +230,7 @@
       (when-not (e/has-fvar-flag T1)
         (let [T (reduce (fn [acc [t _]] (e/forall' "a" (atom-type lctx t) acc :default)) T1 (reverse as))]
           (when-let [pf (closed-proof env T (map second as))]
-            (apply e/app* pf (concat (map first as) (map (comp e/fvar first) hs)))))))))
+            (apply e/app* pf (concat (map first as) (map first hs)))))))))
 
 (defn answers-proof
   "A proof that `Option.isSome m = true`, m an optional answer over a few atoms of finite
@@ -259,9 +277,78 @@
     (when (and (= bool-ty α) (= btrue b) (finite? env lctx x))
       (decide-proof env lctx x btrue))))
 
+(defn- refute-closed-fact [env goal-ty all-facts]
+  (some (fn [[pf _ [t b]]]
+          (when-not (or (e/has-fvar-flag t) (e/has-mvar? t))
+            (let [v (closed-value env t)]
+              (when (and (#{"Bool.true" "Bool.false"} v) (not= v (head-name b)))
+                (e/app* (const (if (= "Bool.false" v) "CljM.fin_ft" "CljM.fin_tf"))
+                        goal-ty pf)))))
+        all-facts))
+
+(defn- refute-groups [facts]
+  (let [by-single (group-by #(ffirst (nth % 2)) (filter #(= 1 (count (nth % 2))) facts))
+        atom-sets (mapv #(set (map first (nth % 2))) facts)
+        comp-groups (map-indexed
+                     (fn [i f]
+                       (let [ai (nth atom-sets i)]
+                         (first (reduce (fn [[hs as] [j fj]]
+                                          (let [as2 (when (and (not= i j) (some ai (nth atom-sets j)))
+                                                      (vec (distinct (concat as (nth fj 2)))))]
+                                            (if (and as2 (<= (cases-count as2) max-cases))
+                                              [(conj hs fj) as2]
+                                              [hs as])))
+                                        [[f] (vec (nth f 2))]
+                                        (map-indexed vector facts)))))
+                     facts)
+        all-as (when (> (count facts) 1) (vec (distinct (mapcat #(nth % 2) facts))))]
+    (distinct (concat (map vector facts)
+                      (vals by-single)
+                      comp-groups
+                      (when (and all-as (<= (cases-count all-as) max-cases)) [facts])))))
+
+(defn- refute-finite-group [env lctx goal-ty grp]
+  (when (seq grp)
+    (let [as (vec (distinct (mapcat #(nth % 2) grp)))
+          subst (mapv (fn [[t _]] [t (swap! fresh inc)]) as)
+          T0 (reduce (fn [acc [_ ty _]] (e/forall' "h" ty acc :default)) (eqb bfalse btrue) (reverse grp))
+          T1 (e/abstract-many (replace-atoms T0 subst) (map second subst))]
+      (when-not (e/has-fvar-flag T1)
+        (let [T (reduce (fn [acc [t _]] (e/forall' "a" (atom-type lctx t) acc :default)) T1 (reverse as))]
+          (when-let [pf (closed-proof env T (map second as))]
+            (e/app* (const "CljM.fin_ft") goal-ty
+                    (apply e/app* pf (concat (map first as) (map first grp))))))))))
+
+(defn refute-proof
+  "A proof of `goal-ty` when a closed Bool hypothesis (or conjunct of an `And` hypothesis)
+   in `lctx` reduces to the other Bool, or hypotheses `ti = bi` over a few finite atoms
+   contradict one another at every value of those atoms (`CljM.fin_ft` / `CljM.fin_tf`);
+   nil otherwise."
+  [env lctx goal-ty]
+  (let [all-facts (lctx-bool-facts lctx)]
+    (or (refute-closed-fact env goal-ty all-facts)
+        (let [facts (keep (fn [[pf ty [t _]]]
+                            (when-let [as (atoms env lctx t)]
+                              [pf ty as]))
+                          all-facts)]
+          (some #(refute-finite-group env lctx goal-ty %) (refute-groups facts))))))
+
 (def ^:private all-truthy-k
   ;; every?'s continuation of its unordered branch (colls: CljM.every), `some (vbool (allTruthy rs))`
   (e/app* (const "Option.some" [lvl/zero]) V (e/app (const "CljM.V.vbool") (e/app (const "CljM.allTruthy") (e/bvar 0)))))
+
+(defn- unordered-coll? [env v]
+  (let [v (if (and (= "Option.getD" (head-name v)) (= "Option.some" (head-name (second (args v)))))
+            (last (args (second (args v))))
+            v)
+        hn (head-name v)]
+    (or (#{"CljM.V.vset" "CljM.V.vumap"} hn)
+        (boolean
+         (when (and hn (.startsWith ^String hn "CljM.wenc_"))
+           (when-let [ci (env/lookup env (name/from-string hn))]
+             (when (env/def? ci)
+               (let [body (loop [x (:value ci)] (if (e/lam? x) (recur (e/lam-body x)) x))]
+                 (#{"CljM.V.vset" "CljM.V.vumap"} (head-name body))))))))))
 
 (defn unordered-every
   "[β f it g] when `P (Bool.rec a b c)` is the `if` of an every? over v on its order (colls:
@@ -271,7 +358,7 @@
    the two branches agree (`CljM.ans_cond_everyC`). Else nil."
   [env P a b c]
   (when (and (= "CljM.ord" (head-name c))
-             (#{"CljM.V.vset" "CljM.V.vumap"} (head-name (first (args c))))
+             (unordered-coll? env (first (args c)))
              (= "Option.bind" (head-name a)) (= "Option.bind" (head-name b)))
     (let [[_ β m1 g] (args a)
           [_ β2 m2 g2] (args b)]

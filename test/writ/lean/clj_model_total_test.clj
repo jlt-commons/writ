@@ -331,3 +331,74 @@
           (is (env/verifies? env T v) "the kernel checks it, the case c = true eliminated by the fact")))
       (is (nil? (fin/decide-proof env lctx not-c tt/btrue)) "and without the fact there is no proof")
       (is (nil? (fin/decide-proof env with-fact d tt/btrue)) "nor of what the fact makes false"))))
+
+(deftest finite-refute-and-and-unpacked-facts-check-in-the-kernel
+  ;; issue #224: fin/refute-proof and fin/goal-proof read conjuncts inside `And` hypotheses and
+  ;; refute closed or finite-atom contradictions; satisfiable contexts return nil
+  (proof/install-library!)
+  (let [env (a/env)
+        [i j h] [910101 910102 910103]
+        [c d] [(e/fvar i) (e/fvar j)]
+        local (fn [id ty] [id {:tag :local :id id :type ty}])
+        base (into {} [(local i tt/bool-ty) (local j tt/bool-ty)])
+        and-ty (fn [a b] (e/app* (tt/const "And") a b))
+        not-d (e/app (tt/const "Bool.not") d)
+        goal-ty (tt/eqb tt/bfalse tt/btrue)
+        closed (fn [ids tys stmt pf]
+                 (let [bind (fn [mk t] (reduce (fn [t [id ty]] (mk "x" ty (e/abstract-many t [id]) :default))
+                                               t (reverse (map vector ids tys))))]
+                   [(bind e/forall' stmt) (bind e/lam pf)]))]
+    (testing "closed contradictory Bool hypothesis"
+      (let [bad (tt/eqb (e/app* (tt/const "Bool.and") tt/btrue tt/bfalse) tt/btrue)
+            lctx (assoc base h {:tag :local :id h :type bad})
+            pf (fin/refute-proof env lctx goal-ty)]
+        (is (some? pf))
+        (let [[T v] (closed [h] [bad] goal-ty pf)]
+          (is (env/verifies? env T v)))))
+    (testing "contradictory finite-atom facts packed in And"
+      (let [conj-bad (and-ty (tt/eqb (e/app* (tt/const "Bool.or") c d) tt/bfalse)
+                             (tt/eqb c tt/btrue))
+            lctx (assoc base h {:tag :local :id h :type conj-bad})
+            pf (fin/refute-proof env lctx goal-ty)]
+        (is (some? pf))
+        (let [[T v] (closed [i j h] [tt/bool-ty tt/bool-ty conj-bad] goal-ty pf)]
+          (is (env/verifies? env T v)))))
+    (testing "satisfiable hypotheses are never refuted"
+      (let [sat (and-ty (tt/eqb (e/app* (tt/const "Bool.or") c d) tt/btrue)
+                        (tt/eqb c tt/bfalse))
+            lctx (assoc base h {:tag :local :id h :type sat})]
+        (is (nil? (fin/refute-proof env lctx goal-ty)))))
+    (testing "goal-proof reads facts packed in And"
+      (let [conj-ok (and-ty (tt/eqb (e/app* (tt/const "Bool.or") c d) tt/bfalse)
+                            (tt/eqb c tt/bfalse))
+            lctx (assoc base h {:tag :local :id h :type conj-ok})
+            gty (tt/eqb (e/app* (tt/const "Bool.and") (e/app (tt/const "Bool.not") c) not-d) tt/btrue)
+            pf (fin/goal-proof env lctx gty)]
+        (is (some? pf))
+        (let [[T v] (closed [i j h] [tt/bool-ty tt/bool-ty conj-ok] gty pf)]
+          (is (env/verifies? env T v)))
+        (is (nil? (fin/goal-proof env base gty)) "without the And fact there is no proof")))))
+
+(deftest deep-conjunction-proves-without-hitting-simp-max-rec-depth
+  ;; issue #224: a model whose AST depth exceeds 250 (such as a wide closed-record shape test)
+  ;; skips upfront monolithic `simp` (which overflows maxRecDepth = 512) and walks lazily in
+  ;; `clj_model_total`; a false twin of the same depth is refused cleanly.
+  (let [cs (vec (repeat 90 '(or x (not x))))
+        good-src (list 'fn '[x y]
+                       (list 'if (apply list 'and '(= 2 (count {:a x :b y})) '(every? boolean? (conj #{x} y)) cs)
+                             true '(nth [] 0)))
+        bad-src (list 'fn '[x y]
+                      (list 'if (apply list 'and '(= 2 (count {:a x :b y})) '(every? boolean? (conj #{x} y)) (conj cs 'x))
+                            true '(nth [] 0)))]
+    (b/define-modelled! 't-deep-and '[x :- Bool, y :- Bool] 'Bool good-src this-ns)
+    (b/define-modelled! 't-deep-and-false '[x :- Bool, y :- Bool] 'Bool bad-src this-ns)
+    (is (> (proof/max-model-depth (proof/model-unfold 't-deep-and)) 250))
+    (is (= '[(clj_model_total)] (b/conformance-script 't-deep-and)))
+    (testing "true deep model kernel-checks with standard axioms only"
+      (is (= :proved (prove! 't-deep-and [])))
+      (is (rechecked? "t-deep-and.conforms"))
+      (is (every? #{"propext" "Quot.sound" "Classical.choice"}
+                  (a/collect-axioms "t-deep-and.conforms"))))
+    (testing "false deep twin of the same depth is refused"
+      (is (thrown? Exception (prove! 't-deep-and-false [])))
+      (is (= :tested (b/status 't-deep-and-false))))))
