@@ -170,11 +170,11 @@
   {:path "src/writ/prove/symbolic.clj"
    :sha256 "51679b1b0b7359c929cf332b3ea2a3981c73a7f0298fb7f728b69e09dc7fe919"}
   {:path "src/writ/prove/symbolic/coll.clj"
-   :sha256 "e3bef79866b1db5b5a9151d51ddc679fd44fe261e51d6762f737ed2792a438fa"}
+   :sha256 "b3bd48e9097e21b537556de06461902e3cace83fbadab378e4e14c732e01f968"}
   {:path "src/writ/prove/symbolic/evaluate.clj"
-   :sha256 "42981cfcee95cb50cde22216ce3931dd12c8addbdfe0dd3210e95ec13601e1e5"}
+   :sha256 "cb0bbb3bea7d77f0442f135905fa962225e793b915ae0a5edce9e946a5db596f"}
   {:path "src/writ/prove/symbolic/fns.clj"
-   :sha256 "a44774cc5f4bbe4b3349bdc9c8deeb5374b31c8e663e6dd771aebbc63d702ae1"}
+   :sha256 "472afc452f2c6811fe96f18b5f39450bd462c2d2300b2273db4b1b7d078cd67a"}
   {:path "src/writ/prove/symbolic/value.clj"
    :sha256 "8a6ff2a20e87d6587d6b445c93de078fcc71c738d272d7b4b584a2cde6ec8ad2"}
   {:path "src/writ/prove/term.clj"

@@ -7,9 +7,9 @@
   (:require [writ.prove.term :as t :refer [head]]
             [writ.prove.symbolic.value :refer [alts as-view code! conj-all conj-f contribution define!
                                                flat flip-pol fold fresh! fresh-like give-up!
-                                               give-up-on-nan! guarded guarded-elems int-of key-terms
+                                               give-up-on-nan! guarded guarded-elems key-terms
                                                lift lift2 lit-value max-gen merge-values named!
-                                               offset on-path one one-if plain-type pruned ranks
+                                               offset on-path one-if plain-type pruned ranks
                                                rebuild seq-count seq-elem seq-nth seq-of seq-slice-has
                                                shape substitute template truth uf! union-of
                                                unknown! unknown-value view-base
@@ -802,8 +802,9 @@
 
 (defn- sig-set [s]
   (cond
-    (:elems s) (when-let [[ks ts] (sig-guarded (:elems s))] [[:set-elems (:clj-set s) ks] ts])
-    (:pred s) [[:set-pred (:pred s)] []]
+    (:elems s) (when-let [[ks ts] (sig-guarded (:elems s))]
+                 [[:set-elems (:clj-set s) (:ordered s) (:kind s) ks] ts])
+    (:pred s) [[:set-pred (:clj-set s) (:pred s)] []]
     (:interval s) [[:set-interval] (vec (:interval s))]
     :else nil))
 
@@ -825,9 +826,9 @@
     (:amap v) (let [{:keys [base stores]} (:amap v)]
                 (when-let [[ks ts] (sig-stores stores)]
                   [[:amap (:id base) ks] (into (vec (:args base)) ts)]))
-    (:seqv v) (let [{:keys [base off len sfx]} (:seqv v)]
+    (:seqv v) (let [{:keys [base off len sfx kind]} (:seqv v)]
                 (when-let [[ks ts] (combine-signatures (map sig-parts sfx))]
-                  [[:seqv (:id base) ks]
+                  [[:seqv (:id base) kind ks]
                    (into (conj (vec (:args base)) off len) ts)]))
     (:set v) (sig-set (:set v))
     (:union v) (when-let [[ks ts] (sig-guarded (:union v))] [[:union ks] ts])
@@ -911,6 +912,49 @@
                                          [:=> nd [:=> (conj-f (conj-f cx cy) neq)
                                                   [:not (eq-elem ex ey)]]]))})))))
 
+(defn- value-elem-type
+  "Plain element type of a non-union symbolic value e, or nil when unknown."
+  [e]
+  (when (and (map? e) (not (:union e)))
+    (cond (contains? e :int) 'Int
+          (contains? e :bool) 'Bool
+          (and (contains? e :const) (:ctype e))
+          ({:keyword 'Keyword :string 'String :char 'Char :symbol 'Symbol} (:ctype e)))))
+
+(defn- active-amap-stores
+  "Stores of :amap map m that may hold a present entry."
+  [am]
+  (filterv (fn [[g _ p _]] (and (not (false? g)) (not (false? p)))) (:stores am)))
+
+(defn- widen-elem-type
+  "Element type covering declared type et and every extra symbolic value in
+  extras: returns et unchanged when extras is empty, else widens to a plain
+  supertype covering both et and every element of extras, or gives up."
+  [et extras]
+  (if (empty? extras)
+    et
+    (let [pt (plain-type et)
+          base-t (cond
+                   (contains? '#{Int Nat} pt) 'Int
+                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? integer? (rest pt))) 'Int
+                   (= 'Bool pt) 'Bool
+                   (contains? '#{Keyword String Char Symbol} pt) pt
+                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? keyword? (rest pt))) 'Keyword
+                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? string? (rest pt))) 'String)]
+      (if (and base-t (every? #(= base-t (value-elem-type %)) extras))
+        base-t
+        (give-up! "view over a collection with updated elements of incompatible type")))))
+
+(defn- view-key-type
+  "Key type for indexing into view v's source, widening across active :amap
+  stores so keys outside the base map's declared type are not excluded."
+  [v]
+  (let [src (:src (:view v))]
+    (if (:amap src)
+      (let [am (:amap src)]
+        (widen-elem-type (:kt am) (mapv second (active-amap-stores am))))
+      (second (view-base v)))))
+
 (defn- distinct-pair-facts!
   "Record the pairwise-distinctness axioms for nd = (= c-dist c-all) on view v,
   according to polarity: :pos needs only the holding side, :neg (with hyps)
@@ -921,7 +965,8 @@
         need-hold? (and (not (and (= :neg pol) (:has-hyps @st)))
                         (not (contains? (get-in @st [:distinct-emitted mk]) :hold)))]
     (when (or need-fail? need-hold?)
-      (let [[base kt] (view-base v)
+      (let [[base _] (view-base v)
+            kt (view-key-type v)
             ctx {:base base :kt kt :src (:src (:view v))
                  :extras (view-extra st v)
                  :eq-elem (fn [x y] (as-= #(same-equal st x y)))}]
@@ -1026,49 +1071,6 @@
 
 (defn view-count [st v] (view-agg st v :count))
 
-(defn- value-elem-type
-  "Plain element type of a non-union symbolic value e, or nil when unknown."
-  [e]
-  (when (and (map? e) (not (:union e)))
-    (cond (contains? e :int) 'Int
-          (contains? e :bool) 'Bool
-          (and (contains? e :const) (:ctype e))
-          ({:keyword 'Keyword :string 'String :char 'Char :symbol 'Symbol} (:ctype e)))))
-
-(defn- active-amap-stores
-  "Stores of :amap map m that may hold a present entry."
-  [am]
-  (filterv (fn [[g _ p _]] (and (not (false? g)) (not (false? p)))) (:stores am)))
-
-(defn- widen-elem-type
-  "Element type covering declared type et and every extra symbolic value in
-  extras: returns et unchanged when extras is empty, else widens to a plain
-  supertype covering both et and every element of extras, or gives up."
-  [et extras]
-  (if (empty? extras)
-    et
-    (let [pt (plain-type et)
-          base-t (cond
-                   (contains? '#{Int Nat} pt) 'Int
-                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? integer? (rest pt))) 'Int
-                   (= 'Bool pt) 'Bool
-                   (contains? '#{Keyword String Char Symbol} pt) pt
-                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? keyword? (rest pt))) 'Keyword
-                   (and (seq? pt) (= 'Or (first pt)) (next pt) (every? string? (rest pt))) 'String)]
-      (if (and base-t (every? #(= base-t (value-elem-type %)) extras))
-        base-t
-        (give-up! "sort over a collection with updated elements of incompatible type")))))
-
-(defn- sort-key-type
-  "Key type for indexing into view v's source, widening across active :amap
-  stores so keys outside the base map's declared type are not excluded."
-  [v]
-  (let [src (:src (:view v))]
-    (if (:amap src)
-      (let [am (:amap src)]
-        (widen-elem-type (:kt am) (mapv second (active-amap-stores am))))
-      (second (view-base v)))))
-
 (defn- infer-view-type
   "The writ element type of view v, for building a sorted :seqv template."
   [st v src-kt]
@@ -1164,7 +1166,7 @@
   membership connecting its elements to v.  Memoized so two sorts of the same
   view and keyfn return the same :seqv."
   [st keyfn v]
-  (let [src-kt (sort-key-type v)
+  (let [src-kt (view-key-type v)
         et (infer-view-type st v src-kt)
         _ (give-up-on-nan! et)
         _ (check-sort-key! st v keyfn src-kt)

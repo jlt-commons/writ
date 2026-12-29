@@ -4,7 +4,8 @@
   over sorted sequences (writ#220). Each feature has both positive laws that
   must be proved and negative/false laws that must NOT be proved."
   (:require [clojure.test :refer [deftest is testing]]
-            [writ.prove :as prover]))
+            [writ.prove :as prover]
+            [writ.prove.symbolic :as sym]))
 
 (defn- nested
   "(forall [a A b B] body) as the prover takes it, one binder a forall."
@@ -235,4 +236,31 @@
       (is (not (proved? '(forall [s {:a (Map Int Int) :b Int}]
                            (=> (integer? (:b (bad-fold s)))
                                (= (:b (bad-fold s)) (:b s))))
-                        {:defs defs :total true :target 'tot.ns :own {'bad-fold 'tot.ns/bad-fold}}))))))
+                        {:defs defs :total true :target 'tot.ns :own {'bad-fold 'tot.ns/bad-fold}})))))
+
+  (testing "11. distinctness witnesses widen :amap key types across active :stores"
+    (is (not (proved? '(forall [m (Map Nat Int)]
+                         (let [xs (vals (assoc (assoc m -1 7) -2 7))]
+                           (=> (empty? m) (= (count (distinct xs)) (count xs)))))))))
+
+  (testing "12. seq? recognizes unordered non-set sequences while keeping sets false"
+    (let [opts {:types '{x Int} :defs {} :tenv {}}
+          sym-proved? (fn [g] (boolean (try (sym/prove opts [] g) (catch Throwable _ false))))]
+      (is (not (sym-proved? [:call 'not [:call 'seq? [:call 'seq [:call 'hash-set 'x]]]])))
+      (is (sym-proved? [:call 'seq? [:call 'seq [:call 'hash-set 'x]]]))
+      (is (sym-proved? [:call 'not [:call 'seq? [:call 'hash-set 'x]]]))
+      (is (not (sym-proved? [:call 'seq? [:call 'hash-set 'x]])))
+      ;; End-to-end through prover/prove-law via map destructuring (which emits seq?):
+      (is (not (proved? '(forall [x Int] (let [{:keys [a]} (seq #{x})] (nil? a))))))))
+
+  (testing "13. closure signatures retain observable :kind so vector?-dependent aggregates never collide"
+    (is (not (proved? '(forall [m (Map Nat Int) xs (Vec Int)]
+                         (let [s1 (sort xs)
+                               s2 (vec (sort xs))]
+                           (= (count (filter (fn [_] (vector? s1)) (vals m)))
+                              (count (filter (fn [_] (vector? s2)) (vals m)))))))))
+    (is (not (proved? '(forall [m (Map Nat Int) x Int y Int]
+                         (let [s1 (remove #{x} [x y])
+                               s2 (vec (remove #{x} [x y]))]
+                           (= (count (filter (fn [_] (vector? s1)) (vals m)))
+                              (count (filter (fn [_] (vector? s2)) (vals m)))))))))))

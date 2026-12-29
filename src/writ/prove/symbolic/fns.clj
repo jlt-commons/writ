@@ -7,7 +7,7 @@
                                                int-of interval kind-is? lift lift2
                                                literal-ite? map-value? merge-values named!
                                                num-test one-if opaque-count opaque-rest
-                                               opaque? open! plus? ranks record-throw! set-elems walk!
+                                               opaque? open! plus? record-throw! set-elems walk!
                                                scale-ite seq-append seq-count seq-elem seq-first seq-last seq-nth
                                                seq-of seq-rest sequential-value? through-defs
                                                throws! truth union-of unknown! unknown-value
@@ -461,7 +461,7 @@
   [st _ [a]]
   (lift st (fn [x] {:bool (cond (:seqv x) (if-let [k (:kind (:seqv x))] (not= :vector k) [:not (unknown! st 'vector? x :bool)])
                                 (:view x) (not= :vector (:kind (:view x)))
-                                (and (:set x) (:ordered (:set x))) (not= :vector (:kind (:set x)))
+                                (:set x) (and (not (:clj-set (:set x))) (not= :vector (:kind (:set x))))
                                 (:vec x) (if-let [k (:kind x)] (not= :vector k) [:not (unknown! st 'vector? x :bool)])
                                 (opaque? x) (unknown! st 'seq? x :bool)
                                 :else false)})

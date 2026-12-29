@@ -147,7 +147,7 @@
   "A record like init, keeping unchanged fields from init and giving mutated
   fields fresh symbolic values under base; nil if any mutated field cannot
   be abstracted."
-  [st base init unchanged rest-ok?]
+  [st {:keys [base init unchanged rest-ok?]}]
   (let [entries (for [[p k v] (:map init)]
                   (if (contains? unchanged k)
                     [p k v]
@@ -403,7 +403,7 @@
     (loop [unchanged all-ks, rest-ok? true, iters (inc (count all-ks))]
       (when (pos? iters)
         (let [b {:id (symbol (str "%fp" (:n (swap! st update :n inc)))) :args []}
-              acc (make-abs-record st b init unchanged rest-ok?)]
+              acc (make-abs-record st {:base b :init init :unchanged unchanged :rest-ok? rest-ok?})]
           (when acc
             (let [nxt (run-step-isolated st step-fn acc ew)
                   acc-es (active-entries acc)]
@@ -435,7 +435,7 @@
 (defn- rel-amap-at
   "Formula asserting amaps m1, m2 agree at key k on presence and value
   (restricted to record sub-keys sub-ks when non-nil)."
-  [st m1 m2 k sub-ks]
+  [st {:keys [m1 m2 k sub-ks]}]
   (let [[p1 v1] (amap-lookup st m1 k)
         [p2 v2] (amap-lookup st m2 k)]
     (conj-f [:iff p1 p2]
@@ -465,7 +465,7 @@
   [st f1 f2]
   (let [{:keys [init unchanged rest-ok? xs]} f2
         b0 {:id (symbol (str "%prb" (:n (swap! st update :n inc)))) :args []}
-        acc0 (make-abs-record st b0 init unchanged rest-ok?)
+        acc0 (make-abs-record st {:base b0 :init init :unchanged unchanged :rest-ok? rest-ok?})
         ew (seqv-elem-at st xs (:int (witness-key st 'Int)))
         p1 (when acc0 (run-step-isolated st (:step f1) acc0 ew))
         p2 (when acc0 (run-step-isolated st (:step f2) acc0 ew))]
@@ -503,7 +503,7 @@
           :let [o1 (field-val st (:out f1) k)
                 o2 (field-val st (:out f2) k)
                 sk (get sub-map k)
-                fact (with-same (fn [gk] [:=> bisim (rel-amap-at st o1 o2 gk sk)]))]]
+                fact (with-same (fn [gk] [:=> bisim (rel-amap-at st {:m1 o1 :m2 o2 :k gk :sub-ks sk})]))]]
     (swap! st update :key-steps (fnil conj [])
            {:base (:base (:amap o1)) :src o1 :fact fact}
            {:base (:base (:amap o2)) :src o2 :fact fact})))
@@ -518,10 +518,12 @@
                            rk (bisim-reads-of st {:acc1 acc1 :acc2 acc2
                                                   :s1-m (get s1-fs k) :s2-m (get s2-fs k)
                                                   :kw (get kws k) :k k})]
-                       (rel-amap-at st (field-val st acc1 k) (field-val st acc2 k) rk (get sub-map k))))
+                       (rel-amap-at st {:m1 (field-val st acc1 k) :m2 (field-val st acc2 k)
+                                        :k rk :sub-ks (get sub-map k)})))
         concl (reduce conj-f true
                       (for [[k _] mut-ks]
-                        (rel-amap-at st (get s1-fs k) (get s2-fs k) (get kws k) (get sub-map k))))
+                        (rel-amap-at st {:m1 (get s1-fs k) :m2 (get s2-fs k)
+                                         :k (get kws k) :sub-ks (get sub-map k)})))
         bisim (fresh! st :bool)]
     (swap! st update :defs conj [:=> [:=> hyps concl] bisim])
     (register-bisim-steps! st f1 f2 {:mut-ks mut-ks :sub-map sub-map :bisim bisim})))
@@ -537,8 +539,8 @@
                       [k (:amap v)]))
         b1 {:id (symbol (str "%fa" (:n (swap! st update :n inc)))) :args []}
         b2 {:id (symbol (str "%fb" (:n (swap! st update :n inc)))) :args []}
-        acc1 (make-abs-record st b1 init unchanged rest-ok?)
-        acc2 (make-abs-record st b2 init unchanged rest-ok?)
+        acc1 (make-abs-record st {:base b1 :init init :unchanged unchanged :rest-ok? rest-ok?})
+        acc2 (make-abs-record st {:base b2 :init init :unchanged unchanged :rest-ok? rest-ok?})
         w (:int (witness-key st 'Int))
         ew (seqv-elem-at st xs w)]
     (when (and acc1 acc2 (seq mut-ks))
@@ -575,11 +577,11 @@
                                  (give-up! "reduce over a collection of unknown order"))
         n (seq-count xs)
         out-base {:id (symbol (str "%fold" (:n (swap! st update :n inc)))) :args []}
-        out-nz (or (make-abs-record st out-base init unchanged rest-ok?)
+        out-nz (or (make-abs-record st {:base out-base :init init :unchanged unchanged :rest-ok? rest-ok?})
                    (give-up! "reduce over a collection of unknown order"))]
     (when (:total @st)
       (let [tb {:id (symbol (str "%ftot" (:n (swap! st update :n inc)))) :args []}
-            acc-t (make-abs-record st tb init unchanged rest-ok?)
+            acc-t (make-abs-record st {:base tb :init init :unchanged unchanged :rest-ok? rest-ok?})
             w (:int (witness-key st 'Int))
             ew (seqv-elem-at st xs w)]
         (on-path st [:and [:<= 0 w] [:< w n]]
