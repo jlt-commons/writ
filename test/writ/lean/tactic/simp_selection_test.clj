@@ -415,3 +415,48 @@
         (is (= 5 @calls))
         (is (= :v2-recomputed (fetch k2 :v2-recomputed)))
         (is (= 6 @calls))))))
+
+(deftest simp-index-cache-invalidates-on-rfl-theorem-chain-change
+  (let [lhs-name (name/from-string "cache_rfl_lhs")
+        h2-name (name/from-string "cache_rfl_h2")
+        h1-name (name/from-string "cache_rfl_h1")
+        main-name (name/from-string "cache_rfl_main")
+        eq-ty (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)])
+                      (c "Nat") (c "cache_rfl_lhs") (e/lit-nat 1))
+        refl-pf (e/app* (e/const' (name/from-string "Eq.refl") [(lvl/succ lvl/zero)])
+                        (c "Nat") (e/lit-nat 1))
+        h1-ci (env/mk-thm h1-name [] eq-ty (c "cache_rfl_h2"))
+        main-ci (env/mk-thm main-name [] eq-ty (c "cache_rfl_h1"))
+        base (-> (a/env)
+                 (env/check-constant (env/mk-def lhs-name [] (c "Nat") (e/lit-nat 1)))
+                 (env/update-extension :simp-lemmas #{} conj "cache_rfl_main")
+                 (env/update-extension :simp-sets {} assoc "cache_rfl_set" ["cache_rfl_main"]))
+        ;; Same :extensions and identical h1/main ConstantInfos; only transitive helper h2 differs.
+        env-rfl (-> base
+                    (env/check-constant (env/mk-thm h2-name [] eq-ty refl-pf))
+                    (env/check-constant h1-ci)
+                    (env/check-constant main-ci))
+        env-non-rfl (-> base
+                        (env/check-constant (env/mk-axiom h2-name [] eq-ty))
+                        (env/check-constant h1-ci)
+                        (env/check-constant main-ci))
+        find-rfl (fn [tree]
+                   (let [rules (atom [])]
+                     (letfn [(walk [node]
+                               (when (map? node)
+                                 (when-let [vs (:values node)]
+                                   (swap! rules into vs))
+                                 (doseq [child (vals (:children node))]
+                                   (walk child))))]
+                       (walk tree))
+                     (:rfl (first (filter #(= main-name (:name %)) @rules)))))]
+    (is (identical? (:extensions env-rfl) (:extensions env-non-rfl)))
+    (is (identical? (env/lookup env-rfl main-name) (env/lookup env-non-rfl main-name)))
+    (testing "custom simp-set cache updates :rfl when transitive rfl helper changes"
+      (is (true? (find-rfl (:post (#'simp/simp-set-theorems nil env-rfl "cache_rfl_set")))))
+      (is (false? (find-rfl (:post (#'simp/simp-set-theorems nil env-non-rfl "cache_rfl_set")))))
+      (is (true? (find-rfl (:post (#'simp/simp-set-theorems nil env-rfl "cache_rfl_set"))))))
+    (testing "default @[simp] cache updates :rfl when transitive rfl helper changes"
+      (is (true? (find-rfl (first (:indexes (#'simp/default-simp-base env-rfl))))))
+      (is (false? (find-rfl (first (:indexes (#'simp/default-simp-base env-non-rfl))))))
+      (is (true? (find-rfl (first (:indexes (#'simp/default-simp-base env-rfl)))))))))
