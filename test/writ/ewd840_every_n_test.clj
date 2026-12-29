@@ -82,6 +82,17 @@
   (let [tenv (fit/type-env-of (get @spec/registry s) s)]
     (laws/check-law s law prop tenv {})))
 
+(defn- assert-refused!
+  "Assert that the kernel refuses `law` with an unsolved-goal proof failure (and not a
+  resource or recursion limit such as maxRecDepth, budget, or timeout)."
+  [law prop]
+  (let [r (kernel law prop)
+        detail (str (:detail r))]
+    (is (= :not-checked (:kernel r)) (pr-str r))
+    (is (= :script-failed (:reason r)) (pr-str r))
+    (is (= "Proof incomplete" detail) (pr-str r))
+    (is (not (re-find #"(?i)maxRecDepth|recursion|budget|timeout" detail)) (pr-str r))))
+
 (defn- planned-law [re]
   (let [e (get @spec/registry s)
         pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))]
@@ -176,6 +187,4 @@
                                (list '=> '(and (< i (count c)) (<= (count c) 1000))
                                      (concat ['or '(= :white (nth c i))] also ['(nth c (count c))]))))]
       (is (= :checked (:kernel (kernel 'colour-idx (law ['(= :black (nth c i))])))))
-      (let [r (kernel 'colour-idx-false (law []))]
-        (is (= :not-checked (:kernel r)) (pr-str r))
-        (is (= :script-failed (:reason r)) (pr-str r))))))
+      (assert-refused! 'colour-idx-false (law [])))))
