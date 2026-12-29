@@ -32,6 +32,10 @@
         (list 'defn nm fields (list tr/record-head tag ks (apply array-map (interleave ks fields))))
         (list 'defn nm '[m] (list tr/record-head tag ks 'm))))))
 
+(def ^:private core-ns
+  "Namespaces modelled directly by `writ.lean.clj-model.core-ops`, not from host source files."
+  '#{clojure.core clojure.string})
+
 (def ^:private writ-own
   "writ's own namespaces, whose fns (`same`, `unique-by?`, …) are not modelled."
   #"writ\.(spec|spec\.[a-z.-]+|prove.*|lean\..*|kernel\..*|solve.*|norm|law|types|check.*|book|bundle.*|core|ann|data|kind|quant|proposition|measure|match|source)")
@@ -47,17 +51,17 @@
 
 (defn find-source
   "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, closed multimethod, or
-   defrecord constructor, read from its namespace's file via `writ.source`, or nil. writ's own
-   namespaces are not modelled, but for the fns of `writ-modelled`. Throws (:error) when the
-   file does not read in full."
+   defrecord constructor, read from its var's file via `writ.source/var-defn`, or nil.
+   `clojure.core`, `clojure.string`, and writ's own namespaces are not modelled from source,
+   but for the fns of `writ-modelled`. Throws (:error) when the file does not read in full."
   [v]
   (let [nsym (ns-name (:ns (meta v)))
         nm (:name (meta v))
         q (symbol (str nsym) (str nm))]
     (if-let [f (writ-modelled q)]
       {:form f :ns 'clojure.core}
-      (when-not (re-matches writ-own (str nsym))
-        (let [found (source/lookup-defn v (source/read-ns-defns nsym) nsym nil)]
+      (when-not (or (core-ns nsym) (re-matches writ-own (str nsym)))
+        (let [found (source/var-defn v)]
           (when (source/unreadable? found)
             (unsupported! :error (::source/unreadable found)))
           (when-let [f (or (:form found)

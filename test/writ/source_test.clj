@@ -157,10 +157,27 @@
   (testing "forget-sources! and read-namespaces share writ.source/ns-cache"
     (source/forget-sources!)
     (is (= [] (source/read-namespaces)))
-    (source/read-ns-defns 'writ.spec-demo.kernel-arities)
-    (is (= ['writ.spec-demo.kernel-arities] (model-sources/read-namespaces)))
+    (is (some? (model-sources/find-source #'writ.spec-demo.kernel-arities/clamp)))
+    (is (some? (model-sources/find-source #'writ.spec-demo.points/->Point)))
+    (is (some? (model-sources/find-source #'clojure.set/union)))
+    (is (= ['clojure.set 'writ.spec-demo.kernel-arities 'writ.spec-demo.points]
+           (model-sources/read-namespaces)))
+    (is (nil? (model-sources/find-source #'clojure.core/set)))
+    (is (nil? (model-sources/find-source #'clojure.string/join)))
     (model-sources/forget-sources!)
-    (is (= [] (source/read-namespaces)))))
+    (is (= [] (source/read-namespaces))))
+  (testing "absolute filesystem :file metadata still hits ns-cache and read-namespaces when matching source-url"
+    (let [v #'sample-fn
+          orig-meta (meta v)
+          abs-path (.getAbsolutePath (io/file (source/source-url 'writ.source-test)))]
+      (try
+        (source/forget-sources!)
+        (alter-meta! v assoc :file abs-path)
+        (is (= '(fn sample-fn [x y] (+ x y)) (:form (model-sources/find-source v))))
+        (is (= ['writ.source-test] (model-sources/read-namespaces)))
+        (finally
+          (reset-meta! v orig-meta)
+          (source/forget-sources!))))))
 
 (deftest boundary-model-source-uses-writ-source
   (testing "resolves plain defns, closed multimethods, and defrecord constructors"
@@ -201,19 +218,23 @@
           orig-meta (meta v)]
       (try
         (is (= '(defn redefinable-fn [x] (+ x 1)) (:form (source/var-defn v))))
+        (is (= '(fn redefinable-fn [x] (+ x 1)) (:form (model-sources/find-source v))))
         (binding [*ns* (the-ns 'writ.source-test)]
           (eval '(defn redefinable-fn [x] (* x 10))))
         (is (nil? (source/var-defn v)))
+        (is (nil? (model-sources/find-source v)))
         (is (= :no-source
                (:reason (try (boundary/model-source 'redefinable-fn 'writ.source-test) nil
                              (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))
         (alter-meta! v dissoc :file)
         (is (nil? (source/var-defn v)))
+        (is (nil? (model-sources/find-source v)))
         (is (= :no-source
                (:reason (try (boundary/model-source 'redefinable-fn 'writ.source-test) nil
                              (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))
         (alter-meta! v assoc :file "nonexistent/repl_redef.clj")
         (is (nil? (source/var-defn v)))
+        (is (nil? (model-sources/find-source v)))
         (is (= :no-source
                (:reason (try (boundary/model-source 'redefinable-fn 'writ.source-test) nil
                              (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))

@@ -2143,8 +2143,11 @@ and `report` (the shell law's kernel line) moved hashes for this.
 
 One source reader, variadic policy, and explicit source registry live in
 `writ.source` (writ-x9d.7, pinned). `writ.book/read-forms`,
-`writ.lean.clj-model.sources/read-ns-defns`, and
+`writ.lean.clj-model.sources/find-source`, and
 `writ.lean.clj-model.boundary/model-source` now read through `writ.source`
+(with `find-source` and `model-source` routing through `writ.source/var-defn`
+so a var without resolvable `:file` metadata, such as a same-name REPL
+redefinition, is refused rather than modelled from its classpath file)
 with `*read-eval*` false and `:read-cond :allow`, returning `{::unreadable
 detail}` rather than silently truncating an unreadable file; `writ.book`,
 `writ.lower`, `writ.check`, `writ.lean.clj-model.callees`, `sources`, and
