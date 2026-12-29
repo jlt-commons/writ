@@ -6,7 +6,9 @@
    define-model! and compared on EDN, since writ has no Value boundary type.
 
   Ported from Ansatz's test/ansatz/clj_model_rec_test.clj (Apache 2.0). See NOTICE."
-  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+  (:require [clojure.set]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.core :as a]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
@@ -15,8 +17,7 @@
             [writ.lean.clj-model.recursion-gen :as rgen]
             [writ.lean.clj-model.translate :as tr]
             [writ.lean.clj-model-support :as s :refer [proves?]]
-            [writ.spec-demo.kernel-rec-lit]
-            [clojure.set]))
+            [writ.spec-demo.kernel-rec-lit]))
 
 ;; loop/recur over a vector
 (defmodel sum-loop [xs]
@@ -196,9 +197,14 @@
       (str nm ".spec must not depend on sorryAx")))
 
 (defn- proof-refusal-exception? [ex]
-  (let [d (ex-data ex)]
-    (boolean (or (#{:clj-model/recursion-unproved :tactic-error} (:kind d))
-                 (contains? d :ps)))))
+  (let [d (ex-data ex)
+        msg (or (ex-message ex) "")]
+    (boolean
+     (and (not (:limit d))
+          (or (= :clj-model/recursion-unproved (:kind d))
+              (and (contains? d :ps)
+                   (nil? (:kind d))
+                   (str/starts-with? msg "Proof incomplete")))))))
 
 (defn- assert-refuses-modelled! [nm params ret form msg]
   (binding [callees/*find-source* kl/find-source]
@@ -297,4 +303,19 @@
                               "off-by-one conservation law is false")
     (assert-refuses-modelled! 'dec-to-ge0-false '[xs :- (List Int)] 'Bool
                               '(fn [xs] (if (<= 0 (dec-to xs 0)) true (throw (ex-info "fail" {}))))
-                              "false on non-empty list: (dec-to [1] 0) = -1 < 0")))
+                              "false on non-empty list: (dec-to [1] 0) = -1 < 0"))
+  (testing "assert-refuses-modelled! rethrows unrelated tactic/crash errors instead of swallowing them"
+    (doseq [ex [(ex-info "Tactic error: discrimination tree maxRecDepth exceeded"
+                         {:kind :tactic-error :limit :max-rec-depth :max-rec-depth 512})
+                (ex-info "Tactic error: unexpected failure" {:kind :tactic-error})
+                (ex-info "failed to synthesize instance" {:ps {} :message "failed to synthesize instance"})]]
+      (is (not (proof-refusal-exception? ex)) (ex-message ex))
+      (is (identical?
+           ex
+           (try
+             (with-redefs [b/define-modelled! (fn [& _] nil)
+                           b/prove-conforms! (fn [& _] (throw ex))]
+               (assert-refuses-modelled! 'synthetic-unrelated '[n :- Nat] 'Bool '(fn [n] true) "must rethrow"))
+             nil
+             (catch clojure.lang.ExceptionInfo caught caught)))
+          (ex-message ex)))))
