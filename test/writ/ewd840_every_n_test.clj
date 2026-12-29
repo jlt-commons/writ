@@ -34,10 +34,41 @@
   (for [a (tuples [true false] n) c (tuples [:white :black] n) t (range n) tc [:white :black]]
     {:active a :color c :tpos t :tcolor tc}))
 
+(def ^:private obligation-prefix "ewd840-n#temporal:liveness:")
+
+(def ^:private obligation-groups
+  "All 14 liveness obligations of ewd840-n-proof-spec, grouped across this namespace's
+  four shards so every obligation is kernel-checked at the default 10M heartbeat budget
+  on Lean's standard axioms within CI shard time and 4g heap limits."
+  {:pass-token-fair ["fair:system:pass-token"]
+   :pass-token-rank ["rank:system:pass-token"]
+   :keep-send-msg ["keep:system:send-msg"]
+   :enabled-and-steps ["fair:system:initiate-probe"
+                       "enabled:system"
+                       "enabled::done"
+                       "rank:system:send-msg"
+                       "keep:system:pass-token"]
+   :keep-and-rank ["keep:system:finish"
+                   "rank:system:finish"
+                   "keep:system:initiate-probe"
+                   "keep:system:deactivate"
+                   "rank:system:deactivate"
+                   "rank:system:initiate-probe"]})
+
+(defn- planned-laws []
+  (let [e (get @spec/registry s)]
+    (:laws (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e))))))
+
 (deftest the-obligations-hold-of-small-rings
   (let [e (get @spec/registry s)
-        pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))]
+        pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))
+        covered (mapcat val obligation-groups)]
     (is (= [] (:unstated pl)))
+    (testing "the sharded default-budget kernel checks cover all 14 planned obligations"
+      (is (= 14 (count covered)))
+      (is (= (count covered) (count (distinct covered))))
+      (is (= (set (map #(str obligation-prefix %) covered))
+             (set (map (comp str :name) (:laws pl))))))
     (doseq [l (:laws pl)
             :let [[_ [_ t] body] (:prop l)
                   f (binding [*ns* (find-ns s)] (eval (list 'fn ['in] (clj-of body))))]
@@ -49,32 +80,20 @@
   ;; The laws' trials draw rings of up to the default 50 nodes, each state of a ring of N
   ;; nodes with N*N moves.  A law's searches stop at their heartbeat budget, and the runs it
   ;; samples instead stop at theirs (writ.spec.state-search, writ-c7d.99): such a law is
-  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.  Every one
-  ;; of the 14 obligations now kernel-checks in the default 10 million heartbeat budget (issue
-  ;; #222), though checking all 14 together takes several minutes; a tenth of that still checks
-  ;; the composition here, while keep:deactivate, rank:deactivate, rank:pass-token and
-  ;; fair:pass-token are each checked in the default budget in this namespace.
-  (let [checked (atom nil)
-        check-laws laws/check-laws
-        r (with-redefs [laws/check-laws (fn [sn rs tenv o] (reset! checked [rs tenv]) (check-laws sn rs tenv o))]
-            (spec/check s {:seed 42 :adequacy false :cache false :kernel {:max-heartbeats 1000000}}))
+  ;; inconclusive, never passed.  The proofs range over every N whatever the draws.  All 14
+  ;; obligations kernel-check in the default 10M heartbeat budget on Lean's standard axioms
+  ;; (issue #225; running all 14 sequentially in one `spec/check` with `:kernel true` takes
+  ;; ~23 min / ~4.4 GB RSS, so the 14 per-obligation checks are spread across this namespace's
+  ;; four shards while this test checks all 14 proofs and the kernel-checked composition).
+  (let [r (spec/check s {:seed 42 :adequacy false :cache false})
         p (first (:temporals r))]
     (testing "writ's prover proves every obligation over rings of every size"
       (is (= 14 (count (:obligations p))))
       (is (every? #(= :proved (:status %)) (:obligations p)) (str (:obligations p))))
-    (testing "in the default budget the kernel checks keep:deactivate, as clj_model_total proves its model answers without splitting every if (writ-c7d.131)"
-      (let [[rs tenv] @checked
-            l (first (filter #(re-find #"keep:system:deactivate$" (str (:law %))) rs))]
-        (is (some? l))
-        (laws/ensure-session!)
-        (is (= :checked (:kernel (laws/check-law s (:law l) (:prop l) tenv {}))))))
-    (testing "in the default budget the kernel checks rank:deactivate, its branches refuted from the not-any? fact at the node they read (writ-c7d.156); rank:send-msg checks too, but peaks near 5GB, so is not checked here"
-      (let [[rs tenv] @checked
-            l (first (filter #(re-find #"rank:system:deactivate$" (str (:law %))) rs))]
-        (is (some? l))
-        (is (= :checked (:kernel (laws/check-law s (:law l) (:prop l) tenv {}))))))
-    (testing "the kernel checks the composition: the obligations give liveness"
+    (testing "the kernel checks the composition on Lean's standard axioms: the obligations give liveness"
       (is (= :kernel-checked (get-in p [:kernel :status])) (str (:kernel p)))
+      (is (some? (get-in p [:kernel :axioms])) (str (:kernel p)))
+      (is (every? laws/allowed-axioms (get-in p [:kernel :axioms])) (str (:kernel p)))
       (is (= :proved (:verdict p)) (str (:reasons p))))))
 
 (defn- kernel [law prop]
@@ -82,53 +101,55 @@
   (let [tenv (fit/type-env-of (get @spec/registry s) s)]
     (laws/check-law s law prop tenv {})))
 
-(defn- planned-law [re]
-  (let [e (get @spec/registry s)
-        pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))]
-    (first (filter #(re-find re (str (:name %))) (:laws pl)))))
+(defn- assert-obligation-checked!
+  "Assert that the planned obligation `id` is kernel-checked at the default 10M heartbeat
+  budget on Lean's standard axioms only."
+  [by-name id]
+  (let [l (get by-name (str obligation-prefix id))]
+    (is (some? l) (str "missing obligation " id))
+    (when l
+      (let [r (kernel (:name l) (prop/desugar (:prop l)))]
+        (is (= :checked (:kernel r)) (str id ": " (pr-str r)))
+        (is (some? (:axioms r)) (str id ": " (pr-str r)))
+        (is (every? laws/allowed-axioms (:axioms r)) (str id ": " (pr-str (:axioms r))))))))
+
+(defn- check-obligation-group! [group-key]
+  (let [by-name (into {} (map (juxt (comp str :name) identity) (planned-laws)))]
+    (doseq [id (get obligation-groups group-key)]
+      (testing id
+        (assert-obligation-checked! by-name id)))))
+
+(deftest keep-send-msg-is-kernel-checked-in-the-default-budget
+  ;; issue #225: keep:send-msg kernel-checks at the default 10M budget on Lean's standard axioms
+  (check-obligation-group! :keep-send-msg))
+
+(deftest liveness-enabled-and-step-obligations-are-kernel-checked-in-the-default-budget
+  ;; issue #225: fair:initiate-probe, enabled:system, enabled::done, rank:send-msg and
+  ;; keep:pass-token kernel-check at the default 10M budget on Lean's standard axioms
+  (check-obligation-group! :enabled-and-steps))
 
 (deftest pass-token-rank-is-kernel-checked-in-the-default-budget
-  ;; issue #222: rank:pass-token kernel-checks at the default 10M budget on Lean's standard axioms
-  (let [l (planned-law #"rank:system:pass-token$")
-        r (kernel (:name l) (prop/desugar (:prop l)))]
-    (is (some? l))
-    (is (= :checked (:kernel r)) (pr-str r))
-    (is (some? (:axioms r)) (pr-str r))
-    (is (every? laws/allowed-axioms (:axioms r)) (pr-str (:axioms r)))))
+  ;; issue #222 / #225: rank:pass-token kernel-checks at the default 10M budget on Lean's standard axioms
+  (check-obligation-group! :pass-token-rank))
 
 (deftest pass-token-fair-is-kernel-checked-in-the-default-budget
-  ;; issue #222: fair:pass-token kernel-checks at the default 10M budget on Lean's standard axioms
-  (let [l (planned-law #"fair:system:pass-token$")
-        r (kernel (:name l) (prop/desugar (:prop l)))]
-    (is (some? l))
-    (is (= :checked (:kernel r)) (pr-str r))
-    (is (some? (:axioms r)) (pr-str r))
-    (is (every? laws/allowed-axioms (:axioms r)) (pr-str (:axioms r)))))
+  ;; issue #222 / #225: fair:pass-token kernel-checks at the default 10M budget on Lean's standard axioms
+  (check-obligation-group! :pass-token-fair))
 
 (deftest an-obligation-is-kernel-checked-for-every-n-below-2-to-the-31
-  ;; writ-c7d.90: Typed bounds N by 2147483647, as no Jolt vector is longer and the model
-  ;; claims a range of at most that many elements.  keep:finish, keep:initiate-probe and rank:finish
-  ;; check in the default budget, and liveness-for-every-ring-size checks keep:deactivate in it
-  (let [e (get @spec/registry s)
-        pl (rank/plan (assoc (bh/law-ctx e) :spec-ns s) (first (lv/properties e)))
-        law (fn [re] (first (filter #(re-find re (str (:name %))) (:laws pl))))
-        finish (law #"keep:system:finish$")
-        rank-finish (law #"rank:system:finish$")
-        probe (law #"keep:system:initiate-probe$")]
-    (is (some? finish) (pr-str (map :name (:laws pl))))
-    (is (= :checked (:kernel (kernel (:name finish) (:prop finish)))))
-    (testing "rank:finish: finish is enabled only once termination is detected (not-any? read at node 0)"
-      (is (some? rank-finish))
-      (is (= :checked (:kernel (kernel (:name rank-finish) (:prop rank-finish))))))
-    (testing "keep:initiate-probe: the branch of an empty ring is refuted once the list is substituted"
-      (is (some? probe))
-      (is (= :checked (:kernel (kernel (:name probe) (:prop probe)))))))
+  ;; writ-c7d.90 / issue #225: Typed bounds N by 2147483647, as no Jolt vector is longer and
+  ;; the model claims a range of at most that many elements. Checks keep:finish, rank:finish,
+  ;; keep:initiate-probe, keep:deactivate, rank:deactivate and rank:initiate-probe in the
+  ;; default 10M budget on Lean's standard axioms.
+  (check-obligation-group! :keep-and-rank)
   (testing "moving the token to the last node keeps Typed; one past it does not, and the kernel refuses it"
     (let [keeps (fn [tpos] (list 'forall '[in Typed]
                                  (list 'let ['s (list 'assoc 'in :tpos tpos)]
                                        '(< (:tpos s) (count (:active s))))))]
       (is (= :checked (:kernel (kernel 'to-last (keeps '(dec (count (:active in))))))))
-      (is (= :not-checked (:kernel (kernel 'past-last (keeps '(count (:active in))))))))))
+      (let [r (kernel 'past-last (keeps '(count (:active in))))]
+        (is (= :not-checked (:kernel r)) (pr-str r))
+        (is (= :script-failed (:reason r)) (pr-str r))))))
 
 (deftest a-count-bound-costs-the-same-at-any-bound
   ;; writ-c7d.132: comparing a law with its own body evaluated `Int.lt` of a symbolic count,
