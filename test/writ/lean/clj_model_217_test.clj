@@ -55,8 +55,9 @@
        (str msg " refused for non-semantic reason: " (pr-str (select-keys r [:reason :detail :heartbeats]))))
    (is (= expected (:reason r)) (str msg " got: " (pr-str (select-keys r [:reason :detail]))))))
 
-(def ^:private law-opts {:max-heartbeats 2000000 :timeout-ms 45000})
-(def ^:private data-law-opts {:max-heartbeats 10000000 :timeout-ms 120000})
+;; the heartbeats are the limit; the wall clock is a safety stop, wide enough for a slow CI runner
+(def ^:private law-opts {:max-heartbeats 2000000 :timeout-ms 300000})
+(def ^:private data-law-opts {:max-heartbeats 10000000 :timeout-ms 600000})
 
 (def ^:private arith-tenv
   '{Expr {:ctors {num {:fields [Int]} var {:fields [Keyword]}
@@ -197,7 +198,7 @@
                               ((:gen g) (rng/make-random 42) 5)))))
     (testing "lending-spec (uses :build spread) is kernel-checked end-to-end"
       (let [r (spec/check 'writ.spec-demo.lending-spec
-                          {:cache false :adequacy false :coverage false :trials 5 :kernel {:max-heartbeats 500000 :timeout-ms 15000}})]
+                          {:cache false :adequacy false :coverage false :trials 5 :kernel {:max-heartbeats 500000 :timeout-ms 300000}})]
         (is (:ok r) (:message r))
         (doseq [l (:laws r)]
           (assert-checked! (:kernel l) (str "lending/" (:law l))))))))

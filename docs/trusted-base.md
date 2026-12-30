@@ -1198,17 +1198,26 @@ The manifest covers these parts of an end-to-end code claim:
 - **Induction hypotheses:** a proof says a law holds or throws, but
   `writ.prove.scheme/ih-for` takes the law at a smaller value as true. So the
   cases of an induction with hypotheses are proved under `:total`, where a
-  throw is not done (`induction-case`), and one whose cases throw is tried
-  again with no hypotheses at all (`:no-ih` in the trace, which
-  `writ.prove.check` replays the same way). Before this `(< (nth v 0) (nth v
+  throw is not done (`induction-case`). Before this `(< (nth v 0) (nth v
   0))` was proved: it throws at `[]`, and taken as true of the tail it is a
-  false hypothesis. A lemma is still read as true where it throws: a rewrite
-  by `(= (f x) (g x))` where `g` throws and `f` does not loses the inputs at
-  which only `g` does. The tests of the lemma are what catch that, as they do
-  a law that throws.
-  An induction hypothesis with a hypothesis of its own has the same gap,
-  still open: where that one throws at the smaller value the law says
-  nothing there, but the rewriter may drop the call that throws and use the
+  false hypothesis. An induction one of whose cases throws is tried again
+  guarded (`:guarded` in the trace, which `writ.prove.check` replays the same
+  way): a throw is done there, and a goal reads only the hypotheses that
+  returned if it did (`those-that-returned`). A goal that returned ran every
+  call it does not choose between, and `writ.prove.returns` says a hypothesis
+  returned when it is made of those calls and of fns that never throw. The
+  calls are compared as they stand, not unfolded, since unfolding a helper
+  may drop a call in it that throws. It is
+  read without the lemmas, whose right sides the goal may not have run; an
+  equation split on puts no call in (`split-equation`), as the call may be
+  one the goal did not run; and a guarded case is not cross-fertilised or
+  generalised, and an element-by-element goal in one gets no hypothesis.
+  A lemma is still read as true where it throws: a rewrite by `(= (f x) (g
+  x))` where `g` throws and `f` does not loses the inputs at which only `g`
+  does. The tests of the lemma are what catch that, as they do a law that
+  throws. In an induction that is not guarded, a hypothesis with a
+  hypothesis of its own has the same gap, still open: where that one throws
+  at the smaller value the law says nothing there, but the rewriter may drop the call that throws and use the
   conclusion. `(=> (cons (nth ss 0) ov) (seq ov))` is proved by induction on
   `ss`, and is false at `ov` `[]`, `ss` `["a"]`. Closing it takes a proof
   that a law's hypotheses never throw wherever its induction hypothesis or

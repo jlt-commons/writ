@@ -243,7 +243,7 @@
   (let [taken (into (set (keys (:types opts))) (mapcat t/vars (cons g hyps)))
         i (first (remove taken (map #(symbol (str "i%" %)) (range))))]
     (when-let [{:keys [count-goal nth-hyp nth-goal]} (sc/extensional ctx n i)]
-      (let [o (assoc-in opts [:types i] 'Nat)
+      (let [o (sc/element-opts opts i)
             c (prove-goal o count-goal hyps (dec depth))
             e (when c (prove-goal o nth-goal (conj hyps nth-hyp) (dec depth)))]
         (when (and c e) {:by :extensional :on i :count c :elements e})))))
@@ -291,7 +291,7 @@
   substituted away instead of assumed."
   [opts g hyps depth here c]
   (let [opts (assoc opts :symbolic-tried true)
-        yes (if-let [[x v] (and (= :ieq (head c)) (solve-eq (second c)))]
+        yes (if-let [[x v] (sc/split-equation opts c)]
               (let [[o g* hs] (subst-all opts g hyps {x v})]
                 (prove-goal o g* hs (dec depth)))
               ;; each case builds on this one's normal form
@@ -339,7 +339,7 @@
   builds on."
   ([opts g hyps depth] (prove-goal opts g hyps depth nil))
   ([opts g hyps depth parent]
-   (let [[ctx vacuous n :as here] (if (and parent (not (unrolls? (nth parent 2))))
+   (let [[ctx vacuous n :as here] (if (and parent (not (sc/reads-what-returned? opts)) (not (unrolls? (nth parent 2))))
                                     (sc/case-context-after opts parent hyps)
                                     (sc/case-context opts g hyps))
          split (delay (split-candidate n ctx))
@@ -353,8 +353,10 @@
        ;; a value the facts or its form say is truthy: a number, a seq
        (or (truthy? n) (true? (rw/truthiness ctx n))) {:by :rewriting}
        ;; the law's terms throw here, and a law is about the inputs on
-       ;; which they return -- unless it says they never throw
-       (and (= [:bottom] n) (not (:total opts))) {:by :throws}
+       ;; which they return -- unless it says they never throw, when only
+       ;; facts that contradict each other are left to close it: the code
+       ;; run symbolically would unroll to the same throw
+       (= [:bottom] n) (if (:total opts) (solved) {:by :throws})
        (zero? depth) (solved)
        :else (prove-open opts g hyps depth
                          {:ctx ctx :n n :here here :split split :solved solved})))))
@@ -434,33 +436,33 @@
 
 (defn- induct-cases
   "Prove g by induction on v with cases cs, each proved outright or by
-  generalising; the trace, or nil.  Under :no-ih the cases get no
-  hypothesis."
+  generalising; the trace, or nil.  Under :guarded a case may throw, and
+  its goals read only the hypotheses that returned."
   [opts g v ty cs]
   (let [free (varying opts v)
         opts (cond-> opts (seq free) (assoc :ih-free free))
         steps (for [c cs]
                 (binding [*case* (conj *case* (str "induction on " v ", case " (:desc c)))]
                   (let [[opts* gi] (sc/induction-case opts g v c)]
-                    [c (or (prove-all (dissoc opts* :no-ih) gi)
-                           (by-generalizing (dissoc opts* :ih-free :no-ih) gi (keys (:types c))))])))]
+                    [c (or (prove-all opts* gi)
+                           (by-generalizing (dissoc opts* :ih-free) gi (keys (:types c))))])))]
     (when (every? (comp some? second) steps)
       (cond-> {:by :induction :on v :ty (plain ty)
                :cases (mapv (fn [[c p]] {:case (:desc c) :proof p}) steps)}
-        (:no-ih opts) (assoc :no-ih true)
+        (:guarded opts) (assoc :guarded true)
         (seq free) (assoc :vary free)))))
 
 (defn- induct
   "Prove g by induction on v with cases cs; failing that, where a case
   came to a throw, so that its hypotheses would say too much, by the same
-  cases without them.  The goals reported stuck are those of the first,
-  which show what the hypotheses gave."
+  cases guarded.  The goals reported stuck are those of the first, which
+  show what the hypotheses gave."
   [opts g v ty cs]
   (let [threw (volatile! false)]
-    (or (induct-cases (assoc opts :threw threw) g v ty cs)
+    (or (induct-cases (-> opts (dissoc :guarded) (assoc :threw threw)) g v ty cs)
         (when (and @threw (not (:total opts)))
           (binding [*stuck* nil]
-            (induct-cases (assoc opts :no-ih true) g v ty cs))))))
+            (induct-cases (assoc opts :guarded true) g v ty cs))))))
 
 (defn- by-induction [opts g v ty]
   (when-let [cs (cases v ty (:tenv opts))]

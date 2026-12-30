@@ -449,6 +449,33 @@
   win and play-step laws take more than 5000."
   20000)
 
+(def ^:private max-formula-size
+  "The nodes of a formula, written out, the solver is given.  Its parts are
+  shared -- two calls of a fn hold one body's throws -- but the solver
+  reads it written out, and a recursion that calls itself twice doubles it
+  a level, past any memory.  The largest proved is reliablebc's at its
+  init, with 3.8 million.  At this limit a formula that doubles so takes
+  the solver about 1.5 GB."
+  8000000)
+
+(defn- within-size?
+  "Has formula f, written out, at most n nodes?  Stops counting there."
+  [f n]
+  (loop [open (list f), k 0]
+    (cond
+      (empty? open) true
+      (= k n) false
+      :else (let [x (first open)]
+              (recur (if (vector? x) (into (rest open) (rest x)) (rest open)) (inc k))))))
+
+(defn- solve-formula
+  "The solver's answer on formula, within opts' budget, or nil where it
+  has none: the formula is not one it reads, or is too large."
+  [opts formula decls]
+  (when (within-size? formula max-formula-size)
+    (try (solve/valid? formula decls {:budget (or (:sym-budget opts) budget)})
+         (catch clojure.lang.ExceptionInfo _ nil))))
+
 (defn- key-of
   "[key rest-of-ints]: the value of key type kt the integers ints begin with."
   [ints kt decoded-code]
@@ -604,8 +631,7 @@
   the solver's counter-model, or nil."
   [opts hyps g]
   (when-let [{:keys [formula decls env codes st]} (formula (assoc opts :lenient true) hyps g)]
-    (let [r (try (solve/valid? formula decls {:budget (or (:sym-budget opts) budget)})
-                 (catch clojure.lang.ExceptionInfo _ nil))]
+    (let [r (solve-formula opts formula decls)]
       (when (= :invalid (:result r))
         (decode-env env (:model r) codes st)))))
 
@@ -617,8 +643,7 @@
 (defn- prove-under
   [opts hyps g]
   (when-let [{:keys [formula decls used profile st]} (formula opts hyps g)]
-    (let [r (try (solve/valid? formula decls {:budget (or (:sym-budget opts) budget)})
-                 (catch clojure.lang.ExceptionInfo _ nil))]
+    (let [r (solve-formula opts formula decls)]
       ;; a counter-model refutes the goal only where no quantified fact was left out:
       ;; one instantiated at some indices only can be met by a model no value is
       (when (and *refuted* (= :invalid (:result r))
