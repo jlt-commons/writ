@@ -150,7 +150,7 @@
   {:path "src/writ/proposition.clj"
    :sha256 "001b415952ad4dc687a42830c30f59ae70a78292de5304df1dc000dcf0a7f8b1"}
   {:path "src/writ/prove.clj"
-   :sha256 "704d7785fda8bfc2ba40646b04b95d99b6438975be7119fa67e6c3a6191b5d6a"}
+   :sha256 "20abab9449461c87e305f07a04ee8fa2e3a429a351718d242f88ecb11647d19d"}
   {:path "src/writ/prove/check.clj"
    :sha256 "737f988724b1365e85d60644eae399f8033052a871fc7252898fa4b0c41d78d0"}
   {:path "src/writ/prove/rewrite.clj"

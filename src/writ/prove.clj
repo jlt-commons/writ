@@ -347,6 +347,7 @@
          solved (fn [] (when-let [c @solve] {:by :solver :certificate c}))]
      (swap! (:unfolded opts) into @(:unfolded ctx))
      (note-stuck! ctx vacuous n depth split)
+     (when (and (= [:bottom] n) (:threw opts)) (vreset! (:threw opts) true))
      (cond
        vacuous {:by :hypothesis-false}
        ;; a value the facts or its form say is truthy: a number, a seq
@@ -450,12 +451,16 @@
         (seq free) (assoc :vary free)))))
 
 (defn- induct
-  "Prove g by induction on v with cases cs; failing that, where the law
-  may throw at a value and its hypotheses would say too much, by the same
-  cases without them."
+  "Prove g by induction on v with cases cs; failing that, where a case
+  came to a throw, so that its hypotheses would say too much, by the same
+  cases without them.  The goals reported stuck are those of the first,
+  which show what the hypotheses gave."
   [opts g v ty cs]
-  (or (induct-cases opts g v ty cs)
-      (when-not (:total opts) (induct-cases (assoc opts :no-ih true) g v ty cs))))
+  (let [threw (volatile! false)]
+    (or (induct-cases (assoc opts :threw threw) g v ty cs)
+        (when (and @threw (not (:total opts)))
+          (binding [*stuck* nil]
+            (induct-cases (assoc opts :no-ih true) g v ty cs))))))
 
 (defn- by-induction [opts g v ty]
   (when-let [cs (cases v ty (:tenv opts))]
