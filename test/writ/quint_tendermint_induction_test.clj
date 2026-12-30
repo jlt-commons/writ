@@ -1,15 +1,17 @@
 (ns writ.quint-tendermint-induction-test
-  "Unbounded-round Lean kernel induction for Tendermint n4_f1 Agreement, n4_f1 Validity,
-  and n4_f2 Accountability (issues #221 and #223, writ-c7d.151 and writ-c7d.168) under
-  both the TLA+ evidence updates and the .qnt evidence updates, matching Apalache's
-  TypedInv / lock-lemma route (TendermintAccInv_004_draft.tla) over the full message-set
-  and evidence state with arbitrary subset draws.
+  "writ.spec-demo.quint-tendermint-kernel-proof's theorems (issues #221 and #223, writ-c7d.151
+  and writ-c7d.168): Agreement and Validity at n4_f1 and Accountability at n4_f2 for the Lean
+  model `TM.StepRel` with rounds unbounded, under the TLA+ evidence updates and the .qnt's, by
+  the inductive invariant and lock lemma of TendermintAccInv_004_draft.tla.
 
-  Every positive theorem and constructive refutation is checked directly by Lean's kernel
-  on Lean's standard axioms only (propext, Quot.sound, Classical.choice; zero sorryAx or
-  custom axioms), with exact statement checks, kernel refusal tests for sorry and broken
-  claims, and lockstep replay of the counterexample traces against the Clojure model in
-  writ.spec-demo.quint-tendermint."
+  Each theorem's statement is compared with the one written here, and rests on Lean's standard
+  axioms (propext, Quot.sound, Classical.choice); a sorry proof is seen to rest on sorryAx, and
+  misapplied lemmas are refused.
+
+  The Lean model is written by hand.  What ties it to the Clojure model
+  writ.spec-demo.quint-tendermint here is that the three runs refuted in Lean, replayed step
+  by step in Clojure, end where the Lean proof says: a check of those runs, not a proof that
+  the two models agree."
   (:require [clojure.set :as set]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.kernel.tc :as ktc]
@@ -85,7 +87,7 @@
                           (fn [_ :- Unit, s :- TM.State] (TM.AccountabilityN4F2 s)))))
   (testing "relaxed QntInv is inductive for .qnt n4_f2 (tlaEvidence = false) without evPrecommit <= msgsPrecommit"
     (assert-kernel-theorem!
-     "TM.n4f2_qnt_typedInv_inductive"
+     "TM.n4f2_qnt_qntInv_inductive"
      '(Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2QntBug)
                           (fn [_ :- Unit, s :- TM.State] (TM.QntInv TM.n4f2QntBug s)))))
   (testing "n4_f2 Accountability holds even for the .qnt (tlaEvidence = false) over unbounded rounds (writ#221)"
@@ -149,7 +151,7 @@
       (is (some? ex))
       (is (= :tactic-error (:kind (ex-data ex))))
       (is (nil? (rch/statement "TM.bad_qnt_inductive")))))
-  (testing "applying the n4_f1 Agreement lemma to n4_f2 is refused by the kernel"
+  (testing "applying the n4_f1 Agreement lemma to n4_f2 is refused"
     (let [ex (try
                (binding [*out* (java.io.StringWriter.)]
                  (rch/eval-forms!
@@ -167,7 +169,7 @@
       (is (some? ex))
       (is (= :tactic-error (:kind (ex-data ex))))
       (is (nil? (rch/statement "TM.bad_n4f2_agreement")))))
-  (testing "applying TM.qntInv_inductive to .qnt n4_f1 (where nil quorums CAN form) is refused by the kernel"
+  (testing "applying TM.qntInv_inductive to .qnt n4_f1 (where nil quorums can form) is refused"
     (let [ex (try
                (binding [*out* (java.io.StringWriter.)]
                  (rch/eval-forms!

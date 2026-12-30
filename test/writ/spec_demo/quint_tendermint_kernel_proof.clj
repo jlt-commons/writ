@@ -1,12 +1,17 @@
 (ns writ.spec-demo.quint-tendermint-kernel-proof
-  "Unbounded-round (r : Nat) Lean kernel-checked induction for Tendermint n4_f1 Agreement
-  (lock lemma) and n4_f2 Accountability (full evidence state + arbitrary subset draws) under
-  BOTH the TLA+ evidence updates (tlaEvidence = true) and the .qnt evidence updates
-  (tlaEvidence = false), plus kernel-checked negative refutations (n4_f2 Agreement violation
-  for both TLA+ and .qnt, and the .qnt's buggy OnQuorumOfNilPrevotes / OnRoundCatchup).
+  "Tendermint written in Lean by hand (`TM.StepRel`, after quint's Tendermint.qnt and the TLA+
+  original it departs from), and induction over it with rounds unbounded: Agreement and
+  Validity at n4_f1, Accountability at n4_f2 with the evidence kept and every subset draw,
+  each for the TLA+ evidence updates (tlaEvidence = true) and the .qnt's (false).  Also runs
+  in it that break Agreement at n4_f2, and what the .qnt's OnQuorumOfNilPrevotes and
+  OnRoundCatchup do to the evidence.
 
-  Built directly over writ.lean.reachable's Writ.RTS transition systems and verified by
-  Lean's kernel on Lean's standard axioms only (no sorryAx, no custom axioms)."
+  The theorems are about `TM.StepRel`, checked by Lean's kernel on its standard axioms.  That
+  `TM.StepRel` says what the .qnt says is a reading, action by action, not a theorem, and
+  neither is its agreement with the Clojure model writ.spec-demo.quint-tendermint:
+  writ.quint-tendermint-induction-test only replays the runs refuted here in that model.
+  Four processes, their values and the proposers of rounds 0-4 are fixed (p1 proposes in any
+  later round, which the .qnt does not have); rounds have no MaxRound."
   (:require [writ.lean.core :as a]
             [writ.lean.env :as env]
             [writ.lean.name :as name]
@@ -87,7 +92,7 @@
 
     ;; Initial states: every correct process starts at round 0, step propose, no decision/lock/valid,
     ;; no proposals/prevotes/precommits; faulty processes may draw arbitrary non-nil messages;
-    ;; all evidence sets are empty. Matches quint_tendermint.clj:47-72.
+    ;; all evidence sets are empty. As init-state in quint_tendermint.clj.
     (a/defn TM.Init [inst :- TM.Inst, s :- TM.State] Prop
       (And (forall [p :- TM.Proc]
              (=> (TM.Inst.corr inst p)
@@ -128,8 +133,8 @@
                (= TM.Val (TM.State.lockedVal s p) v))))
 
     ;; All 10 Tendermint actions (with UponProposalInPrevoteOrCommitAndPrevote split into its
-    ;; prevote-branch and precommit-branch constructors, exact guards, mandatory broadcasts,
-    ;; exact unchanged fields, and arbitrary subset draws for evidence). Matches quint_tendermint.clj:103-260.
+    ;; prevote-branch and precommit-branch constructors, its guards, broadcasts,
+    ;; unchanged fields, and arbitrary subset draws for evidence), after next-states in quint_tendermint.clj.
     (a/inductive TM.StepRel [inst TM.Inst] :in Prop :indices [s TM.State s' TM.State]
       ;; 1. InsertProposal
       (insertProposal [s TM.State] [s' TM.State] [p TM.Proc] [v TM.Val]
@@ -2012,7 +2017,7 @@
                  (TM.qntInv_step inst hmode s s' hinv htr)))))
 
     ;; Inductive invariant theorem over Writ.RTS for .qnt n4_f2 (tlaEvidence = false!)
-    (a/theorem TM.n4f2_qnt_typedInv_inductive []
+    (a/theorem TM.n4f2_qnt_qntInv_inductive []
       (Writ.RTS.Invariant Unit TM.State Unit (TM.rts TM.n4f2QntBug)
                           (fn [_ :- Unit, s :- TM.State] (TM.QntInv TM.n4f2QntBug s)))
       (exact (TM.qntInv_inductive TM.n4f2QntBug (Or.inr (Eq.refl TM.n4f2Corr)))))
@@ -2073,7 +2078,7 @@
       (exact (Writ.RTS.Invariant.mono Unit TM.State Unit (TM.rts TM.n4f2QntBug)
                (fn [_ :- Unit, s :- TM.State] (TM.QntInv TM.n4f2QntBug s))
                (fn [_ :- Unit, s :- TM.State] (TM.AccountabilityN4F2 s))
-               TM.n4f2_qnt_typedInv_inductive
+               TM.n4f2_qnt_qntInv_inductive
                (fn [_ :- Unit, s :- TM.State, hinv :- (TM.QntInv TM.n4f2QntBug s)]
                  (TM.qntInv_implies_n4f2_accountability TM.n4f2QntBug (Eq.refl TM.n4f2Corr) s hinv)))))])
 
@@ -3586,7 +3591,7 @@
 (def all-theorems
   "The top-level kernel-checked Tendermint induction and refutation theorems."
   ["TM.n4f2_no_nil_quorum"
-   "TM.n4f2_qnt_typedInv_inductive"
+   "TM.n4f2_qnt_qntInv_inductive"
    "TM.typedInv_inductive"
    "TM.n4f1_agreement"
    "TM.n4f1_validity"
@@ -3600,10 +3605,8 @@
    "TM.qnt_bug_breaks_ev_polka"])
 
 (defn check-all!
-  "Admit and kernel-check the full Tendermint unbounded induction suite (positive theorems
-  for n4_f1 Agreement/Validity and n4_f2 Accountability under both TLA+ and .qnt evidence
-  updates, with full evidence state and arbitrary subset draws; plus constructive negative
-  refutations for n4_f2 Agreement and the .qnt's buggy OnRoundCatchup / OnQuorumOfNilPrevotes)."
+  "Admit every declaration of this namespace, the kernel checking each: `all-theorems` and
+  the lemmas they rest on.  :ok, or a throw."
   []
   (rch/install-library!)
   (when-not (declared? "TM.n4f2_qnt_not_agreement")
