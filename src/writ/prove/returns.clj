@@ -24,15 +24,15 @@
     #{}))
 
 (def ^:private never-throws
-  "The clojure.core fns that return whatever they are given."
+  "The clojure.core fns of one argument that return whatever it is."
   '#{not nil? some? true? false? boolean boolean? keyword? symbol? string? char? number?
-     integer? int? map? vector? sequential? set? coll? fn? vector list})
+     integer? int? map? vector? sequential? set? coll? fn?})
 
 (def ^:private reads-a-list
   "Those that return when given a list, a vector or nil."
   '#{seq first second rest next empty? count})
 
-(def ^:private of-integers '#{+ - * inc dec < <= > >= min max})
+(def ^:private of-integers '#{+ - * < <= > >= min max})
 
 (defn- list-value?
   "Is x a sequence by its form, or a variable of a type of them?"
@@ -47,23 +47,40 @@
   its arguments to the end, and one may be a lazy sequence that throws
   there, so only against a scalar does it."
   [ctx f args]
-  (or (contains? never-throws f)
+  (or (contains? '#{vector list} f)
+      (and (contains? never-throws f) (= 1 (count args)))
       (and (= '= f) (= 2 (count args)) (some #(contains? #{:lit :nil} (head %)) args))
       (and (contains? reads-a-list f) (= 1 (count args)) (list-value? ctx (first args)))
-      (and (contains? of-integers f) (seq args) (every? #(k/int-term? ctx %) args))))
+      (and (if (contains? '#{inc dec} f) (= 1 (count args)) (and (contains? of-integers f) (seq args)))
+           (every? #(k/int-term? ctx %) args))))
 
 (def ^:private open-limit
   "How many definitions deep a call is opened."
   4)
 
+(declare returns?)
+
+(defn- keeps-throws?
+  "Does normalising t leave its fn literals throwing where they did?  One
+  whose body it changes may have lost a call that throws, unless the body
+  returns anyway."
+  [ctx calls t depth]
+  (every? (fn [[_ ps body :as f]]
+            (let [[_ ps* body*] (rw/normalize ctx f)]
+              (or (= body* (t/subst body (zipmap ps ps*)))
+                  ;; its parameters are its own, not the goal's variables
+                  (returns? (update ctx :types #(apply dissoc % ps*)) calls
+                            (t/subst body (zipmap ps ps*)) depth))))
+          (filter #(= :fn (head %)) (t/subterms t))))
+
 (defn- ran?
   "Is call t, whose first k parts are its head and name, one of calls?
   Its arguments are normalised and the call is not: unfolded, it may come
   to one of calls and have dropped another that throws on the way."
-  [ctx calls k t]
-  (contains? calls (into (subvec t 0 k) (map #(rw/normalize ctx %)) (subvec t k))))
-
-(declare returns?)
+  [ctx calls k t depth]
+  (let [args (subvec t k)]
+    (and (contains? calls (into (subvec t 0 k) (map #(rw/normalize ctx %)) args))
+         (every? #(keeps-throws? ctx calls % depth) args))))
 
 (defn- app-returns?
   "Does a call of the target's or the spec's f return?  Where its body
@@ -89,12 +106,12 @@
                     true (ok? a)
                     false (ok? b)
                     (and (ok? a) (ok? b)))))
-       :ap (and (every? ok? (rest t)) (ran? ctx calls 1 t))
+       :ap (and (every? ok? (rest t)) (ran? ctx calls 1 t depth))
        (:call :app)
        (let [[kind f & args] t]
          (and (every? ok? args)
               (or (= 'writ.prove.term/strict f)
-                  (ran? ctx calls 2 t)
+                  (ran? ctx calls 2 t depth)
                   (if (= :call kind)
                     (returns-given? ctx f args)
                     (app-returns? ctx calls t depth)))))

@@ -144,6 +144,17 @@
       (is (returned? [:app 'opened 'x] f [:call 'first f]))
       (is (not (returned? [:app 'opened 'x] f)))
       (is (not (returned? [:app 'looped 'x]))))
+    (testing "a fn literal counts as run only as it stands: normalised, it may drop a throw"
+      (let [sum (fn [body] [:call 'reduce [:fn '[a x] body] [:lit 0] 'v])
+            drops [:call 'second [:sq [:econs [:call 'nth 'v 'n] [:econs [:lit 1] [:enil]]] :vector]]
+            ran (rw/normalize ctx (sum [:lit 1]))]
+        (is (= ran (rw/normalize ctx (sum drops))) "the two have one normal form")
+        (is (returned? (sum [:lit 1]) ran))
+        (is (not (returned? (sum drops) ran)))))
+    (testing "a core fn called with too many arguments throws"
+      (is (not (returned? [:call 'not 'n 'n])))
+      (is (not (returned? [:call 'inc 'n 'n])))
+      (is (returned? [:call 'inc 'n])))
     (testing "a core fn at arguments it takes"
       (is (returned? [:call 'first 'v]))
       (is (not (returned? [:call 'first 'x])))

@@ -164,7 +164,7 @@
   {:path "src/writ/prove/check.clj"
    :sha256 "1a9cdb99fa66393a577b3d204b68905e99e612764c77bf1b8f4d25a41480d443"}
   {:path "src/writ/prove/returns.clj"
-   :sha256 "630a14b6117a4e8f844c30f3ea793b0a4b8a885bfa2ae432d1ba3ccda6e46550"}
+   :sha256 "69cbf4dafae26d3b5d170a3ccfd7fa385b6e6ed55310049f057f53367c81cb8d"}
   {:path "src/writ/prove/rewrite.clj"
    :sha256 "9b83f75f86333e85e487a07b418db5be0b119a6df11c030d72018764b8d1d318"}
   {:path "src/writ/prove/rewrite/known.clj"
