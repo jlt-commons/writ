@@ -79,7 +79,8 @@
   to one of calls and have dropped another that throws on the way."
   [ctx calls k t depth]
   (let [args (subvec t k)]
-    (and (contains? calls (into (subvec t 0 k) (map #(rw/normalize ctx %)) args))
+    (and (seq calls)
+         (contains? calls (into (subvec t 0 k) (map #(rw/normalize ctx %)) args))
          (every? #(keeps-throws? ctx calls % depth) args))))
 
 (defn- app-returns?
