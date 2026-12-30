@@ -12,6 +12,7 @@
             [writ.lean.clj-model.sources :as sources]
             [writ.lean.clj-model.translate :as tr]
             [writ.source :as source]
+            [writ.spec-demo.account-spec]
             [writ.spec-demo.kernel-arities]
             [writ.spec-demo.kernel-multi]
             [writ.spec :as spec]
@@ -342,3 +343,28 @@
   (is (= {'state {::shadowed/mode :idle}}
          (binding [*ns* (the-ns 'user)]
            (bvars/init-values {:target 'writ.spec-demo.kernel-shadowed :behaviour-vars '[[state Any]]})))))
+
+(deftest of-two-definitions-of-a-name-the-later-is-indexed
+  (let [index (fn [s] (source/index-forms (source/read-forms (java.io.StringReader. s))))
+        fn-then-record (index "(defn ->P [x] x)\n(defrecord P [x])")
+        record-then-fn (index "(defrecord P [x])\n(defn ->P [x] x)")
+        fn-then-refine (index "(defn Even? [n] true)\n(refine Even [n Int] (even? n))")
+        refine-then-fn (index "(s/refine Even [n Int] (even? n))\n(defn Even? [n] true)")]
+    (is (nil? (get fn-then-record '->P)))
+    (is (= 'P (get-in fn-then-record [::source/records '->P :record])))
+    (is (= '(defn ->P [x] x) (get record-then-fn '->P)))
+    (is (= '#{map->P} (set (keys (::source/records record-then-fn)))))
+    (is (nil? (get fn-then-refine 'Even?)))
+    (is (= '{Even? (refine Even [n Int] (even? n))} (::source/refines fn-then-refine)))
+    (is (= #{2} (get-in fn-then-refine [::source/lines 'Even?])))
+    (is (= '(defn Even? [n] true) (get refine-then-fn 'Even?)))
+    (is (= {} (::source/refines refine-then-fn)))))
+
+(deftest a-refinements-predicate-is-read-from-its-refine-form
+  (let [v (resolve 'writ.spec-demo.account-spec/Closed?)
+        form '(fn Closed? [a] (and (= :Closed (first a)) (zero? (second a))))]
+    (is (= form (:form (sources/find-source v))))
+    (is (= {:form form :ns 'writ.spec-demo.account-spec}
+           (select-keys (boundary/model-source 'writ.spec-demo.account-spec/Closed? 'writ.source-test) [:form :ns])))
+    (testing "a refine that is not writ.spec's defines no predicate writ knows"
+      (is (nil? (sources/found-defn {:refine '(refine Closed [a Int] (pos? a)) :ns 'writ.source-test} 'Closed?))))))

@@ -48,6 +48,7 @@
                           ["the timeout" (assoc in :kopts {:timeout-ms 5})]
                           ["writ, the model and the kernel" (assoc in :writ-version "v2")]
                           ["the spec's types" (assoc in :tenv {'Grade {:arity 0 :params [] :ctors {}}})]
+                          ["the signatures it assumes" (assoc in :assumes {'Math/abs '{:params [Double] :ret Double}})]
                           ["the certificates" (assoc in :kopts {:writ.lean.clj-model.laws/certificates [{:key 'inv :G "G"}]})]]]
         (is (not= k (kc/cache-key in')) what)))
     (testing "a map's order does not change it, nor a fn in the types"

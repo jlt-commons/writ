@@ -287,6 +287,7 @@
    :script-failed "the model's script did not prove it"
    :no-proof "no proof found"
    :open-record "a record type is open, and the proof did not show it whatever other keys a record holds"
+   :assumed "checked only under an assumption the law does not state"
    :budget "out of budget: heartbeats, steps, or fuel ran out"
    :timeout "stopped by the wall-clock safety stop"
    :out-of-scope "a kind of law not taken to the kernel"
@@ -319,7 +320,7 @@
   (if (= :kernel need)
     (let [kr (get-in r [:kernel :reason])]
       (cond
-        (kernel-assumes r) :open-record
+        (kernel-assumes r) :assumed
         (valid-reason? kr) kr
         (some? kr) :error
         :else :not-attempted))

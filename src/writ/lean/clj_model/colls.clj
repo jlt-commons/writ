@@ -68,10 +68,15 @@
    (defm 'CljM.afterSlash [['a LC]] LC (lmatch 'a LC 'CljM.noChars '[h t] '(if (== (Char.toNat h) 47) t (CljM.afterSlash t))))
    (defm 'CljM.beforeSlash [['a LC]] LC (lmatch 'a LC 'CljM.noChars '[h t] '(if (== (Char.toNat h) 47) CljM.noChars (List.cons h (CljM.beforeSlash t)))))
    ;; Character/isWhitespace on ASCII: \t \n \u000B \f \r, the separators \u001C-\u001F, space
+   (defm 'CljM.isWs '[[h Char]] 'Bool
+     '(Bool.or (Bool.and (<= 9 (Char.toNat h)) (<= (Char.toNat h) 13))
+               (Bool.and (<= 28 (Char.toNat h)) (<= (Char.toNat h) 32))))
    (defm 'CljM.blankL [['a LC]] 'Bool
-     (lmatch 'a 'Bool true '[h t] '(Bool.and (Bool.or (Bool.and (<= 9 (Char.toNat h)) (<= (Char.toNat h) 13))
-                                                      (Bool.and (<= 28 (Char.toNat h)) (<= (Char.toNat h) 32)))
-                                             (CljM.blankL t))))
+     (lmatch 'a 'Bool true '[h t] '(Bool.and (CljM.isWs h) (CljM.blankL t))))
+   (defm 'CljM.dropWsL [['a LC]] LC
+     (lmatch 'a LC 'CljM.noChars '[h t] '(if (CljM.isWs h) (CljM.dropWsL t) (List.cons h t))))
+   (defm 'CljM.trimL [['a LC]] LC
+     '(List.reverse (CljM.dropWsL (List.reverse (CljM.dropWsL a)))))
    (defm 'CljM.upperL [['a LC]] LC
      (lmatch 'a LC 'CljM.noChars '[h t]
              '(List.cons (if (Bool.and (<= 97 (Char.toNat h)) (<= (Char.toNat h) 122)) (Char.ofNat (- (Char.toNat h) 32)) h)
@@ -182,6 +187,23 @@
                   (vm 'v OV (someV (c 'vlseq true '(CljM.tl it))) {'vlist [['x] (someV (c 'vlist '(CljM.tl it)))]}))))
    (defm 'CljM.second '[[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (someV '(CljM.hd (CljM.tl it)))))
    (defm 'CljM.last '[[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (someV '(CljM.lastC it))))
+   ;; all elements of non-empty chain (vcons h t) except the last (structural recursion on t)
+   (defm 'CljM.butlastC '[[h CljM.V] [t CljM.V]] 'CljM.V
+     (vm 't 'CljM.V vnil* {'vcons [['h2 't2] (vcons* 'h '(CljM.butlastC h2 t2))]}))
+   (defm 'CljM.butlast '[[v CljM.V]] OV
+     (bindV '(CljM.oelems v) ['it]
+            (vm 'it OV noneV {'vnil [[] (someV vnil*)]
+                             'vcons [['h 't] (list 'if '(CljM.isNil t) (someV vnil*)
+                                                   (someV (c 'vlseq true '(CljM.butlastC h t))))]})))
+   ;; peek and pop on stacks (nil, list, vector; map entry is a 2-vector)
+   (defm 'CljM.peek '[[v CljM.V]] OV
+     (vm 'v OV noneV {'vnil [[] (someV vnil*)]
+                      'vlist [['it] (someV '(CljM.hd it))]
+                      'vvec [['it] (someV '(CljM.lastC it))]}))
+   (defm 'CljM.pop '[[v CljM.V]] OV
+     (vm 'v OV noneV {'vnil [[] (someV vnil*)]
+                      'vlist [['it] (vm 'it OV noneV {'vcons [['h 't] (someV (c 'vlist 't))]})]
+                      'vvec [['it] (vm 'it OV noneV {'vcons [['h 't] (someV (c 'vvec '(CljM.butlastC h t)))]})]}))
    ;; a string is empty or not whatever its code points, though its elements past the BMP are no claim
    (defm 'CljM.emptyQ '[[v CljM.V]] OV
      (vm 'v OV (bindV '(CljM.elems v) ['it] (boolV '(CljM.isNil it))) {'vstr [['s] (boolV '(== s ""))] 'vrep [['x] (boolV false)]}))
@@ -325,6 +347,9 @@
    ;; a set literal with computed elements, #{a (inc a)}: Jolt throws (Duplicate key) when two
    ;; are equal, so only one with none equal is claimed, its order unknown as a hash set's is
    (defm 'CljM.setLit '[[args CljM.V]] OV (bindV '(CljM.dedupO false args) ['r] (someV (c 'vset 'r))))
+   ;; a map literal with computed keys, {k1 v1 k2 v2}: Jolt throws (Duplicate key) when two keys
+   ;; are equal, so only one with pairwise distinct keys is claimed
+   (defm 'CljM.mapLit '[[e CljM.V]] OV (bindV '(CljM.dedupO false (CljM.keysC e)) ['_u] (someV (c 'vmap 'e))))
    ;; RT.find: the entry of key k as a one-cell entry chain, vnil when absent
    (defm 'CljM.findEC '[[k CljM.V] [e CljM.V]] OV
      (vm 'e OV noneV {'vnil [[] (someV vnil*)]
@@ -487,7 +512,30 @@
      (bindV '(CljM.elems v) ['it]
             (bindV '(CljM.mapC f it) ['rs]
                    (bindV '(CljM.concatC rs) ['r] (someV '(CljM.mkSeq (Bool.and (CljM.ord v) (CljM.allOrd rs)) r))))))
-   (defm 'CljM.fold1 [['f F2] '[cs CljM.V]] OV (vm 'cs OV noneV {'vcons [['h 't] '(CljM.foldC f h t)]}))])
+   (defm 'CljM.fold1 [['f F2] '[cs CljM.V]] OV (vm 'cs OV noneV {'vcons [['h 't] '(CljM.foldC f h t)]}))
+   ;; (merge-with f & maps): combine colliding keys with f; order unknown if either map's is
+   (defm 'CljM.mergeWithEntry [['f F2] '[acc CljM.V] '[k CljM.V] '[v2 CljM.V]] OV
+     (list 'Option.bind '(CljM.find k (CljM.items acc))
+           (list 'fn ['o :- OV]
+                 (list 'match-as 'o OV OV
+                       '(none (CljM.assoc acc k v2))
+                       (list 'some '[v1] (bindV '(f v1 v2) ['v] '(CljM.assoc acc k v)))))))
+   (defm 'CljM.mergeWithC [['f F2] '[acc CljM.V] '[e CljM.V]] OV
+     (vm 'e OV (someV 'acc) {'ventry [['k 'w 'r] (bindV '(CljM.mergeWithEntry f acc k w) ['a2] '(CljM.mergeWithC f a2 r))]}))
+   (defm 'CljM.mergeWith0 [['f F2]] OV (someV vnil*))
+   (defm 'CljM.mergeWith1 [['f F2] '[m CljM.V]] OV
+     (vm 'm OV noneV {'vnil [[] (someV vnil*)] 'vmap [['e] (someV 'm)] 'vumap [['e] (someV 'm)]}))
+   (defm 'CljM.mergeWith2 [['f F2] '[m1 CljM.V] '[m2 CljM.V]] OV
+     (vm 'm1 OV noneV
+         {'vnil [[] '(CljM.mergeWith1 f m2)]
+          'vmap [['e1] (vm 'm2 OV noneV
+                           {'vnil [[] (someV 'm1)]
+                            'vmap [['e2] (bindV '(CljM.mergeWithC f m1 e2) ['r] '(CljM.mapOk (Bool.and (CljM.ord m1) (CljM.ord m2)) (CljM.items r)))]
+                            'vumap [['e2] (bindV '(CljM.mergeWithC f m1 e2) ['r] '(CljM.mapOk false (CljM.items r)))]})]
+          'vumap [['e1] (vm 'm2 OV noneV
+                            {'vnil [[] (someV 'm1)]
+                             'vmap [['e2] (bindV '(CljM.mergeWithC f m1 e2) ['r] '(CljM.mapOk false (CljM.items r)))]
+                             'vumap [['e2] (bindV '(CljM.mergeWithC f m1 e2) ['r] '(CljM.mapOk false (CljM.items r)))]})]}))])
 
 ;; ── Comparison and sorting ──────────────────────────────────────────────────────────────
 
@@ -532,6 +580,17 @@
      (vm 'a OV noneV {'vlong [['i] (vm 'b OV noneV {'vlong [['j] (list 'if '(< i j) (someV 'b) (someV 'a))]})]}))
    (defm 'CljM.min2 '[[a CljM.V] [b CljM.V]] OV
      (vm 'a OV noneV {'vlong [['i] (vm 'b OV noneV {'vlong [['j] (list 'if '(< j i) (someV 'b) (someV 'a))]})]}))
+   ;; (compare a b) on nil, integers, booleans and chars (strings/keywords return code-point diffs on Jolt: no claim)
+   (defm 'CljM.cmpI '[[i Int] [j Int]] 'Int '(if (< i j) (Int.negSucc 0) (if (< j i) (Int.ofNat 1) (Int.ofNat 0))))
+   (defm 'CljM.cmpB '[[x Bool] [y Bool]] 'Int '(if (== x y) (Int.ofNat 0) (if x (Int.ofNat 1) (Int.negSucc 0))))
+   (defm 'CljM.cmpC '[[x Char] [y Char]] 'Int '(- (Int.ofNat (Char.toNat x)) (Int.ofNat (Char.toNat y))))
+   (defm 'CljM.compare '[[a CljM.V] [b CljM.V]] OV
+     (let [nil-b (fn [arms] (vm 'b OV noneV (assoc arms 'vnil [[] (someV (c 'vlong '(Int.ofNat 1)))])))]
+       (vm 'a OV noneV
+           {'vnil [[] (list 'if '(CljM.isNil b) (someV (c 'vlong '(Int.ofNat 0))) (someV (c 'vlong '(Int.negSucc 0))))]
+            'vlong [['i] (nil-b {'vlong [['j] (someV (c 'vlong '(CljM.cmpI i j)))]})]
+            'vbool [['x] (nil-b {'vbool [['y] (someV (c 'vlong '(CljM.cmpB x y)))]})]
+            'vchar [['x] (nil-b {'vchar [['y] (someV (c 'vlong '(CljM.cmpC x y)))]})]})))
    ;; (max x) is x whatever it is; more arguments compare as longs (doubles: no claim)
    (defm 'CljM.max '[[args CljM.V]] OV '(CljM.fold1 (fn [a :- CljM.V, b :- CljM.V] (CljM.max2 a b)) args))
    (defm 'CljM.min '[[args CljM.V]] OV '(CljM.fold1 (fn [a :- CljM.V, b :- CljM.V] (CljM.min2 a b)) args))])
@@ -553,6 +612,47 @@
    (chain-fold 'CljM.strC '[[cs CljM.V]] OS '(Option.some "")
                (bindS '(CljM.str1 h) ['a] (bindS '(CljM.strC t) ['b] '(Option.some (String.append a b)))))
    (defm 'CljM.str '[[args CljM.V]] OV (bindS '(CljM.strC args) ['s] (someV (c 'vstr 's))))
+   ;; pr-str on values whose Jolt printed form is exact (nil, bool, long/BigInt, string with
+   ;; Jolt's 7 backslash escapes, keyword, symbol, vector, list, ordered seq); none elsewhere
+   (defm 'CljM.prEscC [['h 'Char] ['r LC]] LC
+     '(if (== (Char.toNat h) 8) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 98) r))
+          (if (== (Char.toNat h) 9) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 116) r))
+              (if (== (Char.toNat h) 10) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 110) r))
+                  (if (== (Char.toNat h) 12) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 102) r))
+                      (if (== (Char.toNat h) 13) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 114) r))
+                          (if (== (Char.toNat h) 34) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 34) r))
+                              (if (== (Char.toNat h) 92) (List.cons (Char.ofNat 92) (List.cons (Char.ofNat 92) r))
+                                  (List.cons h r)))))))))
+   (defm 'CljM.prEscL [['a LC]] LC (lmatch 'a LC 'CljM.noChars '[h t] '(CljM.prEscC h (CljM.prEscL t))))
+   (defm 'CljM.prWrap '[[o Bool] [open String] [close String] [it CljM.V] [r (Option String)]] OS
+     (list 'if 'o
+           (list 'if '(CljM.isNil it) '(Option.some (String.append open close))
+                 (list 'if '(CljM.isCons it)
+                       (bindS 'r ['s] '(Option.some (String.append open (String.append s close))))
+                       noneS))
+           noneS))
+   (defm 'CljM.prJoin '[[h CljM.V] [t CljM.V] [ra (Option String)] [rb (Option String)]] OS
+     (list 'if '(CljM.isCons h) noneS
+           (bindS 'ra ['a]
+                  (list 'if '(CljM.isNil t) '(Option.some a)
+                        (list 'if '(CljM.isCons t)
+                              (bindS 'rb ['b] '(Option.some (String.append a (String.append " " b))))
+                              noneS)))))
+   (defm 'CljM.prStr1 '[[v CljM.V]] OS
+     (vm 'v OS noneS
+         {'vnil [[] '(Option.some "nil")]
+          'vbool [['b] '(Option.some (if b "true" "false"))]
+          'vlong [['i] '(Option.some (if (CljM.inLong i) (Int.repr i) (String.append (Int.repr i) "N")))]
+          'vstr [['s] '(Option.some (String.append "\"" (String.append (String.ofList (CljM.prEscL (String.toList s))) "\"")))]
+          'vkw [['s] '(Option.some (String.append ":" s))]
+          'vsym [['s] '(Option.some s)]
+          'vvec [['it] '(CljM.prWrap true "[" "]" it (CljM.prStr1 it))]
+          'vlist [['it] '(CljM.prWrap true "(" ")" it (CljM.prStr1 it))]
+          'vlseq [['o 'it] '(CljM.prWrap o "(" ")" it (CljM.prStr1 it))]
+          'vment [['_k '_w] noneS]
+          'vcons [['h 't] '(CljM.prJoin h t (CljM.prStr1 h) (CljM.prStr1 t))]}))
+   (defm 'CljM.prStr '[[v CljM.V]] OV
+     (list 'if '(CljM.isCons v) noneV (bindS '(CljM.prStr1 v) ['s] (someV (c 'vstr 's)))))
    ;; clojure.string/join: str of each element, the separator str'd between them
    (chain-fold 'CljM.joinC '[[sep String] [cs CljM.V]] OS '(Option.some "")
                (bindS '(CljM.str1 h) ['a]
@@ -590,6 +690,8 @@
    (defm 'CljM.blankQ '[[v CljM.V]] OV
      (list 'if '(Bool.not (CljM.truthy v)) (boolV true)
            (bindS '(CljM.strOf v) ['s] (list 'if '(CljM.asciiL (String.toList s)) (boolV '(CljM.blankL (String.toList s))) noneV))))
+   (defm 'CljM.trim '[[v CljM.V]] OV
+     (bindS '(CljM.strOf v) ['s] (list 'if '(CljM.asciiL (String.toList s)) (someV (c 'vstr '(String.ofList (CljM.trimL (String.toList s))))) noneV)))
    (defm 'CljM.upperCase '[[v CljM.V]] OV
      (bindS '(CljM.strOf v) ['s] (list 'if '(CljM.asciiL (String.toList s)) (someV (c 'vstr '(String.ofList (CljM.upperL (String.toList s))))) noneV)))
    (defm 'CljM.lowerCase '[[v CljM.V]] OV
@@ -605,6 +707,9 @@
 
 (def ^:private misc-forms
   [(m/pred 'CljM.seqQ '{vlist [[it] true] vlseq [[o it] true] vrep [[x] true]})
+   (m/pred 'CljM.seqableQ '{vnil [[] true] vstr [[s] true] vlist [[it] true] vlseq [[o it] true]
+                            vvec [[it] true] vmap [[it] true] vset [[it] true] vumap [[it] true]
+                            vrep [[x] true] vrec [[t e] true] vment [[k w] true]})
    (m/pred 'CljM.listQ '{vlist [[it] true]})
    (m/pred 'CljM.mapEntryQ '{vment [[k w] true]})
    (m/pred 'CljM.recordQ '{vrec [[t e] true]})
