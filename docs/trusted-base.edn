@@ -119,10 +119,10 @@
    :sha256 "07bdacb3098363aaf99e78b2a4c880485dd2b3edaaa7eae4b2da4035f2b616f8"}
   {:path "src/writ/lean/clj_model/destructure.clj"
    :sha256 "997da2a8005f51cdbd3f34ae557e5b1bba8a60c9423c1afd205ed27ddc246e1e"}
-  {:path "src/writ/lean/clj_model/hosts.clj"
-   :sha256 "0ae87f30dccb90dcbf29c7677b9f823c3a986c0769bf4a15504b103c3a3d2dfb"}
   {:path "src/writ/lean/clj_model/hof.clj"
    :sha256 "cb85fe04e1d314c8ec62094ced8ac1ba77118c86ba2ea75e1a4ee1adf8394a3a"}
+  {:path "src/writ/lean/clj_model/hosts.clj"
+   :sha256 "0ae87f30dccb90dcbf29c7677b9f823c3a986c0769bf4a15504b103c3a3d2dfb"}
   {:path "src/writ/lean/clj_model/laws.clj"
    :sha256 "20f1352a2f97bf2a4476aa7a1f2c7aab136644e5f6c48ffdb00e49e63d1a2117"}
   {:path "src/writ/lean/clj_model/literal.clj"
