@@ -39,9 +39,10 @@
   model-source-registry source/registry)
 
 (defn register-source!
-  "Record the source of the defmodel var `ns-sym/fname`: `fn-form` read in `ns-sym`."
-  [ns-sym fname fn-form]
-  (source/register! ns-sym fname fn-form))
+  "Record the source of the defmodel var `ns-sym/fname`: `fn-form` read in `ns-sym`, which
+   stands while the var holds `value`, the fn it defines, when that is given."
+  ([ns-sym fname fn-form] (source/register! ns-sym fname fn-form))
+  ([ns-sym fname fn-form value] (source/register! ns-sym fname fn-form value)))
 
 (defmacro defmodel
   "`defn` that also records the function's source for the model (Ansatz's a/defmodel): calls
@@ -51,8 +52,9 @@
   (let [defn-form (list* 'defn fname decl)
         _ (source/defn-arities defn-form)
         fn-form (tr/defn->fn defn-form)]
-    `(do (register-source! '~(ns-name *ns*) '~fname '~fn-form)
-         (defn ~(vary-meta fname dissoc :fuel) ~@decl))))
+    `(let [v# (defn ~(vary-meta fname dissoc :fuel) ~@decl)]
+       (register-source! '~(ns-name *ns*) '~fname '~fn-form @v#)
+       v#)))
 
 (def ^:dynamic *find-constant*
   "nil, or a fn of a var giving {:value v} when it is a def of constant data (its source
