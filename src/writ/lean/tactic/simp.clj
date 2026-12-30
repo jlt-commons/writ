@@ -2173,7 +2173,8 @@
                     (try-string-to-list expr))
                   (when (simproc-enabled? config "Char.reduceToNat")
                     (try-char-to-nat expr))
-                  (reduce-decide st env lemma-index expr config))
+                  (when (= :post *simproc-phase*)
+                    (reduce-decide st env lemma-index expr config)))
               ;; these Lean simprocs return `.done` (their result is a value or True/False)
               (assoc :done? true))
       ;; reduceIte/reduceDIte return `.visit`: the selected branch is simplified next
@@ -4347,18 +4348,84 @@
                    star (map #(assoc % :hyp-fvar-id (e/fvar-id term)))))
                term-args)))
 
+(defn- insert-rules-into-indexes
+  "Insert `rules` into existing `[post pre]` discrimination trees."
+  [st env [post pre] rules]
+  (if (empty? rules)
+    [post pre]
+    (let [{pre-r false post-r true} (group-by #(boolean (:post % true)) rules)
+          insert-all (fn [tree rs]
+                       (reduce (fn [t lemma] (dt/trie-insert t (rule-keys st env lemma) lemma))
+                               tree (sort-by (comp - :priority) rs)))]
+      [(if (seq post-r) (insert-all post post-r) post)
+       (if (seq pre-r) (insert-all (or pre dt/empty-trie) pre-r) pre)])))
+
+(defn- decl-rules
+  "The rules of the simp-set entries `names`: each theorem's, and the equation theorems of each
+   definition not in `known` (rule names already resolved). {:rules :lemma-names (known and new)
+   :to-unfold-entries (the definitions simp unfolds, as strings)}."
+  [env names known]
+  (let [lemmas (make-simp-lemmas env names)
+        lemma-names (into known (map (comp str :name)) lemmas)
+        entries (mapcat #(simp-theorems/mk-simp-entry-of-decl-to-unfold env %)
+                        (remove lemma-names (distinct (map simp-arg-entry-name names))))]
+    {:rules (into lemmas (mapcat (fn [{:keys [kind name priority]}]
+                                   (when (= kind :thm) (declaration-rules env name priority))))
+                  entries)
+     :lemma-names lemma-names
+     :to-unfold-entries (into [] (keep #(when (= :to-unfold (:kind %)) (str (:name %)))) entries)}))
+
+(defn- default-simp-base
+  "The default @[simp] set of `env`, computed once per env (env/memo): its registration keys, rule
+   names, declarations to unfold and [post pre] discrimination trees. Its rules are closed, so
+   nothing in it depends on a goal."
+  [env]
+  (env/memo env ::default-simp-base :default
+            (fn []
+              (let [raw-names (replace-registrations
+                               (concat (attrs/simp-lemma-names env)
+                                       (attrs/simp-origin-entries env)))
+                    {:keys [rules lemma-names to-unfold-entries]} (decl-rules env raw-names #{})]
+                {:reg-keys (into #{} (map registration-key) raw-names)
+                 :lemma-names lemma-names
+                 :to-unfold-entries to-unfold-entries
+                 :indexes (build-simp-indexes (tc/mk-tc-state env) env rules)}))))
+
 (defn- simp-set-theorems
   "Lean's SimpTheorems of a custom simp set (register_simp_attr) for `simp [s]`: the live
    theorems attrs/simp-set-entries replays — a definition member already expanded into its
    equation theorems in the member's phase (Attr.lean:16-31) — at the set's own priorities, with
-   the set's own erased origins and declarations to unfold. {:pre :post :erased :to-unfold}."
-  [st env set-name]
-  (let [{:keys [entries erased to-unfold]} (attrs/simp-set-entries env set-name)
-        rules (make-simp-lemmas env (mapv (fn [{:keys [name post inv prio]}]
-                                            {:name name :post post :inv inv :priority prio})
-                                          entries))
-        [post pre] (build-simp-indexes st env rules)]
-    {:pre pre :post post :erased (or erased #{}) :to-unfold (set to-unfold)}))
+   the set's own erased origins and declarations to unfold. {:pre :post :erased :to-unfold}.
+   Computed once per env, like default-simp-base."
+  [env set-name]
+  (env/memo env ::simp-set-theorems set-name
+            (fn []
+              (let [{:keys [entries erased to-unfold]} (attrs/simp-set-entries env set-name)
+                    rules (make-simp-lemmas env (mapv (fn [{:keys [name post inv prio]}]
+                                                        {:name name :post post :inv inv :priority prio})
+                                                      entries))
+                    [post pre] (build-simp-indexes (tc/mk-tc-state env) env rules)]
+                {:pre pre :post post :erased (or erased #{}) :to-unfold (set to-unfold)}))))
+
+(defn- build-decl-indexes
+  "The rules of the simp arguments `decls` and `terms`, on top of the default @[simp] set unless
+   `:only?` (Lean's `simp only` starts from simpOnlyBuiltins): {:indexes [post pre]
+   :to-unfold-entries names}. The default set's trees are extended, not rebuilt, unless a
+   declaration registers one of its origins again, which replaces that entry."
+  [st env decls terms opts]
+  (let [term-lemmas (term-arg-lemmas st env terms)
+        base (when-not (:only? opts) (default-simp-base env))]
+    (if (and base (not-any? #(contains? (:reg-keys base) (registration-key %)) decls))
+      (let [{:keys [rules to-unfold-entries]} (decl-rules env (replace-registrations decls) (:lemma-names base))]
+        {:indexes (insert-rules-into-indexes st env (:indexes base) (concat rules term-lemmas))
+         :to-unfold-entries (into (:to-unfold-entries base) to-unfold-entries)})
+      (let [names (->> (if base
+                         (concat (attrs/simp-lemma-names env) (attrs/simp-origin-entries env) decls)
+                         (concat (when (get opts :simp-only-builtins? true) simp-only-builtins) decls))
+                       replace-registrations)
+            {:keys [rules to-unfold-entries]} (decl-rules env names #{})]
+        {:indexes (build-simp-indexes st env (concat rules term-lemmas))
+         :to-unfold-entries to-unfold-entries}))))
 
 (defn- default-simp-arg-context
   "The simp set elab-simp-args extends (Lean mkSimpContext, Elab/Tactic/Simp.lean:567-572):
@@ -4438,36 +4505,11 @@
          ;; Lean's `simp [h]` accepts any proof TERM, not just a lemma name. Split the user list:
          ;; Expr entries are proof terms (e.g. a projected typeclass axiom `WSemiring.mul_zero S inst`,
          ;; or a hypothesis fvar); everything else is a name to resolve against the env.
-        term-args terms
-        name-args decls
-         ;; Lean 4 `simp only`: start from `simpOnlyBuiltins` (reflexive closers) + the user
-         ;; lemmas ONLY — the default @[simp] corpus and @[simp]-extension are excluded.
-         ;; Otherwise the inherited @[simp] extension is part of the default set, keyed eagerly.
-        all-names (->> (if (:only? opts)
-                         (concat (when (get opts :simp-only-builtins? true)
-                                   simp-only-builtins) name-args)
-                         (concat (attrs/simp-lemma-names env)
-                                 (attrs/simp-origin-entries env)
-                                 name-args))
-                       replace-registrations)
-        lemmas (make-simp-lemmas env all-names)
-         ;; Proof-term lemmas: infer each term's type and extract its rewrite rule.
-        term-lemmas (term-arg-lemmas st env term-args)
-         ;; Contextual: add hypotheses as lemmas
-         ;; Lean 4: SimpTheorems.lean preprocess — handles Eq, Iff, And (split),
-         ;; implications (conditional rewrites), and general props (→ True).
-         ;; Safe now: hasFwdDeps guard in simp-subterms prevents type annotation corruption.
+        {:keys [indexes to-unfold-entries]} (build-decl-indexes st env decls terms opts)
         hyp-lemmas (when (:contextual? opts)
                      (make-hyp-lemmas st (:lctx goal)))
-         ;; For user definitions with equation theorems, add those as rewrite lemmas
-        entries (mapcat #(simp-theorems/mk-simp-entry-of-decl-to-unfold env %)
-                        (remove (set (map (comp str :name) lemmas)) (distinct (map simp-arg-entry-name all-names))))
-        eqn-lemmas (mapcat (fn [{:keys [kind name priority]}]
-                             (when (= kind :thm)
-                               (declaration-rules env name priority))) entries)
-        all-lemmas (concat lemmas term-lemmas hyp-lemmas eqn-lemmas)
-        [lemma-index pre-index] (build-simp-indexes st env all-lemmas)
-        ext-sets (mapv #(simp-set-theorems st env %) simp-sets)
+        [lemma-index pre-index] (insert-rules-into-indexes st env indexes hyp-lemmas)
+        ext-sets (mapv #(simp-set-theorems env %) simp-sets)
         ;; Lean eraseCore drops an erased declaration from toUnfold (SimpTheorems.lean:615);
         ;; isDeclToUnfold asks every SimpTheorems of the array (:791-792); the inherited
         ;; `@[simp]` definitions to unfold (Lean toUnfold) count outside `simp only`
@@ -4475,9 +4517,8 @@
                             (into (mapcat :to-unfold) ext-sets)
                             (into (when-not (:only? opts)
                                     (remove erased-unfold (env/get-extension env :simp-unfold #{})))))
-                        (comp (keep #(when (= :to-unfold (:kind %)) (str (:name %))))
-                              (remove erased-unfold))
-                        entries)
+                        (remove erased-unfold)
+                        to-unfold-entries)
         config {:max-depth (or (:max-depth opts) 20)
                 :ext-sets ext-sets
                 :single-pass? (:single-pass? opts)
@@ -4753,34 +4794,19 @@
         ;; the same arguments through simp-setup.
         {:keys [decls terms erased erased-unfold simproc-erased simproc-sets simp-sets simproc-phases] arg-unfold :to-unfold}
         (elab-simp-args (:env ps) lemma-names (default-simp-arg-context (:env ps) opts))
-        env (:env ps)
-         ;; the inherited @[simp] extension (see simp)
-        all-names (->> (if (:only? opts)
-                         (concat simp-only-builtins decls)
-                         (concat (attrs/simp-lemma-names env)
-                                 (attrs/simp-origin-entries env)
-                                 decls))
-                       replace-registrations)]
+        env (:env ps)]
     ;; Phase 1: hypothesis simplification (Lean SimpAll.loop).
     (let [goal' goal
           lctx (:lctx goal')
           st (tc/attach-lctx (tc/mk-tc-state env) lctx)
-          base-lemmas (make-simp-lemmas env all-names)
-          entries (mapcat #(simp-theorems/mk-simp-entry-of-decl-to-unfold env %)
-                          (remove (set (map (comp str :name) base-lemmas)) (distinct (map simp-arg-entry-name all-names))))
-          eqn-lemmas (mapcat (fn [{:keys [kind name priority]}]
-                               (when (= kind :thm)
-                                 (declaration-rules env name priority))) entries)
-          ext-sets (mapv #(simp-set-theorems st env %) simp-sets)
+          {:keys [indexes to-unfold-entries]} (build-decl-indexes st env decls terms opts)
+          ext-sets (mapv #(simp-set-theorems env %) simp-sets)
           to-unfold (into (-> (set arg-unfold)
                               (into (mapcat :to-unfold) ext-sets)
                               (into (when-not (:only? opts)
                                       (remove erased-unfold (env/get-extension env :simp-unfold #{})))))
-                          (comp (keep #(when (= :to-unfold (:kind %)) (str (:name %))))
-                                (remove erased-unfold))
-                          entries)
-          ;; explicit proof terms rewrite hypotheses too (one Simp.Context, SimpAll.lean)
-          term-lemmas (term-arg-lemmas st env terms)
+                          (remove erased-unfold)
+                          to-unfold-entries)
           inst-index (delay (inst/index-for env))
            ;; an entry a previous round already simplified stays in the context (its original
            ;; form keeps rewriting the goal: `(<= x y)` in code is `Nat.ble x y`, which the
@@ -4810,8 +4836,7 @@
                      ;; remain available to the goal for our Bool encoding, but
                      ;; must not simplify their own replacements back to True.
                      hyp-lemmas (make-hyp-lemmas st (apply dissoc lctx superseded) :exclude-id id)
-                     all-lemmas (concat base-lemmas term-lemmas eqn-lemmas hyp-lemmas)
-                     [lemma-index pre-index] (build-simp-indexes st env all-lemmas)
+                     [lemma-index pre-index] (insert-rules-into-indexes st env indexes hyp-lemmas)
                      config {:max-depth 20 :single-pass? false :decide? (get opts :decide? false)
                              :ground? (get opts :ground? false)
                              :simprocs? (get opts :simprocs? (not (:only? opts)))

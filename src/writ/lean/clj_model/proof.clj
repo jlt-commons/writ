@@ -527,37 +527,51 @@
                          env)))
                    env lemmas))))
 
-(defn install-library!
-  "Put into the current env what every proof's `clj_model` simp set has, whatever the model:
-   the helpers, the list and map lemmas (writ.lean.clj-model.lists, maps) whose constants are
-   defined, the open-record lemmas (writ.lean.clj-model.open), and the spelling lemmas.
-   Idempotent."
+(defn- install-simp-library!
+  "Put into the current env what simp-based model proofs need: the helpers, the list and map
+   lemmas (writ.lean.clj-model.lists, maps) whose constants are defined, and the spelling and
+   init lemmas. Idempotent."
   []
   (config/off-the-clock
    (fn []
      (locking #'ensure-op-lemmas!
        (swap! state/lean-env attrs/add-to-simp-set simp-set helper-defs)
        (lists/install! simp-set)
-       ;; not simp lemmas: clj_model_total applies them
-       (total/install!)
        (maps/install! simp-set)
-       ;; not simp lemmas: writ.lean.clj-model.split applies them to an open record's rest
-       (open/install!)
        (let [env @state/lean-env]
          (add-lemmas! (concat (spelling-lemmas env) (init-lemmas env))))))))
+
+(defn install-library!
+  "Put into the current env what every proof's `clj_model` simp set has, whatever the model:
+   the helpers, the list and map lemmas (writ.lean.clj-model.lists, maps) whose constants are
+   defined, the totality and open-record lemmas (writ.lean.clj-model.total, open), and the
+   spelling lemmas. Idempotent."
+  []
+  (config/off-the-clock
+   (fn []
+     (locking #'ensure-op-lemmas!
+       (install-simp-library!)
+       ;; not simp lemmas: clj_model_total applies them
+       (total/install!)
+       ;; not simp lemmas: writ.lean.clj-model.split applies them to an open record's rest
+       (open/install!)))))
 
 (defn prepare!
   "Make the `clj_model` simp set ready for a proof about the model `model-name` whose arguments
    cross the boundary by `codecs` and whose result by `ret-codec` (writ.lean.clj-model.boundary/
    codec maps): the constructor lemmas of every op involved (an encoder's lemma unfolds it to
-   its constructor), the codecs' `dec (enc x) = some x`, the helpers and the spelling lemmas."
-  [model-name codecs ret-codec]
-  (config/off-the-clock
-   (fn []
-     (locking #'ensure-op-lemmas!
-       (install-library!)
-       (add-lemmas! (map #(dec-enc-lemma @state/lean-env %) (filter :dec (distinct (conj (vec codecs) ret-codec))))))))
-  (ensure-lemmas! model-name (conj (mapv :enc codecs) (:dec ret-codec))))
+   its constructor), the codecs' `dec (enc x) = some x`, the helpers and the spelling lemmas.
+   Installs `total/install!` unless `(:recursive? opts)` (recursive scripts do not invoke
+   `clj_model_total`), and skips `open/install!` (used only by `writ.lean.clj-model.split`)."
+  ([model-name codecs ret-codec] (prepare! model-name codecs ret-codec nil))
+  ([model-name codecs ret-codec opts]
+   (config/off-the-clock
+    (fn []
+      (locking #'ensure-op-lemmas!
+        (install-simp-library!)
+        (when-not (:recursive? opts) (total/install!))
+        (add-lemmas! (map #(dec-enc-lemma @state/lean-env %) (filter :dec (distinct (conj (vec codecs) ret-codec))))))))
+   (ensure-lemmas! model-name (conj (mapv :enc codecs) (:dec ret-codec)))))
 
 (def lift-tactics
   "What a computation over a list parameter leaves, lifted to one element. simp turns a

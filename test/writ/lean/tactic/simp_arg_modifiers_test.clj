@@ -587,7 +587,7 @@
   ;; Lean Attr.lean:16-31 passes the attribute's `post` to every equation theorem
   (let [env (writ.lean.attrs/add-to-simp-set (a/env) "pre_defs" [{:name "List.length" :post false}])
         st (writ.lean.tc/mk-tc-state env)
-        {:keys [pre post]} (#'simp/simp-set-theorems st env "pre_defs")
+        {:keys [pre post]} (#'simp/simp-set-theorems env "pre_defs")
         nil-length (writ.lean.expr/app* (writ.lean.expr/const' (writ.lean.name/from-string "List.length") [writ.lean.level/zero])
                                             nat (writ.lean.expr/app (writ.lean.expr/const' (writ.lean.name/from-string "List.nil") [writ.lean.level/zero]) nat))]
     (is (empty? (:children post)))
