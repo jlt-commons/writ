@@ -3,7 +3,6 @@
   laws, proofs and adequacy to the report."
   (:require [clojure.edn :as edn]
             [writ.arity :as arity]
-            [writ.record :as record]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [writ.book :as book]
@@ -18,7 +17,7 @@
             [writ.spec.check-scope :as scope]
             [writ.spec.env-graph :as env]
             [writ.spec.laws :refer [calls-target? eval-in evaluator leading-foralls proof-own qualify test-law]]
-            [writ.spec.static :refer [erase-data refines-of static-check]]
+            [writ.spec.static :refer [erase-data record-ctors refines-of static-check]]
             [writ.spec.outcomes :refer [unsaid]]
             [writ.spec.effects :refer [check-effects]]
             [writ.spec.fakes :refer [check-shell]]
@@ -850,11 +849,6 @@
         (concat (when mut? (mutants e target nm sig ctx (or seed 42) 12))
                 (when (seq sorts) (tie-flips target nm sig ctx (or seed 42) sorts))
                 (get named nm))))))
-
-(defn- record-ctors
-  "The constructors of the spec's records."
-  [e]
-  (set (mapcat record/constructor-names (keys (:records e)))))
 
 (defn- with-adequacy
   "State st with whether its laws are sound and, when they are, what

@@ -10,6 +10,12 @@
 
 (defn bump [x] (+ x 1))
 
+;; the same name, defined in another namespace
+(in-ns 'writ.spec-demo.kernel-shadowed-other)
+(clojure.core/refer 'clojure.core)
+(defn bump [x] (- x 1))
+(in-ns 'writ.spec-demo.kernel-shadowed)
+
 (defn plain [x] (+ x 7))
 
 (defn redeclared [x] (+ x 9))
@@ -22,8 +28,3 @@
 (defmethod kind :default [_] 0)
 
 (defrecord Pair [l r])
-
-;; the same name, defined in another namespace further down
-(in-ns 'writ.spec-demo.kernel-shadowed-other)
-(clojure.core/refer 'clojure.core)
-(defn bump [x] (- x 1))

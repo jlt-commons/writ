@@ -91,6 +91,11 @@
       (source/read-forms (java.io.StringReader. text)))
     (source/read-forms (source-url target))))
 
+(defn record-ctors
+  "The constructors of the spec's records."
+  [e]
+  (set (mapcat record/constructor-names (keys (:records e)))))
+
 (defn- validate-records!
   "Each record of the spec names a defrecord of target, with its fields
   in its order."
