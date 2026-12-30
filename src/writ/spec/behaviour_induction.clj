@@ -759,8 +759,8 @@
               :unproved (vec (concat
                                (for [l laws :when (not (contains? #{:proved :tested} (:status l)))]
                                  (str "the routing law " (:law l) " is " (name (or (:status l) :not-run))))
-                               (when (seq (:open routing))
-                                 [(str "`" (:fn routing) "` takes a path whose route writ cannot check")])
+                               (when-let [[{:keys [by]}] (seq (:open routing))]
+                                 [(str "`" (or by (:fn routing)) "` takes a path whose route writ cannot check")])
                                (when (seq (:errors routing))
                                  [(str "the routing is wrong: " (first (:errors routing)))])
                                (when-let [ups (seq (:updates outside))]

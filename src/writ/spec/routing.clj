@@ -557,11 +557,15 @@
                  (update (arrive-of g d p c) :errors
                          #(vec (for [m %] (if (str/starts-with? m "`") m (str "`" d "` " m))))))
         end (cond
+              ;; the call is too large to spell, so open below
+              (and (:call p) (not (seq? v))) nil
               (:call p) {:transitions (transition g p v :as-is :returns)}
               (:tag p) (tagged-end g d p err)
               (:plain p) (err "returns " (pr-str (shown p v)) ", which is tagged with no outcome in :out: " (show p))
-              (:open p) {:open [{:path p :why (:open p)}]})]
-    (update (apply merge-with into {:transitions [] :errors [] :open [] :tampered [] :passes []} end arrive)
+              :else nil)
+        open (when-let [why (or (:unread p) (when-not (or (:call p) (:tag p) (:plain p)) (:open p)))]
+               {:open [{:path p :why why}]})]
+    (update (apply merge-with into {:transitions [] :errors [] :open [] :tampered [] :passes []} end open arrive)
             :transitions (fn [ts] (mapv #(assoc % :by d) ts)))))
 
 (defn- forked-join
@@ -633,7 +637,7 @@
   there; a tagged return is the step's outcome.  Where step starts the
   steps a join waits for, a call it passes what the join passes on to
   is a transition from the join, and a tagged return of it is the
-  join's outcome."
+  join's outcome.  A path that may call a step it does not show is open."
   [g step p]
   (let [calls (calls-of g p)
         by (fn [t] (filter #(leads-to? (edge g step %) t) (keys (get-in g [:graph step]))))
@@ -656,6 +660,7 @@
                  :else
                  {:errors [(str "step `" step "` calls `" t "`, but the graph has no edge from `" step "` to `"
                                 t "`: " (show p))]}))
+             (when (:unread p) [{:open [{:path p :why (:unread p) :by step}]}])
              (when end-js [(step-join-end g step p end-js)])
              (when-let [o (and (:tag p) (not end-js)
                                (some #(when (or (= % (:tag p)) (= (:tag p) ((:ctor-of g) %))) %)
@@ -721,13 +726,14 @@
 
 (defn- step-calls
   "The transitions the steps' own code makes by calling a step, where a
-  driver routes the rest: {:transitions [...] :errors [...]}."
+  driver routes the rest: {:transitions [...] :errors [...] :open [..]}."
   [g]
   (let [read (apply merge-with into {:transitions [] :errors [] :open []}
                     (for [s (sort (:steps g)) :when (has-fn? g s) p (fn-paths g s true)]
                       (step-path g s p)))]
     {:transitions (filterv #(= :call (:how %)) (:transitions read))
-     :errors (:errors read)}))
+     :errors (:errors read)
+     :open (:open read)}))
 
 (defn- clashes
   "Where two fns route a step's outcome, and send it to different places:
@@ -781,7 +787,7 @@
                                                             (when by-steps? " or of the steps' own code")
                                                             " does")))))
              :laws (:laws v)
-             :open (vec (concat (:open read) (:open v)))))))
+             :open (vec (concat (:open own) (:open read) (:open v)))))))
 
 (defn- steps-missing
   "Why the steps' own code, whose calls are called, does not take edge
@@ -826,7 +832,7 @@
   {:kind :fn :exits {step #{[s o]}} :transitions [{:from :outcome :to
   :path :by}] :errors [msg]
   :laws [{:from :outcome :to :when [test of r] :path :fn}] :open [{:path
-  :why}]}."
+  :why :by}]}, :by the step an open path is in, when it is a step's."
   [g]
   (let [{:keys [kind] :as r} (find-routing g)
         r (assoc r :exits (step-exits g))]

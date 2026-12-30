@@ -83,6 +83,23 @@
     (is (= (disj ticket-edges '[:start nil reserve]) (edges 'writ.spec-demo.ticket-chain-spec))))
   (is (nil? (static-error 'writ.spec-demo.ticket-chain-spec))))
 
+(deftest a-path-that-may-hide-a-step-call-is-open
+  (testing "steps: a call in a form too large to spell, and one past the rounds of a loop writ follows"
+    (let [{:keys [kind open]} (bh/routing (entry 'writ.spec-demo.ticket-bulk-spec))]
+      (is (= :steps kind))
+      (is (= '{reserve "it holds a value too large to read"
+               pay "the loop went round 32 times on one path"}
+             (into {} (map (juxt :by :why)) open)))))
+  (testing "a driver whose last call is too large to spell"
+    (let [s (load-spec '(spec writ.spec-demo.ticket-bulk
+                          {:in {:seat Int, :paid Int} :out {:booked Any, :refused Any} :entry sell})
+                       '(graph reserve {:held pay, :taken :refused}
+                               pay     {:paid issue, :short :refused}
+                               issue   {:issued :booked}))]
+      (is (some #{"it holds a value too large to read"} (map :why (:open (bh/routing (entry s))))))))
+  (testing "steps read to their end leave nothing open"
+    (is (empty? (:open (bh/routing (entry 'writ.spec-demo.ticket-chain-spec)))))))
+
 (deftest a-route-the-graph-lacks-is-a-static-error
   (let [err (static-error 'writ.spec-demo.ticket-detour-spec)]
     (is (str/includes? err "`handle` sends reserve's :taken to `pay`, but the graph sends it to :refused: [:booked")

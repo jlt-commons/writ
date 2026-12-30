@@ -7,7 +7,8 @@
   logic allows:
 
   * rewriting closes a goal only when it normalises to a truthy value, or
-    to a throw, when the law is not one that says nothing throws
+    to a throw, when the law is not one that says nothing throws and the
+    goal is no case of an induction with hypotheses
   * a split on a condition proves both outcomes, and substitutes only an
     equation it solves for itself
   * cases on a list of elements prove both shapes
@@ -174,14 +175,16 @@
         _ (doseq [[x xty] vary]
             (when (or (= x on) (not= xty (get-in opts [:types x])))
               (reject! "`" x "` cannot vary in the hypothesis of an induction on `" on "`")))
-        opts (cond-> opts (seq vary) (assoc :ih-free vary))]
+        opts (cond-> (dissoc opts :no-ih)
+               (seq vary) (assoc :ih-free vary)
+               (:no-ih p) (assoc :no-ih true))]
     (when-not (= (sc/plain declared) ty)
       (reject! "induction on `" on "` as " (pr-str ty) " but it is " (pr-str declared)))
     (when-not (= (map :desc cs) (map :case cases))
       (reject! "the cases of `" on "` are " (pr-str (map :desc cs))))
     (doseq [[c {:keys [proof]}] (map vector cs cases)]
       (let [[opts* gi] (sc/induction-case opts g on c)]
-        (check-case-proof (dissoc opts* :ih-free) gi proof)))))
+        (check-case-proof (dissoc opts* :ih-free :no-ih) gi proof)))))
 
 (defn- check-cases
   "A goal set proved outright (a proof per goal) or by induction."

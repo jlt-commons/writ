@@ -81,7 +81,8 @@
   [ctx env ast]
   (case (:op ast)
     :lit (when (and (set? (:val ast)) (every? scalar? (:val ast))) (:val ast))
-    :set (when (every? #(and (= :lit (:op %)) (scalar? (:val %))) (:items ast))
+    ;; of #{} there is nothing to test, and what is looked for may throw
+    :set (when (and (seq (:items ast)) (every? #(and (= :lit (:op %)) (scalar? (:val %))) (:items ast)))
            (set (map :val (:items ast))))
     :ref (when-not (or (contains? env (:name ast)) (contains? (:own ctx) (:name ast)))
            (when-let [[x] (constant ctx (:name ast))] (when (and (set? x) (every? scalar? x)) x)))

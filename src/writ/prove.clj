@@ -347,6 +347,7 @@
          solved (fn [] (when-let [c @solve] {:by :solver :certificate c}))]
      (swap! (:unfolded opts) into @(:unfolded ctx))
      (note-stuck! ctx vacuous n depth split)
+     (when (and (= [:bottom] n) (:threw opts)) (vreset! (:threw opts) true))
      (cond
        vacuous {:by :hypothesis-false}
        ;; a value the facts or its form say is truthy: a number, a seq
@@ -431,21 +432,35 @@
                  :when (and ty (not= x v))]
              [x ty])))
 
-(defn- induct
+(defn- induct-cases
   "Prove g by induction on v with cases cs, each proved outright or by
-  generalising; the trace, or nil."
+  generalising; the trace, or nil.  Under :no-ih the cases get no
+  hypothesis."
   [opts g v ty cs]
   (let [free (varying opts v)
         opts (cond-> opts (seq free) (assoc :ih-free free))
         steps (for [c cs]
                 (binding [*case* (conj *case* (str "induction on " v ", case " (:desc c)))]
                   (let [[opts* gi] (sc/induction-case opts g v c)]
-                    [c (or (prove-all opts* gi)
-                           (by-generalizing (dissoc opts* :ih-free) gi (keys (:types c))))])))]
+                    [c (or (prove-all (dissoc opts* :no-ih) gi)
+                           (by-generalizing (dissoc opts* :ih-free :no-ih) gi (keys (:types c))))])))]
     (when (every? (comp some? second) steps)
       (cond-> {:by :induction :on v :ty (plain ty)
                :cases (mapv (fn [[c p]] {:case (:desc c) :proof p}) steps)}
+        (:no-ih opts) (assoc :no-ih true)
         (seq free) (assoc :vary free)))))
+
+(defn- induct
+  "Prove g by induction on v with cases cs; failing that, where a case
+  came to a throw, so that its hypotheses would say too much, by the same
+  cases without them.  The goals reported stuck are those of the first,
+  which show what the hypotheses gave."
+  [opts g v ty cs]
+  (let [threw (volatile! false)]
+    (or (induct-cases (assoc opts :threw threw) g v ty cs)
+        (when (and @threw (not (:total opts)))
+          (binding [*stuck* nil]
+            (induct-cases (assoc opts :no-ih true) g v ty cs))))))
 
 (defn- by-induction [opts g v ty]
   (when-let [cs (cases v ty (:tenv opts))]
