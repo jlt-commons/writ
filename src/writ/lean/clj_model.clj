@@ -464,6 +464,17 @@
    (defm 'CljM.not '[[a CljM.V]] OV (boolV '(Bool.not (CljM.truthy a))))
    (defm 'CljM.identity '[[a CljM.V]] OV (someV 'a))])
 
+(defn- extra-num-forms
+  "Absolute value and numeric equality (`==`)."
+  []
+  [(defm 'CljM.absD '[[f Float]] 'Float '(if (Float.beq f 0.0) 0.0 (if (< f 0.0) (- f) f)))
+   (unary-num 'CljM.abs (list 'if '(< i 0) (someV (c 'vlong '(- i))) (someV (c 'vlong 'i)))
+              (someV (c 'vdouble '(CljM.absD f))))
+   (defm 'CljM.numEqL '[[i Int] [b CljM.V]] OV (vm 'b OV noneV {'vlong [['j] (boolV '(== i j))]}))
+   (defm 'CljM.numEqD '[[f Float] [b CljM.V]] OV (vm 'b OV noneV {'vdouble [['g] (boolV '(Float.beq f g))]}))
+   (defm 'CljM.numEq '[[a CljM.V] [b CljM.V]] OV
+     (vm 'a OV noneV {'vlong [['i] '(CljM.numEqL i b)] 'vdouble [['f] '(CljM.numEqD f b)]}))])
+
 (defn- number-forms
   "Arithmetic, comparison, the numeric and type predicates."
   []
@@ -473,6 +484,7 @@
    (arith-forms "mul" '*)
    (cmp-forms "lt" '<)
    (cmp-forms "le" '<=)
+   (extra-num-forms)
    [(defm 'CljM.gt '[[a CljM.V] [b CljM.V]] OV '(CljM.lt b a))
     (defm 'CljM.ge '[[a CljM.V] [b CljM.V]] OV '(CljM.le b a))
     ;; (+ x) is (cast Number x), and (cast Number nil) is nil
@@ -514,6 +526,9 @@
     (pred 'CljM.intQ '{vlong [[i] (CljM.inLong i)]})
     ;; a long or a big integer, which the model's vlong is either way
     (pred 'CljM.integerQ '{vlong [[i] true]})
+    (pred 'CljM.natIntQ {'vlong [['i] (list 'Bool.and '(<= 0 i) (list '<= 'i long-max))]})
+    (pred 'CljM.posIntQ {'vlong [['i] (list 'Bool.and '(< 0 i) (list '<= 'i long-max))]})
+    (pred 'CljM.negIntQ {'vlong [['i] (list 'Bool.and (list '<= long-min 'i) '(< i 0))]})
     (pred 'CljM.mapQ '{vmap [[e] true] vrec [[t e] true] vumap [[e] true]})
     (pred 'CljM.vectorQ '{vvec [[e] true]})]))
 

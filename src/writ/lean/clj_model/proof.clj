@@ -51,7 +51,7 @@
 (def helper-defs
   "Model helpers the lemmas' right sides leave folded: plain definitions, not matches, that simp
    unfolds."
-  ["CljM.inLong" "CljM.inInt" "CljM.lres" "CljM.lookD" "CljM.found"])
+  ["CljM.inLong" "CljM.inInt" "CljM.lres" "CljM.lookD" "CljM.found" "CljM.cmpI" "CljM.cmpB"])
 
 ;; ── Constructor lemmas by kernel evaluation ─────────────────────────────────────────────
 

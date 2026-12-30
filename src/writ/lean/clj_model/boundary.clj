@@ -556,6 +556,7 @@
 (defn- install-fn-codec!
   "Define the function codec `c` (`fn-codec`) if it is not yet."
   [{:keys [enc forms]}]
+  (install-poly!)
   (define-codec! enc forms))
 
 ;; ── Where the source comes from ─────────────────────────────────────────────────────────
@@ -606,7 +607,7 @@
    :codecs, the parameters' codecs in place of each type's own `codec` (a keyword, a list
    carried as a PersistentList); :mode :throw, the source translated in throw mode
    (writ.lean.clj-model.throws), `f.clj` then `CljM.R.toOpt` of its result."
-  [fn-name params ret-type impl-form ns-sym & [{given :codecs mode :mode}]]
+  [fn-name params ret-type impl-form ns-sym & [{given :codecs mode :mode assumed-hosts :assumed-hosts}]]
   (install-codecs!)
   (when (= :throw mode) ((requiring-resolve 'writ.lean.clj-model.throws/install!)))
   (let [pairs (ingest/parse-params params)
@@ -621,7 +622,8 @@
         model-form (translate/model-defn model-name (:form source) (:ns source) fn-name
                                          (cond-> {:arity (count pairs)}
                                            mode (assoc :mode mode)
-                                           (seq fn-params) (assoc :fn-params fn-params)))
+                                           (seq fn-params) (assoc :fn-params fn-params)
+                                           (seq assumed-hosts) (assoc :assumed-hosts assumed-hosts)))
         arity (select-keys (meta model-form) [:clj-model/fixed :clj-model/rest?])
         _ (when-not (translate/accepts? arity (count pairs))
             (throw (ex-info "clj-model: the fn literal's arity differs from the declared parameters"

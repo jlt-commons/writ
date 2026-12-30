@@ -23,7 +23,9 @@
     '- {:fold "CljM.sub" :one "CljM.neg"}
     '= {:chain "CljM.eq"}
     'not= {:chain "CljM.eq" :negate true}
+    '== {:chain "CljM.numEq"}
     '< {:chain "CljM.lt"} '<= {:chain "CljM.le"} '> {:chain "CljM.gt"} '>= {:chain "CljM.ge"}
+    'compare {:fixed {2 "CljM.compare"}}
     'mod {:fixed {2 "CljM.mod"}} 'rem {:fixed {2 "CljM.rem"}} 'quot {:fixed {2 "CljM.quot"}}
     'get {:fixed {2 "CljM.get" 3 "CljM.get3"}}
     'contains? {:fixed {2 "CljM.containsQ"}}
@@ -55,16 +57,21 @@
     'group-by {:hof {2 {:op "CljM.groupBy" :fns {0 1}}}}
     'sort-by {:hof {2 {:op "CljM.sortBy" :fns {0 1}}}}
     'update-vals {:hof {2 {:op "CljM.updateVals" :fns {1 1}}}}
+    'merge-with {:hof {1 {:op "CljM.mergeWith0" :fns {0 2}}
+                       2 {:op "CljM.mergeWith1" :fns {0 2}}
+                       3 {:op "CljM.mergeWith2" :fns {0 2}}}}
     'update {:update true} 'update-in {:update-in true}}
    (update-vals
     '{nil? "CljM.nilQ" some? "CljM.someQ" not "CljM.not" identity "CljM.identity" inc "CljM.inc"
-      dec "CljM.dec" zero? "CljM.zeroQ" pos? "CljM.posQ" neg? "CljM.negQ" count "CljM.count"
-      string? "CljM.stringQ" keyword? "CljM.keywordQ" number? "CljM.numberQ" int? "CljM.intQ" integer? "CljM.integerQ"
+      dec "CljM.dec" abs "CljM.abs" zero? "CljM.zeroQ" pos? "CljM.posQ" neg? "CljM.negQ" count "CljM.count"
+      string? "CljM.stringQ" keyword? "CljM.keywordQ" number? "CljM.numberQ"
+      int? "CljM.intQ" integer? "CljM.integerQ" nat-int? "CljM.natIntQ" pos-int? "CljM.posIntQ" neg-int? "CljM.negIntQ"
       map? "CljM.mapQ" vector? "CljM.vectorQ"
       seq "CljM.seq" first "CljM.first" rest "CljM.rest" next "CljM.next" second "CljM.second"
-      last "CljM.last" empty? "CljM.emptyQ" vec "CljM.vec" set "CljM.set" reverse "CljM.reverse"
+      last "CljM.last" butlast "CljM.butlast" peek "CljM.peek" pop "CljM.pop"
+      empty? "CljM.emptyQ" vec "CljM.vec" set "CljM.set" reverse "CljM.reverse"
       keys "CljM.keys" vals "CljM.vals" frequencies "CljM.frequencies" distinct "CljM.distinct"
-      sort "CljM.sort" name "CljM.name" seq? "CljM.seqQ" list? "CljM.listQ" set? "CljM.setQ"
+      sort "CljM.sort" name "CljM.name" seq? "CljM.seqQ" seqable? "CljM.seqableQ" list? "CljM.listQ" set? "CljM.setQ"
       coll? "CljM.collQ" sequential? "CljM.sequentialQ" boolean? "CljM.booleanQ"
       symbol? "CljM.symbolQ" char? "CljM.charQ" true? "CljM.trueQ" false? "CljM.falseQ"
       boolean "CljM.boolean" even? "CljM.evenQ" odd? "CljM.oddQ"
@@ -75,6 +82,7 @@
 (def string-ops
   "clojure.string functions → their models (as core-ops)."
   {'join {:fixed {1 "CljM.join" 2 "CljM.join2"}} 'blank? (fixed1 "CljM.blankQ")
+   'trim (fixed1 "CljM.trim")
    'upper-case (fixed1 "CljM.upperCase") 'lower-case (fixed1 "CljM.lowerCase")
    'starts-with? {:fixed {2 "CljM.startsWithQ"}} 'ends-with? {:fixed {2 "CljM.endsWithQ"}}
    'includes? {:fixed {2 "CljM.includesQ"}}})

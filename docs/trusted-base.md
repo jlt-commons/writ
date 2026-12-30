@@ -2141,6 +2141,57 @@ fakes is never reused without them. A store (`writ.spec/store`, registered by
 `state`, `fakes`, `writ.spec` (`fake` keeps its fn form, `store`), `surface`
 and `report` (the shell law's kernel line) moved hashes for this.
 
+Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
+- **Recursive `data` structural induction (`writ.lean.clj-model.data-ind`):**
+  listed under `:outside` as an untrusted proof producer. When a law model
+  recurses over a recursive `data` codec, `writ.lean.clj-model.laws` now calls
+  `data-ind/prove!` instead of refusing unconditionally; every fuel-independence,
+  unfolding, return-shape, equality-reflexivity, and law theorem `data-ind`
+  produces is checked by `writ.kernel` on Lean's standard axioms only, and any
+  failure refuses cleanly with `:script-failed`.
+- **Refinements with `:build` (`laws.clj`):** at runtime `writ.spec.prop/conforms?`
+  checks `(and (conforms? Base v tenv) (pred v))` — `:build` is only a generator
+  helper. `refinement-drawn!` now accepts `:build` refinements when `Base` does
+  not mention `Double`/`Float`, quantifying soundly over *all* values of `Base`
+  satisfying `pred` (never restricting to a non-surjective builder's image).
+  `:build` refinements over `Double`/`Float` remain refused as `:unsupported-type`.
+- **Additional core ops, literals, and source extraction (`clj_model.clj`,
+  `colls.clj`, `core_ops.clj`, `translate.clj`, `sources.clj`):**
+  - `nat-int?`, `pos-int?`, `neg-int?` (`CljM.natIntQ`/`posIntQ`/`negIntQ`) check
+    64-bit signed long bounds (`0..Long/MAX_VALUE`, `1..Long/MAX_VALUE`,
+    `Long/MIN_VALUE..-1`), returning `false` on BigInts as Jolt does.
+  - `abs` (`CljM.abs`) is exact on integers (matching Jolt's BigInt promotion of
+    `(abs Long/MIN_VALUE)`) and maps `-0.0` to `0.0` on doubles.
+  - `==` (`CljM.numEq`) compares two integers or two doubles (no claim on mixed
+    int/double or non-numbers); `compare` (`CljM.compare`) compares same-kind
+    ints, bools, chars, or `nil` (no claim on strings/keywords/doubles or
+    incompatible pairs); `seqable?`, `peek`, `pop`, `butlast`, `merge-with`
+    (1/2/3 args), computed-key map literals (`CljM.mapLit`), non-finite double
+    (`##NaN`/`##Inf`/`##-Inf`) and BigInt literals match Jolt's runtime semantics.
+  - `clojure.string/trim` (`CljM.trim`) trims ASCII whitespace (`9..13, 28..32`)
+    when `CljM.asciiL` holds and makes no claim (`noneV`) on non-ASCII strings,
+    because Jolt trims Unicode whitespace such as `\u2000`.
+  - `sources.clj` extracts `(refine Name ...)`'s generated `Name?` predicate,
+    recognizes `writ.spec/indexed?`, skips reading Jolt's `clojure.*` sources so
+    modelled `clojure.string/*` fns are not lowered into host internals, and
+    allows symbol/char constants in `data-value?`.
+- **Assumed pure host members (`laws.clj`, `boundary.clj`, `translate.clj`):**
+  a static host member (`Math/sqrt`, `Math/abs`) explicitly declared via
+  `assume` in the spec with scalar signature (`Double`/`Int`/`Nat`/`Bool`/`String`)
+  is universally quantified as an uninterpreted function parameter of that type
+  (with `boundary/install-fn-codec!` installing `install-poly!` for `Float`
+  codecs) and recorded in the outcome's `:assumes` list. Unassumed host interop
+  continues to be refused with `:unsupported-form` (`:interop`), and no unproved
+  mathematical facts about assumed host functions are fabricated.
+- **`Any`'s `Int` domain (BigInt soundness):** `Any` (`CljM.AnyV`) intentionally
+  keeps unbounded `Int` inside `CljM.V.vlong` rather than narrowing to 64-bit
+  longs, because Jolt's `(conforms? 'Any 9223372036854775808N {})` is `true`
+  and boxed arithmetic promotes to BigInts (`writ.lean.clj-model-values-test`
+  tests BigInts in `Any`). Narrowing `Any` to longs would be unsound and would
+  falsely prove `(forall [x Any] (=> (integer? x) (int? x)))`.
+`clj_model.clj`, `boundary.clj`, `colls.clj`, `core_ops.clj`, `laws.clj`,
+`sources.clj`, and `translate.clj` are repinned for these changes.
+
 ## Below Writ
 
 Writ also trusts jolt, its Clojure reader and runtime semantics, integer and
