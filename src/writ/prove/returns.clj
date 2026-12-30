@@ -56,6 +56,13 @@
   "How many definitions deep a call is opened."
   4)
 
+(defn- ran?
+  "Is call t, whose first k parts are its head and name, one of calls?
+  Its arguments are normalised and the call is not: unfolded, it may come
+  to one of calls and have dropped another that throws on the way."
+  [ctx calls k t]
+  (contains? calls (into (subvec t 0 k) (map #(rw/normalize ctx %)) (subvec t k))))
+
 (declare returns?)
 
 (defn- app-returns?
@@ -82,12 +89,12 @@
                     true (ok? a)
                     false (ok? b)
                     (and (ok? a) (ok? b)))))
-       :ap (and (every? ok? (rest t)) (contains? calls (rw/normalize ctx t)))
+       :ap (and (every? ok? (rest t)) (ran? ctx calls 1 t))
        (:call :app)
        (let [[kind f & args] t]
          (and (every? ok? args)
               (or (= 'writ.prove.term/strict f)
-                  (contains? calls (rw/normalize ctx t))
+                  (ran? ctx calls 2 t)
                   (if (= :call kind)
                     (returns-given? ctx f args)
                     (app-returns? ctx calls t depth)))))

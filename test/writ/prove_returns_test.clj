@@ -30,7 +30,10 @@
           0 (case i 0 (twice v (inc i)) 1 (twice v (inc i)) 2 1)
           1 (if (twice v (inc i)) (twice v (inc i)) 0)
           2 (first i))
-        (nth v 0)))])
+        (nth v 0)))
+    (defn dropped-in-test [v i] (if (cons (nth v 0) nil) (pos? (quot 2 i)) true))
+    (defn dropped-in-map [v i] (let [m {:a (nth v 0) :b (quot 7 i)}] (:b m)))
+    (defn over-dropped [v i] (if (vector (dropped-in-test v i)) (dropped-in-test v i) 3))])
 
 (def ^:private host
   "The same fns, to run."
@@ -85,6 +88,17 @@
                       [(=> (= (nth v 1) (nth v 1)) (not (= 5 (to-end v i)))) [[0 0] 0]]
                       [(not (if (= i 0) true (= 5 (to-end v i)))) [[] 0]]]]
     (is (false? (value-at body at)) (pr-str body at))
+    (is (not (:proved (prove bs body))) (pr-str body))))
+
+;; each looks up v's first element, throwing at [], and drops it: what is
+;; left when its call is unfolded is a call the goal ran, though at [] the
+;; helper did not return
+(deftest a-helper-that-drops-a-throw-does-not-count-as-returned
+  (doseq [[body at] '[[(dropped-in-test v i) [[1] 3]]
+                      [(over-dropped v i) [[1] 3]]
+                      [(= 1 (dropped-in-map v i)) [[1] 1]]]]
+    (is (false? (value-at body at)) (pr-str body at))
+    (is (= :throws (value-at body (assoc at 0 []))) (pr-str body))
     (is (not (:proved (prove bs body))) (pr-str body))))
 
 (deftest the-checker-holds-a-guarded-induction-to-what-returned

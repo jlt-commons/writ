@@ -417,6 +417,26 @@
 (defn instance [g-terms v value]
   (mapv #(t/subst % {v value}) g-terms))
 
+;; a value by its form: no variable in it, and no call
+(defn- closed-value? [t]
+  (or (t/lit? t) (= t/tnil t)
+      (and (vector? t) (empty? (t/vars t))
+           (not-any? #(contains? #{:app :call :ap} (head %)) (t/subterms t)))))
+
+(defn- ih-rule
+  "The rewrite {:lhs :rhs} that goal g, taken as true, is under ctx, where
+  n normalises."
+  [ctx n g]
+  (if (and (= :call (head g)) (= '= (second g)) (= 4 (count g)))
+    (let [[a b] (rw/equal-sides ctx (n (nth g 2)) (n (nth g 3)))]
+      ;; (= :Miss (f x)) rewrites (f x) to :Miss, not the other way, and
+      ;; (= id (f x)) rewrites (f x) to id: a bare variable on the left
+      ;; would match every term
+      (if (and (or (closed-value? a) (symbol? a)) (not (closed-value? b)) (not (symbol? b)))
+        {:lhs b :rhs a}
+        {:lhs a :rhs b}))
+    {:lhs (n g) :rhs [:lit true]}))
+
 (defn ih-for
   "The law at a smaller value, as rewrites: an equality rewrites its left
   side to its right, anything else rewrites to true.  :law is the law
@@ -441,19 +461,7 @@
                g goals
                :let [gi (t/subst (t/subst g ren) {v s})
                      hi (some-> hyp (t/subst {v s}))]]
-           (cond-> (if (and (= :call (head gi)) (= '= (second gi)) (= 4 (count gi)))
-                     (let [[a b] (rw/equal-sides nctx (n (nth gi 2)) (n (nth gi 3)))
-                           value? #(or (t/lit? %) (= t/tnil %) (and (vector? %) (empty? (t/vars %))
-                                                                    (not-any? (fn [y] (contains? #{:app :call :ap} (head y)))
-                                                                              (t/subterms %))))]
-                       ;; (= :Miss (f x)) rewrites (f x) to :Miss, not the other
-                       ;; way, and (= id (f x)) rewrites (f x) to id: a bare
-                       ;; variable on the left would match every term
-                       (if (and (or (value? a) (symbol? a)) (not (value? b)) (not (symbol? b)))
-                         {:hyp hi :lhs b :rhs a}
-                         {:hyp hi :lhs a :rhs b}))
-                     {:hyp hi :lhs (n gi) :rhs [:lit true]})
-             true (assoc :law (if hi [:if hi gi [:lit true]] gi))
+           (cond-> (assoc (ih-rule nctx n gi) :hyp hi :law (if hi [:if hi gi [:lit true]] gi))
              (seq pvars) (assoc :vars pvars
                                 :types (into {} (map (fn [[x ty]] [(ren x) (plain ty)])) free)))))))
 

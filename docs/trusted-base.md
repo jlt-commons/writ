@@ -1205,7 +1205,9 @@ The manifest covers these parts of an end-to-end code claim:
   way): a throw is done there, and a goal reads only the hypotheses that
   returned if it did (`those-that-returned`). A goal that returned ran every
   call it does not choose between, and `writ.prove.returns` says a hypothesis
-  returned when it is made of those calls and of fns that never throw. It is
+  returned when it is made of those calls and of fns that never throw. The
+  calls are compared as they stand, not unfolded, since unfolding a helper
+  may drop a call in it that throws. It is
   read without the lemmas, whose right sides the goal may not have run; an
   equation split on puts no call in (`split-equation`), as the call may be
   one the goal did not run; and a guarded case is not cross-fertilised or
