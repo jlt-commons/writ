@@ -605,10 +605,17 @@
 (defn induction-case
   "[opts gi] for case c of induction on v: its variables typed, the law at
   the case's smaller values as hypotheses, the case's own condition
-  (a climbing case's) as one more, and the goals at the case."
+  (a climbing case's) as one more, and the goals at the case.  A
+  hypothesis says the law is true at the smaller value, where a proof
+  otherwise says true or throwing, so every case is to return as well
+  (:total): (< (nth v 0) (nth v 0)) throws at [], and taken as true of
+  the tail it is a false hypothesis.  Under :no-ih no case gets a
+  hypothesis, and one that throws is done."
   [opts g v c]
   (let [opts* (-> opts (update :types merge (:types c)) (assoc :ih []))
-        opts* (assoc opts* :ih (useful-ih (ih-for opts* g v (:smaller c))))]
+        opts* (if (:no-ih opts)
+                opts*
+                (assoc opts* :total true :ih (useful-ih (ih-for opts* g v (:smaller c)))))]
     [opts* {:hyps (cond-> (instance (:hyps g) v (:value c)) (:hyp c) (conj (:hyp c)))
             :goals (instance (:goals g) v (:value c))}]))
 

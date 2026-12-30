@@ -1176,6 +1176,17 @@ The manifest covers these parts of an end-to-end code claim:
   out while the path ruled an alternative out is stated under that path
   (`facts!`), and what is memoised for later paths is worked out on none
   (`off-path`).
+- **Induction hypotheses:** a proof says a law holds or throws, but
+  `writ.prove.scheme/ih-for` takes the law at a smaller value as true. So the
+  cases of an induction with hypotheses are proved under `:total`, where a
+  throw is not done (`induction-case`), and one whose cases throw is tried
+  again with no hypotheses at all (`:no-ih` in the trace, which
+  `writ.prove.check` replays the same way). Before this `(< (nth v 0) (nth v
+  0))` was proved: it throws at `[]`, and taken as true of the tail it is a
+  false hypothesis. A lemma is still read as true where it throws: a rewrite
+  by `(= (f x) (g x))` where `g` throws and `f` does not loses the inputs at
+  which only `g` does. The tests of the lemma are what catch that, as they do
+  a law that throws.
 - **Solver verification:** `writ.solve`, `writ.solve.pre`, and
   `writ.solve.cert`. CDCL, simplex, case search, clause learning, and other
   certificate producers are untrusted; a bad producer must yield a rejected

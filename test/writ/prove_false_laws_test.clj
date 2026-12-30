@@ -133,3 +133,16 @@
          (and (or b (not= 1 (count v)) (not= 1 (first v)))
               (if b (= (every? #{x} v) (every? (fn [e] (= e 1)) v)) true)))
        {b false v [1]}]]))
+
+(deftest an-induction-s-hypothesis-is-a-law-that-returns
+  (testing "the law throws at [] or 0, so it says nothing of the tail or the number before"
+    (refused
+      '[[[w (Vec Nat)] (not (apply > w)) {w [0]}]
+        [[w (Vec Nat)] (< (nth w 0) (nth w 0)) {w [0]}]
+        [[w (Vec Nat)] (not (= 0 (nth w 0))) {w [0]}]
+        [[c Nat] (not (= c (nth [0 1] c))) {c 0}]
+        [[v (Vec Int)] (not (apply < (next v))) {v [0 0]}]]))
+  (testing "a law that returns there still has its hypothesis"
+    (all-proved
+      '[[[v (Vec Int)] (= v (vec (concat v [])))]
+        [[v (Vec Int)] (= (count (map inc v)) (count v))]])))
