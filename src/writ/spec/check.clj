@@ -248,7 +248,7 @@
   ([spec-ns opts]
    ;; the check's searches are kept in a scope of its own, dropped when it returns
    (scope/within
-    (check-in-scope spec-ns opts))))
+    (scope/with-samples (:seed opts) #(check-in-scope spec-ns opts)))))
 
 (defn- check-in-scope
   [spec-ns opts]
