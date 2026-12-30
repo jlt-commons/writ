@@ -33,3 +33,7 @@
 (def good-sym-core-slash 'clojure.core//)
 (def const-num 42)
 (def const-computed (+ 20 22))
+(def zero-char (char 0))
+(def good-char \a)
+(def surrogate-char (char 55296))
+(def surrogate-char-hi (char 57343))

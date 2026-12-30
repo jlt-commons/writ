@@ -833,6 +833,22 @@
   [x]
   (and (keyword? x) (round-trippable-named? x)))
 
+(defn valid-char?
+  "Is `x` a character whose code point is a valid Unicode scalar value
+   (0..0xD7FF or 0xE000..0x10FFFF)? Lean's `Char.ofNat` collapses surrogates
+   and out-of-range values to 0."
+  [x]
+  (and (char? x)
+       (let [n (long (int x))]
+         (and (<= 0 n 0x10FFFF)
+              (not (<= 0xD800 n 0xDFFF))))))
+
+(defn- encode-char [x]
+  (if (valid-char? x)
+    (vctor 'vchar (list 'Char.ofNat (long (int x))))
+    (throw (ex-info "clj-model: character is not a Unicode scalar value"
+                    {:kind :clj/refused :reason :unmodelled-form :form x}))))
+
 (defn- encode-sym [x]
   (if (round-trippable-sym? x)
     (vctor 'vsym (str x))
@@ -860,7 +876,7 @@
                                       ;; the elaborator takes no negative Float literal (-0.0 included)
                                       (str/starts-with? (str x) "-") (list 'Float.neg (- x))
                                       :else x))
-    (char? x) (vctor 'vchar (list 'Char.ofNat (long (int x))))
+    (char? x) (encode-char x)
     (string? x) (vctor 'vstr x)
     (keyword? x) (encode-kw x)
     (symbol? x) (encode-sym x)

@@ -154,10 +154,11 @@
 
 (defn- data-value?
   "Is evaluated value v constant data the translator accepts as a literal (including
-   round-trippable keywords and symbols, chars, and map entries, excluding defrecords)?"
+   round-trippable keywords and symbols, valid Unicode scalar chars, and map entries,
+   excluding defrecords)?"
   [v]
   (cond (or (nil? v) (boolean? v) (string? v) (m/round-trippable-kw? v) (m/round-trippable-sym? v)
-            (char? v) (integer? v) (and (double? v) (Double/isFinite v))) true
+            (m/valid-char? v) (integer? v) (and (double? v) (Double/isFinite v))) true
         (map-entry? v) (and (data-value? (key v)) (data-value? (val v)))
         (record? v) false
         (or (vector? v) (set? v)) (every? data-value? v)

@@ -12,6 +12,7 @@
             [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.laws :as kl]
+            [writ.lean.clj-model.literal :as lit]
             [writ.lean.clj-model.translate :as tr]
             [writ.lean.clj-model-support :as s :refer [run-op]]
             [writ.rng :as rng]
@@ -298,6 +299,34 @@
              ['sym-def-slash '(= writ.spec-demo.kernel-217-fixtures/good-sym-slash '/)]
              ['sym-def-distinct '(not= writ.spec-demo.kernel-217-fixtures/good-sym-slash writ.spec-demo.kernel-217-fixtures/good-sym-core-slash)]]]
       (assert-checked! (kl/check-law this-ns nm prop {} law-opts) (str nm)))))
+
+;; ── 3c. Unicode scalar char soundness (valid-char?) ─────────────────────────────────────
+
+(deftest char-scalar-value-soundness
+  (testing "valid Unicode scalar chars check soundly"
+    (doseq [[nm prop]
+            [['char-def-eq '(= \a writ.spec-demo.kernel-217-fixtures/good-char)]
+             ['char-def-distinct '(not= writ.spec-demo.kernel-217-fixtures/zero-char writ.spec-demo.kernel-217-fixtures/good-char)]]]
+      (assert-checked! (kl/check-law this-ns nm prop {} law-opts) (str nm))))
+  (testing "surrogate chars (via def constant or direct literal) are refused with :unsupported-form"
+    (doseq [[nm prop desc]
+            [['false-surrogate-def '(= writ.spec-demo.kernel-217-fixtures/surrogate-char writ.spec-demo.kernel-217-fixtures/zero-char)
+              "surrogate low-bound def constant"]
+             ['false-surrogate-hi-def '(= writ.spec-demo.kernel-217-fixtures/surrogate-char-hi writ.spec-demo.kernel-217-fixtures/zero-char)
+              "surrogate high-bound def constant"]
+             ['false-surrogate-direct (list '= (char 55296) (char 0))
+              "direct surrogate char literal"]]]
+      (assert-refused! (kl/check-law this-ns nm prop {} law-opts) :unsupported-form desc)))
+  (testing "valid-char? and encoders accept scalar bounds and reject surrogates"
+    (is (not (m/valid-char? (char 55296))))
+    (is (not (m/valid-char? (char 57343))))
+    (is (m/valid-char? (char 0)))
+    (is (m/valid-char? (char 0xD7FF)))
+    (is (m/valid-char? (char 0xE000)))
+    (is (m/valid-char? (char 0x10FFFF)))
+    (is (thrown? clojure.lang.ExceptionInfo (m/encode (char 55296))))
+    (is (thrown? clojure.lang.ExceptionInfo (tr/literal (char 55296))))
+    (is (thrown? clojure.lang.ExceptionInfo (lit/value-expr (char 55296))))))
 
 ;; ── 4. Assumed host members & unassumed interop ─────────────────────────────────────────
 

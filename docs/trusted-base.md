@@ -2190,6 +2190,10 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
     injective (accepting `'/` and `'clojure.core//` while refusing colliding
     names such as `(symbol nil "foo/bar")` or `(keyword nil "foo/bar")` with
     `:unsupported-form`).
+  - `m/valid-char?` is enforced everywhere a character enters `CljM.V.vchar`
+    (`clj_model.clj`, `translate.clj`, `sources.clj`, and `literal.clj` via
+    `encode`), rejecting UTF-16 surrogates (`0xD800..0xDFFF`) and out-of-range
+    code points that Lean's `Char.ofNat` would otherwise collapse to `0`.
   - `translate/literal` encodes `MapEntry` constants as `CljM.V.vment` (checked
     before `record?`/`vector?`) and distinguishes lists (`CljM.V.vlist`) from
     non-list seqs (`CljM.V.vlseq true`), matching `clj_model/encode` and
@@ -2197,8 +2201,9 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   - `sources.clj` extracts `(refine Name ...)`'s generated `Name?` predicate,
     recognizes `writ.spec/indexed?`, skips reading `clojure.core` and
     `clojure.string` sources (while still reading `clojure.set` and other
-    namespaces), and allows round-trippable keywords/symbols, chars, and
-    `MapEntry` values (excluding `defrecord`s) in `data-value?`.
+    namespaces), and allows round-trippable keywords/symbols, valid Unicode
+    scalar chars, and `MapEntry` values (excluding `defrecord`s) in
+    `data-value?`.
 - **Assumed pure host members (`laws.clj`, `boundary.clj`, `translate.clj`):**
   a static host member (`Math/sqrt`, `Math/abs`) explicitly declared via
   `assume` in the spec with scalar signature (`Double`/`Int`/`Nat`/`Bool`/`String`)
