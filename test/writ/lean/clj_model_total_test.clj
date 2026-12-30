@@ -15,6 +15,8 @@
             [writ.lean.clj-model.split :as split]
             [writ.lean.clj-model.total :as total]
             [writ.lean.clj-model.total-deep :as deep]
+            [writ.lean.clj-model.total-cache :as tcache]
+            [writ.lean.clj-model.total-range :as tr]
             [writ.lean.clj-model.total-terms :as tt]
             [writ.lean.expr :as e]
             [writ.lean.level :as wlvl]
@@ -60,6 +62,46 @@
               (if (every? (fn [i] ((assoc v 0 true) i)) (range (count v))) true (v (count v)))
               true))
     [[[true]] [[false true]] [[false true true]]]]
+   ;; issue #222: ewd840-n's pass-token List.all-over-set pattern: every element past i holds,
+   ;; so after (assoc v i true) every element past (dec i) holds (CljM.all_range0_imp)
+   ['t-every-set-pass-token '[v :- (List Bool), i :- Nat]
+    '(fn [v i]
+       (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+                (every? (fn [k] (or (<= k i) (v k))) (range (count v))))
+         (let [w (assoc v i true)]
+           (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+             true
+             (v (count v))))
+         true))
+    (fn [v i]
+      (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+               (every? (fn [k] (or (<= k i) (v k))) (range (count v))))
+        (let [w (assoc v i true)]
+          (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+            true
+            (v (count v))))
+        true))
+    [[[false false true] 1] [[false true] 1] [[false false false true] 2]]]
+   ;; issue #222: contrapositive of pass-token's List.all-over-set: if not every element past i
+   ;; holds, setting v at i cannot make every element past (dec i) hold (CljM.all_range0_false_of)
+   ['t-every-set-pass-token-false-prop '[v :- (List Bool), i :- Nat]
+    '(fn [v i]
+       (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+                (not (every? (fn [k] (or (<= k i) (v k))) (range (count v)))))
+         (let [w (assoc v i true)]
+           (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+             (v (count v))
+             true))
+         true))
+    (fn [v i]
+      (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+               (not (every? (fn [k] (or (<= k i) (v k))) (range (count v)))))
+        (let [w (assoc v i true)]
+          (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+            (v (count v))
+            true))
+        true))
+    [[[false false false] 1] [[true false false] 1] [[false false false false] 2]]]
    ;; writ-c7d.155: `=` of two maps holding a vector of unknown length, its fuel their sizes:
    ;; the maps' entries stepped by lemma, the vector with one element set by CljM.eqF_chain_set
    ['t-state-neq '[v :- (List Bool), n :- Nat]
@@ -101,6 +143,40 @@
                (if (every? (fn [i] ((assoc v 1 true) i)) (range (count v))) true (v (count v)))
                true))
     [[false true]]]
+   ;; t-every-set-pass-token's false twins: setting i to false, or lowering the threshold past
+   ;; (dec i), leaves an element where the new every? is false and the else branch throws
+   ['t-every-set-pass-token-false '[v :- (List Bool), i :- Nat]
+    '(fn [v i]
+       (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+                (every? (fn [k] (or (<= k i) (v k))) (range (count v))))
+         (let [w (assoc v i false)]
+           (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+             true
+             (v (count v))))
+         true))
+    [[true false] 1]]
+   ['t-every-set-pass-token-shift-false '[v :- (List Bool), i :- Nat]
+    '(fn [v i]
+       (if (and (< 1 i) (< i (count v)) (< (count v) 1000)
+                (every? (fn [k] (or (<= k i) (v k))) (range (count v))))
+         (let [w (assoc v i true)]
+           (if (every? (fn [k] (or (<= k (dec (dec i))) (w k))) (range (count v)))
+             true
+             (v (count v))))
+         true))
+    [[false false true] 2]]
+   ;; t-every-set-pass-token-false-prop's false twin: setting (inc i) to true can satisfy the
+   ;; new every? even when the old one was false, entering (v (count v))
+   ['t-every-set-pass-token-false-prop-false '[v :- (List Bool), i :- Nat]
+    '(fn [v i]
+       (if (and (< 0 i) (< (inc i) (count v)) (< (count v) 1000)
+                (not (every? (fn [k] (or (<= k i) (v k))) (range (count v)))))
+         (let [w (assoc v (inc i) true)]
+           (if (every? (fn [k] (or (<= k (dec i)) (w k))) (range (count v)))
+             (v (count v))
+             true))
+         true))
+    [[true true false] 1]]
    ;; t-state-neq's: a vector of doubles, whose `=` makes no claim on a NaN (Jolt's
    ;; (= ##NaN ##NaN) is false): no CljM.eqTotV of its elements, so no answer shown
    ['t-state-neq-double '[v :- (List Float), n :- Nat]
@@ -136,6 +212,47 @@
   (let [{:keys [type value]} (lookup n)]
     (env/verifies? (a/env) type value)))
 
+(defn- cause-chain [ex] (take-while some? (iterate ex-cause ex)))
+
+(defn- unexpected-stop? [ex]
+  (some (fn [t]
+          (let [d (ex-data t)]
+            (or (not (instance? clojure.lang.ExceptionInfo t))
+                (config/budget-error? t)
+                (some? (config/stop-limit t))
+                (#{:budget :timeout :max-rec-depth} (:limit d))
+                (#{:budget :timeout} (:reason d))
+                (::total/out-of-steps d))))
+        (cause-chain ex)))
+
+(defn- ex-summary [ex]
+  (mapv (fn [t]
+          (let [d (ex-data t)]
+            {:class (type t)
+             :msg (ex-message t)
+             :data (select-keys d [:kind :limit :reason ::total/failed ::total/out-of-steps :failed-tactic])
+             :open-goals (count (:goals (:ps d)))}))
+        (cause-chain ex)))
+
+(defn- assert-total-refused! [f msg]
+  (let [r (try (prove! f (total-script f)) (catch Throwable t t))]
+    (is (instance? clojure.lang.ExceptionInfo r) (str msg ": expected ExceptionInfo, got " (type r)))
+    (when (instance? clojure.lang.ExceptionInfo r)
+      (let [d (ex-data r)]
+        (is (= :tactic-error (:kind d)) (str msg ": " (pr-str (ex-summary r))))
+        (is (true? (::total/failed d)) (str msg ": " (pr-str (ex-summary r))))
+        (is (not (unexpected-stop? r)) (str msg ": unexpected stop " (pr-str (ex-summary r))))))))
+
+(defn- assert-default-script-refused! [f msg]
+  (let [r (try (prove! f []) (catch Throwable t t))]
+    (is (instance? clojure.lang.ExceptionInfo r) (str msg ": expected ExceptionInfo, got " (type r)))
+    (when (instance? clojure.lang.ExceptionInfo r)
+      (let [d (ex-data r)]
+        (is (not (unexpected-stop? r)) (str msg ": unexpected stop " (pr-str (ex-summary r))))
+        (is (or (and (:ps d) (seq (:goals (:ps d))))
+                (and (= :tactic-error (:kind d)) (not (::total/failed d))))
+            (str msg ": expected default-script refusal, got " (pr-str (ex-summary r))))))))
+
 (deftest the-lemmas-are-kernel-theorems
   ;; the library, as a proof installs it: the list lemmas some of these speak of come first
   (proof/install-library!)
@@ -159,25 +276,51 @@
         (is (zero? (:model-bug counts)))))))
 
 (deftest each-every?-refutation-closes-its-branch-alone
-  ;; writ-c7d.156: t-every-pair by the index where one every? holds and the other does not,
-  ;; t-every-at by the every? stated at the index the path reads; each with the other off, on a
-  ;; copy of the law (the law itself is proved above)
+  ;; writ-c7d.156, issue #222: each range-level mechanism (`refute-by-pair`, `refute-at-index`,
+  ;; `prove-all-from-hyp`, `proved-all-false`) closes its branch with the others turned off, and
+  ;; with all of them off the branch is refused
   (let [off (fn [& vs] (zipmap vs (repeat (fn [& _] nil))))
         copy (fn [f] (let [[_ params src] (first (filter #(= f (first %)) conforming))
                            n (symbol (str f "-alone"))]
                        (b/define-modelled! n params 'Bool src this-ns)
                        n))
         pair (copy 't-every-pair)
-        at (copy 't-every-at)]
+        at (copy 't-every-at)
+        pass (copy 't-every-set-pass-token)
+        pass-false (copy 't-every-set-pass-token-false-prop)
+        at-idx 't-every-at-idx-alone
+        _ (b/define-modelled! at-idx '[v :- (List Bool), i :- Nat] 'Bool
+            '(fn [v i]
+               (if (and (< 0 i) (< i (count v)) (< (count v) 1000)
+                        (every? (fn [k] (or (<= k 0) (v k))) (range (count v)))
+                        (not (v i)))
+                 (v (count v))
+                 true))
+            this-ns)
+        v-at #'writ.lean.clj-model.total/refute-at-index
+        v-pair #'writ.lean.clj-model.total/refute-by-pair
+        v-imp #'tr/prove-all-from-hyp
+        v-false #'tr/proved-all-false]
     (testing "refute-by-pair"
-      (with-redefs-fn (off #'writ.lean.clj-model.total/refute-at-index)
+      (with-redefs-fn (off v-at v-imp v-false)
         #(is (= :proved (prove! pair (total-script pair))))))
-    (testing "and neither, the branch is left"
-      (with-redefs-fn (off #'writ.lean.clj-model.total/refute-at-index #'writ.lean.clj-model.total/refute-by-pair)
-        #(is (thrown? Exception (prove! at (total-script at))))))
+    (testing "and with all every?-range mechanisms off, the branch is left"
+      (with-redefs-fn (off v-at v-pair v-imp v-false)
+        #(assert-total-refused! at-idx "at-idx with all range mechanisms off")))
     (testing "refute-at-index"
-      (with-redefs-fn (off #'writ.lean.clj-model.total/refute-by-pair)
-        #(is (= :proved (prove! at (total-script at))))))))
+      (with-redefs-fn (off v-pair v-imp v-false)
+        #(is (= :proved (prove! at-idx (total-script at-idx))))))
+    (testing "prove-all-from-hyp (CljM.all_range0_imp)"
+      (with-redefs-fn (off v-at v-pair v-false)
+        #(do (is (= :proved (prove! at (total-script at))))
+             (is (= :proved (prove! pass (total-script pass))))))
+      (with-redefs-fn (off v-at v-pair v-imp v-false)
+        #(assert-total-refused! pass "pass with all range mechanisms off")))
+    (testing "proved-all-false (CljM.all_range0_false_of)"
+      (with-redefs-fn (off v-at v-pair v-imp)
+        #(is (= :proved (prove! pass-false (total-script pass-false)))))
+      (with-redefs-fn (off v-at v-pair v-imp v-false)
+        #(assert-total-refused! pass-false "pass-false with all range mechanisms off")))))
 
 ;; writ-c7d.156: the walk meets the same goal again on each branch of a split above it, and a
 ;; condition tried both ways tries the same arithmetic. A tactic that failed on a goal (its type
@@ -267,13 +410,11 @@
 (deftest it-refuses-what-does-not-answer
   (doseq [[f _ src witness] not-conforming]
     (testing (str f)
-      (is (thrown? Exception (prove! f (total-script f)))
-          "clj_model_total leaves a branch that does not answer")
+      (assert-total-refused! f (str f " via total-script"))
       ;; the default script falls back to splitting every if, which on the others spends the
       ;; whole budget (and several GB) before it gives up: one case is enough to show it
       (when (= 't-branch-throws f)
-        (is (thrown? Exception (prove! f []))
-            "and so does the default script it is part of"))
+        (assert-default-script-refused! f (str f " via default script")))
       (is (= :tested (b/status f)))
       ;; the unbounded ones throw only on a vector of 2^31 elements: no witness to run
       (when witness
@@ -453,61 +594,6 @@
             (str "expected structured clj_model_total refusal, got: "
                  (pr-str (mapv (juxt ex-message ex-data) chain))))))))
 
-(deftest proved-cache-checks-transitive-fvar-closure
-  (proof/install-library!)
-  (let [env (a/env)
-        cache-proved! @#'deep/cache-proved!
-        x-id 940001
-        y-id 940002
-        h-id 940003
-        miss-id 940099
-        x (e/fvar x-id)
-        y (e/fvar y-id)
-        h (e/fvar h-id)
-        ty-x (tt/eqb x tt/btrue)
-        ty-y (tt/eqb y tt/btrue)
-        ty-miss (tt/eqb (e/fvar miss-id) tt/btrue)
-        x-true {:tag :let-decl :id x-id :name (wname/binder "x") :type tt/bool-ty :value tt/btrue}
-        x-false {:tag :let-decl :id x-id :name (wname/binder "x") :type tt/bool-ty :value tt/bfalse}
-        y-def {:tag :let-decl :id y-id :name (wname/binder "y") :type tt/bool-ty :value x}
-        h-decl {:tag :local :id h-id :name (wname/binder "h") :type ty-x}
-        refl-true (tt/refl tt/btrue)
-        store! (fn [lctx ty pf]
-                 (let [[ps0 _] (tp/start-proof env ty)
-                       [ps gid] (tp/fresh-mvar ps0 ty lctx)
-                       ps (tp/assign-mvar ps gid {:kind :exact :term pf})]
-                   (cache-proved! ps gid lctx ty)))]
-    (testing "goal-only let-bound fvar (x := true vs x := false with Eq.refl true) does not collide"
-      (binding [deep/*proved* (atom {})]
-        (let [lctx-true {x-id x-true}
-              lctx-false {x-id x-false}]
-          (store! lctx-true ty-x refl-true)
-          (is (= refl-true (deep/cached-goal-proof lctx-true ty-x)))
-          (is (nil? (deep/cached-goal-proof lctx-false ty-x)))
-          (is (nil? (deep/cached-goal-proof {} ty-x))))))
-    (testing "transitive let-decl dependency (y := x) rejects incompatible x"
-      (binding [deep/*proved* (atom {})]
-        (let [lctx-true {x-id x-true y-id y-def}
-              lctx-false {x-id x-false y-id y-def}]
-          (store! lctx-true ty-y refl-true)
-          (is (= refl-true (deep/cached-goal-proof lctx-true ty-y)))
-          (is (nil? (deep/cached-goal-proof lctx-false ty-y))))))
-    (testing "transitive local :type dependency (h : x = true) rejects incompatible x"
-      (binding [deep/*proved* (atom {})]
-        (let [lctx-true {x-id x-true h-id h-decl}
-              lctx-false {x-id x-false h-id h-decl}]
-          (store! lctx-true ty-x h)
-          (is (= h (deep/cached-goal-proof lctx-true ty-x)))
-          (is (nil? (deep/cached-goal-proof lctx-false ty-x))))))
-    (testing "unresolved direct or transitive fvars are never cached or hit"
-      (binding [deep/*proved* (atom {})]
-        (store! {} ty-miss refl-true)
-        (is (empty? @deep/*proved*))
-        (is (nil? (deep/cached-goal-proof {} ty-miss)))
-        (store! {y-id y-def} ty-y refl-true)
-        (is (empty? @deep/*proved*))
-        (is (nil? (deep/cached-goal-proof {y-id y-def} ty-y)))))))
-
 (deftest deep-conjunction-proves-without-hitting-simp-max-rec-depth
   ;; issue #224: a model whose AST depth exceeds 250 and whose Int parameter keeps it outside
   ;; fin/goal-proof's finite enumeration limit exercises `total_deep`'s structural rules directly;
@@ -528,7 +614,7 @@
         bind-hits (atom 0)
         cached-keys (atom nil)
         orig-bind deep/try-bind-step
-        orig-proved deep/cached-goal-proof]
+        orig-proved tcache/cached-proof]
     (b/define-modelled! 't-deep-and '[n :- Int, x :- Bool, y :- Bool] 'Bool good-src this-ns)
     (b/define-modelled! 't-deep-and-false '[n :- Int, x :- Bool, y :- Bool] 'Bool bad-src this-ns)
     (is (> (proof/max-model-depth (proof/model-unfold 't-deep-and)) 250))
@@ -538,10 +624,10 @@
                                          (let [r (orig-bind ops ps gid v)]
                                            (when r (swap! bind-hits inc))
                                            r))
-                    deep/cached-goal-proof (fn [lctx ty]
-                                             (when deep/*proved*
-                                               (reset! cached-keys (keys @deep/*proved*)))
-                                             (orig-proved lctx ty))]
+                    tcache/cached-proof (fn [ps gid]
+                                          (when tcache/*proved*
+                                            (reset! cached-keys (keys @tcache/*proved*)))
+                                          (orig-proved ps gid))]
         (is (= :proved (prove! 't-deep-and []))))
       (is (pos? @bind-hits) "expected total_deep/try-bind-step to execute")
       (is (some #(re-find #"CljM\.mapTruthy" (e/->string %)) @cached-keys)
@@ -622,3 +708,104 @@
         (is (> (proof/max-model-depth (proof/model-unfold 't-deep-direct-split)) proof/deep-model-depth))
         (is (= :proved (split/check-split-conforms! 't-deep-direct-split)))
         (is (rechecked? "t-deep-direct-split.conforms"))))))
+
+(deftest proof-cache-tracks-transitive-context-dependencies
+  ;; issue #222: proof-cache reuse checks the transitive closure of fvars across BOTH goal type
+  ;; and zonked proof (through :type and :value/:val), rejecting incompatible definitions,
+  ;; missing fvars, and unassigned metavariables while allowing compatible context extensions.
+  (let [env (a/env)
+        [P-id x-id y-id h-id extra-id] [920001 920002 920003 920004 920005]
+        P (e/fvar P-id) x (e/fvar x-id) y (e/fvar y-id) h (e/fvar h-id)
+        P-ty (e/forall' "_" tt/nat (e/sort' wlvl/zero) :default)
+        goal-Px (e/app P x)
+        goal-Py (e/app P y)
+        mk-goal (fn [lctx ty]
+                  (let [[ps _] (tp/start-proof env (tt/const "True"))]
+                    (tp/fresh-mvar ps ty lctx)))
+        loc (fn ([id ty] [id {:tag :local :id id :type ty}])
+                ([id ty k v] [id {:tag :local :id id :type ty k v}]))
+        store! (fn [lctx ty pf]
+                 (let [[ps gid] (mk-goal lctx ty)
+                       ps' (tp/assign-mvar ps gid {:kind :exact :term pf})]
+                   (tcache/remember-proof! ps' gid)
+                   ps'))]
+    (testing "compatible context extension hits, incompatible :value or :val misses"
+      (binding [tcache/*proved* (atom {})]
+        (let [base-lctx (into {} [(loc P-id P-ty)
+                                  (loc x-id tt/nat :value (tt/nat-lit 1))
+                                  (loc h-id goal-Px)])]
+          (store! base-lctx goal-Px h)
+          (let [ext-lctx (assoc base-lctx extra-id {:tag :local :id extra-id :type tt/bool-ty})
+                [ps gid] (mk-goal ext-lctx goal-Px)]
+            (is (some? (tcache/cached-proof ps gid)) "compatible context extension hits"))
+          (let [val-lctx (into {} [(loc P-id P-ty)
+                                   (loc x-id tt/nat :val (tt/nat-lit 1))
+                                   (loc h-id goal-Px)])
+                [ps gid] (mk-goal val-lctx goal-Px)]
+            (is (some? (tcache/cached-proof ps gid)) ":val normalized identically to :value"))
+          (let [diff-lctx (into {} [(loc P-id P-ty)
+                                    (loc x-id tt/nat :value (tt/nat-lit 2))
+                                    (loc h-id goal-Px)])
+                [ps gid] (mk-goal diff-lctx goal-Px)]
+            (is (nil? (tcache/cached-proof ps gid)) "different :value for x rejects hit"))
+          (let [diff-val-lctx (into {} [(loc P-id P-ty)
+                                        (loc x-id tt/nat :val (tt/nat-lit 2))
+                                        (loc h-id goal-Px)])
+                [ps gid] (mk-goal diff-val-lctx goal-Px)]
+            (is (nil? (tcache/cached-proof ps gid)) "different :val for x rejects hit"))
+          (let [abstract-lctx (into {} [(loc P-id P-ty)
+                                        (loc x-id tt/nat)
+                                        (loc h-id goal-Px)])
+                [ps gid] (mk-goal abstract-lctx goal-Px)]
+            (is (nil? (tcache/cached-proof ps gid)) "abstract x vs defined x rejects hit")))))
+    (testing "transitive decl dependencies (h -> y -> x) and goal-only fvars"
+      (binding [tcache/*proved* (atom {})]
+        (let [lctx1 (into {} [(loc P-id P-ty)
+                              (loc x-id tt/nat :value (tt/nat-lit 1))
+                              (loc y-id tt/nat :value x)
+                              (loc h-id goal-Py)])
+              lctx2 (into {} [(loc P-id P-ty)
+                              (loc x-id tt/nat :value (tt/nat-lit 2))
+                              (loc y-id tt/nat :value x)
+                              (loc h-id goal-Py)])]
+          (store! lctx1 goal-Py h)
+          (let [[ps1 g1] (mk-goal lctx1 goal-Py)
+                [ps2 g2] (mk-goal lctx2 goal-Py)]
+            (is (some? (tcache/cached-proof ps1 g1)))
+            (is (nil? (tcache/cached-proof ps2 g2)) "changed transitive dep x rejects hit"))))
+      (binding [tcache/*proved* (atom {})]
+        (let [lctx1 (into {} [(loc P-id P-ty :value (e/lam "_" tt/nat (tt/const "True") :default))
+                              (loc x-id tt/nat :value (tt/nat-lit 1))])
+              lctx2 (into {} [(loc P-id P-ty :value (e/lam "_" tt/nat (tt/const "True") :default))
+                              (loc x-id tt/nat :value (tt/nat-lit 2))])]
+          (store! lctx1 goal-Px (tt/const "True.intro"))
+          (let [[ps1 g1] (mk-goal lctx1 goal-Px)
+                [ps2 g2] (mk-goal lctx2 goal-Px)]
+            (is (some? (tcache/cached-proof ps1 g1)))
+            (is (nil? (tcache/cached-proof ps2 g2)) "goal-type fvar x not in proof is tracked")))))
+    (testing "missing fvars and unassigned metavariables are rejected on store and lookup"
+      (binding [tcache/*proved* (atom {})]
+        ;; missing x referenced transitively by h : P x
+        (let [missing-lctx (into {} [(loc P-id P-ty) (loc h-id goal-Px)])]
+          (store! missing-lctx goal-Px h)
+          (is (empty? @tcache/*proved*) "missing transitive fvar prevents caching"))
+        ;; unassigned mvar in transitive decl :value prevents caching
+        (let [[ps0 _] (tp/start-proof env (tt/const "True"))
+              [ps1 mid] (tp/fresh-mvar ps0 tt/nat {})
+              mv (e/mvar mid)
+              mvar-lctx (into {} [(loc P-id P-ty) (loc x-id tt/nat :value mv) (loc h-id goal-Px)])
+              [ps gid] (tp/fresh-mvar ps1 goal-Px mvar-lctx)
+              ps' (tp/assign-mvar ps gid {:kind :exact :term h})]
+          (tcache/remember-proof! ps' gid)
+          (is (empty? @tcache/*proved*) "unassigned mvar in dep decl prevents caching"))
+        ;; valid cache entry still rejects lookup when target lctx has missing fvar or mvar dep
+        (let [good-lctx (into {} [(loc P-id P-ty) (loc x-id tt/nat) (loc h-id goal-Px)])]
+          (store! good-lctx goal-Px h)
+          (is (= 1 (count (get @tcache/*proved* goal-Px))))
+          (let [[ps-miss g-miss] (mk-goal (dissoc good-lctx x-id) goal-Px)]
+            (is (nil? (tcache/cached-proof ps-miss g-miss)) "missing dep at lookup rejects hit"))
+          (let [[ps0 _] (tp/start-proof env (tt/const "True"))
+                [ps1 mid] (tp/fresh-mvar ps0 tt/nat {})
+                mvar-lctx (assoc good-lctx x-id {:tag :local :id x-id :type tt/nat :value (e/mvar mid)})
+                [ps-mv g-mv] (tp/fresh-mvar ps1 goal-Px mvar-lctx)]
+            (is (nil? (tcache/cached-proof ps-mv g-mv)) "unassigned mvar in target dep rejects hit")))))))

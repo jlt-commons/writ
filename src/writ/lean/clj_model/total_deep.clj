@@ -21,6 +21,7 @@
             [writ.kernel.expr :as k]
             [writ.kernel.tc :as ktc]
             [writ.lean.clj-model.finite :as fin]
+            [writ.lean.clj-model.total-cache :as tcache]
             [writ.lean.clj-model.total-terms :refer [const one bool-ty btrue bfalse V vnil head-name args eqb refl option beta mentions-term? strip-names]]
             [writ.lean.env :as env]
             [writ.lean.expr :as e]
@@ -30,78 +31,9 @@
             [writ.lean.reduce :as r]
             [writ.lean.tactic.proof :as tp]))
 
-(def ^:dynamic *closed-proofs*
-  "Atom of `{closed-type -> closed-proof}` cached within one `clj_model_total` run."
+(def ^:dynamic *tc*
+  "An atom of the kernel checker whose reductions one `clj_model_total` run shares, or nil."
   nil)
-
-(def ^:dynamic *proved*
-  "Atom of `{goal-type -> [proof required-lctx]}` cached within one `clj_model_total` run
-   for coarse subgoals (conjuncts, `every?`, `memC`) so sibling case branches reuse proofs
-   of unchanged subgoals without re-proving them."
-  nil)
-
-(defn- fvar-ids-of
-  "Set of free variable IDs occurring in `x` (DAG-safe via IdentityHashMap)."
-  [x]
-  (let [seen (java.util.IdentityHashMap.)
-        out (volatile! #{})]
-    (letfn [(go [y]
-              (when (and y (e/has-fvar-flag y) (nil? (.get seen y)))
-                (.put seen y Boolean/TRUE)
-                (case (e/tag y)
-                  :fvar (vswap! out conj (e/fvar-id y))
-                  :app (do (go (e/app-fn y)) (go (e/app-arg y)))
-                  :lam (do (go (e/lam-type y)) (go (e/lam-body y)))
-                  :forall (do (go (e/forall-type y)) (go (e/forall-body y)))
-                  :let (do (go (e/let-type y)) (go (e/let-value y)) (go (e/let-body y)))
-                  :mdata (go (e/mdata-expr y))
-                  :proj (go (e/proj-struct y))
-                  nil)))]
-      (go x))
-    @out))
-
-(defn- required-lctx
-  "Transitive closure of local declarations in `lctx` referenced by `ty` and `pf` (walking each
-   referenced declaration's `:type` and `:value`/`:val`). Returns `{id decl}` when every
-   referenced fvar is present in `lctx`, or nil if any referenced fvar is missing/unresolved."
-  [lctx ty pf]
-  (loop [todo (into (fvar-ids-of ty) (fvar-ids-of pf))
-         reqs {}]
-    (if (empty? todo)
-      reqs
-      (let [id (first todo)
-            more (disj todo id)]
-        (if (contains? reqs id)
-          (recur more reqs)
-          (when-let [d (get lctx id)]
-            (let [deps (cond-> #{}
-                         (:type d) (into (fvar-ids-of (:type d)))
-                         (:value d) (into (fvar-ids-of (:value d)))
-                         (:val d) (into (fvar-ids-of (:val d))))]
-              (recur (into more (remove reqs deps))
-                     (assoc reqs id d)))))))))
-
-(defn cached-goal-proof
-  "Look up a previously proved subgoal of type `ty` in `*proved*` whose goal and proof's
-   transitive free-variable declarations all exist in `lctx` identically; return `pf` or nil."
-  [lctx ty]
-  (when (and *proved* (not (e/has-mvar? ty)))
-    (when-let [[pf reqs] (get @*proved* ty)]
-      (when-let [cur (required-lctx lctx ty pf)]
-        (when (= reqs cur)
-          pf)))))
-
-(defn- cache-proved!
-  "Record the completed proof of metavariable `gid` (type `ty`, context `lctx`) in `*proved*`
-   when every free variable transitively referenced by `ty` and the zonked proof is resolved
-   in `lctx`."
-  [ps gid lctx ty]
-  (when (and ps *proved* (not (e/has-mvar? ty)) (not (contains? @*proved* ty)))
-    (let [pf (meta/zonk-expr (:meta-mctx ps) (e/mvar gid))]
-      (when (and pf (not (e/has-mvar? pf)))
-        (when-let [reqs (required-lctx lctx ty pf)]
-          (swap! *proved* assoc ty [pf reqs])))))
-  ps)
 
 (def ^:private whnf-hb 12000)
 
@@ -111,8 +43,8 @@
       (doseq [[id d] lctx :when (some? (:value d))]
         (vswap! (:lctx tc) assoc id d))
       tc)
-    (if-let [c *closed-proofs*]
-      (or (::tc @c) (let [tc (ktc/mk-tc env)] (swap! c assoc ::tc tc) tc))
+    (if-let [c *tc*]
+      (or @c (reset! c (ktc/mk-tc env)))
       (ktc/mk-tc env))))
 
 (defn- kwhnf
@@ -371,34 +303,26 @@
   (when (= :answer kind)
     (when-let [[c1 c2] (and-truthy-match t)]
       (step!)
-      (let [lctx (:lctx (goal ps gid))
-            g1-ty (answer-goal c1)
-            g2-ty (answer-goal c2)
-            [ps h1] (new-goal ps gid g1-ty)
-            ps (cache-proved! (prove ps h1) h1 lctx g1-ty)
-            [ps h2] (new-goal ps gid g2-ty)
+      (let [[ps h1] (new-goal ps gid (answer-goal c1))
+            ps (tcache/remember-proof! (prove ps h1) h1)
+            [ps h2] (new-goal ps gid (answer-goal c2))
             ps (close ps gid (e/app* (const "CljM.ans_and_truthy") c1 c2 (e/mvar h1) (e/mvar h2)))]
         (prove ps h2)))))
 
-;; ── Closed proof cache (shared across identical set/element checks) ─────────────────────
+;; ── Closed goals (shared across identical set/element checks) ───────────────────────────
 
 (defn- prove-forall-closed
-  "Prove closed `ty` (`∀ x : α, ...` or plain `Eq Bool ... true`) in an empty local context
-   and cache the resulting closed proof term in `*closed-proofs*` keyed up to alpha-equivalence.
-   Returns `[ps proof]`."
-  [{:keys [run prove-split]} ps ty]
-  (let [ck (when (and *closed-proofs* (closed? ty)) (strip-names ty))]
-    (if-let [hit (when ck (get @*closed-proofs* ck))]
-      [ps hit]
-      (let [[ps id] (tp/fresh-mvar ps ty (r/empty-lctx))
-            ps (if (e/forall? ty)
-                 (let [[ps [g]] (run ps id '(intro x))]
-                   (prove-split ps g))
-                 (prove-split ps id))
-            pf (meta/zonk-expr (:meta-mctx ps) (e/mvar id))]
-        (when (and ck (closed? pf))
-          (swap! *closed-proofs* assoc ck pf))
-        [ps pf]))))
+  "[ps proof] of closed `ty` (`∀ x : α, ...` or plain `Eq Bool ... true`), proved in an empty
+   local context and cached with its binder names dropped, so alpha-equivalent goals share it."
+  [{:keys [run prove-closed]} ps ty]
+  (let [ty (strip-names ty)
+        [ps id] (tp/fresh-mvar ps ty (r/empty-lctx))
+        ps (tcache/with-proof-cache ps id
+             #(if (e/forall? ty)
+                (let [[ps [g]] (run ps id '(intro x))]
+                  (prove-closed ps g))
+                (prove-closed ps id)))]
+    [ps (meta/zonk-expr (:meta-mctx ps) (e/mvar id))]))
 
 ;; ── Structural `every?` (`CljM.mapTruthy`) ──────────────────────────────────────────────
 
@@ -471,13 +395,11 @@
 
       "CljM.V.vcons"
       (let [[h t] (args it)
-            lctx (:lctx (goal ps gid))
-            ety (elem-ty h)
-            [ps hh] (new-goal ps gid ety)
+            [ps hh] (new-goal ps gid (elem-ty h))
             [ps ht] (new-goal ps gid (goal-ty t))
             ps (close ps gid (e/app* (const (:vcons lemmas)) arg h t (e/mvar hh) (e/mvar ht)))]
         (when-let [ps (prove ps hh)]
-          (recur-it (cache-proved! ps hh lctx ety) ht t)))
+          (recur-it (tcache/remember-proof! ps hh) ht t)))
 
       "CljM.appendC"
       (let [[a b] (args it)
@@ -566,13 +488,6 @@
       (when (and (= "CljM.mapC" (head-name m)) (e/lam? k) (= V (e/lam-type k)) (= all-truthy-k (e/lam-body k)))
         (args m)))))
 
-(defn- prove-or-cached-map-truthy [ops ps {:keys [hm lctx f it]}]
-  (let [mty (map-truthy-ty f it)]
-    (if-let [pf (cached-goal-proof lctx mty)]
-      ((:close ops) ps hm pf)
-      (when-let [ps (prove-map-truthy ops ps hm {:f f :it it})]
-        (cache-proved! ps hm lctx mty)))))
-
 (defn by-every-truthy
   "Prove `CljM.every f v` or `Option.bind (CljM.mapC f it) (fun rs => some (vbool (allTruthy rs)))`
    in `:answer` mode via `CljM.ans_every_truthy` / `CljM.mapTruthy` + `prove-map-truthy`.
@@ -580,7 +495,8 @@
    standard `CljM.every` / `CljM.allL` path. Returns updated `ps` or nil."
   [{:keys [step! new-goal close attempt] :as ops} ps gid {:keys [kind t]}]
   (when (= :answer kind)
-    (let [lctx (:lctx (goal ps gid))]
+    (let [prove-it (fn [ps hm f it]
+                     (tcache/with-proof-cache ps hm #(prove-map-truthy ops ps hm {:f f :it it})))]
       (cond
         (= "CljM.every" (head-name t))
         (let [[f v] (args t)]
@@ -590,7 +506,7 @@
                   (let [he (e/app* (const "Eq.refl" [one]) (option V) (e/app* (const "Option.some" [lvl/zero]) V it))
                         [ps hm] (new-goal ps gid (map-truthy-ty f it))
                         ps (close ps gid (e/app* (const "CljM.ans_every_truthy") f v it he (e/mvar hm)))]
-                    (prove-or-cached-map-truthy ops ps {:hm hm :lctx lctx :f f :it it}))))))
+                    (prove-it ps hm f it))))))
 
         :else
         (when-let [[f it] (map-truthy-bind-match t)]
@@ -598,7 +514,7 @@
            #(do (step!)
                 (let [[ps hm] (new-goal ps gid (map-truthy-ty f it))
                       ps (close ps gid (e/mvar hm))]
-                  (prove-or-cached-map-truthy ops ps {:hm hm :lctx lctx :f f :it it})))))))))
+                  (prove-it ps hm f it)))))))))
 
 (defn step-chain-op
   "Step `CljM.mapC f it` or `CljM.everyC f it` lazily one element when `it` is `vnil` or `vcons`
@@ -743,13 +659,8 @@
       (let [[s x] (args m)]
         (when-let [it (as-vset ops ps gid s)]
           (attempt
-           #(let [lctx (:lctx (goal ps gid))
-                  mty (isSome-memC-ty x it)
-                  [ps hm] (new-goal ps gid mty)
-                  ps (if-let [pf (cached-goal-proof lctx mty)]
-                       ((:close ops) ps hm pf)
-                       (when-let [ps (prove-isSome-memC ops ps hm {:x x :it it})]
-                         (cache-proved! ps hm lctx mty)))]
+           #(let [[ps hm] (new-goal ps gid (isSome-memC-ty x it))
+                  ps (tcache/with-proof-cache ps hm (fn [] (prove-isSome-memC ops ps hm {:x x :it it})))]
               (when ps
                 (let [vset-it (e/app (const "CljM.V.vset") it)
                       app-it (e/app* (const "CljM.appendC") it (e/app* (const "CljM.V.vcons") x vnil))
@@ -856,7 +767,7 @@
    `ps` or nil."
   [{:keys [step! new-goal close no-split?] :as ops} ps gid t]
   (let [m (if (= "Option.bind" (head-name t)) (beta (nth (args t) 2)) t)
-        g (when-not no-split? (goal ps gid))
+        g (when-not (no-split?) (goal ps gid))
         lctx (:lctx g)
         [a ctors] (when g (first (stuck-key-atoms (:env ps) lctx m)))
         aty (when (and a (seq ctors)) (fin/atom-type lctx a))]

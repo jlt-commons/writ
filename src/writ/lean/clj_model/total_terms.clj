@@ -205,7 +205,31 @@
       (and (e/app? x) (or (mentions-term? (e/app-fn x) t) (mentions-term? (e/app-arg x) t)))
       (and (e/forall? x) (or (mentions-term? (e/forall-type x) t) (mentions-term? (e/forall-body x) t)))))
 
-(defn- unboxed
+(defn- idx-facts
+  "[s b] of each fact in lctx `CljM.kwEqB s x = b` (b true or false), x mentioning `o`."
+  [lctx o]
+  (keep (fn [[_ d]]
+          (let [t (:type d)]
+            (when (and (= :local (:tag d)) (= "Eq" (head-name t))
+                       (#{"Bool.false" "Bool.true"} (head-name (last (args t)))))
+              (let [x (second (args t))]
+                (when (and (= "CljM.kwEqB" (head-name x)) (mentions-term? x o))
+                  [(first (args x)) (= "Bool.true" (head-name (last (args t))))])))))
+        lctx))
+
+(defn idx-clash?
+  "Do the `CljM.kwEqB` facts in lctx on enum element read `o` (`CljM.idx α l k`) contradict
+   one another: two literals it equals, a literal it both equals and does not, or all
+   `ctor-count` literals of its enum ruled out?"
+  [lctx o ctor-count]
+  (let [fs (idx-facts lctx o)
+        yes (set (map first (filter second fs)))
+        no (set (map first (remove second fs)))]
+    (boolean (or (< 1 (count yes))
+                 (some no yes)
+                 (and (empty? yes) (>= (count no) ctor-count))))))
+
+(defn unboxed
   "c without the `CljM.truthy (CljM.V.vbool _)` around it: a Bool condition boxed as a value."
   [c]
   (if (and (= "CljM.truthy" (head-name c)) (= "CljM.V.vbool" (head-name (first (args c)))))
@@ -384,9 +408,139 @@
         (e/app? t) (or (find-idx (e/app-fn t)) (find-idx (e/app-arg t)))
         :else nil))
 
+(defn enum?
+  "Is t an inductive all of whose constructors take nothing (a choice of literals)?"
+  [env t]
+  (when (e/const? t)
+    (let [ci (env/lookup env (e/const-name t))]
+      (and ci (= :induct (:kind ci)) (seq (:ctors ci))
+           (every? #(not= :forall (e/tag (:type (env/lookup env %)))) (:ctors ci))))))
+
+(defn range0?
+  "Is lst `CljM.rangeL 0 1 n`?"
+  [lst]
+  (and (= "CljM.rangeL" (head-name lst))
+       (let [[i s] (args lst)] (and (= 0 (int-lit i)) (= 1 (int-lit s))))))
+
+(defn range0-all
+  "[n p b] for ty `List.all (CljM.rangeL 0 1 n) p = b` (b true or false), else nil."
+  [ty]
+  (when (= "Eq" (head-name ty))
+    (let [[_ l r] (args ty)]
+      (when (and (= "List.all" (head-name l)) (#{"Bool.true" "Bool.false"} (head-name r)))
+        (let [[_ xs p] (args l)]
+          (when (range0? xs) [(last (args xs)) p (= "Bool.true" (head-name r))]))))))
+
 (defn replace-in
   "t with o replaced by x, outside any binder."
   [t o x]
   (cond (= t o) x
         (e/app? t) (e/app (replace-in (e/app-fn t) o x) (replace-in (e/app-arg t) o x))
         :else t))
+
+(defn- def-reduce-opt [h as]
+  (case h
+    "Option.bind" (when (= 4 (count as))
+                    (let [[_ β m f] as]
+                      (case (head-name m)
+                        "Option.some" (beta (e/app f (last (args m))))
+                        "Option.none" (e/app (const "Option.none" [lvl/zero]) β)
+                        nil)))
+    "Option.getD" (when (= 3 (count as))
+                    (let [[_ o d] as]
+                      (case (head-name o) "Option.some" (last (args o)) "Option.none" d nil)))
+    nil))
+
+(defn- def-reduce-bool [h as]
+  (case h
+    "Bool.rec" (when (= 4 (count as))
+                 (let [[_ a b c] as]
+                   (case (head-name c) "Bool.false" a "Bool.true" b nil)))
+    "Bool.and" (when (= 2 (count as))
+                 (let [[a b] as]
+                   (case (head-name a) "Bool.true" b "Bool.false" bfalse nil)))
+    "Bool.or" (when (= 2 (count as))
+                (let [[a b] as]
+                  (case (head-name a) "Bool.true" btrue "Bool.false" b nil)))
+    "Bool.not" (when (= 1 (count as))
+                 (case (head-name (first as)) "Bool.true" bfalse "Bool.false" btrue nil))
+    nil))
+
+(defn- def-reduce-head
+  "One definitional reduction at the head of x, or nil."
+  [x]
+  (let [h (head-name x)
+        as (args x)]
+    (or (def-reduce-opt h as)
+        (def-reduce-bool h as)
+        (case h
+          "Int.toNat" (when (and (= 1 (count as)) (= "Int.ofNat" (head-name (first as)))) (first (args (first as))))
+          "CljM.truthy" (when (= 1 (count as))
+                          (let [v (first as)]
+                            (case (head-name v) "CljM.V.vbool" (first (args v)) "CljM.V.vnil" bfalse nil)))
+          nil))))
+
+(defn def-reduce
+  "x reduced outside any binder by definitional steps (beta, Int.toNat (Int.ofNat k),
+   Option.bind/getD on constructors, CljM.truthy on vbool/vnil, Bool ops on literals)."
+  [x]
+  (let [x (beta x)
+        x (if (e/app? x)
+            (let [f (def-reduce (e/app-fn x)) a (def-reduce (e/app-arg x))]
+              (if (and (identical? f (e/app-fn x)) (identical? a (e/app-arg x))) x (beta (e/app f a))))
+            x)]
+    (if-let [x' (def-reduce-head x)] (recur x') x)))
+
+(defn find-any-cond
+  "The outermost `if` on a Bool (`Bool.rec` with a constant motive) in t, outside any binder,
+   or nil."
+  [t]
+  (cond (and (= "Bool.rec" (head-name t)) (= 4 (count (args t)))
+             (not (e/has-loose-bvars? t))
+             (not (e/has-loose-bvars? (e/lam-body (first (args t))))))
+        t
+        (e/app? t) (or (find-any-cond (e/app-fn t)) (find-any-cond (e/app-arg t)))
+        :else nil))
+
+(defn find-any-ite
+  "The outermost `ite` (if on a Prop) in t, outside any binder, or nil."
+  [t]
+  (cond (and (= "ite" (head-name t)) (= 5 (count (args t))) (not (e/has-loose-bvars? t))) t
+        (e/app? t) (or (find-any-ite (e/app-fn t)) (find-any-ite (e/app-arg t)))
+        :else nil))
+
+(defn decide-atom
+  "A closed `Decidable.decide` inside a Bool connective c (outside any binder), or nil."
+  [c]
+  (case (head-name c)
+    "Decidable.decide" (when-not (e/has-loose-bvars? c) c)
+    ("Bool.and" "Bool.or") (let [[x y] (args c)] (or (decide-atom x) (decide-atom y)))
+    "Bool.not" (decide-atom (first (args c)))
+    nil))
+
+(defn nat-eq-decide?
+  "Is c `Decidable.decide (@Eq Nat a b) _`?"
+  [c]
+  (and (= "Decidable.decide" (head-name c))
+       (let [p (first (args c))]
+         (and (= "Eq" (head-name p)) (= nat (first (args p)))))))
+
+(defn fvar-ids
+  "The set of free-variable ids occurring in x (DAG-walked once per node)."
+  [x]
+  (let [seen (java.util.IdentityHashMap.)
+        acc (volatile! (transient #{}))]
+    (letfn [(go [e]
+              (when (and (e/has-fvar-flag e) (not (.containsKey seen e)))
+                (.put seen e true)
+                (case (e/tag e)
+                  :fvar (vswap! acc conj! (e/fvar-id e))
+                  :app (do (go (e/app-fn e)) (go (e/app-arg e)))
+                  :lam (do (go (e/lam-type e)) (go (e/lam-body e)))
+                  :forall (do (go (e/forall-type e)) (go (e/forall-body e)))
+                  :let (do (go (e/let-type e)) (go (e/let-value e)) (go (e/let-body e)))
+                  :mdata (go (e/mdata-expr e))
+                  :proj (go (e/proj-struct e))
+                  nil)))]
+      (go x)
+      (persistent! @acc))))
