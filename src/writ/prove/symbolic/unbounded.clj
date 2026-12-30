@@ -210,38 +210,61 @@
                         (every? (fn [[_ _ x]] (of-shape? st x kt)) here))))
                ty)))
 
+(defn- all-of-shape? [st xs ty]
+  (every? #(of-shape? st % ty) xs))
+
+(defn- tuple-of-shape?
+  "of-shape?, of a (Tuple ...) of types tys."
+  [st v tys]
+  (and (:vec v) (= :vector (:kind v)) (= (count (:vec v)) (count tys))
+       (every? true? (map #(boolean (of-shape? st %1 %2)) (:vec v) tys))))
+
+(defn- vec-of-shape?
+  "of-shape?, of a (Vec et)."
+  [st v et]
+  (or (and (:vec v) (= :vector (:kind v)) (all-of-shape? st (:vec v) et))
+      (and (:seqv v) (= :vector (:kind (:seqv v)))
+           (= et (loose-type (:et (:seqv v))))
+           (all-of-shape? st (:sfx (:seqv v)) et))))
+
+(defn- map-of-shape?
+  "of-shape?, of a (Map K V) ty."
+  [st v ty]
+  (let [{:keys [kt vt index stores]} (:amap v)]
+    (and (:amap v)
+         (= ty (if index (list 'Map (loose-type kt) (loose-type vt)) (loose-type (list 'Map kt vt))))
+         (all-of-shape? st (map second stores) (second ty))
+         (all-of-shape? st (map #(nth % 3) (remove (comp false? #(nth % 2)) stores)) (nth ty 2)))))
+
+(defn- scalar-of-shape?
+  "of-shape?, of a type named by a symbol."
+  [v ty]
+  (case ty
+    Int (contains? v :int)
+    Bool (contains? v :bool)
+    (Keyword String Char Symbol)
+    (= (:ctype v) ('{Keyword :keyword String :string Char :char Symbol :symbol} ty))
+    ;; reading an element of type Any gives up, and of a type no template
+    ;; reads an element is never looked at
+    true))
+
 (defn of-shape?
   "Is every value v may be one a template of loose-type ty can stand for?
   An element read of a base is of its type, so a base must not be said to
   hold a value that is not."
   [st v ty]
-  (let [all? (fn [xs t] (every? #(of-shape? st % t) xs))
-        head (when (seq? ty) (first ty))]
-    (cond
-      (= :bottom v) true
-      (:union v) (all? (map second (:union v)) ty)
-      (= 'Int ty) (contains? v :int)
-      (= 'Bool ty) (contains? v :bool)
-      ;; reading an element of type Any gives up
-      (= 'Any ty) true
-      (contains? '#{Keyword String Char Symbol} ty)
-      (= (:ctype v) ('{Keyword :keyword String :string Char :char Symbol :symbol} ty))
-      (record-type? ty) (record-of-shape? st v ty)
-      (= 'Opt head) (or (:nil v) (of-shape? st v (second ty)))
-      (= 'Tuple head) (and (:vec v) (= :vector (:kind v)) (= (count (:vec v)) (count (rest ty)))
-                           (every? true? (map #(boolean (of-shape? st %1 %2)) (:vec v) (rest ty))))
-      (= 'Vec head) (or (and (:vec v) (= :vector (:kind v)) (all? (:vec v) (second ty)))
-                        (and (:seqv v) (= :vector (:kind (:seqv v)))
-                             (= (second ty) (loose-type (:et (:seqv v))))
-                             (all? (:sfx (:seqv v)) (second ty))))
-      (= 'Map head) (let [{:keys [kt vt index stores]} (:amap v)]
-                      (and (:amap v)
-                           (= ty (if index (list 'Map (loose-type kt) (loose-type vt)) (loose-type (list 'Map kt vt))))
-                           (all? (map second stores) (second ty))
-                           (all? (map #(nth % 3) (remove (comp false? #(nth % 2)) stores)) (nth ty 2))))
-      (= 'List head) (contains? v :opaque)
-      ;; a type no template reads: an element of it is never looked at
-      :else (symbol? ty))))
+  (cond
+    (= :bottom v) true
+    (:union v) (all-of-shape? st (map second (:union v)) ty)
+    (symbol? ty) (scalar-of-shape? v ty)
+    (record-type? ty) (record-of-shape? st v ty)
+    :else (case (when (seq? ty) (first ty))
+            Opt (or (:nil v) (of-shape? st v (second ty)))
+            Tuple (tuple-of-shape? st v (rest ty))
+            Vec (vec-of-shape? st v (second ty))
+            Map (map-of-shape? st v ty)
+            List (contains? v :opaque)
+            false)))
 
 (defn seqv-of
   "A vector of unknown length of elements of type et over base b, whole."

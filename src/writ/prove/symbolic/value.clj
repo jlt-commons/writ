@@ -507,6 +507,24 @@
   [t x]
   (if (integer? t) [:* t x] [:ite (nth t 1) (scale-ite (nth t 2) x) (scale-ite (nth t 3) x)]))
 
+(defn- concrete-coll
+  "make of the concrete elements xs, or :writ.prove.symbolic/none when one
+  of them is none, or when make is nil: the collection's kind is not known."
+  [make xs]
+  (if (or (nil? make) (some #{:writ.prove.symbolic/none} xs))
+    :writ.prove.symbolic/none
+    (make xs)))
+
+(defn- concrete-set
+  "The Clojure value of set value s, walk giving its elements': a set, or a
+  filtered seq in its order.  A seq whose order is not known is no one
+  value, nor is a set with an element that may not be there."
+  [walk {:keys [elems clj-set ordered kind]}]
+  (if (and elems (or clj-set ordered) (every? (comp true? first) elems))
+    (concrete-coll (cond clj-set set (= :vector kind) identity :else #(apply list %))
+                   (mapv (comp walk second) elems))
+    :writ.prove.symbolic/none))
+
 (defn concrete
   "The Clojure value of a symbolic value made only of literals, or :writ.prove.symbolic/none."
   [st v]
@@ -521,21 +539,9 @@
          (:nil v) nil
          ;; str, pr-str and = on a coll see a vector from a seq, so a
          ;; value of unknown kind is no one value
-         (:vec v) (let [xs (mapv walk (:vec v))]
-                    (cond (some #{:writ.prove.symbolic/none} xs) :writ.prove.symbolic/none
-                          (= :vector (:kind v)) xs
-                          (= :seq (:kind v)) (apply list xs)
-                          :else :writ.prove.symbolic/none))
-         ;; a set, or a filtered seq in its order; a seq whose order is not
-         ;; known is no one value
-         (and (:set v) (:elems (:set v)) (or (:clj-set (:set v)) (:ordered (:set v)))
-              (every? (comp true? first) (:elems (:set v))))
-         (let [{:keys [elems clj-set kind]} (:set v)
-               xs (mapv (comp walk second) elems)]
-           (cond (some #{:writ.prove.symbolic/none} xs) :writ.prove.symbolic/none
-                 clj-set (set xs)
-                 (= :vector kind) xs
-                 :else (apply list xs)))
+         (:vec v) (concrete-coll (case (:kind v) :vector identity :seq #(apply list %) nil)
+                                 (mapv walk (:vec v)))
+         (:set v) (concrete-set walk (:set v))
          :else :writ.prove.symbolic/none))
      v)))
 

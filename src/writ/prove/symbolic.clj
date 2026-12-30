@@ -575,6 +575,30 @@
       (:set v) (decode-set v model decoded-code st)
       :else ::none)))
 
+(defn- code-value
+  "What constant code k of kind ctype stands for in a model, by-code giving
+  the code's own literals.  One the model picked that no literal of the code
+  is, is a value of its own kind apart from the others: one per code, k and
+  -k apart, and none a literal of the code would be."
+  [by-code k ctype]
+  (let [tag (str "writ%" (if (neg? k) "n" "") (abs k))]
+    (get by-code k (case ctype
+                     :string tag
+                     :symbol (symbol tag)
+                     :char (char (+ 0x4E00 (mod k 0x5000)))
+                     (keyword tag)))))
+
+(defn- decode-env
+  "The values of env's variables in the model, or nil where one has none:
+  an element of a type the evaluation has no value for has none."
+  [env model codes st]
+  (let [by-code (into {} (map (fn [[c k]] [k c])) codes)
+        values (try (into {} (for [[v sv] env] [v (decode sv model (partial code-value by-code) st)]))
+                    (catch clojure.lang.ExceptionInfo e
+                      (if (::outside (ex-data e)) nil (throw e))))]
+    (when-not (some #{::none} (vals values))
+      values)))
+
 (defn counterexample
   "Values of the variables for which hyps hold and goal g does not, from
   the solver's counter-model, or nil."
@@ -583,24 +607,7 @@
     (let [r (try (solve/valid? formula decls {:budget (or (:sym-budget opts) budget)})
                  (catch clojure.lang.ExceptionInfo _ nil))]
       (when (= :invalid (:result r))
-        (let [by-code (into {} (map (fn [[c k]] [k c])) codes)
-              ;; a constant the model picked that no literal of the code is:
-              ;; a value of its own kind, apart from the others
-              ;; one per code, k and -k apart, and none a literal of
-              ;; the code would be
-              decoded-code (fn [k ctype]
-                             (let [tag (str "writ%" (if (neg? k) "n" "") (abs k))]
-                               (get by-code k (case ctype
-                                                :string tag
-                                                :symbol (symbol tag)
-                                                :char (char (+ 0x4E00 (mod k 0x5000)))
-                                                (keyword tag)))))
-              ;; an element of a type the evaluation has no value for has none here
-              values (try (into {} (for [[v sv] env] [v (decode sv (:model r) decoded-code st)]))
-                          (catch clojure.lang.ExceptionInfo e
-                            (if (::outside (ex-data e)) nil (throw e))))]
-          (when-not (some #{::none} (vals values))
-            values))))))
+        (decode-env env (:model r) codes st)))))
 
 (def ^:private ^:dynamic *refuted*
   "An atom set when the solver finds a counter-model of a goal that is one: then no part

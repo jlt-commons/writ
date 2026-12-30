@@ -62,14 +62,13 @@
   made until they are read, and a count reads none: where a throw must be
   ruled out (:total), f is run here at any element."
   [st v [_ f :as step]]
-  (when (and f (:total @st))
-    (with-pol st :both
-      #(doseq [[c e] (anywhere st v true)]
-         (on-path st c (fn [] (guarded st (fn [x] (apply-fn st f (if (= :map-indexed (first step))
-                                                                   [{:int (fresh! st :int)} x]
-                                                                   [x])))
-                                       e))))))
-  (view-step v step))
+  (let [args (fn [x] (if (= :map-indexed (first step)) [{:int (fresh! st :int)} x] [x]))
+        run (fn [e] (guarded st #(apply-fn st f (args %)) e))]
+    (when (and f (:total @st))
+      (with-pol st :both
+        #(doseq [[c e] (anywhere st v true)]
+           (on-path st c (fn [] (run e))))))
+    (view-step v step)))
 
 (defn- of-key-type?
   "Is key value k one a fresh key of type kt may stand for, whatever k is?"

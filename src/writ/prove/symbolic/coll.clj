@@ -263,21 +263,33 @@
         (facts! st mark [[:=> agree r]])))
     r))
 
+(defn- read-by-key?
+  "Is one of maps a and b known only by what each key holds, the other one
+  too or a map of known keys?  Then they are compared at a fresh key."
+  [a b]
+  (let [any-size? #(or (:mmap %) (:amap %))]
+    (or (and (any-size? a) (any-size? b))
+        (and (or (:mmap a) (:mmap b)) (or (:map a) (:map b))))))
+
+(defn- map-and-any?
+  "Is one of a and b a map of known keys and the other a value of type Any?"
+  [a b]
+  (or (and (:map a) (contains? b :opaque)) (and (:map b) (contains? a :opaque))))
+
 (defn- equal-maps
   "The formula for (= a b) of two values neither a view nor a vector of
   unknown length."
   [st a b sa sb]
   (cond
     (and (:amap a) (:amap b)) (amap-equal st a b)
-    (and (or (:mmap a) (:amap a)) (or (:mmap b) (:amap b))) (extensional-map-equal st a b)
-    (and (or (:mmap a) (:mmap b)) (or (:map a) (:map b))) (extensional-map-equal st a b)
+    (read-by-key? a b) (extensional-map-equal st a b)
     (amap-and-other? a b)
     (give-up! "comparing a map of unknown size with another kind of map")
     (or (:amap a) (:amap b)) false
     ;; maps are equal by their entries, whatever the entries' order or
     ;; how each was built, so shape says nothing between two of them
     (and (:map a) (:map b)) (map-equal st a b)
-    (or (and (:map a) (contains? b :opaque)) (and (:map b) (contains? a :opaque)))
+    (map-and-any? a b)
     (give-up! "comparing a map with a value of type Any")
     (or (:map a) (:map b)) false
     :else (equal-seqs st a b sa sb)))
