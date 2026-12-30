@@ -2094,6 +2094,12 @@ statement is the one it always was, and the law's export carries the lemma's and
 the lift's theorems for `writ.bundle.kernel` to admit again. A lemma counts toward
 no law in the kernel summary. `laws`' hash moved for this.
 
+A conformance proof installs only the lemmas its script applies: `boundary`'s
+`conformance-script` tells `proof/prepare!` (outside the trusted base) whether the model
+is recursive, and the open-record lemmas wait for the session's library
+(`proof/install-library!`). The statement and its kernel check are unchanged;
+`boundary`'s hash moved for the call.
+
 A check's kernel outcome is cached and replayed (writ-x9d.5). `writ.spec.kernel-cache`
 (pinned) keeps the last outcome of a spec and target in the proof cache's directory,
 `kernel--<spec>--<target>.edn` with the export in it, under the sha256 of what the
@@ -2125,7 +2131,11 @@ kernel theorem proved by induction, the invariant being the law's own
 continuation. The summary is only a hint: whatever script it picks, the kernel
 checks the proof against the same conformance statement, so a wrong hint costs
 time and no verdict. `hints` is outside the trusted base; `laws`' hash moved
-again for the call.
+again for the call. `laws/split-or-script!` also consults
+`writ.lean.clj-model.proof/dispatch-policy` so deep non-recursive closed models
+prefer the script (`clj_model_total`) before a bounded `split` fallback; both
+routes produce proof terms checked by the kernel against the same conformance
+statement (`laws`' hash moved for this dispatch change).
 
 A shell law over fakes (writ-3pl.3) is taken to the kernel by
 `writ.spec.fakes`, through the same `check-laws`. It binds

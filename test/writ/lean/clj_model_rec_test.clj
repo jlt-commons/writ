@@ -6,14 +6,18 @@
    define-model! and compared on EDN, since writ has no Value boundary type.
 
   Ported from Ansatz's test/ansatz/clj_model_rec_test.clj (Apache 2.0). See NOTICE."
-  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+  (:require [clojure.set]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.core :as a]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
-            [writ.lean.clj-model.callees :refer [defmodel]]
+            [writ.lean.clj-model.callees :as callees :refer [defmodel]]
+            [writ.lean.clj-model.laws :as kl]
+            [writ.lean.clj-model.recursion-gen :as rgen]
             [writ.lean.clj-model.translate :as tr]
             [writ.lean.clj-model-support :as s :refer [proves?]]
-            [clojure.set]))
+            [writ.spec-demo.kernel-rec-lit]))
 
 ;; loop/recur over a vector
 (defmodel sum-loop [xs]
@@ -60,6 +64,22 @@
 (defmodel sq-down [x] (cond (neg? x) (sq-down (* x x)) (zero? x) :done :else (sq-down (dec x))))
 (defmodel ^{:fuel (+ (* x x) 2)} sq-down-fueled [x]
   (cond (neg? x) (sq-down-fueled (* x x)) (zero? x) :done :else (sq-down-fueled (dec x))))
+
+;; Nat counters and accumulator-carrying recursive functions (issue #219)
+(defmodel step2 [n] (if (>= n 2) (step2 (- n 2)) n))
+(defmodel bad-down [n] (if (>= n 0) (bad-down (dec n)) n))
+(defmodel down-acc [n acc] (if (pos? n) (down-acc (dec n) (inc acc)) acc))
+(defmodel dec-to [xs acc] (if (seq xs) (dec-to (next xs) (dec acc)) acc))
+(defmodel bounce [xs acc]
+  (if (seq xs)
+    (if (pos? (first xs))
+      (bounce (next xs) (inc acc))
+      (bounce (next xs) (if (pos? acc) (dec acc) 0)))
+    acc))
+(defmodel two-acc [xs a b]
+  (if (seq xs) (two-acc (next xs) (inc a) (dec b)) (- a b)))
+(defmodel latch [xs flag]
+  (if (seq xs) (latch (next xs) 1) flag))
 
 (def ^:private this-ns 'writ.lean.clj-model-rec-test)
 
@@ -145,9 +165,10 @@
   (testing "the generic adequacy lemma, once per arity"
     (is (some? (s/lookup "CljM.fix1.induct")))
     (is (some? (s/lookup "CljM.fix2.induct"))))
-  (testing "recursion that does not conform at its declared types stays :tested"
-    ;; even-nat: past Long/MAX_VALUE `dec` makes no claim; count-of: `inc` overflows on a
-    ;; list of 2^63 elements
+  (testing "recursion the templates do not argue stays :tested"
+    ;; both conform, but a template holds neither the entry's branch condition (even-nat calls
+    ;; od? with n - 1 where n is not 0) nor the member it is for (count-of's one-argument
+    ;; arity pads its arguments with nil, which the other arity cannot increment)
     (doseq [f '[even-nat count-of]]
       (is (thrown? Throwable (binding [a/*verbose* false] (b/prove-conforms! f []))) (str f))
       (is (= :tested (b/status f)) (str f)))))
@@ -159,3 +180,153 @@
     (is (= reason (:reason (try (tr/translate form this-ns nil) nil
                                 (catch clojure.lang.ExceptionInfo ex (ex-data ex)))))
         (pr-str form))))
+
+;; ── Issue #219: Nat counters & accumulator generalisation ───────────────────────────────
+
+(def ^:private RL 'writ.spec-demo.kernel-rec-lit)
+(defn- rl [s] (symbol (str RL) (str s)))
+
+(defn- check-rl [prop]
+  (kl/check-law RL 'law prop {} {}))
+
+(defn- assert-proves-modelled! [nm params ret form]
+  (binding [callees/*find-source* kl/find-source]
+    (b/define-modelled! nm params ret form this-ns))
+  (binding [a/*verbose* false] (b/prove-conforms! nm []))
+  (is (= :proved (b/status nm)) (str nm " should be :proved"))
+  (is (not-any? #{"sorryAx"} (a/collect-axioms (str nm ".spec")))
+      (str nm ".spec must not depend on sorryAx")))
+
+(defn- proof-refusal-exception? [ex]
+  (let [d (ex-data ex)
+        msg (or (ex-message ex) "")]
+    (boolean
+     (and (not (:limit d))
+          (or (= :clj-model/recursion-unproved (:kind d))
+              (and (contains? d :ps)
+                   (nil? (:kind d))
+                   (str/starts-with? msg "Proof incomplete")))))))
+
+(defn- assert-refuses-modelled! [nm params ret form msg]
+  (binding [callees/*find-source* kl/find-source]
+    (b/define-modelled! nm params ret form this-ns))
+  (let [refused? (try
+                   (binding [a/*verbose* false] (b/prove-conforms! nm []))
+                   false
+                   (catch clojure.lang.ExceptionInfo ex
+                     (if (proof-refusal-exception? ex)
+                       true
+                       (throw ex))))]
+    (is (true? refused?) msg)
+    (is (= :tested (b/status nm)) msg)))
+
+(deftest nat-counter-recursion
+  (testing "Nat counter as recursive argument proves via Int.ofNat/Nat.cast matching (#219)"
+    (is (= :checked (:kernel (check-rl (list 'forall '[x Int, n Nat]
+                                             (list '= (list (rl 'keep-first) 'x 'n) 'x))))))
+    (is (= :checked (:kernel (check-rl (list 'forall '[n Nat]
+                                             (list '= (list (rl 'down) 'n) 0))))))
+    (assert-proves-modelled! 'keep-first-same '[n :- Nat] 'Bool
+                             '(fn [n] (if (= (writ.spec-demo.kernel-rec-lit/keep-first n n) n) true (throw (ex-info "fail" {})))))
+    (assert-proves-modelled! 'step2-nat '[n :- Nat] 'Nat 'step2)
+    (assert-proves-modelled! 'step2-lt2 '[n :- Nat] 'Bool
+                             '(fn [n] (if (< (step2 n) 2) true (throw (ex-info "fail" {})))))
+    (assert-proves-modelled! 'down-acc-nat '[n :- Nat] 'Nat '(fn [n] (down-acc n 0)))
+    (assert-proves-modelled! 'down-acc-eq '[n :- Nat] 'Bool
+                             '(fn [n] (if (= (down-acc n 0) n) true (throw (ex-info "fail" {}))))))
+  (testing "false twins over Nat/Int counters MUST NOT prove"
+    (is (= :not-checked (:kernel (check-rl (list 'forall '[n Int]
+                                                 (list '= (list (rl 'down) 'n) 0)))))
+        "down on negative Int returns n, not 0")
+    (assert-refuses-modelled! 'bad-down-nat '[n :- Nat] 'Bool
+                              '(fn [n] (if (= (bad-down n) 0) true (throw (ex-info "fail" {}))))
+                              "bad-down decrements past 0 at n=0")
+    (assert-refuses-modelled! 'step2-lt1-false '[n :- Nat] 'Bool
+                              '(fn [n] (if (< (step2 n) 1) true (throw (ex-info "fail" {}))))
+                              "step2 1 returns 1, not < 1")))
+
+(deftest accumulator-generalisation
+  (testing "literal and context accumulators generalise with sound inductive invariants (#219)"
+    ;; exact issue #219 example through check-law (all 4 List representations)
+    (is (= :checked (:kernel (check-rl (list 'forall '[xs (List Int)]
+                                             (list '<= 0 (list (rl 'cnt-to) 'xs 0)))))))
+    ;; non-zero lower bound, ctx-var lower bound, upper bound, unguarded, non-monotonic, multi-acc
+    (assert-proves-modelled! 'cnt-to-ge5 '[xs :- (List Int)] 'Bool
+                             '(fn [xs] (if (<= 5 (writ.spec-demo.kernel-rec-lit/cnt-to xs 5)) true (throw (ex-info "fail" {})))))
+    (assert-proves-modelled! 'cnt-to-ge-acc '[xs :- (List Int), acc :- Int] 'Bool
+                             '(fn [xs acc] (if (<= acc (writ.spec-demo.kernel-rec-lit/cnt-to xs acc)) true (throw (ex-info "fail" {})))))
+    (assert-proves-modelled! 'dec-to-le0 '[xs :- (List Int)] 'Bool
+                             '(fn [xs] (if (<= (dec-to xs 0) 0) true (throw (ex-info "fail" {})))))
+    (assert-proves-modelled! 'tot-nat-ge0 '[xs :- (List Nat)] 'Nat
+                             '(fn [xs] (writ.spec-demo.kernel-rec-lit/tot xs 0)))
+    (assert-proves-modelled! 'sum-of-conforms '[xs :- (List Int)] 'Int 'sum-loop)
+    (assert-proves-modelled! 'bounce-ge0 '[xs :- (List Int)] 'Nat '(fn [xs] (bounce xs 0)))
+    (assert-proves-modelled! 'two-acc-ge0 '[xs :- (List Int)] 'Bool
+                             '(fn [xs] (if (<= 0 (two-acc xs 0 0)) true (throw (ex-info "fail" {})))))
+    ;; conservation invariants: cnt-to xs 0 = count xs, cnt-to xs acc = acc + count xs
+    (assert-proves-modelled! 'cnt-to-eq-count '[xs :- (List Int)] 'Bool
+                             '(fn [xs] (if (= (writ.spec-demo.kernel-rec-lit/cnt-to xs 0) (count xs)) true (throw (ex-info "fail" {})))))
+    (assert-proves-modelled! 'cnt-to-acc-eq '[xs :- (List Int), acc :- Int] 'Bool
+                             '(fn [xs acc] (if (= (writ.spec-demo.kernel-rec-lit/cnt-to xs acc) (+ acc (count xs))) true (throw (ex-info "fail" {}))))))
+  (testing "finite scalar transition (0 -> 1 -> 1) falls back to exact templates when generalised plans fail"
+    (assert-proves-modelled! 'latch-01 '[xs :- (List Int)] 'Bool
+                             '(fn [xs] (let [r (latch xs 0)]
+                                         (if (or (= r 0) (= r 1)) true (throw (ex-info "fail" {}))))))
+    (assert-refuses-modelled! 'latch-always-0-false '[xs :- (List Int)] 'Bool
+                              '(fn [xs] (if (= (latch xs 0) 0) true (throw (ex-info "fail" {}))))
+                              "false on non-empty list: (latch [1] 0) = 1"))
+  (testing "pair relation aggregation is branch-order independent and drops inconsistent relations"
+    (let [sum-branch {:probe {:vlong {0 {:nondec? true} 1 {:noninc? true}}
+                              :pair-rel {[0 1] #{:sum}}}}
+          diff-branch {:probe {:vlong {0 {:nondec? true} 1 {:nondec? true}}
+                               :pair-rel {[0 1] #{:diff}}}}
+          break-branch {:probe {:vlong {0 {:nondec? true}} :pair-rel {}}}
+          noop-branch {:probe {:vlong {} :pair-rel {}}}]
+      (is (= [] (rgen/consistent-pair-rels [sum-branch diff-branch])))
+      (is (= [] (rgen/consistent-pair-rels [diff-branch sum-branch])))
+      (is (= [] (rgen/consistent-pair-rels [sum-branch break-branch])))
+      (is (= [] (rgen/consistent-pair-rels [break-branch sum-branch])))
+      (is (= [[[0 1] :sum]] (rgen/consistent-pair-rels [sum-branch sum-branch])))
+      (is (= [[[0 1] :sum]] (rgen/consistent-pair-rels [sum-branch noop-branch])))
+      (is (= [[[0 1] :sum]] (rgen/consistent-pair-rels [noop-branch sum-branch])))))
+  (testing "a law whose branches enter two groups applies each branch's own theorem"
+    (assert-proves-modelled! 'two-groups '[xs :- (List Int), b :- Bool] 'Bool
+                             '(fn [xs b] (if b
+                                           (if (<= 0 (writ.spec-demo.kernel-rec-lit/cnt-to xs 0)) true (throw (ex-info "fail" {})))
+                                           (has-zero? xs))))
+    (assert-refuses-modelled! 'two-groups-false '[xs :- (List Int), b :- Bool] 'Bool
+                              '(fn [xs b] (if b
+                                            (if (<= 1 (writ.spec-demo.kernel-rec-lit/cnt-to xs 0)) true (throw (ex-info "fail" {})))
+                                            (has-zero? xs)))
+                              "false on the empty list when b"))
+  (testing "false accumulator twins MUST NOT prove"
+    (is (= :not-checked (:kernel (check-rl (list 'forall '[xs (List Int)]
+                                                 (list '<= 1 (list (rl 'cnt-to) 'xs 0))))))
+        "false on empty list: (cnt-to [] 0) = 0 < 1")
+    (is (= :not-checked (:kernel (check-rl (list 'forall '[xs (List Int)]
+                                                 (list '<= 0 (list (rl 'tot) 'xs 0))))))
+        "false on list with negative ints")
+    (assert-refuses-modelled! 'cnt-to-neg1-false '[xs :- (List Int)] 'Bool
+                              '(fn [xs] (if (<= 0 (writ.spec-demo.kernel-rec-lit/cnt-to xs -1)) true (throw (ex-info "fail" {}))))
+                              "false on empty list: -1 < 0")
+    (assert-refuses-modelled! 'cnt-to-eq-inc-false '[xs :- (List Int)] 'Bool
+                              '(fn [xs] (if (= (writ.spec-demo.kernel-rec-lit/cnt-to xs 0) (+ 1 (count xs))) true (throw (ex-info "fail" {}))))
+                              "off-by-one conservation law is false")
+    (assert-refuses-modelled! 'dec-to-ge0-false '[xs :- (List Int)] 'Bool
+                              '(fn [xs] (if (<= 0 (dec-to xs 0)) true (throw (ex-info "fail" {}))))
+                              "false on non-empty list: (dec-to [1] 0) = -1 < 0"))
+  (testing "assert-refuses-modelled! rethrows unrelated tactic/crash errors instead of swallowing them"
+    (doseq [ex [(ex-info "Tactic error: discrimination tree maxRecDepth exceeded"
+                         {:kind :tactic-error :limit :max-rec-depth :max-rec-depth 512})
+                (ex-info "Tactic error: unexpected failure" {:kind :tactic-error})
+                (ex-info "failed to synthesize instance" {:ps {} :message "failed to synthesize instance"})]]
+      (is (not (proof-refusal-exception? ex)) (ex-message ex))
+      (is (identical?
+           ex
+           (try
+             (with-redefs [b/define-modelled! (fn [& _] nil)
+                           b/prove-conforms! (fn [& _] (throw ex))]
+               (assert-refuses-modelled! 'synthetic-unrelated '[n :- Nat] 'Bool '(fn [n] true) "must rethrow"))
+             nil
+             (catch clojure.lang.ExceptionInfo caught caught)))
+          (ex-message ex)))))
