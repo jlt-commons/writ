@@ -5004,7 +5004,8 @@ of forms, and `writ.book/check-files` checks source files as one book.
 - `writ.prove`: the proof search; `writ.prove.term`, `writ.prove.rewrite`
   and `writ.prove.translate` hold the terms, the rewrite rules and the
   translation from Clojure; `writ.prove.scheme` the steps a proof is made
-  of, and `writ.prove.check` the checker that replays every proof;
+  of, `writ.prove.returns` which hypotheses hold where a law may throw,
+  and `writ.prove.check` the checker that replays every proof;
   `writ.prove.symbolic` runs code on symbolic values, and
   `writ.prove.smt` hands open goals to the solver
 - `writ.solve`: the certifying solver for linear integer arithmetic and

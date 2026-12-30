@@ -1245,6 +1245,13 @@
    :burned burned
    :fuel (atom (or fuel 20000))})
 
+(defn without-lemmas
+  "ctx with its facts and types alone: no hypotheses, no lemmas, and
+  nothing kept that was worked out with them."
+  [ctx]
+  (assoc ctx :ih [] :lemmas [] :lemma-index (delay (index-rules []))
+         :memo (atom {}) :int-memo (atom {}) :stuck (atom #{}) :held (atom #{}) :used-ih (atom 0)))
+
 ;; --- ground terms: the normaliser against the runtime ----------------------------
 
 (def ^:private unary '[seq first rest next second empty? count not vec])

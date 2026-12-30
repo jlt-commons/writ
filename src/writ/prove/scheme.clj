@@ -8,6 +8,7 @@
   (:require [clojure.string :as str]
             [writ.prove.term :as t :refer [head]]
             [writ.prove.rewrite :as rw]
+            [writ.prove.returns :as returns]
             [writ.prove.translate :as tr]))
 
 ;; --- goals -----------------------------------------------------------------------
@@ -397,17 +398,29 @@
   the induction hypotheses included."
   [opts g hyps m]
   (let [s #(t/subst % m)]
-    [(update opts :ih (fn [ih] (mapv (fn [i] (-> i (update :lhs s) (update :rhs s)
+    [(update opts :ih (fn [ih] (mapv (fn [i] (-> i (update :lhs s) (update :rhs s) (update :law s)
                                                 (update :hyp #(some-> % s))))
                                      ih)))
      (s g) (mapv s hyps)]))
+
+(defn split-equation
+  "The [x v] that the case where condition c holds puts in, v for x, or
+  nil when it is taken as a fact instead.  In a guarded case (see
+  induction-case) v holds no call: one from a branch the goal did not
+  take would then stand where the goal reads x, as if it had run."
+  [opts c]
+  (when (= :ieq (head c))
+    (when-let [[_ v :as xv] (solve-eq (second c))]
+      (when-not (and (:guarded opts) (some #(contains? #{:call :app :ap} (head %)) (t/subterms v)))
+        xv))))
 
 (defn instance [g-terms v value]
   (mapv #(t/subst % {v value}) g-terms))
 
 (defn ih-for
   "The law at a smaller value, as rewrites: an equality rewrites its left
-  side to its right, anything else rewrites to true."
+  side to its right, anything else rewrites to true.  :law is the law
+  there as it stands, for whether it returned."
   [opts {:keys [hyps goals]} v smaller]
   (let [free (:ih-free opts)
         ;; a variable the law is quantified over as well stays free in the
@@ -440,6 +453,7 @@
                          {:hyp hi :lhs b :rhs a}
                          {:hyp hi :lhs a :rhs b}))
                      {:hyp hi :lhs (n gi) :rhs [:lit true]})
+             true (assoc :law (if hi [:if hi gi [:lit true]] gi))
              (seq pvars) (assoc :vars pvars
                                 :types (into {} (map (fn [[x ty]] [(ren x) (plain ty)])) free)))))))
 
@@ -504,11 +518,29 @@
             (if vac [c vac] (assume-hyp c (rw/normalize c h))))
           [ctx0 false] hs))
 
+(defn reads-what-returned?
+  "Does a goal under opts read only some of its induction hypotheses,
+  those that returned if it did?"
+  [opts]
+  (boolean (and (:guarded opts) (seq (:ih opts)))))
+
+(defn- those-that-returned
+  "Of induction hypotheses ihs, those that return wherever goal g does:
+  the law may throw at the smaller value, where it says nothing.  Read
+  without the lemmas, whose right sides g may not have run, and with the
+  hypotheses' calls held folded, for g to hold them as they are."
+  [ctx ihs g]
+  (let [ctx (reduce rw/hold-calls! (rw/without-lemmas ctx) (mapcat (juxt :law :lhs) ihs))
+        calls (returns/ran (rw/normalize ctx g))]
+    (filterv (fn [{:keys [vars law]}] (and (empty? vars) (returns/returns? ctx calls law))) ihs)))
+
 (defn- under-ih
   "[ctx vacuous? n]: ctx, its hypotheses taken, with the induction
-  hypotheses ihs read under them, and the goal term g normalised there."
+  hypotheses ihs read under them, and the goal term g normalised there.
+  In a guarded case only the hypotheses that returned are read."
   [opts ctx vacuous ihs g]
-  (let [ctx (assoc ctx :ih (mapv (fn [i] (update i :lhs #(rw/normalize (rw/hold-calls! ctx %) %))) ihs))
+  (let [ihs (if (and (reads-what-returned? opts) (not vacuous)) (those-that-returned ctx ihs g) ihs)
+        ctx (assoc ctx :ih (mapv (fn [i] (update i :lhs #(rw/normalize (rw/hold-calls! ctx %) %))) ihs))
         ;; an unconditional hypothesis that is a linear comparison is a
         ;; fact too: the arithmetic reads facts, and a rewrite of the
         ;; comparison itself never meets 0 <= h + (f t) with 0 <= (f t)
@@ -569,6 +601,14 @@
         [ctx vacuous] (if vacuous [ctx vacuous] (take-all ctx hyps))]
     (under-ih opts ctx vacuous (:ih pctx) n)))
 
+(defn element-opts
+  "opts for the element-by-element goals of extensional at index i.  In a
+  guarded case they get no hypotheses: = may stop before it has counted
+  either side."
+  [opts i]
+  (cond-> (assoc-in opts [:types i] 'Nat)
+    (:guarded opts) (assoc :ih [])))
+
 (defn extensional
   "For a normal goal n that says two sequences are =, the goals that say
   it element by element at index variable i: {:count-goal :nth-hyp
@@ -609,13 +649,13 @@
   hypothesis says the law is true at the smaller value, where a proof
   otherwise says true or throwing, so every case is to return as well
   (:total): (< (nth v 0) (nth v 0)) throws at [], and taken as true of
-  the tail it is a false hypothesis.  Under :no-ih no case gets a
-  hypothesis, and one that throws is done."
+  the tail it is a false hypothesis.  Under :guarded a case that throws
+  is done, and a goal reads only the hypotheses that returned if it did
+  (under-ih)."
   [opts g v c]
   (let [opts* (-> opts (update :types merge (:types c)) (assoc :ih []))
-        opts* (if (:no-ih opts)
-                opts*
-                (assoc opts* :total true :ih (useful-ih (ih-for opts* g v (:smaller c)))))]
+        opts* (assoc opts* :ih (useful-ih (ih-for opts* g v (:smaller c))))
+        opts* (if (:guarded opts) opts* (assoc opts* :total true))]
     [opts* {:hyps (cond-> (instance (:hyps g) v (:value c)) (:hyp c) (conj (:hyp c)))
             :goals (instance (:goals g) v (:value c))}]))
 
@@ -624,9 +664,10 @@
 (defn generalization
   "The goal of generalising: equality hypothesis ih used right to left,
   then recursive call `call` replaced by fresh variable ys throughout.
-  nil when ih is not an equality, or the call does not occur."
+  nil when ih is not an equality, or the call does not occur, or in a
+  guarded case, whose hypotheses a goal must have run to use."
   [opts {:keys [hyps goals]} {:keys [lhs rhs hyp]} call ys]
-  (when (and (nil? hyp) (not= [:lit true] rhs))
+  (when (and (nil? hyp) (not= [:lit true] rhs) (not (:guarded opts)))
     (let [ctx (rw/context (dissoc opts :ih))
           n* #(rw/normalize ctx %)
           ;; an equality keeps its shape, each side normalised, so the
@@ -669,10 +710,10 @@
   holds it, put back as its left.  (evaluate a env) becomes (evaluate
   (simplify a) env), so both sides of the goal read (simplify a), and a
   split on its tag unfolds both alike.  Cross-fertilisation, as Boyer and
-  Moore's waterfall has it: equals for equals."
+  Moore's waterfall has it: equals for equals.  Not in a guarded case."
   [opts g]
   (reduce (fn [g {:keys [lhs rhs vars hyp]}]
             (if (and (empty? vars) (nil? hyp) lhs (not= [:lit true] rhs) (not (symbol? rhs)))
               (replace-term g rhs lhs)
               g))
-          g (:ih opts)))
+          g (when-not (:guarded opts) (:ih opts))))
