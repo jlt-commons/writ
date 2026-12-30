@@ -265,7 +265,7 @@
   {:path "src/writ/spec/interface.clj"
    :sha256 "5d55399d5f5710695341ecdc7f21265a9474238d9b70ff1c15675bdd4c4d362e"}
   {:path "src/writ/spec/kernel_cache.clj"
-   :sha256 "e55ee5e85d4c909d57a94895f9e270e09c8fd732a7a7fc05378cc7ea466e8ccc"}
+   :sha256 "0aa0edf21370cf049257009950c5cd0a8b36f7d51a298cab8af714a96168856b"}
   {:path "src/writ/spec/lasso.clj"
    :sha256 "9fb33d8a604fdfdbc8d7ee0b81a4b6bfc52134a6bb91bd9037777acf720bde86"}
   {:path "src/writ/spec/laws.clj"

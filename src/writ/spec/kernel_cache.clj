@@ -131,7 +131,8 @@
 (defn sources
   "{ns sha256} of namespaces nss and the ones they require, transitively: the sha256 of each
   one's source file, nil for one with none (clojure.core: the Jolt version is in the key);
-  writ's own files are left to writ-version."
+  writ's own files are left to writ-version. One that does not read is ::unreadable, which
+  sources-now never answers: what it requires is unknown, so its entry is not replayed."
   [nss]
   (loop [todo (vec (distinct nss)) out {}]
     (if-let [n (first todo)]
@@ -140,8 +141,10 @@
         (let [url (source-url n)]
           (if (or (nil? url) (writs? url))
             (recur (subvec todo 1) (assoc out n (when url :writ)))
-            (let [text (slurp url)]
-              (recur (into (subvec todo 1) (requires text)) (assoc out n (hash/sha256 text)))))))
+            (let [text (slurp url)
+                  reqs (requires text)]
+              (recur (into (subvec todo 1) reqs)
+                     (assoc out n (if reqs (hash/sha256 text) ::unreadable)))))))
       (into (sorted-map) out))))
 
 (defn sources-now
