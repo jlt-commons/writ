@@ -68,7 +68,8 @@
                                   {:kind :clj/refused :reason :unmodelled-form :form x})))
     (map-entry? x) (app (ctor "vment") (value-expr (key x)) (value-expr (val x)))
     (record? x) (elaborated x)
-    (map? x) (app (ctor "vmap") (entries (seq x)))
+    (m/sorted-coll? x) (elaborated x)   ; refused
+    (map? x) (app (ctor (name (m/map-ctor x))) (entries (seq x)))
     (set? x) (app (ctor "vset") (chain x))
     (vector? x) (app (ctor "vvec") (chain x))
     (list? x) (app (ctor "vlist") (chain x))

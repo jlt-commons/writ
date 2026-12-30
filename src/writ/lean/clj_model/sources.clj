@@ -139,12 +139,12 @@
 (defn- data-value?
   "Is evaluated value v constant data the translator accepts as a literal (including
    round-trippable keywords and symbols, valid Unicode scalar chars, and map entries,
-   excluding defrecords)?"
+   excluding defrecords and sorted maps and sets)?"
   [v]
   (cond (or (nil? v) (boolean? v) (string? v) (m/round-trippable-kw? v) (m/round-trippable-sym? v)
             (m/valid-char? v) (integer? v) (and (double? v) (Double/isFinite v))) true
         (map-entry? v) (and (data-value? (key v)) (data-value? (val v)))
-        (record? v) false
+        (or (record? v) (m/sorted-coll? v)) false
         (or (vector? v) (set? v)) (every? data-value? v)
         (map? v) (every? data-value? (mapcat identity v))
         :else false))
@@ -167,7 +167,7 @@
               f (when-not (source/unreadable? defns) (get defns (:name (meta v))))]
           (when (and (seq? f) (= 'def (first f)) (<= 3 (count f) 4))
             (let [init (last f)]
-              (cond (data-form? init) (when (= init @v) {:value @v})
+              (cond (data-form? init) (when (and (= init @v) (data-value? @v)) {:value @v})
                     ;; data computed by code, `(def nodes (set (range n)))`: its value, while
                     ;; the source computes that value still
                     (data-value? @v) (when (= @v (try (binding [*ns* (the-ns nsym)] (eval init))

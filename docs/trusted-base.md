@@ -2200,7 +2200,8 @@ kernel route, and spec outcomes (`:unproved-reason`). `bundle`, `family`,
 `spec/prove`, `spec/report`, `spec/surface`, and `spec/trials` moved hashes for
 this, and `writ.lean.clj-model.reasons` is gone. A law the kernel checked only
 under an assumption (its outcome's `:assumes`) has no `:kernel` evidence, meets
-neither `:require :kernel` nor a totality requirement, and does not make an
+neither `:require :kernel` nor a totality requirement (its reason is
+`:assumed`), and does not make an
 invariant's, model check's or temporal property's obligation proved
 (`writ.evidence/kernel-checked?`, `kernel-status`). A spec built on one that asks
 for `:kernel` itself runs the kernel on that one too, but under `:kernel false`,
@@ -2296,6 +2297,13 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
     before `record?`/`vector?`) and distinguishes lists (`CljM.V.vlist`) from
     non-list seqs (`CljM.V.vlseq true`), matching `clj_model/encode` and
     `literal/value-expr`.
+  - A map literal with a NaN key is refused: Jolt 0.8.37 compiles `{##NaN 1}` to a
+    map whose value there is nil.
+  - A sorted map or set has no model: it keeps its comparator's order and throws
+    on a key that does not compare, which `vmap` and `vset` do not say, so
+    `encode`, `literal`, `value-expr` and `find-constant` refuse one (a law about
+    `(first (assoc sorted :a 1))` was read in insertion order). A hash map of 2
+    to 8 entries, as `hash-map` makes, is a `vumap`, its order not claimed.
   - `writ.source` indexes `(refine Name ...)` forms (and keeps the later of two
     definitions of one name, as loading does), from which `sources.clj` and
     `boundary.clj` read the generated `Name?` predicate; `sources.clj`
@@ -2308,7 +2316,7 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   a static host member (`Math/sqrt`, `Math/abs`) explicitly declared via
   `assume` in the spec with scalar signature (`Double`/`Int`/`Nat`/`Bool`/`String`)
   is universally quantified as an uninterpreted total function parameter of that
-  type and recorded explicitly in `:assumes` as `"assumed total pure host
+  type and recorded explicitly in `:assumes` as `"total pure host
   signature(s): ..."`. For `Double`/`Float` parameters and returns, `boundary.clj`
   encodes values with `CljM.Num` (`nint Int | nflt Float`, covering both
   `CljM.V.vlong` and `CljM.V.vdouble` to match runtime `number?` conformance,
@@ -2324,6 +2332,11 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   and boxed arithmetic promotes to BigInts (`writ.lean.clj-model-values-test`
   tests BigInts in `Any`). Narrowing `Any` to longs would be unsound and would
   falsely prove `(forall [x Any] (=> (integer? x) (int? x)))`.
+- **`distinct` in throw mode (`translate.clj`):** it is lazy, so its throw on a
+  scalar comes when its seq is realised: `thr` only where the result is, else no
+  claim. `(throws? (let [x (distinct 5)] 1))` was kernel-checked, and is false.
+- **Kernel cache (`kernel_cache.clj`):** the key takes the signatures the spec
+  assumes, which a law's host calls are now read by.
 `fit.clj`, `clj_model.clj`, `boundary.clj`, `colls.clj`, `core_ops.clj`,
 `laws.clj`, `literal.clj`, `source.clj`, `sources.clj`, `translate.clj` and
 `type_rep.clj` are repinned for these changes, and `built.clj` is new.

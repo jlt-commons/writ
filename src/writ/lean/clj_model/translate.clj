@@ -133,6 +133,13 @@
         (str/starts-with? (str x) "-") (list 'Float.neg (- x))
         :else x))
 
+(defn- check-literal-keys!
+  "Refuse a map literal m with a NaN among its keys: Jolt compiles `{##NaN 1}` to a map whose
+   value there is nil."
+  [m]
+  (when (some #(and (double? %) (Double/isNaN %)) (keys m))
+    (refuse! :unmodelled-form m "a map literal with a NaN key")))
+
 (defn literal
   "A constant Clojure value → the surface term of its `CljM.V`."
   [x]
@@ -150,8 +157,10 @@
                   (refuse! :unmodelled-form x "character is not a Unicode scalar value"))
     (map-entry? x) (vctor 'vment (literal (key x)) (literal (val x)))
     (record? x) (refuse! :unmodelled-form x)
-    (map? x) (vctor 'vmap (reduce (fn [acc [k v]] (vctor 'ventry (literal k) (literal v) acc))
-                                  (vctor 'vnil) (reverse (seq x))))
+    (m/sorted-coll? x) (refuse! :unmodelled-form x "a sorted map or set")
+    (map? x) (do (check-literal-keys! x)
+                 (vctor (m/map-ctor x) (reduce (fn [acc [k v]] (vctor 'ventry (literal k) (literal v) acc))
+                                               (vctor 'vnil) (reverse (seq x)))))
     (set? x) (vctor 'vset (chain-of (map literal x)))
     (vector? x) (vctor 'vvec (chain-of (map literal x)))
     (list? x) (vctor 'vlist (chain-of (map literal x)))
@@ -213,6 +222,11 @@
    "CljM.reduce" ["CljM.R.reduce" false] "CljM.reduce3" ["CljM.R.reduce3" false]
    "CljM.some" ["CljM.R.some" false] "CljM.every" ["CljM.R.every" false]
    "CljM.groupBy" ["CljM.R.groupBy" false]})
+
+(def ^:private lazy-ops
+  "Model ops with a throw predicate whose fn is lazy: the call returns, and the throw comes
+   when its seq is realised, so it is softened (thr → nc) unless the result is (`in-tail`)."
+  #{"CljM.distinct"})
 
 (defn throw-mode?
   "Is the current translation in throw mode?"
@@ -379,8 +393,9 @@
                          (lam (fn [[x]] ((builder f) (cons x (map :a more)))) 1)))))))
 
 (defn- spec-op
-  "The term of a call of a first-order core function with spec `spec` on `atoms`."
-  [sym spec args atoms builder]
+  "The term of a call of a first-order core function with spec `spec` on `atoms`; `forced?`
+   as `op-call`."
+  [sym spec args atoms builder forced?]
   (let [n (count atoms)
         one #(some-of (first atoms))
         empty-vec #(some-of (vctor 'vvec (vctor 'vnil)))]
@@ -402,7 +417,8 @@
       (:into spec) (by-arity n {0 empty-vec 1 one 2 #(op-app "CljM.into" atoms)} nil)
       (or (:update spec) (:update-in spec)) (update-op sym spec args builder)
       :else (if-let [k (get (:fixed spec) n)]
-              (op-app k atoms)
+              (cond->> (op-app k atoms)
+                (and (throw-mode?) (lazy-ops k) (not forced?)) (list 'CljM.R.soft))
               (no-claim)))))   ;; another arity (some are transducers): no claim
 
 (defn- op-call
@@ -421,7 +437,7 @@
       (:call spec) ((:call spec) atoms)                    ;; a function outside clojure.core
       hof (hof-call spec hof args builder forced?)
       (:hof spec) (no-claim)                                ;; another arity (a transducer, or an arity error): no claim
-      :else (spec-op sym spec args atoms builder))))
+      :else (spec-op sym spec args atoms builder forced?))))
 
 (defn core-op-term
   "The model's term (of type `Option CljM.V`) of a call of clojure.core's `sym` on `args`, each
@@ -1197,6 +1213,7 @@
             :else (refuse! :unmodelled-form form)))))
 
 (defn- tr-map-literal [locals form]
+  (check-literal-keys! form)
   (let [es (seq form)]
     (cond
       (every? constant? (keys form))

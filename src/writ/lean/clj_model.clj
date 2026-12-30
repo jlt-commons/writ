@@ -861,9 +861,23 @@
     (throw (ex-info "clj-model: keyword is not uniquely determined by (str x)"
                     {:kind :clj/refused :reason :unmodelled-form :form x}))))
 
+(defn sorted-coll?
+  "Is x a sorted map or set? One keeps its keys in their comparator's order and throws on a
+   key that does not compare, neither of which `vmap` and `vset` say, so it has no model."
+  [x]
+  (and (coll? x) (sorted? x)))
+
+(defn map-ctor
+  "The constructor of map x: `vmap`, its entries in the order they went in, or `vumap` for a
+   hash map of at most 8 entries, as `(hash-map :z 1 :y 2)` makes, whose order is its hash's
+   and changes with the next key. A larger `vmap` claims no order."
+  [x]
+  (if (and (instance? clojure.lang.PersistentHashMap x) (<= 2 (count x) 8)) 'vumap 'vmap))
+
 (defn encode
   "The surface term of the `CljM.V` of a Clojure value. A seq is `vlseq true` (ordered), a list
-   `vlist`; a map or set chains its entries in its iteration order. A NaN is `0.0 / 0.0` and
+   `vlist`; a map or set chains its entries in its iteration order (`map-ctor`), a sorted one
+   is refused. A NaN is `0.0 / 0.0` and
    an infinity `1.0 / 0.0` (or its negation), which the kernel's Float evaluates to them."
   [x]
   (cond
@@ -883,7 +897,9 @@
     (map-entry? x) (vctor 'vment (encode (key x)) (encode (val x)))
     (record? x) (vctor 'vrec (record-tag x) (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc))
                                                     (vctor 'vnil) (reverse (seq x))))
-    (map? x) (vctor 'vmap (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc))
+    (sorted-coll? x) (throw (ex-info "clj-model: no model for a sorted map or set"
+                                        {:kind :clj/refused :reason :unmodelled-form :form x}))
+    (map? x) (vctor (map-ctor x) (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc))
                                   (vctor 'vnil) (reverse (seq x))))
     (set? x) (vctor 'vset (chain-of (map encode x)))
     (vector? x) (vctor 'vvec (chain-of (map encode x)))
