@@ -340,9 +340,9 @@
                                '(forall [x Coord, y Double] (number? (writ.spec-demo.hypot/norm x y)))
                                tenv law-opts)]
       (assert-checked! r-hypot "hypot:total")
-      (is (= "assumed total pure host signature: Math/sqrt [Double -> Double]" (:assumes r-hypot)))
+      (is (= "total pure host signature: Math/sqrt [Double -> Double]" (:assumes r-hypot)))
       (assert-checked! r-norm "norm:total")
-      (is (= "assumed total pure host signatures: Math/abs [Double -> Double], Math/sqrt [Double -> Double]"
+      (is (= "total pure host signatures: Math/abs [Double -> Double], Math/sqrt [Double -> Double]"
              (:assumes r-norm)))))
   (testing "assumed Double return covers integers too (Math/round returning long cannot prove not integer?)"
     (with-redefs [writ.spec.instrument/entry
@@ -364,7 +364,7 @@
                             '(forall [x Int] (= (Math/floorDiv x 0) (Math/floorDiv x 0)))
                             {} law-opts)]
         (assert-checked! r "assumed Math/floorDiv is quantified as total pure fn")
-        (is (= "assumed total pure host signature: Math/floorDiv [Int Int -> Int]" (:assumes r))))))
+        (is (= "total pure host signature: Math/floorDiv [Int Int -> Int]" (:assumes r))))))
   (testing "host resolution checks vars/aliases first and keys strictly by fully-qualified class name"
     (let [alias-ns-sym 'writ.lean.clj-model-217-alias-tmp
           alias-ns (create-ns alias-ns-sym)]

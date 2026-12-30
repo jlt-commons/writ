@@ -170,7 +170,7 @@
     (is (not (evidence/kernel-checked? r)))
     (is (= :not-checked (evidence/kernel-status r)))
     (is (= :unproved (:status out)))
-    (is (= :open-record (:unproved-reason out)))
+    (is (= :assumed (:unproved-reason out)))
     (is (not (evidence/kernel-required? out :kernel)))
     (let [msg (report/format-report {:ok false :spec 'demo.spec :target 'demo.core :laws [out]
                                      :proof {:require :kernel :proved 0 :general 0 :tested 1 :laws 1}})]
@@ -262,7 +262,7 @@
 (deftest one-shared-reason-vocabulary
   (testing "every reason has its phrase"
     (doseq [k [:unsupported-type :unsupported-form :script-failed :no-proof
-               :open-record :budget :timeout :out-of-scope :axioms :throws
+               :open-record :assumed :budget :timeout :out-of-scope :axioms :throws
                :vacuous :rejected :not-proved :not-attempted :commit-conflict :error]]
       (is (evidence/valid-reason? k) (str k))
       (is (string? (evidence/reason-text k)) (str k))))

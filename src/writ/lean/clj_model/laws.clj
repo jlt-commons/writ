@@ -784,7 +784,7 @@
                         used)
           fmt (fn [{:keys [sym sig]}] (str sym " [" (str/join " " (:params sig)) " -> " (:ret sig) "]"))]
       {:entries entries
-       :note (str "assumed total pure host signature" (when (> (count entries) 1) "s") ": " (str/join ", " (map fmt entries)))})))
+       :note (str "total pure host signature" (when (> (count entries) 1) "s") ": " (str/join ", " (map fmt entries)))})))
 
 (defn law-fn
   "The law `prop` (qualified, leading foralls) as [{:params [sym :- T …] :codecs [...] :fn (fn

@@ -69,7 +69,7 @@
 (defn key-data
   "What a check's kernel outcome depends on, but the sources: the data its key is the hash
   of."
-  [{:keys [spec-ns target writ-version results tenv kopts]}]
+  [{:keys [spec-ns target writ-version results tenv assumes kopts]}]
   {:format format-version
    :spec spec-ns
    :target target
@@ -78,6 +78,8 @@
    :jolt (System/getProperty "jolt.version")
    :results (mapv #(canonical (apply dissoc % volatile-keys)) results)
    :tenv (canonical tenv)
+   ;; the signatures the spec assumes: a law's host calls are read by them
+   :assumes (canonical assumes)
    :kopts (canonical kopts)
    :limits ((requiring-resolve 'writ.lean.config/limits) kopts)
    :defmodels (canonical (source/registered))})
@@ -274,7 +276,7 @@
   "writ.lean.clj-model.laws/check-laws of spec-ns's results under tenv and kopts, run by
   (run) when the cache in dir (nil: none) holds no entry for them that the kernel checks
   again; the outcome with :cache {:status :hit}, {:status :miss}, {:status :refused :why s}
-  or {:status :off}. in: {:spec-ns :target :writ-version}."
+  or {:status :off}. in: {:spec-ns :target :writ-version :assumes}."
   [dir {:keys [spec-ns target] :as in} results tenv kopts run]
   (if-not dir
     (assoc (run) :cache {:status :off})

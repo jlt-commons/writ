@@ -774,7 +774,7 @@
             {:keys [results evidence certificates cache]}
             (timed :kernel #((requiring-resolve 'writ.spec.kernel-cache/check-laws)
                              (when-not (= false (:cache opts)) (or (:cache-dir opts) ".writ-cache"))
-                             {:spec-ns spec-ns :target target :writ-version writ-version}
+                             {:spec-ns spec-ns :target target :writ-version writ-version :assumes (:assumes e)}
                              results tenv kopts
                              (fn [] ((requiring-resolve 'writ.lean.clj-model.laws/check-laws) spec-ns results tenv kopts))))]
         ;; what reads opts after this, the invariants' compositions and the shell's laws,
