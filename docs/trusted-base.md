@@ -87,6 +87,11 @@ The manifest covers these parts of an end-to-end code claim:
   which is how a step's outcomes and the routing code are both read, and
   decides whether a loop's states bound it (`loop-bound`), a termination
   argument the static check accepts in place of descent or a measure.
+  A closed form past 1024 nodes is read as `opaque`, and a path that holds
+  one, or that stops following a loop whose later rounds may call a step, is
+  `:unread`: the step call it may hide is no transition, so
+  `writ.spec.routing` leaves the path open, for a driver and for steps that
+  call each other alike. `loop-bound` only refuses more for either limit.
   `writ.spec.routing` turns those paths into the code's transitions and
   judges them against the graph. They are trusted because their verdicts
   are not tested afterwards: a route judged the graph's statically gets no
