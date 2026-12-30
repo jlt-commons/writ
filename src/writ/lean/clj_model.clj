@@ -810,23 +810,39 @@
   [r]
   (str (type r)))
 
+(defn- round-trippable-named? [x]
+  (let [ns (namespace x)
+        nm (name x)]
+    (and (or (nil? ns) (and (seq ns) (not (str/includes? ns "/"))))
+         (seq nm)
+         (or (not (str/includes? nm "/")) (= "/" nm)))))
+
 (defn round-trippable-sym?
   "Is `x` a symbol uniquely determined by `(str x)`? True iff its namespace (if any) is
    non-empty and contains no `/`, and its name is non-empty and either contains no `/` or is
    `/` itself (covering `'/` and `'clojure.core//`, while rejecting `(symbol nil \"foo/bar\")`
    which collides with `'foo/bar` under `(str x)`)."
   [x]
-  (and (symbol? x)
-       (let [ns (namespace x)
-             nm (name x)]
-         (and (or (nil? ns) (and (seq ns) (not (str/includes? ns "/"))))
-              (seq nm)
-              (or (not (str/includes? nm "/")) (= "/" nm))))))
+  (and (symbol? x) (round-trippable-named? x)))
+
+(defn round-trippable-kw?
+  "Is `x` a keyword uniquely determined by `(str x)`? True iff its namespace (if any) is
+   non-empty and contains no `/`, and its name is non-empty and either contains no `/` or is
+   `/` itself (rejecting `(keyword nil \"foo/bar\")` which collides with `:foo/bar` under
+   `(str x)`)."
+  [x]
+  (and (keyword? x) (round-trippable-named? x)))
 
 (defn- encode-sym [x]
   (if (round-trippable-sym? x)
     (vctor 'vsym (str x))
     (throw (ex-info "clj-model: symbol is not uniquely determined by (str x)"
+                    {:kind :clj/refused :reason :unmodelled-form :form x}))))
+
+(defn- encode-kw [x]
+  (if (round-trippable-kw? x)
+    (vctor 'vkw (subs (str x) 1))
+    (throw (ex-info "clj-model: keyword is not uniquely determined by (str x)"
                     {:kind :clj/refused :reason :unmodelled-form :form x}))))
 
 (defn encode
@@ -846,7 +862,7 @@
                                       :else x))
     (char? x) (vctor 'vchar (list 'Char.ofNat (long (int x))))
     (string? x) (vctor 'vstr x)
-    (keyword? x) (vctor 'vkw (subs (str x) 1))
+    (keyword? x) (encode-kw x)
     (symbol? x) (encode-sym x)
     (map-entry? x) (vctor 'vment (encode (key x)) (encode (val x)))
     (record? x) (vctor 'vrec (record-tag x) (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc))

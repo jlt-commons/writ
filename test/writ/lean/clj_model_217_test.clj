@@ -129,6 +129,12 @@
                'BuiltAny {:var 'x :base 'Any :pred true :build 'identity :spec-ns fx-ns}
                'BuiltFn {:var 'f :base '(-> Int Int) :pred true :build 'identity :spec-ns fx-ns}
                'BuiltMap {:var 'm :base '(Map Keyword Int) :pred true :build 'identity :spec-ns fx-ns}
+               'BuiltVec {:var 'x :base '(Vec Int) :pred true :build 'build-entry :spec-ns fx-ns}
+               'BuiltTuple {:var 'x :base '(Tuple Int Int) :pred true :build 'build-entry :spec-ns fx-ns}
+               'BuiltList {:var 'x :base '(List Int) :pred true :build 'identity :spec-ns fx-ns}
+               'BuiltNestedVec {:var 'r :base '{:xs (Vec Int)} :pred true :build 'identity :spec-ns fx-ns}
+               'BuiltKeyword {:var 'k :base 'Keyword :pred true :build 'identity :spec-ns fx-ns}
+               'BuiltSymbol {:var 's :base 'Symbol :pred true :build 'identity :spec-ns fx-ns}
                'RecT {:name 'R :var 'r :base '{:a Int} :pred '(writ.spec/record-of? r "R") :record true :build 'map->R}
                'BuiltOfRecT {:var 'r :base 'RecT :pred true :build 'identity :spec-ns fx-ns}}
               'Tag {:ctors {'a {:fields ['Int]}} :params []}
@@ -162,7 +168,7 @@
        (kl/check-law this-ns 'false-interop-builder
                      '(forall [r BuiltInterop] (map? r)) tenv law-opts)
        :unsupported-type "builder using host interop must be refused"))
-    (testing ":build refinements over Double, data, data-with-Double, Any, Fn, Map, or record-type are refused"
+    (testing ":build refinements outside the positive allowlist are refused"
       (doseq [[nm prop desc]
               [['float-rec-refused '(forall [r FloatRec] (map? r)) "Double base"]
                ['data-build-refused '(forall [d BuiltData] (= d d)) "data base (namespaced ctor keywords)"]
@@ -170,6 +176,12 @@
                ['any-build-refused '(forall [x BuiltAny] (= x x)) "Any base"]
                ['fn-build-refused '(forall [f BuiltFn] (= (f 1) (f 1))) "Fn base"]
                ['map-build-refused '(forall [m BuiltMap] (map? m)) "Map (vmap) base"]
+               ['vec-build-refused '(forall [x BuiltVec] (not (map-entry? x))) "Vec base"]
+               ['tuple-build-refused '(forall [x BuiltTuple] (not (map-entry? x))) "Tuple base"]
+               ['list-build-refused '(forall [x BuiltList] (= x x)) "List base"]
+               ['nested-vec-build-refused '(forall [r BuiltNestedVec] (map? r)) "nested Vec base"]
+               ['kw-build-refused '(forall [k BuiltKeyword] (= k k)) "Keyword base"]
+               ['sym-build-refused '(forall [s BuiltSymbol] (= s s)) "Symbol base"]
                ['rec-type-build-refused '(forall [r BuiltOfRecT] (map? r)) "record-type base"]]]
         (assert-refused!
          (kl/check-law this-ns nm prop tenv law-opts)
@@ -242,9 +254,11 @@
              ['indexed-valid '(forall [k Keyword, v Int] (writ.spec/indexed? :id [] {k {:id k :v v}}))]
              ['refine-pred-allowed '(forall [b Bool] (= b (writ.spec-demo.lending-spec/Allowed? b)))]
              ['const-prov-lit '(= 42 writ.spec-demo.kernel-217-fixtures/const-num)]
-             ['const-prov-computed '(= 42 writ.spec-demo.kernel-217-fixtures/const-computed)]]]
+             ['const-prov-computed '(= 42 writ.spec-demo.kernel-217-fixtures/const-computed)]
+             ['const-map-entry-pred '(map-entry? writ.spec-demo.kernel-217-fixtures/map-entry-const)]
+             ['const-map-entry-key '(= 1 (key writ.spec-demo.kernel-217-fixtures/map-entry-const))]]]
       (assert-checked! (kl/check-law this-ns nm prop {} law-opts) (str nm))))
-  (testing "false twins over new ops, merge-with, indexed?, and Name? are refused with :script-failed"
+  (testing "false twins over new ops, merge-with, indexed?, Name?, and MapEntry constants are refused with :script-failed"
     (doseq [[nm prop]
             [['nat-implies-pos-false '(forall [x Int] (=> (nat-int? x) (pos-int? x)))]
              ['abs-pos-false '(forall [x Int] (< 0 (abs x)))]
@@ -252,7 +266,8 @@
              ['peek-wrong '(forall [x Int, y Int] (= x (peek [x y])))]
              ['merge-with-wrong '(forall [x Int, y Int] (= x (get (merge-with + {:a x} {:a y}) :a)))]
              ['indexed-mismatch '(forall [k Keyword, v Int] (writ.spec/indexed? :id [] {:other {:id k :v v}}))]
-             ['refine-pred-allowed-false '(forall [b Bool] (writ.spec-demo.lending-spec/Allowed? b))]]]
+             ['refine-pred-allowed-false '(forall [b Bool] (writ.spec-demo.lending-spec/Allowed? b))]
+             ['const-map-entry-false '(not (map-entry? writ.spec-demo.kernel-217-fixtures/map-entry-const))]]]
       (assert-refused! (kl/check-law this-ns nm prop {} law-opts) :script-failed (str nm))))
   (testing "constant provenance refuses a def whose runtime value diverges from its source"
     (with-redefs [fx/const-num 99]
@@ -268,7 +283,8 @@
             [['false-symbol '(= writ.spec-demo.kernel-217-fixtures/bad-sym-a writ.spec-demo.kernel-217-fixtures/bad-sym-b) "direct def symbol collision"]
              ['false-nested-symbol '(= writ.spec-demo.kernel-217-fixtures/bad-sym-vec-a writ.spec-demo.kernel-217-fixtures/bad-sym-vec-b) "nested vector symbol collision"]
              ['false-computed-key-symbol '(= {writ.spec-demo.kernel-217-fixtures/bad-sym-a 1} {writ.spec-demo.kernel-217-fixtures/bad-sym-b 1}) "computed map key symbol collision"]
-             ['false-quoted-symbol (list '= (list 'quote fx/bad-sym-a) (list 'quote fx/bad-sym-b)) "quoted symbol collision"]]]
+             ['false-quoted-symbol (list '= (list 'quote fx/bad-sym-a) (list 'quote fx/bad-sym-b)) "quoted symbol collision"]
+             ['false-keyword '(= writ.spec-demo.kernel-217-fixtures/bad-kw-a writ.spec-demo.kernel-217-fixtures/bad-kw-b) "direct def keyword collision"]]]
       (assert-refused!
        (kl/check-law this-ns nm prop {} law-opts)
        :unsupported-form desc)))
@@ -318,9 +334,8 @@
       (let [r (kl/check-law this-ns 'assumed-floordiv-zero
                             '(forall [x Int] (= (Math/floorDiv x 0) (Math/floorDiv x 0)))
                             {} law-opts)]
-        (if (= :checked (:kernel r))
-          (is (= "assumed total pure host signature: Math/floorDiv [Int Int -> Int]" (:assumes r)))
-          (is (= :not-checked (:kernel r)))))))
+        (assert-checked! r "assumed Math/floorDiv is quantified as total pure fn")
+        (is (= "assumed total pure host signature: Math/floorDiv [Int Int -> Int]" (:assumes r))))))
   (testing "host resolution checks vars/aliases first and keys strictly by fully-qualified class name"
     (let [alias-ns-sym 'writ.lean.clj-model-217-alias-tmp
           alias-ns (create-ns alias-ns-sym)]

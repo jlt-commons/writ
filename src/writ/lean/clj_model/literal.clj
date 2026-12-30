@@ -58,7 +58,10 @@
     (boolean? x) (app (ctor "vbool") (const-of (if x "Bool.true" "Bool.false")))
     (integer? x) (app (ctor "vlong") (int-expr x))
     (string? x) (app (ctor "vstr") (e/lit-str x))
-    (keyword? x) (app (ctor "vkw") (e/lit-str (subs (str x) 1)))
+    (keyword? x) (if (m/round-trippable-kw? x)
+                   (app (ctor "vkw") (e/lit-str (subs (str x) 1)))
+                   (throw (ex-info "clj-model: keyword is not uniquely determined by (str x)"
+                                   {:kind :clj/refused :reason :unmodelled-form :form x})))
     (symbol? x) (if (m/round-trippable-sym? x)
                   (app (ctor "vsym") (e/lit-str (str x)))
                   (throw (ex-info "clj-model: symbol is not uniquely determined by (str x)"

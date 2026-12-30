@@ -14,12 +14,17 @@
 
 (defn build-safe-map [m] (assoc m :a (+ 1 (:a m))))
 
+(defn build-entry [_] (first {1 2}))
+
 (defn bad-vec-builder [_] "wrong")
 
 (defn bad-vec-pred [_] true)
 
 (defn alias-abs [x] (+ x 1))
 
+(def map-entry-const (first {1 2}))
+(def bad-kw-a (keyword nil "foo/bar"))
+(def bad-kw-b (keyword "foo" "bar"))
 (def bad-sym-a (symbol nil "foo/bar"))
 (def bad-sym-b (symbol "foo" "bar"))
 (def bad-sym-vec-a [bad-sym-a])

@@ -276,9 +276,12 @@
 
 (defn- refinement-drawn!
   "Refuse refinement r when writ may draw values of it outside its base's representations:
-   a `:build` refinement over Float/Double, data, Any, Fn, defrecord, or Map/Index, or over a
-   record/map whose builder does not translate cleanly with zero `vrec`/interop; or one whose
-   predicate pins an optional field of a record (assoc puts it out of key order)."
+   a `:build` refinement whose base falls outside `src/build-unsafe-reason`'s positive
+   allowlist (`Nat`/`Int`/`Bool`/`String`, round-trippable literal types, non-record
+   refinements over allowed bases, record maps of allowed field types, and `Opt`/`Or` of
+   allowed types), or over a record/map whose builder does not translate cleanly with zero
+   `vrec`/interop; or one whose predicate pins an optional field of a record (assoc puts it
+   out of key order)."
   [r tenv]
   (let [base (plain (:base r))]
     (when (:build r)

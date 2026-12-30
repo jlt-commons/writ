@@ -2156,15 +2156,17 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   `Base` can never reach trials. `refinement-drawn!` accepts non-`record-built?`
   `:build` refinements (quantifying soundly over *all* values of `Base`
   satisfying `pred`, never restricting to a non-surjective builder's image) only
-  when `Base` does not mention `Double`/`Float` (including through `data`
-  constructor fields), any `data` type (since `prop/conforms-data?` accepts
-  namespaced constructor keywords), `Any`, `Fn`/`->`, a `record-type`
-  (`defrecord`), or an ordered map codec (`Map`/`Index`); and when `Base`
-  contains a map/record, `sources/safe-record-builder?` also verifies that the
-  builder resolves in `spec-ns` and translates cleanly with its transitive
-  callees and inlined `def` constants with zero `CljM.V.vrec` / `CljM.mapToRec`
-  / host interop / unmodelled forms, refusing conservatively as
-  `:unsupported-type` otherwise.
+  when `Base` passes `sources/build-unsafe-reason`'s positive allowlist
+  (`Nat`/`Int`/`Bool`/`String`, round-trippable literal types, non-record
+  refinements over allowed bases, record maps whose values are allowed, and
+  `Opt`/`Or` of allowed types—excluding `Vec`/`Tuple`/`&`/`List`,
+  `Keyword`/`Symbol`, `Set`, `Map`/`Index`, `Double`/`Float`, `data`, `Any`,
+  `Fn`/`->`, `defrecord`, and any unknown type); and when `Base` contains a
+  map/record, `sources/safe-record-builder?` also verifies that the builder
+  resolves in `spec-ns` and translates cleanly with its transitive callees and
+  inlined `def` constants with zero `CljM.V.vrec` / `CljM.mapToRec` / host
+  interop / unmodelled forms, refusing conservatively as `:unsupported-type`
+  otherwise.
 - **Additional core ops, literals, and source extraction (`clj_model.clj`,
   `colls.clj`, `core_ops.clj`, `literal.clj`, `translate.clj`, `sources.clj`):**
   - `nat-int?`, `pos-int?`, `neg-int?` (`CljM.natIntQ`/`posIntQ`/`negIntQ`) check
@@ -2182,15 +2184,21 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   - `clojure.string/trim` (`CljM.trim`) trims ASCII whitespace (`9..13, 28..32`)
     when `CljM.asciiL` holds and makes no claim (`noneV`) on non-ASCII strings,
     because Jolt trims Unicode whitespace such as `\u2000`.
-  - `m/round-trippable-sym?` is enforced everywhere a symbol enters `CljM.V.vsym`
-    (`clj_model.clj`, `literal.clj`, `translate.clj`, `sources.clj`), ensuring
-    `(str sym)` is injective (accepting `'/` and `'clojure.core//` while refusing
-    colliding symbols such as `(symbol nil "foo/bar")` with `:unsupported-form`).
+  - `m/round-trippable-sym?` and `m/round-trippable-kw?` are enforced everywhere
+    a symbol or keyword enters `CljM.V.vsym` / `CljM.V.vkw` (`clj_model.clj`,
+    `literal.clj`, `translate.clj`, `sources.clj`), ensuring `(str x)` is
+    injective (accepting `'/` and `'clojure.core//` while refusing colliding
+    names such as `(symbol nil "foo/bar")` or `(keyword nil "foo/bar")` with
+    `:unsupported-form`).
+  - `translate/literal` encodes `MapEntry` constants as `CljM.V.vment` (checked
+    before `record?`/`vector?`) and distinguishes lists (`CljM.V.vlist`) from
+    non-list seqs (`CljM.V.vlseq true`), matching `clj_model/encode` and
+    `literal/value-expr`.
   - `sources.clj` extracts `(refine Name ...)`'s generated `Name?` predicate,
     recognizes `writ.spec/indexed?`, skips reading `clojure.core` and
     `clojure.string` sources (while still reading `clojure.set` and other
-    namespaces), and allows round-trippable symbols and chars (excluding
-    `defrecord`s) in `data-value?`.
+    namespaces), and allows round-trippable keywords/symbols, chars, and
+    `MapEntry` values (excluding `defrecord`s) in `data-value?`.
 - **Assumed pure host members (`laws.clj`, `boundary.clj`, `translate.clj`):**
   a static host member (`Math/sqrt`, `Math/abs`) explicitly declared via
   `assume` in the spec with scalar signature (`Double`/`Int`/`Nat`/`Bool`/`String`)

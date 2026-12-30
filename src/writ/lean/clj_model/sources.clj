@@ -5,6 +5,7 @@
    refusal carries that namespace's ::reason, as before."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [writ.kind :as kind]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.translate :as tr]
             [writ.multi :as multi]
@@ -145,7 +146,7 @@
 (defn- data-form?
   "Is form f data that evaluates to itself: a literal, or a vector, map or set of them?"
   [f]
-  (cond (or (nil? f) (boolean? f) (string? f) (keyword? f) (integer? f)
+  (cond (or (nil? f) (boolean? f) (string? f) (m/round-trippable-kw? f) (integer? f)
             (and (double? f) (Double/isFinite f))) true
         (or (vector? f) (set? f)) (every? data-form? f)
         (map? f) (every? data-form? (mapcat identity f))
@@ -153,10 +154,11 @@
 
 (defn- data-value?
   "Is evaluated value v constant data the translator accepts as a literal (including
-   round-trippable symbols and chars, excluding defrecords)?"
+   round-trippable keywords and symbols, chars, and map entries, excluding defrecords)?"
   [v]
-  (cond (or (nil? v) (boolean? v) (string? v) (keyword? v) (m/round-trippable-sym? v)
+  (cond (or (nil? v) (boolean? v) (string? v) (m/round-trippable-kw? v) (m/round-trippable-sym? v)
             (char? v) (integer? v) (and (double? v) (Double/isFinite v))) true
+        (map-entry? v) (and (data-value? (key v)) (data-value? (val v)))
         (record? v) false
         (or (vector? v) (set? v)) (every? data-value? v)
         (map? v) (every? data-value? (mapcat identity v))
@@ -272,28 +274,45 @@
       (map? t) (boolean (some #(contains-float-type? % tenv seen) (vals t)))
       :else false)))
 
+(def ^:private build-safe-scalars
+  '#{Nat Int Bool String})
+
+(defn- describe-unsafe-build-type [t head tenv]
+  (cond
+    ('#{Double Float Double! Float!} t) "Double/Float (its values may be integers)"
+    ('#{Keyword Symbol} t) (str t " (may include non-round-trippable names)")
+    ('#{Any Any!} t) "Any"
+    (or (= 'Fn t) (= '-> head)) "a function type"
+    (data-in t tenv) "a data type (namespaced constructor keywords)"
+    ('#{Vec Tuple & List} head) (str "a sequence/vector type (" head ", which may include map entries or seqs)")
+    (= 'Set head) "a Set type"
+    ('#{Map Index} head) (str "an ordered map codec (" head ")")
+    :else (str "an unsupported :build base type (" (pr-str t) ")")))
+
 (defn build-unsafe-reason
   "Why type `t` is not safe as the base of a non-record `:build` refinement, or nil.
-   Refuses Double/Float, data types (conforms-data? accepts namespaced constructor keywords),
-   Any, Fn/->, record-types (defrecord), and ordered map codecs (Map/Index)."
+   Enforces a positive allowlist: `Nat`/`Int`/`Bool`/`String`, round-trippable literal types,
+   non-record refinements over allowed bases, record maps whose values are allowed (builders
+   still checked by `safe-record-builder?`), and `Opt`/`Or` of allowed types."
   [t tenv & [seen]]
   (let [t (if (symbol? t) (plain-type t) t)
         seen (or seen #{})
         head (when (seq? t) (plain-type (first t)))]
     (cond
-      ('#{Double Float Double! Float!} t) "Double/Float (its values may be integers)"
-      ('#{Any Any!} t) "Any"
-      (or (= 'Fn t) (= '-> head)) "a function type"
-      ('#{Map Index} head) (str "an ordered map codec (" head ")")
-      (data-in t tenv) "a data type (namespaced constructor keywords)"
-      (and (symbol? t) (refinement-in t tenv) (not (seen t)))
-      (let [r (refinement-in t tenv)]
-        (if (or (:record r) (record-built? r))
-          "a defrecord type"
-          (build-unsafe-reason (:base r) tenv (conj seen t))))
-      (seq? t) (some #(build-unsafe-reason % tenv seen) (rest t))
+      (build-safe-scalars t) nil
+      (kind/literal-type? t)
+      (when (and (keyword? t) (not (m/round-trippable-kw? t)))
+        "a non-round-trippable keyword literal")
+      (and (symbol? t) (refinement-in t tenv))
+      (if (seen t)
+        "a cyclic refinement"
+        (let [r (refinement-in t tenv)]
+          (if (or (:record r) (record-built? r))
+            "a defrecord type"
+            (build-unsafe-reason (:base r) tenv (conj seen t)))))
       (map? t) (some #(build-unsafe-reason % tenv seen) (vals t))
-      :else nil)))
+      (and (seq? t) ('#{Opt Or} head)) (some #(build-unsafe-reason % tenv seen) (rest t))
+      :else (describe-unsafe-build-type t head tenv))))
 
 (defn contains-record-type?
   "Does type `t` (through refinements) contain a map/record type?"
