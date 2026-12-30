@@ -51,7 +51,7 @@
 (def helper-defs
   "Model helpers the lemmas' right sides leave folded: plain definitions, not matches, that simp
    unfolds."
-  ["CljM.inLong" "CljM.inInt" "CljM.lres" "CljM.lookD" "CljM.found"])
+  ["CljM.inLong" "CljM.inInt" "CljM.lres" "CljM.lookD" "CljM.found" "CljM.cmpI" "CljM.cmpB"])
 
 ;; ── Constructor lemmas by kernel evaluation ─────────────────────────────────────────────
 
@@ -205,9 +205,10 @@
 
 (def refinable-types
   "The inductives whose constructors a lemma pattern enumerates: the model's universe and the
-   DSL `Value` (Ansatz's boundary type; writ has none), and throw mode's result `CljM.R`
-   (writ.lean.clj-model.throws); and a law's data types, `CljM.W…` (`refinable`)."
-  #{"CljM.V" "Value" "CljM.R"})
+   DSL `Value` (Ansatz's boundary type; writ has none), throw mode's result `CljM.R`
+   (writ.lean.clj-model.throws), the numeric sum `CljM.Num` for assumed host functions, and a
+   law's data types, `CljM.W…` (`refinable`)."
+  #{"CljM.V" "Value" "CljM.R" "CljM.Num"})
 
 (defn- refinable [env ty]
   (when (e/const? ty)
@@ -394,8 +395,10 @@
       (select-keys (env/get-extension @state/lean-env :clj-model-lemmas {}) ops))))
 
 (def ^:private non-ops
-  "Model constants that are no ops: the universe and throw mode's result type and constructors."
-  #{"CljM.V" "CljM.R" "CljM.R.ret" "CljM.R.thr" "CljM.R.nc"})
+  "Model constants that are no ops: the universe, throw mode's result type, and the numeric sum
+   type and their constructors."
+  #{"CljM.V" "CljM.R" "CljM.R.ret" "CljM.R.thr" "CljM.R.nc"
+    "CljM.Num" "CljM.Num.nint" "CljM.Num.nflt"})
 
 (defn model-ops
   "The model constants (`CljM.*`) a declaration's type, or a definition's value, mentions."
@@ -556,7 +559,11 @@
    (fn []
      (locking #'ensure-op-lemmas!
        (install-library!)
-       (add-lemmas! (map #(dec-enc-lemma @state/lean-env %) (filter :dec (distinct (conj (vec codecs) ret-codec))))))))
+       (add-lemmas! (map #(dec-enc-lemma @state/lean-env %) (filter :dec (distinct (conj (vec codecs) ret-codec)))))
+       (let [num-lemmas (filter #(env/lookup @state/lean-env (nm %))
+                                ["CljM.decNum_encNum" "CljM.numberQ_encNum"])]
+         (when (seq num-lemmas)
+           (swap! state/lean-env attrs/add-to-simp-set simp-set num-lemmas))))))
   (ensure-lemmas! model-name (conj (mapv :enc codecs) (:dec ret-codec))))
 
 (def lift-tactics

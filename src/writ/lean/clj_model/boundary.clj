@@ -149,14 +149,28 @@
      (defn* 'CljM.decProd (into AB '[da :- (=> CljM.V (Option α)), db :- (=> CljM.V (Option β)), v :- CljM.V]) '(Option (Prod α β))
        (m/vm 'v '(Option (Prod α β)) (none-t '(Prod α β)) (seq-arms '(Prod α β) (fn [it] (list 'let ['c it] pair)))))
      '(writ.lean.core/defn CljM.encFloat [f :- Float] CljM.V (CljM.V.vdouble f))
-     (m/defm 'CljM.decFloat '[[v CljM.V]] '(Option Float) (m/vm 'v '(Option Float) (none-t 'Float) {'vdouble [['f] '(Option.some f)]}))]))
+     (m/defm 'CljM.decFloat '[[v CljM.V]] '(Option Float) (m/vm 'v '(Option Float) (none-t 'Float) {'vdouble [['f] '(Option.some f)]}))
+     ;; Double/Float conformance at runtime is `number?`, covering both integers and doubles
+     '(writ.lean.core/inductive CljM.Num [] (nint [i Int]) (nflt [f Float]))
+     '(writ.lean.core/defn CljM.encNum [n :- CljM.Num] CljM.V
+        (match-as n CljM.Num CljM.V (nint [i] (CljM.V.vlong i)) (nflt [f] (CljM.V.vdouble f))))
+     (m/defm 'CljM.decNum '[[v CljM.V]] '(Option CljM.Num)
+       (m/vm 'v '(Option CljM.Num) (none-t 'CljM.Num)
+             {'vlong [['i] '(Option.some (CljM.Num.nint i))]
+              'vdouble [['f] '(Option.some (CljM.Num.nflt f))]}))
+     '(writ.lean.core/theorem CljM.decNum_encNum [n :- CljM.Num]
+        (= (Option CljM.Num) (CljM.decNum (CljM.encNum n)) (Option.some n))
+        (cases n) (all_goals (rfl)))
+     '(writ.lean.core/theorem CljM.numberQ_encNum [n :- CljM.Num]
+        (= (Option CljM.V) (CljM.numberQ (CljM.encNum n)) (Option.some (CljM.V.vbool true)))
+        (cases n) (all_goals (rfl)))]))
 
 (defn- install-poly! []
   (install-codecs!)
   (config/off-the-clock
    (fn []
      (locking #'install-codecs!
-       (when-not (installed-const? "CljM.decFloat")
+       (when-not (installed-const? "CljM.numberQ_encNum")
          (m/eval-forms! poly-forms))))))
 
 (defn- mangle [ty]
@@ -554,6 +568,7 @@
 (defn- install-fn-codec!
   "Define the function codec `c` (`fn-codec`) if it is not yet."
   [{:keys [enc forms]}]
+  (install-poly!)
   (define-codec! enc forms))
 
 ;; ── Where the source comes from ─────────────────────────────────────────────────────────
@@ -561,7 +576,7 @@
 (defn model-source
   "The fn form to translate and the namespace to read it in: an inline fn literal; for a symbol
    naming a var, its registered `defmodel` source, else its definition from `writ.source`
-   (plain defn, closed multimethod, or defrecord constructor). A var defined at the REPL has
+   (plain defn, closed multimethod, defrecord constructor, or refinement predicate). A var defined at the REPL has
    no source: refused. Throws if the var's source file does not read in full."
   [impl-form ns-sym]
   (if-not (symbol? impl-form)
@@ -575,10 +590,7 @@
               (throw (ex-info (::source/unreadable found)
                               {:writ.lean.clj-model.laws/reason :error
                                ::source/unreadable (::source/unreadable found)})))
-            (let [form (cond
-                         (:form found) (:form found)
-                         (:record found) (sources/record-defn (:ns found) (:name (meta v)) (:record found))
-                         :else nil)]
+            (let [form (sources/found-defn found (:name (meta v)))]
               (when-not form
                 (tr/refuse! :no-source impl-form))
               {:form (tr/defn->fn form) :ns (:ns found) :from :source :file (:file found)}))))))
@@ -600,7 +612,7 @@
    :codecs, the parameters' codecs in place of each type's own `codec` (a keyword, a list
    carried as a PersistentList); :mode :throw, the source translated in throw mode
    (writ.lean.clj-model.throws), `f.clj` then `CljM.R.toOpt` of its result."
-  [fn-name params ret-type impl-form ns-sym & [{given :codecs mode :mode}]]
+  [fn-name params ret-type impl-form ns-sym & [{given :codecs mode :mode assumed-hosts :assumed-hosts}]]
   (install-codecs!)
   (when (= :throw mode) ((requiring-resolve 'writ.lean.clj-model.throws/install!)))
   (let [pairs (ingest/parse-params params)
@@ -615,7 +627,8 @@
         model-form (tr/model-defn model-name (:form source) (:ns source) fn-name
                                   (cond-> {:arity (count pairs)}
                                     mode (assoc :mode mode)
-                                    (seq fn-params) (assoc :fn-params fn-params)))
+                                    (seq fn-params) (assoc :fn-params fn-params)
+                                    (seq assumed-hosts) (assoc :assumed-hosts assumed-hosts)))
         arity (select-keys (meta model-form) [:clj-model/fixed :clj-model/rest?])
         _ (when-not (tr/accepts? arity (count pairs))
             (throw (ex-info "clj-model: the fn literal's arity differs from the declared parameters"

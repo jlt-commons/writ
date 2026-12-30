@@ -127,29 +127,39 @@
 
 (defn- chain-of [xs] (reduce (fn [acc x] (vctor 'vcons x acc)) (vctor 'vnil) (reverse xs)))
 
+(defn- double-term [x]
+  (cond (Double/isNaN x) '(Float.div 0.0 0.0)
+        (Double/isInfinite x) (if (pos? x) '(Float.div 1.0 0.0) '(Float.neg (Float.div 1.0 0.0)))
+        (str/starts-with? (str x) "-") (list 'Float.neg (- x))
+        :else x))
+
 (defn literal
   "A constant Clojure value → the surface term of its `CljM.V`."
   [x]
   (cond
     (nil? x) (vctor 'vnil)
     (boolean? x) (vctor 'vbool x)
-    (instance? Long x) (vctor 'vlong x)
-    (and (instance? Double x) (Double/isFinite x)) (vctor 'vdouble x)
+    (integer? x) (vctor 'vlong x)
+    (double? x) (vctor 'vdouble (double-term x))
     (string? x) (vctor 'vstr x)
-    (keyword? x) (vctor 'vkw (subs (str x) 1))
-    (symbol? x) (vctor 'vsym (str x))
-    (char? x) (vctor 'vchar (list 'Char.ofNat (long (int x))))
+    (keyword? x) (if (m/round-trippable-kw? x) (vctor 'vkw (subs (str x) 1))
+                     (refuse! :unmodelled-form x "keyword is not uniquely determined by (str x)"))
+    (symbol? x) (if (m/round-trippable-sym? x) (vctor 'vsym (str x))
+                    (refuse! :unmodelled-form x "symbol is not uniquely determined by (str x)"))
+    (char? x) (if (m/valid-char? x) (vctor 'vchar (list 'Char.ofNat (long (int x))))
+                  (refuse! :unmodelled-form x "character is not a Unicode scalar value"))
+    (map-entry? x) (vctor 'vment (literal (key x)) (literal (val x)))
     (record? x) (refuse! :unmodelled-form x)
     (map? x) (vctor 'vmap (reduce (fn [acc [k v]] (vctor 'ventry (literal k) (literal v) acc))
                                   (vctor 'vnil) (reverse (seq x))))
     (set? x) (vctor 'vset (chain-of (map literal x)))
     (vector? x) (vctor 'vvec (chain-of (map literal x)))
-    (seq? x) (vctor 'vlist (chain-of (map literal x)))
+    (list? x) (vctor 'vlist (chain-of (map literal x)))
+    (seq? x) (vctor 'vlseq true (chain-of (map literal x)))
     :else (refuse! :unmodelled-form x)))
 
 (defn- constant? [x]
-  (or (nil? x) (boolean? x) (instance? Long x) (string? x) (keyword? x)
-      (and (instance? Double x) (Double/isFinite x))))
+  (or (nil? x) (boolean? x) (integer? x) (string? x) (keyword? x) (double? x)))
 
 ;; ── Translation ─────────────────────────────────────────────────────────────────────────
 ;; `tr` returns a surface term of type `Option CljM.V`; `with-atom` gives the continuation a
@@ -182,7 +192,7 @@
   "Model op → the predicate true where Jolt throws (writ.lean.clj-model.throws/predicates)."
   {"CljM.add" "CljM.thrNum2" "CljM.sub" "CljM.thrNum2" "CljM.mul" "CljM.thrNum2"
    "CljM.lt" "CljM.thrNum2" "CljM.le" "CljM.thrNum2" "CljM.gt" "CljM.thrNum2" "CljM.ge" "CljM.thrNum2"
-   "CljM.inc" "CljM.thrNum1" "CljM.dec" "CljM.thrNum1" "CljM.neg" "CljM.thrNum1"
+   "CljM.inc" "CljM.thrNum1" "CljM.dec" "CljM.thrNum1" "CljM.neg" "CljM.thrNum1" "CljM.abs" "CljM.thrNum1"
    "CljM.zeroQ" "CljM.thrNum1" "CljM.posQ" "CljM.thrNum1" "CljM.negQ" "CljM.thrNum1"
    "CljM.count" "CljM.thrCount" "CljM.nth" "CljM.thrNth"
    ;; seq and the ops that seq their argument throw on a scalar, as count does
@@ -609,17 +619,60 @@
     (:macro (meta v)) (refuse! :unmodelled-form form)
     :else {:call ((or (:call-var *ctx*) (requiring-resolve 'writ.lean.clj-model.callees/call-var)) v form)}))
 
+(defn resolve-host-member
+  "Resolve symbol `sym` in namespace `nsp` to `[fq-class-name member-name]`, or nil.
+   Normal Clojure var and namespace-alias resolution runs BEFORE host resolution."
+  [nsp sym]
+  (when (and (symbol? sym) (namespace sym) (not (special-symbol? sym)))
+    (let [ns-sym (symbol (namespace sym))
+          v (try (ns-resolve nsp sym) (catch Exception _ nil))]
+      (when (and (not (var? v)) (not (contains? (ns-aliases nsp) ns-sym)))
+        (let [cls (try (ns-resolve nsp ns-sym) (catch Exception _ nil))]
+          (when (class? cls) [(.getName ^Class cls) (name sym)]))))))
+
+(defn referenced-host-keys
+  "Sorted assumed host keys (`[fq-class-name member-name]`) in `host-key-set` referenced by
+   `form` in `ns-sym` or any callee reachable via `find-src` (vars resolved before hosts)."
+  [ns-sym form host-key-set find-src]
+  (when (seq host-key-set)
+    (let [found (volatile! #{}) seen (volatile! #{})]
+      (letfn [(walk-form [cur-ns f]
+                (let [nsp (the-ns cur-ns)]
+                  (doseq [x (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) f)
+                          :when (and (symbol? x) (not (special-symbol? x)))]
+                    (let [v (try (ns-resolve nsp x) (catch Exception _ nil))]
+                      (if (var? v)
+                        (when (and (not (#{'clojure.core 'clojure.string} (ns-name (:ns (meta v)))))
+                                   (not (@seen v)))
+                          (vswap! seen conj v)
+                          (when-let [s (find-src v)] (walk-form (:ns s) (:form s))))
+                        (when-let [k (resolve-host-member nsp x)]
+                          (when (contains? host-key-set k) (vswap! found conj k))))))))]
+        (walk-form ns-sym form)
+        (vec (sort @found))))))
+
+(defn- assumed-host-call
+  "When `sym` names an assumed host member (`:assumed-hosts`, keyed by `[fq-class member]`),
+   its call spec invoking its universally quantified fn parameter; else nil."
+  [sym]
+  (when-let [hosts (:assumed-hosts *ctx*)]
+    (when-let [h (some-> (resolve-host-member (:ns *ctx*) sym) hosts)]
+      {:call (fn [atoms] (if (= (:arity h) (count atoms))
+                           (lift-term (list* (:binder h) atoms))
+                           (no-claim)))})))
+
 (defn- resolve-call [_locals sym form]
   (cond
     (= sym (:foreign-name *ctx*)) (refuse! :recursion form)
-    ;; a method or a constructor
     (or (str/starts-with? (name sym) ".") (and (str/ends-with? (name sym) ".") (not= sym '.)))
     (refuse! :interop form)
     :else (let [v (resolve-var sym)]
-            (cond
-              (class-of? sym v) (refuse! :interop form)
-              (nil? v) (refuse! :unmodelled-fn form)
-              :else (var-call v form)))))
+            (if (var? v)
+              (var-call v form)
+              (or (assumed-host-call sym)
+                  (cond (class-of? sym v) (refuse! :interop form)
+                        (nil? v) (refuse! :unmodelled-fn form)
+                        :else (var-call v form)))))))
 
 (def ^:private intercepted '#{let fn loop letfn case for})
 
@@ -1144,12 +1197,22 @@
             :else (refuse! :unmodelled-form form)))))
 
 (defn- tr-map-literal [locals form]
-  (if (every? constant? (keys form))
-    (let [es (seq form)]
+  (let [es (seq form)]
+    (cond
+      (every? constant? (keys form))
       (with-atoms locals (map val es)
         (fn [as] (some-of (vctor 'vmap (reduce (fn [acc [k a]] (vctor 'ventry (literal k) a acc))
-                                               (vctor 'vnil) (reverse (map vector (map key es) as))))))))
-    (refuse! :unmodelled-form form)))
+                                               (vctor 'vnil) (reverse (map vector (map key es) as)))))))
+      (= 1 (count form))
+      (let [[k v] (first es)]
+        (with-atoms locals [k v]
+          (fn [[ka va]] (some-of (vctor 'vmap (vctor 'ventry ka va (vctor 'vnil)))))))
+      :else
+      (with-atoms locals (mapcat identity es)
+        (fn [as]
+          (let [chain (reduce (fn [acc [k a]] (vctor 'ventry k a acc))
+                              (vctor 'vnil) (reverse (partition 2 as)))]
+            (op-app "CljM.mapLit" [chain])))))))
 
 (defn- tr-keyword-call
   "`(:k m)` or `(:k m d)`."
@@ -1193,10 +1256,19 @@
       (let [img (when (= "CljM.zipmap" (get-in spec [:fixed 2])) (comprehension/zipmap-image args #(core-name locals %)))]
         (spec-call locals head (if img comprehension/zip-image-spec spec) (or img args) tail?)))))
 
+(defn- callee-uses-assumed-host?
+  "Does var `v`'s source (or a callee it reaches) call a host member in `:assumed-hosts`?
+   Such a non-recursive callee is inlined so its host calls see the law's quantified fn parameter."
+  [v]
+  (when-let [hosts (seq (:assumed-hosts *ctx*))]
+    (let [inline-src (requiring-resolve 'writ.lean.clj-model.callees/inline-source)]
+      (when-let [{src :form sns :ns} (inline-src v)]
+        (boolean (seq (referenced-host-keys sns src (set (keys hosts)) inline-src)))))))
+
 (defn- tr-call
   "A call whose head is a symbol no special form claims: a macro is expanded, a call of a
    HOF recursive group var dispatched, a call of a non-core function with a function argument
-   inlined, any other call translated."
+   (or reaching an assumed host member) inlined, any other call translated."
   [locals head args form tail?]
   (let [v (try (ns-resolve (:ns *ctx*) head) (catch Exception _ nil))]
     (if (and (var? v) (:macro (meta v)))
@@ -1207,7 +1279,7 @@
               ((::hof-call gv) locals args form)))
           (and (var? v) (not (str/starts-with? (str (:ns (meta v))) "clojure."))
                (not (fn? (get (:group-vars *ctx*) v)))
-               (some #(fn-form? locals %) args)
+               (or (some #(fn-form? locals %) args) (callee-uses-assumed-host? v))
                (inline-call locals v args form tail?))
           (tr-core-call locals head args form tail?)))))
 
@@ -1383,7 +1455,7 @@
    defined. `opts`: :arity, :call-var (see the namespace doc), :mode :throw (the body a term
    of type `CljM.R`, see Throw mode), :fn-params {index arity} (those parameters of the
    function sort `fn-sort`, a law's fn binders; a recursive fn is refused them)."
-  [fn-form ns fn-name & [{:keys [arity call-var mode fn-params]}]]
+  [fn-form ns fn-name & [{:keys [arity call-var mode fn-params assumed-hosts]}]]
   (let [{:keys [self arities] :as parsed} (parse-fn fn-form)
         ar (cond arity (hof/pick-arity arities arity)
                  (= 1 (count arities)) (first arities)
@@ -1397,20 +1469,23 @@
         (refuse! :escaping-fn fn-form))
       (let [all (all-params ar)
             binders (mapv fresh all)
-            fn-map (into {} (for [[i k] fn-params] [i (param-fn (nth binders i) k)]))]
-        {:params binders :fixed (count (:params ar)) :rest? (some? (:rest ar))
-         :fn-params fn-params
-         :body (if (recursive? parsed)
-                 (let [ar-idx (.indexOf ^java.util.List arities ar)
-                       ars (if (seq fn-map) (assoc arities ar-idx (assoc ar :fn-params fn-map)) arities)
-                       val-bs (vec (keep-indexed (fn [i b] (when-not (contains? fn-map i) b)) binders))
-                       {:keys [enter members]} (local-group {} [{:name (or self (gensym "fn")) :arities ars
-                                                                 :fuel (:fuel (meta self))}])]
-                   (enter (nth members ar-idx) val-bs))
-                 (tr (into {} (map-indexed (fn [i [p b]]
-                                             [p (if-let [f (get fn-map i)] {::fn f} b)]))
-                                           (map vector all binders))
-                     (:body ar)))}))))
+            fn-map (into {} (for [[i k] fn-params] [i (param-fn (nth binders i) k)]))
+            host-map (into {} (for [[k {:keys [index arity]}] assumed-hosts]
+                                [k {:binder (nth binders index) :arity arity}]))]
+        (binding [*ctx* (cond-> *ctx* (seq host-map) (assoc :assumed-hosts host-map))]
+          {:params binders :fixed (count (:params ar)) :rest? (some? (:rest ar))
+           :fn-params fn-params
+           :body (if (recursive? parsed)
+                   (let [ar-idx (.indexOf ^java.util.List arities ar)
+                         ars (if (seq fn-map) (assoc arities ar-idx (assoc ar :fn-params fn-map)) arities)
+                         val-bs (vec (keep-indexed (fn [i b] (when-not (contains? fn-map i) b)) binders))
+                         {:keys [enter members]} (local-group {} [{:name (or self (gensym "fn")) :arities ars
+                                                                   :fuel (:fuel (meta self))}])]
+                     (enter (nth members ar-idx) val-bs))
+                   (tr (into {} (map-indexed (fn [i [p b]]
+                                               [p (if-let [f (get fn-map i)] {::fn f} b)]))
+                             (map vector all binders))
+                       (:body ar)))})))))
 
 (defn with-translation
   "Run `(f)` in a translation context reading in namespace `ns` (to build a group's definitions

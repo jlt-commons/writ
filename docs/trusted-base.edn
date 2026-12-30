@@ -3,6 +3,7 @@
  ;; stopping at the ones under :outside (docs/trusted-base.md)
  :roots [writ.core writ.spec]
  :outside {writ.lean.attrs "meta layer ported from Ansatz; the kernel checks what it produces"
+           writ.lean.clj-model.data-ind "proof producer for recursive data induction; the kernel checks its terms"
            writ.lean.clj-model.hints "script producer from writ's proof summary; the kernel checks the proof"
            writ.lean.clj-model.keyed "lemma producer; the kernel checks each lemma before simp may use it"
            writ.lean.clj-model.lemmas "proof producer; the kernel checks its terms and the lemmas it cites"
@@ -103,33 +104,35 @@
   {:path "src/writ/lean/action_live.clj"
    :sha256 "64c821c7f399b1042ff87afc71f7dddafce17953f119769efff2ae159a0cd004"}
   {:path "src/writ/lean/clj_model.clj"
-   :sha256 "1e3e5e49ec56a1505c3e75fa2ee8d4e2ee26db968b8a6891a741a3661f136d4a"}
+   :sha256 "dc518fcdfcde054613df0cc072093125bb71159b2554ff0787d3584eb1ada066"}
   {:path "src/writ/lean/clj_model/boundary.clj"
-   :sha256 "a2167837d4d6258c6d4dc15663d6199b60ea9cd3f75fef6d5962d12f55fb5989"}
+   :sha256 "f0018304868b44caa3077c93c115e1a70fd34b3e6d89bc0c1fea59eb76934186"}
+  {:path "src/writ/lean/clj_model/built.clj"
+   :sha256 "a49cfb90e7d36267ef25f0e3386f5ae347c2b22d67c3c8b90e005e13d19f6f1f"}
   {:path "src/writ/lean/clj_model/callees.clj"
    :sha256 "8d54877aee634a57b9977543aef2df9002e3560265a170753c453ff8989e85d9"}
   {:path "src/writ/lean/clj_model/colls.clj"
-   :sha256 "f0798169ee3354f5f72d6b40558965b78925a02471f8b6ddca4e5bc24ba0da29"}
+   :sha256 "5250ca92a7981fc5630daf0bc99613232df1aedbb0b09fe6c8256459d8a7574d"}
   {:path "src/writ/lean/clj_model/comprehension.clj"
    :sha256 "125956454b7f90de5ba88b9de2f43fbabf61ed4a05aa023598d6febc644b59cb"}
   {:path "src/writ/lean/clj_model/core_ops.clj"
-   :sha256 "8ca2cc8490a2f571f2457336a9e78b1258089616fa6a942bcb88ad37c4c98bfa"}
+   :sha256 "07bdacb3098363aaf99e78b2a4c880485dd2b3edaaa7eae4b2da4035f2b616f8"}
   {:path "src/writ/lean/clj_model/hof.clj"
    :sha256 "cb85fe04e1d314c8ec62094ced8ac1ba77118c86ba2ea75e1a4ee1adf8394a3a"}
   {:path "src/writ/lean/clj_model/laws.clj"
-   :sha256 "fac301b255636c5f4870404250aa2bd9b9ffd54787f3e1cd6b417671c368fe1c"}
+   :sha256 "cf5c6c0b6b7b3a6937074fea0c531fc00e80eb61a2dc6bb2d182b205dfe4c5ef"}
   {:path "src/writ/lean/clj_model/literal.clj"
-   :sha256 "27b031e2cd9bcd334225e700c53413b0205f316cc4fd32e8dff800c3c58b6133"}
+   :sha256 "1fc4119e3c3ffc3353c560a3c09bcccae78fbc9ce867afea9444df759ebfd243"}
   {:path "src/writ/lean/clj_model/rules.clj"
    :sha256 "ce4ae24eb4178ee12aec5b744e0a1816bbd2baf8c88880103c1e151430c69725"}
   {:path "src/writ/lean/clj_model/sources.clj"
-   :sha256 "0610cdb0bf81155fa534cccf67f8c9931566bffac2b6e23da49b20097225b1f7"}
+   :sha256 "b1f4ba67a98aaf8a672e4888b8bd1e926dd217ee8b855ca888126dbe827a2d68"}
   {:path "src/writ/lean/clj_model/state.clj"
    :sha256 "fe09488259d9c2c8f7cea741dc974ce89a648e3129b015c426475e11ef863018"}
   {:path "src/writ/lean/clj_model/throws.clj"
    :sha256 "bf0721b18c6aeda39bdefb7238ef58b747dc650736e900eb0dd066b03d368244"}
   {:path "src/writ/lean/clj_model/translate.clj"
-   :sha256 "c17fd6bb86daeb65b49f24e8a843b02e5984184c326f470049238feb8ca43f73"}
+   :sha256 "0fce899dcc27f28efc757729f449e54f6722c8ffa3c57b9bdf23b6a3939c3eb7"}
   {:path "src/writ/lean/clj_model/truthy.clj"
    :sha256 "7effe9e0d50fab37f8f5917be4c442f0ff09deb080b840f4945f420a459b0b9b"}
   {:path "src/writ/lean/reachable.clj"
@@ -195,7 +198,7 @@
   {:path "src/writ/solve/pre.clj"
    :sha256 "358457fd0a1dcefabeff96b5b0ba47ee1b38532ac3d0e3161fde3b550af52745"}
   {:path "src/writ/source.clj"
-   :sha256 "01ac4ba39ed426906523695ea8ff21be577f00e324905f2ee69684e1ff2fa128"}
+   :sha256 "308157848fddea6ec4077c71d39a3813f127d1691dcd3bb543cfe473479abca4"}
   {:path "src/writ/spec.clj"
    :sha256 "7706393e3e2c3e3cf9f32112390d82af074503db5d6856748d42234a56b9f358"}
   {:path "src/writ/spec/action.clj"
@@ -255,7 +258,7 @@
   {:path "src/writ/spec/fakes.clj"
    :sha256 "68a3c10fca313ff6b0ece11d6100a515b67bf1ced6dc2b3d1a85a4828c6fdafa"}
   {:path "src/writ/spec/fit.clj"
-   :sha256 "6aac0042d0237f0f50790e3628bf62fbc1724e3dc72902f4cd9951f002e28b17"}
+   :sha256 "a9d489022cb7a84c2fdd9853efd238acb1839e18464b819049bcffb068385a07"}
   {:path "src/writ/spec/gen.clj"
    :sha256 "5e1a4bd42fdd9a4e8c8ea2b3845f8108d53a8f5197dcf12958dc6e2e40eb213c"}
   {:path "src/writ/spec/generated.clj"
@@ -333,7 +336,7 @@
   {:path "src/writ/trace.clj"
    :sha256 "8882732543a8dbd22d423c9a8c95f852023271057014c28c813bfcd4c04a3b63"}
   {:path "src/writ/type_rep.clj"
-   :sha256 "72e2203c1e047f42c4bae73c3b277d284d1c14dccedc3364edd1de3a58b47daa"}
+   :sha256 "da51d85f637e7ec4b4c7d40754a64593562209a67892c50dcbe2c70b708d6872"}
   {:path "src/writ/types.clj"
    :sha256 "c54f586631b1696f185d2affd3f9d9ae93823944bc37a978314a1591a8b39733"}
   {:path "src/writ/uses.clj"

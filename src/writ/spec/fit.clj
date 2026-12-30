@@ -566,7 +566,7 @@
         build (some-> (ns-resolve (the-ns spec-ns) b) deref)]
     (when-not (fn? build)
       (fail! "refinement `" nm "` is built by `" b "`, which is not a fn of the spec"))
-    (filtered #(try (boolean (pred %)) (catch Throwable _ false))
+    (filtered #(try (and (conforms? (:base r) % tenv) (boolean (pred %))) (catch Throwable _ false))
               (gen/fmap build (type->gen (:base r) tenv))
               {:max-tries 100
                :ex-fn (fn [_] (ex-info (str "the :build of refinement `" nm "`, `" b

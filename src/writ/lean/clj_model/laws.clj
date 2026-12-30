@@ -127,7 +127,9 @@
             [writ.lean.surface.ingest :as ingest]
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
+            [writ.lean.clj-model.built :as built]
             [writ.lean.clj-model.callees :as callees]
+            [writ.lean.clj-model.data-ind :as data-ind]
             [writ.lean.clj-model.hints :as hints]
             [writ.lean.clj-model.lemmas :as lem]
             [writ.lean.clj-model.proof :as proof]
@@ -245,16 +247,14 @@
 
 (defn- refinement-drawn!
   "Refuse refinement r when writ may draw values of it outside its base's representations:
-   one built by a fn of the spec (:build) makes whatever its base's check takes (a record with
-   more keys or in another order, an integer for a Double), unless the base is a scalar whose
-   check is its codec's domain; one whose predicate pins an optional field of a record
+   one with a :build whose values the model's cases of its base may not cover
+   (`built/refusal`); one whose predicate pins an optional field of a record
    (writ.spec.fit's fitting assocs it) may have that field last, out of its key order."
   [r tenv]
-  (let [base (plain (:base r))]
-    (when (and (:build r) (not (type-rep/fn-scalar? base)))
-      (unsupported! :unsupported-type (str "a refinement built by " (:build r) " (its values are what the fn makes)")))
-    (when (some (opt-fields base tenv) (pinned-keys r tenv))
-      (unsupported! :unsupported-type "a refinement that sets an optional field of a record (assoc puts it out of key order)"))))
+  (when-let [why (built/refusal r tenv *spec-ns*)]
+    (unsupported! :unsupported-type why))
+  (when (some (opt-fields (plain (:base r)) tenv) (pinned-keys r tenv))
+    (unsupported! :unsupported-type "a refinement that sets an optional field of a record (assoc puts it out of key order)")))
 
 (declare cases)
 
@@ -453,17 +453,10 @@
 
 (declare cases record-cases)
 
-(defn- record-built?
-  "Is refinement r a defrecord's record type (writ.spec/record-type): its values `(map->R m)`
-   of its base's values m (writ.spec.fit draws them so, and moves an integer inside one, which
-   is map->R of the base value moved the same way)?"
-  [r]
-  (and (:record r) (symbol? (:build r)) (= (str "map->" (:name r)) (name (:build r)))))
-
 (defn- refinement-cases [r tenv counter]
   (let [{v :var base :base} r
         pred (refinement-pred r)]
-    (if (record-built? r)
+    (if (built/record-built? r)
       ;; a record's predicate is writ.spec/record-of? its class, true of what map->R makes
       (let [own? (= pred (list 'writ.spec/record-of? v (str (:name r))))]
         (mapv (fn [c] (let [c (update c :form #(list (:build r) %))]
@@ -755,6 +748,44 @@
     (map? f) (into {} (map (fn [[k v]] [(arity-calls k) (arity-calls v)])) f)
     :else f))
 
+(defn- host-scalar-of
+  "The kernel type and codec of type t in an assumed host signature (type-rep/host-scalar),
+   through refinements that are aliases, no predicate of their own; else nil."
+  [t tenv]
+  (loop [t (plain t) seen #{}]
+    (or (type-rep/host-scalar t)
+        (when-let [r (when-not (seen t) (refinement t tenv))]
+          (when (true? (refinement-pred r)) (recur (plain (:base r)) (conj seen t)))))))
+
+(defn- spec-assumed-hosts [spec-ns tenv]
+  (when-let [e (when spec-ns (try ((requiring-resolve 'writ.spec.instrument/entry) spec-ns nil) (catch Throwable _ nil)))]
+    (let [nsp (the-ns spec-ns)]
+      (into {} (for [[sym {:keys [params ret] :as sig}] (:assumes e)
+                     :let [k (tr/resolve-host-member nsp sym)]
+                     :when (and k (seq params)
+                                (every? #(host-scalar-of % tenv) params) (host-scalar-of ret tenv))]
+                 [k {:sym sym :sig sig}])))))
+
+(defn- referenced-hosts [spec-ns form hosts]
+  (when (seq hosts)
+    (tr/referenced-host-keys spec-ns form (set (keys hosts)) find-source)))
+
+(defn- host-binders-for [used hosts tenv counter]
+  (when (seq used)
+    (let [entries (mapv (fn [k]
+                          (let [{:keys [sym sig]} (get hosts k)
+                                {:keys [params ret]} sig
+                                ps (mapv #(host-scalar-of % tenv) params)
+                                [rk rc] (host-scalar-of ret tenv)
+                                kts (mapv first ps)
+                                codec (b/fn-codec kts (mapv second ps) rk rc)
+                                fty (reduce (fn [acc t] (list '=> t acc)) rk (rseq kts))]
+                            {:key k :sym sym :binder [(fresh counter (str "host_" sym)) fty codec] :arity (count params) :sig sig}))
+                        used)
+          fmt (fn [{:keys [sym sig]}] (str sym " [" (str/join " " (:params sig)) " -> " (:ret sig) "]"))]
+      {:entries entries
+       :note (str "assumed total pure host signature" (when (> (count entries) 1) "s") ": " (str/join ", " (map fmt entries)))})))
+
 (defn law-fn
   "The law `prop` (qualified, leading foralls) as [{:params [sym :- T …] :codecs [...] :fn (fn
    …)} …], one per case of its binders' representations. `throw-mode?`: `throws?` is kept,
@@ -769,12 +800,22 @@
         body (mark-throws body (map first bs))
         counter (atom 0)
         opened (atom false)
+        hosts (spec-assumed-hosts *spec-ns* tenv)
+        used-hosts (referenced-hosts *spec-ns* body hosts)
+        host-info (host-binders-for used-hosts hosts tenv counter)
         per-binder (binding [*opened* opened] (mapv (fn [[_ t]] (cases t tenv counter)) bs))
         combos (reduce (fn [acc cs] (for [xs acc c cs] (conj xs c))) [[]] per-binder)
         _ (when (> (count combos) max-cases)
             (unsupported! :unsupported-type (str "more than " max-cases " representations to cover")))]
     (for [cs combos
-          :let [binders (vec (mapcat :binders cs))
+          :let [base-binders (vec (mapcat :binders cs))
+                host-entries (:entries host-info)
+                offset (count base-binders)
+                binders (into base-binders (map :binder host-entries))
+                assumed-hosts (when (seq host-entries)
+                                (into {} (map-indexed (fn [i {:keys [key arity]}]
+                                                        [key {:index (+ offset i) :arity arity}])
+                                                      host-entries)))
                 hyps (vec (mapcat :hyps cs))
                 lets (vec (mapcat (fn [[x _] c] [x (:form c)]) bs cs))
                 ;; declared vars a law sets with with-vars are state passed through the
@@ -784,11 +825,12 @@
                                      (or *spec-ns* (ns-name *ns*)) find-source)
                 checked (list 'if test true '(throw (ex-info "the law does not hold" {})))
                 guarded (if (seq hyps) (list 'if (cons 'clojure.core/and hyps) checked true) checked)]]
-      {:params (vec (mapcat (fn [[p t _]] [p :- t]) binders))
-       :codecs (mapv #(nth % 2) binders)
-       :fn (list 'fn (mapv first binders) (if (seq lets) (list 'clojure.core/let lets guarded) guarded))
-       :state (when (seq state) {:vars vars :touches state})
-       :open-records? @opened})))
+      (cond-> {:params (vec (mapcat (fn [[p t _]] [p :- t]) binders))
+               :codecs (mapv #(nth % 2) binders)
+               :fn (list 'fn (mapv first binders) (if (seq lets) (list 'clojure.core/let lets guarded) guarded))
+               :state (when (seq state) {:vars vars :touches state})
+               :open-records? @opened}
+        assumed-hosts (assoc :assumed-hosts assumed-hosts :assumes-note (:note host-info))))))
 
 ;; ── Proving ─────────────────────────────────────────────────────────────────────────────
 
@@ -819,13 +861,10 @@
           (not (instance? clojure.lang.ExceptionInfo t)) (outcome :error (or (ex-message t) (str t)))
           :else (outcome :script-failed (first (str/split-lines (or (ex-message t) (str t))))))))
 
-(defn- refuse-recursive-data!
-  "Throw when law model `n` recurses over a recursive data value: the recursion templates read
-   lists, so the script cannot argue it, and on such a value it only unfolds the encoding, until
-   the budget runs out (the deadline is polled throughout; before it was, until the heap did)."
+(defn- recursive-data-model?
+  "Does law model `n` recurse over a recursive data value?"
   [n]
-  (when (and (some :recursive-data? (:codecs (b/info n))) (proof/recursive-model? n))
-    (throw (ex-info "the script argues recursion over lists, not over a recursive data value" {}))))
+  (boolean (and (some :recursive-data? (:codecs (b/info n))) (proof/recursive-model? n))))
 
 (defn- script-after!
   "The script's proof of law model `n`, after the kernel's decision of it failed with `t`; when
@@ -866,27 +905,36 @@
            (catch Throwable _ (throw t)))
       (or (when-not mode (hints/prove! n)) (throw t)))))
 
+(defn- refuse-recursive-data!
+  "Handle a law model `n` that recurses over a recursive data value: try structural induction
+   (`data-ind/prove!`), throwing if it does not close `n` so the list-based script is not run."
+  [n]
+  (when (recursive-data-model? n)
+    (or (data-ind/prove! n)
+        (throw (ex-info "the script argues recursion over lists, not over a recursive data value" {})))))
+
 (defn- prove-case!
-  "Prove the conformance of law model `n` by the check's lemmas, else the model's script; one
-   the script does not prove is tried again (`retry-case!`)."
+  "Prove the conformance of law model `n` by the check's lemmas, else structural induction
+   for recursive-data models, else the model's script; one the script does not prove is tried
+   again (`retry-case!`)."
   [n mode]
-  (refuse-recursive-data! n)
   (or (when-not mode (lem/prove! n))
-   (try (cond
-         ;; a law with no binders is closed: the kernel decides it by evaluating its model
-         ;; (Eq.refl, kernel reduction alone, once), a model checker's certificate law among them
-         (empty? (:params (b/info n)))
-         (try (b/check-closed-conforms! n)
-              (catch Throwable t (script-after! n t)))
-         ;; one over a few Bool parameters (finite values: tuples, records, choices of
-         ;; literals): the kernel evaluates it at each of their values
-         (and (<= (count (:pairs (b/info n))) b/max-finite-params)
-              (every? #(= 'Bool (second %)) (:pairs (b/info n))))
-         (try (b/check-finite-conforms! n)
-              (catch Throwable t (script-after! n t)))
-         ;; else by reduction and splits, or the script
-         :else (split-or-script! n))
-       (catch Throwable t (retry-case! n mode t)))))
+      (when-not mode (= :proved (refuse-recursive-data! n)))
+      (try (cond
+             ;; a law with no binders is closed: the kernel decides it by evaluating its model
+             ;; (Eq.refl, kernel reduction alone, once), a model checker's certificate law among them
+             (empty? (:params (b/info n)))
+             (try (b/check-closed-conforms! n)
+                  (catch Throwable t (script-after! n t)))
+             ;; one over a few Bool parameters (finite values: tuples, records, choices of
+             ;; literals): the kernel evaluates it at each of their values
+             (and (<= (count (:pairs (b/info n))) b/max-finite-params)
+                  (every? #(= 'Bool (second %)) (:pairs (b/info n))))
+             (try (b/check-finite-conforms! n)
+                  (catch Throwable t (script-after! n t)))
+             ;; else by reduction and splits, or the script
+             :else (split-or-script! n))
+           (catch Throwable t (retry-case! n mode t)))))
 
 (defn- state-override
   "The callees source override for a law case's declared vars (`law-fn`'s :state): each fn
@@ -903,19 +951,25 @@
   "Define and prove the law's model for each case `fns` (law-fn's), in `mode` (nil or :throw);
    the checked outcome, or an :axioms one. Throws when a case fails."
   [spec-ns law-name fns mode]
-  (loop [[f & more] fns i 0 thms []]
-    (if-not f
-      (let [axioms (vec (sort (distinct (mapcat #(a/collect-axioms (:name %)) thms))))
-            bad (remove allowed-axioms axioms)]
-        (if (seq bad)
-          (outcome :axioms (str/join ", " bad))
-          (cond-> {:kernel :checked :theorems thms :axioms axioms} mode (assoc :mode mode))))
-      (let [n (kname spec-ns law-name i)]
-        (binding [callees/*source-override* (state-override (:state f) callees/*source-override*)]
-          (b/define-modelled! n (:params f) 'Bool (:fn f) spec-ns (cond-> {:codecs (:codecs f)} mode (assoc :mode mode)))
-          (prove-case! n mode))
-        (recur more (inc i) (conj thms {:name (str n ".conforms") :model (str n ".clj")
-                                        :codecs (mapv :enc (:codecs f))}))))))
+  (let [host-note (some :assumes-note fns)]
+    (loop [[f & more] fns i 0 thms []]
+      (if-not f
+        (let [axioms (vec (sort (distinct (mapcat #(a/collect-axioms (:name %)) thms))))
+              bad (remove allowed-axioms axioms)]
+          (if (seq bad)
+            (outcome :axioms (str/join ", " bad))
+            (cond-> {:kernel :checked :theorems thms :axioms axioms}
+              mode (assoc :mode mode)
+              host-note (assoc :assumes host-note))))
+        (let [n (kname spec-ns law-name i)]
+          (binding [callees/*source-override* (state-override (:state f) callees/*source-override*)]
+            (b/define-modelled! n (:params f) 'Bool (:fn f) spec-ns
+                                (cond-> {:codecs (:codecs f)}
+                                  mode (assoc :mode mode)
+                                  (:assumed-hosts f) (assoc :assumed-hosts (:assumed-hosts f))))
+            (prove-case! n mode))
+          (recur more (inc i) (conj thms {:name (str n ".conforms") :model (str n ".clj")
+                                          :codecs (mapv :enc (:codecs f))})))))))
 
 (defn- open-records-failure
   "Failure t of the script on law cases fns, as :open-record when a binder's type reads a
@@ -953,7 +1007,8 @@
              (if (and (= :open-record (::reason (ex-data t))) (uses-same? prop))
                (try (let [o (binding [*plain-rest* true]
                               (prove-cases spec-ns law-name (vec (law-fn prop tenv)) nil))]
-                      (cond-> o (= :checked (:kernel o)) (assoc :assumes plain-rest-assumption)))
+                      (cond-> o (= :checked (:kernel o))
+                              (update :assumes #(if % (str % "; " plain-rest-assumption) plain-rest-assumption))))
                     (catch Throwable t2
                       (throw (if (config/budget-error? t2) t2 t))))
                (throw t)))))))
@@ -1295,7 +1350,8 @@
                                   (:writ.spec/components opts)
                                   (when (some evidence/keeps-requires? results) (components-of spec-ns))))
         outcome #(law-outcome spec-ns % tenv opts taken guards)
-        outcomes (binding [lem/*context* (lem/context-for spec-ns results (::anns opts))]
+        outcomes (binding [lem/*context* (lem/context-for spec-ns results (::anns opts))
+                           data-ind/*failed-ret-cache* (atom #{})]
                    (let [ls (lem/outcomes outcome results)]
                      (vec (map-indexed (fn [i r] (if (evidence/lemma? r) (get ls i) (outcome r))) results))))
         ;; the laws checked, and the lemmas, whose theorems the export carries too for a replay

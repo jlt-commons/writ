@@ -1,12 +1,13 @@
 (ns writ.lean.clj-model.sources
   "The source a law's callees are modelled from: a namespace's top-level defns, closed
-   multimethods, and defrecord constructors read through `writ.source` (`find-source`), a def
-   of constant data (`find-constant`), and a component's fns guarded by their :requires
-   (`requires-override`). Moved from writ.lean.clj-model.laws; a refusal carries that
-   namespace's ::reason, as before."
+   multimethods, defrecord constructors and refinement predicates read through `writ.source`
+   (`find-source`), a def of constant data (`find-constant`), and a component's fns guarded
+   by their :requires (`requires-override`). Moved from writ.lean.clj-model.laws; a refusal
+   carries that namespace's ::reason, as before."
   (:require [writ.lean.clj-model :as m]
             [writ.lean.clj-model.translate :as tr]
-            [writ.source :as source]))
+            [writ.source :as source]
+            [writ.spec.prop :as prop]))
 
 (defn- unsupported! [kind msg]
   (throw (ex-info msg {:writ.lean.clj-model.laws/reason kind})))
@@ -36,6 +37,24 @@
   "Namespaces modelled directly by `writ.lean.clj-model.core-ops`, not from host source files."
   '#{clojure.core clojure.string})
 
+(defn- refine-defn
+  "The defn of its predicate `Name?` that `form`, a `(refine Name …)` of namespace `ns-sym`,
+   expands to (writ.spec/refine), or nil when its head is some other refine."
+  [ns-sym [head _ binder pred :as form]]
+  (let [v (try (ns-resolve (the-ns ns-sym) head) (catch Exception _ nil))]
+    (when (and (var? v) (= 'writ.spec (ns-name (:ns (meta v)))) (= 'refine (:name (meta v))))
+      ;; (refine Name Base) is every value of Base
+      (let [[x base pred] (if (vector? binder) [(first binder) (second binder) pred] ['x binder true])]
+        (list 'defn (source/refine-pred-name form) [x] (second (prop/refine-pred x base pred)))))))
+
+(defn found-defn
+  "The defn of var name `nm` that `found`, a `writ.source` lookup, holds: the source's own, a
+   defrecord's constructor, or a refinement's predicate; else nil."
+  [{:keys [form record refine] nsym :ns} nm]
+  (cond form form
+        record (record-defn nsym nm record)
+        refine (refine-defn nsym refine)))
+
 (def ^:private writ-own
   "writ's own namespaces, whose fns (`same`, `unique-by?`, …) are not modelled."
   #"writ\.(spec|spec\.[a-z.-]+|prove.*|lean\..*|kernel\..*|solve.*|norm|law|types|check.*|book|bundle.*|core|ann|data|kind|quant|proposition|measure|match|source)")
@@ -43,11 +62,20 @@
 (def ^:private writ-modelled
   "writ's own fns a law's body reaches as writ writes them, each modelled by its definition:
    `closed?`, which a refinement of (Closed {...}) states of the values it builds (an
-   obligation that a step keeps a state Typed says it of the next state), and `drive`,
-   which runs an effects-as-values core on supplied replies (writ.spec.values/drive)."
+   obligation that a step keeps a state Typed says it of the next state), `indexed?`, which a
+   refinement of (Index ...) states, and `drive`, which runs an effects-as-values core on
+   supplied replies (writ.spec.values/drive)."
   (let [closed '(fn [v ks] (clojure.core/and (clojure.core/map? v)
                                              (clojure.core/every? (fn [k] (clojure.core/contains? ks k))
                                                                   (clojure.core/keys v))))
+        indexed '(fn [k unique db]
+                   (clojure.core/and
+                    (clojure.core/map? db)
+                    (clojure.core/every? (fn [e] (clojure.core/= (clojure.core/key e) (clojure.core/get (clojure.core/val e) k))) db)
+                    (clojure.core/every? (fn [u]
+                                           (clojure.core/let [ks (clojure.core/map u (clojure.core/vals db))]
+                                             (clojure.core/= (clojure.core/count ks) (clojure.core/count (clojure.core/distinct ks)))))
+                                         unique)))
         drive (list 'fn '[s step respond]
                     (list 'clojure.core/loop (with-meta '[s s reqs () n 0] {:fuel 1001})
                           (list 'clojure.core/cond
@@ -68,6 +96,8 @@
                                  :requests '(clojure.core/vec (clojure.core/reverse reqs))})))]
     {'writ.spec/closed? closed
      'writ.spec.prop/closed? closed
+     'writ.spec/indexed? indexed
+     'writ.spec.prop/indexed? indexed
      'writ.spec/drive drive
      'writ.spec.values/drive drive}))
 
@@ -80,8 +110,9 @@
       {:form f :ns 'clojure.core})))
 
 (defn find-source
-  "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, closed multimethod, or
-   defrecord constructor, read from its var's classpath file via `writ.source/var-defn`
+  "The source {:form (fn …) :ns ns-sym} of a plain `defn` var, closed multimethod,
+   defrecord constructor, or refinement predicate, read from its var's classpath file via
+   `writ.source/var-defn`
    with `{:classpath-only? true}`, or nil. `clojure.core`, `clojure.string`, and writ's
    own namespaces are not modelled from source, but for the fns of `writ-modelled`.
    Throws (:error) when the file does not read in full."
@@ -93,18 +124,29 @@
           (let [found (source/var-defn v {:classpath-only? true})]
             (when (source/unreadable? found)
               (unsupported! :error (::source/unreadable found)))
-            (when-let [f (or (:form found)
-                             (when-let [rec (:record found)]
-                               (record-defn nsym nm rec)))]
+            (when-let [f (found-defn found nm)]
               {:form (tr/defn->fn f) :ns nsym}))))))
 
 (defn- data-form?
   "Is form f data that evaluates to itself: a literal, or a vector, map or set of them?"
   [f]
-  (cond (or (nil? f) (boolean? f) (string? f) (keyword? f) (int? f)
+  (cond (or (nil? f) (boolean? f) (string? f) (m/round-trippable-kw? f) (integer? f)
             (and (double? f) (Double/isFinite f))) true
         (or (vector? f) (set? f)) (every? data-form? f)
         (map? f) (every? data-form? (mapcat identity f))
+        :else false))
+
+(defn- data-value?
+  "Is evaluated value v constant data the translator accepts as a literal (including
+   round-trippable keywords and symbols, valid Unicode scalar chars, and map entries,
+   excluding defrecords)?"
+  [v]
+  (cond (or (nil? v) (boolean? v) (string? v) (m/round-trippable-kw? v) (m/round-trippable-sym? v)
+            (m/valid-char? v) (integer? v) (and (double? v) (Double/isFinite v))) true
+        (map-entry? v) (and (data-value? (key v)) (data-value? (val v)))
+        (record? v) false
+        (or (vector? v) (set? v)) (every? data-value? v)
+        (map? v) (every? data-value? (mapcat identity v))
         :else false))
 
 (defn find-constant
@@ -128,9 +170,9 @@
               (cond (data-form? init) (when (= init @v) {:value @v})
                     ;; data computed by code, `(def nodes (set (range n)))`: its value, while
                     ;; the source computes that value still
-                    (data-form? @v) (when (= @v (try (binding [*ns* (the-ns nsym)] (eval init))
-                                                     (catch Throwable _ ::unread)))
-                                      {:value @v})))))))))
+                    (data-value? @v) (when (= @v (try (binding [*ns* (the-ns nsym)] (eval init))
+                                                      (catch Throwable _ ::unread)))
+                                       {:value @v})))))))))
 
 (defn- guarded-source
   "Source `src` ({:form (fn …) :ns}) of a fn whose calls must meet `requires`, a form `(fn

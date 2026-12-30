@@ -124,7 +124,9 @@
    - `:boundary-codec?` true when `boundary/codec` resolves this type directly by name
    - `:key-eq?`        true when usable as a map key / set element in the kernel
    - `:list-element?`  true when `(List T)` / `(Vec T)` uses the direct `List kty` codec
-   - `:fn-scalar?`     true when allowed in `(-> A ... B)` fn codecs and `:build` refinements
+   - `:fn-scalar?`     true when allowed in `(-> A ... B)` fn codecs
+   - `:build-base?`    true when every value the conformer takes is in the codec's image, so a
+                       `:build` refinement of it is covered whatever its builder makes
    - `:case-kind`      how `laws/cases` expands a binder (`:scalar`, `:float`, `:value`)
    - `:fresh`          fresh kernel binder prefix for `laws/cases`."
   {'Nat     {:reps [:nat]
@@ -134,7 +136,7 @@
              :conformer-form (fn [v] (list 'and (list 'integer? v) (list '<= 0 v)))
              :kernel-type 'Nat
              :codec {:enc "CljM.encNat" :dec "CljM.decNat" :default 0}
-             :boundary-codec? true :key-eq? true :list-element? true :fn-scalar? true
+             :boundary-codec? true :key-eq? true :list-element? true :fn-scalar? true :build-base? true
              :case-kind :scalar :fresh "nat"}
    'Int     {:reps [:int]
              :gen gen/small-integer
@@ -142,7 +144,7 @@
              :conformer-form (fn [v] (list 'integer? v))
              :kernel-type 'Int
              :codec {:enc "CljM.encInt" :dec "CljM.decInt" :default 0}
-             :boundary-codec? true :key-eq? true :list-element? true :fn-scalar? true
+             :boundary-codec? true :key-eq? true :list-element? true :fn-scalar? true :build-base? true
              :case-kind :scalar :fresh "int"}
    'Bool    {:reps [:bool]
              :gen gen/boolean
@@ -151,7 +153,7 @@
              :domain-size 2 :finite-literals [true false]
              :kernel-type 'Bool
              :codec {:enc "CljM.encBool" :dec "CljM.decBool" :default false}
-             :boundary-codec? true :key-eq? true :list-element? true :fn-scalar? true
+             :boundary-codec? true :key-eq? true :list-element? true :fn-scalar? true :build-base? true
              :case-kind :scalar :fresh "bool"}
    'Char    {:reps [:char]
              :gen gen/char-alpha
@@ -163,7 +165,7 @@
              :conformer-form (fn [v] (list 'string? v))
              :kernel-type 'String
              :codec {:enc "CljM.encString" :dec "CljM.decString" :default ""}
-             :boundary-codec? true :key-eq? true :list-element? true :fn-scalar? true
+             :boundary-codec? true :key-eq? true :list-element? true :fn-scalar? true :build-base? true
              :case-kind :scalar :fresh "string"}
    'Keyword {:reps [:keyword]
              :gen gen/keyword
@@ -458,9 +460,27 @@
     (when (:boundary-codec? e) (:codec e))))
 
 (defn fn-scalar?
-  "True when base type `t` is a scalar allowed in kernel fn codecs and `:build` refinements."
+  "True when base type `t` is a scalar allowed in kernel fn codecs."
   [t]
   (boolean (:fn-scalar? (get base-types t))))
+
+(defn build-base?
+  "True when base type `t` can be the base of a `:build` refinement in the kernel route."
+  [t]
+  (boolean (:build-base? (get base-types t))))
+
+(defn float-type?
+  "True when `t` is Float, Double, Float! or Double!."
+  [t]
+  (= :float (:case-kind (get base-types t))))
+
+(defn host-scalar
+  "[kernel-type codec] of base type `t` in the signature of an assumed host member, or nil: a
+  scalar's own, and for a float type the numbers its runtime conformer (`number?`) takes,
+  integers and doubles (`CljM.Num`)."
+  [t]
+  (cond (float-type? t) ['CljM.Num {:enc "CljM.encNum" :dec "CljM.decNum" :default '(CljM.Num.nflt 0.0)}]
+        (fn-scalar? t) [(kernel-type-of t) (codec-of t)]))
 
 (defn list-element?
   "True when base type `t` uses the direct `List kty` kernel codec."

@@ -69,7 +69,7 @@
     "writ.behaviour-loops-test" 390, "writ.lean.clj-model-seq-strings-test" 420,
     "writ.behaviour-interface-test" 420, "writ.lean.ensure-session-test" 370, "writ.lean.check-memory-test" 360,
     "writ.lean.clj-model-contract-test" 350, "writ.lean.clj-model-total-test" 740, "writ.lean.clj-model-state-test" 350,
-    "writ.lean.clj-model-test" 350, "writ.lean.action-test" 330,
+    "writ.lean.clj-model-test" 350, "writ.lean.clj-model-217-test" 1060, "writ.lean.action-test" 330,
     "writ.lean.clj-model-finite-test" 380, "writ.quint-ics20-test" 330,
     "writ.ewd840-every-n-test:0/3" 540, "writ.lean.clj-model-split-test" 360,
     "writ.lean.clj-model-sources-test" 370, "writ.ground-check-test" 250,

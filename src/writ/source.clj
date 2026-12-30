@@ -240,7 +240,7 @@
 
 ;; ── Indexed namespace sources & cache ───────────────────────────────────────────────────
 
-(defonce ^{:doc "ns-sym -> {name form, ::methods ..., ::records ...} or {::unreadable detail}."}
+(defonce ^{:doc "ns-sym -> {name form, ::methods ..., ::records ..., ::refines ...} or {::unreadable detail}."}
   ns-cache (atom {}))
 
 (defn- record-entries [f]
@@ -248,6 +248,14 @@
     (let [[ctor from-map] (record/constructor-names rname)]
       {ctor {:record rname :fields fields :kind :ctor}
        from-map {:record rname :fields fields :kind :map}})))
+
+(defn refine-pred-name
+  "The name of the predicate fn, `Name?`, that `f` defines when it reads as writ.spec's
+   `(refine Name …)` under any alias; else nil. Whether its head is writ.spec's is for the
+   caller, who has the namespace."
+  [f]
+  (when (and (seq? f) (symbol? (first f)) (= "refine" (name (first f))) (simple-symbol? (second f)))
+    (symbol (str (second f) "?"))))
 
 (defn- head-in? [f hs]
   (and (seq? f) (contains? hs (first f)) (symbol? (second f))))
@@ -261,7 +269,9 @@
      available for fixed-arity resolution while malformed `&` forms are dropped
    - defs kept as-is
    - `::methods`: `{name #{dispatch-value}}` of the namespace's defmethods
-   - `::records`: `{ctor-name {:record R :fields [...] :kind :ctor|:map}}` of its defrecords."
+   - `::records`: `{ctor-name {:record R :fields [...] :kind :ctor|:map}}` of its defrecords
+   - `::refines`: `{Name? form}` of its `(refine Name …)` forms (`refine-pred-name`).
+   Of two definitions of one name the later is kept, as when the file loads."
   [fs]
   (let [expanded (try (multi/expand-forms fs) (catch Exception _ fs))
         methods (reduce (fn [acc f]
@@ -269,18 +279,19 @@
                             (update acc (second f) (fnil conj #{}) (nth f 2))
                             acc))
                         {} fs)
-        records (reduce (fn [acc f]
-                          (if (head-in? f '#{defrecord})
-                            (merge acc (record-entries f))
-                            acc))
-                        {} expanded)]
-    (-> (reduce (fn [acc f]
-                  (cond
-                    (valid-defn? f {:allow-multi-variadic? true}) (assoc acc (second f) f)
-                    (head-in? f '#{def}) (assoc acc (second f) f)
-                    :else acc))
-                {} expanded)
-        (assoc ::methods methods ::records records))))
+        ;; {name [kind entry]}, each form's definitions replacing earlier ones of the name
+        defs (reduce (fn [acc f]
+                       (cond
+                         (or (valid-defn? f {:allow-multi-variadic? true}) (head-in? f '#{def}))
+                         (assoc acc (second f) [::form f])
+                         (head-in? f '#{defrecord})
+                         (into acc (update-vals (record-entries f) #(vector ::records %)))
+                         (refine-pred-name f) (assoc acc (refine-pred-name f) [::refines f])
+                         :else acc))
+                     {} expanded)
+        of-kind (fn [k] (into {} (keep (fn [[nm [k' x]]] (when (= k k') [nm x]))) defs))]
+    (assoc (of-kind ::form)
+           ::methods methods ::records (of-kind ::records) ::refines (of-kind ::refines))))
 
 (defn read-file-defns
   "Read and index `source` in namespace `ns-sym`, returning the indexed map or
@@ -315,6 +326,8 @@
      closed multimethod
    - returns `{:record {:record R :fields [...] :kind :ctor|:map} :ns nsym}` (with
      `:file` when non-nil) for an unshadowed defrecord constructor
+   - returns `{:refine form :ns nsym}` (with `:file` when non-nil) for the predicate `Name?`
+     of a `(refine Name …)` form
    - returns nil otherwise (including when a `def` shadows a record constructor or an
      open multimethod has runtime methods beyond its source)."
   ([v defns] (lookup-defn v defns (ns-name (:ns (meta v))) nil))
@@ -326,8 +339,10 @@
        (if-let [form (get defns nm)]
          (when (and (defn-form? form) (closed-multimethod? v defns))
            (assoc base :form form))
-         (when-let [rec (get-in defns [::records nm])]
-           (assoc base :record rec)))))))
+         (let [rec (get-in defns [::records nm])
+               refine (get-in defns [::refines nm])]
+           (cond rec (assoc base :record rec)
+                 refine (assoc base :refine refine))))))))
 
 (defn- source-key
   "Canonical identity for a source `s` (File or URL) so a File and a file: URL
@@ -348,7 +363,8 @@
    - returns `{::unreadable detail}` when the file does not read in full
    - returns `{:form defn-form :ns ns-sym :file file}` for a defn or closed multimethod
    - returns `{:record {:record R :fields [...] :kind :ctor|:map} :ns ns-sym :file file}`
-     for a defrecord constructor.
+     for a defrecord constructor
+   - returns `{:refine form :ns ns-sym :file file}` for a `(refine Name …)`'s `Name?`.
    With `{:classpath-only? true}`, requires `v`'s :file to match its namespace's
    classpath `source-url` and always reads through `read-ns-defns` (so every modelled
    namespace is tracked in `ns-cache` / `read-namespaces`), returning nil otherwise."
