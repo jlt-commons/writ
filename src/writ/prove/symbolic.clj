@@ -453,9 +453,10 @@
   "The nodes of a formula, written out, the solver is given.  Its parts are
   shared -- two calls of a fn hold one body's throws -- but the solver
   reads it written out, and a recursion that calls itself twice doubles it
-  a level, past any memory.  The largest proved over the trial projects
-  has 20,000, and the largest tried 750,000."
-  1000000)
+  a level, past any memory.  The largest proved is reliablebc's at its
+  init, with 3.8 million.  At this limit a formula that doubles so takes
+  the solver about 1.5 GB."
+  8000000)
 
 (defn- within-size?
   "Has formula f, written out, at most n nodes?  Stops counting there."
