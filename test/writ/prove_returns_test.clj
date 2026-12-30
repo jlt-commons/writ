@@ -33,7 +33,9 @@
         (nth v 0)))
     (defn dropped-in-test [v i] (if (cons (nth v 0) nil) (pos? (quot 2 i)) true))
     (defn dropped-in-map [v i] (let [m {:a (nth v 0) :b (quot 7 i)}] (:b m)))
-    (defn over-dropped [v i] (if (vector (dropped-in-test v i)) (dropped-in-test v i) 3))])
+    (defn over-dropped [v i] (if (vector (dropped-in-test v i)) (dropped-in-test v i) 3))
+    (defn some-in? [v] (if (empty? v) false (if (empty? (rest v)) true (some-in? (rest v)))))
+    (defn size [v] (if (empty? v) 7 (if (empty? (rest v)) 1 (size (rest v)))))])
 
 (def ^:private host
   "The same fns, to run."
@@ -52,10 +54,22 @@
                     %)
                  body))
 
-(defn- prove [bs body]
-  (prover/prove-law
-    (assoc known :prop (reduce (fn [acc [x t]] (list 'forall [x t] acc)) (qualified body)
-                               (reverse (partition 2 bs))))))
+(defn- closed [bs body]
+  (reduce (fn [acc [x t]] (list 'forall [x t] acc)) (qualified body) (reverse (partition 2 bs))))
+
+(defn- prove
+  ([bs body] (prove bs body []))
+  ([bs body lemmas]
+   (prover/prove-law (assoc known :prop (closed bs body)
+                            :lemmas (for [[n bs body] lemmas] {:name n :prop (closed bs body)})))))
+
+(defn- law-at
+  "Law body's value, or :throws, with its variables bound as at says."
+  [body at]
+  (let [body (walk/postwalk #(if (and (seq? %) (= '=> (first %))) (list 'if (second %) (nth % 2) true) %)
+                            (qualified body))
+        vs (vec (keys at))]
+    (try (boolean (apply (eval (list 'fn vs body)) (map at vs))) (catch Throwable _ :throws))))
 
 (defn- value-at
   "Law body's value at v and i, or :throws."
@@ -162,6 +176,39 @@
       (is (not (returned? [:call '< 'n 'x])))
       (is (not (returned? [:call 'nth 'v 'n])))
       (is (not (returned? [:bottom]))))))
+
+;; At v [] the hypothesis of each law throws, and the law says nothing.  Read
+;; as true there, it gives the conclusion at [_], where the law is false.
+(deftest a-hypothesis-of-the-law-that-throws-gives-no-induction-hypothesis
+  (doseq [[bs body at] '[[[ov (List Int) ss (Vec Int)] (=> (cons (nth ss 0) ov) (seq ov)) {ov () ss [1]}]
+                         [[ov (List Int) ss (Vec Int)] (=> (vector (nth ss 0)) (seq ov)) {ov () ss [1]}]
+                         [[ov (List Int) ss (Vec Int)] (=> (= (nth ss 0) (nth ss 0)) (seq ov)) {ov () ss [1]}]]]
+    (is (not (law-at body at)) (pr-str body))
+    (is (not (:proved (prove bs body))) (pr-str body))))
+
+;; Each lemma holds or throws, and throws at [] alone, where the law it is
+;; used for is false.
+(deftest a-lemma-that-throws-somewhere-says-nothing-there
+  (doseq [[lemma body] '[[(=> (cons (nth v 0) v) (some-in? v)) (some-in? v)]
+                         [(=> (vector (nth v 0)) (some-in? v)) (some-in? v)]
+                         [(=> (vector (nth v 0)) (= 1 (size v))) (= 1 (size v))]
+                         [(= (size v) (first [1 (nth v 0)])) (= 1 (size v))]
+                         [(= (size v) (let [x (nth v 0)] 1)) (= 1 (size v))]
+                         [(= (size v) (count [(nth v 0)])) (= 1 (size v))]]
+          :let [bs '[v (Vec Int)] r (prove bs lemma)]]
+    (is (:proved r) (str "the lemma " (pr-str lemma)))
+    (is (law-at lemma '{v [3]}))
+    (is (not (law-at body '{v []})) (pr-str body))
+    (is (not (:proved (prove bs body [['l bs lemma]]))) (pr-str lemma body))))
+
+(deftest a-lemma-that-returns-is-used
+  (doseq [[lemma body] '[[(=> (pos? (count v)) (some-in? v)) (=> (< 0 (count v)) (some-in? v))]
+                         [(=> (pos? (count v)) (= 1 (size v))) (=> (< 0 (count v)) (= 2 (+ 1 (size v))))]
+                         ;; it throws only where the law does too
+                         [(=> (vector (nth v 0)) (some-in? v)) (=> (integer? (nth v 0)) (some-in? v))]]
+          :let [bs '[v (Vec Int)]]]
+    (is (:proved (prove bs lemma)) (pr-str lemma))
+    (is (:proved (prove bs body [['l bs lemma]])) (pr-str lemma body))))
 
 (deftest a-loop-that-calls-itself-twice-is-given-up-on
   ;; under :total its formula, written out, doubled with each step of the
