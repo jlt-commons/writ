@@ -8,7 +8,7 @@
   - Explicit law `:kind` taxonomy replacing ad-hoc flag inference (such as
     sniffing `:keeps-requires` from `:guard-law` + absent `:graph`/`:step-of`);
   - One shared reason vocabulary across writ's prover, kernel route
-    (`writ.lean.clj-model.reasons`), and spec outcomes."
+    (`writ.lean.clj-model.laws`), and spec outcomes."
   (:require [clojure.set :as set]))
 
 ;; ── Evidence kinds ──────────────────────────────────────────────────────────────────────
@@ -110,11 +110,32 @@
     (= :kernel ev) #{:kernel}
     :else #{}))
 
-(defn kernel-checked?
-  "True when law result `r` was checked by writ's Lean kernel."
+(defn kernel-assumes
+  "What the kernel's check of law result `r` assumed that the law does not say (its :kernel
+   entry's :assumes), or nil."
   [r]
-  (boolean (or (contains? (normalize-evidence (:evidence r)) :kernel)
-               (= :kernel-checked (get-in r [:kernel :status])))))
+  (get-in r [:kernel :assumes]))
+
+(defn- kernel-outcome?
+  "True when law result `r`'s :kernel entry says the kernel checked the law as it is written,
+   under no assumption of its own."
+  [r]
+  (and (= :kernel-checked (get-in r [:kernel :status])) (not (kernel-assumes r))))
+
+(defn kernel-checked?
+  "True when law result `r`, as it is written, was checked by writ's Lean kernel. One
+   checked under an assumption is a theorem of less than the law, and is not."
+  [r]
+  (boolean (if (:kernel r)
+             (kernel-outcome? r)
+             (contains? (normalize-evidence (:evidence r)) :kernel))))
+
+(defn kernel-status
+  "The status the kernel gave law result `r`, :not-checked when what it checked rests on an
+   assumption of its own, or nil when the kernel did not run."
+  [r]
+  (when-let [st (get-in r [:kernel :status])]
+    (if (kernel-assumes r) :not-checked st)))
 
 (defn writ-proved?
   "True when law result `r` has `:writ-proof` evidence."
@@ -145,7 +166,8 @@
 
 (defn evidence-of
   "Compute the per-law `:evidence` set (a subset of `#{:test :writ-proof :kernel}`)
-   for law result `r`. A failed, vacuous, or inconclusive law holds `#{}`."
+   for law result `r`. A failed, vacuous, or inconclusive law holds `#{}`; one the kernel
+   checked only under an assumption (`kernel-assumes`) has no `:kernel` evidence."
   [r]
   (let [st (:status r)]
     (if (contains? #{:failed :vacuous :inconclusive} st)
@@ -161,8 +183,7 @@
                              (contains? prior :writ-proof)
                              (and (not term?) (contains? #{:evaluated :witnessed} st))
                              (and (= :unproved st) (some? (:proof r))))
-            kernel? (or (contains? prior :kernel)
-                        (= :kernel-checked (get-in r [:kernel :status])))]
+            kernel? (kernel-checked? r)]
         (cond-> #{}
           tested? (conj :test)
           writ-proved? (conj :writ-proof)
@@ -259,7 +280,7 @@
 
 (def reasons
   "One shared vocabulary of why a law was not proved or not kernel-checked,
-   across writ's prover, kernel route (`writ.lean.clj-model.reasons`), and
+   across writ's prover, kernel route (`writ.lean.clj-model.laws`), and
    spec outcomes."
   {:unsupported-type "a type the model has no codec for"
    :unsupported-form "a form outside the model"
@@ -298,6 +319,7 @@
   (if (= :kernel need)
     (let [kr (get-in r [:kernel :reason])]
       (cond
+        (kernel-assumes r) :open-record
         (valid-reason? kr) kr
         (some? kr) :error
         :else :not-attempted))

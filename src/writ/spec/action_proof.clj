@@ -342,7 +342,7 @@
              :search search-law
              :obligations (vec (for [[l r] (map vector (:laws pl) rs)]
                                  (cond-> {:law (:name l) :status (:status r)}
-                                   (:kernel r) (assoc :kernel (get-in r [:kernel :status])))))
+                                   (:kernel r) (assoc :kernel (evidence/kernel-status r)))))
              :reasons (if (= :proved v) [] reasons)
              :routing (select-keys basis [:laws :capped :about])}
       kernel (assoc :kernel kernel))))

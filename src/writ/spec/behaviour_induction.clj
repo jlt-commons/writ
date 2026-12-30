@@ -751,7 +751,7 @@
   proved, though writ only tested it."
   [{:keys [e gname routing] :as ctx} results]
   (let [laws (vec (for [r results :when (routing-law? gname (:law r))]
-                    {:law (:law r) :status (status-of r) :kernel (get-in r [:kernel :status])}))
+                    {:law (:law r) :status (status-of r) :kernel (evidence/kernel-status r)}))
         driver (or (:entry e) (when (contains? #{:driver :graph} (:kind routing)) (:fn routing)))
         outside (bvars/outside-updates e driver)
         event? (event-basis/applies? e routing)
@@ -834,7 +834,7 @@
     (cond-> {:invariant (:name inv) :verdict verdict :by (:by inv)
              :obligations (vec (for [[l r] (map vector laws rs)]
                                  {:law (:name l) :status (status-of r) :cti? (boolean (cx? r))
-                                  :kernel (get-in r [:kernel :status])}))
+                                  :kernel (evidence/kernel-status r)}))
              :unstated unstated
              :routing (select-keys basis [:laws :capped :about])}
       kernel (assoc :kernel kernel))))

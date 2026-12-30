@@ -1160,11 +1160,6 @@
     (fail! "law `" name "` is defined more than once; user and generated law names must be unique"))
   nil)
 
-(defn kernel-proved-total?
-  "Is r a fn's totality law that writ's kernel checked?"
-  [r]
-  (and (evidence/totality? r) (evidence/kernel-checked? r)))
-
 (defn require-evidence
   "Mark each law with its per-law `:evidence` set (subset of
   `#{:test :writ-proof :kernel}`) and what it needed. A law whose evidence
