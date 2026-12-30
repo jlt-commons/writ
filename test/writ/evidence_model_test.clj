@@ -188,7 +188,7 @@
                   (spec/check 'writ.spec-demo.slug-user-spec
                               (merge {:seed 42 :adequacy false :coverage false :cache false} opts))))
         dep 'writ.spec-demo.slug-spec
-        _ (require 'writ.spec-demo.slug-user-spec)
+        _ (require 'writ.spec-demo.slug-user-spec dep)
         before (get @surface/registry dep)]
     (testing "a dependency with no kernel requirement is asked for proof, and the kernel is not run on it"
       (is (:ok (check {:require :kernel})))
