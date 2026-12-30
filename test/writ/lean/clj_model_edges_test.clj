@@ -12,7 +12,7 @@
             [writ.lean.clj-model-support :as s]
             [writ.lean.core-support :as core-support]
             [writ.source :as source]
-            [writ.spec :as spec]
+            [writ.spec]
             [writ.spec.instrument :as instrument]
             [writ.spec-demo.kernel-built-edges-spec]
             [writ.spec-demo.kernel-model-edges :as e]))
@@ -164,6 +164,6 @@
     (is (not (checked? '(forall [n Small] (< n 4)))))))
 
 (deftest a-lazy-seq-not-realised-does-not-throw
-  (is (false? (spec/throws? (let [_ (distinct 5)] 1))))
+  (is (false? (eval '(writ.spec/throws? (let [_ (distinct 5)] 1)))))
   (is (not (checked? '(forall [n Int] (writ.spec/throws? (let [x (distinct n)] 1))))))
   (is (checked? '(forall [n Int] (writ.spec/throws? (distinct n))))))

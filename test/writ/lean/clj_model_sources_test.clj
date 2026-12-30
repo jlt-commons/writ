@@ -12,6 +12,7 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.boundary :as b]
             [writ.lean.clj-model.callees :refer [defmodel]]
+            [writ.lean.clj-model.destructure :as destructure]
             [writ.lean.clj-model.proof :as pf]
             [writ.lean.clj-model.translate :as tr]
             [writ.lean.clj-model-support :as s :refer [proves?]]))
@@ -121,7 +122,7 @@
 
 (deftest destructuring-agrees-with-clojure-core
   (doseq [[bv vals] binding-cases]
-    (let [ours (tr/destructure-bindings bv bv)
+    (let [ours (destructure/bindings bv bv tr/refuse!)
           core (destructure bv)]
       (testing (pr-str bv)
         (is (= (normalize-gensyms (seq-to-map->no-claim core)) (normalize-gensyms ours))
@@ -139,7 +140,7 @@
                 (is (= clj cljm) (pr-str val)))))))))
   (testing "what clojure.core/destructure rejects, or let* would, is refused"
     (doseq [bv '[[[a & b c] x] [a/b x] [{:keys [a]} x c/d 1] [#{a} x]]]
-      (is (= :destructuring (:reason (try (tr/destructure-bindings bv bv) nil
+      (is (= :destructuring (:reason (try (destructure/bindings bv bv tr/refuse!) nil
                                           (catch clojure.lang.ExceptionInfo ex (ex-data ex)))))
           (pr-str bv)))))
 

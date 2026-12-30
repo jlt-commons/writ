@@ -131,6 +131,7 @@
             [writ.lean.clj-model.callees :as callees]
             [writ.lean.clj-model.data-ind :as data-ind]
             [writ.lean.clj-model.hints :as hints]
+            [writ.lean.clj-model.hosts :as hosts]
             [writ.lean.clj-model.lemmas :as lem]
             [writ.lean.clj-model.proof :as proof]
             [writ.lean.clj-model.sources :as sources]
@@ -761,14 +762,14 @@
   (when-let [e (when spec-ns (try ((requiring-resolve 'writ.spec.instrument/entry) spec-ns nil) (catch Throwable _ nil)))]
     (let [nsp (the-ns spec-ns)]
       (into {} (for [[sym {:keys [params ret] :as sig}] (:assumes e)
-                     :let [k (tr/resolve-host-member nsp sym)]
+                     :let [k (hosts/resolve-member nsp sym)]
                      :when (and k (seq params)
                                 (every? #(host-scalar-of % tenv) params) (host-scalar-of ret tenv))]
                  [k {:sym sym :sig sig}])))))
 
 (defn- referenced-hosts [spec-ns form hosts]
   (when (seq hosts)
-    (tr/referenced-host-keys spec-ns form (set (keys hosts)) find-source)))
+    (hosts/referenced-keys spec-ns form (set (keys hosts)) find-source)))
 
 (defn- host-binders-for [used hosts tenv counter]
   (when (seq used)

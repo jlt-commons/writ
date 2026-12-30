@@ -9,7 +9,7 @@
    `CljM.caseIn`). Every other macro is expanded with `macroexpand-1` in the source namespace,
    so `when`, `cond`, `and`, `or`, `->`, `if-let`, `when-some`, `cond->`, `condp` … are faithful
    by construction. `let` and `fn` are intercepted before expansion; their patterns are expanded
-   by `clojure.core/destructure` itself and checked (`destructure-bindings`: the keyword-argument
+   by `clojure.core/destructure` itself and checked (`destructure/bindings`: the keyword-argument
    conversion's Java interop becomes no claim). `loop` is expanded by `clojure.core/loop`.
    An `if` whose test is `(seq x)` is translated as `(if (empty? x) …)` with its branches
    swapped, and any other test, or argument of not or boolean, that calls seq is rewritten to
@@ -56,7 +56,7 @@
    before expansion as before); `case` expands to `=` tests rather than `case*` (intercepted
    before expansion, its hashed-key model a sound reading of Jolt's `=` dispatch); a map
    pattern converts a seq argument with plain clojure.core (`apply hash-map`) rather than Java
-   interop (`seq-to-map?` recognizes both shapes; either is no claim).
+   interop (`destructure/seq-to-map?` recognizes both shapes; either is no claim).
 
    Ported from Ansatz's src/ansatz/clj_model/translate.clj (Apache 2.0). See NOTICE."
   (:require [clojure.string :as str]
@@ -64,7 +64,9 @@
             [writ.lean.clj-model :as m]
             [writ.lean.clj-model.comprehension :as comprehension]
             [writ.lean.clj-model.core-ops :as ops]
+            [writ.lean.clj-model.destructure :as destructure]
             [writ.lean.clj-model.hof :as hof]
+            [writ.lean.clj-model.hosts :as hosts]
             [writ.lean.clj-model.literal :as lit]
             [writ.lean.clj-model.truthy :as truthy]))
 
@@ -157,11 +159,10 @@
                   (refuse! :unmodelled-form x "character is not a Unicode scalar value"))
     (map-entry? x) (vctor 'vment (literal (key x)) (literal (val x)))
     (record? x) (refuse! :unmodelled-form x)
-    (m/sorted-coll? x) (refuse! :unmodelled-form x "a sorted map or set")
     (map? x) (do (check-literal-keys! x)
                  (vctor (m/map-ctor x) (reduce (fn [acc [k v]] (vctor 'ventry (literal k) (literal v) acc))
                                                (vctor 'vnil) (reverse (seq x)))))
-    (set? x) (vctor 'vset (chain-of (map literal x)))
+    (set? x) (vctor (m/set-ctor x) (chain-of (map literal x)))
     (vector? x) (vctor 'vvec (chain-of (map literal x)))
     (list? x) (vctor 'vlist (chain-of (map literal x)))
     (seq? x) (vctor 'vlseq true (chain-of (map literal x)))
@@ -451,105 +452,6 @@
     (binding [*ctx* {:counter counter :mode :option}]
       (op-call sym spec args))))
 
-;; ── Destructuring ───────────────────────────────────────────────────────────────────────
-;; Patterns are expanded by the host's own `clojure.core/destructure` (called, not copied), and
-;; its output is then checked binding by binding. Every init is either one of the source's own
-;; forms (a value or an `:or` default), a local bound earlier in the expansion, or a read the
-;; model covers: `seq`/`first`/`next`/`nth` (vector patterns), `get` (map patterns). The one
-;; sub-form that is not plain clojure.core is a map pattern's conversion of a seq argument
-;; (keyword arguments, Java interop since 1.11); it becomes `(if (seq? m) (throw nil) m)`: a
-;; seq destructured as a map is no claim. Anything else the expansion contains (the 1.13
-;; `:select`/`:missing`/`req!` directives, a future change of shape) is refused.
-
-(defn- seq-to-map?
-  "Is `init` destructure's conversion of a seq bound to `g` into a map: `(if (seq? g) <interop> g)`
-   (1.11, 1.12), `(if (instance? clojure.lang.ISeq g) <interop> g)` (1.13), or Jolt's
-   `(if (seq? g) (… (apply hash-map g) …) g)`? `g` is a local bound earlier in the expansion
-   (the JVM rebinds it, Jolt binds the map to a fresh local). Returns `g`, or nil."
-  [bound init]
-  (and (seq? init) (= 'if (first init)) (= 4 (count init))
-       (let [[_ test then else] init
-             g else]
-         (and (contains? bound g)
-              (seq? test)
-              (or (= test (list 'clojure.core/seq? g))
-                  (= test (list 'clojure.core/instance? 'clojure.lang.ISeq g)))
-              (seq? then)
-              (let [forms (tree-seq coll? seq then)]
-                (or (some #{'clojure.lang.PersistentArrayMap/createAsIfByAssoc 'clojure.core/seq-to-map-for-destructuring} forms)
-                    ;; Jolt: (if (next g) (if (odd? (count g)) (merge (apply hash-map (butlast g)) (last g))
-                    ;;                      (apply hash-map g)) (if (seq g) (first g) (hash-map)))
-                    (some #(= % (list (quote clojure.core/apply) (quote clojure.core/hash-map) g)) forms)))
-              g))))
-
-(defn- generated-read?
-  "Is `init` one of the reads destructure emits over a local `g` bound earlier in the expansion?"
-  [bound init]
-  (and (seq? init)
-       (let [[head g & more] init]
-         (and (contains? bound g)
-              (case head
-                (clojure.core/seq clojure.core/first clojure.core/next) (empty? more)
-                clojure.core/nth (and (= 2 (count more)) (nat-int? (first more)) (nil? (second more)))
-                clojure.core/get (<= 1 (count more) 2)
-                false)))))
-
-(defn- source-forms
-  "The forms of a binding vector the expansion may embed as they are: the inits and every
-   `:or` default (by identity)."
-  [bv]
-  (let [forms (java.util.IdentityHashMap.)]
-    (letfn [(walk [b]
-              (cond (vector? b) (run! walk b)
-                    (map? b) (do (when (map? (:or b)) (run! #(.put forms % true) (vals (:or b))))
-                                 (run! walk (keys (dissoc b :or :as)))
-                                 (run! walk (filter coll? (vals (dissoc b :or :as)))))
-                    :else nil))]
-      (doseq [[b v] (partition 2 bv)] (.put forms v true) (walk b)))
-    forms))
-
-(defn- check-vector-patterns!
-  "Refuse a vector pattern with more than one form after `&` (other than a trailing `:as x`).
-   The JVM's destructure rejects `[a & b c]`; Jolt's accepts it (c binds the first of the
-   rest), so the check is made here."
-  [form pattern]
-  (cond
-    (vector? pattern)
-    (let [[before after] (split-with #(not= '& %) pattern)
-          after (vec after)]
-      (when (seq after)
-        (let [tail (subvec after 1)
-              ok? (or (= 1 (count tail))
-                      (and (= 3 (count tail)) (= :as (nth tail 1))))]
-          (when-not ok?
-            (refuse! :destructuring form "only :as can follow the & parameter"))))
-      (doseq [p (concat before (rest after))] (check-vector-patterns! form p)))
-    (map? pattern)
-    (doseq [[k v] pattern :when (not (keyword? k))] (check-vector-patterns! form k))))
-
-(defn destructure-bindings
-  "A binding vector with patterns → plain symbol bindings over modelled functions: the
-   expansion of `clojure.core/destructure`, its seq-to-map conversion as no claim."
-  [form bv]
-  (when-not (and (vector? bv) (even? (count bv))) (refuse! :unmodelled-form form))
-  (doseq [p (take-nth 2 bv)] (check-vector-patterns! form p))
-  (let [expanded (try (destructure bv)
-                      (catch Exception e (refuse! :destructuring form (ex-message e))))
-        own (source-forms bv)]
-    (loop [out [] bound #{} pairs (partition 2 expanded)]
-      (if-let [[s init] (first pairs)]
-        (do (when-not (simple-symbol? s) (refuse! :destructuring form "a qualified local"))
-            (let [init (cond (.containsKey own init) init
-                             (and (symbol? init) (contains? bound init)) init
-                             (generated-read? bound init) init
-                             (seq-to-map? bound init) (let [g (seq-to-map? bound init)]
-                                                        (list 'if (list 'clojure.core/seq? g) (with-meta '(throw nil) {::no-claim true}) g))
-                             :else (refuse! :destructuring form
-                                            (str "an expansion of clojure.core/destructure the model does not cover: "
-                                                 (pr-str init))))]
-              (recur (conj out s init) (conj bound s) (rest pairs))))
-        out))))
-
 (defn- single-body [form body]
   (cond (empty? body) nil
         (= 1 (count body)) (first body)
@@ -635,44 +537,12 @@
     (:macro (meta v)) (refuse! :unmodelled-form form)
     :else {:call ((or (:call-var *ctx*) (requiring-resolve 'writ.lean.clj-model.callees/call-var)) v form)}))
 
-(defn resolve-host-member
-  "Resolve symbol `sym` in namespace `nsp` to `[fq-class-name member-name]`, or nil.
-   Normal Clojure var and namespace-alias resolution runs BEFORE host resolution."
-  [nsp sym]
-  (when (and (symbol? sym) (namespace sym) (not (special-symbol? sym)))
-    (let [ns-sym (symbol (namespace sym))
-          v (try (ns-resolve nsp sym) (catch Exception _ nil))]
-      (when (and (not (var? v)) (not (contains? (ns-aliases nsp) ns-sym)))
-        (let [cls (try (ns-resolve nsp ns-sym) (catch Exception _ nil))]
-          (when (class? cls) [(.getName ^Class cls) (name sym)]))))))
-
-(defn referenced-host-keys
-  "Sorted assumed host keys (`[fq-class-name member-name]`) in `host-key-set` referenced by
-   `form` in `ns-sym` or any callee reachable via `find-src` (vars resolved before hosts)."
-  [ns-sym form host-key-set find-src]
-  (when (seq host-key-set)
-    (let [found (volatile! #{}) seen (volatile! #{})]
-      (letfn [(walk-form [cur-ns f]
-                (let [nsp (the-ns cur-ns)]
-                  (doseq [x (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) f)
-                          :when (and (symbol? x) (not (special-symbol? x)))]
-                    (let [v (try (ns-resolve nsp x) (catch Exception _ nil))]
-                      (if (var? v)
-                        (when (and (not (#{'clojure.core 'clojure.string} (ns-name (:ns (meta v)))))
-                                   (not (@seen v)))
-                          (vswap! seen conj v)
-                          (when-let [s (find-src v)] (walk-form (:ns s) (:form s))))
-                        (when-let [k (resolve-host-member nsp x)]
-                          (when (contains? host-key-set k) (vswap! found conj k))))))))]
-        (walk-form ns-sym form)
-        (vec (sort @found))))))
-
 (defn- assumed-host-call
   "When `sym` names an assumed host member (`:assumed-hosts`, keyed by `[fq-class member]`),
    its call spec invoking its universally quantified fn parameter; else nil."
   [sym]
   (when-let [hosts (:assumed-hosts *ctx*)]
-    (when-let [h (some-> (resolve-host-member (:ns *ctx*) sym) hosts)]
+    (when-let [h (some-> (hosts/resolve-member (:ns *ctx*) sym) hosts)]
       {:call (fn [atoms] (if (= (:arity h) (count atoms))
                            (lift-term (list* (:binder h) atoms))
                            (no-claim)))})))
@@ -853,7 +723,7 @@
 
 (defn- tr-let [locals form bindings body tail?]
   (let [body (single-body form body)]
-    (let-bindings locals (destructure-bindings form bindings) (fn [l] (in-tail tail? #(tr l body))))))
+    (let-bindings locals (destructure/bindings form bindings refuse!) (fn [l] (in-tail tail? #(tr l body))))))
 
 (defn- throws-q?
   "Does `head` name writ's `throws?` (writ.spec/throws?)?"
@@ -1280,7 +1150,7 @@
   (when-let [hosts (seq (:assumed-hosts *ctx*))]
     (let [inline-src (requiring-resolve 'writ.lean.clj-model.callees/inline-source)]
       (when-let [{src :form sns :ns} (inline-src v)]
-        (boolean (seq (referenced-host-keys sns src (set (keys hosts)) inline-src)))))))
+        (boolean (seq (hosts/referenced-keys sns src (set (keys hosts)) inline-src)))))))
 
 (defn- tr-call
   "A call whose head is a symbol no special form claims: a macro is expanded, a call of a

@@ -2321,7 +2321,7 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   encodes values with `CljM.Num` (`nint Int | nflt Float`, covering both
   `CljM.V.vlong` and `CljM.V.vdouble` to match runtime `number?` conformance,
   refusing false claims like `(not (integer? (Math/round x)))`). Shared helpers
-  `translate/resolve-host-member` and `translate/referenced-host-keys` run normal
+  `hosts/resolve-member` and `hosts/referenced-keys` run normal
   Clojure var and namespace-alias resolution before host resolution and match
   strictly by `[fully-qualified-class-name member-name]`. Unassumed host interop
   continues to be refused with `:unsupported-form` (`:interop`), and no unproved
@@ -2339,7 +2339,9 @@ Closing type-blocked and form-blocked kernel-checked laws (writ-3pl.5.1.17):
   assumes, which a law's host calls are now read by.
 `fit.clj`, `clj_model.clj`, `boundary.clj`, `colls.clj`, `core_ops.clj`,
 `laws.clj`, `literal.clj`, `source.clj`, `sources.clj`, `translate.clj` and
-`type_rep.clj` are repinned for these changes, and `built.clj` is new.
+`type_rep.clj` are repinned for these changes, and `built.clj` is new. The
+translator's destructuring and its reading of host members moved out of
+`translate.clj` unchanged, to `destructure.clj` and `hosts.clj`, pinned.
 
 ## Below Writ
 

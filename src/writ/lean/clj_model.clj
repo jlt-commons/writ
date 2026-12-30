@@ -867,12 +867,29 @@
   [x]
   (and (coll? x) (sorted? x)))
 
+(defn- check-unsorted! [x]
+  (when (sorted-coll? x)
+    (throw (ex-info "clj-model: no model for a sorted map or set"
+                    {:kind :clj/refused :reason :unmodelled-form :form x}))))
+
 (defn map-ctor
   "The constructor of map x: `vmap`, its entries in the order they went in, or `vumap` for a
    hash map of at most 8 entries, as `(hash-map :z 1 :y 2)` makes, whose order is its hash's
-   and changes with the next key. A larger `vmap` claims no order."
+   and changes with the next key. A larger `vmap` claims no order. Throws for a sorted map."
   [x]
+  (check-unsorted! x)
   (if (and (instance? clojure.lang.PersistentHashMap x) (<= 2 (count x) 8)) 'vumap 'vmap))
+
+(defn set-ctor
+  "The constructor of set x, `vset`. Throws for a sorted set."
+  [x]
+  (check-unsorted! x)
+  'vset)
+
+(declare encode)
+
+(defn- encode-entries [x]
+  (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc)) (vctor 'vnil) (reverse (seq x))))
 
 (defn encode
   "The surface term of the `CljM.V` of a Clojure value. A seq is `vlseq true` (ordered), a list
@@ -895,13 +912,9 @@
     (keyword? x) (encode-kw x)
     (symbol? x) (encode-sym x)
     (map-entry? x) (vctor 'vment (encode (key x)) (encode (val x)))
-    (record? x) (vctor 'vrec (record-tag x) (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc))
-                                                    (vctor 'vnil) (reverse (seq x))))
-    (sorted-coll? x) (throw (ex-info "clj-model: no model for a sorted map or set"
-                                        {:kind :clj/refused :reason :unmodelled-form :form x}))
-    (map? x) (vctor (map-ctor x) (reduce (fn [acc [k v]] (vctor 'ventry (encode k) (encode v) acc))
-                                  (vctor 'vnil) (reverse (seq x))))
-    (set? x) (vctor 'vset (chain-of (map encode x)))
+    (record? x) (vctor 'vrec (record-tag x) (encode-entries x))
+    (map? x) (vctor (map-ctor x) (encode-entries x))
+    (set? x) (vctor (set-ctor x) (chain-of (map encode x)))
     (vector? x) (vctor 'vvec (chain-of (map encode x)))
     (list? x) (vctor 'vlist (chain-of (map encode x)))
     (seq? x) (vctor 'vlseq true (chain-of (map encode x)))

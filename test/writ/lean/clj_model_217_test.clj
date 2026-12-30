@@ -11,6 +11,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [writ.lean.clj-model :as m]
+            [writ.lean.clj-model.hosts :as hosts]
             [writ.lean.clj-model.laws :as kl]
             [writ.lean.clj-model.literal :as lit]
             [writ.lean.clj-model.translate :as tr]
@@ -372,11 +373,11 @@
         (binding [*ns* alias-ns]
           (clojure.core/refer-clojure)
           (alias 'Math fx-ns))
-        (is (= ["java.lang.Math" "abs"] (tr/resolve-host-member (the-ns this-ns) 'Math/abs)))
-        (is (= ["java.lang.Math" "abs"] (tr/resolve-host-member (the-ns this-ns) 'java.lang.Math/abs)))
-        (is (nil? (tr/resolve-host-member alias-ns 'Math/alias-abs))
+        (is (= ["java.lang.Math" "abs"] (hosts/resolve-member (the-ns this-ns) 'Math/abs)))
+        (is (= ["java.lang.Math" "abs"] (hosts/resolve-member (the-ns this-ns) 'java.lang.Math/abs)))
+        (is (nil? (hosts/resolve-member alias-ns 'Math/alias-abs))
             "a var resolved through namespace alias Math must never be treated as java.lang.Math")
-        (is (nil? (tr/resolve-host-member alias-ns 'Math/abs))
+        (is (nil? (hosts/resolve-member alias-ns 'Math/abs))
             "a namespace alias Math must shadow java.lang.Math even for unmapped members")
         (let [r (with-redefs [writ.spec.instrument/entry
                               (fn [ns _] (when (= ns alias-ns-sym)
